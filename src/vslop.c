@@ -379,7 +379,7 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     FindClose(h);
     return 1;
 }
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
     /* AUD-13: a random temp name, CREATE_NEW (fails on any existing file or
      * link) and opened without following a reparse point: a pre-planted
@@ -397,9 +397,11 @@ int host_save_pieces(const char *path, const HostPiece *v, int nv)
     BOOL ok = TRUE;
     for (int i = 0; ok && i < nv; i++)
         for (size_t at = 0; ok && at < v[i].n; at += got) {   /* WriteFile() takes a DWORD at a time */
-            DWORD k = v[i].n - at < HOST_SAVE_CHUNK ? (DWORD)(v[i].n - at) : HOST_SAVE_CHUNK;
+            DWORD step = cb ? HOST_SAVE_STEP : HOST_SAVE_CHUNK;
+            DWORD k = v[i].n - at < step ? (DWORD)(v[i].n - at) : step;
             got = 0;
             ok = WriteFile(h, (const uint8_t *)v[i].p + at, k, &got, NULL) && got == k;
+            if (ok && cb) cb(ctx, k);
         }
     ok = ok && FlushFileBuffers(h);
     if (!ok) e = GetLastError() ? GetLastError() : ERROR_HANDLE_DISK_FULL;
@@ -2760,7 +2762,7 @@ static int win_pause_click(HWND h, UINT m, LPARAM l)
 {
     if (m != WM_LBUTTONDOWN && m != WM_RBUTTONDOWN && m != WM_MBUTTONDOWN) return 0;
     if (!ctl_paused || vm_crashed || disk_hold == DG_GONE) return 0;
-    if (m == WM_LBUTTONDOWN) {
+    if (m == WM_LBUTTONDOWN && !snap_progress(NULL)) {   /* the progress bar shows, not the mark */
         RECT rc;
         GetClientRect(h, &rc);
         int w, ht, v[4], px, py;
@@ -2781,7 +2783,8 @@ static int render_fb(HDC dc)
     static size_t pix_n;
     int w, h;
     int gone = disk_hold == DG_GONE && !vm_crashed;   /* held: the drive with a disk image went away */
-    int paused = (ctl_paused || gone) && !vm_crashed;   /* the pause picture is drawn on pixels: not the GDI text path */
+    int sp_pct = 0, sp_op = snap_progress(&sp_pct);   /* a snapshot being saved or loaded: its progress bar */
+    int paused = (ctl_paused || gone || sp_op) && !vm_crashed;   /* the pause picture is drawn on pixels: not the GDI text path */
     if (display_size(&w, &h) != DISPLAY_FB && g_gditext && !paused) return 0;
     if ((size_t)w * (size_t)h > pix_n) {
         free(pix);
@@ -2798,8 +2801,12 @@ static int render_fb(HDC dc)
         if (n != prev_n) { free(prev); prev = (uint32_t *)calloc(n, 4); prev_n = prev ? n : 0; }
         if (prev) { frame_changed = memcmp(prev, pix, n * 4) != 0; memcpy(prev, pix, n * 4); }
     }
-    if (gone) ui_pause_overlay(pix, w, h, "Paused: disk drive gone", "Plug the drive back in",
-                               "the machine resumes by itself");
+    if (sp_op) {
+        char l1[64];
+        snprintf(l1, sizeof l1, "%s snapshot... %d%%", sp_op == SNAP_PROG_SAVE ? "Saving" : "Loading", sp_pct);
+        ui_progress_overlay(pix, w, h, l1, sp_pct);
+    } else if (gone) ui_pause_overlay(pix, w, h, "Paused: disk drive gone", "Plug the drive back in",
+                                      "the machine resumes by itself");
     else if (paused) {
         char l2[120];
         win_pause_line2(l2, sizeof l2);
@@ -3205,40 +3212,187 @@ static void win_snap_where(const char *name, char *out, size_t n)
     char p[768];
     if (!snap_path(name, strlen(name), p, sizeof p) || !GetFullPathNameA(p, (DWORD)n, out, NULL)) snprintf(out, n, "%s", name);
 }
+/* The window's snapshot commands (Save snapshot, Load snapshot, Save
+ * state) run on a worker thread (0.5): the window goes on painting - the
+ * progress bar over the picture (snap_progress(), ui_pause.h) - while the
+ * RAM is written or read, where it used to stand still until the end. One
+ * at a time (win_snap_busy, the window thread's); the machine is paused
+ * for it on the window thread first, and the result comes back as
+ * WIN_MSG_SNAP_DONE. Meanwhile the window refuses what would end or reset
+ * the machine under it (win_snap_refuse()). */
+#define WIN_MSG_SNAP_DONE (WM_APP + 44)
+enum { WSJ_SAVE, WSJ_LOAD, WSJ_SAVESTATE };
+typedef struct {
+    int kind, was, ok;
+    char name[MAX_PATH * 3], shown[MAX_PATH * 3];
+    char msg[1500];
+} WinSnapJob;
+static int win_snap_busy;
+static DWORD WINAPI win_snap_thread(LPVOID p)
+{
+    WinSnapJob *j = (WinSnapJob *)p;
+    if (j->kind == WSJ_SAVESTATE) j->ok = ctl_savestate(j->msg, sizeof j->msg);
+    else j->ok = ctl_snapshot(j->kind == WSJ_LOAD, j->name, strlen(j->name), j->msg, sizeof j->msg);
+    PostMessageW(g_hwnd, WIN_MSG_SNAP_DONE, 0, (LPARAM)j);
+    return 0;
+}
+static void win_snap_start(HWND h, WinSnapJob *j)
+{
+    if (win_snap_busy) { free(j); win_note("a snapshot is being saved or loaded: wait for it"); return; }
+    j->was = ctl_paused;
+    if ((j->kind == WSJ_LOAD || (j->kind == WSJ_SAVE && !vm_crashed)) && !j->was) ctl_pause_set(1, NULL);   /* the CPUs park; ctl_snapshot() waits for their state */
+    win_snap_busy = 1;
+    InvalidateRect(h, NULL, FALSE);
+    HANDLE t = CreateThread(NULL, 0, win_snap_thread, j, 0, NULL);
+    if (t) { CloseHandle(t); return; }
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));   /* no thread: here, as before */
+    win_snap_thread(j);
+    SetCursor(c);
+}
+static void win_snap_done(HWND h, WinSnapJob *j)
+{
+    win_snap_busy = 0;
+    if (j->kind == WSJ_SAVESTATE) {
+        if (j->ok) fprintf(stderr, "vslop: %s\n", j->msg);   /* vslop is switching off */
+    } else if (j->kind == WSJ_SAVE) {
+        if (!j->was && !vm_crashed) ctl_pause_set(0, NULL);
+    } else if (j->ok || !strstr(j->msg, "partly loaded")) {
+        if (!j->was) ctl_pause_set(0, NULL);   /* a part-loaded machine stays stopped */
+    }
+    if (j->ok && j->kind == WSJ_SAVE) {
+        char where[800];
+        win_snap_where(j->name, where, sizeof where);
+        win_note("snapshot saved: %s", where);
+    } else if (j->ok && j->kind == WSJ_LOAD) win_note("snapshot loaded: %s", j->shown);
+    else if (!j->ok) {
+        wchar_t wm[1500];
+        MultiByteToWideChar(CP_UTF8, 0, j->msg, -1, wm, 1500);
+        vmw.msgbox(h, wm, j->kind == WSJ_SAVESTATE ? L"vslop: save state" : L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+    }
+    free(j);
+    InvalidateRect(h, NULL, FALSE);
+    win_title(h);
+}
+/* While a snapshot works: commands that would end, reset or pause the
+ * machine under it wait (1 = refused, said in the title) */
+static int win_snap_refuse(int cmd)
+{
+    if (!win_snap_busy) return 0;
+    switch (cmd) {
+    case VMC_PAUSE: case VMC_RESET: case VMC_POWER_BUTTON: case VMC_POWEROFF:
+    case VMC_SNAP_SAVE: case VMC_SAVESTATE: case VMC_SNAP_LOAD:
+        win_note("a snapshot is being saved or loaded: wait for it to finish");
+        return 1;
+    }
+    return 0;
+}
 static void win_snap_save(HWND h)
 {
     SYSTEMTIME t;
     GetLocalTime(&t);
-    char name[80], where[800], msg[700];
-    snprintf(name, sizeof name, "vslop-%04u%02u%02u-%02u%02u%02u.snap", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    int was = ctl_paused;
-    if (!was && !vm_crashed) ctl_pause_set(1, NULL);   /* the CPUs park; ctl_snapshot() waits for their state */
-    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    int ok = ctl_snapshot(0, name, strlen(name), msg, sizeof msg);
-    SetCursor(c);
-    if (!was && !vm_crashed) ctl_pause_set(0, NULL);
-    win_snap_where(name, where, sizeof where);
-    if (ok) { win_note("snapshot saved: %s", where); return; }
-    wchar_t wm[800];
-    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
-    vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+    WinSnapJob *j = (WinSnapJob *)calloc(1, sizeof *j);
+    if (!j) return;
+    j->kind = WSJ_SAVE;
+    snprintf(j->name, sizeof j->name, "vslop-%04u%02u%02u-%02u%02u%02u.snap", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    win_snap_start(h, j);
 }
 /* Machine > Save state, the close dialog's Save state: a live snapshot
- * "Saved state", then off (ctl_savestate()); the window waits for it */
+ * "Saved state", then off (ctl_savestate()) */
 static void win_savestate(HWND h)
 {
-    char msg[1500];
-    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    WinSnapJob *j = (WinSnapJob *)calloc(1, sizeof *j);
+    if (!j) return;
+    j->kind = WSJ_SAVESTATE;
     win_note("saving the state...");
-    int ok = ctl_savestate(msg, sizeof msg);
-    SetCursor(c);
-    if (ok) { fprintf(stderr, "vslop: %s\n", msg); return; }   /* vslop is switching off */
-    wchar_t wm[1500];
-    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1500);
-    vmw.msgbox(h, wm, L"vslop: save state", MB_OK | MB_ICONWARNING);
+    win_snap_start(h, j);
+}
+/* Load the snapshot NAME (a -snapdir file, or "#ID" of a VM folder's live
+ * snapshot) into the running machine, pausing it for that; shown: what
+ * the note in the title calls it. */
+static void win_snap_do_load(HWND h, const char *name, const char *shown)
+{
+    WinSnapJob *j = (WinSnapJob *)calloc(1, sizeof *j);
+    if (!j) return;
+    j->kind = WSJ_LOAD;
+    snprintf(j->name, sizeof j->name, "%s", name);
+    snprintf(j->shown, sizeof j->shown, "%s", shown);
+    win_snap_start(h, j);
+}
+/* A snapshot's name from snapshots.cfg (file data) for a menu: control
+ * characters shown as '?', '&' doubled (else it underlines the next letter). */
+static void win_menu_text(const char *u8, wchar_t *out, int n)
+{
+    wchar_t w[DSNAP_NAME_MAX + 4];
+    if (!MultiByteToWideChar(CP_UTF8, 0, u8, -1, w, DSNAP_NAME_MAX + 4)) wcscpy(w, L"?");
+    int k = 0;
+    for (const wchar_t *p = w; *p && k + 2 < n; p++) {
+        if (*p == L'&') out[k++] = L'&';
+        out[k++] = *p < 0x20 || *p == 0x7f ? L'?' : *p;
+    }
+    out[k] = 0;
+}
+/* Machine > Load snapshot on a VM started from its folder (-config) with a
+ * disk it writes: its live snapshots (snapshots.cfg: Snapshots/{uuid}.state
+ * and the disks' images, as vslop-manager's Snapshots window shows them),
+ * listed by name, newest first; the chosen one is loaded by its id. Those
+ * taken powered off hold no running state: listed, greyed. */
+#define WIN_SNAP_LIST 40
+static void win_snap_load_live(HWND h)
+{
+    static DsListed l[WIN_SNAP_LIST];
+    char msg[1400];
+    int n = 0;
+    int r = dsnap_list_cfg(cfg_file, l, WIN_SNAP_LIST, &n, msg, sizeof msg);
+    if (r < 0 || !n) {
+        wchar_t wm[1400];
+        if (r < 0) MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1400);
+        else wcscpy(wm, L"This VM has no snapshots yet: Machine > Save snapshot takes one "
+                        L"(vslop-manager's Snapshots window lists and restores them too).");
+        vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | (r < 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+        return;
+    }
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Load which snapshot? (newest first)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    for (int k = 0; k < n; k++) {
+        wchar_t t[DSNAP_NAME_MAX * 2 + 60], nm[DSNAP_NAME_MAX * 2 + 4];
+        win_menu_text(l[k].name, nm, DSNAP_NAME_MAX * 2 + 4);
+        _snwprintf(t, DSNAP_NAME_MAX * 2 + 59, L"%ls%ls", nm, l[k].state ? L"" : L"   (taken powered off: disks only)");
+        t[DSNAP_NAME_MAX * 2 + 59] = 0;
+        AppendMenuW(m, MF_STRING | (l[k].state ? 0 : MF_GRAYED), (UINT_PTR)(k + 1), t);
+    }
+    POINT p = { 8, 8 };
+    ClientToScreen(h, &p);
+    int id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, h, NULL);
+    DestroyMenu(m);
+    if (id < 1 || id > n || !l[id - 1].state) return;
+    const DsListed *s = &l[id - 1];
+    wchar_t head[DSNAP_NAME_MAX * 2 + 40], nm[DSNAP_NAME_MAX * 2 + 4];
+    win_menu_text(s->name, nm, DSNAP_NAME_MAX * 2 + 4);
+    _snwprintf(head, DSNAP_NAME_MAX * 2 + 39, L"Load the snapshot \"%ls\"?", nm);
+    head[DSNAP_NAME_MAX * 2 + 39] = 0;
+    if (!vmwin_ask(h, head, L"The machine and its disks go back to the moment the snapshot was taken; what it is "
+                            L"doing now, and what was written to its disks since, are lost.", L"&Load"))
+        return;
+    char ref[24], shown[DSNAP_NAME_MAX * 2 + 8];
+    snprintf(ref, sizeof ref, "#%d", s->id);
+    TermFilter tf;   /* the note goes to stderr too: snapshots.cfg's name is untrusted text (SEC-010) */
+    memset(&tf, 0, sizeof tf);
+    size_t k = 0;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    for (const char *c = s->name; *c; c++) {
+        size_t m = term_filter(&tf, (uint8_t)*c, ob);
+        if (k + m >= sizeof shown) break;
+        memcpy(shown + k, ob, m);
+        k += m;
+    }
+    shown[k] = 0;
+    win_snap_do_load(h, ref, shown);
 }
 static void win_snap_load(HWND h)
 {
+    if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
     wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
     char d8[MAX_PATH * 2];
     if (!GetFullPathNameA(g_snapdir, sizeof d8, d8, NULL) || !MultiByteToWideChar(CP_UTF8, 0, d8, -1, dir, MAX_PATH * 2)) return;
@@ -3276,18 +3430,9 @@ static void win_snap_load(HWND h)
                             L"Disk contents are not part of a snapshot: load one only while the disks are as they "
                             L"were when it was saved, or the guest's file systems may be damaged.", L"&Load"))
         return;
-    char name[MAX_PATH * 3], msg[700];
+    char name[MAX_PATH * 3];
     if (!WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof name, NULL, NULL)) return;
-    int was = ctl_paused;
-    if (!was) ctl_pause_set(1, NULL);
-    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    int ok = ctl_snapshot(1, name, strlen(name), msg, sizeof msg);
-    SetCursor(c);
-    if (ok || !strstr(msg, "partly loaded")) { if (!was) ctl_pause_set(0, NULL); }
-    if (ok) { win_note("snapshot loaded: %s", name); return; }
-    wchar_t wm[800];
-    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
-    vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+    win_snap_do_load(h, name, name);
 }
 static void win_send_files(HWND h)
 {
@@ -3367,6 +3512,7 @@ static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again
 }
 static void win_cmd(HWND h, int cmd)
 {
+    if (win_snap_refuse(cmd)) { win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
@@ -3409,8 +3555,8 @@ static void win_state(VmwState *s)
     s->agent = g_vser != 0;
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
-    s->snapshot = 1;
-    s->savestate = cfg_file && drive_writable(0);
+    s->snapshot = !win_snap_busy;
+    s->savestate = cfg_file && drive_writable(0) && !win_snap_busy;
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
@@ -3447,6 +3593,12 @@ static void win_about_init(void)
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     LRESULT cr;
+    if (m == WIN_MSG_SNAP_DONE) { win_snap_done(h, (WinSnapJob *)l); return 0; }
+    if (win_snap_busy && (m == WM_CLOSE || (m == WM_SYSCOMMAND && (w & 0xFFF0) == SC_CLOSE))) {
+        win_note("a snapshot is being saved or loaded: close the window when it is done");   /* not mid-file */
+        win_title(h);
+        return 0;
+    }
     if (closewin_msg(h, m, w, l, &cr)) return cr;   /* the X (SC_CLOSE), the notification-area icon */
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && altgr_fake_ctrl(h, m, w, l)) {
         if (keys_dbg()) fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n",
@@ -3524,6 +3676,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_TIMER: {   /* the repaints come from timer_thread() */
         if (w == WIN_TIMER_ASK) { KillTimer(h, WIN_TIMER_ASK); win_ask_guest(h); return 0; }
+        {   /* a snapshot saved or loaded (this window's, or the control port's): the bar moves */
+            static int last_op, last_pct;
+            int pct = 0, op = snap_progress(&pct);
+            if (op != last_op || pct != last_pct) { last_op = op; last_pct = pct; InvalidateRect(h, NULL, FALSE); }
+        }
         win_fit(h);
         win_title(h);
         agent_tick(h);

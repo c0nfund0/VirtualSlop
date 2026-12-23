@@ -118,8 +118,9 @@ int host_list_dir(const char *d, int (*fn)(void *ctx, const char *name), void *c
 }
 int host_path_exists(const char *path) { struct stat st; return lstat(path, &st) == 0; }
 #include "stub_host_disk.h"
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
+    (void)cb; (void)ctx;
     char tmp[1200];
     snprintf(tmp, sizeof tmp, "%s.%d.new", path, (int)getpid());
     int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);

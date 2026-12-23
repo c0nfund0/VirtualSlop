@@ -246,6 +246,13 @@ typedef struct {
  * restore - NULL, or the name to keep the current state under first (as
  * -keep: a live take of its own, then the restore) */
 int dsnap_live(const char *cfg, int restore, const char *name, const char *extra, const DsLiveOps *ops, char *msg, size_t msgn);
+/* A running VM's window (Machine > Load snapshot, 0.5): the snapshots of
+ * cfg's VM folder, newest (highest id) first, with whether each holds a
+ * running state (taken while the VM ran: it can be loaded live). Names are
+ * snapshots.cfg's text: the caller filters them for display. 1 = *n of
+ * them in out (at most max); 0 = no snapshots.cfg; -1 = msg says why. */
+typedef struct { int id, state; char name[DSNAP_NAME_MAX + 1]; } DsListed;
+int dsnap_list_cfg(const char *cfg, DsListed *out, int max, int *n, char *msg, size_t msgn);
 
 /* Save state (0.4): "savestate" on the control port (ctl/control.c) is a
  * live take of the snapshot DSNAP_SAVED, then power off. At the next

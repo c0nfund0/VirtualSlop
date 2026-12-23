@@ -18,6 +18,9 @@
  *   test_disk_snap open PATH
  *        open PATH as -hda opens it: "memory" (the guest's writes kept in
  *        memory) or "file"
+ *   test_disk_snap list VM
+ *        the VM's snapshots as the VM window's Machine > Load snapshot
+ *        lists them (dsnap_list_cfg()): "ID state|disks NAME", newest first
  *   test_disk_snap tree FILE
  *        parse a snapshots.cfg: "ok" or the error (exit status 1)
  *
@@ -93,8 +96,9 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     closedir(dp);
     return 1;
 }
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
+    (void)cb; (void)ctx;
     change();
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -455,6 +459,16 @@ int main(int argc, char **argv)
         int rc = disk_resize_main(argv[i + 1], argv[i + 2]);
         if (crash_at == 0) printf("changes: %ld\n", changes);
         return rc;
+    }
+    if (!strcmp(cmd, "list")) {
+        char cfg[4096], msg[1200];
+        snprintf(cfg, sizeof cfg, "%s/vm.cfg", argv[i + 1]);
+        DsListed l[8];
+        int n = 0, r = dsnap_list_cfg(cfg, l, 8, &n, msg, sizeof msg);
+        if (r < 0) { printf("refused: %s\n", msg); return 1; }
+        if (r == 0) printf("none\n");
+        for (int k = 0; k < n; k++) printf("%d %s %s\n", l[k].id, l[k].state ? "state" : "disks", l[k].name);
+        return 0;
     }
     if (!strcmp(cmd, "tree")) {
         FILE *f = fopen(argv[i + 1], "rb");

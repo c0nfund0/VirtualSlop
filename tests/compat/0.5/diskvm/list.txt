@@ -1,0 +1,6 @@
+3 snapshots of 1 disk:
+  #1  first  (2026-12-23 18:10:25)
+    the raw disk
+    AAAAAAAA
+    #2  second  (2026-12-23 18:10:26)
+      #3  live  <- current state  (2026-12-23 18:10:28)

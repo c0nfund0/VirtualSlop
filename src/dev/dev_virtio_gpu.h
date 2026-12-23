@@ -178,7 +178,9 @@ extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
 void vgpu_free(VgpuRes *r);
 void vgpu_refresh_3d(void);          /* feature bit + num_capsets from g_gpu3d and gpu3d_backend */
-int  vgpu_3d_active(void);            /* a 3D context or resource exists (snapshots refuse) */
+int  vgpu_3d_active(void);            /* a 3D context or resource exists */
+/* 1 = the device's state can go into a snapshot; 0 = why says why and what to do */
+int  vgpu_snap_ok(char *why, size_t n);
 
 enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
 void vgpu_poll(void);

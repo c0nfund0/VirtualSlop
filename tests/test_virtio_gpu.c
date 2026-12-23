@@ -1027,6 +1027,11 @@ static void test_3d(void)
         CHECK(vgpu_3d_active() == 0 && unref(60) == OK, "still a 2D resource; unref");
         free(sb.p);
         CHECK(ctx_create_cmd(11, 1, 0) == OK && vgpu_3d_active() == 1, "a 3D context: 3D state (snapshots refused)");
+        {
+            char why[400];
+            CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "-gpu3d off") && strstr(why, "3D acceleration"),
+                  "the refusal says what to do: %s", why);
+        }
         CHECK(ctx_destroy_cmd(11) == OK && vgpu_3d_active() == 0, "context gone");
     }
 

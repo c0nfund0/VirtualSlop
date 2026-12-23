@@ -16,6 +16,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `snapshot check` on the control port says whether a snapshot can be taken
+  now and, if not, what stands in the way and what to do. vslop-manager's
+  Snapshots window asks a running VM, turns Take off and says why before
+  it is clicked (for example, while the guest uses the 3D GPU).
+- A progress bar while a snapshot is saved or loaded. The VM window (and
+  the Linux window) dims the picture and shows "Saving snapshot... 42%" or
+  "Loading snapshot... 42%" with a bar that follows the bytes written or
+  read, whether the snapshot was asked for from the window, by
+  vslop-manager or on the control port. The window's own Save snapshot,
+  Load snapshot and Save state now work on a separate thread, so the
+  window keeps painting meanwhile; until they finish, closing the window,
+  pausing, resetting or turning the VM off waits. vslop-manager's
+  Snapshots window shows what vslop is doing and a moving bar while it
+  takes, restores or deletes a snapshot.
+- The VM window's Machine > Load snapshot, for a VM started from its folder
+  (vslop-manager, `-config`), lists that VM's snapshots by name, newest
+  first, instead of opening a file dialog; snapshots taken powered off
+  (disks only) are shown but cannot be picked. With `-snapdir` the file
+  dialog stays.
+- docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
+  `-gpu3d on` (record and replay), and the options weighed against it.
 - vslop-manager: **Show command line...** (the VM list's right-click
   menu, and "Command line" in the details pane) shows the exact command
   the manager starts the VM with, quoted for Command Prompt or
@@ -26,6 +47,35 @@ moves those lines under a new version heading (docs/RELEASING.md).
   column header clicked) and can show one group or one tag. Kept in the
   VM folder's new `labels.cfg`, so older vslop and manager versions load
   the VM unchanged. `vslop show` and `vslop list --json` show them.
+
+### Fixed
+- `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
+  options hold, in "Extra options" or in "Start command" (`<hidden>`).
+- `-host-key win`: Windows+P (and every other Windows+key chord) did
+  nothing; the VM window took the Windows key but then asked Windows
+  whether it was held, and Windows never knew. The keyboard hook now keeps
+  that record itself, and takes the keys pressed while the Windows key is
+  held too, so they reach the window in the order they were typed.
+  `VSLOP_DEBUG=keys` shows what the hook takes.
+- A snapshot save (the control port's `snapshot save`, a disk snapshot
+  of a running VM, Save state, the window's menu) was often refused with
+  "the guest agent is in the middle of a message": the agent talks every
+  few seconds, and a pause stopped the guest half way through. The save
+  now lets the guest run a moment, at most a second, to finish the
+  message; a file transfer is still refused.
+- A snapshot load on Windows set the guest's TSC by writing it, which also
+  moved its IA32_TSC_ADJUST; a Linux guest then reported "TSC ADJUST
+  differs ... Restoring" and its clock jumped. The TSC is now set through
+  the partition's TSC offset (the write stays as a fallback where Windows
+  has no such register).
+- The manager says when a guest's clock could not be set: a "Guest clock"
+  row in the details pane ("not set: the guest agent is not allowed to do
+  this" and the like), from a new "guest clock: not set: REASON" line in
+  the control port's `agent`.
+
+## [0.5.0]
+
+### Added
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").
@@ -65,8 +115,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the VM window.
 
 ### Fixed
-- `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
-  options hold, in "Extra options" or in "Start command" (`<hidden>`).
 - The RTC's alarm rang only when every field was "don't care", so a
   Linux guest never got an RTC interrupt (`/proc/interrupts`: rtc0 0) and
   `hwclock --hctosys` timed out waiting for the clock tick: Linux runs
@@ -78,27 +126,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   time when a guest agent connects (a restarted agent fixed nothing
   before), when the Windows host reports it woke, and measures a host
   clock jump against a clock that stops during sleep.
-- `-host-key win`: Windows+P (and every other Windows+key chord) did
-  nothing; the VM window took the Windows key but then asked Windows
-  whether it was held, and Windows never knew. The keyboard hook now keeps
-  that record itself, and takes the keys pressed while the Windows key is
-  held too, so they reach the window in the order they were typed.
-  `VSLOP_DEBUG=keys` shows what the hook takes.
-- A snapshot save (the control port's `snapshot save`, a disk snapshot
-  of a running VM, Save state, the window's menu) was often refused with
-  "the guest agent is in the middle of a message": the agent talks every
-  few seconds, and a pause stopped the guest half way through. The save
-  now lets the guest run a moment, at most a second, to finish the
-  message; a file transfer is still refused.
-- A snapshot load on Windows set the guest's TSC by writing it, which also
-  moved its IA32_TSC_ADJUST; a Linux guest then reported "TSC ADJUST
-  differs ... Restoring" and its clock jumped. The TSC is now set through
-  the partition's TSC offset (the write stays as a fallback where Windows
-  has no such register).
-- The manager says when a guest's clock could not be set: a "Guest clock"
-  row in the details pane ("not set: the guest agent is not allowed to do
-  this" and the like), from a new "guest clock: not set: REASON" line in
-  the control port's `agent`.
 
 ## [0.4.3]
 
@@ -935,7 +962,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/e4e2b60...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/04757ce...HEAD
+[0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
 [0.3.0]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...v0.3.0
