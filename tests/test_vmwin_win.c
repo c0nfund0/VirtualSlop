@@ -38,7 +38,17 @@ static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
-static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom; }
+static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static void st_state(VmwState *s)
+{
+    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
+    s->disk_attach = 1;
+    s->ndisk = st_ndisk;
+    for (int i = 0; i < st_ndisk; i++) {
+        s->disk_port[i] = i ? 5 : 3;
+        snprintf(s->disk_name[i], sizeof s->disk_name[i], i ? "data \xc3\xa4.img" : "scratch.raw");
+    }
+}
 /* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
 static char usb_here_ids[4][32];
 static int plugs, plug_attach, plug_fail;
@@ -298,6 +308,28 @@ static void usb_click(HWND h, int i)
     SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + i), 0);
     PUMP_UNTIL(vmu.done != before || !vmu.busy, 20000);
     PUMP_UNTIL(vmu.done != before, 20000);
+}
+/* Devices > Detach disk (0.6): filled from the state as it opens; a click is VMC_DISK_DETACH0 + port */
+static void disk_tests(void)
+{
+    HWND h = make_window(0);
+    HMENU d = vmw_disk_menus[0];
+    CHECK(d != NULL, "Devices has a Detach disk submenu");
+    st_ndisk = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    wchar_t w[200];
+    CHECK(GetMenuItemCount(d) == 1 && GetMenuStringW(d, 0, w, 200, MF_BYPOSITION) && wcsstr(w, L"no disk") &&
+          (GetMenuState(d, 0, MF_BYPOSITION) & MF_GRAYED), "no extra disk: one greyed line");
+    st_ndisk = 2;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    CHECK(GetMenuItemCount(d) == 2 && GetMenuStringW(d, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"AHCI port 5: data \x00e4.img") &&
+          GetMenuItemID(d, 0) == (UINT)VMW_ID(VMC_DISK_DETACH0 + 3), "two disks, by port and name (UTF-8)");
+    int before = ran[VMC_DISK_DETACH0 + 5];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(d, 1), 0);
+    CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
+    CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
+    st_ndisk = 0;
+    DestroyWindow(h);
 }
 static void usb_tests(void)
 {
@@ -790,6 +822,7 @@ int main(int argc, char **argv)
     }
     DestroyWindow(h);
     usb_tests();
+    disk_tests();
     printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

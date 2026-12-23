@@ -3237,6 +3237,68 @@ static void win_savestate(HWND h)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1500);
     vmw.msgbox(h, wm, L"vslop: save state", MB_OK | MB_ICONWARNING);
 }
+/* Devices > Attach disk... (0.6): a raw image from the VM's folder (or
+ * -snapdir), as the control port's `disk attach` takes it (control.c) */
+static void win_disk_attach(HWND h)
+{
+    wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
+    char d8[MAX_PATH * 2], f8[MAX_PATH * 2];
+    if (cfg_file) sandbox_parent(cfg_file, f8, sizeof f8); else snprintf(f8, sizeof f8, "%s", g_snapdir);
+    if (!GetFullPathNameA(f8, sizeof d8, d8, NULL) || !MultiByteToWideChar(CP_UTF8, 0, d8, -1, dir, MAX_PATH * 2)) return;
+    OPENFILENAMEW of;
+    memset(&of, 0, sizeof of);
+    of.lStructSize = sizeof of;
+    of.hwndOwner = h;
+    of.lpstrFilter = L"Raw disk images (*.img, *.raw)\0*.img;*.raw\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH * 2;
+    of.lpstrInitialDir = dir;
+    of.lpstrTitle = cfg_file ? L"Attach a disk (a raw image in the VM's folder)" : L"Attach a disk (a raw image in the -snapdir folder)";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
+    wchar_t *base = file + of.nFileOffset, chosen[MAX_PATH * 2];
+    size_t dl = (size_t)(base - file);
+    wcsncpy(chosen, file, dl);
+    chosen[dl] = 0;
+    while (dl && (chosen[dl - 1] == L'\\' || chosen[dl - 1] == L'/')) chosen[--dl] = 0;
+    size_t sl = wcslen(dir);
+    while (sl && (dir[sl - 1] == L'\\' || dir[sl - 1] == L'/')) dir[--sl] = 0;
+    char name[MAX_PATH * 3], msg[1600];
+    int ok = 0;
+    if (_wcsicmp(chosen, dir)) snprintf(msg, sizeof msg, "Disks are attached only from %s:\n%s\n(copy or move the image there first)",
+                                        cfg_file ? "the VM's folder" : "vslop's snapshot folder (-snapdir)", d8);
+    else if (!WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof name, NULL, NULL)) return;
+    else ok = ctl_disk_attach(name, msg, sizeof msg);
+    if (ok) { win_note("%s", msg); return; }
+    wchar_t wm[1600];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
+    vmw.msgbox(h, wm, L"vslop: attach disk", MB_OK | MB_ICONWARNING);
+}
+/* Devices > Detach disk > one: asked first, then ctl_disk_detach() */
+static void win_disk_detach(HWND h, int port)
+{
+    const char *f = NULL;
+    LOCK();
+    f = drive_file_at(HD_BUS_AHCI, port);
+    char name[300];
+    snprintf(name, sizeof name, "%s", f ? f : "?");
+    UNLOCK();
+    const char *b = name;
+    for (const char *p = name; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
+    wchar_t wn[300], head[400];
+    if (!MultiByteToWideChar(CP_UTF8, 0, b, -1, wn, 300)) wn[0] = 0;
+    _snwprintf(head, 399, L"Detach %ls from the running machine?", wn);
+    head[399] = 0;
+    if (!vmwin_ask(h, head, L"The guest loses the disk at once, as if it were unplugged. Stop using it in the guest "
+                            L"first (unmount it, or Safely Remove it in Windows).\n\nWith a VM folder, vm.cfg no "
+                            L"longer names it either.", L"&Detach"))
+        return;
+    char msg[1600];
+    if (ctl_disk_detach(port, msg, sizeof msg)) { win_note("%s", msg); return; }
+    wchar_t wm[1600];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
+    vmw.msgbox(h, wm, L"vslop: detach disk", MB_OK | MB_ICONWARNING);
+}
 static void win_snap_load(HWND h)
 {
     wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
@@ -3367,6 +3429,7 @@ static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again
 }
 static void win_cmd(HWND h, int cmd)
 {
+    if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
@@ -3393,6 +3456,7 @@ static void win_cmd(HWND h, int cmd)
         else ctl_cdrom_eject(msg, sizeof msg);
         win_note("%s", msg);
         break; }
+    case VMC_DISK_ATTACH: win_disk_attach(h); break;
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
@@ -3414,6 +3478,18 @@ static void win_state(VmwState *s)
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
+    LOCK();
+    s->disk_attach = ahci.pci != NULL;
+    for (int p = 0; p < AHCI_PORTS && s->ndisk < 6; p++) {   /* the extra disks Detach disk offers */
+        const char *f = drive_file_at(HD_BUS_AHCI, p);
+        Disk *d = ahci_port_disk(p);
+        if (!f || !d || d->vdi || d == &cd || d == &tools_cd) continue;
+        const char *b = f;
+        for (const char *q = f; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
+        s->disk_port[s->ndisk] = p;
+        snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
+    }
+    UNLOCK();
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
 static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }

@@ -60,6 +60,10 @@ typedef struct {
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
     int cdrom;               /* the machine has a CD drive: Insert Guest Tools CD / Eject CD work (0.5) */
+    int disk_attach;         /* the machine has an AHCI controller: Attach disk works (0.6) */
+    int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
+    int disk_port[6];
+    char disk_name[6][80];
 } VmwState;
 
 typedef struct {
@@ -112,6 +116,7 @@ static struct {
 
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
 static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
+static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -165,6 +170,14 @@ static void vmwin_build(HMENU parent, int bar)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_CD_TOOLS, L"Insert &Guest Tools CD");
     vmw_item(m, VMC_CD_EJECT, L"&Eject CD");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_DISK_ATTACH, L"Attach &disk...");
+    {
+        HMENU d = CreatePopupMenu();
+        AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
+        vmw_disk_menus[bar ? 0 : 1] = d;
+    }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
     m = CreatePopupMenu();
@@ -217,6 +230,7 @@ static void vmwin_update(HMENU m)
     CheckMenuRadioItem(m, VMW_ID(VMC_KBD_US), VMW_ID(VMC_KBD_FI), VMW_ID(s.kbd_fi ? VMC_KBD_FI : VMC_KBD_US),
                        MF_BYCOMMAND);
     VMW_CK(VMC_FULLSCREEN, vmw.fullscreen);
+    VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
     {   /* without a CD drive the item says why it is greyed (none is added while the VM runs) */
@@ -229,6 +243,23 @@ static void vmwin_update(HMENU m)
     }
 #undef VMW_EN
 #undef VMW_CK
+}
+
+/* Devices > Detach disk, as it opens: one item per extra disk (AHCI port, name) */
+static void vmw_disk_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ndisk && i < 6; i++) {
+        wchar_t n[80], t[120];
+        if (!MultiByteToWideChar(CP_UTF8, 0, s.disk_name[i], -1, n, 80)) n[0] = 0;
+        _snwprintf(t, 119, L"AHCI port %d: %ls", s.disk_port[i], n);
+        t[119] = 0;
+        AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_DISK_DETACH0 + s.disk_port[i]), t);
+    }
+    if (!s.ndisk) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"(no disk that can be detached)");
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -709,6 +740,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         return 0;
     case WM_INITMENUPOPUP:
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
+        else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;

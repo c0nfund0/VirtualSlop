@@ -124,5 +124,14 @@ int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);
 /* The file -config named (as given), NULL without one: screenshots go
  * next to it (core/capture.h). */
 extern const char *cfg_file;
+/* vm.cfg's disk lines, kept current by `disk attach|detach` (0.6,
+ * ctl/control.c). cfg_disk_line(): the line number (from 1) of the first
+ * disk/drive line of txt (n bytes, the file at path) whose file resolves
+ * as -config would to exactly `file`; 0 = none (or the text does not
+ * parse). cfg_disk_edit(): txt without line drop_line (0: none) and, when
+ * add is not NULL, with a "disk = ADD" line at its end, into out (cap
+ * bytes): its length, 0 = does not fit. */
+int cfg_disk_line(const char *path, const char *txt, size_t n, const char *file);
+size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, char *out, size_t cap);
 
 #endif /* VSLOP_CORE_VSLOP_CONFIG_H */

@@ -26,6 +26,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   column header clicked) and can show one group or one tag. Kept in the
   VM folder's new `labels.cfg`, so older vslop and manager versions load
   the VM unchanged. `vslop show` and `vslop list --json` show them.
+- Disks can be added to a running VM and taken off again: the VM
+  window's Devices > Attach disk... / Detach disk, the manager's
+  right-click Attach disk... / Detach disk..., or the control port's
+  `disk attach FILE` / `disk detach N`. The guest sees a SATA disk
+  plugged into a free AHCI port (Linux's and Windows' own drivers handle
+  it); the image is a raw one in the VM's folder, and vm.cfg keeps it for
+  the next start.
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").
