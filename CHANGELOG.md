@@ -78,6 +78,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   few seconds, and a pause stopped the guest half way through. The save
   now lets the guest run a moment, at most a second, to finish the
   message; a file transfer is still refused.
+- A snapshot load on Windows set the guest's TSC by writing it, which also
+  moved its IA32_TSC_ADJUST; a Linux guest then reported "TSC ADJUST
+  differs ... Restoring" and its clock jumped. The TSC is now set through
+  the partition's TSC offset (the write stays as a fallback where Windows
+  has no such register).
 
 ## [0.4.3]
 
