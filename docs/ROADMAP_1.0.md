@@ -210,6 +210,26 @@ The owner approved the split into 0.5.0 through 0.8.0 on 2026-12-20.
    added at start when the VM has none), with eject; the control port
    gets `cdrom insert FILE|tools` and `cdrom eject` (media change with
    the ATAPI unit-attention the guest expects).
+7. **Surviving a removed disk** (2026-12-23: the drive holding the DEV
+   VM's disk was pulled by accident; the VM died, the guest recovered on
+   the next boot). Today a refused *write* is held and the machine pauses
+   (disk_guard.h, -werror stop), but a failed *read* goes to the guest as
+   an error at once, and the retry uses the same file handle, which stays
+   dead after Windows removes the drive. Planned: (a) a read failing with
+   a "device gone" error (ERROR_DEVICE_NOT_CONNECTED, ERROR_NOT_READY,
+   ERROR_FILE_INVALID, ERROR_DEV_NOT_EXIST, ERROR_NO_SUCH_DEVICE; Linux
+   EIO/ENODEV/ENXIO) is held like a write: the command stays busy and the
+   machine pauses with "the drive holding DISK was removed: reconnect it
+   (the machine resumes by itself)"; (b) the retry reopens the image by
+   its path, and only if it is the same file (size, the VDI header's
+   UUIDs, Windows' file ID where the volume keeps it) swaps the handle in;
+   a different file is refused and the machine stays paused; (c) the VM
+   window's pause picture says why (disk, not the host key) and the
+   manager's list shows "Paused: disk removed"; (d) a test that swaps a
+   disk file's handle for a failing one mid-run (Linux: a device-mapper-
+   free stand-in, an fd closed under it) and checks nothing reached the
+   guest as an error.
+
 
 **Planned before 0.4.3 shipped:**
 
