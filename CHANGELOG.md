@@ -16,6 +16,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `snapshot check` on the control port says whether a snapshot can be taken
+  now and, if not, what stands in the way and what to do. vslop-manager's
+  Snapshots window asks a running VM, turns Take off and says why before
+  it is clicked (for example, while the guest uses the 3D GPU).
+- A progress bar while a snapshot is saved or loaded. The VM window (and
+  the Linux window) dims the picture and shows "Saving snapshot... 42%" or
+  "Loading snapshot... 42%" with a bar that follows the bytes written or
+  read, whether the snapshot was asked for from the window, by
+  vslop-manager or on the control port. The window's own Save snapshot,
+  Load snapshot and Save state now work on a separate thread, so the
+  window keeps painting meanwhile; until they finish, closing the window,
+  pausing, resetting or turning the VM off waits. vslop-manager's
+  Snapshots window shows what vslop is doing and a moving bar while it
+  takes, restores or deletes a snapshot.
+- The VM window's Machine > Load snapshot, for a VM started from its folder
+  (vslop-manager, `-config`), lists that VM's snapshots by name, newest
+  first, instead of opening a file dialog; snapshots taken powered off
+  (disks only) are shown but cannot be picked. With `-snapdir` the file
+  dialog stays.
+- docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
+  `-gpu3d on` (record and replay), and the options weighed against it.
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").

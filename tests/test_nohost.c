@@ -67,7 +67,7 @@ void host_close(HostFile f) { (void)f; }
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx) { (void)dir; (void)fn; (void)ctx; return -1; }
 int host_path_exists(const char *path) { (void)path; return 0; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
-int host_save_pieces(const char *path, const HostPiece *v, int nv) { (void)path; (void)v; (void)nv; return 1; }
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx) { (void)cb; (void)ctx; (void)path; (void)v; (void)nv; return 1; }
 static Regs tn_regs;
 void vm_create(void) { g_apic = 1; }
 void vm_destroy(void) { }

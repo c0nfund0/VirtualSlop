@@ -23,7 +23,7 @@ static int lum(uint32_t p) { return (int)(((p >> 16) & 255) + ((p >> 8) & 255) +
 static void shot(const uint32_t *p, int w, int h, const char *dir)
 {
     char f[300];
-    snprintf(f, sizeof f, "%s/paused-%dx%d.ppm", dir, w, h);
+    snprintf(f, sizeof f, "%s%s-%dx%d.ppm", dir, strstr(dir, "/progress") ? "" : "/paused", w, h);
     int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0600);   /* the test's own picture: private */
     FILE *o = fd >= 0 ? fdopen(fd, "wb") : NULL;
     if (!o) { if (fd >= 0) close(fd); return; }
@@ -117,6 +117,48 @@ int main(int argc, char **argv)
             CHECK(!ui_pause_hit(w, h, "Paused", "line two", "line three", w / 2, h - 3), "%dx%d: the bottom misses", w, h);
         }
         CHECK(!ui_pause_hit(0, 0, "a", "b", "c", 0, 0) && !ui_pause_hit(30, 20, "a", "b", "c", 15, 10), "too small: no mark, no hit");
+    }
+    /* the snapshot progress bar (0.5): shaded, the bar filled to the percent,
+     * on sizes from 1x1 up (the sanitizers: nothing outside the buffer) */
+    {
+        static const int sz[][2] = { { 640, 480 }, { 1024, 768 }, { 1920, 1080 }, { 3840, 2160 }, { 800, 1280 } };
+        for (int i = 0; i < 5; i++) {
+            int w = sz[i][0], h = sz[i][1];
+            uint32_t *q = malloc((size_t)w * (size_t)h * 4);
+            for (int pc = 0; pc <= 100; pc += 50) {
+                for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) q[(size_t)y * w + x] = sample(x, y, w, h);
+                ui_progress_overlay(q, w, h, "Saving snapshot... 50%", pc);
+                CHECK(q[0] == ui_pause_dim(sample(0, 0, w, h)), "%dx%d: corner shaded", w, h);
+                /* along the bar's middle row: the share of white inside the frame follows the percent */
+                int row = -1, x0 = (w - w * 3 / 5) / 2;
+                for (int y = h / 3; y < h && row < 0; y++)   /* the frame's top edge at the bar's left end */
+                    if (q[(size_t)y * w + x0] == 0xF2F2F2 && q[(size_t)y * w + x0 + w / 4] == 0xF2F2F2) row = y;
+                int k = h / 400 > 1 ? h / 400 : 1, bh = 14 * k;
+                if (bh > h / 6) bh = h / 6;
+                int mid = row + bh / 2, lit = 0, inner = w * 3 / 5 - 4 * k;
+                for (int x = x0 + 2 * k; row >= 0 && x < x0 + 2 * k + inner; x++) lit += q[(size_t)mid * w + x] == 0xF2F2F2;
+                CHECK(row >= 0 && lit >= inner * pc / 100 - 2 && lit <= inner * pc / 100 + 2,
+                      "%dx%d at %d%%: the bar filled %d of %d", w, h, pc, lit, inner);
+            }
+            if (dir && i == 1) {   /* build/vmwin-shots/progress-1024x768.ppm */
+                char f[300];
+                snprintf(f, sizeof f, "%s/progress", dir);
+                for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) q[(size_t)y * w + x] = sample(x, y, w, h);
+                ui_progress_overlay(q, w, h, "Saving snapshot... 42%", 42);
+                shot(q, w, h, f);
+            }
+            free(q);
+        }
+        static const int tiny[][2] = { {1, 1}, {2, 3}, {7, 5}, {40, 30}, {100, 20}, {20, 100}, {720, 1}, {1, 720} };
+        for (unsigned i = 0; i < sizeof tiny / sizeof tiny[0]; i++) {
+            int w = tiny[i][0], h = tiny[i][1];
+            uint32_t *q = malloc((size_t)w * (size_t)h * 4);
+            ui_progress_overlay(q, w, h, "Loading snapshot... 100%", 250);
+            ui_progress_overlay(q, w, h, NULL, -7);
+            free(q);
+            checks++;
+        }
+        ui_progress_overlay(NULL, 10, 10, "x", 5);
     }
     printf("%s: ui_pause.h: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
     return fails != 0;

@@ -392,6 +392,10 @@ for kind in raw vdi; do
     q $T read $L $L/m0
     strays $L
     q $T snap $L take C                                  # powered off: no state
+    # the VM window's Machine > Load snapshot list (0.5): by name, newest first, which hold a state
+    $T list $L > $L.list 2>&1 || { cat $L.list; fail "list: refused"; }
+    [ "$(cut -d' ' -f2- $L.list | tr '\n' ,)" = "disks C,state B,state A," ] || { cat $L.list; fail "list: not C B A, newest first"; }
+    rm -f $L.list
     qn $T livesnap $L $L/m0 restore C 5
     grep -q 'holds no running state' log || fail "live: a snapshot without a state restored"
     sa=$(sed -n '/^name = A$/,/^$/s/^state = //p' $L/snapshots.cfg | head -n 1)
