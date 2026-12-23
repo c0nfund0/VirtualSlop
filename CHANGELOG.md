@@ -15,6 +15,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+0.5.1 is the first release of the 0.5 series: it also holds everything in
+0.5.0 below, which was tagged but never released.
+
 ### Added
 - `snapshot check` on the control port says whether a snapshot can be taken
   now and, if not, what stands in the way and what to do. vslop-manager's
@@ -58,6 +61,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [0.5.0]
 
+Tagged (v0.5.0) but not released: its release build's tests failed on two
+bugs that 0.5.1 fixes (a snapshot save refused while the guest agent was in
+the middle of a message, and a virtio device that could stop interrupting
+the guest after a snapshot load). Use 0.5.1, which has all of this.
+
 ### Added
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
@@ -75,7 +83,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   "Plug the drive back in"), so a pause is not mistaken for a hang; a
   click on the mark resumes.
 - More host keys: `-host-key win` (the Windows key: the window takes it
-  before Windows does while it has the focus, so Win+P is vslop's) and
+  before Windows does while it has the focus; Win+P does not pause the VM
+  yet in 0.5, fixed in 0.6.0) and
   `-host-key ralt+rshift` (AltGr and Right Shift held together; each alone
   still types in the guest). Host+W and Input > Send the Windows key give
   the guest a Windows key. `rshift` gets a warning: a capital letter typed
