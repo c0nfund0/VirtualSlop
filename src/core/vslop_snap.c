@@ -213,6 +213,15 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     return 1;
 }
 int snap_build(SnapBuf *out) { return snap_build_ex(out, NULL, 1); }
+int snap_can_save(void)
+{
+    snap_err[0] = 0;
+    if (snap_hyperv_refused()) return 0;
+    LOCK();
+    int ok = snap_dev_lasting();
+    UNLOCK();
+    return ok;
+}
 
 /* 1 = something is at path, even a file vslop cannot open (held
  * exclusively, no read access): save never replaces it. */

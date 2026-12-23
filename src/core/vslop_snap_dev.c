@@ -78,15 +78,21 @@ int snap_dev_check(void)
         char why[300];
         if (!vfs_snap_ok(why, sizeof why)) return snap_fail("%s", why);
     }
-    if (usb_pass_attached())
-        return snap_fail("%d host USB device(s) attached (-usbdev): a real device's state cannot be saved; "
-                         "detach them first (usb detach BUSID)", usb_pass_attached());
     const char *why;
     if (g_vser && agent_busy(&why)) return snap_fail("%s; pause again when it has finished", why);
     if (vblk_busy(&why)) return snap_fail("%s; pause again in a moment", why);
-    if (vgpu_3d_active())
-        return snap_fail("a virtio-gpu 3D context or resource exists (-gpu3d on): the host GPU's state "
-                         "cannot be saved yet; shut the guest's 3D down (unload its driver) or start without -gpu3d");
+    return snap_dev_lasting();
+}
+/* The refusals that last while the guest runs on (snapshot check): not a
+ * command in flight, but what the machine holds - host USB devices, the
+ * guest's 3D state. 1 = none; else snap_err says what to do. */
+int snap_dev_lasting(void)
+{
+    if (usb_pass_attached())
+        return snap_fail("%d host USB device(s) attached (-usbdev): a real device's state cannot be saved; "
+                         "detach them first (usb detach BUSID)", usb_pass_attached());
+    char why[400];
+    if (!vgpu_snap_ok(why, sizeof why)) return snap_fail("%s", why);
     return 1;
 }
 

@@ -74,6 +74,15 @@ int vgpu_3d_active(void)
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id && vgpu.res[i].is3d && !vgpu.res[i].from2d) return 1;
     return 0;
 }
+int vgpu_snap_ok(char *why, size_t n)
+{
+    if (!vgpu_3d_active()) return 1;
+    snprintf(why, n, "the guest is using the 3D GPU (-gpu3d on; a desktop such as GNOME always does) and the "
+             "host GPU's state cannot be saved yet. To snapshot this VM, shut the guest down and take the snapshot "
+             "powered off, or turn 3D off (vslop-manager: Settings > Display > 3D acceleration; command line: "
+             "-gpu3d off) and start the VM again");
+    return 0;
+}
 static int vgpu_find_ctx(uint32_t id)
 {
     if (!id) return 0;

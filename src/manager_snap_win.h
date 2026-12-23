@@ -127,8 +127,36 @@ static DWORD WINAPI sn_worker(LPVOID p)
 /* it points at the window's own copy of the VM's entry: g_vms is freed
  * and read again by every list_refresh() (a VM that exits, the manager
  * activated again), which may happen while this window is open */
-typedef struct { VmItem *it, item; SnList l; int busy; char last[8192]; } SnWin;
+typedef struct { VmItem *it, item; SnList l; int busy; char last[8192]; char check[1400]; } SnWin;
 static SnWin g_sn;
+
+/* What stands in the way of a live snapshot, from the running VM itself
+ * (control "snapshot check", 0.5): asked when the window opens or comes to
+ * the front and after each action, so Take says why before it is clicked
+ * (owner's finding on 0.4.3: the guest's 3D in use). check "" = nothing,
+ * or not known (an older vslop, no answer): Take stays on and the VM's own
+ * refusal says it. */
+static const char *g_sn_check_fake;   /* --selftest: the VM's answer to "snapshot check" */
+static void sn_check(void)
+{
+    g_sn.check[0] = 0;
+    if (!sn_running(g_sn.it)) return;
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3], err[1400] = "";
+    int k;
+    if (g_sn_check_fake) {
+        k = strncmp(g_sn_check_fake, "ERR ", 4) ? 1 : 0;
+        snprintf(err, sizeof err, "%s", k ? "" : g_sn_check_fake + 4);
+    } else {
+        if (!sn_has_pipe(g_sn.it)) return;
+        w2u(vm_folder_name(g_sn.it), fname, sizeof fname);
+        mgr_attach_id(g_sn.it->vm.name[0] ? g_sn.it->vm.name : fname, id, sizeof id);
+        g_pipe_wait = 800;   /* the UI thread: a short wait */
+        k = ctl_pipe_ask(id, "snapshot check", NULL, 0, err, sizeof err);
+        g_pipe_wait = 5000;
+    }
+    static const char pre[] = "snapshot not possible now: ";
+    if (k == 0 && !strncmp(err, pre, sizeof pre - 1)) snprintf(g_sn.check, sizeof g_sn.check, "%s", err + sizeof pre - 1);
+}
 
 static void sn_info(HWND d);
 static void sn_fill_tree(HWND d)
@@ -203,6 +231,8 @@ static void sn_info(HWND d)
         o += snprintf(t + o, sizeof t - (size_t)o, "\r\nA snapshot holds the VM's disks (not CDs, not read-only disks) as they are when it is taken. "
                       "Taken while the VM runs, it holds the running machine too: restoring it goes back to that moment, running.\r\n");
     }
+    if (g_sn.check[0] && !g_sn.busy)
+        o += snprintf(t + o, sizeof t - (size_t)o, "\r\nTake is off: %s.\r\n", g_sn.check);
     if (g_sn.l.pending) o += snprintf(t + o, sizeof t - (size_t)o, "\r\nAn operation was interrupted; the next action finishes it.\r\n");
     if (g_sn.last[0] && o < (int)sizeof t) snprintf(t + o, sizeof t - (size_t)o, "\r\nLast action:\r\n%s", g_sn.last);
     /* the edit control wants \r\n */
@@ -221,13 +251,14 @@ static void sn_info(HWND d)
     static char why[400];
     if (g_sn.busy) snprintf(why, sizeof why, "Working...");
     else if (old) snprintf(why, sizeof why, "%s.", SN_OLD_VSLOP);
+    else if (run && g_sn.check[0]) snprintf(why, sizeof why, "Take is off: the running VM cannot be snapshotted now (why, and what to do: on the right).");
     else if (run && s && !s->state)
         snprintf(why, sizeof why, "The VM is running. \"%.100s\" was taken powered off (disks only): power the VM off to restore it. "
                  "Delete needs the VM powered off.", s->name);
     else if (run) snprintf(why, sizeof why, "The VM is running: Take and Restore include its running state. Delete needs the VM powered off.");
     else why[0] = 0;
     set_text8(d, IDC_SN_REASON, why);
-    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy && !old);
+    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy && !old && !(run && g_sn.check[0]));
     EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && !old && s && (!run || s->state));
     EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !g_sn.busy && s && !run);
     EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
@@ -284,6 +315,7 @@ static void sn_done(HWND d, SnJob *j)
         k += l; p += l;
     }
     g_sn.last[k] = 0;
+    sn_check();
     if (g_selftest) say("snapshot command: exit %ld: %s", j->code, g_sn.last);
     if (j->code != 0) ask(d, MB_ICONWARNING, "%s", g_sn.last[0] ? g_sn.last : "vslop -snapshot failed.");
     free(j);
@@ -413,10 +445,15 @@ static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         u2w(t, wt, MGR_NAME + 40);
         SetWindowTextW(d, wt);
         ui_explorer_theme(GetDlgItem(d, IDC_SN_TREE));
+        g_sn.check[0] = 0;
+        sn_check();
         sn_layout(d);
         sn_fill_tree(d);
         return TRUE;
     }
+    case WM_ACTIVATE:   /* back to the front: the guest may have started (or stopped) its 3D meanwhile */
+        if (LOWORD(w) != WA_INACTIVE && !g_sn.busy && g_sn.it) { sn_check(); sn_info(d); }
+        break;
     case WM_SIZE: sn_layout(d); return TRUE;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mm = (MINMAXINFO *)l;

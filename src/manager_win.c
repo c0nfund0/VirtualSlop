@@ -5002,6 +5002,27 @@ static int selftest(const wchar_t *libarg)
                    (!sel || !IsWindowEnabled(GetDlgItem(sd, IDC_SN_RESTORE))) && strstr(why, "running") && strstr(why, "powered off"),
                    "while the VM runs: Take on, Delete off (and Restore of a powered-off snapshot), and why: %s", why);
                 join_w(p, lib, L"snapshots-running.bmp"); save_bmp(sd, p);
+                /* the VM says a snapshot is not possible now (its 3D in use): Take off before
+                 * a click, and the VM's reason with what to do in the right pane (0.5) */
+                g_sn_check_fake = "ERR snapshot not possible now: the guest is using the 3D GPU (-gpu3d on) and its "
+                                  "state cannot be saved yet. To snapshot this VM, turn 3D off";
+                sn_check();
+                sn_info(sd);
+                get_text8(sd, IDC_SN_REASON, why, sizeof why);
+                {
+                    static char inf[16000];
+                    get_text8(sd, IDC_SN_INFO, inf, sizeof inf);
+                    ST(!IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && strstr(why, "Take is off") &&
+                       strstr(inf, "Take is off: the guest is using the 3D GPU") && strstr(inf, "turn 3D off"),
+                       "the VM cannot be snapshotted now: Take off, and why: %s / %s", why, inf);
+                }
+                join_w(p, lib, L"snapshots-check.bmp"); save_bmp(sd, p);
+                g_sn_check_fake = "OK snapshot possible";
+                sn_check();
+                sn_info(sd);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)), "possible again: Take on");
+                g_sn_check_fake = NULL;
+                g_sn.check[0] = 0;
                 if (g_sn_vslop[0]) {
                     /* the take goes to "vslop snapshot DIR take": vslop.exe asks the VM it finds
                      * running (running.pid: this process) through its control pipe - none here */

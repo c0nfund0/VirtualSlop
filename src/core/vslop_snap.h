@@ -82,6 +82,10 @@ extern const char *g_snapdir;
 int snap_path(const char *name, size_t n, char *out, size_t outn);
 int snap_name_ok(const char *s, size_t n);   /* a bare file name, as above (capture.h uses it too) */
 int snap_build(SnapBuf *out);
+/* 1 = nothing that lasts stands in the way of a save now (no pause
+ * needed; a command in flight is not looked at); 0 = snap_err says why
+ * and what to do. The control port's `snapshot check`. */
+int snap_can_save(void);
 int snap_exists(const char *path);
 int snap_save_ex(const char *path, const CpuState *cpus);
 int snap_save(const char *path);

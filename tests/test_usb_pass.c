@@ -802,6 +802,7 @@ int main(int argc, char **argv)
     loopback_test(logf);
 
     CHECK(!snap_dev_check(), "snapshot refused while host devices are attached");
+    CHECK(!snap_dev_lasting() && strstr(snap_err, "usb detach"), "snapshot check says so too: %s", snap_err);
 
     /* detach and attach at run time */
     char msg[600];
