@@ -65,6 +65,7 @@
 #ifndef VSLOP_CTL_CONTROL_H
 #define VSLOP_CTL_CONTROL_H
 #include "core/base.h"
+#include "bios/bios_disk.h"   /* Disk: ctl_cdrom_drive() */
 #define CTL_API        1             /* the protocol's version (docs/CONTROL_API.md) */
 #define CTL_LINE_MAX   4096          /* longest command line */
 #define CTL_TOKEN_MAX  128
@@ -220,6 +221,17 @@ void ctl_start(void);
  * DSNAP_SAVED, then power off. 1 = saved (vslop is switching off); 0 =
  * refused, msg says why, the machine runs on as before. */
 int ctl_savestate(char *msg, size_t msgn);
+/* The CD drive's disc (0.5: `cdrom ...` here, the window's Devices >
+ * Insert Guest Tools CD / Eject CD). Any thread, the lock NOT held.
+ * ctl_cdrom_drive(): the drive changed - the -cdrom drive, else the
+ * -guest-tools one; with tools the -guest-tools drive first - or NULL
+ * (the machine has no CD drive: none is added while it runs).
+ * ctl_cdrom_insert(): path (a file the user picked, trusted; NULL with
+ * tools: the bundled vslop-tools.iso) into that drive, read-only;
+ * ctl_cdrom_eject(): the drive empty. 1 = done; msg says what or why. */
+Disk *ctl_cdrom_drive(int tools);
+int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn);
+int ctl_cdrom_eject(char *msg, size_t msgn);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */

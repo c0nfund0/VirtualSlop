@@ -3272,6 +3272,12 @@ static void win_cmd(HWND h, int cmd)
     case VMC_KBD_TOGGLE: kbd_layout_set(h, !g_kbd_fi); win_note("typing layout: %s", g_kbd_fi ? "Finnish/Swedish" : "US"); break;
     case VMC_RELEASE_MOUSE: mouse_grab(h, 0); break;
     case VMC_SEND_WIN: win_key_event(0x5B, 1, 1); win_key_event(0x5B, 1, 0); break;   /* Host+W */
+    case VMC_CD_TOOLS: case VMC_CD_EJECT: {   /* the CD drive's disc (control.c) */
+        char msg[1500];
+        if (cmd == VMC_CD_TOOLS) ctl_cdrom_insert(1, NULL, msg, sizeof msg);
+        else ctl_cdrom_eject(msg, sizeof msg);
+        win_note("%s", msg);
+        break; }
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
@@ -3292,6 +3298,7 @@ static void win_state(VmwState *s)
     s->savestate = cfg_file && drive_writable(0);
     s->recording = host_record_active();
     s->usb = g_usb;
+    s->cdrom = ctl_cdrom_drive(0) != NULL;
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
 static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }

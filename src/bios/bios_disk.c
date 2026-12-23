@@ -75,6 +75,43 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
     d->present = 1;
     return 1;
 }
+/* ------------------------------------------------- CD disc changes */
+int cd_media_open(Disk *nd, const char *path, char *err, size_t errn)
+{
+    memset(nd, 0, sizeof *nd);
+    int ro = 0;
+    if (!host_open(&nd->h, path, 0, &ro)) { snprintf(err, errn, "cannot open the disc image%s", host_open_why(ro)); return 0; }
+    uint64_t n = host_size(nd->h) / 2048;
+    /* READ CAPACITY gives the last sector in 32 bits; an empty file is no disc */
+    if (!n || n > 0xFFFFFFFFull) {
+        host_close(nd->h);
+        snprintf(err, errn, "not a CD image: %s", n ? "larger than 8 TB" : "smaller than one 2048-byte sector");
+        return 0;
+    }
+    size_t k = strlen(path) + 1;
+    if (!(nd->path = (char *)malloc(k))) { host_close(nd->h); snprintf(err, errn, "out of memory"); return 0; }
+    memcpy(nd->path, path, k);
+    nd->nsec = n; nd->ssz = 2048; nd->ro = 1; nd->present = 1;
+    return 1;
+}
+int cd_media_swap(Disk *d, const Disk *nd, Disk *old)
+{
+    memset(old, 0, sizeof *old);
+    if ((d != &cd && d != &tools_cd) || !d->drive || d->vdi) return 0;
+    int drive = d->drive, serial = d->serial;
+    unsigned gen = d->media_gen + 1;
+    *old = *d;
+    if (nd) *d = *nd; else memset(d, 0, sizeof *d);
+    d->drive = drive; d->serial = serial; d->media_gen = gen;
+    return 1;
+}
+void cd_media_close(Disk *old)
+{
+    if (!old->present) return;
+    host_close(old->h);
+    free(old->path);
+    memset(old, 0, sizeof *old);
+}
 void hd_geom(Disk *d)
 {
     d->heads = 16; d->spt = 63;

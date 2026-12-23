@@ -16,6 +16,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Changing the CD while the VM runs: the VM window's Devices > Insert
+  Guest Tools CD and Eject CD, and the control port's `cdrom`, `cdrom
+  insert tools|FILE.iso` and `cdrom eject`. The guest sees the change as
+  from a real drive (unit attention, media events, "no medium"). Needs a
+  CD drive from the start (`-cdrom` or `-guest-tools`).
 - The VM window's host key can be another key than Right Ctrl, for
   laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
   (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The

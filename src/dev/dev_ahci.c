@@ -274,6 +274,7 @@ static int64_t ahci_atapi_xfer(int pi, AtaChan *c, const uint8_t *t, int prdtl)
     uint64_t base = c->pk_lba * 2048 + c->pk_pos;
     for (uint64_t done = 0; done < total; ) {
         if (done && ahci_yield(pi)) return AHCI_XFER_GONE;
+        if (c->pk_gen != dk->media_gen) return -1;   /* the disc changed while the lock was let go */
         uint64_t off = base + done, n = total - done;
         if (n > AHCI_CHUNK) n = AHCI_CHUNK;
         uint64_t s0 = off / 2048, s1 = (off + n + 2047) / 2048;
@@ -660,12 +661,13 @@ static void ahci_pci_add(void)
         p->ch.irq = 0;
     }
     ahci.p[0].ch.d[0].disk = hd.present && hd_bus() == HD_BUS_AHCI ? &hd : NULL;
-    if (cd.present && ahci_has_disks()) { ahci.p[1].ch.d[0].disk = &cd; ahci.p[1].ch.d[0].atapi = 1; }
-    if (tools_cd.present && ahci_has_disks()) { ahci.p[2].ch.d[0].disk = &tools_cd; ahci.p[2].ch.d[0].atapi = 1; }   /* -guest-tools */
+    if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[1].ch.d[0], &cd);
+    if (tools_cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[2].ch.d[0], &tools_cd);   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) {   /* -drive's extras (disk/drives.h) */
         int atapi = 0;
         Disk *x = drive_at(HD_BUS_AHCI, i, &atapi);
-        if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = atapi; }
+        if (x && atapi) atapi_attach(&ahci.p[i].ch.d[0], x);
+        else if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = 0; }
     }
     for (int i = 0; i < AHCI_PORTS; i++) ahci.p[i].ch.d[0].mult = 16;
     ahci_hba_reset();

@@ -1734,6 +1734,18 @@ docs/guide.html, "Guest tools disc". The install script ran in Windows 11
 agent (it opens the agent's port to the desktop user, which takes effect
 at the next start).
 
+**Changing the disc while the VM runs** (0.5). The VM window's Devices >
+Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
+drive of a running VM (also Host+D, in the Linux SDL window too), and
+Devices > Eject CD takes the disc out; the
+control port does the same with `cdrom insert tools`, `cdrom insert
+FILE.iso` (a bare name in the VM's folder or `-snapdir`) and `cdrom
+eject` (docs/CONTROL_API.md "CD drive"). The guest sees a disc change as
+with a real drive (Linux reads the new disc at its next open; Windows
+shows it in Explorer). A VM needs a CD drive from its start for this
+(`-cdrom FILE` or `-guest-tools`): none is added while it runs, and the
+menu items are greyed without one.
+
 ### Moving Windows to virtio-blk
 
 `-hd-bus virtio` gives the guest a virtio-blk disk instead of a SATA one.

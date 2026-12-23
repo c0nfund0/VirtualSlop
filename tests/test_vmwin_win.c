@@ -37,7 +37,8 @@ static int ran[VMC_COUNT], guest_keys, last_guest_vk, st_paused, st_crashed, st_
 static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
-static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; }
+static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
+static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom; }
 /* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
 static char usb_here_ids[4][32];
 static int plugs, plug_attach, plug_fail;
@@ -408,6 +409,28 @@ int main(int argc, char **argv)
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_CHECKED), "Pause unchecked when running");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_SEND_FILES), MF_BYCOMMAND) & MF_GRAYED), "agent: Send files there");
+    /* Devices > Insert Guest Tools CD / Eject CD (0.5): greyed, saying why, without a CD drive */
+    {
+        wchar_t ct[160];
+        GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
+        CHECK(!wcscmp(ct, L"Insert &Guest Tools CD\tRight Ctrl+D"), "tools CD item: %ls", ct);
+        CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
+              !(GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED), "CD drive: Insert/Eject there");
+        st_cdrom = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
+        CHECK((GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
+              (GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) && wcsstr(ct, L"no CD drive"),
+              "no CD drive: greyed, says why (%ls)", ct);
+        st_cdrom = 1;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED), "CD drive again: enabled");
+        int b0 = ran[VMC_CD_TOOLS], b1 = ran[VMC_CD_EJECT];
+        cmd(h, VMC_CD_TOOLS);
+        cmd(h, VMC_CD_EJECT);
+        CHECK(ran[VMC_CD_TOOLS] == b0 + 1 && ran[VMC_CD_EJECT] == b1 + 1, "Insert/Eject CD routed");
+        ran[VMC_CD_TOOLS] = b0; ran[VMC_CD_EJECT] = b1;   /* the "unknown ids" count below is the plain list's */
+    }
 
     /* WM_COMMAND -> the command, for every command vslop.c carries out */
     static const int plain[] = { VMC_PAUSE, VMC_POWER_BUTTON, VMC_SNAP_SAVE, VMC_SNAP_LOAD, VMC_CAD, VMC_PASTE,

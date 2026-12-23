@@ -25,6 +25,7 @@
 typedef struct VmOpts {
     const char *hda, *fda, *cdrom, *kernel, *initrd, *append, *bios;
     const char *tools_iso;   /* -guest-tools: the disc's file, NULL without */
+    const char *tools_default;   /* the bundled guest tools disc (vslop-tools.iso beside vslop), for `cdrom insert tools` */
     int ram_given;           /* -m was given (else -kernel picks its default) */
     int noapic;              /* -noapic: PIC only */
     int nested;              /* VT-x/AMD-V for the guest: only with -nested [on] (off by

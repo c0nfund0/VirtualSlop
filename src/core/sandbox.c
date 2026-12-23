@@ -7,6 +7,8 @@
 #include "dev/dev_virtiofs.h"
 #include "ctl/agent.h"
 #include "net/net_dnsctl.h"
+#include "core/options.h"     /* vm_opts.tools_default */
+#include "bios/bios_disk.h"   /* the CD drives */
 
 const char *g_sandbox_lite;
 SbxPath *sbx_paths;
@@ -71,6 +73,9 @@ void sandbox_collect(void)
     const char *ad = agent_sandbox_dir(&rw);
     if (ad) sandbox_add(ad, SBX_READ | SBX_DIR | (rw ? SBX_WRITE | SBX_CREATE : 0));
     ndc_sandbox();   /* dns-hosts= files, read again by `dns reload` */
+    /* `cdrom insert tools` (control.c): the bundled guest tools disc, if there is one */
+    if ((cd.drive || tools_cd.drive) && vm_opts.tools_default && host_path_exists(vm_opts.tools_default))
+        sandbox_add(vm_opts.tools_default, SBX_READ);
 }
 
 void sandbox_note(const char *fmt, ...)

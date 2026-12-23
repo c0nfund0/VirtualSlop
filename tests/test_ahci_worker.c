@@ -146,6 +146,7 @@ static void machine_up(const char *dir)
     if (!disk_open(&hd, g_img, 1, 512)) die("open disk");
     hd_geom(&hd);
     if (!disk_open(&cd, g_iso, 0, 2048)) die("open cd");
+    cd.drive = 1;
     LOCK();
     legacy_devices_register();
     CHECK(ahci.wk_evt != NULL, "the worker started");

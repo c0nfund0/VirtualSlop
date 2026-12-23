@@ -298,6 +298,11 @@ static void sdl_cmd(int cmd)
         break;
     case VMC_RELEASE_MOUSE: sdl_grab(0); break;
     case VMC_SEND_WIN: sdl_guest_key(0x5B, 1, 1); sdl_guest_key(0x5B, 1, 0); break;   /* Host+W */
+    case VMC_CD_TOOLS: {   /* Host+D: the guest tools disc into the CD drive (control.c) */
+        char msg[1500];
+        ctl_cdrom_insert(1, NULL, msg, sizeof msg);
+        fprintf(stderr, "vslop: %s\r\n", msg);   /* names only vslop's own disc */
+        break; }
     case VMC_FULLSCREEN: {
         int fs = (SDL_GetWindowFlags(sdl.win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
         SDL_SetWindowFullscreen(sdl.win, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);

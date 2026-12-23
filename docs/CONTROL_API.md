@@ -143,6 +143,27 @@ words after it are for people and may change.
 | `clipboard set TEXT` | 0.2 | `OK clipboard sent (N bytes)`: TEXT (escapes as `keys`) onto the guest's clipboard |
 | `drop NAME` | 0.2 | `OK queued NAME`: sends file NAME (a bare name in the `-agent-dir` folder) to the guest |
 
+### CD drive
+
+| Command | Since | Reply |
+|---|---|---|
+| `cdrom` | 0.5 | `OK cdrom NAME` (the disc's file name) or `OK cdrom empty`; `ERR ...` when the machine has no CD drive |
+| `cdrom insert tools` | 0.5 | `OK ...`: the bundled guest tools disc (`vslop-tools.iso` beside vslop) into the CD drive |
+| `cdrom insert FILE` | 0.5 | `OK ...`: FILE, a bare file name ending in `.iso` in the VM's folder (`-config`) or else the `-snapdir` folder (the working folder by default), into the CD drive. Never a path: a client cannot read other host files through the guest |
+| `cdrom eject` | 0.5 | `OK ...`: the drive empty (it stays; the guest sees no disc) |
+
+The drive is the `-cdrom` one, else the `-guest-tools` one (`cdrom insert
+tools` prefers the `-guest-tools` drive). No drive is added while the
+machine runs: without `-cdrom` or `-guest-tools` every form answers `ERR`.
+The disc is opened read-only, as `-cdrom`'s, as a raw image (not a
+VirtualBox `.vdi`). The guest sees the change as a real drive reports it:
+the next ATAPI command fails once with UNIT ATTENTION (medium may have
+changed), GET EVENT STATUS NOTIFICATION reports NewMedia or MediaRemoval,
+and with no disc TEST UNIT READY and reads fail with NOT READY (medium not
+present). A refused insert leaves the old disc in. Snapshots record which
+disc size the drive held: one taken after a change loads only with the
+same disc in (`ERR` says which).
+
 ### Host USB devices (USB/IP)
 
 | Command | Since | Reply |
