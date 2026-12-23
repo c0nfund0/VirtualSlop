@@ -82,6 +82,10 @@ extern const char *g_snapdir;
 int snap_path(const char *name, size_t n, char *out, size_t outn);
 int snap_name_ok(const char *s, size_t n);   /* a bare file name, as above (capture.h uses it too) */
 int snap_build(SnapBuf *out);
+/* 1 = nothing that lasts stands in the way of a save now (no pause
+ * needed; a command in flight is not looked at); 0 = snap_err says why
+ * and what to do. The control port's `snapshot check`. */
+int snap_can_save(void);
 int snap_exists(const char *path);
 int snap_save_ex(const char *path, const CpuState *cpus);
 int snap_save(const char *path);
@@ -96,6 +100,13 @@ int snap_open(const char *path, SnapFile *sf);
 int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus);
 int snap_load_ram(const SnapFile *sf);
 void snap_close(SnapFile *sf);
+/* The snapshot being written or read now, for the windows' progress bar
+ * (0.5): SNAP_PROG_SAVE or SNAP_PROG_LOAD with *pct the share of the
+ * file's bytes written or read so far (0..100; a save's device sections
+ * are built first, at 0), or SNAP_PROG_NONE. Any thread may ask; the one
+ * saving or loading sets it (snap_save_ex(), snap_open() to snap_close()). */
+enum { SNAP_PROG_NONE, SNAP_PROG_SAVE, SNAP_PROG_LOAD };
+int snap_progress(int *pct);
 /* Live snapshots (disk/disk_snap.h dsnap_live()): the state file of a
  * snapshot in the VM's snapshots.cfg holds section DSN0, its link - the
  * snapshot's id and "{UUID}" of the file's name. snap_link_set() before

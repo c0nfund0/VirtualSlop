@@ -459,6 +459,8 @@ static const char CTL_HELP[] =
     "  snapshot load NAME     back to that state (same options and disks; refused, unchanged, if not)\n"
     "                         both need the machine paused; after load it stays paused until resume\n"
     "                         (a -config VM with a disk it writes: they hold the disks too)\n"
+    "  snapshot check         can a snapshot be taken now? OK, or ERR with what stands in the way and\n"
+    "                         what to do (3D in use, host USB devices, -hyperv; no pause needed)\n"
     "  snapshot take NAME [NOTE]  disk snapshot NAME with the running state (-config VM); pauses for it\n"
     "  snapshot restore NAME [KEEP]  disks and machine back to NAME (KEEP: the current state kept first);\n"
     "                         NAME, NOTE, KEEP with %XX for a space, % or line break; runs on if it ran\n"
@@ -1415,10 +1417,17 @@ static void ctl_cmd_snapshot(CtlConn *c, const char *p)
     size_t wn, an, xn;
     const char *w = ctl_word(&p, &wn);
     if (ctl_is(w, wn, "take") || ctl_is(w, wn, "restore")) { ctl_cmd_dsnap(c, ctl_is(w, wn, "restore"), p); return; }
+    if (ctl_is(w, wn, "check")) {   /* 0.5: can a snapshot be taken now? (the manager says why before a click) */
+        ctl_word(&p, &xn);
+        if (xn) { ctl_reply(c, "ERR snapshot check (no arguments)"); return; }
+        if (snap_can_save()) ctl_reply(c, "OK snapshot possible");
+        else ctl_reply(c, "ERR snapshot not possible now: %s", snap_err);
+        return;
+    }
     const char *a = ctl_word(&p, &an);
     ctl_word(&p, &xn);
     int load = ctl_is(w, wn, "load");
-    if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME, or take|restore NAME"); return; }
+    if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME, take|restore NAME, or check"); return; }
     char msg[700];
     int ok = ctl_snapshot(load, a, an, msg, sizeof msg);
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);

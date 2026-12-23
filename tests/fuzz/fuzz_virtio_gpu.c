@@ -21,12 +21,21 @@
  *   8  the window: u8 what, u32 a, b - ask for an a x b display
  *      (vgpu_request_size()), or the host pointer at a, b on or off
  *   9  draw the screen as a window would, and take the dirty area
+ *  10  SUBMIT_3D: u8 context, u32 length, that many stream bytes
+ *  11  the host 3D backend appears or disappears
+ *  12  a live snapshot with 3D (VGP1, docs/GPU3D_SNAPSHOTS.md), when the
+ *      device allows one: saved, the copy checked with u8 count bytes
+ *      changed (u16 offset, u8 xor each), then the original loaded
+ *  13  u16 length, that many bytes: into a fresh 3D record
+ *      (dev/vgpu_replay.h), whose replay stream must pass the load check,
+ *      and checked as a VGP1 section body
  * The driver takes the EDID feature, so GET_EDID is answered.
  *
  * Checked besides ASan/UBSan: the host memory accounted never passes the
  * budget, and after the final reset it is back to 0 with no resource left.
  */
 #include "../control_stub.h"
+#include "dev/vgpu_replay.h"
 
 static uint64_t bar;
 static uint64_t qdesc[2] = { 0x100000, 0x110000 }, qavail[2], qused[2];
@@ -132,11 +141,22 @@ static int fz_transfer(uint32_t c, uint32_t r, int to_host, uint32_t x, uint32_t
 static int fz_submit(uint32_t c, const void *cmds, uint32_t bytes) { (void)c; return cmds && !(bytes & 3u) ? 0 : -1; }
 static int fz_read_rect(uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
 { (void)r; (void)x; (void)y; if (dst) memset(dst, 0x40, (size_t)w * h * 4); return 0; }
+/* a snapshot's read-back and upload: buf must hold the rows asked for */
+static int fz_res_io(uint32_t r, int write, uint32_t lvl, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h,
+                     uint32_t d, uint32_t st, uint32_t ls, void *buf, size_t len)
+{
+    (void)r; (void)lvl; (void)x; (void)y; (void)z; (void)w; (void)ls;
+    if (!buf || !len || d != 1 || (uint64_t)st * h > len) abort();
+    volatile uint8_t *b = (volatile uint8_t *)buf;
+    if (write) { uint8_t t = b[0]; t = b[len - 1]; (void)t; }
+    else memset(buf, 0x3C, len);
+    return 0;
+}
 static const Gpu3dBackend fuzz_gpu3d = {
     fz_capset_count, fz_capset_info, fz_capset,
     fz_ctx_create, fz_ctx_destroy, fz_res_create, fz_res_unref,
     fz_res_attach, fz_res_detach,
-    fz_attach, fz_detach, fz_transfer, fz_submit, fz_read_rect,
+    fz_attach, fz_detach, fz_transfer, fz_submit, fz_read_rect, fz_res_io,
 };
 
 static const uint8_t *p, *end;
@@ -181,7 +201,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint8_t b[600];
     static uint32_t px[1280 * 800];
     for (int ops = 0; more(1) && ops < 200; ops++) {
-        switch (g8() % 12) {
+        switch (g8() % 14) {
         case 0: {
             uint32_t type = types[g8() % (sizeof types / sizeof types[0])];
             uint32_t len = g8(), cap = g8();
@@ -249,6 +269,52 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 post(0, aa, ll, ff, 3);
             }
             break; }
+        case 12: {   /* a live snapshot with 3D state, while small (contents are read back whole) */
+            char why[400];
+            uint8_t nflip = g8() & 7;
+            uint16_t off[8]; uint8_t x[8];
+            for (int i = 0; i < nflip; i++) { off[i] = g16(); x[i] = g8() | 1; }
+            if (!vgpu_3d_active() || vgpu.mem3d_used > (1u << 20) || !vgpu_snap_ok(why, sizeof why)) break;
+            SnapBuf sb = { 0 };
+            snap_save_bad = 0;
+            snap_save_vgpu(&sb);
+            if (!sb.p) break;
+            if (snap_save_bad || sb.n < 12) { free(sb.p); break; }
+            uint8_t *c = (uint8_t *)malloc(sb.n);
+            if (c) {
+                memcpy(c, sb.p, sb.n);
+                for (int i = 0; i < nflip; i++) c[12 + off[i] % (sb.n - 12)] ^= x[i];
+                SnapRd t = { c, sb.n, 12, 0 };
+                (void)snap_load_vgpu1(&t, 0);
+                free(c);
+            }
+            SnapRd rd = { sb.p, sb.n, 12, 0 };
+            if (!snap_load_vgpu1(&rd, 0)) abort();   /* what this device saved, it loads */
+            rd.i = 12; rd.bad = 0;
+            if (!snap_load_vgpu1(&rd, 1)) abort();
+            free(sb.p);
+            break; }
+        case 13: {   /* raw bytes: the recorder, the replay stream's load check, a VGP1 body */
+            uint32_t n = g16() % 2048;
+            static uint32_t raw[512];
+            memset(raw, 0, sizeof raw);
+            for (uint32_t i = 0; i < n && more(1); i++) ((uint8_t *)raw)[i] = g8();
+            VgpuRp *r = vrp_new();
+            if (!r) break;
+            vrp_record(r, raw, n / 4);
+            vrp_res_gone(r, raw[0] & 15);
+            char why[200];
+            if (vrp_ok(r, why, sizeof why)) {
+                uint32_t sbn;
+                uint32_t *st = vrp_stream(r, &sbn);
+                if (st && !vrp_stream_check((const uint8_t *)st, sbn)) abort();   /* a stream we make, we load */
+                free(st);
+            }
+            vrp_free(r);
+            (void)vrp_stream_check((const uint8_t *)raw, n & ~3u);
+            SnapRd t = { (const uint8_t *)raw, n, 0, 0 };
+            (void)snap_load_vgpu1(&t, 0);
+            break; }
         case 11:   /* the host backend appears or disappears: vgpu_refresh_3d() */
             gpu3d_backend = gpu3d_backend ? NULL : (Gpu3dBackend *)&fuzz_gpu3d;
             vgpu_refresh_3d();
@@ -287,7 +353,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     pci_reset();          /* everything back: a machine reset frees all resources */
     pci_bios_place();
-    if (vgpu.mem_used) abort();
+    if (vgpu.mem_used || vrp_total()) abort();
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) abort();
     return 0;
 }

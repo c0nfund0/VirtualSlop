@@ -5,6 +5,7 @@
 #include "dev/dev_pci.h"
 #include "dev/dev_vga.h"
 #include "dev/dev_display.h"
+#include "dev/vgpu_replay.h"
 
 #define VGPU_MAX_ENTRIES  16384u
 #define VGPU_QSIZE        256
@@ -80,6 +81,12 @@ static int vgpu_find_ctx(uint32_t id)
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) if (vgpu.ctx[i] == id) return 1;
     return 0;
 }
+static uint32_t vgpu_ctx_slot(uint32_t id)   /* a context vgpu_find_ctx() found */
+{
+    uint32_t i;
+    for (i = 0; i < VGPU_MAX_CTX - 1 && vgpu.ctx[i] != id; i++) {}
+    return i;
+}
 
 /* The byte positions of a format's channels; 0 if not a format we take. */
 int vgpu_format(uint32_t fmt, VgpuRes *r)
@@ -116,6 +123,14 @@ static void vgpu_detach(VgpuRes *r)
 }
 void vgpu_free(VgpuRes *r)
 {
+    if (r->is3d) {   /* every context's record forgets it (vgpu_replay.h), and its attachments */
+        uint32_t slot = (uint32_t)(r - vgpu.res);
+        for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) {
+            if (!vgpu.ctx[s]) continue;
+            vgpu.ctx_att[s][slot / 8] &= (uint8_t)~(1u << (slot % 8));
+            vrp_res_gone(vgpu.rp[s], r->id);
+        }
+    }
     vgpu_detach(r);
     if (r->is3d && gpu3d_backend && gpu3d_backend->res_unref) gpu3d_backend->res_unref(r->id);
     if (r->is3d) vgpu.mem3d_used -= r->est;       /* the create-time reservation */
@@ -367,6 +382,10 @@ static uint32_t vgpu_cmd_ctx_create(VirtioDev *v, const uint8_t *q)
     if (s == VGPU_MAX_CTX) return VGPU_RESP_ERR_OUT_OF_MEMORY;
     if (gpu3d_backend->ctx_create(id, name, ci)) return VGPU_RESP_ERR_UNSPEC;
     vgpu.ctx[s] = id;
+    memcpy(vgpu.ctx_name[s], name, sizeof name);
+    memset(vgpu.ctx_att[s], 0, sizeof vgpu.ctx_att[s]);
+    vrp_free(vgpu.rp[s]);
+    vgpu.rp[s] = vrp_new();              /* NULL (out of memory): a snapshot is refused */
     return VGPU_RESP_OK_NODATA;
 }
 
@@ -377,6 +396,8 @@ static uint32_t vgpu_cmd_ctx_destroy(const uint8_t *q)
         if (vgpu.ctx[s] == id) {
             if (vgpu_3d_on()) gpu3d_backend->ctx_destroy(id);
             vgpu.ctx[s] = 0;
+            vrp_free(vgpu.rp[s]);
+            vgpu.rp[s] = NULL;
             return VGPU_RESP_OK_NODATA;
         }
     return VGPU_RESP_ERR_INVALID_CONTEXT_ID;
@@ -391,7 +412,14 @@ static uint32_t vgpu_cmd_ctx_res(const uint8_t *q, int attach)
     if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     if (!r->is3d) return VGPU_RESP_OK_NODATA;   /* Linux attaches its 2D framebuffer too: nothing to do */
     int rc = attach ? gpu3d_backend->ctx_attach_res(ctx, id) : gpu3d_backend->ctx_detach_res(ctx, id);
-    return rc ? VGPU_RESP_ERR_UNSPEC : VGPU_RESP_OK_NODATA;
+    if (rc) return VGPU_RESP_ERR_UNSPEC;
+    uint32_t s = vgpu_ctx_slot(ctx), slot = (uint32_t)(r - vgpu.res);
+    if (attach) vgpu.ctx_att[s][slot / 8] |= (uint8_t)(1u << (slot % 8));
+    else {           /* the context's kept state forgets it, as vrend's lookups do */
+        vgpu.ctx_att[s][slot / 8] &= (uint8_t)~(1u << (slot % 8));
+        vrp_res_gone(vgpu.rp[s], id);
+    }
+    return VGPU_RESP_OK_NODATA;
 }
 
 static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32_t bind, uint32_t w, uint32_t h,
@@ -417,7 +445,7 @@ static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32
         return VGPU_RESP_ERR_OUT_OF_MEMORY;
     memset(r, 0, sizeof *r);
     r->id = id; r->is3d = 1; r->w = w; r->h = h; r->depth = depth; r->array_size = arr; r->last_level = last;
-    r->target = target;
+    r->target = target; r->fmt3d = fmt; r->bind = bind; r->flags = fl; r->samples = ns;
     if (vgpu_format(fmt, r)) r->fmt = fmt;   /* the staging pixels are in its own format; 0: never on screen */
     r->est = bytes;
     vgpu.mem3d_used += bytes;
@@ -470,6 +498,10 @@ static uint32_t vgpu_cmd_submit3d(VirtioDev *v, const uint8_t *q, uint64_t qlen)
     if (!buf) return VGPU_RESP_ERR_OUT_OF_MEMORY;
     if (vio_read(v, &vgpu.chain, VGPU_HDR + 8, buf, size) != size) { free(buf); return VGPU_RESP_ERR_UNSPEC; }
     int rc = gpu3d_backend->submit(ctx, buf, size);
+    /* what lasts of it, for a snapshot (dev/vgpu_replay.h); buf is malloc'd, so word-aligned */
+    VgpuRp *rp = vgpu.rp[vgpu_ctx_slot(ctx)];
+    if (!rc) vrp_record(rp, (const uint32_t *)(const void *)buf, size / 4);
+    else vrp_broken(rp, "the renderer refused a command of it");
     free(buf);
     vgpu.submits++;
     vgpu.work += size;
@@ -658,6 +690,7 @@ static void vgpu_reset(VirtioDev *v)
     if (vgpu_3d_on())
         for (uint32_t i = 0; i < VGPU_MAX_CTX; i++)
             if (vgpu.ctx[i]) gpu3d_backend->ctx_destroy(vgpu.ctx[i]);
+    for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) { vrp_free(vgpu.rp[i]); vgpu.rp[i] = NULL; }
     memset(vgpu.ctx, 0, sizeof vgpu.ctx);
     vgpu.submits = 0;
     vgpu.mem3d_used = 0;
@@ -939,56 +972,248 @@ void virtio_gpu_register(void)
 
 /* ---------------------------------------------------------- snapshot
  * This device's section of a machine snapshot (src/core/vslop_snap.c,
- * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
-/* ---------------------------------------------------------- virtio-gpu
- * The transport, scanout, cursor and every resource with its pixels and
- * backing list (guest addresses, re-checked against guest RAM on load). */
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format.
+ *   VGP0  the transport, scanout, cursor and every resource with its
+ *         pixels and backing list (guest addresses, re-checked against
+ *         guest RAM on load) - every snapshot without 3D state;
+ *   VGP1  (0.6, docs/GPU3D_SNAPSHOTS.md) a layout version, VGP0's body
+ *         for the resources made without 3D, then every 3D resource as
+ *         created, its backing list and its contents read back from the
+ *         renderer, then every 3D context: id, debug name, the resources
+ *         attached to it and its replay stream (dev/vgpu_replay.h). An
+ *         older vslop finds no VGP0 and refuses the file ("incomplete"). */
+#define VGPU_SNAP1_LAYOUT 1u
+#define VGPU_BIND_STAGING (1u << 19)    /* VIRGL_BIND_STAGING: the contents are the guest's backing only */
+#define VGPU_TARGET_3D      3u
+#define VGPU_TARGET_1D_ARRAY 6u
+
+/* Bytes per pixel of a virgl format (virgl_hw.h's enum virgl_formats,
+ * 0..278): 1-32; 0x80 | n: a 4x4 block of n bytes (DXT, RGTC, LATC, BPTC,
+ * ETC); 0: not saved (YUV, ASTC, unknown). */
+static const uint8_t vgpu_fmt_bytes[279] = {
+    0, 4, 4, 4, 4, 2, 2, 2, 4, 1, 1, 1, 2, 2, 0, 0, 2, 4, 4, 4, /* 0 */
+    4, 4, 4, 1, 8, 16, 24, 32, 4, 8, 12, 16, 4, 8, 12, 16, 4, 8, 12, 16, /* 20 */
+    4, 8, 12, 16, 4, 8, 12, 16, 2, 4, 6, 8, 2, 4, 6, 8, 2, 4, 6, 8, /* 40 */
+    2, 4, 6, 8, 1, 2, 3, 4, 4, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 0, /* 60 */
+    0, 0, 1, 2, 3, 4, 0, 4, 8, 12, 16, 2, 4, 6, 8, 1, 2, 3, 4, 4, /* 80 */
+    4, 4, 4, 4, 4, 0x88, 0x88, 0x90, 0x90, 0x88, 0x88, 0x90, 0x90, 0x88, 0x88, 0x90, 0x90, 0, 0, 4, /* 100 */
+    2, 4, 2, 4, 4, 4, 8, 0, 4, 4, 1, 4, 4, 0, 4, 2, 4, 4, 8, 1, /* 120 */
+    4, 2, 2, 0x88, 0x88, 0x90, 0x90, 1, 1, 2, 1, 2, 2, 4, 2, 2, 2, 4, 2, 4, /* 140 */
+    4, 8, 4, 0, 0, 0, 0, 0, 1, 1, 2, 2, 4, 4, 4, 4, 4, 1, 2, 3, /* 160 */
+    4, 1, 2, 3, 4, 2, 4, 6, 8, 2, 4, 6, 8, 4, 8, 12, 16, 4, 8, 12, /* 180 */
+    16, 1, 1, 1, 2, 1, 1, 1, 2, 2, 2, 2, 4, 2, 2, 2, 4, 4, 4, 4, /* 200 */
+    8, 4, 4, 4, 8, 4, 0x88, 0, 0, 4, 4, 4, 4, 4, 8, 8, 8, 8, 8, 16, /* 220 */
+    16, 16, 2, 4, 4, 4, 8, 2, 2, 4, 4, 8, 8, 4, 2, 0x90, 0x90, 0x90, 0x90, 0, /* 240 */
+    0, 0, 4, 2, 2, 4, 4, 4, 4, 0x88, 0x88, 0x88, 0x88, 0x90, 0x90, 0x88, 0x88, 0x90, 0x90, /* 260 */
+};
+
+/* A 3D resource's contents as a snapshot keeps them: each piece (a level's
+ * layer or slice; a buffer whole) to fn, in order, with its box and size.
+ * Returns 1 and *total; 0 = not saved, why says why; -1 = fn refused.
+ * *has: 0 when no contents are kept (multisampled; staging, whose bytes
+ * are the guest's backing). Sizes in 64-bit, at most VGPU_SNAP3D_MAX. */
+typedef int (*VgpuPieceFn)(void *arg, const VgpuRes *r, uint32_t level, uint32_t z, uint32_t w, uint32_t h,
+                           uint32_t stride, uint32_t lstride, uint64_t bytes);
+static int vgpu_res_pieces(const VgpuRes *r, int *has, uint64_t *total, VgpuPieceFn fn, void *arg,
+                           char *why, size_t n)
+{
+    *has = 0; *total = 0;
+    if (r->samples > 1 || r->bind == VGPU_BIND_STAGING) return 1;
+    *has = 1;
+    if (r->target == VGPU_TARGET_BUFFER) {
+        *total = r->w;
+        return !fn || fn(arg, r, 0, 0, r->w, 1, r->w, r->w, r->w) ? 1 : -1;
+    }
+    if (r->target == VGPU_TARGET_1D_ARRAY || r->target > VGPU_TARGET_MAX) {
+        snprintf(why, n, "a texture of target %u", r->target);
+        return 0;
+    }
+    uint8_t fb = r->fmt3d < sizeof vgpu_fmt_bytes ? vgpu_fmt_bytes[r->fmt3d] : 0;
+    if (!fb) { snprintf(why, n, "a texture in format %u, which a snapshot cannot read back", r->fmt3d); return 0; }
+    uint32_t bw = fb & 0x80 ? 4 : 1, bb = fb & 0x7Fu;
+    for (uint32_t l = 0; l <= r->last_level; l++) {
+        uint32_t w = r->w >> l ? r->w >> l : 1, h = r->h >> l ? r->h >> l : 1;
+        uint32_t nz = r->target == VGPU_TARGET_3D ? (r->depth >> l ? r->depth >> l : 1) : r->array_size;
+        uint64_t stride = (uint64_t)((w + bw - 1) / bw) * bb, slice = stride * ((h + bw - 1) / bw);
+        if (slice * nz > VGPU_SNAP3D_MAX - *total) {
+            snprintf(why, n, "a texture of more than %llu MB", (unsigned long long)(VGPU_SNAP3D_MAX >> 20));
+            return 0;
+        }
+        for (uint32_t z = 0; z < nz; z++) {
+            *total += slice;
+            if (fn && !fn(arg, r, l, z, w, h, (uint32_t)stride, (uint32_t)slice, slice)) return -1;
+        }
+    }
+    return 1;
+}
+
+static int vgpu_res_attached(void *arg, uint32_t id)   /* a resource a context's kept state names */
+{
+    uint32_t s = *(const uint32_t *)arg;
+    const VgpuRes *r = vgpu_find(id);
+    if (!r || !r->is3d) return 0;
+    uint32_t slot = (uint32_t)(r - vgpu.res);
+    return vgpu.ctx_att[s][slot / 8] >> (slot % 8) & 1;
+}
+static const char vgpu_snap_todo[] = "shut the guest down and take the snapshot powered off, or turn 3D off "
+    "(vslop-manager: Settings > Display > 3D acceleration; command line: -gpu3d off) and start the VM again";
+/* 1 = the device's state can go into a snapshot; 0 = why says which case
+ * and what to do. The text names ids only, never the guest's own strings. */
+int vgpu_snap_ok(char *why, size_t n)
+{
+    if (!vgpu_3d_active()) return 1;
+    if (!vgpu_3d_on() || !gpu3d_backend->res_io) {
+        snprintf(why, n, "the guest is using the 3D GPU (-gpu3d on) and this vslop's renderer cannot save its state. To snapshot this VM now, %s",
+                 vgpu_snap_todo);
+        return 0;
+    }
+    char w[200];
+    for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) {
+        if (!vgpu.ctx[s]) continue;
+        if (!vrp_ok(vgpu.rp[s], w, sizeof w)) {
+            snprintf(why, n, "the guest's 3D context %u cannot be saved: %s. Try again in a moment; if it stays "
+                     "refused, %s", vgpu.ctx[s], w, vgpu_snap_todo);
+            return 0;
+        }
+        if (!vrp_res_refs(vgpu.rp[s], vgpu_res_attached, &s)) {
+            snprintf(why, n, "the guest's 3D context %u uses a resource it does not hold. Try again in a moment; "
+                     "if it stays refused, %s", vgpu.ctx[s], vgpu_snap_todo);
+            return 0;
+        }
+    }
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
+        const VgpuRes *r = &vgpu.res[i];
+        uint64_t b;
+        int has;
+        if (!r->id || !r->is3d) continue;
+        if (vgpu_res_pieces(r, &has, &b, NULL, NULL, w, sizeof w) != 1) {
+            snprintf(why, n, "the guest's 3D resource %u cannot be saved (%s). To snapshot this VM now, %s", r->id, w, vgpu_snap_todo);
+            return 0;
+        }
+        if (b > VGPU_SNAP3D_MAX - total) {
+            snprintf(why, n, "the guest's 3D resources hold more than %llu MB, the most a snapshot saves. To snapshot this VM now, %s",
+                     (unsigned long long)(VGPU_SNAP3D_MAX >> 20), vgpu_snap_todo);
+            return 0;
+        }
+        total += b;
+    }
+    return 1;
+}
+
+/* VGP0's body: the transport, display, cursor, and the resources (with
+ * only2d, those made without 3D: VGP1 keeps the others itself). */
+static void vgpu_save_body(SnapBuf *b, int only2d)
+{
+    snap_put_vio(b, &vgpu.v);
+    snap_pu32(b, vgpu.disp_w); snap_pu32(b, vgpu.disp_h);
+    snap_pu32(b, vgpu.so_res); snap_pu32(b, vgpu.so_x); snap_pu32(b, vgpu.so_y); snap_pu32(b, vgpu.so_w); snap_pu32(b, vgpu.so_h);
+    snap_pu8(b, (uint8_t)vgpu.cur_on);
+    snap_pu32(b, VGPU_CURSOR * VGPU_CURSOR);
+    for (int i = 0; i < VGPU_CURSOR * VGPU_CURSOR; i++) snap_pu32(b, vgpu.cur_px[i]);
+    snap_pu32(b, (uint32_t)vgpu.cur_x); snap_pu32(b, (uint32_t)vgpu.cur_y);
+    snap_pu32(b, (uint32_t)vgpu.cur_hx); snap_pu32(b, (uint32_t)vgpu.cur_hy);
+    uint32_t nres = 0;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id && !(only2d && vgpu.res[i].is3d);
+    snap_pu32(b, nres);
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
+        const VgpuRes *rs = &vgpu.res[i];
+        if (!rs->id || (only2d && rs->is3d)) continue;
+        snap_pu32(b, i); snap_pu32(b, rs->id); snap_pu32(b, rs->fmt); snap_pu32(b, rs->w); snap_pu32(b, rs->h);
+        if (rs->is3d) {   /* a 2D resource the renderer holds (vgpu_3d_active allowed no other): its pixels read back */
+            size_t bytes = (size_t)rs->w * rs->h * 4;
+            uint8_t *at = snap_reserve(b, bytes);   /* NULL: b dropped, as snap_put does; the caller sees it */
+            if (at && (!vgpu_3d_on() || gpu3d_backend->read_rect(rs->id, 0, 0, rs->w, rs->h, at))) {
+                if (rs->px) memcpy(at, rs->px, bytes);   /* no read-back: the last flushed picture */
+                else memset(at, 0, bytes);
+            }
+        } else
+            snap_put(b, rs->px, (size_t)rs->w * rs->h * 4);
+        snap_pu32(b, rs->nback);
+        for (uint32_t k = 0; k < rs->nback; k++) { snap_pu64(b, rs->back[k].addr); snap_pu64(b, rs->back[k].start); snap_pu32(b, rs->back[k].len); }
+    }
+}
+static int vgpu_piece_read(void *arg, const VgpuRes *r, uint32_t level, uint32_t z, uint32_t w, uint32_t h,
+                           uint32_t stride, uint32_t lstride, uint64_t bytes)
+{
+    SnapBuf *b = (SnapBuf *)arg;
+    uint8_t *at = snap_reserve(b, (size_t)bytes);
+    if (!at) return 0;
+    return !gpu3d_backend->res_io(r->id, 0, level, 0, 0, z, w, h, 1, stride, lstride, at, (size_t)bytes);
+}
+/* VGP1's 3D part. 0: something could not be read back (snap_err says what). */
+static int vgpu_save_3d(SnapBuf *b)
+{
+    uint32_t n3 = 0, nctx = 0;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) n3 += vgpu.res[i].id && vgpu.res[i].is3d;
+    snap_pu32(b, n3);
+    char why[160];
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
+        const VgpuRes *rs = &vgpu.res[i];
+        if (!rs->id || !rs->is3d) continue;
+        snap_pu32(b, i); snap_pu32(b, rs->id); snap_pu32(b, rs->target); snap_pu32(b, rs->fmt3d); snap_pu32(b, rs->bind);
+        snap_pu32(b, rs->w); snap_pu32(b, rs->h); snap_pu32(b, rs->depth); snap_pu32(b, rs->array_size);
+        snap_pu32(b, rs->last_level); snap_pu32(b, rs->samples); snap_pu32(b, rs->flags); snap_pu8(b, rs->from2d);
+        snap_pu32(b, rs->nback);
+        for (uint32_t k = 0; k < rs->nback; k++) { snap_pu64(b, rs->back[k].addr); snap_pu64(b, rs->back[k].start); snap_pu32(b, rs->back[k].len); }
+        int has;
+        uint64_t total;
+        if (vgpu_res_pieces(rs, &has, &total, NULL, NULL, why, sizeof why) != 1)
+            return snap_fail("virtio-gpu: 3D resource %u cannot be saved (%s)", rs->id, why);
+        snap_pu8(b, (uint8_t)has);
+        snap_pu64(b, total);
+        if (has && vgpu_res_pieces(rs, &has, &total, vgpu_piece_read, b, why, sizeof why) != 1)
+            return snap_fail("virtio-gpu: the renderer could not read 3D resource %u back (target %u, format %u)",
+                             rs->id, rs->target, rs->fmt3d);
+    }
+    for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) nctx += vgpu.ctx[s] != 0;
+    snap_pu32(b, nctx);
+    for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) {
+        if (!vgpu.ctx[s]) continue;
+        snap_pu32(b, vgpu.ctx[s]);
+        uint32_t nl = (uint32_t)strnlen(vgpu.ctx_name[s], 64);
+        snap_pu32(b, nl); snap_put(b, vgpu.ctx_name[s], nl);
+        uint32_t natt = 0;
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) natt += vgpu.ctx_att[s][i / 8] >> (i % 8) & 1;
+        snap_pu32(b, natt);
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.ctx_att[s][i / 8] >> (i % 8) & 1) snap_pu32(b, vgpu.res[i].id);
+        uint32_t sb = 0;
+        uint32_t *st = vgpu.rp[s] ? vrp_stream(vgpu.rp[s], &sb) : NULL;
+        if (!st) return snap_fail("virtio-gpu: out of memory for 3D context %u's state", vgpu.ctx[s]);
+        snap_pu32(b, sb);
+        snap_put(b, st, sb);
+        free(st);
+    }
+    return 1;
+}
+void snap_save_none(SnapBuf *out) { (void)out; }
 void snap_save_vgpu(SnapBuf *out)
 {
     SnapBuf b = { 0 };
-    snap_pu8(&b, (uint8_t)(g_vga_virtio != 0));
-    if (g_vga_virtio) {
-        LOCK();
-        snap_put_vio(&b, &vgpu.v);
-        snap_pu32(&b, vgpu.disp_w); snap_pu32(&b, vgpu.disp_h);
-        snap_pu32(&b, vgpu.so_res); snap_pu32(&b, vgpu.so_x); snap_pu32(&b, vgpu.so_y); snap_pu32(&b, vgpu.so_w); snap_pu32(&b, vgpu.so_h);
-        snap_pu8(&b, (uint8_t)vgpu.cur_on);
-        snap_pu32(&b, VGPU_CURSOR * VGPU_CURSOR);
-        for (int i = 0; i < VGPU_CURSOR * VGPU_CURSOR; i++) snap_pu32(&b, vgpu.cur_px[i]);
-        snap_pu32(&b, (uint32_t)vgpu.cur_x); snap_pu32(&b, (uint32_t)vgpu.cur_y);
-        snap_pu32(&b, (uint32_t)vgpu.cur_hx); snap_pu32(&b, (uint32_t)vgpu.cur_hy);
-        uint32_t nres = 0;
-        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
-        snap_pu32(&b, nres);
-        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
-            const VgpuRes *rs = &vgpu.res[i];
-            if (!rs->id) continue;
-            snap_pu32(&b, i); snap_pu32(&b, rs->id); snap_pu32(&b, rs->fmt); snap_pu32(&b, rs->w); snap_pu32(&b, rs->h);
-            if (rs->is3d) {   /* a 2D resource the renderer holds (vgpu_3d_active allowed no other): its pixels read back */
-                size_t bytes = (size_t)rs->w * rs->h * 4;
-                uint8_t *at = snap_reserve(&b, bytes);   /* NULL: b dropped, as snap_put does; the caller sees it */
-                if (at && (!vgpu_3d_on() || gpu3d_backend->read_rect(rs->id, 0, 0, rs->w, rs->h, at))) {
-                    if (rs->px) memcpy(at, rs->px, bytes);   /* no read-back: the last flushed picture */
-                    else memset(at, 0, bytes);
-                }
-            } else
-                snap_put(&b, rs->px, (size_t)rs->w * rs->h * 4);
-            snap_pu32(&b, rs->nback);
-            for (uint32_t k = 0; k < rs->nback; k++) { snap_pu64(&b, rs->back[k].addr); snap_pu64(&b, rs->back[k].start); snap_pu32(&b, rs->back[k].len); }
-        }
-        UNLOCK();
+    LOCK();
+    int with3d = g_vga_virtio && vgpu_3d_active();   /* snap_dev_check() allowed it: VGP1 */
+    if (with3d) {
+        snap_pu32(&b, VGPU_SNAP1_LAYOUT);
+        snap_pu8(&b, 1);
+        vgpu_save_body(&b, 1);
+        if (!vgpu_save_3d(&b)) snap_save_refuse();   /* the whole save fails, with snap_err's reason */
+    } else {
+        snap_pu8(&b, (uint8_t)(g_vga_virtio != 0));
+        if (g_vga_virtio) vgpu_save_body(&b, 0);
     }
-    snap_section(out, SNAP_T_VGPU, &b);
+    UNLOCK();
+    snap_section(out, with3d ? SNAP_T_VGP1 : SNAP_T_VGPU, &b);
 }
-/* After a snapshot load with -gpu3d on: every resource (a snapshot holds 2D
- * ones only) made in the renderer again, as RESOURCE_CREATE_2D makes it with
- * 3D on, its backing handed over and its pixels uploaded from it. A failure
- * leaves that resource without a picture (the guest redraws); logged. */
+/* After a snapshot load with -gpu3d on: every 2D resource (as an older
+ * snapshot or VGP1's 2D part holds them) made in the renderer again, as
+ * RESOURCE_CREATE_2D makes it with 3D on, its backing handed over and its
+ * pixels uploaded from it. A failure leaves that resource without a
+ * picture (the guest redraws); logged. */
 static void vgpu_snap_to_renderer(void)
 {
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
         VgpuRes *rs = &vgpu.res[i];
-        if (!rs->id) continue;
+        if (!rs->id || rs->is3d) continue;
         uint64_t est = (uint64_t)rs->w * rs->h * 4;
         if (est > VGPU_MEM3D_BUDGET - vgpu.mem3d_used ||
             gpu3d_backend->res_create(rs->id, VGPU_TARGET_2D, rs->fmt, VGPU_BIND_RENDER_TARGET, rs->w, rs->h, 1, 1, 0, 0,
@@ -997,6 +1222,7 @@ static void vgpu_snap_to_renderer(void)
             continue;
         }
         rs->is3d = 1; rs->from2d = 1; rs->target = VGPU_TARGET_2D; rs->depth = 1; rs->array_size = 1; rs->last_level = 0;
+        rs->fmt3d = rs->fmt; rs->bind = VGPU_BIND_RENDER_TARGET; rs->flags = VGPU_FLAG_Y_0_TOP; rs->samples = 0;
         rs->est = est;
         vgpu.mem3d_used += est;
         if (!rs->nback) continue;
@@ -1011,35 +1237,76 @@ static void vgpu_snap_to_renderer(void)
         if (rc) vlog(LOG_WARN, "virtio-gpu: snapshot load: resource %u: backing or upload failed\n", rs->id);
     }
 }
-int snap_load_vgpu(SnapRd *r, int apply)
+
+/* What a load parses before it changes anything. */
+typedef struct {
+    uint32_t id, natt, stn;
+    char name[65];
+    uint32_t att[VGPU_MAX_RES];
+    const uint8_t *st;              /* the replay stream, in the file */
+} VgpuLoadCtx;
+typedef struct {
+    VirtioDev t;
+    uint32_t cur[VGPU_CURSOR * VGPU_CURSOR];
+    VgpuRes res[VGPU_MAX_RES];
+    const uint8_t *data[VGPU_MAX_RES];   /* VGP1: a 3D resource's contents, in the file */
+    uint32_t dw, dh, so[5], cx, cy, hx, hy, nctx;
+    uint8_t con;
+    uint64_t mem, mem3d;
+    VgpuLoadCtx ctx[VGPU_MAX_CTX];
+} VgpuLoad;
+static void vgpu_load_free(VgpuLoad *L)
 {
-    uint8_t present;
-    if (!snap_gu8(r, &present)) return 0;
-    if (present != (g_vga_virtio != 0)) return snap_fail("the snapshot was taken with -vga %s; this machine has the other", present ? "virtio" : "std");
-    if (!present) return 1;
-    VirtioDev *t = (VirtioDev *)malloc(sizeof *t);
-    uint32_t *cur = (uint32_t *)malloc(VGPU_CURSOR * VGPU_CURSOR * 4);
-    VgpuRes *res = (VgpuRes *)calloc(VGPU_MAX_RES, sizeof *res);
-    int ok = t && cur && res;
-    uint32_t dw = 0, dh = 0, so[5] = { 0 }, ncur = 0, cx = 0, cy = 0, hx = 0, hy = 0, nres = 0;
-    uint8_t con = 0;
-    uint64_t mem = 0;
-    if (!ok) { snap_fail("out of memory"); goto out; }
-    ok = snap_get_vio(r, t, &vgpu.v) && snap_gu32(r, &dw) && snap_gu32(r, &dh) &&
-         snap_gu32(r, &so[0]) && snap_gu32(r, &so[1]) && snap_gu32(r, &so[2]) && snap_gu32(r, &so[3]) && snap_gu32(r, &so[4]) &&
-         snap_gu8(r, &con) && snap_gu32(r, &ncur) && ncur == VGPU_CURSOR * VGPU_CURSOR;
-    for (uint32_t i = 0; ok && i < ncur; i++) ok = snap_gu32(r, &cur[i]);
-    ok = ok && snap_gu32(r, &cx) && snap_gu32(r, &cy) && snap_gu32(r, &hx) && snap_gu32(r, &hy) &&
-         snap_gu32(r, &nres) && nres <= VGPU_MAX_RES && dw && dw <= VGPU_MAX_DIM && dh && dh <= VGPU_MAX_DIM;
+    if (!L) return;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) { free(L->res[i].px); free(L->res[i].back); }
+    free(L);
+}
+/* A backing list (count, then address, start, length each), into rs:
+ * every range in guest RAM, the starts contiguous. */
+static int vgpu_load_back(SnapRd *r, int apply, VgpuRes *rs, VgpuLoad *L)
+{
+    uint32_t nb;
+    if (!snap_gu32(r, &nb) || nb > VGPU_MAX_ENTRIES || (uint64_t)nb * sizeof(VgpuSeg) > VGPU_MEM_BUDGET - L->mem) return 0;
+    if (nb && apply) {
+        rs->back = (VgpuSeg *)malloc(nb * sizeof(VgpuSeg));
+        if (!rs->back) return snap_fail("out of memory");
+    }
+    uint64_t total = 0;
+    for (uint32_t s = 0; s < nb; s++) {
+        VgpuSeg sg;
+        if (!snap_gu64(r, &sg.addr) || !snap_gu64(r, &sg.start) || !snap_gu32(r, &sg.len) ||
+            sg.start != total || gpa_ptr(sg.addr, sg.len) == NULL) return 0;
+        total += sg.len;
+        if (rs->back) rs->back[s] = sg;
+    }
+    rs->nback = nb; rs->back_len = total;
+    L->mem += (uint64_t)nb * sizeof(VgpuSeg);
+    return 1;
+}
+static int vgpu_load_id_free(const VgpuLoad *L, uint32_t id)
+{
+    for (uint32_t j = 0; j < VGPU_MAX_RES; j++) if (L->res[j].id == id) return 0;
+    return 1;
+}
+/* VGP0's body (VGP1's too). */
+static int vgpu_load_body(SnapRd *r, int apply, VgpuLoad *L)
+{
+    uint32_t ncur = 0, nres = 0;
+    int ok = snap_get_vio(r, &L->t, &vgpu.v) && snap_gu32(r, &L->dw) && snap_gu32(r, &L->dh) &&
+         snap_gu32(r, &L->so[0]) && snap_gu32(r, &L->so[1]) && snap_gu32(r, &L->so[2]) && snap_gu32(r, &L->so[3]) &&
+         snap_gu32(r, &L->so[4]) && snap_gu8(r, &L->con) && snap_gu32(r, &ncur) && ncur == VGPU_CURSOR * VGPU_CURSOR;
+    for (uint32_t i = 0; ok && i < ncur; i++) ok = snap_gu32(r, &L->cur[i]);
+    ok = ok && snap_gu32(r, &L->cx) && snap_gu32(r, &L->cy) && snap_gu32(r, &L->hx) && snap_gu32(r, &L->hy) &&
+         snap_gu32(r, &nres) && nres <= VGPU_MAX_RES && L->dw && L->dw <= VGPU_MAX_DIM && L->dh && L->dh <= VGPU_MAX_DIM;
     for (uint32_t k = 0; ok && k < nres; k++) {
-        uint32_t slot, id, fmt, w, h, nb;
-        ok = snap_gu32(r, &slot) && slot < VGPU_MAX_RES && !res[slot].id && snap_gu32(r, &id) && id &&
-             snap_gu32(r, &fmt) && snap_gu32(r, &w) && snap_gu32(r, &h) && w && h && w <= VGPU_MAX_DIM && h <= VGPU_MAX_DIM;
+        uint32_t slot, id, fmt, w, h;
+        ok = snap_gu32(r, &slot) && slot < VGPU_MAX_RES && !L->res[slot].id && snap_gu32(r, &id) && id &&
+             snap_gu32(r, &fmt) && snap_gu32(r, &w) && snap_gu32(r, &h) && w && h && w <= VGPU_MAX_DIM && h <= VGPU_MAX_DIM &&
+             vgpu_load_id_free(L, id);   /* ids unique */
         if (!ok) break;
-        for (uint32_t j = 0; j < VGPU_MAX_RES && ok; j++) ok = res[j].id != id;   /* ids unique */
-        VgpuRes *rs = &res[slot];
+        VgpuRes *rs = &L->res[slot];
         uint64_t bytes = (uint64_t)w * h * 4;
-        ok = ok && vgpu_format(fmt, rs) && bytes <= VGPU_MEM_BUDGET - mem && bytes <= r->n - r->i;
+        ok = vgpu_format(fmt, rs) && bytes <= VGPU_MEM_BUDGET - L->mem && bytes <= r->n - r->i;
         if (!ok) break;
         rs->id = id; rs->fmt = fmt; rs->w = w; rs->h = h;
         if (apply) {
@@ -1048,56 +1315,237 @@ int snap_load_vgpu(SnapRd *r, int apply)
             memcpy(rs->px, r->p + r->i, (size_t)bytes);
         }
         r->i += (size_t)bytes;
-        mem += bytes;
-        ok = snap_gu32(r, &nb) && nb <= VGPU_MAX_ENTRIES && (uint64_t)nb * sizeof(VgpuSeg) <= VGPU_MEM_BUDGET - mem;
-        if (!ok) break;
-        if (nb && apply) {
-            rs->back = (VgpuSeg *)malloc(nb * sizeof(VgpuSeg));
-            if (!rs->back) { ok = snap_fail("out of memory"); break; }
-        }
-        uint64_t total = 0;
-        for (uint32_t s = 0; ok && s < nb; s++) {
-            VgpuSeg sg;
-            ok = snap_gu64(r, &sg.addr) && snap_gu64(r, &sg.start) && snap_gu32(r, &sg.len) &&
-                 sg.start == total && gpa_ptr(sg.addr, sg.len) != NULL;
-            total += sg.len;
-            if (ok && rs->back) rs->back[s] = sg;
-        }
-        if (!ok) break;
-        rs->nback = nb; rs->back_len = total;
-        mem += (uint64_t)nb * sizeof(VgpuSeg);
+        L->mem += bytes;
+        ok = vgpu_load_back(r, apply, rs, L);
     }
-    if (ok && so[0]) {   /* the scanout lies inside its resource, as vgpu_cmd_scanout() requires */
+    return ok;
+}
+/* VGP1's 3D resources and contexts, checked as the guest's own commands
+ * are (vgpu_create3d(), vgpu_cmd_ctx_create()), the contents' sizes
+ * computed again from the format, every replay stream walked. */
+static int vgpu_load_3d(SnapRd *r, int apply, VgpuLoad *L)
+{
+    uint32_t n3;
+    uint64_t content = 0;
+    char why[160];
+    if (!snap_gu32(r, &n3) || n3 > VGPU_MAX_RES) return 0;
+    for (uint32_t k = 0; k < n3; k++) {
+        uint32_t slot, id, v[10];
+        uint8_t from2d, has;
+        uint64_t total;
+        if (!snap_gu32(r, &slot) || slot >= VGPU_MAX_RES || L->res[slot].id || !snap_gu32(r, &id) || !id ||
+            !vgpu_load_id_free(L, id)) return 0;
+        for (int i = 0; i < 10; i++) if (!snap_gu32(r, &v[i])) return 0;
+        if (!snap_gu8(r, &from2d) || from2d > 1) return 0;
+        uint32_t target = v[0], fmt = v[1], bind = v[2], w = v[3], h = v[4], depth = v[5], arr = v[6], last = v[7], ns = v[8], fl = v[9];
+        uint64_t est;
+        if (target == VGPU_TARGET_BUFFER) {   /* the bounds vgpu_create3d() applies */
+            if (!w || w > VGPU_BUF3D_MAX || h != 1 || depth != 1 || arr != 1 || last || ns > 1) return 0;
+            est = w;
+        } else {
+            if (target > VGPU_TARGET_MAX || !w || !h || !depth || !arr || w > VGPU_MAX_DIM || h > VGPU_MAX_DIM ||
+                depth > VGPU_MAX_DIM || arr > 4096 || last > 14 || ns > 64) return 0;
+            est = (uint64_t)w * h * depth * arr * 4;
+        }
+        if (est > VGPU_MEM3D_BUDGET - L->mem3d) return 0;
+        VgpuRes *rs = &L->res[slot];
+        rs->id = id; rs->is3d = 1; rs->from2d = from2d; rs->target = target; rs->fmt3d = fmt; rs->bind = bind;
+        rs->w = w; rs->h = h; rs->depth = depth; rs->array_size = arr; rs->last_level = last; rs->samples = ns; rs->flags = fl;
+        rs->est = est;
+        if (vgpu_format(fmt, rs)) rs->fmt = fmt;
+        L->mem3d += est;
+        if (!vgpu_load_back(r, apply, rs, L)) return 0;
+        int want;
+        uint64_t need;
+        if (!snap_gu8(r, &has) || !snap_gu64(r, &total)) return 0;
+        if (vgpu_res_pieces(rs, &want, &need, NULL, NULL, why, sizeof why) != 1 || has != want || total != need ||
+            total > VGPU_SNAP3D_MAX - content || total > r->n - r->i) return 0;
+        L->data[slot] = r->p + r->i;
+        r->i += (size_t)total;
+        content += total;
+    }
+    if (!snap_gu32(r, &L->nctx) || L->nctx > VGPU_MAX_CTX) return 0;
+    uint64_t sbytes = 0;
+    for (uint32_t c = 0; c < L->nctx; c++) {
+        VgpuLoadCtx *x = &L->ctx[c];
+        uint32_t nl;
+        if (!snap_gu32(r, &x->id) || !x->id || !snap_gu32(r, &nl) || nl > 64 || !snap_get(r, x->name, nl)) return 0;
+        x->name[nl] = 0;
+        for (uint32_t j = 0; j < c; j++) if (L->ctx[j].id == x->id) return 0;
+        if (!snap_gu32(r, &x->natt) || x->natt > VGPU_MAX_RES) return 0;
+        uint8_t seen[VGPU_MAX_RES / 8];
+        memset(seen, 0, sizeof seen);
+        for (uint32_t j = 0; j < x->natt; j++) {   /* each a 3D resource of this snapshot, named once */
+            uint32_t q;
+            if (!snap_gu32(r, &x->att[j]) || !x->att[j]) return 0;
+            for (q = 0; q < VGPU_MAX_RES && L->res[q].id != x->att[j]; q++) {}
+            if (q == VGPU_MAX_RES || !L->res[q].is3d || (seen[q / 8] >> (q % 8) & 1)) return 0;
+            seen[q / 8] |= (uint8_t)(1u << (q % 8));
+        }
+        if (!snap_gu32(r, &x->stn) || x->stn > r->n - r->i || x->stn > VGPU_RP_BYTES - sbytes ||
+            !vrp_stream_check(r->p + r->i, x->stn)) return 0;
+        x->st = r->p + r->i;
+        r->i += x->stn;
+        sbytes += x->stn;
+    }
+    (void)apply;
+    return 1;
+}
+/* The scanout and cursor within what the commands allow. */
+static int vgpu_load_final(const VgpuLoad *L)
+{
+    if (L->so[0]) {   /* inside its resource, as vgpu_cmd_scanout() requires */
         const VgpuRes *sr = NULL;
-        for (uint32_t j = 0; j < VGPU_MAX_RES; j++) if (res[j].id == so[0]) sr = &res[j];
-        ok = sr && so[3] && so[4] && (uint64_t)so[1] + so[3] <= sr->w && (uint64_t)so[2] + so[4] <= sr->h;
+        for (uint32_t j = 0; j < VGPU_MAX_RES; j++) if (L->res[j].id == L->so[0]) sr = &L->res[j];
+        if (!sr || !L->so[3] || !L->so[4] || (uint64_t)L->so[1] + L->so[3] > sr->w || (uint64_t)L->so[2] + L->so[4] > sr->h)
+            return 0;
+        if (sr->is3d && (!sr->fmt || sr->target != VGPU_TARGET_2D || sr->array_size != 1 || sr->depth != 1)) return 0;
     }
-    /* the cursor within what vgpu_cursor_cmd() allows */
-    ok = ok && (int32_t)cx >= -VGPU_CURSOR && (int32_t)cx <= (int32_t)VGPU_MAX_DIM &&
-         (int32_t)cy >= -VGPU_CURSOR && (int32_t)cy <= (int32_t)VGPU_MAX_DIM && hx < VGPU_CURSOR && hy < VGPU_CURSOR;
+    return (int32_t)L->cx >= -VGPU_CURSOR && (int32_t)L->cx <= (int32_t)VGPU_MAX_DIM &&
+           (int32_t)L->cy >= -VGPU_CURSOR && (int32_t)L->cy <= (int32_t)VGPU_MAX_DIM && L->hx < VGPU_CURSOR && L->hy < VGPU_CURSOR;
+}
+static int vgpu_piece_write(void *arg, const VgpuRes *r, uint32_t level, uint32_t z, uint32_t w, uint32_t h,
+                            uint32_t stride, uint32_t lstride, uint64_t bytes)
+{
+    const uint8_t **at = (const uint8_t **)arg;
+    /* the renderer only reads buf for a write (host_gpu3d.h res_io) */
+    int rc = gpu3d_backend->res_io(r->id, 1, level, 0, 0, z, w, h, 1, stride, lstride, (void *)(uintptr_t)*at, (size_t)bytes);
+    *at += bytes;
+    return !rc;
+}
+/* VGP1 applied (under the lock, after vgpu_load_apply()): the 3D resources
+ * made again with their backing and contents, then the contexts with their
+ * resources and replay streams. A renderer refusal is logged and that part
+ * of the guest's 3D left broken; the rest loads. */
+static void vgpu_load_apply_3d(VgpuLoad *L)
+{
+    char why[160];
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
+        VgpuRes *rs = &vgpu.res[i];
+        if (!rs->id || !rs->is3d) continue;
+        vgpu.mem3d_used += rs->est;
+        if (gpu3d_backend->res_create(rs->id, rs->target, rs->fmt3d, rs->bind, rs->w, rs->h, rs->depth, rs->array_size,
+                                      rs->last_level, rs->samples, rs->flags)) {
+            vlog(LOG_WARN, "virtio-gpu: snapshot load: the renderer refused 3D resource %u (target %u, format %u)\n",
+                 rs->id, rs->target, rs->fmt3d);
+            continue;
+        }
+        int has;
+        uint64_t total;
+        const uint8_t *at = L->data[i];
+        if (vgpu_res_pieces(rs, &has, &total, NULL, NULL, why, sizeof why) == 1 && has &&
+            vgpu_res_pieces(rs, &has, &total, vgpu_piece_write, &at, why, sizeof why) != 1)
+            vlog(LOG_WARN, "virtio-gpu: snapshot load: 3D resource %u: its contents could not be uploaded\n", rs->id);
+        if (rs->nback) {
+            Gpu3dIov *iov = (Gpu3dIov *)malloc((size_t)rs->nback * sizeof *iov);
+            int rc = -1;
+            if (iov) {
+                for (uint32_t k = 0; k < rs->nback; k++) { iov[k].base = gpa_ptr(rs->back[k].addr, rs->back[k].len); iov[k].len = rs->back[k].len; }
+                rc = gpu3d_backend->res_attach(rs->id, iov, rs->nback);
+                free(iov);
+            }
+            if (rc) vlog(LOG_WARN, "virtio-gpu: snapshot load: 3D resource %u: its backing was not handed over\n", rs->id);
+        }
+    }
+    VgpuRes *so = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
+    if (so && so->is3d) {   /* the scanout's staging pixels, read back as RESOURCE_FLUSH does */
+        uint64_t bytes = (uint64_t)so->w * so->h * 4;
+        if (bytes <= VGPU_MEM_BUDGET - vgpu.mem_used && (so->px = (uint8_t *)calloc(1, (size_t)bytes)) != NULL) {
+            vgpu.mem_used += bytes;
+            if (gpu3d_backend->read_rect(so->id, 0, 0, so->w, so->h, so->px)) memset(so->px, 0, (size_t)bytes);
+        }
+    }
+    for (uint32_t c = 0; c < L->nctx; c++) {
+        const VgpuLoadCtx *x = &L->ctx[c];
+        vgpu.ctx[c] = x->id;
+        memcpy(vgpu.ctx_name[c], x->name, sizeof x->name);
+        vgpu.rp[c] = vrp_new();
+        if (gpu3d_backend->ctx_create(x->id, x->name, 0)) {
+            vlog(LOG_WARN, "virtio-gpu: snapshot load: the renderer refused 3D context %u\n", x->id);
+            vrp_broken(vgpu.rp[c], "the renderer refused it at the last snapshot load");
+            continue;
+        }
+        for (uint32_t j = 0; j < x->natt; j++) {
+            VgpuRes *r = vgpu_find(x->att[j]);
+            uint32_t slot = (uint32_t)(r - vgpu.res);
+            if (gpu3d_backend->ctx_attach_res(x->id, r->id) == 0) vgpu.ctx_att[c][slot / 8] |= (uint8_t)(1u << (slot % 8));
+        }
+        uint32_t *st = (uint32_t *)malloc(x->stn ? x->stn : 4);   /* word-aligned for the renderer */
+        if (!st) { vrp_broken(vgpu.rp[c], "out of memory at the last snapshot load"); continue; }
+        memcpy(st, x->st, x->stn);
+        if (gpu3d_backend->submit(x->id, st, x->stn)) {
+            vlog(LOG_WARN, "virtio-gpu: snapshot load: the renderer refused 3D context %u's saved state\n", x->id);
+            vrp_broken(vgpu.rp[c], "the renderer refused its saved state at the last snapshot load");
+        } else vrp_record(vgpu.rp[c], st, x->stn / 4);   /* the record again, for the next snapshot */
+        free(st);
+    }
+}
+/* Applied under the lock: everything the device holds now dropped, the
+ * snapshot's state in its place (the 2D resources made in the renderer
+ * when it runs). */
+static void vgpu_load_apply(VgpuLoad *L)
+{
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
+    for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) {
+        if (vgpu.ctx[i] && vgpu_3d_on()) gpu3d_backend->ctx_destroy(vgpu.ctx[i]);
+        vgpu.ctx[i] = 0;
+        vrp_free(vgpu.rp[i]);
+        vgpu.rp[i] = NULL;
+        memset(vgpu.ctx_att[i], 0, sizeof vgpu.ctx_att[i]);
+    }
+    vgpu.mem3d_used = 0;
+    snap_vio_apply(&vgpu.v, &L->t);
+    memcpy(vgpu.res, L->res, VGPU_MAX_RES * sizeof *L->res);
+    memset(L->res, 0, VGPU_MAX_RES * sizeof *L->res);   /* now vgpu's */
+    vgpu.mem_used = L->mem;
+    if (vgpu_3d_on()) vgpu_snap_to_renderer();   /* -gpu3d on: the 2D resources the renderer's again */
+    vgpu.disp_w = L->dw; vgpu.disp_h = L->dh;
+    vgpu.so_res = L->so[0]; vgpu.so_x = L->so[1]; vgpu.so_y = L->so[2]; vgpu.so_w = L->so[3]; vgpu.so_h = L->so[4];
+    vgpu.cur_on = L->con; memcpy(vgpu.cur_px, L->cur, sizeof vgpu.cur_px);
+    vgpu.cur_x = (int32_t)L->cx; vgpu.cur_y = (int32_t)L->cy; vgpu.cur_hx = (int32_t)L->hx; vgpu.cur_hy = (int32_t)L->hy;
+}
+static void vgpu_load_done(void)
+{
+    display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h);
+    vgpu.more = 3;   /* commands the saved machine may have left waiting: vgpu_poll() looks */
+}
+int snap_load_vgpu(SnapRd *r, int apply)
+{
+    uint8_t present;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (g_vga_virtio != 0)) return snap_fail("the snapshot was taken with -vga %s; this machine has the other", present ? "virtio" : "std");
+    if (!present) return 1;
+    VgpuLoad *L = (VgpuLoad *)calloc(1, sizeof *L);
+    if (!L) return snap_fail("out of memory");
+    int ok = vgpu_load_body(r, apply, L) && vgpu_load_final(L);
     if (ok && apply) {
         LOCK();
-        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
-        for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) {   /* a snapshot never holds 3D (vgpu_3d_active) */
-            if (vgpu.ctx[i] && vgpu_3d_on()) gpu3d_backend->ctx_destroy(vgpu.ctx[i]);
-            vgpu.ctx[i] = 0;
-        }
-        vgpu.mem3d_used = 0;
-        snap_vio_apply(&vgpu.v, t);
-        memcpy(vgpu.res, res, VGPU_MAX_RES * sizeof *res);
-        memset(res, 0, VGPU_MAX_RES * sizeof *res);   /* now vgpu's */
-        vgpu.mem_used = mem;
-        if (vgpu_3d_on()) vgpu_snap_to_renderer();   /* -gpu3d on: the 2D resources the renderer's again */
-        vgpu.disp_w = dw; vgpu.disp_h = dh;
-        vgpu.so_res = so[0]; vgpu.so_x = so[1]; vgpu.so_y = so[2]; vgpu.so_w = so[3]; vgpu.so_h = so[4];
-        vgpu.cur_on = con; memcpy(vgpu.cur_px, cur, sizeof vgpu.cur_px);
-        vgpu.cur_x = (int32_t)cx; vgpu.cur_y = (int32_t)cy; vgpu.cur_hx = (int32_t)hx; vgpu.cur_hy = (int32_t)hy;
-        display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h);
-        vgpu.more = 3;   /* commands the saved machine may have left waiting: vgpu_poll() looks */
+        vgpu_load_apply(L);   /* a snapshot without VGP1 never holds 3D (vgpu_3d_active) */
+        vgpu_load_done();
         UNLOCK();
     }
-out:
-    if (res) for (uint32_t i = 0; i < VGPU_MAX_RES; i++) { free(res[i].px); free(res[i].back); }
-    free(res); free(cur); free(t);
+    vgpu_load_free(L);
+    return ok;
+}
+int snap_load_vgpu1(SnapRd *r, int apply)
+{
+    uint32_t layout;
+    uint8_t present;
+    if (!snap_gu32(r, &layout) || !snap_gu8(r, &present)) return 0;
+    if (layout != VGPU_SNAP1_LAYOUT) return snap_fail("the snapshot's 3D GPU state is in layout %u; this vslop reads %u", layout, VGPU_SNAP1_LAYOUT);
+    if (!present || !g_vga_virtio) return snap_fail("the snapshot was taken with -vga virtio; this machine has the other");
+    if (!vgpu_3d_on() || !gpu3d_backend->res_io)
+        return snap_fail("the snapshot holds the guest's 3D GPU state: start this VM with -gpu3d on, on a host that can render it");
+    VgpuLoad *L = (VgpuLoad *)calloc(1, sizeof *L);
+    if (!L) return snap_fail("out of memory");
+    int ok = vgpu_load_body(r, apply, L) && vgpu_load_3d(r, apply, L) && vgpu_load_final(L);
+    if (ok && apply) {
+        LOCK();
+        vgpu_load_apply(L);
+        vgpu_load_apply_3d(L);
+        vgpu_load_done();
+        UNLOCK();
+    }
+    vgpu_load_free(L);
     return ok;
 }

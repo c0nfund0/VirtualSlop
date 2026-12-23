@@ -102,7 +102,14 @@
  *    access by those ranges and treats the bytes as pixels/vertices only;
  *    the pointers are dropped (backend res_detach) on DETACH_BACKING,
  *    UNREF, a device reset and a snapshot load, before the guest can reuse
- *    them. A snapshot is refused while any 3D object exists.
+ *    them.
+ *  - live snapshots with 3D state (VGP1, docs/GPU3D_SNAPSHOTS.md): each
+ *    context's command stream is recorded (dev/vgpu_replay.c: bounded per
+ *    context and in all, VGPU_RP_BYTES), resources are read back through
+ *    the backend's res_io (at most VGPU_SNAP3D_MAX); a load checks the
+ *    whole section first (the same bounds as the guest's own commands,
+ *    vrp_stream_check() on every stream), then makes it all again. What
+ *    cannot be replayed refuses the snapshot (vgpu_snap_ok() says which).
  * Threads: commands run on a vCPU thread under LOCK(); the windows and
  * screenshots draw through vgpu_render(), which takes LOCK() itself (both
  * platforms' locks are recursive), so a resource cannot be freed under it.
@@ -145,6 +152,7 @@ typedef struct {
     uint32_t target;               /* 3D: gallium's pipe_texture_target */
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
+    uint32_t fmt3d, bind, flags, samples;   /* 3D: as created (a snapshot makes it again from them) */
 } VgpuRes;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
@@ -155,6 +163,9 @@ struct vgpu_state {
     VirtioDev v;
     VgpuRes res[VGPU_MAX_RES];
     uint32_t ctx[VGPU_MAX_CTX];      /* 3D context ids (0 = free slot) */
+    struct VgpuRp *rp[VGPU_MAX_CTX]; /* each context's record for a snapshot (dev/vgpu_replay.h); NULL: none */
+    char ctx_name[VGPU_MAX_CTX][65]; /* each context's debug name, as created */
+    uint8_t ctx_att[VGPU_MAX_CTX][VGPU_MAX_RES / 8];   /* bit = resource slot attached to the context */
     uint64_t mem_used;
     uint64_t mem3d_used;             /* the 3D resources' reservations (VGPU_MEM3D_BUDGET) */
     VioChain chain;
@@ -178,7 +189,9 @@ extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
 void vgpu_free(VgpuRes *r);
 void vgpu_refresh_3d(void);          /* feature bit + num_capsets from g_gpu3d and gpu3d_backend */
-int  vgpu_3d_active(void);            /* a 3D context or resource exists (snapshots refuse) */
+int  vgpu_3d_active(void);            /* a 3D context or resource exists */
+/* 1 = the device's state can go into a snapshot; 0 = why says why and what to do */
+int  vgpu_snap_ok(char *why, size_t n);
 
 enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
 void vgpu_poll(void);
@@ -188,5 +201,8 @@ void vgpu_stat(char *s, size_t n);
 void virtio_gpu_register(void);
 void snap_save_vgpu(SnapBuf *out);
 int snap_load_vgpu(SnapRd *r, int apply);
+int snap_load_vgpu1(SnapRd *r, int apply);   /* SNAP_T_VGP1: with 3D state (docs/GPU3D_SNAPSHOTS.md) */
+void snap_save_none(SnapBuf *out);           /* VGP1's table entry: snap_save_vgpu() writes whichever applies */
+#define VGPU_SNAP3D_MAX   (768ull << 20)  /* most 3D resource contents one snapshot holds (SNAP_DEV_BYTES_MAX is 1 GB) */
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_GPU_H */

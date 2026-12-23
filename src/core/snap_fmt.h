@@ -141,6 +141,10 @@ void snap_put_seg(SnapBuf *b, const SegState *s);
 int snap_get_seg(SnapRd *r, SegState *s);
 extern char snap_err[256];
 int snap_fail(const char *fmt, ...);
+/* A device's save could not be completed (snap_err says why, from
+ * snap_fail()): the whole save fails. snap_build() clears and checks it. */
+extern int snap_save_bad;
+void snap_save_refuse(void);
 
 #define SNAP_T_IOA  SNAP_TAG4('I', 'O', 'A', '0')
 #define SNAP_T_PCI  SNAP_TAG4('P', 'C', 'I', '0')
@@ -154,6 +158,7 @@ int snap_fail(const char *fmt, ...);
 #define SNAP_T_XHCI SNAP_TAG4('X', 'H', 'C', '0')
 #define SNAP_T_E1K  SNAP_TAG4('E', '1', 'K', '0')
 #define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
+#define SNAP_T_VGP1 SNAP_TAG4('V', 'G', 'P', '1')   /* virtio-gpu with the guest's 3D state (0.6), in VGP0's place */
 #define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
 #define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
 #define SNAP_T_FWV  SNAP_TAG4('F', 'W', 'V', '0')

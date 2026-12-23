@@ -103,7 +103,14 @@ int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void
  * at most HOST_SAVE_CHUNK. host_save_pieces() is the one writer (one per
  * OS); host_save_file() is it with one piece. 1 = ok. */
 typedef struct { const void *p; size_t n; } HostPiece;
-int  host_save_pieces(const char *path, const HostPiece *v, int nv);   /* the file is v[0], v[1], ... in order */
+/* cb (may be NULL): called after each write with its byte count, writes
+ * then at most HOST_SAVE_STEP - a snapshot's progress bar (0.5) */
+typedef void (*HostSaveProgress)(void *ctx, uint64_t bytes);
+int  host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx);
+MAYBE_UNUSED static inline int host_save_pieces(const char *path, const HostPiece *v, int nv)   /* the file is v[0], v[1], ... in order */
+{
+    return host_save_pieces_ex(path, v, nv, NULL, NULL);
+}
 MAYBE_UNUSED static inline int host_save_file(const char *path, const void *p, size_t n)
 {
     HostPiece v;
@@ -111,6 +118,7 @@ MAYBE_UNUSED static inline int host_save_file(const char *path, const void *p, s
     return host_save_pieces(path, &v, 1);
 }
 #define HOST_SAVE_CHUNK (1u << 30)
+#define HOST_SAVE_STEP  (32u << 20)
 /* Make the file at `path` readable and writable by this user only (POSIX:
  * mode 0600; Windows: SYSTEM, Administrators, this user and -attach-owner,
  * inheritance cut, src/host/win_acl.h). host_save_file() keeps a file's

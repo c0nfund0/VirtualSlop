@@ -36,6 +36,7 @@
 
 int snap_load_bios(SnapRd *r, int apply);
 int snap_dev_check(void);
+int snap_dev_lasting(void);     /* snap_dev_check()'s refusals that last (snapshot check) */
 /* Load time, before the apply pass takes the machine lock (see
  * vslop_snap_dev.c): host-threaded devices must be quiesced first. */
 int snap_dev_quiesce(char *why, size_t whyn);

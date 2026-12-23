@@ -51,8 +51,9 @@ static FILE *fopen_wb600(const char *path)
 }
 
 static int save_real, save_ram_piece;
+static int save_pct_last, save_pct_bad, save_pct_steps;   /* snap_progress() seen from inside the write */
 static uint64_t save_other;
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
     if (!save_real) return 1;
     save_ram_piece = 0; save_other = 0;
@@ -62,6 +63,13 @@ int host_save_pieces(const char *path, const HostPiece *v, int nv)
         if (v[i].n && v[i].p == ram && v[i].n == gpa_total()) save_ram_piece = 1;
         else save_other += v[i].n;
         ok = fwrite(v[i].p, 1, v[i].n, f) == v[i].n;
+        if (ok && cb) {   /* the progress, as the platforms' writers report it */
+            cb(ctx, v[i].n);
+            int pct = -1, op = snap_progress(&pct);
+            if (op != SNAP_PROG_SAVE || pct < save_pct_last) save_pct_bad = 1;
+            save_pct_last = pct;
+            save_pct_steps++;
+        }
     }
     if (f && fclose(f) != 0) ok = 0;
     return ok;
@@ -785,8 +793,12 @@ static void test_streamed(void)
     SnapBuf b;
     CHECK(snap_build(&b), "snap_build (stream): %s", snap_err);
     save_real = 1;
+    save_pct_last = 0; save_pct_bad = 0; save_pct_steps = 0;
+    CHECK(snap_progress(NULL) == SNAP_PROG_NONE, "no snapshot in progress before");
     CHECK(snap_save(path), "streamed save: %s", snap_err);
     save_real = 0;
+    CHECK(save_pct_steps == 3 && !save_pct_bad && save_pct_last == 100 && snap_progress(NULL) == SNAP_PROG_NONE,
+          "save progress: saving, rising to 100%% over the pieces, none after (%d steps, last %d%%)", save_pct_steps, save_pct_last);
     CHECK(save_ram_piece && save_other == b.n - total, "the RAM was written from guest memory, not a copy (other %llu of %zu)",
           (unsigned long long)save_other, b.n);
     FILE *f = fopen(path, "rb");
@@ -804,9 +816,18 @@ static void test_streamed(void)
     CHECK(snap_open(path, &sf), "snap_open: %s", snap_err);
     CHECK(sf.n == b.n - total && pread_ram == 0, "everything but the RAM's bytes read (%zu)", sf.n);
     CHECK(snap_apply_file(&sf, 0, NULL), "checked: %s", snap_err);
+    {
+        int pct = -1, op = snap_progress(&pct);
+        CHECK(op == SNAP_PROG_LOAD && pct >= 0 && pct < 100, "load progress after the open: loading, %d%%", pct);
+    }
     CHECK(snap_load_ram(&sf) && pread_ram == total, "RAM read straight into guest memory (%llu)", (unsigned long long)pread_ram);
+    {
+        int pct = -1, op = snap_progress(&pct);
+        CHECK(op == SNAP_PROG_LOAD && pct == 100, "load progress after the RAM: %d%%", pct);
+    }
     CHECK(snap_apply_file(&sf, 1, NULL), "applied: %s", snap_err);
     snap_close(&sf);
+    CHECK(snap_progress(NULL) == SNAP_PROG_NONE, "no snapshot in progress after the close");
     CHECK(ram[10] == 0x3C && ram[total - 1] == 0x7E, "RAM came back");
     /* refused before RAM is touched: another -usb */
     ram[10] = 0x11;

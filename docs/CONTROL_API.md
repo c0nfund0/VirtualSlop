@@ -119,6 +119,7 @@ words after it are for people and may change.
 |---|---|---|
 | `snapshot save NAME` | 0.2 | `OK snapshot saved ...`: the whole machine to NAME, a bare file name in `-snapdir` or the working folder; never replaces a file; needs `pause` first. On a `-config` VM with a disk it writes (0.3): a disk snapshot NAME with the running state |
 | `snapshot load NAME` | 0.2 | `OK snapshot loaded (paused; resume to run)`; refused with nothing changed when the machine differs (options, disks, platform); needs `pause` first. On a `-config` VM (0.3): the disk snapshot NAME, disks and machine |
+| `snapshot check` | 0.5 | `OK snapshot possible`, or `ERR snapshot not possible now: WHY`: what stands in the way of a snapshot that a moment's wait does not clear (the guest's 3D state, host USB devices, `-hyperv`), with what to do; no pause needed |
 | `snapshot take NAME [NOTE]` | 0.3 | `OK ...`: the disk snapshot NAME with the running state (a `-config` VM); pauses for it and runs on if it ran |
 | `snapshot restore NAME [KEEP]` | 0.3 | `OK ...`: disks and machine back to NAME; KEEP: the current state is kept as snapshot KEEP first |
 

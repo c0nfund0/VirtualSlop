@@ -370,6 +370,7 @@ test: all
 	./tests/test_nat_persist.sh
 	./tests/test_virtiofs.sh
 	./tests/test_virtio_gpu.sh
+	./tests/test_gpu3d_snap.sh
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
 	./tests/test_virtio_rng.sh
@@ -381,6 +382,7 @@ test: all
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
+	./tests/test_gpu3d_snap_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh
