@@ -787,6 +787,14 @@ int agent_busy(const char **why)
     return b;
 }
 
+int agent_mid_message(void)
+{
+    LOCK();
+    int b = ag.on && !ag.in.active && !ag.out.active && !ag.qn && (ag.oq_len || agp_dec_busy(&ag.dec));
+    UNLOCK();
+    return b;
+}
+
 /* ------------------------------------------------------------ protocol 2, for the control port and the platforms */
 const char *agent_result_text(int r)
 {

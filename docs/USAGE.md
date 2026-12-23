@@ -2014,7 +2014,9 @@ when it was saved (for example: save, then load at once, or a guest that
 has not written to its disk since); and open network connections, which
 the guest sees closed. A save is refused while a disk command is in flight
 (pause again a moment later) and while the guest's driver uses a `-share`
-folder. Any amount of RAM (0.3): the file is about the size of the RAM;
+folder. A guest-agent message half way through when the machine paused
+is let finish first: the guest runs a moment (at most a second) before
+the save; a file transfer with the agent is refused. Any amount of RAM (0.3): the file is about the size of the RAM;
 it is written from and read into the guest's memory directly, so no extra
 host memory is needed. A load checks everything else in the file before
 it touches the RAM; if reading the RAM then fails part-way, the machine is

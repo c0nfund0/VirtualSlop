@@ -643,9 +643,21 @@ static void test_agent(void)
     CHECK(dir_count() == files + 1, "partial file while receiving");
     const char *why = NULL;
     CHECK(agent_busy(&why), "busy while receiving");
+    CHECK(!agent_mid_message(), "a file transfer is not a message for a snapshot save to wait out");
     ctl_send(1, 6, 0, 8);
     CHECK(dir_count() == files, "partial file deleted when the guest closes the port");
     CHECK(!agent_busy(&why), "not busy after");
+    {   /* half a message from the guest: busy, and one a snapshot save lets the guest finish (control.c) */
+        uint8_t hm[8 + 4];
+        agp_put_hdr(hm, AGP_FILE_END, 4);
+        agp_p32(hm + 8, 99);
+        port_write(hm, 6);
+        pump(1);
+        CHECK(agent_busy(&why) && agent_mid_message() && strstr(why, "middle of a message"), "half a message: mid-message");
+        port_write(hm + 6, 6);
+        pump(1);
+        CHECK(!agent_busy(&why) && !agent_mid_message(), "the rest of it: not any more");
+    }
     ctl_send(1, 6, 1, 8);
     agp_dec_init(&gdec, gbody);
     hello(AGP_CAP_ALL);
