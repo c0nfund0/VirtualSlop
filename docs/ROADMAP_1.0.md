@@ -163,7 +163,9 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   (no virglrenderer), check that `-gpu3d on` boots a guest and refuses 3D
   cleanly (no capset).
 
-## 0.5 - everything on Windows, signed, installed
+## 0.5.0 - a self-contained Windows VM package
+
+The owner approved the split into 0.5.0 through 0.8.0 on 2026-12-20.
 
 **Owner's findings on 0.4.3 (2026-12-23), first in 0.5:**
 
@@ -206,12 +208,22 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
    gets `cdrom insert FILE|tools` and `cdrom eject` (media change with
    the ATAPI unit-attention the guest expects).
 
-- Raw base disks in snapshots.cfg are checked by size and modification
-  time (found in 0.4's format review): a VM folder copied without file
-  times (some zip tools, Linux <-> Windows) refuses its snapshots. A
-  check that survives copying (a hash of the disk's first and last MB
-  with the size, or a stamp file) as a new snapshots.cfg format, the old
-  one still read.
+**Planned before 0.4.3 shipped:**
+
+- Bundle the guest tools ISO in the Windows and Linux archives. Keep the
+  standalone ISO and verify that the copies match. Attach it offline.
+- Bundle matching OVMF CODE and VARS files. New VMs get a private variable
+  store. Keep existing firmware paths, UEFI variables and TPM state.
+  Verify the firmware sources, hashes and notices before shipping.
+- In New VM, keep an existing disk in place by default. Offer a move into
+  the VM folder when safe. Never offer it for a VirtualBox `.vbox`.
+  Verify that a failed move or save leaves the original VM usable.
+- Portable raw disk snapshots drafted on `feature/0.5-integration`.
+  Format 2 records a whole-file hash for newly frozen raw bases and
+  checks it when file times change. Format 1 remains readable. VDI-only
+  trees still use format 1. Linux copy and restore passed. Pending on
+  WHP: copy a powered-off VM from Linux without preserving timestamps,
+  verify the disk contents and restore a disk-only snapshot.
 - The guest's clock after a pause, a host sleep or a snapshot load
   (owner, 2026-12-23: the DEV guest showed 00:59 at 10:02, after the host
   slept overnight). The guest's system clock stops while the VM does not
@@ -245,29 +257,53 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   pipe, so time sync also works when the desktop user is an
   administrator (UAC strips SeSystemtimePrivilege from their everyday
   token; 0.4's install.ps1 grant helps standard users only).
-- Every user-facing feature run on Windows: the manager's dialogs and
-  imports, background VMs and the Windows service, the close dialog and
-  tray icon, sound, recording (MP4), VNC, extra disks and cards, the
-  virtio drivers in a Windows guest (viostor, NetKVM, vioinput,
-  viogpudo), the guest agent's installer and host-to-guest clipboard.
+
+On a clean Windows host, unpack the release and use the manager to install
+Windows 11 from the user's ISO with Secure Boot and TPM, without downloading
+extra firmware or using the command line. Boot Ubuntu too. Verify a second
+boot, guest tools installation, clock sync, shutdown, disk moves, snapshot
+restore and upgrades of existing VMs on WHP.
+
+## 0.6.0 - storage and networking
+
+- Add an NVMe controller and test the Windows inbox driver.
+- Investigate the Q35/PCIe chipset for future passthrough and hot-plug.
+- Add bandwidth limits per network card.
 - Bridged networking (owner, 2026-12-19): the VM as a machine of its own
   on the host's LAN, with its own MAC and DHCP address. Research first,
   then one backend: on Windows Hyper-V's virtual switch through the Host
   Compute Network (HCN) API is the first candidate (it fits WHP and needs
   no third-party driver); Npcap or a TAP adapter only if HCN cannot do it;
   on Linux a TAP device on a bridge.
+
+On WHP, boot from NVMe, check disk contents after a restart, obtain a
+separate LAN address in bridged mode and measure limits on two cards
+independently. Recheck existing NAT and isolated configurations.
+
+## 0.7.0 - imports and VM management
+
+- Import OVA/OVF appliances and add disks to running VMs.
+- Add groups and tags in the manager.
+- Support running a command through the guest agent, as in
+  `VBoxManage guestcontrol`.
+
+On WHP, boot an imported appliance, verify hot-added disk contents after
+a restart, reopen the library to check groups and tags, and verify guest
+command results and error reporting.
+
+## 0.8.0 - Windows installation, signing and compatibility
+
+- Every user-facing feature run on Windows: the manager's dialogs and
+  imports, background VMs and the Windows service, the close dialog and
+  tray icon, sound, recording (MP4), VNC, extra disks and cards, the
+  virtio drivers in a Windows guest (viostor, NetKVM, vioinput,
+  viogpudo), the guest agent's installer and host-to-guest clipboard.
 - Intel hosts as well as AMD, including nested virtualization.
 - The guest list below passes on Windows, automatically: the self-hosted
   runner on the owner's machine (`whp-bench.yml`) runs it for every
   release candidate.
 - Signed Windows programs (Authenticode; SignPath's open-source programme,
   Certum's open-source certificate, or another option decided then).
-- From the comparison (owner, 2026-12-19): an **NVMe** disk controller
-  (fast, with an inbox Windows driver); the guest agent **running a
-  command** in the guest (as `VBoxManage guestcontrol`); **OVA/OVF
-  import**; **adding disks to a running VM**; **bandwidth limits** per
-  network card; VM **groups and tags** in the manager; a look at the
-  **Q35/PCIe chipset** (the base for PCIe passthrough and hot-plug).
 - An installer: MSI, or a zip with Start-menu entries and an uninstaller.
   Question for the owner (from 0.4's USB menu, 2026-12-20): bundle
   usbipd-win in it? usbipd-win is GPL-3.0 (its COPYING.md; source files
@@ -292,12 +328,12 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
 Guest list: Windows 11 (install from ISO, Secure Boot, TPM), Windows 10,
 Ubuntu, Fedora, Debian, Alpine, FreeDOS.
 
-Done when: AGENTS.md's "Never run on WHP" column is empty for every
-feature shipped in 0.5; the guest list passes on an AMD and an Intel host;
-a fresh Windows user installs from the release page and runs a Windows 11
-VM without a command line.
+Verify the signed installer or packaged programs on a fresh Windows host,
+including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
+for all shipped features. Run the guest list on AMD and Intel hosts and
+publish the benchmark method and results.
 
-## 1.0-rc and 1.0
+## 1.0.0 - release candidates and production stability
 
 - Release candidates (`v1.0.0-rcN`, pre-releases) for anyone on the
   "Release candidates" update channel.
@@ -324,9 +360,30 @@ and both packages install, start a VM and uninstall cleanly in CI.
 
 ## Backlog (found while building 0.4)
 
+- ~~Snapshots with shared folders enabled~~: done in 0.4.3 (live
+  snapshots save the virtio-fs node and handle tables; a file held open
+  after it was deleted is still refused).
 - `vslop -resize` of a dynamic VDI with every block allocated is
   refused (its block map cannot grow in place); a resize that writes a
   new VDI would lift that (owner 2026-12-20: accepted for 0.4).
+
+## 1.1.0 - isolated analysis sessions (owner approved 2026-12-20)
+
+After the 1.0 stability work, add one Manager preset for a disposable
+session (docs/ROADMAP.md, Stage S). Start with networking off. Optionally
+allow one isolated card with local DNS logging and packet capture. Refuse
+redirects, extra cards, host USB devices, shared folders and guest agent
+integration, including clipboard and file transfers.
+
+Use a private working copy of the disk, TPM and UEFI state. Never start
+the original VM if creating the copy fails. Keep logs outside the copy.
+Defer simulated services, automated reports and multi-VM orchestration.
+
+Acceptance on WHP with a benign guest: verify the restrictions, change
+a test file and restart the session from the unchanged baseline. Repeat
+after an interrupted run. Verify that only the requested logs and
+captures persist. Require independent containment review before
+recommending the preset for untrusted workloads.
 
 ## After 1.0 (from the comparison, owner 2026-12-19)
 
@@ -342,6 +399,7 @@ WHP allows).
 
 ## Not in 1.0
 
-Said openly so nobody waits for them: 3D acceleration in the guest, macOS
+Said openly so nobody waits for them: 3D for Windows guests (0.4.3's
+`-gpu3d` serves Linux guests' OpenGL through Mesa's virgl driver), macOS
 hosts, live migration between hosts, and disk formats other than raw
 images and VirtualBox `.vdi` (qcow2, vhdx).

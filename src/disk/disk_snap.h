@@ -56,7 +56,8 @@
 
 #define DSNAP_FILE      "snapshots.cfg"
 #define DSNAP_DIR       "Snapshots"
-#define DSNAP_FORMAT    1
+#define DSNAP_FORMAT    2   /* 2 (0.5): image lines may carry a content hash; written only
+                              * when a raw base has one - otherwise the file stays format 1 */
 #define DSNAP_MAX_DISKS 9            /* -hda and 8 -drive disks */
 #define DSNAP_MAX_SNAPS 200
 #define DSNAP_MAX_IMAGES 2048
@@ -65,6 +66,7 @@
 #define DSNAP_MAX_ITEMS 8192
 #define DSNAP_NAME_MAX  100          /* bytes of a snapshot's name */
 #define DSNAP_NOTE_MAX  2000         /* bytes of its description */
+#define DSNAP_HASH_LEN  32           /* SHA-256, the raw bases' content identity */
 
 typedef struct {
     int id, parent;        /* parent: an image id, 0 = a base (a disk vm.cfg names) */
@@ -72,6 +74,9 @@ typedef struct {
     int drop;              /* no longer used: listed only until its file is deleted */
     uint8_t uuid[16];      /* a VDI's header UUID (as stored), or the raw file's given one */
     uint64_t size, mtime;  /* raw: the file when it was frozen (mtime 0 = not checked) */
+    uint8_t hash[DSNAP_HASH_LEN];  /* raw, format 2: SHA-256 of the whole file when frozen */
+    int have_hash;         /* 0 = the hash field is "-" (not checked; format 1, or
+                              cleared while a delete's merge into it is pending) */
     char *path;            /* as written: relative to the VM folder, or absolute */
 } DsImage;
 
@@ -93,7 +98,10 @@ typedef struct {
 } DsTree;
 
 /* Parse and check snapshots.cfg's n bytes (buf[n] writable). 1 = ok; 0 =
- * err says why ("line N: ..." or what is inconsistent). */
+ * err says why ("line N: ..." or what is inconsistent). Format 1 (0.4 and
+ * older) is read as it was: image lines of 7 fields, a raw base checked by
+ * size and modification time. Format 2 (0.5) image lines carry an 8th
+ * field, the raw base's content hash (64 lowercase hex) or "-". */
 int dsnap_parse(char *buf, size_t n, DsTree *t, char *err, size_t errn);
 /* The file's text for t: malloc'ed, *n bytes. NULL = out of memory. */
 char *dsnap_format(const DsTree *t, size_t *n);
@@ -103,6 +111,21 @@ DsSnap *dsnap_snap(const DsTree *t, int id);
 DsSnap *dsnap_find(const DsTree *t, const char *name);   /* by name, or "#ID" */
 int dsnap_uuid_parse(const char *s, uint8_t u[16]);       /* "{xxxxxxxx-...}" as VirtualBox shows it */
 void dsnap_uuid_text(const uint8_t u[16], char out[40]);
+
+/* The raw bases' content identity (format 2): SHA-256 of the whole file,
+ * so a VM folder copied byte-identically (with new file times) still
+ * passes, and any changed byte - in the middle, with a new time - is
+ * refused. Self-contained, no dependency. */
+typedef struct { uint32_t st[8]; uint64_t len; uint8_t buf[64]; size_t n; } DsSha256;
+void dsnap_sha256_init(DsSha256 *c);
+void dsnap_sha256_update(DsSha256 *c, const void *p, size_t n);
+void dsnap_sha256_final(DsSha256 *c, uint8_t out[DSNAP_HASH_LEN]);
+/* SHA-256 of the whole open file h (size bytes), read through host_pread
+ * in 1 MiB chunks. 1 = ok (out set); 0 = a read failed - refused, never
+ * guessed from a partial read. */
+int dsnap_hash_file(HostFile h, uint64_t size, uint8_t out[DSNAP_HASH_LEN]);
+void dsnap_hash_text(const uint8_t in[DSNAP_HASH_LEN], char out[65]);   /* 64 lowercase hex */
+int dsnap_hash_parse(const char *s, uint8_t out[DSNAP_HASH_LEN]);      /* exactly 64 hex chars */
 /* Load folder's snapshots.cfg: 1 = loaded, 0 = there is none, -1 = err. */
 int dsnap_load(const char *folder, DsTree *t, char *err, size_t errn);
 /* path resolved against the folder (with its separator) unless absolute: malloc'ed */
@@ -112,9 +135,10 @@ int dsnap_same_path(const char *a, const char *b);
 
 /* What a platform offers beyond the base contract (src/host/host_posix.c,
  * host_win.c; NULL members, or no dsnap_host at all, in test stubs): the
- * snapshot operations need mkdir/remove/set_readonly; stamp makes the start
- * check that a raw base image is unchanged; canon lets dsnap_path_inside()
- * see links out of the VM folder. Each 1 = ok. */
+ * snapshot operations need mkdir/remove/set_readonly; stamp is the start
+ * check's fast path for a raw base image (format 2 also records a content
+ * hash, computed when the time no longer matches - a copied folder); canon
+ * lets dsnap_path_inside() see links out of the VM folder. Each 1 = ok. */
 typedef struct {
     int (*mkdir)(const char *path);                   /* 1 also when it exists */
     int (*remove)(const char *path);                  /* a file (read-only attribute cleared first) */

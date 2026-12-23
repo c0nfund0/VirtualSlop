@@ -483,8 +483,13 @@ static const char *vdi_child(VdiFind *f, const uint8_t *uuid)
 
 /* A raw image as the bottom level of a chain (vslop's snapshots of a raw
  * disk, disk_snap.h): read-only, checked against what snapshots.cfg
- * recorded when it was frozen (size, and the modification time where the
- * platform tells it). NULL = it does not fit (err says why). */
+ * recorded when it was frozen: the size, and format 2's content hash - the
+ * modification time where the platform tells it is only the fast path
+ * (when it still matches, the file is not read again); when it does not
+ * (a VM folder copied without file times), the whole file is hashed and
+ * compared, so a byte-identical copy passes and any changed byte is
+ * refused. Format 1 (no hash): size and modification time, as before.
+ * NULL = it does not fit (err says why). */
 static Vdi *vdi_raw_chk(const char *path, const DsImage *im, const Vdi *child, char *err, size_t errn)
 {
     HostFile h;
@@ -498,6 +503,22 @@ static Vdi *vdi_raw_chk(const char *path, const DsImage *im, const Vdi *child, c
     if (sz < child->size || (im->size && sz != im->size))
         snprintf(err, errn, "%s: its base image %s has changed size since the snapshot was taken (%llu bytes, recorded %llu);\n"
                  "  the snapshot's data no longer fits it", child->path, path, (unsigned long long)sz, (unsigned long long)im->size), bad = err;
+    else if (im->have_hash && !im->size)   /* a raw base with a hash but no size is malformed; the size also bounds the hash read */
+        snprintf(err, errn, "%s: its base image %s is listed with a content hash but no size; the list is damaged", child->path, path), bad = err;
+    else if (im->have_hash) {
+        int fast = im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt == im->mtime;
+        if (!fast) {   /* the copy case, or no time: hash the whole file */
+            uint8_t got[DSNAP_HASH_LEN];
+            if (!dsnap_hash_file(h, sz, got))
+                snprintf(err, errn, "%s: its base image %s cannot be read to check it against the snapshot;\n"
+                         "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
+                         "  (which needs the original) and start over", child->path, path), bad = err;
+            else if (memcmp(got, im->hash, DSNAP_HASH_LEN))
+                snprintf(err, errn, "%s: its base image %s has been changed since the snapshot was taken (its contents differ from the recorded hash);\n"
+                         "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
+                         "  (which needs the original) and start over", child->path, path), bad = err;
+        }
+    }
     else if (im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt != im->mtime)
         snprintf(err, errn, "%s: its base image %s has been written since the snapshot was taken (its modification time changed);\n"
                  "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
