@@ -2600,6 +2600,34 @@ Option and addresses in docs/USAGE.md "IPv6". On by default;
   MAC), as on any NAT.
 - Not reviewed by a second party yet.
 
+## Bridged networking and bandwidth limits (0.6, 2026-12-23)
+
+`src/net/net_bridge.c` (`-net bridge,ifname=NAME`), `host_bridge` in
+`src/host/host_posix.c` (an existing TAP device) and `host_win.c`
+(TAP-Windows), `src/net/net_rate.c` (`rate=`, `rate-in=`, `rate-out=`).
+Design and research: docs/BRIDGED_NET.md.
+
+- **Who attacks it**: the LAN - every frame anyone there sends reaches
+  the card models (14-9022 bytes, else dropped and counted; at most 256
+  per card per poll, only with room in the card); the guest - every frame
+  it sends goes on the LAN unchanged (same bounds; a full host queue
+  drops, never waits); a vm.cfg naming a bridge (it can only use a TAP
+  adapter the owner made and gave this user; vslop never makes one).
+- **Exposure**: a bridged guest is reachable from the LAN as any machine
+  there is. Said in docs/BRIDGED_NET.md and docs/USAGE.md.
+- **Sandbox**: the adapter is opened before the sandbox applies;
+  afterwards only read()/write() on the held descriptor (Linux), so the
+  seccomp list and Landlock rules gain nothing (`/dev/net/tun` and
+  TUNSETIFF stay refused). tests/test_net_bridge_linux.sh runs its
+  guests under the sandbox.
+- **Bandwidth limits**: per card and direction, a token bucket and a
+  bounded queue (2048 frames, a fifth of a second's worth, 128 KB-4 MB,
+  allocated only for a limited card that has to queue); frames of 14 to
+  65792 bytes, the queue's records written only by its own push. The
+  option's numbers are bounded (64k-100G bits a second, overflow-checked
+  digits). tests/test_net_rate.sh.
+- Not reviewed by a second party yet; the Windows part never run.
+
 ## Internal networks (0.4, 2026-12-20)
 
 `src/net/net_inet.c` (the switch, members, hellos), `src/net/net_inet_proto.c`
