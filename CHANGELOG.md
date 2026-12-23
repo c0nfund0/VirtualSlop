@@ -66,6 +66,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   time when a guest agent connects (a restarted agent fixed nothing
   before), when the Windows host reports it woke, and measures a host
   clock jump against a clock that stops during sleep.
+- `-host-key win`: Windows+P (and every other Windows+key chord) did
+  nothing; the VM window took the Windows key but then asked Windows
+  whether it was held, and Windows never knew. The keyboard hook now keeps
+  that record itself, and takes the keys pressed while the Windows key is
+  held too, so they reach the window in the order they were typed.
+  `VSLOP_DEBUG=keys` shows what the hook takes.
 
 ## [0.4.3]
 

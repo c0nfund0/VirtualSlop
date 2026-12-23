@@ -189,6 +189,20 @@ static void key(HWND h, int vk, int sc, int ext, int down)
     PostMessageW(h, down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, kl(sc, ext, !down));
     pump();
 }
+/* One keyboard event through the -host-key win hook's logic (FG: the window in front); passed on, it
+ * reaches the window as the keyboard's would. *TAKEN counts the hook's. */
+static void llk(HWND h, int vk, int sc, DWORD flags, int fg, int *taken)
+{
+    KBDLLHOOKSTRUCT k;
+    memset(&k, 0, sizeof k);
+    k.vkCode = (DWORD)vk;
+    k.scanCode = (DWORD)sc;
+    k.flags = flags;
+    if (vmw_ll_event(&k, fg)) ++*taken;
+    else if (fg) PostMessageW(h, flags & LLKHF_UP ? WM_KEYUP : WM_KEYDOWN, (WPARAM)vk,
+                              kl(sc, (flags & LLKHF_EXTENDED) != 0, (flags & LLKHF_UP) != 0));
+    pump();
+}
 static void tap(HWND h) { key(h, VK_CONTROL, 0x1D, 1, 1); key(h, VK_CONTROL, 0x1D, 1, 0); }
 static int csame(HWND h, const RECT *c0)
 {
@@ -561,19 +575,51 @@ int main(int argc, char **argv)
     CHECK(ran[VMC_PAUSE] == pz0 + 1 && last_guest_vk == 'P', "ralt+rshift: Right Shift+P types a capital P");
     key(h, 'P', 0x19, 0, 0);
     key(h, VK_SHIFT, 0x36, 0, 0);
-    /* -host-key win: Windows+P (the messages the keyboard hook posts) */
+    /* -host-key win: Windows+P as the keyboard hook sees it (KBDLLHOOKSTRUCT: LWIN is scan 5B with
+     * LLKHF_EXTENDED), with GetKeyState() asked as in real use: the posted Windows key never shows
+     * there (the owner's 0.5.1 test: Win+P did not pause) */
     ui_hostkey_set("win");
+    vmw.no_keystate = 0;
+    vmw.ll_win = h;
+    vmw.ll_ok = 1;
     pz0 = ran[VMC_PAUSE]; gk0 = guest_keys;
-    key(h, VK_LWIN, 0x5B, 1, 1);
-    key(h, 'P', 0x19, 0, 1);
-    key(h, 'P', 0x19, 0, 0);
+    int lltaken = 0;
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
+    llk(h, 'P', 0x19, 0, 1, &lltaken);
+    llk(h, 'P', 0x19, LLKHF_UP, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 1, &lltaken);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0 && lltaken == 4 && !vmw.ll_down,
+          "win: Windows+P pauses, the guest saw nothing, the hook took all four (%d %d %d)", ran[VMC_PAUSE] - pz0, guest_keys - gk0, lltaken);
+    /* Windows released before P: P's key-up still goes the hook's way (after its posted key-down) */
+    lltaken = 0;
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
+    llk(h, 'P', 0x19, 0, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 1, &lltaken);
+    llk(h, 'P', 0x19, 0, 1, &lltaken);   /* auto-repeat */
+    llk(h, 'P', 0x19, LLKHF_UP, 1, &lltaken);
+    CHECK(ran[VMC_PAUSE] == pz0 + 2 && guest_keys == gk0 && lltaken == 5, "win: Win down, P down, Win up, P up: pauses once (%d %d %d)",
+          ran[VMC_PAUSE] - pz0, guest_keys - gk0, lltaken);
+    /* without the Windows key the hook takes nothing: P is the guest's; nor while another window is in front */
+    lltaken = 0;
+    llk(h, 'P', 0x19, 0, 1, &lltaken);
+    llk(h, 'P', 0x19, LLKHF_UP, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 0, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 0, &lltaken);
+    CHECK(lltaken == 0 && guest_keys == gk0 + 1 && last_guest_vk == 'P' && ran[VMC_PAUSE] == pz0 + 2,
+          "win: P alone is the guest's, the hook passed it and the Windows key of another window (%d)", lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_INJECTED, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_INJECTED | LLKHF_UP, 1, &lltaken);
+    CHECK(lltaken == 0, "win: injected events are passed on");
+    key(h, VK_LWIN, 0x5B, 1, 1);   /* the injected ones reach the window from the keyboard: GetKeyState() knows nothing either */
     key(h, VK_LWIN, 0x5B, 1, 0);
-    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0, "win: Windows+P pauses, the guest saw nothing");
-    key(h, VK_LWIN, 0x5B, 1, 1);
-    key(h, 'W', 0x11, 0, 1);
-    key(h, 'W', 0x11, 0, 0);
-    key(h, VK_LWIN, 0x5B, 1, 0);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
+    llk(h, 'W', 0x11, 0, 1, &lltaken);
+    llk(h, 'W', 0x11, LLKHF_UP, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 1, &lltaken);
     CHECK(ran[VMC_SEND_WIN] == 1, "win: Windows+W sends the Windows key (%d)", ran[VMC_SEND_WIN]);
+    vmw.ll_win = NULL;
+    vmw.ll_ok = 0;
+    vmw.no_keystate = 1;
     ui_hostkey_set("rctrl");
     {   /* Input > Send the Windows key */
         HMENU in = GetSubMenu(vmw.bar, 1);

@@ -3931,6 +3931,7 @@ static void window_create(void)
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     win_fitting--;
     win_about_init();
+    vmw.trace = keys_dbg;   /* -debug keys: the Windows key's hook says what it takes */
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
