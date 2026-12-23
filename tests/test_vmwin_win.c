@@ -639,11 +639,16 @@ int main(int argc, char **argv)
     llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 0, &lltaken);
     CHECK(lltaken == 0 && guest_keys == gk0 + 1 && last_guest_vk == 'P' && ran[VMC_PAUSE] == pz0 + 2,
           "win: P alone is the guest's, the hook passed it and the Windows key of another window (%d)", lltaken);
-    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_INJECTED, 1, &lltaken);
-    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_INJECTED | LLKHF_UP, 1, &lltaken);
-    CHECK(lltaken == 0, "win: injected events are passed on");
-    key(h, VK_LWIN, 0x5B, 1, 1);   /* the injected ones reach the window from the keyboard: GetKeyState() knows nothing either */
-    key(h, VK_LWIN, 0x5B, 1, 0);
+    {   /* injected events are passed on (not posted here: Win down and up alone is a tap, which opens
+         * the menu's modal loop - and this test would wait in it for a user) */
+        KBDLLHOOKSTRUCT k;
+        memset(&k, 0, sizeof k);
+        k.vkCode = VK_LWIN; k.scanCode = 0x5B; k.flags = LLKHF_EXTENDED | LLKHF_INJECTED;
+        int t = vmw_ll_event(&k, 1);
+        k.flags |= LLKHF_UP;
+        t += vmw_ll_event(&k, 1);
+        CHECK(t == 0 && !vmw.ll_down, "win: injected events are passed on");
+    }
     llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
     llk(h, 'W', 0x11, 0, 1, &lltaken);
     llk(h, 'W', 0x11, LLKHF_UP, 1, &lltaken);
