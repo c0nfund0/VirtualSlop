@@ -64,9 +64,9 @@ def c(line):
     return text
 
 end = time.time() + 90
-while not re.search(r"/ # ", buf) and time.time() < end:
+while not re.search(r"(~ #|/ #) ", buf) and time.time() < end:
     send("\r"); pump(0.5)
-expect(r"/ # ", 5)
+expect(r"(~ #|/ #) ", 5)
 sh("mkdir -p /run/vslop-agent; vslop-agent --clock-service 2>/tmp/cs.log & echo $! >/tmp/cs.pid; sleep 3")
 sh("date -s '2001-01-01 00:00:00' >/dev/null")
 if abs(guest_clock() - time.time()) < 3600:

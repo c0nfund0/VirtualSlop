@@ -81,6 +81,7 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
     return 1;
 }
 uint64_t host_size(HostFile f) { return fz_file[f].n; }
+int host_file_id(HostFile f, uint64_t id[2]) { (void)f; (void)id; return 0; }   /* no file ids: a reopen compares sizes and headers only */
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     MemFile *m = &fz_file[f];

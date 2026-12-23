@@ -75,6 +75,34 @@
 #ifndef WTSLogonId
 #define WTSLogonId ((WTS_INFO_CLASS)26)   /* not in older MinGW headers; the SDK value */
 #endif
+/* wtsapi32.dll's two functions, looked up at run time from System32 only:
+ * every build line (Makefile, build.bat, CI) links the agent the same way
+ * without naming the library. Not found: the query fails, and its callers
+ * fail closed (no console session). */
+typedef BOOL (WINAPI *va_wtsq_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, DWORD *);
+typedef void (WINAPI *va_wtsf_fn)(PVOID);
+static HMODULE va_wts_dll(void)
+{
+    static HMODULE m;
+    static int tried;
+    if (!tried) { tried = 1; m = LoadLibraryExW(L"wtsapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); }
+    return m;
+}
+static BOOL va_wts_query(HANDLE srv, DWORD s, WTS_INFO_CLASS c, LPWSTR *buf, DWORD *n)
+{
+    HMODULE m = va_wts_dll();
+    va_wtsq_fn f = m ? (va_wtsq_fn)(void (*)(void))GetProcAddress(m, "WTSQuerySessionInformationW") : NULL;
+    if (buf) *buf = NULL;
+    return f ? f(srv, s, c, buf, n) : FALSE;
+}
+static void va_wts_free(PVOID p)
+{
+    HMODULE m = va_wts_dll();
+    va_wtsf_fn f = m ? (va_wtsf_fn)(void (*)(void))GetProcAddress(m, "WTSFreeMemory") : NULL;
+    if (f && p) f(p);
+}
+#define WTSQuerySessionInformationW va_wts_query
+#define WTSFreeMemory va_wts_free
 #include <sddl.h>
 #include <shlobj.h>
 #include <shellapi.h>

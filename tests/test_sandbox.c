@@ -12,6 +12,9 @@
 #include "dev/dev_tpm.h"
 #include "dev/dev_virtiofs.h"
 #include "ctl/agent.h"
+#include "bios/bios_disk.h"
+#include "core/options.h"
+#include <sys/stat.h>
 #include <stdarg.h>
 
 /* what sandbox.c reads from the rest of the machine */
@@ -31,6 +34,9 @@ VfsShare *vfs_shares[VFS_MAX_SHARES];
 int vfs_nshares;
 static const char *agent_dir_v; static int agent_rw;
 const char *agent_sandbox_dir(int *rw) { *rw = agent_rw; return agent_dir_v; }
+Disk cd, tools_cd;   /* the CD drives: with one, `cdrom insert tools` may read the bundled disc */
+VmOpts vm_opts;
+int host_path_exists(const char *path) { struct stat st; return path && stat(path, &st) == 0; }
 static const char *dns_hosts_v;   /* net_dnsctl.c's part: a card's dns-hosts= file, read on `dns reload` */
 void ndc_sandbox(void) { if (dns_hosts_v) sandbox_add(dns_hosts_v, SBX_READ); }
 
