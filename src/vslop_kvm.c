@@ -1839,6 +1839,7 @@ static int kvm_option(int argc, char **argv, int *i, int *rc)
     }
     else if (!strcmp(a, "-host-key")) {   /* the SDL window's host key (ui_vmwin.h) */
         if (ui_hostkey_set(v) < 0) die("-host-key %s: one of %s", v, ui_hostkey_choices());
+        if (ui_hostkey_warning()) fprintf(stderr, "vslop: warning: host key %s\n", ui_hostkey_warning());
     }
     else if (!strcmp(a, "-accel")) {
         if (strcmp(v, "kvm") && strcmp(v, "auto")) die("-accel %s is not available in the Linux build (only kvm)", v);
@@ -1895,8 +1896,9 @@ static const OptPlat kvm_plat = {
             "            power button, a second turns the VM off), shutdown (the power button\n"
             "            only) or poweroff (at once)\n"
             "  -menu M   auto or always: the Windows window's menu bar (accepted here: no menu bar)\n"
-            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, ralt, rshift,\n"
-            "            menu (the context-menu key), scrolllock, lctrl or lalt\n",
+            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, win (the Windows\n"
+            "            key), ralt+rshift (both held), ralt, menu (the context-menu key),\n"
+            "            scrolllock, rshift (not advised: capitals run shortcuts), lctrl or lalt\n",
     .tables = kvm_tables,
     .option = kvm_option,
     .guest_tools_default = guest_tools_default,

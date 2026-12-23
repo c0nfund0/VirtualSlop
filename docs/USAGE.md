@@ -104,6 +104,7 @@ reaches the guest:
 | C | Start / stop recording the screen and sound (the same folder) |
 | T | Save a snapshot (pauses, saves, resumes) |
 | Home | Open the menu as a pop-up |
+| W | Send the guest a Windows key (its Start menu; 0.5) |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
 them); Right Ctrl alone or Right Ctrl+Home do.
@@ -116,15 +117,21 @@ Help > Keyboard shortcuts then name that key:
 | K | Key | Note |
 |---|---|---|
 | `rctrl` | Right Ctrl | the default |
+| `win` | the Windows key (left) | 0.5; good on a laptop without Right Ctrl. The Windows window takes it before Windows does while it has the focus, so Win+P is vslop's, not Windows' Project panel. Win+L and Ctrl+Alt+Del stay Windows' own. Host+W sends the guest a Windows key (its Start menu) |
+| `ralt+rshift` | AltGr and Right Shift held together | 0.5; each alone still reaches the guest (AltGr types @, Right Shift capitals); the shortcut is AltGr+Right Shift+letter |
 | `ralt` | Right Alt (AltGr) | the guest no longer gets AltGr: on a Finnish or German layout @, { and the like cannot be typed |
-| `rshift` | Right Shift | Shift+letter with the right Shift no longer reaches the guest |
+| `rshift` | Right Shift | not advised: a capital letter typed with the right Shift runs a shortcut (P pauses, R resets); vslop warns at start |
 | `menu` | the context-menu key | |
 | `scrolllock` | Scroll Lock | |
 | `lctrl` | Left Ctrl | the guest still has Right Ctrl |
 | `lalt` | Left Alt | the guest still has Right Alt (AltGr) |
 
-The Windows keys cannot be the host key: Windows takes them itself. The
-Linux window (SDL) takes the same values.
+The Linux window (SDL) takes the same values; with `win` the desktop may
+still act on the Super key while the mouse is not captured. Host+W (any
+host key) and Input > Send the Windows key give the guest a Windows key.
+
+While the machine is paused the picture is shaded dark with a large
+pause mark and "Press HOST+P to resume" below it (0.5).
 
 The menu bar:
 
@@ -714,7 +721,7 @@ to turn each off.
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
 | `-menu M` | The Windows VM window's menu bar: `auto` (default: hidden, Right Ctrl pressed and let go alone shows it) or `always`. Accepted by the Linux build (its window has no menu bar). See "The VM window" |
-| `-host-key K` | The VM window's host key (0.4.3): `rctrl` (default), `ralt`, `rshift`, `menu`, `scrolllock`, `lctrl` or `lalt`. Both the Windows and the Linux window. See "Another host key" |
+| `-host-key K` | The VM window's host key (0.4.3): `rctrl` (default), `win`, `ralt+rshift`, `ralt`, `menu`, `scrolllock`, `rshift`, `lctrl` or `lalt`. Both the Windows and the Linux window. See "Another host key" |
 | `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
 | `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
 

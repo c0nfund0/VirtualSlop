@@ -121,7 +121,8 @@ int main(void)
     CHECK(ui_hostkey_is_sc(0x1D, 1) && !ui_hostkey_is_sc(0x1D, 0) && ui_hostkey_is_sdl(228), "default: Right Ctrl");
     CHECK(ui_hostkey_set("bogus") < 0 && ui_hostkey_set("") < 0 && ui_hostkey_set(NULL) < 0 && ui_hostkey_set("rctrlx") < 0 &&
           ui_hostkey_is_sc(0x1D, 1), "-host-key: others refused, the key unchanged");
-    CHECK(strstr(ui_hostkey_choices(), "rctrl, ralt") == ui_hostkey_choices() && strstr(ui_hostkey_choices(), "scrolllock"),
+    CHECK(strstr(ui_hostkey_choices(), "rctrl, win, ralt+rshift, ralt") == ui_hostkey_choices() && strstr(ui_hostkey_choices(), "scrolllock") &&
+          strstr(ui_hostkey_choices(), "lalt"),
           "choices: %s", ui_hostkey_choices());
     CHECK(ui_hostkey_set("Menu") == 0 && ui_hostkey_is_sc(0x5D, 1) && !ui_hostkey_is_sc(0x1D, 1) && ui_hostkey_is_sdl(101) &&
           !ui_hostkey_is_sdl(228), "-host-key menu (case ignored)");
@@ -136,6 +137,54 @@ int main(void)
     for (int i = 0; i < UI_HOSTKEY_NDEFS; i++) {
         CHECK(ui_hostkey_set(ui_hostkey_defs[i].opt) == 0 && ui_hostkey_def() == &ui_hostkey_defs[i], "%s", ui_hostkey_defs[i].opt);
     }
+    /* 0.5: warnings - only a typing key */
+    ui_hostkey_set("rshift");
+    CHECK(ui_hostkey_warning() && strstr(ui_hostkey_warning(), "Right Shift is also used for typing"), "rshift warns");
+    ui_hostkey_set("rctrl");
+    CHECK(!ui_hostkey_warning(), "rctrl: no warning");
+    /* the Windows key: one key, E0 5B, SDL usage 227 (Left GUI) */
+    CHECK(ui_hostkey_set("WIN") == 0 && ui_hostkey_is_sc(0x5B, 1) == 1 && !ui_hostkey_is_sc(0x5B, 0) && ui_hostkey_is_sdl(227) == 1 &&
+          !ui_hostkey_warning() && !strcmp(ui_hostkey_of(VMC_PAUSE), "Windows+P"), "win");
+    ui_hostkey_reset(&k);
+    CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 0, 'P', 0x19, 1) == VMC_PAUSE && hk(&k, 0, 'P', 0x19, 0) == UI_HK_EAT &&
+          hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "Windows+P pauses, all eaten");
+    CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == VMC_RELEASE_MOUSE, "Windows tapped: the menu");
+    CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 0, 'W', 0x11, 1) == VMC_SEND_WIN && hk(&k, 0, 'W', 0x11, 0) == UI_HK_EAT &&
+          hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "Host+W: the Windows key to the guest");
+    /* a combination: AltGr + Right Shift */
+    CHECK(ui_hostkey_set("ralt+rshift") == 0 && ui_hostkey_is_sc(0x38, 1) == 1 && ui_hostkey_is_sc(0x36, 0) == 2 &&
+          !ui_hostkey_is_sc(0x2A, 0) && !ui_hostkey_is_sc(0x38, 0) && ui_hostkey_is_sdl(230) == 1 && ui_hostkey_is_sdl(229) == 2 &&
+          !ui_hostkey_warning() && !strcmp(ui_hostkey_of(VMC_PAUSE), "AltGr+Right Shift+P"), "ralt+rshift: %s", ui_hostkey_of(VMC_PAUSE));
+    int sc, e, u;
+    ui_hostkey_other(2, &sc, &e, &u);
+    CHECK(sc == 0x38 && e == 1 && u == 230, "the other of Right Shift: AltGr");
+    ui_hostkey_other(1, &sc, &e, &u);
+    CHECK(sc == 0x36 && e == 0 && u == 229, "the other of AltGr: Right Shift");
+    ui_hostkey_reset(&k);
+    /* AltGr alone types (AltGr+2 = @ on a Finnish keyboard): all to the guest */
+    CHECK(hk(&k, 1, 0, 0x138, 1) == UI_HK_PASS && hk(&k, 0, '2', 0x03, 1) == UI_HK_PASS && hk(&k, 0, '2', 0x03, 0) == UI_HK_PASS &&
+          hk(&k, 1, 0, 0x138, 0) == UI_HK_PASS, "AltGr+2 is the guest's");
+    /* Right Shift alone types capitals: a capital P is not a pause */
+    CHECK(hk(&k, 2, 0, 0x36, 1) == UI_HK_PASS && hk(&k, 0, 'P', 0x19, 1) == UI_HK_PASS && hk(&k, 0, 'P', 0x19, 0) == UI_HK_PASS &&
+          hk(&k, 2, 0, 0x36, 0) == UI_HK_PASS, "Right Shift+P types P");
+    /* both, then P: AltGr went down to the guest; the combination says let it go there; P pauses */
+    CHECK(hk(&k, 1, 0, 0x138, 1) == UI_HK_PASS, "AltGr down: the guest's");
+    CHECK(hk(&k, 2, 0, 0x36, 1) == UI_HK_COMBO, "then Right Shift: the combination");
+    CHECK(hk(&k, 2, 0, 0x36, 1) == UI_HK_EAT, "its repeat eaten");
+    CHECK(hk(&k, 0, 'P', 0x19, 1) == VMC_PAUSE && hk(&k, 0, 'P', 0x19, 0) == UI_HK_EAT, "P: pause");
+    CHECK(hk(&k, 1, 0, 0x138, 0) == UI_HK_EAT, "AltGr up: eaten (its up went to the guest already)");
+    CHECK(hk(&k, 2, 0, 0x36, 0) == UI_HK_EAT, "Right Shift up: eaten (its down was)");
+    CHECK(hk(&k, 0, 'P', 0x19, 1) == UI_HK_PASS && hk(&k, 0, 'P', 0x19, 0) == UI_HK_PASS, "after: P is the guest's");
+    /* the other order, held and tapped: the menu */
+    CHECK(hk(&k, 2, 0, 0x36, 1) == UI_HK_PASS && hk(&k, 1, 0, 0x138, 1) == UI_HK_COMBO && hk(&k, 2, 0, 0x36, 0) == VMC_RELEASE_MOUSE &&
+          hk(&k, 1, 0, 0x138, 0) == UI_HK_EAT, "Right Shift then AltGr, nothing else: the menu");
+    CHECK(hk(&k, 1, 0, 0x138, 1) == UI_HK_PASS && hk(&k, 1, 0, 0x138, 0) == UI_HK_PASS, "then AltGr alone again: the guest's");
+    /* focus lost mid-way: all forgotten */
+    hk(&k, 1, 0, 0x138, 1); hk(&k, 2, 0, 0x36, 1);
+    ui_hostkey_reset(&k);
+    CHECK(hk(&k, 0, 'P', 0x19, 1) == UI_HK_PASS && hk(&k, 0, 'P', 0x19, 0) == UI_HK_PASS, "reset: P the guest's");
+    /* Host+W in the chord list */
+    CHECK(ui_hostkey_cmd('W') == VMC_SEND_WIN, "W: send the Windows key");
     ui_hostkey_set("rctrl");
     printf("%s: vmwin (host key, chords, asking twice, name, title): %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;

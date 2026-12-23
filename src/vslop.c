@@ -3271,6 +3271,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_KBD_FI: kbd_layout_set(h, 1); break;
     case VMC_KBD_TOGGLE: kbd_layout_set(h, !g_kbd_fi); win_note("typing layout: %s", g_kbd_fi ? "Finnish/Swedish" : "US"); break;
     case VMC_RELEASE_MOUSE: mouse_grab(h, 0); break;
+    case VMC_SEND_WIN: win_key_event(0x5B, 1, 1); win_key_event(0x5B, 1, 0); break;   /* Host+W */
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
@@ -3300,7 +3301,9 @@ static int win_usb_plug(int attach, const char *busid, char *msg, size_t n)
 }
 static void win_usb_note(HWND h, const char *m) { win_note("%s", m); win_title(h); }
 static wchar_t win_about_text[900];
-static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note };
+static void win_guest_key(int sc, int ext, int down) { win_key_event((uint8_t)sc, ext, down); }
+static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note,
+                                win_guest_key };
 static void win_about_init(void)
 {
     _snwprintf(win_about_text, 899,
@@ -3596,6 +3599,7 @@ static int win_option(int argc, char **argv, int *i, int *rc)
     }
     else if (!strcmp(a, "-host-key")) {
         if (ui_hostkey_set(v) < 0) die("-host-key %s: one of %s", v, ui_hostkey_choices());
+        if (ui_hostkey_warning()) fprintf(stderr, "vslop: warning: host key %s\n", ui_hostkey_warning());
     }
     else if (!strcmp(a, "-attach")) {
         if (!att_parse_name(v)) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
@@ -3629,8 +3633,9 @@ static const OptPlat win_plat = {
             "            icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
             "  -menu M   the window's menu bar: auto (default: hidden; Right Ctrl pressed and let go\n"
             "            alone shows it) or always\n"
-            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, ralt, rshift,\n"
-            "            menu (the context-menu key), scrolllock, lctrl or lalt\n"
+            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, win (the Windows\n"
+            "            key), ralt+rshift (both held), ralt, menu (the context-menu key),\n"
+            "            scrolllock, rshift (not advised: capitals run shortcuts), lctrl or lalt\n"
             "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
             "            type into it, while it runs; only the VM's owner and administrators may\n"
             "            (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"

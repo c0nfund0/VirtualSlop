@@ -69,6 +69,8 @@ typedef struct {
     int (*usb_here)(const char *busid);   /* attached to this VM now */
     int (*usb_plug)(int attach, const char *busid, char *msg, size_t n);   /* attach/detach (a worker thread): 1 = done */
     void (*note)(HWND, const char *utf8);  /* a short note in the title */
+    void (*guest_key)(int sc, int ext, int down);   /* one key event to the guest (a host-key combination's
+                                                     * key-up; Host+W); NULL: none */
 } VmwOps;
 
 static struct {
@@ -88,6 +90,9 @@ static struct {
     int loop_host;               /* the host key went down inside it (a tap there leaves the menu) */
     int eat_esc_up;              /* Esc hid the bar: its key-up is not the guest's either */
     HHOOK filter;                /* WH_MSGFILTER while in the menu's loop */
+    HHOOK ll;                    /* WH_KEYBOARD_LL while focused and the host key is the Windows key */
+    HWND ll_win;                 /* ... the window it hands that key to */
+    int ll_down;                 /* ... the Windows key is down (for the repeat bit) */
     DWORD hint_until;            /* GetTickCount(): the title's hint until then */
     /* tests (tests/test_vmwin_win.c) */
     int test_click;              /* the confirm dialog's button to click as it opens; 0: the user picks */
@@ -133,6 +138,7 @@ static void vmwin_build(HMENU parent, int bar)
     m = CreatePopupMenu();
     vmw_item(m, VMC_CAD, L"Send Ctrl+Alt+&Del");
     vmw_item(m, VMC_PASTE, L"&Type the clipboard's text");
+    vmw_item(m, VMC_SEND_WIN, L"Send the &Windows key");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_KBD_US, L"Typing layout: &US");
     vmw_item(m, VMC_KBD_FI, L"Typing layout: &Finnish/Swedish");
@@ -280,10 +286,10 @@ static int vmw_host_vk(void)
 {
     static const struct { uint8_t sc, ext; int vk; } v[] = {
         { 0x1D, 1, VK_RCONTROL }, { 0x1D, 0, VK_LCONTROL }, { 0x38, 1, VK_RMENU }, { 0x38, 0, VK_LMENU },
-        { 0x36, 0, VK_RSHIFT }, { 0x5D, 1, VK_APPS }, { 0x46, 0, VK_SCROLL },
+        { 0x36, 0, VK_RSHIFT }, { 0x5D, 1, VK_APPS }, { 0x46, 0, VK_SCROLL }, { 0x5B, 1, VK_LWIN },
     };
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)
-        if (ui_hostkey_is_sc(v[i].sc, v[i].ext)) return v[i].vk;
+        if (ui_hostkey_is_sc(v[i].sc, v[i].ext) == 1) return v[i].vk;   /* a combination: its first key */
     return VK_RCONTROL;
 }
 
@@ -533,7 +539,8 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
     int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN, ext = (int)((l >> 24) & 1);
     int host = vmw_is_host(l);
     /* a dialog or menu took the host key's key-up: it is not held any more */
-    if (vmw.hk.down && !host && !vmw.no_keystate && !(GetKeyState(vmw_host_vk()) & 0x8000)) vmw.hk.down = 0;
+    if (vmw.hk.down && !host && !vmw.no_keystate && !(GetKeyState(vmw_host_vk()) & 0x8000))
+        vmw.hk.down = vmw.hk.held = vmw.hk.swallow = 0;
     int key = UIK_OTHER;
     if ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9')) key = (int)w;
     else if (w == VK_DELETE) key = UIK_DEL;
@@ -541,9 +548,58 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
     int id = (int)((l >> 16) & 0xFF) | ext << 8;
     int r = ui_hostkey(&vmw.hk, host, key, id, down, down && ((l >> 30) & 1));
     if (r == UI_HK_PASS) return 0;
+    if (r == UI_HK_COMBO) {   /* the combination's other key went down to the guest: let it go there */
+        int sc, e, u;
+        ui_hostkey_other(host, &sc, &e, &u);
+        if (vmw.ops && vmw.ops->guest_key) vmw.ops->guest_key(sc, e, 0);
+        return 1;
+    }
     if (r == VMC_RELEASE_MOUSE) vmwin_tap(h);
     else if (r > 0) PostMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(r), 0);
     return 1;
+}
+
+/* ---- the Windows key as the host key (-host-key win)
+ * Windows acts on Win+letter itself (Win+P its Project panel, Win+R Run)
+ * before a window sees the letter. While this window is in front, a
+ * low-level keyboard hook takes the Windows key's own events and posts
+ * them to the window as ordinary key messages (the scan code and E0 as
+ * the hardware sent them), so Windows never sees it held and Win+P is
+ * just P to it - and Host+P to vslop. Only the Windows keys are taken,
+ * nothing is stored or passed elsewhere; the hook is removed when the
+ * window loses the focus. Injected events (SendInput) are left alone.
+ * Win+L and Ctrl+Alt+Del cannot be taken (Windows keeps them). */
+static LRESULT CALLBACK vmw_llkey(int code, WPARAM w, LPARAM l)
+{
+    if (code == HC_ACTION && vmw.ll_win) {
+        const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)l;
+        if ((k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) && !(k->flags & LLKHF_INJECTED) &&
+            GetForegroundWindow() == vmw.ll_win) {
+            int up = (k->flags & LLKHF_UP) != 0;
+            LPARAM lp = 1 | (LPARAM)(k->scanCode & 0xFF) << 16 | (LPARAM)((k->flags & LLKHF_EXTENDED) ? 1 : 0) << 24;
+            if (up) lp |= (LPARAM)3 << 30;
+            else if (vmw.ll_down) lp |= (LPARAM)1 << 30;   /* held: a repeat */
+            vmw.ll_down = !up;
+            PostMessageW(vmw.ll_win, up ? WM_KEYUP : WM_KEYDOWN, k->vkCode, lp);
+            return 1;
+        }
+        (void)w;
+    }
+    return CallNextHookEx(NULL, code, w, l);
+}
+static void vmw_llkey_set(HWND h, int on)
+{
+    on = on && !strcmp(ui_hostkey_def()->opt, "win");
+    if (on && !vmw.ll) {
+        vmw.ll_win = h;
+        vmw.ll_down = 0;
+        vmw.ll = SetWindowsHookExW(WH_KEYBOARD_LL, vmw_llkey, GetModuleHandleW(NULL), 0);
+    } else if (!on && vmw.ll) {
+        UnhookWindowsHookEx(vmw.ll);
+        vmw.ll = NULL;
+        vmw.ll_win = NULL;
+        vmw.ll_down = 0;
+    }
 }
 
 /* From the window procedure, first (after close_win.h's): 1 = handled
@@ -582,7 +638,9 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         KillTimer(h, VMW_TIMER_HINT);
         InvalidateRect(h, NULL, FALSE);
         return 1;
-    case WM_KILLFOCUS: ui_hostkey_reset(&vmw.hk); return 0;   /* and on to the window's own */
+    case WM_KILLFOCUS: ui_hostkey_reset(&vmw.hk); vmw_llkey_set(h, 0); return 0;   /* and on to the window's own */
+    case WM_SETFOCUS: vmw_llkey_set(h, 1); return 0;
+    case WM_DESTROY: vmw_llkey_set(h, 0); return 0;
     }
     return 0;
 }

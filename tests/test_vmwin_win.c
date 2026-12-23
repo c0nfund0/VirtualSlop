@@ -56,7 +56,10 @@ static int st_usb_plug(int attach, const char *busid, char *msg, size_t n)
     return 1;
 }
 static void st_note(HWND h, const char *m) { (void)h; snprintf(note_text, sizeof note_text, "%s", m); }
-static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note };
+static int gk_sc, gk_ext, gk_down = -1, gk_n;   /* ops->guest_key: the last key vmwin_win.h sent to the guest */
+static void st_guest_key(int sc, int ext, int down) { gk_sc = sc; gk_ext = ext; gk_down = down; gk_n++; }
+static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note,
+                            st_guest_key };
 static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 {
     (void)h; (void)c; (void)f;
@@ -516,7 +519,45 @@ int main(int argc, char **argv)
     cmd(h, VMC_SHORTCUTS);
     CHECK(wcsstr(box_text, L"Menu+R") && !wcsstr(box_text, L"Right Ctrl"), "-host-key menu: the shortcuts say so: %ls", box_text);
     boxes--;
+    /* -host-key ralt+rshift (0.5): AltGr and Right Shift each the guest's; both held, P pauses and
+     * AltGr (which went down to the guest) is let go there */
+    ui_hostkey_set("ralt+rshift");
+    pz0 = ran[VMC_PAUSE]; gk0 = guest_keys;
+    key(h, VK_MENU, 0x38, 1, 1);
+    CHECK(guest_keys == gk0 + 1, "ralt+rshift: AltGr alone is the guest's");
+    key(h, VK_SHIFT, 0x36, 0, 1);
+    CHECK(gk_n == 1 && gk_sc == 0x38 && gk_ext == 1 && gk_down == 0 && guest_keys == gk0 + 1,
+          "ralt+rshift: both held - AltGr's key-up to the guest, Right Shift eaten (%d %x %d %d)", gk_n, gk_sc, gk_ext, gk_down);
+    key(h, 'P', 0x19, 0, 1);
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_SHIFT, 0x36, 0, 0);
+    key(h, VK_MENU, 0x38, 1, 0);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0 + 1, "ralt+rshift: +P pauses, the guest saw only AltGr down");
+    key(h, VK_SHIFT, 0x36, 0, 1);
+    key(h, 'P', 0x19, 0, 1);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && last_guest_vk == 'P', "ralt+rshift: Right Shift+P types a capital P");
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_SHIFT, 0x36, 0, 0);
+    /* -host-key win: Windows+P (the messages the keyboard hook posts) */
+    ui_hostkey_set("win");
+    pz0 = ran[VMC_PAUSE]; gk0 = guest_keys;
+    key(h, VK_LWIN, 0x5B, 1, 1);
+    key(h, 'P', 0x19, 0, 1);
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_LWIN, 0x5B, 1, 0);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0, "win: Windows+P pauses, the guest saw nothing");
+    key(h, VK_LWIN, 0x5B, 1, 1);
+    key(h, 'W', 0x11, 0, 1);
+    key(h, 'W', 0x11, 0, 0);
+    key(h, VK_LWIN, 0x5B, 1, 0);
+    CHECK(ran[VMC_SEND_WIN] == 1, "win: Windows+W sends the Windows key (%d)", ran[VMC_SEND_WIN]);
     ui_hostkey_set("rctrl");
+    {   /* Input > Send the Windows key */
+        HMENU in = GetSubMenu(vmw.bar, 1);
+        wchar_t it[80] = L"";
+        GetMenuStringW(in, VMW_ID(VMC_SEND_WIN), it, 79, MF_BYCOMMAND);
+        CHECK(wcsstr(it, L"Windows key") && wcsstr(it, L"Right Ctrl+W"), "Input > %ls", it);
+    }
 
     /* Help */
     cmd(h, VMC_SHORTCUTS);

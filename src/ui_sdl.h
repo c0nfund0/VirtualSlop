@@ -256,6 +256,15 @@ static void sdl_key_event(uint8_t sc, int ext, int down)   /* routed as a host k
     kbd_raw(sc, ext, down, 0);
 }
 
+/* One key event to the guest by its scan code (a host-key combination's
+ * key-up, Host+W) */
+static void sdl_guest_key(int sc, int ext, int down)
+{
+    if (input_kbd_active()) { input_kbd_scan((uint8_t)sc, ext, down); return; }
+    if (!down) input_kbd_release((uint8_t)sc, ext);
+    kbd_raw((uint8_t)sc, ext, down, 0);
+}
+
 /* A host-key command (ui_vmwin.h). Lock held. */
 static void sdl_cmd(int cmd)
 {
@@ -288,6 +297,7 @@ static void sdl_cmd(int cmd)
         fprintf(stderr, "vslop: pasted text is now typed in the %s layout\r\n", g_kbd_fi ? "Finnish/Swedish" : "US");
         break;
     case VMC_RELEASE_MOUSE: sdl_grab(0); break;
+    case VMC_SEND_WIN: sdl_guest_key(0x5B, 1, 1); sdl_guest_key(0x5B, 1, 0); break;   /* Host+W */
     case VMC_FULLSCREEN: {
         int fs = (SDL_GetWindowFlags(sdl.win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
         SDL_SetWindowFullscreen(sdl.win, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -325,8 +335,15 @@ static void sdl_key(const SDL_KeyboardEvent *k)
     else if (s == SDL_SCANCODE_0) key = '0';
     else if (s == SDL_SCANCODE_DELETE) key = UIK_DEL;
     else if (s == SDL_SCANCODE_HOME) key = UIK_HOME;
-    int r = ui_hostkey(&sdl.hk, ui_hostkey_is_sdl((int)s), key, (int)s & 511, down, down && k->repeat);
+    int member = ui_hostkey_is_sdl((int)s);
+    int r = ui_hostkey(&sdl.hk, member, key, (int)s & 511, down, down && k->repeat);
     if (r > 0) { sdl_cmd(r); return; }
+    if (r == UI_HK_COMBO) {   /* the combination's other key went down to the guest: let it go there */
+        int osc, oext, ou;
+        ui_hostkey_other(member, &osc, &oext, &ou);
+        sdl_guest_key(osc, oext, 0);
+        return;
+    }
     if (r == UI_HK_EAT) return;
     if (down && sdl.ask.cmd) { sdl.ask.cmd = 0; sdl_title(); }   /* any other key: no reset */
     int ext = 0;

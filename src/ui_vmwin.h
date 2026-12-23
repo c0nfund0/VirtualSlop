@@ -53,6 +53,7 @@ enum {
     VMC_SHORTCUTS, VMC_ABOUT, VMC_WEBSITE,
     /* the menu as a pop-up (full screen has no menu bar) */
     VMC_MENU,
+    VMC_SEND_WIN,            /* the Windows key, pressed and let go, to the guest (0.5) */
     VMC_COUNT
 };
 
@@ -61,16 +62,30 @@ enum {
 /* The keys that can be the host key (-host-key NAME, vm.cfg "host-key").
  * sc/ext: the PC set-1 scan code and its E0 prefix (Windows' key
  * messages carry them); sdl: the USB HID usage SDL names it by (its
- * SDL_Scancode). Not the Windows keys: Windows takes those itself. */
-typedef struct { const char *opt, *name; uint8_t sc, ext; uint16_t sdl; } UiHostKeyDef;
+ * SDL_Scancode). A combination (0.5) has a second key (sc2/ext2/sdl2,
+ * sdl2 0 = none): both held together are the host key, and each alone
+ * still goes to the guest (AltGr types @ and the like). "win": the
+ * Windows key; the Windows window takes it before Windows does while it
+ * has the focus (vmwin_win.h, a low-level keyboard hook), so Win+P is
+ * vslop's; Win+L and Ctrl+Alt+Del stay Windows' own. typing: also used
+ * for typing (Shift makes capitals: a capital P typed with it would pause
+ * the VM), so the manager and vslop warn. */
+typedef struct {
+    const char *opt, *name;
+    uint8_t sc, ext; uint16_t sdl;
+    uint8_t sc2, ext2; uint16_t sdl2;
+    uint8_t typing;
+} UiHostKeyDef;
 static const UiHostKeyDef ui_hostkey_defs[] = {
-    { "rctrl",      "Right Ctrl",  0x1D, 1, 228 },   /* the default */
-    { "ralt",       "Right Alt",   0x38, 1, 230 },   /* AltGr: its made-up left Ctrl is dropped (vslop.c) */
-    { "rshift",     "Right Shift", 0x36, 0, 229 },
-    { "menu",       "Menu",        0x5D, 1, 101 },   /* the context menu (Application) key */
-    { "scrolllock", "Scroll Lock", 0x46, 0, 71 },
-    { "lctrl",      "Left Ctrl",   0x1D, 0, 224 },
-    { "lalt",       "Left Alt",    0x38, 0, 226 },
+    { "rctrl",       "Right Ctrl",        0x1D, 1, 228, 0, 0, 0, 0 },   /* the default */
+    { "win",         "Windows",           0x5B, 1, 227, 0, 0, 0, 0 },   /* the left Windows key */
+    { "ralt+rshift", "AltGr+Right Shift", 0x38, 1, 230, 0x36, 0, 229, 0 },
+    { "ralt",        "Right Alt",         0x38, 1, 230, 0, 0, 0, 0 },   /* AltGr: its made-up left Ctrl is dropped (vslop.c) */
+    { "menu",        "Menu",              0x5D, 1, 101, 0, 0, 0, 0 },   /* the context menu (Application) key */
+    { "scrolllock",  "Scroll Lock",       0x46, 0, 71,  0, 0, 0, 0 },
+    { "rshift",      "Right Shift",       0x36, 0, 229, 0, 0, 0, 1 },
+    { "lctrl",       "Left Ctrl",         0x1D, 0, 224, 0, 0, 0, 0 },
+    { "lalt",        "Left Alt",          0x38, 0, 226, 0, 0, 0, 0 },
 };
 #define UI_HOSTKEY_NDEFS ((int)(sizeof ui_hostkey_defs / sizeof ui_hostkey_defs[0]))
 static inline int *ui_hostkey_selp(void) { static int sel; return &sel; }
@@ -90,7 +105,7 @@ static inline int ui_hostkey_set(const char *v)
 /* "rctrl, ralt, ..." for messages */
 static inline const char *ui_hostkey_choices(void)
 {
-    static char b[128];
+    static char b[200];
     size_t o = 0;
     b[0] = 0;
     for (int i = 0; i < UI_HOSTKEY_NDEFS && o < sizeof b; i++) {
@@ -99,9 +114,35 @@ static inline const char *ui_hostkey_choices(void)
     }
     return b;
 }
-/* Is this key the host key: by its scan code (Windows) or SDL usage */
-static inline int ui_hostkey_is_sc(int sc, int ext) { return sc == ui_hostkey_def()->sc && !ext == !ui_hostkey_def()->ext; }
-static inline int ui_hostkey_is_sdl(int usage) { return usage == ui_hostkey_def()->sdl; }
+/* Is this key (one of) the host key: 1 its first key, 2 a combination's
+ * second, 0 neither; by its scan code (Windows) or SDL usage */
+static inline int ui_hostkey_is_sc(int sc, int ext)
+{
+    const UiHostKeyDef *d = ui_hostkey_def();
+    if (sc == d->sc && !ext == !d->ext) return 1;
+    return d->sdl2 && sc == d->sc2 && !ext == !d->ext2 ? 2 : 0;
+}
+static inline int ui_hostkey_is_sdl(int usage)
+{
+    const UiHostKeyDef *d = ui_hostkey_def();
+    return usage == d->sdl ? 1 : d->sdl2 && usage == d->sdl2 ? 2 : 0;
+}
+/* A combination's key other than MEMBER (1 or 2): its scan code, E0, SDL usage */
+static inline void ui_hostkey_other(int member, int *sc, int *ext, int *usage)
+{
+    const UiHostKeyDef *d = ui_hostkey_def();
+    int two = member == 1;
+    *sc = two ? d->sc2 : d->sc; *ext = two ? d->ext2 : d->ext; *usage = two ? d->sdl2 : d->sdl;
+}
+/* A warning for a host key that is also a typing key, or NULL */
+static inline const char *ui_hostkey_warning(void)
+{
+    static char b[200];
+    if (!ui_hostkey_def()->typing) return NULL;
+    snprintf(b, sizeof b, "%s is also used for typing: a capital letter typed with it runs a shortcut "
+             "(P pauses, R resets); ralt+rshift or win avoids that", ui_hostkey_def()->name);
+    return b;
+}
 
 /* Keys named by the platforms: letters and digits as their upper-case
  * ASCII, these for the rest. */
@@ -122,6 +163,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { 'C',      VMC_RECORD,       "C",      "Start / stop recording the screen and sound" },
     { 'T',      VMC_SNAP_SAVE,    "T",      "Save a snapshot (pauses first)" },
     { UIK_HOME, VMC_MENU,         "Home",   "Show the menu (also in full screen)" },
+    { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
 };
 #define UI_HOSTKEY_N ((int)(sizeof ui_hostkey_keys / sizeof ui_hostkey_keys[0]))
 
@@ -164,15 +206,20 @@ static inline const char *ui_menu_hint(void)
 static inline int ui_cmd_asks(int cmd) { return cmd == VMC_RESET || cmd == VMC_POWEROFF; }
 
 /* ---- the host key
- * Feed every key event to ui_hostkey(): IS_HOST for the host key itself;
+ * Feed every key event to ui_hostkey(): IS_HOST for the host key itself
+ * (ui_hostkey_is_sc()/_sdl(): 1, or 2 for a combination's second key);
  * KEY the UIK_/ASCII name; ID a number unique per physical key (0..511)
  * so its key-up is eaten too; REPEAT an auto-repeated key-down.
  * Returns UI_HK_PASS (give the key to the guest), UI_HK_EAT, or a command
  * (> 0) to run, the key eaten. */
-enum { UI_HK_PASS = 0, UI_HK_EAT = -1 };
+enum { UI_HK_PASS = 0, UI_HK_EAT = -1,
+       UI_HK_COMBO = -2 };   /* eaten; a combination is complete: the other key of it (ui_hostkey_other())
+                              * went down to the guest, send its key-up there */
 typedef struct {
     int down;                /* the host key is held */
     int used;                /* ... and another key was pressed with it */
+    int held;                /* a combination's keys held: bit 0 the first, bit 1 the second */
+    int swallow;             /* ... whose key-up is ours (it went up to the guest already, or never went down) */
     uint8_t eaten[512 / 8];  /* keys that went down with the host key: their key-up is ours too */
 } UiHostKeyState;
 
@@ -182,6 +229,25 @@ static inline int ui_hostkey(UiHostKeyState *k, int is_host, int key, int id, in
 {
     if (id < 0 || id >= 512) id = 511;
     uint8_t bit = (uint8_t)(1u << (id & 7));
+    if (is_host && ui_hostkey_def()->sdl2) {   /* a combination: IS_HOST is which of its keys (1, 2) */
+        int m = is_host == 2 ? 2 : 1;
+        if (down) {
+            k->held |= m;
+            if (k->down) return UI_HK_EAT;             /* a repeat, or pressed again while held */
+            if (k->held != 3) return UI_HK_PASS;       /* one of them alone: the guest's (AltGr types) */
+            k->down = 1; k->used = 0;
+            k->swallow = 3;                            /* this one's down eaten, the other's up sent now */
+            return UI_HK_COMBO;
+        }
+        k->held &= ~m;
+        int sw = k->swallow & m;
+        k->swallow &= ~m;
+        if (k->down) {
+            k->down = 0;
+            return k->used ? UI_HK_EAT : VMC_RELEASE_MOUSE;
+        }
+        return sw ? UI_HK_EAT : UI_HK_PASS;
+    }
     if (is_host) {
         if (down) {
             if (!k->down) { k->down = 1; k->used = 0; }

@@ -2187,11 +2187,14 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 const char *hkv = mgr_other_get(vm, "host-key");
                 int hsel = 0, nh = 0;
                 for (int k = 0; k < UI_HOSTKEY_NDEFS; k++, nh++) {
-                    wchar_t lb[64];
-                    _snwprintf(lb, 63, L"%hs%ls", ui_hostkey_defs[k].name,
-                               k == 0 ? L" (default)" : !strcmp(ui_hostkey_defs[k].opt, "menu") ? L" (the context-menu key)"
-                               : !strcmp(ui_hostkey_defs[k].opt, "ralt") ? L" (AltGr)" : L"");
-                    lb[63] = 0;
+                    wchar_t lb[96];
+                    const char *o = ui_hostkey_defs[k].opt;
+                    _snwprintf(lb, 95, L"%hs%ls", ui_hostkey_defs[k].name,
+                               k == 0 ? L" (default)" : !strcmp(o, "menu") ? L" (the context-menu key)"
+                               : !strcmp(o, "ralt") ? L" (AltGr)" : !strcmp(o, "win") ? L" (no laptop Right Ctrl needed)"
+                               : ui_hostkey_defs[k].sdl2 ? L" (both held)"
+                               : ui_hostkey_defs[k].typing ? L" (not advised: capitals run shortcuts)" : L"");
+                    lb[95] = 0;
                     SendDlgItemMessageW(d, IDC_HOSTKEY, CB_ADDSTRING, 0, (LPARAM)lb);
                     if (hkv && !_stricmp(hkv, ui_hostkey_defs[k].opt)) hsel = k;
                 }
