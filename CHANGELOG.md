@@ -16,6 +16,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
+  `-gpu3d on` (record and replay), and the options weighed against it.
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").
