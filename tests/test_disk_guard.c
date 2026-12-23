@@ -11,16 +11,18 @@
  *                                 full drive; fail once = retried), image
  *                                 reopened and checked each time; TRIM in a
  *                                 differencing image reads zeros
- *   test_disk_guard DIR ide|ahci  a guest's writes through the IDE
- *                                 controller (PIO, bus-master DMA) or AHCI
- *                                 (plain DMA, NCQ) while the host drive is
+ *   test_disk_guard DIR ide|ahci|nvme  a guest's writes through the IDE
+ *                                 controller (PIO, bus-master DMA), AHCI
+ *                                 (plain DMA, NCQ) or NVMe (Write, Write
+ *                                 with FUA) while the host drive is
  *                                 "full": the command is held, the machine
  *                                 pauses, `stat` says why, and the write
  *                                 completes on retry/resume with the data
  *                                 intact; the free-space floor; -werror
  *                                 report; TRIM through the controller
  *                                 (IDENTIFY words, DSM, holes in the file,
- *                                 bad ranges refused)
+ *                                 bad ranges refused; NVMe: ONCS, Dataset
+ *                                 Management deallocate)
  *                                 (0.5) the drive pulled and plugged in again:
  *                                 reads and writes held, the image opened
  *                                 again, another file at the path refused
@@ -343,7 +345,7 @@ static void test_vdi(void)
 }
 
 /* -------------------------------------------------------- the machine */
-static int use_ahci;
+static int use_ahci, use_nvme;
 static char g_img[512];
 #define DSZ (8u << 20)             /* the raw disk: 8 MB */
 static void machine_up(void)
@@ -352,6 +354,7 @@ static void machine_up(void)
     ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
     if (!ram) die("no memory");
     g_ahci = use_ahci;
+    if (use_nvme) g_hd_bus = HD_BUS_NVME;
     snprintf(g_img, sizeof g_img, "%s", pth("disk.raw"));
     int fd = open(g_img, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (fd < 0 || ftruncate(fd, DSZ)) die("disk");
@@ -467,6 +470,7 @@ static void ahci_start(void)
 }
 /* command in slot `slot`: FIS, one PRD entry at RAM 0x100000 of `bytes` */
 static void ahci_cmd(int slot, uint8_t cmd, uint64_t lba, uint32_t cnt, uint16_t feat, int wr, uint32_t bytes, int ncq_tag);
+static void nv_io(uint8_t opc, uint64_t lba, uint32_t cnt, uint32_t c12x, uint32_t c10);   /* NVMe, below */
 /* A guest read of [lba, lba+cnt) into RAM 0x100000: IDE PIO (READ SECTORS
  * EXT, the data collected as it comes) or bus-master DMA (READ DMA EXT);
  * AHCI DMA or NCQ (READ FPDMA QUEUED). */
@@ -486,7 +490,9 @@ static void ide_pio_collect(void)   /* the sectors the drive has ready, into RAM
 static void guest_read(int how, uint64_t lba, uint32_t cnt)
 {
     memset(gpa_ptr(0x100000, cnt * 512), 0, cnt * 512);
-    if (use_ahci) {
+    if (use_nvme) {
+        nv_io(0x02, lba, cnt, 0, 0);
+    } else if (use_ahci) {
         if (how) ahci_cmd(0, 0x60, lba, cnt, 0, 0, cnt * 512, 3);
         else ahci_cmd(0, 0x25, lba, cnt, 0, 0, cnt * 512, -1);
     } else if (how) {
@@ -530,11 +536,74 @@ static void ahci_cmd(int slot, uint8_t cmd, uint64_t lba, uint32_t cnt, uint16_t
 static int ahci_err(void) { return (preg(0x10) & 0x40000000u) != 0; }   /* PxIS.TFES */
 static void ahci_recover(void) { pwreg(0x18, 0x10); pwreg(0x10, 0xFFFFFFFFu); ahci_start(); }
 
+/* -------- NVMe: admin queue and I/O queue 1, 16 entries each; data at RAM 0x100000 */
+#define NV_ASQ 0x30000u
+#define NV_ACQ 0x31000u
+#define NV_SQ  0x32000u
+#define NV_CQ  0x33000u
+#define NV_QN  16u
+static uint32_t nv_tail[2], nv_head[2], nv_phase[2];
+static int nv_st = -1;                     /* the last I/O command's status; -1: not completed (yet) */
+static uint64_t nbar(void) { return pci_bar_addr(nv.pci, 0); }
+static void nv_submit(int q, uint8_t *c)
+{
+    uint16_t cid = (uint16_t)(nv_tail[q] + 1u + 100u * (uint32_t)q);
+    memcpy(c + 2, &cid, 2);
+    memcpy(gpa_ptr((q ? NV_SQ : NV_ASQ) + 64u * nv_tail[q], 64), c, 64);
+    nv_tail[q] = (nv_tail[q] + 1) % NV_QN;
+    mmio_write(nbar() + 0x1000 + 8u * (uint32_t)q, 4, nv_tail[q]);
+}
+static int nv_reap(int q)   /* a completion's status, or -1 */
+{
+    const uint8_t *e = gpa_ptr((q ? NV_CQ : NV_ACQ) + 16u * nv_head[q], 16);
+    uint32_t d3;
+    memcpy(&d3, e + 12, 4);
+    if ((d3 >> 16 & 1) != nv_phase[q]) return -1;
+    if (++nv_head[q] == NV_QN) { nv_head[q] = 0; nv_phase[q] ^= 1; }
+    mmio_write(nbar() + 0x1000 + 8u * (uint32_t)q + 4, 4, nv_head[q]);
+    return (int)(d3 >> 17 & 0x7FF);
+}
+static void nv_start(void)
+{
+    uint8_t c[64];
+    memset(gpa_ptr(NV_ACQ, 0x1000), 0, 0x1000); memset(gpa_ptr(NV_CQ, 0x1000), 0, 0x1000);
+    memset(nv_tail, 0, sizeof nv_tail); memset(nv_head, 0, sizeof nv_head);
+    nv_phase[0] = nv_phase[1] = 1;
+    mmio_write(nbar() + 0x14, 4, 0);
+    mmio_write(nbar() + 0x24, 4, (NV_QN - 1) | (NV_QN - 1) << 16);
+    mmio_write(nbar() + 0x28, 8, NV_ASQ); mmio_write(nbar() + 0x30, 8, NV_ACQ);
+    mmio_write(nbar() + 0x14, 4, 1u | 6u << 16 | 4u << 20);
+    memset(c, 0, 64); c[0] = 0x05; memcpy(c + 24, &(uint64_t){ NV_CQ }, 8); put32(c + 40, 1u | (NV_QN - 1) << 16); put32(c + 44, 3);
+    nv_submit(0, c);
+    int s1 = nv_reap(0);
+    memset(c, 0, 64); c[0] = 0x01; memcpy(c + 24, &(uint64_t){ NV_SQ }, 8); put32(c + 40, 1u | (NV_QN - 1) << 16); put32(c + 44, 1u | 1u << 16);
+    nv_submit(0, c);
+    int s2 = nv_reap(0);
+    CHECK(s1 == 0 && s2 == 0 && (mmio_read(nbar() + 0x1C, 4) & 3) == 1, "NVMe: controller up, queue pair 1 (%d %d)", s1, s2);
+}
+/* an NVM command on queue 1, data (cnt blocks) at RAM 0x100000 */
+static void nv_io(uint8_t opc, uint64_t lba, uint32_t cnt, uint32_t c12x, uint32_t c10)
+{
+    uint8_t c[64];
+    memset(c, 0, 64);
+    c[0] = opc; put32(c + 4, 1);
+    uint64_t p1 = 0x100000, p2 = cnt * 512u > 4096 ? 0x101000 : 0;
+    memcpy(c + 24, &p1, 8); memcpy(c + 32, &p2, 8);
+    if (c10) { put32(c + 40, c10); put32(c + 44, c12x); }   /* Dataset Management: NR, attributes */
+    else { put32(c + 40, (uint32_t)lba); put32(c + 44, (uint32_t)(lba >> 32)); put32(c + 48, (cnt - 1) | c12x); }
+    nv_st = -1;
+    nv_submit(1, c);
+}
+static int nv_done(void) { if (nv_st < 0) nv_st = nv_reap(1); return nv_st; }
+
 /* one write through the guest's path of choice; `how`: 0 PIO (IDE) or plain
  * DMA (AHCI), 1 DMA (IDE) or NCQ (AHCI) */
 static void guest_write(int how, uint64_t lba, uint32_t cnt, int seed)
 {
-    if (use_ahci) {
+    if (use_nvme) {
+        fill_ram(0x100000, lba, cnt, seed);
+        nv_io(0x01, lba, cnt, how ? 1u << 30 : 0, 0);   /* how 1: FUA */
+    } else if (use_ahci) {
         fill_ram(0x100000, lba, cnt, seed);
         if (how) ahci_cmd(0, 0x61, lba, cnt, 0, 1, cnt * 512, 3);
         else ahci_cmd(0, 0x35, lba, cnt, 0, 1, cnt * 512, -1);
@@ -548,6 +617,7 @@ static void guest_write(int how, uint64_t lba, uint32_t cnt, int seed)
 /* the command has finished without error */
 static int write_done(void)
 {
+    if (use_nvme) return nv_done() == 0;
     if (!use_ahci) ide_pio_more();   /* the sectors a held PIO write still had to send */
     if (use_ahci) return !(preg(0x38) & 1) && !preg(0x34) && !ahci_err() && !(preg(0x20) & 0x01);
     uint8_t s = ide_status();
@@ -556,11 +626,13 @@ static int write_done(void)
 /* the command is held: still busy, no error */
 static int write_held(void)
 {
+    if (use_nvme) return nv_done() < 0 && nv.held && !(mmio_read(nbar() + 0x1C, 4) & 2);
     if (use_ahci) return (preg(0x38) & 1) && !ahci_err();
     return (ide_status() & 0x80) && !(ide_status() & 0x01);
 }
 static int write_failed(void)
 {
+    if (use_nvme) return nv_done() > 0;
     if (use_ahci) return ahci_err();
     return (ide_status() & 0x01) != 0;
 }
@@ -575,6 +647,61 @@ static const char *ctl(const char *line)
     return stub_out ? (const char *)stub_out : "";
 }
 
+/* NVMe's TRIM: ONCS says Dataset Management; deallocate releases space in
+ * the file; a range past the end or near 2^64 refuses the whole command */
+static void nvme_trim(void)
+{
+    uint8_t c[64];
+    memset(c, 0, 64); c[0] = 0x06; memcpy(c + 24, &(uint64_t){ 0x100000 }, 8); put32(c + 40, 1);
+    nv_submit(0, c);
+    CHECK(nv_reap(0) == 0 && (rd16_p(gpa_ptr(0x100000 + 520, 2)) & 0x0C) == 0x0C, "NVMe Identify: ONCS Dataset Management, Write Zeroes");
+    static uint8_t data[4u << 20];
+    for (uint32_t i = 0; i < sizeof data; i++) data[i] = pat(9, i) | 1;
+    int fd = open(g_img, O_RDWR);
+    CHECK(fd >= 0 && pwrite(fd, data, sizeof data, 1u << 20) == (ssize_t)sizeof data && !fsync(fd), "data in the file");
+    close(fd);
+    uint64_t a0 = alloc_of(g_img);
+    uint8_t *list = gpa_ptr(0x100000, 512);
+    memset(list, 0, 512);
+    put32(list + 4, 2048); memcpy(list + 8, &(uint64_t){ (1u << 20) / 512 }, 8);           /* 1 MB at 1 MB */
+    put32(list + 36, 2048); memcpy(list + 40, &(uint64_t){ (2u << 20) / 512 }, 8);         /* range 1 unused, then the next 1 MB */
+    nv_io(0x09, 0, 1, 4, 2);
+    CHECK(nv_done() == 0, "NVMe: deallocate completes");
+    uint64_t a1 = alloc_of(g_img);
+    CHECK(a1 + (2u << 20) - (64u << 10) <= a0, "NVMe: deallocate gave 2 MB back to the host (%llu -> %llu bytes)",
+          (unsigned long long)a0, (unsigned long long)a1);
+    CHECK(file_zero((1u << 20) / 512, 4096), "NVMe: the deallocated range reads zeros");
+    uint8_t b[512];
+    file_read(3u << 20, b, 512);
+    CHECK(b[0] == (pat(9, 2u << 20) | 1), "NVMe: past it the data stays");
+    memset(list, 0, 512);
+    put32(list + 4, 8); memcpy(list + 8, &(uint64_t){ (3u << 20) / 512 }, 8);
+    put32(list + 20, 16); memcpy(list + 24, &(uint64_t){ DSZ / 512 - 8 }, 8);
+    nv_io(0x09, 0, 1, 4, 1);
+    CHECK(nv_done() == 0x80, "NVMe: a range past the end refused (%d)", nv_st);
+    file_read(3u << 20, b, 512);
+    CHECK(b[0] == (pat(9, 2u << 20) | 1), "NVMe: ... and no range of that command applied");
+    memset(list, 0, 512);
+    put32(list + 4, 0xFFFFFFFFu); memcpy(list + 8, &(uint64_t){ UINT64_MAX - 7 }, 8);
+    nv_io(0x09, 0, 1, 4, 0x100);   /* NR 0 with bit 8 of CDW10 (reserved): one range */
+    CHECK(nv_done() == 0x80, "NVMe: a range near 2^64 refused (%d)", nv_st);
+}
+/* a held write the guest gives up on (controller reset) is not written */
+static void nvme_dropped(void)
+{
+    pw_all_fail = 1;
+    guest_write(0, 300, 8, 10);
+    CHECK(write_held(), "NVMe: held for the reset test");
+    mmio_write(nbar() + 0x14, 4, 0);                /* CC.EN off: the guest resets the controller */
+    pw_all_fail = 0;
+    later(6); disk_guard_park();
+    CHECK(!disk_hold && file_zero(300, 8), "NVMe: a command the guest dropped is not written on resume");
+    parked();
+    nv_start();
+    guest_write(0, 440, 8, 13);
+    CHECK(write_done() && file_has(440, 8, 13), "NVMe: a write after the reset");
+}
+
 static void test_machine(void)
 {
     machine_up();
@@ -583,9 +710,10 @@ static void test_machine(void)
     ctl(ctl_cfg.token);
     g_disk_reserve = 0;
     if (use_ahci) ahci_start();
-    const char *name = use_ahci ? "AHCI" : "IDE";
+    if (use_nvme) nv_start();
+    const char *name = use_nvme ? "NVMe" : use_ahci ? "AHCI" : "IDE";
     for (int how = 0; how < 2; how++) {
-        const char *kind = use_ahci ? (how ? "NCQ" : "DMA") : (how ? "DMA" : "PIO");
+        const char *kind = use_nvme ? (how ? "FUA" : "Write") : use_ahci ? (how ? "NCQ" : "DMA") : (how ? "DMA" : "PIO");
         uint64_t lba = 100 + (uint64_t)how * 64;
         uint32_t cnt = 16;
         /* a write that works */
@@ -675,6 +803,7 @@ static void test_machine(void)
         parked();
     }
 
+    if (use_nvme) { nvme_trim(); nvme_dropped(); return; }
     /* TRIM: IDENTIFY says so; DSM releases space in the file */
     uint16_t w[256];
     if (use_ahci) {
@@ -855,7 +984,7 @@ static void test_compact(void)
  * path is refused (held on) until the right one is back. */
 static void test_pulled(void)
 {
-    const char *name = use_ahci ? "AHCI" : "IDE";
+    const char *name = use_nvme ? "NVMe" : use_ahci ? "AHCI" : "IDE";
     char m[800];
     /* from a clean state: no reserve, no fault, nothing held */
     g_disk_reserve = 0; stub_free = UINT64_MAX; hd.fs_at = 0; pw_all_fail = 0; pw_fail_at = -1;
@@ -863,7 +992,7 @@ static void test_pulled(void)
     parked();
     if (use_ahci) ahci_recover();
     for (int how = 0; how < 2; how++) {
-        const char *kind = use_ahci ? (how ? "NCQ" : "DMA") : (how ? "DMA" : "PIO");
+        const char *kind = use_nvme ? (how ? "FUA" : "Write") : use_ahci ? (how ? "NCQ" : "DMA") : (how ? "DMA" : "PIO");
         uint64_t lba = 300 + (uint64_t)how * 32;
         uint32_t cnt = 8;
         guest_write(how, lba, cnt, 20 + how);
@@ -937,11 +1066,12 @@ static void test_pulled(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) { fprintf(stderr, "usage: test_disk_guard DIR vdi|ide|ahci|compact\n"); return 2; }
+    if (argc != 3) { fprintf(stderr, "usage: test_disk_guard DIR vdi|ide|ahci|nvme|compact\n"); return 2; }
     g_dir = argv[1];
     if (!strcmp(argv[2], "vdi")) test_vdi();
     else if (!strcmp(argv[2], "ide")) { test_machine(); test_pulled(); }
     else if (!strcmp(argv[2], "ahci")) { use_ahci = 1; test_machine(); test_pulled(); }
+    else if (!strcmp(argv[2], "nvme")) { use_nvme = 1; test_machine(); test_pulled(); }
     else if (!strcmp(argv[2], "compact")) test_compact();
     else return 2;
     printf("%s: %d checks, %d failed\n", argv[2], checks, fails);

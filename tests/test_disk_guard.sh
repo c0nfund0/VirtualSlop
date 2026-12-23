@@ -3,9 +3,10 @@
 # Disk safety without a hypervisor (tests/test_disk_guard.c, ASan+UBSan):
 # a host write that fails at every step of VDI block allocation and TRIM
 # leaves a consistent image; a guest write through IDE (PIO, DMA) or AHCI
-# (DMA, NCQ) to a "full" host drive is held, pauses the machine, and
+# (DMA, NCQ) or NVMe to a "full" host drive is held, pauses the machine, and
 # completes with the data intact on retry or resume; the free-space floor
-# (-disk-reserve); -werror report; TRIM (ATA DATA SET MANAGEMENT) releasing
+# (-disk-reserve); -werror report; TRIM (ATA DATA SET MANAGEMENT, NVMe
+# Dataset Management) releasing
 # space in the image file; vslop -compact on raw and VDI images (checked
 # with qemu-img when it is there).
 set -e
@@ -19,7 +20,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -Ites
     $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 SUM=""
-for part in vdi ide ahci compact; do
+for part in vdi ide ahci nvme compact; do
     mkdir -p $B/$part
     if ! ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_disk_guard $B/$part $part >$B/$part.log 2>&1; then
         grep -a 'FAIL\|ERROR\|die\|runtime error' $B/$part.log | head -30; tail -n 5 $B/$part.log

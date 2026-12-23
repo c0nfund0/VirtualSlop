@@ -791,11 +791,42 @@ def seeds_virtio_blk():
             "reset-poll": rw + bytes([6]) + struct.pack("<I", 0x40002002) + rw + bytes([7, 9, 0, 0, 1])}
 
 
+def seeds_nvme():
+    """fuzz_nvme.c: ops (u8 op % 11, then its fields; see its comment)."""
+    def io(q, opc, lba, nlb, shape=0, reduce=1, ns=0, c12=0, list_off=0, c10=0, c11=0):
+        b = bytes([0, q - 1, opc, ns]) + struct.pack("<Q", lba) + bytes([reduce]) + struct.pack("<HI", nlb, c12)
+        if opc == 4:   # Dataset Management (index 4 of the opcode list): CDW10 byte, CDW11
+            b += bytes([c10]) + struct.pack("<I", c11)
+        b += bytes([shape])
+        if shape & 3 == 2:
+            b += struct.pack("<H", list_off)
+        elif shape & 3 == 3:
+            b += struct.pack("<QQ", 0x400000, 0x120000)
+        return b
+    def adm(opc, c10, c11=0, c12=0, shape=0):
+        return bytes([1, opc, 1]) + struct.pack("<III", c10, c11, c12) + bytes([shape])
+    rw = io(1, 1, 100, 7) + io(1, 2, 100, 7) + io(1, 1, 2000, 255, shape=2) + io(1, 2, 2000, 255, shape=2, list_off=0xFF8) + \
+        io(1, 1, 300, 15, shape=0x11) + io(2, 2, 300, 15, shape=0x51)
+    admin = adm(5, 1) + adm(5, 0, 0, 0) + adm(5, 2, 0) + adm(7, 7, 0x00030003) + adm(8, 6) + adm(2, 2 | 127 << 16) + \
+        adm(9, 0x0C) * 6 + adm(250, 0)
+    cmds = io(1, 0, 0, 0) + io(1, 3, 500, 63) + io(1, 3, 600, 63, c12=1 << 25) + \
+        bytes([2]) + struct.pack("<H", 0) + bytes([2]) + struct.pack("<QQ", 1024 << 32, 64) + \
+        io(1, 4, 0, 0, shape=3, c10=1, c11=4)
+    full = bytes([8, 0]) + io(1, 1, 50, 7) + bytes([8, 2, 7]) + bytes([8, 1, 8, 3]) + io(1, 2, 50, 7)
+    edges = io(1, 2, (1 << 64) - 1, 7, reduce=0) + io(1, 1, 16383, 1) + io(1, 2, 0, 4096) + \
+        bytes([9, 2]) + struct.pack("<I", 63) + bytes([9, 3]) + struct.pack("<I", 0xFFFFFFFF) + \
+        bytes([3]) + struct.pack("<H", 0x14) + bytes([2]) + struct.pack("<Q", 0) + io(1, 2, 0, 7)
+    snap = rw + bytes([10]) + struct.pack("<H", 40) + bytes([0xFF]) + bytes([10]) + struct.pack("<H", 3) + bytes([7]) + rw
+    return {"rw": rw, "admin": admin, "cmds": cmds, "disk-full": full, "edges": edges, "snapshot": snap,
+            "reset-poll": rw + bytes([6]) + rw + bytes([7, 5, 4, 1]) + struct.pack("<I", 0)}
+
+
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
     sets = dict(legacy=seeds_legacy, ide=seeds_ide, ahci=seeds_ahci, e1000e=seeds_e1000e, net=seeds_net,
                 xhci=seeds_xhci, fwcfg=seeds_fwcfg, tpm=seeds_tpm, bios=seeds_bios, vdi=seeds_vdi,
-                control=seeds_control, gdb=seeds_gdb, pflash=seeds_pflash, virtio_blk=seeds_virtio_blk)
+                control=seeds_control, gdb=seeds_gdb, pflash=seeds_pflash, virtio_blk=seeds_virtio_blk,
+                nvme=seeds_nvme)
     if sys.argv[1:] == ["repro"]:
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repro")
         os.makedirs(d, exist_ok=True)

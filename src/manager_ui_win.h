@@ -910,7 +910,7 @@ static const char *ui_bus_name(const char *bus, int role, HWND d)
 {
     if (role == DR_HDA) {
         int k = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
-        return k == 1 ? "IDE" : k == 2 ? "SATA (AHCI)" : k == 3 ? "virtio-blk" : "default";
+        return k == 1 ? "IDE" : k == 2 ? "SATA (AHCI)" : k == 3 ? "virtio-blk" : k == 4 ? "NVMe" : "default";
     }
     if (role == DR_CD) return "default";
     return !strcmp(bus, "ide") ? "IDE" : !strcmp(bus, "ahci") ? "SATA (AHCI)" : !strcmp(bus, "virtio") ? "virtio-blk" : "as the boot disk";
@@ -975,8 +975,12 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_DSK_FILE, e->d.file);
         HWND cb = GetDlgItem(d, IDC_DSK_BUS);
         static const wchar_t *const lab[4] = { L"Default (as the boot disk)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             if (e->mode == 1 && (i == 0 || i == 3)) continue;   /* a CD: IDE or SATA */
+            if (i == 4) {   /* NVMe: the boot disk only (one namespace) */
+                if (e->role == DR_HDA) SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"NVMe (Windows 10/11 and Linux have the driver)");
+                continue;
+            }
             if (e->role == DR_HDA && i == 0) { SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Default (SATA with UEFI, else IDE)"); continue; }
             SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)lab[i]);
         }

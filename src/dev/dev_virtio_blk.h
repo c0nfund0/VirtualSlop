@@ -96,9 +96,9 @@ struct vb_state {
 };
 extern struct vb_state vb;
 
-/* -hd-bus ide|ahci|virtio; 1 = taken (and *i moved past the value), 0 = not
+/* -hd-bus ide|ahci|virtio|nvme; 1 = taken (and *i moved past the value), 0 = not
  * this option; dies on a bad value. */
-/* -hd-bus ide|ahci|virtio, and -virtio-blk-empty: the device with an empty,
+/* -hd-bus ide|ahci|virtio|nvme, and -virtio-blk-empty: the device with an empty,
  * read-only disk while the hard disk stays on AHCI/IDE - so Windows, still
  * starting from its SATA disk, installs viostor on a virtio-blk device it
  * has seen; a boot driver registered for a device Windows never had is not
@@ -107,9 +107,10 @@ extern struct vb_state vb;
 extern int g_vblk_empty;
 int vblk_option(int argc, char **argv, int *i);
 #define VBLK_USAGE \
-    "  -hd-bus B the controller -hda is on: ide, ahci (SATA) or virtio (virtio-blk:\n" \
+    "  -hd-bus B the controller -hda is on: ide, ahci (SATA), virtio (virtio-blk:\n" \
     "            fewest VM exits; Linux has the driver, Windows needs viostor from\n" \
-    "            -guest-tools first). Default: ahci with -bios, else ide (-ahci/-ide)\n" \
+    "            -guest-tools first) or nvme (NVMe: Windows 10/11 and Linux have the\n" \
+    "            driver). Default: ahci with -bios, else ide (-ahci/-ide)\n" \
     "  -virtio-blk-empty  an empty read-only virtio-blk disk beside an AHCI/IDE hard\n" \
     "            disk, so Windows sets up viostor before -hd-bus virtio (README)\n"
 int vblk_busy(const char **why);       /* a snapshot must wait */

@@ -492,8 +492,8 @@ class Manager:
             if v not in ("stop", "exit"):
                 raise Refused("-on-crash: stop or exit")
         elif kind == "hdbus":
-            if v not in ("ide", "ahci", "sata", "virtio"):
-                raise Refused("-hd-bus: ide, ahci or virtio")
+            if v not in ("ide", "ahci", "sata", "virtio", "nvme"):
+                raise Refused("-hd-bus: ide, ahci, virtio or nvme")
         elif kind == "display":
             if v not in ("window", "none", "sdl", "term"):
                 raise Refused("-display: window or none (Linux: sdl, term)")
