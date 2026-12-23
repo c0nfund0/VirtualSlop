@@ -478,6 +478,11 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `src/dev/dev_virtio_blk.c` - virtio-blk (`-hd-bus virtio`); `tests/test_virtio_blk.sh`
   (+ `.c`), `tests/fuzz/fuzz_virtio_blk.c`, `tests/test_virtio_blk_linux.sh`
   (KVM: Alpine, OVMF, full drive, VDI, AHCI comparison)
+- `src/dev/dev_nvme.c` - NVMe 1.4 controller (`-hd-bus nvme`, PCI 00:10.0,
+  one namespace = `-hda`); `tests/test_nvme.sh` (+ `.c`),
+  `tests/fuzz/fuzz_nvme.c`, `tests/test_nvme_linux.sh` (KVM: Alpine, OVMF,
+  full drive, VDI, virtio-blk comparison); the disk guard in
+  `tests/test_disk_guard.sh`
 - `src/dev/dev_virtio_net.c` - virtio-net (`-net user,model=virtio`);
   `tests/test_virtio_net.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_net.c`;
   `tests/test_net.sh` with `NET_MODEL=virtio`; `build/bench_net -virtio`

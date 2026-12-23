@@ -830,6 +830,50 @@ static void test_streamed(void)
     free(b.p);
 }
 
+/* NVMe (-hd-bus nvme, 0.6): its section NVM0 round trips; refused (fail
+ * closed): a machine without -hd-bus nvme, a snapshot without NVM0 on an
+ * NVMe machine, a newer layout, a damaged register. Last: adds a PCI
+ * device and puts -hda on NVMe. */
+static void test_nvme_roundtrip(void)
+{
+    hd.present = 1; hd.nsec = 8192; hd.ssz = 512;
+    g_hd_bus = HD_BUS_NVME;
+    nvme_register();
+    pci_reset();
+    PciFn *f = NULL;
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == NVME_SLOT) f = &pci_fns[i];
+    CHECK(f != NULL && nv.disk == &hd, "the NVMe controller is on the bus with -hda");
+    if (!f) return;
+    nv.f_arb = 3; nv.f_coal = 0x0102; nv.intms = 1;
+    SnapBuf b;
+    CHECK(snap_build(&b), "a machine with NVMe is saved: %s", snap_err);
+    nv.f_arb = 0; nv.f_coal = 0; nv.intms = 0;
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    CHECK(nv.f_arb == 3 && nv.f_coal == 0x0102 && nv.intms == 1, "the controller's state came back");
+    size_t at = 0;
+    for (size_t i = b.n - 4; i > 0; i--)
+        if (!memcmp(b.p + i, "NVM0", 4)) { at = i; break; }
+    CHECK(at != 0, "the snapshot holds NVM0");
+    if (!at) { free(b.p); return; }
+    nv.f_arb = 0;
+    b.p[at + 12] = NVME_SNAP_VERSION + 1;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "layout"), "a newer NVMe layout is refused: %s", snap_err);
+    b.p[at + 12] = NVME_SNAP_VERSION;
+    b.p[at + 13] = 2;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "damaged"), "a damaged NVMe section is refused: %s", snap_err);
+    b.p[at + 13] = 1;
+    CHECK(nv.f_arb == 0, "nothing applied by a refused load");
+    memcpy(b.p + at, "XXX0", 4);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-hd-bus nvme"), "a snapshot without NVM0 is refused on an NVMe machine: %s", snap_err);
+    memcpy(b.p + at, "NVM0", 4);
+    PciFn *keep = nv.pci;   /* a machine without -hd-bus nvme: no controller */
+    nv.pci = NULL;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-hd-bus nvme"), "an NVMe snapshot is refused on a machine without it: %s", snap_err);
+    nv.pci = keep;
+    CHECK(snap_apply(b.p, b.n) && nv.f_arb == 3, "the repaired file loads");
+    free(b.p);
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -855,7 +899,8 @@ int main(void)
     test_fwvars_roundtrip();
     test_vnet_roundtrip();
     test_rng_roundtrip();
-    test_drives_roundtrip();   /* last: adds a PCI device */
+    test_drives_roundtrip();   /* adds a PCI device */
+    test_nvme_roundtrip();     /* last: adds a PCI device, -hda on NVMe */
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
