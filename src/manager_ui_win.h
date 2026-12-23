@@ -617,6 +617,7 @@ static void ui_details_paint(HDC dc, RECT rc)
     ui_row(dc, &r, &y, lw, "CPUs", line);
     ui_row(dc, &r, &y, lw, "Firmware", vm->bios[0] ? "UEFI" : "Built-in BIOS");
     { char tb[MGR_PATH]; const char *tf = mgr_tpm_file(vm, tb, sizeof tb); ui_row(dc, &r, &y, lw, "TPM 2.0", tf ? ui_base(tf) : "none"); }
+    if (run >= 0 && g_run[run].clock[0]) ui_row(dc, &r, &y, lw, "Guest clock", g_run[run].clock);   /* mgr_agent_clock() */
     if (y < r.bottom) {
         ui_head(dc, &r, &y, L"Storage");
         const char *hb = mgr_other_get(vm, "hd-bus");

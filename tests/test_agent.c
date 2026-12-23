@@ -898,6 +898,16 @@ static void test_requests(void)
           "the guest gets the host's time");
     reply(id, AGP_TIME_SET, AGP_R_DENIED);
     CHECK(agent_result(AGENT_REQ_TIME, id) == AGENT_R_DENIED, "DENIED (%d)", agent_result(AGENT_REQ_TIME, id));
+    {   /* `agent` says so, for the manager's details pane */
+        static char st[8192];
+        agent_status(st, sizeof st);
+        CHECK(strstr(st, "\nguest clock: not set: the guest agent is not allowed"), "agent status: the clock not set: %s", st);
+        CHECK(agent_request(AGENT_REQ_TIME, 0, &id) == AGENT_R_SENT, "time-sync asked again");
+        pump(1);
+        reply(id, AGP_TIME_SET, AGP_R_OK);
+        agent_status(st, sizeof st);
+        CHECK(!strstr(st, "guest clock"), "set: no such line");
+    }
     /* automatic: after a snapshot load, once; then rate-limited */
     host_sleep_ms(AGENT_TSYNC_MIN_S * 1000 + 10);
     SnapBuf sb = { 0 };

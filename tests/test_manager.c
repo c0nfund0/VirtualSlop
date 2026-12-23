@@ -532,6 +532,15 @@ static void service_tests(void)
         CHECK(mgr_agent_ips("ip none", ips, sizeof ips) == 0 && mgr_agent_ips("bogus 1.2.3.4/8", ips, sizeof ips) == 0, "none");
         CHECK(mgr_agent_ips("ip a - 10.0.0.1/8 10.0.0.2/8", ips, 12) == 1 && !strcmp(ips, "10.0.0.1"), "cut to the buffer: %s", ips);
     }
+    {   /* "the guest's clock could not be set", from `agent` */
+        char ck[40];
+        CHECK(mgr_agent_clock("guest agent connected: \"x\" protocol 2 caps 63\nguest clock: not set: no answer\x1b[2J from it\nclipboard both\n",
+                              ck, sizeof ck) == 1 && !strcmp(ck, "not set: no answer[2J from it"), "agent -> %s", ck);
+        CHECK(mgr_agent_clock("guest agent connected\nclipboard both\n", ck, sizeof ck) == 0 && !ck[0], "set: nothing");
+        CHECK(mgr_agent_clock("  guest clock: not set: a guest's file name\n", ck, sizeof ck) == 0, "only at a line's start");
+        CHECK(mgr_agent_clock("guest clock: not set: the guest agent is not allowed to do this", ck, 12) == 1 && !strcmp(ck, "not set: th"),
+              "cut to the buffer: %s", ck);
+    }
     mgr_attach_id("win11-test", id, sizeof id);
     CHECK(!strcmp(id, "win11-test"), "plain name kept: %s", id);
     mgr_attach_id("Test VM \xC3\xA4", id, sizeof id);

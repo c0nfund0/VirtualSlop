@@ -83,6 +83,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   differs ... Restoring" and its clock jumped. The TSC is now set through
   the partition's TSC offset (the write stays as a fallback where Windows
   has no such register).
+- The manager says when a guest's clock could not be set: a "Guest clock"
+  row in the details pane ("not set: the guest agent is not allowed to do
+  this" and the like), from a new "guest clock: not set: REASON" line in
+  the control port's `agent`.
 
 ## [0.4.3]
 
