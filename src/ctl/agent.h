@@ -137,6 +137,10 @@ int agent_ip(char *out, size_t cap, uint32_t wait_ms);
 /* The time to send the guest next (a snapshot load, a resume): from the
  * poll, rate-limited. */
 void agent_time_sync_soon(void);
+/* The host woke from sleep or hibernation (Windows: WM_POWERBROADCAST):
+ * the time sent at the next poll, not held back by the rate limit; with no
+ * agent connected then, when one says hello. Any thread. */
+void agent_host_woke(void);
 /* Shut down cleanly (the control port's "shutdown", the manager's and
  * `vslop stop`'s Shut down, a service stop): the guest agent first; the
  * ACPI power button when it cannot (not connected, too old, refused, no
@@ -148,5 +152,9 @@ void agent_time_sync_soon(void);
 int agent_clean_shutdown(unsigned seconds, int *timer_ok);
 /* The platform's wall clock, UTC nanoseconds since 1970 (default: time()). */
 void agent_set_clock(uint64_t (*utc_ns)(void));
+/* A monotonic clock that stops while the host sleeps (Windows:
+ * QueryUnbiasedInterruptTime; default host_ns(), on Linux CLOCK_MONOTONIC,
+ * which does): the wall clock moving against it says the host slept. */
+void agent_set_awake_clock(uint64_t (*ns)(void));
 
 #endif /* VSLOP_CTL_AGENT_H */

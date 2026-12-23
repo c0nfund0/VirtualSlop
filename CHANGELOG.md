@@ -37,6 +37,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   (`gpu3d = on`).
 
 ### Fixed
+- The guest's clock after the host slept: vslop also sends the host's
+  time when a guest agent connects (a restarted agent fixed nothing
+  before), when the Windows host reports it woke, and measures a host
+  clock jump against a clock that stops during sleep.
 - `-gpu3d on` works: the guest's OpenGL now runs on the host GPU. In 0.4.2
   it never started - virglrenderer refused vslop's start-up call, and the
   Vulkan (Venus) path it aimed at cannot run in virglrenderer 1.3.0 outside

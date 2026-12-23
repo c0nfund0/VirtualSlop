@@ -185,9 +185,16 @@ Control port (for scripts and agents without a GUI):
 **Clock.** After a snapshot load the guest's clock is the one it had when
 the snapshot was saved; after host sleep or a long pause it is behind.
 vslop sends the host's time by itself (when the agent can set the clock)
-after a snapshot load (the device's `restored` callback), a `resume`,
-when its polls stopped for 30 s, or when the host's wall clock moved 5 s
-against its monotonic clock; at most every 10 s. A failure (no right to
+when an agent says hello (since 0.5: an agent started, restarted or given
+the right later fixes a clock already behind), after a snapshot load (the
+device's `restored` callback), a `resume`, when its polls stopped for
+30 s, when the host's wall clock moved 5 s against a monotonic clock that
+stops while the host sleeps (Windows: `QueryUnbiasedInterruptTime`, as
+`QueryPerformanceCounter` may count the sleep; Linux: `CLOCK_MONOTONIC`),
+or when the Windows host says it woke (`WM_POWERBROADCAST`
+`PBT_APMRESUMEAUTOMATIC`/`PBT_APMRESUMESUSPEND` to the VM window; then
+without waiting for the 10 s below); otherwise at most every 10 s. With
+no agent connected at that moment, the hello sends it later. A failure (no right to
 set the clock in the guest) is said once per session in `agent`.
 
 Fixed timings (`src/ctl/agent.h`, `src/ctl/agent.c`; not options):
@@ -199,7 +206,7 @@ Fixed timings (`src/ctl/agent.h`, `src/ctl/agent.c`; not options):
 | `AGENT_IP_FRESH_MS` | 10 s | an older interface list is renewed at the next `agent ip` |
 | `AGENT_TSYNC_MIN_S` | 10 s | at most one automatic clock setting in this time |
 | `AG_STILL_NS` | 30 s | polls stopped this long (host sleep, long pause): set the clock |
-| `AG_JUMP_NS` | 5 s | the host's wall clock moved this much against its monotonic clock: set the clock |
+| `AG_JUMP_NS` | 5 s | the host's wall clock moved this much against its awake clock (`agent_set_awake_clock()`): set the clock |
 
 The guest's answers make the host do nothing it did not ask for: each
 counts only for the one request of its kind waiting, by id; unasked
