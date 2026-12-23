@@ -54,6 +54,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "net/net_pcap.h"        /* capture= */
 #include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "net/net_inet.h"        /* -net internal= */
+#include "net/net_bridge.h"      /* -net bridge,ifname= */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -4005,6 +4006,8 @@ static void devices_setup(void)
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
     inet_host = &host_inet;   /* internal networks: their sockets bound before the sandbox */
     if (!inet_start(cerr, sizeof cerr)) die("-net %s", cerr);
+    bridge_host = &host_bridge;   /* bridged cards: their adapters opened before the sandbox */
+    if (!bridge_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (g_audio) {  /* -audio: the host sink's thread; without it the card works, the sound is dropped */
         char err[300];
         if (!host_audio_start(g_audio_sink, err, sizeof err)) {

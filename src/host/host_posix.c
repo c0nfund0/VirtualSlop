@@ -389,6 +389,74 @@ static intptr_t hin_bind(uint16_t port, uint16_t *got)
 static int hin_remove(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
 const InetHost host_inet = { hin_dir, hin_bind, hin_remove, host_file_private };
 
+/* ------------------------------------------- bridged networking (net/net_bridge.h)
+ * An existing TAP device, attached with TUNSETIFF (IFF_TAP | IFF_NO_PI: one
+ * Ethernet frame per read() and write(), no header). The kernel lets the
+ * tap's owner (ip tuntap add ... user $USER) attach without a capability;
+ * anyone else needs CAP_NET_ADMIN. A NAME that is no device yet is
+ * refused here, before TUNSETIFF, which would make a new one. */
+#include <linux/if.h>
+#include <linux/if_tun.h>
+#include <sys/ioctl.h>
+#include "net/net_bridge.h"
+static intptr_t hbr_open(const char *name, char *err, size_t errn)
+{
+    struct ifreq r;
+    if (strlen(name) >= sizeof r.ifr_name) { snprintf(err, errn, "a Linux interface name has at most %d characters", (int)sizeof r.ifr_name - 1); return -1; }
+    int q = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), idx = -1;
+    if (q >= 0) {
+        memset(&r, 0, sizeof r);
+        snprintf(r.ifr_name, sizeof r.ifr_name, "%s", name);
+        idx = ioctl(q, SIOCGIFINDEX, &r);
+        close(q);
+    }
+    if (idx < 0) {
+        snprintf(err, errn, "no such network interface; make the TAP device first: sudo ip tuntap add dev %s mode tap user $USER (docs/BRIDGED_NET.md)", name);
+        return -1;
+    }
+    int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { snprintf(err, errn, "cannot open /dev/net/tun: %s", strerror(errno)); return -1; }
+    memset(&r, 0, sizeof r);
+    snprintf(r.ifr_name, sizeof r.ifr_name, "%s", name);
+    r.ifr_flags = IFF_TAP | IFF_NO_PI;
+    if (ioctl(fd, TUNSETIFF, &r) < 0) {
+        int e = errno;
+        close(fd);
+        if (e == EPERM || e == EACCES)
+            snprintf(err, errn, "not allowed to attach to it: give the tap to this user (sudo ip tuntap add dev %s mode tap user $USER)", name);
+        else if (e == EINVAL)
+            snprintf(err, errn, "not a TAP device (a tun device, or another kind of interface)");
+        else if (e == EBUSY)
+            snprintf(err, errn, "in use by another program (another vslop?)");
+        else
+            snprintf(err, errn, "TUNSETIFF: %s", strerror(e));
+        return -1;
+    }
+    return fd;
+}
+static int hbr_read(intptr_t h, uint8_t *buf, uint32_t n)
+{
+    for (;;) {
+        ssize_t k = read((int)h, buf, n);
+        if (k >= 0) return (int)k;
+        if (errno == EINTR) continue;
+        return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
+    }
+}
+static int hbr_write(intptr_t h, const uint8_t *f, uint32_t n)
+{
+    for (;;) {
+        ssize_t k = write((int)h, f, n);
+        if (k >= 0) return 1;
+        if (errno == EINTR) continue;
+        /* full; or this one frame the interface will not take (longer than
+         * its MTU; the interface down): dropped, the link stays */
+        return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINVAL || errno == EMSGSIZE || errno == EIO ? 0 : -1;
+    }
+}
+static void hbr_close(intptr_t h) { close((int)h); }
+const BridgeHost host_bridge = { hbr_open, hbr_read, hbr_write, hbr_close };
+
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
 static int hds_mkdir(const char *path) { return mkdirat(AT_FDCWD, path, 0700) == 0 || errno == EEXIST; }   /* mkdirat: the sandbox's allow-list */

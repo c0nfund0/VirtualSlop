@@ -827,6 +827,36 @@ static void net_tests(void)
         CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
         CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
         CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        /* bridged cards and speed limits (0.6): the rules as net_bridge.c's and net_rate.c's (tests/test_net_bridge.c and
+         * test_net_rate.c hold vslop's side of the same lists) */
+        static const struct { const char *n; int ok; } bn[] = { { "vslop0", 1 }, { "Ethernet 3", 1 }, { "{4D36E972-E325-11CE-BFC1-08002BE10318}", 1 },
+            { "a.b_c-d:e", 1 }, { "012345678901234567890123456789012345678901234567890123456789012", 1 },
+            { "0123456789012345678901234567890123456789012345678901234567890123", 0 }, { "", 0 }, { " lead", 0 }, { "trail ", 0 },
+            { "a/b", 0 }, { "a\\b", 0 }, { "a,b", 0 }, { "a=b", 0 }, { "\xc3\xa4", 0 }, { "a\x1b", 0 } };
+        for (unsigned i = 0; i < sizeof bn / sizeof bn[0]; i++) CHECK(mgr_bridge_name_ok(bn[i].n) == bn[i].ok, "bridge name \"%s\"", bn[i].n);
+        static const struct { const char *r; int ok; } rr[] = { { "10M", 1 }, { "64k", 1 }, { "64000", 1 }, { "100G", 1 }, { "1g", 1 }, { "500K", 1 },
+            { "63999", 0 }, { "63k", 0 }, { "101G", 0 }, { "100000000001", 0 }, { "", 0 }, { "M", 0 }, { "10X", 0 }, { "1M5", 0 }, { "-1M", 0 },
+            { "99999999999999999999999", 0 }, { "10MM", 0 }, { " 1M", 0 } };
+        for (unsigned i = 0; i < sizeof rr / sizeof rr[0]; i++) CHECK(mgr_rate_ok(rr[i].r) == rr[i].ok, "rate \"%s\"", rr[i].r);
+        char y[MGR_NET] = "user,host,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap,dns-log,restrict=internet", bn2[64], ri[32], ro[32], why[200];
+        CHECK(!mgr_net_bridge(y, bn2, sizeof bn2), "a NAT card is not bridged");
+        CHECK(mgr_net_set_rate(y, sizeof y, "10M", "10M", why, sizeof why) && mgr_net_has(y, "rate=10M") && !mgr_net_has_prefix(y, "rate-"), "one rate=: %s", y);
+        CHECK(mgr_net_set_rate(y, sizeof y, "2M", "500k", why, sizeof why) && mgr_net_has(y, "rate-in=2M") && mgr_net_has(y, "rate-out=500k") && !mgr_net_has_prefix(y, "rate="),
+              "rate-in= and rate-out=: %s", y);
+        mgr_net_rates(y, ri, ro, sizeof ri);
+        CHECK(!strcmp(ri, "2M") && !strcmp(ro, "500k"), "read back: %s %s", ri, ro);
+        CHECK(!mgr_net_set_rate(y, sizeof y, "7", "", why, sizeof why) && strstr(why, "64k to 100G") && mgr_net_has(y, "rate-in=2M"), "a bad rate refused, the card kept: %s", y);
+        CHECK(mgr_net_to_bridge(y, sizeof y, "Ethernet 3") && !strcmp(y, "bridge,ifname=Ethernet 3,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap,rate-in=2M,rate-out=500k"),
+              "to a bridge: %s", y);
+        CHECK(mgr_net_bridge(y, bn2, sizeof bn2) && !strcmp(bn2, "Ethernet 3") && mgr_net_mode(y) == 0 && !mgr_net_has(y, "host"), "bridged: %s", bn2);
+        CHECK(!mgr_net_to_bridge(y, sizeof y, "a,b") && !mgr_net_to_bridge(y, sizeof y, "") && mgr_net_bridge(y, bn2, sizeof bn2) && !strcmp(bn2, "Ethernet 3"), "a bad adapter refused");
+        CHECK(mgr_net_to_bridge(y, sizeof y, "vslop0") && !strcmp(y, "bridge,ifname=vslop0,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap,rate-in=2M,rate-out=500k"), "renamed: %s", y);
+        CHECK(mgr_net_set_rate(y, sizeof y, "", "", why, sizeof why) && !mgr_net_has_prefix(y, "rate"), "limits off: %s", y);
+        mgr_net_rates(y, ri, ro, sizeof ri);
+        CHECK(!ri[0] && !ro[0], "none read back");
+        CHECK(mgr_net_to_internal(y, sizeof y, "lab") && !strcmp(y, "internal=lab,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap"), "bridge to internal: %s", y);
+        CHECK(mgr_net_to_bridge(y, sizeof y, "vslop0") && mgr_net_to_internal(y, sizeof y, NULL) && !strcmp(y, "user,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap"), "bridge back to the NAT: %s", y);
+        CHECK(mgr_net_bridge("bridge", bn2, sizeof bn2) && !bn2[0] && !mgr_net_bridge("bridgex,ifname=a", bn2, sizeof bn2), "bridge without ifname=, bridgex");
         snprintf(x, sizeof x, "user,mac=52:54:00:aa:bb:cc,dns-log");
         CHECK(mgr_net_to_internal(x, sizeof x, "lab") && !strcmp(x, "internal=lab,mac=52:54:00:aa:bb:cc"), "mac= kept: %s", x);
         CHECK(mgr_net_mac(x, sizeof x, "52:54:00:01:02:03") && !strcmp(x, "internal=lab,mac=52:54:00:01:02:03"), "a new mac= on an internal card (clone): %s", x);

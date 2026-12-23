@@ -272,7 +272,7 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 233, 90, 50, 14
 END
 
-IDD_NIC DIALOGEX 0, 0, 280, 194
+IDD_NIC DIALOGEX 0, 0, 280, 228
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Network card"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -293,8 +293,16 @@ BEGIN
     LTEXT           "&Sinkhole:", -1, 14, 131, 46, 8
     EDITTEXT        IDC_NIC_SINK, 62, 129, 80, 12, ES_AUTOHSCROLL
     LTEXT           "Names the hosts file gives get its address; with a sinkhole every other name gets that address. Isolated cards answer only these.", -1, 14, 145, 252, 18
-    DEFPUSHBUTTON   "OK", IDOK, 167, 174, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 223, 174, 50, 14
+    LTEXT           "Bridge a&dapter:", -1, 7, 174, 60, 8
+    EDITTEXT        IDC_NIC_IFNAME, 70, 172, 108, 12, ES_AUTOHSCROLL
+    LTEXT           "(a TAP adapter bridged with the LAN)", -1, 182, 174, 91, 8
+    LTEXT           "Speed &limit in:", -1, 7, 192, 60, 8
+    EDITTEXT        IDC_NIC_RATEIN, 70, 190, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "out:", -1, 116, 192, 16, 8
+    EDITTEXT        IDC_NIC_RATEOUT, 134, 190, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "bits/s, e.g. 10M (empty: none)", -1, 180, 192, 93, 8
+    DEFPUSHBUTTON   "OK", IDOK, 167, 208, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 223, 208, 50, 14
 END
 
 IDD_SHARE DIALOGEX 0, 0, 290, 118

@@ -969,6 +969,30 @@ Device status in one line each (Linux/KVM):
   Windows, a Windows guest's SLAAC and RDNSS, a host with IPv6). Not
   run here: a host with an IPv6 route (this development machine has
   none). vslop-manager has no IPv6 switch (edit the `net =` line).
+- Bridged networking (0.6, drafted 2026-12-23): `-net/-nic bridge,ifname=NAME`,
+  vm.cfg `net = bridge,ifname=NAME` (docs/BRIDGED_NET.md, with the research
+  on Windows: HCN cannot carry frames for a process outside Hyper-V's
+  worker; vslop.exe uses a TAP-Windows adapter). `src/net/net_bridge.c`;
+  the host's part `host_bridge`: Linux an existing tap (TUNSETIFF
+  IFF_TAP|IFF_NO_PI; no device made; a user-owned tap needs no
+  capability), Windows `\\.\Global\{GUID}.tap` found by name or GUID,
+  media status on, one pending overlapped read, 32 write buffers. Opened
+  before the sandbox; afterwards read/write only. MAC from the UUID as on
+  internal networks; TSO segmented by the cards. Tested:
+  `tests/test_net_bridge.sh` (stand-in SOCK_SEQPACKET adapter through
+  host_posix.c's read/write; a real tap in `unshare -rn` with ARP and
+  ping, again without CAP_NET_ADMIN), `tests/test_net_bridge_linux.sh`
+  (two Alpine guests, virtio-net and e1000e, on a bridge with udhcpd in a
+  user namespace, under the sandbox: leases for their UUID MACs, pings to
+  the router and each other, `stat`). **Not run on WHP**: all of it.
+- Bandwidth limits per card (0.6, drafted 2026-12-23): `rate=`,
+  `rate-in=`, `rate-out=` on any card (`src/net/net_rate.c`): a token
+  bucket per direction (20 ms burst, at least 16 KB; a frame may leave a
+  debt), a queue of a fifth of a second (128 KB-4 MB, 2048 frames) drained
+  from net_poll(); the NAT holds off reading sockets while the guest's
+  bucket is in debt. Tested: `tests/test_net_rate.sh` (measured through
+  the NAT: card 0 4M both ways, card 1 8M in / 2M out, each within 20%
+  under and 10% over). **Not run on WHP**.
 - Internal networks (0.4, drafted 2026-12-20): `-net internal=NAME`,
   `-nic internal=NAME`, vm.cfg `net = internal=NAME` (docs/USAGE.md
   "Internal networks"; SECURITY.md "Internal networks"). A card on one has

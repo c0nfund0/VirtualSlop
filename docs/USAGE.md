@@ -715,6 +715,8 @@ to turn each off.
 | `-net user,redirect=IP:PORT-HOSTPORT` | The guest's TCP connections and UDP datagrams to IP:PORT go to this computer's 127.0.0.1:HOSTPORT instead (0.4), replies come back from IP:PORT. IPv4 only: an IPv6 connection is never redirected (with a sinkhole, give it an IPv4 address only, so the guest connects over IPv4). Allowed with every `restrict=` mode, isolated too (the one way out of it), and without `,host`; vslop listens on nothing for it. IP: an IPv4 address, not 0/8, 127/8, 224/4 and up, nor the card's own 10.0.N.0/24; ports 1-65535; at most 16 per card, each IP:PORT and each HOSTPORT once. Example: `-net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080` sends every web request by name to the web server on this computer's port 8080 |
 | `-net user,dns-log[=FILE][,dns-log-max=MB]` | The guest's DNS queries to 10.0.2.3 (and ::3 over IPv6) in a text file (0.4), a line each once its answer is known: `2026-12-20T12:34:56Z A example.com 93.184.216.34 resolver` - time (`Z`: UTC, with `-rtc utc`), type, name, answer (the address, an AAAA query's IPv6 address, `NXDOMAIN`, `NODATA` for an answer with no address, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `no-reply` after 5 s, `sent-on` for a query the NAT could not read and passed on), source (`hosts`, `sinkhole`, `resolver`, `isolated`, `nat`). Every byte of a name other than letters, digits, `-`, `_` and `.` is written `\xHH`, so a line is printable text. Without FILE: `vslop-YYYYMMDD-HHMMSS-dns.log` (`-cardN-dns.log` for cards after the first) in the capture folder. FILE is made as `capture=` makes its file (new, yours only; a link refused). At most 100 lines a second (bursts of 500): the rest is counted in one `# N queries not logged` line; the file stops at `dns-log-max` MB (1-4096, default 64) with one log line. Only logging changes no answer. While running: `dns log [CARD] [N]`, `stat`. vslop-manager: a card's "Log the guest's DNS queries" |
 | `-net internal=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE[,capture-max=MB]]` | A card on internal network NAME (0.4): every VM of this user on this computer with a card on NAME is on one virtual switch with it, and the guests reach each other and nothing else - no NAT, no DHCP, no DNS, no host, no internet. Give the guests static addresses, for example 192.168.200.1, .2, ... with netmask 255.255.255.0, or run a DHCP server in one of them. NAME: 1 to 32 letters, digits, `-`, `_` or `.` (not first or last), not a Windows device name (`con`, `nul`, `com1`...). At most 16 cards on one network. `model=`, `mac=` and `capture=` as for `-net user` (an explicit `mac=` replaces the address made from the VM's UUID); the NAT's options (`host`, `restrict=`, `dns...`, `redirect=`) are refused here. `-nic internal=NAME` adds such a card beside others; a VM can have NAT cards and internal cards. See "Internal networks" below. In a VM file: `net = internal=NAME`; vslop-manager: a card's Network "Internal network" and its name |
+| `-net bridge,ifname=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE]` | A card on this computer's LAN (0.6): the guest is a machine of its own there, with its own MAC address (from the VM's UUID) and an address from the LAN's DHCP server. NAME is a TAP adapter the owner made and bridged with the LAN adapter once (Linux: a tap owned by your user; Windows: a TAP-Windows adapter). **The guest is reachable from the LAN.** See docs/BRIDGED_NET.md. In a VM file: `net = bridge,ifname=NAME` |
+| `-net ...,rate=10M`, `rate-in=`, `rate-out=` | Bandwidth limit of the card (0.6), in bits a second with k, M or G (64k to 100G): `rate=` both ways, `rate-in=` to the guest, `rate-out=` from it. Every card kind; each card has its own. Frames over the rate wait (up to a fifth of a second's worth) instead of being dropped; `stat` shows "rate card N: ..." |
 | `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,mac=M][,capture=FILE][,dns-...][,redirect=...]`, `-nic internal=NAME[,...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
 | `-net user,ipv6=on\|off` | IPv6 in the NAT (0.4), **on by default**; `ipv6=off` drops every IPv6 frame, as before 0.4. Also on `-nic` and in a `net =` line. See "IPv6" below |
 | `-net user,mac=52:54:00:AB:CD:EF` | The card's MAC address (0.4; also on `-nic` and in a `net =` line): six hex bytes with colons, a unicast address, not all zero. Without it card 0 is 52:54:00:12:34:56 and each further card one more. `vslop clone` gives each card of the copy a new random one (52:54:00:xx:xx:xx) unless `--keep-mac` |
@@ -836,6 +838,27 @@ carried outside. `redirect=` is IPv4 only. The TCP and UDP limits
 `ipv6=off` (`-net user,ipv6=off`, `-nic`, or a `net =` line) turns it
 off: the NAT drops IPv6 frames, as before 0.4. vslop-manager has no
 switch for it; edit the `net =` line.
+
+### Bandwidth limits
+
+`rate=10M` on a card (`-net user,rate=10M`, `-nic internal=lab,rate-out=1M`,
+`net = bridge,ifname=vslop0,rate-in=50M`) holds it to 10 megabits a
+second each way (0.6). `rate-in=` limits what the guest receives,
+`rate-out=` what it sends; both may be given, and either beside `rate=`
+overrides it for its direction. Units: k, M, G (powers of 1000); 64k to
+100G. Each card is limited on its own. Frames over the limit wait in a
+queue of about a fifth of a second's worth and are dropped only when it
+is full; the NAT also slows its TCP to the guest instead of losing data.
+The control port's `stat` has a line per limited card (frames passed,
+waited, dropped).
+
+### Bridged networking
+
+`-net bridge,ifname=NAME` puts the guest on the LAN with its own MAC and
+DHCP address (0.6). The TAP adapter NAME is set up once by the owner;
+docs/BRIDGED_NET.md has the steps for Linux and Windows, and why Windows
+needs the TAP-Windows driver. A bridged guest is reachable from the LAN:
+its own firewall protects it.
 
 ### Internal networks
 

@@ -233,7 +233,8 @@ static int mgr_net_internal(const char *net, char *name, size_t n)
     return 1;
 }
 /* The card moved to internal network NAME (name NULL: back to the NAT,
- * "user"): model=, mac= and capture= / capture-max= kept, the NAT's own parts
+ * "user"; also from a bridged card): model=, mac=, capture= / capture-max=
+ * and rate= / rate-in= / rate-out= kept, the NAT's own parts
  * dropped (vslop refuses them on an internal card; a card going back to
  * the NAT starts with its defaults). 0 = an invalid name or no room. */
 static int mgr_net_to_internal(char *net, size_t n, const char *name)
@@ -243,12 +244,89 @@ static int mgr_net_to_internal(char *net, size_t n, const char *name)
     int o = snprintf(out, sizeof out, "%s%s", name ? "internal=" : "user", name ? name : "");
     for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ',')) {
         size_t l = strcspn(p + 1, ",");
-        if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "mac=", 4) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12)) continue;
+        if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "mac=", 4) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12) &&
+            strncmp(p + 1, "rate", 4)) continue;
         if ((size_t)o + 1 + l >= sizeof out) return 0;
         out[o++] = ','; memcpy(out + o, p + 1, l); o += (int)l;
     }
     out[o] = 0;
     return mgr_copy(net, n, out);
+}
+
+/* A bridged card ("bridge,ifname=NAME[,...]", src/net/net_bridge.h, 0.6).
+ * mgr_bridge_name_ok(): NAME as vslop takes it (bridge_name_ok();
+ * test_manager.c checks the two agree). mgr_net_bridge(): 1 = such a card,
+ * name = NAME (cut to n; "" when ifname= is missing). mgr_net_to_bridge():
+ * the card moved to adapter NAME, the parts mgr_net_to_internal() keeps
+ * kept; 0 = an invalid name or no room. */
+static int mgr_bridge_name_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (!n || n > 63 || s[0] == ' ' || s[n - 1] == ' ') return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == ' ' || c == '-' || c == '_' || c == '.' || c == ':' || c == '{' || c == '}')) return 0;
+    }
+    return 1;
+}
+static int mgr_net_get(const char *net, const char *prefix, char *out, size_t outn);
+static int mgr_net_bridge(const char *net, char *name, size_t n)
+{
+    if (strncmp(net, "bridge", 6) || (net[6] && net[6] != ',')) return 0;
+    if (n && !mgr_net_get(net, "ifname=", name, n)) name[0] = 0;
+    return 1;
+}
+static int mgr_net_to_bridge(char *net, size_t n, const char *name)
+{
+    char out[MGR_NET];
+    if (!mgr_bridge_name_ok(name)) return 0;
+    if (!mgr_copy(out, sizeof out, net) || !mgr_net_to_internal(out, sizeof out, NULL)) return 0;   /* "user,..." with the kept parts */
+    char b[MGR_NET];
+    if (snprintf(b, sizeof b, "bridge,ifname=%s%s", name, out + 4) >= (int)sizeof b) return 0;
+    return mgr_copy(net, n, b);
+}
+/* A bandwidth limit as vslop takes it (net_rate.h): digits and k/M/G,
+ * 64k to 100G bits a second. */
+static int mgr_rate_ok(const char *s)
+{
+    unsigned long long v = 0, mul = 1;
+    size_t i = 0;
+    for (; s[i] >= '0' && s[i] <= '9'; i++) { if (v > 100000000000ull) return 0; v = v * 10 + (unsigned)(s[i] - '0'); }
+    if (!i) return 0;
+    if (s[i]) {
+        char c = s[i++];
+        mul = c == 'k' || c == 'K' ? 1000ull : c == 'm' || c == 'M' ? 1000000ull : c == 'g' || c == 'G' ? 1000000000ull : 0;
+        if (!mul || s[i]) return 0;
+    }
+    if (v > 100000000000ull / mul) return 0;
+    v *= mul;
+    return v >= 64000ull && v <= 100000000000ull;
+}
+/* The card's limits ("" = none): one rate= when both are the same, else
+ * rate-in= / rate-out=; the old ones replaced. 0 = refused (err). */
+static int mgr_net_put(char *net, size_t n, const char *prefix, const char *value);
+static int mgr_net_set_rate(char *net, size_t n, const char *in, const char *out, char *err, size_t errn)
+{
+    if ((in[0] && !mgr_rate_ok(in)) || (out[0] && !mgr_rate_ok(out))) {
+        snprintf(err, errn, "A speed limit is bits a second: a number with k, M or G, 64k to 100G (for example 10M).");
+        return 0;
+    }
+    char t[MGR_NET];
+    snprintf(t, sizeof t, "%s", net);
+    int same = in[0] && !strcmp(in, out);
+    int ok = mgr_net_put(t, sizeof t, "rate=", same ? in : NULL) && mgr_net_put(t, sizeof t, "rate-in=", !same && in[0] ? in : NULL) &&
+             mgr_net_put(t, sizeof t, "rate-out=", !same && out[0] ? out : NULL);
+    if (!ok || !mgr_copy(net, n, t)) { snprintf(err, errn, "The card's settings are too long."); return 0; }
+    return 1;
+}
+/* The limits a card has now, as the dialog shows them ("" = none). */
+static void mgr_net_rates(const char *net, char *in, char *out, size_t n)
+{
+    char both[32] = "";
+    mgr_net_get(net, "rate=", both, sizeof both);
+    if (!mgr_net_get(net, "rate-in=", in, n)) snprintf(in, n, "%s", both);
+    if (!mgr_net_get(net, "rate-out=", out, n)) snprintf(out, n, "%s", both);
 }
 
 /* The value of a card's ,PREFIXVALUE part (prefix "dns-hosts="): 1 = there
