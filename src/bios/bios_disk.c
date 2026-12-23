@@ -83,8 +83,7 @@ void disk_note_ids(Disk *d)
         d->fsize = host_size(d->h);
         return;
     }
-    for (Vdi *v = d->vdi; v; v = v->parent)
-        if (v->has_h) { v->fid_ok = host_file_id(v->h, v->fid); v->fsize = host_size(v->h); }
+    vdi_note_ids(d->vdi);
 }
 /* Does f still answer? One byte from its start (a dead handle fails). */
 static int disk_answers(HostFile f)

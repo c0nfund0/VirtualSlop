@@ -1075,7 +1075,7 @@ int vdi_push(Disk *d, const char *path, const uint8_t raw_uuid[16], char *err, s
     free(par->freel); par->freel = NULL; par->nfree = 0;
     top->parent = par;
     d->nsec = top->size / d->ssz;
-    disk_note_ids(d);
+    vdi_note_ids(d->vdi);
     return 1;
 }
 
@@ -1133,11 +1133,18 @@ int vdi_switch(Disk *d, const char *const *paths, const DsImage *const *ims, int
     }
     for (int j = 0; j < m - k; j++) vdi_free_level(ol[j], 1);   /* the old top and the levels only it used */
     d->nsec = nv[0]->size / d->ssz;
-    disk_note_ids(d);
+    vdi_note_ids(d->vdi);
     return 1;
 }
 
 /* One image of a chain after its drive went away (disk_reopen()). */
+/* Which file each image of the chain is (for vdi_reopen(); its own file
+ * only, not a parent shared with another chain - has_h). */
+void vdi_note_ids(Vdi *top)
+{
+    for (Vdi *v = top; v; v = v->parent)
+        if (v->has_h) { v->fid_ok = host_file_id(v->h, v->fid); v->fsize = host_size(v->h); }
+}
 int vdi_reopen(Vdi *v, char *why, size_t n)
 {
     uint8_t b;
