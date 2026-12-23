@@ -35,6 +35,7 @@
 #include "net/net_pcap.h"         /* capture */
 #include "net/net_dnsctl.h"       /* dns */
 #include "net/net_inet.h"          /* stat: internal networks */
+#include "net/net_rate.h"          /* stat: bandwidth limits */
 #include "net/net_dnslog.h"       /* dns log */
 #include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
@@ -727,6 +728,7 @@ static void ctl_cmd_stat(CtlConn *c)
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
     if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
+    { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
     UNLOCK();
     { char cs[2048]; ncap_stat(cs, sizeof cs); if (*cs) co_put(&o, cs, strlen(cs)); }   /* takes the lock itself */
     { char ds[2048]; ndc_stat(ds, sizeof ds); if (*ds) co_put(&o, ds, strlen(ds)); }    /* the same */

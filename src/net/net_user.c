@@ -9,6 +9,7 @@
 #include "net/net_dnsctl.h"
 #include "net/net_dnslog.h"
 #include "net/net_inet.h"
+#include "net/net_rate.h"
 #include "net/net_ip6.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
@@ -237,13 +238,66 @@ void nu_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8
 static uint64_t nu_age(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
-int net_card_receive(const uint8_t *f, uint32_t n)
+/* The card itself (a test may put its own in) */
+#ifndef NET_CARD_DELIVER
+#define NET_CARD_DELIVER(f, n) (g_net_virtio ? vnet_receive((f), (n)) : e1k_receive((f), (n)))
+#define NET_CARD_SPACE(k)      (g_net_virtio ? vnet_rx_room(k) : e1k_rx_room(k))
+#endif
+static int net_card_deliver(const uint8_t *f, uint32_t n)
 {
-    int r = g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n);
+    int r = NET_CARD_DELIVER(f, n);
     if (r) ncap_frame(f, n);   /* capture= (net_pcap.h): what the guest was given */
     return r;
 }
-int net_card_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
+/* A frame for the guest. With rate-in= (net_rate.h) it may wait in the
+ * card's queue first: 1 = given to the card or queued, 0 = not (the card
+ * is full, or the queue: a TCP segment then goes again later). */
+int net_card_receive(const uint8_t *f, uint32_t n)
+{
+    if (!nr_limited(net_cur, NR_IN)) return net_card_deliver(f, n);
+    switch (nr_admit(net_cur, NR_IN, f, n, vnet_rx_gso)) {
+    case NR_PASS:
+        if (net_card_deliver(f, n)) return 1;
+        nr_refund(net_cur, NR_IN, n);
+        return 0;
+    case NR_QUEUED: return 1;
+    default: return 0;
+    }
+}
+/* Room for `frames` now; with rate-in=, also nothing waiting and credit
+ * left, so the NAT leaves the host's data in its sockets meanwhile. */
+int net_card_room(uint32_t frames)
+{
+    if (nr_limited(net_cur, NR_IN) && !nr_clear(net_cur, NR_IN)) return 0;
+    return NET_CARD_SPACE(frames);
+}
+/* The rate queues' frames that may go now (net_rate.h), from net_poll():
+ * to the guest while the card has room, then from the guest to the backend. */
+static void net_backend_tx_now(const uint8_t *f, uint32_t len);
+static uint8_t nr_buf[NR_FRAME_MAX];
+static void net_rate_drain(void)
+{
+    uint32_t n;
+    uint16_t gso;
+    if (nr_limited(net_cur, NR_IN))
+        for (int k = 0; k < 256 && NET_CARD_SPACE(1) && (n = nr_next(net_cur, NR_IN, nr_buf, &gso)) != 0; k++) {
+            uint16_t keep = vnet_rx_gso;
+            vnet_rx_gso = gso;   /* the frame's own MSS, as when it was made */
+            int r = net_card_deliver(nr_buf, n);
+            vnet_rx_gso = keep;
+            if (!r) break;
+            nr_take(net_cur, NR_IN, n);
+        }
+    if (nr_limited(net_cur, NR_OUT)) {
+        int any = 0;
+        for (int k = 0; k < 256 && (n = nr_next(net_cur, NR_OUT, nr_buf, NULL)) != 0; k++) {
+            nr_take(net_cur, NR_OUT, n);
+            net_backend_tx_now(nr_buf, n);
+            any = 1;
+        }
+        if (any) net_backend_flush();
+    }
+}
 /* The longest frame the card takes for one TCP segment of many MSS (0: one MSS only). */
 static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 0; }
 
@@ -1179,8 +1233,13 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
  * TCP checksum is not filled in (nothing here checks checksums). */
 int net_backend_whole_tso(void) { return !inet_on(net_cur); }   /* an internal network carries real frames */
 
-/* A frame the guest sent. */
+/* A frame the guest sent; with rate-out= (net_rate.h) it may wait first. */
 void net_backend_tx(const uint8_t *f, uint32_t len)
+{
+    if (nr_limited(net_cur, NR_OUT) && nr_admit(net_cur, NR_OUT, f, len, 0) != NR_PASS) return;   /* queued or dropped */
+    net_backend_tx_now(f, len);
+}
+static void net_backend_tx_now(const uint8_t *f, uint32_t len)
 {
     if (inet_on(net_cur)) { ncap_frame(f, len); inet_tx(net_cur, f, len); return; }   /* net_inet.h */
     if (!nu.ready || len < 14) return;
@@ -1224,6 +1283,7 @@ void net_poll(void)
 }
 static void net_poll_one(void)
 {
+    net_rate_drain();   /* bandwidth limits (net_rate.h): every backend */
     if (inet_on(net_cur)) {   /* an internal network (net_inet.h), no NAT */
         if (g_net_virtio) vnet_poll(); else e1k_poll();
         inet_poll(net_cur);
@@ -1339,11 +1399,12 @@ int net_active(void)
         ready = 1;
         if (s->tcp.live || s->udp.live) return 1;
     }
-    return (ready && host_ping_busy()) || inet_active();
+    return (ready && host_ping_busy()) || inet_active() || nr_active();
 }
 
 void net_backend_reset(void)
 {
+    nr_reset(net_cur);   /* frames waiting for the bandwidth limit (net_rate.h) go */
     if (inet_on(net_cur)) { inet_reset(net_cur); return; }
     nu.pend_n = 0;
     nip6_reset();
@@ -1399,13 +1460,17 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
     const char *cap = NULL;
     size_t capn = 0;
     uint32_t cap_mb = 0;
+    uint64_t rate_in = 0, rate_out = 0;
     NdcCfg dc;   /* DNS control (net_dnsctl.h) */
     memset(&dc, 0, sizeof dc);
     for (const char *p = rest; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
+        int rr = nr_parse_opt(p, n, &rate_in, &rate_out, err, errn);   /* rate=, rate-in=, rate-out= (net_rate.h): every backend */
+        if (rr < 0) return 0;
+        if (rr > 0) { p += n; continue; }
         if (iname && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 4 && !strncmp(p, "mac=", 4)) && !(n > 8 && !strncmp(p, "capture", 7))) {
-            snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, mac=, capture= and capture-max=", (int)(n > 60 ? 60 : n), p);
+            snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, mac=, capture=, capture-max= and rate=", (int)(n > 60 ? 60 : n), p);
             return 0;
         }
         if (n == 4 && !strncmp(p, "host", 4)) host = 1;
@@ -1446,6 +1511,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
     ncap_set(card, path, cap_mb);
     ndc_set(card, &dc);
     nip6_set(card, ip6);
+    nr_set(card, rate_in, rate_out);
     c->has_mac = has_mac;
     memcpy(c->mac, mac, 6);
     inet_set(card, iname, inl, err, errn);   /* NULL: not internal; the name was checked above */
@@ -1460,6 +1526,7 @@ int net_option(const char *m)
         ncap_set(0, NULL, 0);
         ndc_set(0, NULL);
         inet_set(0, NULL, 0, NULL, 0);
+        nr_set(0, 0, 0);
         return 1;
     }
     if (!net_parse_card(m, 0, &c, err, sizeof err)) {
