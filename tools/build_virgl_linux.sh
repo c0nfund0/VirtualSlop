@@ -13,9 +13,9 @@
 #
 # Needs a C compiler, pkg-config, libepoxy's development files (apt:
 # libepoxy-dev) and meson, ninja and PyYAML (apt: meson ninja-build
-# python3-yaml; or in a venv: pip install meson ninja pyyaml). The version,
-# URL and SHA-256 are pinned in tools/third_party.lock; a download whose
-# hash differs is refused. To move to a new version, delete
+# python3-yaml; or in a venv: pip install meson ninja pyyaml) and git. The
+# version and commit are pinned in tools/third_party.lock; tools/fetch_pinned.sh
+# refuses anything else. To move to a new version, delete
 # build/third_party/virglrenderer first.
 set -e
 cd "$(dirname "$0")/.."
@@ -31,11 +31,7 @@ VER=$(lock virglrenderer 2)
 [ -n "$VER" ] || { echo "no virglrenderer line in $LOCK" >&2; exit 1; }
 rm -rf "$W"
 mkdir -p "$W" "$P/include" "$P/lib"
-curl -fsSL --retry 4 --retry-all-errors --connect-timeout 30 -o "$W/v.tar.gz" "$(lock virglrenderer 4)"
-echo "$(lock virglrenderer 3)  $W/v.tar.gz" | sha256sum -c - >/dev/null ||
-    { rm -rf "$W"; echo "SHA-256 mismatch for virglrenderer $VER; refusing" >&2; exit 1; }
-tar xzf "$W/v.tar.gz" -C "$W"
-SRC=$(echo "$W"/virglrenderer-*/)
+SRC=$(tools/fetch_pinned.sh virglrenderer "$W")/
 
 meson setup "$W/build" "$SRC" --prefix="$W/inst" -Dvenus=false -Dplatforms=[] \
     -Dtests=false -Dfuzzer=false -Dvideo=false -Dtracing=none \

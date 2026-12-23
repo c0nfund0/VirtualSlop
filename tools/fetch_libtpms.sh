@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds libtpms (headers + static library) where the Makefile looks for it,
 # build/third_party/libtpms/{include,lib}, from the upstream release pinned
-# in tools/third_party.lock (version, URL, SHA-256; a download whose hash
-# differs is refused). Links the distribution's OpenSSL: its development
+# in tools/third_party.lock (version and commit; tools/fetch_pinned.sh
+# refuses anything else; needs git). Links the distribution's OpenSSL: its development
 # files (Debian/Ubuntu: libssl-dev) must be installed. Needs autoconf,
 # automake, libtool, pkg-config; no root. To move to a new version, delete
 # build/third_party/libtpms first.
@@ -27,10 +27,8 @@ LIBTPMS=$(lock libtpms 2)
 
 rm -rf "$W"
 mkdir -p "$W/src"
-curl -fsSL -o "$W/libtpms.tar.gz" "$(lock libtpms 4)"
-echo "$(lock libtpms 3)  $W/libtpms.tar.gz" | sha256sum -c - >/dev/null ||
-    { echo "libtpms: SHA-256 of the download does not match $LOCK; refused" >&2; rm -rf "$W"; exit 1; }
-tar -xzf "$W/libtpms.tar.gz" -C "$W/src" --strip-components=1
+rmdir "$W/src"
+mv "$(tools/fetch_pinned.sh libtpms "$W")" "$W/src"
 rm -rf "$P"
 ( cd "$W/src" &&
   NOCONFIGURE=1 ./autogen.sh &&
