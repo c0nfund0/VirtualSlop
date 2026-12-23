@@ -213,10 +213,46 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     return 1;
 }
 int snap_build(SnapBuf *out) { return snap_build_ex(out, NULL, 1); }
+int snap_can_save(void)
+{
+    snap_err[0] = 0;
+    if (snap_hyperv_refused()) return 0;
+    LOCK();
+    int ok = snap_dev_lasting();
+    UNLOCK();
+    return ok;
+}
 
 /* 1 = something is at path, even a file vslop cannot open (held
  * exclusively, no read access): save never replaces it. */
 int snap_exists(const char *path) { return host_path_exists(path); }
+/* snap_progress(): op and percent are atomics any thread reads; the byte
+ * counts belong to the one thread saving or loading (the control port's,
+ * or a window's worker). */
+static volatile atom_t snap_prog_op, snap_prog_pct;
+static uint64_t snap_prog_done, snap_prog_total;
+static void snap_prog_begin(int op, uint64_t total)
+{
+    snap_prog_done = 0;
+    snap_prog_total = total;
+    ATOM_XCHG(&snap_prog_pct, 0);
+    ATOM_XCHG(&snap_prog_op, op);
+}
+static void snap_prog_add(void *ctx, uint64_t n)
+{
+    (void)ctx;
+    snap_prog_done += n;
+    uint64_t t = snap_prog_total;
+    long pct = !t ? 0 : snap_prog_done >= t ? 100 : (long)(snap_prog_done * 100 / t);
+    ATOM_XCHG(&snap_prog_pct, pct);
+}
+static void snap_prog_end(void) { ATOM_XCHG(&snap_prog_op, SNAP_PROG_NONE); ATOM_XCHG(&snap_prog_pct, 0); }
+int snap_progress(int *pct)
+{
+    if (pct) *pct = (int)ATOM_LOAD(&snap_prog_pct);
+    return (int)ATOM_LOAD(&snap_prog_op);
+}
+
 /* The device sections are built in memory under the device lock; the
  * file is then written as three pieces - the header up to the RAM bytes,
  * the RAM straight from guest memory (gpa_ram_span()), the rest - with
@@ -225,7 +261,15 @@ int snap_exists(const char *path) { return host_path_exists(path); }
  * (ctl_snap_busy, src/ctl/control.c); machine_poll() runs only on CPU 0's
  * way into the guest, and a disk or share request in flight was refused
  * by snap_dev_check(). No copy of the RAM is made. */
+static int snap_save_body(const char *path, const CpuState *cpus);
 int snap_save_ex(const char *path, const CpuState *cpus)
+{
+    snap_prog_begin(SNAP_PROG_SAVE, 0);   /* 0%: the device sections are built first */
+    int ok = snap_save_body(path, cpus);
+    snap_prog_end();
+    return ok;
+}
+static int snap_save_body(const char *path, const CpuState *cpus)
 {
     snap_err[0] = 0;
     if (snap_exists(path)) return snap_fail("the file already exists");
@@ -254,7 +298,8 @@ int snap_save_ex(const char *path, const CpuState *cpus)
     v[1].p = ramp; v[1].n = (size_t)total;
     v[2].p = out.p + SNAP_RAM_AT; v[2].n = out.n - SNAP_RAM_AT;
     host_io_error();
-    int ok = host_save_pieces(path, v, 3);
+    snap_prog_total = size;
+    int ok = host_save_pieces_ex(path, v, 3, snap_prog_add, NULL);
     free(out.p);
     if (ok) return 1;
     return snap_fail(host_io_error() == HOST_IO_FULL ? "could not write the file: host disk full (nothing was left behind)"
@@ -456,6 +501,7 @@ int snap_open(const char *path, SnapFile *sf)
     else if (sz - SNAP_RAM_AT - total > SNAP_DEV_BYTES_MAX) snap_fail("the file is larger than a snapshot of this machine can be");
     else ok = 1;
     size_t rest = ok ? (size_t)(sz - SNAP_RAM_AT - total) : 0;
+    if (ok) { snap_prog_begin(SNAP_PROG_LOAD, sz); snap_prog_add(NULL, SNAP_RAM_AT); }   /* the head, read above */
     if (ok && !(sf->buf = (uint8_t *)malloc(SNAP_RAM_AT + rest))) ok = snap_fail("out of memory");
     if (ok) {
         memcpy(sf->buf, h, SNAP_RAM_AT);
@@ -467,9 +513,10 @@ int snap_open(const char *path, SnapFile *sf)
             ok = host_pread(sf->f, SNAP_RAM_AT + total + at, sf->buf + SNAP_RAM_AT + at, k);
             if (!ok) snap_fail("cannot read the file");
             at += k;
+            if (ok) snap_prog_add(NULL, k);
         }
     }
-    if (!ok) { free(sf->buf); sf->buf = NULL; host_close(sf->f); return 0; }
+    if (!ok) { free(sf->buf); sf->buf = NULL; host_close(sf->f); snap_prog_end(); return 0; }
     sf->open = 1;
     return 1;
 }
@@ -480,17 +527,21 @@ int snap_open(const char *path, SnapFile *sf)
 int snap_load_ram(const SnapFile *sf)
 {
     uint64_t total = gpa_total();
+    /* in steps of at most 32 MB: the progress bar moves (snap_progress()) */
+    const uint32_t step = SNAP_READ_CHUNK < (32u << 20) ? SNAP_READ_CHUNK : (32u << 20);
     for (uint64_t at = 0; at < total; ) {
-        uint32_t k = total - at < SNAP_READ_CHUNK ? (uint32_t)(total - at) : SNAP_READ_CHUNK;
+        uint32_t k = total - at < step ? (uint32_t)(total - at) : step;
         uint8_t *p = gpa_ram_span(at, k);
         if (!p || !host_pread(sf->f, sf->ram_at + at, p, k))
             return snap_fail("reading the snapshot's RAM failed at %llu MB", (unsigned long long)(at >> 20));
         at += k;
+        snap_prog_add(NULL, k);
     }
     return 1;
 }
 void snap_close(SnapFile *sf)
 {
+    if (sf->open) snap_prog_end();
     if (sf->open) host_close(sf->f);
     free(sf->buf);
     memset(sf, 0, sizeof *sf);

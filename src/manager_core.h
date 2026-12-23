@@ -37,6 +37,9 @@
 typedef struct { char key[CFG_MAX_KEY + 1]; char val[MGR_PATH]; int has_val; } MgrOther;
 /* One "disk" line (vslop -drive FILE[,bus=..][,media=cdrom][,ro]) */
 typedef struct { char file[MGR_PATH]; char bus[8]; int cdrom, ro; } MgrDisk;
+/* bytes for a disk line's value: the file name (< MGR_PATH) with every
+ * option and "file=" ("bus=virtio,media=cdrom,ro,file=" is 32) */
+#define MGR_DISK_LINE (MGR_PATH + 40)
 /* One "share" line (vslop -share TAG=DIR[,ro][,uid=N][,gid=N][,reserve=MB]),
  * as the Shared folders page edits it; -1 / 0: not given */
 typedef struct { char tag[64]; char dir[MGR_PATH]; int ro; long uid, gid, reserve; } MgrShare;
@@ -360,7 +363,7 @@ static int mgr_parse_control(const char *v, int *port, char *token)
  * first and file=FILE last (vslop_config.c reads both). 1 = ok. */
 static int mgr_disk_parse(const char *v, MgrDisk *d)
 {
-    char buf[MGR_PATH];
+    char buf[MGR_DISK_LINE];   /* the limit is the file name's, as mgr_disk_format() writes it back */
     memset(d, 0, sizeof *d);
     if (!mgr_copy(buf, sizeof buf, v)) return 0;
     char *file = NULL, *p = buf;
@@ -757,7 +760,7 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
     if (vm->hda[0]) PUT("hda", vm->hda);
     if (vm->cdrom[0]) PUT("cdrom", vm->cdrom);
     for (int i = 0; i < vm->ndisk; i++) {
-        char dl[MGR_PATH + 40];
+        char dl[MGR_DISK_LINE];
         if (!mgr_disk_format(&vm->disk[i], dl, sizeof dl)) { ok = 0; snprintf(err, errn, "a disk's file name is too long"); }
         PUT("disk", dl);
     }

@@ -307,7 +307,7 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     closedir(dp);
     return 1;
 }
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
     /* AUD-13: a random, exclusive, no-follow temp name: a pre-planted
      * NAME.new symlink must never be written through (like vlp_spawn's
@@ -325,9 +325,11 @@ int host_save_pieces(const char *path, const HostPiece *v, int nv)
     uint64_t off = 0;
     for (int i = 0; ok && i < nv; i++)
         for (size_t at = 0; ok && at < v[i].n; ) {   /* host_pwrite() takes 32 bits at a time */
-            uint32_t k = v[i].n - at < HOST_SAVE_CHUNK ? (uint32_t)(v[i].n - at) : HOST_SAVE_CHUNK;
+            uint32_t step = cb ? HOST_SAVE_STEP : HOST_SAVE_CHUNK;
+            uint32_t k = v[i].n - at < step ? (uint32_t)(v[i].n - at) : step;
             ok = host_pwrite(f, off, (const uint8_t *)v[i].p + at, k);
             at += k; off += k;
+            if (ok && cb) cb(ctx, k);
         }
     ok = ok && (fsync(f) == 0 || host_ioerr_set(errno));
     if (close(f) != 0) ok = host_ioerr_set(errno);

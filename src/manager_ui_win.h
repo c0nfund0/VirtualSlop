@@ -950,7 +950,7 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             MgrDisk n = e->d;
             get_text8(d, IDC_DSK_FILE, n.file, sizeof n.file);
             if (!n.file[0] || !mgr_value_ok(n.file)) { ask(d, MB_OK | MB_ICONWARNING, "Choose the file."); SetFocus(GetDlgItem(d, IDC_DSK_FILE)); return TRUE; }
-            char line[MGR_PATH + 40];
+            char line[MGR_DISK_LINE];
             MgrDisk probe = n;
             probe.bus[0] = 0;
             if (!mgr_disk_format(&probe, line, sizeof line)) { ask(d, MB_OK | MB_ICONWARNING, "This file name ends like a disk option (,ro ,bus= ,media=): rename the file."); return TRUE; }

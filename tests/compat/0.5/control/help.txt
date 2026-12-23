@@ -1,0 +1,71 @@
+commands (one reply each: OK ..., ERR ..., or DATA n followed by n bytes):
+  help                   this list
+  version                vslop's version and the control API's: vslop VERSION api N
+  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)
+  text                   the 80x25 text screen as text; not in graphics modes
+  screenshot [NAME]      save the screen as a PNG in the capture folder (-capture-dir; NAME a bare
+                         file name, default vslop-DATE-TIME.png); replies with its path
+  record start [NAME] [fps=N] [size=WxH]  record the screen (and -audio's sound) into the capture
+                         folder: NAME.avi (MJPEG + PCM) or NAME.mp4 (H.264 + AAC, Windows)
+  record stop | status   end the recording (the file is finished) / what it is doing
+  keys STRING            type STRING in the kbd layout; escapes \r \n \t \e \\ \xHH
+  kbd [us|fi]            show or set the guest keyboard layout for keys and paste (as -kbd)
+  resize W H             ask the guest for a W x H display, as resizing the window does
+                         (virtio-gpu only; 640x480..3840x2160, W rounded down to a multiple of 8)
+  key NAME [down|up|press]  one key by name: a-z 0-9 f1-f12 esc enter tab space backspace
+                         shift rshift ctrl rctrl alt ralt win menu up down left right home end
+                         pgup pgdn insert delete capslock ... (press = down then up, the default)
+  mouse X Y [BUTTONS [WHEEL]]  pointer to pixel X,Y of the screen; BUTTONS bit 0 left, 1 right,
+                         2 middle; virtio or USB tablet (-virtio-input, -usb), else PS/2 (relative, DOS)
+  reset                  reset the machine (the window's Machine > Reset)
+  poweroff               switch the machine off now, as pulling the plug: vslop exits
+  shutdown [SECONDS]     shut the guest down cleanly: through the guest agent when it can (the
+                         power button too if the guest still runs 30 s later), else the ACPI
+                         power button; with SECONDS (1-3600), switch the machine off then if it
+                         has not. shutdown button [SECONDS]: the power button only
+  pause / resume         stop / restart every virtual CPU (resume also retries a disk write the
+                         host drive refused, -werror stop; `stat` shows such a pause)
+                         crashed (stat's first line, -on-crash stop): CPUs stay stopped; regs,
+                         read, screen and snapshot save work; reset or poweroff (exit code 1/2)
+  snapshot save NAME     the whole machine (RAM, CPUs, devices; not disk contents) to NAME, a bare
+                         file name in -snapdir DIR or the working folder; never overwrites a file
+  snapshot load NAME     back to that state (same options and disks; refused, unchanged, if not)
+                         both need the machine paused; after load it stays paused until resume
+                         (a -config VM with a disk it writes: they hold the disks too)
+  snapshot take NAME [NOTE]  disk snapshot NAME with the running state (-config VM); pauses for it
+  snapshot restore NAME [KEEP]  disks and machine back to NAME (KEEP: the current state kept first);
+                         NAME, NOTE, KEEP with %XX for a space, % or line break; runs on if it ran
+  savestate              save the running state (disk snapshot "Saved state", -config VM) and
+                         switch off; the next start resumes from it and deletes it
+  regs                   CPU 0's registers
+  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)
+  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)
+  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci,net,msr,frame,tpm,gdb) on vslop's console
+                         (crashtest: treat the next VM exit as one vslop cannot handle)
+  agent                  the guest agent (-agent): connected?, transfers, recent events
+  agent ip               the guest's interfaces: NAME MAC ADDR/PREFIX...; ... (one line; at once
+                         from the last list, renewed for the next ask when older than 10 s)
+  agent shutdown|reboot  ask the guest agent to shut the guest down or restart it
+  agent time-sync        set the guest's clock to the host's (also by itself after a snapshot
+                         load, a resume or host sleep)
+  clipboard              the guest's clipboard text, as its agent last sent it
+  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does
+  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)
+  cdrom                  the CD drive's disc: OK cdrom NAME, or OK cdrom empty
+  cdrom insert tools|FILE  put the bundled guest tools disc, or FILE (a bare name ending in .iso
+                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc
+  cdrom eject            take the disc out (the drive stays, empty)
+  usb                    the host USB devices (-usbdev) and their state
+  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)
+  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest
+  usb detach ID          unplug it (it goes back to the host)
+  capture start [CARD] [NAME]  every frame of network card CARD (default 0) into NAME, a bare
+                         file name in the capture folder (default vslop-DATE-TIME.pcap); pcap
+  capture stop [CARD]    end it (the rest of its queue is still written); stat shows captures
+  dns reload [CARD]      read the dns-hosts= file(s) again (default: every card's); a file that
+                         does not parse leaves the old entries in use
+  dns log [CARD] [N]     the last N (default 10, at most 32) DNS queries of card CARD (default 0)
+                         with dns-log on, as its log file has them
+  gdb                    stop the machine; this connection then speaks GDB's remote protocol
+                         (for stock gdb: tools/vslop_ctl.py ... gdb-proxy PORT)
+  quit                   close this connection (the machine runs on)

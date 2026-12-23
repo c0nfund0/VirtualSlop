@@ -245,7 +245,7 @@ vslop-manager:
   `hyperv`, `mem-pages`, `virtio-blk-empty`, `nofast`, `gditext`,
   `accel`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
-  files, and every `linked-clones.cfg`, as 0.2, 0.3 and 0.4 wrote them;
+  files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on
   saved on the same platform, on a machine started with the same options
   (the exceptions 0.2 already had are below). A section's layout never

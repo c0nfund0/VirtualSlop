@@ -116,7 +116,7 @@ int host_punch(HostFile f, uint64_t off, uint64_t n)
 uint64_t host_alloc_size(HostFile f) { return fz_file[f].n; }
 int host_truncate(HostFile f, uint64_t size) { if (size > fz_file[f].cap) return 0; fz_file[f].n = size; return 1; }
 int host_flush(HostFile f) { (void)f; return 1; }
-int host_save_pieces(const char *path, const HostPiece *v, int nv) { (void)path; (void)v; (void)nv; return 1; }
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx) { (void)cb; (void)ctx; (void)path; (void)v; (void)nv; return 1; }
 int host_file_private(const char *path) { (void)path; return 1; }
 
 static Regs fz_regs;

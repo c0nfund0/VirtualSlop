@@ -493,7 +493,12 @@ static void sdl_frame(void)
         if (!sdl.pix) { sdl.pix_n = 0; return; }
     }
     display_render(sdl.pix, w, h, SDL_GetTicks() | 1);
-    if (disk_hold == DG_GONE && !vm_crashed)   /* held: the drive with a disk image went away */
+    int sp_pct = 0, sp_op = snap_progress(&sp_pct);   /* a snapshot being saved or loaded (the control port's) */
+    if (sp_op) {
+        char l1[64];
+        snprintf(l1, sizeof l1, "%s snapshot... %d%%", sp_op == SNAP_PROG_SAVE ? "Saving" : "Loading", sp_pct);
+        ui_progress_overlay(sdl.pix, w, h, l1, sp_pct);
+    } else if (disk_hold == DG_GONE && !vm_crashed)   /* held: the drive with a disk image went away */
         ui_pause_overlay(sdl.pix, w, h, "Paused: disk drive gone", "Plug the drive back in",
                          "the machine resumes by itself");
     else if (ctl_paused && !vm_crashed) {   /* shaded, a pause mark, how to resume (ui_pause.h) */

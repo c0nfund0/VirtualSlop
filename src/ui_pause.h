@@ -139,4 +139,30 @@ static inline void ui_pause_overlay(uint32_t *pix, int w, int h, const char *lin
     if (line3 && *line3) ui_pause_text(pix, w, h, cx, top, k, line3, 0xA8A8A8);
 }
 
+/* A snapshot being saved or loaded (0.5): the picture shaded as for a
+ * pause, line ("Saving snapshot... 42%") in big letters, and under it a
+ * bar across the middle filled to pct (0..100, clamped). */
+static inline void ui_progress_overlay(uint32_t *pix, int w, int h, const char *line, int pct)
+{
+    if (!pix || w <= 0 || h <= 0) return;
+    size_t n = (size_t)w * (size_t)h;
+    for (size_t i = 0; i < n; i++) pix[i] = ui_pause_dim(pix[i]);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int k = h / 400 > 1 ? h / 400 : 1;
+    int tk = line && (int)strlen(line) * 16 * k <= w * 9 / 10 ? 2 * k : k;   /* big unless it would not fit */
+    int bw = w * 3 / 5, bh = 14 * k, edge = k > 1 ? k : 1;
+    if (bh > h / 6) bh = h / 6 > 2 ? h / 6 : 2;
+    int text_h = line && *line ? 16 * tk + 12 * k : 0;
+    int top = (h - text_h - bh) / 2;
+    if (top < 0) top = 0;
+    const uint32_t white = 0xF2F2F2;
+    if (line && *line) { ui_pause_text(pix, w, h, w / 2, top, tk, line, white); top += text_h; }
+    int x0 = (w - bw) / 2, x1 = x0 + bw, y1 = top + bh;
+    ui_pause_box(pix, w, h, x0, top, x1, y1, white);                                  /* the frame */
+    ui_pause_box(pix, w, h, x0 + edge, top + edge, x1 - edge, y1 - edge, 0x303030);   /* the track */
+    int fill = (int)((int64_t)(bw - 4 * edge) * pct / 100);
+    ui_pause_box(pix, w, h, x0 + 2 * edge, top + 2 * edge, x0 + 2 * edge + fill, y1 - 2 * edge, white);
+}
+
 #endif

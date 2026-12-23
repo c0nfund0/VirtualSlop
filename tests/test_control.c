@@ -633,6 +633,10 @@ static void test_crashed(void)
     CHECK(starts(r, "ERR snapshot take NAME"), "%%00 refused: %s", r);
     r = cmd("snapshot take a b c");
     CHECK(starts(r, "ERR snapshot take NAME"), "three words: %s", r);
+    r = cmd("snapshot check");
+    CHECK(starts(r, "OK snapshot possible"), "snapshot check, nothing in the way: %s", r);
+    r = cmd("snapshot check now");
+    CHECK(starts(r, "ERR snapshot check (no arguments)"), "snapshot check with a word: %s", r);
     stub_cpus_pass();
     CHECK(ctl_parked[0] && ctl_parked[1], "still parked");
     g_reset = 0;

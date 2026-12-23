@@ -100,6 +100,9 @@ void agent_status(char *out, size_t cap);
 /* For snapshots: a message half sent or received, or a file transfer
  * running. 1 = busy (and why in *why). */
 int agent_busy(const char **why);
+/* A message half sent or received, and no file transfer: running the
+ * guest a moment ends it (the control port's snapshot save does). */
+int agent_mid_message(void);
 
 /* ---- protocol 2 requests */
 enum { AGENT_REQ_INFO, AGENT_REQ_POWER, AGENT_REQ_TIME, AGENT_REQ_N };

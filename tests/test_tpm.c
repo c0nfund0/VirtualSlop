@@ -118,8 +118,9 @@ void host_event_wait(void *p, uint32_t ms)
 void host_sleep_ms(uint32_t ms) { struct timespec t = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L }; nanosleep(&t, NULL); }
 int host_path_exists(const char *path) { (void)path; return 0; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
+    (void)cb; (void)ctx;
     char tmp[4096];
     if (pthread_equal(pthread_self(), main_tid) && in_lock) locked_saves++;
     if (__atomic_load_n(&save_fail, __ATOMIC_SEQ_CST)) { __atomic_fetch_add(&saves, 1, __ATOMIC_SEQ_CST); return 0; }

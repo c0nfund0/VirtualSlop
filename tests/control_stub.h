@@ -113,7 +113,7 @@ static int stub_path_exists;   /* what host_path_exists() answers */
 int host_path_exists(const char *path) { (void)path; return stub_path_exists; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
 #ifndef STUB_OWN_SAVE   /* tests/test_snapshot.c writes real files */
-int host_save_pieces(const char *path, const HostPiece *v, int nv) { (void)path; (void)v; (void)nv; return 1; }
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx) { (void)cb; (void)ctx; (void)path; (void)v; (void)nv; return 1; }
 #endif
 static int stub_noapic;   /* what vm_create() gives: 1 = a machine without local APICs (-noapic) */
 void vm_create(void) { g_apic = !stub_noapic; }

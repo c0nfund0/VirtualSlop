@@ -509,6 +509,14 @@ void snap_vio_apply(VirtioDev *v, const VirtioDev *t)
     v->status = t->status; v->isr = t->isr; v->cfg_gen = t->cfg_gen;
     v->msix_config = t->msix_config; v->qsel = t->qsel;
     memcpy(v->q, t->q, sizeof v->q);
+    /* signalled is not in the snapshot: snap_get_vio() left the value of the
+     * moment of the load in t. A device is saved between batches, each
+     * ending in virtq_kick_guest(), so it equals the saved used index. With
+     * the live value, a first batch after the load that brought used_idx up
+     * to it exactly was never considered, the driver's used_event (EVENT_IDX)
+     * stayed behind, and the queue had no interrupt again (CI, 0.5.0: the
+     * second card received nothing after a load). */
+    for (int i = 0; i < VIRTIO_MAX_QUEUES; i++) v->q[i].signalled = v->q[i].used_idx;
     memcpy(v->msix.tab, t->msix.tab, sizeof v->msix.tab);
     memcpy(v->msix.pending, t->msix.pending, sizeof v->msix.pending);
     memcpy(v->devcfg, t->devcfg, sizeof v->devcfg);
