@@ -66,6 +66,7 @@ struct ahci_state {
     int on_worker;               /* the lock holder is the worker */
     uint64_t inline_left;        /* bytes this register write may still move itself */
     uint64_t wk_yields;          /* times the worker let go of the lock (tests) */
+    uint8_t hp[AHCI_PORTS];      /* hot-plug capable (PxCMD.HPCP): not hd's, cd's or the tools CD's port */
 };
 extern struct ahci_state ahci;
 #define AHCI_XFER_HELD (-2)   /* ahci_disk_xfer(): the write is held (DISK_HOLD) */
@@ -81,5 +82,14 @@ int snap_load_ahci(SnapRd *r, int apply);
  * machine lock (the worker needs it to finish). 1 = idle, 0 = still busy
  * after a bounded wait. */
 int ahci_quiesce(void);
+/* Disk hot-plug (0.6: control port `disk attach|detach`, ctl/control.c).
+ * Lock held. d != NULL: d goes onto the empty port; NULL: the port's disk
+ * (not a CD) comes off, refused while the port has commands in flight or
+ * a held write. The guest sees PxIS.PCS/PRCS (PxSERR.DIAG.X/N) as on a
+ * real SATA hot-plug; the caller keeps the Disk alive until it is off.
+ * 1 = done, 0 = refused (why). */
+int ahci_hotplug(int port, Disk *d, char *why, size_t n);
+/* The disk or CD on port (NULL: none, or no controller). Lock held. */
+Disk *ahci_port_disk(int port);
 
 #endif /* VSLOP_DEV_DEV_AHCI_H */

@@ -16,11 +16,17 @@
 #define PCMD_FRE   0x00000010u
 #define PCMD_FR    0x00004000u
 #define PCMD_CR    0x00008000u
+#define PCMD_HPCP  0x00040000u   /* hot-plug capable port (0.6: disk attach/detach) */
 #define PCMD_RW    (PCMD_ST | PCMD_FRE | 0x07000000u)   /* + ATAPI, DLAE, ALPE */
 /* PxIS */
 #define PIS_DHRS   0x00000001u
 #define PIS_PSS    0x00000002u
 #define PIS_SDBS   0x00000008u
+#define PIS_PCS    0x00000040u   /* port connect change: PxSERR.DIAG.X, read-only here */
+#define PIS_PRCS   0x00400000u   /* PhyRdy change: PxSERR.DIAG.N, read-only here */
+/* PxSERR.DIAG */
+#define SERR_N     0x00010000u   /* PhyRdy changed */
+#define SERR_X     0x04000000u   /* device presence changed (exchanged) */
 #define PIS_HBFS   0x20000000u
 #define PIS_TFES   0x40000000u
 
@@ -524,7 +530,7 @@ static void ahci_port_reset(AhciPort *p)
 {
     ahci.gen[p - ahci.p]++;
     p->is = p->ie = p->serr = p->sact = p->ci = p->sctl = 0;
-    p->cmd = PCMD_SUD | PCMD_POD;
+    p->cmd = PCMD_SUD | PCMD_POD | (ahci.hp[p - ahci.p] ? PCMD_HPCP : 0);
     p->halted = 0; p->held = 0; p->init_d2h = 0;
     ahci_signature(p);
 }
@@ -588,12 +594,12 @@ static void ahci_reg_wr(uint32_t off, uint32_t v, uint32_t m)
     case 0x04: MERGE(p->clbu); return;
     case 0x08: MERGE(p->fb); p->fb &= ~0xFFu; return;
     case 0x0C: MERGE(p->fbu); return;
-    case 0x10: p->is &= ~v; ahci_update_irq(); return;
+    case 0x10: p->is &= ~(v & ~(PIS_PCS | PIS_PRCS)); ahci_update_irq(); return;   /* PCS, PRCS: cleared through PxSERR */
     case 0x14: MERGE(p->ie); p->ie &= 0xFDC000FFu; ahci_update_irq(); return;
     case 0x18: {
         uint32_t old = p->cmd, n = old;
         MERGE(n);
-        p->cmd = (n & PCMD_RW) | PCMD_SUD | PCMD_POD | (old & 0x1F00u);
+        p->cmd = (n & PCMD_RW) | PCMD_SUD | PCMD_POD | (old & (0x1F00u | PCMD_HPCP));
         if (n & PCMD_CLO) p->tfd &= ~(uint32_t)(ATA_BSY | ATA_DRQ);
         if (p->cmd & PCMD_ST) p->cmd |= PCMD_CR;
         else {
@@ -618,7 +624,12 @@ static void ahci_reg_wr(uint32_t off, uint32_t v, uint32_t m)
             if ((p->cmd & PCMD_FRE) && p->ch.d[0].disk) { p->init_d2h = 1; ahci_d2h(p); ahci_update_irq(); }
         }
         return; }
-    case 0x30: p->serr &= ~v; return;
+    case 0x30:
+        p->serr &= ~v;
+        if (!(p->serr & SERR_X)) p->is &= ~PIS_PCS;
+        if (!(p->serr & SERR_N)) p->is &= ~PIS_PRCS;
+        ahci_update_irq();
+        return;
     case 0x34: if (p->cmd & PCMD_ST) p->sact |= v; return;
     case 0x38: if (p->cmd & PCMD_ST) { p->ci |= v; ahci_run(p); } return;
     default: return;
@@ -677,9 +688,63 @@ static void ahci_pci_add(void)
         if (x && atapi) atapi_attach(&ahci.p[i].ch.d[0], x);
         else if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = 0; }
     }
-    for (int i = 0; i < AHCI_PORTS; i++) ahci.p[i].ch.d[0].mult = 16;
+    for (int i = 0; i < AHCI_PORTS; i++) {
+        ahci.p[i].ch.d[0].mult = 16;
+        /* hot-plug capable: every port but those of hd, cd and the tools CD */
+        Disk *x = ahci.p[i].ch.d[0].disk;
+        ahci.hp[i] = !x || (x != &hd && x != &cd && x != &tools_cd);
+    }
     ahci_hba_reset();
     bus_move_mmio(ahci.mmio, 1, 0);
+}
+
+/* A disk attached to an empty port, or taken off one, while the machine
+ * runs (0.6, dev_ahci.h). What a SATA hot-plug does on real hardware: the
+ * link comes up (or goes down), PxSERR.DIAG.X and .N are set, and with them
+ * PxIS.PCS and PxIS.PRCS; the guest's driver (Linux ahci, Windows
+ * storahci) resets the link, reads the signature and IDENTIFY, or drops
+ * the device. */
+static void ahci_presence_changed(AhciPort *p)
+{
+    p->serr |= SERR_X | SERR_N;
+    p->is |= PIS_PCS | PIS_PRCS;
+    ahci_update_irq();
+}
+int ahci_hotplug(int port, Disk *d, char *why, size_t n)
+{
+    if (!ahci.pci) return snprintf(why, n, "this machine has no AHCI controller (start it with -ahci or -bios)"), 0;
+    if (port < 0 || port >= AHCI_PORTS) return snprintf(why, n, "no AHCI port %d (0-%d)", port, AHCI_PORTS - 1), 0;
+    AhciPort *p = &ahci.p[port];
+    AtaDev *a = &p->ch.d[0];
+    if (d) {
+        if (a->disk) return snprintf(why, n, "AHCI port %d is in use", port), 0;
+        memset(p->ch.d, 0, sizeof p->ch.d);
+        a->disk = d; a->atapi = 0; a->mult = 16;
+        ahci.hp[port] = 1;
+        p->cmd |= PCMD_HPCP;
+        if ((p->sctl & 0xF) != 1) {           /* not in a COMRESET: the link comes up now (else at its end) */
+            ahci_signature(p);
+            p->init_d2h = 0;
+            if (p->cmd & PCMD_FRE) { p->init_d2h = 1; ahci_d2h(p); }
+        }
+        ahci_presence_changed(p);
+        return 1;
+    }
+    if (!a->disk || a->atapi) return snprintf(why, n, "AHCI port %d has no disk", port), 0;
+    if (p->ci || p->sact || ahci.wk_port[port] || p->held)
+        return snprintf(why, n, "AHCI port %d has commands in flight; try again", port), 0;
+    ahci.gen[port]++;
+    memset(p->ch.d, 0, sizeof p->ch.d);
+    a->mult = 16;
+    p->halted = 0;
+    ahci_signature(p);                        /* no device: SSTS 0, signature all ones */
+    ahci_presence_changed(p);
+    return 1;
+}
+Disk *ahci_port_disk(int port)
+{
+    if (!ahci.pci || port < 0 || port >= AHCI_PORTS) return NULL;
+    return ahci.p[port].ch.d[0].disk;
 }
 
 /* The machine resumes after a held write (disk_guard.h): the ports run

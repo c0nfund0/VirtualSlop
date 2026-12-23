@@ -314,6 +314,7 @@ test: all
 	./tests/test_rtc_linux.sh
 	./tests/test_ahci.sh
 	./tests/test_ahci_worker.sh
+	./tests/test_disk_hotplug.sh
 	./tests/test_usb.sh
 	./tests/test_usb_pass.sh
 	./tests/test_usb_pass_linux.sh

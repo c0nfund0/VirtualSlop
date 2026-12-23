@@ -9,6 +9,8 @@
 #include "net/net_dnsctl.h"
 #include "core/options.h"     /* vm_opts.tools_default */
 #include "bios/bios_disk.h"   /* the CD drives */
+#include "core/vslop_config.h"  /* cfg_file: disk attach */
+#include "ctl/control.h"        /* ctl_cfg.on: disk attach */
 
 const char *g_sandbox_lite;
 SbxPath *sbx_paths;
@@ -76,6 +78,15 @@ void sandbox_collect(void)
     /* `cdrom insert tools` (control.c): the bundled guest tools disc, if there is one */
     if ((cd.drive || tools_cd.drive) && vm_opts.tools_default && host_path_exists(vm_opts.tools_default))
         sandbox_add(vm_opts.tools_default, SBX_READ);
+    /* `disk attach NAME` (control.c, 0.6): a disk image in the VM's folder,
+     * opened for writing while the machine runs, and vm.cfg replaced to
+     * keep it (Landlock has no rule for a file added later: the folder).
+     * Without -config the -snapdir folder, which the platform adds. */
+    if (ctl_cfg.on && cfg_file) {
+        char d[1024];
+        sandbox_parent(cfg_file, d, sizeof d);
+        sandbox_add(d, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);
+    }
 }
 
 void sandbox_note(const char *fmt, ...)

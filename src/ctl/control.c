@@ -40,6 +40,7 @@
 #include "dev/usb_pass.h"
 #include "version.h"          /* version: VSLOP_VERSION_NUM */
 #include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
+#include "dev/dev_ahci.h"      /* disk attach|detach */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -479,6 +480,12 @@ static const char CTL_HELP[] =
     "  cdrom insert tools|FILE  put the bundled guest tools disc, or FILE (a bare name ending in .iso\n"
     "                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc\n"
     "  cdrom eject            take the disc out (the drive stays, empty)\n"
+    "  disk                   the AHCI ports' disks: OK ahci N NAME; N NAME ...\n"
+    "  disk attach FILE [bus=ahci]  a raw disk image FILE (a bare name ending in .img or .raw in the\n"
+    "                         VM's folder or -snapdir) onto the first free AHCI port, as a SATA hot-plug;\n"
+    "                         with -config also into vm.cfg, so it is there at the next start\n"
+    "  disk detach N          take the extra disk on AHCI port N off (flushed first; refused while\n"
+    "                         it has commands in flight), and out of vm.cfg\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -876,6 +883,9 @@ static int ctl_live_apply(void *ctx, char *err, size_t errn)
 static int ctl_snapshot_live(int load, const char *name, const char *extra, char *msg, size_t msgn)
 {
     const char *what = load ? "load" : "save";
+    if (drives_hot_changed())   /* the running disks are no longer the ones vm.cfg and snapshots.cfg name */
+        return snprintf(msg, msgn, "snapshot %s: a disk was attached or detached since the VM started; disk snapshots "
+                                   "and save state need the disks it started with: power it off and start it again first", what), 0;
     Disk *run[DSNAP_MAX_DISKS];
     int n = 0;
     for (Disk *d; n < DSNAP_MAX_DISKS && (d = drive_writable(n)); n++) run[n] = d;
@@ -1127,6 +1137,165 @@ static void ctl_cmd_cdrom(CtlConn *c, const char *p)
         int k = snprintf(path, sizeof path, "%s/%.*s", dir, (int)bn, b);
         if (k < 0 || (size_t)k >= sizeof path) { ctl_reply(c, "ERR cdrom insert: the path is too long"); return; }
         ok = ctl_cdrom_insert(0, path, msg, sizeof msg);
+    }
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
+/* ------------------------------------------------------------ disk hot-plug
+ * "disk", "disk attach FILE [bus=ahci]", "disk detach N" (0.6). FILE is a
+ * bare name ending in .img or .raw in the VM's folder (-config) or else
+ * the -snapdir folder, as cdrom insert's: a control client must not make
+ * any host file a disk the guest writes. The image is raw only (a
+ * VirtualBox image's reader cannot be closed again). The disk goes onto
+ * the first free AHCI port as a SATA hot-plug (dev_ahci.h ahci_hotplug());
+ * with -config, vm.cfg gets a disk line for it (and loses it at detach),
+ * so it is there at the next start. A detach flushes the image first and
+ * is refused while the port has commands in flight or the machine is
+ * held for a disk (disk_guard.h). */
+static int ctl_disk_name_ok(const char *b, size_t bn)
+{
+    if (bn < 5 || !snap_name_ok(b, bn) || b[0] == ' ' || memchr(b, '"', bn) || b[bn - 4] != '.') return 0;
+    char e[4] = { (char)(b[bn - 3] | 0x20), (char)(b[bn - 2] | 0x20), (char)(b[bn - 1] | 0x20), 0 };
+    return !strcmp(e, "img") || !strcmp(e, "raw");
+}
+/* the folder's file NAME: beside vm.cfg with its separator (as -config
+ * resolves names), else in -snapdir. 1 = fits */
+static int ctl_folder_file(const char *name, char *out, size_t n)
+{
+    int k;
+    if (cfg_file) {
+        size_t dl = 0;
+        for (const char *s = cfg_file; *s; s++)
+            if (*s == '/' || (cfg_win_paths && (*s == '\\' || (s == cfg_file + 1 && *s == ':')))) dl = (size_t)(s - cfg_file) + 1;
+        k = snprintf(out, n, "%.*s%s", (int)dl, cfg_file, name);
+    } else k = snprintf(out, n, "%s/%s", g_snapdir, name);
+    return k > 0 && (size_t)k < n;
+}
+/* vm.cfg: add a disk line for name (add), or drop the one naming file. A
+ * note for msg when it could not be changed (the disk itself is attached
+ * or detached either way). */
+static void ctl_cfg_disk(int add, const char *name, const char *file, char *note, size_t noten)
+{
+    note[0] = 0;
+    if (!cfg_file) return;
+    HostFile f;
+    int ro = 0;
+    char *txt = NULL, *out = NULL;
+    size_t n = 0;
+    if (host_open(&f, cfg_file, 0, &ro)) {
+        uint64_t sz = host_size(f);
+        if (sz <= CFG_MAX_FILE && (txt = (char *)malloc((size_t)sz + 1)) && (!sz || host_pread(f, 0, txt, (uint32_t)sz))) n = (size_t)sz;
+        else { free(txt); txt = NULL; }
+        host_close(f);
+    }
+    size_t cap = n + CFG_MAX_LINE + 16, on = 0;
+    int line = txt ? cfg_disk_line(cfg_file, txt, n, file) : 0;
+    if (txt && (add ? !line : line) && (out = (char *)malloc(cap)))
+        on = cfg_disk_edit(txt, n, add ? 0 : line, add ? name : NULL, out, cap);
+    if (txt && (add ? line : !line)) snprintf(note, noten, add ? " (vm.cfg names it already)" : " (vm.cfg had no line for it)");
+    else if (!on || !host_save_file(cfg_file, out, on))
+        snprintf(note, noten, "; vm.cfg could not be changed%s", add ? ": add it in the VM's settings to keep it" : ": remove it there");
+    else snprintf(note, noten, add ? "; kept in vm.cfg" : "; removed from vm.cfg");
+    free(txt);
+    free(out);
+}
+int ctl_disk_attach(const char *name, char *msg, size_t msgn)
+{
+    char path[1400], why[300], note[160];
+    if (!ctl_disk_name_ok(name, strlen(name)))
+        return snprintf(msg, msgn, "disk attach: FILE must be a bare file name ending in .img or .raw, in the VM's folder "
+                                   "(-config) or the -snapdir folder"), 0;
+    if (!ctl_folder_file(name, path, sizeof path)) return snprintf(msg, msgn, "disk attach: the path is too long"), 0;
+    if (ctl_snap_busy) return snprintf(msg, msgn, "disk attach: a snapshot is being taken or loaded; try again"), 0;
+    Disk nd;
+    if (!drive_hot_open(&nd, path, why, sizeof why)) return snprintf(msg, msgn, "disk attach: %s: %s", name, why), 0;
+    LOCK();
+    int port = drive_hot_add(&nd, path, why, sizeof why);
+    int cdr;
+    if (port >= 0 && !ahci_hotplug(port, drive_at(HD_BUS_AHCI, port, &cdr), why, sizeof why)) {
+        Disk back;
+        drive_hot_remove(port, &back);
+        port = -1;
+    }
+    UNLOCK();
+    if (port < 0) { drive_hot_close(&nd); return snprintf(msg, msgn, "disk attach: %s", why), 0; }
+    char line[300];
+    snprintf(line, sizeof line, "%s,bus=ahci", name);   /* not where -hda is: that may be virtio */
+    ctl_cfg_disk(1, line, path, note, sizeof note);
+    snprintf(msg, msgn, "disk: %s on AHCI port %d (%llu MB)%s", name, port,
+             (unsigned long long)(nd.nsec * 512 >> 20), note);
+    return 1;
+}
+int ctl_disk_detach(int port, char *msg, size_t msgn)
+{
+    char why[300], note[160], file[1400];
+    if (ctl_snap_busy) return snprintf(msg, msgn, "disk detach: a snapshot is being taken or loaded; try again"), 0;
+    LOCK();
+    const char *f = drive_file_at(HD_BUS_AHCI, port);
+    Disk *d = ahci_port_disk(port);
+    int ok = 0;
+    if (!f || !d || d->vdi || port < 0 || port >= AHCI_PORTS)
+        snprintf(why, sizeof why, f && d && d->vdi ? "the disk on AHCI port %d is a VirtualBox image, which cannot be "
+                 "detached while the machine runs" : "AHCI port %d has no disk that can be detached (only extra disks: "
+                 "not -hda's, not a CD)", port);
+    else if (disk_hold) snprintf(why, sizeof why, "the machine is held for a disk (stat says why): resume it first");
+    else { snprintf(file, sizeof file, "%s", f); ok = 1; }
+    UNLOCK();
+    if (!ok) return snprintf(msg, msgn, "disk detach: %s", why), 0;
+    if (!disk_flush(d)) return snprintf(msg, msgn, "disk detach: the image could not be flushed; it stays attached"), 0;
+    Disk old;
+    LOCK();
+    ok = !disk_hold && ahci_port_disk(port) == d && ahci_hotplug(port, NULL, why, sizeof why);
+    if (ok) ok = drive_hot_remove(port, &old);
+    else if (disk_hold) snprintf(why, sizeof why, "the machine is held for a disk: resume it first");
+    UNLOCK();
+    if (!ok) return snprintf(msg, msgn, "disk detach: %s", why), 0;
+    int fl = disk_flush(&old);   /* what was written between the two */
+    drive_hot_close(&old);
+    const char *b = file;
+    for (const char *s = file; *s; s++) if (*s == '/' || *s == '\\') b = s + 1;
+    ctl_cfg_disk(0, b, file, note, sizeof note);
+    snprintf(msg, msgn, "disk: %s off AHCI port %d%s%s", b, port, fl ? "" : " (its last flush failed)", note);
+    return 1;
+}
+static void ctl_cmd_disk(CtlConn *c, const char *p)
+{
+    size_t an, bn, en, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn), *e = ctl_word(&p, &en);
+    ctl_word(&p, &xn);
+    char msg[1600];
+    if (!an) {
+        char list[1400];
+        size_t ln = 0;
+        LOCK();
+        int any = 0;
+        for (int i = 0; i < AHCI_PORTS && ln < sizeof list; i++) {
+            Disk *d = ahci_port_disk(i);
+            if (!d) continue;
+            const char *nm = d->path ? d->path : "?";
+            for (const char *s = nm; *s; s++) if (*s == '/' || *s == '\\') nm = s + 1;
+            int k = snprintf(list + ln, sizeof list - ln, "%s%d %.200s%s", any++ ? "; " : "", i,
+                             d == &cd || d == &tools_cd ? (d->present ? nm : "(empty)") : nm,
+                             d == &hd ? " (hd)" : d == &cd || d == &tools_cd ? " (CD)" : "");
+            if (k > 0) ln += (size_t)k;
+        }
+        int have = ahci.pci != NULL;
+        UNLOCK();
+        ctl_reply(c, "OK ahci %s", any ? list : have ? "none" : "(no AHCI controller)");
+        return;
+    }
+    int ok;
+    if (ctl_is(a, an, "attach") && bn && !xn && (!en || ctl_is(e, en, "bus=ahci")) && bn < 256) {
+        char name[256];
+        memcpy(name, b, bn); name[bn] = 0;
+        ok = ctl_disk_attach(name, msg, sizeof msg);
+    } else if (ctl_is(a, an, "detach") && bn && !en) {
+        uint64_t v;
+        if (!ctl_num(b, bn, 0, &v) || v >= AHCI_PORTS) { ctl_reply(c, "ERR disk detach N: N is an AHCI port, 0-%d", AHCI_PORTS - 1); return; }
+        ok = ctl_disk_detach((int)v, msg, sizeof msg);
+    } else {
+        ctl_reply(c, "ERR disk [attach FILE [bus=ahci] | detach N]");
+        return;
     }
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
@@ -1549,6 +1718,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
+    else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
