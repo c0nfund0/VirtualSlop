@@ -309,6 +309,7 @@ test: all
 	./tests/test_virtio_blk.sh
 	./tests/test_nvme.sh
 	./tests/test_virtio_blk_linux.sh
+	./tests/test_nvme_linux.sh
 	./tests/test_drives_linux.sh
 	./tests/test_cdrom_linux.sh
 	./tests/test_pirq_linux.sh
