@@ -754,6 +754,10 @@ static void reply(uint32_t id, uint16_t type, uint16_t st)
     pump(1);
 }
 static uint64_t fake_utc(void) { return 1800000000ull * 1000000000ull + 123456789ull; }
+/* the host sleeping: the wall clock moves on, the awake clock does not */
+static uint64_t utc_add, aw_add;
+static uint64_t fake_utc_run(void) { return fake_utc() + host_ns() + utc_add; }
+static uint64_t fake_awake(void) { return host_ns() + aw_add; }
 static int count_type(uint16_t type) { int k = 0; for (int i = 0; i < ngm; i++) k += gm[i].type == type; return k; }
 static void reconnect(uint16_t ver, uint32_t caps)
 {
@@ -783,9 +787,12 @@ static void test_requests(void)
     CHECK(!count_type(AGP_POWER), "...and nothing sent to the agent");
     CHECK((uint32_t)pm_pwrbtn_presses == before + 1, "the button pressed (%u -> %u)", before, (unsigned)pm_pwrbtn_presses);
 
-    /* protocol 2: the interfaces asked for at hello */
+    /* protocol 2: the interfaces asked for at hello, the time sent */
     reconnect(2, AGP_CAP_ALL | AGP_CAP_V2);
-    GMsg *q = gm_find(AGP_INFO_REQ);
+    GMsg *q = gm_find(AGP_TIME_SET);
+    CHECK(q && count_type(AGP_TIME_SET) == 1 && q->len == 16, "the time sent at hello (a restarted agent fixes a clock already behind)");
+    if (q) reply(agp_g32(q->b), AGP_TIME_SET, AGP_R_OK);
+    q = gm_find(AGP_INFO_REQ);
     CHECK(q && q->len == 4, "interface request sent at hello");
     uint32_t qid = q ? agp_g32(q->b) : 0;
     AgpIfList l;
@@ -901,6 +908,33 @@ static void test_requests(void)
     host_sleep_ms(AGENT_TSYNC_MIN_S * 1000 + 10);
     pump(2);
     CHECK(count_type(AGP_TIME_SET) == 2, "...but once that has passed (%d)", count_type(AGP_TIME_SET));
+    q = gm_find(AGP_TIME_SET);
+    if (q) reply(agp_g32(q->b), AGP_TIME_SET, AGP_R_OK);
+    /* the host woke (WM_POWERBROADCAST): sent at once, the rate limit or not */
+    agent_set_awake_clock(fake_awake);
+    agent_set_clock(fake_utc_run);   /* a jump itself: noticed, held back by the rate limit */
+    host_sleep_ms(1100);
+    pump(2);
+    gm_clear();
+    agent_host_woke();
+    pump(2);
+    q = gm_find(AGP_TIME_SET);
+    CHECK(q && count_type(AGP_TIME_SET) == 1, "the host woke: the time sent within %u s of the last (%d)", AGENT_TSYNC_MIN_S, count_type(AGP_TIME_SET));
+    if (q) reply(agp_g32(q->b), AGP_TIME_SET, AGP_R_OK);
+    /* the sleep detector: the wall clock against the awake clock, not host_ns() */
+    gm_clear();
+    utc_add += 3600ull * 1000000000ull; aw_add += 3600ull * 1000000000ull;   /* both moved: awake, not asleep */
+    pump(2);
+    host_sleep_ms(AGENT_TSYNC_MIN_S * 1000 + 10);
+    pump(2);
+    CHECK(!count_type(AGP_TIME_SET), "wall and awake clocks moved together: nothing sent (%d)", count_type(AGP_TIME_SET));
+    utc_add += 9ull * 3600 * 1000000000ull; aw_add += 2ull * 1000000000ull;   /* 9 h asleep, 2 s awake */
+    pump(2);
+    q = gm_find(AGP_TIME_SET);
+    CHECK(q && count_type(AGP_TIME_SET) == 1 && fake_utc_run() / 1000000000ull - agp_g64(q->b + 8) <= 2,
+          "the host slept 9 h (the wall clock moved, the awake clock not): the time sent");
+    if (q) reply(agp_g32(q->b), AGP_TIME_SET, AGP_R_OK);
+    agent_set_awake_clock(NULL);
     agent_set_clock(NULL);
     mw(0x14, 1, 0);
     CHECK(!agent_connected() && agent_request(AGENT_REQ_INFO, 0, &id) == AGENT_R_NOAGENT, "reset: no agent to ask");

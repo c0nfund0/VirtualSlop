@@ -33,6 +33,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   still types in the guest). Host+W and Input > Send the Windows key give
   the guest a Windows key. `rshift` gets a warning: a capital letter typed
   with it runs a shortcut.
+- Linux guest tools: a clock service (`vslop-clock.service`, a root copy
+  of the agent run as `vslop-agent --clock-service`, installed by
+  `install.sh` where systemd runs; `--no-clock` skips it). It moves the
+  guest's clock on after the VM stood still (a pause, the host asleep, a
+  snapshot load), measured against the RTC, also with no one logged in,
+  and sets the host's time for the desktop agent when it is within 3 s
+  of the RTC. No port, no network, only the right to set the clock.
 - The VM window's host key can be another key than Right Ctrl, for
   laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
   (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The
@@ -54,6 +61,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   (`gpu3d = on`).
 
 ### Fixed
+- The RTC's alarm rang only when every field was "don't care", so a
+  Linux guest never got an RTC interrupt (`/proc/interrupts`: rtc0 0) and
+  `hwclock --hctosys` timed out waiting for the clock tick: Linux runs
+  /dev/rtc's update interrupts on the alarm. The alarm now compares the
+  hours, minutes and seconds (BCD or binary, 12 h with the PM bit, which
+  the hour register now also shows), and rings for a second a late poll
+  skipped.
+- The guest's clock after the host slept: vslop also sends the host's
+  time when a guest agent connects (a restarted agent fixed nothing
+  before), when the Windows host reports it woke, and measures a host
+  clock jump against a clock that stops during sleep.
 - `-gpu3d on` works: the guest's OpenGL now runs on the host GPU. In 0.4.2
   it never started - virglrenderer refused vslop's start-up call, and the
   Vulkan (Venus) path it aimed at cannot run in virglrenderer 1.3.0 outside

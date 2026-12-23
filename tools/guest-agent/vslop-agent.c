@@ -14,6 +14,12 @@
  *                                  talks to the host: exit 0 connected,
  *                                  3 running but not connected (the reason
  *                                  printed), 1 not running
+ *   vslop-agent --clock-service    (Linux, root: the vslop-clock systemd
+ *                                  service) keep the clock with the RTC
+ *                                  after the guest stood still, and set it
+ *                                  for the desktop agent (near the RTC's
+ *                                  time only); see clock_service()
+ *   vslop-agent clock-ask SEC [NS] (Linux) ask that service to set SEC
  * Windows modes (one binary, chosen by flag - docs/GUEST_AGENT.md "Service
  * mode"):
  *   --interactive    the default: the desktop agent. With the vslop-agent-svc
@@ -51,8 +57,9 @@
  * run or opened, sizes are checked against what was announced. A
  * shutdown is only ever off or restart (no command from the host is run);
  * a time outside AGP_TIME_MIN..AGP_TIME_MAX is refused. Setting the clock
- * needs the right to (Linux: root or CAP_SYS_TIME; Windows: the "change
- * the system time" privilege): without it the host is told "denied".
+ * needs the right to (Linux: root or CAP_SYS_TIME, else the clock
+ * service; Windows: the "change the system time" privilege): without it
+ * the host is told "denied".
  */
 #ifdef _WIN32
 #ifndef UNICODE
@@ -91,6 +98,9 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <netpacket/packet.h>
+#include <linux/rtc.h>
+#include <sys/ioctl.h>
+#include <sys/timex.h>
 #endif
 #include <stdarg.h>
 #include <stdint.h>
@@ -1831,12 +1841,196 @@ static int power_do(uint32_t action)
     }
     return AGP_R_OK;
 }
+static volatile sig_atomic_t g_stop_sig;
+static void on_sig_stop(int s) { (void)s; g_stop_sig = 1; }
+static int clock_ask(uint64_t sec, uint32_t nsec);   /* the clock service, below */
 static int clock_set(uint64_t sec, uint32_t nsec)
 {
     struct timespec ts;
     ts.tv_sec = (time_t)sec; ts.tv_nsec = (long)nsec;
     if (clock_settime(CLOCK_REALTIME, &ts) == 0) return AGP_R_OK;
-    return errno == EPERM ? AGP_R_DENIED : AGP_R_FAILED;
+    if (errno != EPERM) return AGP_R_FAILED;
+    return clock_ask(sec, nsec);   /* no right here: the root service, if installed, may */
+}
+
+/* ---- the clock service: vslop-agent --clock-service, root (systemd unit
+ * vslop-clock.service from linux/install.sh; docs/GUEST_AGENT.md "Clock
+ * service (Linux)"). Opens no port and takes no command. Two jobs:
+ * 1. Every CLOCK_CHECK_S it compares the RTC (the host's clock: vslop's
+ *    CMOS computes it from the host's wall clock) with this guest's
+ *    CLOCK_MONOTONIC. When the RTC moved CLOCK_LOST_S more than the
+ *    monotonic clock, the guest stood still (a pause, the host asleep, a
+ *    snapshot load) and the system clock is moved on by what was lost.
+ *    Works with no one logged in, whatever the RTC's time zone, and leaves
+ *    NTP's corrections alone (they move the system clock, not the RTC).
+ * 2. On CLOCK_SOCK (any local user may connect) a request of 12 bytes,
+ *    u64 seconds + u32 nanoseconds UTC (what the host sent the desktop
+ *    agent), sets the clock to it only when it is within CLOCK_GATE_S of
+ *    the RTC (UTC, or local time when /etc/adjtime says LOCAL): a user can
+ *    set no time the hardware clock does not already say. Answer: 1 byte,
+ *    an AGP_R_* status. */
+#define CLOCK_SOCK      "/run/vslop-agent/clock.sock"
+#define CLOCK_CHECK_S   10
+#define CLOCK_LOST_S    3
+#define CLOCK_GATE_S    3
+static const char *g_rtc_path = "/dev/rtc0", *g_clock_sock = CLOCK_SOCK;
+
+static int64_t mono_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+/* /etc/adjtime's third line: LOCAL when the RTC keeps local time */
+static int rtc_is_local(void)
+{
+    FILE *f = fopen("/etc/adjtime", "r");
+    char l[64] = "";
+    for (int i = 0; f && i < 3 && fgets(l, sizeof l, f); i++) {}
+    if (f) fclose(f);
+    return !strncmp(l, "LOCAL", 5);
+}
+/* The RTC: its seconds as read (as_utc: converted to UTC seconds since 1970
+ * by /etc/adjtime, else in UTC terms whatever its zone), and the
+ * CLOCK_MONOTONIC instant. edge: wait (at most 1.2 s) for its next second to
+ * begin, so the instant is that second's start within ~10 ms. 1 = ok. */
+static int rtc_read(int edge, int as_utc, int64_t *sec, int64_t *mono)
+{
+    int fd = open(g_rtc_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;   /* EBUSY: hwclock has it; the next round */
+    struct rtc_time t, u;
+    int ok = ioctl(fd, RTC_RD_TIME, &t) == 0;
+    *mono = mono_ns();
+    for (int i = 0; ok && edge && i < 120; i++) {
+        struct timespec ts = { 0, 10000000 };
+        nanosleep(&ts, NULL);
+        if (ioctl(fd, RTC_RD_TIME, &u)) { ok = 0; break; }
+        if (u.tm_sec != t.tm_sec) { t = u; *mono = mono_ns(); edge = 0; }
+    }
+    close(fd);
+    if (!ok || edge) return 0;   /* no second boundary seen: the RTC is not running */
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    tm.tm_sec = t.tm_sec; tm.tm_min = t.tm_min; tm.tm_hour = t.tm_hour;
+    tm.tm_mday = t.tm_mday; tm.tm_mon = t.tm_mon; tm.tm_year = t.tm_year; tm.tm_isdst = -1;
+    time_t s = as_utc && rtc_is_local() ? mktime(&tm) : timegm(&tm);
+    if (s == (time_t)-1) return 0;
+    *sec = (int64_t)s;
+    return 1;
+}
+static void clock_sock_take(int ls, int64_t *base_s, int64_t *base_m)
+{
+    int c = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+    if (c < 0) return;
+    struct ucred cr;
+    socklen_t cl = sizeof cr;
+    if (getsockopt(c, SOL_SOCKET, SO_PEERCRED, &cr, &cl)) cr.uid = (uid_t)-1;
+    struct timeval tv = { 1, 0 };
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    uint8_t b[13];
+    size_t n = 0;
+    while (n < sizeof b) {   /* exactly 12 bytes, then the end */
+        ssize_t k = read(c, b + n, sizeof b - n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) break;
+        n += (size_t)k;
+    }
+    uint8_t st = AGP_R_BAD;
+    int64_t r, m;
+    if (n == 12) {
+        uint64_t sec = agp_g64(b);
+        uint32_t ns = agp_g32(b + 8);
+        int64_t d;
+        if (sec < AGP_TIME_MIN || sec > AGP_TIME_MAX || ns >= 1000000000u) st = AGP_R_BAD;
+        else if (!rtc_read(0, 1, &r, &m)) st = AGP_R_FAILED;
+        else if ((d = (int64_t)sec - r) < -CLOCK_GATE_S || d > CLOCK_GATE_S) {
+            st = AGP_R_DENIED;
+            say("refused a clock request from uid %d: %lld s from the RTC", (int)cr.uid, (long long)d);
+        } else {
+            struct timespec ts = { (time_t)sec, (long)ns };
+            st = clock_settime(CLOCK_REALTIME, &ts) == 0 ? AGP_R_OK : AGP_R_FAILED;
+            if (st != AGP_R_OK) say("setting the clock failed: %s", strerror(errno));
+        }
+    }
+    if (write(c, &st, 1) < 0) {}
+    close(c);
+    if (st == AGP_R_OK && rtc_read(1, 0, &r, &m)) { *base_s = r; *base_m = m; }   /* after the answer: this takes up to 1.2 s */
+}
+static int clock_service(void)
+{
+    if (geteuid() != 0) { say("--clock-service runs as root (the vslop-clock systemd service)"); return 1; }
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, on_sig_stop);
+    signal(SIGINT, on_sig_stop);
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    if (strlen(g_clock_sock) >= sizeof a.sun_path) { say("socket path too long"); return 1; }
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", g_clock_sock);
+    unlink(g_clock_sock);
+    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof a) || chmod(g_clock_sock, 0666) || listen(ls, 4)) {
+        say("cannot listen on %s: %s (clock requests from the desktop agent will not work)", g_clock_sock, strerror(errno));
+        if (ls >= 0) close(ls);
+        ls = -1;
+    }
+    int64_t base_s = 0, base_m = 0;
+    int have = 0, told = 0;
+    say("clock service: watching %s every %d s", g_rtc_path, CLOCK_CHECK_S);
+    int64_t next = mono_ns();
+    while (!g_stop_sig) {
+        int64_t now = mono_ns();
+        if (now >= next) {
+            next = now + (int64_t)CLOCK_CHECK_S * 1000000000;
+            int64_t r, m;
+            if (!have) { have = rtc_read(1, 0, &base_s, &base_m); if (!have && !told) { told = 1; say("cannot read %s", g_rtc_path); } }
+            else if (rtc_read(0, 0, &r, &m)) {
+                int64_t lost = (r - base_s) * 1000000000 - (m - base_m);   /* coarse: within a second */
+                if (lost > (int64_t)CLOCK_LOST_S * 1000000000 && rtc_read(1, 0, &r, &m)) {
+                    lost = (r - base_s) * 1000000000 - (m - base_m);
+                    struct timex tx;
+                    memset(&tx, 0, sizeof tx);
+                    tx.modes = ADJ_SETOFFSET | ADJ_NANO;
+                    tx.time.tv_sec = (time_t)(lost / 1000000000);
+                    tx.time.tv_usec = (long)(lost % 1000000000);   /* nanoseconds with ADJ_NANO */
+                    if (clock_adjtime(CLOCK_REALTIME, &tx) >= 0)
+                        say("the guest stood still for %lld.%03lld s: system clock moved on", (long long)(lost / 1000000000), (long long)(lost % 1000000000 / 1000000));
+                    else say("moving the clock on failed: %s", strerror(errno));
+                    base_s = r; base_m = m;
+                } else if (lost < -(int64_t)CLOCK_LOST_S * 1000000000) {
+                    base_s = r; base_m = m;   /* the RTC went back (the host's clock set back): follow it from here, change nothing */
+                }
+            }
+        }
+        struct pollfd pf = { ls, POLLIN, 0 };
+        int wait = (int)((next - mono_ns()) / 1000000);
+        if (wait < 0) wait = 0;
+        int k = poll(&pf, ls >= 0 ? 1 : 0, wait);
+        if (k > 0 && (pf.revents & POLLIN)) clock_sock_take(ls, &base_s, &base_m);
+    }
+    if (ls >= 0) unlink(g_clock_sock);
+    return 0;
+}
+/* The desktop agent's side: AGP_R_* (DENIED when there is no service). */
+static int clock_ask(uint64_t sec, uint32_t nsec)
+{
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", g_clock_sock);
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return AGP_R_DENIED;
+    if (connect(s, (struct sockaddr *)&a, sizeof a)) { close(s); return AGP_R_DENIED; }
+    struct ucred cr;
+    socklen_t cl = sizeof cr;
+    if (getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cr, &cl) || cr.uid != 0) { close(s); return AGP_R_DENIED; }   /* not the root service */
+    struct timeval tv = { 3, 0 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    uint8_t b[12], st = AGP_R_FAILED;
+    agp_p64(b, sec); agp_p32(b + 8, nsec);
+    if (write(s, b, sizeof b) != (ssize_t)sizeof b || shutdown(s, SHUT_WR) || read(s, &st, 1) != 1) st = AGP_R_FAILED;
+    close(s);
+    return st <= AGP_R_BAD ? st : AGP_R_FAILED;
 }
 
 /* ---- files */
@@ -2025,6 +2219,19 @@ int main(int argc, char **argv)
 {
     if (argc >= 2 && (!strcmp(argv[1], "send") || !strcmp(argv[1], "status"))) return send_mode(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("vslop-agent %s\n", VSLOP_VERSION); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "--clock-service")) {
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--rtc") && i + 1 < argc) g_rtc_path = argv[++i];
+            else if (!strcmp(argv[i], "--clock-sock") && i + 1 < argc) g_clock_sock = argv[++i];
+            else { fprintf(stderr, "usage: vslop-agent --clock-service [--rtc PATH] [--clock-sock PATH]\n"); return 2; }
+        }
+        return clock_service();
+    }
+    if (argc >= 3 && !strcmp(argv[1], "clock-ask")) {   /* diagnostics and tests: ask the service for SECONDS [NANOSECONDS] UTC */
+        int r = clock_ask(strtoull(argv[2], NULL, 10), argc >= 4 ? (uint32_t)strtoul(argv[3], NULL, 10) : 0);
+        printf("%s\n", agp_reply_text((uint32_t)r));
+        return r == AGP_R_OK ? 0 : 1;
+    }
     const char *clip = NULL, *home = getenv("HOME");
     if (home && *home) {
         char dl[4096];

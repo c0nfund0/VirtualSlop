@@ -62,13 +62,17 @@ static struct {
     int tsync_want, tsync_told;
     uint32_t tsync_auto;                /* id of an automatic TIME_SET waiting */
     uint64_t tsync_last, last_poll, wm_check;
-    int64_t wm_off;                     /* wall clock - host_ns(), at wm_check */
+    int64_t wm_off;                     /* wall clock - ag_awake(), at wm_check (an ag_awake() instant) */
     uint32_t dropped;                   /* answers nobody asked for */
 } ag = { .root = HFS_NONE };
 
 static uint64_t ag_clock_default(void) { return (uint64_t)time(NULL) * AG_NS; }
 static uint64_t (*ag_clock)(void) = ag_clock_default;
 void agent_set_clock(uint64_t (*utc_ns)(void)) { ag_clock = utc_ns ? utc_ns : ag_clock_default; }
+/* The clock the wall clock is measured against for a jump: one that stops
+ * while the host sleeps (host_ns() may not: QueryPerformanceCounter). */
+static uint64_t (*ag_awake)(void) = host_ns;
+void agent_set_awake_clock(uint64_t (*ns)(void)) { ag_awake = ns ? ns : host_ns; }
 
 static uint64_t ag_hash(const void *p, size_t n)
 {
@@ -450,19 +454,20 @@ static void ag_on_info(const uint8_t *b, uint32_t n)
     ag.rq[AGENT_REQ_INFO].state = AGENT_R_OK;
 }
 /* From the poll: send the time when it is wanted, at most every
- * AGENT_TSYNC_MIN_S. Wanted after a snapshot load or resume, when the polls
- * stopped for AG_STILL_NS (host sleep, a long pause) or the wall clock moved
- * AG_JUMP_NS against the monotonic one (host sleep where the monotonic
- * clock stops, the host's clock set). */
+ * AGENT_TSYNC_MIN_S. Wanted when an agent says hello, after a snapshot load
+ * or resume, when the polls stopped for AG_STILL_NS (host sleep, a long
+ * pause) or the wall clock moved AG_JUMP_NS against the monotonic one (host
+ * sleep where the monotonic clock stops, the host's clock set). */
 static void ag_clock_watch(void)
 {
     uint64_t now = host_ns();
     if (ag.last_poll && now - ag.last_poll >= AG_STILL_NS) ag.tsync_want = 1;
     ag.last_poll = now;
-    if (!ag.wm_check || now - ag.wm_check >= AG_NS) {
-        int64_t off = (int64_t)(ag_clock() - now);
+    uint64_t aw = ag_awake();
+    if (!ag.wm_check || aw - ag.wm_check >= AG_NS) {
+        int64_t off = (int64_t)(ag_clock() - aw);
         if (ag.wm_check && (off - ag.wm_off > (int64_t)AG_JUMP_NS || ag.wm_off - off > (int64_t)AG_JUMP_NS)) ag.tsync_want = 1;
-        ag.wm_off = off; ag.wm_check = now;
+        ag.wm_off = off; ag.wm_check = aw;
     }
     if (!ag.tsync_want || !ag_up() || !(ag.gcaps & AGP_CAP_TIME)) return;
     if (ag.tsync_last && now - ag.tsync_last < AGENT_TSYNC_MIN_S * AG_NS) return;
@@ -491,6 +496,10 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
                             caps & AGP_CAP_INFO ? " ip" : "", caps & AGP_CAP_POWER ? " shutdown" : "", caps & AGP_CAP_TIME ? " time" : "");
         ag_send_hello(0);
         if (!again && (caps & AGP_CAP_INFO)) { uint32_t rid; ag_req_send(AGENT_REQ_INFO, 0, &rid); }   /* for the manager and `vslop show` */
+        /* a new session: the guest's clock may be behind since long ago (the
+         * agent restarted, or given the right to set it only now); sent by
+         * the next poll, still at most every AGENT_TSYNC_MIN_S */
+        if (!again && (caps & AGP_CAP_TIME)) ag.tsync_want = 1;
         break; }
     case AGP_CLIP_TEXT: {
         if (!(ag.clip & AGENT_FROM_GUEST)) return;
@@ -836,6 +845,7 @@ int agent_ip(char *out, size_t cap, uint32_t wait_ms)
     return r;
 }
 void agent_time_sync_soon(void) { LOCK(); ag.tsync_want = 1; UNLOCK(); }
+void agent_host_woke(void) { LOCK(); ag.tsync_want = 1; ag.tsync_last = 0; UNLOCK(); }
 int agent_clean_shutdown(unsigned seconds, int *timer_ok)
 {
     LOCK();

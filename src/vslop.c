@@ -180,6 +180,23 @@ static uint64_t host_utc_ns(void)
     uint64_t t = (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime;
     return (t - 116444736000000000ull) * 100u;
 }
+/* Stops while the host sleeps or hibernates (QueryPerformanceCounter may
+ * not): the guest agent's host-sleep check (agent_set_awake_clock()) */
+static uint64_t host_awake_ns(void)
+{
+    /* looked up: MinGW declares it only for _WIN32_WINNT >= 0x0601 (Windows 7) */
+    typedef BOOL (WINAPI *Quit)(PULONGLONG);
+    static Quit q;
+    static int looked;
+    if (!looked) {
+        HMODULE k = GetModuleHandleA("kernel32.dll");
+        q = k ? (Quit)(void (*)(void))GetProcAddress(k, "QueryUnbiasedInterruptTime") : NULL;
+        looked = 1;
+    }
+    ULONGLONG t = 0;
+    if (!q || !q(&t)) return host_ns();
+    return (uint64_t)t * 100u;   /* 100 ns units */
+}
 void host_time(HostTime *t)
 {
     SYSTEMTIME s;
@@ -3507,6 +3524,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         return 0;
     case WM_KILLFOCUS: mouse_grab(h, 0); return 0;
+    case WM_POWERBROADCAST:   /* the host woke: the guest's clock is behind */
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) agent_host_woke();
+        break;
     case WM_DESTROY:
         InterlockedExchange(&g_quit, 1);
         kick();
@@ -3817,6 +3837,7 @@ static void devices_setup(void)
     debugcon_register();   /* optional modules register themselves here */
     agent_setup(vm_opts.tools_iso != NULL);
     agent_set_clock(host_utc_ns);
+    agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
     legacy_devices_register();
     cp_init();

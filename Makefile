@@ -277,6 +277,7 @@ test: all
 	python3 tools/vslop_emu.py tests/bootdemo.img
 	python3 tests/test_pic_pit.py
 	python3 tests/test_cmos.py
+	./tests/test_rtc.sh
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
 	./tests/test_select.sh
@@ -309,6 +310,7 @@ test: all
 	./tests/test_virtio_blk_linux.sh
 	./tests/test_drives_linux.sh
 	./tests/test_pirq_linux.sh
+	./tests/test_rtc_linux.sh
 	./tests/test_ahci.sh
 	./tests/test_ahci_worker.sh
 	./tests/test_usb.sh
