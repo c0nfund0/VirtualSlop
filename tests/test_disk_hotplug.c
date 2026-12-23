@@ -45,8 +45,9 @@ int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 }
 void host_close(HostFile f) { close(f); }
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
+    (void)cb; (void)ctx;
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return 0;
     int ok = 1;
