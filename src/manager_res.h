@@ -245,6 +245,8 @@
 #define IDM_VM_CLONE    1574
 #define IDM_VM_DELETE   1575
 #define IDM_VM_PAUSE    1576   /* Pause / Resume (0.5) */
+#define IDM_VM_DISK_ATTACH 1577   /* Attach disk... / Detach disk... (0.6, manager_disk_win.h) */
+#define IDM_VM_DISK_DETACH 1578
 #define IDC_CL_NAME     1970
 #define IDC_CL_PROGRESS 1971
 #define IDC_CL_STATUS   1972

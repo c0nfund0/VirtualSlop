@@ -9,6 +9,7 @@
  */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
+#include "manager_disk.h"
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
@@ -1181,8 +1182,24 @@ static void capt_tests(void)
     capt_size_text(3ull << 30, d, sizeof d); CHECK(!strcmp(d, "3.00 GB"), "%s", d);
 }
 
+/* Detach disk... (src/manager_disk.h, 0.6): the control port's `disk` answer, from the VM's process */
+static void disk_tests(void)
+{
+    MgdDisk d[MGD_MAX];
+    int n = mgd_parse("ahci 0 win.img (hd); 1 (empty) (CD); 3 data.img; 5 scratch \x1b[2J.raw", d, MGD_MAX);
+    CHECK(n == 2 && d[0].port == 3 && !strcmp(d[0].name, "data.img") && d[1].port == 5 && !strcmp(d[1].name, "scratch ?[2J.raw"),
+          "the extra disks, control characters made '?': %d", n);
+    CHECK(mgd_parse("ahci none", d, MGD_MAX) == 0 && mgd_parse("ahci (no AHCI controller)", d, MGD_MAX) == 0, "none");
+    CHECK(mgd_parse("cdrom x", d, MGD_MAX) == 0 && mgd_parse("ahci 9 x.img; 3; 4 ; x y", d, MGD_MAX) == 0, "malformed entries skipped");
+    char big[600] = "ahci 2 ";
+    memset(big + 7, 'a', 500); big[507] = 0;
+    CHECK(mgd_parse(big, d, MGD_MAX) == 1 && strlen(d[0].name) == MGD_NAME - 1, "a long name is cut");
+    CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
+}
+
 int main(void)
 {
+    disk_tests();
     usbipd_tests();
     usb_tests();
     capt_tests();
