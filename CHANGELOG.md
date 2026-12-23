@@ -15,6 +15,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+0.5.1 is the first release of the 0.5 series: it also holds everything in
+0.5.0 below, which was tagged but never released.
+
 ### Added
 - `snapshot check` on the control port says whether a snapshot can be taken
   now and, if not, what stands in the way and what to do. vslop-manager's
@@ -110,7 +113,30 @@ moves those lines under a new version heading (docs/RELEASING.md).
   open (the manager's self-test under Wine did, now and then) could save
   the settings into another VM or crash the manager.
 
+### Fixed
+- vslop-manager could save a vm.cfg it then refused to open: a disk
+  whose file name is close to 1 KB, with options, read fine but was
+  written back as `disk = OPTIONS,file=NAME`, longer than the reader
+  took. The reader now limits the file name, not the whole line, so
+  every disk line it writes opens again.
+- A snapshot save (the control port's `snapshot save`, a disk snapshot
+  of a running VM, Save state, the window's menu) was often refused with
+  "the guest agent is in the middle of a message": the agent talks every
+  few seconds, and a pause stopped the guest half way through. The save
+  now lets the guest run a moment, at most a second, to finish the
+  message; a file transfer is still refused.
+- After a snapshot load, a virtio device (a virtio-net card, virtio-blk
+  disk and the others) could stop interrupting the guest for good: the
+  guest no longer received anything on that card. It depended on how many
+  packets came in between the save and the load, so it happened only now
+  and then.
+
 ## [0.5.0]
+
+Tagged (v0.5.0) but not released: its release build's tests failed on two
+bugs that 0.5.1 fixes (a snapshot save refused while the guest agent was in
+the middle of a message, and a virtio device that could stop interrupting
+the guest after a snapshot load). Use 0.5.1, which has all of this.
 
 ### Added
 - A pulled or disconnected drive no longer kills the VM. When the drive
@@ -129,7 +155,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   "Plug the drive back in"), so a pause is not mistaken for a hang; a
   click on the mark resumes.
 - More host keys: `-host-key win` (the Windows key: the window takes it
-  before Windows does while it has the focus, so Win+P is vslop's) and
+  before Windows does while it has the focus; Win+P does not pause the VM
+  yet in 0.5, fixed in 0.6.0) and
   `-host-key ralt+rshift` (AltGr and Right Shift held together; each alone
   still types in the guest). Host+W and Input > Send the Windows key give
   the guest a Windows key. `rshift` gets a warning: a capital letter typed

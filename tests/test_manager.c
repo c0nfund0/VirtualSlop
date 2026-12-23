@@ -705,11 +705,26 @@ static void format2_tests(void)
     CHECK(mgr_disk_parse("media=cdrom,ro,file=weird,name.iso", &d) && !strcmp(d.file, "weird,name.iso"), "file= keeps commas without a known option [%s]", d.file);
     CHECK(!mgr_disk_parse("bus=scsi,file=x", &d) && !mgr_disk_parse("media=cdrom,bus=virtio,file=x", &d) && !mgr_disk_parse("bus=ahci", &d) &&
           !mgr_disk_parse("media=tape,file=x", &d) && !mgr_disk_parse("", &d), "bad disks refused");
-    char line[MGR_PATH + 40];
+    char line[MGR_DISK_LINE];
     MgrDisk e = { "dir\\odd,name", "ahci", 0, 1 };
     CHECK(mgr_disk_format(&e, line, sizeof line) && mgr_disk_parse(line, &d) && !strcmp(d.file, e.file) && d.ro && !strcmp(d.bus, "ahci"), "disk round trip [%s]", line);
     snprintf(e.file, sizeof e.file, "ends in,ro");   /* would read back as "ends in" + ro: not written */
     CHECK(!mgr_disk_format(&e, line, sizeof line), "a file name ending in an option refused");
+    {   /* a file name just under MGR_PATH: written as "...,file=NAME", it must read back
+         * (fuzz_config found "disk NAME" of 1019 bytes read, then its write refused) */
+        char v[MGR_DISK_LINE + 8], cfg[MGR_DISK_LINE + 32];
+        memset(v, 'q', MGR_PATH - 1); v[MGR_PATH - 1] = 0;
+        memcpy(v + MGR_PATH - 1, ",bus=virtio,ro", 15);
+        CHECK(mgr_disk_parse(v, &d) && strlen(d.file) == MGR_PATH - 1 && d.ro, "longest disk file name with options");
+        CHECK(mgr_disk_format(&d, line, sizeof line) && mgr_disk_parse(line, &d) && strlen(d.file) == MGR_PATH - 1, "longest disk round trip");
+        v[MGR_PATH] = 0; v[MGR_PATH - 1] = 'q';   /* MGR_PATH bytes: too long for the manager */
+        CHECK(!mgr_disk_parse(v, &d), "disk file name of MGR_PATH bytes refused");
+        memset(v, 'q', MGR_PATH - 10); memcpy(v + MGR_PATH - 10, ",a=b ", 6);
+        snprintf(cfg, sizeof cfg, "disk %s= x\n", v);   /* "disk VALUE", MGR_PATH - 2 bytes: the line's " = " is in the value */
+        CHECK(parse_text(cfg, &a, err, sizeof err) && a.ndisk == 1, "disk VALUE line: %s", err);
+        CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && parse_text(out, &b, err, sizeof err) && b.ndisk == 1 &&
+              !strcmp(a.disk[0].file, b.disk[0].file), "disk VALUE line round trip: %s", err);
+    }
     MgrShare sh;
     CHECK(mgr_share_parse("home=C:\\Users\\me,ro,uid=1000,gid=100", &sh) && !strcmp(sh.dir, "C:\\Users\\me") && sh.ro && sh.uid == 1000 && sh.gid == 100, "share");
     CHECK(mgr_share_parse("t=/a,b", &sh) && !strcmp(sh.dir, "/a,b") && sh.uid == -1 && !sh.ro, "share with a comma");

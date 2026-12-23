@@ -357,6 +357,44 @@ static void test_rx(void)
     CHECK(used_idx(0) == 1 && len == 0, "the small buffer back unused");
 }
 
+/* GitHub CI (v0.5.0, 2026-12-23): after a snapshot load the second card
+ * received nothing. The queues' "signalled" (the used index the last
+ * interrupt decision was made at) was not in the snapshot and kept the
+ * value of the moment of the load; when the first batch after the load
+ * brought the restored used index up to exactly that value, no interrupt
+ * was considered, and with EVENT_IDX the driver's used_event was behind
+ * from then on: no receive interrupt ever again. */
+static void test_snap_signalled(void)
+{
+    static uint8_t ring_avail[4 + 2 * QN + 2], ring_used[4 + 8 * QN + 2];
+    CHECK(drv_setup(FEAT_ALL), "set up");
+    g16(qavail[0] + 4 + 2 * QN, 0);   /* used_event: interrupt from the first buffer */
+    rx_post(16, 2048, VIRTQ_DESC_F_WRITE);
+    uint8_t small[60]; memset(small, 0, sizeof small); memcpy(small, ME, 6); memcpy(small + 6, GW, 6); pbe16(small + 12, 0x0800);
+    unsigned long msi0 = stub_msi_n;
+    CHECK(vnet_receive(small, 60) == 1 && stub_msi_n == msi0 + 1, "a frame, an interrupt");
+    g16(qavail[0] + 4 + 2 * QN, used_idx(0));   /* the driver took it: interrupt for the next one */
+    /* the snapshot: the device's section and the rings in guest RAM */
+    SnapBuf sb = { 0 };
+    snap_save_vnet(&sb);
+    g_get(qavail[0], ring_avail, sizeof ring_avail); g_get(qused[0], ring_used, sizeof ring_used);
+    /* the machine runs on: one more frame */
+    msi0 = stub_msi_n;
+    CHECK(vnet_receive(small, 60) == 1 && stub_msi_n == msi0 + 1, "run on: a frame, an interrupt");
+    /* load: RAM and the device go back */
+    g_put(qavail[0], ring_avail, sizeof ring_avail); g_put(qused[0], ring_used, sizeof ring_used);
+    SnapRd rd = { sb.p + 12, sb.n - 12, 0, 0 };
+    CHECK(snap_load_vnet(&rd, 1) == 1 && vn.v.q[0].used_idx == 1, "loaded (used index %u)", vn.v.q[0].used_idx);
+    snap_net_dropped = 0;
+    msi0 = stub_msi_n;
+    CHECK(vnet_receive(small, 60) == 1 && used_idx(0) == 2, "after the load: a frame");
+    CHECK(stub_msi_n == msi0 + 1, "after the load: its interrupt (%lu)", stub_msi_n - msi0);
+    g16(qavail[0] + 4 + 2 * QN, used_idx(0));
+    msi0 = stub_msi_n;
+    CHECK(vnet_receive(small, 60) == 1 && stub_msi_n == msi0 + 1, "and the next one's");
+    free(sb.p);
+}
+
 /* Ubuntu 24.04 on WHP (2026-12-18): the receive path reused the transmit
  * chain's slot, so the transmit queue handed back a receive buffer's id;
  * the driver freed the wrong descriptors and its available index ran ahead
@@ -519,6 +557,7 @@ int main(void)
     fprintf(stderr, "-- pci\n");     test_pci();
     fprintf(stderr, "-- tx\n");      test_tx();
     fprintf(stderr, "-- rx\n");      test_rx();
+    fprintf(stderr, "-- snapshot\n"); test_snap_signalled();
     fprintf(stderr, "-- reentry\n"); test_reentry();
     fprintf(stderr, "-- hostile\n"); test_hostile();
     fprintf(stderr, "-- budget\n");  test_budget();
