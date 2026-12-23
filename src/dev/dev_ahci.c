@@ -199,7 +199,7 @@ static int64_t ahci_prdt_copy(const uint8_t *t, int prdtl, uint8_t *buf, uint64_
 }
 /* Bytes [off, off+n) of a read straight from the disk into guest memory,
  * when every PRD piece of that range holds whole sectors: 1 done, 0 not
- * possible (use the buffer), -1 error. */
+ * possible (use the buffer), -1 error, -2 held (the drive went away). */
 static int ahci_read_direct(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba0, uint64_t off, uint64_t n)
 {
     for (int pass = 0; pass < 2; pass++) {
@@ -217,7 +217,11 @@ static int ahci_read_direct(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba0
                 if (pass) return -1;
                 return 0;
             }
-            if (pass && !disk_rw(dk, lba0 + (off + done) / dk->ssz, (uint32_t)(m / dk->ssz), g, 0)) return -1;
+            if (pass) {
+                int r = disk_read_hold(dk, lba0 + (off + done) / dk->ssz, (uint32_t)(m / dk->ssz), g);
+                if (r == DISK_HOLD) return -2;
+                if (!r) return -1;
+            }
             done += m;
             pos += k;
         }
@@ -228,7 +232,8 @@ static int ahci_read_direct(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba0
 /* Sectors [lba, lba+cnt) of dk to (wr = 0) or from the guest's buffers,
  * through port pi. Bytes moved, -1, AHCI_XFER_HELD or AHCI_XFER_GONE. On
  * the worker, AHCI_CHUNK bytes per lock hold. A held write starts over
- * from its first chunk when retried (writing the same bytes again). */
+ * from its first chunk when retried (writing the same bytes again); so
+ * does a read held because its drive went away (0.5). */
 static int64_t ahci_xfer(int pi, const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr)
 {
     uint64_t n = (uint64_t)cnt * dk->ssz, chunk = AHCI_CHUNK / dk->ssz * dk->ssz;
@@ -239,6 +244,7 @@ static int64_t ahci_xfer(int pi, const uint8_t *t, int prdtl, Disk *dk, uint64_t
         uint32_t sc = (uint32_t)(cs / dk->ssz);
         if (!wr) {
             int d = ahci_read_direct(t, prdtl, dk, lba, off, cs);
+            if (d == -2) return AHCI_XFER_HELD;
             if (d < 0) return -1;
             if (d) continue;
         }
@@ -250,7 +256,9 @@ static int64_t ahci_xfer(int pi, const uint8_t *t, int prdtl, Disk *dk, uint64_t
             if (r == DISK_HOLD) return AHCI_XFER_HELD;
             if (!r) return -1;
         } else {
-            if (!disk_rw(dk, s0, sc, b, 0)) return -1;
+            int r = disk_read_hold(dk, s0, sc, b);
+            if (r == DISK_HOLD) return AHCI_XFER_HELD;   /* a held read starts over too */
+            if (!r) return -1;
             if (ahci_prdt_copy_at(t, prdtl, off, b, cs, 1) != (int64_t)cs) return -1;
         }
     }

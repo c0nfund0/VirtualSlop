@@ -78,6 +78,11 @@ int      host_open(HostFile *f, const char *path, int rw, int *ro);
 #define  host_open_why(ro) ((ro) == HOST_OPEN_BUSY ? \
     ": it is in use by another program (VirtualBox with this VM running, or another vslop?); close it there first" : "")
 uint64_t host_size(HostFile f);
+/* Which file f is, to tell after reopening a path whether it is still the
+ * same file: Windows' volume serial number and file index, Linux's inode
+ * (its device number can change when a drive is plugged in again). 1 =
+ * id[] set, 0 = cannot tell. */
+int      host_file_id(HostFile f, uint64_t id[2]);
 int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 1 = all read */
 int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */
 void host_close(HostFile f);
@@ -117,8 +122,10 @@ int  host_file_private(const char *path);
  * host_truncate()/host_flush() that failed on this thread failed, and
  * forget it: HOST_IO_OK (nothing failed since the last call), HOST_IO_FULL
  * (no space on the host drive, over quota, or over the file-size limit),
- * HOST_IO_OTHER. */
-enum { HOST_IO_OK, HOST_IO_FULL, HOST_IO_OTHER };
+ * HOST_IO_GONE (the drive or share is not there any more: pulled, powered
+ * off, disconnected; the file handle may stay dead after it comes back),
+ * HOST_IO_OTHER. Reads (host_pread) set it too (0.5). */
+enum { HOST_IO_OK, HOST_IO_FULL, HOST_IO_OTHER, HOST_IO_GONE };
 int      host_io_error(void);
 /* Bytes free for this user on the drive holding `path` (a file or folder);
  * UINT64_MAX = cannot tell. vol (may be NULL): that drive's name for

@@ -75,6 +75,7 @@ typedef struct {
     uint32_t bm_prd;                           /* PRD table address */
     int dma;                                   /* a DMA transfer the device is waiting to do */
     int held;                                  /* a write the host refused, kept busy until the retry (disk_guard.h) */
+    int held_in;                               /* ... a PIO read whose drive went away (0.5): read again */
 } AtaChan;
 enum { DMA_NONE, DMA_READ, DMA_WRITE, DMA_PKT_IN, DMA_TRIM };
 #define ATA_DSM_MAX 8                          /* DATA SET MANAGEMENT: 512-byte blocks of ranges per command (IDENTIFY word 105) */

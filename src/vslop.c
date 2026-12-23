@@ -235,25 +235,50 @@ static void host_io_failed(const char *what, uint64_t off, uint32_t n, DWORD got
     fprintf(stderr, "vslop: disk %s of %u bytes at offset %llu failed (%u done): error %lu %s [%u so far]\n",
             what, (unsigned)n, (unsigned long long)off, (unsigned)got, (unsigned long)e, msg, count);
 }
-int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
-{
-    DWORD got = 0;
-    if (host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n) return 1;
-    host_io_failed("read", off, n, got);
-    return 0;
-}
 /* host_io_error(): the kind of the last failure on this thread */
 #ifdef _MSC_VER
 static __declspec(thread) int host_ioerr;
 #else
 static __thread int host_ioerr;
 #endif
+#ifndef ERROR_NO_SUCH_DEVICE
+#define ERROR_NO_SUCH_DEVICE 433L          /* winerror.h; older MinGW headers lack these two */
+#endif
+#ifndef ERROR_DEVICE_HARDWARE_ERROR
+#define ERROR_DEVICE_HARDWARE_ERROR 483L
+#endif
 static int host_ioerr_set(DWORD e)
 {
-    host_ioerr = (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL || e == ERROR_FILE_TOO_LARGE) ? HOST_IO_FULL : HOST_IO_OTHER;
+    switch (e) {
+    case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: case ERROR_FILE_TOO_LARGE: host_ioerr = HOST_IO_FULL; break;
+    /* the drive or share went away (removed, powered off, disconnected) */
+    case ERROR_DEVICE_NOT_CONNECTED: case ERROR_NOT_READY: case ERROR_FILE_INVALID: case ERROR_DEV_NOT_EXIST:
+    case ERROR_NO_SUCH_DEVICE: case ERROR_DEVICE_REMOVED: case ERROR_NETNAME_DELETED: case ERROR_BAD_NETPATH:
+    case ERROR_UNEXP_NET_ERR: case ERROR_NETWORK_UNREACHABLE: case ERROR_VC_DISCONNECTED: case ERROR_DEVICE_HARDWARE_ERROR:
+    case ERROR_IO_DEVICE: case ERROR_MEDIA_CHANGED: case ERROR_NO_MEDIA_IN_DRIVE: case ERROR_WRONG_DISK:
+        host_ioerr = HOST_IO_GONE; break;
+    default: host_ioerr = HOST_IO_OTHER; break;
+    }
     return 0;
 }
+int host_file_id(HostFile f, uint64_t id[2])
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(f, &fi)) return 0;
+    id[0] = fi.dwVolumeSerialNumber;
+    id[1] = (uint64_t)fi.nFileIndexHigh << 32 | fi.nFileIndexLow;
+    return 1;
+}
 int host_io_error(void) { int e = host_ioerr; host_ioerr = HOST_IO_OK; return e; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    DWORD got = 0;
+    if (host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n) return 1;
+    DWORD e = GetLastError();
+    host_io_failed("read", off, n, got);
+    if (e == ERROR_SUCCESS || e == ERROR_HANDLE_EOF) { host_ioerr = HOST_IO_OTHER; return 0; }   /* past the end */
+    return host_ioerr_set(e);
+}
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     DWORD got = 0;
@@ -2668,7 +2693,8 @@ static int render_fb(HDC dc)
     static uint32_t *pix;
     static size_t pix_n;
     int w, h;
-    int paused = ctl_paused && !vm_crashed;   /* the pause picture is drawn on pixels: not the GDI text path */
+    int gone = disk_hold == DG_GONE && !vm_crashed;   /* held: the drive with a disk image went away */
+    int paused = (ctl_paused || gone) && !vm_crashed;   /* the pause picture is drawn on pixels: not the GDI text path */
     if (display_size(&w, &h) != DISPLAY_FB && g_gditext && !paused) return 0;
     if ((size_t)w * (size_t)h > pix_n) {
         free(pix);
@@ -2685,7 +2711,9 @@ static int render_fb(HDC dc)
         if (n != prev_n) { free(prev); prev = (uint32_t *)calloc(n, 4); prev_n = prev ? n : 0; }
         if (prev) { frame_changed = memcmp(prev, pix, n * 4) != 0; memcpy(prev, pix, n * 4); }
     }
-    if (paused) {
+    if (gone) ui_pause_overlay(pix, w, h, "Paused: disk drive gone", "Plug the drive back in",
+                               "the machine resumes by itself");
+    else if (paused) {
         char l2[120];
         snprintf(l2, sizeof l2, "Press %s+P to resume", UI_HOSTKEY_NAME);
         ui_pause_overlay(pix, w, h, "Paused", l2, "or clear Machine > Pause");

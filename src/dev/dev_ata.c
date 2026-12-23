@@ -131,7 +131,9 @@ static void ata_in_block(AtaChan *c)
 {
     AtaDev *d = ata_cur(c);
     uint32_t n = c->left < c->block ? c->left : c->block;
-    if (!disk_rw(d->disk, c->lba, n, c->buf, 0)) { ata_abort(c, 0x10); return; }  /* IDNF */
+    int r = disk_read_hold(d->disk, c->lba, n, c->buf);
+    if (r == DISK_HOLD) { c->held = 1; c->held_in = 1; d->status = ATA_BSY; return; }   /* its drive went away: ata_retry() */
+    if (!r) { ata_abort(c, 0x10); return; }  /* IDNF */
     c->len = n * 512; c->pos = 0;
     c->xfer = X_IN;
     d->status = ATA_IDLE | ATA_DRQ;
@@ -434,16 +436,24 @@ static void bm_run(AtaChan *c)
     uint8_t *buf = ok ? malloc((size_t)total + 2048) : NULL;
     if (!buf) ok = 0;
 
-    /* data from the device first: read the whole range */
-    if (ok && c->dma == DMA_READ) ok = disk_rw(dk, c->lba, c->left, buf, 0);
+    /* data from the device first: read the whole range (held, as a write
+     * is, when the drive holding the image went away) */
+    int rd = 1;
+    if (ok && c->dma == DMA_READ) ok = rd = disk_read_hold(dk, c->lba, c->left, buf);
     if (ok && c->dma == DMA_PKT_IN) {
         if (c->pk_disk) {
             uint64_t s0 = off / 2048, s1 = (off + total + 2047) / 2048;
             uint8_t *tmp = malloc((size_t)(s1 - s0) * 2048);
-            ok = tmp && disk_rw(dk, s0, (uint32_t)(s1 - s0), tmp, 0);
-            if (ok) memcpy(buf, tmp + off % 2048, (size_t)total);
+            ok = rd = tmp ? disk_read_hold(dk, s0, (uint32_t)(s1 - s0), tmp) : 0;
+            if (ok == 1) memcpy(buf, tmp + off % 2048, (size_t)total);
             free(tmp);
         } else memcpy(buf, c->pk_data + c->pk_pos, (size_t)total);
+    }
+    if (rd == DISK_HOLD) {   /* the transfer stays active and busy; ata_retry() runs it again */
+        free(buf);
+        c->held = 1;
+        d->status = ATA_BSY;
+        return;
     }
     /* walk the PRD table */
     uint64_t done = 0;
@@ -638,6 +648,7 @@ static void ata_retry(void)
         if (!c->held) continue;
         c->held = 0;
         if (c->dma) bm_run(c);
+        else if (c->held_in) { c->held_in = 0; ata_in_block(c); }   /* a held PIO read */
         else if (c->xfer == X_OUT) ata_buffer_done(c);
     }
 }

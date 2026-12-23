@@ -73,6 +73,53 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
     if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
     if (d->ro && rw) disk_ro_check(path);
     d->present = 1;
+    disk_note_ids(d);
+    return 1;
+}
+void disk_note_ids(Disk *d)
+{
+    if (!d->vdi) {
+        d->fid_ok = host_file_id(d->h, d->fid);
+        d->fsize = host_size(d->h);
+        return;
+    }
+    for (Vdi *v = d->vdi; v; v = v->parent)
+        if (v->has_h) { v->fid_ok = host_file_id(v->h, v->fid); v->fsize = host_size(v->h); }
+}
+/* Does f still answer? One byte from its start (a dead handle fails). */
+static int disk_answers(HostFile f)
+{
+    uint8_t b;
+    int ok = host_pread(f, 0, &b, 1);
+    host_io_error();
+    return ok;
+}
+int disk_reopen(Disk *d, char *why, size_t n)
+{
+    if (!d->present) return 1;
+    if (d->vdi) {
+        for (Vdi *v = d->vdi; v; v = v->parent) {
+            if (!v->has_h || v->mem) continue;
+            int r = vdi_reopen(v, why, n);
+            if (r <= 0) return r;
+        }
+        return 1;
+    }
+    if (disk_answers(d->h)) return 1;   /* a passing failure: the same handle works again */
+    HostFile h;
+    int ro = 0;
+    if (!d->path || !host_open(&h, d->path, !d->ro, &ro)) return 0;
+    uint64_t id[2];
+    int same = (!ro || d->ro) && host_size(h) == d->fsize &&
+               (!d->fid_ok || (host_file_id(h, id) && id[0] == d->fid[0] && id[1] == d->fid[1]));
+    if (!same) {
+        host_close(h);
+        snprintf(why, n, "%s is there again but is not the same file (or opens only read-only): not used", d->path);
+        return -1;
+    }
+    host_close(d->h);
+    d->h = h;
+    fprintf(stderr, "vslop: %s opened again (its drive is back)\n", d->path);
     return 1;
 }
 void hd_geom(Disk *d)
@@ -123,6 +170,15 @@ int disk_write_hold(Disk *d, uint64_t lba, uint32_t cnt, const uint8_t *buf)
     int k = host_io_error();
     if (k == HOST_IO_OK) return 0;    /* not the host's doing: a bad range, a full in-memory overlay */
     return disk_guard_failed(d, k, 1) ? DISK_HOLD : 0;
+}
+int disk_read_hold(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf)
+{
+    if (!g_werror_stop || !d->present) return disk_rw(d, lba, cnt, buf, 0);
+    if (!disk_guard_may_read()) return DISK_HOLD;
+    host_io_error();
+    if (disk_rw_count(d, lba, cnt, buf, 0)) return 1;
+    int k = host_io_error();
+    return k == HOST_IO_GONE && disk_guard_failed(d, k, 1) ? DISK_HOLD : 0;
 }
 
 /* TRIM. Raw images: holes punched (zeros afterwards). VDI: vdi_discard().

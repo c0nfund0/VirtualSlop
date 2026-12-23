@@ -107,7 +107,11 @@ static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
                 int r = disk_write_hold(d, s, cnt, g);
                 if (r == DISK_HOLD) return VBLK_HELD;
                 if (!r) return VBLK_S_IOERR;
-            } else if (!disk_rw(d, s, cnt, g, 0)) return VBLK_S_IOERR;
+            } else {
+                int r = disk_read_hold(d, s, cnt, g);   /* held when the drive went away (0.5) */
+                if (r == DISK_HOLD) return VBLK_HELD;
+                if (!r) return VBLK_S_IOERR;
+            }
             s += cnt;
         }
         return VBLK_S_OK;
@@ -123,7 +127,9 @@ static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
             if (r == DISK_HOLD) return VBLK_HELD;
             if (!r) return VBLK_S_IOERR;
         } else {
-            if (!disk_rw(d, lba + off / 512, k / 512, b, 0)) return VBLK_S_IOERR;
+            int r = disk_read_hold(d, lba + off / 512, k / 512, b);
+            if (r == DISK_HOLD) return VBLK_HELD;
+            if (!r) return VBLK_S_IOERR;
             if (vio_write(&vb.v, c, doff + off, b, k) != k) return VBLK_S_IOERR;
         }
     }

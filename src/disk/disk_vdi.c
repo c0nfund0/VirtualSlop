@@ -1075,6 +1075,7 @@ int vdi_push(Disk *d, const char *path, const uint8_t raw_uuid[16], char *err, s
     free(par->freel); par->freel = NULL; par->nfree = 0;
     top->parent = par;
     d->nsec = top->size / d->ssz;
+    disk_note_ids(d);
     return 1;
 }
 
@@ -1132,6 +1133,37 @@ int vdi_switch(Disk *d, const char *const *paths, const DsImage *const *ims, int
     }
     for (int j = 0; j < m - k; j++) vdi_free_level(ol[j], 1);   /* the old top and the levels only it used */
     d->nsec = nv[0]->size / d->ssz;
+    disk_note_ids(d);
+    return 1;
+}
+
+/* One image of a chain after its drive went away (disk_reopen()). */
+int vdi_reopen(Vdi *v, char *why, size_t n)
+{
+    uint8_t b;
+    int alive = host_pread(v->h, 0, &b, 1);
+    host_io_error();
+    if (alive) return 1;   /* a passing failure: the same handle works again */
+    HostFile h;
+    int ro = 0;
+    if (!v->path || !host_open(&h, v->path, !v->ro, &ro)) return 0;
+    uint64_t id[2];
+    int same = !ro || v->ro;
+    if (same && v->fid_ok) same = host_file_id(h, id) && id[0] == v->fid[0] && id[1] == v->fid[1];
+    if (same && v->raw) same = host_size(h) == v->fsize;
+    if (same && !v->raw) {   /* a VDI: the same image, by its UUID */
+        VdiHdr hd;
+        const char *err = NULL;
+        same = vdi_header(h, &hd, &err) == 1 && !err && !memcmp(hd.uuid, v->uuid, 16);
+    }
+    if (!same) {
+        host_close(h);
+        snprintf(why, n, "%s is there again but is not the same image (or opens only read-only): not used", v->path);
+        return -1;
+    }
+    host_close(v->h);
+    v->h = h;
+    fprintf(stderr, "vslop: %s opened again (its drive is back)\n", v->path);
     return 1;
 }
 

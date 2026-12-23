@@ -488,7 +488,10 @@ static void sdl_frame(void)
         if (!sdl.pix) { sdl.pix_n = 0; return; }
     }
     display_render(sdl.pix, w, h, SDL_GetTicks() | 1);
-    if (ctl_paused && !vm_crashed) {   /* shaded, a pause mark, how to resume (ui_pause.h) */
+    if (disk_hold == DG_GONE && !vm_crashed)   /* held: the drive with a disk image went away */
+        ui_pause_overlay(sdl.pix, w, h, "Paused: disk drive gone", "Plug the drive back in",
+                         "the machine resumes by itself");
+    else if (ctl_paused && !vm_crashed) {   /* shaded, a pause mark, how to resume (ui_pause.h) */
         char l2[120];
         snprintf(l2, sizeof l2, "Press %s+P to resume", UI_HOSTKEY_NAME);
         ui_pause_overlay(sdl.pix, w, h, "Paused", l2, NULL);
