@@ -14,6 +14,7 @@ static int drive_bus_name(const char *s, size_t n)
     if (n == 3 && !memcmp(s, "ide", 3)) return HD_BUS_IDE;
     if ((n == 4 && !memcmp(s, "ahci", 4)) || (n == 4 && !memcmp(s, "sata", 4))) return HD_BUS_AHCI;
     if (n == 6 && !memcmp(s, "virtio", 6)) return HD_BUS_VIRTIO;
+    if (n == 4 && !memcmp(s, "nvme", 4)) return HD_BUS_NVME;
     return -2;
 }
 
@@ -24,7 +25,7 @@ static int drive_opt(DriveCfg *d, const char *s, size_t n, char *err, size_t err
     if (n == 2 && !memcmp(s, "ro", 2)) { d->ro = 1; return 1; }
     if (n > 4 && !memcmp(s, "bus=", 4)) {
         int b = drive_bus_name(s + 4, n - 4);
-        if (b < 0) { snprintf(err, errn, "-drive: bus=ide, ahci or virtio"); return -1; }
+        if (b < 0) { snprintf(err, errn, "-drive: bus=ide, ahci, virtio or nvme"); return -1; }
         d->bus = b;
         return 1;
     }
@@ -72,6 +73,7 @@ int drive_parse(const char *v, char *err, size_t errn)
     }
     if (!fl) { snprintf(err, errn, "-drive: no file (FILE or file=FILE)"); return 0; }
     if (d.cdrom && d.bus == HD_BUS_VIRTIO) { snprintf(err, errn, "-drive: a CD goes on ide or ahci (virtio-blk is for disks)"); return 0; }
+    if (d.cdrom && d.bus == HD_BUS_NVME) { snprintf(err, errn, "-drive: a CD goes on ide or ahci (NVMe is for disks)"); return 0; }
     char *f = (char *)malloc(fl + 1);
     if (!f) { snprintf(err, errn, "out of memory"); return 0; }
     memcpy(f, file, fl); f[fl] = 0;
@@ -83,7 +85,7 @@ int drive_parse(const char *v, char *err, size_t errn)
 int drive_option(int argc, char **argv, int *i)
 {
     if (strcmp(argv[*i], "-drive")) return 0;
-    if (*i + 1 >= argc) die("-drive needs a value: FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]");
+    if (*i + 1 >= argc) die("-drive needs a value: FILE[,bus=ide|ahci|virtio|nvme][,media=disk|cdrom][,ro]");
     char err[200];
     if (!drive_parse(argv[++*i], err, sizeof err)) die("%s", err);
     return 1;
@@ -109,7 +111,7 @@ static int classic_at(int bus, int u)
 
 void drives_open(void)
 {
-    static const char *const bus_nm[] = { "IDE", "AHCI", "virtio" };
+    static const char *const bus_nm[] = { "IDE", "AHCI", "virtio", "NVMe" };
     /* hd and cd first: their bus decides where the others may go */
     for (int i = 0; i < g_ndrives; i++) {
         DriveCfg *d = &g_drives[i];
@@ -129,6 +131,9 @@ void drives_open(void)
         DriveCfg *d = &g_drives[i];
         if (d->disk) continue;
         int bus = d->bus >= 0 ? d->bus : d->cdrom ? cd_bus() : hd_bus();
+        /* the NVMe controller has one namespace, -hda's: another disk goes on AHCI */
+        if (bus == HD_BUS_NVME && d->bus >= 0) die("-drive %s: bus=nvme is for the first disk only (-hda); this one can go on ahci, ide or virtio", d->file);
+        if (bus == HD_BUS_NVME) bus = HD_BUS_AHCI;
         Disk *k = &drive_disk[i];
         if (!disk_open(k, d->file, !d->cdrom && !d->ro, d->cdrom ? 2048 : 512)) die("cannot open %s", d->file);
         if (d->ro) k->ro = 1;

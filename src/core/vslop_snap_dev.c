@@ -26,6 +26,7 @@
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtio_input.h"
 #include "dev/dev_virtio_blk.h"
+#include "dev/dev_nvme.h"
 #include "dev/dev_virtio_rng.h"
 #include "ctl/agent.h"
 #include "dev/dev_fw.h"
@@ -84,6 +85,7 @@ int snap_dev_check(void)
     const char *why;
     if (g_vser && agent_busy(&why)) return snap_fail("%s; pause again when it has finished", why);
     if (vblk_busy(&why)) return snap_fail("%s; pause again in a moment", why);
+    if (nvme_busy(&why)) return snap_fail("%s; pause again in a moment", why);
     if (vgpu_3d_active())
         return snap_fail("a virtio-gpu 3D context or resource exists (-gpu3d on): the host GPU's state "
                          "cannot be saved yet; shut the guest's 3D down (unload its driver) or start without -gpu3d");
@@ -144,6 +146,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_VBX,  snap_save_vblkx,  snap_load_vblkx,  snap_vblkx_needed },  /* since 0.3 */
     { SNAP_T_DSN,  snap_save_link,   snap_load_link,   snap_link_needed },   /* since 0.3: live snapshots */
     { SNAP_T_VRNG, snap_save_vrng,   snap_load_vrng,   snap_vrng_needed },   /* since 0.4 */
+    { SNAP_T_NVME, snap_save_nvme,   snap_load_nvme,   snap_nvme_needed },   /* since 0.6 */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);
