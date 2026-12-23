@@ -127,7 +127,11 @@ static DWORD WINAPI sn_worker(LPVOID p)
 /* it points at the window's own copy of the VM's entry: g_vms is freed
  * and read again by every list_refresh() (a VM that exits, the manager
  * activated again), which may happen while this window is open */
-typedef struct { VmItem *it, item; SnList l; int busy; char last[8192]; char check[1400]; } SnWin;
+typedef struct {
+    VmItem *it, item; SnList l; int busy; char last[8192]; char check[1400];
+    HWND bar;          /* a marquee while vslop works (0.5): a running VM cannot say how far it is */
+    char what[200];    /* ... and what it does */
+} SnWin;
 static SnWin g_sn;
 
 /* What stands in the way of a live snapshot, from the running VM itself
@@ -249,7 +253,7 @@ static void sn_info(HWND d)
     int run = !g_sn.busy && sn_running(g_sn.it);
     int old = run && !sn_has_pipe(g_sn.it);
     static char why[400];
-    if (g_sn.busy) snprintf(why, sizeof why, "Working...");
+    if (g_sn.busy) snprintf(why, sizeof why, "%s", g_sn.what[0] ? g_sn.what : "Working...");
     else if (old) snprintf(why, sizeof why, "%s.", SN_OLD_VSLOP);
     else if (run && g_sn.check[0]) snprintf(why, sizeof why, "Take is off: the running VM cannot be snapshotted now (why, and what to do: on the right).");
     else if (run && s && !s->state)
@@ -262,6 +266,10 @@ static void sn_info(HWND d)
     EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && !old && s && (!run || s->state));
     EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !g_sn.busy && s && !run);
     EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
+    if (g_sn.bar) {   /* the marquee runs only while it shows */
+        ShowWindow(g_sn.bar, g_sn.busy ? SW_SHOWNA : SW_HIDE);
+        SendMessageW(g_sn.bar, PBM_SETMARQUEE, g_sn.busy ? TRUE : FALSE, 30);
+    }
 }
 
 /* Run vslop -snapshot DIR args... (a running VM: vslop snapshot DIR
@@ -281,6 +289,9 @@ static void sn_run(HWND d, const char *const *args, int n)
     if (!j) return;
     if (!build_cmdline(a, k, j->cmd, 8192)) { free(j); ask(d, MB_ICONERROR, "The command line is too long."); return; }
     wcscpy(g_sn_cmd, j->cmd);
+    int run = sn_running(g_sn.it), take = n > 0 && !strcmp(args[0], "take"), del = n > 0 && !strcmp(args[0], "delete");
+    snprintf(g_sn.what, sizeof g_sn.what, "%s%s", take ? "Taking the snapshot..." : del ? "Deleting the snapshot (its disks are merged)..." :
+             "Restoring the snapshot...", run && !del ? " The running VM writes or reads all its memory: this can take a minute." : "");
     g_sn.busy = 1;
     sn_info(d);
     if (g_selftest) {
@@ -422,7 +433,9 @@ static void sn_layout(HWND d)
     int tw = (w - 3 * m) * 45 / 100, rh = ui_px(d, 34);
     MoveWindow(GetDlgItem(d, IDC_SN_TREE), m, m, tw, h - 3 * m - bh - rh, TRUE);
     MoveWindow(GetDlgItem(d, IDC_SN_INFO), 2 * m + tw, m, w - 3 * m - tw, h - 3 * m - bh - rh, TRUE);
-    MoveWindow(GetDlgItem(d, IDC_SN_REASON), m, h - 2 * m - bh - rh, w - 2 * m, rh, TRUE);
+    int pw = g_sn.bar ? (w - 2 * m) / 3 : 0;   /* the marquee at the reason line's right end */
+    MoveWindow(GetDlgItem(d, IDC_SN_REASON), m, h - 2 * m - bh - rh, w - 2 * m - (pw ? pw + m : 0), rh, TRUE);
+    if (g_sn.bar) MoveWindow(g_sn.bar, w - m - pw, h - 2 * m - bh - rh + rh / 4, pw, rh / 2, TRUE);
     int x = m;
     MoveWindow(GetDlgItem(d, IDC_SN_TAKE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
     MoveWindow(GetDlgItem(d, IDC_SN_RESTORE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
@@ -446,6 +459,8 @@ static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SetWindowTextW(d, wt);
         ui_explorer_theme(GetDlgItem(d, IDC_SN_TREE));
         g_sn.check[0] = 0;
+        g_sn.what[0] = 0;
+        g_sn.bar = CreateWindowExW(0, PROGRESS_CLASSW, NULL, WS_CHILD | PBS_MARQUEE, 0, 0, 10, 10, d, NULL, g_inst, NULL);
         sn_check();
         sn_layout(d);
         sn_fill_tree(d);

@@ -100,6 +100,13 @@ int snap_open(const char *path, SnapFile *sf);
 int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus);
 int snap_load_ram(const SnapFile *sf);
 void snap_close(SnapFile *sf);
+/* The snapshot being written or read now, for the windows' progress bar
+ * (0.5): SNAP_PROG_SAVE or SNAP_PROG_LOAD with *pct the share of the
+ * file's bytes written or read so far (0..100; a save's device sections
+ * are built first, at 0), or SNAP_PROG_NONE. Any thread may ask; the one
+ * saving or loading sets it (snap_save_ex(), snap_open() to snap_close()). */
+enum { SNAP_PROG_NONE, SNAP_PROG_SAVE, SNAP_PROG_LOAD };
+int snap_progress(int *pct);
 /* Live snapshots (disk/disk_snap.h dsnap_live()): the state file of a
  * snapshot in the VM's snapshots.cfg holds section DSN0, its link - the
  * snapshot's id and "{UUID}" of the file's name. snap_link_set() before

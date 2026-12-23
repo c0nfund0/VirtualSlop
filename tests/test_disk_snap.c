@@ -96,8 +96,9 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     closedir(dp);
     return 1;
 }
-int host_save_pieces(const char *path, const HostPiece *v, int nv)
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
+    (void)cb; (void)ctx;
     change();
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.new", path);
