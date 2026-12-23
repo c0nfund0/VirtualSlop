@@ -102,7 +102,14 @@
  *    access by those ranges and treats the bytes as pixels/vertices only;
  *    the pointers are dropped (backend res_detach) on DETACH_BACKING,
  *    UNREF, a device reset and a snapshot load, before the guest can reuse
- *    them. A snapshot is refused while any 3D object exists.
+ *    them.
+ *  - live snapshots with 3D state (VGP1, docs/GPU3D_SNAPSHOTS.md): each
+ *    context's command stream is recorded (dev/vgpu_replay.c: bounded per
+ *    context and in all, VGPU_RP_BYTES), resources are read back through
+ *    the backend's res_io (at most VGPU_SNAP3D_MAX); a load checks the
+ *    whole section first (the same bounds as the guest's own commands,
+ *    vrp_stream_check() on every stream), then makes it all again. What
+ *    cannot be replayed refuses the snapshot (vgpu_snap_ok() says which).
  * Threads: commands run on a vCPU thread under LOCK(); the windows and
  * screenshots draw through vgpu_render(), which takes LOCK() itself (both
  * platforms' locks are recursive), so a resource cannot be freed under it.

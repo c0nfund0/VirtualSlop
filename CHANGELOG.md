@@ -37,6 +37,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   dialog stays.
 - docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
   `-gpu3d on` (record and replay), and the options weighed against it.
+- Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
+  through Mesa's virgl driver): the snapshot holds the guest's GL state and
+  its 3D textures and buffers, and a load makes them again, so the desktop
+  keeps drawing. Snapshots taken this way load only with 3D on.
 - vslop-manager: **Show command line...** (the VM list's right-click
   menu, and "Command line" in the details pane) shows the exact command
   the manager starts the VM with, quoted for Command Prompt or

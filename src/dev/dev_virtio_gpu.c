@@ -1055,15 +1055,15 @@ static int vgpu_res_attached(void *arg, uint32_t id)   /* a resource a context's
     uint32_t slot = (uint32_t)(r - vgpu.res);
     return vgpu.ctx_att[s][slot / 8] >> (slot % 8) & 1;
 }
-static const char vgpu_snap_todo[] = "To snapshot this VM now, shut the guest down and take the snapshot powered off, "
-    "or turn 3D off (vslop-manager: Settings > Display > 3D acceleration; command line: -gpu3d off) and start the VM again";
+static const char vgpu_snap_todo[] = "shut the guest down and take the snapshot powered off, or turn 3D off "
+    "(vslop-manager: Settings > Display > 3D acceleration; command line: -gpu3d off) and start the VM again";
 /* 1 = the device's state can go into a snapshot; 0 = why says which case
  * and what to do. The text names ids only, never the guest's own strings. */
 int vgpu_snap_ok(char *why, size_t n)
 {
     if (!vgpu_3d_active()) return 1;
     if (!vgpu_3d_on() || !gpu3d_backend->res_io) {
-        snprintf(why, n, "the guest is using the 3D GPU (-gpu3d on) and this vslop's renderer cannot save its state. %s",
+        snprintf(why, n, "the guest is using the 3D GPU (-gpu3d on) and this vslop's renderer cannot save its state. To snapshot this VM now, %s",
                  vgpu_snap_todo);
         return 0;
     }
@@ -1072,12 +1072,12 @@ int vgpu_snap_ok(char *why, size_t n)
         if (!vgpu.ctx[s]) continue;
         if (!vrp_ok(vgpu.rp[s], w, sizeof w)) {
             snprintf(why, n, "the guest's 3D context %u cannot be saved: %s. Try again in a moment; if it stays "
-                     "refused: %s", vgpu.ctx[s], w, vgpu_snap_todo);
+                     "refused, %s", vgpu.ctx[s], w, vgpu_snap_todo);
             return 0;
         }
         if (!vrp_res_refs(vgpu.rp[s], vgpu_res_attached, &s)) {
             snprintf(why, n, "the guest's 3D context %u uses a resource it does not hold. Try again in a moment; "
-                     "if it stays refused: %s", vgpu.ctx[s], vgpu_snap_todo);
+                     "if it stays refused, %s", vgpu.ctx[s], vgpu_snap_todo);
             return 0;
         }
     }
@@ -1088,11 +1088,11 @@ int vgpu_snap_ok(char *why, size_t n)
         int has;
         if (!r->id || !r->is3d) continue;
         if (vgpu_res_pieces(r, &has, &b, NULL, NULL, w, sizeof w) != 1) {
-            snprintf(why, n, "the guest's 3D resource %u cannot be saved (%s). %s", r->id, w, vgpu_snap_todo);
+            snprintf(why, n, "the guest's 3D resource %u cannot be saved (%s). To snapshot this VM now, %s", r->id, w, vgpu_snap_todo);
             return 0;
         }
         if (b > VGPU_SNAP3D_MAX - total) {
-            snprintf(why, n, "the guest's 3D resources hold more than %llu MB, the most a snapshot saves. %s",
+            snprintf(why, n, "the guest's 3D resources hold more than %llu MB, the most a snapshot saves. To snapshot this VM now, %s",
                      (unsigned long long)(VGPU_SNAP3D_MAX >> 20), vgpu_snap_todo);
             return 0;
         }

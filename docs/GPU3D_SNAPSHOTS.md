@@ -4,7 +4,7 @@ Owner's finding on 0.4.3 (docs/ROADMAP_1.0.md "0.5.0", item 1): a live
 snapshot of a guest that uses 3D (GNOME on Ubuntu 22.04 through Mesa's
 virgl driver) is refused, because the host GPU's state is not saved. This
 is the design for saving and loading that state, the options weighed
-against it, and what is built so far (the last section).
+against it, and what is built (the last section: record and replay, 0.6.0).
 
 ## What has to survive
 
@@ -152,9 +152,9 @@ replay stream. The replay stream is untrusted file data like the guest's
 own stream: it goes through the same renderer entry point, which bounds
 and checks every command; at worst a bad stream fails that context. A
 renderer refusal at this stage (the host's GPU is not the one the
-snapshot was taken on and lacks a format) is reported on stderr and in
-`stat`; that context's 3D is then broken in the guest, its other state is
-loaded.
+snapshot was taken on and lacks a format) is logged (`virtio-gpu: snapshot
+load: ...`, naming the resource or context id); that context's 3D is then
+broken in the guest, the rest of the machine is loaded.
 
 ### What a load does not restore
 
@@ -167,35 +167,67 @@ loaded.
 
 ## Tests
 
-- `tests/test_virtio_gpu.c`: the recorder on hostile streams (lengths past
-  the end, unknown commands, too many objects or sub-contexts, the byte
-  bound), the keys (replay order equals the full history), handle and
-  resource patching, the save refusals, and a `VGP1` round trip through
-  the recording backend; fuzz target `virtio_gpu` with the recorder.
-- `tests/test_gpu3d_snap.sh` (needs the Linux virglrenderer build and an
-  EGL device, llvmpipe will do): a real virglrenderer, a context that makes
-  a shader pair, states, a vertex buffer and a render target and draws;
-  saved, everything destroyed, loaded, drawn again: the pixels equal.
+- `tests/test_virtio_gpu.c` ("-- replay", "-- 3d"): the recorder on
+  hostile streams (lengths past the end, unknown and video commands, a
+  shader continuation never started, too many objects or sub-contexts, the
+  byte bound), the keys (replay order, re-recording a replay changes
+  nothing), handle and resource patching, orphans, the save refusals, and
+  a `VGP1` round trip through the recording backend (re-saved byte for
+  byte), truncated and bit-flipped sections refused.
+- Fuzz target `virtio_gpu` (tests/fuzz/fuzz_virtio_gpu.c): ops 12 (save a
+  small `VGP1`, check a flipped copy, load the original) and 13 (raw bytes
+  as a stream to record, as a replay stream, as a `VGP1` body); seed
+  `tests/fuzz/corpus/virtio_gpu/vgp1-roundtrip`.
+- `tests/test_gpu3d_snap.sh` (the Linux virglrenderer build, OpenGL 3.3
+  through EGL; llvmpipe will do): a real virglrenderer, Mesa's way of
+  drawing (tests/virgl_scene.h: TGSI shaders, a texture and sampler, a
+  constant, vertex elements and buffer, blend/depth/rasterizer states, a
+  framebuffer in a sub-context), a whole-machine snapshot, the state
+  changed, loaded: the render target holds the saved picture, and the same
+  clear and draw alone draw it again pixel for pixel.
+- `tests/test_gpu3d_snap_linux.sh` (KVM, the Alpine ISO): Linux's
+  virtio_gpu driver and tests/gpu3d_guest.c, a 3D client through its DRM
+  ioctls showing a 1280x800 render target redrawn every 100 ms; snapshot,
+  another picture, load: the screen is the saved picture, the guest draws
+  on, and with only its per-frame clear changed it draws the same pictures
+  as before the snapshot (without the replay the load fails this check).
+- By hand (2026-12-23, this design's first runs, Alpine 3.20's Mesa 24.0
+  virgl driver in the guest, llvmpipe on the host): kmscube, and Weston 12
+  (DRM backend, GL renderer, desktop shell) with weston-simple-egl - each
+  snapshotted live, loaded in the same process and in a fresh vslop: the
+  desktop and the GL client kept animating.
 - On the owner's Windows machine: GNOME with 3D on, snapshot save and
   load, the desktop keeps running (docs/BENCH_REPORTS.md).
 
-## What is built (0.5.0)
+## What is built (0.6.0)
 
-Only the first step; the record-and-replay design above is not built yet.
+Record and replay as designed above:
 
-- The refusal says what to do. With a 3D context alive, a live snapshot
-  (and Save state) is refused with: shut the guest down and take the
-  snapshot powered off, or turn 3D off (vslop-manager: Settings > Display
-  > 3D acceleration; command line `-gpu3d off`) and start the VM again
-  (`vgpu_snap_ok()` in src/dev/dev_virtio_gpu.c, reached through
-  `snap_dev_lasting()`).
-- `snapshot check` on the control port (docs/CONTROL_API.md) gives that
-  answer without trying. vslop-manager's Snapshots window asks a running
-  VM, turns Take off and shows why before it is clicked.
-- No `VGP1` section exists yet: snapshots keep the 0.4 layout, and a
-  snapshot taken before a guest starts 3D (or with 3D off) loads as before.
-
-Next steps, in order: the recorder (src/dev/vgpu_replay.c) with its unit
-tests and fuzz target, the backend's resource read/write through an
-explicit iov, the format block-size table, then `VGP1` save and load and
-`tests/test_gpu3d_snap.sh`.
+- src/dev/vgpu_replay.c records every 3D context's stream;
+  dev_virtio_gpu.c saves `VGP1` while any 3D context or resource exists
+  (else `VGP0` as before) and loads it; the backend reads and writes
+  resource contents through an explicit iov (`res_io` in
+  host/host_gpu3d.h; virglrenderer's transfer read/write).
+- `snapshot check` (control port) and vslop-manager's Snapshots window say
+  what stands in the way, from `vgpu_snap_ok()`:
+  - "this vslop's renderer cannot save its state": a backend with no
+    `res_io`;
+  - "the guest's 3D context N cannot be saved: WHY. Try again in a
+    moment": WHY names a video codec command, a command the renderer
+    refused, `PIPE_RESOURCE_CREATE`, a bound passed (64 MB, 65536 entries,
+    64 GL contexts), a shader continued that was never started, or an
+    object made on a resource the guest has freed (lasts until the object
+    is destroyed);
+  - "the guest's 3D context N uses a resource it does not hold": its kept
+    state names a resource not attached to it (a moment, as above);
+  - "the guest's 3D resource N cannot be saved (WHY)": a 1D array texture,
+    a format with no block size here (YUV, ASTC), or more than 768 MB;
+  - more than 768 MB of 3D resources in all.
+  Each ends with what to do now: shut the guest down and snapshot it
+  powered off, or turn 3D off and start the VM again.
+- A `VGP1` snapshot loaded where there is no 3D renderer (`-gpu3d off`, no
+  OpenGL 3.3) is refused with nothing changed: "start this VM with -gpu3d
+  on, on a host that can render it". An older vslop refuses it
+  ("incomplete": no `VGP0`). Snapshots without `VGP1` load as before.
+- Not restored (see above): queries' counts, stream-out offsets,
+  multisampled contents, fences in flight.
