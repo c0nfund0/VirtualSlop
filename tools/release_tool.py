@@ -111,8 +111,10 @@ def lock_entries(root=ROOT):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            name, ver, sha, url = line.split()
-            yield name, ver, sha, url
+            p = line.split()   # NAME VERSION PIN URL [TAG] (tools/fetch_pinned.sh)
+            if len(p) not in (4, 5):
+                die("tools/third_party.lock: bad line %r" % line)
+            yield p[0], p[1], p[2], p[3]
 
 
 def licences_git(outdir, name, ver, root=ROOT):

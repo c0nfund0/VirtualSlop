@@ -5,8 +5,8 @@
 # to give build/vslop.exe the TPM (-tpm). Needs x86_64-w64-mingw32-gcc, perl,
 # autoconf, automake, libtool, and about 1 GB of disk while building (the
 # sources are removed afterwards). Run from anywhere; takes several minutes.
-# Versions, URLs and SHA-256 hashes are pinned in tools/third_party.lock; a
-# download whose hash differs is refused. To move to a new version, delete
+# Versions and SHA-256 hashes (libtpms: its commit, tools/fetch_pinned.sh) are
+# pinned in tools/third_party.lock; anything else is refused. To move to a new version, delete
 # build/third_party/mingw first.
 set -e
 cd "$(dirname "$0")/.."
@@ -59,9 +59,8 @@ if [ ! -e "$P/lib/libtre.a" ]; then
 fi
 
 if [ ! -e "$P/lib/libtpms.a" ]; then
-    mkdir -p "$W/libtpms"
-    fetch libtpms "$W/libtpms.tar.gz"
-    tar -xzf "$W/libtpms.tar.gz" -C "$W/libtpms" --strip-components=1
+    rm -rf "$W/libtpms"
+    mv "$(tools/fetch_pinned.sh libtpms "$W")" "$W/libtpms"   # pinned by commit
     # libtpms supports Linux, the BSDs, macOS and Cygwin, not MinGW. What it
     # misses: glibc's <endian.h>/<byteswap.h>, byte order from <netinet/in.h>,
     # dprintf/vdprintf/asprintf/vasprintf/strndup/index, <regex.h> (TRE,

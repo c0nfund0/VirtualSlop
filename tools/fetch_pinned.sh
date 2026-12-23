@@ -5,10 +5,10 @@
 # DIR/NAME-VERSION is replaced). Prints that path. Fails closed: nothing is
 # left in DIR when the check fails.
 #
-# A lock line is "NAME VERSION PIN URL", PIN one of:
+# A lock line is "NAME VERSION PIN URL [TAG]", PIN one of:
 #   SHA256    the file at URL (a release tarball, .tar.gz/.tar.xz/.tar.bz2)
 #             must have this SHA-256.
-#   git:SHA1  URL is a git repository; its tag VERSION must resolve to
+#   git:SHA1  URL is a git repository; its tag TAG (default VERSION) must resolve to
 #             exactly this commit, whose tree is used. For projects that
 #             publish no release file of their own: a forge's generated
 #             archive ("/-/archive/", "codeload") is made on request and
@@ -18,7 +18,8 @@
 #             computes each received object's id from its bytes.
 #
 # Used by tools/build_virgl_linux.sh, tools/build_mingw_virgl.sh,
-# tools/fetch_virglrenderer.sh; tests/test_fetch_pinned.sh.
+# tools/fetch_virglrenderer.sh, tools/fetch_libtpms.sh,
+# tools/build_mingw_tpm.sh, tools/release_tool.py; tests/test_fetch_pinned.sh.
 set -e
 [ $# -eq 2 ] || { echo "usage: fetch_pinned.sh NAME DIR" >&2; exit 2; }
 NAME=$1
@@ -27,9 +28,10 @@ LOCK=${VSLOP_LOCK:-$(cd "$(dirname "$0")" && pwd)/third_party.lock}
 line=$(awk -v n="$NAME" '$1 == n { print; exit }' "$LOCK")
 [ -n "$line" ] || { echo "fetch_pinned: no $NAME line in $LOCK" >&2; exit 1; }
 set -- $line
-VER=$2 PIN=$3 URL=$4
+VER=$2 PIN=$3 URL=$4 TAG=${5:-$2}
 [ -n "$URL" ] || { echo "fetch_pinned: $NAME's line in $LOCK has no URL" >&2; exit 1; }
 case "$VER" in *[!A-Za-z0-9._+-]*|"") echo "fetch_pinned: $NAME: bad version '$VER'" >&2; exit 1 ;; esac
+case "$TAG" in *[!A-Za-z0-9._+-]*|"") echo "fetch_pinned: $NAME: bad tag '$TAG'" >&2; exit 1 ;; esac
 mkdir -p "$DIR"
 OUT=$DIR/$NAME-$VER
 TMP=$DIR/.fetch-$NAME.$$
@@ -45,11 +47,11 @@ git:*)
     # the tag, shallow; then the commit it names must be the pinned one
     # (fetch.fsckObjects: each received object is also checked for being
     # well formed; its id is always computed from its bytes while indexing)
-    git -C "$TMP/repo" -c protocol.version=2 -c fetch.fsckObjects=true fetch -q --depth 1 --no-tags "$URL" "refs/tags/$VER" ||
-        { echo "fetch_pinned: $NAME: fetching tag $VER from $URL failed" >&2; exit 1; }
+    git -C "$TMP/repo" -c protocol.version=2 -c fetch.fsckObjects=true fetch -q --depth 1 --no-tags "$URL" "refs/tags/$TAG" ||
+        { echo "fetch_pinned: $NAME: fetching tag $TAG from $URL failed" >&2; exit 1; }
     got=$(git -C "$TMP/repo" rev-parse --verify 'FETCH_HEAD^{commit}')
     [ "$got" = "$want" ] ||
-        { echo "fetch_pinned: $NAME $VER: tag is commit $got, the lock pins $want; refused" >&2; exit 1; }
+        { echo "fetch_pinned: $NAME $VER: tag $TAG is commit $got, the lock pins $want; refused" >&2; exit 1; }
     mkdir "$TMP/tree"
     git -C "$TMP/repo" archive --format=tar "$want" | tar -xf - -C "$TMP/tree"
     mv "$TMP/tree" "$OUT"

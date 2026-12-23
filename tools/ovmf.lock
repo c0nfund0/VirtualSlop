@@ -13,9 +13,11 @@
 edk2 edk2-stable202411 0f3867fa6ef0553e26c42f7d71ff6bdb98429742 https://github.com/tianocore/edk2.git
 #
 # virt-firmware (kraxel): the tool that enrolls the certificates below into
-#   the built variable store. GitLab archive of commit e55bc527, downloaded
-#   2026-12-21, hash computed from the download.
-fetch virt-firmware-e55bc5274c94eb480925dc70106f606e1d701848.tar.gz fa4f388846347f4c1b52e3ff1fc5a9c873bb1eb7e3aa34c159425c532cb53778 https://gitlab.com/kraxel/virt-firmware/-/archive/e55bc5274c94eb480925dc70106f606e1d701848/virt-firmware-e55bc5274c94eb480925dc70106f606e1d701848.tar.gz
+#   the built variable store. Fetched from git by commit (ovmf_lock.py
+#   unpack-tool): it was a GitLab /-/archive/ tarball (fa4f3888...,
+#   2026-12-21), whose bytes GitLab may regenerate; its tree compared equal
+#   to this commit's on 2026-12-23.
+git virt-firmware e55bc5274c94eb480925dc70106f606e1d701848 https://gitlab.com/kraxel/virt-firmware.git
 #
 # Microsoft's UEFI CA program certificates (public, redistributable; the same
 # bytes as in Ubuntu's OVMF_VARS_4M.ms.fd - verified byte-identical 2026-12-21).

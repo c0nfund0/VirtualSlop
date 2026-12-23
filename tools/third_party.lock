@@ -34,7 +34,7 @@
 #   signature: hash computed from two downloads (2026-12-18), and its lib/
 #   sources compared equal to GitHub's archive of tag v0.9.0.
 openssl 3.5.10 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
-libtpms 0.10.3 624b1bb12f0c491c1bcad7ea5255997a3b2620a05daae3d6ad0f803891cb4723 https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz
+libtpms 0.10.3 git:e09759c53e2184f5a4865f21aa03ef7036e29bbb https://github.com/stefanberger/libtpms.git v0.10.3
 tre 0.9.0 f57f5698cafdfe516d11fb0b71705916fe1162f14b08cf69d7cf86923b5a2477 https://github.com/laurikari/tre/releases/download/v0.9.0/tre-0.9.0.tar.gz
 # virglrenderer: the host 3D renderer for -gpu3d (MIT; its OpenGL renderer
 #   since 0.4.3). Pinned by commit (git:, tools/fetch_pinned.sh): upstream
