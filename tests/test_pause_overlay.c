@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* src/ui_pause.h: a paused VM's picture - shaded, the pause mark in the
+ * middle, the words below - on sizes from 1x1 to 4K (ASan/UBSan: nothing
+ * outside the buffer). Writes build/vmwin-shots/paused-WxH.ppm to look at. */
+#include <stdio.h>
+#include <stdlib.h>
+#include "ui_pause.h"
+
+static int checks, fails;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static uint32_t sample(int x, int y, int w, int h)   /* a busy desktop-like picture */
+{
+    uint32_t r = (uint32_t)(x * 255 / (w > 1 ? w - 1 : 1)), g = (uint32_t)(y * 255 / (h > 1 ? h - 1 : 1));
+    uint32_t b = ((x / 32 + y / 32) & 1) ? 200 : 60;
+    return r << 16 | g << 8 | b;
+}
+static int lum(uint32_t p) { return (int)(((p >> 16) & 255) + ((p >> 8) & 255) + (p & 255)) / 3; }
+
+static void shot(const uint32_t *p, int w, int h, const char *dir)
+{
+    char f[300];
+    snprintf(f, sizeof f, "%s/paused-%dx%d.ppm", dir, w, h);
+    FILE *o = fopen(f, "wb");
+    if (!o) return;
+    fprintf(o, "P6\n%d %d\n255\n", w, h);
+    for (size_t i = 0; i < (size_t)w * (size_t)h; i++) { fputc((int)(p[i] >> 16) & 255, o); fputc((int)(p[i] >> 8) & 255, o); fputc((int)p[i] & 255, o); }
+    fclose(o);
+}
+
+static void one(int w, int h, const char *dir)
+{
+    uint32_t *p = malloc((size_t)w * (size_t)h * 4), *orig = malloc((size_t)w * (size_t)h * 4);
+    if (!p || !orig) { printf("FAIL: out of memory\n"); exit(1); }
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) orig[(size_t)y * w + x] = p[(size_t)y * w + x] = sample(x, y, w, h);
+    ui_pause_overlay(p, w, h, "Paused", "Press Right Ctrl+P to resume", "or clear Machine > Pause");
+    /* a corner: only shaded, to 3/8 */
+    CHECK(p[0] == ui_pause_dim(orig[0]), "%dx%d: corner shaded", w, h);
+    CHECK(lum(p[(size_t)(h - 1) * w + w - 1]) * 8 <= lum(orig[(size_t)(h - 1) * w + w - 1]) * 3 + 8, "%dx%d: other corner dark", w, h);
+    /* the mark: the left bar's middle is white, the gap between the bars is not */
+    int d = (w < h ? w : h) * 2 / 7, k = h / 400 > 1 ? h / 400 : 1;
+    int text_h = 32 * k + 12 * k + 20 * k + 20 * k;
+    if (d > h - text_h - 24 * k) d = h - text_h - 24 * k;
+    int top = (h - d - 16 * k - text_h) / 2, cy = top + d / 2, gap = d / 8, bw = d * 3 / 20;
+    CHECK(p[(size_t)cy * w + w / 2 - gap / 2 - bw / 2] == 0xF2F2F2, "%dx%d: left bar white", w, h);
+    CHECK(p[(size_t)cy * w + w / 2 + gap / 2 + bw / 2] == 0xF2F2F2, "%dx%d: right bar white", w, h);
+    CHECK(p[(size_t)cy * w + w / 2] != 0xF2F2F2 && lum(p[(size_t)cy * w + w / 2]) > lum(ui_pause_dim(orig[(size_t)cy * w + w / 2])),
+          "%dx%d: the gap is the lit disc, not a bar", w, h);
+    /* the ring's edge is brighter than the disc inside it */
+    int r = d / 2, ring = d / 18 > 2 ? d / 18 : 2;
+    size_t edge = (size_t)cy * w + w / 2 - r + ring / 2, inside = (size_t)cy * w + w / 2 - r + ring * 3;
+    CHECK(lum(p[edge]) > lum(p[inside]) + 40, "%dx%d: ring edge %d vs disc %d", w, h, lum(p[edge]), lum(p[inside]));
+    /* words below the mark: some white pixels in the "Paused" line, some in the resume line */
+    int ty = top + d + 16 * k, white1 = 0, white2 = 0;
+    for (int y = ty; y < ty + 32 * k && y < h; y++) for (int x = 0; x < w; x++) white1 += p[(size_t)y * w + x] == 0xF2F2F2;
+    for (int y = ty + 44 * k; y < ty + 60 * k && y < h; y++) for (int x = 0; x < w; x++) white2 += p[(size_t)y * w + x] == 0xD8D8D8;
+    CHECK(white1 > 100 * k * k, "%dx%d: \"Paused\" drawn (%d px)", w, h, white1);
+    CHECK(white2 > 50 * k * k, "%dx%d: the resume line drawn (%d px)", w, h, white2);
+    /* nothing white above the mark */
+    int above = 0;
+    for (int y = 0; y < top - 2; y++) for (int x = 0; x < w; x++) above += p[(size_t)y * w + x] == 0xF2F2F2;
+    CHECK(above == 0, "%dx%d: nothing drawn above the mark", w, h);
+    if (dir) shot(p, w, h, dir);
+    free(p); free(orig);
+}
+
+int main(int argc, char **argv)
+{
+    const char *dir = argc > 1 ? argv[1] : NULL;
+    one(720, 400, dir);      /* text mode */
+    one(640, 480, dir);
+    one(1024, 768, dir);
+    one(1920, 1080, dir);
+    one(3840, 2160, dir);
+    one(800, 1280, dir);     /* portrait */
+    /* tiny and odd sizes: no crash, no write outside (the sanitizers) */
+    static const int sz[][2] = { {1, 1}, {2, 3}, {7, 5}, {40, 30}, {100, 20}, {20, 100}, {321, 199}, {720, 1}, {1, 720} };
+    for (unsigned i = 0; i < sizeof sz / sizeof sz[0]; i++) {
+        int w = sz[i][0], h = sz[i][1];
+        uint32_t *p = malloc((size_t)w * (size_t)h * 4);
+        for (int j = 0; j < w * h; j++) p[j] = 0xFFFFFF;
+        ui_pause_overlay(p, w, h, "Paused", "Press Right Shift+P to resume", "or clear Machine > Pause");
+        CHECK(p[0] != 0xFFFFFF || w * h == 0, "%dx%d: shaded", w, h);
+        free(p);
+        checks++;
+    }
+    ui_pause_overlay(NULL, 10, 10, "x", NULL, NULL);
+    uint32_t one_px = 0xFFFFFF;
+    ui_pause_overlay(&one_px, 0, 10, "x", NULL, NULL);
+    ui_pause_overlay(&one_px, -5, 10, "x", NULL, NULL);
+    CHECK(one_px == 0xFFFFFF, "w <= 0: nothing touched");
+    /* non-ASCII is drawn as '?', not read past the font */
+    uint32_t *p = calloc(720 * 400, 4);
+    ui_pause_overlay(p, 720, 400, "P\xc3\xa4used", "\x01\x7f\xff", NULL);
+    free(p);
+    checks++;
+    printf("%s: ui_pause.h: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
+    return fails != 0;
+}

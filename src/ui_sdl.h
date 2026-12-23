@@ -40,6 +40,7 @@
  * Runs on CPU 0's thread from host_poll(), lock held; the lock is let go
  * while SDL presents a frame.
  */
+#include "ui_pause.h"
 #include <SDL.h>
 #include "ui_close.h"
 #include "ui_vmwin.h"
@@ -470,6 +471,11 @@ static void sdl_frame(void)
         if (!sdl.pix) { sdl.pix_n = 0; return; }
     }
     display_render(sdl.pix, w, h, SDL_GetTicks() | 1);
+    if (ctl_paused && !vm_crashed) {   /* shaded, a pause mark, how to resume (ui_pause.h) */
+        char l2[120];
+        snprintf(l2, sizeof l2, "Press %s+P to resume", UI_HOSTKEY_NAME);
+        ui_pause_overlay(sdl.pix, w, h, "Paused", l2, NULL);
+    }
     UNLOCK();   /* the other CPUs need not wait for the screen */
     SDL_UpdateTexture(sdl.tex, NULL, sdl.pix, w * 4);
     int ow = 1, oh = 1, v[4];

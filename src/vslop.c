@@ -67,6 +67,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "attach_win.h"     /* -attach NAME: a viewer in another process */
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
+#include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
@@ -2667,7 +2668,8 @@ static int render_fb(HDC dc)
     static uint32_t *pix;
     static size_t pix_n;
     int w, h;
-    if (display_size(&w, &h) != DISPLAY_FB && g_gditext) return 0;
+    int paused = ctl_paused && !vm_crashed;   /* the pause picture is drawn on pixels: not the GDI text path */
+    if (display_size(&w, &h) != DISPLAY_FB && g_gditext && !paused) return 0;
     if ((size_t)w * (size_t)h > pix_n) {
         free(pix);
         pix_n = (size_t)w * (size_t)h;
@@ -2682,6 +2684,11 @@ static int render_fb(HDC dc)
         size_t n = (size_t)w * (size_t)h;
         if (n != prev_n) { free(prev); prev = (uint32_t *)calloc(n, 4); prev_n = prev ? n : 0; }
         if (prev) { frame_changed = memcmp(prev, pix, n * 4) != 0; memcpy(prev, pix, n * 4); }
+    }
+    if (paused) {
+        char l2[120];
+        snprintf(l2, sizeof l2, "Press %s+P to resume", UI_HOSTKEY_NAME);
+        ui_pause_overlay(pix, w, h, "Paused", l2, "or clear Machine > Pause");
     }
     RECT rc;
     GetClientRect(g_hwnd, &rc);

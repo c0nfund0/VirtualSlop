@@ -1,13 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The VM window's menus and host key: src/ui_vmwin.h natively (the host
-# key, the chords, asking twice, the title, the VM's name); then, when
+# key, the chords, asking twice, the title, the VM's name); src/ui_pause.h
+# (a paused VM's picture); then, when
 # MinGW-w64 and Wine are here (VMWIN_WINE=0 skips it), src/vmwin_win.h on a
 # stand-in window under Wine (tests/test_vmwin_win.c): the menu bar,
 # WM_COMMAND routing, Reset/Power off asking with Cancel the default, the
 # host key's chords, F11/F12/Alt to the guest, full screen. Pictures of
 # the window with its menus: build/vmwin-shots/*.png.
-# covers: src/ui_vmwin.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h
+# covers: src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h
 set -e
 cd "$(dirname "$0")/.."
 B=build/vmwin-test
@@ -16,6 +17,9 @@ mkdir -p $B $S
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc \
     -o $B/test_vmwin tests/test_vmwin.c src/core/vslop_config.c
 $B/test_vmwin
+cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc \
+    -o $B/test_pause_overlay tests/test_pause_overlay.c
+$B/test_pause_overlay $S   # also build/vmwin-shots/paused-*.ppm
 if [ "$VMWIN_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
     x86_64-w64-mingw32-windres -Isrc src/vslop.rc -O coff -o $B/vslop_res.o
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Isrc -o $B/test_vmwin_win.exe \
