@@ -4414,7 +4414,11 @@ static int selftest(const wchar_t *libarg)
         ST(!IsDlgButtonChecked(sd, IDC_MENU_ALWAYS), "settings dialog: the VM window's menu bar = auto");
         ST(SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_GETCURSEL, 0, 0) == 0 &&
            SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_GETCOUNT, 0, 0) == UI_HOSTKEY_NDEFS, "settings dialog: host key = Right Ctrl");
-        SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_SETCURSEL, 1, 0);   /* Right Alt */
+        {   /* Right Alt, found by name: the list's order may change */
+            int ra = 0;
+            for (int k = 0; k < UI_HOSTKEY_NDEFS; k++) if (!strcmp(ui_hostkey_defs[k].opt, "ralt")) ra = k;
+            SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_SETCURSEL, ra, 0);
+        }
         ST(!IsDlgButtonChecked(sd, IDC_HYPERV), "settings dialog: Hyper-V enlightenments off (the Windows 11 preset leaves vslop's default)");
         CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
