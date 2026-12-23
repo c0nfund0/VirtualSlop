@@ -54,9 +54,11 @@ set RCDEF=/d VSLOP_BUILD_INFO /i build\gen
 rem Hardening (docs\CODING.md 6; tools\check_hardening.py --msvc checks it):
 rem MSVC: /sdl (extra /GS checks, some warnings become errors), /GS stack
 rem cookies, /guard:cf Control Flow Guard; link: ASLR incl. 64-bit, DEP,
-rem CFG and CET shadow-stack compatibility. MinGW: as the Makefile.
+rem CFG and CET shadow-stack compatibility; /SWAPRUN: Windows copies the
+rem program to the page file at start, so it survives the drive it runs
+rem from being pulled (tools\pe_swaprun.py does it for MinGW). MinGW: as the Makefile.
 set MSVC_HARDEN=/sdl /GS /guard:cf
-set MSVC_LHARDEN=/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT
+set MSVC_LHARDEN=/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT /SWAPRUN:CD /SWAPRUN:NET
 set GCC_HARDEN=-fstack-protector-strong -D_FORTIFY_SOURCE=2
 set GCC_LHARDEN=-Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--image-base,0x140000000
 rem libssp only if this MinGW has one (mingw-w64 11+ has the functions in its runtime)
@@ -73,6 +75,8 @@ if %errorlevel%==0 (
     gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o %GCC_LHARDEN% -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
     windres -Isrc %VERDEF% src\manager.rc -O coff -o build\manager_res.o
     gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -municode -mwindows -o build\vslop-manager.exe src\manager_win.c src\core\vslop_config.c build\manager_res.o %GCC_LHARDEN% -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32
+    rem run from swap (MSVC: /SWAPRUN); needs Python, else the programs work but die with a pulled drive
+    where python >nul 2>nul && python tools\pe_swaprun.py build\vslop.exe build\vslop-manager.exe
 )
 if not exist build\vslop.exe (
     echo Build failed: vslop.exe

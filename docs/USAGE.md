@@ -104,6 +104,7 @@ reaches the guest:
 | C | Start / stop recording the screen and sound (the same folder) |
 | T | Save a snapshot (pauses, saves, resumes) |
 | Home | Open the menu as a pop-up |
+| W | Send the guest a Windows key (its Start menu; 0.5) |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
 them); Right Ctrl alone or Right Ctrl+Home do.
@@ -116,15 +117,21 @@ Help > Keyboard shortcuts then name that key:
 | K | Key | Note |
 |---|---|---|
 | `rctrl` | Right Ctrl | the default |
+| `win` | the Windows key (left) | 0.5; good on a laptop without Right Ctrl. The Windows window takes it before Windows does while it has the focus, so Win+P is vslop's, not Windows' Project panel. Win+L and Ctrl+Alt+Del stay Windows' own. Host+W sends the guest a Windows key (its Start menu) |
+| `ralt+rshift` | AltGr and Right Shift held together | 0.5; each alone still reaches the guest (AltGr types @, Right Shift capitals); the shortcut is AltGr+Right Shift+letter |
 | `ralt` | Right Alt (AltGr) | the guest no longer gets AltGr: on a Finnish or German layout @, { and the like cannot be typed |
-| `rshift` | Right Shift | Shift+letter with the right Shift no longer reaches the guest |
+| `rshift` | Right Shift | not advised: a capital letter typed with the right Shift runs a shortcut (P pauses, R resets); vslop warns at start |
 | `menu` | the context-menu key | |
 | `scrolllock` | Scroll Lock | |
 | `lctrl` | Left Ctrl | the guest still has Right Ctrl |
 | `lalt` | Left Alt | the guest still has Right Alt (AltGr) |
 
-The Windows keys cannot be the host key: Windows takes them itself. The
-Linux window (SDL) takes the same values.
+The Linux window (SDL) takes the same values; with `win` the desktop may
+still act on the Super key while the mouse is not captured. Host+W (any
+host key) and Input > Send the Windows key give the guest a Windows key.
+
+While the machine is paused the picture is shaded dark with a large
+pause mark and "Press HOST+P to resume" below it (0.5).
 
 The menu bar:
 
@@ -230,13 +237,20 @@ snapshots, screenshots and recording, the update check. (The script-driven
    and **Open screen**, **Shut down** and **Stop** work on it.
 
 The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
-Snapshots (see "Disk snapshots" below), Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
+Snapshots (see "Disk snapshots" below), Start, Pause (Resume while the VM is paused; 0.5), Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
 while it records), Captures (see "Screenshots and recording"), Log, Folder, Delete, Preferences;
 hover for a tip), the VM list with a tile per guest type and a state dot
-(green running, grey stopped, amber in between, red: vm.cfg has an error),
+(green running, grey stopped, amber in between and paused, red: vm.cfg has an error),
 and beside it a details pane with the selected VM's memory, CPUs,
 firmware, TPM, disks, network cards, shared folders, display and remote
 access. The icons are drawn by the manager itself for the screen's DPI.
+
+**Pause** (also in the VM list's right-click menu) stops the selected
+running VM's CPUs through its control pipe's `pause`, as the VM window's
+Machine > Pause (Host+P) does; nothing is lost, the VM's memory stays,
+and **Resume** (the same button) lets it run on. The list then says
+"paused". A pause made in the VM window shows there too: the manager asks
+the selected VM (`stat`) when it is selected and every 10 seconds.
 
 Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
 **Preferences** says otherwise) holding `vm.cfg` (the VM's options in
@@ -714,7 +728,7 @@ to turn each off.
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
 | `-menu M` | The Windows VM window's menu bar: `auto` (default: hidden, Right Ctrl pressed and let go alone shows it) or `always`. Accepted by the Linux build (its window has no menu bar). See "The VM window" |
-| `-host-key K` | The VM window's host key (0.4.3): `rctrl` (default), `ralt`, `rshift`, `menu`, `scrolllock`, `lctrl` or `lalt`. Both the Windows and the Linux window. See "Another host key" |
+| `-host-key K` | The VM window's host key (0.4.3): `rctrl` (default), `win`, `ralt+rshift`, `ralt`, `menu`, `scrolllock`, `rshift`, `lctrl` or `lalt`. Both the Windows and the Linux window. See "Another host key" |
 | `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
 | `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
 
@@ -1518,9 +1532,16 @@ the reason; Reset starts it fresh, from the disks as saved.
   restore or delete its snapshot" - when VM X is in the manager's library
   (`vslop list`'s; `VSLOP_LIBRARY`); elsewhere vslop warns that the disk
   is read-only. `-drive DISK,ro` still opens it read-only, on purpose.
-  A raw base image changed behind vslop's back
-  (size or modification time differ from the snapshot's record) is
-  refused, as is a missing image.
+  A missing image or a raw base of the wrong size stops startup.
+- **Copying raw disk snapshots (0.5).** Power off the VM and copy the
+  whole VM folder, including `Snapshots` and `snapshots.cfg`. Disks
+  stored outside that folder still need their original paths. Preserve
+  file times for older raw bases without a recorded hash. For newly
+  frozen raw bases, a changed timestamp makes vslop read the whole
+  base and compare its contents on each open. This can take minutes
+  for large disks. A byte-identical copy passes. Changing the contents
+  while preserving both size and timestamp can go undetected.
+  Older vslop builds cannot read format 2. VDI-only trees stay in format 1.
 - **VirtualBox.** On a `.vdi` base the chain is a normal VirtualBox
   snapshot chain (qemu-img can read the base but not the differencing
   images). A raw `.img` base cannot be the parent of a VirtualBox
@@ -1720,6 +1741,18 @@ docs/guide.html, "Guest tools disc". The install script ran in Windows 11
 agent (it opens the agent's port to the desktop user, which takes effect
 at the next start).
 
+**Changing the disc while the VM runs** (0.5). The VM window's Devices >
+Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
+drive of a running VM (also Host+D, in the Linux SDL window too), and
+Devices > Eject CD takes the disc out; the
+control port does the same with `cdrom insert tools`, `cdrom insert
+FILE.iso` (a bare name in the VM's folder or `-snapdir`) and `cdrom
+eject` (docs/CONTROL_API.md "CD drive"). The guest sees a disc change as
+with a real drive (Linux reads the new disc at its next open; Windows
+shows it in Explorer). A VM needs a CD drive from its start for this
+(`-cdrom FILE` or `-guest-tools`): none is added while it runs, and the
+menu items are greyed without one.
+
 ### Moving Windows to virtio-blk
 
 `-hd-bus virtio` gives the guest a virtio-blk disk instead of a SATA one.
@@ -1793,11 +1826,23 @@ after a snapshot is loaded, after a resume or host sleep (at most every
 default: in Windows `install.cmd` grants that user `SeSystemtimePrivilege`
 (from the next logon; not in an administrator's everyday token under UAC;
 `-NoClock` skips it, `install.cmd -UninstallAgent` takes it back); in
-Linux it is your choice: `sudo setcap cap_sys_time+ep
-~/.local/bin/vslop-agent`. Without it the control port's `agent` says so. An older agent keeps working for
+Linux `install.sh` installs a small root clock service (systemd; since
+0.5, `--no-clock` skips it) which also moves the clock on by itself after
+the guest stood still, with no one logged in (docs/GUEST_AGENT.md "Clock
+service (Linux)"). Without it the control port's `agent` says so. An older agent keeps working for
 the clipboard and files; vslop says "update the guest tools" for the rest.
 In the guest, `vslop-agent --no-power` and `--no-time` turn shutdown and
 clock setting off.
+
+Since 0.5 the Windows agent is one binary with three modes: the
+`vslop-agent-svc` service (`--service`, installed by `install.cmd` under
+its own virtual account with only `SeShutdownPrivilege` and
+`SeSystemtimePrivilege`) owns the agent port and answers shutdown and
+clock sync itself - so both work with no user logged on - while the
+logon agent (`--interactive`) relays clipboard and files through the
+service's local pipe; `--standalone` keeps the 0.4 behavior of opening
+the port directly. See docs/GUEST_AGENT.md "Service mode" for the pipe
+ACL, the port-ACL transaction and rollback.
 
 Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
 `-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port

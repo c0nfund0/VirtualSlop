@@ -11,11 +11,14 @@ PE (Windows, any host; no tools needed): ASLR (DYNAMIC_BASE + a relocation
 table), high-entropy ASLR (+ image base above 4 GB), DEP (NX_COMPAT), stack
 canaries (MinGW: __stack_chk_fail in the symbol table; MSVC /GS: a security
 cookie in the load configuration), CFG (/guard:cf), CET shadow stack
-compatibility (/CETCOMPAT), and that no libssp-0.dll is needed.
+compatibility (/CETCOMPAT), that no libssp-0.dll is needed, and "swaprun":
+the image is copied to the page file at start (/SWAPRUN:CD /SWAPRUN:NET,
+tools/pe_swaprun.py), so the program survives the drive it was started
+from going away (0.5).
 
 --require: comma-separated names that must be "yes" for every file (exit 1
 otherwise); "default" = what the Makefile's hardened build gives (ELF: pie,
-relro, nx, canary, fortify; PE: aslr, heva, dep, nossp), --msvc adds cfg,
+relro, nx, canary, fortify; PE: aslr, heva, dep, nossp, swaprun), --msvc adds cfg,
 cet and canary for PE (build.bat's MSVC build). A property that cannot be
 told (a stripped static file) is "?" and never fails a check.
 Python standard library only (CODING.md 8).
@@ -105,6 +108,8 @@ def pe_props(path):
     p["aslr"] = "yes" if dllch & 0x40 and reloc else ("no relocations" if dllch & 0x40 else "no")
     p["heva"] = "yes" if dllch & 0x20 and p["aslr"] == "yes" and base >= 1 << 32 else "no"
     p["dep"] = "yes" if dllch & 0x100 else "no"
+    ch, = struct.unpack_from("<H", d, off + 22)   # COFF Characteristics: REMOVABLE_ and NET_RUN_FROM_SWAP
+    p["swaprun"] = "yes" if ch & 0x0C00 == 0x0C00 else "no"
     dlls = []
     if len(dirs) > 1 and dirs[1][1]:
         o = rva(dirs[1][0])
@@ -172,7 +177,7 @@ def main(argv):
         if req:
             for r in req.split(","):
                 if r == "default":
-                    need += ["pie", "relro", "nx", "canary", "fortify"] if kind == "elf" else ["aslr", "heva", "dep", "nossp"]
+                    need += ["pie", "relro", "nx", "canary", "fortify"] if kind == "elf" else ["aslr", "heva", "dep", "nossp", "swaprun"]
                     if msvc and kind == "pe":
                         need += ["cfg", "cet", "canary"]
                 elif r:

@@ -21,6 +21,9 @@
  *                                 report; TRIM through the controller
  *                                 (IDENTIFY words, DSM, holes in the file,
  *                                 bad ranges refused)
+ *                                 (0.5) the drive pulled and plugged in again:
+ *                                 reads and writes held, the image opened
+ *                                 again, another file at the path refused
  *   test_disk_guard DIR compact   vslop -compact on a raw image and a VDI
  */
 #define STUB_OWN_FILES
@@ -40,9 +43,16 @@ static long pw_count;          /* host_pwrite() calls so far */
 static long pw_fail_at = -1;   /* this call fails ... */
 static int pw_fail_on;         /* ... and (1) every later one too, until cleared */
 static int pw_all_fail;        /* every write fails ("the drive is full") */
+/* A pulled drive (0.5): every call on the disk's old handle fails with
+ * HOST_IO_GONE for good (as Windows' handles after a removal), and no file
+ * opens until it is plugged in again. */
+static int drive_pulled;
+static int dead_fd = -1;
+static int drive_locked;      /* back, but nothing reads yet (BitLocker not unlocked) */
 int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
+    if (drive_pulled) return 0;
     int fd = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
     if (fd < 0 && rw) { fd = open(path, O_RDONLY | O_CLOEXEC); *ro = 1; }
     if (fd < 0) return 0;
@@ -50,9 +60,14 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
     return 1;
 }
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
-int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    if (f == dead_fd || drive_locked) { stub_ioerr = HOST_IO_GONE; return 0; }
+    return pread(f, buf, n, (off_t)off) == (ssize_t)n;
+}
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
+    if (f == dead_fd) { stub_ioerr = HOST_IO_GONE; return 0; }
     long k = pw_count++;
     if (pw_all_fail || (pw_fail_at >= 0 && (k == pw_fail_at || (pw_fail_on && k > pw_fail_at)))) {
         stub_ioerr = HOST_IO_FULL;
@@ -61,7 +76,7 @@ int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     if (pwrite(f, buf, n, (off_t)off) != (ssize_t)n) { stub_ioerr = HOST_IO_OTHER; return 0; }
     return 1;
 }
-void host_close(HostFile f) { close(f); }
+void host_close(HostFile f) { if (f == dead_fd) dead_fd = -1; close(f); }
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx)
 {
     DIR *dp = opendir(dir);
@@ -451,6 +466,52 @@ static void ahci_start(void)
     pwreg(0x18, 0x10); pwreg(0x18, 0x11);
 }
 /* command in slot `slot`: FIS, one PRD entry at RAM 0x100000 of `bytes` */
+static void ahci_cmd(int slot, uint8_t cmd, uint64_t lba, uint32_t cnt, uint16_t feat, int wr, uint32_t bytes, int ncq_tag);
+/* A guest read of [lba, lba+cnt) into RAM 0x100000: IDE PIO (READ SECTORS
+ * EXT, the data collected as it comes) or bus-master DMA (READ DMA EXT);
+ * AHCI DMA or NCQ (READ FPDMA QUEUED). */
+static uint64_t rd_start, rd_lba;
+static uint32_t rd_left;
+static void ide_pio_collect(void)   /* the sectors the drive has ready, into RAM 0x100000 on */
+{
+    while (rd_left && (ide_status() & 0x88) == 0x08) {
+        uint8_t *o = gpa_ptr(0x100000 + (uint32_t)(rd_lba - rd_start) * 512, 512);
+        for (uint32_t i = 0; i < 512; i += 2) {
+            uint32_t w = bus_in(0x1F0, 2);
+            o[i] = (uint8_t)w; o[i + 1] = (uint8_t)(w >> 8);
+        }
+        rd_lba++; rd_left--;
+    }
+}
+static void guest_read(int how, uint64_t lba, uint32_t cnt)
+{
+    memset(gpa_ptr(0x100000, cnt * 512), 0, cnt * 512);
+    if (use_ahci) {
+        if (how) ahci_cmd(0, 0x60, lba, cnt, 0, 0, cnt * 512, 3);
+        else ahci_cmd(0, 0x25, lba, cnt, 0, 0, cnt * 512, -1);
+    } else if (how) {
+        uint8_t *prd = gpa_ptr(0x1000, 8);
+        bus_out(bm(), 1, 0x00);
+        put32(prd, 0x100000); put32(prd + 4, ((cnt * 512) & 0xFFFF) | 0x80000000u);
+        bus_out((uint16_t)(bm() + 4), 4, 0x1000);
+        bus_out((uint16_t)(bm() + 2), 1, 6);
+        ide_taskfile(lba, cnt, 0);
+        bus_out(0x1F7, 1, 0x25);
+        bus_out(bm(), 1, 0x09);                     /* start, to memory */
+    } else {
+        ide_taskfile(lba, cnt, 0);
+        bus_out(0x1F7, 1, 0x24);
+        rd_start = rd_lba = lba; rd_left = cnt;
+        ide_pio_collect();
+    }
+}
+/* RAM 0x100000 holds what guest_write(.., seed) wrote at lba */
+static int ram_has(uint64_t lba, uint32_t cnt, int seed)
+{
+    const uint8_t *g = gpa_ptr(0x100000, cnt * 512);
+    for (uint64_t o = 0; o < (uint64_t)cnt * 512; o++) if (g[o] != pat(seed, lba * 512 + o)) return 0;
+    return 1;
+}
 static void ahci_cmd(int slot, uint8_t cmd, uint64_t lba, uint32_t cnt, uint16_t feat, int wr, uint32_t bytes, int ncq_tag)
 {
     uint8_t *h = gpa_ptr(CLB + 32u * (uint32_t)slot, 32), *t = gpa_ptr(CTB + 0x100u * (uint32_t)slot, 0x100);
@@ -787,13 +848,100 @@ static void test_compact(void)
     vdi_release_all(); free(dk.path);
 }
 
+/* The drive holding the image is pulled (0.5): a read or write is held,
+ * the machine pauses ("not answering"), nothing reaches the guest as an
+ * error; plugged in again, the image is opened again by its path and the
+ * held command completes with the right data. A different file at that
+ * path is refused (held on) until the right one is back. */
+static void test_pulled(void)
+{
+    const char *name = use_ahci ? "AHCI" : "IDE";
+    char m[800];
+    /* from a clean state: no reserve, no fault, nothing held */
+    g_disk_reserve = 0; stub_free = UINT64_MAX; hd.fs_at = 0; pw_all_fail = 0; pw_fail_at = -1;
+    if (disk_hold) { ctl("resume"); disk_guard_park(); }
+    parked();
+    if (use_ahci) ahci_recover();
+    for (int how = 0; how < 2; how++) {
+        const char *kind = use_ahci ? (how ? "NCQ" : "DMA") : (how ? "DMA" : "PIO");
+        uint64_t lba = 300 + (uint64_t)how * 32;
+        uint32_t cnt = 8;
+        guest_write(how, lba, cnt, 20 + how);
+        CHECK(write_done() && file_has(lba, cnt, 20 + how), "%s %s: written before the pull", name, kind);
+        HostFile old = hd.h;
+        dead_fd = hd.h; drive_pulled = 1;
+        guest_read(how, lba, cnt);
+        CHECK(write_held(), "%s %s: pulled drive: the read is held (busy, no error)", name, kind);
+        CHECK(disk_hold == DG_GONE, "%s %s: the machine is held: drive gone (%d)", name, kind, disk_hold);
+        CHECK(disk_guard_msg(m, sizeof m) && strstr(m, "not answering") && strstr(m, g_img), "%s %s: message: %s", name, kind, m);
+        CHECK(parked() == 1, "%s %s: CPU 0 parked", name, kind);
+        later(6); disk_guard_park();
+        CHECK(disk_hold == DG_GONE && write_held(), "%s %s: still gone after a retry: still held", name, kind);
+        drive_pulled = 0;   /* plugged in again; the old handle stays dead */
+        later(6); disk_guard_park();
+        if (!use_ahci && !how) ide_pio_collect();
+        CHECK(!disk_hold && hd.h != old, "%s %s: back: opened again (%d)", name, kind, disk_hold);
+        CHECK(write_done() && ram_has(lba, cnt, 20 + how), "%s %s: the held read completed with the data", name, kind);
+        parked();
+        /* a write while pulled: held, lands after */
+        dead_fd = hd.h; drive_pulled = 1;
+        guest_write(how, lba, cnt, 30 + how);
+        CHECK(write_held() && disk_hold == DG_GONE && file_has(lba, cnt, 20 + how), "%s %s: pulled: the write is held", name, kind);
+        drive_pulled = 0;
+        later(6); disk_guard_park();
+        CHECK(!disk_hold && write_done() && file_has(lba, cnt, 30 + how), "%s %s: back: the held write went through", name, kind);
+        parked();
+    }
+    /* back but locked (BitLocker): it opens, nothing reads - wait, say so */
+    dead_fd = hd.h; drive_pulled = 1;
+    guest_read(1, 300, 8);
+    CHECK(write_held() && disk_hold == DG_GONE, "%s: pulled (locked drive)", name);
+    drive_pulled = 0; drive_locked = 1;
+    later(6); disk_guard_park();
+    CHECK(disk_hold == DG_GONE && write_held(), "%s: back but locked: still held", name);
+    CHECK(disk_guard_msg(m, sizeof m) && strstr(m, "cannot be read yet") && strstr(m, "waiting"), "%s: says it waits: %s", name, m);
+    later(6); disk_guard_park();
+    CHECK(disk_hold == DG_GONE, "%s: still locked: still held", name);
+    drive_locked = 0;   /* unlocked */
+    later(6); disk_guard_park();
+    CHECK(!disk_hold && write_done() && ram_has(300, 8, 30), "%s: unlocked: the read completed with the data", name);
+    parked();
+    /* another file at the path when the drive comes back: not used */
+    char orig[600], other[600];
+    snprintf(orig, sizeof orig, "%s.orig", g_img);
+    snprintf(other, sizeof other, "%s.other", g_img);
+    unlink(orig);
+    CHECK(link(g_img, orig) == 0, "link");
+    copy_file(g_img, other);
+    dead_fd = hd.h; drive_pulled = 1;
+    guest_read(1, 300, 8);
+    CHECK(write_held() && disk_hold == DG_GONE, "%s: pulled again", name);
+    CHECK(rename(other, g_img) == 0, "rename");   /* the same name and size, another file */
+    drive_pulled = 0;
+    later(6); disk_guard_park();
+    CHECK(disk_hold == DG_GONE && write_held(), "%s: another file at the path: still held", name);
+    CHECK(disk_guard_msg(m, sizeof m) && strstr(m, "not the same file"), "%s: says so: %s", name, m);
+    CHECK(rename(orig, g_img) == 0, "rename back");
+    later(6); disk_guard_park();
+    CHECK(!disk_hold && write_done() && ram_has(300, 8, 30), "%s: the right file back: the read completed", name);
+    parked();
+    /* -werror report: a pulled drive is the guest's error, nothing held */
+    g_werror_stop = 0;
+    dead_fd = hd.h;
+    guest_read(1, 300, 8);
+    CHECK(write_failed() && !disk_hold, "%s: -werror report: a read error, no pause", name);
+    g_werror_stop = 1;
+    dead_fd = -1;
+    if (use_ahci) ahci_recover();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) { fprintf(stderr, "usage: test_disk_guard DIR vdi|ide|ahci|compact\n"); return 2; }
     g_dir = argv[1];
     if (!strcmp(argv[2], "vdi")) test_vdi();
-    else if (!strcmp(argv[2], "ide")) test_machine();
-    else if (!strcmp(argv[2], "ahci")) { use_ahci = 1; test_machine(); }
+    else if (!strcmp(argv[2], "ide")) { test_machine(); test_pulled(); }
+    else if (!strcmp(argv[2], "ahci")) { use_ahci = 1; test_machine(); test_pulled(); }
     else if (!strcmp(argv[2], "compact")) test_compact();
     else return 2;
     printf("%s: %d checks, %d failed\n", argv[2], checks, fails);

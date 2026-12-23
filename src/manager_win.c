@@ -50,6 +50,7 @@
 #include "manager_import.h"   /* manager_core.h, and Import command line */
 #include "usbipd_win.h"        /* usbipd state: host USB devices (manager_usb.h) */
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
+#include "host/win_resident.h"   /* the program stays in memory; crash.log */
 #include "manager_res.h"
 #include "version.h"
 #include "disk/linked_clones.h"   /* a VM's linked clones: Delete... refused while they exist */
@@ -93,6 +94,7 @@ typedef struct {
     int stopping;
     int wait_s;                   /* how long a stop or shutdown is given before the manager asks */
     int recording;                /* "record start" answered OK, no stop yet (as far as the manager knows) */
+    int paused;                   /* paused (0.5): the manager's Pause, or `stat` said so at the last look */
     char ip[160];                 /* the guest's addresses from its agent (mgr_agent_ips()), "" if unknown */
     DWORD ip_tick;                /* when they were asked for */
 } Run;
@@ -502,6 +504,13 @@ static void update_buttons(void)
     ui_tb_enable(IDC_RESET, run);   /* through the control pipe the manager gives every VM */
     ui_tb_enable(IDC_SHOT, run);
     ui_tb_enable(IDC_REC, run);
+    {   /* Pause turns into Resume for a paused VM (0.5) */
+        int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
+        int pz = rr >= 0 && g_run[rr].paused;
+        ui_tb_enable(IDC_PAUSE, rr >= 0 && !g_run[rr].stopping);
+        ui_tb_text(IDC_PAUSE, pz ? L"Resume" : L"Pause");
+        ui_tb_image(IDC_PAUSE, pz ? IC_START : IC_PAUSE);
+    }
     {
         int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
         int rec = rr >= 0 && g_run[rr].recording;
@@ -543,6 +552,27 @@ static int vo_saved_dir(const wchar_t *dir)
     free(b);
     return s;
 }
+/* Row i's state column: the text with a dot - green running, grey
+ * stopped, amber in between (and paused), red error */
+static void list_state(int i)
+{
+    const VmItem *it = &g_vms[i];
+    wchar_t state[64];
+    int r = run_find(it->dir);
+    if (!it->ok) wcscpy(state, L"error in vm.cfg");
+    else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : g_run[r].paused ? L"paused" :
+                                   g_run[r].recording ? L"running, recording" : L"running");
+    else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : vo_saved_dir(it->dir) ? L"saved" : L"stopped"); }
+    LVITEMW lv;
+    memset(&lv, 0, sizeof lv);
+    lv.mask = LVIF_TEXT | LVIF_IMAGE;
+    lv.iItem = i;
+    lv.iSubItem = 4;
+    lv.pszText = state;
+    lv.iImage = UI_LIST_IMG(!it->ok ? IC_DOT_ERR : r >= 0 ? (g_run[r].stopping || g_run[r].paused ? IC_DOT_BUSY : IC_DOT_RUN) :
+                            !wcscmp(state, L"stopped") ? IC_DOT_STOP : !wcscmp(state, L"running") ? IC_DOT_RUN : IC_DOT_BUSY);
+    SendMessageW(g_list, LVM_SETITEMW, 0, (LPARAM)&lv);
+}
 static void list_refresh(const wchar_t *keep)
 {
     wchar_t sel[WPATH] = L"";
@@ -555,17 +585,13 @@ static void list_refresh(const wchar_t *keep)
     int pick = -1;
     for (int i = 0; i < g_nvms; i++) {
         VmItem *it = &g_vms[i];
-        wchar_t name[MGR_NAME], os[64], mem[32], cpus[16], state[64];
+        wchar_t name[MGR_NAME], os[64], mem[32], cpus[16];
         if (it->vm.name[0]) u2w(it->vm.name, name, MGR_NAME);
         else wcsncpy(name, vm_folder_name(it), MGR_NAME - 1), name[MGR_NAME - 1] = 0;
         int k = mgr_os_index(it->vm.os);
         u2w(it->vm.os[0] ? mgr_os_names[k] : "", os, 64);
         if (it->vm.ram_mb) _snwprintf(mem, 32, L"%u MB", it->vm.ram_mb); else wcscpy(mem, L"default");
         _snwprintf(cpus, 16, L"%d", it->vm.cpus ? it->vm.cpus : 1);
-        int r = run_find(it->dir);
-        if (!it->ok) wcscpy(state, L"error in vm.cfg");
-        else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : g_run[r].recording ? L"running, recording" : L"running");
-        else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : vo_saved_dir(it->dir) ? L"saved" : L"stopped"); }
         LVITEMW lv;
         memset(&lv, 0, sizeof lv);
         lv.mask = LVIF_TEXT | LVIF_IMAGE;
@@ -576,14 +602,7 @@ static void list_refresh(const wchar_t *keep)
         ListView_SetItemText(g_list, i, 1, os);
         ListView_SetItemText(g_list, i, 2, mem);
         ListView_SetItemText(g_list, i, 3, cpus);
-        memset(&lv, 0, sizeof lv);   /* the state with a dot: green running, grey stopped, amber in between, red error */
-        lv.mask = LVIF_TEXT | LVIF_IMAGE;
-        lv.iItem = i;
-        lv.iSubItem = 4;
-        lv.pszText = state;
-        lv.iImage = UI_LIST_IMG(!it->ok ? IC_DOT_ERR : r >= 0 ? (g_run[r].stopping ? IC_DOT_BUSY : IC_DOT_RUN) :
-                                !wcscmp(state, L"stopped") ? IC_DOT_STOP : !wcscmp(state, L"running") ? IC_DOT_RUN : IC_DOT_BUSY);
-        SendMessageW(g_list, LVM_SETITEMW, 0, (LPARAM)&lv);
+        list_state(i);
         if (sel[0] && !_wcsicmp(sel, it->dir)) pick = i;
     }
     if (pick < 0 && g_nvms) pick = 0;
@@ -1009,11 +1028,13 @@ static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t rep
     int ok = ev && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2);
     if (!ok) snprintf(err, errn, "The VM's control pipe did not answer (%s).", line);
     snprintf(c, sizeof c, "%s\n", cmd);
-    if (ok && !(pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2))) {
+    int data = 0;   /* "DATA N text" (stat): the answer is its first line; the rest is not read */
+    if (ok && !(pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && pipe_line(h, ev, line, sizeof line) &&
+                (!strncmp(line, "OK", 2) || ((data = !strncmp(line, "DATA ", 5)) && pipe_line(h, ev, line, sizeof line))))) {
         ok = 0;
         snprintf(err, errn, "%s", line[0] == 'E' && line[1] == 'R' && line[2] == 'R' ? line + (line[3] ? 4 : 3) : line);
     }
-    if (ok && reply && replyn) snprintf(reply, replyn, "%s", line + (line[2] ? 3 : 2));
+    if (ok && reply && replyn) snprintf(reply, replyn, "%s", data ? line : line + (line[2] ? 3 : 2));
     if (ok) pipe_io(h, ev, 1, "quit\n", 5, &got);
     if (ev) CloseHandle(ev);
     CloseHandle(h);
@@ -1029,6 +1050,26 @@ static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
  * GUEST_IP_MS from the timer. A short wait, as this is the UI thread. */
 #define GUEST_IP_MS 10000
 #define TIMER_GUEST_IP 90
+/* Is the VM paused (0.5)? `stat`'s first line, "paused P, ...", or
+ * "crashed: ..." (stopped too) - so a pause from the VM window (Host+P)
+ * shows in the list. Row i, run slot r; a short wait (the UI thread). */
+static void list_state(int i);
+static void update_buttons(void);
+static void vm_pause_poll(int i, int r)
+{
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3], reply[1400], err[300];
+    w2u(vm_folder_name(&g_vms[i]), fname, sizeof fname);
+    mgr_attach_id(g_vms[i].vm.name[0] ? g_vms[i].vm.name : fname, id, sizeof id);
+    g_pipe_wait = 800;
+    int ok = ctl_pipe_ask(id, "stat", reply, sizeof reply, err, sizeof err) > 0;
+    g_pipe_wait = 5000;
+    if (!ok) return;   /* no answer: as it was */
+    int pz = !strncmp(reply, "crashed:", 8) || !strncmp(reply, "paused 1", 8);
+    if (pz == g_run[r].paused) return;
+    g_run[r].paused = pz;
+    list_state(i);
+    update_buttons();
+}
 static void guest_ip_poll(int force)
 {
     int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
@@ -1044,6 +1085,7 @@ static void guest_ip_poll(int force)
     g_pipe_wait = 5000;
     if (!ok || !mgr_agent_ips(reply, ips, sizeof ips)) ips[0] = 0;
     if (strcmp(ips, g_run[r].ip)) { memcpy(g_run[r].ip, ips, sizeof ips); ui_details_update(); }
+    vm_pause_poll(i, r);
 }
 
 /* Screenshot and recording: through the VM's control pipe (the VM saves
@@ -2187,11 +2229,14 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 const char *hkv = mgr_other_get(vm, "host-key");
                 int hsel = 0, nh = 0;
                 for (int k = 0; k < UI_HOSTKEY_NDEFS; k++, nh++) {
-                    wchar_t lb[64];
-                    _snwprintf(lb, 63, L"%hs%ls", ui_hostkey_defs[k].name,
-                               k == 0 ? L" (default)" : !strcmp(ui_hostkey_defs[k].opt, "menu") ? L" (the context-menu key)"
-                               : !strcmp(ui_hostkey_defs[k].opt, "ralt") ? L" (AltGr)" : L"");
-                    lb[63] = 0;
+                    wchar_t lb[96];
+                    const char *o = ui_hostkey_defs[k].opt;
+                    _snwprintf(lb, 95, L"%hs%ls", ui_hostkey_defs[k].name,
+                               k == 0 ? L" (default)" : !strcmp(o, "menu") ? L" (the context-menu key)"
+                               : !strcmp(o, "ralt") ? L" (AltGr)" : !strcmp(o, "win") ? L" (no laptop Right Ctrl needed)"
+                               : ui_hostkey_defs[k].sdl2 ? L" (both held)"
+                               : ui_hostkey_defs[k].typing ? L" (not advised: capitals run shortcuts)" : L"");
+                    lb[95] = 0;
                     SendDlgItemMessageW(d, IDC_HOSTKEY, CB_ADDSTRING, 0, (LPARAM)lb);
                     if (hkv && !_stricmp(hkv, ui_hostkey_defs[k].opt)) hsel = k;
                 }
@@ -3448,6 +3493,28 @@ static void do_media(int rec)
     SetDlgItemTextW(g_main, IDC_STATUS, w);   /* until the selection changes */
 }
 
+/* Pause / Resume (0.5) the selected running VM through its control
+ * pipe's pause/resume; the list says "paused". */
+static void do_pause(void)
+{
+    int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
+    if (r < 0 || g_run[r].stopping) return;
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3], msg[1400] = "";
+    w2u(vm_folder_name(&g_vms[i]), fname, sizeof fname);
+    mgr_attach_id(g_vms[i].vm.name[0] ? g_vms[i].vm.name : fname, id, sizeof id);
+    int on = !g_run[r].paused;
+    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int k = ctl_pipe_ask(id, on ? "pause" : "resume", msg, sizeof msg, msg, sizeof msg);
+    SetCursor(old);
+    if (k < 0) snprintf(msg, sizeof msg, "The VM has no control pipe (started by an older vslop-manager?): restart it.");
+    if (k > 0) g_run[r].paused = on;
+    else if (strstr(msg, "still pausing")) g_run[r].paused = 1;   /* it goes on pausing */
+    list_state(i);
+    update_buttons();
+    if (k <= 0) { ask(g_main, MB_OK | MB_ICONERROR, "%s %s: %s", on ? "Pause" : "Resume", "failed", msg); return; }
+    SetDlgItemTextW(g_main, IDC_STATUS, on ? L"Paused: the VM's CPUs are stopped until Resume" : L"Resumed");
+}
+
 /* ------------------------------------------------------- main window */
 static void layout_main(void)
 {
@@ -3643,6 +3710,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             return TRUE;
         }
         case IDC_SHOT: do_media(0); return TRUE;
+        case IDC_PAUSE: do_pause(); return TRUE;
         case IDC_REC: do_media(1); return TRUE;
         case IDC_DELETE: do_delete(); return TRUE;
         case IDC_IMPORT: do_import_menu(); return TRUE;
@@ -4117,6 +4185,38 @@ static int selftest(const wchar_t *libarg)
             update_buttons();
         }
     }
+    {   /* Pause / Resume (0.5): the toolbar button through the control pipe; the list says paused */
+        int sl = i1 >= 0 ? run_find(g_vms[i1].dir) : -1;
+        ListView_SetItemState(g_list, i1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        update_buttons();
+        wchar_t t[64] = L"", st[64] = L"";
+        TBBUTTONINFOW bi;
+        memset(&bi, 0, sizeof bi);
+        bi.cbSize = sizeof bi; bi.dwMask = TBIF_TEXT | TBIF_IMAGE; bi.pszText = t; bi.cchText = 64;
+        SendMessageW(g_tb, TB_GETBUTTONINFOW, IDC_PAUSE, (LPARAM)&bi);
+        ST(sl >= 0 && SendMessageW(g_tb, TB_ISBUTTONENABLED, IDC_PAUSE, 0) && !wcscmp(t, L"Pause") && bi.iImage == IC_PAUSE,
+           "toolbar: Pause enabled for the running VM (%ls)", t);
+        if (sl >= 0) {
+            SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
+            ListView_GetItemText(g_list, i1, 4, st, 64);
+            bi.cchText = 64;
+            SendMessageW(g_tb, TB_GETBUTTONINFOW, IDC_PAUSE, (LPARAM)&bi);
+            ST(g_run[sl].paused && !wcscmp(st, L"paused") && !wcscmp(t, L"Resume") && bi.iImage == IC_START,
+               "Pause: the list says paused (%ls), the button Resume (%ls)", st, t);
+            SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
+            ListView_GetItemText(g_list, i1, 4, st, 64);
+            ST(!g_run[sl].paused && !wcscmp(st, L"running"), "Resume: running again (%ls)", st);
+            /* a pause the manager did not make (the VM window's Host+P): stat tells */
+            char e[300], id1[MGR_ID_MAX + 1];
+            mgr_attach_id(name1, id1, sizeof id1);
+            ST(ctl_pipe_cmd(id1, "pause", e, sizeof e) > 0, "pause from elsewhere: %s", e);
+            vm_pause_poll(i1, sl);
+            ListView_GetItemText(g_list, i1, 4, st, 64);
+            ST(g_run[sl].paused && !wcscmp(st, L"paused"), "a pause seen through stat (%ls)", st);
+            SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
+            ST(!g_run[sl].paused, "Resume after it");
+        }
+    }
     if (slot >= 0) {
         g_st_last_ask[0] = 0;
         SendMessageW(g_main, WM_COMMAND, IDC_STOP, 0);   /* the selftest answers the default, No */
@@ -4315,7 +4415,11 @@ static int selftest(const wchar_t *libarg)
         ST(!IsDlgButtonChecked(sd, IDC_MENU_ALWAYS), "settings dialog: the VM window's menu bar = auto");
         ST(SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_GETCURSEL, 0, 0) == 0 &&
            SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_GETCOUNT, 0, 0) == UI_HOSTKEY_NDEFS, "settings dialog: host key = Right Ctrl");
-        SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_SETCURSEL, 1, 0);   /* Right Alt */
+        {   /* Right Alt, found by name: the list's order may change */
+            int ra = 0;
+            for (int k = 0; k < UI_HOSTKEY_NDEFS; k++) if (!strcmp(ui_hostkey_defs[k].opt, "ralt")) ra = k;
+            SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_SETCURSEL, ra, 0);
+        }
         ST(!IsDlgButtonChecked(sd, IDC_HYPERV), "settings dialog: Hyper-V enlightenments off (the Windows 11 preset leaves vslop's default)");
         CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
@@ -6188,6 +6292,8 @@ static int selftest(const wchar_t *libarg)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     (void)prev; (void)cmdline;
+    win_keep_resident();   /* runs on when the drive with it goes away (win_resident.h) */
+    win_crash_note_init("vslop-manager");
     g_inst = inst;
     INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES };
     InitCommonControlsEx(&icc);

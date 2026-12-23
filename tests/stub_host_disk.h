@@ -2,7 +2,7 @@
 /*
  * stub_host_disk.h - the disk-safety part of the platform contract
  * (src/core/base.h: host_io_error, host_free_space, host_punch,
- * host_alloc_size, host_truncate, host_flush) for the test and fuzz stub
+ * host_alloc_size, host_truncate, host_flush, host_file_id) for the test and fuzz stub
  * platforms. On Linux the real calls on real file descriptors (the stubs
  * that open no files never reach them); elsewhere (MinGW builds run under
  * Wine) nothing.
@@ -25,6 +25,19 @@
 static int stub_ioerr;
 static uint64_t stub_free = UINT64_MAX;   /* what host_free_space() says */
 int host_io_error(void) { int e = stub_ioerr; stub_ioerr = HOST_IO_OK; return e; }
+/* which file: the inode on Linux (tests/test_disk_guard.c swaps files under a disk) */
+int host_file_id(HostFile f, uint64_t id[2])
+{
+#ifndef _WIN32
+    struct stat st;
+    if (fstat(f, &st) != 0) return 0;
+    id[0] = 0; id[1] = (uint64_t)st.st_ino;
+    return 1;
+#else
+    (void)f; (void)id;
+    return 0;
+#endif
+}
 uint64_t host_free_space(const char *path, char *vol, size_t voln)
 {
     if (vol && voln) snprintf(vol, voln, "(stub drive of %s)", path);

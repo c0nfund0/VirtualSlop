@@ -131,7 +131,9 @@ static void ata_in_block(AtaChan *c)
 {
     AtaDev *d = ata_cur(c);
     uint32_t n = c->left < c->block ? c->left : c->block;
-    if (!disk_rw(d->disk, c->lba, n, c->buf, 0)) { ata_abort(c, 0x10); return; }  /* IDNF */
+    int r = disk_read_hold(d->disk, c->lba, n, c->buf);
+    if (r == DISK_HOLD) { c->held = 1; c->held_in = 1; d->status = ATA_BSY; return; }   /* its drive went away: ata_retry() */
+    if (!r) { ata_abort(c, 0x10); return; }  /* IDNF */
     c->len = n * 512; c->pos = 0;
     c->xfer = X_IN;
     d->status = ATA_IDLE | ATA_DRQ;
@@ -197,6 +199,11 @@ void atapi_error(AtaChan *c, uint8_t key, uint8_t asc, uint8_t ascq)
     d->nsect = 0x03;                      /* I/O + C/D: status phase */
     ata_abort(c, (uint8_t)(key << 4 | 0x04));
 }
+void atapi_attach(AtaDev *d, Disk *k)
+{
+    d->disk = k; d->atapi = 1;
+    d->media_seen = d->ev_seen = k->media_gen;
+}
 /* Next piece of an ATAPI data-in transfer, or the status phase at the end. */
 static void atapi_chunk(AtaChan *c)
 {
@@ -214,6 +221,7 @@ static void atapi_chunk(AtaChan *c)
     if (c->pk_disk && n >= 2048) n -= n % 2048;   /* whole sectors where the limit allows */
     if (n > ATA_BUFSZ) n = ATA_BUFSZ;
     if (n > rest) n = (uint32_t)rest;
+    if (c->pk_disk && c->pk_gen != d->disk->media_gen) { atapi_error(c, 6, 0x28, 0); return; }   /* the disc changed under it */
     if (c->pk_disk) {
         uint8_t sec[2048];
         for (uint32_t done = 0; done < n;) {
@@ -263,7 +271,15 @@ void atapi_packet(AtaChan *c)
     c->pk_limit = ((uint32_t)d->lbah << 8 | d->lbam) & ~1u;
     if (!c->pk_limit) c->pk_limit = 0xFFFE;
     uint32_t nsec = (uint32_t)d->disk->nsec, alloc10 = (uint32_t)p[7] << 8 | p[8];
+    int disc = d->disk->present;
     memset(r, 0, sizeof r);
+    if (d->media_seen != d->disk->media_gen && p[0] != 0x12 && p[0] != 0x03 && p[0] != 0x46 && p[0] != 0x4A) {
+        d->media_seen = d->disk->media_gen;
+        atapi_error(c, 6, 0x28, 0); return;                   /* UNIT ATTENTION: medium may have changed */
+    }
+    if (!disc && (p[0] == 0x00 || p[0] == 0x25 || p[0] == 0x28 || p[0] == 0xA8 || p[0] == 0x43 || p[0] == 0x2B)) {
+        atapi_error(c, 2, 0x3A, 0); return;                   /* NOT READY: medium not present */
+    }
     switch (p[0]) {
     case 0x00: case 0x1B: case 0x1E: case 0x2B: case 0x35: case 0xBB:  /* ready? start/stop, lock, seek, sync, speed */
         d->nsect = 0x03; ata_done(c, 1); return;
@@ -289,7 +305,7 @@ void atapi_packet(AtaChan *c)
     case 0x28: case 0xA8: {                                   /* READ (10) / (12) */
         uint32_t lba = get_be32(p + 2), cnt = p[0] == 0x28 ? alloc10 : get_be32(p + 6);
         if ((uint64_t)lba + cnt > nsec) { atapi_error(c, 5, 0x21, 0); return; }
-        c->pk_disk = 1; c->pk_lba = lba; c->pk_pos = 0; c->pk_total = (uint64_t)cnt * 2048;
+        c->pk_disk = 1; c->pk_gen = d->disk->media_gen; c->pk_lba = lba; c->pk_pos = 0; c->pk_total = (uint64_t)cnt * 2048;
         atapi_chunk(c); return; }
     case 0x43: {                                              /* READ TOC */
         int msf = p[1] & 2, fmt = p[2] & 0x0F;
@@ -309,11 +325,15 @@ void atapi_packet(AtaChan *c)
         r[0] = H8(n - 2); r[1] = L8(n - 2);
         atapi_reply(c, r, n, alloc10); return; }
     case 0x46:                                                /* GET CONFIGURATION: profile CD-ROM */
-        r[3] = 4; r[7] = 0x08;
+        r[3] = 4; r[7] = disc ? 0x08 : 0;                     /* current profile: none without a disc */
         atapi_reply(c, r, 8, alloc10); return;
     case 0x4A:                                                /* GET EVENT STATUS NOTIFICATION */
         if (!(p[1] & 1)) { atapi_error(c, 5, 0x24, 0); return; }   /* only polled mode exists */
-        r[1] = 6; r[2] = 0x04; r[3] = 0x10; r[5] = 0x02;      /* media class: no change, medium present */
+        r[1] = 6; r[2] = 0x04; r[3] = 0x10; r[5] = disc ? 0x02 : 0;   /* media class; medium present? */
+        if (d->ev_seen != d->disk->media_gen) {               /* once per change: NewMedia / MediaRemoval */
+            d->ev_seen = d->disk->media_gen;
+            r[4] = disc ? 2 : 3;
+        }
         atapi_reply(c, r, 8, alloc10); return;
     case 0xBD:                                                /* MECHANISM STATUS */
         r[5] = 0; atapi_reply(c, r, 8, (uint32_t)p[8] << 8 | p[9]); return;
@@ -434,16 +454,24 @@ static void bm_run(AtaChan *c)
     uint8_t *buf = ok ? malloc((size_t)total + 2048) : NULL;
     if (!buf) ok = 0;
 
-    /* data from the device first: read the whole range */
-    if (ok && c->dma == DMA_READ) ok = disk_rw(dk, c->lba, c->left, buf, 0);
+    /* data from the device first: read the whole range (held, as a write
+     * is, when the drive holding the image went away) */
+    int rd = 1;
+    if (ok && c->dma == DMA_READ) ok = rd = disk_read_hold(dk, c->lba, c->left, buf);
     if (ok && c->dma == DMA_PKT_IN) {
         if (c->pk_disk) {
             uint64_t s0 = off / 2048, s1 = (off + total + 2047) / 2048;
             uint8_t *tmp = malloc((size_t)(s1 - s0) * 2048);
-            ok = tmp && disk_rw(dk, s0, (uint32_t)(s1 - s0), tmp, 0);
-            if (ok) memcpy(buf, tmp + off % 2048, (size_t)total);
+            ok = rd = tmp ? disk_read_hold(dk, s0, (uint32_t)(s1 - s0), tmp) : 0;
+            if (ok == 1) memcpy(buf, tmp + off % 2048, (size_t)total);
             free(tmp);
         } else memcpy(buf, c->pk_data + c->pk_pos, (size_t)total);
+    }
+    if (rd == DISK_HOLD) {   /* the transfer stays active and busy; ata_retry() runs it again */
+        free(buf);
+        c->held = 1;
+        d->status = ATA_BSY;
+        return;
     }
     /* walk the PRD table */
     uint64_t done = 0;
@@ -614,12 +642,13 @@ void ata_reset(void)
         c->irq = i ? 15 : 14;
     }
     if (hd.present && hd_bus() == HD_BUS_IDE) ata_ch[0].d[0].disk = &hd;   /* else on AHCI or virtio (-hd-bus) */
-    if (cd.present && !ahci_has_disks()) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
-    if (tools_cd.present && !ahci_has_disks()) { ata_ch[1].d[1].disk = &tools_cd; ata_ch[1].d[1].atapi = 1; }   /* -guest-tools: secondary slave */
+    if (cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[1].d[0], &cd);
+    if (tools_cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[1].d[1], &tools_cd);   /* -guest-tools: secondary slave */
     for (int u = 0; u < 4; u++) {   /* -drive's extras on IDE (disk/drives.h) */
         int atapi = 0;
         Disk *x = drive_at(HD_BUS_IDE, u, &atapi);
-        if (x) { ata_ch[u >> 1].d[u & 1].disk = x; ata_ch[u >> 1].d[u & 1].atapi = atapi; }
+        if (x && atapi) atapi_attach(&ata_ch[u >> 1].d[u & 1], x);
+        else if (x) { ata_ch[u >> 1].d[u & 1].disk = x; ata_ch[u >> 1].d[u & 1].atapi = 0; }
     }
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
@@ -638,6 +667,7 @@ static void ata_retry(void)
         if (!c->held) continue;
         c->held = 0;
         if (c->dma) bm_run(c);
+        else if (c->held_in) { c->held_in = 0; ata_in_block(c); }   /* a held PIO read */
         else if (c->xfer == X_OUT) ata_buffer_done(c);
     }
 }

@@ -50,6 +50,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
+#include "host/win_resident.h"   /* the program stays in memory; crash.log */
 #include "net/net_pcap.h"        /* capture= */
 #include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "net/net_inet.h"        /* -net internal= */
@@ -67,6 +68,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "attach_win.h"     /* -attach NAME: a viewer in another process */
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
+#include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
@@ -179,6 +181,23 @@ static uint64_t host_utc_ns(void)
     uint64_t t = (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime;
     return (t - 116444736000000000ull) * 100u;
 }
+/* Stops while the host sleeps or hibernates (QueryPerformanceCounter may
+ * not): the guest agent's host-sleep check (agent_set_awake_clock()) */
+static uint64_t host_awake_ns(void)
+{
+    /* looked up: MinGW declares it only for _WIN32_WINNT >= 0x0601 (Windows 7) */
+    typedef BOOL (WINAPI *Quit)(PULONGLONG);
+    static Quit q;
+    static int looked;
+    if (!looked) {
+        HMODULE k = GetModuleHandleA("kernel32.dll");
+        q = k ? (Quit)(void (*)(void))GetProcAddress(k, "QueryUnbiasedInterruptTime") : NULL;
+        looked = 1;
+    }
+    ULONGLONG t = 0;
+    if (!q || !q(&t)) return host_ns();
+    return (uint64_t)t * 100u;   /* 100 ns units */
+}
 void host_time(HostTime *t)
 {
     SYSTEMTIME s;
@@ -234,25 +253,50 @@ static void host_io_failed(const char *what, uint64_t off, uint32_t n, DWORD got
     fprintf(stderr, "vslop: disk %s of %u bytes at offset %llu failed (%u done): error %lu %s [%u so far]\n",
             what, (unsigned)n, (unsigned long long)off, (unsigned)got, (unsigned long)e, msg, count);
 }
-int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
-{
-    DWORD got = 0;
-    if (host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n) return 1;
-    host_io_failed("read", off, n, got);
-    return 0;
-}
 /* host_io_error(): the kind of the last failure on this thread */
 #ifdef _MSC_VER
 static __declspec(thread) int host_ioerr;
 #else
 static __thread int host_ioerr;
 #endif
+#ifndef ERROR_NO_SUCH_DEVICE
+#define ERROR_NO_SUCH_DEVICE 433L          /* winerror.h; older MinGW headers lack these two */
+#endif
+#ifndef ERROR_DEVICE_HARDWARE_ERROR
+#define ERROR_DEVICE_HARDWARE_ERROR 483L
+#endif
 static int host_ioerr_set(DWORD e)
 {
-    host_ioerr = (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL || e == ERROR_FILE_TOO_LARGE) ? HOST_IO_FULL : HOST_IO_OTHER;
+    switch (e) {
+    case ERROR_DISK_FULL: case ERROR_HANDLE_DISK_FULL: case ERROR_FILE_TOO_LARGE: host_ioerr = HOST_IO_FULL; break;
+    /* the drive or share went away (removed, powered off, disconnected) */
+    case ERROR_DEVICE_NOT_CONNECTED: case ERROR_NOT_READY: case ERROR_FILE_INVALID: case ERROR_DEV_NOT_EXIST:
+    case ERROR_NO_SUCH_DEVICE: case ERROR_DEVICE_REMOVED: case ERROR_NETNAME_DELETED: case ERROR_BAD_NETPATH:
+    case ERROR_UNEXP_NET_ERR: case ERROR_NETWORK_UNREACHABLE: case ERROR_VC_DISCONNECTED: case ERROR_DEVICE_HARDWARE_ERROR:
+    case ERROR_IO_DEVICE: case ERROR_MEDIA_CHANGED: case ERROR_NO_MEDIA_IN_DRIVE: case ERROR_WRONG_DISK:
+        host_ioerr = HOST_IO_GONE; break;
+    default: host_ioerr = HOST_IO_OTHER; break;
+    }
     return 0;
 }
+int host_file_id(HostFile f, uint64_t id[2])
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(f, &fi)) return 0;
+    id[0] = fi.dwVolumeSerialNumber;
+    id[1] = (uint64_t)fi.nFileIndexHigh << 32 | fi.nFileIndexLow;
+    return 1;
+}
 int host_io_error(void) { int e = host_ioerr; host_ioerr = HOST_IO_OK; return e; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    DWORD got = 0;
+    if (host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n) return 1;
+    DWORD e = GetLastError();
+    host_io_failed("read", off, n, got);
+    if (e == ERROR_SUCCESS || e == ERROR_HANDLE_EOF) { host_ioerr = HOST_IO_OTHER; return 0; }   /* past the end */
+    return host_ioerr_set(e);
+}
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     DWORD got = 0;
@@ -2662,12 +2706,39 @@ static void win_bars(HDC dc, const RECT *rc, const int v[4])
     if (r.left < r.right) FillRect(dc, &r, b);
 }
 
+static void win_pause(HWND h, int on);
+/* the pause picture's lines (render_fb(); the same for the click on its mark) */
+#define WIN_PAUSE_LINE3 "or clear Machine > Pause"
+static void win_pause_line2(char *b, size_t n) { snprintf(b, n, "Click the mark or press %s+P to resume", UI_HOSTKEY_NAME); }
+/* A click while the pause picture shows: on its mark, it resumes. Any
+ * click is the window's then, not the guest's (it is not running). 1 = taken. */
+static int win_pause_click(HWND h, UINT m, LPARAM l)
+{
+    if (m != WM_LBUTTONDOWN && m != WM_RBUTTONDOWN && m != WM_MBUTTONDOWN) return 0;
+    if (!ctl_paused || vm_crashed || disk_hold == DG_GONE) return 0;
+    if (m == WM_LBUTTONDOWN) {
+        RECT rc;
+        GetClientRect(h, &rc);
+        int w, ht, v[4], px, py;
+        display_size(&w, &ht);
+        display_view(rc.right, rc.bottom, w, ht, v);
+        char l2[120];
+        win_pause_line2(l2, sizeof l2);
+        if (display_view_pixel(v, w, ht, (short)LOWORD(l), (short)HIWORD(l), &px, &py) &&
+            ui_pause_hit(w, ht, "Paused", l2, WIN_PAUSE_LINE3, px, py))
+            win_pause(h, 0);
+    }
+    return 1;
+}
+
 static int render_fb(HDC dc)
 {
     static uint32_t *pix;
     static size_t pix_n;
     int w, h;
-    if (display_size(&w, &h) != DISPLAY_FB && g_gditext) return 0;
+    int gone = disk_hold == DG_GONE && !vm_crashed;   /* held: the drive with a disk image went away */
+    int paused = (ctl_paused || gone) && !vm_crashed;   /* the pause picture is drawn on pixels: not the GDI text path */
+    if (display_size(&w, &h) != DISPLAY_FB && g_gditext && !paused) return 0;
     if ((size_t)w * (size_t)h > pix_n) {
         free(pix);
         pix_n = (size_t)w * (size_t)h;
@@ -2682,6 +2753,13 @@ static int render_fb(HDC dc)
         size_t n = (size_t)w * (size_t)h;
         if (n != prev_n) { free(prev); prev = (uint32_t *)calloc(n, 4); prev_n = prev ? n : 0; }
         if (prev) { frame_changed = memcmp(prev, pix, n * 4) != 0; memcpy(prev, pix, n * 4); }
+    }
+    if (gone) ui_pause_overlay(pix, w, h, "Paused: disk drive gone", "Plug the drive back in",
+                               "the machine resumes by itself");
+    else if (paused) {
+        char l2[120];
+        win_pause_line2(l2, sizeof l2);
+        ui_pause_overlay(pix, w, h, "Paused", l2, WIN_PAUSE_LINE3);
     }
     RECT rc;
     GetClientRect(g_hwnd, &rc);
@@ -3264,6 +3342,13 @@ static void win_cmd(HWND h, int cmd)
     case VMC_KBD_FI: kbd_layout_set(h, 1); break;
     case VMC_KBD_TOGGLE: kbd_layout_set(h, !g_kbd_fi); win_note("typing layout: %s", g_kbd_fi ? "Finnish/Swedish" : "US"); break;
     case VMC_RELEASE_MOUSE: mouse_grab(h, 0); break;
+    case VMC_SEND_WIN: win_key_event(0x5B, 1, 1); win_key_event(0x5B, 1, 0); break;   /* Host+W */
+    case VMC_CD_TOOLS: case VMC_CD_EJECT: {   /* the CD drive's disc (control.c) */
+        char msg[1500];
+        if (cmd == VMC_CD_TOOLS) ctl_cdrom_insert(1, NULL, msg, sizeof msg);
+        else ctl_cdrom_eject(msg, sizeof msg);
+        win_note("%s", msg);
+        break; }
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
@@ -3284,6 +3369,7 @@ static void win_state(VmwState *s)
     s->savestate = cfg_file && drive_writable(0);
     s->recording = host_record_active();
     s->usb = g_usb;
+    s->cdrom = ctl_cdrom_drive(0) != NULL;
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
 static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }
@@ -3293,7 +3379,9 @@ static int win_usb_plug(int attach, const char *busid, char *msg, size_t n)
 }
 static void win_usb_note(HWND h, const char *m) { win_note("%s", m); win_title(h); }
 static wchar_t win_about_text[900];
-static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note };
+static void win_guest_key(int sc, int ext, int down) { win_key_event((uint8_t)sc, ext, down); }
+static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note,
+                                win_guest_key };
 static void win_about_init(void)
 {
     _snwprintf(win_about_text, 899,
@@ -3343,6 +3431,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if ((m == WM_CHAR || m == WM_SYSCHAR) && input_kbd_active()) return 0;
+    if (win_pause_click(h, m, l)) return 0;
     if (input_tablet_active()) {
         /* the tablet wins: a capture made earlier (a click before the guest's
          * USB driver ran) would send the pointer to the PS/2 mouse instead */
@@ -3469,6 +3558,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         return 0;
     case WM_KILLFOCUS: mouse_grab(h, 0); return 0;
+    case WM_POWERBROADCAST:   /* the host woke: the guest's clock is behind */
+        if (w == PBT_APMRESUMEAUTOMATIC || w == PBT_APMRESUMESUSPEND) agent_host_woke();
+        break;
     case WM_DESTROY:
         InterlockedExchange(&g_quit, 1);
         kick();
@@ -3589,6 +3681,7 @@ static int win_option(int argc, char **argv, int *i, int *rc)
     }
     else if (!strcmp(a, "-host-key")) {
         if (ui_hostkey_set(v) < 0) die("-host-key %s: one of %s", v, ui_hostkey_choices());
+        if (ui_hostkey_warning()) fprintf(stderr, "vslop: warning: host key %s\n", ui_hostkey_warning());
     }
     else if (!strcmp(a, "-attach")) {
         if (!att_parse_name(v)) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
@@ -3622,8 +3715,9 @@ static const OptPlat win_plat = {
             "            icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
             "  -menu M   the window's menu bar: auto (default: hidden; Right Ctrl pressed and let go\n"
             "            alone shows it) or always\n"
-            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, ralt, rshift,\n"
-            "            menu (the context-menu key), scrolllock, lctrl or lalt\n"
+            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, win (the Windows\n"
+            "            key), ralt+rshift (both held), ralt, menu (the context-menu key),\n"
+            "            scrolllock, rshift (not advised: capitals run shortcuts), lctrl or lalt\n"
             "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
             "            type into it, while it runs; only the VM's owner and administrators may\n"
             "            (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
@@ -3777,6 +3871,7 @@ static void devices_setup(void)
     debugcon_register();   /* optional modules register themselves here */
     agent_setup(vm_opts.tools_iso != NULL);
     agent_set_clock(host_utc_ns);
+    agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
     legacy_devices_register();
     cp_init();
@@ -3892,6 +3987,8 @@ static int win_random(void *p, size_t n) { return host_random(p, n); }
 
 int main(int argc, char **argv)
 {
+    win_keep_resident();   /* runs on when the drive with vslop.exe goes away (win_resident.h) */
+    win_crash_note_init("vslop");
     disk_snap_owner = win_disk_snap_owner;
     /* before anything else: neither starts a VM, so neither reaches the sandbox */
     if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */

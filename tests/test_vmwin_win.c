@@ -37,7 +37,8 @@ static int ran[VMC_COUNT], guest_keys, last_guest_vk, st_paused, st_crashed, st_
 static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
-static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; }
+static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
+static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom; }
 /* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
 static char usb_here_ids[4][32];
 static int plugs, plug_attach, plug_fail;
@@ -56,7 +57,10 @@ static int st_usb_plug(int attach, const char *busid, char *msg, size_t n)
     return 1;
 }
 static void st_note(HWND h, const char *m) { (void)h; snprintf(note_text, sizeof note_text, "%s", m); }
-static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note };
+static int gk_sc, gk_ext, gk_down = -1, gk_n;   /* ops->guest_key: the last key vmwin_win.h sent to the guest */
+static void st_guest_key(int sc, int ext, int down) { gk_sc = sc; gk_ext = ext; gk_down = down; gk_n++; }
+static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note,
+                            st_guest_key };
 static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 {
     (void)h; (void)c; (void)f;
@@ -405,6 +409,28 @@ int main(int argc, char **argv)
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_CHECKED), "Pause unchecked when running");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_SEND_FILES), MF_BYCOMMAND) & MF_GRAYED), "agent: Send files there");
+    /* Devices > Insert Guest Tools CD / Eject CD (0.5): greyed, saying why, without a CD drive */
+    {
+        wchar_t ct[160];
+        GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
+        CHECK(!wcscmp(ct, L"Insert &Guest Tools CD\tRight Ctrl+D"), "tools CD item: %ls", ct);
+        CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
+              !(GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED), "CD drive: Insert/Eject there");
+        st_cdrom = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
+        CHECK((GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
+              (GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) && wcsstr(ct, L"no CD drive"),
+              "no CD drive: greyed, says why (%ls)", ct);
+        st_cdrom = 1;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED), "CD drive again: enabled");
+        int b0 = ran[VMC_CD_TOOLS], b1 = ran[VMC_CD_EJECT];
+        cmd(h, VMC_CD_TOOLS);
+        cmd(h, VMC_CD_EJECT);
+        CHECK(ran[VMC_CD_TOOLS] == b0 + 1 && ran[VMC_CD_EJECT] == b1 + 1, "Insert/Eject CD routed");
+        ran[VMC_CD_TOOLS] = b0; ran[VMC_CD_EJECT] = b1;   /* the "unknown ids" count below is the plain list's */
+    }
 
     /* WM_COMMAND -> the command, for every command vslop.c carries out */
     static const int plain[] = { VMC_PAUSE, VMC_POWER_BUTTON, VMC_SNAP_SAVE, VMC_SNAP_LOAD, VMC_CAD, VMC_PASTE,
@@ -516,7 +542,45 @@ int main(int argc, char **argv)
     cmd(h, VMC_SHORTCUTS);
     CHECK(wcsstr(box_text, L"Menu+R") && !wcsstr(box_text, L"Right Ctrl"), "-host-key menu: the shortcuts say so: %ls", box_text);
     boxes--;
+    /* -host-key ralt+rshift (0.5): AltGr and Right Shift each the guest's; both held, P pauses and
+     * AltGr (which went down to the guest) is let go there */
+    ui_hostkey_set("ralt+rshift");
+    pz0 = ran[VMC_PAUSE]; gk0 = guest_keys;
+    key(h, VK_MENU, 0x38, 1, 1);
+    CHECK(guest_keys == gk0 + 1, "ralt+rshift: AltGr alone is the guest's");
+    key(h, VK_SHIFT, 0x36, 0, 1);
+    CHECK(gk_n == 1 && gk_sc == 0x38 && gk_ext == 1 && gk_down == 0 && guest_keys == gk0 + 1,
+          "ralt+rshift: both held - AltGr's key-up to the guest, Right Shift eaten (%d %x %d %d)", gk_n, gk_sc, gk_ext, gk_down);
+    key(h, 'P', 0x19, 0, 1);
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_SHIFT, 0x36, 0, 0);
+    key(h, VK_MENU, 0x38, 1, 0);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0 + 1, "ralt+rshift: +P pauses, the guest saw only AltGr down");
+    key(h, VK_SHIFT, 0x36, 0, 1);
+    key(h, 'P', 0x19, 0, 1);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && last_guest_vk == 'P', "ralt+rshift: Right Shift+P types a capital P");
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_SHIFT, 0x36, 0, 0);
+    /* -host-key win: Windows+P (the messages the keyboard hook posts) */
+    ui_hostkey_set("win");
+    pz0 = ran[VMC_PAUSE]; gk0 = guest_keys;
+    key(h, VK_LWIN, 0x5B, 1, 1);
+    key(h, 'P', 0x19, 0, 1);
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_LWIN, 0x5B, 1, 0);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0, "win: Windows+P pauses, the guest saw nothing");
+    key(h, VK_LWIN, 0x5B, 1, 1);
+    key(h, 'W', 0x11, 0, 1);
+    key(h, 'W', 0x11, 0, 0);
+    key(h, VK_LWIN, 0x5B, 1, 0);
+    CHECK(ran[VMC_SEND_WIN] == 1, "win: Windows+W sends the Windows key (%d)", ran[VMC_SEND_WIN]);
     ui_hostkey_set("rctrl");
+    {   /* Input > Send the Windows key */
+        HMENU in = GetSubMenu(vmw.bar, 1);
+        wchar_t it[80] = L"";
+        GetMenuStringW(in, VMW_ID(VMC_SEND_WIN), it, 79, MF_BYCOMMAND);
+        CHECK(wcsstr(it, L"Windows key") && wcsstr(it, L"Right Ctrl+W"), "Input > %ls", it);
+    }
 
     /* Help */
     cmd(h, VMC_SHORTCUTS);

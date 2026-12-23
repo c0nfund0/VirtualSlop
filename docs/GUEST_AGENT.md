@@ -185,9 +185,16 @@ Control port (for scripts and agents without a GUI):
 **Clock.** After a snapshot load the guest's clock is the one it had when
 the snapshot was saved; after host sleep or a long pause it is behind.
 vslop sends the host's time by itself (when the agent can set the clock)
-after a snapshot load (the device's `restored` callback), a `resume`,
-when its polls stopped for 30 s, or when the host's wall clock moved 5 s
-against its monotonic clock; at most every 10 s. A failure (no right to
+when an agent says hello (since 0.5: an agent started, restarted or given
+the right later fixes a clock already behind), after a snapshot load (the
+device's `restored` callback), a `resume`, when its polls stopped for
+30 s, when the host's wall clock moved 5 s against a monotonic clock that
+stops while the host sleeps (Windows: `QueryUnbiasedInterruptTime`, as
+`QueryPerformanceCounter` may count the sleep; Linux: `CLOCK_MONOTONIC`),
+or when the Windows host says it woke (`WM_POWERBROADCAST`
+`PBT_APMRESUMEAUTOMATIC`/`PBT_APMRESUMESUSPEND` to the VM window; then
+without waiting for the 10 s below); otherwise at most every 10 s. With
+no agent connected at that moment, the hello sends it later. A failure (no right to
 set the clock in the guest) is said once per session in `agent`.
 
 Fixed timings (`src/ctl/agent.h`, `src/ctl/agent.c`; not options):
@@ -199,7 +206,7 @@ Fixed timings (`src/ctl/agent.h`, `src/ctl/agent.c`; not options):
 | `AGENT_IP_FRESH_MS` | 10 s | an older interface list is renewed at the next `agent ip` |
 | `AGENT_TSYNC_MIN_S` | 10 s | at most one automatic clock setting in this time |
 | `AG_STILL_NS` | 30 s | polls stopped this long (host sleep, long pause): set the clock |
-| `AG_JUMP_NS` | 5 s | the host's wall clock moved this much against its monotonic clock: set the clock |
+| `AG_JUMP_NS` | 5 s | the host's wall clock moved this much against its awake clock (`agent_set_awake_clock()`): set the clock |
 
 The guest's answers make the host do nothing it did not ask for: each
 counts only for the one request of its kind waiting, by id; unasked
@@ -220,10 +227,11 @@ neither by default. Windows: `install.ps1` (elevated) grants
 `ClockRightSids` only when it added the right, and `install.cmd
 -UninstallAgent` removes it from those accounts again; `-NoClock` skips
 it. It takes effect at the next logon, and UAC strips it from an
-administrator's filtered token, so it helps standard users. Linux: an
-opt-in, `sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent`, nothing
-automatic. Without the right setting the clock answers "not allowed",
-noted once per session. `--no-power` and
+administrator's filtered token, so it helps standard users. Linux (0.5):
+the clock service below, which `install.sh` sets up where systemd runs;
+the desktop agent hands it the host's time when it may not set the clock
+itself. Without either the agent answers "not allowed", noted once per
+session. `--no-power` and
 `--no-time` turn the two off. Nothing the host sends is run as a command.
 
 One C program, `vslop-agent.c`, for both OSes (MinGW for Windows, static
@@ -268,6 +276,126 @@ for Linux), linked with `src/ctl/agent_proto.c`.
 
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
+
+## Clock service (Linux, 0.5)
+
+The desktop agent runs as the user and may not set the clock, and a
+guest that stood still (a pause, the host asleep, a snapshot load) is
+left behind: its kernel never reads the RTC again (owner, 2026-12-23: the
+DEV guest 9 hours behind after the host slept overnight). `install.sh`
+therefore installs, where systemd runs, a root copy of the agent as
+`/usr/local/libexec/vslop-agent/vslop-agent` (not the user's
+`~/.local/bin` one: a root service never runs a file the user can
+replace) and `vslop-clock.service` running `vslop-agent
+--clock-service`; `--no-clock` skips it. The service opens no
+virtio-serial port and takes no command; the desktop agent keeps the port
+with clipboard, files, addresses and shutdown (logind lets the user at
+the seat shut down). Its two jobs:
+
+- **Stood still:** every 10 s it reads the RTC (`/dev/rtc0`; vslop's RTC
+  computes the host's wall clock on every read) and the guest's
+  `CLOCK_MONOTONIC`. When the RTC moved 3 s or more beyond the monotonic
+  clock since the last reading, the guest did not run for that long, and
+  the system clock is moved on by what was lost (`clock_adjtime`
+  `ADJ_SETOFFSET`, measured at the RTC's second boundary, within about
+  10 ms). This works with no one logged in, does not depend on the RTC's
+  time zone and leaves NTP's corrections alone (they move the system
+  clock, not the RTC).
+- **The host's time for the desktop agent:** when `clock_settime()` is
+  refused, the agent connects to `/run/vslop-agent/clock.sock` (mode
+  0600, owned by the user who ran `install.sh`: the unit's `--clock-user
+  UID`; without it only root may; the agent checks with `SO_PEERCRED` that
+  root listens) and
+  sends 12 bytes, u64 seconds + u32 nanoseconds UTC; the service sets
+  that time only when it is within 3 s of the RTC (UTC, or local time
+  when `/etc/adjtime` says `LOCAL`), and answers one byte, a REPLY status.
+  So a local user can set no time the hardware clock does not already
+  say. `vslop-agent clock-ask SECONDS [NANOSECONDS]` sends one by hand.
+
+The unit keeps root's rights to setting the clock: `CapabilityBoundingSet=CAP_SYS_TIME`,
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+`PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `DevicePolicy=closed`
+with `/dev/rtc0` read-only. The roadmap's other option, the root service
+owning the port and relaying clipboard and files to the user (as the
+Windows service does), was not needed for the clock: nothing from the
+host reaches root this way. Tests: `tests/test_rtc_linux.sh` (KVM,
+Alpine: `clock-ask` from uid 65534 taken, an hour off refused, none
+without the service; a snapshot loaded 20 s after it was saved, the
+clock right within one check), `tests/test_guest_install.sh` (the unit,
+the copy, idempotence, `--no-clock`, no systemd, `--no-root`).
+
+## Service mode (Windows, 0.5)
+
+One binary, three explicit modes: `vslop-agent.exe --service` (the
+`vslop-agent-svc` Windows service), `--interactive` (the default, the
+`HKLM\...\Run` entry) and `--standalone` (always opens the port
+directly). Linux is unchanged; standalone Windows installs keep working.
+
+While the service is installed and running it **owns the virtio-serial
+port**: it answers the host's `AGP_INFO_REQ`, `AGP_POWER` (off/restart
+only - no general command execution in 0.5) and `AGP_TIME_SET` (still
+bounded by `AGP_TIME_MIN..MAX`) itself, so clock sync after resume and
+shutdown work with no user logged on. Only clipboard/file frames (plus
+the host's HELLO, so the client learns the caps) are relayed to the
+interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
+
+- **Least privilege**: the service runs under its own virtual account
+  `NT SERVICE\vslop-agent-svc` (not LocalSystem, not the shared
+  LocalService). `install.ps1` (elevated) grants exactly
+  `SeShutdownPrivilege` and `SeSystemtimePrivilege` to that one SID via
+  LSA and records each grant under `HKLM\SOFTWARE\vslop-tools\SvcRights`
+  (`SID|right` lines); `-UninstallAgent` removes them from the recorded
+  SIDs only. The service verifies both rights in its token at start and
+  reports a missing one by name in its log and in the AGP reply. The
+  desktop user's clock grant (above) stays for standalone mode.
+- **Local pipe access**: the service creates the pipe with a DACL
+  granting `GA` only to the service SID and the active console session's
+  **logon SID** (`S-1-5-5-<LUID>` from `WTSLogonId` - bound to this logon
+  session, so the same account in a second session is refused), never the
+  interactive-users group, and never the account SID (no fallback), and
+  clients get no `FILE_CREATE_PIPE_INSTANCE`. A failed `WTSLogonId` lookup
+  or an invalid (all-zero) LUID fails the session lookup entirely - the
+  pipe is then service-only, never bound to the account SID.
+  The client's identity is checked on connect: its image must be
+  `Program Files\vslop-tools\agent\...` or the tools disc's
+  `<drive>:\agent\vslop-agent.exe`, and `ProcessIdToSessionId` of the
+  client must equal the active console session (remote sessions refused
+  via `WTSClientProtocolType`). The client also verifies the **server**:
+  the SCM's own record (`QueryServiceStatusEx`: `vslop-agent-svc` RUNNING
+  with the pipe server's exact PID) plus that PID's image in session 0 -
+  an image path alone does not identify the running service, and no shared
+  secret is used. On a logon-session change the pipe is recreated with the
+  new logon SID; the old client is disconnected and then fails the check.
+  The service tracks the logon SID as well as the numeric session ID, so
+  a logoff/logon that WTS reports under the same session ID still rebuilds
+  the DACL. If the WTS lookup fails or there is no console session, the
+  pipe is restricted to the service only (fail closed) and any connected
+  client is dropped; clock and shutdown keep working. A locked console
+  still has an active console session, so nothing changes there.
+- **No privileged dispatch over the pipe**: only the allow-listed frame
+  types (HELLO, CLIP_TEXT, FILE_*) cross it; anything else - including a
+  forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
+  Relay is capped at 16 MiB per direction; overflow drops and counts.
+- **Port ACL transaction (fail closed)**: while the service runs, the
+  vioserial port's device SDDL grants the service SID instead of `IU`.
+  `install.ps1` reads the current SDDL via setupapi first - if it cannot
+  be read, the port is left unchanged; records it verbatim per device under
+  `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker `PortAclBy`) before changing
+  it; applies the new SDDL; and verifies the read-back, restoring the
+  recorded SDDL on mismatch. One owner at every intermediate version;
+  `-UninstallAgent` restores exactly the recorded SDDLs. A pipe protocol
+  mismatch alone never reopens the port.
+- **Install/upgrade/rollback**: binaries and the Run entry first, the
+  service last (delayed autostart), so a failed service install leaves
+  the standalone Run-entry agent fully working; the previous binaries
+  stay replaceable in place under Program Files (Administrators only).
+  `-UninstallAgent` stops and deletes the service, removes the recorded
+  service rights and port ACLs, the Run entry and the program.
+
+Tests: `vslop-agent.exe --selftest` (runs under Wine) checks the pipe
+allow-list, the SDDL shape, the relay caps and the client image paths;
+`tests/test_agent_svc.sh`. Service rights, LSA grants and session
+checks need native Windows: pending the WHP bench.
 
 ## Snapshots
 

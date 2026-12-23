@@ -39,6 +39,7 @@
 #include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
 #include "version.h"          /* version: VSLOP_VERSION_NUM */
+#include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -474,6 +475,10 @@ static const char CTL_HELP[] =
     "  clipboard              the guest's clipboard text, as its agent last sent it\n"
     "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
     "  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)\n"
+    "  cdrom                  the CD drive's disc: OK cdrom NAME, or OK cdrom empty\n"
+    "  cdrom insert tools|FILE  put the bundled guest tools disc, or FILE (a bare name ending in .iso\n"
+    "                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc\n"
+    "  cdrom eject            take the disc out (the drive stays, empty)\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -1034,6 +1039,98 @@ static void ctl_cmd_dsnap(CtlConn *c, int restore, const char *p)
     ctl_reply(c, "%s %s%s", ok ? "OK" : "ERR", msg, ok && was ? " (still paused, as before)" : "");
 }
 
+/* ------------------------------------------------------------ CD disc */
+Disk *ctl_cdrom_drive(int tools)
+{
+    if (tools && tools_cd.drive) return &tools_cd;
+    return cd.drive ? &cd : tools_cd.drive ? &tools_cd : NULL;
+}
+static const char *ctl_cdrom_name(const Disk *d) { return d == &tools_cd ? "the guest tools CD drive" : "the CD drive"; }
+static const char *ctl_base_name(const char *p)
+{
+    const char *b = p;
+    for (const char *s = p; *s; s++) if (*s == '/' || *s == '\\') b = s + 1;
+    return b;
+}
+int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn)
+{
+    Disk *d = ctl_cdrom_drive(tools);
+    if (!d) return snprintf(msg, msgn, "cdrom: this machine has no CD drive (start it with -cdrom FILE or -guest-tools)"), 0;
+    if (tools) path = vm_opts.tools_default;
+    if (!path || !*path) return snprintf(msg, msgn, "cdrom: no guest tools disc (vslop-tools.iso beside vslop) in this build"), 0;
+    Disk nd, old;
+    char err[300];
+    if (!cd_media_open(&nd, path, err, sizeof err))
+        return snprintf(msg, msgn, "cdrom: %s: %s%s", ctl_base_name(path), err,
+                        tools ? " (vslop-tools.iso belongs beside vslop; tools/make_guest_tools.py builds it)" : ""), 0;
+    LOCK();
+    int ok = cd_media_swap(d, &nd, &old);
+    UNLOCK();
+    if (!ok) {
+        cd_media_close(&nd);
+        return snprintf(msg, msgn, "cdrom: %s holds a VirtualBox image, which cannot be changed while the machine runs", ctl_cdrom_name(d)), 0;
+    }
+    cd_media_close(&old);
+    snprintf(msg, msgn, "cdrom: %s in %s", ctl_base_name(path), ctl_cdrom_name(d));
+    return 1;
+}
+int ctl_cdrom_eject(char *msg, size_t msgn)
+{
+    Disk *d = ctl_cdrom_drive(0), old;
+    if (!d) return snprintf(msg, msgn, "cdrom: this machine has no CD drive"), 0;
+    LOCK();
+    int was = d->present, ok = cd_media_swap(d, NULL, &old);
+    UNLOCK();
+    if (!ok) return snprintf(msg, msgn, "cdrom: %s holds a VirtualBox image, which cannot be changed while the machine runs", ctl_cdrom_name(d)), 0;
+    cd_media_close(&old);
+    snprintf(msg, msgn, "cdrom: %s %s", ctl_cdrom_name(d), was ? "is empty now" : "was empty");
+    return 1;
+}
+/* "cdrom": what is in the drive; "cdrom insert tools|FILE": FILE a bare
+ * name ending in .iso in the VM's folder (-config) or else the -snapdir
+ * folder (the working folder by default), as snapshot save's names: a
+ * control client must not read arbitrary host files through the guest;
+ * "cdrom eject". */
+static void ctl_cmd_cdrom(CtlConn *c, const char *p)
+{
+    size_t an, bn, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn);
+    ctl_word(&p, &xn);
+    char msg[1400];
+    if (!an) {
+        LOCK();
+        Disk *d = ctl_cdrom_drive(0);
+        if (!d) snprintf(msg, sizeof msg, "ERR cdrom: this machine has no CD drive");
+        else if (!d->present) snprintf(msg, sizeof msg, "OK cdrom empty");
+        else snprintf(msg, sizeof msg, "OK cdrom %s", d->path ? ctl_base_name(d->path) : "?");
+        UNLOCK();
+        ctl_reply(c, "%s", msg);
+        return;
+    }
+    if (ctl_is(a, an, "eject") && !bn) {
+        int ok = ctl_cdrom_eject(msg, sizeof msg);
+        ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+        return;
+    }
+    if (!ctl_is(a, an, "insert") || !bn || xn) { ctl_reply(c, "ERR cdrom [insert tools|FILE.iso | eject]"); return; }
+    int tools = ctl_is(b, bn, "tools"), ok;
+    if (tools) ok = ctl_cdrom_insert(1, NULL, msg, sizeof msg);
+    else {
+        if (bn < 5 || !snap_name_ok(b, bn) || ((b[bn - 3] | 0x20) != 'i' || (b[bn - 2] | 0x20) != 's' ||
+                                              (b[bn - 1] | 0x20) != 'o' || b[bn - 4] != '.')) {
+            ctl_reply(c, "ERR cdrom insert: FILE must be a bare file name ending in .iso, in the VM's folder (-config) or the -snapdir folder");
+            return;
+        }
+        char dir[1024], path[1400];
+        if (cfg_file) sandbox_parent(cfg_file, dir, sizeof dir);
+        else snprintf(dir, sizeof dir, "%s", g_snapdir);
+        int k = snprintf(path, sizeof path, "%s/%.*s", dir, (int)bn, b);
+        if (k < 0 || (size_t)k >= sizeof path) { ctl_reply(c, "ERR cdrom insert: the path is too long"); return; }
+        ok = ctl_cdrom_insert(0, path, msg, sizeof msg);
+    }
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* ------------------------------------------------------------ save state */
 int ctl_savestate(char *msg, size_t msgn)
 {
@@ -1451,6 +1548,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
+    else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);

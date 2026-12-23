@@ -68,8 +68,13 @@ Run on Linux/KVM:
   and the manager's Snapshots window. Overlays are VirtualBox
   differencing VDIs in the VM's `Snapshots` folder; the list is
   `snapshots.cfg` (docs/VM_FORMAT.md); vm.cfg never changes (`-config`
-  swaps in the current images). Raw bases get a UUID in snapshots.cfg and
-  a size+mtime check (vslop-only chains). Crash-safe ordering (pending /
+  swaps in the current images). Raw bases get a UUID in snapshots.cfg.
+  Newly frozen raw bases (0.5) carry a SHA-256 hash for copies with
+  changed file times. Older bases keep their size and time check.
+  `tests/test_snapshot_copy.sh` passed on Linux with 328cd72. The 0.4
+  harness at 62ab312 read and restored a VDI-only tree made by 328cd72.
+  **Portable raw snapshots never run on WHP.**
+  Crash-safe ordering (pending /
   drop records, atomic replace of snapshots.cfg, repair). Tests:
   `tests/test_disk_snap.sh` (ASan/UBSan; raw and VDI bases, every state
   against a model, qemu-img check/compare of the merged VDI, 41 simulated

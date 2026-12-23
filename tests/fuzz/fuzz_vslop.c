@@ -81,6 +81,7 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
     return 1;
 }
 uint64_t host_size(HostFile f) { return fz_file[f].n; }
+int host_file_id(HostFile f, uint64_t id[2]) { (void)f; (void)id; return 0; }   /* no file ids: a reopen compares sizes and headers only */
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     MemFile *m = &fz_file[f];
@@ -328,7 +329,7 @@ static void fz_init_once(void)
     for (uint32_t i = 0; i < FZ_FD_SIZE; i++) fz_tmpl[2][i] = (uint8_t)(i * 5 ^ (i >> 9));
     fz_make_vdi(fz_tmpl[3]);
     hd.h = 0; hd.ssz = 512; hd.nsec = FZ_HD_SIZE / 512; hd.present = 1; hd_geom(&hd);
-    cd.h = 1; cd.ssz = 2048; cd.nsec = FZ_CD_SIZE / 2048; cd.present = 1; cd.ro = 1;
+    cd.h = 1; cd.ssz = 2048; cd.nsec = FZ_CD_SIZE / 2048; cd.present = 1; cd.ro = 1; cd.drive = 1;
     fd_user.h = 2; fd_user.ssz = 512; fd_user.nsec = FZ_FD_SIZE / 512; fd_user.present = 1; fd_geom(&fd_user);
     legacy_devices_register();
 }

@@ -483,8 +483,13 @@ static const char *vdi_child(VdiFind *f, const uint8_t *uuid)
 
 /* A raw image as the bottom level of a chain (vslop's snapshots of a raw
  * disk, disk_snap.h): read-only, checked against what snapshots.cfg
- * recorded when it was frozen (size, and the modification time where the
- * platform tells it). NULL = it does not fit (err says why). */
+ * recorded when it was frozen: the size, and format 2's content hash - the
+ * modification time where the platform tells it is only the fast path
+ * (when it still matches, the file is not read again); when it does not
+ * (a VM folder copied without file times), the whole file is hashed and
+ * compared, so a byte-identical copy passes and any changed byte is
+ * refused. Format 1 (no hash): size and modification time, as before.
+ * NULL = it does not fit (err says why). */
 static Vdi *vdi_raw_chk(const char *path, const DsImage *im, const Vdi *child, char *err, size_t errn)
 {
     HostFile h;
@@ -498,6 +503,22 @@ static Vdi *vdi_raw_chk(const char *path, const DsImage *im, const Vdi *child, c
     if (sz < child->size || (im->size && sz != im->size))
         snprintf(err, errn, "%s: its base image %s has changed size since the snapshot was taken (%llu bytes, recorded %llu);\n"
                  "  the snapshot's data no longer fits it", child->path, path, (unsigned long long)sz, (unsigned long long)im->size), bad = err;
+    else if (im->have_hash && !im->size)   /* a raw base with a hash but no size is malformed; the size also bounds the hash read */
+        snprintf(err, errn, "%s: its base image %s is listed with a content hash but no size; the list is damaged", child->path, path), bad = err;
+    else if (im->have_hash) {
+        int fast = im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt == im->mtime;
+        if (!fast) {   /* the copy case, or no time: hash the whole file */
+            uint8_t got[DSNAP_HASH_LEN];
+            if (!dsnap_hash_file(h, sz, got))
+                snprintf(err, errn, "%s: its base image %s cannot be read to check it against the snapshot;\n"
+                         "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
+                         "  (which needs the original) and start over", child->path, path), bad = err;
+            else if (memcmp(got, im->hash, DSNAP_HASH_LEN))
+                snprintf(err, errn, "%s: its base image %s has been changed since the snapshot was taken (its contents differ from the recorded hash);\n"
+                         "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
+                         "  (which needs the original) and start over", child->path, path), bad = err;
+        }
+    }
     else if (im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt != im->mtime)
         snprintf(err, errn, "%s: its base image %s has been written since the snapshot was taken (its modification time changed);\n"
                  "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
@@ -1054,6 +1075,7 @@ int vdi_push(Disk *d, const char *path, const uint8_t raw_uuid[16], char *err, s
     free(par->freel); par->freel = NULL; par->nfree = 0;
     top->parent = par;
     d->nsec = top->size / d->ssz;
+    vdi_note_ids(d->vdi);
     return 1;
 }
 
@@ -1111,6 +1133,62 @@ int vdi_switch(Disk *d, const char *const *paths, const DsImage *const *ims, int
     }
     for (int j = 0; j < m - k; j++) vdi_free_level(ol[j], 1);   /* the old top and the levels only it used */
     d->nsec = nv[0]->size / d->ssz;
+    vdi_note_ids(d->vdi);
+    return 1;
+}
+
+/* One image of a chain after its drive went away (disk_reopen()). */
+/* Which file each image of the chain is (for vdi_reopen(); its own file
+ * only, not a parent shared with another chain - has_h). */
+void vdi_note_ids(Vdi *top)
+{
+    for (Vdi *v = top; v; v = v->parent)
+        if (v->has_h) { v->fid_ok = host_file_id(v->h, v->fid); v->fsize = host_size(v->h); }
+}
+/* A file found again after its drive went away: can it be read, at both
+ * ends? A drive that is back but not ready (BitLocker still locked, still
+ * mounting) opens or answers late; until then vslop waits (0), and only a
+ * file that reads well is compared with the one that went away. */
+int disk_file_readable(HostFile h)
+{
+    uint8_t b[512];
+    uint64_t sz = host_size(h);
+    int ok = sz >= 512 && host_pread(h, 0, b, 512) && host_pread(h, sz - 512, b, 512);
+    host_io_error();
+    return ok;
+}
+int vdi_reopen(Vdi *v, char *why, size_t n)
+{
+    uint8_t b;
+    int alive = host_pread(v->h, 0, &b, 1);
+    host_io_error();
+    if (alive) return 1;   /* a passing failure: the same handle works again */
+    HostFile h;
+    int ro = 0;
+    if (!v->path || !host_open(&h, v->path, !v->ro, &ro)) return 0;
+    if (!disk_file_readable(h) || (ro && !v->ro)) {
+        host_close(h);
+        snprintf(why, n, "%s is there again but %s yet (a locked drive? unlock it): waiting", v->path,
+                 ro && !v->ro ? "opens only read-only" : "cannot be read");
+        return 0;
+    }
+    uint64_t id[2];
+    int same = 1;
+    if (same && v->fid_ok) same = host_file_id(h, id) && id[0] == v->fid[0] && id[1] == v->fid[1];
+    if (same && v->raw) same = host_size(h) == v->fsize;
+    if (same && !v->raw) {   /* a VDI: the same image, by its UUID */
+        VdiHdr hd;
+        const char *err = NULL;
+        same = vdi_header(h, &hd, &err) == 1 && !err && !memcmp(hd.uuid, v->uuid, 16);
+    }
+    if (!same) {
+        host_close(h);
+        snprintf(why, n, "%s is there again but is not the same image: not used (put the right one back)", v->path);
+        return -1;
+    }
+    host_close(v->h);
+    v->h = h;
+    fprintf(stderr, "vslop: %s opened again (its drive is back)\n", v->path);
     return 1;
 }
 

@@ -228,6 +228,7 @@ $(B)/whp-shim/WinHvPlatform.h:
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
+	python3 tools/pe_swaprun.py $@   # run from swap: survives its drive being pulled (tools/pe_swaprun.py)
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 	@$(if $(MVIRGL),echo "$@: with 3D GPU (virglrenderer OpenGL from $(MINGW_VIRGL_DIR))",echo "$@: without 3D GPU (no virglrenderer in $(MINGW_VIRGL_DIR); see tools/fetch_virglrenderer.sh)")
 
@@ -237,6 +238,7 @@ $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/vs
 	$(WINDRES) -Isrc $(VERSION_CF) src/manager.rc -O coff -o $@
 $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32
+	python3 tools/pe_swaprun.py $@
 
 # The guest agent (docs/GUEST_AGENT.md): runs inside the guest. Linux:
 # static, so one binary runs on any distribution (and in a test initrd);
@@ -246,7 +248,8 @@ AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 $(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
 $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
+	python3 tools/pe_swaprun.py $@
 
 # tools/memlat: memory latency by pointer chasing (tools/memlat/README.md),
 # for the host and for guests (static: runs from a test initramfs). Not in
@@ -274,6 +277,7 @@ test: all
 	python3 tools/vslop_emu.py tests/bootdemo.img
 	python3 tests/test_pic_pit.py
 	python3 tests/test_cmos.py
+	./tests/test_rtc.sh
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
 	./tests/test_select.sh
@@ -305,7 +309,9 @@ test: all
 	./tests/test_virtio_blk.sh
 	./tests/test_virtio_blk_linux.sh
 	./tests/test_drives_linux.sh
+	./tests/test_cdrom_linux.sh
 	./tests/test_pirq_linux.sh
+	./tests/test_rtc_linux.sh
 	./tests/test_ahci.sh
 	./tests/test_ahci_worker.sh
 	./tests/test_usb.sh
@@ -318,6 +324,7 @@ test: all
 	./tests/test_attach.sh
 	./tests/test_close.sh
 	./tests/test_vmwin.sh
+	./tests/test_win_resident.sh
 	./tests/test_version.sh
 	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh
@@ -363,6 +370,7 @@ test: all
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
+	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh

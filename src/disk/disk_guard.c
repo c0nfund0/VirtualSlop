@@ -24,6 +24,8 @@ static uint64_t dg_next_retry, dg_next_look, dg_told_at;
 static int dg_retry_now;         /* resume asked: retry at the next look */
 static int dg_floor_off;         /* resumed below the reserve: no reserve pause until it is met again */
 static int dg_retrying;          /* inside the retry functions */
+static Disk *dg_gone[8];         /* disks whose drive went away: opened again before the retries */
+static int dg_ngone;
 
 /* writes to an in-memory overlay (disk_vdi.c) never reach the host drive */
 static int dg_in_memory(const Disk *d) { return d->vdi && d->vdi->mem; }
@@ -123,8 +125,21 @@ int disk_guard_may_write(Disk *d, uint64_t bytes)
     return 0;
 }
 
+int disk_guard_may_read(void) { return disk_hold != DG_GONE || dg_retrying; }
+
 int disk_guard_failed(Disk *d, int k, int can_hold)
 {
+    if (k == HOST_IO_GONE && g_werror_stop && can_hold) {
+        char t[768];
+        int i;
+        for (i = 0; i < dg_ngone && dg_gone[i] != d; i++) {}
+        if (i == dg_ngone && dg_ngone < (int)(sizeof dg_gone / sizeof dg_gone[0])) dg_gone[dg_ngone++] = d;
+        snprintf(t, sizeof t, "the drive holding %s is not answering (removed or disconnected?): plug it back in "
+                 "(the same drive letter) and the machine resumes by itself within seconds; the guest sees no error",
+                 d->path ? d->path : "the disk image");
+        dg_hold(DG_GONE, d, t);
+        return 1;
+    }
     char vol[512], t[768];
     const char *p = d->path ? d->path : "the disk image";
     host_free_space(p, vol, sizeof vol);
@@ -149,9 +164,34 @@ int disk_guard_failed(Disk *d, int k, int can_hold)
     return 1;
 }
 
+/* Disks whose drive went away: open their files again (disk_reopen()).
+ * 1 = all answer; 0 = not yet (held on; a file that is not the same one
+ * says so). */
+static int dg_reopen_all(void)
+{
+    while (dg_ngone) {
+        char why[768] = "";
+        int r = disk_reopen(dg_gone[0], why, sizeof why);
+        if (r <= 0) {
+            uint64_t now = host_ns();
+            if (why[0] && strcmp(why, dg_msg)) {   /* back but not ready, or a different file: say so, stay held */
+                snprintf(dg_msg, sizeof dg_msg, "%s", why);
+                disk_hold_gen++;
+                fprintf(stderr, "vslop: PAUSED: %s\n", dg_msg);
+                dg_told_at = now;
+            }
+            dg_next_retry = now + DG_RETRY_NS;
+            return 0;
+        }
+        memmove(dg_gone, dg_gone + 1, (size_t)--dg_ngone * sizeof dg_gone[0]);
+    }
+    return 1;
+}
+
 /* Every held command again; the hold ends unless one of them fails anew. */
 static void dg_retry_all(void)
 {
+    if (disk_hold == DG_GONE && !dg_reopen_all()) return;
     int was = disk_hold;
     disk_hold = DG_RUN;
     dg_retrying = 1;
@@ -162,7 +202,9 @@ static void dg_retry_all(void)
     dg_retrying = 0;
     if (disk_hold) return;   /* failed again: dg_hold() set the next try */
     disk_hold_gen++;
-    fprintf(stderr, "vslop: resumed: the held disk write%s went through\n", was == DG_SPACE ? " (below the reserve)" : "");
+    fprintf(stderr, "vslop: resumed: %s\n", was == DG_GONE ? "the drive is back; the held disk commands went through"
+                                           : was == DG_SPACE ? "the held disk write went through (below the reserve)"
+                                           : "the held disk write went through");
 }
 
 void disk_guard_park(void)

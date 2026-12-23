@@ -163,43 +163,181 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   (no virglrenderer), check that `-gpu3d on` boots a guest and refuses 3D
   cleanly (no capset).
 
-## 0.5 - everything on Windows, signed, installed
+## 0.5.0 - a self-contained Windows VM package
 
-- Raw base disks in snapshots.cfg are checked by size and modification
-  time (found in 0.4's format review): a VM folder copied without file
-  times (some zip tools, Linux <-> Windows) refuses its snapshots. A
-  check that survives copying (a hash of the disk's first and last MB
-  with the size, or a stamp file) as a new snapshots.cfg format, the old
-  one still read.
+The owner approved the split into 0.5.0 through 0.8.0 on 2026-12-20.
+
+**Owner's findings on 0.4.3 (2026-12-23), first in 0.5:**
+
+1. **Snapshots with `-gpu3d on` while the guest uses 3D** (a GNOME
+   desktop) are refused: the host GPU's state is not saved. Design first
+   (docs/GPU3D_SNAPSHOTS.md): keep per context the commands that create
+   lasting objects (shaders, states, samplers, surfaces, vertex
+   elements), read every 3D resource's contents back through the
+   renderer, and on load make the contexts and resources again, upload
+   the contents and replay the kept commands; refuse (as now) whatever
+   cannot be replayed. Until then the refusal says what to do and the
+   manager's Snapshot button says why before it is pressed.
+2. **Machine > Load snapshot offers `*.snap` files** but a VM started from
+   its folder (every manager VM) keeps live snapshots as
+   `Snapshots/{uuid}.state` + `.vdi` images named in snapshots.cfg. The
+   menu lists those snapshots by name (as the manager's Snapshots
+   window) and loads the chosen one; the file dialog stays only for
+   `-snapdir` machine snapshots.
+3. **Host key combinations** (follow-up to 0.4.3's `-host-key`): two keys
+   held together as the host key, e.g. `-host-key ralt+rshift`, Right
+   Alt + Right Shift, Left Ctrl + Left Alt; the manager's list offers the
+   common pairs.
+4. **The "freeze" was an unseen pause** (found by the owner 2026-12-23):
+   the host key was Right Shift, so typing a capital P with the right
+   Shift is Host+P and paused the VM; pressing it again resumed. The only
+   sign was " - Paused" in the title bar. Fixes: (a) while paused the VM
+   picture is dimmed with "Paused - HOST+P resumes" drawn over it (both
+   windows, also full screen), and the manager list shows Paused (item 5);
+   (b) a host key that is a typing modifier (Right/Left Shift) gets a
+   warning in the manager and in `-host-key` help, and the default
+   suggestion for it is a combination (item 3); (c) a pause from the
+   keyboard is logged with the key that did it.
+   Seen in the same session, separate and lower: a restore moved
+   IA32_TSC_ADJUST on every CPU ("TSC ADJUST differs: CPU0 0 -->
+   -245217820156. Restoring"); restore the TSC without moving it (WHP's
+   TSC offset, not a TSC write).
+5. **Pause / resume in the manager**: a toolbar button and a menu item
+   (and the right-click menu) for the selected running VM, through the
+   control port's `pause`/`resume`; the list shows "Paused".
+6. **Devices > Insert Guest Tools CD** in the VM window: puts the bundled
+   vslop-tools.iso into the CD drive of the running VM (a CD drive is
+   added at start when the VM has none), with eject; the control port
+   gets `cdrom insert FILE|tools` and `cdrom eject` (media change with
+   the ATAPI unit-attention the guest expects).
+7. **Surviving a removed disk** (2026-12-23: the drive holding the DEV
+   VM's disk was pulled by accident; the VM died, the guest recovered on
+   the next boot). Today a refused *write* is held and the machine pauses
+   (disk_guard.h, -werror stop), but a failed *read* goes to the guest as
+   an error at once, and the retry uses the same file handle, which stays
+   dead after Windows removes the drive. Planned: (a) a read failing with
+   a "device gone" error (ERROR_DEVICE_NOT_CONNECTED, ERROR_NOT_READY,
+   ERROR_FILE_INVALID, ERROR_DEV_NOT_EXIST, ERROR_NO_SUCH_DEVICE; Linux
+   EIO/ENODEV/ENXIO) is held like a write: the command stays busy and the
+   machine pauses with "the drive holding DISK was removed: reconnect it
+   (the machine resumes by itself)"; (b) the retry reopens the image by
+   its path, and only if it is the same file (size, the VDI header's
+   UUIDs, Windows' file ID where the volume keeps it) swaps the handle in;
+   a different file is refused and the machine stays paused; (c) the VM
+   window's pause picture says why (disk, not the host key) and the
+   manager's list shows "Paused: disk removed"; (d) a test that swaps a
+   disk file's handle for a failing one mid-run (Linux: a device-mapper-
+   free stand-in, an fd closed under it) and checks nothing reached the
+   guest as an error.
+
+
+**Planned before 0.4.3 shipped:**
+
+- Bundle the guest tools ISO in the Windows and Linux archives. Keep the
+  standalone ISO and verify that the copies match. Attach it offline.
+- Bundle matching OVMF CODE and VARS files. New VMs get a private variable
+  store. Keep existing firmware paths, UEFI variables and TPM state.
+  Verify the firmware sources, hashes and notices before shipping.
+- In New VM, keep an existing disk in place by default. Offer a move into
+  the VM folder when safe. Never offer it for a VirtualBox `.vbox`.
+  Verify that a failed move or save leaves the original VM usable.
+- Portable raw disk snapshots drafted on `feature/0.5-integration`.
+  Format 2 records a whole-file hash for newly frozen raw bases and
+  checks it when file times change. Format 1 remains readable. VDI-only
+  trees still use format 1. Linux copy and restore passed. Pending on
+  WHP: copy a powered-off VM from Linux without preserving timestamps,
+  verify the disk contents and restore a disk-only snapshot.
+- The guest's clock after a pause, a host sleep or a snapshot load
+  (owner, 2026-12-23: the DEV guest showed 00:59 at 10:02, after the host
+  slept overnight). The guest's system clock stops while the VM does not
+  run and Linux never re-reads the RTC (which was right: 08:02 UTC).
+  vslop already notices and sends the host's time through the agent
+  (docs/GUEST_AGENT.md "Clock"), but a Linux agent installed the default
+  way runs as the desktop user without CAP_SYS_TIME, so it is answered
+  "not allowed" (setcap is an opt-in nothing does), and the guest had no
+  NTP running either. To do: the clock set out of the box - on Linux a
+  small root service for TIME_SET only (as the Windows service below;
+  not setcap on a user-writable binary), installed by `install.sh`; the
+  manager and `agent` saying plainly when the guest's clock could not be
+  set; a test that pauses a guest for minutes and checks its clock after
+  resume. Also found then: (1) vslop sends the time only on an event
+  (resume, stalled polls, a host clock jump), not when an agent
+  connects, so an agent started or given the right later never fixes a
+  clock already behind - send it on HELLO too; (2) the RTC's IRQ 8 never
+  reached the DEV guest on WHP (`/proc/interrupts`: rtc0 0 on every CPU),
+  so `hwclock --hctosys` timed out waiting for the update interrupt
+  (`--directisa`, polling the UIP bit, is the workaround) - find why
+  cmos.c's UIE/alarm interrupt is lost on the I/O APIC path, with a
+  Linux guest test (`hwclock`, an RTC wakealarm).
+  The Linux agent's split (owner, 2026-12-23: "should the agent be
+  system service"): a root systemd service for the clock and shutdown,
+  the per-user agent for clipboard and files (they belong to the
+  desktop session), talking over a local socket only the user's session
+  may use - the same split as the Windows service.
+  Done (feature/0.5-clock): TIME_SET at HELLO and when the Windows host
+  says it woke (`WM_POWERBROADCAST`), the clock-jump check against
+  `QueryUnbiasedInterruptTime`; IRQ 8 found - cmos.c's alarm rang only
+  with every field "don't care", and Linux runs /dev/rtc's update
+  interrupts on an exact alarm (`tests/test_rtc.sh`,
+  `tests/test_rtc_linux.sh`); the Linux clock service
+  (`vslop-agent --clock-service`, docs/GUEST_AGENT.md "Clock service
+  (Linux)"): RTC against the guest's monotonic clock, plus the desktop
+  agent's requests near the RTC's time, so no relay was needed. Open:
+  WHP runs (host sleep, `hwclock --hctosys` on DEV), the manager saying
+  when the clock could not be set, a pause of minutes on WHP.
 - The Windows guest agent as a service (found while building 0.4): the
   part that sets the clock (and shuts down) runs as a small SYSTEM
   service, the desktop part (clipboard, files) talks to it over a local
   pipe, so time sync also works when the desktop user is an
   administrator (UAC strips SeSystemtimePrivilege from their everyday
   token; 0.4's install.ps1 grant helps standard users only).
-- Every user-facing feature run on Windows: the manager's dialogs and
-  imports, background VMs and the Windows service, the close dialog and
-  tray icon, sound, recording (MP4), VNC, extra disks and cards, the
-  virtio drivers in a Windows guest (viostor, NetKVM, vioinput,
-  viogpudo), the guest agent's installer and host-to-guest clipboard.
+
+On a clean Windows host, unpack the release and use the manager to install
+Windows 11 from the user's ISO with Secure Boot and TPM, without downloading
+extra firmware or using the command line. Boot Ubuntu too. Verify a second
+boot, guest tools installation, clock sync, shutdown, disk moves, snapshot
+restore and upgrades of existing VMs on WHP.
+
+## 0.6.0 - storage and networking
+
+- Add an NVMe controller and test the Windows inbox driver.
+- Investigate the Q35/PCIe chipset for future passthrough and hot-plug.
+- Add bandwidth limits per network card.
 - Bridged networking (owner, 2026-12-19): the VM as a machine of its own
   on the host's LAN, with its own MAC and DHCP address. Research first,
   then one backend: on Windows Hyper-V's virtual switch through the Host
   Compute Network (HCN) API is the first candidate (it fits WHP and needs
   no third-party driver); Npcap or a TAP adapter only if HCN cannot do it;
   on Linux a TAP device on a bridge.
+
+On WHP, boot from NVMe, check disk contents after a restart, obtain a
+separate LAN address in bridged mode and measure limits on two cards
+independently. Recheck existing NAT and isolated configurations.
+
+## 0.7.0 - imports and VM management
+
+- Import OVA/OVF appliances and add disks to running VMs.
+- Add groups and tags in the manager.
+- Support running a command through the guest agent, as in
+  `VBoxManage guestcontrol`.
+
+On WHP, boot an imported appliance, verify hot-added disk contents after
+a restart, reopen the library to check groups and tags, and verify guest
+command results and error reporting.
+
+## 0.8.0 - Windows installation, signing and compatibility
+
+- Every user-facing feature run on Windows: the manager's dialogs and
+  imports, background VMs and the Windows service, the close dialog and
+  tray icon, sound, recording (MP4), VNC, extra disks and cards, the
+  virtio drivers in a Windows guest (viostor, NetKVM, vioinput,
+  viogpudo), the guest agent's installer and host-to-guest clipboard.
 - Intel hosts as well as AMD, including nested virtualization.
 - The guest list below passes on Windows, automatically: the self-hosted
   runner on the owner's machine (`whp-bench.yml`) runs it for every
   release candidate.
 - Signed Windows programs (Authenticode; SignPath's open-source programme,
   Certum's open-source certificate, or another option decided then).
-- From the comparison (owner, 2026-12-19): an **NVMe** disk controller
-  (fast, with an inbox Windows driver); the guest agent **running a
-  command** in the guest (as `VBoxManage guestcontrol`); **OVA/OVF
-  import**; **adding disks to a running VM**; **bandwidth limits** per
-  network card; VM **groups and tags** in the manager; a look at the
-  **Q35/PCIe chipset** (the base for PCIe passthrough and hot-plug).
 - An installer: MSI, or a zip with Start-menu entries and an uninstaller.
   Question for the owner (from 0.4's USB menu, 2026-12-20): bundle
   usbipd-win in it? usbipd-win is GPL-3.0 (its COPYING.md; source files
@@ -224,12 +362,12 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
 Guest list: Windows 11 (install from ISO, Secure Boot, TPM), Windows 10,
 Ubuntu, Fedora, Debian, Alpine, FreeDOS.
 
-Done when: AGENTS.md's "Never run on WHP" column is empty for every
-feature shipped in 0.5; the guest list passes on an AMD and an Intel host;
-a fresh Windows user installs from the release page and runs a Windows 11
-VM without a command line.
+Verify the signed installer or packaged programs on a fresh Windows host,
+including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
+for all shipped features. Run the guest list on AMD and Intel hosts and
+publish the benchmark method and results.
 
-## 1.0-rc and 1.0
+## 1.0.0 - release candidates and production stability
 
 - Release candidates (`v1.0.0-rcN`, pre-releases) for anyone on the
   "Release candidates" update channel.
@@ -256,9 +394,30 @@ and both packages install, start a VM and uninstall cleanly in CI.
 
 ## Backlog (found while building 0.4)
 
+- ~~Snapshots with shared folders enabled~~: done in 0.4.3 (live
+  snapshots save the virtio-fs node and handle tables; a file held open
+  after it was deleted is still refused).
 - `vslop -resize` of a dynamic VDI with every block allocated is
   refused (its block map cannot grow in place); a resize that writes a
   new VDI would lift that (owner 2026-12-20: accepted for 0.4).
+
+## 1.1.0 - isolated analysis sessions (owner approved 2026-12-20)
+
+After the 1.0 stability work, add one Manager preset for a disposable
+session (docs/ROADMAP.md, Stage S). Start with networking off. Optionally
+allow one isolated card with local DNS logging and packet capture. Refuse
+redirects, extra cards, host USB devices, shared folders and guest agent
+integration, including clipboard and file transfers.
+
+Use a private working copy of the disk, TPM and UEFI state. Never start
+the original VM if creating the copy fails. Keep logs outside the copy.
+Defer simulated services, automated reports and multi-VM orchestration.
+
+Acceptance on WHP with a benign guest: verify the restrictions, change
+a test file and restart the session from the unchanged baseline. Repeat
+after an interrupted run. Verify that only the requested logs and
+captures persist. Require independent containment review before
+recommending the preset for untrusted workloads.
 
 ## After 1.0 (from the comparison, owner 2026-12-19)
 
@@ -274,6 +433,7 @@ WHP allows).
 
 ## Not in 1.0
 
-Said openly so nobody waits for them: 3D acceleration in the guest, macOS
+Said openly so nobody waits for them: 3D for Windows guests (0.4.3's
+`-gpu3d` serves Linux guests' OpenGL through Mesa's virgl driver), macOS
 hosts, live migration between hosts, and disk formats other than raw
 images and VirtualBox `.vdi` (qcow2, vhdx).

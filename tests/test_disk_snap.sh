@@ -17,7 +17,11 @@
 #  4. safety: a frozen base opened directly gets its writes in memory; a
 #     changed raw base and a missing image are refused; a running VM (its
 #     image locked) refuses every operation; -compact refuses a frozen base;
-#     an empty or missing VM folder is refused with exit status 1.
+#     an empty or missing VM folder is refused with exit status 1. Format 2
+#     (0.5): a raw base's identity is its SHA-256 - a byte-identical copy of
+#     the VM folder with new file times and a time-only change pass, one
+#     changed byte in the middle (with a new time) is refused; a legacy
+#     format 1 file keeps the old time check.
 #  4b. a VM folder whose snapshots.cfg names files outside it (SECURITY.md
 #     AUD-02, AUD-03) is refused, by -hda and by the operations; a disk
 #     vm.cfg names outside the folder (imported in place) still works.
@@ -84,6 +88,18 @@ for kind in raw vdi; do
     V=vm-$kind
     mkvm $V $kind
     q $T snap $V take S1 -note 'first\nsecond line'
+    # the format written: 2 only when a raw base carries a content hash;
+    # a VDI-only tree stays format 1, so a 0.4 vslop reads it unchanged
+    if [ $kind = raw ]; then
+        grep -q '^format = 2' $V/snapshots.cfg || fail "raw tree is not format 2"
+        awk -F, '/^image = / && NF != 8 {exit 1}' $V/snapshots.cfg || fail "raw: an image line without the hash field"
+        grep -qE '^image = 1,0,raw,\{[^}]*\},[0-9]+,[0-9]+,[0-9a-f]{64},' $V/snapshots.cfg || fail "raw: the base has no content hash"
+        q $T tree $V/snapshots.cfg                     # format 2 round-trips
+    else
+        grep -q '^format = 1' $V/snapshots.cfg || fail "VDI-only tree is not format 1"
+        awk -F, '/^image = / && NF != 7 {exit 1}' $V/snapshots.cfg || fail "VDI-only: an image line with a hash field"
+        q $T tree $V/snapshots.cfg                     # re-reads as 0.4 does, round-trips
+    fi
     cp $V/m0 $V/m1; q $T write $V $V/m1 1
     q $T snap $V take S2
     cp $V/m1 $V/m2; q $T write $V $V/m2 2; q $T read $V $V/m2
@@ -148,9 +164,27 @@ q $T snap s take S1
 cp s/m0 s/m1; q $T write s s/m1 21
 [ "$($T open s/disk.img 2>>log)" = memory ] || fail "a frozen raw base opened for writing"
 [ "$($T open "$($T current s 2>/dev/null)" 2>>log)" = file ] || fail "the current image is not writable"
+# format 2 (0.5): the raw base's identity is its content hash, so a VM folder
+# copied byte-identically with new file times still works, and a time-only
+# change on the file itself is fine; a real byte change - one byte in the
+# middle, with a new time - is refused
+rm -rf s-copy; cp -r s s-copy; find s-copy -exec touch {} +
+q $T read s-copy s/m1                             # the copied folder, new times
 chmod u+w s/disk.img; touch -d '2001-01-01' s/disk.img; chmod a-w s/disk.img
-qn $T read s s/m1                                 # the base was changed
-grep -q "has been written since the snapshot" log || fail "no message for a changed base"
+q $T read s s/m1                                  # only the time changed: still fine
+chmod u+w s/disk.img; printf 'X' | dd of=s/disk.img bs=1 seek=4194304 conv=notrunc 2>/dev/null; touch -d '2001-01-01' s/disk.img; chmod a-w s/disk.img
+qn $T read s s/m1                                 # one byte in the middle changed
+grep -q "contents differ from the recorded hash" log || fail "no message for a changed base"
+rm -rf s-copy
+# legacy format 1: the old size+time check, unchanged - a time-only change
+# on a file without a hash is still refused
+mkvm s1f raw; q $T snap s1f take S1
+cp s1f/m0 s1f/m1; q $T write s1f s1f/m1 22
+sed -i 's/^format = 2$/format = 1/; s/^\(image = [0-9]*,[0-9]*,[a-z]*,{[^}]*},[0-9]*,[0-9]*\),[0-9a-f-]*,/\1,/' s1f/snapshots.cfg
+q $T tree s1f/snapshots.cfg                       # format 1 still reads
+chmod u+w s1f/disk.img; touch -d '2001-01-01' s1f/disk.img; chmod a-w s1f/disk.img
+qn $T read s1f s1f/m1
+grep -q "has been written since the snapshot" log || fail "legacy format 1: no message for a changed base"
 mkvm s raw; q $T snap s take S1
 mv "$($T current s 2>/dev/null)" s/gone.vdi
 qn $T read s s/m0
@@ -211,7 +245,7 @@ f = open(p, "r+b"); f.seek(0x1A8)
 u = bytes.fromhex("99999999222243338444555555555555")
 f.write(u[3::-1] + u[5:3:-1] + u[7:5:-1] + u[8:]); f.close()
 PY
-sed -i "s|^current|image = 9,0,raw,$X,0,0,$SEC\ncurrent|" a/snapshots.cfg
+sed -i "s|^current|image = 9,0,raw,$X,0,0,-,$SEC\ncurrent|" a/snapshots.cfg
 : >log; qn $T open "$cur"
 qn $T snap a list
 grep -q "a raw image must be one of the 'disk' lines" log || fail "an extra raw entry was not refused"
@@ -262,7 +296,28 @@ good >g.cfg; q $T tree g.cfg
 bad() { printf "$1" >b.cfg; if $T tree b.cfg >>log 2>&1; then fail "accepted: $2"; fi; }
 bad '' "an empty file"
 bad 'disk = d.img\n' "no format line"
-bad 'format = 2\n' "a newer format"
+bad 'format = 3\n' "a newer format"
+# format 2 (0.5): the 8th field of an image line - a raw base's content hash
+H64=$(printf 'abcdef0123456789%.0s' 1 2 3 4)      # 64 lowercase hex
+HU64=$(printf '%s' "$H64" | tr 'a-f' 'A-F')
+HZ64=$(printf 'g%.0s' $(seq 64))
+good2() { printf 'format = 2\ndisk = d.img\nimage = 1,0,raw,%s,10,0,%s,d.img\nimage = 2,1,vdi,%s,0,0,-,Snapshots/%s.vdi\ncurrent = 1\ntop = 2\n\nsnapshot = 1\nparent = 0\nname = "  spaced  "\nnote = a\nnote = " "\nnote = b\nimages = 1\n' $U $H64 $W $W; }
+good2 >g2.cfg; q $T tree g2.cfg                   # format 2 with a hash round-trips
+good3() { printf 'format = 2\ndisk = d.img\nimage = 1,0,raw,%s,10,0,-,d.img\ntop = 1\n' $U; }
+good3 >g3.cfg; q $T tree g3.cfg                   # "-": no hash (a format-1 base carried over, or pending)
+bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,d.img\ntop = 1\n" "format 2 without the hash field"
+bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,0123,d.img\ntop = 1\n" "a short hash"
+bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,$HU64,d.img\ntop = 1\n" "an uppercase hash"
+bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,$HZ64,d.img\ntop = 1\n" "a non-hex hash"
+bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,$H64,d.img\nimage = 2,1,vdi,$W,0,0,$H64,e\ntop = 2\n" "a vdi image with a hash"
+# SHA-256 known-answer tests (FIPS 180-4 vectors) and agreement with sha256sum
+printf 'abc' >kat3; [ "$($T hash kat3)" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] || fail "SHA-256 KAT: abc"
+: >kat0; [ "$($T hash kat0)" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] || fail "SHA-256 KAT: empty"
+printf 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq' >kat448
+[ "$($T hash kat448)" = 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1 ] || fail "SHA-256 KAT: 448-bit"
+head -c 5000000 /dev/urandom >katr
+[ "$($T hash katr)" = "$(sha256sum katr | cut -d' ' -f1)" ] || fail "SHA-256 vs sha256sum"
+rm -f kat3 kat0 kat448 katr
 bad 'format = 1\ndisk = d.img\nimage = 1,0,raw,{x},10,0,d.img\ntop = 1\n' "a bad UUID"
 bad "format = 1\ndisk = d.img\nimage = 1,2,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ntop = 1\n" "a loop"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 1,0,raw,$W,0,0,d.img\ntop = 1\n" "an id twice"

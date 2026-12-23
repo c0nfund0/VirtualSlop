@@ -403,6 +403,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     int argc = *argcp;
     char **argv = *argvp;
     if (argc > 1 && !strcmp(argv[1], "-snapshot")) return dsnap_main(argc - 2, argv + 2);   /* disk snapshots: a command, not a VM */
+    if (p->guest_tools_default) vm_opts.tools_default = p->guest_tools_default();
     if (cfg_file) {   /* save state: a "Saved state" snapshot to resume (disk/disk_snap.h) */
         char *rp = NULL, rfile[40], rmsg[900];
         uint32_t rsnap = 0;

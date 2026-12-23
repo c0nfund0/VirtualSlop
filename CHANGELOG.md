@@ -16,6 +16,60 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- A pulled or disconnected drive no longer kills the VM. When the drive
+  holding a disk image goes away, the guest's reads and writes to it are
+  held and the machine pauses ("the drive holding X is not answering").
+  Plug the drive back in and vslop opens the image again by its path and
+  the machine goes on by itself; the guest sees no error. It waits until
+  the image reads again (a BitLocker drive is back before it is unlocked),
+  and a different file found at that path is not used. vslop.exe and
+  vslop-manager.exe keep their whole program in memory, so they run on
+  when the drive they were started from is pulled (USB disks included,
+  not only drives Windows calls removable), and a crash of either now
+  leaves a line in `%LOCALAPPDATA%\vslop\crash.log`.
+- A paused VM's window is shaded dark with a large pause mark and "Click
+  the mark or press HOST+P to resume" (or, when a disk's drive is gone,
+  "Plug the drive back in"), so a pause is not mistaken for a hang; a
+  click on the mark resumes.
+- More host keys: `-host-key win` (the Windows key: the window takes it
+  before Windows does while it has the focus, so Win+P is vslop's) and
+  `-host-key ralt+rshift` (AltGr and Right Shift held together; each alone
+  still types in the guest). Host+W and Input > Send the Windows key give
+  the guest a Windows key. `rshift` gets a warning: a capital letter typed
+  with it runs a shortcut.
+- Linux guest tools: a clock service (`vslop-clock.service`, a root copy
+  of the agent run as `vslop-agent --clock-service`, installed by
+  `install.sh` where systemd runs; `--no-clock` skips it). It moves the
+  guest's clock on after the VM stood still (a pause, the host asleep, a
+  snapshot load), measured against the RTC, also with no one logged in,
+  and sets the host's time for the desktop agent when it is within 3 s
+  of the RTC. No port, no network, only the right to set the clock.
+- Changing the CD while the VM runs: the VM window's Devices > Insert
+  Guest Tools CD and Eject CD, and the control port's `cdrom`, `cdrom
+  insert tools|FILE.iso` and `cdrom eject`. The guest sees the change as
+  from a real drive (unit attention, media events, "no medium"). Needs a
+  CD drive from the start (`-cdrom` or `-guest-tools`).
+- vslop-manager: **Pause** / **Resume** for the selected running VM, on
+  the toolbar and in the VM list's right-click menu (the control port's
+  `pause`/`resume`); the list shows "paused", also for a pause made in
+  the VM window.
+
+### Fixed
+- The RTC's alarm rang only when every field was "don't care", so a
+  Linux guest never got an RTC interrupt (`/proc/interrupts`: rtc0 0) and
+  `hwclock --hctosys` timed out waiting for the clock tick: Linux runs
+  /dev/rtc's update interrupts on the alarm. The alarm now compares the
+  hours, minutes and seconds (BCD or binary, 12 h with the PM bit, which
+  the hour register now also shows), and rings for a second a late poll
+  skipped.
+- The guest's clock after the host slept: vslop also sends the host's
+  time when a guest agent connects (a restarted agent fixed nothing
+  before), when the Windows host reports it woke, and measures a host
+  clock jump against a clock that stops during sleep.
+
+## [0.4.3]
+
+### Added
 - The VM window's host key can be another key than Right Ctrl, for
   laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
   (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The

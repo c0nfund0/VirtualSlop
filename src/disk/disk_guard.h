@@ -19,6 +19,14 @@
  *                         the same way, and resume by itself once there is
  *                         MB free again.
  *
+ * A drive that goes away (pulled, powered off, a share disconnected:
+ * HOST_IO_GONE) holds reads too (disk_read_hold(), 0.5): the machine
+ * pauses with "the drive holding X is not answering", and each retry first
+ * opens the disk's files again by their paths (disk_reopen(): only the
+ * same files), so plugging the drive back in lets the machine go on as if
+ * nothing happened. Why: the owner's drive with the VM, vslop and the
+ * manager on it was pulled by accident (2026-12-23); the VM died.
+ *
  * Why: the owner's host drive filled up, vslop handed the guest write
  * errors in the middle of its writes and the guest's file system needed a
  * repair (2026-12-18).
@@ -44,7 +52,7 @@
 #include "core/base.h"
 #include "bios/bios_disk.h"
 
-enum { DG_RUN, DG_FULL, DG_ERROR, DG_SPACE };   /* disk_hold: running, or why held */
+enum { DG_RUN, DG_FULL, DG_ERROR, DG_SPACE, DG_GONE };   /* disk_hold: running, or why held */
 extern int g_werror_stop;                /* -werror: 1 stop (default), 0 report */
 extern uint64_t g_disk_reserve;          /* -disk-reserve, bytes; 0 = off */
 extern volatile int disk_hold;           /* DG_*; written under the lock, read anywhere */
@@ -65,9 +73,13 @@ void disk_hold_register(void (*retry)(void));
  * write, hold (the machine is held already, or the drive is below the
  * reserve: then this starts the hold). */
 int disk_guard_may_write(Disk *d, uint64_t bytes);
+/* Before a holdable read: 0 = hold it (the machine is held because a drive
+ * went away; nothing is read until it is back). */
+int disk_guard_may_read(void);
 /* The host refused a write to d (host_io_error() kind k). can_hold: the
  * caller can hold the command. 1 = hold it now (-werror stop, the machine
- * is pausing); 0 = the guest gets the error (said on the console). */
+ * is pausing); 0 = the guest gets the error (said on the console). Also for
+ * a read that failed with HOST_IO_GONE (disk_read_hold()). */
 int disk_guard_failed(Disk *d, int k, int can_hold);
 
 /* CPU 0, lock held, parked (ctl_cpu0_point()): retry when due. */

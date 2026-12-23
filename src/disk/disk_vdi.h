@@ -141,7 +141,12 @@ typedef struct Vdi {
     uint64_t size, mem_used;
     uint32_t type, nblocks, nalloc, bsize, extra, off_map, off_data;
     uint8_t uuid[16], modify[16], link[16], pmodify[16];
+    uint64_t fid[2], fsize; int fid_ok;   /* which file h is (disk_note_ids()); fsize: a raw base's size */
 } Vdi;
+/* disk_reopen()'s part for one image of a chain: see bios_disk.h. */
+void vdi_note_ids(Vdi *top);
+int disk_file_readable(HostFile h);
+int vdi_reopen(Vdi *v, char *why, size_t n);
 extern const char *vdi_snapshot;
 extern int vdi_snapshot_used;
 void vdi_release_all(void);

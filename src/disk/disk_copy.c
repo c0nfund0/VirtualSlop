@@ -279,7 +279,9 @@ static int dc_link_build(const DcPlan *p, char *err, size_t errn)
             if (memcmp(pu, I->uuid, 16)) { ok = dc_fail(err, errn, "%s is not the image %s lists (its UUID differs)", abs, DSNAP_FILE); break; }
         }
         DsImage *b = &img[2 * nd], *o = &img[2 * nd + 1];
-        b->id = 2 * nd + 1; b->parent = 0; b->raw = I->raw; memcpy(b->uuid, I->uuid, 16); b->size = I->size; b->mtime = I->mtime; b->path = abs;
+        b->id = 2 * nd + 1; b->parent = 0; b->raw = I->raw; memcpy(b->uuid, I->uuid, 16); b->size = I->size; b->mtime = I->mtime;
+        memcpy(b->hash, I->hash, DSNAP_HASH_LEN); b->have_hash = I->have_hash;   /* the clone names the source's file: same content, same identity */
+        b->path = abs;
         o->id = 2 * nd + 2; o->parent = b->id;
         char u[40], rel[64];
         if (!vdi_uuid_new(o->uuid)) { ok = dc_fail(err, errn, "no random numbers from the host"); break; }

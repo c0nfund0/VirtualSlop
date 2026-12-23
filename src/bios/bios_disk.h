@@ -15,6 +15,10 @@ typedef struct {
     char *path;        /* the file written (a VDI chain's top image), for messages and free space */
     uint64_t fs_at, fs_bytes;   /* -disk-reserve: when free space was last looked at, bytes written since */
     int serial;        /* the number in its serial (VSLOP-HD-0002...): 0 = 1, hd's; -drive's extras count on */
+    /* a raw image's file, to know it again after its drive went away (disk_reopen()) */
+    uint64_t fid[2], fsize; int fid_ok;
+    int drive;         /* cd, tools_cd: the machine has this CD drive (it stays when its disc is taken out) */
+    unsigned media_gen;   /* cd, tools_cd: +1 at each change of disc (cd_media_swap()); ATAPI's unit attention */
 } Disk;
 extern Disk hd, fd_user, fd, cd;
 extern Disk tools_cd;
@@ -46,6 +50,19 @@ int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
  * disk_hold_register(). */
 #define DISK_HOLD (-1)
 int disk_write_hold(Disk *d, uint64_t lba, uint32_t cnt, const uint8_t *buf);
+/* A guest read a device can hold (0.5): as disk_write_hold(), held only when
+ * the drive holding the image went away (HOST_IO_GONE) - the machine pauses
+ * until it is back; any other failed read is the guest's error as before. */
+int disk_read_hold(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf);
+/* After d's files are open or its chain changed: note which files they are
+ * (host_file_id(), sizes), for disk_reopen(). */
+void disk_note_ids(Disk *d);
+/* The drive holding d went away and the machine is held: every file of d
+ * that no longer answers is opened again by its path - only if it is the
+ * same file (its id, a raw image's size, a VDI's UUID). 1 = all answer
+ * now; 0 = not there yet (stay held, try later); -1 = another file is
+ * there now (why says so; stay held). Lock held. */
+int disk_reopen(Disk *d, char *why, size_t n);
 /* TRIM: give sectors [lba, lba+cnt) back to the host where the image can
  * (raw: punched holes; VDI: whole blocks of the top image). Contents of the
  * range are undefined afterwards but read the same each time. 0 = range
@@ -59,6 +76,20 @@ extern int last13;
 void fail(Regs *r, int code);
 void okr(Regs *r);
 void int13(Regs *r);
+/* Changing the disc of a CD drive while the machine runs (0.5: control
+ * port `cdrom`, the window's Devices > Insert Guest Tools CD). Only cd
+ * and tools_cd: the drives made at start (cd->drive); none is added later.
+ * cd_media_open(): the image at path, opened read-only as a raw 2048-byte
+ * sector image (as -cdrom's, without VirtualBox images, whose reader
+ * cannot be closed again) into *nd, no lock needed; 0 with why in err.
+ * cd_media_swap(): the machine lock held: *nd (NULL: no disc) goes into
+ * drive d and d's old disc comes back in *old (old->present 0: none) for
+ * the caller to close with cd_media_close() after letting go of the lock;
+ * the ATAPI drive reports the change (dev_ata.c). 0 = refused (d is no
+ * CD drive, or holds a VirtualBox image). */
+int cd_media_open(Disk *nd, const char *path, char *err, size_t errn);
+int cd_media_swap(Disk *d, const Disk *nd, Disk *old);
+void cd_media_close(Disk *old);
 void snap_save_disks(SnapBuf *out);
 int snap_load_disks(SnapRd *r, int apply);
 

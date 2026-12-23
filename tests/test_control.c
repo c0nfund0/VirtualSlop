@@ -11,8 +11,24 @@
  *   test_control PNGFILE    writes the "screen" reply's PNG there for
  *                           tests/test_control.sh to check
  */
+#define STUB_OWN_FILES   /* real files: the cdrom tests' discs */
 #include "control_stub.h"
 #include "version.h"   /* VSLOP_VERSION_NUM: the version command */
+#include <fcntl.h>
+#include <sys/stat.h>
+int host_open(HostFile *f, const char *path, int rw, int *ro)
+{
+    *ro = 0;
+    int fd = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    if (fd < 0) return 0;
+    *f = fd;
+    return 1;
+}
+uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
+void host_close(HostFile f) { close(f); }
+int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -798,6 +814,152 @@ static void test_serial(void)
     com1_tx_room = NULL;
 }
 
+/* ---- cdrom: the disc changes while the machine runs (0.5), seen by the
+ * guest's ATAPI driver on the IDE secondary channel, programmed I/O */
+static void cd_file(const char *path, uint32_t secs, uint8_t fill)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!f) die("cannot write %s", path);
+    uint8_t b[2048];
+    memset(b, fill, sizeof b);
+    for (uint32_t i = 0; i < secs; i++) fwrite(b, 1, sizeof b, f);
+    fclose(f);
+}
+/* One PACKET command to the secondary master: status after it; up to n
+ * bytes of its data into out (*got: how many came). */
+static uint8_t atapi_pio(const uint8_t pk[12], uint8_t *out, uint32_t n, uint32_t *got)
+{
+    LOCK();
+    bus_out(0x176, 1, 0xA0);              /* master */
+    bus_out(0x174, 1, 0x00); bus_out(0x175, 1, 0x80);   /* byte count limit 32 KB */
+    bus_out(0x171, 1, 0);                 /* PIO */
+    bus_out(0x177, 1, 0xA0);              /* PACKET */
+    for (int i = 0; i < 6; i++) bus_out(0x170, 2, (uint32_t)pk[2 * i] | (uint32_t)pk[2 * i + 1] << 8);
+    uint32_t k = 0;
+    uint8_t st = (uint8_t)bus_in(0x177, 1);
+    for (int guard = 0; (st & ATA_DRQ) && guard < 64; guard++) {
+        uint32_t cnt = bus_in(0x174, 1) | bus_in(0x175, 1) << 8;
+        for (uint32_t i = 0; i < cnt; i += 2) {
+            uint32_t w = bus_in(0x170, 2);
+            if (k + 1 < n) { out[k] = (uint8_t)w; out[k + 1] = (uint8_t)(w >> 8); }
+            k += 2;
+        }
+        st = (uint8_t)bus_in(0x177, 1);
+    }
+    UNLOCK();
+    if (got) *got = k;
+    return st;
+}
+static uint8_t atapi_sense(uint8_t *asc)
+{
+    uint8_t pk[12] = { 0x03, 0, 0, 0, 18 }, r[18] = { 0 };
+    atapi_pio(pk, r, sizeof r, NULL);
+    *asc = r[12];
+    return r[2] & 0x0F;
+}
+static void test_cdrom(const char *dir)
+{
+    char a[600], t[600], bad[600];
+    snprintf(a, sizeof a, "%s/disc-a.iso", dir);
+    snprintf(t, sizeof t, "%s/tools.iso", dir);
+    snprintf(bad, sizeof bad, "%s/empty.iso", dir);
+    cd_file(a, 16, 0xAA);
+    cd_file(t, 32, 0x77);
+    cd_file(bad, 0, 0);
+    const char *r = cmd("cdrom");
+    CHECK(starts(r, "ERR"), "cdrom without a CD drive: %s", r);
+    r = cmd("cdrom insert tools");
+    CHECK(starts(r, "ERR") && strstr(r, "no CD drive"), "insert without a drive refused (none is added): %s", r);
+    /* a machine started with -cdrom disc-a.iso */
+    if (!disk_open(&cd, a, 0, 2048)) die("open %s", a);
+    cd.drive = 1;
+    const char *snapdir0 = g_snapdir;
+    g_snapdir = dir;
+    vm_opts.tools_default = t;
+    LOCK(); ata_reset(); UNLOCK();
+    uint8_t tur[12] = { 0x00 }, cap[12] = { 0x25 }, rd[12] = { 0x28, 0, 0, 0, 0, 1, 0, 0, 1 };
+    uint8_t gesn[12] = { 0x4A, 1, 0, 0, 0x10, 0, 0, 0, 8 }, inq[12] = { 0x12, 0, 0, 0, 36 };
+    uint8_t buf[4096], asc = 0;
+    uint32_t got = 0;
+    CHECK(!(atapi_pio(tur, buf, 0, NULL) & ATA_ERR), "TEST UNIT READY with the disc from start: no unit attention");
+    CHECK(starts(cmd("cdrom"), "OK cdrom disc-a.iso"), "cdrom shows the disc: %s", stub_out);
+    /* eject */
+    r = cmd("cdrom eject");
+    CHECK(starts(r, "OK") && strstr(r, "empty now"), "eject: %s", r);
+    CHECK(starts(cmd("cdrom"), "OK cdrom empty"), "cdrom after eject: %s", stub_out);
+    CHECK(atapi_pio(inq, buf, sizeof buf, &got) == ATA_IDLE && got >= 36, "INQUIRY is not held back by the unit attention");
+    CHECK(atapi_pio(gesn, buf, sizeof buf, &got) == ATA_IDLE && (buf[4] & 0x0F) == 3 && !(buf[5] & 2), "GESN: MediaRemoval, no medium");
+    CHECK(atapi_pio(gesn, buf, sizeof buf, &got) == ATA_IDLE && (buf[4] & 0x0F) == 0, "GESN: the event once");
+    CHECK(atapi_pio(tur, buf, 0, NULL) & ATA_ERR, "TEST UNIT READY after the change fails");
+    CHECK(atapi_sense(&asc) == 6 && asc == 0x28, "UNIT ATTENTION, medium may have changed (%x)", asc);
+    CHECK(atapi_pio(tur, buf, 0, NULL) & ATA_ERR, "TEST UNIT READY with no disc fails");
+    CHECK(atapi_sense(&asc) == 2 && asc == 0x3A, "NOT READY, medium not present (%x)", asc);
+    CHECK(atapi_pio(rd, buf, sizeof buf, &got) & ATA_ERR, "READ with no disc fails");
+    CHECK(atapi_sense(&asc) == 2 && asc == 0x3A, "READ: medium not present");
+    r = cmd("cdrom eject");
+    CHECK(starts(r, "OK") && strstr(r, "was empty"), "eject twice: %s", r);
+    /* the bundled tools disc */
+    r = cmd("cdrom insert tools");
+    CHECK(starts(r, "OK") && strstr(r, "tools.iso"), "insert tools: %s", r);
+    CHECK(atapi_pio(gesn, buf, sizeof buf, &got) == ATA_IDLE && (buf[4] & 0x0F) == 2 && (buf[5] & 2), "GESN: NewMedia, medium present");
+    CHECK(atapi_pio(cap, buf, sizeof buf, &got) & ATA_ERR, "the first media command gets the unit attention");
+    CHECK(atapi_sense(&asc) == 6 && asc == 0x28, "unit attention after insert");
+    CHECK(!(atapi_pio(cap, buf, sizeof buf, &got) & ATA_ERR) && got == 8 && buf[3] == 31, "READ CAPACITY: the new disc's 32 sectors");
+    CHECK(!(atapi_pio(rd, buf, sizeof buf, &got) & ATA_ERR) && got == 2048 && buf[0] == 0x77 && buf[2047] == 0x77, "READ: the new disc's bytes");
+    /* a file by name: a bare .iso name in the folder only */
+    r = cmd("cdrom insert disc-a.iso");
+    CHECK(starts(r, "OK") && strstr(r, "disc-a.iso"), "insert FILE: %s", r);
+    CHECK(atapi_pio(tur, buf, 0, NULL) & ATA_ERR, "a disc swapped for another: unit attention");
+    CHECK(atapi_sense(&asc) == 6 && asc == 0x28, "unit attention after a swap");
+    CHECK(!(atapi_pio(rd, buf, sizeof buf, &got) & ATA_ERR) && buf[0] == 0xAA, "READ: disc-a's bytes");
+    static const char *const refused[] = {
+        "cdrom insert ../disc-a.iso", "cdrom insert /etc/passwd", "cdrom insert disc-a.img", "cdrom insert .iso",
+        "cdrom insert sub/disc-a.iso", "cdrom insert ..\\disc-a.iso", "cdrom insert", "cdrom insert a.iso b",
+        "cdrom eject now", "cdrom open", "cdrom insert CON.iso",
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        r = cmd(refused[i]);
+        CHECK(starts(r, "ERR"), "refused: %s -> %s", refused[i], r);
+    }
+    r = cmd("cdrom insert missing.iso");
+    CHECK(starts(r, "ERR") && starts(cmd("cdrom"), "OK cdrom disc-a.iso"), "a file that is not there: the disc stays");
+    r = cmd("cdrom insert empty.iso");
+    CHECK(starts(r, "ERR") && strstr(cmd("cdrom insert empty.iso"), "smaller than one"), "an empty file is no disc");
+    CHECK(!(atapi_pio(tur, buf, 0, NULL) & ATA_ERR), "refused inserts changed nothing the guest sees");
+    vm_opts.tools_default = NULL;
+    r = cmd("cdrom insert tools");
+    CHECK(starts(r, "ERR"), "no bundled tools disc: %s", r);
+    /* a disc change in the middle of a PIO read: the rest is not read from the new disc */
+    {
+        uint8_t big[12] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 16 };   /* 32 KB: two 16 KB pieces at limit 0x4000 */
+        LOCK();
+        bus_out(0x176, 1, 0xA0); bus_out(0x174, 1, 0x00); bus_out(0x175, 1, 0x40); bus_out(0x171, 1, 0); bus_out(0x177, 1, 0xA0);
+        for (int i = 0; i < 6; i++) bus_out(0x170, 2, (uint32_t)big[2 * i] | (uint32_t)big[2 * i + 1] << 8);
+        uint32_t cnt = bus_in(0x174, 1) | bus_in(0x175, 1) << 8;
+        UNLOCK();
+        CHECK((bus_in(0x177, 1) & ATA_DRQ) && cnt == 0x4000, "first piece ready (%u)", cnt);
+        vm_opts.tools_default = t;
+        CHECK(starts(cmd("cdrom insert tools"), "OK"), "swap in the middle");
+        LOCK();
+        for (uint32_t i = 0; i < cnt; i += 2) bus_in(0x170, 2);
+        uint8_t st = (uint8_t)bus_in(0x177, 1);
+        UNLOCK();
+        CHECK((st & ATA_ERR) && !(st & ATA_DRQ), "the transfer stops with an error (status %02x)", st);
+        CHECK(atapi_sense(&asc) == 6 && asc == 0x28, "... a unit attention");
+    }
+    LOCK();
+    Disk old;
+    cd_media_swap(&cd, NULL, &old);
+    cd.drive = 0;
+    ata_reset();
+    UNLOCK();
+    cd_media_close(&old);
+    g_snapdir = snapdir0;
+    vm_opts.tools_default = NULL;
+    remove(a); remove(t); remove(bad);
+}
+
 int main(int argc, char **argv)
 {
     stub_machine(1);   /* with the xHCI controller, so the tablet exists; g_usb switched per test */
@@ -817,6 +979,15 @@ int main(int argc, char **argv)
     test_crashed();
     test_snap_load_quiesce();
     test_serial();
+    {
+        char dir[512] = ".";
+        if (argc > 1) {
+            snprintf(dir, sizeof dir, "%s", argv[1]);
+            char *sl = strrchr(dir, '/');
+            if (sl) *sl = 0; else snprintf(dir, sizeof dir, ".");
+        }
+        test_cdrom(dir);
+    }
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

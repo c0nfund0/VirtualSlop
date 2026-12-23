@@ -22,6 +22,7 @@ void die(const char *fmt, ...) { (void)fmt; abort(); }
 int host_open(HostFile *f, const char *path, int rw, int *ro) { (void)f; (void)path; (void)rw; *ro = 0; return 0; }
 void host_close(HostFile f) { (void)f; }
 uint64_t host_size(HostFile f) { (void)f; return 0; }
+int host_file_id(HostFile f, uint64_t id[2]) { (void)f; (void)id; return 0; }   /* no file ids: a reopen compares sizes and headers only */
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
 int host_path_exists(const char *path) { (void)path; return 0; }
 

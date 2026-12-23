@@ -204,25 +204,37 @@ uint64_t host_size(HostFile f)
     return (uint64_t)st.st_size;
 }
 int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
+static int host_ioerr_set(int e);
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     uint8_t *p = buf;
     while (n) {
         ssize_t k = pread(f, p, n, (off_t)off);
         if (k < 0 && errno == EINTR) continue;
-        if (k <= 0) return 0;
+        if (k < 0) return host_ioerr_set(errno);
+        if (k == 0) return host_ioerr_set(0);   /* past the end */
         p += k; off += (uint64_t)k; n -= (uint32_t)k;
     }
     return 1;
 }
 /* host_io_error(): the kind of the last failure on this thread (the device
  * lock serialises disk writes today, but the UEFI store and the snapshot
- * writer may run elsewhere) */
+ * writer may run elsewhere). EIO, ENODEV, ENXIO, ESTALE, ENOTCONN: the
+ * drive or share went away (a pulled USB disk gives EIO). */
 static __thread int host_ioerr;
 static int host_ioerr_set(int e)
 {
-    host_ioerr = (e == ENOSPC || e == EDQUOT || e == EFBIG) ? HOST_IO_FULL : HOST_IO_OTHER;
+    host_ioerr = (e == ENOSPC || e == EDQUOT || e == EFBIG) ? HOST_IO_FULL
+               : (e == EIO || e == ENODEV || e == ENXIO || e == ESTALE || e == ENOTCONN) ? HOST_IO_GONE : HOST_IO_OTHER;
     return 0;
+}
+int host_file_id(HostFile f, uint64_t id[2])
+{
+    struct stat st;
+    if (fstat(f, &st) != 0) return 0;
+    id[0] = 0;   /* st_dev can change when the drive comes back */
+    id[1] = (uint64_t)st.st_ino;
+    return 1;
 }
 int host_io_error(void) { int e = host_ioerr; host_ioerr = HOST_IO_OK; return e; }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
@@ -1839,6 +1851,7 @@ static int kvm_option(int argc, char **argv, int *i, int *rc)
     }
     else if (!strcmp(a, "-host-key")) {   /* the SDL window's host key (ui_vmwin.h) */
         if (ui_hostkey_set(v) < 0) die("-host-key %s: one of %s", v, ui_hostkey_choices());
+        if (ui_hostkey_warning()) fprintf(stderr, "vslop: warning: host key %s\n", ui_hostkey_warning());
     }
     else if (!strcmp(a, "-accel")) {
         if (strcmp(v, "kvm") && strcmp(v, "auto")) die("-accel %s is not available in the Linux build (only kvm)", v);
@@ -1895,8 +1908,9 @@ static const OptPlat kvm_plat = {
             "            power button, a second turns the VM off), shutdown (the power button\n"
             "            only) or poweroff (at once)\n"
             "  -menu M   auto or always: the Windows window's menu bar (accepted here: no menu bar)\n"
-            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, ralt, rshift,\n"
-            "            menu (the context-menu key), scrolllock, lctrl or lalt\n",
+            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, win (the Windows\n"
+            "            key), ralt+rshift (both held), ralt, menu (the context-menu key),\n"
+            "            scrolllock, rshift (not advised: capitals run shortcuts), lctrl or lalt\n",
     .tables = kvm_tables,
     .option = kvm_option,
     .guest_tools_default = guest_tools_default,

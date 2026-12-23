@@ -8,6 +8,7 @@
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
  *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/
+ *                     pause/resume ("DATA" to stat: its paused line)/
  *                     snapshot take|restore .../quit (logged as
  *                     "control: LINE"); "poweroff" ends it (exit 0), as vslop's does
  *   --off-on-shutdown (with --window) "shutdown N" ends it too, as a guest that
@@ -31,6 +32,7 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcW(h, m, w, l);
 }
 static int off_on_shutdown;
+static int paused;   /* pause / resume / stat (0.5) */
 static DWORD WINAPI ctl_thread(LPVOID p)
 {
     HANDLE h = (HANDLE)p;
@@ -59,6 +61,9 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                             !strncmp(line, "usb attach ", 11) ? "OK attached 1-4 as USB port 5 \x1b[31m\n" :
                             !strncmp(line, "usb detach ", 11) ? "OK detached 1-4\n" :
                             !strcmp(line, "agent ip") ? "OK ip Ethernet 52:54:00:12:34:56 10.0.2.15/24 fe80::1/64\n" :
+                            !strcmp(line, "pause") ? (paused = 1, "OK paused\n") :
+                            !strcmp(line, "resume") ? (paused = 0, "OK resumed\n") :
+                            !strcmp(line, "stat") ? (paused ? "DATA 23 text\npaused 1, 1 CPU, apic 1\n" : "DATA 23 text\npaused 0, 1 CPU, apic 1\n") :
                             "ERR unknown command\n";
             if (!strcmp(line, "poweroff")) r = "OK poweroff\n";
             WriteFile(h, r, (DWORD)strlen(r), &k, NULL);
