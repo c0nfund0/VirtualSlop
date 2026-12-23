@@ -40,6 +40,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   snapshot load), measured against the RTC, also with no one logged in,
   and sets the host's time for the desktop agent when it is within 3 s
   of the RTC. No port, no network, only the right to set the clock.
+- Changing the CD while the VM runs: the VM window's Devices > Insert
+  Guest Tools CD and Eject CD, and the control port's `cdrom`, `cdrom
+  insert tools|FILE.iso` and `cdrom eject`. The guest sees the change as
+  from a real drive (unit attention, media events, "no medium"). Needs a
+  CD drive from the start (`-cdrom` or `-guest-tools`).
+- vslop-manager: **Pause** / **Resume** for the selected running VM, on
+  the toolbar and in the VM list's right-click menu (the control port's
+  `pause`/`resume`); the list shows "paused", also for a pause made in
+  the VM window.
 - The VM window's host key can be another key than Right Ctrl, for
   laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
   (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The

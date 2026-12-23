@@ -39,6 +39,7 @@
 #define IDC_DETAILS     1018
 #define IDC_SNAPS       1019   /* toolbar: Snapshots */
 #define IDC_CAPTS       1020   /* toolbar: Captures */
+#define IDC_PAUSE       1021   /* toolbar: Pause / Resume the selected running VM (0.5) */
 
 /* new VM */
 #define IDC_NAME        1100
@@ -243,6 +244,7 @@
 #define IDM_VM_SAVE     1573
 #define IDM_VM_CLONE    1574
 #define IDM_VM_DELETE   1575
+#define IDM_VM_PAUSE    1576   /* Pause / Resume (0.5) */
 #define IDC_CL_NAME     1970
 #define IDC_CL_PROGRESS 1971
 #define IDC_CL_STATUS   1972

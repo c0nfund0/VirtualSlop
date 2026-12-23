@@ -17,6 +17,8 @@ typedef struct {
     int serial;        /* the number in its serial (VSLOP-HD-0002...): 0 = 1, hd's; -drive's extras count on */
     /* a raw image's file, to know it again after its drive went away (disk_reopen()) */
     uint64_t fid[2], fsize; int fid_ok;
+    int drive;         /* cd, tools_cd: the machine has this CD drive (it stays when its disc is taken out) */
+    unsigned media_gen;   /* cd, tools_cd: +1 at each change of disc (cd_media_swap()); ATAPI's unit attention */
 } Disk;
 extern Disk hd, fd_user, fd, cd;
 extern Disk tools_cd;
@@ -74,6 +76,20 @@ extern int last13;
 void fail(Regs *r, int code);
 void okr(Regs *r);
 void int13(Regs *r);
+/* Changing the disc of a CD drive while the machine runs (0.5: control
+ * port `cdrom`, the window's Devices > Insert Guest Tools CD). Only cd
+ * and tools_cd: the drives made at start (cd->drive); none is added later.
+ * cd_media_open(): the image at path, opened read-only as a raw 2048-byte
+ * sector image (as -cdrom's, without VirtualBox images, whose reader
+ * cannot be closed again) into *nd, no lock needed; 0 with why in err.
+ * cd_media_swap(): the machine lock held: *nd (NULL: no disc) goes into
+ * drive d and d's old disc comes back in *old (old->present 0: none) for
+ * the caller to close with cd_media_close() after letting go of the lock;
+ * the ATAPI drive reports the change (dev_ata.c). 0 = refused (d is no
+ * CD drive, or holds a VirtualBox image). */
+int cd_media_open(Disk *nd, const char *path, char *err, size_t errn);
+int cd_media_swap(Disk *d, const Disk *nd, Disk *old);
+void cd_media_close(Disk *old);
 void snap_save_disks(SnapBuf *out);
 int snap_load_disks(SnapRd *r, int apply);
 

@@ -237,13 +237,20 @@ snapshots, screenshots and recording, the update check. (The script-driven
    and **Open screen**, **Shut down** and **Stop** work on it.
 
 The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
-Snapshots (see "Disk snapshots" below), Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
+Snapshots (see "Disk snapshots" below), Start, Pause (Resume while the VM is paused; 0.5), Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
 while it records), Captures (see "Screenshots and recording"), Log, Folder, Delete, Preferences;
 hover for a tip), the VM list with a tile per guest type and a state dot
-(green running, grey stopped, amber in between, red: vm.cfg has an error),
+(green running, grey stopped, amber in between and paused, red: vm.cfg has an error),
 and beside it a details pane with the selected VM's memory, CPUs,
 firmware, TPM, disks, network cards, shared folders, display and remote
 access. The icons are drawn by the manager itself for the screen's DPI.
+
+**Pause** (also in the VM list's right-click menu) stops the selected
+running VM's CPUs through its control pipe's `pause`, as the VM window's
+Machine > Pause (Host+P) does; nothing is lost, the VM's memory stays,
+and **Resume** (the same button) lets it run on. The list then says
+"paused". A pause made in the VM window shows there too: the manager asks
+the selected VM (`stat`) when it is selected and every 10 seconds.
 
 Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
 **Preferences** says otherwise) holding `vm.cfg` (the VM's options in
@@ -1733,6 +1740,18 @@ docs/guide.html, "Guest tools disc". The install script ran in Windows 11
 23H2 on WHP (2026-12-19); after it, restart Windows once for the guest
 agent (it opens the agent's port to the desktop user, which takes effect
 at the next start).
+
+**Changing the disc while the VM runs** (0.5). The VM window's Devices >
+Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
+drive of a running VM (also Host+D, in the Linux SDL window too), and
+Devices > Eject CD takes the disc out; the
+control port does the same with `cdrom insert tools`, `cdrom insert
+FILE.iso` (a bare name in the VM's folder or `-snapdir`) and `cdrom
+eject` (docs/CONTROL_API.md "CD drive"). The guest sees a disc change as
+with a real drive (Linux reads the new disc at its next open; Windows
+shows it in Explorer). A VM needs a CD drive from its start for this
+(`-cdrom FILE` or `-guest-tools`): none is added while it runs, and the
+menu items are greyed without one.
 
 ### Moving Windows to virtio-blk
 

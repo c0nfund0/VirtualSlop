@@ -54,7 +54,7 @@ static HFONT ui_font(HWND h, int pt, int weight, int italic)
 
 enum {
     IC_NEW, IC_IMPORT, IC_SETTINGS, IC_SERVICE, IC_START, IC_SHUTDOWN, IC_STOP, IC_RESET, IC_SCREEN, IC_LOG, IC_FOLDER,
-    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_SNAP, IC_CAPTS, IC_TB_N,
+    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_SNAP, IC_CAPTS, IC_PAUSE, IC_TB_N,
     /* the VM list: one tile per guest type */
     IC_OS_WIN = IC_TB_N, IC_OS_LINUX, IC_OS_OTHER, IC_OS_SECURE, IC_OS_ERROR,
     /* state dots */
@@ -180,6 +180,9 @@ static COLORREF ui_shape(int ic, int layer, HDC dc, double k)
         break;
     case IC_STOP:
         L(0, UI_RED) ui_rrect(dc, k, 0, 5, 5, 19, 19, 3, 1); END_L
+        break;
+    case IC_PAUSE:    /* two amber bars */
+        L(0, UI_AMBER) ui_rrect(dc, k, 0, 6, 5, 10.5, 19, 1.5, 1); ui_rrect(dc, k, 0, 13.5, 5, 18, 19, 1.5, 1); END_L
         break;
     case IC_RESET: {
         L(0, UI_BLUE) ui_arc(dc, k, 2.4, 12, 12.5, 7.5, 70, 10);
@@ -339,6 +342,7 @@ static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[]
     { IDC_SNAPS, IC_SNAP, L"Snapshots", L"Take, restore and delete snapshots of the VM's disks (VM powered off)" },
     { 0, 0, NULL, NULL },
     { IDC_START, IC_START, L"Start", L"Start the selected VM (Enter, double-click)" },
+    { IDC_PAUSE, IC_PAUSE, L"Pause", L"Pause the running VM (its CPUs stop, nothing is lost); again to resume" },
     { IDC_SHUTDOWN, IC_SHUTDOWN, L"Shut down", L"Press the VM's power button: the guest shuts down" },
     { IDC_STOP, IC_STOP, L"Stop", L"Turn the VM off at once (unsaved work in the guest is lost)" },
     { IDC_RESET, IC_RESET, L"Reset", L"Reset the VM, like a PC's reset button" },

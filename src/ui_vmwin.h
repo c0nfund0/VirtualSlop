@@ -54,6 +54,7 @@ enum {
     /* the menu as a pop-up (full screen has no menu bar) */
     VMC_MENU,
     VMC_SEND_WIN,            /* the Windows key, pressed and let go, to the guest (0.5) */
+    VMC_CD_TOOLS, VMC_CD_EJECT,   /* Devices > Insert Guest Tools CD / Eject CD (0.5; control.c ctl_cdrom_*) */
     VMC_COUNT
 };
 
@@ -164,6 +165,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { 'T',      VMC_SNAP_SAVE,    "T",      "Save a snapshot (pauses first)" },
     { UIK_HOME, VMC_MENU,         "Home",   "Show the menu (also in full screen)" },
     { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
+    { 'D',      VMC_CD_TOOLS,     "D",      "Insert the guest tools disc into the CD drive" },
 };
 #define UI_HOSTKEY_N ((int)(sizeof ui_hostkey_keys / sizeof ui_hostkey_keys[0]))
 

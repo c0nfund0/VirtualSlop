@@ -27,6 +27,15 @@
  * reading a data CD: INQUIRY, READ CAPACITY, READ(10/12), READ TOC, MODE
  * SENSE (capabilities page), REQUEST SENSE, GET CONFIGURATION, GET EVENT
  * STATUS NOTIFICATION, and a few that need only an OK.
+ *
+ * Changing discs (0.5, cd_media_swap() in bios_disk.h): a drive with no
+ * disc answers the commands that need one with NOT READY, MEDIUM NOT
+ * PRESENT (sense 2/3Ah); after a change the next command but INQUIRY,
+ * REQUEST SENSE, GET CONFIGURATION and GET EVENT STATUS NOTIFICATION
+ * fails once with UNIT ATTENTION, MEDIUM MAY HAVE CHANGED (6/28h), and
+ * GET EVENT STATUS NOTIFICATION reports NewMedia or MediaRemoval once. A
+ * data transfer from the old disc that is still going stops with that
+ * unit attention instead of reading the new one.
  */
 #ifndef VSLOP_DEV_DEV_ATA_H
 #define VSLOP_DEV_DEV_ATA_H
@@ -51,6 +60,7 @@ typedef struct {
     uint8_t dev, status, err;
     int mult;                                  /* READ/WRITE MULTIPLE block size */
     uint8_t sense, asc, ascq;                  /* ATAPI sense data for REQUEST SENSE */
+    unsigned media_seen, ev_seen;              /* ATAPI: disk->media_gen last reported by a unit attention / an event */
 } AtaDev;
 
 enum { X_NONE, X_IN, X_OUT, X_PACKET, X_PKT_IN };
@@ -67,6 +77,7 @@ typedef struct {
     /* ATAPI data-in: pk_total bytes, from the CD image (pk_disk) or pk_data */
     uint64_t pk_pos, pk_total, pk_lba;
     int pk_disk;
+    unsigned pk_gen;                           /* the disc pk_disk reads from (Disk.media_gen): changed = stop */
     uint32_t pk_limit;
     uint8_t pk_data[256];
     int pk_dma;                                /* this PACKET command moves its data by DMA */
@@ -85,6 +96,8 @@ void ata_done(AtaChan *c, int irq);
 void ata_abort(AtaChan *c, uint8_t err);
 void atapi_error(AtaChan *c, uint8_t key, uint8_t asc, uint8_t ascq);
 void atapi_packet(AtaChan *c);
+/* Put CD drive k at d (reset time): the disc in it now is not news. */
+void atapi_attach(AtaDev *d, Disk *k);
 void ata_command(AtaChan *c, uint8_t cmd);
 /* DATA SET MANAGEMENT / TRIM: the guest's range list (n bytes, 8 per
  * entry: LBA in bits 0-47, sector count in 48-63, 0 = unused) applied to

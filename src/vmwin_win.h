@@ -59,6 +59,7 @@ typedef struct {
     int recording;           /* a screen recording runs (host_record.h) */
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
+    int cdrom;               /* the machine has a CD drive: Insert Guest Tools CD / Eject CD work (0.5) */
 } VmwState;
 
 typedef struct {
@@ -156,6 +157,9 @@ static void vmwin_build(HMENU parent, int bar)
     }
     vmw_item(m, VMC_SEND_FILES, L"&Send files to the guest...");
     vmw_item(m, VMC_RECEIVED, L"Open &received files");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_CD_TOOLS, L"Insert &Guest Tools CD");
+    vmw_item(m, VMC_CD_EJECT, L"&Eject CD");
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
     m = CreatePopupMenu();
@@ -208,6 +212,16 @@ static void vmwin_update(HMENU m)
     CheckMenuRadioItem(m, VMW_ID(VMC_KBD_US), VMW_ID(VMC_KBD_FI), VMW_ID(s.kbd_fi ? VMC_KBD_FI : VMC_KBD_US),
                        MF_BYCOMMAND);
     VMW_CK(VMC_FULLSCREEN, vmw.fullscreen);
+    VMW_EN(VMC_CD_TOOLS, s.cdrom);
+    VMW_EN(VMC_CD_EJECT, s.cdrom);
+    {   /* without a CD drive the item says why it is greyed (none is added while the VM runs) */
+        wchar_t t[160];
+        const char *k = ui_hostkey_of(VMC_CD_TOOLS);
+        _snwprintf(t, 159, L"%ls%ls%hs", s.cdrom ? L"Insert &Guest Tools CD" : L"Insert &Guest Tools CD (this VM has no CD drive)",
+                   *k ? L"\t" : L"", k);
+        t[159] = 0;
+        ModifyMenuW(m, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND | MF_STRING | (s.cdrom ? 0 : MF_GRAYED), VMW_ID(VMC_CD_TOOLS), t);
+    }
 #undef VMW_EN
 #undef VMW_CK
 }
