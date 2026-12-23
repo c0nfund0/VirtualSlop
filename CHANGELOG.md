@@ -23,13 +23,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   once and bridge with your LAN adapter: on Linux a tap device owned by
   your user (no root needed when vslop runs), on Windows a TAP-Windows
   adapter (OpenVPN's tap-windows6 driver). See docs/BRIDGED_NET.md. A
-  bridged guest is reachable from the LAN.
+  bridged guest is reachable from the LAN. vslop-manager: the card
+  dialog's Network "Bridged" and its adapter name.
 - Bandwidth limits per network card: `rate=10M` on a `-net`/`-nic` card
   (or a vm.cfg `net` line) limits it to 10 megabits a second each way;
   `rate-in=` and `rate-out=` limit one direction. Each card has its own
   limit; frames over it wait (up to a fifth of a second's worth) rather
   than being dropped. Works with the NAT, internal networks and bridged
-  cards; `stat` shows the counts.
+  cards; `stat` shows the counts. vslop-manager's network card dialog has
+  "Speed limit in/out" fields.
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").

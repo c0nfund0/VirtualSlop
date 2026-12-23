@@ -637,10 +637,13 @@ static void ui_details_paint(HDC dc, RECT rc)
             char lab[32];
             snprintf(lab, sizeof lab, "Card %d", k + 1);
             int md = mgr_net_mode(n);
-            char iname[40];
+            char iname[64];
             if (mgr_net_internal(n, iname, sizeof iname))
                 snprintf(line, sizeof line, "%s, internal network %s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net", iname,
                          mgr_net_has_prefix(n, "capture=") ? ", captured" : "");
+            else if (mgr_net_bridge(n, iname, sizeof iname))
+                snprintf(line, sizeof line, "%s, bridged to %s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net", iname,
+                         mgr_net_has_prefix(n, "rate") ? ", speed limit" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "");
             else snprintf(line, sizeof line, "%s, NAT%s%s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
                      md == 3 ? ", isolated" : md == 2 ? ", this PC only" : mgr_net_has(n, "host") ? ", reaches this PC" : "",
                      md == 1 ? ", internet only" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "",
@@ -987,11 +990,14 @@ static void ui_nics_show(HWND d)
         char card[16], addr[24];
         snprintf(card, sizeof card, "%d", i + 1);
         snprintf(addr, sizeof addr, "10.0.%d.15", 2 + i);
-        char iname[40], itext[64];
+        char iname[64], itext[96];
         int internal = mgr_net_internal(g_nic[i], iname, sizeof iname);
         if (internal) { snprintf(addr, sizeof addr, "static"); snprintf(itext, sizeof itext, "internal network %s", iname); }
+        else if (mgr_net_bridge(g_nic[i], iname, sizeof iname)) {   /* the LAN's address; this PC as any machine on the LAN */
+            internal = 2; snprintf(addr, sizeof addr, "LAN's DHCP"); snprintf(itext, sizeof itext, "bridged to %s", iname);
+        }
         const char *cells[5] = { card, strstr(g_nic[i], "model=e1000e") ? "Intel e1000e" : "virtio-net", addr,
-                                 internal ? "cannot reach it" :
+                                 internal == 2 ? "as on the LAN" : internal ? "cannot reach it" :
                                  mgr_net_mode(g_nic[i]) == 2 || (mgr_net_mode(g_nic[i]) != 3 && mgr_net_has(g_nic[i], "host")) ? "can reach it" : "cannot reach it",
                                  internal ? itext : mgr_net_mode_text(g_nic[i]) };
         ui_lv_row(lv, i, cells, 5);
@@ -1008,14 +1014,16 @@ typedef struct { char net[MGR_NET]; int index; const wchar_t *dir; } UiNicEdit;
 /* host only reaches this computer by definition, isolated never: the tick
  * box follows. Mode 4, an internal network (no NAT, no DNS): its name only. */
 #define UI_NIC_INTERNAL 4
+#define UI_NIC_BRIDGE 5   /* 0.6: a TAP adapter bridged with the LAN (no NAT, no DNS) */
 static void ui_nic_mode_changed(HWND d)
 {
     int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
     if (mode >= 2) CheckDlgButton(d, IDC_NIC_HOST, mode == 2 ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(d, IDC_NIC_HOST), mode < 2);
     static const int dns[] = { IDC_NIC_DNSLOG, IDC_NIC_DNSHOSTS, IDC_NIC_DNSBROWSE, IDC_NIC_SINK };
-    for (unsigned i = 0; i < sizeof dns / sizeof dns[0]; i++) EnableWindow(GetDlgItem(d, dns[i]), mode != UI_NIC_INTERNAL);
+    for (unsigned i = 0; i < sizeof dns / sizeof dns[0]; i++) EnableWindow(GetDlgItem(d, dns[i]), mode < UI_NIC_INTERNAL);
     EnableWindow(GetDlgItem(d, IDC_NIC_INAME), mode == UI_NIC_INTERNAL);
+    EnableWindow(GetDlgItem(d, IDC_NIC_IFNAME), mode == UI_NIC_BRIDGE);
 }
 /* The hosts file the dialog names, as vm.cfg may name it: a file in the
  * VM's folder by its name. A path to one in the folder becomes its name;
@@ -1066,11 +1074,20 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"This computer only (no internet, no local network)");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Isolated: no network at all (DHCP only)");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Internal network: only the VMs on the same one");
-        char iname[40];
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Bridged: a machine of its own on the LAN (reachable from it)");
+        char iname[64], rin[32], rout[32];
         int internal = mgr_net_internal(e->net, iname, sizeof iname);
         set_text8(d, IDC_NIC_INAME, internal ? iname : "lab");
         SendDlgItemMessageW(d, IDC_NIC_INAME, EM_LIMITTEXT, 32, 0);
-        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)(internal ? UI_NIC_INTERNAL : mgr_net_mode(e->net)), 0);
+        int bridged = mgr_net_bridge(e->net, iname, sizeof iname);
+        if (bridged) set_text8(d, IDC_NIC_IFNAME, iname);
+        SendDlgItemMessageW(d, IDC_NIC_IFNAME, EM_LIMITTEXT, 63, 0);
+        mgr_net_rates(e->net, rin, rout, sizeof rin);
+        set_text8(d, IDC_NIC_RATEIN, rin);
+        set_text8(d, IDC_NIC_RATEOUT, rout);
+        SendDlgItemMessageW(d, IDC_NIC_RATEIN, EM_LIMITTEXT, 15, 0);
+        SendDlgItemMessageW(d, IDC_NIC_RATEOUT, EM_LIMITTEXT, 15, 0);
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)(internal ? UI_NIC_INTERNAL : bridged ? UI_NIC_BRIDGE : mgr_net_mode(e->net)), 0);
         ui_nic_mode_changed(d);
         /* DNS */
         char v[MGR_PATH];
@@ -1094,7 +1111,28 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     ask(d, MB_OK | MB_ICONWARNING, "Card %d is an e1000e already: a VM can have one e1000e (any number of virtio-net cards).", i + 1);
                     return TRUE;
                 }
-            if (mode == UI_NIC_INTERNAL) {   /* model= and capture= only */
+            {   /* the speed limit, on every kind of card */
+                char rin[32], rout[32], why[200];
+                get_text8(d, IDC_NIC_RATEIN, rin, sizeof rin);
+                get_text8(d, IDC_NIC_RATEOUT, rout, sizeof rout);
+                if (!mgr_net_set_rate(n, sizeof n, rin, rout, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); SetFocus(GetDlgItem(d, IDC_NIC_RATEIN)); return TRUE; }
+            }
+            if (mode == UI_NIC_BRIDGE) {   /* model=, mac=, capture= and rate= only */
+                char ifn[80];
+                get_text8(d, IDC_NIC_IFNAME, ifn, sizeof ifn);
+                if (!mgr_net_to_bridge(n, sizeof n, ifn)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "The bridge adapter: the TAP adapter's name in Network Connections (for example Ethernet 3) or its {GUID}; "
+                        "1 to 63 letters, digits, spaces, - _ . : { }. docs/BRIDGED_NET.md has the setup.");
+                    SetFocus(GetDlgItem(d, IDC_NIC_IFNAME));
+                    return TRUE;
+                }
+                mgr_net_set(n, sizeof n, "model=e1000e", e1k);
+                if (e1k) mgr_net_set(n, sizeof n, "model=virtio", 0);
+                snprintf(e->net, sizeof e->net, "%s", n);
+                EndDialog(d, IDOK);
+                return TRUE;
+            }
+            if (mode == UI_NIC_INTERNAL) {   /* model=, capture= and rate= only */
                 char iname[64];
                 get_text8(d, IDC_NIC_INAME, iname, sizeof iname);
                 if (!mgr_net_to_internal(n, sizeof n, iname)) {
@@ -1108,7 +1146,7 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 EndDialog(d, IDOK);
                 return TRUE;
             }
-            if (mgr_net_internal(n, NULL, 0)) mgr_net_to_internal(n, sizeof n, NULL);   /* back to the NAT */
+            if (mgr_net_internal(n, NULL, 0) || mgr_net_bridge(n, NULL, 0)) mgr_net_to_internal(n, sizeof n, NULL);   /* back to the NAT */
             mgr_net_set(n, sizeof n, "host", mode < 2 && IsDlgButtonChecked(d, IDC_NIC_HOST) == BST_CHECKED);
             mgr_net_set_mode(n, sizeof n, mode < 0 ? 0 : mode);
             mgr_net_set(n, sizeof n, "model=e1000e", e1k);
