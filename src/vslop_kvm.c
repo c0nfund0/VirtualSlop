@@ -77,6 +77,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #include "net/net_pcap.h"        /* capture= */
 #include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "net/net_inet.h"        /* -net internal= */
+#include "net/net_bridge.h"      /* -net bridge,ifname= */
 #include "version.h"
 #include "ui_close.h"           /* -close */
 #include "ui_vmwin.h"           /* -host-key (SDL2 builds use it; the others accept it) */
@@ -2103,6 +2104,8 @@ static void threads_setup(void)
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
     inet_host = &host_inet;   /* internal networks: their sockets bound before the sandbox */
     if (!inet_start(cerr, sizeof cerr)) die("-net %s", cerr);
+    bridge_host = &host_bridge;   /* bridged cards: their adapters opened before the sandbox */
+    if (!bridge_start(cerr, sizeof cerr)) die("-net %s", cerr);
     audio_start();  /* -audio: the host sink's thread */
     if (!g_interactive && !g_hold && !host_thread(timeout_watchdog, NULL))   /* -timeout applies */
         vlog(LOG_WARN, "cannot start the -timeout watchdog's thread");

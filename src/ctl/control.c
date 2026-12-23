@@ -36,6 +36,7 @@
 #include "net/net_dnsctl.h"       /* dns */
 #include "net/net_inet.h"          /* stat: internal networks */
 #include "net/net_rate.h"          /* stat: bandwidth limits */
+#include "net/net_bridge.h"        /* stat: bridged cards */
 #include "net/net_dnslog.h"       /* dns log */
 #include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
@@ -733,6 +734,7 @@ static void ctl_cmd_stat(CtlConn *c)
     { char cs[2048]; ncap_stat(cs, sizeof cs); if (*cs) co_put(&o, cs, strlen(cs)); }   /* takes the lock itself */
     { char ds[2048]; ndc_stat(ds, sizeof ds); if (*ds) co_put(&o, ds, strlen(ds)); }    /* the same */
     { char is[2048]; inet_stat(is, sizeof is); if (*is) co_put(&o, is, strlen(is)); }   /* the same */
+    { char bs[1024]; bridge_stat(bs, sizeof bs); if (*bs) co_put(&o, bs, strlen(bs)); }  /* the same */
     {   /* the same; on the heap: a TCP and a pipe connection may ask at once */
         char *ls = (char *)malloc(16384);
         if (ls) { ndl_stat(ls, 16384); if (*ls) co_put(&o, ls, strlen(ls)); free(ls); }

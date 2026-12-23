@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Bridged networking: `-net bridge,ifname=NAME` (or `-nic`, or a vm.cfg
+  `net` line) puts the guest on this computer's LAN as a machine of its
+  own, with its own MAC address (stable, from the VM's UUID) and an
+  address from the LAN's DHCP server. NAME is a TAP adapter you set up
+  once and bridge with your LAN adapter: on Linux a tap device owned by
+  your user (no root needed when vslop runs), on Windows a TAP-Windows
+  adapter (OpenVPN's tap-windows6 driver). See docs/BRIDGED_NET.md. A
+  bridged guest is reachable from the LAN.
 - Bandwidth limits per network card: `rate=10M` on a `-net`/`-nic` card
   (or a vm.cfg `net` line) limits it to 10 megabits a second each way;
   `rate-in=` and `rate-out=` limit one direction. Each card has its own

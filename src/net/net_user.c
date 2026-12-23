@@ -10,6 +10,7 @@
 #include "net/net_dnslog.h"
 #include "net/net_inet.h"
 #include "net/net_rate.h"
+#include "net/net_bridge.h"
 #include "net/net_ip6.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
@@ -54,7 +55,7 @@ void net_card_mac(int card, uint8_t mac[6])
     static const uint8_t base[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
     if (card == 0 && net_mac0_set) { memcpy(mac, net_mac0, 6); return; }   /* an explicit mac= wins, also on an internal card */
     if (card > 0 && card <= net_nextra && card < NET_CARDS && net_cards[card].has_mac) { memcpy(mac, net_cards[card].mac, 6); return; }
-    if (inet_on(card)) { inet_card_mac(card, mac); return; }   /* its own, not card N's of every VM */
+    if (inet_on(card) || bridge_on(card)) { inet_card_mac(card, mac); return; }   /* its own, not card N's of every VM (on a LAN too) */
     memcpy(mac, base, 6);
     mac[5] = (uint8_t)(base[5] + card);
 }
@@ -1231,7 +1232,7 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 /* The card may hand over a TSO packet unsegmented: TCP from the guest ends
  * here, so one 64 KB segment is as good as 45 small ones, and cheaper. Its
  * TCP checksum is not filled in (nothing here checks checksums). */
-int net_backend_whole_tso(void) { return !inet_on(net_cur); }   /* an internal network carries real frames */
+int net_backend_whole_tso(void) { return !inet_on(net_cur) && !bridge_on(net_cur); }   /* an internal network or a bridge carries real frames */
 
 /* A frame the guest sent; with rate-out= (net_rate.h) it may wait first. */
 void net_backend_tx(const uint8_t *f, uint32_t len)
@@ -1242,6 +1243,7 @@ void net_backend_tx(const uint8_t *f, uint32_t len)
 static void net_backend_tx_now(const uint8_t *f, uint32_t len)
 {
     if (inet_on(net_cur)) { ncap_frame(f, len); inet_tx(net_cur, f, len); return; }   /* net_inet.h */
+    if (bridge_on(net_cur)) { bridge_tx(net_cur, f, len); return; }   /* net_bridge.h (it captures) */
     if (!nu.ready || len < 14) return;
     ncap_frame(f, len);   /* capture= (net_pcap.h): every frame the guest sent */
     if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
@@ -1287,6 +1289,11 @@ static void net_poll_one(void)
     if (inet_on(net_cur)) {   /* an internal network (net_inet.h), no NAT */
         if (g_net_virtio) vnet_poll(); else e1k_poll();
         inet_poll(net_cur);
+        return;
+    }
+    if (bridge_on(net_cur)) {   /* a bridged card (net_bridge.h), no NAT */
+        if (g_net_virtio) vnet_poll(); else e1k_poll();
+        bridge_poll(net_cur);
         return;
     }
     if (!nu.ready) return;
@@ -1399,13 +1406,14 @@ int net_active(void)
         ready = 1;
         if (s->tcp.live || s->udp.live) return 1;
     }
-    return (ready && host_ping_busy()) || inet_active() || nr_active();
+    return (ready && host_ping_busy()) || inet_active() || bridge_active() || nr_active();
 }
 
 void net_backend_reset(void)
 {
     nr_reset(net_cur);   /* frames waiting for the bandwidth limit (net_rate.h) go */
     if (inet_on(net_cur)) { inet_reset(net_cur); return; }
+    if (bridge_on(net_cur)) return;   /* nothing of its own to forget: the LAN keeps its state */
     nu.pend_n = 0;
     nip6_reset();
     NU_FOR_TCP(c) if (c->used) nu_tcp_free(c);
@@ -1445,10 +1453,13 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
 {
     err[0] = 0;
     memset(c, 0, sizeof *c);
-    /* "user..." (the NAT) or "internal=NAME..." (net_inet.h) */
-    const char *iname = NULL, *rest = m + 4;
-    size_t inl = 0;
-    if (!strncmp(m, "internal=", 9)) {
+    /* "user..." (the NAT), "internal=NAME..." (net_inet.h) or "bridge,ifname=NAME..." (net_bridge.h) */
+    const char *iname = NULL, *rest = m + 4, *bname = NULL;
+    size_t inl = 0, bnl = 0;
+    int bridged = 0;
+    if (!strncmp(m, "bridge", 6) && (!m[6] || m[6] == ',')) {
+        bridged = 1; rest = m + 6;
+    } else if (!strncmp(m, "internal=", 9)) {
         iname = m + 9; inl = strcspn(iname, ","); rest = iname + inl;
         if (!inet_name_ok(iname, inl)) {
             snprintf(err, errn, "internal=NAME: 1 to %u letters, digits, '-', '_' or '.' (not first or last; not a Windows device name)", INET_NAME_MAX);
@@ -1469,6 +1480,19 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
         int rr = nr_parse_opt(p, n, &rate_in, &rate_out, err, errn);   /* rate=, rate-in=, rate-out= (net_rate.h): every backend */
         if (rr < 0) return 0;
         if (rr > 0) { p += n; continue; }
+        if (bridged && n > 7 && !strncmp(p, "ifname=", 7) && !bname) {
+            bname = p + 7; bnl = n - 7;
+            if (!bridge_name_ok(bname, bnl)) {
+                snprintf(err, errn, "ifname=NAME: 1 to %u letters, digits, spaces, '-', '_', '.', ':', '{' or '}'", BRIDGE_NAME_MAX);
+                return 0;
+            }
+            p += n;
+            continue;
+        }
+        if (bridged && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 4 && !strncmp(p, "mac=", 4)) && !(n > 8 && !strncmp(p, "capture", 7))) {
+            snprintf(err, errn, "%.*s: not on a bridged card (no NAT there); it takes ifname=, model=, mac=, capture=, capture-max= and rate=", (int)(n > 60 ? 60 : n), p);
+            return 0;
+        }
         if (iname && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 4 && !strncmp(p, "mac=", 4)) && !(n > 8 && !strncmp(p, "capture", 7))) {
             snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, mac=, capture=, capture-max= and rate=", (int)(n > 60 ? 60 : n), p);
             return 0;
@@ -1497,6 +1521,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
         }
         p += n;
     }
+    if (bridged && !bname) { snprintf(err, errn, "bridge: which adapter? bridge,ifname=NAME (docs/BRIDGED_NET.md)"); return 0; }
     if (!ndc_cfg_check(&dc, err, errn)) return 0;
     if (host && nohost) return 0;
     if (restrict_ == NET_RESTRICT_HOSTONLY) {   /* this host is the point of it */
@@ -1515,6 +1540,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
     c->has_mac = has_mac;
     memcpy(c->mac, mac, 6);
     inet_set(card, iname, inl, err, errn);   /* NULL: not internal; the name was checked above */
+    bridge_set(card, bname, bnl, err, errn); /* NULL: not bridged; the same */
     return 1;
 }
 int net_option(const char *m)
@@ -1526,6 +1552,7 @@ int net_option(const char *m)
         ncap_set(0, NULL, 0);
         ndc_set(0, NULL);
         inet_set(0, NULL, 0, NULL, 0);
+        bridge_set(0, NULL, 0, NULL, 0);
         nr_set(0, 0, 0);
         return 1;
     }
