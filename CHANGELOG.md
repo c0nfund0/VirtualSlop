@@ -45,6 +45,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   few seconds, and a pause stopped the guest half way through. The save
   now lets the guest run a moment, at most a second, to finish the
   message; a file transfer is still refused.
+- After a snapshot load, a virtio device (a virtio-net card, virtio-blk
+  disk and the others) could stop interrupting the guest for good: the
+  guest no longer received anything on that card. It depended on how many
+  packets came in between the save and the load, so it happened only now
+  and then.
 
 ## [0.5.0]
 
