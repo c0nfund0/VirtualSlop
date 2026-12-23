@@ -5,6 +5,9 @@
 # Grammar (one directive per line, '#' starts a comment):
 #   edk2 TAG COMMIT URL            the EDK2 source (same defaults as tools/build_ovmf.sh)
 #   fetch NAME SHA256 URL          a downloaded file, SHA-256-verified into the target dir
+#   git NAME COMMIT URL            a source tree fetched from git by commit; the
+#                                  fetched commit must be COMMIT (forge-generated
+#                                  archives change their bytes, so no SHA-256 of one)
 #   cert-extract NAME SHA256 DEB VARS OWNER
 #                                  a certificate taken from a variable store inside a
 #                                  downloaded .deb (DEB/VARS are names under that deb);
@@ -13,13 +16,13 @@
 #
 # Subcommands:
 #   ovmf_lock.py fetch DIR         download and verify everything (fetch + cert-extract)
-#   ovmf_lock.py unpack-tool DIR   unpack the pinned virt-firmware source into DIR
+#   ovmf_lock.py unpack-tool DIR   the pinned virt-firmware tree into DIR/virt-firmware-COMMIT/
 #   ovmf_lock.py verify-artifacts DIR   every artifact line must match DIR/NAME
 #   ovmf_lock.py check                 lock file is well-formed
 #
 # Like tools/third_party.lock: never "latest"; update a line only in its own
 # commit, with where the hash was checked noted in the comment above it.
-import hashlib, os, re, struct, subprocess, sys, tarfile, tempfile, uuid, zipfile
+import hashlib, io, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, uuid, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(ROOT, "tools", "ovmf.lock")
@@ -36,7 +39,7 @@ def sha256_file(path):
     return h.hexdigest()
 
 def parse():
-    pins = {"edk2": None, "fetch": [], "cert_extract": [], "artifact": []}
+    pins = {"edk2": None, "fetch": [], "git": [], "cert_extract": [], "artifact": []}
     for n, line in enumerate(open(LOCK), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
@@ -48,6 +51,10 @@ def parse():
         elif p[0] == "fetch":
             if len(p) != 4: die("line %d: fetch NAME SHA256 URL" % n)
             pins["fetch"].append(p[1:])
+        elif p[0] == "git":
+            if len(p) != 4 or not re.fullmatch(r"[0-9a-f]{40}", p[2]) or not p[3].startswith("https://"):
+                die("line %d: git NAME COMMIT(40 hex) https-URL" % n)
+            pins["git"].append(p[1:])
         elif p[0] == "cert-extract":
             if len(p) != 6: die("line %d: cert-extract NAME SHA256 DEB VARS OWNER" % n)
             pins["cert_extract"].append(p[1:])
@@ -157,13 +164,26 @@ def find_varstore(fv):
 
 def unpack_tool(dirpath):
     pins = parse()
-    entries = [f for f in pins["fetch"] if f[0].startswith("virt-firmware-") and f[2].endswith(".tar.gz")]
-    if not entries: die("no virt-firmware fetch line")
-    name, sha, _ = entries[0]
-    src = os.path.join(dirpath, "certs", name)
-    if sha256_file(src) != sha: die("fetch %s: hash mismatch" % name)
-    with tarfile.open(src) as t: t.extractall(dirpath, filter="data")
-    print("ok unpacked %s" % name)
+    entries = [g for g in pins["git"] if g[0] == "virt-firmware"]
+    if not entries: die("no git virt-firmware line")
+    name, commit, url = entries[0]
+    dest = os.path.join(dirpath, "%s-%s" % (name, commit))
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        git = ["git", "-C", repo, "-c", "protocol.version=2", "-c", "fetch.fsckObjects=true"]
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        if subprocess.run(git + ["fetch", "-q", "--depth", "1", "--no-tags", url, commit]).returncode:
+            die("git %s: fetching %s from %s failed" % (name, commit, url))
+        got = subprocess.run(git + ["rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+                             stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout.strip()
+        if got != commit: die("git %s: got commit %s, lock says %s" % (name, got, commit))
+        tree = os.path.join(tmp, "tree")
+        os.mkdir(tree)
+        tarball = subprocess.run(git + ["archive", "--format=tar", commit], stdout=subprocess.PIPE, check=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(tarball)) as t: t.extractall(tree, filter="data")
+        if os.path.exists(dest): shutil.rmtree(dest)
+        shutil.move(tree, dest)
+    print("ok %s %s" % (name, commit))
 
 def verify_artifacts(dirpath):
     pins = parse()
@@ -183,6 +203,7 @@ def check():
     pins = parse()
     print("ok: edk2 %s %s" % (pins["edk2"][0], pins["edk2"][1]))
     for name, sha, url in pins["fetch"]: print("ok fetch %s %s" % (name, sha))
+    for name, commit, url in pins["git"]: print("ok git %s %s" % (name, commit))
     for name, sha, deb, vs, owner in pins["cert_extract"]: print("ok cert %s %s (from %s)" % (name, sha, deb))
     for name, sha in pins["artifact"]: print("ok artifact %s %s" % (name, sha))
 

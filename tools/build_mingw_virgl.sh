@@ -6,8 +6,8 @@
 # (-gpu3d: the guest's Venus/Vulkan stream rendered on the host GPU).
 # Needs x86_64-w64-mingw32-gcc, pkg-config, python3, meson and ninja
 # (apt: meson ninja-build; or: python3 -m pip install --user meson ninja).
-# Versions, URLs and SHA-256 hashes are pinned in tools/third_party.lock; a
-# download whose hash differs is refused. virglrenderer loads the host's
+# Versions and commits are pinned in tools/third_party.lock;
+# tools/fetch_pinned.sh refuses anything else (needs git). virglrenderer loads the host's
 # vulkan-1.dll itself at run time (vulkan-dload), so no Vulkan SDK is
 # needed. Run from anywhere; takes a few minutes. To move to a new
 # version, delete build/third_party/mingw-virgl first.
@@ -35,11 +35,6 @@ mkdir -p "$P" "$W"
 J=$(nproc 2>/dev/null || echo 4)
 
 lock() { awk -v n="$1" -v f="$2" '$1 == n { print $f }' "$LOCK"; }
-fetch() {   # NAME FILE: download NAME's pinned URL to FILE, check its hash
-    curl -fsSL --retry 4 --retry-all-errors --connect-timeout 30 -o "$2" "$(lock "$1" 4)"
-    echo "$(lock "$1" 3)  $2" | sha256sum -c - >/dev/null ||
-        { echo "$1: SHA-256 of the download does not match $LOCK; refused" >&2; rm -f "$2"; exit 1; }
-}
 
 VIRGL_VER=$(lock virglrenderer 2)
 EPOXY_VER=$(lock libepoxy 2)
@@ -57,14 +52,9 @@ fi
 rm -rf "$P" "$W"
 mkdir -p "$P" "$W"
 
-# --- fetch and verify both pinned sources
-mkdir -p "$W/dl"
-fetch virglrenderer "$W/dl/virglrenderer.tar.gz"
-fetch libepoxy "$W/dl/libepoxy.tar.gz"
-tar xzf "$W/dl/virglrenderer.tar.gz" -C "$W"
-tar xzf "$W/dl/libepoxy.tar.gz" -C "$W"
-VIRGL_SRC=$(echo "$W"/virglrenderer-*/)
-EPOXY_SRC=$(echo "$W"/libepoxy-*/)
+# --- fetch and verify both pinned sources (tools/fetch_pinned.sh)
+VIRGL_SRC=$(tools/fetch_pinned.sh virglrenderer "$W")/
+EPOXY_SRC=$(tools/fetch_pinned.sh libepoxy "$W")/
 
 # --- the meson cross file
 cat >"$W/mingw-cross.ini" <<'EOF'

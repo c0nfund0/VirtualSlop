@@ -4,7 +4,7 @@
 #   build/third_party/virglrenderer/{include,lib}        the Linux build
 #   build/third_party/mingw-virgl/{include,lib}          the MinGW vslop.exe
 # from the upstream release pinned in tools/third_party.lock (version, URL,
-# SHA-256; a download whose hash differs is refused). The public header is
+# commit; tools/fetch_pinned.sh refuses anything else). The public header is
 # always installed (host_gpu3d.c compiles against it); the library is built by
 # tools/build_mingw_virgl.sh (meson + ninja) for the Windows vslop.exe only.
 # Without the library vslop builds as before and -gpu3d on has no effect (the
@@ -23,18 +23,12 @@ LOCK=$(pwd)/tools/third_party.lock
 
 lock() { awk -v n="$1" -v f="$2" '$1 == n { print $f }' "$LOCK"; }
 VER=$(lock virglrenderer 2)
-URL=$(lock virglrenderer 4)
-SHA=$(lock virglrenderer 3)
 [ -n "$VER" ] || { echo "no virglrenderer line in $LOCK" >&2; exit 1; }
 
 W=$(pwd)/build/third_party/virglrenderer-src
 rm -rf "$W"
 mkdir -p "$W"
-curl -fsSL -o "$W/virglrenderer.tar.gz" "$URL"
-echo "$SHA  $W/virglrenderer.tar.gz" | sha256sum -c - ||
-    { rm -rf "$W"; echo "SHA-256 mismatch for virglrenderer $VER (expected $SHA); refusing" >&2; exit 1; }
-tar xzf "$W/virglrenderer.tar.gz" -C "$W"
-SRC=$(echo "$W"/virglrenderer-*/)
+SRC=$(tools/fetch_pinned.sh virglrenderer "$W")/
 
 install_headers() {   # $1 = dest dir
     mkdir -p "$1/include" "$1/lib"
