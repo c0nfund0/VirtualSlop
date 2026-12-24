@@ -17,8 +17,9 @@
     <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
     <nav class="site-nav" aria-label="Site">
       <a href="index.html" aria-current="page">Overview</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#roadmap">Roadmap</a>
       <a href="guide.html">Guide</a>
-      <a href="progress.html">Progress</a>
       <a href="how-it-works.html">How it works</a>
       <a href="compare.html">Compare</a>
       <a href="security.html">Security lessons</a>
@@ -50,27 +51,18 @@
           <div class="shot"><img src="assets/vslop-ubuntu-desktop.png" width="1282" height="832"
             alt="vslop's window on Windows showing the Ubuntu 24.04 desktop."></div>
           <figcaption>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and keyboard,
-            4 CPUs (2026-12-19). Benchmark results are on the <a href="compare.html#bench">comparison page</a>.</figcaption>
+            4 CPUs. Benchmark results are on the <a href="compare.html#bench">comparison page</a>.</figcaption>
         </figure>
       </div>
 
       <div class="note ai">
         <span class="tag">Developed by AI</span>
         <p>VirtualSlop is developed entirely by AI: the code, tests, documentation and this site are written by
-          Claude, an Anthropic model, working as coding agents. How it is tested: every change runs
-          <code>make test</code> (unit tests, fuzz reproducers and real Linux guests under KVM) while it is developed
-          and again in CI on every push. Windows builds then go to a Windows host with the Windows Hypervisor
-          Platform, where a test-bench agent starts vslop instances directly through a small instance manager, boots
-          the planned guests (Windows 11, Ubuntu, Linux kernels), drives them over vslop's control and serial ports,
-          and records each result. No human has reviewed the code line by line. vslop is young (version 0.1): test it before you
-          trust it with data you care about, and read <a href="#security">Security</a> before running guests you
-          do not trust.</p>
-      </div>
-
-      <div class="truth" id="status-headline" data-needs-status>
-        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short (2026-12-19): on
-        Windows, vslop installs and runs Windows 11 with Secure Boot and its own TPM 2.0, runs Ubuntu and
-        VirtualBox VMs with their snapshots, and runs KVM inside a Linux guest (AMD).</noscript>
+          Claude, an Anthropic model, working as coding agents. Every change runs <code>make test</code> (unit
+          tests, fuzz reproducers and real Linux guests under KVM) and CI, and Windows builds are run on a Windows
+          host before a release. No human has reviewed the code line by line. vslop is not at 1.0 yet: try it on VMs
+          you can recreate before trusting it with data you care about, and read <a href="#security">Security</a>
+          before running guests you do not trust.</p>
       </div>
     </section>
 
@@ -86,14 +78,19 @@
       </div>
     </section>
 
-    <section class="section" aria-labelledby="h-features">
-      <h2 id="h-features">Features</h2>
-      <p class="prose dim">Where each feature has actually been run. <strong>Windows host</strong>: on Windows
-        with the Windows Hypervisor Platform, by the test bench. <strong>Linux host</strong>: the
-        same machine built for Linux/KVM, mostly in the automated tests. Status as of
-        <span class="mono" data-updated>&mdash;</span>.</p>
-      <div id="features" data-needs-status></div>
-      <p class="small"><a href="progress.html#h-evidence">Every check, with dates and caveats &rarr;</a></p>
+    <section class="section" aria-labelledby="features">
+      <h2 id="features">Features</h2>
+      <p class="prose dim">What vslop <span class="mono" data-release>&mdash;</span> does. <strong>Windows</strong>:
+        the Windows build, on the Windows Hypervisor Platform. <strong>Linux</strong>: the same machine built for
+        Linux/KVM. <strong>Since</strong>: the version that brought it. Every option is in the
+        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user guide</a>; what changed in
+        each version is in the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/CHANGELOG.md">changelog</a>.</p>
+      <div id="feature-list" data-needs-status>
+        <noscript><p>The feature list is rendered from <a href="status.js">status.js</a>; with scripts off, open
+          that file: it is plain, commented data.</p></noscript>
+      </div>
+      <h3 id="known-issues-h">Known issues</h3>
+      <div id="known-issues" data-needs-status></div>
     </section>
 
     <section class="section" aria-labelledby="quick-start">
@@ -103,55 +100,30 @@
           virtualization turned on in the firmware). In an Administrator PowerShell, then reboot:
 <pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
         <li><strong>Get vslop.</strong> Download <code>vslop-VERSION-windows-x64.zip</code> from the
-          <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it
-          (not code-signed yet: SmartScreen may ask, &ldquo;More info&rdquo;, &ldquo;Run anyway&rdquo;), or build it:
-          <code>build.bat</code> with Visual Studio or MinGW-w64.
-          For UEFI guests you also need OVMF, e.g. from Ubuntu's <code>ovmf</code> package
-          (<a href="guide.html#need">details</a>).</li>
-        <li><strong>Check that it runs:</strong> a window opens and prints &ldquo;vslop test OK&rdquo;.
-<pre><code>vslop -fda bootdemo.img</code></pre></li>
-        <li><strong>Install Windows 11</strong> on a new 64 GB disk image (sparse), with UEFI and a TPM:
+          <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it into a
+          folder of its own. It holds <code>vslop.exe</code>, <code>vslop-manager.exe</code>, the UEFI firmware
+          (OVMF) and the guest tools disc. The programs are not code-signed yet: SmartScreen may ask (&ldquo;More
+          info&rdquo;, &ldquo;Run anyway&rdquo;). Or build it: <code>build.bat</code> with Visual Studio or MinGW-w64.</li>
+        <li><strong>Create a VM in the manager.</strong> Start <code>vslop-manager.exe</code> (double-clicking
+          <code>vslop.exe</code> opens it too), press <strong>New...</strong>, choose Windows 11 or Linux, add the
+          install ISO and press <strong>Start</strong>. The <a href="guide.html#manager">guide</a> walks through it.</li>
+        <li><strong>Or from a command line:</strong> install Windows 11 on a new 64 GB disk image (sparse), with UEFI
+          and a TPM:
 <pre><code>vslop -create win11.img 65536
 vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
       -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
-          Then <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#uefi-variables-and-secure-boot">turn
-          on Secure Boot</a>, or <a href="guide.html#win11">follow the guide</a> step by step.</li>
-        <li><strong>Or boot a Linux live ISO:</strong>
+          or boot a Linux live ISO:
 <pre><code>vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user</code></pre></li>
       </ol>
       <p class="small">Every option: the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user
-        guide</a> or <code>vslop -help</code>. Prefer a window? <code>vslop-manager.exe</code> creates and runs VMs
-        (<a href="guide.html#manager">VM manager</a>); double-clicking <code>vslop.exe</code> opens it.</p>
+        guide</a> or <code>vslop -help</code>.</p>
     </section>
 
-    <section class="section" aria-labelledby="h-roadmap">
-      <h2 id="h-roadmap">Roadmap</h2>
-      <p class="prose dim">Each stage has an acceptance test, and a stage counts as done once that test has
-        passed on a real Windows machine.</p>
-      <div class="rail" id="stage-rail" data-needs-status></div>
-      <div class="cols">
-        <div>
-          <h3>Now and next</h3>
-          <ul>
-            <li>In work now: disk snapshots of a stopped VM, releases with an update check, and USB devices from
-              the host through usbipd-win.</li>
-            <li>First Windows-host runs of what so far ran only on Linux or under Wine: the VM manager beyond its
-              main window, the VM window's menus, recording, sound, VNC, several disks and network cards, large
-              pages, VirtualBox import, background VMs, the virtio drivers in a Windows guest.</li>
-            <li>Hardening for untrusted guests: more review and fuzzing, a stronger process sandbox on Windows, a
-              written threat model.</li>
-          </ul>
-        </div>
-        <div>
-          <h3>Later</h3>
-          <ul>
-            <li>Snapshots with Windows and desktop guests.</li>
-            <li>Bridged and VM-to-VM networks.</li>
-            <li>The ongoing code restructuring, and a pilot of device code in Rust.</li>
-          </ul>
-        </div>
-      </div>
-      <p class="small"><a href="progress.html">Full roadmap, work items and acceptance tests &rarr;</a></p>
+    <section class="section" aria-labelledby="roadmap">
+      <h2 id="roadmap">Roadmap</h2>
+      <p class="prose dim">What the next releases bring, up to 1.0 and after. The details are in
+        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/ROADMAP_1.0.md">ROADMAP_1.0.md</a>.</p>
+      <div id="roadmap-list" data-needs-status></div>
     </section>
 
     <section class="section" aria-labelledby="security">
@@ -174,12 +146,6 @@ vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc loc
           <span>Step by step: Windows 11, Linux, VirtualBox disks, shared folders, the guest tools, remote
             control and debugging.</span>
           <i>guide.html &rarr;</i>
-        </a>
-        <a class="linkcard" href="progress.html">
-          <b>Progress</b>
-          <span>The staged roadmap, every work item's status, each stage's acceptance tests, and open
-            risks.</span>
-          <i>progress.html &rarr;</i>
         </a>
         <a class="linkcard" href="how-it-works.html">
           <b>How it works</b>
@@ -212,7 +178,7 @@ vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc loc
 
 <footer class="site-foot">
   <div class="shell">
-    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+    <p>VirtualSlop / <span class="mono">vslop</span>. Feature list last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
     <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-3.0-or-later.
       Static page: no trackers, no external resources.</p>
