@@ -29,7 +29,7 @@ LIBTPMS_DIR=${LIBTPMS_DIR:-build/third_party/libtpms}
 M="$MACHINE_SRCS $HOST_FS_POSIX"            # the machine on fuzz_vslop.c's stub platform
 MC="$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX" # ... and the control port (tests/control_stub.h)
 CF="$CF -Isrc"
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
@@ -43,6 +43,7 @@ for t in $TARGETS; do
     update) $CLANG $CF -o "$OUT/fuzz_update" tests/fuzz/fuzz_update.c ;;
     dns) $CLANG $CF -o "$OUT/fuzz_dns" tests/fuzz/fuzz_dns.c src/net/net_dns.c ;;
     dnshosts) $CLANG $CF -o "$OUT/fuzz_dnshosts" tests/fuzz/fuzz_dnshosts.c src/net/net_dnshosts.c ;;
+    mmio_insn) $CLANG $CF -o "$OUT/fuzz_mmio_insn" tests/fuzz/fuzz_mmio_insn.c src/core/mmio_insn.c ;;
     inet) $CLANG $CF -o "$OUT/fuzz_inet" tests/fuzz/fuzz_inet.c src/net/net_inet_proto.c src/net/net_seal.c ;;
     usbipd) $CLANG $CF -o "$OUT/fuzz_usbipd" tests/fuzz/fuzz_usbipd.c src/core/vslop_config.c ;;
     snaptree) $CLANG $CF -o "$OUT/fuzz_snaptree" tests/fuzz/fuzz_snaptree.c src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c ;;
