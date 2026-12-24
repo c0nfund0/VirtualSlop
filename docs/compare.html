@@ -179,7 +179,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Personal</th><th>Commercial</th><th>Windows edition</th><th>Licence</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Free</td><td>Free</td><td>Any with WHP <span class="sub">Home: not verified</span></td><td>GPL-3.0+, open source</td></tr>
+        <tr><th>vslop</th><td>Free</td><td>Free</td><td>Any, Home included</td><td>GPL-3.0+, open source</td></tr>
         <tr><th>QEMU + WHPX</th><td>Free</td><td>Free</td><td>Any with WHP</td><td>GPL-2.0, open source</td></tr>
         <tr><th>VMware Workstation Pro</th><td>Free</td><td>Free since March 2025 [5]</td><td>Any</td><td>Closed source; no support for free users, Broadcom account to download</td></tr>
         <tr><th>VirtualBox</th><td>Free</td><td>Base package free; Extension Pack paid, min. 100 users, price not published [6]</td><td>Any</td><td>Base GPLv3; Extension Pack proprietary. vTPM, Secure Boot and USB 2/3 are in the free base since 7.0 [7]</td></tr>
@@ -258,7 +258,7 @@
 
     <h2 id="niche">Where vslop could be best</h2>
     <ol>
-      <li>The free, open-source VM for Windows (Home included, if WHP is available there) with the hypervisor
+      <li>The free, open-source VM for Windows (Home included) with the hypervisor
         on: VirtualBox is slow there, VMware is closed and unsupported, Hyper-V needs Pro, QEMU is hard to use.</li>
       <li>A scriptable test and debugging VM with the hypervisor on: the control port, serial over TCP, the GDB
         stub and the instance manager drive this project's own tests. With <code>-nested</code> it also hosts
@@ -296,7 +296,7 @@
       <li><a href="https://learn.microsoft.com/en-sg/WINDOWS-HARDWARE/DRIVERS/debugger/setting-up-network-debugging-of-a-virtual-machine-host">Microsoft: KDNET for VMs</a></li>
       <li><a href="https://qemu.googlesource.com/qemu/+/d7482ffe9756919531307330fd1c6dbec66e8c32">QEMU commit: WHPX breakpoints and stepping</a></li>
     </ol>
-    <div class="note"><span class="tag">Not verified</span><p>Whether WHP can be enabled on Windows Home; Hyper-V GPU and USB details; QEMU's
+    <div class="note"><span class="tag">Not verified</span><p>Hyper-V GPU and USB details; QEMU's
       TPM, USB and graphics on Windows hosts; VirtualBox 3D under the hypervisor; the Extension Pack's price;
       WSL2 licence details.</p></div>
 

@@ -78,8 +78,8 @@ true` (or `gfx.webrender.software = true`).
 
 ## Requirements
 
-- **Windows 10 or 11, 64-bit,** with the **Windows Hypervisor Platform**
-  feature, on an x86-64 CPU with hardware virtualization (Intel VT-x or
+- **Windows 10 or 11, 64-bit, any edition including Home,** with the
+  **Windows Hypervisor Platform** feature, on an x86-64 CPU with hardware virtualization (Intel VT-x or
   AMD-V) turned on in the firmware settings. Nested virtualization needs
   Windows 10 or later on Intel, Windows 11 on AMD.
 - **Linux** (optional, mainly for development): gcc, make and access to
