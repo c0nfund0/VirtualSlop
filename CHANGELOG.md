@@ -61,6 +61,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   machine snapshots include it.
 
 ### Fixed
+- The Linux guest agent and vslop no longer answer each other's hellos
+  in an endless loop (thousands of messages a second, most of a CPU in
+  the guest and work for vslop on the host, since 0.5.1). The agent now
+  answers only a hello that asks for one, and vslop answers a repeated
+  hello at most once a second, so guests still running the 0.5.1 agent
+  are calmed too; installing the new guest tools fixes it fully.
 - `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
   options hold, in "Extra options" or in "Start command" (`<hidden>`).
 - `-host-key win`: Windows+P (and every other Windows+key chord) did
