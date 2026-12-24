@@ -15,31 +15,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
-0.5.1 is the first release of the 0.5 series: it also holds everything in
-0.5.0 below, which was tagged but never released.
-
 ### Added
-- `snapshot check` on the control port says whether a snapshot can be taken
-  now and, if not, what stands in the way and what to do. vslop-manager's
-  Snapshots window asks a running VM, turns Take off and says why before
-  it is clicked (for example, while the guest uses the 3D GPU).
-- A progress bar while a snapshot is saved or loaded. The VM window (and
-  the Linux window) dims the picture and shows "Saving snapshot... 42%" or
-  "Loading snapshot... 42%" with a bar that follows the bytes written or
-  read, whether the snapshot was asked for from the window, by
-  vslop-manager or on the control port. The window's own Save snapshot,
-  Load snapshot and Save state now work on a separate thread, so the
-  window keeps painting meanwhile; until they finish, closing the window,
-  pausing, resetting or turning the VM off waits. vslop-manager's
-  Snapshots window shows what vslop is doing and a moving bar while it
-  takes, restores or deletes a snapshot.
-- The VM window's Machine > Load snapshot, for a VM started from its folder
-  (vslop-manager, `-config`), lists that VM's snapshots by name, newest
-  first, instead of opening a file dialog; snapshots taken powered off
-  (disks only) are shown but cannot be picked. With `-snapdir` the file
-  dialog stays.
-- docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
-  `-gpu3d on` (record and replay), and the options weighed against it.
 - Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
   through Mesa's virgl driver): the snapshot holds the guest's GL state and
   its 3D textures and buffers, and a load makes them again, so the desktop
@@ -93,12 +69,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   that record itself, and takes the keys pressed while the Windows key is
   held too, so they reach the window in the order they were typed.
   `VSLOP_DEBUG=keys` shows what the hook takes.
-- A snapshot save (the control port's `snapshot save`, a disk snapshot
-  of a running VM, Save state, the window's menu) was often refused with
-  "the guest agent is in the middle of a message": the agent talks every
-  few seconds, and a pause stopped the guest half way through. The save
-  now lets the guest run a moment, at most a second, to finish the
-  message; a file transfer is still refused.
 - A snapshot load on Windows set the guest's TSC by writing it, which also
   moved its IA32_TSC_ADJUST; a Linux guest then reported "TSC ADJUST
   differs ... Restoring" and its clock jumped. The TSC is now set through
@@ -112,6 +82,40 @@ moves those lines under a new version heading (docs/RELEASING.md).
   it kept a pointer into the VM list, so the list read again while it was
   open (the manager's self-test under Wine did, now and then) could save
   the settings into another VM or crash the manager.
+
+### Known issues
+- With `-gpu3d on`, Firefox's GPU renderer (WebRender) still draws no
+  text. Until it is fixed: in about:config set
+  `gfx.text.subpixel-position.force-disabled = true` (or
+  `gfx.webrender.software = true`).
+
+## [0.5.1]
+
+0.5.1 is the first release of the 0.5 series: it also holds everything in
+0.5.0 below, which was tagged but never released.
+
+### Added
+- `snapshot check` on the control port says whether a snapshot can be taken
+  now and, if not, what stands in the way and what to do. vslop-manager's
+  Snapshots window asks a running VM, turns Take off and says why before
+  it is clicked (for example, while the guest uses the 3D GPU).
+- A progress bar while a snapshot is saved or loaded. The VM window (and
+  the Linux window) dims the picture and shows "Saving snapshot... 42%" or
+  "Loading snapshot... 42%" with a bar that follows the bytes written or
+  read, whether the snapshot was asked for from the window, by
+  vslop-manager or on the control port. The window's own Save snapshot,
+  Load snapshot and Save state now work on a separate thread, so the
+  window keeps painting meanwhile; until they finish, closing the window,
+  pausing, resetting or turning the VM off waits. vslop-manager's
+  Snapshots window shows what vslop is doing and a moving bar while it
+  takes, restores or deletes a snapshot.
+- The VM window's Machine > Load snapshot, for a VM started from its folder
+  (vslop-manager, `-config`), lists that VM's snapshots by name, newest
+  first, instead of opening a file dialog; snapshots taken powered off
+  (disks only) are shown but cannot be picked. With `-snapdir` the file
+  dialog stays.
+- docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
+  `-gpu3d on` (record and replay), and the options weighed against it.
 
 ### Fixed
 - vslop-manager could save a vm.cfg it then refused to open: a disk
@@ -1026,7 +1030,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/04757ce...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
 [0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
