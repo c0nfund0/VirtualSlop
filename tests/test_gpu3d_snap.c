@@ -166,6 +166,45 @@ static unsigned distinct(const uint8_t *p)
     return n;
 }
 
+/* The guest's integer select (TGSI UCMP) of two integer constants, as
+ * Mesa's virgl driver sends "c ? 16 : 4" (Firefox's text shader picks its
+ * glyph slot count so). virglrenderer translated it as a float mix() of
+ * uintBitsToFloat(uvec4(16U)) - a denormal float that drivers may flush to
+ * zero (the Intel UHD 620 on Windows does: no text in Firefox). Since
+ * tools/patch_virgl.py patch 1 it selects integer bits. Checked: the
+ * picture (left of the middle 16/64, right 4/64; on llvmpipe the old form
+ * draws it too) and, through VSLOP_GPU3D_SHADERS (tests/test_gpu3d_snap.sh
+ * sets it), the GLSL handed to the driver: no constant through a float. */
+static void ucmp_check(void)
+{
+    S.n = 0;
+    vs_sub(&S);
+    vs_shader(&S, 20, 1, "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL TEMP[0..1]\n"
+                         "IMM[0] UINT32 {4, 16, 0, 0}\nIMM[1] FLT32 {0.5, 0.015625, 0.0, 0.0}\n"
+                         "  0: FSLT TEMP[0].x, IN[0].xxxx, IMM[1].xxxx\n"
+                         "  1: UCMP TEMP[1].x, TEMP[0].xxxx, IMM[0].yyyy, IMM[0].xxxx\n"
+                         "  2: U2F TEMP[1].x, TEMP[1].xxxx\n"
+                         "  3: MUL OUT[0], TEMP[1].xxxx, IMM[1].yyyy\n  4: END\n");
+    vs_put(&S, VH(31, 0, 2)); vs_put(&S, 20); vs_put(&S, 1);   /* BIND_SHADER fragment */
+    vs_clear_draw(&S, 0);
+    CHECK(submit(1, S.w, S.n) == OK, "a fragment shader with an integer select of two constants, drawn");
+    CHECK(read_rt(pic_b) == 0, "read back");
+    /* the quad's texture coordinate runs 0..1 over pixels 0..47: 0.5 at 24 */
+    uint32_t l, r;
+    memcpy(&l, pic_b + 4 * (32 * W + 8), 4); memcpy(&r, pic_b + 4 * (32 * W + 40), 4);
+    l &= 0xFFFFFF; r &= 0xFFFFFF;
+    CHECK(l == 0x404040 && r == 0x101010, "selected 16 left, 4 right: %06X %06X (want 404040 101010)", l, r);
+    const char *path = getenv("VSLOP_GPU3D_SHADERS");
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    static char text[1 << 20];
+    size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f) fclose(f);
+    text[n] = 0;
+    CHECK(n > 0 && strstr(text, "uvec4(16U,16U,16U,16U)"), "the GLSL (VSLOP_GPU3D_SHADERS) holds the select's constants");
+    CHECK(n > 0 && !strstr(text, "uintBitsToFloat(uvec4(16U") && !strstr(text, "uintBitsToFloat(uvec4(4U"),
+          "no integer constant through a float (a denormal a driver may flush to zero)");
+}
+
 int main(void)
 {
     pthread_mutexattr_t ma;
@@ -244,6 +283,7 @@ int main(void)
         free(b2.p);
     }
     free(b.p);
+    ucmp_check();
     printf("%s\n", fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;
 }
