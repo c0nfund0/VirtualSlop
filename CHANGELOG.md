@@ -61,6 +61,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   machine snapshots include it.
 
 ### Fixed
+- `-gpu3d on`: Firefox's GPU renderer (WebRender) drew no text in Linux
+  guests with Mesa's virgl driver (Ubuntu 22.04's Firefox, among others).
+  Its text shader picks a glyph's size with an integer select, which the
+  host's GL driver got as a float denormal and could flush to zero. The
+  3D renderer now keeps such selects in integers; the about:config
+  workarounds are no longer needed.
 - `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
   options hold, in "Extra options" or in "Start command" (`<hidden>`).
 - `-host-key win`: Windows+P (and every other Windows+key chord) did

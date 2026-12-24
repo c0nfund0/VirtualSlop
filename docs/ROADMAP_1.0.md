@@ -342,7 +342,9 @@ shows.
 - Investigate the Q35/PCIe chipset for future passthrough and hot-plug
   (from 0.6.0).
 - With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
-  (known since 0.4.3; still there in the owner's test of 0.6.0).
+  (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
+  found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
+  tools/patch_virgl.py); open: the owner's check on Windows.
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility
