@@ -413,6 +413,65 @@ char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, s
     return a.v;
 }
 
+/* ------------------------------------------------ disk lines (0.6 hot-plug) */
+typedef struct { CfgArgs a; const char *file; int line; } CfgFind;
+static int cfg_find_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    CfgFind *f = (CfgFind *)ctx;
+    const CfgOpt *o = cfg_find_opt(key);
+    if (!o || o->kind != CFG_DRIVE || f->line) return 1;   /* every other line: not ours to check here */
+    int n0 = f->a.n;
+    if (!cfg_item(&f->a, line, key, val, err, errn)) return 1;   /* a bad disk line is not the one */
+    const char *v = f->a.n == n0 + 2 ? f->a.v[n0 + 1] : NULL, *fp = v ? strstr(v, "file=") : NULL;
+    if (fp && (fp == v || fp[-1] == ',') && !strcmp(fp + 5, f->file)) f->line = line;
+    while (f->a.n > n0) free(f->a.v[--f->a.n]);
+    return 1;
+}
+int cfg_disk_line(const char *path, const char *txt, size_t n, const char *file)
+{
+    if (n > CFG_MAX_FILE) return 0;
+    char *buf = (char *)malloc(n + 1), err[200];
+    if (!buf) return 0;
+    memcpy(buf, txt, n);
+    CfgFind f;
+    memset(&f, 0, sizeof f);
+    f.a.dir = path;
+    for (const char *s = path; *s; s++)
+        if (*s == '/' || (cfg_win_paths && (*s == '\\' || (s == path + 1 && *s == ':')))) f.a.dirlen = (size_t)(s - path) + 1;
+    f.file = file;
+    if (!cfg_lex(buf, n, cfg_find_item, &f, err, sizeof err)) f.line = 0;
+    free(f.a.v);
+    free(buf);
+    return f.line;
+}
+size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, char *out, size_t cap)
+{
+    size_t o = 0, i = 0;
+    int line = 0;
+    if (n >= 3 && (unsigned char)txt[0] == 0xEF && (unsigned char)txt[1] == 0xBB && (unsigned char)txt[2] == 0xBF) {
+        if (cap < 3) return 0;
+        memcpy(out, txt, 3); o = i = 3;
+    }
+    while (i < n) {
+        const char *e = (const char *)memchr(txt + i, '\n', n - i);
+        size_t end = e ? (size_t)(e - txt) + 1 : n;
+        if (++line != drop_line) {
+            if (end - i > cap - o) return 0;
+            memcpy(out + o, txt + i, end - i);
+            o += end - i;
+        }
+        i = end;
+    }
+    if (add) {
+        size_t al = strlen(add);
+        int nl = o && out[o - 1] != '\n';
+        if (al + 7 + 2 + (size_t)nl > cap - o) return 0;
+        if (nl) out[o++] = '\n';
+        o += (size_t)snprintf(out + o, cap - o, "disk = %s\n", add);
+    }
+    return o;
+}
+
 /* Read a config file whole: malloc'ed, *n bytes plus a NUL. NULL with err. */
 static char *cfg_read_file(const char *path, size_t *n, char *err, size_t errn)
 {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: tests/compat/* src/core/vslop_config.* src/manager_core.h src/core/vslop_snap* src/core/snap_fmt.* src/disk/disk_snap* src/disk/disk_vdi.* src/disk/vdi_diff.* src/dev/dev_tpm.* src/dev/dev_fw.* src/ctl/control.*
+# covers: tests/compat/* src/core/vslop_config.* src/manager_labels.h src/manager_core.h src/core/vslop_snap* src/core/snap_fmt.* src/disk/disk_snap* src/disk/disk_vdi.* src/disk/vdi_diff.* src/dev/dev_tpm.* src/dev/dev_fw.* src/ctl/control.*
 # Formats frozen since 0.4 (docs/VM_FORMAT.md, docs/CONTROL_API.md): this
 # vslop loads the files vslop 0.2, 0.3, 0.4 and 0.5 wrote, kept in tests/compat/VER/
 # (tests/compat/make_fixtures.sh wrote them with those releases):
@@ -49,6 +49,27 @@ for V in 0.2 0.3 0.4 0.5; do
     done
     OK="$OK $V:vm.cfg($n)"
 done
+
+# 1b. 0.6's groups and tags: a VM with them has the same vm.cfg and
+# manager.cfg as one without (labels.cfg is a file of its own), which this
+# tree's readers - and, when git has the tag, v0.4.3's, the formats being
+# frozen since 0.4 - read as before
+L=$T/labels
+mkdir -p $L
+$T/compat_cfg labels $L || fail "labels: the manager's files"
+cmp -s $L/with/vm.cfg $L/without/vm.cfg || { diff $L/without/vm.cfg $L/with/vm.cfg; fail "labels: a group changes vm.cfg"; }
+cmp -s $L/with/manager.cfg $L/without/manager.cfg || fail "labels: a group changes manager.cfg"
+[ -f $L/with/labels.cfg ] && [ ! -f $L/without/labels.cfg ] || fail "labels: labels.cfg only with labels"
+$T/compat_cfg expand $L/with/vm.cfg >$L/new.args && $T/compat_cfg side $L/with/manager.cfg >$L/new.side || fail "labels: not read"
+OK="$OK labels"
+if V43=$(git rev-parse -q --verify "v0.4.3^{commit}" 2>/dev/null) && mkdir -p $T/v0.4.3 && git archive "$V43" src | tar -x -C $T/v0.4.3 2>/dev/null &&
+   cc -std=gnu11 -O1 -Wno-unused-function -I$T/v0.4.3/src -o $T/compat_cfg_043 tests/compat/compat_cfg.c $T/v0.4.3/src/core/vslop_config.c 2>$T/v0.4.3.err; then
+    $T/compat_cfg_043 expand $L/with/vm.cfg >$L/old.args || fail "labels: vslop 0.4.3 refuses the vm.cfg of a VM with a group"
+    cmp -s $L/new.args $L/old.args || { diff $L/old.args $L/new.args; fail "labels: vslop 0.4.3 reads other options"; }
+    $T/compat_cfg_043 rewrite $L/with/vm.cfg >/dev/null || fail "labels: the 0.4.3 manager refuses the vm.cfg"
+    $T/compat_cfg_043 side $L/with/manager.cfg >$L/old.side && cmp -s $L/new.side $L/old.side || fail "labels: the 0.4.3 manager reads manager.cfg otherwise"
+    OK="$OK labels(0.4.3)"
+else SKIP="$SKIP labels(0.4.3: no tag v0.4.3 in git)"; fi
 
 # 2. TPM state
 if make -s tpm-check 2>/dev/null && make -s build/test_tpm 2>/dev/null; then

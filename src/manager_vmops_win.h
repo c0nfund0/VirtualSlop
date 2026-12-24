@@ -402,6 +402,7 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
 }
 
 /* ------------------------------------------------------------ the menu */
+#include "manager_disk_win.h"   /* Attach disk... / Detach disk... (0.6) */
 static int vo_saved_dir(const wchar_t *dir);
 static void do_vm_menu(void)
 {
@@ -415,7 +416,10 @@ static void do_vm_menu(void)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_PAUSE, r >= 0 && g_run[r].paused ? L"&Resume" : L"&Pause");
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && !g_vo_saving ? 0 : MF_GRAYED), IDM_VM_SAVE, L"Sa&ve state and power off");
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, L"Attach &disk...");
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, L"De&tach disk...");
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
+    AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CMDLINE, L"Show command &line...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (up ? MF_GRAYED : 0), IDM_VM_DELETE, L"&Delete...");
     SetMenuDefaultItem(m, IDM_VM_SETTINGS, FALSE);
@@ -429,7 +433,10 @@ static void do_vm_menu(void)
     case IDM_VM_SNAPS: do_snapshots(); break;
     case IDM_VM_SAVE: do_savestate(); break;
     case IDM_VM_PAUSE: do_pause(); break;
+    case IDM_VM_DISK_ATTACH: do_disk_attach(); break;
+    case IDM_VM_DISK_DETACH: do_disk_detach(); break;
     case IDM_VM_CLONE: do_clone(); break;
+    case IDM_VM_CMDLINE: do_cmdline(); break;
     case IDM_VM_DELETE: do_delete(); break;
     default: break;
     }

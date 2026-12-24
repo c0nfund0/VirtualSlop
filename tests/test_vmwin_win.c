@@ -38,7 +38,17 @@ static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
-static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom; }
+static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static void st_state(VmwState *s)
+{
+    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
+    s->disk_attach = 1;
+    s->ndisk = st_ndisk;
+    for (int i = 0; i < st_ndisk; i++) {
+        s->disk_port[i] = i ? 5 : 3;
+        snprintf(s->disk_name[i], sizeof s->disk_name[i], i ? "data \xc3\xa4.img" : "scratch.raw");
+    }
+}
 /* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
 static char usb_here_ids[4][32];
 static int plugs, plug_attach, plug_fail;
@@ -189,6 +199,20 @@ static void key(HWND h, int vk, int sc, int ext, int down)
     PostMessageW(h, down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, kl(sc, ext, !down));
     pump();
 }
+/* One keyboard event through the -host-key win hook's logic (FG: the window in front); passed on, it
+ * reaches the window as the keyboard's would. *TAKEN counts the hook's. */
+static void llk(HWND h, int vk, int sc, DWORD flags, int fg, int *taken)
+{
+    KBDLLHOOKSTRUCT k;
+    memset(&k, 0, sizeof k);
+    k.vkCode = (DWORD)vk;
+    k.scanCode = (DWORD)sc;
+    k.flags = flags;
+    if (vmw_ll_event(&k, fg)) ++*taken;
+    else if (fg) PostMessageW(h, flags & LLKHF_UP ? WM_KEYUP : WM_KEYDOWN, (WPARAM)vk,
+                              kl(sc, (flags & LLKHF_EXTENDED) != 0, (flags & LLKHF_UP) != 0));
+    pump();
+}
 static void tap(HWND h) { key(h, VK_CONTROL, 0x1D, 1, 1); key(h, VK_CONTROL, 0x1D, 1, 0); }
 static int csame(HWND h, const RECT *c0)
 {
@@ -284,6 +308,28 @@ static void usb_click(HWND h, int i)
     SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + i), 0);
     PUMP_UNTIL(vmu.done != before || !vmu.busy, 20000);
     PUMP_UNTIL(vmu.done != before, 20000);
+}
+/* Devices > Detach disk (0.6): filled from the state as it opens; a click is VMC_DISK_DETACH0 + port */
+static void disk_tests(void)
+{
+    HWND h = make_window(0);
+    HMENU d = vmw_disk_menus[0];
+    CHECK(d != NULL, "Devices has a Detach disk submenu");
+    st_ndisk = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    wchar_t w[200];
+    CHECK(GetMenuItemCount(d) == 1 && GetMenuStringW(d, 0, w, 200, MF_BYPOSITION) && wcsstr(w, L"no disk") &&
+          (GetMenuState(d, 0, MF_BYPOSITION) & MF_GRAYED), "no extra disk: one greyed line");
+    st_ndisk = 2;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    CHECK(GetMenuItemCount(d) == 2 && GetMenuStringW(d, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"AHCI port 5: data \x00e4.img") &&
+          GetMenuItemID(d, 0) == (UINT)VMW_ID(VMC_DISK_DETACH0 + 3), "two disks, by port and name (UTF-8)");
+    int before = ran[VMC_DISK_DETACH0 + 5];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(d, 1), 0);
+    CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
+    CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
+    st_ndisk = 0;
+    DestroyWindow(h);
 }
 static void usb_tests(void)
 {
@@ -561,19 +607,56 @@ int main(int argc, char **argv)
     CHECK(ran[VMC_PAUSE] == pz0 + 1 && last_guest_vk == 'P', "ralt+rshift: Right Shift+P types a capital P");
     key(h, 'P', 0x19, 0, 0);
     key(h, VK_SHIFT, 0x36, 0, 0);
-    /* -host-key win: Windows+P (the messages the keyboard hook posts) */
+    /* -host-key win: Windows+P as the keyboard hook sees it (KBDLLHOOKSTRUCT: LWIN is scan 5B with
+     * LLKHF_EXTENDED), with GetKeyState() asked as in real use: the posted Windows key never shows
+     * there (the owner's 0.5.1 test: Win+P did not pause) */
     ui_hostkey_set("win");
+    vmw.no_keystate = 0;
+    vmw.ll_win = h;
+    vmw.ll_ok = 1;
     pz0 = ran[VMC_PAUSE]; gk0 = guest_keys;
-    key(h, VK_LWIN, 0x5B, 1, 1);
-    key(h, 'P', 0x19, 0, 1);
-    key(h, 'P', 0x19, 0, 0);
-    key(h, VK_LWIN, 0x5B, 1, 0);
-    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0, "win: Windows+P pauses, the guest saw nothing");
-    key(h, VK_LWIN, 0x5B, 1, 1);
-    key(h, 'W', 0x11, 0, 1);
-    key(h, 'W', 0x11, 0, 0);
-    key(h, VK_LWIN, 0x5B, 1, 0);
+    int lltaken = 0;
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
+    llk(h, 'P', 0x19, 0, 1, &lltaken);
+    llk(h, 'P', 0x19, LLKHF_UP, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 1, &lltaken);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0 && lltaken == 4 && !vmw.ll_down,
+          "win: Windows+P pauses, the guest saw nothing, the hook took all four (%d %d %d)", ran[VMC_PAUSE] - pz0, guest_keys - gk0, lltaken);
+    /* Windows released before P: P's key-up still goes the hook's way (after its posted key-down) */
+    lltaken = 0;
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
+    llk(h, 'P', 0x19, 0, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 1, &lltaken);
+    llk(h, 'P', 0x19, 0, 1, &lltaken);   /* auto-repeat */
+    llk(h, 'P', 0x19, LLKHF_UP, 1, &lltaken);
+    CHECK(ran[VMC_PAUSE] == pz0 + 2 && guest_keys == gk0 && lltaken == 5, "win: Win down, P down, Win up, P up: pauses once (%d %d %d)",
+          ran[VMC_PAUSE] - pz0, guest_keys - gk0, lltaken);
+    /* without the Windows key the hook takes nothing: P is the guest's; nor while another window is in front */
+    lltaken = 0;
+    llk(h, 'P', 0x19, 0, 1, &lltaken);
+    llk(h, 'P', 0x19, LLKHF_UP, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 0, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 0, &lltaken);
+    CHECK(lltaken == 0 && guest_keys == gk0 + 1 && last_guest_vk == 'P' && ran[VMC_PAUSE] == pz0 + 2,
+          "win: P alone is the guest's, the hook passed it and the Windows key of another window (%d)", lltaken);
+    {   /* injected events are passed on (not posted here: Win down and up alone is a tap, which opens
+         * the menu's modal loop - and this test would wait in it for a user) */
+        KBDLLHOOKSTRUCT k;
+        memset(&k, 0, sizeof k);
+        k.vkCode = VK_LWIN; k.scanCode = 0x5B; k.flags = LLKHF_EXTENDED | LLKHF_INJECTED;
+        int t = vmw_ll_event(&k, 1);
+        k.flags |= LLKHF_UP;
+        t += vmw_ll_event(&k, 1);
+        CHECK(t == 0 && !vmw.ll_down, "win: injected events are passed on");
+    }
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED, 1, &lltaken);
+    llk(h, 'W', 0x11, 0, 1, &lltaken);
+    llk(h, 'W', 0x11, LLKHF_UP, 1, &lltaken);
+    llk(h, VK_LWIN, 0x5B, LLKHF_EXTENDED | LLKHF_UP, 1, &lltaken);
     CHECK(ran[VMC_SEND_WIN] == 1, "win: Windows+W sends the Windows key (%d)", ran[VMC_SEND_WIN]);
+    vmw.ll_win = NULL;
+    vmw.ll_ok = 0;
+    vmw.no_keystate = 1;
     ui_hostkey_set("rctrl");
     {   /* Input > Send the Windows key */
         HMENU in = GetSubMenu(vmw.bar, 1);
@@ -744,6 +827,7 @@ int main(int argc, char **argv)
     }
     DestroyWindow(h);
     usb_tests();
+    disk_tests();
     printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

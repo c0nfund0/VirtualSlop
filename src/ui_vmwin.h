@@ -55,6 +55,9 @@ enum {
     VMC_MENU,
     VMC_SEND_WIN,            /* the Windows key, pressed and let go, to the guest (0.5) */
     VMC_CD_TOOLS, VMC_CD_EJECT,   /* Devices > Insert Guest Tools CD / Eject CD (0.5; control.c ctl_cdrom_*) */
+    VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
+    VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
+    VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
     VMC_COUNT
 };
 

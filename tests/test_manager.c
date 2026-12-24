@@ -9,6 +9,8 @@
  */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
+#include "manager_cmdline.h"   /* Show command line (0.6) */
+#include "manager_disk.h"
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
@@ -532,6 +534,15 @@ static void service_tests(void)
         CHECK(mgr_agent_ips("ip none", ips, sizeof ips) == 0 && mgr_agent_ips("bogus 1.2.3.4/8", ips, sizeof ips) == 0, "none");
         CHECK(mgr_agent_ips("ip a - 10.0.0.1/8 10.0.0.2/8", ips, 12) == 1 && !strcmp(ips, "10.0.0.1"), "cut to the buffer: %s", ips);
     }
+    {   /* "the guest's clock could not be set", from `agent` */
+        char ck[40];
+        CHECK(mgr_agent_clock("guest agent connected: \"x\" protocol 2 caps 63\nguest clock: not set: no answer\x1b[2J from it\nclipboard both\n",
+                              ck, sizeof ck) == 1 && !strcmp(ck, "not set: no answer[2J from it"), "agent -> %s", ck);
+        CHECK(mgr_agent_clock("guest agent connected\nclipboard both\n", ck, sizeof ck) == 0 && !ck[0], "set: nothing");
+        CHECK(mgr_agent_clock("  guest clock: not set: a guest's file name\n", ck, sizeof ck) == 0, "only at a line's start");
+        CHECK(mgr_agent_clock("guest clock: not set: the guest agent is not allowed to do this", ck, 12) == 1 && !strcmp(ck, "not set: th"),
+              "cut to the buffer: %s", ck);
+    }
     mgr_attach_id("win11-test", id, sizeof id);
     CHECK(!strcmp(id, "win11-test"), "plain name kept: %s", id);
     mgr_attach_id("Test VM \xC3\xA4", id, sizeof id);
@@ -831,6 +842,36 @@ static void net_tests(void)
         CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
         CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
         CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        /* bridged cards and speed limits (0.6): the rules as net_bridge.c's and net_rate.c's (tests/test_net_bridge.c and
+         * test_net_rate.c hold vslop's side of the same lists) */
+        static const struct { const char *n; int ok; } bn[] = { { "vslop0", 1 }, { "Ethernet 3", 1 }, { "{4D36E972-E325-11CE-BFC1-08002BE10318}", 1 },
+            { "a.b_c-d:e", 1 }, { "012345678901234567890123456789012345678901234567890123456789012", 1 },
+            { "0123456789012345678901234567890123456789012345678901234567890123", 0 }, { "", 0 }, { " lead", 0 }, { "trail ", 0 },
+            { "a/b", 0 }, { "a\\b", 0 }, { "a,b", 0 }, { "a=b", 0 }, { "\xc3\xa4", 0 }, { "a\x1b", 0 } };
+        for (unsigned i = 0; i < sizeof bn / sizeof bn[0]; i++) CHECK(mgr_bridge_name_ok(bn[i].n) == bn[i].ok, "bridge name \"%s\"", bn[i].n);
+        static const struct { const char *r; int ok; } rr[] = { { "10M", 1 }, { "64k", 1 }, { "64000", 1 }, { "100G", 1 }, { "1g", 1 }, { "500K", 1 },
+            { "63999", 0 }, { "63k", 0 }, { "101G", 0 }, { "100000000001", 0 }, { "", 0 }, { "M", 0 }, { "10X", 0 }, { "1M5", 0 }, { "-1M", 0 },
+            { "99999999999999999999999", 0 }, { "10MM", 0 }, { " 1M", 0 } };
+        for (unsigned i = 0; i < sizeof rr / sizeof rr[0]; i++) CHECK(mgr_rate_ok(rr[i].r) == rr[i].ok, "rate \"%s\"", rr[i].r);
+        char y[MGR_NET] = "user,host,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap,dns-log,restrict=internet", bn2[64], ri[32], ro[32], why[200];
+        CHECK(!mgr_net_bridge(y, bn2, sizeof bn2), "a NAT card is not bridged");
+        CHECK(mgr_net_set_rate(y, sizeof y, "10M", "10M", why, sizeof why) && mgr_net_has(y, "rate=10M") && !mgr_net_has_prefix(y, "rate-"), "one rate=: %s", y);
+        CHECK(mgr_net_set_rate(y, sizeof y, "2M", "500k", why, sizeof why) && mgr_net_has(y, "rate-in=2M") && mgr_net_has(y, "rate-out=500k") && !mgr_net_has_prefix(y, "rate="),
+              "rate-in= and rate-out=: %s", y);
+        mgr_net_rates(y, ri, ro, sizeof ri);
+        CHECK(!strcmp(ri, "2M") && !strcmp(ro, "500k"), "read back: %s %s", ri, ro);
+        CHECK(!mgr_net_set_rate(y, sizeof y, "7", "", why, sizeof why) && strstr(why, "64k to 100G") && mgr_net_has(y, "rate-in=2M"), "a bad rate refused, the card kept: %s", y);
+        CHECK(mgr_net_to_bridge(y, sizeof y, "Ethernet 3") && !strcmp(y, "bridge,ifname=Ethernet 3,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap,rate-in=2M,rate-out=500k"),
+              "to a bridge: %s", y);
+        CHECK(mgr_net_bridge(y, bn2, sizeof bn2) && !strcmp(bn2, "Ethernet 3") && mgr_net_mode(y) == 0 && !mgr_net_has(y, "host"), "bridged: %s", bn2);
+        CHECK(!mgr_net_to_bridge(y, sizeof y, "a,b") && !mgr_net_to_bridge(y, sizeof y, "") && mgr_net_bridge(y, bn2, sizeof bn2) && !strcmp(bn2, "Ethernet 3"), "a bad adapter refused");
+        CHECK(mgr_net_to_bridge(y, sizeof y, "vslop0") && !strcmp(y, "bridge,ifname=vslop0,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap,rate-in=2M,rate-out=500k"), "renamed: %s", y);
+        CHECK(mgr_net_set_rate(y, sizeof y, "", "", why, sizeof why) && !mgr_net_has_prefix(y, "rate"), "limits off: %s", y);
+        mgr_net_rates(y, ri, ro, sizeof ri);
+        CHECK(!ri[0] && !ro[0], "none read back");
+        CHECK(mgr_net_to_internal(y, sizeof y, "lab") && !strcmp(y, "internal=lab,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap"), "bridge to internal: %s", y);
+        CHECK(mgr_net_to_bridge(y, sizeof y, "vslop0") && mgr_net_to_internal(y, sizeof y, NULL) && !strcmp(y, "user,model=e1000e,mac=52:54:00:aa:bb:cc,capture=a.pcap"), "bridge back to the NAT: %s", y);
+        CHECK(mgr_net_bridge("bridge", bn2, sizeof bn2) && !bn2[0] && !mgr_net_bridge("bridgex,ifname=a", bn2, sizeof bn2), "bridge without ifname=, bridgex");
         snprintf(x, sizeof x, "user,mac=52:54:00:aa:bb:cc,dns-log");
         CHECK(mgr_net_to_internal(x, sizeof x, "lab") && !strcmp(x, "internal=lab,mac=52:54:00:aa:bb:cc"), "mac= kept: %s", x);
         CHECK(mgr_net_mac(x, sizeof x, "52:54:00:01:02:03") && !strcmp(x, "internal=lab,mac=52:54:00:01:02:03"), "a new mac= on an internal card (clone): %s", x);
@@ -1196,8 +1237,260 @@ static void capt_tests(void)
     capt_size_text(3ull << 30, d, sizeof d); CHECK(!strcmp(d, "3.00 GB"), "%s", d);
 }
 
+/* ---- groups and tags (labels.cfg, manager_labels.h) */
+static int lbl_parse_text(const char *t, MgrLabels *lb)
+{
+    size_t n = strlen(t);
+    char *b = (char *)malloc(n + 1);
+    memcpy(b, t, n);
+    int ok = mgr_labels_parse(b, n, lb);
+    free(b);
+    return ok;
+}
+static void labels_tests(void)
+{
+    char c[MGR_PATH], why[160];
+    CHECK(mgr_label_clean("  Work \t  stuff  ", MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why) && !strcmp(c, "Work stuff"), "trim and one space: [%s]", c);
+    CHECK(mgr_label_clean("Ty\xC3\xB6\xC2\xA0kone \xF0\x9F\x92\xBE", MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why) && !strcmp(c, "Ty\xC3\xB6 kone \xF0\x9F\x92\xBE"), "UTF-8, no-break space a space: [%s]", c);
+    CHECK(mgr_label_clean("   ", MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why) && !c[0], "spaces only: empty");
+    CHECK(!mgr_label_clean("a,b", MGR_TAG_MAX, 1, c, sizeof c, why, sizeof why) && strstr(why, "comma"), "a comma in a tag: %s", why);
+    CHECK(mgr_label_clean("a,b", MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why), "a comma in a group is fine");
+    static const char *const bad[] = { "ab\x01", "a\x7F", "x\xE2\x80\xAEgpj.exe", "zero\xE2\x80\x8Bwidth", "bom\xEF\xBB\xBF", "c1\xC2\x85",
+                                        "\xC3", "\xC0\xAF", "\xED\xA0\x80", "\xF4\x90\x80\x80", "line\xE2\x80\xA8sep", "iso\xE2\x81\xA6x", "nl\n", NULL };
+    for (int i = 0; bad[i]; i++) CHECK(!mgr_label_clean(bad[i], MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why), "refused: bad %d", i);
+    char longg[MGR_GROUP_MAX + 2];
+    memset(longg, 'g', sizeof longg - 1); longg[sizeof longg - 1] = 0;
+    CHECK(!mgr_label_clean(longg, MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why) && strstr(why, "longer"), "a group of %d bytes: %s", MGR_GROUP_MAX + 1, why);
+    longg[MGR_GROUP_MAX] = 0;
+    CHECK(mgr_label_clean(longg, MGR_GROUP_MAX, 0, c, sizeof c, why, sizeof why) && strlen(c) == MGR_GROUP_MAX, "a group of %d bytes", MGR_GROUP_MAX);
+    CHECK(!mgr_label_clean("x", MGR_GROUP_MAX, 0, c, 8, why, sizeof why), "no room refused");
+
+    MgrLabels lb, back;
+    memset(&lb, 0, sizeof lb);
+    CHECK(mgr_tags_parse(" windows , Test,test, ,  build  server ", &lb, why, sizeof why) && lb.ntag == 3 && !strcmp(lb.tag[0], "windows") &&
+          !strcmp(lb.tag[1], "Test") && !strcmp(lb.tag[2], "build server"), "tags: %d %s", lb.ntag, why);
+    mgr_tags_text(&lb, c, sizeof c);
+    CHECK(!strcmp(c, "windows, Test, build server"), "tags text: %s", c);
+    CHECK(mgr_labels_has_tag(&lb, "TEST") && !mgr_labels_has_tag(&lb, "tes"), "tag lookup without case");
+    {
+        char many[400] = "";
+        for (int i = 0; i <= MGR_TAGS; i++) snprintf(many + strlen(many), sizeof many - strlen(many), "t%d,", i);
+        MgrLabels keep = lb;
+        CHECK(!mgr_tags_parse(many, &lb, why, sizeof why) && strstr(why, "more than") && !memcmp(&keep, &lb, sizeof lb), "%d tags refused, nothing changed: %s", MGR_TAGS + 1, why);
+        CHECK(!mgr_tags_parse("ok, a\xE2\x80\xAE", &lb, why, sizeof why) && !memcmp(&keep, &lb, sizeof lb), "a bidi override refused: %s", why);
+    }
+    CHECK(mgr_labels_set_group(&lb, "\"Quoted\" group", why, sizeof why), "group");
+    char out[MGR_LABELS_MAX_FILE];
+    CHECK(mgr_labels_write(&lb, out, sizeof out), "labels write");
+    CHECK(strstr(out, "\nformat = 1\n") && strstr(out, "\ngroup = \"\"Quoted\" group\"\n") && strstr(out, "\ntag = build server\n"), "labels text:\n%s", out);
+    CHECK(lbl_parse_text(out, &back) && !back.ro && !strcmp(back.group, lb.group) && back.ntag == 3 && !strcmp(back.tag[2], "build server"), "labels round trip: %s", back.why);
+    MgrLabels hand = lb;
+    snprintf(hand.tag[0], sizeof hand.tag[0], "a,b");
+    CHECK(!mgr_labels_write(&hand, out, sizeof out), "write refuses a tag the reader would refuse");
+    hand = lb; hand.ntag = MGR_TAGS + 1;
+    CHECK(!mgr_labels_write(&hand, out, sizeof out), "write refuses a bad count");
+    CHECK(!mgr_labels_write(&lb, out, 40), "write: small buffer");
+
+    CHECK(lbl_parse_text("format = 1\ngroup = W\ncolor = red\nlater-key\ntag = x\n", &back) && !back.ro && !strcmp(back.group, "W") && back.ntag == 1, "unknown keys ignored");
+    CHECK(lbl_parse_text("format = 2\ngroup = W\n", &back) && back.ro && !strcmp(back.group, "W") && strstr(back.why, "newer"), "a newer format: read-only: %s", back.why);
+    CHECK(!lbl_parse_text("group = ok\ntag = a,b\n", &back) && back.ro && !strcmp(back.group, "ok") && strstr(back.why, "line 2"), "a bad tag: read-only: %s", back.why);
+    CHECK(!lbl_parse_text("group = a\xE2\x80\x8B\n", &back) && back.ro, "a zero-width space in a file: refused");
+    CHECK(!lbl_parse_text("format = x\n", &back) && back.ro, "a bad format line");
+    CHECK(!lbl_parse_text("group\n", &back) && back.ro, "group without a value");
+    {
+        char big[MGR_LABELS_MAX_FILE + 64];
+        memset(big, '#', sizeof big - 1); big[sizeof big - 1] = 0;
+        CHECK(!lbl_parse_text(big, &back) && back.ro, "a file over %d bytes refused", MGR_LABELS_MAX_FILE);
+        char tags[4000] = "";
+        for (int i = 0; i < 40; i++) snprintf(tags + strlen(tags), sizeof tags - strlen(tags), "tag = t%d\n", i);
+        CHECK(!lbl_parse_text(tags, &back) && back.ro && back.ntag <= MGR_TAGS, "40 tag lines: refused, at most %d kept (%d)", MGR_TAGS, back.ntag);
+    }
+    /* hostile files: never more than the limits, and what reads, writes and reads back the same */
+    unsigned seed = 12345;
+    for (int r = 0; r < 3000; r++) {
+        char f[256];
+        size_t n = 0;
+        const char *pieces[] = { "group = ", "tag = ", "format = ", "\n", " ", ",", "\"", "\xE2\x80\xAE", "\xC3\xA4", "a", "Z", "#", "=", "\t", "\xFF", "1", "2" };
+        while (n < 200) { seed = seed * 1103515245u + 12345u; const char *pc = pieces[(seed >> 16) % (sizeof pieces / sizeof pieces[0])]; size_t l = strlen(pc); memcpy(f + n, pc, l); n += l; }
+        f[n] = 0;
+        MgrLabels x, y;
+        int ok = lbl_parse_text(f, &x);
+        CHECK(x.ntag >= 0 && x.ntag <= MGR_TAGS && strlen(x.group) <= MGR_GROUP_MAX, "random %d: bounds", r);
+        if (ok && !x.ro) {
+            CHECK(mgr_labels_write(&x, out, sizeof out) && lbl_parse_text(out, &y) && !y.ro && !strcmp(x.group, y.group) && x.ntag == y.ntag, "random %d: round trip", r);
+            for (int i = 0; i < x.ntag && i < y.ntag; i++) CHECK(!strcmp(x.tag[i], y.tag[i]), "random %d: tag %d", r, i);
+        }
+    }
+    /* vm.cfg and manager.cfg do not change with a group: vslop and older managers read them as before */
+    {
+        MgrVm a;
+        static char o1[CFG_MAX_FILE], o2[CFG_MAX_FILE], m1[4096], m2[4096];
+        char err[300];
+        fill(&a);
+        snprintf(a.extra, sizeof a.extra, "-gditext");
+        CHECK(mgr_vm_write(&a, o1, sizeof o1, err, sizeof err) && mgr_vmside_write(&a, m1, sizeof m1), "write without labels");
+        a.lbl = lb;
+        CHECK(mgr_vm_write(&a, o2, sizeof o2, err, sizeof err) && mgr_vmside_write(&a, m2, sizeof m2), "write with labels");
+        CHECK(!strcmp(o1, o2) && !strcmp(m1, m2), "vm.cfg and manager.cfg the same with a group and tags");
+    }
+}
+
+/* ---- the command line shown (manager_cmdline.h) */
+/* a PowerShell line split the way PowerShell reads a native command's
+ * arguments of the forms mgr_shell_line() writes: "& " first, then bare
+ * words and '...' strings with '' for one quote */
+static int ps_split(const char *s, char out[][MGR_PATH], int max)
+{
+    if (strncmp(s, "& ", 2)) return -1;
+    s += 2;
+    int n = 0;
+    while (*s) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        if (n >= max) return -1;
+        size_t o = 0;
+        if (*s == '\'') {
+            for (s++; ; ) {
+                if (!*s) return -1;
+                if (*s == '\'' && s[1] == '\'') { out[n][o++] = '\''; s += 2; continue; }
+                if (*s == '\'') { s++; break; }
+                out[n][o++] = *s++;
+            }
+        } else while (*s && *s != ' ') out[n][o++] = *s++;
+        out[n][o] = 0;
+        n++;
+    }
+    return n;
+}
+static void cmdline_tests(void)
+{
+    char h[200];
+    CHECK(mgr_secret_hide("5555,token=abc", h, sizeof h) == 1 && !strcmp(h, "5555,token=" MGR_HIDDEN), "token: %s", h);
+    CHECK(mgr_secret_hide("pipe:x,TOKEN=abc,ro", h, sizeof h) == 1 && !strcmp(h, "pipe:x,TOKEN=" MGR_HIDDEN ",ro"), "TOKEN in the middle: %s", h);
+    CHECK(mgr_secret_hide("5901,password=C:\\pw.txt", h, sizeof h) == 1 && !strcmp(h, "5901,password=" MGR_HIDDEN), "vnc password: %s", h);
+    CHECK(mgr_secret_hide("token=x,token=y", h, sizeof h) == 1 && !strcmp(h, "token=" MGR_HIDDEN ",token=" MGR_HIDDEN), "two: %s", h);
+    CHECK(mgr_secret_hide("notatoken=abc,x=token=1", h, sizeof h) == 0 && !strcmp(h, "notatoken=abc,x=token=1"), "only whole keys: %s", h);
+    CHECK(mgr_secret_hide("-control", h, sizeof h) == 0 && !strcmp(h, "-control"), "plain");
+    CHECK(mgr_secret_hide_ex("-control 5555,token=abc -m 4 \"x,password=a b\"", h, sizeof h, 1) == 1 &&
+          !strcmp(h, "-control 5555,token=" MGR_HIDDEN " -m 4 \"x,password=" MGR_HIDDEN " b\""), "a whole line: %s", h);
+    CHECK(mgr_secret_hide_ex("token=abc", h, sizeof h, 1) == 1 && !strcmp(h, "token=" MGR_HIDDEN), "a line that is a token: %s", h);
+    CHECK(mgr_secret_hide("1,token=SECRETVALUE", h, 14) == -1 && !strstr(h, "SECR") && !strstr(h, "1,t"), "no room: never part of it: %s", h);
+    CHECK(mgr_secret_hide("1,token=SECRETVALUE", h, 4) == -1 && !h[0], "no room at all");
+
+    /* a VM with a control token, a VNC password file, a token in the
+     * extra options and a USB device found at the last start */
+    static MgrVm vm;
+    static char cfgt[CFG_MAX_FILE], line[32768], err[300];
+    memset(&vm, 0, sizeof vm);
+    mgr_preset(&vm, MGR_OS_WIN11, "C:\\fw\\OVMF.fd");
+    snprintf(vm.name, sizeof vm.name, "Win & 100%% it's");
+    snprintf(vm.hda, sizeof vm.hda, "disk.vdi");
+    vm.control_port = 5555;
+    snprintf(vm.control_token, sizeof vm.control_token, "SECRETTOKEN1");
+    snprintf(vm.vnc, sizeof vm.vnc, "0.0.0.0:5901,password=pw.txt");
+    snprintf(vm.extra, sizeof vm.extra, "-serial tcp:5556,token=SECRETTOKEN2 -gditext");
+    CHECK(mgr_usb_parse("usb-device", "046d:c52b", &vm.usbd[0]), "usb line");
+    vm.nusb = 1;
+    snprintf(vm.usbd[0].at, sizeof vm.usbd[0].at, "7-3");
+    CHECK(mgr_vm_write(&vm, cfgt, sizeof cfgt, err, sizeof err), "vm.cfg: %s", err);
+    CHECK(strstr(cfgt, "SECRETTOKEN1") != NULL, "vm.cfg keeps the token (the check below means something)");
+    const char *exe = "C:\\Program Files\\vslop\\vslop.exe", *cfg = "C:\\Users\\J\xC3\xB6rg\\vslop VMs\\Win & 100% it's\\vm.cfg";
+    const char *fname = "Win & 100% it's";
+    int was = cfg_win_paths;
+    cfg_win_paths = 1;
+    static char store[MGR_RUN_ARGS][MGR_PATH], back[600][MGR_PATH];
+    const char *args[MGR_RUN_ARGS];
+    MgrVm run = vm;
+    run.usbd[0].at[0] = 0;   /* the shown command: no bus ID */
+    int na = mgr_run_args(&run, fname, exe, cfg, args, store, MGR_RUN_ARGS);
+    CHECK(na == 10, "the manager's own args: %d", na);
+    for (int sh = 0; sh < 2; sh++)
+        for (int ex = 0; ex < 2; ex++) {
+            unsigned fl = 0;
+            int ok = mgr_show_cmdline(&vm, fname, exe, cfg, cfgt, strlen(cfgt), sh, ex, line, sizeof line, &fl, err, sizeof err);
+            CHECK(ok, "show %d %d: %s", sh, ex, err);
+            if (!ok) continue;
+            CHECK(!strstr(line, "SECRET") && !strstr(line, "pw.txt"), "shell %d expanded %d: no secret in %s", sh, ex, line);
+            CHECK((fl & MGR_SC_HIDDEN) && (fl & MGR_SC_USB) && !!(fl & MGR_SC_EXPANDED) == ex, "flags %x", fl);
+            CHECK(!strstr(line, "7-3") && !strstr(line, "-usbdev"), "no bus ID of a past start: %s", line);
+            int m = sh == MGR_SH_CMD ? mgr_split_args(line, back, 600) : ps_split(line, back, 600);
+            if (sh == MGR_SH_CMD) {
+                CHECK(fl & MGR_SC_PERCENT, "cmd: the %% is reported");
+                CHECK(!(fl & MGR_SC_META), "cmd: every & is inside quotes: %s", line);
+            } else CHECK(line[0] == '&' && !(fl & MGR_SC_PS51), "PowerShell: %s", line);
+            if (!ex) {
+                CHECK(m == na, "%d args back of %d: %s", m, na, line);
+                for (int i = 0; i < m && i < na; i++) {
+                    char want[MGR_PATH];
+                    mgr_secret_hide(args[i], want, sizeof want);
+                    CHECK(!strcmp(back[i], want), "shell %d arg %d [%s] back as [%s]", sh, i, want, back[i]);
+                }
+                CHECK(m > 2 && !strcmp(back[1], "-config") && !strcmp(back[2], cfg), "-config and the file");
+            } else {
+                size_t n2 = strlen(cfgt);
+                char *b2 = (char *)malloc(n2 + 1);
+                memcpy(b2, cfgt, n2);
+                int cnt = 0;
+                char **o = cfg_parse(cfg, b2, n2, &cnt, err, sizeof err);
+                free(b2);
+                CHECK(o && m == 1 + cnt + na - 3, "expanded: %d args, want 1 + %d + %d", m, cnt, na - 3);
+                for (int i = 0; o && i < cnt && i + 1 < m; i++) {
+                    char want[MGR_PATH];
+                    mgr_secret_hide(o[i], want, sizeof want);
+                    CHECK(!strcmp(back[1 + i], want), "expanded arg %d [%s] back as [%s]", i, want, back[1 + i]);
+                }
+                int ctl = 0;
+                for (int i = 0; i + 1 < m; i++) if (!strcmp(back[i], "-control") && !strcmp(back[i + 1], "5555,token=" MGR_HIDDEN)) ctl = 1;
+                CHECK(ctl, "expanded: -control 5555,token=<hidden>: %s", line);
+                for (int i = 0; i < m; i++) CHECK(strcmp(back[i], "-config"), "expanded: no -config");
+                if (o) { for (int i = 0; i < cnt; i++) free(o[i]); free(o); }
+            }
+        }
+    {   /* PowerShell: a typographic quote is doubled, an empty argument reported */
+        const char *a2[] = { "x.exe", "it\xE2\x80\x99s", "", "-a.b", "--" };
+        unsigned fl = 0;
+        CHECK(mgr_shell_line(MGR_SH_PS, a2, 5, line, sizeof line, &fl) && !strcmp(line, "& x.exe 'it\xE2\x80\x99\xE2\x80\x99s' '' '-a.b' '--'") && (fl & MGR_SC_PS51), "PowerShell quoting: %s", line);
+        const char *a3[] = { "x.exe", "a\"b" };
+        fl = 0;
+        CHECK(mgr_shell_line(MGR_SH_CMD, a3, 2, line, sizeof line, &fl) && !strcmp(line, "x.exe \"a\\\"b\""), "cmd: an inner quote: %s", line);
+        const char *a4[] = { "x.exe", "a\" & b" };
+        fl = 0;
+        CHECK(mgr_shell_line(MGR_SH_CMD, a4, 2, line, sizeof line, &fl) && (fl & MGR_SC_META), "cmd: & after an inner quote is reported: %s", line);
+        fl = 0;
+        CHECK(!mgr_shell_line(MGR_SH_CMD, a4, 2, line, 6, &fl), "small buffer");
+    }
+    {   /* refusals: what the manager would not start */
+        MgrVm bad = vm;
+        unsigned fl;
+        snprintf(bad.extra, sizeof bad.extra, "-config other.cfg");
+        CHECK(!mgr_show_cmdline(&bad, fname, exe, cfg, cfgt, strlen(cfgt), 0, 0, line, sizeof line, &fl, err, sizeof err) && strstr(err, "-config"), "extra -config refused: %s", err);
+        CHECK(!mgr_show_cmdline(&vm, fname, exe, cfg, "bogus-key = 1\n", 14, 0, 1, line, sizeof line, &fl, err, sizeof err) && strstr(err, "vm.cfg"), "a bad vm.cfg: %s", err);
+        CHECK(!mgr_show_cmdline(&vm, fname, exe, cfg, cfgt, strlen(cfgt), 0, 0, line, 40, &fl, err, sizeof err), "too long");
+    }
+    char notes[2000];
+    mgr_show_notes(MGR_SC_HIDDEN | MGR_SC_EXPANDED | MGR_SC_PERCENT, notes, sizeof notes);
+    CHECK(strstr(notes, MGR_HIDDEN) && strstr(notes, "-config") && strstr(notes, "%%") && strstr(notes, "\r\n"), "notes: %s", notes);
+    cfg_win_paths = was;
+}
+
+/* Detach disk... (src/manager_disk.h, 0.6): the control port's `disk` answer, from the VM's process */
+static void disk_tests(void)
+{
+    MgdDisk d[MGD_MAX];
+    int n = mgd_parse("ahci 0 win.img (hd); 1 (empty) (CD); 3 data.img; 5 scratch \x1b[2J.raw", d, MGD_MAX);
+    CHECK(n == 2 && d[0].port == 3 && !strcmp(d[0].name, "data.img") && d[1].port == 5 && !strcmp(d[1].name, "scratch ?[2J.raw"),
+          "the extra disks, control characters made '?': %d", n);
+    CHECK(mgd_parse("ahci none", d, MGD_MAX) == 0 && mgd_parse("ahci (no AHCI controller)", d, MGD_MAX) == 0, "none");
+    CHECK(mgd_parse("cdrom x", d, MGD_MAX) == 0 && mgd_parse("ahci 9 x.img; 3; 4 ; x y", d, MGD_MAX) == 0, "malformed entries skipped");
+    char big[600] = "ahci 2 ";
+    memset(big + 7, 'a', 500); big[507] = 0;
+    CHECK(mgd_parse(big, d, MGD_MAX) == 1 && strlen(d[0].name) == MGD_NAME - 1, "a long name is cut");
+    CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
+}
+
 int main(void)
 {
+    disk_tests();
     usbipd_tests();
     usb_tests();
     capt_tests();
@@ -1209,6 +1502,8 @@ int main(void)
     quote_tests();
     path_tests();
     vbox_tests();
+    labels_tests();
+    cmdline_tests();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

@@ -537,13 +537,40 @@ static int be_read_rect(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uin
     return c.rc;
 }
 
+/* A snapshot's read-back and upload: the explicit iov makes virglrenderer
+ * copy between the resource and buf, not the attached backing (as
+ * do_read_rect does). Context 0: the renderer's own. */
+static void do_res_io(void *p)
+{
+    Call *c = p;
+    struct virgl_box box = { c->x, c->y, c->z, c->w, c->h, c->d };
+    struct iovec iov = { c->q, (size_t)c->off };
+    if (c->n)
+        c->rc = virgl_renderer_transfer_write_iov(c->b, 0, (int)c->level, c->stride, c->lstride, &box, 0, &iov, 1);
+    else
+        c->rc = virgl_renderer_transfer_read_iov(c->b, 0, c->level, c->stride, c->lstride, &box, 0, &iov, 1);
+    /* a format the driver cannot read back may leave an error in context 0 */
+    while (glGetError() != GL_NO_ERROR) {}
+}
+static int be_res_io(uint32_t res_id, int write, uint32_t level, uint32_t x, uint32_t y, uint32_t z,
+                     uint32_t w, uint32_t h, uint32_t d, uint32_t stride, uint32_t layer_stride,
+                     void *buf, size_t len)
+{
+    Call c = { 0 };
+    c.b = res_id; c.n = write ? 1u : 0u; c.level = level;
+    c.x = x; c.y = y; c.z = z; c.w = w; c.h = h; c.d = d;
+    c.stride = stride; c.lstride = layer_stride; c.q = buf; c.off = len;
+    gl_run(do_res_io, &c);
+    return c.rc;
+}
+
 static const Gpu3dBackend gpu3d_virgl = {
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy,
     be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_ctx_attach_res, be_ctx_detach_res,
-    be_transfer, be_submit, be_read_rect,
+    be_transfer, be_submit, be_read_rect, be_res_io,
 };
 
 static void do_init(void *p)

@@ -5,7 +5,7 @@
  * model with no hypervisor (tests/control_stub.h): every device the
  * loader knows is in the machine (AHCI, USB, virtio-gpu; two network
  * cards, the first a running virtio-net; two extra drives, one an
- * extra virtio-blk device).
+ * extra virtio-blk device; -hda on NVMe, 0.6).
  *
  * A snapshot file is untrusted input once it sits on disk. Two shapes of
  * input, by the first byte:
@@ -35,6 +35,8 @@ static void setup(void)
     g_drives[1].file = "y"; g_drives[1].bus = HD_BUS_VIRTIO; g_drives[1].disk = &yd; g_drives[1].extra = 1; g_drives[1].unit = 0;
     g_ndrives = 2;
     virtio_blk_register();
+    hd.present = 1; hd.nsec = 8192; hd.ssz = 512; g_hd_bus = HD_BUS_NVME;   /* NVM0 */
+    nvme_register();
     pci_reset();
     pci_bios_place();
     static PciFn vnet_fn;   /* card 0: a virtio-net card with its driver running; card 1 (-nic) another */

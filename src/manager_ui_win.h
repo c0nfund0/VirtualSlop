@@ -552,8 +552,38 @@ static void ui_head(HDC dc, RECT *r, int *y, const wchar_t *t)
     SelectObject(dc, o); DeleteObject(p);
     *y = a.bottom + ui_px(g_details, 3);
 }
+/* the details pane's "Command line" (manager_cmdline_win.h): the link's
+ * place, for a click; empty when there is none */
+static RECT g_ui_cl_link;
+static int cl_text_for(const VmItem *it, int shell, int expanded, char *out, size_t outn, unsigned *fl, char *err, size_t errn);
+static void ui_details_cmdline(HDC dc, const RECT *r, int *y, const VmItem *it)
+{
+    static char line[8192];
+    char err[300];
+    unsigned fl;
+    if (*y >= r->bottom - ui_px(g_details, 90)) return;
+    ui_head(dc, (RECT *)r, y, L"Command line");
+    if (!cl_text_for(it, 0, 0, line, sizeof line, &fl, err, sizeof err)) snprintf(line, sizeof line, "%s", err);
+    wchar_t *w = (wchar_t *)malloc(sizeof line * sizeof(wchar_t));
+    if (!w) return;
+    u2w(line, w, (int)sizeof line);
+    RECT e = { r->left, *y, r->right, *y + ui_px(g_details, 42) };
+    SelectObject(dc, g_df_small);
+    SetTextColor(dc, RGB(0x1E, 0x24, 0x2C));
+    DrawTextW(dc, w, -1, &e, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+    free(w);
+    *y = e.bottom + ui_px(g_details, 2);
+    RECT k = { r->left, *y, r->right, *y + ui_px(g_details, 18) };
+    SelectObject(dc, g_df_body);
+    SetTextColor(dc, UI_BLUE);
+    DrawTextW(dc, L"Show and copy...", -1, &k, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CALCRECT);
+    DrawTextW(dc, L"Show and copy...", -1, &k, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+    g_ui_cl_link = k;
+    *y = k.bottom + ui_px(g_details, 2);
+}
 static void ui_details_paint(HDC dc, RECT rc)
 {
+    SetRectEmpty(&g_ui_cl_link);
     FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
     SetBkMode(dc, TRANSPARENT);
     int i = selected();
@@ -610,6 +640,15 @@ static void ui_details_paint(HDC dc, RECT rc)
         y = e.bottom;
     }
     int lw = ui_px(g_details, 96);
+    if (!mgr_labels_empty(&vm->lbl)) {   /* labels.cfg: names checked when read (mgr_label_clean) */
+        char tg[MGR_TAGS * (MGR_TAG_MAX + 2) + 1];
+        mgr_tags_text(&vm->lbl, tg, sizeof tg);
+        y += ui_px(g_details, 6);
+        if (vm->lbl.group[0]) ui_row(dc, &r, &y, lw, "Group", vm->lbl.group);
+        if (vm->lbl.ntag) ui_row(dc, &r, &y, lw, "Tags", tg);
+    }
+    if (vm->lbl.ro && vm->lbl.why[0]) { y += ui_px(g_details, 6); ui_row(dc, &r, &y, lw, MGR_LABELS_FILE, vm->lbl.why); }
+    ui_details_cmdline(dc, &r, &y, it);   /* near the top: the pane does not scroll */
     ui_head(dc, &r, &y, L"System");
     snprintf(line, sizeof line, "%u MB", vm->ram_mb ? vm->ram_mb : 512);
     ui_row(dc, &r, &y, lw, "Memory", line);
@@ -617,6 +656,7 @@ static void ui_details_paint(HDC dc, RECT rc)
     ui_row(dc, &r, &y, lw, "CPUs", line);
     ui_row(dc, &r, &y, lw, "Firmware", vm->bios[0] ? "UEFI" : "Built-in BIOS");
     { char tb[MGR_PATH]; const char *tf = mgr_tpm_file(vm, tb, sizeof tb); ui_row(dc, &r, &y, lw, "TPM 2.0", tf ? ui_base(tf) : "none"); }
+    if (run >= 0 && g_run[run].clock[0]) ui_row(dc, &r, &y, lw, "Guest clock", g_run[run].clock);   /* mgr_agent_clock() */
     if (y < r.bottom) {
         ui_head(dc, &r, &y, L"Storage");
         const char *hb = mgr_other_get(vm, "hd-bus");
@@ -637,10 +677,13 @@ static void ui_details_paint(HDC dc, RECT rc)
             char lab[32];
             snprintf(lab, sizeof lab, "Card %d", k + 1);
             int md = mgr_net_mode(n);
-            char iname[40];
+            char iname[64];
             if (mgr_net_internal(n, iname, sizeof iname))
                 snprintf(line, sizeof line, "%s, internal network %s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net", iname,
                          mgr_net_has_prefix(n, "capture=") ? ", captured" : "");
+            else if (mgr_net_bridge(n, iname, sizeof iname))
+                snprintf(line, sizeof line, "%s, bridged to %s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net", iname,
+                         mgr_net_has_prefix(n, "rate") ? ", speed limit" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "");
             else snprintf(line, sizeof line, "%s, NAT%s%s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
                      md == 3 ? ", isolated" : md == 2 ? ", this PC only" : mgr_net_has(n, "host") ? ", reaches this PC" : "",
                      md == 1 ? ", internet only" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "",
@@ -700,6 +743,18 @@ static LRESULT CALLBACK ui_details_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR: {   /* the hand over the "Command line" link */
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(h, &p);
+        if (LOWORD(l) == HTCLIENT && PtInRect(&g_ui_cl_link, p)) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; }
+        break;
+    }
+    case WM_LBUTTONUP: {
+        POINT p = { (short)LOWORD(l), (short)HIWORD(l) };
+        if (PtInRect(&g_ui_cl_link, p)) PostMessageW(g_main, WM_COMMAND, IDM_VM_CMDLINE, 0);
+        return 0;
+    }
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -724,7 +779,7 @@ static const wchar_t *const ui_page_names[PG_N] = { L"General", L"System", L"Dis
 static const int ui_page_icons[PG_N] = { IC_CAT_GENERAL, IC_CAT_SYSTEM, IC_CAT_DISPLAY, IC_CAT_STORAGE, IC_CAT_NETWORK, IC_CAT_SHARE,
                                          IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB };
 static const struct { int id, page; } ui_page_of[] = {
-    { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
+    { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_GEN_GROUP, PG_GENERAL }, { IDC_GEN_TAGS, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
     { IDC_ONCRASH, PG_GENERAL }, { IDC_HEADLESS, PG_GENERAL }, { IDC_MENU_ALWAYS, PG_GENERAL }, { IDC_HOSTKEY, PG_GENERAL }, { IDC_DBG_STAT, PG_GENERAL }, { IDC_DBG_NET, PG_GENERAL },
     { IDC_DBG_KEYS, PG_GENERAL }, { IDC_DBG_INTR, PG_GENERAL }, { IDC_DBG_AHCI, PG_GENERAL }, { IDC_DBG_XHCI, PG_GENERAL },
     { IDC_EXTRA, PG_GENERAL },
@@ -855,7 +910,7 @@ static const char *ui_bus_name(const char *bus, int role, HWND d)
 {
     if (role == DR_HDA) {
         int k = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
-        return k == 1 ? "IDE" : k == 2 ? "SATA (AHCI)" : k == 3 ? "virtio-blk" : "default";
+        return k == 1 ? "IDE" : k == 2 ? "SATA (AHCI)" : k == 3 ? "virtio-blk" : k == 4 ? "NVMe" : "default";
     }
     if (role == DR_CD) return "default";
     return !strcmp(bus, "ide") ? "IDE" : !strcmp(bus, "ahci") ? "SATA (AHCI)" : !strcmp(bus, "virtio") ? "virtio-blk" : "as the boot disk";
@@ -920,8 +975,12 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_DSK_FILE, e->d.file);
         HWND cb = GetDlgItem(d, IDC_DSK_BUS);
         static const wchar_t *const lab[4] = { L"Default (as the boot disk)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
             if (e->mode == 1 && (i == 0 || i == 3)) continue;   /* a CD: IDE or SATA */
+            if (i == 4) {   /* NVMe: the boot disk only (one namespace) */
+                if (e->role == DR_HDA) SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"NVMe (Windows 10/11 and Linux have the driver)");
+                continue;
+            }
             if (e->role == DR_HDA && i == 0) { SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)L"Default (SATA with UEFI, else IDE)"); continue; }
             SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)lab[i]);
         }
@@ -987,11 +1046,14 @@ static void ui_nics_show(HWND d)
         char card[16], addr[24];
         snprintf(card, sizeof card, "%d", i + 1);
         snprintf(addr, sizeof addr, "10.0.%d.15", 2 + i);
-        char iname[40], itext[64];
+        char iname[64], itext[96];
         int internal = mgr_net_internal(g_nic[i], iname, sizeof iname);
         if (internal) { snprintf(addr, sizeof addr, "static"); snprintf(itext, sizeof itext, "internal network %s", iname); }
+        else if (mgr_net_bridge(g_nic[i], iname, sizeof iname)) {   /* the LAN's address; this PC as any machine on the LAN */
+            internal = 2; snprintf(addr, sizeof addr, "LAN's DHCP"); snprintf(itext, sizeof itext, "bridged to %s", iname);
+        }
         const char *cells[5] = { card, strstr(g_nic[i], "model=e1000e") ? "Intel e1000e" : "virtio-net", addr,
-                                 internal ? "cannot reach it" :
+                                 internal == 2 ? "as on the LAN" : internal ? "cannot reach it" :
                                  mgr_net_mode(g_nic[i]) == 2 || (mgr_net_mode(g_nic[i]) != 3 && mgr_net_has(g_nic[i], "host")) ? "can reach it" : "cannot reach it",
                                  internal ? itext : mgr_net_mode_text(g_nic[i]) };
         ui_lv_row(lv, i, cells, 5);
@@ -1008,14 +1070,16 @@ typedef struct { char net[MGR_NET]; int index; const wchar_t *dir; } UiNicEdit;
 /* host only reaches this computer by definition, isolated never: the tick
  * box follows. Mode 4, an internal network (no NAT, no DNS): its name only. */
 #define UI_NIC_INTERNAL 4
+#define UI_NIC_BRIDGE 5   /* 0.6: a TAP adapter bridged with the LAN (no NAT, no DNS) */
 static void ui_nic_mode_changed(HWND d)
 {
     int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
     if (mode >= 2) CheckDlgButton(d, IDC_NIC_HOST, mode == 2 ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(d, IDC_NIC_HOST), mode < 2);
     static const int dns[] = { IDC_NIC_DNSLOG, IDC_NIC_DNSHOSTS, IDC_NIC_DNSBROWSE, IDC_NIC_SINK };
-    for (unsigned i = 0; i < sizeof dns / sizeof dns[0]; i++) EnableWindow(GetDlgItem(d, dns[i]), mode != UI_NIC_INTERNAL);
+    for (unsigned i = 0; i < sizeof dns / sizeof dns[0]; i++) EnableWindow(GetDlgItem(d, dns[i]), mode < UI_NIC_INTERNAL);
     EnableWindow(GetDlgItem(d, IDC_NIC_INAME), mode == UI_NIC_INTERNAL);
+    EnableWindow(GetDlgItem(d, IDC_NIC_IFNAME), mode == UI_NIC_BRIDGE);
 }
 /* The hosts file the dialog names, as vm.cfg may name it: a file in the
  * VM's folder by its name. A path to one in the folder becomes its name;
@@ -1066,11 +1130,20 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"This computer only (no internet, no local network)");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Isolated: no network at all (DHCP only)");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Internal network: only the VMs on the same one");
-        char iname[40];
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Bridged: a machine of its own on the LAN (reachable from it)");
+        char iname[64], rin[32], rout[32];
         int internal = mgr_net_internal(e->net, iname, sizeof iname);
         set_text8(d, IDC_NIC_INAME, internal ? iname : "lab");
         SendDlgItemMessageW(d, IDC_NIC_INAME, EM_LIMITTEXT, 32, 0);
-        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)(internal ? UI_NIC_INTERNAL : mgr_net_mode(e->net)), 0);
+        int bridged = mgr_net_bridge(e->net, iname, sizeof iname);
+        if (bridged) set_text8(d, IDC_NIC_IFNAME, iname);
+        SendDlgItemMessageW(d, IDC_NIC_IFNAME, EM_LIMITTEXT, 63, 0);
+        mgr_net_rates(e->net, rin, rout, sizeof rin);
+        set_text8(d, IDC_NIC_RATEIN, rin);
+        set_text8(d, IDC_NIC_RATEOUT, rout);
+        SendDlgItemMessageW(d, IDC_NIC_RATEIN, EM_LIMITTEXT, 15, 0);
+        SendDlgItemMessageW(d, IDC_NIC_RATEOUT, EM_LIMITTEXT, 15, 0);
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)(internal ? UI_NIC_INTERNAL : bridged ? UI_NIC_BRIDGE : mgr_net_mode(e->net)), 0);
         ui_nic_mode_changed(d);
         /* DNS */
         char v[MGR_PATH];
@@ -1094,7 +1167,28 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     ask(d, MB_OK | MB_ICONWARNING, "Card %d is an e1000e already: a VM can have one e1000e (any number of virtio-net cards).", i + 1);
                     return TRUE;
                 }
-            if (mode == UI_NIC_INTERNAL) {   /* model= and capture= only */
+            {   /* the speed limit, on every kind of card */
+                char rin[32], rout[32], why[200];
+                get_text8(d, IDC_NIC_RATEIN, rin, sizeof rin);
+                get_text8(d, IDC_NIC_RATEOUT, rout, sizeof rout);
+                if (!mgr_net_set_rate(n, sizeof n, rin, rout, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); SetFocus(GetDlgItem(d, IDC_NIC_RATEIN)); return TRUE; }
+            }
+            if (mode == UI_NIC_BRIDGE) {   /* model=, mac=, capture= and rate= only */
+                char ifn[80];
+                get_text8(d, IDC_NIC_IFNAME, ifn, sizeof ifn);
+                if (!mgr_net_to_bridge(n, sizeof n, ifn)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "The bridge adapter: the TAP adapter's name in Network Connections (for example Ethernet 3) or its {GUID}; "
+                        "1 to 63 letters, digits, spaces, - _ . : { }. docs/BRIDGED_NET.md has the setup.");
+                    SetFocus(GetDlgItem(d, IDC_NIC_IFNAME));
+                    return TRUE;
+                }
+                mgr_net_set(n, sizeof n, "model=e1000e", e1k);
+                if (e1k) mgr_net_set(n, sizeof n, "model=virtio", 0);
+                snprintf(e->net, sizeof e->net, "%s", n);
+                EndDialog(d, IDOK);
+                return TRUE;
+            }
+            if (mode == UI_NIC_INTERNAL) {   /* model=, capture= and rate= only */
                 char iname[64];
                 get_text8(d, IDC_NIC_INAME, iname, sizeof iname);
                 if (!mgr_net_to_internal(n, sizeof n, iname)) {
@@ -1108,7 +1202,7 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 EndDialog(d, IDOK);
                 return TRUE;
             }
-            if (mgr_net_internal(n, NULL, 0)) mgr_net_to_internal(n, sizeof n, NULL);   /* back to the NAT */
+            if (mgr_net_internal(n, NULL, 0) || mgr_net_bridge(n, NULL, 0)) mgr_net_to_internal(n, sizeof n, NULL);   /* back to the NAT */
             mgr_net_set(n, sizeof n, "host", mode < 2 && IsDlgButtonChecked(d, IDC_NIC_HOST) == BST_CHECKED);
             mgr_net_set_mode(n, sizeof n, mode < 0 ? 0 : mode);
             mgr_net_set(n, sizeof n, "model=e1000e", e1k);

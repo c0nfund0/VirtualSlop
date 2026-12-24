@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * drives.h - "-drive FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]":
+ * drives.h - "-drive FILE[,bus=ide|ahci|virtio|nvme][,media=disk|cdrom][,ro]":
  * more than one hard disk or CD, each on the controller it names.
  *
  * The classic options stay what they were: -hda is the hard disk (`hd`,
@@ -18,9 +18,11 @@
  *              secondary master, secondary slave
  *   bus=virtio a virtio-blk device of its own, PCI 00:12.0, 00:13.0, 00:14.0
  *              (disks only)
+ *   bus=nvme   the first disk only (`hd`, -hd-bus nvme): the NVMe
+ *              controller has one namespace
  *
- * The default bus: a disk goes where `hd` goes (hd_bus()), a CD where
- * `cd` goes. At most DRIVE_MAX drives; a bus with no room left is an
+ * The default bus: a disk goes where `hd` goes (hd_bus(); AHCI when `hd`
+ * is on NVMe), a CD where `cd` goes. At most DRIVE_MAX drives; a bus with no room left is an
  * error at start-up, not a silent drop.
  *
  * Extra drives are for the firmware (OVMF) and the OS; the built-in BIOS's
@@ -57,7 +59,8 @@ int drive_parse(const char *v, char *err, size_t errn);
 /* opts_machine[]'s hook for -drive */
 int drive_option(int argc, char **argv, int *i);
 #define DRIVE_USAGE \
-    "  -drive FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]  one more disk or CD\n" \
+    "  -drive FILE[,bus=ide|ahci|virtio|nvme][,media=disk|cdrom][,ro]  one more disk\n" \
+    "            or CD; bus=nvme only for the first disk\n" \
     "            (up to 8): the first disk is -hda, the first CD -cdrom if not given;\n" \
     "            the rest go to free AHCI ports, IDE positions or virtio-blk devices of\n" \
     "            their own (UEFI and the OS see them; the built-in BIOS only the first)\n"
@@ -78,5 +81,31 @@ int snap_load_drives(SnapRd *r, int apply);
 const char *snap_drives_needed(void);
 /* every open, writable disk: hd, then the extras (k from 0; NULL at the end) */
 Disk *drive_writable(int k);
+
+/* ---- disks attached while the machine runs (0.6: control port `disk
+ * attach|detach`, the window's Devices menu; ctl/control.c drives the
+ * device side, dev_ahci.h ahci_hotplug()). Only raw images, on AHCI: a
+ * hot-added disk is an extra drive like -drive's, at the first free AHCI
+ * port, and stays one across a machine reset; at the next start vm.cfg's
+ * disk line brings it back.
+ *
+ * drive_hot_open(): no lock needed; the file at path opened for writing
+ * as a raw image into *nd (a VirtualBox image, an empty file, one opened
+ * only read-only or a file already in use by this machine is refused).
+ * drive_hot_add(): lock held; *nd becomes the extra drive at the first
+ * free AHCI port, returned (-1: none left, or DRIVE_MAX drives; why).
+ * drive_hot_remove(): lock held; the extra AHCI disk at port goes out of
+ * the list, its Disk comes back in *old for the caller to flush and close
+ * with drive_hot_close() after the device let go of it (0 = no extra disk
+ * there: hd and CDs are not removed). */
+int drive_hot_open(Disk *nd, const char *path, char *why, size_t n);
+int drive_hot_add(const Disk *nd, const char *file, char *why, size_t n);
+int drive_hot_remove(int port, Disk *old);
+void drive_hot_close(Disk *old);
+/* attached or detached since start: the VM's disks are not vm.cfg's, so
+ * live disk snapshots and save state refuse (ctl/control.c) */
+int drives_hot_changed(void);
+/* The extra drive at AHCI port (NULL: none): its file as given */
+const char *drive_file_at(int bus, int unit);
 
 #endif /* VSLOP_DISK_DRIVES_H */

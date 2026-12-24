@@ -46,12 +46,13 @@ int vblk_option(int argc, char **argv, int *i)
 {
     if (!strcmp(argv[*i], "-virtio-blk-empty") || !strcmp(argv[*i], "--virtio-blk-empty")) { g_vblk_empty = 1; return 1; }
     if (strcmp(argv[*i], "-hd-bus") && strcmp(argv[*i], "--hd-bus")) return 0;
-    if (*i + 1 >= argc) die("-hd-bus: ide, ahci or virtio");
+    if (*i + 1 >= argc) die("-hd-bus: ide, ahci, virtio or nvme");
     const char *b = argv[++*i];
     if (!strcmp(b, "ide")) g_hd_bus = HD_BUS_IDE;
     else if (!strcmp(b, "ahci") || !strcmp(b, "sata")) g_hd_bus = HD_BUS_AHCI;
     else if (!strcmp(b, "virtio")) g_hd_bus = HD_BUS_VIRTIO;
-    else die("-hd-bus: ide, ahci or virtio, not %s", b);
+    else if (!strcmp(b, "nvme")) g_hd_bus = HD_BUS_NVME;
+    else die("-hd-bus: ide, ahci, virtio or nvme, not %s", b);
     return 1;
 }
 

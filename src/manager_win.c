@@ -97,6 +97,7 @@ typedef struct {
     int paused;                   /* paused (0.5): the manager's Pause, or `stat` said so at the last look */
     char ip[160];                 /* the guest's addresses from its agent (mgr_agent_ips()), "" if unknown */
     DWORD ip_tick;                /* when they were asked for */
+    char clock[120];              /* "not set: REASON" when its agent could not set the guest's clock (mgr_agent_clock()) */
 } Run;
 
 static int svc_query(const VmItem *it);              /* manager_service_win.h */
@@ -353,6 +354,8 @@ static int settings_save(void)
 }
 
 /* ------------------------------------------------------------ VMs */
+static void lbl_load(VmItem *it);   /* manager_labels_win.h: labels.cfg */
+static int lbl_save(const wchar_t *dir, const MgrVm *vm, char *err, size_t errn);
 static int vm_load(VmItem *it)
 {
     wchar_t p[WPATH];
@@ -372,6 +375,7 @@ static int vm_load(VmItem *it)
     it->ok = mgr_vm_parse(b, n, &it->vm, err, sizeof err);
     free(b);
     if (!it->ok) snprintf(it->err, sizeof it->err, "vm.cfg: %s", err);
+    lbl_load(it);   /* after vm.cfg: mgr_vm_parse() clears it */
     return it->ok;
 }
 /* A VM's folder holds vm.cfg (a control token, paths), the TPM state,
@@ -424,7 +428,7 @@ static int vm_save(const wchar_t *dir, const MgrVm *vm, char *err, size_t errn)
     if (!mgr_vmside_write(vm, b, sizeof b)) { snprintf(err, errn, "manager.cfg: a value is too long"); return 0; }
     join_w(p, dir, L"manager.cfg");
     if (!write_file_w(p, b, strlen(b))) { snprintf(err, errn, "cannot write manager.cfg (error %lu)", GetLastError()); return 0; }
-    return 1;
+    return lbl_save(dir, vm, err, errn);
 }
 
 static int run_find(const wchar_t *dir)
@@ -478,13 +482,14 @@ static const wchar_t *vm_folder_name(const VmItem *it)
 }
 
 /* ------------------------------------------------------------ list */
+static int lbl_vm_of(int row);   /* manager_labels_win.h: a row's VM */
 static int selected(void)
 {
-    int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
-    return i >= 0 && i < g_nvms ? i : -1;
+    return lbl_vm_of(ListView_GetNextItem(g_list, -1, LVNI_SELECTED));
 }
 static int browse_file(HWND owner, int id, const wchar_t *filter, int save);
 #include "manager_ui_win.h"   /* icons, toolbar, details pane, the settings pages */
+#include "manager_labels_win.h"   /* groups and tags: labels.cfg, the list's order and filter */
 #include "manager_update.h"   /* the update check, Preferences > Updates */
 static void guest_ip_poll(int force);
 static void update_buttons(void)
@@ -534,7 +539,9 @@ static void update_buttons(void)
     } else {
         wchar_t lib[WPATH];
         u2w(g_set.library, lib, WPATH);
-        _snwprintf(st, 600, L"Library: %ls  (%d VMs)", lib, g_nvms);
+        wchar_t fw[MGR_GROUP_MAX + 40];
+        lbl_filter_text(fw, MGR_GROUP_MAX + 40);
+        _snwprintf(st, 600, L"Library: %ls  (%d VMs)%ls", lib, g_nvms, fw);
         st[599] = 0;
     }
     SetDlgItemTextW(g_main, IDC_STATUS, st);
@@ -563,11 +570,13 @@ static void list_state(int i)
     else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : g_run[r].paused ? L"paused" :
                                    g_run[r].recording ? L"running, recording" : L"running");
     else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : vo_saved_dir(it->dir) ? L"saved" : L"stopped"); }
+    int row = lbl_row_of(i);
+    if (row < 0) return;   /* not shown (the filter) */
     LVITEMW lv;
     memset(&lv, 0, sizeof lv);
     lv.mask = LVIF_TEXT | LVIF_IMAGE;
-    lv.iItem = i;
-    lv.iSubItem = 4;
+    lv.iItem = row;
+    lv.iSubItem = LCOL_STATE;
     lv.pszText = state;
     lv.iImage = UI_LIST_IMG(!it->ok ? IC_DOT_ERR : r >= 0 ? (g_run[r].stopping || g_run[r].paused ? IC_DOT_BUSY : IC_DOT_RUN) :
                             !wcscmp(state, L"stopped") ? IC_DOT_STOP : !wcscmp(state, L"running") ? IC_DOT_RUN : IC_DOT_BUSY);
@@ -582,9 +591,11 @@ static void list_refresh(const wchar_t *keep)
     scan_library();
     reattach_all();   /* VMs started outside the manager (vslop start NAME) since the last look */
     ListView_DeleteAllItems(g_list);
-    int pick = -1;
+    lbl_filter_fill();
+    int pick = -1, first = -1;
     for (int i = 0; i < g_nvms; i++) {
         VmItem *it = &g_vms[i];
+        if (!lbl_shown(it)) continue;
         wchar_t name[MGR_NAME], os[64], mem[32], cpus[16];
         if (it->vm.name[0]) u2w(it->vm.name, name, MGR_NAME);
         else wcsncpy(name, vm_folder_name(it), MGR_NAME - 1), name[MGR_NAME - 1] = 0;
@@ -594,28 +605,34 @@ static void list_refresh(const wchar_t *keep)
         _snwprintf(cpus, 16, L"%d", it->vm.cpus ? it->vm.cpus : 1);
         LVITEMW lv;
         memset(&lv, 0, sizeof lv);
-        lv.mask = LVIF_TEXT | LVIF_IMAGE;
-        lv.iItem = i;
+        lv.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
+        lv.iItem = ListView_GetItemCount(g_list);
         lv.pszText = name;
+        lv.lParam = i;   /* the row's VM (lbl_vm_of) */
         lv.iImage = UI_LIST_IMG(ui_os_icon(it));
-        ListView_InsertItem(g_list, &lv);
-        ListView_SetItemText(g_list, i, 1, os);
-        ListView_SetItemText(g_list, i, 2, mem);
-        ListView_SetItemText(g_list, i, 3, cpus);
+        int row = ListView_InsertItem(g_list, &lv);
+        lbl_row_text(row, it);
+        ListView_SetItemText(g_list, row, 2, os);
+        ListView_SetItemText(g_list, row, 3, mem);
+        ListView_SetItemText(g_list, row, 4, cpus);
         list_state(i);
         if (sel[0] && !_wcsicmp(sel, it->dir)) pick = i;
+        if (first < 0) first = i;
     }
-    if (pick < 0 && g_nvms) pick = 0;
+    lbl_sort();
+    lbl_group_column();
+    if (pick < 0) pick = lbl_vm_of(0) >= 0 ? lbl_vm_of(0) : first;
     if (pick >= 0) {
-        ListView_SetItemState(g_list, pick, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_EnsureVisible(g_list, pick, FALSE);
+        int row = lbl_row_of(pick);
+        ListView_SetItemState(g_list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(g_list, row, FALSE);
     }
     update_buttons();
 }
 static void set_state_text(const wchar_t *dir, const wchar_t *text)
 {
     for (int i = 0; i < g_nvms; i++)
-        if (!_wcsicmp(g_vms[i].dir, dir)) ListView_SetItemText(g_list, i, 4, (wchar_t *)text);
+        if (!_wcsicmp(g_vms[i].dir, dir) && lbl_row_of(i) >= 0) ListView_SetItemText(g_list, lbl_row_of(i), LCOL_STATE, (wchar_t *)text);
     update_buttons();
 }
 
@@ -770,6 +787,17 @@ static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
     return n;
 }
 static char g_usb_notes[1024];   /* vm_start(): the usb-device entries left out, and why */
+/* What mgr_run_args() gets besides the VM, for vm_start() and the command
+ * line shown (manager_cmdline_win.h): vslop.exe, vm.cfg's full path, the
+ * folder's name. exe8 and cfg8 WPATH bytes, fname MGR_NAME * 3. */
+static void vm_run_strings(const VmItem *it, char *exe8, char *cfg8, char *fname)
+{
+    wchar_t cfg[WPATH];
+    join_w(cfg, it->dir, L"vm.cfg");
+    w2u(g_vslop, exe8, WPATH);
+    w2u(cfg, cfg8, WPATH);
+    w2u(vm_folder_name(it), fname, MGR_NAME * 3);
+}
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -836,11 +864,7 @@ has_boot:;
     static char store[MGR_RUN_ARGS][MGR_PATH];
     const char *args[MGR_RUN_ARGS];
     char exe8[WPATH], cfg8[WPATH], fname[MGR_NAME * 3];
-    wchar_t cfg[WPATH];
-    join_w(cfg, it->dir, L"vm.cfg");
-    w2u(g_vslop, exe8, sizeof exe8);
-    w2u(cfg, cfg8, sizeof cfg8);
-    w2u(vm_folder_name(it), fname, sizeof fname);
+    vm_run_strings(it, exe8, cfg8, fname);
     char why[300];
     if (vm->extra[0] && !mgr_extra_ok(vm->extra, why, sizeof why)) { snprintf(err, errn, "%s", why); return 0; }
     g_usb_notes[0] = 0;
@@ -1006,8 +1030,10 @@ static int pipe_line(HANDLE h, HANDLE ev, char *b, int n)
     b[o] = 0;
     return 1;
 }
-/* ctl_pipe_cmd() that also gives the answer's text (after "OK ") in reply */
-static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn)
+/* ctl_pipe_cmd() that also gives the answer's text (after "OK ") in reply;
+ * of a "DATA N" answer its first line, or with WHOLE its lines up to N
+ * bytes (as many as fit), each ending in '\n' */
+static int ctl_pipe_talk(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn, int whole)
 {
     wchar_t pn[MGR_ID_MAX + 40];
     _snwprintf(pn, MGR_ID_MAX + 39, L"\\\\.\\pipe\\vslop-%hs", id);
@@ -1028,17 +1054,32 @@ static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t rep
     int ok = ev && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2);
     if (!ok) snprintf(err, errn, "The VM's control pipe did not answer (%s).", line);
     snprintf(c, sizeof c, "%s\n", cmd);
-    int data = 0;   /* "DATA N text" (stat): the answer is its first line; the rest is not read */
+    int data = 0;   /* "DATA N text" (stat): the answer is its first line; the rest is not read (but with WHOLE) */
+    unsigned long dn = 0;
     if (ok && !(pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && pipe_line(h, ev, line, sizeof line) &&
-                (!strncmp(line, "OK", 2) || ((data = !strncmp(line, "DATA ", 5)) && pipe_line(h, ev, line, sizeof line))))) {
+                (!strncmp(line, "OK", 2) || ((data = !strncmp(line, "DATA ", 5)) && (dn = strtoul(line + 5, NULL, 10), 1) &&
+                                              pipe_line(h, ev, line, sizeof line))))) {
         ok = 0;
         snprintf(err, errn, "%s", line[0] == 'E' && line[1] == 'R' && line[2] == 'R' ? line + (line[3] ? 4 : 3) : line);
     }
     if (ok && reply && replyn) snprintf(reply, replyn, "%s", data ? line : line + (line[2] ? 3 : 2));
+    if (ok && reply && replyn && data && whole) {   /* the lines after the first, up to N bytes in all */
+        size_t o = strlen(reply), used = strlen(line) + 1;
+        if (o + 1 < replyn) reply[o++] = '\n', reply[o] = 0;
+        while (used < dn && dn <= 65536 && pipe_line(h, ev, line, sizeof line)) {
+            used += strlen(line) + 1;
+            snprintf(reply + o, replyn - o, "%s\n", line);
+            o += strlen(reply + o);
+        }
+    }
     if (ok) pipe_io(h, ev, 1, "quit\n", 5, &got);
     if (ev) CloseHandle(ev);
     CloseHandle(h);
     return ok;
+}
+static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn)
+{
+    return ctl_pipe_talk(id, cmd, reply, replyn, err, errn, 0);
 }
 static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
 {
@@ -1070,6 +1111,16 @@ static void vm_pause_poll(int i, int r)
     list_state(i);
     update_buttons();
 }
+/* Could its agent not set the guest's clock? `agent`'s "guest clock: not
+ * set: REASON" line, for the details pane (run slot r). */
+static void guest_clock_poll(const char *id, int r)
+{
+    char st[4096], err[300], ck[sizeof g_run[r].clock];
+    g_pipe_wait = 800;
+    if (ctl_pipe_talk(id, "agent", st, sizeof st, err, sizeof err, 1) <= 0 || !mgr_agent_clock(st, ck, sizeof ck)) ck[0] = 0;
+    g_pipe_wait = 5000;
+    if (strcmp(ck, g_run[r].clock)) { memcpy(g_run[r].clock, ck, sizeof ck); ui_details_update(); }
+}
 static void guest_ip_poll(int force)
 {
     int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
@@ -1085,6 +1136,7 @@ static void guest_ip_poll(int force)
     g_pipe_wait = 5000;
     if (!ok || !mgr_agent_ips(reply, ips, sizeof ips)) ips[0] = 0;
     if (strcmp(ips, g_run[r].ip)) { memcpy(g_run[r].ip, ips, sizeof ips); ui_details_update(); }
+    guest_clock_poll(id, r);
     vm_pause_poll(i, r);
 }
 
@@ -1519,7 +1571,8 @@ static int nv_vbox_registry(void)
  * Reserved for the New VM flow only (passed to imp_plan as its extra list);
  * NULL-terminated */
 static const char *const nv_reserved_names[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid",
-                                                  "vm.cfg.new", "manager.cfg.new", "console.log.new", "OVMF_VARS.fd", NULL };
+                                                  "vm.cfg.new", "manager.cfg.new", "console.log.new", "OVMF_VARS.fd",
+                                                  MGR_LABELS_FILE, MGR_LABELS_FILE ".new", NULL };
 /* Check both the source filename and its 8.3 alias. A volume can return
  * either the original name or a generated alias. Refuse an unreadable alias. */
 static int nv_source_reserved(const char *path)
@@ -1612,8 +1665,8 @@ static void nv_rollback(wchar_t *dir, const ImpPlan *pl, int upto, char *rb, siz
  * library scan only lists folders that hold a vm.cfg) */
 static void nv_clean_cfg(wchar_t *dir, const ImpPlan *pl)
 {
-    static const wchar_t *const clean[] = { L"vm.cfg", L"manager.cfg", L"vm.cfg.new", L"manager.cfg.new" };
-    for (int i = 0; i < 4; i++) {
+    static const wchar_t *const clean[] = { L"vm.cfg", L"manager.cfg", L"vm.cfg.new", L"manager.cfg.new", L"" MGR_LABELS_FILE, L"" MGR_LABELS_FILE ".new" };
+    for (size_t i = 0; i < sizeof clean / sizeof clean[0]; i++) {
         /* never delete a name a planned file was moved to (a blocked rollback
          * may have left one at the destination): only writer leftovers go */
         int planned = 0;
@@ -2063,9 +2116,11 @@ static const wchar_t *const close_labels[4] = {
     L"Ask (default)", L"Keep the VM running in the background", L"Shut down the guest (power button)", L"Turn the VM off at once" };
 
 /* Settings' "Boot disk controller" (vslop -hd-bus): the first is the default, not written */
-static const char *const hdbus_values[4] = { NULL, "ide", "ahci", "virtio" };
-static const wchar_t *const hdbus_labels[4] = {
-    L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
+#define HDBUS_N 5
+static const char *const hdbus_values[HDBUS_N] = { NULL, "ide", "ahci", "virtio", "nvme" };
+static const wchar_t *const hdbus_labels[HDBUS_N] = {
+    L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)",
+    L"NVMe (Windows 10/11 and Linux have the driver)" };
 
 /* Settings' "On a crash" (vslop -on-crash): the first is vslop's default
  * (stop with a window or control port, else exit), not written */
@@ -2122,10 +2177,12 @@ static void mempages_help(HWND d)
 static void disk_size_dialog(HWND d, const VmItem *it, const char *file);   /* manager_vmops_win.h */
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
-    static VmItem *it;
+    /* it = &item, the window's own copy: g_vms is freed by every list_refresh(),
+     * which can run while the window is open (WM_ACTIVATEAPP, the self-test) */
+    static VmItem item, *it = &item;
     switch (m) {
     case WM_INITDIALOG: {
-        it = (VmItem *)l;
+        item = *(const VmItem *)l;
         MgrVm *vm = &it->vm;
         wchar_t title[MGR_NAME + 32], nm[MGR_NAME];
         u2w(vm->name[0] ? vm->name : "VM", nm, MGR_NAME);
@@ -2138,6 +2195,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         for (int i = 0; i < MGR_OS_N; i++) { wchar_t t[64]; u2w(mgr_os_names[i], t, 64); SendDlgItemMessageW(d, IDC_GEN_OS, CB_ADDSTRING, 0, (LPARAM)t); }
         SendDlgItemMessageW(d, IDC_GEN_OS, CB_SETCURSEL, (WPARAM)mgr_os_index(vm->os), 0);
         set_text8(d, IDC_GEN_NOTE, vm->desc);
+        lbl_settings_init(d, vm);
         /* System */
         if (vm->ram_mb) SetDlgItemInt(d, IDC_RAM, vm->ram_mb, FALSE);
         SetDlgItemInt(d, IDC_CPUS, vm->cpus ? (UINT)vm->cpus : 1, FALSE);
@@ -2199,9 +2257,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             for (int k = 1; k < 4; k++) if (cl && !strcmp(cl, close_values[k])) ck = k;
             SendDlgItemMessageW(d, IDC_CLOSE, CB_SETCURSEL, ck, 0);
             const char *hb = mgr_other_get(vm, "hd-bus");
-            for (int k = 0; k < 4; k++) SendDlgItemMessageW(d, IDC_HDBUS, CB_ADDSTRING, 0, (LPARAM)hdbus_labels[k]);
+            for (int k = 0; k < HDBUS_N; k++) SendDlgItemMessageW(d, IDC_HDBUS, CB_ADDSTRING, 0, (LPARAM)hdbus_labels[k]);
             int hk = 0;
-            for (int k = 1; k < 4; k++) if (hb && (!strcmp(hb, hdbus_values[k]) || (k == 2 && !strcmp(hb, "sata")))) hk = k;
+            for (int k = 1; k < HDBUS_N; k++) if (hb && (!strcmp(hb, hdbus_values[k]) || (k == 2 && !strcmp(hb, "sata")))) hk = k;
             SendDlgItemMessageW(d, IDC_HDBUS, CB_SETCURSEL, hk, 0);
             const char *oc = mgr_other_get(vm, "on-crash");
             for (int k = 0; k < 3; k++) SendDlgItemMessageW(d, IDC_ONCRASH, CB_ADDSTRING, 0, (LPARAM)oncrash_labels[k]);
@@ -2516,6 +2574,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (IsDlgButtonChecked(d, dbg_ids[i])) { if (v.debug[0]) strcat(v.debug, ","); strcat(v.debug, dbg_names[i]); }
             get_text8(d, IDC_EXTRA, v.extra, sizeof v.extra);
             if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_GENERAL, IDC_EXTRA); return TRUE; }
+            if (!lbl_settings_store(d, &v)) return TRUE;
             {
                 char uu[MGR_PATH], gt[MGR_PATH], bv[MGR_PATH];
                 get_text8(d, IDC_UUID, uu, sizeof uu);
@@ -2539,7 +2598,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "menu", IsDlgButtonChecked(d, IDC_MENU_ALWAYS) == BST_CHECKED ? "always" : NULL) ||
                     !mgr_other_set(&v, "host-key", hk_val) ||
                     !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
-                    !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
+                    !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < HDBUS_N ? hdbus_values[hb_sel] : NULL) ||
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_other_set(&v, "gpu3d", IsDlgButtonChecked(d, IDC_GPU3D) == BST_CHECKED ? "on" : NULL) ||
@@ -2561,6 +2620,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             char err[300];
             if (!vm_save(it->dir, &v, err, sizeof err)) { ask(d, MB_OK | MB_ICONERROR, "Cannot save: %s", err); return TRUE; }
             it->vm = v;
+            for (int k = 0; k < g_nvms; k++)   /* the list's entry too, until its next list_refresh() */
+                if (!_wcsicmp(g_vms[k].dir, it->dir)) g_vms[k].vm = v;
             EndDialog(d, IDOK);
             return TRUE;
         }
@@ -2813,7 +2874,8 @@ static int vm_delete(int idx, int disks, char *msg, size_t msgn)
     VmItem *it = &g_vms[idx];
     if (run_find(it->dir) >= 0) { snprintf(msg, msgn, "Stop the VM first."); return 0; }
     if (!vm_links_ok(it->dir, it->dir8, msg, msgn)) return 0;
-    static const wchar_t *const mine[] = { L"vm.cfg", L"manager.cfg", L"console.log", L"console.old.log", L"running.pid", L"vm.cfg.new", L"manager.cfg.new" };
+    static const wchar_t *const mine[] = { L"vm.cfg", L"manager.cfg", L"console.log", L"console.old.log", L"running.pid", L"vm.cfg.new", L"manager.cfg.new",
+                                           L"" MGR_LABELS_FILE, L"" MGR_LABELS_FILE ".new" };
     wchar_t p[WPATH];
     for (size_t i = 0; i < sizeof mine / sizeof mine[0]; i++) { join_w(p, it->dir, mine[i]); DeleteFileW(p); }
     msg[0] = 0;
@@ -3530,28 +3592,29 @@ static void layout_main(void)
     int tbh = g_tb ? ui_tb_height() : 0;
     if (g_tb) MoveWindow(g_tb, 0, 0, rc.right, tbh, TRUE);
     int top = tbh + m / 2, bottom = rc.bottom - m - sth - m / 2;
+    top = lbl_layout(top, m, rc.right);   /* the "Show:" filter row */
     int dw = rc.right * 2 / 5;                                   /* the details pane: 40%, within limits */
     if (dw < ui_px(g_main, 260)) dw = ui_px(g_main, 260);
     if (dw > ui_px(g_main, 420)) dw = ui_px(g_main, 420);
     if (rc.right - dw < ui_px(g_main, 300)) dw = rc.right / 2;
     MoveWindow(g_list, m, top, rc.right - dw - 2 * m, bottom - top, TRUE);
-    ListView_SetColumnWidth(g_list, 4, LVSCW_AUTOSIZE_USEHEADER);   /* State takes the rest */
+    ListView_SetColumnWidth(g_list, LCOL_STATE, LVSCW_AUTOSIZE_USEHEADER);   /* State takes the rest */
     if (g_details) MoveWindow(g_details, rc.right - dw - m / 2, top, dw, bottom - top, TRUE);
     MoveWindow(GetDlgItem(g_main, IDC_STATUS), m, rc.bottom - m - sth, rc.right - 2 * m, sth, TRUE);
 }
 static void list_columns(void)
 {
-    static const wchar_t *const names[] = { L"Name", L"Type", L"Memory", L"CPUs", L"State" };
-    static const int du[] = { 120, 70, 44, 26, 76 };
+    static const wchar_t *const names[] = { L"Name", L"Group", L"Type", L"Memory", L"CPUs", L"State" };
+    static const int du[] = { 104, 0, 62, 40, 24, 64 };   /* Group: lbl_group_column() */
     ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_SUBITEMIMAGES);
     ui_explorer_theme(g_list);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i <= LCOL_STATE; i++) {
         RECT r = { 0, 0, du[i], 0 };
         MapDialogRect(g_main, &r);
         LVCOLUMNW c;
         memset(&c, 0, sizeof c);
         c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
-        c.fmt = i == 2 || i == 3 ? LVCFMT_RIGHT : LVCFMT_LEFT;
+        c.fmt = i == 3 || i == 4 ? LVCFMT_RIGHT : LVCFMT_LEFT;
         c.cx = r.right;
         c.pszText = (wchar_t *)names[i];
         if (ListView_GetHeader(g_list) && Header_GetItemCount(ListView_GetHeader(g_list)) > i) ListView_SetColumn(g_list, i, &c);
@@ -3616,6 +3679,7 @@ static void do_import(void)
 #include "manager_snap_win.h"      /* the Snapshots window */
 #include "manager_capt.h"          /* the Captures window: names, folder, sorting */
 #include "manager_capt_win.h"      /* the Captures window */
+#include "manager_cmdline_win.h"   /* Show command line... */
 #include "manager_vmops_win.h"     /* right-click menu, Save state, Clone..., Size... */
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
@@ -3634,6 +3698,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)(sm ? sm : ic));
         ui_tb_create();
         ui_details_create();
+        lbl_filter_create();
         SetTimer(d, TIMER_GUEST_IP, GUEST_IP_MS, NULL);
         list_columns();
         ui_list_images();
@@ -3676,6 +3741,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (run_find(g_vms[selected()].dir) < 0) do_start();
             } else if (h->code == LVN_KEYDOWN && ((NMLVKEYDOWN *)l)->wVKey == VK_DELETE) do_delete();
             else if (h->code == NM_RCLICK) do_vm_menu();
+            else if (h->code == LVN_COLUMNCLICK) lbl_column_click(((NMLISTVIEW *)l)->iSubItem);
         }
         return TRUE;
     }
@@ -3686,6 +3752,8 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             return TRUE;
         case IDCANCEL: return TRUE;   /* Esc does not close the manager */
         case IDC_NEW: do_new(); return TRUE;
+        case IDC_TAGFILTER: if (HIWORD(w) == CBN_SELCHANGE) lbl_filter_pick(); return TRUE;
+        case IDM_VM_CMDLINE: do_cmdline(); return TRUE;   /* the details pane's link */
         case IDC_SETTINGS: do_settings(); return TRUE;
         case IDC_START: do_start(); return TRUE;
         case IDC_STOP: {
@@ -3960,6 +4028,265 @@ static void st_make_vdi(const wchar_t *p, uint32_t type, const uint8_t uuid[16],
     if (puuid) memcpy(h + 0x1A8, puuid, 16);
     write_file_w(p, (const char *)h, sizeof h);
 }
+/* --selftest, 0.6: the command line shown (manager_cmdline_win.h) for a VM
+ * with a control token and a token in its extra options - never shown, and
+ * the cmd.exe form splits (CommandLineToArgvW) into exactly what vm_start()
+ * runs; then groups and tags (manager_labels_win.h): Settings writes
+ * labels.cfg, the list's Group column, order and filter, a hostile file */
+static int st_split_back(const char *line, char back[][MGR_PATH], int max)
+{
+    wchar_t *w = (wchar_t *)malloc(40000 * sizeof(wchar_t));
+    int argc = 0;
+    if (!w || !u2w(line, w, 40000)) { free(w); return -1; }
+    wchar_t **argv = CommandLineToArgvW(w, &argc);
+    for (int i = 0; argv && i < argc && i < max; i++) w2u(argv[i], back[i], MGR_PATH);
+    if (argv) LocalFree(argv);
+    free(w);
+    return argv ? argc : -1;
+}
+static int st_rows(void) { return ListView_GetItemCount(g_list); }
+static int st_pick_filter(const wchar_t *text)
+{
+    int at = (int)SendMessageW(g_lbl_combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)text);
+    if (at < 0) return 0;
+    SendMessageW(g_lbl_combo, CB_SETCURSEL, (WPARAM)at, 0);
+    SendMessageW(g_main, WM_COMMAND, MAKEWPARAM(IDC_TAGFILTER, CBN_SELCHANGE), (LPARAM)g_lbl_combo);
+    return 1;
+}
+static void st_labels_cmdline(HWND mw, const wchar_t *lib, const char *name1, const wchar_t *dir1)
+{
+    static char line[40000], back[600][MGR_PATH], err[600], t8[WPATH], notes[2000];
+    static char store[MGR_RUN_ARGS][MGR_PATH];
+    const char *args[MGR_RUN_ARGS];
+    wchar_t p[WPATH];
+    unsigned fl;
+    list_refresh(dir1);
+    int i = find_vm(name1);
+    ST(i >= 0, "the first VM for the command line");
+    if (i < 0) return;
+    /* the secrets: vm.cfg's control token, a token in manager.cfg's extra options */
+    MgrVm sv = g_vms[i].vm;
+    sv.control_port = 5601;
+    snprintf(sv.control_token, sizeof sv.control_token, "STSECRETCFG");
+    snprintf(sv.extra, sizeof sv.extra, "--echo -serial tcp:5602,token=STSECRETXTRA \"x y\"");
+    ST(vm_save(g_vms[i].dir, &sv, err, sizeof err), "save the VM with tokens: %s", err);
+    list_refresh(dir1);
+    i = find_vm(name1);
+    if (i < 0) return;
+    char exe8[WPATH], cfg8[WPATH], fname[MGR_NAME * 3];
+    vm_run_strings(&g_vms[i], exe8, cfg8, fname);
+    int na = mgr_run_args(&g_vms[i].vm, fname, exe8, cfg8, args, store, MGR_RUN_ARGS);
+    static wchar_t real[32768];
+    ST(na > 3 && build_cmdline(args, na, real, 32768), "the command vm_start() runs");
+    for (int sh = 0; sh < 2; sh++)
+        for (int ex = 0; ex < 2; ex++) {
+            int ok = cl_text_for(&g_vms[i], sh, ex, line, sizeof line, &fl, err, sizeof err);
+            ST(ok, "command line %d %d: %s", sh, ex, err);
+            ST(!strstr(line, "STSECRET") && (fl & MGR_SC_HIDDEN), "form %d %d: no secret, said hidden: %s", sh, ex, line);
+            if (sh == MGR_SH_CMD && !ex) {   /* Windows' own split of the shown line = the started one, hidden */
+                int m = st_split_back(line, back, 600), m2 = 0;
+                static char rb[600][MGR_PATH];
+                static char rl[40000];
+                ST(w2u(real, rl, sizeof rl) && (m2 = st_split_back(rl, rb, 600)) == na, "the real line splits back: %d", m2);
+                ST(m == na, "the shown line: %d arguments of %d: %s", m, na, line);
+                for (int k = 0; k < m && k < na; k++) {
+                    char want[MGR_PATH];
+                    mgr_secret_hide(rb[k], want, sizeof want);
+                    ST(!strcmp(back[k], want), "argument %d: shown [%s], started [%s] hidden [%s]", k, back[k], rb[k], want);
+                }
+            }
+            if (sh == MGR_SH_CMD && ex) {
+                int m = st_split_back(line, back, 600), ctl = 0, cfgarg = 0;
+                for (int k = 0; k + 1 < m; k++) { ctl |= !strcmp(back[k], "-control") && !strcmp(back[k + 1], "5601,token=" MGR_HIDDEN); cfgarg |= !strcmp(back[k], "-config"); }
+                ST(ctl && !cfgarg && (fl & MGR_SC_EXPANDED), "expanded: vm.cfg's -control with the token hidden, no -config: %s", line);
+            }
+            if (sh == MGR_SH_PS) ST(!strncmp(line, "& ", 2) && strstr(line, " -attach "), "PowerShell: %s", line);
+        }
+    /* the dialog */
+    g_cl.it = &g_vms[i];
+    g_cl.shell = MGR_SH_CMD;
+    g_cl.expanded = 0;
+    HWND cd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CMDLINE), mw, cl_proc, 0);
+    ST(cd != NULL, "the command line dialog");
+    if (cd) {
+        cl_text_for(&g_vms[i], MGR_SH_CMD, 0, line, sizeof line, &fl, err, sizeof err);
+        get_text8(cd, IDC_CMD_TEXT, t8, sizeof t8);
+        ST(!strcmp(t8, line), "the dialog shows the cmd.exe form: %s", t8);
+        get_text8(cd, IDC_CMD_NOTE, notes, sizeof notes);
+        ST(strstr(notes, MGR_HIDDEN) != NULL, "the dialog says what is hidden: %s", notes);
+        get_text8(cd, IDC_CMD_INTRO, notes, sizeof notes);
+        ST(strstr(notes, "vslop start") != NULL, "the dialog names vslop start: %s", notes);
+        SendMessageW(cd, WM_COMMAND, MAKEWPARAM(IDC_CMD_COPY, BN_CLICKED), 0);
+        wchar_t bt[32];
+        GetDlgItemTextW(cd, IDC_CMD_COPY, bt, 32);
+        if (!wcscmp(bt, L"Copied") && OpenClipboard(mw)) {
+            HANDLE cb = GetClipboardData(CF_UNICODETEXT);
+            const wchar_t *cw = cb ? (const wchar_t *)GlobalLock(cb) : NULL;
+            char c8[WPATH] = "";
+            if (cw) { w2u(cw, c8, sizeof c8); GlobalUnlock(cb); }
+            CloseClipboard();
+            ST(!strcmp(c8, line), "Copy put the line on the clipboard: %s", c8);
+        } else say("selftest: no clipboard here, Copy not checked");
+        ShowWindow(cd, SW_SHOW);
+        join_w(p, lib, L"dialog-cmdline.bmp"); ST(save_bmp(cd, p), "command line dialog picture");
+        CheckRadioButton(cd, IDC_CMD_SHCMD, IDC_CMD_SHPS, IDC_CMD_SHPS);
+        CheckDlgButton(cd, IDC_CMD_EXPAND, BST_CHECKED);
+        SendMessageW(cd, WM_COMMAND, MAKEWPARAM(IDC_CMD_EXPAND, BN_CLICKED), 0);
+        get_text8(cd, IDC_CMD_TEXT, t8, sizeof t8);
+        get_text8(cd, IDC_CMD_NOTE, notes, sizeof notes);
+        ST(!strncmp(t8, "& ", 2) && !strstr(t8, "STSECRET") && !strstr(t8, " -config ") && strstr(notes, "For reading"), "PowerShell, expanded: %s / %s", t8, notes);
+        join_w(p, lib, L"dialog-cmdline-expanded.bmp"); ST(save_bmp(cd, p), "command line dialog picture, expanded");
+        DestroyWindow(cd);
+    }
+
+    /* groups and tags through Settings */
+    HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
+    ST(sd != NULL, "settings for the group");
+    if (sd) {
+        set_text8(sd, IDC_GEN_GROUP, "  Lab   VMs ");
+        set_text8(sd, IDC_GEN_TAGS, "ci, Windows,ci , ");
+        ui_set_page(sd, PG_GENERAL);
+        ShowWindow(sd, SW_SHOW);
+        join_w(p, lib, L"settings-1-general-labels.bmp"); ST(save_bmp(sd, p), "General page with a group picture");
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        DestroyWindow(sd);
+    }
+    size_t n = 0;
+    join_w(p, dir1, L"" MGR_LABELS_FILE);
+    char *b = read_file_w(p, MGR_LABELS_MAX_FILE, &n);
+    ST(b && strstr(b, "\nformat = 1\n") && strstr(b, "\ngroup = Lab VMs\n") && strstr(b, "\ntag = ci\ntag = Windows\n") && !strstr(b, "tag = ci\ntag = ci"),
+       "labels.cfg written: %s", b ? b : "(none)");
+    free(b);
+    join_w(p, dir1, L"vm.cfg");
+    b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && !strstr(b, "Lab VMs") && !strstr(b, "group"), "vm.cfg has no group: older vslop reads it");
+    free(b);
+    sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
+    if (sd) {   /* a hidden character refused, nothing written */
+        g_st_last_ask[0] = 0;
+        set_text8(sd, IDC_GEN_TAGS, "ok, bad\xE2\x80\xAEgpj");
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        ST(strstr(g_st_last_ask, "Tags:") != NULL, "a bidi override in a tag refused: %s", g_st_last_ask);
+        DestroyWindow(sd);
+    }
+    /* a second VM in another group, by hand */
+    wchar_t d2[WPATH];
+    join_w(d2, lib, L"StLabels");
+    mkdirs_w(d2);
+    join_w(p, d2, L"vm.cfg"); write_file_w(p, "name = StLabels\nm = 64\n", 23);
+    join_w(p, d2, L"" MGR_LABELS_FILE); write_file_w(p, "group = Alpha group\ntag = ci\nlater-key = 1\n", 43);
+    list_refresh(dir1);
+    i = find_vm(name1);
+    int j = find_vm("StLabels");
+    ST(i >= 0 && j >= 0 && !strcmp(g_vms[i].vm.lbl.group, "Lab VMs") && g_vms[i].vm.lbl.ntag == 2 && !strcmp(g_vms[j].vm.lbl.group, "Alpha group"),
+       "both VMs' labels read");
+    if (i < 0 || j < 0) return;
+    wchar_t gt[64] = L"";
+    ListView_GetItemText(g_list, lbl_row_of(i), LCOL_GROUP, gt, 64);
+    ST(!wcscmp(gt, L"Lab VMs"), "the Group column");
+    ST(lbl_row_of(j) < lbl_row_of(i), "ordered by group: Alpha group before Lab VMs (%d %d)", lbl_row_of(j), lbl_row_of(i));
+    int all = st_rows();
+    ST(st_pick_filter(L"Tag: Windows") && st_rows() == 1 && lbl_vm_of(0) == i && selected() == i, "filter Tag: Windows: one row (%d)", st_rows());
+    ST(st_pick_filter(L"Tag: ci") && st_rows() == 2, "filter Tag: ci: two rows (%d)", st_rows());
+    ST(st_pick_filter(L"Group: Alpha group") && st_rows() == 1 && lbl_vm_of(0) == j, "filter Group: Alpha group (%d)", st_rows());
+    ST(st_pick_filter(L"Tag: ci"), "back to ci");
+    {
+        wchar_t ct[64] = L"";
+        GetWindowTextW(g_lbl_combo, ct, 64);
+        ST(!wcscmp(ct, L"Tag: ci"), "the filter shows its choice");
+    }
+    {
+        wchar_t stt[600];
+        list_refresh(NULL);
+        ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED);
+        update_buttons();
+        GetDlgItemTextW(g_main, IDC_STATUS, stt, 600);
+        ST(wcsstr(stt, L"shown: tag ci") != NULL, "the status line says the filter");
+        ListView_SetItemState(g_list, lbl_row_of(i), LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    }
+    join_w(p, lib, L"window-labels.bmp"); ST(save_bmp(mw, p), "main window with groups, filter and command line picture");
+    ST(!IsRectEmpty(&g_ui_cl_link), "the details pane has the command line link");
+    ST(st_pick_filter(L"All VMs") && st_rows() == all, "All VMs again: %d rows", st_rows());
+    lbl_column_click(0);   /* by name: StLabels before "Test VM..." */
+    ST(lbl_row_of(j) < lbl_row_of(i), "ordered by name");
+    lbl_column_click(0);
+    ST(lbl_row_of(j) > lbl_row_of(i), "by name, reversed");
+    lbl_column_click(LCOL_GROUP);
+    /* a hostile labels.cfg: not shown, said, never written over */
+    static const char hostile[] = "group = a\xE2\x80\xAE" "b\ntag = x\n";
+    join_w(p, d2, L"" MGR_LABELS_FILE); write_file_w(p, hostile, sizeof hostile - 1);
+    list_refresh(NULL);
+    j = find_vm("StLabels");
+    ST(j >= 0 && g_vms[j].vm.lbl.ro && !g_vms[j].vm.lbl.group[0] && strstr(g_vms[j].vm.lbl.why, "line 1"), "a hostile labels.cfg: read-only, nothing shown");
+    if (j >= 0) {
+        sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[j]);
+        if (sd) {
+            ST(!IsWindowEnabled(GetDlgItem(sd, IDC_GEN_GROUP)) && !IsWindowEnabled(GetDlgItem(sd, IDC_GEN_TAGS)), "read-only labels: the fields are off");
+            SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            DestroyWindow(sd);
+        }
+        b = read_file_w(p, MGR_LABELS_MAX_FILE, &n);
+        ST(b && n == sizeof hostile - 1 && !memcmp(b, hostile, n), "the hostile file is left as it was");
+        free(b);
+    }
+    /* clean up: the second VM gone, the first one's labels and tokens away (labels.cfg removed) */
+    join_w(p, d2, L"vm.cfg"); DeleteFileW(p);
+    join_w(p, d2, L"" MGR_LABELS_FILE); DeleteFileW(p);
+    RemoveDirectoryW(d2);
+    list_refresh(dir1);
+    i = find_vm(name1);
+    if (i < 0) return;
+    sv = g_vms[i].vm;
+    memset(&sv.lbl, 0, sizeof sv.lbl);
+    sv.extra[0] = 0;
+    ST(vm_save(g_vms[i].dir, &sv, err, sizeof err), "save without labels: %s", err);
+    join_w(p, dir1, L"" MGR_LABELS_FILE);
+    ST(!file_exists_w(p), "no labels: labels.cfg removed");
+    list_refresh(dir1);
+}
+
+/* Settings open while the list is read again (list_refresh() frees g_vms; a
+ * VM folder that sorts first moves the open VM's entry): OK still saves the
+ * VM the window was opened for, and no other. The window once kept a pointer
+ * into g_vms: this saved the other VM, or crashed on freed memory. */
+static void st_settings_refresh(HWND mw, const wchar_t *lib, const char *name1, const wchar_t *dir1)
+{
+    static const char other[] = "name = AAA refresh\nm = 64\n";
+    wchar_t d2[WPATH], p[WPATH];
+    char err[300];
+    list_refresh(dir1);
+    int i = find_vm(name1);
+    ST(i >= 0, "the first VM for Settings over a refresh");
+    if (i < 0) return;
+    MgrVm keep = g_vms[i].vm;
+    HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
+    ST(sd != NULL, "settings over a refresh");
+    if (!sd) return;
+    join_w(d2, lib, L"AAA refresh");
+    mkdirs_w(d2);
+    join_w(p, d2, L"vm.cfg");
+    write_file_w(p, other, sizeof other - 1);
+    list_refresh(NULL);
+    set_text8(sd, IDC_GEN_NOTE, "saved after a refresh");
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+    DestroyWindow(sd);
+    size_t n = 0;
+    char *b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && n == sizeof other - 1 && !memcmp(b, other, n), "Settings over a refresh: the VM that moved in is untouched: %s", b ? b : "(none)");
+    free(b);
+    join_w(p, dir1, L"vm.cfg");
+    b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && strstr(b, "saved after a refresh"), "Settings over a refresh: saved into its own VM");
+    free(b);
+    i = find_vm(name1);
+    ST(i >= 0 && !strcmp(g_vms[i].vm.desc, "saved after a refresh"), "Settings over a refresh: the list's entry updated");
+    /* clean up: the second VM gone, the first one as it was */
+    join_w(p, d2, L"vm.cfg"); DeleteFileW(p);
+    RemoveDirectoryW(d2);
+    ST(vm_save(dir1, &keep, err, sizeof err), "Settings over a refresh: restored: %s", err);
+    list_refresh(dir1);
+}
+
 static int selftest(const wchar_t *libarg)
 {
     char err[2000];
@@ -4115,7 +4442,7 @@ static int selftest(const wchar_t *libarg)
     ST(i1 >= 0 && run_find(g_vms[i1].dir) >= 0, "running after start");
     {
         wchar_t lt[64];
-        ListView_GetItemText(g_list, i1, 4, lt, 64);
+        ListView_GetItemText(g_list, lbl_row_of(i1), LCOL_STATE, lt, 64);
         ST(!wcscmp(lt, L"running"), "state column says running");
     }
     ST(!vm_start(i1, err, sizeof err) && strstr(err, "running already"), "no second start: %s", err);
@@ -4166,7 +4493,7 @@ static int selftest(const wchar_t *libarg)
     }
     {   /* the toolbar: Screenshot and Record for the selected running VM; Record turns into Stop recording */
         int sl = i1 >= 0 ? run_find(g_vms[i1].dir) : -1;
-        ListView_SetItemState(g_list, i1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_SetItemState(g_list, lbl_row_of(i1), LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         update_buttons();
         wchar_t t[64] = L"";
         TBBUTTONINFOW bi;
@@ -4187,7 +4514,7 @@ static int selftest(const wchar_t *libarg)
     }
     {   /* Pause / Resume (0.5): the toolbar button through the control pipe; the list says paused */
         int sl = i1 >= 0 ? run_find(g_vms[i1].dir) : -1;
-        ListView_SetItemState(g_list, i1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_SetItemState(g_list, lbl_row_of(i1), LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         update_buttons();
         wchar_t t[64] = L"", st[64] = L"";
         TBBUTTONINFOW bi;
@@ -4198,20 +4525,20 @@ static int selftest(const wchar_t *libarg)
            "toolbar: Pause enabled for the running VM (%ls)", t);
         if (sl >= 0) {
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
-            ListView_GetItemText(g_list, i1, 4, st, 64);
+            ListView_GetItemText(g_list, lbl_row_of(i1), LCOL_STATE, st, 64);
             bi.cchText = 64;
             SendMessageW(g_tb, TB_GETBUTTONINFOW, IDC_PAUSE, (LPARAM)&bi);
             ST(g_run[sl].paused && !wcscmp(st, L"paused") && !wcscmp(t, L"Resume") && bi.iImage == IC_START,
                "Pause: the list says paused (%ls), the button Resume (%ls)", st, t);
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
-            ListView_GetItemText(g_list, i1, 4, st, 64);
+            ListView_GetItemText(g_list, lbl_row_of(i1), LCOL_STATE, st, 64);
             ST(!g_run[sl].paused && !wcscmp(st, L"running"), "Resume: running again (%ls)", st);
             /* a pause the manager did not make (the VM window's Host+P): stat tells */
             char e[300], id1[MGR_ID_MAX + 1];
             mgr_attach_id(name1, id1, sizeof id1);
             ST(ctl_pipe_cmd(id1, "pause", e, sizeof e) > 0, "pause from elsewhere: %s", e);
             vm_pause_poll(i1, sl);
-            ListView_GetItemText(g_list, i1, 4, st, 64);
+            ListView_GetItemText(g_list, lbl_row_of(i1), LCOL_STATE, st, 64);
             ST(g_run[sl].paused && !wcscmp(st, L"paused"), "a pause seen through stat (%ls)", st);
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
             ST(!g_run[sl].paused, "Resume after it");
@@ -4404,7 +4731,7 @@ static int selftest(const wchar_t *libarg)
            "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
         ST(SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: closing the window = ask");
-        ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == 4,
+        ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == HDBUS_N,
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
@@ -5083,7 +5410,7 @@ static int selftest(const wchar_t *libarg)
         list_refresh(NULL);
         int k = find_vm("Saved VM");
         wchar_t st[64] = L"";
-        if (k >= 0) ListView_GetItemText(g_list, k, 4, st, 64);
+        if (k >= 0) ListView_GetItemText(g_list, lbl_row_of(k), LCOL_STATE, st, 64);
         ST(k >= 0 && !wcscmp(st, L"saved"), "a saved VM is listed as saved: %ls", st);
         join_w(f, vdir, L"snapshots.cfg"); DeleteFileW(f);
         join_w(f, vdir, L"vm.cfg"); DeleteFileW(f);
@@ -5140,7 +5467,7 @@ static int selftest(const wchar_t *libarg)
                     g_run[fs].stopping = 0;
                     wcscpy(g_run[fs].dir, g_vms[c].dir);
                     ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED);
-                    ListView_SetItemState(g_list, c, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                    ListView_SetItemState(g_list, lbl_row_of(c), LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
                     ST(selected() == c, "the copy selected");
                     do_savestate();
                     DWORD t0 = GetTickCount();
@@ -6309,6 +6636,8 @@ static int selftest(const wchar_t *libarg)
             if (hold != INVALID_HANDLE_VALUE) CloseHandle(hold);
         }
     }
+    st_labels_cmdline(mw, lib, name1, dir1);
+    st_settings_refresh(mw, lib, name1, dir1);
     show_log(dir1);
     if (g_logdlg) { SetWindowPos(g_logdlg, NULL, 0, 0, 700, 300, SWP_NOZORDER | SWP_NOMOVE); join_w(p, lib, L"log.bmp"); ST(save_bmp(g_logdlg, p), "log picture"); }
     upd_selftest(mw, lib);

@@ -15,6 +15,88 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
+  through Mesa's virgl driver): the snapshot holds the guest's GL state and
+  its 3D textures and buffers, and a load makes them again, so the desktop
+  keeps drawing. Snapshots taken this way load only with 3D on.
+- vslop-manager: **Show command line...** (the VM list's right-click
+  menu, and "Command line" in the details pane) shows the exact command
+  the manager starts the VM with, quoted for Command Prompt or
+  PowerShell, with a Copy button; "Expanded" shows the options vm.cfg
+  turns into instead of `-config`. Tokens and passwords read `<hidden>`.
+- vslop-manager: groups and tags. Settings > General gives a VM a group
+  and tags; the list has a Group column, is ordered by group (or by the
+  column header clicked) and can show one group or one tag. Kept in the
+  VM folder's new `labels.cfg`, so older vslop and manager versions load
+  the VM unchanged. `vslop show` and `vslop list --json` show them.
+- Disks can be added to a running VM and taken off again: the VM
+  window's Devices > Attach disk... / Detach disk, the manager's
+  right-click Attach disk... / Detach disk..., or the control port's
+  `disk attach FILE` / `disk detach N`. The guest sees a SATA disk
+  plugged into a free AHCI port (Linux's and Windows' own drivers handle
+  it); the image is a raw one in the VM's folder, and vm.cfg keeps it for
+  the next start.
+- Bridged networking: `-net bridge,ifname=NAME` (or `-nic`, or a vm.cfg
+  `net` line) puts the guest on this computer's LAN as a machine of its
+  own, with its own MAC address (stable, from the VM's UUID) and an
+  address from the LAN's DHCP server. NAME is a TAP adapter you set up
+  once and bridge with your LAN adapter: on Linux a tap device owned by
+  your user (no root needed when vslop runs), on Windows a TAP-Windows
+  adapter (OpenVPN's tap-windows6 driver). See docs/BRIDGED_NET.md. A
+  bridged guest is reachable from the LAN. vslop-manager: the card
+  dialog's Network "Bridged" and its adapter name.
+- Bandwidth limits per network card: `rate=10M` on a `-net`/`-nic` card
+  (or a vm.cfg `net` line) limits it to 10 megabits a second each way;
+  `rate-in=` and `rate-out=` limit one direction. Each card has its own
+  limit; frames over it wait (up to a fifth of a second's worth) rather
+  than being dropped. Works with the NAT, internal networks and bridged
+  cards; `stat` shows the counts. vslop-manager's network card dialog has
+  "Speed limit in/out" fields.
+- An NVMe disk controller: `-hd-bus nvme` (vm.cfg `hd-bus = nvme`;
+  vslop-manager: Settings, Storage, "Boot disk controller") puts the hard
+  disk on NVMe, which Windows 10/11 and Linux drive with their built-in
+  drivers and OVMF boots from. TRIM, write zeroes and flushes reach the
+  image; a full or pulled host drive pauses the machine as with SATA;
+  machine snapshots include it.
+
+### Fixed
+- The Linux guest agent and vslop no longer answer each other's hellos
+  in an endless loop (thousands of messages a second, most of a CPU in
+  the guest and work for vslop on the host, since 0.5.1). The agent now
+  answers only a hello that asks for one, and vslop answers a repeated
+  hello at most once a second, so guests still running the 0.5.1 agent
+  are calmed too; installing the new guest tools fixes it fully.
+- `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
+  options hold, in "Extra options" or in "Start command" (`<hidden>`).
+- `-host-key win`: Windows+P (and every other Windows+key chord) did
+  nothing; the VM window took the Windows key but then asked Windows
+  whether it was held, and Windows never knew. The keyboard hook now keeps
+  that record itself, and takes the keys pressed while the Windows key is
+  held too, so they reach the window in the order they were typed.
+  `VSLOP_DEBUG=keys` shows what the hook takes.
+- A snapshot load on Windows set the guest's TSC by writing it, which also
+  moved its IA32_TSC_ADJUST; a Linux guest then reported "TSC ADJUST
+  differs ... Restoring" and its clock jumped. The TSC is now set through
+  the partition's TSC offset (the write stays as a fallback where Windows
+  has no such register).
+- The manager says when a guest's clock could not be set: a "Guest clock"
+  row in the details pane ("not set: the guest agent is not allowed to do
+  this" and the like), from a new "guest clock: not set: REASON" line in
+  the control port's `agent`.
+- vslop-manager: the Settings window works on its own copy of the VM;
+  it kept a pointer into the VM list, so the list read again while it was
+  open (the manager's self-test under Wine did, now and then) could save
+  the settings into another VM or crash the manager.
+
+### Known issues
+- With `-gpu3d on`, Firefox's GPU renderer (WebRender) still draws no
+  text. Until it is fixed: in about:config set
+  `gfx.text.subpixel-position.force-disabled = true` (or
+  `gfx.webrender.software = true`).
+
+## [0.5.1]
+
 0.5.1 is the first release of the 0.5 series: it also holds everything in
 0.5.0 below, which was tagged but never released.
 
@@ -954,7 +1036,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/04757ce...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
 [0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29

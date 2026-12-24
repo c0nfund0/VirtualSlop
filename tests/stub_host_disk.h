@@ -9,7 +9,9 @@
  *
  * Fault injection (tests/test_disk_guard.c): stub_disk_full > 0 makes
  * host_free_space() report that many bytes; stub_ioerr is what
- * host_io_error() reports next (the test's host_pwrite() sets it).
+ * host_io_error() reports next (the test's host_pwrite() sets it);
+ * stub_flush_fail makes host_flush() fail as on a full drive, and
+ * stub_flushes counts its calls (tests/test_nvme.c).
  */
 #ifndef VSLOP_TESTS_STUB_HOST_DISK_H
 #define VSLOP_TESTS_STUB_HOST_DISK_H
@@ -24,6 +26,8 @@
 
 static int stub_ioerr;
 static uint64_t stub_free = UINT64_MAX;   /* what host_free_space() says */
+static int stub_flush_fail;
+static unsigned stub_flushes;
 int host_io_error(void) { int e = stub_ioerr; stub_ioerr = HOST_IO_OK; return e; }
 /* which file: the inode on Linux (tests/test_disk_guard.c swaps files under a disk) */
 int host_file_id(HostFile f, uint64_t id[2])
@@ -54,12 +58,18 @@ int host_punch(HostFile f, uint64_t off, uint64_t n)
 }
 uint64_t host_alloc_size(HostFile f) { struct stat st; return fstat(f, &st) == 0 ? (uint64_t)st.st_blocks * 512u : 0; }
 int host_truncate(HostFile f, uint64_t size) { return ftruncate(f, (off_t)size) == 0; }
-int host_flush(HostFile f) { (void)f; return 1; }
+int host_flush(HostFile f)
+{
+    (void)f;
+    stub_flushes++;
+    if (stub_flush_fail) { stub_ioerr = HOST_IO_FULL; return 0; }
+    return 1;
+}
 #else
 int host_punch(HostFile f, uint64_t off, uint64_t n) { (void)f; (void)off; (void)n; return 0; }
 uint64_t host_alloc_size(HostFile f) { (void)f; return 0; }
 int host_truncate(HostFile f, uint64_t size) { (void)f; (void)size; return 0; }
-int host_flush(HostFile f) { (void)f; return 1; }
+int host_flush(HostFile f) { (void)f; stub_flushes++; return !stub_flush_fail; }
 #endif
 
 #endif /* VSLOP_TESTS_STUB_HOST_DISK_H */

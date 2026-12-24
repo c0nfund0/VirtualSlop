@@ -22,6 +22,10 @@ RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 $RUN $B/test_manager >$B/log 2>&1 || { cat $B/log; echo "FAIL: manager unit test"; exit 1; }
 msg="$(tail -n 1 $B/log)"
 
+# the self-test must run this tree's manager, not an older build left in build/
+if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+    make -s build/vslop-manager.exe || { echo "FAIL: build/vslop-manager.exe does not build"; exit 1; }
+fi
 if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-manager.exe ]; then
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/test_mgr_child.exe tests/test_mgr_child.c
     mkdir -p $B/usbipd

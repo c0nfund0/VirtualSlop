@@ -24,10 +24,10 @@ extern Disk hd, fd_user, fd, cd;
 extern Disk tools_cd;
 extern int g_ahci;
 int ahci_has_disks(void);
-/* -hd-bus ide|ahci|virtio: the controller -hda is on (dev_virtio_blk.h).
+/* -hd-bus ide|ahci|virtio|nvme: the controller -hda is on (dev_virtio_blk.h).
  * g_hd_bus -1 = the default: where -ahci/-ide/-bios put it (ahci_has_disks()).
  * The CD drives stay where ahci_has_disks() says. */
-enum { HD_BUS_IDE, HD_BUS_AHCI, HD_BUS_VIRTIO };
+enum { HD_BUS_IDE, HD_BUS_AHCI, HD_BUS_VIRTIO, HD_BUS_NVME };   /* NVMe: -hda only (dev_nvme.h) */
 extern int g_hd_bus;
 int hd_bus(void);
 extern const char *boot_order;

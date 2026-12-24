@@ -15,10 +15,16 @@
  *                             not depend on where FILE lies)
  *   compat_cfg rewrite FILE   FILE read and written back by the manager
  *                             (what Settings > OK does), to stdout
+ *   compat_cfg side FILE      FILE read as a VM's manager.cfg
+ *   compat_cfg labels DIR     (0.6 on) a VM with a group and tags as the
+ *                             manager writes it, DIR/with/ (vm.cfg,
+ *                             manager.cfg, labels.cfg), and the same VM
+ *                             without them, DIR/without/
  */
 #include "manager_core.h"
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #define VM_PATH "C:\\Users\\user\\vslop VMs\\Test VM\\vm.cfg"
 
@@ -107,6 +113,60 @@ static int cmd_write(const char *dir)
     return write_vm(dir, "everything", &vm);
 }
 
+static int write_text(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!f) { if (fd >= 0) close(fd); return 0; }
+    fputs(text, f);
+    return fclose(f) == 0;
+}
+
+static int cmd_side(const char *file)
+{
+    static MgrVm vm;
+    char err[256];
+    if (!read_file(file)) return 0;
+    if (!mgr_vmside_parse(buf, buf_n, &vm, err, sizeof err)) { fprintf(stderr, "compat_cfg: %s: %s\n", file, err); return 0; }
+    printf("debug %s\nextra %s\n", vm.debug, vm.extra);
+    return 1;
+}
+
+#ifdef MGR_LABELS_FILE   /* 0.6: labels.cfg */
+static int cmd_labels(const char *dir)
+{
+    static MgrVm vm;
+    static char out[CFG_MAX_FILE];
+    char err[256], p[4096];
+    for (int with = 0; with < 2; with++) {
+        base(&vm, MGR_OS_WIN11, "Grouped");
+        snprintf(vm.hda, sizeof vm.hda, "disk.vdi");
+        vm.control_port = 5555;
+        snprintf(vm.control_token, sizeof vm.control_token, "SECRETSECRET");
+        snprintf(vm.debug, sizeof vm.debug, "stat");
+        snprintf(vm.extra, sizeof vm.extra, "-gditext");
+        if (with && (!mgr_labels_set_group(&vm.lbl, "Lab VMs", err, sizeof err) || !mgr_tags_parse("ci, windows", &vm.lbl, err, sizeof err))) return 0;
+        snprintf(p, sizeof p, "%s/%s", dir, with ? "with" : "without");
+        mkdir(p, 0700);
+        snprintf(p, sizeof p, "%s/%s", dir, with ? "with" : "without");
+        if (!write_vm(p, "vm", &vm)) return 0;
+        if (!mgr_vmside_write(&vm, out, sizeof out)) return 0;
+        snprintf(p, sizeof p, "%s/%s/manager.cfg", dir, with ? "with" : "without");
+        if (!write_text(p, out)) return 0;
+        if (with) {
+            if (!mgr_labels_write(&vm.lbl, out, sizeof out)) return 0;
+            snprintf(p, sizeof p, "%s/with/" MGR_LABELS_FILE, dir);
+            if (!write_text(p, out)) return 0;
+            MgrLabels back;
+            size_t n = strlen(out);
+            memcpy(buf, out, n);
+            if (!mgr_labels_parse(buf, n, &back) || back.ro || strcmp(back.group, "Lab VMs") || back.ntag != 2) { fprintf(stderr, "compat_cfg: labels.cfg does not read back\n"); return 0; }
+        }
+    }
+    return 1;
+}
+#endif
+
 static int cmd_expand(const char *file)
 {
     char err[256];
@@ -136,8 +196,12 @@ static int cmd_rewrite(const char *file)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) { fprintf(stderr, "usage: compat_cfg write DIR | expand FILE | rewrite FILE\n"); return 2; }
+    if (argc != 3) { fprintf(stderr, "usage: compat_cfg write DIR | expand FILE | rewrite FILE | side FILE | labels DIR\n"); return 2; }
     int ok = !strcmp(argv[1], "write") ? cmd_write(argv[2]) : !strcmp(argv[1], "expand") ? cmd_expand(argv[2]) :
-             !strcmp(argv[1], "rewrite") ? cmd_rewrite(argv[2]) : (fprintf(stderr, "compat_cfg: %s?\n", argv[1]), 0);
+             !strcmp(argv[1], "rewrite") ? cmd_rewrite(argv[2]) : !strcmp(argv[1], "side") ? cmd_side(argv[2]) :
+#ifdef MGR_LABELS_FILE
+             !strcmp(argv[1], "labels") ? cmd_labels(argv[2]) :
+#endif
+             (fprintf(stderr, "compat_cfg: %s?\n", argv[1]), 0);
     return ok ? 0 : 1;
 }

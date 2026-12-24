@@ -76,23 +76,27 @@ BEGIN
     COMBOBOX        IDC_GEN_OS, 182, 46, 241, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "&Description:", 3002, 108, 66, 70, 8
     EDITTEXT        IDC_GEN_NOTE, 182, 64, 241, 13, ES_AUTOHSCROLL
-    LTEXT           "C&losing the window:", 3003, 108, 86, 72, 8
-    COMBOBOX        IDC_CLOSE, 182, 84, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "On a cr&ash:", 3004, 108, 104, 70, 8
-    COMBOBOX        IDC_ONCRASH, 182, 102, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "Run without a &window (a background VM; Open screen shows it)", IDC_HEADLESS, 182, 121, 241, 10
-    AUTOCHECKBOX    "Always show the VM window's &menu bar", IDC_MENU_ALWAYS, 182, 135, 241, 10
-    LTEXT           "Host &key:", 3007, 108, 152, 70, 8
-    COMBOBOX        IDC_HOSTKEY, 182, 150, 241, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 170, 315, 28
-    AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 182, 45, 10, WS_GROUP
-    AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 182, 45, 10
-    AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 182, 45, 10
-    AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 182, 45, 10
-    AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 182, 45, 10
-    AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 182, 45, 10
-    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 206, 315, 8
-    EDITTEXT        IDC_EXTRA, 108, 217, 315, 13, ES_AUTOHSCROLL | WS_GROUP
+    LTEXT           "Gro&up:", 3008, 108, 84, 70, 8
+    COMBOBOX        IDC_GEN_GROUP, 182, 82, 104, 100, CBS_DROPDOWN | CBS_AUTOHSCROLL | CBS_SORT | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Ta&gs:", 3009, 292, 84, 24, 8
+    EDITTEXT        IDC_GEN_TAGS, 318, 82, 105, 13, ES_AUTOHSCROLL
+    LTEXT           "C&losing the window:", 3003, 108, 104, 72, 8
+    COMBOBOX        IDC_CLOSE, 182, 102, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "On a cr&ash:", 3004, 108, 122, 70, 8
+    COMBOBOX        IDC_ONCRASH, 182, 120, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "Run without a &window (a background VM; Open screen shows it)", IDC_HEADLESS, 182, 139, 241, 10
+    AUTOCHECKBOX    "Always show the VM window's &menu bar", IDC_MENU_ALWAYS, 182, 153, 241, 10
+    LTEXT           "Host &key:", 3007, 108, 170, 70, 8
+    COMBOBOX        IDC_HOSTKEY, 182, 168, 241, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 188, 315, 28
+    AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 200, 45, 10, WS_GROUP
+    AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 200, 45, 10
+    AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 200, 45, 10
+    AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 200, 45, 10
+    AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 200, 45, 10
+    AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 200, 45, 10
+    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 224, 315, 8
+    EDITTEXT        IDC_EXTRA, 108, 235, 315, 13, ES_AUTOHSCROLL | WS_GROUP
 
     /* 1 System */
     LTEXT           "&Memory (MB):", 3100, 108, 30, 70, 8
@@ -268,7 +272,7 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 233, 90, 50, 14
 END
 
-IDD_NIC DIALOGEX 0, 0, 280, 194
+IDD_NIC DIALOGEX 0, 0, 280, 228
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Network card"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -289,8 +293,16 @@ BEGIN
     LTEXT           "&Sinkhole:", -1, 14, 131, 46, 8
     EDITTEXT        IDC_NIC_SINK, 62, 129, 80, 12, ES_AUTOHSCROLL
     LTEXT           "Names the hosts file gives get its address; with a sinkhole every other name gets that address. Isolated cards answer only these.", -1, 14, 145, 252, 18
-    DEFPUSHBUTTON   "OK", IDOK, 167, 174, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 223, 174, 50, 14
+    LTEXT           "Bridge a&dapter:", -1, 7, 174, 60, 8
+    EDITTEXT        IDC_NIC_IFNAME, 70, 172, 108, 12, ES_AUTOHSCROLL
+    LTEXT           "(a TAP adapter bridged with the LAN)", -1, 182, 174, 91, 8
+    LTEXT           "Speed &limit in:", -1, 7, 192, 60, 8
+    EDITTEXT        IDC_NIC_RATEIN, 70, 190, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "out:", -1, 116, 192, 16, 8
+    EDITTEXT        IDC_NIC_RATEOUT, 134, 190, 40, 12, ES_AUTOHSCROLL
+    LTEXT           "bits/s, e.g. 10M (empty: none)", -1, 180, 192, 93, 8
+    DEFPUSHBUTTON   "OK", IDOK, 167, 208, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 223, 208, 50, 14
 END
 
 IDD_SHARE DIALOGEX 0, 0, 290, 118
@@ -435,6 +447,22 @@ BEGIN
     LTEXT           "", IDC_CL_STATUS, 7, 109, 266, 16, SS_NOPREFIX
     DEFPUSHBUTTON   "Clone", IDOK, 167, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 129, 50, 14
+END
+
+/* Show command line (manager_cmdline_win.h, 0.6) */
+IDD_CMDLINE DIALOGEX 0, 0, 420, 200
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Command line"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_CMD_INTRO, 7, 7, 406, 18, SS_NOPREFIX
+    AUTORADIOBUTTON "Command &Prompt (cmd.exe)", IDC_CMD_SHCMD, 7, 29, 110, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "Power&Shell", IDC_CMD_SHPS, 120, 29, 64, 10
+    AUTOCHECKBOX    "&Expanded: the options vm.cfg holds, in place of -config", IDC_CMD_EXPAND, 190, 29, 223, 10, WS_GROUP | WS_TABSTOP
+    EDITTEXT        IDC_CMD_TEXT, 7, 43, 406, 74, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "", IDC_CMD_NOTE, 7, 121, 406, 52, SS_NOPREFIX
+    PUSHBUTTON      "&Copy", IDC_CMD_COPY, 307, 179, 50, 14
+    DEFPUSHBUTTON   "Close", IDCANCEL, 363, 179, 50, 14
 END
 
 IDD_DISKSIZE DIALOGEX 0, 0, 240, 84

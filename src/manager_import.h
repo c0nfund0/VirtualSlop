@@ -826,7 +826,7 @@ static int imp_plan_add(ImpPlan *p, const char *src, int exists, int disk, const
      * take one of these names. `extra` (NULL for the Import plans) adds
      * caller-specific reserved names - the New VM flow passes its config
      * writers' temporary names (PATH.new, nv_reserved_names in manager_win.c) */
-    static const char *const ours[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid" };
+    static const char *const ours[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid", MGR_LABELS_FILE };
     if (p->n >= IMP_FILES) return -1;
     ImpFile *f = &p->f[p->n];
     snprintf(f->src, sizeof f->src, "%s", src);

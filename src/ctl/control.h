@@ -232,6 +232,15 @@ int ctl_savestate(char *msg, size_t msgn);
 Disk *ctl_cdrom_drive(int tools);
 int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn);
 int ctl_cdrom_eject(char *msg, size_t msgn);
+/* Disk hot-plug (0.6: `disk attach|detach` here, the window's Devices >
+ * Attach disk / Detach disk). Any thread, the lock NOT held.
+ * ctl_disk_attach(): name, a bare file name ending in .img or .raw in the
+ * VM's folder (-config) or -snapdir, onto the first free AHCI port; with
+ * -config a disk line for it in vm.cfg. ctl_disk_detach(): the extra disk
+ * on AHCI port `port` off (flushed; refused while busy or held), its line
+ * out of vm.cfg. 1 = done; msg says what or why. */
+int ctl_disk_attach(const char *name, char *msg, size_t msgn);
+int ctl_disk_detach(int port, char *msg, size_t msgn);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */

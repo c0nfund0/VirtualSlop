@@ -309,6 +309,7 @@ void net_card_mac(int card, uint8_t mac[6]);
     "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
     "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n" \
     "  -nic internal=NAME[,model=...][,mac=...][,capture=FILE]  one more card,\n" \
-    "            on internal network NAME (as -net internal=NAME)\n"
+    "            on internal network NAME (as -net internal=NAME)\n" \
+    "  -nic bridge,ifname=NAME[,model=...][,mac=...]  one more card, bridged (as -net)\n"
 
 #endif /* VSLOP_NET_NET_USER_H */

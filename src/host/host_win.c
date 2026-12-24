@@ -427,6 +427,157 @@ static intptr_t hin_bind(uint16_t port, uint16_t *got)
 static int hin_remove(const char *path) { return DeleteFileA(path) || GetLastError() == ERROR_FILE_NOT_FOUND; }
 const InetHost host_inet = { hin_dir, hin_bind, hin_remove, host_file_private };
 
+/* ------------------------------------------- bridged networking (net/net_bridge.h)
+ * A TAP-Windows adapter (OpenVPN's tap-windows6 driver, NDIS 6), which the
+ * owner installed and bridged with the LAN adapter. Its user-mode side, as
+ * tap-windows.h defines it: the device \\.\Global\{GUID}.tap (GUID: the
+ * adapter's NetCfgInstanceId, GetAdaptersAddresses()' AdapterName),
+ * opened for overlapped I/O; TAP_WIN_IOCTL_SET_MEDIA_STATUS = 1 plugs the
+ * cable in; then one Ethernet frame per ReadFile()/WriteFile(). One read
+ * is kept pending and looked at without waiting; writes go through
+ * BR_WSLOTS buffers, a frame with none free is dropped (never a wait).
+ * GetAdaptersAddresses() is looked up at run time (iphlpapi.dll from
+ * System32), so the programs linking this file need no new library. */
+#include "net/net_bridge.h"
+#include <iphlpapi.h>
+#include <winioctl.h>   /* CTL_CODE */
+#define BR_TAP_IOCTL(n) CTL_CODE(FILE_DEVICE_UNKNOWN, (n), METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define BR_TAP_SET_MEDIA_STATUS BR_TAP_IOCTL(6)
+#define BR_WSLOTS 32
+typedef struct {
+    HANDLE h;
+    OVERLAPPED rov;
+    int rpending;
+    uint8_t rbuf[BRIDGE_FRAME_MAX + 1];
+    struct { OVERLAPPED ov; int busy; uint8_t buf[BRIDGE_FRAME_MAX]; } w[BR_WSLOTS];
+} HbrTap;
+typedef ULONG (WINAPI *HbrGaa)(ULONG, ULONG, PVOID, PIP_ADAPTER_ADDRESSES, PULONG);
+/* NAME (the adapter's name in Network Connections, or {GUID}) to its GUID */
+static int hbr_guid(const char *name, char *guid, size_t gn, char *err, size_t errn)
+{
+    HMODULE m = LoadLibraryExW(L"iphlpapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HbrGaa gaa = m ? (HbrGaa)(void (*)(void))GetProcAddress(m, "GetAdaptersAddresses") : NULL;
+    if (!gaa) { snprintf(err, errn, "cannot list the network adapters (iphlpapi.dll)"); return 0; }
+    wchar_t wn[BRIDGE_NAME_MAX + 1];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wn, BRIDGE_NAME_MAX + 1)) { snprintf(err, errn, "a bad adapter name"); return 0; }
+    ULONG len = 32768;
+    IP_ADAPTER_ADDRESSES *a = NULL;
+    ULONG r = ERROR_BUFFER_OVERFLOW;
+    for (int tries = 0; tries < 4 && r == ERROR_BUFFER_OVERFLOW; tries++) {
+        free(a);
+        if (len > (8u << 20) || !(a = (IP_ADAPTER_ADDRESSES *)malloc(len))) { snprintf(err, errn, "out of memory listing the adapters"); return 0; }
+        r = gaa(AF_UNSPEC, GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, a, &len);
+    }
+    int found = 0;
+    if (r == NO_ERROR)
+        for (IP_ADAPTER_ADDRESSES *p = a; p && !found; p = p->Next) {
+            int match = name[0] == '{' ? p->AdapterName && !_stricmp(p->AdapterName, name) : p->FriendlyName && !_wcsicmp(p->FriendlyName, wn);
+            if (match && p->AdapterName && strlen(p->AdapterName) < gn) { snprintf(guid, gn, "%s", p->AdapterName); found = 1; }
+        }
+    free(a);
+    if (r != NO_ERROR) { snprintf(err, errn, "cannot list the network adapters (error %lu)", (unsigned long)r); return 0; }
+    if (!found) snprintf(err, errn, "no network adapter of that name (Network Connections shows the names; docs/BRIDGED_NET.md)");
+    return found;
+}
+static intptr_t hbr_open(const char *name, char *err, size_t errn)
+{
+    char guid[64], path[96];
+    if (!hbr_guid(name, guid, sizeof guid, err, errn)) return -1;
+    snprintf(path, sizeof path, "\\\\.\\Global\\%s.tap", guid);
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_SYSTEM | FILE_FLAG_OVERLAPPED, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND)
+            snprintf(err, errn, "not a TAP-Windows adapter (install OpenVPN's tap-windows6 driver and bridge its adapter; docs/BRIDGED_NET.md)");
+        else if (e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION || e == ERROR_BUSY)
+            snprintf(err, errn, "the TAP adapter is in use by another program (another vslop, or OpenVPN)");
+        else snprintf(err, errn, "cannot open the TAP adapter (error %lu)", (unsigned long)e);
+        return -1;
+    }
+    HbrTap *t = (HbrTap *)calloc(1, sizeof *t);
+    int ok = t != NULL;
+    if (ok) {
+        t->h = h;
+        ok = (t->rov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)) != NULL;
+        for (int i = 0; ok && i < BR_WSLOTS; i++) ok = (t->w[i].ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)) != NULL;
+    }
+    if (ok) {   /* the cable in: the adapter (and the bridge) see a link */
+        ULONG on = 1;
+        DWORD got = 0;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof ov);
+        ov.hEvent = t->rov.hEvent;
+        ResetEvent(ov.hEvent);
+        BOOL r = DeviceIoControl(h, BR_TAP_SET_MEDIA_STATUS, &on, sizeof on, &on, sizeof on, &got, &ov);
+        if (!r && GetLastError() == ERROR_IO_PENDING) r = GetOverlappedResult(h, &ov, &got, TRUE);
+        if (!r) { snprintf(err, errn, "the TAP adapter refused to connect (error %lu)", (unsigned long)GetLastError()); ok = 0; }
+    } else snprintf(err, errn, "out of memory");
+    if (!ok) {
+        if (t) {
+            if (t->rov.hEvent) CloseHandle(t->rov.hEvent);
+            for (int i = 0; i < BR_WSLOTS; i++) if (t->w[i].ov.hEvent) CloseHandle(t->w[i].ov.hEvent);
+            free(t);
+        }
+        CloseHandle(h);
+        return -1;
+    }
+    return (intptr_t)t;
+}
+static int hbr_read(intptr_t hh, uint8_t *buf, uint32_t n)
+{
+    HbrTap *t = (HbrTap *)hh;
+    if (!t->rpending) {
+        ResetEvent(t->rov.hEvent);
+        if (!ReadFile(t->h, t->rbuf, sizeof t->rbuf, NULL, &t->rov) && GetLastError() != ERROR_IO_PENDING) return -1;
+        t->rpending = 1;   /* done at once or later: the result comes from GetOverlappedResult() */
+    }
+    DWORD got = 0;
+    if (!GetOverlappedResult(t->h, &t->rov, &got, FALSE)) {
+        DWORD e = GetLastError();
+        if (e == ERROR_IO_INCOMPLETE) return 0;
+        t->rpending = 0;
+        return e == ERROR_MORE_DATA ? (int)n : -1;   /* longer than the buffer: the caller drops it */
+    }
+    t->rpending = 0;
+    if (got > n) got = n;
+    memcpy(buf, t->rbuf, got);
+    return (int)got;
+}
+static int hbr_write(intptr_t hh, const uint8_t *f, uint32_t n)
+{
+    HbrTap *t = (HbrTap *)hh;
+    if (n > BRIDGE_FRAME_MAX) return 0;
+    for (int i = 0; i < BR_WSLOTS; i++) {
+        if (t->w[i].busy) {
+            DWORD got;
+            if (!GetOverlappedResult(t->h, &t->w[i].ov, &got, FALSE) && GetLastError() == ERROR_IO_INCOMPLETE) continue;
+            t->w[i].busy = 0;   /* done (a failed frame is just gone) */
+        }
+        memcpy(t->w[i].buf, f, n);
+        ResetEvent(t->w[i].ov.hEvent);
+        if (!WriteFile(t->h, t->w[i].buf, n, NULL, &t->w[i].ov)) {
+            DWORD e = GetLastError();
+            if (e != ERROR_IO_PENDING) return e == ERROR_INVALID_PARAMETER || e == ERROR_NOT_ENOUGH_MEMORY || e == ERROR_INVALID_USER_BUFFER ? 0 : -1;
+        }
+        t->w[i].busy = 1;
+        return 1;
+    }
+    return 0;   /* every buffer still in flight: dropped */
+}
+static void hbr_close(intptr_t hh)
+{
+    HbrTap *t = (HbrTap *)hh;
+    CancelIo(t->h);
+    DWORD got;
+    if (t->rpending) GetOverlappedResult(t->h, &t->rov, &got, TRUE);
+    for (int i = 0; i < BR_WSLOTS; i++) if (t->w[i].busy) GetOverlappedResult(t->h, &t->w[i].ov, &got, TRUE);
+    CloseHandle(t->h);
+    CloseHandle(t->rov.hEvent);
+    for (int i = 0; i < BR_WSLOTS; i++) CloseHandle(t->w[i].ov.hEvent);
+    free(t);
+}
+const BridgeHost host_bridge = { hbr_open, hbr_read, hbr_write, hbr_close };
+
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
 static int hds_mkdir(const char *path) { return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS; }

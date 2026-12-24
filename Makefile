@@ -236,7 +236,7 @@ $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(
 # manifest in src/manager.rc
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/vslop.ico src/versioninfo.rc src/version.h $(VER_H) | $(B)
 	$(WINDRES) -Isrc $(VERSION_CF) src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_labels.h src/manager_labels_win.h src/manager_cmdline.h src/manager_cmdline_win.h src/manager_vmops_win.h src/manager_usb.h src/manager_usb_win.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32
 	python3 tools/pe_swaprun.py $@
 
@@ -307,13 +307,17 @@ test: all
 	./tests/test_disk_safety_linux.sh
 	./tests/test_disk_snap_linux.sh
 	./tests/test_virtio_blk.sh
+	./tests/test_nvme.sh
 	./tests/test_virtio_blk_linux.sh
+	./tests/test_nvme_linux.sh
 	./tests/test_drives_linux.sh
 	./tests/test_cdrom_linux.sh
 	./tests/test_pirq_linux.sh
 	./tests/test_rtc_linux.sh
 	./tests/test_ahci.sh
 	./tests/test_ahci_worker.sh
+	./tests/test_disk_hotplug.sh
+	./tests/test_disk_hotplug_linux.sh
 	./tests/test_usb.sh
 	./tests/test_usb_pass.sh
 	./tests/test_usb_pass_linux.sh
@@ -358,12 +362,15 @@ test: all
 	./tests/test_net_capture.sh
 	./tests/test_net_dns.sh
 	./tests/test_net_inet.sh
+	./tests/test_net_rate.sh
+	./tests/test_net_bridge.sh
 	./tests/test_mgr.sh
 	./tests/test_serial_wait.sh
 	./tests/test_net_thread.sh
 	./tests/test_nat_persist.sh
 	./tests/test_virtiofs.sh
 	./tests/test_virtio_gpu.sh
+	./tests/test_gpu3d_snap.sh
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
 	./tests/test_virtio_rng.sh
@@ -375,6 +382,7 @@ test: all
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
+	./tests/test_gpu3d_snap_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh

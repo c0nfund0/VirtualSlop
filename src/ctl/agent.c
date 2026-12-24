@@ -64,6 +64,7 @@ static struct {
     uint64_t tsync_last, last_poll, wm_check;
     int64_t wm_off;                     /* wall clock - ag_awake(), at wm_check (an ag_awake() instant) */
     uint32_t dropped;                   /* answers nobody asked for */
+    uint64_t hello_ans;                 /* host_ns() of the last answer to a repeated hello */
 } ag = { .root = HFS_NONE };
 
 static uint64_t ag_clock_default(void) { return (uint64_t)time(NULL) * AG_NS; }
@@ -494,7 +495,10 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
                             caps & AGP_CAP_CLIP_TO_GUEST ? " clipboard-in" : "", caps & AGP_CAP_CLIP_FROM_GUEST ? " clipboard-out" : "",
                             caps & AGP_CAP_FILES_TO_GUEST ? " files-in" : "", caps & AGP_CAP_FILES_FROM_GUEST ? " files-out" : "",
                             caps & AGP_CAP_INFO ? " ip" : "", caps & AGP_CAP_POWER ? " shutdown" : "", caps & AGP_CAP_TIME ? " time" : "");
-        ag_send_hello(0);
+        /* A repeated hello (the agent restarted) is answered at most once a
+         * second: the 0.5.1 Linux agent answers every hello, so answering
+         * every one of its hellos was a loop of thousands a second. */
+        if (!again || host_ns() - ag.hello_ans >= 1000000000ull) { ag.hello_ans = host_ns(); ag_send_hello(0); }
         if (!again && (caps & AGP_CAP_INFO)) { uint32_t rid; ag_req_send(AGENT_REQ_INFO, 0, &rid); }   /* for the manager and `vslop show` */
         /* a new session: the guest's clock may be behind since long ago (the
          * agent restarted, or given the right to set it only now); sent by
@@ -751,6 +755,9 @@ void agent_status(char *out, size_t cap)
             if ((ag.gcaps & AGP_CAP_V2) != AGP_CAP_V2)
                 AP("this guest agent cannot%s%s%s: update the guest tools in the guest\n", ag.gcaps & AGP_CAP_INFO ? "" : " report addresses",
                    ag.gcaps & AGP_CAP_POWER ? "" : " shut down", ag.gcaps & AGP_CAP_TIME ? "" : " set the clock");
+            /* the last time sent this session (automatic or asked for); the manager shows it (mgr_agent_clock()) */
+            int tr = ag.rq[AGENT_REQ_TIME].id ? ag_req_result(AGENT_REQ_TIME, ag.rq[AGENT_REQ_TIME].id) : AGENT_R_OK;
+            if (tr < 0) AP("guest clock: not set: %s\n", agent_result_text(tr));
             if (ag.ifs_ok) {
                 char t[1024];
                 agp_fmt_ifs(&ag.ifs, t, sizeof t);

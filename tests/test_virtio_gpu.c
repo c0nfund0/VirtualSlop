@@ -28,6 +28,7 @@ void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #endif
 #include "control_stub.h"
+#include "dev/vgpu_replay.h"
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -194,6 +195,9 @@ static struct {
     uint8_t *iov0;                      /* the first backing range handed over */
     size_t iov_len;
     int fail_res_create, fail_transfer;
+    int io_read, io_write, io_bad, fail_io, no_io, submit_fail;   /* res_io: a snapshot's read-back and upload */
+    uint64_t io_bytes;
+    uint8_t last_stream[4096];          /* the last submit's first bytes */
 } g3;
 static uint32_t be_capset_count(void) { return 2; }
 static void be_capset_info(uint32_t i, uint32_t *id, uint32_t *ver, uint32_t *sz)
@@ -245,7 +249,27 @@ static int be_transfer(uint32_t c, uint32_t r, int to_host, uint32_t x, uint32_t
 static int be_submit(uint32_t c, const void *cmds, uint32_t bytes)
 {
     g3.submit++; g3.last_ctx = c; g3.submit_bytes = bytes;
-    return cmds ? 0 : -1;
+    if (cmds) memcpy(g3.last_stream, cmds, bytes < sizeof g3.last_stream ? bytes : sizeof g3.last_stream);
+    return cmds && !g3.submit_fail ? 0 : -1;
+}
+/* A resource's "contents": a pattern from its id, level and layer, so an
+ * upload can be checked against what was read back. */
+static uint8_t io_pat(uint32_t r, uint32_t lvl, uint32_t z, size_t i) { return (uint8_t)(r * 7 + lvl * 31 + z * 3 + i); }
+static int be_res_io(uint32_t r, int write, uint32_t lvl, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h,
+                     uint32_t d, uint32_t st, uint32_t ls, void *buf, size_t len)
+{
+    (void)x; (void)y; (void)w; (void)h; (void)ls;
+    if (g3.fail_io || d != 1 || len < (size_t)st * h || !buf) return -1;
+    uint8_t *b = (uint8_t *)buf;
+    g3.io_bytes += len;
+    if (write) {
+        g3.io_write++;
+        for (size_t i = 0; i < len; i++) g3.io_bad += b[i] != io_pat(r, lvl, z, i);
+    } else {
+        g3.io_read++;
+        for (size_t i = 0; i < len; i++) b[i] = io_pat(r, lvl, z, i);
+    }
+    return 0;
 }
 static int be_read_rect(uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
 {
@@ -258,7 +282,13 @@ static const Gpu3dBackend test_gpu3d = {
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
-    be_attach, be_detach, be_transfer, be_submit, be_read_rect,
+    be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
+};
+static const Gpu3dBackend test_gpu3d_noio = {   /* a renderer that cannot save its state */
+    be_capset_count, be_capset_info, be_capset,
+    be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
+    be_res_attach, be_res_detach,
+    be_attach, be_detach, be_transfer, be_submit, be_read_rect, NULL,
 };
 
 static uint32_t capset_info_cmd(uint32_t idx) { uint8_t b[32]; hdr(b, CAPSET_INFO); p32(b + 24, idx); return cmd(b, 32); }
@@ -821,6 +851,263 @@ static uint32_t flush3d(uint32_t ctx, uint32_t id, uint32_t x, uint32_t y, uint3
     uint8_t b[48]; hdr(b, FLUSH); p32(b + 16, ctx); rect(b + 24, x, y, w, h); p32(b + 40, id); p32(b + 44, 0);
     return cmd(b, 48);
 }
+/* ---- the recorder for live snapshots with 3D (dev/vgpu_replay.h) */
+#define VH(cmd, obj, len) ((uint32_t)(cmd) | (uint32_t)(obj) << 8 | (uint32_t)(len) << 16)
+enum { V_CREATE = 1, V_BIND = 2, V_DESTROY = 3, V_VIEWPORT = 4, V_FB = 5, V_VBUF = 6, V_DRAW = 8, V_SVIEWS = 10,
+       V_CONST = 12, V_BEGINQ = 19, V_ENDQ = 20, V_SETSUB = 28, V_MKSUB = 29, V_RMSUB = 30, V_BINDSH = 31,
+       V_VIDEO = 53, O_BLEND = 1, O_SHADER = 4, O_SV = 6, O_SURF = 8, O_QUERY = 9 };
+static uint32_t vsw[1 << 16], vsn;
+static void vput(uint32_t h, int n, ...)
+{
+    va_list ap;
+    va_start(ap, n);
+    vsw[vsn++] = h;
+    for (int i = 0; i < n; i++) vsw[vsn++] = va_arg(ap, uint32_t);
+    va_end(ap);
+}
+/* the stream as words: does it hold the command starting with these words, and where */
+static int vfind(const uint32_t *st, uint32_t nw, int n, ...)
+{
+    uint32_t want[8];
+    va_list ap;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) want[i] = va_arg(ap, uint32_t);
+    va_end(ap);
+    for (uint32_t i = 0; i < nw; i += (st[i] >> 16) + 1)
+        if (!memcmp(st + i, want, (size_t)n * 4)) return (int)i;
+    return -1;
+}
+static void test_replay(void)
+{
+    VgpuRp *r = vrp_new();
+    char why[200];
+    uint32_t nb, *st;
+    vsn = 0;
+    vput(VH(V_CREATE, O_BLEND, 3), 3, 5u, 0u, 0u);              /* a blend state, bound */
+    vput(VH(V_BIND, O_BLEND, 1), 1, 5u);
+    vput(VH(V_VIEWPORT, 0, 7), 7, 0u, 1u, 1u, 1u, 0u, 0u, 0u);  /* a viewport, set twice: the first goes */
+    vput(VH(V_CREATE, O_SV, 6), 6, 7u, 100u, 2u, 0u, 0u, 0u);    /* a sampler view on resource 100 */
+    vput(VH(V_VIEWPORT, 0, 7), 7, 0u, 2u, 2u, 2u, 0u, 0u, 0u);
+    vput(VH(V_SVIEWS, 0, 4), 4, 1u, 0u, 7u, 8u);                 /* fragment views 0-1 */
+    vput(VH(V_SVIEWS, 0, 3), 3, 1u, 1u, 9u);                     /* view 1 alone */
+    vput(VH(V_SVIEWS, 0, 4), 4, 1u, 0u, 7u, 0u);                 /* 0-1 again: replaces the first only */
+    vput(VH(V_VBUF, 0, 3), 3, 16u, 0u, 101u);                    /* vertex buffer 101 */
+    vput(VH(V_DRAW, 0, 12), 12, 0u, 3u, 4u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 2u, 0u);   /* spent */
+    vput(VH(V_CREATE, O_QUERY, 4), 4, 11u, 0u, 0u, 102u);
+    vput(VH(V_BEGINQ, 0, 1), 1, 11u);
+    vrp_record(r, vsw, vsn);
+    CHECK(vrp_ok(r, why, sizeof why), "a stream of objects and state: replayable (%s)", why);
+    st = vrp_stream(r, &nb);
+    uint32_t nw = nb / 4;
+    CHECK(st && st[0] == VH(V_SETSUB, 0, 1) && st[1] == 0 && st[nw - 2] == VH(V_SETSUB, 0, 1), "sub-context 0 set first and last");
+    int a = vfind(st, nw, 2, VH(V_CREATE, O_BLEND, 3), 5u), b = vfind(st, nw, 2, VH(V_BIND, O_BLEND, 1), 5u);
+    int v1 = vfind(st, nw, 2, VH(V_VIEWPORT, 0, 7), 0u), v2 = vfind(st, nw, 3, VH(V_VIEWPORT, 0, 7), 0u, 2u);
+    int s1 = vfind(st, nw, 3, VH(V_SVIEWS, 0, 3), 1u, 1u), s2 = vfind(st, nw, 5, VH(V_SVIEWS, 0, 4), 1u, 0u, 7u, 0u);
+    CHECK(a >= 0 && b > a && v1 == v2 && vfind(st, nw, 3, VH(V_SVIEWS, 0, 4), 1u, 0u) == s2 && s1 >= 0 && s2 > s1,
+          "kept: the latest per key, in the order last sent (%d %d %d %d %d %d)", a, b, v1, v2, s1, s2);
+    CHECK(vfind(st, nw, 1, VH(V_DRAW, 0, 12)) < 0 && vfind(st, nw, 2, VH(V_BEGINQ, 0, 1), 11u) > 0, "draws dropped, running query kept");
+    {   /* recorded again, the stream gives the same stream: a load's record */
+        VgpuRp *r2 = vrp_new();
+        uint32_t nb2, *st2;
+        vrp_record(r2, st, nw);
+        st2 = vrp_stream(r2, &nb2);
+        CHECK(st2 && nb2 == nb && !memcmp(st, st2, nb), "a replay stream recorded again gives itself");
+        CHECK(vrp_stream_check((const uint8_t *)st, nb), "a replay stream passes the load check");
+        free(st2);
+        vrp_free(r2);
+    }
+    free(st);
+    /* destroyed object: kept state naming it gets 0 */
+    vsn = 0;
+    vput(VH(V_DESTROY, O_SV, 1), 1, 7u);
+    vput(VH(V_ENDQ, 0, 1), 1, 11u);
+    vrp_record(r, vsw, vsn);
+    st = vrp_stream(r, &nb); nw = nb / 4;
+    CHECK(st && vfind(st, nw, 2, VH(V_CREATE, O_SV, 6), 7u) < 0 && vfind(st, nw, 5, VH(V_SVIEWS, 0, 4), 1u, 0u, 0u, 0u) > 0 &&
+          vfind(st, nw, 2, VH(V_BEGINQ, 0, 1), 11u) < 0, "destroyed view gone, unbound in kept state; ended query not begun");
+    free(st);
+    /* a resource the guest freed: kept state forgets it; an object made on it refuses the snapshot until destroyed */
+    vrp_res_gone(r, 101);
+    st = vrp_stream(r, &nb); nw = nb / 4;
+    CHECK(st && vfind(st, nw, 4, VH(V_VBUF, 0, 3), 16u, 0u, 0u) > 0, "vertex buffer of a freed resource: 0");
+    free(st);
+    CHECK(vrp_ok(r, why, sizeof why), "nothing orphaned yet");
+    vrp_res_gone(r, 102);
+    CHECK(!vrp_ok(r, why, sizeof why) && strstr(why, "freed"), "query made on a freed resource: refused (%s)", why);
+    vsn = 0;
+    vput(VH(V_DESTROY, O_QUERY, 1), 1, 11u);
+    vrp_record(r, vsw, vsn);
+    CHECK(vrp_ok(r, why, sizeof why), "destroyed: replayable again");
+    /* sub-contexts */
+    vsn = 0;
+    vput(VH(V_MKSUB, 0, 1), 1, 3u);
+    vput(VH(V_SETSUB, 0, 1), 1, 3u);
+    vput(VH(V_CREATE, O_BLEND, 3), 3, 5u, 1u, 1u);              /* handle 5 again, in sub-context 3: its own */
+    vput(VH(V_CREATE, O_SHADER, 5), 5, 20u, 1u, 9u, 3u, 0u);     /* a long shader: started... */
+    vput(VH(V_CREATE, O_SHADER, 5), 5, 20u, 1u, 0x80000004u, 0xAAAAAAAAu, 0xBBBBBBBBu);  /* ...continued */
+    vrp_record(r, vsw, vsn);
+    st = vrp_stream(r, &nb); nw = nb / 4;
+    int mk = vfind(st, nw, 2, VH(V_MKSUB, 0, 1), 3u), set3 = vfind(st, nw, 2, VH(V_SETSUB, 0, 1), 3u);
+    int sh = vfind(st, nw, 2, VH(V_CREATE, O_SHADER, 5), 20u);
+    CHECK(mk == 0 && set3 > 0 && sh > set3 && st[sh + 6] == VH(V_CREATE, O_SHADER, 5) && st[sh + 9] == 0x80000004u &&
+          st[nw - 1] == 3, "sub-context made, its objects after it, a shader with its continuation, current set last");
+    CHECK(vfind(st, nw, 3, VH(V_CREATE, O_BLEND, 3), 5u, 0u) > 0 && vfind(st, nw, 3, VH(V_CREATE, O_BLEND, 3), 5u, 1u) > set3,
+          "the same handle in two sub-contexts: both kept");
+    free(st);
+    vsn = 0;
+    vput(VH(V_RMSUB, 0, 1), 1, 3u);
+    vrp_record(r, vsw, vsn);
+    st = vrp_stream(r, &nb); nw = nb / 4;
+    CHECK(vfind(st, nw, 2, VH(V_MKSUB, 0, 1), 3u) < 0 && vfind(st, nw, 2, VH(V_CREATE, O_SHADER, 5), 20u) < 0 && st[nw - 1] == 0,
+          "sub-context destroyed: its objects gone, back to sub-context 0");
+    free(st);
+    /* a command running past the end: the walk stops there, as vrend's does */
+    vsn = 0;
+    vput(VH(V_BIND, O_BLEND, 1), 1, 6u);
+    vsw[vsn++] = VH(V_CREATE, O_BLEND, 40);
+    vsw[vsn++] = 99;
+    vrp_record(r, vsw, vsn);
+    st = vrp_stream(r, &nb); nw = nb / 4;
+    CHECK(vrp_ok(r, why, sizeof why) && vfind(st, nw, 2, VH(V_BIND, O_BLEND, 1), 6u) > 0 && vfind(st, nw, 2, VH(V_CREATE, O_BLEND, 40), 99u) < 0,
+          "truncated command ignored, the one before it kept");
+    free(st);
+    CHECK(!vrp_stream_check((const uint8_t *)vsw, vsn * 4) && !vrp_stream_check((const uint8_t *)vsw, 6), "load check: truncated, not whole words");
+    vsw[0] = VH(V_DRAW, 0, 0);
+    CHECK(!vrp_stream_check((const uint8_t *)vsw, 4), "load check: a draw is no replay");
+    /* what cannot be replayed */
+    vsn = 0;
+    vput(VH(V_VIDEO, 0, 1), 1, 1u);
+    vrp_record(r, vsw, vsn);
+    CHECK(!vrp_ok(r, why, sizeof why) && strstr(why, "video") && vrp_total() == 0, "video command: not replayable, record freed (%s)", why);
+    vrp_free(r);
+    r = vrp_new();
+    vsn = 0;
+    vput(VH(V_CREATE, O_SHADER, 5), 5, 21u, 1u, 0x80000004u, 0u, 0u);
+    vrp_record(r, vsw, vsn);
+    CHECK(!vrp_ok(r, why, sizeof why) && strstr(why, "never started"), "shader continued with no start: %s", why);
+    vrp_free(r);
+    /* bounds: sub-contexts, kept commands, bytes */
+    r = vrp_new();
+    vsn = 0;
+    for (uint32_t i = 1; i <= 64; i++) vput(VH(V_MKSUB, 0, 1), 1, i);
+    vrp_record(r, vsw, vsn);
+    CHECK(!vrp_ok(r, why, sizeof why) && strstr(why, "64 GL contexts"), "65 sub-contexts: %s", why);
+    vrp_free(r);
+    r = vrp_new();
+    vsn = 0;
+    for (uint32_t i = 1; i <= 16384; i++) vput(VH(V_CREATE, O_BLEND, 3), 3, i, 0u, 0u);
+    for (int k = 0; k < 4; k++) {
+        for (uint32_t i = 0; i < 16384; i++) vsw[i * 4 + 1] = (uint32_t)k * 16384 + i + 1;
+        vrp_record(r, vsw, vsn);
+    }
+    CHECK(vrp_ok(r, why, sizeof why), "65536 objects: kept");
+    vsn = 0;
+    vput(VH(V_CREATE, O_BLEND, 3), 3, 70000u, 0u, 0u);
+    vrp_record(r, vsw, vsn);
+    CHECK(!vrp_ok(r, why, sizeof why) && strstr(why, "65536"), "65537 objects: %s", why);
+    vrp_free(r);
+    CHECK(vrp_total() == 0, "every byte accounted back");
+    r = vrp_new();
+    vsn = 0;
+    vsw[vsn++] = VH(V_CONST, 0, 65535);
+    vsw[vsn++] = 0; vsw[vsn++] = 0;
+    memset(vsw + vsn, 0x11, 65533 * 4); vsn += 65533;
+    for (uint32_t k = 0; k < 300 && vrp_ok(r, why, sizeof why); k++) { vsw[2] = k; vrp_record(r, vsw, vsn); }
+    CHECK(!vrp_ok(r, why, sizeof why) && strstr(why, "64 MB") && vrp_total() == 0, "over 64 MB: %s", why);
+    vrp_free(r);
+}
+
+/* ---- live snapshots with 3D (VGP1) through the recording backend */
+static void test_snap3d(void)
+{
+    char why[400];
+    uint64_t ad = FB_AT; uint32_t ln = 16 * 8 * 4;
+    CHECK(ctx_create_cmd(21, 4, 0) == OK, "a 3D context");
+    CHECK(vgpu_snap_ok(why, sizeof why), "a context with nothing in it: snapshot allowed (%s)", why);
+    CHECK(create3d_cmd(200, 2, 2, 2, 16, 8, 1, 1, 1, 0) == OK && attach(200, 1, &ad, &ln) == OK, "a 16x8 texture with 2 levels, backed");
+    CHECK(create3d_cmd(201, 0, 64, 0x10, 64, 1, 1, 1, 0, 0) == OK, "a 64-byte vertex buffer");
+    CHECK(create3d_cmd(202, 2, 2, 2, 8, 8, 1, 1, 0, 4) == OK, "a multisampled render target (saved without contents)");
+    CHECK(ctx_res_cmd(CTX_ATTACH, 21, 200) == OK && ctx_res_cmd(CTX_ATTACH, 21, 201) == OK, "attached to the context");
+    vsn = 0;
+    vput(VH(V_CREATE, O_SURF, 5), 5, 30u, 200u, 2u, 0u, 0u);
+    vput(VH(V_FB, 0, 3), 3, 1u, 0u, 30u);
+    vput(VH(V_VBUF, 0, 3), 3, 16u, 0u, 201u);
+    vput(VH(V_DRAW, 0, 12), 12, 0u, 3u, 4u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 2u, 0u);
+    CHECK(submit3d_cmd(21, (const uint8_t *)vsw, vsn * 4, 0) == OK, "objects, state and a draw submitted");
+    CHECK(scanout(0, 200, 0, 0, 16, 8) == OK, "the texture on screen");
+    CHECK(vgpu_snap_ok(why, sizeof why), "replayable: snapshot allowed (%s)", why);
+    VgpuRp *rp = NULL;
+    for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) if (vgpu.ctx[s] == 21) rp = vgpu.rp[s];
+    uint32_t nb0;
+    uint32_t *st0 = vrp_stream(rp, &nb0);
+    SnapBuf sb = { 0 };
+    int rd0 = g3.io_read;
+    snap_save_vgpu(&sb);
+    CHECK(sb.p && u32(sb.p) == SNAP_T_VGP1 && g3.io_read == rd0 + 3, "saved as VGP1: 2 levels and the buffer read back (%d)", g3.io_read - rd0);
+    int made = g3.res_create, cc = g3.ctx_create, sub = g3.submit, at = g3.attach;
+    SnapRd rd = { sb.p, sb.n, 12, 0 };
+    CHECK(snap_load_vgpu1(&rd, 0) && g3.res_create == made && g3.submit == sub, "checked: no renderer calls");
+    rd.i = 12; rd.bad = 0;
+    g3.io_bad = 0;
+    int wr0 = g3.io_write;
+    CHECK(snap_load_vgpu1(&rd, 1), "loaded");
+    CHECK(g3.res_create == made + 3 && g3.io_write == wr0 + 3 && g3.io_bad == 0, "resources made again, contents uploaded as read (%d bad)", g3.io_bad);
+    CHECK(g3.ctx_create == cc + 1 && g3.attach == at + 2 && g3.submit == sub + 1 && g3.submit_bytes == nb0 &&
+          !memcmp(g3.last_stream, st0, nb0 < sizeof g3.last_stream ? nb0 : sizeof g3.last_stream),
+          "context made again, its resources attached, its replay stream submitted");
+    CHECK(vgpu_snap_ok(why, sizeof why) && vgpu.so_res == 200, "after a load: still saveable, the scanout kept (%s)", why);
+    {
+        SnapBuf sb2 = { 0 };
+        snap_save_vgpu(&sb2);
+        CHECK(sb2.p && sb2.n == sb.n && !memcmp(sb2.p, sb.p, sb.n), "saved again: the same section");
+        free(sb2.p);
+    }
+    /* a damaged or hostile VGP1: every truncation refused, nothing applied */
+    {
+        int fails_ok = 1;
+        for (size_t cut = 12; cut < sb.n; cut += 1 + cut / 64) {
+            SnapRd t = { sb.p, cut, 12, 0 };
+            if (snap_load_vgpu1(&t, 0) && !t.bad) fails_ok = 0;
+        }
+        CHECK(fails_ok, "every truncated VGP1 refused");
+        uint8_t *c = (uint8_t *)malloc(sb.n);
+        memcpy(c, sb.p, sb.n);
+        c[12] = 2;                                  /* layout version */
+        SnapRd t = { c, sb.n, 12, 0 };
+        CHECK(!snap_load_vgpu1(&t, 0) && strstr(snap_err, "layout"), "an unknown layout refused: %s", snap_err);
+        for (size_t i = 12; i < sb.n; i += 7) {     /* bytes changed: refused or loaded, never a crash */
+            memcpy(c, sb.p, sb.n);
+            c[i] ^= 0xA5;
+            SnapRd u = { c, sb.n, 12, 0 };
+            (void)snap_load_vgpu1(&u, 0);
+        }
+        free(c);
+    }
+    gpu3d_backend = (Gpu3dBackend *)&test_gpu3d_noio;
+    rd.i = 12; rd.bad = 0;
+    CHECK(!snap_load_vgpu1(&rd, 0) && strstr(snap_err, "-gpu3d on"), "a renderer that cannot load 3D state: refused (%s)", snap_err);
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "-gpu3d off") && strstr(why, "3D acceleration"), "nor save it: %s", why);
+    gpu3d_backend = (Gpu3dBackend *)&test_gpu3d;
+    free(sb.p);
+    free(st0);
+    /* what cannot be replayed: the refusal names the case and what to do */
+    vsn = 0;
+    vput(VH(V_VIDEO, 0, 1), 1, 1u);
+    CHECK(submit3d_cmd(21, (const uint8_t *)vsw, vsn * 4, 0) == OK, "a video command");
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "context 21") && strstr(why, "video") && strstr(why, "-gpu3d off"),
+          "refused: %s", why);
+    CHECK(ctx_destroy_cmd(21) == OK && ctx_create_cmd(21, 4, 0) == OK, "the context again");
+    g3.submit_fail = 1;
+    CHECK(submit3d_cmd(21, (const uint8_t *)vsw, 4, 0) == E_UNSPEC, "a submit the renderer refuses");
+    g3.submit_fail = 0;
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "refused a command"), "refused: %s", why);
+    CHECK(ctx_destroy_cmd(21) == OK && ctx_create_cmd(21, 4, 0) == OK, "the context again");
+    CHECK(create3d_cmd(203, 2, 300, 2, 8, 8, 1, 1, 0, 0) == OK, "a texture in a format with no read-back");
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "resource 203") && strstr(why, "format 300"), "refused: %s", why);
+    CHECK(unref(203) == OK && unref(202) == OK && unref(201) == OK && unref(200) == OK && ctx_destroy_cmd(21) == OK &&
+          vgpu_3d_active() == 0, "all gone");
+}
+
 static void test_3d(void)
 {
     /* no backend: no 3D offered, every 3D command refused (fail closed) */
@@ -1026,14 +1313,10 @@ static void test_3d(void)
               "load: made in the renderer again, backing handed over, pixels uploaded from it");
         CHECK(vgpu_3d_active() == 0 && unref(60) == OK, "still a 2D resource; unref");
         free(sb.p);
-        CHECK(ctx_create_cmd(11, 1, 0) == OK && vgpu_3d_active() == 1, "a 3D context: 3D state (snapshots refused)");
-        {
-            char why[400];
-            CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "-gpu3d off") && strstr(why, "3D acceleration"),
-                  "the refusal says what to do: %s", why);
-        }
+        CHECK(ctx_create_cmd(11, 1, 0) == OK && vgpu_3d_active() == 1, "a 3D context: 3D state");
         CHECK(ctx_destroy_cmd(11) == OK && vgpu_3d_active() == 0, "context gone");
     }
+    test_snap3d();
 
     /* backend gone: fail closed again */
     gpu3d_backend = NULL;
@@ -1125,6 +1408,7 @@ int main(void)
     fprintf(stderr, "-- reset\n");   test_unref_reset();
     fprintf(stderr, "-- chain\n");   test_bad_chain();
     fprintf(stderr, "-- resize\n");  test_resize();
+    fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
     free(pic);
     printf("%d checks, %d failed\n", checks, fails);

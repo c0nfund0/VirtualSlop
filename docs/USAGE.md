@@ -245,6 +245,32 @@ and beside it a details pane with the selected VM's memory, CPUs,
 firmware, TPM, disks, network cards, shared folders, display and remote
 access. The icons are drawn by the manager itself for the screen's DPI.
 
+**Groups and tags** (0.6): Settings > General gives a VM one group (pick
+one the library has, or type a new one) and tags (comma-separated, e.g.
+`ci, windows`). The list then has a Group column and is ordered by group
+(VMs without one first); a click on a column header orders by that
+column, a second click reverses it. **Show:** above the list shows all
+VMs, one group or one tag. A group is at most 48 bytes, a tag 32 (16
+tags); spaces at the ends are dropped, control and invisible characters
+(direction overrides, zero-width spaces) and a comma in a tag are
+refused. They are kept in `labels.cfg` in the VM's folder, not in vm.cfg:
+vslop and older managers never read it, so the VM starts and loads in
+them unchanged ([VM_FORMAT.md](VM_FORMAT.md) "labels.cfg"). `vslop show
+NAME` and `vslop list --json` show them too.
+
+**Show command line...** (0.6; the VM list's right-click menu, and the
+details pane's "Command line" > Show and copy...) shows the exact command
+the manager starts the VM with, `vslop.exe -config "...\vm.cfg" -attach ID
+-control pipe:ID [extra options]`, quoted for Command Prompt or
+PowerShell, with **Copy**. Run it in a terminal to start the VM by hand or
+from a script (`vslop start NAME` does the same and also looks up the
+VM's USB devices, whose bus IDs change). **Expanded** shows instead the
+options vm.cfg turns into, in place of `-config`, for reading: started
+that way, vslop uses none of the VM's disk snapshots or a saved state. A
+token or password (the control port's token, a VNC password file, a
+`token=` in the extra options) is never shown: it reads `<hidden>`. A `%`
+in a path is pointed out (cmd.exe expands `%NAME%` even inside quotes).
+
 **Pause** (also in the VM list's right-click menu) stops the selected
 running VM's CPUs through its control pipe's `pause`, as the VM window's
 Machine > Pause (Host+P) does; nothing is lost, the VM's memory stays,
@@ -259,7 +285,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 
 | Page | What it sets |
 |---|---|
-| General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
@@ -667,7 +693,7 @@ to turn each off.
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
 | `-check-args OPTIONS...` | First on the line: check the options with the same table and value checks a run uses, start nothing, make no file; one tab-separated line per option on stdout (`ok I N CLASS -name`, `bad I N CLASS -name WHY`, `unknown I`, then `error WHY` for options that do not go together, `end`). CLASS: `vm` (a vm.cfg setting), `run` (one run's: `-control`, `-serial`, `-record`, `-keys`...), `extra`. vslop-manager's command-line import reads it (`src/core/options.h`) |
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
-| `-drive FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`); a CD goes on `ide` or `ahci`. `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Machine snapshots (`snapshot save`) hold them (0.3) |
+| `-drive FILE[,bus=ide\|ahci\|virtio\|nvme][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`; AHCI when that is NVMe); a CD goes on `ide` or `ahci`; `bus=nvme` only for the first disk (the NVMe controller has one namespace, 0.6). `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Machine snapshots (`snapshot save`) hold them (0.3) |
 | `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
 | `-m`       | Guest RAM in MB (default 512) |
@@ -676,7 +702,7 @@ to turn each off.
 | `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
 | `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
-| `-hd-bus ide\|ahci\|virtio` | Controller for the hard disk (`-hda`) alone. `virtio`: a virtio-blk disk at PCI 00:07.0 (1AF4:1042) - fewer VM exits per request, TRIM and write-zeroes, real flushes to the host drive; the CD stays where `-ahci`/`-ide` put it. Linux has the driver (`/dev/vda`); OVMF boots from it, and so does the built-in BIOS (INT 13h reads the same image). Windows needs viostor from the guest tools disc first - see "Moving Windows to virtio-blk" below. `ahci`/`ide` as `-ahci`/`-ide` for the hard disk. In `-config`: `hd-bus = virtio`; vslop-manager: Settings, Storage, "Boot disk controller". Default unchanged (AHCI with `-bios`, else IDE) |
+| `-hd-bus ide\|ahci\|virtio\|nvme` | Controller for the hard disk (`-hda`) alone. `nvme` (0.6): an NVMe 1.4 controller at PCI 00:10.0 (1B36:0010, class 010802h) with `-hda` as namespace 1 - Windows 10/11 (stornvme) and Linux (`/dev/nvme0n1`) have the driver built in, OVMF boots from it, the built-in BIOS reads the same image through INT 13h; TRIM (Dataset Management), Write Zeroes, real flushes; a full or pulled host drive pauses the machine as for the other controllers; machine snapshots hold it. Other `-drive` disks cannot go on it. `virtio`: a virtio-blk disk at PCI 00:07.0 (1AF4:1042) - fewer VM exits per request, TRIM and write-zeroes, real flushes to the host drive; the CD stays where `-ahci`/`-ide` put it. Linux has the driver (`/dev/vda`); OVMF boots from it, and so does the built-in BIOS (INT 13h reads the same image). Windows needs viostor from the guest tools disc first - see "Moving Windows to virtio-blk" below. `ahci`/`ide` as `-ahci`/`-ide` for the hard disk. In `-config`: `hd-bus = virtio`; vslop-manager: Settings, Storage, "Boot disk controller". Default unchanged (AHCI with `-bios`, else IDE) |
 | `-virtio-blk-empty` | An empty, read-only virtio-blk disk at 00:07.0 while `-hda` stays on AHCI/IDE: Windows installs viostor on it before its disk moves to `-hd-bus virtio` (see "Moving Windows to virtio-blk"). Ignored with `-hd-bus virtio` |
 | `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). **Any VM with `,host` reaches this host's loopback services**: 10.0.2.2 is 127.0.0.1, so the guest can connect to anything listening there - this VM's and every other VM's `-vnc` (a passwordless one gives it their keyboard and screen; vslop refuses a passwordless `-vnc` while `,host` is on), `-control` and `-serial tcp:` ports (they need their token), `vslop_mgr.py`, and anything else on 127.0.0.1. In `-config`: `net = user,host`; in vslop-manager: Settings, Network, a card's "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
@@ -689,13 +715,15 @@ to turn each off.
 | `-net user,redirect=IP:PORT-HOSTPORT` | The guest's TCP connections and UDP datagrams to IP:PORT go to this computer's 127.0.0.1:HOSTPORT instead (0.4), replies come back from IP:PORT. IPv4 only: an IPv6 connection is never redirected (with a sinkhole, give it an IPv4 address only, so the guest connects over IPv4). Allowed with every `restrict=` mode, isolated too (the one way out of it), and without `,host`; vslop listens on nothing for it. IP: an IPv4 address, not 0/8, 127/8, 224/4 and up, nor the card's own 10.0.N.0/24; ports 1-65535; at most 16 per card, each IP:PORT and each HOSTPORT once. Example: `-net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080` sends every web request by name to the web server on this computer's port 8080 |
 | `-net user,dns-log[=FILE][,dns-log-max=MB]` | The guest's DNS queries to 10.0.2.3 (and ::3 over IPv6) in a text file (0.4), a line each once its answer is known: `2026-12-20T12:34:56Z A example.com 93.184.216.34 resolver` - time (`Z`: UTC, with `-rtc utc`), type, name, answer (the address, an AAAA query's IPv6 address, `NXDOMAIN`, `NODATA` for an answer with no address, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `no-reply` after 5 s, `sent-on` for a query the NAT could not read and passed on), source (`hosts`, `sinkhole`, `resolver`, `isolated`, `nat`). Every byte of a name other than letters, digits, `-`, `_` and `.` is written `\xHH`, so a line is printable text. Without FILE: `vslop-YYYYMMDD-HHMMSS-dns.log` (`-cardN-dns.log` for cards after the first) in the capture folder. FILE is made as `capture=` makes its file (new, yours only; a link refused). At most 100 lines a second (bursts of 500): the rest is counted in one `# N queries not logged` line; the file stops at `dns-log-max` MB (1-4096, default 64) with one log line. Only logging changes no answer. While running: `dns log [CARD] [N]`, `stat`. vslop-manager: a card's "Log the guest's DNS queries" |
 | `-net internal=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE[,capture-max=MB]]` | A card on internal network NAME (0.4): every VM of this user on this computer with a card on NAME is on one virtual switch with it, and the guests reach each other and nothing else - no NAT, no DHCP, no DNS, no host, no internet. Give the guests static addresses, for example 192.168.200.1, .2, ... with netmask 255.255.255.0, or run a DHCP server in one of them. NAME: 1 to 32 letters, digits, `-`, `_` or `.` (not first or last), not a Windows device name (`con`, `nul`, `com1`...). At most 16 cards on one network. `model=`, `mac=` and `capture=` as for `-net user` (an explicit `mac=` replaces the address made from the VM's UUID); the NAT's options (`host`, `restrict=`, `dns...`, `redirect=`) are refused here. `-nic internal=NAME` adds such a card beside others; a VM can have NAT cards and internal cards. See "Internal networks" below. In a VM file: `net = internal=NAME`; vslop-manager: a card's Network "Internal network" and its name |
+| `-net bridge,ifname=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE]` | A card on this computer's LAN (0.6): the guest is a machine of its own there, with its own MAC address (from the VM's UUID) and an address from the LAN's DHCP server. NAME is a TAP adapter the owner made and bridged with the LAN adapter once (Linux: a tap owned by your user; Windows: a TAP-Windows adapter). **The guest is reachable from the LAN.** See docs/BRIDGED_NET.md. In a VM file: `net = bridge,ifname=NAME` |
+| `-net ...,rate=10M`, `rate-in=`, `rate-out=` | Bandwidth limit of the card (0.6), in bits a second with k, M or G (64k to 100G): `rate=` both ways, `rate-in=` to the guest, `rate-out=` from it. Every card kind; each card has its own. Frames over the rate wait (up to a fifth of a second's worth) instead of being dropped; `stat` shows "rate card N: ..." |
 | `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,mac=M][,capture=FILE][,dns-...][,redirect=...]`, `-nic internal=NAME[,...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
 | `-net user,ipv6=on\|off` | IPv6 in the NAT (0.4), **on by default**; `ipv6=off` drops every IPv6 frame, as before 0.4. Also on `-nic` and in a `net =` line. See "IPv6" below |
 | `-net user,mac=52:54:00:AB:CD:EF` | The card's MAC address (0.4; also on `-nic` and in a `net =` line): six hex bytes with colons, a unicast address, not all zero. Without it card 0 is 52:54:00:12:34:56 and each further card one more. `vslop clone` gives each card of the copy a new random one (52:54:00:xx:xx:xx) unless `--keep-mac` |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
-| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and a snapshot is refused while the guest uses 3D (a GL context or a 3D resource; a guest that draws only in 2D - a Windows guest, a Linux console - can be snapshotted). The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on`; vslop-manager: Settings > Display, "3D acceleration". Diagnostics (environment variables): `VSLOP_GPU3D_DEBUG=1` makes debug GL contexts and prints each distinct GL error the host driver reports after start-up (at most 100); `VSLOP_GPU3D_SHADERS=FILE` appends every distinct shader the guest's programs compile to FILE (up to 64 MB), to compare a misdrawn program's shaders. Known issue: Firefox's GPU renderer (WebRender) draws no text; set `gfx.text.subpixel-position.force-disabled = true` in about:config, or `gfx.webrender.software = true` |
+| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and live snapshots hold the guest's 3D state (0.6: its GL contexts' state and its 3D resources' contents, saved and made again on load; docs/GPU3D_SNAPSHOTS.md). Such a snapshot loads only with `-gpu3d on` on a host that can render it. A snapshot is refused while the guest's 3D state cannot be saved (a video codec in use, a 1D array texture, a YUV or ASTC texture, more than 768 MB of 3D resources); `snapshot check` and vslop-manager's Snapshots window say which and what to do. The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on`; vslop-manager: Settings > Display, "3D acceleration". Diagnostics (environment variables): `VSLOP_GPU3D_DEBUG=1` makes debug GL contexts and prints each distinct GL error the host driver reports after start-up (at most 100); `VSLOP_GPU3D_SHADERS=FILE` appends every distinct shader the guest's programs compile to FILE (up to 64 MB), to compare a misdrawn program's shaders. Known issue: Firefox's GPU renderer (WebRender) draws no text; set `gfx.text.subpixel-position.force-disabled = true` in about:config, or `gfx.webrender.software = true` |
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
@@ -810,6 +838,27 @@ carried outside. `redirect=` is IPv4 only. The TCP and UDP limits
 `ipv6=off` (`-net user,ipv6=off`, `-nic`, or a `net =` line) turns it
 off: the NAT drops IPv6 frames, as before 0.4. vslop-manager has no
 switch for it; edit the `net =` line.
+
+### Bandwidth limits
+
+`rate=10M` on a card (`-net user,rate=10M`, `-nic internal=lab,rate-out=1M`,
+`net = bridge,ifname=vslop0,rate-in=50M`) holds it to 10 megabits a
+second each way (0.6). `rate-in=` limits what the guest receives,
+`rate-out=` what it sends; both may be given, and either beside `rate=`
+overrides it for its direction. Units: k, M, G (powers of 1000); 64k to
+100G. Each card is limited on its own. Frames over the limit wait in a
+queue of about a fifth of a second's worth and are dropped only when it
+is full; the NAT also slows its TCP to the guest instead of losing data.
+The control port's `stat` has a line per limited card (frames passed,
+waited, dropped).
+
+### Bridged networking
+
+`-net bridge,ifname=NAME` puts the guest on the LAN with its own MAC and
+DHCP address (0.6). The TAP adapter NAME is set up once by the owner;
+docs/BRIDGED_NET.md has the steps for Linux and Windows, and why Windows
+needs the TAP-Windows driver. A bridged guest is reachable from the LAN:
+its own firewall protects it.
 
 ### Internal networks
 
@@ -1752,6 +1801,26 @@ with a real drive (Linux reads the new disc at its next open; Windows
 shows it in Explorer). A VM needs a CD drive from its start for this
 (`-cdrom FILE` or `-guest-tools`): none is added while it runs, and the
 menu items are greyed without one.
+
+### Adding a disk to a running VM
+
+A raw disk image can be attached to a running VM and taken off again
+(0.6), as a SATA disk plugged into a free AHCI port: the VM window's
+Devices > Attach disk... and Devices > Detach disk, the manager's
+right-click Attach disk... / Detach disk..., or the control port's `disk
+attach FILE` / `disk detach N` (docs/CONTROL_API.md "Disks"). The image
+must be in the VM's folder (or `-snapdir` without `-config`): vslop takes
+only a bare file name ending in `.img` or `.raw` there, so a control
+client cannot make any other host file a disk the guest writes. Make one
+with `vslop -create data.img 20480` (MB) in that folder. Linux sees a new
+`/dev/sdX` at once; Windows a new disk in Disk Management (initialise
+it there the first time). With a VM folder the disk is kept in vm.cfg,
+so it is there at the next start; Detach removes it from vm.cfg again
+(the image file stays). Stop using a disk in the guest before detaching
+it (unmount it, or Safely Remove it in Windows): the guest loses it at
+once, as an unplugged disk. The VM needs an AHCI controller (`-ahci`, or
+`-bios`, which has one); disk snapshots and Save state wait until the VM
+was restarted after a change of its disks.
 
 ### Moving Windows to virtio-blk
 

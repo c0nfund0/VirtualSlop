@@ -64,6 +64,14 @@ typedef struct Gpu3dBackend {
     /* the rect of a 2D texture with 4-byte pixels into dst: w*h*4 bytes,
      * tightly packed rows, top row first, in the resource's own format */
     int  (*read_rect)(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
+    /* A snapshot (docs/GPU3D_SNAPSHOTS.md): the box of one level of res_id
+     * between the resource and buf (len bytes, host memory, rows stride
+     * bytes apart, slices layer_stride), not its attached backing. write
+     * 0 reads the resource into buf; 1 writes buf into it (buf only read).
+     * NULL: this backend cannot (live snapshots with 3D are refused). */
+    int  (*res_io)(uint32_t res_id, int write, uint32_t level, uint32_t x, uint32_t y, uint32_t z,
+                   uint32_t w, uint32_t h, uint32_t d, uint32_t stride, uint32_t layer_stride,
+                   void *buf, size_t len);   /* 0 = ok */
 } Gpu3dBackend;
 
 extern Gpu3dBackend *gpu3d_backend;    /* defined in dev_virtio_gpu.c; NULL = no 3D */

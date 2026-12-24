@@ -11,6 +11,7 @@ vslop VMs\
   Windows 11\
     vm.cfg            the VM: settings and devices (this document)
     manager.cfg       the manager's own extras for it (debug flags, extra options)
+    labels.cfg        its group and tags in the manager (0.6; below)
     disk.vdi          its disk(s), unless vm.cfg points elsewhere
     tpm.state         the TPM's permanent state (-tpm)
     efivars.fd        UEFI variables: boot entries, Secure Boot keys (-bios-vars)
@@ -95,8 +96,8 @@ them.
 
 | Key | Value | Meaning |
 |---|---|---|
-| `disk` (or `drive`) | `FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]`, or `file=FILE` first | One disk or CD (`-drive`), up to 8. Repeat for more. The first disk is the boot disk (`-hda`), the first CD the boot CD (`-cdrom`); the rest go to free AHCI ports, IDE positions or virtio-blk devices of their own. Options may also come before `file=` (`bus=ahci,ro,file=x.img`). A file name may contain commas; only known options are taken off its end. |
-| `net` | `internal=NAME[,...]`, or `user[,host][,restrict=internet\|hostonly\|isolated][,model=virtio\|e1000e][,mac=XX:XX:XX:XX:XX:XX][,capture=FILE[,capture-max=MB]][,dns-hosts=FILE][,dns=sinkhole:IP][,dns-log[=FILE][,dns-log-max=MB]][,redirect=IP:PORT-HOSTPORT]...[,ipv6=on\|off]` or `none` (`mac=`, `ipv6=`: 0.4) | One network card. The first `net` line is card 0 (`-net`, 10.0.2.15), each further line one more card (`-nic`) with a NAT of its own (10.0.3.15, 10.0.4.15, ...), up to 4. `restrict=hostonly` and `restrict=isolated` (0.4): this computer only, or no network at all (docs/USAGE.md). `capture=FILE` (0.4): a pcap file of the card's frames; FILE relative to the VM's folder and inside it (an absolute path or `..` is refused), no commas; `capture-max` in MB, 1-1048576 (default 1024). DNS control (0.4, docs/USAGE.md): `dns-hosts=FILE` a hosts file, `dns=sinkhole:IP` (IPv4 or IPv6, at most one of each), `dns-log` (the capture folder's file) or `dns-log=FILE`, `dns-log-max` 1-4096 MB, `redirect=IP:PORT-HOSTPORT` up to 16; every FILE (`capture=`, `dns-hosts=`, `dns-log=`) relative to the VM's folder and inside it, no commas. `ipv6=off` (0.4): no IPv6 in the NAT (default `on`; docs/USAGE.md "IPv6"). `internal=NAME[,model=virtio\|e1000e][,mac=...][,capture=FILE[,capture-max=MB]]` (0.4): the card is on internal network NAME instead of a NAT (docs/USAGE.md "Internal networks"): NAME 1-32 letters, digits, `-`, `_`, `.` (not first or last), not a Windows device name; only `model=`, `mac=` and `capture=` beside it. These values are stable from 0.4 on. |
+| `disk` (or `drive`) | `FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]`, or `file=FILE` first | One disk or CD (`-drive`), up to 8. Repeat for more. The first disk is the boot disk (`-hda`), the first CD the boot CD (`-cdrom`); the rest go to free AHCI ports, IDE positions or virtio-blk devices of their own. Options may also come before `file=` (`bus=ahci,ro,file=x.img`). A file name may contain commas; only known options are taken off its end. A disk attached to the running VM (0.6, `disk attach`) is added by vslop as `disk = NAME,bus=ahci` at the end of the file, and the line naming it removed at `disk detach`; the rest of the file is kept as it was. |
+| `net` | `internal=NAME[,...]`, or `user[,host][,restrict=internet\|hostonly\|isolated][,model=virtio\|e1000e][,mac=XX:XX:XX:XX:XX:XX][,capture=FILE[,capture-max=MB]][,dns-hosts=FILE][,dns=sinkhole:IP][,dns-log[=FILE][,dns-log-max=MB]][,redirect=IP:PORT-HOSTPORT]...[,ipv6=on\|off]` or `none` (`mac=`, `ipv6=`: 0.4) | One network card. The first `net` line is card 0 (`-net`, 10.0.2.15), each further line one more card (`-nic`) with a NAT of its own (10.0.3.15, 10.0.4.15, ...), up to 4. `restrict=hostonly` and `restrict=isolated` (0.4): this computer only, or no network at all (docs/USAGE.md). `capture=FILE` (0.4): a pcap file of the card's frames; FILE relative to the VM's folder and inside it (an absolute path or `..` is refused), no commas; `capture-max` in MB, 1-1048576 (default 1024). DNS control (0.4, docs/USAGE.md): `dns-hosts=FILE` a hosts file, `dns=sinkhole:IP` (IPv4 or IPv6, at most one of each), `dns-log` (the capture folder's file) or `dns-log=FILE`, `dns-log-max` 1-4096 MB, `redirect=IP:PORT-HOSTPORT` up to 16; every FILE (`capture=`, `dns-hosts=`, `dns-log=`) relative to the VM's folder and inside it, no commas. `ipv6=off` (0.4): no IPv6 in the NAT (default `on`; docs/USAGE.md "IPv6"). `internal=NAME[,model=virtio\|e1000e][,mac=...][,capture=FILE[,capture-max=MB]]` (0.4): the card is on internal network NAME instead of a NAT (docs/USAGE.md "Internal networks"): NAME 1-32 letters, digits, `-`, `_`, `.` (not first or last), not a Windows device name; only `model=`, `mac=` and `capture=` beside it. `bridge,ifname=NAME[,model=...][,mac=...][,capture=FILE[,capture-max=MB]]` (0.6): the card on a host TAP adapter bridged with the LAN (docs/BRIDGED_NET.md); NAME 1-63 letters, digits, spaces, `-`, `_`, `.`, `:`, `{`, `}`. `rate=`, `rate-in=`, `rate-out=` (0.6) on any card: its bandwidth limit, bits a second with k/M/G, 64k-100G. These values are stable from 0.4 on (bridge and rate from 0.6). |
 | `share` | `TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | A shared folder (virtio-fs, `-share`), up to 8. |
 | `vnc` | `[ADDR:]PORT[,password=FILE]` | A VNC server on the VM's screen (`-vnc`; 127.0.0.1 unless an address and a password are both given). |
 | `usb-device` | `VID:PID[,serial=S][,server=127.0.0.1[:PORT]]` | A USB device of this computer, shared by usbipd-win (Windows) or usbipd (Linux), named by what it is rather than by the port it is plugged into. VID and PID are 4 hex digits each; the serial (printable ASCII without space, `,` `=` `"` `\` `&`, at most 63) picks one of two identical devices. The server must be this computer (default 127.0.0.1:3240). vslop-manager and `vslop start NAME` look the device up at each start and pass its current bus ID as `-usbdev`; one that is not plugged in, not shared, or matches more than one device is left out with a note. `vslop -config vm.cfg` alone ignores these lines. |
@@ -118,6 +119,38 @@ Every other key is the command-line option of the same name: `m`, `smp`,
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
 relative to the folder.
+
+## labels.cfg: the group and tags (vslop-manager 0.6)
+
+The manager's group and tags of a VM (Settings > General) live in a file
+of their own, because vm.cfg and manager.cfg cannot take a new key: vslop
+and every manager before 0.6 stop at a key they do not know in vm.cfg,
+and an older manager that cannot read manager.cfg drops its debug and
+extra options. Nothing but vslop-manager 0.6 and later (and `vslop show`,
+`vslop list --json`) ever opens labels.cfg, so a VM with a group still
+starts in vslop 0.5 and loads in manager 0.5 exactly as before
+(`tests/test_compat.sh` checks it). `vslop clone` copies it.
+
+    # vslop-manager's group and tags for this VM (not vslop options)
+    format = 1
+    group = Lab VMs
+    tag = ci
+    tag = windows
+
+- Read with vslop's config lexer (UTF-8, no control characters), at
+  most 8 KB. `group` once (at most 48 bytes), `tag` once per tag (at most
+  16, 32 bytes each). Names are trimmed and each run of spaces becomes
+  one; a control character, an invisible one (U+200B-U+200F, direction
+  overrides U+202A-U+202E and U+2066-U+2069, U+FEFF and the like) or a
+  comma in a tag is refused. Tags are compared without ASCII case.
+- A key this manager does not know is ignored (later managers may add
+  some). `format` above 1, or a line that breaks the rules: the labels
+  are shown as far as they read, the reason is shown, and the manager
+  never writes over the file.
+- No group and no tags: the manager removes the file. Written the way
+  vm.cfg is (a temporary `labels.cfg.new`, then renamed over it).
+- Code: `src/manager_labels.h`; `tests/test_manager.c` (rules, hostile
+  and random files), fuzz target `config` (bit 7 of the first byte).
 
 ## snapshots.cfg: disk snapshots
 
@@ -225,7 +258,11 @@ file without it loads when the machine can do without (the device starts
 as at power-on, or the load is refused with the reason). The CPU sections
 hold each platform's own encoding of the local APIC and pending events:
 a file from Linux/KVM loads only on Linux/KVM, one from Windows/WHP only
-on WHP.
+on WHP. The virtio GPU's section is `VGP0`, or `VGP1` (0.6) when the guest
+used 3D (`-gpu3d on`): `VGP0`'s body plus the 3D resources' contents and
+each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
+`VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
+and refuses it ("incomplete").
 
 `tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
 writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
@@ -258,7 +295,10 @@ vslop-manager:
 
 What may change: new keys and values (a vslop older than the file then
 stops at the first one it does not know, with its line number, which is
-the intended refusal), new optional sections, new files in the folder.
+the intended refusal), new optional sections, new files in the folder
+(such as `labels.cfg`, 0.6: data a newer manager keeps that older
+programs need not read goes into a file of its own, never a new vm.cfg
+or manager.cfg key).
 
 `tests/test_compat.sh` holds vslop to this: it loads what vslop 0.2 and
 0.3 wrote (`tests/compat/0.2/`, `tests/compat/0.3/`, written by those

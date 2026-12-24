@@ -60,6 +60,10 @@ typedef struct {
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
     int cdrom;               /* the machine has a CD drive: Insert Guest Tools CD / Eject CD work (0.5) */
+    int disk_attach;         /* the machine has an AHCI controller: Attach disk works (0.6) */
+    int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
+    int disk_port[6];
+    char disk_name[6][80];
 } VmwState;
 
 typedef struct {
@@ -94,7 +98,11 @@ static struct {
     HANDLE ll_thread;            /* -host-key win: the thread holding the WH_KEYBOARD_LL hook */
     DWORD ll_tid;
     HWND volatile ll_win;        /* ... the window it hands the Windows key to (NULL: none) */
-    int ll_down;                 /* ... the Windows key is down (for the repeat bit; the hook's thread only) */
+    volatile LONG ll_ok;         /* ... the hook is in place: the Windows key's state is ll_down, not GetKeyState() */
+    volatile LONG ll_down;       /* ... the Windows key went down to us and is held (written by the hook's thread) */
+    uint8_t ll_taken[256 / 8];   /* ... keys whose key-down went to us while it was held: their key-up does too
+                                  * (the hook's thread only) */
+    int (*trace)(void);          /* nonzero: -debug keys (vslop.c's keys_dbg); NULL: none */
     DWORD hint_until;            /* GetTickCount(): the title's hint until then */
     /* tests (tests/test_vmwin_win.c) */
     int test_click;              /* the confirm dialog's button to click as it opens; 0: the user picks */
@@ -108,6 +116,7 @@ static struct {
 
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
 static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
+static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -161,6 +170,14 @@ static void vmwin_build(HMENU parent, int bar)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_CD_TOOLS, L"Insert &Guest Tools CD");
     vmw_item(m, VMC_CD_EJECT, L"&Eject CD");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_DISK_ATTACH, L"Attach &disk...");
+    {
+        HMENU d = CreatePopupMenu();
+        AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
+        vmw_disk_menus[bar ? 0 : 1] = d;
+    }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
     m = CreatePopupMenu();
@@ -213,6 +230,7 @@ static void vmwin_update(HMENU m)
     CheckMenuRadioItem(m, VMW_ID(VMC_KBD_US), VMW_ID(VMC_KBD_FI), VMW_ID(s.kbd_fi ? VMC_KBD_FI : VMC_KBD_US),
                        MF_BYCOMMAND);
     VMW_CK(VMC_FULLSCREEN, vmw.fullscreen);
+    VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
     {   /* without a CD drive the item says why it is greyed (none is added while the VM runs) */
@@ -225,6 +243,23 @@ static void vmwin_update(HMENU m)
     }
 #undef VMW_EN
 #undef VMW_CK
+}
+
+/* Devices > Detach disk, as it opens: one item per extra disk (AHCI port, name) */
+static void vmw_disk_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ndisk && i < 6; i++) {
+        wchar_t n[80], t[120];
+        if (!MultiByteToWideChar(CP_UTF8, 0, s.disk_name[i], -1, n, 80)) n[0] = 0;
+        _snwprintf(t, 119, L"AHCI port %d: %ls", s.disk_port[i], n);
+        t[119] = 0;
+        AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_DISK_DETACH0 + s.disk_port[i]), t);
+    }
+    if (!s.ndisk) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"(no disk that can be detached)");
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -308,6 +343,16 @@ static int vmw_host_vk(void)
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)
         if (ui_hostkey_is_sc(v[i].sc, v[i].ext) == 1) return v[i].vk;   /* a combination: its first key */
     return VK_RCONTROL;
+}
+
+/* Is the host key held? GetKeyState() knows only keys that came from
+ * the keyboard: the Windows key the hook takes (-host-key win) reaches the
+ * window as posted messages, which do not change it, so there the hook's
+ * own record says. */
+static int vmw_host_held(void)
+{
+    if (vmw.ll_ok && vmw_host_vk() == VK_LWIN) return vmw.ll_down != 0;
+    return (GetKeyState(vmw_host_vk()) & 0x8000) != 0;
 }
 
 /* The menu's modal loop: the host key tapped there leaves the menu */
@@ -556,8 +601,10 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
     int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN, ext = (int)((l >> 24) & 1);
     int host = vmw_is_host(l);
     /* a dialog or menu took the host key's key-up: it is not held any more */
-    if (vmw.hk.down && !host && !vmw.no_keystate && !(GetKeyState(vmw_host_vk()) & 0x8000))
+    if (vmw.hk.down && !host && !vmw.no_keystate && !vmw_host_held()) {
+        if (vmw.trace && vmw.trace()) fprintf(stderr, "keys: the host key is not held any more: the chord is forgotten\n");
         vmw.hk.down = vmw.hk.held = vmw.hk.swallow = 0;
+    }
     int key = UIK_OTHER;
     if ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9')) key = (int)w;
     else if (w == VK_DELETE) key = UIK_DEL;
@@ -582,25 +629,53 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
  * low-level keyboard hook takes the Windows key's own events and posts
  * them to the window as ordinary key messages (the scan code and E0 as
  * the hardware sent them), so Windows never sees it held and Win+P is
- * just P to it - and Host+P to vslop. Only the Windows keys are taken,
- * nothing is stored or passed elsewhere; while another window is in front
- * the hook passes everything on. Injected events (SendInput) are left alone.
+ * just P to it - and Host+P to vslop. While a Windows key it took is held,
+ * the hook takes the other keys too (and later their key-ups), posted in
+ * the order they came: posted messages are read before keyboard input,
+ * so a P left to the keyboard could reach the window before the Win-down
+ * posted just ahead of it, or its key-up before its own posted key-down.
+ * Nothing is stored or passed elsewhere; while another window is in front
+ * the hook passes everything on (the key-ups of keys it took excepted).
+ * Injected events (SendInput) are left alone.
  * Win+L and Ctrl+Alt+Del cannot be taken (Windows keeps them). */
+
+/* One keyboard event as the hook sees it, FG: our window is in front.
+ * 1 = taken (posted to the window), 0 = pass it on. The hook's thread
+ * only (tests call it directly). */
+static int vmw_ll_event(const KBDLLHOOKSTRUCT *k, int fg)
+{
+    HWND h = vmw.ll_win;
+    if (!h || (k->flags & LLKHF_INJECTED)) return 0;
+    int up = (k->flags & LLKHF_UP) != 0, win = k->vkCode == VK_LWIN || k->vkCode == VK_RWIN;
+    unsigned vk = k->vkCode & 0xFF;
+    uint8_t bit = (uint8_t)(1u << (vk & 7));
+    int taken = (vmw.ll_taken[vk >> 3] & bit) != 0;
+    if (win ? !fg && !taken : !taken && !(fg && vmw.ll_down && !up)) {
+        if (vmw.trace && vmw.trace() && win) fprintf(stderr, "keys: hook: vk %02X %s passed on (not in front)\n", vk, up ? "up" : "down");
+        return 0;
+    }
+    LPARAM lp = 1 | (LPARAM)(k->scanCode & 0xFF) << 16 | (LPARAM)((k->flags & LLKHF_EXTENDED) ? 1 : 0) << 24;
+    if (up) lp |= (LPARAM)3 << 30;
+    else if (taken) lp |= (LPARAM)1 << 30;   /* held: a repeat */
+    if (up) vmw.ll_taken[vk >> 3] &= (uint8_t)~bit;
+    else vmw.ll_taken[vk >> 3] |= bit;
+    if (win) {
+        int held = (vmw.ll_taken[VK_LWIN >> 3] & (1u << (VK_LWIN & 7))) || (vmw.ll_taken[VK_RWIN >> 3] & (1u << (VK_RWIN & 7)));
+        InterlockedExchange(&vmw.ll_down, held);
+    }
+    UINT m = up ? WM_KEYUP : WM_KEYDOWN;
+    if (!win && (k->flags & LLKHF_ALTDOWN)) { m = up ? WM_SYSKEYUP : WM_SYSKEYDOWN; lp |= (LPARAM)1 << 29; }
+    if (vmw.trace && vmw.trace())
+        fprintf(stderr, "keys: hook: vk %02X scan %02X%s %s posted to the window\n", vk, (unsigned)(k->scanCode & 0xFF),
+                (k->flags & LLKHF_EXTENDED) ? " E0" : "", up ? "up" : "down");
+    PostMessageW(h, m, (WPARAM)vk, lp);
+    return 1;
+}
 static LRESULT CALLBACK vmw_llkey(int code, WPARAM w, LPARAM l)
 {
     if (code == HC_ACTION && vmw.ll_win) {
         const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)l;
-        if ((k->vkCode == VK_LWIN || k->vkCode == VK_RWIN) && !(k->flags & LLKHF_INJECTED) &&
-            GetForegroundWindow() == vmw.ll_win) {
-            int up = (k->flags & LLKHF_UP) != 0;
-            LPARAM lp = 1 | (LPARAM)(k->scanCode & 0xFF) << 16 | (LPARAM)((k->flags & LLKHF_EXTENDED) ? 1 : 0) << 24;
-            if (up) lp |= (LPARAM)3 << 30;
-            else if (vmw.ll_down) lp |= (LPARAM)1 << 30;   /* held: a repeat */
-            vmw.ll_down = !up;
-            PostMessageW(vmw.ll_win, up ? WM_KEYUP : WM_KEYDOWN, k->vkCode, lp);
-            return 1;
-        }
-        (void)w;
+        if (vmw_ll_event(k, GetForegroundWindow() == vmw.ll_win)) return 1;
     }
     return CallNextHookEx(NULL, code, w, l);
 }
@@ -615,7 +690,9 @@ static DWORD WINAPI vmw_llkey_thread(LPVOID arg)
     PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);   /* this thread's message queue, before anyone posts to it */
     HHOOK hk = SetWindowsHookExW(WH_KEYBOARD_LL, vmw_llkey, GetModuleHandleW(NULL), 0);
     if (!hk) return 1;
+    InterlockedExchange(&vmw.ll_ok, 1);
     while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    InterlockedExchange(&vmw.ll_ok, 0);
     UnhookWindowsHookEx(hk);
     return 0;
 }
@@ -663,6 +740,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         return 0;
     case WM_INITMENUPOPUP:
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
+        else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;
