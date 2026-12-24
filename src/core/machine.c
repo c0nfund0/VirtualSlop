@@ -8,6 +8,7 @@
 #include "disk/disk_vdi.h"
 #include "disk/drives.h"
 #include "core/guest_mem.h"
+#include "core/doorbell.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
 #include "dev/i8042.h"
@@ -120,6 +121,7 @@ static const MachDev machine_devs[] = {
     { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
     { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
     { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */
+    { "doorbells",    NULL,                  NULL,          doorbell_poll, NULL },   /* after a snapshot load (doorbell.h) */
 };
 #define FOR_DEVS(d) for (const MachDev *d = machine_devs; d < machine_devs + sizeof machine_devs / sizeof machine_devs[0]; d++)
 

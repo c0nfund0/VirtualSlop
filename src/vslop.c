@@ -50,6 +50,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/cpu_hyperv.h"   /* -hyperv */
 #include "core/mmio_insn.h"     /* the device-access fast path */
 #include "core/exit_stats.h"    /* VSLOP_DEBUG=exits */
+#include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "host/win_resident.h"   /* the program stays in memory; crash.log */
@@ -1148,6 +1149,7 @@ void vm_create(void)
             fprintf(stderr, "vslop: cannot set up CPU 0's local APIC (0x%08lX): the PIC's interrupts may not arrive; try -noapic\n",
                     (unsigned long)hr);
     }
+    doorbell_vm_ready();   /* the queue notify registers placed so far */
     for (int i = 1; i < g_ncpu; i++) {
         /* other CPUs wait for the guest's INIT/startup IPIs, as on hardware */
         WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
@@ -1162,6 +1164,7 @@ void vm_destroy(void)
 {
     if (!g_part) return;
     for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    doorbell_vm_gone();
     EnterCriticalSection(&hv_map_lock);   /* after ap_stop(): a CPU thread may still map */
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
@@ -4230,6 +4233,105 @@ static void host_setup(void)
     mem_pages_report();
 }
 
+/* ------------------------------------------- doorbells (core/doorbell.h)
+ * Each virtio queue's notify register is a WHP doorbell: the hypervisor
+ * matches the guest's write, signals an event and lets the vCPU go on with
+ * no exit to vslop; wdb_thread() waits on the events and runs the
+ * notifications under the device lock. Any value and any size match
+ * (Length 0, MatchOnValue/MatchOnLength clear). A write the hypervisor does
+ * not recognise as a doorbell store exits as a memory access, as before
+ * (Microsoft: "the set of supported instructions may change between
+ * Windows releases"). WHvRegisterPartitionDoorbellEvent (Windows 10 2004+;
+ * documented as equivalent to a doorbell-type WHvCreateNotificationPort,
+ * whose types MinGW's headers lack) is looked up at run time; without it
+ * there are no doorbells. The events and the thread are made before the
+ * sandbox. VSLOP_DEBUG=nofast at start: none armed. */
+typedef HRESULT (WINAPI *WhpDbReg)(WHV_PARTITION_HANDLE, const WHV_DOORBELL_MATCH_DATA *, HANDLE);
+typedef HRESULT (WINAPI *WhpDbUnreg)(WHV_PARTITION_HANDLE, const WHV_DOORBELL_MATCH_DATA *);
+static WhpDbReg wdb_reg;
+static WhpDbUnreg wdb_unreg;
+static HANDLE wdb_ev[DOORBELL_MAX + 1];   /* [0]: the thread's wake-up; [slot + 1]: the slot's */
+static int wdb_sealed;
+static int wdb_create(int slot)
+{
+    if (wdb_sealed || slot < 0 || slot >= DOORBELL_MAX) return 0;
+    HANDLE h = CreateEventW(NULL, FALSE, FALSE, NULL);   /* auto-reset */
+    if (!h) return 0;
+    wdb_ev[slot + 1] = h;
+    return 1;
+}
+static void wdb_match(WHV_DOORBELL_MATCH_DATA *m, uint64_t gpa)
+{
+    memset(m, 0, sizeof *m);
+    m->GuestAddress = gpa;   /* Value 0, Length 0, no matching on either: any write there */
+}
+static int wdb_arm(int slot, uint64_t gpa)
+{
+    if (!g_part || fast_off()) return 0;
+    WHV_DOORBELL_MATCH_DATA m;
+    wdb_match(&m, gpa);
+    HRESULT hr = wdb_reg(g_part, &m, wdb_ev[slot + 1]);
+    if (FAILED(hr)) {
+        log_limit(4, LOG_NOTE, "doorbell at 0x%llX refused by the hypervisor (0x%08lX): that queue's notifies exit as before",
+                  (unsigned long long)gpa, (unsigned long)hr);
+        return 0;
+    }
+    return 1;
+}
+static void wdb_disarm(int slot, uint64_t gpa)
+{
+    (void)slot;
+    if (!g_part) return;
+    WHV_DOORBELL_MATCH_DATA m;
+    wdb_match(&m, gpa);
+    HRESULT hr = wdb_unreg(g_part, &m);
+    if (FAILED(hr))
+        log_limit(4, LOG_WARN, "doorbell at 0x%llX: the hypervisor would not remove it (0x%08lX)",
+                  (unsigned long long)gpa, (unsigned long)hr);
+}
+static int wdb_pending(int slot) { return WaitForSingleObject(wdb_ev[slot + 1], 0) == WAIT_OBJECT_0; }
+static void wdb_wake(void) { SetEvent(wdb_ev[0]); }
+static DWORD WINAPI wdb_thread(LPVOID unused)
+{
+    (void)unused;
+    DWORD n = (DWORD)doorbell_count() + 1;
+    while (!g_quit) {
+        DWORD r = WaitForMultipleObjects(n, wdb_ev, FALSE, INFINITE);
+        if (r >= WAIT_OBJECT_0 + n) {   /* WAIT_FAILED: cannot go on */
+            vlog(LOG_WARN, "doorbells: waiting failed (%lu); queue notifies exit to vslop again", (unsigned long)GetLastError());
+            doorbell_shutdown();
+            break;
+        }
+        DWORD first = r - WAIT_OBJECT_0;   /* that one is reset already; the others are looked at */
+        for (DWORD i = first; i < n; i++)
+            if (i && (i == first || WaitForSingleObject(wdb_ev[i], 0) == WAIT_OBJECT_0)) doorbell_signal((int)i - 1);
+        doorbell_run();
+    }
+    return 0;
+}
+static const DoorbellPlat wdb_plat = { wdb_create, wdb_arm, wdb_disarm, wdb_pending, wdb_wake };
+/* Before the devices register: the platform, if this Windows has the calls. */
+static void wdb_setup(void)
+{
+    wdb_reg = WHP_DYN(WhpDbReg, "WHvRegisterPartitionDoorbellEvent");
+    wdb_unreg = WHP_DYN(WhpDbUnreg, "WHvUnregisterPartitionDoorbellEvent");
+    if (wdb_reg && wdb_unreg) doorbell_platform(&wdb_plat);
+}
+/* After they did: the thread, which waits on the slots taken so far. */
+static void wdb_start(void)
+{
+    wdb_sealed = 1;
+    if (!doorbell_count()) return;
+    wdb_ev[0] = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE th = wdb_ev[0] ? CreateThread(NULL, 0, wdb_thread, NULL, 0, NULL) : NULL;
+    if (!th) {   /* nothing may be armed without the thread */
+        vlog(LOG_WARN, "doorbells: cannot start their thread; queue notifies exit to vslop as before");
+        doorbell_shutdown();
+        return;
+    }
+    CloseHandle(th);
+}
+
 /* The devices, the control port and COM1's listener, then the sandbox. */
 static void devices_setup(void)
 {
@@ -4238,7 +4340,9 @@ static void devices_setup(void)
     agent_set_clock(host_utc_ns);
     agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
+    wdb_setup();           /* doorbells, if this Windows has them: before the devices take their slots */
     legacy_devices_register();
+    wdb_start();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */

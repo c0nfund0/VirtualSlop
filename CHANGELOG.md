@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Fewer and cheaper exits to vslop (Windows): port I/O on every CPU and
+  the common device memory accesses (MOV, MOVZX, MOVSX in 32- and 64-bit
+  code) are answered directly instead of through the hypervisor's
+  instruction emulator. `VSLOP_DEBUG=exits` shows what each kind of exit
+  costs; `VSLOP_DEBUG=nofast` turns the new paths off for comparison, and
+  `VSLOP_DEBUG=doorbells` tries virtio queue notifies that do not stop the
+  guest (WHP doorbells, KVM ioeventfd; an experiment, slower under KVM)
+  (docs/USAGE.md "Measuring exits").
 - Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
   through Mesa's virgl driver): the snapshot holds the guest's GL state and
   its 3D textures and buffers, and a load makes them again, so the desktop

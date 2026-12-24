@@ -3,6 +3,7 @@
 #include "core/vslop_snap.h"
 #include "disk/disk_guard.h"
 #include "core/guest_mem.h"
+#include "core/doorbell.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
 #include "dev/i8042.h"
@@ -267,7 +268,9 @@ static int snap_save_body(const char *path, const CpuState *cpus);
 int snap_save_ex(const char *path, const CpuState *cpus)
 {
     snap_prog_begin(SNAP_PROG_SAVE, 0);   /* 0%: the device sections are built first */
+    doorbell_hold(1);   /* notifications signalled so far run now; later ones wait for the RAM to be written */
     int ok = snap_save_body(path, cpus);
+    doorbell_hold(0);
     snap_prog_end();
     return ok;
 }
@@ -398,7 +401,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     if (!snap_dev_complete(dev_seen, 0)) return 0;
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
     if (!snap_dev_complete(dev_seen, 1)) return 0;
-    if (apply) snap_dev_finish();
+    if (apply) { snap_dev_finish(); doorbell_after_load(); }
     return 1;
 }
 int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus) { return snap_apply_core(buf, sz, apply, cpus, 0); }

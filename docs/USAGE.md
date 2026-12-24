@@ -773,6 +773,28 @@ or a timeout, 2 a crash). `VSLOP_DEBUG=loop` prints the watchdog's line
 once a second; `VSLOP_DEBUG=hangtest` keeps the loop stuck on purpose (its
 test, tests/test_timeout_watchdog.sh).
 
+**Measuring exits.** Every time the guest touches a device it leaves the
+hypervisor and vslop answers (an "exit"). `VSLOP_DEBUG=exits` prints a
+line every 5 seconds and one at the end: for each kind of exit its count,
+the rate and the average time vslop spent on it, in microseconds -
+`io fast` (IN/OUT answered directly), `io emulator` (string I/O through
+the hypervisor's instruction emulator), `io bios` (the built-in BIOS),
+`mmio fast` (a device's memory read or write decoded by vslop itself;
+under KVM by KVM), `mmio emulator` (the hypervisor's emulator: an
+instruction vslop does not decode), `doorbell` (with
+`VSLOP_DEBUG=doorbells` only: a virtio queue notify that did not stop the
+guest, run afterwards on vslop's doorbell thread: KVM's ioeventfd, WHP's
+doorbell events on Windows 10 2004 and later), `cpuid`, `msr`, `halt` (with the
+time asleep), `irq window`, `eoi`, `cancel`, then `cpu0 loop` (CPU 0's
+work between two runs: timers, devices' polls, interrupts) and `lock wait`
+(an exit waiting for another thread to finish with the devices). For
+comparing: `VSLOP_DEBUG=exits,nofast` sends every port and device memory
+access through the hypervisor's emulator, as vslop 0.6 did.
+`VSLOP_DEBUG=doorbells` (an experiment, off by default) turns every virtio
+queue notify into a doorbell; under KVM that was slower (a disk read waits
+for the doorbell thread to wake) and the network card and virtio-rng
+stalled, so it is for measuring on Windows, not for use.
+
 **Which options are stable (since 0.4).** The command line is frozen with
 the formats (docs/VM_FORMAT.md "Stable since 0.4"): a **stable** option
 keeps its name, its values and their meaning in every later vslop, and

@@ -3,6 +3,7 @@
 #include "dev/dev_virtio.h"
 #include "core/guest_mem.h"
 #include "core/bus.h"
+#include "core/doorbell.h"
 
 #define VIRTIO_BAR_SIZE   0x4000u
 #define VIRTIO_COMMON     0x0000u
@@ -402,6 +403,8 @@ void vio_cfg_written(PciFn *f)
     VirtioDev *v = f->ctx;
     uint64_t m = pci_bar_addr(f, v->bar);
     if (m) bus_move_mmio(v->mmio_h, m, m + VIRTIO_BAR_SIZE - 1); else bus_move_mmio(v->mmio_h, 1, 0);
+    for (int q = 0; q < v->nq && q < VIRTIO_MAX_QUEUES; q++)
+        if (v->db[q]) doorbell_move(v->db[q] - 1, m ? m + VIRTIO_NOTIFY + 4u * (uint64_t)q : 0);
     pci_msix_poll(&v->msix);
     vio_intx_update(v);
 }
@@ -455,9 +458,34 @@ void virtio_pci_add(VirtioDev *v)
 
 /* Claim the (still unplaced) BAR range; call once from the module's
  * register function, before pci_add_device(). */
+/* A notification that came as a doorbell (core/doorbell.h) rather than
+ * through vio_mmio_wr(): the same check, the same call. */
+static void vio_doorbell(void *ctx, int qi)
+{
+    VirtioDev *v = ctx;
+    if (qi >= 0 && qi < v->nq && qi < VIRTIO_MAX_QUEUES && v->q[qi].enabled && v->queue_notify) v->queue_notify(v, qi);
+}
+/* Which devices' notifies become doorbells: none by default, every one
+ * with VSLOP_DEBUG=doorbells (an experiment), or a device that sets
+ * `doorbell`. Measured on KVM (nested, 2026-12-24) they lost: a notify
+ * handled on the doorbell thread waits for that thread to wake, where the
+ * exit handled it at once on the vCPU's own thread - virtio-blk reads of
+ * 4 KB went from 0.1-0.35 s to 12 s for 64 MB - and devices that continue
+ * their work from machine_poll() on CPU 0 (virtio-net, virtio-rng) relied
+ * on the notify's exit to bring that poll on soon: Linux's virtio_net
+ * stalled on a TCP connection, virtio_rng for seconds. */
+static int vio_doorbell_on(const VirtioDev *v)
+{
+    static int seen, on;
+    return v->doorbell || debug_on("doorbells", &seen, &on);
+}
 void virtio_register(VirtioDev *v)
 {
     v->mmio_h = bus_add_mmio(1, 0, vio_mmio_rd, vio_mmio_wr, v);
+    for (int q = 0; q < v->nq && q < VIRTIO_MAX_QUEUES && vio_doorbell_on(v); q++) {
+        int s = doorbell_add(vio_doorbell, v, q);
+        v->db[q] = s >= 0 ? s + 1 : 0;
+    }
 }
 
 /* ---------------------------------------------------------- snapshot
