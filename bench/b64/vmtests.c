@@ -221,8 +221,8 @@ static double ipi_rt(int hlt)
     apic_icr((uint32_t)ap, V_WAKE);
     delay_us(1000);
     double v = per_op(f_ping, (void *)(uintptr_t)(uint32_t)ap);
-    ap_idle_hlt = 0;
-    apic_icr((uint32_t)ap, V_WAKE);
+    ap_idle_hlt = 1;                         /* back to the default */
+    ap_wake_all();
     return v;
 }
 static double t_ipi_spin(const btest *t) { (void)t; return ipi_rt(0); }
@@ -236,9 +236,12 @@ static double t_invlpg(const btest *t)
     return per_op(f_invlpg, pages4k_va ? (void *)pages4k_va : (void *)0x400000);
 }
 
+static double t_host_only(const btest *t) { (void)t; return na("host only"); }
+
 void run_vm_tests(void)
 {
     static const btest list[] = {
+        { "pf_os",          "ns", t_host_only, 0, 0 },
         { "rdmsr_apicbase", "ns", t_rdmsr, 0, 0 },
         { "pio_in",         "ns", t_pio_in, 0, 0 },
         { "pio_out80",      "ns", t_out80, 0, 0 },

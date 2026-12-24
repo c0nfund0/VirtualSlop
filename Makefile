@@ -270,6 +270,29 @@ $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 	ld -m elf_i386 -T bench/bench.ld -o $@ $(B)/bench_boot.o $(B)/bench.o
 	truncate -s 1474560 $@
 
+# vslbench64 (bench/README.md "vslbench64"): the 64-bit benchmark OS as a
+# hybrid ISO (BIOS CD/disk; UEFI too when MinGW-w64 is installed), the host
+# tool vslbench-host for Linux and Windows, and build/vslbench64-out/ with
+# them, bench/compare64.py and the HOWTO. Not in `all` and not released
+# (owner, 2026-12-24): `make bench64`. vslbench64-quick.iso is the test
+# build (tests/test_vslbench64.sh): short tests, then ACPI power off.
+B64_DEPS := $(wildcard bench/b64/*.c bench/b64/*.h bench/b64/*.S bench/b64/*.ld bench/b64/*.py) \
+            bench/b64/build.sh bench/b64/HOWTO.txt src/dev/font_vga16.h
+B64_HOST := bench/b64/host.c bench/b64/bench64.c bench/b64/work.S
+B64_EXE  := $(if $(shell command -v $(MINGW) 2>/dev/null),$(B)/vslbench-host.exe)
+bench64: $(B)/vslbench64.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py
+	mkdir -p $(B)/vslbench64-out
+	cp $(B)/vslbench64.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py $(B)/vslbench64-out/
+	cp bench/b64/HOWTO.txt $(B)/vslbench64-out/HOWTO.txt
+$(B)/vslbench64.iso: $(B64_DEPS) | $(B)
+	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA= sh bench/b64/build.sh $(B)/b64 $@
+$(B)/vslbench64-quick.iso: $(B64_DEPS) | $(B)
+	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_SECONDS=0.15 -DB64_POWEROFF" sh bench/b64/build.sh $(B)/b64q $@
+$(B)/vslbench-host: $(B64_HOST) bench/b64/bench64.h | $(B)
+	$(CC) -O2 -Wall -Wextra -static -pthread -o $@ $(B64_HOST)
+$(B)/vslbench-host.exe: $(B64_HOST) bench/b64/bench64.h | $(B)
+	$(MINGW) -O2 -Wall -Wextra -static -o $@ $(B64_HOST)
+
 $(B)/bootdemo.img: tests/bootdemo.img | $(B)
 	cp tests/bootdemo.img $@
 
@@ -411,4 +434,4 @@ fuzz:
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test test-changed clean tpm-check fuzz bench sdl-flags
+.PHONY: all windows test test-changed clean tpm-check fuzz bench bench64 sdl-flags

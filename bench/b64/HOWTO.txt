@@ -1,0 +1,50 @@
+vslbench64 - a 64-bit benchmark OS for comparing virtual machines
+=================================================================
+
+vslbench64.iso boots by itself (no operating system, no drivers) and runs
+about 45 short tests: CPU, memory, and what each kind of VM exit,
+interrupt and exception costs. A run takes about two minutes. At the end
+the screen shows a table and COM1 gets a results block (lines starting
+"VSLBENCH64 v1"), which compare64.py reads. Give the VM 1-2 GB of RAM
+(lat_256m needs over 300 MB) and as many CPUs as you like (up to 64).
+The same ISO boots with a BIOS (CD, or as a disk / USB stick) and with
+UEFI (Secure Boot off: it is not signed).
+
+vslop (Windows, from cmd.exe; built-in BIOS: COM1 is on stderr)
+    vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 2> vslop-bios.txt
+  UEFI (OVMF: COM1 is on stdout):
+    vslop -bios OVMF.fd -cdrom vslbench64.iso -m 2048 -smp 4 > vslop-uefi.txt
+  Close the window when "Done." shows.
+
+VirtualBox
+  New VM, type Other / Other (64-bit), 2048 MB, no disk. Storage: attach
+  vslbench64.iso to the optical drive. Serial Ports: Port 1, COM1, mode
+  "Raw File", path e.g. C:\bench\vbox.txt. System: processors as wanted;
+  Enable EFI for the UEFI path. Start; power off when "Done." shows.
+
+Hyper-V
+  Generation 1: DVD drive with vslbench64.iso. COM1 goes to a named pipe:
+    Set-VMComPort -VMName B64 -Number 1 -Path \\.\pipe\b64
+  and read it with e.g. PuTTY (serial line \\.\pipe\b64) logging to a file.
+  Generation 2: Security - turn Secure Boot off; DVD with the ISO; COM1 as
+  above (Set-VMComPort works for Gen 2 too).
+
+QEMU
+    qemu-system-x86_64 -accel kvm|whpx|tcg -m 2048 -smp 4 -cdrom vslbench64.iso -serial file:qemu.txt
+    (UEFI: add -bios OVMF.fd)
+
+Real hardware
+  Write the ISO to a USB stick (dd, or Rufus in "DD image" mode) and boot
+  it, legacy or UEFI. Results on the screen; COM1 if the machine has one.
+
+The host itself
+    vslbench-host.exe > host.txt        (Windows)
+    ./vslbench-host > host.txt          (Linux)
+  The same CPU and memory tests, same code, all CPUs. -quick for a short
+  run, -t SECONDS per test, -cpus N.
+
+Compare
+    python compare64.py host.txt vslop-bios.txt vbox.txt
+  One column per file (the first is the baseline), and each value as a
+  ratio to it ("x1.25 better" / "x0.80 worse").
+  Run each two or three times with the machine idle before quoting.

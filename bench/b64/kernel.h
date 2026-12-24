@@ -106,6 +106,7 @@ extern int tsc_deadline;
 extern uint8_t *pages4k_va;             /* the 4 KB-page region */
 extern volatile int ap_idle_hlt;
 int ap_count(void);                     /* APs that started */
+void ap_wake_all(void);                 /* a wake-up IPI to every AP (after HLT idling) */
 void kprintf(const char *fmt, ...) B_PRINTF(1, 2);
 void *kmemset(void *d, int c, size_t n);
 

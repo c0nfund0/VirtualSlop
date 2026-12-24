@@ -34,7 +34,7 @@ volatile uint64_t *hpet;
 uint64_t ioapic_base;
 int tsc_deadline;
 uint8_t *pages4k_va;
-volatile int ap_idle_hlt;
+volatile int ap_idle_hlt = 1;     /* idle APs halt (spin only for ipi_rt_spin) */
 static uint64_t tsc0;
 static double ns_per_tick;
 static const char *tsc_ref = "none";
@@ -578,8 +578,11 @@ void ap_main(void)
             __atomic_store_n(&j->done, j->seq, __ATOMIC_SEQ_CST);
             continue;
         }
-        if (ap_idle_hlt) __asm__ volatile("sti; hlt" ::: "memory");
-        else cpu_relax();
+        if (ap_idle_hlt) {                   /* no wake-up lost between the check and HLT */
+            cli();
+            if (j->seq == j->done && ap_idle_hlt) __asm__ volatile("sti; hlt" ::: "memory");
+            else sti();
+        } else cpu_relax();
     }
 }
 
@@ -619,6 +622,10 @@ static void smp_start(void)
 }
 
 int ap_count(void) { return nrun - 1; }
+void ap_wake_all(void)
+{
+    for (int i = 1; i < nrun; i++) apic_icr(cpu_apic[run_cpu[i]], V_WAKE);
+}
 int bp_ncpu(void) { return nrun; }
 
 int bp_parallel(int n, void (*fn)(int, void *), void *arg)
@@ -629,7 +636,7 @@ int bp_parallel(int n, void (*fn)(int, void *), void *arg)
         struct apjob *j = &jobs[run_cpu[i]];
         j->fn = fn; j->arg = arg; j->idx = i;
         __atomic_store_n(&j->seq, j->seq + 1, __ATOMIC_SEQ_CST);
-        if (ap_idle_hlt) apic_icr(cpu_apic[run_cpu[i]], V_WAKE);
+        apic_icr(cpu_apic[run_cpu[i]], V_WAKE);           /* in case it halted */
     }
     uint64_t lim = rdtsc() + (uint64_t)tsc_hz;           /* all ready within a second */
     for (int i = 1; i < n; i++)
@@ -668,7 +675,8 @@ int bp_try(void (*t)(void *), void *arg, double max_s, char *why, size_t whyn)
         sti();
         for (size_t i = 0; i < whyn; i++) { why[i] = guard_why[i]; if (!why[i]) break; }
         why[whyn - 1] = 0;
-        ap_idle_hlt = 0;
+        ap_idle_hlt = 1;
+        ap_wake_all();
         cpu_setup();                                   /* FPU state as new */
         return -1;
     }

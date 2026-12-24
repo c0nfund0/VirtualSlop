@@ -261,7 +261,7 @@ void b_run(const btest *t)
     RunCtx c = { t, 0 };
     b_note[0] = 0;
     b_printf("  %-14s ", t->name);
-    double lim = t->max_s > 0 ? t->max_s : b_seconds * 8 + 10;
+    double lim = t->max_s > 0 ? t->max_s : b_seconds * 8 + 30;   /* setup (256 MB) takes time too */
     int r = bp_try(run_one, &c, lim, why, sizeof why);
     bp_mem_reset();
     Res tmp;
