@@ -13,25 +13,18 @@ builds for Linux on KVM.
 [Website](https://c0nfund0.github.io/VirtualSlop/) ·
 [User guide](docs/USAGE.md) ·
 [Changelog](CHANGELOG.md) ·
-[Roadmap](docs/ROADMAP.md) ·
+[Roadmap](docs/ROADMAP_1.0.md) ·
 [Security](SECURITY.md)
 
 > [!NOTE]
 > **This project is developed entirely by AI.** The code, tests and
 > documentation are written by Claude, an Anthropic model, working as coding
-> agents. How it is tested: every change runs `make test` - unit tests,
-> fuzz reproducers and real Linux guests under KVM - while it is developed
-> and again in CI (the covering tests on each pull request, the whole suite
-> nightly and before each release). Windows builds then go to a Windows host
-> with the Windows Hypervisor Platform, where a test-bench agent starts vslop
-> instances directly through a small instance manager
-> ([`tools/vslop_mgr.py`](tools/vslop_mgr.py)), boots the planned guests
-> (Windows 11, Ubuntu, Linux kernels), drives them over vslop's control and
-> serial ports, and records each result in
-> [docs/BENCH_REPORTS.md](docs/BENCH_REPORTS.md). No human has reviewed the
-> code line by line. vslop is young (version 0.2): test it before you trust
-> it with data you care about, and read [Security](#security) before running
-> guests you do not trust.
+> agents. Every change runs `make test` (unit tests, fuzz reproducers and
+> real Linux guests under KVM) and CI, and Windows builds are run on a
+> Windows host before each release. No human has reviewed the code line by
+> line. vslop is not at 1.0 yet: test it before you trust it with data you
+> care about, and read [Security](#security) before running guests you do
+> not trust.
 
 ## Why
 
@@ -40,25 +33,57 @@ which runs poorly once the Windows hypervisor is active, and keeping that off
 is increasingly impractical: WSL2, Docker Desktop and Windows security
 features all turn it on. vslop is built on the Windows hypervisor instead,
 so there is nothing to conflict with, and it needs no kernel driver of its
-own. It supports VirtualBox VM disks and snapshots.
+own. It runs VirtualBox VM disks and snapshots as they are.
 
 <p align="center">
   <img src="docs/assets/vslop-manager.png" width="640"
        alt="The VirtualSlop VM Manager window on Windows with a Linux VM running">
-  <br><sub>The VM manager on Windows (0.2.0, 2026-12-19).</sub>
+  <br><sub>The VM manager on Windows.</sub>
 </p>
+
+## Features
+
+- **Guests:** Windows 11 (UEFI, Secure Boot, TPM 2.0, no workarounds),
+  Linux, DOS and old boot loaders; several CPUs; nested virtualization
+  (KVM inside a Linux guest) on Intel and AMD.
+- **Storage:** IDE, SATA (AHCI), virtio-blk and NVMe; raw images and
+  VirtualBox `.vdi`/`.vbox` with their snapshots; disks added and detached
+  while the VM runs; clone and resize.
+- **Network:** a built-in NAT (no admin rights, IPv4 and IPv6), restricted
+  and isolated modes, internal networks between VMs, DNS control, packet
+  capture, bridged networking and per-card bandwidth limits.
+- **Display, sound and USB:** VGA and virtio-gpu, 3D for Linux guests on
+  the host GPU (`-gpu3d`), HD Audio, screenshots and recording, VNC; USB 3
+  tablet and keyboard, host USB devices (webcams too) over USB/IP.
+- **Snapshots:** live snapshots of the running machine with its disks
+  (also with shared folders and 3D in use), disk snapshots, save state.
+- **Guest tools:** shared folders (virtio-fs), a guest agent (clipboard,
+  files, guest IP, clean shutdown, clock), a drivers disc bundled with the
+  release.
+- **VM manager** (Windows): create, configure, start, pause and stop VMs,
+  groups and tags, the command line of a VM, VirtualBox import, background
+  VMs and Windows services, an update check; `vslop list/start/stop/set`
+  from a command line.
+- **Security:** a process sandbox, always on; a secure device profile;
+  fuzzing in CI.
+- **Control and debugging:** a control port (a stable API), a GDB stub,
+  the serial port over TCP.
+
+The full list, with the version each feature arrived in and Windows/Linux
+availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#features).
+
+**Known issue:** with `-gpu3d on`, Firefox's GPU renderer draws no text. In
+Firefox's `about:config` set `gfx.text.subpixel-position.force-disabled =
+true` (or `gfx.webrender.software = true`).
 
 ## Requirements
 
 - **Windows 10 or 11, 64-bit,** with the **Windows Hypervisor Platform**
   feature, on an x86-64 CPU with hardware virtualization (Intel VT-x or
   AMD-V) turned on in the firmware settings. Nested virtualization needs
-  Windows 11 on AMD or Windows 10+ on Intel.
-- **UEFI firmware** for Windows 11 and modern Linux ISOs. Release archives
-  include OVMF. When building from source, you can also use Ubuntu's `ovmf`
-  package. DOS and old boot loaders run on the built-in BIOS.
-- **Linux build** (optional, mainly for development): gcc, make and access
-  to `/dev/kvm`; SDL2 for a window.
+  Windows 10 or later on Intel, Windows 11 on AMD.
+- **Linux** (optional, mainly for development): gcc, make and access to
+  `/dev/kvm`; SDL2 for a window.
 
 ## Quick start
 
@@ -68,123 +93,68 @@ own. It supports VirtualBox VM disks and snapshots.
 
 **2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
 [latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
-and unpack it into a folder of its own: `vslop.exe`, `vslop-manager.exe`,
-`vslop-agent.exe`, `bootdemo.img` (a test floppy) and `vslop-tools.iso`
-(the guest tools disc - drivers and install scripts for Windows guests;
-`-guest-tools` finds it next to `vslop.exe`, no download needed; the
-standalone `vslop-tools-VERSION.iso` is published too). The programs are
-not code-signed yet, so Windows SmartScreen may warn on the first start
-("More info", "Run anyway"). Or build from source: `build.bat` on Windows
-(Visual Studio with the Windows SDK, or MinGW-w64 `gcc` on the PATH), `make`
-on Linux. Windows 11 needs a build with the TPM: `vslop -version` lists
-`tpm` among its features.
+and unpack it into a folder of its own. It holds `vslop.exe`,
+`vslop-manager.exe`, `vslop-agent.exe`, the UEFI firmware (OVMF),
+`vslop-tools.iso` (the guest tools disc) and `bootdemo.img` (a test
+floppy). The programs are not code-signed yet, so Windows SmartScreen may
+warn on the first start ("More info", "Run anyway").
 
-**3. Install Windows 11.** Make a 64 GB disk image, then start setup with
+**3. Create a VM.** Start `vslop-manager.exe` (double-clicking `vslop.exe`
+opens it too), press **New...**, choose Windows 11 or Linux, add the
+install ISO and press **Start**.
+
+**Or from a command line:** install Windows 11 on a 64 GB disk image with
 UEFI and a TPM (press a key when the firmware asks to boot from the CD;
-afterwards start it the same way without `-cdrom`):
+afterwards start it the same way without `-cdrom`), or boot a Linux live
+ISO:
 
     vslop -create win11.img 65536
     vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
           -m 8192 -smp 2 -usb -net user,model=e1000e
 
-**4. Or boot a Linux live ISO:**
-
     vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
 
-**Prefer a window to command lines?** Double-click `vslop.exe` to open
-`vslop-manager.exe`: it creates, configures (disks, network cards, shared
-folders, VNC), starts and stops VMs, takes disk snapshots, and imports
-VirtualBox VMs. `vslop list`, `vslop start NAME`, `vslop stop NAME` reach the
-same VMs from a command line ([vslop commands](docs/USAGE.md#vslop-commands)).
-
-The [user guide](docs/USAGE.md) covers every option (Secure Boot, snapshots,
-shared folders, the guest's clock); the website's
+The [user guide](docs/USAGE.md) covers every option; the website's
 [step-by-step guide](https://c0nfund0.github.io/VirtualSlop/guide.html)
 walks through common tasks.
-
-## Features
-
-What has run, and where. "Windows host" means run on Windows with the
-Windows Hypervisor Platform (by the test bench); "Linux host"
-means run on Linux/KVM, mostly by the automated tests. The full table, with
-what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
-[docs/STATE.md](docs/STATE.md).
-
-| Feature | Windows host | Linux host |
-|---|---|---|
-| **Windows 11** (23H2): setup's hardware check passes with no bypasses; installs and runs on 2 CPUs | yes | - |
-| **Linux**: Ubuntu 24.04 desktop live ISO through UEFI; a kernel started directly (`-kernel`) | yes | yes |
-| **UEFI** (OVMF), ACPI, SMBIOS; a built-in BIOS for DOS and old boot loaders | yes | yes |
-| **Secure Boot** with Microsoft's keys and a persistent variable store (`-bios-vars`) | yes | yes |
-| **TPM 2.0** (libtpms) with the physical presence interface | yes | yes |
-| **Several CPUs** (`-smp N`), local and I/O APIC | yes | yes |
-| **Disks**: AHCI (SATA), IDE, virtio-blk, up to 8 disks and CDs (`-drive`); raw images and VirtualBox `.vdi`/`.vbox` with snapshots; TRIM; a full host drive pauses the VM instead of corrupting the disk | yes | yes |
-| **Network**: built-in NAT with virtio-net or Intel e1000e, up to 4 cards (`-nic`), no admin rights; the guest cannot reach the host unless allowed | yes | yes |
-| **Display**: standard VGA and virtio-gpu, resizable | yes | yes |
-| **USB 3** tablet and keyboard (the mouse without capture) | yes | yes |
-| **Shared folders** (virtio-fs) with Linux and Windows guests | yes | yes |
-| **Guest agent** (clipboard, file transfer) and a guest tools disc with the drivers | yes | yes |
-| **Nested virtualization**: KVM inside a Linux guest | yes (AMD) | - |
-| **Snapshots** of a running machine (`snapshot save/load`) | Linux guests | yes |
-| **Disk snapshots** of a stopped VM: take, restore, delete (`vslop -snapshot`, the VM manager) | yes | yes |
-| **Host USB devices** in the guest over USB/IP ([usbipd-win](https://github.com/dorssel/usbipd-win), `-usbdev`) | not yet | yes |
-| **VNC** (`-vnc`): the screen, keyboard and mouse from any VNC viewer; loopback unless a password is set | yes | yes |
-| **Control port** for scripting (keys, screenshots, registers, memory) and a **GDB stub** | yes | yes |
-| **Process sandbox**, always on: vslop restricts its own process once the guest runs | yes | yes |
-| **HD Audio** sound card (`-audio`) | yes | yes |
-| **Screenshots and recording** of the screen with sound: MP4 (H.264 + AAC) on Windows, AVI (MJPEG + PCM) everywhere; window menu, VM manager, control port | yes (MP4) | yes (AVI) |
-| **VM manager window** (`vslop-manager.exe`): create, configure, start and stop VMs; import VirtualBox VMs and vslop command lines; update check | yes | - |
-| **`vslop list/start/stop NAME`**: the manager's VMs from a command line | yes | yes |
-| Secure device profile (`-profile secure`), virtio-input | not yet | yes |
-
-How vslop compares with the other ways to run a VM on Windows:
-[comparison](https://c0nfund0.github.io/VirtualSlop/compare.html).
 
 <p align="center">
   <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
        alt="vslop's window on Windows showing the Ubuntu 24.04 desktop">
-  <br><sub>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and
-  keyboard, 4 CPUs (2026-12-19).</sub>
+  <br><sub>Ubuntu 24.04 in vslop on Windows.</sub>
 </p>
+
+## Roadmap
+
+- **0.7.0**: import OVA/OVF appliances, commands run in the guest through
+  the agent (deferred), a Q35/PCIe chipset study, the Firefox fix for 3D.
+- **0.8.0**: signed programs and an installer, a guest list run
+  automatically for each release candidate, a finished user guide,
+  published performance figures against VirtualBox and Hyper-V.
+- **1.0.0**: release candidates and soak tests; from then on VM files,
+  options and scripts keep working.
+- **Later**: isolated analysis sessions (1.1), a Linux release with its own
+  manager and packages (on hold), and wishes such as port forwarding,
+  several monitors and passthrough.
+
+Details: [docs/ROADMAP_1.0.md](docs/ROADMAP_1.0.md).
 
 ## Documentation
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide and option reference: the window, the VM manager, config files, disks, network, Secure Boot, shared folders, guest tools, background VMs, remote control, debugging |
-| [Website](https://c0nfund0.github.io/VirtualSlop/) | Overview, step-by-step guide, progress, how virtualization works, comparison |
+| [docs/USAGE.md](docs/USAGE.md) | User guide and option reference |
+| [Website](https://c0nfund0.github.io/VirtualSlop/) | Overview, feature list, roadmap, step-by-step guide, how virtualization works, comparison |
 | [CHANGELOG.md](CHANGELOG.md) | Changes in each version; [docs/RELEASING.md](docs/RELEASING.md): how a release is made |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How vslop is built |
-| [docs/ROADMAP_1.0.md](docs/ROADMAP_1.0.md) | The releases from 0.2 to 1.0 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | The staged plan with acceptance tests |
-| [docs/STATE.md](docs/STATE.md) | Each feature's state in detail: tests, Windows runs, what never ran |
+| [docs/ROADMAP_1.0.md](docs/ROADMAP_1.0.md) | The releases up to 1.0 |
+| [docs/CONTROL_API.md](docs/CONTROL_API.md) | The control port as a stable API |
 | [docs/GUEST_AGENT.md](docs/GUEST_AGENT.md) | The guest agent |
+| [docs/BRIDGED_NET.md](docs/BRIDGED_NET.md) | Bridged networking: setting up the adapter |
 | [docs/USB_PASSTHROUGH.md](docs/USB_PASSTHROUGH.md) | Host USB devices in the guest |
 | [SECURITY.md](SECURITY.md) | Security reviews and their findings |
 
-## Roadmap
-
-Done: the path to Windows 11 (UEFI, ACPI, AHCI, USB, network, several
-CPUs, TPM 2.0, Secure Boot), and with 0.2 the VM manager, the VM window's
-menu bar and host key, screenshots and recording, VNC, disk snapshots,
-command-line import and the `vslop` commands, all run on Windows.
-
-Next, release by release ([docs/ROADMAP_1.0.md](docs/ROADMAP_1.0.md)):
-
-- **0.3**: live snapshots (disk and running state together) and host USB
-  devices chosen in the VM manager, run on Windows.
-- **0.4**: hardening for untrusted guests (Stage S), port forwarding and
-  host-only networks, frozen file formats.
-- **0.5**: everything run on Windows (Intel hosts too) and on an automatic
-  Windows test bench; signed programs and an installer.
-- **1.0**: release candidates and soak tests.
-- **Linux release** (on hold): a Linux VM manager with the same look as
-  the Windows one, and `.deb`/`.rpm` packages.
-
-Details and acceptance tests: [docs/ROADMAP.md](docs/ROADMAP.md) and the
-website's [progress page](https://c0nfund0.github.io/VirtualSlop/progress.html).
-
-## Contributing
+## Contributing and building
 
 Bug reports are welcome as
 [GitHub issues](https://github.com/c0nfund0/VirtualSlop/issues): say which
@@ -193,9 +163,11 @@ full command line or `vm.cfg`, and what vslop printed.
 
 The code is written by AI agents, and the repository is organised for
 them: [AGENTS.md](AGENTS.md) has the working rules and the current state,
-[docs/CODING.md](docs/CODING.md) the coding guidelines, and
-[docs/AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md) how changes are tested on
-the Windows bench. To build and test on Linux:
+[docs/CODING.md](docs/CODING.md) the coding guidelines.
+
+**Building.** On Windows, `build.bat` (Visual Studio with the Windows SDK,
+or MinGW-w64 `gcc` on the PATH); Windows 11 needs a build with the TPM
+(`vslop -version` lists `tpm`). On Linux:
 
     make            # everything into build/
     make test       # all checks; each skips itself when what it needs is missing
@@ -206,7 +178,7 @@ source file carries an `SPDX-License-Identifier: GPL-3.0-or-later` line.
 ## Security
 
 A virtual machine is a security boundary. vslop's guest-facing code has
-been through three AI-run security reviews and is fuzzed in CI, and vslop
+been through several AI-run security reviews and is fuzzed in CI, and vslop
 sandboxes its own process; the findings, and what is still open, are in
 [SECURITY.md](SECURITY.md). It has had no independent human audit: until
 it has, do not rely on it to contain malware or other hostile guests.
