@@ -301,21 +301,18 @@ restore and upgrades of existing VMs on WHP.
 ## 0.6.0 - storage, networking and VM management
 
 - Add an NVMe controller and test the Windows inbox driver.
-- Investigate the Q35/PCIe chipset for future passthrough and hot-plug.
 - Add bandwidth limits per network card.
 - Bridged networking (owner, 2026-12-19): the VM as a machine of its own
   on the host's LAN, with its own MAC and DHCP address. Research first,
   then one backend: on Windows Hyper-V's virtual switch through the Host
   Compute Network (HCN) API is the first candidate (it fits WHP and needs
   no third-party driver); Npcap or a TAP adapter only if HCN cannot do it;
-  on Linux a TAP device on a bridge.
+  on Linux a TAP device on a bridge. Built: HCN cannot carry a WHP VM's
+  frames (docs/BRIDGED_NET.md), so Windows uses a TAP-Windows adapter.
 - Add disks to running VMs (from 0.7.0, owner 2026-12-23): a second
   disk attached to a running VM through the manager, the VM window and
   the control port, kept in vm.cfg.
 - Groups and tags in the manager (from 0.7.0).
-- Run a command in the guest through the guest agent, as
-  `VBoxManage guestcontrol` (from 0.7.0): the exit code and its output
-  back; refused unless the VM's settings allow it.
 - The vslop.exe command line of a manager VM (owner, 2026-12-23): the
   manager shows the exact command it starts the selected VM with, ready to
   copy (a context-menu item and in the details pane), so a VM can be run
@@ -332,12 +329,20 @@ On WHP, boot from NVMe, check disk contents after a restart, obtain a
 separate LAN address in bridged mode and measure limits on two cards
 independently. Recheck existing NAT and isolated configurations. Hot-add
 a disk and check its contents after a restart, reopen the library to
-check groups and tags, check a guest command's result and errors, and
-run a VM from the command line the manager shows.
+check groups and tags, and run a VM from the command line the manager
+shows.
 
 ## 0.7.0 - imports
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).
+- Run a command in the guest through the guest agent, as
+  `VBoxManage guestcontrol`: the exit code and its output back; refused
+  unless the VM's settings allow it (from 0.6.0: the owner deferred it,
+  2026-12-24).
+- Investigate the Q35/PCIe chipset for future passthrough and hot-plug
+  (from 0.6.0).
+- With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
+  (known since 0.4.3; still there in the owner's test of 0.6.0).
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility
