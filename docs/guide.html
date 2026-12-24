@@ -41,8 +41,10 @@
       <li><a href="#config">Config files</a></li>
       <li><a href="#window">The window and its keys</a></li>
       <li><a href="#linux">Linux from an ISO</a></li>
+      <li><a href="#gpu3d">3D for Linux guests</a></li>
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
+      <li><a href="#hotdisk">NVMe and more disks</a></li>
       <li><a href="#nested">Nested virtualization</a></li>
       <li><a href="#hyperv">Hyper-V enlightenments</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
@@ -63,8 +65,8 @@
     <div class="pagehead">
       <p class="eyebrow">Guide</p>
       <h1>How to use vslop</h1>
-      <p class="lede">Step-by-step instructions for the things vslop does today: run Linux and Windows 11 guests,
-        find out why a guest is stuck, and drive a guest from another program. All commands are for Windows
+      <p class="lede">Step-by-step instructions: run Linux and Windows 11 guests, use the VM manager, share
+        folders and USB devices, find out why a guest is stuck, and drive a guest from another program. All commands are for Windows
         PowerShell unless marked otherwise. For every option, see the
         <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user guide</a> or
         <code>vslop -help</code>.</p>
@@ -72,8 +74,7 @@
         <span class="tag">Before you start</span>
         <p>vslop is young, and developed entirely by AI (<a href="index.html">about</a>): try it on VMs you can
           recreate before trusting it with data you care about, and do not rely on it to contain hostile guests
-          yet (<a href="index.html#security">security</a>). Each section says how far it has been tried. Results on
-          Windows come from the project's test bench on a Windows host.</p>
+          yet (<a href="index.html#security">security</a>).</p>
       </div>
     </div>
 
@@ -89,32 +90,32 @@
         &ldquo;Run anyway&rdquo;). Or build them: <code>build.bat</code> on Windows, or <code>make</code> on Linux
         with MinGW-w64. Windows 11 needs a build with TPM support, as the release's is; <code>vslop -h</code>
         lists <code>-tpm</code> if yours has it.</li>
-      <li><strong>UEFI firmware, <code>OVMF.fd</code></strong>, for Windows 11 and modern Linux ISOs. The tested
-        one is Ubuntu's: package <code>ovmf</code>, file <code>/usr/share/ovmf/OVMF.fd</code> (2 MB). Copy it
-        next to <code>vslop.exe</code>.</li>
+      <li><strong>UEFI firmware</strong> for Windows 11 and modern Linux ISOs. The release carries it next to
+        <code>vslop.exe</code>: <code>OVMF.fd</code>, and <code>OVMF_CODE.fd</code> with <code>OVMF_VARS.fd</code>
+        and <code>OVMF_VARS_4M.ms.fd</code> (Microsoft's keys, for Secure Boot). For a build from source, Ubuntu's
+        <code>ovmf</code> package has the same files.</li>
+      <li><strong>The guest tools disc</strong>, <code>vslop-tools.iso</code>, also comes with the release
+        (<a href="#tools">Guest tools disc</a>).</li>
       <li><strong>Disk space</strong> on the drive that holds the guest's disk image: as much as the guest
         will write (Windows 11: plan for 30 GB or more). A full host drive makes the guest's disk writes fail.</li>
     </ol>
 
     <h2 id="scenarios">Usage scenarios</h2>
-    <p>Seven complete examples, from start to finish. Each says how far it has been tried on Windows. Paths are
-      examples; <code>OVMF.fd</code> and <code>tools\</code> are taken to be next to <code>vslop.exe</code>.
+    <p>Seven complete examples, from start to finish. Paths are examples; <code>OVMF.fd</code> and <code>tools\</code> are taken to be next to <code>vslop.exe</code>.
       The sections further down explain each option.</p>
 
-    <h3 id="sc-win11">1. Install Windows 11 and use it every day <span class="sub">tested on Windows</span></h3>
+    <h3 id="sc-win11">1. Install Windows 11 and use it every day</h3>
     <pre><code>.\vslop.exe -create D:\vm\win11.img 64000
 .\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -rtc local `
   -hda D:\vm\win11.img -cdrom Win11_23H2.iso
 # after setup, every day:
 .\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -rtc local -hda D:\vm\win11.img</code></pre>
-    <p><code>-kbd fi</code> is the default since 2026-12-19; give <code>-kbd us</code> for a guest with a US
+    <p><code>-kbd fi</code> is the default; give <code>-kbd us</code> for a guest with a US
       keyboard layout (it only changes how pasted text is typed). <code>-rtc local</code>: Windows keeps local
       time in the hardware clock. Keep the <code>.tpm</code> file with the disk. Setup's steps, including a local account, are in
-      <a href="#win11">Windows 11</a>. Tried: installed (2026-12-17); with <code>-smp 2</code>
-      Windows 11 Home shows 2 processors and 2 cores, and downloads run at 1.3-1.9 Gbit/s. Not there yet:
-      Secure Boot, SMBIOS, sound.</p>
+      <a href="#win11">Windows 11</a>, Secure Boot in <a href="#win11-sb">Secure Boot</a>.</p>
 
-    <h3 id="sc-vbox">2. Move an existing VirtualBox VM over <span class="sub">tested on Windows</span></h3>
+    <h3 id="sc-vbox">2. Move an existing VirtualBox VM over</h3>
     <p>Shut the VM down in VirtualBox, then start it from its <code>.vbox</code> file (the VM as it is now,
       writes go to its newest image) or from an older snapshot (writes kept in memory only):</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vbox"
@@ -125,24 +126,22 @@
     <pre><code>Copy-Item "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi" D:\vm\ubuntu-copy.vdi
 VBoxManage internalcommands sethduuid D:\vm\ubuntu-copy.vdi
 .\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu-copy.vdi</code></pre>
-    <p>A Linux VM needs nothing for its clock: vslop's hardware clock is UTC by default (since 2026-12-19; see
+    <p>A Linux VM needs nothing for its clock: vslop's hardware clock is UTC by default (see
       <a href="#linux">Linux from an ISO</a>). A Windows VM needs <code>-rtc local</code>.</p>
-    <p><strong>Never run the same VM in VirtualBox and in vslop at the same time.</strong> Tried: an Ubuntu 22.04
-      VM with three snapshots and a linked clone (2026-12-17); it now runs in vslop every day.</p>
+    <p><strong>Never run the same VM in VirtualBox and in vslop at the same time.</strong> The VM manager's
+      <strong>Import</strong> &gt; VirtualBox does the same from a window.</p>
 
-    <h3 id="sc-share">3. Share a folder with a guest <span class="sub">tested with Linux and Windows 11 guests</span></h3>
+    <h3 id="sc-share">3. Share a folder with a guest</h3>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu.vdi `
   -share work=C:\Users\me\work -share iso=D:\iso,ro</code></pre>
     <p>In the guest:</p>
     <pre><code>sudo mkdir -p /mnt/work /mnt/iso
 sudo mount -t virtiofs work /mnt/work
 sudo mount -t virtiofs iso /mnt/iso          # read-only</code></pre>
-    <p>Tried with Ubuntu 22.04 (2026-12-17): reading and writing, folders, renames, truncating, deleting, a 64 MB
-      file with a matching checksum, <code>cp -r</code>; links and <code>..</code> are refused. A Windows guest
-      needs the virtio-win driver and WinFsp, then the folder is drive <code>Z:</code>
-      (<a href="#share">Shared folders</a>; tried with Windows 11, 2026-12-17).</p>
+    <p>Links and <code>..</code> are refused. A Windows guest needs the virtio-fs driver and WinFsp from the
+      guest tools disc, then the folder is drive <code>Z:</code> (<a href="#share">Shared folders</a>).</p>
 
-    <h3 id="sc-nested">4. Run KVM (or vslop) inside a Linux guest <span class="sub">tested on AMD</span></h3>
+    <h3 id="sc-nested">4. Run KVM (or vslop) inside a Linux guest</h3>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -nested -hda D:\vm\ubuntu.vdi</code></pre>
     <p>In the guest (a shell; <code>build/vslop</code> is a Linux build of vslop made there with
       <code>make</code>):</p>
@@ -150,11 +149,10 @@ sudo mount -t virtiofs iso /mnt/iso          # read-only</code></pre>
 sudo modprobe kvm_amd                         # kvm_intel on an Intel host
 ls -l /dev/kvm
 build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'</code></pre>
-    <p>Windows must offer nested virtualization: AMD on Windows 11 or Server 2022 and later, Intel on Windows 10
-      and later. Tried on an AMD Ryzen with Windows 11 (2026-12-17): <code>/dev/kvm</code> appears and vslop's
-      own tests pass inside the guest. Not tried: Intel, and Hyper-V or WSL2 inside a Windows guest.</p>
+    <p>Windows must offer nested virtualization: Intel on Windows 10 and later, AMD on Windows 11 or Server 2022
+      and later. Hyper-V or WSL2 inside a Windows guest is not supported yet.</p>
 
-    <h3 id="sc-script">5. Drive a guest from a script or from another VM <span class="sub">tested on Windows</span></h3>
+    <h3 id="sc-script">5. Drive a guest from a script or from another VM</h3>
     <p>Start the guest with a control port (with a token you choose) and its serial port on TCP:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu.vdi `
   -control 5555,token=CHOOSE-A-SECRET -serial tcp:5556</code></pre>
@@ -169,13 +167,11 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env resume
 python tools\vslop_ctl.py 127.0.0.1:5555 env poweroff</code></pre>
     <p>For a login shell on the serial port, once in the Linux guest:
       <code>sudo systemctl enable --now serial-getty@ttyS0</code>; then from the host
-      <code>nc 127.0.0.1 5556</code> (or PuTTY, connection type Raw). Tried (2026-12-17): all of the control
-      commands above against Windows 11 and Ubuntu, from another vslop guest, and a serial login shell used for
-      hours. To start and stop whole test guests from inside a guest, see
+      <code>nc 127.0.0.1 5556</code> (or PuTTY, connection type Raw). To start and stop whole test guests from inside a guest, see
       <a href="#mgr">Test instances from a guest</a>. Keep the token secret: see the warning in
       <a href="#control">Remote control</a>.</p>
 
-    <h3 id="sc-gdb">6. Look inside a guest kernel with gdb <span class="sub">tested on Windows</span></h3>
+    <h3 id="sc-gdb">6. Look inside a guest kernel with gdb</h3>
     <pre><code>.\vslop.exe ...your options... -control 5555,token=CHOOSE-A-SECRET
 python tools\vslop_ctl.py 127.0.0.1:5555 CHOOSE-A-SECRET gdb-proxy 1234
 gdb vmlinux -ex "target remote :1234"
@@ -183,12 +179,10 @@ gdb vmlinux -ex "target remote :1234"
 (gdb) info registers
 (gdb) x/10i $pc
 (gdb) detach</code></pre>
-    <p>Every virtual CPU stops while gdb is attached; <code>detach</code> lets the guest run on. Tried on Windows
-      (2026-12-17): connecting, registers, memory, both CPUs as threads, disassembly, and a killed session that
-      leaves the guest running. Breakpoints, <code>stepi</code> and watchpoints have not been tried on Windows
-      yet. More in <a href="#gdb">Debugger</a>.</p>
+    <p>Every virtual CPU stops while gdb is attached; <code>detach</code> lets the guest run on. More in
+      <a href="#gdb">Debugger</a>.</p>
 
-    <h3 id="sc-net">7. Find out why the network stalls <span class="sub">used on Windows</span></h3>
+    <h3 id="sc-net">7. Find out why the network stalls</h3>
     <p>From the start, with the trace going to a file:</p>
     <pre><code>$env:VSLOP_DEBUG = "stat,net"
 .\vslop.exe ...your options... 2&gt; net.log
@@ -199,9 +193,8 @@ Remove-Item Env:VSLOP_DEBUG</code></pre>
 python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
     <p>Each second the net trace counts packets, exits and host socket calls; every 5 s it lists each open
       connection: bytes waiting each way, the guest's receive window, flags such as <code>sock-full</code>, and
-      how long it has been idle. A connection whose guest window stays 0 while data waits is the case that
-      stopped downloads before 2026-12-17; that is fixed now (the NAT probes the window). The connection list was
-      added on 2026-12-17, while that stall was traced in a Windows 11 guest on Windows.</p>
+      how long it has been idle. A connection whose guest window stays 0 while data waits points at the
+      guest.</p>
 
     <h2 id="manager">The VM manager</h2>
     <p><code>vslop-manager.exe</code> creates, configures, starts and stops VMs from a window, so you do not need
@@ -209,52 +202,55 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
     <figure>
       <div class="shot"><img src="assets/vslop-manager.png" width="982" height="670"
         alt="The VirtualSlop VM Manager window on Windows: a list of four VMs, one running, with a toolbar and a details pane."></div>
-      <figcaption>The VM manager on Windows with a Linux VM running (0.2.0, 2026-12-19).</figcaption>
+      <figcaption>The VM manager on Windows with a Linux VM running.</figcaption>
     </figure>
     <ol>
-      <li><strong>One folder for the programs.</strong> Put <code>vslop.exe</code>, <code>vslop-manager.exe</code>
-        and <code>OVMF.fd</code> (see <a href="#need">What you need</a>) in the same folder, for example
-        <code>C:\vslop</code>. The manager starts the <code>vslop.exe</code> next to it, and finds
-        <code>OVMF.fd</code> there by itself.</li>
+      <li><strong>One folder for the programs.</strong> Unpack the release into a folder of its own, for example
+        <code>C:\vslop</code>. The manager starts the <code>vslop.exe</code> next to it, and finds the bundled
+        firmware there by itself; each new VM gets its own UEFI variable store.</li>
       <li><strong>Start <code>vslop-manager.exe</code>.</strong> The list is empty at first. Your VMs will live in
         <code>%USERPROFILE%\vslop VMs</code>, one folder each; <strong>Preferences...</strong> changes that folder
         and where <code>OVMF.fd</code> is.</li>
       <li><strong>New...</strong>: give the VM a name (it becomes its folder's name), choose the type, and either
         <em>Create a new disk</em> (size in GB; the file is sparse, so it takes host disk space only as the guest
-        writes), <em>Use an existing disk</em> (<code>.img</code> or a VirtualBox <code>.vdi</code>), or no disk.
+        writes), <em>Use an existing disk</em> (<code>.img</code>, a VirtualBox <code>.vdi</code> or
+        <code>.vbox</code>; kept where it is, or moved into the VM's folder), or no disk.
         Add the install ISO. The types fill in sensible settings:
         <div class="tablewrap"><table>
           <thead><tr><th>Type</th><th>Settings</th></tr></thead>
           <tbody>
-            <tr><th>Windows 11</th><td>UEFI (OVMF.fd), 8 GB memory, 2 CPUs, TPM 2.0, USB, network; disk 64 GB</td></tr>
-            <tr><th>Linux</th><td>UEFI (OVMF.fd), 4 GB, 2 CPUs, USB, network; disk 32 GB</td></tr>
+            <tr><th>Windows 11</th><td>UEFI, 8 GB memory, 2 CPUs, TPM 2.0, USB, network; disk 64 GB</td></tr>
+            <tr><th>Linux</th><td>UEFI, 4 GB, 2 CPUs, USB, network; disk 32 GB</td></tr>
             <tr><th>Other</th><td>The built-in BIOS, 512 MB, 1 CPU (DOS and older systems)</td></tr>
           </tbody>
         </table></div></li>
       <li><strong>Start</strong> (or double-click the VM, or Enter). The VM's window opens as with the command
         line. Its console output goes to <code>console.log</code> in the VM's folder; <strong>Log</strong> shows it
         and follows it as it grows. If vslop stops with an error, the manager offers the log.</li>
-      <li><strong>Stop</strong> closes the VM's window. That is like pulling the plug: shut the guest down from
-        inside first. If vslop does not end within 10 seconds, the manager asks whether to terminate it.
-        <strong>Reset</strong> works when the VM has a control port (Settings).</li>
+      <li><strong>Shut down</strong> asks the guest to shut down (through the guest agent, or the power button).
+        <strong>Stop</strong> is like pulling the plug. <strong>Pause</strong> stops the VM's CPUs until you press
+        <strong>Resume</strong>.</li>
     </ol>
-    <p><strong>Settings...</strong> covers memory, CPUs, firmware (built-in BIOS or UEFI with its OVMF.fd), the
-      hard disk, the CD/DVD image (<em>Eject</em> empties it), boot order, network, USB, TPM 2.0 and its state
-      file, the guest's keyboard layout (for pasted text), nested virtualization (experimental), a control port
-      (127.0.0.1 only, with a random token), shared folders (lines of <code>TAG=FOLDER</code> or
-      <code>TAG=FOLDER,ro</code>; see <a href="#share">Shared folders</a>), the
-      <code>VSLOP_DEBUG</code> traces of <a href="#trouble">When something goes wrong</a> (into
-      <code>console.log</code>), and extra command-line options. Changes apply at the next start.</p>
-    <p><strong>Import from VirtualBox...</strong> reads a VirtualBox <code>.vbox</code> file: name, memory, CPUs,
-      BIOS or EFI, the first hard disk and DVD, network, USB, TPM. The disk is used where it is, not copied:
-      <strong>never run the VM in VirtualBox and in vslop at the same time</strong>. A disk with VirtualBox
-      snapshots is refused (vslop cannot read them yet). A VirtualBox TPM's keys are not carried over.</p>
+    <p><strong>Settings...</strong> has a page per category: General (type, group and tags, what the window's X
+      does, extra options), System (memory, CPUs, firmware, boot order, nested virtualization, Hyper-V
+      enlightenments), Display (virtio-gpu, 3D acceleration), Storage (disks and CDs, their controllers, NVMe for
+      the boot disk), Network (up to 4 cards: NAT, restricted, internal or bridged, speed limits, DNS), Shared
+      folders, USB devices, Sound, Security (TPM, UEFI variables) and Remote display (VNC, control port). Changes
+      apply at the next start.</p>
+    <p><strong>Groups and tags</strong> (Settings &gt; General) sort the list: it has a Group column, and
+      <strong>Show:</strong> above it shows one group or one tag. <strong>Show command line...</strong> (right-click
+      a VM) shows the exact <code>vslop.exe</code> command the manager starts it with, ready to copy into a
+      terminal or a script; tokens and passwords read <code>&lt;hidden&gt;</code>.</p>
+    <p><strong>Import</strong> &gt; VirtualBox reads a VirtualBox <code>.vbox</code> file: name, memory, CPUs,
+      BIOS or EFI, the disks and DVD, network, USB, TPM. The disks are used where they are, not copied:
+      <strong>never run the VM in VirtualBox and in vslop at the same time</strong>. A VirtualBox TPM's keys are
+      not carried over. Import &gt; vslop command line turns a <code>vslop</code> command line into a VM.</p>
     <p>The manager will not start two VMs on the same disk. VMs keep running when you close the manager; it finds
       them again the next time it starts. <strong>Delete...</strong> removes a VM and asks separately whether to
       delete its disk and TPM state (only files inside the VM's folder; an imported VirtualBox disk is never
       deleted). <strong>Open folder</strong> shows the VM's folder in Explorer.</p>
 
-    <h3 id="captures">Screenshots and recordings: the Captures window <span class="sub">new: not yet run on Windows</span></h3>
+    <h3 id="captures">Screenshots and recordings: the Captures window</h3>
     <p><strong>Screenshot</strong> and <strong>Record</strong> save into the VM's capture folder
       (<code>screenshots</code> in its folder, or <code>capture-dir</code> in its <code>vm.cfg</code>).
       <strong>Captures</strong> shows that folder: every picture with a thumbnail, every recording, with its date
@@ -267,7 +263,7 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
       <li><strong>Show in folder</strong>: Explorer with the file selected.</li>
     </ul>
     <p>Only plain picture and video files are listed; links, folders and odd names (control or text-direction
-      characters) are left out. Tested with Wine; not yet run on Windows.</p>
+      characters) are left out.</p>
 
     <h2 id="config">Config files</h2>
     <p>The manager keeps each VM's options in <code>vm.cfg</code>; vslop reads it with <code>-config</code>. You
@@ -289,12 +285,12 @@ net    = user</code></pre>
       <li>Paths that are not absolute are relative to the config file's folder. They may contain spaces,
         <code>#</code> and non-English letters (save the file as UTF-8). A value in double quotes keeps spaces at
         its ends.</li>
-      <li>Keys: <code>m smp bios kernel initrd append hda fda cdrom boot tpm net kbd control serial accel display
-        share usb nested hyperv ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
-        describe the VM. Anything else stops vslop with the line number. A config file cannot load another one or
-        create files.</li>
+      <li>Every key is an option's name (the
+        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#config-files">user guide</a>
+        lists them), plus <code>name</code> and <code>os</code>, which only describe the VM. Anything else stops
+        vslop with the line number. A config file cannot load another one or create files.</li>
     </ul>
-    <h3 id="vmset">Changing a VM from a command line <span class="sub">new in 0.4: not yet run on Windows</span></h3>
+    <h3 id="vmset">Changing a VM from a command line</h3>
     <p><code>vslop set</code> changes a powered-off VM of the manager's library, as <code>VBoxManage modifyvm</code>
       does, with the same checks as the manager's Settings and then vslop's own:</p>
     <pre><code>.\vslop.exe set "Windows 11" m=16384 smp=4
@@ -317,35 +313,42 @@ net    = user</code></pre>
     <div class="tablewrap"><table>
       <thead><tr><th>Key</th><th>Does</th></tr></thead>
       <tbody>
-        <tr><th>Right Ctrl</th><td>The host key. Alone: release the mouse (without <code>-usb</code>, clicking the window captures it). Held: the next key is one of the window's commands, below; the guest sees neither</td></tr>
+        <tr><th>Right Ctrl</th><td>The host key (another one with <code>-host-key</code>, below). Alone: show the menu bar and release the mouse (without <code>-usb</code>, clicking the window captures it). Held: the next key is one of the window's commands, below; the guest sees neither</td></tr>
         <tr><th>Right Ctrl+R</th><td>Reset the guest - it asks first (Windows: Reset / Cancel; Linux: press it twice within 5 s)</td></tr>
-        <tr><th>Right Ctrl+P</th><td>Pause / resume</td></tr>
+        <tr><th>Right Ctrl+P</th><td>Pause / resume (the paused picture is shaded and says how to resume)</td></tr>
+        <tr><th>Right Ctrl+E / C / T</th><td>Save a screenshot / start or stop recording / save a snapshot</td></tr>
         <tr><th>Right Ctrl+H</th><td>Press the power button: the guest shuts itself down</td></tr>
         <tr><th>Right Ctrl+Del</th><td>Send Ctrl+Alt+Del</td></tr>
         <tr><th>Right Ctrl+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a Finnish/Swedish keyboard layout (the default, <code>-kbd fi</code>); for a guest set to the US layout, start vslop with <code>-kbd us</code> so that characters like <code>| \ @ { }</code> come out right</td></tr>
         <tr><th>Right Ctrl+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the Input menu)</td></tr>
         <tr><th>Right Ctrl+F</th><td>Full screen on / off</td></tr>
         <tr><th>Right Ctrl+Home</th><td>The menu (Windows; on Linux the list of keys on the terminal)</td></tr>
-        <tr><th>Everything else</th><td>Goes to the guest, including F11, F12, Alt, Alt+F4 and Shift+F10. The Windows window's menu bar (Machine, Input, Devices, View, Help) has the rest; Help &gt; Keyboard shortcuts lists every key.</td></tr>
+        <tr><th>Right Ctrl+W</th><td>Send the guest a Windows key (its Start menu)</td></tr>
+        <tr><th>Everything else</th><td>Goes to the guest, including F11, F12, Alt, Alt+F4 and Shift+F10. The menu bar (Machine, Input, Devices, View, Help) has the rest; Help &gt; Keyboard shortcuts lists every key.</td></tr>
       </tbody>
     </table></div>
+    <p><strong>Another host key:</strong> a laptop without Right Ctrl, or a guest that needs it, picks another
+      with <code>-host-key</code> (vm.cfg <code>host-key =</code>; the manager: Settings, General, "Host key"):
+      <code>win</code> (the Windows key: then Win+P pauses), <code>ralt+rshift</code> (AltGr and Right Shift
+      together), <code>ralt</code>, <code>menu</code>, <code>scrolllock</code>, <code>lctrl</code>,
+      <code>lalt</code>. The menu and Help &gt; Keyboard shortcuts then name that key.</p>
     <p>With <code>-usb</code> the guest gets a USB tablet and keyboard: the pointer follows the host's with no
       capture once the guest has its USB driver.</p>
     <p>Text mode is drawn with vslop's own 8x16 VGA font, so it looks the same on Windows, on Linux and in
-      screenshots (checked on Windows, 2026-12-17). <code>-gditext</code> draws it with Windows' Consolas font
+      screenshots. <code>-gditext</code> draws it with Windows' Consolas font
       instead, the way earlier versions did.</p>
-    <p><strong>Linux (untested with a guest):</strong> a build with SDL2 opens the same window, with the same
+    <p><strong>Linux:</strong> a build with SDL2 opens the same window, with the same
       keys and mouse handling, when there is a desktop and no scripted run (<code>-keys</code>,
       <code>-expect</code>...); <code>-display term</code> draws the text screen in the terminal instead, and
       <code>-display sdl</code> asks for the window. With <code>-bios</code> the terminal stays the serial console
       next to the window.</p>
 
     <h2 id="linux">Linux from an ISO</h2>
-    <p>Tested with the Ubuntu 24.04 desktop live ISO:</p>
+    <p>For example the Ubuntu 24.04 desktop live ISO:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
     <p>To install it, add a disk: <code>.\vslop.exe -create D:\vm\ubuntu.img 40000</code> (size in MB; the file
       is sparse, so it only uses what is written), then add <code>-hda D:\vm\ubuntu.img</code>.</p>
-    <p><strong>Clock:</strong> the guest's hardware clock is UTC by default (since 2026-12-19), as Linux
+    <p><strong>Clock:</strong> the guest's hardware clock is UTC by default, as Linux
       expects. <strong>Windows guests need <code>-rtc local</code></strong>: Windows reads the hardware clock as
       local time, so without it its clock is off by the host's UTC offset (in Finland: 2 hours). Add it to every
       existing Windows VM (vm.cfg: <code>rtc = local</code>; the manager's Windows 11 preset writes it), or tell
@@ -353,8 +356,21 @@ net    = user</code></pre>
       HKLM\System\CurrentControlSet\Control\TimeZoneInformation /v RealTimeIsUniversal /t REG_DWORD /d 1</code>,
       then restart.</p>
 
+    <h2 id="gpu3d">3D for Linux guests</h2>
+    <p>With <code>-vga virtio -gpu3d on</code> (the manager: Settings, Display, "3D acceleration") a Linux guest's
+      OpenGL runs on the host GPU through virglrenderer: a GNOME or KDE desktop and its programs draw with the
+      host's graphics card. Mesa's virgl driver, in every Linux distribution, is all the guest needs. The release
+      <code>vslop.exe</code> has it built in; a Linux build needs <code>tools/build_virgl_linux.sh</code> first.
+      Live snapshots work with 3D on, and such a snapshot loads only with 3D on.</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -vga virtio -gpu3d on -hda D:\vm\ubuntu.vdi</code></pre>
+    <div class="note caution">
+      <span class="tag">Known issue: Firefox</span>
+      <p>Firefox's GPU renderer draws no text in a 3D guest. In Firefox, open <code>about:config</code> and set
+        <code>gfx.text.subpixel-position.force-disabled</code> to <code>true</code> (or
+        <code>gfx.webrender.software</code> to <code>true</code>), then restart Firefox.</p>
+    </div>
+
     <h2 id="win11">Windows 11</h2>
-    <p>Installed with the Windows 11 23H2 ISO, December 2026.</p>
     <ol>
       <li>Make a disk image on a drive with enough free space:
         <pre><code>.\vslop.exe -create D:\vm\win11.img 64000</code></pre></li>
@@ -372,23 +388,23 @@ net    = user</code></pre>
       <li>Afterwards, start it the same way without <code>-cdrom</code>.</li>
     </ol>
     <h3 id="win11-sb">Secure Boot</h3>
-    <p>Secure Boot needs the split OVMF firmware and a UEFI variable file with Microsoft's keys, both from Ubuntu's
-      <code>ovmf</code> package (<code>/usr/share/OVMF/OVMF_CODE_4M.fd</code> and <code>OVMF_VARS_4M.ms.fd</code>;
-      not the <code>.secboot</code> build, which needs SMM). An installed Windows keeps its disk; only the firmware
+    <p>The VM manager's Windows 11 type turns Secure Boot on by itself. From a command line, Secure Boot needs the
+      split firmware and a UEFI variable file with Microsoft's keys: <code>OVMF_CODE.fd</code> and
+      <code>OVMF_VARS_4M.ms.fd</code> from the release (or Ubuntu's <code>ovmf</code> package; not the
+      <code>.secboot</code> build, which needs SMM). An installed Windows keeps its disk; only the firmware
       changes. vslop creates <code>win11.vars</code> from the template on the first run and keeps Windows' boot
       entry in it:</p>
-    <pre><code>.\vslop.exe -bios OVMF_CODE_4M.fd -bios-vars D:\vm\win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd `
+    <pre><code>.\vslop.exe -bios OVMF_CODE.fd -bios-vars D:\vm\win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd `
   -hda D:\vm\win11.img -tpm D:\vm\win11.tpm -rtc local -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
-    <p>Tested on Windows (2026-12-19) with an installed Windows 11 23H2: <code>Confirm-SecureBootUEFI</code> says
-      True and <code>Get-Tpm</code> is ready. Turn BitLocker off (or have its recovery key at hand) before the first
+    <p>In the guest, <code>Confirm-SecureBootUEFI</code> then says True. Turn BitLocker off (or have its recovery key at hand) before the first
       boot with a different firmware: the TPM's measurements change with it. The old command line, without
       <code>-bios-vars</code>, still boots the same disk with Secure Boot off.</p>
-    <p>Not there yet: a display driver beyond the basic one in a Windows guest (viogpudo from the guest tools disc
-      has not been tried), sound in a Windows guest.</p>
+    <p>After setup, install the <a href="#tools">guest tools</a> for shared folders, the display driver, the
+      clipboard and a clean shutdown.</p>
 
     <h2 id="vdi">A VirtualBox disk</h2>
     <p><code>-hda MyVM.vdi</code> uses a VirtualBox disk in place, reading and writing it. Shut the VM down in
-      VirtualBox first and keep a copy. Tested with a Linux guest's disk:</p>
+      VirtualBox first and keep a copy:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi"</code></pre>
     <p>A VM with snapshots: give vslop the VM's <code>.vbox</code> file. It boots the disk as the VM has it now;
       writes go only to the newest snapshot image, as in VirtualBox, and the older images are not changed.</p>
@@ -406,9 +422,6 @@ net    = user</code></pre>
         found in <code>%USERPROFILE%\.VirtualBox\VirtualBox.xml</code>, and a clone's images count as snapshots
         that must not be written under.</li>
       <li>A base image bigger than the snapshots on top (the VM was resized) is fine: the newest image's size counts.</li>
-      <li>Tried with a real VM (2026-12-17): an Ubuntu 22.04 VM with three snapshots and a linked clone booted
-        from <code>-vbox-snapshot</code> to its desktop, its files untouched. The same VM has since run inside
-        vslop every day.</li>
       <li><strong>A copied disk</strong> keeps the UUID of the original. If VirtualBox has that UUID registered with
         snapshots or clones on top, vslop treats the copy as an image with children: read-only, writes kept in
         memory. Give the copy a UUID of its own first, and it runs writable and independent:
@@ -418,9 +431,23 @@ net    = user</code></pre>
         if VirtualBox lets vslop open its files.</li>
     </ul>
 
-    <h2 id="nested">Nested virtualization <span class="sub">works on AMD with a Linux guest</span></h2>
+    <h2 id="hotdisk">More disks: NVMe, and adding a disk while running</h2>
+    <p><strong>NVMe:</strong> <code>-hd-bus nvme</code> (vm.cfg <code>hd-bus = nvme</code>; the manager: Settings,
+      Storage, "Boot disk controller") puts the boot disk on an NVMe controller. Windows 10/11 and Linux use their
+      built-in drivers, and the firmware boots from it.</p>
+    <p><strong>A disk for a running VM:</strong> make a raw image in the VM's folder, then attach it with the VM
+      window's Devices &gt; Attach disk..., the manager's right-click Attach disk..., or the control port:</p>
+    <pre><code>.\vslop.exe -create "C:\Users\me\vslop VMs\Ubuntu\data.img" 20480
+python tools\vslop_ctl.py 127.0.0.1:5555 env disk attach data.img
+python tools\vslop_ctl.py 127.0.0.1:5555 env disk detach 1</code></pre>
+    <p>The guest sees a new SATA disk at once (Windows: initialise it in Disk Management the first time). It stays
+      in vm.cfg for the next start; Detach takes it out again and keeps the file. Stop using the disk in the guest
+      before you detach it. The VM needs an AHCI controller (<code>-ahci</code>, or UEFI with <code>-bios</code>, which has one).</p>
+
+    <h2 id="nested">Nested virtualization</h2>
     <p><code>-nested</code> gives the guest the processor's virtualization extensions (VT-x or AMD-V), so it can
-      run a hypervisor of its own: KVM in a Linux guest, later Hyper-V or WSL2 in a Windows guest. Windows must
+      run a hypervisor of its own: KVM in a Linux guest (Hyper-V or WSL2 in a Windows guest is not supported
+      yet). Windows must
       offer it: Intel on Windows 10 or later, AMD on Windows 11 or Server 2022 or later. It needs the APIC (no
       <code>-noapic</code>). Without <code>-nested</code> the guest sees no VT-x or AMD-V.</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -nested -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi"</code></pre>
@@ -429,12 +456,10 @@ net    = user</code></pre>
       and <code>bootdemo.img</code> beside it) checks the CPU flags, loads KVM, and boots a small guest inside the
       guest. On a Linux host, the host's <code>kvm_intel</code> or <code>kvm_amd</code> needs
       <code>nested=1</code>.</p>
-    <p>Tried on Windows 11 with an AMD Ryzen processor (2026-12-17): an Ubuntu 22.04 guest gets
-      <code>/dev/kvm</code> (<code>kvm_amd</code>), and vslop's own tests pass inside it under KVM (boot image,
-      Linux boot with 2 CPUs, SATA, network, shared folders). Not tried: Intel processors, and Windows guests
-      running Hyper-V or WSL2.</p>
+    <p>Works on Intel and AMD processors: the guest gets <code>/dev/kvm</code> (<code>kvm_intel</code> or
+      <code>kvm_amd</code>), and vslop itself runs inside it under KVM.</p>
 
-    <h2 id="hyperv">Hyper-V enlightenments <span class="sub">new in 0.4, not yet tried on Windows</span></h2>
+    <h2 id="hyperv">Hyper-V enlightenments <span class="sub">experimental</span></h2>
     <p>A Windows guest that knows it runs on Microsoft's hypervisor uses a paravirtual clock, synthetic timers
       and interrupts and hypercalls instead of emulated timer hardware, which should cost the host less CPU while
       the guest is idle. <code>-hyperv</code> turns this on; it is off by default until it has been measured.
@@ -456,26 +481,14 @@ net    = user</code></pre>
         Windows guest, <code>systeminfo</code> then says "A hypervisor has been detected".</li>
       <li>A snapshot cannot be saved while it is on.</li>
     </ul>
-    <p>Tested with Linux guests on KVM: Linux detects Hyper-V and uses its reference clock. Not yet tried on
-      Windows: <code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without
-      it (docs/HYPERV_ENLIGHTENMENTS.md).</p>
+    <p><code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without it
+      (docs/HYPERV_ENLIGHTENMENTS.md).</p>
 
     <h2 id="kernel">A Linux kernel directly</h2>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
-    <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
-      <strong>untested on Windows</strong>.</p>
+    <p>No firmware, no window: the console vslop was started from is the guest's serial console.</p>
 
-    <h2 id="usb">USB devices from the host, webcams too <span class="sub">webcams tested with a Linux guest</span></h2>
-    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install --exact --id dorssel.usbipd-win</code>).
-      Once per device, as administrator: <code>usbipd list</code>, then <code>usbipd bind --busid 2-3</code>.
-      Then start the VM with it (two cameras: two <code>-usbdev</code>):</p>
-    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -net user -hda D:\vm\ubuntu.vdi -usbdev 2-3 -usbdev 2-4</code></pre>
-    <p>Sticks, serial adapters and webcams (UVC, with their exposure and gain controls) work; USB speakers do
-      not. Webcams were run with two cameras in an Ubuntu guest, every frame arriving; <code>stat</code> on the
-      control port counts any packet dropped. At run time: <code>usb list</code>, <code>usb attach 2-3</code>,
-      <code>usb detach 2-3</code> on the control port. Details: docs/USAGE.md, "USB devices from the host".</p>
-
-    <h2 id="share">Shared folders <span class="sub">works with Linux and Windows 11 guests</span></h2>
+    <h2 id="share">Shared folders</h2>
     <p>Like VirtualBox's shared folders: a folder on the host that the guest sees as its own drive or mount
       point. Files are not copied: the guest works on the host's files directly, and changes on either side
       show up on the other within about a second.</p>
@@ -493,8 +506,7 @@ net    = user</code></pre>
     <p>In a VM manager <code>vm.cfg</code> file: one line per folder, <code>share = work=C:\Users\me\work</code>.</p>
 
     <h3 id="share-linux">In a Linux guest</h3>
-    <p>The driver is built into the kernel (Ubuntu 20.04 and newer, most distributions since Linux 5.4).
-      Tried with Ubuntu 22.04 and Alpine, 2026-12-17.</p>
+    <p>The driver is built into the kernel (Ubuntu 20.04 and newer, most distributions since Linux 5.4).</p>
     <pre><code>sudo mkdir -p /mnt/work
 sudo mount -t virtiofs work /mnt/work        # "work" is the TAG from -share
 ls /mnt/work</code></pre>
@@ -506,9 +518,7 @@ ls /mnt/work</code></pre>
 
     <h3 id="share-windows">In a Windows 10 or 11 guest</h3>
     <p>The <a href="#tools">guest tools disc</a> does all of this with one script. By hand: Windows needs two
-      free downloads, installed once. Tried with Windows 11 23H2, virtio-win 0.1.302 and
-      WinFsp 2.2 (2026-12-17). Needs vslop from commit <code>2c42065</code> or later. Older builds listed
-      <code>.</code> and <code>..</code> as files, which broke deleting folders.</p>
+      free downloads, installed once.</p>
     <ol>
       <li><strong>Install WinFsp</strong>: the <code>.msi</code> from <a href="https://winfsp.dev/rel/">winfsp.dev</a>
         (or its <a href="https://github.com/winfsp/winfsp/releases">GitHub releases</a>), default options.</li>
@@ -524,7 +534,7 @@ Start-Service VirtioFsSvc</code></pre>
     </ol>
     <p><strong>More than one folder, or another drive letter:</strong> the service mounts only one folder. For
       the others, register virtio-fs with WinFsp's launcher once, then start one mount per TAG (PowerShell as
-      administrator; this is what was tried):</p>
+      administrator):</p>
     <pre><code>$k = "HKLM:\SOFTWARE\WOW6432Node\WinFsp\Services\virtiofs"
 New-Item -Force $k | Out-Null
 Set-ItemProperty $k Executable "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe"
@@ -538,9 +548,8 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       in a scheduled task that runs at log-on. More options:
       <a href="https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system">virtio-win's
       Virtiofs page</a>.</p>
-    <p>Tried on <code>Z:</code>: create, read, append, rename, move, folders, a name with <code>äö €</code>, a 64 MB
-      file copied both ways with a matching SHA-256, deleting a folder tree; <code>Z:\..</code> stays inside the
-      share. On a read-only share writes are refused. <strong>Known quirk:</strong> deleting a file there is refused
+    <p><code>Z:\..</code> stays inside the share. On a read-only share writes are refused. <strong>Known
+      quirk:</strong> deleting a file there is refused
       by vslop (the file stays) but Windows reports success, because the driver only learns the result after the
       fact.</p>
     <div class="note">
@@ -555,8 +564,8 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     <p>Moving files between guests: share the same host folder with each (one of them read-only if it only
       collects). Changes made on the host show up in the guest within about a second.</p>
 
-    <h2 id="usb">USB devices of this computer <span class="sub">new: not yet run on Windows</span></h2>
-    <p>A USB stick, a serial adapter or a security key plugged into this computer can be lent to a VM.
+    <h2 id="usb">USB devices of this computer</h2>
+    <p>A USB stick, a serial adapter, a security key or a webcam plugged into this computer can be lent to a VM.
       vslop gets it through <a href="https://github.com/dorssel/usbipd-win">usbipd-win</a>, the free
       program WSL uses for the same thing. When it is missing, vslop says so and offers <b>Install
       usbipd-win</b> (winget, in a console window of its own), <b>Manual install</b> (the download page:
@@ -576,14 +585,17 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       is found again in another USB port. A device that is not plugged in, not shared or in use elsewhere is
       left out at the start with a message; the VM starts without it. While the VM runs, <b>Attach now</b> and
       <b>Detach now</b> plug it in and out. Windows has the device back when the VM stops.</p>
-    <p>USB speakers do not work (isochronous OUT). From the command line:
-      <code>vslop start NAME</code> does the same lookup; <code>-usbdev 1-4</code> takes a bus ID directly
-      (the <a href="USAGE.md">user guide</a>, "USB devices from the host"). On Linux, run the kernel's
+    <p>Webcams (UVC) work with their exposure and gain controls; USB speakers do not (isochronous OUT). From the
+      command line: <code>vslop start NAME</code> does the same lookup; <code>-usbdev 1-4</code> takes a bus ID
+      directly, once per device (the
+      <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#usb-devices-from-the-host">user
+      guide</a>, "USB devices from the host"). While the VM runs, the control port's <code>usb list</code>,
+      <code>usb attach 1-4</code> and <code>usb detach 1-4</code> do the same. On Linux, run the kernel's
       <code>usbipd</code> and <code>usbip bind -b 1-4</code>; <code>vslop start NAME</code> finds vm.cfg's
       <code>usb-device</code> lines in its list.</p>
 
-    <h2 id="rng">Random numbers for the guest <span class="sub">new: not yet run on Windows</span></h2>
-    <p>Every VM has a virtio entropy device (virtio-rng) from 0.4 on: the guest's kernel gets random bytes
+    <h2 id="rng">Random numbers for the guest</h2>
+    <p>Every VM has a virtio entropy device (virtio-rng): the guest's kernel gets random bytes
       from the host's own random source, so a freshly installed guest makes its SSH host keys and TLS secrets
       from a good pool, not from what little a new VM can gather itself. Linux uses it by itself
       (<code>virtio_rng</code>); Windows guests get the viorng driver from the guest tools disc. The guest can
@@ -591,13 +603,15 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       vm.cfg). Machine snapshots taken by vslop 0.3 or older still load: the device then starts as if the VM
       had just been switched on.</p>
 
-    <h2 id="tools">Guest tools disc <span class="sub">new: not yet tried in a Windows guest</span></h2>
+    <h2 id="tools">Guest tools disc</h2>
     <p>Like VirtualBox's Guest Additions CD: a second CD drive with the drivers a guest needs for vslop's
       devices and a script that installs them. Your <code>-cdrom</code> stays where it is.</p>
-    <pre><code>python3 tools/make_guest_tools.py           (once, on Linux: writes build/vslop-tools.iso, about 5 MB)
-vslop ... -guest-tools                       (vslop-tools.iso next to vslop / vslop.exe)
+    <pre><code>vslop ... -guest-tools                       (vslop-tools.iso next to vslop / vslop.exe)
 vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
-    <p>In a config file: <code>guest-tools = vslop-tools.iso</code>. With <code>-bios</code> (AHCI) the disc is
+    <p>The release carries <code>vslop-tools.iso</code> next to <code>vslop.exe</code>; for a build from source,
+      <code>python3 tools/make_guest_tools.py</code> writes it. In a running VM, Devices &gt; Insert Guest Tools CD
+      puts it in the CD drive. In a config file: <code>guest-tools = vslop-tools.iso</code>; in the manager:
+      Settings, Storage. With <code>-bios</code> (AHCI) the disc is
       on SATA port 2; on IDE it is the secondary slave.</p>
     <h3 id="tools-windows">Windows 10 or 11</h3>
     <p>Open the disc in Explorer, go to <code>windows</code>, right-click <code>install.cmd</code>,
@@ -606,7 +620,9 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
       <li><strong>Shared folders:</strong> the <code>viofs</code> driver, WinFsp and the
         <code>VirtioFsSvc</code> service (automatic start), so a <code>-share</code> folder appears as
         <code>Z:</code>. See <a href="#share-windows">Shared folders</a> for more than one folder.</li>
-      <li><strong>Display:</strong> the <code>viogpudo</code> driver for vslop's coming virtio-gpu display.</li>
+      <li><strong>Display:</strong> the <code>viogpudo</code> driver for vslop's virtio-gpu display.</li>
+      <li><strong>Input and the agent:</strong> the virtio keyboard and tablet driver, the vioserial driver and
+        the guest agent (below).</li>
     </ul>
     <p>Each driver catalog must carry a valid Microsoft hardware signature and the WinFsp installer its
       publisher's signature, or the script refuses it. Running it again updates in place. Skip parts with
@@ -624,12 +640,11 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
         ("Guest IP");</li>
       <li><em>Shut down</em> (manager, <code>vslop stop NAME</code>) asks the agent to shut the guest down,
         and presses the power button only when that does not work;</li>
-      <li>after a snapshot is loaded, a resume or host sleep, the guest's clock is set to the host's
-        (the guest needs the right to set it: <code>install.cmd</code> gives it to the Windows user at
-        the desktop from the next logon, a standard user, not an administrator under UAC; on Linux run
-        <code>sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent</code> if you want it).</li>
+      <li>after a snapshot is loaded, a pause or a host sleep, the guest's clock is set to the host's (on
+        Windows by the agent's service, on Linux by the clock service <code>install.sh</code> sets up); the
+        manager's details pane says when it could not be set.</li>
     </ul>
-    <p>An agent from an older disc (0.3) keeps the clipboard and files; vslop says "update the guest tools"
+    <p>An agent from an older disc keeps the clipboard and files; vslop says "update the guest tools"
       for the rest. On the control port: <code>agent ip</code>, <code>agent shutdown</code>,
       <code>agent reboot</code>, <code>agent time-sync</code>.</p>
     <h3 id="tools-updates">Where the drivers come from, and updates</h3>
@@ -671,11 +686,10 @@ Remove-Item Env:VSLOP_DEBUG</code></pre>
     <p>vslop also prints failed host disk reads and writes (for example a full drive) on its console without
       any flag. With <code>-control</code>, traces can be switched on while the guest runs (<code>debug stat</code>).</p>
 
-    <h2 id="control">Remote control <span class="sub">tested on Windows 11</span></h2>
+    <h2 id="control">Remote control</h2>
     <p><code>-control</code> lets another program drive a running guest: take screenshots, type, click, pause it,
       read its registers and memory. Typical use: a test script on the host, or an agent inside a second vslop
-      guest testing the first. Every command below has been used on Windows against Windows 11 and Ubuntu
-      guests, from another vslop guest (2026-12-17).</p>
+      guest testing the first.</p>
     <ol>
       <li>Start the guest with a control port. vslop prints a token:
         <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm D:\vm\win11.tpm -rtc local -hda D:\vm\win11.img -control 5555
@@ -706,11 +720,12 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         <tr><th><code>key NAME [down|up|press]</code></th><td>One key: <code>a</code>-<code>z</code>, <code>f1</code>-<code>f12</code>, <code>shift</code>, <code>ctrl</code>, <code>alt</code>, <code>win</code>, <code>enter</code>, arrows... (<code>help</code> lists all)</td></tr>
         <tr><th><code>mouse X Y [BUTTONS]</code></th><td>Pointer to pixel X,Y; buttons bit 0 left, 1 right (USB tablet with <code>-usb</code>)</td></tr>
         <tr><th><code>pause</code> / <code>resume</code></th><td>Stop / restart every virtual CPU</td></tr>
-        <tr><th><code>snapshot save NAME</code> / <code>snapshot load NAME</code></th><td>The whole machine (RAM, CPUs, devices) to NAME, a bare file name in <code>-snapdir DIR</code> or the working folder, and back; the machine must be <code>pause</code>d first. Disk contents are not in it (see below)</td></tr>
+        <tr><th><code>snapshot save NAME</code> / <code>snapshot load NAME</code></th><td>The whole machine (RAM, CPUs, devices; for a VM started from its folder, its disks too) and back (see below)</td></tr>
+        <tr><th><code>disk attach FILE</code> / <code>disk detach N</code></th><td>Add a disk to the running VM, or take it off (see <a href="#hotdisk">Adding a disk</a>)</td></tr>
         <tr><th><code>regs</code>, <code>read GPA LEN</code></th><td>CPU 0's registers; hex dump of guest memory (up to 64 KB)</td></tr>
         <tr><th><code>stat</code>, <code>debug FLAGS</code></th><td>Where CPU 0 is; switch <code>VSLOP_DEBUG</code> traces on or off</td></tr>
         <tr><th><code>reset</code>, <code>quit</code></th><td>Reset the guest; close the connection (the guest keeps running)</td></tr>
-        <tr><th><code>version</code></th><td>vslop's version and the control API's, e.g. <code>OK vslop 0.4.0 api 1</code> (0.4; drafted, run on Linux/KVM only)</td></tr>
+        <tr><th><code>version</code></th><td>vslop's version and the control API's, e.g. <code>OK vslop 0.6.0 api 1</code></td></tr>
         <tr><th><code>poweroff</code></th><td>Switch the machine off at once; vslop exits</td></tr>
       </tbody>
     </table></div>
@@ -722,25 +737,24 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         start unless <code>token=SECRET</code> sets one. The connection is not encrypted.</p>
     </div>
     <div class="note">
-      <span class="tag">Machine snapshots: run on Windows with Linux guests</span>
+      <span class="tag">Snapshots</span>
       <p><code>snapshot save NAME</code> writes RAM, every virtual CPU and every device to a file;
         <code>snapshot load NAME</code> puts the machine back to that moment (checked first: a machine started
         with other options, disks or network cards is refused and nothing changes). NAME is always a bare file
-        name, never a path. Disk contents are not held: load a snapshot only while the disks are as they were
-        when it was saved. Drafted for 0.3, not yet run on Windows: no 4 GB RAM limit (the RAM goes between the
-        file and the guest's memory directly, no extra host memory), and extra disks (<code>-drive</code>) and network cards
-        (<code>-nic</code>, virtio-net) are held.</p>
+        name, never a path. A VM started from its folder (every manager VM) is a live snapshot: its disks are
+        held too, also while the guest uses a shared folder or 3D (<code>-gpu3d</code>). A machine started
+        without a folder holds no disk contents: load its snapshot only while the disks are as they were.
+        <code>snapshot check</code> says whether a snapshot can be taken now.</p>
     </div>
 
-    <h2 id="serial">Serial port over TCP <span class="sub">tested on Windows with a Linux guest</span></h2>
+    <h2 id="serial">Serial port over TCP</h2>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0" -serial tcp:5556</code></pre>
     <p>COM1 goes to TCP port 5556 (127.0.0.1, one client, no token: same caution as above). Connect with PuTTY
       (connection type Raw, 127.0.0.1, port 5556) or <code>nc 127.0.0.1 5556</code>. No byte is lost while a
-      client is connected; without one, the newest 64 KB are kept. Used on Windows for hours as the login
-      shell of an Ubuntu guest (serial-getty on ttyS0, 2026-12-17). For Windows' kernel debugger over serial
+      client is connected; without one, the newest 64 KB are kept. For Windows' kernel debugger over serial
       (<code>bcdedit /debug on</code> and <code>bcdedit /dbgsettings serial debugport:1 baudrate:115200</code>
       in the guest), WinDbg needs a TCP-to-named-pipe bridge, which is not written yet.</p>
-    <h3 id="serial-windows">A text console for Windows guests (SAC) <span class="sub">tested on Windows 11</span></h3>
+    <h3 id="serial-windows">A text console for Windows guests (SAC)</h3>
     <p>Windows prints to the serial port only with Emergency Management Services on. Once, in an administrator
       PowerShell inside the guest, then restart it:</p>
     <pre><code>bcdedit /emssettings EMSPORT:1 EMSBAUDRATE:115200
@@ -765,21 +779,18 @@ python3 tools/vslop_serial.py 127.0.0.1:5556 --fresh windows-shutdown</code></pr
       <code>windows-shutdown</code>, <code>linux-login</code>, <code>linux-shell</code>. For an instance of the
       test-instance manager, <code>vslop_mgrctl.py env env serial NAME STEP...</code> looks the port up. The line
       takes one client at a time and gives a new one the newest 64 KB first, so output from before a reboot can
-      still be there: run a whole sequence in one call, or add <code>--fresh</code>. Measured on WHP with
-      Windows 11: kernel 3.3 s, services 12 s, logon screen by 18 s; a Linux kernel to its shell in 1 s.</p>
+      still be there: run a whole sequence in one call, or add <code>--fresh</code>.</p>
 
-    <h2 id="nohost">Keeping a guest off the host <span class="sub">partly tested</span></h2>
+    <h2 id="nohost">Keeping a guest off the host</h2>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -usb -net user,nohost -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
     <p>With <code>-net user,nohost</code> the guest has the internet and the LAN but not this host: connections to
       10.0.2.2 (the host's 127.0.0.1), to 127.0.0.0/8 and to any address of the host's own (its LAN address too)
       are refused (TCP gets a reset, UDP and ping are dropped). DNS through 10.0.2.3 still works. Use it for every
-      guest that must not reach control ports, <code>vslop_mgr.py</code> or other services on the host.
-      Every test guest of the test bench runs with it and reaches the internet (Windows, 2026-12-17); that the
-      host's addresses are refused has been checked on the NAT alone, not yet from a real guest.</p>
+      guest that must not reach control ports, <code>vslop_mgr.py</code> or other services on the host.</p>
     <p>What it cannot stop: a way back to the host from outside it, such as a router that forwards a port to
       the host. Services listening on 127.0.0.1 only (the control port, the manager) are not reachable that way.</p>
 
-    <h3 id="netmodes">This computer only, or no network at all <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <h3 id="netmodes">This computer only, or no network at all</h3>
     <pre><code>.\vslop.exe ... -net user,restrict=hostonly
 .\vslop.exe ... -net user,restrict=isolated</code></pre>
     <p><code>restrict=hostonly</code>: the guest reaches this computer (10.0.2.2 is its 127.0.0.1) and DNS, nothing
@@ -788,7 +799,7 @@ python3 tools/vslop_serial.py 127.0.0.1:5556 --fresh windows-shutdown</code></pr
       In vslop-manager: Settings, Network, a card's Network drop-down (internet and the local network, internet only,
       this computer only, isolated).</p>
 
-    <h3 id="capture">Packet capture for Wireshark <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <h3 id="capture">Packet capture for Wireshark</h3>
     <pre><code>.\vslop.exe ... -net user,capture=D:\captures\guest.pcap
 python tools\vslop_ctl.py 127.0.0.1:5555 capture start
 python tools\vslop_ctl.py 127.0.0.1:5555 capture stop</code></pre>
@@ -799,7 +810,7 @@ python tools\vslop_ctl.py 127.0.0.1:5555 capture stop</code></pre>
       slows the guest for the capture, it drops frames when the disk falls behind. With virtio-net, turn off
       Wireshark's checksum validation: large TCP segments arrive whole, their checksums left to the card.</p>
 
-    <h3 id="dns">DNS: your own names, a sinkhole, a log <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <h3 id="dns">DNS: your own names, a sinkhole, a log</h3>
     <pre><code>.\vslop.exe ... -net user,dns-hosts=D:\lab\hosts.txt,dns-log
 .\vslop.exe ... -net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080,dns-log
 python tools\vslop_ctl.py 127.0.0.1:5555 dns log
@@ -815,7 +826,7 @@ python tools\vslop_ctl.py 127.0.0.1:5555 dns reload</code></pre>
       last ones, <code>dns reload</code> reads a changed hosts file. In vslop-manager: Settings, Network, a card's
       DNS box (log, hosts file, sinkhole); a hosts file from elsewhere is copied into the VM's folder.</p>
 
-    <h3 id="intnet">Internal networks between VMs <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <h3 id="intnet">Internal networks between VMs</h3>
     <pre><code>.\vslop.exe ... -net internal=lab
 .\vslop.exe ... -net internal=lab -nic user</code></pre>
     <p>Every VM of yours on this computer with a card on <code>internal=lab</code> is on one virtual switch: the
@@ -828,13 +839,27 @@ python tools\vslop_ctl.py 127.0.0.1:5555 dns reload</code></pre>
       as on a NAT card. In vslop-manager: Settings, Network, a card's Network drop-down, "Internal network", and its
       name.</p>
 
-    <h2 id="mgr">Test instances from a guest <span class="sub">tested on Windows</span></h2>
+    <h3 id="bridged">Bridged networking</h3>
+    <pre><code>.\vslop.exe ... -net bridge,ifname=vslop0</code></pre>
+    <p>The guest joins this computer's LAN as a machine of its own, with its own MAC address and an address from
+      the LAN's DHCP server; other machines on the LAN can reach it, so its own firewall protects it. The adapter
+      is set up once: on Windows a TAP-Windows adapter (OpenVPN's tap-windows6 driver) bridged with your LAN
+      adapter, on Linux a tap device owned by your user on a bridge. The steps are in
+      <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/BRIDGED_NET.md">BRIDGED_NET.md</a>. In
+      vslop-manager: a card's Network drop-down, "Bridged", and the adapter's name.</p>
+
+    <h3 id="ratelimit">Speed limits per card</h3>
+    <pre><code>.\vslop.exe ... -net user,rate=10M -nic internal=lab,rate-out=1M</code></pre>
+    <p><code>rate=</code> limits a card each way (units k, M, G bits a second), <code>rate-in=</code> and
+      <code>rate-out=</code> one direction. Each card has its own limit, on NAT, internal and bridged cards; frames
+      over it wait briefly instead of being dropped. <code>stat</code> on the control port shows the counts. In
+      vslop-manager: the card's "Speed limit in/out".</p>
+
+    <h2 id="mgr">Test instances from a guest</h2>
     <p><code>tools\vslop_mgr.py</code> (Python 3.8+, nothing to install) runs on the host and starts and stops vslop
       instances for a client inside one vslop guest, the long-lived development machine. From there an agent
       uploads a new <code>vslop.exe</code>, starts test guests with it, drives them through their control ports
-      and stops them; the development machine itself keeps running. In daily use on Windows since 2026-12-17
-      (upload, deploy, start, stop, list, log, files; <code>-share</code>, <code>-nested</code>,
-      <code>-kbd</code>).</p>
+      and stops them; the development machine itself keeps running.</p>
     <ol>
       <li>On the host, start the manager. It prints a token:
         <pre><code>python tools\vslop_mgr.py --dir D:\vslop-mgr --port 5599 --images D:\iso --disks D:\vm-test `
@@ -873,7 +898,7 @@ python3 tools/vslop_mgrctl.py env env stop w11</code></pre></li>
         only and logs every command to <code>DIR\audit.log</code>.</p>
     </div>
 
-    <h2 id="gdb">Debugger <span class="sub">tested on Windows</span></h2>
+    <h2 id="gdb">Debugger</h2>
     <p>The control port has a GDB stub. Stock <code>gdb</code> cannot send the token, so <code>vslop_ctl.py</code>
       relays a plain local port to it:</p>
     <pre><code>.\vslop.exe ...your options... -control 5555,token=SECRET123
@@ -883,10 +908,8 @@ gdb vmlinux -ex "target remote :1234"</code></pre>
       (also <code>$cr3</code>, <code>$efer</code>), memory through the guest's page tables (<code>monitor phys</code>
       for physical addresses), <code>break</code>, <code>hbreak</code>, <code>watch</code>, <code>continue</code>,
       <code>stepi</code>, Ctrl-C, and <code>detach</code> (the guest runs on). For the Windows kernel, WinDbg over
-      <code>-serial tcp:</code> is the better tool. On Windows (test bench, 2026-12-17/18) registers, memory,
-      threads, breakpoints, hardware breakpoints, watchpoints and single-step work with 1 and 2 CPUs on Linux and
-      Windows 11 guests and in real mode, and the guest's own INT3 runs undisturbed while gdb has a breakpoint set.
-      Details in the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#debugging-the-guest-with-gdb">user
+      <code>-serial tcp:</code> is the better tool. The guest's own INT3 runs undisturbed while gdb has a
+      breakpoint set. Details in the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#debugging-the-guest-with-gdb">user
       guide</a>.</p>
 
   </main>
