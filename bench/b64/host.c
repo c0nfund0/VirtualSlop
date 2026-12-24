@@ -306,6 +306,9 @@ int main(int argc, char **argv)
     b_env("boot", "%s", os);
     b_env("cpus", "%d", ncpu);
     b_env("cpu", "%s", cpu);
+    uint32_t lb, le;
+    b_cpuid_max(&lb, &le);
+    b_env("cpuid_max", "%x %x", lb, le);
     b_env("hv_bit", "%d", b_hv_bit());
     b_env("hv_vendor", "%s", b_hv_bit() ? hv : "none");
     b_env("tsc_mhz", "%.1f", mhz);

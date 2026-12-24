@@ -1,5 +1,10 @@
 # vslbench - benchmark boot image
 
+Two benchmarks live here: **vslbench** (below), a real-mode floppy image
+that ships in the release zips, and **vslbench64** (section
+[vslbench64](#vslbench64---the-64-bit-benchmark-os) at the end), a 64-bit
+benchmark OS with a host-side counterpart, built with `make bench64`.
+
 `build/vslbench.img` (made by `make`) is a bootable 1.44 MB floppy image that runs eight short tests
 and prints a table. It uses only standard PC BIOS services, so the same image
 runs under vslop, VirtualBox, QEMU or real hardware. Purpose: put numbers on
@@ -188,3 +193,189 @@ way the "as booted" column stays relevant: it is what a DOS guest gets.
 Needs gcc and binutils on x86 Linux. `boot.S` holds the boot sector and the
 workloads (hand-written so the compiler can't change what is measured);
 `bench.c` does timing and reporting.
+
+## vslbench64 - the 64-bit benchmark OS
+
+`make bench64` builds `build/vslbench64.iso`, a small 64-bit operating
+system that boots on its own (no drivers, no Linux), runs a fixed set of
+tests on every CPU and prints the results, and `vslbench-host` (Linux) /
+`vslbench-host.exe` (Windows), which runs the same CPU and memory tests
+with the same code on the host. Everything lands in
+`build/vslbench64-out/` with `compare64.py` and `HOWTO.txt` (the short
+version of this section). Not part of `make all` or the release zips
+(owner, 2026-12-24). Sources: `bench/b64/`, `bench/compare64.py`; test:
+`tests/test_vslbench64.sh`.
+
+### What it is
+
+- **Boot:** one hybrid image. With a BIOS it boots as a CD (El Torito,
+  no emulation) or as a disk (the same file written to a USB stick or
+  attached as a hard disk: its sector 0 is an MBR). With UEFI it boots
+  `EFI/BOOT/BOOTX64.EFI` from the CD's EFI image or the disk's EFI
+  partition; Secure Boot must be off (not signed). The UEFI part needs
+  MinGW-w64 at build time; without it the ISO is BIOS-only.
+- **The OS:** long mode, identity paging with 2 MB pages up to the end of
+  RAM (at most 64 GB) plus a 64 MB region with 4 KB pages for the TLB
+  test, IDT and exceptions, the local APIC (x2APIC when the CPU offers
+  it), every CPU from the ACPI MADT started with INIT-SIPI-SIPI.
+- **Time:** the TSC, calibrated against the ACPI PM timer (or the PIT
+  without ACPI), median of three 100 ms runs. As in vslbench v1, a second
+  clock checks it over the whole run: the CMOS clock's seconds, taken at a
+  seconds edge at the start and at the end ("clock_check"; more than a few
+  tens of milliseconds means the VM lost time under load).
+- **Output:** VGA text (BIOS) or the GOP framebuffer (UEFI), and COM1. At
+  the end the screen shows a table of all results; COM1 gets the results
+  block, which `compare64.py` reads.
+- **Each test** repeats a fixed unit for about 2 s (latencies and the
+  multi-CPU steps 1 s) and reports units per second or nanoseconds per
+  unit. The workloads are hand-written assembly (`bench/b64/work.S`, the
+  same file in the OS and the host tool). Each test runs on its own: an
+  exception or a hang (APIC-timer watchdog) is reported as `fault` or
+  `timeout` for that test and the run goes on. A run takes about two
+  minutes.
+- **Memory:** give the VM 1-2 GB; `lat_256m` needs about 300 MB free, and
+  reports n/a when there is not enough.
+
+### The tests
+
+| test | unit | what it measures |
+|---|---|---|
+| int_alu | Mop/s | 24 integer operations in 8 independent chains per iteration |
+| int_muldiv | ns | one link of a dependent 64-bit multiply + divide chain |
+| branch | Mbr/s | unpredictable conditional branches (a random number decides) |
+| fp_sse2 | MFLOP/s | packed-double SSE2 multiply and add, 8 chains |
+| fp_avx2 | MFLOP/s | 256-bit FMA, 10 chains (n/a without AVX2+FMA) |
+| crc32c | MB/s | the SSE4.2 CRC32 instruction over a 16 KB buffer |
+| mem_read, mem_write | MB/s | 16-byte loads / stores over 64 MB |
+| mem_copy | MB/s | `rep movsb` of 32 MB |
+| lat_4k ... lat_256m | ns | a random pointer chase over a 4 KB to 256 MB working set |
+| tlb_4k | ns | one load per 4 KB page over 64 MB, pages in random order, 4 KB pages: nearly every load misses the TLB and walks the page tables (under a hypervisor, both levels) |
+| tlb_2m | ns | the same pattern on 2 MB pages: the difference to tlb_4k is the page walk |
+| cpuid, rdtsc | ns | one CPUID (always a VM exit) / one RDTSC (normally none) |
+| pf_os | ns | host only: first touch of a fresh page (the OS's fault path and zeroing) |
+| rdmsr_apicbase | ns | RDMSR of IA32_APIC_BASE (intercepted by every hypervisor) |
+| pio_in, pio_out80 | ns | IN from port 230h (no device) / OUT to port 80h |
+| pmtimer_read | ns | IN from the ACPI PM timer (an emulated device) |
+| mmio_ioapic | ns | a read of the I/O APIC's data window |
+| mmio_hole_rd, mmio_hole_wr | ns | a read / write at FEF00000h, where no machine has a device |
+| hpet_read | ns | a read of the HPET counter (n/a without HPET; vslop has none) |
+| hlt_wake | ns | APIC timer armed to fire at once, then HLT: a sleep/wake round trip |
+| irq_timer | ns | how late the APIC timer interrupt arrives (TSC-deadline mode when offered, else one-shot measured from after the count write, which may read negative) |
+| self_ipi | ns | an IPI to the same CPU until its handler ran |
+| ipi_rt_spin, ipi_rt_hlt | ns | an IPI to a second CPU and its IPI back; that CPU spinning / halted (n/a with one CPU) |
+| pf | ns | a page fault on an unmapped address, handler skips the instruction: no VM exit with nested paging |
+| int3 | ns | a breakpoint exception and IRET |
+| cr3_write, invlpg | ns | reloading CR3 / INVLPG of one page |
+| smp_alu_N, smp_read_N | Mop/s, MB/s | int_alu and a 16 MB read per CPU, on 1, 2, 4, ... and all CPUs at once (the total) |
+
+The pure CPU tests (int_alu to crc32c, the smp_alu_N) should match the
+host: a hardware-assisted VM runs that code natively, so a difference
+there is the VM program's overhead (or a CPU feature it hides). Memory
+tests show nested paging (tlb_4k). The exit tests are where VM programs
+differ by large factors, depending on where each exit is answered: in the
+hypervisor, in a host kernel module, or in a user-mode program such as
+vslop.
+
+### The results block
+
+    VSLBENCH64 v1 begin
+    VSLBENCH64 v1 env KEY VALUE...          (where, boot, cpus, cpu, hv_bit,
+                                             hv_vendor, tsc_mhz, tsc_ref, apic,
+                                             apic_timer_mhz, tsc_deadline, hpet,
+                                             mem_mb, pages, seconds, clock_check)
+    VSLBENCH64 v1 result NAME UNIT VALUE    (a number, or n/a / fault / timeout
+                                             and a reason)
+    VSLBENCH64 v1 end
+
+`hv_vendor` is CPUID leaf 40000000h's 12-byte signature (`KVMKVMKVM`,
+`Microsoft_Hv`, `VBoxVBoxVBox`, ...); `hv_bit` is CPUID.1:ECX[31], the
+"hypervisor present" bit. vslop clears that bit (the guest sees plain
+hardware) unless `-hyperv` is on.
+
+### Running it
+
+Capture COM1 to a file in each VM program; the screen shows the same
+table at the end.
+
+- **vslop:** with the built-in BIOS COM1 is on stderr, with `-bios` it is
+  on stdout (a firmware's console). Windows, from `cmd.exe`:
+
+      vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 2> vslop-bios.txt
+      vslop -bios OVMF.fd -cdrom vslbench64.iso -m 2048 -smp 4 > vslop-uefi.txt
+
+  Close the window when the screen says "Done.". vslop also writes one
+  line per unclaimed memory read (the `mmio_hole_rd` test; it stops after
+  eight) to the same stream; compare64.py skips them.
+- **VirtualBox:** a new VM, type Other / Other (64-bit), 2048 MB, no disk;
+  attach the ISO to the optical drive; Serial Ports: Port 1 enabled, COM1,
+  Port Mode "Raw File", a path such as `C:\bench\vbox.txt`; System:
+  processors as wanted, "Enable EFI" for the UEFI path. Power the VM off
+  after "Done.". The status bar's turtle icon says VirtualBox is running
+  on the Windows hypervisor.
+- **Hyper-V:** Generation 1: a DVD drive with the ISO. Generation 2:
+  Security: Secure Boot off, then the ISO on a DVD drive. COM1 for either:
+  `Set-VMComPort -VMName NAME -Number 1 -Path \\.\pipe\b64`, and a client
+  that logs the pipe to a file (PuTTY: Serial, line `\\.\pipe\b64`,
+  Session logging), started before the VM.
+- **QEMU:** `qemu-system-x86_64 -accel kvm -cpu host -m 2048 -smp 4 -cdrom
+  vslbench64.iso -serial file:qemu.txt` (Windows: `-accel whpx`; UEFI: add
+  `-bios OVMF.fd`). The normal build halts at the end; quit QEMU then.
+- **Real hardware:** write the ISO to a USB stick (`dd`, or Rufus in "DD
+  image" mode) and boot it, legacy or UEFI (Secure Boot off). Results on
+  the screen (and COM1 if the machine has one). After "Done.", S powers
+  off and R restarts (PS/2 keyboard only).
+- **The host:** `vslbench-host > host.txt` (`-quick`: 0.2 s per test;
+  `-t SECONDS`; `-cpus N`). Same CPU and memory tests on every CPU; of the
+  mechanisms only CPUID, RDTSC and a page fault (pf_os) are reachable from
+  a process, the rest print n/a. On Windows with the hypervisor on, the
+  host OS itself runs in the root partition: its CPUID is intercepted too,
+  which the cpuid row shows. Linux: memory with transparent huge pages
+  where the kernel allows them; Windows: 4 KB pages.
+
+### Comparing
+
+    python3 bench/compare64.py host.txt vslop-bios.txt vbox.txt
+
+prints one row per test and one column per file (the first file is the
+baseline): each value, and its ratio to the baseline oriented so that
+above 1 is better. `--markdown` prints a Markdown table, `--label NAME`
+(once per file) names the columns. It reads the last complete results
+block in each file and ignores everything else.
+
+Reading it honestly:
+- Run each two or three times with the machine idle; single runs vary by
+  several percent, more on a laptop that changes clock speed.
+- The host tool and the OS run the same instructions but not on the same
+  memory: the OS maps its test memory with 2 MB pages, the host tool gets
+  whatever pages the OS gives it. Compare `tlb_4k` (4 KB pages on both)
+  for paging cost; the `lat_*` rows differ partly because of page size.
+- The exit tests measure one mechanism in a tight loop. A real guest's
+  speed depends on how often it takes each one.
+- A run inside a VM that itself runs on a hypervisor (nested) shows every
+  exit tens of times slower than on the host machine: the numbers below
+  from the development VM are like that.
+
+### Results so far
+
+Verified so far (2026-12-24, on the Linux development machine, which is
+itself a vslop guest on the owner's Windows/WHP laptop, Intel Core i5-8250U,
+4 vCPUs; KVM there is nested):
+
+- vslop 0.6.0 on KVM, built-in BIOS: CD at -smp 1, 2 and 4; the same ISO
+  as a hard disk (`-hda`, the MBR path).
+- vslop on KVM with OVMF (UEFI): CD at -smp 2 and 4.
+- QEMU 6.2 with KVM: BIOS and OVMF, as a CD and as a raw disk (the MBR
+  EFI partition), -smp 2 and 4.
+- vslbench-host on Linux; vslbench-host.exe under Wine.
+- Every test reported a value (or an n/a it may report) in every run, the
+  clock check stayed within 12 ms over 70-95 s, and compare64.py read
+  every file.
+
+Not run yet: vslop on WHP, VirtualBox, Hyper-V (Gen 1 or Gen 2), real
+hardware, and vslbench-host.exe on real Windows.
+
+No performance figures are quoted here yet. In the nested development VM,
+which was also busy with other work, even the CPU-only tests varied by 2-3x
+between runs, and every exit costs 15-100 us (the outer hypervisor handles
+each one). Figures from the owner's Windows machine are the first ones
+worth publishing.

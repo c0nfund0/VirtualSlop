@@ -59,6 +59,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   drivers and OVMF boots from. TRIM, write zeroes and flushes reach the
   image; a full or pulled host drive pauses the machine as with SATA;
   machine snapshots include it.
+- vslbench64, a 64-bit benchmark OS (`make bench64`, not in the release
+  zips): a bootable ISO (BIOS and UEFI, CD or USB stick) that times the
+  CPU, memory and what VM exits, interrupts, IPIs and page faults cost,
+  on every CPU, under vslop, VirtualBox, Hyper-V, QEMU or real hardware;
+  `vslbench-host` runs the same CPU and memory tests on the host, and
+  `bench/compare64.py` puts the results side by side (bench/README.md).
 
 ### Fixed
 - `vslop show NAME` no longer prints a `token=` that manager.cfg's extra

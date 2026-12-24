@@ -326,6 +326,15 @@ void b_cpu_name(char *out, size_t n)
     b_copy(out, k ? t : "unknown", n);
 }
 
+void b_cpuid_max(uint32_t *basic, uint32_t *ext)
+{
+    uint32_t r[4];
+    b_cpuid(0, 0, r);
+    *basic = r[0];
+    b_cpuid(0x80000000u, 0, r);
+    *ext = r[0];
+}
+
 int b_hv_bit(void)
 {
     uint32_t r[4];

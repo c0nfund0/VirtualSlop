@@ -377,7 +377,12 @@ On WHP, boot an imported appliance and check its disks and settings.
 - After them: a 64-bit `vslbench` (long mode with paging, several CPUs)
   next to today's real-mode one, timing single mechanisms - an MMIO exit,
   an APIC interrupt round trip, page faults and TLB misses, IPIs - to
-  explain and fix what the guest scripts show as slow.
+  explain and fix what the guest scripts show as slow. **Built
+  (2026-12-24):** vslbench64 (`make bench64`, bench/README.md
+  "vslbench64"), with `vslbench-host` and `bench/compare64.py`; ran under
+  vslop (built-in BIOS and OVMF) and QEMU on KVM. Still to do: runs on
+  WHP, VirtualBox, Hyper-V and real hardware, and the results published
+  here; shipping it in the release zips is the owner's call (not for now).
 
 Guest list: Windows 11 (install from ISO, Secure Boot, TPM), Windows 10,
 Ubuntu, Fedora, Debian, Alpine, FreeDOS.

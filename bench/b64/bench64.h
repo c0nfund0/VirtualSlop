@@ -86,6 +86,7 @@ int b_has_avx2fma(void);              /* AVX2 + FMA, and the OS saves ymm */
 void b_cpu_name(char *out, size_t n); /* the brand string, spaces kept */
 void b_hv_vendor(char *out, size_t n);/* leaf 0x40000000's 12 bytes, printable only */
 int b_hv_bit(void);                   /* CPUID.1:ECX[31] */
+void b_cpuid_max(uint32_t *basic, uint32_t *ext);   /* the highest leaves */
 
 /* ---- work.S ---- */
 uint64_t w_alu(uint64_t n);

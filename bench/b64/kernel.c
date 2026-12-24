@@ -436,8 +436,9 @@ static double tsc_measure(int ms)
 {
     if (pm_port) {
         uint32_t want = (uint32_t)(3579545ULL * (uint64_t)ms / 1000), p0 = pm_read(), p1;
-        uint64_t t0 = rdtsc(), t1;
-        do { p1 = pm_read(); t1 = rdtsc(); } while (((p1 - p0) & pm_mask) < want);
+        uint64_t t0 = rdtsc(), t1, lim = t0 + 30000000000ULL;   /* a timer that never ticks */
+        do { p1 = pm_read(); t1 = rdtsc(); } while (((p1 - p0) & pm_mask) < want && t1 < lim);
+        if (t1 >= lim) return 0;
         return (double)(t1 - t0) * 3579545.0 / (double)((p1 - p0) & pm_mask);
     }
     uint32_t cnt = (uint32_t)(1193182ULL * (uint64_t)ms / 1000);
@@ -457,6 +458,12 @@ static void tsc_calibrate(void)
     double v[3];
     tsc_ref = pm_port ? "acpi-pm-timer" : "pit";
     for (int i = 0; i < 3; i++) v[i] = tsc_measure(pm_port ? 100 : 50);
+    if (pm_port && (v[0] == 0 || v[1] == 0 || v[2] == 0)) {
+        kprintf("the ACPI PM timer does not tick: calibrating with the PIT\n");
+        pm_port = 0;
+        tsc_ref = "pit";
+        for (int i = 0; i < 3; i++) v[i] = tsc_measure(50);
+    }
     /* median of three */
     double a = v[0], b = v[1], c = v[2], m = a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b));
     if (m < 1e8) die("could not calibrate the TSC");
@@ -796,6 +803,9 @@ void kmain(struct bootinfo *in)
     b_env("cpus", "%d", nrun);
     b_env("cpus_found", "%d", ncpu_found);
     b_env("cpu", "%s", cpu);
+    uint32_t lb, le;
+    b_cpuid_max(&lb, &le);
+    b_env("cpuid_max", "%x %x", lb, le);
     b_env("hv_bit", "%d", b_hv_bit());
     b_env("hv_vendor", "%s", hv);
     b_env("tsc_mhz", "%.3f", tsc_hz / 1e6);
