@@ -2050,7 +2050,7 @@ static void kdb_start(void)
     if (kdb_wake_fd < 0 || pthread_create(&th, NULL, kdb_thread, NULL)) {
         /* no thread: nothing may be armed, or notifies would wait forever */
         vlog(LOG_WARN, "doorbells: cannot start their thread; queue notifies exit to vslop as before");
-        doorbell_platform(NULL);
+        doorbell_shutdown();   /* disarms whatever vm_create() armed */
         return;
     }
     pthread_detach(th);
