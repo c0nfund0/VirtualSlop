@@ -19,9 +19,10 @@ builds for Linux on KVM.
 > [!NOTE]
 > **This project is developed entirely by AI.** The code, tests and
 > documentation are written by Claude, an Anthropic model, working as coding
-> agents. Every change runs `make test` (unit tests, fuzz reproducers and
-> real Linux guests under KVM) and CI, and Windows builds are run on a
-> Windows host before each release. No human has reviewed the code line by
+> agents. Every pull request runs, in CI, the tests that cover what it
+> changes (unit tests, fuzz reproducers and real Linux guests under KVM);
+> the whole `make test` suite runs nightly and before each release, and
+> Windows builds are run on a Windows host before each release. No human has reviewed the code line by
 > line. vslop is not at 1.0 yet: test it before you trust it with data you
 > care about, and read [Security](#security) before running guests you do
 > not trust.
@@ -33,7 +34,13 @@ which runs poorly once the Windows hypervisor is active, and keeping that off
 is increasingly impractical: WSL2, Docker Desktop and Windows security
 features all turn it on. vslop is built on the Windows hypervisor instead,
 so there is nothing to conflict with, and it needs no kernel driver of its
-own. It runs VirtualBox VM disks and snapshots as they are.
+own (only bridged networking uses the TAP-Windows adapter driver). It runs
+VirtualBox VM disks and snapshots as they are.
+
+It is one program with no installer: the 0.6.0 Windows zip is 14 MB, and
+`vslop.exe`, with 3D and the TPM built in, is 19 MB. It is free and open
+source (GPL-3.0-or-later) and runs on every Windows edition, Home
+included.
 
 <p align="center">
   <img src="docs/assets/vslop-manager.png" width="640"
@@ -95,8 +102,8 @@ true` (or `gfx.webrender.software = true`).
 [latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
 and unpack it into a folder of its own. It holds `vslop.exe`,
 `vslop-manager.exe`, `vslop-agent.exe`, the UEFI firmware (OVMF),
-`vslop-tools.iso` (the guest tools disc) and `bootdemo.img` (a test
-floppy). The programs are not code-signed yet, so Windows SmartScreen may
+`vslop-tools.iso` (the guest tools disc), `bootdemo.img` (a test
+floppy) and `vslbench.img` (a benchmark floppy, [bench/README.md](bench/README.md)). The programs are not code-signed yet, so Windows SmartScreen may
 warn on the first start ("More info", "Run anyway").
 
 **3. Create a VM.** Start `vslop-manager.exe` (double-clicking `vslop.exe`
