@@ -28,6 +28,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   its memory twice and tried to upload 3D contents for it from no buffer
   (found by fuzzing; a damaged or crafted snapshot file). Each resource is
   now made once, and only the 3D part's resources get 3D contents.
+- NVMe (`-hd-bus nvme`) together with the virtio keyboard and tablet
+  (`-virtio-input`, also on with `-profile secure`): both were PCI device
+  00:10.0, so the guest saw the keyboard and no NVMe disk. With NVMe the
+  virtio keyboard is now at 00:19.0; every other configuration keeps its
+  PCI addresses. A machine snapshot taken with both does not load (it had
+  no working disk). vslop now stops with an error instead of ever putting
+  two devices at one PCI address.
 
 ## [0.6.0] - 2026-12-24
 

@@ -21,6 +21,13 @@ PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device,
                          uint32_t class_rev, uint8_t header_type)
 {
     if (pci_nfns >= (int)(sizeof pci_fns / sizeof pci_fns[0])) die("too many PCI functions");
+    /* two functions at one address: the guest would see only the first
+     * (pci_find()), so a slot clash between devices is a bug, never silent */
+    for (int i = 0; i < pci_nfns; i++)
+        if (pci_fns[i].dev == dev && pci_fns[i].fn == fn)
+            die("PCI %02x.%x: two devices at one address (%04X:%04X and %04X:%04X) - a vslop bug, please report it",
+                dev, fn, pci_fns[i].cfg[0] | pci_fns[i].cfg[1] << 8, pci_fns[i].cfg[2] | pci_fns[i].cfg[3] << 8, vendor, device);
+    if (dev > 31 || fn > 7) die("PCI %02x.%x: no such address", dev, fn);
     PciFn *f = &pci_fns[pci_nfns++];
     memset(f, 0, sizeof *f);
     f->dev = dev; f->fn = fn;
