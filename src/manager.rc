@@ -27,7 +27,7 @@ BEGIN
     LTEXT           "", IDC_STATUS, 7, 326, 586, 10, SS_NOPREFIX | SS_ENDELLIPSIS
 END
 
-IDD_NEW DIALOGEX 0, 0, 300, 286
+IDD_NEW DIALOGEX 0, 0, 300, 296
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "New VM"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -36,27 +36,28 @@ BEGIN
     EDITTEXT        IDC_NAME, 72, 7, 221, 13, ES_AUTOHSCROLL
     LTEXT           "&Type:", -1, 7, 27, 60, 8
     COMBOBOX        IDC_OS, 72, 25, 221, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Disk", -1, 7, 44, 286, 106
+    GROUPBOX        "Disk", -1, 7, 44, 286, 116
     AUTORADIOBUTTON "&Create a new disk of", IDC_DISK_NEW, 14, 57, 90, 10, WS_GROUP | WS_TABSTOP
-    AUTORADIOBUTTON "Use an &existing disk (.img, .vdi, .vbox):", IDC_DISK_OLD, 14, 73, 170, 10
-    AUTORADIOBUTTON "No dis&k", IDC_DISK_NONE, 14, 100, 90, 10
+    AUTORADIOBUTTON "Use an &existing disk (.img, .vdi, .vbox):", IDC_DISK_OLD, 14, 83, 170, 10
+    AUTORADIOBUTTON "No dis&k", IDC_DISK_NONE, 14, 110, 90, 10
     EDITTEXT        IDC_DISK_GB, 106, 55, 36, 13, ES_NUMBER | WS_GROUP
-    LTEXT           "GB (sparse: it grows as the guest writes)", -1, 146, 57, 142, 8
-    EDITTEXT        IDC_DISK_PATH, 24, 85, 206, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "&Browse...", IDC_DISK_BROWSE, 234, 84, 52, 14
-    AUTORADIOBUTTON "Keep in current &location", IDC_DISK_KEEP, 24, 113, 130, 10, WS_GROUP
-    AUTORADIOBUTTON "&Move into this VM's folder", IDC_DISK_MOVE, 158, 113, 128, 10
-    LTEXT           "", IDC_DISK_MOVE_WHY, 24, 125, 262, 18, SS_NOPREFIX
-    LTEXT           "Install &ISO (optional):", -1, 7, 158, 200, 8
-    EDITTEXT        IDC_ISO, 7, 169, 230, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Bro&wse...", IDC_ISO_BROWSE, 241, 168, 52, 14
-    LTEXT           "&UEFI firmware, needed by Windows 11 and Linux:", -1, 7, 190, 280, 8
-    EDITTEXT        IDC_OVMF, 7, 201, 230, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Brow&se...", IDC_OVMF_BROWSE, 241, 200, 52, 14
-    AUTOCHECKBOX    "Secure &Boot (OVMF_VARS_4M.ms.fd beside the manager)", IDC_SECUREBOOT, 7, 218, 286, 10
-    LTEXT           "", IDC_OVMF_HELP, 7, 231, 286, 26, SS_NOPREFIX
-    DEFPUSHBUTTON   "Create", IDOK, 187, 265, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 243, 265, 50, 14
+    LTEXT           "GB (it grows as the guest writes)", -1, 146, 57, 142, 8
+    LTEXT           "", IDC_DISK_SPARSE, 24, 70, 262, 8, SS_NOPREFIX
+    EDITTEXT        IDC_DISK_PATH, 24, 95, 206, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Browse...", IDC_DISK_BROWSE, 234, 94, 52, 14
+    AUTORADIOBUTTON "Keep in current &location", IDC_DISK_KEEP, 24, 123, 130, 10, WS_GROUP
+    AUTORADIOBUTTON "&Move into this VM's folder", IDC_DISK_MOVE, 158, 123, 128, 10
+    LTEXT           "", IDC_DISK_MOVE_WHY, 24, 135, 262, 18, SS_NOPREFIX
+    LTEXT           "Install &ISO (optional):", -1, 7, 168, 200, 8
+    EDITTEXT        IDC_ISO, 7, 179, 230, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Bro&wse...", IDC_ISO_BROWSE, 241, 178, 52, 14
+    LTEXT           "&UEFI firmware, needed by Windows 11 and Linux:", -1, 7, 200, 280, 8
+    EDITTEXT        IDC_OVMF, 7, 211, 230, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Brow&se...", IDC_OVMF_BROWSE, 241, 210, 52, 14
+    AUTOCHECKBOX    "Secure &Boot (OVMF_VARS_4M.ms.fd beside the manager)", IDC_SECUREBOOT, 7, 228, 286, 10
+    LTEXT           "", IDC_OVMF_HELP, 7, 241, 286, 26, SS_NOPREFIX
+    DEFPUSHBUTTON   "Create", IDOK, 187, 275, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 243, 275, 50, 14
 END
 
 IDD_SETTINGS DIALOGEX 0, 0, 430, 290
@@ -447,6 +448,17 @@ BEGIN
     LTEXT           "", IDC_CL_STATUS, 7, 109, 266, 16, SS_NOPREFIX
     DEFPUSHBUTTON   "Clone", IDOK, 167, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 129, 50, 14
+END
+
+/* a vslop.exe command at work (manager_job_win.h, 0.6.1) */
+IDD_JOB DIALOGEX 0, 0, 240, 62
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
+CAPTION "VirtualSlop"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_JOB_TEXT, 7, 7, 226, 16, SS_NOPREFIX
+    CONTROL         "", IDC_JOB_BAR, "msctls_progress32", PBS_MARQUEE | WS_BORDER, 7, 26, 226, 10
+    PUSHBUTTON      "Cancel", IDCANCEL, 183, 42, 50, 14
 END
 
 /* Show command line (manager_cmdline_win.h, 0.6) */

@@ -274,3 +274,9 @@
 #define IDC_CMD_NOTE    1994
 #define IDC_CMD_COPY    1995
 #define IDC_CMD_INTRO   1996
+/* 0.6.1: vslop.exe commands off the UI thread (manager_job_win.h), New VM's
+ * note on a drive without sparse files */
+#define IDD_JOB         118
+#define IDC_JOB_TEXT    1997
+#define IDC_JOB_BAR     1998
+#define IDC_DISK_SPARSE 1999

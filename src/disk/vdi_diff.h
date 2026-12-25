@@ -43,6 +43,13 @@ int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[1
  * zeros), for vslop clone's copies (disk_copy.h). */
 #define VDI_MAX_BLOCKS (16u << 20)   /* 16 TB in 1 MB blocks */
 int vdi_create_dynamic(const char *path, uint64_t size, const uint8_t uuid[16], char *err, size_t errn);
+/* vslop -create NAME.vdi MB (both builds): 1 when name ends in .vdi (any
+ * case), and vdi_create_blank() makes it - a dynamic VDI of mb MB (1 MB to
+ * 16 TB) with a new UUID. Its file is a few hundred KB whatever the size:
+ * the way to a growing disk on a drive without sparse files (exFAT, FAT32),
+ * where a raw image of that size is written out in full. 1 = made. */
+int vdi_is_name(const char *name);
+int vdi_create_blank(const char *path, long long mb, char *err, size_t errn);
 /* The UUID and modification UUID of an open VDI (what a child records). */
 int vdi_ids(HostFile f, uint8_t uuid[16], uint8_t modify[16], uint64_t *size, char *err, size_t errn);
 /* Point the open differencing image f at another parent, flushed. */

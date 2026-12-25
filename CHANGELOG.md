@@ -25,8 +25,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
   comparison page has a 64-bit benchmark against VMware Workstation and
   QEMU, the download sizes of each, and what vslop does that the others
   do not.
+- vslop-manager's New VM makes the disk as a growing `disk.vdi` when the
+  library's drive has no sparse files (exFAT, FAT32: most USB disks), and
+  says so under the size; a sparse `disk.img` elsewhere, as before.
+  Settings > Create disk does the same. `vslop -create NAME.vdi MB` makes
+  a growing VDI image from the command line.
 
 ### Fixed
+- vslop-manager no longer freezes while a disk is made or resized: New
+  VM, Create disk and Size... run vslop on a worker thread behind a small
+  window with a bar and Cancel (which stops it and removes what was
+  begun). A 30 GB disk on an exFAT USB drive took minutes with the window
+  not drawing.
 - `-gpu3d on`: Firefox's GPU renderer (WebRender) drew no text in Linux
   guests with Mesa's virgl driver (Ubuntu 22.04's Firefox, among others).
   Its text shader picks a glyph's size with an integer select, which the
