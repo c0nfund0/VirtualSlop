@@ -88,6 +88,7 @@ static const CfgOpt cfg_opts[] = {
     { "host-key", CFG_VALUE },   /* since 0.4.3 */
     { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
+    { "x2apic", CFG_FLAG },   /* since 0.7 */
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
     { "agent", CFG_ONOFF },  { "rng", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },

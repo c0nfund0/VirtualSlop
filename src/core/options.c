@@ -141,6 +141,11 @@ const OptDef opts_machine[] = {
           "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"),
     OPT_F("-noapic", &vm_opts.noapic, 1,
           "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"),
+    OPT_F("-x2apic", &vm_opts.x2apic, 1,
+          WL("  -x2apic   the local APICs offer x2APIC mode (MSR access: cheaper interrupts\n"
+             "            and IPIs for a guest that turns it on). Off by default; needs the APIC\n",
+             "  -x2apic   the local APICs offer x2APIC mode (MSR access) to the guest.\n"
+             "            Off by default; needs the APIC\n")),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
     OPT_V("-mem-pages", opt_mem_pages, "-mem-pages: small, large or auto",
@@ -385,6 +390,7 @@ static void noapic_firmware(void)
 }
 static void opts_together(void)
 {
+    if (vm_opts.x2apic && vm_opts.noapic) die("-x2apic and -noapic: x2APIC is a mode of the local APIC (leave out one of them)");
     nested_default();
     noapic_firmware();
 }
