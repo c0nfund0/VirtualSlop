@@ -21,6 +21,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   overview page, instead of per-feature test logs; progress.html points
   there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
   running, bridged networking, speed limits).
+- Every page of the documentation checked against the code; the
+  comparison page has a 64-bit benchmark against VMware Workstation and
+  QEMU, the download sizes of each, and what vslop does that the others
+  do not.
 
 ## [0.6.0] - 2026-12-24
 
