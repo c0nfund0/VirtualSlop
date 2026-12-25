@@ -37,7 +37,7 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own (only bridged networking uses the TAP-Windows adapter driver). It runs
 VirtualBox VM disks and snapshots as they are.
 
-It is one program with no installer: the 0.6.0 Windows zip is 14 MB, and
+It is one program with no installer: the 0.6.1 Windows zip is 14 MB, and
 `vslop.exe`, with 3D and the TPM built in, is 19 MB. It is free and open
 source (GPL-3.0-or-later) and runs on every Windows edition, Home
 included.
