@@ -279,7 +279,7 @@ vslop-manager:
   (as `sandbox` is), never refused. A file in a format above what it
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
-  `hyperv`, `mem-pages`, `virtio-blk-empty`, `nofast`, `gditext`,
+  `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
   `accel`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;

@@ -24,6 +24,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `VSLOP_DEBUG=doorbells` tries virtio queue notifies that do not stop the
   guest (WHP doorbells, KVM ioeventfd; an experiment, slower under KVM)
   (docs/USAGE.md "Measuring exits").
+- `-x2apic` (off by default): the local APICs offer x2APIC mode, so a
+  guest that turns it on sends IPIs and ends interrupts through MSRs, which
+  the hypervisor answers more cheaply than memory-mapped APIC registers.
+- Port 80h writes and ACPI PM timer reads are answered without the device
+  lock and go straight back into the guest (`VSLOP_DEBUG=noquickio` turns
+  this off); `VSLOP_DEBUG=exits` now splits each exit's cost into vslop's
+  handler, the way back into the guest and the hypervisor's own time.
+- Windows: guest RAM in normal pages now starts on a 2 MB boundary, so the
+  hypervisor can map it with 2 MB entries (`VSLOP_DEBUG=noalign2m`: as
+  before).
 - Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
   through Mesa's virgl driver): the snapshot holds the guest's GL state and
   its 3D textures and buffers, and a load makes them again, so the desktop
