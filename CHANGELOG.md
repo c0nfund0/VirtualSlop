@@ -65,6 +65,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   on every CPU, under vslop, VirtualBox, Hyper-V, QEMU or real hardware;
   `vslbench-host` runs the same CPU and memory tests on the host, and
   `bench/compare64.py` puts the results side by side (bench/README.md).
+- vslbench64 network tests: the benchmark OS drives an e1000/e1000e or
+  virtio-net card itself and measures ping, UDP round trip, send and
+  receive rates through the VM's NAT against `vslbench-host -net-server`;
+  vslbench-host measures the same over 127.0.0.1 as the baseline.
 
 ### Fixed
 - `vslop show NAME` no longer prints a `token=` that manager.cfg's extra

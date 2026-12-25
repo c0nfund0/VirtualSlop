@@ -267,6 +267,12 @@ version of this section). Not part of `make all` or the release zips
 | int3 | ns | a breakpoint exception and IRET |
 | cr3_write, invlpg | ns | reloading CR3 / INVLPG of one page |
 | smp_alu_N, smp_read_N | Mop/s, MB/s | int_alu and a 16 MB read per CPU, on 1, 2, 4, ... and all CPUs at once (the total) |
+| net_ping_gw | us | ICMP echo to the NAT's gateway, round trip (answered by the VM program's NAT itself) |
+| net_udp_rtt | us | a 64-byte UDP echo with `vslbench-host -net-server`, round trip |
+| net_udp_tx_pps | pkt/s | 64-byte datagrams to the server, as many as arrive there, per second |
+| net_udp_tx_mbps | Mbit/s | the same with 1400-byte datagrams (payload bytes counted at the server) |
+| net_udp_rx_mbps | Mbit/s | the server sends 1400-byte datagrams for the test's time; what the guest receives |
+| net_doorbell | ns | one write of the card's transmit doorbell (TDT / virtio notify) with nothing queued: the cost of one exit to the card's emulation |
 
 The pure CPU tests (int_alu to crc32c, the smp_alu_N) should match the
 host: a hardware-assisted VM runs that code natively, so a difference
@@ -275,6 +281,84 @@ tests show nested paging (tlb_4k). The exit tests are where VM programs
 differ by large factors, depending on where each exit is answered: in the
 hypervisor, in a host kernel module, or in a user-mode program such as
 vslop.
+
+### The network tests
+
+The benchmark OS drives the VM's network card itself, polling (no
+interrupts; receiving costs no exit, sending one doorbell write per
+frame, as a driver without batching):
+
+- Intel e1000 family, legacy descriptors: 82540EM (8086:100E: VirtualBox
+  "Intel PRO/1000 MT Desktop", QEMU `e1000`), 82545EM (100F: VMware
+  `e1000`, VirtualBox "MT Server"), 82543GC (1004: VirtualBox "T Server"),
+  82574L (10D3: vslop's `model=e1000e`, VMware `e1000e`, QEMU `e1000e`);
+- virtio-net, modern (1AF4:1041: vslop's default card, QEMU) and legacy
+  (1AF4:1000 without virtio 1 capabilities: VirtualBox "Paravirtualized
+  Network").
+
+Anything else (VMware's vmxnet3, Hyper-V's synthetic or legacy adapter,
+real hardware's other cards) reports `n/a no supported NIC`; the other
+tests are unaffected. The card, address and server appear as `net_nic`,
+`net_ip`, `net_server` env lines.
+
+The guest gets its address by DHCP from the NAT (10.0.2.15 in vslop, QEMU
+and VirtualBox; 192.168.x.128 and up in VMware; 10.0.2.15/24 with gateway
+10.0.2.2 if nobody answers) and looks for the server with a HELLO to the
+gateway, the DHCP server, .1 and .2 of its subnet and 192.0.2.1; the
+first that answers is used. If none does, the server tests report
+`n/a no server` and net_ping_gw and net_doorbell still run.
+
+The server, on the host (Linux or Windows):
+
+    vslbench-host -net-server            (UDP 5201 on 127.0.0.1)
+
+It prints a line per guest and per test and runs until Ctrl+C. It
+listens on 127.0.0.1 only, which is where vslop, QEMU and VirtualBox NAT
+send the guest's 10.0.2.2. Windows asks no firewall question for that.
+How each VM program reaches it:
+
+- **vslop:** `-net user,redirect=192.0.2.1:5201-5201` (the guest's
+  datagrams to 192.0.2.1:5201 go to this computer's 127.0.0.1:5201, and
+  the guest reaches nothing else here), or `-net user,restrict=hostonly`
+  (10.0.2.2 is 127.0.0.1, as is everything listening there). Default
+  card virtio-net; `,model=e1000e` for the e1000e.
+- **QEMU:** `-nic user,model=e1000` (or `e1000e`, `virtio-net-pci`):
+  10.0.2.2 is 127.0.0.1 by default.
+- **VirtualBox:** Network, Attached to NAT, Adapter Type "Intel PRO/1000
+  MT Desktop" or "Paravirtualized Network (virtio-net)". Since 6.1.28
+  10.0.2.2 reaches 127.0.0.1 only after
+  `VBoxManage modifyvm VMNAME --nat-localhostreachable1 on` (VM powered off).
+- **VMware Workstation:** Network Adapter NAT. VMware's NAT does not
+  forward to 127.0.0.1; the guest reaches the host's VMnet8 adapter
+  directly instead (the `.1` of the VMnet8 subnet, `ipconfig` shows it as
+  "VMware Network Adapter VMnet8"). Start the server on that address and
+  name the subnet whose guests may use it:
+
+      vslbench-host -net-server -bind 192.168.80.1 -allow 192.168.80.0/24
+
+  Windows Firewall asks once whether vslbench-host may communicate: the
+  VMnet8 network is usually "Public", so tick "Public networks" (or allow
+  it in Windows Defender Firewall, "Allow an app"). Without -allow a bound
+  address is refused, 0.0.0.0 always. The card: the VM's `.vmx` file,
+  `ethernet0.virtualDev = "e1000"` (82545EM, VMware's default for "Other
+  64-bit") or `"e1000e"`; not `vmxnet3`.
+
+The host's own run (`vslbench-host > host.txt`) measures the same UDP
+tests over 127.0.0.1 against a server thread of its own: compare64.py
+then shows each VM's net rows against that loopback baseline (`-nonet`
+leaves them out).
+
+The protocol (`bench/b64/netproto.h`): a HELLO gets a random cookie for
+the sender's address and port; every other request must carry it. No
+answer is larger than its request except the receive test's stream,
+which needs the cookie, so a forged source address cannot aim the server
+at a third party.
+
+Reading the net rows: through a NAT every datagram passes a user-mode
+program on the host (vslop, QEMU's slirp, VirtualBox's NAT, VMware's
+vmnat), so these numbers are mostly that program's speed, plus the
+card's exit cost (net_doorbell). One run of each in a nested development
+VM, 0.15 s per test, is not a measurement; the owner's Windows runs are.
 
 ### The results block
 
@@ -300,8 +384,11 @@ table at the end.
 - **vslop:** with the built-in BIOS COM1 is on stderr, with `-bios` it is
   on stdout (a firmware's console). Windows, from `cmd.exe`:
 
-      vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 2> vslop-bios.txt
-      vslop -bios OVMF.fd -cdrom vslbench64.iso -m 2048 -smp 4 > vslop-uefi.txt
+      vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 2> vslop-bios.txt
+      vslop -bios OVMF.fd -cdrom vslbench64.iso -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 > vslop-uefi.txt
+
+  (`-net ...` for the network tests, with `vslbench-host -net-server`
+  running; without a card they report n/a.)
 
   Close the window when the screen says "Done.". vslop also writes one
   line per unclaimed memory read (the `mmio_hole_rd` test; it stops after
@@ -324,6 +411,11 @@ table at the end.
   image" mode) and boot it, legacy or UEFI (Secure Boot off). Results on
   the screen (and COM1 if the machine has one). After "Done.", S powers
   off and R restarts (PS/2 keyboard only).
+- **VMware Workstation:** a new VM, "I will install the operating system
+  later", Other / Other 64-bit, 2048 MB; CD/DVD: the ISO; Add... Serial
+  Port, "Use output file" (e.g. `C:\bench\vmware.txt`); Network Adapter:
+  NAT. Options, Advanced, Firmware type: BIOS or UEFI (Secure Boot off).
+  For the network tests see "The network tests" above.
 - **The host:** `vslbench-host > host.txt` (`-quick`: 0.2 s per test;
   `-t SECONDS`; `-cpus N`). Same CPU and memory tests on every CPU; of the
   mechanisms only CPUID, RDTSC and a page fault (pf_os) are reachable from
@@ -371,7 +463,18 @@ itself a vslop guest on the owner's Windows/WHP laptop, Intel Core i5-8250U,
   clock check stayed within 12 ms over 70-95 s, and compare64.py read
   every file.
 
-Not run yet: vslop on WHP, VirtualBox, Hyper-V (Gen 1 or Gen 2), real
+Network tests (2026-12-25, same machine, quick build): vslop on KVM with
+virtio-net and e1000e, BIOS and OVMF, through `redirect=` and through
+`restrict=hostonly`; QEMU 6.2 with KVM: e1000, e1000e, virtio-net
+transitional (modern and, with `disable-modern=on`, legacy) and modern
+only, BIOS and OVMF; a build that maps every card through the window
+above the identity map; no card (n/a no supported NIC); no server (n/a no
+server). In this nested VM QEMU's modern virtio-net needs
+`ioeventfd=off`: with it the notify write comes back as #UD (probably KVM here
+trusts an instruction length the outer hypervisor does not fill in);
+legacy virtio and the e1000s are not affected.
+
+Not run yet: vslop on WHP, VirtualBox, VMware, Hyper-V (Gen 1 or Gen 2), real
 hardware, and vslbench-host.exe on real Windows.
 
 No performance figures are quoted here yet. In the nested development VM,
