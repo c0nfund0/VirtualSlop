@@ -15,6 +15,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- The website and README: one feature list (with the version each feature
+  arrived in and Windows/Linux availability) and one roadmap on the
+  overview page, instead of per-feature test logs; progress.html points
+  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
+  running, bridged networking, speed limits).
+
+## [0.6.0] - 2026-12-24
+
 ### Added
 - Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
   through Mesa's virgl driver): the snapshot holds the guest's GL state and
@@ -59,13 +68,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   drivers and OVMF boots from. TRIM, write zeroes and flushes reach the
   image; a full or pulled host drive pauses the machine as with SATA;
   machine snapshots include it.
-
-### Changed
-- The website and README: one feature list (with the version each feature
-  arrived in and Windows/Linux availability) and one roadmap on the
-  overview page, instead of per-feature test logs; progress.html points
-  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
-  running, bridged networking, speed limits).
 
 ### Fixed
 - UEFI (OVMF) no longer places 64-bit PCI device memory above RAM (at
@@ -1047,7 +1049,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
 [0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
 [0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
