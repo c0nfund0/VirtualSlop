@@ -96,6 +96,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   lack the disks, and a Save snapshot of a VM started from its folder names
   the live snapshot it took instead of a file that was never written.
 
+### Known issues
+- Windows 11's installer stops after "Press any key to boot from CD"
+  unless Hyper-V enlightenments are on (vslop-manager: Settings, System;
+  `-hyperv`); Windows 10 is not affected. Snapshots are not possible
+  while enlightenments are on. Being investigated.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added
