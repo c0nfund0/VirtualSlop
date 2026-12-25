@@ -32,6 +32,8 @@ VER=$(lock virglrenderer 2)
 rm -rf "$W"
 mkdir -p "$W" "$P/include" "$P/lib"
 SRC=$(tools/fetch_pinned.sh virglrenderer "$W")/
+# vslop's fixes to its source (each verified to apply): tools/patch_virgl.py
+python3 tools/patch_virgl.py "$SRC"
 
 meson setup "$W/build" "$SRC" --prefix="$W/inst" -Dvenus=false -Dplatforms=[] \
     -Dtests=false -Dfuzzer=false -Dvideo=false -Dtracing=none \
