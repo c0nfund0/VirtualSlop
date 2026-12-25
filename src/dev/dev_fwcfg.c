@@ -153,6 +153,12 @@ void fwcfg_reset(void)
         memcpy(e820[ne], &h[0], 8); memcpy(e820[ne] + 8, &h[1], 8); memcpy(e820[ne] + 16, &h[2], 4); ne++;
     }
     fwcfg_file("etc/e820", e820, (uint32_t)(ne * 20));
+    /* OVMF: no 64-bit PCI aperture. Otherwise it places 64-bit BARs above
+     * RAM (at 32 GB), outside the only window the ACPI tables' _CRS
+     * declares (32-bit, below 4 GB), and the guest has to move them
+     * (Linux: "can't claim; no compatible bridge window"). vslop's BARs
+     * total tens of MB; the 32-bit window holds them (docs/Q35_STUDY.md). */
+    fwcfg_file("opt/ovmf/X-PciMmio64Mb", "0", 1);
     acpi_fwcfg_files(fwcfg_file);
     smbios_fwcfg_files(fwcfg_file);
     tpm_fwcfg_files(fwcfg_file);

@@ -340,7 +340,7 @@ shows.
   unless the VM's settings allow it (from 0.6.0: the owner deferred it,
   2026-12-24).
 - Investigate the Q35/PCIe chipset for future passthrough and hot-plug
-  (from 0.6.0).
+  (from 0.6.0). Studied: see docs/Q35_STUDY.md.
 - With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
   (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
   found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
