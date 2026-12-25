@@ -35,6 +35,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   PCI addresses. A machine snapshot taken with both does not load (it had
   no working disk). vslop now stops with an error instead of ever putting
   two devices at one PCI address.
+- Wrong texts: vslop-manager's network page said there are no bridged
+  networks (there are since 0.6, and internal networks since 0.4); the
+  Snapshots toolbar tip and the Take dialog said the VM must be powered
+  off (Take and Restore work while it runs, with its running state). The
+  VM window's Load snapshot... now says that only `-snapdir` snapshot files
+  lack the disks, and a Save snapshot of a VM started from its folder names
+  the live snapshot it took instead of a file that was never written.
 
 ## [0.6.0] - 2026-12-24
 

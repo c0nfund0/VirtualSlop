@@ -136,10 +136,12 @@ pause mark and "Press HOST+P to resume" below it (0.5).
 The menu bar:
 
 - **Machine**: Pause, Reset... (asks), Press the power button, Power off...
-  (asks: like pulling the plug), Save snapshot / Load snapshot... (into and
-  from the `-snapdir` folder, default the working folder; loading asks, and
-  reminds that disk contents are not part of a snapshot), Close... (the
-  close dialog).
+  (asks: like pulling the plug), Save snapshot / Load snapshot... (a VM
+  started from its folder, `-config`, with a disk it writes: live snapshots
+  in that folder, its disks included, listed by name; otherwise files in
+  the `-snapdir` folder, default the working folder, which hold no disk
+  contents - loading one asks, and reminds of that), Close... (the close
+  dialog).
 - **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, the typing
   layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
 - **Devices**: USB devices (this computer's USB devices: tick = in this
