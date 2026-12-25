@@ -17,8 +17,9 @@
     <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
     <nav class="site-nav" aria-label="Site">
       <a href="index.html">Overview</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#roadmap">Roadmap</a>
       <a href="guide.html">Guide</a>
-      <a href="progress.html">Progress</a>
       <a href="how-it-works.html">How it works</a>
       <a href="compare.html" aria-current="page">Compare</a>
       <a href="security.html">Security lessons</a>
@@ -60,7 +61,7 @@
         <span class="tag">Read this first</span>
         <p>vslop is young and developed entirely by AI; no human has reviewed its code line by line, and it is not
           yet a boundary for hostile guests (<a href="index.html#security">security</a>). All vslop numbers here come
-          from one Windows host: runs on the project's test bench. Written 2026-12-16, updated 2026-12-19; prices and terms of other products change.</p>
+          from one Windows host; prices and terms of other products change.</p>
       </div>
     </div>
 
@@ -76,17 +77,15 @@
       <tbody>
         <tr><th>Host</th><td class="num">2.5 Gbps</td><td class="num">2.2 Gbps</td></tr>
         <tr><th>vslop, Windows 11 guest <span class="sub">fast.com</span></th><td class="num">1.4&ndash;1.7 Gbps <span class="sub">peaks 2.6</span></td><td class="num">300&ndash;430 Mbps <span class="sub">before the sender thread</span></td></tr>
-        <tr><th>vslop, Windows 11 guest <span class="sub">test bench</span></th><td class="num">1.3&ndash;1.9 Gbps <span class="sub">ten 1 GB files in a row</span></td><td class="num">1.3&ndash;1.5 Gbps <span class="sub">at vslop's NAT</span></td></tr>
+        <tr><th>vslop, Windows 11 guest <span class="sub">1 GB downloads</span></th><td class="num">1.3&ndash;1.9 Gbps <span class="sub">ten 1 GB files in a row</span></td><td class="num">1.3&ndash;1.5 Gbps <span class="sub">at vslop's NAT</span></td></tr>
         <tr><th>VirtualBox, turtle mode</th><td class="num">15 Mbps</td><td class="num">not measured</td></tr>
       </tbody>
     </table></div>
-    <p>fast.com, several runs (2026-12-17; the first measurement was 1.1 Gbps / 310 Mbps). Upload was
-      then vslop's weak side (14&ndash;20% of the host): each 16 KB packet costs about 7 exits to vslop, half of
-      each spent in Microsoft's instruction emulator, and the guest also waited for the host's send. Since then
-      the host send runs on a thread of its own. Test bench (2026-12-17, same host): download is PowerShell's
-      <code>Invoke-WebRequest</code> of a 1 GB file, ten times in a row, after a fix for a download that could
-      stall for good; upload is what vslop's NAT counted while the guest sent (about 168&ndash;191 MB/s to the
-      host). fast.com has not been re-run since the sender thread. The
+    <p>fast.com, several runs. Upload was then vslop's weak side: each 16 KB packet costs about 7 exits to vslop,
+      half of each spent in Microsoft's instruction emulator, and the guest also waited for the host's send; the
+      host send now runs on a thread of its own. The second row: download is PowerShell's
+      <code>Invoke-WebRequest</code> of a 1 GB file, ten times in a row; upload is what vslop's NAT counted while
+      the guest sent (about 168&ndash;191 MB/s to the host). The
       <a href="#bench">real-mode benchmark</a> below gives a mixed picture: with A20 on, turtle-mode
       VirtualBox runs plain CPU work as fast as vslop; vslop is far faster at emulated hardware (19&times; BIOS
       text, 420&times; video memory, 35&times; floppy reads) but 20&times; slower at port I/O, because each exit
@@ -124,7 +123,7 @@
         </tbody>
       </table>
     </div>
-    <p class="small dim">2026-12-15, one Windows machine, one run of each. The first vslop column and both
+    <p class="small dim">One Windows machine, one run of each. The first vslop column and both
       VirtualBox columns are benchmark version 2, run back to back; the fast-path column is the same benchmark
       after the BIOS key poll was moved into the guest (<code>src/bios/bios_fast.S</code>). vslop has no A20 gate,
       so its two passes are the same thing; the as-booted pass is shown. Full tables, screenshots and method:
@@ -180,7 +179,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Personal</th><th>Commercial</th><th>Windows edition</th><th>Licence</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Free</td><td>Free</td><td>Any with WHP <span class="sub">Home: not verified</span></td><td>GPL-3.0+, open source</td></tr>
+        <tr><th>vslop</th><td>Free</td><td>Free</td><td>Any, Home included</td><td>GPL-3.0+, open source</td></tr>
         <tr><th>QEMU + WHPX</th><td>Free</td><td>Free</td><td>Any with WHP</td><td>GPL-2.0, open source</td></tr>
         <tr><th>VMware Workstation Pro</th><td>Free</td><td>Free since March 2025 [5]</td><td>Any</td><td>Closed source; no support for free users, Broadcom account to download</td></tr>
         <tr><th>VirtualBox</th><td>Free</td><td>Base package free; Extension Pack paid, min. 100 users, price not published [6]</td><td>Any</td><td>Base GPLv3; Extension Pack proprietary. vTPM, Secure Boot and USB 2/3 are in the free base since 7.0 [7]</td></tr>
@@ -194,7 +193,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Speed, hypervisor on</th><th>Windows 11 guest</th><th>USB</th><th>3D</th><th>Snapshots</th><th>Ease of use</th><th>Maturity</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 and Secure Boot; 23H2 installed; 2 CPUs (Windows 11 Home sees 2 cores)</td><td>Emulated xHCI tablet and keyboard; no passthrough</td><td>None</td><td>Its own: save/load of a running machine (tried with Linux guests; disk contents not held). Runs VirtualBox VMs with their snapshot chains: the current state, or an older snapshot with writes kept in memory</td><td>Command line, config files; a VM manager window (new, not yet run on Windows)</td><td>Young (0.1), one owner and an agent-run test bench</td></tr>
+        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 and Secure Boot, no workarounds</td><td>xHCI tablet and keyboard; host devices over USB/IP (usbipd-win), webcams included</td><td>OpenGL for Linux guests on the host GPU (virglrenderer); none for Windows guests</td><td>Live snapshots with disks (also with 3D), disk snapshots, save state; runs VirtualBox VMs with their snapshot chains</td><td>VM manager window, command line, config files</td><td>Young (before 1.0), developed by AI</td></tr>
         <tr><th>VirtualBox 7</th><td>Often poor [1]; 15 Mbps in our test</td><td>vTPM and Secure Boot [7]</td><td>USB 2/3 [7]</td><td>Basic</td><td>Yes</td><td>Easy GUI</td><td>Mature</td></tr>
         <tr><th>VMware Workstation Pro</th><td>Slower than its native mode [10][11]; no nested virtualization</td><td>vTPM (encrypted VM) and Secure Boot [9]</td><td>Passthrough</td><td>Yes</td><td>Yes</td><td>Polished GUI</td><td>Mature</td></tr>
         <tr><th>Hyper-V</th><td>Best: it is the hypervisor</td><td>Gen 2: vTPM and Secure Boot [12]</td><td>Limited <span class="sub">not verified</span></td><td>GPU partitioning via PowerShell <span class="sub">not verified</span></td><td>Checkpoints</td><td>Dated GUI</td><td>Mature</td></tr>
@@ -204,25 +203,26 @@
       </tbody>
     </table></div>
 
-    <p>Beyond the table, on vslop (Windows, 2026-12-17):</p>
+    <p>Beyond the table, on vslop:</p>
     <ul>
       <li><strong>VirtualBox VMs with snapshots</strong> run from their own files: <code>-hda VM.vbox</code> runs the
         current state and writes only the newest differencing image; <code>-vbox-snapshot NAME</code> starts from
         an older snapshot with the guest's writes kept in RAM; an image with snapshots or clones on top is never
-        written. Verified with a real VM: three snapshots and a linked clone, disks in VirtualBox's
-        global media registry.</li>
-      <li><strong>Nested virtualization</strong> (<code>-nested</code>) works on an AMD processor with a Linux
-        guest: KVM runs inside vslop, so hypervisors (vslop itself included) can be tested in a guest. Intel, and
-        Hyper-V or WSL2 inside a Windows guest, not tried.</li>
-      <li><strong>Shared folders</strong> (<code>-share</code>, virtio-fs) work with Linux's own driver and
-        with Windows 11's (virtio-win + WinFsp, 2026-12-17).</li>
+        written.</li>
+      <li><strong>Nested virtualization</strong> (<code>-nested</code>) on Intel and AMD with a Linux guest: KVM
+        runs inside vslop, so hypervisors (vslop itself included) can be tested in a guest. Hyper-V or WSL2 inside a
+        Windows guest is not supported yet.</li>
+      <li><strong>Shared folders</strong> (<code>-share</code>, virtio-fs) with Linux's own driver and with
+        Windows' (virtio-win + WinFsp, on the guest tools disc).</li>
+      <li><strong>Networking</strong>: NAT with no admin rights, restricted and isolated modes, internal networks
+        between VMs, DNS control and packet capture, bridged networking and per-card speed limits.</li>
     </ul>
 
     <h2 id="debug">Debugging and control</h2>
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Scripting and control</th><th>Debugger</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Runs on Windows today: <code>VSLOP_DEBUG</code> traces (<code>stat</code> finds Windows bug check codes with no debugger; <code>net</code> times exits and lists connections), switchable at run time; a <code>-control</code> port (screen, text, keys, mouse, registers, memory, pause/resume, reset, power-off; confirmed from another guest), localhost only with a token; COM1 over TCP; an instance manager (<code>vslop_mgr.py</code>) that starts, drives and stops test VMs from inside a guest; <code>-nested</code> to test hypervisors in a guest</td><td>GDB stub on the control port: on Windows (2026-12-17) it connects, reads registers and memory and lists every CPU as a thread; breakpoints, single-step and watchpoints not yet tried there. WinDbg over the TCP serial port needs a pipe bridge, not written</td></tr>
+        <tr><th>vslop</th><td><code>VSLOP_DEBUG</code> traces (<code>stat</code> finds Windows bug check codes with no debugger; <code>net</code> times exits and lists connections), switchable at run time; a <code>-control</code> port (screen, text, keys, mouse, registers, memory, pause/resume, snapshots, disks, reset, power-off; a stable API since 0.4), localhost only with a token; COM1 over TCP; an instance manager (<code>vslop_mgr.py</code>) that starts, drives and stops test VMs from inside a guest; <code>-nested</code> to test hypervisors in a guest</td><td>GDB stub on the control port: registers, memory, every CPU as a thread, breakpoints, single-step and watchpoints. WinDbg over the TCP serial port needs a pipe bridge, not written</td></tr>
         <tr><th>QEMU</th><td>QMP and HMP monitors: the reference for automation</td><td>gdbstub; serial to TCP; WHPX breakpoints since 2022 [25] <span class="sub">current state not verified</span></td></tr>
         <tr><th>VirtualBox</th><td><code>VBoxManage</code> for everything</td><td>Built-in debugger and <code>debugvm</code> [16][17]; gdb provider in newer versions [18] <span class="sub">not verified in stable</span></td></tr>
         <tr><th>VMware</th><td><code>vmrun</code>: screenshots, typed keys, guest commands (most need VMware Tools) [19][20]</td><td>gdb stub [21], but <strong>not in Hyper-V mode</strong> [22]; serial to pipe</td></tr>
@@ -230,7 +230,7 @@
         <tr><th>Sandbox / WSL2</th><td><code>.wsb</code> file / <code>wsl.exe</code></td><td>None at VM level</td></tr>
       </tbody>
     </table></div>
-    <p>QEMU leads here today. With vslop's control port working on Windows (and its GDB stub partly), it is one of two options (with
+    <p>QEMU leads here. With its control port and GDB stub, vslop is one of two options (with
       QEMU) offering a guest-agent-free screen, key, register and memory interface with the hypervisor on, which
       fits automated testing. It is also new attack surface, so it stays off by default, bound to localhost,
       behind a token.</p>
@@ -245,13 +245,11 @@
 
     <h2 id="against">Why not to use it yet</h2>
     <ul>
-      <li><strong>Security:</strong> three AI-run reviews found issues including two guest-to-host escapes (fixed);
+      <li><strong>Security:</strong> AI-run reviews found issues including two guest-to-host escapes (fixed);
         some findings are still open, and there has been no human audit
         (<a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>).</li>
-      <li><strong>Maturity:</strong> version 0.2. Windows 11 runs with Secure Boot and a TPM, and the VM manager runs on Windows; background
-        VMs and the virtio drivers in a Windows guest have not yet run there; no 3D;
-        vslop's own snapshots are not yet tried with Windows guests. Testing on Windows is done by an agent-run
-        test bench that starts vslop instances on a Windows host and runs the planned guests.</li>
+      <li><strong>Maturity:</strong> not at 1.0 yet, and developed by AI. No 3D for Windows guests; the programs
+        are not code-signed and there is no installer yet (<a href="index.html#roadmap">roadmap</a>).</li>
       <li><strong>The gap is largely covered already:</strong> VMware Workstation Pro is free for everyone and
         runs on WHP with far more features; Hyper-V is free on Pro; QEMU with WHPX covers the open-source case.
         What vslop adds is free and open for any use, a small codebase, and (in our runs) far better
@@ -260,16 +258,15 @@
 
     <h2 id="niche">Where vslop could be best</h2>
     <ol>
-      <li>The free, open-source VM for Windows (Home included, if WHP is available there) with the hypervisor
+      <li>The free, open-source VM for Windows (Home included) with the hypervisor
         on: VirtualBox is slow there, VMware is closed and unsupported, Hyper-V needs Pro, QEMU is hard to use.</li>
-      <li>A scriptable test and debugging VM with the hypervisor on: the control port, serial over TCP and the
-        instance manager already run on Windows and drive this project's own tests; GDB breakpoints are next.
-        With <code>-nested</code> (AMD so far) it also hosts hypervisor development in a Linux guest.</li>
+      <li>A scriptable test and debugging VM with the hypervisor on: the control port, serial over TCP, the GDB
+        stub and the instance manager drive this project's own tests. With <code>-nested</code> it also hosts
+        hypervisor development in a Linux guest.</li>
       <li>A VM you can change by reading the code; teaching and research.</li>
     </ol>
-    <p>What it needs, in order: security hardening; reliability on more hosts with repeated measurements; exit
-      cost; usability (the VM manager window and clipboard both ways proven on Windows, snapshots with Windows
-      guests); Intel nested virtualization.</p>
+    <p>What it needs, in order: an independent security review; reliability on more hosts with repeated
+      measurements; exit cost; signed programs and an installer.</p>
 
     <h2 id="sources">Sources</h2>
     <ol>
@@ -299,7 +296,7 @@
       <li><a href="https://learn.microsoft.com/en-sg/WINDOWS-HARDWARE/DRIVERS/debugger/setting-up-network-debugging-of-a-virtual-machine-host">Microsoft: KDNET for VMs</a></li>
       <li><a href="https://qemu.googlesource.com/qemu/+/d7482ffe9756919531307330fd1c6dbec66e8c32">QEMU commit: WHPX breakpoints and stepping</a></li>
     </ol>
-    <div class="note"><span class="tag">Not verified</span><p>Whether WHP can be enabled on Windows Home; Hyper-V GPU and USB details; QEMU's
+    <div class="note"><span class="tag">Not verified</span><p>Hyper-V GPU and USB details; QEMU's
       TPM, USB and graphics on Windows hosts; VirtualBox 3D under the hypervisor; the Extension Pack's price;
       WSL2 licence details.</p></div>
 
@@ -308,7 +305,7 @@
 
 <footer class="site-foot">
   <div class="shell">
-    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+    <p>VirtualSlop / <span class="mono">vslop</span>. Feature list last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
     <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-3.0-or-later.
       Static page: no trackers, no external resources.</p>

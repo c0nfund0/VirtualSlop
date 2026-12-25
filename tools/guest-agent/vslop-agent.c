@@ -415,11 +415,16 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!agp_parse_hello(b, n, &ver, &caps, nm)) return;
         if (!ag.hello) say("connected to %s (protocol %u, caps %u)", nm, ver, (unsigned)caps);
         ag.hello = 1; ag.hcaps = caps;
+        /* Only a hello that asks for one is answered (the host started
+         * again: a snapshot load). Answering every hello made a loop with
+         * hosts that answer every hello too (0.5.1, Linux agent). Over the
+         * pipe the service answers the host's request itself. */
+        if ((agp_g16(b + 2) & AGP_HELLO_REQUEST)
 #ifdef _WIN32
-        /* over the pipe the service answers the host's hello request itself */
-        if ((agp_g16(b + 2) & AGP_HELLO_REQUEST) && !(g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE))
+            && !(g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE)
 #endif
-            send_hello();   /* the host started again (a snapshot load) */
+            )
+            send_hello();
         break; }
     case AGP_CLIP_TEXT:
         if (ag.no_clip || n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;

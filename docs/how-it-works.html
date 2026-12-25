@@ -17,8 +17,9 @@
     <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
     <nav class="site-nav" aria-label="Site">
       <a href="index.html">Overview</a>
+      <a href="index.html#features">Features</a>
+      <a href="index.html#roadmap">Roadmap</a>
       <a href="guide.html">Guide</a>
-      <a href="progress.html">Progress</a>
       <a href="how-it-works.html" aria-current="page">How it works</a>
       <a href="compare.html">Compare</a>
       <a href="security.html">Security lessons</a>
@@ -57,10 +58,9 @@
         running example.</p>
       <div class="note">
         <span class="tag">About this page</span>
-        <p>Wherever this page says what <code>vslop</code> does, it means what its source code does; the
-          <a href="progress.html">progress page</a> says what has been run, and where. Status badges on this page
-          are read live from the same data. Like the rest of the project, the page is written by AI: treat it as a
-          careful explanation, not a reference.</p>
+        <p>Wherever this page says what <code>vslop</code> does, it means what its source code does; what it
+          offers is in the <a href="index.html#features">feature list</a>. Like the rest of the project, the page
+          is written by AI: treat it as a careful explanation, not a reference.</p>
       </div>
     </div>
 
@@ -176,10 +176,10 @@
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p><code>vm_create()</code> in <code>vslop.c</code> is the first three steps in a dozen lines: one
-          partition, <code>ProcessorCount = 1</code>, one <code>WHvMapGpaRange</code> call for all of RAM, one
-          virtual processor. The code is organised around this split. Everything that is "the PC" lives in
-          <code>vslop_core.h</code> and calls no host or hypervisor API; a platform file supplies a dozen
+        <p><code>vm_create()</code> in <code>vslop.c</code> does the first three steps: one
+          partition, <code>ProcessorCount</code> set from <code>-smp</code>, <code>WHvMapGpaRange</code> for guest
+          RAM, one virtual processor per CPU. The code is organised around this split. Everything that is "the PC" lives in
+          <code>src/core/</code>, <code>src/dev/</code> and <code>src/bios/</code> and calls no hypervisor API; a platform file supplies a dozen
           small functions such as <code>vm_create()</code>, <code>regs_get()</code> and
           <code>hv_intr_inject()</code>. <code>vslop.c</code> implements them on WHP and
           <code>vslop_kvm.c</code> on KVM, which is what lets the same machine be tested on Linux.
@@ -328,19 +328,16 @@
         <code>handle_io()</code> in <code>vslop.c</code> does. KVM completes the instruction on the VMM's
         behalf, and depending on the kernel version and code path RIP may or may not have moved yet when the
         exit is reported, so the KVM layer in <code>vslop_kvm.c</code> avoids relying on it and always writes
-        an explicit RIP for BIOS traps. The same question for <code>hlt</code> on WHP is one of this
-        project's open items: the draft carries a workaround in case RIP is reported at the halt rather than
-        after it.</p>
+        an explicit RIP for BIOS traps.</p>
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p>On Windows the process has three threads. The main thread owns the window, input and rendering.
-          <code>vcpu_thread</code> runs the loop above. <code>timer_thread</code> queues the 18.2&nbsp;Hz BIOS
-          timer tick and flushes mouse movement roughly a hundred times a second. Threads that need the vCPU's
-          attention call <code>kick()</code>, which sets an event and calls
-          <code>WHvCancelRunVirtualProcessor</code>, producing the Canceled exit. Shared state is guarded by a
-          single critical section. The KVM build is single-threaded instead: a 5&nbsp;ms interval timer
-          interrupts <code>KVM_RUN</code> so the loop can poll the clock and the terminal.</p>
+        <p>On Windows the main thread owns the window, input and rendering. <code>vcpu_thread</code> runs the
+          loop above for the first virtual CPU (with the BIOS, the PIC and the timers), and each further CPU has a
+          thread of its own. <code>timer_thread</code> drives the timers and the window's repaints. Threads that
+          need a vCPU's attention call <code>kick()</code>, which sets an event and calls
+          <code>WHvCancelRunVirtualProcessor</code>, producing the Canceled exit. The KVM build has the same shape:
+          a thread per CPU, and a signal that takes a CPU out of <code>KVM_RUN</code> when it is needed.</p>
       </div>
     </section>
 
@@ -375,14 +372,14 @@
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p>Guest RAM is one flat block (<code>-m MB</code>, 32&nbsp;MB by default), allocated with
-          <code>VirtualAlloc</code> on Windows and mapped at guest-physical 0 with read, write and execute
-          permission. There is no ROM: the BIOS area at
-          <code>F0000</code> is ordinary RAM that the host fills in. Video memory at <code>A0000</code> and
-          <code>B8000</code> is also plain RAM, so a guest writing to the text screen causes no exit at all;
-          the window thread simply reads those bytes when it repaints. Any access beyond the end of RAM is
-          reported as a memory-access exit and stops the VM with a message, because MMIO dispatch is a
-          Stage&nbsp;3 item: <span data-status-ref="3.mmio"></span></p>
+        <p>Guest RAM (<code>-m MB</code>) is allocated with <code>VirtualAlloc</code> on Windows (in 2&nbsp;MB
+          pages with <code>-mem-pages large</code>) and mapped into the guest with read, write and execute
+          permission, with a hole below 4&nbsp;GB for devices. With the built-in BIOS, the BIOS area at
+          <code>F0000</code> is ordinary RAM that the host fills in; with UEFI the firmware is a flash device.
+          Text-mode video memory at <code>B8000</code> is plain RAM, so a guest writing to the text screen causes
+          no exit at all; the window thread reads those bytes when it repaints. Accesses to device registers
+          arrive as memory-access exits and go to the device that registered that range with
+          <code>bus_add_mmio()</code>.</p>
       </div>
     </section>
 
@@ -602,8 +599,8 @@ halt:   hlt
             <text class="ts" x="42" y="553">Where vslop's built-in BIOS begins: the host performs this step itself. There is no reset vector and no POST.</text>
           </svg>
         </div>
-        <figcaption><b>Figure 3.</b> The two boot paths. The left column is what Stages 0 to 3 of the roadmap
-          deal with; the right column is Stage 4.</figcaption>
+        <figcaption><b>Figure 3.</b> The two boot paths. vslop's built-in BIOS takes the left column, for DOS
+          and old boot loaders; UEFI guests (Windows 11, modern Linux) take the right column through OVMF.</figcaption>
       </figure>
 
       <figure>
@@ -812,20 +809,19 @@ halt:   hlt
           guest has hooked it.</li>
         <li>It works only while the guest calls the BIOS. A protected-mode kernel never reaches the stubs, so
           everything in this section stops mattering the moment an operating system switches modes. That is
-          why the roadmap replaces the built-in BIOS with SeaBIOS in Stage&nbsp;3 and OVMF in Stage&nbsp;4.
-          Until then, a Linux kernel can be started without any BIOS at all: <code>-kernel</code> loads it
-          the way a boot loader would and hands it a serial console (Stage&nbsp;L on the progress page).</li>
+          why modern guests boot through OVMF (<code>-bios</code>) instead. A Linux kernel can also be started
+          without any firmware at all: <code>-kernel</code> loads it the way a boot loader would and hands it a
+          serial console.</li>
       </ul>
 
       <div class="note">
-        <span class="tag">How this has been tested</span>
-        <p>Everything in this section except the exit handling itself is in <code>vslop_core.h</code>, so
-          the KVM build runs the very same stubs, services and wait loop. Under KVM,
-          <code>bootdemo.img</code> prints its banner and echoes keys that are typed only after the screen
-          has gone quiet, which means the guest really does park in <code>sti; hlt</code> and is woken by an
-          injected interrupt. The WHP side - recognising the trap, moving RIP, injecting interrupts - is
-          written separately for each hypervisor; it has since run on Windows too, where the boot demo and
-          FreeDOS behave the same way.</p>
+        <span class="tag">In this project</span>
+        <p>Everything in this section except the exit handling itself is shared code (<code>src/bios/</code>),
+          so the KVM build runs the very same stubs, services and wait loop. The test boot image,
+          <code>bootdemo.img</code>, prints its banner and echoes keys typed after the screen has gone quiet,
+          which shows that the guest really parks in <code>sti; hlt</code> and is woken by an injected
+          interrupt. Recognising the trap, moving RIP and injecting interrupts are written separately for each
+          hypervisor.</p>
       </div>
     </section>
 
@@ -847,108 +843,97 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
       <p>Reads from ports nobody claimed return all ones, which is what an empty bus does on real hardware;
         writes to them are ignored. Guests routinely probe for hardware this way.</p>
 
-      <p>These are the classic devices, why guests need each, and where each stands here.</p>
+      <p>These are the classic devices, why guests need each, and what vslop does for each.</p>
 
       <div class="devices">
 
         <article class="dev">
-          <header><h3>PIC (8259A)</h3><span data-status-ref="2.pic"></span>
-            <span class="ports">ports 20h-21h, A0h-A1h</span></header>
+          <header><h3>PIC (8259A)</h3><span class="ports">ports 20h-21h, A0h-A1h</span></header>
           <p>The interrupt controller. Two chips cascaded give fifteen interrupt request lines (IRQs). It
             prioritises them, lets the OS mask individual lines, tells the CPU which vector to run, and waits
             for an end-of-interrupt command before sending another. Every OS reprograms it during boot, if
             only to turn it off in favour of the APIC.</p>
-          <p class="here"><b>Here</b> Accepts the initialisation and command sequences and reads back
-            mask, request and in-service registers. Not connected to interrupt delivery.</p>
+          <p class="here"><b>Here</b> Two cascaded 8259As with masking, priorities and end-of-interrupt, wired
+            into interrupt delivery; every ISA line also goes to the I/O APIC, which modern guests use instead.
+            PCI interrupts are routed through the PIC when the guest runs without the APIC.</p>
         </article>
 
         <article class="dev">
-          <header><h3>PIT (8254)</h3><span data-status-ref="2.pic"></span>
-            <span class="ports">ports 40h-43h, 61h</span></header>
+          <header><h3>PIT (8254)</h3><span class="ports">ports 40h-43h, 61h</span></header>
           <p>The interval timer: three counters driven by a 1.193182&nbsp;MHz clock. Channel 0 raises IRQ 0
             and is the traditional system tick (18.2&nbsp;Hz with the default divisor of 65536). Channel 2
             drives the PC speaker, gated through port <code>61h</code>. Kernels also use it as a known-rate
             reference to calibrate faster timers.</p>
           <p class="here"><b>Here</b> Counters are derived from the host's high-resolution clock, so reads
-            show real elapsed time. Modelled as free-running for every mode, which is exact for the periodic
-            modes and an approximation for the one-shot modes. Raises no IRQ.</p>
+            show real elapsed time. Channel 0 raises IRQ 0; port <code>61h</code> gates channel 2.</p>
         </article>
 
         <article class="dev">
-          <header><h3>i8042 keyboard controller</h3><span data-status-ref="2.i8042"></span>
-            <span class="ports">ports 60h, 64h</span></header>
+          <header><h3>i8042 keyboard controller</h3><span class="ports">ports 60h, 64h</span></header>
           <p>The PS/2 controller, through which the keyboard and mouse deliver bytes (IRQ 1 and IRQ 12). For
             historical reasons it also controls the A20 line and has a pin wired to CPU reset, so operating
             systems poke it even when no PS/2 device is in use.</p>
           <p class="here"><b>Here</b> Implements the controller's own commands (self-test, command byte,
-            output port). Writing the output port with the reset bit clear triggers a machine reset. It does
-            not carry keystrokes: keys reach the guest only through the BIOS buffer, so a kernel reading scan
-            codes from port 60h would see none.</p>
+            output port) and carries keyboard and mouse bytes, so guests without USB drivers still get input.
+            Writing the output port with the reset bit clear resets the machine. With <code>-usb</code> the
+            keyboard and pointer go through the USB controller instead.</p>
         </article>
 
         <article class="dev">
-          <header><h3>CMOS / RTC (MC146818)</h3><span data-status-ref="2.cmos"></span>
-            <span class="ports">ports 70h-71h</span></header>
+          <header><h3>CMOS / RTC (MC146818)</h3><span class="ports">ports 70h-71h</span></header>
           <p>The battery-backed clock and a small block of non-volatile configuration bytes, accessed by
             writing an index to one port and reading or writing data at the next. Operating systems read the
             date and time from it at boot; firmware stores memory size and boot settings in it.</p>
           <p class="here"><b>Here</b> 128 bytes. Time fields are computed from the host clock on each read,
-            in BCD or binary and 12- or 24-hour form according to status register B. Memory-size bytes mirror
-            what the BIOS data area reports.</p>
+            in BCD or binary and 12- or 24-hour form according to status register B, in UTC or local time
+            (<code>-rtc</code>). The update, periodic and alarm interrupts reach the guest on IRQ 8.</p>
         </article>
 
         <article class="dev">
-          <header><h3>UART (16550), COM1</h3><span data-status-ref="2.uart"></span>
-            <span class="ports">ports 3F8h-3FFh</span></header>
+          <header><h3>UART (16550), COM1</h3><span class="ports">ports 3F8h-3FFh</span></header>
           <p>The serial port. It is the simplest possible output device, one register write per character,
             which makes it the standard channel for kernel logs during early boot (<code>console=ttyS0</code>
             on Linux). When a guest fails before it has a working display, the serial log is usually the only
             evidence.</p>
-          <p class="here"><b>Here</b> Bytes written to the transmit register go to the host's stderr. The
-            line-status register always says "ready to send, nothing received". No receive path and no
-            interrupts.</p>
+          <p class="here"><b>Here</b> A 16550 with transmit and receive and its interrupts. COM1 goes to the
+            terminal or, with <code>-serial tcp:</code>, to a TCP port, which makes it usable as a login shell or a
+            kernel console.</p>
         </article>
 
         <article class="dev">
-          <header><h3>VGA</h3><span data-status-ref="2.vga"></span>
-            <span class="ports">memory A0000-BFFFF, ports 3C0h-3DFh</span></header>
+          <header><h3>VGA</h3><span class="ports">memory A0000-BFFFF, ports 3C0h-3DFh</span></header>
           <p>The display adapter has two halves. The frame buffer is memory: text cells at <code>B8000</code>,
             pixels at <code>A0000</code>. The registers are ports, and control the video mode, the palette,
             the hardware cursor and the retrace status that old programs poll for timing.</p>
-          <p class="here"><b>Here</b> The memory half exists, as plain RAM that the window renders: 80&times;25
-            text and mode 13h, with mode and palette set through <code>INT 10h</code>. The register half is
-            not written, so programs that program the card directly will not work yet.</p>
+          <p class="here"><b>Here</b> Both halves: text modes and mode 13h, the registers and palette, and the
+            Bochs display extension (<code>DISPI</code>) for high resolutions, which OVMF uses. For guests with a
+            driver, virtio-gpu takes over the screen.</p>
         </article>
 
         <article class="dev">
-          <header><h3>ATA / ATAPI</h3><span data-status-ref="2.ata"></span>
-            <span class="ports">ports 1F0h-1F7h, 3F6h</span></header>
+          <header><h3>ATA / ATAPI</h3><span class="ports">ports 1F0h-1F7h, 3F6h</span></header>
           <p>The IDE disk interface. The OS writes a command and a block address to the task-file registers,
             then transfers 512-byte sectors through the data port, typically with a repeated string
             instruction (<code>rep insw</code>), and gets IRQ 14 on completion. ATAPI carries SCSI-style
             packet commands over the same interface for CD drives. Without it, a kernel that has left the
             BIOS behind has no disk.</p>
-          <p class="here"><b>Here</b> Disks are reachable only through <code>INT 13h</code>. The Windows
-            layer already handles string I/O exits (<code>io_string()</code>), which this module will
-            need.</p>
+          <p class="here"><b>Here</b> A PCI IDE controller with ATA disks and ATAPI CD drives, PIO and DMA. Modern
+            guests get AHCI (SATA), virtio-blk or NVMe instead, which need far fewer exits per request.</p>
         </article>
 
       </div>
 
       <p>Port I/O is the easy case. Devices designed after the mid-1990s mostly use memory-mapped registers,
         which arrive as memory-access exits and require decoding the faulting instruction. Windows provides a
-        companion library for exactly that, WinHvEmulation, and the roadmap adds it together with a
-        <code>bus_add_mmio()</code> registry in Stage&nbsp;3.</p>
+        companion library for exactly that, WinHvEmulation; vslop uses it, together with a
+        <code>bus_add_mmio()</code> registry that hands each access to the device owning that range.</p>
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p>The Stage 2 modules were written ahead of the roadmap's order, so each one claims only ports that
-          nothing used before and leaves the BIOS-driven paths alone. Their register logic was checked by
-          writing each state machine a second time in Python and testing that
-          (<code>test_pic_pit.py</code>, <code>test_cmos.py</code>, <code>test_i8042.py</code>,
-          <code>test_uart.py</code>). According to the project notes this caught a wrong default value in the
-          i8042 output port that would have reported the reset line as asserted at every start. The models
-          check the design; they do not run the C code.</p>
+        <p>Each device is a file in <code>src/dev/</code> that registers its ports and memory ranges and keeps
+          its own state, which it can also write into a snapshot and read back. Everything a guest can reach
+          through these registers is untrusted input: lengths and indexes are checked before use, and every
+          device model is fuzzed in CI (<a href="security.html">security lessons</a>).</p>
       </div>
     </section>
 
@@ -978,11 +963,9 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
           if all is clear the first queued vector is written into
           <code>WHvRegisterPendingInterruption</code>, and otherwise an interrupt-window notification is
           requested. On KVM the same three operations are <code>ready_for_interrupt_injection</code>,
-          <code>KVM_INTERRUPT</code> and <code>request_interrupt_window</code>. There is no interrupt
-          controller in this path and no end-of-interrupt handshake: the timer queues vector
-          <code>08h</code>, the mouse queues <code>74h</code>, wake-ups use <code>7Fh</code>. The WHP half is
-          the part of the project most likely to hide a silent bug; see the
-          <a href="progress.html#h-issues">open issues</a>.</p>
+          <code>KVM_INTERRUPT</code> and <code>request_interrupt_window</code>. That path serves the PIC; with the
+          APIC on, the local APICs are emulated by the hypervisor (WHP's xAPIC mode, KVM's in-kernel local APIC)
+          and vslop's I/O APIC asks them to deliver each interrupt.</p>
       </div>
 
       <h3>Which vector: the PIC</h3>
@@ -1018,10 +1001,10 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
         job on WHP.</p>
 
       <div class="note">
-        <span class="tag">Roadmap</span>
-        <p>Wiring the drafted PIC into real delivery is the unfinished half of the Stage 2 PIC item
-          (<span data-status-ref="2.pic"></span>). Local APIC and I/O APIC are Stage 3:
-          <span data-status-ref="3.lapic"></span></p>
+        <span class="tag">In this project</span>
+        <p>The PIC (<code>pic_pit.c</code>) and the I/O APIC (<code>dev_ioapic.c</code>) are vslop's; the local
+          APICs are the hypervisor's. On KVM this is the "split irqchip". PCI devices use MSI where the guest
+          enables it, and the PCI interrupt lines otherwise.</p>
       </div>
     </section>
 
@@ -1087,16 +1070,14 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p>The roadmap orders this work by dependency. Stage 3 (<span data-status-ref="stage:3"></span>)
-          adds MMIO dispatch, the APICs and SeaBIOS, aiming at a Linux text console. Stage 4
-          (<span data-status-ref="stage:4"></span>) adds OVMF, ACPI, PCI and virtio, aiming at Linux and
-          Windows 10 installers, using an OVMF build with Secure Boot support from the start. Stage 4b
-          (<span data-status-ref="stage:4b"></span>) is Windows 11. Its TPM (<code>-tpm FILE</code>) embeds
-          libtpms, the TCG reference implementation packaged as a library (the one QEMU's swtpm uses), and
-          vslop writes only the Command Response Buffer (CRB) register interface, the ACPI <code>TPM2</code>
-          table and DSDT device around it, and keeps the TPM's permanent state in the file. So far it has
-          been checked by a unit test that plays the guest driver, not yet by a guest. WHP does not expose Hyper-V's own virtual TPM, so there is nothing to borrow from
-          the host. Multiple vCPUs are currently listed under "Later".</p>
+        <p>vslop supplies each of these: ACPI tables and SMBIOS built to match the machine, a PCI bus with
+          configuration space, virtio devices (disk, network, display, input, shared folders, entropy) next to
+          emulated ones that Windows drives without extra drivers (AHCI, NVMe, Intel e1000e), OVMF as the UEFI
+          firmware with its variables in a file, and a TPM 2.0 (<code>-tpm FILE</code>) that embeds libtpms, the
+          TCG reference implementation packaged as a library (the one QEMU's swtpm uses). vslop writes only the
+          Command Response Buffer (CRB) register interface, the ACPI <code>TPM2</code> table and DSDT device around
+          it, and keeps the TPM's permanent state in the file. WHP does not expose Hyper-V's own virtual TPM, so
+          there is nothing to borrow from the host.</p>
       </div>
     </section>
 
@@ -1129,7 +1110,7 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
 
 <footer class="site-foot">
   <div class="shell">
-    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+    <p>VirtualSlop / <span class="mono">vslop</span>. Feature list last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
     <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-3.0-or-later.
       Static page: no trackers, no external resources.</p>
