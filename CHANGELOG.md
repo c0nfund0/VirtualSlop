@@ -15,22 +15,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
-### Changed
-- The website and README: one feature list (with the version each feature
-  arrived in and Windows/Linux availability) and one roadmap on the
-  overview page, instead of per-feature test logs; progress.html points
-  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
-  running, bridged networking, speed limits).
-
-### Fixed
-- A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
-  renderer does not have made that resource in the renderer twice, counted
-  its memory twice and tried to upload 3D contents for it from no buffer
-  (found by fuzzing; a damaged or crafted snapshot file). Each resource is
-  now made once, and only the 3D part's resources get 3D contents.
-
-## [0.6.0] - 2026-12-24
-
 ### Added
 - Fewer and cheaper exits to vslop (Windows): port I/O on every CPU and
   the common device memory accesses (MOV, MOVZX, MOVSX in 32- and 64-bit
@@ -55,6 +39,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - Windows: guest RAM in normal pages now starts on a 2 MB boundary, so the
   hypervisor can map it with 2 MB entries (`VSLOP_DEBUG=noalign2m`: as
   before).
+
+### Changed
+- The website and README: one feature list (with the version each feature
+  arrived in and Windows/Linux availability) and one roadmap on the
+  overview page, instead of per-feature test logs; progress.html points
+  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
+  running, bridged networking, speed limits).
+
+### Fixed
+- A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
+  renderer does not have made that resource in the renderer twice, counted
+  its memory twice and tried to upload 3D contents for it from no buffer
+  (found by fuzzing; a damaged or crafted snapshot file). Each resource is
+  now made once, and only the 3D part's resources get 3D contents.
+
+## [0.6.0] - 2026-12-24
+
+### Added
 - Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
   through Mesa's virgl driver): the snapshot holds the guest's GL state and
   its 3D textures and buffers, and a load makes them again, so the desktop
