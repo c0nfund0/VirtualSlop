@@ -3261,7 +3261,8 @@ static void win_snap_done(HWND h, WinSnapJob *j)
     } else if (j->ok || !strstr(j->msg, "partly loaded")) {
         if (!j->was) ctl_pause_set(0, NULL);   /* a part-loaded machine stays stopped */
     }
-    if (j->ok && j->kind == WSJ_SAVE) {
+    if (j->ok && j->kind == WSJ_SAVE && cfg_file && drive_writable(0)) win_note("%s", j->msg);   /* a live snapshot in the VM's folder */
+    else if (j->ok && j->kind == WSJ_SAVE) {
         char where[800];
         win_snap_where(j->name, where, sizeof where);
         win_note("snapshot saved: %s", where);
@@ -3495,8 +3496,9 @@ static void win_snap_load(HWND h)
     _snwprintf(head, MAX_PATH + 39, L"Load the snapshot %ls?", base);
     head[MAX_PATH + 39] = 0;
     if (!vmwin_ask(h, head, L"The machine goes back to the moment it was saved; what it is doing now is lost.\n\n"
-                            L"Disk contents are not part of a snapshot: load one only while the disks are as they "
-                            L"were when it was saved, or the guest's file systems may be damaged.", L"&Load"))
+                            L"A snapshot file in this folder holds no disk contents (only a VM started from its "
+                            L"folder with a disk keeps its disks in its snapshots): load one only while the disks "
+                            L"are as they were when it was saved, or the guest's file systems may be damaged.", L"&Load"))
         return;
     char name[MAX_PATH * 3];
     if (!WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof name, NULL, NULL)) return;

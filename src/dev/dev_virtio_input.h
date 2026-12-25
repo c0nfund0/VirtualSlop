@@ -59,6 +59,13 @@
 #include "core/base.h"
 #include "core/snap_fmt.h"
 
+/* PCI device numbers. The keyboard's 10h is NVMe's too (NVME_SLOT, -hd-bus
+ * nvme): with NVMe it moves to 19h, a number no other device takes in any
+ * configuration (see dev_pci.h's list); without NVMe it stays at 10h, so a
+ * machine (and its snapshots, Windows' driver bindings) keeps its layout. */
+#define VIN_SLOT_KBD      0x10
+#define VIN_SLOT_KBD_NVME 0x19
+#define VIN_SLOT_TAB      0x11
 #define VIN_PENDING 256u           /* events waiting per device (a power of two) */
 
 extern int g_vinput;               /* -virtio-input: the two devices exist */
