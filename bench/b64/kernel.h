@@ -50,7 +50,9 @@ struct frame {
 static inline uint8_t inb(uint16_t p) { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
 static inline uint32_t inl(uint16_t p) { uint32_t v; __asm__ volatile("inl %1, %0" : "=a"(v) : "Nd"(p)); return v; }
 static inline void outb(uint16_t p, uint8_t v) { __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(p)); }
+static inline uint16_t inw(uint16_t p) { uint16_t v; __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(p)); return v; }
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0, %1" : : "a"(v), "Nd"(p)); }
+static inline void outl(uint16_t p, uint32_t v) { __asm__ volatile("outl %0, %1" : : "a"(v), "Nd"(p)); }
 static inline uint64_t rdtsc(void) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return ((uint64_t)hi << 32) | lo; }
 static inline uint64_t rdmsr(uint32_t m) { uint32_t lo, hi; __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(m)); return ((uint64_t)hi << 32) | lo; }
 static inline void wrmsr(uint32_t m, uint64_t v) { __asm__ volatile("wrmsr" : : "c"(m), "a"((uint32_t)v), "d"((uint32_t)(v >> 32))); }
@@ -109,8 +111,19 @@ int ap_count(void);                     /* APs that started */
 void ap_wake_all(void);                 /* a wake-up IPI to every AP (after HLT idling) */
 void kprintf(const char *fmt, ...) B_PRINTF(1, 2);
 void *kmemset(void *d, int c, size_t n);
+void *memcpy(void *d, const void *s, size_t n);
+void delay_us(uint64_t us);
+/* Device registers at physical `phys`: an uncached mapping, the identity
+ * map's own below its limit, else a window above 1 TB; NULL if out of room. */
+void *mmio_map(uint64_t phys, uint64_t len);
+/* Memory for the rest of the run (a NIC's rings and buffers), zeroed,
+ * 4 KB aligned, physical = virtual; taken off the top of the test memory. */
+void *kalloc_keep(uint64_t bytes);
 
 /* ---- vmtests.c ---- */
 void run_vm_tests(void);
+
+/* ---- net.c ---- */
+void run_net_tests(void);
 
 #endif /* VSLBENCH64_KERNEL_H */

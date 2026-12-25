@@ -423,6 +423,50 @@ void *bp_mem(uint64_t bytes, int pages4k)
     return p;
 }
 void bp_mem_reset(void) { arena_cur = arena_lo; p4k_cur = 0; }
+
+void *kalloc_keep(uint64_t bytes)
+{
+    bytes = (bytes + 4095) & ~4095ULL;
+    if (arena_hi - arena_lo < bytes + (256ULL << 20)) return 0;   /* the tests keep 256 MB */
+    arena_hi -= bytes;
+    if (arena_cur > arena_hi) arena_cur = arena_hi;
+    return kmemset((void *)(uintptr_t)arena_hi, 0, bytes);
+}
+
+/* device memory: uncached (PCD|PWT); beyond the identity map in a 1 GB
+ * window at PML4 entry 2 (entry 1 stays empty for the page-fault test) */
+static uint64_t mmio_pdpt[512] __attribute__((aligned(4096)));
+static uint64_t mmio_pd[512] __attribute__((aligned(4096)));
+static unsigned mmio_used;
+#define MMIO_WIN (2ULL << 39)
+
+void *mmio_map(uint64_t phys, uint64_t len)
+{
+    if (!len || len > (256ULL << 20) || phys >= (1ULL << 46)) return 0;
+    uint64_t lo = phys & ~0x1FFFFFULL, hi = (phys + len + 0x1FFFFF) & ~0x1FFFFFULL;
+    void *r;
+#ifndef B64_TEST_MMIO_WINDOW            /* a test build maps every device through the window */
+    if (hi <= map_limit) {
+#else
+    if (0) {
+#endif
+        for (uint64_t a = lo; a < hi; a += 0x200000) {
+            uint64_t *e = &pd[a >> 30][(a >> 21) & 511];
+            if (*e & 0x80) *e |= 0x18;
+        }
+        r = (void *)(uintptr_t)phys;
+    } else {
+        uint64_t n = (hi - lo) >> 21;
+        if (n > 512 - mmio_used) return 0;
+        mmio_pdpt[0] = (uint64_t)(uintptr_t)mmio_pd | 3;
+        pml4[2] = (uint64_t)(uintptr_t)mmio_pdpt | 3;
+        for (uint64_t i = 0; i < n; i++) mmio_pd[mmio_used + i] = (lo + (i << 21)) | 0x9B;   /* 2 MB, uncached */
+        r = (void *)(uintptr_t)(MMIO_WIN + ((uint64_t)mmio_used << 21) + (phys - lo));
+        mmio_used += (unsigned)n;
+    }
+    __asm__ volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
+    return r;
+}
 int bp_mem_bigpages(void) { return 1; }
 
 /* ------------------------------------------------------------ time */
@@ -472,7 +516,6 @@ static void tsc_calibrate(void)
     tsc0 = rdtsc();
 }
 
-void delay_us(uint64_t us);
 void delay_us(uint64_t us)
 {
     uint64_t e = rdtsc() + (uint64_t)((double)us * tsc_hz / 1e6);
@@ -790,6 +833,7 @@ void kmain(struct bootinfo *in)
     b_run_common();
     run_vm_tests();
     b_run_smp();
+    run_net_tests();
 
     int rtc1 = rtc0 >= 0 ? rtc_edge(&rtc_t1) : -1;
     double drift = 0, span = 0;
