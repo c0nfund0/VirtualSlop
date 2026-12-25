@@ -57,6 +57,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   a growing VDI image from the command line.
 
 ### Fixed
+- Windows 11 (24H2, 26H2) starts its installer on an Intel host without
+  Hyper-V enlightenments. It used to stop right after "Press any key to
+  boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
+  now says the APIC timer always runs (ARAT), which Windows 11 on Intel
+  needs before it uses that timer as its clock
+  (`src/core/cpu_timer.h`). Not in 0.6.1.
 - A snapshot that cannot be taken at all (Hyper-V enlightenments on, a
   device that cannot be saved) is refused at once from the VM window's
   Machine menu, Save state and the control port's `snapshot take` /
