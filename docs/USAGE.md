@@ -223,7 +223,7 @@ snapshots, screenshots and recording, the update check. (The script-driven
    remains available for Settings and VirtualBox import.
 2. **New...**: a name, the type (Windows 11, Linux (UEFI), Other (BIOS),
    or Linux with the secure profile), a new disk (size
-   in GB; a sparse file) or an existing `.img`/`.vdi`/`.vbox`, and an install
+   in GB; it grows as the guest writes) or an existing `.img`/`.vdi`/`.vbox`, and an install
    ISO. With an existing disk, choose **Keep in current location** (the
    default: vm.cfg names the file where it is) or **Move into this VM's
    folder** (a rename on the same drive - nothing is copied; the disk's
@@ -245,6 +245,13 @@ snapshots, screenshots and recording, the update check. (The script-driven
    when possible, and a file that cannot be moved back is named in the
    message with where it stayed. **Import** > VirtualBox is unchanged: it
    always uses the disks where they are.
+   The new disk is `disk.img`, a sparse raw image, where the library's
+   drive has sparse files (NTFS), and `disk.vdi`, a growing VDI image,
+   where it has none (exFAT, FAT32: most USB disks, where a raw image
+   would be written out in full) - the dialog says so under the size. The
+   disk is made in a small window with a bar and **Cancel** (which stops
+   `vslop -create` and removes the new folder); the main window keeps
+   drawing meanwhile. **Size...** in Settings works the same way.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
    is like pulling the plug: shut the guest down from inside first (or use
@@ -304,7 +311,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
-| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
 | Sound | the HD Audio card |
@@ -668,7 +675,7 @@ is made, in [docs/RELEASING.md](RELEASING.md).
     vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
     vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
     vslop -config vm.cfg [more options]
-    vslop -create disk.img SIZE_MB
+    vslop -create disk.img|disk.vdi SIZE_MB
     vslop -compact disk.img|disk.vdi
     vslop -resize disk.img|disk.vdi SIZE
 
@@ -763,7 +770,7 @@ to turn each off.
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
 | `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
 | `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
-| `-create`  | Make a blank disk image and exit |
+| `-create FILE SIZE_MB` | Make a blank disk image and exit. `disk.img`: a raw image, sparse where the drive has sparse files (NTFS, ext4); on a drive without them (exFAT, FAT32: most USB disks) Windows writes the whole size out, which takes minutes for tens of GB - vslop says so first. `disk.vdi` (a name ending in `.vdi`): a growing (dynamic) VDI image, a few hundred KB at once on any drive, 1 MB to 16 TB; it snapshots, clones, resizes and compacts as any VDI. vslop-manager's New VM picks `disk.vdi` by itself when the library's drive has no sparse files |
 | `-resize IMAGE SIZE` | Make a disk image larger (SIZE in MB, or `40G`, `1T`), then exit (see "Disk space" below). Never smaller. The VM must not be running |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |

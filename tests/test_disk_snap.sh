@@ -8,7 +8,8 @@
 #     -keep, delete a leaf, a current one (merge) and the first one (merge
 #     into the raw base); every state read back against a model file; the
 #     base ends byte-identical to the last state, Snapshots/ empty.
-#  2. VDI base (qemu-img's): the same, then qemu-img check and compare.
+#  2. VDI base (qemu-img's, and an empty one from vslop -create NAME.vdi):
+#     the same, then qemu-img check and compare.
 #  3. crash safety: take, restore, restore -keep and delete each stopped
 #     before every one of their file changes; each time the VM's current
 #     state must read as before (or, for restore, as the snapshot), repair
@@ -59,10 +60,11 @@ marker=imported/Snapshots/resume-1-{11111111-2222-3333-4444-555555555555}.state
 touch "$marker"
 qn $T cold imported/vm.cfg
 grep -q 'cannot use vslop snapshots or saved state' log && [ -f "$marker" ] || fail ".vbox interrupted resume"
-mkvm() {   # mkvm DIR raw|vdi
+mkvm() {   # mkvm DIR raw|vdi|created (created: an empty disk.vdi from vslop -create)
     rm -rf $1; mkdir -p $1
     head -c 8M /dev/urandom >$1/base.raw
-    if [ $2 = vdi ]; then qemu-img convert -f raw -O vdi $1/base.raw $1/disk.vdi; D=disk.vdi; else cp $1/base.raw $1/disk.img; D=disk.img; fi
+    if [ $2 = created ]; then truncate -s 0 $1/base.raw; truncate -s 8M $1/base.raw; q $T create $1/disk.vdi 8; D=disk.vdi
+    elif [ $2 = vdi ]; then qemu-img convert -f raw -O vdi $1/base.raw $1/disk.vdi; D=disk.vdi; else cp $1/base.raw $1/disk.img; D=disk.img; fi
     printf 'format = 2\nname = t\ndisk = %s,bus=ahci\ndisk = cd.iso,media=cdrom\n' $D >$1/vm.cfg
     cp $1/base.raw $1/m0; rm $1/base.raw
 }
@@ -83,8 +85,8 @@ delete_all() {   # every snapshot, leaves first: the base must end as the curren
 }
 
 # ---------------------------------------------------------------- 1, 2
-for kind in raw vdi; do
-    [ $kind = vdi ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, VDI base skipped"; continue; }
+for kind in raw vdi created; do
+    [ $kind != raw ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, VDI base skipped"; continue; }
     V=vm-$kind
     mkvm $V $kind
     q $T snap $V take S1 -note 'first\nsecond line'
@@ -119,8 +121,22 @@ for kind in raw vdi; do
         qemu-img check -q -f vdi $V/disk.vdi || fail "qemu-img check of the merged VDI"
         qemu-img compare -q -f vdi -F raw $V/disk.vdi $V/m3 || fail "qemu-img compare of the merged VDI"
     fi
-    [ -w $V/${D:-disk.img} ] || [ $kind = vdi ] || fail "the base stayed read-only"
+    [ -w $V/${D:-disk.img} ] || [ $kind != raw ] || fail "the base stayed read-only"
 done
+# vslop -create NAME.vdi (0.6.1): an empty dynamic VDI qemu-img reads as
+# zeros, grown by -resize; refusals for a size out of range or a name taken
+qemu-img compare -q -f vdi -F raw vm-created/disk.vdi vm-created/m3 || fail "the created VDI after its snapshots"
+q $T resize vm-created/disk.vdi 64M
+qemu-img check -q -f vdi vm-created/disk.vdi || fail "qemu-img check of the created VDI after -resize"
+mkdir -p cr; q $T create cr/new.vdi 30720
+[ "$(stat -c %s cr/new.vdi)" -lt 200000 ] || fail "a 30 GB VDI from -create is not small"
+qemu-img info cr/new.vdi | grep -q "virtual size: 30 GiB" || fail "-create NAME.vdi: size"
+qemu-img check -q cr/new.vdi || fail "-create NAME.vdi: qemu-img check"
+qn $T create cr/new.vdi 8
+qn $T create cr/zero.vdi 0
+qn $T create cr/huge.vdi 99999999
+[ ! -e cr/zero.vdi ] && [ ! -e cr/huge.vdi ] || fail "-create: a refused size left a file"
+rm -rf cr
 
 # ---------------------------------------------------------------- 3
 mkvm tpl raw
@@ -561,4 +577,4 @@ rm -rf $L
 lnk="linked clones (records keep the snapshot and its ancestors from delete and restore, stale ones ignored, 12 bad files refused, the clone's base kept)"
 
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"
+echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw, VDI and vslop -create VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI; the created one resized, size limits refused), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"

@@ -1258,7 +1258,18 @@ static DWORD WINAPI rc_limit(LPVOID h)
     CloseHandle((HANDLE)h);
     return 0;
 }
-static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn)
+/* Cancel for a command run off the UI thread (manager_job_win.h): the
+ * child is stopped at once, before or after it started; proc is the
+ * running child, both under cs */
+typedef struct { CRITICAL_SECTION cs; HANDLE proc; int cancel; } RcCancel;
+static void rc_cancel(RcCancel *c)
+{
+    EnterCriticalSection(&c->cs);
+    c->cancel = 1;
+    if (c->proc) TerminateProcess(c->proc, 1223);   /* ERROR_CANCELLED */
+    LeaveCriticalSection(&c->cs);
+}
+static long rc_run(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn, RcCancel *c)
 {
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     HANDLE rd, wr;
@@ -1278,6 +1289,12 @@ static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t 
         return -1;
     }
     CloseHandle(wr);
+    if (c) {
+        EnterCriticalSection(&c->cs);
+        if (c->cancel) TerminateProcess(pi.hProcess, 1223);
+        else c->proc = pi.hProcess;
+        LeaveCriticalSection(&c->cs);
+    }
     HANDLE lim = NULL;
     if (g_selftest) {
         HANDLE dup;
@@ -1309,11 +1326,61 @@ static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t 
             g_st_fail++;
         }
     }
+    if (c) {
+        EnterCriticalSection(&c->cs);
+        c->proc = NULL;
+        LeaveCriticalSection(&c->cs);
+    }
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return (long)code;
 }
+static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn) { return rc_run(exe, cmd, out, outn, NULL); }
 static long run_capture(wchar_t *cmd, char *out, size_t outn) { return run_capture_exe(g_vslop, cmd, out, outn); }
+#include "manager_job_win.h"   /* the same off the UI thread, with a progress window and Cancel (0.6.1) */
+
+/* 1 = the drive that holds path (a file or folder; the nearest folder that
+ * exists counts) has sparse files, so vslop -create's raw image takes no
+ * space and no time. The volume of the folder itself (GetVolumePathNameW),
+ * not its drive letter: a folder may be another drive's mount point.
+ * fs: the file system's name ("NTFS", "exFAT"), "" when not known. 0 = no
+ * sparse files: New VM then makes a growing VDI, which is quick everywhere
+ * (a raw image on exFAT is written out in full: minutes for 30 GB, owner
+ * 2026-12-25). -1 = not known (Windows does not say): a raw image as
+ * before, made in the progress window all the same. */
+static int g_st_sparse;   /* --selftest: 1 every drive has sparse files (Wine's have none), 2 none (as exFAT) */
+static int vol_sparse(const wchar_t *path, char *fs, size_t fsn)
+{
+    wchar_t p[WPATH], vol[WPATH], fsw[64] = L"";
+    DWORD flags = 0;
+    fs[0] = 0;
+    if (wcslen(path) >= WPATH) return -1;
+    wcscpy(p, path);
+    while (!dir_exists_w(p)) {   /* the library may not exist yet */
+        wchar_t *s = wcsrchr(p, L'\\');
+        if (!s || s == p || s[-1] == L':') break;
+        *s = 0;
+    }
+    if (g_st_sparse == 1) { snprintf(fs, fsn, "NTFS"); return 1; }
+    if (g_st_sparse == 2) { snprintf(fs, fsn, "exFAT"); return 0; }
+    if (!GetVolumePathNameW(p, vol, WPATH) || !GetVolumeInformationW(vol, NULL, 0, NULL, NULL, &flags, fsw, 64)) return -1;
+    w2u(fsw, fs, (int)fsn);
+    return (flags & FILE_SUPPORTS_SPARSE_FILES) != 0;
+}
+/* New VM's and Create disk's line about it ("" when the drive has them) */
+static void sparse_note(const wchar_t *path, char *out, size_t n)
+{
+    char fs[64];
+    if (vol_sparse(path, fs, sizeof fs) != 0) out[0] = 0;
+    else snprintf(out, n, "This drive (%s) has no sparse files: the disk is made as a growing .vdi image.", fs[0] ? fs : "?");
+}
+/* vslop -create's line in its window: "Creating the disk (30 GB)..." */
+static long create_disk_run(HWND owner, wchar_t *cmd, unsigned gb, char *out, size_t outn)
+{
+    char t[120];
+    snprintf(t, sizeof t, "Creating the disk (%u GB)...", gb);
+    return mgr_job_run(owner, g_vslop, cmd, t, out, outn);
+}
 
 /* ------------------------------------------------------- new VM */
 static int ic_exists(void *ctx, const char *p);   /* defined with the import dialog's helpers below */
@@ -1682,6 +1749,7 @@ static void nv_clean_cfg(wchar_t *dir, const ImpPlan *pl)
     }
 }
 /* make the folder, the disk and vm.cfg. 1 = ok; *dirout = the folder */
+#define MGR_NEW_CANCELLED "Cancelled: the VM was not created."   /* create_vm()'s err, not shown */
 static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
 {
     char why[200];
@@ -1725,8 +1793,11 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
     }
     snprintf(vm.cdrom, sizeof vm.cdrom, "%s", nv->iso);
     if (nv->iso[0]) snprintf(vm.boot, sizeof vm.boot, "dc");
+    /* a raw image where the drive has sparse files, else a growing VDI */
+    char fs[64];
+    const wchar_t *diskname = nv->disk == 0 && vol_sparse(dir, fs, sizeof fs) == 0 ? L"disk.vdi" : L"disk.img";
     wchar_t diskp[WPATH];
-    join_w(diskp, dir, L"disk.img");
+    join_w(diskp, dir, diskname);
     ImpPlan plan;
     int moved = 0;   /* plan.f[0..moved-1] were renamed into dir; rolled back on failure */
     memset(&plan, 0, sizeof plan);
@@ -1739,16 +1810,15 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
         const char *args[] = { exe8, "-create", d8, mb };
         static wchar_t cmd[8192];
         static char out[4096];
-        HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
-        long code = build_cmdline(args, 4, cmd, 8192) ? run_capture(cmd, out, sizeof out) : -1;
-        SetCursor(old);
+        long code = build_cmdline(args, 4, cmd, 8192) ? create_disk_run(g_main, cmd, nv->disk_gb, out, sizeof out) : -1;
         if (code != 0 || !file_exists_w(diskp)) {
-            snprintf(err, errn, "Creating the disk failed (vslop -create, exit code %ld):\n%s", code, out);
+            if (code == MGR_JOB_CANCELLED) snprintf(err, errn, "%s", MGR_NEW_CANCELLED);
+            else snprintf(err, errn, "Creating the disk failed (vslop -create, exit code %ld):\n%s", code, out);
             DeleteFileW(diskp);
             RemoveDirectoryW(dir);
             return 0;
         }
-        snprintf(vm.hda, sizeof vm.hda, "disk.img");
+        w2u(diskname, vm.hda, sizeof vm.hda);
     } else if (nv->disk == 1) {
         snprintf(vm.hda, sizeof vm.hda, "%s", nv->disk_path);
         if (nv->disk_move) {
@@ -1938,6 +2008,13 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_OVMF, g_ovmf_saved ? g_set.ovmf : (g_fw_code[0] && g_fw_vars[0] ? g_fw_code : g_set.ovmf));
         set_text8(d, IDC_OVMF_HELP, ovmf_help);
         new_sb_update(d);
+        {   /* the library's drive without sparse files: the disk becomes disk.vdi (create_vm) */
+            wchar_t lib[WPATH];
+            char note[200];
+            u2w(g_set.library, lib, WPATH);
+            sparse_note(lib, note, sizeof note);
+            set_text8(d, IDC_DISK_SPARSE, note);
+        }
         SendDlgItemMessageW(d, IDC_NAME, EM_LIMITTEXT, MGR_NAME / 2, 0);
         CheckRadioButton(d, IDC_DISK_KEEP, IDC_DISK_MOVE, IDC_DISK_KEEP);
         ShowWindow(GetDlgItem(d, IDC_DISK_KEEP), SW_HIDE);
@@ -2056,7 +2133,11 @@ static void do_new(void)
     wchar_t dir[WPATH];
     char err[1200];
     SetDlgItemTextW(g_main, IDC_STATUS, L"Creating the VM...");
-    if (!create_vm(&nv, dir, err, sizeof err)) { ask(g_main, MB_OK | MB_ICONERROR, "%s", err); update_buttons(); return; }
+    if (!create_vm(&nv, dir, err, sizeof err)) {
+        if (strcmp(err, MGR_NEW_CANCELLED)) ask(g_main, MB_OK | MB_ICONERROR, "%s", err);
+        update_buttons();
+        return;
+    }
     list_refresh(dir);
 }
 
@@ -2128,8 +2209,9 @@ static const char *const oncrash_values[3] = { NULL, "stop", "exit" };
 static const wchar_t *const oncrash_labels[3] = {
     L"Default", L"Stop: keep it for inspection", L"Exit vslop" };
 
-/* vslop -create for a new disk at full (UTF-8 path), gb GB. 1 = made */
-static int create_disk_file(const char *full8, unsigned gb, char *err, size_t errn)
+/* vslop -create for a new disk at full (UTF-8 path), gb GB, its window
+ * over owner. 1 = made; 0 = not (err says why, "" after Cancel) */
+static int create_disk_file(HWND owner, const char *full8, unsigned gb, char *err, size_t errn)
 {
     char mb[32], exe8[WPATH];
     wchar_t wf[WPATH];
@@ -2140,11 +2222,10 @@ static int create_disk_file(const char *full8, unsigned gb, char *err, size_t er
     const char *args[] = { exe8, "-create", full8, mb };
     static wchar_t cmd[8192];
     static char out[4096];
-    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    long code = build_cmdline(args, 4, cmd, 8192) ? run_capture(cmd, out, sizeof out) : -1;
-    SetCursor(old);
+    long code = build_cmdline(args, 4, cmd, 8192) ? create_disk_run(owner, cmd, gb, out, sizeof out) : -1;
     if (code != 0 || !file_exists_w(wf)) {
-        snprintf(err, errn, "Creating the disk failed (vslop -create, exit code %ld):\n%s", code, out);
+        if (code == MGR_JOB_CANCELLED) err[0] = 0;
+        else snprintf(err, errn, "Creating the disk failed (vslop -create, exit code %ld):\n%s", code, out);
         DeleteFileW(wf);
         return 0;
     }
@@ -2392,11 +2473,17 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             e.gb = 32;
             if (cd) snprintf(e.d.bus, sizeof e.d.bus, "%s", SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1 ? "ahci" : "ide");
             e.d.cdrom = cd;
-            if (create) {   /* disk.img, disk2.img, ... : the first name free in the VM's folder */
+            static char create_help[300];
+            if (create) {   /* disk.img, disk2.img, ... : the first name free in the VM's folder (.vdi without sparse files) */
+                char note[200];
+                sparse_note(it->dir, note, sizeof note);
+                const char *ext = note[0] ? "vdi" : "img";
+                snprintf(create_help, sizeof create_help, "%s", note[0] ? note : "A sparse raw image in the VM's folder: it grows as the guest writes.");
+                e.create_help = create_help;
                 for (int k = have_hda ? 2 : 1; k < 100; k++) {
                     char n[32], full[MGR_PATH];
                     wchar_t wf[WPATH];
-                    if (k == 1) snprintf(n, sizeof n, "disk.img"); else snprintf(n, sizeof n, "disk%d.img", k);
+                    if (k == 1) snprintf(n, sizeof n, "disk.%s", ext); else snprintf(n, sizeof n, "disk%d.%s", k, ext);
                     full_path8(it->dir8, n, full, sizeof full);
                     u2w(full, wf, WPATH);
                     int used = file_exists_w(wf);
@@ -2406,9 +2493,10 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             }
             if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_DISK), d, ui_disk_proc, (LPARAM)&e) != IDOK) return TRUE;
             if (create) {
-                char full[MGR_PATH], err[4500];
-                if (!full_path8(it->dir8, e.d.file, full, sizeof full) || !create_disk_file(full, e.gb, err, sizeof err)) {
-                    ask(d, MB_OK | MB_ICONERROR, "%s", full[0] ? err : "The path is too long.");
+                char full[MGR_PATH], err[4500] = "";
+                int have = full_path8(it->dir8, e.d.file, full, sizeof full);
+                if (!have || !create_disk_file(d, full, e.gb, err, sizeof err)) {
+                    if (!have || err[0]) ask(d, MB_OK | MB_ICONERROR, "%s", have ? err : "The path is too long.");
                     return TRUE;
                 }
             }
@@ -4304,6 +4392,7 @@ static int selftest(const wchar_t *libarg)
     settings_load();
     ST(!strcmp(keep.library, g_set.library) && !strcmp(keep.ovmf, g_set.ovmf), "settings round trip");
 
+    g_st_sparse = 1;   /* a raw disk.img as on NTFS (Wine's drives have no sparse files); 1b below the other way */
     /* the main window, hidden: the same code paths as with a user */
     HWND mw = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, main_proc, 0);
     ST(mw != NULL, "main window");
@@ -4331,6 +4420,66 @@ static int selftest(const wchar_t *libarg)
     ST(!create_vm(&nv, p, err, sizeof err) && strstr(err, "reserved"), "reserved name: %s", err);
     join_w(p, dir1, L"disk.img");
     ST(file_exists_w(p), "disk.img made by -create");
+    ST(g_st_job_tid && g_st_job_tid != GetCurrentThreadId(), "vslop -create ran off the UI thread");
+
+    /* 1b. a library on a drive without sparse files (0.6.1): a growing
+     * disk.vdi, named in vm.cfg, listed; New VM's note says why. Then
+     * Cancel while vslop -create runs (the stand-in waits): the child is
+     * stopped, the partial file and the folder go, nothing is listed. */
+    {
+        char note[200], fsr[64];
+        wchar_t lw[WPATH];
+        u2w(g_set.library, lw, WPATH);
+        g_st_sparse = 0;
+        int real = vol_sparse(lw, fsr, sizeof fsr);
+        say("the library's drive: %s, sparse files %s", fsr[0] ? fsr : "?", real > 0 ? "yes" : real == 0 ? "no" : "not known");
+        g_st_sparse = 2;
+        sparse_note(lw, note, sizeof note);
+        ST(strstr(note, "(exFAT) has no sparse files") && strstr(note, ".vdi"), "no sparse files: the note: %s", note);
+        HWND ndn = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), g_main, new_proc, (LPARAM)&nv);
+        if (ndn) {
+            char t[300];
+            get_text8(ndn, IDC_DISK_SPARSE, t, sizeof t);
+            ST(!strcmp(t, note), "New VM shows the note: %s", t);
+            join_w(p, lib, L"new-nosparse.bmp"); save_bmp(ndn, p);
+            DestroyWindow(ndn);
+        }
+        NewVm nvs = nv;
+        snprintf(nvs.name, sizeof nvs.name, "USB VM");
+        nvs.disk_gb = 30;
+        wchar_t dirs[WPATH] = L"";
+        ST(create_vm(&nvs, dirs, err, sizeof err), "create_vm without sparse files: %s", err);
+        join_w(p, dirs, L"disk.vdi");
+        ST(file_exists_w(p), "disk.vdi made by -create without sparse files");
+        join_w(p, dirs, L"disk.img");
+        ST(!file_exists_w(p), "no disk.img without sparse files");
+        list_refresh(NULL);
+        int is = find_vm("USB VM");
+        ST(is >= 0 && g_vms[is].ok && !strcmp(g_vms[is].vm.hda, "disk.vdi"), "the VM is listed with hda = disk.vdi");
+        if (is >= 0) {   /* gone again: the later checks count the VMs */
+            char dm[600];
+            ST(vm_delete(is, 1, dm, sizeof dm) && !dir_exists_w(dirs), "delete the VM with disk.vdi: %s", dm);
+            list_refresh(NULL);
+        }
+        SetEnvironmentVariableW(L"VSLOP_TEST_SLOW_CREATE", L"1");
+        g_st_job_cancel = 1; g_st_job_ticks = 0; g_st_job_tid = 0;
+        join_w(g_st_job_shot, lib, L"job.bmp");
+        snprintf(nvs.name, sizeof nvs.name, "Cancelled VM");
+        DWORD t0 = GetTickCount();
+        ST(!create_vm(&nvs, dirs, err, sizeof err) && !strcmp(err, MGR_NEW_CANCELLED), "Cancel during vslop -create: %s", err);
+        ST(GetTickCount() - t0 < 15000, "Cancel stopped the child at once (%lu ms)", (unsigned long)(GetTickCount() - t0));
+        ST(g_st_job_ticks >= 3, "the UI thread handled messages while vslop -create ran (%d ticks)", g_st_job_ticks);
+        ST(g_st_job_tid && g_st_job_tid != GetCurrentThreadId(), "the cancelled job ran off the UI thread");
+        join_w(p, lib, L"Cancelled VM");
+        ST(!dir_exists_w(p), "Cancel: the new folder is gone");
+        join_w(p, lib, L"job.bmp");
+        ST(file_exists_w(p), "a picture of the progress window");
+        list_refresh(NULL);
+        ST(find_vm("Cancelled VM") < 0, "Cancel: nothing listed");
+        SetEnvironmentVariableW(L"VSLOP_TEST_SLOW_CREATE", NULL);
+        g_st_job_cancel = 0; g_st_job_shot[0] = 0;
+        g_st_sparse = 1;
+    }
 
     /* 2. read back through the library scan */
     list_refresh(NULL);
@@ -4779,8 +4928,8 @@ static int selftest(const wchar_t *libarg)
                 ST(!strcmp(de.d.file, "disk2.img") && !strcmp(de.d.bus, "virtio") && de.gb == 2 && !de.d.ro, "disk dialog result: %s %s %u", de.d.file, de.d.bus, de.gb);
                 DestroyWindow(dd);
                 char full[MGR_PATH], e2[4500];
-                ST(full_path8(g_vms[i1].dir8, de.d.file, full, sizeof full) && create_disk_file(full, 1, e2, sizeof e2), "create the second disk: %s", e2);
-                ST(!create_disk_file(full, 1, e2, sizeof e2) && strstr(e2, "exists"), "an existing disk is not overwritten: %s", e2);
+                ST(full_path8(g_vms[i1].dir8, de.d.file, full, sizeof full) && create_disk_file(NULL, full, 1, e2, sizeof e2), "create the second disk: %s", e2);
+                ST(!create_disk_file(NULL, full, 1, e2, sizeof e2) && strstr(e2, "exists"), "an existing disk is not overwritten: %s", e2);
                 g_drv[g_ndrv].role = DR_EXTRA; g_drv[g_ndrv].d = de.d; g_ndrv++;
                 MgrDisk cd;
                 memset(&cd, 0, sizeof cd);

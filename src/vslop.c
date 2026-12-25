@@ -49,6 +49,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
+#include "disk/vdi_diff.h"      /* -create NAME.vdi */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "host/win_resident.h"   /* the program stays in memory; crash.log */
 #include "net/net_pcap.h"        /* capture= */
@@ -3925,13 +3926,27 @@ static int win_create(const char *path, const char *size)
     /* A sparse file: it takes host disk space only as the guest
      * writes. Without it NTFS reserves the whole size at once, and
      * SetEndOfFile failed - unchecked - on a drive with less free
-     * space, leaving a 0-byte image (owner, 2026-12-16). */
+     * space, leaving a 0-byte image (owner, 2026-12-16). A drive
+     * without sparse files (exFAT, FAT32: most USB disks) writes the
+     * whole size out instead - minutes for 30 GB (owner, 2026-12-25):
+     * NAME.vdi makes a growing VDI there, a few hundred KB at once. */
     long long mb = _atoi64(size);
     if (mb <= 0) die("-create: size in MB must be a positive number, not \"%s\"", size);
+    if (vdi_is_name(path)) {
+        char err[600];
+        if (!vdi_create_blank(path, mb, err, sizeof err)) die("-create: %s", err);
+        printf("created %s (%lld MB, a growing VDI image: it uses host disk space only as the guest writes)\n", path, mb);
+        return 0;
+    }
     HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) die("cannot create %s (error %lu; does it exist already?)", path, GetLastError());
     DWORD ret = 0;
     int sparse = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &ret, NULL) != 0;
+    if (!sparse) {   /* said before the long write, not only after it */
+        printf("%s: this drive has no sparse files: all %lld MB are written now, which can take minutes "
+               "(a growing image instead: vslop -create NAME.vdi %lld)\n", path, mb, mb);
+        fflush(stdout);
+    }
     LARGE_INTEGER sz; sz.QuadPart = (LONGLONG)mb * 1024 * 1024;
     if (!SetFilePointerEx(h, sz, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
         DWORD e = GetLastError();
@@ -3942,7 +3957,8 @@ static int win_create(const char *path, const char *size)
     }
     CloseHandle(h);
     printf("created %s (%lld MB%s)\n", path, mb,
-           sparse ? ", sparse: it uses host disk space only as the guest writes" : "");
+           sparse ? ", sparse: it uses host disk space only as the guest writes"
+                  : ", not sparse: it takes its whole size on the drive");
     return 0;
 }
 
