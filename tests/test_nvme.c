@@ -6,7 +6,9 @@
  * the test says so:
  *   - -hd-bus nvme and -drive bus=nvme parsing; the disk on no other
  *     controller;
- *   - PCI identity (00:10.0, 1B36:0010, class 010802h), MSI-X and PCI
+ *   - PCI identity (00:10.0, 1B36:0010, class 010802h; with -virtio-input
+ *     its keyboard at 00:19.0, a second function at one address refused),
+ *     MSI-X and PCI
  *     Express capabilities, CAP/VS, enabling with bad set-ups (CFS);
  *   - Identify (controller, namespace, lists, descriptors), Get Log Page,
  *     Set/Get Features (Number of Queues granted and fixed once queues
@@ -37,6 +39,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -94,11 +97,12 @@ static void file_fill(uint64_t lba, uint32_t bytes, int seed)
 }
 
 /* ------------------------------------------------------------ the driver */
-static uint32_t cfg_rd(int off, int sz)
+static uint32_t cfg_rd_at(int slot, int off, int sz)
 {
-    bus_out(0xCF8, 4, 0x80000000u | (uint32_t)NVME_SLOT << 11 | (uint32_t)(off & 0xFC));
+    bus_out(0xCF8, 4, 0x80000000u | (uint32_t)slot << 11 | (uint32_t)(off & 0xFC));
     return bus_in((uint16_t)(0xCFC + (off & 3)), sz);
 }
+static uint32_t cfg_rd(int off, int sz) { return cfg_rd_at(NVME_SLOT, off, sz); }
 static void cfg_wr(int off, int sz, uint32_t v)
 {
     bus_out(0xCF8, 4, 0x80000000u | (uint32_t)NVME_SLOT << 11 | (uint32_t)(off & 0xFC));
@@ -298,6 +302,7 @@ static void machine_up(void)
     if (!ram) die("no memory");
     g_ahci = 1;                               /* the CD drives on AHCI; -hda on NVMe */
     g_hd_bus = HD_BUS_NVME;
+    g_vinput = 1;                             /* its keyboard was at 00:10.0 too until 0.6.1 */
     int fd = open(g_img, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || ftruncate(fd, (off_t)DSZ)) die("disk");
     close(fd);
@@ -338,6 +343,28 @@ static void test_identity(void)
     int p = (int)cfg_rd(0x34, 1), pcie = 0;
     for (int n = 0; p && n < 48; n++, p = (int)cfg_rd(p + 1, 1)) if (cfg_rd(p, 1) == 0x10) pcie = p;
     CHECK(pcie && (cfg_rd(pcie + 2, 2) & 0xF) == 2 && (cfg_rd(pcie + 2, 2) >> 4 & 0xF) == 0, "PCI Express capability v2, endpoint");
+    /* -virtio-input beside NVMe: the keyboard moves from 00:10.0 (NVMe's) to
+     * 00:19.0, the tablet stays at 00:11.0; no other device sits on 19h */
+    CHECK(cfg_rd_at(VIN_SLOT_KBD_NVME, 0, 4) == 0x10521AF4u, "virtio keyboard at 00:19.0 (%08X)", cfg_rd_at(VIN_SLOT_KBD_NVME, 0, 4));
+    CHECK(cfg_rd_at(0x11, 0, 4) == 0x10521AF4u, "virtio tablet at 00:11.0 (%08X)", cfg_rd_at(0x11, 0, 4));
+    {
+        int n10 = 0;
+        for (int i = 0; i < pci_nfns; i++) n10 += pci_fns[i].dev == NVME_SLOT;
+        CHECK(n10 == 1, "one function at 00:10.x (%d)", n10);
+    }
+    {   /* a second function at a taken address is refused (die()), never hidden */
+        fflush(NULL);
+        pid_t pid = fork();
+        if (pid == 0) {
+            int nul = open("/dev/null", O_WRONLY);
+            if (nul >= 0) dup2(nul, 2);
+            pci_fn_new(NVME_SLOT, 0, 0x1AF4, 0x1052, 0x09800001u, 0x00);
+            _exit(0);
+        }
+        int st = 0;
+        CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && !(WIFEXITED(st) && WEXITSTATUS(st) == 0),
+              "pci_fn_new() at a taken address dies (status %x)", st);
+    }
     CHECK(ahci.pci && !ahci.p[0].ch.d[0].disk, "the disk is not on AHCI port 0");
     CHECK(!ata_ch[0].d[0].disk && !vb.v.pci, "nor on IDE or virtio-blk");
     uint64_t cap = mr(0x00, 8);

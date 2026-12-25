@@ -460,6 +460,12 @@ int main(int argc, char **argv)
         if (crash_at == 0) printf("changes: %ld\n", changes);
         return rc;
     }
+    if (!strcmp(cmd, "create")) {   /* vslop -create NAME.vdi MB */
+        if (argc - i < 3 || !vdi_is_name(argv[i + 1])) die("create needs NAME.vdi MB");
+        char err[600];
+        if (!vdi_create_blank(argv[i + 1], atoll(argv[i + 2]), err, sizeof err)) { printf("refused: %s\n", err); return 1; }
+        return 0;
+    }
     if (!strcmp(cmd, "list")) {
         char cfg[4096], msg[1200];
         snprintf(cfg, sizeof cfg, "%s/vm.cfg", argv[i + 1]);

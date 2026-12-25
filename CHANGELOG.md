@@ -50,8 +50,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
   comparison page has a 64-bit benchmark against VMware Workstation and
   QEMU, the download sizes of each, and what vslop does that the others
   do not.
+- vslop-manager's New VM makes the disk as a growing `disk.vdi` when the
+  library's drive has no sparse files (exFAT, FAT32: most USB disks), and
+  says so under the size; a sparse `disk.img` elsewhere, as before.
+  Settings > Create disk does the same. `vslop -create NAME.vdi MB` makes
+  a growing VDI image from the command line.
 
 ### Fixed
+- vslop-manager no longer freezes while a disk is made or resized: New
+  VM, Create disk and Size... run vslop on a worker thread behind a small
+  window with a bar and Cancel (which stops it and removes what was
+  begun). A 30 GB disk on an exFAT USB drive took minutes with the window
+  not drawing.
 - `-gpu3d on`: Firefox's GPU renderer (WebRender) drew no text in Linux
   guests with Mesa's virgl driver (Ubuntu 22.04's Firefox, among others).
   Its text shader picks a glyph's size with an integer select, which the
@@ -67,6 +77,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   its memory twice and tried to upload 3D contents for it from no buffer
   (found by fuzzing; a damaged or crafted snapshot file). Each resource is
   now made once, and only the 3D part's resources get 3D contents.
+- NVMe (`-hd-bus nvme`) together with the virtio keyboard and tablet
+  (`-virtio-input`): both were PCI device 00:10.0, so the guest saw the
+  keyboard and no NVMe disk. With NVMe the virtio keyboard is now at
+  00:19.0; every other configuration keeps its PCI addresses. A machine snapshot taken with both does not load (it had
+  no working disk). vslop now stops with an error instead of ever putting
+  two devices at one PCI address.
+- Wrong texts: vslop-manager's network page said there are no bridged
+  networks (there are since 0.6, and internal networks since 0.4); the
+  Snapshots toolbar tip and the Take dialog said the VM must be powered
+  off (Take and Restore work while it runs, with its running state). The
+  VM window's Load snapshot... now says that only `-snapdir` snapshot files
+  lack the disks, and a Save snapshot of a VM started from its folder names
+  the live snapshot it took instead of a file that was never written.
 
 ## [0.6.0] - 2026-12-24
 

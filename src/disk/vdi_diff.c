@@ -64,6 +64,22 @@ int vdi_create_dynamic(const char *path, uint64_t size, const uint8_t uuid[16], 
     return vd_create(path, size, NULL, NULL, uuid, err, errn);
 }
 
+int vdi_is_name(const char *name)
+{
+    size_t n = strlen(name);
+    if (n < 5) return 0;
+    const char *e = name + n - 4;
+    return e[0] == '.' && (e[1] | 0x20) == 'v' && (e[2] | 0x20) == 'd' && (e[3] | 0x20) == 'i';
+}
+int vdi_create_blank(const char *path, long long mb, char *err, size_t errn)
+{
+    if (mb <= 0 || (unsigned long long)mb > (unsigned long long)VDI_MAX_BLOCKS * (VDI_DIFF_BLOCK >> 20))
+        { snprintf(err, errn, "a VDI image is 1 MB to %u MB, not %lld MB", VDI_MAX_BLOCKS * (VDI_DIFF_BLOCK >> 20), mb); return 0; }
+    uint8_t u[16];
+    if (!vdi_uuid_new(u)) { snprintf(err, errn, "no random numbers from the host"); return 0; }
+    return vdi_create_dynamic(path, (uint64_t)mb << 20, u, err, errn);
+}
+
 int vdi_ids(HostFile f, uint8_t uuid[16], uint8_t modify[16], uint64_t *size, char *err, size_t errn)
 {
     VdiHdr h;

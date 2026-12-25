@@ -147,10 +147,12 @@ pause mark and "Press HOST+P to resume" below it (0.5).
 The menu bar:
 
 - **Machine**: Pause, Reset... (asks), Press the power button, Power off...
-  (asks: like pulling the plug), Save state and power off, Save snapshot / Load snapshot... (into and
-  from the `-snapdir` folder, default the working folder; loading asks, and
-  reminds that disk contents are not part of a snapshot), Close... (the
-  close dialog).
+  (asks: like pulling the plug), Save state and power off, Save snapshot /
+  Load snapshot... (a VM started from its folder, `-config`, with a disk it
+  writes: live snapshots in that folder, its disks included, listed by
+  name; otherwise files in the `-snapdir` folder, default the working
+  folder, which hold no disk contents - loading one asks, and reminds of
+  that), Close... (the close dialog).
 - **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, Send the
   Windows key, the typing layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
 - **Devices**: USB devices (attach or detach a device that is already
@@ -221,7 +223,7 @@ snapshots, screenshots and recording, the update check. (The script-driven
    remains available for Settings and VirtualBox import.
 2. **New...**: a name, the type (Windows 11, Linux (UEFI), Other (BIOS),
    or Linux with the secure profile), a new disk (size
-   in GB; a sparse file) or an existing `.img`/`.vdi`/`.vbox`, and an install
+   in GB; it grows as the guest writes) or an existing `.img`/`.vdi`/`.vbox`, and an install
    ISO. With an existing disk, choose **Keep in current location** (the
    default: vm.cfg names the file where it is) or **Move into this VM's
    folder** (a rename on the same drive - nothing is copied; the disk's
@@ -243,6 +245,13 @@ snapshots, screenshots and recording, the update check. (The script-driven
    when possible, and a file that cannot be moved back is named in the
    message with where it stayed. **Import** > VirtualBox is unchanged: it
    always uses the disks where they are.
+   The new disk is `disk.img`, a sparse raw image, where the library's
+   drive has sparse files (NTFS), and `disk.vdi`, a growing VDI image,
+   where it has none (exFAT, FAT32: most USB disks, where a raw image
+   would be written out in full) - the dialog says so under the size. The
+   disk is made in a small window with a bar and **Cancel** (which stops
+   `vslop -create` and removes the new folder); the main window keeps
+   drawing meanwhile. **Size...** in Settings works the same way.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
    is like pulling the plug: shut the guest down from inside first (or use
@@ -302,7 +311,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
-| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
 | Sound | the HD Audio card |
@@ -666,7 +675,7 @@ is made, in [docs/RELEASING.md](RELEASING.md).
     vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
     vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
     vslop -config vm.cfg [more options]
-    vslop -create disk.img SIZE_MB
+    vslop -create disk.img|disk.vdi SIZE_MB
     vslop -compact disk.img|disk.vdi
     vslop -resize disk.img|disk.vdi SIZE
 
@@ -732,7 +741,7 @@ to turn each off.
 | `-net internal=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE[,capture-max=MB]]` | A card on internal network NAME (0.4): every VM of this user on this computer with a card on NAME is on one virtual switch with it, and the guests reach each other and nothing else - no NAT, no DHCP, no DNS, no host, no internet. Give the guests static addresses, for example 192.168.200.1, .2, ... with netmask 255.255.255.0, or run a DHCP server in one of them. NAME: 1 to 32 letters, digits, `-`, `_` or `.` (not first or last), not a Windows device name (`con`, `nul`, `com1`...). At most 16 cards on one network. `model=`, `mac=` and `capture=` as for `-net user` (an explicit `mac=` replaces the address made from the VM's UUID); the NAT's options (`host`, `restrict=`, `dns...`, `redirect=`) are refused here. `-nic internal=NAME` adds such a card beside others; a VM can have NAT cards and internal cards. See "Internal networks" below. In a VM file: `net = internal=NAME`; vslop-manager: a card's Network "Internal network" and its name |
 | `-net bridge,ifname=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE]` | A card on this computer's LAN (0.6): the guest is a machine of its own there, with its own MAC address (from the VM's UUID) and an address from the LAN's DHCP server. NAME is a TAP adapter the owner made and bridged with the LAN adapter once (Linux: a tap owned by your user; Windows: a TAP-Windows adapter). **The guest is reachable from the LAN.** See docs/BRIDGED_NET.md. In a VM file: `net = bridge,ifname=NAME` |
 | `-net ...,rate=10M`, `rate-in=`, `rate-out=` | Bandwidth limit of the card (0.6), in bits a second with k, M or G (64k to 100G): `rate=` both ways, `rate-in=` to the guest, `rate-out=` from it. Every card kind; each card has its own. Frames over the rate wait (up to a fifth of a second's worth) instead of being dropped; `stat` shows "rate card N: ..." |
-| `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,mac=M][,capture=FILE][,dns-...][,redirect=...]`, `-nic internal=NAME[,...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; the first card sits at PCI 00:04.0, further virtio cards at 00:15.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
+| `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,mac=M][,capture=FILE][,dns-...][,redirect=...]`, `-nic internal=NAME[,...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; the second to fourth cards sit at PCI 00:15.0-00:17.0 (the first at 00:04.0). `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
 | `-net user,ipv6=on\|off` | IPv6 in the NAT (0.4), **on by default**; `ipv6=off` drops every IPv6 frame, as before 0.4. Also on `-nic` and in a `net =` line. See "IPv6" below |
 | `-net user,mac=52:54:00:AB:CD:EF` | The card's MAC address (0.4; also on `-nic` and in a `net =` line): six hex bytes with colons, a unicast address, not all zero. Without it card 0 is 52:54:00:12:34:56 and each further card one more. `vslop clone` gives each card of the copy a new random one (52:54:00:xx:xx:xx) unless `--keep-mac` |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
@@ -742,7 +751,7 @@ to turn each off.
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
-| `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
+| `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0; with `-hd-bus nvme` the keyboard is at 00:19.0, as NVMe has 00:10.0 - 0.6.1). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. FILE is written at most once a second while the guest changes the TPM, and at exit: if vslop itself is killed or crashes, the last second's TPM changes can be missing. Only in builds made with libtpms (see "Licences of linked libraries") |
@@ -762,7 +771,7 @@ to turn each off.
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
 | `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
 | `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
-| `-create`  | Make a blank disk image and exit |
+| `-create FILE SIZE_MB` | Make a blank disk image and exit. `disk.img`: a raw image, sparse where the drive has sparse files (NTFS, ext4); on a drive without them (exFAT, FAT32: most USB disks) Windows writes the whole size out, which takes minutes for tens of GB - vslop says so first. `disk.vdi` (a name ending in `.vdi`): a growing (dynamic) VDI image, a few hundred KB at once on any drive, 1 MB to 16 TB; it snapshots, clones, resizes and compacts as any VDI. vslop-manager's New VM picks `disk.vdi` by itself when the library's drive has no sparse files |
 | `-resize IMAGE SIZE` | Make a disk image larger (SIZE in MB, or `40G`, `1T`), then exit (see "Disk space" below). Never smaller. The VM must not be running |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |

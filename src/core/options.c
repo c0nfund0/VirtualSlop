@@ -343,7 +343,8 @@ const OptDef opts_machine[] = {
 static const char *const opts_common_head =
     "  vslop -config vm.cfg [more options]\n"
     "  vslop -version\n"
-    "  vslop -create disk.img SIZE_MB\n"
+    "  vslop -create disk.img SIZE_MB   a blank disk (sparse); disk.vdi: a growing VDI image (for drives\n"
+    "            without sparse files: exFAT, FAT32)\n"
     "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n"
     "  vslop -resize IMAGE SIZE   make a disk image larger (SIZE: MB, or 40G; VM stopped, no snapshots)\n"
     "  vslop -snapshot VM list|take NAME|restore NAME|delete NAME   disk snapshots of a powered-off\n"

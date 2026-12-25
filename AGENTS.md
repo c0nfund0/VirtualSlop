@@ -365,7 +365,7 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `tools/make_icon.py` - draws `src/vslop.ico` and the site's favicon
 - `src/manager_win.c`, `src/manager_core.h`, `src/manager_ui_win.h`
   (drawn icons, toolbar, details pane, Settings pages and their small
-  dialogs), `src/manager_snap_win.h` (the Snapshots window), `src/manager.rc`, `src/manager_res.h`, `src/manager.manifest`
+  dialogs), `src/manager_snap_win.h` (the Snapshots window), `src/manager_job_win.h` (vslop -create/-resize off the UI thread: progress window, Cancel; 0.6.1), `src/manager.rc`, `src/manager_res.h`, `src/manager.manifest`
   - `vslop-manager.exe`, the VM manager window (Windows);
   `tests/test_manager.sh` (+ `test_manager.c`, `test_mgr_child.c`;
   `--selftest` under Wine, pictures into `build/manager-shots/`);

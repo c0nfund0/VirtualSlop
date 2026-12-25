@@ -214,8 +214,10 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
         <code>%USERPROFILE%\vslop VMs</code>, one folder each; <strong>Preferences...</strong> changes that folder
         and where <code>OVMF.fd</code> is.</li>
       <li><strong>New...</strong>: give the VM a name (it becomes its folder's name), choose the type, and either
-        <em>Create a new disk</em> (size in GB; the file is sparse, so it takes host disk space only as the guest
-        writes), <em>Use an existing disk</em> (<code>.img</code>, a VirtualBox <code>.vdi</code> or
+        <em>Create a new disk</em> (size in GB; it takes host disk space only as the guest writes: a sparse
+        <code>disk.img</code> on NTFS, a growing <code>disk.vdi</code> on a drive without sparse files such as an
+        exFAT USB disk, which the dialog then says under the size; a small window with <em>Cancel</em> shows while
+        it is made), <em>Use an existing disk</em> (<code>.img</code>, a VirtualBox <code>.vdi</code> or
         <code>.vbox</code>; kept where it is, or moved into the VM's folder), or no disk.
         Add the install ISO. The types fill in sensible settings:
         <div class="tablewrap"><table>
@@ -354,7 +356,9 @@ net    = user</code></pre>
     <p>For example the Ubuntu 24.04 desktop live ISO:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
     <p>To install it, add a disk: <code>.\vslop.exe -create D:\vm\ubuntu.img 40000</code> (size in MB; the file
-      is sparse, so it only uses what is written), then add <code>-hda D:\vm\ubuntu.img</code>.</p>
+      is sparse, so it only uses what is written), then add <code>-hda D:\vm\ubuntu.img</code>. On a USB disk
+      formatted exFAT or FAT32 (no sparse files) name it <code>ubuntu.vdi</code> instead: a growing VDI image, made
+      at once, where a raw image would be written out in full.</p>
     <p><strong>Clock:</strong> the guest's hardware clock is UTC by default, as Linux
       expects. <strong>Windows guests need <code>-rtc local</code></strong>: Windows reads the hardware clock as
       local time, so without it its clock is off by the host's UTC offset (in Finland: 2 hours). Add it to every
