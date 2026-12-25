@@ -759,6 +759,7 @@ to turn each off.
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS, and `-kernel`, route them and leave a `$PIR` table). Refused with `-bios`: a UEFI firmware gets no ACPI tables without the APIC, so its guest would have no PCI interrupt routing it can use |
+| `-x2apic [on\|off]` | The CPUs' local APICs offer x2APIC mode (CPUID): **on by default**; `-x2apic off` (vm.cfg `x2apic = off`, vslop-manager: Settings, System, "x2APIC") gives the xAPIC-only machine of 0.6 and before. A guest that turns it on reaches the APIC through MSRs instead of memory-mapped registers, which the hypervisor answers more cheaply: interrupts' end-of-interrupt and IPIs between CPUs (benchmark OS on Windows: IPI round trip 13.8 -> 3.7 µs). Windows: the hypervisor's x2APIC emulation; a Windows that refuses it gets xAPIC with a note (vslop stops only for an explicit `-x2apic on`). Linux: KVM's. Many guests stay in xAPIC mode anyway (Linux turns x2APIC on only with interrupt remapping or a hypervisor that recommends it). Off with `-noapic` (x2APIC is a mode of the local APIC; a note if `-x2apic on` was given). Snapshots taken in xAPIC mode (every one before 0.7) load with it on or off; one taken with a CPU in x2APIC mode loads only with it on. Config `x2apic` |
 | `-rng [on\|off]` | virtio-rng, **on by default** (since 0.4; also under `-profile secure`): an entropy device at PCI 00:18.0 (1AF4:1044) that hands the guest's kernel random bytes from the host's random source (BCryptGenRandom, getrandom), so a fresh guest's SSH host keys and TLS secrets never come from a weak pool. Linux: `virtio_rng` (built in or a module; `/dev/hwrng`, `cat /sys/class/misc/hw_random/rng_current` shows `virtio_rng.0`); Windows: viorng from the guest tools disc (without it Device Manager shows an unknown PCI device, nothing else). At most 64 KB per request round and 1 MB/s on average; `stat` on the control port counts the bytes. `-rng off` (config `rng = off`): no device. A machine snapshot taken by vslop 0.3 or older (no virtio-rng), or with `-rng off`, loads with it on: the device starts as at power-on, as that guest never saw it. One taken with virtio-rng does not load with `-rng off` |
 | `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with AMD (2026-12-17) and Intel processors (the owner's i5-8250U, 2026-12-25) and a Linux guest, and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-hyperv [on\|off\|LIST]` | Hyper-V enlightenments, **off by default**: the guest sees Microsoft's hypervisor interface (CPUID "Hv#1") and uses its paravirtual reference clock and TSC page, synthetic interrupt controller (SynIC) and timers, hypercall page, frequency and APIC MSRs, instead of emulated timers and APIC registers. Meant for Windows guests (less CPU at idle; to be measured, docs/HYPERV_ENLIGHTENMENTS.md). Windows: the hypervisor implements them (Windows 11 / Server 2022 and later); Linux: KVM does. `-hyperv` alone or `on`: every feature this host offers and the options allow, the rest left out with a note. `LIST`, comma-separated: exactly those, or vslop refuses to start and says what is missing. Features: `relaxed` (no watchdog on late timer interrupts), `vpindex`, `runtime`, `time` (reference counter and TSC page), `synic` (needs vpindex), `stimer` (needs vpindex, synic, time), `stimer-direct` (needs stimer), `frequencies`, `vapic` (APIC MSRs, VP assist page), `ipi`, `tlbflush` (both need vpindex), `idle`. Those from `synic` on, except `frequencies`, need the APIC: with `-noapic` a list naming one is refused, `on` leaves them out. vslop prints `vslop: Hyper-V enlightenments: LIST` (what the guest got). `snapshot save` is refused while it is on (the hypervisor holds the state). Config `hyperv = on` (or a list; `hyperv` alone is on), manager Settings > System "Hyper-V enlightenments". `VSLOP_DEBUG=hyperv` (Windows) logs the hypervisor CPUID leaves the guest reads |
@@ -797,6 +798,39 @@ or a timeout, 2 a crash). `VSLOP_DEBUG=loop` prints the watchdog's line
 once a second; `VSLOP_DEBUG=hangtest` keeps the loop stuck on purpose (its
 test, tests/test_timeout_watchdog.sh).
 
+**Measuring exits.** Every time the guest touches a device it leaves the
+hypervisor and vslop answers (an "exit"). `VSLOP_DEBUG=exits` prints a
+block of lines every 5 seconds and one at the end. For each kind of exit:
+its count and rate, then, in average microseconds, `handler` (vslop's
+answer; `regs`: of that, the hypervisor's register calls, Windows only),
+`exit->entry` (from the hypervisor's return to the next entry: the
+handler, the wait for the device lock, CPU 0's loop) and `in run` (inside
+the hypervisor's run call: its own exit and entry, plus the guest's time
+since the exit before). The kinds: `io fast` (IN/OUT answered directly),
+`io quick` (port 80h writes and ACPI PM timer reads, answered without the
+device lock and straight back into the guest), `io emulator` (string I/O
+through the hypervisor's instruction emulator), `io bios` (the built-in
+BIOS), `mmio fast` (a device's memory read or write decoded by vslop
+itself; under KVM by KVM), `mmio emulator` (the hypervisor's emulator: an
+instruction vslop does not decode; the first 24 are listed with their
+instruction bytes), `doorbell` (with `VSLOP_DEBUG=doorbells` only: a
+virtio queue notify that did not stop the guest, run afterwards on
+vslop's doorbell thread: KVM's ioeventfd, WHP's doorbell events on
+Windows 10 2004 and later), `cpuid`, `msr`, `halt` (with the time asleep),
+`irq window`, `eoi`, `cancel`; then `cpu0 loop` (CPU 0's work between two
+runs) split into `control point`, `machine_poll` and `inject`, `lock wait`
+(an exit waiting for another thread to finish with the devices), and the
+devices' polls that take measurable time. At start it also says whether
+guest RAM is 2 MB-aligned. For comparing: `VSLOP_DEBUG=exits,nofast`
+sends every port and device memory access through the hypervisor's
+emulator, as vslop 0.6 did; `VSLOP_DEBUG=noquickio` turns off only the
+quick ports, `VSLOP_DEBUG=noalign2m` (Windows) allocates guest RAM in
+normal pages without the 2 MB alignment, as before.
+`VSLOP_DEBUG=doorbells` (an experiment, off by default) turns every virtio
+queue notify into a doorbell; under KVM that was slower (a disk read waits
+for the doorbell thread to wake) and the network card and virtio-rng
+stalled, so it is for measuring on Windows, not for use.
+
 **Which options are stable (since 0.4).** The command line is frozen with
 the formats (docs/VM_FORMAT.md "Stable since 0.4"): a **stable** option
 keeps its name, its values and their meaning in every later vslop, and
@@ -812,7 +846,7 @@ starts again once the line is changed (vslop-manager's Settings).
 | | Options |
 |---|---|
 | Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
-| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
 vm.cfg's `sandbox` line is read and ignored.

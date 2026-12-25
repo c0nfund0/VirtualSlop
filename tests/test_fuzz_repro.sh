@@ -42,7 +42,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -91,6 +91,7 @@ for t in $TARGETS; do
     update) $CC $CF -o $BIN tests/fuzz/fuzz_update.c $MAIN ;;
     dns) $CC $CF -o $BIN tests/fuzz/fuzz_dns.c src/net/net_dns.c $MAIN ;;
     dnshosts) $CC $CF -o $BIN tests/fuzz/fuzz_dnshosts.c src/net/net_dnshosts.c $MAIN ;;
+    mmio_insn) $CC $CF -o $BIN tests/fuzz/fuzz_mmio_insn.c "$(obj src/core/mmio_insn.c)" $MAIN ;;
     inet) $CC $CF -o $BIN tests/fuzz/fuzz_inet.c src/net/net_inet_proto.c src/net/net_seal.c $MAIN ;;
     usbipd) $CC $CF -o $BIN tests/fuzz/fuzz_usbipd.c "$(obj src/core/vslop_config.c)" $MAIN ;;
     snaptree) $CC $CF -o $BIN tests/fuzz/fuzz_snaptree.c "$(obj src/disk/disk_snap.c)" "$(obj src/core/vslop_config.c)" "$(obj src/core/log.c)" $MAIN ;;

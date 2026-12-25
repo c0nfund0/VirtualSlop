@@ -28,6 +28,8 @@ typedef struct VmOpts {
     const char *tools_default;   /* the bundled guest tools disc (vslop-tools.iso beside vslop), for `cdrom insert tools` */
     int ram_given;           /* -m was given (else -kernel picks its default) */
     int noapic;              /* -noapic: PIC only */
+    int x2apic;              /* the CPUs' local APICs also offer x2APIC mode: on by default (x2apic_default()) */
+    int x2apic_opt;          /* what the command line said: 0 nothing, 1 -x2apic [on], -1 -x2apic off */
     int nested;              /* VT-x/AMD-V for the guest: only with -nested [on] (off by
                               * default; set at the end of opts_parse()) */
     int nested_opt;          /* what the command line said: 0 nothing, 1 -nested [on], -1 -nested off */

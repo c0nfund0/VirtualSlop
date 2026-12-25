@@ -57,6 +57,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <sys/types.h>
+#include <sys/eventfd.h>
 #include <dirent.h>
 
 /* ------------------------------------------- what the machine asks for */
@@ -71,6 +72,8 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/doorbell.h"     /* queue notifies through ioeventfd */
+#include "core/exit_stats.h"   /* VSLOP_DEBUG=exits */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
 #include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
@@ -550,6 +553,43 @@ static int kioctl(int f, unsigned long req, void *arg)
     return rc;
 }
 
+/* VSLOP_DEBUG=exits: the kind of a KVM exit (exit_stats.h) */
+static int kvm_xs_kind(const struct kvm_run *k)
+{
+    switch (k->exit_reason) {
+    case KVM_EXIT_IO: return k->io.port == 0xE0 ? XS_IO_BIOS : XS_IO_FAST;
+    case KVM_EXIT_MMIO: return XS_MMIO_FAST;
+    case KVM_EXIT_HLT: return XS_HALT;
+    case KVM_EXIT_IRQ_WINDOW_OPEN: return XS_IRQWIN;
+    case KVM_EXIT_INTR: return XS_CANCEL;
+    case KVM_EXIT_IOAPIC_EOI: return XS_EOI;
+    default: return XS_OTHER;
+    }
+}
+/* A single IN/OUT that machine_quick_io() answers without the device lock:
+ * the data goes into the run page and the next KVM_RUN finishes the
+ * instruction, with no lock, no polls and no injection in between. At most
+ * QUICK_RUNS in a row, then the exit takes the normal way, so the loop's
+ * control point, polls and injection still run often. 1 = answered. */
+#define QUICK_RUNS 16
+static int kvm_quick_io(struct kvm_run *k, XsCpu *xc)
+{
+    if (k->exit_reason != KVM_EXIT_IO || k->io.count != 1) return 0;
+    int sz = k->io.size;
+    if (sz != 1 && sz != 2 && sz != 4) return 0;
+    uint64_t h0 = xs_start();
+    uint8_t *data = (uint8_t *)k + k->io.data_offset;
+    uint32_t v = 0;
+    if (k->io.direction == KVM_EXIT_IO_OUT) {
+        memcpy(&v, data, (size_t)sz);
+        if (!machine_quick_io(k->io.port, sz, 1, &v)) return 0;
+    } else {
+        if (!machine_quick_io(k->io.port, sz, 0, &v)) return 0;
+        memcpy(data, &v, (size_t)sz);
+    }
+    xs_quick_done(xc, h0, 0);
+    return 1;
+}
 /* KCHECK: setting the VM up (vm_create(), a CPU's start); a failure ends
  * vslop. KRUN: while it runs; a failure is a crash (crash() above). */
 #define KCHECK(x, what) do { if ((x) < 0) die("%s: %s", what, strerror(errno)); } while (0)
@@ -558,7 +598,7 @@ static int kioctl(int f, unsigned long req, void *arg)
 /* The host's CPUID, so CPU-detection code sees a real CPU, minus what this
  * machine lacks: KVM's paravirtual interfaces (WHP has none, and a guest
  * should take the same paths on both hosts, e.g. time the CPU with the PIT),
- * x2APIC and the TSC-deadline timer (WHP's xAPIC mode has neither), and
+ * x2APIC (with -x2apic off) and the TSC-deadline timer (WHP's local APIC has none), and
  * without g_apic the local APIC itself. Plus each CPU's APIC id and a
  * topology of g_ncpu cores in one package, one thread per core. VT-x /
  * AMD-V only with -nested (off by default), and then only if this host's KVM offers them to
@@ -579,6 +619,7 @@ static void cpuid_set(int fd, int id)
         case 1:
             if (!g_apic) e.edx &= ~(1u << 9);
             e.ecx &= ~((1u << 21) | (1u << 24));
+            if (vm_opts.x2apic && g_apic) e.ecx |= 1u << 21;   /* x2APIC on (default): KVM's local APIC does x2APIC */
             break;
         case 0x80000001u:
             if (!g_apic) e.edx &= ~(1u << 9);
@@ -676,7 +717,7 @@ static void hyperv_exit(struct kvm_run *k)
  * has a thread that only runs the guest and hands port and memory accesses
  * to the devices under the lock. KVM's local APIC keeps it waiting for the
  * guest's INIT/startup IPIs, as on real hardware. */
-typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile atom_t stop; } ApCpu;
+typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile atom_t stop; XsCpu xc; } ApCpu;
 static ApCpu aps[64];
 static void kvm_debug_exit(int fd, int cpu, const struct kvm_run *k);   /* GDB stub, below */
 static __thread struct kvm_run *volatile my_run;   /* this thread's vCPU, for the signal handler */
@@ -704,8 +745,14 @@ static void *ap_main(void *arg)
     while (!a->stop && !g_quit) {
         ctl_ap_point((int)(a - aps), &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
-        int rc = ioctl(a->fd, KVM_RUN, 0);
         struct kvm_run *k = a->run;
+        int rc;
+        for (int q = 0; ; q++) {   /* quick port answers go straight back in (kvm_quick_io()) */
+            xs_run_enter(&a->xc);
+            rc = ioctl(a->fd, KVM_RUN, 0);
+            xs_run_exit(&a->xc);
+            if (rc < 0 || q >= QUICK_RUNS || a->stop || !kvm_quick_io(k, &a->xc)) break;
+        }
         k->immediate_exit = 0;
         if (rc < 0) {
             if (errno == EINTR || errno == EAGAIN) continue;
@@ -719,7 +766,10 @@ static void *ap_main(void *arg)
          * stop touching its own (about to be destroyed) vCPU, same as it
          * already does for a->stop/g_quit. */
         if (k->exit_reason == KVM_EXIT_SHUTDOWN) { ATOM_XCHG(&g_reset, 1); break; }
+        uint64_t xe = xs_start();
         if (!ap_lock(a)) break;
+        xs_add(XS_LOCK, xe);
+        xe = xs_handler_begin();
         if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
             crash("Unhandled KVM exit reason %u on CPU %d (simulated: VSLOP_DEBUG=crashtest)", k->exit_reason, (int)(a - aps));
             UNLOCK();
@@ -754,6 +804,7 @@ static void *ap_main(void *arg)
         case KVM_EXIT_INTERNAL_ERROR: crash("KVM internal error on CPU %d, suberror %u", (int)(a - aps), k->internal.suberror); break;
         default: crash("Unhandled KVM exit reason %u on CPU %d", k->exit_reason, (int)(a - aps));
         }
+        xs_exit_done(&a->xc, kvm_xs_kind(k), xe);
         UNLOCK();
     }
     return NULL;
@@ -768,6 +819,7 @@ static void ap_start(int i)
     cpuid_set(a->fd, i);
     hyperv_vcpu(a->fd);
     a->stop = 0;
+    xs_cpu_init(&a->xc);
     if (pthread_create(&a->th, NULL, ap_main, a)) die("cannot start the thread for CPU %d", i);
 }
 static void ap_stop(int i)
@@ -923,12 +975,14 @@ void vm_create(void)
     }
     flags_stale = 1;
     gdb_vm_created();   /* new CPUs: no debug set-up yet */
+    doorbell_vm_ready();   /* ioeventfds for the queue notify registers placed so far */
     for (int i = 1; i < g_ncpu; i++) ap_start(i);
 }
 void vm_destroy(void)
 {
     if (vcpu_fd < 0) return;
     for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    doorbell_vm_gone();
     struct kvm_run *r = run;
     run = NULL;
     munmap(r, run_size);
@@ -1941,12 +1995,118 @@ static void boot_setup(void)
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
 }
 
+/* ------------------------------------------- doorbells (core/doorbell.h)
+ * Each virtio queue's notify register is a KVM ioeventfd: the guest's
+ * write completes inside KVM, which signals an eventfd, and the vCPU goes
+ * on without an exit to vslop. kdb_thread() waits on them all and runs the
+ * notifications under the device lock. The eventfds and the thread are
+ * made before the sandbox applies (no eventfd2 later); KVM_IOEVENTFD is a
+ * KVM ioctl the sandbox allows. Any write size matches where KVM can
+ * (KVM_CAP_IOEVENTFD_ANY_LENGTH), else 2 bytes (what Linux, OVMF and
+ * virtio-win write); other sizes exit as before. VSLOP_DEBUG=nofast at
+ * start: none armed. */
+static int kdb_efd[DOORBELL_MAX];
+static int kdb_wake_fd = -1;
+static int kdb_any_len;
+static int kdb_sealed;   /* the thread's set of eventfds is fixed: no more slots */
+static int kdb_nofast(void)
+{
+    static int seen, on;
+    return debug_on("nofast", &seen, &on);
+}
+static int kdb_create(int slot)
+{
+    if (kdb_sealed) return 0;
+    int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd < 0) return 0;
+    kdb_efd[slot] = fd;
+    return 1;
+}
+static int kdb_ioeventfd(int slot, uint64_t gpa, int deassign)
+{
+    struct kvm_ioeventfd e;
+    memset(&e, 0, sizeof e);
+    e.addr = gpa;
+    e.len = kdb_any_len ? 0 : 2;
+    e.fd = kdb_efd[slot];
+    e.flags = deassign ? KVM_IOEVENTFD_FLAG_DEASSIGN : 0;
+    return kioctl(vm_fd, KVM_IOEVENTFD, &e) == 0;
+}
+static int kdb_arm(int slot, uint64_t gpa)
+{
+    if (vm_fd < 0 || kdb_nofast()) return 0;
+    return kdb_ioeventfd(slot, gpa, 0);   /* refused (another one there): this queue exits as before */
+}
+static void kdb_disarm(int slot, uint64_t gpa)
+{
+    if (vm_fd >= 0 && !kdb_ioeventfd(slot, gpa, 1))
+        log_limit(4, LOG_WARN, "doorbell %d: KVM would not remove the ioeventfd at 0x%llX: %s", slot,
+                  (unsigned long long)gpa, strerror(errno));
+}
+static int kdb_pending(int slot)
+{
+    uint64_t n = 0;
+    return read(kdb_efd[slot], &n, sizeof n) == (ssize_t)sizeof n && n;
+}
+static void kdb_wake(void)
+{
+    uint64_t one = 1;
+    if (write(kdb_wake_fd, &one, sizeof one) < 0) { /* already signalled (counter full): it wakes anyway */ }
+}
+static void *kdb_thread(void *arg)
+{
+    (void)arg;
+    sigset_t ss;
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGALRM);
+    sigaddset(&ss, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* CPU 0's timer and the CPUs' stop signal are not ours */
+    int n = doorbell_count();
+    struct pollfd p[DOORBELL_MAX + 1];
+    p[0].fd = kdb_wake_fd; p[0].events = POLLIN;
+    for (int i = 0; i < n; i++) { p[i + 1].fd = kdb_efd[i]; p[i + 1].events = POLLIN; }
+    while (!g_quit) {
+        if (poll(p, (nfds_t)n + 1, -1) < 0) {
+            if (errno == EINTR) continue;
+            vlog(LOG_WARN, "doorbells: poll: %s; queue notifies exit to vslop again", strerror(errno));
+            doorbell_shutdown();
+            break;
+        }
+        uint64_t v;
+        if (p[0].revents & POLLIN) { if (read(kdb_wake_fd, &v, sizeof v) < 0) { /* drained already */ } }
+        for (int i = 0; i < n; i++)
+            if ((p[i + 1].revents & POLLIN) && kdb_pending(i)) doorbell_signal(i);
+        doorbell_run();
+    }
+    return NULL;
+}
+static const DoorbellPlat kdb_plat = { kdb_create, kdb_arm, kdb_disarm, kdb_pending, kdb_wake };
+/* threads_setup(): the thread, once the devices have taken their slots. */
+static void kdb_start(void)
+{
+    kdb_sealed = 1;
+    if (!doorbell_count()) return;
+    pthread_t th;
+    kdb_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (kdb_wake_fd < 0 || pthread_create(&th, NULL, kdb_thread, NULL)) {
+        /* no thread: nothing may be armed, or notifies would wait forever */
+        vlog(LOG_WARN, "doorbells: cannot start their thread; queue notifies exit to vslop as before");
+        doorbell_shutdown();   /* disarms whatever vm_create() armed */
+        return;
+    }
+    pthread_detach(th);
+}
+
 static void kvm_open(void)
 {
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm_fd < 0) die("open /dev/kvm: %s\n(needs KVM enabled and read/write access, e.g. membership of the kvm group)",
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
+    if (ioctl(kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD) > 0) {
+        kdb_any_len = ioctl(kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD_ANY_LENGTH) > 0;
+        doorbell_platform(&kdb_plat);   /* before the devices register */
+    }
 }
 
 /* Window or terminal, and how long to run. */
@@ -2122,6 +2282,7 @@ static void threads_setup(void)
     bridge_host = &host_bridge;   /* bridged cards: their adapters opened before the sandbox */
     if (!bridge_start(cerr, sizeof cerr)) die("-net %s", cerr);
     audio_start();  /* -audio: the host sink's thread */
+    kdb_start();    /* doorbells: their thread */
     if (!g_interactive && !g_hold && !host_thread(timeout_watchdog, NULL))   /* -timeout applies */
         vlog(LOG_WARN, "cannot start the -timeout watchdog's thread");
 }
@@ -2190,28 +2351,48 @@ static void cpu0_exit(struct kvm_run *k)
 /* CPU 0 on the main thread, until the run ends (the device lock held). */
 static void cpu0_loop(void)
 {
+    static XsCpu xc0;
+    xs_cpu_init(&xc0);
     while (!g_quit) {
+        uint64_t xl = xs_start(), xp;
         lp_passes++;
         lp_phase = LP_POLL;
         host_poll();
         lp_phase = LP_CTL;
+        xp = xs_start();
         ctl_cpu0_point(host_poll);   /* control port: requests; stay here while paused */
+        xs_add(XS_LOOP_CTL, xp);
         if (g_quit) break;
         lp_phase = LP_MACHINE;
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
+        xp = xs_start();
         machine_poll();
+        xs_add(XS_LOOP_POLL, xp);
         if (sandbox_escape_test()) host_sandbox_probe();   /* VSLOP_DEBUG=escapetest */
         static int hang_seen, hang_on;   /* VSLOP_DEBUG=hangtest: CPU 0 stuck for good, lock held (the watchdog's test) */
         while (debug_on("hangtest", &hang_seen, &hang_on)) host_sleep_ms(1000);
         lp_phase = LP_INJECT;
+        xp = xs_start();
         inject();
+        xs_add(XS_LOOP_INJECT, xp);
         if (vm_crashed) continue;   /* a KVM call just failed: park (ctl_cpu0_point) before running */
         wake_arm();
         lp_phase = LP_RUN;
         lp_runs++;
+        xs_add(XS_LOOP, xl);
+        xs_tick();
         UNLOCK();                 /* the other CPUs may touch devices while this one runs */
-        int rc = ioctl(vcpu_fd, KVM_RUN, 0);
+        int rc;
+        for (int q = 0; ; q++) {  /* quick port answers go straight back in (kvm_quick_io()) */
+            xs_run_enter(&xc0);
+            rc = ioctl(vcpu_fd, KVM_RUN, 0);
+            xs_run_exit(&xc0);
+            if (rc < 0 || q >= QUICK_RUNS || g_quit || !kvm_quick_io(run, &xc0)) break;
+        }
+        uint64_t xe = xs_start();
         LOCK();
+        xs_add(XS_LOCK, xe);
+        xe = xs_handler_begin();
         struct kvm_run *k = run;
         k->immediate_exit = 0;
         k->request_interrupt_window = 0;
@@ -2231,7 +2412,9 @@ static void cpu0_loop(void)
             continue;
         }
         cpu0_exit(k);
+        xs_exit_done(&xc0, kvm_xs_kind(k), xe);
     }
+    xs_report();
 }
 
 /* After the run: save what must be saved, say why it ended and how the

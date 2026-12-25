@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * doorbell.h - queue notifications that do not stop the vCPU. A device
+ * (dev_virtio.c: each queue's notify register; off unless
+ * VSLOP_DEBUG=doorbells, see vio_doorbell_on() for why) asks for a slot at start-up
+ * and says where its register is whenever the guest moves it (a PCI BAR).
+ * Where the platform can (KVM's ioeventfd, WHP's doorbell events), a
+ * guest write there signals an event and the vCPU goes on at once; the
+ * platform's doorbell thread then calls the slot's function under the
+ * device lock. A write the hypervisor does not match (another size or
+ * instruction, a platform without the feature, a slot not armed) still
+ * exits as a memory write and reaches the device through its MMIO
+ * handler: the doorbell only takes a fast way to the same function.
+ *
+ * Snapshots: doorbell_hold() keeps the thread from running a notification
+ * while a snapshot is saved (the RAM is written after the lock is let go)
+ * and runs every one signalled so far first; after a snapshot is loaded,
+ * every armed slot's function runs once (doorbell_after_load(), from
+ * machine_poll()), so a notification the guest wrote just before the save
+ * but which was not yet run is not lost. A device's function must therefore
+ * accept a notification with nothing new (virtio's always do: they look
+ * at the available ring).
+ *
+ * The device lock protects the table; slots are only added at start-up,
+ * before the platform starts its thread (doorbell_count() is then final).
+ */
+#ifndef VSLOP_CORE_DOORBELL_H
+#define VSLOP_CORE_DOORBELL_H
+#include <stdint.h>
+
+#define DOORBELL_MAX 48   /* below WaitForMultipleObjects' 64, with room for the thread's own */
+
+typedef struct {
+    int  (*create)(int slot);                  /* at doorbell_add(): the slot's event; 0 = none (slot unused) */
+    int  (*arm)(int slot, uint64_t gpa);       /* match guest writes to gpa; 1 = armed, 0 = not (exits as before) */
+    void (*disarm)(int slot, uint64_t gpa);
+    int  (*pending)(int slot);                 /* 1 = signalled since asked last (and now cleared) */
+    void (*wake)(void);                        /* make the thread look at doorbell_run() again */
+} DoorbellPlat;
+
+/* platform, before the devices register: NULL (the default) = no doorbells */
+void doorbell_platform(const DoorbellPlat *p);
+/* device, at start-up: a slot whose fn(ctx, arg) runs on a notification; -1 = none */
+int  doorbell_add(void (*fn)(void *ctx, int arg), void *ctx, int arg);
+/* device, lock held: the register is now at gpa (0: nowhere, e.g. the BAR is off) */
+void doorbell_move(int slot, uint64_t gpa);
+int  doorbell_count(void);
+/* platform: the VM exists (again): arm what is placed; it is about to go: disarm all */
+void doorbell_vm_ready(void);
+void doorbell_vm_gone(void);
+/* platform's thread, no lock held: slot was signalled; then doorbell_run() */
+void doorbell_signal(int slot);
+void doorbell_run(void);                       /* takes the device lock */
+/* snapshot save: on = 1 runs what is signalled and holds the rest; 0 lets it run */
+void doorbell_hold(int on);
+void doorbell_after_load(void);                /* a snapshot was loaded: every armed slot runs once */
+void doorbell_poll(void);                      /* machine_poll(): what doorbell_after_load() asked */
+/* platform, when its thread cannot go on: every slot disarmed and run once
+ * (nothing signalled is lost), no doorbells from now on */
+void doorbell_shutdown(void);
+#endif
