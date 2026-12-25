@@ -69,4 +69,18 @@ int dcopy_clone(const DcPlan *p, char *err, size_t errn);
  * names as disk (absolute); 1 = out has it, else err says why. */
 int dcopy_linked_image(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn);
 
+/* The parts vslop import (disk/ova.h) shares with the clone:
+ *   - progress: "VERB NAME: N%" on stdout, one line per 5% of total
+ *     (verb NULL: "copying"; quiet: none);
+ *   - dcopy_write_image(): a disk of size bytes read through rd (whole
+ *     1 MB pieces, the last one shorter) written as dst: a ".vdi" name a
+ *     new dynamic VDI, any other a raw file; blocks of zeros not written;
+ *   - dcopy_rm_tmp(): a temporary folder and the plain files in it
+ *     removed (1 = gone). */
+typedef struct { uint64_t done, total; int pct; int quiet; const char *name; const char *verb; } DcProg;
+void dcopy_progress(DcProg *pg, uint64_t n);
+typedef int (*DcRead)(void *ctx, uint64_t off, uint8_t *buf, uint32_t n, char *err, size_t errn);
+int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn);
+int dcopy_rm_tmp(const char *tmp);
+
 #endif /* VSLOP_DISK_DISK_COPY_H */
