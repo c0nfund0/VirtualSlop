@@ -13,19 +13,29 @@ Contents:
   - [Linux](#linux)
   - [Build hardening and versions](#build-hardening-and-versions)
 - [Usage](#usage)
+  - [IPv6](#ipv6)
+  - [Bandwidth limits](#bandwidth-limits)
+  - [Bridged networking](#bridged-networking)
+  - [Internal networks](#internal-networks)
+  - [Large pages for guest memory (-mem-pages)](#large-pages-for-guest-memory--mem-pages)
+  - [USB devices from the host](#usb-devices-from-the-host)
   - [The secure profile](#the-secure-profile)
   - [Sound (-audio)](#sound--audio)
+  - [Screenshots and recording](#screenshots-and-recording)
   - [The process sandbox](#the-process-sandbox)
   - [UEFI variables and Secure Boot](#uefi-variables-and-secure-boot)
   - [Config files](#config-files)
   - [Booting Linux](#booting-linux)
   - [VirtualBox disks](#virtualbox-disks)
+  - [Disk snapshots](#disk-snapshots)
   - [Disk space](#disk-space)
   - [Shared folders](#shared-folders)
   - [Guest tools disc](#guest-tools-disc)
+  - [Adding a disk to a running VM](#adding-a-disk-to-a-running-vm)
   - [Moving Windows to virtio-blk](#moving-windows-to-virtio-blk)
   - [Clipboard and files with the guest (guest agent)](#clipboard-and-files-with-the-guest-guest-agent)
   - [Background VMs: headless, and as Windows services](#background-vms-headless-and-as-windows-services)
+  - [VNC](#vnc)
   - [Remote control](#remote-control)
   - [Running test instances from a guest (vslop_mgr.py)](#running-test-instances-from-a-guest-vslop_mgrpy)
   - [Debugging the guest with gdb](#debugging-the-guest-with-gdb)
@@ -1740,8 +1750,8 @@ which opening another file fails with "too many open files". Status: the
 device and its FUSE server are tested without a hypervisor (see SECURITY.md,
 "Shared folders"), and on Windows with Linux's own virtiofs driver in an
 Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
-delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
-**The Windows guest driver (viofs + WinFsp) has not been tried.**
+delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused),
+and with Windows 11's viofs driver and WinFsp (2026-12-17, docs/STATE.md).
 
 Snapshots (0.4.3): a live snapshot can be taken while the guest uses a
 share. It holds the guest's view of the share - the files and folders it
@@ -1760,7 +1770,7 @@ can).
 Drivers and an install script for guests, as a second CD drive beside
 `-cdrom` (AHCI port 2, or the IDE secondary slave):
 
-    python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 5 MB)
+    python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 10 MB)
     vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
     vslop ... -guest-tools path/to/vslop-tools.iso
 
@@ -1844,8 +1854,8 @@ An existing Windows installation (run on WHP with Windows 11 23H2,
    appears beside the SATA one and Windows installs viostor on it
    ("Red Hat VirtIO SCSI controller" in Device Manager). Shut Windows
    down (a full shutdown, not a restart).
-3. Start it with `-hd-bus virtio` (vslop-manager: Settings, "Hard disk
-   controller: virtio-blk"). Windows boots from its disk through viostor.
+3. Start it with `-hd-bus virtio` (vslop-manager: Settings, Storage, "Boot
+   disk controller": virtio-blk). Windows boots from its disk through viostor.
    OVMF's boot entry for Windows names the SATA disk, so OVMF may stop
    at its shell: type `fs0:\EFI\Microsoft\Boot\bootmgfw.efi` (or add an
    entry once: `bcfg boot add 0 fs0:\EFI\Microsoft\Boot\bootmgfw.efi
@@ -1925,11 +1935,12 @@ what a hostile guest can and cannot do: SECURITY.md "Guest agent".
 
 ### Background VMs: headless, and as Windows services
 
-**Not yet run on Windows** (2026-12-18): what is below compiled, and its
-pieces were tested under Wine (the screen/input transport, the manager's
-dialogs and the service plan) and on KVM (the power button); `-display
-none`, `-attach`, `-service` and the manager's service install have not run
-on a real Windows host yet.
+Every VM vslop-manager starts gets `-attach` (and **Run without a
+window** gives `display = none`), so these run on Windows whenever the
+manager is used. `-service` and the manager's service install were tested
+under Wine (the screen/input transport, the manager's dialogs and the
+service plan) and on KVM (the power button); no Windows run of a service
+is recorded yet (AGENTS.md).
 
     vslop -config vm.cfg -display none -attach myvm
 
@@ -2044,7 +2055,7 @@ From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
 that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
 the host at all). The protocol is a stable API since 0.4: every command,
 its replies and what may change are in docs/CONTROL_API.md; `version`
-answers `OK vslop 0.4.0 api 1`. Commands (`help` lists them): `screen`
+answers `OK vslop VERSION api 1`, for example `OK vslop 0.6.0 api 1`. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
@@ -2389,11 +2400,15 @@ the BIOS fast-path check (under QEMU), the boot image, real Linux guests
 on KVM, the fuzz targets' reproducers and the Windows builds under Wine.
 Tests skip themselves when something they need is missing. While
 working, `make test-changed` runs only the tests that cover the files you
-changed (docs/CODING.md 7.4).
+changed (docs/CODING.md 7.4a).
 
-CI ([CI_RUNNER.md](CI_RUNNER.md)) runs all of `make test` on every push on
-a Linux runner with KVM, plus sanitizer builds, the MSVC and MinGW builds,
-the Windows test programs natively on Windows, and short fuzzing runs.
+CI ([CI_RUNNER.md](CI_RUNNER.md)) builds every pull request into
+`bootstrap` and runs the tests that cover its files
+(`tools/test_changed.py --ci-plan`; the whole suite when it touches the
+files everything is built on). The whole suite - all of `make test` on a
+Linux runner with KVM, sanitizer builds, the MSVC and MinGW builds, the
+Windows test programs natively on Windows - runs nightly when `bootstrap`
+moved, before every release and by hand; fuzzing runs nightly.
 Hosted runners have no Windows Hypervisor Platform, so the WHP layer
 (`src/vslop.c`) is tested on a Windows host by the test bench
 ([BENCH_REPORTS.md](BENCH_REPORTS.md)).
