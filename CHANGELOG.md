@@ -15,6 +15,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+- Windows 11 (24H2, 26H2) starts its installer on an Intel host without
+  Hyper-V enlightenments. It used to stop right after "Press any key to
+  boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
+  now says the APIC timer always runs (ARAT), which Windows 11 on Intel
+  needs before it uses that timer as its clock
+  (`src/core/cpu_timer.h`).
+
+## [0.6.1] - 2026-12-25
+
 ### Added
 - Fewer and cheaper exits to vslop (Windows): port I/O on every CPU and
   the common device memory accesses (MOV, MOVZX, MOVSX in 32- and 64-bit
@@ -1125,7 +1135,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1
 [0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
 [0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
 [0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
