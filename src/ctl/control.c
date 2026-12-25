@@ -1066,6 +1066,7 @@ static void ctl_cmd_dsnap(CtlConn *c, int restore, const char *p)
     }
     if (vm_crashed) { ctl_reply(c, "ERR snapshot %s: the machine crashed; reset it first", what); return; }
     if (gdb_session_on()) { ctl_reply(c, "ERR snapshot %s: not while gdb is attached", what); return; }
+    if (!restore && !snap_can_save()) { ctl_reply(c, "ERR snapshot take: %s", snap_err); return; }   /* before pausing */
     int was = ctl_pause_set(1, NULL);
     if (was == CTL_PAUSE_CRASHED) { ctl_reply(c, "ERR snapshot %s: the machine crashed; reset it first", what); return; }
     char msg[1400];
@@ -1340,6 +1341,7 @@ int ctl_savestate(char *msg, size_t msgn)
                                    "its state cannot be saved with its disks"), 0;
     if (vm_crashed) return snprintf(msg, msgn, "savestate: the machine crashed"), 0;
     if (gdb_session_on()) return snprintf(msg, msgn, "savestate: not while gdb is attached"), 0;
+    if (!snap_can_save()) return snprintf(msg, msgn, "savestate: %s", snap_err), 0;   /* before pausing */
     int was = ctl_pause_set(1, NULL);
     if (was == CTL_PAUSE_CRASHED) return snprintf(msg, msgn, "savestate: the machine crashed"), 0;
     char m[1400];

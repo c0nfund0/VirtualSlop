@@ -32,6 +32,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   a growing VDI image from the command line.
 
 ### Fixed
+- A snapshot that cannot be taken at all (Hyper-V enlightenments on, a
+  device that cannot be saved) is refused at once from the VM window's
+  Machine menu, Save state and the control port's `snapshot take` /
+  `savestate`, instead of after pausing the guest first (a Windows 11
+  guest sat on the pause screen a long while before the refusal).
 - vslop-manager no longer freezes while a disk is made or resized: New
   VM, Create disk and Size... run vslop on a worker thread behind a small
   window with a bar and Cancel (which stops it and removes what was
