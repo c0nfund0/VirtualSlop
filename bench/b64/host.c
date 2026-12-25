@@ -5,7 +5,8 @@
  * results block as the benchmark OS, so a host and its guests compare
  * directly (bench/compare64.py).
  *
- *   vslbench-host [-t SECONDS] [-quick] [-cpus N]
+ *   vslbench-host [-t SECONDS] [-quick] [-cpus N] [-nonet]
+ *   vslbench-host -net-server [PORT] [-bind ADDR -allow NET/BITS]   (hostnet.c)
  *
  * Of the virtualization mechanisms only what a user process can reach is
  * timed: CPUID (with the Windows hypervisor on, the host itself runs in a
@@ -13,8 +14,11 @@
  * OS (first touch of a fresh page: the kernel's fault path and zeroing; no
  * equivalent in the guest set). The rest are printed as n/a.
  *
- * Builds: cc -O2 -pthread -o vslbench-host host.c bench64.c work.S
- *         x86_64-w64-mingw32-gcc -O2 -static -o vslbench-host.exe host.c bench64.c work.S
+ * The network tests run over 127.0.0.1 against a server thread: the
+ * baseline for the guests' numbers through their NAT.
+ *
+ * Builds: cc -O2 -pthread -o vslbench-host host.c hostnet.c bench64.c work.S
+ *         x86_64-w64-mingw32-gcc -O2 -static -o vslbench-host.exe host.c hostnet.c bench64.c work.S -lws2_32
  */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -32,6 +36,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bench64.h"
+
+int net_server_main(int argc, char **argv);   /* hostnet.c */
+void net_host_tests(void);
 
 
 /* ------------------------------------------------------------ clock */
@@ -244,7 +251,13 @@ static double tsc_mhz(void)
 
 int main(int argc, char **argv)
 {
-    int want_cpus = 0;
+    int want_cpus = 0, nonet = 0;
+    if (argc > 1 && !strcmp(argv[1], "-net-server")) {
+#ifdef _WIN32
+        QueryPerformanceFrequency(&qpf);
+#endif
+        return net_server_main(argc - 2, argv + 2);
+    }
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-t") && i + 1 < argc) {
             double s = atof(argv[++i]);
@@ -255,10 +268,14 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "-cpus") && i + 1 < argc) {
             want_cpus = atoi(argv[++i]);
             if (want_cpus < 1 || want_cpus > B64_MAXCPU) { fprintf(stderr, "-cpus: 1 to %d\n", B64_MAXCPU); return 2; }
+        } else if (!strcmp(argv[i], "-nonet")) {
+            nonet = 1;
         } else {
-            fprintf(stderr, "usage: vslbench-host [-t SECONDS] [-quick] [-cpus N]\n"
-                            "Runs vslbench64's CPU and memory tests on this machine and prints\n"
-                            "the results block (compare with bench/compare64.py).\n");
+            fprintf(stderr, "usage: vslbench-host [-t SECONDS] [-quick] [-cpus N] [-nonet]\n"
+                            "       vslbench-host -net-server [PORT] [-bind ADDR -allow NET/BITS]\n"
+                            "Runs vslbench64's CPU, memory and (over 127.0.0.1) network tests on\n"
+                            "this machine and prints the results block (compare with compare64.py);\n"
+                            "-net-server is the peer of the benchmark OS's network tests.\n");
             return 2;
         }
     }
@@ -301,6 +318,7 @@ int main(int argc, char **argv)
         b_run(&t);
     }
     b_run_smp();
+    if (!nonet) net_host_tests();
 
     b_env("where", "host");
     b_env("boot", "%s", os);
