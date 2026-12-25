@@ -194,8 +194,8 @@ static void ucmp_check(void)
     memcpy(&l, pic_b + 4 * (32 * W + 8), 4); memcpy(&r, pic_b + 4 * (32 * W + 40), 4);
     l &= 0xFFFFFF; r &= 0xFFFFFF;
     CHECK(l == 0x404040 && r == 0x101010, "selected 16 left, 4 right: %06X %06X (want 404040 101010)", l, r);
-    const char *path = getenv("VSLOP_GPU3D_SHADERS");
-    FILE *f = path ? fopen(path, "rb") : NULL;
+    /* the script runs this in its build folder with VSLOP_GPU3D_SHADERS=shaders.txt */
+    FILE *f = getenv("VSLOP_GPU3D_SHADERS") ? fopen("shaders.txt", "rb") : NULL;
     static char text[1 << 20];
     size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
     if (f) fclose(f);

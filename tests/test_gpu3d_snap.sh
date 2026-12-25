@@ -25,7 +25,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -DGPU3D_VIRGL -I
     "$VIRGL_DIR/lib/libvirglrenderer.a" $(ls "$VIRGL_DIR/lib/libvirgl.a" 2>/dev/null) -lepoxy -ldl -lpthread -lm
 rc=0
 rm -f $B/shaders.txt
-VSLOP_GPU3D_SHADERS=$B/shaders.txt $B/test_gpu3d_snap >$B/log 2>&1 || rc=$?
+(cd $B && VSLOP_GPU3D_SHADERS=shaders.txt ./test_gpu3d_snap >log 2>&1) || rc=$?   # the test reads ./shaders.txt
 if [ $rc = 77 ]; then cat $B/log; exit 0; fi
 if [ $rc != 0 ]; then cat $B/log; echo "FAIL: 3D snapshots on a real renderer"; exit 1; fi
 grep '^PASS' $B/log
