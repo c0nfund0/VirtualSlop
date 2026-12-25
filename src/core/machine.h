@@ -14,6 +14,14 @@
 void machine_open_disks(void);
 void legacy_devices_register(void);
 void machine_poll(void);
+/* A port access a CPU thread may answer without the device lock, the
+ * loop's polls or interrupt injection, because it touches no device state:
+ * a write to port 80h (no device takes it) and a 32-bit read of the ACPI PM
+ * timer (dev_pm.h), each while the bus still sends that port there (bus.h
+ * quick ports). 1 = answered (*val for a read). Any thread, no lock.
+ * VSLOP_DEBUG=noquickio or nofast: never (every access the normal way);
+ * nor with -iotrace. */
+int machine_quick_io(uint16_t port, int sz, int write, uint32_t *val);
 void machine_save_state(void);   /* at exit: -bios-vars and -tpm files, if behind */
 extern int g_bios_fast;
 void cmos_mem_sizes(void);

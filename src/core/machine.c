@@ -9,6 +9,8 @@
 #include "disk/drives.h"
 #include "core/guest_mem.h"
 #include "core/doorbell.h"
+#include "core/exit_stats.h"
+#include "core/bus.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
 #include "dev/i8042.h"
@@ -125,10 +127,27 @@ static const MachDev machine_devs[] = {
 };
 #define FOR_DEVS(d) for (const MachDev *d = machine_devs; d < machine_devs + sizeof machine_devs / sizeof machine_devs[0]; d++)
 
+static int mq_post = -1;   /* the bus's quick-port slot for port 80h (no device claims it) */
 void legacy_devices_register(void)
 {
     debug_load();
     FOR_DEVS(d) if (d->reg) d->reg();
+    if (mq_post < 0) mq_post = bus_quick_add(-1, 1);
+    bus_quick_set(mq_post, 0x80);
+}
+
+/* machine.h. Port 80h: POST codes and the old "I/O delay" write, which no
+ * device here takes (bus_out() would drop it); the ACPI PM timer. */
+static int mq_off(void)
+{
+    static int s1, o1, s2, o2;
+    return debug_on("noquickio", &s1, &o1) || debug_on("nofast", &s2, &o2);
+}
+int machine_quick_io(uint16_t port, int sz, int write, uint32_t *val)
+{
+    if (g_iotrace || mq_off()) return 0;   /* -iotrace: every access through bus_in()/bus_out(), logged */
+    if (write) return port == 0x80 && bus_quick_port(mq_post) == 0x80;
+    return pm_timer_quick(port, sz, val);
 }
 
 /* -------------------------------------------------------------- system */
@@ -241,7 +260,12 @@ static void int08(Regs *r)
 }
 void machine_poll(void)
 {
-    FOR_DEVS(d) if (d->poll) d->poll();
+    if (!xs_on()) { FOR_DEVS(d) if (d->poll) d->poll(); return; }
+    FOR_DEVS(d) if (d->poll) {   /* VSLOP_DEBUG=exits: each device's poll timed */
+        uint64_t t0 = host_ns();
+        d->poll();
+        xs_poll_add((int)(d - machine_devs), d->name, t0);
+    }
 }
 /* At every point a platform's main loop can end: what the guest keeps in
  * files beside its disk (UEFI variables, TPM state), written if behind. */
