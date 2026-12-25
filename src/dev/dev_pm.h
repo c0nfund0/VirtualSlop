@@ -40,6 +40,7 @@ extern volatile atom_t g_poweroff;
 extern volatile atom_t pm_pwrbtn_presses;
 uint16_t pm_base(void);
 uint64_t pm_vns(void);
+int pm_timer_quick(uint16_t port, int sz, uint32_t *v);   /* any thread: 1 = *v is the timer read at `port` */
 void pm_pci_add(void);
 void pm_enable_default(void);
 void pm_power_button(void);

@@ -10,7 +10,7 @@
  *
  * Status: runs on Windows + WHP - boots bootdemo.img and FreeDOS (one manual
  * session, 2026-12-15). Not yet reported on: F11 reset, mouse, mode 13h,
- * hard disk and ISO boot. io_string() has never been exercised by a guest.
+ * hard disk and ISO boot. io_emulate()'s string I/O has never been exercised by a guest.
  */
 #define _CRT_SECURE_NO_WARNINGS
 #define _WINSOCK_DEPRECATED_NO_WARNINGS   /* inet_addr() */
@@ -48,6 +48,9 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/mmio_insn.h"     /* the device-access fast path */
+#include "core/exit_stats.h"    /* VSLOP_DEBUG=exits */
+#include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
 #include "host/host_record.h"  /* screenshots, recording */
@@ -1008,15 +1011,37 @@ void vm_create(void)
             hr = WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof cap, NULL);
             why = FAILED(hr) ? "cannot read the hypervisor's features" : "this Windows does not offer it";
             if (SUCCEEDED(hr) && cap.Features.LocalApicEmulation) {
+                /* x2APIC (on by default): the hypervisor's local APIC in
+                 * x2APIC mode, which also does xAPIC until the guest
+                 * switches it over (APIC_BASE bit 10); in x2APIC mode the
+                 * guest reaches it through MSRs, which the hypervisor answers
+                 * without decoding an instruction (ICR, EOI). Refused (an
+                 * older Windows): xAPIC with a note, or a stop if -x2apic on
+                 * was asked for. */
                 memset(&pp, 0, sizeof pp);
-                pp.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
+                pp.LocalApicEmulationMode = vm_opts.x2apic ? WHvX64LocalApicEmulationModeX2Apic : WHvX64LocalApicEmulationModeXApic;
                 hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp);
+                if (FAILED(hr) && vm_opts.x2apic) {
+                    if (vm_opts.x2apic_opt > 0)
+                        die("-x2apic on: this Windows refuses the hypervisor's x2APIC mode (0x%08lX); start with -x2apic off",
+                            (unsigned long)hr);
+                    fprintf(stderr, "vslop: note: this Windows has no x2APIC mode for the local APIC (0x%08lX); xAPIC only\n",
+                            (unsigned long)hr);
+                    vm_opts.x2apic = 0;
+                    pp.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
+                    hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp);
+                }
                 why = "WHvSetPartitionProperty refused it";
                 if (SUCCEEDED(hr)) g_apic = 1;
             }
         }
+        if (vm_opts.x2apic && !g_apic) {   /* no local APIC emulation: no x2APIC either */
+            if (vm_opts.x2apic_opt > 0) die("-x2apic on needs the hypervisor's local APIC emulation, which is off (%s)", why);
+            vm_opts.x2apic = 0;
+        }
         if (!told++) {   /* once per run: says which interrupt path the guest gets */
-            if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation, %d CPU%s)\n", g_ncpu, g_ncpu > 1 ? "s" : "");
+            if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation%s, %d CPU%s)\n",
+                                vm_opts.x2apic ? ", x2APIC" : "", g_ncpu, g_ncpu > 1 ? "s" : "");
             else fprintf(stderr, "vslop: APIC: off, %s (0x%08lX); interrupts through the PIC only\n", why, (unsigned long)hr);
         }
         if (!g_apic && vm_opts.nested)   /* WHP refuses it at WHvSetupPartition */
@@ -1147,6 +1172,7 @@ void vm_create(void)
             fprintf(stderr, "vslop: cannot set up CPU 0's local APIC (0x%08lX): the PIC's interrupts may not arrive; try -noapic\n",
                     (unsigned long)hr);
     }
+    doorbell_vm_ready();   /* the queue notify registers placed so far */
     for (int i = 1; i < g_ncpu; i++) {
         /* other CPUs wait for the guest's INIT/startup IPIs, as on hardware */
         WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
@@ -1161,6 +1187,7 @@ void vm_destroy(void)
 {
     if (!g_part) return;
     for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    doorbell_vm_gone();
     EnterCriticalSection(&hv_map_lock);   /* after ap_stop(): a CPU thread may still map */
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
@@ -1174,31 +1201,88 @@ void vm_destroy(void)
 
 static WHV_EMULATOR_HANDLE emu(void);
 
+/* VSLOP_DEBUG=nofast: every port and device memory access through
+ * Microsoft's emulator, as before the fast paths (for comparing them, and
+ * as a way out should one misbehave). */
+static int fast_off(void)
+{
+    static int seen, on;
+    return debug_on("nofast", &seen, &on);
+}
+
+/* VSLOP_DEBUG=exits (core/exit_stats.h): the kind of the exit being
+ * handled (set by the handlers, device lock held), and the hypervisor's
+ * register calls of the hot paths, timed. */
+static int whp_xkind;
+static HRESULT whp_set_regs(UINT32 vp, const WHV_REGISTER_NAME *n, UINT32 c, const WHV_REGISTER_VALUE *v)
+{
+    uint64_t t = xs_start();
+    HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, vp, n, c, v);
+    xs_hv_add(t);
+    return hr;
+}
+static HRESULT whp_get_regs(UINT32 vp, const WHV_REGISTER_NAME *n, UINT32 c, WHV_REGISTER_VALUE *v)
+{
+    uint64_t t = xs_start();
+    HRESULT hr = WHvGetVirtualProcessorRegisters(g_part, vp, n, c, v);
+    xs_hv_add(t);
+    return hr;
+}
+/* VSLOP_DEBUG=exits: the first accesses that went to Microsoft's
+ * instruction emulator, with their instruction bytes (hex only), to see
+ * which instructions the fast paths miss. */
+static void whp_emu_note(const char *what, UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex, const UINT8 *b, unsigned nb, uint64_t addr)
+{
+    static int told;
+    if (!xs_on() || told >= 24) return;
+    told++;
+    char hex[3 * 16 + 1];
+    size_t at = 0;
+    if (nb > 16) nb = 16;
+    for (unsigned i = 0; i < nb; i++) at += (size_t)snprintf(hex + at, sizeof hex - at, "%02X ", b[i]);
+    hex[at] = 0;
+    const WHV_VP_EXIT_CONTEXT *vc = &ex->VpContext;
+    fprintf(stderr, "exits: %s on CPU %u at 0x%llX (rip 0x%llX, %s, cpl %u): %s\n", what, (unsigned)vp,
+            (unsigned long long)addr, (unsigned long long)vc->Rip,
+            vc->ExecutionState.EferLma && vc->Cs.Long ? "64-bit" : vc->ExecutionState.Cr0Pe ? (vc->Cs.Default ? "32-bit" : "16-bit pm") : "real mode",
+            (unsigned)vc->ExecutionState.Cpl, at ? hex : "(no instruction bytes)");
+}
+
 /* INS/OUTS, with or without REP: Microsoft's instruction emulator does the
  * address arithmetic (any CPU mode, address-size prefixes, paging) and calls
- * emu_io() and emu_memory() for each element. */
-static void io_string(WHV_RUN_VP_EXIT_CONTEXT *ex)
+ * emu_io() and emu_memory() for each element. Also every port access with
+ * VSLOP_DEBUG=nofast. */
+static void io_emulate(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
     WHV_EMULATOR_STATUS st;
     st.AsUINT32 = 0;
     uint64_t t0 = xt_on() ? host_ns() : 0;
-    HRESULT hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)0, &ex->VpContext, &ex->IoPortAccess, &st);
+    whp_emu_note(ex->IoPortAccess.AccessInfo.StringOp ? "string port I/O" : "port I/O", vp, ex,
+                 ex->IoPortAccess.InstructionBytes, ex->IoPortAccess.InstructionByteCount, ex->IoPortAccess.PortNumber);
+    HRESULT hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)vp, &ex->VpContext, &ex->IoPortAccess, &st);
     if (t0) { xst.io++; xst.io_ns += host_ns() - t0; }
+    whp_xkind = XS_IO_EMU;
     if (FAILED(hr) || !st.EmulationSuccessful)
-        crash("Could not emulate string I/O on port 0x%X (rip=0x%llX, status 0x%X)", (unsigned)ex->IoPortAccess.PortNumber,
-            (unsigned long long)ex->VpContext.Rip, (unsigned)st.AsUINT32);
+        crash("Could not emulate %sI/O on port 0x%X on CPU %u (rip=0x%llX, status 0x%X)",
+              ex->IoPortAccess.AccessInfo.StringOp ? "string " : "port ", (unsigned)ex->IoPortAccess.PortNumber, vp,
+              (unsigned long long)ex->VpContext.Rip, (unsigned)st.AsUINT32);
 }
 
-static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
+/* Port I/O on any CPU. IN and OUT go straight to the bus: the exit gives
+ * the port, the size, RAX and the instruction's length, so one register
+ * write (RIP, and RAX for IN) finishes it - no emulator and no calls back
+ * for registers. String I/O goes to the emulator. CPU 0 alone runs the
+ * built-in BIOS (port E0h from its stubs). */
+static void handle_io(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
     WHV_X64_IO_PORT_ACCESS_CONTEXT *io = &ex->IoPortAccess;
-    if (io->AccessInfo.StringOp) { io_string(ex); return; }
+    if (io->AccessInfo.StringOp) { io_emulate(vp, ex); return; }
     int sz = io->AccessInfo.AccessSize;
     uint16_t port = io->PortNumber;
     uint64_t rip = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     if (sz != 1 && sz != 2 && sz != 4) sz = 4;   /* x86 port I/O has no other size (second review NEW-2) */
 
-    if (port == 0xE0 && io->AccessInfo.IsWrite &&
+    if (vp == 0 && port == 0xE0 && io->AccessInfo.IsWrite &&
         machine_bios_trap_ok(ex->VpContext.ExecutionState.Cr0Pe, ex->VpContext.Cs.Base) &&
         ex->VpContext.Rip >= 0x100 && ex->VpContext.Rip < 0x900) {
         /* built-in BIOS service */
@@ -1210,8 +1294,10 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
         r.rip = rip;
         bios_trap(&r, vec);
         regs_set(&r);
+        whp_xkind = XS_IO_BIOS;
         return;
     }
+    if (fast_off()) { io_emulate(vp, ex); return; }
     WHV_REGISTER_NAME nm[2] = { WHvX64RegisterRip, WHvX64RegisterRax };
     WHV_REGISTER_VALUE v[2];
     memset(v, 0, sizeof v);
@@ -1225,7 +1311,8 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
         v[1].Reg64 = sz == 4 ? val : ((io->Rax & ~m) | (val & m));
         n = 2;
     }
-    CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, (uint32_t)n, v));
+    CHECK(whp_set_regs(vp, nm, (uint32_t)n, v));
+    whp_xkind = XS_IO_FAST;
 }
 
 /* HLT: the BIOS's keyboard wait, an OS idle loop, or a guest's last act. */
@@ -1294,23 +1381,29 @@ static HRESULT CALLBACK emu_io(VOID *ctx, WHV_EMULATOR_IO_ACCESS_INFO *io)
     else io->Data = bus_in(io->Port, sz);
     return S_OK;
 }
+/* One access of n (1-8) bytes at guest-physical g that left the guest: RAM
+ * (below 4 GB or above it) unless a device is placed over it, else the
+ * device. */
+static void gpa_access(uint64_t g, int n, int write, void *data)
+{
+    uint8_t *h = gpa_ptr(g, (uint64_t)n);
+    if (h && g < RAM_HIGH_BASE && mmio_find(g)) h = NULL;   /* a device placed over low RAM */
+    if (h) {
+        if (write) memcpy(h, data, (size_t)n);
+        else memcpy(data, h, (size_t)n);
+        return;
+    }
+    uint64_t v = 0, t0 = xt_on() ? host_ns() : 0;
+    if (write) { memcpy(&v, data, (size_t)n); mmio_write(g, n, v); }
+    else { v = mmio_read(g, n); memcpy(data, &v, (size_t)n); }
+    if (t0) xst.dev_ns += host_ns() - t0;
+}
 static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m)
 {
     (void)ctx;
     int n = m->AccessSize;
     if (n < 1 || n > 8) return E_INVALIDARG;
-    uint64_t g = m->GpaAddress;
-    uint8_t *h = gpa_ptr(g, (uint64_t)n);   /* RAM below 4 GB or above it */
-    if (h && g < RAM_HIGH_BASE && mmio_find(g)) h = NULL;   /* a device placed over low RAM */
-    if (h) {
-        if (m->Direction) memcpy(h, m->Data, (size_t)n);
-        else memcpy(m->Data, h, (size_t)n);
-        return S_OK;
-    }
-    uint64_t v = 0, t0 = xt_on() ? host_ns() : 0;
-    if (m->Direction) { memcpy(&v, m->Data, (size_t)n); mmio_write(m->GpaAddress, n, v); }
-    else { v = mmio_read(m->GpaAddress, n); memcpy(m->Data, &v, (size_t)n); }
-    if (t0) xst.dev_ns += host_ns() - t0;
+    gpa_access(m->GpaAddress, n, m->Direction, m->Data);
     return S_OK;
 }
 /* The emulator's context argument is the virtual processor's index. */
@@ -1350,6 +1443,75 @@ static WHV_EMULATOR_HANDLE emu(void)
     return h;
 }
 
+/* A device memory access without the emulator: the instruction bytes come
+ * with the exit, and the common forms (MOV to and from a register, MOV of
+ * an immediate, MOVZX/MOVSX; src/core/mmio_insn.h) are decoded here. One
+ * register read (a store's source, or an 8/16-bit load's old value) at
+ * most, the device access, then one register write (RIP, and a load's
+ * destination). Anything else - 16-bit code, other instructions, an access
+ * that could cross a page, single-stepping, an interrupt shadow, armed
+ * debug registers, a possible alignment check, bytes that do not match the
+ * access the hypervisor reports - returns 0 and goes to the emulator.
+ * Lock held. */
+static int mmio_fast(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    const WHV_MEMORY_ACCESS_CONTEXT *ma = &ex->MemoryAccess;
+    const WHV_VP_EXIT_CONTEXT *vc = &ex->VpContext;
+    if (fast_off()) return 0;
+    int mode = vc->ExecutionState.EferLma && vc->Cs.Long ? MI_MODE64
+             : vc->ExecutionState.Cr0Pe && vc->Cs.Default && !(vc->Rflags & 0x20000) ? MI_MODE32 : 0;   /* not V86 */
+    if (!mode) return 0;
+    if ((vc->Rflags & 0x100) || vc->ExecutionState.InterruptShadow || vc->ExecutionState.DebugActive) return 0;
+    int write = ma->AccessInfo.AccessType == WHvMemoryAccessWrite;
+    if (!write && ma->AccessInfo.AccessType != WHvMemoryAccessRead) return 0;   /* executing device memory */
+    /* The access starts at Gpa: the linear address agrees within the page,
+     * or (no linear address given) Gpa is not a page start, where the tail
+     * of an access begun on the page before would be reported. */
+    if (ma->AccessInfo.GvaValid ? (ma->Gva & 0xFFF) != (ma->Gpa & 0xFFF) : !(ma->Gpa & 0xFFF)) return 0;
+    unsigned nb = ma->InstructionByteCount;
+    if (nb > sizeof ma->InstructionBytes) return 0;
+    MmioInsn mi;
+    if (!mmio_insn_decode(ma->InstructionBytes, nb, mode, &mi)) return 0;
+    if (mi.write != write || (ma->Gpa & 0xFFF) + mi.size > 0x1000) return 0;
+    if ((ma->Gpa & (mi.size - 1u)) && vc->ExecutionState.Cr0Am && (vc->Rflags & 0x40000) && vc->ExecutionState.Cpl == 3)
+        return 0;   /* #AC is the emulator's business */
+    WHV_REGISTER_NAME nm[2] = { WHvX64RegisterRip, (WHV_REGISTER_NAME)(WHvX64RegisterRax + mi.reg) };
+    WHV_REGISTER_VALUE v[2];
+    memset(v, 0, sizeof v);
+    if (mi.kind == MI_STORE_REG || (!write && mi.opsize < 4)) {
+        HRESULT hr = whp_get_regs(vp, &nm[1], 1, &v[1]);
+        if (FAILED(hr)) return 0;   /* nothing done yet: let the emulator try (and report) */
+    }
+    uint64_t data = 0;
+    if (write) {
+        data = mmio_insn_store_data(&mi, v[1].Reg64);
+        gpa_access(ma->Gpa, mi.size, 1, &data);
+    } else {
+        gpa_access(ma->Gpa, mi.size, 0, &data);
+        v[1].Reg64 = mmio_insn_load_result(&mi, v[1].Reg64, data);
+    }
+    uint64_t rip = vc->Rip + mi.len;
+    v[0].Reg64 = mode == MI_MODE64 ? rip : (uint32_t)rip;
+    CHECK(whp_set_regs(vp, nm, write ? 1u : 2u, v));
+    return 1;
+}
+/* A device memory access on any CPU: the fast path, else the emulator. */
+static void handle_mmio(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    if (mmio_fast(vp, ex)) { whp_xkind = XS_MMIO_FAST; return; }
+    WHV_EMULATOR_STATUS st;
+    st.AsUINT32 = 0;
+    uint64_t t0 = xt_on() ? host_ns() : 0;
+    whp_emu_note("device memory", vp, ex, ex->MemoryAccess.InstructionBytes,
+                 ex->MemoryAccess.InstructionByteCount, ex->MemoryAccess.Gpa);
+    HRESULT hr = WHvEmulatorTryMmioEmulation(emu(), (VOID *)(uintptr_t)vp, &ex->VpContext, &ex->MemoryAccess, &st);
+    if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; }
+    whp_xkind = XS_MMIO_EMU;
+    if (FAILED(hr) || !st.EmulationSuccessful)
+        crash("Could not emulate the access to guest address 0x%llX on CPU %u (rip=0x%llX, status 0x%X)",
+              (unsigned long long)ex->MemoryAccess.Gpa, vp, (unsigned long long)ex->VpContext.Rip, (unsigned)st.AsUINT32);
+}
+
 /* An I/O APIC interrupt, as the APIC message it stands for, to the
  * hypervisor's local APICs. Level-triggered ones come back as an ApicEoi
  * exit when the guest acknowledges them. */
@@ -1383,7 +1545,7 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr,
 
 /* Only the CPUID leaves vm_create() asked for arrive here. Start from what
  * the hypervisor would have answered and remove what this machine lacks:
- * x2APIC and the TSC-deadline timer (the emulated APIC is xAPIC), without
+ * x2APIC (if -x2apic off, or the platform lacks it) and the TSC-deadline timer, without
  * APIC emulation the local APIC itself, the Hyper-V guest interface
  * unless -hyperv set the partition up for it (hyperv_enable()) and
  * performance counters
@@ -1407,6 +1569,7 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
          * then stopped with interrupts off at the firmware logo (owner's
          * Windows 11 test, 2026-12-16). */
         v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
+        if (vm_opts.x2apic && g_apic) v[2].Reg64 |= 1ULL << 21;   /* x2APIC on (default): the partition's APIC has the mode */
         if (!vm_opts.hyperv) v[2].Reg64 &= ~(1ULL << 31);
     } else if (leaf == 0x80000001u) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
@@ -1436,7 +1599,7 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         v[0].Reg64 = r[0]; v[1].Reg64 = r[1]; v[2].Reg64 = r[2]; v[3].Reg64 = r[3];
     }
     v[4].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
-    CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 5, v));
+    CHECK(whp_set_regs(vp, nm, 5, v));
 }
 
 /* An MSR the hypervisor does not implement: reads give the last value
@@ -1468,22 +1631,53 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     v[0].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     if (m->AccessInfo.IsWrite) {
         if (i < 64 && !msr_is_pmu(m->MsrNumber)) msr_tab[i].val = (m->Rdx << 32) | (uint32_t)m->Rax;
-        CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 1, v));
+        CHECK(whp_set_regs(vp, nm, 1, v));
     } else {
         uint64_t val = i < 64 ? msr_tab[i].val : 0;
         v[1].Reg64 = (uint32_t)val; v[2].Reg64 = val >> 32;
-        CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 3, v));
+        CHECK(whp_set_regs(vp, nm, 3, v));
     }
 }
 
 /* ------------------------------------------------ the other CPUs (SMP)
  * Virtual processor 0 runs on vcpu_thread (BIOS, PIC, timer). Each other one
  * has a thread that runs it and hands its exits to the devices under the
- * lock; port and memory accesses both go through Microsoft's emulator. The
+ * lock, through the same port and memory paths as CPU 0. The
  * hypervisor's local APIC keeps it suspended until the guest's INIT and
  * startup IPIs (StartupSuspend, set in vm_create). */
-typedef struct { HANDLE th; volatile LONG stop; } ApCpu;
+typedef struct { HANDLE th; volatile LONG stop; XsCpu xc; } ApCpu;
 static ApCpu aps[64];
+
+/* A single IN/OUT that machine_quick_io() answers without the device lock
+ * (port 80h writes, the ACPI PM timer): one register write (RIP, and RAX
+ * for IN) and straight back into the guest - no lock, no polls, no
+ * injection. At most QUICK_RUNS in a row, then the exit takes the normal
+ * way, so CPU 0's control point, polls and injection still run often.
+ * Not while a debugger may single-step (TF) or with the built-in BIOS's
+ * port. 1 = answered. VSLOP_DEBUG=noquickio or nofast: never. */
+#define QUICK_RUNS 16
+static int whp_quick_io(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex, XsCpu *xc)
+{
+    const WHV_X64_IO_PORT_ACCESS_CONTEXT *io = &ex->IoPortAccess;
+    if (ex->ExitReason != WHvRunVpExitReasonX64IoPortAccess || io->AccessInfo.StringOp || io->AccessInfo.RepPrefix) return 0;
+    int sz = io->AccessInfo.AccessSize;
+    if ((sz != 1 && sz != 2 && sz != 4) || (ex->VpContext.Rflags & 0x100)) return 0;
+    uint64_t h0 = xs_start();
+    uint32_t val = (uint32_t)io->Rax;
+    if (!machine_quick_io(io->PortNumber, sz, io->AccessInfo.IsWrite, &val)) return 0;
+    WHV_REGISTER_NAME nm[2] = { WHvX64RegisterRip, WHvX64RegisterRax };
+    WHV_REGISTER_VALUE v[2];
+    memset(v, 0, sizeof v);
+    v[0].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
+    if (!io->AccessInfo.IsWrite) {
+        uint64_t m = sz == 4 ? 0xFFFFFFFFULL : (1ULL << (8 * sz)) - 1;
+        v[1].Reg64 = sz == 4 ? val : ((io->Rax & ~m) | (val & m));
+    }
+    uint64_t t = xs_start();
+    if (FAILED(WHvSetVirtualProcessorRegisters(g_part, vp, nm, io->AccessInfo.IsWrite ? 1u : 2u, v))) return 0;   /* the normal way reports it */
+    xs_quick_done(xc, h0, t ? host_ns() - t : 0);
+    return 1;
+}
 
 /* Take the lock unless told to stop meanwhile (vm_destroy holds it then). */
 static int ap_lock(ApCpu *a)
@@ -1502,7 +1696,13 @@ static DWORD WINAPI ap_thread(LPVOID arg)
     while (!a->stop && !g_quit) {
         ctl_ap_point((int)vp, &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
-        HRESULT hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
+        HRESULT hr;
+        for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
+            xs_run_enter(&a->xc);
+            hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
+            xs_run_exit(&a->xc);
+            if (FAILED(hr) || q >= QUICK_RUNS || a->stop || !whp_quick_io(vp, &ex, &a->xc)) break;
+        }
         if (FAILED(hr)) { crash("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr); continue; }
         if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[vp].inj = -1;   /* a give-back took */
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
@@ -1513,36 +1713,27 @@ static DWORD WINAPI ap_thread(LPVOID arg)
          * own (about to be destroyed) vCPU, same as it already does for
          * a->stop/g_quit. */
         if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) { InterlockedExchange(&g_reset, 1); break; }
+        uint64_t xe = xs_start();
         if (!ap_lock(a)) break;
+        xs_add(XS_LOCK, xe);
+        xe = xs_handler_begin();
         if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
             crash("Unhandled exit reason 0x%X on CPU %u (simulated: VSLOP_DEBUG=crashtest)", (unsigned)ex.ExitReason, vp);
             UNLOCK();
             continue;
         }
-        WHV_EMULATOR_STATUS st;
-        st.AsUINT32 = 0;
+        whp_xkind = XS_OTHER;
         switch (ex.ExitReason) {
-        case WHvRunVpExitReasonX64IoPortAccess:
-            { uint64_t t0 = xt_on() ? host_ns() : 0;
-            hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.IoPortAccess, &st);
-            if (t0) { xst.io++; xst.io_ns += host_ns() - t0; } }
-            if (FAILED(hr) || !st.EmulationSuccessful) crash("Could not emulate port I/O on CPU %u (status 0x%X)", vp, (unsigned)st.AsUINT32);
-            break;
-        case WHvRunVpExitReasonMemoryAccess:
-            { uint64_t t0 = xt_on() ? host_ns() : 0;
-            hr = WHvEmulatorTryMmioEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.MemoryAccess, &st);
-            if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; } }
-            if (FAILED(hr) || !st.EmulationSuccessful)
-                crash("Could not emulate the access to guest address 0x%llX on CPU %u (rip=0x%llX, status 0x%X)",
-                      (unsigned long long)ex.MemoryAccess.Gpa, vp, (unsigned long long)ex.VpContext.Rip, (unsigned)st.AsUINT32);
-            break;
-        case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
-        case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); break;
-        case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); break;
+        case WHvRunVpExitReasonX64IoPortAccess: handle_io(vp, &ex); break;
+        case WHvRunVpExitReasonMemoryAccess: handle_mmio(vp, &ex); break;
+        case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); whp_xkind = XS_EOI; break;
+        case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); whp_xkind = XS_CPUID; break;
+        case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); whp_xkind = XS_MSR; break;
         case WHvRunVpExitReasonException: whp_exception(vp, &ex); break;
         case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(vp); break;
         default: crash("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
         }
+        xs_exit_done(&a->xc, whp_xkind, xe);
         UNLOCK();
     }
     return 0;
@@ -1550,6 +1741,7 @@ static DWORD WINAPI ap_thread(LPVOID arg)
 static void ap_start(int i)
 {
     aps[i].stop = 0;
+    xs_cpu_init(&aps[i].xc);
     aps[i].th = CreateThread(NULL, 0, ap_thread, (LPVOID)(uintptr_t)i, 0, NULL);
     if (!aps[i].th) die("cannot start the thread for CPU %d", i);
 }
@@ -2351,17 +2543,37 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
     static WHV_RUN_VP_EXIT_CONTEXT ex;
+    static XsCpu xc0;
+    xs_cpu_init(&xc0);
     LOCK();   /* held except while the guest runs, so other CPUs' threads can use the devices */
     while (!g_quit) {
+        uint64_t xl = xs_start(), xp = xl;
         ctl_cpu0_point(NULL);   /* control port: requests; stay here while paused */
+        xs_add(XS_LOOP_CTL, xp);
         if (g_quit) break;
         if (InterlockedExchange(&g_reset, 0)) machine_reset();
+        xp = xs_start();
         machine_poll();
+        xs_add(XS_LOOP_POLL, xp);
+        xp = xs_start();
         inject();
+        xs_add(XS_LOOP_INJECT, xp);
         if (vm_crashed) continue;   /* a WHP call just failed: park (ctl_cpu0_point) before running */
+        xs_add(XS_LOOP, xl);
+        xs_tick();
         UNLOCK();
-        HRESULT hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
+        HRESULT hr;
+        for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
+            xs_run_enter(&xc0);
+            hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
+            xs_run_exit(&xc0);
+            if (FAILED(hr) || q >= QUICK_RUNS || g_quit || intr_dbg > 0 || !whp_quick_io(0, &ex, &xc0)) break;
+        }
+        uint64_t xe = xs_start();
         LOCK();
+        xs_add(XS_LOCK, xe);
+        xe = xs_handler_begin();
+        whp_xkind = XS_OTHER;
         stat_exit(&ex);
         if (intr_log())
             fprintf(stderr, "exit %u at %04X:%llX if=%d\n", (unsigned)ex.ExitReason, (unsigned)ex.VpContext.Cs.Selector,
@@ -2377,11 +2589,12 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         }
         if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[0].inj = -1;   /* a give-back took */
         switch (ex.ExitReason) {
-        case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
-        case WHvRunVpExitReasonX64Cpuid: cpuid_exit(0, &ex); break;
-        case WHvRunVpExitReasonX64MsrAccess: msr_exit(0, &ex); break;
+        case WHvRunVpExitReasonX64IoPortAccess: handle_io(0, &ex); break;
+        case WHvRunVpExitReasonX64Cpuid: cpuid_exit(0, &ex); whp_xkind = XS_CPUID; break;
+        case WHvRunVpExitReasonX64MsrAccess: msr_exit(0, &ex); whp_xkind = XS_MSR; break;
         case WHvRunVpExitReasonX64Halt: {
-            halt_wait(&ex);
+            halt_wait(&ex);   /* timed with its sleep */
+            whp_xkind = XS_HALT;
             break; }
         case WHvRunVpExitReasonX64InterruptWindow: {
             win_ready = 1;
@@ -2390,23 +2603,12 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             WHV_REGISTER_NAME dn = WHvX64RegisterDeliverabilityNotifications;
             WHV_REGISTER_VALUE dv;
             memset(&dv, 0, sizeof dv);
-            CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &dn, 1, &dv));
+            CHECK(whp_set_regs(0, &dn, 1, &dv));
+            whp_xkind = XS_IRQWIN;
             break; }
-        case WHvRunVpExitReasonCanceled: break;
-        case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
-        case WHvRunVpExitReasonMemoryAccess: {
-            /* Memory outside RAM: Microsoft's emulator decodes the instruction
-             * and calls emu_memory() for the device access. */
-            WHV_EMULATOR_STATUS st;
-            st.AsUINT32 = 0;
-            uint64_t t0 = xt_on() ? host_ns() : 0;
-            HRESULT hr = WHvEmulatorTryMmioEmulation(emu(), NULL, &ex.VpContext, &ex.MemoryAccess, &st);
-            if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; }
-            if (FAILED(hr) || !st.EmulationSuccessful)
-                crash("Could not emulate the access to guest address 0x%llX (rip=0x%llX, status 0x%X)",
-                    (unsigned long long)ex.MemoryAccess.Gpa, (unsigned long long)ex.VpContext.Rip,
-                    (unsigned)st.AsUINT32);
-            break; }
+        case WHvRunVpExitReasonCanceled: whp_xkind = XS_CANCEL; break;
+        case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); whp_xkind = XS_EOI; break;
+        case WHvRunVpExitReasonMemoryAccess: handle_mmio(0, &ex); break;   /* memory outside RAM: a device */
         /* SECURITY.md SEC-009: reset instead of exiting the process - a
          * triple fault resets a real PC, and g_reset is already checked at
          * the top of this same loop, so this is a same-thread, same-
@@ -2418,7 +2620,9 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(0); break;
         default: crash("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
+        xs_exit_done(&xc0, whp_xkind, xe);
     }
+    xs_report();
     if (g_poweroff) {   /* the guest switched the machine off (ACPI S5) */
         console_restore();
         if (vm_crashed) fprintf(stderr, "\nvslop: switched off while crashed: %s\n", vm_crash_reason());
@@ -4137,6 +4341,27 @@ static uint8_t *ram_alloc_large(uint64_t want, const char **explain)
     return (uint8_t *)p;
 }
 
+/* Normal pages, but the buffer on a 2 MB boundary, so that guest RAM's 2 MB
+ * pieces (guest address 0 and 4 GB are 2 MB-aligned) are 2 MB pieces of the
+ * host's address space too, as the hypervisor would need to map them with
+ * 2 MB entries should it find physical memory behind them that allows it.
+ * Whether WHP ever does so for pageable memory is not documented (vslbench64's
+ * tlb_4k measures it). Reserves 2 MB more address space than it commits and
+ * never frees it (guest RAM lives as long as the process). NULL: not done
+ * (VSLOP_DEBUG=noalign2m, or no address space), the caller allocates as before. */
+static uint8_t *ram_alloc_aligned(uint64_t want)
+{
+    static int seen, on;
+    if (debug_on("noalign2m", &seen, &on)) return NULL;
+    uint64_t span = want + MP_LARGE_PAGE;
+    if (span < want || span != (SIZE_T)span) return NULL;
+    uint8_t *r = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)span, MEM_RESERVE, PAGE_READWRITE);
+    if (!r) return NULL;
+    uint8_t *a = (uint8_t *)(uintptr_t)mp_align_up((uint64_t)(uintptr_t)r, MP_LARGE_PAGE);
+    if (!VirtualAlloc(a, (SIZE_T)want, MEM_COMMIT, PAGE_READWRITE)) { VirtualFree(r, 0, MEM_RELEASE); return NULL; }
+    return a;
+}
+
 /* The locks, CPU 0's event, guest RAM. */
 static void host_setup(void)
 {
@@ -4156,13 +4381,116 @@ static void host_setup(void)
             vslop_exit(1);
     }
     if (!p) {
-        p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)want, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        p = ram_alloc_aligned(want);
+        if (!p) p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)want, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (!p) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
         mem_pages.start = (uintptr_t)p; mem_pages.bytes = want;
     }
     ram = p;   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
     mem_pages_report();
+    if (xs_on())   /* VSLOP_DEBUG=exits: for reading tlb_4k */
+        fprintf(stderr, "vslop: guest RAM: %s pages, host address %s2 MB-aligned\n", mem_pages.large ? "large" : "normal",
+                ((uintptr_t)p & (MP_LARGE_PAGE - 1)) ? "NOT " : "");
+}
+
+/* ------------------------------------------- doorbells (core/doorbell.h)
+ * Each virtio queue's notify register is a WHP doorbell: the hypervisor
+ * matches the guest's write, signals an event and lets the vCPU go on with
+ * no exit to vslop; wdb_thread() waits on the events and runs the
+ * notifications under the device lock. Any value and any size match
+ * (Length 0, MatchOnValue/MatchOnLength clear). A write the hypervisor does
+ * not recognise as a doorbell store exits as a memory access, as before
+ * (Microsoft: "the set of supported instructions may change between
+ * Windows releases"). WHvRegisterPartitionDoorbellEvent (Windows 10 2004+;
+ * documented as equivalent to a doorbell-type WHvCreateNotificationPort,
+ * whose types MinGW's headers lack) is looked up at run time; without it
+ * there are no doorbells. The events and the thread are made before the
+ * sandbox. VSLOP_DEBUG=nofast at start: none armed. */
+typedef HRESULT (WINAPI *WhpDbReg)(WHV_PARTITION_HANDLE, const WHV_DOORBELL_MATCH_DATA *, HANDLE);
+typedef HRESULT (WINAPI *WhpDbUnreg)(WHV_PARTITION_HANDLE, const WHV_DOORBELL_MATCH_DATA *);
+static WhpDbReg wdb_reg;
+static WhpDbUnreg wdb_unreg;
+static HANDLE wdb_ev[DOORBELL_MAX + 1];   /* [0]: the thread's wake-up; [slot + 1]: the slot's */
+static int wdb_sealed;
+static int wdb_create(int slot)
+{
+    if (wdb_sealed || slot < 0 || slot >= DOORBELL_MAX) return 0;
+    HANDLE h = CreateEventW(NULL, FALSE, FALSE, NULL);   /* auto-reset */
+    if (!h) return 0;
+    wdb_ev[slot + 1] = h;
+    return 1;
+}
+static void wdb_match(WHV_DOORBELL_MATCH_DATA *m, uint64_t gpa)
+{
+    memset(m, 0, sizeof *m);
+    m->GuestAddress = gpa;   /* Value 0, Length 0, no matching on either: any write there */
+}
+static int wdb_arm(int slot, uint64_t gpa)
+{
+    if (!g_part || fast_off()) return 0;
+    WHV_DOORBELL_MATCH_DATA m;
+    wdb_match(&m, gpa);
+    HRESULT hr = wdb_reg(g_part, &m, wdb_ev[slot + 1]);
+    if (FAILED(hr)) {
+        log_limit(4, LOG_NOTE, "doorbell at 0x%llX refused by the hypervisor (0x%08lX): that queue's notifies exit as before",
+                  (unsigned long long)gpa, (unsigned long)hr);
+        return 0;
+    }
+    return 1;
+}
+static void wdb_disarm(int slot, uint64_t gpa)
+{
+    (void)slot;
+    if (!g_part) return;
+    WHV_DOORBELL_MATCH_DATA m;
+    wdb_match(&m, gpa);
+    HRESULT hr = wdb_unreg(g_part, &m);
+    if (FAILED(hr))
+        log_limit(4, LOG_WARN, "doorbell at 0x%llX: the hypervisor would not remove it (0x%08lX)",
+                  (unsigned long long)gpa, (unsigned long)hr);
+}
+static int wdb_pending(int slot) { return WaitForSingleObject(wdb_ev[slot + 1], 0) == WAIT_OBJECT_0; }
+static void wdb_wake(void) { SetEvent(wdb_ev[0]); }
+static DWORD WINAPI wdb_thread(LPVOID unused)
+{
+    (void)unused;
+    DWORD n = (DWORD)doorbell_count() + 1;
+    while (!g_quit) {
+        DWORD r = WaitForMultipleObjects(n, wdb_ev, FALSE, INFINITE);
+        if (r >= WAIT_OBJECT_0 + n) {   /* WAIT_FAILED: cannot go on */
+            vlog(LOG_WARN, "doorbells: waiting failed (%lu); queue notifies exit to vslop again", (unsigned long)GetLastError());
+            doorbell_shutdown();
+            break;
+        }
+        DWORD first = r - WAIT_OBJECT_0;   /* that one is reset already; the others are looked at */
+        for (DWORD i = first; i < n; i++)
+            if (i && (i == first || WaitForSingleObject(wdb_ev[i], 0) == WAIT_OBJECT_0)) doorbell_signal((int)i - 1);
+        doorbell_run();
+    }
+    return 0;
+}
+static const DoorbellPlat wdb_plat = { wdb_create, wdb_arm, wdb_disarm, wdb_pending, wdb_wake };
+/* Before the devices register: the platform, if this Windows has the calls. */
+static void wdb_setup(void)
+{
+    wdb_reg = WHP_DYN(WhpDbReg, "WHvRegisterPartitionDoorbellEvent");
+    wdb_unreg = WHP_DYN(WhpDbUnreg, "WHvUnregisterPartitionDoorbellEvent");
+    if (wdb_reg && wdb_unreg) doorbell_platform(&wdb_plat);
+}
+/* After they did: the thread, which waits on the slots taken so far. */
+static void wdb_start(void)
+{
+    wdb_sealed = 1;
+    if (!doorbell_count()) return;
+    wdb_ev[0] = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE th = wdb_ev[0] ? CreateThread(NULL, 0, wdb_thread, NULL, 0, NULL) : NULL;
+    if (!th) {   /* nothing may be armed without the thread */
+        vlog(LOG_WARN, "doorbells: cannot start their thread; queue notifies exit to vslop as before");
+        doorbell_shutdown();
+        return;
+    }
+    CloseHandle(th);
 }
 
 /* The devices, the control port and COM1's listener, then the sandbox. */
@@ -4173,7 +4501,9 @@ static void devices_setup(void)
     agent_set_clock(host_utc_ns);
     agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
+    wdb_setup();           /* doorbells, if this Windows has them: before the devices take their slots */
     legacy_devices_register();
+    wdb_start();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */

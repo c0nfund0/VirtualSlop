@@ -108,6 +108,7 @@ typedef struct VirtioDev {
     uint8_t devcfg[VIRTIO_DEVCFG_MAX];
     uint32_t devcfg_len;
     int bar;                       /* BAR index of the virtio registers (0 unless attached to another function) */
+    uint8_t doorbell;              /* 1: its notifies may be doorbells (core/doorbell.h); none sets it (dev_virtio.c) */
     void (*queue_notify)(struct VirtioDev *v, int q);   /* the driver kicked queue q */
     void (*devcfg_write)(struct VirtioDev *v, uint32_t off, int sz, uint64_t val);   /* NULL: read-only */
     void (*dev_reset)(struct VirtioDev *v);             /* device reset (status 0 or machine reset) */
@@ -127,6 +128,7 @@ typedef struct VirtioDev {
      * op 'P' popped, 'U' used (handed back), 'R' pops rolled back to idx */
     struct { char op; uint8_t qi; uint16_t idx, head; uint32_t len; } hist[64];
     uint32_t hist_n;
+    int db[VIRTIO_MAX_QUEUES];     /* each queue's notify doorbell (core/doorbell.h): slot + 1, 0 = none */
 } VirtioDev;
 void vio_hist(VirtioDev *v, char op, int qi, uint16_t idx, uint16_t head, uint32_t len);
 int vio_dma_ok(const VirtioDev *v);

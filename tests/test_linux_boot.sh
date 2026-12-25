@@ -30,18 +30,23 @@ boot() {  # $1 = log, then extra vslop options
     log=$1; shift
     build/vslop "$@" -kernel "$K" -initrd build/test-initrd.gz -timeout 90 -settle 2500 \
         -failon 'Oops|Kernel panic|general protection fault|BUG: unable to handle' \
-        -keys 'echo vslop-$((6*7)); grep -E "timer|ttyS0|LOC" /proc/interrupts; poweroff -f\r' \
+        -keys 'echo vslop-$((6*7)); echo x2apic-cpus-$(grep -c -w x2apic /proc/cpuinfo); grep -E "timer|ttyS0|LOC" /proc/interrupts; poweroff -f\r' \
         -expect 'vslop-42' </dev/null >"$log" 2>&1
 }
 # Default: local APIC (hypervisor) and I/O APIC (vslop), found through ACPI;
 # two CPUs; "poweroff" switches the machine off through ACPI (S5).
+# x2APIC is on by default: both CPUs show it in CPUID (Linux itself stays
+# in xAPIC mode: no interrupt remapping); -x2apic off: neither does.
 # Then -noapic: the 8259 PIC alone and no ACPI, so the kernel just halts.
 # Then, if OVMF is installed, the same kernel started by UEFI firmware
 # (-bios), which gets it and the ACPI tables through fw_cfg.
 OVMF=/usr/share/ovmf/OVMF.fd
 LOG3=build/test-linux-boot-uefi.log
+LOG4=build/test-linux-boot-nox2apic.log
 if boot "$LOG" -smp 2 && grep -q 'IO-APIC *2-edge *timer' "$LOG" && grep -q 'Brought up 1 node, 2 CPUs' "$LOG" &&
-   grep -q 'ACPI: Interpreter enabled' "$LOG" && grep -q 'guest powered off' "$LOG" &&
+   grep -q 'ACPI: Interpreter enabled' "$LOG" && grep -q 'guest powered off' "$LOG" && grep -q 'x2apic-cpus-2' "$LOG" &&
+   boot "$LOG4" -smp 2 -x2apic off && grep -q 'Brought up 1 node, 2 CPUs' "$LOG4" && grep -q 'x2apic-cpus-0' "$LOG4" &&
+   grep -q 'guest powered off' "$LOG4" &&
    boot "$LOG2" -noapic && grep -q 'XT-PIC *timer' "$LOG2" && grep -q 'guest halted' "$LOG2" &&
    { [ ! -f "$OVMF" ] || { boot "$LOG3" -bios "$OVMF" -smp 2 && grep -q 'efi: EFI v' "$LOG3" &&
                           grep -q 'ACPI: Interpreter enabled' "$LOG3" && grep -q 'guest powered off' "$LOG3" &&
@@ -52,9 +57,9 @@ if boot "$LOG" -smp 2 && grep -q 'IO-APIC *2-edge *timer' "$LOG" && grep -q 'Bro
     # machine is itself a VM); it then runs on a coarser clock.
     grep -q 'Switched to clocksource tsc' "$LOG" && C="TSC calibrated" || C="TSC calibration rejected by the kernel this run"
     [ -f "$OVMF" ] && U=", and through UEFI (OVMF)" || U=" (OVMF not installed: UEFI boot not tried)"
-    echo "PASS: Linux boots to a shell with ACPI, the APIC and 2 CPUs, and with the PIC only$U ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
+    echo "PASS: Linux boots to a shell with ACPI, the APIC and 2 CPUs (x2APIC in CPUID, and not with -x2apic off), and with the PIC only$U ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
 else
-    tail -n 25 "$LOG" "$LOG2" "$LOG3" 2>/dev/null
+    tail -n 25 "$LOG" "$LOG4" "$LOG2" "$LOG3" 2>/dev/null
     echo "FAIL: Linux boot test (full log: $LOG)"
     exit 1
 fi

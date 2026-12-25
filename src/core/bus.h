@@ -13,6 +13,20 @@ extern int g_iotrace;
 uint32_t bus_in(uint16_t p, int sz);
 void bus_out(uint16_t p, int sz, uint32_t v);
 
+/* Quick ports: a port a CPU thread may answer without the device lock
+ * (machine_quick_io()), as long as the device that registered it is still
+ * the one bus_in()/bus_out() would call there - or, with h = -1, no device
+ * claims it. The answer stays valid across BAR moves: every
+ * bus_add_port()/bus_move_port()/bus_quick_set() checks each slot again.
+ *   bus_quick_add(h, write)  a slot for device h's reads (write 0) or
+ *                            writes (1); -1 = no room. Lock held.
+ *   bus_quick_set(slot, p)   the slot's port is now p (0: none). Lock held.
+ *   bus_quick_port(slot)     any thread: the port, or 0 while another
+ *                            device (or none, or a second one) has it */
+int bus_quick_add(int h, int write);
+void bus_quick_set(int slot, uint16_t port);
+uint16_t bus_quick_port(int slot);
+
 /* Memory-mapped devices: any guest-physical range outside RAM. The platform
  * decodes the guest's instruction (KVM does it itself, Windows through the
  * WHP emulator) and calls mmio_read()/mmio_write() with the address and an

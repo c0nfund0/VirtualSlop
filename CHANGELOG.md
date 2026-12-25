@@ -15,6 +15,31 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Fewer and cheaper exits to vslop (Windows): port I/O on every CPU and
+  the common device memory accesses (MOV, MOVZX, MOVSX in 32- and 64-bit
+  code) are answered directly instead of through the hypervisor's
+  instruction emulator. `VSLOP_DEBUG=exits` shows what each kind of exit
+  costs; `VSLOP_DEBUG=nofast` turns the new paths off for comparison, and
+  `VSLOP_DEBUG=doorbells` tries virtio queue notifies that do not stop the
+  guest (WHP doorbells, KVM ioeventfd; an experiment, slower under KVM)
+  (docs/USAGE.md "Measuring exits").
+- x2APIC, on by default: the local APICs offer x2APIC mode, so a guest
+  that turns it on sends IPIs and ends interrupts through MSRs, which the
+  hypervisor answers more cheaply than memory-mapped APIC registers (IPIs
+  between CPUs 3-4 times faster in the benchmark OS on Windows).
+  vslop-manager's Settings, System, "x2APIC"; `-x2apic off` or
+  `x2apic = off` in vm.cfg turns it off. On a Windows without the mode
+  vslop falls back to xAPIC with a note; snapshots taken before load as
+  they did.
+- Port 80h writes and ACPI PM timer reads are answered without the device
+  lock and go straight back into the guest (`VSLOP_DEBUG=noquickio` turns
+  this off); `VSLOP_DEBUG=exits` now splits each exit's cost into vslop's
+  handler, the way back into the guest and the hypervisor's own time.
+- Windows: guest RAM in normal pages now starts on a 2 MB boundary, so the
+  hypervisor can map it with 2 MB entries (`VSLOP_DEBUG=noalign2m`: as
+  before).
+
 ### Changed
 - The website and README: one feature list (with the version each feature
   arrived in and Windows/Linux availability) and one roadmap on the

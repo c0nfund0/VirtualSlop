@@ -2358,6 +2358,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
               CheckDlgButton(d, IDC_RTC_LOCAL, rt && !strcmp(rt, "local") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *hv = mgr_other_get(vm, "hyperv");      /* -hyperv: on or a list = ticked; off by default */
               CheckDlgButton(d, IDC_HYPERV, hv && strcmp(hv, "off") ? BST_CHECKED : BST_UNCHECKED); }
+            CheckDlgButton(d, IDC_X2APIC, mgr_x2apic_on(vm) ? BST_CHECKED : BST_UNCHECKED);   /* on by default */
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -2697,6 +2698,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                                    (mgr_other_get(&it->vm, "rtc") && strcmp(mgr_other_get(&it->vm, "rtc"), "local") ? mgr_other_get(&it->vm, "rtc") : NULL)) ||
                     !mgr_other_set(&v, "hyperv", mgr_hyperv_value(mgr_other_get(&it->vm, "hyperv"),
                                                                   IsDlgButtonChecked(d, IDC_HYPERV) == BST_CHECKED)) ||
+                    !mgr_other_set(&v, "x2apic", IsDlgButtonChecked(d, IDC_X2APIC) == BST_CHECKED ? NULL : "off") ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
@@ -4897,8 +4899,10 @@ static int selftest(const wchar_t *libarg)
             SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_SETCURSEL, ra, 0);
         }
         ST(!IsDlgButtonChecked(sd, IDC_HYPERV), "settings dialog: Hyper-V enlightenments off (the Windows 11 preset leaves vslop's default)");
+        ST(IsDlgButtonChecked(sd, IDC_X2APIC) == BST_CHECKED, "settings dialog: x2APIC ticked (on by default, no x2apic line)");
         CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
+        CheckDlgButton(sd, IDC_X2APIC, BST_UNCHECKED);
         CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
@@ -5168,7 +5172,7 @@ static int selftest(const wchar_t *libarg)
             ui_set_page(sd, pg);
 #define SHOWN(id) ((GetWindowLongPtrW(GetDlgItem(sd, (id)), GWL_STYLE) & WS_VISIBLE) != 0)   /* the dialog itself is hidden */
             ST(SHOWN(pg == PG_STORAGE ? IDC_DISKS : pg == PG_REMOTE ? IDC_VNC : pg == PG_GENERAL ? IDC_GEN_NOTE : IDC_PAGE_TITLE) &&
-               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT) &&
+               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_SYSTEM) == SHOWN(IDC_X2APIC) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT) &&
                (pg == PG_USB) == SHOWN(IDC_USBHOST) && (pg == PG_USB) == SHOWN(IDC_USB_INFO) && SHOWN(IDC_SET_NOTE),
                "page %d shows its own controls only", pg);
             _snwprintf(fn, 64, L"settings-%d-%ls.bmp", pg + 1, pn[pg]);
@@ -5198,6 +5202,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
+            ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&
