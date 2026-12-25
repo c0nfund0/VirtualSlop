@@ -19,7 +19,7 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-24",
+  lastUpdated: "2026-12-25",
   release: "0.6.0",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
@@ -34,8 +34,8 @@ window.VSLOP_STATUS = {
       { name: "Windows host (WHP) and Linux host (KVM)", detail: "the same machine on the Windows Hypervisor Platform and on Linux's KVM; no kernel driver of its own", since: "0.1", win: "yes", linux: "yes" },
       { name: "Windows 11 guests", detail: "setup's hardware check passes with no workarounds: UEFI, Secure Boot, TPM 2.0, several CPUs", since: "0.1", win: "yes", linux: "yes" },
       { name: "Linux and older guests", detail: "Linux from an ISO through UEFI, a kernel started directly (`-kernel`), DOS and old boot loaders on the built-in BIOS", since: "0.1", win: "yes", linux: "yes" },
-      { name: "UEFI, ACPI, SMBIOS", detail: "OVMF firmware bundled with the release, each VM with its own variable store", since: "0.4.1", win: "yes", linux: "yes" },
-      { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", since: "0.2", win: "yes", linux: "yes" },
+      { name: "UEFI, ACPI, SMBIOS", detail: "OVMF firmware (bundled with the release since 0.4.1), each VM with its own variable store", since: "0.1", win: "yes", linux: "yes" },
+      { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", since: "0.1", win: "yes", linux: "yes" },
       { name: "TPM 2.0", detail: "libtpms with the physical presence interface (`-tpm`)", since: "0.1", win: "yes", linux: "yes" },
       { name: "Several CPUs", detail: "`-smp N`, local and I/O APIC", since: "0.1", win: "yes", linux: "yes" },
       { name: "Nested virtualization", detail: "`-nested`: KVM (or vslop) inside a Linux guest, on Intel VT-x and AMD-V", since: "0.1", win: "yes", linux: "yes" },
@@ -74,19 +74,19 @@ window.VSLOP_STATUS = {
     { group: "Snapshots", items: [
       { name: "Live snapshots", detail: "the running machine and its disks together, also with shared folders in use", since: "0.3", win: "yes", linux: "yes" },
       { name: "3D snapshots", detail: "live snapshots while the guest uses `-gpu3d`: its GL state and 3D textures are saved and made again on load", since: "0.6", win: "yes", linux: "yes" },
-      { name: "Disk snapshots", detail: "take, restore and delete for a stopped VM (`vslop -snapshot`, the manager's Snapshots window)", since: "0.2", win: "yes", linux: "yes" },
+      { name: "Disk snapshots", detail: "take, restore and delete (`vslop -snapshot`, `vslop snapshot`, the manager's Snapshots window); take and restore also while the VM runs, delete with it powered off", since: "0.2", win: "yes", linux: "yes" },
       { name: "Save state", detail: "`vslop stop NAME --save`: the next start continues where it stopped", since: "0.4", win: "yes", linux: "yes" }
     ]},
     { group: "Guest tools", items: [
       { name: "Shared folders", detail: "virtio-fs with Linux's own driver and with Windows' (viofs + WinFsp)", since: "0.1", win: "yes", linux: "yes" },
       { name: "Guest tools disc", detail: "bundled with the release: the drivers for Windows guests and an install script (`-guest-tools`)", since: "0.4.1", win: "yes", linux: "yes" },
-      { name: "Guest agent", detail: "clipboard both ways, files to and from the guest, the guest's IP addresses, a clean shutdown, the clock set after a pause or host sleep", since: "0.2", win: "yes", linux: "yes" }
+      { name: "Guest agent", detail: "clipboard both ways, files to and from the guest, the guest's IP addresses, a clean shutdown, the clock set after a pause or host sleep", since: "0.1", win: "yes", linux: "yes" }
     ]},
     { group: "VM manager", items: [
-      { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start, pause and stop VMs; import VirtualBox VMs and command lines; update check", since: "0.2", win: "yes", linux: "no" },
+      { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start, pause and stop VMs; import VirtualBox VMs and command lines; update check", since: "0.1", win: "yes", linux: "no" },
       { name: "Groups and tags", detail: "a group and tags per VM, the list ordered and filtered by them", since: "0.6", win: "yes", linux: "no" },
       { name: "Show command line", detail: "the exact `vslop.exe` command the manager starts a VM with, ready to copy; secrets hidden", since: "0.6", win: "yes", linux: "no" },
-      { name: "Background VMs", detail: "VMs without a window (`-display none`); on Windows also as services", since: "0.2", win: "yes", linux: "yes" },
+      { name: "Background VMs", detail: "VMs without a window (`-display none`); on Windows also as services", since: "0.1", win: "yes", linux: "yes" },
       { name: "VM commands", detail: "`vslop list`, `start`, `stop`, `show`, `set`, `clone`, `usb` on the manager's VMs from a command line", since: "0.2", win: "yes", linux: "yes" }
     ]},
     { group: "Security and sandbox", items: [
