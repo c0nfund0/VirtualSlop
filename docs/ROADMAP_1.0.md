@@ -335,6 +335,18 @@ shows.
 ## 0.7.0 - imports
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).
+- Export a VM as an OVA/OVF appliance (owner, 2026-12-25), the
+  counterpart of the import: the disks as streamOptimized VMDK, the
+  settings (CPUs, memory, firmware, controllers, NICs) as OVF, so
+  VirtualBox and VMware can import it. The manager's export dialog also
+  shows, for the VM's own disks, the commands that convert them by hand
+  for QEMU, VirtualBox and VMware (`qemu-img convert`, `VBoxManage
+  clonemedium`), and says what does not travel (the TPM state - suspend
+  BitLocker first - and memory snapshots).
+- Combine a disk's snapshots into one image in the manager (owner,
+  2026-12-25): merge the chain of differencing VDIs into a single disk,
+  either for export or to drop the history, with the snapshots it removes
+  listed before anything is written.
 - Run a command in the guest through the guest agent, as
   `VBoxManage guestcontrol`: the exit code and its output back; refused
   unless the VM's settings allow it (from 0.6.0: the owner deferred it,
