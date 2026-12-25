@@ -1,0 +1,9 @@
+-m 4096
+-smp 2
+-bios C:\vslop\OVMF.fd
+-hda C:\Users\user\vslop VMs\Test VM\disk.vdi
+-cdrom D:\iso\install #1.iso
+-net user
+-usb
+-rtc utc
+-uuid 6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60
