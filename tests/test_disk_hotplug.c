@@ -305,6 +305,19 @@ int main(int argc, char **argv)
     r = cmd("disk attach data.img");
     CHECK(starts(r, "OK disk: data.img on AHCI port 2"), "attach again: %s", r);
     CHECK(strstr(cmd("disk detach 2"), "removed from vm.cfg"), "and off: %s", stub_out);
+
+    /* what refuses every save (-hyperv) is said before the machine pauses
+     * (owner, 2026-12-25: a guest sat paused a long while first) */
+    {
+        uint32_t hv = vm_opts.hyperv;
+        vm_opts.hyperv = 1;
+        ctl_paused = 0;
+        r = cmd("snapshot take s1");
+        CHECK(starts(r, "ERR snapshot take: Hyper-V enlightenments are on") && !ctl_paused, "take with -hyperv: refused unpaused: %s", r);
+        r = cmd("savestate");
+        CHECK(starts(r, "ERR savestate: Hyper-V enlightenments are on") && !ctl_paused, "savestate with -hyperv: refused unpaused: %s", r);
+        vm_opts.hyperv = hv;
+    }
     cfg_file = NULL;
     const char *sd = g_snapdir;
     g_snapdir = g_dir;

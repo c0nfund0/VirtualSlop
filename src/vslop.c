@@ -3445,6 +3445,19 @@ static DWORD WINAPI win_snap_thread(LPVOID p)
 static void win_snap_start(HWND h, WinSnapJob *j)
 {
     if (win_snap_busy) { free(j); win_note("a snapshot is being saved or loaded: wait for it"); return; }
+    /* what refuses every save whatever the moment (-hyperv, a device that
+     * cannot be saved): said now, before the machine is paused - as the
+     * manager asks "snapshot check" first (owner, 2026-12-25: a Windows 11
+     * guest with -hyperv sat paused a long while before the refusal) */
+    if ((j->kind == WSJ_SAVE || j->kind == WSJ_SAVESTATE) && !vm_crashed && !snap_can_save()) {
+        wchar_t wm[1500];
+        char m[1200];
+        snprintf(m, sizeof m, "%s: %s", j->kind == WSJ_SAVESTATE ? "save state" : "snapshot save", snap_err[0] ? snap_err : "not possible now");
+        MultiByteToWideChar(CP_UTF8, 0, m, -1, wm, 1500);
+        vmw.msgbox(h, wm, j->kind == WSJ_SAVESTATE ? L"vslop: save state" : L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+        free(j);
+        return;
+    }
     j->was = ctl_paused;
     if ((j->kind == WSJ_LOAD || (j->kind == WSJ_SAVE && !vm_crashed)) && !j->was) ctl_pause_set(1, NULL);   /* the CPUs park; ctl_snapshot() waits for their state */
     win_snap_busy = 1;
