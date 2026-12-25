@@ -9,7 +9,9 @@ VirtualBox's "Raw File", QEMU's -serial file:) or vslbench-host's output;
 the last complete "VSLBENCH64 v1 begin ... end" block in it is used, and
 anything else in the file is ignored. The first file is the baseline: every
 other column shows its value and the ratio to the baseline, oriented so that
-above 1 is better (for "/s" units the ratio of values, for "ns" the inverse).
+above 1 is better (for "/s" units the ratio of values, for "ns" and "us" the
+inverse). The net_* rows of vslbench-host are its loopback baseline (UDP over
+127.0.0.1); a VM's go through its NAT to `vslbench-host -net-server`.
 
 Standard library only. The files are data: nothing in them is run, and
 only printable characters are printed.
@@ -117,7 +119,7 @@ def main():
         rows.append(row)
     info = []
     for lab, (env, _) in zip(labels, runs):
-        keys = ("boot", "cpus", "hv_vendor", "tsc_mhz", "clock_check", "cpu")
+        keys = ("boot", "cpus", "hv_vendor", "tsc_mhz", "clock_check", "cpu", "net_nic", "net_server")
         info.append("%s: %s" % (lab, ", ".join("%s=%s" % (k, env[k]) for k in keys if k in env)))
     if a.markdown:
         print("| " + " | ".join(header) + " |")
