@@ -143,8 +143,9 @@ The menu bar:
   close dialog).
 - **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, Send the
   Windows key, the typing layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
-- **Devices**: USB devices (this computer's USB devices: tick = in this
-  VM, click to attach or detach; "USB devices from the host" below), Send
+- **Devices**: USB devices (attach or detach a device that is already
+  shared, by its bus ID, and the steps to share one; "USB devices from
+  the host" below), Send
   files to the guest..., Open received files (both need `-agent`, the
   guest agent), Insert Guest Tools CD, Eject CD, Attach disk..., Detach
   disk ("Adding a disk to a running VM").
@@ -965,9 +966,9 @@ and plugs it into the guest's USB 3 controller. How it works and its
 limits: docs/USB_PASSTHROUGH.md.
 
 **Windows: usbipd-win** (free, GPL-3.0 like vslop, its own signed
-driver; the same program WSL uses for USB). vslop says when it is missing
-and offers to install it (the VM window's Devices > USB devices, the
-manager's USB page, `vslop usb`); by hand:
+driver; the same program WSL uses for USB). vslop says when it is missing:
+the manager's USB page offers to install it, the VM window's Devices >
+USB devices and `vslop usb` show the steps; by hand:
 
     winget install --exact --id dorssel.usbipd-win
 
@@ -984,9 +985,9 @@ local network connection). usbipd-win lends only devices that were
 **once per device**: it stays shared across reboots until you unshare it
 (`usbipd unbind --busid ID`). Windows keeps using a shared device until a
 VM attaches it, and gets it back when the VM detaches it or stops. In
-vslop the sharing is one click: a device not shared yet says "(share and
-attach)" in the VM window's menu; vslop asks once, Windows asks for
-administrator rights, then the device is attached. By hand, in a terminal:
+vslop-manager the sharing is one click (Settings > USB devices > Share):
+Windows asks for administrator rights, then the device is shared. By
+hand, in a terminal:
 
     usbipd list
     usbipd bind --busid 1-4          (as administrator, once)
@@ -1284,7 +1285,7 @@ more than vslop itself needs (SECURITY.md, "The process sandbox"):
   sockets' folder - and no new TCP listening socket (kernel 6.7+); images,
   firmware and the kernel were opened before. A seccomp filter allows only
   the system calls vslop uses: no programs started, no executable memory,
-  only KVM's ioctls, IPv4 sockets only. A blocked call ends vslop with
+  only KVM's ioctls, IPv4 and IPv6 sockets only (no local or raw ones). A blocked call ends vslop with
   exit code 159 and a line naming it. (Only a developer build made with
   `make SANDBOX_DEBUG=1` has a log mode, `VSLOP_DEBUG=sandbox`, that logs
   the call and lets it through, to find a missing one; `vslop -version`
@@ -1419,6 +1420,9 @@ hand too.
 The kernel is started directly, with no BIOS and no window: the terminal
 `vslop` was started from is the guest's serial console, and Ctrl-] quits.
 With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
+`tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
+kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
+shell.
 
 ### VirtualBox disks
 
@@ -1491,13 +1495,6 @@ children and opens the copy read-only (writes in memory). Give the copy a
 UUID of its own first and it runs writable and independent:
 
     VBoxManage internalcommands sethduuid copy.vdi
-
-`tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
-kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
-shell.
-
-Known gaps: the guest's clock is off by the host's UTC offset, and this mode
-has not been run on Windows yet.
 
 ### Disk snapshots
 
@@ -1615,8 +1612,8 @@ busy, as a slow disk would) and pauses the whole machine:
 The window's title and the control port's `stat` say the same. vslop tries
 the write again every 5 seconds; once it goes through the machine runs on
 by itself and the guest never knows. `resume` on the control port tries at
-once. This covers the IDE and AHCI hard disk (PIO, DMA and NCQ writes) and
-VirtualBox images. Writes that cannot wait - the built-in BIOS's INT 13h
+once. This covers the IDE, AHCI (PIO, DMA and NCQ writes), virtio-blk and NVMe
+disks, raw and VirtualBox images. Writes that cannot wait - the built-in BIOS's INT 13h
 (DOS, floppies) - still get the error, with a note on the console; the UEFI
 variable store (`-bios-vars`) and TPM state (`-tpm`) stay in memory and are
 saved again every 5 seconds until it works; a snapshot (`snapshot save`) is
@@ -1631,7 +1628,8 @@ or 64 MB written. `resume` goes on anyway (until the drive has the reserve
 again, then the floor counts once more).
 
 **TRIM**: the hard disk tells the guest it supports TRIM (ATA DATA SET
-MANAGEMENT, on IDE and AHCI) when its image is writable, so a guest's
+MANAGEMENT on IDE and AHCI, DISCARD on virtio-blk, Dataset Management on
+NVMe) when its image is writable, so a guest's
 `fstrim`, `discard` mount option or Windows' "Optimize Drives" frees space:
 in a raw image vslop punches holes (the file becomes sparse, smaller on
 the host drive; Linux and NTFS); in a VirtualBox `.vdi` whole blocks (1 MB)
@@ -1653,7 +1651,7 @@ compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
 image until then (harmless, and gone after `-compact`).
 
 **`vslop -resize IMAGE SIZE`** (VM stopped; vslop-manager: Settings >
-Disks > Size...): makes a disk larger - as `VBoxManage modifymedium
+Storage > Size...): makes a disk larger - as `VBoxManage modifymedium
 --resize` and `qemu-img resize` do. SIZE is the new size in MB, or with
 `M`, `G` or `T` (`40G`), at most 16 TB. Never smaller: a smaller size is
 refused (the guest's partitions would be cut; shrink the partition in the
