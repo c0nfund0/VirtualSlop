@@ -15,6 +15,22 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- The website and README: one feature list (with the version each feature
+  arrived in and Windows/Linux availability) and one roadmap on the
+  overview page, instead of per-feature test logs; progress.html points
+  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
+  running, bridged networking, speed limits).
+
+### Fixed
+- A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
+  renderer does not have made that resource in the renderer twice, counted
+  its memory twice and tried to upload 3D contents for it from no buffer
+  (found by fuzzing; a damaged or crafted snapshot file). Each resource is
+  now made once, and only the 3D part's resources get 3D contents.
+
+## [0.6.0] - 2026-12-24
+
 ### Added
 - Fewer and cheaper exits to vslop (Windows): port I/O on every CPU and
   the common device memory accesses (MOV, MOVZX, MOVSX in 32- and 64-bit
@@ -82,13 +98,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   drivers and OVMF boots from. TRIM, write zeroes and flushes reach the
   image; a full or pulled host drive pauses the machine as with SATA;
   machine snapshots include it.
-
-### Changed
-- The website and README: one feature list (with the version each feature
-  arrived in and Windows/Linux availability) and one roadmap on the
-  overview page, instead of per-feature test logs; progress.html points
-  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
-  running, bridged networking, speed limits).
 
 ### Fixed
 - The Linux guest agent and vslop no longer answer each other's hellos
@@ -1066,7 +1075,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
 [0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
 [0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
