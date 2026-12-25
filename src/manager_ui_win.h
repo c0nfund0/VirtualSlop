@@ -339,7 +339,7 @@ static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[]
     { 0, 0, NULL, NULL },
     { IDC_SETTINGS, IC_SETTINGS, L"Settings", L"Change the selected VM's hardware and options" },
     { IDC_SERVICE, IC_SERVICE, L"Service", L"Run the VM as a Windows service, without anyone logged in" },
-    { IDC_SNAPS, IC_SNAP, L"Snapshots", L"Take, restore and delete snapshots of the VM's disks (VM powered off)" },
+    { IDC_SNAPS, IC_SNAP, L"Snapshots", L"Take, restore and delete snapshots of the VM's disks; while it runs, Take and Restore include its running state" },
     { 0, 0, NULL, NULL },
     { IDC_START, IC_START, L"Start", L"Start the selected VM (Enter, double-click)" },
     { IDC_PAUSE, IC_PAUSE, L"Pause", L"Pause the running VM (its CPUs stop, nothing is lost); again to resume" },

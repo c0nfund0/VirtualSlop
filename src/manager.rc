@@ -150,7 +150,7 @@ BEGIN
     PUSHBUTTON      "&Add card...", IDC_NIC_ADD, 108, 122, 60, 14
     PUSHBUTTON      "C&hange...", IDC_NIC_EDIT, 172, 122, 60, 14
     PUSHBUTTON      "&Remove", IDC_NIC_REMOVE, 236, 122, 60, 14
-    LTEXT           "Up to 4 cards. Each has its own built-in NAT: the guest gets 10.0.2.15 on the first card, 10.0.3.15 on the second, and so on, and reaches the network through this computer's own connections (no administrator rights, no host-only or bridged networks). It cannot reach this computer unless the card allows it, and cannot be reached from outside: vslop's NAT has no port forwarding.", 3400, 108, 144, 315, 50
+    LTEXT           "Up to 4 cards. A NAT card (the default) has a built-in NAT of its own: the guest gets 10.0.2.15 on the first card, 10.0.3.15 on the second, and so on, reaches the network through this computer's connections, cannot reach this computer unless the card allows it, and cannot be reached from outside (no port forwarding). An internal network joins VMs on this computer only. A bridged card puts the guest on the LAN, where other machines can reach it.", 3400, 108, 144, 315, 50
 
     /* 5 Shared folders */
     CONTROL         "", IDC_SHARELIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 28, 315, 118
@@ -395,8 +395,8 @@ BEGIN
     LTEXT           "&Name:", -1, 7, 9, 40, 8
     EDITTEXT        IDC_SN_NAME, 50, 7, 223, 14, ES_AUTOHSCROLL
     LTEXT           "D&escription:", -1, 7, 27, 60, 8
-    EDITTEXT        IDC_SN_NOTE, 7, 38, 266, 70, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
-    LTEXT           "The snapshot holds the VM's disks as they are now (the VM is powered off).", -1, 7, 112, 266, 10, SS_NOPREFIX
+    EDITTEXT        IDC_SN_NOTE, 7, 38, 266, 62, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT           "The snapshot holds the VM's disks as they are now and, while the VM runs, its running state too.", -1, 7, 104, 266, 20, SS_NOPREFIX
     DEFPUSHBUTTON   "Take", IDOK, 167, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 129, 50, 14
 END
