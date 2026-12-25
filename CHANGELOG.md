@@ -27,6 +27,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   do not.
 
 ### Fixed
+- `-gpu3d on`: Firefox's GPU renderer (WebRender) drew no text in Linux
+  guests with Mesa's virgl driver (Ubuntu 22.04's Firefox, among others).
+  Its text shader picks a glyph's size with an integer select, which the
+  host's GL driver got as a float denormal and could flush to zero. The
+  3D renderer now keeps such selects in integers; the about:config
+  workarounds are no longer needed.
 - UEFI (OVMF) no longer places 64-bit PCI device memory above RAM (at
   32 GB), outside the only window vslop's ACPI tables declare: guests had
   to move those devices themselves (Linux: "can't claim; no compatible
