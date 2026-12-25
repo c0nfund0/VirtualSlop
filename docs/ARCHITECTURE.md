@@ -141,7 +141,8 @@ The guest must not be told about hardware that is not there, so both
 platforms hide the host hypervisor's own guest interface (KVM's, Hyper-V's)
 in CPUID for every guest, and the local APIC with `-noapic`. CPUID/MSR
 policy shared by both: `src/core/cpu_topo.h`, `cpu_pmu.h` (no PMU),
-`cpu_nested.h` (`-nested`).
+`cpu_timer.h` (ARAT, which Windows 11 needs on Intel), `cpu_nested.h`
+(`-nested`).
 
 ## Devices
 Each in its own module under `src/dev/`, registered from

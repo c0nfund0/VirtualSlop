@@ -1066,13 +1066,15 @@ void vm_create(void)
         if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof cap, NULL)) &&
             cap.ExtendedVmExits.X64CpuidExit) {
             /* leaf 1, 80000001h, the performance monitoring leaves 0Ah and
-             * 80000022h (cpu_pmu.h), the topology leaves (cpu_topo.h), and
-             * the whole hypervisor range 40000000h-40000010h */
+             * 80000022h (cpu_pmu.h), the topology leaves (cpu_topo.h), the
+             * whole hypervisor range 40000000h-40000010h, and leaf 6 (ARAT,
+             * cpu_timer.h) */
             enum { NTOPO = sizeof CPUID_TOPO_LEAVES / sizeof CPUID_TOPO_LEAVES[0] };
-            static UINT32 leaves[4 + NTOPO + 17];
+            static UINT32 leaves[4 + NTOPO + 17 + 1];
             leaves[0] = 1; leaves[1] = 0x80000001u; leaves[2] = 0xAu; leaves[3] = 0x80000022u;
             for (int i = 0; i < NTOPO; i++) leaves[4 + i] = CPUID_TOPO_LEAVES[i];
             for (int i = 0; i < 17; i++) leaves[4 + NTOPO + i] = 0x40000000u + (UINT32)i;
+            leaves[4 + NTOPO + 17] = 6;
             memset(&pp, 0, sizeof pp);
             pp.ExtendedVmExits.X64CpuidExit = 1;
             pp.ExtendedVmExits.X64MsrExit = cap.ExtendedVmExits.X64MsrExit;
@@ -1549,7 +1551,8 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr,
  * APIC emulation the local APIC itself, the Hyper-V guest interface
  * unless -hyperv set the partition up for it (hyperv_enable()) and
  * performance counters
- * (cpu_pmu.h); and describe one package with -smp cores (cpu_topo.h). */
+ * (cpu_pmu.h); say the APIC timer always runs (cpu_timer.h); and describe
+ * one package with -smp cores (cpu_topo.h). */
 static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
     WHV_X64_CPUID_ACCESS_CONTEXT *c = &ex->CpuidAccess;
@@ -1592,6 +1595,7 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         static int told[2];
         cpuid_nested_filter(leaf, r, vm_opts.nested);
         cpuid_pmu_filter(leaf, r);            /* no performance counters here */
+        cpuid_timer_filter(leaf, r);          /* ARAT: Windows 11 on Intel needs it for a clock */
         cpuid_topology(leaf, (uint32_t)c->Rcx, vp, g_ncpu, r);   /* one package, -smp cores (APIC id = vp) */
         if (vm_opts.nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
             fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",

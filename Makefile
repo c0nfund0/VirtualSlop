@@ -357,6 +357,7 @@ test: all
 	./tests/test_hyperv_linux.sh
 	./tests/test_mem_pages.sh
 	./tests/test_pmu.sh
+	./tests/test_cpu_timer.sh
 	./tests/test_topo.sh
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
