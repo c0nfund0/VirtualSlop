@@ -37,6 +37,11 @@
  * that cannot break it ("no new privileges"); the status line says so. */
 extern const char *g_sandbox_lite;
 
+/* Windows: set by vslop.c before host_sandbox_apply() when -mem-pages asks
+ * for large pages: SeLockMemoryPrivilege stays in the token for the
+ * allocation, which removes it afterwards (src/host/sandbox_win.c). */
+extern int g_sandbox_keep_lockmem;
+
 /* Why `-sandbox` and `sandbox =` are no longer options (options.c refuses
  * the one, vslop_config.c ignores the other with this note). */
 #define SANDBOX_GONE "the sandbox is always on"

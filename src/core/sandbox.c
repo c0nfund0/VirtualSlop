@@ -11,6 +11,7 @@
 #include "bios/bios_disk.h"   /* the CD drives */
 
 const char *g_sandbox_lite;
+int g_sandbox_keep_lockmem;
 SbxPath *sbx_paths;
 int sbx_npaths;
 static int sbx_cap;

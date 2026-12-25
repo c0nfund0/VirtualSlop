@@ -49,6 +49,27 @@ static unsigned what_of(const char *p)
     return 0;
 }
 
+#ifdef _WIN32
+#include <windows.h>
+/* 1 if this process's token holds privilege name (enabled or not) */
+static int has_priv(const char *name)
+{
+    HANDLE t;
+    LUID l;
+    if (!LookupPrivilegeValueA(NULL, name, &l) || !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return 0;
+    DWORD n = 0;
+    GetTokenInformation(t, TokenPrivileges, NULL, 0, &n);
+    TOKEN_PRIVILEGES *tp = n ? (TOKEN_PRIVILEGES *)malloc(n) : NULL;
+    int found = 0;
+    if (tp && GetTokenInformation(t, TokenPrivileges, tp, n, &n))
+        for (DWORD i = 0; i < tp->PrivilegeCount; i++)
+            if (tp->Privileges[i].Luid.LowPart == l.LowPart && tp->Privileges[i].Luid.HighPart == l.HighPart) found = 1;
+    free(tp);
+    CloseHandle(t);
+    return found;
+}
+#endif
+
 int main(void)
 {
     CHECK(!strcmp(sandbox_status(), "on (not applied yet)"), "status before apply");
@@ -81,7 +102,15 @@ int main(void)
     CHECK(!strstr(sandbox_status(), "left out"), "nothing left out, no stop (a die() would have exited)");
 
 #ifdef _WIN32
+    /* -mem-pages: SeLockMemoryPrivilege stays for vslop.c's large-page
+     * allocation; every other privilege but SeChangeNotify goes */
+    int lock0 = has_priv("SeLockMemoryPrivilege"), dbg0 = has_priv("SeDebugPrivilege");
+    g_sandbox_keep_lockmem = 1;
     host_sandbox_apply();   /* under Wine: refusals become notes */
+    if (lock0) CHECK(has_priv("SeLockMemoryPrivilege"), "-mem-pages: SeLockMemoryPrivilege kept for the allocation");
+    if (dbg0) CHECK(!has_priv("SeDebugPrivilege"), "SeDebugPrivilege removed");
+    printf("privileges before: lock memory %d, debug %d; after: %d, %d\n", lock0, dbg0,
+           has_priv("SeLockMemoryPrivilege"), has_priv("SeDebugPrivilege"));
     printf("status: %s\n", sandbox_status());
     host_sandbox_probe();
 #endif

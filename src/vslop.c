@@ -4322,7 +4322,9 @@ static void whp_check(void)
 
 /* -mem-pages (core/mem_pages.h): SeLockMemoryPrivilege ("Lock pages in
  * memory") enabled for the one large-page allocation, then removed from the
- * token for good: nothing later needs it (the sandbox would remove it too). */
+ * token for good: nothing later needs it. The sandbox, applied before this,
+ * leaves it in the token when -mem-pages asks for large pages
+ * (src/host/sandbox_win.c); ram_alloc_large() removes it on every path. */
 static int lock_memory_right(int on)
 {
     HANDLE t;
@@ -4338,8 +4340,16 @@ static int lock_memory_right(int on)
 static uint8_t *ram_alloc_large(uint64_t want, const char **explain)
 {
     SIZE_T pg = GetLargePageMinimum();
-    if (!pg) { *explain = mem_pages_explain(MP_WHY_UNSUPPORTED, want, "GetLargePageMinimum() is 0"); return NULL; }
-    if (!lock_memory_right(1)) { *explain = mem_pages_explain(MP_WHY_PRIVILEGE, want, NULL); return NULL; }
+    if (!pg) {
+        lock_memory_right(0);
+        *explain = mem_pages_explain(MP_WHY_UNSUPPORTED, want, "GetLargePageMinimum() is 0");
+        return NULL;
+    }
+    if (!lock_memory_right(1)) {
+        lock_memory_right(0);
+        *explain = mem_pages_explain(MP_WHY_PRIVILEGE, want, NULL);
+        return NULL;
+    }
     uint64_t len = mp_align_up(want, pg);
     void *p = VirtualAlloc(NULL, (SIZE_T)len, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
     DWORD e = GetLastError();
@@ -4543,6 +4553,7 @@ static void devices_setup(void)
      * detaches devices that are already shared and otherwise prints the
      * manual steps. Sharing and installing are done from vslop-manager,
      * which is not sandboxed. */
+    g_sandbox_keep_lockmem = g_mem_pages != MP_SMALL;   /* ram_alloc_large() needs it, then removes it */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
     host_record_begin();    /* -record FILE */
 }
