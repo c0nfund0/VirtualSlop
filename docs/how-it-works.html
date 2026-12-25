@@ -957,10 +957,11 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p><code>irq_vec()</code> appends a raw vector number to a small queue and kicks the vCPU.
-          <code>inject()</code>, called before every run, asks the platform layer whether the guest is ready.
+        <p>A device raises its line on the PIC with <code>pic_set_irq()</code>. <code>inject()</code>
+          (<code>src/bios/regs.c</code>), called before every run, asks the PIC whether a request is pending and the
+          platform layer whether the guest is ready (<code>hv_intr_ready()</code>).
           On WHP that means reading RFLAGS, the interrupt-shadow state and the pending-interruption register;
-          if all is clear the first queued vector is written into
+          if all is clear the vector the PIC acknowledges (<code>pic_ack()</code>) is written into
           <code>WHvRegisterPendingInterruption</code>, and otherwise an interrupt-window notification is
           requested. On KVM the same three operations are <code>ready_for_interrupt_injection</code>,
           <code>KVM_INTERRUPT</code> and <code>request_interrupt_window</code>. That path serves the PIC; with the

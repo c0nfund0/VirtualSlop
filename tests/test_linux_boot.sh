@@ -49,7 +49,8 @@ if boot "$LOG" -smp 2 && grep -q 'IO-APIC *2-edge *timer' "$LOG" && grep -q 'Bro
    grep -q 'guest powered off' "$LOG4" &&
    boot "$LOG2" -noapic && grep -q 'XT-PIC *timer' "$LOG2" && grep -q 'guest halted' "$LOG2" &&
    { [ ! -f "$OVMF" ] || { boot "$LOG3" -bios "$OVMF" -smp 2 && grep -q 'efi: EFI v' "$LOG3" &&
-                          grep -q 'ACPI: Interpreter enabled' "$LOG3" && grep -q 'guest powered off' "$LOG3"; }; }; then
+                          grep -q 'ACPI: Interpreter enabled' "$LOG3" && grep -q 'guest powered off' "$LOG3" &&
+                          ! grep -q 'no compatible bridge window' "$LOG3"; }; }; then
     # Not a pass/fail condition: whether the kernel managed to time the CPU
     # against the PIT. It rejects the measurement if any poll was delayed,
     # which host scheduling noise causes now and then (often, when this

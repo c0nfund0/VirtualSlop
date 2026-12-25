@@ -46,8 +46,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   overview page, instead of per-feature test logs; progress.html points
   there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
   running, bridged networking, speed limits).
+- Every page of the documentation checked against the code; the
+  comparison page has a 64-bit benchmark against VMware Workstation and
+  QEMU, the download sizes of each, and what vslop does that the others
+  do not.
 
 ### Fixed
+- UEFI (OVMF) no longer places 64-bit PCI device memory above RAM (at
+  32 GB), outside the only window vslop's ACPI tables declare: guests had
+  to move those devices themselves (Linux: "can't claim; no compatible
+  bridge window"). OVMF is now told to keep them below 4 GB.
 - A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
   renderer does not have made that resource in the renderer twice, counted
   its memory twice and tried to upload 3D contents for it from no buffer

@@ -84,7 +84,7 @@ to its interpreted rates. That fits VirtualBox noticing a loop that exits
 constantly and keeping it in its interpreter instead, but nothing here
 proves that is the mechanism.
 
-Done since (2026-12-15, `src/bios_fast.S`): the INT 16h key poll, shift-flags
+Done since (2026-12-15, now `src/bios/bios_fast.S`): the INT 16h key poll, shift-flags
 call and INT 1Ah tick count are now answered inside the guest, with no exit.
 `vslop -nofast` gives the old behaviour.
 
@@ -166,9 +166,10 @@ way the "as booted" column stays relevant: it is what a DOS guest gets.
 
 - These are single runs on one machine. Repeat two or three times with the
   machine idle before quoting numbers.
-- The benchmark is real-mode code using the BIOS, the one kind of guest vslop
-  can run today. It says nothing about Windows or Linux guests, which
-  VirtualBox runs and vslop cannot yet.
+- The benchmark is real-mode code using the BIOS (in 2026-12-15 the one kind
+  of guest vslop could run). It says little about Windows or Linux guests,
+  which both programs run now; docs/compare.html has a later 64-bit
+  benchmark (against VMware and QEMU, not VirtualBox).
 - `bios`, `text` and `disk` are not like for like: vslop answers a BIOS call
   directly in the host with one exit, VirtualBox runs real BIOS code against
   emulated hardware. That advantage disappears for any guest that stops

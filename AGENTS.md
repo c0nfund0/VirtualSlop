@@ -413,7 +413,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `tools/test_changed.py` - `make test-changed`: picks the tests covering
   the changed files (docs/CODING.md 7.4a); `tests/test_select.sh` tests it
 - `tools/test_shard.py` - runs one of N shares of `make test` (CI's four
-  make-test jobs), balanced by `tests/test_times.txt`, timing every test
+  make-test jobs), balanced by `tests/test_times.txt` once that file is
+  committed (it is not yet; until then by a guess from each test's name),
+  timing every test
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
 - `docs/USAGE.md` - the user guide and option reference (moved out of
   README.md on 2026-12-19; README keeps the overview, feature table and

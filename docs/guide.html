@@ -97,7 +97,9 @@
       <li><strong>The guest tools disc</strong>, <code>vslop-tools.iso</code>, also comes with the release
         (<a href="#tools">Guest tools disc</a>).</li>
       <li><strong>Disk space</strong> on the drive that holds the guest's disk image: as much as the guest
-        will write (Windows 11: plan for 30 GB or more). A full host drive makes the guest's disk writes fail.</li>
+        will write (Windows 11: plan for 30 GB or more). When the drive gets nearly full (under 2 GB free,
+      <code>-disk-reserve</code>) or refuses a write, vslop pauses the VM and resumes it once there is space
+      again; the guest sees no disk error.</li>
     </ol>
 
     <h2 id="scenarios">Usage scenarios</h2>
@@ -106,10 +108,10 @@
 
     <h3 id="sc-win11">1. Install Windows 11 and use it every day</h3>
     <pre><code>.\vslop.exe -create D:\vm\win11.img 64000
-.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -rtc local `
+.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user,model=e1000e -kbd fi -tpm D:\vm\win11.tpm -rtc local `
   -hda D:\vm\win11.img -cdrom Win11_23H2.iso
 # after setup, every day:
-.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -rtc local -hda D:\vm\win11.img</code></pre>
+.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user,model=e1000e -kbd fi -tpm D:\vm\win11.tpm -rtc local -hda D:\vm\win11.img</code></pre>
     <p><code>-kbd fi</code> is the default; give <code>-kbd us</code> for a guest with a US
       keyboard layout (it only changes how pasted text is typed). <code>-rtc local</code>: Windows keeps local
       time in the hardware clock. Keep the <code>.tpm</code> file with the disk. Setup's steps, including a local account, are in
@@ -156,7 +158,7 @@ build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'</code>
     <p>Start the guest with a control port (with a token you choose) and its serial port on TCP:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu.vdi `
   -control 5555,token=CHOOSE-A-SECRET -serial tcp:5556</code></pre>
-    <p>From the host (or from another vslop guest with <code>-net user</code>, using <code>10.0.2.2</code> in
+    <p>From the host (or from another vslop guest with <code>-net user,host</code>, using <code>10.0.2.2</code> in
       place of <code>127.0.0.1</code>):</p>
     <pre><code>$env:VSLOP_TOKEN = "CHOOSE-A-SECRET"
 python tools\vslop_ctl.py 127.0.0.1:5555 env screen shot.png
@@ -221,7 +223,8 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
           <tbody>
             <tr><th>Windows 11</th><td>UEFI, 8 GB memory, 2 CPUs, TPM 2.0, USB, network; disk 64 GB</td></tr>
             <tr><th>Linux</th><td>UEFI, 4 GB, 2 CPUs, USB, network; disk 32 GB</td></tr>
-            <tr><th>Other</th><td>The built-in BIOS, 512 MB, 1 CPU (DOS and older systems)</td></tr>
+            <tr><th>Linux, secure profile</th><td>As Linux, with <code>-profile secure</code> (virtio devices only), no USB, a network card limited to the internet</td></tr>
+            <tr><th>Other</th><td>The built-in BIOS, 512 MB, 1 CPU, no network (DOS and older systems); disk 2 GB</td></tr>
           </tbody>
         </table></div></li>
       <li><strong>Start</strong> (or double-click the VM, or Enter). The VM's window opens as with the command
@@ -301,7 +304,8 @@ net    = user</code></pre>
       value of <code>disk</code>, <code>net</code>, <code>share</code> or <code>usb-device</code> replaces those
       lines, further ones add. A running VM is refused: power it off first.</p>
     <p><code>vslop clone</code> copies a powered-off VM: its disks as they are now (without its snapshots), a new
-      TPM and a new SMBIOS UUID, so the guest sees a new machine:</p>
+      TPM, a new SMBIOS UUID and new MAC addresses (<code>--keep-mac</code> keeps them), so the guest sees a new
+    machine:</p>
     <pre><code>.\vslop.exe clone "Windows 11" "Windows 11 test"</code></pre>
     <p>Save a running VM's state and switch it off; the next start continues where it was:</p>
     <pre><code>.\vslop.exe stop "Windows 11" --save</code></pre>
@@ -319,6 +323,9 @@ net    = user</code></pre>
         <tr><th>Right Ctrl+E / C / T</th><td>Save a screenshot / start or stop recording / save a snapshot</td></tr>
         <tr><th>Right Ctrl+H</th><td>Press the power button: the guest shuts itself down</td></tr>
         <tr><th>Right Ctrl+Del</th><td>Send Ctrl+Alt+Del</td></tr>
+            <tr><th>Right Ctrl+Q</th><td>Close the window, as its X</td></tr>
+            <tr><th>Right Ctrl+A</th><td>Fit the window to the guest's screen</td></tr>
+            <tr><th>Right Ctrl+D</th><td>Insert the guest tools disc into the CD drive</td></tr>
         <tr><th>Right Ctrl+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a Finnish/Swedish keyboard layout (the default, <code>-kbd fi</code>); for a guest set to the US layout, start vslop with <code>-kbd us</code> so that characters like <code>| \ @ { }</code> come out right</td></tr>
         <tr><th>Right Ctrl+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the Input menu)</td></tr>
         <tr><th>Right Ctrl+F</th><td>Full screen on / off</td></tr>
@@ -388,7 +395,9 @@ net    = user</code></pre>
       <li>Afterwards, start it the same way without <code>-cdrom</code>.</li>
     </ol>
     <h3 id="win11-sb">Secure Boot</h3>
-    <p>The VM manager's Windows 11 type turns Secure Boot on by itself. From a command line, Secure Boot needs the
+    <p>In the VM manager, tick <strong>Secure Boot</strong> in the New VM dialog (it needs the release's
+      <code>OVMF_CODE.fd</code> pair and <code>OVMF_VARS_4M.ms.fd</code> beside the manager; it is off until
+      ticked). From a command line, Secure Boot needs the
       split firmware and a UEFI variable file with Microsoft's keys: <code>OVMF_CODE.fd</code> and
       <code>OVMF_VARS_4M.ms.fd</code> from the release (or Ubuntu's <code>ovmf</code> package; not the
       <code>.secboot</code> build, which needs SMM). An installed Windows keeps its disk; only the firmware
@@ -705,7 +714,7 @@ python vslop_ctl.py 127.0.0.1:5555 env key shift up
 python vslop_ctl.py 127.0.0.1:5555 env mouse 640 400 1
 python vslop_ctl.py 127.0.0.1:5555 env mouse 640 400 0
 python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
-      <li>From inside another vslop guest started with <code>-net user</code>, use <code>10.0.2.2:5555</code>: that
+      <li>From inside another vslop guest started with <code>-net user,host</code>, use <code>10.0.2.2:5555</code>: that
         address reaches the host's 127.0.0.1.</li>
     </ol>
     <p>Since 0.4 the protocol is a stable API: scripts written against it keep working with later vslops.
@@ -732,8 +741,8 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
     <div class="note caution">
       <span class="tag">Security</span>
       <p>The control port gives full control of the guest. It listens on 127.0.0.1 only, but every vslop guest
-        with <code>-net user</code> on the same host can reach the host's 127.0.0.1 through 10.0.2.2, the
-        controlled guest included. The token keeps them out: keep it secret. A new random token is made at each
+        with <code>-net user,host</code> on the same host can reach the host's 127.0.0.1 through 10.0.2.2, the
+        controlled guest included (without <code>,host</code>, the default, they cannot). The token keeps them out: keep it secret. A new random token is made at each
         start unless <code>token=SECRET</code> sets one. The connection is not encrypted.</p>
     </div>
     <div class="note">
@@ -782,11 +791,12 @@ python3 tools/vslop_serial.py 127.0.0.1:5556 --fresh windows-shutdown</code></pr
       still be there: run a whole sequence in one call, or add <code>--fresh</code>.</p>
 
     <h2 id="nohost">Keeping a guest off the host</h2>
-    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -usb -net user,nohost -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
-    <p>With <code>-net user,nohost</code> the guest has the internet and the LAN but not this host: connections to
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -usb -net user -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
+    <p>A NAT card keeps the guest off this host by default (<code>,nohost</code> says the same; <code>,host</code>
+      lets it in). The guest has the internet and the LAN but not this host: connections to
       10.0.2.2 (the host's 127.0.0.1), to 127.0.0.0/8 and to any address of the host's own (its LAN address too)
-      are refused (TCP gets a reset, UDP and ping are dropped). DNS through 10.0.2.3 still works. Use it for every
-      guest that must not reach control ports, <code>vslop_mgr.py</code> or other services on the host.</p>
+      are refused (TCP gets a reset, UDP and ping are dropped). DNS through 10.0.2.3 still works. Give <code>,host</code> only to a guest that
+      must reach control ports, <code>vslop_mgr.py</code> or other services on the host.</p>
     <p>What it cannot stop: a way back to the host from outside it, such as a router that forwards a port to
       the host. Services listening on 127.0.0.1 only (the control port, the manager) are not reachable that way.</p>
 
@@ -865,8 +875,8 @@ python tools\vslop_ctl.py 127.0.0.1:5555 dns reload</code></pre>
         <pre><code>python tools\vslop_mgr.py --dir D:\vslop-mgr --port 5599 --images D:\iso --disks D:\vm-test `
     --protect D:\vm\dev.vdi
 vslop_mgr: listening on 127.0.0.1:5599, token 5be1...07c2, folder D:\vslop-mgr</code></pre></li>
-      <li>Start the development machine with plain <code>-net user</code> (it must reach the manager):
-        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -hda D:\vm\dev.vdi</code></pre></li>
+      <li>Start the development machine with <code>-net user,host</code> (it must reach the manager):
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user,host -hda D:\vm\dev.vdi</code></pre></li>
       <li>Inside it, through 10.0.2.2:
         <pre><code>export VSLOP_MGR=10.0.2.2:5599 VSLOP_MGR_TOKEN=5be1...07c2
 python3 tools/vslop_mgrctl.py env env deploy build/vslop.exe w11 -- -bios images:OVMF.fd \
