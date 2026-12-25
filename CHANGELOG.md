@@ -29,6 +29,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   host's GL driver got as a float denormal and could flush to zero. The
   3D renderer now keeps such selects in integers; the about:config
   workarounds are no longer needed.
+- A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
+  renderer does not have made that resource in the renderer twice, counted
+  its memory twice and tried to upload 3D contents for it from no buffer
+  (found by fuzzing; a damaged or crafted snapshot file). Each resource is
+  now made once, and only the 3D part's resources get 3D contents.
 
 ## [0.6.0] - 2026-12-24
 
