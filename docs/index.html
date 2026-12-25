@@ -58,9 +58,10 @@
       <div class="note ai">
         <span class="tag">Developed by AI</span>
         <p>VirtualSlop is developed entirely by AI: the code, tests, documentation and this site are written by
-          Claude, an Anthropic model, working as coding agents. Every change runs <code>make test</code> (unit
-          tests, fuzz reproducers and real Linux guests under KVM) and CI, and Windows builds are run on a Windows
-          host before a release. No human has reviewed the code line by line. vslop is not at 1.0 yet: try it on VMs
+          Claude, an Anthropic model, working as coding agents. Every pull request runs, in CI, the tests that
+    cover what it changes (unit tests, fuzz reproducers and real Linux guests under KVM); the whole
+    <code>make test</code> suite runs nightly and before a release, and Windows builds are run on a
+    Windows host before a release. No human has reviewed the code line by line. vslop is not at 1.0 yet: try it on VMs
           you can recreate before trusting it with data you care about, and read <a href="#security">Security</a>
           before running guests you do not trust.</p>
       </div>
@@ -73,7 +74,10 @@
           Keeping the Windows hypervisor off is increasingly impractical: WSL2, Docker Desktop and several Windows
           security features all turn it on.</p>
         <p><code>vslop</code> is built on the Windows Hypervisor Platform instead, so there is nothing to
-          conflict with, and it needs no kernel driver of its own. It uses a VirtualBox VM's disks and snapshots
+          conflict with, and it needs no kernel driver of its own (only bridged networking uses the
+      TAP-Windows adapter driver). It is one program with no installer: the 0.6.0 Windows zip is
+      14&nbsp;MB, and <code>vslop.exe</code>, with 3D and the TPM built in, 19&nbsp;MB. It is free and
+      open source and runs on every Windows edition, Home included. It uses a VirtualBox VM's disks and snapshots
           as they are, so existing VMs move over without conversion.</p>
       </div>
     </section>
@@ -102,7 +106,8 @@
         <li><strong>Get vslop.</strong> Download <code>vslop-VERSION-windows-x64.zip</code> from the
           <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it into a
           folder of its own. It holds <code>vslop.exe</code>, <code>vslop-manager.exe</code>, the UEFI firmware
-          (OVMF) and the guest tools disc. The programs are not code-signed yet: SmartScreen may ask (&ldquo;More
+          (OVMF), the guest agent, the guest tools disc and two test floppies (<code>bootdemo.img</code>,
+        <code>vslbench.img</code>). The programs are not code-signed yet: SmartScreen may ask (&ldquo;More
           info&rdquo;, &ldquo;Run anyway&rdquo;). Or build it: <code>build.bat</code> with Visual Studio or MinGW-w64.</li>
         <li><strong>Create a VM in the manager.</strong> Start <code>vslop-manager.exe</code> (double-clicking
           <code>vslop.exe</code> opens it too), press <strong>New...</strong>, choose Windows 11 or Linux, add the
@@ -128,8 +133,8 @@ vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc loc
 
     <section class="section" aria-labelledby="security">
       <h2 id="security">Security</h2>
-      <p class="prose">A virtual machine is a security boundary. vslop's guest-facing code has been through three
-        AI-run security reviews, is fuzzed in CI, and vslop sandboxes its own process; the findings and what is
+      <p class="prose">A virtual machine is a security boundary. vslop's guest-facing code has been through several
+    AI-run security reviews, is fuzzed in CI, and vslop sandboxes its own process; the findings and what is
         still open are in <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>.
         It has had no independent human audit: until it has, do not rely on it to contain malware or other hostile
         guests. Report a vulnerability privately through GitHub's

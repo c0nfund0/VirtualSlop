@@ -13,19 +13,29 @@ Contents:
   - [Linux](#linux)
   - [Build hardening and versions](#build-hardening-and-versions)
 - [Usage](#usage)
+  - [IPv6](#ipv6)
+  - [Bandwidth limits](#bandwidth-limits)
+  - [Bridged networking](#bridged-networking)
+  - [Internal networks](#internal-networks)
+  - [Large pages for guest memory (-mem-pages)](#large-pages-for-guest-memory--mem-pages)
+  - [USB devices from the host](#usb-devices-from-the-host)
   - [The secure profile](#the-secure-profile)
   - [Sound (-audio)](#sound--audio)
+  - [Screenshots and recording](#screenshots-and-recording)
   - [The process sandbox](#the-process-sandbox)
   - [UEFI variables and Secure Boot](#uefi-variables-and-secure-boot)
   - [Config files](#config-files)
   - [Booting Linux](#booting-linux)
   - [VirtualBox disks](#virtualbox-disks)
+  - [Disk snapshots](#disk-snapshots)
   - [Disk space](#disk-space)
   - [Shared folders](#shared-folders)
   - [Guest tools disc](#guest-tools-disc)
+  - [Adding a disk to a running VM](#adding-a-disk-to-a-running-vm)
   - [Moving Windows to virtio-blk](#moving-windows-to-virtio-blk)
   - [Clipboard and files with the guest (guest agent)](#clipboard-and-files-with-the-guest-guest-agent)
   - [Background VMs: headless, and as Windows services](#background-vms-headless-and-as-windows-services)
+  - [VNC](#vnc)
   - [Remote control](#remote-control)
   - [Running test instances from a guest (vslop_mgr.py)](#running-test-instances-from-a-guest-vslop_mgrpy)
   - [Debugging the guest with gdb](#debugging-the-guest-with-gdb)
@@ -105,6 +115,7 @@ reaches the guest:
 | T | Save a snapshot (pauses, saves, resumes) |
 | Home | Open the menu as a pop-up |
 | W | Send the guest a Windows key (its Start menu; 0.5) |
+| D | Insert the guest tools disc into the CD drive (0.5) |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
 them); Right Ctrl alone or Right Ctrl+Home do.
@@ -136,26 +147,28 @@ pause mark and "Press HOST+P to resume" below it (0.5).
 The menu bar:
 
 - **Machine**: Pause, Reset... (asks), Press the power button, Power off...
-  (asks: like pulling the plug), Save snapshot / Load snapshot... (a VM
-  started from its folder, `-config`, with a disk it writes: live snapshots
-  in that folder, its disks included, listed by name; otherwise files in
-  the `-snapdir` folder, default the working folder, which hold no disk
-  contents - loading one asks, and reminds of that), Close... (the close
-  dialog).
-- **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, the typing
-  layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
-- **Devices**: USB devices (this computer's USB devices: tick = in this
-  VM, click to attach or detach; "USB devices from the host" below), Send
+  (asks: like pulling the plug), Save state and power off, Save snapshot /
+  Load snapshot... (a VM started from its folder, `-config`, with a disk it
+  writes: live snapshots in that folder, its disks included, listed by
+  name; otherwise files in the `-snapdir` folder, default the working
+  folder, which hold no disk contents - loading one asks, and reminds of
+  that), Close... (the close dialog).
+- **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, Send the
+  Windows key, the typing layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
+- **Devices**: USB devices (attach or detach a device that is already
+  shared, by its bus ID, and the steps to share one; "USB devices from
+  the host" below), Send
   files to the guest..., Open received files (both need `-agent`, the
-  guest agent).
+  guest agent), Insert Guest Tools CD, Eject CD, Attach disk..., Detach
+  disk ("Adding a disk to a running VM").
 - **View**: Full screen, Fit the window to the guest screen, Save a
   screenshot, Start recording / Stop recording ("Screenshots and
   recording").
 - **Help**: Keyboard shortcuts, Project website, About vslop (the exact
   version and build date, the features it was built with, the licence).
 
-The menus only use what can change while a VM runs; CD/DVD and network
-changes at run time are not there yet. In the window's crashed state
+The menus only use what can change while a VM runs; network changes at
+run time are not there yet. In the window's crashed state
 (`-on-crash stop`) Reset asks too, and is the way on.
 
 #### Closing the window
@@ -208,7 +221,8 @@ snapshots, screenshots and recording, the update check. (The script-driven
    private variable store in the VM folder. The **Secure Boot** checkbox
    uses the bundled `OVMF_VARS_4M.ms.fd` template. A single `OVMF.fd`
    remains available for Settings and VirtualBox import.
-2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
+2. **New...**: a name, the type (Windows 11, Linux (UEFI), Other (BIOS),
+   or Linux with the secure profile), a new disk (size
    in GB; a sparse file) or an existing `.img`/`.vdi`/`.vbox`, and an install
    ISO. With an existing disk, choose **Keep in current location** (the
    default: vm.cfg names the file where it is) or **Move into this VM's
@@ -289,20 +303,22 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 |---|---|
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
-| Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
-| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
-| Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, internet only (no LAN). Each card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
+| Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
+| Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
 | Sound | the HD Audio card |
 | Security | the TPM and its state file, the UEFI variable store (`-bios-vars`, for Secure Boot) |
 | Remote display | VNC (`vnc =`, see "VNC" below): the port, whether other computers may connect (then a password file is required), the password file; the control port (127.0.0.1, random token) |
+| USB devices | this computer's USB devices the VM gets (`usb-device =`, "USB devices from the host" below) |
 
 Changes take effect at the next start. **Run without a window** starts the
 VM headless (`display = none`): **Screen** shows it in a window of
 its own, which can be closed while the VM runs on (every VM the manager
 starts gets `-attach`, so this works for windowed ones too). **Shut down**
-presses the guest's ACPI power button (through the VM's control pipe, else
-through the screen's pipe) and offers to terminate after two minutes;
+asks the guest agent to shut the guest down, or else presses the guest's
+ACPI power button (through the VM's control pipe, else through the
+screen's pipe), and offers to terminate after about two minutes;
 **Stop** pulls the plug, after asking (No is the default). Every VM the manager starts also gets
 `-control pipe:ID` (the same ID as `-attach`): the manager's own **Reset**
 and **Shut down** go through that pipe, which only you, SYSTEM and
@@ -431,7 +447,8 @@ command; options for a VM still start with a dash.
     vslop start "Windows 11"         as the manager's Start; returns at once
     vslop start debian --headless    no window (vslop open shows the screen)
     vslop start debian -- -m 4096 -serial tcp:4555   more options for this run
-    vslop stop "Windows 11"          the power button (the manager's Shut down); waits
+    vslop stop "Windows 11"          a clean shutdown: the guest agent, else the power
+                                     button (the manager's Shut down); waits
                                      until it is off (at most 150 s, --timeout S; 0: no wait)
     vslop stop "Windows 11" --force  off now (the manager's Stop)
     vslop open debian                the screen of a VM running without a window
@@ -549,10 +566,8 @@ the process they run in, and the process sandbox applies to the started VM
 as to any run. Exit status: 0 done, 1 refused or failed (the message says
 why).
 
-Linux: `list`, `show`, `start`, `stop`, `snapshot` and `set` work the same
-(`start` without `-attach`: the Linux build has none; the VM's window is
-Linux: `list`, `show`, `start`, `stop`, `snapshot` and `usb` work the same
-(`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
+Linux: `list`, `show`, `start`, `stop`, `snapshot`, `set`, `clone` and
+`usb` work the same (`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
 `start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the
@@ -738,7 +753,7 @@ to turn each off.
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS, and `-kernel`, route them and leave a `$PIR` table). Refused with `-bios`: a UEFI firmware gets no ACPI tables without the APIC, so its guest would have no PCI interrupt routing it can use |
 | `-rng [on\|off]` | virtio-rng, **on by default** (since 0.4; also under `-profile secure`): an entropy device at PCI 00:18.0 (1AF4:1044) that hands the guest's kernel random bytes from the host's random source (BCryptGenRandom, getrandom), so a fresh guest's SSH host keys and TLS secrets never come from a weak pool. Linux: `virtio_rng` (built in or a module; `/dev/hwrng`, `cat /sys/class/misc/hw_random/rng_current` shows `virtio_rng.0`); Windows: viorng from the guest tools disc (without it Device Manager shows an unknown PCI device, nothing else). At most 64 KB per request round and 1 MB/s on average; `stat` on the control port counts the bytes. `-rng off` (config `rng = off`): no device. A machine snapshot taken by vslop 0.3 or older (no virtio-rng), or with `-rng off`, loads with it on: the device starts as at power-on, as that guest never saw it. One taken with virtio-rng does not load with `-rng off` |
-| `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
+| `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with AMD (2026-12-17) and Intel processors (the owner's i5-8250U, 2026-12-25) and a Linux guest, and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-hyperv [on\|off\|LIST]` | Hyper-V enlightenments, **off by default**: the guest sees Microsoft's hypervisor interface (CPUID "Hv#1") and uses its paravirtual reference clock and TSC page, synthetic interrupt controller (SynIC) and timers, hypercall page, frequency and APIC MSRs, instead of emulated timers and APIC registers. Meant for Windows guests (less CPU at idle; to be measured, docs/HYPERV_ENLIGHTENMENTS.md). Windows: the hypervisor implements them (Windows 11 / Server 2022 and later); Linux: KVM does. `-hyperv` alone or `on`: every feature this host offers and the options allow, the rest left out with a note. `LIST`, comma-separated: exactly those, or vslop refuses to start and says what is missing. Features: `relaxed` (no watchdog on late timer interrupts), `vpindex`, `runtime`, `time` (reference counter and TSC page), `synic` (needs vpindex), `stimer` (needs vpindex, synic, time), `stimer-direct` (needs stimer), `frequencies`, `vapic` (APIC MSRs, VP assist page), `ipi`, `tlbflush` (both need vpindex), `idle`. Those from `synic` on, except `frequencies`, need the APIC: with `-noapic` a list naming one is refused, `on` leaves them out. vslop prints `vslop: Hyper-V enlightenments: LIST` (what the guest got). `snapshot save` is refused while it is on (the hypervisor holds the state). Config `hyperv = on` (or a list; `hyperv` alone is on), manager Settings > System "Hyper-V enlightenments". `VSLOP_DEBUG=hyperv` (Windows) logs the hypervisor CPUID leaves the guest reads |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
@@ -963,9 +978,9 @@ and plugs it into the guest's USB 3 controller. How it works and its
 limits: docs/USB_PASSTHROUGH.md.
 
 **Windows: usbipd-win** (free, GPL-3.0 like vslop, its own signed
-driver; the same program WSL uses for USB). vslop says when it is missing
-and offers to install it (the VM window's Devices > USB devices, the
-manager's USB page, `vslop usb`); by hand:
+driver; the same program WSL uses for USB). vslop says when it is missing:
+the manager's USB page offers to install it, the VM window's Devices >
+USB devices and `vslop usb` show the steps; by hand:
 
     winget install --exact --id dorssel.usbipd-win
 
@@ -982,9 +997,9 @@ local network connection). usbipd-win lends only devices that were
 **once per device**: it stays shared across reboots until you unshare it
 (`usbipd unbind --busid ID`). Windows keeps using a shared device until a
 VM attaches it, and gets it back when the VM detaches it or stops. In
-vslop the sharing is one click: a device not shared yet says "(share and
-attach)" in the VM window's menu; vslop asks once, Windows asks for
-administrator rights, then the device is attached. By hand, in a terminal:
+vslop-manager the sharing is one click (Settings > USB devices > Share):
+Windows asks for administrator rights, then the device is shared. By
+hand, in a terminal:
 
     usbipd list
     usbipd bind --busid 1-4          (as administrator, once)
@@ -1282,7 +1297,7 @@ more than vslop itself needs (SECURITY.md, "The process sandbox"):
   sockets' folder - and no new TCP listening socket (kernel 6.7+); images,
   firmware and the kernel were opened before. A seccomp filter allows only
   the system calls vslop uses: no programs started, no executable memory,
-  only KVM's ioctls, IPv4 sockets only. A blocked call ends vslop with
+  only KVM's ioctls, IPv4 and IPv6 sockets only (no local or raw ones). A blocked call ends vslop with
   exit code 159 and a line naming it. (Only a developer build made with
   `make SANDBOX_DEBUG=1` has a log mode, `VSLOP_DEBUG=sandbox`, that logs
   the call and lets it through, to find a missing one; `vslop -version`
@@ -1417,6 +1432,9 @@ hand too.
 The kernel is started directly, with no BIOS and no window: the terminal
 `vslop` was started from is the guest's serial console, and Ctrl-] quits.
 With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
+`tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
+kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
+shell.
 
 ### VirtualBox disks
 
@@ -1489,13 +1507,6 @@ children and opens the copy read-only (writes in memory). Give the copy a
 UUID of its own first and it runs writable and independent:
 
     VBoxManage internalcommands sethduuid copy.vdi
-
-`tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
-kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
-shell.
-
-Known gaps: the guest's clock is off by the host's UTC offset, and this mode
-has not been run on Windows yet.
 
 ### Disk snapshots
 
@@ -1613,8 +1624,8 @@ busy, as a slow disk would) and pauses the whole machine:
 The window's title and the control port's `stat` say the same. vslop tries
 the write again every 5 seconds; once it goes through the machine runs on
 by itself and the guest never knows. `resume` on the control port tries at
-once. This covers the IDE and AHCI hard disk (PIO, DMA and NCQ writes) and
-VirtualBox images. Writes that cannot wait - the built-in BIOS's INT 13h
+once. This covers the IDE, AHCI (PIO, DMA and NCQ writes), virtio-blk and NVMe
+disks, raw and VirtualBox images. Writes that cannot wait - the built-in BIOS's INT 13h
 (DOS, floppies) - still get the error, with a note on the console; the UEFI
 variable store (`-bios-vars`) and TPM state (`-tpm`) stay in memory and are
 saved again every 5 seconds until it works; a snapshot (`snapshot save`) is
@@ -1629,7 +1640,8 @@ or 64 MB written. `resume` goes on anyway (until the drive has the reserve
 again, then the floor counts once more).
 
 **TRIM**: the hard disk tells the guest it supports TRIM (ATA DATA SET
-MANAGEMENT, on IDE and AHCI) when its image is writable, so a guest's
+MANAGEMENT on IDE and AHCI, DISCARD on virtio-blk, Dataset Management on
+NVMe) when its image is writable, so a guest's
 `fstrim`, `discard` mount option or Windows' "Optimize Drives" frees space:
 in a raw image vslop punches holes (the file becomes sparse, smaller on
 the host drive; Linux and NTFS); in a VirtualBox `.vdi` whole blocks (1 MB)
@@ -1651,7 +1663,7 @@ compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
 image until then (harmless, and gone after `-compact`).
 
 **`vslop -resize IMAGE SIZE`** (VM stopped; vslop-manager: Settings >
-Disks > Size...): makes a disk larger - as `VBoxManage modifymedium
+Storage > Size...): makes a disk larger - as `VBoxManage modifymedium
 --resize` and `qemu-img resize` do. SIZE is the new size in MB, or with
 `M`, `G` or `T` (`40G`), at most 16 TB. Never smaller: a smaller size is
 refused (the guest's partitions would be cut; shrink the partition in the
@@ -1740,8 +1752,8 @@ which opening another file fails with "too many open files". Status: the
 device and its FUSE server are tested without a hypervisor (see SECURITY.md,
 "Shared folders"), and on Windows with Linux's own virtiofs driver in an
 Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
-delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
-**The Windows guest driver (viofs + WinFsp) has not been tried.**
+delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused),
+and with Windows 11's viofs driver and WinFsp (2026-12-17, docs/STATE.md).
 
 Snapshots (0.4.3): a live snapshot can be taken while the guest uses a
 share. It holds the guest's view of the share - the files and folders it
@@ -1760,7 +1772,7 @@ can).
 Drivers and an install script for guests, as a second CD drive beside
 `-cdrom` (AHCI port 2, or the IDE secondary slave):
 
-    python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 5 MB)
+    python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 10 MB)
     vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
     vslop ... -guest-tools path/to/vslop-tools.iso
 
@@ -1844,8 +1856,8 @@ An existing Windows installation (run on WHP with Windows 11 23H2,
    appears beside the SATA one and Windows installs viostor on it
    ("Red Hat VirtIO SCSI controller" in Device Manager). Shut Windows
    down (a full shutdown, not a restart).
-3. Start it with `-hd-bus virtio` (vslop-manager: Settings, "Hard disk
-   controller: virtio-blk"). Windows boots from its disk through viostor.
+3. Start it with `-hd-bus virtio` (vslop-manager: Settings, Storage, "Boot
+   disk controller": virtio-blk). Windows boots from its disk through viostor.
    OVMF's boot entry for Windows names the SATA disk, so OVMF may stop
    at its shell: type `fs0:\EFI\Microsoft\Boot\bootmgfw.efi` (or add an
    entry once: `bcfg boot add 0 fs0:\EFI\Microsoft\Boot\bootmgfw.efi
@@ -1925,11 +1937,12 @@ what a hostile guest can and cannot do: SECURITY.md "Guest agent".
 
 ### Background VMs: headless, and as Windows services
 
-**Not yet run on Windows** (2026-12-18): what is below compiled, and its
-pieces were tested under Wine (the screen/input transport, the manager's
-dialogs and the service plan) and on KVM (the power button); `-display
-none`, `-attach`, `-service` and the manager's service install have not run
-on a real Windows host yet.
+Every VM vslop-manager starts gets `-attach` (and **Run without a
+window** gives `display = none`), so these run on Windows whenever the
+manager is used. `-service` and the manager's service install were tested
+under Wine (the screen/input transport, the manager's dialogs and the
+service plan) and on KVM (the power button); no Windows run of a service
+is recorded yet (AGENTS.md).
 
     vslop -config vm.cfg -display none -attach myvm
 
@@ -2044,7 +2057,7 @@ From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
 that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
 the host at all). The protocol is a stable API since 0.4: every command,
 its replies and what may change are in docs/CONTROL_API.md; `version`
-answers `OK vslop 0.4.0 api 1`. Commands (`help` lists them): `screen`
+answers `OK vslop VERSION api 1`, for example `OK vslop 0.6.0 api 1`. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
@@ -2389,11 +2402,15 @@ the BIOS fast-path check (under QEMU), the boot image, real Linux guests
 on KVM, the fuzz targets' reproducers and the Windows builds under Wine.
 Tests skip themselves when something they need is missing. While
 working, `make test-changed` runs only the tests that cover the files you
-changed (docs/CODING.md 7.4).
+changed (docs/CODING.md 7.4a).
 
-CI ([CI_RUNNER.md](CI_RUNNER.md)) runs all of `make test` on every push on
-a Linux runner with KVM, plus sanitizer builds, the MSVC and MinGW builds,
-the Windows test programs natively on Windows, and short fuzzing runs.
+CI ([CI_RUNNER.md](CI_RUNNER.md)) builds every pull request into
+`bootstrap` and runs the tests that cover its files
+(`tools/test_changed.py --ci-plan`; the whole suite when it touches the
+files everything is built on). The whole suite - all of `make test` on a
+Linux runner with KVM, sanitizer builds, the MSVC and MinGW builds, the
+Windows test programs natively on Windows - runs nightly when `bootstrap`
+moved, before every release and by hand; fuzzing runs nightly.
 Hosted runners have no Windows Hypervisor Platform, so the WHP layer
 (`src/vslop.c`) is tested on a Windows host by the test bench
 ([BENCH_REPORTS.md](BENCH_REPORTS.md)).
