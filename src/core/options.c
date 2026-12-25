@@ -104,6 +104,15 @@ static int nested_option(int argc, char **argv, int *i)
     else { vm_opts.nested_opt = 1; if (!strcmp(v, "on")) ++*i; }
     return 1;
 }
+/* -x2apic, -x2apic on, -x2apic off (the value optional, as -nested's) */
+static int x2apic_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-x2apic")) return 0;
+    const char *v = *i + 1 < argc ? argv[*i + 1] : "";
+    if (!strcmp(v, "off")) { vm_opts.x2apic_opt = -1; ++*i; }
+    else { vm_opts.x2apic_opt = 1; if (!strcmp(v, "on")) ++*i; }
+    return 1;
+}
 /* -hyperv [on|off|LIST]: the value is optional ("-hyperv" alone is on); a
  * following word is taken as it only when it looks like one (hv_is_value()),
  * so the Linux build's bare disk name after it stays a disk. */
@@ -141,11 +150,12 @@ const OptDef opts_machine[] = {
           "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"),
     OPT_F("-noapic", &vm_opts.noapic, 1,
           "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"),
-    OPT_F("-x2apic", &vm_opts.x2apic, 1,
-          WL("  -x2apic   the local APICs offer x2APIC mode (MSR access: cheaper interrupts\n"
-             "            and IPIs for a guest that turns it on). Off by default; needs the APIC\n",
-             "  -x2apic   the local APICs offer x2APIC mode (MSR access) to the guest.\n"
-             "            Off by default; needs the APIC\n")),
+    OPT_H("-x2apic", x2apic_option,
+          WL("  -x2apic [on|off]  the local APICs offer x2APIC mode (MSR access: cheaper\n"
+             "            interrupts and IPIs for a guest that turns it on). On by default (off\n"
+             "            with -noapic, or where this Windows lacks it: a note)\n",
+             "  -x2apic [on|off]  the local APICs offer x2APIC mode (MSR access) to the\n"
+             "            guest. On by default (off with -noapic)\n")),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
     OPT_V("-mem-pages", opt_mem_pages, "-mem-pages: small, large or auto",
@@ -388,9 +398,20 @@ static void noapic_firmware(void)
         die("-noapic and -bios: without the APIC a UEFI firmware gets no ACPI tables and its guest no working "
             "PCI interrupts; -noapic works with the built-in BIOS and -kernel (leave out one of them)");
 }
+/* -x2apic: on unless -x2apic off or -noapic (owner, 2026-12-25: x2APIC's
+ * MSR access makes IPIs 3-5 times cheaper on WHP). x2APIC is a mode of
+ * the local APIC, so -noapic simply turns it off; an explicit -x2apic on
+ * gets a note then. Where the platform lacks the mode, vslop.c falls back
+ * to xAPIC (an error only for an explicit -x2apic on). */
+static void x2apic_default(void)
+{
+    vm_opts.x2apic = vm_opts.x2apic_opt >= 0 && !vm_opts.noapic;
+    if (vm_opts.x2apic_opt > 0 && vm_opts.noapic)
+        fprintf(stderr, "vslop: -x2apic with -noapic: no local APIC, so no x2APIC either\n");
+}
 static void opts_together(void)
 {
-    if (vm_opts.x2apic && vm_opts.noapic) die("-x2apic and -noapic: x2APIC is a mode of the local APIC (leave out one of them)");
+    x2apic_default();
     nested_default();
     noapic_firmware();
 }

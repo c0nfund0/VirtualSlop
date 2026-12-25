@@ -1010,22 +1010,34 @@ void vm_create(void)
             hr = WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof cap, NULL);
             why = FAILED(hr) ? "cannot read the hypervisor's features" : "this Windows does not offer it";
             if (SUCCEEDED(hr) && cap.Features.LocalApicEmulation) {
-                /* -x2apic: the hypervisor's local APIC in x2APIC mode, which
-                 * also does xAPIC until the guest switches it over (APIC_BASE
-                 * bit 10); in x2APIC mode the guest reaches it through MSRs,
-                 * which the hypervisor answers without decoding an
-                 * instruction (ICR, EOI). Asked for and refused: vslop stops. */
+                /* x2APIC (on by default): the hypervisor's local APIC in
+                 * x2APIC mode, which also does xAPIC until the guest
+                 * switches it over (APIC_BASE bit 10); in x2APIC mode the
+                 * guest reaches it through MSRs, which the hypervisor answers
+                 * without decoding an instruction (ICR, EOI). Refused (an
+                 * older Windows): xAPIC with a note, or a stop if -x2apic on
+                 * was asked for. */
                 memset(&pp, 0, sizeof pp);
                 pp.LocalApicEmulationMode = vm_opts.x2apic ? WHvX64LocalApicEmulationModeX2Apic : WHvX64LocalApicEmulationModeXApic;
                 hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp);
+                if (FAILED(hr) && vm_opts.x2apic) {
+                    if (vm_opts.x2apic_opt > 0)
+                        die("-x2apic on: this Windows refuses the hypervisor's x2APIC mode (0x%08lX); start with -x2apic off",
+                            (unsigned long)hr);
+                    fprintf(stderr, "vslop: note: this Windows has no x2APIC mode for the local APIC (0x%08lX); xAPIC only\n",
+                            (unsigned long)hr);
+                    vm_opts.x2apic = 0;
+                    pp.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
+                    hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp);
+                }
                 why = "WHvSetPartitionProperty refused it";
-                if (FAILED(hr) && vm_opts.x2apic)
-                    die("-x2apic: this Windows refuses the hypervisor's x2APIC mode (0x%08lX); start without -x2apic",
-                        (unsigned long)hr);
                 if (SUCCEEDED(hr)) g_apic = 1;
             }
         }
-        if (vm_opts.x2apic && !g_apic) die("-x2apic needs the hypervisor's local APIC emulation, which is off (%s)", why);
+        if (vm_opts.x2apic && !g_apic) {   /* no local APIC emulation: no x2APIC either */
+            if (vm_opts.x2apic_opt > 0) die("-x2apic on needs the hypervisor's local APIC emulation, which is off (%s)", why);
+            vm_opts.x2apic = 0;
+        }
         if (!told++) {   /* once per run: says which interrupt path the guest gets */
             if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation%s, %d CPU%s)\n",
                                 vm_opts.x2apic ? ", x2APIC" : "", g_ncpu, g_ncpu > 1 ? "s" : "");
@@ -1532,7 +1544,7 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr,
 
 /* Only the CPUID leaves vm_create() asked for arrive here. Start from what
  * the hypervisor would have answered and remove what this machine lacks:
- * x2APIC (unless -x2apic) and the TSC-deadline timer (the emulated APIC is xAPIC), without
+ * x2APIC (if -x2apic off, or the platform lacks it) and the TSC-deadline timer, without
  * APIC emulation the local APIC itself, the Hyper-V guest interface
  * unless -hyperv set the partition up for it (hyperv_enable()) and
  * performance counters
@@ -1556,7 +1568,7 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
          * then stopped with interrupts off at the firmware logo (owner's
          * Windows 11 test, 2026-12-16). */
         v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
-        if (vm_opts.x2apic && g_apic) v[2].Reg64 |= 1ULL << 21;   /* -x2apic: the partition's APIC has the mode */
+        if (vm_opts.x2apic && g_apic) v[2].Reg64 |= 1ULL << 21;   /* x2APIC on (default): the partition's APIC has the mode */
         if (!vm_opts.hyperv) v[2].Reg64 &= ~(1ULL << 31);
     } else if (leaf == 0x80000001u) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);

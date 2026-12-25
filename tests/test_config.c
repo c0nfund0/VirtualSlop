@@ -69,6 +69,7 @@ static void good_files(void)
     EXPECT("vm.cfg", "usb = on\nnoapic = yes\nide = 0\n", "-usb|-noapic");
     /* on/off switches (nested: off by default, agent: on): = off is "-key off" */
     EXPECT("vm.cfg", "nested = off\nagent = no\n", "-nested|off|-agent|off");
+    EXPECT("vm.cfg", "x2apic = off\nx2apic\ngpu3d = on\n", "-x2apic|off|-x2apic|-gpu3d");
     EXPECT("vm.cfg", "nested\nagent = on\nnested = 1\n", "-nested|-agent|-nested");
     /* hyperv: a value (on, off, a list; vslop checks the names); alone it is on */
     EXPECT("vm.cfg", "hyperv = relaxed,vpindex,time\nhyperv\nhyperv = off\n", "-hyperv|relaxed,vpindex,time|-hyperv|on|-hyperv|off");

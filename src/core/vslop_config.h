@@ -19,7 +19,7 @@
  * start of a line, so values (paths) may hold "#", spaces and any UTF-8.
  * A value in double quotes keeps leading and trailing spaces; there are no
  * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0);
- * for nested, agent and rng "= off" is "-nested off" / "-agent off" / "-rng off".
+ * for nested, agent, rng, gpu3d and x2apic "= off" is "-nested off" / "-agent off" / ...
  * "tpm = none" is -tpm none (no TPM), not a file. "hyperv" alone is
  * "hyperv = on" (-hyperv's value is optional).
  * "name" and "os" describe the VM for the manager and are ignored here.
@@ -88,7 +88,7 @@ static const CfgOpt cfg_opts[] = {
     { "host-key", CFG_VALUE },   /* since 0.4.3 */
     { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
-    { "x2apic", CFG_FLAG },   /* since 0.7 */
+    { "x2apic", CFG_ONOFF },  /* since 0.7: on by default, "x2apic = off" */
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
     { "agent", CFG_ONOFF },  { "rng", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },

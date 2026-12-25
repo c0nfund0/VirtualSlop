@@ -213,7 +213,7 @@ static void canon(int argc, const char *const *w, char *out, size_t outn)
         if (it->st != 'o' || !strcmp(it->cls, "run")) continue;
         char v[MGR_PATH] = "";
         if (it->n == 2) snprintf(v, sizeof v, "%s", w[it->i]);
-        if ((!strcmp(it->name, "-nested") || !strcmp(it->name, "-agent") || !strcmp(it->name, "-audio") || !strcmp(it->name, "-gpu3d")) && !strcmp(v, "on")) v[0] = 0;
+        if ((!strcmp(it->name, "-nested") || !strcmp(it->name, "-agent") || !strcmp(it->name, "-audio") || !strcmp(it->name, "-gpu3d") || !strcmp(it->name, "-x2apic")) && !strcmp(v, "on")) v[0] = 0;
         if (!strcmp(it->name, "-drive")) { MgrDisk d; if (mgr_disk_parse(v, &d)) mgr_disk_format(&d, v, sizeof v); }
         if (!strcmp(it->name, "-share")) { MgrShare s; if (mgr_share_parse(v, &s)) mgr_share_format(&s, v, sizeof v); }
         if (!strcmp(it->name, "-vnc")) { MgrVnc x; if (mgr_vnc_parse(v, &x)) mgr_vnc_format(&x, v, sizeof v); }
@@ -254,7 +254,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-m", { "-m", "4096" } }, { "-hda", { "-hda", "/d/disk.img" } }, { "-fda", { "-fda", "/d/floppy.img" } },
         { "-cdrom", { "-cdrom", "/iso/x y.iso" } }, { "-initrd", { "-kernel", "/k/vmlinuz", "-initrd", "/k/initrd.gz" } },
         { "-append", { "-kernel", "/k/vmlinuz", "-append", "console=ttyS0 quiet" } }, { "-kernel", { "-kernel", "/k/vmlinuz" } },
-        { "-boot", { "-boot", "dc" } }, { "-nofast", { "-nofast" } }, { "-noapic", { "-noapic" } }, { "-x2apic", { "-x2apic" } }, { "-smp", { "-smp", "4" } },
+        { "-boot", { "-boot", "dc" } }, { "-nofast", { "-nofast" } }, { "-noapic", { "-noapic" } }, { "-x2apic", { "-x2apic", "off" } }, { "-smp", { "-smp", "4" } },
         { "-mem-pages", { "-mem-pages", "auto" } }, { "-nested", { "-nested", "on" } }, { "-hyperv", { "-hyperv", "relaxed,vpindex,time" } }, { "-bios", { "-bios", "/fw/OVMF.fd" } },
         { "-bios-vars", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd" } },
         { "-bios-vars-from", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd", "-bios-vars-from", "/fw/OVMF_VARS.ms.fd" } },
@@ -438,6 +438,12 @@ static void owner_tests(void)
     CHECK(import_text("vslop --hda /d/x.img --nested off -agent off -tpm none -net none", &env0), "-- forms");
     CHECK(!strcmp(res.vm.hda, "/d/x.img") && !res.vm.nested && !strcmp(mgr_other_get(&res.vm, "agent"), "off") && !strcmp(res.vm.tpm, "none"), "values");
     CHECK(mgr_vm_write(&res.vm, cfg, sizeof cfg, err, sizeof err) && strstr(cfg, "agent = off") && strstr(cfg, "tpm = none") && !strstr(cfg, "net"), "vm.cfg: %s", cfg);
+    /* x2APIC: on by default (no line), -x2apic off kept as "x2apic = off" */
+    CHECK(import_text("vslop -hda /d/x.img", &env0) && mgr_x2apic_on(&res.vm) && !mgr_other_get(&res.vm, "x2apic"), "x2apic default on");
+    CHECK(import_text("vslop -hda /d/x.img -x2apic off", &env0) && !mgr_x2apic_on(&res.vm), "-x2apic off");
+    CHECK(import_text("vslop -hda /d/x.img -x2apic on", &env0) && mgr_x2apic_on(&res.vm), "-x2apic on");
+    CHECK(import_text("vslop -hda /d/x.img -x2apic", &env0) && mgr_x2apic_on(&res.vm), "-x2apic alone");
+    CHECK(import_text("vslop -hda /d/x.img -x2apic on -noapic", &env0), "-x2apic on -noapic: a note, not an error");
     /* relative paths: from the folder given */
     CHECK(!import_text("vslop -bios ./OVMF.fd -hda disk.img", &env0) && msgs_have(&res.msgs, IMP_ERROR, "relative path") && res.need_cwd, "relative without a folder");
     snprintf(env0.cwd, sizeof env0.cwd, "/srv/vm");

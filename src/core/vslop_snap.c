@@ -373,9 +373,10 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
                                cs->plat == SNAP_PLAT_KVM ? "Linux/KVM" : cs->plat == SNAP_PLAT_WHP ? "Windows/WHP" : "another platform",
                                SNAP_PLAT_HERE == SNAP_PLAT_KVM ? "Linux/KVM" : "Windows/WHP");
             if (ok && cpu_seen && cs->plat != cpu_plat) ok = 0;
-            uint64_t abase = 0;   /* a CPU in x2APIC mode needs a machine that offers it (-x2apic) */
+            uint64_t abase = 0;   /* a CPU in x2APIC mode needs a machine that offers it (x2APIC on, the default) */
             if (ok && !vm_opts.x2apic && snap_msr_find(cs, 0x1B, &abase) && (abase & (1ull << 10)))
-                ok = snap_fail("CPU %u was in x2APIC mode: load it with -x2apic", which);
+                ok = snap_fail("CPU %u was in x2APIC mode, and this VM has x2APIC off: turn it on to load this snapshot "
+                               "(-x2apic on; vm.cfg \"x2apic = on\" or no x2apic line; the manager's Settings, System, x2APIC)", which);
             cpu_plat = cs->plat;
             if (ok) {
                 cpu_seen |= 1ull << which;

@@ -114,7 +114,9 @@ optionally a serial) into a `usb-device` line.
 Every other key is the command-line option of the same name: `m`, `smp`,
 `bios`, `bios-vars`, `bios-vars-from`, `tpm`, `usb`, `nested`, `hyperv`, `kbd`,
 `rtc`, `vga`, `boot`, `audio`, `agent`, `rng`, `virtio-input`, `profile`,
-`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3), ...
+`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3),
+`x2apic` (0.7: on by default; the manager writes `x2apic = off` only when
+its x2APIC box is unticked, so a vm.cfg without the line means on), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -331,7 +333,10 @@ fixtures.
   live snapshot's, through snapshots.cfg), and do not move between KVM
   and WHP. A snapshot saved by vslop 0.2 is refused on a machine with a
   virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save
-  them).
+  them). x2APIC (on by default since 0.7) is the one option that may
+  differ: a snapshot from before 0.7 (CPUs in xAPIC mode) loads with it on
+  or off, but one taken with a CPU in x2APIC mode needs it on (refused
+  with x2APIC off, naming the setting).
 - **TPM and UEFI files** have no vslop header, so vslop cannot say which
   vslop wrote them. A UEFI store fits only a firmware build with the
   same store size (OVMF's 2 MB and 4 MB builds differ).

@@ -121,6 +121,7 @@ BEGIN
     PUSHBUTTON      "Why?", IDC_MEMPAGES_HELP, 369, 154, 54, 14
     AUTOCHECKBOX    "&Hardware clock in local time (Windows guests; off: UTC, for Linux)", IDC_RTC_LOCAL, 182, 174, 241, 10
     AUTOCHECKBOX    "H&yper-V enlightenments (faster Windows guests)", IDC_HYPERV, 182, 192, 241, 10
+    AUTOCHECKBOX    "x&2APIC (faster interrupts between CPUs)", IDC_X2APIC, 182, 210, 241, 10
 
     /* 2 Display */
     LTEXT           "D&isplay adapter:", 3200, 108, 30, 70, 8

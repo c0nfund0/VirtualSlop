@@ -597,7 +597,7 @@ static int kvm_quick_io(struct kvm_run *k, XsCpu *xc)
 /* The host's CPUID, so CPU-detection code sees a real CPU, minus what this
  * machine lacks: KVM's paravirtual interfaces (WHP has none, and a guest
  * should take the same paths on both hosts, e.g. time the CPU with the PIT),
- * x2APIC (unless -x2apic) and the TSC-deadline timer (WHP's xAPIC mode has neither), and
+ * x2APIC (with -x2apic off) and the TSC-deadline timer (WHP's local APIC has none), and
  * without g_apic the local APIC itself. Plus each CPU's APIC id and a
  * topology of g_ncpu cores in one package, one thread per core. VT-x /
  * AMD-V only with -nested (off by default), and then only if this host's KVM offers them to
@@ -618,7 +618,7 @@ static void cpuid_set(int fd, int id)
         case 1:
             if (!g_apic) e.edx &= ~(1u << 9);
             e.ecx &= ~((1u << 21) | (1u << 24));
-            if (vm_opts.x2apic && g_apic) e.ecx |= 1u << 21;   /* -x2apic: KVM's local APIC does x2APIC */
+            if (vm_opts.x2apic && g_apic) e.ecx |= 1u << 21;   /* x2APIC on (default): KVM's local APIC does x2APIC */
             break;
         case 0x80000001u:
             if (!g_apic) e.edx &= ~(1u << 9);

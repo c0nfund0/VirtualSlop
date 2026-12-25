@@ -24,9 +24,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `VSLOP_DEBUG=doorbells` tries virtio queue notifies that do not stop the
   guest (WHP doorbells, KVM ioeventfd; an experiment, slower under KVM)
   (docs/USAGE.md "Measuring exits").
-- `-x2apic` (off by default): the local APICs offer x2APIC mode, so a
-  guest that turns it on sends IPIs and ends interrupts through MSRs, which
-  the hypervisor answers more cheaply than memory-mapped APIC registers.
+- x2APIC, on by default: the local APICs offer x2APIC mode, so a guest
+  that turns it on sends IPIs and ends interrupts through MSRs, which the
+  hypervisor answers more cheaply than memory-mapped APIC registers (IPIs
+  between CPUs 3-4 times faster in the benchmark OS on Windows).
+  vslop-manager's Settings, System, "x2APIC"; `-x2apic off` or
+  `x2apic = off` in vm.cfg turns it off. On a Windows without the mode
+  vslop falls back to xAPIC with a note; snapshots taken before load as
+  they did.
 - Port 80h writes and ACPI PM timer reads are answered without the device
   lock and go straight back into the guest (`VSLOP_DEBUG=noquickio` turns
   this off); `VSLOP_DEBUG=exits` now splits each exit's cost into vslop's
