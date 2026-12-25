@@ -4311,6 +4311,27 @@ static uint8_t *ram_alloc_large(uint64_t want, const char **explain)
     return (uint8_t *)p;
 }
 
+/* Normal pages, but the buffer on a 2 MB boundary, so that guest RAM's 2 MB
+ * pieces (guest address 0 and 4 GB are 2 MB-aligned) are 2 MB pieces of the
+ * host's address space too, as the hypervisor would need to map them with
+ * 2 MB entries should it find physical memory behind them that allows it.
+ * Whether WHP ever does so for pageable memory is not documented (vslbench64's
+ * tlb_4k measures it). Reserves 2 MB more address space than it commits and
+ * never frees it (guest RAM lives as long as the process). NULL: not done
+ * (VSLOP_DEBUG=noalign2m, or no address space), the caller allocates as before. */
+static uint8_t *ram_alloc_aligned(uint64_t want)
+{
+    static int seen, on;
+    if (debug_on("noalign2m", &seen, &on)) return NULL;
+    uint64_t span = want + MP_LARGE_PAGE;
+    if (span < want || span != (SIZE_T)span) return NULL;
+    uint8_t *r = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)span, MEM_RESERVE, PAGE_READWRITE);
+    if (!r) return NULL;
+    uint8_t *a = (uint8_t *)(uintptr_t)mp_align_up((uint64_t)(uintptr_t)r, MP_LARGE_PAGE);
+    if (!VirtualAlloc(a, (SIZE_T)want, MEM_COMMIT, PAGE_READWRITE)) { VirtualFree(r, 0, MEM_RELEASE); return NULL; }
+    return a;
+}
+
 /* The locks, CPU 0's event, guest RAM. */
 static void host_setup(void)
 {
@@ -4330,13 +4351,17 @@ static void host_setup(void)
             vslop_exit(1);
     }
     if (!p) {
-        p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)want, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        p = ram_alloc_aligned(want);
+        if (!p) p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)want, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (!p) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
         mem_pages.start = (uintptr_t)p; mem_pages.bytes = want;
     }
     ram = p;   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
     mem_pages_report();
+    if (xs_on())   /* VSLOP_DEBUG=exits: for reading tlb_4k */
+        fprintf(stderr, "vslop: guest RAM: %s pages, host address %s2 MB-aligned\n", mem_pages.large ? "large" : "normal",
+                ((uintptr_t)p & (MP_LARGE_PAGE - 1)) ? "NOT " : "");
 }
 
 /* ------------------------------------------- doorbells (core/doorbell.h)
