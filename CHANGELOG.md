@@ -68,6 +68,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   running, bridged networking, speed limits).
 
 ### Fixed
+- UEFI (OVMF) no longer places 64-bit PCI device memory above RAM (at
+  32 GB), outside the only window vslop's ACPI tables declare: guests had
+  to move those devices themselves (Linux: "can't claim; no compatible
+  bridge window"). OVMF is now told to keep them below 4 GB.
 - The Linux guest agent and vslop no longer answer each other's hellos
   in an endless loop (thousands of messages a second, most of a CPU in
   the guest and work for vslop on the host, since 0.5.1). The agent now
