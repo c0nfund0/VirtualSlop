@@ -22,6 +22,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
   running, bridged networking, speed limits).
 
+### Fixed
+- A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
+  renderer does not have made that resource in the renderer twice, counted
+  its memory twice and tried to upload 3D contents for it from no buffer
+  (found by fuzzing; a damaged or crafted snapshot file). Each resource is
+  now made once, and only the 3D part's resources get 3D contents.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added
