@@ -356,6 +356,24 @@ shows.
   `-hyperv`, so other snapshots still load in older versions. Check with
   a Windows 11 guest: save and load at the desktop, across a cold start,
   and under load.
+- Disk tests in vslbench64, the low-level layer (owner, 2026-12-26): the
+  benchmark OS drives an AHCI, NVMe and virtio-blk disk itself, as it
+  drives the network cards, so every VM is measured through the same
+  driver and the difference is the VM's own disk path. Rows: 4 KB random
+  read at queue depth 1 (what starting programs and opening files wait
+  on), 4 KB write followed by a flush (databases, package installs: shows
+  whether the write really reached the disk), sequential read and write
+  in MB/s, and the exits and microseconds one request costs.
+  vslbench-host times the host's own disk the same way as the baseline.
+  It writes only to an empty test disk carrying a marker vslbench-host
+  wrote, refuses any other disk, and fills the test area once before
+  measuring (a growing .vdi or .vmdk is slower on its first write to an
+  area). The comparison page shows each VM's host cache setting: VMware
+  and VirtualBox cache in host memory by default, which measures RAM
+  rather than the disk, so where a VM allows it the rows are measured
+  with that cache off too. A guest's own file system and cache are not in
+  these rows: they show the VM's overhead, not how fast a guest OS
+  installs.
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility
@@ -462,7 +480,11 @@ monitors; a microphone (audio input); a remote display that carries sound,
 USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
 PXE network boot; disk encryption (and the TPM state file encrypted);
 network filters per VM; PCI and GPU passthrough (to be researched: what
-WHP allows).
+WHP allows); a chosen CPU layout for the guest, like QEMU's
+`-smp 8,sockets=1,cores=4,threads=2` (owner, 2026-12-26: on request;
+`-smp N` stays one package of N cores, which Windows Home needs), for
+guests that should see hyper-threading and for multi-socket or NUMA
+testing.
 
 ## Not in 1.0
 

@@ -115,7 +115,8 @@ window.VSLOP_STATUS = {
       "Run a command in the guest through the guest agent, only if the VM's settings allow it (deferred)",
       "A study of the Q35/PCIe chipset, for passthrough and hot-plug later",
       "Fix Firefox's missing text with `-gpu3d on`",
-      "Snapshots with Hyper-V enlightenments on (`-hyperv`)"
+      "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
+      "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk"
     ]},
     { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [
       "Signed Windows programs and an installer",
@@ -134,7 +135,7 @@ window.VSLOP_STATUS = {
       "A Linux VM manager like the Windows one, and `.deb`/`.rpm` packages"
     ]},
     { version: "After 1.0", title: "Wanted later", items: [
-      "Port forwarding, several monitors, a microphone, RDP or SPICE, drag and drop, PXE boot, disk encryption, network filters, PCI and GPU passthrough"
+      "Port forwarding, several monitors, a microphone, RDP or SPICE, drag and drop, PXE boot, disk encryption, network filters, PCI and GPU passthrough, a chosen CPU layout (sockets, cores, hyper-threads)"
     ]},
     { version: "Not in 1.0", title: "Said openly", items: [
       "3D for Windows guests, macOS hosts, live migration between hosts, disk formats other than raw and VirtualBox `.vdi` (qcow2, vhdx)"
