@@ -2888,18 +2888,24 @@ static int vgpu_dirty_rows(int *y0, int *y1, uint32_t *sig)
 static volatile LONG g_refresh_hz = 60;   /* the window's monitor; set in WM_TIMER */
 static volatile LONG frame_polls, frame_dirty, frame_part, frame_full;   /* for VSLOP_DEBUG=frame */
 static volatile LONG64 frame_seen_at;   /* when paint_step() last saw a change (host_ns), until painted */
-static void paint_step(void)
+/* parked: every CPU stopped (paused, held, crashed): the picture stands
+ * still, so it is repainted when that starts or ends and 4 times a second,
+ * also without tracking (a snapshot's progress bar comes from WM_TIMER). */
+static void paint_step(int parked)
 {
     static uint64_t next_ok, next_full;
     static uint32_t last_sig;
+    static int was_parked;
     uint64_t t = host_ns();
     if (!g_hwnd || t < next_ok) return;
+    if (parked != was_parked) { was_parked = parked; next_full = 0; }
     int y0 = 0, y1 = 0;
     uint32_t sig;
     int r = vgpu_dirty_rows(&y0, &y1, &sig);
     if (r < 0) r = fb_dirty_rows(&y0, &y1, &sig);
     if (r >= 0) InterlockedIncrement(&frame_polls);
     if (r > 0) { InterlockedIncrement(&frame_dirty); InterlockedCompareExchange64(&frame_seen_at, (LONG64)t, 0); }
+    if (r < 0 && parked && t < next_full) return;
     if (r < 0 || sig != last_sig || t >= next_full) {
         InvalidateRect(g_hwnd, NULL, FALSE);
         InterlockedIncrement(&frame_full);
@@ -3041,18 +3047,25 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     int n = 0, n2 = 0;
     while (!g_quit) {
-        Sleep(1);
+        /* Every CPU parked (paused, held, crashed): no guest timer or NAT
+         * is served until one leaves (ctl_park_wake() brings it out), so
+         * kicking CPU 0 each millisecond would only burn the host's CPU;
+         * look every 15 ms instead. A pending kick_later stays for the
+         * first look after the machine runs again. */
+        int parked = ctl_all_parked();
+        Sleep(parked ? 15 : 1);
         /* The guest programs its own timer (the PIT); the vCPU thread
          * raises the interrupt, this thread only makes sure it gets control
          * when one is due. */
         uint64_t at = timer_next_at(), now = host_ns(), nat = net_next_at();
-        if ((at && now >= at) || (nat && now >= nat) || net_active() || ATOM_XCHG(&kick_later, 0)) kick();   /* net_user.h: a NAT timer, or polling */
+        if (!parked && ((at && now >= at) || (nat && now >= nat) || net_active() || ATOM_XCHG(&kick_later, 0)))
+            kick();   /* net_user.h: a NAT timer, or polling */
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
         att_step();   /* -attach: the screen for a viewer */
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
-        paint_step();
+        paint_step(parked);
         vpstat_step();
     }
     return 0;

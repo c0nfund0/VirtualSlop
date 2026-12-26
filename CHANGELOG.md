@@ -128,6 +128,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
   a paused vslop went from about 1900 wake-ups and 2% of a core a
   second to about 50 and almost nothing.
+- Windows: while every CPU is stopped (paused, a held disk write,
+  crashed), the timer thread looks every 15 ms instead of every
+  millisecond and no longer kicks CPU 0 each time, and the still
+  picture is repainted 4 times a second, not at the monitor's rate.
 
 ## [0.6.2] - 2026-12-26
 
