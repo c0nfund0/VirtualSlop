@@ -344,20 +344,25 @@ the guest CPUs' cores to the host's other normal-priority threads.
 - The guest CPU threads run at a raised priority by default; the
   window, 3D renderer and other helper threads stay normal, so vslop's
   own bulk work (drawing, 3D, disk copies) never pushes the host aside.
-  Candidates, measured with the monitor (quiet, browser, speed test) and
-  with a guest that keeps every CPU busy (the host must stay usable):
-  Windows' multimedia scheduling class (MMCSS: high priority with a share
-  of the CPU always left to the rest of the system) and a thread priority
-  within the normal class (above normal, highest). A halted guest CPU
-  uses nothing, so only a busy guest can take time from the host.
+  Measured with the monitor and a browser speed test on the host
+  (2026-12-26, longest stall): normal 18.8 ms, above normal 14.9 ms,
+  highest 10.4 ms, Windows' multimedia class (MMCSS) about 2 ms (it
+  takes the CPU away for 2 ms in every 10 ms), time critical 1.1 ms with
+  1.2% of the time lost. Time critical is the default when the host has
+  cores to spare; with all 4 guest CPUs busy the host stayed usable.
+  A halted guest CPU uses nothing, so only a busy guest can take time
+  from the host.
 - On a host with few cores (a 4-core laptop with `-smp 4`) the default
-  stays safe: lower when the guest has about as many CPUs as the host.
-- Options: `-priority normal|raised|high` and a CPU limit like
-  VirtualBox's execution cap, `-cpu-limit PERCENT` (the job object vslop
-  already runs in can cap the process's CPU time), for VMs meant to run
-  in the background; vm.cfg and vslop-manager's Settings > System. A cap
-  makes a busy guest pause when its share is used up, so it is off by
-  default and the help says so.
+  stays lower when the guest has about as many CPUs as the host; the
+  exact rule is settled with a monitor run on such a laptop.
+- Options: `-priority auto|normal|above|highest|critical|mmcss|high`
+  and a CPU limit like VirtualBox's execution cap, `-cpu-limit PERCENT`
+  (the job object vslop already runs in caps the process's CPU time),
+  for VMs meant to run in the background; vm.cfg and vslop-manager's
+  Settings > System. A cap makes a busy guest pause when its share is
+  used up, so it is off by default and the help says so.
+- A paused machine's CPU threads wait for a signal instead of looking
+  every 2 ms, so a paused VM leaves the host's cores idle.
 - The lost-time monitor ISO is built by `make bench64`, and vslbench64's
   lost-time rows run three times and report the median and the worst, so
   one unlucky run does not decide them.
