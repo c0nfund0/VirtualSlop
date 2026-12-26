@@ -2143,8 +2143,10 @@ static void do_new(void)
 
 #include "manager_usb_win.h"   /* the Settings window's USB devices page */
 /* ------------------------------------------------------- settings */
-static const int dbg_ids[] = { IDC_DBG_STAT, IDC_DBG_NET, IDC_DBG_KEYS, IDC_DBG_INTR, IDC_DBG_AHCI, IDC_DBG_XHCI };
-static const char *const dbg_names[] = { "stat", "net", "keys", "intr", "ahci", "xhci" };
+static const int dbg_ids[] = { IDC_DBG_STAT, IDC_DBG_NET, IDC_DBG_KEYS, IDC_DBG_INTR, IDC_DBG_AHCI, IDC_DBG_XHCI,
+                               IDC_DBG_EXITS, IDC_DBG_VPCOUNT, IDC_DBG_GPUFLUSH };
+static const char *const dbg_names[] = { "stat", "net", "keys", "intr", "ahci", "xhci", "exits", "vpcount", "gpuflush" };
+#define DBG_N ((int)(sizeof dbg_ids / sizeof dbg_ids[0]))
 
 static void new_token(char *t, size_t n)
 {
@@ -2318,7 +2320,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             for (int i = 0; i < vm->nshare; i++) if (mgr_share_parse(vm->share[i], &g_shr[g_nshr])) g_nshr++;
             ui_usb_init(d, it);
         }
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < DBG_N; i++) {
             const char *p = vm->debug;
             size_t ln = strlen(dbg_names[i]);
             int on = 0;
@@ -2659,7 +2661,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (!mgr_vnc_format(&x, v.vnc, sizeof v.vnc) || !mgr_value_ok(v.vnc)) { ask(d, MB_OK | MB_ICONWARNING, "VNC: the password file's path is too long."); return TRUE; }
             }
             v.debug[0] = 0;
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < DBG_N; i++)
                 if (IsDlgButtonChecked(d, dbg_ids[i])) { if (v.debug[0]) strcat(v.debug, ","); strcat(v.debug, dbg_names[i]); }
             get_text8(d, IDC_EXTRA, v.extra, sizeof v.extra);
             if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_GENERAL, IDC_EXTRA); return TRUE; }
@@ -4500,7 +4502,7 @@ static int selftest(const wchar_t *libarg)
     snprintf(want.control_token, sizeof want.control_token, "0123456789abcdef");
     want.nshare = 1;
     snprintf(want.share[0], MGR_PATH, "home=C:\\Users\\me,ro");
-    snprintf(want.debug, sizeof want.debug, "stat,net");
+    snprintf(want.debug, sizeof want.debug, "stat,net,vpcount");
     snprintf(want.extra, sizeof want.extra, "--echo \"x y\" --window");
     snprintf(want.kbd, sizeof want.kbd, "fi");
     memset(want.net, 0, sizeof want.net);   /* compared byte for byte below: no tail of the preset's longer value */
@@ -4716,7 +4718,7 @@ static int selftest(const wchar_t *libarg)
         snprintf(line, sizeof line, "arg1=-config\narg2=%s\narg3=-attach\narg4=%s\narg5=-control\narg6=pipe:%s\narg7=--echo\narg8=x y\narg9=--window\n",
                  cfg8, aid, aid);
         ST(strstr(log, line) != NULL, "arguments in console.log:\n%s\nwanted:\n%s", log, line);
-        ST(strstr(log, "VSLOP_DEBUG=stat,net\n") != NULL, "VSLOP_DEBUG in the child's environment");
+        ST(strstr(log, "VSLOP_DEBUG=stat,net,vpcount\n") != NULL, "VSLOP_DEBUG in the child's environment");
         snprintf(line, sizeof line, "cwd=%s\n", d8);
         ST(strstr(log, line) != NULL, "working directory: wanted %s", line);
         ST(strstr(log, "closed by WM_CLOSE") != NULL, "graceful stop");
@@ -4868,6 +4870,7 @@ static int selftest(const wchar_t *libarg)
     HWND sd = i1 >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i1]) : NULL;
     if (sd) ST(SendDlgItemMessageW(sd, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1 && SendDlgItemMessageW(sd, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 &&
                IsDlgButtonChecked(sd, IDC_DBG_STAT) && IsDlgButtonChecked(sd, IDC_DBG_NET) && !IsDlgButtonChecked(sd, IDC_DBG_KEYS) &&
+               IsDlgButtonChecked(sd, IDC_DBG_VPCOUNT) && !IsDlgButtonChecked(sd, IDC_DBG_EXITS) &&
                IsDlgButtonChecked(sd, IDC_CONTROL) && GetDlgItemInt(sd, IDC_CTL_PORT, NULL, FALSE) == 5599 &&
                g_nnic == 1 && !strcmp(g_nic[0], "user,host") && ListView_GetItemCount(GetDlgItem(sd, IDC_NICS)) == 1 &&
                g_nshr == 1 && !strcmp(g_shr[0].tag, "home") && g_shr[0].ro && ListView_GetItemCount(GetDlgItem(sd, IDC_SHARELIST)) == 1 &&

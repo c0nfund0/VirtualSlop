@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_log.c - the logger in src/core/log.c (vlog(), log_once(),
- * log_limit(), log_debug(), VSLOP_LOG levels), on the stub platform:
+ * log_limit(), log_debug(), VSLOP_LOG levels; VSLOP_DEBUG read by
+ * debug_load() after a trace was asked), on the stub platform:
  * stderr goes to a file, which is then read back. Threads race on one
  * log_once() call site: it must still print exactly once.
  */
@@ -47,8 +48,12 @@ int main(int argc, char **argv)
     snprintf(g_debug, sizeof g_debug - 1, "net,logtest");
     dbg_gen++;
     log_debug("logtest", "debug on %d", 1);
+    static int early_seen, early_on;
+    int early_before = debug_on("early", &early_seen, &early_on);   /* asked before debug_load(), as WHP's exits trace is */
+    setenv("VSLOP_DEBUG", "early", 1);
     setenv("VSLOP_LOG", "error", 1);
     debug_load();
+    int early_after = debug_on("early", &early_seen, &early_on);
     int lvl = g_log_level;
     g_log_level = LOG_NOTE;
 
@@ -67,6 +72,7 @@ int main(int argc, char **argv)
     CHECK(!strstr(text, "hidden note") && strstr(text, "vslop: shown warning\n"));
     CHECK(!strstr(text, "debug off") && strstr(text, "vslop: debug on 1\n"));
     CHECK(lvl == LOG_ERR);
+    CHECK(!early_before && early_after);   /* debug_load() makes a trace asked earlier look again */
     printf("%s: %d checks\n", fails ? "FAIL" : "log OK", checks);
     return fails ? 1 : 0;
 }
