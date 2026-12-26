@@ -30,6 +30,23 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - vslop-manager: Settings > General's debug traces have tick boxes for
   `exits`, `vpcount` and `gpuflush`; before, those names were lost when
   the settings were saved.
+- vslbench64, a 64-bit benchmark OS (`make bench64`, not in the release
+  zips): a bootable ISO (BIOS and UEFI, CD or USB stick) that times the
+  CPU, memory and what VM exits, interrupts, IPIs and page faults cost,
+  on every CPU, under vslop, VirtualBox, Hyper-V, QEMU or real hardware;
+  `vslbench-host` runs the same CPU and memory tests on the host, and
+  `bench/compare64.py` puts the results side by side (bench/README.md).
+- vslbench64 network tests: the benchmark OS drives an e1000/e1000e or
+  virtio-net card itself and measures ping, UDP round trip, send and
+  receive rates through the VM's NAT against `vslbench-host -net-server`;
+  vslbench-host measures the same over 127.0.0.1 as the baseline.
+- vslbench64 regression rows, so a later change that makes guests slower
+  shows up in a run: lost_1cpu, lost_allcpu (share of time a guest CPU
+  spinning with interrupts off did not run) and stall_max_allcpu (the
+  longest such gap); gpu_cmd_rt, gpu_fence_rt (virtio GPU control queue
+  round trips) and, with `-gpu3d on`, gpu3d_submit_post (how long an empty
+  3D submit holds the guest CPU) and gpu3d_submit_rt (to its fence).
+  Example results and how to read them: bench/README.md.
 
 ### Changed
 - 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
