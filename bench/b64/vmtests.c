@@ -238,6 +238,52 @@ static double t_invlpg(const btest *t)
 
 static double t_host_only(const btest *t) { (void)t; return na("host only"); }
 
+/* Lost time: what made the owner's desktop VM feel sluggish (2026-12-26).
+ * Each CPU reads the TSC in a loop with interrupts off; a step over 20 us
+ * is time the CPU did not run the guest - the host had it (an exit, a
+ * vCPU thread waiting for a core, a lock held elsewhere). The guest's own
+ * interrupts are off, so all of it is the host's. */
+static struct { uint64_t lost, worst, ticks; } lost_r[B64_MAXCPU];
+static uint64_t lost_worst;                 /* ticks: the last all-CPU run's longest */
+static void lost_job(int idx, void *arg)
+{
+    (void)arg;
+    uint64_t dur = (uint64_t)(tsc_hz * b_seconds), thr = (uint64_t)(tsc_hz * 20e-6);
+    cli();
+    uint64_t t0 = rdtsc(), last = t0, lost = 0, worst = 0;
+    while (last - t0 < dur) {
+        uint64_t t = rdtsc(), d = t - last;
+        if (d > thr) { lost += d; if (d > worst) worst = d; }
+        last = t;
+    }
+    sti();
+    lost_r[idx].lost = lost; lost_r[idx].worst = worst; lost_r[idx].ticks = last - t0;
+}
+static double lost_pct(int n)
+{
+    kmemset(lost_r, 0, sizeof lost_r);
+    if (bp_parallel(n, lost_job, 0)) return na("a CPU did not finish");
+    double sum = 0;
+    lost_worst = 0;
+    for (int i = 0; i < n; i++) {
+        if (lost_r[i].ticks) sum += 100.0 * (double)lost_r[i].lost / (double)lost_r[i].ticks;
+        if (lost_r[i].worst > lost_worst) lost_worst = lost_r[i].worst;
+    }
+    return sum / n;
+}
+static double t_lost1(const btest *t) { (void)t; return lost_pct(1); }
+static double t_lostall(const btest *t)
+{
+    (void)t;
+    if (bp_ncpu() < 2) return na("one CPU");
+    return lost_pct(bp_ncpu());
+}
+static double t_stall(const btest *t)
+{
+    (void)t;
+    return lost_worst ? (double)lost_worst * 1e6 / tsc_hz : na("no all-CPU run");
+}
+
 void run_vm_tests(void)
 {
     static const btest list[] = {
@@ -259,6 +305,9 @@ void run_vm_tests(void)
         { "int3",           "ns", t_int3, 0, 0 },
         { "cr3_write",      "ns", t_cr3, 0, 0 },
         { "invlpg",         "ns", t_invlpg, 0, 0 },
+        { "lost_1cpu",      "%",  t_lost1, 0, 0 },
+        { "lost_allcpu",    "%",  t_lostall, 0, 0 },
+        { "stall_max_allcpu", "us", t_stall, 0, 0 },
     };
     for (size_t i = 0; i < sizeof list / sizeof list[0]; i++) b_run(&list[i]);
 }

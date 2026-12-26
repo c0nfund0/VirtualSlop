@@ -125,5 +125,6 @@ void run_vm_tests(void);
 
 /* ---- net.c ---- */
 void run_net_tests(void);
+void run_gpu_tests(void);               /* gpu.c */
 
 #endif /* VSLBENCH64_KERNEL_H */

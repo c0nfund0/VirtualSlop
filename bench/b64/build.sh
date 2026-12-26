@@ -16,12 +16,12 @@ mkdir -p "$O"
 KCF="-m64 -O2 -std=gnu11 -ffreestanding -fno-pic -fno-pie -mno-red-zone -fno-stack-protector
      -fno-asynchronous-unwind-tables -fcf-protection=none -mcmodel=small
      -fno-tree-loop-distribute-patterns -Wall -Wextra -Werror $B64_EXTRA"
-for f in kernel vmtests bench64 nic net; do $CC $KCF -c "$S/$f.c" -o "$O/$f.o"; done
+for f in kernel vmtests bench64 nic net gpu; do $CC $KCF -c "$S/$f.c" -o "$O/$f.o"; done
 $CC $KCF -mgeneral-regs-only -c "$S/kisr.c" -o "$O/kisr.o"     # handlers never touch SSE
 $CC -m64 -c "$S/kentry.S" -o "$O/kentry.o"
 $CC -m64 -c "$S/work.S" -o "$O/work.o"
 ld -m elf_x86_64 -nostdlib -static -z max-page-size=4096 -T "$S/kernel.ld" -o "$O/kernel.elf" \
-   "$O/kentry.o" "$O/kernel.o" "$O/kisr.o" "$O/vmtests.o" "$O/bench64.o" "$O/nic.o" "$O/net.o" "$O/work.o"
+   "$O/kentry.o" "$O/kernel.o" "$O/kisr.o" "$O/vmtests.o" "$O/bench64.o" "$O/nic.o" "$O/net.o" "$O/gpu.o" "$O/work.o"
 objcopy -O binary "$O/kernel.elf" "$O/kernel.bin"
 $CC -m32 -c "$S/boot16.S" -o "$O/boot16.o"
 ld -m elf_i386 -T "$S/boot16.ld" -o "$O/boot16.elf" "$O/boot16.o"

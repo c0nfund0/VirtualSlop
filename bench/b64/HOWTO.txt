@@ -19,6 +19,13 @@ Network tests: start the server first, in its own cmd.exe window
   server"; without a supported card (e1000, e1000e, virtio-net) every
   net_* row says "n/a no supported NIC". The rest of the run is the same.
 
+Lost time and the GPU (2026-12-26): lost_1cpu / lost_allcpu are the
+  share of time a guest CPU spinning with interrupts off did not run (the
+  host had it: exits, a vCPU thread waiting for a core or a lock), and
+  stall_max_allcpu the longest such gap. gpu_* time the virtio GPU's
+  control queue (1AF4:1050); gpu3d_* an empty 3D submit, which needs
+  3D on (vslop: add "-gpu3d on"); other VMs show n/a for both.
+
 vslop (Windows, from cmd.exe; built-in BIOS: COM1 is on stderr)
     vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 2> vslop-bios.txt
   UEFI (OVMF: COM1 is on stdout):
