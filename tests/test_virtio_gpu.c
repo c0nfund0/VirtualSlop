@@ -284,12 +284,38 @@ static const Gpu3dBackend test_gpu3d = {
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
+    NULL, NULL, NULL, NULL,
 };
 static const Gpu3dBackend test_gpu3d_noio = {   /* a renderer that cannot save its state */
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, NULL,
+    NULL, NULL, NULL, NULL,
+};
+/* A renderer that queues command streams (host_gpu3d.c's way): jobs run
+ * only when the test says (a_ran), so what waits for them shows. */
+static uint32_t a_posted, a_ran, a_failed;
+static uint32_t be_submit_async(uint32_t c, void *cmds, uint32_t bytes)
+{
+    g3.last_ctx = c; g3.submit_bytes = bytes;
+    free(cmds);
+    if (g3.submit_fail) a_failed = c;   /* found when it runs: told by be_done() */
+    return ++a_posted;
+}
+static uint32_t be_done(uint32_t *failed) { *failed = a_failed; a_failed = 0; return a_ran; }
+static void be_wait(uint32_t job) { if ((int32_t)(a_ran - job) < 0) a_ran = job; }
+static uint32_t be_read_rect_async(uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
+{
+    be_read_rect(r, x, y, w, h, dst);   /* the pixels now; shown only once a_ran says it ran */
+    return ++a_posted;
+}
+static const Gpu3dBackend test_gpu3d_async = {
+    be_capset_count, be_capset_info, be_capset,
+    be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
+    be_res_attach, be_res_detach,
+    be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
+    be_submit_async, be_done, be_wait, be_read_rect_async,
 };
 
 static uint32_t capset_info_cmd(uint32_t idx) { uint8_t b[32]; hdr(b, CAPSET_INFO); p32(b + 24, idx); return cmd(b, 32); }
@@ -1129,6 +1155,111 @@ static void test_snap3d(void)
           vgpu_3d_active() == 0, "all gone");
 }
 
+/* Buffers the device handed back on queue q since the last look. */
+static int used_new(int q)
+{
+    uint16_t u = r16(qused[q] + 2);
+    int n = (uint16_t)(u - useen[q]);
+    useen[q] = u;
+    return n;
+}
+
+/* Queued 3D streams (a speed fix, 2026-12-26: the vCPU waited for the host
+ * GPU under the machine lock, 0.6-1.8 ms an exit). The guarantees that keep
+ * it fast and correct: a stream does not run before its command is
+ * answered; a fenced answer waits for the work before it, and fences come
+ * back in order; resets and snapshots wait for the queue. */
+static void test_async(void)
+{
+    g_gpu3d = 1;
+    gpu3d_backend = (Gpu3dBackend *)&test_gpu3d_async;
+    vgpu_refresh_3d();
+    a_posted = a_ran = a_failed = 0;
+    int sync0 = g3.submit;
+    char why[300];
+    CHECK(ctx_create_cmd(31, 4, 0) == OK, "a context");
+    CHECK(submit3d_cmd(31, (const uint8_t *)"abcdabcd", 8, 0) == OK && a_posted == 1 && a_ran == 0 && g3.submit == sync0,
+          "a stream: answered at once, queued, not run (the vCPU does not wait for the GPU)");
+    (void)used_new(0);
+    CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 1) == 0xDEAD && used_new(0) == 0 && vgpu.held_n == 1,
+          "a fenced stream: its answer held while work before it waits");
+    uint8_t u[24], f[24];
+    hdr(u, DISPLAY_INFO);
+    CHECK(cmd(u, 24) == OK_INFO, "an unfenced command meanwhile: answered at once");
+    hdr(f, DISPLAY_INFO);   /* fenced: behind the held one */
+    p32(f + 4, 1);
+    CHECK(cmd(f, 24) == 0xDEAD && vgpu.held_n == 2, "a fenced command after a held one: held too (fences in order)");
+    vgpu_poll();
+    CHECK(used_new(0) == 0 && vgpu.held_n == 2, "the renderer has not run: nothing handed back");
+    a_ran = 1;
+    vgpu_poll();
+    CHECK(used_new(0) == 0 && vgpu.held_n == 2, "the first stream ran, the fenced one not: still held");
+    a_ran = 2;
+    vgpu_poll();
+    CHECK(used_new(0) == 2 && vgpu.held_n == 0 && vgpu.async_last == 0, "all run: both answers back, in order");
+    CHECK(cmd(f, 24) == OK_INFO, "nothing queued: a fenced answer at once");
+    /* a refusal found when the stream runs: counted, the record broken */
+    g3.submit_fail = 1;
+    CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 0) == OK, "a stream the renderer will refuse: queued");
+    g3.submit_fail = 0;
+    uint64_t err0 = vgpu.errors;
+    a_ran = a_posted;
+    vgpu_poll();
+    CHECK(vgpu.errors == err0 + 1 && !vgpu_snap_ok(why, sizeof why) && strstr(why, "refused a command"),
+          "refused later: an error, no snapshot (%s)", why);
+    CHECK(ctx_destroy_cmd(31) == OK && ctx_create_cmd(31, 4, 0) == OK, "the context again");
+    /* a snapshot waits for the queue and hands back what was held */
+    (void)used_new(0);
+    CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 1) == 0xDEAD && vgpu.held_n == 1, "held before a snapshot");
+    vgpu_settle();
+    CHECK(a_ran == a_posted && vgpu.held_n == 0 && used_new(0) == 1, "settled: run, answered");
+    /* a screen flush of a 3D scanout: the read-back queued, shown when run
+     * (the vCPU waited for the host GPU's frame here, 0.7-2 ms a flush) */
+    CHECK(create3d_cmd(110, 2, 2, 2, 64, 32, 1, 1, 0, 1) == OK && scanout(0, 110, 0, 0, 64, 32) == OK, "a 3D scanout");
+    CHECK(vgpu.so_res != 110 && vgpu.so_next.res == 110,
+          "the switch held: the window keeps the old screen until the new one's pixels are read back");
+    int dr[4];
+    (void)display_take_dirty(dr);   /* what earlier parts left */
+    CHECK(flush3d(0, 110, 0, 0, 64, 32) == OK && vgpu.so_res != 110, "its flush queued: still the old screen");
+    a_ran = a_posted;
+    vgpu_poll();
+    CHECK(vgpu.so_res == 110 && !vgpu.so_next.res && display_take_dirty(dr) && dr[2] == 64 && dr[3] == 32,
+          "its read-back arrived: switched, the whole screen redrawn (so %u next %u dirty %d,%d-%d,%d)", vgpu.so_res, vgpu.so_next.res, dr[0], dr[1], dr[2], dr[3]);
+    uint32_t posted = a_posted;
+    CHECK(flush3d(0, 110, 8, 4, 16, 8) == OK && a_posted == posted + 1 && vgpu.pf_n == 1 && !display_take_dirty(dr),
+          "flush: answered at once, the read-back queued, nothing shown yet");
+    vgpu_poll();
+    CHECK(vgpu.pf_n == 1 && !display_take_dirty(dr), "not run: still nothing shown");
+    a_ran = a_posted;
+    vgpu_poll();
+    CHECK(vgpu.pf_n == 0 && display_take_dirty(dr) && dr[0] == 8 && dr[1] == 4 && dr[2] == 24 && dr[3] == 12,
+          "run: shown (%d,%d-%d,%d)", dr[0], dr[1], dr[2], dr[3]);
+    CHECK(flush3d(0, 110, 0, 0, 64, 32) == OK && vgpu.pf_n == 1 && unref(110) == OK && vgpu.pf_n == 1 && vgpu.pf[0].res_id == 0,
+          "the resource freed before its read-back ran: not shown");
+    (void)display_take_dirty(dr);   /* the screen it was on changed by itself */
+    a_ran = a_posted;
+    vgpu_poll();
+    CHECK(vgpu.pf_n == 0 && !display_take_dirty(dr), "dropped");
+    for (int i = 0; i < 9; i++) (void)create3d_cmd(111, 2, 2, 2, 64, 32, 1, 1, 0, 1);
+    /* a switch with no flush after it: shown after 100 ms anyway */
+    CHECK(scanout(0, 111, 0, 0, 64, 32) == OK && vgpu.so_next.res == 111, "held");
+    for (uint64_t t0 = host_ns(); host_ns() - t0 < 120000000ULL;) {}
+    vgpu_poll();
+    CHECK(vgpu.so_res == 111 && !vgpu.so_next.res, "no flush came: shown by the fallback");
+    for (int i = 0; i < 9; i++) (void)flush3d(0, 111, 0, 0, 64, 32);
+    CHECK(vgpu.pf_n == 8 && a_ran != a_posted, "the host GPU behind: at most 8 read-backs wait, the oldest waited for");
+    vgpu_settle();
+    CHECK(vgpu.pf_n == 0 && a_ran == a_posted, "a snapshot: all run and shown");
+    CHECK(scanout(0, 0, 0, 0, 0, 0) == OK && unref(111) == OK, "gone");
+    /* a reset drops held answers after the queue has run */
+    CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 1) == 0xDEAD && vgpu.held_n == 1, "held before a reset");
+    mw(0x14, 1, 0);
+    CHECK(a_ran == a_posted && vgpu.held_n == 0 && vgpu.async_last == 0, "reset: queue run, held answers dropped");
+    gpu3d_backend = NULL;
+    g_gpu3d = 0;
+    vgpu_refresh_3d();
+}
+
 static void test_3d(void)
 {
     /* no backend: no 3D offered, every 3D command refused (fail closed) */
@@ -1431,6 +1562,7 @@ int main(void)
     fprintf(stderr, "-- resize\n");  test_resize();
     fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
+    fprintf(stderr, "-- async\n");   test_async();
     free(pic);
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

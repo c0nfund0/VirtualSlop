@@ -15,6 +15,26 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
+  host GPU draws: the guest's 3D command streams and the read-backs of its
+  3D screen are queued for vslop's renderer thread (at most 64 jobs and
+  16 MB of queued commands), and the guest goes on at once. Its fences
+  are answered once the work before them has run, in order. On an Intel
+  i5-8250U / UHD 620 host (Windows) the time a 3D submit holds the guest
+  CPU fell from 196 µs to 16 µs, all-CPU lost time from 7.2% to 0.4% and
+  the worst stall from 6 ms to 0.3-1.3 ms (vslbench64's
+  `gpu3d_submit_post`); glxgears in an Ubuntu guest went from 150-225 to
+  220-315 FPS. On an AMD 7800X3D host it was 8 µs before and after.
+  A switch of the screen to a new 3D resource waits for that resource's
+  first read-back (at most 100 ms), so the window never shows a frame
+  that has not been drawn yet (this fixed text ghosting and flicker in
+  the first test builds of this change). `VSLOP_DEBUG=gpuflush` prints
+  every 5 seconds the read-backs, their delay to the window, the held
+  switches, the resources and the 3D memory in use (docs/USAGE.md
+  "Measuring the 3D screen"); the first 8 refused 3D resources of a run
+  say why.
+
 ### Fixed
 - Windows 11 (24H2, 26H2) starts its installer on an Intel host without
   Hyper-V enlightenments. It used to stop right after "Press any key to

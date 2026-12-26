@@ -168,6 +168,23 @@ void kick(void)
     UNLOCK();
 }
 
+/* kick() for a thread that must not wait for the lock: the 3D renderer's
+ * (gpu3d_notify), which a CPU thread may be waiting for with the lock
+ * held. CPU 0 out of the guest now if the lock is free; else the timer
+ * thread kicks within a millisecond (whoever holds it is in vslop, and
+ * CPU 0 passes machine_poll() before it runs the guest again or soon). */
+static atom_t kick_later;
+static void kick_try(void)
+{
+    SetEvent(g_evt);
+    if (TryEnterCriticalSection(&g_lock)) {
+        if (g_part) WHvCancelRunVirtualProcessor(g_part, 0, 0);
+        LeaveCriticalSection(&g_lock);
+    } else {
+        ATOM_XCHG(&kick_later, 1);
+    }
+}
+
 /* ------------------------------------------------------- host services */
 uint64_t host_ns(void)
 {
@@ -2825,7 +2842,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
          * raises the interrupt, this thread only makes sure it gets control
          * when one is due. */
         uint64_t at = timer_next_at(), now = host_ns(), nat = net_next_at();
-        if ((at && now >= at) || (nat && now >= nat) || net_active()) kick();   /* net_user.h: a NAT timer, or polling */
+        if ((at && now >= at) || (nat && now >= nat) || net_active() || ATOM_XCHG(&kick_later, 0)) kick();   /* net_user.h: a NAT timer, or polling */
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
         att_step();   /* -attach: the screen for a viewer */
@@ -4530,6 +4547,7 @@ static void devices_setup(void)
     agent_set_clock(host_utc_ns);
     agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
+    gpu3d_notify = kick_try;   /* queued 3D work has run: CPU 0 hands the fenced answers back */
     wdb_setup();           /* doorbells, if this Windows has them: before the devices take their slots */
     legacy_devices_register();
     wdb_start();

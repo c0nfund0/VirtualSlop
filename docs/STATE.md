@@ -1244,8 +1244,21 @@ Device status in one line each (Linux/KVM):
   selects integer bits; tests/test_gpu3d_snap.c checks picture and GLSL.
   Reproduced with snap Firefox 158 in the DEV guest (Ubuntu 22.04 on the
   owner's vslop) and a small GL program; the fixed build's Windows run is
-  the owner's. **Open:** AMD/NVIDIA hosts never tried; a snapshot with 3D
-  on never run on WHP.
+  the owner's. Asynchronous 3D (2026-12-26, feature/gpu3d-async): the
+  renderer thread got a job queue (64 jobs, 16 MB of queued command
+  streams); SUBMIT_3D and the RESOURCE_FLUSH read-backs of 3D resources
+  (at most 8) are queued and the vCPU goes back to the guest; fenced
+  answers are held until the work before them has run, in order
+  (`vgpu_held_flush()` from `vgpu_poll()`, woken by `gpu3d_notify`);
+  `vgpu_settle()` before a snapshot, reset and load drop the queue. A
+  SET_SCANOUT to a 3D resource waits for its first read-back (100 ms
+  fallback), which fixed the text ghosting the first async build showed.
+  `VSLOP_DEBUG=gpuflush`. Owner's Windows runs: i5-8250U / UHD 620,
+  vslbench64 `gpu3d_submit_post` 196 -> 16 µs, all-CPU lost time 7.2% ->
+  0.4%, worst stall 6 ms -> 0.3-1.3 ms, glxgears in Ubuntu 150-225 ->
+  220-315 FPS, no ghosting; AMD 7800X3D 8 µs before and after. Tests:
+  `tests/test_virtio_gpu.c` (402 checks, 248 under TSan). **Open:**
+  NVIDIA hosts never tried; a snapshot with 3D on never run on WHP.
 - SMBIOS (`src/dev/dev_smbios.c`, 2026-12-17): types 0 (built-in BIOS only;
   OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
   package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for
