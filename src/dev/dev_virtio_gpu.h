@@ -207,6 +207,7 @@ struct vgpu_state {
      * (ns), switches held, switches by the fallback */
     uint64_t fl_n, fl_ns, fl_max, so_held, so_late;
     uint64_t xfer_async;             /* gpuflush: transfers queued (fenced ones) */
+    uint64_t bk_n, bk_ns, bk_max;    /* gpuflush: held answers' way back from their job's end (ns) */
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);

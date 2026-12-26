@@ -101,6 +101,10 @@ typedef struct Gpu3dBackend {
  * them back). It must not wait for the machine lock: a CPU thread may hold
  * it while waiting for the renderer. NULL: the next machine_poll(). */
 extern void (*gpu3d_notify)(void);
+/* host_ns() when the renderer's thread last finished a queued job (it
+ * writes it before gpu3d_notify()); VSLOP_DEBUG=gpuflush measures the way
+ * back to the guest from it. Defined by the device. */
+extern volatile uint64_t gpu3d_ran_at;
 
 extern Gpu3dBackend *gpu3d_backend;    /* defined in dev_virtio_gpu.c; NULL = no 3D */
 /* src/host/host_gpu3d.c: registers the platform's backend if -gpu3d is on
