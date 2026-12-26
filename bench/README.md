@@ -274,6 +274,13 @@ version of this section). Not part of `make all` or the release zips
 | net_udp_tx_mbps | Mbit/s | the same with 1400-byte datagrams (payload bytes counted at the server) |
 | net_udp_rx_mbps | Mbit/s | the server sends 1400-byte datagrams for the test's time; what the guest receives |
 | net_doorbell | ns | one write of the card's transmit doorbell (TDT / virtio notify) with nothing queued: the cost of one exit to the card's emulation |
+| lost_1cpu | % | one CPU spins on the TSC with interrupts off; the share of time in steps over 20 us (time the host kept the CPU: exits, the vCPU thread waiting for a core or a lock) |
+| lost_allcpu | % | the same on every CPU at once |
+| stall_max_allcpu | us | the longest such step on any CPU |
+| gpu_cmd_rt | ns | a virtio GPU (1AF4:1050) GET_DISPLAY_INFO, polled: notify to answer (n/a without a virtio GPU) |
+| gpu_fence_rt | ns | the same command fenced |
+| gpu3d_submit_post | ns | how long the notify of an empty SUBMIT_3D keeps the guest CPU, the renderer idle before each one (an untimed fenced command after each submit); n/a without the VIRGL feature (vslop `-gpu3d on`) |
+| gpu3d_submit_rt | ns | an empty SUBMIT_3D to its fence's answer (n/a without VIRGL) |
 
 The pure CPU tests (int_alu to crc32c, the smp_alu_N) should match the
 host: a hardware-assisted VM runs that code natively, so a difference
@@ -282,6 +289,19 @@ tests show nested paging (tlb_4k). The exit tests are where VM programs
 differ by large factors, depending on where each exit is answered: in the
 hypervisor, in a host kernel module, or in a user-mode program such as
 vslop.
+
+### Regression rows
+
+The exit tests, lost_* / stall_max_allcpu and gpu3d_* are there so a
+later change to vslop that makes the guest slower shows in a run: what an
+exit costs, how much CPU time the guest loses to the host, and how long a
+3D submit holds the guest's CPU. Compare a run before and after a change
+with `bench/compare64.py`. Owner's runs (2026-12-26, Windows hosts):
+
+| host | lost_allcpu | stall_max_allcpu | gpu3d_submit_post | gpu3d_submit_rt |
+|---|---|---|---|---|
+| AMD 7800X3D | 0.6% | 150-260 us | 8 us | 235 us |
+| Intel i5-8250U | | | 196 us before the asynchronous 3D submit change, 16 us after | |
 
 ### The network tests
 
