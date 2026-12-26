@@ -348,7 +348,8 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
 /* ------------------------------------------- host sockets (-net user) */
 /* As vslop.c's: every NAT socket and the ping socket are in one epoll set
  * (edge-triggered: news, not "still unread"), and net_watch_thread() kicks
- * CPU 0 when one has news, spaced by NU_POLL_GAP. So CPU 0 is not woken
+ * CPU 0 when one has news, as the NAT's token bucket allows
+ * (net_watch_news(), net_user.h NU_POLL_GAP). So CPU 0 is not woken
  * every millisecond while connections are open; the NAT's timers come
  * through net_next_at() (wake_arm()). A socket the set does not take
  * brings the 1 ms polling back (net_watch_lost()). close() takes a socket
@@ -361,10 +362,9 @@ static void net_watch_thread(void *unused)
     struct epoll_event ev[64];
     while (!g_quit) {
         if (epoll_wait(net_ep, ev, 64, 200) <= 0) continue;   /* (EINTR too) */
-        uint64_t now = host_ns(), last = net_polled_at, age = now > last ? now - last : 0;
-        if (age < NU_POLL_GAP) {   /* a pass now would return at once */
-            uint64_t ns = NU_POLL_GAP - age + 20000;
-            struct timespec ts = { 0, (long)ns };
+        uint64_t ns;
+        while (!g_quit && (ns = net_watch_news(host_ns())) != 0) {   /* a flood: the bucket's rate */
+            struct timespec ts = { 0, (long)ns };   /* (ns <= NU_POLL_GAP) */
             nanosleep(&ts, NULL);
         }
         ctl_plat_kick(0);

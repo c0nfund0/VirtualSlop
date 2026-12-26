@@ -29,9 +29,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   them (Windows: the events it already had; Linux: epoll) and wakes CPU 0
   when one has news, and the NAT's own timers say when they are next due
   (`net_next_at()`). An idle guest with open connections is left alone,
-  and a reply no longer waits for the next millisecond tick. Internal
-  networks, bridged cards and bandwidth limits are still polled every
-  millisecond.
+  and a reply no longer waits for the next millisecond tick, nor for a
+  fixed 0.5 ms gap after the last look: the NAT's passes for what the
+  network sends now come from a token bucket (a burst of 4, then 2000 a
+  second), so an isolated reply is taken at once while a flood still
+  makes CPU 0 work no more than before. The guest's own frames, and the
+  news that follows a frame it sent (its reply), do not wait for the
+  bucket. Internal networks, bridged cards and bandwidth limits are still
+  polled every millisecond.
 
 ## [0.6.1] - 2026-12-25
 

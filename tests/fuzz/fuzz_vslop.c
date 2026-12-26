@@ -350,7 +350,7 @@ static void fz_reset_misc(void)
     fz_hrx_n = fz_hrx_at = 0; fz_hrx_mode = 0; fz_poll_mask = 3;
     fz_from_ip = 0x08080808u; fz_from_port = 53;
     fz_send_mode = 0; fz_send_part = 0; fz_frame_n = 0;
-    nu.ip_id = 0; nu.t_poll = 0; nu.iss_seed = 1;   /* connections: freed by net_backend_reset() */
+    nu.ip_id = 0; nu.iss_seed = 1;   /* connections: freed by net_backend_reset() */
 }
 
 static void fz_machine_reset(int vdi)

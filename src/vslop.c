@@ -429,7 +429,9 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
  * (RegisterWaitForSingleObject on its event); net_watch_thread() kicks
  * CPU 0 right then. Winsock signals FD_READ again only after the next
  * recv(), so a socket the NAT is not reading (the guest's side is full)
- * does not keep waking it, and the kicks are spaced by NU_POLL_GAP.
+ * does not keep waking it, and the kicks come at once while the NAT's
+ * token bucket allows (net_watch_news(), net_user.h NU_POLL_GAP), then at
+ * its rate.
  * With every socket watched, the timer thread no longer kicks CPU 0 every
  * millisecond while connections are open (about 540 cancels a second on
  * an idle DEV VM, 2026-12-26); it kicks when net_next_at() says one of the
@@ -454,8 +456,8 @@ static DWORD WINAPI net_watch_thread(LPVOID unused)
     (void)unused;
     while (!g_quit) {
         if (WaitForSingleObject(g_net_evt, 200) != WAIT_OBJECT_0) continue;
-        uint64_t now = host_ns(), last = net_polled_at, age = now > last ? now - last : 0;
-        if (age < NU_POLL_GAP) net_sleep_ns(NU_POLL_GAP - age + 20000);   /* a pass now would return at once */
+        uint64_t ns;
+        while (!g_quit && (ns = net_watch_news(host_ns())) != 0) net_sleep_ns(ns);   /* a flood: the bucket's rate */
         kick();
     }
     return 0;
