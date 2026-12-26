@@ -1,0 +1,95 @@
+vslbench64 - a 64-bit benchmark OS for comparing virtual machines
+=================================================================
+
+vslbench64.iso boots by itself (no operating system, no drivers) and runs
+about 50 short tests: CPU, memory, what each kind of VM exit,
+interrupt and exception costs, and the network through the VM's NAT. A
+run takes about two minutes. At the end the screen shows a table and
+COM1 gets a results block (lines starting
+"VSLBENCH64 v1"), which compare64.py reads. Give the VM 1-2 GB of RAM
+(lat_256m needs over 300 MB) and as many CPUs as you like (up to 64).
+The same ISO boots with a BIOS (CD, or as a disk / USB stick) and with
+UEFI (Secure Boot off: it is not signed).
+
+Network tests: start the server first, in its own cmd.exe window
+    vslbench-host.exe -net-server
+  (UDP port 5201 on 127.0.0.1, until Ctrl+C; one line per guest and test).
+  vslop, QEMU and VirtualBox reach it through their NAT as 10.0.2.2. For
+  VMware see below. Without the server the net_udp_* rows say "n/a no
+  server"; without a supported card (e1000, e1000e, virtio-net) every
+  net_* row says "n/a no supported NIC". The rest of the run is the same.
+
+Lost time and the GPU (2026-12-26): lost_1cpu / lost_allcpu are the
+  share of time a guest CPU spinning with interrupts off did not run (the
+  host had it: exits, a vCPU thread waiting for a core or a lock), and
+  stall_max_allcpu the longest such gap. gpu_* time the virtio GPU's
+  control queue (1AF4:1050); gpu3d_* an empty 3D submit, which needs
+  3D on (vslop: add "-gpu3d on"); other VMs show n/a for both.
+
+vslop (Windows, from cmd.exe; built-in BIOS: COM1 is on stderr)
+    vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 2> vslop-bios.txt
+  UEFI (OVMF: COM1 is on stdout):
+    vslop -bios OVMF.fd -cdrom vslbench64.iso -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 > vslop-uefi.txt
+  The card is virtio-net; add ",model=e1000e" after "user" for the e1000e.
+  (-net user,restrict=hostonly works too: the guest then reaches
+  everything on 127.0.0.1, redirect= only the server.)
+  Close the window when "Done." shows.
+
+VirtualBox
+  New VM, type Other / Other (64-bit), 2048 MB, no disk. Storage: attach
+  vslbench64.iso to the optical drive. Serial Ports: Port 1, COM1, mode
+  "Raw File", path e.g. C:\bench\vbox.txt. System: processors as wanted;
+  Enable EFI for the UEFI path. Network: Adapter 1, NAT, Advanced, Adapter
+  Type "Intel PRO/1000 MT Desktop" (or "Paravirtualized Network
+  (virtio-net)"). VirtualBox 6.1.28 and later keep 10.0.2.2 away from
+  127.0.0.1 unless, with the VM powered off:
+    VBoxManage modifyvm "VM NAME" --nat-localhostreachable1 on
+  Start; power off when "Done." shows.
+
+VMware Workstation
+  New VM, "install the operating system later", Other / Other 64-bit,
+  2048 MB. CD/DVD: vslbench64.iso. Add a Serial Port: "Use output file",
+  e.g. C:\bench\vmware.txt. Network Adapter: NAT. UEFI: Options,
+  Advanced, Firmware type UEFI, Secure Boot off.
+  The card: "Other 64-bit" gets an e1000 (supported); to try the e1000e,
+  set ethernet0.virtualDev = "e1000e" in the VM's .vmx file (vmxnet3 is
+  not supported).
+  The server: VMware's NAT does not reach 127.0.0.1, but the guest reaches
+  the host's VMnet8 adapter directly. "ipconfig" shows its address under
+  "VMware Network Adapter VMnet8", e.g. 192.168.80.1. Start the server on
+  it, allowing that subnet:
+    vslbench-host.exe -net-server -bind 192.168.80.1 -allow 192.168.80.0/24
+  Windows Firewall asks whether vslbench-host may communicate: VMnet8 is
+  usually a "Public" network, so tick Public networks. The guest finds
+  the server at .1 by itself.
+
+Hyper-V
+  Generation 1: DVD drive with vslbench64.iso. COM1 goes to a named pipe:
+    Set-VMComPort -VMName B64 -Number 1 -Path \\.\pipe\b64
+  and read it with e.g. PuTTY (serial line \\.\pipe\b64) logging to a file.
+  Generation 2: Security - turn Secure Boot off; DVD with the ISO; COM1 as
+  above (Set-VMComPort works for Gen 2 too).
+
+QEMU
+    qemu-system-x86_64 -accel kvm|whpx|tcg -m 2048 -smp 4 -cdrom vslbench64.iso -serial file:qemu.txt -nic user,model=e1000
+    (UEFI: add -bios OVMF.fd; other cards: model=e1000e, model=virtio-net-pci)
+
+Hyper-V's network adapters (synthetic and legacy) are not supported: the
+net_* rows say n/a there.
+
+Real hardware
+  Write the ISO to a USB stick (dd, or Rufus in "DD image" mode) and boot
+  it, legacy or UEFI. Results on the screen; COM1 if the machine has one.
+
+The host itself
+    vslbench-host.exe > host.txt        (Windows)
+    ./vslbench-host > host.txt          (Linux)
+  The same CPU and memory tests, same code, all CPUs, and the UDP network
+  tests over 127.0.0.1 (the baseline for the VMs' net_* rows; no server
+  needed). -quick for a short run, -t SECONDS per test, -cpus N, -nonet.
+
+Compare
+    python compare64.py host.txt vslop-bios.txt vbox.txt
+  One column per file (the first is the baseline), and each value as a
+  ratio to it ("x1.25 better" / "x0.80 worse").
+  Run each two or three times with the machine idle before quoting.

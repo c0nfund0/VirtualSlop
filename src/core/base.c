@@ -51,6 +51,7 @@ void debug_load(void)
 {
     const char *e = getenv("VSLOP_DEBUG");
     if (e) snprintf(g_debug, sizeof g_debug - 1, "%s", e);
+    dbg_gen++;   /* a trace asked before this (WHP: exits, from the partition's set-up) looks again */
     static const char *const levels[] = { "error", "warn", "note", "debug" };
     const char *l = getenv("VSLOP_LOG");
     for (int i = 0; l && i < 4; i++)
