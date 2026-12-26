@@ -88,6 +88,12 @@ typedef struct Gpu3dBackend {
     /* Optional: read_rect queued, into dst (the caller's, kept until
      * done() reaches the returned job number); 0 = not queued. */
     uint32_t (*read_rect_async)(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
+    /* Optional: transfer queued (the guest's backing is read or written
+     * when it runs: the device uses it only for a fenced transfer, whose
+     * answer it holds until then); 0 = not queued. */
+    uint32_t (*transfer_async)(uint32_t ctx_id, uint32_t res_id, int to_host,
+                               uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                               uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride);
 } Gpu3dBackend;
 
 /* Set by the platform, called by the renderer's thread when queued jobs

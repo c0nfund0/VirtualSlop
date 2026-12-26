@@ -572,6 +572,19 @@ static uint32_t vgpu_cmd_transfer3d(VirtioDev *v, const uint8_t *q, int to_host)
     /* the bytes it moves: at most what is attached past offset (the
      * renderer checks the exact span against the backing it holds) */
     uint64_t est = w * h * d * 4, left = r->back_len - off;
+    if ((vg_u32(q + 4) & VGPU_FLAG_FENCE) && gpu3d_backend->transfer_async && gpu3d_backend->done && gpu3d_backend->wait) {
+        /* queued: the guest leaves the backing alone until the fence,
+         * whose answer waits for this job (vgpu_ctrl()) */
+        uint32_t job = gpu3d_backend->transfer_async(ctx, id, to_host, (uint32_t)x, (uint32_t)y, (uint32_t)z,
+                                                     (uint32_t)w, (uint32_t)h, (uint32_t)d, level, off, stride, lstride);
+        if (job) {
+            vgpu.async_last = job;
+            vgpu.work += est < left ? est : left;
+            vgpu.transfers++;
+            vgpu.xfer_async++;
+            return VGPU_RESP_OK_NODATA;
+        }   /* not queued: done now */
+    }
     int rc = gpu3d_backend->transfer(ctx, id, to_host, (uint32_t)x, (uint32_t)y, (uint32_t)z,
                                      (uint32_t)w, (uint32_t)h, (uint32_t)d, level, off, stride, lstride);
     vgpu.work += est < left ? est : left;
@@ -866,13 +879,13 @@ void vgpu_poll(void)
         for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
         if (dnext) fprintf(stderr, "gpuflush: %llu read-backs to the window, %.2f ms on average, %.2f ms at most; "
                            "%llu scanout switches held for their pixels, %llu shown by the 100 ms fallback; "
-                           "resources %u of %u, 3D memory %llu of %llu MB\n",
+                           "resources %u of %u, 3D memory %llu of %llu MB; %llu transfers queued\n",
                            (unsigned long long)vgpu.fl_n, (double)vgpu.fl_ns / (double)vgpu.fl_n / 1e6,
                            (double)vgpu.fl_max / 1e6, (unsigned long long)vgpu.so_held, (unsigned long long)vgpu.so_late,
                            nres, VGPU_MAX_RES, (unsigned long long)(vgpu.mem3d_used >> 20),
-                           (unsigned long long)(VGPU_MEM3D_BUDGET >> 20));
+                           (unsigned long long)(VGPU_MEM3D_BUDGET >> 20), (unsigned long long)vgpu.xfer_async);
         dnext = host_ns() + 5000000000ULL;
-        vgpu.fl_n = vgpu.fl_ns = vgpu.fl_max = vgpu.so_held = vgpu.so_late = 0;
+        vgpu.fl_n = vgpu.fl_ns = vgpu.fl_max = vgpu.so_held = vgpu.so_late = vgpu.xfer_async = 0;
     }   /* fenced answers whose work has run */
     if (!vgpu.more) return;
     for (int qi = 0; qi < 2; qi++)

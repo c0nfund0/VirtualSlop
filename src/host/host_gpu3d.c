@@ -543,6 +543,32 @@ static int be_transfer(uint32_t ctx_id, uint32_t res_id, int to_host,
     return c.rc;
 }
 
+/* A queued transfer (a fenced TRANSFER_TO/FROM_HOST_3D): the vCPU does not
+ * wait for the copy. A refusal cannot be answered any more; the first ones
+ * are said here (before, the guest got INVALID_PARAMETER, which Linux only
+ * logs). */
+static void do_transfer_async(void *p)
+{
+    Call *c = p;
+    do_transfer(c);
+    static unsigned said;
+    if (c->rc && said < 8)
+        fprintf(stderr, "vslop: gpu3d: the renderer refused a queued transfer %s resource %u (%d)%s\n",
+                c->n ? "to" : "from", c->b, c->rc, ++said == 8 ? "; no more of these" : "");
+    free(c);
+}
+static uint32_t be_transfer_async(uint32_t ctx_id, uint32_t res_id, int to_host,
+                                  uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                                  uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride)
+{
+    Call *c = (Call *)calloc(1, sizeof *c);
+    if (!c) return 0;
+    c->a = ctx_id; c->b = res_id; c->n = to_host ? 1u : 0u;
+    c->x = x; c->y = y; c->z = z; c->w = w; c->h = h; c->d = d;
+    c->level = level; c->off = offset; c->stride = stride; c->lstride = layer_stride;
+    return gl_post(do_transfer_async, c, 1, 0);
+}
+
 static void do_submit(void *p)
 {
     Call *c = p;
@@ -647,7 +673,7 @@ static const Gpu3dBackend gpu3d_virgl = {
     be_res_attach, be_res_detach,
     be_ctx_attach_res, be_ctx_detach_res,
     be_transfer, be_submit, be_read_rect, be_res_io,
-    be_submit_async, be_done, be_wait, be_read_rect_async,
+    be_submit_async, be_done, be_wait, be_read_rect_async, be_transfer_async,
 };
 
 static void do_init(void *p)

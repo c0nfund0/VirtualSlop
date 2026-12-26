@@ -206,6 +206,7 @@ struct vgpu_state {
     /* VSLOP_DEBUG=gpuflush: queued read-backs, their delay to the window
      * (ns), switches held, switches by the fallback */
     uint64_t fl_n, fl_ns, fl_max, so_held, so_late;
+    uint64_t xfer_async;             /* gpuflush: transfers queued (fenced ones) */
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
