@@ -284,14 +284,14 @@ static const Gpu3dBackend test_gpu3d = {
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
-    NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 static const Gpu3dBackend test_gpu3d_noio = {   /* a renderer that cannot save its state */
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, NULL,
-    NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,
 };
 /* A renderer that queues command streams (host_gpu3d.c's way): jobs run
  * only when the test says (a_ran), so what waits for them shows. */
@@ -310,12 +310,20 @@ static uint32_t be_read_rect_async(uint32_t r, uint32_t x, uint32_t y, uint32_t 
     be_read_rect(r, x, y, w, h, dst);   /* the pixels now; shown only once a_ran says it ran */
     return ++a_posted;
 }
+static uint32_t a_xfer;   /* transfers queued */
+static uint32_t be_transfer_async(uint32_t c, uint32_t r, int to_host, uint32_t x, uint32_t y, uint32_t z,
+                                  uint32_t w, uint32_t h, uint32_t d, uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls)
+{
+    (void)to_host; (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)lvl; (void)ls;
+    a_xfer++; g3.last_ctx = c; g3.last_res = r; g3.t_off = off; g3.t_stride = st;
+    return ++a_posted;
+}
 static const Gpu3dBackend test_gpu3d_async = {
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
-    be_submit_async, be_done, be_wait, be_read_rect_async,
+    be_submit_async, be_done, be_wait, be_read_rect_async, be_transfer_async,
 };
 
 static uint32_t capset_info_cmd(uint32_t idx) { uint8_t b[32]; hdr(b, CAPSET_INFO); p32(b + 24, idx); return cmd(b, 32); }
@@ -346,6 +354,13 @@ static uint32_t xfer3d_cmd(uint32_t type, uint32_t ctx, uint32_t res, uint32_t x
     uint8_t b[72]; hdr(b, type); p32(b + 16, ctx);
     p32(b + 24, x); p32(b + 28, y); p32(b + 32, z); p32(b + 36, w); p32(b + 40, h); p32(b + 44, d);
     p64(b + 48, off); p32(b + 56, res); p32(b + 60, lvl); p32(b + 64, st); p32(b + 68, ls);
+    return cmd(b, 72);
+}
+static uint32_t xfer3d_fenced(uint32_t type, uint32_t ctx, uint32_t res, uint32_t w, uint32_t h)
+{
+    uint8_t b[72]; hdr(b, type); p32(b + 4, 1); p64(b + 8, 0x5150ull); p32(b + 16, ctx);
+    p32(b + 24, 0); p32(b + 28, 0); p32(b + 32, 0); p32(b + 36, w); p32(b + 40, h); p32(b + 44, 1);
+    p64(b + 48, 0); p32(b + 56, res); p32(b + 60, 0); p32(b + 64, w * 4); p32(b + 68, 0);
     return cmd(b, 72);
 }
 /* SUBMIT_3D with n command bytes after the 32-byte header (a separate chain
@@ -1251,6 +1266,34 @@ static void test_async(void)
     vgpu_settle();
     CHECK(vgpu.pf_n == 0 && a_ran == a_posted, "a snapshot: all run and shown");
     CHECK(scanout(0, 0, 0, 0, 0, 0) == OK && unref(111) == OK, "gone");
+    /* a fenced 3D transfer is queued, its answer held until it has run (the
+     * guest leaves the backing alone until the fence); unfenced: at once */
+    {
+        a_ran = a_posted;
+        vgpu_poll();
+        (void)used_new(0);
+        uint64_t ad = FB_AT; uint32_t ln = 64 * 32 * 4;
+        int sync_t = g3.t2h, sync_f = g3.tfh;
+        CHECK(create3d_cmd(120, 2, 2, 2, 64, 32, 1, 1, 0, 1) == OK && attach(120, 1, &ad, &ln) == OK &&
+              ctx_res_cmd(CTX_ATTACH, 31, 120) == OK, "a 3D resource with a backing");
+        uint32_t x0 = a_xfer, p0 = a_posted;
+        CHECK(xfer3d_fenced(XFER3D_TO, 31, 120, 64, 32) == 0xDEAD && a_xfer == x0 + 1 && a_posted == p0 + 1 &&
+              g3.t2h == sync_t && vgpu.held_n == 1 && used_new(0) == 0,
+              "a fenced transfer to the host: queued, the vCPU goes on, its answer held");
+        CHECK(xfer3d_fenced(XFER3D_FROM, 31, 120, 64, 32) == 0xDEAD && a_xfer == x0 + 2 && g3.tfh == sync_f && vgpu.held_n == 2,
+              "a fenced transfer from the host: queued, held behind the first");
+        CHECK(xfer3d_cmd(XFER3D_TO, 31, 120, 0, 0, 0, 64, 32, 1, 0, 0, 0, 0) == OK && g3.t2h == sync_t + 1 && a_xfer == x0 + 2,
+              "an unfenced transfer: done at once (nothing would hold the guest back)");
+        a_ran = p0 + 1;
+        vgpu_poll();
+        CHECK(used_new(0) == 1 && vgpu.held_n == 1, "the first ran: its answer back, the second still held");
+        a_ran = a_posted;
+        vgpu_poll();
+        CHECK(used_new(0) == 1 && vgpu.held_n == 0 && vgpu.async_last == 0, "both ran: all answered");
+        CHECK(xfer3d_fenced(XFER3D_TO, 31, 120, 64, 40) == E_PARAM && a_xfer == x0 + 2,
+              "a box past the resource: refused before anything is queued");
+        CHECK(unref(120) == OK, "gone");
+    }
     /* a reset drops held answers after the queue has run */
     CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 1) == 0xDEAD && vgpu.held_n == 1, "held before a reset");
     mw(0x14, 1, 0);

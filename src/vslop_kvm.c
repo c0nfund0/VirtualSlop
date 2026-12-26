@@ -1038,6 +1038,7 @@ void hv_intr_window(void) { run->request_interrupt_window = 1; }
 
 /* ------------------------------------------- control port (control.h) */
 static pthread_t main_th;   /* CPU 0's thread */
+static volatile int main_th_set;   /* main_th holds it (gpu3d_kick() may run before) */
 int ctl_plat_regs(CtlRegs *r)
 {
     struct kvm_regs g;
@@ -1079,6 +1080,16 @@ void ctl_plat_stat(CtlOut *o)
     co_printf(o, "\n      rax %llX rcx %llX rdx %llX rsp %llX cr0 %llX cr3 %llX\n",
               (unsigned long long)r.gpr[0], (unsigned long long)r.gpr[1], (unsigned long long)r.gpr[2],
               (unsigned long long)r.gpr[4], (unsigned long long)r.cr0, (unsigned long long)r.cr3);
+}
+/* Queued 3D work has run (host_gpu3d.c's thread): CPU 0 out of KVM_RUN, so
+ * machine_poll() hands the fenced answers back. Without it they waited for
+ * CPU 0's next wake: 9 ms on average for each fence (vslbench64's
+ * gpu3d_submit_rt under KVM, 2026-12-26). No lock: the renderer's thread
+ * must not wait for a CPU thread that may be waiting for it (vslop.c's
+ * kick_try() on Windows). */
+static void gpu3d_kick(void)
+{
+    if (main_th_set) pthread_kill(main_th, SIGALRM);
 }
 void ctl_plat_kick(int all)
 {
@@ -2241,6 +2252,7 @@ static void devices_setup(void)
     host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */
     host_sandbox_prepare();
     gpu3d_host_init();     /* -gpu3d: the host 3D backend, before the device registers */
+    gpu3d_notify = gpu3d_kick;
     legacy_devices_register();
 }
 
@@ -2270,6 +2282,7 @@ static void threads_setup(void)
     sev._sigev_un._tid = (int)gettid();
     if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
     main_th = pthread_self();
+    main_th_set = 1;
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: */
     vnc_start();    /* -vnc: listening before the sandbox applies */

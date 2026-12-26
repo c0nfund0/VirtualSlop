@@ -88,6 +88,12 @@ typedef struct Gpu3dBackend {
     /* Optional: read_rect queued, into dst (the caller's, kept until
      * done() reaches the returned job number); 0 = not queued. */
     uint32_t (*read_rect_async)(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
+    /* Optional: transfer queued (the guest's backing is read or written
+     * when it runs: the device uses it only for a fenced transfer, whose
+     * answer it holds until then); 0 = not queued. */
+    uint32_t (*transfer_async)(uint32_t ctx_id, uint32_t res_id, int to_host,
+                               uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                               uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride);
 } Gpu3dBackend;
 
 /* Set by the platform, called by the renderer's thread when queued jobs
@@ -95,6 +101,10 @@ typedef struct Gpu3dBackend {
  * them back). It must not wait for the machine lock: a CPU thread may hold
  * it while waiting for the renderer. NULL: the next machine_poll(). */
 extern void (*gpu3d_notify)(void);
+/* host_ns() when the renderer's thread last finished a queued job (it
+ * writes it before gpu3d_notify()); VSLOP_DEBUG=gpuflush measures the way
+ * back to the guest from it. Defined by the device. */
+extern volatile uint64_t gpu3d_ran_at;
 
 extern Gpu3dBackend *gpu3d_backend;    /* defined in dev_virtio_gpu.c; NULL = no 3D */
 /* src/host/host_gpu3d.c: registers the platform's backend if -gpu3d is on

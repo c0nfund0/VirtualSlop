@@ -44,7 +44,8 @@ enum {
 int g_vga_virtio = VGPU_DEFAULT;   /* -vga virtio */
 int g_gpu3d = 0;                  /* -gpu3d on */
 Gpu3dBackend *gpu3d_backend = NULL;  /* the platform's host 3D backend (host/host_gpu3d.h) */
-void (*gpu3d_notify)(void);           /* the platform's: queued 3D work has run (host/host_gpu3d.h) */
+void (*gpu3d_notify)(void);
+volatile uint64_t gpu3d_ran_at;           /* the platform's: queued 3D work has run (host/host_gpu3d.h) */
 struct vgpu_state vgpu;
 
 static uint32_t vg_u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -572,6 +573,19 @@ static uint32_t vgpu_cmd_transfer3d(VirtioDev *v, const uint8_t *q, int to_host)
     /* the bytes it moves: at most what is attached past offset (the
      * renderer checks the exact span against the backing it holds) */
     uint64_t est = w * h * d * 4, left = r->back_len - off;
+    if ((vg_u32(q + 4) & VGPU_FLAG_FENCE) && gpu3d_backend->transfer_async && gpu3d_backend->done && gpu3d_backend->wait) {
+        /* queued: the guest leaves the backing alone until the fence,
+         * whose answer waits for this job (vgpu_ctrl()) */
+        uint32_t job = gpu3d_backend->transfer_async(ctx, id, to_host, (uint32_t)x, (uint32_t)y, (uint32_t)z,
+                                                     (uint32_t)w, (uint32_t)h, (uint32_t)d, level, off, stride, lstride);
+        if (job) {
+            vgpu.async_last = job;
+            vgpu.work += est < left ? est : left;
+            vgpu.transfers++;
+            vgpu.xfer_async++;
+            return VGPU_RESP_OK_NODATA;
+        }   /* not queued: done now */
+    }
     int rc = gpu3d_backend->transfer(ctx, id, to_host, (uint32_t)x, (uint32_t)y, (uint32_t)z,
                                      (uint32_t)w, (uint32_t)h, (uint32_t)d, level, off, stride, lstride);
     vgpu.work += est < left ? est : left;
@@ -711,7 +725,15 @@ static void vgpu_held_flush(int all)
         pushed = 1;
     }
     if (vgpu.async_last && (int32_t)(ran - vgpu.async_last) >= 0) vgpu.async_last = 0;
-    if (pushed) virtq_kick_guest(&vgpu.v, 0);
+    if (pushed) {
+        virtq_kick_guest(&vgpu.v, 0);
+        uint64_t at = gpu3d_ran_at, now = host_ns();
+        if (at && now > at) {   /* gpuflush: from the job's end on the renderer's thread to the answer */
+            uint64_t b = now - at;
+            vgpu.bk_n++; vgpu.bk_ns += b;
+            if (b > vgpu.bk_max) vgpu.bk_max = b;
+        }
+    }
 }
 /* A reset or a snapshot load: what is queued has run; the held answers
  * belong to queues that are gone. */
@@ -861,18 +883,22 @@ void vgpu_poll(void)
     }
     static int dseen, don;
     static uint64_t dnext;
-    if (vgpu.fl_n && debug_on("gpuflush", &dseen, &don) && host_ns() >= dnext) {
+    if ((vgpu.fl_n || vgpu.bk_n) && debug_on("gpuflush", &dseen, &don) && host_ns() >= dnext) {
         uint32_t nres = 0;
         for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
         if (dnext) fprintf(stderr, "gpuflush: %llu read-backs to the window, %.2f ms on average, %.2f ms at most; "
                            "%llu scanout switches held for their pixels, %llu shown by the 100 ms fallback; "
-                           "resources %u of %u, 3D memory %llu of %llu MB\n",
-                           (unsigned long long)vgpu.fl_n, (double)vgpu.fl_ns / (double)vgpu.fl_n / 1e6,
+                           "resources %u of %u, 3D memory %llu of %llu MB; %llu transfers queued; "
+                           "%llu held answers back %.1f us after their job on average, %.1f at most\n",
+                           (unsigned long long)vgpu.fl_n, vgpu.fl_n ? (double)vgpu.fl_ns / (double)vgpu.fl_n / 1e6 : 0.0,
                            (double)vgpu.fl_max / 1e6, (unsigned long long)vgpu.so_held, (unsigned long long)vgpu.so_late,
                            nres, VGPU_MAX_RES, (unsigned long long)(vgpu.mem3d_used >> 20),
-                           (unsigned long long)(VGPU_MEM3D_BUDGET >> 20));
+                           (unsigned long long)(VGPU_MEM3D_BUDGET >> 20), (unsigned long long)vgpu.xfer_async,
+                           (unsigned long long)vgpu.bk_n, vgpu.bk_n ? (double)vgpu.bk_ns / (double)vgpu.bk_n / 1e3 : 0.0,
+                           (double)vgpu.bk_max / 1e3);
         dnext = host_ns() + 5000000000ULL;
-        vgpu.fl_n = vgpu.fl_ns = vgpu.fl_max = vgpu.so_held = vgpu.so_late = 0;
+        vgpu.fl_n = vgpu.fl_ns = vgpu.fl_max = vgpu.so_held = vgpu.so_late = vgpu.xfer_async = 0;
+        vgpu.bk_n = vgpu.bk_ns = vgpu.bk_max = 0;
     }   /* fenced answers whose work has run */
     if (!vgpu.more) return;
     for (int qi = 0; qi < 2; qi++)

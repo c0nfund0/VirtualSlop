@@ -40,6 +40,7 @@
  */
 #include "host/host_gpu3d.h"
 #include "core/log.h"
+#include "core/base.h"
 #include "core/sandbox.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -330,12 +331,35 @@ static int gl_cookie;                  /* virglrenderer wants a non-NULL cookie 
 #define GL_JOBS 64
 #define GL_ASYNC_BYTES (16u << 20)     /* queued command streams: at most this much waiting */
 typedef struct Call Call;
-typedef struct { void (*fn)(void *); Call *c; int async; uint32_t bytes; } GlJob;
+typedef struct { void (*fn)(void *); Call *c; int async; uint32_t bytes; uint64_t t_post; } GlJob;
 static GlJob gl_q[GL_JOBS];
 static void *gl_go, *gl_done;          /* host events: a job posted / run */
 static atom_t gl_posted, gl_ran;       /* the last job posted / run */
 static atom_t gl_failed;               /* a context whose queued stream the renderer refused */
 
+/* VSLOP_DEBUG=gpuflush: the queued jobs' time waiting for the renderer's
+ * thread and running there (ns), every 5 s; this thread's own counts */
+static struct { uint64_t n, wait, wait_max, run, run_max, next; } gl_tm;
+static void gl_time(const GlJob *j, uint64_t t0, uint64_t t1)
+{
+    static int seen, on;
+    if (!j->async || !debug_on("gpuflush", &seen, &on)) return;
+    uint64_t w = t0 > j->t_post ? t0 - j->t_post : 0, r = t1 - t0;
+    gl_tm.n++; gl_tm.wait += w; gl_tm.run += r;
+    if (w > gl_tm.wait_max) gl_tm.wait_max = w;
+    if (r > gl_tm.run_max) gl_tm.run_max = r;
+    if (t1 < gl_tm.next) return;
+    if (gl_tm.next)
+        fprintf(stderr, "gpu3d: %llu queued jobs: waited for the renderer %.1f us on average, %.1f at most; "
+                "ran %.1f us on average, %.1f at most\n", (unsigned long long)gl_tm.n,
+                (double)gl_tm.wait / (double)gl_tm.n / 1e3, (double)gl_tm.wait_max / 1e3,
+                (double)gl_tm.run / (double)gl_tm.n / 1e3, (double)gl_tm.run_max / 1e3);
+    uint64_t nx = t1 + 5000000000ULL;
+    memset(&gl_tm, 0, sizeof gl_tm);
+    gl_tm.next = nx;
+}
+static void do_submit(void *p);
+static void do_submit_async(void *p);
 static void gl_main(void *unused)
 {
     (void)unused;
@@ -344,7 +368,14 @@ static void gl_main(void *unused)
         ws_pump();
         uint32_t ran = (uint32_t)ATOM_LOAD(&gl_ran);
         if (ran == (uint32_t)ATOM_LOAD(&gl_posted)) {
-            if (gpu3d_backend) virgl_renderer_poll();   /* queries, fences: their results into guest memory */
+            /* Idle. vslop makes no virglrenderer fences (it holds the fenced
+             * answers itself), so for its GL contexts virgl_renderer_poll()
+             * only makes context 0 current and returns (virglrenderer 1.3:
+             * vrend_renderer_check_fences() checks queries only when one
+             * of its fences retired). Called here only, where a context
+             * switch costs nothing; not after every stream (each was one
+             * wglMakeCurrent more on the job's way, 2026-12-26). */
+            if (gpu3d_backend) virgl_renderer_poll();
             continue;
         }
         int any_async = 0;
@@ -355,10 +386,18 @@ static void gl_main(void *unused)
              * context was current last, with its state (on WHP: an index
              * buffer bound in a context that refused it - GL_INVALID_OPERATION
              * in glBindBuffer, the guest's context failed, a black login
-             * screen). Commands for a guest context switch to it themselves. */
-            if (gpu3d_backend) virgl_renderer_force_ctx_0();
+             * screen). A command stream switches to its guest context
+             * itself: context 0 first only cost one wglMakeCurrent more (each
+             * job made two or three; an empty fenced stream took 235-290 us
+             * on an RTX 3080, 2026-12-26). */
+            if (gpu3d_backend && j->fn != do_submit_async && j->fn != do_submit) virgl_renderer_force_ctx_0();
+            uint64_t t0 = host_ns();
+            GlJob jt = *j;            /* fn frees an async job's c; the slot is free after gl_ran */
             j->fn(j->c);
-            any_async |= j->async;
+            uint64_t t1 = host_ns();
+            gl_time(&jt, t0, t1);
+            if (jt.async) gpu3d_ran_at = t1;
+            any_async |= jt.async;
             ran++;
             ATOM_XCHG(&gl_ran, (long)ran);
             host_event_set(gl_done);
@@ -382,7 +421,7 @@ static uint32_t gl_post(void (*fn)(void *), Call *c, int async, uint32_t bytes)
         host_event_wait(gl_done, 100);
     }
     GlJob *j = &gl_q[n % GL_JOBS];
-    j->fn = fn; j->c = c; j->async = async; j->bytes = bytes;
+    j->fn = fn; j->c = c; j->async = async; j->bytes = bytes; j->t_post = host_ns();
     ATOM_XCHG(&gl_posted, (long)n);
     host_event_set(gl_go);
     return n;
@@ -543,11 +582,36 @@ static int be_transfer(uint32_t ctx_id, uint32_t res_id, int to_host,
     return c.rc;
 }
 
+/* A queued transfer (a fenced TRANSFER_TO/FROM_HOST_3D): the vCPU does not
+ * wait for the copy. A refusal cannot be answered any more; the first ones
+ * are said here (before, the guest got INVALID_PARAMETER, which Linux only
+ * logs). */
+static void do_transfer_async(void *p)
+{
+    Call *c = p;
+    do_transfer(c);
+    static unsigned said;
+    if (c->rc && said < 8)
+        fprintf(stderr, "vslop: gpu3d: the renderer refused a queued transfer %s resource %u (%d)%s\n",
+                c->n ? "to" : "from", c->b, c->rc, ++said == 8 ? "; no more of these" : "");
+    free(c);
+}
+static uint32_t be_transfer_async(uint32_t ctx_id, uint32_t res_id, int to_host,
+                                  uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                                  uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride)
+{
+    Call *c = (Call *)calloc(1, sizeof *c);
+    if (!c) return 0;
+    c->a = ctx_id; c->b = res_id; c->n = to_host ? 1u : 0u;
+    c->x = x; c->y = y; c->z = z; c->w = w; c->h = h; c->d = d;
+    c->level = level; c->off = offset; c->stride = stride; c->lstride = layer_stride;
+    return gl_post(do_transfer_async, c, 1, 0);
+}
+
 static void do_submit(void *p)
 {
     Call *c = p;
     c->rc = virgl_renderer_submit_cmd(c->q, (int)c->a, (int)(c->n / 4));
-    virgl_renderer_poll();
 }
 static int be_submit(uint32_t ctx_id, const void *cmds, uint32_t bytes)
 {
@@ -566,7 +630,6 @@ static void do_submit_async(void *p)
 {
     Call *c = p;
     if (virgl_renderer_submit_cmd(c->q, (int)c->a, (int)(c->n / 4))) ATOM_XCHG(&gl_failed, (long)c->a);
-    virgl_renderer_poll();
     free(c->q);
     free(c);
 }
@@ -647,7 +710,7 @@ static const Gpu3dBackend gpu3d_virgl = {
     be_res_attach, be_res_detach,
     be_ctx_attach_res, be_ctx_detach_res,
     be_transfer, be_submit, be_read_rect, be_res_io,
-    be_submit_async, be_done, be_wait, be_read_rect_async,
+    be_submit_async, be_done, be_wait, be_read_rect_async, be_transfer_async,
 };
 
 static void do_init(void *p)
