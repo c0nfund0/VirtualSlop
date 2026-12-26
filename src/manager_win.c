@@ -2718,7 +2718,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 const char *hk_val = hk_sel > 0 && hk_sel < UI_HOSTKEY_NDEFS ? ui_hostkey_defs[hk_sel].opt
                                    : hk_sel >= UI_HOSTKEY_NDEFS && *hk_keep ? hk_keep : NULL;
                 int pr_sel = (int)SendDlgItemMessageW(d, IDC_PRIORITY, CB_GETCURSEL, 0, 0);
-                char pr_keep[64] = "";   /* a value this manager does not know: kept as it was */
+                char pr_keep[MGR_PATH] = "";   /* a value this manager does not know: kept as it was, whole */
                 { const char *o = mgr_other_get(&v, "priority"); if (o) snprintf(pr_keep, sizeof pr_keep, "%s", o); }
                 const char *pr_val = pr_sel > 0 && pr_sel < PRIO_N ? prio_values[pr_sel]
                                    : pr_sel >= PRIO_N && *pr_keep ? pr_keep : NULL;
