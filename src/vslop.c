@@ -2828,6 +2828,23 @@ static void vp_thread_times(int vp, uint64_t *k, uint64_t *u)
     *k = ((uint64_t)kt.dwHighDateTime << 32) | kt.dwLowDateTime;
     *u = ((uint64_t)ut.dwHighDateTime << 32) | ut.dwLowDateTime;
 }
+/* A CPU's counters restart when WHP sets it up again (a guest reset, an AP
+ * started anew), and a thread's times when its thread is new: then a
+ * difference wraps to an impossible rate. Any counter or the clock gone
+ * backwards, or no time passed, means: take c as the new baseline, print
+ * nothing for this CPU. */
+static int vp_restarted(const struct VpLast *c, const struct VpLast *l)
+{
+    if (c->ns <= l->ns || c->tk < l->tk || c->tu < l->tu
+        || c->r.total100 < l->r.total100 || c->r.hv100 < l->r.hv100
+        || c->a.mmio < l->a.mmio || c->a.eoi < l->a.eoi || c->a.tpr < l->a.tpr
+        || c->a.ipi < l->a.ipi || c->a.selfipi < l->a.selfipi
+        || c->e.pf < l->e.pf || c->e.exc < l->e.exc || c->e.intr < l->e.intr)
+        return 1;
+    for (UINT32 k = 0; k < c->ni && k < 16; k++)
+        if (c->i.c[k].count < l->i.c[k].count || c->i.c[k].t100 < l->i.c[k].t100) return 1;
+    return 0;
+}
 static void vpstat_step(void)
 {
     static int seen, on;
@@ -2853,7 +2870,7 @@ static void vpstat_step(void)
         WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetEvents, &c.e, sizeof c.e, &got);
         vp_thread_times(vp, &c.tk, &c.tu);
         c.have = 1;
-        if (l->have) {
+        if (l->have && !vp_restarted(&c, l)) {
             double dt = (double)(c.ns - l->ns) / 1e9;           /* s */
             double ran = (double)(c.r.total100 - l->r.total100) / 1e7, hv = (double)(c.r.hv100 - l->r.hv100) / 1e7;
             char line[1400];
