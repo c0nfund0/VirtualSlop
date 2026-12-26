@@ -48,6 +48,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/cpu_prio.h"     /* -priority */
 #include "core/mmio_insn.h"     /* the device-access fast path */
 #include "core/exit_stats.h"    /* VSLOP_DEBUG=exits */
 #include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
@@ -1713,6 +1714,101 @@ static int whp_quick_io(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex, XsCpu *xc)
     return 1;
 }
 
+/* -priority (core/cpu_prio.h): only the threads that run guest CPUs are
+ * raised, each by itself as it starts (CPU 0's and the APs'; an AP's thread
+ * is made anew at every guest reset). The window, the 3D renderer and the
+ * file and disk helpers stay at normal priority. The timer thread (it
+ * kicks the CPUs for the PIT's and the NAT's timers, and sleeps 1 ms at a
+ * time) goes to above normal whenever the guest CPUs are raised: below
+ * them it would wait for a core while they spin, and the guest's timers
+ * with it. avrt.dll is loaded from System32 before the sandbox
+ * (cpu_prio_prepare(), from devices_setup()). */
+typedef HANDLE (WINAPI *AvSetMmFn)(LPCWSTR, LPDWORD);
+typedef BOOL (WINAPI *AvRevertFn)(HANDLE);
+static AvSetMmFn av_set;
+static AvRevertFn av_revert;
+static int prio_got = PRIO_NORMAL;   /* what the guest CPUs' threads get (auto resolved) */
+static int prio_lps;                 /* the host's logical processors (all groups) */
+static LONG prio_told;
+
+static void cpu_prio_prepare(void)
+{
+    /* looked up: MinGW declares GetActiveProcessorCount only for _WIN32_WINNT >= 0x0601 */
+    typedef DWORD (WINAPI *GapcFn)(WORD);
+    GapcFn gapc = (GapcFn)(void (*)(void))GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetActiveProcessorCount");
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    prio_lps = gapc ? (int)gapc(0xFFFF /* ALL_PROCESSOR_GROUPS */) : (int)si.dwNumberOfProcessors;
+    prio_got = cpu_prio_resolve(g_cpu_prio, g_ncpu, prio_lps);
+    if (prio_got == PRIO_MMCSS) {
+        HMODULE m = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        av_set = m ? (AvSetMmFn)(void (*)(void))GetProcAddress(m, "AvSetMmThreadCharacteristicsW") : NULL;
+        av_revert = m ? (AvRevertFn)(void (*)(void))GetProcAddress(m, "AvRevertMmThreadCharacteristics") : NULL;
+        if (!av_set || !av_revert) {
+            vlog(LOG_NOTE, "guest CPU threads: avrt.dll not available (error %lu): priority highest instead of mmcss",
+                 (unsigned long)GetLastError());
+            av_set = NULL; av_revert = NULL;
+            prio_got = PRIO_HIGHEST;
+        }
+    }
+    if (prio_got == PRIO_HIGH && !SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS)) {
+        vlog(LOG_NOTE, "guest CPU threads: the process's high priority class was refused (error %lu): normal",
+             (unsigned long)GetLastError());
+        prio_got = PRIO_NORMAL;
+    }
+}
+
+/* What "auto" meant, for the start-up line ("" when not auto). */
+static void prio_why(char *b, size_t n)
+{
+    b[0] = 0;
+    if (g_cpu_prio == PRIO_AUTO)
+        snprintf(b, n, " (auto: %d guest CPU%s, %d logical processors here)", g_ncpu, g_ncpu > 1 ? "s" : "", prio_lps);
+}
+
+/* In a guest CPU's thread, as it starts: its priority. Returns the MMCSS
+ * handle to give back at the end (prio_leave()), or NULL. */
+static HANDLE prio_enter(void)
+{
+    HANDLE av = NULL;
+    const char *got = NULL;
+    char why[96];
+    switch (prio_got) {
+    case PRIO_ABOVE:
+        got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) ? "above normal" : NULL;
+        break;
+    case PRIO_HIGHEST:
+        got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) ? "highest" : NULL;
+        break;
+    case PRIO_MMCSS: {
+        DWORD idx = 0;
+        av = av_set(L"Games", &idx);
+        if (av) { got = "mmcss (Games)"; break; }
+        DWORD e = GetLastError();
+        if (!InterlockedExchange(&prio_told, 1)) {
+            prio_why(why, sizeof why);
+            vlog(LOG_NOTE, "guest CPU threads: MMCSS refused the Games task (error %lu): priority highest instead%s",
+                 (unsigned long)e, why);
+        }
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        return NULL;
+    }
+    case PRIO_HIGH: got = "high (the whole process)"; break;
+    default: got = "normal"; break;
+    }
+    if (!InterlockedExchange(&prio_told, 1)) {
+        prio_why(why, sizeof why);
+        if (got) vlog(LOG_NOTE, "guest CPU threads: priority %s%s", got, why);
+        else vlog(LOG_NOTE, "guest CPU threads: priority %s refused (error %lu): normal%s",
+                  cpu_prio_name(prio_got), (unsigned long)GetLastError(), why);
+    }
+    return av;
+}
+static void prio_leave(HANDLE av)
+{
+    if (av && av_revert) av_revert(av);
+}
+
 /* Take the lock unless told to stop meanwhile (vm_destroy holds it then). */
 static int ap_lock(ApCpu *a)
 {
@@ -1722,9 +1818,8 @@ static int ap_lock(ApCpu *a)
     }
     return 1;
 }
-static DWORD WINAPI ap_thread(LPVOID arg)
+static DWORD ap_run(UINT32 vp)
 {
-    UINT32 vp = (UINT32)(uintptr_t)arg;
     ApCpu *a = &aps[vp];
     WHV_RUN_VP_EXIT_CONTEXT ex;
     while (!a->stop && !g_quit) {
@@ -1771,6 +1866,13 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         UNLOCK();
     }
     return 0;
+}
+static DWORD WINAPI ap_thread(LPVOID arg)
+{
+    HANDLE av = prio_enter();
+    DWORD r = ap_run((UINT32)(uintptr_t)arg);
+    prio_leave(av);
+    return r;
 }
 static void ap_start(int i)
 {
@@ -2573,9 +2675,8 @@ static void whp_bad_vp_state(UINT32 vp)
     whp_give_back(vp, m + 1);
 }
 
-static DWORD WINAPI vcpu_thread(LPVOID unused)
+static DWORD vcpu_run(void)
 {
-    (void)unused;
     static WHV_RUN_VP_EXIT_CONTEXT ex;
     static XsCpu xc0;
     xs_cpu_init(&xc0);
@@ -2666,6 +2767,14 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
     }
     UNLOCK();
     return 0;
+}
+static DWORD WINAPI vcpu_thread(LPVOID unused)
+{
+    (void)unused;
+    HANDLE av = prio_enter();   /* vslop_exit() inside ends the process: MMCSS lets go of it then */
+    DWORD r = vcpu_run();
+    prio_leave(av);
+    return r;
 }
 
 /* -------------------------------------------------------- timer thread */
@@ -2924,6 +3033,8 @@ static DWORD WINAPI timer_thread(LPVOID unused)
     (void)unused;
     timeBeginPeriod(1);
     timer_unthrottle();
+    if (prio_got != PRIO_NORMAL && prio_got != PRIO_HIGH)   /* -priority: not below the guest CPUs (see prio_enter()) */
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     int n = 0, n2 = 0;
     while (!g_quit) {
         Sleep(1);
@@ -4692,6 +4803,7 @@ static void devices_setup(void)
      * detaches devices that are already shared and otherwise prints the
      * manual steps. Sharing and installing are done from vslop-manager,
      * which is not sandboxed. */
+    cpu_prio_prepare();     /* -priority: avrt.dll from System32, the process's class (before the sandbox) */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
     host_record_begin();    /* -record FILE */
 }

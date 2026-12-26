@@ -73,6 +73,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/cpu_prio.h"     /* -priority: Windows only */
 #include "core/doorbell.h"     /* queue notifies through ioeventfd */
 #include "core/exit_stats.h"   /* VSLOP_DEBUG=exits */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
@@ -2563,6 +2564,8 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &kvm_plat);   /* vslop-manager's import */
     int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
     if (rc >= 0) return rc;
+    if (g_cpu_prio_given && g_cpu_prio != PRIO_NORMAL)   /* no new system calls for it (the seccomp list stays) */
+        vlog(LOG_NOTE, "-priority %s is Windows only: the guest CPUs' threads stay at normal priority", cpu_prio_name(g_cpu_prio));
     boot_setup();
     kvm_open();
     display_setup();

@@ -14,6 +14,7 @@
 #include "core/mem_pages.h"
 #include "core/vslop_snap.h"
 #include "core/cpu_hyperv.h"
+#include "core/cpu_prio.h"
 #include "core/capture.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
@@ -124,6 +125,13 @@ static int hyperv_option(int argc, char **argv, int *i)
     if (!hv_parse(v, &vm_opts.hyperv, &vm_opts.hyperv_named, err, sizeof err)) die("%s", err);
     return 1;
 }
+static int opt_priority(const char *v)
+{
+    int p = cpu_prio_parse(v);
+    if (p < 0) return 0;
+    g_cpu_prio = p; g_cpu_prio_given = 1;
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -158,6 +166,16 @@ const OptDef opts_machine[] = {
              "            guest. On by default (off with -noapic)\n")),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
+    OPT_V("-priority", opt_priority, "-priority: auto, normal, above, highest, mmcss or high",
+          WL("  -priority P  how the threads that run the guest CPUs compete with this\n"
+             "            computer's other programs (the window and helpers stay normal):\n"
+             "            normal; above, highest (thread priority); mmcss (the Multimedia Class\n"
+             "            Scheduler's Games task, else highest); high (the whole process, as\n"
+             "            start /high). auto (default): mmcss, or above when -smp is at least\n"
+             "            this computer's logical processors less one. At normal, a busy host\n"
+             "            (a browser download) took up to a quarter of the guest's CPU time\n",
+             "  -priority P  Windows only (auto, normal, above, highest, mmcss, high): here\n"
+             "            the guest CPUs' threads stay at normal priority (other values: a note)\n")),
     OPT_V("-mem-pages", opt_mem_pages, "-mem-pages: small, large or auto",
           WL("  -mem-pages small|large|auto  guest RAM in large (2 MB) pages, for big working\n"
              "            sets (fewer TLB misses). Needs the Windows right \"Lock pages in memory\"\n"
