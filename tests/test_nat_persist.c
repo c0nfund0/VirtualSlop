@@ -162,9 +162,100 @@ static void run(uint32_t ms)
 {
     for (uint32_t i = 0; i < ms; i++) { tp_now += 1000000ull; net_poll(); }
 }
+/* time passes on a platform that watches the sockets (net_watch_set()):
+ * a pass on the exit that brought the guest's frame, then only when
+ * net_next_at() is due (the fake socket has no news to wake anyone).
+ * The passes it took. */
+static int run_due(uint32_t ms)
+{
+    int passes = 1;
+    net_poll();
+    for (uint32_t i = 0; i < ms; i++) {
+        tp_now += 1000000ull;
+        uint64_t at = net_next_at();
+        if (at && tp_now >= at) { net_poll(); passes++; }
+    }
+    return passes;
+}
+static void tp_wake(void) { }
 
+/* The watching thread (src/vslop_kvm.c net_watch_thread()): a socket has
+ * news at tp_now. 1 = it woke CPU 0, which made its pass (net_poll()). */
+static int tp_kicks;
+static int tp_news(void)
+{
+    if (net_watch_news(tp_now)) return 0;
+    tp_kicks++;
+    net_poll();
+    return 1;
+}
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* Passes over the host sockets for the network's news (net_user.h
+ * NU_POLL_GAP): a token bucket, not a fixed gap. Before 2026-12-26 a pass
+ * came at most every 500 us, so a reply right after a pass waited up to
+ * one gap, and in a request-reply exchange one more for the request
+ * (vslbench64 net_udp_rtt ~1 ms on WHP). The fake socket always has data:
+ * a flood, as far as the NAT can tell. */
+static void tp_passes(void)
+{
+    ATOM_XCHG(&net_guest_turn_, 0);   /* no reply of the guest's pending */
+    tp_now += 10000000ull;            /* 10 ms quiet: both buckets full */
+    uint64_t p = nus.polls;
+    CHECK(tp_news() && nus.polls == p + 1, "news: no pass");
+    tp_now += 10000;                  /* 10 us later: more news */
+    CHECK(tp_news() && nus.polls == p + 2, "an isolated reply right after a pass waits (no pass in 10 us)");
+
+    /* a flood for 1 s: news every 2 us, and CPU 0 leaving the guest every
+     * 2 us too (its passes are what the network can make it do) */
+    tp_kicks = 0;
+    p = nus.polls;
+    int spin = 0, slept = 0;
+    uint64_t end = tp_now + 1000000000ull;
+    while (tp_now < end) {
+        tp_now += 2000;
+        uint64_t ns = net_watch_news(tp_now);
+        if (!ns) { tp_kicks++; net_poll(); continue; }
+        if (ns > NU_POLL_GAP) spin++;   /* (never asks to spin: ns > 0 here) */
+        slept++;
+        net_poll();   /* an exit of the guest's own, no news taken */
+    }
+    uint64_t most = NU_POLL_BURST + 1000000000ull / NU_POLL_GAP;
+    CHECK(nus.polls - p <= most, "flood: %llu passes in 1 s (at most %llu)",
+          (unsigned long long)(nus.polls - p), (unsigned long long)most);
+    CHECK(nus.polls - p >= most * 9 / 10, "flood: only %llu passes in 1 s (the bucket gives %llu)",
+          (unsigned long long)(nus.polls - p), (unsigned long long)most);
+    CHECK((uint64_t)tp_kicks <= most, "flood: CPU 0 woken %d times in 1 s", tp_kicks);
+    CHECK(slept > 0 && !spin, "flood: the watcher slept %d times, %d waits past a gap", slept, spin);
+
+    /* the guest's own frames, with the bucket empty: their pass at once,
+     * and the reply to one (news right after) too */
+    g_wnd = 65535;
+    uint64_t b = g_bytes;
+    seg(TH_ACK, g_wnd, 0);
+    p = nus.polls;
+    net_poll();
+    CHECK(nus.polls == p + 1 && g_bytes > b, "the guest's frame waits for the bucket (passes %llu, bytes %llu)",
+          (unsigned long long)(nus.polls - p), (unsigned long long)(g_bytes - b));
+    tp_now += 20000;
+    CHECK(tp_news() && nus.polls == p + 2, "the reply to the guest's frame waits for the bucket");
+    tp_now += 20000;
+    CHECK(!tp_news() && nus.polls == p + 2, "news nobody asked for passes an empty bucket");
+    /* news CPU 0 has no token for (its bucket spent by timers the
+     * watcher does not see): not lost, net_next_at() brings CPU 0 back
+     * when the token comes, no sooner (no spinning) */
+    tp_now += 10000000ull;
+    p = nus.polls;
+    for (int i = 0; i < 2 * NU_POLL_BURST; i++) { tp_now += 1000; ATOM_XCHG(&net_news_, 1); net_poll(); }
+    CHECK(nus.polls == p + NU_POLL_BURST, "CPU 0's bucket: %llu passes for %d news in 8 us",
+          (unsigned long long)(nus.polls - p), 2 * NU_POLL_BURST);
+    uint64_t at = net_next_at();
+    CHECK(at > tp_now && at <= tp_now + NU_POLL_GAP, "news held: next wake %lld ns away", (long long)(at - tp_now));
+    tp_now = at;
+    net_poll();
+    CHECK(nus.polls == p + NU_POLL_BURST + 1 && !ATOM_LOAD(&net_news_), "news held: no pass when its token came");
+}
 
 int main(void)
 {
@@ -232,6 +323,36 @@ int main(void)
     for (int i = 0; i < 20; i++) { seg(TH_ACK, g_wnd, 0); run(2); g_wnd = 65535; }
     CHECK(g_bytes > at_zero + 500000, "the download resumed: %llu bytes after the stall",
           (unsigned long long)(g_bytes - at_zero));
+    CHECK(!g_bad, "%d wrong bytes", g_bad);
+
+    /* The platform watches the sockets: no polling every millisecond with
+     * the connection open, and the timers still run (net_next_at()). */
+    CHECK(net_active(), "not watched: polled every millisecond while a connection is open");
+    net_watch_set(tp_wake);
+    CHECK(!net_active(), "watched: still asks to be polled every millisecond");
+    run_due(5);
+    seg(TH_ACK, g_wnd, 0);
+    uint64_t gp = nus.polls;
+    net_poll();
+    CHECK(nus.polls == gp + 1, "watched: no pass on the exit that brought a guest frame");
+    g_wnd = 20000;
+    seg(TH_ACK, g_wnd, 0);
+    run_due(5);
+    seg(TH_ACK, 0, 0);   /* the window closes; its update will be lost again */
+    uint64_t due_zero = g_bytes;
+    int due_probes = g_probes;
+    int passes = run_due(3000);
+    CHECK(g_bytes == due_zero, "nothing taken while the window is 0 (watched)");
+    CHECK(passes <= 20, "zero window, watched: %d passes in 3 s (the timers need about 6)", passes);
+    CHECK(g_probes - due_probes >= 3, "zero window, watched: %d probes in 3 s", g_probes - due_probes);
+    g_wnd = 65535;   /* reads again; the update lost: a probe finds it */
+    run_due(1000);
+    for (int i = 0; i < 20; i++) { seg(TH_ACK, g_wnd, 0); run_due(2); g_wnd = 65535; }
+    CHECK(g_bytes > due_zero + 500000, "watched: the download resumed: %llu bytes",
+          (unsigned long long)(g_bytes - due_zero));
+    tp_passes();
+    net_watch_lost();
+    CHECK(net_active(), "a socket not watched: polled every millisecond again");
     CHECK(!g_bad, "%d wrong bytes", g_bad);
 
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }

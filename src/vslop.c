@@ -446,7 +446,14 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
  * (RegisterWaitForSingleObject on its event); net_watch_thread() kicks
  * CPU 0 right then. Winsock signals FD_READ again only after the next
  * recv(), so a socket the NAT is not reading (the guest's side is full)
- * does not keep waking it, and the kicks are spaced by NU_POLL_GAP. */
+ * does not keep waking it, and the kicks come at once while the NAT's
+ * token bucket allows (net_watch_news(), net_user.h NU_POLL_GAP), then at
+ * its rate.
+ * With every socket watched, the timer thread no longer kicks CPU 0 every
+ * millisecond while connections are open (about 540 cancels a second on
+ * an idle DEV VM, 2026-12-26); it kicks when net_next_at() says one of the
+ * NAT's timers is due. A socket or ping that cannot be watched brings the
+ * 1 ms polling back (net_watch_lost()). */
 static HANDLE g_net_evt;      /* auto-reset; NULL: the timer thread's polling only */
 static HANDLE net_hrt;        /* high-resolution waitable timer (Windows 10 1803+), or NULL */
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
@@ -466,16 +473,19 @@ static DWORD WINAPI net_watch_thread(LPVOID unused)
     (void)unused;
     while (!g_quit) {
         if (WaitForSingleObject(g_net_evt, 200) != WAIT_OBJECT_0) continue;
-        uint64_t now = host_ns(), last = net_polled_at, age = now > last ? now - last : 0;
-        if (age < NU_POLL_GAP) net_sleep_ns(NU_POLL_GAP - age + 20000);   /* a pass now would return at once */
+        uint64_t ns;
+        while (!g_quit && (ns = net_watch_news(host_ns())) != 0) net_sleep_ns(ns);   /* a flood: the bucket's rate */
         kick();
     }
     return 0;
 }
 int host_net_init(void)
 {
+    static int done;   /* once for every card's NAT: one event, one watching thread */
+    if (done) return 1;
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return 0;
+    done = 1;
     /* looked up: MinGW declares it only for _WIN32_WINNT >= 0x0600 */
     typedef HANDLE (WINAPI *CreateWTEx)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
     HMODULE k = GetModuleHandleA("kernel32.dll");
@@ -483,12 +493,13 @@ int host_net_init(void)
     net_hrt = cw ? cw(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) : NULL;
     g_net_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
     if (g_net_evt && !CreateThread(NULL, 0, net_watch_thread, NULL, 0, NULL)) { CloseHandle(g_net_evt); g_net_evt = NULL; }
+    if (g_net_evt) net_watch_set(kick);
     return 1;
 }
 /* A new NAT socket signals g_net_evt from now on (closesocket() ends it). */
 static void net_watch(SOCKET s, long what)
 {
-    if (g_net_evt) WSAEventSelect(s, g_net_evt, what);   /* failure: the timer thread still polls it */
+    if (g_net_evt && WSAEventSelect(s, g_net_evt, what) != 0) net_watch_lost();   /* the timer thread polls again */
 }
 static struct sockaddr_in sin_of(uint32_t ip, uint16_t port)
 {
@@ -638,7 +649,8 @@ int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
         if (r || GetLastError() == ERROR_IO_PENDING) {
             ping_q[i].busy = 1;
             ping_q[i].wait = NULL;
-            if (g_net_evt) RegisterWaitForSingleObject(&ping_q[i].wait, ping_q[i].ev, ping_done, NULL, INFINITE, WT_EXECUTEONLYONCE);
+            if (g_net_evt && !RegisterWaitForSingleObject(&ping_q[i].wait, ping_q[i].ev, ping_done, NULL, INFINITE, WT_EXECUTEONLYONCE))
+                net_watch_lost();   /* this reply unheard: the timer thread polls again */
         }
         return 0;
     }
@@ -2918,8 +2930,8 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         /* The guest programs its own timer (the PIT); the vCPU thread
          * raises the interrupt, this thread only makes sure it gets control
          * when one is due. */
-        uint64_t at = timer_next_at();
-        if ((at && host_ns() >= at) || net_active() || ATOM_XCHG(&kick_later, 0)) kick();   /* -net user: poll its sockets every 1 ms */
+        uint64_t at = timer_next_at(), now = host_ns(), nat = net_next_at();
+        if ((at && now >= at) || (nat && now >= nat) || net_active() || ATOM_XCHG(&kick_later, 0)) kick();   /* net_user.h: a NAT timer, or polling */
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
         att_step();   /* -attach: the screen for a viewer */

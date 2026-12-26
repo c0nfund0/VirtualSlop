@@ -90,6 +90,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
   needs before it uses that timer as its clock
   (`src/core/cpu_timer.h`).
 
+### Changed
+- `-net user`: while connections are open, CPU 0 is no longer stopped
+  every millisecond to look at the NAT's sockets. A host thread watches
+  them (Windows: the events it already had; Linux: epoll) and wakes CPU 0
+  when one has news, and the NAT's own timers say when they are next due
+  (`net_next_at()`). An idle guest with open connections is left alone,
+  and a reply no longer waits for the next millisecond tick, nor for a
+  fixed 0.5 ms gap after the last look: the NAT's passes for what the
+  network sends now come from a token bucket (a burst of 4, then 2000 a
+  second), so an isolated reply is taken at once while a flood still
+  makes CPU 0 work no more than before. The guest's own frames, and the
+  news that follows a frame it sent (its reply), do not wait for the
+  bucket. Internal networks, bridged cards and bandwidth limits are still
+  polled every millisecond. On an AMD 7800X3D host (Windows, vslbench64)
+  the UDP round trip through the NAT fell from 1020 µs to 46 µs and the
+  receive rate rose from 180 to 335 Mbit/s; the send rate fell by about
+  12%.
+
 ## [0.6.1] - 2026-12-25
 
 ### Added
