@@ -114,7 +114,8 @@ window.VSLOP_STATUS = {
       "Import OVA/OVF appliances",
       "Run a command in the guest through the guest agent, only if the VM's settings allow it (deferred)",
       "A study of the Q35/PCIe chipset, for passthrough and hot-plug later",
-      "Fix Firefox's missing text with `-gpu3d on`"
+      "Fix Firefox's missing text with `-gpu3d on`",
+      "Snapshots with Hyper-V enlightenments on (`-hyperv`)"
     ]},
     { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [
       "Signed Windows programs and an installer",
