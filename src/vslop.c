@@ -4130,14 +4130,24 @@ static void headless_run(int bios)
 }
 
 /* ------------------------------------------------------------------ main */
+/* vslop.exe's own folder, UTF-8 (the manifest's process code page), or NULL */
+static const char *exe_dir(void)
+{
+    static char p[MAX_PATH * 3 + 32];
+    DWORD n = GetModuleFileNameA(NULL, p, MAX_PATH * 3);
+    if (!n || n >= MAX_PATH * 3) return NULL;
+    char *s = strrchr(p, '\\');
+    if (!s) return NULL;
+    *s = 0;
+    return p;
+}
 /* -guest-tools without FILE: vslop-tools.iso in vslop.exe's own folder. */
 static const char *guest_tools_default(void)
 {
-    static char p[MAX_PATH * 3 + 32];   /* UTF-8 (the manifest's process code page) */
-    DWORD n = GetModuleFileNameA(NULL, p, MAX_PATH * 3);
-    if (!n || n >= MAX_PATH * 3) return "vslop-tools.iso";
-    char *s = strrchr(p, '\\');
-    strcpy(s ? s + 1 : p, "vslop-tools.iso");
+    static char p[MAX_PATH * 3 + 32];
+    const char *d = exe_dir();
+    if (!d) return "vslop-tools.iso";
+    snprintf(p, sizeof p, "%s\\vslop-tools.iso", d);
     return p;
 }
 
@@ -4253,6 +4263,7 @@ static const OptPlat win_plat = {
     .tables = win_tables,
     .option = win_option,
     .guest_tools_default = guest_tools_default,
+    .exe_dir = exe_dir,
 };
 
 /* -kernel mode: guest serial output -> this console */

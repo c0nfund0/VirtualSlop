@@ -1850,15 +1850,25 @@ static void timeout_watchdog(void *arg)
 }
 
 /* ------------------------------------------------------------------ main */
+/* vslop's own folder, or NULL */
+static const char *exe_dir(void)
+{
+    static char p[4096 + 32];
+    ssize_t n = readlink("/proc/self/exe", p, 4096);
+    if (n <= 0 || n >= 4096) return NULL;
+    p[n] = 0;
+    char *s = strrchr(p, '/');
+    if (!s) return NULL;
+    *s = 0;
+    return p;
+}
 /* -guest-tools without FILE: vslop-tools.iso in vslop's own folder. */
 static const char *guest_tools_default(void)
 {
     static char p[4096 + 32];
-    ssize_t n = readlink("/proc/self/exe", p, 4096);
-    if (n <= 0 || n >= 4096) return "vslop-tools.iso";
-    p[n] = 0;
-    char *s = strrchr(p, '/');
-    strcpy(s ? s + 1 : p, "vslop-tools.iso");
+    const char *d = exe_dir();
+    if (!d) return "vslop-tools.iso";
+    snprintf(p, sizeof p, "%s/vslop-tools.iso", d);
     return p;
 }
 
@@ -1980,6 +1990,7 @@ static const OptPlat kvm_plat = {
     .tables = kvm_tables,
     .option = kvm_option,
     .guest_tools_default = guest_tools_default,
+    .exe_dir = exe_dir,
 };
 
 /* main()'s steps, in order. */

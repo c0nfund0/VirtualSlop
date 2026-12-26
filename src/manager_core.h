@@ -21,6 +21,7 @@
 
 #include "core/vslop_config.h"
 #include "manager_labels.h"   /* labels.cfg: the group and tags */
+#include "core/fw_bundled.h"    /* bios = bundled:NAME */
 #include <ctype.h>
 #include <stdint.h>
 
@@ -114,6 +115,13 @@ typedef struct {
     char ovmf[MGR_PATH];          /* where OVMF.fd is */
 } MgrSettings;
 
+/* bios / bios-vars-from = bundled:NAME (core/fw_bundled.h): defined with the
+ * paths below. mgr_fw_dir: the folder of the firmware vslop-manager comes
+ * with (its own); empty (tests, `vslop start`): bundled:NAME stays a word,
+ * which vslop itself resolves. */
+static char mgr_fw_dir[1024];
+static int mgr_fw_in(char *dst, size_t n, const char *val);
+static int mgr_fw_out(const char *path, char *out, size_t n);
 static int mgr_copy(char *dst, size_t n, const char *src)
 {
     size_t l = strlen(src);
@@ -710,7 +718,7 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
         ok = isdigit((unsigned char)val[0]) && !*end && v >= 1 && v <= 64;
         vm->cpus = (int)v;
     }
-    else if (!strcmp(key, "bios")) ok = mgr_copy(vm->bios, sizeof vm->bios, val);
+    else if (!strcmp(key, "bios")) ok = mgr_fw_in(vm->bios, sizeof vm->bios, val);
     else if (!strcmp(key, "hda")) ok = mgr_copy(vm->hda, sizeof vm->hda, val);
     else if (!strcmp(key, "cdrom")) ok = mgr_copy(vm->cdrom, sizeof vm->cdrom, val);
     else if (!strcmp(key, "boot")) ok = mgr_copy(vm->boot, sizeof vm->boot, val);
@@ -756,7 +764,8 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
         MgrOther *x = &vm->other[vm->nother];
         snprintf(x->key, sizeof x->key, "%s", key);
         x->has_val = val != NULL;
-        ok = mgr_copy(x->val, sizeof x->val, val ? val : "");
+        ok = !strcmp(key, "bios-vars-from") && val ? mgr_fw_in(x->val, sizeof x->val, val)
+                                                 : mgr_copy(x->val, sizeof x->val, val ? val : "");
         if (ok) vm->nother++;
     }
     if (!ok) { snprintf(err, errn, "line %d: bad or too long value for '%s'", line, key); return 0; }
@@ -837,7 +846,8 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
     if (vm->desc[0]) PUT("note", vm->desc);
     if (vm->ram_mb) { snprintf(num, sizeof num, "%u", vm->ram_mb); PUT("m", num); }
     if (vm->cpus) { snprintf(num, sizeof num, "%d", vm->cpus); PUT("smp", num); }
-    if (vm->bios[0]) PUT("bios", vm->bios);
+    char fwv[MGR_PATH];
+    if (vm->bios[0]) { if (!mgr_fw_out(vm->bios, fwv, sizeof fwv)) { ok = 0; snprintf(err, errn, "the firmware path is too long"); } PUT("bios", fwv); }
     if (vm->hda[0]) PUT("hda", vm->hda);
     if (vm->cdrom[0]) PUT("cdrom", vm->cdrom);
     for (int i = 0; i < vm->ndisk; i++) {
@@ -868,7 +878,12 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
         PUT("control", num);
     }
     for (int i = 0; i < vm->nshare; i++) PUT("share", vm->share[i]);
-    for (int i = 0; i < vm->nother; i++) PUT(vm->other[i].key, vm->other[i].has_val ? vm->other[i].val : NULL);
+    for (int i = 0; i < vm->nother; i++) {
+        if (vm->other[i].has_val && !strcmp(vm->other[i].key, "bios-vars-from")) {
+            if (!mgr_fw_out(vm->other[i].val, fwv, sizeof fwv)) { ok = 0; snprintf(err, errn, "the firmware path is too long"); }
+            PUT("bios-vars-from", fwv);
+        } else PUT(vm->other[i].key, vm->other[i].has_val ? vm->other[i].val : NULL);
+    }
 #undef PUT
     return ok;
 }
@@ -1159,6 +1174,45 @@ static int mgr_same_path(const char *a, const char *b)
         if (ca != cb) return 0;
         if (!ca) return 1;
     }
+}
+/* vm.cfg's value -> the path the manager works with: bundled:NAME is the
+ * file in mgr_fw_dir (when set); anything else as it is. */
+static int mgr_fw_in(char *dst, size_t n, const char *val)
+{
+    const char *nm = fw_bundled_of(val);
+    if (!nm || !fw_bundled_name(nm) || !mgr_fw_dir[0]) return mgr_copy(dst, n, val);
+    return mgr_join(mgr_fw_dir, nm, dst, n);
+}
+/* The path the manager works with -> vm.cfg's value: a firmware file vslop
+ * ships, in mgr_fw_dir, becomes bundled:NAME; anything else as it is. */
+static int mgr_fw_out(const char *path, char *out, size_t n)
+{
+    char d[MGR_PATH];
+    if (mgr_fw_dir[0] && mgr_path_abs(path)) {
+        mgr_dirname(path, d, sizeof d);
+        const char *base = path + strlen(d) + (path[strlen(d)] ? 1 : 0);
+        if (fw_bundled_name(base) && mgr_same_path(d, mgr_fw_dir)) {
+            int w = snprintf(out, n, FW_BUNDLED_PREFIX "%s", base);
+            return w > 0 && (size_t)w < n;
+        }
+    }
+    return mgr_copy(out, n, path);
+}
+/* An older manager wrote the bundled firmware's full path, inside the
+ * folder that vslop version was unpacked to; after an upgrade that folder
+ * may be gone. 1 (and *path changed to the file in mgr_fw_dir) when path is
+ * one of the shipped names, not already in mgr_fw_dir, and old_install says
+ * its folder held a vslop (or the file is gone): the caller saves vm.cfg,
+ * which then says bundled:NAME. */
+static int mgr_fw_migrate(char *path, size_t n, int old_install)
+{
+    char d[MGR_PATH], nw[MGR_PATH];
+    if (!mgr_fw_dir[0] || !mgr_path_abs(path)) return 0;
+    mgr_dirname(path, d, sizeof d);
+    const char *base = path + strlen(d) + (path[strlen(d)] ? 1 : 0);
+    if (!fw_bundled_name(base) || mgr_same_path(d, mgr_fw_dir) || !old_install) return 0;
+    if (!mgr_join(mgr_fw_dir, base, nw, sizeof nw)) return 0;
+    return mgr_copy(path, n, nw);
 }
 /* index in used[] (n absolute paths of running VMs' disks) of the one that is
  * disk too, or -1 */

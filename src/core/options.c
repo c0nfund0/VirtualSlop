@@ -6,6 +6,7 @@
 #include <string.h>
 #include <setjmp.h>
 #include "core/vslop_config.h"
+#include "core/fw_bundled.h"
 #include "core/kbd_layout.h"
 #include "core/machine.h"
 #include "core/vm_crash.h"
@@ -431,6 +432,33 @@ static int opt_try(const OptDef *o, int argc, char **argv, int *i)
     return 1;
 }
 
+/* -bios / -bios-vars-from bundled:NAME (core/fw_bundled.h): the file next to
+ * vslop, or in its firmware/ folder (the Linux tarball). Anything else is
+ * left as it is. */
+static void fw_bundled_fix(const char **v, const char *opt, const OptPlat *p)
+{
+    const char *n = fw_bundled_of(*v);
+    if (!n) return;
+    if (!fw_bundled_name(n)) die("%s %s: not a firmware file vslop comes with (bundled: takes %s)", opt, *v, FW_BUNDLED_NAMES);
+    const char *d = p->exe_dir ? p->exe_dir() : NULL;
+    if (!d) die("%s %s: cannot tell which folder vslop runs from; give the firmware file's path instead", opt, *v);
+#ifdef _WIN32
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    size_t need = strlen(d) + strlen(n) + 16;
+    char *f = (char *)malloc(need);
+    if (!f) die("out of memory");
+    for (int sub = 0; sub < 2; sub++) {
+        if (sub) snprintf(f, need, "%s%cfirmware%c%s", d, sep, sep, n);
+        else snprintf(f, need, "%s%c%s", d, sep, n);
+        FILE *t = fopen(f, "rb");
+        if (t) { fclose(t); *v = f; return; }   /* kept for the run */
+    }
+    die("%s %s: %s is not in %s nor in its firmware folder; it comes in vslop's download", opt, *v, n, d);
+}
+
 int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
 {
     char cfg_err[400];
@@ -477,6 +505,8 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (rc >= 0) return rc;
         if (!taken) { opts_usage(p); return 1; }
     }
+    fw_bundled_fix(&vm_opts.bios, "-bios", p);
+    fw_bundled_fix(&g_bios_vars_from, "-bios-vars-from", p);
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     opts_together();
     if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
