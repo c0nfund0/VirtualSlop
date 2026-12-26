@@ -256,6 +256,12 @@ static double t_post(const btest *t)
         ticks += post(32, 1);
         if (answer() != OK_NODATA) failed = 1;
         n++;
+        /* untimed: a fenced command answers once the stream has run, so the
+         * next submit finds the renderer idle (else this measures how fast
+         * the renderer works through a full queue, not the notify) */
+        hdr(CMD_DISPLAY_INFO, 1, 0);
+        post(24, 0);
+        if (answer() != OK_DISPLAY_INFO) failed = 1;
     }
     return n && !failed ? (double)ticks / (double)n * 1e9 / tsc_hz : na(reason());
 }
