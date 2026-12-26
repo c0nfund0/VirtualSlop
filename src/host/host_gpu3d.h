@@ -32,7 +32,10 @@
  *    reset that memory. This is the exception to "copy once" for 3D
  *    (SECURITY.md "3D GPU"); -profile secure refuses -gpu3d.
  * The device validates every id, box and length the guest sends before
- * calling; calls come one at a time (under the machine lock).
+ * calling; calls come one at a time (under the machine lock). Command
+ * streams can be queued (submit_async): the vCPU that sent them goes back
+ * to the guest while the host GPU works; the device answers the guest's
+ * fences only once what came before them has run.
  */
 #ifndef VSLOP_HOST_HOST_GPU3D_H
 #define VSLOP_HOST_HOST_GPU3D_H
@@ -72,7 +75,26 @@ typedef struct Gpu3dBackend {
     int  (*res_io)(uint32_t res_id, int write, uint32_t level, uint32_t x, uint32_t y, uint32_t z,
                    uint32_t w, uint32_t h, uint32_t d, uint32_t stride, uint32_t layer_stride,
                    void *buf, size_t len);   /* 0 = ok */
+    /* Optional (NULL: submit, which waits). The stream queued for the
+     * renderer and run later, in order with every other call, each of which
+     * waits for what was queued before it. cmds is malloc'd and the
+     * backend's from here (freed once run). Returns the job's number,
+     * which done() reaches when it has run; 0 = not queued (cmds freed). */
+    uint32_t (*submit_async)(uint32_t ctx_id, void *cmds, uint32_t bytes);
+    /* the number of the last job run; *failed_ctx: a context one of whose
+     * queued streams the renderer refused since the last call (0: none) */
+    uint32_t (*done)(uint32_t *failed_ctx);
+    void (*wait)(uint32_t job);            /* until job has run */
+    /* Optional: read_rect queued, into dst (the caller's, kept until
+     * done() reaches the returned job number); 0 = not queued. */
+    uint32_t (*read_rect_async)(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
 } Gpu3dBackend;
+
+/* Set by the platform, called by the renderer's thread when queued jobs
+ * have run (the device holds fenced answers until then: vgpu_poll() hands
+ * them back). It must not wait for the machine lock: a CPU thread may hold
+ * it while waiting for the renderer. NULL: the next machine_poll(). */
+extern void (*gpu3d_notify)(void);
 
 extern Gpu3dBackend *gpu3d_backend;    /* defined in dev_virtio_gpu.c; NULL = no 3D */
 /* src/host/host_gpu3d.c: registers the platform's backend if -gpu3d is on

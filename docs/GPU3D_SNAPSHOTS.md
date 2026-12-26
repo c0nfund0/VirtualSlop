@@ -76,10 +76,15 @@ resources back at save (seconds for a desktop's few hundred MB).
 
 ### Recording (src/dev/vgpu_replay.c)
 
-A module with no host calls, called by dev_virtio_gpu.c after a
+A module with no host calls, called by dev_virtio_gpu.c for every
 `SUBMIT_3D` the renderer accepted (the renderer answers 0 only when every
 command in the buffer ran without a context error: vrend_decode.c stops
-and fails at the first). It walks the same command headers vrend walks
+and fails at the first). With a backend that queues the streams
+(`submit_async`, the default), a stream is recorded when it is queued and
+the renderer's answer comes later: a refusal then breaks that context's
+record (`vgpu_async_check()`), so a snapshot of it is refused, as it is
+for a refusal seen at once. `vgpu_settle()` waits for every queued stream
+before a snapshot is saved. It walks the same command headers vrend walks
 (`len << 16 | obj_type << 8 | cmd`; a command running past the buffer is
 where vrend stops too) and per command:
 
