@@ -1216,10 +1216,15 @@ static void test_async(void)
     /* a screen flush of a 3D scanout: the read-back queued, shown when run
      * (the vCPU waited for the host GPU's frame here, 0.7-2 ms a flush) */
     CHECK(create3d_cmd(110, 2, 2, 2, 64, 32, 1, 1, 0, 1) == OK && scanout(0, 110, 0, 0, 64, 32) == OK, "a 3D scanout");
+    CHECK(vgpu.so_res != 110 && vgpu.so_next.res == 110,
+          "the switch held: the window keeps the old screen until the new one's pixels are read back");
     int dr[4];
-    (void)display_take_dirty(dr);
+    (void)display_take_dirty(dr);   /* what earlier parts left */
+    CHECK(flush3d(0, 110, 0, 0, 64, 32) == OK && vgpu.so_res != 110, "its flush queued: still the old screen");
     a_ran = a_posted;
     vgpu_poll();
+    CHECK(vgpu.so_res == 110 && !vgpu.so_next.res && display_take_dirty(dr) && dr[2] == 64 && dr[3] == 32,
+          "its read-back arrived: switched, the whole screen redrawn (so %u next %u dirty %d,%d-%d,%d)", vgpu.so_res, vgpu.so_next.res, dr[0], dr[1], dr[2], dr[3]);
     uint32_t posted = a_posted;
     CHECK(flush3d(0, 110, 8, 4, 16, 8) == OK && a_posted == posted + 1 && vgpu.pf_n == 1 && !display_take_dirty(dr),
           "flush: answered at once, the read-back queued, nothing shown yet");
@@ -1236,7 +1241,11 @@ static void test_async(void)
     vgpu_poll();
     CHECK(vgpu.pf_n == 0 && !display_take_dirty(dr), "dropped");
     for (int i = 0; i < 9; i++) (void)create3d_cmd(111, 2, 2, 2, 64, 32, 1, 1, 0, 1);
-    (void)scanout(0, 111, 0, 0, 64, 32);
+    /* a switch with no flush after it: shown after 100 ms anyway */
+    CHECK(scanout(0, 111, 0, 0, 64, 32) == OK && vgpu.so_next.res == 111, "held");
+    for (uint64_t t0 = host_ns(); host_ns() - t0 < 120000000ULL;) {}
+    vgpu_poll();
+    CHECK(vgpu.so_res == 111 && !vgpu.so_next.res, "no flush came: shown by the fallback");
     for (int i = 0; i < 9; i++) (void)flush3d(0, 111, 0, 0, 64, 32);
     CHECK(vgpu.pf_n == 8 && a_ran != a_posted, "the host GPU behind: at most 8 read-backs wait, the oldest waited for");
     vgpu_settle();

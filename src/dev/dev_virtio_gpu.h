@@ -196,8 +196,16 @@ struct vgpu_state {
     /* Screen read-backs queued by RESOURCE_FLUSH (read_rect_async), in
      * order: the pixels go to the resource's staging buffer and the screen
      * when the job has run (vgpu_poll()). res_id 0: the resource is gone. */
-    struct { uint32_t job, res_id, x, y, w, h; uint8_t *buf; } pf[8];
+    struct { uint32_t job, res_id, x, y, w, h; uint8_t *buf; uint64_t t; } pf[8];
     uint32_t pf_n;
+    /* A SET_SCANOUT to a 3D resource while read-backs are queued: the
+     * window goes on showing the old one until the new one's first
+     * read-back has arrived (else it shows that buffer's pixels from frames
+     * before: the old text, then the new - ghosting). so_* change then. */
+    struct { uint32_t res, x, y, w, h; uint64_t t; } so_next;
+    /* VSLOP_DEBUG=gpuflush: queued read-backs, their delay to the window
+     * (ns), switches held, switches by the fallback */
+    uint64_t fl_n, fl_ns, fl_max, so_held, so_late;
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);

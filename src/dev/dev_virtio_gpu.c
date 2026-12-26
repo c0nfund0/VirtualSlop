@@ -125,6 +125,7 @@ static void vgpu_detach(VgpuRes *r)
 void vgpu_free(VgpuRes *r)
 {
     for (uint32_t k = 0; k < vgpu.pf_n; k++) if (vgpu.pf[k].res_id == r->id) vgpu.pf[k].res_id = 0;   /* a read-back of it: not shown */
+    if (vgpu.so_next.res == r->id) vgpu.so_next.res = 0;   /* a held switch to it: gone with it */
     if (r->is3d) {   /* every context's record forgets it (vgpu_replay.h), and its attachments */
         uint32_t slot = (uint32_t)(r - vgpu.res);
         for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) {
@@ -285,6 +286,7 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
     uint32_t sid = vg_u32(q + 40), id = vg_u32(q + 44);
     if (sid != 0) return VGPU_RESP_ERR_INVALID_SCANOUT_ID;
     if (!id) {   /* scanout off: black, the size kept (vgpu_shown()) */
+        vgpu.so_next.res = 0;
         vgpu.so_res = 0;
         display_mark_dirty(0, 0, (int)(vgpu.so_w ? vgpu.so_w : vgpu.disp_w), (int)(vgpu.so_h ? vgpu.so_h : vgpu.disp_h));
         return VGPU_RESP_OK_NODATA;
@@ -302,9 +304,26 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
         if (!r->px) return VGPU_RESP_ERR_OUT_OF_MEMORY;
         vgpu.mem_used += bytes;
     }
+    if (r->is3d && gpu3d_backend && gpu3d_backend->read_rect_async && id != vgpu.so_res) {
+        /* shown once its pixels are here: its first read-back (vgpu_pf_done()) */
+        vgpu.so_next.res = id; vgpu.so_next.x = vg_u32(rc); vgpu.so_next.y = vg_u32(rc + 4);
+        vgpu.so_next.w = w; vgpu.so_next.h = h; vgpu.so_next.t = host_ns();
+        vgpu.so_held++;
+        return VGPU_RESP_OK_NODATA;
+    }
+    vgpu.so_next.res = 0;
     vgpu.so_res = id; vgpu.so_x = vg_u32(rc); vgpu.so_y = vg_u32(rc + 4); vgpu.so_w = w; vgpu.so_h = h;
     display_mark_dirty(0, 0, (int)w, (int)h);
     return VGPU_RESP_OK_NODATA;
+}
+/* The held SET_SCANOUT takes effect: the window shows that resource. */
+static void vgpu_so_apply(void)
+{
+    if (!vgpu.so_next.res) return;
+    vgpu.so_res = vgpu.so_next.res; vgpu.so_x = vgpu.so_next.x; vgpu.so_y = vgpu.so_next.y;
+    vgpu.so_w = vgpu.so_next.w; vgpu.so_h = vgpu.so_next.h;
+    vgpu.so_next.res = 0;
+    display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
 }
 
 /* Pixels read back from a 3D resource into its staging buffer, and the
@@ -331,8 +350,17 @@ static void vgpu_pf_done(uint32_t ran, int all)
     for (; k < vgpu.pf_n; k++) {
         if (!all && (int32_t)(ran - vgpu.pf[k].job) < 0) break;
         VgpuRes *r = vgpu.pf[k].res_id ? vgpu_find(vgpu.pf[k].res_id) : NULL;
-        if (r && r->px && vgpu.pf[k].x + vgpu.pf[k].w <= r->w && vgpu.pf[k].y + vgpu.pf[k].h <= r->h)
-            vgpu_flush_show(r, vgpu.pf[k].x, vgpu.pf[k].y, vgpu.pf[k].w, vgpu.pf[k].h, vgpu.pf[k].buf);
+        if (r && r->px && vgpu.pf[k].x + vgpu.pf[k].w <= r->w && vgpu.pf[k].y + vgpu.pf[k].h <= r->h) {
+            if (vgpu.so_next.res == r->id) {   /* its pixels first, then the window switches to it */
+                vgpu_flush_show(r, vgpu.pf[k].x, vgpu.pf[k].y, vgpu.pf[k].w, vgpu.pf[k].h, vgpu.pf[k].buf);
+                vgpu_so_apply();
+            } else {
+                vgpu_flush_show(r, vgpu.pf[k].x, vgpu.pf[k].y, vgpu.pf[k].w, vgpu.pf[k].h, vgpu.pf[k].buf);
+            }
+        }
+        uint64_t d = host_ns() - vgpu.pf[k].t;
+        vgpu.fl_n++; vgpu.fl_ns += d;
+        if (d > vgpu.fl_max) vgpu.fl_max = d;
         free(vgpu.pf[k].buf);
     }
     for (uint32_t i = k; i < vgpu.pf_n; i++) vgpu.pf[i - k] = vgpu.pf[i];
@@ -365,6 +393,7 @@ static uint32_t vgpu_cmd_flush(const uint8_t *q)
             vgpu.pf[vgpu.pf_n].x = (uint32_t)x; vgpu.pf[vgpu.pf_n].y = (uint32_t)y;
             vgpu.pf[vgpu.pf_n].w = (uint32_t)w; vgpu.pf[vgpu.pf_n].h = (uint32_t)h;
             vgpu.pf[vgpu.pf_n].buf = tmp;
+            vgpu.pf[vgpu.pf_n].t = host_ns();
             vgpu.pf_n++;
             vgpu.async_last = job;   /* a fence after it waits for it too */
             vgpu.work += w * h * 4;
@@ -680,11 +709,13 @@ static void vgpu_async_drop(void)
     vgpu.held_at = vgpu.held_n = 0;
     for (uint32_t k = 0; k < vgpu.pf_n; k++) free(vgpu.pf[k].buf);   /* run (waited for above): not shown */
     vgpu.pf_n = 0;
+    vgpu.so_next.res = 0;
 }
 void vgpu_settle(void)
 {
     LOCK();
     if (gpu3d_backend) vgpu_held_flush(1);
+    vgpu_so_apply();   /* the guest's scanout, as it asked, goes into the snapshot */
     UNLOCK();
 }
 
@@ -806,7 +837,21 @@ static void vgpu_notify(VirtioDev *v, int qi) { if (qi == 0 || qi == 1) vgpu_run
 /* From machine_poll(): the commands a long batch left. */
 void vgpu_poll(void)
 {
-    if ((vgpu.held_n || vgpu.async_last || vgpu.pf_n) && gpu3d_backend) vgpu_held_flush(0);   /* fenced answers, read-backs */   /* fenced answers whose work has run */
+    if ((vgpu.held_n || vgpu.async_last || vgpu.pf_n) && gpu3d_backend) vgpu_held_flush(0);   /* fenced answers, read-backs */
+    if (vgpu.so_next.res && host_ns() - vgpu.so_next.t > 100000000ULL) {   /* no flush of it came: shown anyway */
+        vgpu.so_late++;
+        vgpu_so_apply();
+    }
+    static int dseen, don;
+    static uint64_t dnext;
+    if (vgpu.fl_n && debug_on("gpuflush", &dseen, &don) && host_ns() >= dnext) {
+        if (dnext) fprintf(stderr, "gpuflush: %llu read-backs to the window, %.2f ms on average, %.2f ms at most; "
+                           "%llu scanout switches held for their pixels, %llu shown by the 100 ms fallback\n",
+                           (unsigned long long)vgpu.fl_n, (double)vgpu.fl_ns / (double)vgpu.fl_n / 1e6,
+                           (double)vgpu.fl_max / 1e6, (unsigned long long)vgpu.so_held, (unsigned long long)vgpu.so_late);
+        dnext = host_ns() + 5000000000ULL;
+        vgpu.fl_n = vgpu.fl_ns = vgpu.fl_max = vgpu.so_held = vgpu.so_late = 0;
+    }   /* fenced answers whose work has run */
     if (!vgpu.more) return;
     for (int qi = 0; qi < 2; qi++)
         if (vgpu.more & (1u << qi)) vgpu_run(&vgpu.v, qi);
