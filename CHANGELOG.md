@@ -15,7 +15,25 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
+  the hypervisor's own counters - how much of the time it ran, the
+  hypervisor's part, its thread's CPU time, each kind of intercept with
+  its rate and average cost, APIC and guest interrupt counts. A spinning
+  guest CPU showed 94-97% run time with the hypervisor at 1-2% on the
+  owner's Windows (docs/USAGE.md "Measuring exits").
+- Guest RAM kept in memory (Windows, normal pages): vslop asks Windows
+  for a working-set minimum of the guest's RAM, so an idle-looking VM is
+  not trimmed and paged back in page by page; it says how much it got
+  ("guest RAM: Windows keeps 3072 MB of it in memory" for a 3 GB guest).
+  A soft minimum: under memory pressure Windows may still page some out.
+- vslop-manager: Settings > General's debug traces have tick boxes for
+  `exits`, `vpcount` and `gpuflush`; before, those names were lost when
+  the settings were saved.
+
 ### Fixed
+- `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
+  at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
 - Windows 11 (24H2, 26H2) starts its installer on an Intel host without
   Hyper-V enlightenments. It used to stop right after "Press any key to
   boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
