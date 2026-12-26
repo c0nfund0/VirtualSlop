@@ -141,12 +141,16 @@ static int fz_transfer(uint32_t c, uint32_t r, int to_host, uint32_t x, uint32_t
 static int fz_submit(uint32_t c, const void *cmds, uint32_t bytes) { (void)c; return cmds && !(bytes & 3u) ? 0 : -1; }
 static int fz_read_rect(uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
 { (void)r; (void)x; (void)y; if (dst) memset(dst, 0x40, (size_t)w * h * 4); return 0; }
-/* a snapshot's read-back and upload: buf must hold the rows asked for */
+/* a snapshot's read-back and upload: buf must hold the rows asked for. As
+ * in virglrenderer, st is the bytes of one row of blocks and h is in
+ * pixels: a block-compressed format (4x4 blocks) has (h + 3) / 4 rows of
+ * st bytes, so only st * ceil(h / 4) <= ls <= len holds for every format
+ * (found by the fuzzer: a flipped bit in a VGP1 copy made a texture BC). */
 static int fz_res_io(uint32_t r, int write, uint32_t lvl, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h,
                      uint32_t d, uint32_t st, uint32_t ls, void *buf, size_t len)
 {
-    (void)r; (void)lvl; (void)x; (void)y; (void)z; (void)w; (void)ls;
-    if (!buf || !len || d != 1 || (uint64_t)st * h > len) abort();
+    (void)r; (void)lvl; (void)x; (void)y; (void)z; (void)w;
+    if (!buf || !len || d != 1 || ls > len || (uint64_t)st * ((h + 3) / 4) > ls) abort();
     volatile uint8_t *b = (volatile uint8_t *)buf;
     if (write) { uint8_t t = b[0]; t = b[len - 1]; (void)t; }
     else memset(buf, 0x3C, len);

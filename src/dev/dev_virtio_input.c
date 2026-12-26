@@ -4,9 +4,8 @@
 #include "dev/dev_virtio.h"
 #include "dev/dev_pci.h"
 #include "dev/i8042.h"
+#include "dev/dev_nvme.h"
 
-#define VIN_SLOT_KBD    0x10
-#define VIN_SLOT_TAB    0x11
 #define VIN_QSIZE       64
 #define VIN_CFG_LEN     136u         /* select, subsel, size, reserved[5], u[128] */
 enum { VQ_EVENT, VQ_STATUS, VIN_NQ };
@@ -334,7 +333,8 @@ void virtio_input_register(void)
     for (int i = 0; i < VIN_NDEV; i++) {
         Vin *d = &vin[i];
         VirtioDev *v = &d->v;
-        v->slot = i == VIN_KBD ? VIN_SLOT_KBD : VIN_SLOT_TAB;
+        /* the keyboard's 10h is NVMe's when it is there (dev_virtio_input.h) */
+        v->slot = i == VIN_TAB ? VIN_SLOT_TAB : nvme_present() ? VIN_SLOT_KBD_NVME : VIN_SLOT_KBD;
         v->virtio_id = 18;
         v->class_rev = 0x09800001u;                    /* input device, other */
         v->bar = 0;

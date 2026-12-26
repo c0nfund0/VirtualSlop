@@ -15,6 +15,105 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+- Windows 11 (24H2, 26H2) starts its installer on an Intel host without
+  Hyper-V enlightenments. It used to stop right after "Press any key to
+  boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
+  now says the APIC timer always runs (ARAT), which Windows 11 on Intel
+  needs before it uses that timer as its clock
+  (`src/core/cpu_timer.h`).
+
+## [0.6.1] - 2026-12-25
+
+### Added
+- Fewer and cheaper exits to vslop (Windows): port I/O on every CPU and
+  the common device memory accesses (MOV, MOVZX, MOVSX in 32- and 64-bit
+  code) are answered directly instead of through the hypervisor's
+  instruction emulator. `VSLOP_DEBUG=exits` shows what each kind of exit
+  costs; `VSLOP_DEBUG=nofast` turns the new paths off for comparison, and
+  `VSLOP_DEBUG=doorbells` tries virtio queue notifies that do not stop the
+  guest (WHP doorbells, KVM ioeventfd; an experiment, slower under KVM)
+  (docs/USAGE.md "Measuring exits").
+- x2APIC, on by default: the local APICs offer x2APIC mode, so a guest
+  that turns it on sends IPIs and ends interrupts through MSRs, which the
+  hypervisor answers more cheaply than memory-mapped APIC registers (IPIs
+  between CPUs 3-4 times faster in the benchmark OS on Windows).
+  vslop-manager's Settings, System, "x2APIC"; `-x2apic off` or
+  `x2apic = off` in vm.cfg turns it off. On a Windows without the mode
+  vslop falls back to xAPIC with a note; snapshots taken before load as
+  they did.
+- Port 80h writes and ACPI PM timer reads are answered without the device
+  lock and go straight back into the guest (`VSLOP_DEBUG=noquickio` turns
+  this off); `VSLOP_DEBUG=exits` now splits each exit's cost into vslop's
+  handler, the way back into the guest and the hypervisor's own time.
+- Windows: guest RAM in normal pages now starts on a 2 MB boundary, so the
+  hypervisor can map it with 2 MB entries (`VSLOP_DEBUG=noalign2m`: as
+  before).
+
+### Changed
+- The website and README: one feature list (with the version each feature
+  arrived in and Windows/Linux availability) and one roadmap on the
+  overview page, instead of per-feature test logs; progress.html points
+  there. The guide is brought up to 0.6 (3D, NVMe, adding disks while
+  running, bridged networking, speed limits).
+- Every page of the documentation checked against the code; the
+  comparison page has a 64-bit benchmark against VMware Workstation and
+  QEMU, the download sizes of each, and what vslop does that the others
+  do not.
+- vslop-manager's New VM makes the disk as a growing `disk.vdi` when the
+  library's drive has no sparse files (exFAT, FAT32: most USB disks), and
+  says so under the size; a sparse `disk.img` elsewhere, as before.
+  Settings > Create disk does the same. `vslop -create NAME.vdi MB` makes
+  a growing VDI image from the command line.
+
+### Fixed
+- A snapshot that cannot be taken at all (Hyper-V enlightenments on, a
+  device that cannot be saved) is refused at once from the VM window's
+  Machine menu, Save state and the control port's `snapshot take` /
+  `savestate`, instead of after pausing the guest first (a Windows 11
+  guest sat on the pause screen a long while before the refusal).
+- vslop-manager no longer freezes while a disk is made or resized: New
+  VM, Create disk and Size... run vslop on a worker thread behind a small
+  window with a bar and Cancel (which stops it and removes what was
+  begun). A 30 GB disk on an exFAT USB drive took minutes with the window
+  not drawing.
+- `-gpu3d on`: Firefox's GPU renderer (WebRender) drew no text in Linux
+  guests with Mesa's virgl driver (Ubuntu 22.04's Firefox, among others).
+  Its text shader picks a glyph's size with an integer select, which the
+  host's GL driver got as a float denormal and could flush to zero. The
+  3D renderer now keeps such selects in integers; the about:config
+  workarounds are no longer needed.
+- UEFI (OVMF) no longer places 64-bit PCI device memory above RAM (at
+  32 GB), outside the only window vslop's ACPI tables declare: guests had
+  to move those devices themselves (Linux: "can't claim; no compatible
+  bridge window"). OVMF is now told to keep them below 4 GB.
+- A 3D snapshot load (`-gpu3d on`) whose file holds a 2D resource the
+  renderer does not have made that resource in the renderer twice, counted
+  its memory twice and tried to upload 3D contents for it from no buffer
+  (found by fuzzing; a damaged or crafted snapshot file). Each resource is
+  now made once, and only the 3D part's resources get 3D contents.
+- NVMe (`-hd-bus nvme`) together with the virtio keyboard and tablet
+  (`-virtio-input`): both were PCI device 00:10.0, so the guest saw the
+  keyboard and no NVMe disk. With NVMe the virtio keyboard is now at
+  00:19.0; every other configuration keeps its PCI addresses. A machine snapshot taken with both does not load (it had
+  no working disk). vslop now stops with an error instead of ever putting
+  two devices at one PCI address.
+- Wrong texts: vslop-manager's network page said there are no bridged
+  networks (there are since 0.6, and internal networks since 0.4); the
+  Snapshots toolbar tip and the Take dialog said the VM must be powered
+  off (Take and Restore work while it runs, with its running state). The
+  VM window's Load snapshot... now says that only `-snapdir` snapshot files
+  lack the disks, and a Save snapshot of a VM started from its folder names
+  the live snapshot it took instead of a file that was never written.
+
+### Known issues
+- Windows 11's installer stops after "Press any key to boot from CD"
+  unless Hyper-V enlightenments are on (vslop-manager: Settings, System;
+  `-hyperv`); Windows 10 is not affected. Snapshots are not possible
+  while enlightenments are on. Being investigated.
+
+## [0.6.0] - 2026-12-24
+
 ### Added
 - Live snapshots while the guest uses 3D (`-gpu3d on`, for example GNOME
   through Mesa's virgl driver): the snapshot holds the guest's GL state and
@@ -71,6 +170,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   vslbench-host measures the same over 127.0.0.1 as the baseline.
 
 ### Fixed
+- The Linux guest agent and vslop no longer answer each other's hellos
+  in an endless loop (thousands of messages a second, most of a CPU in
+  the guest and work for vslop on the host, since 0.5.1). The agent now
+  answers only a hello that asks for one, and vslop answers a repeated
+  hello at most once a second, so guests still running the 0.5.1 agent
+  are calmed too; installing the new guest tools fixes it fully.
 - `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
   options hold, in "Extra options" or in "Start command" (`<hidden>`).
 - `-host-key win`: Windows+P (and every other Windows+key chord) did
@@ -1040,7 +1145,9 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1
+[0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
 [0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
 [0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35

@@ -1218,6 +1218,14 @@ static const char *mgr_other_get(const MgrVm *vm, const char *key)
     return NULL;
 }
 
+/* x2APIC: on unless vm.cfg says "x2apic = off" (also no/false/0, as
+ * vslop's config reader); no line, "x2apic" alone or "= on": on */
+static int mgr_x2apic_on(const MgrVm *vm)
+{
+    const char *x = mgr_other_get(vm, "x2apic");
+    return !x || !(!strcmp(x, "off") || !strcmp(x, "no") || !strcmp(x, "false") || !strcmp(x, "0"));
+}
+
 /* the sound card (vm.cfg "audio", alone or with a sink): on keeps a sink
  * the file already names (audio = wav:FILE), off removes the line */
 static int mgr_audio_set(MgrVm *vm, int on)

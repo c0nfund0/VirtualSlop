@@ -126,6 +126,7 @@ struct nvme_state {
 extern struct nvme_state nv;
 
 void nvme_register(void);
+int nvme_present(void);               /* this machine has the controller (-hd-bus nvme with a disk) */
 void nvme_poll(void);
 int nvme_busy(const char **why);       /* a snapshot must wait */
 void snap_save_nvme(SnapBuf *out);

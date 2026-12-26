@@ -1235,11 +1235,17 @@ Device status in one line each (Linux/KVM):
   read back) and loaded (made again, uploaded). Diagnostics
   `VSLOP_GPU3D_DEBUG`, `VSLOP_GPU3D_SHADERS`. Manager: Settings >
   Display "3D acceleration". Tests: `tests/test_virtio_gpu.c` (315
-  checks, 248 under TSan), fuzz `virtio_gpu`. **Open:** Firefox's
-  WebRender draws no text (glyphs with subpixel positioning; the text
-  shader's integer decode verified on the driver, the cause not found;
-  workaround `gfx.text.subpixel-position.force-disabled`); AMD/NVIDIA
-  hosts never tried; a snapshot with 3D on never run on WHP.
+  checks, 248 under TSan), fuzz `virtio_gpu`. Firefox's WebRender
+  drew no text (2026-12-24, fixed): its packed subpixel glyphs take a
+  slot count from "c ? 16 : 4", TGSI UCMP; vrend wrote the constants as
+  uintBitsToFloat(uvec4(16U)), denormal floats the UHD 620's Windows
+  driver (and Mesa's virgl) flush to zero at compile time, so the shader
+  divided by 0. tools/patch_virgl.py patch 1 (both virglrenderer builds)
+  selects integer bits; tests/test_gpu3d_snap.c checks picture and GLSL.
+  Reproduced with snap Firefox 158 in the DEV guest (Ubuntu 22.04 on the
+  owner's vslop) and a small GL program; the fixed build's Windows run is
+  the owner's. **Open:** AMD/NVIDIA hosts never tried; a snapshot with 3D
+  on never run on WHP.
 - SMBIOS (`src/dev/dev_smbios.c`, 2026-12-17): types 0 (built-in BIOS only;
   OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
   package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for

@@ -770,9 +770,11 @@ static void nv_pci_add(void)
     bus_move_mmio(nv.mmio, 1, 0);
 }
 
+int nvme_present(void) { return hd.present && hd_bus() == HD_BUS_NVME; }
+
 void nvme_register(void)
 {
-    if (!hd.present || hd_bus() != HD_BUS_NVME) return;
+    if (!nvme_present()) return;
     nv.disk = &hd;
     nv.mmio = bus_add_mmio(1, 0, nv_mmio_rd, nv_mmio_wr, NULL);
     disk_hold_register(nv_retry);

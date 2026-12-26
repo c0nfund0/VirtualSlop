@@ -145,8 +145,7 @@ once the bench has run: saving the named registers is the likely next step.
 ## Bench experiment
 
 Needs the owner's Windows host, a Windows 11 VM in vslop-manager's library
-with the guest agent installed (its `vslop-agent` service), and a build
-of this branch (`vslop.exe`).
+with the guest agent installed (`vslop-agent.exe`, started at logon), and `vslop.exe` 0.4 or later.
 
 1. Capability check (no guest):
    `vslop.exe -hyperv relaxed,vpindex,time,synic,stimer,frequencies -fda build\bootdemo.img`

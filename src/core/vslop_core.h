@@ -72,6 +72,7 @@
 #include "ctl/agent.h"
 #include "core/cpu_nested.h"
 #include "core/cpu_pmu.h"
+#include "core/cpu_timer.h"
 #include "core/cpu_topo.h"
 #include "core/vslop_config.h"
 #include "core/sandbox.h"

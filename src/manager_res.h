@@ -108,6 +108,7 @@
 #define IDC_MENU_ALWAYS 1243
 #define IDC_RTC_LOCAL   1244   /* System: rtc = local */
 #define IDC_HYPERV      1245   /* System: hyperv = on (or the list vm.cfg had) */
+#define IDC_X2APIC      1248   /* System: x2APIC, on by default; unticked: x2apic = off */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251
@@ -274,3 +275,9 @@
 #define IDC_CMD_NOTE    1994
 #define IDC_CMD_COPY    1995
 #define IDC_CMD_INTRO   1996
+/* 0.6.1: vslop.exe commands off the UI thread (manager_job_win.h), New VM's
+ * note on a drive without sparse files */
+#define IDD_JOB         118
+#define IDC_JOB_TEXT    1997
+#define IDC_JOB_BAR     1998
+#define IDC_DISK_SPARSE 1999

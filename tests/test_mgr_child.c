@@ -3,7 +3,8 @@
  * Stand-in for vslop.exe in vslop-manager.exe --selftest (tests/test_manager.sh):
  * prints what it was started with - each argument as Windows parsed it, the
  * working directory, VSLOP_DEBUG - in UTF-8 on stdout (console.log), and acts:
- *   -create FILE MB   make FILE (a few bytes), like vslop -create
+ *   -create FILE MB   make FILE (a few bytes), like vslop -create; with
+ *                     VSLOP_TEST_SLOW_CREATE set, then wait 30 s (Cancel)
  *   --window          open a window and wait (20 s at most) for WM_CLOSE
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
@@ -99,6 +100,8 @@ int wmain(int argc, wchar_t **argv)
         WriteFile(f, "disk", 4, &w, NULL);
         CloseHandle(f);
         printf("created (%ls MB)\n", argv[3]);
+        fflush(stdout);
+        if (GetEnvironmentVariableW(L"VSLOP_TEST_SLOW_CREATE", NULL, 0)) Sleep(30000);   /* a slow drive: the manager's Cancel stops it */
         return 0;
     }
     for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--off-on-shutdown")) off_on_shutdown = 1;

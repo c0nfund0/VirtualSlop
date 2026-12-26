@@ -141,7 +141,8 @@ The guest must not be told about hardware that is not there, so both
 platforms hide the host hypervisor's own guest interface (KVM's, Hyper-V's)
 in CPUID for every guest, and the local APIC with `-noapic`. CPUID/MSR
 policy shared by both: `src/core/cpu_topo.h`, `cpu_pmu.h` (no PMU),
-`cpu_nested.h` (`-nested`).
+`cpu_timer.h` (ARAT, which Windows 11 needs on Intel), `cpu_nested.h`
+(`-nested`).
 
 ## Devices
 Each in its own module under `src/dev/`, registered from
@@ -185,7 +186,11 @@ In their own files:
   00:04.0) behind the user-mode NAT (`src/net/`), xHCI with a HID tablet
   and keyboard (`dev_xhci.c`, `usb_hid.c`; `-usb`, 00:05.0), virtio-serial
   for the guest agent (`dev_virtio_serial.c`, `-agent`, 00:06.0), virtio-fs
-  shares (`dev_virtiofs.c`, `-share`, 08h-0Fh), all virtio ones over
+  shares (`dev_virtiofs.c`, `-share`, 08h-0Fh), virtio-blk (`dev_virtio_blk.c`,
+  00:07.0 for the boot disk, 12h-14h for `-drive` extras), NVMe
+  (`dev_nvme.c`, `-hd-bus nvme`, 00:10.0), virtio-input (`-virtio-input`,
+  10h-11h), virtio-rng (`-rng`, 00:18.0), HD Audio (`dev_hda.c`, `-audio`,
+  00:1B.0), further network cards from 00:15.0 up; the virtio ones over
   `dev_virtio.c` (virtio 1.x PCI transport).
 - Platform: power management, PM timer and the ACPI power button
   (`dev_pm.c`), fw_cfg (`dev_fwcfg.c`), SMBIOS (`dev_smbios.c`), the

@@ -8,8 +8,9 @@
 #     MD5 survives umount/mount and matches on the host; fstrim after
 #     deleting it frees the space in the image file on the host drive; a
 #     blkdiscard'ed range reads zeros.
-#  2. The same file system test on a VDI (qemu-img's); after vslop -compact
-#     qemu-img checks it.
+#  2. The same file system test on a VDI (made by vslop -create v.vdi, as
+#     vslop-manager makes on a drive without sparse files); after vslop
+#     -compact qemu-img checks it.
 #  3. Host drive "full" (RLIMIT_FSIZE as tests/test_disk_safety_linux.sh):
 #     the guest's 16 MB write at 40 MB pauses the machine (`stat`), it
 #     resumes by itself once the limit is lifted, no guest I/O error, MD5
@@ -102,11 +103,11 @@ else
 fi
 rm -f $W/t.raw
 if command -v qemu-img >/dev/null; then
-    qemu-img create -q -f vdi $W/v.vdi 256M
+    build/vslop -create $W/v.vdi 256 >$W/create.log 2>&1 || { cat $W/create.log; echo "FAIL: vslop -create v.vdi"; exit 1; }
     if boot $W/fs-vdi.log fs-done-42 -hd-bus virtio -hda $W/v.vdi -keys "$FSKEYS" && fs_check vdi $W/v.vdi $W/fs-vdi.log &&
        build/vslop -compact $W/v.vdi >$W/compact.log 2>&1 && qemu-img check -q -f vdi $W/v.vdi; then
         # (qemu-img check before -compact counts the slots TRIM freed as a mismatch: as in test_disk_safety_linux.sh)
-        PASSES="$PASSES VDI: the same, -compact, qemu-img check clean;"
+        PASSES="$PASSES VDI from vslop -create: the same, -compact, qemu-img check clean;"
     else
         echo "FAIL: file system on a VDI (log $W/fs-vdi.log)"; grep -a 'fs-ok\|fstrim\|ioerr\|/mnt/f' $W/fs-vdi.log | head
         FAILS=$((FAILS + 1))

@@ -12,6 +12,16 @@
  *   01.1  8086:7010  IDE controller (PIIX3), legacy ports, bus-master DMA
  *   01.3  8086:7113  power management (PIIX4), ACPI registers (dev_pm.h)
  *
+ * The device modules' numbers, each taken by one device in any
+ * configuration (pci_fn_new() dies on a second function at one address):
+ * 02 display (VGA or virtio-gpu), 03 AHCI, 04 network card 0 (virtio-net
+ * or e1000e), 05 xHCI, 06 virtio-serial, 07 virtio-blk (-hda),
+ * 08-0F virtiofs shares (VFS_MAX_SHARES), 10 NVMe or else the virtio
+ * keyboard, 11 virtio tablet, 12-14 -drive's virtio-blk disks
+ * (DRIVE_VBLK_SLOT0, DRIVE_VIRTIO_MAX), 15-17 network cards 1-3
+ * (NET_SLOT0 + card, NET_CARDS), 18 virtio-rng, 19 the virtio keyboard
+ * when NVMe has 10, 1B HD Audio. Free: 1A, 1C-1F.
+ *
  * Each function has a 256-byte configuration space and a per-byte mask of
  * which bits the guest may change; base address registers report their size
  * the standard way (write all ones, read back the mask). Port CF9h is the

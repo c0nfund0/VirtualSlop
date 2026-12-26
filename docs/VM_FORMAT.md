@@ -102,19 +102,21 @@ them.
 | `vnc` | `[ADDR:]PORT[,password=FILE]` | A VNC server on the VM's screen (`-vnc`; 127.0.0.1 unless an address and a password are both given). |
 | `usb-device` | `VID:PID[,serial=S][,server=127.0.0.1[:PORT]]` | A USB device of this computer, shared by usbipd-win (Windows) or usbipd (Linux), named by what it is rather than by the port it is plugged into. VID and PID are 4 hex digits each; the serial (printable ASCII without space, `,` `=` `"` `\` `&`, at most 63) picks one of two identical devices. The server must be this computer (default 127.0.0.1:3240). vslop-manager and `vslop start NAME` look the device up at each start and pass its current bus ID as `-usbdev`; one that is not plugged in, not shared, or matches more than one device is left out with a note. `vslop -config vm.cfg` alone ignores these lines. |
 | `usbdev` | `[usbip:HOST[:PORT],busid=]ID` | vslop's own `-usbdev`: the device on bus ID `ID` (it changes when the device moves to another port), on any USB/IP server the owner names. |
+| `hda`, `cdrom`, `fda`, `hd-bus`, `ahci`, `ide` | as on the command line | Format 1's way to name the boot disk and CD; still read. |
 
 At most 4 `usb-device` and `usbdev` lines together (vslop attaches up to 4
 host USB devices; docs/USB_PASSTHROUGH.md). A VirtualBox import turns each
 active USB device filter that names one exact vendor and product ID (and
 optionally a serial) into a `usb-device` line.
-| `hda`, `cdrom`, `fda`, `hd-bus`, `ahci`, `ide` | as on the command line | Format 1's way to name the boot disk and CD; still read. |
 
 ### Everything else
 
 Every other key is the command-line option of the same name: `m`, `smp`,
 `bios`, `bios-vars`, `bios-vars-from`, `tpm`, `usb`, `nested`, `hyperv`, `kbd`,
 `rtc`, `vga`, `boot`, `audio`, `agent`, `rng`, `virtio-input`, `profile`,
-`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3), ...
+`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3),
+`x2apic` (0.7: on by default; the manager writes `x2apic = off` only when
+its x2APIC box is unticked, so a vm.cfg without the line means on), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -156,7 +158,7 @@ starts in vslop 0.5 and loads in manager 0.5 exactly as before
 
 `vslop -snapshot VM take` (docs/USAGE.md "Disk snapshots") writes
 `snapshots.cfg` next to vm.cfg; vm.cfg itself never changes. The same
-lexer reads it, with larger limits (512 KB, 8192 lines). It is written
+lexer reads it, with larger limits (512 KB, 8192 settings). It is written
 whole to a new file and renamed over the old one, so it is either the old
 or the new list. vslop writes it; do not edit it by hand (vslop checks it
 in full and refuses a damaged one).
@@ -279,7 +281,7 @@ vslop-manager:
   (as `sandbox` is), never refused. A file in a format above what it
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
-  `hyperv`, `mem-pages`, `virtio-blk-empty`, `nofast`, `gditext`,
+  `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
   `accel`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
@@ -300,8 +302,7 @@ the intended refusal), new optional sections, new files in the folder
 programs need not read goes into a file of its own, never a new vm.cfg
 or manager.cfg key).
 
-`tests/test_compat.sh` holds vslop to this: it loads what vslop 0.2 and
-0.3 wrote (`tests/compat/0.2/`, `tests/compat/0.3/`, written by those
+`tests/test_compat.sh` holds vslop to this: it loads what each release from 0.2 to 0.6 wrote (`tests/compat/0.2/` to `tests/compat/0.6/`, written by those
 releases with `tests/compat/make_fixtures.sh`): vm.cfg from each preset,
 machine snapshots, a disk snapshot tree with differencing VDIs and a live
 snapshot, a TPM state, a UEFI variable store. Each release adds its own
@@ -331,7 +332,10 @@ fixtures.
   live snapshot's, through snapshots.cfg), and do not move between KVM
   and WHP. A snapshot saved by vslop 0.2 is refused on a machine with a
   virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save
-  them).
+  them). x2APIC (on by default since 0.7) is the one option that may
+  differ: a snapshot from before 0.7 (CPUs in xAPIC mode) loads with it on
+  or off, but one taken with a CPU in x2APIC mode needs it on (refused
+  with x2APIC off, naming the setting).
 - **TPM and UEFI files** have no vslop header, so vslop cannot say which
   vslop wrote them. A UEFI store fits only a firmware build with the
   same store size (OVMF's 2 MB and 4 MB builds differ).

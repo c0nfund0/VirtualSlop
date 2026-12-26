@@ -542,6 +542,15 @@ static void test_agent(void)
     GMsg *h = gm_find(AGP_HELLO);
     CHECK(h && h->len >= 8 && agp_g16(h->b) == AGP_VERSION && agp_g32(h->b + 4) == AGP_CAP_ALL, "host hello with all caps");
 
+    /* a guest that answers every hello (the 0.5.1 Linux agent) must not get
+     * one answer per hello: that was a loop of thousands a second */
+    gm_clear();
+    for (int i = 0; i < 50; i++) hello(AGP_CAP_ALL);
+    int hn = 0;
+    for (int i = 0; i < ngm; i++) hn += gm[i].type == AGP_HELLO;
+    CHECK(hn <= 1, "50 repeated hellos at once: at most one answer (got %d)", hn);
+    CHECK(agent_connected(), "still connected after repeated hellos");
+
     /* clipboard from the guest */
     msg_write(AGP_CLIP_TEXT, "guest text \xc3\xa4", 13);
     pump(1);

@@ -339,7 +339,7 @@ static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[]
     { 0, 0, NULL, NULL },
     { IDC_SETTINGS, IC_SETTINGS, L"Settings", L"Change the selected VM's hardware and options" },
     { IDC_SERVICE, IC_SERVICE, L"Service", L"Run the VM as a Windows service, without anyone logged in" },
-    { IDC_SNAPS, IC_SNAP, L"Snapshots", L"Take, restore and delete snapshots of the VM's disks (VM powered off)" },
+    { IDC_SNAPS, IC_SNAP, L"Snapshots", L"Take, restore and delete snapshots of the VM's disks; while it runs, Take and Restore include its running state" },
     { 0, 0, NULL, NULL },
     { IDC_START, IC_START, L"Start", L"Start the selected VM (Enter, double-click)" },
     { IDC_PAUSE, IC_PAUSE, L"Pause", L"Pause the running VM (its CPUs stop, nothing is lost); again to resume" },
@@ -784,7 +784,7 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_DBG_KEYS, PG_GENERAL }, { IDC_DBG_INTR, PG_GENERAL }, { IDC_DBG_AHCI, PG_GENERAL }, { IDC_DBG_XHCI, PG_GENERAL },
     { IDC_EXTRA, PG_GENERAL },
     { IDC_RAM, PG_SYSTEM }, { IDC_CPUS, PG_SYSTEM }, { IDC_FIRMWARE, PG_SYSTEM }, { IDC_OVMF, PG_SYSTEM }, { IDC_OVMF_BROWSE, PG_SYSTEM },
-    { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM }, { IDC_HYPERV, PG_SYSTEM },
+    { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM }, { IDC_HYPERV, PG_SYSTEM }, { IDC_X2APIC, PG_SYSTEM },
     { IDC_VGA, PG_DISPLAY }, { IDC_GPU3D, PG_DISPLAY }, { IDC_USB, PG_DISPLAY }, { IDC_VINPUT, PG_DISPLAY },
     { IDC_DISKS, PG_STORAGE }, { IDC_DISK_ADD, PG_STORAGE }, { IDC_DISK_CREATE, PG_STORAGE }, { IDC_CD_ADD, PG_STORAGE },
     { IDC_DISK_EDIT, PG_STORAGE }, { IDC_DISK_SIZE, PG_STORAGE }, { IDC_DISK_REMOVE, PG_STORAGE }, { IDC_HDBUS, PG_STORAGE }, { IDC_TOOLS, PG_STORAGE },
@@ -963,7 +963,7 @@ static void ui_drives_store(MgrVm *v)
 }
 
 /* the disk dialog: mode 0 a disk file, 1 a CD image, 2 create a new disk */
-typedef struct { int mode, role, hdbus; MgrDisk d; unsigned gb; HWND owner_dlg; const char *vmdir8; } UiDiskEdit;
+typedef struct { int mode, role, hdbus; MgrDisk d; unsigned gb; HWND owner_dlg; const char *vmdir8; const char *create_help; } UiDiskEdit;
 static const char *const ui_bus_values[4] = { "", "ide", "ahci", "virtio" };
 static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -994,7 +994,7 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         ShowWindow(GetDlgItem(d, IDC_DSK_SIZE), e->mode == 2 ? SW_SHOW : SW_HIDE);
         ShowWindow(GetDlgItem(d, IDC_DSK_SIZE_L), e->mode == 2 ? SW_SHOW : SW_HIDE);
         SetDlgItemInt(d, IDC_DSK_SIZE, e->gb ? e->gb : 32, FALSE);
-        set_text8(d, IDC_DSK_HELP, e->mode == 2 ? "A sparse raw image in the VM's folder: it grows as the guest writes." :
+        set_text8(d, IDC_DSK_HELP, e->mode == 2 ? (e->create_help ? e->create_help : "A sparse raw image in the VM's folder: it grows as the guest writes.") :
                                    e->role == DR_HDA ? "The boot disk's controller is the Storage page's \"Boot disk controller\"." :
                                    e->role == DR_CD ? "The VM's first CD drive; the boot order decides whether it starts from it." : "");
         return TRUE;

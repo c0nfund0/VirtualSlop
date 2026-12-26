@@ -9,6 +9,7 @@
 
 static PciFn *pci_pm;
 static int pm_port = -1;      /* bus handle of the I/O block */
+static volatile atom_t pm_quick = -1;   /* the bus's quick-port slot for the timer (bus.h), -1 none */
 uint16_t pm1_sts, pm1_en, pm1_cnt, gpe_sts, gpe_en;
 volatile atom_t g_poweroff;  /* the guest switched the machine off; the platform stops */
 static volatile atom_t pm_pwrbtn_req;   /* pm_power_button() asked; machine_poll() takes it */
@@ -33,7 +34,8 @@ uint16_t pm_base(void)
 
 /* The timer's own clock: host time less an offset, so a snapshot load
  * (src/core/vslop_snap_dev.c) can make it continue from where it was saved
- * instead of jumping by the time in between. */
+ * instead of jumping by the time in between. The offset changes only then,
+ * with every CPU parked, so pm_timer_quick() reads it without the lock. */
 static uint64_t pm_ns_off;
 uint64_t pm_vns(void) { return host_ns() - pm_ns_off; }
 MAYBE_UNUSED static void pm_set_vns(uint64_t v) { pm_ns_off = host_ns() - v; }
@@ -44,6 +46,16 @@ static uint32_t pm_timer(void)
     /* split to keep the product inside 64 bits */
     uint64_t t = (ns / 1000000000ULL) * PM_TMR_HZ + (ns % 1000000000ULL) * PM_TMR_HZ / 1000000000ULL;
     return (uint32_t)t & 0xFFFFFF;
+}
+
+/* Any thread, no lock (machine_quick_io()): a 32-bit read of the timer
+ * register while the bus still sends that port here. */
+int pm_timer_quick(uint16_t port, int sz, uint32_t *v)
+{
+    long slot = ATOM_LOAD(&pm_quick);
+    if (sz != 4 || slot < 0 || !port || bus_quick_port((int)slot) != port) return 0;
+    *v = pm_timer();
+    return 1;
 }
 
 static uint32_t pm_in(void *ctx, uint16_t port, int sz)
@@ -99,6 +111,8 @@ static void pm_cfg_written(PciFn *f)
     if (pm_port < 0) pm_port = bus_add_port(0, 0, pm_in, pm_out, NULL);
     if (b) bus_move_port(pm_port, b, (uint16_t)(b + 0x3F));
     else bus_move_port(pm_port, 1, 0);   /* off: an empty range */
+    if (ATOM_LOAD(&pm_quick) < 0) ATOM_XCHG(&pm_quick, bus_quick_add(pm_port, 0));
+    bus_quick_set((int)ATOM_LOAD(&pm_quick), b ? (uint16_t)(b + 8) : 0);
 }
 
 /* Called from pci_reset(): the function, with its I/O block at the default place. */

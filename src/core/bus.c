@@ -13,6 +13,38 @@ typedef struct {
 } PortDev;
 static PortDev devs[64];
 static int ndevs;
+/* quick ports (bus.h): what each slot asked for, and `port` when it holds */
+enum { BUS_QUICK_MAX = 4 };
+static struct { int h, write; uint16_t want; volatile atom_t port; } bq[BUS_QUICK_MAX];
+static int nbq;
+static int bus_owner(uint16_t p, int write)   /* the device bus_in()/bus_out() would call, -1 none */
+{
+    for (int i = 0; i < ndevs; i++)
+        if (p >= devs[i].lo && p <= devs[i].hi && (write ? devs[i].out != NULL : devs[i].in != NULL)) return i;
+    return -1;
+}
+static void bus_quick_check(void)
+{
+    for (int i = 0; i < nbq; i++)
+        ATOM_XCHG(&bq[i].port, bq[i].want && bus_owner(bq[i].want, bq[i].write) == bq[i].h ? bq[i].want : 0);
+}
+int bus_quick_add(int h, int write)
+{
+    if (nbq >= BUS_QUICK_MAX) return -1;
+    bq[nbq].h = h; bq[nbq].write = write; bq[nbq].want = 0;
+    ATOM_XCHG(&bq[nbq].port, 0);
+    return nbq++;
+}
+void bus_quick_set(int slot, uint16_t port)
+{
+    if (slot < 0 || slot >= nbq) return;
+    bq[slot].want = port;
+    bus_quick_check();
+}
+uint16_t bus_quick_port(int slot)
+{
+    return slot >= 0 && slot < BUS_QUICK_MAX ? (uint16_t)ATOM_LOAD(&bq[slot].port) : 0;
+}
 
 /* Returns a handle for bus_move_port(). */
 int bus_add_port(uint16_t lo, uint16_t hi,
@@ -22,11 +54,13 @@ int bus_add_port(uint16_t lo, uint16_t hi,
     if (ndevs >= 64) die("too many devices");
     devs[ndevs].lo = lo; devs[ndevs].hi = hi;
     devs[ndevs].in = in; devs[ndevs].out = out; devs[ndevs].ctx = ctx;
-    return ndevs++;
+    ndevs++;
+    bus_quick_check();
+    return ndevs - 1;
 }
 /* A PCI device whose base address register the guest reprogrammed: claim the
  * new range instead (lo > hi claims nothing). */
-void bus_move_port(int h, uint16_t lo, uint16_t hi) { devs[h].lo = lo; devs[h].hi = hi; }
+void bus_move_port(int h, uint16_t lo, uint16_t hi) { devs[h].lo = lo; devs[h].hi = hi; bus_quick_check(); }
 int g_iotrace;   /* -iotrace: log every port access to stderr */
 uint32_t bus_in(uint16_t p, int sz)
 {

@@ -12,7 +12,7 @@ folder, Run as administrator. It installs, after checking each signature:
   - viogpudo: the virtio-gpu display driver
   - NetKVM: the virtio-net network driver (vslop -net user,model=virtio)
   - vioserial and vslop-agent.exe: clipboard both ways and files with the
-    host (vslop -agent, on by default with -guest-tools); the agent starts
+    host (vslop -agent, on by default except with -profile secure); the agent starts
     at logon and right after installing, and install says whether it
     reached vslop (or that the VM has no agent port: start vslop with
     -agent); files from the host land in Downloads\vslop, and

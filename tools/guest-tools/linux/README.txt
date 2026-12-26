@@ -10,8 +10,7 @@ Shared folders (vslop -share TAG=DIR):
   or for every boot, in /etc/fstab:
     TAG  /mnt/TAG  virtiofs  defaults,nofail  0 0
 
-Clipboard and files with the host (vslop -agent, on by default with
--guest-tools): the kernel's virtio_console driver plus vslop-agent, a
+Clipboard and files with the host (vslop -agent, on by default except with -profile secure): the kernel's virtio_console driver plus vslop-agent, a
 static program on this disc (its source is in linux/src). Set it up from
 a terminal in your desktop session, as yourself (not root):
     sh /path/to/disc/linux/install.sh
@@ -27,7 +26,8 @@ instead), --no-start, --no-clock.
 Files from the host land in ~/Downloads/vslop; send one to the host with
     vslop-agent send FILE...
 Is it connected?   vslop-agent status
-"no agent port": vslop was started without -agent (or -guest-tools).
+"no agent port": vslop was started with -agent off (or -noagent, or
+-profile secure).
 The agent also tells vslop the guest's addresses, shuts the guest down
 when vslop asks (systemctl poweroff; Shut down tries it before the power
 button) and has the host's time set (through the clock service, or itself

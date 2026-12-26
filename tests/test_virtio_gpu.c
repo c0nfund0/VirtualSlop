@@ -195,7 +195,7 @@ static struct {
     uint8_t *iov0;                      /* the first backing range handed over */
     size_t iov_len;
     int fail_res_create, fail_transfer;
-    int io_read, io_write, io_bad, fail_io, no_io, submit_fail;   /* res_io: a snapshot's read-back and upload */
+    int io_read, io_write, io_bad, fail_io, no_io, submit_fail, io_fail_null;   /* res_io: a snapshot's read-back and upload */
     uint64_t io_bytes;
     uint8_t last_stream[4096];          /* the last submit's first bytes */
 } g3;
@@ -259,7 +259,8 @@ static int be_res_io(uint32_t r, int write, uint32_t lvl, uint32_t x, uint32_t y
                      uint32_t d, uint32_t st, uint32_t ls, void *buf, size_t len)
 {
     (void)x; (void)y; (void)w; (void)h; (void)ls;
-    if (g3.fail_io || d != 1 || len < (size_t)st * h || !buf) return -1;
+    if (!buf) { g3.io_fail_null++; return -1; }
+    if (g3.fail_io || d != 1 || len < (size_t)st * h) return -1;
     uint8_t *b = (uint8_t *)buf;
     g3.io_bytes += len;
     if (write) {
@@ -1061,6 +1062,26 @@ static void test_snap3d(void)
         snap_save_vgpu(&sb2);
         CHECK(sb2.p && sb2.n == sb.n && !memcmp(sb2.p, sb.p, sb.n), "saved again: the same section");
         free(sb2.p);
+    }
+    {   /* a 2D resource the renderer does not have (made while no 3D backend was
+         * there; a VGP1 file can also hold one) sits in VGP1's 2D part. The
+         * load makes it in the renderer once (vgpu_snap_to_renderer()), and
+         * the 3D part's upload leaves it alone: before, it was made twice and
+         * "uploaded" from no buffer (found by the fuzzer) */
+        Gpu3dBackend *be = gpu3d_backend;
+        gpu3d_backend = NULL;
+        CHECK(create(210, 2, 8, 8) == OK, "a 2D-only resource next to the 3D ones");
+        gpu3d_backend = be;
+        SnapBuf s2 = { 0 };
+        snap_save_vgpu(&s2);
+        int m0 = g3.res_create, w0 = g3.io_write, f0 = g3.io_fail_null;
+        SnapRd r2 = { s2.p, s2.n, 12, 0 };
+        CHECK(s2.p && snap_load_vgpu1(&r2, 1), "saved and loaded with it");
+        CHECK(g3.res_create == m0 + 4 && g3.io_write == w0 + 3 && g3.io_fail_null == f0,
+              "each resource made once (%d: 3 from the 3D part, the 2D one), 3 uploads (%d), none from no buffer",
+              g3.res_create - m0, g3.io_write - w0);
+        CHECK(unref(210) == OK, "the 2D-only one gone again");
+        free(s2.p);
     }
     /* a damaged or hostile VGP1: every truncation refused, nothing applied */
     {

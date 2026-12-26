@@ -1250,6 +1250,7 @@ typedef struct {
     uint32_t cur[VGPU_CURSOR * VGPU_CURSOR];
     VgpuRes res[VGPU_MAX_RES];
     const uint8_t *data[VGPU_MAX_RES];   /* VGP1: a 3D resource's contents, in the file */
+    uint8_t in3d[VGPU_MAX_RES];          /* the slot came from VGP1's 3D part (not a 2D resource) */
     uint32_t dw, dh, so[5], cx, cy, hx, hy, nctx;
     uint8_t con;
     uint64_t mem, mem3d;
@@ -1361,6 +1362,7 @@ static int vgpu_load_3d(SnapRd *r, int apply, VgpuLoad *L)
         if (vgpu_res_pieces(rs, &want, &need, NULL, NULL, why, sizeof why) != 1 || has != want || total != need ||
             total > VGPU_SNAP3D_MAX - content || total > r->n - r->i) return 0;
         L->data[slot] = r->p + r->i;
+        L->in3d[slot] = 1;
         r->i += (size_t)total;
         content += total;
     }
@@ -1422,7 +1424,10 @@ static void vgpu_load_apply_3d(VgpuLoad *L)
     char why[160];
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
         VgpuRes *rs = &vgpu.res[i];
-        if (!rs->id || !rs->is3d) continue;
+        /* only the 3D part's resources: the 2D ones vgpu_snap_to_renderer()
+         * already made (and counted), and they have no contents here
+         * (found by the fuzzer: made twice, uploaded from no buffer) */
+        if (!rs->id || !rs->is3d || !L->in3d[i]) continue;
         vgpu.mem3d_used += rs->est;
         if (gpu3d_backend->res_create(rs->id, rs->target, rs->fmt3d, rs->bind, rs->w, rs->h, rs->depth, rs->array_size,
                                       rs->last_level, rs->samples, rs->flags)) {

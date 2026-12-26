@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Known answers for the device-access instruction decoder (src/core/mmio_insn.c),
+# read by tests/test_mmio_insn.sh: MODE | INSTRUCTION | EXPECT
+#   MODE         32 or 64 (32-bit protected mode or 64-bit mode)
+#   INSTRUCTION  GNU assembler syntax (AT&T), assembled by `as`; or ".hex XX XX ..."
+#   EXPECT       "refuse", or KIND SIZE REG OPSIZE [IMM]: KIND store, storeimm,
+#                load, loadzx, loadsx; SIZE the memory access; REG the register
+#                operand ("-" for none); OPSIZE the register written by a load
+#                (0 for stores); IMM in hex
+# ---- stores, every size, 64-bit mode
+64 | movb %al, (%rdi)                      | store 1 al 0
+64 | movb %ah, (%rdi)                      | store 1 ah 0
+64 | movb %bh, 0x10(%rsi)                  | store 1 bh 0
+64 | movb %sil, (%rdi)                     | store 1 sil 0
+64 | movb %dil, (%rax)                     | store 1 dil 0
+64 | movb %r9b, (%rax)                     | store 1 r9b 0
+64 | movb %r15b, 0x12345678(%r13)          | store 1 r15b 0
+64 | movw %ax, (%rdi)                      | store 2 ax 0
+64 | movw %r10w, 2(%r8)                    | store 2 r10w 0
+64 | movl %eax, (%rdi)                     | store 4 eax 0
+64 | movl %ecx, 0x14(%rbx)                 | store 4 ecx 0
+64 | movl %edx, -4(%rbp)                   | store 4 edx 0
+64 | movl %esp, (%rsp)                     | store 4 esp 0
+64 | movl %ebp, (%rbp)                     | store 4 ebp 0
+64 | movl %r8d, (%r12)                     | store 4 r8d 0
+64 | movl %r11d, (%r13)                    | store 4 r11d 0
+64 | movl %r14d, 0x100(%rax,%rbx,4)        | store 4 r14d 0
+64 | movl %esi, (,%rcx,8)                  | store 4 esi 0
+64 | movl %edi, 0x1000(,%r9,2)             | store 4 edi 0
+64 | movl %eax, 0x8(%rip)                  | store 4 eax 0
+64 | movl %ecx, 0x7ee000b0                 | store 4 ecx 0
+64 | movl %eax, 0x7ee000b0                 | store 4 eax 0
+64 | movq %rax, (%rdi)                     | store 8 rax 0
+64 | movq %r15, 0x7f(%r15,%r15,1)          | store 8 r15 0
+64 | movq %rsp, -0x80(%rsp)                | store 8 rsp 0
+# ---- segment overrides and address size
+64 | movl %eax, %fs:(%rdi)                 | store 4 eax 0
+64 | movl %eax, %gs:0x10(%rax)             | store 4 eax 0
+64 | movl %eax, (%edi)                     | store 4 eax 0
+64 | movw %bx, %es:(%ecx,%edx,2)           | store 2 bx 0
+# ---- loads
+64 | movb (%rdi), %al                      | load 1 al 1
+64 | movb (%rdi), %ch                      | load 1 ch 1
+64 | movb (%rdi), %dh                      | load 1 dh 1
+64 | movb 8(%rsi), %spl                    | load 1 spl 1
+64 | movb (%r8), %r12b                     | load 1 r12b 1
+64 | movw (%rdi), %ax                      | load 2 ax 2
+64 | movw 0x20(%r9), %r13w                 | load 2 r13w 2
+64 | movl (%rdi), %eax                     | load 4 eax 4
+64 | movl 0xc(%rax), %ebx                  | load 4 ebx 4
+64 | movl (%rsp), %r10d                    | load 4 r10d 4
+64 | movl 0x10(%r12,%rax,4), %r9d          | load 4 r9d 4
+64 | movl 0x100(%rip), %esi                | load 4 esi 4
+64 | movq (%rdi), %rax                     | load 8 rax 8
+64 | movq 0x18(%r10), %r11                 | load 8 r11 8
+64 | movl %ds:0x7ec00010, %ebx             | load 4 ebx 4
+64 | movl %ds:0x7ec00010, %eax             | load 4 eax 4
+# ---- immediates
+64 | movb $0x5, (%rax)                     | storeimm 1 - 0 5
+64 | movb $0xff, 0x10(%r9)                 | storeimm 1 - 0 ff
+64 | movw $0x1234, (%rdi)                  | storeimm 2 - 0 1234
+64 | movw $0xffff, (%r8,%rcx,2)            | storeimm 2 - 0 ffff
+64 | movl $0x12345678, (%rdi)              | storeimm 4 - 0 12345678
+64 | movl $0x80000000, 0x14(%rbx)          | storeimm 4 - 0 80000000
+64 | movl $1, 0x20(%rip)                   | storeimm 4 - 0 1
+64 | movq $0x7fffffff, (%rdi)              | storeimm 8 - 0 7fffffff
+64 | movq $-1, (%rdi)                      | storeimm 8 - 0 ffffffffffffffff
+64 | movq $-0x80000000, 8(%rax)            | storeimm 8 - 0 ffffffff80000000
+64 | movl $0, %fs:0x30(%rax,%rbx,8)        | storeimm 4 - 0
+# ---- zero and sign extension
+64 | movzbl (%rdi), %eax                   | loadzx 1 eax 4
+64 | movzbw (%rdi), %ax                    | loadzx 1 ax 2
+64 | movzbq (%rdi), %r8                    | loadzx 1 r8 8
+64 | movzwl (%rdi), %ecx                   | loadzx 2 ecx 4
+64 | movzwq 0x10(%r11), %r14               | loadzx 2 r14 8
+64 | movsbl (%rdi), %eax                   | loadsx 1 eax 4
+64 | movsbw (%rsi), %dx                    | loadsx 1 dx 2
+64 | movsbq (%rdi), %rdi                   | loadsx 1 rdi 8
+64 | movswl (%rdi), %r9d                   | loadsx 2 r9d 4
+64 | movswq (%rdi), %r15                   | loadsx 2 r15 8
+# ---- 32-bit protected mode
+32 | movb %al, (%edi)                      | store 1 al 0
+32 | movb %bh, 0x10(%esi)                  | store 1 bh 0
+32 | movw %cx, (%eax)                      | store 2 cx 0
+32 | movl %edx, 0xfee00080                 | store 4 edx 0
+32 | movl %esi, 0x100(%eax,%ebx,4)         | store 4 esi 0
+32 | movl %ebp, (%esp)                     | store 4 ebp 0
+32 | movl %eax, %es:(%edi)                 | store 4 eax 0
+32 | movl (%ebx), %edi                     | load 4 edi 4
+32 | movb (%ebx), %ah                      | load 1 ah 1
+32 | movw 2(%ebx), %si                     | load 2 si 2
+32 | movl $0xdeadbeef, (%eax)              | storeimm 4 - 0 deadbeef
+32 | movw $0x55aa, 4(%eax)                 | storeimm 2 - 0 55aa
+32 | movb $0x80, (%eax)                    | storeimm 1 - 0 80
+32 | movzbl (%eax), %ecx                   | loadzx 1 ecx 4
+32 | movzwl (%eax), %edx                   | loadzx 2 edx 4
+32 | movsbl (%eax), %ebx                   | loadsx 1 ebx 4
+32 | movswl (%eax), %esp                   | loadsx 2 esp 4
+# ---- refused: other instructions, register operands, prefixes not decoded
+64 | movl %eax, %ebx                       | refuse
+64 | movq %rax, %rbx                       | refuse
+64 | movzbl %al, %eax                      | refuse
+64 | movl $1, %eax                         | refuse
+64 | orl $1, (%rdi)                        | refuse
+64 | andl $0xfffffffe, (%rdi)              | refuse
+64 | orl %eax, (%rdi)                      | refuse
+64 | addl (%rdi), %eax                     | refuse
+64 | testl $1, (%rdi)                      | refuse
+64 | cmpl $0, (%rdi)                       | refuse
+64 | xchgl %eax, (%rdi)                    | refuse
+64 | lock orl $1, (%rdi)                   | refuse
+64 | lock xaddl %eax, (%rdi)               | refuse
+64 | rep movsb                             | refuse
+64 | movsl                                 | refuse
+64 | stosl                                 | refuse
+64 | movabs 0xfee00000, %eax               | refuse
+64 | movabs %al, 0xfee00000                | refuse
+64 | movnti %eax, (%rdi)                   | refuse
+64 | movd %xmm0, (%rdi)                    | refuse
+64 | movdqa %xmm0, (%rdi)                  | refuse
+64 | movups (%rdi), %xmm1                  | refuse
+64 | vmovdqu %ymm0, (%rdi)                 | refuse
+64 | movbe (%rdi), %eax                    | refuse
+64 | pushq (%rdi)                          | refuse
+64 | popq (%rdi)                           | refuse
+64 | incl (%rdi)                           | refuse
+64 | notl (%rdi)                           | refuse
+64 | btsl $3, (%rdi)                       | refuse
+64 | cmpxchgl %ecx, (%rdi)                 | refuse
+64 | clflush (%rdi)                        | refuse
+64 | xabort $1                             | refuse
+32 | movl %eax, (%bx)                      | refuse
+32 | movw %ax, (%di)                       | refuse
+32 | movl (%si), %eax                      | refuse
+32 | movl 0xfee00000, %eax                 | refuse
+32 | movl %eax, 0xfee00000                 | refuse
+32 | incl (%eax)                           | refuse
+32 | rep stosl                             | refuse
+# ---- hand-made bytes: what an assembler does not produce
+# a REX in 32-bit mode is INC/DEC
+32 | .hex 48 89 07                         | refuse
+# REX before a legacy prefix is not a REX: refused
+64 | .hex 48 66 89 07                      | refuse
+# two REX prefixes
+64 | .hex 40 48 89 07                      | refuse
+# redundant prefixes: up to four accepted
+64 | .hex 3e 3e 3e 89 07                   | store 4 eax 0
+64 | .hex 66 66 66 66 89 07                | store 2 ax 0
+64 | .hex 2e 3e 26 64 89 07                | store 4 eax 0
+64 | .hex 66 3e 2e 26 64 89 07             | refuse
+# REX.W wins over 66h
+64 | .hex 66 48 89 07                      | store 8 rax 0
+64 | .hex 66 48 c7 07 ff ff ff ff          | storeimm 8 - 0 ffffffffffffffff
+# 66h on byte forms changes nothing
+64 | .hex 66 88 07                         | store 1 al 0
+64 | .hex 66 c6 07 7f                      | storeimm 1 - 0 7f
+# REX.X and REX.B do not change the register operand; REX.R does
+64 | .hex 43 89 04 08                      | store 4 eax 0
+64 | .hex 44 89 04 08                      | store 4 r8d 0
+# an empty REX makes 4-7 SPL..DIL, not AH..BH
+64 | .hex 40 88 27                         | store 1 spl 0
+64 | .hex 88 27                            | store 1 ah 0
+64 | .hex 40 8a 3f                         | load 1 dil 1
+# C6/C7 with a reg field other than 0
+64 | .hex c7 4f 10 01 00 00 00             | refuse
+64 | .hex c6 c8 01                         | refuse
+# 16 bytes: four prefixes, REX, C7, ModRM, SIB, disp32, imm32 (over 15)
+64 | .hex 26 2e 36 3e 48 c7 84 08 00 00 00 00 01 00 00 00 | refuse
+# 15 bytes exactly: three prefixes and the rest
+64 | .hex 26 2e 36 48 c7 84 08 00 00 00 00 01 00 00 00 | storeimm 8 - 0 1
+# SIB with no base (disp32), mod 0
+64 | .hex 89 04 25 00 00 e0 fe             | store 4 eax 0
+# 0F followed by something else
+64 | .hex 0f b5 07                         | refuse
+64 | .hex 0f                               | refuse
+# F2/F3 before a MOV
+64 | .hex f3 89 07                         | refuse
+64 | .hex f2 8b 07                         | refuse

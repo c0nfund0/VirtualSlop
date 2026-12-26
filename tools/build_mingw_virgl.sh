@@ -26,6 +26,8 @@
 #     libvirglrenderer in-process (render-server-worker=thread)
 #   - src/mesa/util/anon_file_win32.c (written below) provides
 #     os_create_anonymous_file, which mesa skips on Windows
+#   - tools/patch_virgl.py: vslop's fixes to virglrenderer (both builds), e.g.
+#     the guest's integer selects (UCMP) kept exact for Firefox's text
 set -e
 cd "$(dirname "$0")/.."
 P=$(pwd)/build/third_party/mingw-virgl
@@ -380,6 +382,10 @@ grep -q 'GetThreadId(ring->thread) == GetCurrentThreadId()' "$VIRGL_SRC"src/venu
 sed -i 's/^DllMain(HINSTANCE dll, DWORD reason, LPVOID reserved)/epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved)/' "$EPOXY_SRC"src/dispatch_wgl.c
 [ "$(grep -c '^epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved)' "$EPOXY_SRC"src/dispatch_wgl.c)" = 2 ] ||
     { echo "patch 5 (epoxy DllMain) did not apply" >&2; exit 1; }
+
+# 6. vslop's fixes to virglrenderer itself, shared with the Linux build
+#    (tools/build_virgl_linux.sh); each verified to apply: tools/patch_virgl.py
+python3 tools/patch_virgl.py "$VIRGL_SRC"
 
 # --- libepoxy first (virglrenderer's meson requires epoxy >= 1.5.4 via pkg-config)
 PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \

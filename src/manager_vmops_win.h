@@ -393,9 +393,16 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
     if (!build_cmdline(a, 4, g_vo_cmd, 8192)) return;
     wchar_t cmd[8192];
     wcscpy(cmd, g_vo_cmd);
-    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    long code = run_capture_exe(vo_vslop(), cmd, out, sizeof out);
-    SetCursor(old);
+    /* off the UI thread (0.6.1): a raw image on a drive without sparse
+     * files is written out to its new size, which takes minutes */
+    char text[120];
+    snprintf(text, sizeof text, "Making the disk larger (%u GB)...", gb);
+    long code = mgr_job_run(d, vo_vslop(), cmd, text, out, sizeof out);
+    if (code == MGR_JOB_CANCELLED) {   /* -resize is safe to stop at any point (disk_resize.h) */
+        if (g_selftest) say("resize: cancelled");
+        ask(d, MB_OK | MB_ICONINFORMATION, "Stopped. The disk is whole, at its old size or the new one; Size... again finishes the change.");
+        return;
+    }
     vo_tidy(out, msg, sizeof msg);
     if (g_selftest) say("resize: exit %ld: %s", code, msg);
     ask(d, MB_OK | (code == 0 ? MB_ICONINFORMATION : MB_ICONWARNING), "%s", msg[0] ? msg : code == 0 ? "Done." : "vslop -resize failed.");
