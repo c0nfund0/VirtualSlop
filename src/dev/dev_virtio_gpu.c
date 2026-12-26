@@ -176,6 +176,22 @@ static int vgpu_rect_ok(const uint8_t *rc, uint32_t w, uint32_t h)
 
 static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32_t bind, uint32_t w, uint32_t h,
                               uint32_t depth, uint32_t arr, uint32_t last, uint32_t ns, uint32_t fl);
+/* A 3D resource refused: the guest's GL goes on and uses it, and the
+ * renderer then ends that program's context ("Illegal resource": a frozen
+ * desktop, seen 2026-12-26). The first refusals of each run say why. */
+static uint32_t vgpu_refuse3d(const char *why, uint32_t id, uint32_t w, uint32_t h, uint64_t bytes)
+{
+    static unsigned said;
+    if (said < 8) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) n += vgpu.res[i].id != 0;
+        fprintf(stderr, "vslop: virtio-gpu: 3D resource %u (%ux%u, %llu KB) refused: %s "
+                "(%u of %u resources, %llu of %llu MB)%s\n", id, w, h, (unsigned long long)(bytes >> 10), why,
+                n, VGPU_MAX_RES, (unsigned long long)(vgpu.mem3d_used >> 20), (unsigned long long)(VGPU_MEM3D_BUDGET >> 20),
+                ++said == 8 ? "; no more of these" : "");
+    }
+    return VGPU_RESP_ERR_OUT_OF_MEMORY;
+}
 static uint32_t vgpu_cmd_create(const uint8_t *q)
 {
     uint32_t id = vg_u32(q + 24), fmt = vg_u32(q + 28), w = vg_u32(q + 32), h = vg_u32(q + 36);
@@ -512,12 +528,13 @@ static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32
             return VGPU_RESP_ERR_INVALID_PARAMETER;
         bytes = (uint64_t)w * h * depth * arr * 4;
     }
-    if (bytes > VGPU_MEM3D_BUDGET - vgpu.mem3d_used) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    if (bytes > VGPU_MEM3D_BUDGET - vgpu.mem3d_used)
+        return vgpu_refuse3d("its 3D memory budget is used up", id, w, h, bytes);
     VgpuRes *r = NULL;
     for (uint32_t i = 0; i < VGPU_MAX_RES && !r; i++) if (!vgpu.res[i].id) r = &vgpu.res[i];
-    if (!r) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    if (!r) return vgpu_refuse3d("all its resource slots are in use", id, w, h, bytes);
     if (gpu3d_backend->res_create(id, target, fmt, bind, w, h, depth, arr, last, ns, fl))
-        return VGPU_RESP_ERR_OUT_OF_MEMORY;
+        return vgpu_refuse3d("the host's renderer refused it", id, w, h, bytes);
     memset(r, 0, sizeof *r);
     r->id = id; r->is3d = 1; r->w = w; r->h = h; r->depth = depth; r->array_size = arr; r->last_level = last;
     r->target = target; r->fmt3d = fmt; r->bind = bind; r->flags = fl; r->samples = ns;
@@ -845,10 +862,15 @@ void vgpu_poll(void)
     static int dseen, don;
     static uint64_t dnext;
     if (vgpu.fl_n && debug_on("gpuflush", &dseen, &don) && host_ns() >= dnext) {
+        uint32_t nres = 0;
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
         if (dnext) fprintf(stderr, "gpuflush: %llu read-backs to the window, %.2f ms on average, %.2f ms at most; "
-                           "%llu scanout switches held for their pixels, %llu shown by the 100 ms fallback\n",
+                           "%llu scanout switches held for their pixels, %llu shown by the 100 ms fallback; "
+                           "resources %u of %u, 3D memory %llu of %llu MB\n",
                            (unsigned long long)vgpu.fl_n, (double)vgpu.fl_ns / (double)vgpu.fl_n / 1e6,
-                           (double)vgpu.fl_max / 1e6, (unsigned long long)vgpu.so_held, (unsigned long long)vgpu.so_late);
+                           (double)vgpu.fl_max / 1e6, (unsigned long long)vgpu.so_held, (unsigned long long)vgpu.so_late,
+                           nres, VGPU_MAX_RES, (unsigned long long)(vgpu.mem3d_used >> 20),
+                           (unsigned long long)(VGPU_MEM3D_BUDGET >> 20));
         dnext = host_ns() + 5000000000ULL;
         vgpu.fl_n = vgpu.fl_ns = vgpu.fl_max = vgpu.so_held = vgpu.so_late = 0;
     }   /* fenced answers whose work has run */
