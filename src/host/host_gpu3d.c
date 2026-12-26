@@ -14,15 +14,21 @@
  *   Linux    EGL with no surface (EGL_MESA_platform_surfaceless): Mesa,
  *            the GPU's driver or llvmpipe on the CPU.
  * virglrenderer and the contexts belong to one thread: every backend call
- * is handed to that thread and waited for (the device calls under the
- * machine lock, so one at a time). The thread also polls the renderer
- * every few milliseconds, which completes the guest's queries (their
- * results land in guest memory, where Mesa waits for them).
+ * is handed to that thread in order (the device calls under the machine
+ * lock, so one at a time). Command streams (SUBMIT_3D, nearly all the
+ * work) are queued and not waited for: the vCPU that sent them goes back to
+ * the guest while the host GPU works. Every other call waits for its own
+ * answer, and so for every stream queued before it. Waiting under the lock
+ * for each stream cost the owner's DEV VM 0.6-1.8 ms an exit, 20-340 a
+ * second, with the other CPUs waiting for the lock meanwhile (2026-12-26).
+ * The thread also polls the renderer every few milliseconds, which
+ * completes the guest's queries (their results land in guest memory, where
+ * Mesa waits for them).
  *
- * Fences: every command has finished on the renderer's thread when the
- * device answers, and anything the guest reads back (transfers from the
- * host) goes through the same GL context, so the device's immediate fence
- * answer is honest.
+ * Fences: the device answers a fenced command only when every job queued
+ * before it has run (vgpu_poll(), told through gpu3d_notify), and anything
+ * the guest reads back (transfers from the host) waits for the queue, so a
+ * fence still means the work is done.
  *
  * The host GPU driver needs what the sandbox takes away (executable memory
  * for its shader compilers, its own ioctls/files): with -gpu3d on the
@@ -317,10 +323,18 @@ static struct virgl_renderer_callbacks gl_cbs = {
 static int gl_cookie;                  /* virglrenderer wants a non-NULL cookie */
 
 /* ------------------------------------------------- the renderer's thread */
-static void *gl_go, *gl_done;          /* host events: a call posted / finished */
-static void (*volatile gl_fn)(void *);
-static void *volatile gl_arg;
-static atom_t gl_state;                /* 0 idle, 1 posted, 2 finished */
+/* The jobs, in order: numbered 1, 2, ...; job n in gl_q[n % GL_JOBS].
+ * Posted one at a time (the device calls under the machine lock; start-up
+ * before the machine runs); run by gl_main(). A call that needs an answer
+ * waits for its own job, and so for everything queued before it. */
+#define GL_JOBS 64
+#define GL_ASYNC_BYTES (16u << 20)     /* queued command streams: at most this much waiting */
+typedef struct Call Call;
+typedef struct { void (*fn)(void *); Call *c; int async; uint32_t bytes; } GlJob;
+static GlJob gl_q[GL_JOBS];
+static void *gl_go, *gl_done;          /* host events: a job posted / run */
+static atom_t gl_posted, gl_ran;       /* the last job posted / run */
+static atom_t gl_failed;               /* a context whose queued stream the renderer refused */
 
 static void gl_main(void *unused)
 {
@@ -328,7 +342,14 @@ static void gl_main(void *unused)
     for (;;) {
         host_event_wait(gl_go, 5);
         ws_pump();
-        if (ATOM_LOAD(&gl_state) == 1) {
+        uint32_t ran = (uint32_t)ATOM_LOAD(&gl_ran);
+        if (ran == (uint32_t)ATOM_LOAD(&gl_posted)) {
+            if (gpu3d_backend) virgl_renderer_poll();   /* queries, fences: their results into guest memory */
+            continue;
+        }
+        int any_async = 0;
+        while (ran != (uint32_t)ATOM_LOAD(&gl_posted)) {
+            GlJob *j = &gl_q[(ran + 1) % GL_JOBS];
             /* Every command starts in virglrenderer's own context 0, as QEMU
              * runs it: otherwise resources are created in whichever guest
              * context was current last, with its state (on WHP: an index
@@ -336,34 +357,50 @@ static void gl_main(void *unused)
              * in glBindBuffer, the guest's context failed, a black login
              * screen). Commands for a guest context switch to it themselves. */
             if (gpu3d_backend) virgl_renderer_force_ctx_0();
-            gl_fn(gl_arg);
-            ATOM_XCHG(&gl_state, 2);
+            j->fn(j->c);
+            any_async |= j->async;
+            ran++;
+            ATOM_XCHG(&gl_ran, (long)ran);
             host_event_set(gl_done);
-        } else if (gpu3d_backend) {
-            virgl_renderer_poll();      /* queries, fences: their results into guest memory */
         }
+        if (any_async && gpu3d_notify) gpu3d_notify();   /* fenced answers can go back */
     }
 }
 
+static void gl_wait(uint32_t n)
+{
+    while ((int32_t)((uint32_t)ATOM_LOAD(&gl_ran) - n) < 0) host_event_wait(gl_done, 100);
+}
+/* Queue fn(c); its number. An async job's c is its own (malloc'd, freed by fn). */
+static uint32_t gl_post(void (*fn)(void *), Call *c, int async, uint32_t bytes)
+{
+    uint32_t n = (uint32_t)ATOM_LOAD(&gl_posted) + 1;
+    for (;;) {   /* room: a free slot, and not too many stream bytes waiting */
+        uint32_t ran = (uint32_t)ATOM_LOAD(&gl_ran), waiting = 0;
+        for (uint32_t k = ran + 1; k != n; k++) waiting += gl_q[k % GL_JOBS].bytes;
+        if (n - ran <= GL_JOBS && (waiting == 0 || waiting + bytes <= GL_ASYNC_BYTES)) break;
+        host_event_wait(gl_done, 100);
+    }
+    GlJob *j = &gl_q[n % GL_JOBS];
+    j->fn = fn; j->c = c; j->async = async; j->bytes = bytes;
+    ATOM_XCHG(&gl_posted, (long)n);
+    host_event_set(gl_go);
+    return n;
+}
 /* Run fn(arg) on the renderer's thread and wait for it. */
 static void gl_run(void (*fn)(void *), void *arg)
 {
-    gl_fn = fn;
-    gl_arg = arg;
-    ATOM_XCHG(&gl_state, 1);
-    host_event_set(gl_go);
-    while (ATOM_LOAD(&gl_state) != 2) host_event_wait(gl_done, 100);
-    ATOM_XCHG(&gl_state, 0);
+    gl_wait(gl_post(fn, (Call *)arg, 0, 0));
 }
 
 /* ---------------------------------------------------------- the backend */
-typedef struct {
+struct Call {
     int rc;
     uint32_t a, b, c, x, y, z, w, h, d, level, stride, lstride, n, e, f, g;
     uint64_t off;
     const void *p;
     void *q;
-} Call;
+};
 
 static uint32_t cap_ver[3], cap_size[3];   /* by capset id: VIRGL, VIRGL2 */
 static uint32_t be_capset_count(void) { return cap_size[CAPSET_VIRGL2] ? 2 : 1; }
@@ -522,6 +559,31 @@ static int be_submit(uint32_t ctx_id, const void *cmds, uint32_t bytes)
     return c.rc;
 }
 
+/* A queued stream: its Call and its bytes are the job's own. A refusal
+ * is told to the device (be_done()); the guest's context goes on as
+ * virglrenderer leaves it, as with a refused submit before. */
+static void do_submit_async(void *p)
+{
+    Call *c = p;
+    if (virgl_renderer_submit_cmd(c->q, (int)c->a, (int)(c->n / 4))) ATOM_XCHG(&gl_failed, (long)c->a);
+    virgl_renderer_poll();
+    free(c->q);
+    free(c);
+}
+static uint32_t be_submit_async(uint32_t ctx_id, void *cmds, uint32_t bytes)
+{
+    Call *c = (Call *)calloc(1, sizeof *c);
+    if (!c || (bytes & 3u)) { free(c); free(cmds); return 0; }
+    c->a = ctx_id; c->n = bytes; c->q = cmds;   /* the device's copy, 4-byte aligned (malloc) */
+    return gl_post(do_submit_async, c, 1, bytes);
+}
+static uint32_t be_done(uint32_t *failed_ctx)
+{
+    *failed_ctx = (uint32_t)ATOM_XCHG(&gl_failed, 0);
+    return (uint32_t)ATOM_LOAD(&gl_ran);
+}
+static void be_wait(uint32_t job) { gl_wait(job); }
+
 static void do_read_rect(void *p)
 {
     Call *c = p;
@@ -571,6 +633,7 @@ static const Gpu3dBackend gpu3d_virgl = {
     be_res_attach, be_res_detach,
     be_ctx_attach_res, be_ctx_detach_res,
     be_transfer, be_submit, be_read_rect, be_res_io,
+    be_submit_async, be_done, be_wait,
 };
 
 static void do_init(void *p)

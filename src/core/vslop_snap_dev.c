@@ -69,6 +69,7 @@ int snap_load_bios(SnapRd *r, int apply)
 /* ------------------------------------------------------ save-time check */
 int snap_dev_check(void)
 {
+    if (g_vga_virtio) vgpu_settle();   /* queued 3D work run, its fenced answers in guest RAM before it is saved */
     for (int i = 0; i < 2; i++)
         if (!snap_ata_idle(&ata_ch[i])) return snap_fail("an IDE command is in progress; pause again in a moment");
     if (ahci.pci)

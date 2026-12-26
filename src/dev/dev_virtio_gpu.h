@@ -124,6 +124,7 @@
 #define VGPU_MAX_DIM      16384u
 #define VGPU_MEM_BUDGET   (256ull << 20)
 #define VGPU_CURSOR       64
+#define VGPU_QSIZE        256            /* the control queue's size (and the most answers held) */
 #define VGPU_KICK_BYTES   (32u << 20)   /* work per doorbell (AUD-05); the rest from vgpu_poll() */
 #define VGPU_MAX_CTX      64u         /* 3D contexts (-gpu3d) */
 #define VGPU_SUBMIT_MAX   (4u << 20)     /* most 3D command-stream bytes in one SUBMIT_3D */
@@ -184,6 +185,14 @@ struct vgpu_state {
     uint64_t work;                  /* bytes of work in this vgpu_run() */
     uint32_t more;                  /* bit q: queue q has commands left for vgpu_poll() */
     uint64_t pauses;                /* batches cut short by the budget */
+    /* Queued 3D streams (Gpu3dBackend.submit_async): the last one's job
+     * number, and the fenced answers held until the renderer has run what
+     * came before them (a ring, in the order they came; vgpu_poll() hands
+     * them back). 0 / none without a queueing backend. */
+    uint32_t async_last;
+    uint32_t held_at, held_n;
+    struct { uint16_t head; uint32_t len, job; } held[VGPU_QSIZE];
+    uint64_t held_total;            /* fenced answers that were held */
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
@@ -195,6 +204,9 @@ int  vgpu_snap_ok(char *why, size_t n);
 
 enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
 void vgpu_poll(void);
+/* Every queued 3D stream run and every held answer handed back: before a
+ * snapshot is checked (its RAM must have them). Takes LOCK(). */
+void vgpu_settle(void);
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
 void vgpu_stat(char *s, size_t n);
