@@ -345,6 +345,17 @@ shows.
   (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
   found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
   tools/patch_virgl.py); open: the owner's check on Windows.
+- Snapshots with Hyper-V enlightenments on (`-hyperv`; owner,
+  2026-12-26). Today refused (snap_hyperv_refused()): the hypervisor holds
+  the state. WHP can read and set all of it: the synthetic registers
+  (SynIC 0x4000-0x4013, hypercall, guest OS id, VP assist, reference TSC),
+  the partition's reference time, and per CPU the SynIC message and event
+  pages and the synthetic timers as one block
+  (WHvGet/SetVirtualProcessorState). Restore order: reference time before
+  the timers, the timers last. Snapshot format 6, written only with
+  `-hyperv`, so other snapshots still load in older versions. Check with
+  a Windows 11 guest: save and load at the desktop, across a cold start,
+  and under load.
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility
