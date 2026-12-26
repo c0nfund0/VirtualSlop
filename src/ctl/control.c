@@ -247,6 +247,46 @@ static void ctl_snap_service(int cpu)
     int ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
     ATOM_XCHG(&ctl_snap_req[cpu], ok ? 3 : 4);
 }
+/* Waiting parked. A parked CPU sleeps on its own event between looks at
+ * the stopping point, so a paused machine costs no host CPU. The events
+ * are auto-reset and stay set until a wait returns (base.h), so a wake
+ * that comes after the CPU's look but before its wait is not lost: the
+ * waker changes the state first and sets the event after, the CPU looks
+ * first and waits after. Every sleep is bounded (CTL_PARK_WAIT_MS): a
+ * wake that was missed costs that much latency, not a hang. Made once in
+ * ctl_start(), before any CPU or server thread exists, never freed; NULL
+ * (no event, or ctl_start() not run: unit tests) falls back to looking
+ * every 2 ms. */
+#define CTL_PARK_IDLE_MS 50   /* CPU 0 with platform housekeeping while parked: see ctl_cpu0_point() */
+static void *ctl_park_ev[64];
+static void ctl_park_init(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    for (int i = 0; i < 64; i++) ctl_park_ev[i] = host_event_new();
+}
+void ctl_park_wake(void)
+{
+    for (int i = 0; i < 64; i++) if (ctl_park_ev[i]) host_event_set(ctl_park_ev[i]);
+}
+static void ctl_park_wait(int cpu, uint32_t ms)
+{
+    if (ctl_park_ev[cpu]) host_event_wait(ctl_park_ev[cpu], ms);
+    else host_sleep_ms(2);
+}
+int ctl_all_parked(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_ncpu && i < 64; i++) n += ATOM_LOAD(&ctl_parked[i]) != 0;
+    return n == g_ncpu;
+}
+/* ctl_snap_busy set or cleared; cleared, the parked CPUs look again. */
+static void ctl_snap_busy_set(int on)
+{
+    ATOM_XCHG(&ctl_snap_busy, (atom_t)on);
+    if (!on) ctl_park_wake();
+}
 /* One look at the stopping point for CPU `cpu`, on its own thread: park
  * (saving its registers for the debugger first), stay, or leave (writing
  * back what the debugger changed). 1 = stays parked. `go`: leave now
@@ -274,17 +314,25 @@ int ctl_park_step(int cpu, int go)
     return 0;
 }
 /* CPU 0's loop, lock held, before each guest entry. While paused, stay here
- * (lock released between looks), answering requests; `idle` is the
- * platform's own housekeeping meanwhile (or NULL). */
+ * (lock released while waiting), answering requests; `idle` is the
+ * platform's own housekeeping meanwhile (or NULL). With an `idle` (KVM's
+ * host_poll(): the SDL window's events and frames, the terminal's keys,
+ * -timeout and -keys scripts) CPU 0 looks every CTL_PARK_IDLE_MS, so the
+ * window and the terminal answer while paused; without one (WHP: the
+ * window has its own thread) only on a wake or after CTL_PARK_WAIT_MS. A
+ * held disk write is retried every 2 or 5 s (disk_guard.c), so either
+ * rate is fine for it. */
 void ctl_cpu0_point(void (*idle)(void))
 {
     ctl_service();
     if (disk_hold) ctl_plat_kick(1);   /* a disk write is held: the other CPUs stop too */
     while (ctl_park_step(0, g_quit != 0)) {
         if (idle) idle();
+        int held = disk_hold != 0;
         disk_guard_park();             /* retries a held disk write when due */
+        if (held && !disk_hold) ctl_park_wake();   /* it went through: the other CPUs go on */
         UNLOCK();
-        host_sleep_ms(2);
+        ctl_park_wait(0, idle ? CTL_PARK_IDLE_MS : CTL_PARK_WAIT_MS);
         LOCK();
         ctl_service();
     }
@@ -294,7 +342,7 @@ void ctl_cpu0_point(void (*idle)(void))
 void ctl_ap_point(int cpu, volatile atom_t *stop)
 {
     if (cpu < 1 || cpu >= 64) return;
-    while (ctl_park_step(cpu, *stop || g_quit)) host_sleep_ms(2);
+    while (ctl_park_step(cpu, *stop || g_quit)) ctl_park_wait(cpu, CTL_PARK_WAIT_MS);
     gdb_sync(cpu);
 }
 /* Server thread, lock NOT held: have CPU 0 run a request. 1 = answered. */
@@ -304,6 +352,7 @@ static int ctl_cpu0_call(int req, CtlOut *o)
     ctl_req = req; ctl_req_done = 0; ctl_req_ok = 0; ctl_req_out = o;
     UNLOCK();
     ctl_plat_kick(0);
+    ctl_park_wake();   /* CPU 0 parked: answer now */
     int done = 0;
     for (int ms = 0; ms < CTL_WAIT_MS && !done; ms++) {
         LOCK();
@@ -777,6 +826,7 @@ int ctl_pause_set(int on, int *held)
     if (!on) disk_guard_resume();   /* a held disk write: try it again now */
     UNLOCK();
     ctl_plat_kick(1);
+    ctl_park_wake();
     return was;
 }
 
@@ -784,9 +834,7 @@ int ctl_pause_set(int on, int *held)
 static int ctl_pause_wait(void)
 {
     for (int ms = 0; ms < CTL_WAIT_MS; ms += 10) {
-        int n = 0;
-        for (int i = 0; i < g_ncpu && i < 64; i++) n += ctl_parked[i] != 0;
-        if (n == g_ncpu) return 1;
+        if (ctl_all_parked()) return 1;
         host_sleep_ms(10);
         ctl_plat_kick(1);
     }
@@ -808,6 +856,7 @@ static int ctl_agent_settle(void)
         if (!ms) log_debug("agent", "snapshot save: the guest agent is mid-message; the guest runs a moment to finish it");
         LOCK(); ctl_paused = 0; UNLOCK();
         ctl_plat_kick(1);
+        ctl_park_wake();
         host_sleep_ms(5);
         LOCK(); ctl_paused = 1; UNLOCK();
         ctl_plat_kick(1);
@@ -840,6 +889,7 @@ static int ctl_snap_cpu_all(int op)
     }
     int n = g_ncpu < 64 ? g_ncpu : 64;
     for (int i = 0; i < n; i++) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
+    ctl_park_wake();   /* parked CPUs answer at their next look */
     int done = 0;
     for (int ms = 0; ms < CTL_WAIT_MS && !done; ms += 10) {
         ctl_plat_kick(1);
@@ -955,9 +1005,9 @@ int ctl_snapshot(int load, const char *a, size_t an, char *msg, size_t msgn)
 {
     if (!load && ctl_paused && !ctl_agent_settle())
         return snprintf(msg, msgn, "snapshot save: not every CPU stopped within %d ms", CTL_WAIT_MS), 0;
-    ATOM_XCHG(&ctl_snap_busy, 1);
+    ctl_snap_busy_set(1);
     int ok = ctl_snapshot_held(load, a, an, msg, msgn);
-    ATOM_XCHG(&ctl_snap_busy, 0);
+    ctl_snap_busy_set(0);
     return ok;
 }
 /* Load: the file is read and checked whole except the RAM's bytes; only
@@ -1074,9 +1124,9 @@ static void ctl_cmd_dsnap(CtlConn *c, int restore, const char *p)
     if (!ctl_pause_wait() || (!restore && !ctl_agent_settle()))
         snprintf(msg, sizeof msg, "snapshot %s: not every CPU stopped within %d ms", what, CTL_WAIT_MS);
     else {
-        ATOM_XCHG(&ctl_snap_busy, 1);
+        ctl_snap_busy_set(1);
         ok = ctl_snapshot_live(restore, name, en ? extra : NULL, msg, sizeof msg);
-        ATOM_XCHG(&ctl_snap_busy, 0);
+        ctl_snap_busy_set(0);
     }
     if (!was && !vm_crashed) ctl_pause_set(0, NULL);   /* it ran before: on it goes */
     ctl_reply(c, "%s %s%s", ok ? "OK" : "ERR", msg, ok && was ? " (still paused, as before)" : "");
@@ -1348,9 +1398,9 @@ int ctl_savestate(char *msg, size_t msgn)
     int ok = 0;
     if (!ctl_pause_wait() || !ctl_agent_settle()) snprintf(m, sizeof m, "not every CPU stopped within %d ms", CTL_WAIT_MS);
     else {
-        ATOM_XCHG(&ctl_snap_busy, 1);
+        ctl_snap_busy_set(1);
         ok = ctl_snapshot_live(0, DSNAP_SAVED, "Saved by Save state: the next start resumes from it and deletes it.", m, sizeof m);
-        ATOM_XCHG(&ctl_snap_busy, 0);
+        ctl_snap_busy_set(0);
     }
     if (!ok) {
         if (!was && !vm_crashed) ctl_pause_set(0, NULL);   /* refused: it runs on */
@@ -1360,6 +1410,7 @@ int ctl_savestate(char *msg, size_t msgn)
     ATOM_XCHG(&g_poweroff, 1);   /* paused until vslop exits: nothing runs after the save */
     ATOM_XCHG(&g_quit, 1);
     ctl_plat_kick(1);
+    ctl_park_wake();
     return 1;
 }
 
@@ -1393,14 +1444,12 @@ static void ctl_resume_thread(void *arg)
     char why[600], msg[800];
     int parked = 0;
     for (int ms = 0; ms < 120000 && !parked && !g_quit; ms += 10) {   /* every CPU at its first stop, after the reset */
-        int n = 0;
-        for (int i = 0; i < g_ncpu && i < 64; i++) n += ctl_parked[i] != 0;
-        parked = n == g_ncpu;
+        parked = ctl_all_parked();
         if (!parked) { host_sleep_ms(10); ctl_plat_kick(1); }
     }
-    ATOM_XCHG(&ctl_snap_busy, 1);
+    ctl_snap_busy_set(1);
     int ok = parked && ctl_resume_load(why, sizeof why);
-    ATOM_XCHG(&ctl_snap_busy, 0);
+    ctl_snap_busy_set(0);
     if (!parked) snprintf(why, sizeof why, "the CPUs did not stop to take it");
     /* the file goes either way: a later start must never load it onto disks that changed since */
     int gone = dsnap_host && dsnap_host->remove(ctl_resume.path);
@@ -1715,15 +1764,19 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "key")) ctl_cmd_key(c, p);
     else if (ctl_is(w, n, "mouse")) ctl_cmd_mouse(c, p);
     else if (ctl_is(w, n, "reset") && noarg) {
+        /* the reply from the state before: woken, CPU 0 may reset (and clear a crash) at once */
+        const char *said = vm_crashed ? "OK reset (was crashed)" : ctl_paused ? "OK reset when resumed" : "OK reset";
         ATOM_XCHG(&g_reset, 1);
         ctl_plat_kick(0);
-        ctl_reply(c, vm_crashed ? "OK reset (was crashed)" : ctl_paused ? "OK reset when resumed" : "OK reset");
+        ctl_park_wake();   /* crashed: CPU 0 leaves its stopping point for the reset */
+        ctl_reply(c, "%s", said);
     }
     else if (ctl_is(w, n, "poweroff") && noarg) {   /* as the guest's ACPI S5: the platform's loops end and vslop exits */
         ctl_reply(c, "OK poweroff");
         ATOM_XCHG(&g_poweroff, 1);
         ATOM_XCHG(&g_quit, 1);
         ctl_plat_kick(1);
+        ctl_park_wake();
     }
     else if (ctl_is(w, n, "shutdown")) {
         size_t an, xn;
@@ -1946,6 +1999,7 @@ static void ctl_server(void *arg)
  * failure. A token is printed only when vslop made it up. */
 void ctl_start(void)
 {
+    ctl_park_init();
     if (ctl_resume.path) {   /* save state: parked from the first instruction until the state is in */
         ctl_paused = 1;
         if (!host_thread(ctl_resume_thread, NULL)) die("cannot start the thread that resumes the saved state");

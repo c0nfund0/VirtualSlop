@@ -478,6 +478,7 @@ static int gdb_stop_all(void)
     for (int i = 0; i < GDB_CPUS; i++) ATOM_XCHG(&gdb_released[i], 0);
     UNLOCK();
     ATOM_XCHG(&gdb_hold, 1);
+    ctl_park_wake();   /* CPUs parked already save their registers at their next look */
     for (int ms = 0; ms < CTL_WAIT_MS; ms += 5) {
         ctl_plat_kick(1);
         LOCK();
@@ -559,9 +560,11 @@ static void gdb_resume(CtlConn *c, int step, const char *addr, const char *end)
         gdb_changed();
         UNLOCK();
         ATOM_XCHG(&gdb_released[step], 1);
+        ctl_park_wake();
     } else {
         UNLOCK();
         ATOM_XCHG(&gdb_hold, 0);
+        ctl_park_wake();
     }
 }
 /* Server thread, while the guest runs: once something stopped it and every
@@ -621,6 +624,7 @@ void gdb_detach(void)
     UNLOCK();
     gdbc.running = 0;
     ATOM_XCHG(&gdb_hold, 0);
+    ctl_park_wake();
 }
 
 /* The "gdb" control command: stop the machine, switch to RSP. */
@@ -638,7 +642,7 @@ void gdb_attach(CtlConn *c)
     gdb_changed();
     UNLOCK();
     /* CPUs already parked by "pause" saved no registers: let them through once */
-    if (ctl_paused) { LOCK(); ctl_paused = 0; UNLOCK(); }
+    if (ctl_paused) { LOCK(); ctl_paused = 0; UNLOCK(); ctl_park_wake(); }
     if (!gdb_stop_all()) {
         gdb_detach();
         ctl_reply(c, "ERR gdb: not every CPU stopped within %d ms", CTL_WAIT_MS);

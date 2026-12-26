@@ -1,0 +1,18 @@
+# ThreadSanitizer suppressions for tests/test_park_wait.sh. The control
+# port's hold flags (ctl_paused, gdb_hold, gdb_released[], ctl_snap_busy,
+# ctl_snap_req[], disk_hold, vm_crashed, g_quit, a CPU's stop flag) and the
+# debugger's per-CPU fields are volatile and read without an atomic load by
+# design (control.c, gdbstub.c: written under the lock or by ATOM_XCHG,
+# read anywhere, the barriers are the ATOM_XCHGs around ctl_parked).
+# race_top: only a report whose top frame is one of these plain reads is
+# suppressed; the parked CPUs' wait and its events still report.
+race_top:ctl_held
+race_top:ctl_ap_point
+race_top:ctl_pause_set
+race_top:ctl_snap_service
+race_top:ctl_snap_cpu_all
+race_top:gdb_park_enter
+race_top:gdb_parked_ready
+race_top:gdb_attach
+race_top:gdb_all_parked
+race_top:dg_hold

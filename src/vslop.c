@@ -1888,6 +1888,7 @@ static void ap_stop(int i)
 {
     aps[i].stop = 1;
     WHvCancelRunVirtualProcessor(g_part, (UINT32)i, 0);
+    ctl_park_wake();   /* or out of its parked wait */
     WaitForSingleObject(aps[i].th, INFINITE);
     CloseHandle(aps[i].th);
 }
@@ -4044,6 +4045,7 @@ static void win_cmd(HWND h, int cmd)
         if (ctl_paused) ctl_pause_set(0, NULL);   /* a reset runs: the machine starts again */
         InterlockedExchange(&g_reset, 1);
         kick();
+        ctl_park_wake();   /* crashed: CPU 0 leaves its stopping point for the reset */
         fprintf(stderr, "vslop: reset from the window\n");
         break;
     case VMC_POWER_BUTTON: closewin_shutdown(h); break;   /* as the close dialog's Shut down: the title says so */
@@ -4303,6 +4305,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DESTROY:
         InterlockedExchange(&g_quit, 1);
         kick();
+        ctl_park_wake();
         PostQuitMessage(0);
         return 0;
     }
@@ -4338,6 +4341,7 @@ static BOOL WINAPI headless_ctrl(DWORD ev)
     InterlockedExchange(&g_poweroff, 1);
     InterlockedExchange(&g_quit, 1);
     kick();
+    ctl_park_wake();
     if (ev == CTRL_C_EVENT || ev == CTRL_BREAK_EVENT) return TRUE;
     Sleep(3000);   /* closing, logging off: the vCPU thread saves and exits meanwhile */
     return TRUE;

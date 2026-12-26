@@ -123,6 +123,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Fixed
 - `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
   at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
+- A paused machine no longer wakes its CPU threads every 2 ms: they
+  sleep until resume, a control-port request, the debugger or quitting
+  wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
+  a paused vslop went from about 1900 wake-ups and 2% of a core a
+  second to about 50 and almost nothing.
 
 ## [0.6.2] - 2026-12-26
 

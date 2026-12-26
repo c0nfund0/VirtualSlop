@@ -311,7 +311,10 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   is its stub platform, shared with `tests/fuzz/fuzz_control.c` and
   `tests/test_control_net.c`; `tests/test_control_net.sh` - real sockets
   end to end with `tools/vslop_ctl.py` (`CONTROL_WINE=1`: the Windows build
-  under Wine too)
+  under Wine too); `tests/test_park_wait.sh` (+ `.c`, `.tsan`) - parked
+  CPUs sleep on an event: every pause, resume, request, snapshot, debugger
+  step, held disk write, reset and quit wakes them (CPU threads on the
+  stub platform, plain/ASan/TSan)
 - `src/ctl/gdbstub.c` (+ `.h`) - the GDB remote stub, used by
   `control.c`; platform contract (`gdb_plat_get/set/debug/caps`) at its
   top. `tests/test_gdb.sh` (+ `test_gdb.c`, `test_gdb_net.c`) tests it,

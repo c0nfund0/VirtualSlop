@@ -884,6 +884,7 @@ static void ap_stop(int i)
     ApCpu *a = &aps[i];
     a->stop = 1;
     pthread_kill(a->th, SIGUSR1);   /* out of KVM_RUN */
+    ctl_park_wake();                /* or out of its parked wait */
     pthread_join(a->th, NULL);
     munmap(a->run, run_size);
     close(a->fd);
