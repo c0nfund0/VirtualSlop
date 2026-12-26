@@ -71,6 +71,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Fixed
 - `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
   at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
+
+## [0.6.2] - 2026-12-26
+
+### Fixed
 - Windows 11 (24H2, 26H2) starts its installer on an Intel host without
   Hyper-V enlightenments. It used to stop right after "Press any key to
   boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
@@ -1190,7 +1194,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2
 [0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1
 [0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
 [0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46
