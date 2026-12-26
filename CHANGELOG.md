@@ -15,6 +15,39 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
+  the hypervisor's own counters - how much of the time it ran, the
+  hypervisor's part, its thread's CPU time, each kind of intercept with
+  its rate and average cost, APIC and guest interrupt counts. A spinning
+  guest CPU showed 94-97% run time with the hypervisor at 1-2% on the
+  owner's Windows (docs/USAGE.md "Measuring exits").
+- Guest RAM kept in memory (Windows, normal pages): vslop asks Windows
+  for a working-set minimum of the guest's RAM, so an idle-looking VM is
+  not trimmed and paged back in page by page; it says how much it got
+  ("guest RAM: Windows keeps 3072 MB of it in memory" for a 3 GB guest).
+  A soft minimum: under memory pressure Windows may still page some out.
+- vslop-manager: Settings > General's debug traces have tick boxes for
+  `exits`, `vpcount` and `gpuflush`; before, those names were lost when
+  the settings were saved.
+- vslbench64, a 64-bit benchmark OS (`make bench64`, not in the release
+  zips): a bootable ISO (BIOS and UEFI, CD or USB stick) that times the
+  CPU, memory and what VM exits, interrupts, IPIs and page faults cost,
+  on every CPU, under vslop, VirtualBox, Hyper-V, QEMU or real hardware;
+  `vslbench-host` runs the same CPU and memory tests on the host, and
+  `bench/compare64.py` puts the results side by side (bench/README.md).
+- vslbench64 network tests: the benchmark OS drives an e1000/e1000e or
+  virtio-net card itself and measures ping, UDP round trip, send and
+  receive rates through the VM's NAT against `vslbench-host -net-server`;
+  vslbench-host measures the same over 127.0.0.1 as the baseline.
+- vslbench64 regression rows, so a later change that makes guests slower
+  shows up in a run: lost_1cpu, lost_allcpu (share of time a guest CPU
+  spinning with interrupts off did not run) and stall_max_allcpu (the
+  longest such gap); gpu_cmd_rt, gpu_fence_rt (virtio GPU control queue
+  round trips) and, with `-gpu3d on`, gpu3d_submit_post (how long an empty
+  3D submit holds the guest CPU) and gpu3d_submit_rt (to its fence).
+  Example results and how to read them: bench/README.md.
+
 ### Changed
 - 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
   host GPU draws: the guest's 3D command streams and the read-backs of its
@@ -36,6 +69,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   say why.
 
 ### Fixed
+- `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
+  at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
 - Windows 11 (24H2, 26H2) starts its installer on an Intel host without
   Hyper-V enlightenments. It used to stop right after "Press any key to
   boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6

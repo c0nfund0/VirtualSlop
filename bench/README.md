@@ -1,5 +1,10 @@
 # vslbench - benchmark boot image
 
+Two benchmarks live here: **vslbench** (below), a real-mode floppy image
+that ships in the release zips, and **vslbench64** (section
+[vslbench64](#vslbench64---the-64-bit-benchmark-os) at the end), a 64-bit
+benchmark OS with a host-side counterpart, built with `make bench64`.
+
 `build/vslbench.img` (made by `make`) is a bootable 1.44 MB floppy image that runs eight short tests
 and prints a table. It uses only standard PC BIOS services, so the same image
 runs under vslop, VirtualBox, QEMU or real hardware. Purpose: put numbers on
@@ -189,3 +194,312 @@ way the "as booted" column stays relevant: it is what a DOS guest gets.
 Needs gcc and binutils on x86 Linux. `boot.S` holds the boot sector and the
 workloads (hand-written so the compiler can't change what is measured);
 `bench.c` does timing and reporting.
+
+## vslbench64 - the 64-bit benchmark OS
+
+`make bench64` builds `build/vslbench64.iso`, a small 64-bit operating
+system that boots on its own (no drivers, no Linux), runs a fixed set of
+tests on every CPU and prints the results, and `vslbench-host` (Linux) /
+`vslbench-host.exe` (Windows), which runs the same CPU and memory tests
+with the same code on the host. Everything lands in
+`build/vslbench64-out/` with `compare64.py` and `HOWTO.txt` (the short
+version of this section). Not part of `make all` or the release zips
+(owner, 2026-12-24). Sources: `bench/b64/`, `bench/compare64.py`; test:
+`tests/test_vslbench64.sh`.
+
+### What it is
+
+- **Boot:** one hybrid image. With a BIOS it boots as a CD (El Torito,
+  no emulation) or as a disk (the same file written to a USB stick or
+  attached as a hard disk: its sector 0 is an MBR). With UEFI it boots
+  `EFI/BOOT/BOOTX64.EFI` from the CD's EFI image or the disk's EFI
+  partition; Secure Boot must be off (not signed). The UEFI part needs
+  MinGW-w64 at build time; without it the ISO is BIOS-only.
+- **The OS:** long mode, identity paging with 2 MB pages up to the end of
+  RAM (at most 64 GB) plus a 64 MB region with 4 KB pages for the TLB
+  test, IDT and exceptions, the local APIC (x2APIC when the CPU offers
+  it), every CPU from the ACPI MADT started with INIT-SIPI-SIPI.
+- **Time:** the TSC, calibrated against the ACPI PM timer (or the PIT
+  without ACPI), median of three 100 ms runs. As in vslbench v1, a second
+  clock checks it over the whole run: the CMOS clock's seconds, taken at a
+  seconds edge at the start and at the end ("clock_check"; more than a few
+  tens of milliseconds means the VM lost time under load).
+- **Output:** VGA text (BIOS) or the GOP framebuffer (UEFI), and COM1. At
+  the end the screen shows a table of all results; COM1 gets the results
+  block, which `compare64.py` reads.
+- **Each test** repeats a fixed unit for about 2 s (latencies and the
+  multi-CPU steps 1 s) and reports units per second or nanoseconds per
+  unit. The workloads are hand-written assembly (`bench/b64/work.S`, the
+  same file in the OS and the host tool). Each test runs on its own: an
+  exception or a hang (APIC-timer watchdog) is reported as `fault` or
+  `timeout` for that test and the run goes on. A run takes about two
+  minutes.
+- **Memory:** give the VM 1-2 GB; `lat_256m` needs about 300 MB free, and
+  reports n/a when there is not enough.
+
+### The tests
+
+| test | unit | what it measures |
+|---|---|---|
+| int_alu | Mop/s | 24 integer operations in 8 independent chains per iteration |
+| int_muldiv | ns | one link of a dependent 64-bit multiply + divide chain |
+| branch | Mbr/s | unpredictable conditional branches (a random number decides) |
+| fp_sse2 | MFLOP/s | packed-double SSE2 multiply and add, 8 chains |
+| fp_avx2 | MFLOP/s | 256-bit FMA, 10 chains (n/a without AVX2+FMA) |
+| crc32c | MB/s | the SSE4.2 CRC32 instruction over a 16 KB buffer |
+| mem_read, mem_write | MB/s | 16-byte loads / stores over 64 MB |
+| mem_copy | MB/s | `rep movsb` of 32 MB |
+| lat_4k ... lat_256m | ns | a random pointer chase over a 4 KB to 256 MB working set |
+| tlb_4k | ns | one load per 4 KB page over 64 MB, pages in random order, 4 KB pages: nearly every load misses the TLB and walks the page tables (under a hypervisor, both levels) |
+| tlb_2m | ns | the same pattern on 2 MB pages: the difference to tlb_4k is the page walk |
+| cpuid, rdtsc | ns | one CPUID (always a VM exit) / one RDTSC (normally none) |
+| pf_os | ns | host only: first touch of a fresh page (the OS's fault path and zeroing) |
+| rdmsr_apicbase | ns | RDMSR of IA32_APIC_BASE (intercepted by every hypervisor) |
+| pio_in, pio_out80 | ns | IN from port 230h (no device) / OUT to port 80h |
+| pmtimer_read | ns | IN from the ACPI PM timer (an emulated device) |
+| mmio_ioapic | ns | a read of the I/O APIC's data window |
+| mmio_hole_rd, mmio_hole_wr | ns | a read / write at FEF00000h, where no machine has a device |
+| hpet_read | ns | a read of the HPET counter (n/a without HPET; vslop has none) |
+| hlt_wake | ns | APIC timer armed to fire at once, then HLT: a sleep/wake round trip |
+| irq_timer | ns | how late the APIC timer interrupt arrives (TSC-deadline mode when offered, else one-shot measured from after the count write, which may read negative) |
+| self_ipi | ns | an IPI to the same CPU until its handler ran |
+| ipi_rt_spin, ipi_rt_hlt | ns | an IPI to a second CPU and its IPI back; that CPU spinning / halted (n/a with one CPU) |
+| pf | ns | a page fault on an unmapped address, handler skips the instruction: no VM exit with nested paging |
+| int3 | ns | a breakpoint exception and IRET |
+| cr3_write, invlpg | ns | reloading CR3 / INVLPG of one page |
+| smp_alu_N, smp_read_N | Mop/s, MB/s | int_alu and a 16 MB read per CPU, on 1, 2, 4, ... and all CPUs at once (the total) |
+| net_ping_gw | us | ICMP echo to the NAT's gateway, round trip (answered by the VM program's NAT itself) |
+| net_udp_rtt | us | a 64-byte UDP echo with `vslbench-host -net-server`, round trip |
+| net_udp_tx_pps | pkt/s | 64-byte datagrams to the server, as many as arrive there, per second |
+| net_udp_tx_mbps | Mbit/s | the same with 1400-byte datagrams (payload bytes counted at the server) |
+| net_udp_rx_mbps | Mbit/s | the server sends 1400-byte datagrams for the test's time; what the guest receives |
+| net_doorbell | ns | one write of the card's transmit doorbell (TDT / virtio notify) with nothing queued: the cost of one exit to the card's emulation |
+| lost_1cpu | % | one CPU spins on the TSC with interrupts off; the share of time in steps over 20 us (time the host kept the CPU: exits, the vCPU thread waiting for a core or a lock) |
+| lost_allcpu | % | the same on every CPU at once |
+| stall_max_allcpu | us | the longest such step on any CPU |
+| gpu_cmd_rt | ns | a virtio GPU (1AF4:1050) GET_DISPLAY_INFO, polled: notify to answer (n/a without a virtio GPU) |
+| gpu_fence_rt | ns | the same command fenced |
+| gpu3d_submit_post | ns | how long the notify of an empty SUBMIT_3D keeps the guest CPU, the renderer idle before each one (an untimed fenced command after each submit); n/a without the VIRGL feature (vslop `-gpu3d on`) |
+| gpu3d_submit_rt | ns | an empty SUBMIT_3D to its fence's answer (n/a without VIRGL) |
+
+The pure CPU tests (int_alu to crc32c, the smp_alu_N) should match the
+host: a hardware-assisted VM runs that code natively, so a difference
+there is the VM program's overhead (or a CPU feature it hides). Memory
+tests show nested paging (tlb_4k). The exit tests are where VM programs
+differ by large factors, depending on where each exit is answered: in the
+hypervisor, in a host kernel module, or in a user-mode program such as
+vslop.
+
+### Regression rows
+
+The exit tests, lost_* / stall_max_allcpu and gpu3d_* are there so a
+later change to vslop that makes the guest slower shows in a run: what an
+exit costs, how much CPU time the guest loses to the host, and how long a
+3D submit holds the guest's CPU. Compare a run before and after a change
+with `bench/compare64.py`. Owner's runs (2026-12-26, Windows hosts):
+
+| host | lost_allcpu | stall_max_allcpu | gpu3d_submit_post | gpu3d_submit_rt |
+|---|---|---|---|---|
+| AMD 7800X3D | 0.6% | 150-260 us | 8 us | 235 us |
+| Intel i5-8250U | | | 196 us before the asynchronous 3D submit change, 16 us after | |
+
+### The network tests
+
+The benchmark OS drives the VM's network card itself, polling (no
+interrupts; receiving costs no exit, sending one doorbell write per
+frame, as a driver without batching):
+
+- Intel e1000 family, legacy descriptors: 82540EM (8086:100E: VirtualBox
+  "Intel PRO/1000 MT Desktop", QEMU `e1000`), 82545EM (100F: VMware
+  `e1000`, VirtualBox "MT Server"), 82543GC (1004: VirtualBox "T Server"),
+  82574L (10D3: vslop's `model=e1000e`, VMware `e1000e`, QEMU `e1000e`);
+- virtio-net, modern (1AF4:1041: vslop's default card, QEMU) and legacy
+  (1AF4:1000 without virtio 1 capabilities: VirtualBox "Paravirtualized
+  Network").
+
+Anything else (VMware's vmxnet3, Hyper-V's synthetic or legacy adapter,
+real hardware's other cards) reports `n/a no supported NIC`; the other
+tests are unaffected. The card, address and server appear as `net_nic`,
+`net_ip`, `net_server` env lines.
+
+The guest gets its address by DHCP from the NAT (10.0.2.15 in vslop, QEMU
+and VirtualBox; 192.168.x.128 and up in VMware; 10.0.2.15/24 with gateway
+10.0.2.2 if nobody answers) and looks for the server with a HELLO to the
+gateway, the DHCP server, .1 and .2 of its subnet and 192.0.2.1; the
+first that answers is used. If none does, the server tests report
+`n/a no server` and net_ping_gw and net_doorbell still run.
+
+The server, on the host (Linux or Windows):
+
+    vslbench-host -net-server            (UDP 5201 on 127.0.0.1)
+
+It prints a line per guest and per test and runs until Ctrl+C. It
+listens on 127.0.0.1 only, which is where vslop, QEMU and VirtualBox NAT
+send the guest's 10.0.2.2. Windows asks no firewall question for that.
+How each VM program reaches it:
+
+- **vslop:** `-net user,redirect=192.0.2.1:5201-5201` (the guest's
+  datagrams to 192.0.2.1:5201 go to this computer's 127.0.0.1:5201, and
+  the guest reaches nothing else here), or `-net user,restrict=hostonly`
+  (10.0.2.2 is 127.0.0.1, as is everything listening there). Default
+  card virtio-net; `,model=e1000e` for the e1000e.
+- **QEMU:** `-nic user,model=e1000` (or `e1000e`, `virtio-net-pci`):
+  10.0.2.2 is 127.0.0.1 by default.
+- **VirtualBox:** Network, Attached to NAT, Adapter Type "Intel PRO/1000
+  MT Desktop" or "Paravirtualized Network (virtio-net)". Since 6.1.28
+  10.0.2.2 reaches 127.0.0.1 only after
+  `VBoxManage modifyvm VMNAME --nat-localhostreachable1 on` (VM powered off).
+- **VMware Workstation:** Network Adapter NAT. VMware's NAT does not
+  forward to 127.0.0.1; the guest reaches the host's VMnet8 adapter
+  directly instead (the `.1` of the VMnet8 subnet, `ipconfig` shows it as
+  "VMware Network Adapter VMnet8"). Start the server on that address and
+  name the subnet whose guests may use it:
+
+      vslbench-host -net-server -bind 192.168.80.1 -allow 192.168.80.0/24
+
+  Windows Firewall asks once whether vslbench-host may communicate: the
+  VMnet8 network is usually "Public", so tick "Public networks" (or allow
+  it in Windows Defender Firewall, "Allow an app"). Without -allow a bound
+  address is refused, 0.0.0.0 always. The card: the VM's `.vmx` file,
+  `ethernet0.virtualDev = "e1000"` (82545EM, VMware's default for "Other
+  64-bit") or `"e1000e"`; not `vmxnet3`.
+
+The host's own run (`vslbench-host > host.txt`) measures the same UDP
+tests over 127.0.0.1 against a server thread of its own: compare64.py
+then shows each VM's net rows against that loopback baseline (`-nonet`
+leaves them out).
+
+The protocol (`bench/b64/netproto.h`): a HELLO gets a random cookie for
+the sender's address and port; every other request must carry it. No
+answer is larger than its request except the receive test's stream,
+which needs the cookie, so a forged source address cannot aim the server
+at a third party.
+
+Reading the net rows: through a NAT every datagram passes a user-mode
+program on the host (vslop, QEMU's slirp, VirtualBox's NAT, VMware's
+vmnat), so these numbers are mostly that program's speed, plus the
+card's exit cost (net_doorbell). One run of each in a nested development
+VM, 0.15 s per test, is not a measurement; the owner's Windows runs are.
+
+### The results block
+
+    VSLBENCH64 v1 begin
+    VSLBENCH64 v1 env KEY VALUE...          (where, boot, cpus, cpu, hv_bit,
+                                             hv_vendor, tsc_mhz, tsc_ref, apic,
+                                             apic_timer_mhz, tsc_deadline, hpet,
+                                             mem_mb, pages, seconds, clock_check)
+    VSLBENCH64 v1 result NAME UNIT VALUE    (a number, or n/a / fault / timeout
+                                             and a reason)
+    VSLBENCH64 v1 end
+
+`hv_vendor` is CPUID leaf 40000000h's 12-byte signature (`KVMKVMKVM`,
+`Microsoft_Hv`, `VBoxVBoxVBox`, ...); `hv_bit` is CPUID.1:ECX[31], the
+"hypervisor present" bit. vslop clears that bit (the guest sees plain
+hardware) unless `-hyperv` is on.
+
+### Running it
+
+Capture COM1 to a file in each VM program; the screen shows the same
+table at the end.
+
+- **vslop:** with the built-in BIOS COM1 is on stderr, with `-bios` it is
+  on stdout (a firmware's console). Windows, from `cmd.exe`:
+
+      vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 2> vslop-bios.txt
+      vslop -bios OVMF.fd -cdrom vslbench64.iso -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 > vslop-uefi.txt
+
+  (`-net ...` for the network tests, with `vslbench-host -net-server`
+  running; without a card they report n/a.)
+
+  Close the window when the screen says "Done.". vslop also writes one
+  line per unclaimed memory read (the `mmio_hole_rd` test; it stops after
+  eight) to the same stream; compare64.py skips them.
+- **VirtualBox:** a new VM, type Other / Other (64-bit), 2048 MB, no disk;
+  attach the ISO to the optical drive; Serial Ports: Port 1 enabled, COM1,
+  Port Mode "Raw File", a path such as `C:\bench\vbox.txt`; System:
+  processors as wanted, "Enable EFI" for the UEFI path. Power the VM off
+  after "Done.". The status bar's turtle icon says VirtualBox is running
+  on the Windows hypervisor.
+- **Hyper-V:** Generation 1: a DVD drive with the ISO. Generation 2:
+  Security: Secure Boot off, then the ISO on a DVD drive. COM1 for either:
+  `Set-VMComPort -VMName NAME -Number 1 -Path \\.\pipe\b64`, and a client
+  that logs the pipe to a file (PuTTY: Serial, line `\\.\pipe\b64`,
+  Session logging), started before the VM.
+- **QEMU:** `qemu-system-x86_64 -accel kvm -cpu host -m 2048 -smp 4 -cdrom
+  vslbench64.iso -serial file:qemu.txt` (Windows: `-accel whpx`; UEFI: add
+  `-bios OVMF.fd`). The normal build halts at the end; quit QEMU then.
+- **Real hardware:** write the ISO to a USB stick (`dd`, or Rufus in "DD
+  image" mode) and boot it, legacy or UEFI (Secure Boot off). Results on
+  the screen (and COM1 if the machine has one). After "Done.", S powers
+  off and R restarts (PS/2 keyboard only).
+- **VMware Workstation:** a new VM, "I will install the operating system
+  later", Other / Other 64-bit, 2048 MB; CD/DVD: the ISO; Add... Serial
+  Port, "Use output file" (e.g. `C:\bench\vmware.txt`); Network Adapter:
+  NAT. Options, Advanced, Firmware type: BIOS or UEFI (Secure Boot off).
+  For the network tests see "The network tests" above.
+- **The host:** `vslbench-host > host.txt` (`-quick`: 0.2 s per test;
+  `-t SECONDS`; `-cpus N`). Same CPU and memory tests on every CPU; of the
+  mechanisms only CPUID, RDTSC and a page fault (pf_os) are reachable from
+  a process, the rest print n/a. On Windows with the hypervisor on, the
+  host OS itself runs in the root partition: its CPUID is intercepted too,
+  which the cpuid row shows. Linux: memory with transparent huge pages
+  where the kernel allows them; Windows: 4 KB pages.
+
+### Comparing
+
+    python3 bench/compare64.py host.txt vslop-bios.txt vbox.txt
+
+prints one row per test and one column per file (the first file is the
+baseline): each value, and its ratio to the baseline oriented so that
+above 1 is better. `--markdown` prints a Markdown table, `--label NAME`
+(once per file) names the columns. It reads the last complete results
+block in each file and ignores everything else.
+
+Reading it honestly:
+- Run each two or three times with the machine idle; single runs vary by
+  several percent, more on a laptop that changes clock speed.
+- The host tool and the OS run the same instructions but not on the same
+  memory: the OS maps its test memory with 2 MB pages, the host tool gets
+  whatever pages the OS gives it. Compare `tlb_4k` (4 KB pages on both)
+  for paging cost; the `lat_*` rows differ partly because of page size.
+- The exit tests measure one mechanism in a tight loop. A real guest's
+  speed depends on how often it takes each one.
+- A run inside a VM that itself runs on a hypervisor (nested) shows every
+  exit tens of times slower than on the host machine: the numbers below
+  from the development VM are like that.
+
+### Results so far
+
+Verified so far (2026-12-24, on the Linux development machine, which is
+itself a vslop guest on the owner's Windows/WHP laptop, Intel Core i5-8250U,
+4 vCPUs; KVM there is nested):
+
+- vslop 0.6.0 on KVM, built-in BIOS: CD at -smp 1, 2 and 4; the same ISO
+  as a hard disk (`-hda`, the MBR path).
+- vslop on KVM with OVMF (UEFI): CD at -smp 2 and 4.
+- QEMU 6.2 with KVM: BIOS and OVMF, as a CD and as a raw disk (the MBR
+  EFI partition), -smp 2 and 4.
+- vslbench-host on Linux; vslbench-host.exe under Wine.
+- Every test reported a value (or an n/a it may report) in every run, the
+  clock check stayed within 12 ms over 70-95 s, and compare64.py read
+  every file.
+
+Network tests (2026-12-25, same machine, quick build): vslop on KVM with
+virtio-net and e1000e, BIOS and OVMF, through `redirect=` and through
+`restrict=hostonly`; QEMU 6.2 with KVM: e1000, e1000e, virtio-net
+transitional (modern and, with `disable-modern=on`, legacy) and modern
+only, BIOS and OVMF; a build that maps every card through the window
+above the identity map; no card (n/a no supported NIC); no server (n/a no
+server). In this nested VM QEMU's modern virtio-net needs
+`ioeventfd=off`: with it the notify write comes back as #UD (probably KVM here
+trusts an instruction length the outer hypervisor does not fill in);
+legacy virtio and the e1000s are not affected.
+
+Not run yet: vslop on WHP, VirtualBox, VMware, Hyper-V (Gen 1 or Gen 2), real
+hardware, and vslbench-host.exe on real Windows.
+
+No performance figures are quoted here yet. In the nested development VM,
+which was also busy with other work, even the CPU-only tests varied by 2-3x
+between runs, and every exit costs 15-100 us (the outer hypervisor handles
+each one). Figures from the owner's Windows machine are the first ones
+worth publishing.

@@ -86,6 +86,9 @@
 #define IDC_DBG_INTR    1223
 #define IDC_DBG_AHCI    1224
 #define IDC_DBG_XHCI    1225
+#define IDC_DBG_EXITS   1287   /* Debug: exits (exit times by kind, every 5 s) */
+#define IDC_DBG_VPCOUNT 1288   /* Debug: vpcount (the hypervisor's counters per CPU) */
+#define IDC_DBG_GPUFLUSH 1289  /* Debug: gpuflush (3D frames to the window: count, delay) */
 #define IDC_EXTRA       1226
 #define IDC_VGA         1227
 #define IDC_GPU3D       1246   /* "3D acceleration": gpu3d = on */
