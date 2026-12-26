@@ -130,7 +130,7 @@ BEGIN
     COMBOBOX        IDC_PRIORITY, 182, 228, 140, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "CPU limi&t (%):", 3109, 108, 248, 70, 8
     EDITTEXT        IDC_CPULIMIT, 182, 246, 30, 13, ES_NUMBER
-    LTEXT           "Empty: none. Of all this computer's processors; a busy guest waits", 3110, 218, 248, 205, 8
+    LTEXT           "Of all processors together; empty: no limit", 3110, 218, 248, 205, 8
 
     /* 2 Display */
     LTEXT           "D&isplay adapter:", 3200, 108, 30, 70, 8
