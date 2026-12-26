@@ -34,6 +34,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
   switches, the resources and the 3D memory in use (docs/USAGE.md
   "Measuring the 3D screen"); the first 8 refused 3D resources of a run
   say why.
+- `-gpu3d on`: a fenced 3D transfer (the Linux guest fences every one) is
+  queued for the renderer thread like a command stream, instead of
+  holding the guest's CPU while the host GPU copies. The renderer thread
+  no longer switches GL contexts on a command stream's way (each switch
+  cost about 60 µs on an RTX 3080 host), and on Linux hosts it tells CPU 0
+  at once when queued work has run (before, the fenced answer waited for
+  CPU 0's next wake, up to 9 ms). An empty fenced 3D submit's round trip
+  (vslbench64 `gpu3d_submit_rt`) fell from 235-290 µs to 21-24 µs on an
+  AMD 7800X3D / RTX 3080 host (Windows) and from 9.1 ms to 45 µs under
+  KVM; glmark2 in an Ubuntu guest on that host went from 1397 to 2287.
+  `VSLOP_DEBUG=gpuflush` also times the renderer thread and the answers'
+  way back (docs/USAGE.md "Measuring the 3D screen").
 
 ### Fixed
 - Windows 11 (24H2, 26H2) starts its installer on an Intel host without

@@ -839,7 +839,11 @@ prints a line every 5 seconds: how many read-backs reached the window and
 their delay from the guest's flush (average and worst), how many switches
 of the screen to a new 3D resource were held until that resource's first
 read-back arrived and how many were shown by the 100 ms fallback instead,
-and the 3D resources (of 1024) and 3D memory in use. Independently of it,
+the 3D resources (of 1024) and 3D memory in use, how many fenced 3D
+transfers were queued, and how long a held fence answer took to reach the
+guest after its job had run (average and worst). Every 5 seconds' worth
+of queued jobs a `gpu3d:` line also says how long they waited for the
+renderer thread and how long they ran there. Independently of it,
 the first 8 3D resources refused in a run print why (the 3D memory budget
 used up, every resource slot in use, or the host's renderer refused it):
 a program whose resource was refused stops drawing.
