@@ -80,21 +80,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `VSLOP_DEBUG=gpuflush` also times the renderer thread and the answers'
   way back (docs/USAGE.md "Measuring the 3D screen").
 
-### Fixed
-- `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
-  at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
-
-## [0.6.2] - 2026-12-26
-
-### Fixed
-- Windows 11 (24H2, 26H2) starts its installer on an Intel host without
-  Hyper-V enlightenments. It used to stop right after "Press any key to
-  boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
-  now says the APIC timer always runs (ARAT), which Windows 11 on Intel
-  needs before it uses that timer as its clock
-  (`src/core/cpu_timer.h`).
-
-### Changed
 - `-net user`: while connections are open, CPU 0 is no longer stopped
   every millisecond to look at the NAT's sockets. A host thread watches
   them (Windows: the events it already had; Linux: epoll) and wakes CPU 0
@@ -111,6 +96,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the UDP round trip through the NAT fell from 1020 µs to 46 µs and the
   receive rate rose from 180 to 335 Mbit/s; the send rate fell by about
   12%.
+
+### Fixed
+- `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
+  at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
+
+## [0.6.2] - 2026-12-26
+
+### Fixed
+- Windows 11 (24H2, 26H2) starts its installer on an Intel host without
+  Hyper-V enlightenments. It used to stop right after "Press any key to
+  boot from CD" (bug check 5C, HAL_INITIALIZATION_FAILED): CPUID leaf 6
+  now says the APIC timer always runs (ARAT), which Windows 11 on Intel
+  needs before it uses that timer as its clock
+  (`src/core/cpu_timer.h`).
 
 ## [0.6.1] - 2026-12-25
 
