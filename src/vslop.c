@@ -4464,11 +4464,13 @@ static void ram_keep_resident(uint64_t bytes)
     SIZE_T mn = 0, mx = 0;
     DWORD fl = 0;
     if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mn, &mx, &fl)) return;
-    for (uint64_t b = bytes; b >= bytes / 4; b /= 2) {   /* Windows refuses a minimum it cannot promise: try less */
+    static const int quarters[] = { 4, 3, 2, 1 };   /* Windows refuses a minimum it cannot promise: try less */
+    for (int q = 0; q < 4; q++) {
+        uint64_t b = bytes / 4 * (uint64_t)quarters[q];
         SIZE_T nmin = mn + (SIZE_T)b, nmax = nmin + mx;
         if (SetProcessWorkingSetSizeEx(GetCurrentProcess(), nmin, nmax, QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
-            vlog(b == bytes ? LOG_NOTE : LOG_WARN, "guest RAM: Windows keeps %llu MB of it in memory%s",
-                 (unsigned long long)(b >> 20), b == bytes ? "" : " (it refused all of it: the rest can be paged out)");
+            vlog(q == 0 ? LOG_NOTE : LOG_WARN, "guest RAM: Windows keeps %llu MB of it in memory%s",
+                 (unsigned long long)(b >> 20), q == 0 ? "" : " (it refused all of it: the rest can be paged out)");
             return;
         }
     }
