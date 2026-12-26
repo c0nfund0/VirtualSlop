@@ -1780,6 +1780,9 @@ static HANDLE prio_enter(void)
     case PRIO_HIGHEST:
         got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) ? "highest" : NULL;
         break;
+    case PRIO_CRITICAL:
+        got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) ? "critical (time critical)" : NULL;
+        break;
     case PRIO_MMCSS: {
         DWORD idx = 0;
         av = av_set(L"Games", &idx);

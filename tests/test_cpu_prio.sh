@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/core/cpu_prio.c src/core/cpu_prio.h src/core/options.c src/core/vslop_config.h src/vslop.c src/vslop_kvm.c
+# covers: src/host/sandbox_win.c src/core/cpu_prio.c src/core/cpu_prio.h src/core/options.c src/core/vslop_config.h src/vslop.c src/vslop_kvm.c
 # -priority without a host: the values and the auto rule
 # (tests/test_cpu_prio.c); the option and vm.cfg key exist, the Windows
 # build applies it in the guest CPUs' threads only, and the Linux build
@@ -16,6 +16,11 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Wconversion -Wshadow -Werror $SAN -Isrc -o $
 $B/test_cpu_prio
 grep -q '"-priority"' src/core/options.c || { echo "FAIL: src/core/options.c has no -priority option"; exit 1; }
 grep -q '"priority", CFG_VALUE' src/core/vslop_config.h || { echo "FAIL: vm.cfg has no priority key"; exit 1; }
+grep -q '"-cpu-limit"' src/core/options.c || { echo "FAIL: src/core/options.c has no -cpu-limit option"; exit 1; }
+grep -q '"cpu-limit", CFG_VALUE' src/core/vslop_config.h || { echo "FAIL: vm.cfg has no cpu-limit key"; exit 1; }
+grep -q 'JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP' src/host/sandbox_win.c &&
+    grep -q 'sbx_cpu_limit(sbx_job())' src/host/sandbox_win.c ||
+    { echo "FAIL: src/host/sandbox_win.c does not cap the sandbox's job"; exit 1; }
 # Windows: set in the guest CPUs' own threads (CPU 0 and the APs), nowhere else
 [ "$(grep -c 'HANDLE av = prio_enter();' src/vslop.c)" = 2 ] ||
     { echo "FAIL: src/vslop.c: prio_enter() is not called by exactly the two guest CPU thread functions"; exit 1; }
@@ -30,5 +35,9 @@ if [ -x build/vslop ]; then
         { echo "FAIL: build/vslop -check-args takes -priority bogus"; exit 1; }
     build/vslop -check-args -priority above 2>/dev/null | grep -q "^ok	1	2	vm	-priority" ||
         { echo "FAIL: build/vslop -check-args: -priority above is not a VM setting"; exit 1; }
+    build/vslop -check-args -cpu-limit 0 2>/dev/null | grep -q '^bad' ||
+        { echo "FAIL: build/vslop -check-args takes -cpu-limit 0"; exit 1; }
+    build/vslop -check-args -cpu-limit 30 2>/dev/null | grep -q "^ok	1	2	vm	-cpu-limit" ||
+        { echo "FAIL: build/vslop -check-args: -cpu-limit 30 is not a VM setting"; exit 1; }
 fi
 echo "test_cpu_prio.sh: PASS"

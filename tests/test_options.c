@@ -125,7 +125,9 @@ int main(void)
     CHECK(parse("-priority", "high", "--priority", "normal", "-fda", "x", (char *)NULL) == -1 && g_cpu_prio == PRIO_NORMAL);
     CHECK(parse("-priority", "auto", "-fda", "x", (char *)NULL) == -1 && g_cpu_prio == PRIO_AUTO);
     CHECK(dies("-priority", "realtime") && dies("-priority", "HIGH") && dies("-priority", ""));
-    g_cpu_prio = PRIO_DEFAULT; g_cpu_prio_given = 0;
+    CHECK(parse("-cpu-limit", "35", "-fda", "x", (char *)NULL) == -1 && g_cpu_limit == 35);
+    CHECK(dies("-cpu-limit", "0") && dies("-cpu-limit", "101") && dies("-cpu-limit", "50%"));
+    g_cpu_prio = PRIO_DEFAULT; g_cpu_prio_given = 0; g_cpu_limit = 0;
     /* -profile secure: nested off; -nested off accepted, -nested [on] refused */
     CHECK(parse("-profile", "secure", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);
     CHECK(parse("-profile", "secure", "-nested", "off", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);
