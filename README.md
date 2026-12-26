@@ -133,9 +133,12 @@ walks through common tasks.
 
 ## Roadmap
 
+- **0.6.4**: guest CPUs at a raised priority, so the host's other
+  programs no longer stall the guest; a priority setting and a CPU limit.
 - **0.7.0**: import OVA/OVF appliances, commands run in the guest through
   the agent (deferred), a Q35/PCIe chipset study, the Firefox fix for 3D,
-  snapshots with Hyper-V enlightenments on.
+  snapshots with Hyper-V enlightenments on, disk tests in the vslbench64
+  benchmark.
 - **0.8.0**: signed programs and an installer, a guest list run
   automatically for each release candidate, a finished user guide,
   published performance figures against VirtualBox and Hyper-V.
