@@ -16,6 +16,29 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
+  System "Guest CPU priority"): raises only the threads that run the
+  guest CPUs. On the owner's 16-thread host a browser speed test took
+  10-27% of every guest CPU's time at normal priority, with stalls up to
+  19 ms; with the process at high priority 1.0%, longest 1.3 ms. Values:
+  `normal`, `above`, `highest`, `critical` (time critical), `mmcss` (the
+  Multimedia Class Scheduler's Games task: it cut every stall at about
+  2 ms, but holds a busy thread back a fifth of the time), `high` (the
+  whole process, as `start /high`); `auto`, the default: `critical`
+  while the host keeps two logical processors the guest does not have,
+  else `above`. `highest` did not help (6.6%, 10.4 ms): Windows' boosts
+  of other programs' threads pass it. One start-up line says what the
+  threads got. The Linux build accepts it and keeps normal priority.
+- `-cpu-limit PERCENT` (Windows; vm.cfg `cpu-limit`, vslop-manager
+  Settings > System "CPU limit (%)"): a hard cap on vslop's share of the
+  host's CPU time, counted over all logical processors together, on the
+  sandbox's job object. A busy guest pauses when its share is used up:
+  for background VMs.
+- vslbench64: `make bench64` also builds vslbench64-monitor.iso, which
+  shows the guest's lost time and stalls once a second until it is
+  switched off (bench/b64/HOWTO.txt "Monitor"). The lost_1cpu and
+  lost_allcpu rows are now the median of three runs, stall_max_allcpu
+  the longest stall of the three.
 - `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
   the hypervisor's own counters - how much of the time it ran, the
   hypervisor's part, its thread's CPU time, each kind of intercept with
