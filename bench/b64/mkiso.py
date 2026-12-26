@@ -267,7 +267,7 @@ def build(out, boot, efi, readme):
         part(1, False, 0xEF, elba * 4, len(edata) // 512)
     iso[0:512] = mbr
     tmp = out + ".part"
-    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), "wb") as f:
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
         f.write(iso)
     os.replace(tmp, out)
 

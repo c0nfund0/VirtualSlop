@@ -45,7 +45,7 @@ static double per_op(b_fn f, void *c)
 static double na(const char *why)
 {
     int i = 0;
-    for (; why[i] && i < (int)sizeof b_note - 1; i++) b_note[i] = why[i];
+    for (; i < (int)sizeof b_note - 1 && why[i]; i++) b_note[i] = why[i];
     b_note[i] = 0;
     return B_NAV;
 }

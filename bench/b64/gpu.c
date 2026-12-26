@@ -173,7 +173,8 @@ static uint32_t answer(void)
     uint64_t lim = rdtsc() + (uint64_t)tsc_hz;
     while (used[1] == last_used) { if (rdtsc() > lim) return 0; cpu_relax(); }
     __asm__ volatile("" ::: "memory");
-    volatile uint32_t *e = (volatile uint32_t *)(used + 2) + 2 * (last_used % QN);
+    /* used ring element: id, len (8 bytes) after the 4-byte header */
+    volatile uint32_t *e = (volatile uint32_t *)((volatile uint8_t *)used + 4 + 8u * (last_used % QN));
     uint32_t id = e[0], len = e[1];
     last_used++;
     if (id != 0 || len < 24 || len > RSP_MAX) return 0;
@@ -224,7 +225,7 @@ static double per_op(b_fn f, void *c)
 static double na(const char *why)
 {
     int i = 0;
-    for (; why[i] && i < (int)sizeof b_note - 1; i++) b_note[i] = why[i];
+    for (; i < (int)sizeof b_note - 1 && why[i]; i++) b_note[i] = why[i];
     b_note[i] = 0;
     return B_NAV;
 }

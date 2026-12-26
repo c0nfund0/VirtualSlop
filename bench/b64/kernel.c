@@ -781,7 +781,7 @@ static void summary(void)
             int i = c * per + r;
             if (i >= n || b_result_text(i, t, sizeof t)) continue;
             cx = c * colw;
-            for (int k = 0; t[k] && k < colw - 1; k++) scr_putc(t[k]);
+            for (int k = 0; k < colw - 1 && t[k]; k++) scr_putc(t[k]);
         }
     }
     cx = 0; cy = per + 1;

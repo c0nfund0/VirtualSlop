@@ -267,7 +267,8 @@ static int vq_used(struct vq *q, uint16_t *slot, uint32_t *len)
 {
     if (q->used[1] == q->last_used) return 0;
     __asm__ volatile("" ::: "memory");
-    volatile uint32_t *e = (volatile uint32_t *)(q->used + 2) + 2 * (q->last_used % q->n);
+    /* used ring element: id, len (8 bytes) after the 4-byte header */
+    volatile uint32_t *e = (volatile uint32_t *)((volatile uint8_t *)q->used + 4 + 8u * (q->last_used % q->n));
     uint32_t id = e[0];
     *len = e[1];
     q->last_used++;
