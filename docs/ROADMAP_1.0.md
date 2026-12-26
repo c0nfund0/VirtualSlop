@@ -332,6 +332,36 @@ a disk and check its contents after a restart, reopen the library to
 check groups and tags, and run a VM from the command line the manager
 shows.
 
+## 0.6.4 - guest CPUs keep their cores (owner, 2026-12-26: the next priority)
+
+The owner's lost-time monitor (vslbench64-monitor.iso, AMD 7800X3D,
+2026-12-26): with vslop at normal priority, opening a browser and running
+a speed test on the host took 10-27% of every guest CPU's time, with
+stalls up to 19 ms; the same steps with `start /high` left no trace
+(1.0% on average, worst second 1.6%, longest stall 1.3 ms). Windows gave
+the guest CPUs' cores to the host's other normal-priority threads.
+
+- The guest CPU threads run at a raised priority by default; the
+  window, 3D renderer and other helper threads stay normal, so vslop's
+  own bulk work (drawing, 3D, disk copies) never pushes the host aside.
+  Candidates, measured with the monitor (quiet, browser, speed test) and
+  with a guest that keeps every CPU busy (the host must stay usable):
+  Windows' multimedia scheduling class (MMCSS: high priority with a share
+  of the CPU always left to the rest of the system) and a thread priority
+  within the normal class (above normal, highest). A halted guest CPU
+  uses nothing, so only a busy guest can take time from the host.
+- On a host with few cores (a 4-core laptop with `-smp 4`) the default
+  stays safe: lower when the guest has about as many CPUs as the host.
+- Options: `-priority normal|raised|high` and a CPU limit like
+  VirtualBox's execution cap, `-cpu-limit PERCENT` (the job object vslop
+  already runs in can cap the process's CPU time), for VMs meant to run
+  in the background; vm.cfg and vslop-manager's Settings > System. A cap
+  makes a busy guest pause when its share is used up, so it is off by
+  default and the help says so.
+- The lost-time monitor ISO is built by `make bench64`, and vslbench64's
+  lost-time rows run three times and report the median and the worst, so
+  one unlucky run does not decide them.
+
 ## 0.7.0 - imports
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).

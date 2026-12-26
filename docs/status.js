@@ -110,6 +110,10 @@ window.VSLOP_STATUS = {
 
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
+    { version: "0.6.4", title: "Guest CPUs keep their cores", items: [
+      "Guest CPU threads at a raised priority, so the host's other programs no longer take their time (a browser speed test cost guests up to 27% of their time and 19 ms stalls)",
+      "Settings for the priority and a CPU limit for background VMs (`-priority`, `-cpu-limit`)"
+    ]},
     { version: "0.7.0", title: "Imports", items: [
       "Import OVA/OVF appliances",
       "Run a command in the guest through the guest agent, only if the VM's settings allow it (deferred)",
