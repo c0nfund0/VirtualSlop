@@ -2801,6 +2801,62 @@ static void timer_unthrottle(void)
     }
 }
 
+/* VSLOP_DEBUG=vpcount: every 5 s, from the hypervisor's own counters
+ * (WHvGetVirtualProcessorCounters), per CPU: how much of the wall-clock time
+ * it ran (the rest it was halted, or Windows ran something else on its
+ * core), the hypervisor's part of that, each kind of intercept (count a
+ * second, average time) and the APIC's and the guest's events. Says where
+ * the CPU time goes without the guest's help; what vslop itself does with
+ * an exit is VSLOP_DEBUG=exits. The counter layouts are written out: SDKs
+ * differ in how many intercept kinds they list. */
+typedef struct { UINT64 count, t100; } VpCnt;
+typedef struct { VpCnt c[16]; } VpIcpt;   /* this many or fewer, as BytesWritten says */
+typedef struct { UINT64 total100, hv100; } VpRun;
+typedef struct { UINT64 mmio, eoi, tpr, ipi, selfipi; } VpApic;
+typedef struct { UINT64 pf, exc, intr; } VpEvt;
+static struct VpLast { uint64_t ns; VpRun r; VpIcpt i; VpApic a; VpEvt e; UINT32 ni; int have; } vp_last[64];
+static void vpstat_step(void)
+{
+    static int seen, on;
+    static uint64_t next;
+    if (!g_part || !debug_on("vpcount", &seen, &on)) return;   /* not "vpstat": debug_on() matches parts of words, and "stat" is a trace */
+    uint64_t now = host_ns();
+    if (now < next) return;
+    next = now + 5000000000ULL;
+    static const char *const kind[] = { "invlpg", "cr", "io", "hlt", "cpuid", "msr", "other", "pend-irq",
+                                        "emulated", "dr", "pf", "npf", "hypercall", "rdpmc", "?14", "?15" };
+    for (int vp = 0; vp < g_ncpu && vp < 64; vp++) {
+        struct VpLast c, *l = &vp_last[vp];
+        UINT32 got = 0;
+        memset(&c, 0, sizeof c);
+        c.ns = host_ns();
+        if (FAILED(WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetRuntime, &c.r, sizeof c.r, &got))) {
+            fprintf(stderr, "vpcount: counters not available on this Windows\n");
+            return;
+        }
+        WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetIntercepts, &c.i, sizeof c.i, &got);
+        c.ni = got / (UINT32)sizeof(VpCnt);
+        WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetApic, &c.a, sizeof c.a, &got);
+        WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetEvents, &c.e, sizeof c.e, &got);
+        c.have = 1;
+        if (l->have) {
+            double dt = (double)(c.ns - l->ns) / 1e9;           /* s */
+            double ran = (double)(c.r.total100 - l->r.total100) / 1e7, hv = (double)(c.r.hv100 - l->r.hv100) / 1e7;
+            char line[1400];
+            int o = snprintf(line, sizeof line, "vpcount cpu%d: ran %.1f%% (hypervisor %.1f%%) |", vp, 100 * ran / dt, 100 * hv / dt);
+            for (UINT32 k = 0; k < c.ni && k < 16 && o < (int)sizeof line - 64; k++) {
+                UINT64 n = c.i.c[k].count - l->i.c[k].count, t = c.i.c[k].t100 - l->i.c[k].t100;
+                if (n) o += snprintf(line + o, sizeof line - o, " %s %.0f/s %.1fus", kind[k], n / dt, t * 0.1 / n);
+            }
+            snprintf(line + o, sizeof line - o, " | apic: ipi %.0f/s self %.0f/s eoi %.0f/s mmio %.0f/s | guest: irq %.0f/s exc %.0f/s",
+                     (c.a.ipi - l->a.ipi) / dt, (c.a.selfipi - l->a.selfipi) / dt, (c.a.eoi - l->a.eoi) / dt,
+                     (c.a.mmio - l->a.mmio) / dt, (c.e.intr - l->e.intr) / dt, (c.e.exc - l->e.exc) / dt);
+            fprintf(stderr, "%s\n", line);
+        }
+        *l = c;
+    }
+}
+
 static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
@@ -2820,6 +2876,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step();
+        vpstat_step();
     }
     return 0;
 }
