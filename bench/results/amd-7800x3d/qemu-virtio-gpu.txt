@@ -1,0 +1,81 @@
+VSLBENCH64 v1 begin
+VSLBENCH64 v1 env net_nic virtio-net transitional 1af4:1000 at 00:03.0 driver virtio-modern
+VSLBENCH64 v1 env net_ip 10.0.2.15 gw 10.0.2.2 dhcp
+VSLBENCH64 v1 env net_server 10.0.2.2
+VSLBENCH64 v1 env net_server_port 5201
+VSLBENCH64 v1 env where vm-or-metal
+VSLBENCH64 v1 env boot uefi
+VSLBENCH64 v1 env cpus 4
+VSLBENCH64 v1 env cpus_found 4
+VSLBENCH64 v1 env cpu AMD Ryzen 7 7800X3D 8-Core Processor
+VSLBENCH64 v1 env cpuid_max d 80000021
+VSLBENCH64 v1 env hv_bit 1
+VSLBENCH64 v1 env hv_vendor Microsoft_Hv
+VSLBENCH64 v1 env tsc_mhz 4199.927
+VSLBENCH64 v1 env tsc_ref acpi-pm-timer
+VSLBENCH64 v1 env apic x2apic
+VSLBENCH64 v1 env apic_timer_mhz 199.999
+VSLBENCH64 v1 env tsc_deadline 0
+VSLBENCH64 v1 env hpet 1
+VSLBENCH64 v1 env mem_mb 2015
+VSLBENCH64 v1 env pages 2m
+VSLBENCH64 v1 env seconds 2.00
+VSLBENCH64 v1 env clock_check tsc-vs-cmos 72.3 ms over 102 s
+VSLBENCH64 v1 result int_alu Mop/s 16448
+VSLBENCH64 v1 result int_muldiv ns 4.280
+VSLBENCH64 v1 result branch Mbr/s 447.5
+VSLBENCH64 v1 result fp_sse2 MFLOP/s 23778
+VSLBENCH64 v1 result fp_avx2 MFLOP/s 74626
+VSLBENCH64 v1 result crc32c MB/s 37901
+VSLBENCH64 v1 result mem_read MB/s 92565
+VSLBENCH64 v1 result mem_write MB/s 63692
+VSLBENCH64 v1 result mem_copy MB/s 29328
+VSLBENCH64 v1 result lat_4k ns 0.854
+VSLBENCH64 v1 result lat_32k ns 0.982
+VSLBENCH64 v1 result lat_256k ns 3.431
+VSLBENCH64 v1 result lat_2m ns 10.21
+VSLBENCH64 v1 result lat_16m ns 13.18
+VSLBENCH64 v1 result lat_64m ns 52.38
+VSLBENCH64 v1 result lat_256m ns 105.3
+VSLBENCH64 v1 result tlb_4k ns 25.62
+VSLBENCH64 v1 result tlb_2m ns 17.86
+VSLBENCH64 v1 result cpuid ns 164455
+VSLBENCH64 v1 result rdtsc ns 7.452
+VSLBENCH64 v1 result pf_os ns n/a host only
+VSLBENCH64 v1 result rdmsr_apicbase ns 465.5
+VSLBENCH64 v1 result pio_in ns 159978
+VSLBENCH64 v1 result pio_out80 ns 198736
+VSLBENCH64 v1 result pmtimer_read ns 163601
+VSLBENCH64 v1 result mmio_ioapic ns 235343
+VSLBENCH64 v1 result mmio_hole_rd ns 222579
+VSLBENCH64 v1 result mmio_hole_wr ns 249746
+VSLBENCH64 v1 result hpet_read ns 243268
+VSLBENCH64 v1 result hlt_wake ns 119804
+VSLBENCH64 v1 result irq_timer ns 82384
+VSLBENCH64 v1 result self_ipi ns 1067
+VSLBENCH64 v1 result ipi_rt_spin ns 2995
+VSLBENCH64 v1 result ipi_rt_hlt ns 21780
+VSLBENCH64 v1 result pf ns 101.6
+VSLBENCH64 v1 result int3 ns 63.65
+VSLBENCH64 v1 result cr3_write ns 67.80
+VSLBENCH64 v1 result invlpg ns 53.21
+VSLBENCH64 v1 result lost_1cpu % 2.231
+VSLBENCH64 v1 result lost_allcpu % 0.997
+VSLBENCH64 v1 result stall_max_allcpu us 217.9
+VSLBENCH64 v1 result smp_alu_1 Mop/s 16190
+VSLBENCH64 v1 result smp_alu_2 Mop/s 32086
+VSLBENCH64 v1 result smp_alu_4 Mop/s 64309
+VSLBENCH64 v1 result smp_read_1 MB/s 120598
+VSLBENCH64 v1 result smp_read_2 MB/s 240011
+VSLBENCH64 v1 result smp_read_4 MB/s 404826
+VSLBENCH64 v1 result net_ping_gw us 24.80
+VSLBENCH64 v1 result net_udp_rtt us 2515
+VSLBENCH64 v1 result net_udp_tx_pps pkt/s 70538
+VSLBENCH64 v1 result net_udp_tx_mbps Mbit/s 783.0
+VSLBENCH64 v1 result net_udp_rx_mbps Mbit/s 772.8
+VSLBENCH64 v1 result net_doorbell ns 672570
+VSLBENCH64 v1 result gpu_cmd_rt ns 393977
+VSLBENCH64 v1 result gpu_fence_rt ns 358021
+VSLBENCH64 v1 result gpu3d_submit_post ns n/a no 3D (vslop: -gpu3d on)
+VSLBENCH64 v1 result gpu3d_submit_rt ns n/a no 3D (vslop: -gpu3d on)
+VSLBENCH64 v1 end
