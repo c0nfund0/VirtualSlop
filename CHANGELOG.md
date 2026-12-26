@@ -56,7 +56,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   makes CPU 0 work no more than before. The guest's own frames, and the
   news that follows a frame it sent (its reply), do not wait for the
   bucket. Internal networks, bridged cards and bandwidth limits are still
-  polled every millisecond.
+  polled every millisecond. On an AMD 7800X3D host (Windows, vslbench64)
+  the UDP round trip through the NAT fell from 1020 µs to 46 µs and the
+  receive rate rose from 180 to 335 Mbit/s; the send rate fell by about
+  12%.
 
 ## [0.6.1] - 2026-12-25
 
