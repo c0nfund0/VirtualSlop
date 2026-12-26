@@ -193,6 +193,11 @@ struct vgpu_state {
     uint32_t held_at, held_n;
     struct { uint16_t head; uint32_t len, job; } held[VGPU_QSIZE];
     uint64_t held_total;            /* fenced answers that were held */
+    /* Screen read-backs queued by RESOURCE_FLUSH (read_rect_async), in
+     * order: the pixels go to the resource's staging buffer and the screen
+     * when the job has run (vgpu_poll()). res_id 0: the resource is gone. */
+    struct { uint32_t job, res_id, x, y, w, h; uint8_t *buf; } pf[8];
+    uint32_t pf_n;
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);

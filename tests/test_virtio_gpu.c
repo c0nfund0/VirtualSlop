@@ -284,14 +284,14 @@ static const Gpu3dBackend test_gpu3d = {
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL,
 };
 static const Gpu3dBackend test_gpu3d_noio = {   /* a renderer that cannot save its state */
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, NULL,
-    NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL,
 };
 /* A renderer that queues command streams (host_gpu3d.c's way): jobs run
  * only when the test says (a_ran), so what waits for them shows. */
@@ -305,12 +305,17 @@ static uint32_t be_submit_async(uint32_t c, void *cmds, uint32_t bytes)
 }
 static uint32_t be_done(uint32_t *failed) { *failed = a_failed; a_failed = 0; return a_ran; }
 static void be_wait(uint32_t job) { if ((int32_t)(a_ran - job) < 0) a_ran = job; }
+static uint32_t be_read_rect_async(uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
+{
+    be_read_rect(r, x, y, w, h, dst);   /* the pixels now; shown only once a_ran says it ran */
+    return ++a_posted;
+}
 static const Gpu3dBackend test_gpu3d_async = {
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
-    be_submit_async, be_done, be_wait,
+    be_submit_async, be_done, be_wait, be_read_rect_async,
 };
 
 static uint32_t capset_info_cmd(uint32_t idx) { uint8_t b[32]; hdr(b, CAPSET_INFO); p32(b + 24, idx); return cmd(b, 32); }
@@ -1208,6 +1213,35 @@ static void test_async(void)
     CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 1) == 0xDEAD && vgpu.held_n == 1, "held before a snapshot");
     vgpu_settle();
     CHECK(a_ran == a_posted && vgpu.held_n == 0 && used_new(0) == 1, "settled: run, answered");
+    /* a screen flush of a 3D scanout: the read-back queued, shown when run
+     * (the vCPU waited for the host GPU's frame here, 0.7-2 ms a flush) */
+    CHECK(create3d_cmd(110, 2, 2, 2, 64, 32, 1, 1, 0, 1) == OK && scanout(0, 110, 0, 0, 64, 32) == OK, "a 3D scanout");
+    int dr[4];
+    (void)display_take_dirty(dr);
+    a_ran = a_posted;
+    vgpu_poll();
+    uint32_t posted = a_posted;
+    CHECK(flush3d(0, 110, 8, 4, 16, 8) == OK && a_posted == posted + 1 && vgpu.pf_n == 1 && !display_take_dirty(dr),
+          "flush: answered at once, the read-back queued, nothing shown yet");
+    vgpu_poll();
+    CHECK(vgpu.pf_n == 1 && !display_take_dirty(dr), "not run: still nothing shown");
+    a_ran = a_posted;
+    vgpu_poll();
+    CHECK(vgpu.pf_n == 0 && display_take_dirty(dr) && dr[0] == 8 && dr[1] == 4 && dr[2] == 24 && dr[3] == 12,
+          "run: shown (%d,%d-%d,%d)", dr[0], dr[1], dr[2], dr[3]);
+    CHECK(flush3d(0, 110, 0, 0, 64, 32) == OK && vgpu.pf_n == 1 && unref(110) == OK && vgpu.pf_n == 1 && vgpu.pf[0].res_id == 0,
+          "the resource freed before its read-back ran: not shown");
+    (void)display_take_dirty(dr);   /* the screen it was on changed by itself */
+    a_ran = a_posted;
+    vgpu_poll();
+    CHECK(vgpu.pf_n == 0 && !display_take_dirty(dr), "dropped");
+    for (int i = 0; i < 9; i++) (void)create3d_cmd(111, 2, 2, 2, 64, 32, 1, 1, 0, 1);
+    (void)scanout(0, 111, 0, 0, 64, 32);
+    for (int i = 0; i < 9; i++) (void)flush3d(0, 111, 0, 0, 64, 32);
+    CHECK(vgpu.pf_n == 8 && a_ran != a_posted, "the host GPU behind: at most 8 read-backs wait, the oldest waited for");
+    vgpu_settle();
+    CHECK(vgpu.pf_n == 0 && a_ran == a_posted, "a snapshot: all run and shown");
+    CHECK(scanout(0, 0, 0, 0, 0, 0) == OK && unref(111) == OK, "gone");
     /* a reset drops held answers after the queue has run */
     CHECK(submit3d_cmd(31, (const uint8_t *)"abcd", 4, 1) == 0xDEAD && vgpu.held_n == 1, "held before a reset");
     mw(0x14, 1, 0);

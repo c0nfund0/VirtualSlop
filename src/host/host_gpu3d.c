@@ -591,6 +591,20 @@ static void do_read_rect(void *p)
     struct iovec iov = { c->q, (size_t)c->w * c->h * 4 };
     c->rc = virgl_renderer_transfer_read_iov(c->b, 0, 0, c->w * 4, 0, &box, 0, &iov, 1);
 }
+/* The screen's read-back queued (RESOURCE_FLUSH): the vCPU does not wait
+ * for the host GPU to finish the frame and copy it back. */
+static void do_read_rect_async(void *p)
+{
+    do_read_rect(p);
+    free(p);
+}
+static uint32_t be_read_rect_async(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
+{
+    Call *c = (Call *)calloc(1, sizeof *c);
+    if (!c) return 0;
+    c->b = res_id; c->x = x; c->y = y; c->w = w; c->h = h; c->q = dst;
+    return gl_post(do_read_rect_async, c, 1, 0);
+}
 static int be_read_rect(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
 {
     Call c = { 0 };
@@ -633,7 +647,7 @@ static const Gpu3dBackend gpu3d_virgl = {
     be_res_attach, be_res_detach,
     be_ctx_attach_res, be_ctx_detach_res,
     be_transfer, be_submit, be_read_rect, be_res_io,
-    be_submit_async, be_done, be_wait,
+    be_submit_async, be_done, be_wait, be_read_rect_async,
 };
 
 static void do_init(void *p)

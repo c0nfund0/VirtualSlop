@@ -85,6 +85,9 @@ typedef struct Gpu3dBackend {
      * queued streams the renderer refused since the last call (0: none) */
     uint32_t (*done)(uint32_t *failed_ctx);
     void (*wait)(uint32_t job);            /* until job has run */
+    /* Optional: read_rect queued, into dst (the caller's, kept until
+     * done() reaches the returned job number); 0 = not queued. */
+    uint32_t (*read_rect_async)(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
 } Gpu3dBackend;
 
 /* Set by the platform, called by the renderer's thread when queued jobs
