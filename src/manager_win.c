@@ -2199,6 +2199,13 @@ static const wchar_t *const close_labels[4] = {
     L"Ask (default)", L"Keep the VM running in the background", L"Shut down the guest (power button)", L"Turn the VM off at once" };
 
 /* Settings' "Boot disk controller" (vslop -hd-bus): the first is the default, not written */
+/* System > Guest CPU priority: vm.cfg "priority" (vslop -priority,
+ * src/core/cpu_prio.h). Automatic writes no line (vslop's default); a value
+ * this manager does not know (a newer vslop's) is shown as it is and kept. */
+#define PRIO_N 7
+static const char *const prio_values[PRIO_N] = { NULL, "normal", "above", "highest", "critical", "mmcss", "high" };
+static const wchar_t *const prio_labels[PRIO_N] = {
+    L"Automatic (default)", L"Normal", L"Above normal", L"Highest", L"Time critical", L"Multimedia (MMCSS)", L"High (whole process)" };
 #define HDBUS_N 5
 static const char *const hdbus_values[HDBUS_N] = { NULL, "ide", "ahci", "virtio", "nvme" };
 static const wchar_t *const hdbus_labels[HDBUS_N] = {
@@ -2361,6 +2368,21 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             { const char *hv = mgr_other_get(vm, "hyperv");      /* -hyperv: on or a list = ticked; off by default */
               CheckDlgButton(d, IDC_HYPERV, hv && strcmp(hv, "off") ? BST_CHECKED : BST_UNCHECKED); }
             CheckDlgButton(d, IDC_X2APIC, mgr_x2apic_on(vm) ? BST_CHECKED : BST_UNCHECKED);   /* on by default */
+            {   /* priority: one of prio_values[]; another value shown as it is (kept on save) */
+                const char *pv = mgr_other_get(vm, "priority");
+                for (int k = 0; k < PRIO_N; k++) SendDlgItemMessageW(d, IDC_PRIORITY, CB_ADDSTRING, 0, (LPARAM)prio_labels[k]);
+                int pk = 0;
+                for (int k = 1; k < PRIO_N; k++) if (pv && !strcmp(pv, prio_values[k])) pk = k;
+                if (pv && !pk && strcmp(pv, "auto")) {
+                    wchar_t w[64];
+                    if (!MultiByteToWideChar(CP_UTF8, 0, pv, -1, w, 64)) wcscpy(w, L"?");
+                    SendDlgItemMessageW(d, IDC_PRIORITY, CB_ADDSTRING, 0, (LPARAM)w);
+                    pk = PRIO_N;
+                }
+                SendDlgItemMessageW(d, IDC_PRIORITY, CB_SETCURSEL, pk, 0);
+                const char *cl = mgr_other_get(vm, "cpu-limit");
+                set_text8(d, IDC_CPULIMIT, cl ? cl : "");
+            }
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -2620,6 +2642,18 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             for (int i = 0; i < g_nshr; i++) if (mgr_share_format(&g_shr[i], v.share[v.nshare], MGR_PATH)) v.nshare++;
             v.usb = IsDlgButtonChecked(d, IDC_USB) == BST_CHECKED;
             v.nested = IsDlgButtonChecked(d, IDC_NESTED) == BST_CHECKED;
+            char cpulim[16];
+            get_text8(d, IDC_CPULIMIT, cpulim, sizeof cpulim);
+            {
+                int n = 0, okl = cpulim[0] && strlen(cpulim) <= 3;
+                for (const char *c = cpulim; okl && *c; c++) { if (*c < '0' || *c > '9') okl = 0; else n = n * 10 + (*c - '0'); }
+                if (cpulim[0] && (!okl || n < 1 || n > 100)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "CPU limit: 1 to 100 (percent of this computer's processors), or empty for none.");
+                    PAGE_FOCUS(PG_SYSTEM, IDC_CPULIMIT);
+                    return TRUE;
+                }
+                if (cpulim[0]) snprintf(cpulim, sizeof cpulim, "%d", n);   /* "050" saved as 50 */
+            }
             if (IsDlgButtonChecked(d, IDC_TPM)) {
                 get_text8(d, IDC_TPMFILE, v.tpm, sizeof v.tpm);
                 if (!v.tpm[0] || !strcmp(v.tpm, "none")) snprintf(v.tpm, sizeof v.tpm, "tpm.state");
@@ -2683,6 +2717,11 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 { const char *o = mgr_other_get(&v, "host-key"); if (o) snprintf(hk_keep, sizeof hk_keep, "%s", o); }
                 const char *hk_val = hk_sel > 0 && hk_sel < UI_HOSTKEY_NDEFS ? ui_hostkey_defs[hk_sel].opt
                                    : hk_sel >= UI_HOSTKEY_NDEFS && *hk_keep ? hk_keep : NULL;
+                int pr_sel = (int)SendDlgItemMessageW(d, IDC_PRIORITY, CB_GETCURSEL, 0, 0);
+                char pr_keep[64] = "";   /* a value this manager does not know: kept as it was */
+                { const char *o = mgr_other_get(&v, "priority"); if (o) snprintf(pr_keep, sizeof pr_keep, "%s", o); }
+                const char *pr_val = pr_sel > 0 && pr_sel < PRIO_N ? prio_values[pr_sel]
+                                   : pr_sel >= PRIO_N && *pr_keep ? pr_keep : NULL;
                 const char *was = mgr_other_get(&v, "vga");
                 if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
                     !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
@@ -2701,6 +2740,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "hyperv", mgr_hyperv_value(mgr_other_get(&it->vm, "hyperv"),
                                                                   IsDlgButtonChecked(d, IDC_HYPERV) == BST_CHECKED)) ||
                     !mgr_other_set(&v, "x2apic", IsDlgButtonChecked(d, IDC_X2APIC) == BST_CHECKED ? NULL : "off") ||
+                    !mgr_other_set(&v, "priority", pr_val) ||
+                    !mgr_other_set(&v, "cpu-limit", cpulim[0] ? cpulim : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
@@ -4907,6 +4948,14 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
         CheckDlgButton(sd, IDC_X2APIC, BST_UNCHECKED);
         CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
+        ST(SendDlgItemMessageW(sd, IDC_PRIORITY, CB_GETCURSEL, 0, 0) == 0 &&
+           SendDlgItemMessageW(sd, IDC_PRIORITY, CB_GETCOUNT, 0, 0) == PRIO_N, "settings dialog: guest CPU priority = Automatic");
+        {   /* MMCSS, found by value; a CPU limit of 040 (saved as 40) */
+            int mm = 0;
+            for (int k = 1; k < PRIO_N; k++) if (!strcmp(prio_values[k], "mmcss")) mm = k;
+            SendDlgItemMessageW(sd, IDC_PRIORITY, CB_SETCURSEL, mm, 0);
+        }
+        SetDlgItemTextW(sd, IDC_CPULIMIT, L"040");
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
@@ -5175,7 +5224,7 @@ static int selftest(const wchar_t *libarg)
             ui_set_page(sd, pg);
 #define SHOWN(id) ((GetWindowLongPtrW(GetDlgItem(sd, (id)), GWL_STYLE) & WS_VISIBLE) != 0)   /* the dialog itself is hidden */
             ST(SHOWN(pg == PG_STORAGE ? IDC_DISKS : pg == PG_REMOTE ? IDC_VNC : pg == PG_GENERAL ? IDC_GEN_NOTE : IDC_PAGE_TITLE) &&
-               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_SYSTEM) == SHOWN(IDC_X2APIC) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT) &&
+               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_SYSTEM) == SHOWN(IDC_X2APIC) && (pg == PG_SYSTEM) == SHOWN(IDC_PRIORITY) && (pg == PG_SYSTEM) == SHOWN(IDC_CPULIMIT) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT) &&
                (pg == PG_USB) == SHOWN(IDC_USBHOST) && (pg == PG_USB) == SHOWN(IDC_USB_INFO) && SHOWN(IDC_SET_NOTE),
                "page %d shows its own controls only", pg);
             _snwprintf(fn, 64, L"settings-%d-%ls.bmp", pg + 1, pn[pg]);
@@ -5203,6 +5252,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
             ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
+            ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n"),
+               "settings saved: priority = mmcss, cpu-limit = 40");
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");

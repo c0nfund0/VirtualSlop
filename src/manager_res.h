@@ -112,6 +112,8 @@
 #define IDC_RTC_LOCAL   1244   /* System: rtc = local */
 #define IDC_HYPERV      1245   /* System: hyperv = on (or the list vm.cfg had) */
 #define IDC_X2APIC      1248   /* System: x2APIC, on by default; unticked: x2apic = off */
+#define IDC_PRIORITY    1290   /* System: priority = normal|above|highest|mmcss|high (Automatic: no line) */
+#define IDC_CPULIMIT    1291   /* System: cpu-limit = 1..100 (empty: no line) */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251
