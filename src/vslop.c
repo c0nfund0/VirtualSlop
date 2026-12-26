@@ -1668,6 +1668,7 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
  * startup IPIs (StartupSuspend, set in vm_create). */
 typedef struct { HANDLE th; volatile LONG stop; XsCpu xc; } ApCpu;
 static ApCpu aps[64];
+static HANDLE vcpu0_th;   /* CPU 0's thread (vpcount: its CPU time) */
 
 /* A single IN/OUT that machine_quick_io() answers without the device lock
  * (port 80h writes, the ACPI PM timer): one register write (RIP, and RAX
@@ -2818,6 +2819,94 @@ static void timer_unthrottle(void)
     }
 }
 
+/* VSLOP_DEBUG=vpcount: every 5 s, from the hypervisor's own counters
+ * (WHvGetVirtualProcessorCounters), per CPU: how much of the wall-clock time
+ * it ran (the rest it was halted, or Windows ran something else on its
+ * core), the hypervisor's part of that, each kind of intercept (count a
+ * second, average time) and the APIC's and the guest's events. Says where
+ * the CPU time goes without the guest's help; what vslop itself does with
+ * an exit is VSLOP_DEBUG=exits. The counter layouts are written out: SDKs
+ * differ in how many intercept kinds they list. */
+typedef struct { UINT64 count, t100; } VpCnt;
+typedef struct { VpCnt c[16]; } VpIcpt;   /* this many or fewer, as BytesWritten says */
+typedef struct { UINT64 total100, hv100; } VpRun;
+typedef struct { UINT64 mmio, eoi, tpr, ipi, selfipi; } VpApic;
+typedef struct { UINT64 pf, exc, intr; } VpEvt;
+static struct VpLast { uint64_t ns, tk, tu; VpRun r; VpIcpt i; VpApic a; VpEvt e; UINT32 ni; int have; } vp_last[64];
+/* The CPU time Windows gave CPU vp's thread (100 ns units): its guest time
+ * as well, if Windows counts that to the thread; what it did not get of a
+ * spinning guest's wall-clock time it waited for a core. */
+static void vp_thread_times(int vp, uint64_t *k, uint64_t *u)
+{
+    HANDLE th = vp == 0 ? vcpu0_th : aps[vp].th;
+    FILETIME c, e, kt, ut;
+    *k = *u = 0;
+    if (!th || !GetThreadTimes(th, &c, &e, &kt, &ut)) return;
+    *k = ((uint64_t)kt.dwHighDateTime << 32) | kt.dwLowDateTime;
+    *u = ((uint64_t)ut.dwHighDateTime << 32) | ut.dwLowDateTime;
+}
+/* A CPU's counters restart when WHP sets it up again (a guest reset, an AP
+ * started anew), and a thread's times when its thread is new: then a
+ * difference wraps to an impossible rate. Any counter or the clock gone
+ * backwards, or no time passed, means: take c as the new baseline, print
+ * nothing for this CPU. */
+static int vp_restarted(const struct VpLast *c, const struct VpLast *l)
+{
+    if (c->ns <= l->ns || c->tk < l->tk || c->tu < l->tu
+        || c->r.total100 < l->r.total100 || c->r.hv100 < l->r.hv100
+        || c->a.mmio < l->a.mmio || c->a.eoi < l->a.eoi || c->a.tpr < l->a.tpr
+        || c->a.ipi < l->a.ipi || c->a.selfipi < l->a.selfipi
+        || c->e.pf < l->e.pf || c->e.exc < l->e.exc || c->e.intr < l->e.intr)
+        return 1;
+    for (UINT32 k = 0; k < c->ni && k < 16; k++)
+        if (c->i.c[k].count < l->i.c[k].count || c->i.c[k].t100 < l->i.c[k].t100) return 1;
+    return 0;
+}
+static void vpstat_step(void)
+{
+    static int seen, on;
+    static uint64_t next;
+    if (!g_part || !debug_on("vpcount", &seen, &on)) return;   /* not "vpstat": debug_on() matches parts of words, and "stat" is a trace */
+    uint64_t now = host_ns();
+    if (now < next) return;
+    next = now + 5000000000ULL;
+    static const char *const kind[] = { "invlpg", "cr", "io", "hlt", "cpuid", "msr", "other", "pend-irq",
+                                        "emulated", "dr", "pf", "npf", "hypercall", "rdpmc", "?14", "?15" };
+    for (int vp = 0; vp < g_ncpu && vp < 64; vp++) {
+        struct VpLast c, *l = &vp_last[vp];
+        UINT32 got = 0;
+        memset(&c, 0, sizeof c);
+        c.ns = host_ns();
+        if (FAILED(WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetRuntime, &c.r, sizeof c.r, &got))) {
+            fprintf(stderr, "vpcount: counters not available on this Windows\n");
+            return;
+        }
+        WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetIntercepts, &c.i, sizeof c.i, &got);
+        c.ni = got / (UINT32)sizeof(VpCnt);
+        WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetApic, &c.a, sizeof c.a, &got);
+        WHvGetVirtualProcessorCounters(g_part, (UINT32)vp, WHvProcessorCounterSetEvents, &c.e, sizeof c.e, &got);
+        vp_thread_times(vp, &c.tk, &c.tu);
+        c.have = 1;
+        if (l->have && !vp_restarted(&c, l)) {
+            double dt = (double)(c.ns - l->ns) / 1e9;           /* s */
+            double ran = (double)(c.r.total100 - l->r.total100) / 1e7, hv = (double)(c.r.hv100 - l->r.hv100) / 1e7;
+            char line[1400];
+            double tk = (double)(c.tk - l->tk) / 1e7, tu = (double)(c.tu - l->tu) / 1e7;
+            int o = snprintf(line, sizeof line, "vpcount cpu%d: ran %.1f%% (hypervisor %.1f%%), thread %.1f%% (kernel %.1f%%) |",
+                             vp, 100 * ran / dt, 100 * hv / dt, 100 * (tk + tu) / dt, 100 * tk / dt);
+            for (UINT32 k = 0; k < c.ni && k < 16 && o < (int)sizeof line - 64; k++) {
+                UINT64 n = c.i.c[k].count - l->i.c[k].count, t = c.i.c[k].t100 - l->i.c[k].t100;
+                if (n) o += snprintf(line + o, sizeof line - o, " %s %.0f/s %.1fus", kind[k], n / dt, t * 0.1 / n);
+            }
+            snprintf(line + o, sizeof line - o, " | apic: ipi %.0f/s self %.0f/s eoi %.0f/s mmio %.0f/s | guest: irq %.0f/s exc %.0f/s",
+                     (c.a.ipi - l->a.ipi) / dt, (c.a.selfipi - l->a.selfipi) / dt, (c.a.eoi - l->a.eoi) / dt,
+                     (c.a.mmio - l->a.mmio) / dt, (c.e.intr - l->e.intr) / dt, (c.e.exc - l->e.exc) / dt);
+            fprintf(stderr, "%s\n", line);
+        }
+        *l = c;
+    }
+}
+
 static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
@@ -2837,6 +2926,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step();
+        vpstat_step();
     }
     return 0;
 }
@@ -4131,7 +4221,7 @@ static void headless_run(int bios)
     if (svc.on && !stcp.on) com1_tx = com1_discard;   /* no console: nothing to show COM1 on */
     att_start();
     machine_reset();
-    CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
+    vcpu0_th = CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
     CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
     svc_report(SERVICE_RUNNING, 0, 0);
     if (!svc.on) {
@@ -4397,6 +4487,30 @@ static uint8_t *ram_alloc_aligned(uint64_t want)
 }
 
 /* The locks, CPU 0's event, guest RAM. */
+/* Ask Windows to keep the guest's RAM in memory: a working-set minimum of
+ * its size on top of what the process has (a soft one: below it only when
+ * Windows is short of memory). Without it Windows trims an idle-looking VM
+ * like any program (the owner's DEV VM: 1.6 GB of 3 GB in RAM), and the
+ * guest waits for every page it touches again. Large pages are locked
+ * anyway. Before the sandbox, which takes away the right to raise it. */
+static void ram_keep_resident(uint64_t bytes)
+{
+    SIZE_T mn = 0, mx = 0;
+    DWORD fl = 0;
+    if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mn, &mx, &fl)) return;
+    static const int quarters[] = { 4, 3, 2, 1 };   /* Windows refuses a minimum it cannot promise: try less */
+    for (int q = 0; q < 4; q++) {
+        uint64_t b = bytes / 4 * (uint64_t)quarters[q];
+        SIZE_T nmin = mn + (SIZE_T)b, nmax = nmin + mx;
+        if (SetProcessWorkingSetSizeEx(GetCurrentProcess(), nmin, nmax, QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE)) {
+            vlog(q == 0 ? LOG_NOTE : LOG_WARN, "guest RAM: Windows keeps %llu MB of it in memory%s",
+                 (unsigned long long)(b >> 20), q == 0 ? "" : " (it refused all of it: the rest can be paged out)");
+            return;
+        }
+    }
+    vlog(LOG_WARN, "guest RAM: Windows refused to keep it in memory (error %lu): it can be paged out", (unsigned long)GetLastError());
+}
+
 static void host_setup(void)
 {
     InitializeCriticalSection(&g_lock);
@@ -4423,6 +4537,7 @@ static void host_setup(void)
     ram = p;   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
     mem_pages_report();
+    if (!mem_pages.large) ram_keep_resident(want);
     if (xs_on())   /* VSLOP_DEBUG=exits: for reading tlb_4k */
         fprintf(stderr, "vslop: guest RAM: %s pages, host address %s2 MB-aligned\n", mem_pages.large ? "large" : "normal",
                 ((uintptr_t)p & (MP_LARGE_PAGE - 1)) ? "NOT " : "");
@@ -4573,7 +4688,7 @@ static void devices_setup(void)
 static void cpus_start(void)
 {
     machine_reset();
-    CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
+    vcpu0_th = CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
     CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
 }
 

@@ -89,15 +89,18 @@ BEGIN
     AUTOCHECKBOX    "Always show the VM window's &menu bar", IDC_MENU_ALWAYS, 182, 153, 241, 10
     LTEXT           "Host &key:", 3007, 108, 170, 70, 8
     COMBOBOX        IDC_HOSTKEY, 182, 168, 241, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 188, 315, 28
+    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 188, 315, 40
     AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 200, 45, 10, WS_GROUP
     AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 200, 45, 10
     AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 200, 45, 10
     AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 200, 45, 10
     AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 200, 45, 10
     AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 200, 45, 10
-    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 224, 315, 8
-    EDITTEXT        IDC_EXTRA, 108, 235, 315, 13, ES_AUTOHSCROLL | WS_GROUP
+    AUTOCHECKBOX    "exits", IDC_DBG_EXITS, 116, 212, 45, 10
+    AUTOCHECKBOX    "vpcount", IDC_DBG_VPCOUNT, 166, 212, 45, 10
+    AUTOCHECKBOX    "gpuflush", IDC_DBG_GPUFLUSH, 216, 212, 45, 10
+    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 236, 315, 8
+    EDITTEXT        IDC_EXTRA, 108, 247, 315, 13, ES_AUTOHSCROLL | WS_GROUP
 
     /* 1 System */
     LTEXT           "&Memory (MB):", 3100, 108, 30, 70, 8
