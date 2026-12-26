@@ -23,6 +23,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   needs before it uses that timer as its clock
   (`src/core/cpu_timer.h`).
 
+### Changed
+- `-net user`: while connections are open, CPU 0 is no longer stopped
+  every millisecond to look at the NAT's sockets. A host thread watches
+  them (Windows: the events it already had; Linux: epoll) and wakes CPU 0
+  when one has news, and the NAT's own timers say when they are next due
+  (`net_next_at()`). An idle guest with open connections is left alone,
+  and a reply no longer waits for the next millisecond tick. Internal
+  networks, bridged cards and bandwidth limits are still polled every
+  millisecond.
+
 ## [0.6.1] - 2026-12-25
 
 ### Added

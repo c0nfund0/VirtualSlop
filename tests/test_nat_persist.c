@@ -162,6 +162,22 @@ static void run(uint32_t ms)
 {
     for (uint32_t i = 0; i < ms; i++) { tp_now += 1000000ull; net_poll(); }
 }
+/* time passes on a platform that watches the sockets (net_watch_set()):
+ * a pass on the exit that brought the guest's frame, then only when
+ * net_next_at() is due (the fake socket has no news to wake anyone).
+ * The passes it took. */
+static int run_due(uint32_t ms)
+{
+    int passes = 1;
+    net_poll();
+    for (uint32_t i = 0; i < ms; i++) {
+        tp_now += 1000000ull;
+        uint64_t at = net_next_at();
+        if (at && tp_now >= at) { net_poll(); passes++; }
+    }
+    return passes;
+}
+static void tp_wake(void) { }
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -232,6 +248,34 @@ int main(void)
     for (int i = 0; i < 20; i++) { seg(TH_ACK, g_wnd, 0); run(2); g_wnd = 65535; }
     CHECK(g_bytes > at_zero + 500000, "the download resumed: %llu bytes after the stall",
           (unsigned long long)(g_bytes - at_zero));
+    CHECK(!g_bad, "%d wrong bytes", g_bad);
+
+    /* The platform watches the sockets: no polling every millisecond with
+     * the connection open, and the timers still run (net_next_at()). */
+    CHECK(net_active(), "not watched: polled every millisecond while a connection is open");
+    net_watch_set(tp_wake);
+    CHECK(!net_active(), "watched: still asks to be polled every millisecond");
+    seg(TH_ACK, g_wnd, 0);
+    net_poll();
+    CHECK(net_next_at() && net_next_at() <= tp_now + NU_POLL_GAP, "no pass soon after a guest frame (%llu ns away)",
+          (unsigned long long)(net_next_at() - tp_now));
+    g_wnd = 20000;
+    seg(TH_ACK, g_wnd, 0);
+    run_due(5);
+    seg(TH_ACK, 0, 0);   /* the window closes; its update will be lost again */
+    uint64_t due_zero = g_bytes;
+    int due_probes = g_probes;
+    int passes = run_due(3000);
+    CHECK(g_bytes == due_zero, "nothing taken while the window is 0 (watched)");
+    CHECK(passes <= 20, "zero window, watched: %d passes in 3 s (the timers need about 6)", passes);
+    CHECK(g_probes - due_probes >= 3, "zero window, watched: %d probes in 3 s", g_probes - due_probes);
+    g_wnd = 65535;   /* reads again; the update lost: a probe finds it */
+    run_due(1000);
+    for (int i = 0; i < 20; i++) { seg(TH_ACK, g_wnd, 0); run_due(2); g_wnd = 65535; }
+    CHECK(g_bytes > due_zero + 500000, "watched: the download resumed: %llu bytes",
+          (unsigned long long)(g_bytes - due_zero));
+    net_watch_lost();
+    CHECK(net_active(), "a socket not watched: polled every millisecond again");
     CHECK(!g_bad, "%d wrong bytes", g_bad);
 
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }

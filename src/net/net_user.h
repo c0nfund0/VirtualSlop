@@ -191,6 +191,13 @@ struct nu_state {
     uint16_t ip_id;
     uint32_t dns;                  
     uint64_t t_poll, t_dns_refresh;
+    /* host_ns() when this NAT wants its next pass over the host sockets
+     * (0: none): set at the end of each pass from its timers, moved
+     * earlier by what happens between passes (nu_wake_by()). Written with
+     * the device lock held, read without it by net_next_at(). */
+    volatile uint64_t t_wake;
+    int guest_sent;                /* frames from the guest since the last net_poll() */
+    int out_blocked;               /* a segment to the guest did not fit in the card this pass */
     int ready, ping_off;           
     uint8_t fb[65536 + 128];       
     uint32_t iss_seed;             /* initial sequence numbers if host_random() fails */
@@ -263,7 +270,24 @@ void net_poll(void);
 /* host_ns() of net_poll()'s last pass over the host sockets (src/vslop.c's
  * net_watch_thread() waits for the gap before it wakes CPU 0) */
 extern volatile uint64_t net_polled_at;
+/* Something to poll every millisecond: an internal network, a bridged
+ * card, a bandwidth limit's queue - and the NAT's connections when the
+ * platform does not watch its sockets (no net_watch_set(), or
+ * net_watch_lost()). Read without the lock. */
 int net_active(void);
+/* When the NATs want their next pass (host_ns(); 0 = none): their timers
+ * (retransmission, zero-window probe, buffers and records given back),
+ * or soon after the guest sent frames or a segment did not fit in the
+ * card. The platform's timer wakes CPU 0 then. Read without the lock. */
+uint64_t net_next_at(void);
+/* A platform that wakes CPU 0 itself when a NAT socket or ping reply has
+ * news (src/vslop.c, src/vslop_kvm.c: net_watch_thread()) says so once,
+ * before the first NAT starts, with wake(): CPU 0 to machine_poll() soon,
+ * from any thread, the device lock not held (the sender thread calls it).
+ * A socket it could not watch: net_watch_lost(), and the NAT is polled
+ * every millisecond again while connections are open (fail closed). */
+void net_watch_set(void (*wake)(void));
+void net_watch_lost(void);
 void net_backend_reset(void);
 int net_option(const char *m);
 uint32_t nu_sockets_open(void);
