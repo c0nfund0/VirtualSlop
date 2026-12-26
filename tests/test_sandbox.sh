@@ -38,7 +38,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-san
 $B/test_sandbox | grep -q '^PASS' && ok "unit checks" || { $B/test_sandbox; bad "unit checks"; }
 if [ "$SANDBOX_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Isrc -o $B/test_sandbox.exe \
-        tests/test_sandbox.c src/core/sandbox.c src/host/sandbox_win.c
+        tests/test_sandbox.c src/core/sandbox.c src/core/cpu_prio.c src/host/sandbox_win.c
     WINEDEBUG=-all timeout 120 wine $B/test_sandbox.exe 2>&1 | tr -d '\r' >$B/wine.log || true
     if grep -q '^PASS' $B/wine.log && grep -q '^status: .*\(job object\|mitigations\)' $B/wine.log &&
        grep -q 'escapetest: start a program' $B/wine.log; then ok "Windows side under Wine: $(grep '^status:' $B/wine.log | cut -c1-160)"

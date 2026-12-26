@@ -57,8 +57,8 @@ static void sbx_cpu_limit(HANDLE j)
 {
     if (!g_cpu_limit) return;
     if (!j) {
-        vlog(LOG_WARN, "-cpu-limit %d: not set (the sandbox's job object could not be made or joined); "
-             "running without a limit", g_cpu_limit);
+        fprintf(stderr, "vslop: -cpu-limit %d: not set (the sandbox's job object could not be made or joined); "
+                "running without a limit\n", g_cpu_limit);
         return;
     }
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cr;
@@ -66,11 +66,11 @@ static void sbx_cpu_limit(HANDLE j)
     cr.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
     cr.CpuRate = (DWORD)g_cpu_limit * 100u;
     if (!SetInformationJobObject(j, JobObjectCpuRateControlInformation, &cr, sizeof cr))
-        vlog(LOG_WARN, "-cpu-limit %d: Windows refused the job's CPU rate cap (error %lu); running without a limit",
-             g_cpu_limit, GetLastError());
+        fprintf(stderr, "vslop: -cpu-limit %d: Windows refused the job's CPU rate cap (error %lu); running without a limit\n",
+                g_cpu_limit, GetLastError());
     else
-        vlog(LOG_NOTE, "CPU limit: %d%% of this computer's CPU time (all logical processors together; a hard cap)",
-             g_cpu_limit);
+        fprintf(stderr, "vslop: CPU limit: %d%% of this computer's CPU time (all logical processors together; a hard cap)\n",
+                g_cpu_limit);
 }
 
 static HANDLE sbx_job(void)
