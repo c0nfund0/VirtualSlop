@@ -2,6 +2,7 @@
 /* exit_stats.c - see exit_stats.h. */
 #include "core/exit_stats.h"
 #include "core/base.h"
+#include "core/boot_trace.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -46,6 +47,7 @@ void xs_run_enter(XsCpu *c)
 }
 void xs_run_exit(XsCpu *c)
 {
+    if (BT_ON()) bt_exit();   /* VSLOP_DEBUG=boot counts them too */
     if (!xs_on()) return;
     c->ret = host_ns();
     c->run_ns = c->enter ? xs_since_t(c->ret, c->enter) : 0;

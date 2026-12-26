@@ -99,6 +99,7 @@ BEGIN
     AUTOCHECKBOX    "exits", IDC_DBG_EXITS, 116, 212, 45, 10
     AUTOCHECKBOX    "vpcount", IDC_DBG_VPCOUNT, 166, 212, 45, 10
     AUTOCHECKBOX    "gpuflush", IDC_DBG_GPUFLUSH, 216, 212, 45, 10
+    AUTOCHECKBOX    "boot", IDC_DBG_BOOT, 266, 212, 45, 10
     LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 236, 315, 8
     EDITTEXT        IDC_EXTRA, 108, 247, 315, 13, ES_AUTOHSCROLL | WS_GROUP
 
