@@ -190,7 +190,14 @@ struct nu_state {
     uint8_t gmac[6]; int gmac_known;
     uint16_t ip_id;
     uint32_t dns;                  
-    uint64_t t_poll, t_dns_refresh;
+    uint64_t t_dns_refresh;
+    /* host_ns() when this NAT wants its next pass over the host sockets
+     * (0: none): set at the end of each pass from its timers, moved
+     * earlier by what happens between passes (nu_wake_by()). Written with
+     * the device lock held, read without it by net_next_at(). */
+    volatile uint64_t t_wake;
+    int guest_sent;                /* frames from the guest since the last net_poll(): a pass now */
+    int out_blocked;               /* a segment to the guest did not fit in the card this pass */
     int ready, ping_off;           
     uint8_t fb[65536 + 128];       
     uint32_t iss_seed;             /* initial sequence numbers if host_random() fails */
@@ -227,7 +234,7 @@ struct nus_state {
     uint64_t seg, seg_b;                   
     uint64_t snd, snd_b, snd_full, snd_ns;    
     uint64_t rcv, rcv_b;                   
-    uint64_t polls;                        
+    uint64_t polls;                        /* passes over the host sockets */
     uint64_t busy_close, busy_grow;        
     uint64_t evicted, slowed;              /* TCP: reset at the cap; SYNs left unanswered by nu_tcp_admit() */
 };
@@ -255,15 +262,41 @@ void nu6_tcp_in(const struct Nip6Pkt *k);
 void nu6_udp_in(const struct Nip6Pkt *k);
 void net_backend_tx(const uint8_t *f, uint32_t len);
 void net_poll(void);
-/* net_poll() looks at the host sockets at most every NU_POLL_GAP ns */
+/* How often net_poll() may look at the host sockets for what the network
+ * sent: a token bucket of NU_POLL_BURST passes, one more every NU_POLL_GAP
+ * ns (2000 a second). An isolated reply gets its pass at once; a flood
+ * gets no more than the rate. The guest's own frames do not wait for it
+ * (it spends its own CPU), and a frame the guest sent pays for the
+ * pass that brings its reply (net_watch_news()). */
 #define NU_POLL_GAP 500000ULL
+#define NU_POLL_BURST 4
 /* how often a running NAT asks the host for its DNS server again (0.4.3: a
  * guest started while the host was offline, or after a network change) */
 #define NU_DNS_REFRESH_NS 5000000000ULL
-/* host_ns() of net_poll()'s last pass over the host sockets (src/vslop.c's
- * net_watch_thread() waits for the gap before it wakes CPU 0) */
-extern volatile uint64_t net_polled_at;
+/* Something to poll every millisecond: an internal network, a bridged
+ * card, a bandwidth limit's queue - and the NAT's connections when the
+ * platform does not watch its sockets (no net_watch_set(), or
+ * net_watch_lost()). Read without the lock. */
 int net_active(void);
+/* When the NATs want their next pass (host_ns(); 0 = none): their timers
+ * (retransmission, zero-window probe, buffers and records given back),
+ * soon after a segment did not fit in the card, or the moment news from
+ * a socket gets its turn in the bucket (NU_POLL_GAP). The platform's
+ * timer wakes CPU 0 then. Read without the lock. */
+uint64_t net_next_at(void);
+/* A platform that wakes CPU 0 itself when a NAT socket or ping reply has
+ * news (src/vslop.c, src/vslop_kvm.c: net_watch_thread()) says so once,
+ * before the first NAT starts, with wake(): CPU 0 to machine_poll() soon,
+ * from any thread, the device lock not held (the sender thread calls it).
+ * A socket it could not watch: net_watch_lost(), and the NAT is polled
+ * every millisecond again while connections are open (fail closed). */
+void net_watch_set(void (*wake)(void));
+void net_watch_lost(void);
+/* That platform's watching thread, when a NAT socket or ping has news:
+ * 0 = wake CPU 0 now (net_poll() will make the pass), else the ns to
+ * sleep before asking again (the bucket above is empty; it never asks
+ * to spin). Only that one thread calls it. */
+uint64_t net_watch_news(uint64_t now);
 void net_backend_reset(void);
 int net_option(const char *m);
 uint32_t nu_sockets_open(void);

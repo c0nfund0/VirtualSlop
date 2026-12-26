@@ -26,7 +26,7 @@
  * those, a window: -display sdl (src/ui_sdl.h, builds with SDL2).
  * CPU 0 runs on the main thread: a one-shot timer interrupts KVM_RUN when
  * the guest's next timer interrupt is due and every 10 ms for the terminal,
- * so kick() is a no-op. Each extra CPU (-smp) and the control port, NAT
+ * so kick() is a no-op (the NAT wakes CPU 0 itself: net_watch_thread()). Each extra CPU (-smp) and the control port, NAT
  * sender etc. have threads of their own; LOCK() is a recursive mutex.
  *
  * Build:  make                (output in build/)
@@ -58,6 +58,7 @@
 #include <arpa/inet.h>
 #include <sys/types.h>
 #include <sys/eventfd.h>
+#include <sys/epoll.h>
 #include <dirent.h>
 
 /* ------------------------------------------- what the machine asks for */
@@ -345,7 +346,49 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
 }
 
 /* ------------------------------------------- host sockets (-net user) */
-int host_net_init(void) { return 1; }
+/* As vslop.c's: every NAT socket and the ping socket are in one epoll set
+ * (edge-triggered: news, not "still unread"), and net_watch_thread() kicks
+ * CPU 0 when one has news, as the NAT's token bucket allows
+ * (net_watch_news(), net_user.h NU_POLL_GAP). So CPU 0 is not woken
+ * every millisecond while connections are open; the NAT's timers come
+ * through net_next_at() (wake_arm()). A socket the set does not take
+ * brings the 1 ms polling back (net_watch_lost()). close() takes a socket
+ * out of the set. */
+static int net_ep = -1;
+static void net_wake_cpu0(void) { ctl_plat_kick(0); }
+static void net_watch_thread(void *unused)
+{
+    (void)unused;
+    struct epoll_event ev[64];
+    while (!g_quit) {
+        if (epoll_wait(net_ep, ev, 64, 200) <= 0) continue;   /* (EINTR too) */
+        uint64_t ns;
+        while (!g_quit && (ns = net_watch_news(host_ns())) != 0) {   /* a flood: the bucket's rate */
+            struct timespec ts = { 0, (long)ns };   /* (ns <= NU_POLL_GAP) */
+            nanosleep(&ts, NULL);
+        }
+        ctl_plat_kick(0);
+    }
+}
+int host_net_init(void)
+{
+    static int done;   /* once for every card's NAT: one set, one watching thread */
+    if (done) return 1;
+    done = 1;
+    net_ep = epoll_create1(EPOLL_CLOEXEC);
+    if (net_ep >= 0 && host_thread(net_watch_thread, NULL)) net_watch_set(net_wake_cpu0);
+    else if (net_ep >= 0) { close(net_ep); net_ep = -1; }   /* polled every millisecond, as before */
+    return 1;
+}
+static void net_watch(int s, uint32_t what)
+{
+    if (net_ep < 0 || s < 0) return;
+    struct epoll_event e;
+    memset(&e, 0, sizeof e);
+    e.events = what | EPOLLET;
+    e.data.fd = s;
+    if (epoll_ctl(net_ep, EPOLL_CTL_ADD, s, &e) != 0) net_watch_lost();
+}
 static int sock_nb(int s)
 {
     if (s < 0) return -1;
@@ -365,11 +408,17 @@ intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
     int s = sock_nb(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), one = 1;
     if (s < 0) return -1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    net_watch(s, EPOLLIN | EPOLLOUT | EPOLLRDHUP);
     struct sockaddr_in a = sin_of(ip, port);
     if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) { close(s); return -1; }
     return s;
 }
-intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
+intptr_t host_udp_open(void)
+{
+    int s = sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+    net_watch(s, EPOLLIN);
+    return s;
+}
 int host_sock_send(intptr_t s, const void *p, int n)
 {
     ssize_t k = send((int)s, p, (size_t)n, MSG_NOSIGNAL);
@@ -417,6 +466,7 @@ intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port)
     int s = sock6_nb(SOCK_STREAM), one = 1;
     if (s < 0) return -1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    net_watch(s, EPOLLIN | EPOLLOUT | EPOLLRDHUP);
     struct sockaddr_in6 a = sin6_of(ip, port);
     if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) {
         int e = errno;
@@ -425,7 +475,12 @@ intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port)
     }
     return s;
 }
-intptr_t host_udp_open6(void) { return sock6_nb(SOCK_DGRAM); }
+intptr_t host_udp_open6(void)
+{
+    int s = sock6_nb(SOCK_DGRAM);
+    net_watch(s, EPOLLIN);
+    return s;
+}
 int host_sock_sendto6(intptr_t s, const void *p, int n, const uint8_t ip[16], uint16_t port)
 {
     struct sockaddr_in6 a = sin6_of(ip, port);
@@ -453,6 +508,7 @@ int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
     if (!ping_tried) {
         ping_tried = 1;
         ping_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+        net_watch(ping_fd, EPOLLIN);
     }
     if (ping_fd < 0) return -1;
     uint64_t now = host_ns();
@@ -1038,6 +1094,7 @@ void hv_intr_window(void) { run->request_interrupt_window = 1; }
 
 /* ------------------------------------------- control port (control.h) */
 static pthread_t main_th;   /* CPU 0's thread */
+static volatile int main_th_set;   /* main_th holds it (gpu3d_kick() may run before) */
 int ctl_plat_regs(CtlRegs *r)
 {
     struct kvm_regs g;
@@ -1079,6 +1136,16 @@ void ctl_plat_stat(CtlOut *o)
     co_printf(o, "\n      rax %llX rcx %llX rdx %llX rsp %llX cr0 %llX cr3 %llX\n",
               (unsigned long long)r.gpr[0], (unsigned long long)r.gpr[1], (unsigned long long)r.gpr[2],
               (unsigned long long)r.gpr[4], (unsigned long long)r.cr0, (unsigned long long)r.cr3);
+}
+/* Queued 3D work has run (host_gpu3d.c's thread): CPU 0 out of KVM_RUN, so
+ * machine_poll() hands the fenced answers back. Without it they waited for
+ * CPU 0's next wake: 9 ms on average for each fence (vslbench64's
+ * gpu3d_submit_rt under KVM, 2026-12-26). No lock: the renderer's thread
+ * must not wait for a CPU thread that may be waiting for it (vslop.c's
+ * kick_try() on Windows). */
+static void gpu3d_kick(void)
+{
+    if (main_th_set) pthread_kill(main_th, SIGALRM);
 }
 void ctl_plat_kick(int all)
 {
@@ -1476,6 +1543,8 @@ static void wake_arm(void)
     uint64_t now = host_ns(), pit = timer_next_at(), at = wake_at;
     if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : net_active() || usb_pass_active() ? 1000000ULL : 10000000ULL);
     if (pit && pit < at) at = pit > now ? pit : now + 1;
+    uint64_t nat = net_next_at();   /* a NAT timer (net_user.h) */
+    if (nat && nat < at) at = nat > now ? nat : now + 1;
     if (at == wake_at) return;
     wake_at = at;
     struct itimerspec its = { { 0, 0 }, { (time_t)(at / 1000000000ULL), (long)(at % 1000000000ULL) } };
@@ -2252,6 +2321,7 @@ static void devices_setup(void)
     host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */
     host_sandbox_prepare();
     gpu3d_host_init();     /* -gpu3d: the host 3D backend, before the device registers */
+    gpu3d_notify = gpu3d_kick;
     legacy_devices_register();
 }
 
@@ -2281,6 +2351,7 @@ static void threads_setup(void)
     sev._sigev_un._tid = (int)gettid();
     if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
     main_th = pthread_self();
+    main_th_set = 1;
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: */
     vnc_start();    /* -vnc: listening before the sandbox applies */

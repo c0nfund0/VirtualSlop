@@ -37,7 +37,7 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own (only bridged networking uses the TAP-Windows adapter driver). It runs
 VirtualBox VM disks and snapshots as they are.
 
-It is one program with no installer: the 0.6.1 Windows zip is 14 MB, and
+It is one program with no installer: the 0.6.2 Windows zip is 14 MB, and
 `vslop.exe`, with 3D and the TPM built in, is 19 MB. It is free and open
 source (GPL-3.0-or-later) and runs on every Windows edition, Home
 included.
@@ -133,8 +133,12 @@ walks through common tasks.
 
 ## Roadmap
 
+- **0.6.4**: guest CPUs at a raised priority, so the host's other
+  programs no longer stall the guest; a priority setting and a CPU limit.
 - **0.7.0**: import OVA/OVF appliances, commands run in the guest through
-  the agent (deferred), a Q35/PCIe chipset study, the Firefox fix for 3D.
+  the agent (deferred), a Q35/PCIe chipset study, the Firefox fix for 3D,
+  snapshots with Hyper-V enlightenments on, disk tests in the vslbench64
+  benchmark.
 - **0.8.0**: signed programs and an installer, a guest list run
   automatically for each release candidate, a finished user guide,
   published performance figures against VirtualBox and Hyper-V.

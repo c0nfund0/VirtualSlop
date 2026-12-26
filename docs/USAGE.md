@@ -308,7 +308,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 
 | Page | What it sets |
 |---|---|
-| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush), extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
@@ -747,7 +747,7 @@ to turn each off.
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
-| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and live snapshots hold the guest's 3D state (0.6: its GL contexts' state and its 3D resources' contents, saved and made again on load; docs/GPU3D_SNAPSHOTS.md). Such a snapshot loads only with `-gpu3d on` on a host that can render it. A snapshot is refused while the guest's 3D state cannot be saved (a video codec in use, a 1D array texture, a YUV or ASTC texture, more than 768 MB of 3D resources); `snapshot check` and vslop-manager's Snapshots window say which and what to do. The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on`; vslop-manager: Settings > Display, "3D acceleration". Diagnostics (environment variables): `VSLOP_GPU3D_DEBUG=1` makes debug GL contexts and prints each distinct GL error the host driver reports after start-up (at most 100); `VSLOP_GPU3D_SHADERS=FILE` appends every distinct shader the guest's programs compile to FILE (up to 64 MB), to compare a misdrawn program's shaders. Firefox's GPU renderer (WebRender) drew no text with vslop 0.5.1 and older, and the 0.6.0 test builds (an integer select in its text shader, flushed to zero by host drivers such as the Intel UHD 620's on Windows; fixed in the renderer, tools/patch_virgl.py); on those versions set `gfx.text.subpixel-position.force-disabled = true` in about:config, or `gfx.webrender.software = true` |
+| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). The guest's 3D commands run on a renderer thread of vslop's while the guest goes on (at most 64 jobs and 16 MB of commands queued). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and live snapshots hold the guest's 3D state (0.6: its GL contexts' state and its 3D resources' contents, saved and made again on load; docs/GPU3D_SNAPSHOTS.md). Such a snapshot loads only with `-gpu3d on` on a host that can render it. A snapshot is refused while the guest's 3D state cannot be saved (a video codec in use, a 1D array texture, a YUV or ASTC texture, more than 768 MB of 3D resources); `snapshot check` and vslop-manager's Snapshots window say which and what to do. The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on`; vslop-manager: Settings > Display, "3D acceleration". Diagnostics (environment variables): `VSLOP_GPU3D_DEBUG=1` makes debug GL contexts and prints each distinct GL error the host driver reports after start-up (at most 100); `VSLOP_GPU3D_SHADERS=FILE` appends every distinct shader the guest's programs compile to FILE (up to 64 MB), to compare a misdrawn program's shaders; `VSLOP_DEBUG=gpuflush` measures the screen's read-backs ("Measuring the 3D screen"). Firefox's GPU renderer (WebRender) drew no text with vslop 0.5.1 and older, and the 0.6.0 test builds (an integer select in its text shader, flushed to zero by host drivers such as the Intel UHD 620's on Windows; fixed in the renderer, tools/patch_virgl.py); on those versions set `gfx.text.subpixel-position.force-disabled = true` in about:config, or `gfx.webrender.software = true` |
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
@@ -830,6 +830,51 @@ normal pages without the 2 MB alignment, as before.
 queue notify into a doorbell; under KVM that was slower (a disk read waits
 for the doorbell thread to wake) and the network card and virtio-rng
 stalled, so it is for measuring on Windows, not for use.
+
+**Measuring the 3D screen.** With `-gpu3d on` the guest's 3D command
+streams and the read-backs of its 3D screen (RESOURCE_FLUSH) run on
+vslop's renderer thread while the guest goes on; the guest's fences are
+answered once what came before them has run. `VSLOP_DEBUG=gpuflush`
+prints a line every 5 seconds: how many read-backs reached the window and
+their delay from the guest's flush (average and worst), how many switches
+of the screen to a new 3D resource were held until that resource's first
+read-back arrived and how many were shown by the 100 ms fallback instead,
+the 3D resources (of 1024) and 3D memory in use, how many fenced 3D
+transfers were queued, and how long a held fence answer took to reach the
+guest after its job had run (average and worst). Every 5 seconds' worth
+of queued jobs a `gpu3d:` line also says how long they waited for the
+renderer thread and how long they ran there. Independently of it,
+the first 8 3D resources refused in a run print why (the 3D memory budget
+used up, every resource slot in use, or the host's renderer refused it):
+a program whose resource was refused stops drawing.
+
+**The hypervisor's own counters (Windows).** `VSLOP_DEBUG=vpcount` prints
+one line per CPU every 5 seconds from the counters the Windows hypervisor
+keeps for each virtual processor (`WHvGetVirtualProcessorCounters`), so it
+says where a CPU's time goes without the guest's help: `ran` (the share
+of the wall-clock time the CPU ran guest code or the hypervisor for it;
+the rest it was halted, or Windows ran something else on its core),
+`hypervisor` (the hypervisor's part of that), `thread` (the CPU time
+Windows gave that CPU's thread in vslop, `kernel` its part in the Windows
+kernel), each kind of intercept with its rate and average cost in
+microseconds (`io`, `hlt`, `cpuid`, `msr`, `npf`, `hypercall`, ...), the
+APIC's IPIs, self-IPIs, EOIs and memory-mapped accesses a second, and the
+interrupts and exceptions the guest took. A guest CPU that spins showed
+`ran` 94-97% with the hypervisor at 1-2% (owner's Windows, 2026-12-26).
+After a guest reset, when a CPU's counters start again, that CPU's next
+line is left out. What vslop itself does with each exit is
+`VSLOP_DEBUG=exits` (on both platforms; vslop 0.6.1 and older printed
+nothing for it on Windows).
+
+**Guest RAM kept in memory (Windows).** With normal pages (no
+`-mem-pages large`) vslop asks Windows at start to keep the guest's RAM in
+memory (a working-set minimum of its size) and says how much it got, as
+`vslop: guest RAM: Windows keeps 3072 MB of it in memory` for a 3 GB
+guest. Without it Windows trims a VM that looks idle like any program and
+the guest then waits for every page it touches again. It is a soft
+minimum: under memory pressure Windows may still page some out. When
+Windows refuses all of it, vslop asks for 3/4, 1/2, then 1/4 and says
+so; large pages are locked in memory anyway.
 
 **Which options are stable (since 0.4).** The command line is frozen with
 the formats (docs/VM_FORMAT.md "Stable since 0.4"): a **stable** option

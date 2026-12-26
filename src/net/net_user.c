@@ -627,6 +627,72 @@ static void nu_tcp_rst(const NuEnd *e, uint16_t sport, uint16_t dport, uint32_t 
     if (e->v6) { t.v6 = 1; memcpy(t.rip6, e->ip6, 16); memcpy(t.gip6, e->g6, 16); }
     nu_tcp_send(&t, (uint8_t)(TH_RST | (with_ack ? TH_ACK : 0)), seq, 0, 0);
 }
+/* When the next pass over the host sockets is due (net_user.h t_wake):
+ * no later than `at`. Device lock held. */
+static void nu_wake_by(uint64_t at)
+{
+    if (!nu.t_wake || at < nu.t_wake) nu.t_wake = at;
+}
+/* The platform's way to wake CPU 0 when it watches the NAT's sockets
+ * (net_watch_set(): set once before the first NAT starts, then only read);
+ * net_watch_lost_: a socket it could not watch (ATOM_XCHG, ATOM_LOAD). */
+static void (*net_wake_fn)(void);
+static atom_t net_watch_lost_;
+void net_watch_set(void (*wake)(void)) { net_wake_fn = wake; }
+void net_watch_lost(void) { ATOM_XCHG(&net_watch_lost_, 1); }
+
+/* Passes over the host sockets for what the network sent (net_user.h
+ * NU_POLL_GAP, NU_POLL_BURST). Before 2026-12-26 a pass came at most every
+ * NU_POLL_GAP: in a request-reply exchange the reply waited up to one gap
+ * for its pass (vslbench64 net_udp_rtt ~1 ms on WHP). Now a token bucket:
+ * credit in ns, NU_POLL_GAP of it per pass, up to NU_POLL_BURST passes'
+ * worth. Two of them, the same size: the watching thread's (its kicks of
+ * CPU 0) and CPU 0's (its passes, device lock held), each touched by one
+ * thread only. CPU 0's is also spent by the passes the NAT's timers ask
+ * for, so a flood plus the timers stays within the rate. */
+typedef struct { uint64_t credit, t; int on; } NuPassBucket;
+/* 0: a pass taken; else the ns until there is one */
+static uint64_t nu_pass_take(NuPassBucket *b, uint64_t now)
+{
+    const uint64_t cap = NU_POLL_BURST * NU_POLL_GAP;
+    /* first use, or the clock went back (only a test's or a fuzz input's
+     * clock does: each thread's host_ns() runs forwards): full */
+    if (!b->on || now < b->t) { b->on = 1; b->credit = cap; b->t = now; }
+    if (now > b->t) {
+        uint64_t d = now - b->t;
+        b->credit = d >= cap - b->credit ? cap : b->credit + d;
+        b->t = now;
+    }
+    if (b->credit < NU_POLL_GAP) return NU_POLL_GAP - b->credit;
+    b->credit -= NU_POLL_GAP;
+    return 0;
+}
+static NuPassBucket nu_kick_bucket;   /* the watching thread's */
+static NuPassBucket nu_pass_bucket;   /* CPU 0's (device lock held) */
+/* net_news_: the watcher spent a token on news, a pass is owed (it needs
+ * one of CPU 0's too); net_news_paid_: news the guest paid for (below),
+ * a pass without a token; net_guest_turn_: the guest sent a frame since
+ * the watcher last looked, so the next news is its reply. Flags between
+ * the watcher and CPU 0 (ATOM_XCHG, ATOM_LOAD). */
+static atom_t net_news_, net_news_paid_, net_guest_turn_;
+/* CPU 0 found its bucket empty: when it has a token again (host_ns();
+ * 0 = it had one), so net_next_at() never asks for a wake before that
+ * (no spinning on a timer due, should one ever find it empty); and when
+ * news it could not take yet gets that token (0 = none waits). Written
+ * by CPU 0, read without the lock (aligned 64-bit: a stale value moves
+ * one wake by up to one gap). */
+static volatile uint64_t net_pass_hold, net_news_at;
+/* net_user.h. The guest's frame pays first: a reply to it is the guest's
+ * own work (one pass per frame it sent, its CPU's rate), and leaves the
+ * bucket to traffic nobody asked for. */
+uint64_t net_watch_news(uint64_t now)
+{
+    if (ATOM_XCHG(&net_guest_turn_, 0)) { ATOM_XCHG(&net_news_paid_, 1); return 0; }
+    uint64_t ns = nu_pass_take(&nu_kick_bucket, now);
+    if (!ns) ATOM_XCHG(&net_news_, 1);
+    return ns;
+}
+
 /* The sender's lists (device lock held). A record is on one only while
  * used: nu_tcp_free() takes it off both. */
 #define NU_LINK(c, off) ((NuLink *)((char *)(c) + (off)))
@@ -721,7 +787,7 @@ static void nu_tcp_output(NuTcp *c)
         vnet_rx_gso = (uint16_t)(n > c->mss ? c->mss : 0);
         int sent = nu_tcp_send(c, (uint8_t)(TH_ACK | (n == unsent ? TH_PSH : 0)), c->snd_nxt, inflight, n);
         vnet_rx_gso = 0;
-        if (!sent) break;
+        if (!sent) { if (nu.gmac_known) nu.out_blocked = 1; break; }   /* the card is full: retry soon (nu_wake_at()) */
         if (c->snd_nxt == c->snd_una) c->t_sent = now;
         c->snd_nxt += n;
         if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
@@ -882,7 +948,13 @@ int nu_job_done(NuJob *j, int r, uint64_t ns)
     }
     nus.snd++; nus.snd_ns += ns;
     if (r < 0) { c->serr = 1; nu_aq_add(c); return 1; }
-    if (r == 0) { nus.snd_full++; c->sblocked = 1; return 0; }
+    if (r == 0) {
+        nus.snd_full++; c->sblocked = 1;
+        /* the socket's "room again" may have come before sblocked was set,
+         * and a watching platform hears it once: one pass soon asks again */
+        nu_wake_by(host_ns() + NU_POLL_GAP);
+        return 0;
+    }
     uint32_t k = (uint32_t)r < j->k ? (uint32_t)r : j->k;
     nus.snd_b += k;
     nu_ring_drop(&c->rx, k);
@@ -933,7 +1005,7 @@ static void nu_sender_main(void *arg)
         net_select(card);
         int tell = nu_job_done(&j, r, ns);
         UNLOCK();
-        if (tell) kick();
+        if (tell) { if (net_wake_fn) net_wake_fn(); else kick(); }
     }
 }
 static int nu_tcp_done(const NuTcp *c)
@@ -1164,20 +1236,28 @@ void net_backend_flush(void)
     nu.pend_n = 0;
 }
 
-/* Timers: retransmission after 300 ms without progress (go back to the
- * oldest unacknowledged byte); give up on connections stuck for long. */
+/* Timers: retransmission after NU_RTO_NS without progress (go back to the
+ * oldest unacknowledged byte); give up on connections stuck for long.
+ * nu_wake_at() asks for a pass when the next of them is due. */
+#define NU_RTO_NS      300000000ULL     /* retransmission (and the SYN-ACK's) */
+#define NU_PERSIST_NS  500000000ULL     /* zero-window probe */
+#define NU_OPEN_MAX_NS 30000000000ULL   /* connect, or the guest's ACK of our SYN-ACK */
+#define NU_LINGER_NS   60000000000ULL   /* one side closed and nothing heard */
+#define NU_BUF_IDLE_NS 1000000000ULL    /* an empty buffer given back */
+#define NU_UDP_IDLE_NS 60000000000ULL   /* a UDP flow closed */
+#define NU_RETRY_NS    1000000ULL       /* the card had no room: try again */
 static void nu_tcp_timers(NuTcp *c, uint64_t now)
 {
     if (c->state == NU_CONNECTING) {
-        if (nu_age(now, c->t_start) > 30000000000ULL) nu_tcp_abort(c);
+        if (nu_age(now, c->t_start) > NU_OPEN_MAX_NS) nu_tcp_abort(c);
         return;
     }
     if (!c->syn_acked) {
-        if (nu_age(now, c->t_sent) > 300000000ULL) { nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0); c->t_sent = now; }
-        if (nu_age(now, c->t_start) > 30000000000ULL) nu_tcp_abort(c);
+        if (nu_age(now, c->t_sent) > NU_RTO_NS) { nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0); c->t_sent = now; }
+        if (nu_age(now, c->t_start) > NU_OPEN_MAX_NS) nu_tcp_abort(c);
         return;
     }
-    if (c->snd_nxt != c->snd_una && nu_age(now, c->t_sent) > 300000000ULL) {
+    if (c->snd_nxt != c->snd_una && nu_age(now, c->t_sent) > NU_RTO_NS) {
         c->snd_nxt = c->snd_una;
         c->fin_sent = 0;
         c->t_sent = now;
@@ -1190,7 +1270,7 @@ static void nu_tcp_timers(NuTcp *c, uint64_t now)
      * past the window: the guest drops it and answers with its window, or
      * takes it once there is room again. tests/test_nat_persist.sh */
     if (!c->gwnd && c->snd_nxt == c->snd_una && !c->fin_sent && c->tx.n &&
-        nu_age(now, c->t_sent) > 500000000ULL) {
+        nu_age(now, c->t_sent) > NU_PERSIST_NS) {
         if (nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 1)) {
             c->snd_nxt++;
             if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
@@ -1198,7 +1278,30 @@ static void nu_tcp_timers(NuTcp *c, uint64_t now)
         c->t_sent = now;
     }
     /* both sides closed, or the guest went quiet with one side closed */
-    if ((c->guest_fin || c->host_eof) && nu_age(now, c->t_active) > 60000000000ULL) nu_tcp_abort(c);
+    if ((c->guest_fin || c->host_eof) && nu_age(now, c->t_active) > NU_LINGER_NS) nu_tcp_abort(c);
+}
+/* After a pass at `now`: when the next one is due (0: nothing waits). The
+ * deadlines are the ones nu_tcp_timers() and net_poll_one() test against
+ * ("more than T after t": t + T + 1); never sooner than NU_POLL_GAP. */
+static uint64_t nu_wake_at(uint64_t now)
+{
+    uint64_t at = 0;
+#define NU_AT(t) do { uint64_t t_ = (t); if (!at || t_ < at) at = t_; } while (0)
+    if (nu.out_blocked || (!net_card_room(2) && (nu.udp.live || (!nu.ping_off && host_ping_busy()))))
+        NU_AT(now + NU_RETRY_NS);   /* what waits for the card: the guest may not say when it has room */
+    nu.out_blocked = 0;
+    NU_FOR_TCP(c) {
+        if (!c->used) continue;
+        if (c->state == NU_CONNECTING) { NU_AT(c->t_start + NU_OPEN_MAX_NS + 1); continue; }
+        if (!c->syn_acked) { NU_AT(c->t_sent + NU_RTO_NS + 1); NU_AT(c->t_start + NU_OPEN_MAX_NS + 1); continue; }
+        if (c->snd_nxt != c->snd_una) NU_AT(c->t_sent + NU_RTO_NS + 1);
+        if (!c->gwnd && !c->fin_sent && c->tx.n) NU_AT(c->t_sent + NU_PERSIST_NS + 1);
+        if (c->guest_fin || c->host_eof) NU_AT(c->t_active + NU_LINGER_NS + 1);
+        if ((c->tx.p && !c->tx.n) || (c->rx.p && !c->rx.n && !c->sbusy)) NU_AT(c->t_data + NU_BUF_IDLE_NS + 1);
+    }
+    NU_FOR_UDP(u) if (u->used) NU_AT(u->t_active + NU_UDP_IDLE_NS + 1);
+#undef NU_AT
+    return at && at < now + NU_POLL_GAP ? now + NU_POLL_GAP : at;
 }
 
 /* ---------------------------------------------------------------- input */
@@ -1245,6 +1348,8 @@ static void net_backend_tx_now(const uint8_t *f, uint32_t len)
     if (inet_on(net_cur)) { ncap_frame(f, len); inet_tx(net_cur, f, len); return; }   /* net_inet.h */
     if (bridge_on(net_cur)) { bridge_tx(net_cur, f, len); return; }   /* net_bridge.h (it captures) */
     if (!nu.ready || len < 14) return;
+    nu.guest_sent = 1;    /* a pass now: what the frame changed may need one (net_poll_one()) */
+    ATOM_XCHG(&net_guest_turn_, 1);   /* and its reply's pass is on the guest (net_watch_news()) */
     ncap_frame(f, len);   /* capture= (net_pcap.h): every frame the guest sent */
     if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
     uint16_t type = nu_get16(f + 12);
@@ -1268,22 +1373,48 @@ static void net_backend_tx_now(const uint8_t *f, uint32_t len)
     }
 }
 
-/* Socket work, from machine_poll(): at most every NU_POLL_GAP ns (net_user.h). */
-/* When net_poll() last looked at the host sockets (host_ns()), for a
- * platform that wakes the vCPU when a socket has something (vslop.c's
- * net_watch_thread()): it waits until the gap has passed before it kicks,
- * so a kick is not spent on a pass that returns at once. Written with the
- * device lock held, read without it (aligned 64-bit; a stale value only
- * moves one kick by up to one gap). */
-volatile uint64_t net_polled_at;
-static void net_poll_one(void);
+/* Socket work, from machine_poll() (net_user.h NU_POLL_GAP). When CPU 0
+ * last took a token for a pass (host_ns()): a platform that does not
+ * watch the sockets gets one every NU_POLL_GAP, on whatever exit comes. */
+static uint64_t net_polled_at;
+/* Whether this call looks at every NAT's host sockets for the network:
+ * news the guest paid for; else news, a NAT timer due, or (sockets not
+ * watched) the gap gone by - each for a token. A watched platform gets
+ * no pass on other exits: its watcher, the timers and the guest's frames
+ * say when one is needed. A timer is never kept waiting: each pass sets
+ * the timers no sooner than NU_POLL_GAP after it (nu_wake_at()), and by
+ * then the bucket has a token again. */
+static int net_pass_due(uint64_t now)
+{
+    if (now < net_polled_at) net_polled_at = net_pass_hold = net_news_at = 0;   /* a test's clock went back */
+    if (ATOM_XCHG(&net_news_paid_, 0)) { ATOM_XCHG(&net_news_, 0); net_news_at = 0; return 1; }   /* it reads all news */
+    int watched = net_wake_fn && !ATOM_LOAD(&net_watch_lost_), news = ATOM_LOAD(&net_news_) != 0;
+    uint64_t at = 0;
+    for (int i = 0; i <= net_nextra && i < NET_CARDS; i++) {
+        uint64_t t = nu_all[i]->t_wake;
+        if (t && (!at || t < at)) at = t;
+    }
+    if (!news && !(at && now >= at) && (watched || nu_age(now, net_polled_at) < NU_POLL_GAP)) return 0;
+    uint64_t ns = nu_pass_take(&nu_pass_bucket, now);
+    if (ns) {   /* the platform's timer comes back then (net_next_at()) */
+        net_pass_hold = now + ns;
+        if (news) net_news_at = now + ns;
+        return 0;
+    }
+    ATOM_XCHG(&net_news_, 0);
+    net_news_at = net_pass_hold = 0;
+    net_polled_at = now;
+    return 1;
+}
+static void net_poll_one(int sock);
 void net_poll(void)
 {
-    if (!net_nextra) { net_poll_one(); return; }
-    for (int i = 0; i <= net_nextra; i++) { net_select(i); net_poll_one(); }
+    int sock = net_pass_due(host_ns());
+    if (!net_nextra) { net_poll_one(sock); return; }
+    for (int i = 0; i <= net_nextra; i++) { net_select(i); net_poll_one(sock); }
     net_select(0);
 }
-static void net_poll_one(void)
+static void net_poll_one(int sock)
 {
     net_rate_drain();   /* bandwidth limits (net_rate.h): every backend */
     if (inet_on(net_cur)) {   /* an internal network (net_inet.h), no NAT */
@@ -1304,14 +1435,16 @@ static void net_poll_one(void)
     nu_stat_line(now);
     ndl_poll(now);   /* dns-log: queries the resolver left unanswered */
     nip6_poll(now);  /* IPv6: Router Advertisements */
-    if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
-    nu.t_poll = now;
+    /* the guest's frames: a pass now, no token (it can only spend its own
+     * CPU this way), for what they changed (a window opened, a timer) */
+    if (!sock && !nu.guest_sent) return;
+    nu.guest_sent = 0;
+    nus.polls++;
     if (nu_age(now, nu.t_dns_refresh) >= NU_DNS_REFRESH_NS) {   /* the host joined a network, or changed it */
         nu.t_dns_refresh = now;
         uint32_t d = host_dns_server();
         if (d) nu.dns = d;   /* none found (offline, or the file replaced under the sandbox): keep the last one */
     }
-    net_polled_at = now;
     if (net_card_room(2)) {   /* echo replies from the outside */
         uint32_t from;
         int k;
@@ -1386,27 +1519,38 @@ static void net_poll_one(void)
          * connections holding buffers could otherwise starve the ones that
          * need one to finish (reading the host's EOF needs tx room). */
         if (c->used) {
-            int idle = nu_age(now, c->t_data) > 1000000000ULL;
+            int idle = nu_age(now, c->t_data) > NU_BUF_IDLE_NS;
             if (c->tx.p && !c->tx.n && (idle || c->host_eof)) nu_ring_free(&c->tx);
             if (c->rx.p && !c->rx.n && !c->sbusy && (idle || c->guest_fin)) nu_ring_free(&c->rx);
         }
     }
     if (!nu.sthread) nu_send_sync();
     NU_FOR_UDP(u)
-        if (u->used && nu_age(now, u->t_active) > 60000000000ULL) nu_udp_close(u);
+        if (u->used && nu_age(now, u->t_active) > NU_UDP_IDLE_NS) nu_udp_close(u);
+    nu.t_wake = nu_wake_at(now);
 }
 
-/* Something to do soon? The platform polls more often while connections are open. */
+/* net_user.h. A watched NAT needs no polling: the platform wakes CPU 0
+ * for its sockets, net_next_at() for its timers. */
 int net_active(void)
 {
-    int ready = 0;
-    for (int i = 0; i <= net_nextra && i < NET_CARDS; i++) {
+    int ready = 0, watched = net_wake_fn && !ATOM_LOAD(&net_watch_lost_);
+    for (int i = 0; i <= net_nextra && i < NET_CARDS && !watched; i++) {
         const struct nu_state *s = nu_all[i];
         if (!s->ready) continue;
         ready = 1;
         if (s->tcp.live || s->udp.live) return 1;
     }
     return (ready && host_ping_busy()) || inet_active() || bridge_active() || nr_active();
+}
+uint64_t net_next_at(void)
+{
+    uint64_t at = net_news_at, hold = net_pass_hold;
+    for (int i = 0; i <= net_nextra && i < NET_CARDS; i++) {
+        uint64_t t = nu_all[i]->t_wake;
+        if (t && (!at || t < at)) at = t;
+    }
+    return at && at < hold ? hold : at;
 }
 
 void net_backend_reset(void)
@@ -1415,6 +1559,7 @@ void net_backend_reset(void)
     if (inet_on(net_cur)) { inet_reset(net_cur); return; }
     if (bridge_on(net_cur)) return;   /* nothing of its own to forget: the LAN keeps its state */
     nu.pend_n = 0;
+    nu.t_wake = 0; nu.guest_sent = nu.out_blocked = 0;
     nip6_reset();
     NU_FOR_TCP(c) if (c->used) nu_tcp_free(c);
     NU_FOR_UDP(u) if (u->used) nu_udp_close(u);

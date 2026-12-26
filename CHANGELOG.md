@@ -15,6 +15,94 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
+  the hypervisor's own counters - how much of the time it ran, the
+  hypervisor's part, its thread's CPU time, each kind of intercept with
+  its rate and average cost, APIC and guest interrupt counts. A spinning
+  guest CPU showed 94-97% run time with the hypervisor at 1-2% on the
+  owner's Windows (docs/USAGE.md "Measuring exits").
+- Guest RAM kept in memory (Windows, normal pages): vslop asks Windows
+  for a working-set minimum of the guest's RAM, so an idle-looking VM is
+  not trimmed and paged back in page by page; it says how much it got
+  ("guest RAM: Windows keeps 3072 MB of it in memory" for a 3 GB guest).
+  A soft minimum: under memory pressure Windows may still page some out.
+- vslop-manager: Settings > General's debug traces have tick boxes for
+  `exits`, `vpcount` and `gpuflush`; before, those names were lost when
+  the settings were saved.
+- vslbench64, a 64-bit benchmark OS (`make bench64`, not in the release
+  zips): a bootable ISO (BIOS and UEFI, CD or USB stick) that times the
+  CPU, memory and what VM exits, interrupts, IPIs and page faults cost,
+  on every CPU, under vslop, VirtualBox, Hyper-V, QEMU or real hardware;
+  `vslbench-host` runs the same CPU and memory tests on the host, and
+  `bench/compare64.py` puts the results side by side (bench/README.md).
+- vslbench64 network tests: the benchmark OS drives an e1000/e1000e or
+  virtio-net card itself and measures ping, UDP round trip, send and
+  receive rates through the VM's NAT against `vslbench-host -net-server`;
+  vslbench-host measures the same over 127.0.0.1 as the baseline.
+- vslbench64 regression rows, so a later change that makes guests slower
+  shows up in a run: lost_1cpu, lost_allcpu (share of time a guest CPU
+  spinning with interrupts off did not run) and stall_max_allcpu (the
+  longest such gap); gpu_cmd_rt, gpu_fence_rt (virtio GPU control queue
+  round trips) and, with `-gpu3d on`, gpu3d_submit_post (how long an empty
+  3D submit holds the guest CPU) and gpu3d_submit_rt (to its fence).
+  Example results and how to read them: bench/README.md.
+
+### Changed
+- 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
+  host GPU draws: the guest's 3D command streams and the read-backs of its
+  3D screen are queued for vslop's renderer thread (at most 64 jobs and
+  16 MB of queued commands), and the guest goes on at once. Its fences
+  are answered once the work before them has run, in order. On an Intel
+  i5-8250U / UHD 620 host (Windows) the time a 3D submit holds the guest
+  CPU fell from 196 µs to 16 µs, all-CPU lost time from 7.2% to 0.4% and
+  the worst stall from 6 ms to 0.3-1.3 ms (vslbench64's
+  `gpu3d_submit_post`); glxgears in an Ubuntu guest went from 150-225 to
+  220-315 FPS. On an AMD 7800X3D host it was 8 µs before and after.
+  A switch of the screen to a new 3D resource waits for that resource's
+  first read-back (at most 100 ms), so the window never shows a frame
+  that has not been drawn yet (this fixed text ghosting and flicker in
+  the first test builds of this change). `VSLOP_DEBUG=gpuflush` prints
+  every 5 seconds the read-backs, their delay to the window, the held
+  switches, the resources and the 3D memory in use (docs/USAGE.md
+  "Measuring the 3D screen"); the first 8 refused 3D resources of a run
+  say why.
+- `-gpu3d on`: a fenced 3D transfer (the Linux guest fences every one) is
+  queued for the renderer thread like a command stream, instead of
+  holding the guest's CPU while the host GPU copies. The renderer thread
+  no longer switches GL contexts on a command stream's way (each switch
+  cost about 60 µs on an RTX 3080 host), and on Linux hosts it tells CPU 0
+  at once when queued work has run (before, the fenced answer waited for
+  CPU 0's next wake, up to 9 ms). An empty fenced 3D submit's round trip
+  (vslbench64 `gpu3d_submit_rt`) fell from 235-290 µs to 21-24 µs on an
+  AMD 7800X3D / RTX 3080 host (Windows) and from 9.1 ms to 45 µs under
+  KVM; glmark2 in an Ubuntu guest on that host went from 1397 to 2287.
+  `VSLOP_DEBUG=gpuflush` also times the renderer thread and the answers'
+  way back (docs/USAGE.md "Measuring the 3D screen").
+
+- `-net user`: while connections are open, CPU 0 is no longer stopped
+  every millisecond to look at the NAT's sockets. A host thread watches
+  them (Windows: the events it already had; Linux: epoll) and wakes CPU 0
+  when one has news, and the NAT's own timers say when they are next due
+  (`net_next_at()`). An idle guest with open connections is left alone,
+  and a reply no longer waits for the next millisecond tick, nor for a
+  fixed 0.5 ms gap after the last look: the NAT's passes for what the
+  network sends now come from a token bucket (a burst of 4, then 2000 a
+  second), so an isolated reply is taken at once while a flood still
+  makes CPU 0 work no more than before. The guest's own frames, and the
+  news that follows a frame it sent (its reply), do not wait for the
+  bucket. Internal networks, bridged cards and bandwidth limits are still
+  polled every millisecond. On an AMD 7800X3D host (Windows, vslbench64)
+  the UDP round trip through the NAT fell from 1020 µs to 46 µs and the
+  receive rate rose from 180 to 335 Mbit/s; the send rate fell by about
+  12%.
+
+### Fixed
+- `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
+  at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
+
+## [0.6.2] - 2026-12-26
+
 ### Fixed
 - Windows 11 (24H2, 26H2) starts its installer on an Intel host without
   Hyper-V enlightenments. It used to stop right after "Press any key to
@@ -1135,7 +1223,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2
 [0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1
 [0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
 [0.5.1]: https://github.com/c0nfund0/VirtualSlop/pull/46

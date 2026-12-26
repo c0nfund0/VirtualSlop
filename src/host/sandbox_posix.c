@@ -290,6 +290,7 @@ static const int sbx_plain[] = {
     SYS_clock_gettime, SYS_clock_getres, SYS_gettimeofday, SYS_time, SYS_timer_settime,
     SYS_timer_gettime, SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getrandom,
     SYS_poll, SYS_ppoll, SYS_select, SYS_pselect6, SYS_uname, SYS_sysinfo,
+    SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_wait, SYS_epoll_pwait,   /* the NAT's watching thread (vslop_kvm.c) */
     /* sockets: the NAT, the control port, -serial tcp: (socket() below);
      * no listen() and no bind() (AUD-23): every listener (-control,
      * -serial tcp:/pipe:, -vnc) is made before the rules apply, nothing
