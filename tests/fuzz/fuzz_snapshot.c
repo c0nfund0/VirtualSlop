@@ -32,7 +32,7 @@ static const SnapNestOps nest_ops = { nest_can, NULL };
 #define FUZZ_HV (HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER)
 static int hv_get(SnapHvPart *p) { p->plat = SNAP_PLAT_NONE; p->has_time = 1; p->time = 12345; return 1; }
 static int hv_set(const SnapHvPart *p) { (void)p; return 1; }
-static const SnapHvOps hv_ops = { NULL, hv_get, hv_set };
+static const SnapHvOps hv_ops = { NULL, hv_get, hv_set, NULL };
 static size_t ram_end;   /* where the sections after RAM start */
 
 static void setup(void)

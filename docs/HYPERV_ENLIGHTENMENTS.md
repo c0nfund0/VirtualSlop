@@ -149,7 +149,27 @@ Restore order: the reference time first (section `HYV0`, before any CPU's
 state), then per CPU after its TSC the MSRs - guest OS id before the
 hypercall page (KVM ignores the hypercall MSR until the OS id is set),
 SynIC before the timers, each timer's config before its count - then the
-SynIC pages, the timers last. The format (docs/VM_FORMAT.md "Machine state
+SynIC pages, the timers last. On WHP (never run on WHP since this
+change): a register that holds the snapshot's value already is not
+written - the owner's first run (AMD, Windows 11) had every CPU's write of
+the hypercall MSR (0x262003: enabled, locked) refused with
+HV_STATUS_INVALID_PARAMETER (0xC0350005), both into the running VM and
+when resuming saved state; the hypercall MSR is partition-wide, and once
+locked the hypervisor seems to refuse any write to it, even of its own
+value, so CPU 0 of a running VM and CPU 1 after CPU 0 set it failed
+alike. A locked hypercall value WHP refuses is written unlocked and then
+locked (if only the unlocked write is taken, it stays unlocked, with a
+note); a refused VP runtime is left counting from its value (a note).
+Before a load changes anything each CPU checks what it can without a
+write (SnapHvOps.try_cpu: a hypercall MSR the running guest locked with
+another value - a snapshot from another boot of the guest - cannot be
+changed, and the load is refused with nothing changed; a reset makes a
+fresh partition). A CPU that refuses its state partway stops the machine
+as crashed, naming the CPU and the refused register, and the message says
+that the snapshot file is unchanged. `VSLOP_DEBUG=hyperv` logs every
+synthetic register at a load: the value before, the snapshot's and WHP's
+answer ("already: not written", "taken", "refused (0x...)"), and each
+state block's answer. The format (docs/VM_FORMAT.md "Machine state
 files"): format 6, written only with `-hyperv` on, so every other snapshot
 stays format 5 and loads in older vslops. A load is refused, changing
 nothing, when the snapshot's `-hyperv` features differ from the running
@@ -209,7 +229,10 @@ with the guest agent installed (`vslop-agent.exe`, started at logon), and `vslop
    it resumes at the desktop the same way. Then once under load (a video
    playing, or `winsat cpu -xtime 60` running): take and restore; the
    program goes on. A failure prints "vslop: snapshot: ... refused
-   (0x...)" in the VM's log: note the line.
+   (0x...)" in the VM's log: note the line. Run this step with
+   `VSLOP_DEBUG=hyperv` set (vm.cfg's environment or the console) and
+   keep the "hyperv: snapshot" lines: each synthetic register's value
+   before, the snapshot's, and whether Windows took it.
 
 What would settle QUESTIONS.md 14: which features this Windows offers; that
 Windows 11 boots with each; whether idle CPU and boot time get better; and

@@ -27,7 +27,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   snapshots taken without `-hyperv` are still format 5 and load in older
   versions as before. A snapshot whose `-hyperv` features differ from
   the running VM's is refused with both lists named, and the running
-  VM is left as it was.
+  VM is left as it was. On Windows a register that already holds the
+  snapshot's value is not written again (the hypervisor refused the
+  hypercall page's register once the guest had locked it, so loading
+  into the running VM and resuming saved state failed on the owner's
+  Windows 11 machine), and before a load changes anything each CPU is
+  asked whether it can take the state; a CPU that still refuses its
+  state partway stops the machine with the CPU and the reason named and
+  says that the snapshot file is unchanged. `VSLOP_DEBUG=hyperv` logs
+  each register's value before and after and Windows' answer.
 - Snapshots while a hypervisor runs in the guest (`-nested` with VMX or
   SVM switched on: KVM, VirtualBox, WSL2, Hyper-V or VBS in the guest):
   `snapshot save`/`load`, live snapshots and save state now keep that
@@ -41,6 +49,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   maker's machine), the load is refused and the running VM is left as
   it was. On Windows this needs `WHvGetVirtualProcessorState`'s nested
   state; without it the save is refused with the reason.
+- A live snapshot load whose machine state is refused after the disks
+  switched no longer leaves the disk-snapshot operation half done (the
+  next start said "a snapshot operation was interrupted (cleanup)"): the
+  old images' cleanup is finished at once.
 - `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
   System "Guest CPU priority"): raises only the threads that run the
   guest CPUs. On the owner's 8-core host (SMT off) a browser speed test took

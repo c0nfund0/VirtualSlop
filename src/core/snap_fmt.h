@@ -198,6 +198,12 @@ typedef struct {
     int (*can_save)(char *why, size_t n);
     int (*get)(SnapHvPart *p);
     int (*set)(const SnapHvPart *p);
+    /* try_cpu: at load, after the file was checked and before anything
+     * changes, on the CPU's own thread: whether this host will take s's
+     * Hyper-V state on that CPU, from what can be checked without changing
+     * it - 1 = nothing against it, 0 = refused (why says what; nothing was
+     * changed). NULL: no such check. */
+    int (*try_cpu)(int cpu, const struct CpuState *s, char *why, size_t n);
 } SnapHvOps;
 extern const SnapHvOps *snap_hv_ops;
 /* What the platform file gives for snapshots with a hypervisor running in
@@ -230,6 +236,13 @@ void snap_put_seg(SnapBuf *b, const SegState *s);
 int snap_get_seg(SnapRd *r, SegState *s);
 extern char snap_err[256];
 int snap_fail(const char *fmt, ...);
+/* Why a CPU refused its state at a load: the platform's cpu_state_set()
+ * says it on the CPU's own thread (snap_cpu_fail(): returns 0), the
+ * control port reads it after every CPU answered (snap_cpu_why(): "" =
+ * nothing said) and clears them all before the next load. */
+int snap_cpu_fail(int cpu, const char *fmt, ...);
+const char *snap_cpu_why(int cpu);
+void snap_cpu_why_clear(void);
 /* A device's save could not be completed (snap_err says why, from
  * snap_fail()): the whole save fails. snap_build() clears and checks it. */
 extern int snap_save_bad;

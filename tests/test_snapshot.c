@@ -392,7 +392,7 @@ static int hv_stub_set(const SnapHvPart *p)
     hv_set_before_cpus = stub_cpu[0].hv_n == 0 && stub_cpu[1].hv_n == 0;   /* no CPU's state set yet */
     return 1;
 }
-static const SnapHvOps hv_stub_ops = { hv_stub_can, hv_stub_get, hv_stub_set };
+static const SnapHvOps hv_stub_ops = { hv_stub_can, hv_stub_get, hv_stub_set, NULL };
 static uint32_t snap_fmt_of(const SnapBuf *b) { return (uint32_t)b->p[4] | (uint32_t)b->p[5] << 8 | (uint32_t)b->p[6] << 16 | (uint32_t)b->p[7] << 24; }
 static void hv_cpu_fill(struct CpuState *c, int i)
 {
@@ -408,6 +408,76 @@ static void hv_cpu_fill(struct CpuState *c, int i)
     snap_hv_put(c, 0x400000B1u, 100000ull);
     c->hv_blob_n[0] = c->hv_blob_n[1] = 4096; c->hv_blob_n[2] = 64;
     for (int k = 0; k < 3; k++) memset(c->hv_blob[k], 0x30 + k + i, c->hv_blob_n[k]);
+}
+/* Through the control port's load (ctl_snapshot()): a -hyperv load asks
+ * the platform, on each CPU's thread, whether it will take the CPUs'
+ * Hyper-V state before anything changes (SnapHvOps.try_cpu). A refusal
+ * leaves RAM, CPUs and the machine as they were and says why. A CPU that
+ * refuses its state later (partway) stops the machine as crashed, saying
+ * which CPU, why, and that the file is unchanged; the same file loads
+ * after a reset. */
+static int hv_try_refuse, hv_try_calls;
+static int hv_t_try(int cpu, const struct CpuState *s, char *why, size_t n)
+{
+    uint64_t v = 0;
+    hv_try_calls++;
+    if (hv_try_refuse && snap_hv_find(s, 0x40000001u, &v)) {
+        snprintf(why, n, "CPU %d: stub says no to %llx", cpu, (unsigned long long)v);
+        return 0;
+    }
+    return 1;
+}
+static const SnapHvOps hv_try_ops = { hv_stub_can, hv_stub_get, hv_stub_set, hv_t_try };
+static void test_hyperv_load_try(void)
+{
+    int saved_ncpu = g_ncpu;
+    uint32_t saved_hv = vm_opts.hyperv;
+    const char *saved_dir = g_snapdir;
+    g_snapdir = "build/snapshot-test";
+    g_ncpu = 2;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX;
+    snap_hv_ops = &hv_try_ops;
+    for (int i = 0; i < 2; i++) {
+        memset(&stub_cpu[i], 0, sizeof stub_cpu[i]);
+        stub_cpu[i].cr0 = 0x80000011; stub_cpu[i].rip = 0x2000u + (unsigned)i;
+        snap_hv_put(&stub_cpu[i], 0x40000000u, 0x8100000000000000ull);
+        snap_hv_put(&stub_cpu[i], 0x40000001u, 0x262003ull);   /* hypercall page, enabled and locked */
+    }
+    static const char nm[] = "hvtry.snap";
+    char msg[1000];
+    remove("build/snapshot-test/hvtry.snap");
+    save_real = 1;
+    ctl_pause_set(1, NULL);
+    stub_cpus_pass();
+    CHECK(ctl_snapshot(0, nm, strlen(nm), msg, sizeof msg), "-hyperv save through the control port: %s", msg);
+    stub_cpu[0].rip = stub_cpu[1].rip = 0x9999;   /* the machine ran on after the save */
+    ram[8192] ^= 0x5A;
+    uint8_t was = ram[8192];
+    hv_try_refuse = 1; hv_try_calls = 0;
+    CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) &&
+          !strcmp(msg, "snapshot load: CPU 0: stub says no to 262003; nothing was changed"), "a refused try: %s", msg);
+    CHECK(hv_try_calls == 2 && stub_cpu[0].rip == 0x9999 && stub_cpu[1].rip == 0x9999 && ram[8192] == was && !vm_crashed,
+          "each CPU was asked; CPUs and RAM unchanged, not crashed (%d calls)", hv_try_calls);
+    hv_try_refuse = 0;
+    stub_cpu_set_fail = 1;
+    CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && !strncmp(msg, "snapshot load: CPU 1 refused its state: stub refusal of CPU 1", 61)
+          && strstr(msg, "partly loaded and stopped") && strstr(msg, "the snapshot file is unchanged") && vm_crashed,
+          "a CPU refusing partway: stopped, said which and why: %s", msg);
+    CHECK(strstr(vm_crash_reason(), "CPU 1 refused its state") != NULL, "the crash says which CPU: %s", vm_crash_reason());
+    stub_cpu_set_fail = -1;
+    LOCK(); vm_crash_clear(); UNLOCK();   /* what a reset does to the crash (the rest of a reset: not here) */
+    ctl_pause_set(1, NULL);
+    stub_cpus_pass();
+    CHECK(ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && stub_cpu[0].rip == 0x2000 && stub_cpu[1].rip == 0x2001,
+          "after a reset the same file loads: %s", msg);
+    ctl_pause_set(0, NULL);
+    stub_cpus_pass();
+    remove("build/snapshot-test/hvtry.snap");
+    save_real = 0;
+    snap_hv_ops = NULL;
+    vm_opts.hyperv = saved_hv;
+    g_snapdir = saved_dir;
+    g_ncpu = saved_ncpu;
 }
 static void test_hyperv_snapshots(void)
 {
@@ -1200,6 +1270,7 @@ int main(void)
     test_nested_refused();
     test_hyperv_snapshots();
     test_nested_snapshots();
+    test_hyperv_load_try();
     test_devices_roundtrip();
     test_save_refusals();
     test_mismatch_changes_nothing();

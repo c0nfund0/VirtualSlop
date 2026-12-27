@@ -609,7 +609,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
             cpu_plat = cs->plat;
             if (ok) {
                 cpu_seen |= 1ull << which;
-                if (cpus) cpus[which] = *cs;   /* the check pass too: the control port tries the nested state before anything changes */
+                if (cpus) cpus[which] = *cs;   /* the check pass too: the control port tries the CPUs' state (nested, Hyper-V) before anything changes */
                 else if (apply && !cpu_state_set((int)which, cs)) ok = snap_fail("cannot set CPU %u's state", which);
             }
             break; }
