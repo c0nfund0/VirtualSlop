@@ -332,6 +332,41 @@ a disk and check its contents after a restart, reopen the library to
 check groups and tags, and run a VM from the command line the manager
 shows.
 
+## 0.6.4 - guest CPUs keep their cores (owner, 2026-12-26: the next priority)
+
+The owner's lost-time monitor (vslbench64-monitor.iso, AMD 7800X3D,
+2026-12-26): with vslop at normal priority, opening a browser and running
+a speed test on the host took 10-27% of every guest CPU's time, with
+stalls up to 19 ms; the same steps with `start /high` left no trace
+(1.0% on average, worst second 1.6%, longest stall 1.3 ms). Windows gave
+the guest CPUs' cores to the host's other normal-priority threads.
+
+- The guest CPU threads run at a raised priority by default; the
+  window, 3D renderer and other helper threads stay normal, so vslop's
+  own bulk work (drawing, 3D, disk copies) never pushes the host aside.
+  Measured with the monitor and a browser speed test on the host
+  (2026-12-26, longest stall): normal 18.8 ms, above normal 14.9 ms,
+  highest 10.4 ms, Windows' multimedia class (MMCSS) about 2 ms (it
+  takes the CPU away for 2 ms in every 10 ms), time critical 1.1 ms with
+  1.2% of the time lost. Time critical is the default when the host has
+  cores to spare; with all 4 guest CPUs busy the host stayed usable.
+  A halted guest CPU uses nothing, so only a busy guest can take time
+  from the host.
+- On a host with few cores (a 4-core laptop with `-smp 4`) the default
+  stays lower when the guest has about as many CPUs as the host; the
+  exact rule is settled with a monitor run on such a laptop.
+- Options: `-priority auto|normal|above|highest|critical|mmcss|high`
+  and a CPU limit like VirtualBox's execution cap, `-cpu-limit PERCENT`
+  (the job object vslop already runs in caps the process's CPU time),
+  for VMs meant to run in the background; vm.cfg and vslop-manager's
+  Settings > System. A cap makes a busy guest pause when its share is
+  used up, so it is off by default and the help says so.
+- A paused machine's CPU threads wait for a signal instead of looking
+  every 2 ms, so a paused VM leaves the host's cores idle.
+- The lost-time monitor ISO is built by `make bench64`, and vslbench64's
+  lost-time rows run three times and report the median and the worst, so
+  one unlucky run does not decide them.
+
 ## 0.7.0 - imports
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).
@@ -356,6 +391,24 @@ shows.
   `-hyperv`, so other snapshots still load in older versions. Check with
   a Windows 11 guest: save and load at the desktop, across a cold start,
   and under load.
+- Disk tests in vslbench64, the low-level layer (owner, 2026-12-26): the
+  benchmark OS drives an AHCI, NVMe and virtio-blk disk itself, as it
+  drives the network cards, so every VM is measured through the same
+  driver and the difference is the VM's own disk path. Rows: 4 KB random
+  read at queue depth 1 (what starting programs and opening files wait
+  on), 4 KB write followed by a flush (databases, package installs: shows
+  whether the write really reached the disk), sequential read and write
+  in MB/s, and the exits and microseconds one request costs.
+  vslbench-host times the host's own disk the same way as the baseline.
+  It writes only to an empty test disk carrying a marker vslbench-host
+  wrote, refuses any other disk, and fills the test area once before
+  measuring (a growing .vdi or .vmdk is slower on its first write to an
+  area). The comparison page shows each VM's host cache setting: VMware
+  and VirtualBox cache in host memory by default, which measures RAM
+  rather than the disk, so where a VM allows it the rows are measured
+  with that cache off too. A guest's own file system and cache are not in
+  these rows: they show the VM's overhead, not how fast a guest OS
+  installs.
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility
@@ -467,7 +520,11 @@ monitors; a microphone (audio input); a remote display that carries sound,
 USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
 PXE network boot; disk encryption (and the TPM state file encrypted);
 network filters per VM; PCI and GPU passthrough (to be researched: what
-WHP allows).
+WHP allows); a chosen CPU layout for the guest, like QEMU's
+`-smp 8,sockets=1,cores=4,threads=2` (owner, 2026-12-26: on request;
+`-smp N` stays one package of N cores, which Windows Home needs), for
+guests that should see hyper-threading and for multi-socket or NUMA
+testing.
 
 ## Not in 1.0
 

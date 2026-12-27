@@ -1,0 +1,7 @@
+# bench/page64.py: one column a line, LABEL | FILE | NOTE; the first is vslop. FILE "-": not run yet.
+title: Where vslop is faster than QEMU, VMware Workstation and VirtualBox, and where it is not yet.
+about: SMT was off on the host: 8 cores, 8 logical processors. Results of 2026-12-26 and 27; vslop was a test build of the 0.6.4 work, QEMU used its WHPX accelerator with <code>-cpu max</code>.
+vslop | vslop.txt | -gpu3d on
+QEMU + WHPX | qemu.txt | -cpu max, virtio-net
+VMware Workstation | vmware.txt | e1000; UDP to the host on VMnet8
+VirtualBox | virtualbox.txt | virtio-net

@@ -304,7 +304,11 @@ The exit tests, lost_* / stall_max_allcpu and gpu3d_* are there so a
 later change to vslop that makes the guest slower shows in a run: what an
 exit costs, how much CPU time the guest loses to the host, and how long a
 3D submit holds the guest's CPU. Compare a run before and after a change
-with `bench/compare64.py`. Owner's runs (2026-12-26, Windows hosts):
+with `bench/compare64.py`. The website's comparison page,
+`docs/bench64.html`, is made from the result files in
+`bench/results/HOST/` (`columns.txt` names the columns):
+`python3 bench/page64.py bench/results/amd-7800x3d > docs/bench64.html`.
+Owner's runs (2026-12-26, Windows hosts):
 
 | host | lost_allcpu | stall_max_allcpu | gpu3d_submit_post | gpu3d_submit_rt |
 |---|---|---|---|---|
