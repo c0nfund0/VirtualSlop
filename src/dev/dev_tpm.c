@@ -45,8 +45,9 @@ static uint32_t tpm_rsp_cap;
 /* The state file trails tpm_perm (SEC-013): libtpms stores the whole
  * permanent state after every NV change, and a guest can loop NV writes,
  * so tpm_nv_store() only marks it dirty. tpm_state_poll() starts a write
- * at most once a second; the worker does it, off the device lock (CODING
- * 3.2: an fsync must not stall the vCPUs). Before a snapshot and at exit
+ * at most once a second; the writer thread does it, off the device lock
+ * (CODING 3.2: an fsync must not stall the vCPUs) and apart from the
+ * commands. Before a snapshot and at exit
  * the write is done at once, by the lock holder (tpm_state_flush()). A
  * vslop crash loses at most the last second's NV changes. */
 #define TPM_WRITE_GAP_NS 1000000000ull   /* at least this between two writes */
