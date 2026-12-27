@@ -4745,7 +4745,7 @@ static int wdb_arm(int slot, uint64_t gpa)
                   slot, (unsigned long long)gpa, (unsigned long)hr);
         return 0;
     }
-    log_debug("dbstat", "doorbell %d armed at 0x%llX", slot, (unsigned long long)gpa);
+    log_debug("dbcount", "doorbell %d armed at 0x%llX", slot, (unsigned long long)gpa);
     return 1;
 }
 static void wdb_disarm(int slot, uint64_t gpa)
@@ -4782,7 +4782,7 @@ static DWORD WINAPI wdb_thread(LPVOID unused)
         DWORD first = r - WAIT_OBJECT_0;   /* that one is reset already; the others are looked at */
         for (DWORD i = first; i < n; i++)
             if (i && (i == first || WaitForSingleObject(wdb_ev[i], 0) == WAIT_OBJECT_0)) doorbell_signal((int)i - 1);
-        doorbell_run();
+        doorbell_run(!until);
         until = spin ? host_ns() + spin : 0;
     }
     return 0;

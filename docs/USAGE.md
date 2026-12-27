@@ -853,11 +853,17 @@ the next one for 50 us before it sleeps, so a request at queue depth 1
 does not wait for it to wake). `VSLOP_DEBUG=doorbells` makes every
 virtio device's notifies doorbells, `VSLOP_DEBUG=dboff` none (every notify
 exits, as before 0.7), `VSLOP_DEBUG=dbnospin` keeps the thread from
-looking (to compare). `VSLOP_DEBUG=dbstat` logs whether the hypervisor
-has doorbells and how many are armed, and every 5 seconds each one's
-notifies that came as doorbells and those that still exited (a write
-the hypervisor does not take as a doorbell). Without a trace, a doorbell
-the hypervisor refuses is a note with its code. NVMe's and AHCI's
+looking (to compare). The control port's `stat` says which path
+they take: a line `doorbells: WHP doorbell events (...); 4 of 4 armed;
+queue notifies D as doorbells, T exited to vslop; thread rounds L while
+looking, S after sleeping`, then one line per queue with its address and
+its own two counts. D growing means the doorbells work; T growing on an
+armed queue means the hypervisor does not take the guest's write as a
+doorbell; `NOT armed` or `doorbells: off` means there are none. A
+doorbell the hypervisor refuses is a note in the log with its code,
+whatever `VSLOP_LOG` says. `VSLOP_DEBUG=dbcount` also logs whether the
+hypervisor has doorbells, how many are armed, and every 5 seconds each
+queue's counts. NVMe's and AHCI's
 doorbell registers always exit: the hypervisor's doorbell event does not
 carry the value written, and their devices need it.
 

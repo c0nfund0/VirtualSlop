@@ -12,7 +12,7 @@ typedef struct {
     uint64_t want;      /* where the device's register is (0: nowhere) */
     uint64_t at;        /* where the platform matches writes, while armed */
     int armed;
-    uint64_t n_db, n_trap;          /* notifies as doorbells / as exits (dbstat) */
+    uint64_t n_db, n_trap;          /* notifies as doorbells / as exits (stat, dbcount) */
     uint64_t n_db_told, n_trap_told;
 } DbSlot;
 /* device lock: */
@@ -23,7 +23,9 @@ static int db_held;     /* doorbell_hold() depth */
 static int db_kick;     /* doorbell_after_load() asked */
 static int db_told_armed = -1, db_told_refused = -1;   /* the counts last logged */
 static int db_refused;  /* slots placed, the VM there, the platform refused them */
-static uint64_t db_stat_at;   /* host_ns() of the next dbstat line */
+static uint64_t db_stat_at;   /* host_ns() of the next dbcount line */
+static uint64_t db_runs[2];   /* the thread's rounds: [0] found while it looked (the spin), [1] after it slept */
+static const char *db_what = "on";  /* what the platform has (doorbell_platform_note()) */
 /* set once at start-up, before any thread uses it */
 static const DoorbellPlat *db_plat;
 /* written by the platform's thread without the lock: signalled, not yet run */
@@ -103,9 +105,10 @@ void doorbell_signal(int slot)
 {
     if (slot >= 0 && slot < DOORBELL_MAX) ATOM_XCHG(&db_sig[slot], 1);
 }
-void doorbell_run(void)
+void doorbell_run(int slept)
 {
     LOCK();
+    db_runs[slept ? 1 : 0]++;
     if (!db_held) db_run_signalled();
     UNLOCK();
 }
@@ -154,12 +157,12 @@ void doorbell_after_load(void)
 static int db_dbg(void)
 {
     static int s1, o1, s2, o2;
-    return debug_on("doorbells", &s1, &o1) | debug_on("dbstat", &s2, &o2);
+    return debug_on("doorbells", &s1, &o1) | debug_on("dbcount", &s2, &o2);
 }
 static int db_stat_on(void)
 {
     static int seen, on;
-    return debug_on("dbstat", &seen, &on);
+    return debug_on("dbcount", &seen, &on);
 }
 /* Lock held: how many are armed, when that changed; a refusal's code was
  * a note from the platform already. */
@@ -185,7 +188,7 @@ static void db_log_counts(void)
         uint64_t d = s->n_db - s->n_db_told, t = s->n_trap - s->n_trap_told;
         if (!d && !t) continue;
         s->n_db_told = s->n_db; s->n_trap_told = s->n_trap;
-        vlog(LOG_DEBUG, "dbstat: slot %d (arg %d) %s 0x%llX: %llu notifies as doorbells, %llu exited to vslop (total %llu / %llu)",
+        vlog(LOG_DEBUG, "dbcount: slot %d (arg %d) %s 0x%llX: %llu notifies as doorbells, %llu exited to vslop (total %llu / %llu)",
              i, s->arg, s->armed ? "armed at" : "not armed, register at", (unsigned long long)s->want,
              (unsigned long long)d, (unsigned long long)t, (unsigned long long)s->n_db, (unsigned long long)s->n_trap);
     }
@@ -214,6 +217,7 @@ void doorbell_counts(int slot, uint64_t *dbn, uint64_t *trap)
 
 void doorbell_platform_note(const char *what)
 {
+    if (what) db_what = what;
     if (db_dbg()) vlog(LOG_DEBUG, "doorbells: %s; %d slots (virtio queue notifies)%s", what, db_n,
                        db_n ? "" : ": none asked for, every notify exits to vslop (VSLOP_DEBUG=doorbells makes them)");
 }
@@ -222,4 +226,28 @@ uint64_t doorbell_spin_ns(void)
 {
     static int seen, on;
     return debug_on("dbnospin", &seen, &on) ? 0 : DOORBELL_SPIN_NS;
+}
+
+/* Lock held: the control port's `stat` lines (dev_virtio.c counts the
+ * exits, db_run_signalled() the doorbells). */
+void doorbell_stat(char *b, size_t n)
+{
+    size_t k = 0;
+    int armed = 0;
+    uint64_t d = 0, t = 0;
+    if (!n) return;
+    b[0] = 0;
+    for (int i = 0; i < db_n; i++) { armed += db[i].armed; d += db[i].n_db; t += db[i].n_trap; }
+    k += (size_t)snprintf(b, n, "doorbells: %s; %d of %d armed%s; queue notifies %llu as doorbells, %llu exited to vslop;"
+                          " thread rounds %llu while looking, %llu after sleeping\n",
+                          db_plat ? db_what : "off", armed, db_n, db_refused ? " (some refused: see the log)" : "",
+                          (unsigned long long)d, (unsigned long long)t,
+                          (unsigned long long)db_runs[0], (unsigned long long)db_runs[1]);
+    for (int i = 0; i < db_n && k < n; i++) {
+        const DbSlot *s = &db[i];
+        if (!s->want && !s->n_db && !s->n_trap) continue;   /* never placed */
+        k += (size_t)snprintf(b + k, n - k, "doorbell %d (queue %d) %s 0x%llX: %llu as doorbells, %llu exited\n",
+                              i, s->arg, s->armed ? "armed at" : "NOT armed, register at", (unsigned long long)s->want,
+                              (unsigned long long)s->n_db, (unsigned long long)s->n_trap);
+    }
 }

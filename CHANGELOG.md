@@ -68,8 +68,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   CPU, and vslop's doorbell thread keeps looking for the next notify for
   50 us before it sleeps. Under KVM (nested) a 4 KB read at queue depth
   1 went from 11.3 to 7.0 us (88k to 143k IOPS) and one notify write from
-  10.3 to 6.9 us. `VSLOP_DEBUG=dboff` turns them off, `VSLOP_DEBUG=dbstat`
-  counts them (docs/USAGE.md "Doorbells").
+  10.3 to 6.9 us. `VSLOP_DEBUG=dboff` turns them off, the control port's
+  `stat` counts them, doorbells against exits (docs/USAGE.md "Doorbells").
 - The VM window's title carries the version of vslop that runs it
   (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
   screen viewer for a VM that runs as a service.

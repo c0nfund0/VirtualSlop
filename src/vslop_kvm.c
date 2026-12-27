@@ -2123,7 +2123,11 @@ static int kdb_ioeventfd(int slot, uint64_t gpa, int deassign)
 static int kdb_arm(int slot, uint64_t gpa)
 {
     if (vm_fd < 0 || kdb_nofast()) return 0;
-    return kdb_ioeventfd(slot, gpa, 0);   /* refused (another one there): this queue exits as before */
+    if (kdb_ioeventfd(slot, gpa, 0)) return 1;
+    /* refused (another one there): this queue exits as before; doorbell_stat() counts them */
+    log_limit(8, LOG_NOTE, "doorbell %d at 0x%llX: KVM refused the ioeventfd (%s): that queue's notifies exit as before",
+              slot, (unsigned long long)gpa, strerror(errno));
+    return 0;
 }
 static void kdb_disarm(int slot, uint64_t gpa)
 {
@@ -2173,7 +2177,7 @@ static void *kdb_thread(void *arg)
         if (p[0].revents & POLLIN) { if (read(kdb_wake_fd, &v, sizeof v) < 0) { /* drained already */ } }
         for (int i = 0; i < n; i++)
             if ((p[i + 1].revents & POLLIN) && kdb_pending(i)) doorbell_signal(i);
-        doorbell_run();
+        doorbell_run(!until);
         until = spin ? host_ns() + spin : 0;
     }
     return NULL;

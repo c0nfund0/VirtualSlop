@@ -1848,5 +1848,6 @@ tests on a tmpfs image): 4 KB read at QD1 11.3 -> 7.0 us, one notify write
 (`VSLOP_DEBUG=doorbells`), `test_net_ip6_linux.sh` pass; unit
 `tests/test_doorbell.sh` (+ TSan). **Never run on WHP**: the owner's
 0.6.4 test build had none (off by default then), so its disk_doorbell
-and net_doorbell rows were ordinary exits. `VSLOP_DEBUG=dbstat` says how
-many are armed and counts doorbells against exits.
+and net_doorbell rows were ordinary exits. The control port's `stat` says how
+many are armed and counts doorbells against exits (`VSLOP_DEBUG=dbcount`
+logs them).
