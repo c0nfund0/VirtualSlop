@@ -6,6 +6,7 @@
  * -config key is an option, and -version/-compact/usage end the parse.
  */
 #include <stdint.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "control_stub.h"
@@ -280,10 +281,10 @@ int main(void)
     {
         mkdir("build/options-test/exe", 0700);
         mkdir("build/options-test/exe/firmware", 0700);
-        FILE *f = fopen("build/options-test/exe/OVMF_CODE.fd", "w");
-        if (f) fclose(f);
-        f = fopen("build/options-test/exe/firmware/OVMF_VARS.fd", "w");
-        if (f) fclose(f);
+        int fd = open("build/options-test/exe/OVMF_CODE.fd", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
+        fd = open("build/options-test/exe/firmware/OVMF_VARS.fd", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
         CHECK(parse("-bios", "bundled:OVMF_CODE.fd", "-bios-vars-from", "bundled:OVMF_VARS.fd", "-fda", "x", (char *)NULL) == -1 &&
               !strcmp(vm_opts.bios, "build/options-test/exe/OVMF_CODE.fd") && !strcmp(g_bios_vars_from, "build/options-test/exe/firmware/OVMF_VARS.fd"));
         g_bios_vars_from = NULL;
