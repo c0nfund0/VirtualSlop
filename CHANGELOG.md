@@ -36,6 +36,30 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and older refuse the new ones as incomplete. A snapshot from a newer
   vslop that has a section this one does not know in the place of one it
   needs is now refused as a newer vslop's, not as incomplete.
+- Snapshots with Hyper-V enlightenments on (`-hyperv`): `snapshot
+  save`/`load`, live snapshots from vslop-manager's Snapshots window and
+  save state now keep the enlightenments' state - the synthetic MSRs
+  (SynIC, synthetic timers, hypercall and reference TSC pages, guest OS
+  id, VP assist page), the SynIC message and event pages and timer state
+  the Windows hypervisor holds per CPU, and the partition's reference
+  time - instead of being refused. Such a snapshot is format 6 and loads
+  only with the same `-hyperv` features (older versions do not load it);
+  snapshots taken without `-hyperv` are still format 5 and load in older
+  versions as before. A snapshot whose `-hyperv` features differ from
+  the running VM's is refused with both lists named, and the running
+  VM is left as it was. On Windows a register that already holds the
+  snapshot's value is not written again (the hypervisor refused the
+  hypercall page's register once the guest had locked it, so loading
+  into the running VM and resuming saved state failed on the owner's
+  Windows 11 machine), and before a load changes anything each CPU is
+  asked whether it can take the state; a CPU that still refuses its
+  state partway stops the machine with the CPU and the reason named and
+  says that the snapshot file is unchanged. `VSLOP_DEBUG=hyperv` logs
+  each register's value before and after and Windows' answer.
+- A live snapshot load whose machine state is refused after the disks
+  switched no longer leaves the disk-snapshot operation half done (the
+  next start said "a snapshot operation was interrupted (cleanup)"): the
+  old images' cleanup is finished at once.
 
 ### Changed
 - The VM window's title carries the version of vslop that runs it

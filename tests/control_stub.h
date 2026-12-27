@@ -206,9 +206,15 @@ int gdb_plat_caps(void) { return stub_caps; }
 /* src/core/vslop_core.h's contract (src/core/vslop_snap.c, Stage V): a plain array,
  * same pattern as stub_gr[] above - no real vCPU here to marshal to/from. */
 static struct CpuState stub_cpu[64];
+static int stub_cpu_set_fail = -1;   /* this CPU refuses its state (snap_cpu_fail()), -1 none */
 #ifndef STUB_OWN_CPU_STATE   /* tests/test_snapshot.c: CPUs with TSCs */
 int cpu_state_get(int cpu, struct CpuState *s) { *s = stub_cpu[cpu]; return 1; }
-int cpu_state_set(int cpu, const struct CpuState *s) { stub_cpu[cpu] = *s; return 1; }
+int cpu_state_set(int cpu, const struct CpuState *s)
+{
+    if (cpu == stub_cpu_set_fail) return snap_cpu_fail(cpu, "stub refusal of CPU %d", cpu);
+    stub_cpu[cpu] = *s;
+    return 1;
+}
 #endif
 /* CPU i once: its stopping point, then, if let through with a debugger
  * attached, a little of the guest. */

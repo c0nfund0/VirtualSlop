@@ -781,6 +781,77 @@ static void hyperv_vcpu(int fd)
     cap.cap = KVM_CAP_HYPERV_SYNIC2;
     KCHECK(kioctl(fd, KVM_ENABLE_CAP, &cap), "KVM_ENABLE_CAP (Hyper-V SynIC)");
 }
+/* -hyperv's snapshots (format 6, core/snap_fmt.h SnapHvOps). KVM keeps
+ * the enlightenments' state in MSRs (hyperv_msrs_get()/_set(), what QEMU's
+ * kvm_get_msrs()/kvm_put_msrs() carry: core/cpu_hyperv.h HV_SNAP_MSRS),
+ * the SynIC pages in guest RAM, and the reference counter and TSC page
+ * follow the VM's kvmclock: KVM_GET_CLOCK at save, KVM_SET_CLOCK at load,
+ * before the CPUs' TSCs and timers are set, so the guest's Hyper-V clock
+ * goes on from where it was saved rather than from this process's start. */
+static int hyperv_snap_get(SnapHvPart *p)
+{
+    struct kvm_clock_data c;
+    memset(&c, 0, sizeof c);
+    if (kioctl(vm_fd, KVM_GET_CLOCK, &c) < 0) {
+        fprintf(stderr, "vslop: snapshot: KVM_GET_CLOCK failed: %s\n", strerror(errno));
+        return 0;
+    }
+    p->plat = SNAP_PLAT_KVM; p->has_time = 1; p->time = c.clock;
+    return 1;
+}
+static int hyperv_snap_set(const SnapHvPart *p)
+{
+    if (!p->has_time) return 1;
+    struct kvm_clock_data c;
+    memset(&c, 0, sizeof c);
+    c.clock = p->time;
+    if (kioctl(vm_fd, KVM_SET_CLOCK, &c) < 0) {
+        fprintf(stderr, "vslop: snapshot: KVM_SET_CLOCK failed: %s\n", strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+static const SnapHvOps hyperv_snap_ops = { NULL, hyperv_snap_get, hyperv_snap_set, NULL };
+/* This CPU's synthetic MSRs into s (the features' own, HV_SNAP_MSRS'
+ * order). A refused read fails the save: a snapshot without it would
+ * lose the guest's timers or pages. */
+static int hyperv_msrs_get(int cpu, int fd, struct CpuState *s)
+{
+    s->hv_n = 0;
+    memset(s->hv_blob_n, 0, sizeof s->hv_blob_n);
+    if (!vm_opts.hyperv) return 1;
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        if (!hv_snap_msr_known(HV_SNAP_MSRS[i].idx, vm_opts.hyperv)) continue;
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = HV_SNAP_MSRS[i].idx;
+        if (kioctl(fd, KVM_GET_MSRS, &m) != 1) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: KVM cannot read Hyper-V MSR %08X\n", cpu, HV_SNAP_MSRS[i].idx);
+            return 0;
+        }
+        snap_hv_put(s, m.e.index, m.e.data);
+    }
+    return 1;
+}
+/* Back in HV_SNAP_MSRS' order (guest OS id before the hypercall page,
+ * SynIC before the timers, each timer's config before its count), after
+ * the TSC. snap_apply_ex() checked every value (hv_snap_msr_ok()). */
+static int hyperv_msrs_set(int cpu, int fd, const struct CpuState *s)
+{
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        uint64_t v;
+        if (!snap_hv_find(s, HV_SNAP_MSRS[i].idx, &v)) continue;
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = HV_SNAP_MSRS[i].idx; m.e.data = v;
+        if (kioctl(fd, KVM_SET_MSRS, &m) != 1) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused Hyper-V MSR %08X = %016llX\n", cpu,
+                    HV_SNAP_MSRS[i].idx, (unsigned long long)v);
+            return 0;
+        }
+    }
+    return 1;
+}
 /* KVM_EXIT_HYPERV: the guest's doing, so never a crash. SynIC's MSRs were
  * written (KVM keeps them; nothing to do), or a hypercall KVM leaves to
  * user space (HvPostMessage, HvSignalEvent: there is no VMBus here, so
@@ -1061,6 +1132,7 @@ void vm_create(void)
     run = r;
 
     hyperv_settle(vcpu_fd);   /* before any CPU's CPUID: what -hyperv gives */
+    if (vm_opts.hyperv) snap_hv_ops = &hyperv_snap_ops;
     cpuid_set(vcpu_fd, 0);
     hyperv_vcpu(vcpu_fd);
     /* KVM derives CPUID's "has a local APIC" bit from the APIC base MSR's
@@ -1329,7 +1401,7 @@ int cpu_state_get(int cpu, struct CpuState *s)
     snap_ev_put(s, ev.sipi_vector);
     snap_ev_put(s, ev.smi.smm); snap_ev_put(s, ev.smi.pending); snap_ev_put(s, ev.smi.smm_inside_nmi);
     snap_ev_put(s, ev.smi.latched_init);
-    return 1;
+    return hyperv_msrs_get(cpu, fd, s);
 }
 int cpu_state_set(int cpu, const struct CpuState *s)
 {
@@ -1392,6 +1464,7 @@ int cpu_state_set(int cpu, const struct CpuState *s)
             if (kioctl(fd, KVM_SET_MSRS, &m) != 1)
                 fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused MSR %08x\n", cpu, s->msr_idx[i]);
         }
+        if (!hyperv_msrs_set(cpu, fd, s)) return 0;
         uint32_t at = 0;
         uint64_t v[18];
         for (int i = 0; i < 18; i++) v[i] = snap_ev_get(s, &at);

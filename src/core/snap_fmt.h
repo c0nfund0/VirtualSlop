@@ -23,6 +23,13 @@
  * and pending events; sections for every later device module.
  * Version 5 (2026-12-18): SNAP_T_FWV, the UEFI variable store (-bios-vars). */
 #define SNAP_VERSION 5u
+/* Version 6 (0.7): Hyper-V enlightenments (-hyperv) - section HYV0 (the
+ * features and the partition's reference time) before the CPUs, and each
+ * CPU section followed by its synthetic MSRs and the hypervisor's SynIC
+ * pages and timer block (snap_save_cpu()). Written only while -hyperv is
+ * on, so every other snapshot stays format 5 and loads in older vslops;
+ * those refuse a format 6 file by its number. */
+#define SNAP_VERSION_HV 6u
 /* Everything in a snapshot but RAM is below this (virtio-gpu's resources,
  * the VGA framebuffer, the UEFI store, 64 CPUs): snap_read() refuses a larger file
  * before allocating for it. */
@@ -86,6 +93,9 @@ uint64_t snap_t_load(uint64_t now, uint64_t off);
 #define SNAP_LAPIC_MAX 4096
 #define SNAP_XSAVE_MAX 16384
 #define SNAP_EV_MAX    256
+#define SNAP_HV_MSR_MAX  40     /* >= HV_SNAP_NMSRS (core/cpu_hyperv.h) */
+#define SNAP_HV_NBLOBS   3      /* HV_NBLOBS */
+#define SNAP_HV_BLOB_MAX 4096   /* HV_SNAP_BLOB_MAX */
 /* MSRs a snapshot keeps, in restore order. Each platform saves the ones it
  * can read and skips the rest; APIC_BASE (1Bh) is set before the local
  * APIC page, the others after it. No TSC_DEADLINE: both platforms hide
@@ -124,6 +134,15 @@ typedef struct CpuState {
     uint8_t lapic[SNAP_LAPIC_MAX];
     uint8_t xsave[SNAP_XSAVE_MAX];
     uint8_t ev[SNAP_EV_MAX];
+    /* Hyper-V enlightenments (format 6; zero without -hyperv): the
+     * synthetic MSRs (core/cpu_hyperv.h HV_SNAP_MSRS; on WHP read through
+     * its register names) and the hypervisor's per-CPU blocks (WHP only:
+     * HV_BLOB_MSG_PAGE, _EVENT_PAGE, _TIMERS), each at most 4 KB. */
+    uint32_t hv_n;
+    uint32_t hv_idx[SNAP_HV_MSR_MAX];
+    uint64_t hv_val[SNAP_HV_MSR_MAX];
+    uint32_t hv_blob_n[SNAP_HV_NBLOBS];
+    uint8_t hv_blob[SNAP_HV_NBLOBS][SNAP_HV_BLOB_MAX];
 } CpuState;
 #define SNAP_PLAT_NONE 0     /* the test stub */
 #define SNAP_PLAT_KVM  'K'
@@ -133,6 +152,32 @@ typedef struct CpuState {
  * SNAP_PLAT_NONE. */
 extern const int snap_plat_here;
 #define SNAP_PLAT_HERE snap_plat_here
+/* The Hyper-V enlightenments' partition-wide state (section HYV0): the
+ * partition's reference time in the platform's own unit (KVM: the
+ * kvmclock in ns, KVM_GET_CLOCK; WHP: 100 ns units, the partition
+ * property ReferenceTime), which the reference counter, the TSC page and
+ * the synthetic timers count in. */
+typedef struct { uint8_t plat, has_time; uint64_t time; } SnapHvPart;
+/* What the platform file gives for -hyperv's snapshots (vslop_kvm.c,
+ * vslop.c set snap_hv_ops at start; NULL: this build cannot save them and
+ * a snapshot is refused while -hyperv is on). can_save: 0 = this host
+ * cannot (why says what is missing). get: at save, every CPU parked.
+ * set: at load, before any CPU's state is set (the timers count against
+ * the reference time). 1 = done. */
+typedef struct {
+    int (*can_save)(char *why, size_t n);
+    int (*get)(SnapHvPart *p);
+    int (*set)(const SnapHvPart *p);
+    /* try_cpu: at load, after the file was checked and before anything
+     * changes, on the CPU's own thread: whether this host will take s's
+     * Hyper-V state on that CPU, from what can be checked without changing
+     * it - 1 = nothing against it, 0 = refused (why says what; nothing was
+     * changed). NULL: no such check. */
+    int (*try_cpu)(int cpu, const struct CpuState *s, char *why, size_t n);
+} SnapHvOps;
+extern const SnapHvOps *snap_hv_ops;
+void snap_hv_put(CpuState *s, uint32_t idx, uint64_t v);
+int snap_hv_find(const CpuState *s, uint32_t idx, uint64_t *v);
 void snap_ev_put(CpuState *s, uint64_t v);
 uint64_t snap_ev_get(const CpuState *s, uint32_t *at);
 int snap_msr_find(const CpuState *s, uint32_t idx, uint64_t *v);
@@ -141,6 +186,13 @@ void snap_put_seg(SnapBuf *b, const SegState *s);
 int snap_get_seg(SnapRd *r, SegState *s);
 extern char snap_err[256];
 int snap_fail(const char *fmt, ...);
+/* Why a CPU refused its state at a load: the platform's cpu_state_set()
+ * says it on the CPU's own thread (snap_cpu_fail(): returns 0), the
+ * control port reads it after every CPU answered (snap_cpu_why(): "" =
+ * nothing said) and clears them all before the next load. */
+int snap_cpu_fail(int cpu, const char *fmt, ...);
+const char *snap_cpu_why(int cpu);
+void snap_cpu_why_clear(void);
 /* A device's save could not be completed (snap_err says why, from
  * snap_fail()): the whole save fails. snap_build() clears and checks it. */
 extern int snap_save_bad;
@@ -183,6 +235,7 @@ void snap_save_refuse(void);
 #define SNAP_T_VRNG SNAP_TAG4('R', 'N', 'G', '0')   /* virtio-rng (-rng, on by default since 0.4); optional section */
 #define SNAP_T_NVME SNAP_TAG4('N', 'V', 'M', '0')   /* NVMe (-hd-bus nvme), versioned inside; optional section */
 #define SNAP_T_DSN  SNAP_TAG4('D', 'S', 'N', '0')   /* a live snapshot's state: its snapshot in snapshots.cfg; optional */
+#define SNAP_T_HYV  SNAP_TAG4('H', 'Y', 'V', '0')   /* -hyperv's features and reference time: format 6 only, before the CPUs */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);
 

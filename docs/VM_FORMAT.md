@@ -309,6 +309,23 @@ each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
 and refuses it ("incomplete").
 
+Format 6 (0.7) is format 5 with the Hyper-V enlightenments' state, written
+only by a machine with `-hyperv` on (every other file stays format 5, so
+older vslops load it; they refuse format 6 by its number). Section `HYV0`
+comes before the CPUs: `u32` the `-hyperv` features the guest had (the
+bits of `src/core/cpu_hyperv.h`), `u8` platform, `u8` 1 = a time follows,
+`u64` the partition's reference time (Linux/KVM: the kvmclock in ns;
+Windows/WHP: 100 ns units). Each `CPU0` body then ends with `u32` count,
+that many `u32` MSR + `u64` value pairs (the synthetic MSRs: guest OS id,
+hypercall page, reference TSC page, VP runtime, VP assist page, SynIC
+control, pages and SINTs, the synthetic timers' config and count - those
+the features bring), and three blocks, each `u32` length + bytes (at most
+4 KB): the SynIC message page, event flag page and synthetic timer state
+as WHP gives them (empty on KVM, which keeps the pages in guest RAM and the
+timers in the MSRs). A format 6 file loads only with the same features;
+a format 5 file only without `-hyperv`. Every value is checked as the
+guest could have written it before anything is loaded.
+
 `tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
 writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
 the same bytes as OVMF_VARS.fd. vslop adds no header to either, except
@@ -336,7 +353,7 @@ vslop-manager:
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on
-  saved on the same platform, on a machine started with the same options
+  saved (and of format 6 from 0.7 on) on the same platform, on a machine started with the same options
   (the exceptions 0.2 already had are below). A section's layout never
   changes under its tag: a new layout gets a new tag (`PIC1`), and the old
   tag stays readable;

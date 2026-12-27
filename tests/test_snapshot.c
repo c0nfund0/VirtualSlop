@@ -18,6 +18,7 @@
 #define STUB_OWN_SAVE    /* host_save_pieces() below */
 #define STUB_OWN_CPU_STATE   /* cpu_state_get()/set() with TSCs below */
 #include "control_stub.h"
+#include "core/cpu_hyperv.h"   /* HVF_*: -hyperv's snapshots */
 #include "core/tsc_sync.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -237,6 +238,7 @@ int cpu_state_get(int cpu, struct CpuState *s)
 }
 int cpu_state_set(int cpu, const struct CpuState *s)
 {
+    if (cpu == stub_cpu_set_fail) return snap_cpu_fail(cpu, "stub refusal of CPU %d", cpu);
     stub_cpu[cpu] = *s;
     uint64_t v;
     if (!tscm_on || !snap_msr_find(s, 0x10, &v)) return 1;
@@ -525,6 +527,201 @@ static void test_nested_refused(void)
     CHECK(snap_build(&b), "both off again: saved (%s)", snap_err);
     free(b.p);
     remove("test-nested.bin");
+    g_ncpu = saved_ncpu;
+}
+
+/* ---- Hyper-V enlightenments (-hyperv, format 6, 0.7) */
+static int hv_get_calls, hv_set_calls, hv_set_before_cpus, hv_can = 1;
+static SnapHvPart hv_set_got;
+static int hv_stub_can(char *why, size_t n) { if (!hv_can) snprintf(why, n, "this host has no such call"); return hv_can; }
+static int hv_stub_get(SnapHvPart *p) { hv_get_calls++; p->plat = SNAP_PLAT_NONE; p->has_time = 1; p->time = 0x1122334455667788ull; return 1; }
+static int hv_stub_set(const SnapHvPart *p)
+{
+    hv_set_calls++;
+    hv_set_got = *p;
+    hv_set_before_cpus = stub_cpu[0].hv_n == 0 && stub_cpu[1].hv_n == 0;   /* no CPU's state set yet */
+    return 1;
+}
+static const SnapHvOps hv_stub_ops = { hv_stub_can, hv_stub_get, hv_stub_set, NULL };
+static uint32_t snap_fmt_of(const SnapBuf *b) { return (uint32_t)b->p[4] | (uint32_t)b->p[5] << 8 | (uint32_t)b->p[6] << 16 | (uint32_t)b->p[7] << 24; }
+static void hv_cpu_fill(struct CpuState *c, int i)
+{
+    memset(c, 0, sizeof *c);
+    c->cr0 = 0x80000011; c->rip = 0x1000u + (unsigned)i;
+    snap_hv_put(c, 0x40000000u, 0x8100000000000000ull);   /* guest OS id */
+    snap_hv_put(c, 0x40000001u, 0x7F000001ull);           /* hypercall page, enabled */
+    snap_hv_put(c, 0x40000021u, 0x7F001001ull);           /* reference TSC page */
+    snap_hv_put(c, 0x40000080u, 1);                       /* SCONTROL */
+    snap_hv_put(c, 0x40000083u, 0x7F002001ull);           /* SIMP */
+    snap_hv_put(c, 0x40000090u + 2, 0x00000F2ull);        /* SINT2: vector F2h */
+    snap_hv_put(c, 0x400000B0u, 0x20003ull);              /* STIMER0: enabled, periodic, SINT2 */
+    snap_hv_put(c, 0x400000B1u, 100000ull);
+    c->hv_blob_n[0] = c->hv_blob_n[1] = 4096; c->hv_blob_n[2] = 64;
+    for (int k = 0; k < 3; k++) memset(c->hv_blob[k], 0x30 + k + i, c->hv_blob_n[k]);
+}
+/* Through the control port's load (ctl_snapshot()): a -hyperv load asks
+ * the platform, on each CPU's thread, whether it will take the CPUs'
+ * Hyper-V state before anything changes (SnapHvOps.try_cpu). A refusal
+ * leaves RAM, CPUs and the machine as they were and says why. A CPU that
+ * refuses its state later (partway) stops the machine as crashed, saying
+ * which CPU, why, and that the file is unchanged; the same file loads
+ * after a reset. */
+static int hv_try_refuse, hv_try_calls;
+static int hv_t_try(int cpu, const struct CpuState *s, char *why, size_t n)
+{
+    uint64_t v = 0;
+    hv_try_calls++;
+    if (hv_try_refuse && snap_hv_find(s, 0x40000001u, &v)) {
+        snprintf(why, n, "CPU %d: stub says no to %llx", cpu, (unsigned long long)v);
+        return 0;
+    }
+    return 1;
+}
+static const SnapHvOps hv_try_ops = { hv_stub_can, hv_stub_get, hv_stub_set, hv_t_try };
+static void test_hyperv_load_try(void)
+{
+    int saved_ncpu = g_ncpu;
+    uint32_t saved_hv = vm_opts.hyperv;
+    const char *saved_dir = g_snapdir;
+    g_snapdir = "build/snapshot-test";
+    g_ncpu = 2;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX;
+    snap_hv_ops = &hv_try_ops;
+    for (int i = 0; i < 2; i++) {
+        memset(&stub_cpu[i], 0, sizeof stub_cpu[i]);
+        stub_cpu[i].cr0 = 0x80000011; stub_cpu[i].rip = 0x2000u + (unsigned)i;
+        snap_hv_put(&stub_cpu[i], 0x40000000u, 0x8100000000000000ull);
+        snap_hv_put(&stub_cpu[i], 0x40000001u, 0x262003ull);   /* hypercall page, enabled and locked */
+    }
+    static const char nm[] = "hvtry.snap";
+    char msg[1000];
+    remove("build/snapshot-test/hvtry.snap");
+    save_real = 1;
+    ctl_pause_set(1, NULL);
+    stub_cpus_pass();
+    CHECK(ctl_snapshot(0, nm, strlen(nm), msg, sizeof msg), "-hyperv save through the control port: %s", msg);
+    stub_cpu[0].rip = stub_cpu[1].rip = 0x9999;   /* the machine ran on after the save */
+    ram[8192] ^= 0x5A;
+    uint8_t was = ram[8192];
+    hv_try_refuse = 1; hv_try_calls = 0;
+    CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) &&
+          !strcmp(msg, "snapshot load: CPU 0: stub says no to 262003; nothing was changed"), "a refused try: %s", msg);
+    CHECK(hv_try_calls == 2 && stub_cpu[0].rip == 0x9999 && stub_cpu[1].rip == 0x9999 && ram[8192] == was && !vm_crashed,
+          "each CPU was asked; CPUs and RAM unchanged, not crashed (%d calls)", hv_try_calls);
+    hv_try_refuse = 0;
+    stub_cpu_set_fail = 1;
+    CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && !strncmp(msg, "snapshot load: CPU 1 refused its state: stub refusal of CPU 1", 61)
+          && strstr(msg, "partly loaded and stopped") && strstr(msg, "the snapshot file is unchanged") && vm_crashed,
+          "a CPU refusing partway: stopped, said which and why: %s", msg);
+    CHECK(strstr(vm_crash_reason(), "CPU 1 refused its state") != NULL, "the crash says which CPU: %s", vm_crash_reason());
+    stub_cpu_set_fail = -1;
+    LOCK(); vm_crash_clear(); UNLOCK();   /* what a reset does to the crash (the rest of a reset: not here) */
+    ctl_pause_set(1, NULL);
+    stub_cpus_pass();
+    CHECK(ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && stub_cpu[0].rip == 0x2000 && stub_cpu[1].rip == 0x2001,
+          "after a reset the same file loads: %s", msg);
+    ctl_pause_set(0, NULL);
+    stub_cpus_pass();
+    remove("build/snapshot-test/hvtry.snap");
+    save_real = 0;
+    snap_hv_ops = NULL;
+    vm_opts.hyperv = saved_hv;
+    g_snapdir = saved_dir;
+    g_ncpu = saved_ncpu;
+}
+static void test_hyperv_snapshots(void)
+{
+    int saved_ncpu = g_ncpu;
+    uint32_t saved_hv = vm_opts.hyperv;
+    g_ncpu = 2;
+    static struct CpuState c[2], got[2];
+    hv_cpu_fill(&c[0], 0); hv_cpu_fill(&c[1], 1);
+    cpu_state_set(0, &c[0]); cpu_state_set(1, &c[1]);
+    SnapBuf b = { 0 };
+    /* without -hyperv: format 5, the Hyper-V part not written, loads */
+    vm_opts.hyperv = 0;
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 5, "no -hyperv: format 5 (%s)", snap_err);
+    SnapBuf plain = b;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    snap_hv_ops = NULL;
+    CHECK(!snap_can_save() && strstr(snap_err, "-hyperv") && strstr(snap_err, "cannot save"), "no platform support: snapshot check refuses (%s)", snap_err);
+    CHECK(!snap_build(&b), "and so does save");
+    snap_hv_ops = &hv_stub_ops;
+    hv_can = 0;
+    CHECK(!snap_can_save() && strstr(snap_err, "this host has no such call"), "the platform's reason is passed on (%s)", snap_err);
+    hv_can = 1;
+    CHECK(snap_can_save(), "with the platform's support: snapshot check says possible (%s)", snap_err);
+    hv_get_calls = 0;
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 6 && hv_get_calls == 1, "-hyperv: format 6, reference time read once (%s)", snap_err);
+    /* load: the reference time first, then the CPUs, each byte for byte */
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    hv_set_calls = 0;
+    CHECK(snap_apply(b.p, b.n), "format 6 loads with the same features (%s)", snap_err);
+    CHECK(hv_set_calls == 1 && hv_set_before_cpus && hv_set_got.has_time && hv_set_got.time == 0x1122334455667788ull,
+          "the reference time is set once, before any CPU's state (%d %d)", hv_set_calls, hv_set_before_cpus);
+    cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);
+    CHECK(!memcmp(&got[0], &c[0], sizeof c[0]) && !memcmp(&got[1], &c[1], sizeof c[1]), "each CPU's Hyper-V MSRs and blocks round-trip");
+    /* refusals; each changes nothing */
+    ram[4096] = 0xA5;
+    vm_opts.hyperv = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "taken with Hyper-V enlightenments on"), "format 6 without -hyperv: refused (%s)", snap_err);
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    CHECK(!snap_apply(plain.p, plain.n) && strstr(snap_err, "taken without Hyper-V"), "format 5 with -hyperv: refused (%s)", snap_err);
+    vm_opts.hyperv |= HVF_RUNTIME;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "differ") && strstr(snap_err, "-hyperv relaxed,vpindex,time,synic,stimer)")
+          && strstr(snap_err, "(relaxed,vpindex,runtime,time,synic,stimer)"), "another feature list: refused, both named (%s)", snap_err);
+    vm_opts.hyperv &= ~(uint32_t)HVF_RUNTIME;
+    snap_hv_ops = NULL;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "cannot restore"), "a host without the support: refused (%s)", snap_err);
+    snap_hv_ops = &hv_stub_ops;
+    b.p[4] = 7;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "format 7"), "a newer format: refused (%s)", snap_err);
+    b.p[4] = 6;
+    hv_set_calls = 0;
+    for (size_t cut = 1; cut < 30000 && cut < b.n - SNAP_RAM_AT; cut += 997)
+        CHECK(!snap_apply(b.p, b.n - cut), "format 6 cut by %zu bytes: refused", cut);
+    CHECK(hv_set_calls == 0 && ram[4096] == 0xA5, "no refused file set the reference time or RAM");
+    free(b.p);
+    /* values the guest could not have written: refused at load (untrusted file) */
+    static const struct { uint32_t idx; uint64_t v; const char *what; } badv[] = {
+        { 0x40000090u, 0x5, "an unmasked SINT with vector 5" },
+        { 0x40000091u, 1ull << 19, "a SINT reserved bit" },
+        { 0x40000083u, 0x7F002003ull, "a SIMP reserved bit" },
+        { 0x40000001u, 1ull << 60, "a hypercall page above 2^52" },
+        { 0x400000B2u, 1ull << 12, "a direct-mode timer without stimer-direct" },
+        { 0x40000073u, 0x1000, "VP assist without vapic" },
+        { 0x40000002u, 0, "VP_INDEX (not kept)" },
+        { 0x12345678u, 0, "an unknown MSR" },
+    };
+    for (size_t k = 0; k < sizeof badv / sizeof badv[0]; k++) {
+        struct CpuState x = c[1];
+        uint32_t j = 0;
+        while (j < x.hv_n && x.hv_idx[j] != badv[k].idx) j++;
+        if (j < x.hv_n) x.hv_val[j] = badv[k].v;   /* one the CPU has: its value */
+        else snap_hv_put(&x, badv[k].idx, badv[k].v);
+        cpu_state_set(1, &x);
+        CHECK(snap_build(&b), "build (%s)", badv[k].what);
+        CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "Hyper-V state is damaged"), "%s: refused (%s)", badv[k].what, snap_err);
+        free(b.p);
+    }
+    struct CpuState x = c[1];
+    snap_hv_put(&x, 0x40000080u, 0);   /* an MSR twice */
+    cpu_state_set(1, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n), "an MSR twice: refused");
+    free(b.p);
+    x = c[1]; x.hv_blob_n[0] = 100;    /* a SynIC page not 4 KB */
+    cpu_state_set(1, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n) && strstr(snap_err, "block 0"), "a 100-byte message page: refused (%s)", snap_err);
+    free(b.p);
+    x = c[1]; x.plat = SNAP_PLAT_KVM;  /* KVM keeps no blocks of the hypervisor's */
+    cpu_state_set(1, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n), "blocks in a KVM snapshot: refused");
+    free(b.p);
+    CHECK(ram[4096] == 0xA5, "no refused file changed RAM");
+    free(plain.p);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    snap_hv_ops = NULL;
+    vm_opts.hyperv = saved_hv;
     g_ncpu = saved_ncpu;
 }
 
@@ -1066,6 +1263,8 @@ int main(void)
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();
     test_nested_refused();
+    test_hyperv_snapshots();
+    test_hyperv_load_try();
     test_devices_roundtrip();
     test_save_refusals();
     test_mismatch_changes_nothing();

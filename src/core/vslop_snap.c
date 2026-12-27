@@ -28,7 +28,11 @@
 #include "core/vslop_snap_dev.h"
 #include "dev/dev_fw.h"
 #include "core/options.h"
+#include "core/cpu_hyperv.h"
 const char *g_snapdir = ".";
+const SnapHvOps *snap_hv_ops;
+_Static_assert(SNAP_HV_MSR_MAX >= HV_SNAP_NMSRS && SNAP_HV_NBLOBS == HV_NBLOBS && SNAP_HV_BLOB_MAX == HV_SNAP_BLOB_MAX,
+               "snap_fmt.h's Hyper-V sizes match core/cpu_hyperv.h");
 int snap_name_ok(const char *s, size_t n)
 {
     if (!n || n > 200) return 0;
@@ -71,8 +75,10 @@ int snap_path(const char *name, size_t n, char *out, size_t outn)
 }
 
 /* One CPU's section. `s` came from cpu_state_get() (here, or on the CPU's
- * own thread: see snap_build()). */
-static void snap_save_cpu(SnapBuf *out, int cpu, const CpuState *sp)
+ * own thread: see snap_build()). hv (format 6, -hyperv): followed by the
+ * CPU's Hyper-V state - u32 count, (u32 MSR, u64 value) pairs, then each
+ * of the hypervisor's blocks as u32 length + bytes. */
+static void snap_save_cpu(SnapBuf *out, int cpu, const CpuState *sp, int hv)
 {
     const CpuState *s = sp;
     SnapBuf b = { 0 };
@@ -99,10 +105,46 @@ static void snap_save_cpu(SnapBuf *out, int cpu, const CpuState *sp)
     snap_pu32(&b, ln); snap_put(&b, s->lapic, ln);
     snap_pu32(&b, xn); snap_put(&b, s->xsave, xn);
     snap_pu32(&b, en); snap_put(&b, s->ev, en);
+    if (hv) {
+        uint32_t hn = s->hv_n > SNAP_HV_MSR_MAX ? SNAP_HV_MSR_MAX : s->hv_n;
+        snap_pu32(&b, hn);
+        for (uint32_t i = 0; i < hn; i++) { snap_pu32(&b, s->hv_idx[i]); snap_pu64(&b, s->hv_val[i]); }
+        for (int k = 0; k < SNAP_HV_NBLOBS; k++) {
+            uint32_t bn = s->hv_blob_n[k] > SNAP_HV_BLOB_MAX ? 0 : s->hv_blob_n[k];
+            snap_pu32(&b, bn); snap_put(&b, s->hv_blob[k], bn);
+        }
+    }
     snap_section(out, SNAP_T_CPU, &b);
 }
-/* Parses one CPU section into *s (the caller's, zeroed by this). 0 = bad. */
-static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out, CpuState *s)
+/* A CPU section's Hyper-V part (format 6), from an untrusted file: every
+ * MSR one this machine's -hyperv features have, each once, with a value
+ * the guest could have written (hv_snap_msr_ok()); the hypervisor's
+ * blocks only from WHP, each of a size it gives (hv_snap_blob_ok()). */
+static int snap_load_cpu_hv(SnapRd *r, uint32_t cpu, CpuState *s)
+{
+    if (!snap_gu32(r, &s->hv_n) || s->hv_n > SNAP_HV_MSR_MAX) return 0;
+    for (uint32_t i = 0; i < s->hv_n; i++) {
+        uint64_t old;
+        uint32_t idx;
+        if (!snap_gu32(r, &idx) || snap_hv_find(s, idx, &old)) return 0;   /* an MSR twice: damaged */
+        s->hv_idx[i] = idx;
+        if (!snap_gu64(r, &s->hv_val[i])) return 0;
+        if (!hv_snap_msr_ok(idx, s->hv_val[i], vm_opts.hyperv))
+            return snap_fail("the snapshot's Hyper-V state is damaged (CPU %u, MSR %08X = %016llX)", cpu, idx,
+                             (unsigned long long)s->hv_val[i]);
+    }
+    for (int k = 0; k < SNAP_HV_NBLOBS; k++) {
+        uint32_t n;
+        if (!snap_gu32(r, &n) || !hv_snap_blob_ok(k, n, vm_opts.hyperv) || (n && s->plat == SNAP_PLAT_KVM) ||
+            !snap_get(r, s->hv_blob[k], n))
+            return snap_fail("the snapshot's Hyper-V state is damaged (CPU %u, block %d)", cpu, k);
+        s->hv_blob_n[k] = n;
+    }
+    return r->i == r->n;
+}
+/* Parses one CPU section into *s (the caller's, zeroed by this); format 6
+ * has the Hyper-V part after the rest. 0 = bad. */
+static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out, CpuState *s, uint32_t version)
 {
     memset(s, 0, sizeof *s);
     uint32_t cpu;
@@ -127,6 +169,7 @@ static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out, CpuState *s)
     if (!snap_gu32(r, &s->xsave_n) || s->xsave_n > SNAP_XSAVE_MAX || !snap_get(r, s->xsave, s->xsave_n)) return 0;
     if (!snap_gu32(r, &s->ev_n) || s->ev_n > SNAP_EV_MAX || !snap_get(r, s->ev, s->ev_n)) return 0;
     if (cpu >= (uint32_t)g_ncpu || cpu >= 64) return 0;
+    if (version == SNAP_VERSION_HV && !snap_load_cpu_hv(r, cpu, s)) return 0;
     *cpu_out = cpu;
     return 1;
 }
@@ -157,16 +200,19 @@ static int snap_virt_refused(int cpu, const CpuState *s)
 }
 
 /* Hyper-V enlightenments (-hyperv; off by default): their state is the
- * hypervisor's, not vslop's - the hypercall and reference TSC overlay pages,
- * SynIC's message and event pages and SINTs, the synthetic timers, the
- * partition reference time. WHP names registers for some of it but none for
- * the synthetic timers, and no run has shown what a restore needs, so a
- * snapshot would lose it: refused at save. 1 = refused. */
+ * hypervisor's - the synthetic MSRs, SynIC's pages, the synthetic timers,
+ * the partition's reference time. The platform file reads and sets it
+ * (snap_hv_ops; format 6); a host where it cannot refuses the save, with
+ * what is missing. 1 = refused (snap_err says why). */
 static int snap_hyperv_refused(void)
 {
     if (!vm_opts.hyperv) return 0;
-    snap_fail("Hyper-V enlightenments are on (-hyperv): the hypervisor holds their state (synthetic timers, "
-              "SynIC, reference TSC page) and a snapshot cannot carry it; start vslop without -hyperv to take snapshots");
+    char why[160];
+    why[0] = 0;
+    if (snap_hv_ops && snap_hv_ops->get && snap_hv_ops->set && (!snap_hv_ops->can_save || snap_hv_ops->can_save(why, sizeof why)))
+        return 0;
+    snap_fail("Hyper-V enlightenments are on (-hyperv) and %s; start vslop without -hyperv to take snapshots",
+              why[0] ? why : "this vslop cannot save their state on this host");
     return 1;
 }
 
@@ -181,9 +227,13 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     if (!snap_dev_check()) return 0;
     snap_save_bad = 0;
     uint64_t now = snap_now_ns ? snap_now_ns : host_ns();   /* as of the CPU states (snap_fmt.h) */
+    const int hv = vm_opts.hyperv != 0;   /* format 6 only with -hyperv: other snapshots load in older vslops */
+    SnapHvPart hvp;
+    memset(&hvp, 0, sizeof hvp);
+    if (hv && !snap_hv_ops->get(&hvp)) return snap_fail("cannot read the Hyper-V enlightenments' reference time");
     SnapBuf b = { 0 };
     snap_pu32(&b, SNAP_MAGIC);
-    snap_pu32(&b, SNAP_VERSION);
+    snap_pu32(&b, hv ? SNAP_VERSION_HV : SNAP_VERSION);
     snap_pu32(&b, ram_size);
     snap_pu64(&b, ram_high);
     uint64_t total = gpa_total();
@@ -202,14 +252,20 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     snap_save_uart(&b);
     snap_dev_save_all(&b);
     if (snap_save_bad) { free(b.p); return 0; }   /* a device could not save (snap_err says why) */
+    if (hv) {   /* HYV0, before the CPUs: a load sets the reference time before any CPU's timers */
+        SnapBuf h = { 0 };
+        snap_pu32(&h, vm_opts.hyperv);
+        snap_pu8(&h, hvp.plat); snap_pu8(&h, hvp.has_time); snap_pu64(&h, hvp.time);
+        snap_section(&b, SNAP_T_HYV, &h);
+    }
     CpuState *tmp = cpus ? NULL : (CpuState *)malloc(sizeof *tmp);
     if (!cpus && !tmp) { free(b.p); return snap_fail("out of memory"); }
     for (int i = 0; i < g_ncpu && i < 64; i++) {
-        if (cpus) { snap_save_cpu(&b, i, &cpus[i]); continue; }
+        if (cpus) { snap_save_cpu(&b, i, &cpus[i], hv); continue; }
         memset(tmp, 0, sizeof *tmp);
         if (!cpu_state_get(i, tmp)) { free(tmp); free(b.p); return snap_fail("cannot read CPU %d's state", i); }
         if (snap_virt_refused(i, tmp)) { free(tmp); free(b.p); return 0; }
-        snap_save_cpu(&b, i, tmp);
+        snap_save_cpu(&b, i, tmp, hv);
     }
     free(tmp);
     if (!b.p) return snap_fail("out of memory");
@@ -325,6 +381,45 @@ int snap_save(const char *path) { return snap_save_ex(path, NULL); }
  * truncated off the end is caught by the required-sections check. 0 =
  * refused; snap_err says why. */
 #define SNAP_NREQ 7   /* RAM and Stage 2's sections; the devices' are snap_sects[] */
+/* 1 = a format this vslop reads and this machine's -hyperv agrees with:
+ * format 6 is a snapshot taken with -hyperv and loads only with it,
+ * format 5 only without it. */
+static int snap_version_ok(uint32_t version)
+{
+    char n1[HV_LIST_MAX];
+    if (version != SNAP_VERSION && version != SNAP_VERSION_HV)
+        return snap_fail("snapshot format %u; this vslop reads formats %u and %u", version, SNAP_VERSION, SNAP_VERSION_HV);
+    if (version == SNAP_VERSION && vm_opts.hyperv)
+        return snap_fail("the snapshot was taken without Hyper-V enlightenments, and this VM has them on (-hyperv %s): "
+                         "start it without -hyperv to load this snapshot", hv_names(vm_opts.hyperv, n1, sizeof n1));
+    if (version == SNAP_VERSION_HV && !vm_opts.hyperv)
+        return snap_fail("the snapshot was taken with Hyper-V enlightenments on (-hyperv), and this VM has them off: "
+                         "start it with the same -hyperv setting to load this snapshot");
+    return 1;
+}
+/* HYV0 (format 6): the features the snapshot's guest had must be exactly
+ * this machine's (vm_opts.hyperv: what the guest got here), and its
+ * reference time this platform's; apply sets the time, before any CPU. */
+static int snap_load_hyperv(SnapRd *r, int apply)
+{
+    uint32_t feats;
+    SnapHvPart p;
+    memset(&p, 0, sizeof p);
+    if (!snap_gu32(r, &feats) || !snap_gu8(r, &p.plat) || !snap_gu8(r, &p.has_time) || !snap_gu64(r, &p.time) ||
+        r->i != r->n || p.has_time > 1)
+        return snap_fail("the snapshot is damaged (HYV0)");
+    if (feats != vm_opts.hyperv) {
+        char n1[HV_LIST_MAX], n2[HV_LIST_MAX];
+        return snap_fail("the snapshot's Hyper-V enlightenments (-hyperv %s) differ from this VM's (%s); start it "
+                         "with the snapshot's list", hv_names(feats & HVF_ALL, n1, sizeof n1), hv_names(vm_opts.hyperv, n2, sizeof n2));
+    }
+    if (p.plat != SNAP_PLAT_HERE && SNAP_PLAT_HERE != SNAP_PLAT_NONE)
+        return snap_fail("the snapshot's Hyper-V state was taken on another platform (%s)",
+                         p.plat == SNAP_PLAT_KVM ? "Linux/KVM" : p.plat == SNAP_PLAT_WHP ? "Windows/WHP" : "unknown");
+    if (!snap_hv_ops || !snap_hv_ops->set) return snap_fail("this vslop cannot restore Hyper-V enlightenments on this host");
+    if (apply && !snap_hv_ops->set(&p)) return snap_fail("the Hyper-V reference time could not be set");
+    return 1;
+}
 static uint32_t snap_unknown;   /* the last load's last unknown section tag, 0 none */
 int snap_fail_missing(void)
 {
@@ -353,8 +448,8 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     SnapRd r = { buf, sz, 0, 0 };
     uint32_t magic, version, rsz; uint64_t rhigh;
     if (!snap_gu32(&r, &magic) || magic != SNAP_MAGIC) return snap_fail("not a vslop snapshot");
-    if (!snap_gu32(&r, &version) || version != SNAP_VERSION)
-        return snap_fail("snapshot format %u; this vslop reads format %u only", version, SNAP_VERSION);
+    if (!snap_gu32(&r, &version)) return snap_fail("not a vslop snapshot");
+    if (!snap_version_ok(version)) return 0;
     if (!snap_gu32(&r, &rsz) || !snap_gu64(&r, &rhigh)) return snap_fail("the snapshot is damaged (header)");
     if (rsz != ram_size || rhigh != ram_high)
         return snap_fail("the snapshot has %llu MB of RAM, this machine %llu MB (-m)",
@@ -366,7 +461,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     snap_unknown = 0;
     CpuState *cs = (CpuState *)malloc(sizeof *cs);
     if (!cs) return snap_fail("out of memory");
-    int ok = 1;
+    int ok = 1, hyv_seen = 0;
     uint8_t cpu_plat = 0;
     while (ok && r.i < r.n) {
         uint32_t tag;
@@ -389,9 +484,13 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
         case SNAP_T_CMOS: ok = snap_load_cmos(&body, now, apply); bit = 4; break;
         case SNAP_T_KBD:  ok = snap_load_kbd(&body, apply); bit = 5; break;
         case SNAP_T_UART: ok = snap_load_uart(&body, apply); bit = 6; break;
+        case SNAP_T_HYV:   /* format 6, once, before every CPU */
+            ok = version == SNAP_VERSION_HV && !hyv_seen && !cpu_seen && snap_load_hyperv(&body, apply);
+            hyv_seen = 1;
+            break;
         case SNAP_T_CPU: {
             uint32_t which = 0;
-            ok = snap_load_cpu(&body, &which, cs);
+            ok = (version != SNAP_VERSION_HV || hyv_seen) && snap_load_cpu(&body, &which, cs, version);
             if (ok && (cpu_seen >> which & 1)) ok = snap_fail("the snapshot has CPU %u twice", which);
             if (ok && cs->plat != SNAP_PLAT_HERE && SNAP_PLAT_HERE != SNAP_PLAT_NONE)
                 ok = snap_fail("the snapshot was taken on %s; its CPU state cannot be loaded on %s",
@@ -405,7 +504,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
             cpu_plat = cs->plat;
             if (ok) {
                 cpu_seen |= 1ull << which;
-                if (apply && cpus) cpus[which] = *cs;
+                if (cpus) cpus[which] = *cs;   /* the check pass too: the control port tries the CPUs' state before anything changes */
                 else if (apply && !cpu_state_set((int)which, cs)) ok = snap_fail("cannot set CPU %u's state", which);
             }
             break; }
@@ -427,6 +526,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     if (!ok) { if (!snap_err[0]) snap_fail("the snapshot is damaged"); return 0; }
     uint64_t cpu_required = g_ncpu >= 64 ? ~0ull : (1ull << g_ncpu) - 1;
     if (seen != (1u << SNAP_NREQ) - 1) return snap_fail_missing();
+    if (version == SNAP_VERSION_HV && !hyv_seen) return snap_fail("the snapshot is incomplete (a section is missing)");
     if (!snap_dev_complete(dev_seen, 0)) return 0;
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
     if (!snap_dev_complete(dev_seen, 1)) return 0;
@@ -527,7 +627,7 @@ int snap_open(const char *path, SnapFile *sf)
     snap_gu32(&r, &tag); snap_gu64(&r, &len);
     int ok = 0;
     if (magic != SNAP_MAGIC) snap_fail("not a vslop snapshot");
-    else if (version != SNAP_VERSION) snap_fail("snapshot format %u; this vslop reads format %u only", version, SNAP_VERSION);
+    else if (!snap_version_ok(version)) { /* snap_err says why */ }
     else if (rsz != ram_size || rhigh != ram_high)
         snap_fail("the snapshot has %llu MB of RAM, this machine %llu MB (-m)",
                   (unsigned long long)(((uint64_t)rsz + rhigh) >> 20), (unsigned long long)(total >> 20));
