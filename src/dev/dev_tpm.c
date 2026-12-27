@@ -720,14 +720,16 @@ int snap_load_tpm1(SnapRd *r, int apply)
             tpmf_free(old, old_n);
         } else {   /* back to the state the file holds */
             TPMLIB_Terminate();
-            TPMLIB_SetState(TPMLIB_STATE_PERMANENT, NULL, 0);   /* no cached state left (libtpms: NULL clears it) */
-            TPMLIB_SetState(TPMLIB_STATE_VOLATILE, NULL, 0);
             tpmf_free(tpm_perm, tpm_perm_n);
             tpm_perm = old; tpm_perm_n = old_n;
+            /* that state, explicitly: not NULL, which libtpms takes as "no
+             * state" and makes a new TPM from (new seeds: the guest's keys
+             * and BitLocker's gone, and the file overwritten with it) */
+            TPMLIB_SetState(TPMLIB_STATE_PERMANENT, tpm_perm, tpm_perm_n);
+            TPMLIB_SetState(TPMLIB_STATE_VOLATILE, NULL, 0);   /* none: as after a reset */
         }
     } else {
-        tpmf_free(st, sn);
-        TPMLIB_SetState(TPMLIB_STATE_PERMANENT, NULL, 0);
+        tpmf_free(st, sn);   /* a refused SetState leaves nothing cached: the next start reads tpm_perm (never NULL here, see above) */
     }
     if (!good) {
         /* libtpms refused the snapshot's permanent state: the TPM keeps the

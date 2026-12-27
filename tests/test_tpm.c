@@ -16,6 +16,12 @@
  *                               the NV index read back
  *   test_tpm again STATEFILE    a new process from the saved state: the NV
  *                               index is still there, PCR 16 is reset
+ *   test_tpm snap STATEFILE     machine snapshots (new TPM): the TPM1
+ *                               section round trip (NV back to the
+ *                               snapshot's value, the file with it),
+ *                               damaged / cut-short / oversize / another
+ *                               VM's sections refused with nothing
+ *                               changed, an older vslop's TPM0 hash rule
  * TPM_PROTECT=user: -tpm-protect user (the state file encrypted; a plain
  * one converted at the start, an encrypted one converted back without
  * it); TPM_UUID=b: another VM's UUID. The crypt layer is the real DPAPI in
@@ -309,6 +315,15 @@ static void nv_write(const uint8_t d[16])
     CHECK(rc == 0, "NV_Write: rc %X", rc);
 }
 
+static void nv_define(void)
+{
+    begin(0x8002, 0x12A); p32(0x40000001); pw_session();      /* TPM2_NV_DefineSpace */
+    p16(0);                                                   /* auth: empty */
+    p16(14); p32(NV_INDEX); p16(0x000B); p32(0x02060006); p16(0); p16(16);   /* owner/auth read+write, no DA */
+    uint32_t rc = run();
+    CHECK(rc == 0, "NV_DefineSpace: rc %X", rc);
+}
+
 /* SEC-013: the state file is rewritten whole when libtpms stores the
  * state, which every NV write does. A guest looping NV writes gets at most
  * one file write a second; the last change is written at exit. */
@@ -489,10 +504,247 @@ static void ppi_check(void)
     printf("PPI: area at FED45000h kept across a reset; etc/tpm/config = FED45000h, TPM 2, PPI 1.30\n");
 }
 
+/* ---- machine snapshots (snap mode): the TPM's section, TPM1 (since
+ * 2026-12-27) with the permanent state, and an older vslop's TPM0 with a
+ * hash of it. dev_tpm.c's snap_save_tpm() / snap_load_tpm1() /
+ * snap_load_tpm() are called as src/core/vslop_snap.c does: a check pass
+ * (apply 0), then the apply pass; a section whose reader leaves bytes
+ * over or runs short (SnapRd.bad) is refused there too. */
+static uint8_t *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *p = NULL;
+    *n = 0;
+    if (!f) return NULL;
+    if (!fseek(f, 0, SEEK_END)) {
+        long sz = ftell(f);
+        if (sz > 0 && sz <= (long)TPMF_STATE_MAX && !fseek(f, 0, SEEK_SET) && (p = malloc((size_t)sz)) &&
+            fread(p, 1, (size_t)sz, f) == (size_t)sz) *n = (size_t)sz;
+        else { free(p); p = NULL; }
+    }
+    fclose(f);
+    return p;
+}
+/* The -tpm FILE's plain state (opened if it is encrypted) */
+static uint8_t *file_plain(size_t *n)
+{
+    size_t fn;
+    uint8_t *f = slurp(g_tpm_path, &fn), *st = NULL;
+    *n = 0;
+    if (!f) return NULL;
+    if (!tpmf_is_protected(f, fn)) { *n = fn; return f; }
+    char why[300];
+    if (!tpmf_unseal(tpm_crypt, g_uuid, f, fn, &st, n, why, sizeof why)) { printf("cannot open the state file: %s\n", why); st = NULL; *n = 0; }
+    free(f);
+    return st;
+}
+static int same_bytes(const uint8_t *a, size_t an, const uint8_t *b, size_t bn) { return a && b && an == bn && !memcmp(a, b, an); }
+static uint32_t le32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static void put_le32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static uint64_t fnv64(const uint8_t *p, size_t n)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 0x100000001B3ull; }
+    return h;
+}
+/* snap_save_tpm()'s section: its tag; the body, malloc'd */
+static uint8_t *save_section(uint32_t *tag, size_t *n)
+{
+    SnapBuf b = { 0 };
+    uint64_t len = 0;
+    snap_save_tpm(&b);
+    *n = 0;
+    if (b.n < 12) { free(b.p); return NULL; }
+    memcpy(tag, b.p, 4); memcpy(&len, b.p + 4, 8);
+    if (len != b.n - 12) { free(b.p); return NULL; }
+    memmove(b.p, b.p + 12, (size_t)len);
+    *n = (size_t)len;
+    return b.p;
+}
+static int load_sect(const uint8_t *p, size_t n, int apply, int tpm0)
+{
+    SnapRd r = { p, n, 0, 0 };
+    snap_err[0] = 0;
+    int ok = tpm0 ? snap_load_tpm(&r, apply) : snap_load_tpm1(&r, apply);
+    return ok && !r.bad;
+}
+/* Both passes refuse it (snap_err holds want, if given) */
+static void refused(const uint8_t *p, size_t n, const char *what, const char *want)
+{
+    int c = load_sect(p, n, 0, 0);
+    CHECK(!c, "TPM1 %s: the check pass took it", what);
+    CHECK(!want || strstr(snap_err, want), "TPM1 %s: refused with \"%s\", not \"%s\"", what, snap_err, want);
+    CHECK(!load_sect(p, n, 1, 0), "TPM1 %s: the apply pass took it", what);
+}
+static void snap_test(void)
+{
+    static const uint8_t va[16] = "snapshot val A", vb[16] = "after it, val B";
+    int sealed = g_tpm_protect == TPM_PROTECT_USER;
+    uint8_t got[16];
+    nv_define();
+    nv_write(va);
+    tpm_state_save();
+    size_t an, bn, n;
+    uint8_t *pa = file_plain(&an);   /* the permanent state at the snapshot */
+    uint32_t tag = 0;
+    uint8_t *s = save_section(&tag, &n);
+    CHECK(s && tag == SNAP_T_TPM1 && n > 6 && s[0] == 1 && s[1] == (sealed ? 1 : 0),
+          "the snapshot's TPM section: tag %08X, %zu bytes, layout %u, form %u", tag, n, s ? s[0] : 0, s ? s[1] : 0);
+    if (!s || n < 6 + 4 + 0x1000 + 4 + 0x400 + 4) die("no TPM1 section");
+    uint32_t pn = le32(s + 2);
+    if ((uint64_t)pn + 6 + 4 + 0x1000 + 4 + 0x400 + 4 > n) die("TPM1: permanent state of %u bytes in a %zu-byte section", pn, n);
+    size_t crb_at = 6 + (size_t)pn + 4, vn_at = crb_at + 0x1000 + 4 + 0x400;
+    if (sealed) {
+        CHECK(tpmf_is_protected(s + 6, pn), "-tpm-protect user: the snapshot's permanent state is not in the encrypted form");
+        CHECK(!find(s + 6, pn, va, sizeof va), "-tpm-protect user: the NV index's value is readable in the snapshot's permanent state");
+    } else {
+        CHECK(same_bytes(s + 6, pn, pa, an), "the snapshot's permanent state is not the state file's");
+        CHECK(find(s + 6, pn, va, sizeof va) != NULL, "the NV index's value is not in the snapshot's permanent state");
+    }
+    printf("snapshot: TPM1 section, %zu bytes, the permanent state %s (%u bytes)\n", n, sealed ? "encrypted" : "plain", pn);
+
+    nv_write(vb);                    /* the guest changes NV after the snapshot */
+    tpm_state_save();
+    size_t fbn;
+    uint8_t *fb = slurp(g_tpm_path, &fbn);   /* the file as it is now: refusals leave it so */
+    uint8_t *pb = file_plain(&bn);
+    CHECK(!same_bytes(pa, an, pb, bn), "an NV write did not change the permanent state");
+
+    /* damaged, hostile, cut short: refused in both passes, nothing changed */
+    uint8_t *t = malloc(n + 1);
+    if (!t) die("out of memory");
+    for (size_t k = 0; k < n; k++) refused(s, k, "cut short", NULL);
+    memcpy(t, s, n); t[n] = 0;
+    refused(t, n + 1, "with a byte over", NULL);
+    memcpy(t, s, n); put_le32(t + 2, TPMF_STATE_MAX + 1);
+    refused(t, n, "permanent state over the limit", "too large");
+    memcpy(t, s, n); put_le32(t + 2, 0xFFFFFFF0u);
+    refused(t, n, "permanent state length near 4 GiB", NULL);
+    memcpy(t, s, n); put_le32(t + vn_at, TPMF_STATE_MAX + 1);
+    refused(t, n, "volatile state over the limit", "too large");
+    memcpy(t, s, n); put_le32(t + vn_at, 0xFFFFFFF0u);
+    refused(t, n, "volatile state length near 4 GiB", NULL);
+    memcpy(t, s, n); t[0] = 2;
+    refused(t, n, "in a newer layout", "newer vslop");
+    memcpy(t, s, n); t[1] = 2;
+    refused(t, n, "in an unknown form", NULL);
+    memcpy(t, s, n); put_le32(t + crb_at - 4, 0x0FFF);
+    refused(t, n, "with a short interface page", NULL);
+    memcpy(t, s, n); t[1] ^= 1;
+    refused(t, n, sealed ? "encrypted, marked plain" : "plain, marked encrypted", NULL);
+    {   /* an empty permanent state */
+        uint8_t *e = malloc(n - pn);
+        if (!e) die("out of memory");
+        memcpy(e, s, 2); put_le32(e + 2, 0); memcpy(e + 6, s + 6 + pn, n - 6 - pn);
+        refused(e, n - pn, "with an empty permanent state", sealed ? NULL : "empty");
+        free(e);
+    }
+    if (sealed) {
+        memcpy(t, s, n); t[6 + pn / 2] ^= 0x40;
+        refused(t, n, "encrypted, a byte changed", "does not open");
+        g_uuid[15] ^= 1;
+        refused(s, n, "encrypted for another VM (UUID)", "does not open");
+        g_uuid[15] ^= 1;
+#ifndef _WIN32
+        stub_crypt_user = 2;
+        refused(s, n, "encrypted for another Windows user", "does not open");
+        stub_crypt_user = 1;
+#endif
+    }
+    g_tpm = 0;
+    refused(s, n, "on a machine without a TPM", "no TPM");
+    g_tpm = 1;
+    size_t fn2;
+    uint8_t *f2 = slurp(g_tpm_path, &fn2);
+    CHECK(same_bytes(f2, fn2, fb, fbn), "a refused TPM1 section changed the state file");
+    free(f2);
+    nv_read(got);
+    CHECK(!memcmp(got, vb, 16), "a refused TPM1 section changed the TPM: NV reads \"%s\"", (const char *)got);
+    printf("snapshot: TPM1 cut short (every length), over-long, oversize, a newer layout, %s refused; state file and TPM unchanged\n",
+           sealed ? "damaged, another VM's, another user's" : "a wrong form");
+
+    if (!sealed) {   /* a permanent state libtpms refuses: the TPM keeps the file's */
+        uint8_t *g = malloc(n - pn + 64);
+        if (!g) die("out of memory");
+        memcpy(g, s, 2); put_le32(g + 2, 64); memset(g + 6, 0x5A, 64); memcpy(g + 6 + 64, s + 6 + pn, n - 6 - pn);
+        int saves0 = SAVES();
+        CHECK(load_sect(g, n - pn + 64, 0, 0) && load_sect(g, n - pn + 64, 1, 0), "a garbage permanent state: the load failed (%s)", snap_err);
+        f2 = slurp(g_tpm_path, &fn2);
+        CHECK(same_bytes(f2, fn2, fb, fbn) && SAVES() == saves0, "a permanent state libtpms refused reached the state file");
+        free(f2);
+        locality_request();
+        startup();                   /* as after a reset */
+        nv_read(got);
+        CHECK(!memcmp(got, vb, 16), "a permanent state libtpms refused: NV reads \"%s\", not the file's", (const char *)got);
+        tpm_state_save();            /* (e47ee30 started a new, empty TPM here, and this wrote it over the file) */
+        size_t kn;
+        uint8_t *k = file_plain(&kn);
+        CHECK(k && find(k, kn, vb, sizeof vb), "a permanent state libtpms refused: the state file lost the TPM's NV index");
+        free(k);
+        free(g);
+        printf("snapshot: a permanent state libtpms refuses: the TPM keeps the state file's, unchanged\n");
+    }
+
+    /* the round trip: NV back to the snapshot's value, the file with it */
+    int saves0 = SAVES();
+    CHECK(load_sect(s, n, 0, 0), "TPM1: the check pass refused it: %s", snap_err);
+    CHECK(SAVES() == saves0, "the check pass wrote the state file");
+    CHECK(load_sect(s, n, 1, 0), "TPM1: the apply pass refused it: %s", snap_err);
+    CHECK(SAVES() == saves0 + 1, "the state file was not written before the load returned (%d writes)", SAVES() - saves0);
+    size_t ln;
+    uint8_t *pl = file_plain(&ln);
+    CHECK(same_bytes(pl, ln, pa, an), "after the load the state file does not hold the snapshot's permanent state");
+    free(pl);
+    f2 = slurp(g_tpm_path, &fn2);
+    CHECK(f2 && tpmf_is_protected(f2, fn2) == sealed, "after the load the state file is %s", sealed ? "plain" : "encrypted");
+    free(f2);
+    nv_read(got);                    /* no Startup: the volatile state came back too */
+    CHECK(!memcmp(got, va, 16), "after the load NV reads \"%s\", not the snapshot's value", (const char *)got);
+    printf("snapshot: loaded: NV back to \"%s\", the state file (%s) with it, written before the load returned\n",
+           (const char *)got, sealed ? "encrypted" : "plain");
+    if (sealed) {   /* -tpm-protect off since the save: it still opens here, the file becomes plain */
+        nv_write(vb);
+        tpm_state_save();
+        g_tpm_protect = TPM_PROTECT_NONE;
+        CHECK(load_sect(s, n, 0, 0) && load_sect(s, n, 1, 0), "an encrypted TPM1 with -tpm-protect off since: %s", snap_err);
+        f2 = slurp(g_tpm_path, &fn2);
+        CHECK(same_bytes(f2, fn2, pa, an), "an encrypted TPM1 loaded with -tpm-protect off: the file is not the plain state");
+        free(f2);
+        nv_read(got);
+        CHECK(!memcmp(got, va, 16), "an encrypted TPM1 loaded with -tpm-protect off: NV reads \"%s\"", (const char *)got);
+        g_tpm_protect = TPM_PROTECT_USER;
+        tpm_state_save();
+    }
+
+    /* an older vslop's TPM0: a hash of the permanent state, loaded while
+     * the file still holds that state */
+    size_t cn;
+    uint8_t *cur = file_plain(&cn);
+    if (!cur) die("no state file");
+    SnapBuf o = { 0 };
+    snap_pu8(&o, 1);
+    snap_pu64(&o, fnv64(cur, cn)); snap_pu32(&o, (uint32_t)cn);
+    snap_put(&o, s + crb_at - 4, vn_at - (crb_at - 4));   /* interface page, PPI area, as saved */
+    snap_pu32(&o, 0);                                      /* no volatile state */
+    CHECK(load_sect(o.p, o.n, 0, 1) && load_sect(o.p, o.n, 1, 1), "an older vslop's TPM0 (the file unchanged) refused: %s", snap_err);
+    locality_request();
+    startup();
+    nv_read(got);
+    CHECK(!memcmp(got, va, 16), "after an older vslop's TPM0 NV reads \"%s\"", (const char *)got);
+    nv_write(vb);
+    tpm_state_save();
+    CHECK(!load_sect(o.p, o.n, 0, 1) && strstr(snap_err, "older vslop"), "an older vslop's TPM0 after an NV change: \"%s\"", snap_err);
+    o.p[0] = 0;
+    CHECK(!load_sect(o.p, o.n, 0, 1) && strstr(snap_err, "without"), "a TPM0 without a TPM on a machine with one: \"%s\"", snap_err);
+    printf("snapshot: an older vslop's TPM0 loads while the state file holds what it hashed, refused after an NV change\n");
+    free(o.p); free(cur); free(t); free(s); free(pa); free(pb); free(fb);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 3 || (strcmp(argv[1], "first") && strcmp(argv[1], "again"))) die("usage: test_tpm first|again STATEFILE");
-    int first = !strcmp(argv[1], "first");
+    if (argc != 3 || (strcmp(argv[1], "first") && strcmp(argv[1], "again") && strcmp(argv[1], "snap")))
+        die("usage: test_tpm first|again|snap STATEFILE");
+    int first = !strcmp(argv[1], "first"), snap = !strcmp(argv[1], "snap");
     g_tpm_path = argv[2];
     static const uint8_t ua[16] = { 0x6f, 0x1c, 0x2a, 0x90, 0x4b, 0xe3, 0x4a, 0x5e, 0x9d, 0x0c, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0x60 };
     memcpy(g_uuid, ua, 16);
@@ -520,6 +772,12 @@ int main(int argc, char **argv)
     locality_request();
 
     startup();
+    if (snap) {
+        snap_test();
+        tpm_state_save();
+        if (fails) { printf("FAIL: %d checks failed\n", fails); return 1; }
+        return 0;
+    }
     uint8_t pcr[32], zero[32] = { 0 };
     if (first) {
         begin(0x8001, 0x143); p8(1);                          /* TPM2_SelfTest(full) */
@@ -559,11 +817,7 @@ int main(int argc, char **argv)
         create_primary(0);
         create_primary(1);
 
-        begin(0x8002, 0x12A); p32(0x40000001); pw_session();  /* TPM2_NV_DefineSpace */
-        p16(0);                                               /* auth: empty */
-        p16(14); p32(NV_INDEX); p16(0x000B); p32(0x02060006); p16(0); p16(16);   /* owner/auth read+write, no DA */
-        rc = run();
-        CHECK(rc == 0, "NV_DefineSpace: rc %X", rc);
+        nv_define();
         nv_write_storm();                                     /* ends with nv_data written */
 
         /* guest reset: a power cycle; NV stays, PCRs start over */
