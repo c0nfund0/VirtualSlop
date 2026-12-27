@@ -68,6 +68,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   screen viewer for a VM that runs as a service.
 
 ### Fixed
+- An option vslop does not know no longer just prints the long help:
+  it says which option and why, in one line (`unknown option -x`,
+  `-m needs a value after it`, `-timeout is an option of vslop's Linux
+  build only`), and a command line with nothing to boot says so.
+  `vslop -help` prints the help.
 - A paused machine no longer wakes its CPU threads every 2 ms: they
   sleep until resume, a control-port request, the debugger or quitting
   wakes them, and look again at least every 100 ms. On Linux with 4 CPUs

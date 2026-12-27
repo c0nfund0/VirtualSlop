@@ -53,4 +53,12 @@ if [ "$OPTIONS_WINE" != 0 ] && [ -f build/vslop.exe ] && command -v wine >/dev/n
     [ "$only" = "$expect" ] || { echo "FAIL: options in one help only: $only (expected: $expect)"; exit 1; }
     msg="$msg; vslop.exe's too (under Wine), and both name the same shared options"
 fi
+# an option nothing takes, a missing value, nothing to boot: one line saying why (not the bare help)
+err() { build/vslop "$@" 2>&1 >/dev/null | head -1; }
+[ "$(err -bogus-option)" = "vslop: unknown option -bogus-option" ] || { echo "FAIL: unknown option: $(err -bogus-option)"; exit 1; }
+[ "$(err -fda x.img -m)" = "vslop: -m needs a value after it" ] || { echo "FAIL: missing value: $(err -fda x.img -m)"; exit 1; }
+case "$(err -attach x)" in *"Windows build only"*) ;; *) echo "FAIL: the other build's option: $(err -attach x)"; exit 1;; esac
+case "$(err -m 64)" in "vslop: nothing to start from"*) ;; *) echo "FAIL: nothing to boot: $(err -m 64)"; exit 1;; esac
+build/vslop -help >/dev/null 2>&1 || { echo "FAIL: -help does not end with 0"; exit 1; }
+msg="$msg; unknown options, missing values and nothing to boot say why"
 echo "$msg"
