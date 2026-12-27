@@ -201,12 +201,14 @@ static void test_snap(void)
     const uint32_t all = HVF_ALL & ~(uint32_t)HVF_STIMER_DIRECT;
     int at_os = -1, at_hc = -1, last_synic = -1, first_stimer = HV_SNAP_NMSRS;
     for (int i = 0; i < HV_SNAP_NMSRS; i++) {
-        uint32_t x = HV_SNAP_MSRS[i].idx;
+        uint32_t x = HV_SNAP_MSRS[i].idx, feat = HV_SNAP_MSRS[i].feat;
         if (x == HVM_GUEST_OS_ID) at_os = i;
         if (x == HVM_HYPERCALL) at_hc = i;
-        if (HV_SNAP_MSRS[i].feat == HVF_SYNIC) last_synic = i;
-        if (HV_SNAP_MSRS[i].feat == HVF_STIMER && i < first_stimer) first_stimer = i;
-        if (HV_SNAP_MSRS[i].feat == HVF_STIMER) EXPECT((x & 1) == (uint32_t)((i - first_stimer) & 1));   /* config, count */
+        if (feat == HVF_SYNIC) last_synic = i;
+        if (feat == HVF_STIMER) {
+            if (first_stimer > i) first_stimer = i;
+            EXPECT((x & 1) == (uint32_t)((i - first_stimer) & 1));   /* config, count */
+        }
     }
     EXPECT(at_os == 0 && at_hc == 1);                       /* guest OS id before the hypercall page */
     EXPECT(last_synic >= 0 && last_synic < first_stimer);   /* SynIC before the timers */
