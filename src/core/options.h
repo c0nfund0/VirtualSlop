@@ -84,6 +84,10 @@ typedef struct OptPlat {
     int (*option)(int argc, char **argv, int *i, int *rc);
     const char *(*guest_tools_default)(void);   /* -guest-tools without FILE */
     const char *(*exe_dir)(void);   /* vslop's own folder (no trailing separator), or NULL: bundled:NAME (core/fw_bundled.h) */
+    /* Options only the other build has (NULL-terminated), and its name: an
+     * unknown option that is one of them says so instead of just "unknown". */
+    const char *const *other_opts;
+    const char *other_name;
 } OptPlat;
 
 /* -config, then every option, then -profile's checks (profile_finish())
