@@ -20,7 +20,11 @@
  *    unmapped by a write that leaves it, mapped again on the next read
  *    that exits in array mode, after a reset and after a snapshot load in
  *    array mode; every access still exits correctly when the platform
- *    refuses the mapping (a stub platform counts the calls).
+ *    refuses the mapping (a stub platform counts the calls), or
+ *    VSLOP_DEBUG=noromd turns it off;
+ *  - 0.6.5: without -bios-vars the guest's first variable write says the
+ *    variables are not kept; an existing FILE that cannot be read is
+ *    refused, never replaced; VSLOP_DEBUG=fwvars traces the store.
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -65,7 +69,7 @@ int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 { return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
 void host_close(HostFile f) { close(f); }
 static int saves;
-int host_path_exists(const char *path) { (void)path; return 0; }
+int host_path_exists(const char *path) { return access(path, F_OK) == 0; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
 int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
@@ -92,7 +96,26 @@ int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int)
 static uint8_t low_fw[0x20000];
 uint8_t *gpa_fixed(uint64_t a, uint64_t n) { if (a != 0xE0000 || n != sizeof low_fw) abort(); return low_fw; }
 void cmos_mem_sizes(void) {}
-void vlog(int level, const char *fmt, ...) { (void)level; (void)fmt; }
+static char last_note[512];   /* vlog()'s last LOG_NOTE line */
+static int notes, dbg_lines;
+void vlog(int level, const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    if (level == LOG_NOTE) { vsnprintf(last_note, sizeof last_note, fmt, a); notes++; }
+    else if (level == LOG_DEBUG) { char b[512]; vsnprintf(b, sizeof b, fmt, a); dbg_lines++; }
+    va_end(a);
+}
+/* VSLOP_DEBUG: dbg_on turns every trace on (the lines are formatted, counted) */
+static int dbg_on;
+volatile int dbg_gen;
+static int dbg_noromd;   /* VSLOP_DEBUG=noromd, apart from the traces */
+int debug_on(const char *name, int *seen, int *on)
+{
+    int r = !strcmp(name, "noromd") ? dbg_noromd : dbg_on;
+    *seen = dbg_gen; *on = r;
+    return r;
+}
 void *host_ram_alloc(uint64_t size)
 {   /* the platforms' is page-aligned; the mapping needs that */
     void *p = NULL;
@@ -435,9 +458,74 @@ static void test_from_template(void)
     write_file(path("small.tmpl"), small, NV / 2);
     remove(path("h2.vars"));
     g_bios_vars = path("h2.vars"); g_bios_vars_from = path("small.tmpl");
-    CHECK(load_dies(path("one.fd")) && strstr(die_msg, "different firmware"), "template of another size refused: %s", die_msg);
+    CHECK(load_dies(path("one.fd")) && strstr(die_msg, "different firmware") && strstr(die_msg, "small.tmpl"),
+          "template of another size refused, naming the template: %s", die_msg);
     reset_fw();
     free(code); free(tmpl); free(one); free(small);
+}
+
+/* 0.6.5: why a VM lost its boot entries at every start (DEV on WHP; not ROMD:
+ * a build without it did too). Without -bios-vars an image's own store is a
+ * flash chip for the run only - now said at the guest's first variable
+ * write; a -bios-vars FILE that
+ * exists but cannot be read is refused, never replaced by a fresh store from
+ * the template or the image; VSLOP_DEBUG=fwvars shows where the store came
+ * from, the flash writes and each save. */
+static void test_persistence_paths(void)
+{
+    uint8_t *one = make_img(IMG, NV, 0x21);
+    write_file(path("p.fd"), one, IMG);
+    /* no -bios-vars: the guest's first variable write is noted, once */
+    notes = 0; last_note[0] = 0;
+    fw_load(path("p.fd"));
+    WR(0, 1, 0x70); WR(0, 1, 0xFF); (void)RD(0, 1);   /* the firmware's probe: no variable written */
+    CHECK(fw_flash_len == NV && notes == 0, "no -bios-vars: nothing said while nothing is written (%d)", notes);
+    WR(64, 1, 0x10); WR(64, 1, 0x33); WR(64, 1, 0xFF);
+    CHECK(notes == 1 && strstr(last_note, "not kept") && strstr(last_note, "bios-vars"),
+          "no -bios-vars: the first variable write says the variables are not kept (%d: %s)", notes, last_note);
+    WR(65, 1, 0x10); WR(65, 1, 0x34); WR(65, 1, 0xFF);
+    CHECK(notes == 1, "said once per run (%d)", notes);
+    now_ns += 20000000000ull;
+    int s0 = saves;
+    fw_vars_poll(); fw_vars_save();
+    CHECK(saves == s0 && !fw_vars_first, "no -bios-vars: nothing is written");
+    reset_fw();
+    /* with -bios-vars: no note; the trace on: written, read back next run */
+    dbg_on = 1; dbg_lines = 0; notes = 0;
+    remove(path("p.vars"));
+    g_bios_vars = path("p.vars");
+    fw_load(path("p.fd"));
+    CHECK(notes == 0 && dbg_lines == 1, "-bios-vars: no note; the trace says where the store comes from (%d lines)", dbg_lines);
+    WR(64, 1, 0x10); WR(64, 1, 0x33); WR(64, 1, 0xFF);
+    (void)RD(64, 1);
+    CHECK(dbg_lines >= 5, "the trace shows the flash writes and reads (%d lines)", dbg_lines);
+    now_ns += 2000000000ull;
+    s0 = saves;
+    fw_vars_poll();
+    CHECK(saves == s0 + 1, "saved a second after the last write");
+    fw_vars_save();
+    CHECK(saves == s0 + 1, "nothing unsaved at exit: not written twice");
+    reset_fw();
+    g_bios_vars = path("p.vars");
+    fw_load(path("p.fd"));
+    CHECK(RD(64, 1) == 0x33, "the next run reads the store back");
+    reset_fw();
+    dbg_on = 0;
+    /* FILE exists but cannot be read: refused, and FILE is untouched */
+    if (geteuid() != 0) {   /* root reads any file */
+        uint8_t back[NV], mine[NV];
+        CHECK(read_file(path("p.vars"), mine, NV) == NV, "the store before");
+        uint8_t *tmpl = make_img(NV, NV, 0);
+        write_file(path("p.tmpl"), tmpl, NV);
+        free(tmpl);
+        chmod(path("p.vars"), 0);
+        g_bios_vars = path("p.vars"); g_bios_vars_from = path("p.tmpl");   /* a valid template: was copied over FILE */
+        CHECK(load_dies(path("p.fd")) && strstr(die_msg, "cannot be read"), "an unreadable FILE is refused: %s", die_msg);
+        chmod(path("p.vars"), 0600);
+        CHECK(read_file(path("p.vars"), back, NV) == NV && !memcmp(back, mine, NV), "FILE untouched by the refusal");
+        reset_fw();
+    }
+    free(one);
 }
 
 static void test_refusals(void)
@@ -630,6 +718,22 @@ static void test_romd(void)
     fw_init();
     CHECK(hvm.calls == c0, "refused: a reset does not try again");
     free(fw_mem); fw_mem = NULL;
+    reset_fw();
+    hvm.refuse = 0;
+
+    /* VSLOP_DEBUG=noromd: never mapped, said once, every access exits */
+    dbg_noromd = 1; notes = 0;
+    g_bios_vars = path("r.vars");
+    fw_load(path("r.fd"));
+    fw_mem = malloc(fw_size);
+    c0 = hvm.calls;
+    fw_init();
+    CHECK(hvm.calls == c0 && !fw_flash_mapped && fw_flash_romd_off && notes == 1 && strstr(last_note, "noromd"),
+          "noromd: not mapped, one note (%d calls, %d notes)", hvm.calls - c0, notes);
+    WR(100, 1, 0x70); WR(100, 1, 0xFF);
+    CHECK(RD(400, 1) == 'r' && hvm.calls == c0, "noromd: reads by exits, no mapping calls");
+    free(fw_mem); fw_mem = NULL;
+    dbg_noromd = 0;
     free(img);
     reset_fw();
 }
@@ -647,6 +751,7 @@ int main(void)
     test_save_failure();
     test_hostile();
     test_romd();
+    test_persistence_paths();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
