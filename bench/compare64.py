@@ -9,8 +9,8 @@ VirtualBox's "Raw File", QEMU's -serial file:) or vslbench-host's output;
 the last complete "VSLBENCH64 v1 begin ... end" block in it is used, and
 anything else in the file is ignored. The first file is the baseline: every
 other column shows its value and the ratio to the baseline, oriented so that
-above 1 is better (for "/s" units the ratio of values, for "ns" and "us" the
-inverse). The net_* rows of vslbench-host are its loopback baseline (UDP over
+above 1 is better (for rates - units ending in "/s", and IOPS - the ratio
+of values; for times - "ns", "us" - and the rest the inverse). The net_* rows of vslbench-host are its loopback baseline (UDP over
 127.0.0.1); a VM's go through its NAT to `vslbench-host -net-server`.
 
 Standard library only. The files are data: nothing in them is run, and
@@ -69,10 +69,15 @@ def parse(path):
     return best
 
 
+def higher(unit):
+    """True for a unit where more is better: a rate (MB/s, pkt/s, ...) or IOPS"""
+    return unit.endswith("/s") or unit == "IOPS"
+
+
 def ratio(unit, base, v):
     if base is None or v is None or base <= 0 or v <= 0:
         return None
-    return v / base if unit.endswith("/s") else base / v
+    return v / base if higher(unit) else base / v
 
 
 def fmt(v):
@@ -119,7 +124,8 @@ def main():
         rows.append(row)
     info = []
     for lab, (env, _) in zip(labels, runs):
-        keys = ("boot", "cpus", "hv_vendor", "tsc_mhz", "clock_check", "cpu", "net_nic", "net_server")
+        keys = ("boot", "cpus", "hv_vendor", "tsc_mhz", "clock_check", "cpu", "net_nic", "net_server",
+                "disk_ctrl", "disk_cache")
         info.append("%s: %s" % (lab, ", ".join("%s=%s" % (k, env[k]) for k in keys if k in env)))
     if a.markdown:
         print("| " + " | ".join(header) + " |")
