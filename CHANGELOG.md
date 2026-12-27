@@ -15,6 +15,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- The VM window's title carries the version of vslop that runs it
+  (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
+  screen viewer for a VM that runs as a service.
+
+### Fixed
+- An option vslop does not know no longer just prints the long help:
+  it says which option and why, in one line (`unknown option -x`,
+  `-m needs a value after it`, `-timeout is an option of vslop's Linux
+  build only`), and a command line with nothing to boot says so.
+  `vslop -help` prints the help.
+
+## [0.6.4] - 2026-12-27
+
 ### Added
 - `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
   System "Guest CPU priority"): raises only the threads that run the
@@ -62,17 +76,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   be moved or copied to another drive whole. Paths outside the folder stay
   absolute. `vslop set` does the same.
 
-### Changed
-- The VM window's title carries the version of vslop that runs it
-  (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
-  screen viewer for a VM that runs as a service.
-
 ### Fixed
-- An option vslop does not know no longer just prints the long help:
-  it says which option and why, in one line (`unknown option -x`,
-  `-m needs a value after it`, `-timeout is an option of vslop's Linux
-  build only`), and a command line with nothing to boot says so.
-  `vslop -help` prints the help.
 - A paused machine no longer wakes its CPU threads every 2 ms: they
   sleep until resume, a control-port request, the debugger or quitting
   wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
@@ -1302,7 +1306,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.4
 [0.6.3]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.3
 [0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2
 [0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1

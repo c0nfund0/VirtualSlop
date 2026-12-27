@@ -19,8 +19,8 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-25",
-  release: "0.6.3",
+  lastUpdated: "2026-12-27",
+  release: "0.6.4",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
   statuses: {
