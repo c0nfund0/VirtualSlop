@@ -736,6 +736,20 @@ static void test_nested_snapshots(void)
 /* ---- third increment (2026-12-18): every later device module, the rest
  * of the CPU, the two-pass load, the save-time refusals. */
 
+/* T22-21: XSS and the CET MSRs are kept (a fresh partition has them 0),
+ * XSS with room for the shadow-stack pointer's entry besides. */
+static void test_msr_list(void)
+{
+    int xss = 0, cet = 0;
+    for (int i = 0; i < SNAP_NMSRS; i++) {
+        xss += SNAP_MSRS[i] == 0xDA0;
+        cet += SNAP_MSRS[i] == 0x6A0 || SNAP_MSRS[i] == 0x6A2 || (SNAP_MSRS[i] >= 0x6A4 && SNAP_MSRS[i] <= 0x6A8);
+        for (int k = 0; k < i; k++) CHECK(SNAP_MSRS[k] != SNAP_MSRS[i], "MSR %x listed twice", SNAP_MSRS[i]);
+        CHECK(SNAP_MSRS[i] != SNAP_MSR_SSP, "the SSP index is no MSR to read");
+    }
+    CHECK(xss == 1 && cet == 7, "XSS and the CET MSRs are kept (%d %d)", xss, cet);
+    CHECK(SNAP_NMSRS + 1 <= SNAP_MSR_MAX, "the list and SSP fit (%d)", SNAP_NMSRS);
+}
 /* The extended CpuState fields (MSRs, XSAVE, local APIC, events) survive
  * the format byte for byte. */
 static void test_cpu_ext_roundtrip(void)
@@ -1268,6 +1282,7 @@ int main(void)
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();
     test_nested_refused();
+    test_msr_list();
     test_hyperv_snapshots();
     test_nested_snapshots();
     test_hyperv_load_try();

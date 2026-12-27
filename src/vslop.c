@@ -2289,6 +2289,16 @@ static int whp_msr_name(uint32_t idx, WHV_REGISTER_NAME *n)
         { 0xC0000081u, WHvX64RegisterStar }, { 0xC0000082u, WHvX64RegisterLstar },
         { 0xC0000083u, WHvX64RegisterCstar }, { 0xC0000084u, WHvX64RegisterSfmask },
         { 0xC0000102u, WHvX64RegisterKernelGsBase }, { 0xC0000103u, WHvX64RegisterTscAux },
+        /* newer than this MinGW-w64's header: the Windows SDK's numbers (mingw-w64 master agrees) */
+        { 0x48, (WHV_REGISTER_NAME)0x00002084 },          /* WHvX64RegisterSpecCtrl */
+        { 0xDA0, (WHV_REGISTER_NAME)0x0000208B },         /* WHvX64RegisterXss */
+        { 0x6A0, (WHV_REGISTER_NAME)0x0000208C },         /* WHvX64RegisterUCet */
+        { 0x6A2, (WHV_REGISTER_NAME)0x0000208D },         /* WHvX64RegisterSCet */
+        { SNAP_MSR_SSP, (WHV_REGISTER_NAME)0x0000208E },  /* WHvX64RegisterSsp */
+        { 0x6A4, (WHV_REGISTER_NAME)0x0000208F },         /* WHvX64RegisterPl0Ssp .. Pl3Ssp */
+        { 0x6A5, (WHV_REGISTER_NAME)0x00002090 }, { 0x6A6, (WHV_REGISTER_NAME)0x00002091 },
+        { 0x6A7, (WHV_REGISTER_NAME)0x00002092 },
+        { 0x6A8, (WHV_REGISTER_NAME)0x00002093 },         /* WHvX64RegisterInterruptSspTableAddr */
     };
     for (size_t k = 0; k < sizeof t / sizeof t[0]; k++) if (t[k].i == idx) { *n = t[k].n; return 1; }
     return 0;
@@ -2681,6 +2691,29 @@ static int whp_nest_set(int cpu, const struct CpuState *s)
 static const WHV_REGISTER_NAME whp_ev_names[5] = {
     WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
     WHvX64RegisterDeliverabilityNotifications, WHvRegisterInternalActivityState };
+/* VSLOP_DEBUG=snap: the MSRs a fresh partition does not have as the
+ * guest set them (core/snap_fmt.h: SPEC_CTRL, XSS, CET), XCR0, and what
+ * WHP holds after a load - the evidence for T22-21's next run. */
+static void whp_cpu_msr_log(int cpu, const struct CpuState *s, const char *what)
+{
+    static int seen, on;
+    if (!debug_on("snap", &seen, &on)) return;
+    static const uint32_t idx[] = { 0x48, 0xDA0, 0x6A0, 0x6A2, 0x6A4, 0x6A7, 0x6A8, SNAP_MSR_SSP, 0xC0000102u };
+    char line[600];
+    int at = snprintf(line, sizeof line, "snapshot: CPU %d %s: XCR0 %llX CR4 %llX XSAVE %u bytes;", cpu, what,
+                      (unsigned long long)s->xcr0, (unsigned long long)s->cr4, (unsigned)s->xsave_n);
+    for (size_t k = 0; k < sizeof idx / sizeof idx[0] && at > 0 && (size_t)at < sizeof line; k++) {
+        uint64_t v = 0;
+        int in = snap_msr_find(s, idx[k], &v);
+        WHV_REGISTER_NAME n;
+        WHV_REGISTER_VALUE now;
+        memset(&now, 0, sizeof now);
+        HRESULT hr = whp_msr_name(idx[k], &n) ? WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, &n, 1, &now) : E_NOTIMPL;
+        at += snprintf(line + at, sizeof line - (size_t)at, " %X=%s%llX/WHP %s%llX", (unsigned)idx[k], in ? "" : "(none)",
+                       (unsigned long long)v, SUCCEEDED(hr) ? "" : "(unreadable)", (unsigned long long)now.Reg64);
+    }
+    log_debug("snap", "%s", line);
+}
 static int whp_snap_get(int cpu, struct CpuState *s)
 {
     UINT32 vp = (UINT32)cpu;
@@ -2693,6 +2726,14 @@ static int whp_snap_get(int cpu, struct CpuState *s)
         if (whp_msr_name(SNAP_MSRS[i], &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
             snap_msr_add(s, SNAP_MSRS[i], v.Reg64);
     }
+    {   /* the shadow-stack pointer, where this Windows has the register (core/snap_fmt.h SNAP_MSR_SSP) */
+        WHV_REGISTER_NAME n;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        if (whp_msr_name(SNAP_MSR_SSP, &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+            snap_msr_add(s, SNAP_MSR_SSP, v.Reg64);
+    }
+    whp_cpu_msr_log(cpu, s, "saved");
     {
         WHV_REGISTER_NAME n = WHvX64RegisterXCr0;
         WHV_REGISTER_VALUE v;
@@ -2797,6 +2838,15 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
         if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
             fprintf(stderr, "vslop: snapshot: CPU %d: XCR0 refused (0x%08lX)\n", cpu, (unsigned long)hr);
     }
+    uint64_t xss;
+    if (snap_msr_find(s, 0xDA0, &xss)) {   /* before the XSAVE area: its supervisor parts need XSS (core/snap_fmt.h) */
+        WHV_REGISTER_NAME n;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        v.Reg64 = xss;
+        if (whp_msr_name(0xDA0, &n) && FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+            fprintf(stderr, "vslop: snapshot: CPU %d: MSR 00000da0 (XSS) refused (0x%08lX)\n", cpu, (unsigned long)hr);
+    }
     WhpSetBlob sx = WHP_DYN(WhpSetBlob, "WHvSetVirtualProcessorXsaveState");
     if (s->xsave_n && (!sx || FAILED(hr = sx(g_part, vp, s->xsave, s->xsave_n)))) {
         fprintf(stderr, "vslop: snapshot: CPU %d: WHvSetVirtualProcessorXsaveState failed (0x%08lX)\n", cpu, (unsigned long)hr);
@@ -2828,7 +2878,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     }
     for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
         WHV_REGISTER_NAME n;
-        if (s->msr_idx[i] == 0x1B || !whp_msr_name(s->msr_idx[i], &n)) continue;
+        if (s->msr_idx[i] == 0x1B || s->msr_idx[i] == 0xDA0 || !whp_msr_name(s->msr_idx[i], &n)) continue;
         if (s->msr_idx[i] == 0x10) { whp_tsc_set(vp, s->msr_val[i]); continue; }   /* not moving TSC_ADJUST */
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
@@ -2836,6 +2886,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
         if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
             fprintf(stderr, "vslop: snapshot: CPU %d: MSR %08x refused (0x%08lX)\n", cpu, s->msr_idx[i], (unsigned long)hr);
     }
+    whp_cpu_msr_log(cpu, s, "loaded");
     if (!whp_hv_set(cpu, s)) return 0;   /* after the TSC: the timers count against it */
     for (int i = 0; i < 5; i++) {
         if (!ev[3 * i]) continue;
