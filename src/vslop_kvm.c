@@ -73,6 +73,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/cpu_prio.h"     /* -priority: Windows only */
 #include "core/doorbell.h"     /* queue notifies through ioeventfd */
 #include "core/exit_stats.h"   /* VSLOP_DEBUG=exits */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
@@ -883,6 +884,7 @@ static void ap_stop(int i)
     ApCpu *a = &aps[i];
     a->stop = 1;
     pthread_kill(a->th, SIGUSR1);   /* out of KVM_RUN */
+    ctl_park_wake();                /* or out of its parked wait */
     pthread_join(a->th, NULL);
     munmap(a->run, run_size);
     close(a->fd);
@@ -1934,15 +1936,25 @@ static void timeout_watchdog(void *arg)
 }
 
 /* ------------------------------------------------------------------ main */
+/* vslop's own folder, or NULL */
+static const char *exe_dir(void)
+{
+    static char p[4096 + 32];
+    ssize_t n = readlink("/proc/self/exe", p, 4096);
+    if (n <= 0 || n >= 4096) return NULL;
+    p[n] = 0;
+    char *s = strrchr(p, '/');
+    if (!s) return NULL;
+    *s = 0;
+    return p;
+}
 /* -guest-tools without FILE: vslop-tools.iso in vslop's own folder. */
 static const char *guest_tools_default(void)
 {
     static char p[4096 + 32];
-    ssize_t n = readlink("/proc/self/exe", p, 4096);
-    if (n <= 0 || n >= 4096) return "vslop-tools.iso";
-    p[n] = 0;
-    char *s = strrchr(p, '/');
-    strcpy(s ? s + 1 : p, "vslop-tools.iso");
+    const char *d = exe_dir();
+    if (!d) return "vslop-tools.iso";
+    snprintf(p, sizeof p, "%s/vslop-tools.iso", d);
     return p;
 }
 
@@ -2064,6 +2076,7 @@ static const OptPlat kvm_plat = {
     .tables = kvm_tables,
     .option = kvm_option,
     .guest_tools_default = guest_tools_default,
+    .exe_dir = exe_dir,
 };
 
 /* main()'s steps, in order. */
@@ -2578,6 +2591,10 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &kvm_plat);   /* vslop-manager's import */
     int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
     if (rc >= 0) return rc;
+    if (g_cpu_prio_given && g_cpu_prio != PRIO_NORMAL)   /* no new system calls for it (the seccomp list stays) */
+        vlog(LOG_NOTE, "-priority %s is Windows only: the guest CPUs' threads stay at normal priority", cpu_prio_name(g_cpu_prio));
+    if (g_cpu_limit)
+        vlog(LOG_NOTE, "-cpu-limit %d is Windows only: no limit is set", g_cpu_limit);
     boot_setup();
     kvm_open();
     display_setup();

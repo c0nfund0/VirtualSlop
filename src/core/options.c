@@ -6,6 +6,7 @@
 #include <string.h>
 #include <setjmp.h>
 #include "core/vslop_config.h"
+#include "core/fw_bundled.h"
 #include "core/kbd_layout.h"
 #include "core/machine.h"
 #include "core/vm_crash.h"
@@ -14,6 +15,7 @@
 #include "core/mem_pages.h"
 #include "core/vslop_snap.h"
 #include "core/cpu_hyperv.h"
+#include "core/cpu_prio.h"
 #include "core/capture.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
@@ -124,6 +126,20 @@ static int hyperv_option(int argc, char **argv, int *i)
     if (!hv_parse(v, &vm_opts.hyperv, &vm_opts.hyperv_named, err, sizeof err)) die("%s", err);
     return 1;
 }
+static int opt_priority(const char *v)
+{
+    int p = cpu_prio_parse(v);
+    if (p < 0) return 0;
+    g_cpu_prio = p; g_cpu_prio_given = 1;
+    return 1;
+}
+static int opt_cpu_limit(const char *v)
+{
+    int n = cpu_limit_parse(v);
+    if (n < 0) return 0;
+    g_cpu_limit = n;
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -158,6 +174,23 @@ const OptDef opts_machine[] = {
              "            guest. On by default (off with -noapic)\n")),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
+    OPT_V("-priority", opt_priority, "-priority: auto, normal, above, highest, critical, mmcss or high",
+          WL("  -priority P  how the threads that run the guest CPUs compete with this\n"
+             "            computer's other programs (the window and helpers stay normal):\n"
+             "            normal; above, highest, critical (thread priority; critical: time\n"
+             "            critical); mmcss (the Multimedia Class Scheduler's Games task: stalls\n"
+             "            of about 2 ms by design); high (the whole process, as start /high).\n"
+             "            auto (default): critical, or above when -smp is more than this\n"
+             "            computer's logical processors less two. At normal, a busy host (a\n"
+             "            browser download) took up to a quarter of the guest's CPU time\n",
+             "  -priority P  Windows only (auto, normal, above, highest, critical, mmcss,\n"
+             "            high): here the guest CPUs' threads stay at normal priority (a note)\n")),
+    OPT_V("-cpu-limit", opt_cpu_limit, "-cpu-limit: a whole percent, 1 to 100",
+          WL("  -cpu-limit PERCENT  at most PERCENT of this computer's CPU time, counted over\n"
+             "            all its logical processors together (on 16 of them, 25 = 4 processors'\n"
+             "            worth); none by default. A busy guest pauses once its share of a\n"
+             "            moment is used up (stalls by design): for background VMs\n",
+             "  -cpu-limit PERCENT  Windows only (1-100): here no limit is set (a note)\n")),
     OPT_V("-mem-pages", opt_mem_pages, "-mem-pages: small, large or auto",
           WL("  -mem-pages small|large|auto  guest RAM in large (2 MB) pages, for big working\n"
              "            sets (fewer TLB misses). Needs the Windows right \"Lock pages in memory\"\n"
@@ -192,8 +225,10 @@ const OptDef opts_machine[] = {
              "            stimer-direct frequencies vapic ipi tlbflush idle. No snapshots with it\n")),
     OPT_S("-bios", &vm_opts.bios,
           WL("  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
-             "            the window shows its screen, this console its serial port\n",
-             "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n")),
+             "            the window shows its screen, this console its serial port; bundled:NAME\n"
+             "            is the firmware that comes with vslop (" FW_BUNDLED_NAMES ")\n",
+             "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
+             "            bundled:NAME is the firmware that comes with vslop (" FW_BUNDLED_NAMES ")\n")),
     OPT_S("-bios-vars", &g_bios_vars,
           "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
           "            the variable store becomes a flash chip, saved to F as OVMF writes it.\n"
@@ -431,6 +466,33 @@ static int opt_try(const OptDef *o, int argc, char **argv, int *i)
     return 1;
 }
 
+/* -bios / -bios-vars-from bundled:NAME (core/fw_bundled.h): the file next to
+ * vslop, or in its firmware/ folder (the Linux tarball). Anything else is
+ * left as it is. */
+static void fw_bundled_fix(const char **v, const char *opt, const OptPlat *p)
+{
+    const char *n = fw_bundled_of(*v);
+    if (!n) return;
+    if (!fw_bundled_name(n)) die("%s %s: not a firmware file vslop comes with (bundled: takes %s)", opt, *v, FW_BUNDLED_NAMES);
+    const char *d = p->exe_dir ? p->exe_dir() : NULL;
+    if (!d) die("%s %s: cannot tell which folder vslop runs from; give the firmware file's path instead", opt, *v);
+#ifdef _WIN32
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
+    size_t need = strlen(d) + strlen(n) + 16;
+    char *f = (char *)malloc(need);
+    if (!f) die("out of memory");
+    for (int sub = 0; sub < 2; sub++) {
+        if (sub) snprintf(f, need, "%s%cfirmware%c%s", d, sep, sep, n);
+        else snprintf(f, need, "%s%c%s", d, sep, n);
+        FILE *t = fopen(f, "rb");
+        if (t) { fclose(t); *v = f; return; }   /* kept for the run */
+    }
+    die("%s %s: %s is not in %s nor in its firmware folder; it comes in vslop's download", opt, *v, n, d);
+}
+
 int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
 {
     char cfg_err[400];
@@ -477,6 +539,8 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (rc >= 0) return rc;
         if (!taken) { opts_usage(p); return 1; }
     }
+    fw_bundled_fix(&vm_opts.bios, "-bios", p);
+    fw_bundled_fix(&g_bios_vars_from, "-bios-vars-from", p);
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     opts_together();
     if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }

@@ -3,6 +3,7 @@
 #include "dev/uart.h"
 #include "core/bus.h"
 #include "dev/pic_pit.h"
+#include "core/boot_trace.h"
 
 Uart com1;
 void com1_tx_stderr(uint8_t c) { fputc(c, stderr); }
@@ -83,6 +84,7 @@ static void com_out(void *ctx, uint16_t port, int sz, uint32_t v)
     case 0:
         if (com1.lcr & 0x80) { com1.dll = val; return; }
         if (!(com1.mcr & 0x10)) com1_tx(val);
+        if (BT_ON()) bt_console(val);   /* VSLOP_DEBUG=boot: the firmware's console lines */
         com1_thr_empty();         /* sent at once, so the transmitter is empty again */
         com_irq();
         return;

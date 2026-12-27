@@ -243,21 +243,32 @@ static double t_host_only(const btest *t) { (void)t; return na("host only"); }
  * is time the CPU did not run the guest - the host had it (an exit, a
  * vCPU thread waiting for a core, a lock held elsewhere). The guest's own
  * interrupts are off, so all of it is the host's. */
-static struct { uint64_t lost, worst, ticks; } lost_r[B64_MAXCPU];
+/* Stalls are also counted by length for the monitor (B64_MONITOR): over
+ * 20 us, 100 us, 1 ms and 5 ms. */
+#define LOST_BUCKETS 4
+static const double lost_edge[LOST_BUCKETS] = { 20e-6, 100e-6, 1e-3, 5e-3 };
+static struct { uint64_t lost, worst, ticks, n[LOST_BUCKETS]; } lost_r[B64_MAXCPU];
 static uint64_t lost_worst;                 /* ticks: the last all-CPU run's longest */
 static void lost_job(int idx, void *arg)
 {
     (void)arg;
-    uint64_t dur = (uint64_t)(tsc_hz * b_seconds), thr = (uint64_t)(tsc_hz * 20e-6);
+    uint64_t dur = (uint64_t)(tsc_hz * b_seconds), thr = (uint64_t)(tsc_hz * 20e-6), edge[LOST_BUCKETS];
+    for (int i = 0; i < LOST_BUCKETS; i++) edge[i] = (uint64_t)(tsc_hz * lost_edge[i]);
+    uint64_t n[LOST_BUCKETS] = { 0 };
     cli();
     uint64_t t0 = rdtsc(), last = t0, lost = 0, worst = 0;
     while (last - t0 < dur) {
         uint64_t t = rdtsc(), d = t - last;
-        if (d > thr) { lost += d; if (d > worst) worst = d; }
+        if (d > thr) {
+            lost += d;
+            if (d > worst) worst = d;
+            for (int i = 0; i < LOST_BUCKETS && d > edge[i]; i++) n[i]++;
+        }
         last = t;
     }
     sti();
     lost_r[idx].lost = lost; lost_r[idx].worst = worst; lost_r[idx].ticks = last - t0;
+    for (int i = 0; i < LOST_BUCKETS; i++) lost_r[idx].n[i] = n[i];
 }
 static double lost_pct(int n)
 {
@@ -271,17 +282,71 @@ static double lost_pct(int n)
     }
     return sum / n;
 }
-static double t_lost1(const btest *t) { (void)t; return lost_pct(1); }
+/* lost_1cpu and lost_allcpu: three runs, the median (one host hiccup in a
+ * run does not decide the row); stall_max_allcpu: the longest stall of
+ * the three all-CPU runs (bench/README.md). */
+#define LOST_RUNS 3
+static uint64_t lost_worst3;                /* ticks: the longest of the last three all-CPU runs */
+static double lost_median3(int n, uint64_t *worst)
+{
+    double v[LOST_RUNS];
+    *worst = 0;
+    for (int r = 0; r < LOST_RUNS; r++) {
+        v[r] = lost_pct(n);
+        if (v[r] < 0) return v[r];          /* not available: say why once */
+        if (lost_worst > *worst) *worst = lost_worst;
+    }
+    for (int i = 1; i < LOST_RUNS; i++)     /* three values: sort, take the middle */
+        for (int j = i; j > 0 && v[j - 1] > v[j]; j--) { double x = v[j]; v[j] = v[j - 1]; v[j - 1] = x; }
+    return v[LOST_RUNS / 2];
+}
+static double t_lost1(const btest *t)
+{
+    (void)t;
+    uint64_t w;
+    return lost_median3(1, &w);
+}
 static double t_lostall(const btest *t)
 {
     (void)t;
     if (bp_ncpu() < 2) return na("one CPU");
-    return lost_pct(bp_ncpu());
+    return lost_median3(bp_ncpu(), &lost_worst3);
 }
 static double t_stall(const btest *t)
 {
     (void)t;
-    return lost_worst ? (double)lost_worst * 1e6 / tsc_hz : na("no all-CPU run");
+    return lost_worst3 ? (double)lost_worst3 * 1e6 / tsc_hz : na("no all-CPU run");
+}
+
+/* B64_MONITOR: the lost-time test over and over, one line a second on
+ * the screen and COM1, until the VM is switched off: to watch what the
+ * host's other work (another VM, a browser, a download) does to a guest.
+ * Each line: seconds since start, lost time on every CPU at once (and per
+ * CPU), the longest stall, how many stalls were longer than 100 us, 1 ms
+ * and 5 ms, and the longest stall since start. */
+void run_lost_monitor(void)
+{
+    int n = bp_ncpu();
+    uint64_t t_start = rdtsc(), worst_all = 0;
+    b_seconds = 1.0;
+    kprintf("Lost-time monitor: %d CPUs spin with interrupts off, one line a second. Switch the VM off to stop.\n", n);
+    kprintf("  time   lost   per CPU                      stall   >100us >1ms >5ms  worst so far\n");
+    for (;;) {
+        double pct = lost_pct(n);
+        uint64_t c[LOST_BUCKETS] = { 0 };
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < LOST_BUCKETS; k++) c[k] += lost_r[i].n[k];
+        if (lost_worst > worst_all) worst_all = lost_worst;
+        char per[64] = "", *p = per;
+        for (int i = 0; i < n && i < 8; i++) {
+            double v = lost_r[i].ticks ? 100.0 * (double)lost_r[i].lost / (double)lost_r[i].ticks : 0;
+            p += b_snprintf(p, (size_t)(per + sizeof per - p), "%5.2f ", v);
+        }
+        double secs = (double)(rdtsc() - t_start) / tsc_hz;
+        kprintf("%6.0fs %5.2f%%  %-28s %7.0fus %6llu %4llu %4llu  %7.0fus\n", secs, pct, per,
+                (double)lost_worst * 1e6 / tsc_hz, (unsigned long long)c[1], (unsigned long long)c[2],
+                (unsigned long long)c[3], (double)worst_all * 1e6 / tsc_hz);
+    }
 }
 
 void run_vm_tests(void)

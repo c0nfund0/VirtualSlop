@@ -281,6 +281,24 @@ vslop and older managers never read it, so the VM starts and loads in
 them unchanged ([VM_FORMAT.md](VM_FORMAT.md) "labels.cfg"). `vslop show
 NAME` and `vslop list --json` show them too.
 
+**Moving a VM folder.** A VM is its folder: copy or move it whole - to
+another drive too - into the library (Preferences) or another library,
+and it starts from there. The manager writes every path inside the VM's
+folder relative to it (`hda = disk.vdi`, `disk = file=Snapshots/{...}.vdi`,
+`tpm = tpm.state`), and the bundled UEFI firmware as `bundled:NAME`
+(`bios = bundled:OVMF_CODE.fd`: the file next to vslop-manager.exe, so a
+newer vslop unpacked into another folder takes over its VMs). Paths
+outside the folder (a shared ISO folder, a VirtualBox disk where it lies)
+stay absolute: those files must still be there. A VM saved by an older
+manager with absolute paths into its old place is repaired at its next
+Start: each missing file found inside the VM's folder now is written
+relative to it, a missing firmware of an older vslop folder becomes the
+bundled one; the old vm.cfg is kept as `vm.cfg.bak`, and a message (and
+console.log's first line) lists what changed. For a VirtualBox VM started
+from its `.vbox`, vslop finds the images VirtualBox's registry still names
+by their old absolute paths in the `.vbox`'s folder and its `Snapshots`
+folder, checked by their UUID ([VM_FORMAT.md](VM_FORMAT.md)).
+
 **Show command line...** (0.6; the VM list's right-click menu, and the
 details pane's "Command line" > Show and copy...) shows the exact command
 the manager starts the VM with, `vslop.exe -config "...\vm.cfg" -attach ID
@@ -308,7 +326,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 
 | Page | What it sets |
 |---|---|
-| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush), extra command-line options |
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush, boot), extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
@@ -757,6 +775,8 @@ to turn each off.
 | `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. FILE is written at most once a second while the guest changes the TPM, and at exit: if vslop itself is killed or crashes, the last second's TPM changes can be missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
+| `-priority auto\|normal\|above\|highest\|critical\|mmcss\|high` | Windows: how the threads that run the guest CPUs compete with the host's other programs. Only those threads are raised; the window, the 3D renderer and the disk and file helpers stay at normal priority (and the timer thread, which delivers the guest's timer interrupts, goes to above normal whenever the guest CPUs are raised). Why: on the owner's 8-core host (SMT off), a browser speed test took 10-27% of every guest CPU's time at normal priority, stalls up to 19 ms. Measured with 4 guest CPUs and vslbench64-monitor.iso (lost time, longest stall): `normal` 4.4%, 18.8 ms; `highest` (THREAD_PRIORITY_HIGHEST) 6.6%, 10.4 ms, no help, because Windows' temporary boosts of other normal-class threads reach 15 and pass base 10; `mmcss` (the Multimedia Class Scheduler's Games task, from avrt.dll; `highest` when the service refuses, with a note) 3.2%, but every stall about 2 ms: MMCSS runs a thread that never sleeps 80% of the time and holds it back the rest; `high` (the whole process in the high priority class, as `start /high`) 1.0%, 1.3 ms. `above` is THREAD_PRIORITY_ABOVE_NORMAL, `critical` THREAD_PRIORITY_TIME_CRITICAL (base 15, the most a normal-class thread gets, above every boost). `auto` (the default): `critical` while the guest has at least two fewer CPUs than the host has logical processors, otherwise `above`, so a 4-thread laptop with `-smp 3` or `-smp 4` keeps time for its own desktop. vslop prints what the threads got: `vslop: guest CPU threads: priority critical (time critical) (auto: 4 guest CPUs, 8 logical processors here)`. Linux: accepted; the threads stay at normal priority (a note for any other value). Config `priority`, manager Settings > System "Guest CPU priority" |
+| `-cpu-limit PERCENT` | Windows: at most PERCENT (1-100) of the host's CPU time for the whole vslop process, a hard cap; none by default. Windows counts the percentage over all logical processors together: on an 8-thread host, 50 is 4 threads' worth (a `-smp 4` guest is not slowed by it), 25 about half of that. Once the share of a scheduling interval is used up every vslop thread waits for the next one, so a busy guest stalls by design: for background VMs, not for a desktop guest. vslop puts the cap on the job object its sandbox already makes (`vslop: CPU limit: 25% of this computer's CPU time ...`); without that job, or when Windows refuses the cap, it says why and runs without a limit. Linux: accepted, no limit (a note). Config `cpu-limit`, manager Settings > System "CPU limit (%)" |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS, and `-kernel`, route them and leave a `$PIR` table). Refused with `-bios`: a UEFI firmware gets no ACPI tables without the APIC, so its guest would have no PCI interrupt routing it can use |
 | `-x2apic [on\|off]` | The CPUs' local APICs offer x2APIC mode (CPUID): **on by default**; `-x2apic off` (vm.cfg `x2apic = off`, vslop-manager: Settings, System, "x2APIC") gives the xAPIC-only machine of 0.6 and before. A guest that turns it on reaches the APIC through MSRs instead of memory-mapped registers, which the hypervisor answers more cheaply: interrupts' end-of-interrupt and IPIs between CPUs (benchmark OS on Windows: IPI round trip 13.8 -> 3.7 µs). Windows: the hypervisor's x2APIC emulation; a Windows that refuses it gets xAPIC with a note (vslop stops only for an explicit `-x2apic on`). Linux: KVM's. Many guests stay in xAPIC mode anyway (Linux turns x2APIC on only with interrupt remapping or a hypervisor that recommends it). Off with `-noapic` (x2APIC is a mode of the local APIC; a note if `-x2apic on` was given). Snapshots taken in xAPIC mode (every one before 0.7) load with it on or off; one taken with a CPU in x2APIC mode loads only with it on. Config `x2apic` |
@@ -831,6 +851,40 @@ queue notify into a doorbell; under KVM that was slower (a disk read waits
 for the doorbell thread to wake) and the network card and virtio-rng
 stalled, so it is for measuring on Windows, not for use.
 
+**Measuring the boot.** `VSLOP_DEBUG=boot` shows where a boot spends its
+time before the guest OS runs: from each machine start or guest reset
+until the OS's own driver takes the boot disk, one `boot:` line per
+milestone on stderr (console.log under vslop-manager), in milliseconds
+since the CPUs were made, each with what happened since the one before
+(disk reads vslop made from the images, MB and the time they took, writes,
+and returns from the hypervisor, "exits"), then a summary line, and the
+trace stops (it costs nothing afterwards, nor when off). The milestones:
+`start`; `first exit` (the firmware runs); every line of console text
+(COM1, port E9h: OVMF prints its boot manager's lines there; at most 48 a
+trace, escape sequences left out) and the first of them; `boot option`
+(OVMF's `BdsDxe: loading`), `loader starts` (`BdsDxe: starting`: shim,
+GRUB or Windows Boot Manager runs; GRUB itself shows nothing there with
+its graphical terminal, so this is its start as vslop sees it);
+`EFI stub` (a Linux kernel's `EFI stub:` line, when its EFI stub prints;
+not with `quiet`); `ExitBootServices` (a virtio device the firmware ran is
+reset: OVMF's virtio drivers do that when the OS loader leaves the
+firmware; virtio-rng, on by default, is always there); `OS virtio driver`
+(the first virtio device set up after that: the OS's PCI drivers run);
+`OS disk driver`, the end: the NVMe controller disabled (CC.EN 1 -> 0, as
+Linux's and Windows' drivers do with the one the firmware left on), an
+AHCI controller reset or a virtio-blk disk set up again after the loader
+started. A boot without them (the built-in BIOS, `-kernel`, an IDE disk)
+stops being traced after 120 s; a snapshot load ends it. A guest that
+resets during the trace starts a new one (at most 16 a run). Disk reads
+are counted as vslop makes them: a request split over several memory
+pages counts more than once. Switched on through the control port's
+`debug boot`, it starts at the next reset. On a 4-CPU nested KVM host,
+OVMF 2024.02 with shim, GRUB and Ubuntu's 6.8 kernel on NVMe:
+`boot: summary: 0 ms start, 3 ms first exit, 864 ms console, 864 ms boot
+option, 869 ms loader starts, 1158 ms ExitBootServices, 1587 ms OS virtio
+driver, 1863 ms OS disk driver; in all 19.6 MB read in 520 disk reads
+taking 5 ms, 0.0 MB written, 112358 exits`.
+
 **Measuring the 3D screen.** With `-gpu3d on` the guest's 3D command
 streams and the read-backs of its 3D screen (RESOURCE_FLUSH) run on
 vslop's renderer thread while the guest goes on; the guest's fences are
@@ -891,7 +945,7 @@ starts again once the line is changed (vslop-manager's Settings).
 | | Options |
 |---|---|
 | Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
-| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
 vm.cfg's `sandbox` line is read and ignored.
@@ -1420,6 +1474,14 @@ holds the store only, the same format as QEMU's `OVMF_VARS.fd`.
     vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars ...
     vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars -bios-vars-from OVMF_VARS_4M.ms.fd ...
                                                                ... or let vslop make the copy on the first run
+    vslop -bios bundled:OVMF_CODE.fd -bios-vars my.vars -bios-vars-from bundled:OVMF_VARS.fd ...
+                                                               the firmware that comes with vslop
+
+`bundled:NAME` (for `-bios` and `-bios-vars-from`, and in vm.cfg) names a
+firmware file shipped with vslop: next to vslop.exe in the Windows zip, in
+`firmware/` beside `vslop` in the Linux tarball. Only `OVMF.fd`,
+`OVMF_CODE.fd`, `OVMF_VARS.fd` and `OVMF_VARS_4M.ms.fd` are taken, never a
+path; a VM that says `bundled:` follows vslop to a new version's folder.
 
 **Secure Boot** works this way with Ubuntu's (22.04) `ovmf` package, no
 firmware build needed: `OVMF_CODE_4M.fd` (the plain one, not `.secboot`,

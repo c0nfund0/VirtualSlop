@@ -48,6 +48,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/cpu_prio.h"     /* -priority */
 #include "core/mmio_insn.h"     /* the device-access fast path */
 #include "core/exit_stats.h"    /* VSLOP_DEBUG=exits */
 #include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
@@ -1727,6 +1728,104 @@ static int whp_quick_io(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex, XsCpu *xc)
     return 1;
 }
 
+/* -priority (core/cpu_prio.h): only the threads that run guest CPUs are
+ * raised, each by itself as it starts (CPU 0's and the APs'; an AP's thread
+ * is made anew at every guest reset). The window, the 3D renderer and the
+ * file and disk helpers stay at normal priority. The timer thread (it
+ * kicks the CPUs for the PIT's and the NAT's timers, and sleeps 1 ms at a
+ * time) goes to above normal whenever the guest CPUs are raised: below
+ * them it would wait for a core while they spin, and the guest's timers
+ * with it. avrt.dll is loaded from System32 before the sandbox
+ * (cpu_prio_prepare(), from devices_setup()). */
+typedef HANDLE (WINAPI *AvSetMmFn)(LPCWSTR, LPDWORD);
+typedef BOOL (WINAPI *AvRevertFn)(HANDLE);
+static AvSetMmFn av_set;
+static AvRevertFn av_revert;
+static int prio_got = PRIO_NORMAL;   /* what the guest CPUs' threads get (auto resolved) */
+static int prio_lps;                 /* the host's logical processors (all groups) */
+static LONG prio_told;
+
+static void cpu_prio_prepare(void)
+{
+    /* looked up: MinGW declares GetActiveProcessorCount only for _WIN32_WINNT >= 0x0601 */
+    typedef DWORD (WINAPI *GapcFn)(WORD);
+    GapcFn gapc = (GapcFn)(void (*)(void))GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetActiveProcessorCount");
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    prio_lps = gapc ? (int)gapc(0xFFFF /* ALL_PROCESSOR_GROUPS */) : (int)si.dwNumberOfProcessors;
+    prio_got = cpu_prio_resolve(g_cpu_prio, g_ncpu, prio_lps);
+    if (prio_got == PRIO_MMCSS) {
+        HMODULE m = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        av_set = m ? (AvSetMmFn)(void (*)(void))GetProcAddress(m, "AvSetMmThreadCharacteristicsW") : NULL;
+        av_revert = m ? (AvRevertFn)(void (*)(void))GetProcAddress(m, "AvRevertMmThreadCharacteristics") : NULL;
+        if (!av_set || !av_revert) {
+            vlog(LOG_NOTE, "guest CPU threads: avrt.dll not available (error %lu): priority highest instead of mmcss",
+                 (unsigned long)GetLastError());
+            av_set = NULL; av_revert = NULL;
+            prio_got = PRIO_HIGHEST;
+        }
+    }
+    if (prio_got == PRIO_HIGH && !SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS)) {
+        vlog(LOG_NOTE, "guest CPU threads: the process's high priority class was refused (error %lu): normal",
+             (unsigned long)GetLastError());
+        prio_got = PRIO_NORMAL;
+    }
+}
+
+/* What "auto" meant, for the start-up line ("" when not auto). */
+static void prio_why(char *b, size_t n)
+{
+    b[0] = 0;
+    if (g_cpu_prio == PRIO_AUTO)
+        snprintf(b, n, " (auto: %d guest CPU%s, %d logical processors here)", g_ncpu, g_ncpu > 1 ? "s" : "", prio_lps);
+}
+
+/* In a guest CPU's thread, as it starts: its priority. Returns the MMCSS
+ * handle to give back at the end (prio_leave()), or NULL. */
+static HANDLE prio_enter(void)
+{
+    HANDLE av = NULL;
+    const char *got = NULL;
+    char why[96];
+    switch (prio_got) {
+    case PRIO_ABOVE:
+        got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) ? "above normal" : NULL;
+        break;
+    case PRIO_HIGHEST:
+        got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) ? "highest" : NULL;
+        break;
+    case PRIO_CRITICAL:
+        got = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) ? "critical (time critical)" : NULL;
+        break;
+    case PRIO_MMCSS: {
+        DWORD idx = 0;
+        av = av_set(L"Games", &idx);
+        if (av) { got = "mmcss (Games)"; break; }
+        DWORD e = GetLastError();
+        if (!InterlockedExchange(&prio_told, 1)) {
+            prio_why(why, sizeof why);
+            vlog(LOG_NOTE, "guest CPU threads: MMCSS refused the Games task (error %lu): priority highest instead%s",
+                 (unsigned long)e, why);
+        }
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        return NULL;
+    }
+    case PRIO_HIGH: got = "high (the whole process)"; break;
+    default: got = "normal"; break;
+    }
+    if (!InterlockedExchange(&prio_told, 1)) {
+        prio_why(why, sizeof why);
+        if (got) vlog(LOG_NOTE, "guest CPU threads: priority %s%s", got, why);
+        else vlog(LOG_NOTE, "guest CPU threads: priority %s refused (error %lu): normal%s",
+                  cpu_prio_name(prio_got), (unsigned long)GetLastError(), why);
+    }
+    return av;
+}
+static void prio_leave(HANDLE av)
+{
+    if (av && av_revert) av_revert(av);
+}
+
 /* Take the lock unless told to stop meanwhile (vm_destroy holds it then). */
 static int ap_lock(ApCpu *a)
 {
@@ -1736,9 +1835,8 @@ static int ap_lock(ApCpu *a)
     }
     return 1;
 }
-static DWORD WINAPI ap_thread(LPVOID arg)
+static DWORD ap_run(UINT32 vp)
 {
-    UINT32 vp = (UINT32)(uintptr_t)arg;
     ApCpu *a = &aps[vp];
     WHV_RUN_VP_EXIT_CONTEXT ex;
     while (!a->stop && !g_quit) {
@@ -1786,6 +1884,13 @@ static DWORD WINAPI ap_thread(LPVOID arg)
     }
     return 0;
 }
+static DWORD WINAPI ap_thread(LPVOID arg)
+{
+    HANDLE av = prio_enter();
+    DWORD r = ap_run((UINT32)(uintptr_t)arg);
+    prio_leave(av);
+    return r;
+}
 static void ap_start(int i)
 {
     aps[i].stop = 0;
@@ -1797,6 +1902,7 @@ static void ap_stop(int i)
 {
     aps[i].stop = 1;
     WHvCancelRunVirtualProcessor(g_part, (UINT32)i, 0);
+    ctl_park_wake();   /* or out of its parked wait */
     WaitForSingleObject(aps[i].th, INFINITE);
     CloseHandle(aps[i].th);
 }
@@ -2587,9 +2693,8 @@ static void whp_bad_vp_state(UINT32 vp)
     whp_give_back(vp, m + 1);
 }
 
-static DWORD WINAPI vcpu_thread(LPVOID unused)
+static DWORD vcpu_run(void)
 {
-    (void)unused;
     static WHV_RUN_VP_EXIT_CONTEXT ex;
     static XsCpu xc0;
     xs_cpu_init(&xc0);
@@ -2680,6 +2785,14 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
     }
     UNLOCK();
     return 0;
+}
+static DWORD WINAPI vcpu_thread(LPVOID unused)
+{
+    (void)unused;
+    HANDLE av = prio_enter();   /* vslop_exit() inside ends the process: MMCSS lets go of it then */
+    DWORD r = vcpu_run();
+    prio_leave(av);
+    return r;
 }
 
 /* -------------------------------------------------------- timer thread */
@@ -2789,18 +2902,24 @@ static int vgpu_dirty_rows(int *y0, int *y1, uint32_t *sig)
 static volatile LONG g_refresh_hz = 60;   /* the window's monitor; set in WM_TIMER */
 static volatile LONG frame_polls, frame_dirty, frame_part, frame_full;   /* for VSLOP_DEBUG=frame */
 static volatile LONG64 frame_seen_at;   /* when paint_step() last saw a change (host_ns), until painted */
-static void paint_step(void)
+/* parked: every CPU stopped (paused, held, crashed): the picture stands
+ * still, so it is repainted when that starts or ends and 4 times a second,
+ * also without tracking (a snapshot's progress bar comes from WM_TIMER). */
+static void paint_step(int parked)
 {
     static uint64_t next_ok, next_full;
     static uint32_t last_sig;
+    static int was_parked;
     uint64_t t = host_ns();
     if (!g_hwnd || t < next_ok) return;
+    if (parked != was_parked) { was_parked = parked; next_full = 0; }
     int y0 = 0, y1 = 0;
     uint32_t sig;
     int r = vgpu_dirty_rows(&y0, &y1, &sig);
     if (r < 0) r = fb_dirty_rows(&y0, &y1, &sig);
     if (r >= 0) InterlockedIncrement(&frame_polls);
     if (r > 0) { InterlockedIncrement(&frame_dirty); InterlockedCompareExchange64(&frame_seen_at, (LONG64)t, 0); }
+    if (r < 0 && parked && t < next_full) return;
     if (r < 0 || sig != last_sig || t >= next_full) {
         InvalidateRect(g_hwnd, NULL, FALSE);
         InterlockedIncrement(&frame_full);
@@ -2938,20 +3057,29 @@ static DWORD WINAPI timer_thread(LPVOID unused)
     (void)unused;
     timeBeginPeriod(1);
     timer_unthrottle();
+    if (prio_got != PRIO_NORMAL && prio_got != PRIO_HIGH)   /* -priority: not below the guest CPUs (see prio_enter()) */
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     int n = 0, n2 = 0;
     while (!g_quit) {
-        Sleep(1);
+        /* Every CPU parked (paused, held, crashed): no guest timer or NAT
+         * is served until one leaves (ctl_park_wake() brings it out), so
+         * kicking CPU 0 each millisecond would only burn the host's CPU;
+         * look every 15 ms instead. A pending kick_later stays for the
+         * first look after the machine runs again. */
+        int parked = ctl_all_parked();
+        Sleep(parked ? 15 : 1);
         /* The guest programs its own timer (the PIT); the vCPU thread
          * raises the interrupt, this thread only makes sure it gets control
          * when one is due. */
         uint64_t at = timer_next_at(), now = host_ns(), nat = net_next_at();
-        if ((at && now >= at) || (nat && now >= nat) || net_active() || ATOM_XCHG(&kick_later, 0)) kick();   /* net_user.h: a NAT timer, or polling */
+        if (!parked && ((at && now >= at) || (nat && now >= nat) || net_active() || ATOM_XCHG(&kick_later, 0)))
+            kick();   /* net_user.h: a NAT timer, or polling */
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
         att_step();   /* -attach: the screen for a viewer */
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
-        paint_step();
+        paint_step(parked);
         vpstat_step();
     }
     return 0;
@@ -3944,6 +4072,7 @@ static void win_cmd(HWND h, int cmd)
         if (ctl_paused) ctl_pause_set(0, NULL);   /* a reset runs: the machine starts again */
         InterlockedExchange(&g_reset, 1);
         kick();
+        ctl_park_wake();   /* crashed: CPU 0 leaves its stopping point for the reset */
         fprintf(stderr, "vslop: reset from the window\n");
         break;
     case VMC_POWER_BUTTON: closewin_shutdown(h); break;   /* as the close dialog's Shut down: the title says so */
@@ -4203,6 +4332,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DESTROY:
         InterlockedExchange(&g_quit, 1);
         kick();
+        ctl_park_wake();
         PostQuitMessage(0);
         return 0;
     }
@@ -4238,6 +4368,7 @@ static BOOL WINAPI headless_ctrl(DWORD ev)
     InterlockedExchange(&g_poweroff, 1);
     InterlockedExchange(&g_quit, 1);
     kick();
+    ctl_park_wake();
     if (ev == CTRL_C_EVENT || ev == CTRL_BREAK_EVENT) return TRUE;
     Sleep(3000);   /* closing, logging off: the vCPU thread saves and exits meanwhile */
     return TRUE;
@@ -4263,14 +4394,24 @@ static void headless_run(int bios)
 }
 
 /* ------------------------------------------------------------------ main */
+/* vslop.exe's own folder, UTF-8 (the manifest's process code page), or NULL */
+static const char *exe_dir(void)
+{
+    static char p[MAX_PATH * 3 + 32];
+    DWORD n = GetModuleFileNameA(NULL, p, MAX_PATH * 3);
+    if (!n || n >= MAX_PATH * 3) return NULL;
+    char *s = strrchr(p, '\\');
+    if (!s) return NULL;
+    *s = 0;
+    return p;
+}
 /* -guest-tools without FILE: vslop-tools.iso in vslop.exe's own folder. */
 static const char *guest_tools_default(void)
 {
-    static char p[MAX_PATH * 3 + 32];   /* UTF-8 (the manifest's process code page) */
-    DWORD n = GetModuleFileNameA(NULL, p, MAX_PATH * 3);
-    if (!n || n >= MAX_PATH * 3) return "vslop-tools.iso";
-    char *s = strrchr(p, '\\');
-    strcpy(s ? s + 1 : p, "vslop-tools.iso");
+    static char p[MAX_PATH * 3 + 32];
+    const char *d = exe_dir();
+    if (!d) return "vslop-tools.iso";
+    snprintf(p, sizeof p, "%s\\vslop-tools.iso", d);
     return p;
 }
 
@@ -4386,6 +4527,7 @@ static const OptPlat win_plat = {
     .tables = win_tables,
     .option = win_option,
     .guest_tools_default = guest_tools_default,
+    .exe_dir = exe_dir,
 };
 
 /* -kernel mode: guest serial output -> this console */
@@ -4706,6 +4848,7 @@ static void devices_setup(void)
      * detaches devices that are already shared and otherwise prints the
      * manual steps. Sharing and installing are done from vslop-manager,
      * which is not sandboxed. */
+    cpu_prio_prepare();     /* -priority: avrt.dll from System32, the process's class (before the sandbox) */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
     host_record_begin();    /* -record FILE */
 }

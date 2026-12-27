@@ -358,6 +358,11 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!cfg_push(a, cfg_strdup(val, 4))) goto oom;
         return 1;
     }
+    if (o->kind == CFG_PATH && (!strcmp(key, "bios") || !strcmp(key, "bios-vars-from")) &&
+        !strncmp(val, "bundled:", 8)) {   /* the firmware next to vslop (core/fw_bundled.h): a word, not a path */
+        if (!cfg_push(a, cfg_strdup(val, strlen(val)))) goto oom;
+        return 1;
+    }
     size_t vl = strlen(val);
     char *out;
     if (o->kind == CFG_PATH) out = cfg_resolve(a, val, vl);

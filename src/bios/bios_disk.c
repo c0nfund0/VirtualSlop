@@ -5,6 +5,7 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
 #include "core/term_filter.h"
+#include "core/boot_trace.h"
 
 Disk hd, fd_user, fd, cd;
 /* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.py),
@@ -185,7 +186,9 @@ uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
 static int disk_rw_count(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
+    uint64_t t0 = BT_ON() ? host_ns() : 0;   /* VSLOP_DEBUG=boot */
     int ok = disk_rw_do(d, lba, cnt, buf, wr);
+    if (t0) bt_disk(wr, ok ? (uint64_t)cnt * d->ssz : 0, host_ns() - t0);
     if (!ok) disk_st_fail++;
     else if (wr) { disk_st_wr++; disk_st_wr_b += (uint64_t)cnt * d->ssz; }
     else { disk_st_rd++; disk_st_rd_b += (uint64_t)cnt * d->ssz; }

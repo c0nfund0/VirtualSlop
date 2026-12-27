@@ -76,6 +76,9 @@ static void good_files(void)
     /* tpm = none: the word, not a file in the config's folder */
     EXPECT("/v/vm.cfg", "tpm = none\n", "-tpm|none");
     EXPECT("/v/vm.cfg", "tpm = none.tpm\n", "-tpm|/v/none.tpm");
+    /* bundled:NAME: the firmware next to vslop, a word (options.c resolves it) */
+    EXPECT("/v/vm.cfg", "bios = bundled:OVMF_CODE.fd\nbios-vars-from = bundled:OVMF_VARS.fd\n", "-bios|bundled:OVMF_CODE.fd|-bios-vars-from|bundled:OVMF_VARS.fd");
+    EXPECT("/v/vm.cfg", "bios = bundled.fd\nbios-vars = bundled:x.fd\n", "-bios|/v/bundled.fd|-bios-vars|/v/bundled:x.fd");
     /* share: the folder part is a path */
     EXPECT("/v/vm.cfg", "share = home=shared,ro\nshare = t=/abs\n", "-share|home=/v/shared,ro|-share|t=/abs");
     EXPECT("/v/vm.cfg", "share = h=sh,a,reserve=64,ro\n", "-share|h=/v/sh,a,reserve=64,ro");

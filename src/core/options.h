@@ -83,6 +83,7 @@ typedef struct OptPlat {
      * (-create). */
     int (*option)(int argc, char **argv, int *i, int *rc);
     const char *(*guest_tools_default)(void);   /* -guest-tools without FILE */
+    const char *(*exe_dir)(void);   /* vslop's own folder (no trailing separator), or NULL: bundled:NAME (core/fw_bundled.h) */
 } OptPlat;
 
 /* -config, then every option, then -profile's checks (profile_finish())

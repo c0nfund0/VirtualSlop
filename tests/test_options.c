@@ -6,10 +6,12 @@
  * -config key is an option, and -version/-compact/usage end the parse.
  */
 #include <stdint.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include "control_stub.h"
 #include "core/cpu_hyperv.h"
+#include "core/cpu_prio.h"
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -23,10 +25,12 @@ static int plat_option(int argc, char **argv, int *i, int *rc)
     return 0;
 }
 static const char *tools_default(void) { return "default-tools.iso"; }
+static const char *fw_exe_dir(void) { return "build/options-test/exe"; }   /* bundled:NAME (core/fw_bundled.h) */
 static const OptDef *const tables[] = { opts_machine, opts_ctl, NULL };
 static const OptPlat plat = {
     .version = "vslop test (stub)", .head = "HEAD\n", .help = "  -plat     the platform's own\n",
     .tail = "TAIL\n", .tables = tables, .option = plat_option, .guest_tools_default = tools_default,
+    .exe_dir = fw_exe_dir,
 };
 
 /* Parse a NULL-terminated list (argv[0] added); returns opts_parse()'s answer. */
@@ -118,6 +122,15 @@ int main(void)
     CHECK(dies_list("-noapic", "-kernel", "bzImage", (char *)NULL) == 0);
     CHECK(dies_list("-bios", "fw.fd", (char *)NULL) == 0);
     CHECK(dies("-nested", "on") == 0);
+    /* -priority: the words of core/cpu_prio.h, the last one wins; others refused */
+    CHECK(g_cpu_prio == PRIO_DEFAULT && !g_cpu_prio_given);
+    CHECK(parse("-priority", "mmcss", "-fda", "x", (char *)NULL) == -1 && g_cpu_prio == PRIO_MMCSS && g_cpu_prio_given);
+    CHECK(parse("-priority", "high", "--priority", "normal", "-fda", "x", (char *)NULL) == -1 && g_cpu_prio == PRIO_NORMAL);
+    CHECK(parse("-priority", "auto", "-fda", "x", (char *)NULL) == -1 && g_cpu_prio == PRIO_AUTO);
+    CHECK(dies("-priority", "realtime") && dies("-priority", "HIGH") && dies("-priority", ""));
+    CHECK(parse("-cpu-limit", "35", "-fda", "x", (char *)NULL) == -1 && g_cpu_limit == 35);
+    CHECK(dies("-cpu-limit", "0") && dies("-cpu-limit", "101") && dies("-cpu-limit", "50%"));
+    g_cpu_prio = PRIO_DEFAULT; g_cpu_prio_given = 0; g_cpu_limit = 0;
     /* -profile secure: nested off; -nested off accepted, -nested [on] refused */
     CHECK(parse("-profile", "secure", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);
     CHECK(parse("-profile", "secure", "-nested", "off", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);
@@ -253,7 +266,7 @@ int main(void)
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
                         : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "host-key") ? "ralt" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
-                        : !strcmp(o->key, "hyperv") ? "relaxed,time" : "1";
+                        : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);
@@ -261,6 +274,27 @@ int main(void)
             if (r != -1 || plat_calls) fprintf(stderr, "-config key %s: not in the option tables\n", o->key);
             CHECK(r == -1 && plat_calls == 0);
         }
+    }
+
+    /* -bios / -bios-vars-from bundled:NAME: the firmware next to vslop, or
+     * in its firmware/ folder (the Linux tarball); only the shipped names */
+    {
+        mkdir("build/options-test/exe", 0700);
+        mkdir("build/options-test/exe/firmware", 0700);
+        int fd = open("build/options-test/exe/OVMF_CODE.fd", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
+        fd = open("build/options-test/exe/firmware/OVMF_VARS.fd", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
+        CHECK(parse("-bios", "bundled:OVMF_CODE.fd", "-bios-vars-from", "bundled:OVMF_VARS.fd", "-fda", "x", (char *)NULL) == -1 &&
+              !strcmp(vm_opts.bios, "build/options-test/exe/OVMF_CODE.fd") && !strcmp(g_bios_vars_from, "build/options-test/exe/firmware/OVMF_VARS.fd"));
+        g_bios_vars_from = NULL;
+        CHECK(parse("-bios", "bundled-OVMF.fd", "-fda", "x", (char *)NULL) == -1 && !strcmp(vm_opts.bios, "bundled-OVMF.fd"));   /* a file name */
+        CHECK(dies("-bios", "bundled:OVMF.fd"));           /* a shipped name, but not there */
+        CHECK(dies("-bios", "bundled:my.fd"));             /* not a shipped name */
+        CHECK(dies("-bios", "bundled:../OVMF_CODE.fd"));   /* never a path */
+        CHECK(dies("-bios", "bundled:"));
+        CHECK(dies("-bios-vars-from", "bundled:firmware/OVMF_VARS.fd"));
+        memset(&vm_opts, 0, sizeof vm_opts);
     }
 
     /* the help: the platform's parts around the tables' */
