@@ -117,7 +117,15 @@ static const uint32_t SNAP_NEST_MSRS[] = { 0x3A, 0xC0010114u, 0xC0010117u };
 /* MSRs a snapshot keeps, in restore order. Each platform saves the ones it
  * can read and skips the rest; APIC_BASE (1Bh) is set before the local
  * APIC page, the others after it. No TSC_DEADLINE: both platforms hide
- * the TSC-deadline timer from the guest (CPUID), so it holds nothing. */
+ * the TSC-deadline timer from the guest (CPUID), so it holds nothing.
+ * Since 0.7 (T22-21, format unchanged: a list of index/value pairs, an
+ * index a vslop does not know is skipped): SPEC_CTRL, XSS and the CET
+ * MSRs. A load into the partition the guest runs in found them already
+ * as the guest had set them; a fresh partition (a saved state resumed in
+ * a new process) has them 0 - XSS 0 under an XSAVE area whose
+ * supervisor parts (CET's user state) the guest's XRSTORS then loads
+ * faults (#GP) in the kernel. XSS goes before the XSAVE area (WHP: see
+ * whp_snap_set()). */
 static const uint32_t SNAP_MSRS[] = {
     0x10,                                   /* TSC */
     0x1B,                                   /* APIC_BASE */
@@ -130,7 +138,15 @@ static const uint32_t SNAP_MSRS[] = {
     0xC0000081u, 0xC0000082u, 0xC0000083u, 0xC0000084u,     /* STAR LSTAR CSTAR FMASK */
     0xC0000102u, 0xC0000103u,               /* KERNEL_GS_BASE, TSC_AUX */
     0x1A0,                                  /* MISC_ENABLE (KVM) */
+    0x48,                                   /* SPEC_CTRL */
+    0xDA0,                                  /* XSS */
+    0x6A0, 0x6A2,                           /* U_CET, S_CET */
+    0x6A4, 0x6A5, 0x6A6, 0x6A7,             /* PL0_SSP .. PL3_SSP */
+    0x6A8,                                  /* INTERRUPT_SSP_TABLE_ADDR */
 };
+/* Not an MSR: the CPU's shadow-stack pointer (SSP), which WHP gives as a
+ * register; kept in the MSR list under this index (no MSR has it). */
+#define SNAP_MSR_SSP 0xFFFF0001u
 #define SNAP_NMSRS ((int)(sizeof SNAP_MSRS / sizeof SNAP_MSRS[0]))
 typedef struct { uint16_t selector, attrib; uint32_t limit; uint64_t base; } SegState;
 typedef struct CpuState {
@@ -204,7 +220,14 @@ typedef struct {
      * it - 1 = nothing against it, 0 = refused (why says what; nothing was
      * changed). NULL: no such check. */
     int (*try_cpu)(int cpu, const struct CpuState *s, char *why, size_t n);
+    /* after_cpus: at load, once every CPU's state is in (their TSCs
+     * written), every CPU parked: the reference time checked once more
+     * and set again if a TSC write moved it (cpu_hyperv.h
+     * hv_ref_moved()). NULL: nothing to do. */
+    void (*after_cpus)(void);
 } SnapHvOps;
+/* snap_hv_ops->after_cpus(), where there is one and -hyperv is on. */
+void snap_hv_after_cpus(void);
 extern const SnapHvOps *snap_hv_ops;
 /* What the platform file gives for snapshots with a hypervisor running in
  * the guest (format 7; vslop_kvm.c, vslop.c set snap_nest_ops at start

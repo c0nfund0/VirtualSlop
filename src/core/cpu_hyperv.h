@@ -420,4 +420,26 @@ static inline int hv_snap_blob_ok(int which, uint32_t n, uint32_t feats)
     return (which == HV_BLOB_MSG_PAGE || which == HV_BLOB_EVENT_PAGE) && n == HV_SNAP_BLOB_MAX && (feats & HVF_SYNIC);
 }
 
+/* After a load sets the partition's reference time (want, 100 ns units),
+ * the CPUs' TSCs are written. Whether the hypervisor's reference time
+ * then moves with a TSC write is not documented: the TLFS defines it
+ * through the TSC (reference TSC page: ReferenceTime = ((VirtualTsc *
+ * TscScale) >> 64) + TscOffset), and a fresh partition's TSC that jumps
+ * from 0 to the saved value would carry the reference time that far
+ * ahead (T22-21). now: the reference time read back, elapsed: the host's
+ * time since want was set (100 ns units). Kept: now from want to
+ * elapsed + HV_REF_SLACK past it (the time stood still - a partition
+ * whose CPUs have not run since - or ran on with the host). Anything
+ * else moved with something written meanwhile: 1, and *fix is the value
+ * to set again (want, plus the host's time since: never behind what a
+ * running time would show). Modulo 2^64, as the counter is. */
+#define HV_REF_SLACK 100000ull   /* 10 ms */
+static inline int hv_ref_moved(uint64_t want, uint64_t now, uint64_t elapsed, uint64_t *fix)
+{
+    uint64_t lim = elapsed > ~0ull - HV_REF_SLACK ? ~0ull : elapsed + HV_REF_SLACK;
+    if (now - want <= lim) return 0;
+    *fix = want + elapsed;
+    return 1;
+}
+
 #endif /* VSLOP_CORE_CPU_HYPERV_H */

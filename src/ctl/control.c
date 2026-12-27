@@ -983,7 +983,7 @@ static int ctl_snap_try(char *err, size_t errn)
 static int ctl_snap_set_all(char *err, size_t errn)
 {
     snap_cpu_why_clear();
-    if (ctl_snap_cpu_all(2)) return 1;
+    if (ctl_snap_cpu_all(2)) { snap_hv_after_cpus(); return 1; }
     int n = g_ncpu < 64 ? g_ncpu : 64;
     for (int i = 0; i < n; i++)
         if (snap_cpu_why(i)[0]) return snprintf(err, errn, "CPU %d refused its state: %s", i, snap_cpu_why(i)), 0;

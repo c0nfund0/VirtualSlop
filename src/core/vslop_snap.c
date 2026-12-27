@@ -660,7 +660,12 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
     if (!snap_dev_complete(dev_seen, 1)) return 0;
     if (apply) { snap_dev_finish(); doorbell_after_load(); bt_stop("a snapshot was loaded"); }
+    if (apply && hyv_seen && !cpus) snap_hv_after_cpus();   /* the CPUs were set above; else the control port's (ctl_snap_set_all()) */
     return 1;
+}
+void snap_hv_after_cpus(void)
+{
+    if (vm_opts.hyperv && snap_hv_ops && snap_hv_ops->after_cpus) snap_hv_ops->after_cpus();
 }
 int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus) { return snap_apply_core(buf, sz, apply, cpus, 0); }
 int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus) { return snap_apply_core(sf->buf, sf->n, apply, cpus, 1); }
