@@ -74,7 +74,10 @@ int dcopy_linked_image(const char *src_dir, const char *snap, const char *disk, 
  *     (verb NULL: "copying"; quiet: none);
  *   - dcopy_write_image(): a disk of size bytes read through rd (whole
  *     1 MB pieces, the last one shorter) written as dst: a ".vdi" name a
- *     new dynamic VDI, any other a raw file; blocks of zeros not written;
+ *     new dynamic VDI, any other a raw file; blocks of zeros not written.
+ *     rd returns 1 (buf filled), 2 (the piece is all zeros, buf not
+ *     filled: a hole the source knows of, so a sparse image's empty
+ *     terabytes are not scanned) or 0 (err says why);
  *   - dcopy_rm_tmp(): a temporary folder and the plain files in it
  *     removed (1 = gone). */
 typedef struct { uint64_t done, total; int pct; int quiet; const char *name; const char *verb; } DcProg;

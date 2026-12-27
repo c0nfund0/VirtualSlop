@@ -4940,6 +4940,8 @@ int main(int argc, char **argv)
         core.clone = dcopy_clone;
         core.random = win_random;
         core.linked_image = dcopy_linked_image;
+        core.ova_read = ova_read;
+        core.ova_import = ova_import;
         return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */

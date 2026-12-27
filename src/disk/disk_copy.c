@@ -140,8 +140,9 @@ int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcPr
     for (uint64_t i = 0; ok && i < nb; i++) {
         uint64_t off = i * DC_CHUNK;
         uint32_t n = (uint32_t)(size - off < DC_CHUNK ? size - off : DC_CHUNK);
-        if (!rd(ctx, off, buf, n, err, errn)) { ok = 0; break; }
-        if (!dc_zero(buf, n)) {
+        int got = rd(ctx, off, buf, n, err, errn);
+        if (!got) { ok = 0; break; }
+        if (got != 2 && !dc_zero(buf, n)) {
             if (vdi) {
                 memset(buf + n, 0, DC_CHUNK - n);   /* a VDI block is whole in the file */
                 ok = host_pwrite(o, hd.off_data + (uint64_t)nalloc * DC_CHUNK, buf, DC_CHUNK);

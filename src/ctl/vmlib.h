@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.h - "vslop list|show|start|stop|open|snapshot|set|clone ...": vslop-manager's
+ * vmlib.h - "vslop list|show|start|stop|open|snapshot|set|clone|import ...": vslop-manager's
  * VM library from the command line, as VBoxManage does it for VirtualBox
  * (docs/USAGE.md "vslop commands").
  *
@@ -39,6 +39,7 @@
 #define VSLOP_CTL_VMLIB_H
 #include <stddef.h>
 #include "disk/disk_copy.h"
+#include "disk/ova.h"
 
 struct MgrUsbHost;   /* src/manager_usb.h */
 typedef struct VmlibHost {
@@ -106,6 +107,10 @@ typedef struct VmlibHost {
     /* vslop clone --linked: dcopy_linked_image() (disk/disk_copy.h). NULL:
      * --linked is refused */
     int (*linked_image)(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn);
+    /* vslop import: an appliance read (ova_read(), disk/ova.h) and made
+     * into a VM folder (ova_import()). NULL: import is refused */
+    int (*ova_read)(const char *path, OvfVm *vm, uint8_t hash[32], char *info, size_t infon, char *err, size_t errn);
+    int (*ova_import)(const OvaPlan *p, char *err, size_t errn);
     /* No usb_share hook (option B, 2026-12-20): vslop never binds (shares) a
      * device itself - that needs administrator rights and is done from
      * vslop-manager, which is not sandboxed, or by hand (usbipd bind). */
@@ -117,7 +122,7 @@ typedef struct VmlibHost {
 #define VMLIB_CTL_WAIT_MS(cmd) (!strncmp((cmd), "snapshot ", 9) || !strcmp((cmd), "savestate") ? 900000 : !strncmp((cmd), "usb ", 4) ? 15000 : 5000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
- * snapshot, set, clone, usb, help) */
+ * snapshot, set, clone, import, usb, help) */
 int vmlib_is_command(const char *word);
 /* args[0..n) as one Windows command line (each quoted so that
  * CommandLineToArgvW gives it back: the manager's mgr_cmdline()). 1 = ok */

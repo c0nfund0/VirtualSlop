@@ -406,7 +406,7 @@ static int vlw_usb_list(int port, struct MgrUsbHost *out, int max, char *err, si
 static UINT vlw_old_cp;
 static void vlw_restore_cp(void) { if (vlw_old_cp) SetConsoleOutputCP(vlw_old_cp); }
 /* The host for vmlib_main() and vmlib_disk_owner(); core: what vslop.c
- * gives (snapshot, check_opt, save_file, clone, random), or NULL */
+ * gives (snapshot, check_opt, save_file, clone, random, ova_*), or NULL */
 static VmlibHost vlw_host(const VmlibHost *core)
 {
     static char self[VLW_U8];
@@ -441,6 +441,8 @@ static VmlibHost vlw_host(const VmlibHost *core)
         h.clone = core->clone;
         h.random = core->random;
         h.linked_image = core->linked_image;
+        h.ova_read = core->ova_read;
+        h.ova_import = core->ova_import;
     }
     return h;
 }
