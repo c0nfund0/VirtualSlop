@@ -68,6 +68,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   screen viewer for a VM that runs as a service.
 
 ### Fixed
+- `-gpu3d on`: a guest program waiting for an OpenGL query's result (a
+  timestamp or occlusion query; GNOME's compositor waits so for its frame
+  timings) no longer waits for ever. The renderer wrote a result that was
+  not ready at once only when one of its own fences completed, and vslop
+  made none: the guest read the query back thousands of times a second
+  and the desktop froze before the login screen (Ubuntu with Linux 7.0
+  and GNOME 46). vslop now has the renderer check its queries after the
+  guest's work has run, at most every 2 ms while work keeps coming.
 - An option vslop does not know no longer just prints the long help:
   it says which option and why, in one line (`unknown option -x`,
   `-m needs a value after it`, `-timeout is an option of vslop's Linux

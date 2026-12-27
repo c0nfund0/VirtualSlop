@@ -193,7 +193,21 @@ static void ws_pump(void) { }
 static void ws_vao_forget(void *c);
 
 /* virglrenderer's callbacks (version 1: the caller's contexts) */
-static void cb_fence(void *cookie, uint32_t fence) { (void)cookie; (void)fence; }
+/* The renderer's queries (renderer thread only). virglrenderer writes a
+ * query's result into the guest's query buffer when it checks its waiting
+ * queries, and it checks them only when one of its own fences retires
+ * (1.3: vrend_renderer_check_fences()). vslop answers the guest's fences
+ * itself and made none, so a query that was not ready at GET_QUERY_RESULT
+ * never got its result: Mesa's virgl driver, waiting for it, transfers the
+ * query buffer back again and again for ever (2026-12-27, WHP: GNOME froze
+ * before the login screen, ~3000 transfers a second; its compositor waits
+ * so for its frame timings). So after the guest's work has run, a fence of
+ * context 0 now and then (gl_check()); its retiring checks the queries. */
+static uint32_t gq_id, gq_out;         /* the last fence made; the one not retired yet (0: none) */
+static int gq_need;                    /* jobs ran since the last fence was made */
+static uint64_t gq_at;                 /* the last check (host_ns) */
+#define GQ_GAP_NS 2000000ull           /* while jobs keep coming, a check at most every 2 ms */
+static void cb_fence(void *cookie, uint32_t fence) { (void)cookie; if (fence == gq_out) gq_out = 0; }
 static virgl_renderer_gl_context cb_create(void *cookie, int scanout, struct virgl_renderer_gl_ctx_param *p)
 {
     (void)cookie; (void)scanout;
@@ -360,6 +374,19 @@ static void gl_time(const GlJob *j, uint64_t t0, uint64_t t1)
 }
 static void do_submit(void *p);
 static void do_submit_async(void *p);
+/* The queries checked (see gq_id): a fence of context 0 after the work that
+ * ran, if none is out, and the retired ones handled. */
+static void gl_check(void)
+{
+    if (gq_need && !gq_out) {
+        gq_id = gq_id >= 0x7FFFFFFFu ? 1 : gq_id + 1;   /* virglrenderer takes an int */
+        virgl_renderer_force_ctx_0();
+        if (!virgl_renderer_create_fence((int)gq_id, 0)) gq_out = gq_id;
+        gq_need = 0;
+    }
+    virgl_renderer_poll();
+    gq_at = host_ns();
+}
 static void gl_main(void *unused)
 {
     (void)unused;
@@ -368,14 +395,11 @@ static void gl_main(void *unused)
         ws_pump();
         uint32_t ran = (uint32_t)ATOM_LOAD(&gl_ran);
         if (ran == (uint32_t)ATOM_LOAD(&gl_posted)) {
-            /* Idle. vslop makes no virglrenderer fences (it holds the fenced
-             * answers itself), so for its GL contexts virgl_renderer_poll()
-             * only makes context 0 current and returns (virglrenderer 1.3:
-             * vrend_renderer_check_fences() checks queries only when one
-             * of its fences retired). Called here only, where a context
-             * switch costs nothing; not after every stream (each was one
-             * wglMakeCurrent more on the job's way, 2026-12-26). */
-            if (gpu3d_backend) virgl_renderer_poll();
+            /* Idle: the queries checked (gl_check()), where a context
+             * switch costs nothing. Not after every stream (each was one
+             * wglMakeCurrent more on the job's way, 2026-12-26): while jobs
+             * keep coming, at most every GQ_GAP_NS (below). */
+            if (gpu3d_backend) gl_check();
             continue;
         }
         int any_async = 0;
@@ -403,6 +427,8 @@ static void gl_main(void *unused)
             host_event_set(gl_done);
         }
         if (any_async && gpu3d_notify) gpu3d_notify();   /* fenced answers can go back */
+        gq_need = 1;   /* after the answers: a guest waiting for a query keeps this thread busy */
+        if (gpu3d_backend && host_ns() - gq_at >= GQ_GAP_NS) gl_check();
     }
 }
 
