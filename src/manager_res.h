@@ -208,6 +208,7 @@
 #define IDC_IC_CMD      1556
 #define IDM_IMPORT_VBOX 1560   /* the Import button's menu */
 #define IDM_IMPORT_CMD  1561
+#define IDM_IMPORT_OVA  1562   /* Import > Appliance (OVA/OVF)... (0.7.0, manager_ova_win.h) */
 
 /* log */
 #define IDC_LOGTEXT     1300
@@ -287,3 +288,9 @@
 #define IDC_JOB_TEXT    1997
 #define IDC_JOB_BAR     1998
 #define IDC_DISK_SPARSE 1999
+/* 0.7.0: Import > Appliance (manager_ova_win.h) */
+#define IDD_OVA         119
+#define IDC_OVA_SUMMARY 2000
+#define IDC_OVA_NAME    2001
+#define IDC_OVA_PROGRESS 2002
+#define IDC_OVA_STATUS  2003
