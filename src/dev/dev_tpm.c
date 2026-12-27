@@ -652,7 +652,7 @@ int snap_load_tpm(SnapRd *r, int apply)
 }
 void tpm_snap_saved(const char *path)
 {
-#ifdef VSLOP_TPM
+#if defined VSLOP_TPM && defined _WIN32   /* POSIX: host_save_file() made it 0600; a chmod is not in the sandbox's allow-list */
     if (g_tpm && !host_file_private(path))
         fprintf(stderr, "vslop: could not make %s readable by this user only; it holds the TPM's state\n", path);
 #else

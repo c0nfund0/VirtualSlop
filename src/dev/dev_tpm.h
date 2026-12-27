@@ -135,8 +135,8 @@ int snap_load_tpm(SnapRd *r, int apply);    /* SNAP_T_TPM: no TPM, or an older v
 int snap_load_tpm1(SnapRd *r, int apply);
 /* A snapshot file was written (snap_save_ex()): with a TPM it holds the
  * TPM's permanent state, so it is made this user's only, as the -tpm FILE
- * is (POSIX: it is made 0600 already; Windows: the folder's access list
- * until now). */
+ * is (Windows: the folder's access list until now; POSIX: nothing to do,
+ * host_save_file() made it 0600, and the sandbox has no chmod). */
 void tpm_snap_saved(const char *path);   /* SNAP_T_TPM1: with the permanent state (dev_tpm.c has the layout) */
 
 #endif /* VSLOP_DEV_DEV_TPM_H */

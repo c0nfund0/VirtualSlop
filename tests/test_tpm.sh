@@ -121,6 +121,23 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     grep -q "only vslop on Windows" $S.log && grep -q "BitLocker" $S.log || { cat $S.log; echo "FAIL: TPM: encrypted state refused without the reason"; exit 1; }
     cmp -s $S $S.enc || { echo "FAIL: TPM: the refused start changed the encrypted state file"; exit 1; }
     rm -f $S $S.enc $S.log
-    W="${W:-}; state file mode 0600, planted .new symlink not followed (AUD-13), -tpm-protect user and an encrypted file refused by the Linux build (vslop on KVM)"
+    # a machine snapshot with a TPM, saved under the sandbox (e47ee30
+    # chmod-ed the file there: a blocked system call, vslop stopped), then
+    # loaded into a VM whose -tpm file holds another TPM since: the load
+    # writes the snapshot's state back to the file
+    D=$PWD/build/tpm-snap-kvm
+    CR="python3 $PWD/tests/compat/compat_run.py" VS=$PWD/build/vslop
+    rm -rf $D; mkdir -p $D; cp tests/bootdemo.img $D/
+    (cd $D && $CR $VS a.log "cmd pause" "cmd snapshot save s.snap" "cmd resume" "cmd keys ab" "text OK.*\\nab" \
+        -- -m 16 -tpm t.tpm -fda bootdemo.img) || { tail -n 5 $D/a.log; echo "FAIL: TPM: snapshot save with a TPM on KVM"; exit 1; }
+    grep -a -q TPM1 $D/s.snap && [ "$(stat -c %a $D/s.snap)" = 600 ] || { echo "FAIL: TPM: the snapshot has no TPM1 or is not mode 600"; exit 1; }
+    cp $D/t.tpm $D/t.orig
+    cp tests/compat/0.6/tpm/state $D/t.tpm
+    cmp -s $D/t.tpm $D/t.orig && { echo "FAIL: TPM: the other TPM state is the same"; exit 1; }
+    (cd $D && $CR $VS b.log "cmd pause" "cmd snapshot load s.snap" "cmd resume" "cmd keys cd" "text OK.*\\ncd" \
+        -- -m 16 -tpm t.tpm -fda bootdemo.img) || { tail -n 5 $D/b.log; echo "FAIL: TPM: snapshot load with a TPM on KVM"; exit 1; }
+    cmp -s $D/t.tpm $D/t.orig || { echo "FAIL: TPM: the snapshot load did not write its TPM state to the -tpm file"; exit 1; }
+    rm -rf $D
+    W="${W:-}; state file mode 0600, planted .new symlink not followed (AUD-13), -tpm-protect user and an encrypted file refused by the Linux build, a snapshot with a TPM saved and loaded back over another TPM state (vslop on KVM)"
 fi
 echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline${T:-}), ACPI tables, state kept in a file ($N bytes, written at most once a second: SEC-013), -tpm-protect user: encrypted, converted both ways, another VM's UUID refused, machine snapshots with the permanent state (TPM1; TPM0 by its hash)${W:-}"
