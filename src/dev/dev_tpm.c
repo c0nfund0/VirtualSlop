@@ -45,8 +45,9 @@ static uint32_t tpm_rsp_cap;
 /* The state file trails tpm_perm (SEC-013): libtpms stores the whole
  * permanent state after every NV change, and a guest can loop NV writes,
  * so tpm_nv_store() only marks it dirty. tpm_state_poll() starts a write
- * at most once a second; the worker does it, off the device lock (CODING
- * 3.2: an fsync must not stall the vCPUs). Before a snapshot and at exit
+ * at most once a second; the writer thread does it, off the device lock
+ * (CODING 3.2: an fsync must not stall the vCPUs) and apart from the
+ * commands. Before a snapshot and at exit
  * the write is done at once, by the lock holder (tpm_state_flush()). A
  * vslop crash loses at most the last second's NV changes. */
 #define TPM_WRITE_GAP_NS 1000000000ull   /* at least this between two writes */
@@ -90,10 +91,14 @@ static TPM_RESULT tpm_io_init(void) { return TPM_SUCCESS; }
 static TPM_RESULT tpm_io_locality(TPM_MODIFIER_INDICATOR *loc, uint32_t tpm) { (void)tpm; *loc = 0; return TPM_SUCCESS; }
 static TPM_RESULT tpm_io_pp(TPM_BOOL *pp, uint32_t tpm) { (void)tpm; *pp = 0; return TPM_SUCCESS; }
 
-/* VSLOP_DEBUG=tpm: every command (code, sizes, response code, time) and
- * the interface's register writes, one line each. */
+/* VSLOP_DEBUG=tpm: every command (code, sizes, response code; how long
+ * it waited for the worker, ran, and waited for the guest to look), every
+ * state file write and its time, and the interface's register writes, one
+ * line each, stamped with the seconds since the first. */
 static int tpm_dbg, tpm_seen;
 static int tpm_trace(void) { return debug_on("tpm", &tpm_seen, &tpm_dbg); }
+static uint64_t tpm_t0;
+static double tpm_stamp(void) { uint64_t t = host_ns(); if (!tpm_t0) tpm_t0 = t; return (double)(t - tpm_t0) / 1e9; }
 static uint32_t tpm_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 /* The command worker (SEC-006, review D23). A command runs on a thread of
@@ -120,18 +125,29 @@ static uint32_t tpm_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint
  *
  * The state file write, by tpm_wjob (at most one pending):
  *   WJ_IDLE  tpm_wbuf is the lock holder's
- *   WJ_RUN   the worker writes tpm_wbuf (a copy of tpm_perm made under the
- *            lock) to the file; nobody else touches tpm_wbuf, tpm_wfull
+ *   WJ_RUN   the writer writes tpm_wbuf (a copy of tpm_perm made under the
+ *            lock) to the file; nobody else touches tpm_wbuf, tpm_wfull,
+ *            tpm_wns
  *   WJ_OK, WJ_FAIL  written or not (tpm_wfull: the drive is full); the
  *            next lock holder that looks (tpm_write_collect()) takes the
  *            result and makes it WJ_IDLE
- * The worker does a command and a write one after the other, never at
- * once. Without a thread
- * (host_thread() failed; the tests' stub platforms) the command runs in
- * the START write as before. */
+ * The writer is a second thread (tpm_writer()), so a command never waits
+ * for a write: a write is a create, a flush to the disk and a rename, which
+ * a busy host disk or a virus scanner can make take a second or more, and
+ * the guest's driver gives most commands 750 ms to 2 s (a user-space TSS
+ * opening the TPM gives its first command 1 s) - with the worker doing
+ * both, a command queued behind a write timed out in the guest. If the
+ * second thread cannot start, the worker writes too, between commands.
+ * Without a worker (host_thread() failed; the tests' stub platforms) the
+ * command runs in the START write as before.
+ *
+ * Times (VSLOP_DEBUG=tpm, stat): tpm_q_ns is set by the lock holder before
+ * TJ_RUN, tpm_run_ns/tpm_end_ns by the worker before TJ_DONE; the totals
+ * (tpm_st) are the lock holder's. */
 enum { TJ_IDLE, TJ_RUN, TJ_DONE };
 static volatile atom_t tpm_job;
 static void *tpm_evt;              /* wakes the worker; NULL: no worker */
+static void *tpm_wevt;             /* wakes the writer; NULL: the worker writes */
 static uint8_t tpm_cmd[CRB_DATA_SIZE], tpm_out[CRB_DATA_SIZE];
 static uint32_t tpm_out_n;
 enum { WJ_IDLE, WJ_RUN, WJ_OK, WJ_FAIL };
@@ -139,6 +155,14 @@ static volatile atom_t tpm_wjob;
 static uint8_t *tpm_wbuf;
 static uint32_t tpm_wbuf_n, tpm_wbuf_cap;
 static int tpm_wfull;
+static uint64_t tpm_q_ns, tpm_run_ns, tpm_end_ns;   /* this command: START, worker began, response ready */
+static uint64_t tpm_wq_ns, tpm_wns;                 /* this write: handed over; how long the write took */
+static struct {
+    uint64_t cmds, writes, wfails;
+    uint64_t total_ns, slow_ns, slow_wait_ns;        /* START to response in the buffer; the slowest, its wait */
+    uint32_t slow_cc;
+    uint64_t wslow_ns, cmds_in_write;                /* the slowest write; commands that ran during a write */
+} tpm_st;
 
 /* Run the command in tpm_cmd; the response goes to tpm_out. */
 static void tpm_execute(void)
@@ -146,16 +170,12 @@ static void tpm_execute(void)
     uint8_t *buf = tpm_cmd;
     uint32_t len = tpm_be32(buf + 2), cc = tpm_be32(buf + 6);
     uint32_t n = 0;
-    uint64_t t0 = host_ns();
     int lib = -1;
     if (len > CRB_DATA_SIZE) len = CRB_DATA_SIZE;
     if (len >= 10 && tpm_running &&
         (lib = (int)TPMLIB_Process(&tpm_rsp, &n, &tpm_rsp_cap, buf, len)) == TPM_SUCCESS && n >= 10 && n <= CRB_DATA_SIZE) {
         memcpy(tpm_out, tpm_rsp, n);
         tpm_out_n = n;
-        if (tpm_trace())
-            fprintf(stderr, "tpm: cc %08X len %u -> rc %08X len %u, %.1f ms%s\n", cc, len, tpm_be32(tpm_out + 6), n,
-                    (double)(host_ns() - t0) / 1e6, tpm_evt ? " (worker)" : "");
         return;
     }
     /* no answer from libtpms: TPM_ST_NO_SESSIONS, 10 bytes, TPM_RC_FAILURE */
@@ -167,24 +187,38 @@ static void tpm_execute(void)
     tpm_out_n = sizeof fail;
 }
 
+/* WJ_RUN: write tpm_wbuf to the file (the writer, or the worker without one) */
+static int tpm_do_write(void)
+{
+    if (ATOM_LOAD(&tpm_wjob) != WJ_RUN) return 0;
+    uint64_t t = host_ns();
+    int ok = host_save_file(g_tpm_path, tpm_wbuf, tpm_wbuf_n);
+    tpm_wfull = !ok && host_io_error() == HOST_IO_FULL;   /* host_io_error() is per thread */
+    tpm_wns = host_ns() - t;
+    ATOM_XCHG(&tpm_wjob, ok ? WJ_OK : WJ_FAIL);          /* tpm_wfull, tpm_wns before this */
+    return 1;
+}
 static void tpm_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         int did = 0;
         if (ATOM_LOAD(&tpm_job) == TJ_RUN) {
+            tpm_run_ns = host_ns();
             tpm_execute();
-            ATOM_XCHG(&tpm_job, TJ_DONE);    /* tpm_out before this, for the reader's ATOM_LOAD */
+            tpm_end_ns = host_ns();
+            ATOM_XCHG(&tpm_job, TJ_DONE);    /* tpm_out, the times before this, for the reader's ATOM_LOAD */
             did = 1;
         }
-        if (ATOM_LOAD(&tpm_wjob) == WJ_RUN) {
-            int ok = host_save_file(g_tpm_path, tpm_wbuf, tpm_wbuf_n);
-            tpm_wfull = !ok && host_io_error() == HOST_IO_FULL;   /* host_io_error() is per thread */
-            ATOM_XCHG(&tpm_wjob, ok ? WJ_OK : WJ_FAIL);          /* tpm_wfull before this */
-            did = 1;
-        }
+        if (!tpm_wevt) did |= tpm_do_write();
         if (!did) host_event_wait(tpm_evt, 1000);
     }
+}
+static void tpm_writer(void *arg)
+{
+    (void)arg;
+    for (;;)
+        if (!tpm_do_write()) host_event_wait(tpm_wevt, 1000);
 }
 
 /* Lock held: a finished command's response into the buffer, START off. */
@@ -194,6 +228,17 @@ static void tpm_complete(void)
     memcpy(crb + CRB_DATA, tpm_out, tpm_out_n);
     crb_set(CRB_CTRL_START, 0);
     ATOM_XCHG(&tpm_job, TJ_IDLE);
+    uint64_t now = host_ns(), total = now - tpm_q_ns, wait = tpm_run_ns - tpm_q_ns;
+    uint32_t cc = tpm_be32(tpm_cmd + 6);
+    tpm_st.cmds++;
+    tpm_st.total_ns += total;
+    if (total > tpm_st.slow_ns) { tpm_st.slow_ns = total; tpm_st.slow_wait_ns = wait; tpm_st.slow_cc = cc; }
+    if (ATOM_LOAD(&tpm_wjob) == WJ_RUN && tpm_run_ns > tpm_wq_ns) tpm_st.cmds_in_write++;
+    if (tpm_trace())
+        fprintf(stderr, "tpm: %.3f cc %08X len %u -> rc %08X len %u: queued %.1f ms, ran %.1f ms, seen %.1f ms later%s%s\n",
+                tpm_stamp(), cc, tpm_be32(tpm_cmd + 2), tpm_be32(tpm_out + 6), tpm_out_n, (double)wait / 1e6,
+                (double)(tpm_end_ns - tpm_run_ns) / 1e6, (double)(now - tpm_end_ns) / 1e6,
+                tpm_evt ? " (worker)" : "", ATOM_LOAD(&tpm_wjob) == WJ_RUN ? ", a state file write under way" : "");
 }
 /* Lock held: wait for a running command (it does not need the lock), then
  * complete it; libtpms and the permanent state are the caller's after. */
@@ -209,12 +254,15 @@ static void tpm_start(void)
     uint32_t len = tpm_be32(crb + CRB_DATA + 2);
     memcpy(tpm_cmd, crb + CRB_DATA, len >= 10 && len <= CRB_DATA_SIZE ? len : 10);
     crb_set(CRB_CTRL_START, 1);
+    tpm_q_ns = host_ns();
     if (tpm_evt) {
         ATOM_XCHG(&tpm_job, TJ_RUN);     /* tpm_cmd before this */
         host_event_set(tpm_evt);
         return;
     }
+    tpm_run_ns = host_ns();
     tpm_execute();
+    tpm_end_ns = host_ns();
     ATOM_XCHG(&tpm_job, TJ_DONE);
     tpm_complete();
 }
@@ -376,7 +424,8 @@ void tpm_register(void)
     uint32_t lo, hi;
     TPMLIB_SetBufferSize(CRB_DATA_SIZE, &lo, &hi);     /* the TPM reports this as its maximum command size */
     g_tpm = 1;
-    if ((tpm_evt = host_event_new()) && !host_thread(tpm_worker, NULL)) tpm_evt = NULL;   /* else in the START write */
+    if ((tpm_wevt = host_event_new()) && !host_thread(tpm_writer, NULL)) tpm_wevt = NULL;   /* else the worker writes */
+    if ((tpm_evt = host_event_new()) && !host_thread(tpm_worker, NULL)) tpm_evt = NULL;     /* else in the START write */
     bus_add_mmio(TPM_MMIO_BASE, TPM_MMIO_BASE + TPM_MMIO_SIZE - 1, tpm_mmio_rd, tpm_mmio_wr, NULL);
     bus_add_mmio(TPM_PPI_BASE, TPM_PPI_BASE + TPM_PPI_SIZE - 1, tpm_ppi_rd, tpm_ppi_wr, NULL);
 }
@@ -404,6 +453,13 @@ static void tpm_write_collect(void)
 {
     atom_t w = ATOM_LOAD(&tpm_wjob);
     if (w != WJ_OK && w != WJ_FAIL) return;
+    tpm_st.writes++;
+    tpm_st.wfails += w == WJ_FAIL;
+    if (tpm_wns > tpm_st.wslow_ns) tpm_st.wslow_ns = tpm_wns;
+    if (tpm_trace())
+        fprintf(stderr, "tpm: %.3f state file write of %u bytes %s in %.1f ms (%.1f ms after it was handed over)\n",
+                tpm_stamp(), tpm_wbuf_n, w == WJ_OK ? "done" : "FAILED", (double)tpm_wns / 1e6,
+                (double)(host_ns() - tpm_wq_ns) / 1e6);
     tpm_write_result(w == WJ_OK, tpm_wfull);
     ATOM_XCHG(&tpm_wjob, WJ_IDLE);
 }
@@ -452,8 +508,28 @@ void tpm_state_poll(void)
     tpm_wbuf_n = tpm_perm_n;
     tpm_dirty = 0;
     tpm_write_at = now + TPM_WRITE_GAP_NS;
+    tpm_wq_ns = now;
     ATOM_XCHG(&tpm_wjob, WJ_RUN);                /* tpm_wbuf before this */
-    host_event_set(tpm_evt);
+    host_event_set(tpm_wevt ? tpm_wevt : tpm_evt);
+}
+/* control port stat (lock held): commands, the slowest, what is waiting now */
+void tpm_stat(char *out, size_t n)
+{
+    if (!g_tpm) { snprintf(out, n, "tpm: none"); return; }
+    uint64_t now = host_ns();
+    atom_t j = ATOM_LOAD(&tpm_job), w = ATOM_LOAD(&tpm_wjob);
+    char busy[96] = "";
+    if (j == TJ_RUN) snprintf(busy, sizeof busy, "; command %08X running for %.1f ms", tpm_be32(tpm_cmd + 6), (double)(now - tpm_q_ns) / 1e6);
+    else if (j == TJ_DONE) snprintf(busy, sizeof busy, "; a response waiting for the guest to look");
+    char wbusy[64] = "";
+    if (w == WJ_RUN) snprintf(wbusy, sizeof wbusy, ", one under way for %.1f ms", (double)(now - tpm_wq_ns) / 1e6);
+    snprintf(out, n, "tpm: %llu commands (%s, average %.2f ms), slowest %08X %.1f ms (%.1f ms of it queued)%s; "
+             "state file: %llu writes, %llu failed, slowest %.1f ms%s%s, %llu commands ran during one",
+             (unsigned long long)tpm_st.cmds, tpm_evt ? "worker" : "inline",
+             tpm_st.cmds ? (double)tpm_st.total_ns / (double)tpm_st.cmds / 1e6 : 0.0, tpm_st.slow_cc,
+             (double)tpm_st.slow_ns / 1e6, (double)tpm_st.slow_wait_ns / 1e6, busy, (unsigned long long)tpm_st.writes,
+             (unsigned long long)tpm_st.wfails, (double)tpm_st.wslow_ns / 1e6, wbusy, tpm_dirty ? ", a change pending" : "",
+             (unsigned long long)tpm_st.cmds_in_write);
 }
 /* machine_save_state(): at exit, whatever is pending. */
 void tpm_state_save(void)
@@ -463,6 +539,7 @@ void tpm_state_save(void)
     if (tpm_dirty) fprintf(stderr, "vslop: the TPM state was NOT saved to %s: the guest's latest TPM changes are lost\n", g_tpm_path);
 }
 #else  /* built without libtpms */
+void tpm_stat(char *out, size_t n) { snprintf(out, n, "tpm: none"); }
 void tpm_state_poll(void) { }
 void tpm_state_save(void) { }
 

@@ -43,6 +43,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and the desktop froze before the login screen (Ubuntu with Linux 7.0
   and GNOME 46). vslop now has the renderer check its queries after the
   guest's work has run, at most every 2 ms while work keeps coming.
+- TPM: a command no longer waits for the TPM state file write. The write
+  (create, flush to disk, rename; once a second at most after a change)
+  ran on the same thread as the commands, so a slow host disk or a virus
+  scanner held the guest's next command up past the timeouts of Linux's
+  TPM driver and of tpm2-tss (1 s for its first command). It has a thread
+  of its own now. `VSLOP_DEBUG=tpm` gives each command's time queued, run
+  and until the guest saw it, and each file write's time; the control
+  port's `stat` has a `tpm:` line (commands, the slowest, what is waiting).
 
 ## [0.6.4] - 2026-12-27
 
