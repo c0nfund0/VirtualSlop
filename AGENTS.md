@@ -193,6 +193,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | USB devices from the VM window (Devices > USB devices: attach/detach of shared devices by bus ID, and the manual share/install steps - option B, no helper process; 0.4), `vslop usb NAME`, the manager's Share/Install/Manual install/Check again (0.4) | `test_vmwin.sh` (Wine: the fixed menu, attach/detach with a checked bus ID, instructions box), `test_vmlib.sh` (`vslop usb`: list/attach/detach, unshared refused with the steps), `test_manager.sh`, `test_usb_pass.sh` | - | all of it: elevation, winget, a real device; Linux has no menu (control port, `vslop usb`) |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
 | TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP; the state file written once a second (SEC-013) |
+| TPM state encrypted for the Windows user (`-tpm-protect user`, DPAPI; 0.7, off by default) | `test_tpm_file.sh` (stand-in + Wine's DPAPI), `test_tpm.sh` (conversions; Linux vslop refuses it), `test_sandbox.sh` (DPAPI after the sandbox, Wine), manager `--selftest` | - | **all of it, never run on WHP**: DPAPI under the real sandbox, another user refused, the manager box |
 | Shared folders (virtio-fs); live snapshots with a share in use (0.4.3) | unit + escape suite; `test_virtiofs_linux.sh`; snapshots: `test_virtiofs.c` (853 checks, 816 under Wine), `test_virtiofs_snap_linux.sh` (Alpine: open files read and appended after a load) | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J); a snapshot with a share in use on WHP |
 | Guest agent (on by default since 2026-12-19; `-agent off`), guest tools disc; protocol 2 (0.4, drafted): `agent ip`/Guest IP, shutdown through the agent, clock sync | `test_agent_linux.sh` (also agent ip, time-sync, clock after a snapshot load, shutdown through the agent), second CD drive; the default port (`test_defaults_linux.sh`) | files both ways, guest -> host clipboard | host -> guest clipboard in a desktop, window drops, `install.ps1`; all of protocol 2: the Windows agent's addresses/shutdown/clock, the manager's Guest IP, a service stop through the agent |
 | Nested virtualization (`-nested`; off by default: Windows 11 guests turn on VBS when they see VMX/SVM) | with `-nested` the guest sees SVM, without it none; snapshot save refused while SVM/VMX is on (`test_defaults_linux.sh`) | AMD: `/dev/kvm` in the guest, bootdemo passes | Linux boot in the nested guest; `-nested off`, `nested = on` from vslop-manager |
@@ -300,7 +301,10 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   security rule 2); `tests/test_guest_mem.sh` fails on `ram + x` or `ram[x]`
   anywhere else
 - `src/dev/dev_tpm.c` - TPM 2.0 (CRB interface over libtpms); `tests/test_tpm.sh`
-  + `tests/test_tpm.c` drive it like a guest driver with no hypervisor
+  + `tests/test_tpm.c` drive it like a guest driver with no hypervisor;
+  `src/dev/tpm_file.c` - the state file's plain and encrypted forms
+  (`-tpm-protect`), `src/host/tpm_dpapi_win.c` its DPAPI layer;
+  `tests/test_tpm_file.sh` (+ `.c`, `tests/stub_tpm_crypt.h`)
 - `src/ctl/control.c` - the control port (`-control`): protocol, session, CPU 0
   requests and pause; platform contract at its top, implemented by
   `src/host/host_posix.c` / `src/host/host_win.c` (listening sockets, thread, random)

@@ -156,7 +156,10 @@ Every other key is the command-line option of the same name: `m`, `smp`,
 its x2APIC box is unticked, so a vm.cfg without the line means on),
 `priority` and `cpu-limit` (0.6.4: the guest CPUs' threads' priority and
 a CPU cap, Windows only; the manager writes no line for Automatic and
-for no limit), ...
+for no limit), `tpm-protect` (0.7, Windows: `user` encrypts the TPM's
+state for the Windows user with DPAPI, bound to `uuid`; the manager
+writes the line only when its Security box is ticked, so no line means
+`none`; docs/USAGE.md "Encrypting the TPM's state"), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -308,7 +311,14 @@ and refuses it ("incomplete").
 
 `tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
 writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
-the same bytes as OVMF_VARS.fd. vslop adds no header to either.
+the same bytes as OVMF_VARS.fd. vslop adds no header to either, except
+with `tpm-protect = user` (0.7, Windows): the TPM state is then encrypted
+for the Windows user with DPAPI behind a 20-byte header - the magic
+`vslopTPM`, a version (1), flags (bit 0: DPAPI, current user) and the
+DPAPI blob's length, each 32-bit little-endian - and DPAPI's entropy
+binds it to the VM's `uuid` (src/dev/tpm_file.h). A plain state never
+starts with the magic; a vslop older than 0.7 cannot read an encrypted
+one (it refuses it as a damaged TPM state).
 
 ## Stable since 0.4
 
@@ -322,7 +332,7 @@ vslop-manager:
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
   `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
-  `accel`, and from 0.6.4 `priority`, `cpu-limit`), whose values may still change;
+  `accel`, from 0.6.4 `priority`, `cpu-limit`, and from 0.7 `tpm-protect`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on
