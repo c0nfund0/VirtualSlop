@@ -308,7 +308,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 
 | Page | What it sets |
 |---|---|
-| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush), extra command-line options |
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush, boot), extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
@@ -832,6 +832,40 @@ normal pages without the 2 MB alignment, as before.
 queue notify into a doorbell; under KVM that was slower (a disk read waits
 for the doorbell thread to wake) and the network card and virtio-rng
 stalled, so it is for measuring on Windows, not for use.
+
+**Measuring the boot.** `VSLOP_DEBUG=boot` shows where a boot spends its
+time before the guest OS runs: from each machine start or guest reset
+until the OS's own driver takes the boot disk, one `boot:` line per
+milestone on stderr (console.log under vslop-manager), in milliseconds
+since the CPUs were made, each with what happened since the one before
+(disk reads vslop made from the images, MB and the time they took, writes,
+and returns from the hypervisor, "exits"), then a summary line, and the
+trace stops (it costs nothing afterwards, nor when off). The milestones:
+`start`; `first exit` (the firmware runs); every line of console text
+(COM1, port E9h: OVMF prints its boot manager's lines there; at most 48 a
+trace, escape sequences left out) and the first of them; `boot option`
+(OVMF's `BdsDxe: loading`), `loader starts` (`BdsDxe: starting`: shim,
+GRUB or Windows Boot Manager runs; GRUB itself shows nothing there with
+its graphical terminal, so this is its start as vslop sees it);
+`EFI stub` (a Linux kernel's `EFI stub:` line, when its EFI stub prints;
+not with `quiet`); `ExitBootServices` (a virtio device the firmware ran is
+reset: OVMF's virtio drivers do that when the OS loader leaves the
+firmware; virtio-rng, on by default, is always there); `OS virtio driver`
+(the first virtio device set up after that: the OS's PCI drivers run);
+`OS disk driver`, the end: the NVMe controller disabled (CC.EN 1 -> 0, as
+Linux's and Windows' drivers do with the one the firmware left on), an
+AHCI controller reset or a virtio-blk disk set up again after the loader
+started. A boot without them (the built-in BIOS, `-kernel`, an IDE disk)
+stops being traced after 120 s; a snapshot load ends it. A guest that
+resets during the trace starts a new one (at most 16 a run). Disk reads
+are counted as vslop makes them: a request split over several memory
+pages counts more than once. Switched on through the control port's
+`debug boot`, it starts at the next reset. On a 4-CPU nested KVM host,
+OVMF 2024.02 with shim, GRUB and Ubuntu's 6.8 kernel on NVMe:
+`boot: summary: 0 ms start, 3 ms first exit, 864 ms console, 864 ms boot
+option, 869 ms loader starts, 1158 ms ExitBootServices, 1587 ms OS virtio
+driver, 1863 ms OS disk driver; in all 19.6 MB read in 520 disk reads
+taking 5 ms, 0.0 MB written, 112358 exits`.
 
 **Measuring the 3D screen.** With `-gpu3d on` the guest's 3D command
 streams and the read-backs of its 3D screen (RESOURCE_FLUSH) run on

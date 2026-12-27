@@ -5,6 +5,7 @@
 #include "core/guest_mem.h"
 #include "core/bus.h"
 #include "disk/disk_guard.h"
+#include "core/boot_trace.h"
 
 #define AHCI_MAXXFER (64u << 20)
 
@@ -579,7 +580,11 @@ static void ahci_reg_wr(uint32_t off, uint32_t v, uint32_t m)
     v &= m;
     if (off < 0x100) {
         if (off == 0x04) {
-            if (v & 1) { ahci_hba_reset(); return; }
+            if (v & 1) {
+                ahci_hba_reset();
+                if (BT_ON()) bt_ctrl_reset(BT_CTRL_AHCI);   /* VSLOP_DEBUG=boot */
+                return;
+            }
             if (m & 2) ahci.ghc = (ahci.ghc & ~2u) | (v & 2);
             ahci_update_irq();
         }

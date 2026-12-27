@@ -41,6 +41,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   switched off (bench/b64/HOWTO.txt "Monitor"). The lost_1cpu and
   lost_allcpu rows are now the median of three runs, stall_max_allcpu
   the longest stall of the three.
+- `VSLOP_DEBUG=boot`: where a boot spends its time before the guest OS
+  runs. From the machine's start (and after each guest reset) until the
+  OS's own driver takes the boot disk, a line per milestone in
+  milliseconds - the first exit, the firmware's console lines (OVMF's
+  "BdsDxe: loading" and "BdsDxe: starting", when shim or GRUB starts),
+  the firmware's ExitBootServices (seen as its virtio devices being
+  reset), the OS's first virtio driver and its NVMe, AHCI or virtio-blk
+  driver - each with the disk reads, MB, disk time and exits since the
+  one before, then a summary line; afterwards it costs nothing.
+  vslop-manager has a tick box for it (docs/USAGE.md "Measuring the
+  boot").
 - `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
   the hypervisor's own counters - how much of the time it ran, the
   hypervisor's part, its thread's CPU time, each kind of intercept with

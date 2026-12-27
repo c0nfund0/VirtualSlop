@@ -10,6 +10,7 @@
 #include "core/guest_mem.h"
 #include "core/doorbell.h"
 #include "core/exit_stats.h"
+#include "core/boot_trace.h"
 #include "core/bus.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
@@ -443,6 +444,7 @@ void machine_reset(void)
     mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
     FOR_DEVS(d) if (d->reset) d->reset();   /* devices back to power-on state */
     vm_create();          /* the platform sets g_apic here */
+    bt_reset(g_ncpu);     /* VSLOP_DEBUG=boot: a new trace from here */
     if (!fw_size) { pm_enable_default(); pci_bios_place(); }   /* a firmware places these itself */
     if (fw_size) {
         fw_init();        /* the CPU starts at its reset vector, in the firmware */
