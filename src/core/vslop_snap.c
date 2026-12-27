@@ -32,8 +32,10 @@
 const char *g_snapdir = ".";
 const SnapHvOps *snap_hv_ops;
 const SnapNestOps *snap_nest_ops;
-_Static_assert(SNAP_HV_MSR_MAX >= HV_SNAP_NMSRS && SNAP_HV_NBLOBS == HV_NBLOBS && SNAP_HV_BLOB_MAX == HV_SNAP_BLOB_MAX,
-               "snap_fmt.h's Hyper-V sizes match core/cpu_hyperv.h");
+/* snap_fmt.h's Hyper-V sizes match core/cpu_hyperv.h: a negative array size
+   stops the build otherwise (MSVC's C mode here has no _Static_assert). */
+typedef char snap_hv_sizes_match[SNAP_HV_MSR_MAX >= HV_SNAP_NMSRS && SNAP_HV_NBLOBS == HV_NBLOBS &&
+                                 SNAP_HV_BLOB_MAX == HV_SNAP_BLOB_MAX ? 1 : -1];
 int snap_name_ok(const char *s, size_t n)
 {
     if (!n || n > 200) return 0;
