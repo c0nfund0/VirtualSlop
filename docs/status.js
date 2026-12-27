@@ -20,7 +20,7 @@
 window.VSLOP_STATUS = {
 
   lastUpdated: "2026-12-25",
-  release: "0.6.2",
+  release: "0.6.3",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
   statuses: {
@@ -38,6 +38,7 @@ window.VSLOP_STATUS = {
       { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", since: "0.1", win: "yes", linux: "yes" },
       { name: "TPM 2.0", detail: "libtpms with the physical presence interface (`-tpm`)", since: "0.1", win: "yes", linux: "yes" },
       { name: "Several CPUs", detail: "`-smp N`, local and I/O APIC", since: "0.1", win: "yes", linux: "yes" },
+      { name: "Guest CPU priority and CPU limit", detail: "the guest CPUs' threads at time-critical priority when the host has cores to spare, so the host's programs do not stall the guest (`-priority`); `-cpu-limit` caps a background VM", since: "0.6.4", win: "yes", linux: "no" },
       { name: "Nested virtualization", detail: "`-nested`: KVM (or vslop) inside a Linux guest, on Intel VT-x and AMD-V", since: "0.1", win: "yes", linux: "yes" },
       { name: "Hyper-V enlightenments", detail: "`-hyperv`: paravirtual clock, timers and interrupts for Windows guests; experimental, off by default", since: "0.4", win: "yes", linux: "yes" },
       { name: "Entropy for the guest", detail: "virtio-rng, on by default (`-rng`)", since: "0.4", win: "yes", linux: "yes" },
@@ -86,6 +87,7 @@ window.VSLOP_STATUS = {
       { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start, pause and stop VMs; import VirtualBox VMs and command lines; update check", since: "0.1", win: "yes", linux: "no" },
       { name: "Groups and tags", detail: "a group and tags per VM, the list ordered and filtered by them", since: "0.6", win: "yes", linux: "no" },
       { name: "Show command line", detail: "the exact `vslop.exe` command the manager starts a VM with, ready to copy; secrets hidden", since: "0.6", win: "yes", linux: "no" },
+      { name: "Portable VM folders", detail: "paths inside a VM's folder are kept relative and the firmware as `bundled:`, so a moved VM folder still starts; the manager repairs one moved before", since: "0.6.4", win: "yes", linux: "yes" },
       { name: "Background VMs", detail: "VMs without a window (`-display none`); on Windows also as services", since: "0.1", win: "yes", linux: "yes" },
       { name: "VM commands", detail: "`vslop list`, `start`, `stop`, `show`, `set`, `clone`, `usb` on the manager's VMs from a command line", since: "0.2", win: "yes", linux: "yes" }
     ]},
@@ -110,19 +112,17 @@ window.VSLOP_STATUS = {
 
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
-    { version: "0.6.4", title: "Guest CPUs keep their cores", items: [
-      "Guest CPU threads at a raised priority, so the host's other programs no longer take their time (a browser speed test cost guests up to 27% of their time and 19 ms stalls)",
-      "Settings for the priority and a CPU limit for background VMs (`-priority`, `-cpu-limit`)",
-      "A paused VM leaves the host's cores idle"
+    { version: "0.6.5", title: "Faster UEFI start", items: [
+      "The UEFI variable store read as memory, so the firmware no longer stops for each read (on Linux/KVM its start went from 3.3 s to 0.8 s)"
     ]},
-    { version: "0.7.0", title: "Imports", items: [
+    { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
       "Import OVA/OVF appliances",
-      "Run a command in the guest through the guest agent, only if the VM's settings allow it (deferred)",
-      "A study of the Q35/PCIe chipset, for passthrough and hot-plug later",
-      "Fix Firefox's missing text with `-gpu3d on`",
       "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
       "Snapshots with nested virtualization while the guest runs its own hypervisor (KVM, WSL2, Hyper-V)",
-      "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk"
+      "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
+      "The TPM's state encrypted for the Windows user (DPAPI), optional",
+      "Firefox's missing text with `-gpu3d on`: the fix checked on Windows",
+      "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},
     { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [
       "Signed Windows programs and an installer",
