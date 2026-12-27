@@ -394,6 +394,7 @@ static void vio_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t val)
     if (off < VIRTIO_COMMON + 0x38) { vio_common_wr(v, (uint32_t)off, sz, val); return; }
     if (off >= VIRTIO_NOTIFY && off < VIRTIO_NOTIFY + 4u * (uint64_t)v->nq) {
         int qi = (int)((off - VIRTIO_NOTIFY) / 4);
+        if (v->db[qi]) doorbell_trapped(v->db[qi] - 1);   /* VSLOP_DEBUG=dbstat: a slot's notify that still exited */
         if (v->q[qi].enabled && v->queue_notify) v->queue_notify(v, qi);
     }
     if (off >= VIRTIO_DEVCFG && off - VIRTIO_DEVCFG < v->devcfg_len && v->devcfg_write)
@@ -467,18 +468,20 @@ static void vio_doorbell(void *ctx, int qi)
     VirtioDev *v = ctx;
     if (qi >= 0 && qi < v->nq && qi < VIRTIO_MAX_QUEUES && v->q[qi].enabled && v->queue_notify) v->queue_notify(v, qi);
 }
-/* Which devices' notifies become doorbells: none by default, every one
- * with VSLOP_DEBUG=doorbells (an experiment), or a device that sets
- * `doorbell`. Measured on KVM (nested, 2026-12-24) they lost: a notify
- * handled on the doorbell thread waits for that thread to wake, where the
- * exit handled it at once on the vCPU's own thread - virtio-blk reads of
- * 4 KB went from 0.1-0.35 s to 12 s for 64 MB - and devices that continue
- * their work from machine_poll() on CPU 0 (virtio-net, virtio-rng) relied
- * on the notify's exit to bring that poll on soon: Linux's virtio_net
- * stalled on a TCP connection, virtio_rng for seconds. */
+/* Which devices' notifies become doorbells: those that set `doorbell`
+ * (virtio-blk, virtio-net), every one with VSLOP_DEBUG=doorbells, none
+ * with VSLOP_DEBUG=dboff (to compare). A notify handled on the
+ * doorbell thread waits for that thread to notice it: asleep, it lost to
+ * the exit it saved (KVM, nested, 2026-12-24: 4 KB virtio-blk reads at
+ * queue depth 1 took 31 us instead of 11), so the thread keeps looking for
+ * DOORBELL_SPIN_NS after each one (7 us; 2026-12-27). Devices that
+ * continue their work from machine_poll() ask for it with kick(), which
+ * wakes CPU 0 from the doorbell thread too (it did not under KVM:
+ * virtio-net and virtio-rng stalled). */
 static int vio_doorbell_on(const VirtioDev *v)
 {
-    static int seen, on;
+    static int seen, on, seen_no, no;
+    if (debug_on("dboff", &seen_no, &no)) return 0;
     return v->doorbell || debug_on("doorbells", &seen, &on);
 }
 void virtio_register(VirtioDev *v)

@@ -23,6 +23,18 @@
  *
  * The device lock protects the table; slots are only added at start-up,
  * before the platform starts its thread (doorbell_count() is then final).
+ *
+ * The platform's thread, after running notifications, keeps looking for
+ * new ones for doorbell_spin_ns() before it sleeps: a guest waiting on one
+ * request (queue depth 1) writes the next notify within microseconds of
+ * the answer, and a thread asleep takes longer to wake than the exit the
+ * doorbell saved.
+ *
+ * Diagnostics: VSLOP_DEBUG=doorbells or dbstat logs how many slots there
+ * are and how many are armed whenever that changes (a refusal is a note
+ * with the hypervisor's code, from the platform); dbstat also logs every
+ * 5 seconds, for each slot, the notifies that came as doorbells and those
+ * that still exited to vslop (doorbell_trapped()).
  */
 #ifndef VSLOP_CORE_DOORBELL_H
 #define VSLOP_CORE_DOORBELL_H
@@ -54,7 +66,16 @@ void doorbell_run(void);                       /* takes the device lock */
 /* snapshot save: on = 1 runs what is signalled and holds the rest; 0 lets it run */
 void doorbell_hold(int on);
 void doorbell_after_load(void);                /* a snapshot was loaded: every armed slot runs once */
-void doorbell_poll(void);                      /* machine_poll(): what doorbell_after_load() asked */
+void doorbell_poll(void);                      /* machine_poll(): what doorbell_after_load() asked; dbstat lines */
+/* device, lock held: a notify for slot came as an ordinary (exiting) register write */
+void doorbell_trapped(int slot);
+/* lock held: slot's notifies so far as doorbells and as exits (dbstat, tests) */
+void doorbell_counts(int slot, uint64_t *db, uint64_t *trap);
+/* platform, at start: whether it has doorbells and what they are (for the log) */
+void doorbell_platform_note(const char *what);
+/* platform's thread: how long to keep looking for notifications before sleeping (0: not) */
+uint64_t doorbell_spin_ns(void);
+#define DOORBELL_SPIN_NS 50000u   /* 50 us; VSLOP_DEBUG=dbnospin: 0 */
 /* platform, when its thread cannot go on: every slot disarmed and run once
  * (nothing signalled is lost), no doorbells from now on */
 void doorbell_shutdown(void);

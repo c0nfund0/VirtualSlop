@@ -4741,10 +4741,11 @@ static int wdb_arm(int slot, uint64_t gpa)
     wdb_match(&m, gpa);
     HRESULT hr = wdb_reg(g_part, &m, wdb_ev[slot + 1]);
     if (FAILED(hr)) {
-        log_limit(4, LOG_NOTE, "doorbell at 0x%llX refused by the hypervisor (0x%08lX): that queue's notifies exit as before",
-                  (unsigned long long)gpa, (unsigned long)hr);
+        log_limit(8, LOG_NOTE, "doorbell %d at 0x%llX: WHvRegisterPartitionDoorbellEvent refused it (0x%08lX): that queue's notifies exit as before",
+                  slot, (unsigned long long)gpa, (unsigned long)hr);
         return 0;
     }
+    log_debug("dbstat", "doorbell %d armed at 0x%llX", slot, (unsigned long long)gpa);
     return 1;
 }
 static void wdb_disarm(int slot, uint64_t gpa)
@@ -4764,8 +4765,15 @@ static DWORD WINAPI wdb_thread(LPVOID unused)
 {
     (void)unused;
     DWORD n = (DWORD)doorbell_count() + 1;
+    uint64_t spin = doorbell_spin_ns(), until = 0;
     while (!g_quit) {
-        DWORD r = WaitForMultipleObjects(n, wdb_ev, FALSE, INFINITE);
+        /* asleep, or looking without sleeping until `until` (doorbell.h: the spin) */
+        DWORD r = WaitForMultipleObjects(n, wdb_ev, FALSE, until ? 0 : INFINITE);
+        if (r == WAIT_TIMEOUT) {   /* nothing yet: spin on, or sleep */
+            if (host_ns() >= until) until = 0;
+            else YieldProcessor();
+            continue;
+        }
         if (r >= WAIT_OBJECT_0 + n) {   /* WAIT_FAILED: cannot go on */
             vlog(LOG_WARN, "doorbells: waiting failed (%lu); queue notifies exit to vslop again", (unsigned long)GetLastError());
             doorbell_shutdown();
@@ -4775,6 +4783,7 @@ static DWORD WINAPI wdb_thread(LPVOID unused)
         for (DWORD i = first; i < n; i++)
             if (i && (i == first || WaitForSingleObject(wdb_ev[i], 0) == WAIT_OBJECT_0)) doorbell_signal((int)i - 1);
         doorbell_run();
+        until = spin ? host_ns() + spin : 0;
     }
     return 0;
 }
@@ -4790,6 +4799,13 @@ static void wdb_setup(void)
 static void wdb_start(void)
 {
     wdb_sealed = 1;
+    if (wdb_reg && wdb_unreg) doorbell_platform_note("WHP doorbell events (WHvRegisterPartitionDoorbellEvent)");
+    else {
+        static int seen, on;
+        if (debug_on("doorbells", &seen, &on))   /* asked for, not there: say so whatever VSLOP_LOG is */
+            vlog(LOG_NOTE, "doorbells: this Windows has no WHvRegisterPartitionDoorbellEvent (Windows 10 2004 or later): every notify exits to vslop");
+        else doorbell_platform_note("none (no WHvRegisterPartitionDoorbellEvent in this Windows)");
+    }
     if (!doorbell_count()) return;
     wdb_ev[0] = CreateEventW(NULL, FALSE, FALSE, NULL);
     HANDLE th = wdb_ev[0] ? CreateThread(NULL, 0, wdb_thread, NULL, 0, NULL) : NULL;

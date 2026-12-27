@@ -1835,3 +1835,18 @@ removed. KVM: `tests/test_disk_hotplug_linux.sh` (Alpine's ahci makes
 /dev/sdb, a write reaches the image, sdb goes at detach) passed on the
 first boot (2026-12-23); unit `tests/test_disk_hotplug.sh`. Never run on
 WHP; storahci (Windows guests) never tried.
+
+**Doorbells (virtio queue notifies without an exit, 0.7).**
+src/core/doorbell.c + each platform's thread: KVM ioeventfds, WHP
+doorbell events (WHvRegisterPartitionDoorbellEvent). On by default for
+virtio-blk and virtio-net since 2026-12-27; the thread looks for the next
+notify for 50 us before it sleeps (without that, KVM nested, 4 KB reads at
+queue depth 1 took 31 us instead of 11 through the exit), and on Linux a
+device's kick() from it now wakes CPU 0. KVM (nested, vslbench64 disk
+tests on a tmpfs image): 4 KB read at QD1 11.3 -> 7.0 us, one notify write
+10.3 -> 6.9 us; `test_virtio_blk_linux.sh`, `test_virtio_rng_linux.sh`
+(`VSLOP_DEBUG=doorbells`), `test_net_ip6_linux.sh` pass; unit
+`tests/test_doorbell.sh` (+ TSan). **Never run on WHP**: the owner's
+0.6.4 test build had none (off by default then), so its disk_doorbell
+and net_doorbell rows were ordinary exits. `VSLOP_DEBUG=dbstat` says how
+many are armed and counts doorbells against exits.

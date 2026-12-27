@@ -153,7 +153,7 @@ static void crash(const char *fmt, ...)
                         "  snapshot save, reset, poweroff) and the window stay up (-on-crash exit: end instead)\n", b);
     ctl_plat_kick(1);
 }
-void kick(void) { }  /* single-threaded: nothing to wake */
+/* kick(): defined after the doorbells (it wakes CPU 0 only for their thread) */
 
 /* ------------------------------------------------------- host services */
 uint64_t host_ns(void)
@@ -2093,7 +2093,9 @@ static void boot_setup(void)
  * start: none armed. */
 static int kdb_efd[DOORBELL_MAX];
 static int kdb_wake_fd = -1;
+static __thread int kdb_self;   /* this is the doorbell thread */
 static int kdb_any_len;
+static int kdb_have;     /* KVM has ioeventfds: the doorbell platform is set */
 static int kdb_sealed;   /* the thread's set of eventfds is fixed: no more slots */
 static int kdb_nofast(void)
 {
@@ -2147,30 +2149,52 @@ static void *kdb_thread(void *arg)
     sigaddset(&ss, SIGALRM);
     sigaddset(&ss, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* CPU 0's timer and the CPUs' stop signal are not ours */
+    kdb_self = 1;
     int n = doorbell_count();
+    uint64_t spin = doorbell_spin_ns(), until = 0;
     struct pollfd p[DOORBELL_MAX + 1];
     p[0].fd = kdb_wake_fd; p[0].events = POLLIN;
     for (int i = 0; i < n; i++) { p[i + 1].fd = kdb_efd[i]; p[i + 1].events = POLLIN; }
     while (!g_quit) {
-        if (poll(p, (nfds_t)n + 1, -1) < 0) {
+        /* asleep, or looking without sleeping until `until` (doorbell.h: the spin) */
+        int r = poll(p, (nfds_t)n + 1, until ? 0 : -1);
+        if (r < 0) {
             if (errno == EINTR) continue;
             vlog(LOG_WARN, "doorbells: poll: %s; queue notifies exit to vslop again", strerror(errno));
             doorbell_shutdown();
             break;
+        }
+        if (!r) {   /* nothing yet: spin on, or sleep */
+            if (host_ns() >= until) until = 0;
+            else __builtin_ia32_pause();
+            continue;
         }
         uint64_t v;
         if (p[0].revents & POLLIN) { if (read(kdb_wake_fd, &v, sizeof v) < 0) { /* drained already */ } }
         for (int i = 0; i < n; i++)
             if ((p[i + 1].revents & POLLIN) && kdb_pending(i)) doorbell_signal(i);
         doorbell_run();
+        until = spin ? host_ns() + spin : 0;
     }
     return NULL;
 }
 static const DoorbellPlat kdb_plat = { kdb_create, kdb_arm, kdb_disarm, kdb_pending, kdb_wake };
+/* A device wants CPU 0 in machine_poll() soon (work left for the poll).
+ * On CPU threads that comes anyway: the exit being handled ends with CPU
+ * 0's loop, or its timer within milliseconds. The doorbell thread's
+ * notifications have no exit behind them: without the signal a device
+ * that continues from the poll (virtio-net's transmit, virtio-blk past
+ * its budget, virtio-rng) waited for CPU 0's next timer. */
+void kick(void)
+{
+    if (kdb_self && main_th_set) pthread_kill(main_th, SIGALRM);
+}
 /* threads_setup(): the thread, once the devices have taken their slots. */
 static void kdb_start(void)
 {
     kdb_sealed = 1;
+    doorbell_platform_note(!kdb_have ? "none (this KVM has no ioeventfd)"
+                           : kdb_any_len ? "KVM ioeventfd (any write size)" : "KVM ioeventfd (2-byte writes)");
     if (!doorbell_count()) return;
     pthread_t th;
     kdb_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -2191,6 +2215,7 @@ static void kvm_open(void)
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
     if (ioctl(kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD) > 0) {
         kdb_any_len = ioctl(kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD_ANY_LENGTH) > 0;
+        kdb_have = 1;
         doorbell_platform(&kdb_plat);   /* before the devices register */
     }
 }

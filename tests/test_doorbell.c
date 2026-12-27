@@ -204,13 +204,23 @@ static void test_same_path(void)
     mmio_write(bar + 0x16, 2, 1);
     mmio_write(bar + 0x1C, 2, 1);
     mmio_write(bar + 0x14, 1, 0x0F);
+    uint64_t db0, tr0, db1, tr1;
+    LOCK(); doorbell_counts(slot, &db0, &tr0); UNLOCK();
     doorbell_signal(slot);
     doorbell_run();
     CHECK(r16(USED + 2) == 1, "the doorbell ran the queue's handler (used %u)", r16(USED + 2));
+    LOCK(); doorbell_counts(slot, &db1, &tr1); UNLOCK();
+    CHECK(db1 == db0 + 1 && tr1 == tr0, "dbstat: counted as a doorbell (%llu -> %llu, exits %llu -> %llu)",
+          (unsigned long long)db0, (unsigned long long)db1, (unsigned long long)tr0, (unsigned long long)tr1);
     uint16_t two = 2;
     g_put(AVAIL + 2, &two, 2);
     mmio_write(bar + 0x1804, 2, 1);   /* the same notify as a register write (an exit) */
     CHECK(r16(USED + 2) == 2, "the register write still works (used %u)", r16(USED + 2));
+    LOCK(); doorbell_counts(slot, &db0, &tr0); UNLOCK();
+    CHECK(db0 == db1 && tr0 == tr1 + 1, "dbstat: the register write counted as an exit (%llu, %llu)",
+          (unsigned long long)db0, (unsigned long long)tr0);
+    doorbell_counts(-1, &db0, &tr0);
+    CHECK(!db0 && !tr0, "no counts for a slot that does not exist");
     mmio_write(bar + 0x14, 1, 0);     /* reset */
 }
 

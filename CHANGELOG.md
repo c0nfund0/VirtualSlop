@@ -63,6 +63,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute. `vslop set` does the same.
 
 ### Changed
+- virtio-blk and virtio-net queue notifies are doorbells by default (KVM
+  ioeventfd, WHP doorbell events): the guest's write no longer stops its
+  CPU, and vslop's doorbell thread keeps looking for the next notify for
+  50 us before it sleeps. Under KVM (nested) a 4 KB read at queue depth
+  1 went from 11.3 to 7.0 us (88k to 143k IOPS) and one notify write from
+  10.3 to 6.9 us. `VSLOP_DEBUG=dboff` turns them off, `VSLOP_DEBUG=dbstat`
+  counts them (docs/USAGE.md "Doorbells").
 - The VM window's title carries the version of vslop that runs it
   (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
   screen viewer for a VM that runs as a service.
@@ -73,6 +80,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-m needs a value after it`, `-timeout is an option of vslop's Linux
   build only`), and a command line with nothing to boot says so.
   `vslop -help` prints the help.
+- Linux: a device that leaves work for CPU 0's poll from vslop's doorbell
+  thread (virtio-net's transmit, virtio-rng) now wakes CPU 0; it waited
+  for CPU 0's timer before, which stalled a network connection.
 - A paused machine no longer wakes its CPU threads every 2 ms: they
   sleep until resume, a control-port request, the debugger or quitting
   wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
