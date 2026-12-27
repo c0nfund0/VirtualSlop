@@ -830,6 +830,9 @@ void kmain(struct bootinfo *in)
     kprintf("hypervisor bit %d, leaf 40000000h \"%s\"; PM timer %s, HPET %s, IOAPIC %s\n", b_hv_bit(), hv,
             pm_port ? "yes" : "no", hpet ? "yes" : "no", ioapic_base ? "yes" : "no");
 
+#ifdef B64_MONITOR
+    run_lost_monitor();
+#endif
     b_run_common();
     run_vm_tests();
     b_run_smp();

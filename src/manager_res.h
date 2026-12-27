@@ -89,7 +89,7 @@
 #define IDC_DBG_EXITS   1287   /* Debug: exits (exit times by kind, every 5 s) */
 #define IDC_DBG_VPCOUNT 1288   /* Debug: vpcount (the hypervisor's counters per CPU) */
 #define IDC_DBG_GPUFLUSH 1289  /* Debug: gpuflush (3D frames to the window: count, delay) */
-#define IDC_DBG_BOOT    1290   /* Debug: boot (where a boot spends its time until the OS runs) */
+#define IDC_DBG_BOOT    1292   /* Debug: boot (where a boot spends its time until the OS runs) */
 #define IDC_EXTRA       1226
 #define IDC_VGA         1227
 #define IDC_GPU3D       1246   /* "3D acceleration": gpu3d = on */
@@ -113,6 +113,8 @@
 #define IDC_RTC_LOCAL   1244   /* System: rtc = local */
 #define IDC_HYPERV      1245   /* System: hyperv = on (or the list vm.cfg had) */
 #define IDC_X2APIC      1248   /* System: x2APIC, on by default; unticked: x2apic = off */
+#define IDC_PRIORITY    1290   /* System: priority = normal|above|highest|mmcss|high (Automatic: no line) */
+#define IDC_CPULIMIT    1291   /* System: cpu-limit = 1..100 (empty: no line) */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251

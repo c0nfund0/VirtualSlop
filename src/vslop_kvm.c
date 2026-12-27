@@ -73,6 +73,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "core/cpu_hyperv.h"   /* -hyperv */
+#include "core/cpu_prio.h"     /* -priority: Windows only */
 #include "core/doorbell.h"     /* queue notifies through ioeventfd */
 #include "core/exit_stats.h"   /* VSLOP_DEBUG=exits */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
@@ -883,6 +884,7 @@ static void ap_stop(int i)
     ApCpu *a = &aps[i];
     a->stop = 1;
     pthread_kill(a->th, SIGUSR1);   /* out of KVM_RUN */
+    ctl_park_wake();                /* or out of its parked wait */
     pthread_join(a->th, NULL);
     munmap(a->run, run_size);
     close(a->fd);
@@ -2563,6 +2565,10 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &kvm_plat);   /* vslop-manager's import */
     int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
     if (rc >= 0) return rc;
+    if (g_cpu_prio_given && g_cpu_prio != PRIO_NORMAL)   /* no new system calls for it (the seccomp list stays) */
+        vlog(LOG_NOTE, "-priority %s is Windows only: the guest CPUs' threads stay at normal priority", cpu_prio_name(g_cpu_prio));
+    if (g_cpu_limit)
+        vlog(LOG_NOTE, "-cpu-limit %d is Windows only: no limit is set", g_cpu_limit);
     boot_setup();
     kvm_open();
     display_setup();

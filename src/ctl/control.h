@@ -162,6 +162,14 @@ void ctl_service(void);
 int ctl_park_step(int cpu, int go);
 void ctl_cpu0_point(void (*idle)(void));
 void ctl_ap_point(int cpu, volatile atom_t *stop);
+/* Parked CPUs sleep on an event (control.c "Waiting parked"). Whoever
+ * changes what a parked CPU looks at - a hold ending, work for it, g_quit,
+ * g_reset while crashed, a CPU's stop flag - calls ctl_park_wake() after
+ * the change; any thread, lock held or not. A missed call costs latency
+ * (CTL_PARK_WAIT_MS), never a hang. */
+#define CTL_PARK_WAIT_MS 100         /* longest sleep of a parked CPU between looks */
+void ctl_park_wake(void);
+int ctl_all_parked(void);            /* 1 = every CPU sits at its stopping point */
 
 /* ---------------------------------------------------------- key names
  * Scan code set 1 (what the PS/2 path and usb_kbd_scan() take), E0 prefix
