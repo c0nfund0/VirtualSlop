@@ -14,6 +14,16 @@
  * "b" switches the clear colour between blue and black (part of every
  * frame's clear, no state; prints GPU3D-BLUE 0/1), "q" quits.
  *
+ * "gpu3d_guest query" (tests/test_gpu3d_query_linux.sh) instead waits for
+ * a query's result as Mesa's virgl driver does (virgl_get_query_result()
+ * with wait): END_QUERY and GET_QUERY_RESULT in a fenced stream, then
+ * TRANSFER_FROM_HOST + WAIT of the query buffer until the host has written
+ * VIRGL_QUERY_STATE_DONE into it. GNOME's compositor waits so for its
+ * frame timings; before vslop checked the renderer's queries, the guest
+ * looped there for ever (2026-12-27, WHP: the desktop froze before the
+ * login screen, thousands of transfers a second). Prints GPU3D-QUERY-DONE
+ * N (transfers it took) or GPU3D-QUERY-STUCK after 5 s.
+ *
  * Built static (cc -static) into the test's initramfs. The guest's own
  * test program: it prints what failed and exits non-zero.
  */
@@ -24,6 +34,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
@@ -62,7 +74,63 @@ static void submit(const VScene *s)
     io(DRM_IOCTL_VIRTGPU_WAIT, &wt, "WAIT");
 }
 
-int main(void)
+/* Mesa's wait for a query result (see the top). Each object id and
+ * resource as Mesa's driver makes them: the buffer VIRGL_BIND_CUSTOM (in
+ * host memory, the result written into its backing). */
+static int query_test(uint32_t rt, uint32_t vb, uint32_t tex, uint32_t W, uint32_t H)
+{
+    uint32_t qbo, qres = res_make(0, 64, 1u << 17, 16, 1, 16, &qbo);
+    struct drm_virtgpu_map mp;
+    memset(&mp, 0, sizeof mp);
+    mp.handle = qbo;
+    io(DRM_IOCTL_VIRTGPU_MAP, &mp, "MAP");
+    volatile uint32_t *st = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)mp.offset);
+    if (st == MAP_FAILED) die("mmap of the query buffer");
+    static VScene s;
+    for (int round = 0; round < 3; round++) {
+        st[0] = 2;                                              /* VIRGL_QUERY_STATE_WAIT_HOST */
+        s.n = 0;
+        if (!round) {
+            vs_state(&s, rt, vb, tex, W, H);
+            vs_constant(&s, 1, 0.5f);
+            vs_put(&s, VH(1, 9, 4)); vs_put(&s, 10); vs_put(&s, 0); vs_put(&s, 0); vs_put(&s, qres);   /* occlusion query 10 */
+        } else vs_sub(&s);
+        vs_put(&s, VH(19, 0, 1)); vs_put(&s, 10);              /* BEGIN_QUERY */
+        vs_clear_draw(&s, 1);
+        vs_put(&s, VH(20, 0, 1)); vs_put(&s, 10);              /* END_QUERY */
+        vs_put(&s, VH(21, 0, 2)); vs_put(&s, 10); vs_put(&s, 0);   /* GET_QUERY_RESULT, no wait: "start polling now" */
+        uint32_t hb[4] = { bos[0], bos[1], bos[2], qbo };
+        struct drm_virtgpu_execbuffer e;
+        memset(&e, 0, sizeof e);
+        e.size = s.n * 4; e.command = (uintptr_t)s.w; e.bo_handles = (uintptr_t)hb; e.num_bo_handles = 4;
+        e.fence_fd = -1;
+        io(DRM_IOCTL_VIRTGPU_EXECBUFFER, &e, "EXECBUFFER");
+        struct timespec t0, t;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        unsigned n = 0;
+        for (;;) {
+            struct drm_virtgpu_3d_wait wt;
+            memset(&wt, 0, sizeof wt);
+            wt.handle = qbo;
+            io(DRM_IOCTL_VIRTGPU_WAIT, &wt, "WAIT");
+            if (st[0] == 1) break;                              /* VIRGL_QUERY_STATE_DONE */
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            if (t.tv_sec - t0.tv_sec >= 5) {
+                printf("GPU3D-QUERY-STUCK round %d after %u transfers (state %u)\n", round, n, st[0]);
+                return 1;
+            }
+            struct drm_virtgpu_3d_transfer_from_host tf;   /* pipe_buffer_map(PIPE_MAP_READ) */
+            memset(&tf, 0, sizeof tf);
+            tf.bo_handle = qbo; tf.box.w = 16; tf.box.h = 1; tf.box.d = 1;
+            io(DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &tf, "TRANSFER_FROM_HOST");
+            n++;
+        }
+        printf("GPU3D-QUERY-DONE round %d %u transfers, %u samples\n", round, n, st[2]);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
@@ -92,6 +160,11 @@ int main(void)
     uint32_t rt = res_make(2, 2, 2 | 8 | 1u << 7 | 1u << 18, W, H, W * H * 4, &bos[0]);
     uint32_t vb = res_make(0, 64, 1u << 4, 128, 1, 128, &bos[1]);
     uint32_t tex = res_make(2, 67, 8, 4, 4, 64, &bos[2]);
+    if (argc > 1 && !strcmp(argv[1], "query")) {
+        int rc = query_test(rt, vb, tex, W, H);
+        printf("GPU3D-DONE\n");
+        return rc;
+    }
     static VScene s;
     s.n = 0;
     vs_state(&s, rt, vb, tex, W, H);
