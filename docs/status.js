@@ -19,8 +19,8 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-25",
-  release: "0.6.3",
+  lastUpdated: "2026-12-27",
+  release: "0.6.4",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
   statuses: {
@@ -105,23 +105,21 @@ window.VSLOP_STATUS = {
 
   /* ---- known issues: short, with the workaround ---- */
   issues: [
-    { title: "Firefox shows no text with `-gpu3d on`", note: "Firefox's GPU renderer (WebRender) draws no text in a 3D guest. In about:config set `gfx.text.subpixel-position.force-disabled = true`, or `gfx.webrender.software = true`. A fix is planned for 0.7.0." },
     { title: "Not a boundary for hostile guests yet", note: "vslop has had AI-run security reviews and is fuzzed, but no independent human audit. Do not use it to contain malware." },
     { title: "Programs not code-signed", note: "Windows SmartScreen may warn on the first start (\"More info\", \"Run anyway\"). Signing is planned for 0.8.0." }
   ],
 
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
-    { version: "0.6.5", title: "Faster UEFI start", items: [
-      "The UEFI variable store read as memory, so the firmware no longer stops for each read (on Linux/KVM its start went from 3.3 s to 0.8 s)"
+    { version: "0.6.5", title: "Snapshots on Windows, faster UEFI start", items: [
+      "Snapshots of Windows guests that keep the clock (TSC) and the TPM's state, also with Hyper-V enlightenments on (`-hyperv`) and while the guest runs its own hypervisor",
+      "The TPM's state encrypted for the Windows user (DPAPI), optional",
+      "The UEFI variable store read as memory, so the firmware no longer stops for each read (on Linux/KVM its start went from 3.3 s to 0.8 s)",
+      "Disk and TPM fixes: AHCI flushes no longer hold the guest, TPM state writes no longer stall a Windows login"
     ]},
     { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
       "Import OVA/OVF appliances",
-      "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
-      "Snapshots with nested virtualization while the guest runs its own hypervisor (KVM, WSL2, Hyper-V)",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
-      "The TPM's state encrypted for the Windows user (DPAPI), optional",
-      "Firefox's missing text with `-gpu3d on`: the fix checked on Windows",
       "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},
     { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [

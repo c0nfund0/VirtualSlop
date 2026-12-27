@@ -325,4 +325,121 @@ static inline uint32_t hv_from_cpuid(uint32_t c3a, uint32_t c3d, uint32_t c4a)
     return m;
 }
 
+/* ------------------------------------------------ snapshots (format 6)
+ * The synthetic MSRs a snapshot keeps per CPU, in restore order, each with
+ * the feature that brings it (0: every -hyperv partition has it). The
+ * guest OS id goes before the hypercall page (KVM ignores the hypercall MSR
+ * until the guest OS id is set), the SynIC's control and pages before its
+ * SINTs, the synthetic timers last (each config before its count: a count
+ * written with the timer on starts it). Not kept: VP_INDEX (vslop's, set at
+ * start), SVERSION, the frequencies and TIME_REF_COUNT (read-only), EOM
+ * (write-only), the APIC MSRs (the local APIC's own state), GUEST_IDLE.
+ * WHP has no registers for the synthetic timers; there the timers are one
+ * block of the hypervisor's (WHvVirtualProcessorStateTypeSynicTimerState). */
+typedef struct { uint32_t idx, feat; } HvSnapMsr;
+#define HVM_GUEST_OS_ID   0x40000000u
+#define HVM_HYPERCALL     0x40000001u
+#define HVM_VP_RUNTIME    0x40000010u
+#define HVM_REFERENCE_TSC 0x40000021u
+#define HVM_VP_ASSIST     0x40000073u
+#define HVM_SCONTROL      0x40000080u
+#define HVM_SIEFP         0x40000082u
+#define HVM_SIMP          0x40000083u
+#define HVM_SINT0         0x40000090u   /* .. SINT15 0x4000009F */
+#define HVM_STIMER0_CONFIG 0x400000B0u  /* CONFIG, COUNT pairs to STIMER3_COUNT 0x400000B7 */
+static const HvSnapMsr HV_SNAP_MSRS[] = {
+    { HVM_GUEST_OS_ID, 0 }, { HVM_HYPERCALL, 0 },
+    { HVM_REFERENCE_TSC, HVF_TIME }, { HVM_VP_RUNTIME, HVF_RUNTIME }, { HVM_VP_ASSIST, HVF_VAPIC },
+    { HVM_SCONTROL, HVF_SYNIC }, { HVM_SIEFP, HVF_SYNIC }, { HVM_SIMP, HVF_SYNIC },
+    { HVM_SINT0 + 0, HVF_SYNIC }, { HVM_SINT0 + 1, HVF_SYNIC }, { HVM_SINT0 + 2, HVF_SYNIC }, { HVM_SINT0 + 3, HVF_SYNIC },
+    { HVM_SINT0 + 4, HVF_SYNIC }, { HVM_SINT0 + 5, HVF_SYNIC }, { HVM_SINT0 + 6, HVF_SYNIC }, { HVM_SINT0 + 7, HVF_SYNIC },
+    { HVM_SINT0 + 8, HVF_SYNIC }, { HVM_SINT0 + 9, HVF_SYNIC }, { HVM_SINT0 + 10, HVF_SYNIC }, { HVM_SINT0 + 11, HVF_SYNIC },
+    { HVM_SINT0 + 12, HVF_SYNIC }, { HVM_SINT0 + 13, HVF_SYNIC }, { HVM_SINT0 + 14, HVF_SYNIC }, { HVM_SINT0 + 15, HVF_SYNIC },
+    { HVM_STIMER0_CONFIG + 0, HVF_STIMER }, { HVM_STIMER0_CONFIG + 1, HVF_STIMER },
+    { HVM_STIMER0_CONFIG + 2, HVF_STIMER }, { HVM_STIMER0_CONFIG + 3, HVF_STIMER },
+    { HVM_STIMER0_CONFIG + 4, HVF_STIMER }, { HVM_STIMER0_CONFIG + 5, HVF_STIMER },
+    { HVM_STIMER0_CONFIG + 6, HVF_STIMER }, { HVM_STIMER0_CONFIG + 7, HVF_STIMER },
+};
+#define HV_SNAP_NMSRS ((int)(sizeof HV_SNAP_MSRS / sizeof HV_SNAP_MSRS[0]))
+
+/* An MSR from HV_SNAP_MSRS that a partition with these features has. */
+static inline int hv_snap_msr_known(uint32_t idx, uint32_t feats)
+{
+    if (!feats) return 0;
+    for (int i = 0; i < HV_SNAP_NMSRS; i++)
+        if (HV_SNAP_MSRS[i].idx == idx) return !HV_SNAP_MSRS[i].feat || (feats & HV_SNAP_MSRS[i].feat) != 0;
+    return 0;
+}
+
+/* A value from a snapshot file (untrusted) is one the guest itself could
+ * have written to that MSR (Hyper-V TLFS: "Hypercall page", "Partition
+ * reference TSC", "SynIC MSRs", "Synthetic timer MSRs", "VP assist page";
+ * the same reserved bits KVM's kvm_hv_set_msr() refuses for a guest), on a
+ * partition with these features. Page MSRs: enable (and, for the hypercall
+ * page, locked) bits, reserved bits 11:1 zero, a page below 2^52. 1 = ok. */
+#define HV_PAGE_MSR_OK(v, low) (((v) & 0xFFEull & ~(uint64_t)(low)) == 0 && ((v) >> 52) == 0)
+static inline int hv_snap_msr_ok(uint32_t idx, uint64_t v, uint32_t feats)
+{
+    if (!hv_snap_msr_known(idx, feats)) return 0;
+    switch (idx) {
+    case HVM_GUEST_OS_ID: case HVM_VP_RUNTIME: return 1;
+    case HVM_HYPERCALL: return HV_PAGE_MSR_OK(v, 0x2);   /* bit 1: locked */
+    case HVM_REFERENCE_TSC: case HVM_VP_ASSIST: case HVM_SIEFP: case HVM_SIMP: return HV_PAGE_MSR_OK(v, 0);
+    case HVM_SCONTROL: return (v & ~1ull) == 0;
+    default: break;
+    }
+    if (idx >= HVM_SINT0 && idx < HVM_SINT0 + 16) {
+        /* vector 7:0, masked 16, auto-EOI 17, polling 18; an unmasked SINT
+         * needs a vector of 16 or more (TLFS "SINTx registers") */
+        if (v & ~0x700FFull) return 0;
+        return (v & (1ull << 16)) || (v & 0xFF) >= 16;
+    }
+    if (idx >= HVM_STIMER0_CONFIG && idx < HVM_STIMER0_CONFIG + 8) {
+        if ((idx - HVM_STIMER0_CONFIG) & 1) return 1;   /* a count: any */
+        /* enable 0, periodic 1, lazy 2, auto-enable 3, APIC vector 11:4,
+         * direct mode 12, SINTx 19:16; direct mode needs stimer-direct */
+        if (v & ~0xF1FFFull) return 0;
+        return !(v & (1ull << 12)) || (feats & HVF_STIMER_DIRECT);
+    }
+    return 0;
+}
+
+/* The per-CPU blocks of the hypervisor's own a WHP snapshot keeps (KVM
+ * keeps the SynIC's pages in guest RAM and the timers in the MSRs above):
+ * the SynIC message page and event flag page (4 KB each: 16 SINTs x 256
+ * bytes), the synthetic timers' state. Each at most HV_SNAP_BLOB_MAX. */
+enum { HV_BLOB_MSG_PAGE, HV_BLOB_EVENT_PAGE, HV_BLOB_TIMERS, HV_NBLOBS };
+#define HV_SNAP_BLOB_MAX 4096u
+/* 1 = a block of n bytes is one this partition could have: the pages
+ * exactly 4 KB and only with synic, the timers only with stimer. */
+static inline int hv_snap_blob_ok(int which, uint32_t n, uint32_t feats)
+{
+    if (!n) return 1;
+    if (n > HV_SNAP_BLOB_MAX) return 0;
+    if (which == HV_BLOB_TIMERS) return (feats & HVF_STIMER) != 0;
+    return (which == HV_BLOB_MSG_PAGE || which == HV_BLOB_EVENT_PAGE) && n == HV_SNAP_BLOB_MAX && (feats & HVF_SYNIC);
+}
+
+/* After a load sets the partition's reference time (want, 100 ns units),
+ * the CPUs' TSCs are written. Whether the hypervisor's reference time
+ * then moves with a TSC write is not documented: the TLFS defines it
+ * through the TSC (reference TSC page: ReferenceTime = ((VirtualTsc *
+ * TscScale) >> 64) + TscOffset), and a fresh partition's TSC that jumps
+ * from 0 to the saved value would carry the reference time that far
+ * ahead (T22-21). now: the reference time read back, elapsed: the host's
+ * time since want was set (100 ns units). Kept: now from want to
+ * elapsed + HV_REF_SLACK past it (the time stood still - a partition
+ * whose CPUs have not run since - or ran on with the host). Anything
+ * else moved with something written meanwhile: 1, and *fix is the value
+ * to set again (want, plus the host's time since: never behind what a
+ * running time would show). Modulo 2^64, as the counter is. */
+#define HV_REF_SLACK 100000ull   /* 10 ms */
+static inline int hv_ref_moved(uint64_t want, uint64_t now, uint64_t elapsed, uint64_t *fix)
+{
+    uint64_t lim = elapsed > ~0ull - HV_REF_SLACK ? ~0ull : elapsed + HV_REF_SLACK;
+    if (now - want <= lim) return 0;
+    *fix = want + elapsed;
+    return 1;
+}
+
 #endif /* VSLOP_CORE_CPU_HYPERV_H */

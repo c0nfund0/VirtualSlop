@@ -19,6 +19,10 @@ typedef struct {
     uint64_t fid[2], fsize; int fid_ok;
     int drive;         /* cd, tools_cd: the machine has this CD drive (it stays when its disc is taken out) */
     unsigned media_gen;   /* cd, tools_cd: +1 at each change of disc (cd_media_swap()); ATAPI's unit attention */
+    int wt;            /* the guest turned the disk's write cache off (ATA SET FEATURES 82h): every write is
+                        * flushed. Cleared when the controller attaches the disk at reset; not in snapshots */
+    int unlocked_io;   /* device lock: a device thread is using this disk without the lock (the AHCI
+                        * worker's flush, dev_ahci.c ahci_flush()); disk_reopen() waits for it */
 } Disk;
 extern Disk hd, fd_user, fd, cd;
 extern Disk tools_cd;

@@ -170,6 +170,50 @@ static int ahci_yield(int pi)
     return ahci.gen[pi] != g;
 }
 
+/* The host flush of port pi's disk k, for FLUSH CACHE (EXT) and an NCQ
+ * write with FUA. It takes milliseconds, hundreds of them on a busy host
+ * drive (KVM, a Linux guest's fsyncs: 5.5 ms on average, 231 ms at most):
+ * run inline it held the guest's CPU in its PxCI write that long - Linux's
+ * blk_mq_requeue_work "hogged CPU for >10000us" - and under the device
+ * lock every other CPU's device access waited too. So ahci_exec() hands
+ * these commands to the worker, which flushes with the lock let go. While
+ * it does, flushing[pi] is set and the command stays in PxCI with
+ * wk_port[pi] set: disk detach (ahci_hotplug()), snapshot save
+ * (snap_dev_check()) and load (ahci_quiesce()) refuse or wait, and
+ * disk_reopen() leaves k alone (k->unlocked_io), so k and its handles stay
+ * as they are; another CPU's I/O on other disks goes on meanwhile. A
+ * host flush and a write on the same handle from two threads are safe on
+ * both hosts (FlushFileBuffers, fdatasync). Inline (no worker thread) it
+ * runs under the lock as before. 1 = done, 0 = failed (reported as
+ * ata_flush() does), -1 = the port was reset meanwhile: drop the command. */
+static int ahci_flush(int pi, Disk *k)
+{
+    if (!ahci.on_worker) return ata_flush(k);
+    unsigned g = ahci.gen[pi];
+    ahci.flushing[pi] = 1;
+    k->unlocked_io++;
+    ahci.on_worker = 0;
+    ahci.wk_flushes++;
+    UNLOCK();
+    host_io_error();                          /* (per thread) */
+    int ok = disk_flush(k);
+    int e = ok ? HOST_IO_OK : host_io_error();
+    LOCK();
+    ahci.on_worker = 1;
+    k->unlocked_io--;
+    ahci.flushing[pi] = 0;
+    if (ahci.gen[pi] != g) return -1;
+    if (!ok && e != HOST_IO_OK) disk_guard_failed(k, e, 0);
+    return ok;
+}
+/* A command whose answer waits for a host flush (ahci_flush()): FLUSH
+ * CACHE (EXT), or an NCQ write with FUA (device bit 7). fis: the copy. */
+static int ahci_is_flush(const AtaDev *d, const uint8_t *fis)
+{
+    if (fis[0] != 0x27 || !(fis[1] & 0x80) || !d->disk || d->atapi) return 0;
+    return fis[2] == 0xE7 || fis[2] == 0xEA || (fis[2] == 0x61 && (fis[7] & 0x80));
+}
+
 /* ---------------------------------------------------------------- PRDT
  * Each entry: data base address (64-bit), and in dword 3 the byte count
  * minus one (bits 21:0) and an interrupt-on-completion flag (ignored). */
@@ -330,6 +374,11 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     if (lba + cnt <= d->disk->nsec && !(wr && d->disk->ro)) m = ahci_xfer(pi, t, prdtl, d->disk, lba, cnt, wr);
     if (m == AHCI_XFER_GONE) return 3;                            /* the port was reset meanwhile */
     if (m == AHCI_XFER_HELD) { p->ci |= 1u << slot; return 2; }   /* run again by ahci_retry() */
+    if (m >= 0 && wr && (fis[7] & 0x80)) {   /* FUA: on the disk before "done" */
+        int f = ahci_flush(pi, d->disk);
+        if (f < 0) return 3;
+        if (!f) m = -1;
+    }
     if (m < 0) {
         if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s lba %llX count %u FAILED (prdtl %d)\n", (int)(p - ahci.p),
                                 wr ? "write" : "read", (unsigned long long)lba, (unsigned)cnt, prdtl);
@@ -381,7 +430,7 @@ static int ahci_exec(AhciPort *p, int slot)
     if (ahci.wk_evt && !ahci.on_worker) {     /* inline: within this write's share, else the worker's */
         uint64_t want = ahci_prdt_size(t, prdtl);
         if (want > AHCI_MAXXFER) want = AHCI_MAXXFER;
-        if (want > ahci.inline_left) return 4;
+        if (want > ahci.inline_left || ahci_is_flush(d, t)) return 4;   /* a flush: never in the CPU's exit */
         ahci.inline_left -= want;
     }
     memset(h + 4, 0, 4);                      /* PRDBC: bytes transferred */
@@ -400,7 +449,11 @@ static int ahci_exec(AhciPort *p, int slot)
     if (!d->atapi && (cmd == 0x60 || cmd == 0x61)) return ahci_ncq(p, slot, fis, t, prdtl, h);
 
     c->sel = 0; c->ctl = 0x02; c->xfer = X_NONE; c->dma = DMA_NONE; c->bm_cmd = 0; c->rw = 0;
-    ata_command(c, cmd);
+    if (!d->atapi && (cmd == 0xE7 || cmd == 0xEA)) {   /* FLUSH CACHE (EXT): ahci_flush(), not dev_ata.c's */
+        int f = ahci_flush(pi, d->disk);
+        if (f < 0) return 3;
+        if (f) ata_done(c, 1); else ata_abort(c, 0x04);
+    } else ata_command(c, cmd);
     if (c->xfer == X_PACKET) {                /* PACKET: the command is in the table */
         memcpy(c->buf, t + 0x40, 12);
         c->xfer = X_NONE;
@@ -685,13 +738,14 @@ static void ahci_pci_add(void)
         p->ch.irq = 0;
     }
     ahci.p[0].ch.d[0].disk = hd.present && hd_bus() == HD_BUS_AHCI ? &hd : NULL;
+    if (ahci.p[0].ch.d[0].disk) hd.wt = 0;   /* the write cache on again */
     if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[1].ch.d[0], &cd);
     if (tools_cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[2].ch.d[0], &tools_cd);   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) {   /* -drive's extras (disk/drives.h) */
         int atapi = 0;
         Disk *x = drive_at(HD_BUS_AHCI, i, &atapi);
         if (x && atapi) atapi_attach(&ahci.p[i].ch.d[0], x);
-        else if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = 0; }
+        else if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = 0; x->wt = 0; }
     }
     for (int i = 0; i < AHCI_PORTS; i++) {
         ahci.p[i].ch.d[0].mult = 16;
@@ -736,7 +790,7 @@ int ahci_hotplug(int port, Disk *d, char *why, size_t n)
         return 1;
     }
     if (!a->disk || a->atapi) return snprintf(why, n, "AHCI port %d has no disk", port), 0;
-    if (p->ci || p->sact || ahci.wk_port[port] || p->held)
+    if (p->ci || p->sact || ahci.wk_port[port] || p->held || ahci.flushing[port])
         return snprintf(why, n, "AHCI port %d has commands in flight; try again", port), 0;
     ahci.gen[port]++;
     memset(p->ch.d, 0, sizeof p->ch.d);
@@ -795,7 +849,7 @@ int ahci_quiesce(void)
         LOCK();
         int busy = ahci.on_worker;
         for (int i = 0; i < AHCI_PORTS && !busy; i++)
-            busy = ahci.wk_port[i] || ahci.p[i].ci || ahci.p[i].sact;
+            busy = ahci.wk_port[i] || ahci.p[i].ci || ahci.p[i].sact || ahci.flushing[i];
         UNLOCK();
         if (!busy) return 1;
         host_sleep_ms(10);

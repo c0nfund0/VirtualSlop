@@ -144,13 +144,13 @@ int disk_guard_failed(Disk *d, int k, int can_hold)
     const char *p = d->path ? d->path : "the disk image";
     host_free_space(p, vol, sizeof vol);
     if (!g_werror_stop || !can_hold) {
-        /* -werror report, or a write that cannot wait (INT 13h): the
+        /* -werror report, or a write that cannot wait (INT 13h, an ATA flush): the
          * guest's error; said on the console, the machine runs on */
         static unsigned told;
         if (++told <= 10 || !(told % 1000))
             fprintf(stderr, "vslop: %s writing %s: the guest gets a disk error (%s) [%u so far]%s\n",
                     k == HOST_IO_FULL ? "host disk full" : "host write error", p,
-                    !g_werror_stop ? "-werror report" : "the BIOS's INT 13h cannot wait", told,
+                    !g_werror_stop ? "-werror report" : "this request cannot wait", told,
                     k == HOST_IO_FULL ? "; free space on the host" : "");
         return 0;
     }

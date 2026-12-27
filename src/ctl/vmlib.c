@@ -876,6 +876,7 @@ static const struct { const char *key, *what; } vl_set_help[] = {
     { "usb", "on or off" }, { "nested", "on or off" }, { "kbd", "us or fi" },
     { "control", "PORT,token=SECRET (8 or more characters)" }, { "vnc", "[ADDR:]PORT[,password=FILE]" },
     { "uuid", "SMBIOS UUID xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
+    { "tpm-protect", "user (the TPM state encrypted for this Windows user, bound to uuid) or none" },
 };
 typedef struct { const char *key; FILE *f; int n; } VlSetShow;
 static int vl_set_show_one(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)

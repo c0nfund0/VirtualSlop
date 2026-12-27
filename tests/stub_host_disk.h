@@ -11,7 +11,12 @@
  * host_free_space() report that many bytes; stub_ioerr is what
  * host_io_error() reports next (the test's host_pwrite() sets it);
  * stub_flush_fail makes host_flush() fail as on a full drive, and
- * stub_flushes counts its calls (tests/test_nvme.c).
+ * stub_flushes counts its calls (tests/test_nvme.c). host_flush() may run
+ * on a device thread without the device lock (the AHCI worker,
+ * tests/test_ahci_worker.c): stub_flushes and stub_flush_fail are atomic
+ * there, and stub_ioerr is per thread, as host_io_error() is. While
+ * stub_flush_gate is set, host_flush() (POSIX) sets stub_flush_in and waits
+ * for the gate to open, at most 3 s (a host flush that takes long).
  */
 #ifndef VSLOP_TESTS_STUB_HOST_DISK_H
 #define VSLOP_TESTS_STUB_HOST_DISK_H
@@ -24,10 +29,13 @@
 #include <linux/falloc.h>
 #endif
 
-static int stub_ioerr;
+static __thread int stub_ioerr;   /* per thread, as the platforms' host_io_error() */
 static uint64_t stub_free = UINT64_MAX;   /* what host_free_space() says */
 static int stub_flush_fail;
 static unsigned stub_flushes;
+#ifndef _WIN32   /* the gate is POSIX's host_flush() only */
+static int stub_flush_gate, stub_flush_in;   /* atomic */
+#endif
 int host_io_error(void) { int e = stub_ioerr; stub_ioerr = HOST_IO_OK; return e; }
 /* which file: the inode on Linux (tests/test_disk_guard.c swaps files under a disk) */
 int host_file_id(HostFile f, uint64_t id[2])
@@ -61,15 +69,25 @@ int host_truncate(HostFile f, uint64_t size) { return ftruncate(f, (off_t)size) 
 int host_flush(HostFile f)
 {
     (void)f;
-    stub_flushes++;
-    if (stub_flush_fail) { stub_ioerr = HOST_IO_FULL; return 0; }
+    __atomic_add_fetch(&stub_flushes, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&stub_flush_gate, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&stub_flush_in, 1, __ATOMIC_SEQ_CST);
+        for (int i = 0; i < 3000 && __atomic_load_n(&stub_flush_gate, __ATOMIC_SEQ_CST); i++) usleep(1000);
+        __atomic_store_n(&stub_flush_in, 0, __ATOMIC_SEQ_CST);
+    }
+    if (__atomic_load_n(&stub_flush_fail, __ATOMIC_SEQ_CST)) { stub_ioerr = HOST_IO_FULL; return 0; }
     return 1;
 }
 #else
 int host_punch(HostFile f, uint64_t off, uint64_t n) { (void)f; (void)off; (void)n; return 0; }
 uint64_t host_alloc_size(HostFile f) { (void)f; return 0; }
 int host_truncate(HostFile f, uint64_t size) { (void)f; (void)size; return 0; }
-int host_flush(HostFile f) { (void)f; stub_flushes++; return !stub_flush_fail; }
+int host_flush(HostFile f)
+{
+    (void)f;
+    __atomic_add_fetch(&stub_flushes, 1, __ATOMIC_SEQ_CST);
+    return !__atomic_load_n(&stub_flush_fail, __ATOMIC_SEQ_CST);
+}
 #endif
 
 #endif /* VSLOP_TESTS_STUB_HOST_DISK_H */

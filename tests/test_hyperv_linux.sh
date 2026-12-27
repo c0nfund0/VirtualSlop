@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/core/cpu_hyperv.h src/core/options.c src/core/vslop_snap.c
+# covers: src/core/cpu_hyperv.h src/core/options.c src/core/vslop_snap.c src/core/snap_fmt.*
 # -hyperv with real guests on KVM (the WHP side is the bench's: see
 # docs/HYPERV_ENLIGHTENMENTS.md "Bench experiment"):
 #  1. Alpine's kernel with -hyperv: Linux says "Hypervisor detected:
@@ -11,8 +11,13 @@
 #  2. Refusals: an unknown feature, a list missing what a feature needs,
 #     -noapic with a feature that needs the APIC; -noapic -hyperv on starts
 #     with a note instead.
-#  3. "snapshot save" is refused while -hyperv is on (bootdemo, control
-#     port), and works without it.
+#  3. Snapshots (format 6): "snapshot check" says possible, save and load
+#     with -hyperv (bootdemo, control port), format 5 without it; a load
+#     refused when the -hyperv features differ (none, or another list);
+#     a Linux guest on Hyper-V's clock and synthetic timers, 2 CPUs, saved
+#     and loaded live (tests/test_snapshot_linux.sh) and into a vslop
+#     started afresh (tests/test_hyperv_snap_linux.py: its clock goes on
+#     from the saved time, the timers fire on every CPU).
 # Needs /dev/kvm; part 1 build/test-vmlinuz + build/test-initrd.gz
 # (tests/test_linux_boot.sh).
 set -e
@@ -70,25 +75,60 @@ refused "-noapic -hyperv vpindex,synic" 'synic and -noapic: that needs the APIC'
 set +e; timeout 20 build/vslop -hyperv off tests/bootdemo.img -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >$W/bare.log 2>&1; rc=$?; set -e
 [ $rc = 0 ] && ok "-hyperv off DISK: the disk stays a disk" || bad "-hyperv off DISK: exit $rc $(tail -2 $W/bare.log)"
 
-# 3. snapshot save refused with -hyperv
+# 3. snapshots with -hyperv (format 6)
 . tests/free_port.sh
-snaptry() {   # snaptry LOG NAME ARGS...: $r = the answer to "snapshot save"
-    log=$1; name=$2; shift 2
-    PORT=$(free_port); TOK=hyperv-$$-token
+TOK=hyperv-$$-token
+ctlrun() {   # ctlrun LOG "CMD;CMD..." ARGS...: bootdemo (16 MB: small files), paused; $r = each command's answer, one per line
+    log=$1; cmds=$2; shift 2
+    PORT=$(free_port)
     CTL="python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK"
-    timeout 60 build/vslop -fda tests/bootdemo.img -snapdir $W "$@" -control 127.0.0.1:$PORT,token=$TOK </dev/null >"$log" 2>&1 &
+    timeout 60 build/vslop -fda tests/bootdemo.img -m 16 -snapdir $W "$@" -control 127.0.0.1:$PORT,token=$TOK </dev/null >"$log" 2>&1 &
     pid=$!
     i=0; until $CTL text 2>/dev/null | grep -q 'vslop' || [ $i -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
     $CTL pause >/dev/null 2>&1 || true
-    r=$($CTL snapshot save $name 2>&1 || true)
+    r=$(echo "$cmds" | tr ';' '\n' | while read -r c; do $CTL $c 2>&1 || true; done)
     $CTL poweroff >/dev/null 2>&1 || true
     wait $pid 2>/dev/null || true
 }
-snaptry $W/snap-on.log hv.snap -hyperv
-echo "$r" | grep -q 'ERR snapshot save: Hyper-V enlightenments are on (-hyperv)' && [ ! -e $W/hv.snap ] &&
-    ok "-hyperv: snapshot save refused" || bad "-hyperv: snapshot save: $r"
-snaptry $W/snap-off.log plain.snap
-echo "$r" | grep -q '^OK snapshot saved' && [ -s $W/plain.snap ] && ok "no -hyperv: snapshot saved" || bad "no -hyperv: snapshot save: $r"
+fmt() { od -An -tu4 -j4 -N4 "$1" | tr -d ' '; }   # a snapshot file's format number
+ctlrun $W/snap-on.log "snapshot check;snapshot save hv.snap;snapshot load hv.snap" -hyperv
+echo "$r" | grep -q '^OK snapshot possible' && echo "$r" | grep -q '^OK snapshot saved' && echo "$r" | grep -q '^OK snapshot loaded' &&
+    [ "$(fmt $W/hv.snap)" = 6 ] && ok "-hyperv: snapshot check says possible; saved (format 6) and loaded" ||
+    bad "-hyperv: snapshot check/save/load: $r (format $(fmt $W/hv.snap 2>/dev/null))"
+ctlrun $W/snap-off.log "snapshot save plain.snap" -hyperv off
+echo "$r" | grep -q '^OK snapshot saved' && [ "$(fmt $W/plain.snap)" = 5 ] && ok "no -hyperv: snapshot saved as format 5 (older vslops load it)" ||
+    bad "no -hyperv: snapshot save: $r"
+ctlrun $W/ld1.log "snapshot load hv.snap"
+echo "$r" | grep -q 'ERR snapshot load: hv.snap: the snapshot was taken with Hyper-V enlightenments on' &&
+    ok "a -hyperv snapshot is refused without -hyperv" || bad "a -hyperv snapshot without -hyperv: $r"
+ctlrun $W/ld2.log "snapshot load plain.snap" -hyperv
+echo "$r" | grep -q 'ERR snapshot load: plain.snap: the snapshot was taken without Hyper-V enlightenments' &&
+    ok "a snapshot without -hyperv is refused with it" || bad "a plain snapshot with -hyperv: $r"
+ctlrun $W/ld3.log "snapshot load hv.snap" -hyperv relaxed,vpindex,time
+echo "$r" | grep -q "ERR snapshot load: .*the snapshot's Hyper-V enlightenments (-hyperv relaxed,vpindex,runtime" &&
+    ok "a different -hyperv list is refused, naming both" || bad "a different -hyperv list: $r"
+if [ -s build/test-vmlinuz ] && [ -s build/test-initrd.gz ]; then
+    # a running Linux on Hyper-V's clock and timers, 2 CPUs: saved, run on, loaded back twice (the
+    # Stage V test), then into a vslop started afresh
+    SNAP_OPTS="-smp 2 -hyperv" SNAP_AFTER='cat /sys/devices/system/clocksource/clocksource0/current_clocksource; grep HVS /proc/interrupts' \
+        SNAP_AFTER_RX='hyperv_clocksource_tsc_page.*HVS:' sh tests/test_snapshot_linux.sh >$W/live.log 2>&1 &&
+        ok "Linux -hyperv -smp 2: $(grep -a 'PASS' $W/live.log | cut -c1-110)" || { bad "Linux -hyperv -smp 2:"; tail -20 $W/live.log; }
+    D=$W/cold; mkdir -p $D
+    coldrun() {   # coldrun PHASE: a fresh vslop with -hyperv, the .py's PHASE against it
+        SP=$(free_port); CP=$(free_port)
+        timeout 120 build/vslop -kernel build/test-vmlinuz -initrd build/test-initrd.gz -smp 2 -m 256 -hyperv -append console=ttyS0 \
+            -serial tcp:127.0.0.1:$SP -control 127.0.0.1:$CP,token=$TOK -snapdir $D </dev/null >$D/$1-vslop.log 2>&1 &
+        vp=$!
+        python3 tests/test_hyperv_snap_linux.py $1 127.0.0.1:$SP 127.0.0.1:$CP $TOK $D/state >$D/$1.log 2>&1; rc=$?
+        kill $vp 2>/dev/null; wait $vp 2>/dev/null
+        return $rc
+    }
+    rm -f $D/s1
+    if coldrun save && sleep 3 && coldrun load; then ok "$(grep -a PASS $D/load.log | cut -c7-200)"
+    else bad "-hyperv across a cold start:"; tail -5 $D/save.log $D/load.log $D/load-vslop.log; fi
+    rm -f $D/s1
+fi
+rm -f $W/hv.snap $W/plain.snap
 
 [ $fails = 0 ] || { echo "test_hyperv_linux.sh: $fails FAILED"; exit 1; }
 echo "test_hyperv_linux.sh: PASS"

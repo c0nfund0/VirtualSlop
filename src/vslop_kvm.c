@@ -76,6 +76,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #include "core/cpu_prio.h"     /* -priority: Windows only */
 #include "core/doorbell.h"     /* queue notifies through ioeventfd */
 #include "core/exit_stats.h"   /* VSLOP_DEBUG=exits */
+#include "core/tsc_sync.h"     /* snapshots: every TSC as of the devices' moment */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
 #include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
@@ -153,7 +154,31 @@ static void crash(const char *fmt, ...)
                         "  snapshot save, reset, poweroff) and the window stay up (-on-crash exit: end instead)\n", b);
     ctl_plat_kick(1);
 }
-void kick(void) { }  /* single-threaded: nothing to wake */
+/* kick(): defined after the doorbells (it wakes CPU 0 only for their thread) */
+/* control.h: a snapshot's moment (control.c ctl_snap_moment()), host_ns().
+ * KVM keeps the CPUs' TSCs together itself - a TSC write within a second
+ * of another CPU's, at the value that one's would have by now, gets the
+ * same offset (the kernel's kvm_synchronize_tsc()) - but each read, and
+ * the first write, is as of its own CPU's turn; a load's moment is before
+ * the devices are set, and every section applied after it, so each TSC is
+ * moved by the time since the moment (core/tsc_sync.h), in the guest's TSC
+ * ticks (KVM_GET_TSC_KHZ): the TSCs stand where the devices' clocks do. */
+static int kioctl(int f, unsigned long req, void *arg);
+static volatile uint64_t kvm_tsc_ref_ns;   /* 0 = no moment; set before any CPU's turn (control.c) */
+void ctl_plat_snap_cpus(int begin, int load)
+{
+    (void)load;
+    uint64_t t = begin ? host_ns() : 0;
+    __atomic_store_n(&kvm_tsc_ref_ns, begin && !t ? 1 : t, __ATOMIC_SEQ_CST);
+}
+/* guest TSC ticks since the moment on CPU fd's TSC, 0 outside one */
+static uint64_t kvm_tsc_since(int fd)
+{
+    uint64_t ref = __atomic_load_n(&kvm_tsc_ref_ns, __ATOMIC_SEQ_CST);
+    if (!ref) return 0;
+    int khz = kioctl(fd, KVM_GET_TSC_KHZ, NULL);
+    return khz > 0 ? tsc_sync_ns_ticks(tsc_sync_since(ref, host_ns()), (uint32_t)khz) : 0;
+}
 
 /* ------------------------------------------------------- host services */
 uint64_t host_ns(void)
@@ -756,6 +781,79 @@ static void hyperv_vcpu(int fd)
     cap.cap = KVM_CAP_HYPERV_SYNIC2;
     KCHECK(kioctl(fd, KVM_ENABLE_CAP, &cap), "KVM_ENABLE_CAP (Hyper-V SynIC)");
 }
+/* -hyperv's snapshots (format 6, core/snap_fmt.h SnapHvOps). KVM keeps
+ * the enlightenments' state in MSRs (hyperv_msrs_get()/_set(), what QEMU's
+ * kvm_get_msrs()/kvm_put_msrs() carry: core/cpu_hyperv.h HV_SNAP_MSRS),
+ * the SynIC pages in guest RAM, and the reference counter and TSC page
+ * follow the VM's kvmclock: KVM_GET_CLOCK at save, KVM_SET_CLOCK at load,
+ * before the CPUs' TSCs and timers are set, so the guest's Hyper-V clock
+ * goes on from where it was saved rather than from this process's start. */
+static int hyperv_snap_get(SnapHvPart *p)
+{
+    struct kvm_clock_data c;
+    memset(&c, 0, sizeof c);
+    if (kioctl(vm_fd, KVM_GET_CLOCK, &c) < 0) {
+        fprintf(stderr, "vslop: snapshot: KVM_GET_CLOCK failed: %s\n", strerror(errno));
+        return 0;
+    }
+    p->plat = SNAP_PLAT_KVM; p->has_time = 1; p->time = c.clock;
+    return 1;
+}
+static int hyperv_snap_set(const SnapHvPart *p)
+{
+    if (!p->has_time) return 1;
+    struct kvm_clock_data c;
+    memset(&c, 0, sizeof c);
+    c.clock = p->time;
+    if (kioctl(vm_fd, KVM_SET_CLOCK, &c) < 0) {
+        fprintf(stderr, "vslop: snapshot: KVM_SET_CLOCK failed: %s\n", strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+static const SnapHvOps hyperv_snap_ops = { NULL, hyperv_snap_get, hyperv_snap_set, NULL, NULL };
+static void kvm_nest_init(int fd);              /* -nested's snapshots: below, with cpu_state_get() */
+static const SnapNestOps kvm_nest_ops;
+/* This CPU's synthetic MSRs into s (the features' own, HV_SNAP_MSRS'
+ * order). A refused read fails the save: a snapshot without it would
+ * lose the guest's timers or pages. */
+static int hyperv_msrs_get(int cpu, int fd, struct CpuState *s)
+{
+    s->hv_n = 0;
+    memset(s->hv_blob_n, 0, sizeof s->hv_blob_n);
+    if (!vm_opts.hyperv) return 1;
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        if (!hv_snap_msr_known(HV_SNAP_MSRS[i].idx, vm_opts.hyperv)) continue;
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = HV_SNAP_MSRS[i].idx;
+        if (kioctl(fd, KVM_GET_MSRS, &m) != 1) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: KVM cannot read Hyper-V MSR %08X\n", cpu, HV_SNAP_MSRS[i].idx);
+            return 0;
+        }
+        snap_hv_put(s, m.e.index, m.e.data);
+    }
+    return 1;
+}
+/* Back in HV_SNAP_MSRS' order (guest OS id before the hypercall page,
+ * SynIC before the timers, each timer's config before its count), after
+ * the TSC. snap_apply_ex() checked every value (hv_snap_msr_ok()). */
+static int hyperv_msrs_set(int cpu, int fd, const struct CpuState *s)
+{
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        uint64_t v;
+        if (!snap_hv_find(s, HV_SNAP_MSRS[i].idx, &v)) continue;
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = HV_SNAP_MSRS[i].idx; m.e.data = v;
+        if (kioctl(fd, KVM_SET_MSRS, &m) != 1) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused Hyper-V MSR %08X = %016llX\n", cpu,
+                    HV_SNAP_MSRS[i].idx, (unsigned long long)v);
+            return 0;
+        }
+    }
+    return 1;
+}
 /* KVM_EXIT_HYPERV: the guest's doing, so never a crash. SynIC's MSRs were
  * written (KVM keeps them; nothing to do), or a hypercall KVM leaves to
  * user space (HvPostMessage, HvSignalEvent: there is no VMBus here, so
@@ -943,12 +1041,22 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
 }
 
 /* hv_map_ram(): device memory as RAM slots 8-11, kept here so that
- * vm_create() can put them back in a fresh VM. */
-static struct { void *host; uint64_t gpa, size; } hv_maps[4];
+ * vm_create() can put them back in a fresh VM. A read-only one
+ * (HV_MAP_READONLY) is a KVM_MEM_READONLY slot: the guest's writes to it
+ * come back as KVM_EXIT_MMIO, to the bus. */
+static struct { void *host; uint64_t gpa, size; int ro; } hv_maps[4];
+static int kvm_readonly_mem(void)
+{
+    static int has = -1;
+    int fd = vm_fd >= 0 ? vm_fd : kvm_fd;
+    if (has < 0 && fd >= 0) has = kioctl(fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_READONLY_MEM) > 0;
+    return has > 0;
+}
 static int hv_map_apply(int id, uint64_t size)
 {
     struct kvm_userspace_memory_region m = {
-        .slot = (uint32_t)(8 + id), .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
+        .slot = (uint32_t)(8 + id), .flags = hv_maps[id].ro ? KVM_MEM_READONLY : 0,
+        .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
         .userspace_addr = (uint64_t)(uintptr_t)hv_maps[id].host };
     if (kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &m) == 0) return 1;
     fprintf(stderr, "vslop: cannot map device memory at 0x%llX: %s\n", (unsigned long long)m.guest_phys_addr, strerror(errno));
@@ -956,9 +1064,14 @@ static int hv_map_apply(int id, uint64_t size)
 }
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
+    int ro = (id & HV_MAP_READONLY) != 0;
+    id &= ~HV_MAP_READONLY;
+    if (id < 0 || id >= 4) return 0;
     if (vm_fd >= 0 && hv_maps[id].size) hv_map_apply(id, 0);   /* remove the old place */
-    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
-    if (vm_fd < 0 || !size) return 1;
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].ro = ro;
+    if (!size) return 1;
+    if (ro && (vm_fd >= 0 || kvm_fd >= 0) && !kvm_readonly_mem()) { hv_maps[id].size = 0; return 0; }
+    if (vm_fd < 0) return 1;
     if (hv_map_apply(id, size)) return 1;
     hv_maps[id].size = 0;
     return 0;
@@ -1021,8 +1134,11 @@ void vm_create(void)
     run = r;
 
     hyperv_settle(vcpu_fd);   /* before any CPU's CPUID: what -hyperv gives */
+    if (vm_opts.hyperv) snap_hv_ops = &hyperv_snap_ops;
     cpuid_set(vcpu_fd, 0);
     hyperv_vcpu(vcpu_fd);
+    kvm_nest_init(vcpu_fd);   /* after CPUID: VMX/SVM known */
+    if (vm_opts.nested) snap_nest_ops = &kvm_nest_ops;
     /* KVM derives CPUID's "has a local APIC" bit from the APIC base MSR's
      * enable bit rather than from what KVM_SET_CPUID2 was given, so turn
      * that off too. */
@@ -1217,6 +1333,227 @@ static void kvm_seg_from(struct kvm_segment *s, uint16_t sel, uint16_t attrib, u
     s->l = (uint8_t)((attrib >> 13) & 1); s->db = (uint8_t)((attrib >> 14) & 1); s->g = (uint8_t)((attrib >> 15) & 1);
     s->unusable = s->present ? 0 : 1;
 }
+/* -nested's snapshots (format 7, core/snap_fmt.h): the state of a
+ * hypervisor running in the guest. KVM keeps it apart from the registers -
+ * VMX: the VMXON region and the current VMCS (vmcs12), SVM: GIF and, with a
+ * nested guest running, its VMCB and the guest hypervisor's own registers
+ * (vmcb01's save area) - and hands it over as struct kvm_nested_state
+ * (KVM_GET_NESTED_STATE / KVM_SET_NESTED_STATE, KVM_CAP_NESTED_STATE: the
+ * largest size; Linux 4.19 for VMX, 5.10 for SVM). Besides it the MSRs
+ * SNAP_NEST_MSRS (FEATURE_CONTROL; VM_CR, VM_HSAVE_PA), which QEMU keeps
+ * with the other MSRs. Order on a set, as QEMU's kvm_arch_put_registers():
+ * FEATURE_CONTROL first, the system registers (EFER.SVME on: KVM requires
+ * it for SVM state), the nested state, then the general registers (a
+ * nested guest's RIP/RSP come from its VMCS when VMX state is set) and
+ * the rest. Before that the CPU leaves VMX operation and any nested guest
+ * (an "off" state: VMX vmxon_pa = -1, SVM only GIF set), so the system
+ * registers of any snapshot can be set whatever the CPU did before. */
+static int kvm_nest_max;            /* KVM_CAP_NESTED_STATE with -nested; 0: none (or no -nested) */
+static int kvm_nest_fmt = -1;       /* this host's format: KVM_STATE_NESTED_FORMAT_VMX or _SVM */
+static char kvm_nest_why[160];      /* why the last read failed (snapshot refusal) */
+static void kvm_nest_init(int fd)
+{
+    if (!vm_opts.nested) return;
+    int m = kioctl(kvm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_NESTED_STATE);
+    if (m < (int)sizeof(struct kvm_nested_state)) return;
+    struct kvm_nested_state h;
+    memset(&h, 0, sizeof h);
+    h.size = sizeof h;
+    /* header only: E2BIG when the state is bigger, which still fills in the format */
+    if (kioctl(fd, KVM_GET_NESTED_STATE, &h) < 0 && errno != E2BIG) return;
+    kvm_nest_fmt = h.format;
+    kvm_nest_max = m;
+}
+static int kvm_nest_can(char *why, size_t n)
+{
+    if (kvm_nest_max > 0 && !kvm_nest_why[0]) return 1;
+    snprintf(why, n, "%s", kvm_nest_why[0] ? kvm_nest_why
+                                         : "this KVM cannot save its state (KVM_CAP_NESTED_STATE: Linux 4.19 or later "
+                                           "with Intel, 5.10 with AMD)");
+    return 0;
+}
+/* The nested state as KVM gives it, into buf (cap bytes). 1 = read. */
+static int kvm_nest_raw_get(int fd, uint8_t *buf, uint32_t cap, uint32_t *len)
+{
+    struct kvm_nested_state *ns = (struct kvm_nested_state *)buf;
+    memset(buf, 0, cap);
+    ns->size = cap;
+    if (kioctl(fd, KVM_GET_NESTED_STATE, ns) < 0 || ns->size > cap || ns->size < sizeof *ns) return 0;
+    *len = ns->size;
+    return 1;
+}
+/* KVM_SET_NESTED_STATE: the state in buf, or with buf NULL the "off" one
+ * of this host's format. 1 = taken. */
+static int kvm_nest_raw_set(int fd, const uint8_t *buf, uint32_t len)
+{
+    struct kvm_nested_state off;
+    if (!buf) {
+        memset(&off, 0, sizeof off);
+        off.format = (uint16_t)kvm_nest_fmt;
+        off.size = sizeof off;
+        if (kvm_nest_fmt == KVM_STATE_NESTED_FORMAT_VMX) off.hdr.vmx.vmxon_pa = off.hdr.vmx.vmcs12_pa = ~0ull;
+        else off.flags = KVM_STATE_NESTED_GIF_SET;
+        buf = (const uint8_t *)&off;
+        len = sizeof off;
+    }
+    uint8_t *a = (uint8_t *)malloc(len);   /* aligned for the struct (the snapshot's copy need not be) */
+    if (!a) return 0;
+    memcpy(a, buf, len);
+    int ok = kioctl(fd, KVM_SET_NESTED_STATE, a) == 0;
+    free(a);
+    return ok;
+}
+/* This CPU's nested MSRs and, when its hypervisor holds state (VMX on, SVM
+ * on, a nested guest running), the nested state into s; s's registers
+ * are already read. A failed read leaves it out and says why: the save is
+ * then refused if the CPU has VMX or SVM on (snap_virt_refused()). */
+static void kvm_nest_get(int cpu, int fd, struct CpuState *s)
+{
+    s->nx_n = 0; s->nest_n = 0;
+    if (kvm_nest_max <= 0) return;
+    for (int i = 0; i < SNAP_NEST_NMSRS; i++) {
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = SNAP_NEST_MSRS[i];
+        if (kioctl(fd, KVM_GET_MSRS, &m) == 1) snap_nx_put(s, m.e.index, m.e.data);   /* the other vendor's: not there */
+    }
+    uint32_t cap = kvm_nest_max < SNAP_NEST_MAX ? (uint32_t)kvm_nest_max : SNAP_NEST_MAX, len = 0;
+    uint8_t *buf = (uint8_t *)malloc(cap);
+    if (!buf || !kvm_nest_raw_get(fd, buf, cap, &len)) {
+        snprintf(kvm_nest_why, sizeof kvm_nest_why, "KVM did not give its state (CPU %d, KVM_GET_NESTED_STATE: %s)", cpu,
+                 buf ? strerror(errno) : "out of memory");
+        free(buf);
+        return;
+    }
+    const struct kvm_nested_state *ns = (const struct kvm_nested_state *)buf;
+    int held = (ns->flags & KVM_STATE_NESTED_GUEST_MODE) || (s->cr4 & (1ull << 13)) || (s->efer & (1ull << 12)) ||
+               (ns->format == KVM_STATE_NESTED_FORMAT_VMX && ns->hdr.vmx.vmxon_pa != ~0ull);
+    if (held) { memcpy(s->nest, buf, len); s->nest_n = len; }
+    kvm_nest_why[0] = 0;
+    free(buf);
+}
+/* The nested MSRs in s, in SNAP_NEST_MSRS' order. 1 = all taken. */
+static int kvm_nest_msrs_set(int cpu, int fd, const struct CpuState *s)
+{
+    for (int i = 0; i < SNAP_NEST_NMSRS; i++) {
+        uint64_t v;
+        if (!snap_nx_find(s, SNAP_NEST_MSRS[i], &v)) continue;
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = SNAP_NEST_MSRS[i]; m.e.data = v;
+        if (kioctl(fd, KVM_SET_MSRS, &m) != 1) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused MSR %08X = %016llX\n", cpu, SNAP_NEST_MSRS[i], (unsigned long long)v);
+            return 0;
+        }
+    }
+    return 1;
+}
+/* s's system registers over sr (which keeps its APIC base and CR8 unless
+ * told otherwise). */
+static void kvm_sregs_from(struct kvm_sregs *sr, const struct CpuState *s, int with_apic)
+{
+    sr->cr0 = s->cr0; sr->cr2 = s->cr2; sr->cr3 = s->cr3; sr->cr4 = s->cr4; sr->efer = s->efer;
+    if (with_apic) sr->cr8 = s->cr8;
+    struct kvm_segment *sg[6] = { &sr->cs, &sr->ss, &sr->ds, &sr->es, &sr->fs, &sr->gs };
+    for (int i = 0; i < 6; i++) kvm_seg_from(sg[i], s->seg[i].selector, s->seg[i].attrib, s->seg[i].limit, s->seg[i].base);
+    kvm_seg_from(&sr->ldt, s->ldtr.selector, s->ldtr.attrib, s->ldtr.limit, s->ldtr.base);
+    kvm_seg_from(&sr->tr, s->tr.selector, s->tr.attrib, s->tr.limit, s->tr.base);
+    sr->gdt.base = s->gdtr_base; sr->gdt.limit = s->gdtr_limit;
+    sr->idt.base = s->idtr_base; sr->idt.limit = s->idtr_limit;
+    uint64_t abase;
+    if (with_apic && snap_msr_find(s, 0x1B, &abase)) sr->apic_base = abase;
+    memset(sr->interrupt_bitmap, 0, sizeof sr->interrupt_bitmap);   /* the events say what is pending */
+}
+static void kvm_regs_from(struct kvm_regs *g, const struct CpuState *s)
+{
+    memset(g, 0, sizeof *g);
+    g->rax = s->gpr[0]; g->rcx = s->gpr[1]; g->rdx = s->gpr[2]; g->rbx = s->gpr[3];
+    g->rsp = s->gpr[4]; g->rbp = s->gpr[5]; g->rsi = s->gpr[6]; g->rdi = s->gpr[7];
+    g->r8 = s->gpr[8]; g->r9 = s->gpr[9]; g->r10 = s->gpr[10]; g->r11 = s->gpr[11];
+    g->r12 = s->gpr[12]; g->r13 = s->gpr[13]; g->r14 = s->gpr[14]; g->r15 = s->gpr[15];
+    g->rip = s->rip; g->rflags = s->rflags | 2;
+}
+/* The part of a set that the nested state depends on, in the order above:
+ * nested MSRs, "off", the general and system registers, the nested state,
+ * the general registers again. sr: the CPU's system registers now, which
+ * s's are written over (with_apic 0: its APIC base and CR8 kept - the
+ * trial below, which must not touch the local APIC). 1 = KVM took it all. */
+static int kvm_nest_core_set(int cpu, int fd, const struct CpuState *s, struct kvm_sregs sr, int with_apic)
+{
+    struct kvm_regs g;
+    kvm_regs_from(&g, s);
+    kvm_sregs_from(&sr, s, with_apic);
+    if (!kvm_nest_msrs_set(cpu, fd, s) || !kvm_nest_raw_set(fd, NULL, 0)) return 0;
+    if (kioctl(fd, KVM_SET_REGS, &g) < 0 || kioctl(fd, KVM_SET_SREGS, &sr) < 0) return 0;
+    if (s->nest_n && (!kvm_nest_raw_set(fd, s->nest, s->nest_n) || kioctl(fd, KVM_SET_REGS, &g) < 0)) return 0;
+    return 1;
+}
+/* snap_nest_ops->try_set: a load, before anything changes. The CPU's state
+ * now - registers, nested MSRs and nested state, events, run state - is
+ * read; s's nested state set the way a load sets it (but leaving the
+ * local APIC alone); then the state read put back the same way. KVM
+ * changes no guest RAM for any of it but one thing: leaving a VMX
+ * operation writes the guest hypervisor's current VMCS back to its own
+ * page, as the processor may at any time. If putting it back fails, the
+ * machine is marked crashed (reset it). */
+static int kvm_nest_try(int cpu, const struct CpuState *s, char *why, size_t n)
+{
+    int fd = gdb_fd(cpu);
+    if (!s->nest_n) return 1;
+    if (fd < 0 || kvm_nest_max <= 0) {
+        snprintf(why, n, "this KVM cannot set the state of a hypervisor in the guest (KVM_CAP_NESTED_STATE)");
+        return 0;
+    }
+    struct CpuState *cur = (struct CpuState *)calloc(1, sizeof *cur);
+    struct kvm_regs g;
+    struct kvm_sregs sr;
+    struct kvm_vcpu_events ev;
+    struct kvm_mp_state mp;
+    uint32_t cap = kvm_nest_max < SNAP_NEST_MAX ? (uint32_t)kvm_nest_max : SNAP_NEST_MAX, len = 0;
+    memset(&ev, 0, sizeof ev);
+    if (!cur || kioctl(fd, KVM_GET_REGS, &g) < 0 || kioctl(fd, KVM_GET_SREGS, &sr) < 0 ||
+        kioctl(fd, KVM_GET_VCPU_EVENTS, &ev) < 0 || kioctl(fd, KVM_GET_MP_STATE, &mp) < 0 ||
+        !kvm_nest_raw_get(fd, cur->nest, cap, &len)) {
+        snprintf(why, n, "CPU %d's state could not be read to try the snapshot's (%s)", cpu, strerror(errno));
+        free(cur);
+        return 0;
+    }
+    cur->nest_n = len;
+    const uint64_t q[16] = { g.rax, g.rcx, g.rdx, g.rbx, g.rsp, g.rbp, g.rsi, g.rdi,
+                             g.r8, g.r9, g.r10, g.r11, g.r12, g.r13, g.r14, g.r15 };
+    memcpy(cur->gpr, q, sizeof q);
+    cur->rip = g.rip; cur->rflags = g.rflags;
+    cur->cr0 = sr.cr0; cur->cr2 = sr.cr2; cur->cr3 = sr.cr3; cur->cr4 = sr.cr4; cur->efer = sr.efer;
+    const struct kvm_segment *sg[6] = { &sr.cs, &sr.ss, &sr.ds, &sr.es, &sr.fs, &sr.gs };
+    for (int i = 0; i < 6; i++) {
+        cur->seg[i].selector = sg[i]->selector; cur->seg[i].limit = sg[i]->limit;
+        cur->seg[i].base = sg[i]->base; cur->seg[i].attrib = kvm_seg_attrib(sg[i]);
+    }
+    cur->ldtr.selector = sr.ldt.selector; cur->ldtr.limit = sr.ldt.limit; cur->ldtr.base = sr.ldt.base; cur->ldtr.attrib = kvm_seg_attrib(&sr.ldt);
+    cur->tr.selector = sr.tr.selector; cur->tr.limit = sr.tr.limit; cur->tr.base = sr.tr.base; cur->tr.attrib = kvm_seg_attrib(&sr.tr);
+    cur->gdtr_base = sr.gdt.base; cur->gdtr_limit = (uint16_t)sr.gdt.limit;
+    cur->idtr_base = sr.idt.base; cur->idtr_limit = (uint16_t)sr.idt.limit;
+    for (int i = 0; i < SNAP_NEST_NMSRS; i++) {
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = SNAP_NEST_MSRS[i];
+        if (kioctl(fd, KVM_GET_MSRS, &m) == 1) snap_nx_put(cur, m.e.index, m.e.data);
+    }
+    int ok = kvm_nest_core_set(cpu, fd, s, sr, 0);
+    int err = errno;
+    int back = kvm_nest_core_set(cpu, fd, cur, sr, 0) && kioctl(fd, KVM_SET_VCPU_EVENTS, &ev) == 0 &&
+               kioctl(fd, KVM_SET_MP_STATE, &mp) == 0;
+    free(cur);
+    if (cpu == 0) flags_stale = 1;
+    if (!ok) snprintf(why, n, "KVM refused the state of the hypervisor that ran in the guest (CPU %d: %s)", cpu, strerror(err));
+    if (!back) {
+        crash("snapshot load: CPU %d could not be put back after trying the snapshot's nested state", cpu);
+        return 0;
+    }
+    return ok;
+}
+static const SnapNestOps kvm_nest_ops = { kvm_nest_can, kvm_nest_try };
+
 /* Full per-vCPU state for snapshots (src/core/vslop_snap.c). Any CPU, via
  * gdb_fd() for the fd the way gdb_plat_get()/set() just above do (not the
  * cached CPU-0-only k_regs/k_sregs regs_get()/regs_set() use). */
@@ -1256,7 +1593,8 @@ int cpu_state_get(int cpu, struct CpuState *s)
         struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
         memset(&m, 0, sizeof m);
         m.h.nmsrs = 1; m.e.index = SNAP_MSRS[i];
-        if (kioctl(fd, KVM_GET_MSRS, &m) == 1) snap_msr_add(s, m.e.index, m.e.data);
+        if (kioctl(fd, KVM_GET_MSRS, &m) == 1)
+            snap_msr_add(s, m.e.index, m.e.index == 0x10 ? m.e.data - kvm_tsc_since(fd) : m.e.data);   /* as of the moment */
     }
     struct kvm_xsave *x = (struct kvm_xsave *)malloc(sizeof *x);
     if (!x) return 0;
@@ -1288,6 +1626,8 @@ int cpu_state_get(int cpu, struct CpuState *s)
     snap_ev_put(s, ev.sipi_vector);
     snap_ev_put(s, ev.smi.smm); snap_ev_put(s, ev.smi.pending); snap_ev_put(s, ev.smi.smm_inside_nmi);
     snap_ev_put(s, ev.smi.latched_init);
+    if (!hyperv_msrs_get(cpu, fd, s)) return 0;
+    kvm_nest_get(cpu, fd, s);
     return 1;
 }
 int cpu_state_set(int cpu, const struct CpuState *s)
@@ -1300,27 +1640,20 @@ int cpu_state_set(int cpu, const struct CpuState *s)
      * system registers with APIC_BASE, XSAVE + XCR0, the local APIC, then
      * MSRs (TSC first), events, run state, debug registers. */
     if (s->plat != SNAP_PLAT_NONE && s->plat != SNAP_PLAT_KVM) return 0;
-    struct kvm_regs g;
-    memset(&g, 0, sizeof g);
-    g.rax = s->gpr[0]; g.rcx = s->gpr[1]; g.rdx = s->gpr[2]; g.rbx = s->gpr[3];
-    g.rsp = s->gpr[4]; g.rbp = s->gpr[5]; g.rsi = s->gpr[6]; g.rdi = s->gpr[7];
-    g.r8 = s->gpr[8]; g.r9 = s->gpr[9]; g.r10 = s->gpr[10]; g.r11 = s->gpr[11];
-    g.r12 = s->gpr[12]; g.r13 = s->gpr[13]; g.r14 = s->gpr[14]; g.r15 = s->gpr[15];
-    g.rip = s->rip; g.rflags = s->rflags | 2;
-    if (kioctl(fd, KVM_SET_REGS, &g) < 0) return 0;
     struct kvm_sregs sr;
     if (kioctl(fd, KVM_GET_SREGS, &sr) < 0) return 0;
-    sr.cr0 = s->cr0; sr.cr2 = s->cr2; sr.cr3 = s->cr3; sr.cr4 = s->cr4; sr.cr8 = s->cr8; sr.efer = s->efer;
-    struct kvm_segment *sg[6] = { &sr.cs, &sr.ss, &sr.ds, &sr.es, &sr.fs, &sr.gs };
-    for (int i = 0; i < 6; i++) kvm_seg_from(sg[i], s->seg[i].selector, s->seg[i].attrib, s->seg[i].limit, s->seg[i].base);
-    kvm_seg_from(&sr.ldt, s->ldtr.selector, s->ldtr.attrib, s->ldtr.limit, s->ldtr.base);
-    kvm_seg_from(&sr.tr, s->tr.selector, s->tr.attrib, s->tr.limit, s->tr.base);
-    sr.gdt.base = s->gdtr_base; sr.gdt.limit = s->gdtr_limit;
-    sr.idt.base = s->idtr_base; sr.idt.limit = s->idtr_limit;
-    uint64_t abase;
-    if (snap_msr_find(s, 0x1B, &abase)) sr.apic_base = abase;
-    memset(sr.interrupt_bitmap, 0, sizeof sr.interrupt_bitmap);   /* events below say what is pending */
-    if (kioctl(fd, KVM_SET_SREGS, &sr) < 0) return 0;
+    if (s->plat == SNAP_PLAT_KVM && kvm_nest_max > 0) {   /* -nested: the order above (nested MSRs, off, registers, nested state) */
+        if (!kvm_nest_core_set(cpu, fd, s, sr, 1)) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused the nested state: %s\n", cpu, strerror(errno));
+            return 0;
+        }
+    } else {
+        struct kvm_regs g;
+        kvm_regs_from(&g, s);
+        if (kioctl(fd, KVM_SET_REGS, &g) < 0) return 0;
+        kvm_sregs_from(&sr, s, 1);
+        if (kioctl(fd, KVM_SET_SREGS, &sr) < 0) return 0;
+    }
     if (s->plat == SNAP_PLAT_KVM) {
         if (s->xsave_n) {
             struct kvm_xsave *x = (struct kvm_xsave *)calloc(1, sizeof *x);
@@ -1347,9 +1680,11 @@ int cpu_state_set(int cpu, const struct CpuState *s)
             struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
             memset(&m, 0, sizeof m);
             m.h.nmsrs = 1; m.e.index = s->msr_idx[i]; m.e.data = s->msr_val[i];
+            if (m.e.index == 0x10) m.e.data += kvm_tsc_since(fd);   /* to stand as of the moment */
             if (kioctl(fd, KVM_SET_MSRS, &m) != 1)
                 fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused MSR %08x\n", cpu, s->msr_idx[i]);
         }
+        if (!hyperv_msrs_set(cpu, fd, s)) return 0;
         uint32_t at = 0;
         uint64_t v[18];
         for (int i = 0; i < 18; i++) v[i] = snap_ev_get(s, &at);
@@ -2093,7 +2428,9 @@ static void boot_setup(void)
  * start: none armed. */
 static int kdb_efd[DOORBELL_MAX];
 static int kdb_wake_fd = -1;
+static __thread int kdb_self;   /* this is the doorbell thread */
 static int kdb_any_len;
+static int kdb_have;     /* KVM has ioeventfds: the doorbell platform is set */
 static int kdb_sealed;   /* the thread's set of eventfds is fixed: no more slots */
 static int kdb_nofast(void)
 {
@@ -2121,7 +2458,11 @@ static int kdb_ioeventfd(int slot, uint64_t gpa, int deassign)
 static int kdb_arm(int slot, uint64_t gpa)
 {
     if (vm_fd < 0 || kdb_nofast()) return 0;
-    return kdb_ioeventfd(slot, gpa, 0);   /* refused (another one there): this queue exits as before */
+    if (kdb_ioeventfd(slot, gpa, 0)) return 1;
+    /* refused (another one there): this queue exits as before; doorbell_stat() counts them */
+    log_limit(8, LOG_NOTE, "doorbell %d at 0x%llX: KVM refused the ioeventfd (%s): that queue's notifies exit as before",
+              slot, (unsigned long long)gpa, strerror(errno));
+    return 0;
 }
 static void kdb_disarm(int slot, uint64_t gpa)
 {
@@ -2147,30 +2488,52 @@ static void *kdb_thread(void *arg)
     sigaddset(&ss, SIGALRM);
     sigaddset(&ss, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* CPU 0's timer and the CPUs' stop signal are not ours */
+    kdb_self = 1;
     int n = doorbell_count();
+    uint64_t spin = doorbell_spin_ns(), until = 0;
     struct pollfd p[DOORBELL_MAX + 1];
     p[0].fd = kdb_wake_fd; p[0].events = POLLIN;
     for (int i = 0; i < n; i++) { p[i + 1].fd = kdb_efd[i]; p[i + 1].events = POLLIN; }
     while (!g_quit) {
-        if (poll(p, (nfds_t)n + 1, -1) < 0) {
+        /* asleep, or looking without sleeping until `until` (doorbell.h: the spin) */
+        int r = poll(p, (nfds_t)n + 1, until ? 0 : -1);
+        if (r < 0) {
             if (errno == EINTR) continue;
             vlog(LOG_WARN, "doorbells: poll: %s; queue notifies exit to vslop again", strerror(errno));
             doorbell_shutdown();
             break;
         }
+        if (!r) {   /* nothing yet: spin on, or sleep */
+            if (host_ns() >= until) until = 0;
+            else __builtin_ia32_pause();
+            continue;
+        }
         uint64_t v;
         if (p[0].revents & POLLIN) { if (read(kdb_wake_fd, &v, sizeof v) < 0) { /* drained already */ } }
         for (int i = 0; i < n; i++)
             if ((p[i + 1].revents & POLLIN) && kdb_pending(i)) doorbell_signal(i);
-        doorbell_run();
+        doorbell_run(!until);
+        until = spin ? host_ns() + spin : 0;
     }
     return NULL;
 }
 static const DoorbellPlat kdb_plat = { kdb_create, kdb_arm, kdb_disarm, kdb_pending, kdb_wake };
+/* A device wants CPU 0 in machine_poll() soon (work left for the poll).
+ * On CPU threads that comes anyway: the exit being handled ends with CPU
+ * 0's loop, or its timer within milliseconds. The doorbell thread's
+ * notifications have no exit behind them: without the signal a device
+ * that continues from the poll (virtio-net's transmit, virtio-blk past
+ * its budget, virtio-rng) waited for CPU 0's next timer. */
+void kick(void)
+{
+    if (kdb_self && main_th_set) pthread_kill(main_th, SIGALRM);
+}
 /* threads_setup(): the thread, once the devices have taken their slots. */
 static void kdb_start(void)
 {
     kdb_sealed = 1;
+    doorbell_platform_note(!kdb_have ? "none (this KVM has no ioeventfd)"
+                           : kdb_any_len ? "KVM ioeventfd (any write size)" : "KVM ioeventfd (2-byte writes)");
     if (!doorbell_count()) return;
     pthread_t th;
     kdb_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -2191,6 +2554,7 @@ static void kvm_open(void)
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
     if (ioctl(kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD) > 0) {
         kdb_any_len = ioctl(kvm_fd, KVM_CHECK_EXTENSION, KVM_CAP_IOEVENTFD_ANY_LENGTH) > 0;
+        kdb_have = 1;
         doorbell_platform(&kdb_plat);   /* before the devices register */
     }
 }

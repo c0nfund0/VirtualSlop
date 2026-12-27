@@ -97,6 +97,7 @@ static int disk_answers(HostFile f)
 int disk_reopen(Disk *d, char *why, size_t n)
 {
     if (!d->present) return 1;
+    if (d->unlocked_io) return 0;   /* its handles are in use without the lock: the next retry */
     if (d->vdi) {
         for (Vdi *v = d->vdi; v; v = v->parent) {
             if (!v->has_h || v->mem) continue;
@@ -208,10 +209,10 @@ int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 int disk_write_hold(Disk *d, uint64_t lba, uint32_t cnt, const uint8_t *buf)
 {
     if (!d->present || d->ro) return 0;
-    if (!g_werror_stop) return disk_rw(d, lba, cnt, (uint8_t *)buf, 1);
+    if (!g_werror_stop) return disk_rw(d, lba, cnt, (uint8_t *)buf, 1) && (!d->wt || disk_flush(d));
     if (!disk_guard_may_write(d, (uint64_t)cnt * d->ssz)) return DISK_HOLD;
     host_io_error();
-    if (disk_rw_count(d, lba, cnt, (uint8_t *)buf, 1)) return 1;
+    if (disk_rw_count(d, lba, cnt, (uint8_t *)buf, 1) && (!d->wt || disk_flush(d))) return 1;
     int k = host_io_error();
     if (k == HOST_IO_OK) return 0;    /* not the host's doing: a bad range, a full in-memory overlay */
     return disk_guard_failed(d, k, 1) ? DISK_HOLD : 0;

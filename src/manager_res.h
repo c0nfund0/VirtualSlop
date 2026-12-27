@@ -73,6 +73,7 @@
 #define IDC_USB         1210
 #define IDC_TPM         1211
 #define IDC_TPMFILE     1212
+#define IDC_TPMPROTECT  1293   /* Security: tpm-protect = user (the TPM's state encrypted for this Windows user) */
 #define IDC_KBD         1213
 #define IDC_NESTED      1214
 #define IDC_CONTROL     1215
@@ -136,6 +137,7 @@
 #define IDC_SHARE_EDIT  1267
 #define IDC_SHARE_REMOVE 1268
 #define IDC_BIOSVARS    1269
+#define IDC_KEEPVARS    1249   /* Security: keep UEFI variables between starts (0.6.5) */
 #define IDC_BIOSVARS_BROWSE 1270
 #define IDC_VNC         1271
 #define IDC_VNC_PORT    1272

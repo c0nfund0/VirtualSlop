@@ -21,7 +21,8 @@ grep -q 'hv_cpuid(' src/vslop_kvm.c && grep -q 'KVM_CAP_HYPERV_SYNIC2' src/vslop
     { echo "FAIL: src/vslop_kvm.c does not give -hyperv's leaves, SynIC or handle KVM_EXIT_HYPERV"; exit 1; }
 grep -q '"-hyperv"' src/core/options.c || { echo "FAIL: src/core/options.c has no -hyperv option"; exit 1; }
 grep -q '"hyperv", CFG_VALUE' src/core/vslop_config.h || { echo "FAIL: vm.cfg has no hyperv key"; exit 1; }
-grep -q 'snap_hyperv_refused()' src/core/vslop_snap.c || { echo "FAIL: a snapshot with -hyperv is not refused"; exit 1; }
+grep -q 'snap_hv_ops = &' src/vslop_kvm.c && grep -q 'snap_hv_ops = &' src/vslop.c && grep -q 'SNAP_VERSION_HV' src/core/vslop_snap.c ||
+    { echo "FAIL: a platform does not save -hyperv's state in snapshots (format 6)"; exit 1; }
 # The WHP numbers against a header that names them (newer MinGW-w64 or the SDK)
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 &&
    printf '#include <windows.h>\n#include <WinHvPlatform.h>\nint x = WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks;\n' |

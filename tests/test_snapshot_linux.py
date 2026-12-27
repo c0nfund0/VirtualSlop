@@ -86,14 +86,16 @@ class Serial:
 
 
 def irqs(ser):
-    """Per-CPU local timer counts (LOC), or the PIC timer's (-noapic)."""
+    """Per-CPU local timer counts (LOC), the Hyper-V synthetic timers'
+    (HVS: -hyperv, where Linux's clock events are stimer0's), or the PIC
+    timer's (-noapic)."""
     start = ser.mark
     # irqs-$((5+6)): the typed command's echo, which a "tick" line may
     # split, never matches; only the shell's output does
-    ser.send("grep -E '^ *(LOC|0):' /proc/interrupts; echo irqs-$((5+6))\r")
+    ser.send("grep -E '^ *(LOC|HVS|0):' /proc/interrupts; echo irqs-$((5+6))\r")
     m = ser.expect(r"irqs-11\r?\n", 10)
     text = ser.buf[start:m.start()]
-    for name in ("LOC:", "0:"):
+    for name in ("LOC:", "HVS:", "0:"):
         for line in text.splitlines():
             if line.strip().startswith(name):
                 nums = []
@@ -208,9 +210,10 @@ def main():
           % (saved, ran_to, after[0]))
 
 
-try:
-    main()
-finally:
-    if SER and len(sys.argv) > 4:
-        with open(sys.argv[4], "w") as f:
-            f.write(SER.buf)
+if __name__ == "__main__":   # tests/test_hyperv_snap_linux.py imports Serial
+    try:
+        main()
+    finally:
+        if SER and len(sys.argv) > 4:
+            with open(sys.argv[4], "w") as f:
+                f.write(SER.buf)

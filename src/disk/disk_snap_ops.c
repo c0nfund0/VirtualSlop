@@ -803,7 +803,16 @@ static int ds_restore(DsVm *vm, const char *name)
             if (!ok) return ds_fail("snapshot: the VM's disk %s could not switch to the snapshot's images: %s", t->disk[d], err), -1;
             vm->lock[d] = vm->run[d]->h;   /* the old top is closed */
         }
-        if (!lv->apply(lv->ctx, err, sizeof err)) return ds_fail("snapshot: the disks are restored, but the machine's state was not: %s", err), -1;
+        if (!lv->apply(lv->ctx, err, sizeof err)) {
+            /* The disks are the snapshot's and snapshots.cfg says so: only the
+             * old images' removal ("cleanup") is left, which does not depend on
+             * the machine's state. Finished here, so the next start is clean;
+             * the snapshot itself is untouched. */
+            ds_unlock(vm);
+            char cerr[300] = "";
+            if (!ds_finish(vm)) snprintf(cerr, sizeof cerr, " (cleaning up after it: %.200s; the next snapshot operation tries again)", ds_err);
+            return ds_fail("snapshot: the disks are restored, but the machine's state was not: %s%s", err, cerr), -1;
+        }
     }
     ds_unlock(vm);
     if (!ds_finish(vm)) {

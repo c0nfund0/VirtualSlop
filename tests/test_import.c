@@ -264,7 +264,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-guest-tools", { "-guest-tools", "/t/vslop-tools.iso", "-guest-tools" } },
         { "-net", { "-net", "user,host,model=e1000e,capture=/d/n.pcap,dns-log=/d/q.log,dns-hosts=/d/h.txt,dns=sinkhole:192.0.2.1,redirect=192.0.2.80:80-8080" } }, { "-nic", { "-net", "user", "-nic", "user,model=e1000e", "-nic", "user,restrict=internet" } },
         { "-usb", { "-usb" } }, { "-audio", { "-audio", "wav:/d/out.wav" } }, { "-virtio-input", { "-virtio-input" } },
-        { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } },
+        { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } }, { "-tpm-protect", { "-tpm-protect", "none" } },
         { "-vga", { "-vga", "std" } }, { "-gpu3d", { "-gpu3d", "on" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
         { "-agent", { "-agent", "off" } }, { "-rng", { "-rng", "off" } }, { "-noagent", { "-noagent" } }, { "-agent-dir", { "-agent-dir", "/d/recv" } },
         { "-agent-clip", { "-agent-clip", "to-guest" } }, { "-agent-files", { "-agent-files", "from-guest" } },

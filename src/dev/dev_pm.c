@@ -38,7 +38,8 @@ uint16_t pm_base(void)
  * with every CPU parked, so pm_timer_quick() reads it without the lock. */
 static uint64_t pm_ns_off;
 uint64_t pm_vns(void) { return host_ns() - pm_ns_off; }
-MAYBE_UNUSED static void pm_set_vns(uint64_t v) { pm_ns_off = host_ns() - v; }
+/* the timer reads v at host_ns() `at` */
+MAYBE_UNUSED static void pm_set_vns(uint64_t v, uint64_t at) { pm_ns_off = at - v; }
 
 static uint32_t pm_timer(void)
 {
@@ -229,7 +230,7 @@ void snap_save_pm(SnapBuf *out)
     SnapBuf b = { 0 };
     snap_pu16(&b, pm1_sts); snap_pu16(&b, pm1_en); snap_pu16(&b, pm1_cnt);
     snap_pu16(&b, gpe_sts); snap_pu16(&b, gpe_en);
-    snap_pu64(&b, pm_vns());
+    snap_pu64(&b, (snap_now_ns ? snap_now_ns : host_ns()) - pm_ns_off);   /* as of the CPU states (snap_fmt.h) */
     snap_section(out, SNAP_T_PM, &b);
 }
 int snap_load_pm(SnapRd *r, int apply)
@@ -239,6 +240,6 @@ int snap_load_pm(SnapRd *r, int apply)
         !snap_gu64(r, &vns)) return 0;
     if (!apply) return 1;
     pm1_sts = a; pm1_en = b2; pm1_cnt = c; gpe_sts = d; gpe_en = e;
-    pm_set_vns(vns);
+    pm_set_vns(vns, snap_now_ns ? snap_now_ns : host_ns());   /* as of the load's moment, the TSCs' (snap_fmt.h) */
     return 1;
 }
