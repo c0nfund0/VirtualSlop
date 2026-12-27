@@ -441,7 +441,7 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   GitHub Pages, published from `docs/` on `bootstrap`:
   https://c0nfund0.github.io/VirtualSlop/. The front pages (`index.html`,
   `benchmarks.html`, `compare.html`, `getting-started.html`, with
-  `docs/style.css`; no scripts) are written by hand: keep them short, the
+  `docs/style.css` and `docs/theme.js`, the light/dark switch; dark by default) are written by hand: keep them short, the
   main features only. Their benchmark figures come from
   `bench/results/amd-7800x3d/`; when those results change, update the
   figures and comparison lines there too. The release number in them
