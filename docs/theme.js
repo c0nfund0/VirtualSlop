@@ -1,6 +1,7 @@
 /* VirtualSlop site: light/dark switch. Dark is the default; a choice is
  * kept in this browser (localStorage). Runs in <head> so the page is
- * drawn in the chosen mode from the start. */
+ * drawn in the chosen mode from the start. Without scripts the switch is
+ * hidden by a <noscript> style in each page. */
 (function () {
   var root = document.documentElement, KEY = 'vslop-theme';
   function get() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
@@ -17,7 +18,6 @@
       b.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
       b.title = b.getAttribute('aria-label');
     }
-    b.hidden = false;
     label();
     b.addEventListener('click', function () {
       var t = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';

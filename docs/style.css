@@ -432,7 +432,7 @@ td.col-v, th.col-v { background: var(--accent-soft); }
   .cmp-table th, .cmp-table td { min-width: 8em; }
 }
 
-/* light/dark switch in the header (shown by theme.js) */
+/* light/dark switch in the header (theme.js; hidden without scripts) */
 .theme-toggle {
   margin-left: 6px; width: 38px; height: 38px; border-radius: 10px;
   border: 1px solid var(--line); background: transparent; color: var(--text-2);
@@ -440,4 +440,3 @@ td.col-v, th.col-v { background: var(--accent-soft); }
   display: inline-flex; align-items: center; justify-content: center;
 }
 .theme-toggle:hover { color: var(--text); background: var(--bg-soft); }
-.theme-toggle[hidden] { display: none; }
