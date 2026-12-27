@@ -109,11 +109,15 @@ void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_register(void);
 #endif
 /* The state file: at most once a second machine_poll() hands a copy to
- * the TPM's worker, which writes it off the device lock (again in 5 s
+ * the TPM's writer thread, which writes it off the device lock and apart
+ * from the command worker (a slow write never holds up a command) (again in 5 s
  * after a failed write, a full host drive); at exit (machine_save_state())
  * whatever is pending is written at once. */
 void tpm_state_poll(void);
 void tpm_state_save(void);
+/* control port stat, lock held: commands, the slowest (and how long it
+ * was queued), a command or write under way now, the state file writes */
+void tpm_stat(char *out, size_t n);
 void snap_save_tpm(SnapBuf *out);
 int snap_load_tpm(SnapRd *r, int apply);
 

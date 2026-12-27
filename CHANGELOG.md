@@ -68,6 +68,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   screen viewer for a VM that runs as a service.
 
 ### Fixed
+- TPM: a command no longer waits for the TPM state file write. The write
+  (create, flush to disk, rename; once a second at most after a change)
+  ran on the same thread as the commands, so a slow host disk or a virus
+  scanner held the guest's next command up past the timeouts of Linux's
+  TPM driver and of tpm2-tss (1 s for its first command). It has a thread
+  of its own now. `VSLOP_DEBUG=tpm` gives each command's time queued, run
+  and until the guest saw it, and each file write's time; the control
+  port's `stat` has a `tpm:` line (commands, the slowest, what is waiting).
 - An option vslop does not know no longer just prints the long help:
   it says which option and why, in one line (`unknown option -x`,
   `-m needs a value after it`, `-timeout is an option of vslop's Linux

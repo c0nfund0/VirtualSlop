@@ -72,6 +72,8 @@ uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); 
 int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
 static int saves;        /* host_save_file() calls (atomic: the worker writes too) */
 static int save_fail;    /* 1: host_save_file() fails, as on a full drive (atomic) */
+static int save_delay_ms; /* a slow host disk: each host_save_file() takes this long (atomic) */
+static int saving;       /* a host_save_file() is under way (atomic) */
 static pthread_t main_tid;   /* plays CPU 0, the device lock's holder */
 static int in_lock;      /* main thread only: inside poll(), as under the device lock */
 static int locked_saves; /* host_save_file() calls made under that "lock" */
@@ -123,6 +125,12 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
     (void)cb; (void)ctx;
     char tmp[4096];
     if (pthread_equal(pthread_self(), main_tid) && in_lock) locked_saves++;
+    int delay = __atomic_load_n(&save_delay_ms, __ATOMIC_SEQ_CST);
+    if (delay) {
+        __atomic_store_n(&saving, 1, __ATOMIC_SEQ_CST);
+        host_sleep_ms((uint32_t)delay);
+        __atomic_store_n(&saving, 0, __ATOMIC_SEQ_CST);
+    }
     if (__atomic_load_n(&save_fail, __ATOMIC_SEQ_CST)) { __atomic_fetch_add(&saves, 1, __ATOMIC_SEQ_CST); return 0; }
     snprintf(tmp, sizeof tmp, "%s.new", path);
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
@@ -352,6 +360,40 @@ static void nv_write_storm(void)
     printf("SEC-013: written once a second after the last write, pending changes at exit, a failed write again at exit\n");
 }
 
+/* A slow state file write (a busy host disk, a virus scanner: a second or
+ * more on Windows) must not hold up the guest's commands: Linux's tpm_crb
+ * gives most commands 750 ms to 2 s, a TSS opening the TPM gives its first
+ * one 1 s. With the worker doing both, a command queued behind the write
+ * (the owner's GNOME login with a TPM, 2026-12-27). */
+static void slow_write(void)
+{
+    static const uint8_t d[16] = "vslop TPM slow";
+    host_sleep_ms(1100);
+    __atomic_store_n(&save_delay_ms, 1500, __ATOMIC_SEQ_CST);
+    int s0 = SAVES();
+    nv_write(d);                          /* over a second since the last write: due at once */
+    for (int i = 0; i < 2000 && !__atomic_load_n(&saving, __ATOMIC_SEQ_CST); i++) { poll(); host_sleep_ms(1); }
+    CHECK(__atomic_load_n(&saving, __ATOMIC_SEQ_CST), "the state file write did not start");
+    double worst = 0;
+    for (int k = 0; k < 5; k++) {
+        begin(0x8001, 0x17B); p16(16);    /* TPM2_GetRandom, while the write goes on */
+        uint32_t rc = run();
+        CHECK(rc == 0, "GetRandom during a write: rc %X", rc);
+        if (cmd_ms > worst) worst = cmd_ms;
+    }
+    CHECK(__atomic_load_n(&saving, __ATOMIC_SEQ_CST), "the write ended before the commands did (test too slow?)");
+    CHECK(worst < 300, "a command waited %.0f ms for the state file write (a 1.5 s write)", worst);
+    settle(s0 + 1);
+    __atomic_store_n(&save_delay_ms, 0, __ATOMIC_SEQ_CST);
+    CHECK(SAVES() == s0 + 1 && !__atomic_load_n(&saving, __ATOMIC_SEQ_CST), "the slow write did not finish");
+    char st[512];
+    tpm_stat(st, sizeof st);
+    CHECK(strstr(st, "tpm: ") && strstr(st, " commands (worker") && strstr(st, "slowest"),
+          "stat: %s", st);
+    printf("a 1.5 s state file write: commands meanwhile took at most %.1f ms\n%s\n", worst, st);
+    nv_write(nv_data);                    /* back to what the rest expects */
+}
+
 static uint32_t prop(uint32_t pt)
 {
     begin(0x8001, 0x17A); p32(6); p32(pt); p32(1);            /* GetCapability(TPM_PROPERTIES) */
@@ -546,6 +588,7 @@ int main(int argc, char **argv)
         rc = run();
         CHECK(rc == 0, "NV_DefineSpace: rc %X", rc);
         nv_write_storm();                                     /* ends with nv_data written */
+        if (!no_thread) slow_write();
 
         /* guest reset: a power cycle; NV stays, PCRs start over */
         tpm_reset();

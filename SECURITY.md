@@ -2276,9 +2276,12 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   `tpm_nv_store()` (`src/dev/dev_tpm.c`) only keeps it in memory and marks
   it dirty. At most once a second `tpm_state_poll()` (from
   `machine_poll()`, under the device lock) copies the state and hands the
-  copy to the TPM's worker thread, which writes it through
+  copy to the TPM's writer thread, which writes it through
   `host_save_file()` without the lock (CODING 3.2: the fsync never stalls
-  the vCPUs; one write pending at most). A guest looping NV writes causes
+  the vCPUs; one write pending at most). Since 2026-12-27 that is a thread
+  of its own, not the command worker: a slow write (busy host disk, virus
+  scanner) no longer holds up the guest's next command past its driver's
+  timeout. A guest looping NV writes causes
   at most one file write (and fsync) a second instead of one per command.
   Pending changes are written at once, by the lock holder, before a
   snapshot is taken (the machine is paused; the snapshot's hash of the
