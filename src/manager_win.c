@@ -312,6 +312,7 @@ static void fw_discover(void)
     wchar_t f[WPATH];
     const wchar_t *base = g_st_fw_dir[0] ? g_st_fw_dir : g_exe_dir;
     g_fw_code[0] = g_fw_vars[0] = g_fw_vars_ms[0] = 0;
+    if (!w2u(base, mgr_fw_dir, sizeof mgr_fw_dir)) mgr_fw_dir[0] = 0;   /* vm.cfg's bundled:NAME (core/fw_bundled.h) */
     join_w(f, base, L"OVMF_CODE.fd");
     if (file_exists_w(f)) w2u(f, g_fw_code, sizeof g_fw_code);
     join_w(f, base, L"OVMF_VARS.fd");
@@ -417,11 +418,18 @@ static int acl_first_look(const wchar_t *dir, int record)
     g_acl_seen[g_acl_nseen++] = h;
     return 1;
 }
+/* vm.cfg, manager.cfg and labels.cfg of the VM in dir. Every path inside
+ * the folder is written relative to it (mgr_vm_relative()), so the folder
+ * can be moved or copied to another drive whole. */
 static int vm_save(const wchar_t *dir, const MgrVm *vm, char *err, size_t errn)
 {
     static char b[CFG_MAX_FILE];
+    static MgrVm rel;
+    char dir8[WPATH];
     wchar_t p[WPATH];
-    if (!mgr_vm_write(vm, b, sizeof b, err, errn)) return 0;
+    rel = *vm;
+    if (w2u(dir, dir8, sizeof dir8)) mgr_vm_relative(&rel, dir8);
+    if (!mgr_vm_write(&rel, b, sizeof b, err, errn)) return 0;
     vm_dir_private(dir);   /* before vm.cfg is written; a file system without access lists (FAT) cannot */
     join_w(p, dir, L"vm.cfg");
     if (!write_file_w(p, b, strlen(b))) { snprintf(err, errn, "cannot write vm.cfg (error %lu)", GetLastError()); return 0; }
@@ -787,6 +795,58 @@ static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
     return n;
 }
 static char g_usb_notes[1024];   /* vm_start(): the usb-device entries left out, and why */
+static char g_path_notes[2048];  /* vm_start(): paths repaired after the VM's folder moved (vm_repair_paths()) */
+/* mgr_vm_repair()'s host check (ctx: the VM's folder, UTF-8): full is
+ * there as a file (dir 0) or folder (dir 1); inside the VM's folder, no
+ * part of it below the folder is a link, junction or other reparse point
+ * (a moved VM's files are found only inside its own folder) */
+static int vm_path_there(void *ctx, const char *full, int dir)
+{
+    const char *vmdir = (const char *)ctx;
+    char rel[MGR_PATH], part[MGR_PATH];
+    wchar_t w[WPATH];
+    if (!u2w(full, w, WPATH)) return 0;
+    DWORD a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) != !dir) return 0;
+    if (!mgr_path_rel(vmdir, full, rel, sizeof rel)) return 1;
+    for (size_t k = 0; ; k++) {
+        if (rel[k] && rel[k] != '/') continue;
+        char c = rel[k];
+        rel[k] = 0;
+        int ok = mgr_join(vmdir, rel, part, sizeof part) && u2w(part, w, WPATH);
+        rel[k] = c;
+        a = ok ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+        if (!c) return 1;
+    }
+}
+/* A VM folder moved or copied (to another drive): vm.cfg's absolute paths
+ * into its old place are missing, the files are in the folder. Each found
+ * there is named relative to it, the old firmware of an older vslop's
+ * folder becomes the bundled one (mgr_vm_repair()); vm.cfg is saved, the
+ * old one kept as vm.cfg.bak, and g_path_notes says what changed. 1 = done
+ * or nothing to do; 0 with err when the new vm.cfg cannot be written. */
+static int vm_repair_paths(VmItem *it, char *err, size_t errn)
+{
+    static MgrVm fixed;
+    static char note[1600];
+    g_path_notes[0] = 0;
+    fixed = it->vm;
+    if (mgr_vm_repair(&fixed, it->dir8, vm_path_there, it->dir8, note, sizeof note) <= 0) return 1;
+    wchar_t p[WPATH], bak[WPATH];
+    size_t n;
+    join_w(p, it->dir, L"vm.cfg");
+    join_w(bak, it->dir, L"vm.cfg.bak");
+    char *b = read_file_w(p, CFG_MAX_FILE, &n);
+    int kept = b && write_file_w(bak, b, n);
+    free(b);
+    if (!kept) { snprintf(err, errn, "Its files have moved with its folder (%s), but vm.cfg.bak cannot be written to keep the old vm.cfg.", note); return 0; }
+    if (!vm_save(it->dir, &fixed, err, errn)) return 0;
+    if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
+    snprintf(g_path_notes, sizeof g_path_notes, "The VM's folder has moved: vm.cfg now names its files relative to the folder "
+             "(%s). The old vm.cfg is kept as vm.cfg.bak.", note);
+    return 1;
+}
 /* What mgr_run_args() gets besides the VM, for vm_start() and the command
  * line shown (manager_cmdline_win.h): vslop.exe, vm.cfg's full path, the
  * folder's name. exe8 and cfg8 WPATH bytes, fname MGR_NAME * 3. */
@@ -807,6 +867,7 @@ static int vm_start(int idx, char *err, size_t errn)
         if (!wacl_vm_dir_secure(it->dir, g_st_acl_err, why, sizeof why)) { snprintf(err, errn, "%s.", why); err[0] = (char)toupper((unsigned char)err[0]); return 0; }
     }
     if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
+    if (!vm_repair_paths(it, err, errn)) return 0;
     MgrVm *vm = &it->vm;
     if (!vm->hda[0] && !vm->cdrom[0] && !vm->bios[0]) {
         for (int i = 0; i < vm->nother; i++) if (!strcmp(vm->other[i].key, "fda") || !strcmp(vm->other[i].key, "kernel")) goto has_boot;
@@ -887,6 +948,12 @@ has_boot:;
         char line[sizeof g_usb_notes + 64];
         DWORD wr;
         int w = snprintf(line, sizeof line, "vslop-manager: %s", g_usb_notes);
+        if (w > 0) WriteFile(log, line, (DWORD)strlen(line), &wr, NULL);
+    }
+    if (g_path_notes[0]) {   /* the paths repaired after a move */
+        char line[sizeof g_path_notes + 64];
+        DWORD wr;
+        int w = snprintf(line, sizeof line, "vslop-manager: %s\r\n", g_path_notes);
         if (w > 0) WriteFile(log, line, (DWORD)strlen(line), &wr, NULL);
     }
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
@@ -3007,7 +3074,7 @@ static int vm_delete(int idx, int disks, char *msg, size_t msgn)
     VmItem *it = &g_vms[idx];
     if (run_find(it->dir) >= 0) { snprintf(msg, msgn, "Stop the VM first."); return 0; }
     if (!vm_links_ok(it->dir, it->dir8, msg, msgn)) return 0;
-    static const wchar_t *const mine[] = { L"vm.cfg", L"manager.cfg", L"console.log", L"console.old.log", L"running.pid", L"vm.cfg.new", L"manager.cfg.new",
+    static const wchar_t *const mine[] = { L"vm.cfg", L"vm.cfg.bak", L"manager.cfg", L"console.log", L"console.old.log", L"running.pid", L"vm.cfg.new", L"manager.cfg.new",
                                            L"" MGR_LABELS_FILE, L"" MGR_LABELS_FILE ".new" };
     wchar_t p[WPATH];
     for (size_t i = 0; i < sizeof mine / sizeof mine[0]; i++) { join_w(p, it->dir, mine[i]); DeleteFileW(p); }
@@ -3767,6 +3834,7 @@ static void do_start(void)
     }
     if (!vm_start(i, err, sizeof err)) { ask(g_main, MB_OK | MB_ICONERROR, "Cannot start: %s", err); list_refresh(NULL); return; }
     list_refresh(NULL);
+    if (g_path_notes[0]) ask(g_main, MB_OK | MB_ICONINFORMATION, "%s", g_path_notes);
     if (g_usb_notes[0]) ask(g_main, MB_OK | MB_ICONWARNING, "The VM started, but:\n\n%s", g_usb_notes);
 }
 static void do_delete(void)
@@ -5603,6 +5671,47 @@ static int selftest(const wchar_t *libarg)
         ST(td != NULL, "take dialog");
         if (td) { join_w(p, lib, L"dialog-snapshot-take.bmp"); ST(save_bmp(td, p), "take dialog picture"); DestroyWindow(td); }
     }
+    /* 12. a VM folder moved to another drive: vm.cfg's absolute paths into
+     * its old place repaired at start (vm_repair_paths()), the old vm.cfg
+     * kept as vm.cfg.bak; a path outside the folder left as it was */
+    {
+        wchar_t mdir[WPATH], f[WPATH];
+        join_w(mdir, lib, L"Moved VM");
+        join_w(f, mdir, L"Snapshots");
+        mkdirs_w(f);
+        join_w(f, mdir, L"disk.img"); write_file_w(f, "D", 1);
+        join_w(f, mdir, L"Snapshots\\{x}.vdi"); write_file_w(f, "V", 1);
+        static const char mcfg[] = "format = 2\nname = Moved VM\nhda = Q:\\old\\Moved VM\\disk.img\n"
+                                   "disk = Q:\\old\\Moved VM\\Snapshots\\{x}.vdi\ncdrom = Q:\\iso\\gone.iso\n";
+        join_w(f, mdir, L"vm.cfg"); write_file_w(f, mcfg, sizeof mcfg - 1);
+        list_refresh(NULL);
+        int k = find_vm("Moved VM");
+        ST(k >= 0 && vm_start(k, err, sizeof err), "start a VM whose folder moved: %s", err);
+        ST(strstr(g_path_notes, "Q:\\old\\Moved VM\\disk.img -> disk.img") && strstr(g_path_notes, "-> Snapshots/{x}.vdi") &&
+           strstr(g_path_notes, "vm.cfg.bak") && !strstr(g_path_notes, "gone.iso"), "the note: %s", g_path_notes);
+        size_t cn = 0;
+        char *cf = read_file_w(f, 1 << 20, &cn);
+        ST(cf && strstr(cf, "\nhda = disk.img\n") && strstr(cf, "file=Snapshots/{x}.vdi\n") && strstr(cf, "\ncdrom = Q:\\iso\\gone.iso\n"),
+           "vm.cfg names the moved files relative to its folder:\n%s", cf ? cf : "");
+        free(cf);
+        join_w(f, mdir, L"vm.cfg.bak");
+        cf = read_file_w(f, 1 << 20, &cn);
+        ST(cf && cn == sizeof mcfg - 1 && !memcmp(cf, mcfg, cn), "the old vm.cfg kept as vm.cfg.bak");
+        free(cf);
+        pump(10000, none_running);
+        join_w(f, mdir, L"console.log");
+        cf = read_file_w(f, 1 << 20, &cn);
+        ST(cf && strstr(cf, "vslop-manager: The VM's folder has moved"), "console.log says so:\n%s", cf ? cf : "");
+        free(cf);
+        k = find_vm("Moved VM");
+        ST(k >= 0 && vm_start(k, err, sizeof err) && !g_path_notes[0], "the next start: nothing more to repair: %s", g_path_notes);
+        pump(10000, none_running);
+        k = find_vm("Moved VM");
+        ST(k >= 0 && vm_delete(k, 1, err, sizeof err), "delete the moved VM: %s", err);
+        join_w(f, mdir, L"vm.cfg.bak");
+        ST(!file_exists_w(f), "vm.cfg.bak deleted with the VM");
+        list_refresh(NULL);
+    }
     /* 12a. VM operations (0.4): "saved" in the list, Clone... through
      * vslop.exe clone (progress, the copy listed), Size... through vslop
      * -resize, Save state of a VM with no control pipe (refused, runs on) */
@@ -6014,9 +6123,9 @@ static int selftest(const wchar_t *libarg)
                 ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with the bundled pair: %s", e8);
                 join_w(cfgw, dirout, L"vm.cfg");
                 cfg = read_file_w(cfgw, 1 << 20, &cn);
-                ST(cfg && strstr(cfg, g_fw_code), "vm.cfg: bios = the bundled OVMF_CODE.fd:\n%s", cfg ? cfg : "");
+                ST(cfg && strstr(cfg, "\nbios = bundled:OVMF_CODE.fd\n"), "vm.cfg: bios = the bundled OVMF_CODE.fd, as bundled:NAME:\n%s", cfg ? cfg : "");
                 ST(cfg && strstr(cfg, "bios-vars = OVMF_VARS.fd"), "vm.cfg: the private store in the VM's folder:\n%s", cfg ? cfg : "");
-                ST(cfg && strstr(cfg, "bios-vars-from") && strstr(cfg, g_fw_vars), "vm.cfg: bios-vars-from = the template:\n%s", cfg ? cfg : "");
+                ST(cfg && strstr(cfg, "\nbios-vars-from = bundled:OVMF_VARS.fd\n"), "vm.cfg: bios-vars-from = the template, as bundled:NAME:\n%s", cfg ? cfg : "");
                 free(cfg);
                 join_w(cfgw, dirout, L"OVMF_VARS.fd");
                 ST(!file_exists_w(cfgw), "no store copy at creation - vslop makes it at first start (safe write, only when missing)");
@@ -6038,7 +6147,7 @@ static int selftest(const wchar_t *libarg)
                         join_w(cfgw, dirout, L"vm.cfg");
                         cfg = read_file_w(cfgw, 1 << 20, &cn);
                         ST(cfg && strstr(cfg, "hda = fwmove.img") &&
-                           strstr(cfg, "bios-vars = OVMF_VARS.fd") && strstr(cfg, g_fw_vars),
+                           strstr(cfg, "bios-vars = OVMF_VARS.fd") && strstr(cfg, "\nbios-vars-from = bundled:OVMF_VARS.fd\n"),
                            "the moved disk uses the original template and its own private store: %s", cfg ? cfg : "");
                         free(cfg);
                         join_w(cfgw, dirout, L"fwmove.img");
@@ -6063,7 +6172,7 @@ static int selftest(const wchar_t *libarg)
                 ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with Secure Boot: %s", e8);
                 join_w(cfgw, dirout, L"vm.cfg");
                 cfg = read_file_w(cfgw, 1 << 20, &cn);
-                ST(cfg && strstr(cfg, g_fw_vars_ms), "Secure Boot: bios-vars-from = OVMF_VARS_4M.ms.fd:\n%s", cfg ? cfg : "");
+                ST(cfg && strstr(cfg, "\nbios-vars-from = bundled:OVMF_VARS_4M.ms.fd\n"), "Secure Boot: bios-vars-from = bundled:OVMF_VARS_4M.ms.fd:\n%s", cfg ? cfg : "");
                 free(cfg);
             }
         }

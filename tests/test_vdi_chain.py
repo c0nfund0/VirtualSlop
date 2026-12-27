@@ -579,6 +579,89 @@ def confinement_tests():
     check("many large .vbox files near an image: the search stops at its byte cap (the scan still finds the chain)", g, out)
 
 
+def moved_folder_tests():
+    """A VM folder moved (or copied to another drive) whose .vbox, or
+    VirtualBox.xml, still names the images by their old absolute paths:
+    each is found by its file name in the .vbox's folder or its Snapshots
+    folder, and used only when its header's UUID is the registry's."""
+    root = os.path.join(WORK, "moved")
+
+    def absolute_vm(levels=3):
+        imgs, vbox = make_vm(os.path.join(root, "old"), levels)
+        text = readf(vbox).decode()
+        folder = os.path.dirname(vbox)
+        for x in imgs:   # absolute, as VirtualBox writes them
+            text = text.replace('location="%s"' % os.path.relpath(x.path, folder), 'location="%s"' % os.path.abspath(x.path))
+        with open(vbox, "w") as f:
+            f.write(text)
+        return imgs, vbox
+
+    def move(imgs, vbox, to):
+        old = os.path.dirname(vbox)
+        if os.path.exists(to):
+            shutil.rmtree(to)
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        os.rename(old, to)
+        shutil.rmtree(os.path.join(root, "old"), ignore_errors=True)
+        for x in imgs:
+            x.path = os.path.join(to, os.path.relpath(x.path, old))
+        return os.path.join(to, os.path.basename(vbox))
+
+    imgs, vbox = absolute_vm()
+    vbox = move(imgs, vbox, os.path.join(root, "drive2", "VMs", "MyVM"))
+    r = raw(os.path.join(root, "e.raw"), imgs[-1].expected())
+    g, out = run("read", vbox, r, expect="the VM's folder has moved")
+    check("moved folder: the .vbox's absolute paths found again in its folder (by UUID)", g, out)
+    e = raw(os.path.join(root, "s.raw"), imgs[1].expected())
+    check("moved folder: an older snapshot read too", *run("-s", "Snapshot 2", "read", vbox, e))
+    before = sha([x.path for x in imgs])
+    m = raw(os.path.join(root, "m.raw"), imgs[-1].expected())
+    g, out = run("-n", 30, "write", vbox, m, expect="writes to the file")
+    after = sha([x.path for x in imgs])
+    check("moved folder: writes go to the moved newest image, its parents unchanged",
+          g and all(after[x.path] == before[x.path] for x in imgs[:-1]) and after[imgs[-1].path] != before[imgs[-1].path], out)
+
+    # a file of the same name but another image: not taken
+    imgs, vbox = absolute_vm()
+    vbox = move(imgs, vbox, os.path.join(root, "drive2", "VMs", "MyVM"))
+    other = Img(4, imgs[-1].size, MB, imgs[-2]).fill(0.1, 0)
+    other.write(imgs[-1].path)
+    g, out = run("open", vbox, ok=False)
+    check("moved folder: a file with the name but another UUID is not used", g and "has moved" not in out, out)
+
+    # a link in the moved folder to an image outside it: not taken
+    imgs, vbox = absolute_vm(1)
+    vbox = move(imgs, vbox, os.path.join(root, "drive2", "VMs", "MyVM"))
+    outside = os.path.join(root, "drive2", "outside.vdi")
+    os.rename(imgs[0].path, outside)
+    os.symlink(os.path.abspath(outside), imgs[0].path)
+    g, out = run("open", vbox, ok=False)
+    check("moved folder: a link out of the folder is not followed", g and "has moved" not in out, out)
+
+    # the registry only in VirtualBox.xml (absolute paths), the folder moved
+    imgs, vbox = absolute_vm()
+    text = readf(vbox).decode()
+    a = text.index("<HardDisks>") + len("<HardDisks>")
+    b = text.index("</HardDisks>")
+    reg = text[a:b]
+    with open(vbox, "w") as f:
+        f.write(text[:a] + text[b:])
+    home = os.path.abspath(os.path.join(root, "vboxhome"))
+    os.makedirs(home, exist_ok=True)
+    with open(os.path.join(home, "VirtualBox.xml"), "w") as f:
+        f.write('<?xml version="1.0"?>\n<VirtualBox xmlns="http://www.virtualbox.org/" version="1.12-windows">\n'
+                '  <Global><MediaRegistry><HardDisks>%s</HardDisks></MediaRegistry></Global>\n</VirtualBox>\n' % reg)
+    vbox = move(imgs, vbox, os.path.join(root, "drive3", "MyVM"))
+    old = os.environ.get("VBOX_USER_HOME")
+    os.environ["VBOX_USER_HOME"] = home
+    try:
+        r = raw(os.path.join(root, "g.raw"), imgs[-1].expected())
+        g, out = run("read", vbox, r, expect="the VM's folder has moved")
+        check("moved folder: VirtualBox.xml's absolute paths found again in the .vbox's folder", g, out)
+    finally:
+        os.environ["VBOX_USER_HOME"] = old
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
     os.environ["VBOX_USER_HOME"] = os.path.join(WORK, "no-vbox-home")   # never the user's own VirtualBox.xml
@@ -590,6 +673,7 @@ def main():
     entity_names()
     global_registry_tests()
     confinement_tests()
+    moved_folder_tests()
     if failures:
         print("FAIL: %d VDI chain check(s): %s" % (len(failures), "; ".join(failures)))
         sys.exit(1)

@@ -182,8 +182,28 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         $V snapshot "cl src" delete two >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "a stale record still kept the snapshot"; }
         CLMSG=", clone (raw + VDI under a snapshot: cmp, qemu-img check/compare; the clone boots; refused while running), clone --linked (no copies, the source's snapshot kept from delete/restore, the clone's base kept, boots, takes a live snapshot; stale record ignored)"
     fi
+    # a VM folder moved to another place: set writes the paths inside it
+    # relative to it, and vslop finds them from vm.cfg's new folder
+    M="$L/Moved Demo"
+    mkdir -p "$M/disks"
+    cp tests/bootdemo.img "$M/disks/"
+    truncate -s 1M "$M/disk.img"
+    printf 'format = 2\nname = Moved Demo\nm = 16\nfda = %s/disks/bootdemo.img\nhda = %s/disk.img\ncdrom = %s/tests/bootdemo.img\nboot = a\n' "$M" "$M" "$PWD" >"$M/vm.cfg"
+    $V set "moved demo" m=16 >$B/set.txt 2>&1 || { cat $B/set.txt; fail "set on the VM to move"; }
+    grep -q "^fda = disks/bootdemo.img$" "$M/vm.cfg" && grep -q "^hda = disk.img$" "$M/vm.cfg" && grep -q "^cdrom = $PWD/tests/bootdemo.img$" "$M/vm.cfg" ||
+        { cat "$M/vm.cfg"; fail "set did not write the paths inside the folder relative (and the one outside absolute)"; }
+    L2="$PWD/$B/lib2"
+    mkdir -p "$L2"
+    mv "$M" "$L2/"
+    M="$L2/Moved Demo"
+    VSLOP_LIBRARY="$L2" $V start "moved demo" --headless >$B/moved.txt 2>&1 || { cat $B/moved.txt; fail "start the moved VM"; }
+    trap 'VSLOP_LIBRARY="$L2" $V stop "Moved Demo" --force --timeout 5 >/dev/null 2>&1 || true' EXIT
+    for i in $(seq 50); do grep -q "vslop test OK" "$M/console.log" 2>/dev/null && break; sleep 0.2; done
+    VSLOP_LIBRARY="$L2" $V stop "Moved Demo" --force >/dev/null 2>&1 || true
+    trap - EXIT
+    grep -q "vslop test OK" "$M/console.log" || { cat "$M/console.log"; fail "the moved VM did not boot from its new folder"; }
     unset VSLOP_LIBRARY
-    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$SSMSG$USBMSG$CLMSG"
+    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$SSMSG$USBMSG$CLMSG; a VM folder moved (relative paths from set) boots"
 else
     msg="$msg; KVM part skipped (no /dev/kvm or build/vslop)"
 fi

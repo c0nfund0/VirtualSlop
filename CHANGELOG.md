@@ -83,6 +83,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   round trips) and, with `-gpu3d on`, gpu3d_submit_post (how long an empty
   3D submit holds the guest CPU) and gpu3d_submit_rt (to its fence).
   Example results and how to read them: bench/README.md.
+- `bios = bundled:OVMF_CODE.fd` (also `-bios`, `-bios-vars-from`): the
+  UEFI firmware that comes with vslop, next to vslop.exe or in the Linux
+  tarball's `firmware/` folder, by its name only. vslop-manager writes the
+  bundled firmware that way, so VMs keep working after a new version is
+  unpacked into another folder and the old one deleted.
+- vslop-manager writes every path inside a VM's folder relative to it
+  (`hda = disk.vdi`, `disk = file=Snapshots/{...}.vdi`): a VM folder can
+  be moved or copied to another drive whole. Paths outside the folder stay
+  absolute. `vslop set` does the same.
 
 ### Changed
 - 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
@@ -145,6 +154,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   crashed), the timer thread looks every 15 ms instead of every
   millisecond and no longer kicks CPU 0 each time, and the still
   picture is repainted 4 times a second, not at the monitor's rate.
+- A VM folder moved to another drive (or renamed) whose vm.cfg named its
+  files by absolute paths (`G:\VSlopVM\DEV\...`) no longer breaks: at
+  Start, vslop-manager finds each missing file inside the VM's folder,
+  writes it relative to the folder (the old vm.cfg kept as `vm.cfg.bak`)
+  and says what changed; a missing firmware file of an older vslop's
+  folder becomes the bundled one.
+- A VirtualBox VM (`.vbox` with snapshots) whose folder was moved: vslop
+  finds the images that VirtualBox's registry (`VirtualBox.xml` or the
+  `.vbox`) still names by their old absolute paths in the `.vbox`'s folder
+  and its `Snapshots` folder, checked by their UUID.
 
 ## [0.6.2] - 2026-12-26
 

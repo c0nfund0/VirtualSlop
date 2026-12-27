@@ -545,6 +545,7 @@ static Vdi *vdi_raw_level(const char *path, const DsImage *im, const Vdi *child)
     return v;
 }
 
+static char *vdi_vb_moved(VdiFind *f, int i);
 /* Open the image `want` (its UUID) read-only as the parent of child. */
 static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
 {
@@ -573,7 +574,8 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
     }
     /* 1: the .vbox file's media registry */
     int i = vdi_vb_disk(f, want);
-    char *p = i >= 0 ? vdi_vb_path(f, i) : NULL;
+    char *p = i >= 0 ? vdi_vb_moved(f, i) : NULL;
+    if (!p && i >= 0) p = vdi_vb_path(f, i);
     if (p) {
         if (f->vb.disk[i].fmt && !vdi_ends_ci(f->vb.disk[i].fmt, "vdi"))
             die("%s: its parent %s is a %s image; vslop reads VDI images only", child->path, f->vb.disk[i].loc, f->vb.disk[i].fmt);
@@ -690,6 +692,50 @@ static int vdi_open_frozen_raw(Disk *d, const char *path)
     return 1;
 }
 
+/* A VM folder moved or copied to another place (another drive): the
+ * .vbox's media registry, or VirtualBox.xml's, still names image i by its
+ * old absolute path (VirtualBox writes them so). When nothing is there,
+ * the image is looked for by its file name in the .vbox's folder and its
+ * Snapshots folder - inside that folder only (dsnap_path_inside(): links
+ * out of it refused) - and taken only when its header's UUID is the
+ * registry's. The path (malloc'd), or NULL. */
+static char *vdi_vb_moved(VdiFind *f, int i)
+{
+    const char *loc = f->vb.disk[i].loc;
+    HostFile h;
+    int ro = 0;
+    if (!loc || !vdi_is_abs(loc) || !f->vbdir || (!f->vb_named && !f->vb_local)) return NULL;   /* a .vbox's folder, not VirtualBox.xml's */
+    char *old = vdi_join("", loc);
+    int there = host_open(&h, old, 0, &ro);
+    free(old);
+    if (there) { host_close(h); return NULL; }
+    const char *base = loc + strlen(loc);
+    while (base > loc && !vdi_is_sep(base[-1])) base--;
+    if (!*base || !strcmp(base, ".") || !strcmp(base, "..") || strchr(base, ':') || strlen(base) > 1024) return NULL;
+    for (const char *c = base; *c; c++) if ((unsigned char)*c < 0x20 || *c == 0x7f) return NULL;   /* printed below: no control characters */
+    static const char *const sub[] = { "", "Snapshots/" };
+    for (int k = 0; k < 2; k++) {
+        char rel[1100];
+        snprintf(rel, sizeof rel, "%s%s", sub[k], base);
+        if (!dsnap_path_inside(f->vbdir, rel)) continue;
+        char *p = vdi_join(f->vbdir, rel);
+        if (host_open(&h, p, 0, &ro)) {
+            VdiHdr hd;
+            const char *err = NULL;
+            int ok = vdi_hdr(h, &hd, &err) && !err && vdi_uuid_match(f->vb.disk[i].uuid, hd.uuid);
+            host_close(h);
+            if (ok) {   /* loc itself is not printed: text from the file (AGENTS.md security rule 7) */
+                char us[40];
+                fprintf(stderr, "vslop: note: the image %s is not where %s says; using %s, the same image (its UUID): the VM's folder has moved\n",
+                        vdi_uuid_str(f->vb.disk[i].uuid, us), i < f->vb_local ? f->vbpath : "VirtualBox's media registry", p);
+                return p;
+            }
+        }
+        free(p);
+    }
+    return NULL;
+}
+
 /* Choose the image a .vbox's VM uses (now, or in snapshot vdi_snapshot);
  * returns its path. */
 static char *vdi_vbox_pick(VdiFind *f, const char *path, uint8_t uuid_out[16])
@@ -729,6 +775,8 @@ static char *vdi_vbox_pick(VdiFind *f, const char *path, uint8_t uuid_out[16])
         die("%s: the attached disk %s is in neither the file's media registry nor VirtualBox's (VirtualBox.xml)", path, vdi_uuid_str(u, us));
     if (m->disk[d].fmt && !vdi_ends_ci(m->disk[d].fmt, "vdi"))
         die("%s: the VM's disk %s is a %s image; vslop reads VDI images only", path, m->disk[d].loc, m->disk[d].fmt);
+    char *moved = vdi_vb_moved(f, d);
+    if (moved) { memcpy(uuid_out, u, 16); return moved; }
     /* AUD-03: the image vslop writes is in the .vbox's folder (VirtualBox
      * keeps a VM's disks and snapshots there; it writes such locations
      * relative), or comes from VirtualBox's own registry */
