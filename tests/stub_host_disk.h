@@ -33,7 +33,9 @@ static __thread int stub_ioerr;   /* per thread, as the platforms' host_io_error
 static uint64_t stub_free = UINT64_MAX;   /* what host_free_space() says */
 static int stub_flush_fail;
 static unsigned stub_flushes;
+#ifndef _WIN32   /* the gate is POSIX's host_flush() only */
 static int stub_flush_gate, stub_flush_in;   /* atomic */
+#endif
 int host_io_error(void) { int e = stub_ioerr; stub_ioerr = HOST_IO_OK; return e; }
 /* which file: the inode on Linux (tests/test_disk_guard.c swaps files under a disk) */
 int host_file_id(HostFile f, uint64_t id[2])
