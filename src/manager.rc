@@ -177,12 +177,13 @@ BEGIN
     /* 7 Security */
     AUTOCHECKBOX    "&TPM 2.0, state file:", IDC_TPM, 108, 30, 80, 10
     EDITTEXT        IDC_TPMFILE, 190, 28, 233, 13, ES_AUTOHSCROLL
-    LTEXT           "Windows 11 needs it. The file holds the TPM's keys (BitLocker, Windows Hello): keep it as safe as the disk, and keep the two together.", 3700, 108, 46, 315, 24
-    LTEXT           "UEFI &variables:", 3701, 108, 80, 78, 8
-    EDITTEXT        IDC_BIOSVARS, 190, 78, 175, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Browse...", IDC_BIOSVARS_BROWSE, 369, 77, 54, 14
-    LTEXT           "With UEFI firmware: a file that keeps boot entries and Secure Boot keys across starts (made if missing). Empty: every start begins with the firmware's own variables.", 3702, 108, 96, 315, 24
-    LTEXT           "vslop always runs in its own process sandbox: once the guest runs, vslop cannot open other files, start programs or listen on new ports.", 3703, 108, 128, 315, 24
+    AUTOCHECKBOX    "&Encrypt the TPM's state for this Windows user (it then works only for this user on this computer)", IDC_TPMPROTECT, 118, 45, 305, 18, BS_MULTILINE | BS_TOP
+    LTEXT           "Windows 11 needs it. The file holds the TPM's keys (BitLocker, Windows Hello): keep it as safe as the disk, and keep the two together.", 3700, 108, 66, 315, 18
+    LTEXT           "UEFI &variables:", 3701, 108, 90, 78, 8
+    EDITTEXT        IDC_BIOSVARS, 190, 88, 175, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Browse...", IDC_BIOSVARS_BROWSE, 369, 87, 54, 14
+    LTEXT           "With UEFI firmware: a file that keeps boot entries and Secure Boot keys across starts (made if missing). Empty: every start begins with the firmware's own variables.", 3702, 108, 106, 315, 24
+    LTEXT           "vslop always runs in its own process sandbox: once the guest runs, vslop cannot open other files, start programs or listen on new ports.", 3703, 108, 136, 315, 24
 
     /* 8 Remote display */
     GROUPBOX        "VNC (screen, keyboard and mouse from any VNC viewer)", 3800, 108, 26, 315, 104

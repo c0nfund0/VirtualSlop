@@ -73,6 +73,7 @@
 #define IDC_USB         1210
 #define IDC_TPM         1211
 #define IDC_TPMFILE     1212
+#define IDC_TPMPROTECT  1293   /* Security: tpm-protect = user (the TPM's state encrypted for this Windows user) */
 #define IDC_KBD         1213
 #define IDC_NESTED      1214
 #define IDC_CONTROL     1215
