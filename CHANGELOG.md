@@ -62,6 +62,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   be moved or copied to another drive whole. Paths outside the folder stay
   absolute. `vslop set` does the same.
 
+### Changed
+- The VM window's title carries the version of vslop that runs it
+  (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
+  screen viewer for a VM that runs as a service.
+
 ### Fixed
 - A paused machine no longer wakes its CPU threads every 2 ms: they
   sleep until resume, a control-port request, the debugger or quitting

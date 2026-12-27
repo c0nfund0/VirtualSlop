@@ -3350,7 +3350,7 @@ static void render(HDC dc)
     else { SetStretchBltMode(dc, COLORONCOLOR); StretchBlt(dc, v[0], v[1], v[2], v[3], mdc, 0, 0, WIN_W, WIN_H, SRCCOPY); }
 }
 
-/* The title: "NAME - vslop" and what is going on (ui_title(), shared with
+/* The title: "NAME - vslop VERSION" and what is going on (ui_title(), shared with
  * the SDL window): crashed, paused, a held disk write, shutting down, the
  * mouse captured, a note for a few seconds (a screenshot saved). The
  * typing layout is in the Input menu. win_title() redraws it only when

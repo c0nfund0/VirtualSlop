@@ -68,8 +68,9 @@ Contents:
 
 #### The VM window
 
-The title says which VM this is (`NAME - vslop`: the folder of a
-vslop-manager VM's `vm.cfg`, or the `-config` file's, or the disk's name)
+The title says which VM this is and which vslop version runs it
+(`NAME - vslop 0.6.5`: NAME is the folder of a vslop-manager VM's
+`vm.cfg`, or the `-config` file's, or the disk's name)
 and what is going on: `Paused`, `CRASHED: why`, a held disk write, a
 shutdown under way, `mouse captured (Right Ctrl releases)`, and for a few
 seconds what a command did (a screenshot saved and where); `[REC]` in

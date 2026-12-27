@@ -415,7 +415,7 @@ static void do_view(void)
     vm_ids(&g_vms[i], id, sizeof id, NULL, 0);
     wchar_t title[MGR_NAME + 40], name[MGR_NAME];
     u2w(g_vms[i].vm.name[0] ? g_vms[i].vm.name : g_vms[i].dir8, name, MGR_NAME);
-    _snwprintf(title, MGR_NAME + 40, L"%ls - vslop", name); title[MGR_NAME + 39] = 0;
+    _snwprintf(title, MGR_NAME + 40, L"%ls - vslop %hs", name, VSLOP_VERSION); title[MGR_NAME + 39] = 0;
     if (!attv_open(g_inst, id, title, err, sizeof err)) ask(g_main, MB_OK | MB_ICONWARNING, "Cannot show the screen: %s.", err);
 }
 

@@ -430,7 +430,7 @@ int main(int argc, char **argv)
     {
         char t[200];
         GetWindowTextA(h, t, sizeof t);
-        CHECK(!strcmp(t, "bootdemo - vslop - Right Ctrl: menu"), "title: %s", t);
+        CHECK(!strcmp(t, "bootdemo - vslop " VSLOP_VERSION " - Right Ctrl: menu"), "title: %s", t);
     }
     CHECK(bar && GetMenuItemCount(bar) == 6, "menu bar with 6 items (%d)", bar ? GetMenuItemCount(bar) : -1);
     wchar_t t[128];
