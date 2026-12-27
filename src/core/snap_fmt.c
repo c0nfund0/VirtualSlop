@@ -123,6 +123,7 @@ int snap_fail(const char *fmt, ...)
 }
 
 int snap_save_bad;
+uint64_t snap_now_ns;
 void snap_save_refuse(void) { snap_save_bad = 1; }
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n) { snap_pu32(b, n); snap_put(b, p, n); }
 /* Exactly n bytes, length-prefixed (a fixed-size array). */

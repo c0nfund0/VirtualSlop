@@ -131,6 +131,14 @@ int      ctl_plat_regs(CtlRegs *r);                 /* 1 = read */
 void     ctl_plat_stat(CtlOut *o);                  /* append CPU 0's state, as VSLOP_DEBUG=stat shows it */
 /* Any thread: get CPU 0 (all = 1: every CPU) out of the guest soon. */
 void     ctl_plat_kick(int all);
+/* Server thread, every CPU parked: a snapshot's batch of CPU state reads
+ * (load 0) or writes (load 1) begins (begin 1) or has ended (begin 0); the
+ * CPUs' cpu_state_get()/cpu_state_set() run on their own threads between
+ * the two. The platform keeps every CPU's TSC as of one moment across the
+ * batch (WHP: each value moved by the host TSC ticks between the batch's
+ * start and that CPU's turn, core/tsc_sync.h; KVM: nothing, its kernel
+ * matches TSC writes made within a second). */
+void     ctl_plat_snap_cpus(int begin, int load);
 CTL_PRINTF(2, 3) void co_printf(CtlOut *o, const char *fmt, ...);
 struct ctl_cfg_state {
     int on;                          /* any -control (TCP or pipe) */

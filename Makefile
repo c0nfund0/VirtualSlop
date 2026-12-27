@@ -377,6 +377,7 @@ test: all
 	./tests/test_vnc.sh
 	./tests/test_vnc_linux.sh
 	./tests/test_snapshot.sh
+	./tests/test_tsc_sync.sh
 	./tests/test_snapshot_linux.sh
 	./tests/test_virtiofs_snap_linux.sh
 	./tests/test_compat.sh

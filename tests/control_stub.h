@@ -246,6 +246,8 @@ int ctl_plat_regs(CtlRegs *r)
     return 1;
 }
 void ctl_plat_stat(CtlOut *o) { co_printf(o, "cpu 0: stub\n"); }
+int stub_snap_batches;   /* ctl_plat_snap_cpus(): begins seen, less ends seen */
+void ctl_plat_snap_cpus(int begin, int load) { (void)load; stub_snap_batches += begin ? 1 : -1; }
 void ctl_plat_kick(int all)
 {
     (void)all;

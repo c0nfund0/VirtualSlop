@@ -144,6 +144,14 @@ int snap_fail(const char *fmt, ...);
 /* A device's save could not be completed (snap_err says why, from
  * snap_fail()): the whole save fails. snap_build() clears and checks it. */
 extern int snap_save_bad;
+/* host_ns() of the moment a save's CPU states were read (control.c sets it
+ * around a save, 0 otherwise): the devices' clocks (PIT, port 61h, CMOS,
+ * the ACPI PM timer) are saved as of that moment too, so that after a load
+ * every guest clock - the TSC and those - continues from the same instant.
+ * Before 0.6.5 the devices were taken later (after a live snapshot's disk
+ * work: about 0.2 s), and a Linux guest's clocksource watchdog saw the PM
+ * timer jump ahead of the TSC and marked the TSC unstable. */
+extern uint64_t snap_now_ns;
 void snap_save_refuse(void);
 
 #define SNAP_T_IOA  SNAP_TAG4('I', 'O', 'A', '0')

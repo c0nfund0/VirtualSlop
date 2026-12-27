@@ -27,6 +27,7 @@
 #include <shellapi.h>   /* DragAcceptFiles, ShellExecuteW: the guest agent's files */
 #include <WinHvPlatform.h>
 #include <WinHvEmulation.h>
+#include <intrin.h>     /* __rdtsc: snapshots' TSCs (core/tsc_sync.h) */
 #ifdef _MSC_VER
 #pragma comment(lib, "WinHvPlatform.lib")
 #pragma comment(lib, "WinHvEmulation.lib")
@@ -51,6 +52,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/cpu_prio.h"     /* -priority */
 #include "core/mmio_insn.h"     /* the device-access fast path */
 #include "core/exit_stats.h"    /* VSLOP_DEBUG=exits */
+#include "core/tsc_sync.h"      /* snapshots: every CPU's TSC as of one moment */
 #include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
@@ -2318,6 +2320,27 @@ static FARPROC whp_proc(const char *name)
 static const WHV_REGISTER_NAME whp_ev_names[5] = {
     WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
     WHvX64RegisterDeliverabilityNotifications, WHvRegisterInternalActivityState };
+/* A snapshot's batch of CPU state reads or writes (control.h
+ * ctl_plat_snap_cpus()): the CPUs take their turns one after another, on
+ * their own threads, while the guest's TSCs go on counting - each CPU's
+ * TSC read or written at its own moment left them apart (0.6.5: after a
+ * load, a 4-CPU Linux guest saw "CPUs 2 ahead of CPU 3" and dropped the
+ * TSC as its clock). Each CPU's value is moved by the host TSC ticks
+ * between the batch's start and its turn (core/tsc_sync.h): a save keeps
+ * every TSC as of the start, a load makes every TSC stand as of the start.
+ * The start is also the moment the devices' clocks are saved as of
+ * (snap_now_ns) or were loaded at (just before), so the PM timer, PIT and
+ * RTC agree with the TSCs. Not WHvSuspendPartitionTime: suspended across a
+ * load, the TSCs would go on from the resume, behind the devices' clocks
+ * loaded before. whp_tsc_ref: the host TSC at the start; set by the server
+ * thread before any CPU's turn (the request's atomic exchange orders it). */
+static volatile LONG64 whp_tsc_ref;
+void ctl_plat_snap_cpus(int begin, int load)
+{
+    (void)load;
+    uint64_t h = begin ? __rdtsc() : 0;
+    InterlockedExchange64(&whp_tsc_ref, (LONG64)(h ? h : !begin ? 0 : 1));   /* 0 = no batch (tsc_sync.h) */
+}
 static int whp_snap_get(int cpu, struct CpuState *s)
 {
     UINT32 vp = (UINT32)cpu;
@@ -2327,8 +2350,11 @@ static int whp_snap_get(int cpu, struct CpuState *s)
         WHV_REGISTER_NAME n;
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
-        if (whp_msr_name(SNAP_MSRS[i], &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+        if (whp_msr_name(SNAP_MSRS[i], &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v))) {
+            if (SNAP_MSRS[i] == 0x10)   /* the TSC as of the batch's start */
+                v.Reg64 = tsc_sync_saved(v.Reg64, __rdtsc(), (uint64_t)whp_tsc_ref);
             snap_msr_add(s, SNAP_MSRS[i], v.Reg64);
+        }
     }
     {
         WHV_REGISTER_NAME n = WHvX64RegisterXCr0;
@@ -2464,7 +2490,10 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
         WHV_REGISTER_NAME n;
         if (s->msr_idx[i] == 0x1B || !whp_msr_name(s->msr_idx[i], &n)) continue;
-        if (s->msr_idx[i] == 0x10) { whp_tsc_set(vp, s->msr_val[i]); continue; }   /* not moving TSC_ADJUST */
+        if (s->msr_idx[i] == 0x10) {   /* not moving TSC_ADJUST; as of the batch's start */
+            whp_tsc_set(vp, tsc_sync_load(s->msr_val[i], __rdtsc(), (uint64_t)whp_tsc_ref));
+            continue;
+        }
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
         v.Reg64 = s->msr_val[i];

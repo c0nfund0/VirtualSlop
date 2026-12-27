@@ -186,6 +186,33 @@ static void test_clock_reanchor(void)
           (unsigned long long)(gap / 1000000000ull), (unsigned long long)(now - port61_t0));
 }
 
+/* 0.6.5: a save through the control port reads the CPUs first (their TSCs
+ * as of that moment, snap_now_ns) and builds the devices later (a live
+ * snapshot's disk work in between): the devices' clocks must be saved as
+ * of the CPUs' moment too, or after a load the PM timer, PIT and port 61h
+ * stand ahead of the TSC by the time in between (a Linux guest's watchdog
+ * then marked the TSC unstable: "skewed -231 ms over watchdog acpi_pm"). */
+static void test_clock_as_of_cpus(void)
+{
+    const uint64_t late = 400000000ull;   /* the devices built 0.4 s after the CPUs were read */
+    bus_out(0x43, 1, 0x34); bus_out(0x40, 1, 100); bus_out(0x61, 1, 0x01);   /* t0s: now */
+    uint64_t t0 = host_ns();
+    uint64_t pm0 = pm_vns();
+    snap_now_ns = t0;                      /* control.c: the CPUs were read now */
+    stub_now += late;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (clocks as of the CPUs): %s", snap_err);
+    snap_now_ns = 0;
+    stub_now += 5000000000ull;
+    CHECK(snap_apply(b.p, b.n), "snap_apply (clocks as of the CPUs): %s", snap_err);
+    free(b.p);
+    uint64_t pm = pm_vns(), now = host_ns();
+    CHECK(pm - pm0 < 1000000ull, "PM timer saved as of the CPUs' reads, not 0.4 s later (%llu ns on)", (unsigned long long)(pm - pm0));
+    CHECK(now - pit_ctr[0].t0 < 1000000ull && now - port61_t0 < 1000000ull,
+          "PIT and port 61h as of the CPUs' reads (%llu, %llu ns)", (unsigned long long)(now - pit_ctr[0].t0),
+          (unsigned long long)(now - port61_t0));
+}
+
 static void test_unknown_section_skipped(void)
 {
     SnapBuf b;
@@ -903,6 +930,7 @@ int main(void)
     test_ram_size_mismatch_refused();
     test_truncated_refused();
     test_clock_reanchor();
+    test_clock_as_of_cpus();
     test_unknown_section_skipped();
     test_huge_section_length_refused();
     test_snapshot_name_validation();

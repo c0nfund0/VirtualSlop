@@ -180,7 +180,7 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
         if (snap_virt_refused(i, &cpus[i])) return 0;
     if (!snap_dev_check()) return 0;
     snap_save_bad = 0;
-    uint64_t now = host_ns();
+    uint64_t now = snap_now_ns ? snap_now_ns : host_ns();   /* as of the CPU states (snap_fmt.h) */
     SnapBuf b = { 0 };
     snap_pu32(&b, SNAP_MAGIC);
     snap_pu32(&b, SNAP_VERSION);

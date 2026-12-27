@@ -229,7 +229,7 @@ void snap_save_pm(SnapBuf *out)
     SnapBuf b = { 0 };
     snap_pu16(&b, pm1_sts); snap_pu16(&b, pm1_en); snap_pu16(&b, pm1_cnt);
     snap_pu16(&b, gpe_sts); snap_pu16(&b, gpe_en);
-    snap_pu64(&b, pm_vns());
+    snap_pu64(&b, (snap_now_ns ? snap_now_ns : host_ns()) - pm_ns_off);   /* as of the CPU states (snap_fmt.h) */
     snap_section(out, SNAP_T_PM, &b);
 }
 int snap_load_pm(SnapRd *r, int apply)

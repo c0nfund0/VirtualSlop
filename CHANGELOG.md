@@ -63,6 +63,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute. `vslop set` does the same.
 
 ### Fixed
+- After a snapshot load a Linux guest with several CPUs could mark its
+  TSC unstable ("clocksource: timekeeping watchdog ... skewed ... acpi_pm",
+  CPUs ahead of each other) and fall back to a slower clock. On Windows
+  each CPU's TSC was read and set at its own moment while the others ran
+  on, leaving them apart; every CPU's TSC is now taken as of one moment.
+  The ACPI PM timer, PIT and CMOS clock are saved as of that moment too,
+  not later (after a live snapshot's disk work), so after a load they no
+  longer stand ahead of the TSC.
 - UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
   the Preferences default) kept no UEFI variables from one start to the
   next: their vm.cfg had no `bios-vars`, so every start began from the

@@ -154,6 +154,10 @@ static void crash(const char *fmt, ...)
     ctl_plat_kick(1);
 }
 void kick(void) { }  /* single-threaded: nothing to wake */
+/* control.h: KVM keeps the CPUs' TSCs together itself - a TSC write within
+ * a second of another CPU's, at the value that one's would have by now,
+ * gets the same offset (the kernel's kvm_synchronize_tsc()). */
+void ctl_plat_snap_cpus(int begin, int load) { (void)begin; (void)load; }
 
 /* ------------------------------------------------------- host services */
 uint64_t host_ns(void)

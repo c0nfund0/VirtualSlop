@@ -284,6 +284,7 @@ int ctl_all_parked(void)
 /* ctl_snap_busy set or cleared; cleared, the parked CPUs look again. */
 static void ctl_snap_busy_set(int on)
 {
+    if (!on) snap_now_ns = 0;
     ATOM_XCHG(&ctl_snap_busy, (atom_t)on);
     if (!on) ctl_park_wake();
 }
@@ -880,7 +881,12 @@ static void ctl_cmd_pause(CtlConn *c, int on)
 }
 
 /* Server thread, machine paused: every CPU runs `op` (1 read, 2 set) on
- * its own thread. 1 = all did. */
+ * its own thread. 1 = all did. The CPUs answer one after another, at their
+ * next look, so the platform is told the batch begins and ends
+ * (ctl_plat_snap_cpus()): every CPU's TSC must come out as of one moment,
+ * not each as of its own read or write (0.6.5: a 4-CPU Linux guest on WHP
+ * found its CPUs' TSCs apart after a load and dropped the TSC). A read's
+ * moment is the devices' too (snap_now_ns, snap_fmt.h). */
 static int ctl_snap_cpu_all(int op)
 {
     if (!ctl_snap_cpus) {
@@ -888,6 +894,8 @@ static int ctl_snap_cpu_all(int op)
         if (!ctl_snap_cpus) return 0;
     }
     int n = g_ncpu < 64 ? g_ncpu : 64;
+    snap_now_ns = op == 1 ? host_ns() : 0;   /* kept until the save is built (cleared with ctl_snap_busy) */
+    ctl_plat_snap_cpus(1, op == 2);
     for (int i = 0; i < n; i++) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
     ctl_park_wake();   /* parked CPUs answer at their next look */
     int done = 0;
@@ -897,6 +905,7 @@ static int ctl_snap_cpu_all(int op)
         for (int i = 0; i < n; i++) done &= ctl_snap_req[i] >= 3;
         if (!done) host_sleep_ms(10);
     }
+    ctl_plat_snap_cpus(0, op == 2);
     int ok = 1;
     for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
     return ok;
