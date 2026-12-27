@@ -391,6 +391,20 @@ the guest CPUs' cores to the host's other normal-priority threads.
   `-hyperv`, so other snapshots still load in older versions. Check with
   a Windows 11 guest: save and load at the desktop, across a cold start,
   and under load.
+- Snapshots with nested virtualization while a hypervisor runs in the
+  guest (`-nested`; owner, 2026-12-27). Today a snapshot is refused while
+  a guest CPU has AMD-V or VT-x on (EFER.SVME, CR4.VMXE;
+  snap_virt_refused()), which happens whenever the guest runs a VM of its
+  own: KVM, VirtualBox, WSL2 or Hyper-V in a Windows guest. That state is
+  the hypervisor's: on AMD the host save area (VM_HSAVE_PA) and, with a
+  nested VM running, its VMCB; on Intel the VMXON state and the current
+  VMCS. KVM hosts save and restore it with KVM_GET/SET_NESTED_STATE, as
+  QEMU does. WHP: find out whether WHvGet/SetVirtualProcessorState has a
+  nested-state type on current Windows 11; if not, at least AMD with
+  SVM on but no nested VM running (only EFER.SVME and VM_HSAVE_PA to
+  carry), the case of a Linux guest with kvm_amd loaded and idle. Check
+  with a Linux guest running a KVM VM: save and load while it runs, and
+  with kvm_amd loaded but idle.
 - Disk tests in vslbench64, the low-level layer (owner, 2026-12-26): the
   benchmark OS drives an AHCI, NVMe and virtio-blk disk itself, as it
   drives the network cards, so every VM is measured through the same
