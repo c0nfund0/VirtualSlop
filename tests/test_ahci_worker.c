@@ -15,6 +15,10 @@
  *     middle of a command: the command is dropped, the port works after
  *   - a held write (host drive "full") on the worker: the machine pauses,
  *     the retry completes it with the data intact
+ *   - FLUSH CACHE and FUA writes: flushed to the host; on the worker, never
+ *     inside the PxCI write, and with the lock let go while the host
+ *     flushes (Linux guests: blk_mq_requeue_work "hogged CPU"); a port
+ *     reset meanwhile drops the command, detach and snapshots refuse
  *
  *   test_ahci_worker DIR      (tests/test_ahci_worker.sh: ASan+UBSan, TSan)
  */
@@ -253,6 +257,11 @@ static int file_has(uint64_t off, uint64_t n, int seed)
     return ok;
 }
 static int port_err(int port) { return (preg(port, 0x10) & 0x40000000u) != 0; }
+static unsigned flushes(void) { return __atomic_load_n(&stub_flushes, __ATOMIC_SEQ_CST); }
+static void flush_fail(int on) { __atomic_store_n(&stub_flush_fail, on, __ATOMIC_SEQ_CST); }
+static void flush_gate(int on) { __atomic_store_n(&stub_flush_gate, on, __ATOMIC_SEQ_CST); }
+static int flush_in(void) { return __atomic_load_n(&stub_flush_in, __ATOMIC_SEQ_CST); }
+static int wait_err(int port) { for (int i = 0; i < 100000; i++) { if (port_err(port)) return 1; nap(); } return 0; }
 /* wait until the worker has taken the port and is part way through */
 static void until_worker_busy(int port)
 {
@@ -282,17 +291,17 @@ int main(int argc, char **argv)
     /* FLUSH CACHE (EXT) reaches the host's disk (it used to answer "done"
      * and flush nothing); a failed host flush is the guest's error */
     for (int f = 0; f < 2; f++) {
-        unsigned before = stub_flushes;
+        unsigned before = flushes();
         cmd_build(0, 0, f ? 0xEA : 0xE7, 0, 0, 0, DATA, 0, -1, NULL);
         issue(0, 1, 0);
-        CHECK(wait_done(0, NULL) && !port_err(0) && stub_flushes == before + 1,
-              "FLUSH CACHE%s: one host flush, no error (%u)", f ? " EXT" : "", stub_flushes - before);
+        CHECK(wait_done(0, NULL) && !port_err(0) && flushes() == before + 1,
+              "FLUSH CACHE%s: one host flush, no error (%u)", f ? " EXT" : "", flushes() - before);
     }
-    stub_flush_fail = 1;
+    flush_fail(1);
     cmd_build(0, 0, 0xEA, 0, 0, 0, DATA, 0, -1, NULL);
     issue(0, 1, 0);
-    CHECK(port_err(0), "FLUSH CACHE EXT, the host's flush fails: the guest gets an error");
-    stub_flush_fail = 0;
+    CHECK(wait_err(0), "FLUSH CACHE EXT, the host's flush fails: the guest gets an error");
+    flush_fail(0);
     LOCK(); mmio_write(abar() + 0x100 + 0x10, 4, 0xFFFFFFFFu); UNLOCK();   /* clear PxIS */
     port_start(0);
     CHECK(!port_err(0), "after the failed flush: the port works again");
@@ -314,25 +323,82 @@ int main(int argc, char **argv)
         unsigned w82 = id ? (unsigned)(id[164] | id[165] << 8) : 0, w85 = id ? (unsigned)(id[170] | id[171] << 8) : 0; UNLOCK();
         CHECK((w82 & 0x20) && !(w85 & 0x20) == (round == 1), "IDENTIFY (round %d): write cache supported (%04X), %s (%04X)",
               round, w82, round == 1 ? "off" : "on", w85);
-        unsigned before = stub_flushes;
+        unsigned before = flushes();
         fill_ram(DATA, 4096, 9, 64 * 512);
         cmd_build(0, 0, 0x35, 64, 8, 1, DATA, 4096, -1, NULL);
         issue(0, 1, 0);
         CHECK(wait_done(0, NULL) && !port_err(0) && file_has(64 * 512, 4096, 9), "write (round %d): in the file", round);
-        CHECK((stub_flushes != before) == (round == 1), "write (round %d): %s (%u flushes)", round,
-              round == 1 ? "flushed: the cache is off" : "not flushed: the cache is on", stub_flushes - before);
+        CHECK((flushes() != before) == (round == 1), "write (round %d): %s (%u flushes)", round,
+              round == 1 ? "flushed: the cache is off" : "not flushed: the cache is on", flushes() - before);
     }
 
     /* an NCQ write with FUA (device bit 7) is flushed before it is done */
     for (int fua = 0; fua < 2; fua++) {
-        unsigned before = stub_flushes;
+        unsigned before = flushes();
         fill_ram(DATA, 4096, 10 + fua, 128 * 512);
         cmd_build(0, 0, 0x61, 128, 8, 1, DATA, 4096, 0, NULL);
         LOCK(); gpa_ptr(ctb(0, 0), 0x80)[7] = (uint8_t)(0x40 | (fua ? 0x80 : 0)); UNLOCK();
         issue(0, 1, 1);
         CHECK(wait_done(0, NULL) && !port_err(0) && file_has(128 * 512, 4096, 10 + fua), "NCQ write%s: in the file", fua ? " FUA" : "");
-        CHECK((stub_flushes != before) == fua, "NCQ write%s: %u flushes", fua ? " FUA" : "", stub_flushes - before);
+        CHECK((flushes() != before) == fua, "NCQ write%s: %u flushes", fua ? " FUA" : "", flushes() - before);
     }
+
+    /* A host flush takes milliseconds (hundreds on a busy drive). Inside
+     * the PxCI write it held the guest's CPU that long, and every CPU's
+     * device access waited for the lock: a Linux guest logged
+     * "blk_mq_requeue_work hogged CPU for >10000us". FLUSH CACHE and a
+     * FUA write go to the worker, which flushes with the lock let go. */
+    for (int k = 0; k < 2; k++) {
+        static const char *what[2] = { "FLUSH CACHE EXT", "NCQ write FUA" };
+        flush_gate(1);
+        if (k) {
+            fill_ram(DATA, 4096, 12, 256 * 512);
+            cmd_build(0, 0, 0x61, 256, 8, 1, DATA, 4096, 0, NULL);
+            LOCK(); gpa_ptr(ctb(0, 0), 0x80)[7] = 0xC0; UNLOCK();
+            issue(0, 1, 1);
+        } else {
+            cmd_build(0, 0, 0xEA, 0, 0, 0, DATA, 0, -1, NULL);
+            issue(0, 1, 0);
+        }
+        CHECK(preg(0, 0x38) || preg(0, 0x34), "%s: not done inside the PxCI write (handed to the worker)", what[k]);
+        for (int i = 0; i < 100000 && !flush_in(); i++) nap();
+        CHECK(flush_in(), "%s: the worker is in the host's flush", what[k]);
+        LOCK();   /* while the host flushes, a vCPU gets the lock: the worker let go of it */
+        int fl = ahci.flushing[0], unl = hd.unlocked_io;
+        char why[200] = "";
+        int det = ahci_hotplug(0, NULL, why, sizeof why);
+        snap_err[0] = 0;
+        int snap = snap_dev_check();
+        char rw[200] = "";
+        int reo = disk_reopen(&hd, rw, sizeof rw);
+        UNLOCK();
+        CHECK(flush_in() && fl && unl == 1, "%s: a vCPU has the lock while the host flushes (flushing %d, unlocked_io %d)",
+              what[k], fl, unl);
+        CHECK(!det && !snap && reo == 0, "%s: meanwhile detach (%s), snapshot save (%s) and disk reopen (%d) wait",
+              what[k], why, snap_err, reo);
+        flush_gate(0);
+        CHECK(wait_done(0, NULL) && !port_err(0), "%s: completes once the host's flush is done", what[k]);
+        LOCK(); fl = ahci.flushing[0]; unl = hd.unlocked_io; UNLOCK();
+        CHECK(!fl && !unl, "%s: nothing left marked in use (%d, %d)", what[k], fl, unl);
+        if (k) CHECK(file_has(256 * 512, 4096, 12), "%s: the data in the file", what[k]);
+    }
+    /* a port reset while the host flushes: the command is dropped, the port works after */
+    flush_gate(1);
+    cmd_build(0, 0, 0xE7, 0, 0, 0, DATA, 0, -1, NULL);
+    issue(0, 1, 0);
+    for (int i = 0; i < 100000 && !flush_in(); i++) nap();
+    pwreg(0, 0x18, 0x10);                     /* PxCMD.ST off */
+    CHECK(!preg(0, 0x38), "PxCMD.ST off during a worker flush: PxCI cleared");
+    pwreg(0, 0x10, 0xFFFFFFFFu);              /* PxIS clear: a D2H FIS from now on would be the dropped command's */
+    flush_gate(0);
+    for (int i = 0; i < 2000; i++) { LOCK(); int w = ahci.wk_port[0] || ahci.flushing[0]; UNLOCK(); if (!w) break; nap(); }
+    LOCK(); int bad = ahci.flushing[0] || hd.unlocked_io || (ahci.p[0].is & 1); UNLOCK();
+    CHECK(!bad, "PxCMD.ST off during a worker flush: dropped, no stale completion");
+    port_start(0);
+    fill_ram(DATA, 4096, 13, 4096);
+    cmd_build(0, 0, 0x35, 8, 8, 1, DATA, 4096, -1, NULL);
+    issue(0, 1, 0);
+    CHECK(wait_done(0, NULL) && !port_err(0) && file_has(4096, 4096, 13), "PxCMD.ST off during a worker flush: the port works after");
 
     /* 32 MB write (65535 sectors, the most one command moves): the worker,
      * the lock let go between chunks */

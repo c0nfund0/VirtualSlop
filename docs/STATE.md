@@ -1864,6 +1864,25 @@ removed. KVM: `tests/test_disk_hotplug_linux.sh` (Alpine's ahci makes
 first boot (2026-12-23); unit `tests/test_disk_hotplug.sh`. Never run on
 WHP; storahci (Windows guests) never tried.
 
+**AHCI flushes on the worker, the lock let go (2026-12-27).** The
+owner's Ubuntu guest (kernel 7.0, AHCI, 2 vCPUs, WHP, with the flush fix)
+logged `blk_mq_requeue_work hogged CPU for >10000us` more and more often.
+Cause: FLUSH CACHE ran inside the guest's PxCI write, under the device
+lock, for as long as the host's flush took (libata issues a FLUSH from the
+requeue work once the NCQ commands before it are answered: a non-NCQ
+command waits for the link to be idle, which is why it is requeued).
+Measured on KVM (nested, 2 vCPUs, four parallel fsync writers on ext4):
+~410 PxCI writes over 1 ms, 7-22 over 10 ms, max 134-231 ms, every one of
+them a flush; non-flush writes 6 us on average. Now dev_ahci.c
+ahci_flush(): FLUSH CACHE (EXT) and FUA NCQ writes go to the worker,
+which flushes with the lock let go (flushing[port], Disk.unlocked_io keep
+detach, snapshot save/load and disk_reopen() off the disk meanwhile):
+none over 1 ms, 6.8 us average, same throughput. Unit:
+tests/test_ahci_worker.sh (a host flush held open: the vCPU gets the lock,
+detach/snapshot/reopen wait, a port reset drops the command; ASan+UBSan,
+TSan). IDE's FLUSH CACHE still runs inside the register write (no worker
+there). Never run on WHP.
+
 **Doorbells (virtio queue notifies without an exit, 0.7).**
 src/core/doorbell.c + each platform's thread: KVM ioeventfds, WHP
 doorbell events (WHvRegisterPartitionDoorbellEvent). On by default for

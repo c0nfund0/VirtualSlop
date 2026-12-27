@@ -66,6 +66,8 @@ struct ahci_state {
     int on_worker;               /* the lock holder is the worker */
     uint64_t inline_left;        /* bytes this register write may still move itself */
     uint64_t wk_yields;          /* times the worker let go of the lock (tests) */
+    uint8_t flushing[AHCI_PORTS]; /* the worker flushes this port's disk with the lock let go (ahci_flush()) */
+    uint64_t wk_flushes;         /* host flushes done that way (tests) */
     uint8_t hp[AHCI_PORTS];      /* hot-plug capable (PxCMD.HPCP): not hd's, cd's or the tools CD's port */
 };
 extern struct ahci_state ahci;
