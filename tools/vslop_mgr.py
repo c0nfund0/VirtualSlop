@@ -148,7 +148,7 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 OPTIONS = {
     "-m": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
     "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro", "-guest-tools": "ro",
-    "-hda": "rw", "-fda": "rw", "-tpm": "tpm", "-bios-vars": "rw", "-bios-vars-from": "ro", "-screenshot": "out",
+    "-hda": "rw", "-fda": "rw", "-tpm": "tpm", "-tpm-protect": "tpmprotect", "-bios-vars": "rw", "-bios-vars-from": "ro", "-screenshot": "out",
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
@@ -470,6 +470,9 @@ class Manager:
         elif kind == "rtc":
             if v not in ("utc", "local"):
                 raise Refused("-rtc: utc or local")
+        elif kind == "tpmprotect":
+            if v not in ("user", "none"):
+                raise Refused("-tpm-protect: user or none")
         elif kind == "mempages":
             if v not in ("small", "large", "auto"):
                 raise Refused("-mem-pages: small, large or auto")

@@ -65,6 +65,16 @@
  * snapshot is taken and at exit. If vslop itself crashes, the last second's
  * NV changes can be missing from the file. Volatile state is not kept: a
  * vslop restart or a guest reset is a TPM power cycle, as on a PC.
+ *
+ * -tpm-protect user (Windows): the file is encrypted for the Windows user
+ * with DPAPI (src/dev/tpm_file.h has the format); decrypted once at the
+ * start, before the sandbox, and encrypted at every write. A file in the
+ * other form than asked for is converted at the start; one that cannot be
+ * decrypted stops vslop (never a new, empty TPM in its place). Machine
+ * snapshots and saved states are not encrypted: they hold the guest's RAM,
+ * where BitLocker's unsealed volume key and the guest's other secrets are
+ * in plain form anyway, so encrypting the TPM's volatile state in them
+ * would protect nothing (docs/USAGE.md "Encrypting the TPM's state").
  */
 #ifndef VSLOP_DEV_DEV_TPM_H
 #define VSLOP_DEV_DEV_TPM_H

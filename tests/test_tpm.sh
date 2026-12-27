@@ -20,15 +20,41 @@ rm -f $S
 TPM_SYNC=1 build/test_tpm first $S >/dev/null   # no worker thread: in the START write, as before
 TPM_SYNC=1 build/test_tpm again $S >/dev/null
 rm -f $S
+# -tpm-protect user (stand-in for DPAPI here; the real one under Wine below)
+protect_round() {   # $1: how to run the test program
+    rm -f $S
+    $1 first $S >/dev/null
+    head -c 8 $S | grep -q vslopTPM && { echo "FAIL: TPM: encrypted without -tpm-protect"; exit 1; }
+    TPM_PROTECT=user $1 again $S >/dev/null        # plain -> encrypted at the start, NV index still there
+    [ "$(head -c 8 $S)" = vslopTPM ] || { echo "FAIL: TPM: -tpm-protect user did not encrypt the plain state file"; exit 1; }
+    TPM_PROTECT=user $1 again $S >/dev/null        # encrypted, kept encrypted (the exit save too)
+    [ "$(head -c 8 $S)" = vslopTPM ] || { echo "FAIL: TPM: the encrypted state was saved plain"; exit 1; }
+    cp $S $S.enc
+    if TPM_PROTECT=user TPM_UUID=b $1 again $S >$S.log 2>&1; then echo "FAIL: TPM: another VM's UUID opened the state"; exit 1; fi
+    grep -q "BitLocker" $S.log || { cat $S.log; echo "FAIL: TPM: no reason given for the refusal"; exit 1; }
+    cmp -s $S $S.enc || { echo "FAIL: TPM: a refused start changed the state file"; exit 1; }
+    $1 again $S >/dev/null                         # protection off: decrypted back, NV index still there
+    head -c 8 $S | grep -q vslopTPM && { echo "FAIL: TPM: -tpm-protect none did not decrypt the state file"; exit 1; }
+    $1 again $S >/dev/null
+    rm -f $S
+    TPM_PROTECT=user $1 first $S >/dev/null        # a new TPM, encrypted from its first save
+    [ "$(head -c 8 $S)" = vslopTPM ] || { echo "FAIL: TPM: a new encrypted TPM was saved plain"; exit 1; }
+    TPM_PROTECT=user $1 again $S >/dev/null
+    rm -f $S $S.enc $S.log
+}
+protect_round build/test_tpm
+TPM_SYNC=1 protect_round build/test_tpm
 # the worker thread against CPU 0's poll, which writes the state file
 # (SEC-013), under ThreadSanitizer (libtpms itself is not instrumented)
 L=${LIBTPMS_DIR:-build/third_party/libtpms}
 if cc -O1 -g -fsanitize=thread -std=gnu11 -DVSLOP_TPM -I$L/include -Isrc -Wno-unused-function -pthread \
-      -o build/test_tpm_tsan tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c \
+      -Itests -o build/test_tpm_tsan tests/test_tpm.c src/dev/dev_tpm.c src/dev/tpm_file.c src/dev/dev_acpi.c src/core/guest_mem.c \
       src/core/snap_fmt.c $L/lib/libtpms.a -lcrypto 2>/dev/null; then
     RUN=""; setarch -R true 2>/dev/null && RUN="setarch -R"
     $RUN build/test_tpm_tsan first $S >/dev/null 2>build/test_tpm_tsan.log &&
-        $RUN build/test_tpm_tsan again $S >/dev/null 2>>build/test_tpm_tsan.log ||
+        $RUN build/test_tpm_tsan again $S >/dev/null 2>>build/test_tpm_tsan.log &&
+        TPM_PROTECT=user $RUN build/test_tpm_tsan again $S >/dev/null 2>>build/test_tpm_tsan.log &&
+        TPM_PROTECT=user $RUN build/test_tpm_tsan again $S >/dev/null 2>>build/test_tpm_tsan.log ||
         { cat build/test_tpm_tsan.log; echo "FAIL: TPM test under TSan"; exit 1; }
     ! grep -q "ThreadSanitizer" build/test_tpm_tsan.log || { cat build/test_tpm_tsan.log; echo "FAIL: TPM: TSan report"; exit 1; }
     rm -f $S
@@ -40,7 +66,8 @@ if [ "$TPM_WINE" = 1 ]; then
     WINEDEBUG=-all wine build/test_tpm.exe first $S
     WINEDEBUG=-all wine build/test_tpm.exe again $S
     rm -f $S
-    W=", and the Windows build under Wine"
+    protect_round "env WINEDEBUG=-all wine build/test_tpm.exe"   # the real DPAPI
+    W=", and the Windows build under Wine (with -tpm-protect user through DPAPI)"
 fi
 # review D24: the real vslop leaves the state file readable by its user
 # only (host_file_private(): mode 0600), new or found world-readable
@@ -64,6 +91,18 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     [ "$(cat $S.victim)" = KEEPME ] || { echo "FAIL: AUD-13: the planted $S.new symlink was followed, victim clobbered"; exit 1; }
     [ -s $S ] && [ ! -L $S ] || { echo "FAIL: AUD-13: no real state file written"; exit 1; }
     rm -f $S $S.new $S.victim
-    W="${W:-}; state file mode 0600, planted .new symlink not followed (AUD-13, vslop on KVM)"
+    # -tpm-protect: the Linux build refuses user, and an encrypted state file
+    # (here from the stand-in DPAPI) with the reason, leaving it as it was
+    if build/vslop -fda tests/bootdemo.img -tpm $S -tpm-protect user -timeout 5 >$S.log 2>&1; then
+        echo "FAIL: TPM: the Linux build took -tpm-protect user"; exit 1; fi
+    grep -q "only none in this build" $S.log || { cat $S.log; echo "FAIL: TPM: -tpm-protect user refused without the reason"; exit 1; }
+    TPM_PROTECT=user build/test_tpm first $S >/dev/null 2>&1
+    cp $S $S.enc
+    if build/vslop -fda tests/bootdemo.img -tpm $S -keys 'hi\e' -expect 'vslop test OK' -timeout 20 >$S.log 2>&1; then
+        echo "FAIL: TPM: the Linux build started with an encrypted TPM state"; exit 1; fi
+    grep -q "only vslop on Windows" $S.log && grep -q "BitLocker" $S.log || { cat $S.log; echo "FAIL: TPM: encrypted state refused without the reason"; exit 1; }
+    cmp -s $S $S.enc || { echo "FAIL: TPM: the refused start changed the encrypted state file"; exit 1; }
+    rm -f $S $S.enc $S.log
+    W="${W:-}; state file mode 0600, planted .new symlink not followed (AUD-13), -tpm-protect user and an encrypted file refused by the Linux build (vslop on KVM)"
 fi
-echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline${T:-}), ACPI tables, state kept in a file ($N bytes, written at most once a second: SEC-013)${W:-}"
+echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline${T:-}), ACPI tables, state kept in a file ($N bytes, written at most once a second: SEC-013), -tpm-protect user: encrypted, converted both ways, another VM's UUID refused${W:-}"

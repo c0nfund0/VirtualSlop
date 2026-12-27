@@ -16,6 +16,11 @@
  *                               the NV index read back
  *   test_tpm again STATEFILE    a new process from the saved state: the NV
  *                               index is still there, PCR 16 is reset
+ * TPM_PROTECT=user: -tpm-protect user (the state file encrypted; a plain
+ * one converted at the start, an encrypted one converted back without
+ * it); TPM_UUID=b: another VM's UUID. The crypt layer is the real DPAPI in
+ * the Windows build (src/host/tpm_dpapi_win.c), tests/stub_tpm_crypt.h in
+ * the POSIX one.
  *
  * machine_poll() is played by poll() (tpm_state_poll() with the "device
  * lock" flag set) while a command runs and after each one, the exit by
@@ -43,6 +48,11 @@
 
 #include "core/vslop_core.h"   /* -Isrc; linked with src/dev/dev_tpm.c, dev_acpi.c, src/core/guest_mem.c */
 #include "dev/tpm_ppi_aml.h"   /* what dev_acpi.c puts in the SSDT, to compare */
+#include "dev/tpm_file.h"      /* -tpm-protect */
+#ifndef _WIN32
+#include "stub_tpm_crypt.h"
+#endif
+uint8_t g_uuid[16];            /* -uuid (dev_smbios.c in vslop): what an encrypted state is bound to */
 
 /* ---- what dev_tpm.c and dev_acpi.c need from the rest of the machine and the platform */
 void die(const char *fmt, ...)
@@ -484,6 +494,15 @@ int main(int argc, char **argv)
     if (argc != 3 || (strcmp(argv[1], "first") && strcmp(argv[1], "again"))) die("usage: test_tpm first|again STATEFILE");
     int first = !strcmp(argv[1], "first");
     g_tpm_path = argv[2];
+    static const uint8_t ua[16] = { 0x6f, 0x1c, 0x2a, 0x90, 0x4b, 0xe3, 0x4a, 0x5e, 0x9d, 0x0c, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0x60 };
+    memcpy(g_uuid, ua, 16);
+    if (getenv("TPM_UUID") && !strcmp(getenv("TPM_UUID"), "b")) g_uuid[15] = 0x61;
+    g_tpm_protect = getenv("TPM_PROTECT") && !strcmp(getenv("TPM_PROTECT"), "user") ? TPM_PROTECT_USER : TPM_PROTECT_NONE;
+#ifdef _WIN32
+    tpm_crypt = &host_tpm_dpapi;
+#else
+    tpm_crypt = &stub_tpm_crypt;
+#endif
     main_tid = pthread_self();
     no_thread = getenv("TPM_SYNC") && !strcmp(getenv("TPM_SYNC"), "1");
     tpm_register();

@@ -60,6 +60,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "net/net_inet.h"        /* -net internal= */
 #include "net/net_bridge.h"      /* -net bridge,ifname= */
+#include "dev/tpm_file.h"        /* -tpm-protect user: DPAPI */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -4882,6 +4883,7 @@ static void window_create(void)
 static int vslop_main(int argc, char **argv)
 {
     dsnap_host = &host_dsnap;   /* disk snapshots' file operations (disk/disk_snap.h, host_*.c) */
+    tpm_crypt = &host_tpm_dpapi;   /* -tpm-protect user: the TPM state encrypted for this user (host/tpm_dpapi_win.c) */
     for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the title: -config's (opts_parse() expands it) */
         if (!strcmp(argv[i], "-config")) { win_cfg_path = argv[i + 1]; break; }
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
