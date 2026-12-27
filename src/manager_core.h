@@ -28,7 +28,7 @@
 #define MGR_PATH      1024     /* bytes of UTF-8 in a path */
 #define MGR_NAME      100      /* bytes in a VM name */
 #define MGR_SHARES    8
-#define MGR_OTHER     32       /* vm.cfg options the manager keeps without showing */
+#define MGR_OTHER     48       /* vm.cfg options the manager keeps without showing (32 until 0.6.4: every key at once no longer fit) */
 #define MGR_TOKEN     64
 #define MGR_EXTRA     1024
 #define MGR_NOTE      1024

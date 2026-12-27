@@ -4,6 +4,7 @@
 #include "core/bus.h"
 #include "core/guest_mem.h"
 #include "disk/disk_guard.h"
+#include "core/boot_trace.h"
 
 struct nvme_state nv;
 
@@ -648,7 +649,10 @@ static void nv_cc_write(uint32_t v)
 {
     uint32_t old = nv.cc;
     nv.cc = v & 0x00FFFFF1u;
-    if ((old & CC_EN) && !(v & CC_EN)) nv_ctrl_reset();
+    if ((old & CC_EN) && !(v & CC_EN)) {
+        nv_ctrl_reset();
+        if (BT_ON()) bt_ctrl_reset(BT_CTRL_NVME);   /* VSLOP_DEBUG=boot: the OS's driver takes over */
+    }
     else if (!(old & CC_EN) && (v & CC_EN)) nv_enable();
     if ((v >> 14 & 3) && !(old >> 14 & 3)) {   /* shutdown: the data to stable storage, then done */
         host_io_error();

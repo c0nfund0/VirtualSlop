@@ -181,9 +181,11 @@ MAYBE_UNUSED static int stub_random_fail;   /* tests set it to make host_random 
 int host_random(void *p, size_t n) { if (stub_random_fail) return 0; memset(p, 0xA5, n); return 1; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
 int host_addr6_check(const uint8_t ip[16]) { (void)ip; return NH6_NOROUTE; }
-void *host_event_new(void) { return NULL; }   /* the NAT sends on the CPU's thread */
+#ifndef STUB_OWN_EVENTS   /* tests/test_park_wait.c brings counting ones */
+void *host_event_new(void) { return NULL; }   /* the NAT sends on the CPU's thread; parked CPUs look every 2 ms */
 void host_event_set(void *e) { (void)e; }
 void host_event_wait(void *e, uint32_t ms) { (void)e; (void)ms; }
+#endif
 #endif
 /* gdbstub.h's contract */
 static GdbRegs stub_gr[64];

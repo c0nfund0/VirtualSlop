@@ -4,6 +4,7 @@
 #include "core/guest_mem.h"
 #include "core/bus.h"
 #include "core/doorbell.h"
+#include "core/boot_trace.h"
 
 #define VIRTIO_BAR_SIZE   0x4000u
 #define VIRTIO_COMMON     0x0000u
@@ -295,6 +296,7 @@ static uint32_t vio_common_rd32(VirtioDev *v, uint32_t off)
 
 static void vio_set_status(VirtioDev *v, uint8_t s)
 {
+    if (BT_ON()) bt_virtio_status(v->virtio_id, v->status, s);   /* VSLOP_DEBUG=boot: firmware -> OS */
     if (!s) { vio_reset(v); return; }
     if ((s & VIRTIO_S_FEAT_OK) && !(v->status & VIRTIO_S_FEAT_OK)) {
         uint64_t offered = v->dev_features | VIRTIO_F_VERSION_1;

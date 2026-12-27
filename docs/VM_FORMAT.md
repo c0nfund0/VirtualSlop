@@ -153,7 +153,10 @@ Every other key is the command-line option of the same name: `m`, `smp`,
 `rtc`, `vga`, `boot`, `audio`, `agent`, `rng`, `virtio-input`, `profile`,
 `control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3),
 `x2apic` (0.7: on by default; the manager writes `x2apic = off` only when
-its x2APIC box is unticked, so a vm.cfg without the line means on), ...
+its x2APIC box is unticked, so a vm.cfg without the line means on),
+`priority` and `cpu-limit` (0.6.4: the guest CPUs' threads' priority and
+a CPU cap, Windows only; the manager writes no line for Automatic and
+for no limit), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -319,7 +322,7 @@ vslop-manager:
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
   `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
-  `accel`), whose values may still change;
+  `accel`, and from 0.6.4 `priority`, `cpu-limit`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on

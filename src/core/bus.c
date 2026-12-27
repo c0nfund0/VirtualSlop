@@ -2,6 +2,7 @@
 /* bus.c - see bus.h. */
 #include "core/bus.h"
 #include "core/term_filter.h"
+#include "core/boot_trace.h"
 /* ------------------------------------------------------- device registry */
 /* Optional modules register I/O port ranges here, and memory-mapped ranges
  * with bus_add_mmio() below. */
@@ -134,6 +135,7 @@ static void debugcon_out(void *c, uint16_t p, int sz, uint32_t v)
     static TermFilter tf;
     static uint32_t sent;
     (void)c; (void)p; (void)sz;
+    if (BT_ON()) bt_console((uint8_t)v);   /* VSLOP_DEBUG=boot */
     if (sent >= DEBUGCON_MAX) return;
     uint8_t ob[TF_SEQ_MAX + 2];
     size_t n = term_filter(&tf, (uint8_t)v, ob);
