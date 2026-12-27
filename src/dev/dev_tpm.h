@@ -70,11 +70,17 @@
  * with DPAPI (src/dev/tpm_file.h has the format); decrypted once at the
  * start, before the sandbox, and encrypted at every write. A file in the
  * other form than asked for is converted at the start; one that cannot be
- * decrypted stops vslop (never a new, empty TPM in its place). Machine
- * snapshots and saved states are not encrypted: they hold the guest's RAM,
- * where BitLocker's unsealed volume key and the guest's other secrets are
- * in plain form anyway, so encrypting the TPM's volatile state in them
- * would protect nothing (docs/USAGE.md "Encrypting the TPM's state").
+ * decrypted stops vslop (never a new, empty TPM in its place).
+ *
+ * Machine snapshots and saved states hold the TPM's permanent state too
+ * (since 2026-12-27; SNAP_T_TPM1), and a load writes it back to the -tpm FILE:
+ * loading one rolls back the TPM's counters with the rest of the machine.
+ * With -tpm-protect user that copy is encrypted in the snapshot as in the
+ * file (DPAPI, this Windows user, the VM's UUID), so a copied VM folder's
+ * snapshots do not hand out the TPM's seeds; a snapshot that does not
+ * open here is refused before anything changes. The rest of the snapshot
+ * (the guest's RAM, the TPM's volatile state) is not encrypted
+ * (docs/USAGE.md "Encrypting the TPM's state").
  */
 #ifndef VSLOP_DEV_DEV_TPM_H
 #define VSLOP_DEV_DEV_TPM_H
@@ -125,6 +131,12 @@ void tpm_register(void);
 void tpm_state_poll(void);
 void tpm_state_save(void);
 void snap_save_tpm(SnapBuf *out);
-int snap_load_tpm(SnapRd *r, int apply);
+int snap_load_tpm(SnapRd *r, int apply);    /* SNAP_T_TPM: no TPM, or an older vslop's (a hash of the permanent state) */
+int snap_load_tpm1(SnapRd *r, int apply);
+/* A snapshot file was written (snap_save_ex()): with a TPM it holds the
+ * TPM's permanent state, so it is made this user's only, as the -tpm FILE
+ * is (POSIX: it is made 0600 already; Windows: the folder's access list
+ * until now). */
+void tpm_snap_saved(const char *path);   /* SNAP_T_TPM1: with the permanent state (dev_tpm.c has the layout) */
 
 #endif /* VSLOP_DEV_DEV_TPM_H */

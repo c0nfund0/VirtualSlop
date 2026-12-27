@@ -307,6 +307,7 @@ static int snap_save_body(const char *path, const CpuState *cpus)
     snap_prog_total = size;
     int ok = host_save_pieces_ex(path, v, 3, snap_prog_add, NULL);
     free(out.p);
+    if (ok) tpm_snap_saved(path);   /* with a TPM: this user only, as the -tpm FILE */
     if (ok) return 1;
     return snap_fail(host_io_error() == HOST_IO_FULL ? "could not write the file: host disk full (nothing was left behind)"
                                                      : "could not write the file (nothing was left behind)");
