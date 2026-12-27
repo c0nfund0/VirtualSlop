@@ -181,7 +181,7 @@ BEGIN
     AUTOCHECKBOX    "Keep UEFI &variables:", IDC_KEEPVARS, 108, 80, 80, 10
     EDITTEXT        IDC_BIOSVARS, 190, 78, 175, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "Browse...", IDC_BIOSVARS_BROWSE, 369, 77, 54, 14
-    LTEXT           "With UEFI firmware: boot entries, the boot timeout and Secure Boot keys stay from one start to the next in this file (made at the first start). Off: every start begins with the firmware's own variables.", 3702, 108, 96, 315, 24
+    LTEXT           "With UEFI firmware: boot entries, the boot order and Secure Boot keys stay from one start to the next in this file (made at the first start). Off: every start begins with the firmware's own variables.", 3702, 108, 96, 315, 24
     LTEXT           "vslop always runs in its own process sandbox: once the guest runs, vslop cannot open other files, start programs or listen on new ports.", 3703, 108, 128, 315, 24
 
     /* 8 Remote display */
