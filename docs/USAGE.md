@@ -850,11 +850,6 @@ normal pages without the 2 MB alignment, as before.
 queue notify into a doorbell; under KVM that was slower (a disk read waits
 for the doorbell thread to wake) and the network card and virtio-rng
 stalled, so it is for measuring on Windows, not for use.
-`VSLOP_DEBUG=tscwrite` (Windows) has a snapshot load write every CPU's
-TSC instead of setting it through the partition's TSC offset, as on a
-Windows that has no such offset, and so does not tell the guest of
-IA32_TSC_ADJUST (from its next boot); `VSLOP_DEBUG=snapslow` makes each
-section of a snapshot load 20 ms slower (tests/test_snap_tsc_linux.sh).
 
 **Measuring the boot.** `VSLOP_DEBUG=boot` shows where a boot spends its
 time before the guest OS runs: from each machine start or guest reset

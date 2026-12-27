@@ -72,11 +72,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   moment too: a save took them later (after a live snapshot's disk work),
   and a load set them before applying the other devices while the TSCs
   were set only afterwards, so after a load they stood ahead of the TSC
-  (158 ms in the owner's test). On Windows where the TSC cannot be set
-  through its offset (it is written, which moves IA32_TSC_ADJUST), the
-  guest is no longer told of IA32_TSC_ADJUST: a Linux guest put each
-  CPU's back at its own moment after a load, leaving CPU 0 behind the
-  others. A guest sees this from its next boot.
+  (158 ms in the owner's test).
 - UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
   the Preferences default) kept no UEFI variables from one start to the
   next: their vm.cfg had no `bios-vars`, so every start began from the

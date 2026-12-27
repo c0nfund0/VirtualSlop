@@ -1037,20 +1037,6 @@ void *host_ram_alloc(uint64_t size)
     return p;
 }
 
-/* 1: the guest is not told of IA32_TSC_ADJUST (CPUID 7.0 EBX bit 1),
- * because a snapshot load would move it: this Windows cannot set the TSC
- * through its offset (whp_tsc_probe(), in vm_create()), and the TSC is
- * written. A Linux guest that knows of TSC_ADJUST puts each CPU's back
- * at its next idle after such a load ("TSC ADJUST differs ... Restoring",
- * printed once per CPU and boot), which moves that CPU's TSC by the
- * load's step at its own moment, leaving the CPUs apart until the last
- * one has (0.6.5: after a load a 4-CPU guest found "CPUs 1-3 ahead of
- * CPU 0" and dropped the TSC; this is the one known way a load leaves
- * CPU 0 behind). Without the feature Linux never looks at it. A guest
- * sees the change from its next boot. Not on KVM: there a TSC set by
- * vslop leaves TSC_ADJUST as it was. */
-static int whp_tsc_adj_hidden;
-static int whp_tsc_probe(void);
 void vm_create(void)
 {
     WHV_PARTITION_HANDLE p;
@@ -1127,15 +1113,14 @@ void vm_create(void)
             cap.ExtendedVmExits.X64CpuidExit) {
             /* leaf 1, 80000001h, the performance monitoring leaves 0Ah and
              * 80000022h (cpu_pmu.h), the topology leaves (cpu_topo.h), the
-             * whole hypervisor range 40000000h-40000010h, leaf 6 (ARAT,
-             * cpu_timer.h) and leaf 7 (TSC_ADJUST, whp_tsc_adj_hidden) */
+             * whole hypervisor range 40000000h-40000010h, and leaf 6 (ARAT,
+             * cpu_timer.h) */
             enum { NTOPO = sizeof CPUID_TOPO_LEAVES / sizeof CPUID_TOPO_LEAVES[0] };
-            static UINT32 leaves[4 + NTOPO + 17 + 2];
+            static UINT32 leaves[4 + NTOPO + 17 + 1];
             leaves[0] = 1; leaves[1] = 0x80000001u; leaves[2] = 0xAu; leaves[3] = 0x80000022u;
             for (int i = 0; i < NTOPO; i++) leaves[4 + i] = CPUID_TOPO_LEAVES[i];
             for (int i = 0; i < 17; i++) leaves[4 + NTOPO + i] = 0x40000000u + (UINT32)i;
             leaves[4 + NTOPO + 17] = 6;
-            leaves[4 + NTOPO + 18] = 7;
             memset(&pp, 0, sizeof pp);
             pp.ExtendedVmExits.X64CpuidExit = 1;
             pp.ExtendedVmExits.X64MsrExit = cap.ExtendedVmExits.X64MsrExit;
@@ -1215,8 +1200,6 @@ void vm_create(void)
     LeaveCriticalSection(&hv_map_lock);
     gdb_vm_created();   /* new CPUs: no debug set-up yet */
     win_ready = 0;
-    whp_tsc_adj_hidden = g_cpuid_exits && !whp_tsc_probe();   /* before the guest's first CPUID */
-    if (whp_tsc_adj_hidden) log_debug("snap", "the TSC offset cannot be set here: the guest is not told of IA32_TSC_ADJUST");
     if (g_apic) {
         /* CPU 0's local APIC in "virtual wire" mode, as a PC BIOS leaves it
          * (and KVM and QEMU preset it): enabled, LINT0 = ExtINT so the PIC's
@@ -1639,8 +1622,6 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         if (!vm_opts.hyperv) v[2].Reg64 &= ~(1ULL << 31);
     } else if (leaf == 0x80000001u) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
-    } else if (leaf == 7) {
-        if (whp_tsc_adj_hidden && (uint32_t)c->Rcx == 0) v[1].Reg64 &= ~(1ULL << 1);   /* IA32_TSC_ADJUST */
     } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
         if (!vm_opts.hyperv) v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
         else {   /* -hyperv: the hypervisor's own answer, which follows the synthetic features */
@@ -2467,69 +2448,34 @@ static int whp_snap_get(int cpu, struct CpuState *s)
  * touching TSC_ADJUST. Which way the offset counts is not documented: the
  * step is tried, read back and checked, then the other sign; if neither
  * lands (or this Windows has no such register), the offset goes back and
- * 0 is returned. 1 = set. */
+ * the TSC is written as before. 1 = set. */
 #define WHP_REG_TSC_OFFSET ((WHV_REGISTER_NAME)0x00002087)   /* WHvX64RegisterTscVirtualOffset: older SDKs lack the name */
 #define WHP_TSC_SLACK (1ull << 28)                           /* ~0.1 s at 3 GHz: the read-back's margin */
-static int whp_tsc_by_offset(UINT32 vp, uint64_t tsc, int *sign_out)
+static int whp_tsc_set(UINT32 vp, uint64_t tsc)
 {
+    static int told;
     WHV_REGISTER_NAME nt = WHvX64RegisterTsc, no = WHP_REG_TSC_OFFSET;
     WHV_REGISTER_VALUE off0, now, v;
     memset(&off0, 0, sizeof off0);
     memset(&now, 0, sizeof now);
-    if (FAILED(WHvGetVirtualProcessorRegisters(g_part, vp, &no, 1, &off0)) ||
-        FAILED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now))) return 0;
-    uint64_t step = tsc - now.Reg64;   /* modulo 2^64 */
-    for (int sign = 0; sign < 2; sign++) {
-        memset(&v, 0, sizeof v);
-        v.Reg64 = sign ? off0.Reg64 - step : off0.Reg64 + step;
-        if (FAILED(WHvSetVirtualProcessorRegisters(g_part, vp, &no, 1, &v))) break;
-        memset(&now, 0, sizeof now);
-        if (FAILED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now))) break;
-        if (now.Reg64 - tsc < WHP_TSC_SLACK) {   /* at or just past TSC (unsigned: behind it is huge) */
-            if (sign_out) *sign_out = sign;
-            return 1;
+    if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &no, 1, &off0)) &&
+        SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now))) {
+        uint64_t step = tsc - now.Reg64;   /* modulo 2^64 */
+        for (int sign = 0; sign < 2; sign++) {
+            memset(&v, 0, sizeof v);
+            v.Reg64 = sign ? off0.Reg64 - step : off0.Reg64 + step;
+            if (FAILED(WHvSetVirtualProcessorRegisters(g_part, vp, &no, 1, &v))) break;
+            memset(&now, 0, sizeof now);
+            if (FAILED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now))) break;
+            if (now.Reg64 - tsc < WHP_TSC_SLACK) {   /* at or just past TSC (unsigned: behind it is huge) */
+                if (!told++) log_debug("snap", "snapshot: the TSC set through its offset (%s)", sign ? "subtracted" : "added");
+                return 1;
+            }
         }
+        WHvSetVirtualProcessorRegisters(g_part, vp, &no, 1, &off0);   /* as it was */
     }
-    WHvSetVirtualProcessorRegisters(g_part, vp, &no, 1, &off0);   /* as it was */
-    return 0;
-}
-/* VSLOP_DEBUG=tscwrite: never through the offset - a load writes every
- * CPU's TSC, as on a Windows without a settable offset (and the guest is
- * not told of TSC_ADJUST, whp_tsc_probe()), to try that path on one that
- * has it. */
-static int whp_tsc_write_forced(void)
-{
-    static int seen, on;
-    return debug_on("tscwrite", &seen, &on);
-}
-/* 1: a load can set the TSC without moving IA32_TSC_ADJUST (its offset).
- * Tried on CPU 0 before the guest first runs: 2^32 ticks on and back. */
-static int whp_tsc_probe(void)
-{
-    if (whp_tsc_write_forced()) return 0;
-    WHV_REGISTER_NAME nt = WHvX64RegisterTsc, no = WHP_REG_TSC_OFFSET;
-    WHV_REGISTER_VALUE off0, now;
-    memset(&off0, 0, sizeof off0);
-    memset(&now, 0, sizeof now);
-    if (FAILED(WHvGetVirtualProcessorRegisters(g_part, 0, &no, 1, &off0)) ||
-        FAILED(WHvGetVirtualProcessorRegisters(g_part, 0, &nt, 1, &now))) return 0;
-    if (!whp_tsc_by_offset(0, now.Reg64 + (1ull << 32), NULL)) return 0;
-    return SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, 0, &no, 1, &off0));   /* as it was */
-}
-/* The TSC to TSC: through the offset, else written (moving TSC_ADJUST,
- * which the guest then does not know of: whp_tsc_adj_hidden). 1 = set. */
-static int whp_tsc_set(UINT32 vp, uint64_t tsc)
-{
-    static int told;
-    WHV_REGISTER_NAME nt = WHvX64RegisterTsc;
-    WHV_REGISTER_VALUE v;
-    int sign = 0;
-    if (!whp_tsc_write_forced() && whp_tsc_by_offset(vp, tsc, &sign)) {
-        if (!told++) log_debug("snap", "snapshot: the TSC set through its offset (%s)", sign ? "subtracted" : "added");
-        return 1;
-    }
-    if (!told++) vlog(LOG_NOTE, "snapshot: the TSC offset cannot be set here; the TSC is written%s",
-                      whp_tsc_adj_hidden ? "" : " (a Linux guest may then report \"TSC ADJUST differs\")");
+    if (!told++) vlog(LOG_NOTE, "snapshot: the TSC offset cannot be set here; the TSC is written (a Linux guest may "
+                                "then report \"TSC ADJUST differs\")");
     memset(&v, 0, sizeof v);
     v.Reg64 = tsc;
     HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, vp, &nt, 1, &v);
