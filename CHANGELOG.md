@@ -70,6 +70,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   file at the next start; a file that cannot be decrypted stops vslop with
   the reason instead of starting with an empty TPM. The Linux build takes
   only `none`.
+- Machine snapshots and saved states hold the TPM's permanent state
+  (keys, NV memory, counters), and a load puts it back and writes it to
+  the `-tpm` file before it says OK: loading a snapshot rolls the TPM
+  back with the rest of the machine. Before, a snapshot held only a hash
+  of that state and was refused once the guest had changed the TPM
+  (Windows does, all the time). With `-tpm-protect user` the copy in the
+  snapshot is encrypted as the file is; a snapshot with a TPM is made
+  readable by its owner only. Older snapshots load as before; vslop 0.6
+  and older refuse the new ones as incomplete. A snapshot from a newer
+  vslop that has a section this one does not know in the place of one it
+  needs is now refused as a newer vslop's, not as incomplete.
 
 ### Fixed
 - A paused machine no longer wakes its CPU threads every 2 ms: they
