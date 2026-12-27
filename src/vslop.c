@@ -1695,7 +1695,15 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
  * lock, through the same port and memory paths as CPU 0. The
  * hypervisor's local APIC keeps it suspended until the guest's INIT and
  * startup IPIs (StartupSuspend, set in vm_create). */
-typedef struct { HANDLE th; volatile LONG stop; XsCpu xc; } ApCpu;
+/* where: what the CPU's thread is doing (AP_*), since host_ns() `since`;
+ * the last exit's reason and address; exits counted for the control port's
+ * "stat" (it shows every CPU, 0.6.5: a guest that froze with CPU 0 idle
+ * left the other CPU unseen). Written by the CPU's own thread only. */
+enum { AP_GUEST, AP_LOCK, AP_HANDLER, AP_CONTROL, AP_HALT };
+typedef struct {
+    HANDLE th; volatile LONG stop; XsCpu xc;
+    volatile LONG where, reason, exits; volatile LONG64 since, gpa, rip;
+} ApCpu;
 static ApCpu aps[64];
 static HANDLE vcpu0_th;   /* CPU 0's thread (vpcount: its CPU time) */
 
@@ -1841,20 +1849,25 @@ static DWORD ap_run(UINT32 vp)
 {
     ApCpu *a = &aps[vp];
     WHV_RUN_VP_EXIT_CONTEXT ex;
+#define AP_AT(w) (a->where = (w), a->since = (LONG64)host_ns())
     while (!a->stop && !g_quit) {
+        AP_AT(AP_CONTROL);
         ctl_ap_point((int)vp, &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&a->xc);
+            AP_AT(AP_GUEST);
             hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
+            a->reason = (LONG)ex.ExitReason; a->exits++; a->rip = (LONG64)ex.VpContext.Rip;
+            if (ex.ExitReason == WHvRunVpExitReasonMemoryAccess) a->gpa = (LONG64)ex.MemoryAccess.Gpa;
             xs_run_exit(&a->xc);
             if (FAILED(hr) || q >= QUICK_RUNS || a->stop || !whp_quick_io(vp, &ex, &a->xc)) break;
         }
         if (FAILED(hr)) { crash("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr); continue; }
         if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[vp].inj = -1;   /* a give-back took */
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
-        if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { Sleep(1); continue; }   /* see WHP_VERIFY.md */
+        if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { AP_AT(AP_HALT); Sleep(1); continue; }   /* see WHP_VERIFY.md */
         /* SECURITY.md SEC-009: reset, don't exit the process - see the KVM
          * side (src/vslop_kvm.c) for the full reasoning. CPU 0's loop
          * already resets on g_reset; this thread just stops touching its
@@ -1862,7 +1875,9 @@ static DWORD ap_run(UINT32 vp)
          * a->stop/g_quit. */
         if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) { InterlockedExchange(&g_reset, 1); break; }
         uint64_t xe = xs_start();
+        AP_AT(AP_LOCK);
         if (!ap_lock(a)) break;
+        AP_AT(AP_HANDLER);
         xs_add(XS_LOCK, xe);
         xe = xs_handler_begin();
         if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
@@ -2108,6 +2123,29 @@ void ctl_plat_stat(CtlOut *o)
               st_c.io, st_c.port, st_c.mmio, (unsigned long long)st_c.gpa, st_c.cpuid, st_c.halt, st_c.win, st_c.cancel,
               st_c.eoi, st_c.other);
     memset(&st_c, 0, sizeof st_c);
+    /* the other CPUs: where each thread is (a CPU stuck in vslop shows
+     * here), and the registers if the hypervisor gives them while it runs */
+    static const char *const wn[] = { "in the guest", "waiting for the device lock", "in an exit handler",
+                                      "at the control point (paused?)", "halted (sleeping 1 ms)" };
+    uint64_t now = host_ns();
+    for (int i = 1; i < g_ncpu && i < 64 && g_part; i++) {
+        ApCpu *a = &aps[i];
+        LONG w = a->where, n = InterlockedExchange(&a->exits, 0);
+        uint64_t since = (uint64_t)a->since;
+        co_printf(o, "cpu %d: %s for %llu ms; %ld exits since the last stat, the last reason 0x%lX rip %llX gpa %llX\n", i,
+                  w >= 0 && w < (LONG)(sizeof wn / sizeof wn[0]) ? wn[w] : "?",
+                  (unsigned long long)(since && now > since ? (now - since) / 1000000 : 0), (long)n, (long)a->reason,
+                  (unsigned long long)a->rip, (unsigned long long)a->gpa);
+        WHV_REGISTER_NAME rn[6] = { WHvX64RegisterRip, WHvX64RegisterRflags, WHvX64RegisterCr3, WHvX64RegisterCs,
+                                    WHvRegisterInternalActivityState, WHvX64RegisterRsp };
+        WHV_REGISTER_VALUE rv[6];
+        memset(rv, 0, sizeof rv);
+        HRESULT hr = WHvGetVirtualProcessorRegisters(g_part, (UINT32)i, rn, 6, rv);
+        if (FAILED(hr)) { co_printf(o, "      registers: not while it runs (0x%08lX)\n", (unsigned long)hr); continue; }
+        co_printf(o, "      rip %04X:%llX if=%d halted %d rsp %llX cr3 %llX\n", rv[3].Segment.Selector,
+                  (unsigned long long)rv[0].Reg64, (int)((rv[1].Reg64 >> 9) & 1), (int)rv[4].InternalActivity.HaltSuspend,
+                  (unsigned long long)rv[5].Reg64, (unsigned long long)rv[2].Reg64);
+    }
 }
 void ctl_plat_kick(int all)
 {
