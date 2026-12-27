@@ -348,10 +348,12 @@ static void test_missing_cpu_section_refused(void)
     g_ncpu = saved_ncpu;
 }
 
-/* Nested virtualization: a CPU with VMX (CR4.VMXE) or SVM (EFER.SVME) on
- * is refused at save - through cpu_state_get() and through the control
- * port's per-CPU states alike - and the reason names the CPU and the way
- * out; with both off again the save works. */
+/* Nested virtualization on a host that cannot save the guest hypervisor's
+ * state (no snap_nest_ops; test_nested_snapshots() has the hosts that
+ * can): a CPU with VMX (CR4.VMXE) or SVM (EFER.SVME) on is refused at
+ * save - through cpu_state_get() and through the control port's per-CPU
+ * states alike - and the reason names the CPU and the way out; with both
+ * off again the save works. */
 static void test_nested_refused(void)
 {
     int saved_ncpu = g_ncpu;
@@ -452,8 +454,8 @@ static void test_hyperv_snapshots(void)
     snap_hv_ops = NULL;
     CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "cannot restore"), "a host without the support: refused (%s)", snap_err);
     snap_hv_ops = &hv_stub_ops;
-    b.p[4] = 7;
-    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "format 7"), "a newer format: refused (%s)", snap_err);
+    b.p[4] = 8;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "format 8"), "a newer format: refused (%s)", snap_err);
     b.p[4] = 6;
     hv_set_calls = 0;
     for (size_t cut = 1; cut < 30000 && cut < b.n - SNAP_RAM_AT; cut += 997)
@@ -499,6 +501,164 @@ static void test_hyperv_snapshots(void)
     free(plain.p);
     memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
     snap_hv_ops = NULL;
+    vm_opts.hyperv = saved_hv;
+    g_ncpu = saved_ncpu;
+}
+
+/* ---- nested virtualization: a hypervisor running in the guest (format 7, 0.7) */
+static int nest_can = 1;
+static int nest_stub_can(char *why, size_t n) { if (!nest_can) snprintf(why, n, "this host has no nested call"); return nest_can; }
+static const SnapNestOps nest_stub_ops = { nest_stub_can, NULL };
+/* struct kvm_nested_state's header: flags, format, size (+ data bytes) */
+static void nest_kvm(struct CpuState *c, uint16_t flags, uint16_t fmt, uint32_t n)
+{
+    memset(c->nest, 0, sizeof c->nest);
+    c->nest[0] = (uint8_t)flags; c->nest[1] = (uint8_t)(flags >> 8);
+    c->nest[2] = (uint8_t)fmt;   c->nest[3] = (uint8_t)(fmt >> 8);
+    for (int k = 0; k < 4; k++) c->nest[4 + k] = (uint8_t)(n >> (8 * k));
+    if (fmt == 0) memset(c->nest + 8, 0xFF, 16);   /* VMX: vmxon_pa, vmcs12_pa = -1 */
+    for (uint32_t k = 128; k < n; k++) c->nest[k] = (uint8_t)(k * 7);
+    c->nest_n = n;
+}
+static void test_nested_snapshots(void)
+{
+    int saved_ncpu = g_ncpu, saved_nested = vm_opts.nested;
+    uint32_t saved_hv = vm_opts.hyperv;
+    g_ncpu = 2;
+    static struct CpuState c[2], got[2], x;
+    memset(c, 0, sizeof c);
+    for (int i = 0; i < 2; i++) { c[i].cr0 = 0x80000011; c[i].rip = 0x2000u + (unsigned)i; c[i].plat = SNAP_PLAT_KVM; }
+    c[0].efer = 0x1500;                     /* SVME: an idle guest hypervisor */
+    nest_kvm(&c[0], 0x100, 1, 128);         /* GIF set, SVM, header only */
+    snap_nx_put(&c[0], 0xC0010117u, 0x11000);
+    snap_nx_put(&c[1], 0xC0010117u, 0);
+    cpu_state_set(0, &c[0]); cpu_state_set(1, &c[1]);
+    vm_opts.nested = 1;
+    snap_nest_ops = &nest_stub_ops;
+    SnapBuf b = { 0 };
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 7, "SVM on with its state: format 7 (%s)", snap_err);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    CHECK(snap_apply(b.p, b.n), "format 7 loads with -nested (%s)", snap_err);
+    cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);
+    CHECK(!memcmp(&got[0], &c[0], sizeof c[0]) && !memcmp(&got[1], &c[1], sizeof c[1]), "the nested MSRs and block round-trip");
+    /* the control port's check pass hands every CPU's state over (the trial needs it) */
+    static struct CpuState out[2];
+    memset(out, 0, sizeof out);
+    CHECK(snap_apply_ex(b.p, b.n, 0, out) && out[0].nest_n == 128 && !memcmp(&out[0], &c[0], sizeof c[0]),
+          "the check pass gives the CPUs' states to the caller");
+    /* refusals; each changes nothing */
+    ram[4096] = 0xA5;
+    vm_opts.nested = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "start it with -nested"), "without -nested: refused (%s)", snap_err);
+    vm_opts.nested = 1;
+    snap_nest_ops = NULL;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "cannot set that state"), "a host that cannot: refused (%s)", snap_err);
+    snap_nest_ops = &nest_stub_ops;
+    for (size_t cut = 1; cut < 20000 && cut < b.n - SNAP_RAM_AT; cut += 499)
+        CHECK(!snap_apply(b.p, b.n - cut), "format 7 cut by %zu bytes: refused", cut);
+    free(b.p);
+    /* nothing nested: formats 5 and 6 as before (older vslops read them) */
+    x = c[0]; x.efer = 0x500; x.nest_n = 0;
+    cpu_state_set(0, &x);
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 5, "no guest hypervisor: format 5 (%s)", snap_err);
+    free(b.p);
+    /* VMX or SVM on and the host gave no state: the save is refused with the host's reason */
+    x = c[0]; x.nest_n = 0;
+    cpu_state_set(0, &x);
+    nest_can = 0;
+    CHECK(!snap_build(&b) && strstr(snap_err, "CPU 0 has SVM (EFER.SVME) on") && strstr(snap_err, "this host has no nested call"),
+          "SVM on, no state: refused with the host's reason (%s)", snap_err);
+    nest_can = 1;
+    /* a nested guest running on an Intel CPU shows its own CR4 (VMXE off): the state alone makes it format 7 */
+    x = c[0]; x.efer = 0x500; nest_kvm(&x, 0x1, 0, 128 + 4096);
+    x.nest[8] = 0; x.nest[9] = 0x30;        /* vmxon_pa 3000h */
+    for (int k = 10; k < 16; k++) x.nest[k] = 0;
+    cpu_state_set(0, &x);
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 7 && snap_apply(b.p, b.n), "VMX guest mode, VMXE not shown: format 7, loads (%s)", snap_err);
+    free(b.p);
+    /* with -hyperv: HYV0, the Hyper-V part and then the nested part; the -hyperv setting must agree */
+    snap_hv_ops = &hv_stub_ops;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    hv_cpu_fill(&x, 0); x.plat = SNAP_PLAT_WHP; x.efer = 0x1500;
+    memset(x.nest, 0, sizeof x.nest); x.nest_n = 8192; x.nest[0] = 1; x.nest[4] = 0x5;   /* WHP: SVM, GuestMode + HostSaveGpaValid */
+    static struct CpuState y;
+    y = x; y.efer = 0x500; y.nest_n = 0; memset(y.nest, 0, sizeof y.nest); y.rip++;
+    cpu_state_set(0, &x); cpu_state_set(1, &y);
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 7, "-hyperv and a guest hypervisor: format 7 (%s)", snap_err);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    CHECK(snap_apply(b.p, b.n), "loads with the same -hyperv (%s)", snap_err);
+    cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);
+    CHECK(!memcmp(&got[0], &x, sizeof x) && !memcmp(&got[1], &y, sizeof y), "Hyper-V and nested parts both round-trip");
+    vm_opts.hyperv = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "taken with Hyper-V enlightenments on"), "without -hyperv: refused (%s)", snap_err);
+    SnapBuf nohv;
+    cpu_state_set(0, &c[0]); cpu_state_set(1, &c[1]);
+    CHECK(snap_build(&nohv) && snap_fmt_of(&nohv) == 7, "format 7 without -hyperv (%s)", snap_err);
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    CHECK(!snap_apply(nohv.p, nohv.n) && strstr(snap_err, "taken without Hyper-V"), "into a -hyperv VM: refused (%s)", snap_err);
+    free(nohv.p);
+    free(b.p);
+    vm_opts.hyperv = 0;
+    snap_hv_ops = NULL;
+    CHECK(ram[4096] == 0xA5, "no refused file changed RAM");
+    /* hostile nested parts (an untrusted file): snap_nest_check() on each, and one through a whole file */
+    static const struct { uint16_t flags, fmt; uint32_t n, size; uint64_t efer; const char *what; } kb[] = {
+        { 0x100, 1, 128, 0, 0x1500, NULL },                   /* fine: SVM idle */
+        { 0x103, 1, 128 + 4096, 0, 0x1500, NULL },            /* fine: SVM, nested guest, run pending */
+        { 0x100, 1, 128, 0, 0x500, "SVM state with SVME off" },
+        { 0x200, 1, 128, 0, 0x1500, "an unknown flag" },
+        { 0x102, 1, 128, 0, 0x1500, "run pending outside guest mode" },
+        { 0x100, 1, 200, 0, 0x1500, "an odd size" },
+        { 0x100, 1, 128 + 8192, 0, 0x1500, "SVM with two pages" },
+        { 0x100, 1, 128, 4096, 0x1500, "a size field that differs" },
+        { 0x000, 2, 128, 0, 0x1500, "an unknown format" },
+        { 0x001, 0, 128, 0, 0x500, "VMX guest mode without VMX operation" },
+        { 0x100, 0, 128, 0, 0x500, "GIF on VMX" },
+        { 0x000, 1, 100, 0, 0x1500, "shorter than the header" },
+    };
+    for (size_t k = 0; k < sizeof kb / sizeof kb[0]; k++) {
+        x = c[0]; x.efer = kb[k].efer;
+        nest_kvm(&x, kb[k].flags, kb[k].fmt, kb[k].n);
+        if (kb[k].size) for (int j = 0; j < 4; j++) x.nest[4 + j] = (uint8_t)(kb[k].size >> (8 * j));
+        int r = snap_nest_check(0, &x);
+        if (kb[k].what) CHECK(!r && strstr(snap_err, "damaged"), "KVM block, %s: refused (%s)", kb[k].what, snap_err);
+        else CHECK(r, "KVM block %zu: accepted (%s)", k, snap_err);
+    }
+    x = c[0]; x.plat = SNAP_PLAT_WHP; x.nest_n = 8192; memset(x.nest, 0, 16);
+    x.nest[0] = 0; x.nest[4] = 0x3F;  CHECK(snap_nest_check(0, &x), "WHP VMX block, 6 flags: accepted (%s)", snap_err);
+    x.nest[4] = 0x40;                 CHECK(!snap_nest_check(0, &x), "WHP VMX block, a reserved flag: refused");
+    x.nest[0] = 1; x.nest[4] = 0x10;  CHECK(!snap_nest_check(0, &x), "WHP SVM block, a reserved flag: refused");
+    x.nest[0] = 2; x.nest[4] = 0;     CHECK(!snap_nest_check(0, &x), "WHP block, an unknown vendor: refused");
+    x.nest[0] = 1; x.nest_n = 4096;   CHECK(!snap_nest_check(0, &x), "WHP block of 4 KB: refused");
+    x = c[0]; x.plat = SNAP_PLAT_NONE; CHECK(!snap_nest_check(0, &x), "a block from no platform: refused");
+    x = c[0]; x.nest_n = 0;           CHECK(!snap_nest_check(0, &x) && strstr(snap_err, "no state of its hypervisor"), "SVM on, no block: refused (%s)", snap_err);
+    static const struct { uint32_t idx; uint64_t v; const char *what; } nb[] = {
+        { 0xC0010117u, 0x11001, "VM_HSAVE_PA not a page" },
+        { 0xC0010117u, 1ull << 52, "VM_HSAVE_PA above 2^52" },
+        { 0xC0010114u, 0x20, "a VM_CR reserved bit" },
+        { 0x480, 0, "a VMX capability MSR (not kept)" },
+        { 0x3A, 5, NULL },
+    };
+    for (size_t k = 0; k < sizeof nb / sizeof nb[0]; k++) {
+        x = c[0]; x.nx_n = 0;
+        snap_nx_put(&x, nb[k].idx, nb[k].v);
+        int r = snap_nest_check(0, &x);
+        if (nb[k].what) CHECK(!r && strstr(snap_err, "damaged"), "%s: refused (%s)", nb[k].what, snap_err);
+        else CHECK(r, "FEATURE_CONTROL: accepted (%s)", snap_err);
+    }
+    x = c[0]; snap_nx_put(&x, 0xC0010117u, 0x12000);
+    CHECK(!snap_nest_check(0, &x), "an MSR twice: refused");
+    cpu_state_set(0, &x);                   /* and through a whole file: refused at load, RAM unchanged */
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n) && strstr(snap_err, "nested virtualization state is damaged") && ram[4096] == 0xA5,
+          "a file with an MSR twice: refused, nothing changed (%s)", snap_err);
+    free(b.p);
+    x = c[0]; nest_kvm(&x, 0x100, 1, 128); x.nest[4] = 0x81;   /* the size field */
+    cpu_state_set(0, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n) && ram[4096] == 0xA5, "a file with a bad block: refused (%s)", snap_err);
+    free(b.p);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    snap_nest_ops = NULL;
+    vm_opts.nested = saved_nested;
     vm_opts.hyperv = saved_hv;
     g_ncpu = saved_ncpu;
 }
@@ -1039,6 +1199,7 @@ int main(void)
     test_cpu_ext_roundtrip();
     test_nested_refused();
     test_hyperv_snapshots();
+    test_nested_snapshots();
     test_devices_roundtrip();
     test_save_refusals();
     test_mismatch_changes_nothing();

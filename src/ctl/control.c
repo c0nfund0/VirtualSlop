@@ -235,16 +235,26 @@ static int ctl_held(int cpu)
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
- * set from it); the CPU answers 3 (done) or 4 (failed) at its next look
- * at the stopping point. ctl_snap_cpus is allocated once and never freed,
- * so a CPU that answers after the server gave up writes nothing stale. */
+ * set from it, 5 try its nested state and put the CPU back:
+ * snap_nest_ops->try_set, why in ctl_snap_why[cpu]); the CPU answers 3
+ * (done) or 4 (failed) at its next look at the stopping point.
+ * ctl_snap_cpus is allocated once and never freed, so a CPU that answers
+ * after the server gave up writes nothing stale. */
 static CpuState *ctl_snap_cpus;
 static volatile atom_t ctl_snap_req[64];
+static char ctl_snap_why[64][200];
 static void ctl_snap_service(int cpu)
 {
     atom_t q = ctl_snap_req[cpu];
-    if ((q != 1 && q != 2) || !ctl_snap_cpus) return;
-    int ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
+    if ((q != 1 && q != 2 && q != 5) || !ctl_snap_cpus) return;
+    int ok;
+    if (q == 5) {
+        ctl_snap_why[cpu][0] = 0;
+        ok = !snap_nest_ops || !snap_nest_ops->try_set ||
+             snap_nest_ops->try_set(cpu, &ctl_snap_cpus[cpu], ctl_snap_why[cpu], sizeof ctl_snap_why[cpu]);
+    } else {
+        ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
+    }
     ATOM_XCHG(&ctl_snap_req[cpu], ok ? 3 : 4);
 }
 /* Waiting parked. A parked CPU sleeps on its own event between looks at
@@ -894,12 +904,28 @@ static int ctl_snap_cpu_all(int op)
     for (int ms = 0; ms < CTL_WAIT_MS && !done; ms += 10) {
         ctl_plat_kick(1);
         done = 1;
-        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] >= 3;
+        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] == 3 || ctl_snap_req[i] == 4;
         if (!done) host_sleep_ms(10);
     }
     int ok = 1;
     for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
     return ok;
+}
+/* After a load's check pass put each CPU's state in ctl_snap_cpus and
+ * before anything changes: the state of a hypervisor that ran in the guest
+ * (format 7) is tried on each CPU and the CPU put back, so a state the
+ * host refuses changes nothing. 1 = accepted (or nothing to try). */
+static int ctl_snap_try(char *err, size_t errn)
+{
+    int n = g_ncpu < 64 ? g_ncpu : 64, need = 0;
+    for (int i = 0; ctl_snap_cpus && i < n; i++) need |= ctl_snap_cpus[i].nest_n != 0;
+    if (!need || !snap_nest_ops || !snap_nest_ops->try_set) return 1;
+    for (int i = 0; i < n; i++) ctl_snap_why[i][0] = 0;
+    if (ctl_snap_cpu_all(5)) return 1;
+    const char *why = "a CPU did not answer";
+    for (int i = n - 1; i >= 0; i--) if (ctl_snap_why[i][0]) why = ctl_snap_why[i];
+    snprintf(err, errn, "%s; nothing was changed", why);
+    return 0;
 }
 
 /* "snapshot save NAME" / "snapshot load NAME" (docs/ROADMAP.md Stage V,
@@ -941,9 +967,10 @@ static int ctl_live_check(void *ctx, const char *path, const DsStateLink *l, cha
     c->open = 1;
     LOCK();
     snap_err[0] = 0;
-    int ok = snap_apply_file(&c->sf, 0, NULL);   /* everything checked: nothing changes if refused */
+    int ok = snap_apply_file(&c->sf, 0, ctl_snap_cpus);   /* everything checked: nothing changes if refused */
     UNLOCK();
     if (!ok) snprintf(err, errn, "%s", snap_err);
+    else ok = ctl_snap_try(err, errn);   /* the host's say on a guest hypervisor's state, still before any change */
     return ok;
 }
 static int ctl_live_apply(void *ctx, char *err, size_t errn)
@@ -1050,9 +1077,11 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     if (!ctl_snap_cpus) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: out of memory"); }
     LOCK();
     snap_err[0] = 0;
-    int ok = snap_apply_file(&sf, 0, NULL);           /* check everything: nothing changes if refused */
+    int ok = snap_apply_file(&sf, 0, ctl_snap_cpus);  /* check everything: nothing changes if refused */
     UNLOCK();
     if (!ok) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", snap_err); }
+    char terr[300];
+    if (!ctl_snap_try(terr, sizeof terr)) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", terr); }
     if (!snap_load_ram(&sf)) {
         char why[300];
         snprintf(why, sizeof why, "snapshot load: %s; RAM is half loaded", snap_err);
@@ -1424,8 +1453,9 @@ static int ctl_resume_load(char *why, size_t whyn)
     if (!ok) { snprintf(why, whyn, "%s", snap_err); snap_link_set(0, NULL); return 0; }
     LOCK();
     snap_err[0] = 0;
-    ok = snap_apply_file(&sf, 0, NULL);   /* checked whole before anything changes */
+    ok = snap_apply_file(&sf, 0, ctl_snap_cpus);   /* checked whole before anything changes */
     UNLOCK();
+    if (ok && !ctl_snap_try(why, whyn)) { snap_close(&sf); snap_link_set(0, NULL); return 0; }
     if (ok && !snap_load_ram(&sf)) ok = 0;
     if (ok) {
         LOCK();

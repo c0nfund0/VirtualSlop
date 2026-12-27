@@ -28,6 +28,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   versions as before. A snapshot whose `-hyperv` features differ from
   the running VM's is refused with both lists named, and the running
   VM is left as it was.
+- Snapshots while a hypervisor runs in the guest (`-nested` with VMX or
+  SVM switched on: KVM, VirtualBox, WSL2, Hyper-V or VBS in the guest):
+  `snapshot save`/`load`, live snapshots and save state now keep that
+  hypervisor's state - on AMD its host save area and, with a VM of its
+  own running, that VM's control block; on Intel its VMXON region and
+  current VMCS - instead of being refused. Such a snapshot is format 7
+  and loads only with `-nested` (older versions do not load it);
+  snapshots taken with VMX/SVM off are format 5 or 6 as before. On a
+  Linux host the load is first tried on each CPU: when KVM refuses the
+  hypervisor's state (for example a snapshot from another processor
+  maker's machine), the load is refused and the running VM is left as
+  it was. On Windows this needs `WHvGetVirtualProcessorState`'s nested
+  state; without it the save is refused with the reason.
 - `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
   System "Guest CPU priority"): raises only the threads that run the
   guest CPUs. On the owner's 8-core host (SMT off) a browser speed test took

@@ -970,6 +970,7 @@ static void hyperv_enable(WHV_PARTITION_HANDLE p)
 }
 
 static void whp_hv_snap_on(void);   /* -hyperv's snapshots: below, with the CPU state */
+static void whp_nest_snap_on(void); /* -nested's snapshots: the same */
 static int g_cpuid_exits;
 static void ap_start(int i);
 static void ap_stop(int i);
@@ -1084,6 +1085,7 @@ void vm_create(void)
     }
     hyperv_enable(p);
     if (vm_opts.hyperv) whp_hv_snap_on();
+    if (vm_opts.nested) whp_nest_snap_on();
     memset(&pp, 0, sizeof pp);
     pp.ProcessorCount = (UINT32)g_ncpu;
     CHECK_SETUP(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
@@ -2467,6 +2469,99 @@ static int whp_hv_set(int cpu, const struct CpuState *s)
     }
     return 1;
 }
+/* -nested's snapshots (format 7, core/snap_fmt.h): the state of a
+ * hypervisor running in the guest. WHP gives it as one block per CPU,
+ * WHvGet/SetVirtualProcessorState with WHvVirtualProcessorStateTypeNestedState
+ * (WHV_X64_NESTED_STATE, 8 KB: VMX - VMXON and current VMCS addresses,
+ * flags, the VMCS's bytes; SVM - the host save area's address, VM_CR, the
+ * guest hypervisor's own registers while a nested guest runs, the VMCB's
+ * bytes), and the nested MSRs as registers (Ia32FeatureControl,
+ * AmdVmCr, AmdVmHsavePa). Whether the guest hypervisor holds state:
+ * CR4.VMXE / EFER.SVME, or the NestedGuestState register's
+ * NestedVirtActive / NestedGuestMode bits (an Intel CPU running a nested
+ * guest may show that guest's CR4). Numbers from mingw-w64's
+ * winhvplatformdefs.h (master, 2026-12; it follows the Windows SDK's) and
+ * Microsoft's documentation: the MinGW-w64 this builds with predates them. Microsoft's documentation
+ * lists the state type without saying which Windows build has it, so a
+ * read that fails is reported (the save is then refused) rather than
+ * assumed. Restore order - not documented: as on KVM, the nested MSRs,
+ * the registers (EFER.SVME, CR4.VMXE), the block, the general registers
+ * again, the rest. No trial before a load changes anything (try_set
+ * NULL): a refused block comes while the state is set, and the machine is
+ * then partly loaded (reset it). Never run on WHP. */
+#define WHP_STATE_NESTED       0x00001002u                      /* WHvVirtualProcessorStateTypeNestedState */
+#define WHP_NESTED_STATE_SIZE  8192u                            /* sizeof(WHV_X64_NESTED_STATE) */
+#define WHP_REG_NESTED_GUEST   ((WHV_REGISTER_NAME)0x00005050)  /* WHvX64RegisterNestedGuestState */
+static const WHV_REGISTER_NAME whp_nest_regs[SNAP_NEST_NMSRS] = {   /* SNAP_NEST_MSRS' order */
+    (WHV_REGISTER_NAME)0x000020A1,   /* WHvX64RegisterIa32FeatureControl (MSR 3Ah) */
+    (WHV_REGISTER_NAME)0x000020B4,   /* WHvX64RegisterAmdVmCr (C0010114h) */
+    (WHV_REGISTER_NAME)0x000020B3,   /* WHvX64RegisterAmdVmHsavePa (C0010117h) */
+};
+static char whp_nest_why[200];       /* why the last read failed (the save's refusal) */
+static int whp_nest_can(char *why, size_t n)
+{
+    if (!WHP_DYN(WhpGetVpState, "WHvGetVirtualProcessorState") || !WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState")) {
+        snprintf(why, n, "this Windows has no WHvGetVirtualProcessorState to save its state");
+        return 0;
+    }
+    if (!whp_nest_why[0]) return 1;
+    snprintf(why, n, "%s", whp_nest_why);
+    return 0;
+}
+static const SnapNestOps whp_nest_ops = { whp_nest_can, NULL };
+static void whp_nest_snap_on(void) { snap_nest_ops = &whp_nest_ops; }
+static void whp_nest_get(int cpu, struct CpuState *s)
+{
+    UINT32 vp = (UINT32)cpu;
+    s->nx_n = 0; s->nest_n = 0;
+    if (!vm_opts.nested) return;
+    for (int i = 0; i < SNAP_NEST_NMSRS; i++) {
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &whp_nest_regs[i], 1, &v))) snap_nx_put(s, SNAP_NEST_MSRS[i], v.Reg64);
+    }
+    int held = (s->cr4 & (1ull << 13)) || (s->efer & (1ull << 12));
+    WHV_REGISTER_NAME gn = WHP_REG_NESTED_GUEST;
+    WHV_REGISTER_VALUE gv;
+    memset(&gv, 0, sizeof gv);
+    if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &gn, 1, &gv))) held |= (gv.Reg128.Low64 & 3) != 0;   /* NestedVirtActive, NestedGuestMode */
+    if (!held) return;
+    WhpGetVpState g = WHP_DYN(WhpGetVpState, "WHvGetVirtualProcessorState");
+    UINT32 got = 0;
+    HRESULT hr = g ? g(g_part, vp, WHP_STATE_NESTED, s->nest, SNAP_NEST_MAX, &got) : E_NOTIMPL;
+    if (SUCCEEDED(hr) && got == WHP_NESTED_STATE_SIZE) { s->nest_n = got; whp_nest_why[0] = 0; return; }
+    snprintf(whp_nest_why, sizeof whp_nest_why, "this Windows did not give its state (CPU %d, WHvGetVirtualProcessorState "
+             "nested state: 0x%08lX, %u bytes)", cpu, (unsigned long)hr, (unsigned)got);
+    fprintf(stderr, "vslop: snapshot: %s\n", whp_nest_why);
+}
+/* Before the plain registers: the nested MSRs. */
+static int whp_nest_msrs_set(int cpu, const struct CpuState *s)
+{
+    for (int i = 0; i < SNAP_NEST_NMSRS; i++) {
+        uint64_t val;
+        if (!snap_nx_find(s, SNAP_NEST_MSRS[i], &val)) continue;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        v.Reg64 = val;
+        HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, &whp_nest_regs[i], 1, &v);
+        if (FAILED(hr)) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: MSR %08X = %016llX refused (0x%08lX)\n", cpu, SNAP_NEST_MSRS[i],
+                    (unsigned long long)val, (unsigned long)hr);
+            return 0;
+        }
+    }
+    return 1;
+}
+/* After the plain registers: the block (snap_apply_ex() checked its size,
+ * vendor and flags). */
+static int whp_nest_set(int cpu, const struct CpuState *s)
+{
+    if (!s->nest_n) return 1;
+    WhpSetVpState st = WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState");
+    HRESULT hr = st ? st(g_part, (UINT32)cpu, WHP_STATE_NESTED, s->nest, s->nest_n) : E_NOTIMPL;
+    if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: CPU %d: the nested virtualization state was refused (0x%08lX)\n", cpu, (unsigned long)hr);
+    return SUCCEEDED(hr);
+}
 /* The event and activity registers, in the order ev[] keeps them. */
 static const WHV_REGISTER_NAME whp_ev_names[5] = {
     WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
@@ -2526,7 +2621,9 @@ static int whp_snap_get(int cpu, struct CpuState *s)
         snap_ev_put(s, ok ? v.Reg128.Low64 : 0);
         snap_ev_put(s, ok ? v.Reg128.High64 : 0);
     }
-    return whp_hv_get(cpu, s);
+    if (!whp_hv_get(cpu, s)) return 0;
+    whp_nest_get(cpu, s);   /* after the registers: CR4, EFER read */
+    return 1;
 }
 /* The guest's TSC back to TSC. A write of the TSC register moves the
  * guest's IA32_TSC_ADJUST by the same step, as WRMSR does on hardware, and
@@ -2717,7 +2814,11 @@ int cpu_state_set(int cpu, const struct CpuState *s)
     v[33].Table.Base = s->idtr_base; v[33].Table.Limit = s->idtr_limit;
     for (int i = 0; i < 4; i++) v[34 + i].Reg64 = s->dr[i];
     v[38].Reg64 = s->dr6; v[39].Reg64 = s->dr7;
+    if (s->plat == SNAP_PLAT_WHP && !whp_nest_msrs_set(cpu, s)) return 0;
     if (FAILED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 40, v))) return 0;
+    if (s->plat == SNAP_PLAT_WHP && s->nest_n) {   /* the block, then the general registers again (not CR/EFER/segments) */
+        if (!whp_nest_set(cpu, s) || FAILED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 18, v))) return 0;
+    }
     if (s->plat == SNAP_PLAT_WHP) return whp_snap_set(cpu, s);   /* its activity register says halted or not */
     /* HaltSuspend only: read-modify-write, same as whp_clear_halt() above,
      * so other InternalActivityState bits (e.g. StartupSuspend on an AP

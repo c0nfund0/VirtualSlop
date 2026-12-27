@@ -471,6 +471,11 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env disk detach 1</code></pre>
       <code>nested=1</code>.</p>
     <p>Works on Intel and AMD processors: the guest gets <code>/dev/kvm</code> (<code>kvm_intel</code> or
       <code>kvm_amd</code>), and vslop itself runs inside it under KVM.</p>
+    <p>Snapshots, live snapshots and save state work while the guest's hypervisor is running (from 0.7): they
+      keep its state too, and such a snapshot loads only into a VM started with <code>-nested</code>. Tested on a
+      Linux host with an AMD processor, both while the guest's hypervisor was idle and while it ran a VM of its
+      own; not yet on Windows, where it needs Windows 10 20H2 or later (otherwise the save is refused with the
+      reason).</p>
 
     <h2 id="hyperv">Hyper-V enlightenments <span class="sub">experimental</span></h2>
     <p>A Windows guest that knows it runs on Microsoft's hypervisor uses a paravirtual clock, synthetic timers

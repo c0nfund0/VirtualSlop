@@ -395,7 +395,14 @@ the guest CPUs' cores to the host's other normal-priority threads.
   across a cold start); the WHP side never run (docs/HYPERV_ENLIGHTENMENTS.md
   "Snapshots", bench step 5).
 - Snapshots with nested virtualization while a hypervisor runs in the
-  guest (`-nested`; owner, 2026-12-27). Today a snapshot is refused while
+  guest (`-nested`; owner, 2026-12-27). **Done on KVM, WHP written
+  (2026-12-27, branch `feature/nested-snapshots`):** snapshot format 7
+  (each CPU's nested MSRs and the platform's nested-state block);
+  KVM_GET/SET_NESTED_STATE with a trial on each CPU before anything
+  changes; WHvGet/SetVirtualProcessorState's
+  WHvVirtualProcessorStateTypeNestedState (0x1002, 8 KB) on WHP, never
+  run there yet; `tests/test_nested_snap_linux.sh` (SVM idle and a
+  nested guest running, each loaded into a fresh vslop). Before, a snapshot was refused while
   a guest CPU has AMD-V or VT-x on (EFER.SVME, CR4.VMXE;
   snap_virt_refused()), which happens whenever the guest runs a VM of its
   own: KVM, VirtualBox, WSL2 or Hyper-V in a Windows guest. That state is

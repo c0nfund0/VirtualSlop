@@ -116,6 +116,16 @@ void snap_hv_put(CpuState *s, uint32_t idx, uint64_t v)
 {
     if (s->hv_n < SNAP_HV_MSR_MAX) { s->hv_idx[s->hv_n] = idx; s->hv_val[s->hv_n] = v; s->hv_n++; }
 }
+int snap_nx_find(const CpuState *s, uint32_t idx, uint64_t *v)
+{
+    for (uint32_t i = 0; i < s->nx_n && i < SNAP_NEST_MSR_MAX; i++)
+        if (s->nx_idx[i] == idx) { *v = s->nx_val[i]; return 1; }
+    return 0;
+}
+void snap_nx_put(CpuState *s, uint32_t idx, uint64_t v)
+{
+    if (s->nx_n < SNAP_NEST_MSR_MAX) { s->nx_idx[s->nx_n] = idx; s->nx_val[s->nx_n] = v; s->nx_n++; }
+}
 
 void snap_put_seg(SnapBuf *b, const SegState *s)
 { snap_pu16(b, s->selector); snap_pu16(b, s->attrib); snap_pu32(b, s->limit); snap_pu64(b, s->base); }

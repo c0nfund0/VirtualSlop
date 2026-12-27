@@ -30,6 +30,15 @@
  * on, so every other snapshot stays format 5 and loads in older vslops;
  * those refuse a format 6 file by its number. */
 #define SNAP_VERSION_HV 6u
+/* Version 7 (0.7): nested virtualization (-nested) with a hypervisor
+ * running in the guest - each CPU section ends with the guest
+ * hypervisor's state (snap_save_cpu(): the nested MSRs, then the
+ * platform's nested-state block), after the Hyper-V part when HYV0 is
+ * there (format 7 has HYV0 exactly when -hyperv is on). Written only
+ * when a CPU carries such state, so every other snapshot stays format 5
+ * or 6 and loads in older vslops; those refuse a format 7 file by its
+ * number. */
+#define SNAP_VERSION_NEST 7u
 /* Everything in a snapshot but RAM is below this (virtio-gpu's resources,
  * the VGA framebuffer, the UEFI store, 64 CPUs): snap_read() refuses a larger file
  * before allocating for it. */
@@ -96,6 +105,15 @@ uint64_t snap_t_load(uint64_t now, uint64_t off);
 #define SNAP_HV_MSR_MAX  40     /* >= HV_SNAP_NMSRS (core/cpu_hyperv.h) */
 #define SNAP_HV_NBLOBS   3      /* HV_NBLOBS */
 #define SNAP_HV_BLOB_MAX 4096   /* HV_SNAP_BLOB_MAX */
+#define SNAP_NEST_MSR_MAX 4     /* SNAP_NEST_MSRS below */
+#define SNAP_NEST_MAX 16384     /* the platform's nested-state block: KVM's is at most 128 + 8192 bytes, WHP's 8192 */
+/* The MSRs of the guest's own hypervisor a format 7 snapshot keeps besides
+ * the platform's nested-state block, in restore order (each platform
+ * saves the ones it can read): Intel's feature control (KVM leaves VMX
+ * operation when it is written 0, so it goes first, as QEMU does), AMD's
+ * VM_CR and host save area (VM_HSAVE_PA: not in KVM's nested state). */
+static const uint32_t SNAP_NEST_MSRS[] = { 0x3A, 0xC0010114u, 0xC0010117u };
+#define SNAP_NEST_NMSRS ((int)(sizeof SNAP_NEST_MSRS / sizeof SNAP_NEST_MSRS[0]))
 /* MSRs a snapshot keeps, in restore order. Each platform saves the ones it
  * can read and skips the rest; APIC_BASE (1Bh) is set before the local
  * APIC page, the others after it. No TSC_DEADLINE: both platforms hide
@@ -143,6 +161,18 @@ typedef struct CpuState {
     uint64_t hv_val[SNAP_HV_MSR_MAX];
     uint32_t hv_blob_n[SNAP_HV_NBLOBS];
     uint8_t hv_blob[SNAP_HV_NBLOBS][SNAP_HV_BLOB_MAX];
+    /* Nested virtualization (format 7; zero without a hypervisor in the
+     * guest): the nested MSRs (SNAP_NEST_MSRS) and the platform's own
+     * nested-state block, `plat`'s encoding - KVM: struct
+     * kvm_nested_state as KVM_GET_NESTED_STATE gives it; WHP:
+     * WHV_X64_NESTED_STATE from WHvGetVirtualProcessorState. The platform
+     * fills nest[] only when the guest's hypervisor holds state (VMX on,
+     * SVM on, or a nested guest running), never otherwise. */
+    uint32_t nx_n;
+    uint32_t nx_idx[SNAP_NEST_MSR_MAX];
+    uint64_t nx_val[SNAP_NEST_MSR_MAX];
+    uint32_t nest_n;
+    uint8_t nest[SNAP_NEST_MAX];
 } CpuState;
 #define SNAP_PLAT_NONE 0     /* the test stub */
 #define SNAP_PLAT_KVM  'K'
@@ -170,6 +200,26 @@ typedef struct {
     int (*set)(const SnapHvPart *p);
 } SnapHvOps;
 extern const SnapHvOps *snap_hv_ops;
+/* What the platform file gives for snapshots with a hypervisor running in
+ * the guest (format 7; vslop_kvm.c, vslop.c set snap_nest_ops at start
+ * with -nested; NULL: a CPU with VMX or SVM on refuses the save, and a
+ * format 7 file the load). can_save: 0 = this host cannot read that state
+ * (why says what is missing). try_set: at load, after the file was
+ * checked and before anything changes, on the CPU's own thread: s's
+ * nested state is set on the CPU and the CPU's own state put back - 1 =
+ * the host accepts it, 0 = refused (why says what; the CPU is as it was).
+ * NULL: no such trial (a refusal then comes while the state is set). */
+typedef struct {
+    int (*can_save)(char *why, size_t n);
+    int (*try_set)(int cpu, const struct CpuState *s, char *why, size_t n);
+} SnapNestOps;
+extern const SnapNestOps *snap_nest_ops;
+/* A CPU section's nested part as the file gives it, checked as far as
+ * vslop can without the host: 1 = fine, 0 = snap_err says what is wrong
+ * (vslop_snap.c; tests call it). */
+int snap_nest_check(uint32_t cpu, const struct CpuState *s);
+void snap_nx_put(struct CpuState *s, uint32_t idx, uint64_t v);
+int snap_nx_find(const struct CpuState *s, uint32_t idx, uint64_t *v);
 void snap_hv_put(CpuState *s, uint32_t idx, uint64_t v);
 int snap_hv_find(const CpuState *s, uint32_t idx, uint64_t *v);
 void snap_ev_put(CpuState *s, uint64_t v);
