@@ -941,12 +941,22 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
 }
 
 /* hv_map_ram(): device memory as RAM slots 8-11, kept here so that
- * vm_create() can put them back in a fresh VM. */
-static struct { void *host; uint64_t gpa, size; } hv_maps[4];
+ * vm_create() can put them back in a fresh VM. A read-only one
+ * (HV_MAP_READONLY) is a KVM_MEM_READONLY slot: the guest's writes to it
+ * come back as KVM_EXIT_MMIO, to the bus. */
+static struct { void *host; uint64_t gpa, size; int ro; } hv_maps[4];
+static int kvm_readonly_mem(void)
+{
+    static int has = -1;
+    int fd = vm_fd >= 0 ? vm_fd : kvm_fd;
+    if (has < 0 && fd >= 0) has = kioctl(fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_READONLY_MEM) > 0;
+    return has > 0;
+}
 static int hv_map_apply(int id, uint64_t size)
 {
     struct kvm_userspace_memory_region m = {
-        .slot = (uint32_t)(8 + id), .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
+        .slot = (uint32_t)(8 + id), .flags = hv_maps[id].ro ? KVM_MEM_READONLY : 0,
+        .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
         .userspace_addr = (uint64_t)(uintptr_t)hv_maps[id].host };
     if (kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &m) == 0) return 1;
     fprintf(stderr, "vslop: cannot map device memory at 0x%llX: %s\n", (unsigned long long)m.guest_phys_addr, strerror(errno));
@@ -954,9 +964,14 @@ static int hv_map_apply(int id, uint64_t size)
 }
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
+    int ro = (id & HV_MAP_READONLY) != 0;
+    id &= ~HV_MAP_READONLY;
+    if (id < 0 || id >= 4) return 0;
     if (vm_fd >= 0 && hv_maps[id].size) hv_map_apply(id, 0);   /* remove the old place */
-    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
-    if (vm_fd < 0 || !size) return 1;
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].ro = ro;
+    if (!size) return 1;
+    if (ro && (vm_fd >= 0 || kvm_fd >= 0) && !kvm_readonly_mem()) { hv_maps[id].size = 0; return 0; }
+    if (vm_fd < 0) return 1;
     if (hv_map_apply(id, size)) return 1;
     hv_maps[id].size = 0;
     return 0;

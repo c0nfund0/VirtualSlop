@@ -8,8 +8,10 @@
 
 const char *g_bios_vars;
 const char *g_bios_vars_from;   /* -bios-vars-from: the store to start from while FILE does not exist */
-uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them */
+uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them (host_ram_alloc(): page-aligned) */
 PFlash fw_flash;
+int fw_flash_mapped;       /* fw_vars is mapped read-only over the flash (ROMD); device lock */
+int fw_flash_romd_off;     /* the platform refused the mapping once: every access exits */
 uint64_t fw_vars_first, fw_vars_last;   /* host_ns() of unsaved writes; 0 = saved */
 int fw_vars_create;        /* FILE does not exist yet: write it at exit */
 int fw_vars_failed;        /* a save failed: said so once */
@@ -45,12 +47,32 @@ static uint8_t *fw_read_file(const char *path, uint32_t max, uint32_t *n, int mu
     return p;
 }
 
+/* ROMD (dev_fw.h): map fw_vars read-only over the flash (on) or take the
+ * mapping away (off), unless it already is so. Device lock held. */
+static void fw_flash_map(int on)
+{
+    if (fw_flash_romd_off || !fw_flash_len || on == fw_flash_mapped) return;
+    if (hv_map_ram(FW_FLASH_MAP_ID | HV_MAP_READONLY, fw_vars, FW_BASE, on ? fw_flash_len : 0)) {
+        fw_flash_mapped = on;
+        return;
+    }
+    hv_map_ram(FW_FLASH_MAP_ID, NULL, 0, 0);
+    fw_flash_mapped = 0;
+    fw_flash_romd_off = 1;
+    vlog(LOG_NOTE, "UEFI variable store: the hypervisor cannot map it read-only; every firmware read of it is an exit");
+}
 static uint64_t fw_flash_rd(void *c, uint64_t a, int sz)
-{ (void)c; return pflash_read(&fw_flash, (uint32_t)(a - FW_BASE), sz); }
+{
+    (void)c;
+    uint64_t v = pflash_read(&fw_flash, (uint32_t)(a - FW_BASE), sz);
+    if (pflash_array_mode(&fw_flash)) fw_flash_map(1);   /* back in array mode since a write: map again */
+    return v;
+}
 static void fw_flash_wr(void *c, uint64_t a, int sz, uint64_t v)
 {
     (void)c;
     pflash_write(&fw_flash, (uint32_t)(a - FW_BASE), sz, v);
+    if (!pflash_array_mode(&fw_flash)) fw_flash_map(0);  /* reads must see status/CFI: exit again */
     if (pflash_take_dirty(&fw_flash) && g_bios_vars) {   /* without -bios-vars: kept in memory for this run */
         fw_vars_last = host_ns();
         if (!fw_vars_first) fw_vars_first = fw_vars_last;
@@ -95,8 +117,7 @@ void fw_load(const char *path)
     }
     if (nv) {   /* one image with the store in it */
         fw_img = img; fw_size = n;
-        fw_vars = (uint8_t *)malloc(nv);
-        if (!fw_vars) die("out of memory");
+        fw_vars = (uint8_t *)host_ram_alloc(nv);
         memcpy(fw_vars, vars ? vars : img, nv);
         fw_vars_create = g_bios_vars && !vars;
         free(vars);
@@ -111,10 +132,13 @@ void fw_load(const char *path)
         if (!fw_img) die("out of memory");
         memcpy(fw_img, vars, vn);
         memcpy(fw_img + vn, img, n);
-        fw_vars = vars;
+        fw_vars = (uint8_t *)host_ram_alloc(vn);
+        memcpy(fw_vars, vars, vn);
+        free(vars);
         free(img);
     }
     fw_flash_len = nv;
+    fw_flash_mapped = fw_flash_romd_off = 0;
     pflash_init(&fw_flash, fw_vars, nv);
     bus_add_mmio(FW_BASE, FW_BASE + nv - 1, fw_flash_rd, fw_flash_wr, NULL);
     if (from_template) {   /* the VM's own copy exists from now on */
@@ -153,6 +177,7 @@ int snap_load_fwvars(SnapRd *r, int apply)
     memcpy(fw_vars, r->p + r->i, n);
     r->i += n;
     fw_flash.cmd = cmd; fw_flash.wcycle = wc ? 1 : 0; fw_flash.status = st;
+    fw_flash_map(pflash_array_mode(&fw_flash));   /* the mapping follows the loaded mode */
     fw_vars_last = host_ns();
     if (!fw_vars_first) fw_vars_first = fw_vars_last;
     return 1;
@@ -162,10 +187,10 @@ int snap_load_fwvars(SnapRd *r, int apply)
 
 void fw_init(void)
 {
-    memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped */
+    memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped (fw_vars is, read-only) */
     memcpy(gpa_fixed(0xE0000, 0x20000), fw_img + fw_size - 0x20000, 0x20000);
     cmos_mem_sizes();
-    if (fw_flash_len) pflash_reset(&fw_flash);
+    if (fw_flash_len) { pflash_reset(&fw_flash); fw_flash_map(1); }   /* after vm_create(): the result is known */
 }
 static void fw_vars_write(void)
 {

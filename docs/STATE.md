@@ -343,6 +343,16 @@ Run on Linux/KVM:
   Manager" entry), and the old `-bios images:OVMF.fd` line still boots
   it (Secure Boot False). Exact lines: docs/USAGE.md "UEFI variables and
   Secure Boot".
+  ROMD (2026-12-27): while the chip is in read-array mode the store is
+  mapped into the guest read-only (`hv_map_ram()` with `HV_MAP_READONLY`:
+  a KVM_MEM_READONLY slot, a WHP range with the read flag only), so
+  OVMF's scans of it cost no exits; a command write unmaps it, the next
+  array-mode read that exits maps it again (dev_fw.h). On KVM: the bundled
+  OVMF (release 0.4.1 build) from 3.3 s / 418,000 exits to 0.8 s / about
+  92,000 exits before its first console line; `tests/test_uefi_flash.sh`
+  (all four parts), `tests/test_snapshot_linux.sh` with OVMF +
+  `-bios-vars`, `tests/test_fw_vars.sh` (map/unmap calls counted).
+  **Never run on WHP.**
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and

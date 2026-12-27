@@ -979,8 +979,11 @@ static void ap_stop(int i);
  * a Windows that refuses that gets the plain mapping and a clock-paced
  * window. hv_map_lock: the timer thread queries the dirty pages, so the
  * mappings and g_part change only under it (exclusive), and the query
- * holds it too. Never held while waiting for anything else. */
-static struct { void *host; uint64_t gpa, size; int dirty; } hv_maps[4];
+ * holds it too. Never held while waiting for anything else. A read-only
+ * mapping (HV_MAP_READONLY, dev_fw.h's flash) is mapped with the read flag
+ * alone and no tracking: the guest's writes to it come back as memory
+ * access exits, to the bus, as for unmapped device memory. */
+static struct { void *host; uint64_t gpa, size; int dirty, ro; } hv_maps[4];
 static CRITICAL_SECTION hv_map_lock;   /* initialised in main(), with g_lock */
 static int hv_dirty_off;   /* tracking refused once: not asked for again */
 static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
@@ -988,6 +991,14 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
     const WHV_MAP_GPA_RANGE_FLAGS rwx = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute;
     HRESULT hr;
     hv_maps[id].dirty = 0;
+    if (hv_maps[id].ro) {
+        hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size, WHvMapGpaRangeFlagRead);
+        if (SUCCEEDED(hr)) return 1;
+        fprintf(stderr, "vslop: cannot map device memory read-only at 0x%llX: 0x%08lX\n",
+                (unsigned long long)hv_maps[id].gpa, (unsigned long)hr);
+        hv_maps[id].size = 0;
+        return 0;
+    }
     if (!hv_dirty_off) {
         hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size,
                             rwx | WHvMapGpaRangeFlagTrackDirtyPages);
@@ -1005,9 +1016,12 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
 }
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
+    int ro = (id & HV_MAP_READONLY) != 0;
+    id &= ~HV_MAP_READONLY;
+    if (id < 0 || id >= 4) return 0;
     EnterCriticalSection(&hv_map_lock);
     if (g_part && hv_maps[id].size) WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
-    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].dirty = 0;
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].dirty = 0; hv_maps[id].ro = ro;
     int ok = 1;
     if (g_part && size) ok = hv_map_apply(g_part, id);
     LeaveCriticalSection(&hv_map_lock);

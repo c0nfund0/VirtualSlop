@@ -49,6 +49,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Example results and how to read them: bench/README.md.
 
 ### Changed
+- UEFI boots start faster: the firmware's variable store (the flash chip
+  under `-bios-vars`, and a firmware image's own store) is now mapped into
+  the guest read-only while the chip is in its normal read mode, as QEMU
+  does, so the firmware reads it without a VM exit per read. Writes still
+  go through the flash commands; while a command is under way the store
+  is unmapped and reads give the chip's status again. On the Linux
+  development machine (KVM), vslop's bundled OVMF went from 3.3 s and
+  418,000 exits to 0.8 s and about 92,000 exits before its first console
+  line (device-memory exits in the first 5 s: 368,000 before, 40,000
+  after). Snapshots, resets,
+  `-bios-vars` saving and Secure Boot variables behave as before; where
+  the hypervisor cannot map read-only, vslop says so once and reads exit
+  as before.
 - 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
   host GPU draws: the guest's 3D command streams and the read-backs of its
   3D screen are queued for vslop's renderer thread (at most 64 jobs and
