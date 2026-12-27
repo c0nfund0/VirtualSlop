@@ -326,6 +326,14 @@ int snap_save(const char *path) { return snap_save_ex(path, NULL); }
 #define SNAP_NREQ 7   /* RAM and Stage 2's sections; the devices' are snap_sects[] */
 /* ram_ext: buf is snap_open()'s - the RAM section's length is 0 there
  * and its bytes are the file's (snap_load_ram()); else they are in buf. */
+/* VSLOP_DEBUG=snapslow: every section a load applies takes 20 ms more, as
+ * on a machine with slower devices (tests/test_snap_tsc_linux.sh: the
+ * guest's clocks must still agree after the load) */
+static int snap_slow(void)
+{
+    static int seen, on;
+    return debug_on("snapslow", &seen, &on);
+}
 static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *cpus, int ram_ext)
 {
     SnapRd r = { buf, sz, 0, 0 };
@@ -337,7 +345,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     if (rsz != ram_size || rhigh != ram_high)
         return snap_fail("the snapshot has %llu MB of RAM, this machine %llu MB (-m)",
                          (unsigned long long)(((uint64_t)rsz + rhigh) >> 20), (unsigned long long)(gpa_total() >> 20));
-    uint64_t now = host_ns();
+    uint64_t now = snap_now_ns ? snap_now_ns : host_ns();   /* a load's moment, the CPUs' TSCs' too (control.c ctl_snap_moment()) */
     uint32_t seen = 0;
     uint64_t cpu_seen = 0;   /* bit i: vCPU i's section was seen */
     uint32_t dev_seen = 0;   /* bit k: snap_sects[k] was seen */
@@ -354,6 +362,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
         if (!snap_gu32(&r, &tag) || !snap_gu64(&r, &len) || len > r.n - r.i) { ok = 0; break; }
         SnapRd body = { r.p + r.i, (size_t)len, 0, 0 };
         int bit = -1;
+        if (apply && snap_slow()) host_sleep_ms(20);
         switch (tag) {
         case SNAP_T_RAM:
             ok = ram_ext ? len == 0 : len == gpa_total();

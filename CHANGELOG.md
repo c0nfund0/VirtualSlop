@@ -68,9 +68,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   CPUs ahead of each other) and fall back to a slower clock. On Windows
   each CPU's TSC was read and set at its own moment while the others ran
   on, leaving them apart; every CPU's TSC is now taken as of one moment.
-  The ACPI PM timer, PIT and CMOS clock are saved as of that moment too,
-  not later (after a live snapshot's disk work), so after a load they no
-  longer stand ahead of the TSC.
+  The ACPI PM timer, PIT and CMOS clock are saved and loaded as of that
+  moment too: a save took them later (after a live snapshot's disk work),
+  and a load set them before applying the other devices while the TSCs
+  were set only afterwards, so after a load they stood ahead of the TSC
+  (158 ms in the owner's test).
 - UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
   the Preferences default) kept no UEFI variables from one start to the
   next: their vm.cfg had no `bios-vars`, so every start began from the

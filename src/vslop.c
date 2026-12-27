@@ -2358,20 +2358,21 @@ static FARPROC whp_proc(const char *name)
 static const WHV_REGISTER_NAME whp_ev_names[5] = {
     WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
     WHvX64RegisterDeliverabilityNotifications, WHvRegisterInternalActivityState };
-/* A snapshot's batch of CPU state reads or writes (control.h
- * ctl_plat_snap_cpus()): the CPUs take their turns one after another, on
+/* A snapshot's moment (control.h ctl_plat_snap_cpus(), control.c
+ * ctl_snap_moment()): the CPUs take their turns one after another, on
  * their own threads, while the guest's TSCs go on counting - each CPU's
  * TSC read or written at its own moment left them apart (0.6.5: after a
  * load, a 4-CPU Linux guest saw "CPUs 2 ahead of CPU 3" and dropped the
  * TSC as its clock). Each CPU's value is moved by the host TSC ticks
- * between the batch's start and its turn (core/tsc_sync.h): a save keeps
- * every TSC as of the start, a load makes every TSC stand as of the start.
- * The start is also the moment the devices' clocks are saved as of
- * (snap_now_ns) or were loaded at (just before), so the PM timer, PIT and
- * RTC agree with the TSCs. Not WHvSuspendPartitionTime: suspended across a
- * load, the TSCs would go on from the resume, behind the devices' clocks
- * loaded before. whp_tsc_ref: the host TSC at the start; set by the server
- * thread before any CPU's turn (the request's atomic exchange orders it). */
+ * between the moment and its turn (core/tsc_sync.h): a save keeps every
+ * TSC as of the moment, a load makes every TSC stand as of it. The moment
+ * is the devices' too (snap_now_ns): a save builds them as of it, a load
+ * takes it before any device section is applied and sets them as of it,
+ * so the PM timer, PIT and RTC agree with the TSCs however long the
+ * sections take. Not WHvSuspendPartitionTime: suspended across a load,
+ * the TSCs would go on from the resume, behind the devices' clocks.
+ * whp_tsc_ref: the host TSC at the moment; set by the server thread
+ * before any CPU's turn (the request's atomic exchange orders it). */
 static volatile LONG64 whp_tsc_ref;
 void ctl_plat_snap_cpus(int begin, int load)
 {

@@ -379,6 +379,7 @@ test: all
 	./tests/test_snapshot.sh
 	./tests/test_tsc_sync.sh
 	./tests/test_snapshot_linux.sh
+	./tests/test_snap_tsc_linux.sh
 	./tests/test_virtiofs_snap_linux.sh
 	./tests/test_compat.sh
 	./tests/test_gdb.sh

@@ -16,7 +16,9 @@
  */
 #define STUB_OWN_FILES   /* real files: snap_read() below */
 #define STUB_OWN_SAVE    /* host_save_pieces() below */
+#define STUB_OWN_CPU_STATE   /* cpu_state_get()/set() with TSCs below */
 #include "control_stub.h"
+#include "core/tsc_sync.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -211,6 +213,94 @@ static void test_clock_as_of_cpus(void)
     CHECK(now - pit_ctr[0].t0 < 1000000ull && now - port61_t0 < 1000000ull,
           "PIT and port 61h as of the CPUs' reads (%llu, %llu ns)", (unsigned long long)(now - pit_ctr[0].t0),
           (unsigned long long)(now - port61_t0));
+}
+
+/* The platform for test_tsc_as_of_devices(): the CPUs' states as the
+ * stub keeps them; with tscm_on, each CPU has a TSC that counts with the
+ * host (guest = host + tscm_off[i], one tick a ns: the stub's clock), and
+ * each CPU's turn takes TSCM_TURN_NS of it - WHP's way (src/vslop.c
+ * whp_snap_get()/whp_snap_set(), core/tsc_sync.h): a read is moved back
+ * to the moment, a write on to stand as of it. */
+#define TSCM_TURN_NS 40000ull
+static int tscm_on;
+static uint64_t tscm_off[64], tscm_ref;
+void ctl_plat_snap_cpus(int begin, int load) { (void)load; tscm_ref = begin ? stub_now : 0; }
+int cpu_state_get(int cpu, struct CpuState *s)
+{
+    *s = stub_cpu[cpu];
+    if (!tscm_on) return 1;
+    stub_now += TSCM_TURN_NS;
+    uint64_t v = tsc_sync_saved(stub_now + tscm_off[cpu], stub_now, tscm_ref);
+    for (uint32_t i = 0; i < s->nmsr; i++) if (s->msr_idx[i] == 0x10) { s->msr_val[i] = v; return 1; }
+    snap_msr_add(s, 0x10, v);
+    return 1;
+}
+int cpu_state_set(int cpu, const struct CpuState *s)
+{
+    stub_cpu[cpu] = *s;
+    uint64_t v;
+    if (!tscm_on || !snap_msr_find(s, 0x10, &v)) return 1;
+    stub_now += TSCM_TURN_NS;
+    tscm_off[cpu] = tsc_sync_load(v, stub_now, tscm_ref) - stub_now;
+    return 1;
+}
+static void tscm_slow(void) { stub_now += 30000000ull; }   /* a device section that takes 30 ms */
+/* Every CPU's TSC less the PM timer (in ns, as the TSC ticks once a ns
+ * here), at one instant; 1 = all CPUs within 5 us of CPU 0's. */
+static int tscm_skew(int n, int64_t *d0)
+{
+    uint64_t pm = pm_vns(), t = stub_now;   /* pm_vns() read the clock last */
+    int together = 1;
+    for (int i = 0; i < n; i++) {
+        int64_t d = (int64_t)(t + tscm_off[i] - pm);
+        if (!i) *d0 = d;
+        else if (d - *d0 > 5000 || *d0 - d > 5000) together = 0;
+    }
+    return together;
+}
+/* 0.6.5 (owner, WHP, 4-CPU Linux guest): after a snapshot save and load
+ * the guest's clocksource watchdog saw its TSC 158 ms behind the ACPI PM
+ * timer and dropped the TSC. Through the control port's own path
+ * (ctl_snapshot(): the moment, the CPUs' turns, the device sections), a
+ * guest's TSCs and its PM timer must keep the distance they had: every
+ * device section applied after the load's moment moves neither, and the
+ * CPUs' turns move no TSC against another. Fails before the fix: the PM
+ * timer was set as its section was applied, the TSCs only once every
+ * section was (120+ ms ahead here, every UNLOCK() taking 30 ms). */
+static void test_tsc_as_of_devices(void)
+{
+    int saved_ncpu = g_ncpu;
+    const char *saved_dir = g_snapdir;
+    g_ncpu = 4;
+    g_snapdir = "build/snapshot-test";
+    remove("build/snapshot-test/tscm");
+    for (int i = 0; i < 4; i++) tscm_off[i] = 5000000000000ull;   /* together, as a guest's TSCs run */
+    tscm_on = 1;
+    int64_t before, after;
+    CHECK(tscm_skew(4, &before), "the model's TSCs start together");
+    ctl_paused = 1;
+    char msg[400];
+    save_real = 1;
+    int ok = ctl_snapshot(0, "tscm", 4, msg, sizeof msg);
+    save_real = 0;
+    CHECK(ok, "save through the control port: %s", msg);
+    stub_now += 7000000000ull;   /* the guest runs on, its TSCs and PM timer with it */
+    for (int i = 0; i < 4; i++) tscm_off[i] += 123456789ull;   /* and something moved its TSCs (a WRMSR) */
+    stub_on_unlock = tscm_slow;
+    ok = ctl_snapshot(1, "tscm", 4, msg, sizeof msg);
+    stub_on_unlock = NULL;
+    CHECK(ok, "load through the control port: %s", msg);
+    stub_now += 1000000000ull;   /* paused a while after the load: both clocks run */
+    int together = tscm_skew(4, &after);
+    CHECK(together, "after the load every CPU's TSC stands with CPU 0's");
+    CHECK(after - before < 50000 && before - after < 50000,
+          "after the load the TSC and the PM timer keep the distance they had: %+.3f ms",
+          (double)(after - before) / 1e6);
+    ctl_paused = 0;
+    tscm_on = 0;
+    g_ncpu = saved_ncpu;
+    g_snapdir = saved_dir;
+    remove("build/snapshot-test/tscm");
 }
 
 static void test_unknown_section_skipped(void)
@@ -931,6 +1021,7 @@ int main(void)
     test_truncated_refused();
     test_clock_reanchor();
     test_clock_as_of_cpus();
+    test_tsc_as_of_devices();
     test_unknown_section_skipped();
     test_huge_section_length_refused();
     test_snapshot_name_validation();

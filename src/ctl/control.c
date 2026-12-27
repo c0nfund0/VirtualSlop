@@ -284,7 +284,7 @@ int ctl_all_parked(void)
 /* ctl_snap_busy set or cleared; cleared, the parked CPUs look again. */
 static void ctl_snap_busy_set(int on)
 {
-    if (!on) snap_now_ns = 0;
+    if (!on && snap_now_ns) { snap_now_ns = 0; ctl_plat_snap_cpus(0, 0); }   /* the moment ends (ctl_snap_moment()) */
     ATOM_XCHG(&ctl_snap_busy, (atom_t)on);
     if (!on) ctl_park_wake();
 }
@@ -880,13 +880,39 @@ static void ctl_cmd_pause(CtlConn *c, int on)
     ctl_reply(c, "ERR not every CPU stopped within %d ms (still pausing)", CTL_WAIT_MS);
 }
 
+/* Server thread, machine paused: the moment a snapshot's clocks are taken
+ * (a save) or set (a load) as of - every CPU's TSC (the platform's
+ * ctl_plat_snap_cpus() marks it: WHP's host TSC, KVM's host_ns()) and the
+ * devices' clocks (snap_now_ns, snap_fmt.h: PIT, port 61h, CMOS, the ACPI
+ * PM timer). One moment for both: whatever runs between the devices and
+ * the CPUs (a load applies every device section, then the CPUs take their
+ * turns) moves neither against the other. 0.6.5: the load set the
+ * devices' clocks as of their own sections and the TSCs as of the CPUs'
+ * batch, later; a 4-CPU Linux guest on WHP saw the ACPI PM timer 158 ms
+ * ahead of its TSC and dropped the TSC. Kept until ctl_snap_busy is
+ * cleared, which ends it. */
+static void ctl_snap_moment(int load)
+{
+    snap_now_ns = host_ns();
+    ctl_plat_snap_cpus(1, load);
+}
+/* A load's devices and CPU states, as of one moment (ctl_snap_moment()):
+ * snap_apply_file(sf, 1, ctl_snap_cpus), the CPUs' states then set by
+ * ctl_snap_cpu_all(2). */
+static int ctl_snap_apply(const SnapFile *sf)
+{
+    ctl_snap_moment(1);
+    LOCK();
+    int ok = snap_apply_file(sf, 1, ctl_snap_cpus);
+    UNLOCK();
+    return ok;
+}
 /* Server thread, machine paused: every CPU runs `op` (1 read, 2 set) on
  * its own thread. 1 = all did. The CPUs answer one after another, at their
- * next look, so the platform is told the batch begins and ends
- * (ctl_plat_snap_cpus()): every CPU's TSC must come out as of one moment,
- * not each as of its own read or write (0.6.5: a 4-CPU Linux guest on WHP
- * found its CPUs' TSCs apart after a load and dropped the TSC). A read's
- * moment is the devices' too (snap_now_ns, snap_fmt.h). */
+ * next look; every CPU's TSC comes out as of one moment, not each as of
+ * its own read or write (0.6.5: a 4-CPU Linux guest on WHP found its CPUs'
+ * TSCs apart after a load and dropped the TSC): a read's moment is taken
+ * here, a write's by ctl_snap_apply() before the devices were set. */
 static int ctl_snap_cpu_all(int op)
 {
     if (!ctl_snap_cpus) {
@@ -894,8 +920,7 @@ static int ctl_snap_cpu_all(int op)
         if (!ctl_snap_cpus) return 0;
     }
     int n = g_ncpu < 64 ? g_ncpu : 64;
-    snap_now_ns = op == 1 ? host_ns() : 0;   /* kept until the save is built (cleared with ctl_snap_busy) */
-    ctl_plat_snap_cpus(1, op == 2);
+    if (op == 1 || !snap_now_ns) ctl_snap_moment(op == 2);   /* a save's moment: the devices are built as of it */
     for (int i = 0; i < n; i++) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
     ctl_park_wake();   /* parked CPUs answer at their next look */
     int done = 0;
@@ -905,7 +930,6 @@ static int ctl_snap_cpu_all(int op)
         for (int i = 0; i < n; i++) done &= ctl_snap_req[i] >= 3;
         if (!done) host_sleep_ms(10);
     }
-    ctl_plat_snap_cpus(0, op == 2);
     int ok = 1;
     for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
     return ok;
@@ -961,9 +985,7 @@ static int ctl_live_apply(void *ctx, char *err, size_t errn)
     char qwhy[200];
     if (!snap_dev_quiesce(qwhy, sizeof qwhy)) { snprintf(err, errn, "%s", qwhy); return 0; }   /* before anything is applied */
     if (!snap_load_ram(&c->sf)) { snprintf(err, errn, "%s; RAM is half loaded", snap_err); return 0; }
-    LOCK();
-    int ok = snap_apply_file(&c->sf, 1, ctl_snap_cpus);
-    UNLOCK();
+    int ok = ctl_snap_apply(&c->sf);
     if (!ok) { snprintf(err, errn, "%s", snap_err); return 0; }
     if (!ctl_snap_cpu_all(2)) { snprintf(err, errn, "a CPU refused its state"); return 0; }
     return 1;
@@ -1069,9 +1091,7 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
         snap_close(&sf);
         CTL_SNAP_ERR("%s: the machine is stopped as crashed (reset or poweroff)", why);
     }
-    LOCK();
-    int applied = snap_apply_file(&sf, 1, ctl_snap_cpus);
-    UNLOCK();
+    int applied = ctl_snap_apply(&sf);
     snap_close(&sf);
     if (!applied) CTL_SNAP_ERR("snapshot load: %s (the machine is now partly loaded: reset it)", snap_err);
     if (!ctl_snap_cpu_all(2)) CTL_SNAP_ERR("snapshot load: a CPU refused its state (the machine is now partly loaded: reset it)");
@@ -1436,11 +1456,7 @@ static int ctl_resume_load(char *why, size_t whyn)
     ok = snap_apply_file(&sf, 0, NULL);   /* checked whole before anything changes */
     UNLOCK();
     if (ok && !snap_load_ram(&sf)) ok = 0;
-    if (ok) {
-        LOCK();
-        ok = snap_apply_file(&sf, 1, ctl_snap_cpus);
-        UNLOCK();
-    }
+    if (ok) ok = ctl_snap_apply(&sf);
     if (!ok) snprintf(why, whyn, "%s", snap_err);
     snap_close(&sf);
     snap_link_set(0, NULL);
