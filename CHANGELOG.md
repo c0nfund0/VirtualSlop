@@ -72,7 +72,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   moment too: a save took them later (after a live snapshot's disk work),
   and a load set them before applying the other devices while the TSCs
   were set only afterwards, so after a load they stood ahead of the TSC
-  (158 ms in the owner's test).
+  (158 ms in the owner's test). On Windows, where the TSC is written
+  (no settable TSC offset), each CPU's TSC is written again just before
+  it first runs after the load: a written TSC that waits for its CPU to
+  run would stand still until the resume, and CPU 0, which starts last,
+  came out behind the others ("CPUs 1-3 ahead of CPU 0").
 - UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
   the Preferences default) kept no UEFI variables from one start to the
   next: their vm.cfg had no `bios-vars`, so every start began from the

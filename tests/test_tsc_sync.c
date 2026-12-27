@@ -41,6 +41,25 @@ int main(void)
     CHECK(tsc_sync_since(UINT64_MAX - 10, 20) == 31, "host TSC across 2^64");
     CHECK(tsc_sync_load(UINT64_MAX - 5, 1100, 1000) == 94, "guest TSC across 2^64");
     CHECK(tsc_sync_saved(50, 1100, 1000) == UINT64_MAX - 49, "saved value across 2^64");
+    /* A TSC that, once written, stands still until its CPU next runs (what
+     * the owner's WHP report fits, src/vslop.c whp_tsc_first_run()): the
+     * load at host 9e9, the resume 158 ms later, CPU 0 entering 30 ms after
+     * the others. Guest TSC at host t >= entry_i: written_i + (t - entry_i). */
+    {
+        const uint64_t lr = 9000000000ull, resume = lr + 158000000ull, S = 777000000000ull, t = resume + 500000000ull;
+        uint64_t entry[4], once[4], again[4];
+        for (int i = 0; i < 4; i++) {
+            entry[i] = resume + (i ? 1000ull * (uint64_t)i : 30000000ull);
+            uint64_t w = tsc_sync_load(S, lr + 40000ull * (uint64_t)i, lr);   /* the load's write */
+            once[i] = w + (t - entry[i]);
+            uint64_t w2 = tsc_sync_load(S, entry[i], lr);                     /* written again at entry */
+            again[i] = w2 + (t - entry[i]);
+        }
+        CHECK(once[1] - once[0] > 29000000ull, "written once: CPU 0 behind the others (%lld)", (long long)(once[1] - once[0]));
+        CHECK((S + (t - lr)) - once[1] > 157000000ull, "written once: the TSC behind the devices' clocks by the pause");
+        for (int i = 0; i < 4; i++)
+            CHECK(again[i] == S + (t - lr), "written again at entry: CPU %d where the devices' clocks are", i);
+    }
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

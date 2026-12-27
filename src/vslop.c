@@ -1845,6 +1845,7 @@ static int ap_lock(ApCpu *a)
     }
     return 1;
 }
+static void whp_tsc_first_run(UINT32 vp);   /* after a snapshot load */
 static DWORD ap_run(UINT32 vp)
 {
     ApCpu *a = &aps[vp];
@@ -1858,6 +1859,7 @@ static DWORD ap_run(UINT32 vp)
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&a->xc);
             AP_AT(AP_GUEST);
+            whp_tsc_first_run(vp);   /* after a load */
             hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
             a->reason = (LONG)ex.ExitReason; a->exits++; a->rip = (LONG64)ex.VpContext.Rip;
             if (ex.ExitReason == WHvRunVpExitReasonMemoryAccess) a->gpa = (LONG64)ex.MemoryAccess.Gpa;
@@ -2482,6 +2484,35 @@ static int whp_tsc_set(UINT32 vp, uint64_t tsc)
     if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: CPU %u: MSR 00000010 refused (0x%08lX)\n", (unsigned)vp, (unsigned long)hr);
     return SUCCEEDED(hr);
 }
+/* A load's TSC, set again just before the CPU first runs after it. The
+ * owner's 4-CPU Linux guest on WHP (0.6.5, no settable TSC offset there,
+ * so the TSC is written) found after a load "CPUs 1-3 ahead of CPU 0" and
+ * its TSC 158 ms behind the ACPI PM timer, though every CPU's value was
+ * written as of one moment. Both fit a TSC that, once written, does not
+ * count until its CPU runs again: the TSCs then stand still from the
+ * load until the resume while the PM timer runs on, and CPU 0, which
+ * starts last (machine_poll() and inject() after the pause, its loop's
+ * work after a load), comes out behind the others. Written again at the
+ * CPU's first entry, as of the load's moment (core/tsc_sync.h), the TSC
+ * is right either way: if it counts all along the second write changes
+ * nothing. VSLOP_DEBUG=snap logs, per CPU, how far the TSC moved since the
+ * load's write against the host's TSC - the evidence which it is. */
+static struct { volatile LONG on; uint64_t saved, ref, w, h; } whp_tsc_pend[64];
+static void whp_tsc_first_run(UINT32 vp)
+{
+    if (vp >= 64 || !whp_tsc_pend[vp].on || !InterlockedExchange(&whp_tsc_pend[vp].on, 0)) return;
+    WHV_REGISTER_NAME nt = WHvX64RegisterTsc;
+    WHV_REGISTER_VALUE now;
+    memset(&now, 0, sizeof now);
+    uint64_t h = __rdtsc();
+    int got = SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now));
+    uint64_t w = tsc_sync_load(whp_tsc_pend[vp].saved, h, whp_tsc_pend[vp].ref);
+    whp_tsc_set(vp, w);
+    if (got)
+        log_debug("snap", "snapshot: CPU %u: TSC since the load's write %+lld ticks, the host's %+lld; set to %+lld of it",
+                  (unsigned)vp, (long long)(now.Reg64 - whp_tsc_pend[vp].w), (long long)(h - whp_tsc_pend[vp].h),
+                  (long long)(w - now.Reg64));
+}
 
 /* After the plain registers: XSAVE, XCR0, APIC_BASE, the local APIC, the
  * other MSRs (TSC first), the event registers, the activity state. */
@@ -2530,7 +2561,13 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
         WHV_REGISTER_NAME n;
         if (s->msr_idx[i] == 0x1B || !whp_msr_name(s->msr_idx[i], &n)) continue;
         if (s->msr_idx[i] == 0x10) {   /* not moving TSC_ADJUST; as of the batch's start */
-            whp_tsc_set(vp, tsc_sync_load(s->msr_val[i], __rdtsc(), (uint64_t)whp_tsc_ref));
+            uint64_t ref = (uint64_t)whp_tsc_ref, h = __rdtsc(), w = tsc_sync_load(s->msr_val[i], h, ref);
+            whp_tsc_set(vp, w);
+            if (vp < 64) {   /* and again just before this CPU next runs (whp_tsc_first_run()) */
+                whp_tsc_pend[vp].saved = s->msr_val[i]; whp_tsc_pend[vp].ref = ref ? ref : h;
+                whp_tsc_pend[vp].w = w; whp_tsc_pend[vp].h = h;
+                InterlockedExchange(&whp_tsc_pend[vp].on, 1);
+            }
             continue;
         }
         WHV_REGISTER_VALUE v;
@@ -2786,6 +2823,7 @@ static DWORD vcpu_run(void)
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&xc0);
+            whp_tsc_first_run(0);   /* after a load */
             hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
             xs_run_exit(&xc0);
             if (FAILED(hr) || q >= QUICK_RUNS || g_quit || intr_dbg > 0 || !whp_quick_io(0, &ex, &xc0)) break;
