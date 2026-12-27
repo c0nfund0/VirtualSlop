@@ -16,6 +16,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Snapshots with Hyper-V enlightenments on (`-hyperv`): `snapshot
+  save`/`load`, live snapshots from vslop-manager's Snapshots window and
+  save state now keep the enlightenments' state - the synthetic MSRs
+  (SynIC, synthetic timers, hypercall and reference TSC pages, guest OS
+  id, VP assist page), the SynIC message and event pages and timer state
+  the Windows hypervisor holds per CPU, and the partition's reference
+  time - instead of being refused. Such a snapshot is format 6 and loads
+  only with the same `-hyperv` features (older versions do not load it);
+  snapshots taken without `-hyperv` are still format 5 and load in older
+  versions as before. A snapshot whose `-hyperv` features differ from
+  the running VM's is refused with both lists named, and the running
+  VM is left as it was.
 - `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
   System "Guest CPU priority"): raises only the threads that run the
   guest CPUs. On the owner's 8-core host (SMT off) a browser speed test took

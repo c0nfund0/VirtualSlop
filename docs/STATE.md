@@ -829,10 +829,20 @@ Device status in one line each (Linux/KVM):
   (Linux 6.8, AMD, 2026-12-20): Alpine 6.6 reports "Hypervisor detected:
   Microsoft Hyper-V" and switches to hyperv_clocksource_tsc_page; a named
   list with -smp 2 and -nested; no Hyper-V without the option; the
-  refusals; `snapshot save` refused with it, saved without. Every feature
+  refusals. Every feature
   but `idle` is offered by this KVM. vm.cfg `hyperv` (alone = on),
   vslop-manager Settings > System tick box (keeps a hand-written list;
   `--selftest` under Wine), `vslop_mgr.py` passes it.
+  Snapshots with it on (0.7, snapshot format 6; docs/HYPERV_ENLIGHTENMENTS.md
+  "Snapshots"): KVM saves the synthetic MSRs and the kvmclock, WHP the
+  synthetic registers, the per-CPU SynIC pages and timer block and the
+  partition's reference time. `tests/test_hyperv_linux.sh` (KVM, AMD,
+  2026-12-27): `snapshot check` possible, format 6 with it and 5 without,
+  loads refused when the features differ; a Linux guest on the Hyper-V
+  clock and stimer0, 2 CPUs, saved and loaded live and in a vslop started
+  afresh (clock on from the saved time, synthetic timers firing on both
+  CPUs); `tests/test_snapshot.c` (order, format 5/6, hostile values), fuzz
+  `snapshot`. **Never run on WHP.**
   `tools/hyperv_bench.ps1` (never run: no PowerShell here) is the
   measurement; QUESTIONS.md 14 what the bench settles.
 - **No host access by default (2026-12-18, owner's decision, WP-A of

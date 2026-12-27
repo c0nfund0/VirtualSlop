@@ -120,7 +120,7 @@ window.VSLOP_STATUS = {
       "Run a command in the guest through the guest agent, only if the VM's settings allow it (deferred)",
       "A study of the Q35/PCIe chipset, for passthrough and hot-plug later",
       "Fix Firefox's missing text with `-gpu3d on`",
-      "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
+      "Snapshots with Hyper-V enlightenments on (`-hyperv`) (drafted: runs on KVM, never on WHP)",
       "Snapshots with nested virtualization while the guest runs its own hypervisor (KVM, WSL2, Hyper-V)",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk"
     ]},

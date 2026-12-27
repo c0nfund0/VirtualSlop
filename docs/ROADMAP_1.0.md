@@ -390,7 +390,10 @@ the guest CPUs' cores to the host's other normal-priority threads.
   the timers, the timers last. Snapshot format 6, written only with
   `-hyperv`, so other snapshots still load in older versions. Check with
   a Windows 11 guest: save and load at the desktop, across a cold start,
-  and under load.
+  and under load. Drafted 2026-12-27 (branch feature/hyperv-snapshots):
+  runs on KVM (Linux guest on the Hyper-V clock and timers, live and
+  across a cold start); the WHP side never run (docs/HYPERV_ENLIGHTENMENTS.md
+  "Snapshots", bench step 5).
 - Snapshots with nested virtualization while a hypervisor runs in the
   guest (`-nested`; owner, 2026-12-27). Today a snapshot is refused while
   a guest CPU has AMD-V or VT-x on (EFER.SVME, CR4.VMXE;

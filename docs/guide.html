@@ -492,7 +492,9 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env disk detach 1</code></pre>
         enlightenments (faster Windows guests)".</li>
       <li>vslop's console says what the guest got: <code>vslop: Hyper-V enlightenments: ...</code>. In the
         Windows guest, <code>systeminfo</code> then says "A hypervisor has been detected".</li>
-      <li>A snapshot cannot be saved while it is on.</li>
+      <li>Snapshots, live snapshots and save state keep the enlightenments' state (from 0.7; tested with a Linux
+        guest on KVM, not yet on Windows). Such a snapshot loads only with the same <code>-hyperv</code> features,
+        and older versions of vslop do not load it; one taken without <code>-hyperv</code> loads only without it.</li>
     </ul>
     <p><code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without it
       (docs/HYPERV_ENLIGHTENMENTS.md).</p>
