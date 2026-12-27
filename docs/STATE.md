@@ -1376,7 +1376,7 @@ Device status in one line each (Linux/KVM):
   menu: Right Ctrl+R resets on a second press within 5 s (title asks),
   Home lists the keys on the terminal, snapshots and screenshots stay with
   the control port (CPU 0's thread runs that window; the sandbox limits
-  where it may write). Title: `NAME - vslop` + state (ui_title()); no line
+  where it may write). Title: `NAME - vslop VERSION` + state (ui_title()); no line
   below the picture (owner: the top is enough). The control port's pause
   and snapshot became `ctl_pause_set()` / `ctl_snapshot()` for the window.
   Version: tools/version_info.sh / build.bat write build/gen/vslop_build.h
