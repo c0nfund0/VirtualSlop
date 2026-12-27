@@ -492,7 +492,7 @@ static int vl_start(VlCtx *c, VlVm *v)
     }
     if (!vl_has_boot(&v->vm)) { fprintf(stderr, "vslop: \"%s\" has no disk, CD or firmware to start from (vslop-manager's Settings)\n", vl_name(v)); return 1; }
     if (vl_disk_busy(c, v, err, sizeof err)) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }
-    if (v->vm.bios[0]) {
+    if (v->vm.bios[0] && !fw_bundled_of(v->vm.bios)) {   /* bundled:NAME: vslop finds it next to itself, or says where it looked */
         char j[MGR_PATH], fw[MGR_PATH];
         if (!mgr_join(v->dir, v->vm.bios, j, sizeof j) || !h->full_path(j, fw, sizeof fw) || !h->is_file(fw)) {
             fprintf(stderr, "vslop: the firmware file %s does not exist (vslop-manager's Preferences say where to get OVMF.fd)\n", v->vm.bios);
@@ -977,6 +977,7 @@ static int vl_set(VlCtx *c, VlVm *v)
     static char text[CFG_MAX_FILE + 1], copy[CFG_MAX_FILE + 1];
     static MgrVm back;
     char cfg[MGR_PATH];
+    mgr_vm_relative(&vm, v->dir);   /* as the manager saves: paths inside the VM's folder relative to it */
     if (!mgr_vm_write(&vm, text, sizeof text - 1, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
     size_t n = strlen(text);
     memcpy(copy, text, n + 1);

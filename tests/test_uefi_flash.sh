@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/dev/dev_fwcfg.*
+# covers: src/dev/dev_fwcfg.* src/core/fw_bundled.h
 # -bios-vars on KVM with real OVMF builds (src/dev/dev_fw.c, src/dev/dev_pflash.c):
 #  1. one image (/usr/share/ovmf/OVMF.fd, which has a UEFI shell): a
 #     variable set with the shell's setvar is there on the next run, and
@@ -20,6 +20,9 @@
 # e.g. tools/build_ovmf.sh's build/ovmf/OVMF_CODE.fd + OVMF_VARS.fd (4 MB
 # layout, so part 4 still uses Ubuntu's OVMF_VARS_4M.ms.fd for the keys
 # (OVMF_VARS_MS=FILE overrides that template).
+#  5. bios = bundled:OVMF.fd in a vm.cfg (core/fw_bundled.h): a copy of
+#     vslop with the firmware in its firmware/ folder, as in the Linux
+#     tarball, boots it to the UEFI shell; without the file, refused.
 # Add OVMF_NO_SHELL=1 for a build without the UEFI shell (EDK2 leaves it out
 # of Secure Boot builds since 2024): part 2 and part 4's shell check skip.
 cd "$(dirname "$0")/.."
@@ -108,6 +111,21 @@ if [ -f $C4 ] && [ -f $VMS ] && [ -f $SH ] && [ -f $GR ] && [ -f $K ] && [ -f bu
         OK="$OK secure-boot"
     else SKIP="$SKIP secure-boot(this OVMF does not enforce it without SMM)"; fi
 else SKIP="$SKIP secure-boot(needs ovmf, shim-signed, grub-efi-amd64-signed, mtools, $K)"; fi
+
+# 5: bundled:NAME, the firmware that comes with vslop
+if [ -f $O1 ]; then
+    mkdir -p $T/inst/firmware $T/vm
+    cp build/vslop $T/inst/vslop
+    printf 'bios = bundled:OVMF.fd\n' >$T/vm/vm.cfg
+    $T/inst/vslop -config $T/vm/vm.cfg -batch -timeout 5 >$T/bundled-0.log 2>&1 && fail "bundled: started without the firmware"
+    grep -q "OVMF.fd is not in .*inst nor in its firmware folder" $T/bundled-0.log || fail "bundled: the missing firmware's message"
+    cp $O1 $T/inst/firmware/OVMF.fd
+    $T/inst/vslop -config $T/vm/vm.cfg -batch -timeout 30 -settle 8000 2>&1 | grep -q 'Shell>' || fail "bundled: bios = bundled:OVMF.fd did not boot"
+    printf 'bios = bundled:../OVMF.fd\n' >$T/vm/vm.cfg
+    $T/inst/vslop -config $T/vm/vm.cfg -batch -timeout 5 >$T/bundled-1.log 2>&1 && fail "bundled: a path after bundled: was taken"
+    grep -q "not a firmware file vslop comes with" $T/bundled-1.log || fail "bundled: a path's message"
+    OK="$OK bundled"
+else SKIP="$SKIP bundled(no $O1)"; fi
 
 [ -n "$OK" ] || { echo "SKIP: UEFI flash test:$SKIP"; exit 0; }
 echo "PASS: UEFI flash (-bios-vars):$OK${SKIP:+; skipped:$SKIP}"

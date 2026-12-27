@@ -1200,19 +1200,226 @@ static int mgr_fw_out(const char *path, char *out, size_t n)
 }
 /* An older manager wrote the bundled firmware's full path, inside the
  * folder that vslop version was unpacked to; after an upgrade that folder
- * may be gone. 1 (and *path changed to the file in mgr_fw_dir) when path is
- * one of the shipped names, not already in mgr_fw_dir, and old_install says
- * its folder held a vslop (or the file is gone): the caller saves vm.cfg,
- * which then says bundled:NAME. */
-static int mgr_fw_migrate(char *path, size_t n, int old_install)
+ * may be gone. The caller found path missing: 1 (and path changed to the
+ * file in mgr_fw_dir) when it names one of the shipped files outside
+ * mgr_fw_dir. The caller saves vm.cfg, which then says bundled:NAME. */
+static int mgr_fw_migrate(char *path, size_t n)
 {
     char d[MGR_PATH], nw[MGR_PATH];
     if (!mgr_fw_dir[0] || !mgr_path_abs(path)) return 0;
     mgr_dirname(path, d, sizeof d);
     const char *base = path + strlen(d) + (path[strlen(d)] ? 1 : 0);
-    if (!fw_bundled_name(base) || mgr_same_path(d, mgr_fw_dir) || !old_install) return 0;
+    if (!fw_bundled_name(base) || mgr_same_path(d, mgr_fw_dir)) return 0;
     if (!mgr_join(mgr_fw_dir, base, nw, sizeof nw)) return 0;
     return mgr_copy(path, n, nw);
+}
+
+/* ------------------------------------------ paths relative to the VM's folder
+ * vm.cfg's relative paths are relative to its folder (vslop_config.c), so
+ * a VM whose files are named that way can be moved or copied whole, to
+ * another drive too. The manager writes every path inside the VM's folder
+ * that way (mgr_vm_relative(), before each save), and repairs a VM whose
+ * absolute paths still name its old place (mgr_vm_repair(), at start). */
+static int mgr_is_sep(char c) { return c == '/' || (cfg_win_paths && c == '\\'); }
+/* t (n bytes) names something below a folder without leaving it: plain
+ * parts only (none empty, "." or ".."), no ':' (a drive or an NTFS
+ * stream), no separator at either end */
+static int mgr_tail_ok(const char *t, size_t n)
+{
+    if (!n || memchr(t, ':', n) || mgr_is_sep(t[0]) || mgr_is_sep(t[n - 1])) return 0;
+    for (size_t i = 0; i < n; ) {
+        size_t k = i;
+        while (k < n && !mgr_is_sep(t[k])) k++;
+        size_t l = k - i;
+        if (!l || (l == 1 && t[i] == '.') || (l == 2 && t[i] == '.' && t[i + 1] == '.')) return 0;
+        i = k + 1;
+    }
+    return 1;
+}
+/* t (n bytes) as vm.cfg's relative form: '/' between the parts, which
+ * vslop reads on both systems. 1 = it fits. */
+static int mgr_tail_put(const char *t, size_t n, char *out, size_t outn)
+{
+    if (n >= outn) return 0;
+    for (size_t i = 0; i < n; i++) out[i] = mgr_is_sep(t[i]) ? '/' : t[i];
+    out[n] = 0;
+    return 1;
+}
+/* the length of dir without separators at its end; 0 for a root ("/",
+ * "C:\\", "\\\\"), which is no VM's folder */
+static size_t mgr_dir_len(const char *dir)
+{
+    size_t dl = strlen(dir);
+    while (dl && mgr_is_sep(dir[dl - 1])) dl--;
+    if (!dl || (cfg_win_paths && dl == 2 && dir[1] == ':')) return 0;
+    return dl;
+}
+/* path, if it is an absolute path inside the folder vmdir (absolute; the
+ * Windows rules of mgr_same_path()), as the relative path vm.cfg can hold:
+ * 1 and out set. 0: leave it as it is (outside, a root, or a part that
+ * would not read back as the same file). */
+static int mgr_path_rel(const char *vmdir, const char *path, char *out, size_t outn)
+{
+    size_t dl = mgr_dir_len(vmdir);
+    if (!dl || !mgr_path_abs(vmdir) || !mgr_path_abs(path) || strlen(path) <= dl + 1) return 0;
+    char head[MGR_PATH], dir[MGR_PATH];
+    if (dl >= sizeof head) return 0;
+    memcpy(head, path, dl); head[dl] = 0;
+    memcpy(dir, vmdir, dl); dir[dl] = 0;
+    if (!mgr_same_path(head, dir) || !mgr_is_sep(path[dl])) return 0;
+    const char *t = path + dl + 1;
+    return mgr_tail_ok(t, strlen(t)) && mgr_tail_put(t, strlen(t), out, outn);
+}
+/* one path field: made relative in place when it is inside vmdir. 1 = changed */
+static int mgr_rel_field(const char *vmdir, char *f, size_t n)
+{
+    char r[MGR_PATH];
+    if (!f[0] || fw_bundled_of(f) || !mgr_path_rel(vmdir, f, r, sizeof r) || !strcmp(r, "none")) return 0;   /* "tpm = none" is a word */
+    return mgr_copy(f, n, r);
+}
+/* the share line's folder, made relative when inside vmdir. 1 = changed */
+static int mgr_rel_share(const char *vmdir, char *line, size_t n)
+{
+    MgrShare sh;
+    char out[MGR_PATH];
+    if (!mgr_share_parse(line, &sh) || !mgr_rel_field(vmdir, sh.dir, sizeof sh.dir)) return 0;
+    return mgr_share_format(&sh, out, sizeof out) && mgr_copy(line, n, out);
+}
+/* A path option kept in other[] that names a file or folder: vslop
+ * resolves it against vm.cfg's folder (CFG_PATH). */
+static int mgr_other_is_path(const MgrOther *x)
+{
+    const CfgOpt *o = cfg_find_opt(x->key);
+    return o && o->kind == CFG_PATH && x->has_val && x->val[0];
+}
+/* Every path vm.cfg names that is inside the VM's folder vmdir (absolute)
+ * made relative to it, in place: the firmware (unless it is the bundled
+ * one, written as bundled:NAME), the disks and CDs, the TPM state, the
+ * shared folders and the path options kept in other[] (bios-vars, fda,
+ * kernel, snapdir...). Paths outside the folder stay as they are; the net
+ * line's capture= and dns- files and audio = wav: are relative already
+ * (vslop takes nothing else). The number of paths changed. */
+static int mgr_vm_relative(MgrVm *vm, const char *vmdir)
+{
+    int n = 0;
+    char fw[MGR_PATH];
+    if (vm->bios[0] && mgr_fw_out(vm->bios, fw, sizeof fw) && !fw_bundled_of(fw)) n += mgr_rel_field(vmdir, vm->bios, sizeof vm->bios);
+    n += mgr_rel_field(vmdir, vm->hda, sizeof vm->hda);
+    n += mgr_rel_field(vmdir, vm->cdrom, sizeof vm->cdrom);
+    if (strcmp(vm->tpm, "none")) n += mgr_rel_field(vmdir, vm->tpm, sizeof vm->tpm);
+    for (int i = 0; i < vm->ndisk; i++) n += mgr_rel_field(vmdir, vm->disk[i].file, sizeof vm->disk[i].file);
+    for (int i = 0; i < vm->nshare; i++) n += mgr_rel_share(vmdir, vm->share[i], MGR_PATH);
+    for (int i = 0; i < vm->nother; i++)
+        if (mgr_other_is_path(&vm->other[i]) && !(!strcmp(vm->other[i].key, "bios-vars-from") && mgr_fw_out(vm->other[i].val, fw, sizeof fw) && fw_bundled_of(fw)))
+            n += mgr_rel_field(vmdir, vm->other[i].val, sizeof vm->other[i].val);
+    return n;
+}
+
+/* Repairing a VM whose folder was moved or copied: an absolute path that
+ * no longer exists, whose tail does exist inside the VM's folder now.
+ * exists(ctx, full, dir): 1 when full (absolute, inside vmdir, built here)
+ * is there as a file (dir 0) or folder (dir 1) and no part of it below
+ * vmdir is a link, junction or other reparse point; the caller's host
+ * check. Every candidate is vmdir + a tail that passed mgr_tail_ok(), so
+ * the search never leaves the folder. */
+typedef int (*mgr_exists_fn)(void *ctx, const char *full, int dir);
+/* The tail of the missing absolute path old that names a file in vmdir:
+ * first the tails after a folder called as the VM's folder is now (a moved
+ * folder), then every tail (a renamed one); longest first both times, the
+ * most specific match. A path with a "." or ".." part is not followed at
+ * all. 1 and rel set (vm.cfg's relative form) when one exists. At most one
+ * exists() call per part of old (it is at most MGR_PATH bytes). */
+static int mgr_path_find(const char *vmdir, const char *old, int dir, mgr_exists_fn exists, void *ctx, char *rel, size_t reln)
+{
+    size_t dl = mgr_dir_len(vmdir), ol = strlen(old);
+    if (!dl || dl >= MGR_PATH || !mgr_path_abs(old) || !ol || ol >= MGR_PATH || mgr_is_sep(old[ol - 1])) return 0;
+    for (size_t i = 0; i < ol; ) {   /* no "." or ".." part anywhere */
+        size_t k = i;
+        while (k < ol && !mgr_is_sep(old[k])) k++;
+        if ((k - i == 1 && old[i] == '.') || (k - i == 2 && old[i] == '.' && old[i + 1] == '.')) return 0;
+        i = k + 1;
+    }
+    size_t nb = dl;   /* the VM folder's own name: vmdir[nb..dl) */
+    while (nb && !mgr_is_sep(vmdir[nb - 1])) nb--;
+    char name[MGR_PATH], part[MGR_PATH], dir8[MGR_PATH], tr[MGR_PATH], full[MGR_PATH];
+    memcpy(name, vmdir + nb, dl - nb); name[dl - nb] = 0;
+    memcpy(dir8, vmdir, dl); dir8[dl] = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (size_t i = 0; i < ol; i++) {
+            if (!mgr_is_sep(old[i]) || i + 1 >= ol || mgr_is_sep(old[i + 1])) continue;
+            if (pass == 0) {   /* the part ending at old[i] is called as the VM's folder */
+                size_t b = i;
+                while (b && !mgr_is_sep(old[b - 1])) b--;
+                if (i - b != dl - nb) continue;
+                memcpy(part, old + b, i - b); part[i - b] = 0;
+                if (!mgr_same_path(part, name)) continue;
+            }
+            const char *t = old + i + 1;
+            size_t tl = ol - i - 1;
+            if (!mgr_tail_ok(t, tl) || !mgr_tail_put(t, tl, tr, sizeof tr) || !mgr_join(dir8, tr, full, sizeof full)) continue;
+            if (exists(ctx, full, dir)) return mgr_copy(rel, reln, tr);
+        }
+    return 0;
+}
+/* one field: absolute, missing, and found again in vmdir: rel in place. 1 = changed */
+static int mgr_fix_field(const char *vmdir, char *f, size_t n, int dir, mgr_exists_fn exists, void *ctx, char *note, size_t noten)
+{
+    char rel[MGR_PATH];
+    if (!f[0] || fw_bundled_of(f) || !mgr_path_abs(f) || exists(ctx, f, dir)) return 0;
+    if (!mgr_path_find(vmdir, f, dir, exists, ctx, rel, sizeof rel) || !strcmp(rel, "none")) return 0;   /* "tpm = none" is a word */
+    size_t o = strlen(note);
+    if (o < noten) snprintf(note + o, noten - o, "%s%s -> %s", o ? "; " : "", f, rel);
+    return mgr_copy(f, n, rel);
+}
+/* A VM moved or copied to another place (another drive): every absolute
+ * path vm.cfg names that is missing now but whose file is in the VM's
+ * folder vmdir (mgr_path_find()) becomes relative to it, and a missing
+ * firmware file of an older vslop's folder becomes the bundled one
+ * (mgr_fw_migrate(), when that is there). Paths that exist, or are not
+ * found inside the folder, are left alone. note gets "OLD -> NEW" for
+ * each. The number changed: the caller saves vm.cfg (mgr_vm_relative()
+ * then changes nothing more). */
+static int mgr_vm_repair(MgrVm *vm, const char *vmdir, mgr_exists_fn exists, void *ctx, char *note, size_t noten)
+{
+    int n = 0;
+    if (noten) note[0] = 0;
+    char *fw[1 + MGR_OTHER];
+    size_t fwn[1 + MGR_OTHER];
+    int nfw = 0;
+    fw[nfw] = vm->bios; fwn[nfw++] = sizeof vm->bios;
+    for (int i = 0; i < vm->nother; i++)
+        if (vm->other[i].has_val && !strcmp(vm->other[i].key, "bios-vars-from")) { fw[nfw] = vm->other[i].val; fwn[nfw++] = sizeof vm->other[i].val; }
+    for (int i = 0; i < nfw; i++) {
+        char was[MGR_PATH];
+        if (!fw[i][0] || !mgr_path_abs(fw[i]) || exists(ctx, fw[i], 0) || !mgr_copy(was, sizeof was, fw[i])) continue;
+        if (mgr_fw_migrate(fw[i], fwn[i])) {
+            if (exists(ctx, fw[i], 0)) {
+                size_t o = strlen(note);
+                char d[MGR_PATH];
+                mgr_dirname(fw[i], d, sizeof d);
+                if (o < noten) snprintf(note + o, noten - o, "%s%s -> " FW_BUNDLED_PREFIX "%s", o ? "; " : "", was, fw[i] + strlen(d) + 1);
+                n++;
+            } else mgr_copy(fw[i], fwn[i], was);
+        }
+    }
+    n += mgr_fix_field(vmdir, vm->bios, sizeof vm->bios, 0, exists, ctx, note, noten);
+    n += mgr_fix_field(vmdir, vm->hda, sizeof vm->hda, 0, exists, ctx, note, noten);
+    n += mgr_fix_field(vmdir, vm->cdrom, sizeof vm->cdrom, 0, exists, ctx, note, noten);
+    if (strcmp(vm->tpm, "none")) n += mgr_fix_field(vmdir, vm->tpm, sizeof vm->tpm, 0, exists, ctx, note, noten);
+    for (int i = 0; i < vm->ndisk; i++) n += mgr_fix_field(vmdir, vm->disk[i].file, sizeof vm->disk[i].file, 0, exists, ctx, note, noten);
+    for (int i = 0; i < vm->nshare; i++) {
+        MgrShare sh;
+        char out[MGR_PATH];
+        if (mgr_share_parse(vm->share[i], &sh) && mgr_fix_field(vmdir, sh.dir, sizeof sh.dir, 1, exists, ctx, note, noten) &&
+            mgr_share_format(&sh, out, sizeof out) && mgr_copy(vm->share[i], MGR_PATH, out)) n++;
+    }
+    for (int i = 0; i < vm->nother; i++) {
+        MgrOther *x = &vm->other[i];
+        if (!mgr_other_is_path(x)) continue;
+        int isdir = !strcmp(x->key, "snapdir") || !strcmp(x->key, "capture-dir") || !strcmp(x->key, "agent-dir");
+        n += mgr_fix_field(vmdir, x->val, sizeof x->val, isdir, exists, ctx, note, noten);
+    }
+    return n;
 }
 /* index in used[] (n absolute paths of running VMs' disks) of the one that is
  * disk too, or -1 */

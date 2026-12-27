@@ -281,6 +281,24 @@ vslop and older managers never read it, so the VM starts and loads in
 them unchanged ([VM_FORMAT.md](VM_FORMAT.md) "labels.cfg"). `vslop show
 NAME` and `vslop list --json` show them too.
 
+**Moving a VM folder.** A VM is its folder: copy or move it whole - to
+another drive too - into the library (Preferences) or another library,
+and it starts from there. The manager writes every path inside the VM's
+folder relative to it (`hda = disk.vdi`, `disk = file=Snapshots/{...}.vdi`,
+`tpm = tpm.state`), and the bundled UEFI firmware as `bundled:NAME`
+(`bios = bundled:OVMF_CODE.fd`: the file next to vslop-manager.exe, so a
+newer vslop unpacked into another folder takes over its VMs). Paths
+outside the folder (a shared ISO folder, a VirtualBox disk where it lies)
+stay absolute: those files must still be there. A VM saved by an older
+manager with absolute paths into its old place is repaired at its next
+Start: each missing file found inside the VM's folder now is written
+relative to it, a missing firmware of an older vslop folder becomes the
+bundled one; the old vm.cfg is kept as `vm.cfg.bak`, and a message (and
+console.log's first line) lists what changed. For a VirtualBox VM started
+from its `.vbox`, vslop finds the images VirtualBox's registry still names
+by their old absolute paths in the `.vbox`'s folder and its `Snapshots`
+folder, checked by their UUID ([VM_FORMAT.md](VM_FORMAT.md)).
+
 **Show command line...** (0.6; the VM list's right-click menu, and the
 details pane's "Command line" > Show and copy...) shows the exact command
 the manager starts the VM with, `vslop.exe -config "...\vm.cfg" -attach ID
@@ -1420,6 +1438,14 @@ holds the store only, the same format as QEMU's `OVMF_VARS.fd`.
     vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars ...
     vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars -bios-vars-from OVMF_VARS_4M.ms.fd ...
                                                                ... or let vslop make the copy on the first run
+    vslop -bios bundled:OVMF_CODE.fd -bios-vars my.vars -bios-vars-from bundled:OVMF_VARS.fd ...
+                                                               the firmware that comes with vslop
+
+`bundled:NAME` (for `-bios` and `-bios-vars-from`, and in vm.cfg) names a
+firmware file shipped with vslop: next to vslop.exe in the Windows zip, in
+`firmware/` beside `vslop` in the Linux tarball. Only `OVMF.fd`,
+`OVMF_CODE.fd`, `OVMF_VARS.fd` and `OVMF_VARS_4M.ms.fd` are taken, never a
+path; a VM that says `bundled:` follows vslop to a new version's folder.
 
 **Secure Boot** works this way with Ubuntu's (22.04) `ovmf` package, no
 firmware build needed: `OVMF_CODE_4M.fd` (the plain one, not `.secboot`,

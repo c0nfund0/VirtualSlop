@@ -37,6 +37,43 @@ along. Absolute paths (`D:\iso\x.iso`, `/srv/x.img`) stay as they are, so a
 VM can use a disk where it already lies (an imported VirtualBox disk, a
 shared ISO folder) without copying it.
 
+**What vslop-manager writes.** Each time the manager saves a VM (New VM,
+Settings, the imports, `vslop set`), every path that lies inside the VM's
+folder is written relative to it, with `/` between the parts (vslop reads
+`/` on Windows and Linux alike): `hda = disk.vdi`, `disk =
+file=Snapshots/{...}.vdi`, `tpm = tpm.state`, `bios-vars = efivars.fd`,
+`share = x=exchange`. A path outside the folder (a shared ISO folder, a
+VirtualBox disk where it lies) stays absolute. A path with a `.` or `..`
+part, or a `:` after the drive (an NTFS stream), is never rewritten.
+
+**A VM folder moved with absolute paths.** A VM saved by an older manager
+may still name its files by absolute paths (`G:\VSlopVM\DEV\DEV.vbox`).
+When such a VM is started from the manager and a path is missing, the
+manager looks for the same file inside the VM's folder now - the part
+after a folder called as the VM's folder is now, else every tail of the
+path, longest first - and only inside that folder (no `..`, and no link,
+junction or other reparse point on the way). Each file found is written
+relative to the folder; the old `vm.cfg` is kept as `vm.cfg.bak`, the
+start says what changed (a message, and the first line of `console.log`).
+Paths that still exist, or whose file is not in the folder, are left as
+they are. A `.vbox` given as the disk is repaired the same way by vslop
+itself, see "Why not VirtualBox's .vbox".
+
+**The firmware that comes with vslop: `bundled:NAME`.** `bios` and
+`bios-vars-from` may say `bundled:OVMF_CODE.fd` instead of a path: the
+firmware file shipped next to vslop (the Windows zip) or in its
+`firmware/` folder (the Linux tarball). A VM made that way keeps working
+when a new vslop version is unpacked into a new folder and the old one is
+deleted. Only the shipped names are taken - `OVMF.fd`, `OVMF_CODE.fd`,
+`OVMF_VARS.fd`, `OVMF_VARS_4M.ms.fd` - never a path (`bundled:../x` is
+refused), so the word cannot lead out of vslop's folder. The manager writes
+`bundled:NAME` whenever the firmware chosen is one of those files next to
+vslop-manager.exe, and at start turns a missing firmware file of an older
+vslop's folder (`C:\Users\me\Downloads\vslop-0.5\OVMF_CODE.fd`) into
+`bundled:OVMF_CODE.fd` when the bundled file is there. OVMF keeps its
+variable store's layout, so an existing `efivars.fd` works with the newer
+firmware.
+
 Limits (the file is untrusted input; `src/core/vslop_config.c`): 64 KB,
 4096 bytes per line, 256 settings, valid UTF-8, no control characters
 except tabs. `config` and `create` are not keys (no recursion, no file
@@ -56,7 +93,7 @@ note   = Uses the shared ISO folder on D:.
 
 m      = 8192
 smp    = 4
-bios   = C:\vslop\OVMF_CODE.fd
+bios   = bundled:OVMF_CODE.fd
 bios-vars = efivars.fd
 tpm    = tpm.state
 usb
@@ -369,6 +406,14 @@ VM..." reads the `.vbox` read-only and writes a new vslop folder whose
 `disk` lines point at the existing `.vdi` files where they are (or at the
 `.vbox` itself when the disk has snapshots, which vslop follows). Never run
 the same disk in VirtualBox and vslop at once.
+
+VirtualBox names a VM's images by absolute paths in `VirtualBox.xml` (and
+sometimes in the `.vbox`): `G:\VSlopVM\DEV/Snapshots/{uuid}.vdi`. When the
+VM's folder has been moved and such a path is missing, vslop looks for the
+image's file name in the `.vbox`'s folder and its `Snapshots` folder, takes
+it only when the image's UUID in its header is the registry's, and says so
+("the VM's folder has moved"). Parents further down the chain are found in
+those folders by their UUID, as before.
 
 ## Where it is implemented
 

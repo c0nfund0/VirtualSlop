@@ -193,8 +193,10 @@ const OptDef opts_machine[] = {
              "            stimer-direct frequencies vapic ipi tlbflush idle. No snapshots with it\n")),
     OPT_S("-bios", &vm_opts.bios,
           WL("  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
-             "            the window shows its screen, this console its serial port\n",
-             "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n")),
+             "            the window shows its screen, this console its serial port; bundled:NAME\n"
+             "            is the firmware that comes with vslop (" FW_BUNDLED_NAMES ")\n",
+             "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
+             "            bundled:NAME is the firmware that comes with vslop (" FW_BUNDLED_NAMES ")\n")),
     OPT_S("-bios-vars", &g_bios_vars,
           "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
           "            the variable store becomes a flash chip, saved to F as OVMF writes it.\n"

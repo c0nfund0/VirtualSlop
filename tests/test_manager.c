@@ -278,6 +278,196 @@ static void path_tests(void)
     CHECK(!mgr_join("/a/long/dir", "file.img", tiny, sizeof tiny), "join overflow refused");
 }
 
+/* ------------------------------------------- relative paths, moved VMs */
+/* mgr_vm_repair()'s host check against a fixed list of files and folders */
+typedef struct { const char *const *files, *const *dirs; int calls; } FakeFs;
+static int fake_there(void *ctx, const char *full, int dir)
+{
+    FakeFs *f = (FakeFs *)ctx;
+    f->calls++;
+    for (const char *const *p = dir ? f->dirs : f->files; p && *p; p++) if (mgr_same_path(*p, full)) return 1;
+    return 0;
+}
+static void relpath_tests(void)
+{
+    char out[MGR_PATH];
+    cfg_win_paths = 1;
+    /* mgr_path_rel: inside the folder -> '/' between the parts */
+    CHECK(mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV\\DEV.vbox", out, sizeof out) && !strcmp(out, "DEV.vbox"), "rel: %s", out);
+    CHECK(mgr_path_rel("G:\\VSlopVM\\DEV\\", "G:\\VSlopVM\\DEV\\Snapshots\\{1}.vdi", out, sizeof out) && !strcmp(out, "Snapshots/{1}.vdi"), "rel sep at end: %s", out);
+    CHECK(mgr_path_rel("g:\\vslopvm\\dev", "G:/VSlopVM/DEV/disks/a.img", out, sizeof out) && !strcmp(out, "disks/a.img"), "rel: case and slashes (Windows): %s", out);
+    CHECK(mgr_path_rel("\\\\nas\\vms\\Win", "\\\\NAS\\VMs\\Win\\disk.img", out, sizeof out) && !strcmp(out, "disk.img"), "rel: UNC: %s", out);
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV2\\x.img", out, sizeof out), "rel: a sibling folder with the same start is outside");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV", out, sizeof out), "rel: the folder itself");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV\\", out, sizeof out), "rel: the folder with a separator");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV\\..\\other\\x.img", out, sizeof out), "rel: .. refused");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV\\.\\x.img", out, sizeof out), "rel: . refused");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV\\\\x.img", out, sizeof out), "rel: an empty part refused");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "G:\\VSlopVM\\DEV\\x.img:ads", out, sizeof out), "rel: a stream refused");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "D:\\iso\\x.iso", out, sizeof out), "rel: another drive stays absolute");
+    CHECK(!mgr_path_rel("G:\\VSlopVM\\DEV", "x.img", out, sizeof out), "rel: relative already");
+    CHECK(!mgr_path_rel("G:\\", "G:\\x.img", out, sizeof out) && !mgr_path_rel("G:", "G:\\x.img", out, sizeof out), "rel: a drive's root is no VM folder");
+    CHECK(!mgr_path_rel("VMs\\DEV", "VMs\\DEV\\x.img", out, sizeof out), "rel: a relative folder");
+    char tiny[4];
+    CHECK(!mgr_path_rel("G:\\D", "G:\\D\\long.img", tiny, sizeof tiny), "rel: no room");
+    cfg_win_paths = 0;
+    CHECK(mgr_path_rel("/vms/dev", "/vms/dev/sub/d.img", out, sizeof out) && !strcmp(out, "sub/d.img"), "rel posix: %s", out);
+    CHECK(!mgr_path_rel("/vms/dev", "/vms/DEV/d.img", out, sizeof out), "rel posix: case-sensitive");
+    CHECK(!mgr_path_rel("/", "/d.img", out, sizeof out), "rel posix: / is no VM folder");
+    CHECK(mgr_path_rel("/vms/dev", "/vms/dev/a\\b.img", out, sizeof out) && !strcmp(out, "a\\b.img"), "rel posix: a backslash is a name's: %s", out);
+
+    /* mgr_vm_relative: every field, before a save */
+    cfg_win_paths = 1;
+    MgrVm vm, back;
+    char text[CFG_MAX_FILE], err[300];
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.bios, sizeof vm.bios, "D:\\vslop-0.6\\OVMF.fd");
+    snprintf(vm.hda, sizeof vm.hda, "G:\\VMs\\Win\\Win.vbox");
+    snprintf(vm.cdrom, sizeof vm.cdrom, "D:\\iso\\win11.iso");
+    snprintf(vm.tpm, sizeof vm.tpm, "G:\\VMs\\Win\\tpm.state");
+    vm.ndisk = 2;
+    snprintf(vm.disk[0].file, MGR_PATH, "G:\\VMs\\Win\\data\\d2.vdi");
+    snprintf(vm.disk[0].bus, sizeof vm.disk[0].bus, "ahci");
+    snprintf(vm.disk[1].file, MGR_PATH, "E:\\shared.img");
+    vm.nshare = 2;
+    snprintf(vm.share[0], MGR_PATH, "x=G:\\VMs\\Win\\exchange,ro");
+    snprintf(vm.share[1], MGR_PATH, "h=C:\\Users\\me");
+    mgr_other_set(&vm, "bios-vars", "G:\\VMs\\Win\\efivars.fd");
+    mgr_other_set(&vm, "snapdir", "G:\\VMs\\Win\\snaps");
+    mgr_other_set(&vm, "append", "root=G:\\VMs\\Win\\x");   /* not a path option */
+    mgr_other_set(&vm, "fda", "G:\\VMs\\Win\\..\\boot.img");
+    CHECK(mgr_vm_relative(&vm, "g:\\vms\\win") == 6, "relative: six paths");
+    CHECK(!strcmp(vm.bios, "D:\\vslop-0.6\\OVMF.fd") && !strcmp(vm.cdrom, "D:\\iso\\win11.iso") && !strcmp(vm.disk[1].file, "E:\\shared.img") &&
+          !strcmp(vm.share[1], "h=C:\\Users\\me"), "relative: outside the folder stays absolute");
+    CHECK(!strcmp(vm.hda, "Win.vbox") && !strcmp(vm.tpm, "tpm.state") && !strcmp(vm.disk[0].file, "data/d2.vdi") && !strcmp(vm.disk[0].bus, "ahci"),
+          "relative: %s %s %s", vm.hda, vm.tpm, vm.disk[0].file);
+    CHECK(!strcmp(vm.share[0], "x=exchange,ro") && !strcmp(mgr_other_get(&vm, "bios-vars"), "efivars.fd") && !strcmp(mgr_other_get(&vm, "snapdir"), "snaps") &&
+          !strcmp(mgr_other_get(&vm, "append"), "root=G:\\VMs\\Win\\x") && !strcmp(mgr_other_get(&vm, "fda"), "G:\\VMs\\Win\\..\\boot.img"),
+          "relative: shares and options: %s", vm.share[0]);
+    CHECK(mgr_vm_relative(&vm, "g:\\vms\\win") == 0, "relative: a second time changes nothing");
+    snprintf(vm.tpm, sizeof vm.tpm, "none");
+    CHECK(mgr_vm_relative(&vm, "G:\\VMs\\Win") == 0 && !strcmp(vm.tpm, "none"), "relative: tpm = none is a word");
+    snprintf(vm.tpm, sizeof vm.tpm, "G:\\VMs\\Win\\none");
+    CHECK(mgr_vm_relative(&vm, "G:\\VMs\\Win") == 0 && !strcmp(vm.tpm, "G:\\VMs\\Win\\none"), "relative: a TPM file called none stays absolute");
+    snprintf(vm.tpm, sizeof vm.tpm, "none");
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nhda = Win.vbox\n") && strstr(text, "file=data/d2.vdi\n"), "written: %s", text);
+    CHECK(parse_text(text, &back, err, sizeof err) && !strcmp(back.disk[0].file, "data/d2.vdi"), "reads back: %s", err);
+    {   /* what vslop makes of it, from the folder's new place */
+        char *b = strdup(text);
+        int n = 0;
+        char **v = cfg_parse("H:\\moved\\Win\\vm.cfg", b, strlen(b), &n, err, sizeof err);
+        int hda = 0, drive = 0;
+        for (int i = 0; v && i + 1 < n; i++) {
+            if (!strcmp(v[i], "-hda") && !strcmp(v[i + 1], "H:\\moved\\Win\\Win.vbox")) hda = 1;
+            if (!strcmp(v[i], "-drive") && !strcmp(v[i + 1], "bus=ahci,file=H:\\moved\\Win\\data/d2.vdi")) drive = 1;
+        }
+        CHECK(v && hda && drive, "vslop reads the relative paths from vm.cfg's new folder: %s", err);
+        for (int i = 0; v && i < n; i++) free(v[i]);
+        free(v);
+        free(b);
+    }
+
+    /* mgr_vm_repair: a VM folder moved from G:\VSlopVM\DEV to D:\VMs\DEV */
+    static const char *const files[] = { "D:\\VMs\\DEV\\DEV.vbox", "D:\\VMs\\DEV\\Snapshots\\{x}.vdi", "D:\\VMs\\DEV\\tpm.state",
+                                         "D:\\VMs\\DEV\\fw\\efivars.fd", "D:\\VMs\\DEV\\DEV\\inner.img", "D:\\VMs\\DEV\\inner.img",
+                                         "D:\\vslop-0.7\\OVMF_CODE.fd", "D:\\iso\\here.iso", NULL };
+    static const char *const dirs[] = { "D:\\VMs\\DEV\\exchange", NULL };
+    FakeFs fs = { files, dirs, 0 };
+    char note[2000];
+    memset(&vm, 0, sizeof vm);
+    snprintf(mgr_fw_dir, sizeof mgr_fw_dir, "D:\\vslop-0.7");
+    snprintf(vm.bios, sizeof vm.bios, "C:\\Users\\me\\Downloads\\vslop-0.5\\OVMF_CODE.fd");
+    snprintf(vm.hda, sizeof vm.hda, "G:\\VSlopVM\\DEV\\DEV.vbox");
+    snprintf(vm.cdrom, sizeof vm.cdrom, "G:\\iso\\gone.iso");        /* outside, not found: left as it is */
+    snprintf(vm.tpm, sizeof vm.tpm, "G:\\VSlopVM\\DEV\\tpm.state");
+    vm.ndisk = 3;
+    snprintf(vm.disk[0].file, MGR_PATH, "G:\\VSlopVM\\DEV\\Snapshots\\{x}.vdi");
+    snprintf(vm.disk[1].file, MGR_PATH, "D:\\iso\\here.iso");          /* there: left alone */
+    snprintf(vm.disk[2].file, MGR_PATH, "G:\\VSlopVM\\DEV\\DEV\\inner.img");   /* a sub-folder called like the VM's */
+    vm.nshare = 1;
+    snprintf(vm.share[0], MGR_PATH, "x=G:\\VSlopVM\\DEV\\exchange,ro");
+    mgr_other_set(&vm, "bios-vars", "G:\\VSlopVM\\DEV\\fw\\efivars.fd");
+    mgr_other_set(&vm, "fda", "G:\\VSlopVM\\DEV\\..\\DEV\\tpm.state");   /* never through .. */
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV", fake_there, &fs, note, sizeof note) == 7, "repair: seven paths: %s", note);
+    CHECK(!strcmp(vm.hda, "DEV.vbox") && !strcmp(vm.tpm, "tpm.state") && !strcmp(vm.disk[0].file, "Snapshots/{x}.vdi") &&
+          !strcmp(vm.disk[2].file, "DEV/inner.img") && !strcmp(vm.share[0], "x=exchange,ro") && !strcmp(mgr_other_get(&vm, "bios-vars"), "fw/efivars.fd"),
+          "repair: %s %s %s %s %s", vm.hda, vm.tpm, vm.disk[0].file, vm.disk[2].file, vm.share[0]);
+    CHECK(!strcmp(vm.cdrom, "G:\\iso\\gone.iso") && !strcmp(vm.disk[1].file, "D:\\iso\\here.iso") && !strcmp(mgr_other_get(&vm, "fda"), "G:\\VSlopVM\\DEV\\..\\DEV\\tpm.state"),
+          "repair: the rest left alone");
+    CHECK(!strcmp(vm.bios, "D:\\vslop-0.7\\OVMF_CODE.fd") && strstr(note, "-> bundled:OVMF_CODE.fd") && strstr(note, "G:\\VSlopVM\\DEV\\DEV.vbox -> DEV.vbox"),
+          "repair: the old vslop's firmware -> the bundled one: %s | %s", vm.bios, note);
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nbios = bundled:OVMF_CODE.fd\n"), "repair written: %s", text);
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV", fake_there, &fs, note, sizeof note) == 0 && !note[0], "repair: a second time nothing");
+    /* the folder renamed too (D:\VMs\DEV-copy): every tail, longest first */
+    static const char *const files2[] = { "D:\\VMs\\DEV-copy\\DEV.vbox", "D:\\VMs\\DEV-copy\\Snapshots\\{x}.vdi", NULL };
+    FakeFs fs2 = { files2, NULL, 0 };
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.hda, sizeof vm.hda, "G:\\VSlopVM\\DEV\\DEV.vbox");
+    vm.ndisk = 1;
+    snprintf(vm.disk[0].file, MGR_PATH, "G:/VSlopVM/DEV/Snapshots/{x}.vdi");
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV-copy\\", fake_there, &fs2, note, sizeof note) == 2 && !strcmp(vm.hda, "DEV.vbox") &&
+          !strcmp(vm.disk[0].file, "Snapshots/{x}.vdi"), "repair, renamed folder: %s", note);
+    /* the firmware: no bundled file there -> unchanged */
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.bios, sizeof vm.bios, "C:\\old\\OVMF.fd");
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV", fake_there, &fs, note, sizeof note) == 0 && !strcmp(vm.bios, "C:\\old\\OVMF.fd"), "repair: no bundled OVMF.fd: kept");
+    snprintf(vm.bios, sizeof vm.bios, "C:\\old\\my-ovmf.fd");
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV", fake_there, &fs, note, sizeof note) == 0, "repair: a firmware vslop does not ship: kept");
+    /* a hostile vm.cfg: '..', streams and long paths never leave the folder */
+    static const char *const files3[] = { "D:\\VMs\\DEV\\x", "D:\\VMs\\secret.img", NULL };
+    FakeFs fs3 = { files3, NULL, 0 };
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.hda, sizeof vm.hda, "G:\\a\\..\\secret.img");
+    snprintf(vm.cdrom, sizeof vm.cdrom, "G:\\DEV\\x:stream");
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV", fake_there, &fs3, note, sizeof note) == 0, "repair: '..' and streams refused: %s", note);
+    char lp[MGR_PATH];
+    memset(lp, 0, sizeof lp);
+    lp[0] = 'G'; lp[1] = ':';
+    for (size_t i = 2; i + 2 < sizeof lp; i += 2) { lp[i] = '\\'; lp[i + 1] = 'x'; }
+    snprintf(vm.hda, sizeof vm.hda, "%s", lp);
+    CHECK(mgr_vm_repair(&vm, "D:\\VMs\\DEV", fake_there, &fs3, note, sizeof note) == 1 && !strcmp(vm.hda, "x"), "repair: 500 parts, bounded: %s", vm.hda);
+    mgr_fw_dir[0] = 0;
+    cfg_win_paths = 0;
+    /* POSIX: case matters */
+    static const char *const files4[] = { "/new/dev/disk.img", NULL };
+    FakeFs fs4 = { files4, NULL, 0 };
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.hda, sizeof vm.hda, "/old/DEV/disk.img");
+    CHECK(mgr_vm_repair(&vm, "/new/dev", fake_there, &fs4, note, sizeof note) == 1 && !strcmp(vm.hda, "disk.img"), "repair posix: %s", vm.hda);
+}
+
+/* bios = bundled:NAME (core/fw_bundled.h) in the manager */
+static void bundled_tests(void)
+{
+    MgrVm vm;
+    char text[CFG_MAX_FILE], err[300];
+    CHECK(fw_bundled_name("OVMF.fd") && fw_bundled_name("OVMF_VARS_4M.ms.fd") && !fw_bundled_name("ovmf.fd") && !fw_bundled_name("../OVMF.fd") &&
+          !fw_bundled_name(""), "the shipped names only");
+    CHECK(fw_bundled_of("bundled:OVMF.fd") && !strcmp(fw_bundled_of("bundled:OVMF.fd"), "OVMF.fd") && !fw_bundled_of("C:\\bundled:x") && !fw_bundled_of(NULL), "bundled:");
+    /* without the manager's folder (vslop start, tests): a word kept as it is */
+    mgr_fw_dir[0] = 0;
+    CHECK(parse_text("bios = bundled:OVMF_CODE.fd\nbios-vars-from = bundled:OVMF_VARS.fd\n", &vm, err, sizeof err) && !strcmp(vm.bios, "bundled:OVMF_CODE.fd"), "kept: %s", vm.bios);
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nbios = bundled:OVMF_CODE.fd\n") && strstr(text, "\nbios-vars-from = bundled:OVMF_VARS.fd\n"), "written back: %s", text);
+    /* the manager: the file next to it, written back as bundled:NAME */
+    cfg_win_paths = 1;
+    snprintf(mgr_fw_dir, sizeof mgr_fw_dir, "C:\\Program Files\\vslop");
+    CHECK(parse_text("bios = bundled:OVMF_CODE.fd\nbios-vars-from = bundled:OVMF_VARS.fd\n", &vm, err, sizeof err) &&
+          !strcmp(vm.bios, "C:\\Program Files\\vslop\\OVMF_CODE.fd") && !strcmp(mgr_other_get(&vm, "bios-vars-from"), "C:\\Program Files\\vslop\\OVMF_VARS.fd"), "resolved: %s", vm.bios);
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nbios = bundled:OVMF_CODE.fd\n") && strstr(text, "\nbios-vars-from = bundled:OVMF_VARS.fd\n"), "round trip: %s", text);
+    /* Settings: the bundled file chosen by its path (any case of the folder) */
+    snprintf(vm.bios, sizeof vm.bios, "c:/program files/VSLOP/OVMF.fd");
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nbios = bundled:OVMF.fd\n"), "chosen by path: %s", text);
+    CHECK(!mgr_vm_relative(&vm, "C:\\Program Files\\vslop") && !strcmp(vm.bios, "c:/program files/VSLOP/OVMF.fd"), "the bundled firmware is not made relative");
+    snprintf(vm.bios, sizeof vm.bios, "C:\\Program Files\\vslop\\my.fd");
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nbios = C:\\Program Files\\vslop\\my.fd\n"), "another file: its path");
+    snprintf(vm.bios, sizeof vm.bios, "C:\\Program Files\\vslop\\sub\\OVMF.fd");
+    CHECK(mgr_vm_write(&vm, text, sizeof text, err, sizeof err) && strstr(text, "\nbios = C:\\Program Files\\vslop\\sub\\OVMF.fd\n"), "a shipped name elsewhere: its path");
+    /* an unknown name or a path after bundled: is kept as a word, which vslop refuses */
+    CHECK(parse_text("bios = bundled:..\\evil.fd\n", &vm, err, sizeof err) && !strcmp(vm.bios, "bundled:..\\evil.fd"), "unknown name kept as written");
+    mgr_fw_dir[0] = 0;
+    cfg_win_paths = 0;
+}
+
 /* ------------------------------------------------------------ .vbox */
 static const char vbox_good[] =
     "<?xml version=\"1.0\"?>\n"
@@ -1501,6 +1691,8 @@ int main(void)
     name_tests();
     quote_tests();
     path_tests();
+    relpath_tests();
+    bundled_tests();
     vbox_tests();
     labels_tests();
     cmdline_tests();
