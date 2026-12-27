@@ -452,6 +452,28 @@ static void opts_together(void)
     noapic_firmware();
 }
 
+/* An option nothing took: say why on stderr, one line, so the reason is
+ * not lost above the long help text. */
+static void opt_unknown(const char *a, int last, const OptPlat *p)
+{
+    if (a[0] != '-') {
+        fprintf(stderr, "vslop: \"%s\" is not an option (options start with -; a value belongs after its option)\n", a);
+        return;
+    }
+    for (const OptDef *const *t = p->tables; *t; t++)
+        for (const OptDef *o = *t; o->kind >= 0; o++)
+            if (!strcmp(a, o->name) && last && o->kind != OPT_SET && o->kind != OPT_HOOK) {
+                fprintf(stderr, "vslop: %s needs a value after it\n", a);
+                return;
+            }
+    for (const char *const *q = p->other_opts; q && *q; q++)
+        if (!strcmp(a, *q)) {
+            fprintf(stderr, "vslop: %s is an option of %s only, not of this one\n", a, p->other_name ? p->other_name : "the other build");
+            return;
+        }
+    fprintf(stderr, "vslop: unknown option %s\n", a);
+}
+
 /* One table entry against argv[*i]: 1 = taken. */
 static int opt_try(const OptDef *o, int argc, char **argv, int *i)
 {
@@ -519,6 +541,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
         const char *a = argv[i];
+        if (!strcmp(a, "-help") || !strcmp(a, "-h") || !strcmp(a, "-?")) { opts_usage(p); return 0; }
         if (!strcmp(a, "-version")) {
             printf("%s\nfeatures:%s\n", p->version, p->features ? p->features : "");
             if (p->built) printf("built: %s\n", p->built);
@@ -537,13 +560,22 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
                 taken = opt_try(o, argc, argv, &i);
         if (!taken) taken = p->option(argc, argv, &i, &rc);
         if (rc >= 0) return rc;
-        if (!taken) { opts_usage(p); return 1; }
+        if (!taken) {
+            opt_unknown(argv[i], i + 1 >= argc, p);
+            fputs("vslop: \"vslop -help\" lists every option\n", stderr);
+            return 1;
+        }
     }
     fw_bundled_fix(&vm_opts.bios, "-bios", p);
     fw_bundled_fix(&g_bios_vars_from, "-bios-vars-from", p);
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     opts_together();
-    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
+    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) {
+        if (argc <= 1) { opts_usage(p); return 1; }   /* no options at all: the help */
+        fputs("vslop: nothing to start from: give a disk or firmware (-hda, -fda, -cdrom, -drive, -kernel, -bios)"
+              " or -config vm.cfg\nvslop: \"vslop -help\" lists every option\n", stderr);
+        return 1;
+    }
     return -1;
 }
 

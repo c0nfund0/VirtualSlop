@@ -4479,7 +4479,12 @@ static int win_option(int argc, char **argv, int *i, int *rc)
 }
 
 static const OptDef *const win_tables[] = { opts_machine, opts_ctl, NULL };
+/* the Linux terminal build's own options (vslop_kvm.c kvm_option()) */
+static const char *const win_other_opts[] = { "-keys", "-expect", "-waitfor", "-failon", "-timeout", "-settle",
+                                              "-screenshot", "-batch", "-trace", "-iotrace", NULL };
 static const OptPlat win_plat = {
+    .other_opts = win_other_opts,
+    .other_name = "vslop's Linux build (the terminal one)",
     .version = "vslop " VSLOP_VERSION " (Windows Hypervisor Platform)",
     .built = VSLOP_BUILD_DATE,
 #ifdef VSLOP_TPM
