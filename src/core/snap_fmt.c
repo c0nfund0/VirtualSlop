@@ -132,6 +132,22 @@ int snap_fail(const char *fmt, ...)
     return 0;
 }
 
+/* One line per CPU, each written only by its own CPU's thread while the
+ * server thread waits for every CPU's answer (control.c's
+ * ctl_snap_cpu_all()), read by the server after it. */
+static char snap_cpu_err[64][200];
+int snap_cpu_fail(int cpu, const char *fmt, ...)
+{
+    if (cpu < 0 || cpu >= 64) return 0;
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(snap_cpu_err[cpu], sizeof snap_cpu_err[cpu], fmt, a);
+    va_end(a);
+    return 0;
+}
+const char *snap_cpu_why(int cpu) { return cpu >= 0 && cpu < 64 ? snap_cpu_err[cpu] : ""; }
+void snap_cpu_why_clear(void) { for (int i = 0; i < 64; i++) snap_cpu_err[i][0] = 0; }
+
 int snap_save_bad;
 void snap_save_refuse(void) { snap_save_bad = 1; }
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n) { snap_pu32(b, n); snap_put(b, p, n); }

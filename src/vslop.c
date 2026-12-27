@@ -2398,7 +2398,8 @@ static int whp_hv_part_set(const SnapHvPart *p)
     if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: the partition's reference time was refused (0x%08lX)\n", (unsigned long)hr);
     return SUCCEEDED(hr);
 }
-static const SnapHvOps whp_hv_ops = { whp_hv_can, whp_hv_part_get, whp_hv_part_set };
+static int whp_hv_try(int cpu, const struct CpuState *s, char *why, size_t n);
+static const SnapHvOps whp_hv_ops = { whp_hv_can, whp_hv_part_get, whp_hv_part_set, whp_hv_try };
 static void whp_hv_snap_on(void) { snap_hv_ops = &whp_hv_ops; }
 /* This CPU's synthetic registers and blocks into s. A page the guest has
  * not switched on may have no state to read: left out then. */
@@ -2436,33 +2437,127 @@ static int whp_hv_get(int cpu, struct CpuState *s)
     }
     return 1;
 }
-/* Back: the registers in HV_SNAP_MSRS' order, the SynIC pages, the timers
- * last. snap_apply_ex() checked every value and block size. */
+/* Restoring the synthetic registers (owner's run, AMD, Windows 11, 0.7
+ * pre-release: every CPU's write of the hypercall MSR, 0x262003 - enabled
+ * and locked -, came back HV_STATUS_INVALID_PARAMETER, 0xC0350005, both
+ * in the running VM, where the guest had locked that value, and on a
+ * fresh partition). The hypercall MSR is one per partition (TLFS
+ * "Hypercall page"): once locked, the hypervisor refuses to change it, and
+ * a write seems refused even of the value it holds - so CPU 0 of a
+ * running VM, and CPU 1 after CPU 0 set it, fail the same way. Therefore:
+ * a register that holds the snapshot's value already is not written (the
+ * partition-wide ones - guest OS id, hypercall page, reference TSC page -
+ * then go once, by CPU 0); a hypercall MSR WHP refuses locked is written
+ * unlocked and then locked, and if only the unlocked write is taken it
+ * stays so (the guest works the same; only a later change of its own by
+ * the guest is then not refused); the VP run time, a statistic the guest
+ * reads, may be refused (it counts on from its value). What WHP really
+ * takes is to be confirmed by a run with VSLOP_DEBUG=hyperv, which logs
+ * each register's value before, the snapshot's, and WHP's answer. */
+#define WHP_HC_LOCKED 2ull   /* the hypercall MSR's bit 1 */
+static int whp_hv_write(UINT32 vp, WHV_REGISTER_NAME n, uint64_t val, HRESULT *hr)
+{
+    WHV_REGISTER_VALUE v;
+    memset(&v, 0, sizeof v);
+    v.Reg64 = val;
+    *hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v);
+    return SUCCEEDED(*hr);
+}
+static int whp_hv_reg_set(int cpu, uint32_t msr, WHV_REGISTER_NAME n, uint64_t val)
+{
+    UINT32 vp = (UINT32)cpu;
+    WHV_REGISTER_VALUE cur;
+    memset(&cur, 0, sizeof cur);
+    int have = SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &cur));
+    if (have && cur.Reg64 == val) {
+        log_debug("hyperv", "hyperv: snapshot: CPU %d: MSR %08X = %016llX already: not written", cpu, msr, (unsigned long long)val);
+        return 1;
+    }
+    HRESULT hr;
+    int ok = whp_hv_write(vp, n, val, &hr);
+    log_debug("hyperv", "hyperv: snapshot: CPU %d: MSR %08X %s%016llX -> %016llX: %s (0x%08lX)", cpu, msr, have ? "" : "(unreadable) ",
+              (unsigned long long)cur.Reg64, (unsigned long long)val, ok ? "taken" : "refused", (unsigned long)hr);
+    if (ok) return 1;
+    if (msr == HVM_HYPERCALL && (val & WHP_HC_LOCKED) && !(have && (cur.Reg64 & WHP_HC_LOCKED))) {
+        HRESULT hr2, hr3 = hr;
+        int ok2 = whp_hv_write(vp, n, val & ~WHP_HC_LOCKED, &hr2), ok3 = ok2 && whp_hv_write(vp, n, val, &hr3);
+        log_debug("hyperv", "hyperv: snapshot: CPU %d: MSR %08X unlocked %016llX: %s (0x%08lX), then locked: %s (0x%08lX)", cpu, msr,
+                  (unsigned long long)(val & ~WHP_HC_LOCKED), ok2 ? "taken" : "refused", (unsigned long)hr2,
+                  ok3 ? "taken" : ok2 ? "refused" : "not tried", (unsigned long)hr3);
+        if (ok3) return 1;
+        if (ok2) {
+            log_once(LOG_NOTE, "snapshot: the hypercall page is restored unlocked: Windows refused its lock bit (0x%08lX)",
+                     (unsigned long)hr3);
+            return 1;
+        }
+    }
+    if (msr == HVM_VP_RUNTIME) {
+        log_once(LOG_NOTE, "snapshot: Windows does not take the CPUs' run time (MSR 40000010, 0x%08lX): it counts on from "
+                           "its value", (unsigned long)hr);
+        return 1;
+    }
+    int locked = msr == HVM_HYPERCALL && have && (cur.Reg64 & WHP_HC_LOCKED);
+    fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V register %04X (MSR %08X) = %016llX refused (0x%08lX)%s\n", cpu, (unsigned)n,
+            msr, (unsigned long long)val, (unsigned long)hr, locked ? ": the guest locked it" : "");
+    return snap_cpu_fail(cpu, "Windows refused its Hyper-V register MSR %08X = %016llX (0x%08lX%s)", msr,
+                         (unsigned long long)val, (unsigned long)hr, locked ? ", the guest locked it" : "");
+}
+/* Before a load changes anything (SnapHvOps.try_cpu): what can be known
+ * without a write. A hypercall MSR the running guest locked cannot be
+ * changed through WHP, so a snapshot with another value there (one taken
+ * in another boot of the guest) cannot be loaded into this partition; a
+ * reset makes a fresh partition, where it can. */
+static int whp_hv_try(int cpu, const struct CpuState *s, char *why, size_t n)
+{
+    int blobs = s->hv_blob_n[0] || s->hv_blob_n[1] || s->hv_blob_n[2];
+    if (blobs && !WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState")) {
+        snprintf(why, n, "this Windows has no WHvSetVirtualProcessorState for the SynIC and timer state");
+        return 0;
+    }
+    uint64_t want;
+    if (!snap_hv_find(s, HVM_HYPERCALL, &want)) return 1;
+    WHV_REGISTER_NAME rn = WHP_REG_HYPERCALL;
+    WHV_REGISTER_VALUE cur;
+    memset(&cur, 0, sizeof cur);
+    HRESULT hr = WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, &rn, 1, &cur);
+    log_debug("hyperv", "hyperv: snapshot check: CPU %d: MSR 40000001 now %016llX (0x%08lX), snapshot %016llX", cpu,
+              (unsigned long long)cur.Reg64, (unsigned long)hr, (unsigned long long)want);
+    if (FAILED(hr)) {
+        snprintf(why, n, "CPU %d: Windows does not give the Hyper-V hypercall register (0x%08lX)", cpu, (unsigned long)hr);
+        return 0;
+    }
+    if ((cur.Reg64 & WHP_HC_LOCKED) && cur.Reg64 != want) {
+        snprintf(why, n, "the running guest has locked its Hyper-V hypercall page (MSR 40000001 = %016llX) and the snapshot's "
+                 "is %016llX (taken in another boot of the guest); Windows cannot change a locked one: reset the VM, pause "
+                 "it before the guest's system starts and load the snapshot then", (unsigned long long)cur.Reg64,
+                 (unsigned long long)want);
+        return 0;
+    }
+    return 1;
+}
+/* Back: the registers in HV_SNAP_MSRS' order (the guest OS id before the
+ * hypercall page, as the TLFS wants), the SynIC pages, the timers last.
+ * snap_apply_ex() checked every value and block size. */
 static int whp_hv_set(int cpu, const struct CpuState *s)
 {
     UINT32 vp = (UINT32)cpu;
     for (int i = 0; i < HV_SNAP_NMSRS; i++) {
         WHV_REGISTER_NAME n;
-        WHV_REGISTER_VALUE v;
         uint64_t val;
         if (!snap_hv_find(s, HV_SNAP_MSRS[i].idx, &val) || !whp_hv_reg(HV_SNAP_MSRS[i].idx, &n)) continue;
-        memset(&v, 0, sizeof v);
-        v.Reg64 = val;
-        HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v);
-        if (FAILED(hr)) {
-            fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V register %04X (MSR %08X) = %016llX refused (0x%08lX)\n",
-                    cpu, (unsigned)n, HV_SNAP_MSRS[i].idx, (unsigned long long)val, (unsigned long)hr);
-            return 0;
-        }
+        if (!whp_hv_reg_set(cpu, HV_SNAP_MSRS[i].idx, n, val)) return 0;
     }
     WhpSetVpState st = WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState");
     for (int k = 0; k < HV_NBLOBS; k++) {   /* HV_BLOB_TIMERS is the last */
         if (!s->hv_blob_n[k]) continue;
         HRESULT hr = st ? st(g_part, vp, whp_hv_state_type[k], s->hv_blob[k], s->hv_blob_n[k]) : E_NOTIMPL;
+        log_debug("hyperv", "hyperv: snapshot: CPU %d: state %u (%u bytes): %s (0x%08lX)", cpu, (unsigned)whp_hv_state_type[k],
+                  (unsigned)s->hv_blob_n[k], SUCCEEDED(hr) ? "taken" : "refused", (unsigned long)hr);
         if (FAILED(hr)) {
             fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V state %u refused (0x%08lX)\n", cpu,
                     (unsigned)whp_hv_state_type[k], (unsigned long)hr);
-            return 0;
+            return snap_cpu_fail(cpu, "Windows refused its Hyper-V %s (0x%08lX)", k == HV_BLOB_TIMERS ? "synthetic timer state"
+                                 : k == HV_BLOB_MSG_PAGE ? "SynIC message page" : "SynIC event flag page", (unsigned long)hr);
         }
     }
     return 1;
@@ -2588,7 +2683,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     WhpSetBlob sx = WHP_DYN(WhpSetBlob, "WHvSetVirtualProcessorXsaveState");
     if (s->xsave_n && (!sx || FAILED(hr = sx(g_part, vp, s->xsave, s->xsave_n)))) {
         fprintf(stderr, "vslop: snapshot: CPU %d: WHvSetVirtualProcessorXsaveState failed (0x%08lX)\n", cpu, (unsigned long)hr);
-        return 0;
+        return snap_cpu_fail(cpu, "Windows refused its x87/SSE/AVX state (0x%08lX)", (unsigned long)hr);
     }
     uint64_t abase;
     if (snap_msr_find(s, 0x1B, &abase)) {
@@ -2611,7 +2706,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
         hr = (api == 1 || api == 2) && sl ? sl(g_part, vp, s->lapic, s->lapic_n) : E_FAIL;
         if (FAILED(hr)) {
             fprintf(stderr, "vslop: snapshot: CPU %d: the local APIC state was refused (0x%08lX)\n", cpu, (unsigned long)hr);
-            return 0;
+            return snap_cpu_fail(cpu, "Windows refused its local APIC state (0x%08lX)", (unsigned long)hr);
         }
     }
     for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
@@ -2717,7 +2812,8 @@ int cpu_state_set(int cpu, const struct CpuState *s)
     v[33].Table.Base = s->idtr_base; v[33].Table.Limit = s->idtr_limit;
     for (int i = 0; i < 4; i++) v[34 + i].Reg64 = s->dr[i];
     v[38].Reg64 = s->dr6; v[39].Reg64 = s->dr7;
-    if (FAILED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 40, v))) return 0;
+    HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 40, v);
+    if (FAILED(hr)) return snap_cpu_fail(cpu, "Windows refused its registers (0x%08lX)", (unsigned long)hr);
     if (s->plat == SNAP_PLAT_WHP) return whp_snap_set(cpu, s);   /* its activity register says halted or not */
     /* HaltSuspend only: read-modify-write, same as whp_clear_halt() above,
      * so other InternalActivityState bits (e.g. StartupSuspend on an AP

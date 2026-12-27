@@ -480,7 +480,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
             cpu_plat = cs->plat;
             if (ok) {
                 cpu_seen |= 1ull << which;
-                if (apply && cpus) cpus[which] = *cs;
+                if (cpus) cpus[which] = *cs;   /* the check pass too: the control port tries the CPUs' state before anything changes */
                 else if (apply && !cpu_state_set((int)which, cs)) ok = snap_fail("cannot set CPU %u's state", which);
             }
             break; }

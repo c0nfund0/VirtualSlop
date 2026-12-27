@@ -235,16 +235,27 @@ static int ctl_held(int cpu)
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
- * set from it); the CPU answers 3 (done) or 4 (failed) at its next look
- * at the stopping point. ctl_snap_cpus is allocated once and never freed,
- * so a CPU that answers after the server gave up writes nothing stale. */
+ * set from it - a refusal's reason in snap_cpu_why(cpu) -, 5 check
+ * whether the host takes its Hyper-V state, changing nothing:
+ * snap_hv_ops->try_cpu, why in ctl_snap_why[cpu]); the CPU answers 3
+ * (done) or 4 (failed) at its next look at the stopping point.
+ * ctl_snap_cpus is allocated once and never freed, so a CPU that answers
+ * after the server gave up writes nothing stale. */
 static CpuState *ctl_snap_cpus;
 static volatile atom_t ctl_snap_req[64];
+static char ctl_snap_why[64][200];
 static void ctl_snap_service(int cpu)
 {
     atom_t q = ctl_snap_req[cpu];
-    if ((q != 1 && q != 2) || !ctl_snap_cpus) return;
-    int ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
+    if ((q != 1 && q != 2 && q != 5) || !ctl_snap_cpus) return;
+    int ok;
+    if (q == 5) {
+        ctl_snap_why[cpu][0] = 0;
+        ok = !snap_hv_ops || !snap_hv_ops->try_cpu ||
+             snap_hv_ops->try_cpu(cpu, &ctl_snap_cpus[cpu], ctl_snap_why[cpu], sizeof ctl_snap_why[cpu]);
+    } else {
+        ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
+    }
     ATOM_XCHG(&ctl_snap_req[cpu], ok ? 3 : 4);
 }
 /* Waiting parked. A parked CPU sleeps on its own event between looks at
@@ -894,12 +905,42 @@ static int ctl_snap_cpu_all(int op)
     for (int ms = 0; ms < CTL_WAIT_MS && !done; ms += 10) {
         ctl_plat_kick(1);
         done = 1;
-        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] >= 3;
+        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] == 3 || ctl_snap_req[i] == 4;
         if (!done) host_sleep_ms(10);
     }
     int ok = 1;
     for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
     return ok;
+}
+/* After a load's check pass put each CPU's state in ctl_snap_cpus and
+ * before anything changes: what the host can be asked without a change
+ * (the Hyper-V enlightenments' state, format 6) is asked on each CPU, so
+ * a state the host would refuse changes nothing. 1 = nothing against it
+ * (or nothing to ask). */
+static int ctl_snap_try(char *err, size_t errn)
+{
+    int n = g_ncpu < 64 ? g_ncpu : 64, need = 0;
+    for (int i = 0; ctl_snap_cpus && i < n; i++) need |= ctl_snap_cpus[i].hv_n != 0 || ctl_snap_cpus[i].hv_blob_n[0] ||
+                                                        ctl_snap_cpus[i].hv_blob_n[1] || ctl_snap_cpus[i].hv_blob_n[2];
+    if (!need || !snap_hv_ops || !snap_hv_ops->try_cpu) return 1;
+    for (int i = 0; i < n; i++) ctl_snap_why[i][0] = 0;
+    if (ctl_snap_cpu_all(5)) return 1;
+    const char *why = "a CPU did not answer";
+    for (int i = n - 1; i >= 0; i--) if (ctl_snap_why[i][0]) why = ctl_snap_why[i];
+    snprintf(err, errn, "%s; nothing was changed", why);
+    return 0;
+}
+/* Every CPU sets its state from ctl_snap_cpus (op 2). 0: err says which
+ * CPU refused and why (the platform's snap_cpu_fail()). */
+static int ctl_snap_set_all(char *err, size_t errn)
+{
+    snap_cpu_why_clear();
+    if (ctl_snap_cpu_all(2)) return 1;
+    int n = g_ncpu < 64 ? g_ncpu : 64;
+    for (int i = 0; i < n; i++)
+        if (snap_cpu_why(i)[0]) return snprintf(err, errn, "CPU %d refused its state: %s", i, snap_cpu_why(i)), 0;
+    snprintf(err, errn, "a CPU refused its state");
+    return 0;
 }
 
 /* "snapshot save NAME" / "snapshot load NAME" (docs/ROADMAP.md Stage V,
@@ -941,9 +982,10 @@ static int ctl_live_check(void *ctx, const char *path, const DsStateLink *l, cha
     c->open = 1;
     LOCK();
     snap_err[0] = 0;
-    int ok = snap_apply_file(&c->sf, 0, NULL);   /* everything checked: nothing changes if refused */
+    int ok = snap_apply_file(&c->sf, 0, ctl_snap_cpus);   /* everything checked: nothing changes if refused */
     UNLOCK();
     if (!ok) snprintf(err, errn, "%s", snap_err);
+    else ok = ctl_snap_try(err, errn);   /* the host's say on the CPUs' Hyper-V state, still before any change */
     return ok;
 }
 static int ctl_live_apply(void *ctx, char *err, size_t errn)
@@ -956,8 +998,7 @@ static int ctl_live_apply(void *ctx, char *err, size_t errn)
     int ok = snap_apply_file(&c->sf, 1, ctl_snap_cpus);
     UNLOCK();
     if (!ok) { snprintf(err, errn, "%s", snap_err); return 0; }
-    if (!ctl_snap_cpu_all(2)) { snprintf(err, errn, "a CPU refused its state"); return 0; }
-    return 1;
+    return ctl_snap_set_all(err, errn);
 }
 static int ctl_snapshot_live(int load, const char *name, const char *extra, char *msg, size_t msgn)
 {
@@ -993,7 +1034,8 @@ static int ctl_snapshot_live(int load, const char *name, const char *extra, char
     if (c.open) snap_close(&c.sf);
     if (r < 0) {   /* the disks are the new state's, the machine is not: it must not run on (fail closed) */
         vm_crash_set(m);
-        return snprintf(msg, msgn, "snapshot %s: %s: the machine is stopped as crashed (reset or poweroff)", what, m), 0;
+        return snprintf(msg, msgn, "snapshot %s: %s: the machine is stopped as crashed (reset or poweroff)%s", what, m,
+                        load ? "; the snapshot is unchanged and can be loaded again" : ""), 0;
     }
     if (!r) return snprintf(msg, msgn, "snapshot %s: %s", what, m), 0;
     snprintf(msg, msgn, "%s", m);
@@ -1050,9 +1092,11 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     if (!ctl_snap_cpus) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: out of memory"); }
     LOCK();
     snap_err[0] = 0;
-    int ok = snap_apply_file(&sf, 0, NULL);           /* check everything: nothing changes if refused */
+    int ok = snap_apply_file(&sf, 0, ctl_snap_cpus);  /* check everything: nothing changes if refused */
     UNLOCK();
     if (!ok) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", snap_err); }
+    char terr[300];
+    if (!ctl_snap_try(terr, sizeof terr)) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", terr); }
     if (!snap_load_ram(&sf)) {
         char why[300];
         snprintf(why, sizeof why, "snapshot load: %s; RAM is half loaded", snap_err);
@@ -1065,7 +1109,14 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     UNLOCK();
     snap_close(&sf);
     if (!applied) CTL_SNAP_ERR("snapshot load: %s (the machine is now partly loaded: reset it)", snap_err);
-    if (!ctl_snap_cpu_all(2)) CTL_SNAP_ERR("snapshot load: a CPU refused its state (the machine is now partly loaded: reset it)");
+    char serr[300];
+    if (!ctl_snap_set_all(serr, sizeof serr)) {   /* RAM and devices are the snapshot's, a CPU is not: it must not run on */
+        char why[400];
+        snprintf(why, sizeof why, "snapshot load: %s", serr);
+        vm_crash_set(why);
+        CTL_SNAP_ERR("%s (the machine is now partly loaded and stopped: reset or power it off; the snapshot file "
+                     "is unchanged)", why);
+    }
 #undef CTL_SNAP_ERR
     snprintf(msg, msgn, "snapshot loaded (paused; resume to run)");
     return 1;
@@ -1424,8 +1475,9 @@ static int ctl_resume_load(char *why, size_t whyn)
     if (!ok) { snprintf(why, whyn, "%s", snap_err); snap_link_set(0, NULL); return 0; }
     LOCK();
     snap_err[0] = 0;
-    ok = snap_apply_file(&sf, 0, NULL);   /* checked whole before anything changes */
+    ok = snap_apply_file(&sf, 0, ctl_snap_cpus);   /* checked whole before anything changes */
     UNLOCK();
+    if (ok && !ctl_snap_try(why, whyn)) { snap_close(&sf); snap_link_set(0, NULL); return 0; }
     if (ok && !snap_load_ram(&sf)) ok = 0;
     if (ok) {
         LOCK();
@@ -1435,7 +1487,7 @@ static int ctl_resume_load(char *why, size_t whyn)
     if (!ok) snprintf(why, whyn, "%s", snap_err);
     snap_close(&sf);
     snap_link_set(0, NULL);
-    if (ok && !ctl_snap_cpu_all(2)) { snprintf(why, whyn, "a CPU refused its state"); ok = 0; }
+    if (ok && !ctl_snap_set_all(why, whyn)) ok = 0;
     return ok;
 }
 static void ctl_resume_thread(void *arg)

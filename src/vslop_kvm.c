@@ -786,7 +786,7 @@ static int hyperv_snap_set(const SnapHvPart *p)
     }
     return 1;
 }
-static const SnapHvOps hyperv_snap_ops = { NULL, hyperv_snap_get, hyperv_snap_set };
+static const SnapHvOps hyperv_snap_ops = { NULL, hyperv_snap_get, hyperv_snap_set, NULL };
 /* This CPU's synthetic MSRs into s (the features' own, HV_SNAP_MSRS'
  * order). A refused read fails the save: a snapshot without it would
  * lose the guest's timers or pages. */

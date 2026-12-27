@@ -206,7 +206,13 @@ int gdb_plat_caps(void) { return stub_caps; }
  * same pattern as stub_gr[] above - no real vCPU here to marshal to/from. */
 static struct CpuState stub_cpu[64];
 int cpu_state_get(int cpu, struct CpuState *s) { *s = stub_cpu[cpu]; return 1; }
-int cpu_state_set(int cpu, const struct CpuState *s) { stub_cpu[cpu] = *s; return 1; }
+static int stub_cpu_set_fail = -1;   /* this CPU refuses its state (snap_cpu_fail()), -1 none */
+int cpu_state_set(int cpu, const struct CpuState *s)
+{
+    if (cpu == stub_cpu_set_fail) return snap_cpu_fail(cpu, "stub refusal of CPU %d", cpu);
+    stub_cpu[cpu] = *s;
+    return 1;
+}
 /* CPU i once: its stopping point, then, if let through with a debugger
  * attached, a little of the guest. */
 static void stub_cpu_pass(int i)
