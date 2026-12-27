@@ -121,6 +121,7 @@ window.VSLOP_STATUS = {
       "A study of the Q35/PCIe chipset, for passthrough and hot-plug later",
       "Fix Firefox's missing text with `-gpu3d on`",
       "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
+      "Snapshots with nested virtualization while the guest runs its own hypervisor (KVM, WSL2, Hyper-V)",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk"
     ]},
     { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [
