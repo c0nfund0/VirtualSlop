@@ -224,6 +224,15 @@ The Linux window (`-display sdl`) is SDL2 (https://libsdl.org, zlib
 licence, compatible with the GPL), linked dynamically and
 optional.
 
+### The deflate decoder
+
+Appliance import (`vslop import`, 0.7.0) decodes deflate data with
+`src/disk/inflate.c`, written for vslop from RFC 1950-1952. Its code-table
+construction and bit-by-bit decoding are adapted from Mark Adler's
+`puff.c` (zlib's contrib/puff, version 2.3), under the zlib licence, which
+is compatible with the GPL; the altered parts are marked and the notice is
+kept in the source file. No zlib library is linked.
+
 ### The text-mode font
 
 Text mode is drawn with an embedded 8x16 bitmap font, `src/dev/font_vga16.h`,
