@@ -28,6 +28,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   fence answered, the answers held, and an interrupt waiting behind a
   masked MSI-X vector. With no scanout while the driver runs it says the
   screen is black, as it is (it said the VGA was on screen).
+- Linux: virtio-blk and virtio-net queue notifies are doorbells by default
+  (KVM ioeventfd): the guest's write no longer stops its CPU, and vslop's doorbell thread keeps looking for the next notify for
+  50 us before it sleeps. Under KVM (nested) a 4 KB read at queue depth
+  1 went from 11.3 to 7.0 us (88k to 143k IOPS) and one notify write from
+  10.3 to 6.9 us. `VSLOP_DEBUG=dboff` turns them off, the control port's
+  `stat` counts them, doorbells against exits (docs/USAGE.md "Doorbells").
+  Windows keeps them off unless `VSLOP_DEBUG=doorbells` (WHP doorbell
+  events work, but the thread woke too slowly there: a 4 KB read at queue
+  depth 1 took 152.5 us against 9.4 us through the exit).
 
 ### Fixed
 - An option vslop does not know no longer just prints the long help:
@@ -51,6 +60,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   of its own now. `VSLOP_DEBUG=tpm` gives each command's time queued, run
   and until the guest saw it, and each file write's time; the control
   port's `stat` has a `tpm:` line (commands, the slowest, what is waiting).
+- Linux: a device that leaves work for CPU 0's poll from vslop's doorbell
+  thread (virtio-net's transmit, virtio-rng) now wakes CPU 0; it waited
+  for CPU 0's timer before, which stalled a network connection.
 
 ## [0.6.4] - 2026-12-27
 

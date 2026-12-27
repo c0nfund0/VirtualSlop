@@ -834,10 +834,9 @@ through the hypervisor's instruction emulator), `io bios` (the built-in
 BIOS), `mmio fast` (a device's memory read or write decoded by vslop
 itself; under KVM by KVM), `mmio emulator` (the hypervisor's emulator: an
 instruction vslop does not decode; the first 24 are listed with their
-instruction bytes), `doorbell` (with `VSLOP_DEBUG=doorbells` only: a
-virtio queue notify that did not stop the guest, run afterwards on
-vslop's doorbell thread: KVM's ioeventfd, WHP's doorbell events on
-Windows 10 2004 and later), `cpuid`, `msr`, `halt` (with the time asleep),
+instruction bytes), `doorbell` (a virtio queue notify that did not stop
+the guest, run afterwards on vslop's doorbell thread: KVM's ioeventfd,
+WHP's doorbell events on Windows 10 2004 and later), `cpuid`, `msr`, `halt` (with the time asleep),
 `irq window`, `eoi`, `cancel`; then `cpu0 loop` (CPU 0's work between two
 runs) split into `control point`, `machine_poll` and `inject`, `lock wait`
 (an exit waiting for another thread to finish with the devices), and the
@@ -847,10 +846,28 @@ sends every port and device memory access through the hypervisor's
 emulator, as vslop 0.6 did; `VSLOP_DEBUG=noquickio` turns off only the
 quick ports, `VSLOP_DEBUG=noalign2m` (Windows) allocates guest RAM in
 normal pages without the 2 MB alignment, as before.
-`VSLOP_DEBUG=doorbells` (an experiment, off by default) turns every virtio
-queue notify into a doorbell; under KVM that was slower (a disk read waits
-for the doorbell thread to wake) and the network card and virtio-rng
-stalled, so it is for measuring on Windows, not for use.
+**Doorbells.** On Linux, virtio-blk's and virtio-net's queue notifies are
+doorbells (on Windows only with `VSLOP_DEBUG=doorbells`: there the
+doorbell thread woke too slowly, 152.5 us for a 4 KB read at queue depth 1
+against 9.4 us through the exit, 2026-12-27): the hypervisor takes the guest's write without an exit to
+vslop, and vslop's doorbell thread runs the queue (it keeps looking for
+the next one for 50 us before it sleeps, so a request at queue depth 1
+does not wait for it to wake). `VSLOP_DEBUG=doorbells` makes every
+virtio device's notifies doorbells, `VSLOP_DEBUG=dboff` none (every notify
+exits, as before 0.7), `VSLOP_DEBUG=dbnospin` keeps the thread from
+looking (to compare). The control port's `stat` says which path
+they take: a line `doorbells: WHP doorbell events (...); 4 of 4 armed;
+queue notifies D as doorbells, T exited to vslop; thread rounds L while
+looking, S after sleeping`, then one line per queue with its address and
+its own two counts. D growing means the doorbells work; T growing on an
+armed queue means the hypervisor does not take the guest's write as a
+doorbell; `NOT armed` or `doorbells: off` means there are none. A
+doorbell the hypervisor refuses is a note in the log with its code,
+whatever `VSLOP_LOG` says. `VSLOP_DEBUG=dbcount` also logs whether the
+hypervisor has doorbells, how many are armed, and every 5 seconds each
+queue's counts. NVMe's and AHCI's
+doorbell registers always exit: the hypervisor's doorbell event does not
+carry the value written, and their devices need it.
 
 **Measuring the boot.** `VSLOP_DEBUG=boot` shows where a boot spends its
 time before the guest OS runs: from each machine start or guest reset

@@ -18,6 +18,7 @@
 #include "core/vm_crash.h"
 #include "core/sandbox.h"
 #include "core/mem_pages.h"
+#include "core/doorbell.h"
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_vga.h"
@@ -790,6 +791,10 @@ static void ctl_cmd_stat(CtlConn *c)
     if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
     if (g_tpm) { char ts[512]; tpm_stat(ts, sizeof ts); co_printf(&o, "%s\n", ts); }
     { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
+    {   /* doorbells against exits (core/doorbell.h); on the heap: up to DOORBELL_MAX lines */
+        char *ds = (char *)malloc(8192);
+        if (ds) { doorbell_stat(ds, 8192); co_put(&o, ds, strlen(ds)); free(ds); }
+    }
     UNLOCK();
     { char cs[2048]; ncap_stat(cs, sizeof cs); if (*cs) co_put(&o, cs, strlen(cs)); }   /* takes the lock itself */
     { char ds[2048]; ndc_stat(ds, sizeof ds); if (*ds) co_put(&o, ds, strlen(ds)); }    /* the same */

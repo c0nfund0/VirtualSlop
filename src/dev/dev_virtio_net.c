@@ -326,6 +326,7 @@ static void virtio_net_register_one(int card)
     vn_p16(v->devcfg + 8, 1);      /* max_virtqueue_pairs (read only with MQ) */
     v->devcfg_len = 12;            /* mac, status, max_virtqueue_pairs, mtu (read only with MTU) */
     v->queue_notify = vnet_notify;
+    v->doorbell = 1;               /* notifies without an exit (core/doorbell.h) */
     v->dev_reset = vnet_dev_reset;
     v->irq_count = &nst.irqs;
     virtio_register(v);
