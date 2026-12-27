@@ -105,7 +105,6 @@ window.VSLOP_STATUS = {
 
   /* ---- known issues: short, with the workaround ---- */
   issues: [
-    { title: "Firefox shows no text with `-gpu3d on`", note: "Firefox's GPU renderer (WebRender) draws no text in a 3D guest. In about:config set `gfx.text.subpixel-position.force-disabled = true`, or `gfx.webrender.software = true`. A fix is planned for 0.7.0." },
     { title: "Not a boundary for hostile guests yet", note: "vslop has had AI-run security reviews and is fuzzed, but no independent human audit. Do not use it to contain malware." },
     { title: "Programs not code-signed", note: "Windows SmartScreen may warn on the first start (\"More info\", \"Run anyway\"). Signing is planned for 0.8.0." }
   ],
@@ -121,7 +120,6 @@ window.VSLOP_STATUS = {
     { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
       "Import OVA/OVF appliances",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
-      "Firefox's missing text with `-gpu3d on`: the fix checked on Windows",
       "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},
     { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [

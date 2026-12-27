@@ -79,10 +79,6 @@ included.
 The full list, with the version each feature arrived in and Windows/Linux
 availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#features).
 
-**Known issue:** with `-gpu3d on`, Firefox's GPU renderer draws no text. In
-Firefox's `about:config` set `gfx.text.subpixel-position.force-disabled =
-true` (or `gfx.webrender.software = true`).
-
 ## Requirements
 
 - **Windows 10 or 11, 64-bit, any edition including Home,** with the
@@ -139,7 +135,7 @@ walks through common tasks.
   (optional); the UEFI variable store read as memory, so the firmware
   starts faster.
 - **0.7.0**: import OVA/OVF appliances, disk tests in the vslbench64
-  benchmark, the Firefox fix for 3D checked on Windows.
+  benchmark.
 - **0.8.0**: signed programs and an installer, a guest list run
   automatically for each release candidate, a finished user guide,
   published performance figures against VirtualBox and Hyper-V.

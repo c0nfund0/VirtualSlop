@@ -441,7 +441,8 @@ the guest CPUs' cores to the host's other normal-priority threads.
 - With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
   (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
   found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
-  tools/patch_virgl.py); open: the owner's check on Windows.
+  tools/patch_virgl.py), shipped in 0.6.1. **Done:** the owner saw
+  Firefox draw its text with `-gpu3d on` on Windows (2026-12-27).
 - Moved to 0.6.5 (2026-12-27): snapshots with Hyper-V enlightenments on,
   snapshots with nested virtualization, the TPM's state encrypted with
   DPAPI.
