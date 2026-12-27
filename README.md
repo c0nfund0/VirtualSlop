@@ -133,12 +133,13 @@ walks through common tasks.
 
 ## Roadmap
 
-- **0.6.5**: the UEFI variable store read as memory, so the firmware
+- **0.6.5**: snapshots of Windows guests that keep the clock and the
+  TPM's state, also with Hyper-V enlightenments on and with a hypervisor
+  running in the guest; the TPM's state encrypted for the Windows user
+  (optional); the UEFI variable store read as memory, so the firmware
   starts faster.
-- **0.7.0**: import OVA/OVF appliances, snapshots with Hyper-V
-  enlightenments on and with a hypervisor running in the guest, disk
-  tests in the vslbench64 benchmark, the TPM's state encrypted for the
-  Windows user (optional), the Firefox fix for 3D checked on Windows.
+- **0.7.0**: import OVA/OVF appliances, disk tests in the vslbench64
+  benchmark, the Firefox fix for 3D checked on Windows.
 - **0.8.0**: signed programs and an installer, a guest list run
   automatically for each release candidate, a finished user guide,
   published performance figures against VirtualBox and Hyper-V.
