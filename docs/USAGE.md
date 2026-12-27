@@ -886,6 +886,19 @@ option, 869 ms loader starts, 1158 ms ExitBootServices, 1587 ms OS virtio
 driver, 1863 ms OS disk driver; in all 19.6 MB read in 520 disk reads
 taking 5 ms, 0.0 MB written, 112358 exits`.
 
+**Tracing the virtio GPU.** `VSLOP_DEBUG=vgpu` (or `debug vgpu` on the
+control port, to start it just before the moment that matters, and
+`debug` with other flags to stop it) writes a `vgpu:` line on stderr (the
+manager's console.log) for every command the guest's driver sends: its
+type, resource, scanout and context ids, rectangle, fence id and the
+answer, and whether a fenced answer was held behind queued 3D work (then
+another line when it goes back); cursor image changes (moves are only
+counted), display-size events, `events_clear`, device resets, and batches
+cut short by the work budget. At most 2 million lines a run. The `stat`
+line of virtio-gpu says the same at a glance: the scanout, the commands
+waiting in the control and cursor queues (`left for the poll` if vslop
+has them), the last fence answered and the answers held.
+
 **Measuring the 3D screen.** With `-gpu3d on` the guest's 3D command
 streams and the read-backs of its 3D screen (RESOURCE_FLUSH) run on
 vslop's renderer thread while the guest goes on; the guest's fences are

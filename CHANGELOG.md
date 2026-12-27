@@ -63,6 +63,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute. `vslop set` does the same.
 
 ### Changed
+- `-vga virtio`: `VSLOP_DEBUG=vgpu` (or `debug vgpu` on the control port
+  while the VM runs) logs every virtio-gpu command - its type, resource,
+  scanout and context ids, rectangle and fence - and its answer, held
+  fence answers as they go back, cursor image changes, display events and
+  device resets (at most 2 million lines a run). The control port's
+  `stat` line for virtio-gpu also says what waits in each queue, the last
+  fence answered, the answers held, and an interrupt waiting behind a
+  masked MSI-X vector. With no scanout while the driver runs it says the
+  screen is black, as it is (it said the VGA was on screen).
 - The VM window's title carries the version of vslop that runs it
   (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
   screen viewer for a VM that runs as a service.
