@@ -431,7 +431,9 @@ the guest CPUs' cores to the host's other normal-priority threads.
   lock let go, the TPM's state file written off the vCPU (a Windows
   login no longer waits for it), virtio doorbells on WHP (off by
   default there: disk reads 9.5 us, 104k IOPS with them off), the
-  virtio-gpu scanout and query fixes.
+  virtio-gpu scanout fix and the 3D query fix (virglrenderer's queries
+  checked after the guest's work, so GNOME's compositor no longer waits
+  for ever).
 
 ## 0.7.0 - imports and snapshots everywhere (owner agreed the list 2026-12-27)
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
@@ -440,6 +442,9 @@ the guest CPUs' cores to the host's other normal-priority threads.
   (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
   found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
   tools/patch_virgl.py); open: the owner's check on Windows.
+- Moved to 0.6.5 (2026-12-27): snapshots with Hyper-V enlightenments on,
+  snapshots with nested virtualization, the TPM's state encrypted with
+  DPAPI.
 - Disk tests in vslbench64, the low-level layer (owner, 2026-12-26): the
   benchmark OS drives an AHCI, NVMe and virtio-blk disk itself, as it
   drives the network cards, so every VM is measured through the same
