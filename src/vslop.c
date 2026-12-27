@@ -2478,6 +2478,16 @@ static int whp_hv_reg_set(int cpu, uint32_t msr, WHV_REGISTER_NAME n, uint64_t v
     log_debug("hyperv", "hyperv: snapshot: CPU %d: MSR %08X %s%016llX -> %016llX: %s (0x%08lX)", cpu, msr, have ? "" : "(unreadable) ",
               (unsigned long long)cur.Reg64, (unsigned long long)val, ok ? "taken" : "refused", (unsigned long)hr);
     if (ok) return 1;
+    WHV_REGISTER_VALUE now;   /* another CPU's thread may have set this partition-wide register meanwhile */
+    memset(&now, 0, sizeof now);
+    if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &now))) {
+        if (now.Reg64 == val) {
+            log_debug("hyperv", "hyperv: snapshot: CPU %d: MSR %08X holds %016llX now: taken", cpu, msr, (unsigned long long)val);
+            return 1;
+        }
+        cur = now;
+        have = 1;
+    }
     if (msr == HVM_HYPERCALL && (val & WHP_HC_LOCKED) && !(have && (cur.Reg64 & WHP_HC_LOCKED))) {
         HRESULT hr2, hr3 = hr;
         int ok2 = whp_hv_write(vp, n, val & ~WHP_HC_LOCKED, &hr2), ok3 = ok2 && whp_hv_write(vp, n, val, &hr3);
@@ -2537,7 +2547,12 @@ static int whp_hv_try(int cpu, const struct CpuState *s, char *why, size_t n)
 }
 /* Back: the registers in HV_SNAP_MSRS' order (the guest OS id before the
  * hypercall page, as the TLFS wants), the SynIC pages, the timers last.
- * snap_apply_ex() checked every value and block size. */
+ * snap_apply_ex() checked every value and block size. The partition-wide
+ * ones (guest OS id, hypercall page, reference TSC page) are CPU 0's to
+ * write: the control port sets every CPU at once on its own thread, and a
+ * CPU 1 that read the hypercall MSR before CPU 0 locked it would write it
+ * after, and be refused. */
+static int whp_hv_part_msr(uint32_t msr) { return msr == HVM_GUEST_OS_ID || msr == HVM_HYPERCALL || msr == HVM_REFERENCE_TSC; }
 static int whp_hv_set(int cpu, const struct CpuState *s)
 {
     UINT32 vp = (UINT32)cpu;
@@ -2545,6 +2560,7 @@ static int whp_hv_set(int cpu, const struct CpuState *s)
         WHV_REGISTER_NAME n;
         uint64_t val;
         if (!snap_hv_find(s, HV_SNAP_MSRS[i].idx, &val) || !whp_hv_reg(HV_SNAP_MSRS[i].idx, &n)) continue;
+        if (cpu != 0 && whp_hv_part_msr(HV_SNAP_MSRS[i].idx)) continue;
         if (!whp_hv_reg_set(cpu, HV_SNAP_MSRS[i].idx, n, val)) return 0;
     }
     WhpSetVpState st = WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState");
