@@ -18,9 +18,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Added
 - `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
   System "Guest CPU priority"): raises only the threads that run the
-  guest CPUs. On the owner's 16-thread host a browser speed test took
+  guest CPUs. On the owner's 8-core host (SMT off) a browser speed test took
   10-27% of every guest CPU's time at normal priority, with stalls up to
-  19 ms; with the process at high priority 1.0%, longest 1.3 ms. Values:
+  19 ms; with the process at high priority 1.0%, longest 1.3 ms; with
+  `critical`, the default there, 1.2%, longest 1.1 ms, and the host
+  stayed usable with every guest CPU busy. Values:
   `normal`, `above`, `highest`, `critical` (time critical), `mmcss` (the
   Multimedia Class Scheduler's Games task: it cut every stall at about
   2 ms, but holds a busy thread back a fifth of the time), `high` (the
