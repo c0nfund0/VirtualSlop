@@ -828,13 +828,34 @@ Device status in one line each (Linux/KVM):
   when asked for, so an error is clearer than quietly running without).
   KVM: a host with nested=0 -> a note and no VMX/SVM. vslop-manager: the
   box is unticked for new VMs, ticked writes `nested = on`, no line means
-  off. Snapshots:
-  vslop does not save KVM_GET_NESTED_STATE (and WHP has no such call), so
-  `snapshot save` is refused while a CPU has CR4.VMXE or EFER.SVME on
-  (`snap_virt_refused()` in `src/core/vslop_snap.c`; unit test in
-  `tests/test_snapshot.c`; on KVM `tests/test_defaults_linux.sh` with
-  `tests/nested_on.S`, which sets EFER.SVME on this AMD host: refused,
-  and without `-nested` saved). The same script: Alpine sees no `svm` in
+  off. Snapshots (0.7, 2026-12-27; before, `snapshot save` was refused
+  while a CPU had CR4.VMXE or EFER.SVME on): snapshot format 7, written
+  only when a CPU carries nested state - each CPU's nested MSRs
+  (IA32_FEATURE_CONTROL, VM_CR, VM_HSAVE_PA) and the platform's block:
+  KVM's struct kvm_nested_state (header checked by `snap_nest_check()`,
+  at most `SNAP_NEST_MAX` bytes, the rest checked by KVM) or WHP's
+  WHV_X64_NESTED_STATE (8 KB; vendor and flag bits checked). KVM
+  (`src/vslop_kvm.c`): KVM_GET/SET_NESTED_STATE in QEMU's order (nested
+  MSRs, the "off" state, sregs, nested state, regs); a load is first tried
+  on each CPU's thread with the old state put back (`try_set`, run by
+  `ctl_snap_try()` in `src/ctl/control.c` before RAM changes), so a block
+  KVM refuses leaves the VM as it was. WHP (`src/vslop.c`):
+  WHvGet/SetVirtualProcessorState type 0x1002 (Microsoft Learn; the values
+  from a newer MinGW-w64 header, MinGW-w64 8.0 has none), no trial: a
+  refusal there is reported after the load began. **Never run on WHP.**
+  A CPU with VMX/SVM on and no block (a host without the call) is still
+  refused (`snap_virt_refused()`), with the host's reason. Tests:
+  `tests/test_snapshot.c` (round trips with KVM and WHP blocks, with and
+  without `-hyperv`; hostile blocks and MSRs; format 7 without `-nested`
+  or support), fuzz `snapshot` (bit 0x20); on KVM (AMD, 2026-12-27)
+  `tests/test_nested_snap_linux.sh` with `tests/nested_svm.S`, a tiny
+  SVM hypervisor: SVM idle saved and loaded into a fresh vslop, then its
+  nested guest runs; the nested guest running (guest mode) saved and
+  loaded afresh, it returns to its hypervisor; a VMCB KVM refuses (ASID
+  0) and a damaged size refused with the registers unchanged; and
+  `tests/test_defaults_linux.sh` (`tests/nested_on.S`: format 7 with SVM
+  on, format 5 without `-nested`). Intel's VMX path is the same code with
+  KVM's VMX format: **never run on Intel/KVM**. The same script: Alpine sees no `svm` in
   /proc/cpuinfo with no options, and sees it with `-nested` (this host's
   kvm_amd has nested=1).
 - Hyper-V enlightenments (`-hyperv [on|off|LIST]`, 0.4, 2026-12-20; off

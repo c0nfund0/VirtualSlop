@@ -326,6 +326,22 @@ timers in the MSRs). A format 6 file loads only with the same features;
 a format 5 file only without `-hyperv`. Every value is checked as the
 guest could have written it before anything is loaded.
 
+Format 7 (0.7) carries the state of a hypervisor running in the guest
+(`-nested` with VMX or SVM switched on), written only when a CPU has it
+(every other file stays format 5 or 6). `HYV0` is there exactly when the
+machine had `-hyperv` on, and each `CPU0` body has format 6's Hyper-V
+part then (only then), followed by the nested part: `u32` count (at most
+4), that many `u32` MSR + `u64` value pairs (IA32_FEATURE_CONTROL 3Ah,
+VM_CR C0010114h, VM_HSAVE_PA C0010117h: those the processor has), and one
+block, `u32` length (at most 16 KB) + bytes: Linux/KVM's `struct
+kvm_nested_state` (flags, format VMX 0 / SVM 1, size, a 128-byte header,
+then the VMCS or VMCB pages) or Windows/WHP's `WHV_X64_NESTED_STATE`
+(8 KB); empty when the CPU's hypervisor holds no state. A CPU with
+CR4.VMXE or EFER.SVME on and an empty block is refused. The block's
+header, the MSRs' values and sizes are checked before anything is loaded,
+the rest by the hypervisor (KVM on each CPU before anything changes). A
+format 7 file loads only with `-nested`.
+
 `tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
 writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
 the same bytes as OVMF_VARS.fd. vslop adds no header to either, except
@@ -353,7 +369,7 @@ vslop-manager:
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on
-  saved (and of format 6 from 0.7 on) on the same platform, on a machine started with the same options
+  saved (and of formats 6 and 7 from 0.7 on) on the same platform, on a machine started with the same options
   (the exceptions 0.2 already had are below). A section's layout never
   changes under its tag: a new layout gets a new tag (`PIC1`), and the old
   tag stays readable;

@@ -16,13 +16,19 @@
  * Bit 4 of the first byte (0x10): the valid snapshot is one taken with
  * -hyperv (format 6: HYV0, each CPU's Hyper-V MSRs and blocks) and the
  * machine has -hyperv on, with a stand-in for the platform's part.
+ * Bit 5 (0x20, when bit 4 is clear): the valid snapshot is format 7 - CPU
+ * 0 with SVM on and its guest hypervisor's state (a KVM SVM block, VMCB
+ * page included, and its nested MSRs) - and the machine has -nested on,
+ * with a stand-in for the platform's part.
  * Checked besides ASan/UBSan: a refused file leaves RAM as it was (the
  * checking pass runs first and changes nothing).
  */
 #include "../control_stub.h"
 #include "core/cpu_hyperv.h"
 
-static SnapBuf good, good_hv;
+static SnapBuf good, good_hv, good_nest;
+static int nest_can(char *why, size_t n) { (void)why; (void)n; return 1; }
+static const SnapNestOps nest_ops = { nest_can, NULL };
 #define FUZZ_HV (HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER)
 static int hv_get(SnapHvPart *p) { p->plat = SNAP_PLAT_NONE; p->has_time = 1; p->time = 12345; return 1; }
 static int hv_set(const SnapHvPart *p) { (void)p; return 1; }
@@ -69,6 +75,25 @@ static void setup(void)
     }
     if (!snap_build(&good_hv)) die("fuzz_snapshot: cannot build the -hyperv seed snapshot: %s", snap_err);
     vm_opts.hyperv = 0;
+    snap_hv_ops = NULL;
+    for (int c = 0; c < 2; c++) { stub_cpu[c].hv_n = 0; stub_cpu[c].hv_blob_n[0] = stub_cpu[c].hv_blob_n[2] = 0; }
+    snap_nest_ops = &nest_ops;
+    vm_opts.nested = 1;
+    struct CpuState *c0 = &stub_cpu[0];
+    c0->plat = stub_cpu[1].plat = SNAP_PLAT_KVM;
+    c0->efer = 0x1500;                                  /* SVME */
+    snap_nx_put(c0, 0xC0010117u, 0x11000);              /* VM_HSAVE_PA */
+    snap_nx_put(c0, 0xC0010114u, 0x8);                  /* VM_CR */
+    c0->nest_n = 128 + 4096;                            /* kvm_nested_state: guest mode, GIF set, SVM */
+    c0->nest[0] = 0x01; c0->nest[1] = 0x01;             /* flags */
+    c0->nest[2] = 1;                                    /* format */
+    c0->nest[4] = 0x80; c0->nest[5] = 0x10;             /* size 1080h */
+    c0->nest[9] = 0x00; c0->nest[10] = 0x01;            /* vmcb_pa 10000h */
+    for (unsigned i = 128; i < c0->nest_n; i++) c0->nest[i] = (uint8_t)(i * 13);
+    if (!snap_build(&good_nest)) die("fuzz_snapshot: cannot build the -nested seed snapshot: %s", snap_err);
+    if (!snap_apply(good_nest.p, good_nest.n)) die("fuzz_snapshot: the -nested seed snapshot does not load: %s", snap_err);
+    vm_opts.nested = 0;
+    snap_hv_ops = &hv_ops;
     ram_end = 4 + 4 + 4 + 8 + 4 + 8 + (size_t)gpa_total();
 }
 
@@ -77,8 +102,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     static int inited;
     if (!inited) { setup(); inited = 1; }
     if (!size) return 0;
-    const SnapBuf *g = (data[0] & 0x10) ? &good_hv : &good;
+    const SnapBuf *g = (data[0] & 0x10) ? &good_hv : (data[0] & 0x20) ? &good_nest : &good;
     vm_opts.hyperv = (data[0] & 0x10) ? FUZZ_HV : 0;
+    vm_opts.nested = !(data[0] & 0x10) && (data[0] & 0x20);
     uint8_t *f;
     size_t n;
     if (!(data[0] & 1)) {

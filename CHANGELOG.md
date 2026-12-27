@@ -56,6 +56,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   state partway stops the machine with the CPU and the reason named and
   says that the snapshot file is unchanged. `VSLOP_DEBUG=hyperv` logs
   each register's value before and after and Windows' answer.
+- Snapshots while a hypervisor runs in the guest (`-nested` with VMX or
+  SVM switched on: KVM, VirtualBox, WSL2, Hyper-V or VBS in the guest):
+  `snapshot save`/`load`, live snapshots and save state now keep that
+  hypervisor's state - on AMD its host save area and, with a VM of its
+  own running, that VM's control block; on Intel its VMXON region and
+  current VMCS - instead of being refused. Such a snapshot is format 7
+  and loads only with `-nested` (older versions do not load it);
+  snapshots taken with VMX/SVM off are format 5 or 6 as before. On a
+  Linux host the load is first tried on each CPU: when KVM refuses the
+  hypervisor's state (for example a snapshot from another processor
+  maker's machine), the load is refused and the running VM is left as
+  it was. On Windows this needs `WHvGetVirtualProcessorState`'s nested
+  state; without it the save is refused with the reason.
 - A live snapshot load whose machine state is refused after the disks
   switched no longer leaves the disk-snapshot operation half done (the
   next start said "a snapshot operation was interrupted (cleanup)"): the

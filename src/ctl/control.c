@@ -238,8 +238,10 @@ static int ctl_held(int cpu)
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
  * set from it - a refusal's reason in snap_cpu_why(cpu) -, 5 check
- * whether the host takes its Hyper-V state, changing nothing:
- * snap_hv_ops->try_cpu, why in ctl_snap_why[cpu]); the CPU answers 3
+ * whether the host takes its state before anything changes: the Hyper-V
+ * state is asked without a change (snap_hv_ops->try_cpu), a nested
+ * hypervisor's state is tried and the CPU put back
+ * (snap_nest_ops->try_set); why in ctl_snap_why[cpu]); the CPU answers 3
  * (done) or 4 (failed) at its next look at the stopping point.
  * ctl_snap_cpus is allocated once and never freed, so a CPU that answers
  * after the server gave up writes nothing stale. */
@@ -255,6 +257,8 @@ static void ctl_snap_service(int cpu)
         ctl_snap_why[cpu][0] = 0;
         ok = !snap_hv_ops || !snap_hv_ops->try_cpu ||
              snap_hv_ops->try_cpu(cpu, &ctl_snap_cpus[cpu], ctl_snap_why[cpu], sizeof ctl_snap_why[cpu]);
+        if (ok && ctl_snap_cpus[cpu].nest_n && snap_nest_ops && snap_nest_ops->try_set)
+            ok = snap_nest_ops->try_set(cpu, &ctl_snap_cpus[cpu], ctl_snap_why[cpu], sizeof ctl_snap_why[cpu]);
     } else {
         ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
     }
@@ -954,15 +958,19 @@ static int ctl_snap_cpu_all(int op)
 }
 /* After a load's check pass put each CPU's state in ctl_snap_cpus and
  * before anything changes: what the host can be asked without a change
- * (the Hyper-V enlightenments' state, format 6) is asked on each CPU, so
- * a state the host would refuse changes nothing. 1 = nothing against it
- * (or nothing to ask). */
+ * (the Hyper-V enlightenments' state, format 6) is asked on each CPU, and
+ * the state of a hypervisor that ran in the guest (format 7) is tried on
+ * each CPU and the CPU put back, so a state the host refuses changes
+ * nothing. 1 = nothing against it (or nothing to ask). */
 static int ctl_snap_try(char *err, size_t errn)
 {
-    int n = g_ncpu < 64 ? g_ncpu : 64, need = 0;
-    for (int i = 0; ctl_snap_cpus && i < n; i++) need |= ctl_snap_cpus[i].hv_n != 0 || ctl_snap_cpus[i].hv_blob_n[0] ||
-                                                        ctl_snap_cpus[i].hv_blob_n[1] || ctl_snap_cpus[i].hv_blob_n[2];
-    if (!need || !snap_hv_ops || !snap_hv_ops->try_cpu) return 1;
+    int n = g_ncpu < 64 ? g_ncpu : 64, need_hv = 0, need_nest = 0;
+    for (int i = 0; ctl_snap_cpus && i < n; i++) {
+        need_hv |= ctl_snap_cpus[i].hv_n != 0 || ctl_snap_cpus[i].hv_blob_n[0] || ctl_snap_cpus[i].hv_blob_n[1] ||
+                   ctl_snap_cpus[i].hv_blob_n[2];
+        need_nest |= ctl_snap_cpus[i].nest_n != 0;
+    }
+    if (!(need_hv && snap_hv_ops && snap_hv_ops->try_cpu) && !(need_nest && snap_nest_ops && snap_nest_ops->try_set)) return 1;
     for (int i = 0; i < n; i++) ctl_snap_why[i][0] = 0;
     if (ctl_snap_cpu_all(5)) return 1;
     const char *why = "a CPU did not answer";
@@ -1025,7 +1033,7 @@ static int ctl_live_check(void *ctx, const char *path, const DsStateLink *l, cha
     int ok = snap_apply_file(&c->sf, 0, ctl_snap_cpus);   /* everything checked: nothing changes if refused */
     UNLOCK();
     if (!ok) snprintf(err, errn, "%s", snap_err);
-    else ok = ctl_snap_try(err, errn);   /* the host's say on the CPUs' Hyper-V state, still before any change */
+    else ok = ctl_snap_try(err, errn);   /* the host's say on the CPUs' Hyper-V or a guest hypervisor's state, still before any change */
     return ok;
 }
 static int ctl_live_apply(void *ctx, char *err, size_t errn)
