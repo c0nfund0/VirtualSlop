@@ -236,6 +236,20 @@ static void test_snap(void)
     EXPECT(!hv_snap_blob_ok(HV_NBLOBS, 16, HVF_ALL));
 }
 
+/* T22-21: the reference time after a load's TSC writes */
+static void test_ref_moved(void)
+{
+    uint64_t fix = 0;
+    EXPECT(!hv_ref_moved(1000000, 1000000, 50, &fix));                  /* stood still */
+    EXPECT(!hv_ref_moved(1000000, 1000050, 50, &fix));                  /* ran on with the host */
+    EXPECT(!hv_ref_moved(1000000, 1000000 + 50 + HV_REF_SLACK, 50, &fix));
+    EXPECT(hv_ref_moved(1000000, 1000000 + 51 + HV_REF_SLACK, 50, &fix) && fix == 1000050);   /* carried ahead by a TSC */
+    EXPECT(hv_ref_moved(1000000, 999999, 50, &fix) && fix == 1000050);  /* went back */
+    EXPECT(hv_ref_moved(1000000, 0, 0, &fix) && fix == 1000000);        /* a fresh partition's 0: the set did not hold */
+    EXPECT(!hv_ref_moved(~0ull - 10, 5, 20, &fix));                     /* across the wrap */
+    EXPECT(!hv_ref_moved(7, 7 + 1000, ~0ull, &fix));                     /* no overflow in the limit */
+}
+
 int main(void)
 {
     test_parse();
@@ -245,6 +259,7 @@ int main(void)
     test_whp();
     test_cpuid();
     test_snap();
+    test_ref_moved();
     if (fails) { printf("test_hyperv: %d failure(s)\n", fails); return 1; }
     printf("test_hyperv: all checks passed\n");
     return 0;

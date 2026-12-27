@@ -786,7 +786,7 @@ static int hyperv_snap_set(const SnapHvPart *p)
     }
     return 1;
 }
-static const SnapHvOps hyperv_snap_ops = { NULL, hyperv_snap_get, hyperv_snap_set, NULL };
+static const SnapHvOps hyperv_snap_ops = { NULL, hyperv_snap_get, hyperv_snap_set, NULL, NULL };
 static void kvm_nest_init(int fd);              /* -nested's snapshots: below, with cpu_state_get() */
 static const SnapNestOps kvm_nest_ops;
 /* This CPU's synthetic MSRs into s (the features' own, HV_SNAP_MSRS'

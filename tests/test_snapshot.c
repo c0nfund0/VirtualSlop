@@ -392,7 +392,15 @@ static int hv_stub_set(const SnapHvPart *p)
     hv_set_before_cpus = stub_cpu[0].hv_n == 0 && stub_cpu[1].hv_n == 0;   /* no CPU's state set yet */
     return 1;
 }
-static const SnapHvOps hv_stub_ops = { hv_stub_can, hv_stub_get, hv_stub_set, NULL };
+/* after_cpus: once per load, after every CPU's state (T22-21: the
+ * reference time is checked again after the TSCs are written) */
+static int hv_after_calls, hv_after_cpus_in;
+static void hv_stub_after(void)
+{
+    hv_after_calls++;
+    hv_after_cpus_in = stub_cpu[0].hv_n != 0 && stub_cpu[1].hv_n != 0;
+}
+static const SnapHvOps hv_stub_ops = { hv_stub_can, hv_stub_get, hv_stub_set, NULL, hv_stub_after };
 static uint32_t snap_fmt_of(const SnapBuf *b) { return (uint32_t)b->p[4] | (uint32_t)b->p[5] << 8 | (uint32_t)b->p[6] << 16 | (uint32_t)b->p[7] << 24; }
 static void hv_cpu_fill(struct CpuState *c, int i)
 {
@@ -427,7 +435,7 @@ static int hv_t_try(int cpu, const struct CpuState *s, char *why, size_t n)
     }
     return 1;
 }
-static const SnapHvOps hv_try_ops = { hv_stub_can, hv_stub_get, hv_stub_set, hv_t_try };
+static const SnapHvOps hv_try_ops = { hv_stub_can, hv_stub_get, hv_stub_set, hv_t_try, hv_stub_after };
 static void test_hyperv_load_try(void)
 {
     int saved_ncpu = g_ncpu;
@@ -460,6 +468,7 @@ static void test_hyperv_load_try(void)
           "each CPU was asked; CPUs and RAM unchanged, not crashed (%d calls)", hv_try_calls);
     hv_try_refuse = 0;
     stub_cpu_set_fail = 1;
+    hv_after_calls = 0;
     CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && !strncmp(msg, "snapshot load: CPU 1 refused its state: stub refusal of CPU 1", 61)
           && strstr(msg, "partly loaded and stopped") && strstr(msg, "the snapshot file is unchanged") && vm_crashed,
           "a CPU refusing partway: stopped, said which and why: %s", msg);
@@ -468,8 +477,11 @@ static void test_hyperv_load_try(void)
     LOCK(); vm_crash_clear(); UNLOCK();   /* what a reset does to the crash (the rest of a reset: not here) */
     ctl_pause_set(1, NULL);
     stub_cpus_pass();
+    CHECK(hv_after_calls == 0, "a load refused partway: no after_cpus (%d)", hv_after_calls);
     CHECK(ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && stub_cpu[0].rip == 0x2000 && stub_cpu[1].rip == 0x2001,
           "after a reset the same file loads: %s", msg);
+    CHECK(hv_after_calls == 1 && hv_after_cpus_in, "through the control port: after_cpus once, after every CPU (%d %d)",
+          hv_after_calls, hv_after_cpus_in);
     ctl_pause_set(0, NULL);
     stub_cpus_pass();
     remove("build/snapshot-test/hvtry.snap");
@@ -505,8 +517,9 @@ static void test_hyperv_snapshots(void)
     CHECK(snap_build(&b) && snap_fmt_of(&b) == 6 && hv_get_calls == 1, "-hyperv: format 6, reference time read once (%s)", snap_err);
     /* load: the reference time first, then the CPUs, each byte for byte */
     memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
-    hv_set_calls = 0;
+    hv_set_calls = 0; hv_after_calls = 0; hv_after_cpus_in = 0;
     CHECK(snap_apply(b.p, b.n), "format 6 loads with the same features (%s)", snap_err);
+    CHECK(hv_after_calls == 1 && hv_after_cpus_in, "after_cpus once, after every CPU's state (%d %d)", hv_after_calls, hv_after_cpus_in);
     CHECK(hv_set_calls == 1 && hv_set_before_cpus && hv_set_got.has_time && hv_set_got.time == 0x1122334455667788ull,
           "the reference time is set once, before any CPU's state (%d %d)", hv_set_calls, hv_set_before_cpus);
     cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);

@@ -220,7 +220,14 @@ typedef struct {
      * it - 1 = nothing against it, 0 = refused (why says what; nothing was
      * changed). NULL: no such check. */
     int (*try_cpu)(int cpu, const struct CpuState *s, char *why, size_t n);
+    /* after_cpus: at load, once every CPU's state is in (their TSCs
+     * written), every CPU parked: the reference time checked once more
+     * and set again if a TSC write moved it (cpu_hyperv.h
+     * hv_ref_moved()). NULL: nothing to do. */
+    void (*after_cpus)(void);
 } SnapHvOps;
+/* snap_hv_ops->after_cpus(), where there is one and -hyperv is on. */
+void snap_hv_after_cpus(void);
 extern const SnapHvOps *snap_hv_ops;
 /* What the platform file gives for snapshots with a hypervisor running in
  * the guest (format 7; vslop_kvm.c, vslop.c set snap_nest_ops at start

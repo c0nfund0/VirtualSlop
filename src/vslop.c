@@ -1825,6 +1825,8 @@ static int ap_lock(ApCpu *a)
     }
     return 1;
 }
+static void whp_hv_first_run(UINT32 vp);   /* after a -hyperv load: below, with the snapshots */
+static void whp_hv_run_log(UINT32 vp);
 static DWORD ap_run(UINT32 vp)
 {
     ApCpu *a = &aps[vp];
@@ -1835,8 +1837,10 @@ static DWORD ap_run(UINT32 vp)
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&a->xc);
+            whp_hv_first_run(vp);   /* after a -hyperv load */
             hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
             xs_run_exit(&a->xc);
+            whp_hv_run_log(vp);
             if (FAILED(hr) || q >= QUICK_RUNS || a->stop || !whp_quick_io(vp, &ex, &a->xc)) break;
         }
         if (FAILED(hr)) { crash("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr); continue; }
@@ -2375,27 +2379,42 @@ static int whp_hv_can(char *why, size_t n)
     snprintf(why, n, "this Windows has no WHvGetVirtualProcessorState for the SynIC and timer state");
     return 0;
 }
-static int whp_hv_part_get(SnapHvPart *p)
+/* VSLOP_DEBUG=hyperv on (the traces below cost a read or two of WHP's). */
+static int whp_hv_dbg(void)
+{
+    static int seen, on;
+    return debug_on("hyperv", &seen, &on);
+}
+/* The partition's reference time (100 ns units). 1 = read. */
+static int whp_ref_read(uint64_t *t, HRESULT *hr)
 {
     WHV_PARTITION_PROPERTY prop;
     UINT32 got = 0;
     memset(&prop, 0, sizeof prop);
-    HRESULT hr = WHvGetPartitionProperty(g_part, WHvPartitionPropertyCodeReferenceTime, &prop, sizeof prop, &got);
-    if (FAILED(hr)) {
+    *hr = WHvGetPartitionProperty(g_part, WHvPartitionPropertyCodeReferenceTime, &prop, sizeof prop, &got);
+    *t = SUCCEEDED(*hr) ? prop.ReferenceTime : 0;
+    return SUCCEEDED(*hr);
+}
+static int whp_hv_part_get(SnapHvPart *p)
+{
+    uint64_t t;
+    HRESULT hr;
+    if (!whp_ref_read(&t, &hr)) {
         fprintf(stderr, "vslop: snapshot: the partition's reference time cannot be read (0x%08lX)\n", (unsigned long)hr);
         return 0;
     }
-    p->plat = SNAP_PLAT_WHP; p->has_time = 1; p->time = prop.ReferenceTime;
+    log_debug("hyperv", "hyperv: snapshot: reference time %llu (100 ns) saved", (unsigned long long)t);
+    p->plat = SNAP_PLAT_WHP; p->has_time = 1; p->time = t;
     return 1;
 }
 /* Set once more with the partition's time suspended if WHP refuses it
- * while the time runs (which the documentation does not say). */
-static int whp_hv_part_set(const SnapHvPart *p)
+ * while the time runs (which the documentation does not say). Every CPU
+ * is parked (not running), as WHvSuspendPartitionTime wants. */
+static HRESULT whp_ref_write(uint64_t t)
 {
-    if (!p->has_time) return 1;
     WHV_PARTITION_PROPERTY prop;
     memset(&prop, 0, sizeof prop);
-    prop.ReferenceTime = p->time;
+    prop.ReferenceTime = t;
     HRESULT hr = WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeReferenceTime, &prop, sizeof prop.ReferenceTime);
     if (FAILED(hr)) {
         WhpPartTime sus = WHP_DYN(WhpPartTime, "WHvSuspendPartitionTime");
@@ -2407,11 +2426,140 @@ static int whp_hv_part_set(const SnapHvPart *p)
             if (SUCCEEDED(hr) && FAILED(hr2)) hr = hr2;
         }
     }
-    if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: the partition's reference time was refused (0x%08lX)\n", (unsigned long)hr);
-    return SUCCEEDED(hr);
+    return hr;
+}
+/* A load's reference time (T22-21). HYV0 sets it before any CPU's state;
+ * then each CPU's TSC is written. Should the hypervisor's reference time
+ * follow a TSC write (cpu_hyperv.h hv_ref_moved()), it is set again: on
+ * each CPU's turn after its TSC and before its timers (whp_hv_set()), and
+ * once more when every CPU is in (whp_hv_after_cpus()). VSLOP_DEBUG=hyperv
+ * logs each read, what was set and what WHP took, and how the reference
+ * time and the TSCs went on from the first run (whp_hv_run_log()).
+ * want/at: written by the server thread before any CPU's turn (the
+ * request's atomic exchange orders it). */
+static struct {
+    uint64_t want, at;          /* the snapshot's time; host_ns() when it was set */
+    volatile LONG armed;        /* a load set it: checks and the first-run log pending */
+    volatile LONG run_log[64];  /* per CPU: 2 = log at the first exit, 1 = at the first a second later */
+    uint64_t run_ref, run_ns;   /* at the first CPU's first run */
+    uint64_t run_tsc[64];
+} whp_ref;
+static int whp_hv_part_set(const SnapHvPart *p)
+{
+    if (!p->has_time) return 1;
+    uint64_t was = 0, now = 0;
+    HRESULT hr0, hr1;
+    int had = whp_ref_read(&was, &hr0);
+    HRESULT hr = whp_ref_write(p->time);
+    int got = whp_ref_read(&now, &hr1);
+    log_debug("hyperv", "hyperv: snapshot: reference time %s%llu -> %llu: %s (0x%08lX), reads %s%llu", had ? "" : "(unreadable) ",
+              (unsigned long long)was, (unsigned long long)p->time, SUCCEEDED(hr) ? "taken" : "refused", (unsigned long)hr,
+              got ? "" : "(unreadable) ", (unsigned long long)now);
+    if (FAILED(hr)) {
+        fprintf(stderr, "vslop: snapshot: the partition's reference time was refused (0x%08lX)\n", (unsigned long)hr);
+        return 0;
+    }
+    whp_ref.want = p->time;
+    whp_ref.at = host_ns();
+    InterlockedExchange(&whp_ref.armed, 1);
+    return 1;
+}
+/* The reference time against the one the load set, and set again if it
+ * moved (hv_ref_moved()). when, cpu: for the log. No CPU running. */
+static void whp_hv_ref_fix(const char *when, int cpu)
+{
+    if (!whp_ref.armed) return;
+    uint64_t now, fix = 0, el = (host_ns() - whp_ref.at) / 100;
+    HRESULT hr;
+    if (!whp_ref_read(&now, &hr)) {
+        log_debug("hyperv", "hyperv: snapshot: %s %d: the reference time cannot be read (0x%08lX)", when, cpu, (unsigned long)hr);
+        return;
+    }
+    if (!hv_ref_moved(whp_ref.want, now, el, &fix)) {
+        log_debug("hyperv", "hyperv: snapshot: %s %d: reference time %llu, %+lld since the load set it (host +%llu): kept",
+                  when, cpu, (unsigned long long)now, (long long)(now - whp_ref.want), (unsigned long long)el);
+        return;
+    }
+    hr = whp_ref_write(fix);
+    uint64_t after = 0;
+    HRESULT hr1;
+    int got = whp_ref_read(&after, &hr1);
+    vlog(LOG_NOTE, "snapshot: %s %d: the Hyper-V reference time had moved %+lld (100 ns) since the load set it; set again: "
+                   "%s (0x%08lX), now %s%llu", when, cpu, (long long)(now - whp_ref.want), SUCCEEDED(hr) ? "taken" : "refused",
+         (unsigned long)hr, got ? "" : "(unreadable) ", (unsigned long long)after);
+}
+/* Each CPU's TSC and the reference TSC page's registers, for the log. */
+#define WHP_REG_REF_TSC_SEQ ((WHV_REGISTER_NAME)0x0000501A)   /* WHvRegisterReferenceTscSequence */
+static void whp_hv_time_log(const char *when)
+{
+    uint64_t r = 0;
+    HRESULT hr;
+    int got = whp_ref_read(&r, &hr);
+    for (int i = 0; i < g_ncpu && i < 64; i++) {
+        WHV_REGISTER_NAME n[3] = { WHvX64RegisterTsc, WHP_REG_REF_TSC, WHP_REG_REF_TSC_SEQ };
+        WHV_REGISTER_VALUE v[3];
+        HRESULT h[3];
+        memset(v, 0, sizeof v);
+        for (int k = 0; k < 3; k++) h[k] = WHvGetVirtualProcessorRegisters(g_part, (UINT32)i, &n[k], 1, &v[k]);
+        log_debug("hyperv", "hyperv: %s: CPU %d: TSC %llu (0x%08lX), reference time %llu (0x%08lX), MSR 40000021 %016llX, "
+                  "TSC page sequence %llu (0x%08lX)", when, i, (unsigned long long)v[0].Reg64, (unsigned long)h[0],
+                  got ? (unsigned long long)r : 0ull, (unsigned long)hr, (unsigned long long)v[1].Reg64,
+                  (unsigned long long)v[2].Reg64, (unsigned long)h[2]);
+    }
+}
+static void whp_hv_after_cpus(void)
+{
+    whp_hv_ref_fix("after every CPU's state, CPU", 0);
+    if (whp_hv_dbg()) whp_hv_time_log("snapshot: loaded");
+}
+/* The first run after a load (before WHvRunVirtualProcessor, on the
+ * CPU's thread; the reference time only read: another CPU may run). Then
+ * whp_hv_run_log() after a run: at each CPU's first exit and its first a
+ * second later, how far the reference time, its TSC and the host went -
+ * a reference time that stands, goes back, or runs at another rate than
+ * the host says which (VSLOP_DEBUG=hyperv). */
+static void whp_hv_first_run(UINT32 vp)
+{
+    if (!whp_ref.armed || !InterlockedExchange(&whp_ref.armed, 0)) return;
+    uint64_t r;
+    HRESULT hr;
+    if (!whp_ref_read(&r, &hr)) r = 0;
+    log_debug("hyperv", "hyperv: snapshot: first run (CPU %u): reference time %llu, %+lld since the load set it, host +%llu",
+              (unsigned)vp, (unsigned long long)r, (long long)(r - whp_ref.want),
+              (unsigned long long)((host_ns() - whp_ref.at) / 100));
+    if (!whp_hv_dbg()) return;
+    whp_ref.run_ref = r;
+    whp_ref.run_ns = host_ns();
+    for (int i = 0; i < g_ncpu && i < 64; i++) {
+        WHV_REGISTER_NAME n = WHvX64RegisterTsc;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        WHvGetVirtualProcessorRegisters(g_part, (UINT32)i, &n, 1, &v);
+        whp_ref.run_tsc[i] = v.Reg64;
+        InterlockedExchange(&whp_ref.run_log[i], 2);
+    }
+}
+static void whp_hv_run_log(UINT32 vp)
+{
+    if (vp >= 64 || !whp_ref.run_log[vp]) return;
+    uint64_t ns = host_ns() - whp_ref.run_ns;
+    LONG k = whp_ref.run_log[vp];
+    if (k == 1 && ns < 1000000000ull) return;
+    InterlockedExchange(&whp_ref.run_log[vp], k - 1);
+    uint64_t r = 0;
+    HRESULT hr;
+    whp_ref_read(&r, &hr);
+    WHV_REGISTER_NAME n = WHvX64RegisterTsc;
+    WHV_REGISTER_VALUE v;
+    memset(&v, 0, sizeof v);
+    WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v);
+    log_debug("hyperv", "hyperv: snapshot: CPU %u %s: since the first run the reference time %+lld (100 ns), the TSC %+lld, "
+              "the host %+lld ns; reference time %llu, TSC %llu", (unsigned)vp, k == 2 ? "first exit" : "a second on",
+              (long long)(r - whp_ref.run_ref), (long long)(v.Reg64 - whp_ref.run_tsc[vp]), (long long)ns,
+              (unsigned long long)r, (unsigned long long)v.Reg64);
 }
 static int whp_hv_try(int cpu, const struct CpuState *s, char *why, size_t n);
-static const SnapHvOps whp_hv_ops = { whp_hv_can, whp_hv_part_get, whp_hv_part_set, whp_hv_try };
+static const SnapHvOps whp_hv_ops = { whp_hv_can, whp_hv_part_get, whp_hv_part_set, whp_hv_try, whp_hv_after_cpus };
 static void whp_hv_snap_on(void) { snap_hv_ops = &whp_hv_ops; }
 /* This CPU's synthetic registers and blocks into s. A page the guest has
  * not switched on may have no state to read: left out then. */
@@ -2575,6 +2723,7 @@ static int whp_hv_set(int cpu, const struct CpuState *s)
         if (cpu != 0 && whp_hv_part_msr(HV_SNAP_MSRS[i].idx)) continue;
         if (!whp_hv_reg_set(cpu, HV_SNAP_MSRS[i].idx, n, val)) return 0;
     }
+    whp_hv_ref_fix("before the timers of CPU", cpu);   /* after this CPU's TSC (whp_snap_set()) */
     WhpSetVpState st = WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState");
     for (int k = 0; k < HV_NBLOBS; k++) {   /* HV_BLOB_TIMERS is the last */
         if (!s->hv_blob_n[k]) continue;
@@ -3142,8 +3291,10 @@ static DWORD vcpu_run(void)
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&xc0);
+            whp_hv_first_run(0);   /* after a -hyperv load */
             hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
             xs_run_exit(&xc0);
+            whp_hv_run_log(0);
             if (FAILED(hr) || q >= QUICK_RUNS || g_quit || intr_dbg > 0 || !whp_quick_io(0, &ex, &xc0)) break;
         }
         uint64_t xe = xs_start();
