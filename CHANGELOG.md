@@ -87,9 +87,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   fence answered, the answers held, and an interrupt waiting behind a
   masked MSI-X vector. With no scanout while the driver runs it says the
   screen is black, as it is (it said the VGA was on screen).
-- Linux: virtio-blk and virtio-net queue notifies are doorbells by default
-  (KVM ioeventfd): the guest's write no longer stops its CPU, and vslop's doorbell thread keeps looking for the next notify for
-  50 us before it sleeps. Under KVM (nested) a 4 KB read at queue depth
+- Linux: virtio-blk queue notifies are doorbells by default (KVM
+  ioeventfd): the guest's write no longer stops its CPU, and vslop's
+  doorbell thread keeps looking for the next notify for 50 us before it
+  sleeps. virtio-net's are not (only with `VSLOP_DEBUG=doorbells`): with
+  them a download through the NAT stalled. Under KVM (nested) a 4 KB read at queue depth
   1 went from 11.3 to 7.0 us (88k to 143k IOPS) and one notify write from
   10.3 to 6.9 us. `VSLOP_DEBUG=dboff` turns them off, the control port's
   `stat` counts them, doorbells against exits (docs/USAGE.md "Doorbells").

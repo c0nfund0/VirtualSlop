@@ -1929,3 +1929,9 @@ tests on a tmpfs image): 4 KB read at QD1 11.3 -> 7.0 us, one notify write
 and net_doorbell rows were ordinary exits. The control port's `stat` says how
 many are armed and counts doorbells against exits (`VSLOP_DEBUG=dbcount`
 logs them).
+virtio-net's default doorbell taken back (2026-12-28, the 0.6.5 pull
+request): with it `NET_MODEL=virtio tests/test_net.sh` failed every
+boot in 3 of 4 runs on KVM (Linux's virtio_net stalled in the 16 MB
+HTTP download; the sanitizers job in CI too), with it off or on
+bootstrap none; a kick() of CPU 0 after each transmit batch did not
+cure it. Open: why the NAT stalls with transmit on the doorbell thread.
