@@ -846,8 +846,10 @@ sends every port and device memory access through the hypervisor's
 emulator, as vslop 0.6 did; `VSLOP_DEBUG=noquickio` turns off only the
 quick ports, `VSLOP_DEBUG=noalign2m` (Windows) allocates guest RAM in
 normal pages without the 2 MB alignment, as before.
-**Doorbells.** virtio-blk's and virtio-net's queue notifies are
-doorbells: the hypervisor takes the guest's write without an exit to
+**Doorbells.** On Linux, virtio-blk's and virtio-net's queue notifies are
+doorbells (on Windows only with `VSLOP_DEBUG=doorbells`: there the
+doorbell thread woke too slowly, 152.5 us for a 4 KB read at queue depth 1
+against 9.4 us through the exit, 2026-12-27): the hypervisor takes the guest's write without an exit to
 vslop, and vslop's doorbell thread runs the queue (it keeps looking for
 the next one for 50 us before it sleeps, so a request at queue depth 1
 does not wait for it to wake). `VSLOP_DEBUG=doorbells` makes every

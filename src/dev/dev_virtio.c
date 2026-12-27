@@ -482,7 +482,17 @@ static int vio_doorbell_on(const VirtioDev *v)
 {
     static int seen, on, seen_no, no;
     if (debug_on("dboff", &seen_no, &no)) return 0;
-    return v->doorbell || debug_on("doorbells", &seen, &on);
+    if (debug_on("doorbells", &seen, &on)) return 1;
+#ifdef _WIN32
+    /* WHP: off unless asked. On the owner's Windows (2026-12-27, vslbench64)
+     * the doorbell thread woke too slowly: a 4 KB virtio-blk read at queue
+     * depth 1 took 152.5 us against 9.4 through the exit (6.6k IOPS against
+     * 106k), sequential reads 5.8 against 10.3 GB/s. */
+    (void)v;
+    return 0;
+#else
+    return v->doorbell;
+#endif
 }
 void virtio_register(VirtioDev *v)
 {
