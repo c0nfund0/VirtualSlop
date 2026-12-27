@@ -27,6 +27,7 @@
 #include <shellapi.h>   /* DragAcceptFiles, ShellExecuteW: the guest agent's files */
 #include <WinHvPlatform.h>
 #include <WinHvEmulation.h>
+#include <intrin.h>     /* __rdtsc: snapshots' TSCs (core/tsc_sync.h) */
 #ifdef _MSC_VER
 #pragma comment(lib, "WinHvPlatform.lib")
 #pragma comment(lib, "WinHvEmulation.lib")
@@ -51,6 +52,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/cpu_prio.h"     /* -priority */
 #include "core/mmio_insn.h"     /* the device-access fast path */
 #include "core/exit_stats.h"    /* VSLOP_DEBUG=exits */
+#include "core/tsc_sync.h"      /* snapshots: every CPU's TSC as of one moment */
 #include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
@@ -981,8 +983,11 @@ static void ap_stop(int i);
  * a Windows that refuses that gets the plain mapping and a clock-paced
  * window. hv_map_lock: the timer thread queries the dirty pages, so the
  * mappings and g_part change only under it (exclusive), and the query
- * holds it too. Never held while waiting for anything else. */
-static struct { void *host; uint64_t gpa, size; int dirty; } hv_maps[4];
+ * holds it too. Never held while waiting for anything else. A read-only
+ * mapping (HV_MAP_READONLY, dev_fw.h's flash) is mapped with the read flag
+ * alone and no tracking: the guest's writes to it come back as memory
+ * access exits, to the bus, as for unmapped device memory. */
+static struct { void *host; uint64_t gpa, size; int dirty, ro; } hv_maps[4];
 static CRITICAL_SECTION hv_map_lock;   /* initialised in main(), with g_lock */
 static int hv_dirty_off;   /* tracking refused once: not asked for again */
 static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
@@ -990,6 +995,14 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
     const WHV_MAP_GPA_RANGE_FLAGS rwx = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute;
     HRESULT hr;
     hv_maps[id].dirty = 0;
+    if (hv_maps[id].ro) {
+        hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size, WHvMapGpaRangeFlagRead);
+        if (SUCCEEDED(hr)) return 1;
+        fprintf(stderr, "vslop: cannot map device memory read-only at 0x%llX: 0x%08lX\n",
+                (unsigned long long)hv_maps[id].gpa, (unsigned long)hr);
+        hv_maps[id].size = 0;
+        return 0;
+    }
     if (!hv_dirty_off) {
         hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size,
                             rwx | WHvMapGpaRangeFlagTrackDirtyPages);
@@ -1007,9 +1020,12 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
 }
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
+    int ro = (id & HV_MAP_READONLY) != 0;
+    id &= ~HV_MAP_READONLY;
+    if (id < 0 || id >= 4) return 0;
     EnterCriticalSection(&hv_map_lock);
     if (g_part && hv_maps[id].size) WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
-    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].dirty = 0;
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].dirty = 0; hv_maps[id].ro = ro;
     int ok = 1;
     if (g_part && size) ok = hv_map_apply(g_part, id);
     LeaveCriticalSection(&hv_map_lock);
@@ -1680,7 +1696,15 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
  * lock, through the same port and memory paths as CPU 0. The
  * hypervisor's local APIC keeps it suspended until the guest's INIT and
  * startup IPIs (StartupSuspend, set in vm_create). */
-typedef struct { HANDLE th; volatile LONG stop; XsCpu xc; } ApCpu;
+/* where: what the CPU's thread is doing (AP_*), since host_ns() `since`;
+ * the last exit's reason and address; exits counted for the control port's
+ * "stat" (it shows every CPU, 0.6.5: a guest that froze with CPU 0 idle
+ * left the other CPU unseen). Written by the CPU's own thread only. */
+enum { AP_GUEST, AP_LOCK, AP_HANDLER, AP_CONTROL, AP_HALT };
+typedef struct {
+    HANDLE th; volatile LONG stop; XsCpu xc;
+    volatile LONG where, reason, exits; volatile LONG64 since, gpa, rip;
+} ApCpu;
 static ApCpu aps[64];
 static HANDLE vcpu0_th;   /* CPU 0's thread (vpcount: its CPU time) */
 
@@ -1822,24 +1846,31 @@ static int ap_lock(ApCpu *a)
     }
     return 1;
 }
+static void whp_tsc_first_run(UINT32 vp);   /* after a snapshot load */
 static DWORD ap_run(UINT32 vp)
 {
     ApCpu *a = &aps[vp];
     WHV_RUN_VP_EXIT_CONTEXT ex;
+#define AP_AT(w) (a->where = (w), a->since = (LONG64)host_ns())
     while (!a->stop && !g_quit) {
+        AP_AT(AP_CONTROL);
         ctl_ap_point((int)vp, &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&a->xc);
+            AP_AT(AP_GUEST);
+            whp_tsc_first_run(vp);   /* after a load */
             hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
+            a->reason = (LONG)ex.ExitReason; a->exits++; a->rip = (LONG64)ex.VpContext.Rip;
+            if (ex.ExitReason == WHvRunVpExitReasonMemoryAccess) a->gpa = (LONG64)ex.MemoryAccess.Gpa;
             xs_run_exit(&a->xc);
             if (FAILED(hr) || q >= QUICK_RUNS || a->stop || !whp_quick_io(vp, &ex, &a->xc)) break;
         }
         if (FAILED(hr)) { crash("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr); continue; }
         if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[vp].inj = -1;   /* a give-back took */
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
-        if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { Sleep(1); continue; }   /* see WHP_VERIFY.md */
+        if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { AP_AT(AP_HALT); Sleep(1); continue; }   /* see WHP_VERIFY.md */
         /* SECURITY.md SEC-009: reset, don't exit the process - see the KVM
          * side (src/vslop_kvm.c) for the full reasoning. CPU 0's loop
          * already resets on g_reset; this thread just stops touching its
@@ -1847,7 +1878,9 @@ static DWORD ap_run(UINT32 vp)
          * a->stop/g_quit. */
         if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) { InterlockedExchange(&g_reset, 1); break; }
         uint64_t xe = xs_start();
+        AP_AT(AP_LOCK);
         if (!ap_lock(a)) break;
+        AP_AT(AP_HANDLER);
         xs_add(XS_LOCK, xe);
         xe = xs_handler_begin();
         if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
@@ -2093,6 +2126,29 @@ void ctl_plat_stat(CtlOut *o)
               st_c.io, st_c.port, st_c.mmio, (unsigned long long)st_c.gpa, st_c.cpuid, st_c.halt, st_c.win, st_c.cancel,
               st_c.eoi, st_c.other);
     memset(&st_c, 0, sizeof st_c);
+    /* the other CPUs: where each thread is (a CPU stuck in vslop shows
+     * here), and the registers if the hypervisor gives them while it runs */
+    static const char *const wn[] = { "in the guest", "waiting for the device lock", "in an exit handler",
+                                      "at the control point (paused?)", "halted (sleeping 1 ms)" };
+    uint64_t now = host_ns();
+    for (int i = 1; i < g_ncpu && i < 64 && g_part; i++) {
+        ApCpu *a = &aps[i];
+        LONG w = a->where, n = InterlockedExchange(&a->exits, 0);
+        uint64_t since = (uint64_t)a->since;
+        co_printf(o, "cpu %d: %s for %llu ms; %ld exits since the last stat, the last reason 0x%lX rip %llX gpa %llX\n", i,
+                  w >= 0 && w < (LONG)(sizeof wn / sizeof wn[0]) ? wn[w] : "?",
+                  (unsigned long long)(since && now > since ? (now - since) / 1000000 : 0), (long)n, (long)a->reason,
+                  (unsigned long long)a->rip, (unsigned long long)a->gpa);
+        WHV_REGISTER_NAME rn[6] = { WHvX64RegisterRip, WHvX64RegisterRflags, WHvX64RegisterCr3, WHvX64RegisterCs,
+                                    WHvRegisterInternalActivityState, WHvX64RegisterRsp };
+        WHV_REGISTER_VALUE rv[6];
+        memset(rv, 0, sizeof rv);
+        HRESULT hr = WHvGetVirtualProcessorRegisters(g_part, (UINT32)i, rn, 6, rv);
+        if (FAILED(hr)) { co_printf(o, "      registers: not while it runs (0x%08lX)\n", (unsigned long)hr); continue; }
+        co_printf(o, "      rip %04X:%llX if=%d halted %d rsp %llX cr3 %llX\n", rv[3].Segment.Selector,
+                  (unsigned long long)rv[0].Reg64, (int)((rv[1].Reg64 >> 9) & 1), (int)rv[4].InternalActivity.HaltSuspend,
+                  (unsigned long long)rv[5].Reg64, (unsigned long long)rv[2].Reg64);
+    }
 }
 void ctl_plat_kick(int all)
 {
@@ -2305,6 +2361,28 @@ static FARPROC whp_proc(const char *name)
 static const WHV_REGISTER_NAME whp_ev_names[5] = {
     WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
     WHvX64RegisterDeliverabilityNotifications, WHvRegisterInternalActivityState };
+/* A snapshot's moment (control.h ctl_plat_snap_cpus(), control.c
+ * ctl_snap_moment()): the CPUs take their turns one after another, on
+ * their own threads, while the guest's TSCs go on counting - each CPU's
+ * TSC read or written at its own moment left them apart (0.6.5: after a
+ * load, a 4-CPU Linux guest saw "CPUs 2 ahead of CPU 3" and dropped the
+ * TSC as its clock). Each CPU's value is moved by the host TSC ticks
+ * between the moment and its turn (core/tsc_sync.h): a save keeps every
+ * TSC as of the moment, a load makes every TSC stand as of it. The moment
+ * is the devices' too (snap_now_ns): a save builds them as of it, a load
+ * takes it before any device section is applied and sets them as of it,
+ * so the PM timer, PIT and RTC agree with the TSCs however long the
+ * sections take. Not WHvSuspendPartitionTime: suspended across a load,
+ * the TSCs would go on from the resume, behind the devices' clocks.
+ * whp_tsc_ref: the host TSC at the moment; set by the server thread
+ * before any CPU's turn (the request's atomic exchange orders it). */
+static volatile LONG64 whp_tsc_ref;
+void ctl_plat_snap_cpus(int begin, int load)
+{
+    (void)load;
+    uint64_t h = begin ? __rdtsc() : 0;
+    InterlockedExchange64(&whp_tsc_ref, (LONG64)(h ? h : !begin ? 0 : 1));   /* 0 = no batch (tsc_sync.h) */
+}
 static int whp_snap_get(int cpu, struct CpuState *s)
 {
     UINT32 vp = (UINT32)cpu;
@@ -2314,8 +2392,11 @@ static int whp_snap_get(int cpu, struct CpuState *s)
         WHV_REGISTER_NAME n;
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
-        if (whp_msr_name(SNAP_MSRS[i], &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+        if (whp_msr_name(SNAP_MSRS[i], &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v))) {
+            if (SNAP_MSRS[i] == 0x10)   /* the TSC as of the batch's start */
+                v.Reg64 = tsc_sync_saved(v.Reg64, __rdtsc(), (uint64_t)whp_tsc_ref);
             snap_msr_add(s, SNAP_MSRS[i], v.Reg64);
+        }
     }
     {
         WHV_REGISTER_NAME n = WHvX64RegisterXCr0;
@@ -2404,6 +2485,35 @@ static int whp_tsc_set(UINT32 vp, uint64_t tsc)
     if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: CPU %u: MSR 00000010 refused (0x%08lX)\n", (unsigned)vp, (unsigned long)hr);
     return SUCCEEDED(hr);
 }
+/* A load's TSC, set again just before the CPU first runs after it. The
+ * owner's 4-CPU Linux guest on WHP (0.6.5, no settable TSC offset there,
+ * so the TSC is written) found after a load "CPUs 1-3 ahead of CPU 0" and
+ * its TSC 158 ms behind the ACPI PM timer, though every CPU's value was
+ * written as of one moment. Both fit a TSC that, once written, does not
+ * count until its CPU runs again: the TSCs then stand still from the
+ * load until the resume while the PM timer runs on, and CPU 0, which
+ * starts last (machine_poll() and inject() after the pause, its loop's
+ * work after a load), comes out behind the others. Written again at the
+ * CPU's first entry, as of the load's moment (core/tsc_sync.h), the TSC
+ * is right either way: if it counts all along the second write changes
+ * nothing. VSLOP_DEBUG=snap logs, per CPU, how far the TSC moved since the
+ * load's write against the host's TSC - the evidence which it is. */
+static struct { volatile LONG on; uint64_t saved, ref, w, h; } whp_tsc_pend[64];
+static void whp_tsc_first_run(UINT32 vp)
+{
+    if (vp >= 64 || !whp_tsc_pend[vp].on || !InterlockedExchange(&whp_tsc_pend[vp].on, 0)) return;
+    WHV_REGISTER_NAME nt = WHvX64RegisterTsc;
+    WHV_REGISTER_VALUE now;
+    memset(&now, 0, sizeof now);
+    uint64_t h = __rdtsc();
+    int got = SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now));
+    uint64_t w = tsc_sync_load(whp_tsc_pend[vp].saved, h, whp_tsc_pend[vp].ref);
+    whp_tsc_set(vp, w);
+    if (got)
+        log_debug("snap", "snapshot: CPU %u: TSC since the load's write %+lld ticks, the host's %+lld; set to %+lld of it",
+                  (unsigned)vp, (long long)(now.Reg64 - whp_tsc_pend[vp].w), (long long)(h - whp_tsc_pend[vp].h),
+                  (long long)(w - now.Reg64));
+}
 
 /* After the plain registers: XSAVE, XCR0, APIC_BASE, the local APIC, the
  * other MSRs (TSC first), the event registers, the activity state. */
@@ -2451,7 +2561,16 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
         WHV_REGISTER_NAME n;
         if (s->msr_idx[i] == 0x1B || !whp_msr_name(s->msr_idx[i], &n)) continue;
-        if (s->msr_idx[i] == 0x10) { whp_tsc_set(vp, s->msr_val[i]); continue; }   /* not moving TSC_ADJUST */
+        if (s->msr_idx[i] == 0x10) {   /* not moving TSC_ADJUST; as of the batch's start */
+            uint64_t ref = (uint64_t)whp_tsc_ref, h = __rdtsc(), w = tsc_sync_load(s->msr_val[i], h, ref);
+            whp_tsc_set(vp, w);
+            if (vp < 64) {   /* and again just before this CPU next runs (whp_tsc_first_run()) */
+                whp_tsc_pend[vp].saved = s->msr_val[i]; whp_tsc_pend[vp].ref = ref ? ref : h;
+                whp_tsc_pend[vp].w = w; whp_tsc_pend[vp].h = h;
+                InterlockedExchange(&whp_tsc_pend[vp].on, 1);
+            }
+            continue;
+        }
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
         v.Reg64 = s->msr_val[i];
@@ -2705,6 +2824,7 @@ static DWORD vcpu_run(void)
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&xc0);
+            whp_tsc_first_run(0);   /* after a load */
             hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
             xs_run_exit(&xc0);
             if (FAILED(hr) || q >= QUICK_RUNS || g_quit || intr_dbg > 0 || !whp_quick_io(0, &ex, &xc0)) break;

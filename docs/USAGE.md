@@ -1546,6 +1546,32 @@ another firmware build usually needs a new FILE.
 Snapshots (`snapshot save/load`) hold the store too: a load puts the
 variables back as they were and FILE follows a second later.
 
+**Without `-bios-vars`** (vm.cfg without a `bios-vars` line) the variables
+live in memory for the run only: they survive a guest reboot, but every
+start begins again from the firmware image's own store, so boot entries
+and Secure Boot keys the guest set are gone. The sign: every start shows
+"BdsDxe: loading Boot0002 ... Disk" and "Reset System" (the disk's fallback
+loader making the boot entries again) before the OS's own entry. vslop says
+so when the guest first writes a variable ("UEFI variables are not kept:
+this VM has no -bios-vars store"). vslop-manager gives every new UEFI VM a
+store (since 0.6.5 also with the one-image `OVMF.fd`, the store made from
+the image's own at the first start); for an existing VM tick Settings >
+Security, "Keep UEFI variables" (the details pane says "UEFI variables:
+not kept between starts" while it is off). A FILE that exists but cannot
+be read (open in another program, no permission) is refused at start,
+never replaced by a fresh store. `VSLOP_DEBUG=fwvars` traces it: where the
+store came from, the firmware's first flash reads and writes (its flash
+probe), then every 1024th write, each save to FILE and what was left at
+exit. The boot menu timeout is not one to test with: OVMF writes its own
+`Timeout` at every boot (its default; QEMU's `-boot menu=on,splash-time=`
+sets it there, vslop has no such option), so `efibootmgr -t N` lasts until
+the next boot whatever the store. A boot entry (`efibootmgr -c`) or a
+variable of one's own in `/sys/firmware/efi/efivars` shows the store at
+work. Since 0.6.5 the store is mapped read-only into the guest while the
+firmware reads it (fewer exits); `VSLOP_DEBUG=noromd` turns that off, as
+before, to tell a problem there from others. A save that holds the machine
+for half a second or more is said in the log.
+
 **Windows 11 with Secure Boot.** An installed Windows that so far ran with
 `-bios OVMF.fd` keeps its disk; only the firmware changes. The new store
 has no "Windows Boot Manager" entry, so the first boot goes through the

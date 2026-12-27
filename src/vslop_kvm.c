@@ -76,6 +76,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #include "core/cpu_prio.h"     /* -priority: Windows only */
 #include "core/doorbell.h"     /* queue notifies through ioeventfd */
 #include "core/exit_stats.h"   /* VSLOP_DEBUG=exits */
+#include "core/tsc_sync.h"     /* snapshots: every TSC as of the devices' moment */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
 #include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
@@ -154,6 +155,30 @@ static void crash(const char *fmt, ...)
     ctl_plat_kick(1);
 }
 /* kick(): defined after the doorbells (it wakes CPU 0 only for their thread) */
+/* control.h: a snapshot's moment (control.c ctl_snap_moment()), host_ns().
+ * KVM keeps the CPUs' TSCs together itself - a TSC write within a second
+ * of another CPU's, at the value that one's would have by now, gets the
+ * same offset (the kernel's kvm_synchronize_tsc()) - but each read, and
+ * the first write, is as of its own CPU's turn; a load's moment is before
+ * the devices are set, and every section applied after it, so each TSC is
+ * moved by the time since the moment (core/tsc_sync.h), in the guest's TSC
+ * ticks (KVM_GET_TSC_KHZ): the TSCs stand where the devices' clocks do. */
+static int kioctl(int f, unsigned long req, void *arg);
+static volatile uint64_t kvm_tsc_ref_ns;   /* 0 = no moment; set before any CPU's turn (control.c) */
+void ctl_plat_snap_cpus(int begin, int load)
+{
+    (void)load;
+    uint64_t t = begin ? host_ns() : 0;
+    __atomic_store_n(&kvm_tsc_ref_ns, begin && !t ? 1 : t, __ATOMIC_SEQ_CST);
+}
+/* guest TSC ticks since the moment on CPU fd's TSC, 0 outside one */
+static uint64_t kvm_tsc_since(int fd)
+{
+    uint64_t ref = __atomic_load_n(&kvm_tsc_ref_ns, __ATOMIC_SEQ_CST);
+    if (!ref) return 0;
+    int khz = kioctl(fd, KVM_GET_TSC_KHZ, NULL);
+    return khz > 0 ? tsc_sync_ns_ticks(tsc_sync_since(ref, host_ns()), (uint32_t)khz) : 0;
+}
 
 /* ------------------------------------------------------- host services */
 uint64_t host_ns(void)
@@ -943,12 +968,22 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
 }
 
 /* hv_map_ram(): device memory as RAM slots 8-11, kept here so that
- * vm_create() can put them back in a fresh VM. */
-static struct { void *host; uint64_t gpa, size; } hv_maps[4];
+ * vm_create() can put them back in a fresh VM. A read-only one
+ * (HV_MAP_READONLY) is a KVM_MEM_READONLY slot: the guest's writes to it
+ * come back as KVM_EXIT_MMIO, to the bus. */
+static struct { void *host; uint64_t gpa, size; int ro; } hv_maps[4];
+static int kvm_readonly_mem(void)
+{
+    static int has = -1;
+    int fd = vm_fd >= 0 ? vm_fd : kvm_fd;
+    if (has < 0 && fd >= 0) has = kioctl(fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_READONLY_MEM) > 0;
+    return has > 0;
+}
 static int hv_map_apply(int id, uint64_t size)
 {
     struct kvm_userspace_memory_region m = {
-        .slot = (uint32_t)(8 + id), .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
+        .slot = (uint32_t)(8 + id), .flags = hv_maps[id].ro ? KVM_MEM_READONLY : 0,
+        .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
         .userspace_addr = (uint64_t)(uintptr_t)hv_maps[id].host };
     if (kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &m) == 0) return 1;
     fprintf(stderr, "vslop: cannot map device memory at 0x%llX: %s\n", (unsigned long long)m.guest_phys_addr, strerror(errno));
@@ -956,9 +991,14 @@ static int hv_map_apply(int id, uint64_t size)
 }
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
+    int ro = (id & HV_MAP_READONLY) != 0;
+    id &= ~HV_MAP_READONLY;
+    if (id < 0 || id >= 4) return 0;
     if (vm_fd >= 0 && hv_maps[id].size) hv_map_apply(id, 0);   /* remove the old place */
-    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
-    if (vm_fd < 0 || !size) return 1;
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].ro = ro;
+    if (!size) return 1;
+    if (ro && (vm_fd >= 0 || kvm_fd >= 0) && !kvm_readonly_mem()) { hv_maps[id].size = 0; return 0; }
+    if (vm_fd < 0) return 1;
     if (hv_map_apply(id, size)) return 1;
     hv_maps[id].size = 0;
     return 0;
@@ -1256,7 +1296,8 @@ int cpu_state_get(int cpu, struct CpuState *s)
         struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
         memset(&m, 0, sizeof m);
         m.h.nmsrs = 1; m.e.index = SNAP_MSRS[i];
-        if (kioctl(fd, KVM_GET_MSRS, &m) == 1) snap_msr_add(s, m.e.index, m.e.data);
+        if (kioctl(fd, KVM_GET_MSRS, &m) == 1)
+            snap_msr_add(s, m.e.index, m.e.index == 0x10 ? m.e.data - kvm_tsc_since(fd) : m.e.data);   /* as of the moment */
     }
     struct kvm_xsave *x = (struct kvm_xsave *)malloc(sizeof *x);
     if (!x) return 0;
@@ -1347,6 +1388,7 @@ int cpu_state_set(int cpu, const struct CpuState *s)
             struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
             memset(&m, 0, sizeof m);
             m.h.nmsrs = 1; m.e.index = s->msr_idx[i]; m.e.data = s->msr_val[i];
+            if (m.e.index == 0x10) m.e.data += kvm_tsc_since(fd);   /* to stand as of the moment */
             if (kioctl(fd, KVM_SET_MSRS, &m) != 1)
                 fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused MSR %08x\n", cpu, s->msr_idx[i]);
         }

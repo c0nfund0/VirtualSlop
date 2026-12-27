@@ -655,6 +655,10 @@ static void ui_details_paint(HDC dc, RECT rc)
     snprintf(line, sizeof line, "%d", vm->cpus ? vm->cpus : 1);
     ui_row(dc, &r, &y, lw, "CPUs", line);
     ui_row(dc, &r, &y, lw, "Firmware", vm->bios[0] ? "UEFI" : "Built-in BIOS");
+    if (vm->bios[0]) {   /* 0.6.5: a UEFI VM without a store forgets its boot entries at every start */
+        const char *bv = mgr_other_get(vm, "bios-vars");
+        ui_row(dc, &r, &y, lw, "UEFI variables", bv && *bv ? ui_base(bv) : MGR_VARS_OFF_NOTE);
+    }
     { char tb[MGR_PATH]; const char *tf = mgr_tpm_file(vm, tb, sizeof tb); ui_row(dc, &r, &y, lw, "TPM 2.0", tf ? ui_base(tf) : "none"); }
     if (run >= 0 && g_run[run].clock[0]) ui_row(dc, &r, &y, lw, "Guest clock", g_run[run].clock);   /* mgr_agent_clock() */
     if (y < r.bottom) {
@@ -793,7 +797,7 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_NICS, PG_NETWORK }, { IDC_NIC_ADD, PG_NETWORK }, { IDC_NIC_EDIT, PG_NETWORK }, { IDC_NIC_REMOVE, PG_NETWORK },
     { IDC_SHARELIST, PG_SHARE }, { IDC_SHARE_ADD, PG_SHARE }, { IDC_SHARE_EDIT, PG_SHARE }, { IDC_SHARE_REMOVE, PG_SHARE },
     { IDC_AUDIO, PG_SOUND },
-    { IDC_TPM, PG_SECURITY }, { IDC_TPMFILE, PG_SECURITY }, { IDC_TPMPROTECT, PG_SECURITY }, { IDC_BIOSVARS, PG_SECURITY }, { IDC_BIOSVARS_BROWSE, PG_SECURITY },
+    { IDC_TPM, PG_SECURITY }, { IDC_TPMFILE, PG_SECURITY }, { IDC_TPMPROTECT, PG_SECURITY }, { IDC_KEEPVARS, PG_SECURITY }, { IDC_BIOSVARS, PG_SECURITY }, { IDC_BIOSVARS_BROWSE, PG_SECURITY },
     { IDC_VNC, PG_REMOTE }, { IDC_VNC_PORT, PG_REMOTE }, { IDC_VNC_ALL, PG_REMOTE }, { IDC_VNC_PW, PG_REMOTE },
     { IDC_VNC_PW_BROWSE, PG_REMOTE }, { IDC_CONTROL, PG_REMOTE }, { IDC_CTL_PORT, PG_REMOTE }, { IDC_CTL_TOKEN, PG_REMOTE },
     { IDC_CTL_NEW, PG_REMOTE },

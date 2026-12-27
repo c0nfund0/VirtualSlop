@@ -35,8 +35,9 @@
 /* src/plat.h's lock: none (no threads here), unless the test brings a real
  * one (tests/test_control_net.c, STUB_OWN_LOCK). */
 #ifndef STUB_OWN_LOCK
+static void (*stub_on_unlock)(void);   /* the test's: work that takes time in the machine (tests/test_snapshot.c) */
 void plat_lock(void) { }
-void plat_unlock(void) { }
+void plat_unlock(void) { if (stub_on_unlock) stub_on_unlock(); }
 #endif
 const int snap_plat_here = SNAP_PLAT_NONE;
 /* -share (dev_virtiofs.c): the test links src/host/host_fs_posix.c (or
@@ -205,8 +206,10 @@ int gdb_plat_caps(void) { return stub_caps; }
 /* src/core/vslop_core.h's contract (src/core/vslop_snap.c, Stage V): a plain array,
  * same pattern as stub_gr[] above - no real vCPU here to marshal to/from. */
 static struct CpuState stub_cpu[64];
+#ifndef STUB_OWN_CPU_STATE   /* tests/test_snapshot.c: CPUs with TSCs */
 int cpu_state_get(int cpu, struct CpuState *s) { *s = stub_cpu[cpu]; return 1; }
 int cpu_state_set(int cpu, const struct CpuState *s) { stub_cpu[cpu] = *s; return 1; }
+#endif
 /* CPU i once: its stopping point, then, if let through with a debugger
  * attached, a little of the guest. */
 static void stub_cpu_pass(int i)
@@ -246,6 +249,9 @@ int ctl_plat_regs(CtlRegs *r)
     return 1;
 }
 void ctl_plat_stat(CtlOut *o) { co_printf(o, "cpu 0: stub\n"); }
+#ifndef STUB_OWN_CPU_STATE
+void ctl_plat_snap_cpus(int begin, int load) { (void)begin; (void)load; }
+#endif
 void ctl_plat_kick(int all)
 {
     (void)all;

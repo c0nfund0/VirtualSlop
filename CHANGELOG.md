@@ -59,6 +59,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Windows keeps them off unless `VSLOP_DEBUG=doorbells` (WHP doorbell
   events work, but the thread woke too slowly there: a 4 KB read at queue
   depth 1 took 152.5 us against 9.4 us through the exit).
+- UEFI boots start faster: the firmware's variable store (the flash chip
+  under `-bios-vars`, and a firmware image's own store) is now mapped into
+  the guest read-only while the chip is in its normal read mode, as QEMU
+  does, so the firmware reads it without a VM exit per read. Writes still
+  go through the flash commands; while a command is under way the store
+  is unmapped and reads give the chip's status again. On the Linux
+  development machine (KVM), vslop's bundled OVMF went from 3.3 s and
+  418,000 exits to 0.8 s and about 92,000 exits before its first console
+  line (device-memory exits in the first 5 s: 368,000 before, 40,000
+  after). Snapshots, resets,
+  `-bios-vars` saving and Secure Boot variables behave as before; where
+  the hypervisor cannot map read-only, vslop says so once and reads exit
+  as before.
 
 ### Fixed
 - An option vslop does not know no longer just prints the long help:
@@ -85,6 +98,47 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - Linux: a device that leaves work for CPU 0's poll from vslop's doorbell
   thread (virtio-net's transmit, virtio-rng) now wakes CPU 0; it waited
   for CPU 0's timer before, which stalled a network connection.
+- After a snapshot load a Linux guest with several CPUs could mark its
+  TSC unstable ("clocksource: timekeeping watchdog ... skewed ... acpi_pm",
+  CPUs ahead of each other) and fall back to a slower clock. On Windows
+  each CPU's TSC was read and set at its own moment while the others ran
+  on, leaving them apart; every CPU's TSC is now taken as of one moment.
+  The ACPI PM timer, PIT and CMOS clock are saved and loaded as of that
+  moment too: a save took them later (after a live snapshot's disk work),
+  and a load set them before applying the other devices while the TSCs
+  were set only afterwards, so after a load they stood ahead of the TSC
+  (158 ms in the owner's test). On Windows, where the TSC is written
+  (no settable TSC offset), each CPU's TSC is written again just before
+  it first runs after the load: a written TSC that waits for its CPU to
+  run would stand still until the resume, and CPU 0, which starts last,
+  came out behind the others ("CPUs 1-3 ahead of CPU 0").
+- UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
+  the Preferences default) kept no UEFI variables from one start to the
+  next: their vm.cfg had no `bios-vars`, so every start began from the
+  image's own store - boot entries the guest made were lost, and the disk's
+  fallback loader made the boot entries again and reset the guest at
+  every start (the "boots twice"). New VMs now get their own store
+  (`bios-vars = OVMF_VARS.fd`, made from the image's store at the first
+  start), as with the split firmware. Existing VMs are not changed:
+  Settings > Security has "Keep UEFI variables" (off for such a VM), the
+  details pane says "UEFI variables: not kept between starts", and vslop
+  says so in its log when the guest first writes a variable without a
+  store. A `-bios-vars` file that exists but cannot be read is refused at
+  start instead of being replaced by a fresh store from the template.
+  `VSLOP_DEBUG=fwvars` traces the store: where it came from, the
+  firmware's flash accesses, each save. (`efibootmgr -t` is no test of
+  this: OVMF writes its own boot timeout at every boot.)
+- IDE and AHCI disks now keep the guest's writes safe when the host
+  loses power or crashes. They said they had no write cache, so guests
+  took every finished write as being on the disk while it was still in
+  the host's cache, and FLUSH CACHE (EXT) answered at once without
+  flushing. Now they say they have a write cache, so guests send
+  flushes, and a flush reaches the host's drive (FlushFileBuffers on
+  Windows, fdatasync on Linux) before it is answered. SET FEATURES 82h
+  (the cache off, as Windows' "Enable write caching on the device" or
+  `hdparm -W0`) flushes every write, and an NCQ write with FUA is
+  flushed. A failed host flush is the guest's disk error. NVMe and
+  virtio-blk already flushed.
 
 ## [0.6.4] - 2026-12-27
 

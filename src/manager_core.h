@@ -1710,6 +1710,10 @@ static int mgr_grants_parse(const char *b, size_t n, MgrGrant *g, int max, char 
  * share, usb-device, usbdev): the first KEY=VALUE of a command replaces
  * every line of that key, each further one in the same command adds one,
  * so "net=user net=user,model=e1000e" gives two cards. */
+/* A UEFI VM's own variable store in its folder (vm.cfg bios-vars), and what
+ * the details pane says of a UEFI VM without one (0.6.5) */
+#define MGR_VARS_FILE "OVMF_VARS.fd"
+#define MGR_VARS_OFF_NOTE "not kept between starts (Settings > Security)"
 #define MGR_RAM_MIN  16        /* MB: the Settings dialog's limits */
 #define MGR_RAM_MAX  1048576
 #define MGR_CPUS_MAX 64
