@@ -15,6 +15,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- `-tpm-protect user` (Windows; vm.cfg `tpm-protect`, vslop-manager
+  Settings > Security "Encrypt the TPM's state for this Windows user"):
+  the TPM's state file encrypted for the Windows user with DPAPI and tied
+  to the VM's UUID, so a copied VM folder or backup does not give away
+  BitLocker's or Windows Hello's keys. Off by default: the VM then starts
+  only for that user on that computer. Turning it on or off converts the
+  file at the next start; a file that cannot be decrypted stops vslop with
+  the reason instead of starting with an empty TPM. The Linux build takes
+  only `none`.
+
 ### Changed
 - The VM window's title carries the version of vslop that runs it
   (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's

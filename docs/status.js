@@ -120,7 +120,7 @@ window.VSLOP_STATUS = {
       "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
       "Snapshots with nested virtualization while the guest runs its own hypervisor (KVM, WSL2, Hyper-V)",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
-      "The TPM's state encrypted for the Windows user (DPAPI), optional",
+      "The TPM's state encrypted for the Windows user (DPAPI), optional (drafted: `-tpm-protect user`)",
       "Firefox's missing text with `-gpu3d on`: the fix checked on Windows",
       "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},

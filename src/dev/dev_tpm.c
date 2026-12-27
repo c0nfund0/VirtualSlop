@@ -4,6 +4,8 @@
 #include "core/bus.h"
 #include "bios/bios_disk.h"
 #include "dev/dev_virtio_net.h"
+#include "dev/dev_smbios.h"   /* g_uuid: what an encrypted state is bound to */
+#include "dev/tpm_file.h"
 
 #define CRB_CTRL_EXT    0x38
 #define CRB_CTRL_CANCEL 0x48
@@ -54,6 +56,7 @@ static uint32_t tpm_rsp_cap;
 #define TPM_RETRY_NS     5000000000ull   /* after a failed write */
 static int tpm_dirty;              /* tpm_perm is ahead of the file (or of the write under way) */
 static int tpm_save_failed;        /* the last write failed: said so once */
+static char tpm_seal_why[300];     /* why the last encryption failed (-tpm-protect user), for that message */
 static uint64_t tpm_write_at;      /* host_ns() before which no write is due */
 
 static uint32_t crb_get(int off) { uint32_t v; memcpy(&v, crb + off, 4); return v; }
@@ -77,7 +80,7 @@ static TPM_RESULT tpm_nv_store(const unsigned char *data, uint32_t len, uint32_t
     uint8_t *p = (uint8_t *)malloc(len ? len : 1);
     if (!p) return TPM_FAIL;
     memcpy(p, data, len);
-    free(tpm_perm);
+    tpmf_free(tpm_perm, tpm_perm_n);   /* the TPM's secrets: zeroed, not left in freed memory */
     tpm_perm = p; tpm_perm_n = len;
     tpm_dirty = 1;          /* the file follows (tpm_state_poll()) */
     return TPM_SUCCESS;
@@ -187,13 +190,34 @@ static void tpm_execute(void)
     tpm_out_n = sizeof fail;
 }
 
+/* Write the state to the -tpm FILE in its form: plain, or encrypted for
+ * this Windows user (-tpm-protect user; never plain then: a failed
+ * encryption is a failed write, tried again as one). Called by the writer
+ * thread (or the worker without one) on its own buffer, or the lock holder
+ * (tpm_perm), never both at once (tpm_wjob); tpm_seal_why is written before the result is published. */
+static int tpm_file_save(const uint8_t *st, uint32_t n, int *full)
+{
+    *full = 0;
+    if (g_tpm_protect != TPM_PROTECT_USER) {
+        int ok = host_save_file(g_tpm_path, st, n);
+        *full = !ok && host_io_error() == HOST_IO_FULL;   /* host_io_error() is per thread */
+        return ok;
+    }
+    uint8_t *f;
+    size_t fn;
+    if (!tpmf_seal(tpm_crypt, g_uuid, st, n, &f, &fn, tpm_seal_why, sizeof tpm_seal_why)) return 0;
+    int ok = host_save_file(g_tpm_path, f, fn);
+    *full = !ok && host_io_error() == HOST_IO_FULL;
+    free(f);   /* ciphertext */
+    return ok;
+}
+
 /* WJ_RUN: write tpm_wbuf to the file (the writer, or the worker without one) */
 static int tpm_do_write(void)
 {
     if (ATOM_LOAD(&tpm_wjob) != WJ_RUN) return 0;
     uint64_t t = host_ns();
-    int ok = host_save_file(g_tpm_path, tpm_wbuf, tpm_wbuf_n);
-    tpm_wfull = !ok && host_io_error() == HOST_IO_FULL;   /* host_io_error() is per thread */
+    int ok = tpm_file_save(tpm_wbuf, tpm_wbuf_n, &tpm_wfull);
     tpm_wns = host_ns() - t;
     ATOM_XCHG(&tpm_wjob, ok ? WJ_OK : WJ_FAIL);          /* tpm_wfull, tpm_wns before this */
     return 1;
@@ -384,20 +408,64 @@ void tpm_reset(void)
     }
 }
 
+/* -tpm-protect: the state as read, opened (decrypted with the user's key
+ * when it is encrypted) into tpm_perm, and the file rewritten now when it
+ * is in the other form than asked for (turned on: encrypted; turned off:
+ * decrypted). host_save_file() replaces the file in one step, so no plain
+ * copy is left beside an encrypted one; the old plain bytes on the drive
+ * are the file system's (docs/USAGE.md "Encrypting the TPM's state").
+ * This runs before the sandbox; a file that cannot be opened stops vslop
+ * here, never an empty TPM in its place. */
+static void tpm_state_open(uint8_t *file, uint32_t n)
+{
+    char err[1500];
+    uint8_t *st;
+    size_t sn;
+    int convert;
+    int ok = tpmf_load(tpm_crypt, g_tpm_protect, g_uuid, g_tpm_path, file, n, &st, &sn, &convert, err, sizeof err);
+    tpmf_free(file, n);
+    if (!ok) die("%s", err);
+    tpm_perm = st; tpm_perm_n = (uint32_t)sn;   /* sn <= TPMF_STATE_MAX */
+    if (!convert) {   /* said at every start, so the user sees encryption is on (a new or already encrypted file) */
+        if (g_tpm_protect == TPM_PROTECT_USER)
+            fprintf(stderr, "vslop: the TPM's state in %s is encrypted for this Windows user (-tpm-protect user)%s\n",
+                    g_tpm_path, n ? "" : "; a new TPM");
+        return;
+    }
+    int full;
+    if (!tpm_file_save(tpm_perm, tpm_perm_n, &full))
+        die("%s: cannot %s the TPM's state%s%s (the file is unchanged)", g_tpm_path,
+            g_tpm_protect == TPM_PROTECT_USER ? "encrypt" : "decrypt", full ? ": host disk full" : tpm_seal_why[0] ? ": " : "",
+            full ? "" : tpm_seal_why);
+    fprintf(stderr, g_tpm_protect == TPM_PROTECT_USER ?
+            "vslop: the TPM's state in %s is now encrypted for this Windows user (-tpm-protect user); keep the guest's "
+            "BitLocker recovery key outside the VM: the TPM opens only for this user on this computer\n" :
+            "vslop: the TPM's state in %s is now plain again (-tpm-protect none)\n", g_tpm_path);
+}
+
 /* -tpm FILE: load the state (if the file exists), set up libtpms, claim the
  * registers. libtpms starts at the first tpm_reset(). */
 void tpm_register(void)
 {
-    if (!g_tpm_path) return;
+    if (!g_tpm_path) {
+        if (g_tpm_protect == TPM_PROTECT_USER) fprintf(stderr, "vslop: -tpm-protect user: this machine has no TPM, so nothing to encrypt\n");
+        return;
+    }
+    /* -tpm-protect user: DPAPI works for this user and VM, checked before
+     * anything is read or made (and before the sandbox) */
+    char err[600];
+    if (g_tpm_protect == TPM_PROTECT_USER && !tpmf_check(tpm_crypt, g_uuid, err, sizeof err))
+        die("-tpm-protect user: %s", err);
     HostFile f;
     int ro;
+    uint8_t *file = NULL;
+    uint64_t n = 0;
     if (host_open(&f, g_tpm_path, 0, &ro)) {
-        uint64_t n = host_size(f);
-        if (n > (16u << 20)) die("%s: too large for a TPM state file", g_tpm_path);
+        n = host_size(f);
+        if (n > TPMF_STATE_MAX) die("%s: too large for a TPM state file", g_tpm_path);
         if (n) {
-            tpm_perm = (uint8_t *)malloc((size_t)n);
-            if (!tpm_perm || !host_pread(f, 0, tpm_perm, (uint32_t)n)) die("cannot read %s", g_tpm_path);
-            tpm_perm_n = (uint32_t)n;
+            file = (uint8_t *)malloc((size_t)n);
+            if (!file || !host_pread(f, 0, file, (uint32_t)n)) die("cannot read %s", g_tpm_path);
         }
         host_close(f);
     } else if (!host_save_file(g_tpm_path, "", 0)) {   /* empty: no state yet; made private before any is written */
@@ -406,9 +474,10 @@ void tpm_register(void)
     }
     /* The state holds the TPM's seeds (BitLocker's keys come from them):
      * owner-only (review D24). Every later save replaces the file and keeps
-     * that (host_save_file()). */
+     * that (host_save_file()), the conversion below too. */
     if (!host_file_private(g_tpm_path))
         fprintf(stderr, "vslop: could not make %s readable by this user only; it holds the TPM's secrets\n", g_tpm_path);
+    tpm_state_open(file, (uint32_t)n);
     /* libtpms stores its first state at once (in tpm_perm; the file follows) */
     static struct libtpms_callbacks cb;
     cb.sizeOfStruct = sizeof cb;
@@ -442,8 +511,9 @@ static void tpm_write_result(int ok, int full)
      * guest's TPM goes on, and the write is tried again in 5 s and at exit
      * (a full host drive must not fail BitLocker or measured boot). */
     if (!tpm_save_failed)
-        fprintf(stderr, "vslop: cannot write the TPM state to %s%s; kept in memory, tried again every 5 s and at exit\n",
-                g_tpm_path, full ? ": host disk full, free space there" : "");
+        fprintf(stderr, "vslop: cannot write the TPM state to %s%s%s; kept in memory, tried again every 5 s and at exit\n",
+                g_tpm_path, full ? ": host disk full, free space there" : tpm_seal_why[0] ? ": " : "", full ? "" : tpm_seal_why);
+    tpm_seal_why[0] = 0;
     tpm_save_failed = 1;
     tpm_dirty = 1;
     tpm_write_at = host_ns() + TPM_RETRY_NS;
@@ -467,8 +537,8 @@ static void tpm_write_collect(void)
 static void tpm_write_now(void)
 {
     if (!tpm_dirty) return;
-    int ok = host_save_file(g_tpm_path, tpm_perm, tpm_perm_n);
-    int full = !ok && host_io_error() == HOST_IO_FULL;
+    int full;
+    int ok = tpm_file_save(tpm_perm, tpm_perm_n, &full);
     tpm_dirty = 0;
     tpm_write_at = host_ns() + TPM_WRITE_GAP_NS;
     tpm_write_result(ok, full);
@@ -548,6 +618,7 @@ void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t)) { (void)
 void tpm_register(void)
 {
     if (g_tpm_path) die("-tpm: this build of vslop has no TPM support (it was built without libtpms)");
+    if (g_tpm_protect == TPM_PROTECT_USER) fprintf(stderr, "vslop: -tpm-protect user: this machine has no TPM, so nothing to encrypt\n");
 }
 
 #endif
@@ -559,7 +630,11 @@ void tpm_register(void)
  * The interface page, the PPI area, libtpms' volatile state (PCRs,
  * sessions, loaded objects), and a hash of the permanent state: libtpms
  * keeps that in the -tpm FILE (docs/ROADMAP.md Stage V "TPM"), so a
- * snapshot only fits while the file still holds what it held then. */
+ * snapshot only fits while the file still holds what it held then. The
+ * hash is over the plain state, so -tpm-protect turned on or off between
+ * the save and the load does not matter; the section itself is never
+ * encrypted (dev_tpm.h: the snapshot's RAM holds the guest's secrets in
+ * plain form anyway). */
 MAYBE_UNUSED static uint64_t snap_fnv(const uint8_t *p, size_t n)
 {
     uint64_t h = 0xCBF29CE484222325ull;

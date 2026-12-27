@@ -147,6 +147,7 @@ static void say(const char *fmt, ...);
 
 /* a message box (UTF-8 text); in --selftest the default answer, logged */
 static char g_st_last_ask[2048];   /* --selftest: the last message */
+static int g_st_tpm_warned;        /* --selftest: ticking TPM encryption showed the recovery-key warning */
 static int ask(HWND owner, UINT flags, const char *fmt, ...)
 {
     char b[2048];
@@ -2247,6 +2248,7 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS), uefi);
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), uefi);
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), IsDlgButtonChecked(d, IDC_TPM));
+    EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), IsDlgButtonChecked(d, IDC_TPM));
     EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
@@ -2367,6 +2369,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             const char *tf = mgr_tpm_file(vm, tb, sizeof tb);
             CheckDlgButton(d, IDC_TPM, tf ? BST_CHECKED : BST_UNCHECKED);
             set_text8(d, IDC_TPMFILE, tf ? tf : "tpm.state");
+            const char *tp = mgr_other_get(vm, "tpm-protect");   /* -tpm-protect user: ticked; none or absent: not */
+            CheckDlgButton(d, IDC_TPMPROTECT, tp && !strcmp(tp, "user") ? BST_CHECKED : BST_UNCHECKED);
         }
         CheckDlgButton(d, IDC_NESTED, vm->nested ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessageW(d, IDC_KBD, CB_ADDSTRING, 0, (LPARAM)L"US");
@@ -2771,6 +2775,34 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 char uu[MGR_PATH], gt[MGR_PATH], bv[MGR_PATH];
                 get_text8(d, IDC_UUID, uu, sizeof uu);
                 if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); PAGE_FOCUS(PG_SYSTEM, IDC_UUID); return TRUE; }
+                /* -tpm-protect user: the encrypted state is bound to the VM's UUID (src/dev/tpm_file.h) */
+                int tprot = IsDlgButtonChecked(d, IDC_TPM) && IsDlgButtonChecked(d, IDC_TPMPROTECT) == BST_CHECKED;
+                const char *was_tp = mgr_other_get(&it->vm, "tpm-protect"), *was_uu = mgr_other_get(&it->vm, "uuid");
+                if (tprot && (!uu[0] || strspn(uu, "0-") == strlen(uu))) {
+                    ask(d, MB_OK | MB_ICONWARNING, "Encrypting the TPM's state binds it to the VM's SMBIOS UUID, and this VM has none: make one (System > UUID, Generate) first.");
+                    PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
+                    return TRUE;
+                }
+                if (was_tp && !strcmp(was_tp, "user") && was_uu && _stricmp(was_uu, uu)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "The TPM's state is encrypted and bound to the VM's UUID: a new UUID would lock the TPM's keys away. "
+                        "To change the UUID, untick the encryption and start the VM once (that decrypts the state), then change it.");
+                    PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
+                    return TRUE;
+                }
+                /* turning encryption on: the recovery key first (a lost DPAPI key loses the TPM's keys) */
+                if (tprot && !(was_tp && !strcmp(was_tp, "user")) && (g_st_tpm_warned = 1) &&
+                    ask(d, MB_OKCANCEL | MB_ICONWARNING,
+                        "Save the guest's BitLocker recovery key first.\n\n"
+                        "The encrypted TPM opens only for this Windows user on this computer. If that ever fails - Windows "
+                        "reinstalled, this user's password reset by an administrator, the VM moved to another user or computer - "
+                        "the TPM's keys are gone: Windows in the VM then asks for its BitLocker recovery key, and Windows Hello "
+                        "PINs and other TPM keys are lost.\n\n"
+                        "In the VM's Windows: Settings > Privacy & security > Device encryption > BitLocker recovery key, "
+                        "or \"manage-bde -protectors -get C:\" as administrator. Keep the key outside the VM.\n\n"
+                        "Encrypt the TPM's state now?") != IDOK) {
+                    PAGE_FOCUS(PG_SECURITY, IDC_TPMPROTECT);
+                    return TRUE;
+                }
                 get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
                 if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 get_text8(d, IDC_BIOSVARS, bv, sizeof bv);
@@ -2810,6 +2842,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "priority", pr_val) ||
                     !mgr_other_set(&v, "cpu-limit", cpulim[0] ? cpulim : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
+                    !mgr_other_set(&v, "tpm-protect", tprot ? "user" : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
@@ -5027,6 +5060,9 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
+        ST(!IsDlgButtonChecked(sd, IDC_TPMPROTECT) && IsWindowEnabled(GetDlgItem(sd, IDC_TPMPROTECT)),
+           "settings dialog: TPM state encryption off by default, offered with the TPM on");
+        CheckDlgButton(sd, IDC_TPMPROTECT, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
         SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
@@ -5325,6 +5361,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");
+            ST(sv && strstr(cb, "\ntpm-protect = user\n"), "settings saved: TPM state encryption ticked: tpm-protect = user");
+        ST(g_st_tpm_warned, "ticking TPM encryption warned to save the BitLocker recovery key");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&

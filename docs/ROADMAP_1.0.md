@@ -432,7 +432,9 @@ the guest CPUs' cores to the host's other normal-priority threads.
 - The TPM's state encrypted for the Windows user with DPAPI, optional
   (owner, 2026-12-26): a copied VM folder then cannot use the TPM's keys
   (BitLocker, Windows Hello) on another account or computer; off by
-  default, because the VM then no longer moves between users.
+  default, because the VM then no longer moves between users. Drafted
+  (feature/tpm-dpapi): `-tpm-protect user`, vm.cfg `tpm-protect`, the
+  manager's Security box; tested with Wine's DPAPI, not yet on Windows.
 - If time allows (owner, 2026-12-27): a finer boot trace (the 1.5 s
   between GRUB starting and ExitBootServices split into GRUB, the kernel
   and initrd load and the kernel's EFI stub); faster receive of many

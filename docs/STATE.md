@@ -632,6 +632,22 @@ Device status in one line each (Linux/KVM):
   WHP after several fast.com runs in a row. Cause: the NAT's missing
   zero-window probe (above). If a network stall comes back:
   `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
+- TPM state encrypted for the Windows user (`-tpm-protect user`, vm.cfg
+  `tpm-protect`, vslop-manager Settings > Security; 0.7, off by default):
+  `src/dev/tpm_file.c` (header `vslopTPM`, version, flags, DPAPI blob;
+  entropy = tag + `-uuid` + header), `src/host/tpm_dpapi_win.c`
+  (CryptProtectData/CryptUnprotectData, UI forbidden, crypt32 loaded
+  from System32 before the sandbox by `tpmf_check()`), conversion both
+  ways at the start in `tpm_register()`, a file that does not decrypt
+  stops vslop. Tests: `tests/test_tpm_file.sh` (stand-in DPAPI + ASan,
+  real DPAPI under Wine: round trip, another VM's UUID, changed and cut
+  files, hostile files), `tests/test_tpm.sh` (conversions through the
+  device with libtpms; under Wine with DPAPI with `TPM_WINE=1`; the
+  Linux vslop on KVM refuses the option and an encrypted file),
+  `tests/test_sandbox.sh` (DPAPI after the sandbox under Wine), manager
+  `--selftest`. **Never run on WHP / real Windows**: DPAPI under the
+  real sandbox, another Windows user, the manager box. Snapshots are not
+  encrypted (their RAM holds the guest's secrets anyway).
 - TPM 2.0 (`-tpm FILE`; **by default since 2026-12-19 with `-bios` and a
   writable `-hda`: DISK.tpm**, `tpm_default()` called from
   `machine_open_disks()`; `-tpm none` / `tpm = none` for none; not for a

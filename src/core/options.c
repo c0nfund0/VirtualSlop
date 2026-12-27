@@ -25,6 +25,7 @@
 #include "disk/disk_resize.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
+#include "dev/tpm_file.h"
 #include "dev/dev_smbios.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_virtio_gpu.h"
@@ -95,6 +96,19 @@ static int opt_tpm(const char *v)
     g_tpm_none = !strcmp(v, "none");
     g_tpm_path = g_tpm_none ? NULL : v;
     return 1;
+}
+/* -tpm-protect user|none: a separate option rather than -tpm FILE,protect=
+ * because -tpm's value is a path (vm.cfg resolves it against the VM's
+ * folder, and a Windows file name may hold a comma) or the word none, and
+ * the default TPM (DISK.tpm) has no -tpm at all to carry it. The Linux
+ * build has no DPAPI: user is refused here, with the reason. */
+static int opt_tpm_protect(const char *v)
+{
+    if (!strcmp(v, "none")) { g_tpm_protect = TPM_PROTECT_NONE; return 1; }
+#ifdef _WIN32
+    if (!strcmp(v, "user")) { g_tpm_protect = TPM_PROTECT_USER; return 1; }
+#endif
+    return 0;
 }
 /* -nested, -nested on, -nested off (the value is optional: vslop has no
  * arguments that are not options, so a following on/off can only be it) */
@@ -341,6 +355,17 @@ const OptDef opts_machine[] = {
           "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
           "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
           "            DEV.vbox.tpm); -tpm none: no TPM\n"),
+    OPT_V("-tpm-protect", opt_tpm_protect,
+          WL("-tpm-protect: user or none",
+             "-tpm-protect: only none in this build (user, the TPM's state encrypted for the Windows user with DPAPI, "
+             "is vslop.exe's on Windows)"),
+          WL("  -tpm-protect user  the TPM's state file encrypted for this Windows user (DPAPI),\n"
+             "            bound to the VM's -uuid: a copied VM folder or backup gives no one\n"
+             "            the TPM's keys; the VM then starts only for this user on this\n"
+             "            computer. Turned on or off, the file is converted at the next\n"
+             "            start. Default none\n",
+             "  -tpm-protect none  the TPM's state file is plain (the default; user, encrypted\n"
+             "            for a Windows user, is the Windows build's)\n")),
     OPT_H("-rng", rng_option, RNG_USAGE),
     OPT_H("-agent", agent_opt, AGENT_USAGE),
     OPT_H("-noagent", agent_opt, NULL),

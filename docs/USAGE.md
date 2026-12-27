@@ -774,6 +774,7 @@ to turn each off.
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. FILE is written at most once a second while the guest changes the TPM, and at exit: if vslop itself is killed or crashes, the last second's TPM changes can be missing. Only in builds made with libtpms (see "Licences of linked libraries") |
+| `-tpm-protect user\|none` | (0.7, Windows) `user`: the TPM's state file encrypted for the Windows user vslop runs as, with Windows' DPAPI, and bound to the VM's `-uuid` (needed); vm.cfg `tpm-protect = user`, vslop-manager Settings > Security "Encrypt the TPM's state for this Windows user". Off by default (`none`). Turned on or off, the file is converted at the next start. See "Encrypting the TPM's state". The Linux build takes only `none` |
 | `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-priority auto\|normal\|above\|highest\|critical\|mmcss\|high` | Windows: how the threads that run the guest CPUs compete with the host's other programs. Only those threads are raised; the window, the 3D renderer and the disk and file helpers stay at normal priority (and the timer thread, which delivers the guest's timer interrupts, goes to above normal whenever the guest CPUs are raised). Why: on the owner's 8-core host (SMT off), a browser speed test took 10-27% of every guest CPU's time at normal priority, stalls up to 19 ms. Measured with 4 guest CPUs and vslbench64-monitor.iso (lost time, longest stall): `normal` 4.4%, 18.8 ms; `highest` (THREAD_PRIORITY_HIGHEST) 6.6%, 10.4 ms, no help, because Windows' temporary boosts of other normal-class threads reach 15 and pass base 10; `mmcss` (the Multimedia Class Scheduler's Games task, from avrt.dll; `highest` when the service refuses, with a note) 3.2%, but every stall about 2 ms: MMCSS runs a thread that never sleeps 80% of the time and holds it back the rest; `high` (the whole process in the high priority class, as `start /high`) 1.0%, 1.3 ms. `above` is THREAD_PRIORITY_ABOVE_NORMAL, `critical` THREAD_PRIORITY_TIME_CRITICAL (base 15, the most a normal-class thread gets, above every boost). `auto` (the default): `critical` while the guest has at least two fewer CPUs than the host has logical processors, otherwise `above`, so a 4-thread laptop with `-smp 3` or `-smp 4` keeps time for its own desktop. vslop prints what the threads got: `vslop: guest CPU threads: priority critical (time critical) (auto: 4 guest CPUs, 8 logical processors here)`. Linux: accepted; the threads stay at normal priority (a note for any other value). Config `priority`, manager Settings > System "Guest CPU priority" |
@@ -976,7 +977,7 @@ starts again once the line is changed (vslop-manager's Settings).
 | | Options |
 |---|---|
 | Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
-| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
 vm.cfg's `sandbox` line is read and ignored.
@@ -1567,6 +1568,52 @@ says True. Turn BitLocker off (or have its recovery key at hand) before the
 first boot with a different firmware: the TPM's measurements change with
 it. Going back to `-bios OVMF.fd` (no `-bios-vars`) boots the same disk as
 before, with Secure Boot off.
+
+### Encrypting the TPM's state
+
+The TPM's state file (`-tpm`, or the default DISK.tpm) holds the TPM's
+secrets: what BitLocker's key is sealed with, Windows Hello's keys. It
+is readable by its owner only, but anyone who gets a copy of the VM's
+folder - a backup, a copied disk, another administrator - gets the TPM
+with it, and with the disk can unlock BitLocker. On Windows,
+`-tpm-protect user` (vm.cfg `tpm-protect = user`; vslop-manager:
+Settings > Security, "Encrypt the TPM's state for this Windows user")
+encrypts the file for the Windows user vslop runs as, with Windows'
+DPAPI, and binds it to the VM's SMBIOS UUID (`-uuid`; vslop-manager gives
+every VM one).
+
+**Before turning it on, save the guest's BitLocker recovery key outside
+the VM** (in the guest: Settings > Privacy & security > Device encryption
+> BitLocker recovery key, or `manage-bde -protectors -get C:` as
+administrator). vslop-manager asks for this when the box is ticked, and
+vslop's console says it when it encrypts the file.
+
+- **What it protects against:** a copied VM folder or backup: on another
+  computer, as another Windows user, or as the state file of another VM,
+  the file does not open, so the TPM's keys stay locked away.
+- **What it does not:** malware running as the same Windows user can
+  decrypt it just as vslop does, and it does not encrypt the disk (use
+  BitLocker in the guest for that). Machine snapshots and saved states
+  (`snapshot save`, `stop --save`) are not encrypted: they hold the
+  guest's memory, where BitLocker's unlocked key is in plain form anyway.
+- **What you lose:** the VM now starts only for this user on this
+  computer. Moving it to another user or computer, a reinstalled Windows,
+  or an administrator's reset of the user's password (DPAPI's key goes
+  with it) makes the TPM unreadable. Keep BitLocker's recovery key, and
+  turn the option off (vslop then decrypts the file at its next start)
+  before moving the VM. Changing the VM's UUID has the same effect;
+  vslop-manager refuses it while the option is on.
+
+Turned on, the existing plain file is encrypted at the next start and
+replaced in one step (no plain copy is left beside it); the old plain
+bytes may stay in the drive's free space, in backups and in shadow copies
+taken before, so turn it on before the TPM holds keys that matter (when
+the VM is made) where you can. Turned off, the file is decrypted again at
+the next start, which only the same user on the same computer can do.
+When the file cannot be decrypted vslop does not start and says why; it
+never starts with a new, empty TPM in its place, which would lose
+BitLocker's keys. If the old keys are not needed (with BitLocker's
+recovery key at hand), move the file away and the VM gets a new TPM.
 
 ### Config files
 
