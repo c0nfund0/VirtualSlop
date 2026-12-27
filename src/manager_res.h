@@ -136,6 +136,7 @@
 #define IDC_SHARE_EDIT  1267
 #define IDC_SHARE_REMOVE 1268
 #define IDC_BIOSVARS    1269
+#define IDC_KEEPVARS    1249   /* Security: keep UEFI variables between starts (0.6.5) */
 #define IDC_BIOSVARS_BROWSE 1270
 #define IDC_VNC         1271
 #define IDC_VNC_PORT    1272

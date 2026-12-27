@@ -63,6 +63,22 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute. `vslop set` does the same.
 
 ### Fixed
+- UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
+  the Preferences default) kept no UEFI variables from one start to the
+  next: their vm.cfg had no `bios-vars`, so every start began from the
+  image's own store - boot entries the guest made were lost, and the disk's
+  fallback loader made the boot entries again and reset the guest at
+  every start (the "boots twice"). New VMs now get their own store
+  (`bios-vars = OVMF_VARS.fd`, made from the image's store at the first
+  start), as with the split firmware. Existing VMs are not changed:
+  Settings > Security has "Keep UEFI variables" (off for such a VM), the
+  details pane says "UEFI variables: not kept between starts", and vslop
+  says so in its log when the guest first writes a variable without a
+  store. A `-bios-vars` file that exists but cannot be read is refused at
+  start instead of being replaced by a fresh store from the template.
+  `VSLOP_DEBUG=fwvars` traces the store: where it came from, the
+  firmware's flash accesses, each save. (`efibootmgr -t` is no test of
+  this: OVMF writes its own boot timeout at every boot.)
 - IDE and AHCI disks now keep the guest's writes safe when the host
   loses power or crashes. They said they had no write cache, so guests
   took every finished write as being on the disk while it was still in
