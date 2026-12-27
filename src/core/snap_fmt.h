@@ -160,7 +160,8 @@ void snap_save_refuse(void);
 #define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
 #define SNAP_T_VGP1 SNAP_TAG4('V', 'G', 'P', '1')   /* virtio-gpu with the guest's 3D state (0.6), in VGP0's place */
 #define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
-#define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
+#define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')   /* no TPM; or, until 2026-12-27, a hash of its permanent state */
+#define SNAP_T_TPM1 SNAP_TAG4('T', 'P', 'M', '1')   /* a TPM with its permanent state (2026-12-27), in TPM0's place */
 #define SNAP_T_FWV  SNAP_TAG4('F', 'W', 'V', '0')
 #define SNAP_T_VSER SNAP_TAG4('V', 'S', 'R', '0')   /* virtio-serial (-agent); optional section */
 #define SNAP_T_VIN  SNAP_TAG4('V', 'I', 'N', '0')   /* virtio-input (-virtio-input); optional section */

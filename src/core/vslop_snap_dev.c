@@ -145,6 +145,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_VGP1, snap_save_none,   snap_load_vgpu1,  need_nothing },   /* since 0.6: VGP0 with 3D state, in its place */
     { SNAP_T_VFS,  snap_save_vfs,    snap_load_vfs,    NULL },
     { SNAP_T_TPM,  snap_save_tpm,    snap_load_tpm,    NULL },
+    { SNAP_T_TPM1, snap_save_none,   snap_load_tpm1,   need_nothing },   /* since 2026-12-27: TPM0 with the permanent state, in its place */
     { SNAP_T_FWV,  snap_save_fwvars, snap_load_fwvars, NULL },
     { SNAP_T_VSER, snap_save_vser,   snap_load_vser,   need_vser },   /* since 2026-12-18 */
     { SNAP_T_VIN,  snap_save_vin,    snap_load_vin,    need_vin },    /* since 2026-12-19 */
@@ -177,9 +178,14 @@ static uint32_t snap_dev_seen;   /* the last load's device sections (snap_dev_fi
 int snap_net_dropped;
 int snap_dev_complete(uint32_t seen, int optional)
 {
-    int k0 = snap_sect_find(SNAP_T_VGPU), k1 = snap_sect_find(SNAP_T_VGP1);
-    if (k0 >= 0 && k1 >= 0 && (seen >> k1 & 1)) {   /* VGP1 stands for VGP0 */
-        if (seen >> k0 & 1) return snap_fail("the snapshot has the virtio GPU's state twice: it is damaged");
+    static const struct { uint32_t newer, older; const char *what; } in_place[] = {   /* a newer section stands for an older one */
+        { SNAP_T_VGP1, SNAP_T_VGPU, "the virtio GPU's" },
+        { SNAP_T_TPM1, SNAP_T_TPM,  "the TPM's" },
+    };
+    for (size_t i = 0; i < sizeof in_place / sizeof in_place[0]; i++) {
+        int k0 = snap_sect_find(in_place[i].older), k1 = snap_sect_find(in_place[i].newer);
+        if (k0 < 0 || k1 < 0 || !(seen >> k1 & 1)) continue;
+        if (seen >> k0 & 1) return snap_fail("the snapshot has %s state twice: it is damaged", in_place[i].what);
         seen |= 1u << k0;
     }
     snap_dev_seen = seen;
@@ -188,7 +194,8 @@ int snap_dev_complete(uint32_t seen, int optional)
         return snap_fail("the snapshot has virtio-rng's state but not its PCI function: it is damaged");
     for (int k = 0; k < snap_nsects; k++) {
         if ((seen >> k & 1) || !snap_sects[k].needed != !optional) continue;   /* seen, or the other kind */
-        const char *why = optional ? snap_sects[k].needed() : "the snapshot is incomplete (a section is missing)";
+        if (!optional) return snap_fail_missing();
+        const char *why = snap_sects[k].needed();
         if (why) return snap_fail("%s", why);
     }
     return 1;

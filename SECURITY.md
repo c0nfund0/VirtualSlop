@@ -2284,8 +2284,8 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   timeout. A guest looping NV writes causes
   at most one file write (and fsync) a second instead of one per command.
   Pending changes are written at once, by the lock holder, before a
-  snapshot is taken (the machine is paused; the snapshot's hash of the
-  state then matches the file) and at every exit (`machine_save_state()`);
+  snapshot is taken (the machine is paused; the file then holds the
+  state the snapshot holds) and at every exit (`machine_save_state()`);
   a failed write marks the state dirty again and is tried again every 5 s
   and at exit, as before. **Accepted trade-off** (the owner's proposed
   fix): the guest is told an NV write succeeded before it is on the host

@@ -43,8 +43,10 @@ Run on Linux/KVM:
   local APIC page, pending events and run state; each CPU reads/sets its
   own on its own thread via `ctl_snap_req[]` in control.h) and every
   device (`src/core/vslop_snap.c` Stage 2 modules, `src/core/vslop_snap_dev.c` the
-  rest). `SNAP_VERSION` 4. Load = two passes: check everything (format,
-  -m, -smp, devices, disk sizes, -tpm file hash, KVM vs WHP) and change
+  rest). `SNAP_VERSION` 4. With a TPM (since 0.7, section TPM1) the
+  TPM's permanent state is in the snapshot, sealed under -tpm-protect
+  user, and a load writes it back to the -tpm file. Load = two passes: check everything (format,
+  -m, -smp, devices, disk sizes, KVM vs WHP; a snapshot before 0.7: the -tpm file's hash) and change
   nothing if refused, then apply. Refused at save: disk command in
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections

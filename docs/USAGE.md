@@ -1594,8 +1594,13 @@ vslop's console says it when it encrypts the file.
 - **What it does not:** malware running as the same Windows user can
   decrypt it just as vslop does, and it does not encrypt the disk (use
   BitLocker in the guest for that). Machine snapshots and saved states
-  (`snapshot save`, `stop --save`) are not encrypted: they hold the
-  guest's memory, where BitLocker's unlocked key is in plain form anyway.
+  (`snapshot save`, `stop --save`) hold a copy of the TPM's state, and
+  that copy is encrypted as the file is (this user, this VM's UUID):
+  such a snapshot loads only for this user on this computer, in this VM.
+  The rest of the snapshot is not encrypted: it holds the guest's
+  memory, where BitLocker's unlocked key is in plain form anyway.
+  Snapshots taken before the option was turned on hold the TPM's state
+  in plain form: delete those you do not need.
 - **What you lose:** the VM now starts only for this user on this
   computer. Moving it to another user or computer, a reinstalled Windows,
   or an administrator's reset of the user's password (DPAPI's key goes
@@ -2317,8 +2322,18 @@ folder; it never replaces a file. `snapshot load NAME` puts the machine
 back to that moment. Both need the machine `pause`d; after a load it stays
 paused until `resume`. A load is checked whole first and refused, with
 nothing changed, if vslop was started differently (`-m`, `-smp`, devices,
-disk sizes, a changed `-tpm` file) or the file comes from the other
-platform (KVM and WHP files do not mix). What a snapshot does not hold:
+disk sizes) or the file comes from the other platform (KVM and WHP
+files do not mix). With a TPM, a snapshot holds the TPM's state too (its
+keys, NV memory and counters, since 0.7): a load puts it back with the
+rest of the machine and writes it to the `-tpm` file before it says OK,
+so loading a snapshot also rolls back the TPM, its dictionary-attack
+lockout and counters included. Such a snapshot file holds the TPM's
+secrets like the `-tpm` file: it is made readable by its owner only, and
+with `-tpm-protect user` that part of it is encrypted ("Encrypting the
+TPM's state"). An older vslop's snapshot holds only a hash of the TPM's
+state and loads only while the `-tpm` file is unchanged since; vslop
+0.6 and older refuse a snapshot with the TPM's state as incomplete.
+What a snapshot does not hold:
 **disk contents** - load a snapshot only while the disks are as they were
 when it was saved (for example: save, then load at once, or a guest that
 has not written to its disk since); and open network connections, which

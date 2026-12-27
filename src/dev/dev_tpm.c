@@ -627,14 +627,30 @@ void tpm_register(void)
  * This device's section of a machine snapshot (src/core/vslop_snap.c,
  * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
 /* ----------------------------------------------------------------- TPM
- * The interface page, the PPI area, libtpms' volatile state (PCRs,
- * sessions, loaded objects), and a hash of the permanent state: libtpms
- * keeps that in the -tpm FILE (docs/ROADMAP.md Stage V "TPM"), so a
- * snapshot only fits while the file still holds what it held then. The
- * hash is over the plain state, so -tpm-protect turned on or off between
- * the save and the load does not matter; the section itself is never
- * encrypted (dev_tpm.h: the snapshot's RAM holds the guest's secrets in
- * plain form anyway). */
+ * TPM1 (since 2026-12-27; a machine with a TPM): the TPM's permanent state
+ * itself (libtpms' NV: seeds, keys, counters, NV indices), the interface
+ * page, the PPI area and libtpms' volatile state (PCRs, sessions, loaded
+ * objects). A load puts the permanent state back, in libtpms and in the
+ * -tpm FILE, so it rolls back the TPM's counters (the dictionary-attack
+ * lockout, NV counters, the clock) with everything else, as QEMU + swtpm
+ * do. Layout:
+ *   u8 layout version (TPM_SNAP_V1)
+ *   u8 form: 0 plain, 1 sealed (-tpm-protect user: tpm_file.h's protected
+ *      form, DPAPI for this Windows user, bound to the VM's UUID - a copied
+ *      VM folder's snapshots do not hand out the TPM's keys)
+ *   pbytes permanent state (plain, or the sealed file image), at most
+ *          TPMF_STATE_MAX
+ *   pbytes interface page, pbytes PPI area (fixed sizes)
+ *   pbytes volatile state, at most TPMF_STATE_MAX
+ * TPM0 (before 2026-12-27, and a machine without a TPM): u8 present; with a TPM
+ * a hash of the permanent state instead of the state, so such a snapshot
+ * loads only while the -tpm FILE still holds what it held then. An older
+ * vslop does not know TPM1 and refuses a snapshot with it as incomplete
+ * (its TPM0 is missing); this one still loads TPM0 by the hash rule.
+ * The snapshot is untrusted input: every length is bounded before use,
+ * and libtpms checks the blobs (TPMLIB_SetState). */
+#define TPM_SNAP_V1 1u
+enum { TPM_SNAP_PLAIN, TPM_SNAP_SEALED };
 MAYBE_UNUSED static uint64_t snap_fnv(const uint8_t *p, size_t n)
 {
     uint64_t h = 0xCBF29CE484222325ull;
@@ -644,19 +660,40 @@ MAYBE_UNUSED static uint64_t snap_fnv(const uint8_t *p, size_t n)
 void snap_save_tpm(SnapBuf *out)
 {
     SnapBuf b = { 0 };
-    snap_pu8(&b, (uint8_t)(g_tpm != 0));
 #ifdef VSLOP_TPM
     if (g_tpm) {
-        tpm_state_flush();     /* the file holds what the hash says, if it can */
-        snap_pu64(&b, snap_fnv(tpm_perm, tpm_perm_n)); snap_pu32(&b, tpm_perm_n);
+        tpm_state_flush();     /* the file up to date too, if it can be */
+        snap_pu8(&b, TPM_SNAP_V1);
+        if (g_tpm_protect == TPM_PROTECT_USER) {   /* never plain then: a failed seal fails the save */
+            uint8_t *f = NULL;
+            size_t fn = 0;
+            char why[300];
+            if (!tpmf_seal(tpm_crypt, g_uuid, tpm_perm, tpm_perm_n, &f, &fn, why, sizeof why)) {
+                snap_fail("cannot encrypt the TPM's state for the snapshot (-tpm-protect user): %s", why);
+                snap_save_refuse();
+                free(b.p);
+                b.p = NULL; b.n = b.cap = 0;
+                snap_pu8(&b, TPM_SNAP_V1);   /* a section all the same; the save is refused */
+            } else {
+                snap_pu8(&b, TPM_SNAP_SEALED);
+                snap_pbytes(&b, f, (uint32_t)fn);   /* fn <= TPMF_STATE_MAX */
+                free(f);   /* ciphertext */
+            }
+        } else {
+            snap_pu8(&b, TPM_SNAP_PLAIN);
+            snap_pbytes(&b, tpm_perm, tpm_perm_n);
+        }
         snap_pbytes(&b, crb, sizeof crb);
         snap_pbytes(&b, tpm_ppi, sizeof tpm_ppi);
         unsigned char *vol = NULL; uint32_t vn = 0;
         if (tpm_running && TPMLIB_GetState(TPMLIB_STATE_VOLATILE, &vol, &vn) == TPM_SUCCESS) snap_pbytes(&b, vol, vn);
         else snap_pu32(&b, 0);
-        free(vol);
+        tpmf_free(vol, vn);
+        snap_section(out, SNAP_T_TPM1, &b);
+        return;
     }
 #endif
+    snap_pu8(&b, 0);   /* TPM0, no TPM */
     snap_section(out, SNAP_T_TPM, &b);
 }
 int snap_load_tpm(SnapRd *r, int apply)
@@ -674,8 +711,8 @@ int snap_load_tpm(SnapRd *r, int apply)
     r->i += vn;
     tpm_wait();
     if (h != snap_fnv(tpm_perm, tpm_perm_n) || pn != tpm_perm_n)
-        return snap_fail("the TPM's state file (%s) has changed since the snapshot was taken: the snapshot's keys and "
-                         "counters would not match it", g_tpm_path);
+        return snap_fail("the TPM's state file (%s) has changed since this snapshot was taken (an older vslop's: it "
+                         "holds only a hash of that state); its keys and counters would not match", g_tpm_path);
     if (!apply) return 1;
     memcpy(crb, c, sizeof crb);
     memcpy(tpm_ppi, ppi, sizeof tpm_ppi);
@@ -687,6 +724,113 @@ int snap_load_tpm(SnapRd *r, int apply)
     return 1;
 #else
     (void)apply;
+    return 0;
+#endif
+}
+void tpm_snap_saved(const char *path)
+{
+#if defined VSLOP_TPM && defined _WIN32   /* POSIX: host_save_file() made it 0600; a chmod is not in the sandbox's allow-list */
+    if (g_tpm && !host_file_private(path))
+        fprintf(stderr, "vslop: could not make %s readable by this user only; it holds the TPM's state\n", path);
+#else
+    (void)path;
+#endif
+}
+int snap_load_tpm1(SnapRd *r, int apply)
+{
+    if (!g_tpm) return snap_fail("the snapshot was taken with -tpm; this machine has no TPM");
+#ifdef VSLOP_TPM
+    uint8_t ver, form;
+    uint32_t pn, vn;
+    uint8_t c[sizeof crb], ppi[sizeof tpm_ppi];
+    if (!snap_gu8(r, &ver)) return 0;
+    if (ver != TPM_SNAP_V1) return snap_fail("the snapshot's TPM section is in layout %u, from a newer vslop (this one reads %u)", ver, TPM_SNAP_V1);
+    if (!snap_gu8(r, &form) || form > TPM_SNAP_SEALED || !snap_gu32(r, &pn)) return 0;
+    if (pn > TPMF_STATE_MAX) return snap_fail("the snapshot's TPM state is too large (%u bytes): it is damaged", pn);
+    if (pn > r->n - r->i) return 0;
+    const uint8_t *perm = r->p + r->i;
+    r->i += pn;
+    if (!snap_gfixed(r, c, sizeof c) || !snap_gfixed(r, ppi, sizeof ppi) || !snap_gu32(r, &vn)) return 0;
+    if (vn > TPMF_STATE_MAX) return snap_fail("the snapshot's TPM state is too large (%u bytes): it is damaged", vn);
+    if (vn > r->n - r->i) return 0;
+    const uint8_t *vol = r->p + r->i;
+    r->i += vn;
+    if (r->i != r->n) return 0;
+    /* the plain permanent state: opened here in the check pass too, so a
+     * snapshot that does not open is refused before anything changes */
+    uint8_t *st = NULL;
+    size_t sn = 0;
+    if (form == TPM_SNAP_SEALED) {
+        char why[300];
+        if (!tpmf_unseal(tpm_crypt, g_uuid, perm, pn, &st, &sn, why, sizeof why))
+            return snap_fail("the snapshot's TPM state is encrypted (-tpm-protect user) and does not open here (%s); "
+                             "only its Windows user, on that computer, in this VM can load it", why);
+    } else {
+        if (tpmf_is_protected(perm, pn)) return 0;   /* plain by its form byte, encrypted by its bytes: damaged */
+        if (pn && !(st = (uint8_t *)malloc(pn))) return snap_fail("out of memory");
+        if (pn) memcpy(st, perm, pn);
+        sn = pn;
+    }
+    if (!sn || sn > TPMF_STATE_MAX) {   /* a running TPM has stored its state (tpm_register()) */
+        tpmf_free(st, sn);
+        return snap_fail("the snapshot's TPM state is empty or too large: it is damaged");
+    }
+    if (!apply) { tpmf_free(st, sn); return 1; }
+
+    /* Lock held, the vCPUs parked: no command, no write under way after this */
+    tpm_wait();
+    while (ATOM_LOAD(&tpm_wjob) == WJ_RUN) host_sleep_ms(1);
+    tpm_write_collect();
+    memcpy(crb, c, sizeof crb);
+    memcpy(tpm_ppi, ppi, sizeof tpm_ppi);
+    if (tpm_running) TPMLIB_Terminate();
+    tpm_running = 0;
+    uint8_t *old = tpm_perm;
+    uint32_t old_n = tpm_perm_n;
+    int good = TPMLIB_SetState(TPMLIB_STATE_PERMANENT, st, (uint32_t)sn) == TPM_SUCCESS;
+    if (good) {
+        tpm_perm = st; tpm_perm_n = (uint32_t)sn;   /* what tpm_nv_load() serves libtpms */
+        if (vn && TPMLIB_SetState(TPMLIB_STATE_VOLATILE, vol, vn) != TPM_SUCCESS)
+            fprintf(stderr, "vslop: snapshot: libtpms refused the TPM's volatile state; the TPM starts as after a reset\n");
+        good = TPMLIB_MainInit() == TPM_SUCCESS;
+        if (good) {
+            tpmf_free(old, old_n);
+        } else {   /* back to the state the file holds */
+            TPMLIB_Terminate();
+            tpmf_free(tpm_perm, tpm_perm_n);
+            tpm_perm = old; tpm_perm_n = old_n;
+            /* that state, explicitly: not NULL, which libtpms takes as "no
+             * state" and makes a new TPM from (new seeds: the guest's keys
+             * and BitLocker's gone, and the file overwritten with it) */
+            TPMLIB_SetState(TPMLIB_STATE_PERMANENT, tpm_perm, tpm_perm_n);
+            TPMLIB_SetState(TPMLIB_STATE_VOLATILE, NULL, 0);   /* none: as after a reset */
+        }
+    } else {
+        tpmf_free(st, sn);   /* a refused SetState leaves nothing cached: the next start reads tpm_perm (never NULL here, see above) */
+    }
+    if (!good) {
+        /* libtpms refused the snapshot's permanent state: the TPM keeps the
+         * one in the file (unchanged), from a power cycle */
+        fprintf(stderr, "vslop: snapshot: libtpms refused the TPM's permanent state in the snapshot (damaged?); the TPM keeps "
+                "the state in %s, unchanged, and starts as after a reset\n", g_tpm_path);
+        tpm_running = TPMLIB_MainInit() == TPM_SUCCESS;
+        if (!tpm_running) {
+            fprintf(stderr, "vslop: snapshot: the TPM did not start again\n");
+            crb_set(CRB_CTRL_STS, 1 | 2);   /* tpmSts: fatal error */
+        }
+        return 1;
+    }
+    tpm_running = 1;
+    /* the file now: the snapshot's permanent state, in its -tpm-protect form,
+     * written whole (host_save_file()) before the load reports success */
+    tpm_dirty = 1;
+    tpm_write_now();
+    if (tpm_dirty)
+        fprintf(stderr, "vslop: snapshot loaded, but the TPM's state file %s still holds the state from before the load (it "
+                "could not be written; tried again every 5 s and at exit): do not copy it elsewhere until it is\n", g_tpm_path);
+    return 1;
+#else
+    (void)r; (void)apply;
     return 0;
 #endif
 }
