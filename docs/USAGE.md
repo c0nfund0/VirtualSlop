@@ -1551,6 +1551,12 @@ encrypts the file for the Windows user vslop runs as, with Windows'
 DPAPI, and binds it to the VM's SMBIOS UUID (`-uuid`; vslop-manager gives
 every VM one).
 
+**Before turning it on, save the guest's BitLocker recovery key outside
+the VM** (in the guest: Settings > Privacy & security > Device encryption
+> BitLocker recovery key, or `manage-bde -protectors -get C:` as
+administrator). vslop-manager asks for this when the box is ticked, and
+vslop's console says it when it encrypts the file.
+
 - **What it protects against:** a copied VM folder or backup: on another
   computer, as another Windows user, or as the state file of another VM,
   the file does not open, so the TPM's keys stay locked away.

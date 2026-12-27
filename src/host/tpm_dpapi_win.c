@@ -47,7 +47,7 @@ static void dp_why(char *err, size_t errn, const char *what, DWORD e)
 {
     const char *why = e == ERROR_INVALID_DATA || e == (DWORD)NTE_BAD_DATA ?
                           "not this Windows user's or this VM's (another user, computer or VM, or damaged)" :
-                      e == (DWORD)NTE_BAD_KEY_STATE ? "this user's key is unusable (password reset by an administrator?)" :
+                      e == (DWORD)NTE_BAD_KEY_STATE ? "it was encrypted by another Windows user, or this user's password was reset by an administrator" :
                       e == ERROR_PASSWORD_RESTRICTION || e == ERROR_ACCESS_DENIED ? "Windows refused it for this user" : NULL;
     if (why) snprintf(err, errn, "%s: %s, error 0x%08lX", what, why, e);
     else snprintf(err, errn, "%s failed, error 0x%08lX", what, e);

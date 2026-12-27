@@ -390,7 +390,8 @@ static void tpm_state_open(uint8_t *file, uint32_t n)
             g_tpm_protect == TPM_PROTECT_USER ? "encrypt" : "decrypt", full ? ": host disk full" : tpm_seal_why[0] ? ": " : "",
             full ? "" : tpm_seal_why);
     fprintf(stderr, g_tpm_protect == TPM_PROTECT_USER ?
-            "vslop: the TPM's state in %s is now encrypted for this Windows user (-tpm-protect user)\n" :
+            "vslop: the TPM's state in %s is now encrypted for this Windows user (-tpm-protect user); keep the guest's "
+            "BitLocker recovery key outside the VM: the TPM opens only for this user on this computer\n" :
             "vslop: the TPM's state in %s is now plain again (-tpm-protect none)\n", g_tpm_path);
 }
 

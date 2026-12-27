@@ -147,6 +147,7 @@ static void say(const char *fmt, ...);
 
 /* a message box (UTF-8 text); in --selftest the default answer, logged */
 static char g_st_last_ask[2048];   /* --selftest: the last message */
+static int g_st_tpm_warned;        /* --selftest: ticking TPM encryption showed the recovery-key warning */
 static int ask(HWND owner, UINT flags, const char *fmt, ...)
 {
     char b[2048];
@@ -2788,6 +2789,20 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
                     return TRUE;
                 }
+                /* turning encryption on: the recovery key first (a lost DPAPI key loses the TPM's keys) */
+                if (tprot && !(was_tp && !strcmp(was_tp, "user")) && (g_st_tpm_warned = 1) &&
+                    ask(d, MB_OKCANCEL | MB_ICONWARNING,
+                        "Save the guest's BitLocker recovery key first.\n\n"
+                        "The encrypted TPM opens only for this Windows user on this computer. If that ever fails - Windows "
+                        "reinstalled, this user's password reset by an administrator, the VM moved to another user or computer - "
+                        "the TPM's keys are gone: Windows in the VM then asks for its BitLocker recovery key, and Windows Hello "
+                        "PINs and other TPM keys are lost.\n\n"
+                        "In the VM's Windows: Settings > Privacy & security > Device encryption > BitLocker recovery key, "
+                        "or \"manage-bde -protectors -get C:\" as administrator. Keep the key outside the VM.\n\n"
+                        "Encrypt the TPM's state now?") != IDOK) {
+                    PAGE_FOCUS(PG_SECURITY, IDC_TPMPROTECT);
+                    return TRUE;
+                }
                 get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
                 if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 get_text8(d, IDC_BIOSVARS, bv, sizeof bv);
@@ -5347,6 +5362,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");
             ST(sv && strstr(cb, "\ntpm-protect = user\n"), "settings saved: TPM state encryption ticked: tpm-protect = user");
+        ST(g_st_tpm_warned, "ticking TPM encryption warned to save the BitLocker recovery key");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&
