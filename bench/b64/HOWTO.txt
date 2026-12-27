@@ -25,6 +25,19 @@ Lost time and the GPU (2026-12-26): lost_1cpu / lost_allcpu are the
   stall_max_allcpu the longest such gap. gpu_* time the virtio GPU's
   control queue (1AF4:1050); gpu3d_* an empty 3D submit, which needs
   3D on (vslop: add "-gpu3d on"); other VMs show n/a for both.
+  lost_1cpu and lost_allcpu are the median of three runs each,
+  stall_max_allcpu the longest gap of the three all-CPU runs.
+
+Monitor (vslbench64-monitor.iso): the lost-time test without end, to
+  watch what the host's other work does to a guest. Every CPU spins with
+  interrupts off; once a second the screen and COM1 get one line: seconds
+  since start, lost time on all CPUs (and per CPU, up to 8), that
+  second's longest stall, how many stalls were over 100 us, 1 ms and
+  5 ms, and the longest since start. Boot it as vslbench64.iso (no
+  network needed), then on the host open a browser, start a download or
+  another VM and watch the numbers; switch the VM off to stop. E.g.
+    vslop -cdrom vslbench64-monitor.iso -boot d -m 512 -smp 4 2> monitor.txt
+  Compare vslop's -priority values (normal, critical, ...) this way.
 
 vslop (Windows, from cmd.exe; built-in BIOS: COM1 is on stderr)
     vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -net user,redirect=192.0.2.1:5201-5201 2> vslop-bios.txt

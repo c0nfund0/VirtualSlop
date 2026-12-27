@@ -276,16 +276,20 @@ $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 # them, bench/compare64.py and the HOWTO. Not in `all` and not released
 # (owner, 2026-12-24): `make bench64`. vslbench64-quick.iso is the test
 # build (tests/test_vslbench64.sh): short tests, then ACPI power off.
+# vslbench64-monitor.iso (B64_MONITOR): the lost-time test once a second,
+# until the VM is switched off (HOWTO.txt "Monitor").
 B64_DEPS := $(wildcard bench/b64/*.c bench/b64/*.h bench/b64/*.S bench/b64/*.ld bench/b64/*.py) \
             bench/b64/build.sh bench/b64/HOWTO.txt src/dev/font_vga16.h
 B64_HOST := bench/b64/host.c bench/b64/hostnet.c bench/b64/bench64.c bench/b64/work.S
 B64_EXE  := $(if $(shell command -v $(MINGW) 2>/dev/null),$(B)/vslbench-host.exe)
-bench64: $(B)/vslbench64.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py
+bench64: $(B)/vslbench64.iso $(B)/vslbench64-monitor.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py
 	mkdir -p $(B)/vslbench64-out
-	cp $(B)/vslbench64.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py $(B)/vslbench64-out/
+	cp $(B)/vslbench64.iso $(B)/vslbench64-monitor.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py $(B)/vslbench64-out/
 	cp bench/b64/HOWTO.txt $(B)/vslbench64-out/HOWTO.txt
 $(B)/vslbench64.iso: $(B64_DEPS) | $(B)
 	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA= sh bench/b64/build.sh $(B)/b64 $@
+$(B)/vslbench64-monitor.iso: $(B64_DEPS) | $(B)
+	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_MONITOR" sh bench/b64/build.sh $(B)/b64m $@
 $(B)/vslbench64-quick.iso: $(B64_DEPS) | $(B)
 	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_SECONDS=0.15 -DB64_POWEROFF" sh bench/b64/build.sh $(B)/b64q $@
 $(B)/vslbench-host: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h | $(B)
@@ -368,6 +372,7 @@ test: all
 	./tests/test_fw_tables.sh
 	./tests/test_control.sh
 	./tests/test_control_net.sh
+	./tests/test_park_wait.sh
 	./tests/test_vnc.sh
 	./tests/test_vnc_linux.sh
 	./tests/test_snapshot.sh

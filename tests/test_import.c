@@ -255,7 +255,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-cdrom", { "-cdrom", "/iso/x y.iso" } }, { "-initrd", { "-kernel", "/k/vmlinuz", "-initrd", "/k/initrd.gz" } },
         { "-append", { "-kernel", "/k/vmlinuz", "-append", "console=ttyS0 quiet" } }, { "-kernel", { "-kernel", "/k/vmlinuz" } },
         { "-boot", { "-boot", "dc" } }, { "-nofast", { "-nofast" } }, { "-noapic", { "-noapic" } }, { "-x2apic", { "-x2apic", "off" } }, { "-smp", { "-smp", "4" } },
-        { "-mem-pages", { "-mem-pages", "auto" } }, { "-nested", { "-nested", "on" } }, { "-hyperv", { "-hyperv", "relaxed,vpindex,time" } }, { "-bios", { "-bios", "/fw/OVMF.fd" } },
+        { "-mem-pages", { "-mem-pages", "auto" } }, { "-nested", { "-nested", "on" } }, { "-hyperv", { "-hyperv", "relaxed,vpindex,time" } }, { "-priority", { "-priority", "mmcss" } }, { "-cpu-limit", { "-cpu-limit", "40" } }, { "-bios", { "-bios", "/fw/OVMF.fd" } },
         { "-bios-vars", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd" } },
         { "-bios-vars-from", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd", "-bios-vars-from", "/fw/OVMF_VARS.ms.fd" } },
         { "-ahci", { "-ahci" } }, { "-ide", { "-ide" } }, { "-hd-bus", { "-hd-bus", "virtio" } }, { "-virtio-blk-empty", { "-virtio-blk-empty" } },
@@ -346,7 +346,7 @@ static void roundtrip_tests(void)
     }
     /* everything at once (but -profile secure, which refuses some) */
     {
-        const char *w[200];
+        const char *w[260];
         int n = 0;
         for (int i = 0; i < nn + npk; i++) {
             const char *name = i < nn ? names[i] : plat_keys[i - nn];
@@ -356,7 +356,7 @@ static void roundtrip_tests(void)
             const char *sw[24];
             int sn;
             sample_for(name, sw, &sn);
-            for (int k = 0; k < sn && n < 190; k++) w[n++] = sw[k];
+            for (int k = 0; k < sn && n < 250; k++) w[n++] = sw[k];
         }
         static char line[16384], text[16400];
         CHECK(mgr_cmdline(w, n, line, sizeof line), "cmdline");
@@ -364,8 +364,8 @@ static void roundtrip_tests(void)
         int ok = import_text(text, &env0);
         CHECK(ok, "all options: refused");
         if (!ok) msgs_dump(&res.msgs);
-        const char *mw[200];
-        int mn = manager_words(&res.vm, mw, 200);
+        const char *mw[260];
+        int mn = manager_words(&res.vm, mw, 260);
         static char a[1 << 15], b[1 << 15];
         canon(n, w, a, sizeof a);
         canon(mn, mw, b, sizeof b);

@@ -16,6 +16,31 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
+  System "Guest CPU priority"): raises only the threads that run the
+  guest CPUs. On the owner's 8-core host (SMT off) a browser speed test took
+  10-27% of every guest CPU's time at normal priority, with stalls up to
+  19 ms; with the process at high priority 1.0%, longest 1.3 ms; with
+  `critical`, the default there, 1.2%, longest 1.1 ms, and the host
+  stayed usable with every guest CPU busy. Values:
+  `normal`, `above`, `highest`, `critical` (time critical), `mmcss` (the
+  Multimedia Class Scheduler's Games task: it cut every stall at about
+  2 ms, but holds a busy thread back a fifth of the time), `high` (the
+  whole process, as `start /high`); `auto`, the default: `critical`
+  while the host keeps two logical processors the guest does not have,
+  else `above`. `highest` did not help (6.6%, 10.4 ms): Windows' boosts
+  of other programs' threads pass it. One start-up line says what the
+  threads got. The Linux build accepts it and keeps normal priority.
+- `-cpu-limit PERCENT` (Windows; vm.cfg `cpu-limit`, vslop-manager
+  Settings > System "CPU limit (%)"): a hard cap on vslop's share of the
+  host's CPU time, counted over all logical processors together, on the
+  sandbox's job object. A busy guest pauses when its share is used up:
+  for background VMs.
+- vslbench64: `make bench64` also builds vslbench64-monitor.iso, which
+  shows the guest's lost time and stalls once a second until it is
+  switched off (bench/b64/HOWTO.txt "Monitor"). The lost_1cpu and
+  lost_allcpu rows are now the median of three runs, stall_max_allcpu
+  the longest stall of the three.
 - `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
   the hypervisor's own counters - how much of the time it ran, the
   hypervisor's part, its thread's CPU time, each kind of intercept with
@@ -100,6 +125,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Fixed
 - `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
   at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
+- A paused machine no longer wakes its CPU threads every 2 ms: they
+  sleep until resume, a control-port request, the debugger or quitting
+  wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
+  a paused vslop went from about 1900 wake-ups and 2% of a core a
+  second to about 50 and almost nothing.
+- Windows: while every CPU is stopped (paused, a held disk write,
+  crashed), the timer thread looks every 15 ms instead of every
+  millisecond and no longer kicks CPU 0 each time, and the still
+  picture is repainted 4 times a second, not at the monitor's rate.
 
 ## [0.6.2] - 2026-12-26
 

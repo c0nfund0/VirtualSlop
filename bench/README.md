@@ -274,13 +274,21 @@ version of this section). Not part of `make all` or the release zips
 | net_udp_tx_mbps | Mbit/s | the same with 1400-byte datagrams (payload bytes counted at the server) |
 | net_udp_rx_mbps | Mbit/s | the server sends 1400-byte datagrams for the test's time; what the guest receives |
 | net_doorbell | ns | one write of the card's transmit doorbell (TDT / virtio notify) with nothing queued: the cost of one exit to the card's emulation |
-| lost_1cpu | % | one CPU spins on the TSC with interrupts off; the share of time in steps over 20 us (time the host kept the CPU: exits, the vCPU thread waiting for a core or a lock) |
-| lost_allcpu | % | the same on every CPU at once |
-| stall_max_allcpu | us | the longest such step on any CPU |
+| lost_1cpu | % | one CPU spins on the TSC with interrupts off; the share of time in steps over 20 us (time the host kept the CPU: exits, the vCPU thread waiting for a core or a lock); the median of three runs |
+| lost_allcpu | % | the same on every CPU at once; the median of three runs |
+| stall_max_allcpu | us | the longest such step on any CPU, over all three all-CPU runs |
 | gpu_cmd_rt | ns | a virtio GPU (1AF4:1050) GET_DISPLAY_INFO, polled: notify to answer (n/a without a virtio GPU) |
 | gpu_fence_rt | ns | the same command fenced |
 | gpu3d_submit_post | ns | how long the notify of an empty SUBMIT_3D keeps the guest CPU, the renderer idle before each one (an untimed fenced command after each submit); n/a without the VIRGL feature (vslop `-gpu3d on`) |
 | gpu3d_submit_rt | ns | an empty SUBMIT_3D to its fence's answer (n/a without VIRGL) |
+
+The lost-time rows run three times each (since 0.6.4): one burst of host
+activity during a run then moves the median little, while the longest
+stall of the three is kept, since one long stall is what a user notices.
+`make bench64` also builds vslbench64-monitor.iso, which runs the
+lost-time test once a second without end (HOWTO.txt "Monitor"): boot it,
+load the host (a browser download, another VM) and watch what the guest
+loses; vslop's `-priority` values were compared that way.
 
 The pure CPU tests (int_alu to crc32c, the smp_alu_N) should match the
 host: a hardware-assisted VM runs that code natively, so a difference

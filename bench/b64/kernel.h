@@ -122,6 +122,7 @@ void *kalloc_keep(uint64_t bytes);
 
 /* ---- vmtests.c ---- */
 void run_vm_tests(void);
+void run_lost_monitor(void);        /* B64_MONITOR: never returns */
 
 /* ---- net.c ---- */
 void run_net_tests(void);
