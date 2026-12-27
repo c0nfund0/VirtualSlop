@@ -279,6 +279,61 @@ int main(int argc, char **argv)
     CHECK(!preg(0, 0x38) && !port_err(0), "64 KB write: finished inside the PxCI write");
     CHECK(file_has(0, 64 << 10, 1), "64 KB write: in the file");
 
+    /* FLUSH CACHE (EXT) reaches the host's disk (it used to answer "done"
+     * and flush nothing); a failed host flush is the guest's error */
+    for (int f = 0; f < 2; f++) {
+        unsigned before = stub_flushes;
+        cmd_build(0, 0, f ? 0xEA : 0xE7, 0, 0, 0, DATA, 0, -1, NULL);
+        issue(0, 1, 0);
+        CHECK(wait_done(0, NULL) && !port_err(0) && stub_flushes == before + 1,
+              "FLUSH CACHE%s: one host flush, no error (%u)", f ? " EXT" : "", stub_flushes - before);
+    }
+    stub_flush_fail = 1;
+    cmd_build(0, 0, 0xEA, 0, 0, 0, DATA, 0, -1, NULL);
+    issue(0, 1, 0);
+    CHECK(port_err(0), "FLUSH CACHE EXT, the host's flush fails: the guest gets an error");
+    stub_flush_fail = 0;
+    LOCK(); mmio_write(abar() + 0x100 + 0x10, 4, 0xFFFFFFFFu); UNLOCK();   /* clear PxIS */
+    port_start(0);
+    CHECK(!port_err(0), "after the failed flush: the port works again");
+
+    /* IDENTIFY says there is a write cache (word 82 bit 5), on (85 bit 5),
+     * so guests send flushes; SET FEATURES 82h turns it off: every write
+     * is then flushed; 02h turns it on again */
+    for (int round = 0; round < 3; round++) {
+        if (round) {
+            cmd_build(0, 0, 0xEF, 0, 0, 0, DATA, 0, -1, NULL);
+            LOCK(); gpa_ptr(ctb(0, 0), 0x80)[3] = round == 1 ? 0x82 : 0x02; UNLOCK();
+            issue(0, 1, 0);
+            CHECK(wait_done(0, NULL) && !port_err(0), "SET FEATURES %02X: done", round == 1 ? 0x82 : 0x02);
+        }
+        cmd_build(0, 0, 0xEC, 0, 0, 0, DATA, 512, -1, NULL);
+        issue(0, 1, 0);
+        CHECK(wait_done(0, NULL) && !port_err(0), "IDENTIFY (round %d): done", round);
+        LOCK(); const uint8_t *id = gpa_ptr(DATA, 512);
+        unsigned w82 = id ? (unsigned)(id[164] | id[165] << 8) : 0, w85 = id ? (unsigned)(id[170] | id[171] << 8) : 0; UNLOCK();
+        CHECK((w82 & 0x20) && !(w85 & 0x20) == (round == 1), "IDENTIFY (round %d): write cache supported (%04X), %s (%04X)",
+              round, w82, round == 1 ? "off" : "on", w85);
+        unsigned before = stub_flushes;
+        fill_ram(DATA, 4096, 9, 64 * 512);
+        cmd_build(0, 0, 0x35, 64, 8, 1, DATA, 4096, -1, NULL);
+        issue(0, 1, 0);
+        CHECK(wait_done(0, NULL) && !port_err(0) && file_has(64 * 512, 4096, 9), "write (round %d): in the file", round);
+        CHECK((stub_flushes != before) == (round == 1), "write (round %d): %s (%u flushes)", round,
+              round == 1 ? "flushed: the cache is off" : "not flushed: the cache is on", stub_flushes - before);
+    }
+
+    /* an NCQ write with FUA (device bit 7) is flushed before it is done */
+    for (int fua = 0; fua < 2; fua++) {
+        unsigned before = stub_flushes;
+        fill_ram(DATA, 4096, 10 + fua, 128 * 512);
+        cmd_build(0, 0, 0x61, 128, 8, 1, DATA, 4096, 0, NULL);
+        LOCK(); gpa_ptr(ctb(0, 0), 0x80)[7] = (uint8_t)(0x40 | (fua ? 0x80 : 0)); UNLOCK();
+        issue(0, 1, 1);
+        CHECK(wait_done(0, NULL) && !port_err(0) && file_has(128 * 512, 4096, 10 + fua), "NCQ write%s: in the file", fua ? " FUA" : "");
+        CHECK((stub_flushes != before) == fua, "NCQ write%s: %u flushes", fua ? " FUA" : "", stub_flushes - before);
+    }
+
     /* 32 MB write (65535 sectors, the most one command moves): the worker,
      * the lock let go between chunks */
     uint64_t big = 65535u * 512;

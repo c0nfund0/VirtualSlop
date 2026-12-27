@@ -63,6 +63,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute. `vslop set` does the same.
 
 ### Fixed
+- IDE and AHCI disks now keep the guest's writes safe when the host
+  loses power or crashes. They said they had no write cache, so guests
+  took every finished write as being on the disk while it was still in
+  the host's cache, and FLUSH CACHE (EXT) answered at once without
+  flushing. Now they say they have a write cache, so guests send
+  flushes, and a flush reaches the host's drive (FlushFileBuffers on
+  Windows, fdatasync on Linux) before it is answered. SET FEATURES 82h
+  (the cache off, as Windows' "Enable write caching on the device" or
+  `hdparm -W0`) flushes every write, and an NCQ write with FUA is
+  flushed. A failed host flush is the guest's disk error. NVMe and
+  virtio-blk already flushed.
 - A paused machine no longer wakes its CPU threads every 2 ms: they
   sleep until resume, a control-port request, the debugger or quitting
   wakes them, and look again at least every 100 ms. On Linux with 4 CPUs

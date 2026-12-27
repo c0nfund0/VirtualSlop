@@ -330,6 +330,7 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     if (lba + cnt <= d->disk->nsec && !(wr && d->disk->ro)) m = ahci_xfer(pi, t, prdtl, d->disk, lba, cnt, wr);
     if (m == AHCI_XFER_GONE) return 3;                            /* the port was reset meanwhile */
     if (m == AHCI_XFER_HELD) { p->ci |= 1u << slot; return 2; }   /* run again by ahci_retry() */
+    if (m >= 0 && wr && (fis[7] & 0x80) && !ata_flush(d->disk)) m = -1;   /* FUA: on the disk before "done" */
     if (m < 0) {
         if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s lba %llX count %u FAILED (prdtl %d)\n", (int)(p - ahci.p),
                                 wr ? "write" : "read", (unsigned long long)lba, (unsigned)cnt, prdtl);
@@ -685,13 +686,14 @@ static void ahci_pci_add(void)
         p->ch.irq = 0;
     }
     ahci.p[0].ch.d[0].disk = hd.present && hd_bus() == HD_BUS_AHCI ? &hd : NULL;
+    if (ahci.p[0].ch.d[0].disk) hd.wt = 0;   /* the write cache on again */
     if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[1].ch.d[0], &cd);
     if (tools_cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[2].ch.d[0], &tools_cd);   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) {   /* -drive's extras (disk/drives.h) */
         int atapi = 0;
         Disk *x = drive_at(HD_BUS_AHCI, i, &atapi);
         if (x && atapi) atapi_attach(&ahci.p[i].ch.d[0], x);
-        else if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = 0; }
+        else if (x) { ahci.p[i].ch.d[0].disk = x; ahci.p[i].ch.d[0].atapi = 0; x->wt = 0; }
     }
     for (int i = 0; i < AHCI_PORTS; i++) {
         ahci.p[i].ch.d[0].mult = 16;
