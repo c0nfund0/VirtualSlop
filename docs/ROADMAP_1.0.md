@@ -332,7 +332,7 @@ a disk and check its contents after a restart, reopen the library to
 check groups and tags, and run a VM from the command line the manager
 shows.
 
-## 0.6.4 - guest CPUs keep their cores (owner, 2026-12-26: the next priority)
+## 0.6.4 - guest CPUs keep their cores (released 2026-12-27)
 
 The owner's lost-time monitor (vslbench64-monitor.iso, AMD 7800X3D,
 2026-12-26): with vslop at normal priority, opening a browser and running
@@ -367,15 +367,21 @@ the guest CPUs' cores to the host's other normal-priority threads.
   lost-time rows run three times and report the median and the worst, so
   one unlucky run does not decide them.
 
-## 0.7.0 - imports
+## 0.6.5 - faster UEFI start
+
+- The UEFI variable store is mapped into the guest as read-only memory
+  while the flash chip is in read-array mode (QEMU's "ROMD" mode), so
+  OVMF's scans of it no longer exit; writes and flash commands still go
+  to the chip. The owner's Ubuntu guest spent 2.0 s and 526,846 exits
+  before OVMF's first console line (`VSLOP_DEBUG=boot`, WHP, 2026-12-27);
+  on KVM the bundled OVMF went from 3.3 s and 418,433 exits to 0.8 s and
+  about 92,000 (branch feature/pflash-romd). Check on WHP: the exits and
+  time to the first console line, `efibootmgr` changes kept across a
+  restart, Windows 11 with Secure Boot, a snapshot from the manager.
+
+## 0.7.0 - imports and snapshots everywhere (owner agreed the list 2026-12-27)
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).
-- Run a command in the guest through the guest agent, as
-  `VBoxManage guestcontrol`: the exit code and its output back; refused
-  unless the VM's settings allow it (from 0.6.0: the owner deferred it,
-  2026-12-24).
-- Investigate the Q35/PCIe chipset for future passthrough and hot-plug
-  (from 0.6.0). Studied: see docs/Q35_STUDY.md.
 - With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
   (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
   found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
@@ -423,6 +429,18 @@ the guest CPUs' cores to the host's other normal-priority threads.
   with that cache off too. A guest's own file system and cache are not in
   these rows: they show the VM's overhead, not how fast a guest OS
   installs.
+- The TPM's state encrypted for the Windows user with DPAPI, optional
+  (owner, 2026-12-26): a copied VM folder then cannot use the TPM's keys
+  (BitLocker, Windows Hello) on another account or computer; off by
+  default, because the VM then no longer moves between users.
+- If time allows (owner, 2026-12-27): a finer boot trace (the 1.5 s
+  between GRUB starting and ExitBootServices split into GRUB, the kernel
+  and initrd load and the kernel's EFI stub); faster receive of many
+  small packets in the NAT (UDP receive 326 Mbit/s against 691 sent);
+  a halted CPU woken sooner on AMD (`hlt_wake` 113 us, VMware 53 us).
+- Moved out (owner, 2026-12-27): running a command in the guest through
+  the agent stays deferred; the Q35/PCIe study is done
+  (docs/Q35_STUDY.md).
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility

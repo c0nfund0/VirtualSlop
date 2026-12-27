@@ -52,6 +52,40 @@ moves those lines under a new version heading (docs/RELEASING.md).
   one before, then a summary line; afterwards it costs nothing.
   vslop-manager has a tick box for it (docs/USAGE.md "Measuring the
   boot").
+- `bios = bundled:OVMF_CODE.fd` (also `-bios`, `-bios-vars-from`): the
+  UEFI firmware that comes with vslop, next to vslop.exe or in the Linux
+  tarball's `firmware/` folder, by its name only. vslop-manager writes the
+  bundled firmware that way, so VMs keep working after a new version is
+  unpacked into another folder and the old one deleted.
+- vslop-manager writes every path inside a VM's folder relative to it
+  (`hda = disk.vdi`, `disk = file=Snapshots/{...}.vdi`): a VM folder can
+  be moved or copied to another drive whole. Paths outside the folder stay
+  absolute. `vslop set` does the same.
+
+### Fixed
+- A paused machine no longer wakes its CPU threads every 2 ms: they
+  sleep until resume, a control-port request, the debugger or quitting
+  wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
+  a paused vslop went from about 1900 wake-ups and 2% of a core a
+  second to about 50 and almost nothing.
+- Windows: while every CPU is stopped (paused, a held disk write,
+  crashed), the timer thread looks every 15 ms instead of every
+  millisecond and no longer kicks CPU 0 each time, and the still
+  picture is repainted 4 times a second, not at the monitor's rate.
+- A VM folder moved to another drive (or renamed) whose vm.cfg named its
+  files by absolute paths (`G:\VSlopVM\DEV\...`) no longer breaks: at
+  Start, vslop-manager finds each missing file inside the VM's folder,
+  writes it relative to the folder (the old vm.cfg kept as `vm.cfg.bak`)
+  and says what changed; a missing firmware file of an older vslop's
+  folder becomes the bundled one.
+- A VirtualBox VM (`.vbox` with snapshots) whose folder was moved: vslop
+  finds the images that VirtualBox's registry (`VirtualBox.xml` or the
+  `.vbox`) still names by their old absolute paths in the `.vbox`'s folder
+  and its `Snapshots` folder, checked by their UUID.
+
+## [0.6.3] - 2026-12-27
+
+### Added
 - `VSLOP_DEBUG=vpcount` (Windows): every 5 seconds a line per CPU from
   the hypervisor's own counters - how much of the time it ran, the
   hypervisor's part, its thread's CPU time, each kind of intercept with
@@ -83,15 +117,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   round trips) and, with `-gpu3d on`, gpu3d_submit_post (how long an empty
   3D submit holds the guest CPU) and gpu3d_submit_rt (to its fence).
   Example results and how to read them: bench/README.md.
-- `bios = bundled:OVMF_CODE.fd` (also `-bios`, `-bios-vars-from`): the
-  UEFI firmware that comes with vslop, next to vslop.exe or in the Linux
-  tarball's `firmware/` folder, by its name only. vslop-manager writes the
-  bundled firmware that way, so VMs keep working after a new version is
-  unpacked into another folder and the old one deleted.
-- vslop-manager writes every path inside a VM's folder relative to it
-  (`hda = disk.vdi`, `disk = file=Snapshots/{...}.vdi`): a VM folder can
-  be moved or copied to another drive whole. Paths outside the folder stay
-  absolute. `vslop set` does the same.
 
 ### Changed
 - 3D acceleration (`-gpu3d on`) no longer holds the guest's CPU while the
@@ -124,7 +149,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   KVM; glmark2 in an Ubuntu guest on that host went from 1397 to 2287.
   `VSLOP_DEBUG=gpuflush` also times the renderer thread and the answers'
   way back (docs/USAGE.md "Measuring the 3D screen").
-
 - `-net user`: while connections are open, CPU 0 is no longer stopped
   every millisecond to look at the NAT's sockets. A host thread watches
   them (Windows: the events it already had; Linux: epoll) and wakes CPU 0
@@ -145,25 +169,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Fixed
 - `VSLOP_DEBUG=exits` prints its lines on Windows. The trace was looked
   at before `VSLOP_DEBUG` was read and stayed off (`src/core/base.c`).
-- A paused machine no longer wakes its CPU threads every 2 ms: they
-  sleep until resume, a control-port request, the debugger or quitting
-  wakes them, and look again at least every 100 ms. On Linux with 4 CPUs
-  a paused vslop went from about 1900 wake-ups and 2% of a core a
-  second to about 50 and almost nothing.
-- Windows: while every CPU is stopped (paused, a held disk write,
-  crashed), the timer thread looks every 15 ms instead of every
-  millisecond and no longer kicks CPU 0 each time, and the still
-  picture is repainted 4 times a second, not at the monitor's rate.
-- A VM folder moved to another drive (or renamed) whose vm.cfg named its
-  files by absolute paths (`G:\VSlopVM\DEV\...`) no longer breaks: at
-  Start, vslop-manager finds each missing file inside the VM's folder,
-  writes it relative to the folder (the old vm.cfg kept as `vm.cfg.bak`)
-  and says what changed; a missing firmware file of an older vslop's
-  folder becomes the bundled one.
-- A VirtualBox VM (`.vbox` with snapshots) whose folder was moved: vslop
-  finds the images that VirtualBox's registry (`VirtualBox.xml` or the
-  `.vbox`) still names by their old absolute paths in the `.vbox`'s folder
-  and its `Snapshots` folder, checked by their UUID.
 
 ## [0.6.2] - 2026-12-26
 
@@ -1287,7 +1292,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.3
 [0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2
 [0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1
 [0.6.0]: https://github.com/c0nfund0/VirtualSlop/pull/47
