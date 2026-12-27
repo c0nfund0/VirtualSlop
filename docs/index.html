@@ -3,194 +3,204 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VirtualSlop - a small PC virtual machine for Windows</title>
-<meta name="description" content="vslop is a small, open-source PC virtual machine for Windows built on the Windows Hypervisor Platform: Windows 11 and Linux guests with UEFI, Secure Boot, TPM 2.0 and virtio devices. Developed by AI.">
+<title>VirtualSlop - a small, portable virtual machine for Windows</title>
+<meta name="description" content="VirtualSlop (vslop) is a small, open-source virtual machine for Windows. It runs Windows 11 and Linux on the Windows Hypervisor Platform, with no driver and no installer.">
+<meta name="theme-color" content="#4f46e5">
 <link rel="icon" type="image/png" href="assets/favicon.png">
-<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
-<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
-<header class="site-head">
-  <div class="shell">
-    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
-    <nav class="site-nav" aria-label="Site">
-      <a href="index.html" aria-current="page">Overview</a>
-      <a href="index.html#features">Features</a>
-      <a href="index.html#roadmap">Roadmap</a>
-      <a href="guide.html">Guide</a>
-      <a href="how-it-works.html">How it works</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="VirtualSlop home">
+      <img src="assets/vslop-icon.png" alt="" width="32" height="32">
+      <span>VirtualSlop</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a class="nav-hide-sm" href="#features">Features</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a href="compare.html">Compare</a>
-      <a href="security.html">Security lessons</a>
-      <a href="audit.html">Audit</a>
-      <a href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
-      <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
+      <a href="getting-started.html">Get started</a>
+      <a class="nav-gh" href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
     </nav>
   </div>
 </header>
 
 <main id="main">
-  <div class="shell">
 
-    <section class="hero">
-      <div class="hero-grid">
-        <div>
-          <p class="eyebrow">Open source &middot; GPL-3.0-or-later &middot; Windows Hypervisor Platform</p>
-          <h1>A small PC virtual machine for Windows.</h1>
-          <p class="lede"><code>vslop</code> runs Windows 11 and Linux guests on the hypervisor Windows already has,
-            with UEFI, Secure Boot, a TPM 2.0 and virtio devices. It is meant as a replacement for VirtualBox on
-            machines where WSL2, Docker Desktop or Windows security features keep the Windows hypervisor on.</p>
-          <div class="actions">
-            <a class="btn primary" href="#quick-start">Quick start</a>
-            <a class="btn" href="guide.html">Guide</a>
-            <a class="btn" href="https://github.com/c0nfund0/VirtualSlop">Source on GitHub</a>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap">
+      <a class="eyebrow" href="https://github.com/c0nfund0/VirtualSlop/releases/latest"><b>New</b> &nbsp;Version 0.6.4 is out &rarr;</a>
+      <h1 id="hero-title">A small, portable virtual machine for Windows</h1>
+      <p class="lead">VirtualSlop runs Windows 11 and Linux on the hypervisor Windows already has. No driver, no installer: unzip it and run. Free and open source.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/c0nfund0/VirtualSlop/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 19h16"/></svg>
+          Download for Windows
+        </a>
+        <a class="btn btn-ghost" href="getting-started.html">Getting started</a>
+      </div>
+      <p class="meta"><span>Windows 10 and 11, Home included</span><span>Linux/KVM build too</span><span>GPL-3.0</span></p>
+
+      <figure class="shot">
+        <img src="assets/vslop-manager.png" width="982" height="670"
+             alt="The VirtualSlop VM Manager window: a list of virtual machines on the left, and the details of the running Linux VM on the right: memory, CPUs, firmware, TPM, storage, network and shared folders.">
+      </figure>
+      <p class="caption">vslop-manager creates, starts and manages your virtual machines.</p>
+    </div>
+  </section>
+
+  <section id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <div class="section-head center">
+        <h2 id="features-title">Everything a desktop VM needs</h2>
+        <p>One small program, built on the Windows Hypervisor Platform.</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+          <h3>Windows 11 and Linux</h3>
+          <p>UEFI, Secure Boot and TPM 2.0 built in. Windows 11 installs with no workarounds.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg></div>
+          <h3>3D for Linux guests</h3>
+          <p>OpenGL in the guest runs on your host GPU, for a smooth Linux desktop.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></div>
+          <h3>Snapshots</h3>
+          <p>Save a running machine and come back to it later. Disk snapshots too.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+          <h3>Modern storage</h3>
+          <p>NVMe, virtio-blk and SATA. VirtualBox disks and their snapshots work as they are.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
+          <h3>Smooth under load</h3>
+          <p>Guest CPUs keep running steadily. The shortest worst-case stall in <a href="benchmarks.html">our tests</a>.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg></div>
+          <h3>Portable</h3>
+          <p>No installer and no kernel driver. A VM is a folder you can move or copy.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
+          <h3>Plays well with WSL2</h3>
+          <p>It uses the Windows hypervisor, so it runs alongside WSL2, Docker Desktop and Windows security features.</p>
+        </article>
+        <article class="card">
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3z"/></svg></div>
+          <h3>Built-in networking</h3>
+          <p>NAT with IPv4 and IPv6 that needs no admin rights. Bridged and internal networks too.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="soft" aria-labelledby="linux-title">
+    <div class="wrap split">
+      <div>
+        <h2 id="linux-title">A Linux desktop that feels native</h2>
+        <p>Turn on 3D and the guest draws with your host's graphics card.</p>
+        <ul class="checks">
+          <li>OpenGL for Linux guests on the host GPU</li>
+          <li>Shared folders and clipboard with the guest tools</li>
+          <li>Sound, USB tablet and keyboard, screenshots</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <img src="assets/vslop-ubuntu-desktop.jpg" width="1282" height="832" loading="lazy"
+             alt="The vslop window on Windows showing the Ubuntu 24.04 desktop.">
+      </figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="bench-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="bench-title">Measured, not promised</h2>
+        <p>We ran the same benchmark in vslop, QEMU, VMware Workstation and VirtualBox on one PC (AMD Ryzen 7 7800X3D, 4 guest CPUs).</p>
+      </div>
+      <div class="bench-sum">
+        <figure class="chart" aria-labelledby="c-feel-h">
+          <figcaption id="c-feel-h"><strong>What you feel: responsiveness</strong><span>delays added to every reaction, milliseconds, lower is better; best in bold</span><span class="cmp">VirtualBox needs 5.5 ms to wake an idle CPU, 48× longer than vslop; VMware is fastest here at 0.053 ms.</span></figcaption>
+          <table class="feel-table">
+            <thead><tr><th scope="col">Delay</th><th scope="col" class="col-v">vslop</th><th scope="col">QEMU</th><th scope="col">VMware</th><th scope="col"><span class="hide-sm">VirtualBox</span><span class="show-sm">VBox</span></th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Waking an idle CPU<small>key press, mouse, screen refresh</small></th><td class="col-v">0.114</td><td>0.119</td><td class="best">0.053</td><td class="worst">5.51</td></tr>
+              <tr><th scope="row">Timer delay<small>animation, scrolling, sound</small></th><td class="col-v best">0.081</td><td class="best">0.081</td><td>0.516</td><td class="worst">4.04</td></tr>
+              <tr><th scope="row">Worst-case stall<small>hitches, dropped frames</small></th><td class="col-v best">0.204</td><td class="worst">0.869</td><td>0.242</td><td>0.558</td></tr>
+            </tbody>
+          </table>
+          <p class="foot">vslop's timer delay is level with QEMU and 6.4× lower than VMware's; its worst stall is the shortest of the four.</p>
+        </figure>
+        <div class="tiles">
+          <div class="tile">
+            <div class="num">486<small>GB/s</small></div>
+            <div class="lbl">Memory read, 4 CPUs</div>
+            <p>Highest of the four: 2% above VirtualBox, 6% above VMware, 11% above QEMU.</p>
+          </div>
+          <div class="tile">
+            <div class="num">0.89<small>%</small></div>
+            <div class="lbl">Guest CPU time lost</div>
+            <p>Close to VirtualBox (0.96%) and QEMU (0.78%), about half of VMware's 1.73%.</p>
+          </div>
+          <div class="tile">
+            <div class="num">3&ndash;4<small>µs</small></div>
+            <div class="lbl">Emulated device access: slower</div>
+            <p>3.5× to 13× slower than VMware and VirtualBox; about 3× faster than QEMU.</p>
           </div>
         </div>
-        <figure>
-          <div class="shot"><img src="assets/vslop-ubuntu-desktop.png" width="1282" height="832"
-            alt="vslop's window on Windows showing the Ubuntu 24.04 desktop."></div>
-          <figcaption>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and keyboard,
-            4 CPUs. Benchmark results: <a href="bench64.html">vslop against QEMU, VMware and VirtualBox</a>.</figcaption>
-        </figure>
       </div>
+      <p class="more actions" style="justify-content:flex-start"><a class="btn btn-ghost" href="benchmarks.html">See all benchmarks &rarr;</a><a class="btn btn-ghost" href="compare.html">Compare with other VMs &rarr;</a></p>
+    </div>
+  </section>
 
-      <div class="note ai">
-        <span class="tag">Developed by AI</span>
-        <p>VirtualSlop is developed entirely by AI: the code, tests, documentation and this site are written by
-          Claude, an Anthropic model, working as coding agents. Every pull request runs, in CI, the tests that
-    cover what it changes (unit tests, fuzz reproducers and real Linux guests under KVM); the whole
-    <code>make test</code> suite runs nightly and before a release, and Windows builds are run on a
-    Windows host before a release. No human has reviewed the code line by line. vslop is not at 1.0 yet: try it on VMs
-          you can recreate before trusting it with data you care about, and read <a href="#security">Security</a>
-          before running guests you do not trust.</p>
+  <section class="soft" aria-labelledby="know-title">
+    <div class="wrap narrow">
+      <div class="callout">
+        <h3 id="know-title">Good to know</h3>
+        <p>vslop is not at 1.0 yet. It is developed by AI coding agents and tested in CI on every change, but no person has reviewed the code line by line. Test it before you trust it with data you care about.</p>
+        <p>Its security has been reviewed only by AI agents: no human security expert has audited it. Do not rely on it to contain malware or other hostile guests.</p>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <section class="section" aria-labelledby="h-why">
-      <h2 id="h-why">Why</h2>
-      <div class="cols">
-        <p>VirtualBox brings its own hypervisor, and that runs poorly once the Windows hypervisor is active.
-          Keeping the Windows hypervisor off is increasingly impractical: WSL2, Docker Desktop and several Windows
-          security features all turn it on.</p>
-        <p><code>vslop</code> is built on the Windows Hypervisor Platform instead, so there is nothing to
-          conflict with, and it needs no kernel driver of its own (only bridged networking uses the
-      TAP-Windows adapter driver). It is one program with no installer: the 0.6.0 Windows zip is
-      14&nbsp;MB, and <code>vslop.exe</code>, with 3D and the TPM built in, 19&nbsp;MB. It is free and
-      open source and runs on every Windows edition, Home included. It uses a VirtualBox VM's disks and snapshots
-          as they are, so existing VMs move over without conversion.</p>
+  <section aria-labelledby="cta-title">
+    <div class="wrap">
+      <div class="cta">
+        <h2 id="cta-title">Try it in a few minutes</h2>
+        <p>Download the zip, unpack it into a folder and start vslop-manager.exe.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/c0nfund0/VirtualSlop/releases/latest">Download 0.6.4</a>
+          <a class="btn btn-ghost" href="getting-started.html">Read the guide</a>
+        </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <section class="section" aria-labelledby="features">
-      <h2 id="features">Features</h2>
-      <p class="prose dim">What vslop <span class="mono" data-release>&mdash;</span> does. <strong>Windows</strong>:
-        the Windows build, on the Windows Hypervisor Platform. <strong>Linux</strong>: the same machine built for
-        Linux/KVM. <strong>Since</strong>: the version that brought it. Every option is in the
-        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user guide</a>; what changed in
-        each version is in the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/CHANGELOG.md">changelog</a>.</p>
-      <div id="feature-list" data-needs-status>
-        <noscript><p>The feature list is rendered from <a href="status.js">status.js</a>; with scripts off, open
-          that file: it is plain, commented data.</p></noscript>
-      </div>
-      <h3 id="known-issues-h">Known issues</h3>
-      <div id="known-issues" data-needs-status></div>
-    </section>
-
-    <section class="section" aria-labelledby="quick-start">
-      <h2 id="quick-start">Quick start</h2>
-      <ol class="steps">
-        <li><strong>Enable the Windows Hypervisor Platform</strong> (Windows 10 or 11, 64-bit, an x86-64 CPU with
-          virtualization turned on in the firmware). In an Administrator PowerShell, then reboot:
-<pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
-        <li><strong>Get vslop.</strong> Download <code>vslop-VERSION-windows-x64.zip</code> from the
-          <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it into a
-          folder of its own. It holds <code>vslop.exe</code>, <code>vslop-manager.exe</code>, the UEFI firmware
-          (OVMF), the guest agent, the guest tools disc and two test floppies (<code>bootdemo.img</code>,
-        <code>vslbench.img</code>). The programs are not code-signed yet: SmartScreen may ask (&ldquo;More
-          info&rdquo;, &ldquo;Run anyway&rdquo;). Or build it: <code>build.bat</code> with Visual Studio or MinGW-w64.</li>
-        <li><strong>Create a VM in the manager.</strong> Start <code>vslop-manager.exe</code> (double-clicking
-          <code>vslop.exe</code> opens it too), press <strong>New...</strong>, choose Windows 11 or Linux, add the
-          install ISO and press <strong>Start</strong>. The <a href="guide.html#manager">guide</a> walks through it.</li>
-        <li><strong>Or from a command line:</strong> install Windows 11 on a new 64 GB disk image (sparse), with UEFI
-          and a TPM:
-<pre><code>vslop -create win11.img 65536
-vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
-      -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
-          or boot a Linux live ISO:
-<pre><code>vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user</code></pre></li>
-      </ol>
-      <p class="small">Every option: the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user
-        guide</a> or <code>vslop -help</code>.</p>
-    </section>
-
-    <section class="section" aria-labelledby="roadmap">
-      <h2 id="roadmap">Roadmap</h2>
-      <p class="prose dim">What the next releases bring, up to 1.0 and after. The details are in
-        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/ROADMAP_1.0.md">ROADMAP_1.0.md</a>.</p>
-      <div id="roadmap-list" data-needs-status></div>
-    </section>
-
-    <section class="section" aria-labelledby="security">
-      <h2 id="security">Security</h2>
-      <p class="prose">A virtual machine is a security boundary. vslop's guest-facing code has been through several
-    AI-run security reviews, is fuzzed in CI, and vslop sandboxes its own process; the findings and what is
-        still open are in <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>.
-        It has had no independent human audit: until it has, do not rely on it to contain malware or other hostile
-        guests. Report a vulnerability privately through GitHub's
-        <a href="https://github.com/c0nfund0/VirtualSlop/security/advisories/new">security advisory form</a>, not in
-        a public issue. What the first review found, and what it teaches about writing device code in C:
-        <a href="security.html">security lessons</a>.</p>
-    </section>
-
-    <section class="section" aria-labelledby="h-more">
-      <h2 id="h-more">Read more</h2>
-      <div class="cols-3">
-        <a class="linkcard" href="guide.html">
-          <b>Guide</b>
-          <span>Step by step: Windows 11, Linux, VirtualBox disks, shared folders, the guest tools, remote
-            control and debugging.</span>
-          <i>guide.html &rarr;</i>
-        </a>
-        <a class="linkcard" href="how-it-works.html">
-          <b>How it works</b>
-          <span>What it takes to build virtualization software: the run loop, guest memory, how a PC boots,
-            device emulation, interrupts. Tied to this project's code.</span>
-          <i>how-it-works.html &rarr;</i>
-        </a>
-        <a class="linkcard" href="compare.html">
-          <b>Compare</b>
-          <span>vslop next to VirtualBox, VMware, Hyper-V, QEMU and WSL2 on a Windows host with the hypervisor
-            on, with measurements.</span>
-          <i>compare.html &rarr;</i>
-        </a>
-        <a class="linkcard" href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/CHANGELOG.md">
-          <b>Changelog</b>
-          <span>What changed in each version.</span>
-          <i>CHANGELOG.md &rarr;</i>
-        </a>
-        <a class="linkcard" href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/AGENTS.md">
-          <b>Contributing</b>
-          <span>The working rules, current state and coding guidelines the AI agents work by; bug reports as
-            GitHub issues.</span>
-          <i>AGENTS.md &rarr;</i>
-        </a>
-      </div>
-    </section>
-
-  </div>
 </main>
 
-<footer class="site-foot">
-  <div class="shell">
-    <p>VirtualSlop / <span class="mono">vslop</span>. Feature list last updated <span class="mono" data-updated>&mdash;</span>.
-      Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
-    <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-3.0-or-later.
-      Static page: no trackers, no external resources.</p>
+<footer class="site-footer">
+  <div class="wrap">
+    <p style="margin:0">VirtualSlop is free software under the GPL-3.0-or-later licence.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/c0nfund0/VirtualSlop">Source code</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop/releases">Releases</a>
+      <a href="compare.html">Compare</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop/issues">Report a bug</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="roadmap.html">Features and roadmap</a>
+      <a href="guide.html">User guide</a>
+      <a href="security.html">Security</a>
+    </nav>
   </div>
 </footer>
-
-<script src="status.js"></script>
-<script src="assets/site.js"></script>
 </body>
 </html>

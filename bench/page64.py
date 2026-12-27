@@ -333,7 +333,7 @@ td.t:focus {{ outline: 2px solid var(--accent); outline-offset: -2px; }}
     <nav class="site-nav" aria-label="Site">
       <a href="index.html">Overview</a>
       <a href="index.html#features">Features</a>
-      <a href="index.html#roadmap">Roadmap</a>
+      <a href="roadmap.html#roadmap">Roadmap</a>
       <a href="guide.html">Guide</a>
       <a href="how-it-works.html">How it works</a>
       <a href="compare.html" aria-current="page">Compare</a>

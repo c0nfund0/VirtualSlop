@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks - VirtualSlop</title>
+<meta name="description" content="How vslop compares with QEMU, VMware Workstation and VirtualBox on one Windows PC: where it is faster, and where it is not yet.">
+<meta name="theme-color" content="#4f46e5">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="VirtualSlop home">
+      <img src="assets/vslop-icon.png" alt="" width="32" height="32">
+      <span>VirtualSlop</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a class="nav-hide-sm" href="index.html#features">Features</a>
+      <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+      <a href="compare.html">Compare</a>
+      <a href="getting-started.html">Get started</a>
+      <a class="nav-gh" href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="page-head">
+    <div class="wrap">
+      <h1>Benchmarks</h1>
+      <p>Where vslop is faster than QEMU, VMware Workstation and VirtualBox, and where it is not yet. Same PC, same guest, same test.</p>
+    </div>
+  </div>
+
+  <section style="padding-top:16px" aria-labelledby="setup-title">
+    <div class="wrap">
+      <h2 id="setup-title" class="visually-hidden">Test setup</h2>
+      <dl class="facts">
+        <div><dt>Host</dt><dd>AMD Ryzen 7 7800X3D</dd></div>
+        <div><dt>Host CPUs</dt><dd>8 cores, SMT off</dd></div>
+        <div><dt>Guest</dt><dd>4 CPUs, 2 GB, UEFI</dd></div>
+        <div><dt>Date</dt><dd>26&ndash;27 Dec 2026</dd></div>
+      </dl>
+      <p class="note" style="margin-top:14px">The test is vslbench64, a small benchmark that boots on its own in the VM, with no guest operating system in the way. vslop: a build of the 0.6.4 work with its default settings and 3D on. QEMU: WHPX accelerator, <code>-cpu max</code>, virtio-net. VMware Workstation: e1000 network card. VirtualBox: virtio-net. This is one machine; your results will differ.</p>
+    </div>
+  </section>
+
+  <section class="soft" aria-labelledby="feel-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="feel-title">What you feel: responsiveness</h2>
+        <p>These delays decide whether a VM feels instant or sluggish. Each is added to the reactions you see: typing, the mouse, scrolling, sound, the network.</p>
+      </div>
+      <div class="charts">
+        <figure class="chart log" aria-labelledby="f1">
+          <figcaption id="f1"><strong>Waking an idle CPU: VMware fastest, vslop second</strong><span>time until an idle guest CPU runs again on a timer, log scale, lower is better</span><span class="cmp">vslop: 0.114 ms, 4% quicker than QEMU but 2.2× VMware's 0.053 ms; VirtualBox takes 5.5 ms, 48× longer than vslop.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:35.2%" title="vslop: 113.7 µs"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.114 ms</span></li>
+            <li class="bar" style="--w:35.8%" title="QEMU + WHPX: 118.9 µs"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.119 ms</span></li>
+            <li class="bar" style="--w:24.0%" title="VMware Workstation: 52.6 µs"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.053 ms</span></li>
+            <li class="bar" style="--w:91.4%" title="VirtualBox: 5,509.6 µs"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">5.51 ms</span></li>
+          </ul>
+          <div class="axis" aria-hidden="true"><span></span><span class="axis-track"><i style="left:0%">10 µs</i><i style="left:33.33%">100 µs</i><i style="left:66.67%">1 ms</i><i style="left:100%">10 ms</i></span><span></span></div>
+          <p class="foot"><b>What you notice:</b> an idle CPU has to wake up before it can react to a key press, a mouse move or a screen refresh, so this delay is added to every reaction. VirtualBox's 5.5 ms is the sluggish feel.</p>
+        </figure>
+        <figure class="chart log" aria-labelledby="f2">
+          <figcaption id="f2"><strong>Timer interrupt delay: vslop and QEMU lowest</strong><span>how late a timer interrupt arrives, log scale, lower is better</span><span class="cmp">vslop: 0.081 ms, the same as QEMU, 6.4× lower than VMware and 50× lower than VirtualBox.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:30.2%" title="vslop: 80.8 µs"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.081 ms</span></li>
+            <li class="bar" style="--w:30.4%" title="QEMU + WHPX: 81.4 µs"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.081 ms</span></li>
+            <li class="bar" style="--w:57.1%" title="VMware Workstation: 515.8 µs"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.516 ms</span></li>
+            <li class="bar" style="--w:86.9%" title="VirtualBox: 4,041.6 µs"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">4.04 ms</span></li>
+          </ul>
+          <div class="axis" aria-hidden="true"><span></span><span class="axis-track"><i style="left:0%">10 µs</i><i style="left:33.33%">100 µs</i><i style="left:66.67%">1 ms</i><i style="left:100%">10 ms</i></span><span></span></div>
+          <p class="foot"><b>What you notice:</b> animations, smooth scrolling, video and sound all run on timers; late timers make them uneven.</p>
+        </figure>
+        <figure class="chart" aria-labelledby="f3">
+          <figcaption id="f3"><strong>Worst-case guest CPU stall: vslop lowest</strong><span>longest stall with all 4 CPUs busy, microseconds, linear scale, lower is better</span><span class="cmp">vslop: 204 µs, 16% lower than VMware, 2.7× lower than VirtualBox and 4.3× lower than QEMU.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:23.4%" title="vslop: 203.8 µs"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">204 µs</span></li>
+            <li class="bar" style="--w:100.0%" title="QEMU + WHPX: 869.2 µs"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">869 µs</span></li>
+            <li class="bar" style="--w:27.9%" title="VMware Workstation: 242.3 µs"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">242 µs</span></li>
+            <li class="bar" style="--w:64.2%" title="VirtualBox: 557.8 µs"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">558 µs</span></li>
+          </ul>
+          <p class="foot"><b>What you notice:</b> hitches, dropped frames and cracks in the sound.</p>
+        </figure>
+        <figure class="chart" aria-labelledby="f4">
+          <figcaption id="f4"><strong>Handing work to an idle CPU: vslop fastest</strong><span>one guest CPU wakes another and gets an answer, microseconds, linear scale, lower is better</span><span class="cmp">vslop: 11.7 µs, 1.8× faster than QEMU, 6× faster than VMware and 11× faster than VirtualBox.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:9.3%" title="vslop: 11.7 µs"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">11.7 µs</span></li>
+            <li class="bar" style="--w:16.6%" title="QEMU + WHPX: 20.7 µs"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">20.7 µs</span></li>
+            <li class="bar" style="--w:56.4%" title="VMware Workstation: 70.5 µs"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">70.5 µs</span></li>
+            <li class="bar" style="--w:100.0%" title="VirtualBox: 125.0 µs"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">125.0 µs</span></li>
+          </ul>
+          <p class="foot"><b>What you notice:</b> multi-core guests pass work between CPUs all the time; every hand-off waits for this.</p>
+        </figure>
+        <figure class="chart log" aria-labelledby="f5">
+          <figcaption id="f5"><strong>Network round trip: vslop fastest</strong><span>one UDP request and its answer, log scale, lower is better</span><span class="cmp">vslop: 47 µs, 1.9× faster than VirtualBox, 2× faster than QEMU and 116× faster than VMware.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:22.4%" title="vslop: 47.0 µs"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">47 µs</span></li>
+            <li class="bar" style="--w:32.2%" title="QEMU + WHPX: 92.8 µs"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">93 µs</span></li>
+            <li class="bar" style="--w:91.2%" title="VMware Workstation: 5,454.0 µs"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">5,454 µs</span></li>
+            <li class="bar" style="--w:31.6%" title="VirtualBox: 88.7 µs"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">89 µs</span></li>
+          </ul>
+          <div class="axis" aria-hidden="true"><span></span><span class="axis-track"><i style="left:0%">10 µs</i><i style="left:33.33%">100 µs</i><i style="left:66.67%">1 ms</i><i style="left:100%">10 ms</i></span><span></span></div>
+          <p class="foot"><b>What you notice:</b> every DNS lookup and every step of loading a page waits for a round trip. VMware's test went to the host on its own virtual network, the others through their built-in NAT.</p>
+        </figure>
+        <aside class="chart readme">
+          <h3>Reading these charts</h3>
+          <p>Some of VirtualBox's delays are about 50 times longer than vslop's, so three charts use a <b>log scale</b>: each grid step is ten times longer than the one before. That keeps the short bars visible. The values are printed next to every bar.</p>
+          <p>1 ms is a thousandth of a second. A screen refresh at 60 Hz takes 16.7 ms, so a 5 ms delay on every reaction takes about a third of a frame.</p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="sum-title">
+    <div class="wrap">
+      <h2 id="sum-title">In short</h2>
+      <div class="verdict" style="margin-top:24px">
+        <div>
+          <h3><span class="dot good" aria-hidden="true"></span>Where vslop leads</h3>
+          <ul>
+            <li>Shortest worst-case CPU stall: 204 µs, against 242 to 869 µs.</li>
+            <li>Lowest timer delay, level with QEMU: 0.081 ms, against 0.52 ms in VMware and 4.0 ms in VirtualBox.</li>
+            <li>Fastest hand-off of work to an idle CPU: 11.7 µs, 1.8× faster than the next.</li>
+            <li>Shortest network round trip: 47 µs.</li>
+            <li>Highest memory read speed with 4 CPUs.</li>
+          </ul>
+        </div>
+        <div>
+          <h3><span class="dot slow" aria-hidden="true"></span>Where vslop is slower</h3>
+          <ul>
+            <li>Waking an idle CPU: 0.114 ms, 2.2× VMware's 0.053 ms (VirtualBox: 5.5 ms).</li>
+            <li>Emulated device access: 3 to 4 µs per read, against 0.25 to 1 µs in VMware and VirtualBox.</li>
+            <li>Network receive: 322 Mbit/s. VMware reached 1,840 and QEMU 598.</li>
+            <li>CPU time lost with one CPU busy: 1.03%, against 0.46% in QEMU.</li>
+          </ul>
+        </div>
+      </div>
+      <p class="note" style="margin-top:18px">Plain CPU speed is the same in all four: 4-CPU integer throughput is within 1.2% (63,535 to 64,271 Mop/s). The guest code runs directly on the processor in every case.</p>
+    </div>
+  </section>
+
+  <section class="soft" aria-labelledby="speed-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="speed-title">Memory and CPU time</h2>
+        <p>How fast the guest reads memory, and how much of its CPU time it loses to the host.</p>
+      </div>
+      <div class="charts">
+        <figure class="chart" aria-labelledby="c3">
+          <figcaption id="c3"><strong>Memory read, 4 CPUs: vslop highest</strong><span>GB/s, higher is better</span><span class="cmp">vslop: 486 GB/s, 2% above VirtualBox, 6% above VMware and 11% above QEMU.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:100%" title="vslop: 485,768 MB/s"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">486</span></li>
+            <li class="bar" style="--w:89.7%" title="QEMU + WHPX: 435,956 MB/s"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">436</span></li>
+            <li class="bar" style="--w:94.6%" title="VMware Workstation: 459,420 MB/s"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">459</span></li>
+            <li class="bar" style="--w:98.0%" title="VirtualBox: 476,316 MB/s"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">476</span></li>
+          </ul>
+        </figure>
+        <figure class="chart" aria-labelledby="c2">
+          <figcaption id="c2"><strong>Guest CPU time lost: vslop second lowest</strong><span>percent, all 4 CPUs busy, lower is better</span><span class="cmp">vslop: 0.89%, 7% lower than VirtualBox and about half of VMware's, but 14% higher than QEMU.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:51.4%" title="vslop: 0.888 %"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.89%</span></li>
+            <li class="bar" style="--w:45.1%" title="QEMU + WHPX: 0.778 %"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.78%</span></li>
+            <li class="bar" style="--w:100%" title="VMware Workstation: 1.726 %"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">1.73%</span></li>
+            <li class="bar" style="--w:55.4%" title="VirtualBox: 0.957 %"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.96%</span></li>
+          </ul>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="slow-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="slow-title">Where vslop is slower</h2>
+        <p>vslop emulates its devices in a normal Windows program, with no kernel driver. Each guest access to an emulated device goes through the Windows hypervisor and back, which costs time.</p>
+      </div>
+      <div class="charts">
+        <figure class="chart" aria-labelledby="c5">
+          <figcaption id="c5"><strong>Emulated device read: vslop behind VMware and VirtualBox</strong><span>I/O port read, microseconds, lower is better</span><span class="cmp">vslop: 3.24 µs, about 9× slower than VMware and 13× slower than VirtualBox, but 2.9× faster than QEMU.</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:34.8%" title="vslop: 3,238 ns"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">3.24 µs</span></li>
+            <li class="bar" style="--w:100%" title="QEMU + WHPX: 9,302 ns"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">9.30 µs</span></li>
+            <li class="bar" style="--w:3.9%" title="VMware Workstation: 361.3 ns"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.36 µs</span></li>
+            <li class="bar" style="--w:2.7%" title="VirtualBox: 251.8 ns"><span class="bar-label">VirtualBox</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">0.25 µs</span></li>
+          </ul>
+          <p class="foot">Paravirtual devices (virtio, NVMe) are built to need few of these accesses.</p>
+        </figure>
+        <figure class="chart" aria-labelledby="c6">
+          <figcaption id="c6"><strong>Network receive (UDP): vslop slowest of three</strong><span>Mbit/s, higher is better</span><span class="cmp">vslop: 322 Mbit/s; QEMU received 1.9× and VMware 5.7× as much (no VirtualBox result).</span></figcaption>
+          <ul class="bars">
+            <li class="bar vslop" style="--w:17.5%" title="vslop: 322.5 Mbit/s"><span class="bar-label">vslop</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">322</span></li>
+            <li class="bar" style="--w:32.5%" title="QEMU + WHPX: 598.5 Mbit/s"><span class="bar-label">QEMU<span class="hide-sm"> + WHPX</span></span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">598</span></li>
+            <li class="bar" style="--w:100%" title="VMware Workstation: 1,840 Mbit/s"><span class="bar-label">VMware</span><span class="bar-track"><span class="bar-fill"></span></span><span class="bar-value">1,840</span></li>
+            <li class="bar na" style="--w:0%" title="VirtualBox: not measured"><span class="bar-label">VirtualBox</span><span class="bar-track"></span><span class="bar-value">no result</span></li>
+          </ul>
+          <p class="foot">The network paths differ: VMware sent to the host on its own virtual network, the others through their built-in NAT. Compare with care.</p>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="soft" aria-labelledby="table-title">
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="table-title">The numbers</h2>
+        <p>The rows behind the charts, and a few more. The best value in each row is in bold.<span class="show-sm"> Swipe the table sideways to see all four.</span></p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <caption>vslbench64 results, AMD Ryzen 7 7800X3D, 4 guest CPUs. &ldquo;&ndash;&rdquo;: no result.</caption>
+          <thead>
+            <tr><th scope="col">Test</th><th scope="col" class="col-v">vslop</th><th scope="col">QEMU + WHPX</th><th scope="col">VMware</th><th scope="col">VirtualBox</th></tr>
+          </thead>
+          <tbody>
+          <tr><th scope="row">Wake an idle CPU (timer)<small>µs, lower is better</small></th><td class="col-v">113.7</td><td>118.9</td><td class="best">52.6</td><td>5,509.7</td></tr>
+          <tr><th scope="row">Timer interrupt delay<small>µs, lower is better</small></th><td class="col-v best">80.8</td><td>81.4</td><td>515.8</td><td>4,041.6</td></tr>
+          <tr><th scope="row">Longest CPU stall<small>µs, all 4 CPUs busy, lower is better</small></th><td class="col-v best">203.8</td><td>869.2</td><td>242.3</td><td>557.8</td></tr>
+          <tr><th scope="row">Guest CPU time lost<small>%, all 4 CPUs busy, lower is better</small></th><td class="col-v">0.89</td><td class="best">0.78</td><td>1.73</td><td>0.96</td></tr>
+          <tr><th scope="row">Guest CPU time lost<small>%, 1 CPU busy, lower is better</small></th><td class="col-v">1.03</td><td class="best">0.46</td><td>1.38</td><td>0.69</td></tr>
+          <tr><th scope="row">Integer throughput<small>Mop/s, 4 CPUs, higher is better</small></th><td class="col-v">64,188</td><td>63,535</td><td>64,234</td><td class="best">64,271</td></tr>
+          <tr><th scope="row">Memory read<small>GB/s, 4 CPUs, higher is better</small></th><td class="col-v best">485.8</td><td>436.0</td><td>459.4</td><td>476.3</td></tr>
+          <tr><th scope="row">Memory copy<small>GB/s, 1 CPU, higher is better</small></th><td class="col-v best">31.4</td><td>30.5</td><td>30.6</td><td>30.8</td></tr>
+          <tr><th scope="row">Hand work to an idle CPU<small>µs, round trip, lower is better</small></th><td class="col-v best">11.7</td><td>20.7</td><td>70.5</td><td>125.0</td></tr>
+          <tr><th scope="row">Emulated device read (I/O port)<small>µs, lower is better</small></th><td class="col-v">3.24</td><td>9.30</td><td>0.36</td><td class="best">0.25</td></tr>
+          <tr><th scope="row">Emulated device read (memory-mapped)<small>µs, lower is better</small></th><td class="col-v">3.60</td><td>12.03</td><td>1.02</td><td class="best">0.35</td></tr>
+          <tr><th scope="row">Network round trip (UDP)<small>µs, lower is better</small></th><td class="col-v best">47</td><td>93</td><td>5,454</td><td>89</td></tr>
+          <tr><th scope="row">Network send (UDP)<small>Mbit/s, higher is better</small></th><td class="col-v">693</td><td class="best">772</td><td>660</td><td>&ndash;</td></tr>
+          <tr><th scope="row">Network receive (UDP)<small>Mbit/s, higher is better</small></th><td class="col-v">322</td><td>598</td><td class="best">1,840</td><td>&ndash;</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="cta-title">
+    <div class="wrap">
+      <div class="cta">
+        <h2 id="cta-title">Measure it yourself</h2>
+        <p>The release zip includes a benchmark floppy, vslbench.img. Boot it in your own VMs and compare.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/c0nfund0/VirtualSlop/releases/latest">Download 0.6.4</a>
+          <a class="btn btn-ghost" href="bench64.html">Every test, explained</a>
+          <a class="btn btn-ghost" href="https://github.com/c0nfund0/VirtualSlop/tree/bootstrap/bench">About the benchmark</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p style="margin:0">VirtualSlop is free software under the GPL-3.0-or-later licence.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/c0nfund0/VirtualSlop">Source code</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop/releases">Releases</a>
+      <a href="compare.html">Compare</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop/issues">Report a bug</a>
+      <a href="getting-started.html">Get started</a>
+      <a href="roadmap.html">Features and roadmap</a>
+      <a href="guide.html">User guide</a>
+      <a href="security.html">Security</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
