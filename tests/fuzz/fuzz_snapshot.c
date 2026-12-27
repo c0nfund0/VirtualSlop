@@ -13,12 +13,20 @@
  *   odd:  edits to a valid snapshot of this machine: repeated
  *         (u32 offset into the part after RAM, u8 xor), and a final u16
  *         that cuts that many bytes off the end when non-zero
+ * Bit 4 of the first byte (0x10): the valid snapshot is one taken with
+ * -hyperv (format 6: HYV0, each CPU's Hyper-V MSRs and blocks) and the
+ * machine has -hyperv on, with a stand-in for the platform's part.
  * Checked besides ASan/UBSan: a refused file leaves RAM as it was (the
  * checking pass runs first and changes nothing).
  */
 #include "../control_stub.h"
+#include "core/cpu_hyperv.h"
 
-static SnapBuf good;
+static SnapBuf good, good_hv;
+#define FUZZ_HV (HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER)
+static int hv_get(SnapHvPart *p) { p->plat = SNAP_PLAT_NONE; p->has_time = 1; p->time = 12345; return 1; }
+static int hv_set(const SnapHvPart *p) { (void)p; return 1; }
+static const SnapHvOps hv_ops = { NULL, hv_get, hv_set };
 static size_t ram_end;   /* where the sections after RAM start */
 
 static void setup(void)
@@ -48,6 +56,19 @@ static void setup(void)
     stub_cpu[0].msr_idx[0] = 0x10; stub_cpu[0].msr_idx[1] = 0x1B; stub_cpu[0].msr_idx[2] = 0xC0000080u;
     for (int i = 0; i < 18; i++) snap_ev_put(&stub_cpu[0], (uint64_t)i);
     if (!snap_build(&good)) die("fuzz_snapshot: cannot build the seed snapshot: %s", snap_err);
+    snap_hv_ops = &hv_ops;
+    vm_opts.hyperv = FUZZ_HV;
+    for (int c = 0; c < 2; c++) {
+        snap_hv_put(&stub_cpu[c], 0x40000000u, 0x8100000000000000ull);
+        snap_hv_put(&stub_cpu[c], 0x40000001u, 0x7F000001ull);
+        snap_hv_put(&stub_cpu[c], 0x40000083u, 0x7F002001ull);
+        snap_hv_put(&stub_cpu[c], 0x40000092u, 0xF2ull);
+        snap_hv_put(&stub_cpu[c], 0x400000B0u, 0x20003ull);
+        snap_hv_put(&stub_cpu[c], 0x400000B1u, 100000ull);
+        stub_cpu[c].hv_blob_n[0] = 4096; stub_cpu[c].hv_blob_n[2] = 32;
+    }
+    if (!snap_build(&good_hv)) die("fuzz_snapshot: cannot build the -hyperv seed snapshot: %s", snap_err);
+    vm_opts.hyperv = 0;
     ram_end = 4 + 4 + 4 + 8 + 4 + 8 + (size_t)gpa_total();
 }
 
@@ -56,21 +77,23 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     static int inited;
     if (!inited) { setup(); inited = 1; }
     if (!size) return 0;
+    const SnapBuf *g = (data[0] & 0x10) ? &good_hv : &good;
+    vm_opts.hyperv = (data[0] & 0x10) ? FUZZ_HV : 0;
     uint8_t *f;
     size_t n;
     if (!(data[0] & 1)) {
         n = ram_end + size - 1;
         f = (uint8_t *)malloc(n);
-        memcpy(f, good.p, ram_end);
+        memcpy(f, g->p, ram_end);
         memcpy(f + ram_end, data + 1, size - 1);
     } else {
-        n = good.n;
+        n = g->n;
         f = (uint8_t *)malloc(n);
-        memcpy(f, good.p, n);
+        memcpy(f, g->p, n);
         size_t i = 1;
         while (i + 5 <= size) {
             uint32_t off; memcpy(&off, data + i, 4);
-            f[ram_end + off % (good.n - ram_end)] ^= data[i + 4];
+            f[ram_end + off % (g->n - ram_end)] ^= data[i + 4];
             i += 5;
         }
         if (i + 2 <= size) {
