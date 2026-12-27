@@ -325,6 +325,19 @@ int snap_save(const char *path) { return snap_save_ex(path, NULL); }
  * truncated off the end is caught by the required-sections check. 0 =
  * refused; snap_err says why. */
 #define SNAP_NREQ 7   /* RAM and Stage 2's sections; the devices' are snap_sects[] */
+static uint32_t snap_unknown;   /* the last load's last unknown section tag, 0 none */
+int snap_fail_missing(void)
+{
+    if (!snap_unknown) return snap_fail("the snapshot is incomplete (a section is missing)");
+    char t[5];
+    for (int i = 0; i < 4; i++) {   /* from the file: only letters and digits reach the message */
+        char c = (char)(snap_unknown >> (8 * i));
+        t[i] = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : '?';
+    }
+    t[4] = 0;
+    return snap_fail("the snapshot is from a newer vslop: it holds a section this one does not know (%s) in the place of "
+                     "one it needs; load it with that vslop or a newer one", t);
+}
 /* ram_ext: buf is snap_open()'s - the RAM section's length is 0 there
  * and its bytes are the file's (snap_load_ram()); else they are in buf. */
 static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *cpus, int ram_ext)
@@ -342,6 +355,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     uint32_t seen = 0;
     uint64_t cpu_seen = 0;   /* bit i: vCPU i's section was seen */
     uint32_t dev_seen = 0;   /* bit k: snap_sects[k] was seen */
+    snap_unknown = 0;
     CpuState *cs = (CpuState *)malloc(sizeof *cs);
     if (!cs) return snap_fail("out of memory");
     int ok = 1;
@@ -388,7 +402,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
             break; }
         default: {        /* a device's (vslop_snap_dev.c), or an unrecognised one from a newer vslop: skipped */
             int k = snap_sect_find(tag);
-            if (k < 0) break;
+            if (k < 0) { snap_unknown = tag; break; }
             ok = !(dev_seen >> k & 1) && snap_sects[k].load(&body, apply);   /* a section twice: damaged */
             dev_seen |= 1u << k;
             break; }
@@ -403,7 +417,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     free(cs);
     if (!ok) { if (!snap_err[0]) snap_fail("the snapshot is damaged"); return 0; }
     uint64_t cpu_required = g_ncpu >= 64 ? ~0ull : (1ull << g_ncpu) - 1;
-    if (seen != (1u << SNAP_NREQ) - 1) return snap_fail("the snapshot is incomplete (a section is missing)");
+    if (seen != (1u << SNAP_NREQ) - 1) return snap_fail_missing();
     if (!snap_dev_complete(dev_seen, 0)) return 0;
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
     if (!snap_dev_complete(dev_seen, 1)) return 0;

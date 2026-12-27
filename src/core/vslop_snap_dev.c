@@ -194,7 +194,8 @@ int snap_dev_complete(uint32_t seen, int optional)
         return snap_fail("the snapshot has virtio-rng's state but not its PCI function: it is damaged");
     for (int k = 0; k < snap_nsects; k++) {
         if ((seen >> k & 1) || !snap_sects[k].needed != !optional) continue;   /* seen, or the other kind */
-        const char *why = optional ? snap_sects[k].needed() : "the snapshot is incomplete (a section is missing)";
+        if (!optional) return snap_fail_missing();
+        const char *why = snap_sects[k].needed();
         if (why) return snap_fail("%s", why);
     }
     return 1;

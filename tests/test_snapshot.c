@@ -204,6 +204,40 @@ static void test_unknown_section_skipped(void)
     free(spliced.p); free(b.p);
 }
 
+/* A required section in a newer vslop's form, in its place (as TPM1 is
+ * TPM0's): refused, and said as a newer vslop's, the unknown tag shown
+ * only as letters and digits; one simply missing is "incomplete". */
+static void test_newer_section_in_place(void)
+{
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (newer section setup)");
+    size_t i = 20, at = 0;   /* magic, version, RAM size, high RAM */
+    while (i + 12 <= b.n) {
+        uint32_t tag; uint64_t len;
+        memcpy(&tag, b.p + i, 4); memcpy(&len, b.p + i + 4, 8);
+        if (len > b.n - i - 12) break;
+        if (tag == SNAP_T_TPM) at = i;
+        i += 12 + (size_t)len;
+    }
+    CHECK(at, "the snapshot has a TPM0 section");
+    if (!at) { free(b.p); return; }
+    memcpy(b.p + at, "TPM9", 4);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "newer vslop") && strstr(snap_err, "(TPM9)"),
+          "a newer vslop's section in TPM0's place: \"%s\"", snap_err);
+    memcpy(b.p + at, "T\x1b\x07" "9", 4);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "(T??9)"), "an unknown tag's control bytes reached the message: \"%s\"", snap_err);
+    memcpy(b.p + at, "PIC0", 4);   /* a known section twice, TPM0 missing: no unknown one */
+    CHECK(!snap_apply(b.p, b.n) && !strstr(snap_err, "newer"), "a damaged file said as a newer vslop's: \"%s\"", snap_err);
+    memcpy(b.p + at, "TPM0", 4);
+    CHECK(snap_apply(b.p, b.n), "the unchanged snapshot loads: %s", snap_err);
+    uint64_t len;
+    memcpy(&len, b.p + at + 4, 8);
+    memmove(b.p + at, b.p + at + 12 + len, b.n - at - 12 - (size_t)len);   /* TPM0 taken out */
+    b.n -= 12 + (size_t)len;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "incomplete (a section is missing)"), "TPM0 missing: \"%s\"", snap_err);
+    free(b.p);
+}
+
 /* A huge section length (as a corrupt file, or a hostile one if this ever
  * reads anything not produced by this same vslop) must be refused, not
  * read out of bounds - the overflow-safe form of the bounds check
@@ -904,6 +938,7 @@ int main(void)
     test_truncated_refused();
     test_clock_reanchor();
     test_unknown_section_skipped();
+    test_newer_section_in_place();
     test_huge_section_length_refused();
     test_snapshot_name_validation();
     test_big_files();
