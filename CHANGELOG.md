@@ -98,6 +98,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `hdparm -W0`) flushes every write, and an NCQ write with FUA is
   flushed. A failed host flush is the guest's disk error. NVMe and
   virtio-blk already flushed.
+- AHCI: a flush (FLUSH CACHE, an NCQ write with FUA) no longer holds the
+  guest's CPU in its command register write while the host's drive
+  flushes, and no longer keeps the other CPUs out of every device
+  meanwhile: vslop's AHCI thread does it with the devices let go. A
+  Linux guest's fsyncs had it log `workqueue: blk_mq_requeue_work hogged
+  CPU for >10000us`, more and more often. Under KVM, four parallel
+  writers each fsyncing 150 files: register writes over 1 ms went from
+  about 410 (up to 231 ms, every one a flush) to none; 6.8 us on average
+  instead of 300-345.
 - A paused machine no longer wakes its CPU threads every 2 ms: they
   sleep until resume, a control-port request, the debugger or quitting
   wakes them, and look again at least every 100 ms. On Linux with 4 CPUs

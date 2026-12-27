@@ -97,6 +97,7 @@ static int disk_answers(HostFile f)
 int disk_reopen(Disk *d, char *why, size_t n)
 {
     if (!d->present) return 1;
+    if (d->unlocked_io) return 0;   /* its handles are in use without the lock: the next retry */
     if (d->vdi) {
         for (Vdi *v = d->vdi; v; v = v->parent) {
             if (!v->has_h || v->mem) continue;

@@ -74,7 +74,7 @@ int snap_dev_check(void)
         if (!snap_ata_idle(&ata_ch[i])) return snap_fail("an IDE command is in progress; pause again in a moment");
     if (ahci.pci)
         for (int i = 0; i < AHCI_PORTS; i++)
-            if (ahci.p[i].ci || ahci.p[i].sact || !snap_ata_idle(&ahci.p[i].ch))
+            if (ahci.p[i].ci || ahci.p[i].sact || ahci.flushing[i] || !snap_ata_idle(&ahci.p[i].ch))
                 return snap_fail("a SATA command is in progress; pause again in a moment");
     {   /* shared folders in use are saved (0.4.3); an open file deleted on the host cannot be reopened */
         char why[300];
