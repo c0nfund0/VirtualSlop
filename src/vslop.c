@@ -969,6 +969,7 @@ static void hyperv_enable(WHV_PARTITION_HANDLE p)
     }
 }
 
+static void whp_hv_snap_on(void);   /* -hyperv's snapshots: below, with the CPU state */
 static int g_cpuid_exits;
 static void ap_start(int i);
 static void ap_stop(int i);
@@ -1082,6 +1083,7 @@ void vm_create(void)
         }
     }
     hyperv_enable(p);
+    if (vm_opts.hyperv) whp_hv_snap_on();
     memset(&pp, 0, sizeof pp);
     pp.ProcessorCount = (UINT32)g_ncpu;
     CHECK_SETUP(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
@@ -2300,6 +2302,171 @@ static FARPROC whp_proc(const char *name)
     return m ? GetProcAddress(m, name) : NULL;
 }
 #define WHP_DYN(type, name) ((type)(void (*)(void))whp_proc(name))
+/* -hyperv's snapshots (format 6). The hypervisor holds the enlightenments'
+ * state; WHP reads and sets it as registers (the synthetic MSRs it names:
+ * SynIC, hypercall page, guest OS id, VP runtime, VP assist, reference
+ * TSC), per CPU as blocks (WHvGet/SetVirtualProcessorState: the SynIC
+ * message and event flag pages, the synthetic timers - WHP names no
+ * registers for those), and the partition's reference time as a partition
+ * property. Restore order: the reference time first (snap_hv_ops, before
+ * any CPU), then per CPU the registers, the SynIC pages, the timers last.
+ * The register and state-type numbers are the Windows SDK's
+ * WinHvPlatformDefs.h (and mingw-w64's, master 2026-12: x64 values); the
+ * MinGW-w64 this project builds with predates them, so they are numbers
+ * here, and the calls are looked up at run time. Never run on WHP. */
+#define WHP_REG_SINT0       ((WHV_REGISTER_NAME)0x00004000)   /* WHvRegisterSint0 .. Sint15 0x0000400F */
+#define WHP_REG_SCONTROL    ((WHV_REGISTER_NAME)0x00004010)   /* WHvRegisterScontrol */
+#define WHP_REG_SIEFP       ((WHV_REGISTER_NAME)0x00004012)   /* WHvRegisterSiefp */
+#define WHP_REG_SIMP        ((WHV_REGISTER_NAME)0x00004013)   /* WHvRegisterSimp */
+#define WHP_REG_VP_RUNTIME  ((WHV_REGISTER_NAME)0x00005000)   /* WHvRegisterVpRuntime */
+#define WHP_REG_HYPERCALL   ((WHV_REGISTER_NAME)0x00005001)   /* WHvX64RegisterHypercall */
+#define WHP_REG_GUEST_OS_ID ((WHV_REGISTER_NAME)0x00005002)   /* WHvRegisterGuestOsId */
+#define WHP_REG_VP_ASSIST   ((WHV_REGISTER_NAME)0x00005013)   /* WHvRegisterVpAssistPage */
+#define WHP_REG_REF_TSC     ((WHV_REGISTER_NAME)0x00005017)   /* WHvRegisterReferenceTsc */
+/* WHV_VIRTUAL_PROCESSOR_STATE_TYPE (x64), in core/cpu_hyperv.h's HV_BLOB_* order */
+static const UINT32 whp_hv_state_type[HV_NBLOBS] = {
+    0x00000000,   /* WHvVirtualProcessorStateTypeSynicMessagePage */
+    0x00000001,   /* WHvVirtualProcessorStateTypeSynicEventFlagPage */
+    0x00000002,   /* WHvVirtualProcessorStateTypeSynicTimerState */
+};
+typedef HRESULT (WINAPI *WhpGetVpState)(WHV_PARTITION_HANDLE, UINT32, UINT32, VOID *, UINT32, UINT32 *);
+typedef HRESULT (WINAPI *WhpSetVpState)(WHV_PARTITION_HANDLE, UINT32, UINT32, const VOID *, UINT32);
+typedef HRESULT (WINAPI *WhpPartTime)(WHV_PARTITION_HANDLE);
+/* The WHP register of a synthetic MSR in HV_SNAP_MSRS; 0 = none (the
+ * synthetic timers: their block instead). */
+static int whp_hv_reg(uint32_t msr, WHV_REGISTER_NAME *n)
+{
+    if (msr >= HVM_SINT0 && msr < HVM_SINT0 + 16) { *n = (WHV_REGISTER_NAME)(WHP_REG_SINT0 + (msr - HVM_SINT0)); return 1; }
+    switch (msr) {
+    case HVM_GUEST_OS_ID:   *n = WHP_REG_GUEST_OS_ID; return 1;
+    case HVM_HYPERCALL:     *n = WHP_REG_HYPERCALL; return 1;
+    case HVM_VP_RUNTIME:    *n = WHP_REG_VP_RUNTIME; return 1;
+    case HVM_REFERENCE_TSC: *n = WHP_REG_REF_TSC; return 1;
+    case HVM_VP_ASSIST:     *n = WHP_REG_VP_ASSIST; return 1;
+    case HVM_SCONTROL:      *n = WHP_REG_SCONTROL; return 1;
+    case HVM_SIEFP:         *n = WHP_REG_SIEFP; return 1;
+    case HVM_SIMP:          *n = WHP_REG_SIMP; return 1;
+    default: return 0;
+    }
+}
+/* Which of the blocks this partition has: the SynIC's pages with synic,
+ * the timers with stimer. */
+static int whp_hv_blob_used(int k)
+{
+    return k == HV_BLOB_TIMERS ? (vm_opts.hyperv & HVF_STIMER) != 0 : (vm_opts.hyperv & HVF_SYNIC) != 0;
+}
+static int whp_hv_can(char *why, size_t n)
+{
+    int need = (vm_opts.hyperv & (HVF_SYNIC | HVF_STIMER)) != 0;
+    if (!need || (WHP_DYN(WhpGetVpState, "WHvGetVirtualProcessorState") && WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState")))
+        return 1;
+    snprintf(why, n, "this Windows has no WHvGetVirtualProcessorState for the SynIC and timer state");
+    return 0;
+}
+static int whp_hv_part_get(SnapHvPart *p)
+{
+    WHV_PARTITION_PROPERTY prop;
+    UINT32 got = 0;
+    memset(&prop, 0, sizeof prop);
+    HRESULT hr = WHvGetPartitionProperty(g_part, WHvPartitionPropertyCodeReferenceTime, &prop, sizeof prop, &got);
+    if (FAILED(hr)) {
+        fprintf(stderr, "vslop: snapshot: the partition's reference time cannot be read (0x%08lX)\n", (unsigned long)hr);
+        return 0;
+    }
+    p->plat = SNAP_PLAT_WHP; p->has_time = 1; p->time = prop.ReferenceTime;
+    return 1;
+}
+/* Set once more with the partition's time suspended if WHP refuses it
+ * while the time runs (which the documentation does not say). */
+static int whp_hv_part_set(const SnapHvPart *p)
+{
+    if (!p->has_time) return 1;
+    WHV_PARTITION_PROPERTY prop;
+    memset(&prop, 0, sizeof prop);
+    prop.ReferenceTime = p->time;
+    HRESULT hr = WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeReferenceTime, &prop, sizeof prop.ReferenceTime);
+    if (FAILED(hr)) {
+        WhpPartTime sus = WHP_DYN(WhpPartTime, "WHvSuspendPartitionTime");
+        WhpPartTime res = WHP_DYN(WhpPartTime, "WHvResumePartitionTime");
+        if (sus && res && SUCCEEDED(sus(g_part))) {
+            hr = WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeReferenceTime, &prop, sizeof prop.ReferenceTime);
+            HRESULT hr2 = res(g_part);
+            if (FAILED(hr2)) fprintf(stderr, "vslop: snapshot: WHvResumePartitionTime failed (0x%08lX)\n", (unsigned long)hr2);
+            if (SUCCEEDED(hr) && FAILED(hr2)) hr = hr2;
+        }
+    }
+    if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: the partition's reference time was refused (0x%08lX)\n", (unsigned long)hr);
+    return SUCCEEDED(hr);
+}
+static const SnapHvOps whp_hv_ops = { whp_hv_can, whp_hv_part_get, whp_hv_part_set };
+static void whp_hv_snap_on(void) { snap_hv_ops = &whp_hv_ops; }
+/* This CPU's synthetic registers and blocks into s. A page the guest has
+ * not switched on may have no state to read: left out then. */
+static int whp_hv_get(int cpu, struct CpuState *s)
+{
+    UINT32 vp = (UINT32)cpu;
+    s->hv_n = 0;
+    memset(s->hv_blob_n, 0, sizeof s->hv_blob_n);
+    if (!vm_opts.hyperv) return 1;
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        WHV_REGISTER_NAME n;
+        WHV_REGISTER_VALUE v;
+        if (!hv_snap_msr_known(HV_SNAP_MSRS[i].idx, vm_opts.hyperv) || !whp_hv_reg(HV_SNAP_MSRS[i].idx, &n)) continue;
+        memset(&v, 0, sizeof v);
+        HRESULT hr = WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v);
+        if (FAILED(hr)) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V register %04X (MSR %08X) cannot be read (0x%08lX)\n",
+                    cpu, (unsigned)n, HV_SNAP_MSRS[i].idx, (unsigned long)hr);
+            return 0;
+        }
+        snap_hv_put(s, HV_SNAP_MSRS[i].idx, v.Reg64);
+    }
+    WhpGetVpState g = WHP_DYN(WhpGetVpState, "WHvGetVirtualProcessorState");
+    for (int k = 0; k < HV_NBLOBS; k++) {
+        if (!whp_hv_blob_used(k)) continue;
+        uint64_t page = 0;
+        int on = k == HV_BLOB_TIMERS ? 1 : snap_hv_find(s, k == HV_BLOB_MSG_PAGE ? HVM_SIMP : HVM_SIEFP, &page) && (page & 1);
+        UINT32 got = 0;
+        HRESULT hr = g ? g(g_part, vp, whp_hv_state_type[k], s->hv_blob[k], SNAP_HV_BLOB_MAX, &got) : E_NOTIMPL;
+        if (SUCCEEDED(hr) && got <= SNAP_HV_BLOB_MAX && hv_snap_blob_ok(k, got, vm_opts.hyperv)) { s->hv_blob_n[k] = got; continue; }
+        if (!on) continue;   /* the page is off: nothing of the guest's in it */
+        fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V state %u cannot be read (0x%08lX, %u bytes)\n", cpu,
+                (unsigned)whp_hv_state_type[k], (unsigned long)hr, (unsigned)got);
+        return 0;
+    }
+    return 1;
+}
+/* Back: the registers in HV_SNAP_MSRS' order, the SynIC pages, the timers
+ * last. snap_apply_ex() checked every value and block size. */
+static int whp_hv_set(int cpu, const struct CpuState *s)
+{
+    UINT32 vp = (UINT32)cpu;
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        WHV_REGISTER_NAME n;
+        WHV_REGISTER_VALUE v;
+        uint64_t val;
+        if (!snap_hv_find(s, HV_SNAP_MSRS[i].idx, &val) || !whp_hv_reg(HV_SNAP_MSRS[i].idx, &n)) continue;
+        memset(&v, 0, sizeof v);
+        v.Reg64 = val;
+        HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v);
+        if (FAILED(hr)) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V register %04X (MSR %08X) = %016llX refused (0x%08lX)\n",
+                    cpu, (unsigned)n, HV_SNAP_MSRS[i].idx, (unsigned long long)val, (unsigned long)hr);
+            return 0;
+        }
+    }
+    WhpSetVpState st = WHP_DYN(WhpSetVpState, "WHvSetVirtualProcessorState");
+    for (int k = 0; k < HV_NBLOBS; k++) {   /* HV_BLOB_TIMERS is the last */
+        if (!s->hv_blob_n[k]) continue;
+        HRESULT hr = st ? st(g_part, vp, whp_hv_state_type[k], s->hv_blob[k], s->hv_blob_n[k]) : E_NOTIMPL;
+        if (FAILED(hr)) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: Hyper-V state %u refused (0x%08lX)\n", cpu,
+                    (unsigned)whp_hv_state_type[k], (unsigned long)hr);
+            return 0;
+        }
+    }
+    return 1;
+}
 /* The event and activity registers, in the order ev[] keeps them. */
 static const WHV_REGISTER_NAME whp_ev_names[5] = {
     WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
@@ -2359,7 +2526,7 @@ static int whp_snap_get(int cpu, struct CpuState *s)
         snap_ev_put(s, ok ? v.Reg128.Low64 : 0);
         snap_ev_put(s, ok ? v.Reg128.High64 : 0);
     }
-    return 1;
+    return whp_hv_get(cpu, s);
 }
 /* The guest's TSC back to TSC. A write of the TSC register moves the
  * guest's IA32_TSC_ADJUST by the same step, as WRMSR does on hardware, and
@@ -2457,6 +2624,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
         if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
             fprintf(stderr, "vslop: snapshot: CPU %d: MSR %08x refused (0x%08lX)\n", cpu, s->msr_idx[i], (unsigned long)hr);
     }
+    if (!whp_hv_set(cpu, s)) return 0;   /* after the TSC: the timers count against it */
     for (int i = 0; i < 5; i++) {
         if (!ev[3 * i]) continue;
         /* without APIC emulation vslop handles HLT itself and WHP refuses the
