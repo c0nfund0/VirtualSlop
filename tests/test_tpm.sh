@@ -25,19 +25,23 @@ protect_round() {   # $1: how to run the test program
     rm -f $S
     $1 first $S >/dev/null
     head -c 8 $S | grep -q vslopTPM && { echo "FAIL: TPM: encrypted without -tpm-protect"; exit 1; }
-    TPM_PROTECT=user $1 again $S >/dev/null        # plain -> encrypted at the start, NV index still there
+    TPM_PROTECT=user $1 again $S >$S.log 2>&1      # plain -> encrypted at the start, NV index still there
+    grep -q "is now encrypted for this Windows user" $S.log || { cat $S.log; echo "FAIL: TPM: the conversion was not said"; exit 1; }
     [ "$(head -c 8 $S)" = vslopTPM ] || { echo "FAIL: TPM: -tpm-protect user did not encrypt the plain state file"; exit 1; }
-    TPM_PROTECT=user $1 again $S >/dev/null        # encrypted, kept encrypted (the exit save too)
+    TPM_PROTECT=user $1 again $S >$S.log 2>&1      # encrypted, kept encrypted (the exit save too)
+    grep -q "is encrypted for this Windows user" $S.log || { cat $S.log; echo "FAIL: TPM: an encrypted start did not say so"; exit 1; }
     [ "$(head -c 8 $S)" = vslopTPM ] || { echo "FAIL: TPM: the encrypted state was saved plain"; exit 1; }
     cp $S $S.enc
     if TPM_PROTECT=user TPM_UUID=b $1 again $S >$S.log 2>&1; then echo "FAIL: TPM: another VM's UUID opened the state"; exit 1; fi
     grep -q "BitLocker" $S.log || { cat $S.log; echo "FAIL: TPM: no reason given for the refusal"; exit 1; }
     cmp -s $S $S.enc || { echo "FAIL: TPM: a refused start changed the state file"; exit 1; }
-    $1 again $S >/dev/null                         # protection off: decrypted back, NV index still there
+    $1 again $S >$S.log 2>&1                       # protection off: decrypted back, NV index still there
+    grep -q "is now plain again" $S.log || { cat $S.log; echo "FAIL: TPM: the decryption was not said"; exit 1; }
     head -c 8 $S | grep -q vslopTPM && { echo "FAIL: TPM: -tpm-protect none did not decrypt the state file"; exit 1; }
     $1 again $S >/dev/null
     rm -f $S
-    TPM_PROTECT=user $1 first $S >/dev/null        # a new TPM, encrypted from its first save
+    TPM_PROTECT=user $1 first $S >$S.log 2>&1      # a new TPM, encrypted from its first save
+    grep -q "encrypted for this Windows user (-tpm-protect user); a new TPM" $S.log || { cat $S.log; echo "FAIL: TPM: a new encrypted TPM was not said"; exit 1; }
     [ "$(head -c 8 $S)" = vslopTPM ] || { echo "FAIL: TPM: a new encrypted TPM was saved plain"; exit 1; }
     TPM_PROTECT=user $1 again $S >/dev/null
     rm -f $S $S.enc $S.log

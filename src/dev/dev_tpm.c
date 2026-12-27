@@ -378,7 +378,12 @@ static void tpm_state_open(uint8_t *file, uint32_t n)
     tpmf_free(file, n);
     if (!ok) die("%s", err);
     tpm_perm = st; tpm_perm_n = (uint32_t)sn;   /* sn <= TPMF_STATE_MAX */
-    if (!convert) return;
+    if (!convert) {   /* said at every start, so the user sees encryption is on (a new or already encrypted file) */
+        if (g_tpm_protect == TPM_PROTECT_USER)
+            fprintf(stderr, "vslop: the TPM's state in %s is encrypted for this Windows user (-tpm-protect user)%s\n",
+                    g_tpm_path, n ? "" : "; a new TPM");
+        return;
+    }
     int full;
     if (!tpm_file_save(tpm_perm, tpm_perm_n, &full))
         die("%s: cannot %s the TPM's state%s%s (the file is unchanged)", g_tpm_path,
