@@ -1,0 +1,198 @@
+# Seamless mode: the guest's windows on the host's desktop
+
+Design for 0.7.0 (owner, 2026-12-28: "drag and drop and a seamless
+mode"). In seamless mode the VM window loses its frame, lies over the
+host's desktop at the guest screen's size, and shows only the parts of
+the guest screen where the guest has windows. The host's desktop, its
+other programs and its taskbar show through everywhere else. The guest
+still draws one framebuffer; vslop only clips the window that shows it.
+
+Status: a first version for Windows hosts, with Windows guests and
+Linux guests on X11. Wayland guests cannot take part (below).
+
+## Pieces
+
+    guest                                   host (vslop.exe)
+    -----                                   ----------------
+    vslop-agent                             src/ctl/agent.c
+      Windows: EnumWindows + DWM bounds       keeps the latest list (lock)
+      X11: wmctrl -lG (_NET_CLIENT_LIST)      |
+      |  WIN_LIST (rectangles)                v
+      +----- virtio-serial port ----->     src/ui_seamless.h (pure: list ->
+                                             clipped rectangles, changed?)
+                                              |
+                                              v
+                                           src/vslop.c: WS_POPUP window at
+                                             the monitor's corner, SetWindowRgn
+                                             with the union of the rectangles
+
+## Protocol (agent protocol 3, docs/GUEST_AGENT.md)
+
+Two message types and one caps bit, under the stability rules of
+docs/GUEST_AGENT.md "Stable since 0.4" (new types, a new caps bit; an
+older peer ignores both):
+
+| type | name      | body | direction |
+|------|-----------|------|-----------|
+| 15   | WIN_WATCH | u32 on (0 or 1) | host |
+| 16   | WIN_LIST  | u32 seq, u16 screen width, u16 screen height, u16 count (0..64), u16 0, then per window i32 x, i32 y, u32 width, u32 height | guest |
+
+- caps 256 (`AGP_CAP_WINDOWS`, guest): the agent can report its windows.
+- The host sends WIN_WATCH 1 when seamless mode starts (and again to a
+  new session while it is on), WIN_WATCH 0 when it ends. The guest sends
+  WIN_LIST only between the two: at once, then whenever the list
+  changed, polled every 200 ms, at most 10 a second.
+- Rectangles are guest screen pixels, the top-level windows' outer
+  bounds. Their order carries nothing: the host shows the union, so the
+  stacking order does not matter (a window behind another is covered by
+  it in the guest's own picture anyway).
+- No titles, classes or process names are sent: the host needs only
+  geometry, and a window list with titles would leak what the guest user
+  is doing to anything reading the host's memory or logs.
+
+The host's parser (`agp_parse_winlist()`) is strict: the body length is
+exactly 12 + 16 * count, count at most 64 (`AGP_WIN_MAX`), the screen
+1..16384 pixels each way; a rectangle with no area is dropped, one
+partly off the screen is clipped to it, one wholly off is dropped. A
+malformed WIN_LIST ends the session as any malformed message does. A
+WIN_LIST while the host is not watching is dropped (counted, as unasked
+answers are).
+
+## The guest side
+
+**Windows** (vslop-agent.exe, the desktop agent; the service relays
+WIN_WATCH and WIN_LIST over its pipe like the file frames): a 200 ms
+timer while watching. `EnumWindows` walks the top-level windows; a window
+counts when it is visible (`IsWindowVisible`), not minimized
+(`IsIconic`), not cloaked (`DwmGetWindowAttribute(DWMWA_CLOAKED)`: UWP
+windows on another virtual desktop, suspended Store apps), and not the
+desktop (`Progman`, `WorkerW`). Its rectangle is
+`DWMWA_EXTENDED_FRAME_BOUNDS` (the visible frame, without Windows 10/11's
+invisible resize borders), else `GetWindowRect`. The agent is
+per-monitor DPI aware so the numbers are physical pixels, the same ones
+as the framebuffer. The taskbar (`Shell_TrayWnd`) is a top-level window
+and is included, so the guest's Start button and tray stay reachable.
+
+**Linux on X11**: `wmctrl -lG` lists `_NET_CLIENT_LIST` with each
+window's desktop and geometry; `wmctrl -d` says which desktop is
+current. A window counts when it is on the current desktop or sticky
+(desktop -1, such as panels and docks), and is not a desktop window
+covering the whole screen at 0,0. The screen size comes from
+`xwininfo -root`. The agent runs these as programs (it is a static
+binary without Xlib); install.sh installs wmctrl with the clipboard tool.
+wmctrl shows minimized windows with their last geometry, so a minimized
+window leaves a stale rectangle: a known limit of this first version.
+
+**Linux on Wayland**: not possible. A Wayland compositor gives no client
+the other clients' windows or their positions (by design; there is no
+`_NET_CLIENT_LIST`), and GNOME and KDE offer no common protocol for it.
+The agent does not name caps 256 when `WAYLAND_DISPLAY` is set and
+`DISPLAY` is not, and seamless mode then says "the guest's desktop
+cannot report its windows (Wayland)". XWayland lists only X11 programs,
+so it is not used either.
+
+## The host side (Windows)
+
+Entering seamless mode (View > Seamless mode, or the host key + L):
+1. It needs a connected agent naming caps 256; otherwise the title says
+   why (no agent, old guest tools, Wayland) and nothing changes.
+2. The window's placement and style are saved (as full screen does), the
+   menu bar goes, the style becomes `WS_POPUP` and the window moves to
+   the top-left corner of the monitor it is on, sized to the guest
+   screen (no scaling: guest pixel = host pixel, so the guest's windows
+   sit where the guest put them and the pointer maps one to one).
+3. `WIN_WATCH 1`. Until the first list arrives the whole screen shows.
+4. Each list (the window's 33 ms timer asks the agent module for a new
+   one by generation): the rectangles become one region (`CreateRectRgn`
+   + `CombineRgn(RGN_OR)`), clipped to the monitor, and
+   `SetWindowRgn(hwnd, rgn, TRUE)`. Windows owns the region after that.
+   An unchanged list is not applied again.
+
+Leaving it (the same command, the host key + L, or by itself): the
+region is removed (`SetWindowRgn(NULL)`), style, menu and placement
+come back, `WIN_WATCH 0`. vslop leaves seamless mode by itself when the
+agent disconnects or stops naming caps 256, when the guest screen
+changes size (the window would no longer match), when full screen is
+asked for, and at a snapshot load.
+
+**Input.** Windows hit-tests against the region: a click outside the
+guest's windows goes to whatever host window is below, a click inside
+goes to vslop and from there to the guest as usual, at the same
+coordinates (client = guest pixels). The keyboard goes to the guest
+while the vslop window has the focus, as always; clicking a host window
+gives the focus to it. The pointer is never captured in seamless mode
+(capture is released on entering); it needs the USB or virtio tablet
+(absolute positions), and with only a PS/2 mouse seamless mode refuses.
+The host key works while vslop has the focus; vslop's button on the
+host's taskbar gives it the focus back from anywhere.
+
+**The taskbar.** The host's taskbar stays the host's: vslop is one
+window there, as before. The guest's own taskbar is a guest window like
+any other and shows where the guest puts it (at the bottom of the guest
+screen, which is the top-left part of the host monitor when the guest
+screen is smaller). Guest windows get no buttons of their own on the
+host's taskbar in this version; they are regions of one host window, so
+Alt+Tab on the host switches to vslop as a whole.
+
+**Several monitors.** The guest screen is laid over the one monitor the
+vslop window is on when seamless mode starts, from its top-left corner.
+A guest screen larger than that monitor is cut at the monitor's edge
+(the region is clipped to it). Moving guest windows to another host
+monitor needs the guest to have several screens (virtio-gpu scanouts,
+the 0.7.0 multi-monitor work); then each scanout gets its own seamless
+window on its own monitor, each with its own region. Not in this
+version.
+
+**DPI.** The window is per-monitor DPI aware already (vslop.manifest);
+seamless mode does not scale, so on a monitor at 150 % the guest's
+windows look smaller than the host's. Setting the guest's own scaling
+to match is the user's choice.
+
+## Limits of the first version
+
+- Windows hosts only (the Linux host's SDL window has no shaped-window
+  call that works on Wayland hosts either).
+- Rectangles only: rounded corners and drop shadows of guest windows
+  show the guest's desktop colour in the corners; transparent and
+  irregular windows show their bounding box.
+- 64 windows at most (more: the 64 the guest lists first; the list
+  stays valid).
+- A minimized window on X11 guests keeps a rectangle (wmctrl gives no
+  state); a window of an X11 guest opened on another workspace is left
+  out.
+- Menus and tooltips of X11 guests are override-redirect windows, not in
+  `_NET_CLIENT_LIST`: they show only where they overlap a listed window.
+  (Windows guests list their menus as top-level windows and show them.)
+- Up to 200 ms (plus the window's 33 ms timer) between a guest window
+  moving and the region following it: a dragged window's new part
+  appears a moment late.
+- No per-window host taskbar buttons, no host Alt+Tab per guest window,
+  no host-side window titles.
+
+## Security
+
+The attacker is the guest (docs/CODING.md 2). What it controls: the
+rectangles and their number. What it can do with them: shape the vslop
+window within the monitor it is on - nothing it could not already show
+in its own framebuffer in full screen. Bounds: at most 64 rectangles,
+each clipped to the screen, one region built per changed list; the host
+keeps only the latest list (no queue), so a guest flooding WIN_LIST
+costs one parse each and at most one region per 33 ms tick. A guest
+could draw a fake host dialog inside a rectangle; it can do the same in
+full screen today, and vslop's own title-bar note and taskbar button
+stay the host's. The host sends nothing but on/off; no host window
+information goes to the guest.
+
+## Tests
+
+- `tests/test_agent.sh`: the WIN_LIST codec with hostile bodies
+  (lengths, counts, screens of 0 and too large, rectangles off screen,
+  overflowing sums), the host keeping only lists it asked for, WIN_WATCH
+  sent again after a reconnect, `ui_seamless.h`'s clipping and change
+  detection; the wmctrl output parser with hostile text.
+- `tests/fuzz/fuzz_agent.c`: WIN_LIST with fuzzed fields.
+- `tests/test_vmwin.sh` (Wine): View > Seamless mode in the menu, greyed
+  without an agent that can, the host key + L.
+- On the bench (WHP): a Windows 11 guest and an Ubuntu X11 guest with
+  the 0.7 guest tools, seamless on and off, windows moved, the guest's
+  taskbar, clicks through to the host's desktop.
