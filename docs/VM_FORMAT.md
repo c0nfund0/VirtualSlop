@@ -250,8 +250,13 @@ in full and refuses a damaged one).
   includes copies of the folder that do not keep file times.
 - `drop = ID`, `pending = take|cleanup|delete N|combine 1|combine 2|merge-disk ID`: an
   operation that was cut off; the next one (or `repair`) finishes it.
+  Each form is matched whole (`delete N` and `merge-disk ID`: digits
+  only, no leading zero, nothing after them); any other value is only a
+  cleanup (the `drop` files go, nothing else changes), so no state is
+  read as another.
   `combine 1` and `combine 2` (0.7, `vslop -snapshot VM combine`): new
-  images `BASE.vslop-combine` next to each disk's base were being written
+  images `BASE.vslop-combine` next to each disk's base - the disks in use
+  and the disks set aside (below) - were being written
   (repair deletes them; nothing else had changed), or were being renamed
   over the bases (repair renames the ones left and finishes the combine;
   a raw base's size, time and hash are `0,0,-` meanwhile: it is about to
@@ -279,6 +284,12 @@ in full and refuses a damaged one).
   no snapshots) the file holds only that until the merge ends. A raw base
   of a disk set aside outside the VM folder is opened only when the user
   names its path (`detach-disk PATH merge`): vm.cfg no longer names it.
+  `combine` (every snapshot goes) writes each disk set aside into one
+  image at its base's path too, in the same `combine 1`/`combine 2`
+  steps; its commit removes the `aside` lines and the base's image line
+  (the file is the disk's own again, writable). A combine is refused,
+  before anything changes, while a disk set aside lies outside the VM
+  folder: `detach-disk PATH merge` first.
   **Why new keys, not comments:** a disk set aside in comment lines would
   be read by an older vslop, which would then write the list back
   without them and lose the disk's snapshots (its images left

@@ -1938,14 +1938,17 @@ the reason; Reset starts it fresh, from the disks as saved.
     as it was last and is no longer part of the snapshots. The other
     disks keep their snapshots. When it is the last disk the snapshots
     hold, every snapshot goes. Refused while a linked clone builds on the
-    disk's images.
+    disk's images. Merging in place writes only the blocks the snapshots
+    changed, so it needs room only for what the file grows by; Combine
+    instead writes a whole new copy of each disk.
   - `keep` sets the disk's snapshots aside: they stay in snapshots.cfg
     and in `Snapshots`, untouched, and take, restore and delete go on
     with the other disks (a snapshot taken while the VM ran still needs
     the same disks to load running; powered off it restores the others).
     The disk's file stays as it was at its first snapshot and frozen (it
     opens read-only); `detach-disk PATH merge` merges its snapshots into
-    it later. `list -files` shows the disks set aside.
+    it later, and so does Combine. `list -files` shows the disks set
+    aside.
   A vslop older than 0.7 refuses a snapshots.cfg with a disk set aside
   (docs/VM_FORMAT.md).
 - **Combine** (0.7) deletes every snapshot at once and leaves each disk
@@ -1965,11 +1968,19 @@ the reason; Reset starts it fresh, from the disks as saved.
   operation or `repair` deletes the new files); cut off during them, the
   VM still starts with its current state and `repair` finishes the
   combine.
-- **Progress** (0.7). Delete and Combine print how much of the snapshot
-  images they have read, on one line that updates itself:
-  `Merging: 1.2 GB of 3.4 GB (35%)`. It counts the blocks that hold data,
-  so it ends at 100%. The manager's Snapshots window shows the same
-  line under the tree with a bar that fills.
+  A disk set aside (`detach-disk ... keep`, below) is combined too: its
+  file then holds the disk as it was last, it is writable again and no
+  longer part of the snapshots. The list (and the manager's question)
+  names each such disk. When a disk set aside lies outside the VM's
+  folder, combine refuses and changes nothing; merge it first by its
+  path (`detach-disk PATH merge`), then combine. A `detach-disk merge`
+  that was cut off is finished first, as any interrupted operation.
+- **Progress** (0.7). Delete, Combine and `detach-disk merge` print how
+  much of the snapshot images they have read, on one line that updates
+  itself: `Merging: 1.2 GB of 3.4 GB (35%)`. It counts the blocks that
+  hold data, so it ends at 100%. The manager's Snapshots window shows
+  the same line under the tree with a bar that fills (the Storage
+  page's detach-disk merge still shows a moving bar).
 - **Safety.** Every operation opens the VM's current disk images
   exclusively, so it is refused while the VM (or anything else) uses
   them. Each one changes files in an order that survives a crash or a

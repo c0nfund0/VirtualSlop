@@ -79,10 +79,16 @@ Run on Linux/KVM:
   Combine (0.7, `vslop -snapshot VM combine -yes`, the manager's
   Combine...: every snapshot deleted, each disk one image with its
   current state) and the progress line of delete and combine (the
-  manager's determinate bar): `tests/test_disk_snap.sh` section 9 (chains
+  manager's determinate bar): `tests/test_disk_snap.sh` section 10 (chains
   of 1, 2 and 5 snapshots on raw and VDI bases byte-identical, refusals,
   a failed write, every crash point), manager `--selftest` under Wine
-  (the question, the bar, the disk kept).
+  (the question, the bar, the disk kept). detach-disk merge|keep (0.7):
+  section 9. The two together: section 11 (a disk set aside combined into
+  its file, raw and VDI, every crash point; a detach-disk merge cut off at
+  each crash point and finished by combine's repair; one outside the
+  folder refused; pending values matched whole), manager `--selftest`
+  (Storage's question, then Combine of the VM with the disk set aside).
+  **Never run on WHP.**
   Crash-safe ordering (pending /
   drop records, atomic replace of snapshots.cfg, repair). Tests:
   `tests/test_disk_snap.sh` (ASan/UBSan; raw and VDI bases, every state

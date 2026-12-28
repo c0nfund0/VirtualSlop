@@ -36,8 +36,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   renamed over it before any snapshot file is deleted, so a crash or a
   full drive leaves a VM that starts with its current state; `repair`
   undoes or finishes it. Refused while the VM runs and for linked clones
-  and their sources.
-- Progress for deleting a snapshot and for combining: vslop prints
+  and their sources. A disk set aside by `detach-disk ... keep` is
+  combined too (its file then holds the disk as it was last and leaves
+  the snapshots); the list and the manager's question name it. One that
+  lies outside the VM's folder is refused with the command to merge it
+  first (`detach-disk PATH merge`).
+- Progress for deleting a snapshot, for combining and for `detach-disk
+  merge`: vslop prints
   `Merging: 1.2 GB of 3.4 GB (35%)` on one updating line, counting the
   snapshot images' data blocks it has read (so it ends at 100%), and the
   manager's Snapshots window shows that line with a bar that fills,
@@ -72,6 +77,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
 
 ### Fixed
+- `vslop -snapshot VM repair` matches an interrupted operation's
+  `pending` value whole: a damaged value such as `delete 1x` was read as
+  `delete 1` and deleted snapshot 1; now anything but the exact forms
+  only finishes the cleanup. The refusal that lists vm.cfg's disks and
+  the snapshots' disks, and the combine list, print the disk names from
+  snapshots.cfg through the terminal filter.
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
   docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
