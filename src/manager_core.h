@@ -974,6 +974,17 @@ static const char *mgr_hyperv_value(const char *had, int ticked)
     return had && *had && strcmp(had, "off") ? had : "on";
 }
 
+/* vm.cfg's "agent-files" for the Shared folders tick box (drag and drop):
+ * unticked, no line (vslop's default since 0.7.0, off); ticked, the
+ * direction the file had (to-guest or from-guest, chosen by hand) or else
+ * "both". */
+static int mgr_agent_files_on(const char *had) { return had && *had && strcmp(had, "off") != 0; }
+static const char *mgr_agent_files_value(const char *had, int ticked)
+{
+    if (!ticked) return NULL;
+    return had && (!strcmp(had, "to-guest") || !strcmp(had, "from-guest")) ? had : "both";
+}
+
 /* an option without a value (vm.cfg: a key alone, e.g. virtio-input): on or off */
 static int mgr_other_flag(MgrVm *vm, const char *key, int on)
 {

@@ -74,6 +74,9 @@
 #define IDC_TPM         1211
 #define IDC_TPMFILE     1212
 #define IDC_TPMPROTECT  1293   /* Security: tpm-protect = user (the TPM's state encrypted for this Windows user) */
+#define IDC_AGENTFILES  1294   /* Shared folders: agent-files = both (drag and drop, files both ways; off by default) */
+#define IDC_AGENTDIR    1295   /* Shared folders: agent-dir, where files from the guest land (empty: the VM's vslop-transfer) */
+#define IDC_AGENTDIR_BROWSE 1296
 #define IDC_KBD         1213
 #define IDC_NESTED      1214
 #define IDC_CONTROL     1215

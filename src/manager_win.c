@@ -2279,6 +2279,8 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), IsDlgButtonChecked(d, IDC_TPM));
     EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
+    EnableWindow(GetDlgItem(d, IDC_AGENTDIR), IsDlgButtonChecked(d, IDC_AGENTFILES));
+    EnableWindow(GetDlgItem(d, IDC_AGENTDIR_BROWSE), IsDlgButtonChecked(d, IDC_AGENTFILES));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
     EnableWindow(GetDlgItem(d, IDC_CTL_PORT), ctl);
     EnableWindow(GetDlgItem(d, IDC_CTL_TOKEN), ctl);
@@ -2466,6 +2468,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
               CheckDlgButton(d, IDC_RTC_LOCAL, rt && !strcmp(rt, "local") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *hv = mgr_other_get(vm, "hyperv");      /* -hyperv: on or a list = ticked; off by default */
               CheckDlgButton(d, IDC_HYPERV, hv && strcmp(hv, "off") ? BST_CHECKED : BST_UNCHECKED); }
+            CheckDlgButton(d, IDC_AGENTFILES, mgr_agent_files_on(mgr_other_get(vm, "agent-files")) ? BST_CHECKED : BST_UNCHECKED);
+            { const char *ad = mgr_other_get(vm, "agent-dir"); set_text8(d, IDC_AGENTDIR, ad ? ad : ""); }
             CheckDlgButton(d, IDC_X2APIC, mgr_x2apic_on(vm) ? BST_CHECKED : BST_UNCHECKED);   /* on by default */
             {   /* priority: one of prio_values[]; another value shown as it is (kept on save) */
                 const char *pv = mgr_other_get(vm, "priority");
@@ -2577,7 +2581,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: settings_enable(d); return TRUE;
+        case IDC_AGENTDIR_BROWSE: browse_folder(d, IDC_AGENTDIR, L"The folder for files from the guest"); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
@@ -2754,6 +2759,13 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 }
                 if (cpulim[0]) snprintf(cpulim, sizeof cpulim, "%d", n);   /* "050" saved as 50 */
             }
+            char agdir[MGR_PATH];   /* -agent-dir: a folder the owner names (trusted), one line */
+            get_text8(d, IDC_AGENTDIR, agdir, sizeof agdir);
+            if (agdir[0] && !mgr_value_ok(agdir)) {
+                ask(d, MB_OK | MB_ICONWARNING, "The folder for files from the guest: one line of text, or empty for the VM's vslop-transfer folder.");
+                PAGE_FOCUS(PG_SHARE, IDC_AGENTDIR);
+                return TRUE;
+            }
             if (IsDlgButtonChecked(d, IDC_TPM)) {
                 get_text8(d, IDC_TPMFILE, v.tpm, sizeof v.tpm);
                 if (!v.tpm[0] || !strcmp(v.tpm, "none")) snprintf(v.tpm, sizeof v.tpm, "tpm.state");
@@ -2883,6 +2895,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "hyperv", mgr_hyperv_value(mgr_other_get(&it->vm, "hyperv"),
                                                                   IsDlgButtonChecked(d, IDC_HYPERV) == BST_CHECKED)) ||
                     !mgr_other_set(&v, "x2apic", IsDlgButtonChecked(d, IDC_X2APIC) == BST_CHECKED ? NULL : "off") ||
+                    !mgr_other_set(&v, "agent-files", mgr_agent_files_value(mgr_other_get(&it->vm, "agent-files"),
+                                                                            IsDlgButtonChecked(d, IDC_AGENTFILES) == BST_CHECKED)) ||
+                    !mgr_other_set(&v, "agent-dir", agdir[0] ? agdir : NULL) ||
                     !mgr_other_set(&v, "priority", pr_val) ||
                     !mgr_other_set(&v, "cpu-limit", cpulim[0] ? cpulim : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
@@ -5134,6 +5149,12 @@ static int selftest(const wchar_t *libarg)
         ST(!IsDlgButtonChecked(sd, IDC_TPMPROTECT) && IsWindowEnabled(GetDlgItem(sd, IDC_TPMPROTECT)),
            "settings dialog: TPM state encryption off by default, offered with the TPM on");
         CheckDlgButton(sd, IDC_TPMPROTECT, BST_CHECKED);
+        ST(!IsDlgButtonChecked(sd, IDC_AGENTFILES) && !IsWindowEnabled(GetDlgItem(sd, IDC_AGENTDIR)),
+           "settings dialog: drag and drop off by default, its folder greyed");
+        CheckDlgButton(sd, IDC_AGENTFILES, BST_CHECKED);
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_AGENTFILES, BN_CLICKED), 0);
+        ST(IsWindowEnabled(GetDlgItem(sd, IDC_AGENTDIR)), "settings dialog: drag and drop ticked: its folder offered");
+        SetDlgItemTextW(sd, IDC_AGENTDIR, L"C:\\Transfer\\from guest");
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
         SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
@@ -5453,6 +5474,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");
             ST(sv && strstr(cb, "\ntpm-protect = user\n"), "settings saved: TPM state encryption ticked: tpm-protect = user");
+            ST(sv && strstr(cb, "\nagent-files = both\n") && strstr(cb, "\nagent-dir = C:\\Transfer\\from guest\n"),
+               "settings saved: drag and drop ticked: agent-files = both, agent-dir as typed");
         ST(g_st_tpm_warned, "ticking TPM encryption warned to save the BitLocker recovery key");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
