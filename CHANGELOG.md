@@ -44,6 +44,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   other disk is left alone. `vslbench-host -disk-bench FILE` times the
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
+- `-gpu3d venus[,hostmem=MB]` (experimental, Linux/KVM hosts): the
+  groundwork for the guest's Vulkan through Mesa's Venus driver. The
+  virtio GPU also offers blob resources (create, map into a host-visible
+  memory region, unmap, scan out), context types with the Venus capset
+  and per-ring context fences; the region (256 MB by default) is a 64-bit
+  prefetchable BAR into which host GPU memory is mapped (KVM memory slots;
+  the WHP code is written but not yet run). vslop runs virglrenderer's
+  render server as a thread of its own (tools/build_virgl_linux.sh builds
+  virglrenderer with Venus). Live snapshots are refused under `-gpu3d
+  venus`; `-gpu3d on` and off, and their snapshots, are unchanged. Not in
+  vm.cfg or vslop-manager yet (docs/USAGE.md).
 
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and

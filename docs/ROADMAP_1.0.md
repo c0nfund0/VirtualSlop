@@ -144,24 +144,29 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   and boot Ubuntu. Check a second boot, offline guest tools installation,
   and an existing VM with its configured firmware and variable store.
 
-## 0.4.2 - 3D GPU (virtio-gpu Venus rendered on the host GPU)
+## 0.4.2 - 3D GPU (virtio-gpu, OpenGL rendered on the host GPU)
+
+Corrected 2026-12-28: this section used to say the guest's Vulkan (the
+Venus capset) ran on the host GPU in 0.4.2. It did not: what shipped is
+OpenGL only.
 
 - `-gpu3d [on|off]` (vm.cfg `gpu3d = on`; off by default): 3D acceleration for
   `-vga virtio`. WHP offers third-party hypervisors no GPU passthrough, so
-  the GPU is emulated, as VirtualBox does on WHP: the guest's Vulkan (the
-  virtio-gpu Venus capset) runs on the host GPU through virglrenderer. The
-  device side (capsets, contexts, 3D resources, transfers, submits, 3D
-  scanout) is in this release, and the release Windows (MinGW) build links
-  virglrenderer - cross-built by tools/build_mingw_virgl.sh (libepoxy +
-  virglrenderer 1.3.0, pinned, hash-checked) wired into release-build.yml - so
-  `-gpu3d on` renders on the host GPU there (virglrenderer loads the host's
-  vulkan-1.dll itself). A build without virglrenderer (the MSVC build, and
-  Linux/KVM for now) offers no 3D capset and refuses 3D commands (fail closed).
-- On WHP (release MinGW build, which links virglrenderer): a Windows 11 guest
-  with `-vga virtio -gpu3d on` enumerates the Venus capset through the vgpu3d
-  driver; a Linux Venus guest renders on the host GPU. With the MSVC build
-  (no virglrenderer), check that `-gpu3d on` boots a guest and refuses 3D
-  cleanly (no capset).
+  the GPU is emulated: the guest's OpenGL (Mesa's virgl driver, the
+  virtio-gpu VIRGL and VIRGL2 capsets) runs on the host GPU through
+  virglrenderer 1.3.0. The release Windows (MinGW) build links it,
+  cross-built by tools/build_mingw_virgl.sh (libepoxy + virglrenderer,
+  pinned, hash-checked) with Venus off; Linux/KVM builds link it when
+  tools/build_virgl_linux.sh has built it. A build without virglrenderer
+  (the MSVC build) offers no 3D capset and refuses 3D commands (fail
+  closed). No Venus capset was offered: in virglrenderer 1.3.0 Venus runs
+  only in its render server, a separate POSIX program.
+- Vulkan for the guest (Venus): groundwork in the 0.7.0 work as
+  `-gpu3d venus` (experimental, Linux/KVM hosts): blob resources, context
+  types, the host-visible memory region, and virglrenderer's render server
+  run as a thread of vslop (docs/USAGE.md). Venus on a Windows host is the
+  fallback should GPU-P not pan out; what it would need is recorded with
+  the branch feature/virtio-gpu-blob.
 
 ## 0.5.0 - a self-contained Windows VM package
 
