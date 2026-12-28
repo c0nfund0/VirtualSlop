@@ -438,6 +438,21 @@ the guest CPUs' cores to the host's other normal-priority threads.
 ## 0.7.0 - imports and snapshots everywhere (owner agreed the list 2026-12-27)
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).
+- Export a VM as an OVA/OVF appliance (owner, 2026-12-25), the
+  counterpart of the import: the disks as streamOptimized VMDK, the
+  settings (CPUs, memory, firmware, controllers, NICs) as OVF, so
+  VirtualBox and VMware can import it. The manager's export dialog also
+  shows, for the VM's own disks, the commands that convert them by hand
+  for QEMU, VirtualBox and VMware (`qemu-img convert`, `VBoxManage
+  clonemedium`), and says what does not travel (the TPM state - suspend
+  BitLocker first - and memory snapshots).
+- Combine a disk's snapshots into one image in the manager (owner,
+  2026-12-25): merge the chain of differencing VDIs into a single disk,
+  either for export or to drop the history, with the snapshots it removes
+  listed before anything is written; with a progress bar showing how much
+  of the source layers has been read (MB and %), the same for deleting
+  one snapshot - today the manager shows only a busy bar (owner,
+  2026-12-27).
 - With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
   (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
   found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
