@@ -24,6 +24,11 @@
  * usbipd bind / winget steps in a box; while a click's work runs the menu
  * shows one greyed "Working" line; without a USB controller, one greyed
  * line. A picture of the menu as it opens is saved too.
+ *
+ * Moving the window by its title bar (vmw_move_msg()): each WM_MOVING
+ * moves it at once; the move loop (SC_MOVE) runs, is flagged while it
+ * runs and keeps its place; WM_WINDOWPOSCHANGING is not overridden (a
+ * SetWindowPos lands where asked, size too).
  */
 #include <windows.h>
 #include <stdio.h>
@@ -367,6 +372,75 @@ static void monitor_menu_tests(void)
     st_monitors = 1; st_mon_on[1] = 1;
     DestroyWindow(h);
 }
+
+/* ---- moving the window (vmw_move_msg()) */
+static int mv_seen, mv_active;
+static RECT mv_in_loop;
+static LRESULT CALLBACK mv_wp(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_TIMER && w == 81) {   /* inside the keyboard move loop: where is the window now? */
+        KillTimer(h, 81);
+        mv_seen++;
+        mv_active = (int)vmw_mv.active;
+        GetWindowRect(h, &mv_in_loop);
+        PostMessageW(h, WM_KEYDOWN, VK_RETURN, 1 | (0x1C << 16));   /* ends the loop */
+        return 0;
+    }
+    return wp(h, m, w, l);
+}
+static void move_tests(void)
+{
+    HWND h = make_window(0);
+    SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)mv_wp);
+    RECT r0, r;
+    GetWindowRect(h, &r0);
+    /* the messages one by one, as Windows' loop sends them */
+    SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+    CHECK(vmw_mv.active == 1, "WM_ENTERSIZEMOVE: in the loop (%ld)", (long)vmw_mv.active);
+    RECT want = { r0.left + 40, r0.top + 30, r0.right + 40, r0.bottom + 30 };
+    SendMessageW(h, WM_MOVING, WMSZ_LEFT, (LPARAM)&want);
+    GetWindowRect(h, &r);
+    CHECK(r.left == want.left && r.top == want.top && r.right - r.left == r0.right - r0.left &&
+          r.bottom - r.top == r0.bottom - r0.top, "WM_MOVING moves the window at once, same size (%ld,%ld)",
+          (long)r.left, (long)r.top);
+    unsigned applied = vmw_mv.applied;
+    SendMessageW(h, WM_MOVING, WMSZ_LEFT, (LPARAM)&want);
+    CHECK(vmw_mv.applied == applied && vmw_mv.moving == 2, "a WM_MOVING to where it is already moves nothing");
+    SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+    CHECK(vmw_mv.active == 0, "WM_EXITSIZEMOVE: out of the loop");
+    SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+    CHECK(vmw_mv.active == 0, "a second WM_EXITSIZEMOVE does not go below zero");
+    /* WM_WINDOWPOSCHANGING is not overridden: a move and a resize land where asked */
+    SetWindowPos(h, NULL, 60, 50, 700, 420, SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(h, &r);
+    CHECK(r.left == 60 && r.top == 50 && r.right - r.left == 700 && r.bottom - r.top == 420,
+          "SetWindowPos lands where asked (%ld,%ld %ldx%ld)", (long)r.left, (long)r.top,
+          (long)(r.right - r.left), (long)(r.bottom - r.top));
+    /* Windows' own loop (SC_MOVE from the keyboard: arrows, then Enter from
+     * a timer inside it): it runs and returns (nothing here blocks it), is
+     * flagged while it runs, and the place inside it is the place after it.
+     * (Wine's loop moves the window live either way, so this cannot show
+     * the owner's Windows 11 case; the WM_MOVING checks above do.) */
+    GetWindowRect(h, &r0);
+    mv_seen = 0;
+    for (int i = 0; i < 4; i++) PostMessageW(h, WM_KEYDOWN, VK_RIGHT, 1 | (0x4D << 16) | (1 << 24));
+    SetTimer(h, 81, 400, NULL);
+    SendMessageW(h, WM_SYSCOMMAND, SC_MOVE, 0);   /* returns when the loop ends */
+    pump();
+    KillTimer(h, 81);
+    GetWindowRect(h, &r);
+    if (!mv_seen) {   /* Wine without its virtual desktop: the X window manager moves windows, no loop here */
+        printf("note: SC_MOVE ran no move loop here (a window manager's move); its checks skipped\n");
+    } else {
+        CHECK(mv_seen == 1 && mv_active == 1, "SC_MOVE: the loop was flagged (seen %d, active %d)", mv_seen, mv_active);
+        CHECK(r.left == mv_in_loop.left && r.top == mv_in_loop.top && vmw_mv.active == 0,
+              "SC_MOVE: the place inside the loop is kept at its end (%ld,%ld / %ld,%ld), out of the loop",
+              (long)mv_in_loop.left, (long)mv_in_loop.top, (long)r.left, (long)r.top);
+    }
+    DestroyWindow(h);
+    pump();
+}
+
 static void usb_tests(void)
 {
     vmu.ask = test_ask;
@@ -862,6 +936,7 @@ int main(int argc, char **argv)
         CHECK(shot_menu_open, "the Machine menu opened (picture taken)");
     }
     DestroyWindow(h);
+    move_tests();
     usb_tests();
     disk_tests();
     monitor_menu_tests();

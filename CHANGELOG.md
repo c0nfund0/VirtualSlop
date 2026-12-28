@@ -81,6 +81,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   stopped at the first window's edge. The drag now carries on into the
   monitor whose window the pointer is over, in either direction and
   across 3-4 monitors, and the button is released there.
+- Windows: the VM window did not move while dragged by its title bar; it
+  jumped to the new place when the mouse button was released. It now
+  follows the mouse, and the picture is repainted at most 30 times a
+  second (without smoothing) while the window is moved or resized.
+  `VSLOP_DEBUG=frame` prints each move: how long, how many steps, the
+  "show window contents while dragging" setting.
 
 ## [0.6.5] - 2026-12-28
 

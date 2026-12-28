@@ -652,6 +652,49 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
     return 1;
 }
 
+/* ---- moving a window by its title bar
+ * Windows moves a window in a modal loop inside DefWindowProc
+ * (WM_ENTERSIZEMOVE ... WM_EXITSIZEMOVE), sending WM_MOVING with the
+ * rectangle for each step of the mouse. On the owner's Windows 11 the VM
+ * window stayed put and jumped to the new place on release, while other
+ * windows moved live (2026-12-28). So the window moves itself to each
+ * WM_MOVING's rectangle at once (SetWindowPos), whether Windows would
+ * have moved it live, later, or only at the end: the step that is already
+ * there is a no-op, and WM_MOVING goes on to DefWindowProc unchanged.
+ * vmw_mv.active (any window of this thread in the loop; the frame thread
+ * reads it) makes the picture's repaints rarer and cheaper meanwhile
+ * (vslop.c's paint_step(), render_fb()), so the window thread stays free
+ * for the loop. A resize (WM_SIZING) is left to Windows. Used by the VM
+ * window and the monitor windows; tested in tests/test_vmwin_win.c. */
+static struct {
+    volatile LONG active;        /* nonzero: in a move/size loop */
+    DWORD since;                 /* GetTickCount() at WM_ENTERSIZEMOVE */
+    unsigned moving, applied;    /* WM_MOVING seen, and moved by us, in this loop (VSLOP_DEBUG=frame) */
+} vmw_mv;
+/* From a window procedure: never handles the message (the caller goes on
+ * to DefWindowProc). */
+static void vmw_move_msg(HWND h, UINT m, LPARAM l)
+{
+    switch (m) {
+    case WM_ENTERSIZEMOVE:
+        InterlockedIncrement(&vmw_mv.active);
+        vmw_mv.since = GetTickCount();
+        vmw_mv.moving = vmw_mv.applied = 0;
+        break;
+    case WM_EXITSIZEMOVE:
+        if (vmw_mv.active > 0) InterlockedDecrement(&vmw_mv.active);
+        break;
+    case WM_MOVING: {
+        const RECT *r = (const RECT *)l;
+        RECT now;
+        vmw_mv.moving++;
+        if (r && GetWindowRect(h, &now) && (now.left != r->left || now.top != r->top) &&
+            SetWindowPos(h, NULL, r->left, r->top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER))
+            vmw_mv.applied++;
+        break; }
+    }
+}
+
 /* ---- the Windows key as the host key (-host-key win)
  * Windows acts on Win+letter itself (Win+P its Project panel, Win+R Run)
  * before a window sees the letter. While this window is in front, a
@@ -746,6 +789,7 @@ static void vmw_llkey_set(HWND h, int on)
 static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
 {
     *res = 0;
+    vmw_move_msg(h, m, l);   /* never handled: on to DefWindowProc */
     if (vmwin_key(h, m, w, l)) return 1;
     if (m == WM_KEYUP && w == VK_ESCAPE && vmw.eat_esc_up) { vmw.eat_esc_up = 0; return 1; }
     if (vmw.tapped && !vmw.in_loop) {   /* the bar shows outside the menu's loop: Esc or a click hides it */
