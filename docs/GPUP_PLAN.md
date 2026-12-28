@@ -1,0 +1,329 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# GPU-PV phase 1: a VMBus host and a GPU-PV device that logs
+
+Written 2026-12-28. **Not yet run on Windows.** What has run is named
+in each section: the unit tests and the fuzz target on Linux.
+docs/GPUP_STUDY.md (branch `study/gpup`) is the study this plan follows.
+It settled what GPU-PV needs and listed the unknowns U1-U5. The owner's
+WHP probe results (docs/WHP_CAPS.md, branch `study/whp-caps`; AMD
+7800X3D, RTX 3080, Windows build 26300) are the starting point:
+
+- WHP accepts the synthetic features 0x200401FB. That covers SynIC, the
+  hypercall page, the VP index and SignalEvents (bit 29).
+- WHP accepts the extended exits 0x423: CPUID, MSR, HypercallExit and
+  UnknownSynicConnection.
+- `WHvPostVirtualProcessorSynicMessage`, `WHvSignalVirtualProcessorSynicEvent`,
+  notification ports, triggers and `WHvMapGpaRange2` all return S_OK.
+- When the probe wrote the hypercall MSR from the host, the page in the
+  probe's own RAM stayed empty (see "The hypercall page" below).
+- `whp_gpu_map.exe` mapped host Vulkan memory of every type into a guest.
+
+Phase 1 is the first milestone the study suggests: the VMBus core, plus a
+GPU-PV device that offers the two channels and **logs** every message the
+Windows guest sends. It calls no D3DKMT function and needs no host driver
+or administrator rights. It is off by default.
+
+## Switching it on
+
+    set VSLOP_DEBUG=gpup
+    vslop.exe ... -hyperv on
+
+`VSLOP_DEBUG=gpup` asks for it. `-hyperv` must give the guest `synic`.
+WHP must also offer SignalEvents and HypercallExit. If one is missing,
+vslop prints one line saying which, and the machine runs as it would
+without the switch. It is a debug switch, not an option, so phase 1 adds
+nothing to the option table, vm.cfg or the manager, and needs no CHANGELOG
+entry. It becomes an option when the device does something useful.
+
+## Where the code lives
+
+| File | What |
+|---|---|
+| `src/dev/vmbus.c` + `.h` | The VMBus host: the channel-management protocol, GPADLs, ring buffers and the two hypercalls. Machine code: no host or hypervisor calls. |
+| `src/dev/dev_gpupv.c` + `.h` | The GPU-PV device: two channels on the bus. It decodes and logs each message, and gives the minimum answer. |
+| `src/dev/dev_acpi.c` | With the bus on: `\_SB.VMOD` (ACPI0004, with the IoSpace window in its `_CRS`) holding `VMBS` (`_HID "VMBus"`). That is where Windows' vmbus.sys and Linux's hv_vmbus look for the bus. |
+| `src/core/machine.c` | One row: `gpupv_register`, `vmbus_reset`, `vmbus_poll`. |
+| `src/core/vslop_snap_dev.c` | A snapshot is refused while the bus is on. |
+| `src/vslop.c` | WHP: SignalEvents, the hypercall exit, the exit handler, and the two delivery calls (looked up at run time). |
+| `src/vslop_kvm.c` | KVM: one note that the bus is for Windows hosts in phase 1. |
+
+The bus talks to the platform through two function pointers (`VmbusOps`):
+post a 256-byte SynIC message to a CPU's SINT, and set an event flag on a
+CPU's SINT. The platform installs them once it has set the partition up
+for them. Without them the bus stays off. The unit test installs fakes.
+
+## How VMBus maps onto WHP
+
+| VMBus needs | WHP gives (probe: S_OK) | In phase 1 |
+|---|---|---|
+| SynIC in the guest (SIMP, SIEFP, SINTs, EOM) | the hypervisor's SynIC with `-hyperv synic` (bank bit 4) | the hypervisor's, untouched |
+| The hypercall page | the hypervisor's (bank bit 7, part of every `-hyperv`) | untouched (see below) |
+| Guest -> host messages: HvPostMessage (0x5C) to connection 1 or 4 | HypercallExit (extended exit bit 5): the hypervisor sends calls it does not handle itself to the VMM | `WHvRunVpExitReasonHypercall` -> `vmbus_hc_post_message()` |
+| Guest -> host ring signals: HvSignalEvent (0x5D) to a channel's connection id | the same exit; also notification ports | the hypercall exit. Notification ports, which avoid the exit, come in phase 2 |
+| Host -> guest messages (offers, replies) on SINT 2 | `WHvPostVirtualProcessorSynicMessage` | a queue of 64 messages, retried from the poll while a slot is busy |
+| Host -> guest ring signals: event flag = relid on SINT 2 | `WHvSignalVirtualProcessorSynicEvent` (bank bit 29, SignalEvents) | called directly. Triggers, which avoid the call, come in phase 2 |
+| GPADLs and ring buffers | guest RAM, read and written by vslop | `core/guest_mem.h`, page by page through the GPADL's page list |
+| IoSpace (the guest's `SETIOSPACEREGION` range) | `WHvMapGpaRange2` of a helper's memory (phase 2+) | only declared in ACPI and logged |
+
+The hypercall exit gives RCX (call code, fast bit, rep count), RDX and R8
+(input and output GPA, or fast input) and XMM0-5. vslop writes the
+result to RAX and moves RIP past the instruction. The hypervisor already
+handles a call made outside ring 0 (it injects #UD). vslop also refuses one
+that reaches it, with HV_STATUS_ACCESS_DENIED. A code vslop does not know
+gets HV_STATUS_INVALID_HYPERCALL_CODE, and a rate-limited note is printed.
+
+### The hypercall page
+
+The probe wrote GuestOsId and the hypercall MSR from the host, and the page
+in the probe's buffer stayed empty. The likely reason: on Hyper-V the
+hypercall page, and also SIMP and SIEFP, are *overlay* pages. The
+hypervisor maps its own page over that guest-physical address, and the
+RAM behind it is not written. The guest sees the overlay. The VMM's view
+of RAM does not. If that is right, the guest's own MSR write gives it a
+working page, and vslop must never write those pages itself. Phase 1
+leaves them alone. The owner's test settles it: with `-hyperv on` and no
+`gpup`, Windows 11 must reach the desktop (docs/HYPERV_ENLIGHTENMENTS.md,
+bench step 2). If it hangs at the logo or bug-checks at the first
+hypercall, the page is empty, and phase 1b would have to emulate the
+hypercall MSR. That means leaving AccessHypercallRegs out, so that the
+MSR write exits to vslop, writing VMCALL/VMMCALL + RET into the page, and
+catching every hypercall through the exit.
+
+### KVM
+
+KVM emulates SynIC (`KVM_CAP_HYPERV_SYNIC2`, which vslop already turns on
+with `-hyperv synic`) and leaves HvPostMessage and HvSignalEvent to user
+space (`KVM_EXIT_HYPERV_HCALL`). But KVM has no call that posts a message.
+The VMM must write the message into the guest's SIMP page itself. It learns
+where that page is from `KVM_EXIT_HYPERV_SYNIC`, and on EOM it must check
+the slot again. It then raises the SINT through an `KVM_IRQ_ROUTING_HV_SINT`
+GSI route. That route would sit in the GSI routing table vslop's own I/O
+APIC and MSIs use. QEMU's hw/hyperv does exactly this. It is possible, but it
+is its own piece of work (about 2-3 agent-days), and it would only help
+Linux guests: GPU-PV needs D3DKMT, which only a Windows host has. So in
+phase 1 the bus is off on KVM. vslop prints one note when `gpup` is asked
+for. The Linux guest test is ruled out anyway: the test kernel (Alpine
+6.6.134-virt, `build/test-vmlinuz`) builds hv_vmbus as a module, and the
+test initramfs has no modules. Loading modules is also what crashes
+guests on this development VM (AGENTS.md "Known gaps").
+
+### Snapshots
+
+`snapshot save`, live snapshots and Save state are refused while the bus is
+on: "GPU-PV logging (VSLOP_DEBUG=gpup) is on: the VMBus state cannot be
+saved yet". A snapshot would need the connection, the GPADLs (their page
+lists), each channel's ring indexes and the queued messages. The SynIC
+pages are already saved with `-hyperv` (format 6). This can come once the
+device does real work. Until then the refusal costs nothing.
+
+## The VMBus core (src/dev/vmbus.c)
+
+Versions accepted: 5.3, 5.2, 5.1, 5.0, 4.1, 4.0 and 3.0 (Windows 8.1).
+The guest asks for its newest first and steps down on a "not supported"
+reply. Windows 10 and 11 start at 5.x. From 5.0 on, vslop answers with
+message connection id 4 and posts to the SINT and CPU the guest named
+(`msg_sint`, `target_vcpu`). Older versions use SINT 2 and connection id 1.
+Every accepted version signals a channel with HvSignalEvent on its own
+connection id, and host -> guest with the channel's event flag in the
+SIEFP page. Older versions (Windows 7 and Server 2008) use the interrupt
+page instead, which phase 1 does not implement, so they are refused, as
+is any version not in the list. Monitor pages are not offered (no
+monitor id in the offers).
+
+Messages handled (Linux `hyperv.h` numbering): INITIATE_CONTACT (14) ->
+VERSION_RESPONSE (15); REQUESTOFFERS (3) -> one OFFERCHANNEL (1) per
+channel, then ALLOFFERS_DELIVERED (4); GPADL_HEADER (8) and GPADL_BODY (9)
+-> GPADL_CREATED (10); OPENCHANNEL (5) -> OPENCHANNEL_RESULT (6);
+CLOSECHANNEL (7); GPADL_TEARDOWN (11) -> GPADL_TORNDOWN (12); MODIFYCHANNEL
+(22) -> MODIFYCHANNEL_RESPONSE (24) from 5.3 on; UNLOAD (16) ->
+UNLOAD_RESPONSE (17). RELID_RELEASED (13) and TL_CONNECT_REQUEST (21) are
+logged and ignored. Anything else is logged and dropped.
+
+Offers: `chn_flags` 0, `is_dedicated_interrupt` 1, no monitor id (the
+guest signals with HvSignalEvent), connection id 0x10000 + relid. The
+global GPU-PV channel offers `mmio_megabytes` 1024.
+
+Ring buffers, as the Linux guest lays them out: the GPADL named in
+OPENCHANNEL holds the guest -> host ring in pages [0, off) and the host ->
+guest ring in pages [off, n), where off is `downstream_ringbuffer_pageoffset`.
+Each ring starts with a 4 KB header (write index, read index, interrupt mask,
+pending send size, feature bits), followed by its data. vslop keeps its own
+copy of the index it owns (the read index of the incoming ring, the write
+index of the outgoing one). It writes that copy out and never reads its own
+index back. It reads the guest's index once per pass and checks it (below
+the data size, 8-byte aligned). A packet is a 16-byte descriptor (type,
+data offset/8, length/8, flags, transaction id), its data padded to 8
+bytes, and an 8-byte trailer (the start index << 32). vslop signals the
+guest after a write when the guest has not masked interrupts and had read
+everything before it. After reading, it signals when that read moved the
+free space past the guest's `pending_send_sz`. Those are the rules the
+Linux guest itself uses (`hv_need_to_signal`, `hv_pkt_iter_close`).
+
+### Bounds (all hostile input; AGENTS.md security rules)
+
+| What | Bound | On violation |
+|---|---|---|
+| Message payload | 240 bytes (the SynIC limit); each type's minimum length | hypercall gets HV_STATUS_INVALID_PARAMETER, or the message is logged and dropped |
+| HvPostMessage input | 8-byte aligned, may not cross a page, in RAM | HV_STATUS_INVALID_ALIGNMENT, HV_STATUS_INVALID_PARAMETER |
+| Connection ids | messages to 1 or 4 only, events to an offered channel's id | HV_STATUS_INVALID_CONNECTION_ID |
+| Channel ids (relid) | 1..4, offered | the message is dropped (logged) |
+| CPU numbers (`target_vcpu`, `target_vp`) | below `-smp` | refused (version "not supported", open status failure) |
+| GPADLs | 128 at once; ids unique and not 0; ranges 1..16; each range offset < 4096 and count > 0; 65536 pages each, 262144 pages in all (2 MB of page lists); PFNs below 2^40 | GPADL_CREATED with a failure status, nothing kept |
+| Rings | 2..2048 pages each (8 MB of data); a GPADL used for one open ring only; its pages must be RAM when read | OPENCHANNEL_RESULT failure; a channel whose ring turns bad is marked broken and goes quiet (logged once) |
+| Packets | length >= 16, data offset 16..length, at most 128 KB + 4 KB (DXG_MAX_VM_BUS_PACKET_SIZE plus headers), all of it within what the guest wrote | the channel is broken |
+| Work per signal | 64 packets or 1 MB, the rest from the poll | - |
+| Host -> guest messages | 64 queued; each retried at most 100000 times | dropped with a log line |
+| Log lines | the first 20000 messages in full, then counts only | - |
+
+Guest memory is touched only through `core/guest_mem.h`. The ring
+indexes go through `gm_ld32`/`gm_st32` on `gpa_ptr()`. Every guest structure
+is copied once and checked in the copy. All of the bus's state is under the
+device lock: hypercall exits come in under it, as do the poll and resets.
+
+## The GPU-PV device (src/dev/dev_gpupv.c)
+
+Two channels, with the class GUIDs from the study (Linux `hyperv.h`):
+
+- global: `{dde9cbc0-5060-4436-9448-ea1254a5d177}`, instance
+  `{5d5b0a1c-6f73-4c6f-8a70-76736c6f7031}`, mmio 1024 MB;
+- vGPU: `{6e382d18-3336-4f4b-acc4-2b7703d4df4a}`, instance
+  `{5d5b0a1c-6f73-4c6f-8a70-76736c6f7032}`.
+
+U1 is still open: on Hyper-V the Windows Virtual Render driver may only bind
+through the VMBus PCI bus (`{44c4f61d-4444-4400-9d52-802e27ede19f}`, a
+PCI device 1414:008E whose config space holds the vGPU channel's instance
+GUID at offset 192). Phase 1 tries the direct offer first, as the task
+asks. If the log shows the guest opening the global channel but never the
+vGPU channel, the next step is that PCI device. On vslop's own PCI bus it
+is about a day of work. On an emulated VMBus PCI bus it is about a week.
+
+Each in-band packet is logged with its channel, sequence number, length,
+transaction id and flags. The 20-byte command header is decoded:
+`command_id`, `process`, `channel_type`, `async_msg`, `command_type` (named
+from dxgvmbus.h: 1000-1022 global, 0-68 vGPU). The 16-byte extension header
+(command offset, vGPU LUID) is decoded too, when it is there: interface
+version 40 and up. Then the first 32 bytes after the header are printed in
+hex. Only numbers and hex reach the terminal, never guest text.
+
+Answers, only when the packet asks for a completion (flags bit 0): a
+VM_PKT_COMP with the same transaction id and 64 bytes:
+- SETIOSPACEREGION: STATUS_SUCCESS (the range is logged and kept for
+  later);
+- commands whose result starts with a handle (CREATEPROCESS, CREATEDEVICE,
+  CREATECONTEXTVIRTUAL, CREATEPAGINGQUEUE, QUERYADAPTERINFO, ESCAPE,
+  GETINTERNALADAPTERINFO): all zeros, a null handle;
+- everything else: STATUS_NOT_SUPPORTED (0xC00000BB), then zeros.
+Async messages and completions from the guest get no answer.
+
+## Tests
+
+- `tests/test_vmbus.sh` (+ `.c`, ASan + UBSan) runs the core and the
+  device against a fake guest on the stub platform. It covers version
+  negotiation (5.x accepted, 2.4 refused, a bad CPU refused), offers and
+  ALLOFFERS_DELIVERED, a GPADL in one message and over two bodies, open,
+  ring traffic both ways including wraparound, the interrupt mask, the
+  pending send size, the work budget continued from the poll, the
+  completions the device sends, close, teardown and unload. Hostile input:
+  short and oversized messages, unknown relids, duplicate and zero GPADL
+  ids, too many pages, PFNs outside RAM, rings that do not fit, indexes
+  past the ring, a packet longer than the ring holds, a busy SynIC slot,
+  hypercall inputs that are misaligned or cross a page.
+- Fuzz target `vmbus` (`tests/fuzz/fuzz_vmbus.c`): random channel
+  messages, GPADL streams, ring contents and indexes, signals and polls.
+  It checks that nothing is ever read or written outside RAM (ASan), that
+  vslop's own ring index stays below the ring size and 8-byte aligned, and
+  that it never sends more than one answer per request.
+- No KVM guest test (see "KVM").
+
+## The owner's test on Windows (WHP)
+
+Needs: `build\vslop.exe` from this branch, a Windows 11 VM in vslop-manager
+(or its vm.cfg), and a console.
+
+1. **Windows 11 with the enlightenments, without the bus** (if not done
+   already: docs/HYPERV_ENLIGHTENMENTS.md, bench step 2):
+
+       vslop.exe -config "%USERPROFILE%\vslop VMs\Win11\vm.cfg" -hyperv on
+
+   Pass: the desktop comes up. Look for the line
+   `vslop: Hyper-V enlightenments: ... (WHP synthetic features 0x... of 0x...)`.
+   If it hangs at the logo, stop here and send the console text: see
+   "The hypercall page".
+
+2. **With the bus:**
+
+       set VSLOP_DEBUG=gpup
+       vslop.exe -config "%USERPROFILE%\vslop VMs\Win11\vm.cfg" -hyperv on 2> gpup.log
+
+   First, the start line, one of:
+   - `vslop: vmbus: on (VSLOP_DEBUG=gpup): 2 channel(s), hypercall exits, IoSpace at 0x... (1024 MB)`
+     means everything was there;
+   - `vslop: note: VSLOP_DEBUG=gpup: VMBus off: ...` says what was missing
+     (synic, SignalEvents, HypercallExit, the delivery calls).
+
+   Then, if Windows finds the bus (it should, from the ACPI device), in this order:
+   - `vslop: vmbus: hypercall 0x5C from CPU n` (the first one of each code);
+   - `vslop: vmbus: <- INITIATE_CONTACT version X.Y, CPU n, SINT 2`, then
+     `vslop: vmbus: -> VERSION_RESPONSE X.Y: supported` (maybe several,
+     stepping down);
+   - `vslop: vmbus: <- REQUESTOFFERS`, two `-> OFFERCHANNEL relid ...`
+     lines, `-> ALLOFFERS_DELIVERED`;
+   - for each channel Windows binds: `<- GPADL_HEADER ...`,
+     `-> GPADL_CREATED ...`, `<- OPENCHANNEL ...`, `-> OPENCHANNEL_RESULT ... status 0`;
+   - `vslop: gpup: global #1 ...` or `vslop: gpup: vgpu #1 ...` lines: the
+     GPU-PV messages themselves.
+
+   In the guest, Device Manager (View > Devices by connection) should show
+   "Microsoft Hyper-V Virtual Machine Bus" under ACPI, and maybe a new
+   display device or an unknown device. If it does, run this in an
+   administrator PowerShell in the guest:
+
+       pnputil /enum-devices /connected /ids /drivers > C:\gpup-pnp.txt
+       Get-PnpDevice -PresentOnly | Where-Object InstanceId -match 'VMBUS|1414' | Format-List InstanceId,HardwareID,CompatibleID,Status,Problem > C:\gpup-vmbus.txt
+
+   Copy the two files to the host (the VM window's Devices > Send files
+   works the other way; the agent's `files` or a shared folder works too).
+
+3. **What to send back:** `gpup.log` (the whole file; it contains only
+   numbers, message names and hex), the two text files from step 2, and what
+   the guest did. Did it reach the desktop, hang, or bug-check (the stop
+   code)? A snapshot from the manager is expected to be refused while the
+   switch is on.
+
+What each outcome means:
+
+| Seen | Meaning | Next |
+|---|---|---|
+| no `hypercall 0x5C` line | Windows did not load vmbus.sys, or its HvPostMessage never reached vslop | check Device Manager for the bus. Maybe the ACPI ids, maybe HypercallExit does not cover HvPostMessage |
+| INITIATE_CONTACT, all versions refused | Windows asks for a version vslop does not list | add it (the log names it) |
+| offers sent, no GPADL_HEADER | no driver binds the GPU-PV class GUIDs directly | U1: the VMBus PCI bus / 1414:008E |
+| only the global channel opens | as on Linux, the adapter comes from the PCI device | U1, the same |
+| `gpup:` lines | the protocol starts. Each line is a message type in the Windows guest's own form | phase 2: answer QUERYADAPTERINFO, GETINTERNALADAPTERINFO, ... (U4 can be read from the log) |
+| bug check in vmbus.sys | a protocol detail Linux's guest did not show | the stop code and the last vmbus lines |
+
+## Open unknowns after phase 1
+
+- **U1**: does the Windows VRD bind to the VMBus offer or only to a PCI
+  device? Answered by the log, step 2.
+- **The hypercall page** on WHP (above). Answered by step 1.
+- **HvPostMessage / HvSignalEvent through HypercallExit**: does WHP hand
+  them to the VMM when no port exists, or does it answer the guest itself
+  (HV_STATUS_INVALID_CONNECTION_ID)? Answered by the first `hypercall
+  0x5C` line. If it never comes, the next step is a notification port per
+  connection id.
+- **The busy SynIC slot**: what `WHvPostVirtualProcessorSynicMessage`
+  returns while the guest has not yet sent EOM for the last message. vslop
+  retries from the poll. The SintDeliverable exit (`WHvRegisterDeliverabilityNotifications`
+  with a SINT bit) is the better way, in phase 2.
+- **U2-U5** as in the study. U2 is settled by the probe. U3 is mostly
+  settled by whp_gpu_map. U4 and U5 need phase 2.
+
+## Licences
+
+The message layouts, constants and GUIDs come from reading Microsoft's
+GPL-2.0 Linux drivers (`include/linux/hyperv.h`, `drivers/hv/*`,
+`drivers/hv/dxgkrnl/dxgvmbus.h`, `dxgmodule.c`; WSL2-Linux-Kernel
+linux-msft-wsl-6.6.y, read 2026-12-28). Only facts are used: numbers,
+layouts, GUIDs and the ring rules. The C in vslop is written fresh, and no
+code from those files, QEMU or OpenVMM was copied. GuestHouse's code was
+not looked at.
