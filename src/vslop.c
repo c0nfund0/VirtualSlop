@@ -4765,9 +4765,16 @@ static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again
     fb_w = fb_h = -1;
     win_fit(h);
 }
+static void mon_connect(int k, int on);   /* monitors 2-4 (monwin_win.h) */
 static void win_cmd(HWND h, int cmd)
 {
     if (win_snap_refuse(cmd)) { win_title(h); return; }
+    if (cmd > VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) {   /* Devices > Monitors: connect / disconnect */
+        int k = cmd - VMC_MONITOR0;
+        mon_connect(k, vgpu_monitor_on(k) == 0);
+        win_title(h);
+        return;
+    }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
@@ -4818,6 +4825,8 @@ static void win_state(VmwState *s)
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
+    s->monitors = g_vga_virtio ? g_monitors : 1;
+    for (int k = 0; k < s->monitors && k < 4; k++) s->monitor_on[k] = vgpu_monitor_on(k) > 0;
     LOCK();
     s->disk_attach = ahci.pci != NULL;
     for (int p = 0; p < AHCI_PORTS && s->ndisk < 6; p++) {   /* the extra disks Detach disk offers */

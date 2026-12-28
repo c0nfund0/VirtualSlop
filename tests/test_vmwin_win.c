@@ -39,11 +39,14 @@ static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]+
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static int st_monitors = 1, st_mon_on[4] = { 1, 1, 1, 1 };   /* Devices > Monitors */
 static void st_state(VmwState *s)
 {
     s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
     s->ndisk = st_ndisk;
+    s->monitors = st_monitors;
+    for (int k = 0; k < 4; k++) s->monitor_on[k] = st_mon_on[k];
     for (int i = 0; i < st_ndisk; i++) {
         s->disk_port[i] = i ? 5 : 3;
         snprintf(s->disk_name[i], sizeof s->disk_name[i], i ? "data \xc3\xa4.img" : "scratch.raw");
@@ -329,6 +332,39 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    DestroyWindow(h);
+}
+/* Devices > Monitors: monitors 2..N ticked while connected, a click
+ * toggles through VmwOps.cmd (VMC_MONITOR0 + K); one monitor: a greyed line */
+static void monitor_menu_tests(void)
+{
+    HWND h = make_window(0);
+    HMENU d = vmw_mon_menus[0];
+    CHECK(d != NULL, "Devices has a Monitors submenu");
+    wchar_t w[200];
+    st_monitors = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    CHECK(GetMenuItemCount(d) == 2 && GetMenuStringW(d, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"-monitors") &&
+          (GetMenuState(d, 1, MF_BYPOSITION) & MF_GRAYED), "one monitor: monitor 1 and a greyed line");
+    st_monitors = 3; st_mon_on[1] = 0; st_mon_on[2] = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    CHECK(GetMenuItemCount(d) == 3, "three monitors: three items (%d)", GetMenuItemCount(d));
+    CHECK((GetMenuState(d, 0, MF_BYPOSITION) & (MF_GRAYED | MF_CHECKED)) == (MF_GRAYED | MF_CHECKED), "monitor 1: ticked, greyed");
+    CHECK(GetMenuItemID(d, 1) == (UINT)VMW_ID(VMC_MONITOR0 + 1) && !(GetMenuState(d, 1, MF_BYPOSITION) & MF_CHECKED) &&
+          GetMenuStringW(d, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"Monitor &2"), "monitor 2: disconnected, not ticked");
+    CHECK(GetMenuItemID(d, 2) == (UINT)VMW_ID(VMC_MONITOR0 + 2) && (GetMenuState(d, 2, MF_BYPOSITION) & MF_CHECKED),
+          "monitor 3: connected, ticked");
+    int before = ran[VMC_MONITOR0 + 1];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(d, 1), 0);
+    CHECK(ran[VMC_MONITOR0 + 1] == before + 1, "a click on monitor 2 runs its command");
+    /* the pop-up (host key + Home) has the same submenu */
+    HMENU pm = CreatePopupMenu();
+    vmwin_build(pm, 0);
+    CHECK(vmw_mon_menus[1] != NULL && vmw_mon_menus[1] != d, "the host key's pop-up menu has Devices > Monitors too");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_mon_menus[1], 0);
+    CHECK(GetMenuItemCount(vmw_mon_menus[1]) == 3, "... filled the same way");
+    DestroyMenu(pm);
+    st_monitors = 1; st_mon_on[1] = 1;
     DestroyWindow(h);
 }
 static void usb_tests(void)
@@ -828,6 +864,7 @@ int main(int argc, char **argv)
     DestroyWindow(h);
     usb_tests();
     disk_tests();
+    monitor_menu_tests();
     printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }
