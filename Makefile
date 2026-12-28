@@ -280,7 +280,7 @@ $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 # until the VM is switched off (HOWTO.txt "Monitor").
 B64_DEPS := $(wildcard bench/b64/*.c bench/b64/*.h bench/b64/*.S bench/b64/*.ld bench/b64/*.py) \
             bench/b64/build.sh bench/b64/HOWTO.txt src/dev/font_vga16.h
-B64_HOST := bench/b64/host.c bench/b64/hostnet.c bench/b64/bench64.c bench/b64/work.S
+B64_HOST := bench/b64/host.c bench/b64/hostnet.c bench/b64/hostdisk.c bench/b64/bench64.c bench/b64/work.S
 B64_EXE  := $(if $(shell command -v $(MINGW) 2>/dev/null),$(B)/vslbench-host.exe)
 bench64: $(B)/vslbench64.iso $(B)/vslbench64-monitor.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py
 	mkdir -p $(B)/vslbench64-out
@@ -292,9 +292,9 @@ $(B)/vslbench64-monitor.iso: $(B64_DEPS) | $(B)
 	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_MONITOR" sh bench/b64/build.sh $(B)/b64m $@
 $(B)/vslbench64-quick.iso: $(B64_DEPS) | $(B)
 	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_SECONDS=0.15 -DB64_POWEROFF" sh bench/b64/build.sh $(B)/b64q $@
-$(B)/vslbench-host: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h | $(B)
+$(B)/vslbench-host: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h bench/b64/diskmark.h | $(B)
 	$(CC) -O2 -Wall -Wextra -static -pthread -o $@ $(B64_HOST)
-$(B)/vslbench-host.exe: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h | $(B)
+$(B)/vslbench-host.exe: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h bench/b64/diskmark.h | $(B)
 	$(MINGW) -O2 -Wall -Wextra -static -o $@ $(B64_HOST) -lws2_32
 
 $(B)/bootdemo.img: tests/bootdemo.img | $(B)
