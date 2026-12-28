@@ -2277,6 +2277,7 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), keep);
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), IsDlgButtonChecked(d, IDC_TPM));
     EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), IsDlgButtonChecked(d, IDC_TPM));
+    EnableWindow(GetDlgItem(d, IDC_MIC), IsDlgButtonChecked(d, IDC_AUDIO));   /* the microphone is the sound card's input */
     EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
@@ -2459,7 +2460,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             { const char *g3 = mgr_other_get(vm, "gpu3d");      /* -gpu3d on: ticked; off (the default) or absent: not */
               CheckDlgButton(d, IDC_GPU3D, g3 && !strcmp(g3, "on") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *au = mgr_other_get(vm, "audio");
-              CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED); }
+              CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED);
+              const char *mi = mgr_other_get(vm, "mic");          /* on or tone: ticked; off or absent: not */
+              CheckDlgButton(d, IDC_MIC, mi && strcmp(mi, "off") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *mp = mgr_other_get(vm, "mem-pages");   /* -mem-pages: large or auto = on */
               CheckDlgButton(d, IDC_MEMPAGES, mp && (!strcmp(mp, "large") || !strcmp(mp, "auto")) ? BST_CHECKED : BST_UNCHECKED); }
             { const char *rt = mgr_other_get(vm, "rtc");          /* -rtc local; anything else is vslop's UTC */
@@ -2577,7 +2580,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AUDIO: settings_enable(d); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
@@ -2876,6 +2879,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_other_set(&v, "gpu3d", IsDlgButtonChecked(d, IDC_GPU3D) == BST_CHECKED ? "on" : NULL) ||
                     !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
+                    !mgr_mic_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED, IsDlgButtonChecked(d, IDC_MIC) == BST_CHECKED) ||
                     !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
                                    (mgr_other_get(&it->vm, "mem-pages") && !strcmp(mgr_other_get(&it->vm, "mem-pages"), "auto") ? "auto" : "large")) ||
                     !mgr_other_set(&v, "rtc", IsDlgButtonChecked(d, IDC_RTC_LOCAL) == BST_CHECKED ? "local" :
@@ -5102,6 +5106,7 @@ static int selftest(const wchar_t *libarg)
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
+        ST(!IsDlgButtonChecked(sd, IDC_MIC) && !IsWindowEnabled(GetDlgItem(sd, IDC_MIC)), "settings dialog: microphone off, greyed without sound");
         ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
         ST(IsDlgButtonChecked(sd, IDC_RTC_LOCAL) == BST_CHECKED, "settings dialog: the Windows 11 VM's clock in local time (rtc = local)");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
@@ -5131,6 +5136,9 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_AUDIO, BN_CLICKED), 0);
+        ST(IsWindowEnabled(GetDlgItem(sd, IDC_MIC)) && !IsDlgButtonChecked(sd, IDC_MIC), "settings dialog: sound on offers the microphone, still off");
+        CheckDlgButton(sd, IDC_MIC, BST_CHECKED);
         ST(!IsDlgButtonChecked(sd, IDC_TPMPROTECT) && IsWindowEnabled(GetDlgItem(sd, IDC_TPMPROTECT)),
            "settings dialog: TPM state encryption off by default, offered with the TPM on");
         CheckDlgButton(sd, IDC_TPMPROTECT, BST_CHECKED);
@@ -5445,6 +5453,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
+            ST(sv && strstr(cb, "\nmic = on\n"), "settings saved: mic = on (the tick box)");
             ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
             ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n"),

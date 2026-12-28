@@ -1496,6 +1496,15 @@ static int mgr_audio_set(MgrVm *vm, int on)
     if (au && *au && strcmp(au, "off")) return 1;
     return mgr_other_flag(vm, "audio", 1);
 }
+/* the microphone (vm.cfg "mic"): only with the sound card; on keeps a
+ * value the file already has (mic = tone), off removes the line */
+static int mgr_mic_set(MgrVm *vm, int audio, int on)
+{
+    const char *m = mgr_other_get(vm, "mic");
+    if (!audio || !on) return mgr_other_set(vm, "mic", NULL);
+    if (m && *m && strcmp(m, "off")) return 1;
+    return mgr_other_set(vm, "mic", "on");
+}
 /* A UUID from 16 random bytes (version 4, as SMBIOS shows it) */
 static void mgr_uuid_from(const uint8_t r[16], char *out, size_t outn)
 {
