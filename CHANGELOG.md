@@ -64,7 +64,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   waiting for guest CPU 0 to be interrupted and to poll, and the control
   port's `stat` shows per endpoint the transfers in flight, the delay
   from the device's answer to the guest's event and how often the guest
-  had no transfer queued. The receiver part not yet run on Windows.
+  had no transfer queued. Since that showed the guest's own short
+  stalls (the uvcvideo driver keeps only 5 transfers queued, about one
+  burst's 5 ms), a webcam's bulk stream is now read ahead: after the
+  guest commits a UVC streaming format, up to 24 reads of the stream's
+  transfer size wait at the camera whatever the guest has queued, and
+  the guest's transfers take their data in order. The receiver part and
+  the read-ahead not yet run on Windows.
 
 ## [0.6.5] - 2026-12-28
 

@@ -116,14 +116,18 @@ carried out in `xhci_poll()` on a vCPU thread.
 
 **Statistics** (control port `stat`, one line per IN endpoint of a host
 device that completed TDs, `xhci_async_stat()`): TDs completed; how many
-were still in flight right after each completion (average) and the most
-at once, with the endpoint's limit (8 for bulk IN, else 1); the time from
-the server's answer arriving to the guest's transfer event (p50 and p99,
-as powers of two in microseconds); how often nothing was left in flight
-after a completion - the guest had no further TD queued, so the real
-device had no read pending - with the total and the longest such
-stretch until the guest queued one; and how often the limit was reached
-(the guest queued more than vslop takes). A webcam that still loses
+reads were still pending at the device right after each completion
+(average) and the most entries at once, with the endpoint's limit (8 for
+bulk IN, 24 while reading ahead, else 1); the time from the server's
+answer arriving to the guest's transfer event (p50 and p99 as powers of
+two in microseconds, and the longest; for a read made ahead, from the
+guest's TD taking it); how often no read was left pending after a
+completion - the real device had nowhere to put data - with the total and
+the longest such stretch until the guest queued a TD; how often the limit
+was reached; and the read-ahead line above. The device line splits the
+failed transfers: stalled (a control request the device refuses, as UVC
+probes of unsupported controls are), cancelled (by the guest's driver or
+vslop: a stream stop unlinks its URBs), device gone, other errors. A webcam that still loses
 frames with "no TD left in flight" near zero loses them before vslop
 (usbipd-win or the host); with many such stretches, the guest's driver
 is slow to give TDs back; a large p99 is vslop's own delay.
@@ -133,8 +137,8 @@ table with "device gone", closes the socket and frees the slot.
 
 Budget (docs/CODING.md 2.5): at most 4 devices, 8 threads, 4 sockets; per
 device at most `USB_PASS_URBS` (32) URBs in its table; per xHCI at most
-`XHCI_ASYNC` (32) TDs in flight, at most `XHCI_PIPE` (8) of them on one
-endpoint, each at most `XHCI_ASYNC_BYTES` (4 MB), and at most
+`XHCI_ASYNC` (64) TDs in flight, at most `XHCI_PIPE` (8) of them on one
+endpoint (`XRA_DEPTH` (24) reads while reading ahead, each at most 64 KB), each at most `XHCI_ASYNC_BYTES` (4 MB), and at most
 `XHCI_ASYNC_TOTAL` (64 MB) of transfer buffers in all (a TD that would
 pass it waits on the ring until others complete), allocated per TD and
 freed at completion.
@@ -210,6 +214,47 @@ at the server at once, completed in order; a stall on the oldest with
 the two behind it answered (no events for them, halted, both sent again
 after Reset Endpoint and Set TR Dequeue Pointer); Stop Endpoint with
 three in flight (one Stopped event, three unlinks).
+
+**Bulk IN read-ahead** (webcams over bulk; 2026-12-29). Pipelining left
+the owner's camera A losing 3-5% of its frames: the host's `stat` showed
+vslop's own delay small (answer to guest event p50 16 us, p99 0.5-1 ms)
+but stretches with no TD in flight at all, up to 209 ms, because the
+guest's uvcvideo keeps only 5 TDs queued (~27 KB at the camera's ~5.4 KB
+per TD) while the camera reads a frame out in a burst (about 100 KB in
+~18 ms, measured in the guest from the xHCI interrupt pattern: an 82 ms
+silence every 100 ms). A guest delay of a few milliseconds inside a burst
+leaves the device with no read pending and the frame is lost; in the
+guest a 1 ms sleep overshoots by 10-20 ms several times in 20 s, idle or
+loaded. So, as the isochronous path decouples guest timing from the
+device, vslop now reads ahead on such a stream:
+- **When:** after a UVC streaming format is committed on the slot (a
+  class SET_CUR of `VS_COMMIT_CONTROL` - `21 01 00 02 ..`, 26 bytes or
+  more - completes successfully) the next TD that completes on a bulk IN
+  endpoint of the slot sets the endpoint's read size L, its length (at
+  most 64 KB).
+- **What:** up to `XRA_DEPTH` (24) reads of L bytes are kept at the
+  device whatever the guest has queued ("phantom" entries at the end of
+  the endpoint's list: submitted, no TD yet). Each TD the guest queues
+  takes the oldest phantom when its length is L - exactly the read the
+  device would have answered for it - and completes as soon as that read
+  is answered, in ring order as before. 24 x 5.4 KB is more than one of
+  camera A's frames, so a guest delay of a whole burst is covered.
+- **Ends:** a TD of another length (its data read ahead is dropped and
+  counted, the TD then runs as usual), Stop Endpoint, Set TR Dequeue
+  Pointer, Configure Endpoint, a reset, an error on the oldest TD,
+  SET_INTERFACE or CLEAR_FEATURE(ENDPOINT_HALT) on the slot. Only the next
+  commit starts it again. Phantoms still at the server are unlinked.
+- **Why it is safe:** only the guest's own device is affected - a guest
+  that commits on another kind of device can at worst mangle that
+  device's data, as it could anyway. Memory: 24 x 64 KB per endpoint at
+  most, within the 64 MB budget; table slots: 24 + the guest's control and
+  interrupt URBs, under `USB_PASS_URBS` (32).
+- `stat` shows it per endpoint ("read ahead on, L-byte reads: N TDs took
+  one, most M answered and waiting, D dropped"). `tests/test_usb_pass.c`
+  `readahead_test()`: after a commit and a first TD, 24 reads wait at the
+  fake server with no TD queued; five answered reads go to five TDs at
+  once, in order, and five new reads replace them; a 500-byte TD unlinks
+  all 24 and runs as usual; read-ahead stays off until the next commit.
 
 **Stop Endpoint, Reset Device, Disable Slot, Configure Endpoint (drop),
 port reset, controller reset:** the TD in flight is cancelled: the
