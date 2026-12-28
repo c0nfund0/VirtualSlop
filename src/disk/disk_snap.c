@@ -308,13 +308,14 @@ DsSnap *dsnap_find(const DsTree *t, const char *name)
 void dsnap_free(DsTree *t)
 {
     for (int i = 0; i < t->ndisk; i++) free(t->disk[i]);
+    for (int i = 0; i < t->naside; i++) free(t->aside[i]);
     for (int i = 0; i < t->nimg; i++) free(t->img[i].path);
     for (int i = 0; i < t->nsnap; i++) { free(t->snap[i].name); free(t->snap[i].time); free(t->snap[i].note); free(t->snap[i].state); }
     free(t->img); free(t->snap); free(t->pending);
     memset(t, 0, sizeof *t);
 }
 
-typedef struct { DsTree *t; DsSnap *cur; int format; } DsParse;
+typedef struct { DsTree *t; DsSnap *cur; int format, naside_top, aimg_seen; } DsParse;
 
 /* "N" in 1..999999; 0 when allow0 */
 static int ds_id(const char **p, int allow0)
@@ -343,6 +344,21 @@ static int ds_idlist(const char *v, int *out, int max, int *count)
     for (;;) {
         if (n >= max) return 0;
         int id = ds_id(&v, 0);
+        if (id < 0) return 0;
+        out[n++] = id;
+        if (!*v) break;
+        if (*v++ != ',') return 0;
+    }
+    *count = n;
+    return 1;
+}
+/* the same with 0 allowed ("none"): a snapshot's images of the disks set aside */
+static int ds_idlist0(const char *v, int *out, int max, int *count)
+{
+    int n = 0;
+    for (;;) {
+        if (n >= max) return 0;
+        int id = ds_id(&v, 1);
         if (id < 0) return 0;
         out[n++] = id;
         if (!*v) break;
@@ -383,6 +399,13 @@ static int ds_item(void *ctx, int line, const char *key, const char *val, char *
         if (s) BAD("'disk' after the first snapshot");
         if (t->ndisk >= DSNAP_MAX_DISKS) BAD("more than %d disks", DSNAP_MAX_DISKS);
         if (!(t->disk[t->ndisk++] = ds_strdup(val))) BAD("out of memory");
+    } else if (!strcmp(key, "aside")) {   /* 0.7: a disk set aside (detach-disk keep); older vslops stop here */
+        if (s) BAD("'aside' after the first snapshot");
+        if (t->naside >= DSNAP_MAX_DISKS) BAD("more than %d disks set aside", DSNAP_MAX_DISKS);
+        if (!(t->aside[t->naside++] = ds_strdup(val))) BAD("out of memory");
+    } else if (!strcmp(key, "aside-top")) {
+        if (s) BAD("'aside-top' after the first snapshot");
+        if (ps->naside_top || !ds_idlist(val, t->aside_top, DSNAP_MAX_DISKS, &ps->naside_top)) BAD("aside-top: image numbers, one per disk set aside");
     } else if (!strcmp(key, "image")) {   /* format 1: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,PATH;
                                               format 2: one more field after MTIME: the raw base's
                                               content hash (64 hex) or "-" (a VDI always "-") */
@@ -446,6 +469,7 @@ static int ds_item(void *ctx, int line, const char *key, const char *val, char *
         memset(s, 0, sizeof *s);
         s->id = id;
         s->parent = -1;
+        ps->aimg_seen = 0;
     } else if (!s) {
         BAD("unknown key '%s'", key);
     } else if (!strcmp(key, "parent")) {
@@ -468,6 +492,11 @@ static int ds_item(void *ctx, int line, const char *key, const char *val, char *
     } else if (!strcmp(key, "images")) {
         int n = 0;
         if (s->img[0] || !ds_idlist(val, s->img, DSNAP_MAX_DISKS, &n) || n != t->ndisk) BAD("images: image numbers, one per disk");
+    } else if (!strcmp(key, "aside-images")) {
+        int n = 0;
+        if (ps->aimg_seen || !ds_idlist0(val, s->aimg, DSNAP_MAX_DISKS, &n) || n != t->naside)
+            BAD("aside-images: image numbers (0: none), one per disk set aside");
+        ps->aimg_seen = 1;
     } else {
         BAD("unknown key '%s'", key);
     }
@@ -486,11 +515,21 @@ static int ds_root(const DsTree *t, int id, int *depth)
     return 0;
 }
 
+int dsnap_aside_of(const DsTree *t, int id)
+{
+    const DsImage *r = dsnap_image(t, ds_root(t, id, NULL));
+    for (int a = 0; r && a < t->naside; a++) if (dsnap_same_path(r->path, t->aside[a])) return a;
+    return -1;
+}
+
 /* Everything the operations rely on, after the lines are read. */
 static int ds_check(const DsTree *t, char *err, size_t errn)
 {
 #define BAD(...) do { snprintf(err, errn, __VA_ARGS__); return 0; } while (0)
-    if (!t->ndisk) BAD("no 'disk' lines");
+    /* no disk in use only while the last one's merge runs (merge-disk):
+     * there are no snapshots then */
+    if (!t->ndisk && !t->naside) BAD("no 'disk' lines");
+    if (!t->ndisk && t->nsnap) BAD("snapshots, but no 'disk' lines");
     if (t->ntop != t->ndisk) BAD("'top' must name one image per disk");
     for (int i = 0; i < t->nimg; i++) {
         const DsImage *im = &t->img[i];
@@ -502,7 +541,8 @@ static int ds_check(const DsTree *t, char *err, size_t errn)
         if (im->raw) {
             int on = 0;
             for (int d = 0; d < t->ndisk && !on; d++) on = dsnap_same_path(im->path, t->disk[d]);
-            if (!on) BAD("image %d: a raw image must be one of the 'disk' lines, not %s", im->id, im->path);
+            for (int a = 0; a < t->naside && !on; a++) on = dsnap_same_path(im->path, t->aside[a]);
+            if (!on) BAD("image %d: a raw image must be one of the 'disk' lines (or 'aside'), not %s", im->id, im->path);
         }
         if (!ds_root(t, im->id, NULL)) BAD("image %d: its chain loops or is longer than %d images", im->id, DSNAP_MAX_DEPTH);
         for (int k = 0; k < i; k++)
@@ -514,6 +554,16 @@ static int ds_check(const DsTree *t, char *err, size_t errn)
         const DsImage *root = dsnap_image(t, ds_root(t, top->id, NULL));
         if (!root || !dsnap_same_path(root->path, t->disk[d])) BAD("disk %d: its current image does not build on %s", d + 1, t->disk[d]);
         for (int e = 0; e < d; e++) if (t->top[e] == t->top[d] || dsnap_same_path(t->disk[e], t->disk[d])) BAD("disks %d and %d are the same", e + 1, d + 1);
+    }
+    for (int a = 0; a < t->naside; a++) {   /* 0.7: the disks set aside */
+        const DsImage *top = dsnap_image(t, t->aside_top[a]);
+        if (!top || top->drop) BAD("aside-top: image %d is not a usable image", t->aside_top[a]);
+        const DsImage *root = dsnap_image(t, ds_root(t, top->id, NULL));
+        if (!root || !dsnap_same_path(root->path, t->aside[a])) BAD("disk set aside %d: its image does not build on %s", a + 1, t->aside[a]);
+        for (int d = 0; d < t->ndisk; d++)
+            if (t->top[d] == top->id || dsnap_same_path(t->disk[d], t->aside[a])) BAD("disk set aside %d is also a disk in use", a + 1);
+        for (int e = 0; e < a; e++)
+            if (t->aside_top[e] == top->id || dsnap_same_path(t->aside[e], t->aside[a])) BAD("disks set aside %d and %d are the same", e + 1, a + 1);
     }
     if (t->nsnap && !dsnap_snap(t, t->current)) BAD("current: snapshot %d is not listed", t->current);
     if (!t->nsnap && t->current) BAD("current: there are no snapshots");
@@ -533,6 +583,13 @@ static int ds_check(const DsTree *t, char *err, size_t errn)
             if (ds_root(t, im->id, NULL) != ds_root(t, t->top[d], NULL)) BAD("snapshot %d: disk %d's image is not on that disk", s->id, d + 1);
             for (int e = 0; e < t->ndisk; e++) if (t->top[e] == im->id) BAD("snapshot %d: image %d is also the current state's", s->id, im->id);
         }
+        for (int a = 0; a < t->naside; a++) {
+            if (!s->aimg[a]) continue;
+            const DsImage *im = dsnap_image(t, s->aimg[a]);
+            if (!im || im->drop) BAD("snapshot %d: image %d is not a usable image", s->id, s->aimg[a]);
+            if (ds_root(t, im->id, NULL) != ds_root(t, t->aside_top[a], NULL) || im->id == t->aside_top[a])
+                BAD("snapshot %d: the image of disk set aside %d is not below its last one", s->id, a + 1);
+        }
     }
     if (t->current) {   /* the current state builds on the current snapshot */
         const DsSnap *c = dsnap_snap(t, t->current);
@@ -549,8 +606,9 @@ int dsnap_parse(char *buf, size_t n, DsTree *t, char *err, size_t errn)
     t->img = (DsImage *)calloc(DSNAP_MAX_IMAGES, sizeof *t->img);
     t->snap = (DsSnap *)calloc(DSNAP_MAX_SNAPS, sizeof *t->snap);
     if (!t->img || !t->snap) { dsnap_free(t); snprintf(err, errn, "out of memory"); return 0; }
-    DsParse ps = { t, NULL, 0 };
+    DsParse ps = { t, NULL, 0, 0, 0 };
     if (!cfg_lex_lim(buf, n, DSNAP_MAX_FILE, DSNAP_MAX_ITEMS, ds_item, &ps, err, errn) || (!ps.format && snprintf(err, errn, "empty")) ||
+        (ps.naside_top != t->naside && snprintf(err, errn, "'aside-top' must name one image per disk set aside")) ||
         !ds_check(t, err, errn)) {
         dsnap_free(t);
         return 0;
@@ -597,6 +655,7 @@ char *dsnap_format(const DsTree *t, size_t *n)
                "# Written by vslop -snapshot and vslop-manager: do not edit.\n");
     ds_put(&b, "format = %d\n", f2 ? DSNAP_FORMAT : 1);
     for (int d = 0; d < t->ndisk; d++) ds_kv(&b, "disk", t->disk[d]);
+    for (int a = 0; a < t->naside; a++) ds_kv(&b, "aside", t->aside[a]);   /* 0.7, only when there is one */
     for (int i = 0; i < t->nimg; i++) {
         const DsImage *im = &t->img[i];
         dsnap_uuid_text(im->uuid, u);
@@ -613,9 +672,16 @@ char *dsnap_format(const DsTree *t, size_t *n)
     }
     for (int i = 0; i < t->nimg; i++) if (t->img[i].drop) ds_put(&b, "drop = %d\n", t->img[i].id);
     ds_put(&b, "current = %d\n", t->current);
-    ds_put(&b, "top = ");
-    for (int d = 0; d < t->ntop; d++) ds_put(&b, d ? ",%d" : "%d", t->top[d]);
-    ds_put(&b, "\n");
+    if (t->ntop) {
+        ds_put(&b, "top = ");
+        for (int d = 0; d < t->ntop; d++) ds_put(&b, d ? ",%d" : "%d", t->top[d]);
+        ds_put(&b, "\n");
+    }
+    if (t->naside) {
+        ds_put(&b, "aside-top = ");
+        for (int a = 0; a < t->naside; a++) ds_put(&b, a ? ",%d" : "%d", t->aside_top[a]);
+        ds_put(&b, "\n");
+    }
     if (t->pending) ds_kv(&b, "pending", t->pending);
     for (int i = 0; i < t->nsnap; i++) {
         const DsSnap *s = &t->snap[i];
@@ -633,6 +699,11 @@ char *dsnap_format(const DsTree *t, size_t *n)
         ds_put(&b, "images = ");
         for (int d = 0; d < t->ndisk; d++) ds_put(&b, d ? ",%d" : "%d", s->img[d]);
         ds_put(&b, "\n");
+        if (t->naside) {
+            ds_put(&b, "aside-images = ");
+            for (int a = 0; a < t->naside; a++) ds_put(&b, a ? ",%d" : "%d", s->aimg[a]);
+            ds_put(&b, "\n");
+        }
     }
     if (b.bad) { free(b.p); return NULL; }
     *n = b.n;
@@ -850,7 +921,16 @@ void dsnap_cfg_apply(const char *cfg_path, int argc, char **argv)
             if (same) break;
         }
         if (d == t.ndisk) {
-            fprintf(stderr, "vslop: note: %s is not in the VM's disk snapshots (added after them): it runs as it is\n", f);
+            int aside = 0;
+            for (int a = 0; a < t.naside && !aside; a++) {
+                char *p = dsnap_resolve(folder, t.aside[a]);
+                aside = p && dsnap_same_path(p, f);
+                free(p);
+            }
+            if (aside)   /* 0.7: detach-disk keep; its base stays frozen (opened read-only, disk_vdi.c) */
+                fprintf(stderr, "vslop: note: %s was set aside with its snapshots (vslop -snapshot VM detach-disk ... keep);\n"
+                        "  to use it again, merge them into it first: vslop -snapshot \"%s\" detach-disk \"%s\" merge\n", f, folder, f);
+            else fprintf(stderr, "vslop: note: %s is not in the VM's disk snapshots (added after them): it runs as it is\n", f);
             continue;
         }
         if (used[d]++) die("%s: the disk %s is named twice", cfg_path, f);
@@ -873,7 +953,8 @@ void dsnap_cfg_apply(const char *cfg_path, int argc, char **argv)
         free(top);
     }
     for (int d = 0; d < t.ndisk; d++)
-        if (!used[d]) fprintf(stderr, "vslop: note: %s lists the disk %s, which the VM no longer has\n", DSNAP_FILE, t.disk[d]);
+        if (!used[d]) fprintf(stderr, "vslop: note: %s lists the disk %s, which the VM no longer has (vslop -snapshot VM\n"
+                              "  detach-disk %d merge|keep: its snapshots merged into it, or set aside)\n", DSNAP_FILE, t.disk[d], d + 1);
     const DsSnap *c = dsnap_snap(&t, t.current);
     fprintf(stderr, "vslop: disk snapshots: %d; the current state builds on \"%s\"\n", t.nsnap, c ? c->name : "(none)");
     if (t.pending)

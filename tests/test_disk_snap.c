@@ -9,7 +9,8 @@
  *        replaced, deleted or its attribute changed), as a crash would;
  *        -crash 0 prints how many changes it made ("changes: N")
  *   test_disk_snap current VM
- *        the file the VM's first disk runs on now (dsnap_cfg_apply())
+ *        the file the VM's first disk runs on now (dsnap_cfg_apply());
+ *        T_DISK=N in the environment: its Nth disk (current, read, write)
  *   test_disk_snap read VM MODEL
  *        the VM's first disk, opened as vslop opens it, equals MODEL
  *   test_disk_snap write VM MODEL [SEED]
@@ -166,8 +167,10 @@ static char *current(const char *vm)
     char **o = cfg_parse(cfg, buf, n, &cnt, err, sizeof err);
     if (!o) die("%s: %s", cfg, err);
     char *argv[4] = { "vslop", NULL, NULL, NULL };
+    /* T_DISK=N: the Nth disk instead (detach-disk's cases, two disks) */
+    int want = getenv("T_DISK") ? atoi(getenv("T_DISK")) : 1, seen = 0;
     for (int i = 0; i + 1 < cnt; i++)
-        if (!strcmp(o[i], "-hda") || !strcmp(o[i], "-drive")) { argv[1] = o[i]; argv[2] = o[i + 1]; break; }
+        if ((!strcmp(o[i], "-hda") || !strcmp(o[i], "-drive")) && ++seen == want) { argv[1] = o[i]; argv[2] = o[i + 1]; break; }
     if (!argv[1]) die("%s: no disk", cfg);
     dsnap_cfg_apply(cfg, 3, argv);
     const char *v = argv[2], *fe = strstr(v, "file=");
