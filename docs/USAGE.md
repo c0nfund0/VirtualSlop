@@ -1132,6 +1132,25 @@ is full; the NAT also slows its TCP to the guest instead of losing data.
 The control port's `stat` has a line per limited card (frames passed,
 waited, dropped).
 
+### Network cable
+
+Each card's cable can be pulled out and plugged in again while the VM
+runs (0.7.0): the VM window's Devices > Network cable lists the cards
+("Card 1 (e1000e, NAT)", ...), ticked while the cable is in, and a
+click toggles it (the host key's pop-up menu, Right Ctrl+Home, has the
+same menu); the control port's `nic N link on|off` does the same (cards
+counted from 0 there, as in `capture`; `nic` alone lists them). The
+guest sees what real hardware reports: the link goes down (an e1000e's
+STATUS.LU and PHY bits, with its link-change interrupt; virtio-net's
+LINK_UP status with a configuration interrupt) and comes back up, so
+Linux shows `NO-CARRIER` in `ip link` and Windows "Network cable
+unplugged". While the cable is out no frame moves either way; the NAT's
+connections stay open and the guest's TCP carries on once it is back.
+`link=off` on a card (`-net user,link=off`, `-nic ...,link=off`, a `net
+=` line) starts it with the cable out. A reset keeps the cable as it is.
+A snapshot taken with a cable out keeps that; older snapshots load with
+every cable in.
+
 ### Bridged networking
 
 `-net bridge,ifname=NAME` puts the guest on the LAN with its own MAC and
