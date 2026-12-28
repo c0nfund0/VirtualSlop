@@ -5,27 +5,21 @@
 #include "core/bus.h"
 #include "dev/dev_virtio_net.h"
 #include "core/machine.h"
+#include "core/fw_bundled.h"
 
 const char *g_bios_vars;
 const char *g_bios_vars_from;   /* -bios-vars-from: the store to start from while FILE does not exist */
-uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them */
+uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them (host_ram_alloc(): page-aligned) */
 PFlash fw_flash;
+int fw_flash_mapped;       /* fw_vars is mapped read-only over the flash (ROMD); device lock */
+int fw_flash_romd_off;     /* the platform refused the mapping once: every access exits */
 uint64_t fw_vars_first, fw_vars_last;   /* host_ns() of unsaved writes; 0 = saved */
 int fw_vars_create;        /* FILE does not exist yet: write it at exit */
 int fw_vars_failed;        /* a save failed: said so once */
 
 /* The size of the variable store firmware volume at the start of p (n bytes
- * long), or 0 if p does not start with one. */
-static uint32_t fw_nv_len(const uint8_t *p, uint64_t n)
-{
-    static const uint8_t nv_guid[16] = {   /* EFI_SYSTEM_NV_DATA_FV_GUID fff12b8d-7696-4c8b-a985-2747075b4f50 */
-        0x8D, 0x2B, 0xF1, 0xFF, 0x96, 0x76, 0x8B, 0x4C, 0xA9, 0x85, 0x27, 0x47, 0x07, 0x5B, 0x4F, 0x50 };
-    if (n < 64 || memcmp(p + 16, nv_guid, 16) || memcmp(p + 40, "_FVH", 4)) return 0;
-    uint64_t len = 0;
-    for (int i = 7; i >= 0; i--) len = (len << 8) | p[32 + i];
-    if (len < PFLASH_BLOCK || len > n || len % PFLASH_BLOCK) return 0;
-    return (uint32_t)len;
-}
+ * long), or 0 if p does not start with one (core/fw_bundled.h). */
+static uint32_t fw_nv_len(const uint8_t *p, uint64_t n) { return fw_store_len(p, (size_t)n, n); }
 
 /* Read a whole file of at most max bytes; *n its size. NULL if it cannot. */
 static uint8_t *fw_read_file(const char *path, uint32_t max, uint32_t *n, int must)
@@ -45,16 +39,59 @@ static uint8_t *fw_read_file(const char *path, uint32_t max, uint32_t *n, int mu
     return p;
 }
 
+static unsigned fw_dbg_rd, fw_dbg_wr;   /* VSLOP_DEBUG=fwvars: accesses that exited, this run */
+static int fw_vars_told;                /* without -bios-vars: the guest's first variable write was noted */
+/* ROMD (dev_fw.h): map fw_vars read-only over the flash (on) or take the
+ * mapping away (off), unless it already is so. Device lock held. */
+static void fw_flash_map(int on)
+{
+    if (fw_flash_romd_off || !fw_flash_len || on == fw_flash_mapped) return;
+    static int nr_seen, nr_on;
+    if (on && debug_on("noromd", &nr_seen, &nr_on)) {   /* to tell a ROMD problem from others: as before 0.6.5 */
+        fw_flash_romd_off = 1;
+        vlog(LOG_NOTE, "UEFI variable store: not mapped (VSLOP_DEBUG=noromd); every firmware read of it is an exit");
+        return;
+    }
+    if (hv_map_ram(FW_FLASH_MAP_ID | HV_MAP_READONLY, fw_vars, FW_BASE, on ? fw_flash_len : 0)) {
+        fw_flash_mapped = on;
+        log_debug("fwvars", "UEFI vars: store %s (ROMD)", on ? "mapped read-only" : "unmapped");
+        return;
+    }
+    hv_map_ram(FW_FLASH_MAP_ID, NULL, 0, 0);
+    fw_flash_mapped = 0;
+    fw_flash_romd_off = 1;
+    vlog(LOG_NOTE, "UEFI variable store: the hypervisor cannot map it read-only; every firmware read of it is an exit");
+}
 static uint64_t fw_flash_rd(void *c, uint64_t a, int sz)
-{ (void)c; return pflash_read(&fw_flash, (uint32_t)(a - FW_BASE), sz); }
+{
+    (void)c;
+    uint64_t v = pflash_read(&fw_flash, (uint32_t)(a - FW_BASE), sz);
+    if (fw_dbg_rd < 64) {   /* the first ones show OVMF's flash probe (QemuFlash.c) */
+        fw_dbg_rd++;
+        log_debug("fwvars", "UEFI vars: read +0x%X (%d) = 0x%llX, mode %02Xh", (unsigned)(a - FW_BASE), sz,
+                  (unsigned long long)v, fw_flash.cmd);
+    }
+    if (pflash_array_mode(&fw_flash)) fw_flash_map(1);   /* back in array mode since a write: map again */
+    return v;
+}
 static void fw_flash_wr(void *c, uint64_t a, int sz, uint64_t v)
 {
     (void)c;
     pflash_write(&fw_flash, (uint32_t)(a - FW_BASE), sz, v);
-    if (pflash_take_dirty(&fw_flash) && g_bios_vars) {   /* without -bios-vars: kept in memory for this run */
-        fw_vars_last = host_ns();
-        if (!fw_vars_first) fw_vars_first = fw_vars_last;
+    if (fw_dbg_wr < 64 || !(fw_dbg_wr & 1023))   /* the probe, the first variable write, then every 1024th */
+        log_debug("fwvars", "UEFI vars: write #%u +0x%X (%d) = 0x%llX, mode now %02Xh", fw_dbg_wr + 1,
+                  (unsigned)(a - FW_BASE), sz, (unsigned long long)v, fw_flash.cmd);
+    fw_dbg_wr++;
+    if (!pflash_array_mode(&fw_flash)) fw_flash_map(0);  /* reads must see status/CFI: exit again */
+    if (!pflash_take_dirty(&fw_flash)) return;
+    if (!g_bios_vars) {   /* 0.4.3: the image's own store, a flash chip for this run only */
+        if (!fw_vars_told++)
+            vlog(LOG_NOTE, "UEFI variables are not kept: this VM has no -bios-vars store (vm.cfg bios-vars); "
+                 "what the guest sets now (boot entries, boot timeout, Secure Boot keys) is gone when vslop exits");
+        return;
     }
+    fw_vars_last = host_ns();
+    if (!fw_vars_first) fw_vars_first = fw_vars_last;
 }
 
 static void fw_vars_write(void);
@@ -74,6 +111,9 @@ void fw_load(const char *path)
             "and this file to -bios-vars", path);
     uint32_t vn = 0;
     uint8_t *vars = g_bios_vars ? fw_read_file(g_bios_vars, 16u << 20, &vn, 0) : NULL;
+    if (g_bios_vars && !vars && host_path_exists(g_bios_vars))   /* never start over in its place (it would be replaced) */
+        die("-bios-vars %s exists but cannot be read (open in another program, or no permission); "
+            "not starting with a fresh store over it", g_bios_vars);
     int from_template = 0;
     if (!vars && g_bios_vars && g_bios_vars_from) {
         vars = fw_read_file(g_bios_vars_from, 16u << 20, &vn, 1);
@@ -89,14 +129,13 @@ void fw_load(const char *path)
         if (vnv != vn)
             die("%s is not a UEFI variable store (no valid header, or not the size its header "
                 "gives); refusing to use it", g_bios_vars);
-        if (nv && vn != nv)
+        if (nv && vn != nv)   /* name the file the store came from: FILE, or the template */
             die("%s holds a %u-byte variable store, %s has a %u-byte one: from a different firmware?",
-                g_bios_vars, vn, path, nv);
+                from_template ? g_bios_vars_from : g_bios_vars, vn, path, nv);
     }
     if (nv) {   /* one image with the store in it */
         fw_img = img; fw_size = n;
-        fw_vars = (uint8_t *)malloc(nv);
-        if (!fw_vars) die("out of memory");
+        fw_vars = (uint8_t *)host_ram_alloc(nv);
         memcpy(fw_vars, vars ? vars : img, nv);
         fw_vars_create = g_bios_vars && !vars;
         free(vars);
@@ -111,10 +150,19 @@ void fw_load(const char *path)
         if (!fw_img) die("out of memory");
         memcpy(fw_img, vars, vn);
         memcpy(fw_img + vn, img, n);
-        fw_vars = vars;
+        fw_vars = (uint8_t *)host_ram_alloc(vn);
+        memcpy(fw_vars, vars, vn);
+        free(vars);
         free(img);
     }
     fw_flash_len = nv;
+    fw_flash_mapped = fw_flash_romd_off = 0;
+    fw_dbg_rd = fw_dbg_wr = 0;
+    log_debug("fwvars", "UEFI vars: a %u-byte store at 0x%llX, %s%s", nv, (unsigned long long)FW_BASE,
+              !g_bios_vars ? "kept in memory only (no -bios-vars)" : from_template ? "made from the template for "
+              : fw_vars_create ? "from the firmware image, to be written to " : "read from ",
+              g_bios_vars ? g_bios_vars : "");
+    fw_vars_told = 0;
     pflash_init(&fw_flash, fw_vars, nv);
     bus_add_mmio(FW_BASE, FW_BASE + nv - 1, fw_flash_rd, fw_flash_wr, NULL);
     if (from_template) {   /* the VM's own copy exists from now on */
@@ -153,6 +201,7 @@ int snap_load_fwvars(SnapRd *r, int apply)
     memcpy(fw_vars, r->p + r->i, n);
     r->i += n;
     fw_flash.cmd = cmd; fw_flash.wcycle = wc ? 1 : 0; fw_flash.status = st;
+    fw_flash_map(pflash_array_mode(&fw_flash));   /* the mapping follows the loaded mode */
     fw_vars_last = host_ns();
     if (!fw_vars_first) fw_vars_first = fw_vars_last;
     return 1;
@@ -162,15 +211,24 @@ int snap_load_fwvars(SnapRd *r, int apply)
 
 void fw_init(void)
 {
-    memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped */
+    memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped (fw_vars is, read-only) */
     memcpy(gpa_fixed(0xE0000, 0x20000), fw_img + fw_size - 0x20000, 0x20000);
     cmos_mem_sizes();
-    if (fw_flash_len) pflash_reset(&fw_flash);
+    if (fw_flash_len) { pflash_reset(&fw_flash); fw_flash_map(1); }   /* after vm_create(): the result is known */
 }
 static void fw_vars_write(void)
 {
     if (!g_bios_vars || !fw_vars) return;
-    if (host_save_file(g_bios_vars, fw_vars, fw_flash_len)) {
+    uint64_t t0 = host_ns();
+    int ok = host_save_file(g_bios_vars, fw_vars, fw_flash_len);
+    uint64_t ms = (host_ns() - t0) / 1000000;
+    log_debug("fwvars", "UEFI vars: %u bytes written to %s after %u flash writes in %llu ms: %s", fw_flash_len, g_bios_vars,
+              fw_dbg_wr, (unsigned long long)ms, ok ? "saved" : "FAILED");
+    static int slow_told;
+    if (ms >= 500 && slow_told++ < 3)   /* the machine waits for it (device lock held): say so */
+        vlog(LOG_NOTE, "UEFI variables: saving %s took %llu ms; the guest stood still meanwhile", g_bios_vars,
+             (unsigned long long)ms);
+    if (ok) {
         fw_vars_first = fw_vars_last = 0;
         fw_vars_create = 0;
         if (fw_vars_failed) fprintf(stderr, "vslop: UEFI variables saved to %s again\n", g_bios_vars);
@@ -196,6 +254,8 @@ void fw_vars_poll(void)
 /* Called once, at every point a platform's main loop can end. */
 void fw_vars_save(void)
 {
+    log_debug("fwvars", "UEFI vars: at exit: %u flash writes this run, %s", fw_dbg_wr,
+              !fw_flash_len ? "no flash" : fw_vars_first || fw_vars_create ? "saving" : "nothing unsaved");
     if (fw_flash_len && (fw_vars_first || fw_vars_create)) {
         fw_vars_write();
         if (fw_vars_failed) fprintf(stderr, "vslop: the UEFI variables were NOT saved to %s; the guest's latest changes "

@@ -25,6 +25,7 @@
 #include "disk/disk_resize.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
+#include "dev/tpm_file.h"
 #include "dev/dev_smbios.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_virtio_gpu.h"
@@ -95,6 +96,19 @@ static int opt_tpm(const char *v)
     g_tpm_none = !strcmp(v, "none");
     g_tpm_path = g_tpm_none ? NULL : v;
     return 1;
+}
+/* -tpm-protect user|none: a separate option rather than -tpm FILE,protect=
+ * because -tpm's value is a path (vm.cfg resolves it against the VM's
+ * folder, and a Windows file name may hold a comma) or the word none, and
+ * the default TPM (DISK.tpm) has no -tpm at all to carry it. The Linux
+ * build has no DPAPI: user is refused here, with the reason. */
+static int opt_tpm_protect(const char *v)
+{
+    if (!strcmp(v, "none")) { g_tpm_protect = TPM_PROTECT_NONE; return 1; }
+#ifdef _WIN32
+    if (!strcmp(v, "user")) { g_tpm_protect = TPM_PROTECT_USER; return 1; }
+#endif
+    return 0;
 }
 /* -nested, -nested on, -nested off (the value is optional: vslop has no
  * arguments that are not options, so a following on/off can only be it) */
@@ -341,6 +355,17 @@ const OptDef opts_machine[] = {
           "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
           "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
           "            DEV.vbox.tpm); -tpm none: no TPM\n"),
+    OPT_V("-tpm-protect", opt_tpm_protect,
+          WL("-tpm-protect: user or none",
+             "-tpm-protect: only none in this build (user, the TPM's state encrypted for the Windows user with DPAPI, "
+             "is vslop.exe's on Windows)"),
+          WL("  -tpm-protect user  the TPM's state file encrypted for this Windows user (DPAPI),\n"
+             "            bound to the VM's -uuid: a copied VM folder or backup gives no one\n"
+             "            the TPM's keys; the VM then starts only for this user on this\n"
+             "            computer. Turned on or off, the file is converted at the next\n"
+             "            start. Default none\n",
+             "  -tpm-protect none  the TPM's state file is plain (the default; user, encrypted\n"
+             "            for a Windows user, is the Windows build's)\n")),
     OPT_H("-rng", rng_option, RNG_USAGE),
     OPT_H("-agent", agent_opt, AGENT_USAGE),
     OPT_H("-noagent", agent_opt, NULL),
@@ -452,6 +477,28 @@ static void opts_together(void)
     noapic_firmware();
 }
 
+/* An option nothing took: say why on stderr, one line, so the reason is
+ * not lost above the long help text. */
+static void opt_unknown(const char *a, int last, const OptPlat *p)
+{
+    if (a[0] != '-') {
+        fprintf(stderr, "vslop: \"%s\" is not an option (options start with -; a value belongs after its option)\n", a);
+        return;
+    }
+    for (const OptDef *const *t = p->tables; *t; t++)
+        for (const OptDef *o = *t; o->kind >= 0; o++)
+            if (!strcmp(a, o->name) && last && o->kind != OPT_SET && o->kind != OPT_HOOK) {
+                fprintf(stderr, "vslop: %s needs a value after it\n", a);
+                return;
+            }
+    for (const char *const *q = p->other_opts; q && *q; q++)
+        if (!strcmp(a, *q)) {
+            fprintf(stderr, "vslop: %s is an option of %s only, not of this one\n", a, p->other_name ? p->other_name : "the other build");
+            return;
+        }
+    fprintf(stderr, "vslop: unknown option %s\n", a);
+}
+
 /* One table entry against argv[*i]: 1 = taken. */
 static int opt_try(const OptDef *o, int argc, char **argv, int *i)
 {
@@ -519,6 +566,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
         const char *a = argv[i];
+        if (!strcmp(a, "-help") || !strcmp(a, "-h") || !strcmp(a, "-?")) { opts_usage(p); return 0; }
         if (!strcmp(a, "-version")) {
             printf("%s\nfeatures:%s\n", p->version, p->features ? p->features : "");
             if (p->built) printf("built: %s\n", p->built);
@@ -537,13 +585,22 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
                 taken = opt_try(o, argc, argv, &i);
         if (!taken) taken = p->option(argc, argv, &i, &rc);
         if (rc >= 0) return rc;
-        if (!taken) { opts_usage(p); return 1; }
+        if (!taken) {
+            opt_unknown(argv[i], i + 1 >= argc, p);
+            fputs("vslop: \"vslop -help\" lists every option\n", stderr);
+            return 1;
+        }
     }
     fw_bundled_fix(&vm_opts.bios, "-bios", p);
     fw_bundled_fix(&g_bios_vars_from, "-bios-vars-from", p);
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     opts_together();
-    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
+    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) {
+        if (argc <= 1) { opts_usage(p); return 1; }   /* no options at all: the help */
+        fputs("vslop: nothing to start from: give a disk or firmware (-hda, -fda, -cdrom, -drive, -kernel, -bios)"
+              " or -config vm.cfg\nvslop: \"vslop -help\" lists every option\n", stderr);
+        return 1;
+    }
     return -1;
 }
 

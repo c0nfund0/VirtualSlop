@@ -106,6 +106,26 @@ void snap_msr_add(CpuState *s, uint32_t idx, uint64_t v)
 {
     if (s->nmsr < SNAP_MSR_MAX) { s->msr_idx[s->nmsr] = idx; s->msr_val[s->nmsr] = v; s->nmsr++; }
 }
+int snap_hv_find(const CpuState *s, uint32_t idx, uint64_t *v)
+{
+    for (uint32_t i = 0; i < s->hv_n && i < SNAP_HV_MSR_MAX; i++)
+        if (s->hv_idx[i] == idx) { *v = s->hv_val[i]; return 1; }
+    return 0;
+}
+void snap_hv_put(CpuState *s, uint32_t idx, uint64_t v)
+{
+    if (s->hv_n < SNAP_HV_MSR_MAX) { s->hv_idx[s->hv_n] = idx; s->hv_val[s->hv_n] = v; s->hv_n++; }
+}
+int snap_nx_find(const CpuState *s, uint32_t idx, uint64_t *v)
+{
+    for (uint32_t i = 0; i < s->nx_n && i < SNAP_NEST_MSR_MAX; i++)
+        if (s->nx_idx[i] == idx) { *v = s->nx_val[i]; return 1; }
+    return 0;
+}
+void snap_nx_put(CpuState *s, uint32_t idx, uint64_t v)
+{
+    if (s->nx_n < SNAP_NEST_MSR_MAX) { s->nx_idx[s->nx_n] = idx; s->nx_val[s->nx_n] = v; s->nx_n++; }
+}
 
 void snap_put_seg(SnapBuf *b, const SegState *s)
 { snap_pu16(b, s->selector); snap_pu16(b, s->attrib); snap_pu32(b, s->limit); snap_pu64(b, s->base); }
@@ -122,7 +142,24 @@ int snap_fail(const char *fmt, ...)
     return 0;
 }
 
+/* One line per CPU, each written only by its own CPU's thread while the
+ * server thread waits for every CPU's answer (control.c's
+ * ctl_snap_cpu_all()), read by the server after it. */
+static char snap_cpu_err[64][200];
+int snap_cpu_fail(int cpu, const char *fmt, ...)
+{
+    if (cpu < 0 || cpu >= 64) return 0;
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(snap_cpu_err[cpu], sizeof snap_cpu_err[cpu], fmt, a);
+    va_end(a);
+    return 0;
+}
+const char *snap_cpu_why(int cpu) { return cpu >= 0 && cpu < 64 ? snap_cpu_err[cpu] : ""; }
+void snap_cpu_why_clear(void) { for (int i = 0; i < 64; i++) snap_cpu_err[i][0] = 0; }
+
 int snap_save_bad;
+uint64_t snap_now_ns;
 void snap_save_refuse(void) { snap_save_bad = 1; }
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n) { snap_pu32(b, n); snap_put(b, p, n); }
 /* Exactly n bytes, length-prefixed (a fixed-size array). */

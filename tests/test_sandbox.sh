@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/core/sandbox.* src/host/sandbox_posix.c src/host/sandbox_win.c
+# covers: src/core/sandbox.* src/host/sandbox_posix.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c
 # The process sandbox, always on (WP-H; SECURITY.md "The process sandbox"):
 #  1. tests/test_sandbox.c: the folder rules, the paths taken from the
 #     options (ASan+UBSan); then the same program built for Windows with
@@ -38,10 +38,10 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-san
 $B/test_sandbox | grep -q '^PASS' && ok "unit checks" || { $B/test_sandbox; bad "unit checks"; }
 if [ "$SANDBOX_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Isrc -o $B/test_sandbox.exe \
-        tests/test_sandbox.c src/core/sandbox.c src/core/cpu_prio.c src/host/sandbox_win.c
+        tests/test_sandbox.c src/core/sandbox.c src/core/cpu_prio.c src/host/sandbox_win.c src/dev/tpm_file.c src/host/tpm_dpapi_win.c
     WINEDEBUG=-all timeout 120 wine $B/test_sandbox.exe 2>&1 | tr -d '\r' >$B/wine.log || true
     if grep -q '^PASS' $B/wine.log && grep -q '^status: .*\(job object\|mitigations\)' $B/wine.log &&
-       grep -q 'escapetest: start a program' $B/wine.log; then ok "Windows side under Wine: $(grep '^status:' $B/wine.log | cut -c1-160)"
+       grep -q 'escapetest: start a program' $B/wine.log && grep -q 'DPAPI under the sandbox: encrypt and decrypt work' $B/wine.log; then ok "Windows side under Wine: $(grep '^status:' $B/wine.log | cut -c1-160)"
     else cat $B/wine.log; bad "Windows side under Wine"; fi
 else
     echo "  skip: the Windows side (needs MinGW-w64 and Wine)"

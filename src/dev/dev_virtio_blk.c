@@ -354,6 +354,7 @@ static void vblk_register_one(int k, Disk *d)
     cfg[56] = 1;                               /* write_zeroes_may_unmap */
     v->devcfg_len = 60;
     v->queue_notify = vblk_notify;
+    v->doorbell = 1;               /* notifies without an exit (core/doorbell.h) */
     v->dev_reset = vblk_dev_reset;
     virtio_register(v);
     disk_hold_register(vblk_retry);

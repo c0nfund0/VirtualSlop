@@ -393,7 +393,15 @@ static int st_check(void *ctx, const char *path, const DsStateLink *l, char *err
     st_checked = 1;
     return 1;
 }
-static int st_apply(void *ctx, char *err, size_t errn) { (void)ctx; (void)err; (void)errn; st_applied = st_checked; return 1; }
+/* ST_APPLY_FAIL set: the machine refuses its state after the disks switched
+ * (a CPU refusing it, as WHP did with -hyperv). */
+static int st_apply(void *ctx, char *err, size_t errn)
+{
+    (void)ctx;
+    if (getenv("ST_APPLY_FAIL")) { snprintf(err, errn, "a CPU refused its state (stand-in)"); return 0; }
+    st_applied = st_checked;
+    return 1;
+}
 static int livesnap(int argc, char **argv)
 {
     const char *vm = argv[0], *mpath = argv[1], *op = argv[2], *name = argv[3];
@@ -419,6 +427,13 @@ static int livesnap(int argc, char **argv)
     int r = dsnap_live(cfg, restore, name, NULL, &ops, msg, sizeof msg);
     counting = 0;
     printf("%s: %d: %s\n", op, r, msg);
+    if (r < 0 && restore && getenv("ST_APPLY_FAIL")) {   /* the disks are the snapshot's all the same */
+        close(model);
+        model = open(keep, O_RDWR);
+        if (model < 0) die("cannot open %s", keep);
+        compare(&d, model);
+        return 3;
+    }
     if (r <= 0) { compare(&d, model); return r < 0 ? 3 : 2; }   /* refused: the disk as it was */
     if (restore) {
         if (!st_applied) die("restored without the state checked and applied");

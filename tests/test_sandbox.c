@@ -5,7 +5,11 @@
  * options. Built for Windows (with src/host/sandbox_win.c) it also runs
  * host_sandbox_apply() and the escape probe under Wine, where most of the
  * calls are refused or missing: every step must fail soft (a note, no
- * exit), and with the job object in place cmd.exe must not start.
+ * exit), and with the job object in place cmd.exe must not start; and
+ * -tpm-protect user's DPAPI calls (src/host/tpm_dpapi_win.c) work after
+ * it, as the TPM state's saves under the sandbox need: tpm_register()'s
+ * check before, a seal and unseal after (Wine enforces little of the
+ * sandbox: the real test is on Windows).
  */
 #include "core/sandbox.h"
 #include "dev/dev_fw.h"
@@ -14,6 +18,9 @@
 #include "ctl/agent.h"
 #include "bios/bios_disk.h"
 #include "core/options.h"
+#ifdef _WIN32
+#include "dev/tpm_file.h"
+#endif
 #include <sys/stat.h>
 #include <stdarg.h>
 
@@ -81,9 +88,27 @@ int main(void)
     CHECK(!strstr(sandbox_status(), "left out"), "nothing left out, no stop (a die() would have exited)");
 
 #ifdef _WIN32
+    static const uint8_t uuid[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    char err[600];
+    err[0] = 0;
+    CHECK(tpmf_check(&host_tpm_dpapi, uuid, err, sizeof err), "DPAPI before the sandbox");
+    if (err[0]) printf("  %s\n", err);
     host_sandbox_apply();   /* under Wine: refusals become notes */
     printf("status: %s\n", sandbox_status());
     host_sandbox_probe();
+    {   /* the TPM state's save and a load under the sandbox */
+        static const uint8_t st[64] = "TPM state under the sandbox";
+        uint8_t *f, *back; size_t fn, bn;
+        int ok = tpmf_seal(&host_tpm_dpapi, uuid, st, sizeof st, &f, &fn, err, sizeof err);
+        CHECK(ok, "DPAPI encryption under the sandbox");
+        if (ok) {
+            CHECK(tpmf_unseal(&host_tpm_dpapi, uuid, f, fn, &back, &bn, err, sizeof err) && bn == sizeof st && !memcmp(back, st, bn),
+                  "DPAPI decryption under the sandbox");
+            if (bn == sizeof st) tpmf_free(back, bn);
+            free(f);
+        }
+        printf("DPAPI under the sandbox: %s\n", fails ? err : "encrypt and decrypt work");
+    }
 #endif
     if (fails) { printf("FAIL: %d checks\n", fails); return 1; }
     printf("PASS: sandbox unit checks\n");

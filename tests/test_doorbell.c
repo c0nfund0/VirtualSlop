@@ -123,20 +123,20 @@ static void test_rules(void)
     /* signal + run */
     memset(fired, 0, sizeof fired);
     doorbell_signal(a);
-    doorbell_run();
-    doorbell_run();
+    doorbell_run(1);
+    doorbell_run(1);
     CHECK(fired[0] == 1 && fired[1] == 0, "signalled slot ran once (%d %d)", fired[0], fired[1]);
     /* hold: pending ones run at once, later ones wait */
     fk_pending[b] = 1;
     doorbell_hold(1);
     CHECK(fired[1] == 1, "hold ran the pending one");
     doorbell_signal(a);
-    doorbell_run();
+    doorbell_run(1);
     CHECK(fired[0] == 1, "held: nothing runs");
     int w = fk_wakes;
     doorbell_hold(0);
     CHECK(fk_wakes == w + 1, "released: the platform woken");
-    doorbell_run();
+    doorbell_run(1);
     CHECK(fired[0] == 2, "released: the held one ran");
     /* after a snapshot load: every armed slot once, from the poll */
     memset(fired, 0, sizeof fired);
@@ -170,7 +170,7 @@ static void test_same_path(void)
     if (slot < 0) return;
     /* not enabled yet: a doorbell does nothing */
     doorbell_signal(slot);
-    doorbell_run();
+    doorbell_run(1);
     cfg_wr(VIN_SLOT_TAB, 0x04, 2, 6);   /* memory and bus mastering on */
     mmio_write(bar + 0x14, 1, 0);
     mmio_write(bar + 0x14, 1, 1); mmio_write(bar + 0x14, 1, 3);
@@ -199,18 +199,39 @@ static void test_same_path(void)
     uint16_t one = 1;
     g_put(AVAIL + 2, &one, 2);
     doorbell_signal(slot);     /* not enabled: nothing taken */
-    doorbell_run();
+    doorbell_run(1);
     CHECK(r16(USED + 2) == 0, "a doorbell on a queue not enabled does nothing");
     mmio_write(bar + 0x16, 2, 1);
     mmio_write(bar + 0x1C, 2, 1);
     mmio_write(bar + 0x14, 1, 0x0F);
+    uint64_t db0, tr0, db1, tr1;
+    LOCK(); doorbell_counts(slot, &db0, &tr0); UNLOCK();
     doorbell_signal(slot);
-    doorbell_run();
+    doorbell_run(1);
     CHECK(r16(USED + 2) == 1, "the doorbell ran the queue's handler (used %u)", r16(USED + 2));
+    LOCK(); doorbell_counts(slot, &db1, &tr1); UNLOCK();
+    CHECK(db1 == db0 + 1 && tr1 == tr0, "stat: counted as a doorbell (%llu -> %llu, exits %llu -> %llu)",
+          (unsigned long long)db0, (unsigned long long)db1, (unsigned long long)tr0, (unsigned long long)tr1);
     uint16_t two = 2;
     g_put(AVAIL + 2, &two, 2);
     mmio_write(bar + 0x1804, 2, 1);   /* the same notify as a register write (an exit) */
     CHECK(r16(USED + 2) == 2, "the register write still works (used %u)", r16(USED + 2));
+    LOCK(); doorbell_counts(slot, &db0, &tr0); UNLOCK();
+    CHECK(db0 == db1 && tr0 == tr1 + 1, "stat: the register write counted as an exit (%llu, %llu)",
+          (unsigned long long)db0, (unsigned long long)tr0);
+    doorbell_counts(-1, &db0, &tr0);
+    CHECK(!db0 && !tr0, "no counts for a slot that does not exist");
+    {   /* the control port's lines: this slot's counts, the thread's rounds; a short buffer stays terminated */
+        char st[4096], want[160], tiny[24];
+        doorbell_run(0);   /* a round found while looking */
+        LOCK(); doorbell_counts(slot, &db0, &tr0); doorbell_stat(st, sizeof st); doorbell_stat(tiny, sizeof tiny); UNLOCK();
+        snprintf(want, sizeof want, "doorbell %d (queue 1) armed at 0x%llX: %llu as doorbells, %llu exited\n", slot,
+                 (unsigned long long)(bar + 0x1804), (unsigned long long)db0, (unsigned long long)tr0);
+        CHECK(strstr(st, want) != NULL, "stat: the slot's line (%s) in:\n%s", want, st);
+        CHECK(strncmp(st, "doorbells: ", 11) == 0 && strstr(st, " while looking, ") && strstr(st, " after sleeping\n"),
+              "stat: the summary line:\n%s", st);
+        CHECK(strlen(tiny) == sizeof tiny - 1, "stat: cut at the buffer's end (%zu)", strlen(tiny));
+    }
     mmio_write(bar + 0x14, 1, 0);     /* reset */
 }
 
@@ -218,7 +239,7 @@ static volatile atom_t stop;
 static void *signaller(void *arg)
 {
     (void)arg;
-    while (!ATOM_LOAD(&stop)) { doorbell_signal(fa); doorbell_signal(fb); doorbell_run(); }
+    while (!ATOM_LOAD(&stop)) { doorbell_signal(fa); doorbell_signal(fb); doorbell_run(1); }
     return NULL;
 }
 static void test_threads(void)

@@ -14,7 +14,8 @@
 #  3. Host drive "full" (RLIMIT_FSIZE as tests/test_disk_safety_linux.sh):
 #     the guest's 16 MB write at 40 MB pauses the machine (`stat`), it
 #     resumes by itself once the limit is lifted, no guest I/O error, MD5
-#     equal in the guest and in the file.
+#     equal in the guest and in the file; `stat` counts the queue's
+#     notifies as doorbells (KVM ioeventfd), not exits.
 #  4. OVMF boots from a virtio disk: a copy of Alpine's ISO as -hda (GRUB
 #     from the disk's EFI partition, the kernel, the initramfs finding its
 #     boot medium on /dev/vda) to a login prompt.
@@ -141,6 +142,7 @@ for try in 1 2 3; do
     sleep 7   # one retry (every 5 s) fails while the limit holds
     S=$(python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK stat 2>/dev/null || true)
     echo "$S" | grep -q 'disk: PAUSED' && echo "$S" | grep -q '^paused 1' && still=1
+    DBL=$(echo "$S" | grep -a '^doorbells: ' || true)   # the guest's notifies came as doorbells (ioeventfd), not exits
     prlimit --pid $VM --fsize=unlimited:unlimited
     T0=$(date +%s)
     if wait $VM; then ok=1; fi
@@ -151,10 +153,12 @@ if [ $ok = 1 ]; then
     GM=$(grep -ao '^[0-9a-f]\{32\}  /tmp/r' $W/full.log | cut -d' ' -f1)
     HM=$(dd if=$W/f.raw bs=1M skip=40 count=16 2>/dev/null | md5)
     if [ $still = 1 ] && [ -n "$GM" ] && grep -aq "$GM  -" $W/full.log && [ "$HM" = "$GM" ] && grep -aq 'dd-ok' $W/full.log &&
-       grep -aq 'ioerr=0' $W/full.log && grep -aq 'PAUSED: host disk full writing' $W/full.log && grep -aq 'resumed:' $W/full.log; then
+       grep -aq 'ioerr=0' $W/full.log && grep -aq 'PAUSED: host disk full writing' $W/full.log && grep -aq 'resumed:' $W/full.log &&
+       echo "$DBL" | grep -q 'KVM ioeventfd.* armed; queue notifies [1-9][0-9]* as doorbells'; then
         PASSES="$PASSES full drive: paused, held while full, resumed by itself $((T1 - T0)) s after the limit went, no guest I/O error, MD5 equal;"
+        PASSES="$PASSES stat: $(echo "$DBL" | sed 's/^doorbells: //; s/;.*armed;/:/');"
     else
-        echo "FAIL: full drive: still-paused $still, guest md5 $GM, host $HM"; grep -a 'PAUSED\|resumed\|dd-ok\|ioerr\|  -\|/tmp/r' $W/full.log | head
+        echo "FAIL: full drive: still-paused $still, guest md5 $GM, host $HM, stat '$DBL'"; grep -a 'PAUSED\|resumed\|dd-ok\|ioerr\|  -\|/tmp/r' $W/full.log | head
         cp $W/full.log build/ 2>/dev/null || true; FAILS=$((FAILS + 1))
     fi
 else

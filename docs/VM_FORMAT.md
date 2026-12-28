@@ -156,7 +156,10 @@ Every other key is the command-line option of the same name: `m`, `smp`,
 its x2APIC box is unticked, so a vm.cfg without the line means on),
 `priority` and `cpu-limit` (0.6.4: the guest CPUs' threads' priority and
 a CPU cap, Windows only; the manager writes no line for Automatic and
-for no limit), ...
+for no limit), `tpm-protect` (0.7, Windows: `user` encrypts the TPM's
+state for the Windows user with DPAPI, bound to `uuid`; the manager
+writes the line only when its Security box is ticked, so no line means
+`none`; docs/USAGE.md "Encrypting the TPM's state"), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -306,9 +309,49 @@ each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
 and refuses it ("incomplete").
 
+Format 6 (0.7) is format 5 with the Hyper-V enlightenments' state, written
+only by a machine with `-hyperv` on (every other file stays format 5, so
+older vslops load it; they refuse format 6 by its number). Section `HYV0`
+comes before the CPUs: `u32` the `-hyperv` features the guest had (the
+bits of `src/core/cpu_hyperv.h`), `u8` platform, `u8` 1 = a time follows,
+`u64` the partition's reference time (Linux/KVM: the kvmclock in ns;
+Windows/WHP: 100 ns units). Each `CPU0` body then ends with `u32` count,
+that many `u32` MSR + `u64` value pairs (the synthetic MSRs: guest OS id,
+hypercall page, reference TSC page, VP runtime, VP assist page, SynIC
+control, pages and SINTs, the synthetic timers' config and count - those
+the features bring), and three blocks, each `u32` length + bytes (at most
+4 KB): the SynIC message page, event flag page and synthetic timer state
+as WHP gives them (empty on KVM, which keeps the pages in guest RAM and the
+timers in the MSRs). A format 6 file loads only with the same features;
+a format 5 file only without `-hyperv`. Every value is checked as the
+guest could have written it before anything is loaded.
+
+Format 7 (0.7) carries the state of a hypervisor running in the guest
+(`-nested` with VMX or SVM switched on), written only when a CPU has it
+(every other file stays format 5 or 6). `HYV0` is there exactly when the
+machine had `-hyperv` on, and each `CPU0` body has format 6's Hyper-V
+part then (only then), followed by the nested part: `u32` count (at most
+4), that many `u32` MSR + `u64` value pairs (IA32_FEATURE_CONTROL 3Ah,
+VM_CR C0010114h, VM_HSAVE_PA C0010117h: those the processor has), and one
+block, `u32` length (at most 16 KB) + bytes: Linux/KVM's `struct
+kvm_nested_state` (flags, format VMX 0 / SVM 1, size, a 128-byte header,
+then the VMCS or VMCB pages) or Windows/WHP's `WHV_X64_NESTED_STATE`
+(8 KB); empty when the CPU's hypervisor holds no state. A CPU with
+CR4.VMXE or EFER.SVME on and an empty block is refused. The block's
+header, the MSRs' values and sizes are checked before anything is loaded,
+the rest by the hypervisor (KVM on each CPU before anything changes). A
+format 7 file loads only with `-nested`.
+
 `tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
 writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
-the same bytes as OVMF_VARS.fd. vslop adds no header to either.
+the same bytes as OVMF_VARS.fd. vslop adds no header to either, except
+with `tpm-protect = user` (0.7, Windows): the TPM state is then encrypted
+for the Windows user with DPAPI behind a 20-byte header - the magic
+`vslopTPM`, a version (1), flags (bit 0: DPAPI, current user) and the
+DPAPI blob's length, each 32-bit little-endian - and DPAPI's entropy
+binds it to the VM's `uuid` (src/dev/tpm_file.h). A plain state never
+starts with the magic; a vslop older than 0.7 cannot read an encrypted
+one (it refuses it as a damaged TPM state).
 
 ## Stable since 0.4
 
@@ -322,11 +365,11 @@ vslop-manager:
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
   `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
-  `accel`, and from 0.6.4 `priority`, `cpu-limit`), whose values may still change;
+  `accel`, from 0.6.4 `priority`, `cpu-limit`, and from 0.7 `tpm-protect`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on
-  saved on the same platform, on a machine started with the same options
+  saved (and of formats 6 and 7 from 0.7 on) on the same platform, on a machine started with the same options
   (the exceptions 0.2 already had are below). A section's layout never
   changes under its tag: a new layout gets a new tag (`PIC1`), and the old
   tag stays readable;

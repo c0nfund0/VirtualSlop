@@ -16,6 +16,181 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-tpm-protect user` (Windows; vm.cfg `tpm-protect`, vslop-manager
+  Settings > Security "Encrypt the TPM's state for this Windows user"):
+  the TPM's state file encrypted for the Windows user with DPAPI and tied
+  to the VM's UUID, so a copied VM folder or backup does not give away
+  BitLocker's or Windows Hello's keys. Off by default: the VM then starts
+  only for that user on that computer. Turning it on or off converts the
+  file at the next start; a file that cannot be decrypted stops vslop with
+  the reason instead of starting with an empty TPM. The Linux build takes
+  only `none`.
+- Machine snapshots and saved states hold the TPM's permanent state
+  (keys, NV memory, counters), and a load puts it back and writes it to
+  the `-tpm` file before it says OK: loading a snapshot rolls the TPM
+  back with the rest of the machine. Before, a snapshot held only a hash
+  of that state and was refused once the guest had changed the TPM
+  (Windows does, all the time). With `-tpm-protect user` the copy in the
+  snapshot is encrypted as the file is; a snapshot with a TPM is made
+  readable by its owner only. Older snapshots load as before; vslop 0.6
+  and older refuse the new ones as incomplete. A snapshot from a newer
+  vslop that has a section this one does not know in the place of one it
+  needs is now refused as a newer vslop's, not as incomplete.
+- Snapshots with Hyper-V enlightenments on (`-hyperv`): `snapshot
+  save`/`load`, live snapshots from vslop-manager's Snapshots window and
+  save state now keep the enlightenments' state - the synthetic MSRs
+  (SynIC, synthetic timers, hypercall and reference TSC pages, guest OS
+  id, VP assist page), the SynIC message and event pages and timer state
+  the Windows hypervisor holds per CPU, and the partition's reference
+  time - instead of being refused. Such a snapshot is format 6 and loads
+  only with the same `-hyperv` features (older versions do not load it);
+  snapshots taken without `-hyperv` are still format 5 and load in older
+  versions as before. A snapshot whose `-hyperv` features differ from
+  the running VM's is refused with both lists named, and the running
+  VM is left as it was. On Windows a register that already holds the
+  snapshot's value is not written again (the hypervisor refused the
+  hypercall page's register once the guest had locked it, so loading
+  into the running VM and resuming saved state failed on the owner's
+  Windows 11 machine), and before a load changes anything each CPU is
+  asked whether it can take the state; a CPU that still refuses its
+  state partway stops the machine with the CPU and the reason named and
+  says that the snapshot file is unchanged. `VSLOP_DEBUG=hyperv` logs
+  each register's value before and after and Windows' answer.
+- Snapshots while a hypervisor runs in the guest (`-nested` with VMX or
+  SVM switched on: KVM, VirtualBox, WSL2, Hyper-V or VBS in the guest):
+  `snapshot save`/`load`, live snapshots and save state now keep that
+  hypervisor's state - on AMD its host save area and, with a VM of its
+  own running, that VM's control block; on Intel its VMXON region and
+  current VMCS - instead of being refused. Such a snapshot is format 7
+  and loads only with `-nested` (older versions do not load it);
+  snapshots taken with VMX/SVM off are format 5 or 6 as before. On a
+  Linux host the load is first tried on each CPU: when KVM refuses the
+  hypervisor's state (for example a snapshot from another processor
+  maker's machine), the load is refused and the running VM is left as
+  it was. On Windows this needs `WHvGetVirtualProcessorState`'s nested
+  state; without it the save is refused with the reason.
+- A live snapshot load whose machine state is refused after the disks
+  switched no longer leaves the disk-snapshot operation half done (the
+  next start said "a snapshot operation was interrupted (cleanup)"): the
+  old images' cleanup is finished at once.
+
+### Changed
+- The VM window's title carries the version of vslop that runs it
+  (`NAME - vslop 0.6.5`), as vslop-manager's does; so does the manager's
+  screen viewer for a VM that runs as a service.
+- `-vga virtio`: `VSLOP_DEBUG=vgpu` (or `debug vgpu` on the control port
+  while the VM runs) logs every virtio-gpu command - its type, resource,
+  scanout and context ids, rectangle and fence - and its answer, held
+  fence answers as they go back, cursor image changes, display events and
+  device resets (at most 2 million lines a run). The control port's
+  `stat` line for virtio-gpu also says what waits in each queue, the last
+  fence answered, the answers held, and an interrupt waiting behind a
+  masked MSI-X vector. With no scanout while the driver runs it says the
+  screen is black, as it is (it said the VGA was on screen).
+- Linux: virtio-blk queue notifies are doorbells by default (KVM
+  ioeventfd): the guest's write no longer stops its CPU, and vslop's
+  doorbell thread keeps looking for the next notify for 50 us before it
+  sleeps. virtio-net's are not (only with `VSLOP_DEBUG=doorbells`): with
+  them a download through the NAT stalled. Under KVM (nested) a 4 KB read at queue depth
+  1 went from 11.3 to 7.0 us (88k to 143k IOPS) and one notify write from
+  10.3 to 6.9 us. `VSLOP_DEBUG=dboff` turns them off, the control port's
+  `stat` counts them, doorbells against exits (docs/USAGE.md "Doorbells").
+  Windows keeps them off unless `VSLOP_DEBUG=doorbells` (WHP doorbell
+  events work, but the thread woke too slowly there: a 4 KB read at queue
+  depth 1 took 152.5 us against 9.4 us through the exit).
+- UEFI boots start faster: the firmware's variable store (the flash chip
+  under `-bios-vars`, and a firmware image's own store) is now mapped into
+  the guest read-only while the chip is in its normal read mode, as QEMU
+  does, so the firmware reads it without a VM exit per read. Writes still
+  go through the flash commands; while a command is under way the store
+  is unmapped and reads give the chip's status again. On the Linux
+  development machine (KVM), vslop's bundled OVMF went from 3.3 s and
+  418,000 exits to 0.8 s and about 92,000 exits before its first console
+  line (device-memory exits in the first 5 s: 368,000 before, 40,000
+  after). Snapshots, resets,
+  `-bios-vars` saving and Secure Boot variables behave as before; where
+  the hypervisor cannot map read-only, vslop says so once and reads exit
+  as before.
+
+### Fixed
+- An option vslop does not know no longer just prints the long help:
+  it says which option and why, in one line (`unknown option -x`,
+  `-m needs a value after it`, `-timeout is an option of vslop's Linux
+  build only`), and a command line with nothing to boot says so.
+  `vslop -help` prints the help.
+- `-gpu3d on`: a guest program waiting for an OpenGL query's result (a
+  timestamp or occlusion query; GNOME's compositor waits so for its frame
+  timings) no longer waits for ever. The renderer wrote a result that was
+  not ready at once only when one of its own fences completed, and vslop
+  made none: the guest read the query back thousands of times a second
+  and the desktop froze before the login screen (Ubuntu with Linux 7.0
+  and GNOME 46). vslop now has the renderer check its queries after the
+  guest's work has run, at most every 2 ms while work keeps coming.
+- TPM: a command no longer waits for the TPM state file write. The write
+  (create, flush to disk, rename; once a second at most after a change)
+  ran on the same thread as the commands, so a slow host disk or a virus
+  scanner held the guest's next command up past the timeouts of Linux's
+  TPM driver and of tpm2-tss (1 s for its first command). It has a thread
+  of its own now. `VSLOP_DEBUG=tpm` gives each command's time queued, run
+  and until the guest saw it, and each file write's time; the control
+  port's `stat` has a `tpm:` line (commands, the slowest, what is waiting).
+- Linux: a device that leaves work for CPU 0's poll from vslop's doorbell
+  thread (virtio-net's transmit, virtio-rng) now wakes CPU 0; it waited
+  for CPU 0's timer before, which stalled a network connection.
+- After a snapshot load a Linux guest with several CPUs could mark its
+  TSC unstable ("clocksource: timekeeping watchdog ... skewed ... acpi_pm",
+  CPUs ahead of each other) and fall back to a slower clock. On Windows
+  each CPU's TSC was read and set at its own moment while the others ran
+  on, leaving them apart; every CPU's TSC is now taken as of one moment.
+  The ACPI PM timer, PIT and CMOS clock are saved and loaded as of that
+  moment too: a save took them later (after a live snapshot's disk work),
+  and a load set them before applying the other devices while the TSCs
+  were set only afterwards, so after a load they stood ahead of the TSC
+  (158 ms in the owner's test). On Windows, where the TSC is written
+  (no settable TSC offset), each CPU's TSC is written again just before
+  it first runs after the load: a written TSC that waits for its CPU to
+  run would stand still until the resume, and CPU 0, which starts last,
+  came out behind the others ("CPUs 1-3 ahead of CPU 0").
+- UEFI VMs made in vslop-manager with the one-image firmware (`OVMF.fd`,
+  the Preferences default) kept no UEFI variables from one start to the
+  next: their vm.cfg had no `bios-vars`, so every start began from the
+  image's own store - boot entries the guest made were lost, and the disk's
+  fallback loader made the boot entries again and reset the guest at
+  every start (the "boots twice"). New VMs now get their own store
+  (`bios-vars = OVMF_VARS.fd`, made from the image's store at the first
+  start), as with the split firmware. Existing VMs are not changed:
+  Settings > Security has "Keep UEFI variables" (off for such a VM), the
+  details pane says "UEFI variables: not kept between starts", and vslop
+  says so in its log when the guest first writes a variable without a
+  store. A `-bios-vars` file that exists but cannot be read is refused at
+  start instead of being replaced by a fresh store from the template.
+  `VSLOP_DEBUG=fwvars` traces the store: where it came from, the
+  firmware's flash accesses, each save. (`efibootmgr -t` is no test of
+  this: OVMF writes its own boot timeout at every boot.)
+- IDE and AHCI disks now keep the guest's writes safe when the host
+  loses power or crashes. They said they had no write cache, so guests
+  took every finished write as being on the disk while it was still in
+  the host's cache, and FLUSH CACHE (EXT) answered at once without
+  flushing. Now they say they have a write cache, so guests send
+  flushes, and a flush reaches the host's drive (FlushFileBuffers on
+  Windows, fdatasync on Linux) before it is answered. SET FEATURES 82h
+  (the cache off, as Windows' "Enable write caching on the device" or
+  `hdparm -W0`) flushes every write, and an NCQ write with FUA is
+  flushed. A failed host flush is the guest's disk error. NVMe and
+  virtio-blk already flushed.
+- AHCI: a flush (FLUSH CACHE, an NCQ write with FUA) no longer holds the
+  guest's CPU in its command register write while the host's drive
+  flushes, and no longer keeps the other CPUs out of every device
+  meanwhile: vslop's AHCI thread does it with the devices let go. A
+  Linux guest's fsyncs had it log `workqueue: blk_mq_requeue_work hogged
+  CPU for >10000us`, more and more often. Under KVM, four parallel
+  writers each fsyncing 150 files: register writes over 1 ms went from
+  about 410 (up to 231 ms, every one a flush) to none; 6.8 us on average
+  instead of 300-345.
+
+## [0.6.4] - 2026-12-27
+
+### Added
 - `-priority` (Windows; vm.cfg `priority`, vslop-manager Settings >
   System "Guest CPU priority"): raises only the threads that run the
   guest CPUs. On the owner's 8-core host (SMT off) a browser speed test took
@@ -1302,7 +1477,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.4
 [0.6.3]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.3
 [0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2
 [0.6.1]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.1

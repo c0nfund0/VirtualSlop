@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "version.h"
 
 /* The window's commands. The Windows menu's ids are VMW_ID(cmd). */
 enum {
@@ -329,7 +330,7 @@ static inline void ui_vm_name(const char *cfg, const char *hda, const char *cdro
 }
 
 /* ---- the title
- * "NAME - vslop", then what is going on: Crashed (why), Paused (why),
+ * "NAME - vslop VERSION", then what is going on: Crashed (why), Paused (why),
  * shutting down, the mouse captured (and how to let it go), a command
  * waiting for its second press. Everything the window has to say is here
  * (owner, 2026-12-19: no status line below the picture). */
@@ -349,7 +350,7 @@ typedef struct {
 static inline void ui_title(const UiTitle *t, char *out, size_t n)
 {
     size_t o = 0;
-    int k = snprintf(out, n, "%s%s%svslop", t->recording ? "[REC] " : "", t->name && *t->name ? t->name : "",
+    int k = snprintf(out, n, "%s%s%svslop " VSLOP_VERSION, t->recording ? "[REC] " : "", t->name && *t->name ? t->name : "",
                      t->name && *t->name ? " - " : "");
     o = k > 0 ? (size_t)k : 0;
 #define UI_T_ADD(...) do { if (o < n) { int r_ = snprintf(out + o, n - o, __VA_ARGS__); if (r_ > 0) o += (size_t)r_; } } while (0)

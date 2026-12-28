@@ -50,6 +50,68 @@ struct vgpu_state vgpu;
 
 static uint32_t vg_u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static uint64_t vg_u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+/* ---- VSLOP_DEBUG=vgpu (dev_virtio_gpu.h): a line per command */
+#define VGPU_TRACE_MAX 2000000u
+static int vgpu_trace_on(void)
+{
+    static int seen, on;
+    static uint32_t lines;
+    if (!debug_on("vgpu", &seen, &on)) return 0;
+    if (lines == VGPU_TRACE_MAX) return 0;
+    if (++lines == VGPU_TRACE_MAX) { fprintf(stderr, "vgpu: %u lines; no more of them this run\n", lines); return 0; }
+    return 1;
+}
+static const char *vgpu_cmd_name(uint32_t t)
+{
+    static const char *const c1[] = { "GET_DISPLAY_INFO", "RESOURCE_CREATE_2D", "RESOURCE_UNREF", "SET_SCANOUT",
+        "RESOURCE_FLUSH", "TRANSFER_TO_HOST_2D", "RESOURCE_ATTACH_BACKING", "RESOURCE_DETACH_BACKING",
+        "GET_CAPSET_INFO", "GET_CAPSET", "GET_EDID", "RESOURCE_ASSIGN_UUID", "RESOURCE_CREATE_BLOB", "SET_SCANOUT_BLOB" };
+    static const char *const c2[] = { "CTX_CREATE", "CTX_DESTROY", "CTX_ATTACH_RESOURCE", "CTX_DETACH_RESOURCE",
+        "RESOURCE_CREATE_3D", "TRANSFER_TO_HOST_3D", "TRANSFER_FROM_HOST_3D", "SUBMIT_3D", "RESOURCE_MAP_BLOB",
+        "RESOURCE_UNMAP_BLOB" };
+    static const char *const r[] = { "OK_NODATA", "OK_DISPLAY_INFO", "OK_CAPSET_INFO", "OK_CAPSET", "OK_EDID" };
+    static const char *const e[] = { "ERR_UNSPEC", "ERR_OUT_OF_MEMORY", "ERR_INVALID_SCANOUT_ID",
+        "ERR_INVALID_RESOURCE_ID", "ERR_INVALID_CONTEXT_ID", "ERR_INVALID_PARAMETER" };
+    if (t >= 0x100 && t - 0x100 < sizeof c1 / sizeof c1[0]) return c1[t - 0x100];
+    if (t >= 0x200 && t - 0x200 < sizeof c2 / sizeof c2[0]) return c2[t - 0x200];
+    if (t == 0x300) return "UPDATE_CURSOR";
+    if (t == 0x301) return "MOVE_CURSOR";
+    if (t >= 0x1100 && t - 0x1100 < sizeof r / sizeof r[0]) return r[t - 0x1100];
+    if (t >= 0x1200 && t - 0x1200 < sizeof e / sizeof e[0]) return e[t - 0x1200];
+    return "?";
+}
+/* One control command (q: its first got bytes, zeros past them) and its answer. */
+static void vgpu_trace_cmd(const uint8_t *q, uint64_t got, uint32_t st, int held)
+{
+    uint32_t t = vg_u32(q), a = vg_u32(q + 24), b = vg_u32(q + 28), c = vg_u32(q + 32), d = vg_u32(q + 36);
+    char x[160];
+    x[0] = 0;
+    switch (t) {
+    case 0x101: snprintf(x, sizeof x, " res %u format %u %ux%u", a, b, c, d); break;
+    case 0x102: case 0x107: snprintf(x, sizeof x, " res %u", a); break;
+    case 0x103: snprintf(x, sizeof x, " scanout %u res %u rect %u,%u %ux%u", vg_u32(q + 40), vg_u32(q + 44), a, b, c, d); break;
+    case 0x104: snprintf(x, sizeof x, " res %u rect %u,%u %ux%u", vg_u32(q + 40), a, b, c, d); break;
+    case 0x105: snprintf(x, sizeof x, " res %u rect %u,%u %ux%u offset %llu", vg_u32(q + 48), a, b, c, d,
+                         (unsigned long long)vg_u64(q + 40)); break;
+    case 0x106: snprintf(x, sizeof x, " res %u entries %u", a, b); break;
+    case 0x108: case 0x10A: snprintf(x, sizeof x, " index %u", a); break;
+    case 0x109: snprintf(x, sizeof x, " capset %u version %u", a, b); break;
+    case 0x202: case 0x203: snprintf(x, sizeof x, " res %u", a); break;
+    case 0x204: snprintf(x, sizeof x, " res %u target %u format %u bind 0x%X %ux%u", a, b, c, d, vg_u32(q + 40),
+                         vg_u32(q + 44)); break;
+    case 0x205: case 0x206: snprintf(x, sizeof x, " res %u level %u box %u,%u,%u %ux%ux%u offset %llu", vg_u32(q + 56),
+                                     vg_u32(q + 60), a, b, c, d, vg_u32(q + 40), vg_u32(q + 44),
+                                     (unsigned long long)vg_u64(q + 48)); break;
+    case 0x207: snprintf(x, sizeof x, " %u bytes", a); break;
+    default: break;
+    }
+    char f[40];
+    f[0] = 0;
+    if (got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE)) snprintf(f, sizeof f, " fence %llu", (unsigned long long)vg_u64(q + 8));
+    fprintf(stderr, "vgpu: %s%s%s ctx %u -> %s%s\n", got >= VGPU_HDR ? vgpu_cmd_name(t) : "(short)", x, f,
+            vg_u32(q + 16), vgpu_cmd_name(st), held ? " (held until the renderer has run what came before)" : "");
+}
 static void vg_p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 
 /* 3D offered: the option is on and a host backend registered with capsets. */
@@ -720,6 +782,8 @@ static void vgpu_held_flush(int all)
         uint32_t i = vgpu.held_at;
         if ((int32_t)(ran - vgpu.held[i].job) < 0) break;
         virtq_push_id(&vgpu.v, 0, vgpu.held[i].head, vgpu.held[i].len);
+        vgpu.last_fence = vgpu.held[i].fence;
+        if (vgpu_trace_on()) fprintf(stderr, "vgpu: held answer of fence %llu goes back\n", (unsigned long long)vgpu.held[i].fence);
         vgpu.held_at = (i + 1) % VGPU_QSIZE;
         vgpu.held_n--;
         pushed = 1;
@@ -833,13 +897,18 @@ static void vgpu_ctrl(VirtioDev *v)
         memcpy(rsp + 16, q + 16, 4);               /* ctx_id */
     }
     uint64_t w = vio_write(v, &vgpu.chain, 0, rsp, rlen);
-    if (got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE) && vgpu_async_pending()) {
+    int fenced = got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE);
+    int hold = fenced && vgpu_async_pending();
+    if (vgpu_trace_on()) vgpu_trace_cmd(q, got, st, hold);
+    if (fenced && !hold) vgpu.last_fence = vg_u64(q + 8);
+    if (hold) {
         /* the guest takes a fence as "done": not before the queued work */
         if (vgpu.held_n == VGPU_QSIZE) vgpu_held_flush(1);   /* cannot happen: no more popped than the queue holds */
         uint32_t i = (vgpu.held_at + vgpu.held_n) % VGPU_QSIZE;
         vgpu.held[i].head = vgpu.chain.head;
         vgpu.held[i].len = (uint32_t)(w < vgpu.chain.wr_len ? w : vgpu.chain.wr_len);
         vgpu.held[i].job = vgpu.async_last;
+        vgpu.held[i].fence = vg_u64(q + 8);
         vgpu.held_n++;
         vgpu.held_total++;
         return;
@@ -857,6 +926,7 @@ static void vgpu_run(VirtioDev *v, int qi)
         if (k == VGPU_QSIZE || vgpu.work >= VGPU_KICK_BYTES) {
             vgpu.more |= 1u << qi;
             vgpu.pauses++;
+            if (vgpu_trace_on()) fprintf(stderr, "vgpu: queue %d: batch cut short by the budget; the rest from the poll\n", qi);
             kick();   /* CPU 0 to machine_poll() soon */
             return;
         }
@@ -868,6 +938,11 @@ static void vgpu_run(VirtioDev *v, int qi)
         if (vio_read(v, &vgpu.chain, 0, q, sizeof q) == sizeof q) {
             uint32_t type = vg_u32(q);
             if (type == VGPU_CMD_UPDATE_CURSOR || type == VGPU_CMD_MOVE_CURSOR) vgpu_cursor_cmd(type, q);
+            if (type == VGPU_CMD_MOVE_CURSOR) vgpu.moves++;
+            else if (vgpu_trace_on())
+                fprintf(stderr, "vgpu: cursor queue: %s scanout %u res %u at %d,%d hot %u,%u\n", vgpu_cmd_name(type),
+                        vg_u32(q + 24), vg_u32(q + 40), (int32_t)vg_u32(q + 28), (int32_t)vg_u32(q + 32), vg_u32(q + 44),
+                        vg_u32(q + 48));
         }
         virtq_push(v, 1, &vgpu.chain, 0);
     }
@@ -908,6 +983,7 @@ void vgpu_poll(void)
 static void vgpu_reset(VirtioDev *v)
 {
     (void)v;
+    if (vgpu_trace_on()) fprintf(stderr, "vgpu: device reset\n");
     vgpu_async_drop();
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     if (vgpu_3d_on())
@@ -926,7 +1002,10 @@ static void vgpu_reset(VirtioDev *v)
 /* events_clear (offset 4) clears bits of events_read; the rest is read-only */
 static void vgpu_cfg_write(VirtioDev *v, uint32_t off, int sz, uint64_t val)
 {
-    if (off == 4 && sz == 4) vg_p32(v->devcfg, vg_u32(v->devcfg) & ~(uint32_t)val);
+    if (off == 4 && sz == 4) {
+        vg_p32(v->devcfg, vg_u32(v->devcfg) & ~(uint32_t)val);
+        if (vgpu_trace_on()) fprintf(stderr, "vgpu: events_clear 0x%X\n", (unsigned)(uint32_t)val);
+    }
 }
 
 /* ---- the display's size, asked of the guest */
@@ -1011,6 +1090,7 @@ int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
             vg_p32(v->devcfg, vg_u32(v->devcfg) | VGPU_EVENT_DISPLAY);
             v->cfg_gen++;                  /* the configuration changed under the driver */
             vgpu.size_events++;
+            if (vgpu_trace_on()) fprintf(stderr, "vgpu: display %ux%u: event DISPLAY to the driver\n", cw, ch);
             vio_irq_config(v);
             r = VGPU_REQ_SENT;
         } else r = VGPU_REQ_KEPT;
@@ -1050,6 +1130,7 @@ void vgpu_stat(char *s, size_t n)
     int k = snprintf(s, n, "virtio-gpu: status %02X, ", (unsigned)vgpu.v.status);
     if (k < 0 || (size_t)k >= n) k = 0;
     if (vgpu.so_res) k += snprintf(s + k, n - (size_t)k, "scanout resource %u %ux%u at %u,%u", vgpu.so_res, vgpu.so_w, vgpu.so_h, vgpu.so_x, vgpu.so_y);
+    else if (vgpu.v.status & VIRTIO_S_DRIVER_OK) k += snprintf(s + k, n - (size_t)k, "no scanout (the screen is black)");
     else k += snprintf(s + k, n - (size_t)k, "no scanout (the VGA is on screen)");
     if (k > 0 && (size_t)k < n)
         snprintf(s + k, n - (size_t)k, "; display %ux%u, %u resources, %llu commands, %llu transfers, %llu flushes, %llu errors",
@@ -1058,6 +1139,21 @@ void vgpu_stat(char *s, size_t n)
     if (vgpu.errors) {
         size_t l = strlen(s);
         if (l < n) snprintf(s + l, n - l, " (last: command %04X -> %04X)", vgpu.last_err_cmd, vgpu.last_err);
+    }
+    for (int qi = 0; qi < 2; qi++) {   /* what waits: in the ring, for the poll, for an interrupt */
+        const VirtQ *vq = &vgpu.v.q[qi];
+        size_t l = strlen(s);
+        if (l >= n || !vq->enabled) continue;
+        int pend = vq->msix < PCI_MSIX_MAX && vgpu.v.msix.pending[vq->msix];
+        snprintf(s + l, n - l, "; %s queue: %u waiting%s, used %u%s", qi ? "cursor" : "control",
+                 (unsigned)virtq_avail_n(&vgpu.v, qi), (vgpu.more >> qi & 1) ? " (left for the poll)" : "",
+                 (unsigned)vq->used_idx, pend ? ", interrupt pending behind a masked MSI-X vector" : "");
+    }
+    {
+        size_t l = strlen(s);
+        if (l < n)
+            snprintf(s + l, n - l, "; last fence %llu, %u answers held, %llu cursor moves",
+                     (unsigned long long)vgpu.last_fence, vgpu.held_n, (unsigned long long)vgpu.moves);
     }
     if (g_gpu3d) {   /* -gpu3d: whether the guest uses it */
         uint32_t nctx = 0, n3 = 0;
