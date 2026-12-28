@@ -87,6 +87,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   second (without smoothing) while the window is moved or resized.
   `VSLOP_DEBUG=frame` prints each move: how long, how many steps, the
   "show window contents while dragging" setting.
+  The windows of monitors 2-4 (`-monitors`) follow the mouse the same
+  way.
 
 ## [0.6.5] - 2026-12-28
 

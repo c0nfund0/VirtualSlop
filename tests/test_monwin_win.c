@@ -17,7 +17,9 @@
  *    monitor 3 and ends the capture; off every window the pressed one
  *    keeps it; a hidden window is not entered; from the main window too.
  *    display_drag_pick() is stood in (its own test: test_virtio_gpu.c
- *    test_drag()); this checks what the windows give it and do with it.
+ *    test_drag()); this checks what the windows give it and do with it;
+ *  - dragged by its title bar, a monitor window's move messages reach
+ *    vmw_move_msg() (stood in; tested in test_vmwin_win.c).
  * Built with MinGW by tests/test_vmwin.sh.
  */
 #include <windows.h>
@@ -118,6 +120,21 @@ static void win_note(const char *fmt, ...)
     va_end(a);
 }
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcA(h, m, w, l); }
+/* vmwin_win.h's move handling stood in (its own test: test_vmwin_win.c
+ * move_tests()): which window gave it which message */
+static struct { volatile LONG active; } vmw_mv;
+static HWND st_mv_h;
+static UINT st_mv_last;
+static int st_mv_moving;
+static void vmw_move_msg(HWND h, UINT m, LPARAM l)
+{
+    (void)l;
+    if (m != WM_ENTERSIZEMOVE && m != WM_EXITSIZEMOVE && m != WM_MOVING) return;
+    st_mv_h = h; st_mv_last = m;
+    if (m == WM_MOVING) st_mv_moving++;
+    if (m == WM_ENTERSIZEMOVE) vmw_mv.active++;
+    if (m == WM_EXITSIZEMOVE && vmw_mv.active > 0) vmw_mv.active--;
+}
 
 #include "monwin_win.h"
 
@@ -309,6 +326,23 @@ int main(void)
     CHECK(IsWindowVisible(h), "the guest's monitors back: shown");
 
     test_drag();
+
+    /* dragged by its title bar: the move messages reach vmw_move_msg(),
+     * and go on to DefWindowProc (a SetWindowPos inside the loop lands) */
+    SendMessageA(h, WM_ENTERSIZEMOVE, 0, 0);
+    CHECK(st_mv_h == h && st_mv_last == WM_ENTERSIZEMOVE && vmw_mv.active == 1, "a monitor window's move loop is flagged");
+    RECT mr0, mr, want;
+    GetWindowRect(h, &mr0);
+    want = mr0;
+    OffsetRect(&want, 25, 15);
+    SendMessageA(h, WM_MOVING, WMSZ_LEFT, (LPARAM)&want);
+    CHECK(st_mv_moving == 1, "a monitor window's WM_MOVING goes to vmw_move_msg()");
+    SetWindowPos(h, NULL, want.left, want.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(h, &mr);
+    CHECK(mr.left == want.left && mr.top == want.top && mr.right - mr.left == mr0.right - mr0.left,
+          "inside the loop a monitor window moves where asked (%ld,%ld)", (long)mr.left, (long)mr.top);
+    SendMessageA(h, WM_EXITSIZEMOVE, 0, 0);
+    CHECK(st_mv_last == WM_EXITSIZEMOVE && vmw_mv.active == 0, "... and the end of the loop");
     DestroyWindow(h);
     DestroyWindow(g_hwnd);
     printf("%s: monitor windows under Wine: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
