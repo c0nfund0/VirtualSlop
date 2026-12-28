@@ -5,6 +5,7 @@
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_tpm.h"
+#include "dev/vmbus.h"
 #include "dev/fseg_layout.h"
 #define ACPI_RSDP FSEG_ACPI_RSDP
 #define ACPI_AREA 0xE0000u   /* built-in BIOS: tables from here ... */
@@ -167,6 +168,14 @@ static void res_mem32(uint8_t tflags, uint32_t min, uint32_t max)
     acpi_put8(0); acpi_put8(0x0C); acpi_put8(tflags);
     acpi_put32(0); acpi_put32(min); acpi_put32(max); acpi_put32(0); acpi_put32(max - min + 1);
 }
+/* QWord memory address space descriptor (min/max fixed): above 4 GB */
+static void res_mem64(uint8_t tflags, uint64_t min, uint64_t len)
+{
+    const uint8_t d[3] = { 0x8A, 0x2B, 0x00 };
+    acpi_put(d, 3);
+    acpi_put8(0); acpi_put8(0x0C); acpi_put8(tflags);
+    acpi_put64(0); acpi_put64(min); acpi_put64(min + len - 1); acpi_put64(0); acpi_put64(len);
+}
 /* Memory32Fixed: rw 1 = read/write */
 static void res_mem32_fixed(uint8_t rw, uint32_t base, uint32_t len)
 {
@@ -257,6 +266,30 @@ static uint32_t acpi_dsdt(void)
         res_mem32_fixed(1, TPM_MMIO_BASE, TPM_MMIO_SIZE);
         aml_res_end();
         aml_close();
+    }
+    {   /* VSLOP_DEBUG=gpup (dev/vmbus.h): the VMBus where Windows' vmbus.sys and
+         * Linux's hv_vmbus find it - a module device holding the MMIO window
+         * its channels' devices take their space from, and the bus itself */
+        uint64_t base, size;
+        if (vmbus_mmio_window(&base, &size)) {
+            aml_device("VMOD");
+            acpi_put8(0x08); aml_name("_HID"); aml_string("ACPI0004");
+            aml_name_int("_UID", 0);
+            aml_res_begin("_CRS");
+            res_mem64(1, base, size);
+            aml_res_end();
+            aml_device("VMBS");
+            aml_name_int("_STA", 0x0F);
+            acpi_put8(0x08); aml_name("_DDN"); aml_string("VMBUS");
+            acpi_put8(0x08); aml_name("_HID"); aml_string("VMBus");
+            acpi_put8(0x08); aml_name("_CID"); aml_string("VMBus");
+            aml_name_int("_UID", 0);
+            aml_res_begin("_CRS");
+            res_irq(5);                         /* claimed for the bus; it signals through SynIC */
+            aml_res_end();
+            aml_close();   /* VMBS */
+            aml_close();   /* VMOD */
+        }
     }
     aml_close();   /* \_SB_ */
 
