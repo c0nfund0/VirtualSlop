@@ -73,14 +73,34 @@
 #define DISPLAY_MAX_W 8192
 #define DISPLAY_MAX_H 8192
 enum { DISPLAY_TEXT, DISPLAY_13H, DISPLAY_FB };
+/* Monitors (-monitors N, dev_virtio_gpu.h): head 0 is monitor 1, the
+ * screen above (the VGA's until a driver runs); heads 1.. are the virtio
+ * GPU's other scanouts, which show a picture only while the guest drives
+ * them. size()/render() are head 0's. */
+#define DISPLAY_HEADS 4
 struct display_ext_state {
     int (*size)(int *w, int *h);
     void (*render)(uint32_t *out, int w, int h);
+    int (*heads)(void);                                   /* scanouts the guest has (1..DISPLAY_HEADS) */
+    int (*head_size)(int head, int *w, int *h);           /* as size(), for any head */
+    void (*head_render)(int head, uint32_t *out, int w, int h);
+    /* where head's picture sits in the guest's desktop as vslop lays it
+     * out (side by side, left to right, tops aligned), and that desktop's
+     * size: 1, or 0 when no head shows a scanout */
+    int (*layout)(int head, int *x, int *y, int *tw, int *th);
 };
 extern struct display_ext_state display_ext;
-void display_mark_dirty(int x, int y, int w, int h);
+void display_mark_dirty(int x, int y, int w, int h);   /* head 0 */
 unsigned display_frame(void);
 int display_take_dirty(int r[4]);
+void display_mark_dirty_head(int head, int x, int y, int w, int h);
+unsigned display_frame_head(int head);
+int display_take_dirty_head(int head, int r[4]);
+int display_heads(void);
+int display_head_size(int head, int *w, int *h);
+void display_head_render(int head, uint32_t *out, int w, int h, uint32_t ms);
+uint32_t *display_head_capture(int head, int *w, int *h);
+void display_head_tablet(int head, int px, int py, int w, int h, int *tx, int *ty);
 void text_fb_render(uint32_t *out, uint32_t ms);
 int display_size(int *w, int *h);
 void display_render(uint32_t *out, int w, int h, uint32_t ms);
