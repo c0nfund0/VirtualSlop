@@ -107,6 +107,11 @@ void display_render(uint32_t *out, int w, int h, uint32_t ms);
 void display_view(int cw, int ch, int w, int h, int r[4]);
 void display_view_tablet(const int r[4], int x, int y, int *tx, int *ty);
 int display_view_pixel(const int r[4], int w, int h, int x, int y, int *px, int *py);
+/* A window showing head `head`: its client area on the host's screen
+ * (x, y, cw x ch) and the size of head's picture (w x h). For
+ * display_drag_pick(). */
+typedef struct DisplayWin { int head, x, y, cw, ch, w, h; } DisplayWin;
+int display_drag_pick(const DisplayWin *win, int n, int cur, int hit, int sx, int sy, int *px, int *py, int *in);
 uint32_t *vga_capture(int *w, int *h);
 int vga_screenshot(const char *path);
 

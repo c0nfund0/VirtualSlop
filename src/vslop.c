@@ -4184,6 +4184,10 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
         }
     }
 }
+/* With a button held, a move over another monitor window goes there
+ * (monwin_win.h); else as tablet_send(). */
+static int mon_drag_move(HWND h, LPARAM l, int wheel);
+static void tablet_move(HWND h, LPARAM l, int wheel) { if (!mon_drag_move(h, l, wheel)) tablet_send(h, l, wheel); }
 
 /* AltGr on a Windows host arrives as two keys: a made-up left Ctrl, then
  * right Alt, both with the same message time. Passed on, the guest saw
@@ -4915,10 +4919,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case WM_LBUTTONDOWN: tab_btn |= 1; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_RBUTTONDOWN: tab_btn |= 2; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_MBUTTONDOWN: tab_btn |= 4; SetCapture(h); tablet_send(h, l, 0); return 0;
-        case WM_LBUTTONUP: tab_btn &= ~1; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_RBUTTONUP: tab_btn &= ~2; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_MBUTTONUP: tab_btn &= ~4; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_MOUSEMOVE: tablet_send(h, l, 0); return 0;
+        /* a button-up goes where the drag ended (tablet_move()), then the capture ends */
+        case WM_LBUTTONUP: tab_btn &= ~1; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_RBUTTONUP: tab_btn &= ~2; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MBUTTONUP: tab_btn &= ~4; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MOUSEMOVE: tablet_move(h, l, 0); return 0;
         case WM_MOUSELEAVE: tab_tracking = 0; vgpu_host_pointer(0, 0, 0); return 0;
         case WM_MOUSEWHEEL: {
             POINT p = { (short)LOWORD(l), (short)HIWORD(l) };   /* screen coordinates here */

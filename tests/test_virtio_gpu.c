@@ -1917,6 +1917,74 @@ static void test_monitor_layout(void)
     CHECK(drv_setup(), "back to one monitor");
 }
 
+/* Dragging across monitor windows (display_drag_pick()): a button held
+ * since the press in one window, the host sends the moves to that window
+ * wherever the pointer goes; over another of the VM's windows the move
+ * goes to that monitor's place in the desktop, over none it clamps to the
+ * pressed window's edge. The windows' screen rectangles are made up; the
+ * desktop is the guest's own (SET_SCANOUT). */
+static int drag_tx, drag_ty, drag_in;
+static int drag(const DisplayWin *win, int n, int cur, int hit, int sx, int sy)
+{
+    int px, py;
+    int i = display_drag_pick(win, n, cur, hit, sx, sy, &px, &py, &drag_in);
+    if (i >= 0) display_head_tablet(win[i].head, px, py, win[i].w, win[i].h, &drag_tx, &drag_ty);
+    return i < 0 ? -1 : win[i].head;
+}
+static void test_drag(void)
+{
+    g_monitors = 3;
+    CHECK(drv_setup(), "driver set-up with -monitors 3");
+    CHECK(create(70, 2, 3840, 800) == OK, "a 3840x800 framebuffer");
+    CHECK(scanout(0, 70, 0, 0, 1280, 800) == OK && scanout(1, 70, 1280, 0, 1280, 800) == OK &&
+          scanout(2, 70, 2560, 0, 1280, 800) == OK, "three monitors side by side");
+    /* window 1 at half size, windows 2 and 3 at full size, a gap between 2 and 3 */
+    DisplayWin win[3] = { { 0, 0, 0, 640, 400, 1280, 800 }, { 1, 700, 0, 1280, 800, 1280, 800 }, { 2, 2000, 100, 1280, 800, 1280, 800 } };
+    CHECK(drag(win, 3, 0, 1, 900, 300) == 1 && drag_in, "pressed in window 1, now over window 2");
+    CHECK(drag_tx == tv(1280 + 200, 3840) && drag_ty == tv(300, 800), "-> desktop 1480,300 (%d,%d)", drag_tx, drag_ty);
+    CHECK(drag(win, 3, 0, -1, 900, 300) == 1, "found by its rectangle when the host names no window there");
+    CHECK(drag(win, 3, 0, 1, 2100, 150) == 2 && drag_tx == tv(2560 + 100, 3840) && drag_ty == tv(50, 800), "on to window 3 (%d)", drag_tx);
+    CHECK(drag(win, 3, 0, -1, 1990, 300) == 0 && !drag_in, "in the gap between windows 2 and 3: the pressed window");
+    CHECK(drag_tx == tv(1279, 3840) && drag_ty == tv(600, 800), "clamped to window 1's right edge (%d,%d)", drag_tx, drag_ty);
+    CHECK(drag(win, 3, 0, -1, 320, 200) == 0 && drag_in && drag_tx == tv(640, 3840) && drag_ty == tv(400, 800),
+          "back in window 1: scaled 2x (%d,%d)", drag_tx, drag_ty);
+    /* the reverse: pressed in window 3, over window 1 */
+    CHECK(drag(win, 3, 2, 0, 100, 100) == 0 && drag_tx == tv(200, 3840) && drag_ty == tv(200, 800), "window 3 -> window 1 (%d)", drag_tx);
+    CHECK(drag(win, 3, 2, -1, 5000, -50) == 2 && !drag_in && drag_tx == 32767 && drag_ty == 0, "far off: window 3's corner");
+    /* overlapping windows: the one the host says is on top; a hit not under the point is ignored */
+    win[1].x = 300;
+    CHECK(drag(win, 3, 2, 1, 400, 100) == 1 && drag_tx == tv(1280 + 100, 3840), "overlap, window 2 on top (%d)", drag_tx);
+    CHECK(drag(win, 3, 2, 0, 400, 100) == 0 && drag_tx == tv(800, 3840), "overlap, window 1 on top (%d)", drag_tx);
+    CHECK(drag(win, 3, 2, 2, 400, 100) == 0, "a hit that is not under the point: by rectangle");
+    CHECK(drag(win, 3, 1, -1, 400, 100) == 1, "overlap, no hit: the pressed window first");
+    /* a window without a picture (the monitor off) is not entered */
+    win[1].w = win[1].h = 0;
+    CHECK(drag(win, 3, 2, 1, 900, 300) == 2 && !drag_in, "window 2 shows nothing: stays on window 3");
+    CHECK(drag(win, 3, 7, 0, 10, 10) == -1 && drag(win, 0, 0, 0, 10, 10) == -1 && drag(win, 3, -1, 0, 10, 10) == -1, "no pressed window: -1");
+    win[0].cw = 0;
+    CHECK(drag(win, 3, 2, 0, 10, 10) == 2, "a window with no client area is not entered");
+    /* hostile-looking numbers: far coordinates and windows do not overflow */
+    DisplayWin far[2] = { { 0, INT32_MAX - 10, INT32_MIN, 100, 100, 1280, 800 }, { 1, INT32_MIN, INT32_MAX - 50, 100, 100, 1280, 800 } };
+    CHECK(drag(far, 2, 0, 1, INT32_MIN + 5, INT32_MAX - 1) == 1 && drag_in, "windows at the ends of int");
+    CHECK(drag(far, 2, 1, -1, INT32_MAX, INT32_MIN + 50) == 0 && drag_in, "and back");
+    unref(70);
+    /* four monitors in a square (X11): from monitor 1 at the top left to monitor 4 at the bottom right */
+    g_monitors = 4;
+    CHECK(drv_setup(), "driver set-up with -monitors 4");
+    CHECK(create(71, 2, 2560, 1600) == OK, "a 2560x1600 framebuffer");
+    CHECK(scanout(0, 71, 0, 0, 1280, 800) == OK && scanout(1, 71, 1280, 0, 1280, 800) == OK && scanout(2, 71, 0, 800, 1280, 800) == OK &&
+          scanout(3, 71, 1280, 800, 1280, 800) == OK, "2x2");
+    DisplayWin sq[4] = { { 0, 0, 0, 640, 400, 1280, 800 }, { 1, 660, 0, 640, 400, 1280, 800 }, { 2, 0, 420, 640, 400, 1280, 800 },
+                         { 3, 660, 420, 640, 400, 1280, 800 } };
+    CHECK(drag(sq, 4, 0, 3, 670, 430) == 3 && drag_tx == tv(1280 + 20, 2560) && drag_ty == tv(800 + 20, 1600),
+          "window 1 -> window 4: desktop 1300,820 (%d,%d)", drag_tx, drag_ty);
+    CHECK(drag(sq, 4, 3, 2, 10, 810) == 2 && drag_tx == tv(20, 2560) && drag_ty == tv(800 + 780, 1600), "window 4 -> window 3 (%d,%d)", drag_tx, drag_ty);
+    CHECK(drag(sq, 4, 2, 1, 1299, 0) == 1 && drag_tx == tv(1280 + 1278, 2560) && drag_ty == 0, "window 3 -> window 2's far corner (%d)", drag_tx);
+    unref(71);
+    g_monitors = 1;
+    CHECK(drv_setup(), "back to one monitor");
+}
+
 /* Monitors 2-4 disconnected and connected again (the window's X, Devices >
  * Monitors, the control port's monitor N on|off): the DISPLAY event, the
  * scanout not enabled in GET_DISPLAY_INFO, out of the desktop, kept across
@@ -2023,6 +2091,7 @@ int main(void)
     fprintf(stderr, "-- monitors\n"); test_monitors();
     fprintf(stderr, "-- layout\n");  test_monitor_layout();
     fprintf(stderr, "-- plug\n");    test_monitor_plug();
+    fprintf(stderr, "-- drag\n");    test_drag();
     fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
     fprintf(stderr, "-- async\n");   test_async();

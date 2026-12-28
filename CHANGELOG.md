@@ -76,6 +76,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   shape changed. X shows the pointer on every monitor it is near and
   hides it on the others; hiding it on one monitor hid it on all. Each
   monitor's pointer is now shown and hidden on its own.
+- Several monitors on a Windows host: dragging with a mouse button held
+  (a guest window, a selection) from one monitor's window onto another's
+  stopped at the first window's edge. The drag now carries on into the
+  monitor whose window the pointer is over, in either direction and
+  across 3-4 monitors, and the button is released there.
 
 ## [0.6.5] - 2026-12-28
 

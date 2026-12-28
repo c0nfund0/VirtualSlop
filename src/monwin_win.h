@@ -24,6 +24,10 @@
  *    the host's (vgpu_host_pointer_head()). Without the tablet a monitor
  *    window takes no mouse input (the PS/2 mouse is relative: it has no
  *    monitors; capture it in the main window);
+ *  - a drag crosses windows: with a button held since the press in one
+ *    window (main or monitor), moving over another of the VM's windows
+ *    moves the tablet to that monitor's place in the desktop, and the
+ *    button-up lands there (mon_drag_move(), display_drag_pick());
  *  - its X disconnects the monitor, as pulling its cable
  *    (vgpu_monitor_set(): the guest sees it go) and hides the window;
  *    Devices > Monitors (also in the host key's menu) and the control
@@ -177,6 +181,46 @@ static void mon_tablet_send(HWND hw, int k, LPARAM l, int wheel)
     }
 }
 
+/* A move (or the button-up) while a mouse button is held: Windows sends
+ * it to window h, which has the capture since the press, wherever the
+ * pointer is. Over another of this VM's monitor windows (the one on top
+ * there, else by rectangle) the tablet goes to that monitor's place in
+ * the desktop and the guest's cursor is drawn in that window, so a drag
+ * carries on across monitors; over none, h's nearest edge, as without
+ * the other windows (display_drag_pick()). Returns 0 when it does not
+ * apply (no capture, one monitor): the caller sends the move itself. */
+static int mon_drag_move(HWND h, LPARAM l, int wheel)
+{
+    if (!g_vga_virtio || g_monitors < 2 || GetCapture() != h) return 0;
+    POINT p = { (short)LOWORD(l), (short)HIWORD(l) };
+    if (!ClientToScreen(h, &p)) return 0;
+    HWND top = WindowFromPoint(p);
+    if (top) top = GetAncestor(top, GA_ROOT);
+    DisplayWin win[DISPLAY_HEADS];
+    int n = 0, cur = -1, hit = -1;
+    for (int k = 0; k < DISPLAY_HEADS && k < g_monitors; k++) {
+        HWND hw = k ? mon_hwnd[k] : g_hwnd;
+        RECT rc;
+        POINT o = { 0, 0 };
+        int pw, ph;
+        if (!hw || !IsWindowVisible(hw) || IsIconic(hw) || !display_head_size(k, &pw, &ph) || pw < 1 || ph < 1 ||
+            !GetClientRect(hw, &rc) || !ClientToScreen(hw, &o))
+            continue;
+        DisplayWin d = { k, o.x, o.y, rc.right, rc.bottom, pw, ph };
+        if (hw == h) cur = n;
+        if (hw == top) hit = n;
+        win[n++] = d;
+    }
+    int px, py, in;
+    int i = display_drag_pick(win, n, cur, hit, p.x, p.y, &px, &py, &in);
+    if (i < 0) return 0;   /* h shows no picture: as before */
+    int tx, ty;
+    display_head_tablet(win[i].head, px, py, win[i].w, win[i].h, &tx, &ty);
+    input_tablet_event(tx, ty, tab_btn, wheel);
+    vgpu_host_pointer_head(win[i].head, in, px, py);
+    return 1;
+}
+
 static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     int k = mon_head(h);
@@ -232,10 +276,11 @@ static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case WM_LBUTTONDOWN: tab_btn |= 1; SetCapture(h); mon_tablet_send(h, k, l, 0); return 0;
         case WM_RBUTTONDOWN: tab_btn |= 2; SetCapture(h); mon_tablet_send(h, k, l, 0); return 0;
         case WM_MBUTTONDOWN: tab_btn |= 4; SetCapture(h); mon_tablet_send(h, k, l, 0); return 0;
-        case WM_LBUTTONUP: tab_btn &= ~1; if (!tab_btn) ReleaseCapture(); mon_tablet_send(h, k, l, 0); return 0;
-        case WM_RBUTTONUP: tab_btn &= ~2; if (!tab_btn) ReleaseCapture(); mon_tablet_send(h, k, l, 0); return 0;
-        case WM_MBUTTONUP: tab_btn &= ~4; if (!tab_btn) ReleaseCapture(); mon_tablet_send(h, k, l, 0); return 0;
-        case WM_MOUSEMOVE: mon_tablet_send(h, k, l, 0); return 0;
+        /* a button-up goes where the drag ended (mon_drag_move()), then the capture ends */
+        case WM_LBUTTONUP: tab_btn &= ~1; if (!mon_drag_move(h, l, 0)) mon_tablet_send(h, k, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_RBUTTONUP: tab_btn &= ~2; if (!mon_drag_move(h, l, 0)) mon_tablet_send(h, k, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MBUTTONUP: tab_btn &= ~4; if (!mon_drag_move(h, l, 0)) mon_tablet_send(h, k, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MOUSEMOVE: if (!mon_drag_move(h, l, 0)) mon_tablet_send(h, k, l, 0); return 0;
         case WM_MOUSEWHEEL: {
             POINT p = { (short)LOWORD(l), (short)HIWORD(l) };   /* screen coordinates here */
             ScreenToClient(h, &p);
