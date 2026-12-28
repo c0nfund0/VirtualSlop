@@ -281,6 +281,11 @@ version of this section). Not part of `make all` or the release zips
 | gpu_fence_rt | ns | the same command fenced |
 | gpu3d_submit_post | ns | how long the notify of an empty SUBMIT_3D keeps the guest CPU, the renderer idle before each one (an untimed fenced command after each submit); n/a without the VIRGL feature (vslop `-gpu3d on`) |
 | gpu3d_submit_rt | ns | an empty SUBMIT_3D to its fence's answer (n/a without VIRGL) |
+| disk_rd4k_qd1 | us | a 4 KB read at a random place in the test area, one at a time (queue depth 1), through the OS's own AHCI, NVMe or virtio-blk driver (n/a without a marked test disk: "The disk tests" below) |
+| disk_rd4k_iops | IOPS | the same run as reads per second |
+| disk_wr4k_flush | us | a 4 KB write at a random place, then a flush, waited for |
+| disk_seq_rd, disk_seq_wr | MB/s | sequential 1 MB requests (or the largest the controller takes) through the test area; the write's time includes a flush at the end |
+| disk_doorbell | ns | one write of the controller's doorbell with no new request (PxCI, the NVMe submission queue tail, the virtio notify): one exit to its emulation |
 
 The lost-time rows run three times each (since 0.6.4): one burst of host
 activity during a run then moves the median little, while the longest
@@ -392,6 +397,74 @@ program on the host (vslop, QEMU's slirp, VirtualBox's NAT, VMware's
 vmnat), so these numbers are mostly that program's speed, plus the
 card's exit cost (net_doorbell). One run of each in a nested development
 VM, 0.15 s per test, is not a measurement; the owner's Windows runs are.
+
+### The disk tests
+
+The benchmark OS has its own drivers for three disk controllers, so
+every VM is measured through the same guest driver and the difference is
+the VM's own disk path (bench/b64/blk.c, the tests in bench/b64/disk.c):
+
+- **AHCI** (SATA): any port with an ATA disk; ATAPI drives (the boot CD)
+  are skipped. READ/WRITE DMA EXT and FLUSH CACHE EXT; the wait is on the
+  received FIS in memory, then one PxCI read.
+- **NVMe:** namespaces 1-4 of each controller, one I/O queue pair; Read,
+  Write, Flush; the request size is limited by the controller's MDTS
+  (QEMU 512 KB).
+- **virtio-blk:** modern (1AF4:1042, or 1001 with the virtio 1
+  capabilities) and legacy (1001 with only the I/O BAR, e.g. QEMU's
+  `disable-modern=on`); IN, OUT, FLUSH, segments as `size_max` and
+  `seg_max` allow.
+
+All three are polled with the controller's interrupts off, one request at
+a time; `disk_req` says how many register accesses (exits) one request
+costs: AHCI and NVMe 2, virtio-blk 1. IDE disks, SCSI controllers
+(VMware's LSI and pvscsi, VirtualBox's virtio-scsi) and Hyper-V's
+synthetic disks are not driven: the rows say n/a.
+
+**Only a test disk is written.** `vslbench-host -make-disk FILE SIZE`
+(16M to 4T, e.g. `1G`) makes an empty disk whose first sector carries a
+marker (bench/b64/diskmark.h: a magic string, a random id, the test
+area's place and size, a checksum): `FILE.img` (any other name too) a
+sparse raw image, `FILE.vdi` a dynamic VirtualBox image, `FILE.vmdk` a
+VMware descriptor with a raw `FILE-flat.vmdk`. It never overwrites a
+file. The benchmark OS reads the first sector of every disk it finds and
+uses the first one with a valid marker; every other disk is left alone
+and named with its reason in the `disk_skipped` env line (a disk without
+the marker, the CD, a disk whose size does not match its marker). On the
+test disk it writes only the test area (from 1 MB on) and a fill record
+at 64 KB, never the marker; the boot medium is never touched. Without a
+marked disk every disk row says `n/a no marked test disk` and the run is
+as fast as before.
+
+**Fill once:** before measuring, the test area the rows use (the first
+1 GB of it at most) is written through once: a growing `.vdi`, `.vmdk`
+or sparse file is slower on its first write to a block, which is not what
+the rows should show. The fill record then remembers it, so later runs
+of the same disk skip it (`disk_fill` says which).
+
+**The host's own disk:** `vslbench-host -disk-bench FILE` times the same
+rows on a raw test disk (a `.img` from -make-disk or a `-flat.vmdk`;
+not a `.vdi`, whose blocks are not in place). `-cache none` (the default)
+bypasses the host's file cache (Linux `O_DIRECT`, Windows
+`FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH`), `-cache host` goes
+through it; `disk_cache` says which. `-disk FILE` adds the rows to a full
+`vslbench-host` run; without it they say `n/a needs -disk FILE`.
+
+**The VMs' host cache:** VMware and VirtualBox cache a disk in host
+memory by default, as do vslop (it writes through the host's file
+cache; NVMe and virtio-blk pass the guest's flush on to the host disk)
+and QEMU with `cache=writeback`. Reads the
+host has in memory never reach the disk, so those rows measure RAM and
+the VM's path to it. Where the VM allows it, measure with the host cache
+off too, and write the setting in the comparison page's column note
+(columns.txt). How to attach the test disk in each VM: bench/b64/HOWTO.txt
+"Disk tests".
+
+Env lines: `disk_ctrl` (controller, PCI id and place, port or namespace,
+driver), `disk_model`, `disk_capacity`, `disk_area` (used and total test
+area, the marker's id), `disk_req` (request sizes, flush, register
+accesses per request), `disk_fill`, `disk_skipped`; the host's
+`disk_cache`.
 
 ### The results block
 
@@ -507,8 +580,19 @@ server). In this nested VM QEMU's modern virtio-net needs
 trusts an instruction length the outer hypervisor does not fill in);
 legacy virtio and the e1000s are not affected.
 
+Disk tests (2026-12-27, the AMD development machine, nested KVM, quick
+build, test disks on ext4): vslop with AHCI (behind a disk without the
+marker), NVMe and virtio-blk, built-in BIOS and OVMF; QEMU 6.2 with KVM:
+AHCI, NVMe, virtio-blk modern only, transitional and legacy; a disk
+without the marker refused and byte-identical afterwards; vslbench-host
+-make-disk (.img, .vdi, .vmdk read back by qemu-img) and -disk-bench on
+Linux, and vslbench-host.exe under Wine. Seen there: vslop's AHCI flush
+returns at once (FLUSH CACHE EXT does not reach the host disk:
+disk_wr4k_flush about 40 us, against 700-900 us for its NVMe and
+virtio-blk, whose flushes do).
+
 Not run yet: vslop on WHP, VirtualBox, VMware, Hyper-V (Gen 1 or Gen 2), real
-hardware, and vslbench-host.exe on real Windows.
+hardware, and vslbench-host.exe on real Windows (the disk tests included).
 
 No performance figures are quoted here yet. In the nested development VM,
 which was also busy with other work, even the CPU-only tests varied by 2-3x

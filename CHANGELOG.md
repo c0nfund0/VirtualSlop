@@ -15,6 +15,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- vslbench64 disk tests: the benchmark OS drives an AHCI, NVMe or
+  virtio-blk disk with its own drivers, so every VM is measured through
+  the same guest driver. Rows: a 4 KB random read at queue depth 1 (time
+  and reads per second), a 4 KB write followed by a flush, sequential read
+  and write with 1 MB requests, and one controller doorbell. They run only
+  on an empty test disk made by `vslbench-host -make-disk FILE SIZE`
+  (a raw `.img`, a `.vdi` or a `.vmdk`), which carries a marker; every
+  other disk is left alone. `vslbench-host -disk-bench FILE` times the
+  host's own disk the same way, with or without the host's file cache.
+  The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
+
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
   docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought

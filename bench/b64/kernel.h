@@ -127,5 +127,6 @@ void run_lost_monitor(void);        /* B64_MONITOR: never returns */
 /* ---- net.c ---- */
 void run_net_tests(void);
 void run_gpu_tests(void);               /* gpu.c */
+void run_disk_tests(void);              /* disk.c: only on a marked test disk */
 
 #endif /* VSLBENCH64_KERNEL_H */
