@@ -88,6 +88,7 @@ int host_record_toggle(char *msg, size_t n);
 /* A PNG of the screen in the capture folder, NAME or a timestamped name;
  * msg = its path, or why not. 1 = ok. */
 int host_screenshot(const char *name, char *msg, size_t n);
+int host_screenshot_head(int head, const char *name, char *msg, size_t n);   /* monitor head + 1 (-monitors) */
 
 /* ---- the control port's side (ctl_media) and tests */
 int host_record_cmd(const char *args, char *msg, size_t n);   /* "start [NAME] [fps=N] [size=WxH]", "stop", "status" */

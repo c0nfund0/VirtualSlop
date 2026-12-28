@@ -673,9 +673,13 @@ int host_record_toggle(char *msg, size_t n)
     return host_record_cmd("start", msg, n);
 }
 
-int host_screenshot(const char *name, char *msg, size_t n)
+int host_screenshot(const char *name, char *msg, size_t n) { return host_screenshot_head(0, name, msg, n); }
+int host_screenshot_head(int head, const char *name, char *msg, size_t n)
 {
     char path[1024];
+    int w, h;
+    if (head < 0 || head >= display_heads()) { snprintf(msg, n, "screenshot: this VM has %d monitor%s", display_heads(), display_heads() > 1 ? "s" : ""); return 0; }
+    if (!display_head_size(head, &w, &h)) { snprintf(msg, n, "screenshot: monitor %d shows nothing now (the guest does not use it)", head + 1); return 0; }
     const char *d = capture_dir();
     if (!rec_make_dir(d)) { snprintf(msg, n, "cannot make the folder %s", d); return 0; }
     if (name && *name) {
@@ -689,12 +693,11 @@ int host_screenshot(const char *name, char *msg, size_t n)
         rec_local_time(&t);
         if (!capture_new_path(&t, ".png", path, sizeof path)) { snprintf(msg, n, "no free file name in %s", d); return 0; }
     }
-    int w, h;
-    uint32_t *px = vga_capture(&w, &h);
+    uint32_t *px = display_head_capture(head, &w, &h);
     size_t len = 0;
     uint8_t *img = px ? img_encode(px, w, h, 0, &len) : NULL;
     free(px);
-    if (!img) { snprintf(msg, n, "out of memory"); return 0; }
+    if (!img) { snprintf(msg, n, px || !head ? "out of memory" : "monitor %d shows nothing now", head + 1); return 0; }
     char err[600];
     FILE *f = rec_create(path, err, sizeof err);
     if (!f) { free(img); snprintf(msg, n, "%s", err); return 0; }
@@ -706,7 +709,7 @@ int host_screenshot(const char *name, char *msg, size_t n)
     return 1;
 }
 
-static const CtlMedia rec_media = { host_screenshot, host_record_cmd, host_record_stat };
+static const CtlMedia rec_media = { host_screenshot_head, host_record_cmd, host_record_stat };
 void host_record_register(void)
 {
     ctl_media = &rec_media;
