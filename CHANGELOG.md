@@ -45,6 +45,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
 
+- An empty CD drive in every VM started without `-cdrom` or
+  `-guest-tools` (`-cd-drive on`, the default; `-cd-drive off` or vm.cfg
+  `cd-drive = off` leaves it out), so a disc can go in while the VM
+  runs. The VM window's Devices > Insert disc... opens a file picker for
+  any disc image, and Insert Guest Tools CD and the control port's
+  `cdrom insert` work without a CD given at start. The drive goes on the
+  highest free AHCI port or the IDE secondary master, so disks keep
+  their places and the boot order is unchanged. Machine snapshots and
+  saved states taken without the drive (by older vslops too) still load,
+  and the disc in the drive no longer refuses a load (docs/USAGE.md
+  "Changing the disc while the VM runs").
+
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
   docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought

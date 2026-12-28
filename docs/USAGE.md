@@ -160,7 +160,7 @@ The menu bar:
   shared, by its bus ID, and the steps to share one; "USB devices from
   the host" below), Send
   files to the guest..., Open received files (both need `-agent`, the
-  guest agent), Insert Guest Tools CD, Eject CD, Attach disk..., Detach
+  guest agent), Insert disc..., Insert Guest Tools CD, Eject CD, Attach disk..., Detach
   disk ("Adding a disk to a running VM").
 - **View**: Full screen, Fit the window to the guest screen, Save a
   screenshot, Start recording / Stop recording ("Screenshots and
@@ -826,6 +826,7 @@ to turn each off.
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
 | `-check-args OPTIONS...` | First on the line: check the options with the same table and value checks a run uses, start nothing, make no file; one tab-separated line per option on stdout (`ok I N CLASS -name`, `bad I N CLASS -name WHY`, `unknown I`, then `error WHY` for options that do not go together, `end`). CLASS: `vm` (a vm.cfg setting), `run` (one run's: `-control`, `-serial`, `-record`, `-keys`...), `extra`. vslop-manager's command-line import reads it (`src/core/options.h`) |
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
+| `-cd-drive [on\|off]` | Without `-cdrom` or `-guest-tools`, an empty CD drive all the same, for a disc put in while the VM runs (0.7; on by default; "Changing the disc while the VM runs"). `off`: no CD drive |
 | `-drive FILE[,bus=ide\|ahci\|virtio\|nvme][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`; AHCI when that is NVMe); a CD goes on `ide` or `ahci`; `bus=nvme` only for the first disk (the NVMe controller has one namespace, 0.6). `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Machine snapshots (`snapshot save`) hold them (0.3) |
 | `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
@@ -2153,16 +2154,31 @@ agent (it opens the agent's port to the desktop user, which takes effect
 at the next start).
 
 **Changing the disc while the VM runs** (0.5). The VM window's Devices >
-Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
+Insert disc... (0.7) opens a file picker for any disc image (an ISO in
+any folder: the virtio-win drivers, an installer) and puts it into the
+CD drive; Devices > Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
 drive of a running VM (also Host+D, in the Linux SDL window too), and
 Devices > Eject CD takes the disc out; the
 control port does the same with `cdrom insert tools`, `cdrom insert
 FILE.iso` (a bare name in the VM's folder or `-snapdir`) and `cdrom
 eject` (docs/CONTROL_API.md "CD drive"). The guest sees a disc change as
 with a real drive (Linux reads the new disc at its next open; Windows
-shows it in Explorer). A VM needs a CD drive from its start for this
-(`-cdrom FILE` or `-guest-tools`): none is added while it runs, and the
-menu items are greyed without one.
+shows it in Explorer).
+
+Every VM has a CD drive for this since 0.7: one started without `-cdrom`
+or `-guest-tools` gets an empty drive (`-cd-drive on`, the default). It
+sits on the highest free AHCI port (port 5 when only the boot disk is
+there) or, without AHCI, on the IDE secondary master (else its slave);
+`-drive` disks keep the places they had, and a disk attached while the
+VM runs goes elsewhere. An empty drive boots nothing, so the boot order
+is as before. A machine snapshot or saved state taken without the drive
+(by vslop 0.6 or earlier, or with `-cd-drive off`) still loads: the
+drive goes away until the VM is started again. The disc in the drive is
+not part of a snapshot: one taken with a disc in it loads with the drive
+as it is now, and the guest sees a disc change. `-cd-drive off` (vm.cfg
+`cd-drive = off`) leaves the drive out; no drive is added while a VM
+runs, and the menu items are greyed without one. `-profile secure` adds
+no drive without `-cdrom`.
 
 ### Adding a disk to a running VM
 
