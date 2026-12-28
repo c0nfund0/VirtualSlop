@@ -156,7 +156,7 @@ Every other key is the command-line option of the same name: `m`, `smp`,
 its x2APIC box is unticked, so a vm.cfg without the line means on),
 `priority` and `cpu-limit` (0.6.4: the guest CPUs' threads' priority and
 a CPU cap, Windows only; the manager writes no line for Automatic and
-for no limit), `tpm-protect` (0.7, Windows: `user` encrypts the TPM's
+for no limit), `tpm-protect` (0.6.5, Windows: `user` encrypts the TPM's
 state for the Windows user with DPAPI, bound to `uuid`; the manager
 writes the line only when its Security box is ticked, so no line means
 `none`; docs/USAGE.md "Encrypting the TPM's state"), ...
@@ -309,7 +309,7 @@ each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
 and refuses it ("incomplete").
 
-Format 6 (0.7) is format 5 with the Hyper-V enlightenments' state, written
+Format 6 (0.6.5) is format 5 with the Hyper-V enlightenments' state, written
 only by a machine with `-hyperv` on (every other file stays format 5, so
 older vslops load it; they refuse format 6 by its number). Section `HYV0`
 comes before the CPUs: `u32` the `-hyperv` features the guest had (the
@@ -326,7 +326,7 @@ timers in the MSRs). A format 6 file loads only with the same features;
 a format 5 file only without `-hyperv`. Every value is checked as the
 guest could have written it before anything is loaded.
 
-Format 7 (0.7) carries the state of a hypervisor running in the guest
+Format 7 (0.6.5) carries the state of a hypervisor running in the guest
 (`-nested` with VMX or SVM switched on), written only when a CPU has it
 (every other file stays format 5 or 6). `HYV0` is there exactly when the
 machine had `-hyperv` on, and each `CPU0` body has format 6's Hyper-V
@@ -345,7 +345,7 @@ format 7 file loads only with `-nested`.
 `tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
 writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
 the same bytes as OVMF_VARS.fd. vslop adds no header to either, except
-with `tpm-protect = user` (0.7, Windows): the TPM state is then encrypted
+with `tpm-protect = user` (0.6.5, Windows): the TPM state is then encrypted
 for the Windows user with DPAPI behind a 20-byte header - the magic
 `vslopTPM`, a version (1), flags (bit 0: DPAPI, current user) and the
 DPAPI blob's length, each 32-bit little-endian - and DPAPI's entropy
@@ -415,8 +415,8 @@ fixtures.
   live snapshot's, through snapshots.cfg), and do not move between KVM
   and WHP. A snapshot saved by vslop 0.2 is refused on a machine with a
   virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save
-  them). x2APIC (on by default since 0.7) is the one option that may
-  differ: a snapshot from before 0.7 (CPUs in xAPIC mode) loads with it on
+  them). x2APIC (on by default since 0.6.1) is the one option that may
+  differ: a snapshot from before 0.6.1 (CPUs in xAPIC mode) loads with it on
   or off, but one taken with a CPU in x2APIC mode needs it on (refused
   with x2APIC off, naming the setting).
 - **TPM and UEFI files** have no vslop header, so vslop cannot say which

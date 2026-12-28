@@ -15,6 +15,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+- The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
+  docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought
+  `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
+  (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
+  also named 0.7 for x2APIC on by default, which came with 0.6.1.
+
+## [0.6.5] - 2026-12-28
+
 ### Added
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
@@ -1485,7 +1494,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.5
 [0.6.4]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.4
 [0.6.3]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.3
 [0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2

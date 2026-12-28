@@ -43,10 +43,10 @@ Run on Linux/KVM:
   local APIC page, pending events and run state; each CPU reads/sets its
   own on its own thread via `ctl_snap_req[]` in control.h) and every
   device (`src/core/vslop_snap.c` Stage 2 modules, `src/core/vslop_snap_dev.c` the
-  rest). `SNAP_VERSION` 4. With a TPM (since 0.7, section TPM1) the
+  rest). `SNAP_VERSION` 4. With a TPM (since 0.6.5, section TPM1) the
   TPM's permanent state is in the snapshot, sealed under -tpm-protect
   user, and a load writes it back to the -tpm file. Load = two passes: check everything (format,
-  -m, -smp, devices, disk sizes, KVM vs WHP; a snapshot before 0.7: the -tpm file's hash) and change
+  -m, -smp, devices, disk sizes, KVM vs WHP; a snapshot before 0.6.5: the -tpm file's hash) and change
   nothing if refused, then apply. Refused at save: disk command in
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections
@@ -645,7 +645,7 @@ Device status in one line each (Linux/KVM):
   zero-window probe (above). If a network stall comes back:
   `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
 - TPM state encrypted for the Windows user (`-tpm-protect user`, vm.cfg
-  `tpm-protect`, vslop-manager Settings > Security; 0.7, off by default):
+  `tpm-protect`, vslop-manager Settings > Security; 0.6.5, off by default):
   `src/dev/tpm_file.c` (header `vslopTPM`, version, flags, DPAPI blob;
   entropy = tag + `-uuid` + header), `src/host/tpm_dpapi_win.c`
   (CryptProtectData/CryptUnprotectData, UI forbidden, crypt32 loaded
@@ -828,7 +828,7 @@ Device status in one line each (Linux/KVM):
   when asked for, so an error is clearer than quietly running without).
   KVM: a host with nested=0 -> a note and no VMX/SVM. vslop-manager: the
   box is unticked for new VMs, ticked writes `nested = on`, no line means
-  off. Snapshots (0.7, 2026-12-27; before, `snapshot save` was refused
+  off. Snapshots (0.6.5, 2026-12-27; before, `snapshot save` was refused
   while a CPU had CR4.VMXE or EFER.SVME on): snapshot format 7, written
   only when a CPU carries nested state - each CPU's nested MSRs
   (IA32_FEATURE_CONTROL, VM_CR, VM_HSAVE_PA) and the platform's block:
@@ -882,7 +882,7 @@ Device status in one line each (Linux/KVM):
   but `idle` is offered by this KVM. vm.cfg `hyperv` (alone = on),
   vslop-manager Settings > System tick box (keeps a hand-written list;
   `--selftest` under Wine), `vslop_mgr.py` passes it.
-  Snapshots with it on (0.7, snapshot format 6; docs/HYPERV_ENLIGHTENMENTS.md
+  Snapshots with it on (0.6.5, snapshot format 6; docs/HYPERV_ENLIGHTENMENTS.md
   "Snapshots"): KVM saves the synthetic MSRs and the kvmclock, WHP the
   synthetic registers, the per-CPU SynIC pages and timer block and the
   partition's reference time. `tests/test_hyperv_linux.sh` (KVM, AMD,
@@ -1914,7 +1914,7 @@ detach/snapshot/reopen wait, a port reset drops the command; ASan+UBSan,
 TSan). IDE's FLUSH CACHE still runs inside the register write (no worker
 there). Never run on WHP.
 
-**Doorbells (virtio queue notifies without an exit, 0.7).**
+**Doorbells (virtio queue notifies without an exit, 0.6.5).**
 src/core/doorbell.c + each platform's thread: KVM ioeventfds, WHP
 doorbell events (WHvRegisterPartitionDoorbellEvent). On by default for
 virtio-blk and virtio-net since 2026-12-27; the thread looks for the next
