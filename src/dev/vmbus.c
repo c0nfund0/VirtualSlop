@@ -94,6 +94,7 @@ struct VmbusChan {
     int more;                  /* packets left over the last pass's budget */
     int watched;               /* the platform watches its connection id (VmbusOps.watch) */
     int kick_wait;             /* a packet was written without a signal: the poll's look may signal */
+    int watch_read;            /* after an unasked-for packet: the poll logs when the guest has read it all */
     unsigned kicks;            /* such signals since open (bounded) */
     uint8_t *buf;              /* one packet, VMB_PKT_MAX (while open) */
 };
@@ -431,7 +432,9 @@ int vmbus_send(VmbusChan *c, uint16_t type, uint16_t flags, uint64_t trans_id, c
 int vmbus_kick(VmbusChan *c)
 {
     uint32_t mask = 1;
-    if (!c || c->state != CH_OPEN || !ring_ld(&c->out, RB_MASK, &mask) || mask) return 0;
+    if (!c || c->state != CH_OPEN) return 0;
+    c->watch_read = 1;   /* the poll says when the guest has read up to here */
+    if (!ring_ld(&c->out, RB_MASK, &mask) || mask) return 0;
     chan_signal(c);
     c->kick_wait = 0;
     VLOG("vmbus: -> ring %u: signalled again (write %u)", (unsigned)c->relid, (unsigned)c->out.idx);
@@ -515,6 +518,7 @@ static void on_open(const uint8_t *m)
     c->more = 0;
     c->kick_wait = 0;
     c->kicks = 0;
+    c->watch_read = 0;
     c->state = CH_OPEN;
     /* the guest signals the channel with HvSignalEvent on its connection id;
      * where the hypervisor keeps those to itself (WHP without a port), the
@@ -829,6 +833,15 @@ void vmbus_poll(void)
         /* host -> guest: written without a signal, still unread at the 10 ms look, interrupts
          * on: signal (a guest that does not look again after unmasking would wait forever) */
         uint32_t rg;
+        if (c->watch_read && ring_ld(&c->out, RB_READ, &rg)) {
+            uint32_t mask = 0;
+            ring_ld(&c->out, RB_MASK, &mask);
+            if (rg == c->out.idx) {
+                c->watch_read = 0;
+                VLOG("vmbus: <- ring %u: the guest has read everything (read %u, interrupt mask %u)", (unsigned)c->relid,
+                     (unsigned)rg, (unsigned)mask);
+            }
+        }
         if (look && c->kick_wait && c->state == CH_OPEN && ring_ld(&c->out, RB_READ, &rg)) {
             if (rg == c->out.idx) c->kick_wait = 0;
             else if (c->kicks < 1000 && vmbus_kick(c)) {

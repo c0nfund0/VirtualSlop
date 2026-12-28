@@ -753,7 +753,10 @@ static void test_vpci(void)
               "D0 entry: BUS_RELATIONS2 first, unsolicited (protocol 1.5): one function, its 28-byte description");
         CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_COMP && tid == 0xD0 && le32(q) == 0 && vpci_window() == win,
               "then the completion: window at the top, status 0 with the transaction id");
+        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_INBAND && le32(q) == VP(0x19) && le32(q + 24) == 0x5d5b0a1cu,
+              "and the relations once more after the completion");
         CHECK(!g_recv(&h2g, &type, &tid, q, sizeof q, &dl), "nothing more");
+        for (int i = 0; i < 30000; i++) vmbus_poll();   /* the poll's "has read everything" line */
     }
 
     /* configuration space through the window, as Linux's dxgkrnl reads it */

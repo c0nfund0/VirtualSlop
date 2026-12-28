@@ -59,6 +59,7 @@ static struct {
     uint8_t cfg[256];          /* the function's configuration space (the rest reads 0) */
     uint32_t guest_caps;       /* written at 212; reads there give the LUID */
     int ejecting;
+    uint32_t cfg_reads, cfg_writes;   /* through the window, since D0 entry (the first are logged) */
     uint64_t n, replies;
     uint32_t logged;
 } vp = { .mmio_h = -1 };
@@ -116,9 +117,9 @@ static void cfg_wr(uint32_t off, int sz, uint64_t v)
 
 /* The configuration window: a 32-bit slot select at +0, the selected
  * function's configuration space at +4 KB. Any other slot reads all ones. */
-static uint64_t win_rd(void *ctx, uint64_t a, int sz)
+#define CFG_LOG 64u   /* configuration accesses logged after each D0 entry */
+static uint64_t win_rd_(uint64_t a, int sz)
 {
-    (void)ctx;
     uint64_t off = a - vp.win;
     if (!vp.win || off >= CFG_WINDOW || (sz != 1 && sz != 2 && sz != 4)) return ~0ull;
     if (off < CFG_PAGE) return off == 0 && sz == 4 ? vp.sel : 0;
@@ -126,10 +127,22 @@ static uint64_t win_rd(void *ctx, uint64_t a, int sz)
     if (vp.sel != FUNC_SLOT || off + (uint64_t)sz > CFG_PAGE) return sz == 4 ? 0xFFFFFFFFull : sz == 2 ? 0xFFFFull : 0xFFull;
     return cfg_rd((uint32_t)off, sz);
 }
+static uint64_t win_rd(void *ctx, uint64_t a, int sz)
+{
+    (void)ctx;
+    uint64_t v = win_rd_(a, sz);
+    if (++vp.cfg_reads <= CFG_LOG)
+        VLOG("vpci: config window read +0x%llX (%d bytes), slot %u: 0x%llX%s", (unsigned long long)(a - vp.win), sz,
+             (unsigned)vp.sel, (unsigned long long)v, vp.cfg_reads == CFG_LOG ? " (no more reads logged)" : "");
+    return v;
+}
 static void win_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 {
     (void)ctx;
     uint64_t off = a - vp.win;
+    if (++vp.cfg_writes <= CFG_LOG)
+        VLOG("vpci: config window write +0x%llX (%d bytes) = 0x%llX%s", (unsigned long long)off, sz, (unsigned long long)v,
+             vp.cfg_writes == CFG_LOG ? " (no more writes logged)" : "");
     if (!vp.win || off >= CFG_WINDOW || (sz != 1 && sz != 2 && sz != 4)) return;
     if (off < CFG_PAGE) { if (off == 0 && sz == 4) vp.sel = (uint32_t)v; return; }
     off -= CFG_PAGE;
@@ -144,6 +157,7 @@ static void win_set(uint64_t base)
 {
     vp.win = base;
     vp.sel = 0;
+    vp.cfg_reads = vp.cfg_writes = 0;
     if (vp.mmio_h >= 0) {
         if (base) bus_move_mmio(vp.mmio_h, base, base + CFG_WINDOW - 1);
         else bus_move_mmio(vp.mmio_h, 1, 0);
@@ -309,6 +323,10 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
          * relations go first, then the completion, as OpenVMM's server does */
         if (ok) send_relations();
         status(p, ok ? ST_SUCCESS : ST_INVALID_PARAM);
+        /* test36: the guest read the relations and made no child. Once more
+         * after the completion, as an arrival in D0 (a bus driver compares
+         * relations with the ones it has: a repeat changes nothing) */
+        if (ok) { VLOG("vpci: relations again, after the D0 completion"); send_relations(); }
         break;
     }
     case M_BUS_D0EXIT:

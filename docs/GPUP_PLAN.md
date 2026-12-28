@@ -487,6 +487,30 @@ interrupts on. Every host -> guest write is logged with the ring state:
 and once, if it happens:
 `vmbus: channel 3 (vpci): host -> guest data left unread with interrupts on: signalled again`.
 
+### test36: relations read, no child
+
+test36 (25f587f): BUS_RELATIONS2 went first and was signalled, then the
+D0 completion; no re-signal was needed, so the guest read both, and
+still no PCI child. Checked against OpenVMM: its vPCI offer leaves
+mmio_megabytes at 0, its D0 completion is a bare status, it sends
+BUS_RELATIONS2 from 1.3 on and no second relations message, and it
+serves configuration space only through the two-page window. So the
+next run needs to see whether Windows touches the configuration space
+at all. Now logged: the first 64 configuration window reads and writes
+after each D0 entry (`vpci: config window read +0x1000 (4 bytes), slot
+0: 0x8E1414`), and when the guest has read everything after an unasked
+packet (`vmbus: <- ring 3: the guest has read everything (read N,
+interrupt mask M)`). One change to try: the relations are sent once more
+after the D0 completion (`vpci: relations again, after the D0
+completion`); a bus driver compares relations with those it has, so a
+repeat should change nothing if the first was taken.
+
+Reading the next log: no config window lines means vpci never created
+the child (the relations themselves were refused, or something before
+them); config reads at +0x1000 returning 0x008E1414 and no child means
+pci.sys/PnP refused the function after reading it; `unclaimed memory
+read at 0x407FFFF000` lines would mean the window trap missed.
+
 ## Open unknowns after phase 1b
 
 - **U1** (answered): Windows binds neither DXGK channel as a VMBus device.
