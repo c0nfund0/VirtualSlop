@@ -274,7 +274,7 @@ int main(void)
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
                         : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "host-key") ? "ralt" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
                         : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above"
-                        : !strcmp(o->key, "tpm-protect") ? "none" : "1";
+                        : !strcmp(o->key, "tpm-protect") ? "none" : !strcmp(o->key, "mic") ? "off" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

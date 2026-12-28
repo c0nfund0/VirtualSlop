@@ -157,7 +157,7 @@ OPTIONS = {
     "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-rng": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
-    "-virtio-input": None, "-profile": "profile", "-audio": "audio",
+    "-virtio-input": None, "-profile": "profile", "-audio": "audio", "-mic": "mic",
     "-mem-pages": "mempages", "-hyperv": "opt-hyperv",
     "-usbdev": "usbdev",           # a host USB device from the USB/IP server on this host only
     # Linux build only (scripted runs)
@@ -485,6 +485,9 @@ class Manager:
             if not v.startswith("wav:") or len(v) < 5:
                 raise Refused("-audio: host, none or wav:FILE")
             return "wav:" + self.resolve(v[4:], inst, "out")
+        elif kind == "mic":
+            if v not in ("on", "off", "tone"):
+                raise Refused("-mic: on, off or tone")
         elif kind == "profile":
             if v != "secure":
                 raise Refused("-profile: secure")
