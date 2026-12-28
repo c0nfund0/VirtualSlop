@@ -767,7 +767,27 @@ static void test_resize(void)
     CHECK(starts(r, "ERR screen: monitor 2 shows nothing"), "monitor 2 unused by the guest: %s", r);
     r = cmd("mouse 5 5 0 0 monitor=2");
     CHECK(starts(r, "ERR mouse: monitor 2"), "mouse on an unused monitor: %s", r);
+    /* monitor N on|off: monitor 2 disconnected and connected again; 1 and absent ones refused */
+    r = cmd("monitor");
+    CHECK(starts(r, "OK monitors 1 on 2 on\n"), "monitor: %s", r);
+    r = cmd("monitor 2 off");
+    CHECK(starts(r, "OK monitor 2 off") && vgpu.so[1].unplugged && vgpu_monitor_on(1) == 0, "monitor 2 off: %s", r);
+    r = cmd("monitor 2 off");
+    CHECK(starts(r, "OK monitor 2 off (unchanged)"), "off twice: %s", r);
+    r = cmd("monitor");
+    CHECK(starts(r, "OK monitors 1 on 2 off\n"), "monitor: %s", r);
+    r = cmd("monitor 2 on");
+    CHECK(starts(r, "OK monitor 2 on") && !vgpu.so[1].unplugged, "monitor 2 on: %s", r);
+    static const char *const badp[] = { "monitor 1 off", "monitor 3 on", "monitor 0 on", "monitor 2", "monitor 2 maybe",
+                                        "monitor x on", "monitor 2 on extra", "monitor -2 off", "monitor 99999999999 on" };
+    for (size_t i = 0; i < sizeof badp / sizeof badp[0]; i++) {
+        r = cmd(badp[i]);
+        CHECK(starts(r, "ERR monitor"), "%s: %s", badp[i], r);
+    }
+    CHECK(!vgpu.so[1].unplugged && !vgpu.so[0].unplugged && !vgpu.so[2].unplugged, "nothing changed by the refused ones");
     g_monitors = 1; vgpu.nscan = 1;
+    r = cmd("monitor 2 off");
+    CHECK(starts(r, "ERR monitor: this VM has 1 monitor"), "one monitor: %s", r);
     r = cmd("resize 800 600 monitor=2");
     CHECK(starts(r, "ERR resize: monitor=N"), "one monitor: monitor=2 refused: %s", r);
     g_vga_virtio = 0;
