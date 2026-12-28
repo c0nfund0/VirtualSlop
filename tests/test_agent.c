@@ -22,7 +22,10 @@
  *    hostile bodies, names Explorer would parse made harmless, a dropped
  *    batch announced to a protocol 3 guest only, its progress and its
  *    end (files missing, the guest refusing one, a reconnect in the
- *    middle), the cap on files from the guest per run.
+ *    middle), the cap on files from the guest per run;
+ *  - seamless mode (test_seamless): WIN_LIST's codec with hostile bodies,
+ *    lists taken only while watching, WIN_WATCH again after a reconnect,
+ *    ui_seamless.h's refusals and clipping.
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
@@ -30,6 +33,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include "control_stub.h"
+#include "ui_seamless.h"
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -1191,6 +1195,134 @@ static void test_drop(void)
     mw(0x14, 1, 0);
 }
 
+/* ------------------------------------------------------------ seamless */
+static uint32_t wl_body(uint8_t *b, uint32_t seq, uint16_t sw, uint16_t sh, uint16_t cnt, const int32_t (*r)[4])
+{
+    agp_p32(b, seq); agp_p16(b + 4, sw); agp_p16(b + 6, sh); agp_p16(b + 8, cnt); agp_p16(b + 10, 0);
+    for (uint32_t i = 0; i < cnt; i++)
+        for (int k = 0; k < 4; k++) agp_p32(b + 12 + 16 * i + 4 * (uint32_t)k, (uint32_t)r[i][k]);
+    return 12 + 16u * cnt;
+}
+static void test_seamless(void)
+{
+    static uint8_t b[AGP_WINLIST_MAX + 64];
+    static AgpWinList l;
+    static const int32_t r3[3][4] = { { 10, 20, 300, 200 }, { -50, -50, 100, 100 }, { 1000, 700, 500, 500 } };
+    uint32_t n = wl_body(b, 7, 1280, 800, 3, r3);
+    CHECK(agp_parse_winlist(b, n, &l) && l.seq == 7 && l.sw == 1280 && l.sh == 800 && l.n == 3, "three windows");
+    CHECK(l.r[0].x == 10 && l.r[0].y == 20 && l.r[0].w == 300 && l.r[0].h == 200, "the first as sent");
+    CHECK(l.r[1].x == 0 && l.r[1].y == 0 && l.r[1].w == 50 && l.r[1].h == 50, "one partly off the top left: clipped");
+    CHECK(l.r[2].x == 1000 && l.r[2].y == 700 && l.r[2].w == 280 && l.r[2].h == 100, "one past the bottom right: clipped");
+    CHECK(!agp_parse_winlist(b, n - 1, &l) && !agp_parse_winlist(b, n + 1, &l), "a length that does not match the count refused");
+    b[10] = 1;
+    CHECK(!agp_parse_winlist(b, n, &l), "the reserved field not 0 refused");
+    b[10] = 0;
+    static const int32_t off[4][4] = { { 5000, 5000, 10, 10 }, { 0, 0, 0, 10 }, { -100, 5, 50, 5 },
+                                       { 0x7FFFFFFF, 0x7FFFFFFF, (int32_t)0xFFFFFFFFu, (int32_t)0xFFFFFFFFu } };
+    n = wl_body(b, 1, 1280, 800, 4, off);
+    CHECK(agp_parse_winlist(b, n, &l) && l.n == 0, "off the screen, no area, left of it, overflowing sums: all dropped (%u)", l.n);
+    static const int32_t big[1][4] = { { (int32_t)0x80000000u, (int32_t)0x80000000u, 0xFFFFFFFF, 0xFFFFFFFF } };
+    n = wl_body(b, 1, 1280, 800, 1, big);
+    CHECK(agp_parse_winlist(b, n, &l) && l.n == 1 && l.r[0].x == 0 && l.r[0].y == 0 && l.r[0].w == 1280 && l.r[0].h == 800,
+          "from INT32_MIN, 4 GB wide and high: no wrap, clipped to the whole screen");
+    n = wl_body(b, 1, 0, 800, 0, NULL);
+    CHECK(!agp_parse_winlist(b, n, &l), "screen width 0 refused");
+    n = wl_body(b, 1, 16385, 800, 0, NULL);
+    CHECK(!agp_parse_winlist(b, n, &l), "screen wider than 16384 refused");
+    n = wl_body(b, 1, 640, 480, 0, NULL);
+    CHECK(agp_parse_winlist(b, n, &l) && l.n == 0, "no windows is a list");
+    agp_p16(b + 8, AGP_WIN_MAX + 1);
+    CHECK(!agp_parse_winlist(b, 12 + 16 * (AGP_WIN_MAX + 1), &l), "65 windows refused");
+    CHECK(!agp_parse_winlist(b, 11, &l), "short body refused");
+    {   /* put and parse back, 64 windows */
+        static AgpWinList w, back;
+        memset(&w, 0, sizeof w);
+        w.seq = 9; w.sw = 1920; w.sh = 1080; w.n = AGP_WIN_MAX;
+        for (uint32_t i = 0; i < w.n; i++) { w.r[i].x = (int32_t)i * 10; w.r[i].y = (int32_t)i; w.r[i].w = 100; w.r[i].h = 50; }
+        uint32_t k = agp_put_winlist(b, sizeof b, &w);
+        CHECK(k == AGP_WINLIST_MAX && agp_parse_winlist(b, k, &back) && back.n == AGP_WIN_MAX && back.r[63].x == 630, "64 windows round trip");
+        CHECK(!agp_put_winlist(b, k - 1, &w), "put: too small a buffer");
+    }
+
+    /* ui_seamless.h */
+    CHECK(ui_seam_refuse(0, 0, 0, 0, 0, 0) && ui_seam_refuse(1, 0, 1, 1, 800, 600) && ui_seam_refuse(1, 1, 0, 1, 800, 600) &&
+          ui_seam_refuse(1, 1, 1, 0, 800, 600) && ui_seam_refuse(1, 1, 1, 1, 0, 0) && !ui_seam_refuse(1, 1, 1, 1, 800, 600),
+          "seamless refused without the agent, a connected one, one that can, a tablet or a picture");
+    {
+        static AgpWinList w;
+        static UiSeam a, c;
+        memset(&w, 0, sizeof w);
+        w.n = 2; w.sw = 2560; w.sh = 1440;
+        w.r[0] = (AgpRect){ 100, 100, 400, 300 }; w.r[1] = (AgpRect){ 1800, 1000, 700, 400 };
+        ui_seam_fit(&w, 1920, 1080, &a);
+        CHECK(a.n == 2 && a.r[1].x == 1800 && a.r[1].w == 120 && a.r[1].h == 80, "clipped to the monitor (%d %d %d)", a.n, a.r[1].w, a.r[1].h);
+        ui_seam_fit(&w, 1920, 1080, &c);
+        CHECK(a.hash == c.hash, "the same list: the same hash");
+        w.r[0].x = 101;
+        ui_seam_fit(&w, 1920, 1080, &c);
+        CHECK(a.hash != c.hash, "a window moved: another hash");
+        w.r[1].x = 1920;
+        ui_seam_fit(&w, 1920, 1080, &c);
+        CHECK(c.n == 1, "a window wholly past the monitor: left out");
+        ui_seam_fit(NULL, 1920, 1080, &c);
+        CHECK(c.n == 0, "no list: no rectangles");
+    }
+
+    /* the host agent: lists only while watching */
+    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    handshake();
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    uint32_t gen = 0;
+    CHECK(!agent_win_able() && agent_win_watch(1) == AGENT_R_OLD, "an agent without caps 256: too old");
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP | AGP_CAP_WINDOWS);
+    CHECK(agent_win_able(), "caps 256: able");
+    n = wl_body(b, 1, 800, 600, 1, r3);
+    msg_write(AGP_WIN_LIST, b, n);
+    pump(1);
+    CHECK(agent_win_list(&l, &gen) == 0 && agent_connected(), "a list before watching: dropped, the session goes on");
+    gm_clear();
+    CHECK(agent_win_watch(1) == AGENT_R_OK, "watch");
+    pump(1);
+    GMsg *m = gm_find(AGP_WIN_WATCH);
+    CHECK(m && m->len == 4 && agp_g32(m->b) == 1, "WIN_WATCH 1 to the guest");
+    msg_write(AGP_WIN_LIST, b, n);
+    pump(1);
+    CHECK(agent_win_list(&l, &gen) == 1 && l.n == 1 && l.r[0].w == 300, "the list taken");
+    CHECK(agent_win_list(&l, &gen) == 0, "nothing new after that");
+    for (int i = 0; i < 200; i++) { agp_p32(b, (uint32_t)i); msg_write(AGP_WIN_LIST, b, n); }
+    pump(2);
+    CHECK(agent_win_list(&l, &gen) == 1 && l.seq == 199, "a flood: only the latest kept");
+    /* reconnect: watched again */
+    ctl_send(1, 6, 0, 8);
+    CHECK(agent_win_list(&l, &gen) == -1, "the agent went away: the list is gone");
+    ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    gm_clear();
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_WINDOWS);
+    m = gm_find(AGP_WIN_WATCH);
+    CHECK(m && agp_g32(m->b) == 1, "a new session is asked again while watching");
+    /* a malformed list breaks the session */
+    msg_write(AGP_WIN_LIST, b, n - 3);
+    pump(1);
+    CHECK(!agent_connected(), "a malformed WIN_LIST ends the session");
+    ctl_send(1, 6, 0, 8); ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_WINDOWS);
+    gm_clear();
+    CHECK(agent_win_watch(0) == AGENT_R_OK, "stop watching");
+    pump(1);
+    m = gm_find(AGP_WIN_WATCH);
+    CHECK(m && agp_g32(m->b) == 0, "WIN_WATCH 0 to the guest");
+    msg_write(AGP_WIN_LIST, b, n);
+    pump(1);
+    agent_win_list(&l, &gen);
+    CHECK(agent_win_list(&l, &gen) == 0, "lists after stopping: dropped");
+    msg_write(AGP_WIN_WATCH, "\1\0\0\0", 4);
+    pump(1);
+    CHECK(agent_connected(), "WIN_WATCH from the guest ignored");
+    mw(0x14, 1, 0);
+}
+
 int main(void)
 {
     ram_size = 64u << 20; ram_high = 0;
@@ -1213,6 +1345,7 @@ int main(void)
     fprintf(stderr, "-- requests\n"); test_requests();
     fprintf(stderr, "-- proto 3\n"); test_proto3();
     fprintf(stderr, "-- drop\n"); test_drop();
+    fprintf(stderr, "-- seamless\n"); test_seamless();
     gm_clear();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

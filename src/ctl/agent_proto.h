@@ -49,7 +49,11 @@ enum {
      * `drop`), sent only to a guest whose HELLO names AGP_CAP_DROP. The
      * files themselves are FILE_START..FILE_END as before; no answer. */
     AGP_DROP_BEGIN = 13,  /* host: u32 batch, u32 files (1..AGP_DROP_FILES_MAX) */
-    AGP_DROP_END = 14     /* host: u32 batch, u32 files received well (<= the batch's files) */
+    AGP_DROP_END = 14,    /* host: u32 batch, u32 files received well (<= the batch's files) */
+    /* protocol 3, seamless mode (docs/SEAMLESS_DESIGN.md): the guest's
+     * top-level windows as rectangles, only while the host watches */
+    AGP_WIN_WATCH = 15,   /* host: u32 on (0 or 1); only to a guest naming AGP_CAP_WINDOWS */
+    AGP_WIN_LIST = 16     /* guest: u32 seq, u16 screen w, u16 screen h, u16 count, u16 0, count x AgpRect */
 };
 #define AGP_DROP_FILES_MAX       4096u
 /* HELLO flags: the host asks the guest to send its HELLO (again), as at
@@ -69,6 +73,8 @@ enum {
 /* protocol 3 (guest): takes DROP_BEGIN/DROP_END (shows the folder once a
  * batch is in) */
 #define AGP_CAP_DROP             128u
+/* protocol 3 (guest): reports its windows for seamless mode */
+#define AGP_CAP_WINDOWS          256u
 /* AGP_POWER actions */
 #define AGP_POWER_OFF            1u
 #define AGP_POWER_REBOOT         2u
@@ -146,6 +152,22 @@ size_t agp_name_defuse(char *name, size_t cap);
 /* "stem (k).ext" for name "stem.ext" (k 1-99), into out (cap bytes).
  * 0 = does not fit. */
 size_t agp_name_variant(const char *name, int k, char *out, size_t cap);
+
+/* ------------------------------------------------------------ the guest's windows (seamless)
+ * WIN_LIST's body: u32 seq, u16 screen width, u16 screen height (1..
+ * AGP_WIN_SCREEN_MAX), u16 count (<= AGP_WIN_MAX), u16 0, then count
+ * rectangles of 16 bytes: i32 x, i32 y, u32 width, u32 height, guest
+ * screen pixels. The parser clips each to the screen and drops empty
+ * ones, so out holds only rectangles inside 0..w x 0..h. */
+#define AGP_WIN_MAX          64u
+#define AGP_WIN_SCREEN_MAX   16384u
+#define AGP_WINLIST_MAX      (12u + 16u * AGP_WIN_MAX)
+typedef struct { int32_t x, y; uint32_t w, h; } AgpRect;
+typedef struct { uint32_t seq; uint16_t sw, sh; uint32_t n; AgpRect r[AGP_WIN_MAX]; } AgpWinList;
+/* 1 = well formed (out filled, clipped); 0 = refused as a whole. */
+int agp_parse_winlist(const uint8_t *b, uint32_t n, AgpWinList *out);
+/* The body for l (counts to AGP_WIN_MAX): its length, 0 = cap too small. */
+uint32_t agp_put_winlist(uint8_t *out, uint32_t cap, const AgpWinList *l);
 
 /* ------------------------------------------------------------ the guest's interfaces
  * AGP_INFO's body: u32 id, u8 count (<= AGP_IFS), then per interface
