@@ -49,11 +49,28 @@
  *              disk's top; a crash: repair merges C again (the same result).
  *           3. commit: the disk and B leave the list (B is the disk's own
  *              file again, writable), pending = cleanup; then as restore's 3.
+ *  combine  (0.7: every snapshot goes, each disk becomes one image holding
+ *           its current state, at the path vm.cfg names)
+ *           1. pending = combine 1; for each disk a new image next to its
+ *              base (BASE.vslop-combine: one drive, so the switch is a
+ *              rename) gets what the chain reads as now (vdi_combine()),
+ *              flushed. A refusal or a crash here: the new files are
+ *              deleted, nothing else has changed (repair: the same).
+ *           2. pending = combine 2 (a raw base's time and hash are no longer
+ *              checked); each new image is renamed over its base
+ *              (DsnapHost.replace). A VDI base's replacement keeps its UUID
+ *              and modification UUID, a raw one is the same size, so the
+ *              images above it still fit it - and read as before, since
+ *              the new base holds what showed through them. From here
+ *              repair goes forward: the new images left are renamed.
+ *           3. commit: no snapshots, each disk's base current, every other
+ *              image "drop" (pending = cleanup); then as restore's 3 (the
+ *              state files go too, and the list itself).
  *  repair   finishes what the list says was interrupted: a "delete N" is
  *           done again from step 2 (merging again gives the same result),
- *           a "merge-disk B" from its step 2,
- *           headers are pointed at their listed parents, "drop" files are
- *           deleted.
+ *           a "merge-disk B" from its step 2, a "combine 1" undone, a
+ *           "combine 2" finished, headers are pointed at their listed
+ *           parents, "drop" files are deleted.
  * The next operation repairs first; a VM starts in any of these states.
  *
  * Only files in the VM's Snapshots folder named {UUID}.vdi whose header
@@ -417,6 +434,47 @@ static int ds_space(const char *path, uint64_t need, const char *what)
     return 1;
 }
 
+/* Progress of a merge or a combine (0.7): "\rMerging: 1.2 GB of 3.4 GB
+ * (35%)" on stderr, in -compact's style, a line only when its text changes,
+ * a new line at the end; nothing when there is nothing to read. The bytes
+ * are the source images' data blocks read so far (VdiProg), so it ends at
+ * 100%. The manager reads the text between the carriage returns for its
+ * progress bar (manager_snap_win.h). */
+typedef struct { VdiProg p; char last[96]; int shown; } DsProg;
+static void ds_size_text(char *o, size_t n, uint64_t v, int gb)
+{
+    if (gb) snprintf(o, n, "%llu.%llu GB", (unsigned long long)(v >> 30), (unsigned long long)(((v & ((1ull << 30) - 1)) * 10) >> 30));
+    else snprintf(o, n, "%llu MB", (unsigned long long)(v >> 20));
+}
+static void ds_prog_show(VdiProg *p)
+{
+    DsProg *g = (DsProg *)p;   /* p is its first member */
+    if (!p->total) return;
+    uint64_t done = p->done < p->total ? p->done : p->total;
+    char a[32], b[32], t[96];
+    int gb = p->total >= (1ull << 30);
+    ds_size_text(a, sizeof a, done, gb);
+    ds_size_text(b, sizeof b, p->total, gb);
+    snprintf(t, sizeof t, "Merging: %s of %s (%d%%)", a, b, (int)(done * 100 / p->total));
+    if (!strcmp(t, g->last)) return;
+    memcpy(g->last, t, sizeof t);
+    fprintf(stderr, "\r%s", t);
+    fflush(stderr);
+    g->shown = 1;
+}
+static void ds_prog_start(DsProg *g, uint64_t total)
+{
+    memset(g, 0, sizeof *g);
+    g->p.total = total;
+    g->p.show = ds_prog_show;
+    ds_prog_show(&g->p);
+}
+static void ds_prog_end(DsProg *g)
+{
+    if (g->shown) { fputc('\n', stderr); fflush(stderr); }
+    g->shown = 0;
+}
+
 /* A new differencing image on top of image `parent` for disk d, listed as
  * "drop" until the caller commits. Returns its id (0: refused). */
 static int ds_add_overlay(DsVm *vm, int parent)
@@ -482,6 +540,9 @@ static int ds_aside_allowed(const DsVm *vm, int a)
     for (int k = 0; k < n; k++) if (!dsnap_image_allowed(vm->folder, dsnap_image(&vm->t, ids[k]))) return 0;
     return n > 0;
 }
+static void ds_combine_drop_tmp(DsVm *vm);
+static int ds_combine_switch(DsVm *vm);
+static int ds_combine_commit(DsVm *vm);
 
 /* Point every differencing image's header at the parent the list gives
  * (after a delete, C's children still name C until this). */
@@ -620,6 +681,12 @@ static int ds_repair(DsVm *vm, int say)
             int ids[DSNAP_MAX_DEPTH + 2], n = ds_aside_chain(&vm->t, a, ids);
             if (n && ids[n - 1] == id) return ds_merge_aside(vm, a, 1);
         }
+    if (!strcmp(vm->t.pending, "combine 1")) {   /* before the switch: undone */
+        ds_combine_drop_tmp(vm);
+        return ds_finish(vm);
+    }
+    if (!strcmp(vm->t.pending, "combine 2"))     /* switching: finished */
+        return ds_combine_switch(vm) && ds_combine_commit(vm);
     return ds_finish(vm);
 }
 
@@ -952,17 +1019,20 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
     }
     if (!ds_lock(vm)) return 0;
     if (nch) {
-        /* room first: each merge may grow its parent */
+        /* room first: each merge may grow its parent; and what the merges read */
+        uint64_t total = 0;
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
             HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
             char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
-            uint64_t need = 0;
+            uint64_t need = 0, data = 0;
             if (!pi) ok = 0, ownc = 1;
             else if (!ownc && !host_open(&hc, pc, 0, &ro)) ok = ds_fail("snapshot: cannot open %s%s", pc, host_open_why(ro)), ownc = 1;
             else if (!(openi = host_open(&hi, pi, 0, &ro))) ok = ds_fail("snapshot: cannot open %s%s", pi, host_open_why(ro));
             else if (!vdi_merge_need(hc, hi, I->raw, &need, err, sizeof err)) ok = ds_fail("snapshot: %s into %s: %s", pc, pi, err);
+            else if (!vdi_data_bytes(hc, &data, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", pc, err);
+            total += data;
             if (openi) host_close(hi);
             if (!ownc) host_close(hc);
             if (ok) ok = ds_space(pi, need, "merging the snapshot's changes");
@@ -979,6 +1049,8 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         }
         if (!ds_save(vm)) return 0;
         /* 2: merge each C into its I */
+        DsProg pg;
+        ds_prog_start(&pg, total);
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
             HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
@@ -991,7 +1063,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
                 openi = host_open(&hi, pi, 1, &ro);
                 if (!openi || ro) ok = ds_fail("snapshot: cannot open %s for writing%s", pi, host_open_why(ro));
             }
-            if (ok && !vdi_merge(hc, hi, I->raw, err, sizeof err))
+            if (ok && !vdi_merge(hc, hi, I->raw, &pg.p, err, sizeof err))
                 ok = ds_fail("snapshot: merging %s into %s: %s\n  Nothing is lost: the VM still starts as before; repair tries again", pc, pi, err);
             if (ok && I->raw) {   /* the merge changed it: refresh its identity (format 2) before the commit */
                 I->size = host_size(hi);
@@ -1003,8 +1075,9 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
             if (!ownc) host_close(hc);
             if (ok && I->raw && dsnap_host->stamp) dsnap_host->stamp(pi, &I->mtime);
             free(pc); free(pi);
-            if (!ok) return 0;
+            if (!ok) { ds_prog_end(&pg); return 0; }
         }
+        ds_prog_end(&pg);
         /* 3: commit - I takes C's place */
         for (int d = 0; d < t->ndisk; d++) {
             int c = child[d], i = img[d];
@@ -1179,7 +1252,7 @@ static int ds_merge_aside(DsVm *vm, int a, int resume)
             openb = host_open(&hb, pb, 1, &ro);
             if (!openb || ro) ok = ds_fail("snapshot: cannot open %s for writing%s", pb, host_open_why(ro));
         }
-        if (ok && !vdi_merge(hc, hb, B->raw, err, sizeof err))
+        if (ok && !vdi_merge(hc, hb, B->raw, NULL, err, sizeof err))
             ok = ds_fail("snapshot: merging %s into %s: %s\n  Nothing is lost: vslop -snapshot VM repair goes on with it", pc, pb, err);
         if (openb) host_close(hb);
         if (openc) host_close(hc);
@@ -1264,6 +1337,266 @@ static int ds_detach(DsVm *vm, const char *arg, const char *mode)
     return ok && ds_merge_aside(vm, a, 0);
 }
 
+/* ------------------------------------------------------------ combine */
+#define DS_COMBINE_TMP ".vslop-combine"   /* BASE + this: the new image, next to its base */
+
+/* disk d's chain, current image first, down to its base: the count (at
+ * most VDI_CHAIN_MAX), 0 = not a chain (the list checked it: never) */
+static int ds_chain(const DsTree *t, int d, int *ids)
+{
+    int n = 0;
+    for (const DsImage *im = dsnap_image(t, t->top[d]); im; im = im->parent ? dsnap_image(t, im->parent) : NULL) {
+        if (n >= VDI_CHAIN_MAX) return 0;
+        ids[n++] = im->id;
+        if (!im->parent) return n;
+    }
+    return 0;
+}
+static const DsImage *ds_base(const DsTree *t, int d)
+{
+    int ids[VDI_CHAIN_MAX], n = ds_chain(t, d, ids);
+    return n ? dsnap_image(t, ids[n - 1]) : NULL;
+}
+/* the base's path and its new image's (malloc'ed both) */
+static int ds_combine_paths(const DsVm *vm, int d, char **base, char **tmp)
+{
+    const DsImage *b = ds_base(&vm->t, d);
+    *tmp = NULL;
+    if (!b) { *base = NULL; return ds_fail("snapshot: disk %s has no base image in %s", vm->t.disk[d], DSNAP_FILE); }
+    if (!(*base = ds_path(vm, b->path))) return 0;
+    size_t n = strlen(*base) + sizeof DS_COMBINE_TMP;
+    if (!(*tmp = (char *)malloc(n))) { free(*base); *base = NULL; return ds_fail("out of memory"); }
+    snprintf(*tmp, n, "%s%s", *base, DS_COMBINE_TMP);
+    return 1;
+}
+static void ds_combine_drop_tmp(DsVm *vm)
+{
+    for (int d = 0; d < vm->t.ndisk; d++) {
+        char *base, *tmp;
+        if (!ds_combine_paths(vm, d, &base, &tmp)) continue;
+        if (host_path_exists(tmp) && !dsnap_host->remove(tmp)) SAY("note: could not delete %s (not used; delete it by hand)\n", tmp);
+        free(base); free(tmp);
+    }
+}
+
+/* A raw base is the file the snapshots froze: its size, and its content
+ * hash (format 2; the modification time is the fast path) or time (format
+ * 1), as a VM start checks it (disk_vdi.c vdi_raw_chk()). */
+static int ds_raw_unchanged(const DsVm *vm, const DsImage *im, HostFile h)
+{
+    char *p = ds_path(vm, im->path);
+    if (!p) return 0;
+    uint64_t sz = host_size(h), mt = 0;
+    int ok = 1, stamped = dsnap_host->stamp && dsnap_host->stamp(p, &mt);
+    if (im->size && sz != im->size)
+        ok = ds_fail("snapshot: the base image %s has changed size since the snapshots were taken; vslop does not combine it", p);
+    else if (im->have_hash && !(im->mtime && stamped && mt == im->mtime)) {
+        uint8_t got[DSNAP_HASH_LEN];
+        if (!dsnap_hash_file(h, sz, got)) ok = ds_fail("snapshot: the base image %s cannot be read", p);
+        else if (memcmp(got, im->hash, DSNAP_HASH_LEN))
+            ok = ds_fail("snapshot: the base image %s has been changed since the snapshots were taken; vslop does not combine it", p);
+    } else if (!im->have_hash && im->mtime && stamped && mt != im->mtime)
+        ok = ds_fail("snapshot: the base image %s has been written since the snapshots were taken; vslop does not combine it", p);
+    free(p);
+    return ok;
+}
+/* Open disk d's chain for reading (the current image through its lock),
+ * each image checked against the list: its UUID, its parent's UUID and
+ * modification UUID in its header, a raw base unchanged. *nl images in l;
+ * ds_chain_close() closes what this opened. */
+typedef struct { VdiLayer l[VDI_CHAIN_MAX]; int own[VDI_CHAIN_MAX]; int n; } DsChain;
+static void ds_chain_close(DsChain *c)
+{
+    for (int k = 0; k < c->n; k++) if (c->own[k]) host_close(c->l[k].h);
+    c->n = 0;
+}
+static int ds_chain_open(const DsVm *vm, int d, DsChain *c)
+{
+    int ids[VDI_CHAIN_MAX], n = ds_chain(&vm->t, d, ids), ok = 1;
+    uint8_t want[16], wmod[16];   /* what the image above records of its parent */
+    memset(c, 0, sizeof *c);
+    if (!n) return ds_fail("snapshot: disk %s: its chain in %s is broken", vm->t.disk[d], DSNAP_FILE);
+    for (int k = 0; ok && k < n; k++) {
+        const DsImage *im = dsnap_image(&vm->t, ids[k]);
+        char *p = ds_path(vm, im->path);
+        HostFile h;
+        int ro = 0, own = !ds_locked(vm, im->id, &h), wz = 1;
+        for (int i = 0; i < 16; i++) wz &= !wmod[i];
+        if (!p) return ds_chain_close(c), 0;
+        if (own && !host_open(&h, p, 0, &ro)) { ok = ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro)); free(p); break; }
+        c->l[k].h = h; c->l[k].raw = im->raw; c->own[k] = own; c->n = k + 1;
+        if (im->raw) {
+            if (k != n - 1) ok = ds_fail("snapshot: %s: a raw image above the base", p);
+            else if (k && (memcmp(want, im->uuid, 16) || memcmp(wmod, im->uuid, 16)))
+                ok = ds_fail("snapshot: the image above %s does not build on it", p);
+            else ok = ds_raw_unchanged(vm, im, h);
+        } else {
+            VdiHdr hd;
+            const char *why = NULL;
+            if (!vdi_header(h, &hd, &why) || why) ok = ds_fail("snapshot: %s: %s", p, why ? why : "not a VDI image");
+            else if (memcmp(hd.uuid, im->uuid, 16)) ok = ds_fail("snapshot: %s is not the image %s lists (its UUID differs)", p, DSNAP_FILE);
+            else if (k && (memcmp(want, hd.uuid, 16) || (!wz && memcmp(wmod, hd.modify, 16))))
+                ok = ds_fail("snapshot: the image above %s does not build on it (run repair)", p);
+            else if (k < n - 1 && hd.type != 4) ok = ds_fail("snapshot: %s is not a differencing image, but has a parent", p);
+            memcpy(want, hd.link, 16); memcpy(wmod, hd.pmodify, 16);
+        }
+        free(p);
+    }
+    if (!ok) ds_chain_close(c);
+    return ok;
+}
+
+/* What a combine deletes, on stdout (names from the list: filtered). */
+static void ds_combine_list(const DsVm *vm)
+{
+    const DsTree *t = &vm->t;
+    printf("combine: each disk becomes one image holding its current state; %s %d snapshot%s %s deleted:\n",
+           t->nsnap == 1 ? "this" : "these", t->nsnap, t->nsnap == 1 ? "" : "s", t->nsnap == 1 ? "is" : "are");
+    for (int i = 0; i < t->nsnap; i++) {
+        const DsSnap *s = &t->snap[i];
+        printf("  #%d ", s->id);
+        ds_say(s->name);
+        printf(" (");
+        ds_say(s->time ? s->time : "?");
+        printf(")%s\n", s->state ? ", with its saved running state" : "");
+    }
+    for (int d = 0; d < t->ndisk; d++) {
+        const DsImage *b = ds_base(t, d);
+        printf("  disk %s becomes one %s image\n", t->disk[d], b && !b->raw ? "VDI" : "raw");
+    }
+    printf("  the snapshots' images and saved running states in %s/ are deleted\n", DSNAP_DIR);
+}
+
+/* 1-3 of the combine (the top of the file); yes: the owner said so (-yes),
+ * else only the list and a refusal */
+static int ds_combine(DsVm *vm, int yes)
+{
+    DsTree *t = &vm->t;
+    if (!vm->have) return ds_fail("snapshot: the VM has no snapshots; each disk is one image already");
+    if (!ds_disks_match(vm)) return 0;
+    for (int i = 0; i < t->nsnap; i++)
+        if (t->snap[i].linked)
+            return ds_fail("snapshot: this VM is a linked clone: its disks build on another VM's snapshot \"%s\", which vslop never\n"
+                           "  changes; it cannot be combined (vslop clone makes a full copy without it)", t->snap[i].name);
+    {
+        static DsLink L[DSNAP_LINKS_MAX];
+        char err[300];
+        int n = dsnap_links(vm->folder, L, DSNAP_LINKS_MAX, 0, err, sizeof err);
+        if (n < 0) return ds_fail("snapshot: %s; while it cannot be read, vslop changes no snapshot a linked clone may need", err);
+        for (int k = 0; k < n; k++)
+            if (dsnap_snap(t, L[k].snap))
+                return ds_fail("snapshot: the linked clone \"%s\" is built on snapshot \"%s\"; combining is refused while it exists.\n"
+                               "  Delete that VM first (or clone it again as a full copy)", L[k].name, dsnap_snap(t, L[k].snap)->name);
+    }
+    ds_combine_list(vm);
+    if (!yes) return ds_fail("snapshot: nothing has changed; add -yes to combine (vslop -snapshot VM combine -yes)");
+    if (!ds_lock(vm)) return 0;
+    /* what each disk reads, and the room for its new image on its base's drive */
+    uint64_t total = 0, size[DSNAP_MAX_DISKS];
+    for (int d = 0; d < t->ndisk; d++) {
+        DsChain c;
+        char *base = NULL, *tmp = NULL, err[400];
+        uint64_t bytes = 0;
+        int ok = ds_combine_paths(vm, d, &base, &tmp) && ds_chain_open(vm, d, &c);
+        if (ok) {
+            if (!vdi_chain_need(c.l, c.n, &bytes, &size[d], err, sizeof err)) ok = ds_fail("snapshot: disk %s: %s", t->disk[d], err);
+            ds_chain_close(&c);
+        }
+        if (ok) ok = ds_space(base, bytes + (size[d] / VDI_DIFF_BLOCK + 1) * 4 + 4096, "combining the disk");
+        total += bytes;
+        free(base); free(tmp);
+        if (!ok) return 0;
+    }
+    /* 1: the new images */
+    if (!ds_set_pending(t, "combine 1") || !ds_save(vm)) return 0;
+    DsProg pg;
+    ds_prog_start(&pg, total);
+    int ok = 1;
+    for (int d = 0; ok && d < t->ndisk; d++) {
+        const DsImage *b = ds_base(t, d);
+        char *base = NULL, *tmp = NULL, err[400];
+        DsChain c;
+        HostFile o = 0;   /* (MSVC C4703: set by host_open when opened) */
+        int ro = 0, opened = 0;
+        uint8_t u[16], m[16];
+        ok = ds_combine_paths(vm, d, &base, &tmp);
+        if (ok && host_path_exists(tmp) && !dsnap_host->remove(tmp)) ok = ds_fail("snapshot: cannot delete %s (left by an earlier combine)", tmp);
+        if (ok && b->raw) {
+            if (!host_save_file(tmp, "", 0)) ok = ds_fail("snapshot: cannot create %s", tmp);
+        } else if (ok) {
+            if (!ds_ids_of(vm, b, u, m)) ok = 0;
+            else if (!vdi_create_dynamic_ids(tmp, size[d], u, m, err, sizeof err)) ok = ds_fail("snapshot: %s", err);
+        }
+        if (ok && (!(opened = host_open(&o, tmp, 1, &ro)) || ro)) ok = ds_fail("snapshot: cannot open %s for writing", tmp);
+        if (ok && ds_chain_open(vm, d, &c)) {
+            if (!vdi_combine(c.l, c.n, o, !b->raw, &pg.p, err, sizeof err)) ok = ds_fail("snapshot: combining disk %s: %s", t->disk[d], err);
+            ds_chain_close(&c);
+        } else ok = 0;
+        if (opened) host_close(o);
+        free(base); free(tmp);
+    }
+    ds_prog_end(&pg);
+    if (!ok) {   /* undone: the new files go, the list as before */
+        char why[sizeof ds_err];
+        snprintf(why, sizeof why, "%s", ds_err);
+        ds_combine_drop_tmp(vm);
+        if (!ds_set_pending(t, NULL) || !ds_save(vm)) SAY("note: undoing it: %s (vslop -snapshot VM repair finishes it)\n", ds_err);
+        return ds_fail("%s\n  Nothing has changed: the VM and its snapshots are as before", why);
+    }
+    /* 2: the switch */
+    for (int d = 0; d < t->ndisk; d++) {
+        DsImage *b = dsnap_image(t, ds_base(t, d)->id);
+        if (b->raw) { b->mtime = 0; b->size = 0; b->have_hash = 0; }   /* about to change */
+    }
+    if (!ds_set_pending(t, "combine 2") || !ds_save(vm)) {
+        char why[sizeof ds_err];
+        snprintf(why, sizeof why, "%s", ds_err);
+        ds_combine_drop_tmp(vm);
+        return ds_fail("%s", why);
+    }
+    if (!ds_combine_switch(vm) || !ds_combine_commit(vm)) return 0;
+    printf("combined: each disk is one image with its current state; the snapshots are deleted\n");
+    return 1;
+}
+/* 2: each new image left renamed over its base (none left: switched) */
+static int ds_combine_switch(DsVm *vm)
+{
+    if (!dsnap_host->replace) return ds_fail("snapshot: this build cannot replace files; the combine is not finished");
+    for (int d = 0; d < vm->t.ndisk; d++) {
+        char *base, *tmp;
+        if (!ds_combine_paths(vm, d, &base, &tmp)) return 0;
+        int ok = !host_path_exists(tmp) || dsnap_host->replace(tmp, base) ||
+                 ds_fail("snapshot: cannot put %s in the place of %s; the VM still starts with its current state,\n"
+                         "  and vslop -snapshot VM repair finishes the combine", tmp, base);
+        free(base); free(tmp);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+/* 3: the commit, and the files the list no longer needs */
+static int ds_combine_commit(DsVm *vm)
+{
+    DsTree *t = &vm->t;
+    int base[DSNAP_MAX_DISKS];
+    for (int d = 0; d < t->ndisk; d++) {
+        const DsImage *b = ds_base(t, d);
+        if (!b) return ds_fail("snapshot: disk %s has no base image in %s", t->disk[d], DSNAP_FILE);
+        base[d] = b->id;
+    }
+    for (int i = 0; i < t->nimg; i++) {
+        int keep = 0;
+        for (int d = 0; d < t->ndisk; d++) keep |= t->img[i].id == base[d];
+        if (!keep) { t->img[i].drop = 1; t->img[i].parent = 0; }
+    }
+    for (int d = 0; d < t->ndisk; d++) t->top[d] = base[d];
+    for (int i = 0; i < t->nsnap; i++) { free(t->snap[i].name); free(t->snap[i].time); free(t->snap[i].note); free(t->snap[i].state); }
+    t->nsnap = 0;
+    t->current = 0;
+    if (!ds_set_pending(t, "cleanup") || !ds_save(vm)) return 0;
+    ds_unlock(vm);
+    return ds_finish(vm);
+}
+
 /* ------------------------------------------------------------ list */
 /* Names, notes and times come from snapshots.cfg - untrusted like guest
  * output: print them through the terminal filter (SEC-010, AUD-18). */
@@ -1339,9 +1672,12 @@ static int ds_command(DsVm *vm, int argc, char **argv)
         return ds_detach(vm, argv[2], argv[3]);
     }
     if (!ds_need_host() || !ds_vm_confine(vm)) return 0;
-    if (strcmp(cmd, "repair") && strcmp(cmd, "take") && strcmp(cmd, "restore") && strcmp(cmd, "delete") && !detach)
+    int combine = !strcmp(cmd, "combine"), yes = combine && argc > 2 && !strcmp(argv[2], "-yes");
+    if (strcmp(cmd, "repair") && strcmp(cmd, "take") && strcmp(cmd, "restore") && strcmp(cmd, "delete") && !combine && !detach)
         return ds_fail("snapshot: unknown command \"%s\"", cmd);
-    if (strcmp(cmd, "repair") && argc < 3) return ds_fail("snapshot: %s needs a snapshot's name", cmd);
+    if (combine && argc > 2 + yes) return ds_fail("snapshot: combine takes only -yes, not \"%s\"", argv[2 + yes]);
+    if (combine && !yes) return ds_combine(vm, 0);   /* the list and a refusal: nothing is changed, not even repaired */
+    if (strcmp(cmd, "repair") && !combine && argc < 3) return ds_fail("snapshot: %s needs a snapshot's name", cmd);
     if (vm->have && vm->t.pending) {   /* an interrupted operation first */
         if (!ds_lock(vm) || !ds_repair(vm, 0)) return 0;
         ds_unlock(vm);
@@ -1352,6 +1688,7 @@ static int ds_command(DsVm *vm, int argc, char **argv)
         return 1;
     }
     if (detach) return ds_detach(vm, argv[2], argv[3]);
+    if (combine) return ds_combine(vm, 1);
     if (!strcmp(cmd, "take")) {
         char *note = NULL;
         if (argc > 4 && !strcmp(argv[3], "-note") && !(note = ds_note(argv[4]))) return 0;
@@ -1489,6 +1826,8 @@ int dsnap_main(int argc, char **argv)
                 "       vslop -snapshot VM take NAME [-note TEXT]     (\\n in TEXT: a new line)\n"
                 "       vslop -snapshot VM restore NAME [-keep NAME2] (-keep: take NAME2 of the current state first)\n"
                 "       vslop -snapshot VM delete NAME\n"
+                "       vslop -snapshot VM combine [-yes]   (every snapshot deleted, each disk one image with its\n"
+                "                                          current state; without -yes it lists them and stops)\n"
                 "       vslop -snapshot VM repair\n"
                 "       vslop -snapshot VM detach-disk DISK merge|keep  (a disk taken out of vm.cfg: its snapshots\n"
                 "                                        merged into it, or kept set aside; DISK: number or path)\n"

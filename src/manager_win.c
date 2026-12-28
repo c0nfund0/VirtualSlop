@@ -1348,7 +1348,14 @@ static DWORD WINAPI rc_limit(LPVOID h)
 /* Cancel for a command run off the UI thread (manager_job_win.h): the
  * child is stopped at once, before or after it started; proc is the
  * running child, both under cs */
-typedef struct { CRITICAL_SECTION cs; HANDLE proc; int cancel; } RcCancel;
+/* line (may be NULL): each line of the child's output as it comes, with a
+ * progress line - text a carriage return ends without a line feed, as in
+ * "\rMerging: 1 GB of 3 GB (33%)" - given to it and not kept in out (only
+ * the last one, which a line feed ends, stays); on the reading thread */
+typedef struct {
+    CRITICAL_SECTION cs; HANDLE proc; int cancel;
+    void (*line)(void *ctx, const char *s, size_t n); void *line_ctx;
+} RcCancel;
 static void rc_cancel(RcCancel *c)
 {
     EnterCriticalSection(&c->cs);
@@ -1390,12 +1397,23 @@ static long rc_run(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn, RcC
             !(lim = CreateThread(NULL, 0, rc_limit, dup, 0, NULL)))
             CloseHandle(dup);
     }
-    size_t o = 0;
+    size_t o = 0, ls = 0;   /* ls: where the line being read starts in out */
+    int cr = 0;             /* a '\r' was the last byte: a line end when '\n' follows */
+    void (*line)(void *, const char *, size_t) = c ? c->line : NULL;
     for (;;) {
         char b[512];
         DWORD n = 0;
         if (!ReadFile(rd, b, sizeof b, &n, NULL) || !n) break;
-        for (DWORD i = 0; i < n && o + 1 < outn; i++) if (b[i] != '\r') out[o++] = b[i];
+        for (DWORD i = 0; i < n; i++) {
+            if (cr && b[i] != '\n' && line) {   /* "\rtext\r...": text was a progress line */
+                if (o > ls) line(c->line_ctx, out + ls, o - ls);
+                o = ls;
+            }
+            cr = b[i] == '\r';
+            if (cr) continue;
+            if (o + 1 < outn) out[o++] = b[i];
+            if (b[i] == '\n') { if (line && o > ls) line(c->line_ctx, out + ls, o - ls); ls = o; }
+        }
         out[o] = 0;
     }
     CloseHandle(rd);
@@ -1423,7 +1441,6 @@ static long rc_run(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn, RcC
     return (long)code;
 }
 static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn) { return rc_run(exe, cmd, out, outn, NULL); }
-static long run_capture(wchar_t *cmd, char *out, size_t outn) { return run_capture_exe(g_vslop, cmd, out, outn); }
 #include "manager_job_win.h"   /* the same off the UI thread, with a progress window and Cancel (0.6.1) */
 
 /* 1 = the drive that holds path (a file or folder; the nearest folder that
@@ -5906,6 +5923,55 @@ static int selftest(const wchar_t *libarg)
                 g_run[fs].dir[0] = 0;
             }
             DestroyWindow(sd);
+        }
+        /* Combine (0.7): the question lists every snapshot it deletes, vslop
+         * combines with -yes, its progress lines make the bar determinate and
+         * reach 100% without going back; the disk keeps its contents */
+        if (g_sn_vslop[0]) {
+            wchar_t cdir[WPATH];
+            join_w(cdir, lib, L"Combine VM");
+            CreateDirectoryW(cdir, NULL);
+            static const char ccfg[] = "format = 2\nname = Combine VM\ndisk = disk.img,bus=ahci\n";
+            join_w(f, cdir, L"vm.cfg"); write_file_w(f, ccfg, sizeof ccfg - 1);
+            static char cimg[3 << 20];
+            for (size_t q = 0; q < sizeof cimg; q++) cimg[q] = (char)(q * 13 + q / 512);
+            join_w(f, cdir, L"disk.img"); write_file_w(f, cimg, sizeof cimg);
+            list_refresh(NULL);
+            int kc = find_vm("Combine VM");
+            HWND cd = kc >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), mw, sn_proc, (LPARAM)&g_vms[kc]) : NULL;
+            ST(cd != NULL, "combine: the snapshots window");
+            if (cd) {
+                SetWindowPos(cd, NULL, 0, 0, 760, 440, SWP_NOZORDER | SWP_NOMOVE);
+                ST(!IsWindowEnabled(GetDlgItem(cd, IDC_SN_COMBINE)), "combine: off without snapshots");
+                SnTake c1 = { "Before the update", "" }, c2 = { "After the update", "" };
+                sn_take(cd, &c1);
+                sn_take(cd, &c2);
+                ST(g_sn.l.n == 2 && IsWindowEnabled(GetDlgItem(cd, IDC_SN_COMBINE)), "combine: two snapshots, Combine on (%s)", g_sn.last);
+                join_w(p, lib, L"snapshots-combine.bmp"); save_bmp(cd, p);
+                g_st_sn_pn = 0; g_st_sn_pmax = -1; g_st_sn_pback = 0; g_st_sn_pdet = 0;
+                g_st_last_ask[0] = 0;
+                join_w(g_st_sn_shot, lib, L"snapshots-combining.bmp");
+                sn_combine(cd);
+                ST(strstr(g_st_last_ask, "Before the update") && strstr(g_st_last_ask, "After the update") && strstr(g_st_last_ask, "cannot be undone"),
+                   "combine: the question lists the snapshots it deletes: %s", g_st_last_ask);
+                ST(wcsstr(g_sn_cmd, L" combine -yes"), "combine: vslop -snapshot DIR combine -yes: %ls", g_sn_cmd);
+                join_w(f, cdir, L"snapshots.cfg");
+                size_t cn = 0;
+                char *left = read_file_w(f, 1 << 20, &cn);
+                ST(!left && g_sn.l.n == 0 && !IsWindowEnabled(GetDlgItem(cd, IDC_SN_COMBINE)), "combine: no snapshots left (%s)", g_sn.last);
+                free(left);
+                ST(g_st_sn_pn > 0 && g_st_sn_pmax == 100 && !g_st_sn_pback && g_st_sn_pdet,
+                   "combine: progress shown on a determinate bar up to 100%%, never back: %d lines, highest %d, back %d, determinate %d",
+                   g_st_sn_pn, g_st_sn_pmax, g_st_sn_pback, g_st_sn_pdet);
+                ST(!strstr(g_sn.last, "\rMerging") && strstr(g_sn.last, "Merging: 3 MB of 3 MB (100%)"),
+                   "combine: the last progress line kept in the answer, the others not: %s", g_sn.last);
+                ST(GetWindowLongW(g_sn.bar, GWL_STYLE) & PBS_MARQUEE, "combine: the bar a marquee again for the next action");
+                join_w(f, cdir, L"disk.img");
+                char *disk = read_file_w(f, sizeof cimg + 1, &cn);
+                ST(disk && cn == sizeof cimg && !memcmp(disk, cimg, cn), "combine: the disk's contents kept (%zu bytes)", cn);
+                free(disk);
+                DestroyWindow(cd);
+            }
         }
         SnTake tk;
         memset(&tk, 0, sizeof tk);
