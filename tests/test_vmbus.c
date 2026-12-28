@@ -288,13 +288,15 @@ static void test_offers(void)
           (p[58] | p[59] << 8) == 1024 && le32(p + 192) == 0x10001 && (p[190] & 1), "offer of the global channel");
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
           "offer of the vGPU channel");
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 3 && p[8] == 0x1d && p[9] == 0xf6 && p[15] == 0x44 &&
+          (p[58] | p[59] << 8) == 0 && le32(p + 192) == 0x10003, "offer of the VMBus PCI bus {44c4f61d-...}");
     CHECK(next_msg(NULL) == 4, "ALLOFFERS_DELIVERED");
     busy = 1;
     msg_type(3);
     CHECK(pending() == 0, "busy slot: nothing delivered");
     busy = 0;
     vmbus_poll();
-    CHECK(pending() == 3 && next_msg(NULL) == 1 && next_msg(NULL) == 1 && next_msg(NULL) == 4,
+    CHECK(pending() == 4 && next_msg(NULL) == 1 && next_msg(NULL) == 1 && next_msg(NULL) == 1 && next_msg(NULL) == 4,
           "queued offers delivered in order once the slot frees");
 }
 
@@ -625,7 +627,7 @@ static void test_teardown_modify_unload(void)
 static void test_acpi_snapshot(void)
 {
     uint64_t base = 0, size = 0;
-    CHECK(vmbus_mmio_window(&base, &size) && base == 256ull << 30 && size == 1ull << 30, "IoSpace window at 256 GB, 1 GB");
+    CHECK(vmbus_mmio_window(&base, &size) && base == 256ull << 30 && size == 2ull << 30, "IoSpace window at 256 GB, 2 GB (1024 + 64 MB)");
     acpi_build();
     int vmbus = 0, mod = 0;
     for (uint32_t i = 0; i + 6 < acpi_next; i++) {
@@ -643,6 +645,139 @@ static void test_acpi_snapshot(void)
     vmbus_set_ops(&fake_ops);
 }
 
+/* ------------------------------------------------ the VMBus PCI bus (dev_vpci.c) */
+#define VP(k) (0x42490000u + (k))
+static uint64_t vtid = 0x9000;
+/* A vPCI message on relid 3 with a completion asked (or not); the completion's payload into r (status first). */
+static int vp_call(const uint8_t *m, uint32_t n, int want, uint8_t *r, uint32_t rmax, uint32_t *rlen)
+{
+    uint16_t type; uint64_t tid; uint32_t dl = 0;
+    uint64_t me = ++vtid;
+    if (!g_send(&g2h, VMB_PKT_INBAND, want ? VMB_PKT_FLAG_COMPLETION : 0, me, m, n)) return -2;
+    vmbus_hc_signal_event(0, 0x10003u);
+    int got = -1;
+    uint8_t tmp[256];
+    while (g_recv(&h2g, &type, &tid, tmp, sizeof tmp, &dl)) {
+        if (type == VMB_PKT_COMP && tid == me) { got = 1; if (r) memcpy(r, tmp, dl < rmax ? dl : rmax); if (rlen) *rlen = dl; }
+        else if (type == VMB_PKT_INBAND && r && got < 0) { got = 2; memcpy(r, tmp, dl < rmax ? dl : rmax); if (rlen) *rlen = dl; }
+    }
+    return got;
+}
+static uint32_t vp_status(uint32_t t, uint32_t a, uint32_t b, uint32_t n)
+{
+    uint8_t m[16] = { 0 }, r[64] = { 0 };
+    p32(m, t); p32(m + 4, a); p32(m + 8, b);
+    return vp_call(m, n, 1, r, sizeof r, NULL) == 1 ? le32(r) : 0xDEADu;
+}
+static uint64_t cfg_r(uint64_t win, uint32_t off, int sz) { return mmio_read(win + 0x1000 + off, sz); }
+
+static void test_vpci(void)
+{
+    uint8_t m[160], r[64];
+    uint32_t rl = 0;
+    initiate(0x60000, 0, 0);
+    msg_type(3);
+    drain_inbox();
+    ring_gpadl(3, 0xF1);
+    CHECK(created(0xF1) == 0, "vPCI ring GPADL");
+    open_ch(3, 3, 0xF1, 0, 4);
+    CHECK(open_result(3) == 0, "vPCI channel open");
+
+    CHECK(vp_status(VP(0x07), 0, 0, 16) == 0xC000000Du, "D0 entry before the protocol version: refused");
+    CHECK(vp_status(VP(0x13), 0x10005, 0, 8) == 0xC0000059u, "protocol 1.5: revision mismatch (the guest steps down)");
+    CHECK(vp_status(VP(0x13), 0x20000, 0, 8) == 0xC0000059u, "protocol 2.0: revision mismatch");
+    CHECK(vp_status(VP(0x13), 0x10004, 0, 8) == 0, "protocol 1.4 accepted");
+
+    /* the bus relations: no completion asked; BUS_RELATIONS2 with one function */
+    memset(m, 0, sizeof m); p32(m, VP(0x01));
+    int got = vp_call(m, 4, 0, r, sizeof r, &rl);
+    CHECK(got == 2 && le32(r) == VP(0x19) && le32(r + 4) == 1 && rl >= 36 && (r[8] | r[9] << 8) == 0x1414 &&
+          (r[10] | r[11] << 8) == 0x008E && r[15] == 0x03 && le32(r + 20) == 0, "BUS_RELATIONS2: 1414:008E, display, slot 0");
+
+    /* D0 entry: the configuration window inside the VMBus window, page aligned, room for 8 KB */
+    uint64_t wb = 0, ws = 0;
+    vmbus_mmio_window(&wb, &ws);
+    memset(m, 0, sizeof m); p32(m, VP(0x07));
+    p64(m + 8, wb + 0x1001); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "unaligned window refused");
+    p64(m + 8, wb - 0x1000); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "window below the VMBus window refused");
+    p64(m + 8, wb + ws - 0x1000); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "window running past its end refused");
+    p64(m + 8, ~0ull & ~0xFFFull); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "window at 2^64 - 4 KB refused");
+    CHECK(vp_call(m, 12, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du && vpci_window() == 0, "short D0 entry refused");
+    uint64_t win = wb + ws - 0x2000;
+    p64(m + 8, win); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0 && vpci_window() == win, "D0 entry: window at the top");
+
+    /* configuration space through the window, as Linux's dxgkrnl reads it */
+    mmio_write(win, 4, 0);
+    CHECK(cfg_r(win, 0, 4) == 0x008E1414u && cfg_r(win, 0x0A, 2) == 0x0380 && cfg_r(win, 0x2C, 4) == 0x008E1414u, "ids, class, subsystem");
+    CHECK(cfg_r(win, 0x10, 4) == 0 && cfg_r(win, 0x34, 1) == 0, "no BARs, no capabilities");
+    static const uint8_t vgpu_inst[16] = { 0x1c, 0x0a, 0x5b, 0x5d, 0x73, 0x6f, 0x6f, 0x4c, 0x8a, 0x70, 0x76, 0x73, 0x6c, 0x6f, 0x70, 0x32 };
+    uint8_t g[16];
+    for (uint32_t i = 0; i < 16; i += 4) { uint32_t w = (uint32_t)cfg_r(win, 192 + i, 4); memcpy(g + i, &w, 4); }
+    CHECK(!memcmp(g, vgpu_inst, 16), "offset 192: the vGPU channel's instance GUID");
+    mmio_write(win + 0x1000 + 212, 4, 1);   /* guest caps (wsl2) */
+    CHECK(cfg_r(win, 208, 4) == 40, "offset 208: DXGK interface 40");
+    mmio_write(win + 0x1000 + 208, 4, 40);
+    CHECK(cfg_r(win, 212, 4) == 0x7032 && cfg_r(win, 216, 4) == 0 && cfg_r(win, 220, 4) == 0, "LUID at 212 after the caps write, host caps 0");
+    mmio_write(win + 0x1000, 4, 0x12345678);
+    CHECK(cfg_r(win, 0, 4) == 0x008E1414u, "vendor/device read-only");
+    mmio_write(win + 0x1000 + 4, 2, 0xFFFF);
+    CHECK(cfg_r(win, 4, 2) == 0x0007, "command: only I/O, memory, bus master");
+    CHECK(cfg_r(win, 0xFFE, 4) == 0xFFFFFFFFu && cfg_r(win, 0x400, 4) == 0, "past the page: all ones; past 256: zeros");
+    mmio_write(win, 4, 0x21);   /* device 1, function 1 */
+    CHECK(cfg_r(win, 0, 4) == 0xFFFFFFFFu && mmio_read(win, 4) == 0x21, "another slot: all ones");
+    mmio_write(win, 4, 0);
+    CHECK(mmio_read(win + 1, 4) == 0, "the select page elsewhere reads 0");
+
+    CHECK(vp_status(VP(0x05), 0, 0, 8) == 0, "resource requirements, slot 0");
+    CHECK(vp_status(VP(0x05), 1, 0, 8) == 0xC000000Eu, "resource requirements, slot 1: no such function");
+    memset(m, 0, sizeof m); p32(m, VP(0x16)); p32(m + 128, 1);
+    CHECK(vp_call(m, 136, 1, r, sizeof r, NULL) == 1 && le32(r) == 0, "RESOURCES_ASSIGNED2 taken");
+    CHECK(vp_status(VP(0x04), 0, 1, 16) == 0, "power state D1... taken");
+    CHECK(vp_status(VP(0x04), 0, 99, 16) == 0xC000000Du, "power state 99 refused");
+
+    /* interrupts */
+    memset(m, 0, sizeof m); p32(m, VP(0x17)); m[8] = 0x41; m[9] = 0; m[10] = 1; m[14] = 1; m[16] = 1;
+    CHECK(vp_call(m, 8 + 6 + 2 + 64, 1, r, sizeof r, &rl) == 1 && le32(r) == 0 && (r[10] | r[11] << 8) == 1 &&
+          le32(r + 12) == 0x41 && le64(r + 16) == (0xFEE00000ull | 1u << 12), "CREATE_INTERRUPT_MESSAGE2: MSI to CPU 1");
+    memset(m, 0, sizeof m); p32(m, VP(0x1B)); p32(m + 8, 0x52); m[14] = 2; m[16] = 1; m[18] = 0;
+    CHECK(vp_call(m, 8 + 8 + 2 + 64, 1, r, sizeof r, NULL) == 1 && le32(r) == 0 && le32(r + 12) == 0x52 &&
+          le64(r + 16) == 0xFEE00000ull, "CREATE_INTERRUPT_MESSAGE3 to CPU 0");
+    p32(m + 8, 0x1234); CHECK(vp_call(m, 8 + 8 + 2 + 64, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "vector 0x1234 refused");
+    p32(m + 8, 0x52); m[16] = 33; CHECK(vp_call(m, 8 + 8 + 2 + 64, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "33 processors refused");
+    m[16] = 1; m[18] = 9; CHECK(vp_call(m, 8 + 8 + 2 + 64, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "a CPU past -smp refused");
+    CHECK(vp_call(m, 12, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "a short CREATE_INTERRUPT_MESSAGE3 refused");
+    memset(m, 0, sizeof m); p32(m, VP(0x14)); m[8] = 0x60; m[10] = 1; p64(m + 16, 0);
+    CHECK(vp_call(m, 24, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "CREATE_INTERRUPT_MESSAGE with no CPU refused");
+    p64(m + 16, 2);
+    CHECK(vp_call(m, 24, 1, r, sizeof r, NULL) == 1 && le32(r) == 0 && le64(r + 16) == (0xFEE00000ull | 1u << 12), "... with CPU 1");
+    memset(m, 0, sizeof m); p32(m, VP(0x15));
+    CHECK(vp_call(m, 24, 0, NULL, 0, NULL) == -1, "DELETE_INTERRUPT_MESSAGE: no answer asked, none sent");
+
+    /* hostile: unknown types, short packets, blocks */
+    CHECK(vp_status(0x42490055u, 0, 0, 8) == 0xC00000BBu, "unknown vPCI message: not supported");
+    CHECK(vp_status(0x12345678u, 0, 0, 8) == 0xC00000BBu, "not a vPCI message: not supported");
+    CHECK(vp_status(VP(0x09), 0, 0, 16) == 0xC00000BBu, "READ_BLOCK: not supported");
+    uint8_t two[2] = { 1, 2 };
+    CHECK(vp_call(two, 2, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC00000BBu, "a 2-byte packet (padded to 8): not supported");
+    uint64_t before = vpci_count();
+    for (int i = 0; i < 300; i++) vp_status(VP(0x13), 0x10004, 0, 8);
+    CHECK(vpci_count() - before == 300, "300 version queries through the rings");
+
+    /* eject and its completion; D0 exit removes the window */
+    vpci_eject();
+    uint16_t type; uint64_t tid; uint32_t dl;
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && type == VMB_PKT_INBAND && le32(r) == VP(0x0B) && le32(r + 4) == 0, "EJECT slot 0 sent");
+    memset(m, 0, sizeof m); p32(m, VP(0x0F));
+    CHECK(vp_call(m, 8, 0, NULL, 0, NULL) == -1, "EJECTION_COMPLETE taken");
+    CHECK(vp_status(VP(0x08), 0, 0, 8) == 0 && vpci_window() == 0 && mmio_read(win + 0x1000, 4) != 0x008E1414u, "D0 exit: window gone");
+    p64(m + 8, win); p32(m, VP(0x07));
+    CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0 && vpci_window() == win, "D0 entry again");
+    relid_msg(7, 3, 0, 12);
+    CHECK(vpci_window() == 0 && mmio_read(win + 0x1000, 4) != 0x008E1414u, "channel close: window gone");
+    vmbus_reset();
+    drain_inbox();
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -657,6 +792,7 @@ int main(void)
     test_hostile_rings();
     test_teardown_modify_unload();
     test_acpi_snapshot();
+    test_vpci();
     vmbus_forget();
     fprintf(stderr, "%d checks, %d failed\n", checks, fails);
     return fails != 0;

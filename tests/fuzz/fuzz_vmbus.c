@@ -21,7 +21,13 @@
  *      u8 relid, u16 type, u16 flags, u8 n, n bytes (then a signal)
  *   6  the poll;  7  the message slot busy or free (u8 low bit)
  *   8  reset;  9  the bus off and on again (ops NULL, then the fake)
+ *  11  the vPCI configuration window: u16 offset (of 8 KB), u8 size, u8
+ *      write, u32 value - an MMIO read or write wherever the guest put it
+ *  12  canned vPCI start: QUERY_PROTOCOL_VERSION 1.4, then BUS_D0ENTRY with
+ *      the window at u16 * 4 KB into the VMBus MMIO window, QUERY_BUS_RELATIONS
  *
+ * Channels: relid 1 global, 2 vGPU (dev_gpupv.c), 3 the VMBus PCI bus
+ * (dev_vpci.c).
  * A canned sequence (op 10: u8 relid, u8 page) creates a GPADL of 8 pages
  * at that page and opens the channel on it, so the fuzzer reaches the
  * rings without having to discover the whole message protocol first.
@@ -97,7 +103,7 @@ static void guest_packet(uint32_t pg, uint16_t type, uint16_t flags, const uint8
 
 static void check_rings(void)
 {
-    for (uint32_t r = 1; r <= 2; r++) {
+    for (uint32_t r = 1; r <= 3; r++) {
         VmbusChan *c = vmbus_chan(r);
         for (int dir = 0; dir < 2; dir++) {
             int64_t v = vmbus_ring_index(c, dir);
@@ -124,7 +130,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     vmbus_set_ops(&f_ops);
     static uint8_t zero[512 * 4096];
     gpa_write(0, zero, sizeof zero);   /* the first 2 MB: every page the inputs reach */
-    uint32_t ring_pg[3] = { 0, 0x40, 0x60 };
+    uint32_t ring_pg[4] = { 0, 0x40, 0x60, 0x80 };
     if (u8() & 1) {
         uint8_t m[40];
         memset(m, 0, sizeof m);
@@ -136,7 +142,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (int ops = 0; left && ops < 256; ops++) {
         uint8_t buf[256];
         uint8_t op = u8();
-        switch (op % 11) {
+        switch (op % 13) {
         case 0: {
             uint16_t off = u16() & 0xFFF;
             uint8_t n = u8();
@@ -163,7 +169,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             break;
         }
         case 5: {
-            uint8_t relid = (uint8_t)(1 + u8() % 2);
+            uint8_t relid = (uint8_t)(1 + u8() % 3);
             uint16_t type = u16(), flags = u16();
             uint8_t n = u8();
             memset(buf, 0, sizeof buf);
@@ -177,10 +183,40 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 8: vmbus_reset(); break;
         case 9: vmbus_set_ops(NULL); vmbus_set_ops(&f_ops); break;
         case 10: {
-            uint8_t relid = (uint8_t)(1 + u8() % 2);
+            uint8_t relid = (uint8_t)(1 + u8() % 3);
             uint8_t pg = u8();
             ring_pg[relid] = (uint32_t)(pg % 0x1F0) + 0x10;
             canned_open(relid, ring_pg[relid]);
+            break;
+        }
+        case 11: {
+            uint16_t off = u16() & 0x1FFF;
+            uint8_t sz = (uint8_t)(1u << (u8() % 4)), wr = u8() & 1;
+            uint32_t v = u32();
+            uint64_t w = vpci_window();
+            if (!w) { uint64_t wb = 0, ws = 0; if (vmbus_mmio_window(&wb, &ws)) w = wb; }   /* also unclaimed space */
+            if (wr) mmio_write(w + off, sz, v); else (void)mmio_read(w + off, sz);
+            break;
+        }
+        case 12: {
+            uint8_t m[16];
+            uint64_t wb = 0, ws = 0;
+            uint16_t pg = u16();
+            memset(m, 0, sizeof m);
+            put32(m, 0x42490013u); put32(m + 4, 0x10004u);
+            guest_packet(ring_pg[3], 6, 1, m, 8);
+            vmbus_hc_signal_event(0, 0x10003u);
+            if (vmbus_mmio_window(&wb, &ws)) {
+                memset(m, 0, sizeof m);
+                put32(m, 0x42490007u);
+                uint64_t base = wb + (uint64_t)pg * 4096;
+                memcpy(m + 8, &base, 8);
+                guest_packet(ring_pg[3], 6, 1, m, 16);
+            }
+            memset(m, 0, sizeof m);
+            put32(m, 0x42490001u);
+            guest_packet(ring_pg[3], 6, 0, m, 4);
+            vmbus_hc_signal_event(0, 0x10003u);
             break;
         }
         }
