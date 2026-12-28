@@ -1247,6 +1247,14 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
         printf("\")");
     }
     printf("\n");
+    /* a new SMBIOS UUID and a TPM of its own: the source's TPM state - and
+     * with tpm-protect = user, sealed with the source's UUID, it could not
+     * open in the clone anyway - is not copied */
+    int ts = vl_tpm_state(h, v);
+    if (ts != MGR_TPMS_NONE)
+        printf("Note: the TPM's state is not copied%s: the clone starts with a new, empty TPM. A Windows guest that\n"
+               "  uses BitLocker asks for its recovery key at the clone's first start; Windows Hello PINs are set up again.\n",
+               ts == MGR_TPMS_SEALED ? " (it is encrypted for this Windows user and bound to the source's UUID)" : "");
     return 0;
 }
 

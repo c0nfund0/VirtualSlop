@@ -59,6 +59,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `tpm-protect = none` but the VM has not started since, saying to keep
   the UUID or to turn tpm-protect off and start the VM once first.
   vslop-manager's Settings looks at the state file the same way.
+  `vslop clone` says that the TPM's state is not copied (the clone gets a
+  new UUID and a new, empty TPM).
 
 ## [0.6.5] - 2026-12-28
 

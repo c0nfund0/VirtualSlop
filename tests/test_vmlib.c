@@ -455,6 +455,18 @@ int main(void)
     put("lib/Uni/vm.cfg", "format = 2\nname = Uni\nm = 512\nhda = d.img\ntpm = tpm.state\nuuid = 11111111-2222-4333-8444-555555555555\ntpm-protect = user\n");
     rc = run(&h, out, sizeof out, "set", "uni", "uuid=55555555-2222-4333-8444-555555555555", NULL);
     CHECK(rc == 0 && saves == saves0 + 3, "no TPM state yet: the UUID may change: %s", out);
+    put("lib/Uni/tpm.state", "vslopTPM\x01");
+    clones = 0;
+    rc = run(&h, out, sizeof out, "clone", "uni", "Unicopy", NULL);
+    CHECK(rc == 0 && clones == 1 && strstr(out, "the TPM's state is not copied (it is encrypted for this Windows user and bound to the source's UUID)") &&
+          strstr(out, "recovery key"), "clone of a sealed TPM: says the state is not copied: %s", out);
+    for (int i = 0; i < cplan.njob; i++) CHECK(!strstr(cjobs[i][0], "tpm.state"), "clone copies no TPM state: %s", cjobs[i][0]);
+    put("lib/Uni/tpm.state", "\x01plain");
+    rc = run(&h, out, sizeof out, "clone", "uni", "Unicopy2", NULL);
+    CHECK(rc == 0 && strstr(out, "the TPM's state is not copied: the clone starts with a new, empty TPM"), "clone of a plain TPM: the note too: %s", out);
+    rc = run(&h, out, sizeof out, "clone", "delta", "Deltacopy", NULL);
+    CHECK(rc == 0 && !strstr(out, "TPM"), "clone without a TPM: no note: %s", out);
+    clones = 0;
     run_err = 0;
 
     /* a saved VM (snapshots.cfg: the current snapshot is "Saved state" with a state) */
