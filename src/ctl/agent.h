@@ -9,7 +9,8 @@
  *   -agent-dir DIR         files from the guest land here; `drop NAME` sends
  *                          DIR/NAME. Default: vslop-transfer in the working folder
  *   -agent-clip MODE       both | to-guest | from-guest | off (default both)
- *   -agent-files MODE      the same for files
+ *   -agent-files MODE      the same for files (default off since 0.7.0:
+ *                          drops on the window, `drop`, the guest's sends)
  *
  * Threads: all state is under the device lock. The device's callbacks come
  * with it held (vCPU thread); the functions below that the window or the
@@ -69,7 +70,8 @@ int agent_profile_secure(void);   /* -profile secure: see agent.c */
     "            (not with -profile secure); -agent off (or -noagent): no port. Files\n" \
     "            from the guest land in -agent-dir DIR (default:\n" \
     "            vslop-transfer in the working folder); -agent-clip and -agent-files\n" \
-    "            both|to-guest|from-guest|off (default both). docs/GUEST_AGENT.md\n"
+    "            both|to-guest|from-guest|off (clipboard default both, files off:\n" \
+    "            -agent-files both for drag and drop). docs/GUEST_AGENT.md\n"
 /* "both", "to-guest", "from-guest", "off": 1 = parsed. */
 int agent_mode_parse(const char *s, int *mode);
 /* Set up the host side and attach it to the device; call after g_vser is

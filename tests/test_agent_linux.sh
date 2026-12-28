@@ -36,7 +36,7 @@ head -c 1500000 /dev/urandom > $W/xfer/hostfile.bin
 . tests/free_port.sh; SP=$(free_port); CP=$(free_port)
 TOK=agenttest0123456789abcdef
 LOG=$W/vslop.log
-build/vslop -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -m 256 -append "console=ttyS0" -agent -agent-dir $W/xfer \
+build/vslop -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -m 256 -append "console=ttyS0" -agent -agent-files both -agent-dir $W/xfer \
     -serial tcp:127.0.0.1:$SP -control 127.0.0.1:$CP,token=$TOK -snapdir $W </dev/null >$LOG 2>&1 &
 VP=$!
 trap 'kill $VP 2>/dev/null || true' EXIT

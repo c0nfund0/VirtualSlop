@@ -657,7 +657,10 @@ void agent_init(const AgentCfg *cfg)
 /* on: -agent [on] was given (explicitly), off: -agent off / -noagent; the
  * last one on the command line wins (a -config file's, then the command
  * line's). Neither: on, except under -profile secure. */
-static struct { int on, off, clip, files, files_given; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_BOTH, 0, NULL };
+/* File transfer (drops on the window, `drop`, the guest's "send to host")
+ * is off until the owner turns it on for the VM (since 0.7.0): a guest then
+ * cannot put files on the host unasked. */
+static struct { int on, off, clip, files, files_given; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_OFF, 0, NULL };
 int agent_opt(int argc, char **argv, int *i)
 {
     const char *a = argv[*i];
