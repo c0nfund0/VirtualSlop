@@ -24,11 +24,18 @@
  * usbipd bind / winget steps in a box; while a click's work runs the menu
  * shows one greyed "Working" line; without a USB controller, one greyed
  * line. A picture of the menu as it opens is saved too.
+ *
+ * AltGr (src/altgr_win.h): a window that passes keys on as vslop.c's
+ * does - a left Ctrl with right Alt queued behind it at its time dropped,
+ * one with nothing queued held back until its right Alt (dropped), the
+ * timer (sent) or a click (sent first); another key queued behind it:
+ * sent at once.
  */
 #include <windows.h>
 #include <stdio.h>
 #include "close_win.h"
 #include "vmwin_win.h"
+#include "altgr_win.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
@@ -407,6 +414,114 @@ static void usb_tests(void)
     DestroyWindow(h);
     pump();
     vmu.ask = NULL;
+}
+
+/* ---- AltGr: a window that filters its keys as vslop.c's does; "the guest" is ag_seen */
+#define AG_TIMER 4
+static UiAltGr ag_g;
+static int ag_replay;
+static char ag_seen[200];
+static void ag_note(const char *t)
+{
+    size_t l = strlen(ag_seen);
+    snprintf(ag_seen + l, sizeof ag_seen - l, "%s%s", l ? " " : "", t);
+}
+static LRESULT CALLBACK ag_wp(HWND h, UINT m, WPARAM w, LPARAM l);
+static void ag_send(HWND h, const UiAltGrKey *k, int n)
+{
+    ag_replay++;
+    for (int i = 0; i < n; i++) ag_wp(h, k[i].msg, (WPARAM)k[i].wp, (LPARAM)k[i].lp);
+    ag_replay--;
+}
+static DWORD ag_time;   /* the message time the next key is handled with (posted ones: their own) */
+static LRESULT CALLBACK ag_wp(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (altgr_win_is_key(m) && !ag_replay) {
+        UiAltGrKey out[2];
+        ag_send(h, out, altgr_win_key(&ag_g, h, m, w, l, ag_time ? ag_time : (DWORD)GetMessageTime(), AG_TIMER, out));
+        return 0;
+    }
+    if (m == WM_TIMER && !ag_replay) {
+        UiAltGrKey k;
+        int n = 0;
+        if (altgr_win_timer(&ag_g, h, w, AG_TIMER, &k, &n)) { ag_send(h, &k, n); return 0; }
+    }
+    if (m == WM_LBUTTONDOWN) {
+        UiAltGrKey k;
+        ag_send(h, &k, altgr_win_flush(&ag_g, h, AG_TIMER, &k));
+        ag_note("click");
+        return 0;
+    }
+    if (altgr_win_is_key(m)) {
+        char t[16];
+        int sc = (int)((l >> 16) & 0xFF), ext = (int)((l >> 24) & 1);
+        int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        snprintf(t, sizeof t, "%s%s%c", ext ? "E0" : "", sc == 0x1D ? "1D" : sc == 0x38 ? "38" : "k", down ? '+' : '-');
+        ag_note(t);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+/* KEY sent to the window as at message time T (0: now) */
+static void ag_key(HWND h, int vk, int sc, int ext, int down, DWORD t)
+{
+    ag_time = t;
+    SendMessageW(h, down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, kl(sc, ext, !down));
+    ag_time = 0;
+}
+#define AG_CHECK(want, what) do { CHECK(!strcmp(ag_seen, want), "altgr %s: guest saw \"%s\", want \"%s\"", what, ag_seen, want); \
+                                   ag_seen[0] = 0; } while (0)
+static void altgr_tests(void)
+{
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = ag_wp;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"vmwinaltgr";
+    RegisterClassW(&wc);
+    HWND h = CreateWindowW(L"vmwinaltgr", L"altgr", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, wc.hInstance, NULL);
+    pump();
+    ag_seen[0] = 0;
+    /* right Alt already queued behind the left Ctrl, with its time: the Ctrl dropped */
+    PostMessageW(h, WM_KEYDOWN, VK_MENU, kl(0x38, 1, 0));
+    MSG q;
+    CHECK(PeekMessageW(&q, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE), "altgr: right Alt queued");
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, q.time);
+    CHECK(!ag_g.pending, "altgr: queued right Alt - not held back");
+    pump();   /* the right Alt itself */
+    ag_key(h, 'Q', 0x10, 0, 1, 0); ag_key(h, 'Q', 0x10, 0, 0, 0);
+    PostMessageW(h, WM_KEYUP, VK_MENU, kl(0x38, 1, 1));
+    CHECK(PeekMessageW(&q, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE), "altgr: right Alt's key-up queued");
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, q.time);
+    pump();
+    AG_CHECK("E038+ k+ k- E038-", "right Alt queued");
+    /* nothing queued yet (a low-level hook in between): held back, then dropped by its right Alt */
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 5000);
+    CHECK(ag_g.pending, "altgr: held back");
+    ag_key(h, VK_MENU, 0x38, 1, 1, 5000);
+    ag_key(h, '7', 0x08, 0, 1, 5050); ag_key(h, '7', 0x08, 0, 0, 5080);
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, 5100); ag_key(h, VK_MENU, 0x38, 1, 0, 5100);
+    pump_wait(120);   /* no timer left to send anything */
+    AG_CHECK("E038+ k+ k- E038-", "hook in between");
+    /* a lone left Ctrl: the timer sends it, and its key-up then goes too */
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 6000);
+    AG_CHECK("", "not yet");
+    PUMP_UNTIL(!ag_g.pending, 2000);
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, 6900);
+    AG_CHECK("1D+ 1D-", "timer");
+    /* Ctrl+click: the Ctrl first */
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 7000);
+    SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, 7200);
+    AG_CHECK("1D+ click 1D-", "Ctrl+click");
+    /* another key queued behind the left Ctrl: sent at once */
+    PostMessageW(h, WM_KEYDOWN, 'C', kl(0x2E, 0, 0));
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 8000);
+    CHECK(!ag_g.pending, "altgr: C queued - not held back");
+    pump();
+    ag_key(h, 'C', 0x2E, 0, 0, 8100); ag_key(h, VK_CONTROL, 0x1D, 0, 0, 8200);
+    AG_CHECK("1D+ k+ k- 1D-", "Ctrl+C");
+    DestroyWindow(h);
 }
 
 int main(int argc, char **argv)
@@ -828,6 +943,7 @@ int main(int argc, char **argv)
     DestroyWindow(h);
     usb_tests();
     disk_tests();
-    printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
+    altgr_tests();
+    printf("%s: VM window menus and host key, USB devices menu, AltGr, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }
