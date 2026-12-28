@@ -23,14 +23,14 @@
  * and pending events; sections for every later device module.
  * Version 5 (2026-12-18): SNAP_T_FWV, the UEFI variable store (-bios-vars). */
 #define SNAP_VERSION 5u
-/* Version 6 (0.7): Hyper-V enlightenments (-hyperv) - section HYV0 (the
+/* Version 6 (0.6.5): Hyper-V enlightenments (-hyperv) - section HYV0 (the
  * features and the partition's reference time) before the CPUs, and each
  * CPU section followed by its synthetic MSRs and the hypervisor's SynIC
  * pages and timer block (snap_save_cpu()). Written only while -hyperv is
  * on, so every other snapshot stays format 5 and loads in older vslops;
  * those refuse a format 6 file by its number. */
 #define SNAP_VERSION_HV 6u
-/* Version 7 (0.7): nested virtualization (-nested) with a hypervisor
+/* Version 7 (0.6.5): nested virtualization (-nested) with a hypervisor
  * running in the guest - each CPU section ends with the guest
  * hypervisor's state (snap_save_cpu(): the nested MSRs, then the
  * platform's nested-state block), after the Hyper-V part when HYV0 is
@@ -118,7 +118,7 @@ static const uint32_t SNAP_NEST_MSRS[] = { 0x3A, 0xC0010114u, 0xC0010117u };
  * can read and skips the rest; APIC_BASE (1Bh) is set before the local
  * APIC page, the others after it. No TSC_DEADLINE: both platforms hide
  * the TSC-deadline timer from the guest (CPUID), so it holds nothing.
- * Since 0.7 (T22-21, format unchanged: a list of index/value pairs, an
+ * Since 0.6.5 (T22-21, format unchanged: a list of index/value pairs, an
  * index a vslop does not know is skipped): SPEC_CTRL, XSS and the CET
  * MSRs. A load into the partition the guest runs in found them already
  * as the guest had set them; a fresh partition (a saved state resumed in

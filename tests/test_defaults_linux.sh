@@ -9,7 +9,7 @@
 #     why). With -nested off -agent off: neither. -noapic -nested: refused.
 #  2. tests/nested_on.S with -nested switches SVM (EFER.SVME) or VMX
 #     (CR4.VMXE) on: "snapshot save" works and writes format 7 (the guest
-#     hypervisor's state, KVM_GET_NESTED_STATE; since 0.7 - before, it was
+#     hypervisor's state, KVM_GET_NESTED_STATE; since 0.6.5 - before, it was
 #     refused); without -nested the CPU has neither and the save writes
 #     format 5. tests/test_nested_snap_linux.sh loads such snapshots.
 #  3. -bios + -hda (Ubuntu's kernel in build/ubk/vmlinuz, tpm_crb built in):
