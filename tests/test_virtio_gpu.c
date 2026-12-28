@@ -1692,6 +1692,31 @@ static void test_monitors(void)
     CHECK(render_head(2) && hpic[0] == p2[2 * 16 + 4], "not on monitor 3");
     p32(c + 24, 7); p32(c + 28, 1); g_put(REQ_AT + 0x8000, c, 56);
     CHECK(post(1, &d, 1, NULL) && vgpu.cur_so == 1 && vgpu.cur_x == 2, "cursor on scanout 7: ignored");
+    /* Each scanout has its own cursor plane. X11 shows the pointer on every
+     * monitor it is within 64 pixels of and hides it on the others: near
+     * the edge between monitors 2 and 3 both planes show; moving away,
+     * monitor 3's is hidden (UPDATE_CURSOR, scanout 2, resource 0). That
+     * hid the one cursor everywhere: the pointer vanished on monitor 2
+     * (seen with GNOME on Xorg opening the top bar's menus, the same
+     * sequence on KVM with Linux's legacy cursor ioctls). */
+    p32(c + 24, 2); p32(c + 28, (uint32_t)-2); p32(c + 32, 1); p32(c + 40, 52); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL) && vgpu.cur_so == 2, "cursor also on scanout 2, partly off its left edge");
+    CHECK(render_head(2) && hpic[1 * 8 + 0] == 0xFFFFFF && hpic[1 * 8 + 2] == p2[3 * 16 + 6], "drawn on monitor 3 at -2,1");
+    CHECK(render_head(1) && hpic[2 * 32 + 2] == 0xFFFFFF, "and still on monitor 2");
+    p32(c + 24, 2); p32(c + 28, 0); p32(c + 32, 0); p32(c + 40, 0); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL), "scanout 2's plane hidden");
+    CHECK(vgpu.cur_on && vgpu.cur_so == 1 && vgpu.cur_x == 2, "the cursor shows on scanout 1 still");
+    CHECK(render_head(1) && hpic[2 * 32 + 2] == 0xFFFFFF, "monitor 2's cursor stays when monitor 3's is hidden");
+    CHECK(render_head(2) && hpic[1 * 8 + 0] == p2[3 * 16 + 4], "gone from monitor 3");
+    hdr(c, MOVE_CURSOR); p32(c + 24, 2); p32(c + 28, 1); p32(c + 32, 1); p32(c + 40, 0); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL) && render_head(2) && hpic[1 * 8 + 1] == p2[3 * 16 + 5], "a move on a hidden plane does not show it");
+    hdr(c, UPD_CURSOR); p32(c + 24, 1); p32(c + 28, 2); p32(c + 32, 2); p32(c + 40, 0); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL) && !vgpu.cur_on && render_head(1) && hpic[2 * 32 + 2] == p1[2 * 32 + 2], "every plane hidden: no cursor");
+    vgpu_host_pointer_head(1, 1, 3, 3);
+    CHECK(render_head(1) && hpic[3 * 32 + 3] == p1[3 * 32 + 3], "nor under the host's pointer");
+    vgpu_host_pointer_head(1, 0, 0, 0);
+    p32(c + 40, 52); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL) && vgpu.cur_on && vgpu.cur_so == 1, "shown on scanout 1 again");
     /* the host's pointer over monitor 3's window; leaving monitor 1's window does not take it away */
     vgpu_host_pointer_head(2, 1, 0, 0);
     CHECK(vgpu.hp_on && vgpu.hp_so == 2 && render_head(2) && hpic[0] == 0xFFFFFF, "host pointer over monitor 3: drawn there");

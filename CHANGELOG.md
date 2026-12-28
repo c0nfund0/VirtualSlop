@@ -71,6 +71,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- Several monitors with Linux guests (GNOME on Xorg): the mouse pointer
+  vanished, for example after opening a menu in the top bar, until its
+  shape changed. X shows the pointer on every monitor it is near and
+  hides it on the others; hiding it on one monitor hid it on all. Each
+  monitor's pointer is now shown and hidden on its own.
 
 ## [0.6.5] - 2026-12-28
 

@@ -68,9 +68,10 @@
  * k + 1, head k of dev_display.h (its own window on Windows, -vnc
  * ...,monitor=, the control port's monitor=). Each has its own size asked
  * of the guest (vgpu_request_size_head(), the DISPLAY event), scanout and
- * held switch; the one cursor is drawn on the scanout the guest put it on
- * (UPDATE/MOVE_CURSOR's scanout id), or under the host's pointer on the
- * window it is over. The tablet spans all monitors: dev_display.h's
+ * held switch and cursor plane: the cursor image is drawn on each scanout
+ * whose plane the guest shows (UPDATE/MOVE_CURSOR's scanout id; hiding
+ * one plane leaves the others), or under the host's pointer on the window
+ * it is over while any plane shows. The tablet spans all monitors: dev_display.h's
  * layout, the guest's own arrangement when every monitor shows one shared
  * framebuffer (X11, the console: SET_SCANOUT's rectangles), else side by
  * side in number order (vgpu_layout()). Monitors 2-4 can be disconnected
@@ -216,6 +217,17 @@ struct vgpu_state {
     uint32_t cur_px[VGPU_CURSOR * VGPU_CURSOR];    
     int32_t cur_x, cur_y, cur_hx, cur_hy;
     uint32_t cur_so;                /* the scanout the guest put the cursor on */
+    /* Each scanout has its own cursor plane (Linux: one per CRTC), and the
+     * guest shows and hides each on its own: X11 shows the pointer on
+     * every monitor it is within 64 pixels of and hides it on the rest
+     * (UPDATE_CURSOR with resource 0 on that scanout). Bit k of cur_vis:
+     * scanout k's plane shows the image; cur_sx/cur_sy[k]: its position.
+     * The image and hot spot are shared (X11 gives every plane the same
+     * one). cur_on is cur_vis != 0, and cur_so, cur_x, cur_y name a plane
+     * that shows (the last one the guest changed, if it shows): what
+     * snapshots keep. */
+    uint8_t cur_vis;
+    int32_t cur_sx[VGPU_MAX_SCANOUTS], cur_sy[VGPU_MAX_SCANOUTS];
     int hp_on;                      
     int32_t hp_x, hp_y;
     uint32_t hp_so;                 /* the scanout whose window the host's pointer is over */

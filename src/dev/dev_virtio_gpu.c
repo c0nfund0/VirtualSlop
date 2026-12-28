@@ -692,19 +692,42 @@ static uint32_t vgpu_cmd_submit3d(VirtioDev *v, const uint8_t *q, uint64_t qlen)
     return rc ? VGPU_RESP_ERR_UNSPEC : VGPU_RESP_OK_NODATA;
 }
 
-/* Where the cursor is drawn: the host's pointer while vgpu_host_pointer()
- * says so, else where the guest put it. */
-static uint32_t vgpu_cursor_at(int32_t *x, int32_t *y)   /* returns the scanout it is on */
+/* Whether the cursor is drawn on scanout s, and where (its hot spot):
+ * while vgpu_host_pointer() says so, under the host's pointer on the
+ * window it is over, as long as any plane shows the image (the guest
+ * moves its planes a frame or more later: crossing from one monitor to
+ * the next, the old plane may still be the one showing); else on each
+ * scanout whose plane shows it, where the guest put that plane. */
+static int vgpu_cursor_on(uint32_t s, int32_t *x, int32_t *y)
 {
-    *x = vgpu.hp_on ? vgpu.hp_x : vgpu.cur_x;
-    *y = vgpu.hp_on ? vgpu.hp_y : vgpu.cur_y;
-    return vgpu.hp_on ? vgpu.hp_so : vgpu.cur_so;
+    if (!vgpu.cur_vis || s >= VGPU_MAX_SCANOUTS) return 0;
+    if (vgpu.hp_on) {
+        if (s != vgpu.hp_so) return 0;
+        *x = vgpu.hp_x; *y = vgpu.hp_y;
+        return 1;
+    }
+    if (!(vgpu.cur_vis >> s & 1)) return 0;
+    *x = vgpu.cur_sx[s]; *y = vgpu.cur_sy[s];
+    return 1;
 }
 static void vgpu_cursor_dirty(void)
 {
-    int32_t x, y;
-    uint32_t s = vgpu_cursor_at(&x, &y);
-    if (vgpu.cur_on) display_mark_dirty_head((int)s, x - vgpu.cur_hx, y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++) {
+        int32_t x, y;
+        if (vgpu_cursor_on(s, &x, &y)) display_mark_dirty_head((int)s, x - vgpu.cur_hx, y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
+    }
+}
+/* cur_on, cur_so, cur_x, cur_y from the planes (dev_virtio_gpu.h): sid,
+ * the plane the guest just changed, if it shows; else the first that
+ * does; else sid, hidden. */
+static void vgpu_cursor_sum(uint32_t sid)
+{
+    uint32_t s = sid;
+    if (!(vgpu.cur_vis >> sid & 1))
+        for (uint32_t k = 0; k < VGPU_MAX_SCANOUTS; k++) if (vgpu.cur_vis >> k & 1) { s = k; break; }
+    vgpu.cur_on = vgpu.cur_vis != 0;
+    vgpu.cur_so = s;
+    vgpu.cur_x = vgpu.cur_sx[s]; vgpu.cur_y = vgpu.cur_sy[s];
 }
 
 /* struct virtio_gpu_update_cursor: hdr, pos {scanout, x, y, pad}, resource, hot_x, hot_y, pad */
@@ -713,14 +736,14 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
     uint32_t sid = vg_u32(q + 24);
     if (sid >= vgpu.nscan) return;                 /* a scanout the guest does not have: ignored */
     vgpu_cursor_dirty();                           /* where it was */
-    vgpu.cur_so = sid;
-    vgpu.cur_x = (int32_t)vg_u32(q + 28);
-    vgpu.cur_y = (int32_t)vg_u32(q + 32);
-    if (vgpu.cur_x < -VGPU_CURSOR || vgpu.cur_x > (int32_t)VGPU_MAX_DIM) vgpu.cur_x = -VGPU_CURSOR;
-    if (vgpu.cur_y < -VGPU_CURSOR || vgpu.cur_y > (int32_t)VGPU_MAX_DIM) vgpu.cur_y = -VGPU_CURSOR;
+    int32_t x = (int32_t)vg_u32(q + 28), y = (int32_t)vg_u32(q + 32);
+    vgpu.cur_sx[sid] = x < -VGPU_CURSOR || x > (int32_t)VGPU_MAX_DIM ? -VGPU_CURSOR : x;
+    vgpu.cur_sy[sid] = y < -VGPU_CURSOR || y > (int32_t)VGPU_MAX_DIM ? -VGPU_CURSOR : y;
     if (type == VGPU_CMD_UPDATE_CURSOR) {
+        /* this scanout's plane only: hiding it (resource 0, or one with
+         * no image) leaves the others showing */
         VgpuRes *r = vgpu_find(vg_u32(q + 40));
-        vgpu.cur_on = 0;
+        vgpu.cur_vis &= (uint8_t)~(1u << sid);
         /* A 3D resource's image is the renderer's: read back now (the
          * login screen's cursor is one - GDM draws it with GL; it was
          * invisible there). One without a known format, or no renderer:
@@ -749,10 +772,11 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
             uint32_t hx = vg_u32(q + 44), hy = vg_u32(q + 48);
             vgpu.cur_hx = (int32_t)(hx < VGPU_CURSOR ? hx : 0);
             vgpu.cur_hy = (int32_t)(hy < VGPU_CURSOR ? hy : 0);
-            vgpu.cur_on = 1;
+            vgpu.cur_vis |= (uint8_t)(1u << sid);
         }
         free(tmp);
     }
+    vgpu_cursor_sum(sid);
     vgpu_cursor_dirty();                           /* where it is now */
 }
 
@@ -1015,7 +1039,7 @@ static void vgpu_reset(VirtioDev *v)
         so->res = 0; so->w = so->h = 0; so->next.res = 0;
     }
     vgpu.more = 0;
-    vgpu.cur_on = 0; vgpu.cur_so = 0; vgpu.hp_on = 0; vgpu.hp_so = 0; vgpu.mem_used = 0;
+    vgpu.cur_on = 0; vgpu.cur_vis = 0; vgpu.cur_so = 0; vgpu.hp_on = 0; vgpu.hp_so = 0; vgpu.mem_used = 0;
     vg_p32(vgpu.v.devcfg, 0);                      /* events_read */
     vgpu.nscan = (uint32_t)g_monitors;             /* a snapshot's count lasts until the driver resets the device */
     vg_p32(vgpu.v.devcfg + 8, vgpu.nscan);
@@ -1365,12 +1389,12 @@ static void vgpu_head_render(int head, uint32_t *out, int w, int h)
     }
     for (int y = 0; y < h; y++)    /* w, h are within the rectangle */
         memcpy(out + (size_t)y * (size_t)w, r->px + (((uint64_t)so->y + (uint64_t)y) * r->w + so->x) * 4, (size_t)w * 4);
-    int ri = r->ri, gi = r->gi, bi = r->bi, cur_on = vgpu.cur_on, x0 = 0, y0 = 0;
+    int ri = r->ri, gi = r->gi, bi = r->bi, x0 = 0, y0 = 0;
+    int32_t cx, cy;
+    int cur_on = vgpu_cursor_on((uint32_t)head, &cx, &cy);
     if (cur_on) {
-        int32_t cx, cy;
-        cur_on = vgpu_cursor_at(&cx, &cy) == (uint32_t)head;
         x0 = cx - vgpu.cur_hx; y0 = cy - vgpu.cur_hy;
-        if (cur_on) memcpy(cpx, vgpu.cur_px, sizeof cpx);
+        memcpy(cpx, vgpu.cur_px, sizeof cpx);
     }
     UNLOCK();
     for (int y = 0; y < h; y++) {  /* in place: each pixel's 4 bytes become its own word */
@@ -2015,6 +2039,10 @@ static void vgpu_load_apply(VgpuLoad *L)
     vgpu.cur_so = vgpu.hp_so = 0; vgpu.hp_on = 0;
     vgpu.cur_on = L->con; memcpy(vgpu.cur_px, L->cur, sizeof vgpu.cur_px);
     vgpu.cur_x = (int32_t)L->cx; vgpu.cur_y = (int32_t)L->cy; vgpu.cur_hx = (int32_t)L->hx; vgpu.cur_hy = (int32_t)L->hy;
+    /* one plane, the one saved (VGPM may move it to another scanout): the
+     * guest's next UPDATE_CURSOR sets the others again */
+    vgpu.cur_vis = vgpu.cur_on ? 1 : 0;
+    vgpu.cur_sx[0] = vgpu.cur_x; vgpu.cur_sy[0] = vgpu.cur_y;
 }
 static void vgpu_load_done(void)
 {
@@ -2136,6 +2164,10 @@ int snap_load_vgpm(SnapRd *r, int apply)
         display_mark_dirty_head((int)s, 0, 0, (int)so->disp_w, (int)so->disp_h);
     }
     vgpu.cur_so = cso;
+    if (vgpu.cur_vis) {   /* VGP0 put the saved plane on scanout 0 */
+        vgpu.cur_vis = (uint8_t)(1u << cso);
+        vgpu.cur_sx[cso] = vgpu.cur_x; vgpu.cur_sy[cso] = vgpu.cur_y;
+    }
     UNLOCK();
     return 1;
 }
