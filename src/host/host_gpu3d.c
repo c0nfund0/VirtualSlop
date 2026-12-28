@@ -247,7 +247,6 @@ static void cb_ctx_fence(void *cookie, uint32_t ctx_id, uint32_t ring_idx, uint6
 #include <unistd.h>
 struct render_context_args { bool valid; uint32_t init_flags; uint32_t ctx_id; char ctx_name[32]; int ctx_fd; };
 bool render_server_main(int argc, char **argv, struct render_context_args *ctx_args);   /* server/render_server.h */
-void render_log_init(void);                                                             /* server/render_common.h */
 static int rs_fd = -1;
 static void rs_main(void *unused)
 {
@@ -258,7 +257,9 @@ static void rs_main(void *unused)
     char *argv[] = { a0, a1, fd, NULL };
     struct render_context_args args;
     memset(&args, 0, sizeof args);
-    render_log_init();
+    /* not render_log_init(): it would send the server's messages to
+     * stderr as well as syslog (openlog LOG_PERROR), unfiltered
+     * (docs/CODING.md 2.10); they go to syslog only */
     if (!render_server_main(3, argv, &args)) vlog(LOG_WARN, "gpu3d: Venus: the render server stopped");
 }
 static int cb_server_fd(void *cookie, uint32_t version)
