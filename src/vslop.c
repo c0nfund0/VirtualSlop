@@ -4459,7 +4459,8 @@ static void win_snap_done(HWND h, WinSnapJob *j)
 static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
-    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) {   /* 0.6: the disks being saved */
+    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||   /* 0.6: the disks being saved */
+        cmd == VMC_CD_INSERT || cmd == VMC_CD_TOOLS || cmd == VMC_CD_EJECT) {   /* a load may take the CD drive away */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
         return 1;
     }
@@ -4611,6 +4612,35 @@ static void win_disk_attach(HWND h)
     wchar_t wm[1600];
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
     vmw.msgbox(h, wm, L"vslop: attach disk", MB_OK | MB_ICONWARNING);
+}
+/* Devices > Insert disc... (0.7): any disc image the user picks, from any
+ * folder (a path the user names is trusted; the control port, whose
+ * client may not be, takes only a bare name in the VM's folder) */
+static void win_cd_insert(HWND h)
+{
+    wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2] = L"";
+    char d8[MAX_PATH * 2], f8[MAX_PATH * 2];
+    if (cfg_file) {   /* the VM's folder to start in */
+        sandbox_parent(cfg_file, f8, sizeof f8);
+        if (!GetFullPathNameA(f8, sizeof d8, d8, NULL) || !MultiByteToWideChar(CP_UTF8, 0, d8, -1, dir, MAX_PATH * 2)) dir[0] = 0;
+    }
+    OPENFILENAMEW of;
+    memset(&of, 0, sizeof of);
+    of.lStructSize = sizeof of;
+    of.hwndOwner = h;
+    of.lpstrFilter = L"Disc images (*.iso)\0*.iso\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH * 2;
+    of.lpstrInitialDir = dir[0] ? dir : NULL;
+    of.lpstrTitle = L"Insert a disc into the CD drive";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
+    char path[MAX_PATH * 6], msg[1600];
+    if (!WideCharToMultiByte(CP_UTF8, 0, file, -1, path, sizeof path, NULL, NULL)) return;
+    if (ctl_cdrom_insert(0, path, msg, sizeof msg)) { win_note("%s", msg); return; }
+    wchar_t wm[1600];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
+    vmw.msgbox(h, wm, L"vslop: insert disc", MB_OK | MB_ICONWARNING);
 }
 /* Devices > Detach disk > one: asked first, then ctl_disk_detach() */
 static void win_disk_detach(HWND h, int port)
@@ -4789,6 +4819,7 @@ static void win_cmd(HWND h, int cmd)
         else ctl_cdrom_eject(msg, sizeof msg);
         win_note("%s", msg);
         break; }
+    case VMC_CD_INSERT: win_cd_insert(h); break;
     case VMC_DISK_ATTACH: win_disk_attach(h); break;
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;

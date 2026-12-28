@@ -59,6 +59,7 @@ enum {
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
+    VMC_CD_INSERT,           /* Devices > Insert disc... (0.7): any ISO the user picks into the CD drive */
     VMC_COUNT
 };
 

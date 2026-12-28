@@ -80,6 +80,7 @@ static const CfgOpt cfg_opts[] = {
     { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
     { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
+    { "cd-drive", CFG_ONOFF },   /* since 0.7: on by default, "cd-drive = off" */
     { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "tpm-protect", CFG_VALUE },   /* since 0.6.5 */
     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },

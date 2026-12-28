@@ -57,6 +57,7 @@ void machine_open_disks(void)
         die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", o->tools_iso);
     drives_open();        /* -drive (disk/drives.h): after -hda and -cdrom, which it does not replace */
     cd.drive = cd.present; tools_cd.drive = tools_cd.present;   /* the CD drives; their discs may change (cd_media_swap()) */
+    drives_cd_auto();     /* -cd-drive on: an empty one when there is none */
     disk_guard_start();   /* -disk-reserve: a note if a drive is already below it */
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
     /* the default TPM: UEFI firmware and a hard disk, no -tpm (-profile

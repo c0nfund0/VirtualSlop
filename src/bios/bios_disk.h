@@ -81,8 +81,9 @@ void fail(Regs *r, int code);
 void okr(Regs *r);
 void int13(Regs *r);
 /* Changing the disc of a CD drive while the machine runs (0.5: control
- * port `cdrom`, the window's Devices > Insert Guest Tools CD). Only cd
- * and tools_cd: the drives made at start (cd->drive); none is added later.
+ * port `cdrom`, the window's Devices > Insert disc / Insert Guest Tools
+ * CD). Only cd and tools_cd: the drives made at start (cd->drive; cd is
+ * there without -cdrom too unless -cd-drive off); none is added later.
  * cd_media_open(): the image at path, opened read-only as a raw 2048-byte
  * sector image (as -cdrom's, without VirtualBox images, whose reader
  * cannot be closed again) into *nd, no lock needed; 0 with why in err.
@@ -94,6 +95,18 @@ void int13(Regs *r);
 int cd_media_open(Disk *nd, const char *path, char *err, size_t errn);
 int cd_media_swap(Disk *d, const Disk *nd, Disk *old);
 void cd_media_close(Disk *old);
+/* Where cd is. -cdrom's drive (and -drive's first CD) sits at AHCI port 1
+ * or the IDE secondary master, as always. The empty drive -cd-drive on
+ * (0.7, the default) gives a machine with no CD drive is cd as well, at
+ * cd_auto_unit (disk/drives.h drives_cd_auto(): an AHCI port, or an IDE
+ * unit = channel * 2 + slave); -1: there is none. cd_unit(): cd's AHCI
+ * port (ahci 1) or IDE unit (0). */
+extern int cd_auto_unit;
+static inline int cd_unit(int ahci) { return cd_auto_unit >= 0 ? cd_auto_unit : ahci ? 1 : 2; }
+/* A machine snapshot taken without that drive was loaded (dev_ata.c): the
+ * machine goes on without it, as the snapshot's had none. Its disc, if
+ * any, is closed. Lock held or the machine quiesced. */
+void cd_auto_remove(void);
 void snap_save_disks(SnapBuf *out);
 int snap_load_disks(SnapRd *r, int apply);
 

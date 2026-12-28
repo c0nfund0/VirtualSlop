@@ -59,7 +59,8 @@ typedef struct {
     int recording;           /* a screen recording runs (host_record.h) */
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
-    int cdrom;               /* the machine has a CD drive: Insert Guest Tools CD / Eject CD work (0.5) */
+    int cdrom;               /* the machine has a CD drive: Insert disc, Insert Guest Tools CD, Eject CD work (0.5;
+                              * every machine but one with -cd-drive off since 0.7) */
     int disk_attach;         /* the machine has an AHCI controller: Attach disk works (0.6) */
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
@@ -168,6 +169,7 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_SEND_FILES, L"&Send files to the guest...");
     vmw_item(m, VMC_RECEIVED, L"Open &received files");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_CD_INSERT, L"&Insert disc...");
     vmw_item(m, VMC_CD_TOOLS, L"Insert &Guest Tools CD");
     vmw_item(m, VMC_CD_EJECT, L"&Eject CD");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -233,7 +235,8 @@ static void vmwin_update(HMENU m)
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
-    {   /* without a CD drive the item says why it is greyed (none is added while the VM runs) */
+    VMW_EN(VMC_CD_INSERT, s.cdrom);
+    {   /* without a CD drive (-cd-drive off) the item says why it is greyed (none is added while the VM runs) */
         wchar_t t[160];
         const char *k = ui_hostkey_of(VMC_CD_TOOLS);
         _snwprintf(t, 159, L"%ls%ls%hs", s.cdrom ? L"Insert &Guest Tools CD" : L"Insert &Guest Tools CD (this VM has no CD drive)",

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* drives.c - see drives.h. */
 #include "disk/drives.h"
+#include "dev/dev_pci.h"   /* g_ide: the IDE ports exist */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -157,6 +158,42 @@ void drives_open(void)
     }
 }
 
+int g_cd_drive = 1;
+int cd_drive_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-cd-drive")) return 0;
+    const char *v = *i + 1 < argc ? argv[*i + 1] : "";
+    if (!strcmp(v, "off")) { g_cd_drive = 0; ++*i; }
+    else { g_cd_drive = 1; if (!strcmp(v, "on")) ++*i; }
+    return 1;
+}
+
+/* After drives_open(): extras keep the places they had before 0.7 (a
+ * machine snapshot holds them), so the drive goes where none is and where
+ * none will be put at the next start either - on AHCI the highest free
+ * port (extras and hot-plugged disks fill from the lowest), on IDE the
+ * secondary master, else its slave. */
+void drives_cd_auto(void)
+{
+    cd_auto_unit = -1;
+    if (!g_cd_drive || cd.drive || tools_cd.drive) return;
+    int a, unit = -1;
+    if (ahci_has_disks()) {
+        for (int u = 5; u >= 1 && unit < 0; u--)
+            if (!classic_at(HD_BUS_AHCI, u) && !drive_at(HD_BUS_AHCI, u, &a)) unit = u;
+    } else if (g_ide) {
+        for (int u = 2; u <= 3 && unit < 0; u++)
+            if (!classic_at(HD_BUS_IDE, u) && !drive_at(HD_BUS_IDE, u, &a)) unit = u;
+    } else return;   /* -profile secure without a CD: no controller for one */
+    if (unit < 0) {
+        fprintf(stderr, "vslop: no empty CD drive: every %s place holds a drive (give a disc with -cdrom)\n",
+                ahci_has_disks() ? "AHCI" : "IDE");
+        return;
+    }
+    cd.drive = 1;
+    cd_auto_unit = unit;
+}
+
 Disk *drive_at(int bus, int unit, int *atapi)
 {
     for (int i = 0; i < g_ndrives; i++) {
@@ -288,7 +325,7 @@ int drive_hot_add(const Disk *nd, const char *file, char *why, size_t n)
     if (slot < 0) return snprintf(why, n, "this machine has %d drives already (the most)", DRIVE_MAX), -1;
     for (int u = 0; u < 6 && port < 0; u++) {
         if (classic_at(HD_BUS_AHCI, u)) continue;
-        if (ahci_has_disks() && ((u == 1 && cd.drive) || (u == 2 && tools_cd.drive))) continue;   /* an empty CD drive */
+        if (ahci_has_disks() && ((u == cd_unit(1) && cd.drive) || (u == 2 && tools_cd.drive))) continue;   /* an empty CD drive */
         int a, taken = drive_at(HD_BUS_AHCI, u, &a) != NULL;
         if (!taken) port = u;
     }

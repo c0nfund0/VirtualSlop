@@ -1243,7 +1243,8 @@ static const char *ctl_base_name(const char *p)
 int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn)
 {
     Disk *d = ctl_cdrom_drive(tools);
-    if (!d) return snprintf(msg, msgn, "cdrom: this machine has no CD drive (start it with -cdrom FILE or -guest-tools)"), 0;
+    if (!d) return snprintf(msg, msgn, "cdrom: this machine has no CD drive (it started with -cd-drive off, or with no place left for one; "
+                                   "start it without -cd-drive off, or with -cdrom FILE)"), 0;
     if (tools) path = vm_opts.tools_default;
     if (!path || !*path) return snprintf(msg, msgn, "cdrom: no guest tools disc (vslop-tools.iso beside vslop) in this build"), 0;
     Disk nd, old;

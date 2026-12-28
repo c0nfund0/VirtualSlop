@@ -166,6 +166,13 @@ const OptDef opts_machine[] = {
     OPT_S("-hda", &vm_opts.hda, NULL),
     OPT_S("-fda", &vm_opts.fda, NULL),
     OPT_S("-cdrom", &vm_opts.cdrom, NULL),
+    OPT_H("-cd-drive", cd_drive_option,
+          WL("  -cd-drive [on|off]  without -cdrom, an empty CD drive all the same (default on),\n"
+             "            for a disc put in while the machine runs (Devices > Insert disc...,\n"
+             "            the control port's cdrom insert); off: none\n",
+             "  -cd-drive [on|off]  without -cdrom, an empty CD drive all the same (default on),\n"
+             "            for a disc put in while the machine runs (the control port's\n"
+             "            cdrom insert); off: none\n")),
     OPT_S("-initrd", &vm_opts.initrd, NULL),
     OPT_S("-append", &vm_opts.append, NULL),
     OPT_S("-kernel", &vm_opts.kernel,
