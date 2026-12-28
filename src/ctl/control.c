@@ -804,7 +804,7 @@ static void ctl_cmd_stat(CtlConn *c)
     }
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
-    if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
+    if (g_audio) { char as[800]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
     if (g_tpm) { char ts[512]; tpm_stat(ts, sizeof ts); co_printf(&o, "%s\n", ts); }
     { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
     {   /* doorbells against exits (core/doorbell.h); on the heap: up to DOORBELL_MAX lines */

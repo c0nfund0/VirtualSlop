@@ -19,6 +19,8 @@
  *   7  snapshot of the section, loaded back (check pass, then applied)
  *   8  the host sink takes u16 frames
  *   9  a stream started or stopped: u8 stream, u8 control byte
+ *  10  the microphone: u8 (bit 0: on), u16 frames the capture thread puts
+ *      (their samples from the input, zero past its end)
  */
 #include "../control_stub.h"
 
@@ -72,11 +74,12 @@ static void setup(uint8_t tag, uint16_t fmt)
             gpa_write(F_BDL + 0x1000 * i + 16 * k, e, 16);
         }
     }
-    static const uint32_t cmds[] = { 0x00270610, 0x00370740, 0x0023B04A, 0x00220011 };   /* the DAC on tag 1, pin out, 0 dB, format */
+    /* the DAC on tag 1, pin out, 0 dB, format; the ADC on tag 1, the mic pin's input, 0 dB, format */
+    static const uint32_t cmds[] = { 0x00270610, 0x00370740, 0x0023B04A, 0x00220011, 0x00470610, 0x00570720, 0x0043704A, 0x00420011 };
     for (size_t k = 0; k < sizeof cmds / sizeof cmds[0]; k++) {
         corb_wp = (uint16_t)((corb_wp + 1) & 0xFF);
         uint32_t c = cmds[k];
-        if (k == 0) c = (c & ~0xF0u) | (tag & 0xF0u);
+        if (k == 0 || k == 4) c = (c & ~0xF0u) | (tag & 0xF0u);
         gpa_write(F_CORB + 4u * corb_wp, &c, 4);
         w(0x48, 2, corb_wp);
     }
@@ -85,7 +88,7 @@ static void setup(uint8_t tag, uint16_t fmt)
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static int inited;
-    static int16_t sink[2 * 4096];
+    static int16_t sink[2 * 4096], mic[2 * 4096];
     if (!inited) {
         ram_size = 32u << 20; ram_high = 0;
         ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
@@ -96,10 +99,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     pci_reset();
     pci_bios_place();
+    hda_mic_set(0);
     bar = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
     p = data; end = data + size;
     for (int ops = 0; ops < 256 && more(1); ops++) {
-        switch (g8() % 10) {
+        switch (g8() % 11) {
         case 0: { uint32_t off = g16() % 0x2200u; int sz = 1 << (g8() & 3); w(off, sz, g64()); break; }
         case 1: { uint32_t off = g16() % 0x2200u; int sz = 1 << (g8() & 3); (void)mmio_read(bar + off, sz); break; }
         case 2: { uint8_t t = g8(); setup(t, g16()); break; }
@@ -133,6 +137,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             break; }
         case 8: { uint32_t n = g16() % 4096u; (void)hda_audio_take(sink, n); break; }
         case 9: { uint32_t s = g8() & 1; w(0x80 + 0x20 * s, 1, g8()); break; }
+        case 10: {
+            hda_mic_set(g8() & 1);
+            uint32_t n = g16() % 4096u;
+            memset(mic, 0, sizeof mic);
+            size_t have = (size_t)(end - p) < 4u * n ? (size_t)(end - p) : 4u * n;
+            memcpy(mic, p, have);
+            p += have;
+            (void)hda_mic_put(mic, n);
+            break; }
         }
     }
     stub_now += 50000000ull;
