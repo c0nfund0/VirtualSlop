@@ -22,7 +22,10 @@ typedef struct {
     int wt;            /* the guest turned the disk's write cache off (ATA SET FEATURES 82h): every write is
                         * flushed. Cleared when the controller attaches the disk at reset; not in snapshots */
     int unlocked_io;   /* device lock: a device thread is using this disk without the lock (the AHCI
-                        * worker's flush, dev_ahci.c ahci_flush()); disk_reopen() waits for it */
+                        * worker's flush, dev_ahci.c ahci_flush(); the virtio-blk and NVMe workers'
+                        * requests); disk_reopen() waits for it */
+    atom_t io_busy;    /* atomic: host calls on the image running now without the device lock (disk_io_*());
+                        * a caller under the lock waits for 0 before it uses the image (disk_io_wait()) */
 } Disk;
 extern Disk hd, fd_user, fd, cd;
 extern Disk tools_cd;
@@ -76,6 +79,36 @@ int disk_discard(Disk *d, uint64_t lba, uint64_t cnt);
  * (or nothing to do: read-only, an in-memory overlay); 0 = the host refused
  * (host_io_error() says why). */
 int disk_flush(Disk *d);
+/* A guest request's host I/O on a device's own thread WITHOUT the device
+ * lock (the virtio-blk and NVMe workers, docs/DISK_LOCKING.md). The same
+ * calls, holds and counts as disk_write_hold()/disk_read_hold()/
+ * disk_flush()/disk_discard(), split where the lock is needed:
+ *   disk_io_may()   lock held, before: 1 = go; 0 = hold the request now
+ *                   (DISK_HOLD's case: the machine is held, or the drive
+ *                   is below -disk-reserve). wr: a write of `bytes`
+ *   disk_io_rw(), disk_io_flush(), disk_io_discard(), disk_io_zero()   NO lock (one
+ *                   thread per disk at a time): the image's host calls;
+ *                   1 = done, 0 = failed with *err host_io_error()'s kind.
+ *                   d->io_busy counts them while they run
+ *   disk_io_done()  lock held, after: the counters (`bytes` moved) and a
+ *                   failure as disk_write_hold()/disk_read_hold() report
+ *                   it: 1 = done, 0 = the guest's error, DISK_HOLD = hold
+ *                   the request (the machine is pausing). kind DIO_*.
+ * What runs unlocked touches only the image (its handles, a VDI's block
+ * map and chain): disk_reopen() leaves a disk alone while the device
+ * counts it in d->unlocked_io, and every caller under the lock waits for
+ * d->io_busy to reach 0 first (disk_io_wait(): INT 13h on the same disk,
+ * a device reset that must not leave a transfer into guest RAM behind). */
+enum { DIO_READ, DIO_WRITE, DIO_FLUSH };
+int disk_io_may(Disk *d, int wr, uint64_t bytes);
+int disk_io_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr, int *err);
+int disk_io_flush(Disk *d, int *err);
+int disk_io_discard(Disk *d, uint64_t lba, uint64_t cnt);
+/* zeros in sectors [lba, lba + cnt): punched out of a raw image when unmap
+ * (holes read as zeros), else written from `zeros` (zn bytes of them) */
+int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *zeros, uint32_t zn, int *err);
+int disk_io_done(Disk *d, int kind, uint64_t bytes, int ok, int err);
+void disk_io_wait(Disk *d);   /* until no disk_io_*() call runs on d (any thread; spins, then sleeps) */
 extern int last13;
 void fail(Regs *r, int code);
 void okr(Regs *r);
