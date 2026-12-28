@@ -790,6 +790,16 @@ static void test_vpci(void)
     CHECK(!memcmp(g, vgpu_inst, 16), "offset 192: the vGPU channel's instance GUID");
     CHECK(!memcmp(g, offered_vgpu_inst, 16), "config 0xC0..0xCF: byte for byte the instance GUID the vGPU offer carried");
     CHECK(cfg_r(win, 0xD8, 4) == 0 && cfg_r(win, 0xDC, 4) == 0, "LUID high half 0 at 0xD8, host capabilities 0 at 0xDC");
+    {   /* vrd's order (test38): MSI programmed and enabled, then the interface version written: one MSI */
+        unsigned m0 = stub_msi_n;
+        mmio_write(win + 0x1000 + 0x94, 4, 0xFEE00000u); mmio_write(win + 0x1000 + 0x98, 4, 0);
+        mmio_write(win + 0x1000 + 0x9C, 2, 0x52); mmio_write(win + 0x1000 + 0x92, 2, 0x81);
+        mmio_write(win + 0x1000 + 208, 4, 40);
+        CHECK(stub_msi_n == m0 + 1 && stub_msi_addr == 0xFEE00000u && stub_msi_data == 0x52, "one MSI after the version write, MSI on");
+        mmio_write(win + 0x1000 + 208, 4, 40);
+        CHECK(stub_msi_n == m0 + 1, "only once per D0 entry");
+        mmio_write(win + 0x1000 + 0x92, 2, 0x80);
+    }
     mmio_write(win + 0x1000 + 212, 4, 1);   /* guest caps (wsl2) */
     CHECK(cfg_r(win, 208, 4) == 40, "offset 208: DXGK interface 40");
     mmio_write(win + 0x1000 + 208, 4, 40);

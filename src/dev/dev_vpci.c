@@ -61,6 +61,7 @@ static struct {
     int ejecting;
     uint32_t cfg_reads, cfg_writes;   /* through the window, since D0 entry (the first are logged) */
     uint32_t dxgk_reads;              /* of 0xC0..0xFF, counted apart */
+    int msi_raised;                   /* the one test MSI after the interface version write */
     uint64_t n, replies;
     uint32_t logged;
 } vp = { .mmio_h = -1 };
@@ -208,7 +209,25 @@ static void win_wr(void *ctx, uint64_t a, int sz, uint64_t v)
         if (off >= 208 && off < 216)
             VLOG("vpci: config write 0x%X (%d bytes) = 0x%llX%s", (unsigned)off, sz, (unsigned long long)v,
                  off < 212 ? ": DXGK interface version" : ": DXGK guest capabilities");
+        int msi_was = vp.cfg[CAP_MSI + 2] & 1;
         cfg_wr((uint32_t)off, sz, v);
+        int msi_now = vp.cfg[CAP_MSI + 2] & 1;
+        if (msi_was != msi_now)
+            VLOG("vpci: MSI %s: address 0x%08X%08X, data 0x%04X", msi_now ? "enabled" : "disabled",
+                 (unsigned)le32(vp.cfg + CAP_MSI + 8), (unsigned)le32(vp.cfg + CAP_MSI + 4), (unsigned)(vp.cfg[CAP_MSI + 12] | vp.cfg[CAP_MSI + 13] << 8));
+        /* test38: after writing the interface version vrd gave up without
+         * opening a channel. Does it wait for an interrupt? One MSI, once per
+         * D0 entry, when the version is written with MSI on */
+        if (off <= 208 && off + (uint64_t)sz > 208 && msi_now && !vp.msi_raised) {
+            uint64_t addr = (uint64_t)le32(vp.cfg + CAP_MSI + 8) << 32 | le32(vp.cfg + CAP_MSI + 4);
+            uint32_t data = (uint32_t)(vp.cfg[CAP_MSI + 12] | vp.cfg[CAP_MSI + 13] << 8);
+            vp.msi_raised = 1;
+            if ((addr & 0xFFF00000u) == 0xFEE00000u && (addr >> 32) == 0) {
+                VLOG("vpci: MSI raised once after the interface version write (address 0x%llX, data 0x%X): does vrd wait for one?",
+                     (unsigned long long)addr, (unsigned)data);
+                hv_msi(addr, data);
+            } else VLOG("vpci: MSI address 0x%llX is not the local APICs': not raised", (unsigned long long)addr);
+        }
     }
 }
 static void win_set(uint64_t base)
@@ -216,6 +235,7 @@ static void win_set(uint64_t base)
     vp.win = base;
     vp.sel = 0;
     vp.cfg_reads = vp.cfg_writes = vp.dxgk_reads = 0;
+    vp.msi_raised = 0;
     if (vp.mmio_h >= 0) {
         if (base) bus_move_mmio(vp.mmio_h, base, base + CFG_WINDOW - 1);
         else bus_move_mmio(vp.mmio_h, 1, 0);
