@@ -118,6 +118,13 @@ $V import $P/gz.ova --library $L --name "a/b" >$B/imp.txt 2>&1 && fail "--name w
 $MK $P/bidi.ova --disk $FX/raw.img --name "$(printf 'Inv\342\200\256oice\342\200\213 \303\244')"
 $V import $P/bidi.ova --library $L >$B/imp.txt 2>&1 || { cat $B/imp.txt; fail "a name with invisible characters"; }
 [ -f "$L/$(printf 'Inv_oice_ \303\244')/vm.cfg" ] || { ls "$L"; fail "invisible characters in the name made '_'"; }
+# member names with a C1 control (U+009B, CSI to a UTF-8 terminal): not on the terminal,
+# also in the "checking NAME: N%" progress lines (rule 7)
+c1="$(printf 'c1\302\2332Jx')"
+$MK "$P/$c1.ova" --disk $FX/raw.img --name "C1 names"
+$V import "$P/$c1.ova" --library $L >$B/imp.txt 2>&1 || { cat -v $B/imp.txt; fail "a package with a C1 control in its file names"; }
+grep -q "^checking c12Jx-disk1.vmdk: 100%$" $B/imp.txt || { cat -v $B/imp.txt; fail "the progress line of a C1 name"; }
+! grep -q "$(printf '\302\233')" $B/imp.txt || { cat -v $B/imp.txt; fail "a C1 control from a member name reached the terminal"; }
 # --dry-run makes nothing
 $V import $P/f1.ova --library $L --dry-run --name Dry >$B/imp.txt 2>&1 || { cat $B/imp.txt; fail "--dry-run"; }
 grep -q "^Would import \"Dry\"" $B/imp.txt && [ ! -e "$L/Dry" ] || { cat $B/imp.txt; fail "--dry-run made something"; }

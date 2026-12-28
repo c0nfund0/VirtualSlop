@@ -7,6 +7,7 @@
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "core/vslop_config.h"
+#include "core/term_filter.h"
 
 #define DC_CHUNK VDI_DIFF_BLOCK   /* 1 MB: one VDI block per read */
 
@@ -86,7 +87,17 @@ void dcopy_progress(DcProg *pg, uint64_t n)
     if (pct > 100) pct = 100;
     if (pg->quiet || pct / 5 == pg->pct / 5) return;
     pg->pct = pct;
-    printf("%s %s: %d%%\n", pg->verb ? pg->verb : "copying", pg->name, pct);
+    /* the name can be an appliance's member name (ova.c): text from a file,
+     * so through term_filter() (C1 controls, bytes 80h-9Fh dropped) */
+    TermFilter tf;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    memset(&tf, 0, sizeof tf);
+    printf("%s ", pg->verb ? pg->verb : "copying");
+    for (const char *s = pg->name ? pg->name : ""; *s; s++) {
+        size_t k = term_filter(&tf, (uint8_t)*s, ob);
+        if (k) fwrite(ob, 1, k, stdout);
+    }
+    printf(": %d%%\n", pct);
     fflush(stdout);
 }
 #define dc_progress dcopy_progress
