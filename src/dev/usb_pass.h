@@ -7,8 +7,8 @@
  * transfers are asynchronous: the xHCI hands a UsbXfer to usb_pass_submit
  * (through UsbDev.submit), a sender thread puts it on the USB/IP
  * connection (USBIP_CMD_SUBMIT), a receiver thread matches the server's
- * reply (USBIP_RET_SUBMIT) to it, fills in the result and wakes the vCPU
- * (xhci_async_done()). Cancelling sends USBIP_CMD_UNLINK. A port reset by
+ * reply (USBIP_RET_SUBMIT) to it, fills in the result and completes it into the
+ * guest itself (xhci_async_run(), under the device lock). Cancelling sends USBIP_CMD_UNLINK. A port reset by
  * the guest becomes a hub-class SET_FEATURE(PORT_RESET) request, which
  * the servers (Linux stub, usbipd-win) turn into a reset of the real
  * device.

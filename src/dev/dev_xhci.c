@@ -27,6 +27,22 @@ static void xa_cancel(int slot, int dci, int stopped);
 static void xa_cancel_slot(int slot);
 static void xa_cancel_dev(const UsbDev *d);
 static int xiso_is(int slot, int dci);
+/* Statistics per IN endpoint of a host device (index dci / 2), for stat
+ * (xhci_async_stat()): where the time goes between the device's answer
+ * and the guest's next TD. Cleared when the slot is enabled. */
+#define XA_HIST 24                             /* log2 buckets of microseconds: < 1 us .. >= 4 s */
+typedef struct {
+    uint64_t tds;                  /* TDs completed into the guest */
+    uint64_t depth_sum;            /* TDs still in flight right after each completion (and refill) */
+    uint32_t depth_max;            /* most in flight at once */
+    uint64_t empty;                /* completions after which nothing was in flight: the guest had no TD queued */
+    uint64_t full;                 /* completions after which XHCI_PIPE were in flight */
+    uint64_t t_empty;              /* host_ns() since nothing is in flight (0 = something is) */
+    uint64_t empty_ns, empty_max;  /* time with nothing in flight, in all and the longest stretch */
+    uint32_t lat[XA_HIST];         /* the device's answer -> the guest's event */
+} XaStat;
+static XaStat xa_st[XHCI_SLOTS + 1][16];
+static int xa_running;                         /* xa_collect() runs now (xhci_async_run() does not nest) */
 
 /* ---- guest memory (DMA): only while the guest lets the device master the bus */
 static uint8_t *xhci_ptr(uint64_t a, uint64_t n)
@@ -385,6 +401,7 @@ static void xhci_commands(void)
             if (!slot) { cc = CC_NO_SLOTS; break; }
             x->slot_on[slot] = 1; x->slot_dev[slot] = NULL;
             memset(x->ep[slot], 0, sizeof x->ep[slot]);
+            memset(xa_st[slot], 0, sizeof xa_st[slot]);
             break;
         case TRB_DISABLE_SLOT:
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
@@ -598,8 +615,9 @@ static void xhci_int_in(int slot, int dci)
  * queued behind the failed TD. Budget: XHCI_ASYNC TDs in flight, each at
  * most XHCI_ASYNC_BYTES of data and XHCI_ATD_MAX TRBs (a 1 MB bulk TD in
  * 4 KB pages has 256), at most XHCI_ASYNC_TOTAL bytes of buffers in all
- * (a TD that would pass it waits for others to complete). All of it on
- * the vCPU thread, under the device lock; the buffers belong to the
+ * (a TD that would pass it waits for others to complete). All of it under
+ * the device lock, on a vCPU thread (doorbells, xhci_poll()) or the
+ * device's receiver thread (xhci_async_run()); the buffers belong to the
  * device from submit() until x.done. */
 #define XHCI_ASYNC       32
 #define XHCI_PIPE        8
@@ -652,6 +670,30 @@ static void xa_free(XhciAsync *a)
     a->dev = NULL;
 }
 
+/* Statistics (XaStat): only IN endpoints other than the default one. */
+static XaStat *xa_stat(int slot, int dci)
+{
+    return slot >= 1 && slot <= XHCI_SLOTS && dci >= 3 && dci <= 31 && (dci & 1) ? &xa_st[slot][dci / 2] : NULL;
+}
+static int xa_depth(int slot, int dci)
+{
+    int n = 0;
+    for (const XhciAsync *a = xa_ep[slot][dci]; a; a = a->later) n++;
+    return n;
+}
+/* After TDs completed on (slot, dci) and the next ones started: how many
+ * are in flight now; none means the device has no read pending until the
+ * guest queues a TD (xa_start() ends the stretch). */
+static void xa_note(int slot, int dci, uint64_t now)
+{
+    XaStat *st = xa_stat(slot, dci);
+    if (!st) return;
+    int d = xa_depth(slot, dci);
+    st->depth_sum += (uint64_t)d;
+    if (!d) { st->empty++; if (!st->t_empty) st->t_empty = now ? now : 1; }
+    if (d >= XHCI_PIPE) st->full++;
+}
+
 /* TD a and every one after it in its endpoint's list (already taken off
  * the list) are no longer wanted; each still completes (done) at the
  * device before xa_collect() frees its entry. */
@@ -674,6 +716,8 @@ static void xa_cancel(int slot, int dci, int stopped)
     if (slot < 1 || slot > XHCI_SLOTS || dci < 1 || dci > 31) return;
     xiso_stop(slot, dci);
     XhciAsync *a = xa_ep[slot][dci];
+    XaStat *st = xa_stat(slot, dci);
+    if (st) st->t_empty = 0;                       /* stopped: not waiting for the guest */
     if (!a) return;
     xa_ep[slot][dci] = NULL;
     if (stopped) xhci_xfer_event(a->td[0].at, CC_STOPPED, trb_len(&a->td[0].t), slot, dci, 0);
@@ -821,7 +865,19 @@ static void xa_start(int slot, int dci)
         if (cc == CC_SUCCESS) {
             a->busy = 1;
             if (tail) tail->later = a; else xa_ep[slot][dci] = a;
-            if (d->submit(d, &a->x)) continue;     /* bulk IN: the next one may go too */
+            if (d->submit(d, &a->x)) {
+                XaStat *st = xa_stat(slot, dci);
+                if (st) {
+                    if ((uint32_t)depth + 1 > st->depth_max) st->depth_max = (uint32_t)depth + 1;
+                    if (st->t_empty) {             /* the guest's TD ends a stretch with nothing pending */
+                        uint64_t gap = host_ns() - st->t_empty;
+                        st->empty_ns += gap;
+                        if (gap > st->empty_max) st->empty_max = gap;
+                        st->t_empty = 0;
+                    }
+                }
+                continue;                          /* bulk IN: the next one may go too */
+            }
             if (tail) tail->later = NULL; else xa_ep[slot][dci] = NULL;
             cc = CC_TX_ERROR;
         }
@@ -835,11 +891,14 @@ static void xa_start(int slot, int dci)
 }
 
 /* Complete the TDs at the front of (slot, dci)'s list that are done, in
- * ring order; an error halts the endpoint and drops the rest. */
-static void xa_drain(int slot, int dci)
+ * ring order; an error halts the endpoint and drops the rest. Returns how
+ * many went into the guest. */
+static int xa_drain(int slot, int dci, uint64_t now)
 {
     Xhci *x = &xhci;
     XhciAsync *a;
+    XaStat *xs = xa_stat(slot, dci);
+    int n = 0;
     while ((a = xa_ep[slot][dci]) && ATOM_LOAD(&a->x.done)) {
         xa_ep[slot][dci] = a->later;
         a->later = NULL;
@@ -848,6 +907,14 @@ static void xa_drain(int slot, int dci)
             int st = a->x.status;
             cc = st == USB_XS_OK ? CC_SUCCESS : st == USB_XS_STALL ? CC_STALL : CC_TX_ERROR;
             xa_finish(a, cc, a->x.actual);
+            n++;
+            if (xs) {
+                uint64_t us = a->x.t_ans && now > a->x.t_ans ? (now - a->x.t_ans) / 1000 : 0;
+                int b = 0;
+                while (us && b < XA_HIST - 1) { us >>= 1; b++; }
+                xs->lat[b]++;
+                xs->tds++;
+            }
         }
         xa_free(a);
         if (!live || cc != CC_SUCCESS) {           /* halted or gone: nothing behind it runs */
@@ -856,6 +923,7 @@ static void xa_drain(int slot, int dci)
             xa_drop_after(rest);
         }
     }
+    return n;
 }
 
 /* Finished transfers (vCPU thread, xhci_poll()). */
@@ -865,10 +933,12 @@ static void xa_collect(void)
     for (int i = 0; i < XHCI_ASYNC; i++) {
         XhciAsync *a = &xa[i];
         if (!a->busy || !ATOM_LOAD(&a->x.done)) continue;
-        int slot = a->slot, dci = a->dci;
+        int slot = a->slot, dci = a->dci, n = 0;
+        uint64_t now = host_ns();
         if (a->dropped) xa_free(a);
-        else xa_drain(slot, dci);                  /* frees a once every TD before it is done */
+        else n = xa_drain(slot, dci, now);         /* frees a once every TD before it is done */
         if (x->slot_on[slot]) xa_start(slot, dci);
+        if (n) xa_note(slot, dci, now);
     }
     if (xa_starved) {                              /* an entry is free again: endpoints that waited for one */
         xa_starved = 0;
@@ -949,6 +1019,60 @@ static void xiso_poll(void)
     for (int s = 1; s <= XHCI_SLOTS; s++)
         if (xhci.slot_on[s])
             for (int dci = 3; dci < 32; dci += 2) if (xiso_on[s][dci]) xiso_run(s, dci);
+}
+
+/* A device's thread, no lock held (dev_xhci.h). Under the device lock as
+ * every device's work is: the guest memory written here is mapped while
+ * the lock is held (machine_reset() unmaps it under the lock too), and
+ * the interrupt goes through pci_irq(), as the AHCI worker's does. */
+void xhci_async_run(void)
+{
+    LOCK();
+    if (g_usb && !xa_running) {
+        ATOM_XCHG(&xa_waiting, 0);
+        xa_running = 1;
+        xa_collect();
+        xiso_poll();
+        xa_running = 0;
+    } else ATOM_XCHG(&xa_waiting, 1);              /* (never nests; if it did, the poll takes it) */
+    UNLOCK();
+}
+
+/* The latency bucket that p (0-1) of the samples are below: its top, in us. */
+static uint64_t xa_pct(const uint32_t *h, uint64_t n, double p)
+{
+    uint64_t want = (uint64_t)((double)n * p), seen = 0;
+    for (int b = 0; b < XA_HIST; b++) {
+        seen += h[b];
+        if (seen > want || b == XA_HIST - 1) return 1ull << b;
+    }
+    return 0;
+}
+void xhci_async_stat(const UsbDev *d, const char *name, char *o, size_t n)
+{
+    size_t k = 0;
+    if (n) o[0] = 0;
+    for (int sl = 1; sl <= XHCI_SLOTS; sl++) {
+        if (!xhci.slot_on[sl] || xhci.slot_dev[sl] != d) continue;
+        for (int dci = 3; dci < 32 && k < n; dci += 2) {
+            const XaStat *st = &xa_st[sl][dci / 2];
+            if (!st->tds) continue;
+            uint64_t now = host_ns(), cur = st->t_empty && now > st->t_empty ? now - st->t_empty : 0;
+            int w = snprintf(o + k, n - k, "usb device %s ep %d in: %llu TDs, in flight after a completion avg %.1f, "
+                             "most %u (limit %d); device answer to guest event p50 <= %llu us, p99 <= %llu us; "
+                             "no TD left in flight %llu times (the guest had none queued: %.1f ms in all, longest %.1f ms%s), "
+                             "limit reached %llu times\n",
+                             name, dci / 2, (unsigned long long)st->tds, (double)st->depth_sum / (double)st->tds,
+                             (unsigned)st->depth_max, xa_pipelined(sl, dci) ? XHCI_PIPE : 1,
+                             (unsigned long long)xa_pct(st->lat, st->tds, 0.5), (unsigned long long)xa_pct(st->lat, st->tds, 0.99),
+                             (unsigned long long)st->empty, (double)(st->empty_ns + cur) / 1e6,
+                             (double)(st->empty_max > cur ? st->empty_max : cur) / 1e6, cur ? ", waiting now" : "",
+                             (unsigned long long)st->full);
+            if (w < 0) return;
+            k += (size_t)w;
+        }
+    }
+    if (k >= n && n) o[n - 1] = 0;
 }
 
 /* ---- hot-plug: requests from any thread, carried out in xhci_poll() */
@@ -1032,7 +1156,7 @@ void xhci_poll(void)
     Xhci *x = &xhci;
     if (!g_usb) return;
     if (ATOM_XCHG(&xhci_plug_waiting, 0)) xhci_plug_sync();
-    if (ATOM_XCHG(&xa_waiting, 0)) { xa_collect(); xiso_poll(); }
+    if (!xa_running && ATOM_XCHG(&xa_waiting, 0)) { xa_running = 1; xa_collect(); xiso_poll(); xa_running = 0; }
     if (!ATOM_XCHG(&xhci_input_waiting, 0) || !(x->usbcmd & 1)) return;
     for (int s = 1; s <= XHCI_SLOTS; s++) {
         if (!x->slot_on[s] || !x->slot_dev[s] || x->slot_dev[s]->submit) continue;

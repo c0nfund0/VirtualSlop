@@ -27,6 +27,7 @@ static pthread_mutex_t g_mtx;
 void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #define STUB_REAL_SOCKETS
+#define STUB_REAL_TIME         /* host_ns() from the receiver threads too (the statistics) */
 #include "control_stub.h"
 #include "dev/usb_pass.h"
 #include "core/vslop_snap_dev.h"
@@ -71,13 +72,17 @@ static uint64_t ring_put(Ring *r, uint64_t param, uint32_t status, uint32_t ctrl
 }
 
 typedef struct { uint64_t param; uint32_t status, ctrl; } Ev;
-/* The next event (polling the xHCI), 0 = none within ms. */
+/* The next event (polling the xHCI, unless ev_nopoll: then only what
+ * the receiver thread completed itself), 0 = none within ms. */
+static int ev_nopoll;
 static int next_ev(Ev *e, int ms)
 {
     for (int t = 0; t <= ms; t++) {
-        poll1();
+        if (!ev_nopoll) poll1();
         uint8_t b[16];
+        LOCK();                                            /* the receiver thread may write events now (TSan) */
         gpa_read(EVRING + 16ull * (unsigned)ev_idx, b, 16);
+        UNLOCK();
         uint32_t ctrl;
         memcpy(&ctrl, b + 12, 4);
         if ((int)(ctrl & 1) == ev_cyc) {
@@ -403,6 +408,27 @@ static void pipeline_test(int slot, const char *logf)
     int u = 0;
     for (int i = 0; i < 300 && (u = log_count(logf, "pending") - u0) < PIPE_N; i++) { poll1(); sleep_ms(10); }
     CHECK(u == PIPE_N, "pipeline: all %d pending URBs unlinked at the server (%d)", PIPE_N, u);
+    /* 4: the receiver thread completes TDs into the guest itself (no vCPU
+     * poll): restart the endpoint at a fresh TD, then IN + OUT events
+     * arrive while nobody calls xhci_poll() */
+    uint64_t at = trr[slot][5].base + 16ull * (unsigned)trr[slot][5].idx;
+    if (trr[slot][5].idx == 15) at = trr[slot][5].base;
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }   /* the unlinks above settle */
+    CHECK(cmd(16, at | (uint32_t)trr[slot][5].cyc, slot, 5, &e) == 1, "pipeline: Set TR Dequeue Pointer past the stopped TDs");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    n = pipe_wait_submits(logf, c0 + PIPE_N);
+    ev_nopoll = 1;
+    pipe_out(slot, pat, sizeof pat);
+    pipe_expect(0, td, pb, pat, "completed by the receiver thread");
+    ev_nopoll = 0;
+    char st[4096];
+    usb_pass_stat(st, sizeof st);
+    const char *l = strstr(st, "usb device 1-2 ep 2 in: ");
+    unsigned long tds = 0, most = 0, lim = 0;
+    if (l) sscanf(l, "usb device 1-2 ep 2 in: %lu TDs, in flight after a completion avg %*f, most %lu (limit %lu)", &tds, &most, &lim);
+    CHECK(l && tds >= 3 * PIPE_N - 1 && most == PIPE_N && lim == 8 && strstr(l, "p99 <=") && strstr(l, "no TD left in flight"),
+          "stat: the bulk IN endpoint's line (TDs %lu, most %lu, limit %lu):\n%s", tds, most, lim, st);
 }
 
 static void storage_test(int port, const char *name)
