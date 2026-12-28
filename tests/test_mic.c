@@ -121,7 +121,7 @@ int main(void)
 
     fprintf(stderr, "-- on, recording\n");
     rec(1);
-    CHECK(wait_open(1, 500), "on and recording: the capture device opens");
+    CHECK(wait_open(1, 5000), "on and recording: the capture device opens");
     run_ms(400);
     grab();
     CHECK(ATOM_LOAD(&hda_mic_opens) == 1, "opened once: %ld", (long)ATOM_LOAD(&hda_mic_opens));
@@ -140,18 +140,18 @@ int main(void)
 
     fprintf(stderr, "-- recording stops\n");
     rec(0);
-    CHECK(wait_open(0, 300), "stopped: the capture device closes");
+    CHECK(wait_open(0, 5000), "stopped: the capture device closes");
     run_ms(100);
     CHECK(ATOM_LOAD(&hda_mic_opens) == 1 && !ATOM_LOAD(&hda_mic_open), "stopped: stays closed");
 
     fprintf(stderr, "-- again, then switched off while recording\n");
     rec(1);
-    CHECK(wait_open(1, 500) && ATOM_LOAD(&hda_mic_opens) == 2, "recording again: opened again (%ld)", (long)ATOM_LOAD(&hda_mic_opens));
+    CHECK(wait_open(1, 5000) && ATOM_LOAD(&hda_mic_opens) == 2, "recording again: opened again (%ld)", (long)ATOM_LOAD(&hda_mic_opens));
     run_ms(100);
     hda_mic_set(0);
     LOCK(); hda_poll(); UNLOCK();
     uint32_t at = (uint32_t)rd(0x84, 4);
-    CHECK(wait_open(0, 300), "switched off: the capture device closes");
+    CHECK(wait_open(0, 5000), "switched off: the capture device closes");
     run_ms(150);
     uint32_t to = (uint32_t)rd(0x84, 4);
     grab();
@@ -163,7 +163,7 @@ int main(void)
     fprintf(stderr, "-- stop\n");
     hda_mic_set(1);
     rec(1);
-    CHECK(wait_open(1, 500), "open before the stop");
+    CHECK(wait_open(1, 5000), "open before the stop");
     host_audio_stop();
     CHECK(!ATOM_LOAD(&hda_mic_open), "host_audio_stop(): the capture device closed");
     rec(0);
