@@ -258,6 +258,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-mem-pages", { "-mem-pages", "auto" } }, { "-nested", { "-nested", "on" } }, { "-hyperv", { "-hyperv", "relaxed,vpindex,time" } }, { "-priority", { "-priority", "mmcss" } }, { "-cpu-limit", { "-cpu-limit", "40" } }, { "-bios", { "-bios", "/fw/OVMF.fd" } },
         { "-bios-vars", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd" } },
         { "-bios-vars-from", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd", "-bios-vars-from", "/fw/OVMF_VARS.ms.fd" } },
+        { "-monitors", { "-vga", "virtio", "-monitors", "2" } },
         { "-ahci", { "-ahci" } }, { "-ide", { "-ide" } }, { "-hd-bus", { "-hd-bus", "virtio" } }, { "-virtio-blk-empty", { "-virtio-blk-empty" } },
         { "-drive", { "-drive", "/d/data,1.img,bus=virtio,ro", "-drive", "media=cdrom,file=/iso/b.iso" } },
         { "-vbox-snapshot", { "-hda", "/v/My VM.vbox", "-vbox-snapshot", "Before update" } },
