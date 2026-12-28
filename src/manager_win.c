@@ -5781,6 +5781,28 @@ static int selftest(const wchar_t *libarg)
             if (round) ST(sc && !strstr(sc, "data.img") && strstr(sc, "disk = disk.img"), "detach merge: snapshots.cfg without it, the other disk's kept:\n%s", sc ? sc : "");
             else ST(sc && strstr(sc, "\naside = data.img\n") && strstr(sc, "\naside-images = "), "detach keep: set aside in snapshots.cfg:\n%s", sc ? sc : "");
             free(sc); free(vc);
+            if (round) continue;
+            /* Combine with the disk set aside: the question names it, and it
+             * is merged into data.img too (its contents as it was last) */
+            list_refresh(NULL);
+            k = find_vm(vn8);
+            HWND cd = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), mw, sn_proc, (LPARAM)&g_vms[k]) : NULL;
+            ST(cd != NULL, "detach keep, combine: the snapshots window");
+            if (!cd) continue;
+            g_st_last_ask[0] = 0;
+            sn_combine(cd);
+            ST(strstr(g_st_last_ask, "set aside") && strstr(g_st_last_ask, "data.img"),
+               "detach keep, combine: the question names the disk set aside: %s", g_st_last_ask);
+            ST(wcsstr(g_sn_cmd, L" combine -yes"), "detach keep, combine: vslop run with combine -yes: %ls", g_sn_cmd);
+            join_w(f, ddir, L"snapshots.cfg");
+            sc = read_file_w(f, 512 * 1024, &n);
+            ST(!sc && g_sn.l.n == 0, "detach keep, combine: no snapshots left (%s)", g_sn.last);
+            free(sc);
+            join_w(f, ddir, L"data.img");
+            char *dd = read_file_w(f, sizeof dimg + 1, &n);
+            ST(dd && n == sizeof dimg && !memcmp(dd, dimg, n), "detach keep, combine: data.img holds the disk (%zu bytes)", n);
+            free(dd);
+            DestroyWindow(cd);
         }
     } else say("note: no --snap-vslop: Storage's detach of a disk with snapshots is not run");
     /* 12. snapshots: the window, and Take/Restore/Delete through vslop.exe
