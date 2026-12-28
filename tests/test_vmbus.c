@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * test_vmbus.c - the VMBus host (src/dev/vmbus.c) and the GPU-PV logging
+ * device (src/dev/dev_gpupv.c) driven by a fake guest on the stub
+ * platform, no hypervisor: the guest's hypercalls are called directly,
+ * the host's SynIC messages and event flags land in fake VmbusOps.
+ * Covers version negotiation, offers, GPADLs in one message and over
+ * bodies, open, ring traffic both ways (non-contiguous pages, wraparound,
+ * the interrupt mask, the pending send size, the per-signal budget
+ * continued from the poll), the device's completions, a busy SynIC slot,
+ * close, teardown, modify, unload, reset, the ACPI device and the
+ * snapshot refusal - and hostile input at every step: bad hypercall
+ * inputs, short messages, unknown relids, GPADL ids reused or 0, too many
+ * pages (the totals reserved across interleaved GPADLs), page numbers out
+ * of range or outside RAM, rings that do not fit, ring indexes and
+ * packet lengths that lie, a full host -> guest ring.
+ * tests/test_vmbus.sh runs it under ASan and UBSan.
+ */
+#include <stdint.h>
+#include "control_stub.h"
+
+static int fails, checks;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
+    fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static void g_put(uint64_t a, const void *p, size_t n) { if (!gpa_write(a, p, n)) { fprintf(stderr, "test: bad guest address\n"); exit(2); } }
+static void g_get(uint64_t a, void *p, size_t n) { if (!gpa_read(a, p, n)) { fprintf(stderr, "test: bad guest address\n"); exit(2); } }
+static uint32_t le32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t le64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static void p16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+static void p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static void p64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+
+/* ------------------------------------------------ the fake SynIC (VmbusOps) */
+typedef struct { uint32_t vp, sint; uint8_t m[VMB_MSG_SIZE]; } InMsg;
+static InMsg inbox[512];
+static int n_in, pos_in, busy;
+static unsigned sig_n[8], sig_total;
+static uint32_t sig_vp;
+static int fake_post(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_SIZE])
+{
+    if (busy) return 1;
+    if (n_in < 512) { inbox[n_in].vp = vp; inbox[n_in].sint = sint; memcpy(inbox[n_in].m, msg, VMB_MSG_SIZE); n_in++; }
+    return 0;
+}
+static int fake_signal(uint32_t vp, uint32_t sint, uint32_t flag)
+{
+    (void)sint;
+    sig_total++;
+    sig_vp = vp;
+    if (flag < 8) sig_n[flag]++;
+    return 0;
+}
+static const VmbusOps fake_ops = { fake_post, fake_signal };
+
+/* The next message from the host: its channel message type (or -1), the payload in *pl. */
+static int next_msg(const uint8_t **pl)
+{
+    if (pos_in >= n_in) return -1;
+    InMsg *m = &inbox[pos_in++];
+    if (pl) *pl = m->m + 16;
+    return (int)le32(m->m + 16);
+}
+static int pending(void) { return n_in - pos_in; }
+static void drain_inbox(void) { pos_in = n_in; }
+
+/* ------------------------------------------------ the guest's hypercalls */
+#define IN_GPA 0x1000u
+static uint16_t post_raw(uint64_t gpa, uint32_t conn, uint32_t type, uint32_t size, const uint8_t *payload, uint32_t plen)
+{
+    uint8_t in[VMB_MSG_SIZE];
+    memset(in, 0, sizeof in);
+    p32(in, conn); p32(in + 8, type); p32(in + 12, size);
+    memcpy(in + 16, payload, plen > 240 ? 240 : plen);
+    uint64_t room = 4096 - (gpa & 0xFFF);
+    g_put(gpa, in, room < sizeof in ? room : sizeof in);
+    return vmbus_hc_post_message(0, gpa);
+}
+static uint16_t msg(const uint8_t *payload, uint32_t len) { return post_raw(IN_GPA, 4, 1, len, payload, len); }
+static uint16_t msg_type(uint32_t t)
+{
+    uint8_t m[8] = { 0 };
+    p32(m, t);
+    return msg(m, 8);
+}
+
+/* ------------------------------------------------ guest-side rings */
+typedef struct { uint64_t pfn[64]; uint32_t npages; } TRing;   /* pfn[0]: the header page */
+static uint32_t tr_size(const TRing *r) { return (r->npages - 1) * 4096; }
+static uint32_t hdr(const TRing *r, uint32_t off) { uint32_t v; g_get((r->pfn[0] << 12) + off, &v, 4); return v; }
+static void hdr_set(const TRing *r, uint32_t off, uint32_t v) { g_put((r->pfn[0] << 12) + off, &v, 4); }
+static void tr_copy(const TRing *r, uint32_t off, uint8_t *dst, const uint8_t *src, uint32_t n)
+{
+    while (n) {
+        uint32_t po = off % 4096, chunk = 4096 - po;
+        if (chunk > n) chunk = n;
+        uint64_t a = (r->pfn[1 + off / 4096] << 12) + po;
+        if (dst) { g_get(a, dst, chunk); dst += chunk; } else { g_put(a, src, chunk); src += chunk; }
+        n -= chunk; off = (off + chunk) % tr_size(r);
+    }
+}
+/* The guest sends a packet on its outbound ring: 1 = written. */
+static int g_send(const TRing *r, uint16_t type, uint16_t flags, uint64_t tid, const void *data, uint32_t len)
+{
+    uint32_t size = tr_size(r), w = hdr(r, 0), rd = hdr(r, 4);
+    uint32_t space = rd > w ? rd - w : size - w + rd;
+    uint32_t dlen = (len + 7) & ~7u, plen = 16 + dlen;
+    if (plen + 8 >= space) return 0;
+    uint8_t pkt[16 + 4096 + 8];
+    memset(pkt, 0, sizeof pkt);
+    p16(pkt, type); p16(pkt + 2, 2); p16(pkt + 4, (uint16_t)(plen / 8)); p16(pkt + 6, flags); p64(pkt + 8, tid);
+    memcpy(pkt + 16, data, len);
+    p64(pkt + plen, (uint64_t)w << 32);
+    tr_copy(r, w, NULL, pkt, plen + 8);
+    hdr_set(r, 0, (w + plen + 8) % size);
+    return 1;
+}
+/* The guest takes a packet from its inbound ring: 1 = got one. */
+static int g_recv(const TRing *r, uint16_t *type, uint64_t *tid, uint8_t *data, uint32_t max, uint32_t *dlen)
+{
+    uint32_t size = tr_size(r), w = hdr(r, 0), rd = hdr(r, 4);
+    if (w == rd) return 0;
+    uint8_t d[16];
+    tr_copy(r, rd, d, NULL, 16);
+    uint32_t len = (uint32_t)(d[4] | d[5] << 8) * 8, off = (uint32_t)(d[2] | d[3] << 8) * 8;
+    *type = (uint16_t)(d[0] | d[1] << 8);
+    *tid = le64(d + 8);
+    *dlen = len - off;
+    if (*dlen > max) *dlen = max;
+    tr_copy(r, (rd + off) % size, data, NULL, *dlen);
+    hdr_set(r, 4, (rd + len + 8) % size);
+    return 1;
+}
+
+/* ------------------------------------------------ channel messages */
+static void initiate(uint32_t ver, uint32_t vp, uint8_t sint)
+{
+    uint8_t m[40] = { 0 };
+    p32(m, 14); p32(m + 8, ver); p32(m + 12, vp); m[16] = sint;
+    msg(m, sizeof m);
+}
+/* GPADL_HEADER with one range over pfns[0..n) (as many as fit), then bodies. */
+static void gpadl(uint32_t relid, uint32_t id, const uint64_t *pfns, uint32_t n, uint32_t byte_off, uint32_t byte_count)
+{
+    uint8_t m[240] = { 0 };
+    p32(m, 8); p32(m + 8, relid); p32(m + 12, id); p16(m + 16, (uint16_t)(8 + 8 * n)); p16(m + 18, 1);
+    p32(m + 20, byte_count); p32(m + 24, byte_off);
+    uint32_t first = n < 26 ? n : 26, at = first;
+    for (uint32_t i = 0; i < first; i++) p64(m + 28 + 8 * i, pfns[i]);
+    msg(m, 28 + 8 * first);
+    for (uint32_t k = 1; at < n; k++) {
+        uint8_t b[240] = { 0 };
+        uint32_t cnt = n - at < 28 ? n - at : 28;
+        p32(b, 9); p32(b + 8, k); p32(b + 12, id);
+        for (uint32_t i = 0; i < cnt; i++) p64(b + 16 + 8 * i, pfns[at + i]);
+        msg(b, 16 + 8 * cnt);
+        at += cnt;
+    }
+}
+/* The next message should be GPADL_CREATED for id: its status, or -1. */
+static int64_t created(uint32_t id)
+{
+    const uint8_t *p;
+    int t = next_msg(&p);
+    if (t != 10 || le32(p + 12) != id) return -1;
+    return le32(p + 16);
+}
+static void open_ch(uint32_t relid, uint32_t openid, uint32_t gid, uint32_t vp, uint32_t off)
+{
+    uint8_t m[148] = { 0 };
+    p32(m, 5); p32(m + 8, relid); p32(m + 12, openid); p32(m + 16, gid); p32(m + 20, vp); p32(m + 24, off);
+    msg(m, sizeof m);
+}
+static int64_t open_result(uint32_t relid)
+{
+    const uint8_t *p;
+    int t = next_msg(&p);
+    if (t != 6 || le32(p + 8) != relid) return -1;
+    return le32(p + 16);
+}
+static void relid_msg(uint32_t type, uint32_t relid, uint32_t extra, uint32_t len)
+{
+    uint8_t m[16] = { 0 };
+    p32(m, type); p32(m + 8, relid); p32(m + 12, extra);
+    msg(m, len);
+}
+
+/* A DXGK request on the global channel: ext header, a vm_to_host command header, args. */
+static uint32_t dxg_global(uint8_t *b, uint32_t cmd, uint64_t a0, uint64_t a1)
+{
+    memset(b, 0, 64);
+    p32(b, 16);                         /* command_offset */
+    p64(b + 8, 0x0000000100000002ull);  /* vGPU LUID */
+    p32(b + 16 + 12, 1);                /* channel type: VM to host */
+    p32(b + 16 + 16, cmd);
+    p64(b + 16 + 24, a0); p64(b + 16 + 32, a1);
+    return 16 + 24 + 20;
+}
+
+static void setup_bus(void)
+{
+    vmbus_forget();
+    gpupv_attach();
+    vmbus_set_ops(&fake_ops);
+    n_in = pos_in = busy = 0;
+    memset(sig_n, 0, sizeof sig_n); sig_total = 0;
+}
+
+/* ================================================================ tests */
+static void test_hypercalls(void)
+{
+    uint8_t m[8] = { 3, 0, 0, 0, 0, 0, 0, 0 };
+    CHECK(vmbus_hc_post_message(0, IN_GPA + 4) == HVS_INVALID_ALIGNMENT, "misaligned input refused");
+    CHECK(post_raw(0x1FF8, 4, 1, 200, m, 8) == HVS_INVALID_ALIGNMENT, "input crossing a page refused");
+    CHECK(vmbus_hc_post_message(0, 0x7FFFF000ull) == HVS_INVALID_PARAMETER, "input outside RAM refused");
+    CHECK(vmbus_hc_post_message(0, ~0ull & ~7ull) == HVS_INVALID_PARAMETER, "input at the top of the address space refused");
+    CHECK(post_raw(IN_GPA, 7, 1, 8, m, 8) == HVS_INVALID_CONNECTION, "unknown message connection refused");
+    CHECK(post_raw(IN_GPA, 4, 2, 8, m, 8) == HVS_INVALID_PARAMETER, "message type other than VMBus refused");
+    CHECK(post_raw(IN_GPA, 4, 1, 241, m, 8) == HVS_INVALID_PARAMETER, "payload over 240 bytes refused");
+    CHECK(vmbus_post_message(0, m, 8) == HVS_INVALID_INPUT, "fast input shorter than a header refused");
+    vmbus_hc_signal_event(0, 0x10001u);   /* before the channel is open: no crash, whatever the answer */
+    CHECK(vmbus_hc_signal_event(0, 0x12345u) == HVS_INVALID_CONNECTION, "signal to an unknown connection refused");
+    CHECK(vmbus_hc_signal_event(0, 0x01010001u) == HVS_INVALID_INPUT, "signal with reserved bits refused");
+    CHECK(msg_type(3) == HVS_SUCCESS && pending() == 0, "REQUESTOFFERS before INITIATE_CONTACT: no answer");
+    uint8_t s[16] = { 14, 0, 0, 0 };
+    CHECK(msg(s, 4) == HVS_SUCCESS && pending() == 0, "a 4-byte message: dropped");
+    CHECK(msg(s, 16) == HVS_SUCCESS && pending() == 0, "INITIATE_CONTACT too short: dropped");
+    vmbus_set_ops(NULL);
+    CHECK(msg_type(3) == HVS_INVALID_CONNECTION, "bus off: HvPostMessage gets invalid connection");
+    vmbus_set_ops(&fake_ops);
+}
+
+static void test_versions(void)
+{
+    const uint8_t *p;
+    initiate(0x60000, 0, 2);
+    CHECK(next_msg(&p) == 15 && p[8] == 0, "version 6.0 not supported");
+    initiate(0x20004, 0, 2);
+    CHECK(next_msg(&p) == 15 && p[8] == 0, "version 2.4 (Windows 8) not supported");
+    initiate(0x50003, 5, 2);
+    CHECK(next_msg(&p) == 15 && p[8] == 0, "a CPU past -smp refused");
+    initiate(0x50003, 1, 16);
+    CHECK(next_msg(&p) == 15 && p[8] == 0, "SINT 16 refused");
+    initiate(0x50003, 1, 2);
+    int t = next_msg(&p);
+    CHECK(t == 15 && p[8] == 1 && le32(p + 12) == 4, "5.3 supported, message connection 4 (type %d)", t);
+    CHECK(inbox[pos_in - 1].vp == 1 && inbox[pos_in - 1].sint == 2, "answered on the CPU and SINT the guest named");
+}
+
+static void test_offers(void)
+{
+    const uint8_t *p;
+    static const uint8_t global_guid[16] = { 0xc0, 0xcb, 0xe9, 0xdd, 0x60, 0x50, 0x36, 0x44,
+                                             0x94, 0x48, 0xea, 0x12, 0x54, 0xa5, 0xd1, 0x77 };
+    msg_type(3);
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 1 && !memcmp(p + 8, global_guid, 16) &&
+          (p[58] | p[59] << 8) == 1024 && le32(p + 192) == 0x10001 && (p[190] & 1), "offer of the global channel");
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
+          "offer of the vGPU channel");
+    CHECK(next_msg(NULL) == 4, "ALLOFFERS_DELIVERED");
+    busy = 1;
+    msg_type(3);
+    CHECK(pending() == 0, "busy slot: nothing delivered");
+    busy = 0;
+    vmbus_poll();
+    CHECK(pending() == 3 && next_msg(NULL) == 1 && next_msg(NULL) == 1 && next_msg(NULL) == 4,
+          "queued offers delivered in order once the slot frees");
+}
+
+static void test_gpadls(void)
+{
+    uint64_t pf[64];
+    for (int i = 0; i < 60; i++) pf[i] = 0x200 + (uint64_t)i;
+    gpadl(1, 0xB2, pf, 60, 0, 60 * 4096);
+    CHECK(created(0xB2) == 0 && pending() == 0, "GPADL of 60 pages over a header and two bodies");
+    gpadl(1, 0xB2, pf, 4, 0, 4 * 4096);
+    CHECK(created(0xB2) > 0, "a GPADL id in use refused");
+    gpadl(1, 0, pf, 4, 0, 4 * 4096);
+    CHECK(created(0) > 0, "GPADL id 0 refused");
+    gpadl(9, 0xC1, pf, 4, 0, 4 * 4096);
+    CHECK(pending() == 0, "GPADL for an unknown relid dropped");
+    gpadl(1, 0xC2, pf, 4, 4096, 4096);
+    CHECK(created(0xC2) > 0, "range offset 4096 refused");
+    gpadl(1, 0xC3, pf, 2, 0, 0);
+    CHECK(created(0xC3) > 0, "range of 0 bytes refused");
+    uint64_t far[2] = { 1ull << 40, 0x300 };
+    gpadl(1, 0xC4, far, 2, 0, 8192);
+    CHECK(created(0xC4) > 0, "page number at 2^40 refused");
+    gpadl(1, 0xC5, pf, 3, 0, 8192);
+    CHECK(created(0xC5) > 0, "more page numbers than the range holds refused");
+    {   /* range count 0 and 17 */
+        uint8_t m[40] = { 0 };
+        p32(m, 8); p32(m + 8, 1); p32(m + 12, 0xC6); p16(m + 18, 0);
+        msg(m, 36);
+        CHECK(created(0xC6) > 0, "range count 0 refused");
+        p16(m + 18, 17);
+        msg(m, 36);
+        CHECK(created(0xC6) > 0, "range count 17 refused");
+        p16(m + 18, 1);
+        msg(m, 31);
+        CHECK(created(0xC6) > 0, "a header whose ranges are not whole words refused");
+    }
+    {   /* 65537 pages in one GPADL; then the total over GPADLs still receiving */
+        uint64_t one = 0x300;
+        gpadl(1, 0xD0, &one, 1, 0, 65537u * 4096);
+        CHECK(created(0xD0) > 0, "65537 pages refused");
+        for (uint32_t k = 0; k < 3; k++) gpadl(1, 0xD1 + k, &one, 1, 0, 65536u * 4096);
+        CHECK(pending() == 0, "three GPADLs of 65536 pages still receiving (with 0xB2's 60: 196668)");
+        gpadl(1, 0xD5, &one, 1, 0, 65536u * 4096);
+        CHECK(created(0xD5) > 0, "the 262144-page total reserved across GPADLs that are still receiving");
+        for (uint32_t k = 0; k < 3; k++) {
+            relid_msg(11, 1, 0xD1 + k, 16);
+            const uint8_t *p;
+            CHECK(next_msg(&p) == 12 && le32(p + 8) == 0xD1 + k, "teardown of a GPADL still receiving");
+        }
+        gpadl(1, 0xD5, &one, 1, 0, 4096);
+        CHECK(created(0xD5) == 0, "room again after the teardowns");
+        relid_msg(11, 1, 0xD5, 16); drain_inbox();
+    }
+    {   /* a body for a GPADL that is not receiving, and a torn body */
+        uint8_t b[24] = { 0 };
+        p32(b, 9); p32(b + 12, 0xB2); p64(b + 16, 0x300);
+        msg(b, 24);
+        CHECK(pending() == 0, "body for a created GPADL dropped");
+        p32(b + 12, 0xEEEE);
+        msg(b, 24);
+        CHECK(pending() == 0, "body for an unknown GPADL dropped");
+    }
+    {   /* 128 at once, the 129th refused */
+        uint64_t one = 0x300;
+        int ok = 1;
+        for (uint32_t k = 0; k < 127; k++) { gpadl(2, 0x1000 + k, &one, 1, 0, 4096); ok &= created(0x1000 + k) == 0; }
+        CHECK(ok, "127 more GPADLs (128 with 0xB2)");
+        gpadl(2, 0x2000, &one, 1, 0, 4096);
+        CHECK(created(0x2000) > 0, "the 129th refused");
+        for (uint32_t k = 0; k < 127; k++) relid_msg(11, 2, 0x1000 + k, 16);
+        drain_inbox();
+    }
+    relid_msg(11, 1, 0xB2, 16);
+    CHECK(next_msg(NULL) == 12, "teardown of the 60-page GPADL");
+    relid_msg(11, 1, 0xB2, 16);
+    CHECK(pending() == 0, "teardown of an unknown GPADL dropped");
+}
+
+/* The ring GPADL: 8 pages, out of order; guest -> host ring pages 0-3, host -> guest 4-7. */
+static TRing g2h, h2g;
+static const uint64_t RING_PFN[8] = { 0x110, 0x113, 0x111, 0x112, 0x114, 0x117, 0x115, 0x116 };
+static void ring_gpadl(uint32_t relid, uint32_t id)
+{
+    static uint8_t z[8 * 4096];
+    for (int i = 0; i < 8; i++) g_put(RING_PFN[i] << 12, z, 4096);
+    gpadl(relid, id, RING_PFN, 8, 0, 8 * 4096);
+    g2h.npages = h2g.npages = 4;
+    for (int i = 0; i < 4; i++) { g2h.pfn[i] = RING_PFN[i]; h2g.pfn[i] = RING_PFN[4 + i]; }
+}
+
+static void test_open(void)
+{
+    VmbusChan *c = vmbus_chan(1);
+    ring_gpadl(1, 0xA1);
+    CHECK(created(0xA1) == 0, "ring GPADL created");
+    uint64_t one = 0x300;
+    gpadl(2, 0xA2, &one, 1, 0, 4096);
+    CHECK(created(0xA2) == 0, "a one-page GPADL of the vGPU channel");
+    open_ch(9, 1, 0xA1, 0, 4);
+    CHECK(pending() == 0, "open of an unknown relid dropped");
+    open_ch(1, 1, 0x999, 0, 4);
+    CHECK(open_result(1) > 0, "open with an unknown GPADL refused");
+    open_ch(1, 1, 0xA1, 9, 4);
+    CHECK(open_result(1) > 0, "open on a CPU past -smp refused");
+    open_ch(1, 1, 0xA1, 0, 1);
+    CHECK(open_result(1) > 0, "downstream offset 1 (no guest -> host data) refused");
+    open_ch(1, 1, 0xA1, 0, 7);
+    CHECK(open_result(1) > 0, "downstream offset 7 of 8 (no host -> guest data) refused");
+    open_ch(1, 1, 0xA2, 0, 2);
+    CHECK(open_result(1) > 0, "another channel's GPADL refused");
+    open_ch(2, 1, 0xA2, 0, 2);
+    CHECK(open_result(2) > 0, "a one-page GPADL refused");
+    open_ch(1, 7, 0xA1, 1, 4);
+    const uint8_t *p = inbox[pos_in].m + 16;
+    CHECK(open_result(1) == 0 && le32(p + 12) == 7, "open of the global channel");
+    CHECK(vmbus_ring_index(c, 0) == 0 && vmbus_ring_index(c, 1) == 0, "both indexes start at 0");
+    open_ch(1, 8, 0xA1, 0, 4);
+    CHECK(open_result(1) > 0, "a second open refused");
+    open_ch(2, 1, 0xA1, 0, 4);
+    CHECK(open_result(2) > 0, "a GPADL that holds open rings refused for another channel");
+    relid_msg(11, 2, 0xA2, 16); drain_inbox();
+}
+
+static void test_traffic(void)
+{
+    VmbusChan *c = vmbus_chan(1);
+    uint8_t b[64], r[128];
+    uint16_t type; uint64_t tid; uint32_t dl;
+    uint32_t n = dxg_global(b, 1010, 0x4000000000ull, 0x40000000ull);
+    CHECK(g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x55, b, n), "guest sends SETIOSPACEREGION");
+    CHECK(vmbus_hc_signal_event(0, 0x10001u) == HVS_SUCCESS, "HvSignalEvent on the channel");
+    CHECK(gpupv_count(0) == 1 && gpupv_replies(0) == 1, "one packet seen, one completion");
+    CHECK(hdr(&g2h, 4) == hdr(&g2h, 0), "the host's read index caught up with the guest's write index");
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && type == VMB_PKT_COMP && tid == 0x55 && dl == 64 && le32(r) == 0,
+          "completion: STATUS_SUCCESS for SETIOSPACEREGION");
+    CHECK(sig_n[1] == 1 && sig_vp == 1, "guest signalled once, on the CPU it opened the channel on");
+    n = dxg_global(b, 1000, 0, 0);
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x56, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x56 && le32(r) == 0, "CREATEPROCESS: a null handle");
+    n = dxg_global(b, 1009, 0, 0);
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x57, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x57 && le32(r) == 0xC00000BBu, "others: STATUS_NOT_SUPPORTED");
+    g_send(&g2h, VMB_PKT_INBAND, 0, 0x58, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(!g_recv(&h2g, &type, &tid, r, sizeof r, &dl), "no completion asked: none sent");
+    g_send(&g2h, VMB_PKT_COMP, 0, 0x59, b, 8);
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x5A, b, 8);   /* shorter than a command header */
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x5A && le32(r) == 0xC00000BBu &&
+          !g_recv(&h2g, &type, &tid, r, sizeof r, &dl), "a completion from the guest ignored, a short request refused");
+
+    /* interrupt mask: masked, no signal; unmasked and read, a signal */
+    unsigned s0 = sig_n[1];
+    hdr_set(&h2g, 8, 1);
+    n = dxg_global(b, 1001, 0, 0);
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x60, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(sig_n[1] == s0, "masked: no signal");
+    hdr_set(&h2g, 8, 0);
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x61, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(sig_n[1] == s0, "unmasked but the guest had not read: no signal");
+    while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) {}
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x62, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(sig_n[1] == s0 + 1, "unmasked and read: a signal");
+    while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) {}
+
+    /* wraparound both ways: 400 requests and answers through 12 KB rings */
+    uint64_t before = gpupv_count(0);
+    int ok = 1, got = 0;
+    for (int i = 0; i < 400; i++) {
+        n = dxg_global(b, 1002 + (uint32_t)(i % 5), (uint64_t)i, 0);
+        ok &= g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x1000u + (uint64_t)i, b, n);
+        vmbus_hc_signal_event(0, 0x10001u);
+        while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) { ok &= tid == 0x1000u + (uint64_t)got; got++; }
+    }
+    int64_t ri = vmbus_ring_index(c, 0), wi = vmbus_ring_index(c, 1);
+    CHECK(ok && got == 400 && gpupv_count(0) - before == 400, "400 packets through wrapping rings, answers in order (%d)", got);
+    CHECK(ri >= 0 && ri < 12288 && !(ri & 7) && wi >= 0 && wi < 12288 && !(wi & 7), "indexes in the ring, 8-byte aligned");
+
+    /* the per-signal budget: 100 packets, 64 at the signal, the rest from the poll */
+    before = gpupv_count(0);
+    for (int i = 0; i < 100; i++) g_send(&g2h, VMB_PKT_INBAND, 0, (uint64_t)i, b, 24);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) - before == 64, "64 packets at the signal (%llu)", (unsigned long long)(gpupv_count(0) - before));
+    vmbus_poll();
+    CHECK(gpupv_count(0) - before == 100, "the other 36 from the poll");
+
+    /* pending send size: the guest waits for room; the host's read crosses it */
+    s0 = sig_n[1];
+    hdr_set(&g2h, 12, 12000);
+    int k = 0;
+    while (g_send(&g2h, VMB_PKT_INBAND, 0, 1, b, 48)) k++;
+    vmbus_hc_signal_event(0, 0x10001u);
+    vmbus_poll(); vmbus_poll();
+    CHECK(sig_n[1] == s0 + 1, "signalled once when the free space passed the pending send size (%d packets)", k);
+    hdr_set(&g2h, 12, 0);
+
+    /* a full host -> guest ring: answers not sent, nothing breaks */
+    uint64_t rep = gpupv_replies(0);
+    n = dxg_global(b, 1001, 0, 0);
+    for (int i = 0; i < 200; i++) {
+        g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, (uint64_t)i, b, n);
+        vmbus_hc_signal_event(0, 0x10001u);
+    }
+    CHECK(gpupv_replies(0) - rep < 200 && gpupv_replies(0) - rep > 100, "a full ring takes what fits (%llu)",
+          (unsigned long long)(gpupv_replies(0) - rep));
+    while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) {}
+    CHECK(vmbus_ring_index(c, 0) >= 0, "channel still open");
+}
+
+static void test_hostile_rings(void)
+{
+    VmbusChan *c = vmbus_chan(1);
+    uint8_t b[64];
+    uint64_t before = gpupv_count(0);
+    hdr_set(&g2h, 0, hdr(&g2h, 0) + 4);   /* write index not 8-byte aligned */
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before && vmbus_ring_index(c, 0) >= 0, "unaligned write index: channel stopped, nothing read");
+    g_send(&g2h, VMB_PKT_INBAND, 0, 1, b, 8);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before, "a stopped channel stays quiet");
+    relid_msg(7, 1, 0, 12);
+    CHECK(vmbus_ring_index(c, 0) == -1, "CLOSECHANNEL");
+    ring_gpadl(1, 0xA1);   /* the same GPADL id: in use? torn down first */
+    CHECK(created(0xA1) > 0, "the ring GPADL still exists (no reuse of its id)");
+    open_ch(1, 9, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "reopened on the same GPADL");
+    {   /* zero the rings (the guest's job before it reopens) */
+        static uint8_t z[4096];
+        for (int i = 0; i < 8; i++) g_put(RING_PFN[i] << 12, z, 4096);
+    }
+    /* a packet longer than what the guest wrote */
+    uint8_t pkt[24] = { 0 };
+    p16(pkt, 6); p16(pkt + 2, 2); p16(pkt + 4, 200);
+    tr_copy(&g2h, 0, NULL, pkt, 24);
+    hdr_set(&g2h, 0, 24);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before, "packet length past the write index: stopped");
+    relid_msg(7, 1, 0, 12);
+    open_ch(1, 10, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "reopened");
+    hdr_set(&g2h, 0, 0); hdr_set(&g2h, 4, 0);
+    p16(pkt + 2, 1); p16(pkt + 4, 2);   /* data offset 8: inside the descriptor */
+    tr_copy(&g2h, 0, NULL, pkt, 24);
+    hdr_set(&g2h, 0, 24);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before, "data offset inside the descriptor: stopped");
+    relid_msg(7, 1, 0, 12);
+    open_ch(1, 11, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "reopened");
+    hdr_set(&g2h, 0, 0); hdr_set(&g2h, 4, 0);
+    hdr_set(&g2h, 0, 0x7FFFFFF8u);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before, "write index past the ring: stopped");
+    relid_msg(7, 1, 0, 12);
+    open_ch(1, 12, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "reopened");
+    hdr_set(&g2h, 0, 0); hdr_set(&g2h, 4, 0);
+    hdr_set(&h2g, 4, 99999);   /* the guest's read index of the host's ring, past it */
+    uint32_t n = dxg_global(b, 1001, 0, 0);
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 1, b, n);
+    uint64_t rep = gpupv_replies(0);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before + 1 && gpupv_replies(0) == rep, "a read index past the ring: the answer refused");
+    relid_msg(7, 1, 0, 12);
+    hdr_set(&h2g, 4, 0);
+    drain_inbox();
+
+    /* ring pages outside RAM: the header inside, the data outside; then the header outside */
+    uint64_t pf[8] = { 0x120, 0x7FFF0, 0x7FFF1, 0x7FFF2, 0x124, 0x125, 0x126, 0x127 };
+    gpadl(1, 0xE1, pf, 8, 0, 8 * 4096);
+    CHECK(created(0xE1) == 0, "a GPADL of pages outside RAM is only page numbers");
+    open_ch(1, 13, 0xE1, 0, 4);
+    CHECK(open_result(1) == 0, "open: the headers are RAM");
+    TRing t = { { 0x120 }, 4 };
+    hdr_set(&t, 0, 32);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(gpupv_count(0) == before + 1, "data pages outside RAM: stopped, nothing read");
+    relid_msg(7, 1, 0, 12);
+    uint64_t pf2[8] = { 0x7FFF0, 0x121, 0x122, 0x123, 0x124, 0x125, 0x126, 0x127 };
+    gpadl(1, 0xE2, pf2, 8, 0, 8 * 4096);
+    CHECK(created(0xE2) == 0, "GPADL with its first page outside RAM");
+    open_ch(1, 14, 0xE2, 0, 4);
+    CHECK(open_result(1) > 0, "open refused: the ring header is not RAM");
+    relid_msg(11, 1, 0xE1, 16); relid_msg(11, 1, 0xE2, 16);
+    drain_inbox();
+}
+
+static void test_teardown_modify_unload(void)
+{
+    const uint8_t *p;
+    open_ch(1, 20, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "open again");
+    relid_msg(22, 1, 1, 16);
+    CHECK(next_msg(&p) == 24 && le32(p + 8) == 1 && le32(p + 12) == 0, "MODIFYCHANNEL answered (5.3)");
+    relid_msg(22, 1, 7, 16);
+    CHECK(next_msg(&p) == 24 && le32(p + 12) != 0, "MODIFYCHANNEL to a CPU past -smp refused");
+    relid_msg(11, 1, 0xA1, 16);
+    CHECK(next_msg(&p) == 12 && le32(p + 8) == 0xA1 && vmbus_ring_index(vmbus_chan(1), 0) == -1,
+          "teardown of the open ring's GPADL closes the channel first");
+    ring_gpadl(1, 0xA1);
+    CHECK(created(0xA1) == 0, "the id free again");
+    open_ch(1, 21, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "open once more");
+    msg_type(16);
+    CHECK(next_msg(NULL) == 17 && vmbus_ring_index(vmbus_chan(1), 0) == -1, "UNLOAD: answered, channels closed");
+    msg_type(3);
+    CHECK(pending() == 0, "REQUESTOFFERS after UNLOAD: not connected");
+    initiate(0x50000, 0, 2);
+    CHECK(next_msg(&p) == 15 && p[8] == 1, "connected again at 5.0");
+    relid_msg(22, 1, 0, 16);
+    CHECK(pending() == 0, "MODIFYCHANNEL before 5.3: no answer");
+    msg_type(3); drain_inbox();
+    ring_gpadl(1, 0xA1);
+    CHECK(created(0xA1) == 0, "GPADL after reconnecting (the old ones were freed)");
+    open_ch(1, 22, 0xA1, 0, 4);
+    CHECK(open_result(1) == 0, "open after reconnecting");
+    vmbus_reset();
+    CHECK(vmbus_ring_index(vmbus_chan(1), 0) == -1 && pending() == 0, "reset: channel closed, nothing sent");
+    msg_type(3);
+    CHECK(pending() == 0, "after reset: not connected");
+}
+
+static void test_acpi_snapshot(void)
+{
+    uint64_t base = 0, size = 0;
+    CHECK(vmbus_mmio_window(&base, &size) && base == 256ull << 30 && size == 1ull << 30, "IoSpace window at 256 GB, 1 GB");
+    acpi_build();
+    int vmbus = 0, mod = 0;
+    for (uint32_t i = 0; i + 6 < acpi_next; i++) {
+        if (!memcmp(acpi_buf + i, "VMBus", 6)) vmbus = 1;
+        if (!memcmp(acpi_buf + i, "ACPI0004", 9)) mod = 1;
+    }
+    CHECK(vmbus && mod, "DSDT has the VMBus device in a module device");
+    CHECK(!snap_dev_lasting() && strstr(snap_err, "GPU-PV"), "snapshot refused while the bus is on: %s", snap_err);
+    vmbus_set_ops(NULL);
+    acpi_build();
+    vmbus = 0;
+    for (uint32_t i = 0; i + 6 < acpi_next; i++) if (!memcmp(acpi_buf + i, "VMBus", 6)) vmbus = 1;
+    CHECK(!vmbus && !vmbus_mmio_window(&base, &size), "bus off: no ACPI device, no window");
+    CHECK(snap_dev_lasting(), "bus off: snapshots allowed");
+    vmbus_set_ops(&fake_ops);
+}
+
+int main(void)
+{
+    stub_machine(0);
+    g_ncpu = 2;
+    setup_bus();
+    test_hypercalls();
+    test_versions();
+    test_offers();
+    test_gpadls();
+    test_open();
+    test_traffic();
+    test_hostile_rings();
+    test_teardown_modify_unload();
+    test_acpi_snapshot();
+    vmbus_forget();
+    fprintf(stderr, "%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+}

@@ -228,11 +228,13 @@ Async messages and completions from the guest get no answer.
   ids, too many pages, PFNs outside RAM, rings that do not fit, indexes
   past the ring, a packet longer than the ring holds, a busy SynIC slot,
   hypercall inputs that are misaligned or cross a page.
-- Fuzz target `vmbus` (`tests/fuzz/fuzz_vmbus.c`): random channel
-  messages, GPADL streams, ring contents and indexes, signals and polls.
-  It checks that nothing is ever read or written outside RAM (ASan), that
-  vslop's own ring index stays below the ring size and 8-byte aligned, and
-  that it never sends more than one answer per request.
+- Fuzz target `vmbus` (`tests/fuzz/fuzz_vmbus.c`): hypercall inputs (slow
+  at any page offset, fast), channel messages, guest memory writes (ring
+  headers, ring data), framed packets, signals, polls, a busy SynIC slot,
+  reset, the bus off and on; a canned GPADL + open gets it to the rings
+  quickly. Beyond ASan and UBSan it checks that vslop's own ring indexes
+  stay inside the ring and 8-byte aligned. Seeds in
+  `tests/fuzz/corpus/vmbus/`; `tests/test_fuzz_repro.sh vmbus` replays them.
 - No KVM guest test (see "KVM").
 
 ## The owner's test on Windows (WHP)
@@ -256,14 +258,16 @@ Needs: `build\vslop.exe` from this branch, a Windows 11 VM in vslop-manager
        vslop.exe -config "%USERPROFILE%\vslop VMs\Win11\vm.cfg" -hyperv on 2> gpup.log
 
    First, the start line, one of:
-   - `vslop: vmbus: on (VSLOP_DEBUG=gpup): 2 channel(s), hypercall exits, IoSpace at 0x... (1024 MB)`
+   - `vslop: vmbus: on (VSLOP_DEBUG=gpup): hypercall exits, IoSpace at 0x... (1024 MB)`
      means everything was there;
    - `vslop: note: VSLOP_DEBUG=gpup: VMBus off: ...` says what was missing
      (synic, SignalEvents, HypercallExit, the delivery calls).
 
    Then, if Windows finds the bus (it should, from the ACPI device), in this order:
-   - `vslop: vmbus: hypercall 0x5C from CPU n` (the first one of each code);
-   - `vslop: vmbus: <- INITIATE_CONTACT version X.Y, CPU n, SINT 2`, then
+   - `vslop: vmbus: hypercall 0x5C (HvPostMessage) from CPU n` and later
+     `vslop: vmbus: hypercall 0x5D (HvSignalEvent) from CPU n` (the first
+     one of each code);
+   - `vslop: vmbus: <- INITIATE_CONTACT version X.Y, CPU n, SINT 2 (n bytes)`, then
      `vslop: vmbus: -> VERSION_RESPONSE X.Y: supported` (maybe several,
      stepping down);
    - `vslop: vmbus: <- REQUESTOFFERS`, two `-> OFFERCHANNEL relid ...`

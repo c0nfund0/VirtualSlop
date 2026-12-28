@@ -411,6 +411,7 @@ test: all
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
 	./tests/test_virtio_rng.sh
+	./tests/test_vmbus.sh
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
