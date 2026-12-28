@@ -251,6 +251,13 @@ $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_ST
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
 
+# tools/probe/whp_caps.c: which WHP features this Windows offers for VMBus
+# and GPU-PV (docs/WHP_CAPS.md). Windows only; not in `all`:
+# `make probe-whp-caps`.
+probe-whp-caps: $(B)/whp_caps.exe
+$(B)/whp_caps.exe: tools/probe/whp_caps.c | $(B)
+	$(MINGW) -std=gnu11 -O2 -Wall -Wextra -Wconversion -Wshadow -static -o $@ $<
+
 # tools/memlat: memory latency by pointer chasing (tools/memlat/README.md),
 # for the host and for guests (static: runs from a test initramfs). Not in
 # `all`: `make memlat`.
