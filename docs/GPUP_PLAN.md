@@ -417,6 +417,30 @@ answered, the channels should open), or problem 28 (no in-box driver for
 008E: then the guest needs the vendor's driver package, phase 2), or a
 problem code from vpci (a protocol detail: send the vpci lines of the log).
 
+### test33: the guest's signals
+
+test33 (9bcd0e1) opened the vPCI channel (34-page GPADL, downstream page
+17) and then nothing came: no `hypercall 0x5D` line, no
+QUERY_PROTOCOL_VERSION, and Windows' boot slowed (vpci waiting). The
+offer is right (monitor_allocated 0, a dedicated interrupt, connection id
+0x10003), so the guest signals with HvSignalEvent, and WHP keeps that
+hypercall to itself when no port exists for the connection id. Now each
+open channel gets a notification port (`WHvCreateNotificationPort`, event
+type, its connection id), whose event the poll checks; and the poll looks
+at every open ring every 10 ms as a safety net, logging once when it
+finds data no signal announced. Expected lines:
+
+    vslop: vmbus: notification port for connection 0x10003: created (0x00000000)
+    vslop: vmbus: channel 3 (vpci): guest signals on connection 0x10003 watched (notification port), the ring polled every 10 ms too
+    vslop: vmbus: -> OPENCHANNEL_RESULT relid 3 openid 1 status 0x0
+    vslop: vpci: PCI bus channel open (relid 3)
+    vslop: vmbus: channel 3 (vpci): first guest signal through the notification port
+    vslop: vpci: <- QUERY_PROTOCOL_VERSION (0x42490013), 8 bytes, ...
+
+If instead `data found by polling the ring, not by a signal` appears, the
+port did not catch the signal (the vPCI exchange still proceeds, at up
+to 10 ms a message).
+
 ## Open unknowns after phase 1b
 
 - **U1** (answered): Windows binds neither DXGK channel as a VMBus device.
