@@ -2462,13 +2462,76 @@ static int whp_vmbus_signal(uint32_t vp, uint32_t sint, uint32_t flag)
               (unsigned)vp, (unsigned)sint, (unsigned)flag, (unsigned long)hr);
     return -1;
 }
-static const VmbusOps whp_vmbus_ops = { whp_vmbus_post, whp_vmbus_signal };
+/* The guest's HvSignalEvent for a channel (test33: no hypercall exit came
+ * for it): a notification port per connection id, its event polled from
+ * vmbus_poll(). The declarations follow the Windows SDK's WinHvPlatform.h
+ * (mingw-w64 master, 2026-12); looked up at run time like the calls above. */
+typedef struct {
+    UINT32 NotificationPortType;   /* WHvNotificationPortTypeEvent = 2 */
+    UINT16 Reserved;
+    UINT8 Reserved1, ConnectionVtl;
+    union { WHV_DOORBELL_MATCH_DATA Doorbell; struct { UINT32 ConnectionId; } Event; } u;
+} VslopNotifyPortParams;   /* WHV_NOTIFICATION_PORT_PARAMETERS */
+typedef HRESULT (WINAPI *WhpCreatePort)(WHV_PARTITION_HANDLE, const VslopNotifyPortParams *, HANDLE, PVOID *);
+typedef HRESULT (WINAPI *WhpDeletePort)(WHV_PARTITION_HANDLE, PVOID);
+#define WHP_PORTS 8
+static struct { uint32_t conn; PVOID port; HANDLE ev; } whp_port[WHP_PORTS];
+static int whp_vmbus_watch(uint32_t conn, int on)
+{
+    static WhpCreatePort create;
+    static WhpDeletePort del;
+    static int looked, told;
+    if (!looked) {
+        looked = 1;
+        create = WHP_DYN(WhpCreatePort, "WHvCreateNotificationPort");
+        del = WHP_DYN(WhpDeletePort, "WHvDeleteNotificationPort");
+    }
+    int i = 0;
+    while (i < WHP_PORTS && !(whp_port[i].ev && whp_port[i].conn == conn)) i++;
+    if (!on) {
+        if (i == WHP_PORTS) return 0;
+        if (del) del(g_part, whp_port[i].port);
+        CloseHandle(whp_port[i].ev);
+        memset(&whp_port[i], 0, sizeof whp_port[i]);
+        return 0;
+    }
+    if (i < WHP_PORTS) return 1;
+    for (i = 0; i < WHP_PORTS && whp_port[i].ev; i++) { }
+    if (i == WHP_PORTS || !create || !del) {
+        if (!told++) vlog(LOG_NOTE, "vmbus: no notification port for connection 0x%X (%s): the ring is polled", (unsigned)conn,
+                          i == WHP_PORTS ? "all taken" : "this Windows has no WHvCreateNotificationPort");
+        return 0;
+    }
+    HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    VslopNotifyPortParams pp;
+    memset(&pp, 0, sizeof pp);
+    pp.NotificationPortType = 2;
+    pp.u.Event.ConnectionId = conn;
+    PVOID port = NULL;
+    HRESULT hr = ev ? create(g_part, &pp, ev, &port) : E_FAIL;
+    vlog(LOG_NOTE, "vmbus: notification port for connection 0x%X: %s (0x%08lX)", (unsigned)conn,
+         SUCCEEDED(hr) ? "created" : "refused, the ring is polled", (unsigned long)hr);
+    if (FAILED(hr)) { if (ev) CloseHandle(ev); return 0; }
+    whp_port[i].conn = conn; whp_port[i].port = port; whp_port[i].ev = ev;
+    return 1;
+}
+static int whp_vmbus_fired(uint32_t conn)
+{
+    for (int i = 0; i < WHP_PORTS; i++)
+        if (whp_port[i].ev && whp_port[i].conn == conn) return WaitForSingleObject(whp_port[i].ev, 0) == WAIT_OBJECT_0;
+    return 0;
+}
+static const VmbusOps whp_vmbus_ops = { whp_vmbus_post, whp_vmbus_signal, whp_vmbus_watch, whp_vmbus_fired };
 
 /* After each partition is set up: the bus on, or one note why not. */
 static void whp_vmbus_start(void)
 {
     static int told_on, told_off;
     int on = whp_vmbus_want && whp_hc_exit;
+    for (int i = 0; i < WHP_PORTS; i++) {   /* a new partition: the old one's ports went with it */
+        if (whp_port[i].ev) CloseHandle(whp_port[i].ev);
+        memset(&whp_port[i], 0, sizeof whp_port[i]);
+    }
     if (whp_vmbus_want && !whp_hc_exit) whp_vmbus_why = "this Windows refused the hypercall exit (HypercallExit)";
     vmbus_set_ops(on ? &whp_vmbus_ops : NULL);
     if (!vmbus_wanted()) return;

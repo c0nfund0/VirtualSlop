@@ -51,7 +51,13 @@ static int fake_signal(uint32_t vp, uint32_t sint, uint32_t flag)
     if (flag < 8) sig_n[flag]++;
     return 0;
 }
-static const VmbusOps fake_ops = { fake_post, fake_signal };
+static const VmbusOps fake_ops = { fake_post, fake_signal, NULL, NULL };
+/* A platform that watches connection ids (WHP's notification ports): the fake guest "signals" by setting a flag. */
+static uint32_t w_conn, w_on_calls, w_off_calls;
+static int w_flag;
+static int fake_watch(uint32_t conn, int on) { if (on) { w_on_calls++; w_conn = conn; } else w_off_calls++; return 1; }
+static int fake_fired(uint32_t conn) { int f = w_flag && conn == w_conn; if (f) w_flag = 0; return f; }
+static const VmbusOps watch_ops = { fake_post, fake_signal, fake_watch, fake_fired };
 
 /* The next message from the host: its channel message type (or -1), the payload in *pl. */
 static int next_msg(const uint8_t **pl)
@@ -802,6 +808,39 @@ static void test_vpci(void)
     drain_inbox();
 }
 
+/* test33: the guest's HvSignalEvent never reached vslop. A watched
+ * connection (notification port) and the poll's look at the ring. */
+static void test_signal_paths(void)
+{
+    uint8_t b[64];
+    vmbus_set_ops(&watch_ops);
+    initiate(0x60000, 0, 0);
+    msg_type(3);
+    drain_inbox();
+    ring_gpadl(1, 0xA7);
+    CHECK(created(0xA7) == 0, "ring GPADL");
+    open_ch(1, 1, 0xA7, 0, 4);
+    CHECK(open_result(1) == 0 && w_on_calls == 1 && w_conn == 0x10001, "open: the platform watches connection 0x10001");
+    uint64_t n0 = gpupv_count(0);
+    unsigned p0 = vmbus_polled_finds();
+    uint32_t n = dxg_global(b, 1001, 0, 0);
+    g_send(&g2h, VMB_PKT_INBAND, 0, 1, b, n);
+    w_flag = 1;
+    vmbus_poll();
+    CHECK(gpupv_count(0) == n0 + 1 && vmbus_polled_finds() == p0, "a signal through the port: read by the poll at once");
+    g_send(&g2h, VMB_PKT_INBAND, 0, 2, b, n);   /* no signal at all */
+    int polls = 0;
+    while (gpupv_count(0) == n0 + 1 && polls < 100000) { vmbus_poll(); polls++; }
+    CHECK(gpupv_count(0) == n0 + 2 && vmbus_polled_finds() == p0 + 1, "no signal: found by the 10 ms look (%d polls)", polls);
+    for (int i = 0; i < 1000; i++) vmbus_poll();
+    CHECK(gpupv_count(0) == n0 + 2, "an empty ring: nothing more read");
+    relid_msg(7, 1, 0, 12);
+    CHECK(w_off_calls == 1, "close: the watch stopped");
+    vmbus_reset();
+    drain_inbox();
+    vmbus_set_ops(&fake_ops);
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -817,6 +856,7 @@ int main(void)
     test_teardown_modify_unload();
     test_acpi_snapshot();
     test_vpci();
+    test_signal_paths();
     vmbus_forget();
     fprintf(stderr, "%d checks, %d failed\n", checks, fails);
     return fails != 0;

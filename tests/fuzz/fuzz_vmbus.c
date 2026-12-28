@@ -19,7 +19,8 @@
  *      ring headers, ring data, GPADL page contents
  *   5  a packet on a channel's guest -> host ring, framed by the harness:
  *      u8 relid, u16 type, u16 flags, u8 n, n bytes (then a signal)
- *   6  the poll;  7  the message slot busy or free (u8 low bit)
+ *   6  the poll;  7  the message slot busy or free (u8 bit 0), the
+ *      watched connections signalled at every poll or not (bit 1)
  *   8  reset;  9  the bus off and on again (ops NULL, then the fake)
  *  11  the vPCI configuration window: u16 offset (of 8 KB), u8 size, u8
  *      write, u32 value - an MMIO read or write wherever the guest put it
@@ -40,7 +41,10 @@
 static int slot_busy;
 static int f_post(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_SIZE]) { (void)vp; (void)sint; (void)msg; return slot_busy; }
 static int f_signal(uint32_t vp, uint32_t sint, uint32_t flag) { (void)vp; (void)sint; (void)flag; return 0; }
-static const VmbusOps f_ops = { f_post, f_signal };
+static int f_fire;
+static int f_watch(uint32_t conn, int on) { (void)conn; return on & 1; }
+static int f_fired(uint32_t conn) { (void)conn; return f_fire; }
+static const VmbusOps f_ops = { f_post, f_signal, f_watch, f_fired };
 
 static const uint8_t *in; static size_t left;
 static int take(void *p, size_t n) { if (left < n) return 0; memcpy(p, in, n); in += n; left -= n; return 1; }
@@ -125,6 +129,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     in = data; left = size;
     slot_busy = 0;
+    f_fire = 0;
     vmbus_forget();
     gpupv_attach();
     vmbus_set_ops(&f_ops);
@@ -179,7 +184,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             break;
         }
         case 6: vmbus_poll(); break;
-        case 7: slot_busy = u8() & 1; break;
+        case 7: { uint8_t v = u8(); slot_busy = v & 1; f_fire = (v >> 1) & 1; break; }   /* also: the port fires on every poll */
         case 8: vmbus_reset(); break;
         case 9: vmbus_set_ops(NULL); vmbus_set_ops(&f_ops); break;
         case 10: {

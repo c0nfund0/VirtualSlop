@@ -92,6 +92,7 @@ struct VmbusChan {
     Gpadl *gp;
     Ring in, out;              /* guest -> host, host -> guest */
     int more;                  /* packets left over the last pass's budget */
+    int watched;               /* the platform watches its connection id (VmbusOps.watch) */
     uint8_t *buf;              /* one packet, VMB_PKT_MAX (while open) */
 };
 
@@ -107,7 +108,9 @@ static struct {
     uint32_t pfns_total;
     QMsg q[MSGQ_MAX];
     int qhead, qn;
-    uint32_t log_lines, retry_lines;
+    uint32_t log_lines, retry_lines, polled_finds;
+    uint64_t next_look;        /* host_ns(): the poll's next look at the open rings */
+    int told_polled, told_fired;
     int told_post, told_signal;
 } vb;
 
@@ -423,6 +426,8 @@ static void chan_close(VmbusChan *c, const char *why)
 {
     if (c->state != CH_OPEN && c->state != CH_BROKEN) return;
     VLOG("vmbus: channel %u (%s) closed: %s", (unsigned)c->relid, c->dev.name, why);
+    if (c->watched && vb.ops && vb.ops->watch) vb.ops->watch(c->conn, 0);
+    c->watched = 0;
     c->state = CH_OFFERED;
     if (c->gp) c->gp->in_use = 0;
     c->gp = NULL;
@@ -492,6 +497,13 @@ static void on_open(const uint8_t *m)
     c->target_vp = vp;
     c->more = 0;
     c->state = CH_OPEN;
+    /* the guest signals the channel with HvSignalEvent on its connection id;
+     * where the hypervisor keeps those to itself (WHP without a port), the
+     * platform watches the id; the poll looks at the ring as well */
+    c->watched = vb.ops && vb.ops->watch && vb.ops->watch(c->conn, 1);
+    VLOG("vmbus: channel %u (%s): guest signals on connection 0x%X %s", (unsigned)c->relid, c->dev.name,
+         (unsigned)c->conn, c->watched ? "watched (notification port), the ring polled every 10 ms too" :
+         "by hypercall exit, the ring polled every 10 ms too");
     open_reply(relid, openid, 0);
     if (c->dev.opened) c->dev.opened(c, c->dev.ctx);
 }
@@ -762,11 +774,41 @@ void vmbus_reset(void)
     vb.msg_sint = VMB_SINT;
 }
 
+/* Does an open channel's guest -> host ring hold data vslop has not read? */
+static int ring_has_data(const VmbusChan *c)
+{
+    uint32_t w;
+    return c->state == CH_OPEN && ring_ld(&c->in, RB_WRITE, &w) && w != c->in.idx;
+}
+
 void vmbus_poll(void)
 {
     if (!vb.ops) return;
     q_flush();
-    for (int i = 0; i < vb.nch; i++) if (vb.ch[i].more) chan_drain(&vb.ch[i], KICK_PKTS, KICK_BYTES);
+    uint64_t now = host_ns();
+    int look = now >= vb.next_look;
+    if (look) vb.next_look = now + 10000000u;   /* every 10 ms: a safety net for a signal that never arrives */
+    for (int i = 0; i < vb.nch; i++) {
+        VmbusChan *c = &vb.ch[i];
+        if (c->state != CH_OPEN) continue;
+        if (c->watched && vb.ops->fired && vb.ops->fired(c->conn)) {
+            if (!vb.told_fired) {
+                vb.told_fired = 1;
+                vlog(LOG_NOTE, "vmbus: channel %u (%s): first guest signal through the notification port", (unsigned)c->relid, c->dev.name);
+            }
+            c->more = 1;
+        } else if (look && !c->more && ring_has_data(c)) {
+            vb.polled_finds++;
+            if (!vb.told_polled) {
+                vb.told_polled = 1;
+                vlog(LOG_NOTE, "vmbus: channel %u (%s): data found by polling the ring, not by a signal "
+                     "(the guest's HvSignalEvent did not reach vslop)", (unsigned)c->relid, c->dev.name);
+            }
+            c->more = 1;
+        }
+        if (c->more) chan_drain(c, KICK_PKTS, KICK_BYTES);
+    }
+    q_flush();
 }
 
 void vmbus_forget(void)
@@ -778,6 +820,7 @@ void vmbus_forget(void)
 
 VmbusChan *vmbus_chan(uint32_t relid) { return chan_by_relid(relid); }
 unsigned vmbus_retry_lines(void) { return vb.retry_lines; }
+unsigned vmbus_polled_finds(void) { return vb.polled_finds; }
 
 int64_t vmbus_ring_index(const VmbusChan *c, int out)
 {

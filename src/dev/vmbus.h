@@ -58,6 +58,12 @@
 typedef struct {
     int (*post)(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_SIZE]);
     int (*signal)(uint32_t vp, uint32_t sint, uint32_t flag);
+    /* Optional (NULL: the guest's HvSignalEvent arrives as a hypercall, or
+     * the poll finds the data): watch a channel's connection id for the
+     * guest's signals (on 1) or stop (on 0), 1 = watching; then fired(),
+     * from the poll, says whether a signal came since the last call. */
+    int (*watch)(uint32_t conn, int on);
+    int (*fired)(uint32_t conn);
 } VmbusOps;
 
 /* One received packet: a copy, valid only during the callback. */
@@ -116,6 +122,8 @@ void vmbus_poll(void);
 void vmbus_forget(void);
 /* Tests: the channel with this relid, or NULL. */
 VmbusChan *vmbus_chan(uint32_t relid);
+/* Tests: packets found by the poll's look at an open ring, not by a signal. */
+unsigned vmbus_polled_finds(void);
 /* Tests: the lines logged about messages not yet delivered. */
 unsigned vmbus_retry_lines(void);
 /* Tests: vslop's private index of a channel's ring (0 = incoming, read
