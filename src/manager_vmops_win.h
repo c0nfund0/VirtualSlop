@@ -63,10 +63,10 @@ static int vo_spawn(VoJob *j, const char *const *args, int n, char *err, size_t 
     return 1;
 }
 
-/* "copying NAME: N%" -> N, else -1 */
+/* "copying NAME: N%" (and an import's "checking NAME: N%") -> N, else -1 */
 static int vo_percent(const char *ln)
 {
-    if (strncmp(ln, "copying ", 8)) return -1;
+    if (strncmp(ln, "copying ", 8) && strncmp(ln, "checking ", 9)) return -1;
     const char *e = strrchr(ln, '%'), *p = e;
     if (!e) return -1;
     while (p > ln && p[-1] >= '0' && p[-1] <= '9' && e - p < 3) p--;
@@ -111,12 +111,13 @@ static DWORD WINAPI vo_reader(LPVOID p, UINT done)
 static DWORD WINAPI vo_save_reader(LPVOID p) { return vo_reader(p, WM_APP_VMOPDONE); }
 static DWORD WINAPI vo_clone_reader(LPVOID p) { return vo_reader(p, WM_APP_CLDONE); }
 
-/* vslop's messages for a box: the "vslop: " and "vslop clone: " prefixes dropped */
+/* vslop's messages for a box: the "vslop: ", "vslop clone: " and "vslop import: " prefixes dropped */
 static void vo_tidy(const char *in, char *out, size_t n)
 {
     size_t k = 0;
     for (const char *p = in; *p && k + 1 < n; ) {
         if (!strncmp(p, "vslop clone: ", 13)) { p += 13; continue; }
+        if (!strncmp(p, "vslop import: ", 14)) { p += 14; continue; }
         if (!strncmp(p, "vslop: ", 7)) { p += 7; continue; }
         out[k++] = *p++;
     }

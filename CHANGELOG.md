@@ -16,6 +16,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
+  Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
+  [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,
+  which shows what the appliance holds and the VM it becomes before
+  anything is made, with a progress bar and Cancel. Name, memory, CPUs,
+  UEFI or BIOS (UEFI with the firmware that comes with vslop, written as
+  `bundled:`), Secure Boot, TPM, disks with their controllers (IDE, SATA,
+  NVMe; SCSI goes on SATA), CD images, network cards, USB and sound are
+  taken over; what is not is listed. Disks are converted into VDI files
+  in the new VM's folder from streamOptimized and monolithicSparse VMDK,
+  VMDK with extent files, VHD, VDI and raw images, also gzip-compressed
+  or in pieces; empty areas are skipped, so a mostly empty large disk
+  imports quickly. The manifest's SHA-1/SHA-256/SHA-512 digests are
+  checked for every file before anything is written. The appliance is
+  treated as untrusted: links, folders and paths in the tar or the
+  descriptor, XML entities, and sizes past their bounds are refused, and
+  a failed or cancelled import leaves nothing behind (docs/USAGE.md
+  "Importing an appliance").
 - vslbench64 disk tests: the benchmark OS drives an AHCI, NVMe or
   virtio-blk disk with its own drivers, so every VM is measured through
   the same guest driver. Rows: a 4 KB random read at queue depth 1 (time

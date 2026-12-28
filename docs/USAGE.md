@@ -363,7 +363,8 @@ disk it writes (see "Save state" under "Disk snapshots"). Settings of a
 saved VM can be changed only after a question: a changed setting can keep
 the saved state from loading.
 
-**Import** offers two things: a VirtualBox VM, or a vslop command line.
+**Import** offers three things: a VirtualBox VM, an appliance (OVA/OVF,
+0.7.0: "Importing an appliance" below), or a vslop command line.
 
 **Import > vslop command line...** (2026-12-19) turns a command that
 starts vslop into a VM in the library. Paste it (`vslop.exe ...`,
@@ -448,6 +449,19 @@ than 4 cards, virtio-SCSI and other controllers). Then either:
   fit on the library's drive with 2 GB to spare; a disk with snapshots is
   never copied.
 
+**Import > Appliance (OVA/OVF)...** (0.7.0) reads an `.ova` or `.ovf`
+exported by VirtualBox, VMware Workstation, OVF Tool and others through
+`vslop import --dry-run` and shows what it found and the VM it becomes:
+system, firmware, memory and CPUs, each disk with its controller, the
+network cards, whether the manifest's digests will be checked, and what
+is not taken over (or taken over differently). Give the new VM's name and
+press **Import**: vslop.exe checks the files, converts the disks into VDI
+files in the new VM's folder with a progress bar, and the VM appears in
+the list. **Cancel** stops it and removes what was made. An appliance
+that asks for Secure Boot when no variables template with Microsoft's
+keys is next to vslop is offered without Secure Boot. Details:
+"Importing an appliance" below.
+
 The manager refuses to start a VM whose writable disk (the boot disk or a
 `disk =` line) another running VM uses; VMs keep running when the manager
 is closed and are found again when it starts.
@@ -484,6 +498,7 @@ command; options for a VM still start with a dash.
     vslop set debian net=user net=user,model=e1000e   two network cards
     vslop set debian --list          every key with its value now
     vslop clone debian "debian 2"    a copy of the VM (powered off)
+    vslop import web.ova             an OVA/OVF appliance as a new VM ("Importing an appliance")
     vslop stop debian --save         save its running state; start resumes it
     vslop usb debian                 this computer's USB devices ("USB devices from the host")
     vslop usb debian attach 0781:5581      plug one into the running VM (shared already)
@@ -592,12 +607,87 @@ the process they run in, and the process sandbox applies to the started VM
 as to any run. Exit status: 0 done, 1 refused or failed (the message says
 why).
 
-Linux: `list`, `show`, `start`, `stop`, `snapshot`, `set`, `clone` and
-`usb` work the same (`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
+Linux: `list`, `show`, `start`, `stop`, `snapshot`, `set`, `clone`,
+`import` and `usb` work the same (`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
 `start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the
 old floppy shortcut) is now an unknown command: use `-fda disk.img`.
+
+#### Importing an appliance
+
+**`vslop import FILE.ova|FILE.ovf [--name NAME] [--dry-run] [--firmware CODE.fd [--vars-template VARS.fd]] [--no-secure-boot]`**
+(0.7.0; in vslop-manager: Import > Appliance (OVA/OVF)...) makes a new VM
+in the library from an OVF appliance as VirtualBox (File > Export
+Appliance), VMware Workstation, OVF Tool and others write it: an `.ova`
+(a tar holding the `.ovf` descriptor, an optional `.mf` manifest and the
+disks) or an `.ovf` with its files beside it. Only the first virtual
+machine of an appliance is imported. `--dry-run` prints what would be
+made and makes nothing; without `--name` the VM takes the appliance's
+name (characters a VM name cannot hold become `_`; " 2", " 3"... when the
+name is taken).
+
+What is taken over, and how:
+
+| In the appliance | In the new VM |
+|---|---|
+| name (VirtualSystem's id, Name) | the VM's name |
+| CPUs, memory (any AllocationUnits) | `smp` (at most 64), `m` |
+| UEFI firmware (VirtualBox `Firmware type="EFI"`, VMware `firmware = "efi"`) | `bios = bundled:OVMF_CODE.fd` and a variable store of its own (`bios-vars = OVMF_VARS.fd`, from `bundled:OVMF_VARS.fd`): the firmware that comes with vslop, found next to it or in its `firmware` folder; else vslop-manager's firmware setting; `--firmware`/`--vars-template` name others |
+| BIOS | vslop's built-in BIOS |
+| Secure Boot (VMware `uefi.secureBoot.enabled`) | the template with Microsoft's keys (`OVMF_VARS_4M.ms.fd`); refused without one, `--no-secure-boot` imports without |
+| TPM 2.0 (VirtualBox), a TPM item, Windows 11 or Server 2022 and later | `tpm = tpm.state` (a new, empty TPM) |
+| operating system (CIM id, `vbox:OSType`, `vmw:osType`) | the icon; Windows: `rtc = local` and the USB tablet |
+| IDE controller | `ide` |
+| SATA/AHCI controller | `ahci` |
+| NVMe controller | `nvme` for the first disk (one namespace), `ahci` for the others |
+| SCSI and other controllers | `ahci` (noted: a Windows guest may need its AHCI driver turned on before the export) |
+| hard disks | VDI files in the VM's folder (the first boots); a disk without a file: a new, empty VDI |
+| CD/DVD drives | the image from the appliance copied as it is; an empty drive is left out (vslop's CD drive is there) |
+| network cards (at most 4) | NAT; the first Intel card `e1000e`, the others virtio-net (vslop has one e1000e); bridged, host-only or named networks noted |
+| USB controller, sound card | `usb`, `audio` |
+| floppy, serial and parallel ports, other hardware | not taken over (noted) |
+
+The first disk's controller sets `hd-bus` when it is not vslop's default
+for the firmware (IDE with the BIOS, AHCI with UEFI). Paths in the new
+vm.cfg are relative to its folder, as vslop-manager writes them.
+
+Disk formats read (the format is taken from the file's bytes, and must
+match what the descriptor says): VMDK streamOptimized (VirtualBox's and
+VMware's export format: deflate-compressed grains) and monolithicSparse,
+a VMDK text descriptor with FLAT, SPARSE and ZERO extents in the package,
+VHD fixed and dynamic, VDI, and raw images; a file compressed with gzip
+(`ovf:compression`) or cut into pieces (`ovf:chunkSize`). Refused with a
+message: snapshot deltas (a VMDK with a parent, a differencing VHD or
+VDI: export the VM with its snapshots merged), QCOW2, VHDX, and disks
+larger than 16 TB (vslop's largest VDI). Blocks of zeros are not written:
+the copy takes the room the data needs, and a disk's empty areas are
+skipped without being read.
+
+Checks, before anything is written:
+- **The manifest**: when the package has one (`.mf`), every file the
+  import reads - the descriptor, each disk, each piece - must be listed
+  with a SHA-1, SHA-256 or SHA-512 digest that matches, or nothing is
+  imported (the message names the file). Without a manifest the import
+  says it could not check the files. A signature (`.cert`) is not
+  checked; the output says so.
+- **The package is untrusted**: a tar member that is a link, a folder or
+  a device, a name with a folder part, `..` or an absolute path, two
+  members of one name, a descriptor file name (`ovf:href`) that is not a
+  plain name in the package (a folder, `..`, a URL), and next to an
+  `.ovf` a file that is a link out of its folder are refused; the XML is
+  read without DTDs or entities (no external files); sizes and counts are
+  bounded (the descriptor 16 MB, the manifest 1 MB, 256 members, 16
+  drives), and a compressed grain or file may never unpack to more than
+  its declared size, nor a gzip file to more than the drive's free space
+  less 256 MB.
+- **The space**: the drive must have room for what the disks hold plus
+  256 MB.
+
+The work goes into a temporary folder (`.NAME.import` in the library)
+renamed to `NAME` at the end; a failure or Ctrl-C leaves no half VM.
+Progress: `checking FILE: N%` while the digests are computed, then
+`copying FILE: N%`. Exit status: 0 done, 1 refused or failed.
 
 #### Updates
 

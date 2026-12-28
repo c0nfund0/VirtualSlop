@@ -3790,11 +3790,13 @@ static void do_import_cmd(void)
     list_refresh(g_ic.dir);
     ask(g_main, MB_OK | MB_ICONINFORMATION, "%s", g_ic.msg);
 }
-/* the toolbar's Import: a small menu, VirtualBox or a command line */
+static void do_import_ova(void);   /* manager_ova_win.h */
+/* the toolbar's Import: a small menu, VirtualBox, an appliance or a command line */
 static void do_import_menu(void)
 {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, IDM_IMPORT_VBOX, L"&VirtualBox VM (.vbox)...");
+    AppendMenuW(m, MF_STRING, IDM_IMPORT_OVA, L"&Appliance (OVA/OVF)...");
     AppendMenuW(m, MF_STRING, IDM_IMPORT_CMD, L"vslop &command line...");
     POINT pt;
     RECT r;
@@ -3806,6 +3808,7 @@ static void do_import_menu(void)
     int c = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_main, NULL);
     DestroyMenu(m);
     if (c == IDM_IMPORT_VBOX) do_import();
+    else if (c == IDM_IMPORT_OVA) do_import_ova();
     else if (c == IDM_IMPORT_CMD) do_import_cmd();
 }
 
@@ -3960,6 +3963,7 @@ static void do_import(void)
 #include "manager_capt_win.h"      /* the Captures window */
 #include "manager_cmdline_win.h"   /* Show command line... */
 #include "manager_vmops_win.h"     /* right-click menu, Save state, Clone..., Size... */
+#include "manager_ova_win.h"       /* Import > Appliance (OVA/OVF)... */
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -4193,6 +4197,28 @@ static int find_vm(const char *name)
 {
     for (int i = 0; i < g_nvms; i++) if (!strcmp(g_vms[i].vm.name, name)) return i;
     return -1;
+}
+/* --selftest: one ustar member (a plain file) of n bytes appended at *at
+ * in out (room checked by the caller), for a small .ova */
+static void st_tar_add(uint8_t *out, size_t *at, const char *name, const void *data, size_t n)
+{
+    uint8_t *h = out + *at;
+    memset(h, 0, 512);
+    snprintf((char *)h, 100, "%s", name);
+    snprintf((char *)h + 100, 8, "%07o", 0644u);
+    snprintf((char *)h + 108, 8, "%07o", 0u);
+    snprintf((char *)h + 116, 8, "%07o", 0u);
+    snprintf((char *)h + 124, 12, "%011llo", (unsigned long long)n);
+    snprintf((char *)h + 136, 12, "%011o", 0u);
+    h[156] = '0';
+    memcpy(h + 257, "ustar\0" "00", 8);
+    memset(h + 148, ' ', 8);
+    unsigned sum = 0;
+    for (int i = 0; i < 512; i++) sum += h[i];
+    snprintf((char *)h + 148, 8, "%06o", sum);
+    memcpy(out + *at + 512, data, n);
+    *at += 512 + (n + 511) / 512 * 512;
+    memset(out + *at - ((512 - n % 512) % 512), 0, (512 - n % 512) % 512);
 }
 static char *read_log8(const wchar_t *dir)
 {
@@ -5942,6 +5968,102 @@ static int selftest(const wchar_t *libarg)
                 }
             }
         } else if (!g_sn_vslop[0]) say("note: no --snap-vslop: clone, size and save state are not run");
+    }
+    /* 12a-2. Import > Appliance (0.7.0): a small .ova (a raw disk on SATA,
+     * a bridged e1000 card) read by vslop.exe import --dry-run, the
+     * dialog's summary and name, the import with its progress, the VM in
+     * the list with its VDI; a .ova with a member outside it refused */
+    char vn[MGR_NAME];
+    ST(ova_dry_name("Would import \"A b\" into C:\\L\\A b:\n", vn, sizeof vn) && !strcmp(vn, "A b") &&
+       !ova_dry_name("Would import \"A\nb\" into x", vn, sizeof vn) && !ova_dry_name("Importing \"A\" into x", vn, sizeof vn),
+       "vslop import's first line read");
+    ST(vo_percent("checking st.img: 40%") == 40 && vo_percent("checking: x") < 0, "an import's checking lines read");
+    if (g_sn_vslop[0]) {
+        static const char ovf[] =
+            "<?xml version=\"1.0\"?>\n<Envelope xmlns=\"http://schemas.dmtf.org/ovf/envelope/1\" xmlns:ovf=\"http://schemas.dmtf.org/ovf/envelope/1\" "
+            "xmlns:rasd=\"http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_ResourceAllocationSettingData\">\n"
+            " <References><File ovf:id=\"file1\" ovf:href=\"st-disk1.img\"/></References>\n"
+            " <DiskSection><Disk ovf:diskId=\"vmdisk1\" ovf:fileRef=\"file1\" ovf:capacity=\"2097152\" "
+            "ovf:format=\"http://www.gnome.org/~markmc/qcow-image-format.html#raw\"/></DiskSection>\n"
+            " <VirtualSystem ovf:id=\"Appliance VM\"><VirtualHardwareSection>\n"
+            "  <Item><rasd:InstanceID>1</rasd:InstanceID><rasd:ResourceType>3</rasd:ResourceType><rasd:VirtualQuantity>2</rasd:VirtualQuantity></Item>\n"
+            "  <Item><rasd:InstanceID>2</rasd:InstanceID><rasd:ResourceType>4</rasd:ResourceType><rasd:AllocationUnits>MegaBytes</rasd:AllocationUnits>"
+            "<rasd:VirtualQuantity>512</rasd:VirtualQuantity></Item>\n"
+            "  <Item><rasd:InstanceID>3</rasd:InstanceID><rasd:ResourceType>20</rasd:ResourceType><rasd:ResourceSubType>AHCI</rasd:ResourceSubType></Item>\n"
+            "  <Item><rasd:HostResource>/disk/vmdisk1</rasd:HostResource><rasd:InstanceID>4</rasd:InstanceID><rasd:Parent>3</rasd:Parent>"
+            "<rasd:ResourceType>17</rasd:ResourceType></Item>\n"
+            "  <Item><rasd:InstanceID>5</rasd:InstanceID><rasd:ResourceType>10</rasd:ResourceType><rasd:ResourceSubType>E1000</rasd:ResourceSubType>"
+            "<rasd:Connection>bridged</rasd:Connection></Item>\n"
+            " </VirtualHardwareSection></VirtualSystem>\n</Envelope>\n";
+        size_t dn = 2u << 20, at = 0;
+        uint8_t *disk = (uint8_t *)calloc(1, dn), *tar = (uint8_t *)calloc(1, dn + 16384);
+        wchar_t ova[WPATH], bad[WPATH], f[WPATH];
+        char ova8[WPATH], out[8192];
+        if (disk && tar) {
+            for (int i = 0; i < 512; i++) disk[i] = (uint8_t)(i * 7 + 1);
+            memcpy(disk + (1u << 20), "vslop appliance", 15);
+            st_tar_add(tar, &at, "st.ovf", ovf, sizeof ovf - 1);
+            st_tar_add(tar, &at, "st-disk1.img", disk, dn);
+            at += 1024;   /* the two zero blocks that end a tar */
+            join_w(ova, lib, L"st.ova");
+            write_file_w(ova, (const char *)tar, at);
+            w2u(ova, ova8, sizeof ova8);
+            memset(&g_oi, 0, sizeof g_oi);
+            snprintf(g_oi.file8, sizeof g_oi.file8, "%s", ova8);
+            long code = ova_dry_run(mw, out, sizeof out);
+            ST(code == 0 && ova_dry_name(out, g_oi.name, sizeof g_oi.name) && !strcmp(g_oi.name, "Appliance VM") &&
+               strstr(out, "st-disk1.img -> st-disk1.vdi") && strstr(out, "512 MB") && strstr(out, "\"bridged\"") && strstr(out, "no manifest"),
+               "vslop import --dry-run through vslop.exe: %ls -> %ld:\n%s", g_vo_cmd, code, out);
+            snprintf(g_oi.summary, sizeof g_oi.summary, "%s", out);
+            HWND od = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_OVA), mw, ova_proc, 0);
+            ST(od != NULL, "appliance dialog");
+            if (od) {
+                static char n[200], sm[16384];
+                get_text8(od, IDC_OVA_NAME, n, sizeof n);
+                get_text8(od, IDC_OVA_SUMMARY, sm, sizeof sm);
+                ST(!strcmp(n, "Appliance VM") && strstr(sm, "Would import"), "the appliance dialog: name %s, summary %s", n, sm);
+                join_w(p, lib, L"dialog-appliance.bmp"); ST(save_bmp(od, p), "appliance dialog picture");
+                SendMessageW(od, WM_COMMAND, IDOK, 0);
+                DWORD t0 = GetTickCount();
+                while (!g_oi.done && GetTickCount() - t0 < 60000) pump(100, NULL);
+                ST(g_oi.done && g_oi.code == 0 && wcsstr(g_vo_cmd, L" import ") && wcsstr(g_vo_cmd, L" --name \"Appliance VM\" --library "),
+                   "the import through vslop.exe: %ls -> %ld %s", g_vo_cmd, g_oi.code, g_oi.msg);
+                if (IsWindow(od)) DestroyWindow(od);
+            }
+            list_refresh(NULL);
+            int a = find_vm("Appliance VM");
+            ST(a >= 0, "the imported VM is listed");
+            if (a >= 0) {
+                size_t cn;
+                join_w(f, g_vms[a].dir, L"vm.cfg");
+                char *cfg = read_file_w(f, 1 << 16, &cn);
+                ST(cfg && strstr(cfg, "\nhda = st-disk1.vdi\n") && strstr(cfg, "\nm = 512\n") && strstr(cfg, "\nsmp = 2\n") && strstr(cfg, "\nhd-bus = ahci\n"),
+                   "the imported vm.cfg (relative disk, the appliance's memory and CPUs):\n%s", cfg ? cfg : "");
+                free(cfg);
+                join_w(f, g_vms[a].dir, L"st-disk1.vdi");
+                size_t vn2;
+                char *v = read_file_w(f, 4u << 20, &vn2);
+                ST(v && vn2 > 0x180 && (uint8_t)v[0x40] == 0x7F && (uint8_t)v[0x41] == 0x10 && vo_disk_size(f) == dn,
+                   "the disk converted into a VDI of 2 MB: %llu", vo_disk_size(f));
+                free(v);
+                ST(vm_delete(a, 1, err, sizeof err), "delete the imported VM: %s", err);
+                list_refresh(NULL);
+            }
+            /* a member with a folder in its name: refused, nothing made */
+            at = 0;
+            st_tar_add(tar, &at, "st.ovf", ovf, sizeof ovf - 1);
+            st_tar_add(tar, &at, "../st-disk1.img", disk, 512);
+            at += 1024;
+            join_w(bad, lib, L"bad.ova");
+            write_file_w(bad, (const char *)tar, at);
+            w2u(bad, g_oi.file8, sizeof g_oi.file8);
+            code = ova_dry_run(mw, out, sizeof out);
+            ST(code != 0 && strstr(out, "refused"), "a .ova with a member outside it refused: %ld %s", code, out);
+            DeleteFileW(ova);
+            DeleteFileW(bad);
+        }
+        free(disk);
+        free(tar);
     }
     /* 12b. the Captures window: a VM's capture folder with two pictures,
      * a recording, hostile and unlisted entries; thumbnails, sorting,
