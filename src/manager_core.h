@@ -1606,6 +1606,44 @@ static const char *mgr_tpm_file(const MgrVm *vm, char *buf, size_t n)
     return w > 0 && (size_t)w < n ? buf : NULL;
 }
 
+/* -tpm-protect user (src/dev/tpm_file.h): the TPM's state is encrypted
+ * with DPAPI, and the VM's SMBIOS UUID is part of the entropy it is sealed
+ * with, so the state opens only with that UUID - a new one (or none) would
+ * lock the TPM's keys away (BitLocker's recovery key, lost Windows Hello
+ * PINs). `state` is what the caller found in the TPM's state file
+ * (mgr_tpm_file()): MGR_TPMS_NONE no file or an empty one, MGR_TPMS_PLAIN,
+ * MGR_TPMS_SEALED (it starts with TPMF_MAGIC), MGR_TPMS_UNKNOWN it could not
+ * be read. Refused: a sealed state, or one that could not be read while
+ * vm.cfg says tpm-protect = user. A plain state is sealed at the next start
+ * with whatever UUID vm.cfg names then, so it may change.
+ * 1 = old's UUID may become nw's; 0 = why says what to do. */
+enum { MGR_TPMS_NONE, MGR_TPMS_PLAIN, MGR_TPMS_SEALED, MGR_TPMS_UNKNOWN };
+#define MGR_TPMF_MAGIC "vslopTPM"   /* TPMF_MAGIC: the protected form's first 8 bytes */
+MAYBE_UNUSED static int mgr_tpm_state_of(const char *b, size_t n)
+{
+    if (!b) return MGR_TPMS_UNKNOWN;
+    if (!n) return MGR_TPMS_NONE;
+    return n >= 8 && !memcmp(b, MGR_TPMF_MAGIC, 8) ? MGR_TPMS_SEALED : MGR_TPMS_PLAIN;
+}
+MAYBE_UNUSED static int mgr_uuid_change_ok(const MgrVm *old, const MgrVm *nw, int state, char *why, size_t whyn)
+{
+    const char *a = mgr_other_get(old, "uuid"), *b = mgr_other_get(nw, "uuid"), *tp = mgr_other_get(old, "tpm-protect");
+    if (!a) a = "";
+    if (!b) b = "";
+    size_t i = 0;
+    while (a[i] && tolower((unsigned char)a[i]) == tolower((unsigned char)b[i])) i++;
+    if (!a[i] && !b[i]) return 1;   /* the same UUID (case aside) */
+    int user = tp && !strcmp(tp, "user");
+    if (state != MGR_TPMS_SEALED && !(state == MGR_TPMS_UNKNOWN && user)) return 1;
+    snprintf(why, whyn, "%s", state == MGR_TPMS_SEALED ?
+             "the TPM's state is encrypted for this Windows user (tpm-protect = user), sealed with the VM's UUID: a new UUID would "
+             "lock the TPM's keys away (the guest then asks for its BitLocker recovery key). Keep the UUID, or turn tpm-protect off "
+             "first (tpm-protect=none) and start the VM once, which decrypts the state; then change the UUID" :
+             "tpm-protect = user, and the TPM's state file cannot be read to see whether it is encrypted with the VM's UUID. "
+             "Keep the UUID, or turn tpm-protect off first (tpm-protect=none) and start the VM once; then change the UUID");
+    return 0;
+}
+
 /* What the service's account must be able to open, outside the VM's own
  * folder (which it gets whole, with write access): every file and folder
  * vm.cfg names, vslop.exe and the default guest tools disc. vmdir and exe

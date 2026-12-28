@@ -51,6 +51,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- `vslop set NAME uuid=...` changed the UUID of a VM whose TPM state is
+  encrypted for the Windows user (`tpm-protect = user`). The encrypted
+  state is bound to the VM's UUID, so the TPM's keys were lost at the next
+  start (BitLocker then asks for its recovery key). It is refused now while
+  the state file is encrypted, also when vm.cfg already says
+  `tpm-protect = none` but the VM has not started since, saying to keep
+  the UUID or to turn tpm-protect off and start the VM once first.
+  vslop-manager's Settings looks at the state file the same way.
 
 ## [0.6.5] - 2026-12-28
 

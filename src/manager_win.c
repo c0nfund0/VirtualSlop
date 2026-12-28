@@ -2812,11 +2812,27 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
                     return TRUE;
                 }
-                if (was_tp && !strcmp(was_tp, "user") && was_uu && _stricmp(was_uu, uu)) {
-                    ask(d, MB_OK | MB_ICONWARNING, "The TPM's state is encrypted and bound to the VM's UUID: a new UUID would lock the TPM's keys away. "
-                        "To change the UUID, untick the encryption and start the VM once (that decrypts the state), then change it.");
-                    PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
-                    return TRUE;
+                if (_stricmp(was_uu ? was_uu : "", uu)) {   /* what the state file holds now decides (mgr_uuid_change_ok()) */
+                    char tb[MGR_PATH], tp8[MGR_PATH], uwhy[600];
+                    const char *tf = mgr_tpm_file(&it->vm, tb, sizeof tb);
+                    int ts = MGR_TPMS_NONE;
+                    wchar_t tw[WPATH];
+                    if (tf && (!full_path8(it->dir8, tf, tp8, sizeof tp8) || !u2w(tp8, tw, WPATH))) ts = MGR_TPMS_UNKNOWN;
+                    else if (tf && file_exists_w(tw)) {
+                        size_t tn = 0;
+                        char *tbuf = read_file_w(tw, 32u << 20, &tn);
+                        ts = mgr_tpm_state_of(tbuf, tn);
+                        free(tbuf);
+                    }
+                    static MgrVm nu;
+                    nu = it->vm;
+                    if (!mgr_other_set(&nu, "uuid", uu[0] ? uu : NULL)) ts = MGR_TPMS_UNKNOWN;
+                    if (!mgr_uuid_change_ok(&it->vm, &nu, ts, uwhy, sizeof uwhy)) {
+                        ask(d, MB_OK | MB_ICONWARNING, "The UUID cannot change now: %s.\n\nTo change it: untick the TPM's encryption (Security), "
+                            "start the VM once, then change the UUID.", uwhy);
+                        PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
+                        return TRUE;
+                    }
                 }
                 /* turning encryption on: the recovery key first (a lost DPAPI key loses the TPM's keys) */
                 if (tprot && !(was_tp && !strcmp(was_tp, "user")) && (g_st_tpm_warned = 1) &&
@@ -5459,6 +5475,33 @@ static int selftest(const wchar_t *libarg)
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&
                strstr(cb, "\nvnc = 0.0.0.0:5905,password=vnc.pw\n") && strstr(cb, "\nnote = Test machine: Windows 11 with two disks\n"),
                "settings saved: format 2 with disks, two cards, two shared folders, VNC, the note:\n%s", cb);
+        }
+        {   /* tpm-protect = user and a sealed state (its first bytes the magic): a new UUID is refused, saying why and what to do */
+            char tb[MGR_PATH], tp8[MGR_PATH], keepu[64] = "";
+            const char *tf = sv ? mgr_tpm_file(sv, tb, sizeof tb) : NULL;
+            wchar_t tw[WPATH];
+            int have = tf && full_path8(g_vms[i1].dir8, tf, tp8, sizeof tp8) && u2w(tp8, tw, WPATH);
+            ST(have, "the TPM's state file is known: %s", tf ? tf : "(none)");
+            size_t on = 0;
+            char *orig = have ? read_file_w(tw, 32u << 20, &on) : NULL;
+            if (have && write_file_w(tw, "vslopTPM\x01\0\0\0", 12)) {
+                if (sv && mgr_other_get(sv, "uuid")) snprintf(keepu, sizeof keepu, "%s", mgr_other_get(sv, "uuid"));
+                HWND td = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i1]);
+                if (td) {
+                    SendMessageW(td, WM_COMMAND, MAKEWPARAM(IDC_UUID_NEW, BN_CLICKED), 0);
+                    g_st_last_ask[0] = 0;
+                    SendMessageW(td, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(IsWindow(td) && strstr(g_st_last_ask, "sealed with the VM's UUID") && strstr(g_st_last_ask, "untick the TPM's encryption"),
+                       "a new UUID with a sealed TPM state refused, the dialog stays open: %s", g_st_last_ask);
+                    if (IsWindow(td)) DestroyWindow(td);
+                }
+                list_refresh(dir1);
+                i1 = find_vm(name1);
+                sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
+                ST(sv && mgr_other_get(sv, "uuid") && !strcmp(mgr_other_get(sv, "uuid"), keepu), "the UUID kept in vm.cfg");
+                if (orig) write_file_w(tw, orig, on); else DeleteFileW(tw);
+            }
+            free(orig);
         }
         {   /* the second disk is checked too: a VM on it is refused while this one runs */
             ST(vm_start(i1, err, sizeof err), "start with two disks: %s", err);
