@@ -139,7 +139,10 @@ BEGIN
     AUTOCHECKBOX    "&USB tablet and keyboard (the mouse needs no capture)", IDC_USB, 182, 48, 241, 10
     AUTOCHECKBOX    "&virtio keyboard and tablet", IDC_VINPUT, 182, 64, 241, 10
     AUTOCHECKBOX    "&3D acceleration (virtio-gpu, Linux guests: OpenGL on the host GPU)", IDC_GPU3D, 182, 80, 241, 10
-    LTEXT           "virtio-gpu (the default) follows the window's size in Linux, and in Windows with viogpudo from the guest tools disc. Standard VGA works with every guest. The USB or virtio tablet lets the pointer move in and out of the window freely. 3D runs the host's GPU driver inside vslop, so its sandbox is lighter, and the VM cannot take live snapshots while 3D is on.", 3201, 108, 98, 315, 42
+    LTEXT           "&Monitors:", 3202, 108, 98, 70, 8
+    COMBOBOX        IDC_MONITORS, 182, 96, 60, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Each monitor gets its own window. Linux guests use them all; Windows guests (viogpudo) show monitor 1 only. virtio-gpu only.", 3203, 248, 94, 175, 18
+    LTEXT           "virtio-gpu (the default) follows the window's size in Linux, and in Windows with viogpudo from the guest tools disc. Standard VGA works with every guest. The USB or virtio tablet lets the pointer move in and out of the window freely. 3D runs the host's GPU driver inside vslop, so its sandbox is lighter, and the VM cannot take live snapshots while 3D is on.", 3201, 108, 118, 315, 42
 
     /* 3 Storage */
     CONTROL         "", IDC_DISKS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 28, 315, 118
