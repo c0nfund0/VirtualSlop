@@ -248,8 +248,17 @@ in full and refuses a damaged one).
   also restores the recorded time is not detected (format 1 had the same
   property); the hash catches every change whose time differs, which
   includes copies of the folder that do not keep file times.
-- `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
-  cut off; the next one (or `repair`) finishes it.
+- `drop = ID`, `pending = take|cleanup|delete N|combine 1|combine 2`: an
+  operation that was cut off; the next one (or `repair`) finishes it.
+  `combine 1` and `combine 2` (0.7, `vslop -snapshot VM combine`): new
+  images `BASE.vslop-combine` next to each disk's base were being written
+  (repair deletes them; nothing else had changed), or were being renamed
+  over the bases (repair renames the ones left and finishes the combine;
+  a raw base's size, time and hash are `0,0,-` meanwhile: it is about to
+  change). A combined VDI base keeps its UUID and modification UUID, so
+  the images above it still open while `combine 2` is pending. vslop 0.6
+  and older read these lines; their repair clears them without finishing
+  (a `BASE.vslop-combine` may be left; the current state is kept).
 - `state = Snapshots/{UUID}.state` per snapshot: a snapshot of the running
   VM (0.3, the control port's `snapshot save NAME` on a `-config` VM): the
   machine state file taken with the disks (src/core/vslop_snap.h; its

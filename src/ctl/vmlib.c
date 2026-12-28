@@ -631,7 +631,7 @@ static int vl_snap_live(VlCtx *c, VlVm *v)
     char **a = c->pass;
     int n = c->npass, take = !strcmp(a[0], "take"), restore = !strcmp(a[0], "restore");
     if (!take && !restore) {
-        fprintf(stderr, "vslop: \"%s\" is running: snapshots are deleted and repaired with the VM powered off (vslop stop \"%s\"); "
+        fprintf(stderr, "vslop: \"%s\" is running: snapshots are combined, deleted and repaired with the VM powered off (vslop stop \"%s\"); "
                         "take and restore work while it runs\n", vl_name(v), vl_name(v));
         return 1;
     }
@@ -1234,9 +1234,9 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               (at most %d s; vslop switches off after %d); --force: switch it off\n"
         "                               now; --save: save its running state (the next start resumes it)\n"
         "  vslop open NAME              show the screen of a VM that runs without a window%s\n"
-        "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots (vslop snapshot\n"
-        "                               NAME alone explains); take and restore also while the VM\n"
-        "                               runs (with its running state), delete and repair powered off\n"
+        "  vslop snapshot NAME list|take|restore|delete|combine|repair ...   disk snapshots (vslop\n"
+        "                               snapshot NAME alone explains); take and restore also while the\n"
+        "                               VM runs (with its running state), the others powered off\n"
         "  vslop set NAME KEY=VALUE ...  change a powered-off VM's vm.cfg, checked as vslop-manager's\n"
         "                               Settings check it; an empty VALUE removes the key; --list shows\n"
         "                               every key with its value\n"
@@ -1332,7 +1332,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         return vl_usb(&c, &uv);
     }
     if (c.npos != 1 && !clone) {
-        if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
+        if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|combine|repair ...\n"); return 1; }
         fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);
         return 1;
     }

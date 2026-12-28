@@ -149,6 +149,9 @@ typedef struct {
      * exists; an empty folder removed */
     int (*rename_dir)(const char *from, const char *to);
     int (*rmdir)(const char *path);
+    /* combine (0.7): the file `from` renamed over the file `to`, atomically
+     * (a crash leaves one or the other), the rename on the drive */
+    int (*replace)(const char *from, const char *to);
 } DsnapHost;
 extern const DsnapHost *dsnap_host;
 extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */
