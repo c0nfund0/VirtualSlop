@@ -1134,6 +1134,11 @@ void vm_create(void)
     run = r;
 
     hyperv_settle(vcpu_fd);   /* before any CPU's CPUID: what -hyperv gives */
+    if (vmbus_wanted()) {     /* VSLOP_DEBUG=gpup: KVM has no call that posts a SynIC message (docs/GPUP_PLAN.md) */
+        static int told;
+        vmbus_set_ops(NULL);
+        if (!told++) vlog(LOG_WARN, "note: VSLOP_DEBUG=gpup: VMBus off: Windows hosts (WHP) only in this phase");
+    }
     if (vm_opts.hyperv) snap_hv_ops = &hyperv_snap_ops;
     cpuid_set(vcpu_fd, 0);
     hyperv_vcpu(vcpu_fd);
