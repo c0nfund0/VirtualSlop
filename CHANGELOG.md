@@ -16,6 +16,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslbench64 disk tests: the benchmark OS drives an AHCI, NVMe or
+  virtio-blk disk with its own drivers, so every VM is measured through
+  the same guest driver. Rows: a 4 KB random read at queue depth 1 (time
+  and reads per second), a 4 KB write followed by a flush, sequential read
+  and write with 1 MB requests, and one controller doorbell. They run only
+  on an empty test disk made by `vslbench-host -make-disk FILE SIZE`
+  (a raw `.img`, a `.vdi` or a `.vmdk`), which carries a marker; every
+  other disk is left alone. `vslbench-host -disk-bench FILE` times the
+  host's own disk the same way, with or without the host's file cache.
+  The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
 - `-tpm-protect user` (Windows; vm.cfg `tpm-protect`, vslop-manager
   Settings > Security "Encrypt the TPM's state for this Windows user"):
   the TPM's state file encrypted for the Windows user with DPAPI and tied
@@ -216,16 +226,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   switched off (bench/b64/HOWTO.txt "Monitor"). The lost_1cpu and
   lost_allcpu rows are now the median of three runs, stall_max_allcpu
   the longest stall of the three.
-- vslbench64 disk tests: the benchmark OS drives an AHCI, NVMe or
-  virtio-blk disk with its own drivers, so every VM is measured through
-  the same guest driver. Rows: a 4 KB random read at queue depth 1 (time
-  and reads per second), a 4 KB write followed by a flush, sequential read
-  and write with 1 MB requests, and one controller doorbell. They run only
-  on an empty test disk made by `vslbench-host -make-disk FILE SIZE`
-  (a raw `.img`, a `.vdi` or a `.vmdk`), which carries a marker; every
-  other disk is left alone. `vslbench-host -disk-bench FILE` times the
-  host's own disk the same way, with or without the host's file cache.
-  The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
 - `VSLOP_DEBUG=boot`: where a boot spends its time before the guest OS
   runs. From the machine's start (and after each guest reset) until the
   OS's own driver takes the boot disk, a line per milestone in
