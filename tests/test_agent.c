@@ -34,6 +34,7 @@
 #include <dirent.h>
 #include "control_stub.h"
 #include "ui_seamless.h"
+#include "../tools/guest-agent/winlist_x11.h"   /* the Linux agent's wmctrl parser */
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -1242,6 +1243,42 @@ static void test_seamless(void)
         uint32_t k = agp_put_winlist(b, sizeof b, &w);
         CHECK(k == AGP_WINLIST_MAX && agp_parse_winlist(b, k, &back) && back.n == AGP_WIN_MAX && back.r[63].x == 630, "64 windows round trip");
         CHECK(!agp_put_winlist(b, k - 1, &w), "put: too small a buffer");
+    }
+
+    /* the Linux agent's parsers (winlist_x11.h), with hostile text */
+    {
+        static AgpWinList w;
+        int sw = 0, sh = 0;
+        CHECK(wl_root_size("  Absolute upper-left X:  0\n  Width: 1920\n  Height: 1080\n", &sw, &sh) && sw == 1920 && sh == 1080, "xwininfo -root");
+        CHECK(!wl_root_size("  Width: 0\n  Height: 1080\n", &sw, &sh) && !wl_root_size("  Width: 99999999999999999999\n  Height: 5\n", &sw, &sh) &&
+              !wl_root_size("Height: 5", &sw, &sh) && !wl_root_size("  Width: 20000\n  Height: 10\n", &sw, &sh), "xwininfo: no, huge, missing sizes refused");
+        CHECK(wl_cur_desktop("0  - DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1056  Workspace 1\n1  * DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1056  Workspace 2\n") == 1,
+              "wmctrl -d: the current desktop");
+        CHECK(wl_cur_desktop("garbage\n\n-1 * x\n") == -2 && wl_cur_desktop("") == -2, "wmctrl -d: none marked");
+        const char *lg =
+            "0x01e00003 -1 0    0    1920 1080 host Desktop\n"           /* the desktop window: out */
+            "0x02200007 -1 0    1056 1920 24   host xfce4-panel\n"       /* a panel: in */
+            "0x03a00003  1 100  50   800  600  host Terminal 0x0 1 2 3 4\n"
+            "0x03a00004  0 10   10   300  300  host other workspace\n"   /* another desktop: out */
+            "0x03a00005  1 -40  -40  100  100  host partly off\n"
+            "0x03a00006  1 10 10 0 100 host no width\n"
+            "0x03a00007  1 99999999999999999999 10 10 10 host overflow\n"
+            "0x  1 1 1 1 1\n"
+            "junk line\n"
+            "0x03a00008  1 5 5 7 7";                                       /* no newline at the end */
+        uint32_t k = wl_parse_wmctrl(lg, 1, 1920, 1080, &w);
+        CHECK(k == 4 && w.n == 4 && w.sw == 1920 && w.r[0].y == 1056 && w.r[1].x == 100 && w.r[1].w == 800 &&
+              w.r[2].x == -40 && w.r[3].w == 7, "wmctrl -lG: panel, window, partly off, last line (%u)", k);
+        static char many[64 * 80 + 1];
+        size_t at = 0;
+        for (int i = 0; i < 70 && at + 80 < sizeof many; i++)
+            at += (size_t)snprintf(many + at, sizeof many - at, "0x%08x 0 %d 0 10 10 h t\n", i, i);
+        CHECK(wl_parse_wmctrl(many, 0, 1920, 1080, &w) <= AGP_WIN_MAX, "wmctrl -lG: at most 64 windows");
+        CHECK(wl_parse_wmctrl("", 0, 1920, 1080, &w) == 0 && wl_parse_wmctrl(NULL, 0, 1920, 1080, &w) == 0, "wmctrl -lG: nothing");
+        uint8_t out[AGP_WINLIST_MAX];
+        k = wl_parse_wmctrl(lg, 1, 1920, 1080, &w);
+        uint32_t len = agp_put_winlist(out, sizeof out, &w);
+        CHECK(len && agp_parse_winlist(out, len, &l) && l.n == 4 && l.r[2].x == 0 && l.r[2].w == 60, "agent's list through the host's parser: clipped");
     }
 
     /* ui_seamless.h */
