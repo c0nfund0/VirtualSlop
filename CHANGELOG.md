@@ -51,7 +51,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Monitor 2"), which shows that monitor, asks the guest for its size when
   resized, takes keys, and with the USB or virtio tablet sends the pointer
   in coordinates of the whole desktop (the monitors side by side, left to
-  right). Its X minimizes it. Linux guests (virtio_gpu) use every monitor.
+  right, or as the guest arranged them when it shows them from one
+  framebuffer: X11 desktops, the console; Wayland keeps the number
+  order). Its X disconnects the monitor (the guest sees it unplugged);
+  the VM window's Devices > Monitors and the control port's `monitor N
+  on|off` connect and disconnect monitors 2-4 while the VM runs, and a
+  snapshot keeps which are connected. Linux guests (virtio_gpu) use every monitor.
   **Windows guests with viogpudo show monitor 1 only**: that driver
   draws on its first output alone. Monitors work with and without
   `-gpu3d`. The control port's `screen`, `screenshot`, `resize` and
