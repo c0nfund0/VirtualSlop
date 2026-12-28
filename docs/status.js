@@ -108,24 +108,24 @@ window.VSLOP_STATUS = {
   /* ---- known issues: short, with the workaround ---- */
   issues: [
     { title: "Not a boundary for hostile guests yet", note: "vslop has had AI-run security reviews and is fuzzed, but no independent human audit. Do not use it to contain malware." },
-    { title: "Programs not code-signed", note: "Windows SmartScreen may warn on the first start (\"More info\", \"Run anyway\"). Signing is planned for 0.8.0." }
+    { title: "Programs not code-signed", note: "Windows SmartScreen may warn on the first start (\"More info\", \"Run anyway\"). Signing is planned for 1.0.0." }
   ],
 
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
-    { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
+    { version: "0.7.0", title: "Appliances, desktop integration, 3D for Windows guests", items: [
       "Import and export OVA/OVF appliances; the export dialog also shows the commands that convert the disks by hand for QEMU, VirtualBox and VMware",
       "Combine a disk's snapshots into one image in the manager, with a progress bar (MB and %) for that and for deleting a snapshot",
+      "3D for Windows guests",
+      "Several monitors, a microphone (off by default), drag and drop of files, a seamless mode; RDP if it turns out simple",
+      "An empty CD drive in every VM with Devices > Insert disc..., AltGr characters in guests, no stutter during heavy disk writes",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
       "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},
-    { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [
-      "Signed Windows programs and an installer",
+    { version: "1.0.0", title: "Signing, installation and stability", items: [
+      "Signed Windows programs and an installer; every feature run on Windows, on AMD and Intel hosts",
       "A list of guests (Windows 11 and 10, Ubuntu, Fedora, Debian, Alpine, FreeDOS) run automatically for every release candidate",
-      "A finished user guide with troubleshooting",
-      "Published performance figures against VirtualBox and Hyper-V, with the method"
-    ]},
-    { version: "1.0.0", title: "Release candidates and stability", items: [
+      "A finished user guide with troubleshooting, and published performance figures against VirtualBox and Hyper-V",
       "Release candidates on the update channel, soak tests of several days, nothing new between the first candidate and 1.0",
       "From 1.0 on, VM files, options and scripts keep working: an incompatible change needs 2.0"
     ]},
@@ -136,10 +136,10 @@ window.VSLOP_STATUS = {
       "A Linux VM manager like the Windows one, and `.deb`/`.rpm` packages"
     ]},
     { version: "After 1.0", title: "Wanted later", items: [
-      "Port forwarding, several monitors, a microphone, RDP or SPICE, drag and drop, PXE boot, disk encryption, network filters, PCI and GPU passthrough, a chosen CPU layout (sockets, cores, hyper-threads)"
+      "Port forwarding, RDP or SPICE, PXE boot, disk encryption, network filters, PCI and GPU passthrough, a chosen CPU layout (sockets, cores, hyper-threads)"
     ]},
     { version: "Not in 1.0", title: "Said openly", items: [
-      "3D for Windows guests, macOS hosts, live migration between hosts, disk formats other than raw and VirtualBox `.vdi` (qcow2, vhdx)"
+      "macOS hosts, live migration between hosts, disk formats other than raw and VirtualBox `.vdi` (qcow2, vhdx)"
     ]}
   ]
 };

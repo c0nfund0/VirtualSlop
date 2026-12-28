@@ -435,7 +435,7 @@ the guest CPUs' cores to the host's other normal-priority threads.
   checked after the guest's work, so GNOME's compositor no longer waits
   for ever).
 
-## 0.7.0 - imports and snapshots everywhere (owner agreed the list 2026-12-27)
+## 0.7.0 - appliances, desktop integration, 3D for Windows guests (owner agreed the list 2026-12-27, widened 2026-12-28)
 - Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
   owner, 2026-12-23).
 - Export a VM as an OVA/OVF appliance (owner, 2026-12-25), the
@@ -489,7 +489,38 @@ the guest CPUs' cores to the host's other normal-priority threads.
   (docs/Q35_STUDY.md).
 On WHP, boot an imported appliance and check its disks and settings.
 
-## 0.8.0 - Windows installation, signing and compatibility
+- Added by the owner (2026-12-28):
+  - 3D for Windows guests, brought forward from "Not in 1.0". First a
+    study (docs/WIN3D_STUDY.md) of the guest drivers and their signing,
+    then the path it recommends; if a full driver is not ready, an
+    experimental first step.
+  - Several monitors (virtio-gpu's extra scanouts, one window or one
+    tab per monitor).
+  - A microphone: an HDA input, off by default, enabled per VM and
+    shown in the Devices menu; the host's capture device opened only
+    while the guest records.
+  - Drag and drop of files between the host and the guest, and a
+    seamless mode (the guest's windows shown on the host's desktop),
+    through the guest agent.
+  - A remote display (RDP), only if it turns out simple; otherwise it
+    stays after 1.0.
+  - Fixes found while testing 0.6.5: an empty CD drive in every VM with
+    Devices > "Insert disc..." (an ISO chosen while the VM runs);
+    AltGr characters (`| { } [ ] @`) reaching the guest; the disk
+    lock rework (no mouse and keyboard stutter during heavy disk
+    writes on virtio-blk, NVMe and AHCI); removing a disk that has
+    snapshots (merge them, or keep them set aside); the virtio-net
+    doorbell stall in the NAT; `vslop set` refusing a UUID change with
+    `-tpm-protect user`.
+
+## 1.0.0 - signing, installation, compatibility and stability
+
+The owner folded 0.8.0 into 1.0.0 (2026-12-28): after 0.7.0 no new
+features, only what makes vslop trustworthy. That means signed programs,
+an installer, every feature run on Windows, and release candidates with
+soak tests.
+
+### Windows installation, signing and compatibility (was 0.8.0)
 
 - Every user-facing feature run on Windows: the manager's dialogs and
   imports, background VMs and the Windows service, the close dialog and
@@ -536,7 +567,7 @@ including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
 for all shipped features. Run the guest list on AMD and Intel hosts and
 publish the benchmark method and results.
 
-## 1.0.0 - release candidates and production stability
+### Release candidates and production stability
 
 - Release candidates (`v1.0.0-rcN`, pre-releases) for anyone on the
   "Release candidates" update channel.
@@ -593,10 +624,10 @@ recommending the preset for untrusted workloads.
 Wanted, but not needed to replace VirtualBox for everyday VMs: port
 forwarding into the guest (left out of 0.4 by the owner, 2026-12-20; a
 forward off 127.0.0.1 would be a listener without a token, AGENTS.md
-security rule 5, to be decided with it); several
-monitors; a microphone (audio input); a remote display that carries sound,
-USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
-PXE network boot; disk encryption (and the TPM state file encrypted);
+security rule 5, to be decided with it); a remote display that carries
+sound, USB and the clipboard (RDP or SPICE), unless 0.7.0 finds RDP
+simple (several monitors, a microphone, drag and drop and a seamless mode
+moved to 0.7.0 by the owner, 2026-12-28); PXE network boot; disk encryption (and the TPM state file encrypted);
 network filters per VM; PCI and GPU passthrough (to be researched: what
 WHP allows); a chosen CPU layout for the guest, like QEMU's
 `-smp 8,sockets=1,cores=4,threads=2` (owner, 2026-12-26: on request;
@@ -606,7 +637,6 @@ testing.
 
 ## Not in 1.0
 
-Said openly so nobody waits for them: 3D for Windows guests (0.4.3's
-`-gpu3d` serves Linux guests' OpenGL through Mesa's virgl driver), macOS
+Said openly so nobody waits for them: macOS
 hosts, live migration between hosts, and disk formats other than raw
 images and VirtualBox `.vdi` (qcow2, vhdx).

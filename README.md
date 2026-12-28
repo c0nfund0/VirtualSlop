@@ -130,15 +130,16 @@ walks through common tasks.
 ## Roadmap
 
 - **0.7.0**: import and export OVA/OVF appliances, a disk's snapshots
-  combined into one image, disk tests in the vslbench64 benchmark.
-- **0.8.0**: signed programs and an installer, a guest list run
-  automatically for each release candidate, a finished user guide,
-  published performance figures against VirtualBox and Hyper-V.
-- **1.0.0**: release candidates and soak tests; from then on VM files,
-  options and scripts keep working.
+  combined into one image, 3D for Windows guests, several monitors, a
+  microphone, drag and drop and a seamless mode, an always-present CD
+  drive, disk tests in the vslbench64 benchmark.
+- **1.0.0**: signed programs and an installer, every feature run on
+  Windows, a guest list run automatically for each release candidate, a
+  finished user guide, published performance figures; release candidates
+  and soak tests. From then on VM files, options and scripts keep working.
 - **Later**: isolated analysis sessions (1.1), a Linux release with its own
   manager and packages (on hold), and wishes such as port forwarding,
-  several monitors and passthrough.
+  RDP and passthrough.
 
 Details: [docs/ROADMAP_1.0.md](docs/ROADMAP_1.0.md).
 
