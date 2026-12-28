@@ -5674,6 +5674,7 @@ int main(int argc, char **argv)
         core.linked_image = dcopy_linked_image;
         core.ova_read = ova_read;
         core.ova_import = ova_import;
+        core.ova_export = ova_export;
         return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */

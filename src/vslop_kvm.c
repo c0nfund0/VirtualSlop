@@ -2937,6 +2937,7 @@ int main(int argc, char **argv)
         vh.linked_image = dcopy_linked_image;
         vh.ova_read = ova_read;
         vh.ova_import = ova_import;
+        vh.ova_export = ova_export;
         return vmlib_main(argc, argv, &vh);
     }
 #ifdef HAVE_SDL2
