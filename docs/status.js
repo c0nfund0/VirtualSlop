@@ -114,7 +114,8 @@ window.VSLOP_STATUS = {
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
     { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
-      "Import OVA/OVF appliances",
+      "Import and export OVA/OVF appliances; the export dialog also shows the commands that convert the disks by hand for QEMU, VirtualBox and VMware",
+      "Combine a disk's snapshots into one image in the manager, with a progress bar (MB and %) for that and for deleting a snapshot",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
       "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},

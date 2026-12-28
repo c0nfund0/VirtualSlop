@@ -129,8 +129,8 @@ walks through common tasks.
 
 ## Roadmap
 
-- **0.7.0**: import OVA/OVF appliances, disk tests in the vslbench64
-  benchmark.
+- **0.7.0**: import and export OVA/OVF appliances, a disk's snapshots
+  combined into one image, disk tests in the vslbench64 benchmark.
 - **0.8.0**: signed programs and an installer, a guest list run
   automatically for each release candidate, a finished user guide,
   published performance figures against VirtualBox and Hyper-V.
