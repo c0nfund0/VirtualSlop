@@ -130,11 +130,11 @@ enlightenments. vslop offers none of the nested-only features (enlightened
 VMCS, reenlightenment, direct TLB flush), so whether VBS benefits is for the
 bench to see. **Never run on WHP.**
 
-### Snapshots (0.7, snapshot format 6)
+### Snapshots (0.6.5, snapshot format 6)
 The enlightenments' state is the hypervisor's: the hypercall and reference
 TSC pages, SynIC's control, SIMP/SIEFP pages and SINTs, the synthetic
 timers' configuration and counts, the VP runtime and assist page, the
-partition's reference time. Since 0.7 a snapshot carries it (save, load,
+partition's reference time. Since 0.6.5 a snapshot carries it (save, load,
 live snapshots from the manager, save state); before, `snapshot save` was
 refused while `-hyperv` was on. What each platform saves:
 
@@ -220,7 +220,7 @@ with the guest agent installed (`vslop-agent.exe`, started at logon), and `vslop
    docs/BENCH_REPORTS.md.
 4. With `-smp 2` and with `-nested` once each (`-Modes on`): boots, and
    whether VBS still comes up (`msinfo32`, "Virtualization-based security").
-5. Snapshots with `-hyperv on` (0.7): in vslop-manager's Snapshots window
+5. Snapshots with `-hyperv on` (0.6.5): in vslop-manager's Snapshots window
    (it must not say "not possible"), take a live snapshot at the desktop,
    use the guest a minute, restore it: the desktop comes back, the clock in
    the taskbar goes on from the snapshot's time (then the agent's clock

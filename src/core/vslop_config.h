@@ -80,7 +80,7 @@ static const CfgOpt cfg_opts[] = {
     { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
     { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
-    { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "tpm-protect", CFG_VALUE },   /* since 0.7 */
+    { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "tpm-protect", CFG_VALUE },   /* since 0.6.5 */
     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
     { "gpu3d", CFG_ONOFF },
@@ -89,7 +89,7 @@ static const CfgOpt cfg_opts[] = {
     { "host-key", CFG_VALUE },   /* since 0.4.3 */
     { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
-    { "x2apic", CFG_ONOFF },  /* since 0.7: on by default, "x2apic = off" */
+    { "x2apic", CFG_ONOFF },  /* since 0.6.1: on by default, "x2apic = off" */
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
     { "agent", CFG_ONOFF },  { "rng", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
