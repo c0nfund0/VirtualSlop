@@ -209,19 +209,24 @@ static void decode(const Gpv *g, uint32_t cmd, const uint8_t *c, uint32_t after)
     else if (cmd == V_ISFEATUREENABLED && after >= 4)
         vlog(LOG_NOTE, "gpup: vgpu ISFEATUREENABLED: feature id %u", (unsigned)le32(a));
     else if (cmd == V_LOGEVENT && after >= 4) {
-        /* no layout in dxgvmbus.h: u32 words; an NTSTATUS-looking word (0xC.......) named as such */
-        char t[160];
-        size_t at = 0;
-        t[0] = 0;
-        for (uint32_t i = 0; i + 4 <= after && i < 32 && at + 24 < sizeof t; i += 4) {
-            uint32_t w = le32(a + i);
-            at += (size_t)snprintf(t + at, sizeof t - at, "%s0x%X%s", i ? " " : "", (unsigned)w,
-                                   (w & 0xC0000000u) == 0xC0000000u ? (w == 0xC0000001u ? "=STATUS_UNSUCCESSFUL" : "=NTSTATUS error") : "");
-        }
-        /* word 1 grew from 2 (OPENADAPTER refused, test40) to 5 (after
+        /* no layout in dxgvmbus.h: every u32 word (256 bytes at most), 16 a
+         * line; an NTSTATUS-looking word (0xC.......) named as such. Word 1
+         * grew from 2 (OPENADAPTER refused, test40) to 5 (after
          * GETINTERNALADAPTERINFO, test42): read as the step vrd failed at */
-        vlog(LOG_NOTE, "gpup: vgpu LOGEVENT (%u bytes): stage %u?, words %s", (unsigned)after,
-             after >= 8 ? (unsigned)le32(a + 4) : 0u, t);
+        uint32_t len = after < 256 ? after & ~3u : 256;
+        for (uint32_t line = 0; line < len; line += 64) {
+            char t[16 * 34 + 8];
+            size_t at = 0;
+            t[0] = 0;
+            for (uint32_t i = line; i < len && i < line + 64; i += 4) {
+                uint32_t w = le32(a + i);
+                at += (size_t)snprintf(t + at, sizeof t - at, "%s0x%X%s", i > line ? " " : "", (unsigned)w,
+                                       (w & 0xC0000000u) == 0xC0000000u ? (w == 0xC0000001u ? "=STATUS_UNSUCCESSFUL" : "=NTSTATUS error") : "");
+            }
+            if (!line) vlog(LOG_NOTE, "gpup: vgpu LOGEVENT (%u bytes): stage %u?, words %s%s", (unsigned)after,
+                            after >= 8 ? (unsigned)le32(a + 4) : 0u, t, len < after ? " (more not shown)" : "");
+            else vlog(LOG_NOTE, "gpup: vgpu LOGEVENT words %u-: %s", (unsigned)(line / 4), t);
+        }
     }
 }
 

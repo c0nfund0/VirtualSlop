@@ -52,6 +52,8 @@ typedef struct {
     uint32_t device_types, copy_mode, ddi_version, flags;
     uint16_t desc[80];
     uint16_t inst[260];
+    uint16_t store[260];   /* the driver package's folder in the host's DriverStore\FileRepository (no result field
+                            * carries it: kept for the driver store commands, logged) */
 } GpupHost;
 void gpupv_set_host(const GpupHost *h);   /* NULL: none (made-up values) */
 uint64_t gpupv_replies(int vgpu);

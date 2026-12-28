@@ -658,6 +658,33 @@ the result:
 `VSLOP_GPUP_FLAGS` (hex) override those four for experiments without a
 rebuild. Debug variables, like VSLOP_DEBUG: no option yet.
 
+### test43: the host adapter, still stage 5
+
+test43 (0aac8a9): every D3DKMT query worked under the sandbox
+(NTSTATUS 0). Host adapters: NVIDIA's display-only side (no render), an
+AMD Radeon, the NVIDIA GeForce RTX 3080 (render and display, 10051 MB,
+WDDM 3200) and the software adapter; the RTX 3080 was picked. The
+guest's render device is now named "NVIDIA GeForce RTX 3080" (problem
+43), but vrd fails at the same point with DDI 0xC80, 0xF003 and 0x10004:
+LOGEVENT stage 5, STATUS_UNSUCCESSFUL. The guest's Start menu hung in two
+of four runs.
+
+Changes for test44:
+- the instance id without the key's trailing `\Device Parameters`;
+- the user-mode driver path (KMTQAITYPE_UMDRIVERNAME, D3D12 then D3D11)
+  and from it the package's driver store folder, logged per adapter.
+  GETINTERNALADAPTERINFO has no field for a path (dxgvmbus.h: device
+  types, copy mode, DDI version, flags, LUIDs, description, instance id),
+  and Linux's dxgkrnl reads neither driver_store_copy_mode nor the driver
+  store: a WSL guest finds the files in /usr/lib/wsl/drivers, put there by
+  the host's tooling. GETDRIVERSTOREFILE (53), READDRIVERSTOREFILE (54) and
+  GETNEXTHARDLINK (55) exist as vGPU commands without a layout in
+  dxgvmbus.h; the folder is kept for them. `VSLOP_GPUP_STOREPATH`
+  replaces the folder name;
+- LOGEVENT: every word, 16 a line;
+- docs/GPUP_SETUP.md and tools/gpup-driverstore.ps1: the HostDriverStore
+  copy, the Hyper-V GPU-P way, by hand.
+
 ## Phase 2: the sequence to serve
 
 The message sequence a Windows guest's vrd sends, as far as the tests

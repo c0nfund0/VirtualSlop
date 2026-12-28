@@ -2544,7 +2544,8 @@ typedef struct { UINT phys_index; UINT key_type; WCHAR *dest; UINT *cch; } KmtPn
 typedef KmtStatus (APIENTRY *KmtEnumFn)(KmtEnum2 *);
 typedef KmtStatus (APIENTRY *KmtQueryFn)(const KmtQuery *);
 typedef KmtStatus (APIENTRY *KmtCloseFn)(const KmtClose *);
-enum { KMTQAI_GETSEGMENTSIZE = 3, KMTQAI_ADAPTERREGISTRYINFO = 8, KMTQAI_DRIVERVERSION = 13, KMTQAI_ADAPTERTYPE = 15,
+typedef struct { UINT version; WCHAR name[260]; } KmtUmdName;                                     /* D3DKMT_UMDFILENAMEINFO */
+enum { KMTQAI_UMDRIVERNAME = 1, KMTQAI_GETSEGMENTSIZE = 3, KMTQAI_ADAPTERREGISTRYINFO = 8, KMTQAI_DRIVERVERSION = 13, KMTQAI_ADAPTERTYPE = 15,
        KMTQAI_PHYSICALADAPTERPNPKEY = 41 };
 #define KMT_MAX 16
 
@@ -2625,7 +2626,6 @@ static void whp_gpup_host(void)
         q.type = KMTQAI_PHYSICALADAPTERPNPKEY; q.data = &pk; q.size = sizeof pk;
         KmtStatus s5 = qa(&q);
         KmtClose c = { ad[i].hAdapter };
-        cl(&c);
         key[511] = 0;
         reg[259] = 0;
         /* the description: the adapter string, at most 79 characters; the
@@ -2635,7 +2635,31 @@ static void whp_gpup_host(void)
         for (int k = 0; s5 >= 0 && key[k] && k < 500; k++)
             if (key[k] == L'\\' && (key[k + 1] | 0x20) == L'e' && (key[k + 2] | 0x20) == L'n' && (key[k + 3] | 0x20) == L'u' &&
                 (key[k + 4] | 0x20) == L'm' && key[k + 5] == L'\\') { ip = key + k + 6; break; }
-        for (int k = 0; ip && k < 259 && ip[k]; k++) cur.inst[k] = ip[k];
+        /* the key names the instance's "Device Parameters" subkey: cut it */
+        int il = 0;
+        while (ip && il < 259 && ip[il]) il++;
+        static const WCHAR dp[] = L"\\Device Parameters";
+        const int dpl = (int)(sizeof dp / sizeof dp[0]) - 1;
+        if (il >= dpl && _wcsnicmp(ip + il - dpl, dp, (size_t)dpl) == 0) il -= dpl;
+        for (int k = 0; k < il; k++) cur.inst[k] = ip[k];
+        /* the user-mode driver (D3D12, else D3D11): its path names the
+         * package's folder in the host's DriverStore\FileRepository */
+        KmtUmdName umd;
+        KmtStatus s6 = -1;
+        for (UINT uv = 4; uv-- > 2 && s6 < 0; ) {   /* KMTUMDVERSION_DX12 = 3, DX11 = 2 */
+            memset(&umd, 0, sizeof umd);
+            umd.version = uv;
+            KmtQuery q2 = { ad[i].hAdapter, KMTQAI_UMDRIVERNAME, &umd, sizeof umd };
+            s6 = qa(&q2);
+        }
+        umd.name[259] = 0;
+        if (s6 >= 0) {
+            const WCHAR *f = NULL;
+            for (int k = 0; umd.name[k] && k < 240; k++)
+                if (!_wcsnicmp(umd.name + k, L"\\FileRepository\\", 16)) { f = umd.name + k + 16; break; }
+            for (int k = 0; f && k < 259 && f[k] && f[k] != L'\\'; k++) cur.store[k] = f[k];
+        }
+        cl(&c);
         cur.device_types = s1 >= 0 ? kmt_device_types(atype) : 0;
         cur.ddi_version = s2 >= 0 ? ver : 0;
         cur.valid = 1;
@@ -2653,6 +2677,17 @@ static void whp_gpup_host(void)
              (atype & 2) ? ", display" : "", (atype & 4) ? ", software" : "", (unsigned long)s1, (unsigned)ver, (unsigned long)s2,
              (unsigned long long)(seg.dedicated_video >> 20), (unsigned long long)(seg.dedicated_system >> 20),
              (unsigned long long)(seg.shared_system >> 20), (unsigned long)s3, d8, (unsigned long)s4, i8, (unsigned long)s5);
+        {
+            char u8[200], f8[100];
+            k8 = 0;
+            for (int k = 0; k < 259 && umd.name[k] && k8 + 1 < sizeof u8; k++) u8[k8++] = umd.name[k] >= 0x20 && umd.name[k] < 0x7F ? (char)umd.name[k] : '?';
+            u8[k8] = 0;
+            k8 = 0;
+            for (int k = 0; k < 259 && cur.store[k] && k8 + 1 < sizeof f8; k++) f8[k8++] = cur.store[k] >= 0x20 && cur.store[k] < 0x7F ? (char)cur.store[k] : '?';
+            f8[k8] = 0;
+            vlog(LOG_NOTE, "gpup: host adapter %lu: user-mode driver \"%s\" [0x%08lX], driver store folder \"%s\"", (unsigned long)i,
+                 s6 >= 0 ? u8 : "", (unsigned long)s6, f8);
+        }
         int take = want ? cur.luid_hi == want_hi && cur.luid_lo == want_lo : render && (!picked || seg.dedicated_video > best_mem);
         if (take) { best = cur; best_mem = seg.dedicated_video; picked = 1; }
     }
@@ -2665,6 +2700,12 @@ static void whp_gpup_host(void)
     if (env_hex("VSLOP_GPUP_TYPES", &v)) best.device_types = v;
     if (env_hex("VSLOP_GPUP_COPY", &v)) best.copy_mode = v;
     if (env_hex("VSLOP_GPUP_FLAGS", &v)) best.flags = v;
+    const char *sp = getenv("VSLOP_GPUP_STOREPATH");   /* ASCII: the driver store folder name to report */
+    if (sp && *sp) {
+        memset(best.store, 0, sizeof best.store);
+        for (int k = 0; k < 259 && sp[k]; k++) best.store[k] = (uint16_t)(unsigned char)sp[k];
+        vlog(LOG_NOTE, "gpup: host: VSLOP_GPUP_STOREPATH: the driver store folder set by hand");
+    }
     vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
          (unsigned)best.luid_hi, (unsigned)best.luid_lo, want ? "VSLOP_GPUP_ADAPTER" : "the most dedicated video memory",
          (unsigned)best.device_types, (unsigned)best.ddi_version, (unsigned)best.copy_mode, (unsigned)best.flags);
