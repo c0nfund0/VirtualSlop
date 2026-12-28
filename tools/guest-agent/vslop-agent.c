@@ -1611,6 +1611,21 @@ static int g_in_fd = -1, g_out_fd = -1;
 static char g_in_part[64];
 static char g_port_why[640];          /* why there is no port now, for "status" */
 static int g_dirfd = -1;
+/* SIGTERM/SIGINT: leave the loop, close the port, exit 0. Installed
+ * without SA_RESTART (stop_signals()), so a read or wait that blocks
+ * (a clipboard helper that hangs) returns EINTR and sees this. */
+static volatile sig_atomic_t g_stop;
+static void on_sig(int s) { (void)s; g_stop = 1; }
+static void stop_signals(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sig;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+}
 
 static void say(const char *fmt, ...)
 {
@@ -1683,7 +1698,7 @@ static int port_write(const void *p, size_t n)
     const uint8_t *b = (const uint8_t *)p;
     while (n && g_port >= 0) {
         ssize_t k = write(g_port, b, n > 32768 ? 32768 : n);
-        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && errno == EINTR && !g_stop) continue;
         if (k <= 0) { say("writing the port failed: %s", k < 0 ? strerror(errno) : "closed"); port_close(); return 0; }
         b += k; n -= (size_t)k;
     }
@@ -1726,7 +1741,7 @@ static int run_io(char *const argv[], const char *in, size_t in_n, char **out, s
                 b = nb; cap *= 2;
             }
             ssize_t k = read(pout[0], b + n, cap - n);
-            if (k < 0 && errno == EINTR) continue;
+            if (k < 0 && errno == EINTR && !g_stop) continue;
             if (k <= 0) break;
             n += (size_t)k;
         }
@@ -1736,7 +1751,11 @@ static int run_io(char *const argv[], const char *in, size_t in_n, char **out, s
     }
     int st = 0;
     /* xclip -i and wl-copy stay behind to serve the text: they fork first */
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    /* stopping: our own helper; do not wait on one that hangs */
+    if (g_stop) kill(pid, SIGKILL);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        if (g_stop) kill(pid, SIGKILL);
+    }
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 static int have_prog(const char *p)
@@ -2244,9 +2263,6 @@ static int send_mode(int argc, char **argv)
     return 0;
 }
 
-static volatile sig_atomic_t g_stop;
-static void on_sig(int s) { (void)s; g_stop = 1; }
-
 static uint64_t now_ms(void)
 {
     struct timespec t;
@@ -2311,15 +2327,14 @@ int main(int argc, char **argv)
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
     if (!ag.body) return 1;
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGTERM, on_sig);
-    signal(SIGINT, on_sig);
+    stop_signals();
     listen_start();
     say("files from the host go to %s", g_dir);
     uint64_t last_try = 0, last_clip = 0;
     static uint8_t buf[65536];
     while (!g_stop) {
         uint64_t now = now_ms();
-        if (g_port < 0 && now - last_try >= 2000) {
+        if (g_port < 0 && !g_stop && now - last_try >= 2000) {
             last_try = now;
             port_open();
         }
@@ -2339,12 +2354,13 @@ int main(int argc, char **argv)
             if (!on_bytes(buf, (size_t)k)) port_close();
             if (ag.once_hello && ag.hello) return 0;
         }
-        if (g_port >= 0 && ag.hello && g_clip != CLIP_NONE && !ag.no_clip && now - last_clip >= 1000) {
+        if (g_port >= 0 && !g_stop && ag.hello && g_clip != CLIP_NONE && !ag.no_clip && now - last_clip >= 1000) {
             last_clip = now;
             clip_poll();
         }
         if (busy) out_step();
     }
+    if (g_stop) say("stopping (signal)");
     if (g_lsock >= 0) unlink(g_sock_path);
     port_close();
     return 0;
