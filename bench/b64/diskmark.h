@@ -88,7 +88,7 @@ static inline int dm_make(uint8_t out[512], uint64_t id, uint64_t disk_bytes)
     dm_put64(out + 40, DM_AREA_OFF);
     dm_put64(out + 48, disk_bytes - DM_AREA_OFF);
     const char *n = DM_NOTE;
-    for (int i = 0; n[i] && i < 439; i++) out[64 + i] = (uint8_t)n[i];
+    for (int i = 0; i < 439 && n[i]; i++) out[64 + i] = (uint8_t)n[i];
     dm_put32(out + 504, dm_crc32(out, 504));
     return 0;
 }
