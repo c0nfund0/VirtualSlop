@@ -24,8 +24,15 @@
  *    the host's (vgpu_host_pointer_head()). Without the tablet a monitor
  *    window takes no mouse input (the PS/2 mouse is relative: it has no
  *    monitors; capture it in the main window);
- *  - its X minimizes it: the guest keeps the monitor (-monitors sets how
- *    many there are). Closing the main window ends the VM as before.
+ *  - its X disconnects the monitor, as pulling its cable
+ *    (vgpu_monitor_set(): the guest sees it go) and hides the window;
+ *    Devices > Monitors (also in the host key's menu) and the control
+ *    port's `monitor N on` connect it again and the window comes back.
+ *    The window follows the monitor's state whoever changed it, a
+ *    snapshot load too (mon_sync()); it only shows a hidden window, so a
+ *    minimized one stays minimized until the user restores it. -monitors
+ *    sets how many monitors there are; closing the main window ends the
+ *    VM as before.
  * Not done: full screen for monitors 2-4, the menu bar in them, the
  * pause picture on them (they keep the last frame).
  */
@@ -37,6 +44,7 @@
 static HWND mon_hwnd[DISPLAY_HEADS];        /* [0] unused: monitor 1 is g_hwnd; written before the timer thread starts */
 static int mon_user_sized[DISPLAY_HEADS], mon_fitting, mon_tracking[DISPLAY_HEADS];
 static int mon_fit_w[DISPLAY_HEADS], mon_fit_h[DISPLAY_HEADS];
+static int mon_cw[DISPLAY_HEADS], mon_ch[DISPLAY_HEADS];   /* the client size at the last WM_SIZE that was not a minimize */
 
 static int mon_head(HWND h)
 {
@@ -121,6 +129,37 @@ static void mon_paint(HWND hw, int k, HDC dc)
     StretchDIBits(dc, v[0], v[1], v[2], v[3], 0, 0, w, h, pix[k], &bi, DIB_RGB_COLORS, SRCCOPY);
 }
 
+/* Monitor k's window follows the monitor: shown while it is connected,
+ * hidden while it is not (or while the guest has fewer monitors, after
+ * loading an older snapshot). Only a hidden window is shown: a minimized
+ * one is visible and is left alone, so nothing undoes the user's
+ * minimize. Called every 250 ms (MON_TIMER_FIT) and after a change. */
+static void mon_sync(int k)
+{
+    HWND h = mon_hwnd[k];
+    if (!h) return;
+    int on = vgpu_monitor_on(k) > 0, vis = IsWindowVisible(h) != 0;
+    mon_fitting++;   /* not the user's resize */
+    if (on && !vis) ShowWindow(h, SW_SHOWNOACTIVATE);
+    else if (!on && vis) {
+        if (GetCapture() == h) { tab_btn = 0; ReleaseCapture(); }
+        mon_tracking[k] = 0;
+        ShowWindow(h, SW_HIDE);
+    }
+    mon_fitting--;
+}
+/* Monitor k connected or disconnected from the window: its X, Devices >
+ * Monitors. The guest is told, the window follows. */
+static void mon_connect(int k, int on)
+{
+    if (k < 1 || k >= DISPLAY_HEADS) return;
+    int r = vgpu_monitor_set(k, on);
+    if (r == VGPU_REQ_NONE) { win_note("monitor %d: the guest has fewer monitors now", k + 1); return; }
+    mon_sync(k);
+    if (r != VGPU_REQ_SAME)
+        win_note(on ? "monitor %d connected" : "monitor %d disconnected (Devices > Monitors connects it again)", k + 1);
+}
+
 /* The pointer at client point l of monitor k's window to the tablet. */
 static void mon_tablet_send(HWND hw, int k, LPARAM l, int wheel)
 {
@@ -145,7 +184,7 @@ static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     switch (m) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR:
         return wndproc(g_hwnd, m, w, l);   /* one keyboard: as typed into the main window */
-    case WM_CLOSE: ShowWindow(h, SW_MINIMIZE); return 0;   /* the guest keeps the monitor */
+    case WM_CLOSE: mon_connect(k, 0); return 0;   /* the monitor's cable pulled; the window hides, not destroyed */
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
@@ -156,13 +195,20 @@ static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SETCURSOR:
         if (LOWORD(l) == HTCLIENT && input_tablet_active()) { SetCursor(NULL); return TRUE; }   /* the guest draws its own */
         break;
-    case WM_SIZE:
+    case WM_SIZE: {
         InvalidateRect(h, NULL, FALSE);
-        if (!mon_fitting && w != SIZE_MINIMIZED) {   /* the user's: ask the guest once it stays put */
+        if (w == SIZE_MINIMIZED) return 0;
+        int cw = LOWORD(l), ch = HIWORD(l), same = cw == mon_cw[k] && ch == mon_ch[k];
+        mon_cw[k] = cw; mon_ch[k] = ch;
+        /* the user's resize: ask the guest once it stays put. Not a restore
+         * from minimized or a show at the same size: asking the guest then
+         * made it re-read its displays for nothing (and GNOME on X11 put
+         * its arrangement back) */
+        if (!mon_fitting && !same) {
             mon_user_sized[k] = 1;
             SetTimer(h, MON_TIMER_ASK, 300, NULL);
         }
-        return 0;
+        return 0; }
     case WM_TIMER:
         if (w == MON_TIMER_ASK) {
             RECT rc;
@@ -174,7 +220,7 @@ static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                     fprintf(stderr, "vslop: monitor %d window %ldx%ld: guest display %ux%u %s\n", k + 1, (long)rc.right,
                             (long)rc.bottom, (unsigned)ow, (unsigned)oh, r == VGPU_REQ_SENT ? "asked" : "kept until a virtio-gpu driver starts");
             }
-        } else if (w == MON_TIMER_FIT) mon_fit(k);
+        } else if (w == MON_TIMER_FIT) { mon_sync(k); mon_fit(k); }
         return 0;
     case WM_KILLFOCUS:
         if (tab_btn) { tab_btn = 0; ReleaseCapture(); }
@@ -225,6 +271,8 @@ static void mon_create(HINSTANCE inst, HICON icon)
                                     fr.right - fr.left, fr.bottom - fr.top, NULL, NULL, inst, NULL);
         mon_fitting--;
         if (!mon_hwnd[k]) { fprintf(stderr, "vslop: monitor %d: no window (error %lu)\n", k + 1, GetLastError()); continue; }
+        RECT cr;   /* its first WM_SIZE came before mon_hwnd[k] was set: the size it was made at */
+        if (GetClientRect(mon_hwnd[k], &cr)) { mon_cw[k] = cr.right; mon_ch[k] = cr.bottom; }
         mon_title(k);
         SetTimer(mon_hwnd[k], MON_TIMER_FIT, 250, NULL);
     }
