@@ -259,7 +259,12 @@ static const uint8_t *acpi_ptr(uint64_t a, uint32_t need)
 static uint64_t rsdp_find(void)
 {
     if (bi.rsdp) return bi.rsdp;
-    uint64_t ebda = (uint64_t)(*(volatile uint16_t *)0x40E) << 4;
+    /* the BIOS data area's EBDA segment at 0x40E; the address goes through an
+     * empty asm so newer GCC (-Warray-bounds on constant low addresses) does
+     * not treat it as a null-page object of size 0 */
+    uintptr_t bda = 0x40E;
+    __asm__("" : "+r"(bda));
+    uint64_t ebda = (uint64_t)(*(volatile uint16_t *)bda) << 4;
     if (ebda >= 0x80000 && ebda < 0xA0000)
         for (uint64_t a = ebda; a < ebda + 1024; a += 16)
             if (!kmemcmp((void *)(uintptr_t)a, "RSD PTR ", 8) && sum_ok((void *)(uintptr_t)a, 20)) return a;
