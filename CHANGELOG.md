@@ -58,8 +58,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and waited for its whole round trip, so the camera often had no read
   pending and dropped data. Bulk IN endpoints now have up to 8 of the
   guest's queued transfers at the device at once, completed in order;
-  an error or Stop Endpoint cancels those behind it. Not yet run on
-  Windows.
+  an error or Stop Endpoint cancels those behind it (owner's Windows
+  host: 28.5% -> 4.6% idle, 81% -> 7.7% busy). The USB/IP receiver thread
+  now also completes each transfer into the guest itself instead of
+  waiting for guest CPU 0 to be interrupted and to poll, and the control
+  port's `stat` shows per endpoint the transfers in flight, the delay
+  from the device's answer to the guest's event and how often the guest
+  had no transfer queued. The receiver part not yet run on Windows.
 
 ## [0.6.5] - 2026-12-28
 

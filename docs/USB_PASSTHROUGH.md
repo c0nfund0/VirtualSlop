@@ -91,16 +91,42 @@ ending at detach or when the connection fails:
 - **receiver**: reads 48-byte reply headers (`host_recv_wait()` with a
   200 ms limit, to notice a detach), looks the seqnum up in the table
   under the lock, checks the reply against the record (see Security), reads
-  IN data straight into the transfer's buffer with the lock released (the
-  device owns the buffer until it marks the transfer done), then marks the
-  transfer done and wakes the vCPU (`xhci_async_done()` -> `kick()`).
+  IN data into its own bounce buffer with the lock released, and copies it
+  into the transfer's buffer under the lock (AUD-01; a reply of up to
+  16 KB, as a webcam's bulk reads are, in the same locked step that marks
+  the transfer done: one lock round per reply). Then it completes the
+  transfer into the guest itself (`xhci_async_run()`, below).
 
-The xHCI's side runs on the vCPU thread, under the device lock, as every
-device does: `xhci_poll()` collects finished transfers, writes IN data
-into the guest's buffers, posts transfer events, and starts the next TD.
-Port changes (attach, detach, a lost connection) are requests to the
-xHCI (`xhci_plug()`), carried out in `xhci_poll()` too, so every event and
-interrupt still comes from a vCPU thread.
+The xHCI's side runs under the device lock, as every device's work does:
+`xa_collect()` writes IN data into the guest's buffers, posts transfer
+events, raises the interrupt, and starts the next TDs. Since 2026-12-29 the
+receiver thread runs it as soon as an answer is in (`xhci_async_run()`);
+before, it marked the transfer done and kicked vCPU 0 out of the guest
+(`xhci_async_done()` -> `kick()`), and the completion waited for that
+vCPU's `xhci_poll()` - an exit and a thread switch on every transfer,
+longer whenever vCPU 0 was busy. Other completions (a cancel, the sender
+finishing a transfer answered early, the threads ending) still go through
+`xhci_async_done()` and the poll. Writing guest memory and raising an
+MSI from a non-vCPU thread under the lock is what the AHCI worker does
+too: the guest's RAM stays mapped while the lock is held (a machine
+reset unmaps it under the lock), and `WHvRequestInterrupt` /
+`KVM_SIGNAL_MSI` may be called from any thread. Port changes (attach,
+detach, a lost connection) are requests to the xHCI (`xhci_plug()`),
+carried out in `xhci_poll()` on a vCPU thread.
+
+**Statistics** (control port `stat`, one line per IN endpoint of a host
+device that completed TDs, `xhci_async_stat()`): TDs completed; how many
+were still in flight right after each completion (average) and the most
+at once, with the endpoint's limit (8 for bulk IN, else 1); the time from
+the server's answer arriving to the guest's transfer event (p50 and p99,
+as powers of two in microseconds); how often nothing was left in flight
+after a completion - the guest had no further TD queued, so the real
+device had no read pending - with the total and the longest such
+stretch until the guest queued one; and how often the limit was reached
+(the guest queued more than vslop takes). A webcam that still loses
+frames with "no TD left in flight" near zero loses them before vslop
+(usbipd-win or the host); with many such stretches, the guest's driver
+is slow to give TDs back; a large p99 is vslop's own delay.
 
 The last of the two threads to end completes every transfer still in the
 table with "device gone", closes the socket and frees the slot.
