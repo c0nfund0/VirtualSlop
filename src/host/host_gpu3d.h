@@ -94,6 +94,28 @@ typedef struct Gpu3dBackend {
     uint32_t (*transfer_async)(uint32_t ctx_id, uint32_t res_id, int to_host,
                                uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
                                uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride);
+    /* ---- Blobs and context types (-gpu3d venus). All NULL: none offered
+     * (the device then offers neither RESOURCE_BLOB nor CONTEXT_INIT).
+     * ctx_create's context_init is the guest's CTX_CREATE field: its low
+     * byte a capset id this backend listed (the device checks it). */
+    /* A blob resource: blob_mem VIRTIO_GPU_BLOB_MEM_* (1 guest, 2 host3d, 3
+     * host3d-guest), its flags and id as the guest sent them; iov/n the
+     * guest RAM backing of a guest or host3d-guest blob (checked ranges, as
+     * res_attach's; NULL/0 for host3d). 0 = ok. Freed with res_unref. */
+    int  (*blob_create)(uint32_t res_id, uint32_t ctx_id, uint32_t blob_mem, uint32_t blob_flags,
+                        uint64_t blob_id, uint64_t size, const Gpu3dIov *iov, uint32_t n);
+    /* The renderer's host mapping of a mappable host3d blob: page-aligned
+     * host memory of *len bytes that stays valid until blob_unmap (the
+     * device unmaps it from the guest first); *map_info a
+     * VIRTIO_GPU_MAP_CACHE_* value. 0 = ok. */
+    int  (*blob_map)(uint32_t res_id, void **host, uint64_t *len, uint32_t *map_info);
+    int  (*blob_unmap)(uint32_t res_id);                          /* 0 = ok */
+    /* A fence of context ctx_id on ring ring_idx, queued after everything
+     * before it; ctx_fence_done() says once the renderer has retired it
+     * (or a later one of that ring). Both callable under the machine lock;
+     * the renderer's thread calls gpu3d_notify when fences retire. */
+    int  (*ctx_fence)(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id);   /* 0 = ok */
+    int  (*ctx_fence_done)(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id);
 } Gpu3dBackend;
 
 /* Set by the platform, called by the renderer's thread when queued jobs

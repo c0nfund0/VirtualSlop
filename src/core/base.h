@@ -179,6 +179,17 @@ void     cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t 
  * called from any CPU's thread with the device lock held, while the other
  * CPUs run. */
 #define HV_MAP_READONLY 0x100
+/* Mapping numbers HV_MAP_BLOB0 .. HV_MAP_BLOB0 + HV_MAP_BLOBS - 1 are the
+ * virtio-gpu host-visible memory region's (-gpu3d venus): host memory the
+ * 3D renderer allocated (not host_ram_alloc()'s), mapped where the guest
+ * asked inside the region, never with dirty-page tracking. Removing one
+ * (size 0) returns 0 if the hypervisor did not let go of it: the caller
+ * must then keep that host memory alive (a guest still reaching freed
+ * memory would be the worst case). */
+#define HV_MAP_FIXED   4               /* 0-3: the devices' own (VGA_MAP_ID, FW_FLASH_MAP_ID) */
+#define HV_MAP_BLOB0   HV_MAP_FIXED
+#define HV_MAP_BLOBS   256
+#define HV_MAP_IDS     (HV_MAP_BLOB0 + HV_MAP_BLOBS)
 void    *host_ram_alloc(uint64_t size);
 int      hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size);
 /* Host sockets, for user-mode networking (net_user.h). All non-blocking;

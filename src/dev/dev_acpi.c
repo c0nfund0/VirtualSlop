@@ -5,6 +5,7 @@
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_tpm.h"
+#include "dev/dev_pci.h"
 #include "dev/fseg_layout.h"
 #define ACPI_RSDP FSEG_ACPI_RSDP
 #define ACPI_AREA 0xE0000u   /* built-in BIOS: tables from here ... */
@@ -167,6 +168,14 @@ static void res_mem32(uint8_t tflags, uint32_t min, uint32_t max)
     acpi_put8(0); acpi_put8(0x0C); acpi_put8(tflags);
     acpi_put32(0); acpi_put32(min); acpi_put32(max); acpi_put32(0); acpi_put32(max - min + 1);
 }
+/* QWordMemory: the 64-bit window (pci_mmio64_window()) */
+static void res_mem64(uint8_t tflags, uint64_t min, uint64_t max)
+{
+    const uint8_t d[3] = { 0x8A, 0x2B, 0x00 };
+    acpi_put(d, 3);
+    acpi_put8(0); acpi_put8(0x0C); acpi_put8(tflags);
+    acpi_put64(0); acpi_put64(min); acpi_put64(max); acpi_put64(0); acpi_put64(max - min + 1);
+}
 /* Memory32Fixed: rw 1 = read/write */
 static void res_mem32_fixed(uint8_t rw, uint32_t base, uint32_t len)
 {
@@ -217,6 +226,10 @@ static uint32_t acpi_dsdt(void)
          * chipset, so the OS keeps them (and the GOP framebuffer) there */
         uint32_t lo = ram_size <= 0x80000000u ? 0x80000000u : 0xC0000000u;
         res_mem32(1, lo, 0xFEBFFFFFu);
+    }
+    {   /* above RAM, only when a device asked for it (-gpu3d venus) */
+        uint64_t len, base = pci_mmio64_window(&len);
+        if (base) res_mem64(3, base, base + len - 1);
     }
     aml_res_end();
 

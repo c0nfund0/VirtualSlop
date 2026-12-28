@@ -989,7 +989,7 @@ static void ap_stop(int i);
  * mapping (HV_MAP_READONLY, dev_fw.h's flash) is mapped with the read flag
  * alone and no tracking: the guest's writes to it come back as memory
  * access exits, to the bus, as for unmapped device memory. */
-static struct { void *host; uint64_t gpa, size; int dirty, ro; } hv_maps[4];
+static struct { void *host; uint64_t gpa, size; int dirty, ro; } hv_maps[HV_MAP_IDS];
 static CRITICAL_SECTION hv_map_lock;   /* initialised in main(), with g_lock */
 static int hv_dirty_off;   /* tracking refused once: not asked for again */
 static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
@@ -1005,7 +1005,7 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
         hv_maps[id].size = 0;
         return 0;
     }
-    if (!hv_dirty_off) {
+    if (!hv_dirty_off && id < HV_MAP_BLOB0) {   /* the blobs (base.h): no tracking, the window does not read them */
         hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size,
                             rwx | WHvMapGpaRangeFlagTrackDirtyPages);
         if (SUCCEEDED(hr)) { hv_maps[id].dirty = 1; return 1; }
@@ -1024,9 +1024,17 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
     int ro = (id & HV_MAP_READONLY) != 0;
     id &= ~HV_MAP_READONLY;
-    if (id < 0 || id >= 4) return 0;
+    if (id < 0 || id >= HV_MAP_IDS) return 0;
     EnterCriticalSection(&hv_map_lock);
-    if (g_part && hv_maps[id].size) WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
+    if (g_part && hv_maps[id].size) {
+        HRESULT hr = WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
+        if (FAILED(hr) && id >= HV_MAP_BLOB0) {   /* still mapped: the caller keeps the memory (base.h) */
+            fprintf(stderr, "vslop: WHvUnmapGpaRange at 0x%llX failed: 0x%08lX\n",
+                    (unsigned long long)hv_maps[id].gpa, (unsigned long)hr);
+            LeaveCriticalSection(&hv_map_lock);
+            return 0;
+        }
+    }
     hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].dirty = 0; hv_maps[id].ro = ro;
     int ok = 1;
     if (g_part && size) ok = hv_map_apply(g_part, id);
@@ -1198,7 +1206,7 @@ void vm_create(void)
     if (fw_size)    /* firmware just below 4 GB; its flash part (-bios-vars) is a device */
         CHECK_SETUP(WHvMapGpaRange(p, fw_mem + fw_flash_len, FW_BASE + fw_flash_len, fw_size - fw_flash_len,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
-    for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
+    for (int i = 0; i < HV_MAP_IDS; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
     for (int i = 0; i < g_ncpu; i++) CHECK_SETUP(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     EnterCriticalSection(&hv_map_lock);
     g_part = p;
@@ -1246,7 +1254,7 @@ void vm_destroy(void)
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
     if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE + fw_flash_len, fw_size - fw_flash_len);
-    for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
+    for (int i = 0; i < HV_MAP_IDS; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
     g_part = NULL;
     LeaveCriticalSection(&hv_map_lock);

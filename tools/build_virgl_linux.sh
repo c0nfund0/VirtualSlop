@@ -6,10 +6,16 @@
 # The release Linux build does not link it; this is for running and testing
 # 3D on Linux (llvmpipe on the CPU works when there is no GPU).
 #
-# Its OpenGL renderer only, with no window system of its own: vslop hands it
-# surfaceless EGL contexts. No Venus (in 1.3.0 Venus runs only in the
-# separate render server). The same configuration as the MinGW build
-# (tools/build_mingw_virgl.sh) apart from the cross compiler.
+# Its OpenGL renderer, with no window system of its own: vslop hands it
+# surfaceless EGL contexts; and Venus (Vulkan, for -gpu3d venus). In 1.3.0
+# Venus runs only in virglrenderer's render server, a separate program it
+# forks and execs; vslop runs that server as a thread of its own instead
+# (src/host/host_gpu3d.c, GPU3D_VENUS): the server's code, without its
+# main(), goes into lib/libvirgl_render_server.a, built with
+# render-server-worker=thread so its Venus contexts are threads too. The
+# Vulkan driver is loaded at run time (libvulkan.so.1), so no Vulkan
+# development files are needed. NOVENUS=1: the OpenGL renderer only, as the
+# MinGW build (tools/build_mingw_virgl.sh) is.
 #
 # Needs a C compiler, pkg-config, libepoxy's development files (apt:
 # libepoxy-dev) and meson, ninja and PyYAML (apt: meson ninja-build
@@ -35,14 +41,23 @@ SRC=$(tools/fetch_pinned.sh virglrenderer "$W")/
 # vslop's fixes to its source (each verified to apply): tools/patch_virgl.py
 python3 tools/patch_virgl.py "$SRC"
 
-meson setup "$W/build" "$SRC" --prefix="$W/inst" -Dvenus=false -Dplatforms=[] \
+VENUS="-Dvenus=true -Drender-server-worker=thread"
+[ -n "$NOVENUS" ] && VENUS=-Dvenus=false
+meson setup "$W/build" "$SRC" --prefix="$W/inst" $VENUS -Dplatforms=[] \
     -Dtests=false -Dfuzzer=false -Dvideo=false -Dtracing=none \
     -Ddefault_library=static -Dbuildtype=release >/dev/null
-meson compile -C "$W/build" >/dev/null
+meson compile -C "$W/build" ${JOBS:+-j $JOBS} >/dev/null   # JOBS=N: at most N at once
 
 # the Makefile looks for include/virglrenderer.h and lib/libvirglrenderer.a,
-# with the internal libvirgl.a beside it
+# with the internal libvirgl.a beside it, and lib/libvirgl_render_server.a
+# for Venus (the server's objects but main.c's)
+rm -f "$P/lib/libvirgl_render_server.a"
 cp "$SRC"src/virglrenderer.h "$W"/build/src/virgl-version.h "$P/include/"
 cp "$W"/build/src/libvirglrenderer.a "$W"/build/src/libvirgl.a "$P/lib/"
+if [ -z "$NOVENUS" ]; then
+    O=$(ls "$W"/build/server/virgl_render_server.p/*.o | grep -v '/main\.c\.o$')
+    [ -n "$O" ] || { echo "no render server objects in $W/build/server" >&2; exit 1; }
+    ar rcs "$P/lib/libvirgl_render_server.a" $O
+fi
 rm -rf "$W"
 echo "virglrenderer $VER is in $P; build/vslop links it: make build/vslop (then -gpu3d on)"

@@ -71,14 +71,30 @@ static int opt_vga(const char *v)
     else return 0;
     return 1;
 }
-/* -gpu3d, -gpu3d on, -gpu3d off (the value optional, as -nested's: a
- * following word is taken as it only when it is on or off, so a disk name
- * after a bare -gpu3d stays a disk) */
+/* -gpu3d, -gpu3d on, -gpu3d off, -gpu3d venus[,hostmem=MB] (the value
+ * optional, as -nested's: a following word is taken as it only when it is
+ * one of these, so a disk name after a bare -gpu3d stays a disk). hostmem:
+ * the host-visible region (dev_virtio_gpu.h), a power of two from 64 MB
+ * to 8 GB. */
 static int gpu3d_option(int argc, char **argv, int *i)
 {
     if (strcmp(argv[*i], "-gpu3d")) return 0;
     const char *v = *i + 1 < argc ? argv[*i + 1] : "";
     if (!strcmp(v, "off")) { g_gpu3d = 0; ++*i; }
+    else if (!strcmp(v, "venus") || !strncmp(v, "venus,", 6)) {
+        g_gpu3d = 2;
+        g_gpu3d_hostmem = VGPU_HOSTMEM_DEF;
+        ++*i;
+        if (v[5]) {
+            char *end = NULL;
+            unsigned long long mb = strncmp(v + 6, "hostmem=", 8) ? 0 : strtoull(v + 14, &end, 10);
+            uint64_t b = mb <= (VGPU_HOSTMEM_MAX >> 20) ? (uint64_t)mb << 20 : 0;
+            if (!end || *end || b < VGPU_HOSTMEM_MIN || b > VGPU_HOSTMEM_MAX || (b & (b - 1)))
+                die("-gpu3d %s: the only setting is hostmem=MB, a power of two from %llu to %llu (MB)", v,
+                    (unsigned long long)(VGPU_HOSTMEM_MIN >> 20), (unsigned long long)(VGPU_HOSTMEM_MAX >> 20));
+            g_gpu3d_hostmem = b;
+        }
+    }
     else { g_gpu3d = 1; if (!strcmp(v, "on")) ++*i; }
     return 1;
 }
@@ -337,16 +353,18 @@ const OptDef opts_machine[] = {
           "            GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
           "            pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"),
     OPT_H("-gpu3d", gpu3d_option,
-          WL("  -gpu3d [on|off]  3D acceleration for -vga virtio (off by default): the guest's\n"
-             "            Vulkan (the virtio-gpu Venus capset) runs on the host GPU through\n"
-             "            virglrenderer. Windows/WHP host first; without a host backend (a build\n"
-             "            without virglrenderer, or Linux/KVM for now) the guest sees no 3D\n"
-             "            capset and every 3D command is refused\n",
-             "  -gpu3d [on|off]  3D acceleration for -vga virtio (off by default): the guest's\n"
-             "            Vulkan (the virtio-gpu Venus capset) runs on the host GPU through\n"
-             "            virglrenderer. Windows/WHP host first; without a host backend (a build\n"
-             "            without virglrenderer, or Linux/KVM for now) the guest sees no 3D\n"
-             "            capset and every 3D command is refused\n")),
+          WL("  -gpu3d [on|off|venus]  3D acceleration for -vga virtio (off by default): the\n"
+             "            guest's OpenGL (Mesa's virgl driver) runs on the host GPU through\n"
+             "            virglrenderer; without it in the build the guest sees no 3D capset.\n"
+             "            venus[,hostmem=MB] (experimental): also blob resources, context types\n"
+             "            and a host-visible memory region (default 256 MB), for Vulkan (Venus);\n"
+             "            this Windows build has no Venus renderer yet, so it is OpenGL only\n",
+             "  -gpu3d [on|off|venus]  3D acceleration for -vga virtio (off by default): the\n"
+             "            guest's OpenGL (Mesa's virgl driver) runs on the host GPU through\n"
+             "            virglrenderer; without it in the build the guest sees no 3D capset.\n"
+             "            venus[,hostmem=MB] (experimental): also blob resources, context types\n"
+             "            and a host-visible memory region (default 256 MB) for the guest's\n"
+             "            Vulkan (Mesa's Venus driver), with a virglrenderer built with Venus\n")),
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),

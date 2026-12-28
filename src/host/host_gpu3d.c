@@ -69,6 +69,8 @@ struct virgl_box { uint32_t x, y, z, w, h, d; };
 
 #define CAPSET_VIRGL  1u
 #define CAPSET_VIRGL2 2u
+#define CAPSET_VENUS  4u
+#define CAPSET_IDS    5u               /* cap_ver[] / cap_size[] are indexed by id */
 
 /* ---------------------------------------------------- the GL contexts */
 static void *ws_first;                 /* the first context: the others share with it */
@@ -208,6 +210,67 @@ static int gq_need;                    /* jobs ran since the last fence was made
 static uint64_t gq_at;                 /* the last check (host_ns) */
 #define GQ_GAP_NS 2000000ull           /* while jobs keep coming, a check at most every 2 ms */
 static void cb_fence(void *cookie, uint32_t fence) { (void)cookie; if (fence == gq_out) gq_out = 0; }
+
+/* Context fences (-gpu3d venus): the last fence retired per context and
+ * ring, for the device's held answers (be_ctx_fence_done()). Written by
+ * the renderer's thread (cb_ctx_fence, from virgl_renderer_poll()), read
+ * under the machine lock; low 32 bits, compared with wrap-around (Linux
+ * numbers fences from 1 up). A slot's ctx is set by be_ctx_create() before
+ * its context exists and cleared by be_ctx_destroy() after it is gone. */
+#define CF_CTX   64
+#define CF_RINGS 64
+static struct { volatile atom_t ctx; volatile atom_t last[CF_RINGS]; } cf_tab[CF_CTX];
+static volatile atom_t cf_news;        /* a fence retired since the renderer's thread last told the device */
+static void cb_ctx_fence(void *cookie, uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id)
+{
+    (void)cookie;
+    if (ring_idx >= CF_RINGS) return;
+    for (int i = 0; i < CF_CTX; i++)
+        if ((uint32_t)ATOM_LOAD(&cf_tab[i].ctx) == ctx_id && ctx_id) {
+            ATOM_XCHG(&cf_tab[i].last[ring_idx], (long)(uint32_t)fence_id);
+            ATOM_XCHG(&cf_news, 1);
+            return;
+        }
+}
+
+#if defined(GPU3D_VENUS)
+/* Venus runs in virglrenderer's render server (1.3.0 has no other way);
+ * vslop runs that server as a thread of its own process, not as the
+ * separate virgl_render_server program virglrenderer would fork and exec:
+ * tools/build_virgl_linux.sh builds the server's code into
+ * libvirgl_render_server.a with render-server-worker=thread, so each Venus
+ * context is a thread here too. virglrenderer asks for the connection
+ * (get_server_fd): one end of a socket pair, the server thread has the
+ * other. Memory still crosses it as file descriptors (memfd, dma-buf),
+ * which on Linux is free within a process. */
+#include <sys/socket.h>
+#include <unistd.h>
+struct render_context_args { bool valid; uint32_t init_flags; uint32_t ctx_id; char ctx_name[32]; int ctx_fd; };
+bool render_server_main(int argc, char **argv, struct render_context_args *ctx_args);   /* server/render_server.h */
+void render_log_init(void);                                                             /* server/render_common.h */
+static int rs_fd = -1;
+static void rs_main(void *unused)
+{
+    (void)unused;
+    char fd[16];
+    snprintf(fd, sizeof fd, "%d", rs_fd);
+    char a0[] = "vslop-render-server", a1[] = "--socket-fd";
+    char *argv[] = { a0, a1, fd, NULL };
+    struct render_context_args args;
+    memset(&args, 0, sizeof args);
+    render_log_init();
+    if (!render_server_main(3, argv, &args)) vlog(LOG_WARN, "gpu3d: Venus: the render server stopped");
+}
+static int cb_server_fd(void *cookie, uint32_t version)
+{
+    (void)cookie;
+    int sv[2];
+    if (version != 0 || rs_fd >= 0 || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv)) return -1;
+    rs_fd = sv[1];
+    if (!host_thread(rs_main, NULL)) { close(sv[0]); close(sv[1]); rs_fd = -1; return -1; }
+    return sv[0];
+}
+#endif
 static virgl_renderer_gl_context cb_create(void *cookie, int scanout, struct virgl_renderer_gl_ctx_param *p)
 {
     (void)cookie; (void)scanout;
@@ -332,8 +395,12 @@ static int cb_current(void *cookie, int scanout, virgl_renderer_gl_context c)
     return rc;
 }
 static struct virgl_renderer_callbacks gl_cbs = {
-    .version = 1, .write_fence = cb_fence,
+    .version = 3, .write_fence = cb_fence,
     .create_gl_context = cb_create, .destroy_gl_context = cb_destroy, .make_current = cb_current,
+    .write_context_fence = cb_ctx_fence,
+#if defined(GPU3D_VENUS)
+    .get_server_fd = cb_server_fd,
+#endif
 };
 static int gl_cookie;                  /* virglrenderer wants a non-NULL cookie */
 
@@ -386,6 +453,7 @@ static void gl_check(void)
     }
     virgl_renderer_poll();
     gq_at = host_ns();
+    if (ATOM_XCHG(&cf_news, 0) && gpu3d_notify) gpu3d_notify();   /* held answers of retired context fences */
 }
 static void gl_main(void *unused)
 {
@@ -467,11 +535,19 @@ struct Call {
     void *q;
 };
 
-static uint32_t cap_ver[3], cap_size[3];   /* by capset id: VIRGL, VIRGL2 */
-static uint32_t be_capset_count(void) { return cap_size[CAPSET_VIRGL2] ? 2 : 1; }
-static uint32_t be_capset_id(uint32_t index)
+static uint32_t cap_ver[CAPSET_IDS], cap_size[CAPSET_IDS];   /* by capset id: VIRGL, VIRGL2, VENUS */
+static const uint32_t cap_ids[] = { CAPSET_VIRGL, CAPSET_VIRGL2, CAPSET_VENUS };
+static uint32_t be_capset_count(void)
 {
-    return index == 0 ? CAPSET_VIRGL : index == 1 && cap_size[CAPSET_VIRGL2] ? CAPSET_VIRGL2 : 0;
+    uint32_t n = 0;
+    for (size_t i = 0; i < sizeof cap_ids / sizeof cap_ids[0]; i++) n += cap_size[cap_ids[i]] != 0;
+    return n;
+}
+static uint32_t be_capset_id(uint32_t index)   /* the index-th capset with a size, in cap_ids' order */
+{
+    for (size_t i = 0; i < sizeof cap_ids / sizeof cap_ids[0]; i++)
+        if (cap_size[cap_ids[i]] && index-- == 0) return cap_ids[i];
+    return 0;
 }
 static void be_capset_info(uint32_t index, uint32_t *id, uint32_t *max_version, uint32_t *max_size)
 {
@@ -490,7 +566,7 @@ static void do_capset(void *p)
 }
 static uint32_t be_capset(uint32_t id, uint32_t version, uint8_t *buf, uint32_t cap)
 {
-    if ((id != CAPSET_VIRGL && id != CAPSET_VIRGL2) || !cap_size[id]) return 0;
+    if ((id != CAPSET_VIRGL && id != CAPSET_VIRGL2 && id != CAPSET_VENUS) || !cap_size[id]) return 0;
     /* Mesa's virgl winsys asks with version 0 (the kernel passes it on);
      * virglrenderer fills the same caps whatever the version, as QEMU
      * answers: any version up to the advertised one */
@@ -505,18 +581,118 @@ static uint32_t be_capset(uint32_t id, uint32_t version, uint8_t *buf, uint32_t 
 static void do_ctx_create(void *p)
 {
     Call *c = p;
-    c->rc = virgl_renderer_context_create(c->a, (uint32_t)strlen((const char *)c->p), (const char *)c->p);
+    uint32_t n = (uint32_t)strlen((const char *)c->p);
+    c->rc = c->b ? virgl_renderer_context_create_with_flags(c->a, c->b & VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK, n,
+                                                            (const char *)c->p)
+                 : virgl_renderer_context_create(c->a, n, (const char *)c->p);
 }
 static int be_ctx_create(uint32_t ctx_id, const char *debug_name, uint32_t context_init)
 {
-    if (context_init) return -1;          /* VIRTIO_GPU_F_CONTEXT_INIT is not offered */
+    /* a context type (CONTEXT_INIT, -gpu3d venus): one of this renderer's capsets */
+    if (context_init && (context_init >= CAPSET_IDS || !cap_size[context_init])) return -1;
+    int slot = -1;
+    if (context_init) {   /* its fences are counted (cb_ctx_fence) */
+        for (int i = 0; i < CF_CTX && slot < 0; i++) if (!ATOM_LOAD(&cf_tab[i].ctx)) slot = i;
+        if (slot < 0) return -1;
+        for (int r = 0; r < CF_RINGS; r++) ATOM_XCHG(&cf_tab[slot].last[r], 0);
+        ATOM_XCHG(&cf_tab[slot].ctx, (long)ctx_id);
+    }
     Call c = { 0 };
-    c.a = ctx_id; c.p = debug_name;
+    c.a = ctx_id; c.b = context_init; c.p = debug_name;
     gl_run(do_ctx_create, &c);
+    if (c.rc && slot >= 0) ATOM_XCHG(&cf_tab[slot].ctx, 0);
     return c.rc;
 }
 static void do_ctx_destroy(void *p) { virgl_renderer_context_destroy(((Call *)p)->a); }
-static void be_ctx_destroy(uint32_t ctx_id) { Call c = { 0 }; c.a = ctx_id; gl_run(do_ctx_destroy, &c); }
+static void be_ctx_destroy(uint32_t ctx_id)
+{
+    Call c = { 0 };
+    c.a = ctx_id;
+    gl_run(do_ctx_destroy, &c);
+    for (int i = 0; i < CF_CTX; i++) if ((uint32_t)ATOM_LOAD(&cf_tab[i].ctx) == ctx_id) ATOM_XCHG(&cf_tab[i].ctx, 0);
+}
+
+/* ---- blobs and context fences (-gpu3d venus) */
+static void do_blob_create(void *p)
+{
+    Call *c = p;
+    struct virgl_renderer_resource_create_blob_args a;
+    memset(&a, 0, sizeof a);
+    a.res_handle = c->a; a.ctx_id = c->b; a.blob_mem = c->c; a.blob_flags = c->e;
+    a.blob_id = c->off; a.size = *(const uint64_t *)c->p;
+    a.iovecs = (const struct iovec *)c->q; a.num_iovs = c->n;
+    c->rc = virgl_renderer_resource_create_blob(&a);
+}
+static int be_blob_create(uint32_t res_id, uint32_t ctx_id, uint32_t blob_mem, uint32_t blob_flags,
+                          uint64_t blob_id, uint64_t size, const Gpu3dIov *iov, uint32_t n)
+{
+    /* virglrenderer keeps a guest blob's iovec array as its backing, as
+     * attach_iov's: handed back (and freed) by res_detach, which the device
+     * calls before the unref */
+    struct iovec *v = NULL;
+    if (n) {
+        if (!(v = (struct iovec *)malloc((size_t)n * sizeof *v))) return -1;
+        for (uint32_t i = 0; i < n; i++) { v[i].iov_base = iov[i].base; v[i].iov_len = iov[i].len; }
+    }
+    Call c = { 0 };
+    c.a = res_id; c.b = ctx_id; c.c = blob_mem; c.e = blob_flags; c.off = blob_id; c.p = &size; c.q = v; c.n = n;
+    gl_run(do_blob_create, &c);
+    if (c.rc) free(v);
+    return c.rc;
+}
+static void do_blob_map(void *p)
+{
+    Call *c = p;
+    void *m = NULL;
+    uint64_t len = 0;
+    uint32_t info = 0;
+    c->rc = virgl_renderer_resource_map(c->a, &m, &len);
+    if (!c->rc && virgl_renderer_resource_get_map_info(c->a, &info)) info = 0;
+    c->q = m; c->off = len; c->b = info;
+}
+static int be_blob_map(uint32_t res_id, void **host, uint64_t *len, uint32_t *map_info)
+{
+    Call c = { 0 };
+    c.a = res_id;
+    gl_run(do_blob_map, &c);
+    if (c.rc) return -1;
+    *host = c.q; *len = c.off;
+    /* none: virglrenderer could not say; the memory is ordinary (memfd, cached) */
+    *map_info = (c.b & VIRGL_RENDERER_MAP_CACHE_MASK) ? (c.b & VIRGL_RENDERER_MAP_CACHE_MASK) : VIRGL_RENDERER_MAP_CACHE_CACHED;
+    return 0;
+}
+static void do_blob_unmap(void *p) { Call *c = p; c->rc = virgl_renderer_resource_unmap(c->a); }
+static int be_blob_unmap(uint32_t res_id) { Call c = { 0 }; c.a = res_id; gl_run(do_blob_unmap, &c); return c.rc; }
+/* A context fence, queued (the guest's answer waits for it: the device
+ * looks at be_ctx_fence_done()). Not mergeable: every one retires with a
+ * callback. */
+static void do_ctx_fence(void *p)
+{
+    Call *c = p;
+    if (virgl_renderer_context_create_fence(c->a, 0, c->b, c->off)) {
+        cb_ctx_fence(NULL, c->a, c->b, c->off);   /* refused: retired at once, so the answer is not held for ever */
+        static unsigned said;
+        if (said < 8) fprintf(stderr, "vslop: gpu3d: the renderer refused a fence of context %u%s\n", c->a,
+                              ++said == 8 ? "; no more of these" : "");
+    }
+    free(c);
+}
+static int be_ctx_fence(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id)
+{
+    if (ring_idx >= CF_RINGS) return -1;
+    Call *c = (Call *)calloc(1, sizeof *c);
+    if (!c) return -1;
+    c->a = ctx_id; c->b = ring_idx; c->off = fence_id;
+    return gl_post(do_ctx_fence, c, 1, 0) ? 0 : -1;
+}
+static int be_ctx_fence_done(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id)
+{
+    if (ring_idx >= CF_RINGS) return 1;
+    for (int i = 0; i < CF_CTX; i++)
+        if ((uint32_t)ATOM_LOAD(&cf_tab[i].ctx) == ctx_id)
+            return (int32_t)((uint32_t)ATOM_LOAD(&cf_tab[i].last[ring_idx]) - (uint32_t)fence_id) >= 0;
+    return 1;   /* the context is gone: nothing will retire it */
+}
 
 static void do_res_create(void *p)
 {
@@ -729,7 +905,7 @@ static int be_res_io(uint32_t res_id, int write, uint32_t level, uint32_t x, uin
     return c.rc;
 }
 
-static const Gpu3dBackend gpu3d_virgl = {
+static Gpu3dBackend gpu3d_virgl = {
     be_capset_count, be_capset_info, be_capset,
     be_ctx_create, be_ctx_destroy,
     be_res_create, be_res_unref,
@@ -737,6 +913,7 @@ static const Gpu3dBackend gpu3d_virgl = {
     be_ctx_attach_res, be_ctx_detach_res,
     be_transfer, be_submit, be_read_rect, be_res_io,
     be_submit_async, be_done, be_wait, be_read_rect_async, be_transfer_async,
+    NULL, NULL, NULL, NULL, NULL,          /* blobs: set by gpu3d_host_init() when Venus started */
 };
 
 static void do_init(void *p)
@@ -751,12 +928,18 @@ static void do_init(void *p)
      * takes old paths - glDrawPixels uploads - that Intel's Windows driver
      * refused with GL_INVALID_VALUE); the vertex array object that a strict
      * core profile wants is cb_current()'s */
-    if (virgl_renderer_init(&gl_cookie, 0, &gl_cbs)) {
-        vlog(LOG_WARN, "gpu3d: virglrenderer did not start (it needs OpenGL 3.3 or later)\n");
+    int flags = 0;
+#if defined(GPU3D_VENUS)
+    if (g_gpu3d == 2) flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER;   /* the server: cb_server_fd */
+#endif
+    if (virgl_renderer_init(&gl_cookie, flags, &gl_cbs)) {
+        vlog(LOG_WARN, "gpu3d: virglrenderer did not start (it needs OpenGL 3.3 or later%s)\n",
+             flags ? ", and for Venus its render server" : "");
         return;
     }
-    for (uint32_t id = CAPSET_VIRGL; id <= CAPSET_VIRGL2; id++)
-        virgl_renderer_get_cap_set(id, &cap_ver[id], &cap_size[id]);
+    for (size_t i = 0; i < sizeof cap_ids / sizeof cap_ids[0]; i++)
+        virgl_renderer_get_cap_set(cap_ids[i], &cap_ver[cap_ids[i]], &cap_size[cap_ids[i]]);
+    if (g_gpu3d != 2) cap_size[CAPSET_VENUS] = 0;
     ws_debug_live = 1;                     /* the format probes are over */
     c->rc = cap_size[CAPSET_VIRGL] ? 0 : -1;
     if (c->rc == 0) ws_ss_hook();
@@ -779,10 +962,24 @@ void gpu3d_host_init(void)
         vlog(LOG_WARN, "gpu3d: -gpu3d on has no effect, the guest sees no 3D (see the line above)\n");
         return;
     }
-    gpu3d_backend = (Gpu3dBackend *)&gpu3d_virgl;
+    if (cap_size[CAPSET_VENUS]) {   /* -gpu3d venus with Venus running: blobs and context types */
+        gpu3d_virgl.blob_create = be_blob_create;
+        gpu3d_virgl.blob_map = be_blob_map;
+        gpu3d_virgl.blob_unmap = be_blob_unmap;
+        gpu3d_virgl.ctx_fence = be_ctx_fence;
+        gpu3d_virgl.ctx_fence_done = be_ctx_fence_done;
+    } else if (g_gpu3d == 2)
+        vlog(LOG_WARN, "gpu3d: -gpu3d venus: %s; the guest gets OpenGL only (no Vulkan)",
+#if defined(GPU3D_VENUS)
+             "Venus did not start in virglrenderer (no Vulkan driver on the host?)"
+#else
+             "this build's virglrenderer has no Venus (Linux: tools/build_virgl_linux.sh builds it with Venus)"
+#endif
+        );
+    gpu3d_backend = &gpu3d_virgl;
     g_sandbox_lite = "-gpu3d (the host GPU driver)";
-    vlog(LOG_NOTE, "gpu3d: OpenGL 3D on (virglrenderer; capsets VIRGL %u bytes, VIRGL2 %u bytes)\n",
-         cap_size[CAPSET_VIRGL], cap_size[CAPSET_VIRGL2]);
+    vlog(LOG_NOTE, "gpu3d: OpenGL 3D on (virglrenderer; capsets VIRGL %u bytes, VIRGL2 %u bytes%s)\n",
+         cap_size[CAPSET_VIRGL], cap_size[CAPSET_VIRGL2], cap_size[CAPSET_VENUS] ? ", VENUS: Vulkan too" : "");
 #else
     vlog(LOG_WARN, "gpu3d: this build has no 3D renderer (virglrenderer); -gpu3d on has no effect\n");
 #endif

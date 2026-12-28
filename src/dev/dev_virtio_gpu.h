@@ -40,9 +40,23 @@
  * backend's read_rect). The rendering itself is the platform's backend
  * (src/host/host_gpu3d.h): virglrenderer on the host's OpenGL, what Mesa's
  * virgl driver in a Linux guest speaks; with no backend registered the
- * feature bit stays off and every 3D command is refused. No blobs, no
- * CONTEXT_INIT, no UUIDs, no RESOURCE_MAP_BLOB, no cross-domain (so no
- * Venus/Vulkan in the guest).
+ * feature bit stays off and every 3D command is refused.
+ * Blobs and context types (-gpu3d venus, experimental, 0.7.0; the
+ * groundwork for Vulkan through Venus): features RESOURCE_BLOB and
+ * CONTEXT_INIT, RESOURCE_CREATE_BLOB (guest, host3d and host3d-guest
+ * memory), RESOURCE_MAP_BLOB / UNMAP_BLOB, SET_SCANOUT_BLOB (plane 0 of a
+ * 32-bit format), CTX_CREATE with a capset id (the backend's: Venus where
+ * virglrenderer has it), fences per context and ring (an answer held until
+ * the renderer retires that context fence), and the host-visible memory
+ * region: shared memory region VIRTIO_GPU_SHM_ID_HOST_VISIBLE, a 64-bit
+ * prefetchable BAR4 (the virtio registers move to a 32-bit BAR3 then).
+ * MAP_BLOB puts the renderer's host mapping of the blob into it through
+ * hv_map_ram() (KVM: a memslot over the pointer; WHP: WHvMapGpaRange),
+ * UNMAP_BLOB, UNREF, a device reset and a moved BAR take it out before the
+ * renderer may free it. Not offered: RESOURCE_UUID (Venus does not use
+ * it), cross-domain, the other capsets (gfxstream, DRM native contexts).
+ * Without -gpu3d venus nothing here exists: the PCI layout, features and
+ * snapshots are as before.
  *
  * The EDID (vgpu_edid()) has one mode, the display size, as its preferred
  * detailed timing, and nothing else. Without an EDID Linux offers its own
@@ -103,6 +117,17 @@
  *    the pointers are dropped (backend res_detach) on DETACH_BACKING,
  *    UNREF, a device reset and a snapshot load, before the guest can reuse
  *    them.
+ *  - blobs (-gpu3d venus): a blob counts as a resource (VGPU_MAX_RES); a
+ *    host3d blob's size against VGPU_MEM3D_BUDGET; a guest blob's entries
+ *    are checked as ATTACH_BACKING's and handed to the renderer the same
+ *    way (the 3D backing exception); MAP_BLOB's offset is page-aligned and
+ *    offset + size (64-bit, checked) inside the region, never overlapping
+ *    another mapping; at most HV_MAP_BLOBS mappings at once; a resource is
+ *    mapped once; the host pointer is the renderer's (never a guest
+ *    address) and lives until the resource is gone. If the hypervisor will
+ *    not let go of a mapping, the resource's host memory is kept (leaked,
+ *    counted in stat) rather than freed under the guest. Snapshots are
+ *    refused while a blob or a context with a context type exists.
  *  - live snapshots with 3D state (VGP1, docs/GPU3D_SNAPSHOTS.md): each
  *    context's command stream is recorded (dev/vgpu_replay.c: bounded per
  *    context and in all, VGPU_RP_BYTES), resources are read back through
@@ -147,6 +172,14 @@
 #define VGPU_FLUSH3D_MAX  VGPU_KICK_BYTES /* most pixels flushed to the screen in one RESOURCE_FLUSH */
 #define VGPU_CAPSET_MAX   4096u           /* most capset blob bytes answered/reported (VIRGL2: 1408) */
 #define VGPU_F_VIRGL      1u              /* VIRTIO_GPU_F_VIRGL: 3D offered */
+#define VGPU_F_RESOURCE_BLOB (1ull << 3)  /* VIRTIO_GPU_F_RESOURCE_BLOB (-gpu3d venus) */
+#define VGPU_F_CONTEXT_INIT  (1ull << 4)  /* VIRTIO_GPU_F_CONTEXT_INIT (-gpu3d venus) */
+#define VGPU_SHM_HOST_VISIBLE 1u          /* VIRTIO_GPU_SHM_ID_HOST_VISIBLE */
+#define VGPU_HOSTMEM_DEF  (256ull << 20)  /* the host-visible region's size (-gpu3d venus,hostmem=MB) */
+#define VGPU_HOSTMEM_MIN  (64ull << 20)
+#define VGPU_HOSTMEM_MAX  (8ull << 30)
+#define VGPU_MAP_PAGE     4096u           /* MAP_BLOB offsets and sizes: whole pages */
+#define VGPU_RINGS        64u             /* fence rings per context (VIRTGPU_CONTEXT_PARAM_NUM_RINGS' most) */
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
 typedef struct {
@@ -163,12 +196,23 @@ typedef struct {
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
     uint32_t fmt3d, bind, flags, samples;   /* 3D: as created (a snapshot makes it again from them) */
+    /* RESOURCE_CREATE_BLOB (is3d too, with no dims: the 3D box checks refuse it) */
+    uint8_t blob;
+    uint8_t stuck;                 /* the hypervisor kept its mapping: the host memory is never freed */
+    uint32_t blob_mem, blob_flags;
+    uint64_t blob_size;
+    void *host;                    /* the renderer's mapping (blob_map), NULL = not mapped on the host */
+    uint64_t host_len;
+    uint32_t map_info;             /* VIRTIO_GPU_MAP_CACHE_* as the renderer said */
+    int map_slot;                  /* its place in vgpu.map[] + 1 (0: not mapped into the region) */
+    uint32_t so_stride, so_off;    /* SET_SCANOUT_BLOB: plane 0's stride and offset in the blob */
 } VgpuRes;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
 #endif
 extern int g_vga_virtio;
-extern int g_gpu3d;                  /* -gpu3d on: offer 3D (needs a host backend too) */
+extern int g_gpu3d;                  /* -gpu3d: 1 on (virgl), 2 venus (also blobs and context types); 0 off */
+extern uint64_t g_gpu3d_hostmem;     /* -gpu3d venus,hostmem=MB: the host-visible region's bytes */
 struct vgpu_state {
     VirtioDev v;
     VgpuRes res[VGPU_MAX_RES];
@@ -176,6 +220,13 @@ struct vgpu_state {
     struct VgpuRp *rp[VGPU_MAX_CTX]; /* each context's record for a snapshot (dev/vgpu_replay.h); NULL: none */
     char ctx_name[VGPU_MAX_CTX][65]; /* each context's debug name, as created */
     uint8_t ctx_att[VGPU_MAX_CTX][VGPU_MAX_RES / 8];   /* bit = resource slot attached to the context */
+    uint8_t ctx_capset[VGPU_MAX_CTX];  /* CTX_CREATE's capset id (CONTEXT_INIT); 0: the default (virgl) */
+    /* The host-visible region's mappings (-gpu3d venus): slot i is
+     * hv_map_ram() id HV_MAP_BLOB0 + i; res_id 0 = free. Offsets are in
+     * the region; the guest-physical place is vgpu.v.shm_at + off. */
+    struct { uint32_t res_id; uint64_t off, len; } map[HV_MAP_BLOBS];
+    uint32_t map_n;
+    uint64_t blobs, maps, unmaps, blob_stuck;   /* stat */
     uint64_t mem_used;
     uint64_t mem3d_used;             /* the 3D resources' reservations (VGPU_MEM3D_BUDGET) */
     VioChain chain;
@@ -200,7 +251,10 @@ struct vgpu_state {
      * them back). 0 / none without a queueing backend. */
     uint32_t async_last;
     uint32_t held_at, held_n;
-    struct { uint16_t head; uint32_t len, job; uint64_t fence; } held[VGPU_QSIZE];
+    /* kind: VGPU_HELD_JOB waits for job; VGPU_HELD_CFENCE for the
+     * renderer to retire context fence (ctx, ring, fence); VGPU_HELD_DONE
+     * goes back at once (its context is gone) */
+    struct { uint16_t head; uint8_t kind, ring; uint32_t len, job, ctx; uint64_t fence; } held[VGPU_QSIZE];
     uint64_t held_total;            /* fenced answers that were held */
     /* Screen read-backs queued by RESOURCE_FLUSH (read_rect_async), in
      * order: the pixels go to the resource's staging buffer and the screen

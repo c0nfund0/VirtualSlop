@@ -138,7 +138,9 @@ void *host_ram_alloc(uint64_t size)
     if (!p) die("host_ram_alloc");
     return p;
 }
+#ifndef STUB_OWN_HV_MAP   /* tests/test_virtio_gpu.c (VGPU_BLOB) records the blob mappings */
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
+#endif
 int host_net_init(void) { return 1; }
 intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return -1; }
 intptr_t host_udp_open(void) { return -1; }

@@ -74,9 +74,19 @@ int snap_pci_absent(uint8_t dev);
 PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device, uint32_t class_rev, uint8_t header_type);
 uint16_t pci_io_bar(const PciFn *f, int off);
 void pci_bar_mem(PciFn *f, int i, uint32_t size, int is64, int prefetch);
+void pci_bar_mem64(PciFn *f, int i, uint64_t size, int prefetch);   /* any size, 4 GB and more too */
 void pci_bar_io(PciFn *f, int i, uint32_t size);
 uint64_t pci_bar_addr(const PciFn *f, int i);
 void pci_bios_place(void);
+/* The 64-bit window (dev_pci.c): a device that needs room above 4 GB asks
+ * for size bytes at register time, before pci_register(); the window is a
+ * power of two (at least 1 GB) above RAM. pci_mmio64_window() returns its
+ * base (0 = no window) and length; the built-in BIOS puts 64-bit
+ * prefetchable BARs of PCI_MMIO64_MIN or more there, and the ACPI tables
+ * declare it. */
+#define PCI_MMIO64_MIN (64ull << 20)
+void pci_mmio64_need(uint64_t size);
+uint64_t pci_mmio64_window(uint64_t *len);
 void pci_bios_route(void);   /* -noapic: PIRQ -> IRQ 10/11, lines, ELCR, $PIR (from pci_bios_place()) */
 void pci_intx_update(int line);
 void pci_add_msi(PciFn *f, uint8_t at);

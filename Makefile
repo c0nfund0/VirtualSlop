@@ -103,8 +103,11 @@ MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(wildcard $(MINGW_TPM_DIR)/lib/libtre.a) 
 VIRGL_DIR ?= $(B)/third_party/virglrenderer
 VIRGL_A := $(wildcard $(VIRGL_DIR)/lib/libvirglrenderer.a)
 VIRGL   := $(if $(and $(VIRGL_A),$(wildcard $(VIRGL_DIR)/include/virglrenderer.h)),1)
-VIRGL_CFLAGS := $(if $(VIRGL),-DGPU3D_VIRGL -I$(VIRGL_DIR)/include)
-VIRGL_LIBS   := $(if $(VIRGL),$(VIRGL_A) $(wildcard $(VIRGL_DIR)/lib/libvirgl.a) -lepoxy -ldl -lpthread -lm)
+# With lib/libvirgl_render_server.a (tools/build_virgl_linux.sh), Venus too:
+# -gpu3d venus runs the render server as a thread (GPU3D_VENUS).
+VENUS_A := $(if $(VIRGL),$(wildcard $(VIRGL_DIR)/lib/libvirgl_render_server.a))
+VIRGL_CFLAGS := $(if $(VIRGL),-DGPU3D_VIRGL -I$(VIRGL_DIR)/include) $(if $(VENUS_A),-DGPU3D_VENUS)
+VIRGL_LIBS   := $(if $(VIRGL),$(VENUS_A) $(VIRGL_A) $(wildcard $(VIRGL_DIR)/lib/libvirgl.a) $(VENUS_A) -lepoxy -ldl -lpthread -lm)
 MINGW_VIRGL_DIR ?= $(B)/third_party/mingw-virgl
 MVIRGL_A := $(wildcard $(MINGW_VIRGL_DIR)/lib/libvirglrenderer.a)
 MVIRGL   := $(if $(and $(MVIRGL_A),$(wildcard $(MINGW_VIRGL_DIR)/include/virglrenderer.h)),1)

@@ -1040,11 +1040,12 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
     kioctl(vm_fd, KVM_IRQ_LINE, &l);
 }
 
-/* hv_map_ram(): device memory as RAM slots 8-11, kept here so that
- * vm_create() can put them back in a fresh VM. A read-only one
+/* hv_map_ram(): device memory as RAM slots 8 + id (8-11 the devices',
+ * 12-267 the virtio-gpu host-visible region's blobs: HV_MAP_BLOB0), kept
+ * here so that vm_create() can put them back in a fresh VM. A read-only one
  * (HV_MAP_READONLY) is a KVM_MEM_READONLY slot: the guest's writes to it
  * come back as KVM_EXIT_MMIO, to the bus. */
-static struct { void *host; uint64_t gpa, size; int ro; } hv_maps[4];
+static struct { void *host; uint64_t gpa, size; int ro; } hv_maps[HV_MAP_IDS];
 static int kvm_readonly_mem(void)
 {
     static int has = -1;
@@ -1066,8 +1067,9 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
     int ro = (id & HV_MAP_READONLY) != 0;
     id &= ~HV_MAP_READONLY;
-    if (id < 0 || id >= 4) return 0;
-    if (vm_fd >= 0 && hv_maps[id].size) hv_map_apply(id, 0);   /* remove the old place */
+    if (id < 0 || id >= HV_MAP_IDS) return 0;
+    if (vm_fd >= 0 && hv_maps[id].size && !hv_map_apply(id, 0) && id >= HV_MAP_BLOB0)
+        return 0;   /* KVM kept the old slot: the caller keeps the memory (base.h) */
     hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].ro = ro;
     if (!size) return 1;
     if (ro && (vm_fd >= 0 || kvm_fd >= 0) && !kvm_readonly_mem()) { hv_maps[id].size = 0; return 0; }
@@ -1121,7 +1123,7 @@ void vm_create(void)
             .userspace_addr = (uint64_t)(uintptr_t)(fw_mem + fw_flash_len) };
         KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &fw), "KVM_SET_USER_MEMORY_REGION (firmware)");
     }
-    for (int i = 0; i < 4; i++)   /* device memory (hv_map_ram) */
+    for (int i = 0; i < HV_MAP_IDS; i++)   /* device memory (hv_map_ram) */
         if (hv_maps[i].size && !hv_map_apply(i, hv_maps[i].size)) hv_maps[i].size = 0;
 
     vcpu_fd = kioctl(vm_fd, KVM_CREATE_VCPU, NULL);

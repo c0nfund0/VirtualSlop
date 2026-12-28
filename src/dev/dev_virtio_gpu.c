@@ -24,17 +24,21 @@ enum {
     VGPU_CMD_SET_SCANOUT, VGPU_CMD_RESOURCE_FLUSH, VGPU_CMD_TRANSFER_TO_HOST_2D,
     VGPU_CMD_RESOURCE_ATTACH_BACKING, VGPU_CMD_RESOURCE_DETACH_BACKING,
     VGPU_CMD_GET_CAPSET_INFO = 0x0108, VGPU_CMD_GET_CAPSET,
-    VGPU_CMD_GET_EDID = 0x010A,
+    VGPU_CMD_GET_EDID = 0x010A, VGPU_CMD_RESOURCE_ASSIGN_UUID, VGPU_CMD_RESOURCE_CREATE_BLOB, VGPU_CMD_SET_SCANOUT_BLOB,
     VGPU_CMD_CTX_CREATE = 0x0200, VGPU_CMD_CTX_DESTROY, VGPU_CMD_CTX_ATTACH_RESOURCE,
     VGPU_CMD_CTX_DETACH_RESOURCE, VGPU_CMD_RESOURCE_CREATE_3D, VGPU_CMD_TRANSFER_TO_HOST_3D,
-    VGPU_CMD_TRANSFER_FROM_HOST_3D, VGPU_CMD_SUBMIT_3D,
+    VGPU_CMD_TRANSFER_FROM_HOST_3D, VGPU_CMD_SUBMIT_3D, VGPU_CMD_RESOURCE_MAP_BLOB, VGPU_CMD_RESOURCE_UNMAP_BLOB,
     VGPU_CMD_UPDATE_CURSOR = 0x0300, VGPU_CMD_MOVE_CURSOR,
     VGPU_RESP_OK_NODATA = 0x1100, VGPU_RESP_OK_DISPLAY_INFO, VGPU_RESP_OK_CAPSET_INFO,
-    VGPU_RESP_OK_CAPSET, VGPU_RESP_OK_EDID = 0x1104,
+    VGPU_RESP_OK_CAPSET, VGPU_RESP_OK_EDID = 0x1104, VGPU_RESP_OK_RESOURCE_UUID, VGPU_RESP_OK_MAP_INFO,
     VGPU_RESP_ERR_UNSPEC = 0x1200, VGPU_RESP_ERR_OUT_OF_MEMORY, VGPU_RESP_ERR_INVALID_SCANOUT_ID,
     VGPU_RESP_ERR_INVALID_RESOURCE_ID, VGPU_RESP_ERR_INVALID_CONTEXT_ID, VGPU_RESP_ERR_INVALID_PARAMETER,
 };
 #define VGPU_FLAG_FENCE 1u
+#define VGPU_FLAG_RING_IDX 2u      /* VIRTIO_GPU_FLAG_INFO_RING_IDX: ring_idx (byte 20) is meant */
+enum { VGPU_HELD_JOB, VGPU_HELD_CFENCE, VGPU_HELD_DONE };
+enum { VGPU_BLOB_GUEST = 1, VGPU_BLOB_HOST3D, VGPU_BLOB_HOST3D_GUEST };
+#define VGPU_BLOB_MAPPABLE 1u      /* VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE */
 #define VGPU_HDR        24u        /* struct virtio_gpu_ctrl_hdr */
 #define VGPU_F_EDID     (1ull << 1)   /* VIRTIO_GPU_F_EDID */
 
@@ -42,7 +46,8 @@ enum {
 
 #endif
 int g_vga_virtio = VGPU_DEFAULT;   /* -vga virtio */
-int g_gpu3d = 0;                  /* -gpu3d on */
+int g_gpu3d = 0;                  /* -gpu3d on (1) / venus (2) */
+uint64_t g_gpu3d_hostmem = VGPU_HOSTMEM_DEF;
 Gpu3dBackend *gpu3d_backend = NULL;  /* the platform's host 3D backend (host/host_gpu3d.h) */
 void (*gpu3d_notify)(void);
 volatile uint64_t gpu3d_ran_at;           /* the platform's: queued 3D work has run (host/host_gpu3d.h) */
@@ -70,7 +75,8 @@ static const char *vgpu_cmd_name(uint32_t t)
     static const char *const c2[] = { "CTX_CREATE", "CTX_DESTROY", "CTX_ATTACH_RESOURCE", "CTX_DETACH_RESOURCE",
         "RESOURCE_CREATE_3D", "TRANSFER_TO_HOST_3D", "TRANSFER_FROM_HOST_3D", "SUBMIT_3D", "RESOURCE_MAP_BLOB",
         "RESOURCE_UNMAP_BLOB" };
-    static const char *const r[] = { "OK_NODATA", "OK_DISPLAY_INFO", "OK_CAPSET_INFO", "OK_CAPSET", "OK_EDID" };
+    static const char *const r[] = { "OK_NODATA", "OK_DISPLAY_INFO", "OK_CAPSET_INFO", "OK_CAPSET", "OK_EDID",
+        "OK_RESOURCE_UUID", "OK_MAP_INFO" };
     static const char *const e[] = { "ERR_UNSPEC", "ERR_OUT_OF_MEMORY", "ERR_INVALID_SCANOUT_ID",
         "ERR_INVALID_RESOURCE_ID", "ERR_INVALID_CONTEXT_ID", "ERR_INVALID_PARAMETER" };
     if (t >= 0x100 && t - 0x100 < sizeof c1 / sizeof c1[0]) return c1[t - 0x100];
@@ -104,6 +110,12 @@ static void vgpu_trace_cmd(const uint8_t *q, uint64_t got, uint32_t st, int held
                                      vg_u32(q + 60), a, b, c, d, vg_u32(q + 40), vg_u32(q + 44),
                                      (unsigned long long)vg_u64(q + 48)); break;
     case 0x207: snprintf(x, sizeof x, " %u bytes", a); break;
+    case 0x10C: snprintf(x, sizeof x, " res %u mem %u flags 0x%X entries %u id %llu size %llu", a, b, c, d,
+                         (unsigned long long)vg_u64(q + 40), (unsigned long long)vg_u64(q + 48)); break;
+    case 0x10D: snprintf(x, sizeof x, " scanout %u res %u %ux%u format %u", vg_u32(q + 40), vg_u32(q + 44),
+                         vg_u32(q + 48), vg_u32(q + 52), vg_u32(q + 56)); break;
+    case 0x208: snprintf(x, sizeof x, " res %u offset 0x%llX", a, (unsigned long long)vg_u64(q + 32)); break;
+    case 0x209: snprintf(x, sizeof x, " res %u", a); break;
     default: break;
     }
     char f[40];
@@ -119,18 +131,28 @@ static int vgpu_3d_on(void)
 {
     return g_gpu3d && gpu3d_backend && gpu3d_backend->capset_count && gpu3d_backend->capset_count() > 0;
 }
-/* Feature bit VIRGL + num_capsets in the device config (register-time; tests
- * call it again after setting gpu3d_backend). */
+/* Blobs and context types offered: -gpu3d venus, its region, and a
+ * backend that has them (dev_virtio_gpu.h). */
+static int vgpu_blob_on(void)
+{
+    return g_gpu3d == 2 && vgpu.v.shm_size && vgpu_3d_on() && gpu3d_backend->blob_create && gpu3d_backend->blob_map &&
+           gpu3d_backend->blob_unmap && gpu3d_backend->ctx_fence && gpu3d_backend->ctx_fence_done;
+}
+/* Feature bits VIRGL (and with -gpu3d venus RESOURCE_BLOB, CONTEXT_INIT) +
+ * num_capsets in the device config (register-time; tests call it again
+ * after setting gpu3d_backend). */
 void vgpu_refresh_3d(void)
 {
     VirtioDev *v = &vgpu.v;
-    v->dev_features &= ~(uint64_t)VGPU_F_VIRGL;
+    v->dev_features &= ~(uint64_t)(VGPU_F_VIRGL | VGPU_F_RESOURCE_BLOB | VGPU_F_CONTEXT_INIT);
     vg_p32(v->devcfg + 12, 0);
     if (vgpu_3d_on()) {
         v->dev_features |= VGPU_F_VIRGL;
         vg_p32(v->devcfg + 12, gpu3d_backend->capset_count());
     }
+    if (vgpu_blob_on()) v->dev_features |= VGPU_F_RESOURCE_BLOB | VGPU_F_CONTEXT_INIT;
 }
+static void vgpu_blob_release(VgpuRes *r);
 int vgpu_3d_active(void)
 {
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) if (vgpu.ctx[i]) return 1;
@@ -198,7 +220,8 @@ void vgpu_free(VgpuRes *r)
         }
     }
     vgpu_detach(r);
-    if (r->is3d && gpu3d_backend && gpu3d_backend->res_unref) gpu3d_backend->res_unref(r->id);
+    if (r->blob) vgpu_blob_release(r);   /* out of the guest's region, then the host mapping */
+    if (r->is3d && !r->stuck && gpu3d_backend && gpu3d_backend->res_unref) gpu3d_backend->res_unref(r->id);
     if (r->is3d) vgpu.mem3d_used -= r->est;       /* the create-time reservation */
     if (r->px) vgpu.mem_used -= (uint64_t)r->w * r->h * 4;
     free(r->px);
@@ -285,20 +308,21 @@ static uint32_t vgpu_cmd_create(const uint8_t *q)
     return VGPU_RESP_OK_NODATA;
 }
 
-static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
+/* n backing entries (struct virtio_gpu_mem_entry: addr, length, padding)
+ * at offset off of the request, read once and checked: each nonempty one
+ * inside guest RAM. *out (malloc'd) holds the nonempty ones in order,
+ * *k of them, *total bytes. VGPU_RESP_OK_NODATA or the error answer. */
+static uint32_t vgpu_read_entries(VirtioDev *v, uint64_t off, uint32_t n, uint64_t qlen,
+                                  VgpuSeg **out, uint32_t *nk, uint64_t *ntotal)
 {
-    VgpuRes *r = vgpu_find(vg_u32(q + 24));
-    uint32_t n = vg_u32(q + 28);
-    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
-    if (r->back) return VGPU_RESP_ERR_UNSPEC;            /* attached already */
     if (!n || n > VGPU_MAX_ENTRIES) return VGPU_RESP_ERR_INVALID_PARAMETER;
-    if (qlen < 32 + 16ull * n) return VGPU_RESP_ERR_UNSPEC;
+    if (qlen < off + 16ull * n) return VGPU_RESP_ERR_UNSPEC;
     uint64_t bytes = (uint64_t)n * sizeof(VgpuSeg);
     if (bytes > VGPU_MEM_BUDGET - vgpu.mem_used) return VGPU_RESP_ERR_OUT_OF_MEMORY;
     VgpuSeg *b = (VgpuSeg *)malloc((size_t)bytes);
     uint8_t *raw = (uint8_t *)malloc(16u * n);
     if (!b || !raw) { free(b); free(raw); return VGPU_RESP_ERR_OUT_OF_MEMORY; }
-    if (vio_read(v, &vgpu.chain, 32, raw, 16ull * n) != 16ull * n) { free(b); free(raw); return VGPU_RESP_ERR_UNSPEC; }
+    if (vio_read(v, &vgpu.chain, off, raw, 16ull * n) != 16ull * n) { free(b); free(raw); return VGPU_RESP_ERR_UNSPEC; }
     uint64_t total = 0;
     uint32_t k = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -315,11 +339,31 @@ static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
         VgpuSeg *s2 = (VgpuSeg *)realloc(b, (size_t)k * sizeof(VgpuSeg));
         if (s2) b = s2;
     }
+    *out = b; *nk = k; *ntotal = total;
+    return VGPU_RESP_OK_NODATA;
+}
+/* The checked backing as host pointers for the renderer (dev_virtio_gpu.h
+ * "3D backing"); NULL when out of memory. */
+static Gpu3dIov *vgpu_iov(const VgpuSeg *b, uint32_t k)
+{
+    Gpu3dIov *iov = (Gpu3dIov *)malloc((size_t)k * sizeof *iov);
+    if (iov) for (uint32_t i = 0; i < k; i++) { iov[i].base = gpa_ptr(b[i].addr, b[i].len); iov[i].len = b[i].len; }
+    return iov;
+}
+static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
+{
+    VgpuRes *r = vgpu_find(vg_u32(q + 24));
+    uint32_t n = vg_u32(q + 28);
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (r->back || r->blob) return VGPU_RESP_ERR_UNSPEC;  /* attached already; a blob's is set at its create */
+    VgpuSeg *b = NULL;
+    uint32_t k = 0;
+    uint64_t total = 0, st = vgpu_read_entries(v, 32, n, qlen, &b, &k, &total);
+    if (st != VGPU_RESP_OK_NODATA) return (uint32_t)st;
     if (r->is3d) {   /* the renderer reads/writes it in place (host/host_gpu3d.h) */
-        Gpu3dIov *iov = vgpu_3d_on() ? (Gpu3dIov *)malloc((size_t)k * sizeof *iov) : NULL;
+        Gpu3dIov *iov = vgpu_3d_on() ? vgpu_iov(b, k) : NULL;
         int rc = -1;
         if (iov) {
-            for (uint32_t i = 0; i < k; i++) { iov[i].base = gpa_ptr(b[i].addr, b[i].len); iov[i].len = b[i].len; }
             rc = gpu3d_backend->res_attach(r->id, iov, k);
             free(iov);
         }
@@ -336,6 +380,7 @@ static uint32_t vgpu_cmd_transfer(VirtioDev *v, const uint8_t *q)
     uint64_t off = vg_u64(q + 40);
     VgpuRes *r = vgpu_find(vg_u32(q + 48));
     if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (r->blob) return VGPU_RESP_ERR_INVALID_PARAMETER;   /* a blob's pixels are its memory (SET_SCANOUT_BLOB) */
     if (!vgpu_rect_ok(rc, r->w, r->h)) return VGPU_RESP_ERR_INVALID_PARAMETER;
     if (!r->back || !vio_dma_ok(v)) return VGPU_RESP_ERR_UNSPEC;
     uint32_t x = vg_u32(rc), y = vg_u32(rc + 4), w = vg_u32(rc + 8), h = vg_u32(rc + 12);
@@ -372,6 +417,7 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
     }
     VgpuRes *r = vgpu_find(id);
     if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (r->blob) return VGPU_RESP_ERR_INVALID_PARAMETER;   /* SET_SCANOUT_BLOB's */
     uint32_t w = vg_u32(rc + 8), h = vg_u32(rc + 12);
     if (!vgpu_rect_ok(rc, r->w, r->h) || !w || !h) return VGPU_RESP_ERR_INVALID_PARAMETER;
     if (r->is3d && (!r->fmt || r->target != VGPU_TARGET_2D || r->array_size != 1 || r->depth != 1))
@@ -446,12 +492,14 @@ static void vgpu_pf_done(uint32_t ran, int all)
     vgpu.pf_n -= k;
 }
 
+static uint32_t vgpu_blob_flush(VgpuRes *r, const uint8_t *rc);
 static uint32_t vgpu_cmd_flush(const uint8_t *q)
 {
     const uint8_t *rc = q + 24;
     VgpuRes *r = vgpu_find(vg_u32(q + 40));
     if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     if (!vgpu_rect_ok(rc, r->w, r->h)) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if (r->blob) return vgpu_blob_flush(r, rc);
     if (r->is3d) {   /* read the rectangle back from the renderer into the staging pixels */
         if (!vgpu_3d_on()) return VGPU_RESP_ERR_UNSPEC;
         uint64_t x = vg_u32(rc), y = vg_u32(rc + 4), w = vg_u32(rc + 8), h = vg_u32(rc + 12);
@@ -520,6 +568,18 @@ static uint32_t vgpu_cmd_capset(const uint8_t *q, uint8_t *rsp, uint32_t *rlen)
     return VGPU_RESP_OK_CAPSET;
 }
 
+#define VGPU_CAPSET_VIRGL2 2u
+/* A capset id the backend lists (GET_CAPSET_INFO's). */
+static int vgpu_capset_offered(uint32_t id)
+{
+    uint32_t n = gpu3d_backend->capset_count();
+    for (uint32_t i = 0; i < n && i < 16; i++) {
+        uint32_t cid = 0, ver = 0, sz = 0;
+        gpu3d_backend->capset_info(i, &cid, &ver, &sz);
+        if (cid && cid == id) return 1;
+    }
+    return 0;
+}
 static uint32_t vgpu_cmd_ctx_create(VirtioDev *v, const uint8_t *q)
 {
     if (!vgpu_3d_on()) return VGPU_RESP_ERR_UNSPEC;
@@ -527,6 +587,10 @@ static uint32_t vgpu_cmd_ctx_create(VirtioDev *v, const uint8_t *q)
     if (!id) return VGPU_RESP_ERR_INVALID_PARAMETER;
     if (vgpu_find_ctx(id)) return VGPU_RESP_ERR_INVALID_CONTEXT_ID;
     if (nlen > 64) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    /* context_init: a capset id in the low byte, only once CONTEXT_INIT is
+     * negotiated, and only one the backend listed; the other bits reserved */
+    if (ci && (ci > 0xFFu || !(v->drv_features & VGPU_F_CONTEXT_INIT) || !vgpu_blob_on() || !vgpu_capset_offered(ci)))
+        return VGPU_RESP_ERR_INVALID_PARAMETER;
     uint8_t raw[64];                     /* the debug name is past q's 64 bytes: read it from the chain */
     if (vio_read(v, &vgpu.chain, 32, raw, sizeof raw) != sizeof raw) return VGPU_RESP_ERR_UNSPEC;
     char name[65];                       /* bounded, NUL-terminated, host memory */
@@ -536,10 +600,12 @@ static uint32_t vgpu_cmd_ctx_create(VirtioDev *v, const uint8_t *q)
     if (s == VGPU_MAX_CTX) return VGPU_RESP_ERR_OUT_OF_MEMORY;
     if (gpu3d_backend->ctx_create(id, name, ci)) return VGPU_RESP_ERR_UNSPEC;
     vgpu.ctx[s] = id;
+    vgpu.ctx_capset[s] = (uint8_t)ci;
     memcpy(vgpu.ctx_name[s], name, sizeof name);
     memset(vgpu.ctx_att[s], 0, sizeof vgpu.ctx_att[s]);
     vrp_free(vgpu.rp[s]);
     vgpu.rp[s] = vrp_new();              /* NULL (out of memory): a snapshot is refused */
+    if (ci > VGPU_CAPSET_VIRGL2) vrp_broken(vgpu.rp[s], "it is not an OpenGL (virgl) context");
     return VGPU_RESP_OK_NODATA;
 }
 
@@ -550,8 +616,13 @@ static uint32_t vgpu_cmd_ctx_destroy(const uint8_t *q)
         if (vgpu.ctx[s] == id) {
             if (vgpu_3d_on()) gpu3d_backend->ctx_destroy(id);
             vgpu.ctx[s] = 0;
+            vgpu.ctx_capset[s] = 0;
             vrp_free(vgpu.rp[s]);
             vgpu.rp[s] = NULL;
+            for (uint32_t k = 0; k < vgpu.held_n; k++) {   /* its fences will never retire now: answered */
+                uint32_t i = (vgpu.held_at + k) % VGPU_QSIZE;
+                if (vgpu.held[i].kind == VGPU_HELD_CFENCE && vgpu.held[i].ctx == id) vgpu.held[i].kind = VGPU_HELD_DONE;
+            }
             return VGPU_RESP_OK_NODATA;
         }
     return VGPU_RESP_ERR_INVALID_CONTEXT_ID;
@@ -687,6 +758,233 @@ static uint32_t vgpu_cmd_submit3d(VirtioDev *v, const uint8_t *q, uint64_t qlen)
     return rc ? VGPU_RESP_ERR_UNSPEC : VGPU_RESP_OK_NODATA;
 }
 
+/* ---- Blobs and the host-visible region (-gpu3d venus; dev_virtio_gpu.h).
+ * The guest picks where in the region a blob goes (MAP_BLOB's offset); the
+ * device checks the place, asks the renderer for its host mapping and maps
+ * that into the region's guest-physical place (hv_map_ram(), base.h). A
+ * mapping leaves the guest before the renderer may free the memory. */
+
+/* The renderer's host mapping of r (made once, kept until r is gone). */
+static uint32_t vgpu_blob_hostmap(VgpuRes *r)
+{
+    if (r->host) return VGPU_RESP_OK_NODATA;
+    if (r->blob_mem == VGPU_BLOB_GUEST || !(r->blob_flags & VGPU_BLOB_MAPPABLE)) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    void *p = NULL;
+    uint64_t len = 0;
+    uint32_t mi = 0;
+    if (gpu3d_backend->blob_map(r->id, &p, &len, &mi)) return VGPU_RESP_ERR_UNSPEC;
+    if (!p || ((uintptr_t)p & (VGPU_MAP_PAGE - 1)) || len < r->blob_size) {   /* not what the contract says: refuse */
+        gpu3d_backend->blob_unmap(r->id);
+        log_once(LOG_WARN, "virtio-gpu: the renderer mapped blob %u unaligned or short; refused", r->id);
+        return VGPU_RESP_ERR_UNSPEC;
+    }
+    r->host = p; r->host_len = len; r->map_info = mi & 0xFu;
+    return VGPU_RESP_OK_NODATA;
+}
+
+/* Region slot k out of the guest's address space. 1 = done; 0 = the
+ * hypervisor kept it (the slot stays taken, its memory is never freed). */
+static int vgpu_map_remove(uint32_t k)
+{
+    if (hv_map_ram((int)(HV_MAP_BLOB0 + k), NULL, 0, 0)) return 1;
+    log_limit(8, LOG_ERR, "virtio-gpu: the hypervisor did not unmap blob %u; its host memory is kept", vgpu.map[k].res_id);
+    return 0;
+}
+
+/* r's mapping out of the region (UNMAP_BLOB, UNREF, reset). 0 = the
+ * hypervisor kept it: r is then stuck (vgpu_free() keeps its host memory). */
+static int vgpu_map_drop(VgpuRes *r)
+{
+    if (!r->map_slot) return 1;
+    uint32_t k = (uint32_t)r->map_slot - 1;
+    r->map_slot = 0;
+    if (!vgpu_map_remove(k)) {
+        r->stuck = 1;
+        vgpu.blob_stuck++;
+        return 0;
+    }
+    memset(&vgpu.map[k], 0, sizeof vgpu.map[k]);
+    vgpu.map_n--;
+    vgpu.unmaps++;
+    return 1;
+}
+
+/* Before vgpu_free() lets the renderer free r: out of the region, then the
+ * host mapping dropped. A stuck resource keeps both. */
+static void vgpu_blob_release(VgpuRes *r)
+{
+    vgpu_map_drop(r);
+    if (r->stuck) return;
+    if (r->host && gpu3d_backend && gpu3d_backend->blob_unmap) gpu3d_backend->blob_unmap(r->id);
+    r->host = NULL;
+}
+
+/* The transport: the region moved to at (0 = gone from the guest's view).
+ * Every mapping follows it; one the hypervisor would not remove stays
+ * where it was, and its resource is stuck. */
+static void vgpu_shm_moved(VirtioDev *v, uint64_t at)
+{
+    (void)v;
+    for (uint32_t k = 0; k < HV_MAP_BLOBS; k++) {
+        if (!vgpu.map[k].res_id) continue;
+        VgpuRes *r = vgpu_find(vgpu.map[k].res_id);
+        if (!r || r->map_slot != (int)k + 1) continue;   /* a stuck slot: its owner is gone */
+        if (!vgpu_map_remove(k)) {
+            r->map_slot = 0; r->stuck = 1; vgpu.blob_stuck++;
+            continue;
+        }
+        if (at && !hv_map_ram((int)(HV_MAP_BLOB0 + k), r->host, at + vgpu.map[k].off, vgpu.map[k].len))
+            log_limit(8, LOG_WARN, "virtio-gpu: blob %u not mapped at the region's new place", r->id);
+    }
+}
+
+/* struct virtio_gpu_resource_create_blob: hdr, resource_id, blob_mem,
+ * blob_flags, nr_entries, blob_id (8), size (8); then the entries. */
+static uint32_t vgpu_cmd_create_blob(VirtioDev *v, const uint8_t *q, uint64_t qlen)
+{
+    if (!vgpu_blob_on() || !(v->drv_features & VGPU_F_RESOURCE_BLOB)) return VGPU_RESP_ERR_UNSPEC;
+    uint32_t ctx = vg_u32(q + 16), id = vg_u32(q + 24), mem = vg_u32(q + 28), fl = vg_u32(q + 32), n = vg_u32(q + 36);
+    uint64_t blob_id = vg_u64(q + 40), size = vg_u64(q + 48);
+    if (!id || vgpu_find(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (mem < VGPU_BLOB_GUEST || mem > VGPU_BLOB_HOST3D_GUEST || (fl & ~7u) || !size || size > VGPU_MEM3D_BUDGET)
+        return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if ((mem == VGPU_BLOB_HOST3D) != (n == 0)) return VGPU_RESP_ERR_INVALID_PARAMETER;   /* host3d: no guest pages; the others: some */
+    if (mem != VGPU_BLOB_GUEST && !vgpu_find_ctx(ctx)) return VGPU_RESP_ERR_INVALID_CONTEXT_ID;   /* made by a context */
+    uint64_t est = mem == VGPU_BLOB_GUEST ? 0 : size;   /* host memory the renderer allocates */
+    if (est > VGPU_MEM3D_BUDGET - vgpu.mem3d_used) return vgpu_refuse3d("its 3D memory budget is used up", id, 0, 0, est);
+    VgpuRes *r = NULL;
+    for (uint32_t i = 0; i < VGPU_MAX_RES && !r; i++) if (!vgpu.res[i].id) r = &vgpu.res[i];
+    if (!r) return vgpu_refuse3d("all its resource slots are in use", id, 0, 0, est);
+    VgpuSeg *b = NULL;
+    uint32_t k = 0;
+    uint64_t total = 0;
+    Gpu3dIov *iov = NULL;
+    if (n) {
+        uint32_t st = vgpu_read_entries(v, 56, n, qlen, &b, &k, &total);
+        if (st != VGPU_RESP_OK_NODATA) return st;
+        if (total < size) { free(b); return VGPU_RESP_ERR_INVALID_PARAMETER; }   /* the blob lies in its pages */
+        if (!(iov = vgpu_iov(b, k))) { free(b); return VGPU_RESP_ERR_OUT_OF_MEMORY; }
+    }
+    int rc = gpu3d_backend->blob_create(id, mem == VGPU_BLOB_GUEST ? 0 : ctx, mem, fl, blob_id, size, iov, k);
+    free(iov);
+    if (rc) { free(b); return VGPU_RESP_ERR_INVALID_PARAMETER; }
+    memset(r, 0, sizeof *r);
+    r->id = id; r->is3d = 1; r->blob = 1; r->blob_mem = mem; r->blob_flags = fl; r->blob_size = size;
+    r->depth = 1; r->array_size = 1;   /* w = h = 0: every 3D box check refuses it */
+    r->back = b; r->nback = k; r->back_len = total;
+    r->est = est;
+    vgpu.mem3d_used += est;
+    vgpu.mem_used += (uint64_t)k * sizeof(VgpuSeg);
+    vgpu.blobs++;
+    return VGPU_RESP_OK_NODATA;
+}
+
+/* struct virtio_gpu_resource_map_blob: hdr, resource_id, padding, offset;
+ * the answer struct virtio_gpu_resp_map_info: hdr, map_info, padding. */
+static uint32_t vgpu_cmd_map_blob(const uint8_t *q, uint8_t *rsp, uint32_t *rlen)
+{
+    if (!vgpu_blob_on()) return VGPU_RESP_ERR_UNSPEC;
+    VgpuRes *r = vgpu_find(vg_u32(q + 24));
+    uint64_t off = vg_u64(q + 32), region = vgpu.v.shm_size;
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!r->blob || r->map_slot || r->stuck) return VGPU_RESP_ERR_INVALID_PARAMETER;   /* mapped once */
+    uint64_t len = r->blob_size;
+    if ((off | len) & (VGPU_MAP_PAGE - 1)) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if (off > region || len > region - off) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    uint32_t k = HV_MAP_BLOBS;
+    for (uint32_t i = 0; i < HV_MAP_BLOBS; i++) {   /* every bound here is at most the region's size: no wrap */
+        if (!vgpu.map[i].res_id) { if (k == HV_MAP_BLOBS) k = i; continue; }
+        if (off < vgpu.map[i].off + vgpu.map[i].len && vgpu.map[i].off < off + len) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    }
+    if (k == HV_MAP_BLOBS) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    uint32_t st = vgpu_blob_hostmap(r);
+    if (st != VGPU_RESP_OK_NODATA) return st;
+    /* unplaced region: mapped when the guest places it (vgpu_shm_moved()) */
+    if (vgpu.v.shm_at && !hv_map_ram((int)(HV_MAP_BLOB0 + k), r->host, vgpu.v.shm_at + off, len)) return VGPU_RESP_ERR_UNSPEC;
+    vgpu.map[k].res_id = r->id; vgpu.map[k].off = off; vgpu.map[k].len = len;
+    vgpu.map_n++;
+    vgpu.maps++;
+    r->map_slot = (int)k + 1;
+    vg_p32(rsp + 24, r->map_info);
+    *rlen = VGPU_HDR + 8;
+    return VGPU_RESP_OK_MAP_INFO;
+}
+
+static uint32_t vgpu_cmd_unmap_blob(const uint8_t *q)
+{
+    if (!vgpu_blob_on()) return VGPU_RESP_ERR_UNSPEC;
+    VgpuRes *r = vgpu_find(vg_u32(q + 24));
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!r->blob || !r->map_slot) return VGPU_RESP_ERR_INVALID_PARAMETER;   /* not mapped (or twice) */
+    return vgpu_map_drop(r) ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_UNSPEC;
+}
+
+/* struct virtio_gpu_set_scanout_blob: hdr, rect, scanout_id, resource_id,
+ * width, height, format, padding, strides[4], offsets[4]. Plane 0 of a
+ * 32-bit format; its pixels are copied at RESOURCE_FLUSH (vgpu_blob_flush()). */
+static uint32_t vgpu_cmd_scanout_blob(const uint8_t *q)
+{
+    if (!vgpu_blob_on()) return VGPU_RESP_ERR_UNSPEC;
+    const uint8_t *rc = q + 24;
+    uint32_t sid = vg_u32(q + 40), id = vg_u32(q + 44), w = vg_u32(q + 48), h = vg_u32(q + 52), fmt = vg_u32(q + 56);
+    uint64_t stride = vg_u32(q + 64), off = vg_u32(q + 80);
+    if (sid != 0) return VGPU_RESP_ERR_INVALID_SCANOUT_ID;
+    if (!id) {   /* scanout off, as SET_SCANOUT's */
+        vgpu.so_next.res = 0;
+        vgpu.so_res = 0;
+        display_mark_dirty(0, 0, (int)(vgpu.so_w ? vgpu.so_w : vgpu.disp_w), (int)(vgpu.so_h ? vgpu.so_h : vgpu.disp_h));
+        return VGPU_RESP_OK_NODATA;
+    }
+    VgpuRes *r = vgpu_find(id);
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    VgpuRes t;
+    memset(&t, 0, sizeof t);
+    if (!r->blob || !vgpu_format(fmt, &t) || !w || !h || w > VGPU_MAX_DIM || h > VGPU_MAX_DIM)
+        return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if (!vgpu_rect_ok(rc, w, h) || !vg_u32(rc + 8) || !vg_u32(rc + 12)) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    /* the last row ends at off + (h-1)*stride + w*4, inside the blob (64-bit: at most 2^32 * 2^14 + 2^32) */
+    if (stride < (uint64_t)w * 4 || off + (uint64_t)(h - 1) * stride + (uint64_t)w * 4 > r->blob_size)
+        return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if (r->blob_mem == VGPU_BLOB_GUEST) { if (!r->back) return VGPU_RESP_ERR_INVALID_PARAMETER; }
+    else { uint32_t st = vgpu_blob_hostmap(r); if (st != VGPU_RESP_OK_NODATA) return st; }
+    uint64_t bytes = (uint64_t)w * h * 4, old = r->px ? (uint64_t)r->w * r->h * 4 : 0;
+    if (!r->px || r->w != w || r->h != h) {
+        if (bytes > VGPU_MEM_BUDGET - (vgpu.mem_used - old)) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+        uint8_t *px = (uint8_t *)calloc(1, (size_t)bytes);
+        if (!px) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+        free(r->px);
+        vgpu.mem_used = vgpu.mem_used - old + bytes;
+        r->px = px;
+    }
+    r->w = w; r->h = h; r->fmt = fmt; r->ri = t.ri; r->gi = t.gi; r->bi = t.bi; r->ai = t.ai;
+    r->so_stride = (uint32_t)stride; r->so_off = (uint32_t)off;
+    vgpu.so_next.res = 0;
+    vgpu.so_res = id; vgpu.so_x = vg_u32(rc); vgpu.so_y = vg_u32(rc + 4); vgpu.so_w = vg_u32(rc + 8); vgpu.so_h = vg_u32(rc + 12);
+    display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
+    return VGPU_RESP_OK_NODATA;
+}
+/* RESOURCE_FLUSH of a blob on screen: the rectangle's rows copied from its
+ * memory (the renderer's mapping, or the guest's pages) into px. The
+ * rectangle is inside w x h (the caller checked), so every row lies inside
+ * the span SET_SCANOUT_BLOB checked against the blob. */
+static uint32_t vgpu_blob_flush(VgpuRes *r, const uint8_t *rc)
+{
+    uint64_t x = vg_u32(rc), y = vg_u32(rc + 4), w = vg_u32(rc + 8), h = vg_u32(rc + 12);
+    if (!w || !h) return VGPU_RESP_OK_NODATA;
+    if (!r->px) return VGPU_RESP_ERR_INVALID_PARAMETER;      /* never on screen */
+    int ok = 1;
+    for (uint64_t j = y; j < y + h; j++) {
+        uint64_t src = r->so_off + j * r->so_stride + x * 4;
+        uint8_t *dst = r->px + (j * r->w + x) * 4;
+        if (r->host) memcpy(dst, (const uint8_t *)r->host + src, (size_t)w * 4);
+        else ok &= vgpu_back_read(r, src, dst, w * 4);
+    }
+    vgpu.work += w * h * 4;
+    vgpu.flushes++;
+    vgpu_flush_show(r, x, y, w, h, NULL);
+    return ok ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_INVALID_PARAMETER;
+}
+
 /* Where the cursor is drawn: the host's pointer while vgpu_host_pointer()
  * says so, else where the guest put it. */
 static void vgpu_cursor_at(int32_t *x, int32_t *y)
@@ -774,13 +1072,19 @@ static void vgpu_held_flush(int all)
 {
     if (!vgpu.held_n && !vgpu.async_last && !vgpu.pf_n) return;
     if (all && vgpu.async_last) gpu3d_backend->wait(vgpu.async_last);
-    uint32_t failed = 0, ran = gpu3d_backend->done(&failed);
+    /* a renderer with no queue (no done()) has nothing outstanding but
+     * context fences (VGPU_HELD_CFENCE): job 0 has run */
+    uint32_t failed = 0, ran = gpu3d_backend->done ? gpu3d_backend->done(&failed) : 0;
     vgpu_async_check(failed);
     vgpu_pf_done(ran, all);
     int pushed = 0;
     while (vgpu.held_n) {
         uint32_t i = vgpu.held_at;
-        if ((int32_t)(ran - vgpu.held[i].job) < 0) break;
+        if (vgpu.held[i].kind == VGPU_HELD_JOB && (int32_t)(ran - vgpu.held[i].job) < 0) break;
+        /* a context fence: never waited for (all or not), only looked at
+         * (a renderer without context fences retired none: nothing will) */
+        if (vgpu.held[i].kind == VGPU_HELD_CFENCE && gpu3d_backend->ctx_fence_done &&
+            !gpu3d_backend->ctx_fence_done(vgpu.held[i].ctx, vgpu.held[i].ring, vgpu.held[i].fence)) break;
         virtq_push_id(&vgpu.v, 0, vgpu.held[i].head, vgpu.held[i].len);
         vgpu.last_fence = vgpu.held[i].fence;
         if (vgpu_trace_on()) fprintf(stderr, "vgpu: held answer of fence %llu goes back\n", (unsigned long long)vgpu.held[i].fence);
@@ -842,6 +1146,8 @@ static void vgpu_ctrl(VirtioDev *v)
         { VGPU_CMD_CTX_CREATE, 96 }, { VGPU_CMD_CTX_DESTROY, 24 }, { VGPU_CMD_CTX_ATTACH_RESOURCE, 32 },
         { VGPU_CMD_CTX_DETACH_RESOURCE, 32 }, { VGPU_CMD_RESOURCE_CREATE_3D, 72 },
         { VGPU_CMD_TRANSFER_TO_HOST_3D, 72 }, { VGPU_CMD_TRANSFER_FROM_HOST_3D, 72 }, { VGPU_CMD_SUBMIT_3D, 32 },
+        { VGPU_CMD_RESOURCE_CREATE_BLOB, 56 }, { VGPU_CMD_SET_SCANOUT_BLOB, 96 },
+        { VGPU_CMD_RESOURCE_MAP_BLOB, 40 }, { VGPU_CMD_RESOURCE_UNMAP_BLOB, 32 },
     };
     uint32_t minlen = 0;
     for (size_t i = 0; i < sizeof need / sizeof need[0]; i++) if (need[i].type == type) minlen = need[i].len;
@@ -882,6 +1188,10 @@ static void vgpu_ctrl(VirtioDev *v)
     case VGPU_CMD_TRANSFER_TO_HOST_3D: st = vgpu_cmd_transfer3d(v, q, 1); break;
     case VGPU_CMD_TRANSFER_FROM_HOST_3D: st = vgpu_cmd_transfer3d(v, q, 0); break;
     case VGPU_CMD_SUBMIT_3D: st = vgpu_cmd_submit3d(v, q, qlen); break;
+    case VGPU_CMD_RESOURCE_CREATE_BLOB: st = vgpu_cmd_create_blob(v, q, qlen); break;
+    case VGPU_CMD_SET_SCANOUT_BLOB: st = vgpu_cmd_scanout_blob(q); break;
+    case VGPU_CMD_RESOURCE_MAP_BLOB: st = vgpu_cmd_map_blob(q, rsp, &rlen); break;
+    case VGPU_CMD_RESOURCE_UNMAP_BLOB: st = vgpu_cmd_unmap_blob(q); break;
     case VGPU_CMD_RESOURCE_DETACH_BACKING: {
         VgpuRes *r = vgpu_find(vg_u32(q + 24));
         if (r) vgpu_detach(r);
@@ -891,23 +1201,41 @@ static void vgpu_ctrl(VirtioDev *v)
     }
     if (st >= VGPU_RESP_ERR_UNSPEC) { vgpu.errors++; vgpu.last_err_cmd = type; vgpu.last_err = st; }
     vg_p32(rsp, st);
-    if (got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE)) {   /* fenced: done now, say which fence */
-        vg_p32(rsp + 4, VGPU_FLAG_FENCE);
+    int fenced = got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE);
+    uint32_t ring = 0, cf_ctx = 0;
+    if (fenced) {   /* fenced: say which fence (and ring, with CONTEXT_INIT) */
+        int ringed = (vg_u32(q + 4) & VGPU_FLAG_RING_IDX) && (v->drv_features & VGPU_F_CONTEXT_INIT);
+        vg_p32(rsp + 4, VGPU_FLAG_FENCE | (ringed ? VGPU_FLAG_RING_IDX : 0));
         memcpy(rsp + 8, q + 8, 8);                 /* fence_id */
         memcpy(rsp + 16, q + 16, 4);               /* ctx_id */
+        if (ringed) { ring = q[20]; rsp[20] = q[20]; }
+        /* A context with a context type (Venus): its fence is the
+         * renderer's to retire (work on the host GPU), so the answer waits
+         * for that, not only for the queue. Ring indexes past the most a
+         * context has are refused (VIRTGPU's limit: 64). */
+        uint32_t c = vg_u32(q + 16);
+        if (vgpu_find_ctx(c) && vgpu.ctx_capset[vgpu_ctx_slot(c)] > VGPU_CAPSET_VIRGL2 && vgpu_blob_on()) {
+            if (ring >= VGPU_RINGS) st = VGPU_RESP_ERR_INVALID_PARAMETER;
+            else if (!gpu3d_backend->ctx_fence(c, ring, vg_u64(q + 8))) cf_ctx = c;
+            else st = VGPU_RESP_ERR_UNSPEC;
+            if (!cf_ctx) { vgpu.errors++; vgpu.last_err_cmd = type; vgpu.last_err = st; vg_p32(rsp, st); }
+        }
     }
     uint64_t w = vio_write(v, &vgpu.chain, 0, rsp, rlen);
-    int fenced = got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE);
-    int hold = fenced && vgpu_async_pending();
+    int hold = fenced && (cf_ctx || vgpu_async_pending());
     if (vgpu_trace_on()) vgpu_trace_cmd(q, got, st, hold);
     if (fenced && !hold) vgpu.last_fence = vg_u64(q + 8);
     if (hold) {
         /* the guest takes a fence as "done": not before the queued work */
         if (vgpu.held_n == VGPU_QSIZE) vgpu_held_flush(1);   /* cannot happen: no more popped than the queue holds */
+        if (vgpu.held_n == VGPU_QSIZE) { virtq_push(v, 0, &vgpu.chain, (uint32_t)w); return; }   /* and if it did: not held */
         uint32_t i = (vgpu.held_at + vgpu.held_n) % VGPU_QSIZE;
         vgpu.held[i].head = vgpu.chain.head;
         vgpu.held[i].len = (uint32_t)(w < vgpu.chain.wr_len ? w : vgpu.chain.wr_len);
         vgpu.held[i].job = vgpu.async_last;
+        vgpu.held[i].kind = cf_ctx ? VGPU_HELD_CFENCE : VGPU_HELD_JOB;
+        vgpu.held[i].ctx = cf_ctx;
+        vgpu.held[i].ring = (uint8_t)ring;
         vgpu.held[i].fence = vg_u64(q + 8);
         vgpu.held_n++;
         vgpu.held_total++;
@@ -991,6 +1319,17 @@ static void vgpu_reset(VirtioDev *v)
             if (vgpu.ctx[i]) gpu3d_backend->ctx_destroy(vgpu.ctx[i]);
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) { vrp_free(vgpu.rp[i]); vgpu.rp[i] = NULL; }
     memset(vgpu.ctx, 0, sizeof vgpu.ctx);
+    memset(vgpu.ctx_capset, 0, sizeof vgpu.ctx_capset);
+    /* A stuck mapping (vgpu_map_drop()): tried once more. Let go of now,
+     * its resource - still the renderer's, all of the device's are gone -
+     * is freed there too, so its id can be used again. */
+    for (uint32_t k = 0; k < HV_MAP_BLOBS; k++)
+        if (vgpu.map[k].res_id && vgpu_map_remove(k)) {
+            uint32_t id = vgpu.map[k].res_id;
+            memset(&vgpu.map[k], 0, sizeof vgpu.map[k]);
+            vgpu.map_n--;
+            if (vgpu_blob_on() && !vgpu_find(id)) { gpu3d_backend->blob_unmap(id); gpu3d_backend->res_unref(id); }
+        }
     vgpu.submits = 0;
     vgpu.mem3d_used = 0;
     if (vgpu.so_res) display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
@@ -1163,6 +1502,13 @@ void vgpu_stat(char *s, size_t n)
         if (l < n)
             snprintf(s + l, n - l, "; 3D %s: %u contexts, %u 3D resources, %llu submits",
                      vgpu_3d_on() ? "on" : "off (no host renderer)", nctx, n3, (unsigned long long)vgpu.submits);
+        l = strlen(s);
+        if (g_gpu3d == 2 && l < n)
+            snprintf(s + l, n - l, "; blobs %s: region %llu MB at 0x%llX, %u mapped, %llu blobs made, %llu maps, %llu unmaps, "
+                     "%llu kept by the hypervisor", vgpu_blob_on() ? "on" : "off (no Venus in the host renderer)",
+                     (unsigned long long)(vgpu.v.shm_size >> 20), (unsigned long long)vgpu.v.shm_at, vgpu.map_n,
+                     (unsigned long long)vgpu.blobs, (unsigned long long)vgpu.maps, (unsigned long long)vgpu.unmaps,
+                     (unsigned long long)vgpu.blob_stuck);
     }
     UNLOCK();
 }
@@ -1275,6 +1621,15 @@ void virtio_gpu_register(void)
     v->qmax[0] = VGPU_QSIZE; v->qmax[1] = VGPU_CQSIZE;
     v->devcfg_len = 16;            /* events_read, events_clear, num_scanouts, num_capsets */
     v->dev_features = VGPU_F_EDID;
+    if (g_gpu3d == 2) {   /* -gpu3d venus: the host-visible region in BAR4, the registers in BAR3 */
+        v->bar = 3;
+        v->bar32 = 1;
+        v->shm_bar = 4;
+        v->shm_id = VGPU_SHM_HOST_VISIBLE;
+        v->shm_size = g_gpu3d_hostmem;
+        v->shm_moved = vgpu_shm_moved;
+        pci_mmio64_need(g_gpu3d_hostmem);
+    }
     vg_p32(v->devcfg + 8, 1);
     vgpu_refresh_3d();              /* -gpu3d on + a host backend: feature VIRGL, num_capsets */
     v->queue_notify = vgpu_notify;
@@ -1380,6 +1735,15 @@ static const char vgpu_snap_todo[] = "shut the guest down and take the snapshot 
  * and what to do. The text names ids only, never the guest's own strings. */
 int vgpu_snap_ok(char *why, size_t n)
 {
+    uint32_t nblob = 0, nctx = 0;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nblob += vgpu.res[i].id && vgpu.res[i].blob;
+    for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) nctx += vgpu.ctx[i] && vgpu.ctx_capset[i] > VGPU_CAPSET_VIRGL2;
+    if (nblob || nctx || vgpu.map_n) {   /* -gpu3d venus: host memory in the guest, Vulkan state: not saved */
+        snprintf(why, n, "the guest is using Vulkan through -gpu3d venus (%u blob resources, %u mapped, %u Vulkan contexts), "
+                 "whose state a snapshot cannot hold. To snapshot this VM now, shut the guest down and take the snapshot "
+                 "powered off, or start it with -gpu3d on or off", nblob, vgpu.map_n, nctx);
+        return 0;
+    }
     if (!vgpu_3d_active()) return 1;
     if (!vgpu_3d_on() || !gpu3d_backend->res_io) {
         snprintf(why, n, "the guest is using the 3D GPU (-gpu3d on) and this vslop's renderer cannot save its state. To snapshot this VM now, %s",
@@ -1814,6 +2178,7 @@ static void vgpu_load_apply(VgpuLoad *L)
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) {
         if (vgpu.ctx[i] && vgpu_3d_on()) gpu3d_backend->ctx_destroy(vgpu.ctx[i]);
         vgpu.ctx[i] = 0;
+        vgpu.ctx_capset[i] = 0;
         vrp_free(vgpu.rp[i]);
         vgpu.rp[i] = NULL;
         memset(vgpu.ctx_att[i], 0, sizeof vgpu.ctx_att[i]);

@@ -24,6 +24,9 @@
  *     2000h  MSI-X table, 3000h MSI-X pending bits
  *   capabilities: virtio vendor capabilities (common, ISR, device, notify)
  *   and MSI-X (one vector per queue plus one for configuration changes).
+ *   A device may put its registers in a 32-bit BAR (bar32) and have one
+ *   shared memory region in a 64-bit prefetchable BAR of its own (shm_*,
+ *   capability type 8 at A0h: virtio-gpu's host-visible memory).
  *   No legacy I/O BAR and no VIRTIO_PCI_CAP_PCI_CFG window (neither Linux,
  *   OVMF nor virtio-win's VirtIOPCIModern.c uses it).
  *
@@ -109,6 +112,19 @@ typedef struct VirtioDev {
     uint32_t devcfg_len;
     int bar;                       /* BAR index of the virtio registers (0 unless attached to another function) */
     uint8_t doorbell;              /* 1: its notifies are doorbells (core/doorbell.h) by default (dev_virtio.c) */
+    uint8_t bar32;                 /* 1: the registers in a 32-bit BAR (`bar` alone; frees bar + 1) */
+    /* Optional: one shared memory region (virtio 1.2 4.1.4.7, the
+     * VIRTIO_PCI_CAP_SHARED_MEMORY_CFG capability): shm_size bytes (a power
+     * of two; 0 = none), id shm_id, the whole of 64-bit prefetchable BAR
+     * shm_bar (and shm_bar + 1). The transport only says where the guest
+     * put it: shm_moved(v, at) after every change (at 0 = unplaced, decoding
+     * off, or a place that overlaps RAM, the firmware or the APICs). What is
+     * in it is the device's (dev_virtio_gpu.c maps host memory there). */
+    int shm_bar;
+    uint8_t shm_id;
+    uint64_t shm_size;
+    uint64_t shm_at;               /* the transport's: the region's guest-physical address now, 0 = none */
+    void (*shm_moved)(struct VirtioDev *v, uint64_t at);
     void (*queue_notify)(struct VirtioDev *v, int q);   /* the driver kicked queue q */
     void (*devcfg_write)(struct VirtioDev *v, uint32_t off, int sz, uint64_t val);   /* NULL: read-only */
     void (*dev_reset)(struct VirtioDev *v);             /* device reset (status 0 or machine reset) */

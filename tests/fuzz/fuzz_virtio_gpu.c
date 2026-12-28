@@ -15,25 +15,40 @@
  *      rectangles and offsets
  *   2  cursor request: u8 update/move, u32 x, y, u8 id, u8 hot x, hot y
  *   3  raw descriptor chain on queue 0 or 1: u8 count (1-6), 16 bytes each
- *   4  BAR4 write: u16 offset, u8 size, u64 value;  5  BAR4 read
+ *   4  register BAR write: u16 offset, u8 size, u64 value;  5  read
  *   6  PCI configuration write: u8 offset, u8 size, u32 value
  *   7  device reset and set-up again
  *   8  the window: u8 what, u32 a, b - ask for an a x b display
  *      (vgpu_request_size()), or the host pointer at a, b on or off
  *   9  draw the screen as a window would, and take the dirty area
  *  10  SUBMIT_3D: u8 context, u32 length, that many stream bytes
- *  11  the host 3D backend appears or disappears
+ *  11  the host 3D backend: none, OpenGL only, with blobs, in turn
  *  12  a live snapshot with 3D (VGP1, docs/GPU3D_SNAPSHOTS.md), when the
  *      device allows one: saved, the copy checked with u8 count bytes
  *      changed (u16 offset, u8 xor each), then the original loaded
  *  13  u16 length, that many bytes: into a fresh 3D record
  *      (dev/vgpu_replay.h), whose replay stream must pass the load check,
  *      and checked as a VGP1 section body
- * The driver takes the EDID feature, so GET_EDID is answered.
+ * Op 1's kind 14 is a -gpu3d venus request (u8 sub-kind first):
+ * CREATE_BLOB (memory type, flags, entries near RAM's edges, sizes at the
+ * edges), MAP_BLOB (offsets aligned or not, at the region's end, near
+ * 2^64), UNMAP_BLOB, SET_SCANOUT_BLOB, a context with a context type, a
+ * fenced submit on a ring, the hypervisor refusing unmaps, and the
+ * renderer retiring context fences.
+ * The machine is -gpu3d venus (g_gpu3d 2: registers in a 32-bit BAR3, the
+ * host-visible region a 64-bit BAR4); op 11 switches between no backend,
+ * an OpenGL-only one and one with blobs (Venus), so the plain 3D paths
+ * keep their coverage. The driver takes EDID, RESOURCE_BLOB and
+ * CONTEXT_INIT.
  *
  * Checked besides ASan/UBSan: the host memory accounted never passes the
  * budget, and after the final reset it is back to 0 with no resource left.
+ * The hypervisor stub checks every blob mapping: inside the region, page
+ * aligned, its host memory a live, renderer-mapped blob, no two
+ * overlapping, never freed or unmapped by the renderer while the guest can
+ * reach it, and none left after the final reset.
  */
+#define STUB_OWN_HV_MAP
 #include "../control_stub.h"
 #include "dev/vgpu_replay.h"
 
@@ -57,9 +72,9 @@ static uint32_t cfg_rd(int off, int sz)
 static void setup(void)
 {
     cfg_wr(4, 2, 7);
-    bar = (uint64_t)(cfg_rd(0x20, 4) & ~0xFu) | (uint64_t)cfg_rd(0x24, 4) << 32;
+    bar = cfg_rd(0x1C, 4) & ~0xFu;                 /* -gpu3d venus: registers in BAR3 */
     mw(0x14, 1, 0); mw(0x14, 1, 3);
-    mw(0x08, 4, 0); mw(0x0C, 4, 2);                /* VIRTIO_GPU_F_EDID */
+    mw(0x08, 4, 0); mw(0x0C, 4, 2 | 8 | 16);       /* EDID, RESOURCE_BLOB, CONTEXT_INIT */
     mw(0x08, 4, 1); mw(0x0C, 4, 1); mw(0x14, 1, 0x0B);
     for (int q = 0; q < 2; q++) {
         qavail[q] = qdesc[q] + 0x8000; qused[q] = qdesc[q] + 0xC000;
@@ -161,7 +176,101 @@ static const Gpu3dBackend fuzz_gpu3d = {
     fz_ctx_create, fz_ctx_destroy, fz_res_create, fz_res_unref,
     fz_res_attach, fz_res_detach,
     fz_attach, fz_detach, fz_transfer, fz_submit, fz_read_rect, fz_res_io,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 };
+
+/* ---- with blobs (-gpu3d venus): host memory per blob, page-aligned */
+#define FZ_BLOBS 64
+static struct { uint32_t id; uint8_t *mem; uint64_t len; int mapped; } fzb[FZ_BLOBS];
+static int fz_retire, hv_refuse, fz_swapped;
+static struct { void *host; uint64_t gpa, size; } hvm[HV_MAP_IDS];
+static int hv_reaches(const void *host)
+{
+    for (int k = HV_MAP_BLOB0; k < HV_MAP_IDS; k++) if (hvm[k].size && hvm[k].host == host) return 1;
+    return 0;
+}
+static uint32_t fzv_capset_count(void) { return 3; }
+static void fzv_capset_info(uint32_t i, uint32_t *id, uint32_t *ver, uint32_t *sz)
+{
+    if (i < 2) fz_capset_info(i, id, ver, sz);
+    else if (i == 2) { *id = 4; *ver = 0; *sz = 160; }
+    else *id = *ver = *sz = 0;
+}
+static int fzv_ctx_create(uint32_t id, const char *name, uint32_t ci)
+{ return id && name && (ci == 0 || ci == 1 || ci == 2 || ci == 4) ? 0 : -1; }
+static int fzb_find(uint32_t id) { for (int i = 0; i < FZ_BLOBS; i++) if (fzb[i].mem && fzb[i].id == id) return i; return -1; }
+static void fzv_res_unref(uint32_t id)
+{
+    int i = fzb_find(id);
+    if (i < 0) return;
+    if (hv_reaches(fzb[i].mem)) abort();           /* freed while the guest can reach it */
+    free(fzb[i].mem);
+    memset(&fzb[i], 0, sizeof fzb[i]);
+}
+static int fzv_blob_create(uint32_t res, uint32_t ctx, uint32_t mem, uint32_t fl, uint64_t blob_id, uint64_t size,
+                           const Gpu3dIov *iov, uint32_t n)
+{
+    (void)ctx; (void)fl; (void)blob_id;
+    if (!res || !size || size > (1ull << 30) || mem < 1 || mem > 3) abort();   /* the device checked */
+    if (fzb_find(res) >= 0) return -1;             /* still ours: a blob the hypervisor would not let go of */
+    if (n && fz_res_attach(res, iov, n)) return -1;
+    if (size > (4u << 20)) return -1;              /* this renderer's own limit */
+    for (int i = 0; i < FZ_BLOBS; i++)
+        if (!fzb[i].mem) {
+            uint64_t len = (size + 4095) & ~4095ull;
+            if (!(fzb[i].mem = (uint8_t *)aligned_alloc(4096, (size_t)len))) return -1;
+            memset(fzb[i].mem, 0x11, (size_t)len);
+            fzb[i].id = res; fzb[i].len = len; fzb[i].mapped = 0;
+            return 0;
+        }
+    return -1;
+}
+static int fzv_blob_map(uint32_t res, void **host, uint64_t *len, uint32_t *mi)
+{
+    int i = fzb_find(res);
+    if (i < 0 || fzb[i].mapped) return -1;
+    fzb[i].mapped = 1;
+    *host = fzb[i].mem; *len = fzb[i].len; *mi = 1;
+    return 0;
+}
+static int fzv_blob_unmap(uint32_t res)
+{
+    int i = fzb_find(res);
+    if (i < 0 || !fzb[i].mapped) return -1;
+    if (hv_reaches(fzb[i].mem)) abort();           /* unmapped while the guest can reach it */
+    fzb[i].mapped = 0;
+    return 0;
+}
+static int fzv_ctx_fence(uint32_t ctx, uint32_t ring, uint64_t fence) { (void)fence; if (!ctx || ring >= 64) abort(); return 0; }
+static int fzv_ctx_fence_done(uint32_t ctx, uint32_t ring, uint64_t fence) { (void)ctx; (void)ring; return fz_retire || (fence & 1); }
+static const Gpu3dBackend fuzz_gpu3d_venus = {
+    fzv_capset_count, fzv_capset_info, fz_capset,
+    fzv_ctx_create, fz_ctx_destroy, fz_res_create, fzv_res_unref,
+    fz_res_attach, fz_res_detach,
+    fz_attach, fz_detach, fz_transfer, fz_submit, fz_read_rect, fz_res_io,
+    NULL, NULL, NULL, NULL, NULL,
+    fzv_blob_create, fzv_blob_map, fzv_blob_unmap, fzv_ctx_fence, fzv_ctx_fence_done,
+};
+/* The hypervisor: every blob mapping inside the region, aligned, the host
+ * memory of a live, mapped blob, none overlapping; unmaps refused on demand. */
+int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
+{
+    if (id < HV_MAP_BLOB0) return 1;               /* the VGA's memory and the flash: not this harness's business */
+    if (id >= HV_MAP_IDS) abort();
+    if (hvm[id].size && hv_refuse) return 0;
+    hvm[id].size = 0;
+    if (!size) return 1;
+    uint64_t at = vgpu.v.shm_at, rs = vgpu.v.shm_size;
+    if (!host || !at || (gpa & 4095) || (size & 4095) || gpa < at || size > rs || gpa - at > rs - size) abort();
+    int found = 0;
+    for (int i = 0; i < FZ_BLOBS; i++)
+        if (fzb[i].mem == host) { found = 1; if (!fzb[i].mapped || size > fzb[i].len) abort(); }
+    if (!found) abort();
+    for (int k = HV_MAP_BLOB0; k < HV_MAP_IDS; k++)
+        if (hvm[k].size && gpa < hvm[k].gpa + hvm[k].size && hvm[k].gpa < gpa + size) abort();   /* overlap */
+    hvm[id].host = host; hvm[id].gpa = gpa; hvm[id].size = size;
+    return 1;
+}
 
 static const uint8_t *p, *end;
 static int more(size_t n) { return (size_t)(end - p) >= n; }
@@ -173,7 +282,8 @@ static void w32(uint8_t *b, uint32_t v) { memcpy(b, &v, 4); }
 static void w64(uint8_t *b, uint64_t v) { memcpy(b, &v, 8); }
 
 static const uint32_t types[] = { 0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10A,
-                                  0x10C, 0x200, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207, 0x300, 0x301, 0 };
+                                  0x10B, 0x10C, 0x10D, 0x200, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207, 0x208, 0x209,
+                                  0x300, 0x301, 0 };
 static uint32_t pick(uint32_t v)   /* sizes and coordinates: mostly small, sometimes at the edges */
 {
     switch (v >> 29) {
@@ -193,8 +303,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
         g_ahci = 0;
         g_vga_virtio = 1;
-        g_gpu3d = 1;
-        gpu3d_backend = (Gpu3dBackend *)&fuzz_gpu3d;
+        g_gpu3d = 2;                         /* -gpu3d venus: the host-visible region from registration */
+        gpu3d_backend = (Gpu3dBackend *)&fuzz_gpu3d_venus;
         legacy_devices_register();
         pci_reset();
         pci_bios_place();
@@ -253,9 +363,61 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                      w32(b + 24, pick(a)); w32(b + 28, pick(c)); w32(b + 32, 0); w32(b + 36, pick(d)); w32(b + 40, pick(e));
                      w32(b + 44, 1 + (a & 7)); w64(b + 48, g64() >> (g8() & 31)); w32(b + 56, id + 1);
                      w32(b + 60, a & 15); w32(b + 64, pick(d)); w32(b + 68, pick(e)); len = 72; break;  /* transfer 3d */
+            case 14: {   /* -gpu3d venus */
+                uint8_t sub = g8();
+                switch (sub % 8) {
+                case 0: {   /* CREATE_BLOB */
+                    uint32_t n = (a >> 8) & 7, mem = 1 + (a & 3);
+                    w32(b, 0x10C); w32(b + 16, (c & 8) ? 0 : (c & 7) + 1);
+                    w32(b + 24, id + 1); w32(b + 28, (a & 0x80) ? e : mem); w32(b + 32, (a >> 4) & 7);
+                    w32(b + 36, (a & 0x800) ? e : n); w64(b + 40, d);
+                    uint64_t sz = (a & 0x1000) ? ((uint64_t)e << 32 | d) : (a & 0x2000) ? pick(d) : (uint64_t)(d & 0x3F) << 12;
+                    w64(b + 48, sz);
+                    for (uint32_t i = 0; i < n; i++) {
+                        uint64_t at = (c >> 4 & 1) ? ram_size - (uint64_t)(e & 0xFFFF) : 0x400000ull + 0x10000ull * i;
+                        if (c & 0x100) at = ((uint64_t)e << 32) | d;
+                        w64(b + 56 + 16 * i, at); w32(b + 64 + 16 * i, (c & 1) ? pick(e) : 0x10000);
+                    }
+                    len = 56 + 16 * n;
+                    break; }
+                case 1: {   /* MAP_BLOB */
+                    uint64_t off;
+                    switch (c & 3) {
+                    case 0: off = (uint64_t)(d & 0x3FF) << 12; break;
+                    case 1: off = vgpu.v.shm_size - ((uint64_t)(d & 7) << 12); break;
+                    case 2: off = ~0ull - (d & 0xFFFF); break;
+                    default: off = (uint64_t)e << 32 | d; break;
+                    }
+                    w32(b, 0x208); w32(b + 24, id + 1); w64(b + 32, off); len = 40;
+                    break; }
+                case 2: w32(b, 0x209); w32(b + 24, id + 1); len = 32; break;   /* UNMAP_BLOB */
+                case 3:   /* SET_SCANOUT_BLOB */
+                    w32(b, 0x10D); w32(b + 24, pick(a) & 0xFFF); w32(b + 28, 0); w32(b + 32, pick(c)); w32(b + 36, pick(d));
+                    w32(b + 40, e & 1); w32(b + 44, (a & 0x400) ? 0 : id + 1); w32(b + 48, pick(c)); w32(b + 52, pick(d));
+                    w32(b + 56, (a & 0x100) ? a >> 9 : 1 + (a >> 9) % 4); w32(b + 64, pick(e));
+                    w32(b + 80, (a & 0x200) ? e : (e & 0xFF) * 4);
+                    len = 96; break;
+                case 4:   /* a context with a context type */
+                    w32(b, 0x200); w32(b + 16, (a & 7) + 1); w32(b + 24, 0); w32(b + 28, (c & 0x10) ? c : 4 - (c & 3));
+                    len = 96; break;
+                case 5: {   /* a fenced submit on a ring */
+                    memset(b, 0, 32);
+                    w32(b, 0x207); w32(b + 4, 1 | ((c & 1) << 1)); w64(b + 8, d); w32(b + 16, (a & 7) + 1);
+                    b[20] = (uint8_t)(c >> 8); w32(b + 24, 4);
+                    gpa_write(REQ_AT, b, 32);
+                    gpa_write(REQ_AT + 0x800, "\0\0\0\0", 4);
+                    uint64_t aa[3] = { REQ_AT, REQ_AT + 0x800, REP_AT };
+                    uint32_t ll[3] = { 32, 4, 512 };
+                    uint16_t ff[3] = { 0, 0, 2 };
+                    post(0, aa, ll, ff, 3);
+                    len = 0; break; }
+                case 6: hv_refuse = a & 1; len = 0; break;
+                default: fz_retire = a & 1; len = 0; break;
+                }
+                break; }
             default: w32(b, 0x100); break;
             }
-            request(0, b, len, 512);
+            if (len) request(0, b, len, 512);
             break; }
         case 10: {   /* submit 3d: the stream in a second chain piece, like a driver */
             uint32_t ctx = (g8() & 7) + 1, n = pick(g32());
@@ -319,8 +481,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             SnapRd t = { (const uint8_t *)raw, n, 0, 0 };
             (void)snap_load_vgpu1(&t, 0);
             break; }
-        case 11:   /* the host backend appears or disappears: vgpu_refresh_3d() */
-            gpu3d_backend = gpu3d_backend ? NULL : (Gpu3dBackend *)&fuzz_gpu3d;
+        case 11:   /* the host backend: none, OpenGL only, with blobs (vgpu_refresh_3d()) */
+            if (gpu3d_backend == &fuzz_gpu3d_venus) fz_swapped = 1;
+            gpu3d_backend = !gpu3d_backend ? (Gpu3dBackend *)&fuzz_gpu3d
+                          : gpu3d_backend == &fuzz_gpu3d ? (Gpu3dBackend *)&fuzz_gpu3d_venus : NULL;
             vgpu_refresh_3d();
             break;
         case 2: {
@@ -355,8 +519,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         vgpu_poll();   /* as machine_poll() does: what a long batch left (AUD-05) */
         if (vgpu.mem_used > VGPU_MEM_BUDGET) abort();
     }
+    hv_refuse = 0; fz_retire = 0;
     pci_reset();          /* everything back: a machine reset frees all resources */
     pci_bios_place();
+    for (int k = HV_MAP_BLOB0; k < HV_MAP_IDS; k++) if (hvm[k].size) abort();   /* nothing left mapped */
+    /* nor left with the renderer - unless op 11 took the renderer away
+     * under them (the device then cannot free them there: none in vslop
+     * goes away while it runs); forgotten so the next input starts clean */
+    for (int i = 0; i < FZ_BLOBS; i++)
+        if (fzb[i].mem) {
+            if (!fz_swapped) abort();
+            free(fzb[i].mem);
+            memset(&fzb[i], 0, sizeof fzb[i]);
+        }
+    fz_swapped = 0;
     if (vgpu.mem_used || vrp_total()) abort();
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) abort();
     return 0;

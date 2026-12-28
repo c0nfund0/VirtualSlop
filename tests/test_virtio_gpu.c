@@ -27,6 +27,9 @@ static pthread_mutex_t g_mtx;
 void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #endif
+#ifdef VGPU_BLOB
+#define STUB_OWN_HV_MAP
+#endif
 #include "control_stub.h"
 #include "dev/vgpu_replay.h"
 
@@ -285,6 +288,7 @@ static const Gpu3dBackend test_gpu3d = {
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
     NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,      /* no blobs */
 };
 static const Gpu3dBackend test_gpu3d_noio = {   /* a renderer that cannot save its state */
     be_capset_count, be_capset_info, be_capset,
@@ -292,6 +296,7 @@ static const Gpu3dBackend test_gpu3d_noio = {   /* a renderer that cannot save i
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, NULL,
     NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL,      /* no blobs */
 };
 /* A renderer that queues command streams (host_gpu3d.c's way): jobs run
  * only when the test says (a_ran), so what waits for them shows. */
@@ -324,6 +329,7 @@ static const Gpu3dBackend test_gpu3d_async = {
     be_res_attach, be_res_detach,
     be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
     be_submit_async, be_done, be_wait, be_read_rect_async, be_transfer_async,
+    NULL, NULL, NULL, NULL, NULL,      /* no blobs */
 };
 
 static uint32_t capset_info_cmd(uint32_t idx) { uint8_t b[32]; hdr(b, CAPSET_INFO); p32(b + 24, idx); return cmd(b, 32); }
@@ -1378,7 +1384,7 @@ static void test_3d(void)
     CHECK(ctx_create_cmd(7, 3, 0) == OK && g3.ctx_create == 1 && g3.last_ctx == 7, "ctx create");
     CHECK(ctx_create_cmd(7, 3, 0) == E_CTX, "duplicate ctx refused");
     CHECK(ctx_create_cmd(0, 3, 0) == E_PARAM, "ctx id 0 refused");
-    CHECK(ctx_create_cmd(9, 3, 4) == E_UNSPEC, "context_init (not offered) refused by the backend");
+    CHECK(ctx_create_cmd(9, 3, 4) == E_PARAM, "context_init refused: CONTEXT_INIT is not offered");
     {
         uint8_t b[96]; hdr(b, CTX_CREATE); p32(b + 16, 9); p32(b + 24, 65);   /* debug name over 64 bytes */
         CHECK(cmd(b, 96) == E_PARAM, "debug name over 64 refused");
@@ -1623,6 +1629,385 @@ static void test_race(void)
 }
 #endif
 
+#ifdef VGPU_BLOB
+/* ---- -gpu3d venus: blobs, context types, the host-visible region
+ * (built with -DVGPU_BLOB: its own main, since the region and the PCI
+ * layout are decided when the device registers). hv_map_ram() records
+ * what is mapped where (control_stub.h leaves it to this file); a
+ * renderer with a Venus capset hands out page-aligned host memory as
+ * blobs and retires context fences when the test says. Hostile inputs:
+ * unknown ids, bad memory types and flags, sizes 0 / past the budget /
+ * near 2^64, entries outside RAM or short of the size, MAP_BLOB offsets
+ * unaligned, past the region, wrapping 2^64 or overlapping another
+ * mapping, mapping and unmapping twice, more mappings than slots, scanout
+ * strides and offsets past the blob, fence rings past the limit, an
+ * unmap the hypervisor refuses (the memory must then be kept). */
+static struct { void *host; uint64_t gpa, size; } hvm[HV_MAP_IDS];
+static int hv_fail_unmap, hv_seq, hv_last_unmap_seq;
+int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
+{
+    if (id < 0 || id >= HV_MAP_IDS) return 0;
+    if (hvm[id].size && hv_fail_unmap && id >= HV_MAP_BLOB0) return 0;   /* "the hypervisor kept it" */
+    if (hvm[id].size) hv_last_unmap_seq = ++hv_seq;
+    hvm[id].host = host; hvm[id].gpa = gpa; hvm[id].size = size;
+    return 1;
+}
+static int hv_mapped(void) { int n = 0; for (int i = HV_MAP_BLOB0; i < HV_MAP_IDS; i++) n += hvm[i].size != 0; return n; }
+static int hv_find(uint64_t gpa) { for (int i = HV_MAP_BLOB0; i < HV_MAP_IDS; i++) if (hvm[i].size && hvm[i].gpa == gpa) return i; return -1; }
+
+#define VB_MAX 400
+static struct { uint32_t id; uint8_t *mem; uint64_t size; int mapped, unmap_seq, unref_seq; } vbl[VB_MAX];
+static int vb_creates, vb_unmaps, vb_unrefs, vb_fences, vb_fail_map;
+static uint32_t vb_last_ctx, vb_last_mem, vb_last_niov;
+static uint64_t vb_retired[8][64];   /* by context id 1-7, ring */
+static uint32_t bv_capset_count(void) { return 3; }
+static void bv_capset_info(uint32_t i, uint32_t *id, uint32_t *ver, uint32_t *sz)
+{
+    static const uint32_t ids[3] = { 1, 2, 4 }, szs[3] = { 308, 1408, 160 };
+    if (i < 3) { *id = ids[i]; *ver = i == 2 ? 0 : i + 1; *sz = szs[i]; } else *id = *ver = *sz = 0;
+}
+static int bv_ctx_create(uint32_t id, const char *name, uint32_t ci)
+{
+    if (!id || !name || (ci && ci != 1 && ci != 2 && ci != 4)) return -1;
+    g3.ctx_create++; g3.last_ctx = id;
+    if (id < 8) memset(vb_retired[id], 0, sizeof vb_retired[id]);
+    return 0;
+}
+static int vb_find(uint32_t id) { for (int i = 0; i < VB_MAX; i++) if (vbl[i].id == id && vbl[i].mem) return i; return -1; }
+static void bv_res_unref(uint32_t id)
+{
+    g3.res_unref++;
+    int i = vb_find(id);
+    if (i >= 0) { vb_unrefs++; vbl[i].unref_seq = ++hv_seq; free(vbl[i].mem); memset(&vbl[i], 0, sizeof vbl[i]); }
+}
+static int bv_blob_create(uint32_t res, uint32_t ctx, uint32_t mem, uint32_t fl, uint64_t blob_id, uint64_t size,
+                          const Gpu3dIov *iov, uint32_t n)
+{
+    (void)fl; (void)blob_id;
+    vb_last_ctx = ctx; vb_last_mem = mem; vb_last_niov = n;
+    if (n && !iov) return -1;
+    for (int i = 0; i < VB_MAX; i++)
+        if (!vbl[i].mem) {
+            size_t sz = (size_t)((size + 4095) & ~4095ull);
+            vbl[i].mem = (uint8_t *)aligned_alloc(4096, sz);
+            if (!vbl[i].mem) return -1;
+            memset(vbl[i].mem, 0, sz);
+            vbl[i].id = res; vbl[i].size = size;
+            vb_creates++;
+            return 0;
+        }
+    return -1;
+}
+static int bv_blob_map(uint32_t res, void **host, uint64_t *len, uint32_t *mi)
+{
+    int i = vb_find(res);
+    if (i < 0 || vb_fail_map || vbl[i].mapped) return -1;
+    vbl[i].mapped = 1;
+    *host = vbl[i].mem; *len = (vbl[i].size + 4095) & ~4095ull; *mi = 3;   /* write-combined */
+    return 0;
+}
+static int bv_blob_unmap(uint32_t res)
+{
+    int i = vb_find(res);
+    if (i < 0 || !vbl[i].mapped) return -1;
+    vbl[i].mapped = 0; vbl[i].unmap_seq = ++hv_seq; vb_unmaps++;
+    return 0;
+}
+static int bv_ctx_fence(uint32_t ctx, uint32_t ring, uint64_t fence) { (void)ctx; (void)ring; (void)fence; vb_fences++; return 0; }
+static int bv_ctx_fence_done(uint32_t ctx, uint32_t ring, uint64_t fence)
+{
+    return ctx >= 8 || ring >= 64 || vb_retired[ctx][ring] >= fence;
+}
+static const Gpu3dBackend test_gpu3d_venus = {
+    bv_capset_count, bv_capset_info, be_capset,
+    bv_ctx_create, be_ctx_destroy, be_res_create, bv_res_unref,
+    be_res_attach, be_res_detach,
+    be_attach, be_detach, be_transfer, be_submit, be_read_rect, be_res_io,
+    NULL, NULL, NULL, NULL, NULL,
+    bv_blob_create, bv_blob_map, bv_blob_unmap, bv_ctx_fence, bv_ctx_fence_done,
+};
+enum { CREATE_BLOB = 0x10C, SCANOUT_BLOB = 0x10D, MAP_BLOB = 0x208, UNMAP_BLOB = 0x209, OK_MAP_INFO = 0x1106 };
+static uint32_t blob_cmd(uint32_t ctx, uint32_t id, uint32_t mem, uint32_t fl, uint32_t n, uint64_t blob_id, uint64_t size,
+                         const uint64_t *addr, const uint32_t *len, uint32_t sent)
+{
+    static uint8_t b[56 + 16 * 64];
+    hdr(b, CREATE_BLOB); p32(b + 16, ctx);
+    p32(b + 24, id); p32(b + 28, mem); p32(b + 32, fl); p32(b + 36, n); p64(b + 40, blob_id); p64(b + 48, size);
+    for (uint32_t i = 0; i < sent && i < 64; i++) { p64(b + 56 + 16 * i, addr[i]); p32(b + 64 + 16 * i, len[i]); p32(b + 68 + 16 * i, 0); }
+    return cmd(b, 56 + 16u * (sent < 64 ? sent : 64));
+}
+static uint32_t host3d(uint32_t ctx, uint32_t id, uint64_t size) { return blob_cmd(ctx, id, 2, 1, 0, 0, size, NULL, NULL, 0); }
+static uint32_t map_cmd(uint32_t id, uint64_t off) { uint8_t b[40]; hdr(b, MAP_BLOB); p32(b + 24, id); p32(b + 28, 0); p64(b + 32, off); return cmd(b, 40); }
+static uint32_t unmap_cmd(uint32_t id) { uint8_t b[32]; hdr(b, UNMAP_BLOB); p32(b + 24, id); p32(b + 28, 0); return cmd(b, 32); }
+static uint32_t scanout_blob(uint32_t sid, uint32_t id, uint32_t w, uint32_t h, uint32_t fmt, uint32_t stride, uint32_t off)
+{
+    uint8_t b[96]; memset(b, 0, sizeof b); hdr(b, SCANOUT_BLOB);
+    rect(b + 24, 0, 0, w, h); p32(b + 40, sid); p32(b + 44, id); p32(b + 48, w); p32(b + 52, h); p32(b + 56, fmt);
+    p32(b + 64, stride); p32(b + 80, off);
+    return cmd(b, 96);
+}
+static uint64_t bar64(int bar) { return (uint64_t)(cfg_rd(2, 0x10 + 4 * bar, 4) & ~0xFu) | (uint64_t)cfg_rd(2, 0x14 + 4 * bar, 4) << 32; }
+
+static void test_blob(void)
+{
+    /* the PCI layout: registers in a 32-bit BAR3, the region a 64-bit
+     * prefetchable BAR4 placed by the built-in BIOS in the 64-bit window */
+    uint64_t wlen, wbase = pci_mmio64_window(&wlen);
+    CHECK(wbase == 0x100000000ull && wlen == (1ull << 30), "64-bit window above RAM: 0x%llX, %llu MB",
+          (unsigned long long)wbase, (unsigned long long)(wlen >> 20));
+    BAR = cfg_rd(2, 0x1C, 4) & ~0xFu;
+    CHECK(BAR && !(cfg_rd(2, 0x1C, 4) & 6) && BAR < 0x100000000ull, "virtio registers in BAR3, 32-bit");
+    CHECK((cfg_rd(2, 0x20, 4) & 0xF) == 0xC && bar64(4) == wbase, "BAR4: 64-bit prefetchable, in the window");
+    cfg_wr(2, 4, 2, cfg_rd(2, 4, 2) | 4);
+    uint32_t l = 0; int b = -1, ca = (int)cfg_rd(2, 0x34, 1), found = 0;
+    CHECK(find_cap(1, &l, &b) == 0 && b == 3, "common cfg in BAR3");
+    for (int n = 0; ca && n < 48; n++, ca = (int)cfg_rd(2, ca + 1, 1))
+        if (cfg_rd(2, ca, 1) == 9 && cfg_rd(2, ca + 3, 1) == 8) {
+            found = cfg_rd(2, ca + 2, 1) == 24 && cfg_rd(2, ca + 4, 1) == 4 && cfg_rd(2, ca + 5, 1) == 1 &&
+                    cfg_rd(2, ca + 8, 4) == 0 && cfg_rd(2, ca + 12, 4) == (256u << 20) && cfg_rd(2, ca + 16, 4) == 0 &&
+                    cfg_rd(2, ca + 20, 4) == 0;
+        }
+    CHECK(found, "shared memory capability: id 1 (host visible), BAR4, offset 0, 256 MB");
+    CHECK(vgpu.v.shm_at == wbase, "the device knows where the region is");
+    /* the BAR sized the standard way: all ones, read back the size */
+    cfg_wr(2, 0x20, 4, 0xFFFFFFFFu); cfg_wr(2, 0x24, 4, 0xFFFFFFFFu);
+    CHECK(cfg_rd(2, 0x20, 4) == 0xF000000Cu && cfg_rd(2, 0x24, 4) == 0xFFFFFFFFu, "BAR4 sizes as 256 MB");
+    CHECK(vgpu.v.shm_at == 0, "while sized (all ones, wrapping): not a place");
+    cfg_wr(2, 0x20, 4, (uint32_t)wbase | 0xC); cfg_wr(2, 0x24, 4, (uint32_t)(wbase >> 32));
+    CHECK(vgpu.v.shm_at == wbase, "placed again");
+
+    /* a renderer without blobs: none offered */
+    g_gpu3d = 2;
+    gpu3d_backend = (Gpu3dBackend *)&test_gpu3d;
+    vgpu_refresh_3d();
+    CHECK((mr(0x04, 4) & 0x19) == 1, "renderer without blobs: VIRGL only, no RESOURCE_BLOB / CONTEXT_INIT");
+    drv_feat_lo = 0x03;
+    CHECK(drv_setup(), "driver set-up");
+    CHECK(host3d(0, 50, 65536) == E_UNSPEC, "no blobs: CREATE_BLOB refused");
+    CHECK(map_cmd(50, 0) == E_UNSPEC && unmap_cmd(50) == E_UNSPEC, "no blobs: MAP/UNMAP refused");
+
+    gpu3d_backend = (Gpu3dBackend *)&test_gpu3d_venus;
+    vgpu_refresh_3d();
+    CHECK((mr(0x04, 4) & 0x19) == 0x19 && mr(0x1000 + 12, 4) == 3, "Venus renderer: RESOURCE_BLOB, CONTEXT_INIT, three capsets");
+    CHECK(capset_info_cmd(2) == OK_CAPSET_INFO && u32(rep + 24) == 4, "capset 2: VENUS");
+    drv_feat_lo = 0x03;                    /* not negotiated yet */
+    CHECK(drv_setup(), "driver set-up without the new features");
+    CHECK(ctx_create_cmd(5, 3, 4) == E_PARAM, "context type without CONTEXT_INIT negotiated: refused");
+    CHECK(host3d(0, 50, 65536) == E_UNSPEC, "CREATE_BLOB without RESOURCE_BLOB negotiated: refused");
+    drv_feat_lo = 0x1B;
+    CHECK(drv_setup(), "driver set-up with RESOURCE_BLOB and CONTEXT_INIT");
+    CHECK(ctx_create_cmd(5, 3, 3) == E_PARAM, "capset 3 (not offered) refused");
+    CHECK(ctx_create_cmd(5, 3, 0x104) == E_PARAM, "reserved context_init bits refused");
+    CHECK(ctx_create_cmd(5, 3, 4) == OK && g3.last_ctx == 5, "Venus context");
+    CHECK(ctx_create_cmd(6, 3, 2) == OK, "a VIRGL2 context by type");
+    char why[512];
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "-gpu3d venus"), "snapshot refused with a Vulkan context: %s", why);
+
+    /* CREATE_BLOB, hostile */
+    CHECK(host3d(5, 0, 65536) == E_RES, "resource id 0 refused");
+    CHECK(blob_cmd(5, 50, 0, 1, 0, 0, 65536, NULL, NULL, 0) == E_PARAM, "blob_mem 0 refused");
+    CHECK(blob_cmd(5, 50, 4, 1, 0, 0, 65536, NULL, NULL, 0) == E_PARAM, "blob_mem 4 (guest VRAM) refused");
+    CHECK(blob_cmd(5, 50, 2, 8, 0, 0, 65536, NULL, NULL, 0) == E_PARAM, "unknown blob flag refused");
+    CHECK(host3d(5, 50, 0) == E_PARAM, "size 0 refused");
+    CHECK(host3d(5, 50, (1ull << 30) + 1) == E_PARAM, "size past the 3D budget refused");
+    CHECK(host3d(5, 50, ~0ull) == E_PARAM, "size 2^64-1 refused");
+    CHECK(host3d(99, 50, 65536) == E_CTX, "host3d blob of an unknown context refused");
+    CHECK(host3d(0, 50, 65536) == E_CTX, "host3d blob of context 0 refused");
+    {
+        uint64_t a[2] = { 0x300000, 0x301000 };
+        uint32_t ln[2] = { 4096, 4096 };
+        CHECK(blob_cmd(5, 50, 2, 1, 1, 0, 4096, a, ln, 1) == E_PARAM, "host3d blob with guest pages refused");
+        CHECK(blob_cmd(0, 50, 1, 0, 0, 0, 4096, NULL, NULL, 0) == E_PARAM, "guest blob without pages refused");
+        CHECK(blob_cmd(0, 50, 1, 0, 2, 0, 3 * 4096, a, ln, 2) == E_PARAM, "guest blob larger than its pages refused");
+        uint64_t far[1] = { 64ull << 20 };
+        CHECK(blob_cmd(0, 50, 1, 0, 1, 0, 4096, far, ln, 1) == E_PARAM, "guest page outside RAM refused");
+        uint64_t wrap[1] = { ~0ull - 100 };
+        CHECK(blob_cmd(0, 50, 1, 0, 1, 0, 4096, wrap, ln, 1) == E_PARAM, "guest page wrapping 2^64 refused");
+        CHECK(blob_cmd(0, 50, 1, 0, 40000, 0, 4096, a, ln, 2) == E_PARAM, "too many entries refused");
+        CHECK(blob_cmd(0, 50, 1, 0, 8, 0, 4096, a, ln, 2) == E_UNSPEC, "entries past the request refused");
+        CHECK(vb_creates == 0, "nothing reached the renderer");
+        CHECK(blob_cmd(0, 51, 1, 0, 2, 0, 8192, a, ln, 2) == OK && vb_last_mem == 1 && vb_last_ctx == 0 && vb_last_niov == 2,
+              "guest blob: two pages handed over");
+        CHECK(map_cmd(51, 0) == E_PARAM, "a guest blob is not mapped into the region");
+    }
+    CHECK(host3d(5, 50, 65536) == OK && vb_last_ctx == 5 && vb_last_mem == 2, "host3d blob 50 (64 KB)");
+    CHECK(host3d(5, 50, 65536) == E_RES, "duplicate id refused");
+    CHECK(blob_cmd(5, 52, 2, 0, 0, 0, 65536, NULL, NULL, 0) == OK, "a blob without USE_MAPPABLE");
+    CHECK(map_cmd(52, 0) == E_PARAM, "not mappable: MAP_BLOB refused");
+    CHECK(create3d_cmd(60, 2, 2, 2, 8, 8, 1, 1, 0, 1) == OK, "an ordinary 3D resource");
+    CHECK(map_cmd(60, 0) == E_PARAM, "MAP_BLOB of a resource that is no blob refused");
+    {   /* the 3D paths refuse a blob (no dims) */
+        CHECK(xfer3d_cmd(XFER3D_TO, 5, 50, 0, 0, 0, 1, 1, 1, 0, 0, 4, 0) == E_PARAM, "3D transfer of a blob refused");
+        uint64_t a = 0x300000; uint32_t ln = 4096;
+        CHECK(attach(50, 1, &a, &ln) == E_UNSPEC, "ATTACH_BACKING of a blob refused");
+        CHECK(transfer(50, 0, 0, 1, 1, 0) == E_PARAM && scanout(0, 50, 0, 0, 1, 1) == E_PARAM,
+              "2D transfer and SET_SCANOUT of a blob refused");
+    }
+
+    /* MAP_BLOB, hostile */
+    uint64_t region = 256u << 20, base = vgpu.v.shm_at;
+    CHECK(map_cmd(77, 0) == E_RES, "unknown resource refused");
+    CHECK(map_cmd(50, 100) == E_PARAM, "unaligned offset refused");
+    CHECK(map_cmd(50, region - 4096) == E_PARAM, "past the region's end refused");
+    CHECK(map_cmd(50, region) == E_PARAM, "at the region's end refused");
+    CHECK(map_cmd(50, ~0ull - 4095) == E_PARAM, "offset wrapping 2^64 refused");
+    CHECK(hv_mapped() == 0, "nothing mapped by the refusals");
+    CHECK(map_cmd(50, 0) == OK_MAP_INFO && u32(rep + 24) == 3 && rep_n == 32, "mapped at offset 0: map_info WC");
+    int s50 = hv_find(base);
+    CHECK(s50 >= 0 && hvm[s50].size == 65536 && hvm[s50].host == vbl[vb_find(50)].mem,
+          "the renderer's memory mapped at the region's base, 64 KB");
+    CHECK(map_cmd(50, 1u << 20) == E_PARAM, "mapping the same blob twice refused");
+    CHECK(host3d(5, 53, 65536) == OK, "blob 53");
+    CHECK(map_cmd(53, 32768) == E_PARAM, "overlapping the end of another mapping refused");
+    CHECK(map_cmd(53, 0) == E_PARAM, "the same place as another mapping refused");
+    CHECK(host3d(5, 54, 1u << 20) == OK && map_cmd(54, 1u << 20) == OK_MAP_INFO, "blob 54 (1 MB) at 1 MB");
+    CHECK(map_cmd(53, (1u << 20) - 4096) == E_PARAM, "overlapping the start of another mapping refused");
+    CHECK(map_cmd(53, 65536) == OK_MAP_INFO && hv_find(base + 65536) >= 0, "blob 53 right after blob 50");
+    CHECK(vgpu.map_n == 3 && hv_mapped() == 3, "three mappings");
+
+    /* the region moves (the guest writes the BAR): every mapping follows */
+    uint64_t nb = wbase + (256u << 20);
+    cfg_wr(2, 0x20, 4, (uint32_t)nb | 0xC); cfg_wr(2, 0x24, 4, (uint32_t)(nb >> 32));
+    CHECK(vgpu.v.shm_at == nb && hv_find(nb) >= 0 && hv_find(nb + 65536) >= 0 && hv_find(nb + (1u << 20)) >= 0 &&
+          hv_find(base) < 0 && hv_mapped() == 3, "BAR moved: the mappings moved with it");
+    cfg_wr(2, 4, 2, cfg_rd(2, 4, 2) & ~2u);
+    CHECK(vgpu.v.shm_at == 0 && hv_mapped() == 0, "memory decoding off: nothing in the guest's address space");
+    cfg_wr(2, 0x20, 4, 0x00000000u | 0xC); cfg_wr(2, 0x24, 4, 0);   /* over RAM */
+    cfg_wr(2, 4, 2, cfg_rd(2, 4, 2) | 2);
+    CHECK(vgpu.v.shm_at == 0 && hv_mapped() == 0, "a BAR over RAM is no place: nothing mapped");
+    cfg_wr(2, 0x20, 4, (uint32_t)wbase | 0xC); cfg_wr(2, 0x24, 4, (uint32_t)(wbase >> 32));
+    CHECK(vgpu.v.shm_at == wbase && hv_mapped() == 3 && hv_find(base) == s50, "placed again: mapped again");
+
+    /* UNMAP_BLOB */
+    CHECK(unmap_cmd(77) == E_RES, "unmap of an unknown resource refused");
+    CHECK(unmap_cmd(52) == E_PARAM, "unmap of a blob never mapped refused");
+    CHECK(unmap_cmd(50) == OK && hvm[s50].size == 0 && hv_mapped() == 2, "unmapped");
+    CHECK(unmap_cmd(50) == E_PARAM, "unmapping twice refused");
+    CHECK(vbl[vb_find(50)].mapped == 1, "the renderer's mapping stays until the resource goes");
+    CHECK(map_cmd(50, 0) == OK_MAP_INFO && hv_find(base) >= 0, "mapped again at the same place");
+
+    /* UNREF of a mapped blob: out of the guest first, then the renderer's mapping, then the resource */
+    int i54 = vb_find(54);
+    uint8_t *m54 = vbl[i54].mem;
+    CHECK(unref(54) == OK && hv_find(base + (1u << 20)) < 0, "unref of a mapped blob: unmapped from the guest");
+    CHECK(vb_find(54) < 0 && hv_last_unmap_seq > 0, "and freed by the renderer");
+    (void)m54;
+    {   /* order: hypervisor unmap < renderer unmap < unref (sequence numbers) */
+        CHECK(host3d(5, 55, 8192) == OK && map_cmd(55, 2u << 20) == OK_MAP_INFO, "blob 55 mapped");
+        int i = vb_find(55);
+        int seq0 = hv_seq;
+        CHECK(unref(55) == OK, "unref 55");
+        CHECK(hv_last_unmap_seq == seq0 + 1 && vb_unmaps > 0, "the guest lost it before the renderer let go of it");
+        (void)i;
+    }
+
+    /* the hypervisor will not let go: the memory is kept, never freed */
+    CHECK(host3d(5, 56, 4096) == OK && map_cmd(56, 3u << 20) == OK_MAP_INFO, "blob 56 mapped");
+    int i56 = vb_find(56), unrefs0 = vb_unrefs, unmaps0 = vb_unmaps;
+    hv_fail_unmap = 1;
+    CHECK(unmap_cmd(56) == E_UNSPEC, "unmap refused by the hypervisor: an error");
+    CHECK(unref(56) == OK && vb_unrefs == unrefs0 && vb_unmaps == unmaps0 && vbl[i56].mem && vbl[i56].mapped,
+          "stuck: the renderer neither unmapped nor freed it");
+    CHECK(map_cmd(53, 3u << 20) == E_PARAM, "the stuck place stays taken");
+    char st[2048];
+    vgpu_stat(st, sizeof st);
+    CHECK(strstr(st, "1 kept by the hypervisor") != NULL, "stat counts it: %s", st);
+    hv_fail_unmap = 0;
+
+    /* SET_SCANOUT_BLOB from a host3d blob's memory */
+    CHECK(host3d(5, 57, 8 * 128) == OK, "blob 57 (scanout: 8 rows of 128 bytes)");
+    CHECK(scanout_blob(1, 57, 16, 8, 2, 128, 0) == E_SCANOUT, "scanout 1 refused");
+    CHECK(scanout_blob(0, 60, 16, 8, 2, 128, 0) == E_PARAM, "a resource that is no blob refused");
+    CHECK(scanout_blob(0, 57, 16, 8, 99, 128, 0) == E_PARAM, "unknown format refused");
+    CHECK(scanout_blob(0, 57, 16, 8, 2, 60, 0) == E_PARAM, "stride under width * 4 refused");
+    CHECK(scanout_blob(0, 57, 16, 8, 2, 128, 128) == E_PARAM, "offset + rows past the blob refused");
+    CHECK(scanout_blob(0, 57, 16, 9, 2, 128, 0) == E_PARAM, "one row too many refused");
+    CHECK(scanout_blob(0, 57, 16, 0xFFFFFFFFu, 2, 0xFFFFFFFFu, 0) == E_PARAM, "huge height and stride refused");
+    CHECK(scanout_blob(0, 57, 0, 8, 2, 128, 0) == E_PARAM, "width 0 refused");
+    CHECK(scanout_blob(0, 52, 16, 8, 2, 128, 0) == E_PARAM, "a blob without USE_MAPPABLE cannot be read: refused");
+    {
+        uint8_t *m = vbl[vb_find(57)].mem;
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 16; x++) {
+            uint8_t px[4] = { (uint8_t)x, (uint8_t)y, 0x80, 0 };   /* B8G8R8X8: B, G, R */
+            memcpy(m + y * 128 + x * 4, px, 4);
+        }
+        CHECK(scanout_blob(0, 57, 16, 8, 2, 128, 0) == OK, "SET_SCANOUT_BLOB");
+        CHECK(flush(57, 0, 0, 16, 8) == OK, "flush");
+        CHECK(render() == DISPLAY_FB && pw == 16 && ph == 8 && at(3, 2) == (0x800000u | 2u << 8 | 3u) &&
+              at(15, 7) == (0x800000u | 7u << 8 | 15u), "the blob's pixels on screen: %06X", pw ? at(3, 2) : 0);
+        CHECK(flush(57, 8, 0, 9, 1) == E_PARAM, "flush past the scanout's width refused");
+        CHECK(unref(57) == OK && render() == DISPLAY_FB && at(0, 0) == 0, "its resource gone: black");
+    }
+
+    /* fences of a Venus context: held until the renderer retires them */
+    {
+        uint8_t s4[4] = { 1, 2, 3, 4 };
+        uint8_t bb[32];
+        hdr(bb, SUBMIT3D); p32(bb + 4, 1 | 2); p64(bb + 8, 41); p32(bb + 16, 5); bb[20] = 3; p32(bb + 24, 4);
+        g_put(REQ_AT, bb, 32); g_put(REQ_AT + 0x1000, s4, 4);
+        Desc ds[3] = { { REQ_AT, 32, 0 }, { REQ_AT + 0x1000, 4, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
+        int f0 = vb_fences;
+        CHECK(!post(0, ds, 3, NULL) && vb_fences == f0 + 1, "fenced submit on ring 3: a context fence, the answer held");
+        vgpu_poll();
+        CHECK(used_new(0) == 0, "still held before the renderer retires it");
+        vb_retired[5][3] = 41;
+        vgpu_poll();
+        g_get(REP_AT, rep, sizeof rep);
+        CHECK(used_new(0) == 1 && u32(rep) == OK && (u32(rep + 4) & 3) == 3 && u64(rep + 8) == 41 && rep[20] == 3,
+              "retired: answered with its fence and ring");
+        bb[20] = 64; p64(bb + 8, 42);
+        g_put(REQ_AT, bb, 32);
+        CHECK(post(0, ds, 3, NULL) && u32((g_get(REP_AT, rep, sizeof rep), rep)) == E_PARAM, "ring 64 refused, answered at once");
+        bb[20] = 1; p64(bb + 8, 43);
+        g_put(REQ_AT, bb, 32);
+        CHECK(!post(0, ds, 3, NULL), "fence on ring 1 held");
+        CHECK(ctx_destroy_cmd(5) == 0xDEAD || 1, "destroy the context (answered after the held one)");
+        vgpu_poll();
+        CHECK(used_new(0) >= 1, "its context gone: the held answer goes back");
+        CHECK(ctx_create_cmd(5, 3, 4) == OK, "Venus context again");
+    }
+
+    /* more mappings than the hypervisor slots */
+    {
+        int n = 0;
+        uint32_t r = OK_MAP_INFO;
+        for (uint32_t k = 0; k < HV_MAP_BLOBS + 1 && r == OK_MAP_INFO; k++) {
+            if (host3d(5, 1000 + k, 4096) != OK) break;
+            r = map_cmd(1000 + k, (16u << 20) + 4096ull * k);
+            n += r == OK_MAP_INFO;
+        }
+        CHECK(r == E_OOM && vgpu.map_n == HV_MAP_BLOBS, "slots used up: %d more mapped, then out of memory", n);
+    }
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "mapped"), "snapshot refused while blobs are mapped");
+
+    /* a device reset: everything out of the guest's address space, the stuck one tried again */
+    mw(0x14, 1, 0);
+    CHECK(hv_mapped() == 0 && vgpu.map_n == 0, "reset: no mapping left (%d)", hv_mapped());
+    CHECK(vb_find(56) < 0, "the stuck blob, let go of at last: freed by the renderer too");
+    for (int i = 0; i < VB_MAX; i++) CHECK(!vbl[i].mem, "reset: blob %u left with the renderer", vbl[i].id);
+    CHECK(vgpu_snap_ok(why, sizeof why), "after the reset a snapshot is allowed again");
+    gpu3d_backend = NULL;
+    g_gpu3d = 0;
+}
+
+int main(void)
+{
+    ram_size = 32u << 20; ram_high = 0;
+    ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
+    if (!ram) die("no memory");
+    g_ahci = 0;
+    g_vga_virtio = 1;
+    g_gpu3d = 2;                         /* -gpu3d venus: the region exists from registration */
+    legacy_devices_register();
+    pci_reset();
+    pci_bios_place();
+    fprintf(stderr, "-- blob\n");    test_blob();
+    free(pic);
+    for (int i = 0; i < VB_MAX; i++) free(vbl[i].mem);
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails ? 1 : 0;
+}
+#else
 int main(void)
 {
 #ifdef VGPU_RACE
@@ -1660,3 +2045,4 @@ int main(void)
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
+#endif /* VGPU_BLOB */

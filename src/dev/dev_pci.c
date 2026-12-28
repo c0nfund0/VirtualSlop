@@ -95,11 +95,20 @@ uint16_t pci_io_bar(const PciFn *f, int off)
  * 64-bit ones take BARs i and i+1. */
 void pci_bar_mem(PciFn *f, int i, uint32_t size, int is64, int prefetch)
 {
+    if (is64) { pci_bar_mem64(f, i, size, prefetch); return; }
     int off = 0x10 + 4 * i;
     uint32_t m = ~(size - 1) & ~0xFu;
     for (int k = 0; k < 4; k++) f->wmask[off + k] = (uint8_t)(m >> (8 * k));
-    f->cfg[off] = (uint8_t)((is64 ? 4 : 0) | (prefetch ? 8 : 0));
-    if (is64) for (int k = 4; k < 8; k++) f->wmask[off + k] = 0xFF;
+    f->cfg[off] = (uint8_t)(prefetch ? 8 : 0);
+}
+/* A 64-bit memory BAR (i and i + 1) of any power-of-two size from 16 bytes:
+ * a size of 4 GB or more leaves the low dword's address bits read-only. */
+void pci_bar_mem64(PciFn *f, int i, uint64_t size, int prefetch)
+{
+    int off = 0x10 + 4 * i;
+    uint64_t m = ~(size - 1) & ~0xFull;
+    for (int k = 0; k < 8; k++) f->wmask[off + k] = (uint8_t)(m >> (8 * k));
+    f->cfg[off] = (uint8_t)(4 | (prefetch ? 8 : 0));
 }
 void pci_bar_io(PciFn *f, int i, uint32_t size)
 {
@@ -120,38 +129,96 @@ uint64_t pci_bar_addr(const PciFn *f, int i)
                                        (uint32_t)f->cfg[off + 6] << 16 | (uint32_t)f->cfg[off + 7] << 24) << 32;
     return a;
 }
-static uint32_t pci_bar_size(const PciFn *f, int i)
+static uint64_t pci_bar_size(const PciFn *f, int i)
 {
     int off = 0x10 + 4 * i;
-    uint32_t m = (uint32_t)f->wmask[off] | (uint32_t)f->wmask[off + 1] << 8 | (uint32_t)f->wmask[off + 2] << 16 | (uint32_t)f->wmask[off + 3] << 24;
+    uint64_t m = (uint32_t)f->wmask[off] | (uint32_t)f->wmask[off + 1] << 8 | (uint32_t)f->wmask[off + 2] << 16 | (uint32_t)f->wmask[off + 3] << 24;
+    int is64 = !(f->cfg[off] & 1) && (f->cfg[off] & 6) == 4 && i < 5;
+    if (is64)
+        m |= (uint64_t)((uint32_t)f->wmask[off + 4] | (uint32_t)f->wmask[off + 5] << 8 |
+                        (uint32_t)f->wmask[off + 6] << 16 | (uint32_t)f->wmask[off + 7] << 24) << 32;
     if (!m) return 0;
     if (f->cfg[off] & 1) m |= 0xFFFF0000u;   /* I/O: 16-bit; the low flag bits are 0 in the mask */
+    if (!is64) m |= 0xFFFFFFFF00000000ull;
     return ~m + 1;
 }
 
+/* ---- the 64-bit window (above RAM and 4 GB). Only a device that asks for
+ * it (pci_mmio64_need(): today -gpu3d venus's host-visible memory region)
+ * makes one; without it the machine is as before (no window in the ACPI
+ * tables, every BAR below 4 GB). The built-in BIOS places 64-bit
+ * prefetchable BARs of PCI_MMIO64_MIN or more there; the ACPI tables'
+ * _CRS declares it (acpi_tables_write()), so the OS keeps them. A UEFI
+ * firmware ignores it: vslop turns OVMF's own 64-bit aperture off
+ * (dev_fwcfg.c, docs/Q35_STUDY.md), so OVMF puts such a BAR below 4 GB
+ * if it fits in the 32-bit window, which _CRS declares too. */
+static uint64_t pci_mmio64_len;
+void pci_mmio64_need(uint64_t size)
+{
+    uint64_t want = pci_mmio64_len + size, len = 1ull << 30;
+    while (len < want && len < (1ull << 40)) len <<= 1;
+    pci_mmio64_len = len;
+}
+/* base and length of the window; 0 = none. Base: the first address above
+ * RAM (and 4 GB), aligned to the window's own size so a BAR of up to that
+ * size is naturally aligned inside it. */
+uint64_t pci_mmio64_window(uint64_t *len)
+{
+    *len = pci_mmio64_len;
+    if (!pci_mmio64_len) return 0;
+    uint64_t top = RAM_HIGH_BASE + ram_high;
+    return (top + pci_mmio64_len - 1) & ~(pci_mmio64_len - 1);
+}
+
 /* The built-in BIOS has no PCI enumeration of its own: place every BAR still
- * at 0 (memory from E0000000h, I/O from D000h) and turn decoding on. */
+ * at 0 (memory from E0000000h, I/O from D000h; large 64-bit prefetchable
+ * ones in the 64-bit window, largest first) and turn decoding on. */
+static void pci_place_mem(PciFn *f, int off, uint64_t at)
+{
+    int n = (f->cfg[off] & 6) == 4 ? 8 : 4;
+    for (int k = 0; k < n; k++) f->cfg[off + k] = (uint8_t)((f->cfg[off + k] & (k ? 0 : 0xF)) | (uint8_t)(at >> (8 * k)));
+    f->cfg[0x04] |= 2;
+}
+static int pci_bar_unplaced(const PciFn *f, int off)
+{
+    return !(f->cfg[off] & ~0xFu) && !f->cfg[off + 1] && !f->cfg[off + 2] && !f->cfg[off + 3] &&
+           ((f->cfg[off] & 7) != 4 || (!f->cfg[off + 4] && !f->cfg[off + 5] && !f->cfg[off + 6] && !f->cfg[off + 7]));
+}
 void pci_bios_place(void)
 {
-    uint64_t mem = 0xE0000000u;
+    uint64_t mem = 0xE0000000u, w64len, w64 = pci_mmio64_window(&w64len), w64end = w64 + w64len;
     uint32_t io = 0xD000;
+    /* the 64-bit window first, largest BAR first (each a power of two: aligned) */
+    for (uint64_t want = w64len; w64 && want >= PCI_MMIO64_MIN; want >>= 1)
+        for (int n = 0; n < pci_nfns; n++) {
+            PciFn *f = &pci_fns[n];
+            if (f->cfg[0x0E] & 0x7F) continue;
+            for (int i = 0; i < 5; i++) {
+                int off = 0x10 + 4 * i;
+                if ((f->cfg[off] & 0xF) != 0xC) continue;   /* 64-bit prefetchable memory */
+                if (pci_bar_size(f, i) == want && pci_bar_unplaced(f, off) && want <= w64end - w64) {
+                    pci_place_mem(f, off, w64);
+                    w64 += want;
+                }
+                i++;
+            }
+        }
     for (int n = 0; n < pci_nfns; n++) {
         PciFn *f = &pci_fns[n];
         if (f->cfg[0x0E] & 0x7F) continue;            /* type 0 headers only */
         for (int i = 0; i < 6; i++) {
-            uint32_t sz = pci_bar_size(f, i);
+            uint64_t sz = pci_bar_size(f, i);
             int off = 0x10 + 4 * i, is64 = !(f->cfg[off] & 1) && (f->cfg[off] & 6) == 4;
-            if (sz && !(f->cfg[off] & ~0xFu) && !f->cfg[off + 1] && !f->cfg[off + 2] && !f->cfg[off + 3]) {
+            if (sz && pci_bar_unplaced(f, off)) {
                 if (f->cfg[off] & 1) {
-                    io = (io + sz - 1) & ~(sz - 1);
+                    io = (io + (uint32_t)sz - 1) & ~((uint32_t)sz - 1);
                     f->cfg[off] = (uint8_t)(io | 1); f->cfg[off + 1] = (uint8_t)(io >> 8);
-                    io += sz;
+                    io += (uint32_t)sz;
                     f->cfg[0x04] |= 1;
-                } else {
-                    mem = (mem + sz - 1) & ~(uint64_t)(sz - 1);
-                    for (int k = 0; k < 4; k++) f->cfg[off + k] = (uint8_t)((f->cfg[off + k] & (k ? 0 : 0xF)) | (uint8_t)(mem >> (8 * k)));
+                } else if (sz < (1ull << 28)) {         /* a large one that missed the window stays unplaced */
+                    mem = (mem + sz - 1) & ~(sz - 1);
+                    pci_place_mem(f, off, mem);
                     mem += sz;
-                    f->cfg[0x04] |= 2;
                 }
             }
             if (is64) i++;

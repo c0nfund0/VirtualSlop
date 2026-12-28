@@ -401,9 +401,29 @@ static void vio_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t val)
         v->devcfg_write(v, (uint32_t)(off - VIRTIO_DEVCFG), sz, val);
 }
 
+/* The shared memory region's place: 0 unless the whole region is clear of
+ * RAM, the firmware below 4 GB and the APICs (a BAR passes through such
+ * places while an OS sizes it), and does not wrap. */
+static uint64_t vio_shm_place(const VirtioDev *v, uint64_t at)
+{
+    uint64_t n = v->shm_size;
+    if (!at || at > UINT64_MAX - n) return 0;
+    uint64_t end = at + n;
+    if (at < ram_size || (at < 0x100000000ull && end > 0xFEC00000ull) ||
+        (ram_high && end > RAM_HIGH_BASE && at < RAM_HIGH_BASE + ram_high))
+        return 0;
+    return at;
+}
 void vio_cfg_written(PciFn *f)
 {
     VirtioDev *v = f->ctx;
+    if (v->shm_size) {
+        uint64_t at = vio_shm_place(v, pci_bar_addr(f, v->shm_bar));
+        if (at != v->shm_at) {
+            v->shm_at = at;
+            if (v->shm_moved) v->shm_moved(v, at);
+        }
+    }
     uint64_t m = pci_bar_addr(f, v->bar);
     if (m) bus_move_mmio(v->mmio_h, m, m + VIRTIO_BAR_SIZE - 1); else bus_move_mmio(v->mmio_h, 1, 0);
     for (int q = 0; q < v->nq && q < VIRTIO_MAX_QUEUES; q++)
@@ -430,11 +450,13 @@ static void vio_cap(PciFn *f, uint8_t at, uint8_t type, uint32_t off, uint32_t l
  * from it. Call at every machine reset (from a pci_add_device() hook). */
 void virtio_pci_attach(VirtioDev *v, PciFn *f)
 {
-    if (v->nq < 1 || v->nq > VIRTIO_MAX_QUEUES || v->devcfg_len > VIRTIO_DEVCFG_MAX || v->bar < 0 || v->bar > 4)
+    if (v->nq < 1 || v->nq > VIRTIO_MAX_QUEUES || v->devcfg_len > VIRTIO_DEVCFG_MAX || v->bar < 0 || v->bar > (v->bar32 ? 5 : 4) ||
+        (v->shm_size && (v->shm_bar < 0 || v->shm_bar > 4 || (v->shm_size & (v->shm_size - 1)) ||
+                         v->shm_bar == v->bar || v->shm_bar + 1 == v->bar || (!v->bar32 && v->bar + 1 == v->shm_bar))))
         die("internal: virtio device set-up");
     f->ctx = v;
     f->cfg[0x3D] = 1;                     /* interrupt pin A */
-    pci_bar_mem(f, v->bar, VIRTIO_BAR_SIZE, 1, 0);
+    pci_bar_mem(f, v->bar, VIRTIO_BAR_SIZE, !v->bar32, 0);
     for (int i = 0x40; i < 0x100; i++) f->wmask[i] = 0;
     f->cfg[0x06] |= 0x10;
     vio_cap(f, 0x40, 1, VIRTIO_COMMON, 0x38, 16);
@@ -443,6 +465,24 @@ void virtio_pci_attach(VirtioDev *v, PciFn *f)
     vio_cap(f, 0x70, 2, VIRTIO_NOTIFY, 4u * (uint32_t)v->nq, 20);
     f->cfg[0x80] = 4;                     /* notify_off_multiplier */
     pci_add_msix(f, &v->msix, 0x90, v->nq + 1, v->bar, VIRTIO_MSIX_TAB, VIRTIO_MSIX_PBA);
+    if (v->shm_size) {   /* struct virtio_pci_cap64, after MSI-X (9Ch) */
+        const uint8_t at = 0xA0;
+        pci_bar_mem64(f, v->shm_bar, v->shm_size, 1);
+        f->cfg[at] = 0x09;
+        f->cfg[at + 1] = f->cfg[0x34];
+        f->cfg[0x34] = at;
+        f->cfg[at + 2] = 24;
+        f->cfg[at + 3] = 8;               /* VIRTIO_PCI_CAP_SHARED_MEMORY_CFG */
+        f->cfg[at + 4] = (uint8_t)v->shm_bar;
+        f->cfg[at + 5] = v->shm_id;
+        for (int k = 0; k < 4; k++) {     /* offset 0 (8 and 16), length low (12) and high (20) */
+            f->cfg[at + 8 + k] = 0; f->cfg[at + 16 + k] = 0;
+            f->cfg[at + 12 + k] = (uint8_t)(v->shm_size >> (8 * k));
+            f->cfg[at + 20 + k] = (uint8_t)(v->shm_size >> (32 + 8 * k));
+        }
+    }
+    if (v->shm_at && v->shm_moved) v->shm_moved(v, 0);   /* a machine reset: unplaced again */
+    v->shm_at = 0;
     f->cfg_written = vio_cfg_written;
     v->pci = f;
     vio_reset(v);
