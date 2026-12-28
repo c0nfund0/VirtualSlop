@@ -41,6 +41,7 @@ entry. It becomes an option when the device does something useful.
 |---|---|
 | `src/dev/vmbus.c` + `.h` | The VMBus host: the channel-management protocol, GPADLs, ring buffers and the two hypercalls. Machine code: no host or hypervisor calls. |
 | `src/dev/dev_gpupv.c` + `.h` | The GPU-PV device: two channels on the bus. It decodes and logs each message, and gives the minimum answer. |
+| `src/dev/dev_vpci.c` + `.h` | Phase 1b: the VMBus PCI bus (a third channel) with one function, 1414:008E, whose configuration space names the vGPU channel. |
 | `src/dev/dev_acpi.c` | With the bus on: `\_SB.VMOD` (ACPI0004, with the IoSpace window in its `_CRS`) holding `VMBS` (`_HID "VMBus"`). That is where Windows' vmbus.sys and Linux's hv_vmbus look for the bus. |
 | `src/core/machine.c` | One row: `gpupv_register`, `vmbus_reset`, `vmbus_poll`. |
 | `src/core/vslop_snap_dev.c` | A snapshot is refused while the bus is on. |
@@ -195,13 +196,8 @@ Two channels, with the class GUIDs from the study (Linux `hyperv.h`):
 - vGPU: `{6e382d18-3336-4f4b-acc4-2b7703d4df4a}`, instance
   `{5d5b0a1c-6f73-4c6f-8a70-76736c6f7032}`.
 
-U1 is still open: on Hyper-V the Windows Virtual Render driver may only bind
-through the VMBus PCI bus (`{44c4f61d-4444-4400-9d52-802e27ede19f}`, a
-PCI device 1414:008E whose config space holds the vGPU channel's instance
-GUID at offset 192). Phase 1 tries the direct offer first, as the task
-asks. If the log shows the guest opening the global channel but never the
-vGPU channel, the next step is that PCI device. On vslop's own PCI bus it
-is about a day of work. On an emulated VMBus PCI bus it is about a week.
+U1 is answered (test31, below): Windows has no driver for the two
+channels as VMBus devices. Phase 1b adds the VMBus PCI bus.
 
 Each in-band packet is logged with its channel, sequence number, length,
 transaction id and flags. The 20-byte command header is decoded:
@@ -220,6 +216,69 @@ VM_PKT_COMP with the same transaction id and 64 bytes:
   GETINTERNALADAPTERINFO): all zeros, a null handle;
 - everything else: STATUS_NOT_SUPPORTED (0xC00000BB), then zeros.
 Async messages and completions from the guest get no answer.
+
+## Phase 1b: the VMBus PCI bus (src/dev/dev_vpci.c)
+
+**U1, answered by test31** (Windows 11, `VSLOP_DEBUG=gpup`, build c446b5b):
+the guest booted, negotiated VMBus 6.0, took the offers, and PnP showed
+
+    ACPI\VMBUS\0   "Microsoft Hyper-V Virtual Machine Bus"   OK
+    ROOT\VID\0000                                            OK
+    VMBUS\PowerDevice                                         OK
+    VMBUS\{6E382D18-3336-4F4B-ACC4-2B7703D4DF4A}\{5D5B0A1C-6F73-4C6F-8A70-76736C6F7032}   Unknown, problem 28, 0xC0000490
+    VMBUS\{DDE9CBC0-5060-4436-9448-EA1254A5D177}\{5D5B0A1C-6F73-4C6F-8A70-76736C6F7031}   Unknown, problem 28, 0xC0000490
+
+Problem 28 with 0xC0000490 means no matching driver: nothing in the box
+binds the DXGK channel GUIDs as devices, and no GPADL_HEADER or
+OPENCHANNEL followed. The Windows path is the one Linux's dxgkrnl shows:
+a PCI function 1414:008E on Hyper-V's VMBus PCI bus, found by the in-box
+vpci driver; its configuration space names the vGPU channel.
+
+**The bus.** A third channel, class `{44c4f61d-4444-4400-9d52-802e27ede19f}`
+(Linux pci-hyperv.c's "PCI pass-through" class), instance
+`{5d5b0a1c-6f73-4c6f-8a70-76736c6f7033}`, mmio 0 (no BARs). The protocol
+(message base 0x42490000), as vslop answers it, every message logged:
+
+| Guest -> host | vslop |
+|---|---|
+| QUERY_PROTOCOL_VERSION (1.5, 1.4, ... newest first) | 1.1-1.4 accepted, others STATUS_REVISION_MISMATCH (the guest steps down) |
+| BUS_D0ENTRY (the configuration window's address) | accepted when page aligned and inside the VMBus MMIO window with 8 KB of room; the window is then trapped |
+| QUERY_BUS_RELATIONS | BUS_RELATIONS2 (1.3+) or BUS_RELATIONS: one function, 1414:008E, class 03/80/00, slot 0 |
+| QUERY_RESOURCE_REQUIREMENTS | no BARs |
+| RESOURCES_ASSIGNED / 2 / 3, RESOURCES_RELEASED | taken |
+| POWER_STATE_CHANGE, RESET_DEVICE | taken |
+| CREATE_INTERRUPT_MESSAGE / 2 / 3 | an x86 MSI address (0xFEE00000, the first CPU named) and data (the vector); the function raises none yet |
+| DELETE_INTERRUPT_MESSAGE, EJECTION_COMPLETE | logged |
+| READ_BLOCK, WRITE_BLOCK, anything else | STATUS_NOT_SUPPORTED |
+| BUS_D0EXIT | the window is removed |
+
+Host -> guest: BUS_RELATIONS(2), and PCI_EJECT from `vpci_eject()` (hot
+removal, for later; tested). Anything before the version is refused.
+Slots other than 0, vectors outside 0x10-0xFF, more than 32 vectors or
+processors, CPUs past `-smp` are refused.
+
+**The configuration window**: two pages the guest places in the VMBus
+window. A 32-bit write at +0 selects the slot; +4 KB is that function's
+configuration space (other slots read all ones). The function's space:
+vendor 1414, device 008E, class 03/80/00, subsystem 1414:008E, no BARs or
+capabilities, command register bits 0-2 writable. From Linux's dxgkrnl:
+offset 192 the vGPU channel's instance GUID, 208 the DXGK interface
+version (40; the guest writes the one it settles on), 212 the vGPU LUID
+on read (0x7032) and the guest's capabilities on write, 220 the host's
+capabilities (0). The VMBus window grew by 64 MB (now 2 GB) so the
+configuration window has room next to the global channel's 1024 MB.
+
+**The device id.** 1414:008E is what Linux's dxgkrnl binds ("virtual
+render", next to 008A "compute accelerator"), and the study names the
+same id for Hyper-V's GPU-P function. vslop logs it at start-up. Which Windows component binds it is the next unknown
+(U1b): the hope is the in-box one that opens the DXGK channels; the
+vendor's driver from HostDriverStore is phase 2.
+
+**The direct offers stay.** Hyper-V offers both DXGK channels on the VMBus
+as well: Linux binds the global channel by its class, and finds the vGPU
+channel by the instance GUID the PCI function names. The two "Unknown"
+devices in Device Manager are expected until a driver binds them.
+`VSLOP_DEBUG=gpup,gpupnodirect` offers only the PCI bus, for comparison.
 
 ## Tests
 
@@ -241,6 +300,17 @@ Async messages and completions from the guest get no answer.
   quickly. Beyond ASan and UBSan it checks that vslop's own ring indexes
   stay inside the ring and 8-byte aligned. Seeds in
   `tests/fuzz/corpus/vmbus/`; `tests/test_fuzz_repro.sh vmbus` replays them.
+- The vPCI bus in the same test, against the same fake guest: version
+  negotiation, the D0 entry's window refused outside the VMBus window,
+  unaligned, running past its end or at 2^64 - 4 KB, BUS_RELATIONS2, the
+  configuration space read through the window as dxgkrnl reads it
+  (vendor/device, class, GUID at 192, version at 208, LUID at 212 after a
+  caps write), read-only fields, other slots, resource requirements per
+  slot, resources assigned, power states, the three CREATE_INTERRUPT forms
+  with hostile vectors, processor counts and CPUs, unknown and short
+  messages, 300 messages through the rings, EJECT and its completion, D0
+  exit and channel close removing the window. The fuzz target drives
+  relid 3 and the window as well (ops 11, 12).
 - No KVM guest test (see "KVM").
 
 ## The owner's test on Windows (WHP)
@@ -317,10 +387,44 @@ What each outcome means:
 | `gpup:` lines | the protocol starts. Each line is a message type in the Windows guest's own form | phase 2: answer QUERYADAPTERINFO, GETINTERNALADAPTERINFO, ... (U4 can be read from the log) |
 | bug check in vmbus.sys | a protocol detail Linux's guest did not show | the stop code and the last vmbus lines |
 
-## Open unknowns after phase 1
+## Phase 1b test on Windows (WHP)
 
-- **U1**: does the Windows VRD bind to the VMBus offer or only to a PCI
-  device? Answered by the log, step 2.
+The same commands as step 2 above (`set VSLOP_DEBUG=gpup`, `-hyperv on`,
+`2> gpup.log`). Expected in the log, after the offers (now three, the
+third `-> OFFERCHANNEL relid 3 vpci {44c4f61d-4444-4400-9d52-802e27ede19f} mmio 0 MB, connection 0x10003`):
+
+    vslop: vmbus: <- GPADL_HEADER relid 3 ...      -> GPADL_CREATED relid 3 ... status 0x0
+    vslop: vmbus: <- OPENCHANNEL relid 3 ...       -> OPENCHANNEL_RESULT relid 3 ... status 0x0
+    vslop: vpci: PCI bus channel open (relid 3)
+    vslop: vpci: <- QUERY_PROTOCOL_VERSION (0x42490013), 8 bytes, ...
+    vslop: vpci: protocol 1.x: accepted          (maybe after STATUS_REVISION_MISMATCH for 1.5)
+    vslop: vpci: <- QUERY_BUS_RELATIONS ...      -> BUS_RELATIONS2: 1 function, 1414:008E class 038000, slot 0
+    vslop: vpci: D0 entry: configuration window at 0x...
+    vslop: vpci: slot 0 resource requirements: no BARs
+    vslop: vpci: slot 0 resources assigned (n MSI descriptor(s)): taken
+    vslop: vpci: config write 0xD0 ... / 0xD4 ...    (if a dxgkrnl-like driver reads the space)
+
+The order of the D0 entry and the relations may differ from Linux's.
+Then, if a Windows driver binds the function and opens the DXGK channels:
+GPADL/OPENCHANNEL on relid 1 and 2 and `gpup:` lines.
+
+Expected PnP (`pnputil` and the `Get-PnpDevice` line from step 2, with
+`'VMBUS|1414|VPCI|PCI\\VEN_1414'`): a new VMBus device for the
+`{44C4F61D-...}` class bound to "Microsoft Hyper-V PCI Server" or similar
+(vpci.sys), and under it `PCI\VEN_1414&DEV_008E&SUBSYS_008E1414&REV_00`.
+Its status says the rest: OK with a Microsoft render driver (U1b
+answered, the channels should open), or problem 28 (no in-box driver for
+008E: then the guest needs the vendor's driver package, phase 2), or a
+problem code from vpci (a protocol detail: send the vpci lines of the log).
+
+## Open unknowns after phase 1b
+
+- **U1** (answered): Windows binds neither DXGK channel as a VMBus device.
+- **U1b**: which Windows component binds PCI 1414:008E on the VMBus PCI
+  bus, and does it open the DXGK channels? Answered by the phase 1b test.
+- **The vPCI protocol on Windows**: Windows 11's version, its order of D0
+  entry and relations, and whether it wants BARs, a function description
+  flag or a resource it does not get. The log shows each message.
 - **The hypercall page** on WHP (above). Answered by step 1.
 - **HvPostMessage / HvSignalEvent through HypercallExit**: does WHP hand
   them to the VMM when no port exists, or does it answer the guest itself
