@@ -15,6 +15,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+- The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
+  docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought
+  `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
+  (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
+  also named 0.7 for x2APIC on by default, which came with 0.6.1.
+
 ## [0.6.5] - 2026-12-28
 
 ### Added
