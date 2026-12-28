@@ -261,7 +261,7 @@ processors, CPUs past `-smp` are refused.
 window. A 32-bit write at +0 selects the slot; +4 KB is that function's
 configuration space (other slots read all ones). The function's space:
 vendor 1414, device 008E, class 03/80/00, subsystem 1414:008E, no BARs or
-capabilities, command register bits 0-2 writable. From Linux's dxgkrnl:
+capabilities (test37 changed this: see below), command register bits 0-2 writable. From Linux's dxgkrnl:
 offset 192 the vGPU channel's instance GUID, 208 the DXGK interface
 version (40; the guest writes the one it settles on), 212 the vGPU LUID
 on read (0x7032) and the guest's capabilities on write, 220 the host's
@@ -510,6 +510,21 @@ the child (the relations themselves were refused, or something before
 them); config reads at +0x1000 returning 0x008E1414 and no child means
 pci.sys/PnP refused the function after reading it; `unclaimed memory
 read at 0x407FFFF000` lines would mean the window trap missed.
+
+### test37: Status first
+
+test37 (82b9a11): after the relations Windows selected slot 0 and read
+the 16-bit Status register (configuration offset 6) twice, got 0, and
+stopped. The window already served any size at any offset (byte by
+byte); Status was really 0. The function now has a capability list:
+Status 0x0010, the pointer at 0x34 -> power management (0x40, D0/D3hot)
+-> PCI Express (0x50, version 2, endpoint, x16 at 8 GT/s) -> 64-bit MSI
+(0x90, one vector), all below the DXGK fields at 192..223. Writes merge
+through a per-bit mask (command, cache line, interrupt line, PMCSR
+power state, PCIe device/link control, MSI enable, address, data); the
+rest is read-only. Every configuration access is logged, up to 256
+reads and 256 writes per D0 entry, so the next log shows each field
+Windows reads next.
 
 ## Open unknowns after phase 1b
 

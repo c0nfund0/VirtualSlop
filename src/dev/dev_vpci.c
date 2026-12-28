@@ -80,20 +80,69 @@ static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 static const char *mname(uint32_t t) { return t >= MSG_BASE && t - MSG_BASE < M_COUNT ? M_NAMES[t - MSG_BASE] : "unknown"; }
 
 /* -------------------------------------------- the function's config space */
+/* The capability chain (test37: Windows reads the Status register first
+ * and stops at 0): Status has the capability list bit, and below the DXGK
+ * fields at 192 sit power management, PCI Express (an endpoint, version 2)
+ * and 64-bit MSI. Writable bits are in cfg_wmask; everything else is
+ * read-only. */
+#define CAP_PM     0x40u   /* ID 01: PMC, PMCSR */
+#define CAP_PCIE   0x50u   /* ID 10: 0x3C bytes, version 2 */
+#define CAP_MSI    0x90u   /* ID 05: control, address low/high, data (14 bytes) */
+static uint8_t cfg_wmask[256];
+static void wmask(uint32_t off, uint32_t n, uint32_t bits)
+{
+    for (uint32_t i = 0; i < n && off + i < sizeof cfg_wmask; i++) cfg_wmask[off + i] = (uint8_t)(bits >> (8 * i));
+}
 static void cfg_init(const uint8_t vgpu_inst[16])
 {
     uint8_t *c = vp.cfg;
     memset(c, 0, sizeof vp.cfg);
+    memset(cfg_wmask, 0, sizeof cfg_wmask);
     put16(c + 0x00, VPCI_VENDOR); put16(c + 0x02, VPCI_DEVICE);
+    put16(c + 0x06, 0x0010);         /* Status: capability list */
     c[0x08] = 0;                     /* revision */
     c[0x09] = 0; c[0x0A] = 0x80; c[0x0B] = 0x03;   /* display controller, other */
+    c[0x0E] = 0x00;                  /* header type 0, one function */
     put16(c + 0x2C, VPCI_VENDOR); put16(c + 0x2E, VPCI_DEVICE);   /* subsystem */
+    c[0x34] = CAP_PM;                /* capabilities pointer */
+    /* c[0x3D] = 0: no INTx pin; MSI only */
+    wmask(0x04, 2, 0x0407);          /* command: I/O, memory, bus master, INTx disable */
+    wmask(0x0C, 2, 0xFFFF);          /* cache line size, latency timer */
+    wmask(0x3C, 1, 0xFF);            /* interrupt line */
+    /* power management: version 3, D0 and D3hot; PMCSR power state writable */
+    c[CAP_PM] = 0x01; c[CAP_PM + 1] = CAP_PCIE;
+    put16(c + CAP_PM + 2, 0x0003);
+    put16(c + CAP_PM + 4, 0x0008);   /* PMCSR: no soft reset on D3hot -> D0 */
+    wmask(CAP_PM + 4, 2, 0x0003);
+    /* PCI Express: version 2, endpoint; 256-byte payload; a x16 link, 8 GT/s, up */
+    c[CAP_PCIE] = 0x10; c[CAP_PCIE + 1] = CAP_MSI;
+    put16(c + CAP_PCIE + 0x02, 0x0002);              /* PCIe caps: version 2, device type 0 (endpoint) */
+    put32(c + CAP_PCIE + 0x04, 0x00008001u);         /* device caps: max payload 256, role-based error reporting */
+    put16(c + CAP_PCIE + 0x08, 0x2810);              /* device control: relaxed ordering, 512-byte read requests */
+    wmask(CAP_PCIE + 0x08, 2, 0x7FFF);
+    put32(c + CAP_PCIE + 0x0C, 0x00000103u | 16u << 4);   /* link caps: 8 GT/s, x16, port 0 */
+    put16(c + CAP_PCIE + 0x12, 0x0103 | 16u << 4);   /* link status: 8 GT/s, x16 */
+    wmask(CAP_PCIE + 0x10, 2, 0x0FFB);               /* link control */
+    put32(c + CAP_PCIE + 0x24, 0x00000010u);         /* device caps 2: completion timeout disable */
+    wmask(CAP_PCIE + 0x28, 2, 0x07FF);               /* device control 2 */
+    put32(c + CAP_PCIE + 0x2C, 0x0000000Eu);         /* link caps 2: 2.5, 5, 8 GT/s */
+    wmask(CAP_PCIE + 0x30, 2, 0x0FFF);               /* link control 2 */
+    /* MSI, 64-bit, one vector (multiple message capable 0); enable and multiple message enable writable */
+    c[CAP_MSI] = 0x05; c[CAP_MSI + 1] = 0x00;
+    put16(c + CAP_MSI + 2, 0x0080);
+    wmask(CAP_MSI + 2, 2, 0x0071);
+    wmask(CAP_MSI + 4, 4, 0xFFFFFFFCu);   /* address low, dword aligned */
+    wmask(CAP_MSI + 8, 4, 0xFFFFFFFFu);   /* address high */
+    wmask(CAP_MSI + 12, 2, 0xFFFF);       /* data */
+    /* Linux's dxgkrnl, 192..223 */
     memcpy(c + 192, vgpu_inst, 16);  /* DXGK_VMBUS_CHANNEL_ID_OFFSET */
     put32(c + 208, VPCI_DXGK_VERSION);   /* DXGK_VMBUS_VERSION_OFFSET (the guest writes its own back) */
+    wmask(208, 4, 0xFFFFFFFFu);
     put64(c + 212, 0x0000000000007032ull);   /* DXGK_VMBUS_VGPU_LUID_OFFSET: the vGPU's LUID */
     put32(c + 220, 0);               /* DXGK_VMBUS_HOSTCAPS_OFFSET: no host capabilities */
     vp.guest_caps = 0;
 }
+/* Any size at any offset: byte by byte, so a 2-byte read at 6 is Status. */
 static uint64_t cfg_rd(uint32_t off, int sz)
 {
     uint64_t v = 0;
@@ -103,21 +152,21 @@ static uint64_t cfg_rd(uint32_t off, int sz)
     }
     return v;
 }
+/* Writes merge into what is there, bit by bit through cfg_wmask; 212..215
+ * keep the LUID for reads and take the guest's capabilities. */
 static void cfg_wr(uint32_t off, int sz, uint64_t v)
 {
     for (int i = 0; i < sz; i++) {
         uint32_t o = off + (uint32_t)i;
         uint8_t b = (uint8_t)(v >> (8 * i));
-        if (o == 0x04) vp.cfg[o] = b & 0x07;                       /* command: I/O, memory, bus master */
-        else if (o >= 208 && o < 212) vp.cfg[o] = b;               /* the interface version the guest settles on */
-        else if (o >= 212 && o < 216) vp.guest_caps = (vp.guest_caps & ~(0xFFu << (8 * (o - 212)))) | (uint32_t)b << (8 * (o - 212));
-        /* everything else is read-only */
+        if (o >= 212 && o < 216) vp.guest_caps = (vp.guest_caps & ~(0xFFu << (8 * (o - 212)))) | (uint32_t)b << (8 * (o - 212));
+        else if (o < sizeof vp.cfg) vp.cfg[o] = (uint8_t)((vp.cfg[o] & ~cfg_wmask[o]) | (b & cfg_wmask[o]));
     }
 }
 
 /* The configuration window: a 32-bit slot select at +0, the selected
  * function's configuration space at +4 KB. Any other slot reads all ones. */
-#define CFG_LOG 64u   /* configuration accesses logged after each D0 entry */
+#define CFG_LOG 256u   /* configuration accesses logged after each D0 entry */
 static uint64_t win_rd_(uint64_t a, int sz)
 {
     uint64_t off = a - vp.win;
@@ -392,7 +441,7 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         break;
     case M_RESET_DEVICE:
         VLOG("vpci: slot %u reset", (unsigned)slot);
-        if (slot == FUNC_SLOT) vp.cfg[0x04] = 0;
+        if (slot == FUNC_SLOT) { vp.cfg[0x04] = 0; vp.cfg[CAP_MSI + 2] &= (uint8_t)~0x71u; }
         status(p, slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE);
         break;
     case M_EJECTION_COMPLETE:

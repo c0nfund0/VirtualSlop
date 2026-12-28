@@ -762,7 +762,26 @@ static void test_vpci(void)
     /* configuration space through the window, as Linux's dxgkrnl reads it */
     mmio_write(win, 4, 0);
     CHECK(cfg_r(win, 0, 4) == 0x008E1414u && cfg_r(win, 0x0A, 2) == 0x0380 && cfg_r(win, 0x2C, 4) == 0x008E1414u, "ids, class, subsystem");
-    CHECK(cfg_r(win, 0x10, 4) == 0 && cfg_r(win, 0x34, 1) == 0, "no BARs, no capabilities");
+    CHECK(cfg_r(win, 0x10, 4) == 0 && cfg_r(win, 0x3D, 1) == 0, "no BARs, no INTx pin");
+    /* test37: Windows reads Status (2 bytes at 6) first */
+    CHECK(cfg_r(win, 6, 2) == 0x0010 && cfg_r(win, 4, 4) == 0x00100000u && cfg_r(win, 7, 1) == 0x00,
+          "Status 0x0010 (capability list), as a word and inside the dword");
+    {   /* the capability chain: walk it as a PCI bus driver does */
+        uint32_t at = (uint32_t)cfg_r(win, 0x34, 1), ids[8], n = 0;
+        while (at && n < 8) { ids[n++] = (uint32_t)cfg_r(win, at, 1); CHECK(at >= 0x40 && at < 0xC0 && !(at & 3), "capability at 0x%X", at); at = (uint32_t)cfg_r(win, at + 1, 1); }
+        CHECK(n == 3 && ids[0] == 0x01 && ids[1] == 0x10 && ids[2] == 0x05, "chain: power management, PCI Express, MSI (%u)", n);
+        CHECK(cfg_r(win, 0x52, 2) == 0x0002 && cfg_r(win, 0x92, 2) == 0x0080, "PCI Express v2 endpoint; MSI 64-bit, one vector");
+        mmio_write(win + 0x1000 + 0x92, 2, 0xFFFF);
+        mmio_write(win + 0x1000 + 0x94, 4, 0xFEE01003u);
+        mmio_write(win + 0x1000 + 0x9C, 2, 0x4141);
+        CHECK(cfg_r(win, 0x92, 2) == 0x00F1 && cfg_r(win, 0x94, 4) == 0xFEE01000u && cfg_r(win, 0x9C, 2) == 0x4141 &&
+              cfg_r(win, 0x90, 2) == 0x0005, "MSI: enable and multiple-message enable writable, address aligned, data; header read-only");
+        mmio_write(win + 0x1000 + 0x44, 1, 3);
+        CHECK(cfg_r(win, 0x44, 2) == 0x000B, "PMCSR: D3hot written, no-soft-reset bit kept");
+        mmio_write(win + 0x1000 + 0x44, 1, 0);
+        mmio_write(win + 0x1000 + 0x06, 2, 0xFFFF);
+        CHECK(cfg_r(win, 6, 2) == 0x0010, "Status read-only");
+    }
     static const uint8_t vgpu_inst[16] = { 0x1c, 0x0a, 0x5b, 0x5d, 0x73, 0x6f, 0x6f, 0x4c, 0x8a, 0x70, 0x76, 0x73, 0x6c, 0x6f, 0x70, 0x32 };
     uint8_t g[16];
     for (uint32_t i = 0; i < 16; i += 4) { uint32_t w = (uint32_t)cfg_r(win, 192 + i, 4); memcpy(g + i, &w, 4); }
@@ -774,7 +793,9 @@ static void test_vpci(void)
     mmio_write(win + 0x1000, 4, 0x12345678);
     CHECK(cfg_r(win, 0, 4) == 0x008E1414u, "vendor/device read-only");
     mmio_write(win + 0x1000 + 4, 2, 0xFFFF);
-    CHECK(cfg_r(win, 4, 2) == 0x0007, "command: only I/O, memory, bus master");
+    CHECK(cfg_r(win, 4, 2) == 0x0407 && cfg_r(win, 6, 2) == 0x0010, "command: I/O, memory, bus master, INTx disable; Status untouched");
+    mmio_write(win + 0x1000 + 5, 1, 0);
+    CHECK(cfg_r(win, 4, 4) == 0x00100007u, "a byte write at 5 merges into the dword");
     CHECK(cfg_r(win, 0xFFE, 4) == 0xFFFFFFFFu && cfg_r(win, 0x400, 4) == 0, "past the page: all ones; past 256: zeros");
     mmio_write(win, 4, 0x21);   /* device 1, function 1 */
     CHECK(cfg_r(win, 0, 4) == 0xFFFFFFFFu && mmio_read(win, 4) == 0x21, "another slot: all ones");
