@@ -4790,6 +4790,12 @@ static void win_cmd(HWND h, int cmd)
         win_note("%s", msg);
         break; }
     case VMC_DISK_ATTACH: win_disk_attach(h); break;
+    case VMC_MIC:   /* the microphone's switch (dev_hda.h); not saved: the next start has vm.cfg's */
+        if (!g_audio) break;
+        hda_mic_set(!hda_mic_on());
+        win_note("%s", hda_mic_on() ? "microphone on: the guest hears this computer's microphone while it records"
+                                    : "microphone off: the guest records silence");
+        break;
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
@@ -4813,6 +4819,8 @@ static void win_state(VmwState *s)
     s->cdrom = ctl_cdrom_drive(0) != NULL;
     LOCK();
     s->disk_attach = ahci.pci != NULL;
+    s->audio = g_audio != 0;
+    s->mic = hda_mic_on();
     for (int p = 0; p < AHCI_PORTS && s->ndisk < 6; p++) {   /* the extra disks Detach disk offers */
         const char *f = drive_file_at(HD_BUS_AHCI, p);
         Disk *d = ahci_port_disk(p);

@@ -59,6 +59,7 @@ enum {
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
+    VMC_MIC,                 /* Devices > Microphone: the sound card's microphone on/off (0.7; dev_hda.h hda_mic_set()) */
     VMC_COUNT
 };
 
