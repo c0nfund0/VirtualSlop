@@ -41,7 +41,8 @@ older peer ignores both):
 - The host sends WIN_WATCH 1 when seamless mode starts (and again to a
   new session while it is on), WIN_WATCH 0 when it ends. The guest sends
   WIN_LIST only between the two: at once, then whenever the list
-  changed, polled every 200 ms, at most 10 a second.
+  changed (the Windows agent polls every 200 ms, the Linux agent every
+  500 ms).
 - Rectangles are guest screen pixels, the top-level windows' outer
   bounds. Their order carries nothing: the host shows the union, so the
   stacking order does not matter (a window behind another is covered by
@@ -73,22 +74,24 @@ per-monitor DPI aware so the numbers are physical pixels, the same ones
 as the framebuffer. The taskbar (`Shell_TrayWnd`) is a top-level window
 and is included, so the guest's Start button and tray stay reachable.
 
-**Linux on X11**: `wmctrl -lG` lists `_NET_CLIENT_LIST` with each
+**Linux on X11** (every 500 ms: three short programs a poll): `wmctrl -lG` lists `_NET_CLIENT_LIST` with each
 window's desktop and geometry; `wmctrl -d` says which desktop is
 current. A window counts when it is on the current desktop or sticky
 (desktop -1, such as panels and docks), and is not a desktop window
 covering the whole screen at 0,0. The screen size comes from
-`xwininfo -root`. The agent runs these as programs (it is a static
-binary without Xlib); install.sh installs wmctrl with the clipboard tool.
+`xwininfo -root`, asked every tenth poll. The agent runs these as
+programs (it is a static binary without Xlib) and parses their text in
+`tools/guest-agent/winlist_x11.h`; install.sh installs wmctrl and
+xwininfo with the clipboard tool.
 wmctrl shows minimized windows with their last geometry, so a minimized
 window leaves a stale rectangle: a known limit of this first version.
 
 **Linux on Wayland**: not possible. A Wayland compositor gives no client
 the other clients' windows or their positions (by design; there is no
 `_NET_CLIENT_LIST`), and GNOME and KDE offer no common protocol for it.
-The agent does not name caps 256 when `WAYLAND_DISPLAY` is set and
-`DISPLAY` is not, and seamless mode then says "the guest's desktop
-cannot report its windows (Wayland)". XWayland lists only X11 programs,
+The agent does not name caps 256 when `WAYLAND_DISPLAY` is set or the
+session type is wayland (or wmctrl or xwininfo is missing), and seamless
+mode then says the guest agent cannot report its windows. XWayland lists only X11 programs,
 so it is not used either.
 
 ## The host side (Windows)
@@ -112,8 +115,9 @@ Leaving it (the same command, the host key + L, or by itself): the
 region is removed (`SetWindowRgn(NULL)`), style, menu and placement
 come back, `WIN_WATCH 0`. vslop leaves seamless mode by itself when the
 agent disconnects or stops naming caps 256, when the guest screen
-changes size (the window would no longer match), when full screen is
-asked for, and at a snapshot load.
+changes size (the window would no longer match), when the guest stops
+reading its tablet, and on View > Fit. Full screen is greyed while it is
+on.
 
 **Input.** Windows hit-tests against the region: a click outside the
 guest's windows goes to whatever host window is below, a click inside
@@ -123,6 +127,8 @@ while the vslop window has the focus, as always; clicking a host window
 gives the focus to it. The pointer is never captured in seamless mode
 (capture is released on entering); it needs the USB or virtio tablet
 (absolute positions), and with only a PS/2 mouse seamless mode refuses.
+Rectangles reach the window by the WM_TIMER tick that also updates the
+title (about 30 a second).
 The host key works while vslop has the focus; vslop's button on the
 host's taskbar gives it the focus back from anywhere.
 

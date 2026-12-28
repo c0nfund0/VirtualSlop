@@ -77,9 +77,12 @@ guest). Types:
 | 12   | REPLY       | u32 id, u16 the request's type, u16 status             | guest     |
 | 13   | DROP_BEGIN  | u32 batch (not 0), u32 files (1..4096)                 | host      |
 | 14   | DROP_END    | u32 batch, u32 files received well (0..4096)           | host      |
+| 15   | WIN_WATCH   | u32 on (0 or 1)                                        | host      |
+| 16   | WIN_LIST    | u32 seq, u16 screen w, u16 screen h (1..16384), u16 count (0..64), u16 0, count x (i32 x, i32 y, u32 w, u32 h) | guest |
 
-HELLO's version: 3 since 0.7.0 (protocol 3 adds DROP_BEGIN/DROP_END and
-the FILE_DONE status 9, "too many files"). HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
+HELLO's version: 3 since 0.7.0 (protocol 3 adds DROP_BEGIN/DROP_END,
+the FILE_DONE status 9, "too many files", and seamless mode's
+WIN_WATCH/WIN_LIST). HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
 session starts - the guest opened the port, or a snapshot was loaded - and
 the guest agent answers with its own; the host answers a guest's HELLO
 with flag 0. The session counts as up once the host has the guest's HELLO
@@ -88,7 +91,8 @@ with flag 0. The session counts as up once the host has the guest's HELLO
 caps: 1 clipboard to guest, 2 clipboard from guest, 4 files to guest,
 8 files from guest; protocol 2: 16 interfaces (INFO), 32 shutdown
 (POWER), 64 clock (TIME_SET), named only by the guest; protocol 3: 128
-drop batches (DROP_BEGIN/DROP_END), named only by the guest. The host's HELLO says what the owner allows
+drop batches (DROP_BEGIN/DROP_END), 256 window lists (WIN_WATCH/WIN_LIST,
+seamless mode), both named only by the guest. The host's HELLO says what the owner allows
 (`-agent-clip`, `-agent-files`); the guest's what it can do. Unknown
 message types with a well-formed header are skipped (later versions may
 add some); unknown caps bits are ignored.
@@ -122,6 +126,23 @@ files as before. If the guest agent reconnects in the middle, the
 batch's DROP_BEGIN goes again to the new session. The host ignores
 DROP_* from the guest; a malformed one is ignored by the guest agent.
 The protocol is stable since 0.4: see "Stable since 0.4" below.
+
+**Window lists (protocol 3, since 0.7.0; seamless mode,
+docs/SEAMLESS_DESIGN.md).** The host sends WIN_WATCH 1 to a guest whose
+HELLO names cap 256 when seamless mode starts (and to each new session
+while it is on), WIN_WATCH 0 when it ends. Between the two the guest
+agent sends WIN_LIST at once and then whenever its list of top-level
+windows changed: the Windows agent polls every 200 ms (EnumWindows;
+visible, not minimized, not cloaked, the desktop left out, DWM's visible
+frame bounds), the Linux agent every 500 ms on X11 (`wmctrl -d`,
+`wmctrl -lG`, `xwininfo -root`; current desktop and sticky windows, the
+desktop window left out; no cap on Wayland or without those programs).
+Rectangles only, no titles. The host checks the length against the
+count, the screen size and the reserved field (a malformed list ends the
+session), clips every rectangle to the screen in 64-bit arithmetic,
+keeps only the latest list, and drops lists it did not ask for.
+WIN_WATCH from the guest is ignored. On Windows the service relays both
+to the logon agent over its pipe.
 
 Clipboard is pushed, not offered and fetched: text is small (1 MiB limit),
 and a push needs no request/reply state on either side. Each side
@@ -413,7 +434,7 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   client is dropped; clock and shutdown keep working. A locked console
   still has an active console session, so nothing changes there.
 - **No privileged dispatch over the pipe**: only the allow-listed frame
-  types (HELLO, CLIP_TEXT, FILE_*, DROP_BEGIN/DROP_END) cross it; anything else - including a
+  types (HELLO, CLIP_TEXT, FILE_*, DROP_BEGIN/DROP_END, WIN_WATCH/WIN_LIST) cross it; anything else - including a
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
   Relay is capped at 16 MiB per direction; overflow drops and counts.
 - **Port ACL transaction (fail closed)**: while the service runs, the

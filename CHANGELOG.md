@@ -30,6 +30,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `desktop.ini`, ...) get a `_` at the end of the name, and a run takes
   at most 10000 files from the guest. Older guest agents keep working
   without the folder being opened once per drop.
+- Seamless mode on Windows hosts: View > Seamless mode (Host+L) shows
+  only the guest's windows, and its taskbar, on the host's desktop -
+  the VM window drops its frame, lies at the corner of its monitor at the
+  guest screen's size and is shaped to the windows the 0.7 guest agent
+  reports (protocol 3, WIN_WATCH/WIN_LIST); clicks beside them reach the
+  host's own programs. For Windows guests and Linux guests on X11 (the
+  guest tools install `wmctrl` and `xwininfo`; Wayland cannot report
+  windows), with a USB or virtio tablet. It ends by itself when the agent
+  goes away or the guest screen changes size. Design and limits:
+  docs/SEAMLESS_DESIGN.md.
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
   [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,
