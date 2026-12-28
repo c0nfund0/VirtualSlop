@@ -43,10 +43,22 @@
  * serving INT 13h from the same image (a BIOS boot loader still finds the
  * disk; UEFI boots through OVMF's NvmExpressDxe).
  *
- * Commands run during the doorbell write, under the device lock, as
- * virtio-blk's do: data moves straight between the image and the guest's
- * pages (through one bounce buffer of NVME_XFER_MAX bytes when a page
- * holds part of a sector).
+ * Commands run on the controller's worker thread (0.7,
+ * docs/DISK_LOCKING.md), as virtio-blk's do: a doorbell write only wakes
+ * it. It takes the device lock, takes the next command, checks it and
+ * resolves its PRPs, lets go of the lock for the host I/O (disk_io_*():
+ * reads, writes, flushes - FUA and Flush -, Write Zeroes, deallocate),
+ * takes it back and posts the completion and the interrupt (at least every
+ * NVME_WK_IRQ_EVERY completions). One command at a time, admin queue
+ * first, then the I/O queues in turn, so a Flush runs after every write
+ * completed before it. Data moves straight between the image and the
+ * guest's pages; through one bounce buffer of NVME_XFER_MAX bytes when a
+ * page holds part of a sector, and then under the lock. A controller
+ * reset (or the deletion of the command's queue) while the worker has let
+ * go drops the command (gen) and waits for its transfer into guest memory
+ * (dma); snapshots wait for the worker to be idle (nvme_quiesce()).
+ * Without a thread (the tests' stub platforms, VSLOP_DEBUG=diskinline)
+ * commands run during the doorbell write under the lock, as before.
  *
  * Disk full or gone (disk_guard.h): a read or write the host cannot do
  * with -werror stop is held - its completion is not posted, the
@@ -95,6 +107,7 @@
 #define NVME_AER_MAX     4                      /* outstanding Asynchronous Event Requests (AERL + 1) */
 #define NVME_WZ_MAX      65536u                 /* blocks in one Write Zeroes (its NLB field's limit) */
 #define NVME_SNAP_VERSION 1                     /* section NVM0's layout */
+#define NVME_WK_IRQ_EVERY 8                     /* the worker interrupts at least every 8 completions */
 
 typedef struct { uint64_t base; uint32_t size, head, tail; uint16_t cqid; uint8_t on; } NvmeSq;
 typedef struct { uint64_t base; uint32_t size, head, tail; uint16_t iv; uint8_t on, ien, phase, irq_due; } NvmeCq;
@@ -122,6 +135,14 @@ struct nvme_state {
     int more;                          /* commands left for the next poll */
     uint8_t *bounce;                   /* NVME_XFER_MAX bytes, made at the first need */
     uint64_t rd_bytes, wr_bytes, rd_cmds, wr_cmds, bounced;   /* SMART log; not saved */
+    /* the worker (above); under the device lock except the atomics; not saved */
+    void *wk_evt;                      /* its wake-up; NULL = no worker: commands run inline */
+    atom_t wk_kick;                    /* a doorbell (or the poll) has news for it */
+    atom_t gen;                        /* +1 at each controller reset, snapshot load, deletion of wk_sq */
+    atom_t dma;                        /* the worker is in a command's host I/O without the lock */
+    int wk_run;                        /* the worker is in a pass (it may have let go of the lock) */
+    uint16_t wk_sq;                    /* the queue of the command being run */
+    uint64_t wk_passes, wk_unlocked;
 };
 extern struct nvme_state nv;
 
@@ -129,6 +150,7 @@ void nvme_register(void);
 int nvme_present(void);               /* this machine has the controller (-hd-bus nvme with a disk) */
 void nvme_poll(void);
 int nvme_busy(const char **why);       /* a snapshot must wait */
+int nvme_quiesce(void);                /* no lock, vCPUs parked: wait until the worker is idle; 0 = not in time */
 void snap_save_nvme(SnapBuf *out);
 int snap_load_nvme(SnapRd *r, int apply);
 const char *snap_nvme_needed(void);

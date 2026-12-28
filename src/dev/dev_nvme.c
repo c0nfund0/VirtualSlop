@@ -5,8 +5,10 @@
 #include "core/guest_mem.h"
 #include "disk/disk_guard.h"
 #include "core/boot_trace.h"
+#include "core/doorbell.h"     /* doorbell_spin_ns(): how long the worker looks before it sleeps */
 
 struct nvme_state nv;
+static PLAT_TLS int nv_on_worker;   /* this thread is the controller's worker (nv_worker()) */
 
 /* registers */
 #define R_CAP    0x00u
@@ -51,6 +53,8 @@ struct nvme_state nv;
 #define ST_READ_ERR      0x281
 #define ST_HELD          (-1)                   /* the command is held (disk_guard.h) */
 #define ST_NO_CQE        (-2)                   /* no completion now (an Asynchronous Event Request) */
+#define ST_GONE          (-3)                   /* the controller was reset (or the queue deleted) while the
+                                                 * worker had let go of the lock: no completion */
 
 #define NVME_SEG_MAX (NVME_XFER_MAX / PAGE + 1)
 typedef struct { uint64_t a, n; } NvSeg;
@@ -204,17 +208,38 @@ static int nv_xfer(const uint8_t *cmd, void *buf, uint64_t len, int to_guest)
     return ST_OK;
 }
 
-/* A failed host write or flush: held (-werror stop) or the guest's error. */
-static int nv_host_failed(Disk *d, int st)
+/* The worker lets go of the device lock for a command's host I/O
+ * (docs/DISK_LOCKING.md), as virtio-blk's vblk_io_out(): lock held, *g
+ * the controller's generation; 1 = let go (only disk_io_*() calls on the
+ * image and guest memory resolved before, nv_gen_moved() between them,
+ * then nv_io_back()), 0 = not on the worker: under the lock as before. */
+static int nv_io_out(int *g)
 {
-    int k = host_io_error();
-    return k != HOST_IO_OK && disk_guard_failed(d, k, 1) ? ST_HELD : st;
+    *g = ATOM_LOAD(&nv.gen);
+    if (!nv_on_worker) return 0;
+    nv.disk->unlocked_io++;
+    nv.wk_unlocked++;
+    ATOM_XCHG(&nv.dma, 1);
+    UNLOCK();
+    return 1;
 }
+static void nv_io_back(void)
+{
+    ATOM_XCHG(&nv.dma, 0);
+    LOCK();
+    nv.disk->unlocked_io--;
+}
+static int nv_gen_moved(int g) { return ATOM_LOAD(&nv.gen) != g; }
+/* disk_io_done()'s answer as a status */
+static int nv_done_st(int r, int fail) { return r == DISK_HOLD ? ST_HELD : r ? ST_OK : fail; }
 
 static int nv_flush(Disk *d)
 {
-    host_io_error();
-    return disk_flush(d) ? ST_OK : nv_host_failed(d, ST_WRITE_FAULT);
+    int g, un = nv_io_out(&g), err;
+    int ok = disk_io_flush(d, &err);
+    if (un) nv_io_back();
+    if (un && nv_gen_moved(g)) return ST_GONE;
+    return nv_done_st(disk_io_done(d, DIO_FLUSH, 0, ok, err), ST_WRITE_FAULT);
 }
 
 /* Read or write bytes at block lba through seg[]. */
@@ -223,16 +248,19 @@ static int nv_rw(Disk *d, int wr, uint64_t lba, const NvSeg *seg, int n, uint64_
     int direct = 1;
     for (int i = 0; i < n; i++) if (seg[i].n % 512) direct = 0;
     if (direct) {   /* whole sectors in every range: straight between the image and guest memory */
-        for (int i = 0; i < n; i++) {
-            uint8_t *g = gpa_ptr(seg[i].a, seg[i].n);
+        static uint8_t *rp[NVME_SEG_MAX];   /* the ranges as host pointers, resolved under the lock */
+        for (int i = 0; i < n; i++) if (!(rp[i] = gpa_ptr(seg[i].a, seg[i].n))) return ST_XFER_ERR;
+        if (!disk_io_may(d, wr, bytes)) return ST_HELD;   /* the machine is held, or below -disk-reserve */
+        int g, un = nv_io_out(&g), ok = 1, err = HOST_IO_OK;
+        for (int i = 0; i < n && ok; i++) {
+            if (un && nv_gen_moved(g)) break;
             uint32_t cnt = (uint32_t)(seg[i].n / 512);
-            if (!g) return ST_XFER_ERR;
-            int r = wr ? disk_write_hold(d, lba, cnt, g) : disk_read_hold(d, lba, cnt, g);
-            if (r == DISK_HOLD) return ST_HELD;
-            if (!r) return wr ? ST_WRITE_FAULT : ST_READ_ERR;
+            ok = disk_io_rw(d, lba, cnt, rp[i], wr, &err);
             lba += cnt;
         }
-        return ST_OK;
+        if (un) nv_io_back();
+        if (un && nv_gen_moved(g)) return ST_GONE;
+        return nv_done_st(disk_io_done(d, wr ? DIO_WRITE : DIO_READ, ok ? bytes : 0, ok, err), wr ? ST_WRITE_FAULT : ST_READ_ERR);
     }
     uint8_t *b = nv_bounce();
     if (!b) return ST_INTERNAL;
@@ -255,20 +283,15 @@ static int nv_rw(Disk *d, int wr, uint64_t lba, const NvSeg *seg, int n, uint64_
  * guest allows deallocating (holes read as zeros), else written. */
 static int nv_zero(Disk *d, uint64_t lba, uint64_t cnt, int deac)
 {
-    if (deac && !d->vdi) {
-        if (host_punch(d->h, d->off + lba * 512, cnt * 512)) return ST_OK;
-        host_io_error();   /* not supported here: write them */
-    }
     uint8_t *b = nv_bounce();
     if (!b) return ST_INTERNAL;
     memset(b, 0, NVME_XFER_MAX);
-    for (uint64_t s = 0; s < cnt; s += NVME_XFER_MAX / 512) {
-        uint32_t k = cnt - s < NVME_XFER_MAX / 512 ? (uint32_t)(cnt - s) : NVME_XFER_MAX / 512;
-        int r = disk_write_hold(d, lba + s, k, b);
-        if (r == DISK_HOLD) return ST_HELD;
-        if (!r) return ST_WRITE_FAULT;
-    }
-    return ST_OK;
+    if (!disk_io_may(d, 1, cnt * 512)) return ST_HELD;
+    int g, un = nv_io_out(&g), err;
+    int ok = disk_io_zero(d, lba, cnt, deac, b, NVME_XFER_MAX, &err);
+    if (un) nv_io_back();
+    if (un && nv_gen_moved(g)) return ST_GONE;
+    return nv_done_st(disk_io_done(d, DIO_WRITE, ok ? cnt * 512 : 0, ok, err), ST_WRITE_FAULT);
 }
 
 /* Dataset Management: up to 256 ranges {attributes, blocks, LBA}, all
@@ -285,11 +308,15 @@ static int nv_dsm(Disk *d, const uint8_t *cmd)
         uint64_t lba = le64(r + 16 * i + 8), cnt = le32(r + 16 * i + 4);
         if (lba > d->nsec || cnt > d->nsec - lba) return ST_LBA_RANGE;
     }
-    for (uint32_t i = 0; i < nr; i++) {
+    int g, un = nv_io_out(&g), ok = 1;
+    for (uint32_t i = 0; i < nr && ok; i++) {
         uint64_t lba = le64(r + 16 * i + 8), cnt = le32(r + 16 * i + 4);
-        if (cnt && !disk_discard(d, lba, cnt)) return ST_INTERNAL;
+        if (un && nv_gen_moved(g)) break;
+        if (cnt) ok = disk_io_discard(d, lba, cnt);
     }
-    return ST_OK;
+    if (un) nv_io_back();
+    if (un && nv_gen_moved(g)) return ST_GONE;
+    return ok ? ST_OK : ST_INTERNAL;
 }
 
 /* An NVM command. *cost: data bytes, for the budget. */
@@ -316,7 +343,7 @@ static int nv_io(const uint8_t *cmd, uint64_t *cost)
         if ((st = nv_prp(le64(cmd + 24), le64(cmd + 32), bytes, seg, &n))) return st;
         *cost += bytes;
         st = nv_rw(d, wr, slba, seg, n, bytes);
-        if (st) return st;
+        if (st) return st;   /* (ST_GONE, ST_HELD too) */
         if (wr) { nv.wr_bytes += bytes; nv.wr_cmds++; } else { nv.rd_bytes += bytes; nv.rd_cmds++; }
         if (wr && ((cdw12 & (1u << 30)) || !(nv.f_vwc & 1))) return nv_flush(d);   /* FUA, or no write cache */
         return ST_OK; }
@@ -523,6 +550,7 @@ static int nv_delete(const uint8_t *cmd, int cq)
         memset(&nv.cq[qid], 0, sizeof nv.cq[qid]);
         nv_intx_update();
     } else {
+        if (nv.wk_run && nv.wk_sq == qid) ATOM_ADD(&nv.gen, 1);   /* the worker's command of it: dropped, no completion */
         memset(&nv.sq[qid], 0, sizeof nv.sq[qid]);   /* no command of it is held: nothing runs while one is */
     }
     return ST_OK;
@@ -552,10 +580,14 @@ static int nv_admin(const uint8_t *cmd, uint32_t *dw0)
 /* ---------------------------------------------------------- the engine */
 /* Every submission queue in turn, admin first, until empty, its
  * completion queue full or the budget used up (the rest from the poll). */
+static void nv_wake(void)
+{
+    if (!ATOM_XCHG(&nv.wk_kick, 1)) host_event_set(nv.wk_evt);
+}
 static void nv_run(void)
 {
     uint64_t bytes = 0;
-    uint32_t cmds = 0;
+    uint32_t cmds = 0, since = 0;
     nv.more = 0;
     if (!nv_ready() || !nv_dma_ok() || nv.held) goto out;
     for (uint16_t q = 0; q < NVME_NQ; q++) {
@@ -566,20 +598,47 @@ static void nv_run(void)
             uint32_t dw0 = 0;
             if (!c->on || cq_full(c)) break;   /* a CQ head doorbell runs it again */
             if (bytes >= NVME_KICK_BYTES || cmds >= NVME_KICK_CMDS) { nv.more = 1; goto out; }
+            if (nv_on_worker && disk_hold) { nv.more = 1; goto out; }   /* the machine is pausing: nvme_poll() once it runs */
             if (!gpa_read(s->base + (uint64_t)s->head * 64, cmd, 64)) { nv_fatal("a submission queue is not in RAM"); goto out; }
             s->head = (s->head + 1) % s->size;
             cmds++;
+            nv.wk_sq = q;
             int st = q ? nv_io(cmd, &bytes) : nv_admin(cmd, &dw0);
+            if (st == ST_GONE) goto out;   /* reset or queue deleted meanwhile: nothing of the command is left */
             if (st == ST_HELD) { nv.held = 1; nv.held_sq = q; memcpy(nv.held_cmd, cmd, 64); goto out; }
             if (st == ST_NO_CQE) continue;
             if (st && q) log_debug("nvme", "nvme: I/O command %02X on queue %u -> status %03X", cmd[0], q, (unsigned)st);
             if (st && !q) log_debug("nvme", "nvme: admin command %02X -> status %03X", cmd[0], (unsigned)st);
             nv_post(q, cmd, st, dw0);
+            if (nv_on_worker && ++since >= NVME_WK_IRQ_EVERY) { nv_irqs(); since = 0; }   /* keep the guest fed */
         }
     }
 out:
     nv_irqs();
-    if (nv.more) kick();   /* CPU 0 to machine_poll() soon */
+    if (nv.more && nv_on_worker && !disk_hold) { nv.more = 0; ATOM_XCHG(&nv.wk_kick, 1); }   /* another pass, the lock let go first */
+    else if (nv.more) kick();   /* CPU 0 to machine_poll() soon */
+}
+
+/* The controller's worker thread (dev_nvme.h): runs the queues when woken,
+ * the lock held except during each I/O command's host I/O; looks for news
+ * for doorbell_spin_ns() between passes before it sleeps. */
+static void nv_worker(void *arg)
+{
+    (void)arg;
+    nv_on_worker = 1;
+    for (;;) {
+        uint64_t t0 = host_ns(), spin = doorbell_spin_ns();
+        while (!ATOM_LOAD(&nv.wk_kick))
+            if (host_ns() - t0 >= spin) host_event_wait(nv.wk_evt, 1000);
+        LOCK();
+        if (ATOM_XCHG(&nv.wk_kick, 0)) {
+            nv.wk_run = 1;
+            nv.wk_passes++;
+            nv_run();
+            nv.wk_run = 0;
+        }
+        UNLOCK();
+    }
 }
 
 /* The machine resumes after a held command (disk_guard.h). */
@@ -593,19 +652,36 @@ static void nv_retry(void)
     int st = nv.held_sq ? nv_io(nv.held_cmd, &bytes) : nv_admin(nv.held_cmd, &dw0);
     if (st == ST_HELD) { nv.held = 1; return; }
     nv_post(nv.held_sq, nv.held_cmd, st, dw0);
-    nv_run();
+    if (nv.wk_evt) { nv_irqs(); nv_wake(); } else nv_run();
 }
 
 void nvme_poll(void)
 {
-    if (nv.more && !nv.held && !disk_hold) nv_run();
+    if (nv.more && !nv.held && !disk_hold) {
+        if (nv.wk_evt) { nv.more = 0; nv_wake(); } else nv_run();
+    }
 }
 
 int nvme_busy(const char **why)
 {
     if (nv.held) { *why = "an NVMe command is held (the host drive is full or gone)"; return 1; }
-    if (nv.more) { *why = "NVMe commands are in progress"; return 1; }
+    if (nv.more || nv.wk_run || ATOM_LOAD(&nv.wk_kick)) { *why = "NVMe commands are in progress"; return 1; }
     return 0;
+}
+
+#ifndef NVME_QUIESCE_WAIT_MS
+#define NVME_QUIESCE_WAIT_MS 5000   /* bounded: a command the disk cannot finish refuses the snapshot, not hangs it */
+#endif
+int nvme_quiesce(void)
+{
+    for (int t = 0; ; t += 10) {
+        LOCK();
+        int busy = nv.wk_evt && (nv.wk_run || ATOM_LOAD(&nv.wk_kick));
+        UNLOCK();
+        if (!busy) return 1;
+        if (t >= NVME_QUIESCE_WAIT_MS) return 0;
+        host_sleep_ms(10);
+    }
 }
 
 /* ---------------------------------------------------------- registers */
@@ -622,6 +698,11 @@ static void nv_feat_defaults(void)
  * outstanding events and features gone; AQA, ASQ and ACQ stay. */
 static void nv_ctrl_reset(void)
 {
+    /* a command the worker runs without the lock is dropped when it takes
+     * the lock back, and its transfer into guest memory is waited for (at
+     * most one range's host call): nothing writes the guest's RAM after it */
+    ATOM_ADD(&nv.gen, 1);
+    for (int i = 0; ATOM_LOAD(&nv.dma); i++) host_sleep_ms(i < 200 ? 0 : 1);
     memset(nv.sq, 0, sizeof nv.sq);
     memset(nv.cq, 0, sizeof nv.cq);
     nv.naer = 0;
@@ -676,7 +757,8 @@ static void nv_doorbell(uint32_t idx, uint32_t v)
         s->tail = v;
     }
     if (disk_hold) { nv.more = 1; return; }   /* the machine is pausing: nvme_poll() once it runs again */
-    if (!nv.held) nv_run();
+    if (nv.held) return;
+    if (nv.wk_evt) nv_wake(); else nv_run();
 }
 
 static uint32_t nv_reg_rd(uint32_t off)
@@ -783,6 +865,10 @@ void nvme_register(void)
     nv.mmio = bus_add_mmio(1, 0, nv_mmio_rd, nv_mmio_wr, NULL);
     disk_hold_register(nv_retry);
     pci_add_device(nv_pci_add);
+    /* the worker (VSLOP_DEBUG=diskinline: none, every command in the doorbell write under the lock, as before 0.7) */
+    static int seen, inl;
+    if (!debug_on("diskinline", &seen, &inl) && (nv.wk_evt = host_event_new()) && !host_thread(nv_worker, NULL))
+        nv.wk_evt = NULL;   /* no thread: inline */
 }
 
 /* ---------------------------------------------------------- snapshot
@@ -910,6 +996,7 @@ int snap_load_nvme(SnapRd *r, int apply)
         memcpy(nv.msix.tab, t->msix.tab, sizeof nv.msix.tab);
         memcpy(nv.msix.pending, t->msix.pending, sizeof nv.msix.pending);
         nv.held = 0;
+        ATOM_ADD(&nv.gen, 1);   /* (quiesced first: snap_dev_quiesce()) */
         nv.more = 1;   /* commands the guest posted behind a full completion queue: the poll looks */
         UNLOCK();
     }
