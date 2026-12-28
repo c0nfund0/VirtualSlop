@@ -51,6 +51,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- Webcams that stream over bulk endpoints (UVC bulk) through host USB
+  passthrough (`-usbdev`, usbipd-win) lost frames: 28% of the larger
+  camera's frames with an idle guest, 81% with its CPUs busy, and
+  sometimes a cut-off picture. The xHCI sent one bulk transfer at a time
+  and waited for its whole round trip, so the camera often had no read
+  pending and dropped data. Bulk IN endpoints now have up to 8 of the
+  guest's queued transfers at the device at once, completed in order;
+  an error or Stop Endpoint cancels those behind it. Not yet run on
+  Windows.
 
 ## [0.6.5] - 2026-12-28
 

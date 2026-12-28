@@ -32,8 +32,8 @@ this GPL-3.0-or-later project) or anywhere else.
 
 Costs: one TCP round trip per transfer (on 127.0.0.1, tens of
 microseconds), so bulk throughput is below native (one transfer in flight
-per endpoint, see below); isochronous IN (webcams; below), no
-isochronous OUT.
+per endpoint, up to 8 on bulk IN endpoints; see below); isochronous IN
+(webcams; below), no isochronous OUT.
 
 ## Modules
 
@@ -107,15 +107,17 @@ table with "device gone", closes the socket and frees the slot.
 
 Budget (docs/CODING.md 2.5): at most 4 devices, 8 threads, 4 sockets; per
 device at most `USB_PASS_URBS` (32) URBs in its table; per xHCI at most
-`XHCI_ASYNC` (16) TDs in flight, each at most `XHCI_ASYNC_BYTES` (4 MB);
-so at most 64 MB of transfer buffers, allocated per TD and freed at
-completion.
+`XHCI_ASYNC` (32) TDs in flight, at most `XHCI_PIPE` (8) of them on one
+endpoint, each at most `XHCI_ASYNC_BYTES` (4 MB), and at most
+`XHCI_ASYNC_TOTAL` (64 MB) of transfer buffers in all (a TD that would
+pass it waits on the ring until others complete), allocated per TD and
+freed at completion.
 
 ## xHCI transfer rings to URBs
 
-One TD in flight per endpoint. When the guest rings an endpoint's
-doorbell and nothing is in flight there, the xHCI gathers the TD at the
-dequeue pointer (up to `XHCI_ATD_MAX` = 512 TRBs: a 1 MB bulk TD in 4 KB
+One TD in flight per endpoint, except bulk IN (below, "Bulk IN
+pipelining"). When the guest rings an endpoint's doorbell and nothing is
+in flight there, the xHCI gathers the TD at the dequeue pointer (up to `XHCI_ATD_MAX` = 512 TRBs: a 1 MB bulk TD in 4 KB
 pages is 256), without moving the dequeue pointer:
 
 - **control (DCI 1)**: Setup TRB -> the setup packet; Data TRBs ->
@@ -141,8 +143,47 @@ oldest TD not finished, Stop Endpoint must be able to put it back, and a
 halted endpoint must not run TDs queued behind the failed one. With one TD
 in flight all three are simple. Throughput is then bounded by one round
 trip per TD; a 120 KB mass-storage read per round trip on 127.0.0.1 is
-still tens of MB/s. Pipelining (several TDs per bulk endpoint) can come
-later without changing the protocol side.
+still tens of MB/s.
+
+**Bulk IN pipelining** (endpoint type Bulk IN): up to `XHCI_PIPE` (8)
+TDs in flight. The xHCI gathers the TD after the newest one in flight
+(from that one's end, the dequeue pointer unchanged) whenever the guest
+rings the doorbell or one completes, and submits it at once, so all the
+TDs the guest queued wait at the server together. Why: a webcam that
+streams over bulk (UVC bulk, like the owner's two scanner cameras,
+2026-12-29) keeps only a small buffer; while no read is pending at the
+real device it drops picture data. With one TD in flight every ~4 KB
+read waited for a whole round trip (server, TCP, the receiver, a vCPU
+exit, the guest's memory, the next send), and camera A of the scanner
+lost 28% of its frames idle and 81% with the guest's CPUs busy. Linux's
+uvcvideo queues 5 URBs; usbipd-win sends every URB to the device
+without waiting for the one before, and answers in order per endpoint
+(`AttachedEndpoint.cs`, read 2026-12-29). The three rules above still
+hold:
+- TDs complete into the guest strictly in ring order: a finished TD
+  waits until every older one on its endpoint has finished; the
+  dequeue pointer moves past each as it completes.
+- An error on the oldest (a stall, a transaction error, the device
+  gone) halts the endpoint as before; every later TD in flight is
+  cancelled (unlinked) and its result thrown away, even if it had
+  data. The guest's driver resets the endpoint and moves the dequeue
+  pointer; the TDs still on the ring then run again. Data the device
+  had sent for them is lost, which for a stalled endpoint is nothing
+  (a halted device endpoint sends nothing until its halt is cleared).
+- Stop Endpoint (and the other cancels below) cancels every TD in
+  flight on the endpoint; the Stopped event goes to the oldest, and the
+  dequeue pointer stays at its first TRB. usbipd-win aborts the pipe
+  once all its pending URBs are unlinked, which this does.
+A TD after others that cannot start now (no free entry, over the byte
+budget, the device's table full, malformed) is not failed out of order:
+it stays on the ring and is taken again when it is the oldest. Bulk OUT,
+interrupt and control endpoints keep one TD in flight (nothing here
+streams through them, and a mass-storage write must not run ahead of a
+stalled command). `tests/test_usb_pass.c` `pipeline_test()`: three TDs
+at the server at once, completed in order; a stall on the oldest with
+the two behind it answered (no events for them, halted, both sent again
+after Reset Endpoint and Set TR Dequeue Pointer); Stop Endpoint with
+three in flight (one Stopped event, three unlinks).
 
 **Stop Endpoint, Reset Device, Disable Slot, Configure Endpoint (drop),
 port reset, controller reset:** the TD in flight is cancelled: the
