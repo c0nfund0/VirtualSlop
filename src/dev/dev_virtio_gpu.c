@@ -858,7 +858,7 @@ static void vgpu_ctrl(VirtioDev *v)
     else switch (type) {
     case VGPU_CMD_GET_DISPLAY_INFO: {              /* pmodes[16]: r {x, y, width, height}, enabled, flags */
         st = VGPU_RESP_OK_DISPLAY_INFO;
-        uint32_t x = 0;                            /* side by side, left to right: how vslop maps the tablet */
+        uint32_t x = 0;                            /* side by side, left to right: the guest's first arrangement */
         for (uint32_t s = 0; s < vgpu.nscan; s++) {
             uint8_t *pm = rsp + 24 + 24 * s;
             vg_p32(pm, x); vg_p32(pm + 4, 0);
@@ -1242,15 +1242,57 @@ static int vgpu_head_size(int head, int *w, int *h)   /* a window's thread: unde
 }
 static int vgpu_size(int *w, int *h) { return vgpu_head_size(0, w, h); }
 static int vgpu_heads(void) { LOCK(); int n = (int)vgpu.nscan; UNLOCK(); return n; }
-/* The desktop as vslop lays it out for the tablet: the monitors with a
- * picture side by side, left to right, tops aligned (GET_DISPLAY_INFO
- * reports the same order). */
+/* The desktop the tablet spans, and where monitor head's picture sits in
+ * it (dev_display.h's layout). Caller holds LOCK().
+ * With X11 (and the Linux console) the guest scans every monitor out of
+ * one framebuffer: each SET_SCANOUT names the same resource, and its
+ * rectangle is where that monitor is in the guest's desktop - the
+ * arrangement the user made in the guest. So when every monitor with a
+ * picture shows the same resource, the desktop is that framebuffer from
+ * 0,0 to the farthest right and bottom edge of a monitor (what an X screen
+ * and its absolute pointer cover), and monitor k is at its rectangle's x, y.
+ * Otherwise (each monitor its own buffer at 0,0, as Wayland compositors
+ * do; monitor 1 still black) the arrangement is not known: side by side,
+ * left to right in number order, tops aligned, as GET_DISPLAY_INFO reports.
+ * The rectangles were checked against their resource at SET_SCANOUT (or
+ * the snapshot load) and are checked again here against the resource as
+ * it is now; anything that does not fit falls back to side by side. */
+static int vgpu_layout_shared(int head, int *x, int *y, int *tw, int *th)
+{
+    uint32_t id = 0, n = 0;
+    for (uint32_t s = 0; s < vgpu.nscan && s < VGPU_MAX_SCANOUTS; s++) {
+        uint32_t w, h;
+        if (!vgpu_shown(s, &w, &h)) continue;
+        if (!vgpu.so[s].res || (id && vgpu.so[s].res != id)) return 0;   /* black, or a buffer of its own */
+        id = vgpu.so[s].res;
+        n++;
+    }
+    const VgpuRes *r = id ? vgpu_find(id) : NULL;
+    if (!r || !n) return 0;
+    uint64_t ex = 0, ey = 0;
+    int ok = 0;
+    for (uint32_t s = 0; s < vgpu.nscan && s < VGPU_MAX_SCANOUTS; s++) {
+        uint32_t w, h;
+        if (!vgpu_shown(s, &w, &h)) continue;
+        const VgpuScanout *so = &vgpu.so[s];
+        uint64_t x1 = (uint64_t)so->x + so->w, y1 = (uint64_t)so->y + so->h;
+        if (!so->w || !so->h || x1 > r->w || y1 > r->h) return 0;   /* r->w, r->h <= VGPU_MAX_DIM */
+        if (x1 > ex) ex = x1;
+        if (y1 > ey) ey = y1;
+        if ((int)s == head) { *x = (int)so->x; *y = (int)so->y; ok = 1; }
+    }
+    *tw = (int)ex; *th = (int)ey;
+    return ok ? 1 : -1;   /* -1: the desktop is known, head is not in it */
+}
 static int vgpu_layout(int head, int *x, int *y, int *tw, int *th)
 {
     int ok = 0;
     uint32_t sx = 0, mh = 0;
     *x = *y = *tw = *th = 0;
     LOCK();
+    int sh = vgpu_layout_shared(head, x, y, tw, th);
+    if (sh) { UNLOCK(); return sh > 0; }
+    *x = *y = 0;
     for (uint32_t s = 0; s < vgpu.nscan; s++) {
         uint32_t w, h;
         if (!vgpu_shown(s, &w, &h)) continue;

@@ -1799,6 +1799,99 @@ static void test_monitors(void)
     free(hpic); hpic = NULL;
 }
 
+/* The tablet's desktop from the guest's own arrangement (-monitors 2):
+ * one framebuffer shown by both scanouts (X11, the console) puts each
+ * window at its SET_SCANOUT rectangle; a buffer per monitor (Wayland)
+ * keeps side by side in number order; a rectangle that no longer fits
+ * its resource is never used. tab() maps a point in monitor HEAD's
+ * picture as the windows do (display_head_tablet()). */
+static int tab_x, tab_y;
+static void tab(int head, int px, int py)
+{
+    int w, h;
+    if (!display_head_size(head, &w, &h)) { tab_x = tab_y = -1; return; }
+    display_head_tablet(head, px, py, w, h, &tab_x, &tab_y);
+}
+static int tv(int64_t v, int64_t extent) { return (int)(v * 32767 / (extent - 1)); }
+static void test_monitor_layout(void)
+{
+    g_monitors = 2;
+    CHECK(drv_setup(), "driver set-up with -monitors 2");
+    /* Ubuntu 22.04 on Xorg after GNOME Displays: Virtual-2 left at 0,0, Virtual-1 right at 1280,0 */
+    CHECK(create(60, 2, 2560, 800) == OK, "a 2560x800 framebuffer");
+    CHECK(scanout(0, 60, 1280, 0, 1280, 800) == OK && scanout(1, 60, 0, 0, 1280, 800) == OK, "swapped: monitor 2 left");
+    tab(1, 640, 400);
+    CHECK(tab_x == tv(640, 2560) && tab_y == tv(400, 800), "window 2 at 640,400 -> desktop 640,400 (%d,%d)", tab_x, tab_y);
+    tab(0, 0, 0);
+    CHECK(tab_x == tv(1280, 2560) && tab_y == 0, "window 1's corner -> desktop 1280,0 (%d)", tab_x);
+    tab(0, 1279, 799);
+    CHECK(tab_x == 32767 && tab_y == 32767, "window 1's far corner -> the desktop's");
+    /* rearranged again in the guest: followed at the next SET_SCANOUT */
+    CHECK(scanout(0, 60, 0, 0, 1280, 800) == OK && scanout(1, 60, 1280, 0, 1280, 800) == OK, "back to 1 left, 2 right");
+    tab(1, 0, 0);
+    CHECK(tab_x == tv(1280, 2560), "window 2's corner -> desktop 1280,0 now (%d)", tab_x);
+    /* snapshot: the layout comes back from the restored scanouts */
+    CHECK(scanout(0, 60, 1280, 0, 1280, 800) == OK && scanout(1, 60, 0, 0, 1280, 800) == OK, "swapped again");
+    SnapBuf s0 = { 0 }, sm = { 0 };
+    snap_save_vgpu(&s0);
+    snap_save_vgpm(&sm);
+    CHECK(scanout(0, 60, 0, 0, 1280, 800) == OK && scanout(1, 60, 1280, 0, 1280, 800) == OK, "changed after the save");
+    SnapRd r0 = { s0.p, s0.n, 12, 0 }, rm = { sm.p, sm.n, 12, 0 };
+    CHECK(snap_load_vgpu(&r0, 1) && snap_load_vgpm(&rm, 1), "the snapshot loads");
+    tab(1, 640, 400);
+    CHECK(tab_x == tv(640, 2560) && tab_y == tv(400, 800), "after the load: window 2 left again (%d)", tab_x);
+    free(s0.p); free(sm.p);
+    unref(60);
+    CHECK(drv_setup(), "reset");   /* the load put back resources the test no longer tracks */
+    /* stacked: monitor 2 below monitor 1 */
+    CHECK(create(61, 2, 1280, 1600) == OK, "a 1280x1600 framebuffer");
+    CHECK(scanout(0, 61, 0, 0, 1280, 800) == OK && scanout(1, 61, 0, 800, 1280, 800) == OK, "stacked");
+    tab(1, 10, 10);
+    CHECK(tab_x == tv(10, 1280) && tab_y == tv(810, 1600), "window 2 at 10,10 -> desktop 10,810 (%d,%d)", tab_x, tab_y);
+    tab(0, 10, 10);
+    CHECK(tab_x == tv(10, 1280) && tab_y == tv(10, 1600), "window 1 at 10,10 -> desktop 10,10");
+    /* sizes that differ, an offset and a gap: the desktop runs from 0,0 to the farthest edges */
+    CHECK(create(62, 2, 3000, 1000) == OK, "a 3000x1000 framebuffer");
+    CHECK(scanout(0, 62, 0, 100, 1024, 768) == OK && scanout(1, 62, 1500, 0, 1280, 800) == OK, "offset and gap");
+    tab(1, 0, 0);
+    CHECK(tab_x == tv(1500, 2780) && tab_y == 0, "window 2's corner -> desktop 1500,0 of 2780x868 (%d)", tab_x);
+    tab(0, 0, 0);
+    CHECK(tab_x == 0 && tab_y == tv(100, 868), "window 1's corner -> desktop 0,100 (%d)", tab_y);
+    /* mirrored (the console's clones): both windows are the same place */
+    CHECK(scanout(0, 62, 0, 0, 1024, 768) == OK && scanout(1, 62, 0, 0, 1024, 768) == OK, "mirrored");
+    tab(1, 512, 384);
+    int mx = tab_x, my = tab_y;
+    tab(0, 512, 384);
+    CHECK(tab_x == mx && tab_y == my && tab_x == tv(512, 1024), "mirrored: the same desktop point from both windows");
+    /* a buffer per monitor (Wayland): the arrangement is not known, side by side in number order */
+    CHECK(create(63, 2, 1280, 800) == OK && create(64, 2, 1280, 800) == OK, "two buffers");
+    CHECK(scanout(0, 63, 0, 0, 1280, 800) == OK && scanout(1, 64, 0, 0, 1280, 800) == OK, "one per monitor");
+    tab(1, 0, 0);
+    CHECK(tab_x == tv(1280, 2560) && tab_y == 0, "buffer per monitor: window 2 right of window 1 (%d)", tab_x);
+    /* monitor 1 black (no scanout) and monitor 2 on the framebuffer: side by side too */
+    CHECK(scanout(0, 0, 0, 0, 0, 0) == OK && scanout(1, 62, 1500, 0, 1280, 800) == OK, "monitor 1 off");
+    tab(1, 0, 0);
+    CHECK(tab_x == tv(1280, 2560), "monitor 1 black: side by side (%d)", tab_x);
+    /* hostile rectangles: refused at SET_SCANOUT, the layout unchanged */
+    CHECK(scanout(0, 62, 0, 0, 1024, 768) == OK, "monitor 1 on 62 again");
+    CHECK(scanout(1, 62, 2000, 0, 1280, 800) == E_PARAM && scanout(1, 62, 0xFFFFFF00u, 0, 0x200, 800) == E_PARAM &&
+          scanout(1, 62, 0, 0xFFFFFFFFu, 1280, 2) == E_PARAM && scanout(1, 62, 0, 0, 0, 800) == E_PARAM, "rectangles past 62 refused");
+    tab(1, 0, 0);
+    CHECK(tab_x == tv(1500, 2780), "the layout as before the refused ones (%d)", tab_x);
+    /* a rectangle that no longer fits (as if the resource changed under it): never used */
+    vgpu.so[1].x = 0x7FFFFFF0u;
+    tab(1, 0, 0);
+    CHECK(tab_x == tv(1024, 1024 + 1280) && tab_y == 0, "a rectangle past its resource: side by side (%d)", tab_x);
+    vgpu.so[1].x = 1500;
+    /* the shared buffer goes: both black, side by side */
+    unref(62);
+    tab(1, 0, 0);
+    CHECK(tab_x >= 0, "after the unref: still a mapping (%d)", tab_x);
+    unref(61); unref(63); unref(64);
+    g_monitors = 1;
+    CHECK(drv_setup(), "back to one monitor");
+}
+
 int main(void)
 {
 #ifdef VGPU_RACE
@@ -1830,6 +1923,7 @@ int main(void)
     fprintf(stderr, "-- chain\n");   test_bad_chain();
     fprintf(stderr, "-- resize\n");  test_resize();
     fprintf(stderr, "-- monitors\n"); test_monitors();
+    fprintf(stderr, "-- layout\n");  test_monitor_layout();
     fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
     fprintf(stderr, "-- async\n");   test_async();

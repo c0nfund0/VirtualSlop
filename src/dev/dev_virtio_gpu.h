@@ -71,7 +71,9 @@
  * held switch; the one cursor is drawn on the scanout the guest put it on
  * (UPDATE/MOVE_CURSOR's scanout id), or under the host's pointer on the
  * window it is over. The tablet spans all monitors: dev_display.h's
- * layout. A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
+ * layout, the guest's own arrangement when every monitor shows one shared
+ * framebuffer (X11, the console: SET_SCANOUT's rectangles), else side by
+ * side in number order (vgpu_layout()). A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
  * transport's saved configuration, so a snapshot from before (or of one
  * monitor) loads as one monitor until the driver resets the device.
  *

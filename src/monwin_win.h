@@ -18,8 +18,9 @@
  *    and the guest gives it to whichever of its windows has focus;
  *  - the pointer: while the guest reads the tablet (-usb or virtio-input),
  *    the position goes to it in the coordinates of the whole desktop - the
- *    monitors side by side, left to right, as GET_DISPLAY_INFO reports
- *    them (display_head_tablet()) - and the guest's cursor is drawn under
+ *    guest's own arrangement when it shows every monitor from one
+ *    framebuffer (X11), else side by side in number order (vgpu_layout(),
+ *    display_head_tablet()) - and the guest's cursor is drawn under
  *    the host's (vgpu_host_pointer_head()). Without the tablet a monitor
  *    window takes no mouse input (the PS/2 mouse is relative: it has no
  *    monitors; capture it in the main window);
