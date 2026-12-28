@@ -2443,7 +2443,8 @@ static int whp_vmbus_post(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_
         fails++;
         vlog(LOG_NOTE, "vmbus: WHvPostVirtualProcessorSynicMessage(CPU %u, SINT %u) failed (0x%08lX%s)",
              (unsigned)vp, (unsigned)sint, (unsigned long)hr,
-             (unsigned long)hr == 0xC0350018ul ? ": HV_STATUS_INVALID_SYNIC_STATE, the SINT or the message page not on yet" : "");
+             (unsigned long)hr == 0xC0350018ul ? ": HV_STATUS_INVALID_SYNIC_STATE, the SINT or the message page not on yet" :
+             (unsigned long)hr == 0xC0350019ul ? ": HV_STATUS_OBJECT_IN_USE, the guest's message slot still full; retried" : "");
     }
     if (!dumped) { dumped = 1; whp_synic_dump(vp, sint); }
     return 1;
@@ -3998,6 +3999,10 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         paste_step();
         att_step();   /* -attach: the screen for a viewer */
         if (!n && !(n2 % 100)) svc_log_check();
+        /* VSLOP_DEBUG=gpup: the VMBus poll every 10 ms from here too, not
+         * only from CPU 0's loop (test39: a guest that stays in WHvRun-
+         * VirtualProcessor would leave queued messages and unread rings) */
+        if (!n && !parked && vmbus_wanted()) { LOCK(); vmbus_poll(); UNLOCK(); }   /* returns at once while the bus is off */
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step(parked);
         vpstat_step();

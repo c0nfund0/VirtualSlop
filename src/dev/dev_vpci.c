@@ -64,6 +64,9 @@ static struct {
     int msi_raised;                   /* the one test MSI after the interface version write */
     uint64_t n, replies;
     uint32_t logged;
+    uint64_t last_cfg, last_msg;      /* host_ns() of the last config window access, the last message */
+    int stall_told;                   /* the 2 s line for this last_cfg logged */
+    uint32_t stall_lines;
 } vp = { .mmio_h = -1 };
 
 static int show(void)
@@ -181,6 +184,8 @@ static uint64_t win_rd_(uint64_t a, int sz)
 static uint64_t win_rd(void *ctx, uint64_t a, int sz)
 {
     (void)ctx;
+    vp.last_cfg = host_ns();
+    vp.stall_told = 0;
     uint64_t v = win_rd_(a, sz);
     uint64_t off = a - vp.win;
     if (off >= CFG_PAGE + 0xC0 && off < CFG_PAGE + 0x100) {   /* the DXGK fields: logged apart from the cap */
@@ -198,6 +203,8 @@ static uint64_t win_rd(void *ctx, uint64_t a, int sz)
 static void win_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 {
     (void)ctx;
+    vp.last_cfg = host_ns();
+    vp.stall_told = 0;
     uint64_t off = a - vp.win;
     if (++vp.cfg_writes <= CFG_LOG)
         VLOG("vpci: config window write +0x%llX (%d bytes) = 0x%llX%s", (unsigned long long)off, sz, (unsigned long long)v,
@@ -364,6 +371,7 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
 {
     (void)ch; (void)ctx;
     vp.n++;
+    vp.last_msg = host_ns();
     if (p->type != VMB_PKT_INBAND) { VLOG("vpci: packet type %u (%u bytes): ignored", (unsigned)p->type, (unsigned)p->len); return; }
     if (p->len < 4) { VLOG("vpci: packet of %u bytes: dropped", (unsigned)p->len); return; }
     const uint8_t *d = p->data;
@@ -425,21 +433,14 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         complete(p, r, sizeof r);
         break;
     }
-    case M_QUERY_RESOURCE_RESOURCES: {
-        /* GET_RESOURCES (test38: asked three times): u32 type, slot, 24 reserved.
-         * The answer, as OpenVMM's server gives it: status, then the partial
-         * resource list - u16 version 1, u16 revision 1, u32 count 6, six
-         * 20-byte descriptors for the BARs (type 0, none here) */
-        uint8_t r[4 + 8 + 6 * 20];
-        memset(r, 0, sizeof r);
-        uint32_t st = child && slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE;
-        put32(r, st);
-        uint32_t n = 4;
-        if (st == ST_SUCCESS) { put16(r + 4, 1); put16(r + 6, 1); put32(r + 8, 6); n = sizeof r; }
-        VLOG("vpci: slot %u current resources: %s", (unsigned)slot, st == ST_SUCCESS ? "six empty BAR descriptors" : "no such function");
-        complete(p, r, n);
+    case M_QUERY_RESOURCE_RESOURCES:
+        /* GET_RESOURCES: refused. test38 refused it and Windows went on to
+         * RESOURCES_ASSIGNED3; test39 answered it with OpenVMM's partial
+         * resource list (status, version 1, revision 1, count 6, six 20-byte
+         * descriptors) and Windows stopped with bug check 0x50 right after */
+        VLOG("vpci: slot %u current resources: refused (not supported)", (unsigned)slot);
+        status(p, ST_NOT_SUPPORTED);
         break;
-    }
     case M_RESOURCES_ASSIGNED: case M_RESOURCES_ASSIGNED2: case M_RESOURCES_ASSIGNED3:
         resources_assigned(p, k, slot, child);
         break;
@@ -520,6 +521,24 @@ static void on_closed(VmbusChan *ch, void *ctx)
          (unsigned long long)vp.n, (unsigned long long)vp.replies);
 }
 
+/* test39's first run hung after the capability walk with nothing more
+ * logged: 2 s after the last config window access with no message since,
+ * the channel's ring indices (did the guest write a message vslop never
+ * read, or write nothing?). Once per such quiet spell, 20 times at most. */
+static void stall_check(VmbusChan *ch, uint64_t now)
+{
+    if (!vp.last_cfg || vp.stall_told || vp.last_msg > vp.last_cfg || now - vp.last_cfg < 2000000000u) return;
+    vp.stall_told = 1;
+    if (vp.stall_lines >= 20) return;
+    vp.stall_lines++;
+    vmbus_log_rings(ch, "no message for 2 s after the last config window access");
+}
+static void on_tick(VmbusChan *ch, void *ctx, uint64_t now)
+{
+    (void)ctx;
+    stall_check(ch, now);
+}
+
 void vpci_attach(const uint8_t vgpu_inst[16])
 {
     int h = vp.mmio_h;
@@ -539,7 +558,7 @@ void vpci_attach(const uint8_t vgpu_inst[16])
     memcpy(d.type_guid, type, 16);
     memcpy(d.inst_guid, inst, 16);
     d.mmio_mb = 0;   /* no BARs */
-    d.opened = on_opened; d.packet = on_packet; d.closed = on_closed;
+    d.opened = on_opened; d.packet = on_packet; d.closed = on_closed; d.tick = on_tick;
     vp.ch = vmbus_add(&d);
     if (!vp.ch) vlog(LOG_WARN, "vpci: no room on the VMBus for the PCI bus channel");
     else vlog(LOG_NOTE, "vpci: offering a VMBus PCI bus with %04X:%04X (GPU-PV render function), "
@@ -547,5 +566,6 @@ void vpci_attach(const uint8_t vgpu_inst[16])
 }
 
 uint64_t vpci_count(void) { return vp.n; }
+unsigned vpci_stall_lines(uint64_t now) { if (vp.ch) stall_check(vp.ch, now); return vp.stall_lines; }
 uint64_t vpci_replies(void) { return vp.replies; }
 uint64_t vpci_window(void) { return vp.win; }

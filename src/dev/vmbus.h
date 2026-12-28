@@ -84,6 +84,8 @@ typedef struct {
     void (*opened)(VmbusChan *ch, void *ctx);
     void (*packet)(VmbusChan *ch, void *ctx, const VmbusPkt *pkt);
     void (*closed)(VmbusChan *ch, void *ctx);
+    /* Optional: at the poll's look (every 10 ms) while open; now = host_ns() */
+    void (*tick)(VmbusChan *ch, void *ctx, uint64_t now);
     void *ctx;
 } VmbusDev;
 
@@ -97,6 +99,9 @@ uint32_t vmbus_relid(const VmbusChan *ch);
 /* Signal the guest for the channel now if its interrupts are on (after a
  * packet it did not ask for): 1 = signalled. */
 int vmbus_kick(VmbusChan *ch);
+/* One log line: the channel's ring indices as the guest's ring headers hold
+ * them (and vslop's own), after a device's reason (numbers only). */
+void vmbus_log_rings(const VmbusChan *ch, const char *why);
 
 /* The platform: does any device want the bus (decided at start-up)? Then,
  * at each partition set-up, the delivery calls, or NULL (bus off). */
@@ -118,7 +123,9 @@ uint16_t vmbus_post_message(uint32_t vp, const uint8_t *in, uint32_t n);
 uint16_t vmbus_hc_signal_event(uint32_t vp, uint64_t input);
 
 /* machine_devs[]: reset (connection, GPADLs and channels gone) and poll
- * (queued messages, packets over the last signal's budget). */
+ * (queued messages, packets over the last signal's budget). The platform
+ * also calls the poll from a host thread every 10 ms (device lock held), so
+ * it runs while every guest CPU stays in the guest. */
 void vmbus_reset(void);
 void vmbus_poll(void);
 

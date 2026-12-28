@@ -35,6 +35,8 @@ void vpci_attach(const uint8_t vgpu_inst[16]);
 void vpci_eject(void);
 /* Tests: messages seen, completions sent; the configuration window's
  * base while the bus is in D0 (else 0). */
+/* Tests: run the 2 s quiet check at time now; the lines it has logged. */
+unsigned vpci_stall_lines(uint64_t now);
 uint64_t vpci_count(void);
 uint64_t vpci_replies(void);
 uint64_t vpci_window(void);

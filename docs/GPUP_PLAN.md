@@ -546,6 +546,24 @@ version write (does vrd wait for an interrupt?). Optional:
 flag 1 (enumerate as a device interface instead of a PnP device), in
 case vrd finds its channel through an interface rather than a devnode.
 
+### test39: a hang, then bug check 0x50
+
+test39 (1a1364c), first run: Windows hung after the capability walk;
+the log stopped with no further VMBus or vPCI line (a guest that stays in
+WHvRunVirtualProcessor never let CPU 0 reach the VMBus poll). Second run:
+bug check 0x50 (PAGE_FAULT_IN_NONPAGED_AREA) right after the 132-byte
+answer to QUERY_RESOURCE_RESOURCES, so Windows does not read OpenVMM's
+layout the way vslop sent it.
+
+Changes for test40: QUERY_RESOURCE_RESOURCES refused again
+(STATUS_NOT_SUPPORTED, as in test38); the VMBus poll also runs every
+10 ms from the host timer thread; a line at most once a second per
+channel while guest data sits unread (found by the look with no signal,
+or left after a drain), with both rings' indices; the vPCI channel's ring
+indices 2 s after the last configuration access when no message came;
+HV status 0x19 named (HV_STATUS_OBJECT_IN_USE: the guest's message slot
+still full, retried).
+
 ## Open unknowns after phase 1b
 
 - **U1** (answered): Windows binds neither DXGK channel as a VMBus device.

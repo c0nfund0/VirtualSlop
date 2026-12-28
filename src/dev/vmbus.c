@@ -52,6 +52,7 @@ static const uint32_t VERSIONS[] = { 0x60000u, 0x50003u, 0x50002u, 0x50001u, 0x5
 #define GPADL_PFNS_TOTAL  262144u       /* pages in all of them */
 #define PFN_LIMIT         (1ull << 40)  /* guest-physical page numbers below 2^52 bytes */
 #define RING_PAGES_MAX    2048u         /* data pages in one ring (8 MB) */
+#define UNREAD_LINES_MAX  300u          /* "unread guest data" lines in all */
 #define KICK_PKTS         64u           /* packets read per signal or poll ... */
 #define KICK_BYTES        (1u << 20)    /* ... or bytes */
 #define MSGQ_MAX          64
@@ -96,6 +97,7 @@ struct VmbusChan {
     int kick_wait;             /* a packet was written without a signal: the poll's look may signal */
     int watch_read;            /* after an unasked-for packet: the poll logs when the guest has read it all */
     unsigned kicks;            /* such signals since open (bounded) */
+    uint64_t unread_at;        /* host_ns(): the next "unread guest data" line may come then */
     uint8_t *buf;              /* one packet, VMB_PKT_MAX (while open) */
 };
 
@@ -115,6 +117,7 @@ static struct {
     uint64_t next_look;        /* host_ns(): the poll's next look at the open rings */
     int told_polled, told_fired;
     int told_post, told_signal;
+    uint32_t unread_lines;
 } vb;
 
 /* ------------------------------------------------------------ helpers */
@@ -518,6 +521,7 @@ static void on_open(const uint8_t *m)
     c->more = 0;
     c->kick_wait = 0;
     c->kicks = 0;
+    c->unread_at = 0;
     c->watch_read = 0;
     c->state = CH_OPEN;
     /* the guest signals the channel with HvSignalEvent on its connection id;
@@ -805,6 +809,15 @@ static int ring_has_data(const VmbusChan *c)
     return c->state == CH_OPEN && ring_ld(&c->in, RB_WRITE, &w) && w != c->in.idx;
 }
 
+/* At most once a second per channel: the guest has written what vslop has not read. */
+static void unread_note(VmbusChan *c, uint64_t now, const char *why)
+{
+    if (now < c->unread_at || vb.unread_lines >= UNREAD_LINES_MAX) return;
+    c->unread_at = now + 1000000000u;
+    vb.unread_lines++;
+    vmbus_log_rings(c, why);
+}
+
 void vmbus_poll(void)
 {
     if (!vb.ops) return;
@@ -821,8 +834,10 @@ void vmbus_poll(void)
                 vlog(LOG_NOTE, "vmbus: channel %u (%s): first guest signal through the notification port", (unsigned)c->relid, c->dev.name);
             }
             c->more = 1;
-        } else if (look && !c->more && ring_has_data(c)) {
+        }
+        if (!c->more && look && ring_has_data(c)) {
             vb.polled_finds++;
+            unread_note(c, now, "unread guest data found by the poll's look, no signal for it");
             if (!vb.told_polled) {
                 vb.told_polled = 1;
                 vlog(LOG_NOTE, "vmbus: channel %u (%s): data found by polling the ring, not by a signal "
@@ -831,6 +846,9 @@ void vmbus_poll(void)
             c->more = 1;
         }
         if (c->more) chan_drain(c, KICK_PKTS, KICK_BYTES);
+        if (look && ring_has_data(c)) unread_note(c, now, c->more ? "guest data left over the poll's budget" : "guest data still unread after the drain");
+        if (look && c->state == CH_OPEN && c->dev.tick) c->dev.tick(c, c->dev.ctx, now);
+        if (c->state != CH_OPEN) continue;
         /* host -> guest: written without a signal, still unread at the 10 ms look, interrupts
          * on: signal (a guest that does not look again after unmasking would wait forever) */
         uint32_t rg;
@@ -853,6 +871,20 @@ void vmbus_poll(void)
         }
     }
     q_flush();
+}
+
+void vmbus_log_rings(const VmbusChan *c, const char *why)
+{
+    if (!c || (c->state != CH_OPEN && c->state != CH_BROKEN)) return;
+    uint32_t iw = 0, ir = 0, im = 0, ip = 0, ow = 0, orr = 0, om = 0;
+    int ok = ring_ld(&c->in, RB_WRITE, &iw) && ring_ld(&c->in, RB_READ, &ir) && ring_ld(&c->in, RB_MASK, &im) &&
+             ring_ld(&c->in, RB_PENDING, &ip) && ring_ld(&c->out, RB_WRITE, &ow) && ring_ld(&c->out, RB_READ, &orr) &&
+             ring_ld(&c->out, RB_MASK, &om);
+    if (!ok) { vlog(LOG_NOTE, "vmbus: channel %u (%s): %s; its ring headers are not RAM", (unsigned)c->relid, c->dev.name, why); return; }
+    vlog(LOG_NOTE, "vmbus: channel %u (%s): %s; guest -> host ring: write %u, read %u (vslop's %u), mask %u, "
+         "pending send %u, size %u; host -> guest ring: write %u (vslop's %u), read %u, mask %u",
+         (unsigned)c->relid, c->dev.name, why, (unsigned)iw, (unsigned)ir, (unsigned)c->in.idx, (unsigned)im, (unsigned)ip,
+         (unsigned)c->in.size, (unsigned)ow, (unsigned)c->out.idx, (unsigned)orr, (unsigned)om);
 }
 
 void vmbus_forget(void)

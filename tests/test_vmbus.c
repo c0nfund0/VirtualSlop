@@ -816,15 +816,26 @@ static void test_vpci(void)
     CHECK(cfg_r(win, 0, 4) == 0xFFFFFFFFu && mmio_read(win, 4) == 0x21, "another slot: all ones");
     mmio_write(win, 4, 0);
     CHECK(mmio_read(win + 1, 4) == 0, "the select page elsewhere reads 0");
+    {   /* test39's hang: 2 s after the last config access with no message, the ring indices once */
+        uint64_t t = host_ns();
+        unsigned s0 = vpci_stall_lines(t);
+        CHECK(vpci_stall_lines(t + 1000000000u) == s0, "quiet 1 s after a config access: nothing logged");
+        CHECK(vpci_stall_lines(t + 2100000000u) == s0 + 1 && vpci_stall_lines(t + 5000000000u) == s0 + 1,
+              "quiet 2 s: the ring indices logged once");
+        (void)cfg_r(win, 0, 4);
+        CHECK(vpci_stall_lines(host_ns() + 2100000000u) == s0 + 2, "another config access, quiet again: once more");
+        CHECK(vp_status(VP(0x05), 0, 0, 8) == 0 && vpci_stall_lines(host_ns() + 9000000000u) == s0 + 2,
+              "a message after the last config access: nothing logged");
+    }
 
     CHECK(vp_status(VP(0x05), 0, 0, 8) == 0, "resource requirements, slot 0");
     {   /* GET_RESOURCES (QUERY_RESOURCE_RESOURCES), 32 bytes as Windows sends it */
         uint8_t q[32] = { 0 };
         p32(q, VP(0x06));
-        CHECK(vp_call(q, 32, 1, r, sizeof r, &rl) == 1 && le32(r) == 0 && rl == 136 && (r[4] | r[5] << 8) == 1 &&
-              (r[6] | r[7] << 8) == 1 && le32(r + 8) == 6 && r[12] == 0, "current resources: version 1, revision 1, six empty BARs");
+        CHECK(vp_call(q, 32, 1, r, sizeof r, &rl) == 1 && le32(r) == 0xC00000BBu && rl == 8,
+              "current resources: refused (test39: Windows bug check 0x50 after the full answer)");
         p32(q + 4, 1);
-        CHECK(vp_call(q, 32, 1, r, sizeof r, &rl) == 1 && le32(r) == 0xC000000Eu && rl == 8, "current resources, slot 1: no such function");
+        CHECK(vp_call(q, 32, 1, r, sizeof r, &rl) == 1 && le32(r) == 0xC00000BBu && rl == 8, "current resources, slot 1: refused");
     }
     CHECK(vp_status(VP(0x05), 1, 0, 8) == 0xC000000Eu, "resource requirements, slot 1: no such function");
     memset(m, 0, sizeof m); p32(m, VP(0x16)); p32(m + 128, 1);
