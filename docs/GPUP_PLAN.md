@@ -118,11 +118,17 @@ device does real work. Until then the refusal costs nothing.
 
 ## The VMBus core (src/dev/vmbus.c)
 
-Versions accepted: 5.3, 5.2, 5.1, 5.0, 4.1, 4.0 and 3.0 (Windows 8.1).
+Versions accepted: 6.0, 5.3, 5.2, 5.1, 5.0, 4.1, 4.0 and 3.0 (Windows 8.1).
 The guest asks for its newest first and steps down on a "not supported"
-reply. Windows 10 and 11 start at 5.x. From 5.0 on, vslop answers with
-message connection id 4 and posts to the SINT and CPU the guest named
-(`msg_sint`, `target_vcpu`). Older versions use SINT 2 and connection id 1.
+reply. Windows 11 starts at 6.0 (test30). From 5.0 on, vslop answers with
+message connection id 4 (before 5.0 the reply's word holds the version).
+From 6.0 on the reply carries one more word, the features granted: none
+yet (the guest asks for them in INITIATE_CONTACT's feature flags).
+Messages go to the CPU the guest named (`target_vcpu`) and to SINT 2. As
+Hyper-V does (OpenVMM's vmbus_server, read 2026-12-28), the guest's SINT
+and VTL fields count only in the 56-byte INITIATE_CONTACT that carries a
+client id: Windows 11 sends 40 bytes with SINT 0, and SINT 0 is not
+enabled (test30: HV_STATUS_INVALID_SYNIC_STATE on every post).
 Every accepted version signals a channel with HvSignalEvent on its own
 connection id, and host -> guest with the channel's event flag in the
 SIEFP page. Older versions (Windows 7 and Server 2008) use the interrupt
@@ -267,9 +273,15 @@ Needs: `build\vslop.exe` from this branch, a Windows 11 VM in vslop-manager
    - `vslop: vmbus: hypercall 0x5C (HvPostMessage) from CPU n` and later
      `vslop: vmbus: hypercall 0x5D (HvSignalEvent) from CPU n` (the first
      one of each code);
-   - `vslop: vmbus: <- INITIATE_CONTACT version X.Y, CPU n, SINT 2 (n bytes)`, then
-     `vslop: vmbus: -> VERSION_RESPONSE X.Y: supported` (maybe several,
-     stepping down);
+   - maybe once: `vslop: vmbus: extended hypercall 0x8001 (HvExtCallQueryCapabilities) from CPU n: not offered, answered HV_STATUS_INVALID_HYPERCALL_CODE`;
+   - `vslop: vmbus: <- INITIATE_CONTACT version 6.0, CPU n, SINT field 0, VTL field 0, feature flags 0x... (40 bytes): messages on SINT 2`, then
+     `vslop: vmbus: -> VERSION_RESPONSE 6.0: supported, message connection 4`;
+   - if a message cannot be posted: at most three
+     `vslop: vmbus: VERSION_RESPONSE to CPU n SINT 2 not delivered (try k): retried from the poll`
+     lines, with the first failure's HRESULT
+     (`WHvPostVirtualProcessorSynicMessage(CPU n, SINT 2) failed (0x...)`),
+     one `vslop: vmbus: CPU n SynIC: SCONTROL 0x... (on|off), SIMP 0x... (on|off), SINT2 0x... (masked|unmasked), ...`
+     line, and `... delivered after k tries` once it gets through;
    - `vslop: vmbus: <- REQUESTOFFERS`, two `-> OFFERCHANNEL relid ...`
      lines, `-> ALLOFFERS_DELIVERED`;
    - for each channel Windows binds: `<- GPADL_HEADER ...`,
