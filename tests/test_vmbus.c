@@ -296,7 +296,7 @@ static void test_offers(void)
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
           "offer of the vGPU channel");
     memcpy(offered_vgpu_inst, p + 24, 16);
-    CHECK((p[56] | p[57] << 8) == 0, "channel flags 0 by default (VSLOP_DEBUG=gpupiface: 1)");
+    CHECK((p[56] | p[57] << 8) == 1, "channel flag 1 by default, a device interface (VSLOP_DEBUG=gpupdevnode: 0)");
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 3 && p[8] == 0x1d && p[9] == 0xf6 && p[15] == 0x44 &&
           (p[58] | p[59] << 8) == 0 && le32(p + 192) == 0x10003, "offer of the VMBus PCI bus {44c4f61d-...}");
     CHECK(next_msg(NULL) == 4, "ALLOFFERS_DELIVERED");
@@ -897,6 +897,76 @@ static void test_vpci(void)
 
 /* test33: the guest's HvSignalEvent never reached vslop. A watched
  * connection (notification port) and the poll's look at the ring. */
+/* Phase 1c: the vGPU channel's adapter commands, as Windows' vrd sent them in test40. */
+static uint32_t dxg_vgpu(uint8_t *b, uint32_t cmd, const void *args, uint32_t alen)
+{
+    memset(b, 0, 16 + 24 + alen);
+    p32(b, 16);
+    p64(b + 8, 0x4C6F6F735D5B0A1Cull);
+    p64(b + 16, 1);                     /* command id */
+    p32(b + 16 + 16, cmd);
+    if (alen) memcpy(b + 16 + 24, args, alen);
+    return 16 + 24 + alen;
+}
+static int vg_call(uint8_t *b, uint32_t n, uint64_t tid, uint8_t *r, uint32_t rmax, uint32_t *rl)
+{
+    uint16_t type; uint64_t t; uint32_t dl = 0;
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, tid, b, n);
+    vmbus_hc_signal_event(0, 0x10002u);
+    int got = 0;
+    while (g_recv(&h2g, &type, &t, r, rmax, &dl)) if (type == VMB_PKT_COMP && t == tid) { got = 1; *rl = dl; }
+    return got;
+}
+static void test_vgpu(void)
+{
+    static uint8_t b[256], r[1024];
+    uint32_t rl = 0;
+    initiate(0x60000, 0, 0);
+    msg_type(3);
+    drain_inbox();
+    ring_gpadl(2, 0xE1);
+    CHECK(created(0xE1) == 0, "vGPU ring GPADL");
+    open_ch(2, 2, 0xE1, 0, 4);
+    CHECK(open_result(2) == 0, "vGPU channel open");
+    uint8_t oa[16] = { 0 };
+    p32(oa, 0x2C); p32(oa + 4, 16); p64(oa + 8, 0x0000000100000002ull);
+    uint32_t n = dxg_vgpu(b, 14, oa, 16);
+    CHECK(n == 56 && vg_call(b, n, 0x71, r, sizeof r, &rl) && rl == 16 && le32(r) == 0x40000040u && le32(r + 4) == 0 &&
+          le32(r + 8) == 40 && le32(r + 12) == 16, "OPENADAPTER (56 bytes, version 44): host handle, success, version 40, 16");
+    n = dxg_vgpu(b, 36, NULL, 0);
+    CHECK(vg_call(b, n, 0x72, r, sizeof r, &rl) && rl == 712 && le32(r) == 0 && le32(r + 16) == 0x5D5B0A1Du && r[24] == 'v' &&
+          le32(r + 704) == 0x5D5B0A1Cu, "GETINTERNALADAPTERINFO: 712 bytes, LUIDs, a description");
+    uint8_t qa[8] = { 0 };
+    p32(qa, 1); p32(qa + 4, 100);
+    n = dxg_vgpu(b, 2, qa, 8);
+    CHECK(vg_call(b, n, 0x73, r, sizeof r, &rl) && rl == 104 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO: not supported, status and 100 bytes");
+    p32(qa + 4, 0xFFFFFFFFu);
+    n = dxg_vgpu(b, 2, qa, 8);
+    CHECK(vg_call(b, n, 0x74, r, sizeof r, &rl) && rl == 64 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO asking 4 GB: the short refusal");
+    p32(qa + 4, 0);
+    n = dxg_vgpu(b, 2, qa, 8);
+    CHECK(vg_call(b, n, 0x75, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO for 0 bytes: the status alone");
+    uint8_t le[32] = { 0 };
+    p32(le + 4, 2); p32(le + 8, 0xC0000001u);
+    n = dxg_vgpu(b, 65, le, 32);
+    g_send(&g2h, VMB_PKT_INBAND, 0, 0x76, b, n);
+    vmbus_hc_signal_event(0, 0x10002u);
+    uint16_t type; uint64_t t; uint32_t dl;
+    CHECK(!g_recv(&h2g, &type, &t, r, sizeof r, &dl), "LOGEVENT: logged, nothing sent");
+    n = dxg_vgpu(b, 30, NULL, 0);
+    CHECK(vg_call(b, n, 0x77, r, sizeof r, &rl) && rl == 8 && le32(r) == 0, "ADAPTERSTOP: success");
+    uint8_t ca[8] = { 0 };
+    p32(ca, 0x40000040u);
+    n = dxg_vgpu(b, 15, ca, 8);
+    CHECK(vg_call(b, n, 0x78, r, sizeof r, &rl) && rl == 8 && le32(r) == 0, "CLOSEADAPTER: success");
+    uint8_t cd[16] = { 0 };
+    n = dxg_vgpu(b, 0, cd, 16);
+    CHECK(vg_call(b, n, 0x79, r, sizeof r, &rl) && rl == 64 && le32(r) == 0, "CREATEDEVICE: a null handle");
+    relid_msg(7, 2, 0, 12);
+    vmbus_reset();
+    drain_inbox();
+}
+
 static void test_signal_paths(void)
 {
     uint8_t b[64];
@@ -959,6 +1029,7 @@ int main(void)
     test_teardown_modify_unload();
     test_acpi_snapshot();
     test_vpci();
+    test_vgpu();
     test_signal_paths();
     vmbus_forget();
     fprintf(stderr, "%d checks, %d failed\n", checks, fails);

@@ -212,10 +212,17 @@ VM_PKT_COMP with the same transaction id and 64 bytes:
 - SETIOSPACEREGION: STATUS_SUCCESS (the range is logged and kept for
   later);
 - commands whose result starts with a handle (CREATEPROCESS, CREATEDEVICE,
-  CREATECONTEXTVIRTUAL, CREATEPAGINGQUEUE, QUERYADAPTERINFO, ESCAPE,
-  GETINTERNALADAPTERINFO): all zeros, a null handle;
+  CREATECONTEXTVIRTUAL, CREATEPAGINGQUEUE, ESCAPE): all zeros, a null
+  handle;
 - everything else: STATUS_NOT_SUPPORTED (0xC00000BB), then zeros.
-Async messages and completions from the guest get no answer.
+Async messages and completions from the guest get no answer. Phase 1c
+(below) answers the adapter commands of the vGPU channel in their own
+layout.
+
+The DXGK offers carry channel flag 1 (enumerate as a device interface):
+with it, test40, vrd opened the vGPU channel. `VSLOP_DEBUG=gpup,gpupdevnode`
+offers them with flags 0 (a PnP device each, test31-test39);
+`VSLOP_DEBUG=gpup,gpupnoglobal` leaves the global channel out.
 
 ## Phase 1b: the VMBus PCI bus (src/dev/dev_vpci.c)
 
@@ -542,7 +549,7 @@ Changes for test39: QUERY_RESOURCE_RESOURCES answered as OpenVMM does
 descriptors); DXGK-area reads (0xC0..0xFF) logged apart, the general cap
 at 1024; MSI enable/disable logged; one MSI raised after the interface
 version write (does vrd wait for an interrupt?). Optional:
-`VSLOP_DEBUG=gpup,gpupiface` offers the two DXGK channels with channel
+`VSLOP_DEBUG=gpup,gpupiface` (test40; the default since test41) offers the two DXGK channels with channel
 flag 1 (enumerate as a device interface instead of a PnP device), in
 case vrd finds its channel through an interface rather than a devnode.
 
@@ -563,6 +570,74 @@ or left after a drain), with both rings' indices; the vPCI channel's ring
 indices 2 s after the last configuration access when no message came;
 HV status 0x19 named (HV_STATUS_OBJECT_IN_USE: the guest's message slot
 still full, retried).
+
+### test40: vrd speaks DXGK
+
+test40 (8bc536b) with `VSLOP_DEBUG=gpup,gpupiface` (channel flag 1 on the
+DXGK offers): vrd made a GPADL of 514 pages (2 MB rings) for relid 2 and
+opened the vGPU channel. Its messages, all with the extension header
+(vGPU LUID 4C6F6F73:5D5B0A1C, from the PCI function's configuration
+space):
+
+1. OPENADAPTER (14), 56 bytes, completion asked: interface version 0x2C
+   (44), then the last compatible version and the guest adapter LUID.
+   Answered STATUS_NOT_SUPPORTED (64 bytes; read as the result, that put
+   0xC00000BB in the host adapter handle and zeros in the versions).
+2. OPENADAPTER again (id 2), the same answer.
+3. LOGEVENT (65), 72 bytes, no completion: words 0, 2, 0xC0000001
+   (STATUS_UNSUCCESSFUL), zeros.
+4. ADAPTERSTOP (30), 40 bytes, completion asked: STATUS_NOT_SUPPORTED.
+5. CLOSECHANNEL, GPADL teardown; vPCI MSI off, D3, resources released;
+   problem 43.
+
+The global channel (relid 1) was never opened, and its devnode still
+showed FAILED_INSTALL with flag 1. Linux's dxgkrnl opens the global
+channel itself (process, IoSpace, sync objects across adapters); a
+Windows guest's vrd went straight to the vGPU channel the PCI function
+names. Whether Windows wants the global channel at all is open: test41
+can compare `gpupnoglobal`.
+
+## Phase 1c: the adapter commands (test41)
+
+Still logging only, no D3DKMT and no host GPU. On the vGPU channel the
+result layouts are Linux dxgvmbus.h's `*_return` structures (facts only):
+
+- OPENADAPTER: 16 bytes - host adapter handle 0x40000040 (made up),
+  STATUS_SUCCESS, interface version min(guest's, 40), last compatible 16.
+  The request's versions and guest adapter LUID are logged.
+- GETINTERNALADAPTERINFO: its full result, 712 bytes (704 below interface
+  version 40), no status: device types, driver store copy mode, DDI
+  version and flags all 0; host adapter LUID 4C6F6F73:5D5B0A1D (made up);
+  description "vslop GPU-PV (phase 1c)" in UTF-16; instance id empty; host
+  vGPU LUID = the vGPU's.
+- QUERYADAPTERINFO: query type and private data size logged; answered
+  STATUS_NOT_SUPPORTED followed by as many zero bytes as the guest's
+  private data size (at most 64 KB; larger gets the 64-byte refusal).
+- CLOSEADAPTER, ADAPTERSTOP: STATUS_SUCCESS.
+- ISFEATUREENABLED: the feature id logged; STATUS_NOT_SUPPORTED, 64 bytes.
+- LOGEVENT: no layout in dxgvmbus.h; its first eight words are logged,
+  words that look like an NTSTATUS error named.
+- the rest as in phase 1, and every packet's first 96 bytes in hex.
+
+A completion shorter than the result makes Linux's dxgkrnl fail the call
+(-EOVERFLOW) and a longer one is cut; the sizes above are exact, so a
+wrong guess should fail the call, not overrun a buffer.
+
+## Phase 2: the sequence to serve
+
+The message sequence a Windows guest's vrd sends, as far as the tests
+show; each test41+ run extends it:
+
+| step | message | answered (phase 1c) | seen in |
+|------|---------|---------------------|---------|
+| 1 | vPCI: version, D0 entry, relations, config space walk, RESOURCES_ASSIGNED3, power D0, MSI, DXGK interface version write | as phase 1b | test38 |
+| 2 | VMBus: GPADL (514 pages), OPENCHANNEL on the vGPU channel | yes | test40 |
+| 3 | OPENADAPTER (interface 44) | success, host handle | test40 (refused) |
+| 4 | (on failure) LOGEVENT 2 / STATUS_UNSUCCESSFUL, ADAPTERSTOP, close | success | test40 |
+| 5 | next: GETINTERNALADAPTERINFO, QUERYADAPTERINFO, ... expected from Linux's order (open adapter, internal adapter info, then queries) | see phase 1c | test41 |
+
+Phase 2 serves each of these from the host's own adapter (D3DKMT on the
+Windows host) instead of made-up values, in the order the guest asks.
 
 ## Open unknowns after phase 1b
 

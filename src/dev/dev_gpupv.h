@@ -13,12 +13,19 @@
  * bytes after it in hex; SETIOSPACEREGION's range is decoded. Requests that
  * ask for a completion get the minimum answer: SETIOSPACEREGION success,
  * commands that return a handle first a null handle, the rest
- * STATUS_NOT_SUPPORTED.
+ * STATUS_NOT_SUPPORTED. Phase 1c, on the vGPU channel: OPENADAPTER succeeds
+ * with a made-up host adapter handle, CLOSEADAPTER and ADAPTERSTOP succeed,
+ * GETINTERNALADAPTERINFO gets its full layout (zeros, LUIDs, a description),
+ * QUERYADAPTERINFO STATUS_NOT_SUPPORTED with the size the guest asked for;
+ * OPENADAPTER, QUERYADAPTERINFO, ISFEATUREENABLED and LOGEVENT decoded.
  *
  * With them, the VMBus PCI bus of dev/dev_vpci.h (phase 1b): Windows has
  * no driver for the DXGK channels themselves (test31, U1); the render
  * function 1414:008E on that bus names the vGPU channel in its
- * configuration space. VSLOP_DEBUG=gpupnodirect offers only the bus.
+ * configuration space. VSLOP_DEBUG=gpupnodirect offers only the bus. The
+ * DXGK offers carry channel flag 1 (enumerate as a device interface: test40,
+ * vrd opened the vGPU channel that way); VSLOP_DEBUG=gpupdevnode offers them
+ * with flags 0, VSLOP_DEBUG=gpupnoglobal leaves the global channel out.
  *
  * Not implemented: everything a GPU does. No D3DKMT call, no host GPU,
  * no IoSpace mapping, no host -> guest commands, no snapshot (the bus
