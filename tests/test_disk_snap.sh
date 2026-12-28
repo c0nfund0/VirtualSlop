@@ -407,6 +407,17 @@ for kind in raw vdi; do
     q $T livesnap $L $L/m0 restore B 4
     q $T read $L $L/m0
     strays $L
+    # the machine refuses its state after the disks switched: the disks are
+    # A's, the bookkeeping finished (no "pending"), nothing stray; then B again
+    rc=0; ST_APPLY_FAIL=1 $T livesnap $L $L/m0 restore A 8 >>log 2>&1 || rc=$?
+    [ $rc = 3 ] || { tail -n 3 log; fail "live: a refused machine state: exit $rc, not 3"; }
+    grep -q "the machine's state was not: a CPU refused its state" log || fail "live: the refusal not said"
+    ! grep -q '^pending' $L/snapshots.cfg || fail "live: a refused machine state left the snapshot operation pending"
+    strays $L
+    cp $L/m0.A $L/m0
+    q $T read $L $L/m0
+    q $T livesnap $L $L/m0 restore B 4
+    q $T read $L $L/m0
     q $T snap $L take C                                  # powered off: no state
     # the VM window's Machine > Load snapshot list (0.5): by name, newest first, which hold a state
     $T list $L > $L.list 2>&1 || { cat $L.list; fail "list: refused"; }

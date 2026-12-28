@@ -61,6 +61,10 @@ void snap_dev_save_all(SnapBuf *b);  /* every row's save, in order */
  * set) = a required section is missing (optional 0), or an optional one
  * this machine needs (optional 1). */
 int snap_dev_complete(uint32_t seen, int optional);
+/* "Incomplete": with a section this vslop did not know in the file (the
+ * last load's, snap_apply_core()), said as a newer vslop's in the place
+ * of one this vslop needs (as TPM1 is TPM0's, VGP1 VGP0's) */
+int snap_fail_missing(void);
 void snap_dev_finish(void);
 extern int snap_net_dropped;
 

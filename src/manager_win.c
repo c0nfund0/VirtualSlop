@@ -147,6 +147,7 @@ static void say(const char *fmt, ...);
 
 /* a message box (UTF-8 text); in --selftest the default answer, logged */
 static char g_st_last_ask[2048];   /* --selftest: the last message */
+static int g_st_tpm_warned;        /* --selftest: ticking TPM encryption showed the recovery-key warning */
 static int ask(HWND owner, UINT flags, const char *fmt, ...)
 {
     char b[2048];
@@ -336,6 +337,25 @@ static int fw_file(const char *p)
 {
     wchar_t w[WPATH];
     return p[0] && u2w(p, w, WPATH) && file_exists_w(w);
+}
+/* a one-image firmware with its own variable store (OVMF.fd), checked in
+ * the file itself: vslop can make a VM's private store from it
+ * (`bios-vars` without `bios-vars-from`, dev_fw.c) */
+static int fw_one_image(const char *p)
+{
+    wchar_t w[WPATH];
+    unsigned char hdr[64];
+    DWORD got = 0;
+    LARGE_INTEGER sz;
+    char rp[MGR_PATH];
+    if (fw_bundled_of(p) && mgr_fw_in(rp, sizeof rp, p)) p = rp;   /* bundled:NAME: the file next to the manager */
+    if (!p[0] || !u2w(p, w, WPATH)) return 0;
+    HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int ok = GetFileSizeEx(h, &sz) && ReadFile(h, hdr, sizeof hdr, &got, NULL) && got == sizeof hdr;
+    CloseHandle(h);
+    uint32_t n = ok ? fw_store_len(hdr, sizeof hdr, (unsigned long long)sz.QuadPart) : 0;
+    return n && n < (unsigned long long)sz.QuadPart;
 }
 /* the split pair is in use for this firmware file and complete right now
  * (its VARS template matches it and both files exist) */
@@ -1838,7 +1858,10 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
      * private store in the VM's folder (bios-vars) and the matching template
      * (bios-vars-from); vslop itself creates the store at first start through
      * the shared safe-write path (dev_fw.c, host_save_file), only when it
-     * does not exist - never overwritten. Secure Boot uses the Microsoft
+     * does not exist - never overwritten. A one-image firmware with its own
+     * store (OVMF.fd) gets the private store too, made by vslop from the
+     * image's store (no template; 0.6.5: before, such a VM kept no UEFI
+     * variable from one start to the next). Secure Boot uses the Microsoft
      * template and is refused unless the actual firmware is the split pair
      * and that template exists - never silently downgraded. */
     /* revalidate the actual selected firmware and the required templates now
@@ -1849,6 +1872,7 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
         return 0;
     }
     const char *vars_tpl = NULL;
+    int vars_own = 0;   /* a one-image firmware: the private store is made from the image's own (0.6.5) */
     if (fw_split_active(vm.bios)) {
         vars_tpl = nv->secure_boot ? g_fw_vars_ms : g_fw_vars;
     } else if (vm.bios[0] && g_fw_code[0] && mgr_same_path(vm.bios, g_fw_code)) {
@@ -1857,6 +1881,8 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
         snprintf(err, errn, "The bundled firmware pair next to vslop-manager.exe is no longer complete (OVMF_CODE.fd + OVMF_VARS.fd), so %s cannot be used now.\n\nChoose the firmware again in the New VM dialog.", imp_base(nv->ovmf));
         RemoveDirectoryW(dir);
         return 0;
+    } else if (vm.bios[0] && fw_one_image(vm.bios)) {
+        vars_own = 1;
     }
     snprintf(vm.cdrom, sizeof vm.cdrom, "%s", nv->iso);
     if (nv->iso[0]) snprintf(vm.boot, sizeof vm.boot, "dc");
@@ -1949,8 +1975,9 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
     int saved;
     /* The private store is created on first boot. Install its options after
      * moving disks so the planner never treats it as an existing source. */
-    if (vars_tpl && (!mgr_other_set(&vm, "bios-vars", "OVMF_VARS.fd") ||
-                     !mgr_other_set(&vm, "bios-vars-from", vars_tpl))) {
+    if ((vars_tpl && (!mgr_other_set(&vm, "bios-vars", MGR_VARS_FILE) ||
+                      !mgr_other_set(&vm, "bios-vars-from", vars_tpl))) ||
+        (vars_own && !mgr_other_set(&vm, "bios-vars", MGR_VARS_FILE))) {
         snprintf(err, errn, "Too many options for vm.cfg.");
         saved = 0;
     } else if (g_st_save_hook[0] && !g_st_block_mgrcfg) {
@@ -2244,9 +2271,12 @@ static void settings_enable(HWND d)
     int uefi = SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1;
     EnableWindow(GetDlgItem(d, IDC_OVMF), uefi);
     EnableWindow(GetDlgItem(d, IDC_OVMF_BROWSE), uefi);
-    EnableWindow(GetDlgItem(d, IDC_BIOSVARS), uefi);
-    EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), uefi);
+    int keep = uefi && IsDlgButtonChecked(d, IDC_KEEPVARS) == BST_CHECKED;
+    EnableWindow(GetDlgItem(d, IDC_KEEPVARS), uefi);
+    EnableWindow(GetDlgItem(d, IDC_BIOSVARS), keep);
+    EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), keep);
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), IsDlgButtonChecked(d, IDC_TPM));
+    EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), IsDlgButtonChecked(d, IDC_TPM));
     EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
@@ -2367,6 +2397,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             const char *tf = mgr_tpm_file(vm, tb, sizeof tb);
             CheckDlgButton(d, IDC_TPM, tf ? BST_CHECKED : BST_UNCHECKED);
             set_text8(d, IDC_TPMFILE, tf ? tf : "tpm.state");
+            const char *tp = mgr_other_get(vm, "tpm-protect");   /* -tpm-protect user: ticked; none or absent: not */
+            CheckDlgButton(d, IDC_TPMPROTECT, tp && !strcmp(tp, "user") ? BST_CHECKED : BST_UNCHECKED);
         }
         CheckDlgButton(d, IDC_NESTED, vm->nested ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessageW(d, IDC_KBD, CB_ADDSTRING, 0, (LPARAM)L"US");
@@ -2485,8 +2517,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             char td[MGR_PATH];
             tools_default(td, sizeof td);
             set_text8(d, IDC_TOOLSFILE, gt && *gt ? gt : td);
-            const char *bv = mgr_other_get(vm, "bios-vars");
-            set_text8(d, IDC_BIOSVARS, bv ? bv : "");
+            const char *bv = mgr_other_get(vm, "bios-vars");   /* 0.6.5: off = none, the file name offered */
+            CheckDlgButton(d, IDC_KEEPVARS, bv && *bv ? BST_CHECKED : BST_UNCHECKED);
+            set_text8(d, IDC_BIOSVARS, bv && *bv ? bv : MGR_VARS_FILE);
         }
         {   /* VNC */
             MgrVnc x;
@@ -2544,7 +2577,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: settings_enable(d); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
@@ -2771,10 +2804,53 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 char uu[MGR_PATH], gt[MGR_PATH], bv[MGR_PATH];
                 get_text8(d, IDC_UUID, uu, sizeof uu);
                 if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); PAGE_FOCUS(PG_SYSTEM, IDC_UUID); return TRUE; }
+                /* -tpm-protect user: the encrypted state is bound to the VM's UUID (src/dev/tpm_file.h) */
+                int tprot = IsDlgButtonChecked(d, IDC_TPM) && IsDlgButtonChecked(d, IDC_TPMPROTECT) == BST_CHECKED;
+                const char *was_tp = mgr_other_get(&it->vm, "tpm-protect"), *was_uu = mgr_other_get(&it->vm, "uuid");
+                if (tprot && (!uu[0] || strspn(uu, "0-") == strlen(uu))) {
+                    ask(d, MB_OK | MB_ICONWARNING, "Encrypting the TPM's state binds it to the VM's SMBIOS UUID, and this VM has none: make one (System > UUID, Generate) first.");
+                    PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
+                    return TRUE;
+                }
+                if (was_tp && !strcmp(was_tp, "user") && was_uu && _stricmp(was_uu, uu)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "The TPM's state is encrypted and bound to the VM's UUID: a new UUID would lock the TPM's keys away. "
+                        "To change the UUID, untick the encryption and start the VM once (that decrypts the state), then change it.");
+                    PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
+                    return TRUE;
+                }
+                /* turning encryption on: the recovery key first (a lost DPAPI key loses the TPM's keys) */
+                if (tprot && !(was_tp && !strcmp(was_tp, "user")) && (g_st_tpm_warned = 1) &&
+                    ask(d, MB_OKCANCEL | MB_ICONWARNING,
+                        "Save the guest's BitLocker recovery key first.\n\n"
+                        "The encrypted TPM opens only for this Windows user on this computer. If that ever fails - Windows "
+                        "reinstalled, this user's password reset by an administrator, the VM moved to another user or computer - "
+                        "the TPM's keys are gone: Windows in the VM then asks for its BitLocker recovery key, and Windows Hello "
+                        "PINs and other TPM keys are lost.\n\n"
+                        "In the VM's Windows: Settings > Privacy & security > Device encryption > BitLocker recovery key, "
+                        "or \"manage-bde -protectors -get C:\" as administrator. Keep the key outside the VM.\n\n"
+                        "Encrypt the TPM's state now?") != IDOK) {
+                    PAGE_FOCUS(PG_SECURITY, IDC_TPMPROTECT);
+                    return TRUE;
+                }
                 get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
                 if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 get_text8(d, IDC_BIOSVARS, bv, sizeof bv);
-                if (!v.bios[0]) bv[0] = 0;   /* only with UEFI firmware */
+                if (!v.bios[0] || IsDlgButtonChecked(d, IDC_KEEPVARS) != BST_CHECKED) bv[0] = 0;   /* only with UEFI firmware, and kept */
+                else if (!bv[0]) snprintf(bv, sizeof bv, "%s", MGR_VARS_FILE);
+                const char *bvf = mgr_other_get(&it->vm, "bios-vars-from");
+                char bvf_new[MGR_PATH] = "";
+                if (bv[0] && !(bvf && *bvf) && !fw_one_image(v.bios)) {
+                    /* a code-only firmware: the store's first contents come from its template */
+                    char bvp[MGR_PATH];
+                    if (fw_split_active(v.bios)) snprintf(bvf_new, sizeof bvf_new, "%s", g_fw_vars);
+                    else if (!mgr_other_get(&it->vm, "bios-vars") && !(full_path8(it->dir8, bv, bvp, sizeof bvp) && fw_file(bvp))) {
+                        ask(d, MB_OK | MB_ICONWARNING, "This firmware (%s) has no UEFI variable store of its own, so vslop cannot make the file from it.\n\n"
+                            "Use the OVMF.fd or OVMF_CODE.fd that comes with vslop, or copy the OVMF_VARS file that belongs with this firmware into the VM's folder as %s.",
+                            imp_base(v.bios), bv);
+                        PAGE_FOCUS(PG_SECURITY, IDC_KEEPVARS);
+                        return TRUE;
+                    }
+                }
                 int std = SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) == 1;
                 int close_sel = (int)SendDlgItemMessageW(d, IDC_CLOSE, CB_GETCURSEL, 0, 0);
                 int hb_sel = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
@@ -2810,7 +2886,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "priority", pr_val) ||
                     !mgr_other_set(&v, "cpu-limit", cpulim[0] ? cpulim : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
+                    !mgr_other_set(&v, "tpm-protect", tprot ? "user" : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
+                    (bvf_new[0] && !mgr_other_set(&v, "bios-vars-from", bvf_new)) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
                     return TRUE;
@@ -5053,6 +5131,9 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
+        ST(!IsDlgButtonChecked(sd, IDC_TPMPROTECT) && IsWindowEnabled(GetDlgItem(sd, IDC_TPMPROTECT)),
+           "settings dialog: TPM state encryption off by default, offered with the TPM on");
+        CheckDlgButton(sd, IDC_TPMPROTECT, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
         SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
@@ -5326,7 +5407,27 @@ static int selftest(const wchar_t *libarg)
             join_w(p, lib, fn); ST(save_bmp(sd, p), "settings page %d picture", pg);
         }
 #undef SHOWN
+        {   /* 0.6.5: Security > Keep UEFI variables: off without a bios-vars line, the file name offered */
+            char bvt[MGR_PATH];
+            get_text8(sd, IDC_BIOSVARS, bvt, sizeof bvt);
+            ST(IsDlgButtonChecked(sd, IDC_KEEPVARS) != BST_CHECKED && !strcmp(bvt, MGR_VARS_FILE) && !IsWindowEnabled(GetDlgItem(sd, IDC_BIOSVARS)),
+               "Keep UEFI variables: off for a VM without bios-vars, %s offered, greyed (%s)", MGR_VARS_FILE, bvt);
+            CheckDlgButton(sd, IDC_KEEPVARS, BST_CHECKED);
+            SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_KEEPVARS, BN_CLICKED), 0);
+            ST(IsWindowEnabled(GetDlgItem(sd, IDC_BIOSVARS)), "ticked: the file name can be changed");
+            SetDlgItemTextW(sd, IDC_BIOSVARS, L"st.vars");
+            g_st_last_ask[0] = 0;
+            SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            ST(strstr(g_st_last_ask, "no UEFI variable store of its own") != NULL,
+               "a firmware without a store of its own and no such file: refused with the way out: %s", g_st_last_ask);
+            join_w(p, dir1, L"st.vars"); write_file_w(p, "VARS", 4);   /* the matching store, copied in by the user */
+        }
+        g_st_last_ask[0] = 0;
         SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        list_refresh(dir1);
+        i1 = find_vm(name1);
+        ST(i1 >= 0 && mgr_other_get(&g_vms[i1].vm, "bios-vars") && !strcmp(mgr_other_get(&g_vms[i1].vm, "bios-vars"), "st.vars") &&
+           !mgr_other_get(&g_vms[i1].vm, "bios-vars-from"), "Keep UEFI variables ticked with the file there: bios-vars = st.vars saved (%s)", g_st_last_ask);
         list_refresh(dir1);
         i1 = find_vm(name1);
         const MgrVm *sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
@@ -5351,6 +5452,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");
+            ST(sv && strstr(cb, "\ntpm-protect = user\n"), "settings saved: TPM state encryption ticked: tpm-protect = user");
+        ST(g_st_tpm_warned, "ticking TPM encryption warned to save the BitLocker recovery key");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&
@@ -6373,8 +6476,42 @@ static int selftest(const wchar_t *libarg)
             ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with the chosen legacy OVMF.fd: %s", e8);
             join_w(cfgw, dirout, L"vm.cfg");
             cfg = read_file_w(cfgw, 1 << 20, &cn);
-            ST(cfg && strstr(cfg, "OVMF.fd") && !strstr(cfg, "bios-vars"), "legacy/saved: bios = OVMF.fd, no private store:\n%s", cfg ? cfg : "");
+            ST(cfg && strstr(cfg, "OVMF.fd") && !strstr(cfg, "bios-vars"), "legacy/saved: a file that is no firmware image, no private store:\n%s", cfg ? cfg : "");
             free(cfg);
+            /* 0.6.5: a real one-image firmware (its own variable store at the
+             * start, shorter than the file) gets the private store, made by
+             * vslop from the image's store: no template */
+            {
+                static unsigned char img[8192];
+                static const unsigned char g[16] = { 0x8D, 0x2B, 0xF1, 0xFF, 0x96, 0x76, 0x8B, 0x4C,
+                                                     0xA9, 0x85, 0x27, 0x47, 0x07, 0x5B, 0x4F, 0x50 };
+                memset(img, 0xFF, sizeof img);
+                memset(img, 0, 64);
+                memcpy(img + 16, g, 16);
+                img[33] = 0x10;                 /* 4096 bytes, little-endian */
+                memcpy(img + 40, "_FVH", 4);
+                write_file_w(leg, (const char *)img, sizeof img);
+                join_w(f, lib, L"fwdisk5.img"); write_file_w(f, "D5", 2);
+                memset(&nvd, 0, sizeof nvd);
+                snprintf(nvd.name, sizeof nvd.name, "StOneImage");
+                nvd.os = MGR_OS_LINUX;
+                snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", g_set.ovmf);
+                nvd.disk = 1;
+                w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+                ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with a one-image OVMF.fd: %s", e8);
+                join_w(cfgw, dirout, L"vm.cfg");
+                cfg = read_file_w(cfgw, 1 << 20, &cn);
+                ST(cfg && strstr(cfg, "OVMF.fd") && strstr(cfg, "\nbios-vars = OVMF_VARS.fd\n") && !strstr(cfg, "bios-vars-from"),
+                   "one image: its private store (bios-vars, no template):\n%s", cfg ? cfg : "");
+                free(cfg);
+                memcpy(img + 32, "\0\0\x01\0", 4);   /* a store longer than the file: no store */
+                write_file_w(leg, (const char *)img, sizeof img);
+                ST(!fw_one_image(leg8), "a store header longer than the file is not a one-image firmware");
+                memset(img + 32, 0, 8); img[33] = 0x20;   /* the whole file: a store alone (OVMF_VARS.fd) */
+                write_file_w(leg, (const char *)img, sizeof img);
+                ST(!fw_one_image(leg8), "a store alone is not a one-image firmware");
+                write_file_w(leg, "LEGACY2M", 8);   /* as before, for the cases below */
+            }
         }
         /* stale bundled selections are refused through the real New VM
          * dialog flow: each case opens with a COMPLETE pair and removes one

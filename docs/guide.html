@@ -414,6 +414,18 @@ net    = user</code></pre>
       <code>-bios-vars</code>, still boots the same disk with Secure Boot off.</p>
     <p>After setup, install the <a href="#tools">guest tools</a> for shared folders, the display driver, the
       clipboard and a clean shutdown.</p>
+    <h3 id="win11-tpmprotect">Encrypting the TPM's state (0.7)</h3>
+    <pre><code>.\vslop.exe ... -tpm D:\vm\win11.tpm -tpm-protect user -uuid 6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60</code></pre>
+    <p>The <code>.tpm</code> file holds what BitLocker's key and Windows Hello's keys are sealed with: anyone with a
+      copy of the VM's folder or a backup has them. <code>-tpm-protect user</code> (vslop-manager: Settings, Security,
+      "Encrypt the TPM's state for this Windows user") encrypts the file for your Windows user with Windows' DPAPI and
+      ties it to the VM's UUID, which it needs (vslop-manager gives every VM one). A copy then does not open for
+      another user, on another computer or as another VM's file. It does not stop programs running as you, and the VM
+      now starts only for you on this computer: keep BitLocker's recovery key, and untick it before moving the VM
+      (vslop decrypts the file at the next start). Turning it on encrypts an existing file at the next start; if the
+      file cannot be decrypted vslop does not start and says why, instead of starting with an empty TPM. Off by
+      default; tested with Wine's DPAPI so far, not yet on Windows. Details: docs/USAGE.md, "Encrypting the TPM's
+      state".</p>
 
     <h2 id="vdi">A VirtualBox disk</h2>
     <p><code>-hda MyVM.vdi</code> uses a VirtualBox disk in place, reading and writing it. Shut the VM down in
@@ -471,6 +483,11 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env disk detach 1</code></pre>
       <code>nested=1</code>.</p>
     <p>Works on Intel and AMD processors: the guest gets <code>/dev/kvm</code> (<code>kvm_intel</code> or
       <code>kvm_amd</code>), and vslop itself runs inside it under KVM.</p>
+    <p>Snapshots, live snapshots and save state work while the guest's hypervisor is running (from 0.7): they
+      keep its state too, and such a snapshot loads only into a VM started with <code>-nested</code>. Tested on a
+      Linux host with an AMD processor, both while the guest's hypervisor was idle and while it ran a VM of its
+      own; not yet on Windows, where it needs Windows 10 20H2 or later (otherwise the save is refused with the
+      reason).</p>
 
     <h2 id="hyperv">Hyper-V enlightenments <span class="sub">experimental</span></h2>
     <p>A Windows guest that knows it runs on Microsoft's hypervisor uses a paravirtual clock, synthetic timers
@@ -492,7 +509,9 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env disk detach 1</code></pre>
         enlightenments (faster Windows guests)".</li>
       <li>vslop's console says what the guest got: <code>vslop: Hyper-V enlightenments: ...</code>. In the
         Windows guest, <code>systeminfo</code> then says "A hypervisor has been detected".</li>
-      <li>A snapshot cannot be saved while it is on.</li>
+      <li>Snapshots, live snapshots and save state keep the enlightenments' state (from 0.7; tested with a Linux
+        guest on KVM, not yet on Windows). Such a snapshot loads only with the same <code>-hyperv</code> features,
+        and older versions of vslop do not load it; one taken without <code>-hyperv</code> loads only without it.</li>
     </ul>
     <p><code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without it
       (docs/HYPERV_ENLIGHTENMENTS.md).</p>

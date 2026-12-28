@@ -332,7 +332,7 @@ a disk and check its contents after a restart, reopen the library to
 check groups and tags, and run a VM from the command line the manager
 shows.
 
-## 0.6.4 - guest CPUs keep their cores (owner, 2026-12-26: the next priority)
+## 0.6.4 - guest CPUs keep their cores (released 2026-12-27)
 
 The owner's lost-time monitor (vslbench64-monitor.iso, AMD 7800X3D,
 2026-12-26): with vslop at normal priority, opening a browser and running
@@ -367,19 +367,25 @@ the guest CPUs' cores to the host's other normal-priority threads.
   lost-time rows run three times and report the median and the worst, so
   one unlucky run does not decide them.
 
-## 0.7.0 - imports
-- Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
-  owner, 2026-12-23).
-- Run a command in the guest through the guest agent, as
-  `VBoxManage guestcontrol`: the exit code and its output back; refused
-  unless the VM's settings allow it (from 0.6.0: the owner deferred it,
-  2026-12-24).
-- Investigate the Q35/PCIe chipset for future passthrough and hot-plug
-  (from 0.6.0). Studied: see docs/Q35_STUDY.md.
-- With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
-  (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
-  found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
-  tools/patch_virgl.py); open: the owner's check on Windows.
+## 0.6.5 - snapshots on Windows, faster UEFI start
+
+- The UEFI variable store is mapped into the guest as read-only memory
+  while the flash chip is in read-array mode (QEMU's "ROMD" mode), so
+  OVMF's scans of it no longer exit; writes and flash commands still go
+  to the chip. The owner's Ubuntu guest spent 2.0 s and 526,846 exits
+  before OVMF's first console line (`VSLOP_DEBUG=boot`, WHP, 2026-12-27);
+  on KVM the bundled OVMF went from 3.3 s and 418,433 exits to 0.8 s and
+  about 92,000 (branch feature/pflash-romd). Check on WHP: the exits and
+  time to the first console line, `efibootmgr` changes kept across a
+  restart, Windows 11 with Secure Boot, a snapshot from the manager.
+- Snapshots on Windows (owner's tests 22-24, 2026-12-27): the guest's
+  TSC after a snapshot load (each CPU's TSC set again just before it
+  next runs), the TPM's permanent state in machine snapshots (a load
+  rolls the TPM back with the machine), Hyper-V save state and resume
+  (IA32_XSS restored: without it Windows stopped with 0x3B in
+  nt!SwapContext's xrstors), a live snapshot of a Windows guest with
+  `-hyperv`. Moved here from 0.7.0 (2026-12-27), with the DPAPI option
+  for the TPM's state:
 - Snapshots with Hyper-V enlightenments on (`-hyperv`; owner,
   2026-12-26). Today refused (snap_hyperv_refused()): the hypervisor holds
   the state. WHP can read and set all of it: the synthetic registers
@@ -390,9 +396,19 @@ the guest CPUs' cores to the host's other normal-priority threads.
   the timers, the timers last. Snapshot format 6, written only with
   `-hyperv`, so other snapshots still load in older versions. Check with
   a Windows 11 guest: save and load at the desktop, across a cold start,
-  and under load.
+  and under load. Drafted 2026-12-27 (branch feature/hyperv-snapshots):
+  runs on KVM (Linux guest on the Hyper-V clock and timers, live and
+  across a cold start); the WHP side never run (docs/HYPERV_ENLIGHTENMENTS.md
+  "Snapshots", bench step 5).
 - Snapshots with nested virtualization while a hypervisor runs in the
-  guest (`-nested`; owner, 2026-12-27). Today a snapshot is refused while
+  guest (`-nested`; owner, 2026-12-27). **Done on KVM, WHP written
+  (2026-12-27, branch `feature/nested-snapshots`):** snapshot format 7
+  (each CPU's nested MSRs and the platform's nested-state block);
+  KVM_GET/SET_NESTED_STATE with a trial on each CPU before anything
+  changes; WHvGet/SetVirtualProcessorState's
+  WHvVirtualProcessorStateTypeNestedState (0x1002, 8 KB) on WHP, never
+  run there yet; `tests/test_nested_snap_linux.sh` (SVM idle and a
+  nested guest running, each loaded into a fresh vslop). Before, a snapshot was refused while
   a guest CPU has AMD-V or VT-x on (EFER.SVME, CR4.VMXE;
   snap_virt_refused()), which happens whenever the guest runs a VM of its
   own: KVM, VirtualBox, WSL2 or Hyper-V in a Windows guest. That state is
@@ -405,6 +421,31 @@ the guest CPUs' cores to the host's other normal-priority threads.
   carry), the case of a Linux guest with kvm_amd loaded and idle. Check
   with a Linux guest running a KVM VM: save and load while it runs, and
   with kvm_amd loaded but idle.
+- The TPM's state encrypted for the Windows user with DPAPI, optional
+  (owner, 2026-12-26): a copied VM folder then cannot use the TPM's keys
+  (BitLocker, Windows Hello) on another account or computer; off by
+  default, because the VM then no longer moves between users. Drafted
+  (feature/tpm-dpapi): `-tpm-protect user`, vm.cfg `tpm-protect`, the
+  manager's Security box; tested with Wine's DPAPI, not yet on Windows.
+- Disk and TPM fixes: AHCI flushes on the worker thread with the device
+  lock let go, the TPM's state file written off the vCPU (a Windows
+  login no longer waits for it), virtio doorbells on WHP (off by
+  default there: disk reads 9.5 us, 104k IOPS with them off), the
+  virtio-gpu scanout fix and the 3D query fix (virglrenderer's queries
+  checked after the guest's work, so GNOME's compositor no longer waits
+  for ever).
+
+## 0.7.0 - imports and snapshots everywhere (owner agreed the list 2026-12-27)
+- Import OVA/OVF appliances (the rest of 0.7.0 moved to 0.6.0 by the
+  owner, 2026-12-23).
+- With `-gpu3d on`, Firefox's GPU renderer (WebRender) draws no text
+  (known since 0.4.3; still there in the owner's test of 0.6.0). Cause
+  found and fixed 2026-12-24 (branch fix/gpu3d-firefox-text,
+  tools/patch_virgl.py), shipped in 0.6.1. **Done:** the owner saw
+  Firefox draw its text with `-gpu3d on` on Windows (2026-12-27).
+- Moved to 0.6.5 (2026-12-27): snapshots with Hyper-V enlightenments on,
+  snapshots with nested virtualization, the TPM's state encrypted with
+  DPAPI.
 - Disk tests in vslbench64, the low-level layer (owner, 2026-12-26): the
   benchmark OS drives an AHCI, NVMe and virtio-blk disk itself, as it
   drives the network cards, so every VM is measured through the same
@@ -423,6 +464,14 @@ the guest CPUs' cores to the host's other normal-priority threads.
   with that cache off too. A guest's own file system and cache are not in
   these rows: they show the VM's overhead, not how fast a guest OS
   installs.
+- If time allows (owner, 2026-12-27): a finer boot trace (the 1.5 s
+  between GRUB starting and ExitBootServices split into GRUB, the kernel
+  and initrd load and the kernel's EFI stub); faster receive of many
+  small packets in the NAT (UDP receive 326 Mbit/s against 691 sent);
+  a halted CPU woken sooner on AMD (`hlt_wake` 113 us, VMware 53 us).
+- Moved out (owner, 2026-12-27): running a command in the guest through
+  the agent stays deferred; the Q35/PCIe study is done
+  (docs/Q35_STUDY.md).
 On WHP, boot an imported appliance and check its disks and settings.
 
 ## 0.8.0 - Windows installation, signing and compatibility

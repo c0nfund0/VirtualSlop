@@ -171,7 +171,14 @@ void     cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t 
  * there is none). hv_map_ram(id, host, gpa, size): map `size` bytes of it at
  * guest-physical `gpa` as mapping number `id` (0-3), removing that mapping's
  * previous place first; size 0 only removes it. The platform keeps the
- * mappings across vm_destroy()/vm_create(). Returns 1 if mapped (or removed). */
+ * mappings across vm_destroy()/vm_create(). Returns 1 if mapped (or removed).
+ * id | HV_MAP_READONLY maps it read-only (a ROM device, dev_fw.h's flash):
+ * guest reads cost no exit, guest writes still exit as device-memory writes
+ * to the bus, and never reach the host bytes. Returns 0 when the hypervisor
+ * cannot (KVM without KVM_CAP_READONLY_MEM): nothing is mapped. May be
+ * called from any CPU's thread with the device lock held, while the other
+ * CPUs run. */
+#define HV_MAP_READONLY 0x100
 void    *host_ram_alloc(uint64_t size);
 int      hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size);
 /* Host sockets, for user-mode networking (net_user.h). All non-blocking;

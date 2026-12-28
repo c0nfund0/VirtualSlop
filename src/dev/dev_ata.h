@@ -103,6 +103,9 @@ void ata_command(AtaChan *c, uint8_t cmd);
  * entry: LBA in bits 0-47, sector count in 48-63, 0 = unused) applied to
  * disk d. 0 = a range is outside the disk (the command fails). */
 int ata_trim(Disk *d, const uint8_t *list, uint32_t n);
+/* FLUSH CACHE: disk_flush(), a host failure reported (disk_guard.h, not
+ * held). 1 = done, 0 = the guest's error. */
+int ata_flush(Disk *k);
 void ata_reset(void);
 void ata_register(void);
 void snap_put_atachan(SnapBuf *b, const AtaChan *c);

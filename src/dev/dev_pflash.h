@@ -50,5 +50,9 @@ void pflash_reset(PFlash *f);
 uint64_t pflash_read(PFlash *f, uint32_t off, int size);
 void pflash_write(PFlash *f, uint32_t off, int size, uint64_t val);
 uint32_t pflash_take_dirty(PFlash *f);
+/* Read-array mode: every read returns the buffer's bytes, so the platform
+ * may map the buffer read-only instead of taking an exit per read
+ * (dev_fw.h, "ROMD"). Any other mode answers reads with registers. */
+static inline int pflash_array_mode(const PFlash *f) { return f->cmd == 0xFF || f->cmd == 0x00; }
 
 #endif /* VSLOP_DEV_DEV_PFLASH_H */
