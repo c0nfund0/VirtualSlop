@@ -933,6 +933,11 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
 #define VSLOP_WHV_CAP_SYNTH_BANKS  ((WHV_CAPABILITY_CODE)0x00001008)          /* WHvCapabilityCodeSyntheticProcessorFeaturesBanks */
 #define VSLOP_WHV_PROP_SYNTH_BANKS ((WHV_PARTITION_PROPERTY_CODE)0x0000100C)  /* WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks */
 typedef struct { UINT32 BanksCount, Reserved0; UINT64 Bank0; } VslopSynthBanks;   /* WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS, 1 bank */
+static int whp_vmbus_prepare(uint32_t got, uint64_t have);   /* VSLOP_DEBUG=gpup: below, with the other run-time calls */
+static void whp_vmbus_start(void);
+static void hypercall_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex);
+static int whp_vmbus_want, whp_hc_exit;   /* this partition: set up for the VMBus; the hypercall exit taken */
+static const char *whp_vmbus_why;         /* why the VMBus is off, when it was asked for */
 static void hyperv_enable(WHV_PARTITION_HANDLE p)
 {
     static int told;
@@ -952,7 +957,16 @@ static void hyperv_enable(WHV_PARTITION_HANDLE p)
         memset(&b, 0, sizeof b);
         b.BanksCount = 1;
         b.Bank0 = hv_whp_bank(got);
-        hr = WHvSetPartitionProperty(p, VSLOP_WHV_PROP_SYNTH_BANKS, &b, sizeof b);
+        if (whp_vmbus_prepare(got, have)) {   /* VSLOP_DEBUG=gpup: HvSignalEvent too; without it if refused */
+            b.Bank0 |= HVW_SIGNAL_EVENTS;
+            hr = WHvSetPartitionProperty(p, VSLOP_WHV_PROP_SYNTH_BANKS, &b, sizeof b);
+            if (FAILED(hr)) {
+                whp_vmbus_want = 0;
+                whp_vmbus_why = "WHP refused the SignalEvents synthetic feature";
+                b.Bank0 &= ~HVW_SIGNAL_EVENTS;
+            }
+        }
+        if (!whp_vmbus_want) hr = WHvSetPartitionProperty(p, VSLOP_WHV_PROP_SYNTH_BANKS, &b, sizeof b);
         if (FAILED(hr)) {
             if (vm_opts.hyperv_named)
                 die("-hyperv %s: WHP refused the synthetic features 0x%llX (0x%08lX)", hv_names(got, n1, sizeof n1),
@@ -1100,6 +1114,8 @@ void vm_create(void)
             g_ncpu = 1;
         }
     }
+    whp_vmbus_want = whp_hc_exit = 0;
+    whp_vmbus_why = "it needs -hyperv with synic (for example -hyperv on)";
     hyperv_enable(p);
     if (vm_opts.hyperv) whp_hv_snap_on();
     if (vm_opts.nested) whp_nest_snap_on();
@@ -1129,12 +1145,18 @@ void vm_create(void)
             memset(&pp, 0, sizeof pp);
             pp.ExtendedVmExits.X64CpuidExit = 1;
             pp.ExtendedVmExits.X64MsrExit = cap.ExtendedVmExits.X64MsrExit;
+            pp.ExtendedVmExits.HypercallExit = whp_vmbus_want && cap.ExtendedVmExits.HypercallExit;   /* VSLOP_DEBUG=gpup */
             HRESULT hx = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp);
+            if (FAILED(hx) && pp.ExtendedVmExits.HypercallExit) {   /* without the VMBus's exit, then */
+                pp.ExtendedVmExits.HypercallExit = 0;
+                hx = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp);
+            }
             if (FAILED(hx) && pp.ExtendedVmExits.X64MsrExit) {   /* CPUID exits alone, then */
                 pp.ExtendedVmExits.X64MsrExit = 0;
                 hx = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp);
             }
             if (SUCCEEDED(hx)) whp_ext = pp.ExtendedVmExits;
+            whp_hc_exit = SUCCEEDED(hx) && pp.ExtendedVmExits.HypercallExit;
             if (SUCCEEDED(hx) &&
                 SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeCpuidExitList, leaves, sizeof leaves)))
                 g_cpuid_exits = 1;
@@ -1203,6 +1225,7 @@ void vm_create(void)
     EnterCriticalSection(&hv_map_lock);
     g_part = p;
     LeaveCriticalSection(&hv_map_lock);
+    whp_vmbus_start();   /* VSLOP_DEBUG=gpup: the VMBus on this partition, or why not */
     gdb_vm_created();   /* new CPUs: no debug set-up yet */
     win_ready = 0;
     if (g_apic) {
@@ -1905,6 +1928,7 @@ static DWORD ap_run(UINT32 vp)
         case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); whp_xkind = XS_MSR; break;
         case WHvRunVpExitReasonException: whp_exception(vp, &ex); break;
         case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(vp); break;
+        case WHvRunVpExitReasonHypercall: hypercall_exit(vp, &ex); break;   /* VSLOP_DEBUG=gpup */
         default: crash("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
         }
         xs_exit_done(&a->xc, whp_xkind, xe);
@@ -2375,6 +2399,112 @@ static FARPROC whp_proc(const char *name)
     return m ? GetProcAddress(m, name) : NULL;
 }
 #define WHP_DYN(type, name) ((type)(void (*)(void))whp_proc(name))
+
+/* VSLOP_DEBUG=gpup (dev/vmbus.h, docs/GPUP_PLAN.md): the VMBus on WHP.
+ * The hypervisor runs the guest's SynIC; vslop gets the guest's
+ * HvPostMessage and HvSignalEvent as hypercall exits (HypercallExit) and
+ * answers through WHvPostVirtualProcessorSynicMessage and
+ * WHvSignalVirtualProcessorSynicEvent (the partition needs SignalEvents).
+ * Both calls are newer than the MinGW-w64 headers this builds with, so
+ * they are looked up at run time; their declarations follow the Windows
+ * SDK's WinHvPlatform.h (checked against mingw-w64 master, 2026-12). */
+typedef struct { UINT32 VpIndex; UINT8 TargetSint, TargetVtl; UINT16 FlagNumber; } VslopSynicEvent;   /* WHV_SYNIC_EVENT_PARAMETERS */
+typedef HRESULT (WINAPI *WhpPostSynic)(WHV_PARTITION_HANDLE, UINT32, UINT32, const VOID *, UINT32);
+typedef HRESULT (WINAPI *WhpSignalSynic)(WHV_PARTITION_HANDLE, VslopSynicEvent, BOOL *);
+static WhpPostSynic whp_post_synic;
+static WhpSignalSynic whp_signal_synic;
+
+/* Called by hyperv_enable() with the features the guest gets and what this
+ * Windows offers: 1 = add SignalEvents (the bus can be on). */
+static int whp_vmbus_prepare(uint32_t got, uint64_t have)
+{
+    if (!vmbus_wanted()) return 0;
+    whp_post_synic = WHP_DYN(WhpPostSynic, "WHvPostVirtualProcessorSynicMessage");
+    whp_signal_synic = WHP_DYN(WhpSignalSynic, "WHvSignalVirtualProcessorSynicEvent");
+    if (!(got & HVF_SYNIC)) return 0;   /* whp_vmbus_why says so already */
+    if (!(have & HVW_SIGNAL_EVENTS)) whp_vmbus_why = "this Windows does not offer the SignalEvents synthetic feature";
+    else if (!whp_post_synic || !whp_signal_synic)
+        whp_vmbus_why = "this Windows has no WHvPostVirtualProcessorSynicMessage or WHvSignalVirtualProcessorSynicEvent";
+    else whp_vmbus_want = 1;
+    return whp_vmbus_want;
+}
+
+/* VmbusOps (device lock held, g_part steady under it). A failed post is
+ * taken as a busy message slot and retried from the poll: which HRESULT
+ * WHP gives for a slot the guest has not freed is not known yet. */
+static int whp_vmbus_post(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_SIZE])
+{
+    HRESULT hr = whp_post_synic(g_part, vp, sint, msg, VMB_MSG_SIZE);
+    if (SUCCEEDED(hr)) return 0;
+    log_limit(5, LOG_NOTE, "vmbus: WHvPostVirtualProcessorSynicMessage(CPU %u, SINT %u) failed (0x%08lX): retried from the poll",
+              (unsigned)vp, (unsigned)sint, (unsigned long)hr);
+    return 1;
+}
+static int whp_vmbus_signal(uint32_t vp, uint32_t sint, uint32_t flag)
+{
+    VslopSynicEvent ev;
+    BOOL fresh = FALSE;
+    memset(&ev, 0, sizeof ev);
+    ev.VpIndex = vp;
+    ev.TargetSint = (UINT8)sint;
+    ev.FlagNumber = (UINT16)flag;
+    HRESULT hr = whp_signal_synic(g_part, ev, &fresh);
+    if (SUCCEEDED(hr)) return 0;
+    log_limit(5, LOG_NOTE, "vmbus: WHvSignalVirtualProcessorSynicEvent(CPU %u, SINT %u, flag %u) failed (0x%08lX)",
+              (unsigned)vp, (unsigned)sint, (unsigned)flag, (unsigned long)hr);
+    return -1;
+}
+static const VmbusOps whp_vmbus_ops = { whp_vmbus_post, whp_vmbus_signal };
+
+/* After each partition is set up: the bus on, or one note why not. */
+static void whp_vmbus_start(void)
+{
+    static int told_on, told_off;
+    int on = whp_vmbus_want && whp_hc_exit;
+    if (whp_vmbus_want && !whp_hc_exit) whp_vmbus_why = "this Windows refused the hypercall exit (HypercallExit)";
+    vmbus_set_ops(on ? &whp_vmbus_ops : NULL);
+    if (!vmbus_wanted()) return;
+    uint64_t base = 0, size = 0;
+    if (on && !told_on++ && vmbus_mmio_window(&base, &size))
+        vlog(LOG_NOTE, "vmbus: on (VSLOP_DEBUG=gpup): hypercall exits, IoSpace at 0x%llX (%llu MB)",
+             (unsigned long long)base, (unsigned long long)(size >> 20));
+    if (!on && !told_off++) vlog(LOG_WARN, "note: VSLOP_DEBUG=gpup: VMBus off: %s", whp_vmbus_why);
+}
+
+/* A hypercall the hypervisor left to vslop (only with the VMBus on): the
+ * HV status in RAX, RIP past the instruction. RCX: the call code (bits
+ * 0-15), fast (bit 16), the rep count (bits 32-43); RDX/R8 the input and
+ * output GPA, or a fast call's input (then XMM0-5 too). */
+static void hypercall_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    const WHV_HYPERCALL_CONTEXT *h = &ex->Hypercall;
+    uint16_t code = (uint16_t)h->Rcx, st;
+    int fast = (int)((h->Rcx >> 16) & 1);
+    uint32_t reps = (uint32_t)(h->Rcx >> 32) & 0xFFFu;
+    if (ex->VpContext.ExecutionState.Cpl != 0) st = HVS_ACCESS_DENIED;   /* the hypervisor's #UD should come first */
+    else if (reps) st = HVS_INVALID_INPUT;                                 /* neither call is a rep call */
+    else if (code == HVCALL_POST_MESSAGE && !fast) st = vmbus_hc_post_message(vp, h->Rdx);
+    else if (code == HVCALL_POST_MESSAGE) {   /* the input in RDX, R8, XMM0-5 */
+        uint8_t in[16 + 16 * WHV_HYPERCALL_CONTEXT_MAX_XMM_REGISTERS];
+        memcpy(in, &h->Rdx, 8);
+        memcpy(in + 8, &h->R8, 8);
+        for (int i = 0; i < WHV_HYPERCALL_CONTEXT_MAX_XMM_REGISTERS; i++) memcpy(in + 16 + 16 * i, &h->XmmRegisters[i], 16);
+        st = vmbus_post_message(vp, in, sizeof in);
+    } else if (code == HVCALL_SIGNAL_EVENT && fast) st = vmbus_hc_signal_event(vp, h->Rdx);
+    else if (code == HVCALL_SIGNAL_EVENT) {
+        uint64_t v = 0;
+        st = (h->Rdx & 7) ? HVS_INVALID_ALIGNMENT : !gpa_read(h->Rdx, &v, 8) ? HVS_INVALID_PARAMETER : vmbus_hc_signal_event(vp, v);
+    } else {
+        st = HVS_INVALID_CODE;
+        log_limit(10, LOG_NOTE, "vmbus: Hyper-V hypercall 0x%X from CPU %u: not implemented", (unsigned)code, (unsigned)vp);
+    }
+    WHV_REGISTER_NAME nm[2] = { WHvX64RegisterRip, WHvX64RegisterRax };
+    WHV_REGISTER_VALUE v[2];
+    memset(v, 0, sizeof v);
+    v[0].Reg64 = ex->VpContext.Rip + (ex->VpContext.InstructionLength ? ex->VpContext.InstructionLength : 3);
+    v[1].Reg64 = st;
+    CHECK(whp_set_regs(vp, nm, 2, v));
+}
 /* -hyperv's snapshots (format 6). The hypervisor holds the enlightenments'
  * state; WHP reads and sets it as registers (the synthetic MSRs it names:
  * SynIC, hypercall page, guest OS id, VP runtime, VP assist, reference
@@ -3467,6 +3597,7 @@ static DWORD vcpu_run(void)
             break;
         case WHvRunVpExitReasonException: whp_exception(0, &ex); break;
         case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(0); break;
+        case WHvRunVpExitReasonHypercall: hypercall_exit(0, &ex); break;   /* VSLOP_DEBUG=gpup */
         default: crash("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
         xs_exit_done(&xc0, whp_xkind, xe);

@@ -66,6 +66,7 @@ typedef struct { const char *name; uint32_t bit, needs; int apic; uint64_t whp; 
 #define HVW_DIRECT_STIMER       (1ull << 22)
 #define HVW_TB_FLUSH            (1ull << 25)
 #define HVW_CLUSTER_IPI         (1ull << 26)
+#define HVW_SIGNAL_EVENTS       (1ull << 29)   /* HvSignalEvent: the VMBus's guest -> host signals (VSLOP_DEBUG=gpup) */
 /* What every -hyperv partition gets: "Hv#1" in CPUID, the hypercall page
  * and guest OS id MSRs (Linux refuses Hyper-V without them). */
 #define HVW_BASE (HVW_HYPERVISOR_PRESENT | HVW_HV1 | HVW_HYPERCALL | HVW_FAST_HC_OUTPUT)
