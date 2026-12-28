@@ -4078,6 +4078,15 @@ static void win_note(const char *fmt, ...)
     win_flash_until = GetTickCount() + 5000;
     fprintf(stderr, "vslop: %s\n", win_flash);
 }
+/* The same in the title only, not logged: progress, renewed by the timer. */
+static void win_progress(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(win_flash, sizeof win_flash, fmt, a);
+    va_end(a);
+    win_flash_until = GetTickCount() + 2000;
+}
 static void win_title(HWND h)
 {
     static char last[1400], m[768];
@@ -4278,6 +4287,7 @@ static void agent_clip_in(HWND h)
     }
     free(w);
 }
+static void agent_drop_tick(void);
 /* From WM_TIMER: the guest's clipboard, and ours once the agent comes up. */
 static void agent_tick(HWND h)
 {
@@ -4286,30 +4296,68 @@ static void agent_tick(HWND h)
     if (c && !agent_was_connected && win_focused(h)) agent_clip_out(h);
     agent_was_connected = c;
     agent_clip_in(h);
+    agent_drop_tick();
+}
+/* Files for the guest, as one batch (a drop, or the Send files dialog):
+ * the paths the owner chose, as UTF-8; folders refused here. The guest
+ * agent shows its folder once they are all in; the title shows the
+ * progress (agent_drop_tick()). */
+typedef struct { char (*path)[AGENT_PATH_MAX]; const char *ptr[AGENT_QUEUE]; unsigned n; char err[256]; } WinBatch;
+static void win_batch_add(WinBatch *b, const wchar_t *p)
+{
+    if (!b->path || b->n == AGENT_QUEUE) { if (b->path) snprintf(b->err, sizeof b->err, "at most %d files at once", AGENT_QUEUE); return; }
+    DWORD at = GetFileAttributesW(p);
+    if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) { snprintf(b->err, sizeof b->err, "folders cannot be sent (zip the folder first)"); return; }
+    if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, b->path[b->n], AGENT_PATH_MAX, NULL, NULL)) { snprintf(b->err, sizeof b->err, "a path too long"); return; }
+    b->ptr[b->n] = b->path[b->n];
+    b->n++;
+}
+static void win_batch_send(HWND h, WinBatch *b)
+{
+    unsigned sent = b->n ? (unsigned)agent_send_paths(b->ptr, (int)b->n, b->err, sizeof b->err) : 0;
+    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", sent);
+    if (b->err[0]) {
+        wchar_t m[300];
+        MultiByteToWideChar(CP_UTF8, 0, b->err, -1, m, 300);
+        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    }
+    free(b->path);
+    win_title(h);
 }
 static void agent_drop(HWND h, HDROP d)
 {
-    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0), sent = 0;
-    char err[256] = "";
+    WinBatch b;
+    memset(&b, 0, sizeof b);
+    b.path = (char (*)[AGENT_PATH_MAX])malloc((size_t)AGENT_QUEUE * AGENT_PATH_MAX);
+    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0);
     for (UINT i = 0; i < n; i++) {
         wchar_t p[MAX_PATH * 4];
-        if (!DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) continue;
-        DWORD at = GetFileAttributesW(p);
-        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
-            snprintf(err, sizeof err, "folders cannot be sent (zip the folder first)");
-            continue;
-        }
-        char u[AGENT_PATH_MAX];
-        if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL)) continue;
-        if (agent_send_path(u, err, sizeof err)) sent++;
+        if (DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) win_batch_add(&b, p);
     }
     DragFinish(d);
-    if (sent) fprintf(stderr, "vslop: %u file(s) going to the guest (Downloads\\vslop there)\n", sent);
-    if (err[0]) {
-        wchar_t m[300];
-        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
-        MessageBoxW(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    if (!b.path) snprintf(b.err, sizeof b.err, "out of memory");
+    win_batch_send(h, &b);
+}
+/* From WM_TIMER: the batch going to the guest in the title, and how it
+ * ended (the agent's counts). */
+static void agent_drop_tick(void)
+{
+    static uint32_t seen_gen;
+    static int seen;
+    AgentDropState s;
+    if (!g_vser) return;
+    int on = agent_drop_state(&s);
+    if (!seen) { seen = 1; seen_gen = s.gen; }
+    if (on) {
+        unsigned k = s.ok + s.failed + (s.name[0] ? 1 : 0);
+        unsigned pct = s.size ? (unsigned)(s.sent * 100 / s.size) : 100;
+        if (s.files > 1) win_progress("to the guest: file %u of %u, %s %u%%", k, (unsigned)s.files, s.name, pct);
+        else if (s.name[0]) win_progress("to the guest: %s %u%%", s.name, pct);
+    } else if (s.gen != seen_gen) {
+        if (s.failed) win_note("%u of %u file(s) reached the guest", (unsigned)s.ok, (unsigned)s.files);
+        else win_note("%u file(s) in the guest's Downloads\\vslop", (unsigned)s.ok);
     }
+    if (!on) seen_gen = s.gen;
 }
 static void agent_open_folder(HWND h)
 {
@@ -4698,23 +4746,19 @@ static void win_send_files(HWND h)
     if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
     /* one file: its full path; several: the folder, then each name */
     const wchar_t *dir = files, *f = files + wcslen(files) + 1;
-    unsigned sent = 0;
-    char err[256] = "";
+    WinBatch b;
+    memset(&b, 0, sizeof b);
+    b.path = (char (*)[AGENT_PATH_MAX])malloc((size_t)AGENT_QUEUE * AGENT_PATH_MAX);
     do {
         wchar_t p[MAX_PATH * 4];
         if (*f) _snwprintf(p, MAX_PATH * 4 - 1, L"%ls\\%ls", dir, f);
         else _snwprintf(p, MAX_PATH * 4 - 1, L"%ls", dir);
         p[MAX_PATH * 4 - 1] = 0;
-        char u[AGENT_PATH_MAX];
-        if (WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL) && agent_send_path(u, err, sizeof err)) sent++;
+        win_batch_add(&b, p);
         if (*f) f += wcslen(f) + 1;
     } while (*f);
-    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", sent);
-    if (err[0]) {
-        wchar_t m[300];
-        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
-        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
-    }
+    if (!b.path) snprintf(b.err, sizeof b.err, "out of memory");
+    win_batch_send(h, &b);
 }
 /* View > Save a screenshot / Start recording: into the capture folder
  * (host_record.h: -capture-dir, else the VM's folder\screenshots with
@@ -4804,6 +4848,7 @@ static void win_state(VmwState *s)
     s->paused = ctl_paused != 0;
     s->crashed = vm_crashed != 0;
     s->agent = g_vser != 0;
+    s->agent_files = g_vser && agent_files_to_guest();
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = !win_snap_busy;
@@ -5603,7 +5648,7 @@ static void window_create(void)
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
-        DragAcceptFiles(g_hwnd, TRUE);
+        DragAcceptFiles(g_hwnd, agent_files_to_guest());   /* off for the VM: no drop cursor at all */
     }
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);
