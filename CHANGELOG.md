@@ -51,6 +51,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- A download through the NAT could stop for good after the guest dropped
+  segments and then opened a window smaller than what was in flight: the
+  retransmission timer went back but sent nothing, and no later timer was
+  due. It resends at once now. This was the stall that kept virtio-net's
+  queue notifies off the doorbells; on Linux they are doorbells by
+  default again, as virtio-blk's (`VSLOP_DEBUG=dboff` turns them off;
+  Windows keeps them off unless `VSLOP_DEBUG=doorbells`).
 
 ## [0.6.5] - 2026-12-28
 

@@ -1934,4 +1934,21 @@ request): with it `NET_MODEL=virtio tests/test_net.sh` failed every
 boot in 3 of 4 runs on KVM (Linux's virtio_net stalled in the 16 MB
 HTTP download; the sanitizers job in CI too), with it off or on
 bootstrap none; a kick() of CPU 0 after each transmit batch did not
-cure it. Open: why the NAT stalls with transmit on the doorbell thread.
+cure it.
+Found and fixed (2026-12-28, for 0.7.0): a NAT bug the doorbells' timing
+brought out. A trace of the stalled connection: the guest dropped the
+2537 bytes in flight (its receive buffer full) and acknowledged the old
+sequence with a window of 2944; the NAT sent the 407 bytes that left and
+stopped. The retransmission timer went back to snd_una but sent nothing
+(only with the window at 0), the pass's output had come before the
+timers, and with nothing in flight and the window open no pass was due
+again. The timer now runs the output (`nu_tcp_timers()`); regression in
+`tests/test_nat_persist.sh`. virtio-net's notifies are doorbells on Linux
+by default again. Checked on KVM (nested): the stall reproduced in 1 of 3
+runs with `VSLOP_DEBUG=doorbells` and in 5 of 9 with
+`doorbells,dbnospin` before the fix; after it, 2 of 2 with `dbnospin` and
+`NET_MODEL=virtio tests/test_net.sh` passed (more repeat runs wait for the
+combined 0.7.0 test run). Why the guest drops data only with doorbells is
+not proven: likely the NAT's sends on the doorbell thread arrive while the
+guest's CPU runs on, where through an exit it was stopped. Windows keeps
+them off (its slow wake, above); the NAT fix is the same code there.
