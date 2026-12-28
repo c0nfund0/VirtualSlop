@@ -16,6 +16,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Removing a disk that has snapshots: `vslop -snapshot VM detach-disk
+  DISK merge|keep`, and in vslop-manager Settings > Storage > Remove,
+  which asks. `merge` deletes that disk's snapshots, merging its layers
+  into the disk's own file, which then holds the disk as it was last;
+  `keep` sets them aside in snapshots.cfg, untouched, to merge later. In
+  both cases the other disks keep their snapshots, and the next snapshot
+  is no longer refused with "put the disks back in vm.cfg". A
+  snapshots.cfg with a disk set aside has new keys (`aside`,
+  `aside-top`, `aside-images`), which a vslop older than 0.7 refuses
+  (docs/VM_FORMAT.md, docs/USAGE.md "Disk snapshots").
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
   [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,

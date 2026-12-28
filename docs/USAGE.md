@@ -1869,6 +1869,7 @@ that moment with the VM running.
     vslop -snapshot "My VM" restore "Before the update" [-keep "After the update"]
     vslop -snapshot "My VM" delete "Before the update"
     vslop -snapshot "My VM" repair
+    vslop -snapshot "My VM" detach-disk data.vdi merge|keep   (a disk taken out of vm.cfg; 0.7)
     vslop snapshot "My VM" take "Before the update"      (by name, from the library; also while it runs)
 
 The first argument is the VM's folder (or its `vm.cfg`). In the manager:
@@ -1924,6 +1925,28 @@ the reason; Reset starts it fresh, from the disks as saved.
   snapshot with two branches after it (after a restore and new snapshots)
   cannot be deleted, as in VirtualBox: delete one branch first. Deleting
   the last snapshot merges everything back into the original disk files.
+- **Removing a disk that has snapshots (0.7).** The snapshots hold every
+  writable disk, so a disk taken out of vm.cfg makes the next Take refuse
+  until the snapshots let go of it: `vslop -snapshot VM detach-disk DISK
+  merge|keep`, DISK its number in `list -files` or its path as vm.cfg
+  names it. The manager asks when you remove such a disk in Settings >
+  Storage (Yes: merge, No: keep, Cancel: keep the disk) and runs it before
+  it saves vm.cfg.
+  - `merge` deletes that disk's snapshots: its layers are merged, one
+    image at a time, into the disk's own file, which then holds the disk
+    as it was last and is no longer part of the snapshots. The other
+    disks keep their snapshots. When it is the last disk the snapshots
+    hold, every snapshot goes. Refused while a linked clone builds on the
+    disk's images.
+  - `keep` sets the disk's snapshots aside: they stay in snapshots.cfg
+    and in `Snapshots`, untouched, and take, restore and delete go on
+    with the other disks (a snapshot taken while the VM ran still needs
+    the same disks to load running; powered off it restores the others).
+    The disk's file stays as it was at its first snapshot and frozen (it
+    opens read-only); `detach-disk PATH merge` merges its snapshots into
+    it later. `list -files` shows the disks set aside.
+  A vslop older than 0.7 refuses a snapshots.cfg with a disk set aside
+  (docs/VM_FORMAT.md).
 - **Safety.** Every operation opens the VM's current disk images
   exclusively, so it is refused while the VM (or anything else) uses
   them. Each one changes files in an order that survives a crash or a

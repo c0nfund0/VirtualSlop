@@ -248,8 +248,38 @@ in full and refuses a damaged one).
   also restores the recorded time is not detected (format 1 had the same
   property); the hash catches every change whose time differs, which
   includes copies of the folder that do not keep file times.
-- `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
-  cut off; the next one (or `repair`) finishes it.
+- `drop = ID`, `pending = take|cleanup|delete N|merge-disk ID`: an
+  operation that was cut off; the next one (or `repair`) finishes it.
+- Disks set aside (0.7, `vslop -snapshot VM detach-disk DISK keep`; a
+  disk taken out of vm.cfg whose snapshots are kept):
+
+      aside = data.vdi                       # one per disk set aside, as vm.cfg named it
+      aside-top = 7                          # per disk set aside: the image it last ran on
+      ...
+      images = 3                             # per snapshot, the disks in use
+      aside-images = 5                       # per snapshot, the disks set aside: its image, 0 = none
+
+  The disk leaves the `disk` lines (and `top`, `images`); its images stay
+  listed and are never written, deleted or opened by take, restore or
+  delete. `aside`/`aside-top` come before the first snapshot, `aside-top`
+  and `aside-images` name one image per `aside` line, a nonzero image is
+  on that disk's chain below its `aside-top`. `detach-disk DISK merge`
+  sets a disk aside without snapshot images while it merges its chain
+  into its base (`pending = merge-disk ID`, ID the base's image), then
+  removes the `aside` line; with no disk left in use (`disk` lines none,
+  no snapshots) the file holds only that until the merge ends. A raw base
+  of a disk set aside outside the VM folder is opened only when the user
+  names its path (`detach-disk PATH merge`): vm.cfg no longer names it.
+  **Why new keys, not comments:** a disk set aside in comment lines would
+  be read by an older vslop, which would then write the list back
+  without them and lose the disk's snapshots (its images left
+  unreferenced). With keys, the lines appear only while a disk is set
+  aside (every other file stays as before), and a vslop older than 0.7
+  stops at `aside` with its line number - the refusal this format
+  intends for keys it does not know - and changes nothing; the snapshots
+  are there again for a vslop that reads them. The file stays `format =
+  1` or `2` as before (the keys 0.3 and 0.4 added were handled the same
+  way).
 - `state = Snapshots/{UUID}.state` per snapshot: a snapshot of the running
   VM (0.3, the control port's `snapshot save NAME` on a `-config` VM): the
   machine state file taken with the disks (src/core/vslop_snap.h; its
@@ -407,9 +437,9 @@ fixtures.
   between a Linux and a Windows host makes its raw-based snapshots refuse
   to open ("has been written since the snapshot was taken"). VDI-based
   snapshots do not have this.
-- **snapshots.cfg** keeps `format = 1` for the keys 0.3 and 0.4 added
-  (`state`, `linked`): a vslop older than the key refuses the file at
-  that key.
+- **snapshots.cfg** keeps `format = 1` for the keys 0.3, 0.4 and 0.7
+  added (`state`, `linked`; `aside`, `aside-top`, `aside-images`): a vslop
+  older than the key refuses the file at that key.
 - **Machine state files** need the same options at load (RAM, CPUs,
   devices, disk sizes, TPM file), do not hold disk contents (except a
   live snapshot's, through snapshots.cfg), and do not move between KVM
