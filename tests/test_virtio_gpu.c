@@ -1749,7 +1749,7 @@ static void test_monitors(void)
     {
         uint8_t *c2 = (uint8_t *)malloc(sm.n);
         static const struct { size_t off; uint32_t v; const char *what; } bad[] = {
-            { 12, 2, "another layout" }, { 16, 2, "a count other than VGP0's" }, { 16, 9, "a count past 4" },
+            { 12, 3, "another layout" }, { 16, 2, "a count other than VGP0's" }, { 16, 9, "a count past 4" },
             { 20, 0, "a zero width" }, { 20, 99999, "a width past 3840" }, { 40, 0, "a scanout of zero width" },
             { 32, 0x7FFFFFFF, "an x past the largest resource" },
         };
@@ -1892,6 +1892,79 @@ static void test_monitor_layout(void)
     CHECK(drv_setup(), "back to one monitor");
 }
 
+/* Monitors 2-4 disconnected and connected again (the window's X, Devices >
+ * Monitors, the control port's monitor N on|off): the DISPLAY event, the
+ * scanout not enabled in GET_DISPLAY_INFO, out of the desktop, kept across
+ * a device reset and in a snapshot (VGPM layout 2), monitor 1 never. */
+static void test_monitor_plug(void)
+{
+    uint8_t b[24];
+    g_monitors = 3;
+    CHECK(drv_setup(), "driver set-up with -monitors 3");
+    CHECK(vgpu_monitor_on(0) == 1 && vgpu_monitor_on(1) == 1 && vgpu_monitor_on(2) == 1 && vgpu_monitor_on(3) == -1 &&
+          vgpu_monitor_on(-1) == -1 && vgpu_monitor_on(99) == -1, "three connected, no fourth");
+    CHECK(vgpu_monitor_set(0, 0) == VGPU_REQ_NONE && vgpu_monitor_set(3, 0) == VGPU_REQ_NONE &&
+          vgpu_monitor_set(-1, 0) == VGPU_REQ_NONE && vgpu_monitor_set(1000, 1) == VGPU_REQ_NONE, "monitor 1 and absent ones refused");
+    CHECK(create(70, 2, 3840, 800) == OK && scanout(0, 70, 0, 0, 1280, 800) == OK && scanout(1, 70, 1280, 0, 1280, 800) == OK &&
+          scanout(2, 70, 2560, 0, 1280, 800) == OK, "three monitors on one framebuffer");
+    (void)mr(0x800, 1);
+    mw(0x1004, 4, 0xFFFFFFFFu);
+    CHECK(vgpu_monitor_set(1, 0) == VGPU_REQ_SENT && (mr(0x800, 1) & 2) && (mr(0x1000, 4) & 1), "monitor 2 off: DISPLAY event, config interrupt");
+    CHECK(vgpu_monitor_set(1, 0) == VGPU_REQ_SAME && vgpu_monitor_on(1) == 0, "off twice: unchanged");
+    hdr(b, DISPLAY_INFO);
+    CHECK(cmd(b, 24) == OK_INFO && u32(rep + 24 + 16) == 1 && u32(rep + 48 + 16) == 0 && u32(rep + 48 + 8) == 0 &&
+          u32(rep + 72 + 16) == 1 && u32(rep + 72) == 1280, "display info: monitor 2 not enabled, monitor 3 right of 1");
+    int w, h;
+    CHECK(!display_head_size(1, &w, &h) && display_head_size(2, &w, &h), "monitor 2 shows nothing");
+    tab(2, 0, 0);
+    CHECK(tab_x == tv(2560, 3840), "monitor 3 still where the guest put it (%d)", tab_x);
+    vgpu_host_pointer_head(1, 1, 5, 5);
+    CHECK(scanout(1, 0, 0, 0, 0, 0) == OK, "the guest turns scanout 1 off");
+    /* a device reset keeps the cable pulled */
+    CHECK(drv_setup(), "reset");
+    CHECK(vgpu_monitor_on(1) == 0, "still disconnected after a reset");
+    CHECK(create(70, 2, 3840, 800) == OK && scanout(0, 70, 0, 0, 1280, 800) == OK && scanout(2, 70, 2560, 0, 1280, 800) == OK, "again");
+    /* snapshot: layout 2 while one is disconnected */
+    SnapBuf s0 = { 0 }, sm = { 0 };
+    snap_save_vgpu(&s0);
+    snap_save_vgpm(&sm);
+    CHECK(sm.p && u32(sm.p + 12) == 2 && u32(sm.p + sm.n - 4) == 2u, "VGPM layout 2, mask 0x2");
+    CHECK(vgpu_monitor_set(1, 1) == VGPU_REQ_SENT && vgpu_monitor_on(1) == 1, "monitor 2 on again: event");
+    SnapRd r0 = { s0.p, s0.n, 12, 0 }, rm = { sm.p, sm.n, 12, 0 };
+    CHECK(snap_load_vgpu(&r0, 1) && snap_load_vgpm(&rm, 1) && vgpu_monitor_on(1) == 0 && vgpu_monitor_on(2) == 1,
+          "the snapshot brings monitor 2 back disconnected");
+    {   /* hostile masks */
+        uint8_t *c = (uint8_t *)malloc(sm.n);
+        static const uint32_t bad[] = { 0, 1, 3, 8, 0x80000000u };
+        for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+            memcpy(c, sm.p, sm.n);
+            memcpy(c + sm.n - 4, &bad[k], 4);
+            SnapRd t = { c, sm.n, 12, 0 };
+            CHECK(!snap_load_vgpm(&t, 0), "mask 0x%X refused", bad[k]);
+        }
+        SnapRd u = { sm.p, sm.n - 4, 12, 0 };
+        CHECK(!snap_load_vgpm(&u, 0), "layout 2 without its mask refused");
+        free(c);
+    }
+    /* every monitor connected: layout 1, as before, and it connects all on load */
+    CHECK(vgpu_monitor_set(1, 1) == VGPU_REQ_SENT, "monitor 2 on");
+    SnapBuf s1 = { 0 }, sm1 = { 0 };
+    snap_save_vgpu(&s1);
+    snap_save_vgpm(&sm1);
+    CHECK(sm1.p && u32(sm1.p + 12) == 1 && sm1.n == sm.n - 4, "all connected: VGPM layout 1, no mask");
+    CHECK(vgpu_monitor_set(2, 0) == VGPU_REQ_SENT, "monitor 3 off");
+    SnapRd r1 = { s1.p, s1.n, 12, 0 }, rm1 = { sm1.p, sm1.n, 12, 0 };
+    CHECK(snap_load_vgpu(&r1, 1) && snap_load_vgpm(&rm1, 1) && vgpu_monitor_on(1) == 1 && vgpu_monitor_on(2) == 1,
+          "layout 1 loads with every monitor connected");
+    free(s0.p); free(sm.p); free(s1.p); free(sm1.p);
+    /* no driver: kept for the one that starts */
+    mw(0x14, 1, 0);
+    CHECK(vgpu_monitor_set(1, 0) == VGPU_REQ_KEPT, "no driver: kept");
+    CHECK(vgpu_monitor_set(1, 1) == VGPU_REQ_KEPT, "connected again, kept");
+    g_monitors = 1;
+    CHECK(drv_setup(), "back to one monitor");
+}
+
 int main(void)
 {
 #ifdef VGPU_RACE
@@ -1924,6 +1997,7 @@ int main(void)
     fprintf(stderr, "-- resize\n");  test_resize();
     fprintf(stderr, "-- monitors\n"); test_monitors();
     fprintf(stderr, "-- layout\n");  test_monitor_layout();
+    fprintf(stderr, "-- plug\n");    test_monitor_plug();
     fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
     fprintf(stderr, "-- async\n");   test_async();

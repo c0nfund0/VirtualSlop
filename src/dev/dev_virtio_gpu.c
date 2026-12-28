@@ -861,6 +861,7 @@ static void vgpu_ctrl(VirtioDev *v)
         uint32_t x = 0;                            /* side by side, left to right: the guest's first arrangement */
         for (uint32_t s = 0; s < vgpu.nscan; s++) {
             uint8_t *pm = rsp + 24 + 24 * s;
+            if (vgpu.so[s].unplugged) continue;    /* disconnected: all zero, not enabled */
             vg_p32(pm, x); vg_p32(pm + 4, 0);
             vg_p32(pm + 8, vgpu.so[s].disp_w); vg_p32(pm + 12, vgpu.so[s].disp_h);
             vg_p32(pm + 16, 1);                    /* enabled: every monitor -monitors gives is plugged in */
@@ -1094,6 +1095,20 @@ static void vgpu_req_clamp(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
  * (VIRTIO_GPU_EVENT_DISPLAY + configuration interrupt); VGPU_REQ_KEPT: no
  * driver now, a driver that starts later reads it. Any thread; takes
  * LOCK() itself. */
+/* The displays changed (a size, a monitor connected or not): a running
+ * driver gets VIRTIO_GPU_EVENT_DISPLAY and the configuration interrupt,
+ * and reads GET_DISPLAY_INFO again. VGPU_REQ_SENT, or VGPU_REQ_KEPT with
+ * no driver (one that starts reads it anyway). Caller holds LOCK(). */
+static int vgpu_display_event(void)
+{
+    VirtioDev *v = &vgpu.v;
+    if (!(v->status & VIRTIO_S_DRIVER_OK) || (v->status & (VIRTIO_S_NEEDS_RST | VIRTIO_S_FAILED))) return VGPU_REQ_KEPT;
+    vg_p32(v->devcfg, vg_u32(v->devcfg) | VGPU_EVENT_DISPLAY);
+    v->cfg_gen++;                  /* the configuration changed under the driver */
+    vgpu.size_events++;
+    vio_irq_config(v);
+    return VGPU_REQ_SENT;
+}
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
 {
     return vgpu_request_size_head(0, w, h, ow, oh);
@@ -1113,16 +1128,38 @@ int vgpu_request_size_head(int head, int64_t w, int64_t h, uint32_t *ow, uint32_
     if (cw == so->disp_w && ch == so->disp_h) r = VGPU_REQ_SAME;
     else {
         so->disp_w = cw; so->disp_h = ch;
-        VirtioDev *v = &vgpu.v;
-        if ((v->status & VIRTIO_S_DRIVER_OK) && !(v->status & (VIRTIO_S_NEEDS_RST | VIRTIO_S_FAILED))) {
-            vg_p32(v->devcfg, vg_u32(v->devcfg) | VGPU_EVENT_DISPLAY);
-            v->cfg_gen++;                  /* the configuration changed under the driver */
-            vgpu.size_events++;
-            if (vgpu_trace_on()) fprintf(stderr, "vgpu: display %d %ux%u: event DISPLAY to the driver\n", head + 1, cw, ch);
-            vio_irq_config(v);
-            r = VGPU_REQ_SENT;
-        } else r = VGPU_REQ_KEPT;
+        r = vgpu_display_event();
+        if (r == VGPU_REQ_SENT && vgpu_trace_on()) fprintf(stderr, "vgpu: display %d %ux%u: event DISPLAY to the driver\n", head + 1, cw, ch);
     }
+    UNLOCK();
+    return r;
+}
+
+int vgpu_monitor_set(int head, int on)
+{
+    if (!g_vga_virtio || head < 1 || head >= VGPU_MAX_SCANOUTS) return VGPU_REQ_NONE;
+    LOCK();
+    int r = VGPU_REQ_NONE;
+    if ((uint32_t)head < vgpu.nscan) {
+        VgpuScanout *so = &vgpu.so[head];
+        uint8_t off = on ? 0 : 1;
+        if (so->unplugged == off) r = VGPU_REQ_SAME;
+        else {
+            so->unplugged = off;
+            if (off && vgpu.hp_on && vgpu.hp_so == (uint32_t)head) { vgpu_cursor_dirty(); vgpu.hp_on = 0; }
+            display_mark_dirty_head(head, 0, 0, (int)so->disp_w, (int)so->disp_h);
+            r = vgpu_display_event();
+            if (vgpu_trace_on()) fprintf(stderr, "vgpu: monitor %d %s\n", head + 1, off ? "disconnected" : "connected");
+        }
+    }
+    UNLOCK();
+    return r;
+}
+int vgpu_monitor_on(int head)
+{
+    if (!g_vga_virtio || head < 0 || head >= VGPU_MAX_SCANOUTS) return -1;
+    LOCK();
+    int r = (uint32_t)head < vgpu.nscan ? !vgpu.so[head].unplugged : -1;
     UNLOCK();
     return r;
 }
@@ -1226,6 +1263,7 @@ static int vgpu_shown(uint32_t sn, uint32_t *w, uint32_t *h)
     const VgpuScanout *so = &vgpu.so[sn];
     if (!so->res && !(vgpu.v.status & VIRTIO_S_DRIVER_OK)) return 0;
     if (sn && !so->res && !so->w) return 0;   /* monitors 2-4: nothing until the guest has used them */
+    if (so->unplugged) return 0;              /* disconnected: no picture, not in the desktop */
     *w = vgpu_cap(so->w ? so->w : so->disp_w, DISPLAY_MAX_W);
     *h = vgpu_cap(so->h ? so->h : so->disp_h, DISPLAY_MAX_H);
     return *w && *h;
@@ -1972,6 +2010,7 @@ static void vgpu_load_apply(VgpuLoad *L)
     for (uint32_t s = 1; s < VGPU_MAX_SCANOUTS; s++) {
         vgpu.so[s].res = vgpu.so[s].x = vgpu.so[s].y = vgpu.so[s].w = vgpu.so[s].h = 0;
         vgpu.so[s].next.res = 0;
+        vgpu.so[s].unplugged = 0;   /* connected, unless VGPM (layout 2) says otherwise */
     }
     vgpu.cur_so = vgpu.hp_so = 0; vgpu.hp_on = 0;
     vgpu.cur_on = L->con; memcpy(vgpu.cur_px, L->cur, sizeof vgpu.cur_px);
@@ -2034,15 +2073,22 @@ int snap_load_vgpu1(SnapRd *r, int apply)
  * before anything is applied: sizes as vgpu_req_clamp() makes them at
  * most, a count equal to VGP0's; the resources only at apply, against what
  * VGP0/VGP1 made (a scanout naming none, or outside it, is shown black, as
- * after the guest's own SET_SCANOUT 0). */
+ * after the guest's own SET_SCANOUT 0).
+ * Layout 2 (written only while a monitor is disconnected, so a snapshot
+ * with every monitor connected stays layout 1): one more word after the
+ * cursor's scanout, bit k = scanout k disconnected (bit 0 and bits past
+ * the count refused). Layout 1 loads with every monitor connected. */
 #define VGPU_SNAPM_LAYOUT 1u
+#define VGPU_SNAPM_LAYOUT_PLUG 2u
 void snap_save_vgpm(SnapBuf *out)
 {
     LOCK();
     uint32_t n = g_vga_virtio ? vgpu.nscan : 1;
     if (n <= 1) { UNLOCK(); return; }
+    uint32_t unplugged = 0;
+    for (uint32_t s = 1; s < n; s++) if (vgpu.so[s].unplugged) unplugged |= 1u << s;
     SnapBuf b = { 0 };
-    snap_pu32(&b, VGPU_SNAPM_LAYOUT);
+    snap_pu32(&b, unplugged ? VGPU_SNAPM_LAYOUT_PLUG : VGPU_SNAPM_LAYOUT);
     snap_pu32(&b, n);
     for (uint32_t s = 1; s < n; s++) {
         const VgpuScanout *so = &vgpu.so[s];
@@ -2050,14 +2096,17 @@ void snap_save_vgpm(SnapBuf *out)
         snap_pu32(&b, so->res); snap_pu32(&b, so->x); snap_pu32(&b, so->y); snap_pu32(&b, so->w); snap_pu32(&b, so->h);
     }
     snap_pu32(&b, vgpu.cur_so);
+    if (unplugged) snap_pu32(&b, unplugged);
     UNLOCK();
     snap_section(out, SNAP_T_VGPM, &b);
 }
 int snap_load_vgpm(SnapRd *r, int apply)
 {
-    uint32_t layout, n, v[VGPU_MAX_SCANOUTS][7], cso;
+    uint32_t layout, n, v[VGPU_MAX_SCANOUTS][7], cso, unplugged = 0;
     if (!snap_gu32(r, &layout) || !snap_gu32(r, &n)) return 0;
-    if (layout != VGPU_SNAPM_LAYOUT) return snap_fail("the snapshot's monitors are in layout %u; this vslop reads %u", layout, VGPU_SNAPM_LAYOUT);
+    if (layout != VGPU_SNAPM_LAYOUT && layout != VGPU_SNAPM_LAYOUT_PLUG)
+        return snap_fail("the snapshot's monitors are in layout %u; this vslop reads %u and %u", layout, VGPU_SNAPM_LAYOUT,
+                         VGPU_SNAPM_LAYOUT_PLUG);
     if (!g_vga_virtio || n < 2 || n > VGPU_MAX_SCANOUTS || n != vgpu_snap_nscan) return 0;   /* VGP0 came first, with the same count */
     for (uint32_t s = 1; s < n; s++) {
         for (int i = 0; i < 7; i++) if (!snap_gu32(r, &v[s][i])) return 0;
@@ -2066,6 +2115,8 @@ int snap_load_vgpm(SnapRd *r, int apply)
         if (v[s][3] > VGPU_MAX_DIM || v[s][4] > VGPU_MAX_DIM || v[s][5] > VGPU_MAX_DIM || v[s][6] > VGPU_MAX_DIM) return 0;
     }
     if (!snap_gu32(r, &cso) || cso >= n) return 0;
+    if (layout == VGPU_SNAPM_LAYOUT_PLUG && (!snap_gu32(r, &unplugged) || !unplugged || (unplugged & 1u) || unplugged >> n))
+        return 0;   /* monitor 1 is never disconnected; n <= 4, so the shift is in range */
     if (!apply) return 1;
     LOCK();
     vgpu.nscan = n;
@@ -2080,6 +2131,7 @@ int snap_load_vgpm(SnapRd *r, int apply)
             vlog(LOG_WARN, "virtio-gpu: snapshot load: monitor %u's scanout names no resource it fits; black\n", s + 1);
             so->res = 0;
         }
+        so->unplugged = (uint8_t)(unplugged >> s & 1u);
         vgpu_staging(so->res);
         display_mark_dirty_head((int)s, 0, 0, (int)so->disp_w, (int)so->disp_h);
     }

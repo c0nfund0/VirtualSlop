@@ -73,7 +73,8 @@
  * window it is over. The tablet spans all monitors: dev_display.h's
  * layout, the guest's own arrangement when every monitor shows one shared
  * framebuffer (X11, the console: SET_SCANOUT's rectangles), else side by
- * side in number order (vgpu_layout()). A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
+ * side in number order (vgpu_layout()). Monitors 2-4 can be disconnected
+ * and connected again while the guest runs (vgpu_monitor_set()). A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
  * transport's saved configuration, so a snapshot from before (or of one
  * monitor) loads as one monitor until the driver resets the device.
  *
@@ -190,6 +191,7 @@ typedef struct {
      * read-back has arrived (else it shows that buffer's pixels from frames
      * before: the old text, then the new - ghosting). res.. change then. */
     struct { uint32_t res, x, y, w, h; uint64_t t; } next;
+    uint8_t unplugged;             /* monitors 2-4: disconnected (vgpu_monitor_set()); kept across device resets */
 } VgpuScanout;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
@@ -263,6 +265,15 @@ int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 int vgpu_request_size_head(int head, int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
 void vgpu_host_pointer_head(int head, int on, int x, int y);
+/* Monitor head + 1 connected (on 1) or disconnected (on 0), as plugging or
+ * pulling its cable: GET_DISPLAY_INFO reports it enabled or not, and a
+ * running driver gets the DISPLAY event. Monitor 1 (head 0) stays. Returns
+ * VGPU_REQ_NONE (no such monitor, or head 0), VGPU_REQ_SAME, VGPU_REQ_SENT
+ * or VGPU_REQ_KEPT (no driver now). Any thread; takes LOCK(). */
+int vgpu_monitor_set(int head, int on);
+/* 1 = monitor head + 1 is connected, 0 = disconnected, -1 = there is none
+ * (past the scanouts the guest has). Any thread; takes LOCK(). */
+int vgpu_monitor_on(int head);
 void vgpu_stat(char *s, size_t n);
 void virtio_gpu_register(void);
 void snap_save_vgpu(SnapBuf *out);

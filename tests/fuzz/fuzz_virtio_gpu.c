@@ -347,7 +347,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             uint8_t what = g8();
             uint32_t a = g32(), c = g32();
             int head = (what >> 4) % 6 - 1;   /* -1 to 4: past the ends too */
-            if (what & 1) vgpu_host_pointer_head(head, what & 2, (int)a, (int)c);
+            if ((what & 9) == 9) (void)vgpu_monitor_set(head, what & 2);   /* a monitor connected or disconnected */
+            else if (what & 1) vgpu_host_pointer_head(head, what & 2, (int)a, (int)c);
             else (void)vgpu_request_size_head(head, (int32_t)a, (int32_t)c, NULL, NULL);
             break; }
         default: {
