@@ -79,6 +79,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
+#include "altgr_win.h"      /* AltGr's made-up left Ctrl kept from the guest */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
  * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
@@ -3817,6 +3818,7 @@ static void cp_init(void)
  * as before. win_fitting: WM_SIZE caused by vslop itself, not the user. */
 #define WIN_STYLE (WS_OVERLAPPEDWINDOW)     /* resizable, with maximize */
 #define WIN_TIMER_ASK 2                     /* SetTimer id: ask the guest for the window's size */
+#define WIN_TIMER_ALTGR 4                   /* ... a lone left Ctrl waited long enough for its right Alt (altgr_win.h) */
 static int fb_w, fb_h;              /* mode the window is sized for; 0 = text/13h */
 static int win_user_sized, win_fitting;
 static void win_fit(HWND h)
@@ -4179,24 +4181,14 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
     }
 }
 
-/* AltGr on a Windows host arrives as two keys: a made-up left Ctrl, then
- * right Alt, both with the same message time. Passed on, the guest saw
- * Ctrl+AltGr: on a Finnish layout AltGr+2 (@), AltGr+7 ({) and the like
- * typed nothing (2026-12-17, owner). The made-up Ctrl is dropped, going
- * down and coming up; a real left Ctrl never has right Alt queued behind it
- * at the same time. The same test SDL and QEMU use. */
-static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
-{
-    if (w != VK_CONTROL || ((l >> 24) & 1)) return 0;   /* left Ctrl only (right Ctrl is E0) */
-    int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
-    MSG nx;
-    if (!PeekMessageA(&nx, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) return 0;
-    int nx_down = nx.message == WM_KEYDOWN || nx.message == WM_SYSKEYDOWN;
-    int nx_up = nx.message == WM_KEYUP || nx.message == WM_SYSKEYUP;
-    return nx.wParam == VK_MENU && ((nx.lParam >> 24) & 1) && (down ? nx_down : nx_up) &&
-           nx.time == (DWORD)GetMessageTime();
-}
-
+/* AltGr on a Windows host arrives as two keys, a made-up left Ctrl and
+ * right Alt with the same message time; the guest gets only right Alt
+ * (ui_altgr.h: the Ctrl is held back while its right Alt may still be on
+ * the way, behind a low-level keyboard hook). altgr_replay: a held-back
+ * left Ctrl being handled now, past the filter. */
+static UiAltGr altgr;
+static int altgr_replay;
+static void altgr_send(HWND h, const UiAltGrKey *k, int n);
 /* ---------------------------------------------- the guest agent (-agent)
  * Clipboard both ways and files dropped on the window (src/ctl/agent.c,
  * docs/GUEST_AGENT.md). Our clipboard goes to the guest only while the
@@ -4853,6 +4845,15 @@ static void win_about_init(void)
     win_about_text[899] = 0;
 }
 
+static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l);
+/* Key messages past the AltGr filter, in order, as the window's own */
+static void altgr_send(HWND h, const UiAltGrKey *k, int n)
+{
+    altgr_replay++;
+    for (int i = 0; i < n; i++) wndproc(h, k[i].msg, (WPARAM)k[i].wp, (LPARAM)k[i].lp);
+    altgr_replay--;
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     LRESULT cr;
@@ -4863,11 +4864,26 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if (closewin_msg(h, m, w, l, &cr)) return cr;   /* the X (SC_CLOSE), the notification-area icon */
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && altgr_fake_ctrl(h, m, w, l)) {
-        if (keys_dbg()) fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n",
-                                m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ");
+    if (altgr_win_is_key(m) && !altgr_replay) {   /* AltGr's made-up left Ctrl: not the guest's */
+        UiAltGrKey out[2];
+        unsigned d0 = altgr.dropped;
+        int n = altgr_win_key(&altgr, h, m, w, l, (DWORD)GetMessageTime(), WIN_TIMER_ALTGR, out);
+        if (keys_dbg() && altgr.dropped != d0)
+            fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n", altgr_win_ev(m, w, l, 0).down ? "down" : "up  ");
+        if (keys_dbg() && altgr.pending) fprintf(stderr, "keys: down left Ctrl held back: right Alt may follow\n");
+        altgr_send(h, out, n);
         return 0;
     }
+    if (m == WM_TIMER && !altgr_replay) {
+        UiAltGrKey k;
+        int n = 0;
+        if (altgr_win_timer(&altgr, h, w, WIN_TIMER_ALTGR, &k, &n)) { altgr_send(h, &k, n); return 0; }
+    }
+    if ((m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN) && altgr.pending) {
+        UiAltGrKey k;   /* Ctrl+click: the Ctrl first */
+        altgr_send(h, &k, altgr_win_flush(&altgr, h, WIN_TIMER_ALTGR, &k));
+    }
+    if (m == WM_KILLFOCUS) ui_altgr_unfocus(&altgr);
     /* the host key (Right Ctrl) and its chords, the menu bar's commands (vmwin_win.h) */
     if (vmwin_msg(h, m, w, l, &cr)) return cr;
     if (m == WM_CLIPBOARDUPDATE) { if (win_focused(h)) agent_clip_out(h); return 0; }
