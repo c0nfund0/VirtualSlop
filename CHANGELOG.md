@@ -44,6 +44,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
   other disk is left alone. `vslbench-host -disk-bench FILE` times the
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
+- Several monitors: `-monitors N` (1-4, default 1; vm.cfg `monitors`,
+  vslop-manager Settings > Display > Monitors) gives `-vga virtio` N
+  displays. The guest sees N connected outputs, each with its own size;
+  on a Windows host each of monitors 2-4 has its own window ("NAME -
+  Monitor 2"), which shows that monitor, asks the guest for its size when
+  resized, takes keys, and with the USB or virtio tablet sends the pointer
+  in coordinates of the whole desktop (the monitors side by side, left to
+  right). Its X minimizes it. Linux guests (virtio_gpu) use every monitor.
+  **Windows guests with viogpudo show monitor 1 only**: that driver
+  draws on its first output alone. Monitors work with and without
+  `-gpu3d`. The control port's `screen`, `screenshot`, `resize` and
+  `mouse` take `monitor=N` as their last word, and `-vnc` takes
+  `,monitor=N`. Snapshots keep monitors 2-4 in a new optional section; a
+  snapshot of one monitor is written as before, and an older snapshot
+  loads as one monitor.
 
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and

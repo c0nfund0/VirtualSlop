@@ -101,6 +101,14 @@ words after it are for people and may change.
 | `mouse X Y [BUTTONS [WHEEL]]` | 0.2 | `OK tablet X,Y of WxH` (virtio or USB tablet) or `OK ps2 moved DX,DY` (PS/2, relative); X, Y in screen pixels; BUTTONS bit 0 left, 1 right, 2 middle; WHEEL -127..127 |
 | `resize W H` | 0.2 | `OK resize WxH ...`: asks the guest for a W x H display (virtio-gpu only; 640x480 to 3840x2160, W rounded down to a multiple of 8) |
 
+With `-monitors` (0.7), `screen`, `screenshot`, `resize` and `mouse` take
+an optional last word `monitor=N`: that monitor, 1 (the default, as
+before) to the VM's number of monitors; another N is `ERR`. `screen` and
+`screenshot` answer `ERR` for a monitor the guest does not use yet; `mouse`
+on monitor 2-4 needs the tablet, and its X, Y are that monitor's pixels
+(the tablet spans every monitor side by side, left to right). A
+screenshot NAME may therefore not start with `monitor=`.
+
 ### Power and run state
 
 | Command | Since | Reply |
