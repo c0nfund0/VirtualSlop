@@ -703,7 +703,7 @@ static uint64_t cfg_r(uint64_t win, uint32_t off, int sz) { return mmio_read(win
 
 static void test_vpci(void)
 {
-    uint8_t m[160], r[64];
+    uint8_t m[240], r[240];
     uint32_t rl = 0;
     initiate(0x60000, 0, 0);
     msg_type(3);
@@ -715,7 +715,12 @@ static void test_vpci(void)
 
     CHECK(vp_status(VP(0x07), 0, 0, 16) == 0xC000000Du, "D0 entry before the protocol version: refused");
     CHECK(vp_status(VP(0x13), 0x10006, 0, 8) == 0xC0000059u, "protocol 1.6 (Windows 11's first): revision mismatch");
-    CHECK(vp_status(VP(0x13), 0x10005, 0, 8) == 0, "protocol 1.5 accepted");
+    {
+        uint8_t vm[8], vr[16]; uint32_t vl = 0;
+        p32(vm, VP(0x13)); p32(vm + 4, 0x10005);
+        CHECK(vp_call(vm, 8, 1, vr, sizeof vr, &vl) == 1 && vl == 8 && le32(vr) == 0 && le32(vr + 4) == 0x10003,
+              "protocol 1.5 accepted; the reply's version word 1.3, as OpenVMM");
+    }
     CHECK(vp_status(VP(0x13), 0x20000, 0, 8) == 0xC0000059u, "protocol 2.0: revision mismatch");
     CHECK(vp_status(VP(0x13), 0x10004, 0, 8) == 0, "protocol 1.4 accepted");
 
@@ -741,12 +746,13 @@ static void test_vpci(void)
         p64(m + 8, win);
         g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0xD0, m, 16);
         vmbus_hc_signal_event(0, 0x10003u);
-        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_COMP && tid == 0xD0 && le32(q) == 0 && vpci_window() == win,
-              "D0 entry: window at the top, completion status 0 with the transaction id");
-        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_INBAND && dl >= 36 && le32(q) == VP(0x19) &&
+        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_INBAND && tid == 0 && dl >= 36 && le32(q) == VP(0x19) &&
               le32(q + 4) == 1 && (q[8] | q[9] << 8) == 0x1414 && (q[10] | q[11] << 8) == 0x008E && q[12] == 0 &&
               q[13] == 0 && q[14] == 0x80 && q[15] == 0x03 && le32(q + 16) == 0x008E1414u && le32(q + 20) == 0 &&
-              le32(q + 24) == 1 && le32(q + 28) == 0 && le32(q + 32) == 0, "then BUS_RELATIONS2 unsolicited (protocol 1.5): one function, its 28-byte description");
+              le32(q + 24) == 0x5d5b0a1cu && le32(q + 28) == 0 && le32(q + 32) == 0,
+              "D0 entry: BUS_RELATIONS2 first, unsolicited (protocol 1.5): one function, its 28-byte description");
+        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_COMP && tid == 0xD0 && le32(q) == 0 && vpci_window() == win,
+              "then the completion: window at the top, status 0 with the transaction id");
         CHECK(!g_recv(&h2g, &type, &tid, q, sizeof q, &dl), "nothing more");
     }
 
@@ -775,7 +781,16 @@ static void test_vpci(void)
     CHECK(vp_status(VP(0x05), 0, 0, 8) == 0, "resource requirements, slot 0");
     CHECK(vp_status(VP(0x05), 1, 0, 8) == 0xC000000Eu, "resource requirements, slot 1: no such function");
     memset(m, 0, sizeof m); p32(m, VP(0x16)); p32(m + 128, 1);
-    CHECK(vp_call(m, 136, 1, r, sizeof r, NULL) == 1 && le32(r) == 0, "RESOURCES_ASSIGNED2 taken");
+    m[8] = 3; p64(m + 12, 0x12345000);   /* a memory resource: echoed */
+    m[136] = 0x44; m[138] = 1; m[140] = 1; m[142] = 1;   /* MsiResource2: vector 0x44, 1 vector, 1 processor: CPU 1 */
+    CHECK(vp_call(m, 136 + 72, 1, r, sizeof r, &rl) == 1 && le32(r) == 0 && rl == 136 + 72 && le32(r + 4) == 0 &&
+          r[8] == 3 && le64(r + 12) == 0x12345000 && le32(r + 128) == 1 && (r[138] | r[139] << 8) == 1 &&
+          le32(r + 140) == 0x44 && le64(r + 144) == (0xFEE00000ull | 1u << 12), "RESOURCES_ASSIGNED2: the reply echoes, MSI remapped");
+    CHECK(vp_call(m, 136, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "an MSI count past the packet refused");
+    p32(m + 128, 0);
+    CHECK(vp_call(m, 136, 1, r, sizeof r, &rl) == 1 && le32(r) == 0 && rl == 136, "no MSI resources: 136-byte reply");
+    p32(m, VP(0x1A)); p32(m + 128, 33);
+    CHECK(vp_call(m, 136, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "33 MSI resources refused");
     CHECK(vp_status(VP(0x04), 0, 1, 16) == 0, "power state D1... taken");
     CHECK(vp_status(VP(0x04), 0, 99, 16) == 0xC000000Du, "power state 99 refused");
 
@@ -848,6 +863,22 @@ static void test_signal_paths(void)
     CHECK(gpupv_count(0) == n0 + 2 && vmbus_polled_finds() == p0 + 1, "no signal: found by the 10 ms look (%d polls)", polls);
     for (int i = 0; i < 1000; i++) vmbus_poll();
     CHECK(gpupv_count(0) == n0 + 2, "an empty ring: nothing more read");
+    {   /* host -> guest: two completions, the guest reads neither: the second was not signalled; the 10 ms look signals */
+        uint16_t type; uint64_t tid; uint32_t dl; uint8_t q[128];
+        while (g_recv(&h2g, &type, &tid, q, sizeof q, &dl)) { }
+        g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 3, b, n);
+        w_flag = 1; vmbus_poll();
+        unsigned s0 = sig_n[1];
+        g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 4, b, n);
+        w_flag = 1; vmbus_poll();
+        CHECK(sig_n[1] == s0, "the second completion: not signalled (the guest had not read the first)");
+        for (int i = 0; i < 100000 && sig_n[1] == s0; i++) vmbus_poll();
+        CHECK(sig_n[1] == s0 + 1, "left unread with interrupts on: signalled again by the poll");
+        while (g_recv(&h2g, &type, &tid, q, sizeof q, &dl)) { }
+        unsigned s1 = sig_n[1];
+        for (int i = 0; i < 30000; i++) vmbus_poll();
+        CHECK(sig_n[1] == s1, "read: no more signals");
+    }
     relid_msg(7, 1, 0, 12);
     CHECK(w_off_calls == 1, "close: the watch stopped");
     vmbus_reset();

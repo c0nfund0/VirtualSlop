@@ -42,6 +42,9 @@ static const char *const M_NAMES[M_COUNT] = {
 #define VER_1_3             0x10003u
 #define VER_1_4             0x10004u
 #define VER_1_5             0x10005u   /* adds RESET_DEVICE (answered); 1.6 (Windows 11 asks it first) is unknown here */
+#define VER_REPLY           VER_1_3    /* the version word in the reply: OpenVMM's vpci server (MIT, read
+                                        * 2026-12-29) answers 1.3 to every request it accepts below 1.7 */
+#define SERIAL              0x5d5b0a1cu   /* the function's serial: the bus instance GUID's first field, as OpenVMM */
 #define CFG_WINDOW          0x2000u   /* slot select page, then the configuration page */
 #define CFG_PAGE            0x1000u
 #define LOG_MAX             20000u
@@ -176,10 +179,11 @@ static void send_relations(void)
     f[4] = vp.cfg[0x08]; f[5] = vp.cfg[0x09]; f[6] = vp.cfg[0x0A]; f[7] = vp.cfg[0x0B];
     put32(f + 8, (uint32_t)VPCI_DEVICE << 16 | VPCI_VENDOR);
     put32(f + 12, FUNC_SLOT);
-    put32(f + 16, 1);            /* serial number */
+    put32(f + 16, SERIAL);
     /* f + 20: flags 0, virtual NUMA node 0 */
     uint32_t n = two ? 8 + 28 : 8 + 20;
     int ok = vmbus_send(vp.ch, VMB_PKT_INBAND, 0, 0, m, n) == 0;
+    if (ok) vmbus_kick(vp.ch);   /* unasked for: signal even if the guest is still reading */
     VLOG("vpci: -> %s: 1 function, %04X:%04X class %02X%02X%02X, slot %u%s", two ? "BUS_RELATIONS2" : "BUS_RELATIONS",
          VPCI_VENDOR, VPCI_DEVICE, vp.cfg[0x0B], vp.cfg[0x0A], vp.cfg[0x09], FUNC_SLOT, ok ? "" : ": not sent");
 }
@@ -215,6 +219,55 @@ static void create_interrupt(const VmbusPkt *p, uint32_t vec, uint32_t mode, uin
     complete(p, r, sizeof r);
 }
 
+/* RESOURCES_ASSIGNED(2/3): u32 type, slot, six 20-byte memory resources,
+ * u32 MSI count, u32 reserved (136 bytes), then the MSI resources (16, 72
+ * or 80 bytes each). The answer (OpenVMM's DeviceTranslateReply): status,
+ * slot, the memory resources, the count, reserved, and each MSI resource
+ * remapped - u16 reserved, u16 count, u32 data, u64 address - in an
+ * element of the same size. */
+#define ASSIGN_FIXED  136u
+#define ASSIGN_MSIS   32u
+static void resources_assigned(const VmbusPkt *p, uint32_t k, uint32_t slot, int child)
+{
+    static uint8_t r[ASSIGN_FIXED + ASSIGN_MSIS * 80];
+    const uint8_t *d = p->data;
+    uint32_t len = p->len;
+    uint32_t el = k == M_RESOURCES_ASSIGNED3 ? 80u : k == M_RESOURCES_ASSIGNED2 ? 72u : 16u;
+    uint32_t msis = len >= ASSIGN_FIXED ? le32(d + 128) : 0;
+    uint32_t st = child && slot == FUNC_SLOT && len >= ASSIGN_FIXED ? ST_SUCCESS : ST_NO_SUCH_DEVICE;
+    if (st == ST_SUCCESS && (msis > ASSIGN_MSIS || (uint64_t)msis * el > len - ASSIGN_FIXED)) st = ST_INVALID_PARAM;
+    memset(r, 0, sizeof r);
+    put32(r, st);
+    uint32_t n = 4;
+    if (st == ST_SUCCESS) {
+        put32(r + 4, slot);
+        memcpy(r + 8, d + 8, 120);
+        put32(r + 128, msis);
+        for (uint32_t i = 0; i < msis; i++) {
+            const uint8_t *m = d + ASSIGN_FIXED + i * el;
+            uint8_t *o = r + ASSIGN_FIXED + i * el;
+            uint32_t vec, count, cpu = 0;
+            if (el == 16) {       /* u8 vector, u8 mode, u16 count, u32 reserved, u64 processor mask */
+                uint64_t mask = le64(m + 8);
+                vec = m[0]; count = (uint32_t)(m[2] | m[3] << 8);
+                while (cpu < 63 && !(mask >> cpu & 1)) cpu++;
+            } else if (el == 72) { /* u8 vector, u8 mode, u16 count, u16 processors, u16 array[32] */
+                vec = m[0]; count = (uint32_t)(m[2] | m[3] << 8); cpu = (uint32_t)(m[6] | m[7] << 8);
+            } else {               /* u32 vector, u8 mode, u8 reserved, u16 count, u16 processors, u16 array[32] */
+                vec = le32(m); count = (uint32_t)(m[6] | m[7] << 8); cpu = (uint32_t)(m[10] | m[11] << 8);
+            }
+            if (cpu >= (uint32_t)g_ncpu) cpu = 0;
+            put16(o + 2, (uint16_t)(count > 32 ? 32 : count));
+            put32(o + 4, vec & 0xFF);
+            put64(o + 8, 0xFEE00000ull | (uint64_t)cpu << 12);
+        }
+        n = ASSIGN_FIXED + msis * el;
+    }
+    VLOG("vpci: slot %u resources assigned (%s, %u MSI resource(s) of %u bytes): %s", (unsigned)slot, mname(p->len >= 4 ? le32(d) : 0),
+         (unsigned)msis, (unsigned)el, st == ST_SUCCESS ? "taken, remapped" : st == ST_INVALID_PARAM ? "too many MSI resources" : "no such function");
+    complete(p, r, n);
+}
+
 static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
 {
     (void)ch; (void)ctx;
@@ -240,7 +293,10 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         int ok = v >= VER_1_1 && v <= VER_1_5;
         if (ok) vp.version = v;
         VLOG("vpci: protocol %u.%u: %s", (unsigned)(v >> 16), (unsigned)(v & 0xFFFF), ok ? "accepted" : "STATUS_REVISION_MISMATCH");
-        status(p, ok ? ST_SUCCESS : ST_REVISION_MISMATCH);
+        uint8_t r[8];   /* status, then a protocol version word */
+        put32(r, ok ? ST_SUCCESS : ST_REVISION_MISMATCH);
+        put32(r + 4, VER_REPLY);
+        complete(p, r, sizeof r);
         break;
     }
     case M_BUS_D0ENTRY: {   /* u32 type, u32 reserved, u64 the configuration window */
@@ -249,10 +305,10 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         VLOG("vpci: D0 entry: configuration window at 0x%llX%s", (unsigned long long)base,
              ok ? "" : ": outside the VMBus MMIO window, not page aligned or short: refused");
         if (ok) win_set(base);
-        status(p, ok ? ST_SUCCESS : ST_INVALID_PARAM);
-        /* Windows' wvpci does not ask for the relations (test34): Hyper-V
-         * sends them unsolicited; the guest may still ask (Linux does) */
+        /* Windows' wvpci does not ask for the relations (test34/35): the
+         * relations go first, then the completion, as OpenVMM's server does */
         if (ok) send_relations();
+        status(p, ok ? ST_SUCCESS : ST_INVALID_PARAM);
         break;
     }
     case M_BUS_D0EXIT:
@@ -273,15 +329,9 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         complete(p, r, sizeof r);
         break;
     }
-    case M_RESOURCES_ASSIGNED: case M_RESOURCES_ASSIGNED2: case M_RESOURCES_ASSIGNED3: {
-        /* wslot, 6 x 20-byte memory ranges at +8, then the MSI descriptor count at +128 */
-        uint32_t msis = len >= 132 ? le32(d + 128) : 0;
-        uint32_t st = child && slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE;
-        VLOG("vpci: slot %u resources assigned (%u MSI descriptor(s)): %s", (unsigned)slot, (unsigned)msis,
-             st == ST_SUCCESS ? "taken" : "no such function");
-        status(p, st);
+    case M_RESOURCES_ASSIGNED: case M_RESOURCES_ASSIGNED2: case M_RESOURCES_ASSIGNED3:
+        resources_assigned(p, k, slot, child);
         break;
-    }
     case M_RESOURCES_RELEASED:
         VLOG("vpci: slot %u resources released", (unsigned)slot);
         status(p, ST_SUCCESS);

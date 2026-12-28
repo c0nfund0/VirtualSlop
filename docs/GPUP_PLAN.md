@@ -463,6 +463,30 @@ follows each D0 entry unsolicited. Expected next:
 and in PnP a `PCI\VEN_1414&DEV_008E&SUBSYS_008E1414&REV_00` child of
 the Virtual PCI Bus.
 
+### test35: the relations not taken
+
+test35 (e96a6a1): the D0 completion and then BUS_RELATIONS2 went out,
+and Windows did nothing more (no child device). Compared with OpenVMM's
+vpci server (MIT; facts read 2026-12-29), vslop now: sends the relations
+*before* the D0 completion; puts the bus instance's first GUID field as
+the function's serial; answers QUERY_PROTOCOL_VERSION with 8 bytes
+(status, then the version word 1.3, as OpenVMM); answers
+RESOURCES_ASSIGNED(2/3) with the full reply (status, slot, the six memory
+resources echoed, the MSI count, each MSI resource remapped to an x86
+address/data in the request's element size: 16, 72 or 80 bytes); signals
+after the unsolicited relations even if the guest is still reading; and
+re-signals from the 10 ms look when host -> guest data sits unread with
+interrupts on. Every host -> guest write is logged with the ring state:
+
+    vslop: vmbus: -> ring 3: type 6, 64 bytes, write W -> W', guest read R, interrupt mask M: signalled | not signalled (...)
+    vslop: vpci: -> BUS_RELATIONS2: 1 function, 1414:008E class 038000, slot 0
+    vslop: vmbus: -> ring 3: signalled again (write W')
+    vslop: vmbus: -> ring 3: type 11, 32 bytes, ...
+    vslop: vpci: -> completion trans 0x1: status 0x0, 4 bytes
+
+and once, if it happens:
+`vmbus: channel 3 (vpci): host -> guest data left unread with interrupts on: signalled again`.
+
 ## Open unknowns after phase 1b
 
 - **U1** (answered): Windows binds neither DXGK channel as a VMBus device.
