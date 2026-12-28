@@ -60,6 +60,7 @@ static struct {
     uint32_t guest_caps;       /* written at 212; reads there give the LUID */
     int ejecting;
     uint32_t cfg_reads, cfg_writes;   /* through the window, since D0 entry (the first are logged) */
+    uint32_t dxgk_reads;              /* of 0xC0..0xFF, counted apart */
     uint64_t n, replies;
     uint32_t logged;
 } vp = { .mmio_h = -1 };
@@ -166,7 +167,7 @@ static void cfg_wr(uint32_t off, int sz, uint64_t v)
 
 /* The configuration window: a 32-bit slot select at +0, the selected
  * function's configuration space at +4 KB. Any other slot reads all ones. */
-#define CFG_LOG 256u   /* configuration accesses logged after each D0 entry */
+#define CFG_LOG 1024u   /* configuration accesses logged after each D0 entry */
 static uint64_t win_rd_(uint64_t a, int sz)
 {
     uint64_t off = a - vp.win;
@@ -180,6 +181,14 @@ static uint64_t win_rd(void *ctx, uint64_t a, int sz)
 {
     (void)ctx;
     uint64_t v = win_rd_(a, sz);
+    uint64_t off = a - vp.win;
+    if (off >= CFG_PAGE + 0xC0 && off < CFG_PAGE + 0x100) {   /* the DXGK fields: logged apart from the cap */
+        if (++vp.dxgk_reads <= CFG_LOG)
+            VLOG("vpci: config read of the DXGK area +0x%llX (%d bytes): 0x%llX (%s)", (unsigned long long)(off - CFG_PAGE), sz,
+                 (unsigned long long)v, off - CFG_PAGE < 0xD0 ? "vGPU channel instance" : off - CFG_PAGE < 0xD4 ? "interface version" :
+                 off - CFG_PAGE < 0xDC ? "vGPU LUID" : off - CFG_PAGE < 0xE0 ? "host capabilities" : "past the DXGK fields");
+        return v;
+    }
     if (++vp.cfg_reads <= CFG_LOG)
         VLOG("vpci: config window read +0x%llX (%d bytes), slot %u: 0x%llX%s", (unsigned long long)(a - vp.win), sz,
              (unsigned)vp.sel, (unsigned long long)v, vp.cfg_reads == CFG_LOG ? " (no more reads logged)" : "");
@@ -206,7 +215,7 @@ static void win_set(uint64_t base)
 {
     vp.win = base;
     vp.sel = 0;
-    vp.cfg_reads = vp.cfg_writes = 0;
+    vp.cfg_reads = vp.cfg_writes = vp.dxgk_reads = 0;
     if (vp.mmio_h >= 0) {
         if (base) bus_move_mmio(vp.mmio_h, base, base + CFG_WINDOW - 1);
         else bus_move_mmio(vp.mmio_h, 1, 0);
@@ -394,6 +403,21 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         put32(r, st);
         VLOG("vpci: slot %u resource requirements: %s", (unsigned)slot, st == ST_SUCCESS ? "no BARs" : "no such function");
         complete(p, r, sizeof r);
+        break;
+    }
+    case M_QUERY_RESOURCE_RESOURCES: {
+        /* GET_RESOURCES (test38: asked three times): u32 type, slot, 24 reserved.
+         * The answer, as OpenVMM's server gives it: status, then the partial
+         * resource list - u16 version 1, u16 revision 1, u32 count 6, six
+         * 20-byte descriptors for the BARs (type 0, none here) */
+        uint8_t r[4 + 8 + 6 * 20];
+        memset(r, 0, sizeof r);
+        uint32_t st = child && slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE;
+        put32(r, st);
+        uint32_t n = 4;
+        if (st == ST_SUCCESS) { put16(r + 4, 1); put16(r + 6, 1); put32(r + 8, 6); n = sizeof r; }
+        VLOG("vpci: slot %u current resources: %s", (unsigned)slot, st == ST_SUCCESS ? "six empty BAR descriptors" : "no such function");
+        complete(p, r, n);
         break;
     }
     case M_RESOURCES_ASSIGNED: case M_RESOURCES_ASSIGNED2: case M_RESOURCES_ASSIGNED3:

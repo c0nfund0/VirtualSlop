@@ -284,6 +284,7 @@ static void test_versions(void)
     CHECK(next_msg(&p) == 15 && p[8] == 1, "connected again at 5.3 for the tests that follow");
 }
 
+static uint8_t offered_vgpu_inst[16];   /* the vGPU offer's instance GUID, as sent */
 static void test_offers(void)
 {
     const uint8_t *p;
@@ -294,6 +295,7 @@ static void test_offers(void)
           (p[58] | p[59] << 8) == 1024 && le32(p + 192) == 0x10001 && (p[190] & 1), "offer of the global channel");
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
           "offer of the vGPU channel");
+    memcpy(offered_vgpu_inst, p + 24, 16);
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 3 && p[8] == 0x1d && p[9] == 0xf6 && p[15] == 0x44 &&
           (p[58] | p[59] << 8) == 0 && le32(p + 192) == 0x10003, "offer of the VMBus PCI bus {44c4f61d-...}");
     CHECK(next_msg(NULL) == 4, "ALLOFFERS_DELIVERED");
@@ -786,6 +788,8 @@ static void test_vpci(void)
     uint8_t g[16];
     for (uint32_t i = 0; i < 16; i += 4) { uint32_t w = (uint32_t)cfg_r(win, 192 + i, 4); memcpy(g + i, &w, 4); }
     CHECK(!memcmp(g, vgpu_inst, 16), "offset 192: the vGPU channel's instance GUID");
+    CHECK(!memcmp(g, offered_vgpu_inst, 16), "config 0xC0..0xCF: byte for byte the instance GUID the vGPU offer carried");
+    CHECK(cfg_r(win, 0xD8, 4) == 0 && cfg_r(win, 0xDC, 4) == 0, "LUID high half 0 at 0xD8, host capabilities 0 at 0xDC");
     mmio_write(win + 0x1000 + 212, 4, 1);   /* guest caps (wsl2) */
     CHECK(cfg_r(win, 208, 4) == 40, "offset 208: DXGK interface 40");
     mmio_write(win + 0x1000 + 208, 4, 40);
@@ -803,6 +807,14 @@ static void test_vpci(void)
     CHECK(mmio_read(win + 1, 4) == 0, "the select page elsewhere reads 0");
 
     CHECK(vp_status(VP(0x05), 0, 0, 8) == 0, "resource requirements, slot 0");
+    {   /* GET_RESOURCES (QUERY_RESOURCE_RESOURCES), 32 bytes as Windows sends it */
+        uint8_t q[32] = { 0 };
+        p32(q, VP(0x06));
+        CHECK(vp_call(q, 32, 1, r, sizeof r, &rl) == 1 && le32(r) == 0 && rl == 136 && (r[4] | r[5] << 8) == 1 &&
+              (r[6] | r[7] << 8) == 1 && le32(r + 8) == 6 && r[12] == 0, "current resources: version 1, revision 1, six empty BARs");
+        p32(q + 4, 1);
+        CHECK(vp_call(q, 32, 1, r, sizeof r, &rl) == 1 && le32(r) == 0xC000000Eu && rl == 8, "current resources, slot 1: no such function");
+    }
     CHECK(vp_status(VP(0x05), 1, 0, 8) == 0xC000000Eu, "resource requirements, slot 1: no such function");
     memset(m, 0, sizeof m); p32(m, VP(0x16)); p32(m + 128, 1);
     m[8] = 3; p64(m + 12, 0x12345000);   /* a memory resource: echoed */
