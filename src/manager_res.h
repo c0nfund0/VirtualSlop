@@ -296,3 +296,9 @@
 #define IDC_OVA_NAME    2001
 #define IDC_OVA_PROGRESS 2002
 #define IDC_OVA_STATUS  2003
+/* 0.7.0: a VM's Export... (manager_ovx_win.h) */
+#define IDD_OVX         121
+#define IDM_VM_EXPORT   1580
+#define IDC_OVX_SUMMARY 2004
+#define IDC_OVX_PROGRESS 2005
+#define IDC_OVX_STATUS  2006

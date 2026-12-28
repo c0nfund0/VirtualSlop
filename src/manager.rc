@@ -477,6 +477,20 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 323, 249, 50, 14
 END
 
+/* a VM's Export... (manager_ovx_win.h, 0.7.0) */
+IDD_OVX DIALOGEX 0, 0, 420, 290
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Export as an appliance"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "What the appliance (OVA: OVF 1.0, streamOptimized VMDK disks) will hold, what does not travel, and the commands that convert the VM's own disks by hand:", -1, 7, 7, 406, 16, SS_NOPREFIX
+    EDITTEXT        IDC_OVX_SUMMARY, 7, 26, 406, 198, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL
+    CONTROL         "", IDC_OVX_PROGRESS, "msctls_progress32", WS_BORDER, 7, 230, 406, 10
+    LTEXT           "", IDC_OVX_STATUS, 7, 244, 406, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "&Export", IDOK, 307, 269, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 363, 269, 50, 14
+END
+
 /* a vslop.exe command at work (manager_job_win.h, 0.6.1) */
 IDD_JOB DIALOGEX 0, 0, 240, 62
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION
