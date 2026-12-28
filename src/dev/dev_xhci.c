@@ -27,6 +27,12 @@ static void xa_cancel(int slot, int dci, int stopped);
 static void xa_cancel_slot(int slot);
 static void xa_cancel_dev(const UsbDev *d);
 static int xiso_is(int slot, int dci);
+static int xa_pending(int slot, int dci, int *ready);
+static void xa_service(int slot, int dci, uint64_t now);
+#define XRA_DEPTH   24
+static uint32_t xra_len[XHCI_SLOTS + 1][32];  /* bulk IN read-ahead size on (slot, dci); 0 = off (see xra_stop()) */
+static uint8_t xra_slot[XHCI_SLOTS + 1];      /* a UVC commit was seen on the slot: arm at the next completion */
+static uint32_t xra_last[XHCI_SLOTS + 1][32]; /* the last read-ahead size (stat) */
 /* Statistics per IN endpoint of a host device (index dci / 2), for stat
  * (xhci_async_stat()): where the time goes between the device's answer
  * and the guest's next TD. Cleared when the slot is enabled. */
@@ -40,6 +46,10 @@ typedef struct {
     uint64_t t_empty;              /* host_ns() since nothing is in flight (0 = something is) */
     uint64_t empty_ns, empty_max;  /* time with nothing in flight, in all and the longest stretch */
     uint32_t lat[XA_HIST];         /* the device's answer -> the guest's event */
+    uint64_t ra_bound;             /* the guest's TDs that took data read ahead */
+    uint64_t ra_lost;              /* reads ahead answered with data, then dropped (a stop, another TD length) */
+    uint32_t ra_ready_max;         /* most reads ahead answered and waiting for the guest's TDs */
+    uint64_t lat_max;              /* the longest answer -> event, us */
 } XaStat;
 static XaStat xa_st[XHCI_SLOTS + 1][16];
 static int xa_running;                         /* xa_collect() runs now (xhci_async_run() does not nest) */
@@ -402,6 +412,9 @@ static void xhci_commands(void)
             x->slot_on[slot] = 1; x->slot_dev[slot] = NULL;
             memset(x->ep[slot], 0, sizeof x->ep[slot]);
             memset(xa_st[slot], 0, sizeof xa_st[slot]);
+            memset(xra_len[slot], 0, sizeof xra_len[slot]);
+            memset(xra_last[slot], 0, sizeof xra_last[slot]);
+            xra_slot[slot] = 0;
             break;
         case TRB_DISABLE_SLOT:
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
@@ -619,7 +632,7 @@ static void xhci_int_in(int slot, int dci)
  * the device lock, on a vCPU thread (doorbells, xhci_poll()) or the
  * device's receiver thread (xhci_async_run()); the buffers belong to the
  * device from submit() until x.done. */
-#define XHCI_ASYNC       32
+#define XHCI_ASYNC       64
 #define XHCI_PIPE        8
 #define XHCI_ATD_MAX     512
 #define XHCI_ASYNC_BYTES (4u << 20)
@@ -630,6 +643,7 @@ typedef struct XhciAsync {
     UsbDev *dev;
     int busy;                      /* handed to dev, not yet collected */
     int dropped;                   /* cancelled: the result is thrown away */
+    int phantom;                   /* read ahead, no TD yet (n 0): the guest's next TD of its length takes it */
     int slot, dci, n, st;          /* st: control, the Status TRB's index */
     uint32_t bytes;                /* x.buf's size, counted in xa_bytes */
     XhciRing next;                 /* the ring position after the TD */
@@ -664,7 +678,7 @@ static void xa_free(XhciAsync *a)
     free(a->x.buf);
     xa_bytes -= a->bytes <= xa_bytes ? a->bytes : xa_bytes;
     memset(&a->x, 0, sizeof a->x);
-    a->busy = a->dropped = 0;
+    a->busy = a->dropped = a->phantom = 0;
     a->bytes = 0;
     a->later = NULL;
     a->dev = NULL;
@@ -688,10 +702,11 @@ static void xa_note(int slot, int dci, uint64_t now)
 {
     XaStat *st = xa_stat(slot, dci);
     if (!st) return;
-    int d = xa_depth(slot, dci);
+    int ready = 0, d = xa_pending(slot, dci, &ready);
     st->depth_sum += (uint64_t)d;
+    if ((uint32_t)ready > st->ra_ready_max) st->ra_ready_max = (uint32_t)ready;
     if (!d) { st->empty++; if (!st->t_empty) st->t_empty = now ? now : 1; }
-    if (d >= XHCI_PIPE) st->full++;
+    if (xa_depth(slot, dci) >= (xra_len[slot][dci] ? XRA_DEPTH : XHCI_PIPE)) st->full++;
 }
 
 /* TD a and every one after it in its endpoint's list (already taken off
@@ -718,9 +733,12 @@ static void xa_cancel(int slot, int dci, int stopped)
     XhciAsync *a = xa_ep[slot][dci];
     XaStat *st = xa_stat(slot, dci);
     if (st) st->t_empty = 0;                       /* stopped: not waiting for the guest */
+    if (xra_len[slot][dci]) { xra_len[slot][dci] = 0; xra_slot[slot] = 0; }   /* the stream stopped */
     if (!a) return;
     xa_ep[slot][dci] = NULL;
-    if (stopped) xhci_xfer_event(a->td[0].at, CC_STOPPED, trb_len(&a->td[0].t), slot, dci, 0);
+    if (stopped && !a->phantom) xhci_xfer_event(a->td[0].at, CC_STOPPED, trb_len(&a->td[0].t), slot, dci, 0);
+    for (XhciAsync *p = a; p; p = p->later)
+        if (st && p->phantom && ATOM_LOAD(&p->x.done) && p->x.actual) st->ra_lost++;
     xa_drop_after(a);
 }
 static void xa_cancel_slot(int slot) { for (int dci = 1; dci < 32; dci++) xa_cancel(slot, dci, 0); }
@@ -828,28 +846,166 @@ static int xa_pipelined(int slot, int dci)
     return out && dci > 1 && (dci & 1) && ((ctx_rd(out, dci, 1) >> 3) & 7) == 6;
 }
 
+/* ---- read-ahead on a webcam's bulk IN stream (docs/USB_PASSTHROUGH.md
+ * "Bulk IN read-ahead"). The guest's uvcvideo keeps only 5 TDs queued; a
+ * camera reads a frame out in a burst (the owner's: ~100 KB in ~18 ms) and
+ * drops what finds no read pending, so any guest delay of a few ms in a
+ * burst loses the frame. After the guest commits a UVC streaming format
+ * (VS_COMMIT_CONTROL SET_CUR succeeded on the slot) and the first TD on a
+ * bulk IN endpoint completes, its length L is the endpoint's read-ahead
+ * size: up to XRA_DEPTH reads of L bytes are kept at the device whatever
+ * the guest has queued ("phantom" entries, no TD yet). Each TD the guest
+ * queues takes the oldest phantom, in order, when its length is L (the
+ * same read the device would have answered); any other TD, or a stop,
+ * ends the read-ahead and the data read ahead is dropped (counted). Ended
+ * by Stop Endpoint, Set TR Dequeue Pointer, Configure Endpoint, a reset,
+ * SET_INTERFACE or CLEAR_FEATURE(ENDPOINT_HALT) on the slot; started again
+ * only by the next commit. The guest decides all of this for its own
+ * device: the worst it can do is mangle that device's data. */
+#define XRA_MAX_LEN (64u << 10)
+
+/* Drop the phantoms (entries with no TD yet) at the end of (slot, dci)'s
+ * list and end its read-ahead. */
+static void xra_stop(int slot, int dci)
+{
+    XhciAsync *keep = NULL, *a = xa_ep[slot][dci];
+    XaStat *st = xa_stat(slot, dci);
+    xra_len[slot][dci] = 0;
+    xra_slot[slot] = 0;                            /* again only after the next commit */
+    while (a && !a->phantom) { keep = a; a = a->later; }
+    if (!a) return;
+    if (keep) keep->later = NULL; else xa_ep[slot][dci] = NULL;
+    for (XhciAsync *p = a; p; p = p->later)
+        if (st && ATOM_LOAD(&p->x.done) && p->x.actual) st->ra_lost++;
+    xa_drop_after(a);
+}
+static void xra_stop_slot(int slot)
+{
+    xra_slot[slot] = 0;
+    for (int dci = 3; dci < 32; dci += 2) if (xra_len[slot][dci]) xra_stop(slot, dci);
+}
+/* A control TD completed successfully: a UVC commit arms the slot; an
+ * alternate setting or an endpoint's halt cleared ends its read-ahead. */
+static void xra_control(int slot, const uint8_t *s)
+{
+    uint16_t len = (uint16_t)(s[6] | s[7] << 8);
+    if (s[0] == 0x21 && s[1] == 0x01 && s[3] == 0x02 && len >= 26) xra_slot[slot] = 1;   /* SET_CUR VS_COMMIT_CONTROL */
+    else if ((s[0] == 0x01 && s[1] == 0x0B) || (s[0] == 0x02 && s[1] == 0x01)) xra_stop_slot(slot);
+}
+/* Entries on (slot, dci) whose read is still at the device, and phantoms
+ * already answered (data ready for the guest's next TDs). */
+static int xa_pending(int slot, int dci, int *ready)
+{
+    int n = 0, r = 0;
+    for (const XhciAsync *a = xa_ep[slot][dci]; a; a = a->later) {
+        if (!ATOM_LOAD(&a->x.done)) n++;
+        else if (a->phantom) r++;
+    }
+    if (ready) *ready = r;
+    return n;
+}
+static XhciAsync *xa_entry(void)
+{
+    for (int i = 0; i < XHCI_ASYNC; i++) if (!xa[i].busy) return &xa[i];
+    return NULL;
+}
+/* The guest queued a TD (it is submitted now, or took a phantom): ends a
+ * stretch with nothing pending (statistics). */
+static void xa_note_start(int slot, int dci, int depth)
+{
+    XaStat *st = xa_stat(slot, dci);
+    if (!st) return;
+    if ((uint32_t)depth > st->depth_max) st->depth_max = (uint32_t)depth;
+    if (st->t_empty) {
+        uint64_t gap = host_ns() - st->t_empty;
+        st->empty_ns += gap;
+        if (gap > st->empty_max) st->empty_max = gap;
+        st->t_empty = 0;
+    }
+}
+
+/* One more phantom read at the end of (slot, dci)'s list (tail, depth
+ * entries) while reading ahead and under XRA_DEPTH: 1 = submitted. */
+static int xra_topup(int slot, int dci, UsbDev *d, XhciAsync *tail, int depth)
+{
+    uint32_t L = xra_len[slot][dci];
+    if (!L || depth >= XRA_DEPTH) return 0;
+    if (L > XHCI_ASYNC_TOTAL - (xa_bytes < XHCI_ASYNC_TOTAL ? xa_bytes : XHCI_ASYNC_TOTAL)) return 0;
+    XhciAsync *a = xa_entry();
+    if (!a) return 0;
+    memset(&a->x, 0, sizeof a->x);
+    a->slot = slot; a->dci = dci; a->dev = d; a->dropped = 0; a->later = NULL;
+    a->n = 0;
+    uint64_t out = xhci_devctx(slot);
+    a->x.ep = dci / 2; a->x.in = 1; a->x.type = USB_XT_BULK; a->x.len = L;
+    a->x.interval = out ? (ctx_rd(out, dci, 0) >> 16) & 0xFF : 0;
+    if (!(a->x.buf = (uint8_t *)calloc(1, L))) return 0;
+    a->bytes = L; xa_bytes += L;
+    a->busy = 1; a->phantom = 1;
+    if (tail) tail->later = a; else xa_ep[slot][dci] = a;
+    if (d->submit(d, &a->x)) return 1;
+    if (tail) tail->later = NULL; else xa_ep[slot][dci] = NULL;
+    xa_free(a);
+    return 0;
+}
+
 /* Start TDs on (slot, dci) while the endpoint runs and it has room: none
- * in flight, or fewer than XHCI_PIPE on a bulk IN endpoint. A TD after
- * others completes only in ring order, so one that cannot start (no
- * entry, over a budget, refused, malformed) is left on the ring until it
- * is the oldest; only then does it fail at once. */
+ * in flight, or fewer than XHCI_PIPE (XRA_DEPTH while reading ahead) on a
+ * bulk IN endpoint. A TD after others completes only in ring order, so
+ * one that cannot start (no entry, over a budget, refused, malformed) is
+ * left on the ring until it is the oldest; only then does it fail at
+ * once. While reading ahead, the guest's new TDs first take the waiting
+ * phantoms; then phantoms are added up to XRA_DEPTH. */
 static void xa_start(int slot, int dci)
 {
     Xhci *x = &xhci;
     for (int guard = 0; guard < 64; guard++) {
         UsbDev *d = x->slot_dev[slot];
         if (!d || !d->submit || ep_state(slot, dci) != 1) return;
-        XhciAsync *head = xa_ep[slot][dci], *tail = head;
-        int depth = head ? 1 : 0;
-        while (tail && tail->later) { tail = tail->later; depth++; }
-        if (head && (depth >= XHCI_PIPE || !xa_pipelined(slot, dci))) return;
-        XhciAsync *a = NULL;
-        for (int i = 0; i < XHCI_ASYNC && !a; i++) if (!xa[i].busy) a = &xa[i];
+        XhciAsync *head = xa_ep[slot][dci], *tail = head, *bound = NULL, *ph = NULL;
+        int depth = 0;
+        for (XhciAsync *e = head; e; e = e->later) {
+            depth++;
+            tail = e;
+            if (e->phantom) { if (!ph) ph = e; }
+            else bound = e;
+        }
+        if (ph) {                                  /* the guest's next TD takes the oldest phantom */
+            XhciRing p = bound ? bound->next : x->ep[slot][dci];
+            int n = td_gather(&p, ph->td, XHCI_ATD_MAX, 0);
+            if (!n) {                              /* no TD yet: the phantoms keep reading, one more maybe */
+                if (xra_topup(slot, dci, d, tail, depth)) continue;
+                return;
+            }
+            uint64_t len = 0;
+            int ok = n > 0;
+            for (int i = 0; ok && i < n; i++) {
+                int ty = trb_type(&ph->td[i].t);
+                if (ty == TRB_ISOCH) ok = 0;
+                if (ty == TRB_NORMAL || ty == TRB_DATA) len += trb_len(&ph->td[i].t);
+            }
+            if (!ok || len != ph->x.len) {         /* not the read made ahead: drop them, run it as usual */
+                xra_stop(slot, dci);
+                continue;
+            }
+            ph->n = n; ph->next = p; ph->phantom = 0;
+            if (ATOM_LOAD(&ph->x.done)) ph->x.t_ans = host_ns();   /* waited for the guest, not for vslop (stat) */
+            XaStat *st = xa_stat(slot, dci);
+            if (st) st->ra_bound++;
+            xa_note_start(slot, dci, depth);
+            continue;
+        }
+        int limit = xra_len[slot][dci] ? XRA_DEPTH : xa_pipelined(slot, dci) ? XHCI_PIPE : 1;
+        if (head && (depth >= limit || !xa_pipelined(slot, dci))) return;
+        XhciAsync *a = xa_entry();
         if (!a) { xa_starved = 1; return; }
         XhciRing p = tail ? tail->next : x->ep[slot][dci];
         int n = td_gather(&p, a->td, XHCI_ATD_MAX, dci == 1);
-        if (!n) return;                            /* not all of it there yet */
-        a->slot = slot; a->dci = dci; a->dev = d; a->dropped = 0; a->later = NULL;
+        if (!n) {                                  /* the guest has nothing more queued: read ahead */
+            if (xra_topup(slot, dci, d, tail, depth)) continue;
+            return;
+        }
+        a->slot = slot; a->dci = dci; a->dev = d; a->dropped = 0; a->later = NULL; a->phantom = 0;
         if (n < 0) {                               /* longer than we take: halt with a TRB Error */
             if (head) return;                      /* once it is the oldest */
             log_once(LOG_WARN, "xHCI: a TD of more than %d TRBs for a host USB device: endpoint halted", XHCI_ATD_MAX);
@@ -866,16 +1022,7 @@ static void xa_start(int slot, int dci)
             a->busy = 1;
             if (tail) tail->later = a; else xa_ep[slot][dci] = a;
             if (d->submit(d, &a->x)) {
-                XaStat *st = xa_stat(slot, dci);
-                if (st) {
-                    if ((uint32_t)depth + 1 > st->depth_max) st->depth_max = (uint32_t)depth + 1;
-                    if (st->t_empty) {             /* the guest's TD ends a stretch with nothing pending */
-                        uint64_t gap = host_ns() - st->t_empty;
-                        st->empty_ns += gap;
-                        if (gap > st->empty_max) st->empty_max = gap;
-                        st->t_empty = 0;
-                    }
-                }
+                xa_note_start(slot, dci, depth + 1);
                 continue;                          /* bulk IN: the next one may go too */
             }
             if (tail) tail->later = NULL; else xa_ep[slot][dci] = NULL;
@@ -891,15 +1038,15 @@ static void xa_start(int slot, int dci)
 }
 
 /* Complete the TDs at the front of (slot, dci)'s list that are done, in
- * ring order; an error halts the endpoint and drops the rest. Returns how
- * many went into the guest. */
+ * ring order (a phantom waits for the guest's TD); an error halts the
+ * endpoint and drops the rest. Returns how many went into the guest. */
 static int xa_drain(int slot, int dci, uint64_t now)
 {
     Xhci *x = &xhci;
     XhciAsync *a;
     XaStat *xs = xa_stat(slot, dci);
     int n = 0;
-    while ((a = xa_ep[slot][dci]) && ATOM_LOAD(&a->x.done)) {
+    while ((a = xa_ep[slot][dci]) && !a->phantom && ATOM_LOAD(&a->x.done)) {
         xa_ep[slot][dci] = a->later;
         a->later = NULL;
         int cc = CC_TX_ERROR, live = x->slot_on[slot] && x->slot_dev[slot] == a->dev && ep_state(slot, dci) == 1;
@@ -908,10 +1055,15 @@ static int xa_drain(int slot, int dci, uint64_t now)
             cc = st == USB_XS_OK ? CC_SUCCESS : st == USB_XS_STALL ? CC_STALL : CC_TX_ERROR;
             xa_finish(a, cc, a->x.actual);
             n++;
+            if (cc == CC_SUCCESS && dci == 1) xra_control(slot, a->x.setup);
+            else if (cc == CC_SUCCESS && xra_slot[slot] && !xra_len[slot][dci] && xa_pipelined(slot, dci) &&
+                     a->x.len && a->x.len <= XRA_MAX_LEN)
+                xra_len[slot][dci] = xra_last[slot][dci] = a->x.len;   /* a committed stream's first TD: read ahead from now */
             if (xs) {
                 uint64_t us = a->x.t_ans && now > a->x.t_ans ? (now - a->x.t_ans) / 1000 : 0;
                 int b = 0;
                 while (us && b < XA_HIST - 1) { us >>= 1; b++; }
+                if (a->x.t_ans && now > a->x.t_ans && (now - a->x.t_ans) / 1000 > xs->lat_max) xs->lat_max = (now - a->x.t_ans) / 1000;
                 xs->lat[b]++;
                 xs->tds++;
             }
@@ -920,25 +1072,40 @@ static int xa_drain(int slot, int dci, uint64_t now)
         if (!live || cc != CC_SUCCESS) {           /* halted or gone: nothing behind it runs */
             XhciAsync *rest = xa_ep[slot][dci];
             xa_ep[slot][dci] = NULL;
+            xra_len[slot][dci] = 0;
+            for (XhciAsync *p = rest; p; p = p->later)
+                if (xs && p->phantom && ATOM_LOAD(&p->x.done) && p->x.actual) xs->ra_lost++;
             xa_drop_after(rest);
         }
     }
     return n;
 }
 
-/* Finished transfers (vCPU thread, xhci_poll()). */
+/* Complete what is done on (slot, dci) and start what can start, until
+ * neither moves (a phantom the guest's TD just took may be done already). */
+static void xa_service(int slot, int dci, uint64_t now)
+{
+    for (int g = 0; g < 8; g++) {
+        int n = xa_drain(slot, dci, now);
+        if (xhci.slot_on[slot]) xa_start(slot, dci);
+        if (n) xa_note(slot, dci, now);
+        XhciAsync *h = xa_ep[slot][dci];
+        if (!h || h->phantom || !ATOM_LOAD(&h->x.done)) return;
+    }
+    ATOM_XCHG(&xa_waiting, 1);                     /* more: from the next run or poll */
+}
+
+/* Finished transfers (vCPU thread, xhci_poll(); the receiver thread,
+ * xhci_async_run()). */
 static void xa_collect(void)
 {
     Xhci *x = &xhci;
     for (int i = 0; i < XHCI_ASYNC; i++) {
         XhciAsync *a = &xa[i];
         if (!a->busy || !ATOM_LOAD(&a->x.done)) continue;
-        int slot = a->slot, dci = a->dci, n = 0;
-        uint64_t now = host_ns();
-        if (a->dropped) xa_free(a);
-        else n = xa_drain(slot, dci, now);         /* frees a once every TD before it is done */
-        if (x->slot_on[slot]) xa_start(slot, dci);
-        if (n) xa_note(slot, dci, now);
+        int slot = a->slot, dci = a->dci;
+        if (a->dropped) { xa_free(a); if (x->slot_on[slot]) xa_start(slot, dci); }
+        else if (!a->phantom) xa_service(slot, dci, host_ns());   /* frees a once every TD before it is done */
     }
     if (xa_starved) {                              /* an entry is free again: endpoints that waited for one */
         xa_starved = 0;
@@ -1059,15 +1226,18 @@ void xhci_async_stat(const UsbDev *d, const char *name, char *o, size_t n)
             if (!st->tds) continue;
             uint64_t now = host_ns(), cur = st->t_empty && now > st->t_empty ? now - st->t_empty : 0;
             int w = snprintf(o + k, n - k, "usb device %s ep %d in: %llu TDs, in flight after a completion avg %.1f, "
-                             "most %u (limit %d); device answer to guest event p50 <= %llu us, p99 <= %llu us; "
+                             "most %u (limit %d); device answer to guest event p50 <= %llu us, p99 <= %llu us, most %llu us; "
                              "no TD left in flight %llu times (the guest had none queued: %.1f ms in all, longest %.1f ms%s), "
-                             "limit reached %llu times\n",
+                             "limit reached %llu times; read ahead %s%u-byte reads: %llu TDs took one, most %u answered "
+                             "and waiting, %llu dropped\n",
                              name, dci / 2, (unsigned long long)st->tds, (double)st->depth_sum / (double)st->tds,
-                             (unsigned)st->depth_max, xa_pipelined(sl, dci) ? XHCI_PIPE : 1,
+                             (unsigned)st->depth_max, xra_len[sl][dci] ? XRA_DEPTH : xa_pipelined(sl, dci) ? XHCI_PIPE : 1,
                              (unsigned long long)xa_pct(st->lat, st->tds, 0.5), (unsigned long long)xa_pct(st->lat, st->tds, 0.99),
+                             (unsigned long long)st->lat_max,
                              (unsigned long long)st->empty, (double)(st->empty_ns + cur) / 1e6,
                              (double)(st->empty_max > cur ? st->empty_max : cur) / 1e6, cur ? ", waiting now" : "",
-                             (unsigned long long)st->full);
+                             (unsigned long long)st->full, xra_len[sl][dci] ? "on, " : "off, last ", (unsigned)xra_last[sl][dci],
+                             (unsigned long long)st->ra_bound, (unsigned)st->ra_ready_max, (unsigned long long)st->ra_lost);
             if (w < 0) return;
             k += (size_t)w;
         }
@@ -1130,7 +1300,7 @@ static void xhci_doorbell(int slot, uint32_t v)
     if (ep_state(slot, dci) == 3) ep_set_state(slot, dci, 1);   /* ringing restarts a stopped endpoint */
     if (x->slot_dev[slot] && x->slot_dev[slot]->submit) {   /* a host device */
         if (x->slot_dev[slot]->iso_take && xiso_is(slot, dci)) xiso_run(slot, dci);
-        else xa_start(slot, dci);
+        else xa_service(slot, dci, host_ns());
         return;
     }
     if (dci == 1) xhci_control(slot);

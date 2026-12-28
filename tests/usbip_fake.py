@@ -15,7 +15,8 @@ Devices (bus IDs):
   1-2  loopback, high speed, vendor class: bulk OUT 01h -> bulk IN 82h echo,
        interrupt IN 83h that never completes (for unlinks), vendor request
        01h IN answers "vslop", vendor request 02h stalls, vendor request
-       04h makes the next bulk IN that has data stall
+       04h makes the next bulk IN that has data stall, class SET_CUR
+       (21h 01h, as UVC's VS_COMMIT_CONTROL) accepted
   3-1, 3-2  UVC cameras, high speed, shaped like a two-camera UVC scanner:
        MJPEG only, 640x480 / 1280x720 / 1280x1024 at 10 fps, a camera
        terminal (auto exposure mode, exposure time absolute 1..60), a
@@ -281,6 +282,8 @@ class Loopback(Dev):
             return 0, b""
         if rt == 0x40 and req == 4:                     # vendor: the next bulk IN that has data stalls
             self.stall_in = True
+            return 0, b""
+        if rt == 0x21 and req == 1:                     # class SET_CUR (UVC VS_COMMIT_CONTROL: read-ahead tests)
             return 0, b""
         return -32, b""
 

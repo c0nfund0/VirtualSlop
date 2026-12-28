@@ -337,6 +337,77 @@ static void pipe_expect(int from, const uint64_t *td, uint64_t buf, const uint8_
     for (int i = 0; i < 200 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
     CHECK(pipe_out_cc == 1, "pipeline (%s): the bulk OUT completed (cc %d)", what, pipe_out_cc);
 }
+/* ---- bulk IN read-ahead (dev_xhci.c XRA_DEPTH): after a UVC commit and
+ * the first TD, reads of that TD's length wait at the device whatever
+ * the guest queued; the guest's TDs take their data in order; a TD of
+ * another length ends it (the reads ahead are unlinked) and runs as
+ * usual. */
+#define RA_N 5
+static void readahead_test(int slot, const char *logf)
+{
+    const uint64_t pb = BUF + 0x8000;
+    uint8_t pat[RA_N * PIPE_LEN], com[26] = { 0 };
+    uint64_t td[RA_N];
+    for (size_t i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)(i * 13 + 1);
+    gpa_write(BUF, com, sizeof com);
+    CHECK(ctl(slot, 0x21, 1, 0x0200, 1, 26, NULL) == 1, "read-ahead: the UVC commit (SET_CUR VS_COMMIT_CONTROL)");
+    int c0 = log_count(logf, "submit 1-2 ep 2 in");
+    td[0] = ring_put(&trr[slot][5], pb, PIPE_LEN, 1u << 10 | 1u << 5 | 1u << 2);   /* the stream's first TD */
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    pipe_wait_submits(logf, c0 + 1);
+    pipe_out(slot, pat, PIPE_LEN);
+    Ev e;
+    int ok = pipe_ev(&e, 3000);
+    CHECK(ok && e.param == td[0] && ev_cc(&e) == 1, "read-ahead: the first TD completes (cc %d)", ok ? ev_cc(&e) : -1);
+    for (int i = 0; i < 100 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    int n = pipe_wait_submits(logf, c0 + 1 + 24);
+    CHECK(n == c0 + 1 + 24, "read-ahead: 24 reads of 1000 bytes at the device with no TD queued (%d)", n - c0 - 1);
+    pipe_out(slot, pat, sizeof pat);               /* the device answers the oldest five */
+    for (int i = 0; i < 100 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    CHECK(pipe_out_cc == 1, "read-ahead: bulk OUT done (cc %d)", pipe_out_cc);
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
+    for (int k = 0; k < RA_N; k++)                 /* the guest's TDs now: data at once, in order */
+        td[k] = ring_put(&trr[slot][5], pb + 0x400ull * (unsigned)k, PIPE_LEN, 1u << 10 | 1u << 5 | 1u << 2);
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    for (int k = 0; k < RA_N; k++) {
+        ok = wait_ev(32, &e, 3000);
+        uint8_t back[PIPE_LEN];
+        gpa_read(pb + 0x400ull * (unsigned)k, back, PIPE_LEN);
+        CHECK(ok && e.param == td[k] && ev_cc(&e) == 1 && (e.status & 0xFFFFFF) == 0 &&
+              !memcmp(back, pat + (size_t)k * PIPE_LEN, PIPE_LEN),
+              "read-ahead: TD %d takes read %d's data (event at %llx cc %d)", k, k, ok ? (unsigned long long)e.param : 0ull,
+              ok ? ev_cc(&e) : -1);
+    }
+    int n2 = pipe_wait_submits(logf, n + RA_N);
+    CHECK(n2 == n + RA_N, "read-ahead: five more reads replace the five taken (%d)", n2 - n);
+    char st[4096];
+    usb_pass_stat(st, sizeof st);
+    const char *l = strstr(st, "usb device 1-2 ep 2 in: ");
+    CHECK(l && strstr(l, "read ahead on, 1000-byte reads: 5 TDs took one"), "stat: read ahead on, 5 TDs served:\n%s", st);
+    /* a TD of another length: the reads ahead are unlinked, it runs as usual */
+    int u0 = log_count(logf, "unlink");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    uint64_t t5 = ring_put(&trr[slot][5], pb, 500, 1u << 10 | 1u << 5 | 1u << 2);
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    int u = 0;
+    for (int i = 0; i < 300 && (u = log_count(logf, "unlink") - u0) < 24; i++) { poll1(); sleep_ms(10); }
+    CHECK(u == 24, "read-ahead: another TD length unlinks the 24 reads ahead (%d)", u);
+    n = pipe_wait_submits(logf, c0 + 1);
+    CHECK(n == c0 + 1, "read-ahead: the 500-byte TD went to the device itself");
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
+    pipe_out(slot, pat, 500);
+    ok = pipe_ev(&e, 3000);
+    uint8_t back[500];
+    gpa_read(pb, back, 500);
+    CHECK(ok && e.param == t5 && ev_cc(&e) == 1 && !memcmp(back, pat, 500), "read-ahead: the 500-byte TD completes as usual (cc %d)",
+          ok ? ev_cc(&e) : -1);
+    for (int i = 0; i < 100 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    usb_pass_stat(st, sizeof st);
+    l = strstr(st, "usb device 1-2 ep 2 in: ");
+    CHECK(l && strstr(l, "read ahead off, last 1000-byte reads: 5 TDs took one") && strstr(l, "0 dropped"),
+          "stat: read ahead off again:\n%s", st);
+}
+
 static void pipeline_test(int slot, const char *logf)
 {
     const uint64_t pb = BUF + 0x8000;
@@ -429,6 +500,7 @@ static void pipeline_test(int slot, const char *logf)
     if (l) sscanf(l, "usb device 1-2 ep 2 in: %lu TDs, in flight after a completion avg %*f, most %lu (limit %lu)", &tds, &most, &lim);
     CHECK(l && tds >= 3 * PIPE_N - 1 && most == PIPE_N && lim == 8 && strstr(l, "p99 <=") && strstr(l, "no TD left in flight"),
           "stat: the bulk IN endpoint's line (TDs %lu, most %lu, limit %lu):\n%s", tds, most, lim, st);
+    readahead_test(slot, logf);
 }
 
 static void storage_test(int port, const char *name)
