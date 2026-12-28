@@ -133,12 +133,14 @@ static int g_recv(const TRing *r, uint16_t *type, uint64_t *tid, uint8_t *data, 
 }
 
 /* ------------------------------------------------ channel messages */
-static void initiate(uint32_t ver, uint32_t vp, uint8_t sint)
+/* INITIATE_CONTACT: 40 bytes, or 56 with a client id (then the SINT and VTL fields count). */
+static void initiate_ex(uint32_t ver, uint32_t vp, uint8_t sint, uint8_t vtl, uint32_t flags, uint32_t len)
 {
-    uint8_t m[40] = { 0 };
-    p32(m, 14); p32(m + 8, ver); p32(m + 12, vp); m[16] = sint;
-    msg(m, sizeof m);
+    uint8_t m[56] = { 0 };
+    p32(m, 14); p32(m + 8, ver); p32(m + 12, vp); m[16] = sint; m[17] = vtl; p32(m + 20, flags);
+    msg(m, len);
 }
+static void initiate(uint32_t ver, uint32_t vp, uint8_t sint) { initiate_ex(ver, vp, sint, 0, 0, 40); }
 /* GPADL_HEADER with one range over pfns[0..n) (as many as fit), then bodies. */
 static void gpadl(uint32_t relid, uint32_t id, const uint64_t *pfns, uint32_t n, uint32_t byte_off, uint32_t byte_count)
 {
@@ -233,18 +235,47 @@ static void test_hypercalls(void)
 static void test_versions(void)
 {
     const uint8_t *p;
-    initiate(0x60000, 0, 2);
-    CHECK(next_msg(&p) == 15 && p[8] == 0, "version 6.0 not supported");
+    InMsg *last;
+    /* Windows 11's first INITIATE_CONTACT (owner's log, test30): 6.0, CPU 0, 40 bytes, SINT field 0 */
+    initiate_ex(0x60000, 0, 0, 0, 0, 40);
+    last = &inbox[pos_in];
+    CHECK(next_msg(&p) == 15 && p[8] == 1 && p[9] == 0 && le32(p + 12) == 4 && le32(p + 16) == 0,
+          "6.0 supported: message connection 4, no features granted");
+    CHECK(last->m[4] == 20, "6.0's VERSION_RESPONSE is 20 bytes (with the feature word)");
+    CHECK(last->sint == 2 && last->vp == 0, "40-byte INITIATE_CONTACT: answered on SINT 2 whatever its SINT field (%u)", last->sint);
+    initiate_ex(0x60000, 1, 5, 0, 0x8, 56);
+    last = &inbox[pos_in];
+    CHECK(next_msg(&p) == 15 && p[8] == 1 && last->sint == 5 && last->vp == 1, "56-byte form: the SINT it names (%u)", last->sint);
+    initiate_ex(0x50001, 0, 2, 1, 0, 56);
+    CHECK(next_msg(&p) == 15 && p[8] == 0, "56-byte form asking VTL 1 refused");
+    initiate_ex(0x60000, 0, 16, 0, 0, 56);
+    last = &inbox[pos_in];
+    CHECK(next_msg(&p) == 15 && p[8] == 0 && last->sint == 2, "56-byte form with SINT 16 refused, on SINT 2");
+    initiate(0x50003, 0, 0);
+    last = &inbox[pos_in];
+    CHECK(next_msg(&p) == 15 && p[8] == 1 && last->m[4] == 16 && last->sint == 2, "5.3: 16-byte response on SINT 2");
+    initiate(0x70000, 0, 2);
+    CHECK(next_msg(&p) == 15 && p[8] == 0, "version 7.0 not supported");
     initiate(0x20004, 0, 2);
     CHECK(next_msg(&p) == 15 && p[8] == 0, "version 2.4 (Windows 8) not supported");
+    initiate(0x30000, 0, 2);
+    CHECK(next_msg(&p) == 15 && p[8] == 1 && le32(p + 12) == 0x30000, "3.0: the version where the connection id goes");
     initiate(0x50003, 5, 2);
     CHECK(next_msg(&p) == 15 && p[8] == 0, "a CPU past -smp refused");
-    initiate(0x50003, 1, 16);
-    CHECK(next_msg(&p) == 15 && p[8] == 0, "SINT 16 refused");
+
+    /* a SINT the guest has not enabled yet: retried, three lines and one on delivery, in order */
+    unsigned l0 = vmbus_retry_lines();
+    busy = 1;
+    initiate(0x60000, 1, 0);
+    for (int i = 0; i < 50; i++) vmbus_poll();
+    CHECK(pending() == 0 && vmbus_retry_lines() - l0 == 3, "50 tries: three lines (%u)", vmbus_retry_lines() - l0);
+    busy = 0;
+    vmbus_poll();
+    CHECK(vmbus_retry_lines() - l0 == 4, "then one when it gets through");
+    last = &inbox[pos_in];
+    CHECK(next_msg(&p) == 15 && p[8] == 1 && last->vp == 1 && last->sint == 2, "delivered once the SINT is ready");
     initiate(0x50003, 1, 2);
-    int t = next_msg(&p);
-    CHECK(t == 15 && p[8] == 1 && le32(p + 12) == 4, "5.3 supported, message connection 4 (type %d)", t);
-    CHECK(inbox[pos_in - 1].vp == 1 && inbox[pos_in - 1].sint == 2, "answered on the CPU and SINT the guest named");
+    CHECK(next_msg(&p) == 15 && p[8] == 1, "connected again at 5.3 for the tests that follow");
 }
 
 static void test_offers(void)

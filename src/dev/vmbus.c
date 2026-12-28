@@ -34,8 +34,12 @@ static const char *const CM_NAMES[CM_COUNT] = {
 #define MSG_CONN_ID_4     4u          /* ... and from 5.0 on */
 #define CHAN_CONN_BASE    0x10000u    /* a channel's event connection: this + relid */
 #define VER_5_0           0x50000u
+#define VER_5_1           0x50001u
 #define VER_5_3           0x50003u
-static const uint32_t VERSIONS[] = { 0x50003u, 0x50002u, 0x50001u, 0x50000u, 0x40001u, 0x40000u, 0x30000u };
+#define VER_6_0           0x60000u    /* Windows 11 asks for this first: the response grows a feature word */
+static const uint32_t VERSIONS[] = { 0x60000u, 0x50003u, 0x50002u, 0x50001u, 0x50000u, 0x40001u, 0x40000u, 0x30000u };
+#define INITIATE2_LEN     56u         /* INITIATE_CONTACT with a client id (16 bytes) after the 40 */
+#define RETRY_LOG_MAX     3u          /* lines per undelivered message before it is delivered or dropped */
 
 #define ST_UNSUCCESSFUL   0xC0000001u   /* NTSTATUS in open and GPADL replies */
 #define ST_INVALID_PARAM  0xC000000Du
@@ -103,7 +107,7 @@ static struct {
     uint32_t pfns_total;
     QMsg q[MSGQ_MAX];
     int qhead, qn;
-    uint32_t log_lines;
+    uint32_t log_lines, retry_lines;
     int told_post, told_signal;
 } vb;
 
@@ -143,7 +147,20 @@ static void q_flush(void)
     while (vb.qn > 0 && vb.ops) {
         QMsg *q = &vb.q[vb.qhead];
         int r = vb.ops->post(q->vp, q->sint, q->m);
-        if (r == 1 && ++q->tries < MSG_TRIES_MAX) return;
+        if (r == 1 && ++q->tries < MSG_TRIES_MAX) {
+            if (q->tries <= RETRY_LOG_MAX) {
+                vb.retry_lines++;
+                VLOG("vmbus: %s to CPU %u SINT %u not delivered (try %u): retried from the poll%s",
+                     cm_name(le32(q->m + 16)), (unsigned)q->vp, (unsigned)q->sint, (unsigned)q->tries,
+                     q->tries == RETRY_LOG_MAX ? "; the next line says when it gets through" : "");
+            }
+            return;
+        }
+        if (r == 0 && q->tries > RETRY_LOG_MAX) {
+            vb.retry_lines++;
+            VLOG("vmbus: %s to CPU %u SINT %u delivered after %u tries", cm_name(le32(q->m + 16)),
+                 (unsigned)q->vp, (unsigned)q->sint, (unsigned)q->tries + 1);
+        }
         if (r != 0) VLOG("vmbus: %s to CPU %u %s: dropped", cm_name(le32(q->m + 16)), (unsigned)q->vp,
                          r == 1 ? "stayed undeliverable (the guest never freed its message slot)" : "refused by the hypervisor");
         vb.qhead = (vb.qhead + 1) % MSGQ_MAX;
@@ -509,28 +526,43 @@ static void disconnect(const char *why)
 }
 
 /* -------------------------------------------------- the message protocol */
+/* INITIATE_CONTACT: version (+8), the CPU for messages (+12), then a
+ * word that is the interrupt page before 4.0 and the target info from 4.0
+ * on (SINT +16, VTL +17, feature flags +20, 6.0), monitor pages (+24,
+ * +32); 56 bytes with a client id (INITIATE_CONTACT2). As Hyper-V does,
+ * the guest's SINT and VTL count only in that longer form (Windows 11
+ * sends 40 bytes with SINT 0): otherwise messages go to SINT 2.
+ * VERSION_RESPONSE: supported (+8), connection state (+9), the message
+ * connection id from 5.0 on, else the version (+12); from 6.0 on the
+ * features granted (+16) - none yet. */
 static void on_initiate(const uint8_t *m, uint32_t len)
 {
-    uint32_t v = le32(m + 8), vp = le32(m + 12);
+    uint32_t v = le32(m + 8), vp = le32(m + 12), flags = le32(m + 20);
     uint8_t sint = m[16], vtl = m[17];
+    int named = len >= INITIATE2_LEN && v >= VER_5_0;
+    uint32_t to_sint = named ? sint : VMB_SINT;
+    uint8_t to_vtl = len >= INITIATE2_LEN && v >= VER_5_1 ? vtl : 0;
     char vs[16];
     ver_str(v, vs, sizeof vs);
-    VLOG("vmbus: <- INITIATE_CONTACT version %s, CPU %u, SINT %u (%u bytes)", vs, (unsigned)vp,
-         v >= VER_5_0 ? (unsigned)sint : VMB_SINT, (unsigned)len);
+    VLOG("vmbus: <- INITIATE_CONTACT version %s, CPU %u, SINT field %u, VTL field %u, feature flags 0x%X (%u bytes): "
+         "messages on SINT %u", vs, (unsigned)vp, (unsigned)sint, (unsigned)vtl, (unsigned)(v >= VER_6_0 ? flags : 0),
+         (unsigned)len, (unsigned)to_sint);
     if (vb.connected) disconnect("the guest connected again");
     int known = 0;
     for (size_t i = 0; i < sizeof VERSIONS / sizeof VERSIONS[0]; i++) known |= VERSIONS[i] == v;
-    int ok = known && vp < (uint32_t)g_ncpu && (v < VER_5_0 || (sint < 16 && vtl == 0));
+    int ok = known && vp < (uint32_t)g_ncpu && to_sint < 16 && to_vtl == 0;
     vb.msg_vp = vp < (uint32_t)g_ncpu ? vp : 0;
-    vb.msg_sint = v >= VER_5_0 && sint < 16 ? sint : VMB_SINT;
-    uint8_t r[16];
+    vb.msg_sint = to_sint < 16 ? to_sint : VMB_SINT;
+    uint8_t r[20];
     memset(r, 0, sizeof r);
     put32(r, CM_VERSION_RESPONSE);
     r[8] = (uint8_t)ok;
-    put32(r + 12, v >= VER_5_0 ? MSG_CONN_ID_4 : MSG_CONN_ID);
-    VLOG("vmbus: -> VERSION_RESPONSE %s: %s", vs, ok ? "supported" : !known ? "not supported" : "refused (CPU or SINT)");
+    put32(r + 12, v >= VER_5_0 ? MSG_CONN_ID_4 : v);
+    uint32_t rlen = v >= VER_6_0 ? 20u : 16u;   /* +16: features granted, 0 */
+    VLOG("vmbus: -> VERSION_RESPONSE %s: %s%s", vs, ok ? "supported" : !known ? "not supported" : "refused (CPU, SINT or VTL)",
+         ok && v >= VER_5_0 ? ", message connection 4" : "");
     if (ok) { vb.connected = 1; vb.version = v; }
-    send_msg(r, sizeof r);
+    send_msg(r, rlen);
 }
 
 static void on_request_offers(void)
@@ -739,6 +771,7 @@ void vmbus_forget(void)
 }
 
 VmbusChan *vmbus_chan(uint32_t relid) { return chan_by_relid(relid); }
+unsigned vmbus_retry_lines(void) { return vb.retry_lines; }
 
 int64_t vmbus_ring_index(const VmbusChan *c, int out)
 {

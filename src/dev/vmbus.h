@@ -115,6 +115,8 @@ void vmbus_poll(void);
 void vmbus_forget(void);
 /* Tests: the channel with this relid, or NULL. */
 VmbusChan *vmbus_chan(uint32_t relid);
+/* Tests: the lines logged about messages not yet delivered. */
+unsigned vmbus_retry_lines(void);
 /* Tests: vslop's private index of a channel's ring (0 = incoming, read
  * index; 1 = outgoing, write index); -1 when not open. */
 int64_t vmbus_ring_index(const VmbusChan *ch, int out);
