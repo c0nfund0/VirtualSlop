@@ -260,6 +260,15 @@ $(B)/memlat: tools/memlat/memlat.c | $(B)
 $(B)/memlat.exe: tools/memlat/memlat.c | $(B)
 	$(MINGW) -O2 -Wall -Wextra -static -o $@ $<
 
+# tools/probe/whp_gpu_map.c: can WHP (KVM on Linux) map the host Vulkan
+# driver's memory into a guest (docs/WHP_GPU_MAP.md). Not in `all`:
+# `make probe-gpu-map`.
+probe-gpu-map: $(B)/whp_gpu_map $(if $(shell command -v $(MINGW) 2>/dev/null),$(B)/whp_gpu_map.exe)
+$(B)/whp_gpu_map: tools/probe/whp_gpu_map.c | $(B)
+	$(CC) -O2 -Wall -Wextra -o $@ $< -ldl
+$(B)/whp_gpu_map.exe: tools/probe/whp_gpu_map.c | $(B)
+	$(MINGW) -O2 -Wall -Wextra -static -o $@ $<
+
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
 	@$(if $(SDL_CFLAGS),echo "$(SDL_CFLAGS)"; echo "$(SDL_LIBS)",true)
