@@ -1909,6 +1909,8 @@ static void test_blob(void)
     CHECK(unref(56) == OK && vb_unrefs == unrefs0 && vb_unmaps == unmaps0 && vbl[i56].mem && vbl[i56].mapped,
           "stuck: the renderer neither unmapped nor freed it");
     CHECK(map_cmd(53, 3u << 20) == E_PARAM, "the stuck place stays taken");
+    CHECK(host3d(5, 56, 4096) == E_RES && create(56, 2, 8, 8) == E_RES && create3d_cmd(56, 2, 2, 2, 8, 8, 1, 1, 0, 1) == E_RES,
+          "the stuck blob's id stays taken (the renderer still has it)");
     char st[2048];
     vgpu_stat(st, sizeof st);
     CHECK(strstr(st, "1 kept by the hypervisor") != NULL, "stat counts it: %s", st);
@@ -1985,7 +1987,17 @@ static void test_blob(void)
     CHECK(hv_mapped() == 0 && vgpu.map_n == 0, "reset: no mapping left (%d)", hv_mapped());
     CHECK(vb_find(56) < 0, "the stuck blob, let go of at last: freed by the renderer too");
     for (int i = 0; i < VB_MAX; i++) CHECK(!vbl[i].mem, "reset: blob %u left with the renderer", vbl[i].id);
-    CHECK(vgpu_snap_ok(why, sizeof why), "after the reset a snapshot is allowed again");
+    CHECK(!vgpu_snap_ok(why, sizeof why) && strstr(why, "not available with -gpu3d venus"),
+          "after the reset still no live snapshot: -gpu3d venus takes none (%s)", why);
+    {   /* nor loads one: taken with -gpu3d on, the device was laid out otherwise */
+        uint8_t sec[5] = { 1, 0, 0, 0, 0 };
+        SnapRd rd = { sec, 1, 0, 0 };
+        CHECK(!snap_load_vgpu(&rd, 0), "a VGP0 section refused under -gpu3d venus");
+        uint32_t lay = 1;   /* VGP1 layout 1 */ memcpy(sec, &lay, 4); sec[4] = 1;
+        SnapRd rd1 = { sec, 5, 0, 0 };
+        g_gpu3d = 2; gpu3d_backend = (Gpu3dBackend *)&test_gpu3d_venus;
+        CHECK(!snap_load_vgpu1(&rd1, 0), "a VGP1 section refused under -gpu3d venus");
+    }
     gpu3d_backend = NULL;
     g_gpu3d = 0;
 }

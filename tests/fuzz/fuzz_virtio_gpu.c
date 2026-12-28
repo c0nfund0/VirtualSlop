@@ -36,10 +36,11 @@
  * fenced submit on a ring, the hypervisor refusing unmaps, and the
  * renderer retiring context fences.
  * The machine is -gpu3d venus (g_gpu3d 2: registers in a 32-bit BAR3, the
- * host-visible region a 64-bit BAR4); op 11 switches between no backend,
- * an OpenGL-only one and one with blobs (Venus), so the plain 3D paths
- * keep their coverage. The driver takes EDID, RESOURCE_BLOB and
- * CONTEXT_INIT.
+ * host-visible region a 64-bit BAR4). It starts with an OpenGL-only
+ * renderer, as before, so the seeds keep their meaning; op 11 switches to
+ * one with blobs (Venus), then to none, in turn. The snapshot ops (12, 13)
+ * run as -gpu3d on: -gpu3d venus takes and loads no snapshot. The driver
+ * takes EDID, RESOURCE_BLOB and CONTEXT_INIT.
  *
  * Checked besides ASan/UBSan: the host memory accounted never passes the
  * budget, and after the final reset it is back to 0 with no resource left.
@@ -282,8 +283,8 @@ static void w32(uint8_t *b, uint32_t v) { memcpy(b, &v, 4); }
 static void w64(uint8_t *b, uint64_t v) { memcpy(b, &v, 8); }
 
 static const uint32_t types[] = { 0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10A,
-                                  0x10B, 0x10C, 0x10D, 0x200, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207, 0x208, 0x209,
-                                  0x300, 0x301, 0 };
+                                  0x10C, 0x200, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207, 0x300, 0x301, 0,
+                                  0x10B, 0x10D, 0x208, 0x209 };   /* blobs last: the seeds' small indexes keep their meaning */
 static uint32_t pick(uint32_t v)   /* sizes and coordinates: mostly small, sometimes at the edges */
 {
     switch (v >> 29) {
@@ -304,7 +305,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         g_ahci = 0;
         g_vga_virtio = 1;
         g_gpu3d = 2;                         /* -gpu3d venus: the host-visible region from registration */
-        gpu3d_backend = (Gpu3dBackend *)&fuzz_gpu3d_venus;
+        gpu3d_backend = (Gpu3dBackend *)&fuzz_gpu3d;   /* OpenGL only, as before; op 11 brings blobs */
         legacy_devices_register();
         pci_reset();
         pci_bios_place();
@@ -315,7 +316,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint8_t b[600];
     static uint32_t px[1280 * 800];
     for (int ops = 0; more(1) && ops < 200; ops++) {
-        switch (g8() % 14) {
+        uint8_t op = g8() % 14;
+        /* -gpu3d venus takes and loads no snapshot (vgpu_snap_ok()); the
+         * snapshot ops run as -gpu3d on (the device's layout is the
+         * transport's business, not the 3D state's) */
+        if (op == 12 || op == 13) g_gpu3d = 1;
+        switch (op) {
         case 0: {
             uint32_t type = types[g8() % (sizeof types / sizeof types[0])];
             uint32_t len = g8(), cap = g8();
@@ -516,6 +522,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void)display_take_dirty(r);
             break; }
         }
+        g_gpu3d = 2;
         vgpu_poll();   /* as machine_poll() does: what a long batch left (AUD-05) */
         if (vgpu.mem_used > VGPU_MEM_BUDGET) abort();
     }

@@ -198,6 +198,15 @@ static VgpuRes *vgpu_find(uint32_t id)
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id == id) return &vgpu.res[i];
     return NULL;
 }
+/* A new resource's id: not in use, nor held by a blob mapping the
+ * hypervisor would not remove (vgpu_map_drop(): the renderer still has
+ * that resource; the id is free again after a device reset). */
+static int vgpu_id_taken(uint32_t id)
+{
+    if (vgpu_find(id)) return 1;
+    for (uint32_t k = 0; k < HV_MAP_BLOBS && vgpu.map_n; k++) if (vgpu.map[k].res_id == id) return 1;
+    return 0;
+}
 
 static void vgpu_detach(VgpuRes *r)
 {
@@ -281,7 +290,7 @@ static uint32_t vgpu_refuse3d(const char *why, uint32_t id, uint32_t w, uint32_t
 static uint32_t vgpu_cmd_create(const uint8_t *q)
 {
     uint32_t id = vg_u32(q + 24), fmt = vg_u32(q + 28), w = vg_u32(q + 32), h = vg_u32(q + 36);
-    if (!id || vgpu_find(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!id || vgpu_id_taken(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     VgpuRes t;
     memset(&t, 0, sizeof t);
     if (!vgpu_format(fmt, &t) || !w || !h || w > VGPU_MAX_DIM || h > VGPU_MAX_DIM) return VGPU_RESP_ERR_INVALID_PARAMETER;
@@ -650,7 +659,7 @@ static uint32_t vgpu_cmd_ctx_res(const uint8_t *q, int attach)
 static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32_t bind, uint32_t w, uint32_t h,
                               uint32_t depth, uint32_t arr, uint32_t last, uint32_t ns, uint32_t fl)
 {
-    if (!id || vgpu_find(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!id || vgpu_id_taken(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     uint64_t bytes;                                         /* host-side reservation, 64-bit */
     if (target == VGPU_TARGET_BUFFER) {                     /* a buffer: w bytes */
         if (!w || w > VGPU_BUF3D_MAX || h != 1 || depth != 1 || arr != 1 || last || ns > 1)
@@ -845,7 +854,7 @@ static uint32_t vgpu_cmd_create_blob(VirtioDev *v, const uint8_t *q, uint64_t ql
     if (!vgpu_blob_on() || !(v->drv_features & VGPU_F_RESOURCE_BLOB)) return VGPU_RESP_ERR_UNSPEC;
     uint32_t ctx = vg_u32(q + 16), id = vg_u32(q + 24), mem = vg_u32(q + 28), fl = vg_u32(q + 32), n = vg_u32(q + 36);
     uint64_t blob_id = vg_u64(q + 40), size = vg_u64(q + 48);
-    if (!id || vgpu_find(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!id || vgpu_id_taken(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     if (mem < VGPU_BLOB_GUEST || mem > VGPU_BLOB_HOST3D_GUEST || (fl & ~7u) || !size || size > VGPU_MEM3D_BUDGET)
         return VGPU_RESP_ERR_INVALID_PARAMETER;
     if ((mem == VGPU_BLOB_HOST3D) != (n == 0)) return VGPU_RESP_ERR_INVALID_PARAMETER;   /* host3d: no guest pages; the others: some */
@@ -1738,10 +1747,19 @@ int vgpu_snap_ok(char *why, size_t n)
     uint32_t nblob = 0, nctx = 0;
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nblob += vgpu.res[i].id && vgpu.res[i].blob;
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) nctx += vgpu.ctx[i] && vgpu.ctx_capset[i] > VGPU_CAPSET_VIRGL2;
-    if (nblob || nctx || vgpu.map_n) {   /* -gpu3d venus: host memory in the guest, Vulkan state: not saved */
+    if (nblob || nctx || vgpu.map_n) {   /* host memory in the guest, Vulkan state: not saved */
         snprintf(why, n, "the guest is using Vulkan through -gpu3d venus (%u blob resources, %u mapped, %u Vulkan contexts), "
                  "whose state a snapshot cannot hold. To snapshot this VM now, shut the guest down and take the snapshot "
                  "powered off, or start it with -gpu3d on or off", nblob, vgpu.map_n, nctx);
+        return 0;
+    }
+    /* -gpu3d venus (experimental) lays the device out otherwise (registers
+     * in BAR3, the region in BAR4) and no snapshot says so: none is taken,
+     * none is loaded (snap_load_vgpu*), rather than one loading into the
+     * wrong layout. */
+    if (g_gpu3d == 2) {
+        snprintf(why, n, "live snapshots are not available with -gpu3d venus (experimental) yet. To snapshot this VM now, "
+                 "shut the guest down and take the snapshot powered off, or start it with -gpu3d on or off");
         return 0;
     }
     if (!vgpu_3d_active()) return 1;
@@ -2199,12 +2217,15 @@ static void vgpu_load_done(void)
     display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h);
     vgpu.more = 3;   /* commands the saved machine may have left waiting: vgpu_poll() looks */
 }
+/* vgpu_snap_ok(): -gpu3d venus takes no snapshot, so none was taken with it */
+#define VGPU_SNAP_NOVENUS "the snapshot was taken without -gpu3d venus, whose GPU is laid out otherwise: start this VM with -gpu3d on (or off) to load it"
 int snap_load_vgpu(SnapRd *r, int apply)
 {
     uint8_t present;
     if (!snap_gu8(r, &present)) return 0;
     if (present != (g_vga_virtio != 0)) return snap_fail("the snapshot was taken with -vga %s; this machine has the other", present ? "virtio" : "std");
     if (!present) return 1;
+    if (g_gpu3d == 2) return snap_fail(VGPU_SNAP_NOVENUS);
     VgpuLoad *L = (VgpuLoad *)calloc(1, sizeof *L);
     if (!L) return snap_fail("out of memory");
     int ok = vgpu_load_body(r, apply, L) && vgpu_load_final(L);
@@ -2224,6 +2245,7 @@ int snap_load_vgpu1(SnapRd *r, int apply)
     if (!snap_gu32(r, &layout) || !snap_gu8(r, &present)) return 0;
     if (layout != VGPU_SNAP1_LAYOUT) return snap_fail("the snapshot's 3D GPU state is in layout %u; this vslop reads %u", layout, VGPU_SNAP1_LAYOUT);
     if (!present || !g_vga_virtio) return snap_fail("the snapshot was taken with -vga virtio; this machine has the other");
+    if (g_gpu3d == 2) return snap_fail(VGPU_SNAP_NOVENUS);
     if (!vgpu_3d_on() || !gpu3d_backend->res_io)
         return snap_fail("the snapshot holds the guest's 3D GPU state: start this VM with -gpu3d on, on a host that can render it");
     VgpuLoad *L = (VgpuLoad *)calloc(1, sizeof *L);
