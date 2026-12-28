@@ -15,6 +15,7 @@ const char *agp_err_text(uint32_t e)
     case AGP_E_PROTO: return "protocol error";
     case AGP_E_BUSY: return "busy";
     case AGP_E_CANCELLED: return "cancelled";
+    case AGP_E_LIMIT: return "too many files";
     default: return "unknown error";
     }
 }
@@ -118,6 +119,15 @@ int agp_parse_done(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status)
     if (n != 8) return 0;
     *id = agp_g32(b);
     *status = agp_g32(b + 4);
+    return 1;
+}
+
+int agp_parse_drop(uint16_t type, const uint8_t *b, uint32_t n, uint32_t *batch, uint32_t *files)
+{
+    if (n != 8 || (type != AGP_DROP_BEGIN && type != AGP_DROP_END)) return 0;
+    *batch = agp_g32(b);
+    *files = agp_g32(b + 4);
+    if (!*batch || *files > AGP_DROP_FILES_MAX || (type == AGP_DROP_BEGIN && !*files)) return 0;
     return 1;
 }
 
@@ -230,6 +240,29 @@ size_t agp_name_clean(const uint8_t *in, size_t n, char out[AGP_NAME_OUT + 1])
     w += len;
     out[w] = 0;
     return w;
+}
+
+static int agp_ieq(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) if (agp_upper((uint8_t)*a) != agp_upper((uint8_t)*b)) return 0;
+    return !*a && !*b;
+}
+size_t agp_name_defuse(char *name, size_t cap)
+{
+    /* the types Explorer parses for an icon or a target while listing a
+     * folder, or runs from a folder's own settings */
+    static const char *const ext[] = { "lnk", "url", "scf", "library-ms", "searchConnector-ms", "website",
+                                       "appref-ms", "theme", "themepack", "pif", "desklink", "mapimail", NULL };
+    static const char *const whole[] = { "desktop.ini", "autorun.inf", "folder.htt", NULL };
+    size_t n = strlen(name);
+    const char *dot = strrchr(name, '.');
+    int bad = 0;
+    for (int i = 0; whole[i] && !bad; i++) bad = agp_ieq(name, whole[i]);
+    for (int i = 0; ext[i] && dot && !bad; i++) bad = agp_ieq(dot + 1, ext[i]);
+    if (!bad) return n;
+    if (n + 2 > cap) return 0;
+    name[n] = '_'; name[n + 1] = 0;
+    return n + 1;
 }
 
 size_t agp_name_variant(const char *name, int k, char *out, size_t cap)
