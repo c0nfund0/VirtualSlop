@@ -2432,12 +2432,20 @@ static int whp_vmbus_prepare(uint32_t got, uint64_t have)
 /* VmbusOps (device lock held, g_part steady under it). A failed post is
  * taken as a busy message slot and retried from the poll: which HRESULT
  * WHP gives for a slot the guest has not freed is not known yet. */
+static void whp_synic_dump(uint32_t vp, uint32_t sint);   /* below, with the SynIC register numbers */
 static int whp_vmbus_post(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_SIZE])
 {
+    static unsigned fails;
+    static int dumped;
     HRESULT hr = whp_post_synic(g_part, vp, sint, msg, VMB_MSG_SIZE);
     if (SUCCEEDED(hr)) return 0;
-    log_limit(5, LOG_NOTE, "vmbus: WHvPostVirtualProcessorSynicMessage(CPU %u, SINT %u) failed (0x%08lX): retried from the poll",
-              (unsigned)vp, (unsigned)sint, (unsigned long)hr);
+    if (fails < 3) {   /* the core says how each message fares; these say why, the first times */
+        fails++;
+        vlog(LOG_NOTE, "vmbus: WHvPostVirtualProcessorSynicMessage(CPU %u, SINT %u) failed (0x%08lX%s)",
+             (unsigned)vp, (unsigned)sint, (unsigned long)hr,
+             (unsigned long)hr == 0xC0350018ul ? ": HV_STATUS_INVALID_SYNIC_STATE, the SINT or the message page not on yet" : "");
+    }
+    if (!dumped) { dumped = 1; whp_synic_dump(vp, sint); }
     return 1;
 }
 static int whp_vmbus_signal(uint32_t vp, uint32_t sint, uint32_t flag)
@@ -2494,6 +2502,11 @@ static void hypercall_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     else if (code == HVCALL_SIGNAL_EVENT) {
         uint64_t v = 0;
         st = (h->Rdx & 7) ? HVS_INVALID_ALIGNMENT : !gpa_read(h->Rdx, &v, 8) ? HVS_INVALID_PARAMETER : vmbus_hc_signal_event(vp, v);
+    } else if (code == 0x8001) {   /* HvExtCallQueryCapabilities: extended hypercalls are not offered (40000003h EBX bit 20 clear) */
+        static int told;
+        st = HVS_INVALID_CODE;
+        if (!told++) vlog(LOG_NOTE, "vmbus: extended hypercall 0x8001 (HvExtCallQueryCapabilities) from CPU %u: "
+                          "not offered, answered HV_STATUS_INVALID_HYPERCALL_CODE", (unsigned)vp);
     } else {
         st = HVS_INVALID_CODE;
         log_limit(10, LOG_NOTE, "vmbus: Hyper-V hypercall 0x%X from CPU %u: not implemented", (unsigned)code, (unsigned)vp);
@@ -2526,6 +2539,23 @@ static void hypercall_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 #define WHP_REG_GUEST_OS_ID ((WHV_REGISTER_NAME)0x00005002)   /* WHvRegisterGuestOsId */
 #define WHP_REG_VP_ASSIST   ((WHV_REGISTER_NAME)0x00005013)   /* WHvRegisterVpAssistPage */
 #define WHP_REG_REF_TSC     ((WHV_REGISTER_NAME)0x00005017)   /* WHvRegisterReferenceTsc */
+/* VSLOP_DEBUG=gpup: once, when a SynIC message could not be posted - the
+ * guest's SynIC as the hypervisor holds it for that CPU (device lock held). */
+static void whp_synic_dump(uint32_t vp, uint32_t sint)
+{
+    WHV_REGISTER_NAME n[4] = { WHP_REG_SCONTROL, WHP_REG_SIMP, (WHV_REGISTER_NAME)(WHP_REG_SINT0 + (sint & 15)),
+                               (WHV_REGISTER_NAME)(WHP_REG_SINT0 + VMB_SINT) };
+    WHV_REGISTER_VALUE v[4];
+    memset(v, 0, sizeof v);
+    HRESULT hr = WHvGetVirtualProcessorRegisters(g_part, vp, n, 4, v);
+    if (FAILED(hr)) { vlog(LOG_NOTE, "vmbus: CPU %u's SynIC registers unreadable (0x%08lX)", (unsigned)vp, (unsigned long)hr); return; }
+    /* SCONTROL bit 0 enable; SIMP bit 0 enable, page from bit 12; SINT: vector 0-7, masked bit 16, auto-EOI 17 */
+    vlog(LOG_NOTE, "vmbus: CPU %u SynIC: SCONTROL 0x%llX (%s), SIMP 0x%llX (%s), SINT%u 0x%llX (%s), SINT%u 0x%llX (%s)",
+         (unsigned)vp, (unsigned long long)v[0].Reg64, (v[0].Reg64 & 1) ? "on" : "off",
+         (unsigned long long)v[1].Reg64, (v[1].Reg64 & 1) ? "on" : "off",
+         (unsigned)(sint & 15), (unsigned long long)v[2].Reg64, (v[2].Reg64 >> 16 & 1) ? "masked" : "unmasked",
+         (unsigned)VMB_SINT, (unsigned long long)v[3].Reg64, (v[3].Reg64 >> 16 & 1) ? "masked" : "unmasked");
+}
 /* WHV_VIRTUAL_PROCESSOR_STATE_TYPE (x64), in core/cpu_hyperv.h's HV_BLOB_* order */
 static const UINT32 whp_hv_state_type[HV_NBLOBS] = {
     0x00000000,   /* WHvVirtualProcessorStateTypeSynicMessagePage */
