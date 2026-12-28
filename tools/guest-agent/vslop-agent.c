@@ -48,6 +48,10 @@
  *                    clipboard, which GNOME does not keep in step); file: a
  *                    plain file, for tests
  *   --once-hello     exit 0 as soon as the host answered hello (tests)
+ *   --replace        take over from a running agent of this user even if it
+ *                    is not older (single_instance(): one agent per user;
+ *                    without it a newer one - an upgrade - takes over, and
+ *                    one that is not newer exits, saying so)
  * Windows only:
  *   --no-open        do not open the folder when files arrive
  *
@@ -2164,18 +2168,29 @@ static void out_close(void)
 static void files_arrived(void) { ag.received_batch = 0; }
 
 /* ---- "vslop-agent send": a socket only this user can reach */
-static void sock_path(void)
+/* NAME ("sock", "lock") in this user's private folder: $XDG_RUNTIME_DIR
+ * (vslop-agent.NAME), else /tmp/vslop-agent-UID/NAME once that is checked
+ * to be this user's, mode 0700. 0 = none, or the path does not fit. */
+static int private_path(const char *name, char *out, size_t cap)
 {
     const char *rt = getenv("XDG_RUNTIME_DIR");
-    if (rt && *rt) snprintf(g_sock_path, sizeof g_sock_path, "%s/vslop-agent.sock", rt);
+    int n;
+    if (rt && *rt) n = snprintf(out, cap, "%s/vslop-agent.%s", rt, name);
     else {
         char d[64];
         snprintf(d, sizeof d, "/tmp/vslop-agent-%u", (unsigned)getuid());
         mkdir(d, 0700);
         struct stat st;
-        if (lstat(d, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) { g_sock_path[0] = 0; return; }
-        snprintf(g_sock_path, sizeof g_sock_path, "%s/sock", d);
+        if (lstat(d, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) n = -1;
+        else n = snprintf(out, cap, "%s/%s", d, name);
     }
+    if (n < 0 || (size_t)n >= cap) { if (cap) out[0] = 0; return 0; }
+    return 1;
+}
+static void sock_path(void)
+{
+    if (!private_path("sock", g_sock_path, sizeof g_sock_path) && getenv("XDG_RUNTIME_DIR"))
+        say("XDG_RUNTIME_DIR is too long for a socket path: \"vslop-agent send\" will not work");
 }
 static void listen_start(void)
 {
@@ -2263,6 +2278,117 @@ static int send_mode(int argc, char **argv)
     return 0;
 }
 
+/* ---- one session agent per user: a lock next to the "send" socket.
+ * The holder keeps an fcntl write lock on the file (released by the kernel
+ * when it exits, also on SIGKILL; not inherited by the clipboard helpers)
+ * and writes its pid and version into it. A second agent asks the kernel
+ * who holds the lock (F_GETLK: the pid is the lock's, not a guess from the
+ * file) and takes over - SIGTERM, then SIGKILL if it does not let go - only
+ * when that one is older: its program was replaced on disk (an upgrade), its
+ * version number is lower, or --replace was given. Otherwise it says so and
+ * exits 0: the agent the user wanted is running. Only a process of this
+ * user is ever signalled. */
+static int g_lockfd = -1;   /* held open (and locked) for the agent's life */
+
+static pid_t lock_holder(int fd)   /* 0 = free (or unknown) */
+{
+    struct flock fl;
+    memset(&fl, 0, sizeof fl);
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    if (fcntl(fd, F_GETLK, &fl) || fl.l_type == F_UNLCK) return 0;
+    return fl.l_pid;
+}
+static int lock_take(int fd)
+{
+    struct flock fl;
+    memset(&fl, 0, sizeof fl);
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    return fcntl(fd, F_SETLK, &fl) == 0;
+}
+/* "a.b.c" -> comparable number; unreadable -> 0 (older than anything) */
+static uint64_t version_key(const char *v)
+{
+    unsigned a = 0, b = 0, c = 0;
+    if (sscanf(v, "%u.%u.%u", &a, &b, &c) < 1) return 0;
+    return ((uint64_t)(a & 0xFFFF) << 32) | ((uint64_t)(b & 0xFFFF) << 16) | (c & 0xFFFF);
+}
+/* 1 = take over from `pid`; *why says why or why not */
+static int holder_older(int fd, pid_t pid, int replace, char *why, size_t cap)
+{
+    char held[160] = "", exe[600], link[64];
+    struct stat st;
+    snprintf(link, sizeof link, "/proc/%d", (int)pid);
+    if (stat(link, &st) || st.st_uid != getuid()) {
+        snprintf(why, cap, "pid %d holds the lock but is not this user's process", (int)pid);
+        return 0;
+    }
+    ssize_t k = pread(fd, held, sizeof held - 1, 0);
+    held[k > 0 ? k : 0] = 0;
+    char *ver = strchr(held, '\n');   /* "PID\nVERSION_NUM\nVERSION\n" */
+    ver = ver ? ver + 1 : held;
+    ver[strcspn(ver, "\n")] = 0;
+    snprintf(link, sizeof link, "/proc/%d/exe", (int)pid);
+    k = readlink(link, exe, sizeof exe - 1);
+    exe[k > 0 ? k : 0] = 0;
+    int replaced = k > 10 && !strcmp(exe + k - 10, " (deleted)");
+    if (replace) { snprintf(why, cap, "--replace"); return 1; }
+    if (replaced) { snprintf(why, cap, "its program was replaced (an upgrade)"); return 1; }
+    if (version_key(VSLOP_VERSION_NUM) > version_key(ver)) { snprintf(why, cap, "it is version %.40s, this is " VSLOP_VERSION_NUM, ver[0] ? ver : "unknown"); return 1; }
+    snprintf(why, cap, "version %.40s", ver[0] ? ver : "unknown");
+    return 0;
+}
+/* 1 = this is the one agent now; 0 = another one stays (message said) */
+static int single_instance(int replace)
+{
+    char p[4200];
+    if (!private_path("lock", p, sizeof p)) { say("no private folder for the lock: not checking for a second agent"); return 1; }
+    int fd = open(p, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != getuid()) {
+        say("cannot use the lock %s: %s; not checking for a second agent", p, fd < 0 ? strerror(errno) : "not this user's file");
+        if (fd >= 0) close(fd);
+        return 1;
+    }
+    pid_t asked = 0;
+    int killed = 0;
+    for (int tries = 0; !lock_take(fd); tries++) {
+        pid_t h = lock_holder(fd);
+        if (h <= 0) {   /* let go between the two calls, or held from outside our pid namespace */
+            if (tries > 50) { say("the lock %s is held by a process I cannot see; exiting", p); close(fd); return 0; }
+            usleep(100000);
+            continue;
+        }
+        if (h != asked) {   /* a new holder (also one that won a race with us): decide again */
+            char why[200];
+            if (!holder_older(fd, h, replace, why, sizeof why)) {
+                say("already running (pid %d, %s); this one exits (vslop-agent --replace takes over)", (int)h, why);
+                close(fd);
+                return 0;
+            }
+            say("taking over from the running agent (pid %d): %s", (int)h, why);
+            kill(h, SIGTERM);
+            asked = h; tries = 0; killed = 0;
+        } else if (tries == 50 && !killed) {   /* 5 s: it does not stop */
+            say("pid %d did not stop on SIGTERM; killing it", (int)h);
+            kill(h, SIGKILL);
+            killed = 1;
+        } else if (tries > 80) {
+            say("pid %d still holds the lock; exiting", (int)h);
+            close(fd);
+            return 0;
+        }
+        if (g_stop) { close(fd); return 0; }
+        usleep(100000);
+    }
+    char t[200];
+    int n = snprintf(t, sizeof t, "%d\n%s\n%s\n", (int)getpid(), VSLOP_VERSION_NUM, VSLOP_VERSION);
+    if (ftruncate(fd, 0) || pwrite(fd, t, (size_t)n, 0) != n) {}   /* the lock itself is what counts */
+    g_lockfd = fd;
+    return 1;
+}
+
 static uint64_t now_ms(void)
 {
     struct timespec t;
@@ -2296,6 +2422,7 @@ int main(int argc, char **argv)
         return r == AGP_R_OK ? 0 : 1;
     }
     const char *clip = NULL, *home = getenv("HOME");
+    int replace = 0;
     if (home && *home) {
         char dl[4096];
         struct stat st;
@@ -2309,11 +2436,12 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--once-hello")) ag.once_hello = 1;
         else if (!strcmp(argv[i], "--no-power")) ag.no_power = 1;
         else if (!strcmp(argv[i], "--no-time")) ag.no_time = 1;
+        else if (!strcmp(argv[i], "--replace")) replace = 1;
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) snprintf(g_dir, sizeof g_dir, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
         else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH] [--clip x11|wayland|none|file:PATH] [--no-files] [--no-clip]\n"
-                               "                   [--no-power] [--no-time]\n"
+                               "                   [--no-power] [--no-time] [--replace]\n"
                                "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }
@@ -2328,6 +2456,7 @@ int main(int argc, char **argv)
     if (!ag.body) return 1;
     signal(SIGPIPE, SIG_IGN);
     stop_signals();
+    if (!single_instance(replace)) return 0;
     listen_start();
     say("files from the host go to %s", g_dir);
     uint64_t last_try = 0, last_clip = 0;
