@@ -59,6 +59,9 @@ enum {
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
+    VMC_NET_CABLE0,          /* Devices > Network cable > card N: VMC_NET_CABLE0 + N toggles its cable (0.7.0;
+                              * control.c ctl_nic_link()) */
+    VMC_NET_CABLE_LAST = VMC_NET_CABLE0 + 3,
     VMC_COUNT
 };
 

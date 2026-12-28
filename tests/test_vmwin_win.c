@@ -39,6 +39,7 @@ static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]+
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static int st_ncard, st_card_up[4];   /* Devices > Network cable: the cards and their cables (0.7.0) */
 static void st_state(VmwState *s)
 {
     s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
@@ -47,6 +48,11 @@ static void st_state(VmwState *s)
     for (int i = 0; i < st_ndisk; i++) {
         s->disk_port[i] = i ? 5 : 3;
         snprintf(s->disk_name[i], sizeof s->disk_name[i], i ? "data \xc3\xa4.img" : "scratch.raw");
+    }
+    s->ncard = st_ncard;
+    for (int i = 0; i < st_ncard; i++) {
+        s->card_up[i] = st_card_up[i];
+        snprintf(s->card_what[i], sizeof s->card_what[i], i ? "virtio-net, bridged to tap0" : "e1000e, NAT");
     }
 }
 /* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
@@ -329,6 +335,44 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    DestroyWindow(h);
+}
+/* Devices > Network cable (0.7.0): one item per card, ticked while its
+ * cable is in; a click is VMC_NET_CABLE0 + card; the pop-up has it too */
+static void net_tests(void)
+{
+    HWND h = make_window(0);
+    HMENU c = vmw_net_menus[0];
+    CHECK(c != NULL, "Devices has a Network cable submenu");
+    st_ncard = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)c, 0);
+    wchar_t w[200];
+    CHECK(GetMenuItemCount(c) == 1 && GetMenuStringW(c, 0, w, 200, MF_BYPOSITION) && wcsstr(w, L"no network card") &&
+          (GetMenuState(c, 0, MF_BYPOSITION) & MF_GRAYED), "no card: one greyed line");
+    st_ncard = 2; st_card_up[0] = 1; st_card_up[1] = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)c, 0);
+    CHECK(GetMenuItemCount(c) == 2, "two cards, two items (%d)", GetMenuItemCount(c));
+    CHECK(GetMenuStringW(c, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"Card &1 (e1000e, NAT)"), "card 1 named: %ls", w);
+    CHECK(GetMenuStringW(c, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"Card &2 (virtio-net, bridged to tap0)"), "card 2 named: %ls", w);
+    CHECK((GetMenuState(c, 0, MF_BYPOSITION) & MF_CHECKED) && !(GetMenuState(c, 1, MF_BYPOSITION) & MF_CHECKED),
+          "ticked while the cable is in");
+    CHECK(GetMenuItemID(c, 1) == (UINT)VMW_ID(VMC_NET_CABLE0 + 1), "card 2's item is VMC_NET_CABLE0 + 1");
+    int before = ran[VMC_NET_CABLE0 + 1];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(c, 1), 0);
+    CHECK(ran[VMC_NET_CABLE0 + 1] == before + 1, "a click toggles that card's cable");
+    st_crashed = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)c, 0);
+    CHECK(GetMenuState(c, 0, MF_BYPOSITION) & MF_GRAYED, "greyed while crashed");
+    st_crashed = 0;
+    /* the host key's pop-up menu (Right Ctrl+Home) is built the same way: its Devices has the submenu too */
+    HMENU pop = CreatePopupMenu();
+    vmwin_build(pop, 0);
+    CHECK(vmw_net_menus[1] != NULL && vmw_net_menus[1] != c, "the pop-up has its own Network cable submenu");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_net_menus[1], 0);
+    CHECK(GetMenuItemCount(vmw_net_menus[1]) == 2 && GetMenuItemID(vmw_net_menus[1], 0) == (UINT)VMW_ID(VMC_NET_CABLE0),
+          "the pop-up's submenu fills the same way");
+    DestroyMenu(pop);
+    st_ncard = 0;
     DestroyWindow(h);
 }
 static void usb_tests(void)
@@ -828,6 +872,7 @@ int main(int argc, char **argv)
     DestroyWindow(h);
     usb_tests();
     disk_tests();
+    net_tests();
     printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

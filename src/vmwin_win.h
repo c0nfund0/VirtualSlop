@@ -64,6 +64,9 @@ typedef struct {
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
     char disk_name[6][80];
+    int ncard;               /* Network cable's entries: the network cards (0.7.0) */
+    int card_up[4];          /* ... the cable in */
+    char card_what[4][80];   /* ... "virtio-net, NAT" (net_link.h nlink_describe()) */
 } VmwState;
 
 typedef struct {
@@ -117,6 +120,7 @@ static struct {
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
 static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
 static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
+static HMENU vmw_net_menus[2];   /* Devices > Network cable: filled when it opens (vmw_net_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -177,6 +181,11 @@ static void vmwin_build(HMENU parent, int bar)
         AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"...");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
         vmw_disk_menus[bar ? 0 : 1] = d;
+        HMENU c = CreatePopupMenu();
+        AppendMenuW(c, MF_STRING | MF_GRAYED, VMW_ID(VMC_NET_CABLE0), L"...");
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)c, L"&Network cable");
+        vmw_net_menus[bar ? 0 : 1] = c;
     }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
@@ -260,6 +269,24 @@ static void vmw_disk_fill(HMENU m)
         AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_DISK_DETACH0 + s.disk_port[i]), t);
     }
     if (!s.ndisk) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"(no disk that can be detached)");
+}
+
+/* Devices > Network cable, as it opens: one item per card, ticked while its
+ * cable is in; a click plugs or pulls it (VMC_NET_CABLE0 + card) */
+static void vmw_net_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ncard && i < 4; i++) {
+        wchar_t w[80], t[120];
+        if (!MultiByteToWideChar(CP_UTF8, 0, s.card_what[i], -1, w, 80)) w[0] = 0;
+        _snwprintf(t, 119, L"Card &%d (%ls)", i + 1, w);
+        t[119] = 0;
+        AppendMenuW(m, MF_STRING | (s.card_up[i] ? MF_CHECKED : 0) | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_NET_CABLE0 + i), t);
+    }
+    if (!s.ncard) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_NET_CABLE0), L"(this VM has no network card)");
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -741,6 +768,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_INITMENUPOPUP:
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
+        else if ((HMENU)w == vmw_net_menus[0] || (HMENU)w == vmw_net_menus[1]) vmw_net_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;
