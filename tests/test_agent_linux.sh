@@ -11,7 +11,10 @@
 # `agent ip` (addresses put on lo: the initrd has no network driver),
 # `agent time-sync` and the clock set by itself after a snapshot load, and
 # `shutdown` done by the agent (a stand-in systemctl that runs poweroff -f;
-# the guest has nothing that answers the power button).
+# the guest has nothing that answers the power button). Protocol 3: the
+# `drop` announced to the agent as a batch and ended, and a guest file
+# named evil.url landing as evil.url_ (file transfer is on here with
+# -agent-files both; it is off by default).
 #
 # Needs /dev/kvm, a static busybox, bsdtar, python3 and Alpine's ISO
 # (build/test-alpine.iso, as tests/test_iso_boot.sh downloads it). Skips
