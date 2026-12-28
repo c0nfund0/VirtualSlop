@@ -7,6 +7,8 @@
  *
  *   vslbench-host [-t SECONDS] [-quick] [-cpus N] [-nonet]
  *   vslbench-host -net-server [PORT] [-bind ADDR -allow NET/BITS]   (hostnet.c)
+ *   vslbench-host -make-disk FILE SIZE                               (hostdisk.c)
+ *   vslbench-host -disk-bench FILE [-cache none|host] [-t SECONDS]
  *
  * Of the virtualization mechanisms only what a user process can reach is
  * timed: CPUID (with the Windows hypervisor on, the host itself runs in a
@@ -17,8 +19,11 @@
  * The network tests run over 127.0.0.1 against a server thread: the
  * baseline for the guests' numbers through their NAT.
  *
- * Builds: cc -O2 -pthread -o vslbench-host host.c hostnet.c bench64.c work.S
- *         x86_64-w64-mingw32-gcc -O2 -static -o vslbench-host.exe host.c hostnet.c bench64.c work.S -lws2_32
+ * The disk tests (-disk FILE in a full run, or -disk-bench FILE alone) time
+ * a raw test disk from -make-disk the way the benchmark OS times its disk.
+ *
+ * Builds: cc -O2 -pthread -o vslbench-host host.c hostnet.c hostdisk.c bench64.c work.S
+ *         x86_64-w64-mingw32-gcc -O2 -static -o vslbench-host.exe host.c hostnet.c hostdisk.c bench64.c work.S -lws2_32
  */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -39,6 +44,8 @@
 
 int net_server_main(int argc, char **argv);   /* hostnet.c */
 void net_host_tests(void);
+int disk_make_main(int argc, char **argv);    /* hostdisk.c */
+int disk_host_tests(const char *path, const char *cache);   /* 0, or 1 when FILE was refused */
 
 
 /* ------------------------------------------------------------ clock */
@@ -251,13 +258,13 @@ static double tsc_mhz(void)
 
 int main(int argc, char **argv)
 {
-    int want_cpus = 0, nonet = 0;
-    if (argc > 1 && !strcmp(argv[1], "-net-server")) {
+    int want_cpus = 0, nonet = 0, disk_only = 0;
+    const char *disk = NULL, *cache = NULL;
 #ifdef _WIN32
-        QueryPerformanceFrequency(&qpf);
+    QueryPerformanceFrequency(&qpf);
 #endif
-        return net_server_main(argc - 2, argv + 2);
-    }
+    if (argc > 1 && !strcmp(argv[1], "-net-server")) return net_server_main(argc - 2, argv + 2);
+    if (argc > 1 && !strcmp(argv[1], "-make-disk")) return disk_make_main(argc - 2, argv + 2);
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-t") && i + 1 < argc) {
             double s = atof(argv[++i]);
@@ -270,17 +277,27 @@ int main(int argc, char **argv)
             if (want_cpus < 1 || want_cpus > B64_MAXCPU) { fprintf(stderr, "-cpus: 1 to %d\n", B64_MAXCPU); return 2; }
         } else if (!strcmp(argv[i], "-nonet")) {
             nonet = 1;
+        } else if ((!strcmp(argv[i], "-disk") || !strcmp(argv[i], "-disk-bench")) && i + 1 < argc) {
+            disk_only = !strcmp(argv[i], "-disk-bench");
+            disk = argv[++i];
+        } else if (!strcmp(argv[i], "-cache") && i + 1 < argc) {
+            cache = argv[++i];
+            if (strcmp(cache, "none") && strcmp(cache, "host")) { fprintf(stderr, "-cache: none or host\n"); return 2; }
         } else {
-            fprintf(stderr, "usage: vslbench-host [-t SECONDS] [-quick] [-cpus N] [-nonet]\n"
+            fprintf(stderr, "usage: vslbench-host [-t SECONDS] [-quick] [-cpus N] [-nonet] [-disk FILE [-cache none|host]]\n"
                             "       vslbench-host -net-server [PORT] [-bind ADDR -allow NET/BITS]\n"
+                            "       vslbench-host -make-disk FILE SIZE\n"
+                            "       vslbench-host -disk-bench FILE [-cache none|host] [-t SECONDS]\n"
                             "Runs vslbench64's CPU, memory and (over 127.0.0.1) network tests on\n"
                             "this machine and prints the results block (compare with compare64.py);\n"
-                            "-net-server is the peer of the benchmark OS's network tests.\n");
+                            "-net-server is the peer of the benchmark OS's network tests;\n"
+                            "-make-disk makes a test disk (.img, .vdi or .vmdk) for its disk tests,\n"
+                            "-disk-bench times such a disk (raw: .img or -flat.vmdk) on this machine.\n");
             return 2;
         }
     }
+    if (cache && !disk) { fprintf(stderr, "-cache goes with -disk or -disk-bench\n"); return 2; }
 #ifdef _WIN32
-    QueryPerformanceFrequency(&qpf);
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     ncpu = (int)si.dwNumberOfProcessors;
@@ -310,6 +327,15 @@ int main(int argc, char **argv)
     b_printf("vslbench-host %s: %d CPUs, %s\n", B64_VERSION, ncpu, cpu);
     double mhz = tsc_mhz();
 
+    if (disk_only) {
+        int r = disk_host_tests(disk, cache);
+        b_env("where", "host");
+        b_env("boot", "%s", os);
+        b_env("cpu", "%s", cpu);
+        b_env("seconds", "%.2f", b_seconds);
+        b_block();
+        return r;
+    }
     b_run_common();
     btest pf = { "pf_os", "ns", t_pf_os, 0, 0 };
     b_run(&pf);
@@ -319,6 +345,7 @@ int main(int argc, char **argv)
     }
     b_run_smp();
     if (!nonet) net_host_tests();
+    disk_host_tests(disk, cache);
 
     b_env("where", "host");
     b_env("boot", "%s", os);

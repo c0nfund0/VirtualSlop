@@ -7,6 +7,7 @@
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "core/vslop_config.h"
+#include "core/term_filter.h"
 
 #define DC_CHUNK VDI_DIFF_BLOCK   /* 1 MB: one VDI block per read */
 
@@ -79,29 +80,54 @@ static int dc_is_vdi(const char *name)
 }
 
 /* ------------------------------------------------------------ copying */
-typedef struct { uint64_t done, total; int pct; int quiet; const char *name; } DcProg;
-static void dc_progress(DcProg *pg, uint64_t n)
+void dcopy_progress(DcProg *pg, uint64_t n)
 {
     pg->done += n;
     int pct = pg->total ? (int)(pg->done * 100 / pg->total) : 100;
     if (pct > 100) pct = 100;
     if (pg->quiet || pct / 5 == pg->pct / 5) return;
     pg->pct = pct;
-    printf("copying %s: %d%%\n", pg->name, pct);
+    /* the name can be an appliance's member name (ova.c): text from a file,
+     * so through term_filter() (C1 controls, bytes 80h-9Fh dropped) */
+    TermFilter tf;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    memset(&tf, 0, sizeof tf);
+    printf("%s ", pg->verb ? pg->verb : "copying");
+    for (const char *s = pg->name ? pg->name : ""; *s; s++) {
+        size_t k = term_filter(&tf, (uint8_t)*s, ob);
+        if (k) fwrite(ob, 1, k, stdout);
+    }
+    printf(": %d%%\n", pct);
     fflush(stdout);
 }
+#define dc_progress dcopy_progress
 static int dc_zero(const uint8_t *b, size_t n)
 {
     for (size_t i = 0; i < n; i++) if (b[i]) return 0;
     return 1;
 }
 
+/* a disk opened with disk_open(), as a DcRead source */
+typedef struct { Disk *d; const char *path; } DcDiskSrc;
+static int dc_disk_read(void *ctx, uint64_t off, uint8_t *buf, uint32_t n, char *err, size_t errn)
+{
+    DcDiskSrc *s = (DcDiskSrc *)ctx;
+    if (!disk_rw(s->d, off / 512, n / 512, buf, 0)) return dc_fail(err, errn, "cannot read %s at %llu", s->path, (unsigned long long)off);
+    return 1;
+}
 static int dc_copy_disk(const char *top, const char *dst, DcProg *pg, char *err, size_t errn)
 {
     Disk d;
     memset(&d, 0, sizeof d);
     if (!dc_open(&d, top, err, errn)) return 0;
-    uint64_t size = d.nsec * 512, nb = (size + DC_CHUNK - 1) / DC_CHUNK;
+    DcDiskSrc s = { &d, top };
+    int ok = dcopy_write_image(dc_disk_read, &s, d.nsec * 512, dst, pg, err, errn);
+    dc_close(&d);
+    return ok;
+}
+int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
+{
+    uint64_t nb = (size + DC_CHUNK - 1) / DC_CHUNK;
     int vdi = dc_is_vdi(dst), ro = 0, ok = 1, have_o = 0;
     uint32_t *map = NULL, nalloc = 0;
     VdiHdr hd;
@@ -125,8 +151,9 @@ static int dc_copy_disk(const char *top, const char *dst, DcProg *pg, char *err,
     for (uint64_t i = 0; ok && i < nb; i++) {
         uint64_t off = i * DC_CHUNK;
         uint32_t n = (uint32_t)(size - off < DC_CHUNK ? size - off : DC_CHUNK);
-        if (!disk_rw(&d, off / 512, n / 512, buf, 0)) { ok = dc_fail(err, errn, "cannot read %s at %llu", top, (unsigned long long)off); break; }
-        if (!dc_zero(buf, n)) {
+        int got = rd(ctx, off, buf, n, err, errn);
+        if (!got) { ok = 0; break; }
+        if (got != 2 && !dc_zero(buf, n)) {
             if (vdi) {
                 memset(buf + n, 0, DC_CHUNK - n);   /* a VDI block is whole in the file */
                 ok = host_pwrite(o, hd.off_data + (uint64_t)nalloc * DC_CHUNK, buf, DC_CHUNK);
@@ -148,7 +175,6 @@ static int dc_copy_disk(const char *top, const char *dst, DcProg *pg, char *err,
     if (have_o) host_close(o);
     free(map);
     free(buf);
-    dc_close(&d);
     return ok;
 }
 static int dc_copy_file(const char *src, const char *dst, DcProg *pg, char *err, size_t errn)
@@ -183,7 +209,7 @@ static int dc_rm_one(void *ctx, const char *name)
     return !r->bad;
 }
 /* tmp and the plain files in it; 1 = gone */
-static int dc_rm_tmp(const char *tmp)
+int dcopy_rm_tmp(const char *tmp)
 {
     if (!host_path_exists(tmp)) return 1;
     DcRm r = { tmp, 0, 0 };
@@ -375,10 +401,10 @@ int dcopy_clone(const DcPlan *p, char *err, size_t errn)
                      (unsigned long long)(need >> 20), vol[0] ? vol : "the drive", (unsigned long long)((need - DC_SPARE_BYTES) >> 20),
                      (unsigned long long)(fr >> 20));
     /* 2: the files, into the temporary folder */
-    if (ok && !dc_rm_tmp(p->tmp_dir)) ok = dc_fail(err, errn, "an interrupted clone left %s, which cannot be removed; delete it", p->tmp_dir);
+    if (ok && !dcopy_rm_tmp(p->tmp_dir)) ok = dc_fail(err, errn, "an interrupted clone left %s, which cannot be removed; delete it", p->tmp_dir);
     if (ok && (!dsnap_host->mkdir(p->tmp_dir) || host_path_exists(p->dst_dir))) ok = dc_fail(err, errn, "cannot create the folder %s", p->tmp_dir);
     int made = ok;
-    DcProg pg = { 0, total, -5, p->quiet, "" };
+    DcProg pg = { 0, total, -5, p->quiet, "", NULL };
     for (int i = 0; ok && i < p->njob; i++) {
         const DcJob *j = &p->job[i];
         if (j->kind == DC_LINK) continue;   /* dc_link_build() */
@@ -395,7 +421,7 @@ int dcopy_clone(const DcPlan *p, char *err, size_t errn)
     if (ok && (!cfg || !host_save_file(cfg, p->cfg, p->ncfg))) ok = dc_fail(err, errn, "cannot write the new vm.cfg");
     free(cfg);
     if (ok && !dsnap_host->rename_dir(p->tmp_dir, p->dst_dir)) ok = dc_fail(err, errn, "cannot rename %s to %s", p->tmp_dir, p->dst_dir);
-    if (!ok && made && !dc_rm_tmp(p->tmp_dir)) fprintf(stderr, "vslop: note: could not remove %s; delete it\n", p->tmp_dir);
+    if (!ok && made && !dcopy_rm_tmp(p->tmp_dir)) fprintf(stderr, "vslop: note: could not remove %s; delete it\n", p->tmp_dir);
     for (int i = 0; i < p->njob; i++) free(top[i]);
     return ok;
 }

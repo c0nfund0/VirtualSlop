@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.c - the "vslop list|show|start|stop|open|snapshot|set" commands on
+ * vmlib.c - the "vslop list|show|start|stop|open|snapshot|set|clone|import" commands on
  * vslop-manager's VM library (ctl/vmlib.h says what is shared with the
  * manager, and why).
  *
@@ -55,11 +55,16 @@ typedef struct {
     int keep_mac;              /* clone --keep-mac */
     const char *linked;        /* clone --linked SNAPSHOT */
     int list;                  /* set --list */
+    const char *imp_name;      /* import --name */
+    const char *firmware;      /* import --firmware CODE.fd */
+    const char *vars_tpl;      /* import --vars-template VARS.fd */
+    int dry_run, no_sb;        /* import --dry-run, --no-secure-boot */
+    char ovmf[MGR_PATH];       /* the manager's firmware setting (its settings file) */
     char *pos[8]; int npos;    /* words that are not options */
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
 } VlCtx;
 
-static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "usb", "help" };
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "import", "usb", "help" };
 
 int vmlib_is_command(const char *word)
 {
@@ -117,6 +122,7 @@ static int vl_library(VlCtx *c, char *err, size_t errn)
         }
         free(b);
     }
+    snprintf(c->ovmf, sizeof c->ovmf, "%s", s.ovmf);
     if (s.library[0]) snprintf(c->lib, sizeof c->lib, "%s", s.library);
     else h->default_library(c->lib, sizeof c->lib);
     vl_strip_sep(c->lib);
@@ -876,6 +882,7 @@ static const struct { const char *key, *what; } vl_set_help[] = {
     { "usb", "on or off" }, { "nested", "on or off" }, { "kbd", "us or fi" },
     { "control", "PORT,token=SECRET (8 or more characters)" }, { "vnc", "[ADDR:]PORT[,password=FILE]" },
     { "uuid", "SMBIOS UUID xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
+    { "tpm-protect", "user (the TPM state encrypted for this Windows user, bound to uuid) or none" },
 };
 typedef struct { const char *key; FILE *f; int n; } VlSetShow;
 static int vl_set_show_one(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
@@ -1220,6 +1227,331 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
     return 0;
 }
 
+/* ------------------------------------------------------------ import */
+/* vslop import FILE.ova|FILE.ovf: plan here (the VM's name, its files'
+ * names, vm.cfg from the descriptor - disk/ovf.h says what is read),
+ * files in h->ova_import (disk/ova.h). The descriptor and every name in
+ * it are the package's (untrusted): printed through vl_say(), file names
+ * made from them only of letters, digits, '-', '_', '.' and spaces. */
+#define VL_IMP_FILES (OVF_DISKS + 4)
+typedef struct { char used[VL_IMP_FILES][MGR_PATH]; int n; char out[OVF_DISKS][MGR_PATH]; } VlImp;
+
+/* text as a file name's stem: at most keep bytes, the other characters '_' */
+static void vl_imp_stem(const char *in, char *out, size_t outn, size_t keep)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && o + 1 < outn && o < keep; p++)
+        out[o++] = isalnum(*p) || *p == '-' || *p == '_' || *p == '.' || *p == ' ' ? (char)*p : '_';
+    out[o] = 0;
+    while (o && (out[o - 1] == '.' || out[o - 1] == ' ')) out[--o] = 0;
+    size_t lead = strspn(out, ". ");
+    memmove(out, out + lead, strlen(out + lead) + 1);
+}
+/* stem + ext, unique in the new folder (case ignored), not one of the VM's own files */
+static int vl_imp_name(VlImp *k, const char *stem, const char *ext, char *out, size_t outn)
+{
+    static const char *const own[] = { "vm.cfg", "manager.cfg", "snapshots.cfg", MGR_LABELS_FILE, "OVMF_VARS.fd", "tpm.state",
+                                       "console.log", "console.old.log", "running.pid", "linked-clones.cfg" };
+    for (int i = 1; i < 100; i++) {
+        char suf[16] = "";
+        if (i > 1) snprintf(suf, sizeof suf, "-%d", i);
+        int w = snprintf(out, outn, "%s%s%s", stem, suf, ext);
+        if (w < 0 || (size_t)w >= outn) return 0;
+        int taken = 0;
+        for (size_t j = 0; j < sizeof own / sizeof own[0]; j++) taken |= !vl_casecmp(out, own[j]);
+        for (int j = 0; j < k->n; j++) taken |= !vl_casecmp(out, k->used[j]);
+        if (taken) continue;
+        /* out may be k->out[i]: copied with memcpy, as snprintf() from one
+         * member of *k into another trips newer GCCs' -Wrestrict */
+        if (k->n < VL_IMP_FILES && (size_t)w < MGR_PATH) memcpy(k->used[k->n++], out, (size_t)w + 1);
+        return 1;
+    }
+    return 0;
+}
+/* the copy's name for disk i of the appliance */
+static int vl_imp_disk_name(VlImp *k, const OvfDisk *d, int i)
+{
+    char stem[80], ext[16] = ".vdi";
+    vl_imp_stem(d->href, stem, sizeof stem, 64);
+    char *dot;
+    if (d->gzip && vl_ends(stem, ".gz")) stem[strlen(stem) - 3] = 0;
+    if (d->cdrom) {
+        dot = strrchr(stem, '.');
+        snprintf(ext, sizeof ext, "%s", dot && strlen(dot) <= 5 && dot[1] ? dot : ".iso");
+        if (dot) *dot = 0;
+    } else if ((dot = strrchr(stem, '.'))) *dot = 0;
+    if (!stem[0]) snprintf(stem, sizeof stem, "%s%d", d->cdrom ? "cd" : "disk", i + 1);
+    return vl_imp_name(k, stem, ext, k->out[i], MGR_PATH);
+}
+/* the appliance's name as a VM name: what mgr_name_ok() refuses replaced */
+static void vl_imp_vm_name(const char *in, const char *file, char *out, size_t outn)
+{
+    char t[MGR_NAME];
+    size_t o = 0;
+    const char *src = in[0] ? in : vl_base(file);
+    for (const unsigned char *p = (const unsigned char *)src; *p && o + 4 < sizeof t; p++) {
+        if (*p >= 0x80) {   /* keep whole UTF-8 characters (the reader checked them), not invisible ones */
+            size_t l = *p >= 0xF0 ? 4 : *p >= 0xE0 ? 3 : 2, q = 0;
+            while (q < l && p[q]) q++;
+            if (q < l || o + l + 1 >= sizeof t) break;
+            unsigned cp = *p & (0x7Fu >> l);
+            for (size_t j = 1; j < l; j++) cp = cp << 6 | (p[j] & 0x3Fu);
+            if (mgr_lbl_hidden_cp(cp)) t[o++] = '_';   /* U+202E and friends would disguise the name */
+            else { memcpy(t + o, p, l); o += l; }
+            p += l - 1;
+            continue;
+        }
+        t[o++] = *p < 0x20 || *p == 0x7F || strchr("\\/:*?\"<>|", *p) ? '_' : (char)*p;
+    }
+    t[o] = 0;
+    if (!in[0]) { char *dot = strrchr(t, '.'); if (dot && dot != t) *dot = 0; }   /* the file's name without .ova */
+    while (o && (t[o - 1] == '.' || t[o - 1] == ' ')) t[--o] = 0;
+    size_t lead = strspn(t, " ");
+    char why[200];
+    snprintf(out, outn, "%s", t + lead);
+    if (!mgr_name_ok(out, why, sizeof why)) {
+        size_t l = strlen(out);
+        if (l && l + 4 < outn) snprintf(out + l, outn - l, " VM");   /* "CON" and friends */
+        if (!mgr_name_ok(out, why, sizeof why)) snprintf(out, outn, "Imported appliance");
+    }
+}
+/* 1 = the firmware file name (core/fw_bundled.h) is where vslop looks for
+ * bundled:NAME - next to it, or in its firmware/ folder (core/options.c) */
+static int vl_imp_bundled(const VmlibHost *h, const char *name)
+{
+    char dir[MGR_PATH], sub[MGR_PATH], f[MGR_PATH];
+    mgr_dirname(h->exe, dir, sizeof dir);
+    if (!dir[0] || !fw_bundled_name(name)) return 0;
+    if (mgr_join(dir, name, f, sizeof f) && h->is_file(f)) return 1;
+    return mgr_join(dir, "firmware", sub, sizeof sub) && mgr_join(sub, name, f, sizeof f) && h->is_file(f);
+}
+/* UEFI firmware for the new VM: bios, and the variables' template (""
+ * none: a single legacy file). The firmware that comes with vslop is
+ * written as bundled:NAME, so the VM keeps working when vslop moves (a
+ * new version unpacked elsewhere); --firmware's files as given. */
+static int vl_imp_fw(VlCtx *c, int sb, char *bios, char *tpl, char *why, size_t whyn)
+{
+    const VmlibHost *h = c->h;
+    const char *vars = sb ? "OVMF_VARS_4M.ms.fd" : "OVMF_VARS.fd";
+    bios[0] = tpl[0] = 0;
+    if (c->firmware) {
+        if (!h->full_path(c->firmware, bios, MGR_PATH) || !h->is_file(bios)) { snprintf(why, whyn, "--firmware %s: no such file", c->firmware); return 0; }
+        if (c->vars_tpl && (!h->full_path(c->vars_tpl, tpl, MGR_PATH) || !h->is_file(tpl))) { snprintf(why, whyn, "--vars-template %s: no such file", c->vars_tpl); return 0; }
+    } else {
+        if (vl_imp_bundled(h, "OVMF_CODE.fd") && vl_imp_bundled(h, vars)) {
+            snprintf(bios, MGR_PATH, FW_BUNDLED_PREFIX "OVMF_CODE.fd");
+            snprintf(tpl, MGR_PATH, FW_BUNDLED_PREFIX "%s", vars);
+        } else if (c->ovmf[0] && h->is_file(c->ovmf)) snprintf(bios, MGR_PATH, "%s", c->ovmf);
+        else {
+            snprintf(why, whyn, "the appliance boots with UEFI, and no UEFI firmware was found (OVMF_CODE.fd and OVMF_VARS.fd next to vslop or in its firmware folder, "
+                                "or vslop-manager's firmware setting): give --firmware OVMF_CODE.fd [--vars-template OVMF_VARS.fd]");
+            return 0;
+        }
+    }
+    if (sb && !tpl[0]) {
+        snprintf(why, whyn, "the appliance asks for Secure Boot, which needs a variables template with Microsoft's keys (OVMF_VARS_4M.ms.fd next to vslop, "
+                            "or --vars-template FILE); --no-secure-boot imports it without");
+        return 0;
+    }
+    return 1;
+}
+static void vl_imp_print(FILE *f, const char *label, const char *text)
+{
+    fprintf(f, "  %-10s", label);
+    vl_say(f, text);
+    fprintf(f, "\n");
+}
+/* vm and k into nv (the new vm.cfg); 0 = why */
+static int vl_imp_vm(VlCtx *c, const OvfVm *vm, VlImp *k, const char *name, const char *file, MgrVm *nv, char *why, size_t whyn)
+{
+    memset(nv, 0, sizeof *nv);
+    int win = vm->os == OVF_OS_WINDOWS, lin = vm->os == OVF_OS_LINUX;
+    int sb = vm->secure_boot && !c->no_sb;
+    snprintf(nv->name, sizeof nv->name, "%s", name);
+    snprintf(nv->os, sizeof nv->os, "%s", vm->efi ? (win ? "windows11" : "linux") : "other");
+    if (win || lin) snprintf(nv->icon, sizeof nv->icon, "%s", win ? "windows" : "linux");
+    nv->ram_mb = vm->ram_mb ? (unsigned)vm->ram_mb : win ? 4096u : lin ? 2048u : 512u;
+    nv->cpus = vm->cpus ? vm->cpus : 1;
+    char tpl[MGR_PATH] = "";
+    if (vm->efi && !vl_imp_fw(c, sb, nv->bios, tpl, why, whyn)) return 0;
+    int hd = 0, cd = 0;
+    const char *hd_bus = NULL;
+    for (int i = 0; i < vm->ndisk; i++) {
+        const OvfDisk *d = &vm->disk[i];
+        if (d->cdrom && !d->href[0]) continue;   /* an empty drive: vslop's CD drive is there without one */
+        if (!d->cdrom && !hd) { snprintf(nv->hda, sizeof nv->hda, "%s", k->out[i]); hd_bus = d->bus; hd = 1; continue; }
+        if (d->cdrom && !cd) { snprintf(nv->cdrom, sizeof nv->cdrom, "%s", k->out[i]); cd = 1; continue; }
+        if (nv->ndisk >= MGR_DISKS) { k->out[i][0] = 0; continue; }   /* said in the notes by the caller */
+        MgrDisk *m = &nv->disk[nv->ndisk++];
+        snprintf(m->file, sizeof m->file, "%s", k->out[i]);
+        snprintf(m->bus, sizeof m->bus, "%s", d->cdrom ? (strcmp(d->bus, "ide") ? "ahci" : "ide") : strcmp(d->bus, "nvme") ? d->bus : "ahci");
+        m->cdrom = d->cdrom;
+    }
+    if (!hd && cd) snprintf(nv->boot, sizeof nv->boot, "d");
+    if (hd_bus && strcmp(hd_bus, vm->efi ? "ahci" : "ide") && !mgr_other_set(nv, "hd-bus", hd_bus)) goto full;
+    for (int i = 0, e1k = 0; i < vm->nnic && i <= MGR_NICS; i++) {   /* vslop has one e1000e: the others virtio-net */
+        char *n = i ? nv->nic[nv->nnic++] : nv->net;
+        int e = !strcmp(vm->nic_model[i], "e1000e") && !e1k++;
+        snprintf(n, MGR_NET, "user%s", e ? ",model=e1000e" : "");
+    }
+    nv->usb = vm->usb || win;   /* Windows: the tablet makes the pointer follow the host's */
+    if (vm->audio && !mgr_audio_set(nv, 1)) goto full;
+    if (vm->tpm || vm->win11) snprintf(nv->tpm, sizeof nv->tpm, "tpm.state");
+    if (win && !mgr_other_set(nv, "rtc", "local")) goto full;
+    if (tpl[0] && (!mgr_other_set(nv, "bios-vars", "OVMF_VARS.fd") || !mgr_other_set(nv, "bios-vars-from", tpl))) goto full;
+    uint8_t r[16];   /* its own SMBIOS UUID, fixed for the VM's life (Windows activation ties to it) */
+    char u[40];
+    if (!c->h->random || !c->h->random(r, sizeof r)) { snprintf(why, whyn, "no random numbers from the host"); return 0; }
+    mgr_uuid_from(r, u, sizeof u);
+    if (!mgr_other_set(nv, "uuid", u)) goto full;
+    char safe[200];
+    vl_imp_stem(vl_base(file), safe, sizeof safe, 150);
+    snprintf(nv->note, sizeof nv->note, "# Imported from the appliance %s by vslop import.\n", safe);
+    return 1;
+full:
+    snprintf(why, whyn, "too many options for vm.cfg");
+    return 0;
+}
+static int vl_import(VlCtx *c, const char *file)
+{
+    const VmlibHost *h = c->h;
+    char path[MGR_PATH], why[1200], info[OVA_INFO];
+    static OvfVm vm;
+    uint8_t hash[32];
+    if (!h->ova_read || !h->ova_import) { fprintf(stderr, "vslop import: not built in\n"); return 1; }
+    if (!h->full_path(file, path, sizeof path) || !h->is_file(path)) { fprintf(stderr, "vslop import: %s: no such file\n", file); return 1; }
+    if (!h->ova_read(path, &vm, hash, info, sizeof info, why, sizeof why)) {
+        fprintf(stderr, "vslop import: ");
+        vl_say(stderr, path);
+        fprintf(stderr, ": ");
+        vl_say(stderr, why);
+        fprintf(stderr, "\n");
+        return 1;
+    }
+    /* the name, and the folder */
+    char name[MGR_NAME], dst[MGR_PATH], tmp[MGR_PATH], tname[MGR_NAME + 16];
+    VlVm *all;
+    int nall = vl_scan(h, c->lib, &all);
+    if (c->imp_name) {
+        if (!mgr_name_ok(c->imp_name, why, sizeof why)) { fprintf(stderr, "vslop import: \"%s\": %s\n", c->imp_name, why); free(all); return 1; }
+        snprintf(name, sizeof name, "%s", c->imp_name);
+    } else vl_imp_vm_name(vm.name, path, name, sizeof name);
+    int found = 0;
+    for (int t = 1; t < 100 && !found; t++) {
+        char cand[MGR_NAME + 8];
+        if (t == 1) snprintf(cand, sizeof cand, "%s", name);
+        else if (c->imp_name) break;
+        else snprintf(cand, sizeof cand, "%.*s %d", MGR_NAME - 8, name, t);
+        int clash = 0;
+        for (int i = 0; i < nall; i++) clash |= !vl_casecmp(vl_name(&all[i]), cand) || !vl_casecmp(all[i].folder, cand);
+        snprintf(tname, sizeof tname, ".%s.import", cand);
+        if (clash || !mgr_name_ok(cand, why, sizeof why) || !mgr_join(c->lib, cand, dst, sizeof dst) || h->is_dir(dst) || h->is_file(dst) ||
+            !mgr_join(c->lib, tname, tmp, sizeof tmp)) continue;
+        snprintf(name, sizeof name, "%.*s", MGR_NAME - 1, cand);   /* mgr_name_ok(): shorter */
+        found = 1;
+    }
+    free(all);
+    if (!found) {
+        fprintf(stderr, "vslop import: the library has a VM or folder named \"");
+        vl_say(stderr, name);
+        fprintf(stderr, "\" already%s\n", c->imp_name ? "" : " (and its numbered names): give --name NAME");
+        return 1;
+    }
+    /* the files' names */
+    static VlImp k;
+    memset(&k, 0, sizeof k);
+    char notes[OVF_NOTES + 512];
+    snprintf(notes, sizeof notes, "%s", vm.notes);
+    int nhd = 0, ncd = 0;
+    for (int i = 0; i < vm.ndisk; i++) {
+        const OvfDisk *d = &vm.disk[i];
+        if (d->cdrom && !d->href[0]) continue;
+        int over = d->cdrom ? ncd++ >= 1 + MGR_DISKS : nhd++ >= 1 + MGR_DISKS;
+        if (over) continue;
+        if (!vl_imp_disk_name(&k, d, i)) { fprintf(stderr, "vslop import: no file name for disk %d\n", i + 1); return 1; }
+    }
+    static MgrVm nv;
+    if (!vl_imp_vm(c, &vm, &k, name, path, &nv, why, sizeof why)) { fprintf(stderr, "vslop import: %s\n", why); return 1; }
+    for (int i = 1, e1k = !strcmp(vm.nic_model[0], "e1000e"); i < vm.nnic; i++)
+        if (!strcmp(vm.nic_model[i], "e1000e") && e1k++) {
+            size_t o = strlen(notes);
+            snprintf(notes + o, sizeof notes - o, "Network card %d becomes virtio-net: vslop has one Intel e1000e (the first such card).\n", i + 1);
+        }
+    for (int i = 0; i < vm.ndisk; i++)
+        if ((vm.disk[i].href[0] || !vm.disk[i].cdrom) && !k.out[i][0]) {
+            size_t o = strlen(notes);
+            snprintf(notes + o, sizeof notes - o, "%s %d (%.80s) is not imported: a VM has at most %d drives besides its first disk and CD.\n",
+                     vm.disk[i].cdrom ? "CD drive" : "Disk", i + 1, vm.disk[i].href, MGR_DISKS);
+        }
+    static char out[CFG_MAX_FILE + 1], back[CFG_MAX_FILE + 1];
+    static MgrVm chk;
+    if (!mgr_vm_write(&nv, out, sizeof out, why, sizeof why)) { fprintf(stderr, "vslop import: %s\n", why); return 1; }
+    size_t len = strlen(out);
+    memcpy(back, out, len + 1);
+    if (!mgr_vm_parse(back, len, &chk, why, sizeof why)) { fprintf(stderr, "vslop import: the new vm.cfg does not read back: %s\n", why); return 1; }
+    /* what will be made */
+    static const char *const fam[] = { "other", "Windows", "Linux" };
+    char line[MGR_PATH + 200];
+    printf("%s \"", c->dry_run ? "Would import" : "Importing");
+    vl_say(stdout, name);
+    printf("\" into %s:\n", dst);
+    snprintf(line, sizeof line, "%s (%s)%s%s%s", vm.os_text[0] ? vm.os_text : "not named", fam[vm.os], vm.efi ? ", UEFI" : ", BIOS",
+             vm.efi && vm.secure_boot && !c->no_sb ? ", Secure Boot" : "", nv.tpm[0] ? ", TPM" : "");
+    vl_imp_print(stdout, "System:", line);
+    snprintf(line, sizeof line, "%d CPU%s, %u MB of memory%s%s", nv.cpus, nv.cpus == 1 ? "" : "s", nv.ram_mb, nv.usb ? ", USB" : "", vm.audio ? ", sound" : "");
+    vl_imp_print(stdout, "Hardware:", line);
+    for (int i = 0; i < vm.ndisk; i++) {
+        const OvfDisk *d = &vm.disk[i];
+        if (!k.out[i][0]) continue;
+        char cap[32] = "";
+        if (d->capacity >= (1ull << 30)) snprintf(cap, sizeof cap, ", %.1f GB", (double)d->capacity / 1073741824.0);
+        else if (d->capacity) snprintf(cap, sizeof cap, ", %llu MB", (unsigned long long)(d->capacity >> 20));
+        snprintf(line, sizeof line, "%s -> %s (%s%s%s)", d->href[0] ? d->href : "(new, empty)", k.out[i], d->cdrom ? "CD on " : "", d->bus, cap);
+        vl_imp_print(stdout, d->cdrom ? "CD:" : "Disk:", line);
+    }
+    snprintf(line, sizeof line, "%d card%s, NAT%s", vm.nnic, vm.nnic == 1 ? "" : "s", vm.nnic ? (strcmp(vm.nic_model[0], "e1000e") ? " (virtio-net)" : vm.nnic > 1 ? " (the first an Intel e1000e)" : " (Intel e1000e)") : "");
+    vl_imp_print(stdout, "Network:", line);
+    if (nv.bios[0]) vl_imp_print(stdout, "Firmware:", nv.bios);
+    for (const char *nl, *l = info; *l; l = nl + 1) {
+        nl = strchr(l, '\n');
+        if (!nl) break;
+        char t[OVA_INFO];
+        snprintf(t, sizeof t, "%.*s", (int)(nl - l), l);
+        vl_imp_print(stdout, "Check:", t);
+    }
+    for (const char *nl, *l = notes; *l; l = nl + 1) {
+        nl = strchr(l, '\n');
+        if (!nl) break;
+        char t[600];
+        snprintf(t, sizeof t, "%.*s", (int)(nl - l < 599 ? nl - l : 599), l);
+        vl_imp_print(stdout, "Note:", t);
+    }
+    fflush(stdout);
+    if (c->dry_run) return 0;
+    OvaPlan plan;
+    memset(&plan, 0, sizeof plan);
+    plan.path = path;
+    plan.hash = hash;
+    plan.lib_dir = c->lib;
+    plan.tmp_dir = tmp;
+    plan.dst_dir = dst;
+    for (int i = 0; i < vm.ndisk; i++) plan.out[i] = k.out[i][0] ? k.out[i] : NULL;
+    plan.cfg = out;
+    plan.ncfg = len;
+    if (!h->ova_import(&plan, why, sizeof why)) {
+        fprintf(stderr, "vslop import: ");
+        vl_say(stderr, why);
+        fprintf(stderr, "; nothing was made\n");
+        return 1;
+    }
+    printf("Imported \"");
+    vl_say(stdout, name);
+    printf("\" in ");
+    vl_say(stdout, dst);
+    printf("\n");
+    return 0;
+}
+
 static void vl_help(FILE *f, const VmlibHost *h)
 {
     fprintf(f,
@@ -1243,6 +1575,11 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               snapshots), a new TPM, SMBIOS UUID and MAC addresses\n"
         "                               (--keep-mac: the same MACs); --linked SNAPSHOT: no copies,\n"
         "                               its disks build on that snapshot of NAME, which then keeps it\n"
+        "  vslop import FILE.ova|FILE.ovf [--name NAME] [--dry-run]   an OVA/OVF appliance (VirtualBox,\n"
+        "                               VMware...) as a new VM: its disks converted into VDI files in\n"
+        "                               the VM's folder; --dry-run shows what it would make. UEFI\n"
+        "                               appliances: --firmware CODE.fd [--vars-template VARS.fd]\n"
+        "                               (default: OVMF_CODE.fd next to vslop); --no-secure-boot\n"
         "  vslop usb NAME [list]        this computer's USB devices (usbipd-win's list on Windows)\n"
         "  vslop usb NAME attach|detach BUSID|VID:PID   plug one into the running VM / take it out\n"
         "                               (share it first in vslop-manager or by hand: usbipd bind -b BUSID)\n"
@@ -1265,7 +1602,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
 {
     const char *cmd = argv[1];
     if (!vmlib_is_command(cmd)) {
-        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone, usb (vslop help).\n"
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone, import, usb (vslop help).\n"
                         "VM options start with a dash (run vslop alone for them).\n", cmd);
         if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
         return 1;
@@ -1278,7 +1615,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     c.timeout = -1;
     static char *pass[256];
     c.pass = pass;
-    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set"), usb = !strcmp(cmd, "usb");
+    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set"), usb = !strcmp(cmd, "usb"), imp = !strcmp(cmd, "import");
     for (int i = 2; i < argc; i++) {
         char *a = argv[i];
         if (snap && c.npos >= 1) { if (c.npass < 255) c.pass[c.npass++] = a; continue; }   /* snapshot NAME ...: dsnap_main()'s */
@@ -1298,6 +1635,11 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-list") && set) c.list = 1;
         else if (vl_opt(a, "-keep-mac") && !strcmp(cmd, "clone")) c.keep_mac = 1;
         else if (vl_opt(a, "-linked") && !strcmp(cmd, "clone") && i + 1 < argc) c.linked = argv[++i];
+        else if (vl_opt(a, "-name") && imp && i + 1 < argc) c.imp_name = argv[++i];
+        else if (vl_opt(a, "-firmware") && imp && i + 1 < argc) c.firmware = argv[++i];
+        else if (vl_opt(a, "-vars-template") && imp && i + 1 < argc) c.vars_tpl = argv[++i];
+        else if (vl_opt(a, "-dry-run") && imp) c.dry_run = 1;
+        else if (vl_opt(a, "-no-secure-boot") && imp) c.no_sb = 1;
         else if (vl_opt(a, "-share") && usb) { fprintf(stderr, "vslop usb: --share is gone: share the device in vslop-manager (Settings > USB devices) or as administrator: usbipd bind -b BUSID\n"); return 1; }
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
             char *e;
@@ -1322,6 +1664,11 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         vl_print_list(stdout, h, v, n, c.json);
         free(v);
         return 0;
+    }
+    if (imp) {
+        if (c.npos != 1) { fprintf(stderr, "usage: vslop import FILE.ova|FILE.ovf [--name NAME] [--dry-run] [--firmware CODE.fd] [--vars-template VARS.fd] [--no-secure-boot] (vslop help)\n"); return 1; }
+        if (c.vars_tpl && !c.firmware) { fprintf(stderr, "vslop import: --vars-template goes with --firmware\n"); return 1; }
+        return vl_import(&c, c.pos[0]);
     }
     int clone = !strcmp(cmd, "clone");
     if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT] (vslop help)\n"); return 1; }

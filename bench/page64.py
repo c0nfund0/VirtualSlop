@@ -29,7 +29,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from compare64 import parse, ratio, fmt  # noqa: E402
+from compare64 import parse, ratio, fmt, higher  # noqa: E402
 
 EVEN = math.log(1.05)   # within 5%: even
 FULL = math.log(4.0)    # 4x or more: full colour, steepest arrow
@@ -96,6 +96,14 @@ GROUPS = [
         ("net_udp_rx_mbps", "UDP receive rate", 2, "Download speed through the VM's network."),
         ("net_doorbell", "network card doorbell (one exit)", 2, "What the guest pays to tell the network card it has something to send."),
     ]),
+    ("Disk", "the benchmark OS's own AHCI, NVMe or virtio-blk driver on an empty test disk; the column note says the VM's host cache setting", [
+        ("disk_rd4k_qd1", "4 KB random read, one at a time", 3, "What starting a program, opening a file or loading a web page from the cache waits on: many small reads, each waited for before the next. The time one read takes through the VM's disk emulation to the host and back. With the VM's host cache on, a read the host has in memory never reaches the disk."),
+        ("disk_rd4k_iops", "4 KB random reads per second", 2, "The same run as reads per second, one at a time."),
+        ("disk_wr4k_flush", "4 KB write and flush", 3, "Databases, package installs and every program that saves a file safely write and then flush, and wait until the data is really on the disk. A VM whose flush does not reach the host disk shows a very small time here, and can lose data when the host loses power."),
+        ("disk_seq_rd", "sequential read, large requests", 2, "Copying large files, reading a game's or a virtual machine's data: requests of 1 MB one after another."),
+        ("disk_seq_wr", "sequential write, large requests", 2, "Writing large files (downloads, video, backups), with a flush at the end."),
+        ("disk_doorbell", "disk controller doorbell (one exit)", 2, "What the guest pays to tell the disk controller it has a request: one exit to the VM's emulation. AHCI and NVMe use two register accesses per request, virtio-blk one."),
+    ]),
     ("Graphics", "the virtio GPU; the 3D rows need a VM with virgl 3D", [
         ("gpu_cmd_rt", "2D command round trip", 2, "Each 2D screen update the guest sends waits for this answer."),
         ("gpu_fence_rt", "2D fenced command round trip", 2, "As above, for updates the guest waits on."),
@@ -104,7 +112,7 @@ GROUPS = [
     ]),
 ]
 
-FELT = ["hlt_wake", "irq_timer", "ipi_rt_hlt", "stall_max_allcpu", "net_udp_rtt", "gpu3d_submit_rt"]
+FELT = ["hlt_wake", "irq_timer", "ipi_rt_hlt", "stall_max_allcpu", "net_udp_rtt", "disk_rd4k_qd1", "gpu3d_submit_rt"]
 
 E = html.escape
 
@@ -221,12 +229,12 @@ def main():
                 if adv:
                     c += arrow(adv, nid(), who=cols[i][0])[0]
                 cells.append('<td class="num">%s</td>' % c)
-            better = "higher is better" if unit.endswith("/s") else "lower is better"
+            better = "higher is better" if higher(unit) else "lower is better"
             tipt = "%s. Importance: %s. %s" % (desc[0].upper() + desc[1:], IMP[imp], tip)
             rows.append('<tr><td class="t" tabindex="0" data-tip="%s">%s <code>%s</code> <span class="dim">%s</span></td>'
                         '<td data-tip="%s">%s %s</td>%s</tr>'
                         % (E(tipt), dots(imp), E(name), E(desc), better, unit_html(unit),
-                           "&uarr;" if unit.endswith("/s") else "&darr;", "".join(cells)))
+                           "&uarr;" if higher(unit) else "&darr;", "".join(cells)))
         if rows:
             out.append('<tr class="grp"><th colspan="%d">%s <span class="dim">&ndash; %s</span></th></tr>'
                        % (2 + len(cols), E(gname), E(gdesc)))
@@ -235,6 +243,8 @@ def main():
     # the summary per group, weighted by importance
     srows = []
     for gname, gdesc, tests in GROUPS:
+        if not any(t[0] in vals[0] for t in tests):
+            continue                    # a group vslop's file has no rows of (older result files: Disk)
         cells = []
         for i in range(1, len(cols)):
             if vals[i] is None:

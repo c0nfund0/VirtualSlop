@@ -1,0 +1,18 @@
+# Disk DescriptorFile
+version=1
+CID=12345678
+parentCID=ffffffff
+createType="monolithicFlat"
+
+# Extent description
+RW 2048 FLAT "a-flat.vmdk" 0
+RW 2048 ZERO
+
+# The Disk Data Base
+#DDB
+
+ddb.virtualHWVersion = "4"
+ddb.adapterType = "ide"
+ddb.geometry.cylinders = "4"
+ddb.geometry.heads = "16"
+ddb.geometry.sectors = "63"

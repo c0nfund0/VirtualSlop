@@ -838,6 +838,7 @@ void kmain(struct bootinfo *in)
     b_run_smp();
     run_net_tests();
     run_gpu_tests();
+    run_disk_tests();
 
     int rtc1 = rtc0 >= 0 ? rtc_edge(&rtc_t1) : -1;
     double drift = 0, span = 0;

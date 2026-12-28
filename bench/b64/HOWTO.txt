@@ -3,7 +3,8 @@ vslbench64 - a 64-bit benchmark OS for comparing virtual machines
 
 vslbench64.iso boots by itself (no operating system, no drivers) and runs
 about 50 short tests: CPU, memory, what each kind of VM exit,
-interrupt and exception costs, and the network through the VM's NAT. A
+interrupt and exception costs, the network through the VM's NAT, and a
+test disk if one is attached (see "Disk tests"). A
 run takes about two minutes. At the end the screen shows a table and
 COM1 gets a results block (lines starting
 "VSLBENCH64 v1"), which compare64.py reads. Give the VM 1-2 GB of RAM
@@ -90,6 +91,50 @@ QEMU
 Hyper-V's network adapters (synthetic and legacy) are not supported: the
 net_* rows say n/a there.
 
+Disk tests (optional): the benchmark drives an AHCI (SATA), NVMe or
+  virtio-blk disk itself, but only an empty test disk made for it:
+    vslbench-host.exe -make-disk bench-disk.img 1G     (vslop, QEMU)
+    vslbench-host.exe -make-disk bench-disk.vdi 1G     (VirtualBox, vslop)
+    vslbench-host.exe -make-disk bench-disk.vmdk 1G    (VMware; writes bench-disk-flat.vmdk too)
+  Its first sector carries a marker; the benchmark writes only to a disk
+  with the marker (from its first MB on) and leaves every other disk
+  alone, the boot CD too. Without one the disk_* rows say "n/a no marked
+  test disk". The first run writes the test area through once (up to 1 GB:
+  a growing image is slower on its first write); later runs skip that.
+  Keep nothing else on that disk. One disk per VM, or one after another.
+
+  vslop (the test disk as the only hard disk):
+    AHCI:       vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -drive bench-disk.img,bus=ahci 2> vslop-ahci.txt
+    NVMe:       vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -hda bench-disk.img -hd-bus nvme 2> vslop-nvme.txt
+    virtio-blk: vslop -cdrom vslbench64.iso -boot d -m 2048 -smp 4 -drive bench-disk.img,bus=virtio 2> vslop-virtio.txt
+    (add the -net option above for the network rows; UEFI: -bios OVMF.fd
+    and "> file" as above). vslop uses the host's file cache.
+  QEMU:
+    -drive if=none,id=d0,file=bench-disk.img,format=raw,cache=none and one of
+      -device ahci,id=a0 -device ide-hd,drive=d0,bus=a0.0
+      -device nvme,serial=b64,drive=d0
+      -device virtio-blk-pci,drive=d0
+    cache=none bypasses the host's cache, cache=writeback uses it: run both.
+  VMware Workstation: VM Settings, Add..., Hard Disk, SATA or NVMe, "Use
+    an existing virtual disk", bench-disk.vmdk (keep the existing format
+    if asked); then the disk's Advanced: Mode "Independent", "Persistent"
+    (snapshots leave it alone). VMware caches the disk in host memory.
+  VirtualBox: Storage, the SATA controller (AHCI) or Add Controller, NVMe;
+    add a hard disk, "Choose existing", bench-disk.vdi. The controller's
+    "Use Host I/O Cache" tick box: run with it on and off. Or:
+      VBoxManage storagectl "VM" --name SATA --add sata --controller IntelAhci --hostiocache on
+      VBoxManage storageattach "VM" --storagectl SATA --port 1 --device 0 --type hdd --medium bench-disk.vdi
+      (NVMe: --name NVMe --add pcie --controller NVMe). virtio-scsi is
+    not supported (n/a).
+  Hyper-V's disks (IDE emulation, synthetic SCSI) are not supported.
+  Note each run's host cache setting: with the cache on, the rows measure
+  the host's memory and the VM's path to it, not the disk.
+
+  The host's own disk, on the drive where the VMs' disks are:
+    vslbench-host.exe -disk-bench bench-disk.img > host-disk.txt              (uncached)
+    vslbench-host.exe -disk-bench bench-disk.img -cache host > host-disk-cached.txt
+  (a .img or the -flat.vmdk; not a .vdi).
+
 Real hardware
   Write the ISO to a USB stick (dd, or Rufus in "DD image" mode) and boot
   it, legacy or UEFI. Results on the screen; COM1 if the machine has one.
@@ -99,7 +144,8 @@ The host itself
     ./vslbench-host > host.txt          (Linux)
   The same CPU and memory tests, same code, all CPUs, and the UDP network
   tests over 127.0.0.1 (the baseline for the VMs' net_* rows; no server
-  needed). -quick for a short run, -t SECONDS per test, -cpus N, -nonet.
+  needed). -quick for a short run, -t SECONDS per test, -cpus N, -nonet,
+  -disk FILE [-cache none|host] for the disk rows (see "Disk tests").
 
 Compare
     python compare64.py host.txt vslop-bios.txt vbox.txt

@@ -130,17 +130,66 @@ enlightenments. vslop offers none of the nested-only features (enlightened
 VMCS, reenlightenment, direct TLB flush), so whether VBS benefits is for the
 bench to see. **Never run on WHP.**
 
-### Snapshots
+### Snapshots (0.6.5, snapshot format 6)
 The enlightenments' state is the hypervisor's: the hypercall and reference
-TSC overlay pages, SynIC's SIMP/SIEFP pages and SINTs, the synthetic timers'
-configuration and counts, the partition reference time. WHP has register
-names for some (`WHvRegisterSint0`..`Eom`, `WHvX64RegisterHypercall`,
-`WHvRegisterGuestOsId`, `WHvRegisterReferenceTsc`, `WHvRegisterVpAssistPage`;
-`WHvPartitionPropertyCodeReferenceTime` for the clock) but the headers name
-none for the synthetic timers, and no run has shown what a restore needs.
-So `snapshot save` (and everything built on it) is **refused while
-`-hyperv` is on**, with a message that says to start without it. Revisit
-once the bench has run: saving the named registers is the likely next step.
+TSC pages, SynIC's control, SIMP/SIEFP pages and SINTs, the synthetic
+timers' configuration and counts, the VP runtime and assist page, the
+partition's reference time. Since 0.6.5 a snapshot carries it (save, load,
+live snapshots from the manager, save state); before, `snapshot save` was
+refused while `-hyperv` was on. What each platform saves:
+
+| | Linux/KVM | Windows/WHP (never run on WHP) |
+|---|---|---|
+| synthetic MSRs | `KVM_GET/SET_MSRS`: guest OS id, hypercall, reference TSC, VP runtime, VP assist, SCONTROL, SIEFP, SIMP, SINT0-15, STIMER0-3 config/count (what QEMU's `kvm_get_msrs()` keeps) | the same through WHP's register names (`WHvRegisterSint0`..`Simp` 0x4000-0x4013, `WHvRegisterVpRuntime` 0x5000, `WHvX64RegisterHypercall` 0x5001, `WHvRegisterGuestOsId` 0x5002, `WHvRegisterVpAssistPage` 0x5013, `WHvRegisterReferenceTsc` 0x5017); WHP names no timer registers |
+| SynIC message and event pages | guest RAM (in the snapshot already) | per CPU `WHvGet/SetVirtualProcessorState` (`SynicMessagePage` 0, `SynicEventFlagPage` 1), 4 KB each |
+| synthetic timers | the STIMER MSRs | per CPU `WHvGet/SetVirtualProcessorState` (`SynicTimerState` 2), one block |
+| reference time | the VM's kvmclock (`KVM_GET/SET_CLOCK`), which KVM's reference counter and TSC page follow | `WHvPartitionPropertyCodeReferenceTime` (0x100B); set again with the partition's time suspended if refused while it runs |
+
+Restore order: the reference time first (section `HYV0`, before any CPU's
+state), then per CPU after its TSC the MSRs - guest OS id before the
+hypercall page (KVM ignores the hypercall MSR until the OS id is set),
+SynIC before the timers, each timer's config before its count - then the
+SynIC pages, the timers last. On WHP (never run on WHP since this
+change): a register that holds the snapshot's value already is not
+written - the owner's first run (AMD, Windows 11) had every CPU's write of
+the hypercall MSR (0x262003: enabled, locked) refused with
+HV_STATUS_INVALID_PARAMETER (0xC0350005), both into the running VM and
+when resuming saved state; the hypercall MSR is partition-wide, and once
+locked the hypervisor seems to refuse any write to it, even of its own
+value, so CPU 0 of a running VM and CPU 1 after CPU 0 set it failed
+alike. A locked hypercall value WHP refuses is written unlocked and then
+locked (if only the unlocked write is taken, it stays unlocked, with a
+note); a refused VP runtime is left counting from its value (a note).
+Before a load changes anything each CPU checks what it can without a
+write (SnapHvOps.try_cpu: a hypercall MSR the running guest locked with
+another value - a snapshot from another boot of the guest - cannot be
+changed, and the load is refused with nothing changed; a reset makes a
+fresh partition). A CPU that refuses its state partway stops the machine
+as crashed, naming the CPU and the refused register, and the message says
+that the snapshot file is unchanged. `VSLOP_DEBUG=hyperv` logs every
+synthetic register at a load: the value before, the snapshot's and WHP's
+answer ("already: not written", "taken", "refused (0x...)"), and each
+state block's answer. The format (docs/VM_FORMAT.md "Machine state
+files"): format 6, written only with `-hyperv` on, so every other snapshot
+stays format 5 and loads in older vslops. A load is refused, changing
+nothing, when the snapshot's `-hyperv` features differ from the running
+machine's (none, or another list: `on` gives what the host offers, so the
+same VM on another host may differ). A snapshot file is untrusted: each
+MSR must be one the features bring, with the reserved bits the guest's own
+write could not set clear (an unmasked SINT below vector 16, a page MSR's
+bits 11:1, a direct-mode timer without `stimer-direct` are refused), each
+block at most 4 KB (the pages exactly 4 KB), the blocks only from WHP. The
+WHP state types and register numbers are the Windows SDK's and mingw-w64's
+(checked against mingw-w64 master, 2026-12); the calls are looked up at run
+time, and a Windows without `WHvGetVirtualProcessorState` refuses the
+snapshot (with synic or stimer on) rather than losing the timers.
+Tested on KVM (`tests/test_hyperv_linux.sh`): a Linux guest on the Hyper-V
+clock (`hyperv_clocksource_tsc_page`) and synthetic timers (stimer0's clock
+events, the HVS interrupts), 2 CPUs, saved, run on and loaded back, and
+loaded into a vslop started afresh: the clock goes on from the saved time
+and the timers fire on both CPUs. Without the reference time the fresh
+guest's clock stood still for as long as it had run before the save;
+without the MSRs it hung.
 
 ## Bench experiment
 
@@ -171,8 +220,19 @@ with the guest agent installed (`vslop-agent.exe`, started at logon), and `vslop
    docs/BENCH_REPORTS.md.
 4. With `-smp 2` and with `-nested` once each (`-Modes on`): boots, and
    whether VBS still comes up (`msinfo32`, "Virtualization-based security").
-5. `snapshot save x` on the control port while `-hyperv` is on: refused
-   with "Hyper-V enlightenments are on (-hyperv)".
+5. Snapshots with `-hyperv on` (0.6.5): in vslop-manager's Snapshots window
+   (it must not say "not possible"), take a live snapshot at the desktop,
+   use the guest a minute, restore it: the desktop comes back, the clock in
+   the taskbar goes on from the snapshot's time (then the agent's clock
+   sync puts it right), the mouse and typing work, a video plays smoothly.
+   Then Save state, close vslop-manager, start the VM again (a cold start):
+   it resumes at the desktop the same way. Then once under load (a video
+   playing, or `winsat cpu -xtime 60` running): take and restore; the
+   program goes on. A failure prints "vslop: snapshot: ... refused
+   (0x...)" in the VM's log: note the line. Run this step with
+   `VSLOP_DEBUG=hyperv` set (vm.cfg's environment or the console) and
+   keep the "hyperv: snapshot" lines: each synthetic register's value
+   before, the snapshot's, and whether Windows took it.
 
 What would settle QUESTIONS.md 14: which features this Windows offers; that
 Windows 11 boots with each; whether idle CPU and boot time get better; and

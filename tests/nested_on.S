@@ -2,8 +2,8 @@
 /*
  * nested_on.S - a boot sector that switches the CPU's virtualization
  * extension on, as a guest hypervisor does first, for
- * tests/test_defaults_linux.sh: a snapshot must then be refused (its
- * nested state cannot be saved; src/core/vslop_snap.c).
+ * tests/test_defaults_linux.sh: a snapshot then carries the guest
+ * hypervisor's state (format 7, src/core/vslop_snap.c; refused before 0.7).
  *
  * CPUID 1 ECX bit 5 (Intel VMX): CR4.VMXE on. Else CPUID 80000001h ECX
  * bit 2 (AMD SVM): EFER.SVME on (WRMSR C0000080h). It prints through the

@@ -177,12 +177,13 @@ BEGIN
     /* 7 Security */
     AUTOCHECKBOX    "&TPM 2.0, state file:", IDC_TPM, 108, 30, 80, 10
     EDITTEXT        IDC_TPMFILE, 190, 28, 233, 13, ES_AUTOHSCROLL
-    LTEXT           "Windows 11 needs it. The file holds the TPM's keys (BitLocker, Windows Hello): keep it as safe as the disk, and keep the two together.", 3700, 108, 46, 315, 24
-    LTEXT           "UEFI &variables:", 3701, 108, 80, 78, 8
-    EDITTEXT        IDC_BIOSVARS, 190, 78, 175, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Browse...", IDC_BIOSVARS_BROWSE, 369, 77, 54, 14
-    LTEXT           "With UEFI firmware: a file that keeps boot entries and Secure Boot keys across starts (made if missing). Empty: every start begins with the firmware's own variables.", 3702, 108, 96, 315, 24
-    LTEXT           "vslop always runs in its own process sandbox: once the guest runs, vslop cannot open other files, start programs or listen on new ports.", 3703, 108, 128, 315, 24
+    AUTOCHECKBOX    "&Encrypt the TPM's state for this Windows user (it then works only for this user on this computer)", IDC_TPMPROTECT, 118, 45, 305, 18, BS_MULTILINE | BS_TOP
+    LTEXT           "Windows 11 needs it. The file holds the TPM's keys (BitLocker, Windows Hello): keep it as safe as the disk, and keep the two together.", 3700, 108, 66, 315, 18
+    AUTOCHECKBOX    "Keep UEFI &variables:", IDC_KEEPVARS, 108, 90, 80, 10
+    EDITTEXT        IDC_BIOSVARS, 190, 88, 175, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Browse...", IDC_BIOSVARS_BROWSE, 369, 87, 54, 14
+    LTEXT           "With UEFI firmware: boot entries, the boot order and Secure Boot keys stay from one start to the next in this file (made at the first start). Off: every start begins with the firmware's own variables.", 3702, 108, 106, 315, 24
+    LTEXT           "vslop always runs in its own process sandbox: once the guest runs, vslop cannot open other files, start programs or listen on new ports.", 3703, 108, 136, 315, 24
 
     /* 8 Remote display */
     GROUPBOX        "VNC (screen, keyboard and mouse from any VNC viewer)", 3800, 108, 26, 315, 104
@@ -458,6 +459,22 @@ BEGIN
     LTEXT           "", IDC_CL_STATUS, 7, 109, 266, 16, SS_NOPREFIX
     DEFPUSHBUTTON   "Clone", IDOK, 167, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 129, 50, 14
+END
+
+/* Import > Appliance (OVA/OVF) (manager_ova_win.h, 0.7.0) */
+IDD_OVA DIALOGEX 0, 0, 380, 270
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Import an appliance"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "What the appliance holds, and the VM it becomes (the disks are converted into VDI files in the VM's folder):", -1, 7, 7, 366, 8, SS_NOPREFIX
+    EDITTEXT        IDC_OVA_SUMMARY, 7, 18, 366, 160, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL
+    LTEXT           "&Name of the new VM:", -1, 7, 187, 80, 8
+    EDITTEXT        IDC_OVA_NAME, 90, 185, 283, 14, ES_AUTOHSCROLL
+    CONTROL         "", IDC_OVA_PROGRESS, "msctls_progress32", WS_BORDER, 7, 207, 366, 10
+    LTEXT           "", IDC_OVA_STATUS, 7, 221, 366, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "&Import", IDOK, 267, 249, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 323, 249, 50, 14
 END
 
 /* a vslop.exe command at work (manager_job_win.h, 0.6.1) */

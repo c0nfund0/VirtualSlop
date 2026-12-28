@@ -108,8 +108,10 @@ static void ata_identify(AtaChan *c, AtaDev *d)
         w[64] = 0x0003;
         w[65] = w[66] = w[67] = w[68] = 120;
         w[80] = 0x00F0;     /* ATA-4 to ATA-7 */
+        w[82] = 0x0020;     /* a write cache: guests send FLUSH CACHE (EXT) */
         w[83] = 0x7400;     /* LBA48, FLUSH CACHE (EXT) */
         w[84] = 0x4000;
+        w[85] = d->disk->wt ? 0 : 0x0020;   /* ... on, unless SET FEATURES 82h turned it off */
         w[86] = 0x3400;
         w[87] = 0x4000;
         for (int i = 0; i < 4; i++) w[100 + i] = (uint16_t)(n >> (16 * i));
@@ -398,9 +400,19 @@ void ata_command(AtaChan *c, uint8_t cmd)
         ata_irq(c);
         return;
     case 0xE5: d->nsect = 0xFF; ata_done(c, 1); return;       /* CHECK POWER MODE: active */
-    case 0x40: case 0x41: case 0x42: case 0x70: case 0x91: case 0xEF:
-    case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE7: case 0xEA:
-        ata_done(c, 1); return;                               /* verify, seek, geometry, features, power, flush */
+    case 0xE7: case 0xEA:                                     /* FLUSH CACHE (EXT): to the host's disk */
+        if (ata_flush(d->disk)) ata_done(c, 1); else ata_abort(c, 0x04);
+        return;
+    case 0xEF:                                                /* SET FEATURES */
+        if (d->feat == 0x02) d->disk->wt = 0;                 /* write cache on */
+        else if (d->feat == 0x82) {                           /* off: what it holds goes to the disk first */
+            if (!ata_flush(d->disk)) { ata_abort(c, 0x04); return; }
+            d->disk->wt = 1;
+        }
+        ata_done(c, 1); return;
+    case 0x40: case 0x41: case 0x42: case 0x70: case 0x91:
+    case 0xE0: case 0xE1: case 0xE2: case 0xE3:
+        ata_done(c, 1); return;                               /* verify, seek, geometry, features, power */
     default:
         if ((cmd & 0xF0) == 0x10) { ata_done(c, 1); return; }  /* RECALIBRATE */
         ata_abort(c, 0x04);
@@ -641,14 +653,14 @@ void ata_reset(void)
         ata_select(c, 0); c->ctl = 0; c->held = 0;
         c->irq = i ? 15 : 14;
     }
-    if (hd.present && hd_bus() == HD_BUS_IDE) ata_ch[0].d[0].disk = &hd;   /* else on AHCI or virtio (-hd-bus) */
+    if (hd.present && hd_bus() == HD_BUS_IDE) { ata_ch[0].d[0].disk = &hd; hd.wt = 0; }   /* else on AHCI or virtio (-hd-bus) */
     if (cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[1].d[0], &cd);
     if (tools_cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[1].d[1], &tools_cd);   /* -guest-tools: secondary slave */
     for (int u = 0; u < 4; u++) {   /* -drive's extras on IDE (disk/drives.h) */
         int atapi = 0;
         Disk *x = drive_at(HD_BUS_IDE, u, &atapi);
         if (x && atapi) atapi_attach(&ata_ch[u >> 1].d[u & 1], x);
-        else if (x) { ata_ch[u >> 1].d[u & 1].disk = x; ata_ch[u >> 1].d[u & 1].atapi = 0; }
+        else if (x) { ata_ch[u >> 1].d[u & 1].disk = x; ata_ch[u >> 1].d[u & 1].atapi = 0; x->wt = 0; }
     }
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
@@ -657,6 +669,17 @@ void ata_reset(void)
         c->bm_status = (uint8_t)((c->d[0].disk ? 0x20 : 0) | (c->d[1].disk ? 0x40 : 0));  /* drives DMA-capable */
     }
     if (pci_ide) { pci_ide->cfg_written = bm_cfg_written; if (bm_handle) bm_cfg_written(pci_ide); }
+}
+
+/* FLUSH CACHE (dev_ata.h). A failure is reported, not held: the command
+ * that asked has no retry path, so the guest gets the error. */
+int ata_flush(Disk *k)
+{
+    host_io_error();
+    if (disk_flush(k)) return 1;
+    int e = host_io_error();
+    if (e != HOST_IO_OK) disk_guard_failed(k, e, 0);
+    return 0;
 }
 
 /* The machine resumes after a held write (disk_guard.h): run it again. */

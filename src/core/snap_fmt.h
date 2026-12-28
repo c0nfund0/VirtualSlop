@@ -23,6 +23,22 @@
  * and pending events; sections for every later device module.
  * Version 5 (2026-12-18): SNAP_T_FWV, the UEFI variable store (-bios-vars). */
 #define SNAP_VERSION 5u
+/* Version 6 (0.6.5): Hyper-V enlightenments (-hyperv) - section HYV0 (the
+ * features and the partition's reference time) before the CPUs, and each
+ * CPU section followed by its synthetic MSRs and the hypervisor's SynIC
+ * pages and timer block (snap_save_cpu()). Written only while -hyperv is
+ * on, so every other snapshot stays format 5 and loads in older vslops;
+ * those refuse a format 6 file by its number. */
+#define SNAP_VERSION_HV 6u
+/* Version 7 (0.6.5): nested virtualization (-nested) with a hypervisor
+ * running in the guest - each CPU section ends with the guest
+ * hypervisor's state (snap_save_cpu(): the nested MSRs, then the
+ * platform's nested-state block), after the Hyper-V part when HYV0 is
+ * there (format 7 has HYV0 exactly when -hyperv is on). Written only
+ * when a CPU carries such state, so every other snapshot stays format 5
+ * or 6 and loads in older vslops; those refuse a format 7 file by its
+ * number. */
+#define SNAP_VERSION_NEST 7u
 /* Everything in a snapshot but RAM is below this (virtio-gpu's resources,
  * the VGA framebuffer, the UEFI store, 64 CPUs): snap_read() refuses a larger file
  * before allocating for it. */
@@ -86,10 +102,30 @@ uint64_t snap_t_load(uint64_t now, uint64_t off);
 #define SNAP_LAPIC_MAX 4096
 #define SNAP_XSAVE_MAX 16384
 #define SNAP_EV_MAX    256
+#define SNAP_HV_MSR_MAX  40     /* >= HV_SNAP_NMSRS (core/cpu_hyperv.h) */
+#define SNAP_HV_NBLOBS   3      /* HV_NBLOBS */
+#define SNAP_HV_BLOB_MAX 4096   /* HV_SNAP_BLOB_MAX */
+#define SNAP_NEST_MSR_MAX 4     /* SNAP_NEST_MSRS below */
+#define SNAP_NEST_MAX 16384     /* the platform's nested-state block: KVM's is at most 128 + 8192 bytes, WHP's 8192 */
+/* The MSRs of the guest's own hypervisor a format 7 snapshot keeps besides
+ * the platform's nested-state block, in restore order (each platform
+ * saves the ones it can read): Intel's feature control (KVM leaves VMX
+ * operation when it is written 0, so it goes first, as QEMU does), AMD's
+ * VM_CR and host save area (VM_HSAVE_PA: not in KVM's nested state). */
+static const uint32_t SNAP_NEST_MSRS[] = { 0x3A, 0xC0010114u, 0xC0010117u };
+#define SNAP_NEST_NMSRS ((int)(sizeof SNAP_NEST_MSRS / sizeof SNAP_NEST_MSRS[0]))
 /* MSRs a snapshot keeps, in restore order. Each platform saves the ones it
  * can read and skips the rest; APIC_BASE (1Bh) is set before the local
  * APIC page, the others after it. No TSC_DEADLINE: both platforms hide
- * the TSC-deadline timer from the guest (CPUID), so it holds nothing. */
+ * the TSC-deadline timer from the guest (CPUID), so it holds nothing.
+ * Since 0.6.5 (T22-21, format unchanged: a list of index/value pairs, an
+ * index a vslop does not know is skipped): SPEC_CTRL, XSS and the CET
+ * MSRs. A load into the partition the guest runs in found them already
+ * as the guest had set them; a fresh partition (a saved state resumed in
+ * a new process) has them 0 - XSS 0 under an XSAVE area whose
+ * supervisor parts (CET's user state) the guest's XRSTORS then loads
+ * faults (#GP) in the kernel. XSS goes before the XSAVE area (WHP: see
+ * whp_snap_set()). */
 static const uint32_t SNAP_MSRS[] = {
     0x10,                                   /* TSC */
     0x1B,                                   /* APIC_BASE */
@@ -102,7 +138,15 @@ static const uint32_t SNAP_MSRS[] = {
     0xC0000081u, 0xC0000082u, 0xC0000083u, 0xC0000084u,     /* STAR LSTAR CSTAR FMASK */
     0xC0000102u, 0xC0000103u,               /* KERNEL_GS_BASE, TSC_AUX */
     0x1A0,                                  /* MISC_ENABLE (KVM) */
+    0x48,                                   /* SPEC_CTRL */
+    0xDA0,                                  /* XSS */
+    0x6A0, 0x6A2,                           /* U_CET, S_CET */
+    0x6A4, 0x6A5, 0x6A6, 0x6A7,             /* PL0_SSP .. PL3_SSP */
+    0x6A8,                                  /* INTERRUPT_SSP_TABLE_ADDR */
 };
+/* Not an MSR: the CPU's shadow-stack pointer (SSP), which WHP gives as a
+ * register; kept in the MSR list under this index (no MSR has it). */
+#define SNAP_MSR_SSP 0xFFFF0001u
 #define SNAP_NMSRS ((int)(sizeof SNAP_MSRS / sizeof SNAP_MSRS[0]))
 typedef struct { uint16_t selector, attrib; uint32_t limit; uint64_t base; } SegState;
 typedef struct CpuState {
@@ -124,6 +168,27 @@ typedef struct CpuState {
     uint8_t lapic[SNAP_LAPIC_MAX];
     uint8_t xsave[SNAP_XSAVE_MAX];
     uint8_t ev[SNAP_EV_MAX];
+    /* Hyper-V enlightenments (format 6; zero without -hyperv): the
+     * synthetic MSRs (core/cpu_hyperv.h HV_SNAP_MSRS; on WHP read through
+     * its register names) and the hypervisor's per-CPU blocks (WHP only:
+     * HV_BLOB_MSG_PAGE, _EVENT_PAGE, _TIMERS), each at most 4 KB. */
+    uint32_t hv_n;
+    uint32_t hv_idx[SNAP_HV_MSR_MAX];
+    uint64_t hv_val[SNAP_HV_MSR_MAX];
+    uint32_t hv_blob_n[SNAP_HV_NBLOBS];
+    uint8_t hv_blob[SNAP_HV_NBLOBS][SNAP_HV_BLOB_MAX];
+    /* Nested virtualization (format 7; zero without a hypervisor in the
+     * guest): the nested MSRs (SNAP_NEST_MSRS) and the platform's own
+     * nested-state block, `plat`'s encoding - KVM: struct
+     * kvm_nested_state as KVM_GET_NESTED_STATE gives it; WHP:
+     * WHV_X64_NESTED_STATE from WHvGetVirtualProcessorState. The platform
+     * fills nest[] only when the guest's hypervisor holds state (VMX on,
+     * SVM on, or a nested guest running), never otherwise. */
+    uint32_t nx_n;
+    uint32_t nx_idx[SNAP_NEST_MSR_MAX];
+    uint64_t nx_val[SNAP_NEST_MSR_MAX];
+    uint32_t nest_n;
+    uint8_t nest[SNAP_NEST_MAX];
 } CpuState;
 #define SNAP_PLAT_NONE 0     /* the test stub */
 #define SNAP_PLAT_KVM  'K'
@@ -133,6 +198,59 @@ typedef struct CpuState {
  * SNAP_PLAT_NONE. */
 extern const int snap_plat_here;
 #define SNAP_PLAT_HERE snap_plat_here
+/* The Hyper-V enlightenments' partition-wide state (section HYV0): the
+ * partition's reference time in the platform's own unit (KVM: the
+ * kvmclock in ns, KVM_GET_CLOCK; WHP: 100 ns units, the partition
+ * property ReferenceTime), which the reference counter, the TSC page and
+ * the synthetic timers count in. */
+typedef struct { uint8_t plat, has_time; uint64_t time; } SnapHvPart;
+/* What the platform file gives for -hyperv's snapshots (vslop_kvm.c,
+ * vslop.c set snap_hv_ops at start; NULL: this build cannot save them and
+ * a snapshot is refused while -hyperv is on). can_save: 0 = this host
+ * cannot (why says what is missing). get: at save, every CPU parked.
+ * set: at load, before any CPU's state is set (the timers count against
+ * the reference time). 1 = done. */
+typedef struct {
+    int (*can_save)(char *why, size_t n);
+    int (*get)(SnapHvPart *p);
+    int (*set)(const SnapHvPart *p);
+    /* try_cpu: at load, after the file was checked and before anything
+     * changes, on the CPU's own thread: whether this host will take s's
+     * Hyper-V state on that CPU, from what can be checked without changing
+     * it - 1 = nothing against it, 0 = refused (why says what; nothing was
+     * changed). NULL: no such check. */
+    int (*try_cpu)(int cpu, const struct CpuState *s, char *why, size_t n);
+    /* after_cpus: at load, once every CPU's state is in (their TSCs
+     * written), every CPU parked: the reference time checked once more
+     * and set again if a TSC write moved it (cpu_hyperv.h
+     * hv_ref_moved()). NULL: nothing to do. */
+    void (*after_cpus)(void);
+} SnapHvOps;
+/* snap_hv_ops->after_cpus(), where there is one and -hyperv is on. */
+void snap_hv_after_cpus(void);
+extern const SnapHvOps *snap_hv_ops;
+/* What the platform file gives for snapshots with a hypervisor running in
+ * the guest (format 7; vslop_kvm.c, vslop.c set snap_nest_ops at start
+ * with -nested; NULL: a CPU with VMX or SVM on refuses the save, and a
+ * format 7 file the load). can_save: 0 = this host cannot read that state
+ * (why says what is missing). try_set: at load, after the file was
+ * checked and before anything changes, on the CPU's own thread: s's
+ * nested state is set on the CPU and the CPU's own state put back - 1 =
+ * the host accepts it, 0 = refused (why says what; the CPU is as it was).
+ * NULL: no such trial (a refusal then comes while the state is set). */
+typedef struct {
+    int (*can_save)(char *why, size_t n);
+    int (*try_set)(int cpu, const struct CpuState *s, char *why, size_t n);
+} SnapNestOps;
+extern const SnapNestOps *snap_nest_ops;
+/* A CPU section's nested part as the file gives it, checked as far as
+ * vslop can without the host: 1 = fine, 0 = snap_err says what is wrong
+ * (vslop_snap.c; tests call it). */
+int snap_nest_check(uint32_t cpu, const struct CpuState *s);
+void snap_nx_put(struct CpuState *s, uint32_t idx, uint64_t v);
+int snap_nx_find(const struct CpuState *s, uint32_t idx, uint64_t *v);
+void snap_hv_put(CpuState *s, uint32_t idx, uint64_t v);
+int snap_hv_find(const CpuState *s, uint32_t idx, uint64_t *v);
 void snap_ev_put(CpuState *s, uint64_t v);
 uint64_t snap_ev_get(const CpuState *s, uint32_t *at);
 int snap_msr_find(const CpuState *s, uint32_t idx, uint64_t *v);
@@ -141,9 +259,26 @@ void snap_put_seg(SnapBuf *b, const SegState *s);
 int snap_get_seg(SnapRd *r, SegState *s);
 extern char snap_err[256];
 int snap_fail(const char *fmt, ...);
+/* Why a CPU refused its state at a load: the platform's cpu_state_set()
+ * says it on the CPU's own thread (snap_cpu_fail(): returns 0), the
+ * control port reads it after every CPU answered (snap_cpu_why(): "" =
+ * nothing said) and clears them all before the next load. */
+int snap_cpu_fail(int cpu, const char *fmt, ...);
+const char *snap_cpu_why(int cpu);
+void snap_cpu_why_clear(void);
 /* A device's save could not be completed (snap_err says why, from
  * snap_fail()): the whole save fails. snap_build() clears and checks it. */
 extern int snap_save_bad;
+/* host_ns() of a snapshot's moment (control.c ctl_snap_moment(), 0
+ * outside one): a save's CPU states are read and a load's set as of it
+ * (every CPU's TSC), and the devices' clocks (PIT, port 61h, CMOS, the
+ * ACPI PM timer) are saved and loaded as of it too, so that after a load
+ * every guest clock continues from the same instant. Before 0.6.5 the
+ * devices were saved later (after a live snapshot's disk work: about
+ * 0.2 s) and loaded earlier (each as its section was applied, the TSCs
+ * only after every section), and a Linux guest's clocksource watchdog saw
+ * the PM timer jump ahead of the TSC and marked the TSC unstable. */
+extern uint64_t snap_now_ns;
 void snap_save_refuse(void);
 
 #define SNAP_T_IOA  SNAP_TAG4('I', 'O', 'A', '0')
@@ -160,7 +295,8 @@ void snap_save_refuse(void);
 #define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
 #define SNAP_T_VGP1 SNAP_TAG4('V', 'G', 'P', '1')   /* virtio-gpu with the guest's 3D state (0.6), in VGP0's place */
 #define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
-#define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
+#define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')   /* no TPM; or, until 2026-12-27, a hash of its permanent state */
+#define SNAP_T_TPM1 SNAP_TAG4('T', 'P', 'M', '1')   /* a TPM with its permanent state (2026-12-27), in TPM0's place */
 #define SNAP_T_FWV  SNAP_TAG4('F', 'W', 'V', '0')
 #define SNAP_T_VSER SNAP_TAG4('V', 'S', 'R', '0')   /* virtio-serial (-agent); optional section */
 #define SNAP_T_VIN  SNAP_TAG4('V', 'I', 'N', '0')   /* virtio-input (-virtio-input); optional section */
@@ -172,6 +308,7 @@ void snap_save_refuse(void);
 #define SNAP_T_VRNG SNAP_TAG4('R', 'N', 'G', '0')   /* virtio-rng (-rng, on by default since 0.4); optional section */
 #define SNAP_T_NVME SNAP_TAG4('N', 'V', 'M', '0')   /* NVMe (-hd-bus nvme), versioned inside; optional section */
 #define SNAP_T_DSN  SNAP_TAG4('D', 'S', 'N', '0')   /* a live snapshot's state: its snapshot in snapshots.cfg; optional */
+#define SNAP_T_HYV  SNAP_TAG4('H', 'Y', 'V', '0')   /* -hyperv's features and reference time: format 6 only, before the CPUs */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);
 

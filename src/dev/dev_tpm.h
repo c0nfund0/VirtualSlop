@@ -65,6 +65,22 @@
  * snapshot is taken and at exit. If vslop itself crashes, the last second's
  * NV changes can be missing from the file. Volatile state is not kept: a
  * vslop restart or a guest reset is a TPM power cycle, as on a PC.
+ *
+ * -tpm-protect user (Windows): the file is encrypted for the Windows user
+ * with DPAPI (src/dev/tpm_file.h has the format); decrypted once at the
+ * start, before the sandbox, and encrypted at every write. A file in the
+ * other form than asked for is converted at the start; one that cannot be
+ * decrypted stops vslop (never a new, empty TPM in its place).
+ *
+ * Machine snapshots and saved states hold the TPM's permanent state too
+ * (since 2026-12-27; SNAP_T_TPM1), and a load writes it back to the -tpm FILE:
+ * loading one rolls back the TPM's counters with the rest of the machine.
+ * With -tpm-protect user that copy is encrypted in the snapshot as in the
+ * file (DPAPI, this Windows user, the VM's UUID), so a copied VM folder's
+ * snapshots do not hand out the TPM's seeds; a snapshot that does not
+ * open here is refused before anything changes. The rest of the snapshot
+ * (the guest's RAM, the TPM's volatile state) is not encrypted
+ * (docs/USAGE.md "Encrypting the TPM's state").
  */
 #ifndef VSLOP_DEV_DEV_TPM_H
 #define VSLOP_DEV_DEV_TPM_H
@@ -109,12 +125,22 @@ void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_register(void);
 #endif
 /* The state file: at most once a second machine_poll() hands a copy to
- * the TPM's worker, which writes it off the device lock (again in 5 s
+ * the TPM's writer thread, which writes it off the device lock and apart
+ * from the command worker (a slow write never holds up a command) (again in 5 s
  * after a failed write, a full host drive); at exit (machine_save_state())
  * whatever is pending is written at once. */
 void tpm_state_poll(void);
 void tpm_state_save(void);
+/* control port stat, lock held: commands, the slowest (and how long it
+ * was queued), a command or write under way now, the state file writes */
+void tpm_stat(char *out, size_t n);
 void snap_save_tpm(SnapBuf *out);
-int snap_load_tpm(SnapRd *r, int apply);
+int snap_load_tpm(SnapRd *r, int apply);    /* SNAP_T_TPM: no TPM, or an older vslop's (a hash of the permanent state) */
+int snap_load_tpm1(SnapRd *r, int apply);
+/* A snapshot file was written (snap_save_ex()): with a TPM it holds the
+ * TPM's permanent state, so it is made this user's only, as the -tpm FILE
+ * is (Windows: the folder's access list until now; POSIX: nothing to do,
+ * host_save_file() made it 0600, and the sandbox has no chmod). */
+void tpm_snap_saved(const char *path);   /* SNAP_T_TPM1: with the permanent state (dev_tpm.c has the layout) */
 
 #endif /* VSLOP_DEV_DEV_TPM_H */

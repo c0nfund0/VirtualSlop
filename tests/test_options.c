@@ -12,6 +12,7 @@
 #include "control_stub.h"
 #include "core/cpu_hyperv.h"
 #include "core/cpu_prio.h"
+#include "dev/tpm_file.h"
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -100,6 +101,12 @@ int main(void)
     CHECK(parse("-tpm", "t.tpm", "-tpm", "none", "-fda", "x", (char *)NULL) == -1 && !g_tpm_path && g_tpm_none);   /* the last wins */
     CHECK(parse("-tpm", "none", "-tpm", "u.tpm", "-fda", "x", (char *)NULL) == -1 && !strcmp(g_tpm_path, "u.tpm") && !g_tpm_none);
     g_tpm_path = NULL;
+    /* -tpm-protect: none, the default; user only in the Windows build (DPAPI) */
+    CHECK(g_tpm_protect == TPM_PROTECT_NONE);
+    CHECK(parse("-tpm-protect", "none", "-fda", "x", (char *)NULL) == -1 && g_tpm_protect == TPM_PROTECT_NONE);
+    CHECK(dies_list("-tpm-protect", "user", "-fda", "x", NULL));
+    CHECK(dies_list("-tpm-protect", "yes", "-fda", "x", NULL));
+    CHECK(g_tpm_protect == TPM_PROTECT_NONE);
     /* the guest agent: on by default, -agent off / -noagent turn it off, the last word wins */
     CHECK(parse("-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 1);
     CHECK(parse("-agent", "off", "-fda", "x", (char *)NULL) == -1); agent_setup(1); CHECK(g_vser == 0);
@@ -266,7 +273,8 @@ int main(void)
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
                         : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "host-key") ? "ralt" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
-                        : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above" : "1";
+                        : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above"
+                        : !strcmp(o->key, "tpm-protect") ? "none" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

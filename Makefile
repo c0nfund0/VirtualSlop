@@ -143,7 +143,7 @@ MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
 # the screen recorder (src/host/host_record.h): both builds; Windows adds Media Foundation's
 REC_SRCS := src/host/host_record.c src/host/rec_avi.c src/host/jpeg_enc.c
 LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
 # The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
 # with rustc alone (no cargo, no crates, so no network) into one static
 # library per target, linked in place of the C modules it replaces (same C
@@ -204,12 +204,12 @@ $(B)/vslop: $(LNX_OBJS) $(TPM_A) $(LNX_RUST_A) $(RUST_STAMP) | $(B)
 # tables with libtpms behind them, driven the way a guest driver does.
 tpm-check:
 	@test -n "$(TPM)"
-TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c src/core/snap_fmt.c
-$(B)/test_tpm: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Wno-unused-function -pthread -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
+TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/tpm_file.c src/dev/dev_acpi.c src/core/guest_mem.c src/core/snap_fmt.c
+$(B)/test_tpm: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) tests/stub_tpm_crypt.h $(TPM_A) | $(B)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Itests -Wno-unused-function -pthread -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
 # the same test built for Windows, to run under Wine (or on Windows)
-$(B)/test_tpm.exe: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(MTPM_A) | $(B)
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(MTPM_LIBS)
+$(B)/test_tpm.exe: $(TPM_TEST_SRCS) src/host/tpm_dpapi_win.c $(wildcard src/*/*.h) $(MTPM_A) | $(B)
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) src/host/tpm_dpapi_win.c $(MTPM_LIBS)
 
 windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe $(B)/vslop-agent.exe; \
@@ -280,7 +280,7 @@ $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 # until the VM is switched off (HOWTO.txt "Monitor").
 B64_DEPS := $(wildcard bench/b64/*.c bench/b64/*.h bench/b64/*.S bench/b64/*.ld bench/b64/*.py) \
             bench/b64/build.sh bench/b64/HOWTO.txt src/dev/font_vga16.h
-B64_HOST := bench/b64/host.c bench/b64/hostnet.c bench/b64/bench64.c bench/b64/work.S
+B64_HOST := bench/b64/host.c bench/b64/hostnet.c bench/b64/hostdisk.c bench/b64/bench64.c bench/b64/work.S
 B64_EXE  := $(if $(shell command -v $(MINGW) 2>/dev/null),$(B)/vslbench-host.exe)
 bench64: $(B)/vslbench64.iso $(B)/vslbench64-monitor.iso $(B)/vslbench-host $(B64_EXE) bench/compare64.py
 	mkdir -p $(B)/vslbench64-out
@@ -292,9 +292,9 @@ $(B)/vslbench64-monitor.iso: $(B64_DEPS) | $(B)
 	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_MONITOR" sh bench/b64/build.sh $(B)/b64m $@
 $(B)/vslbench64-quick.iso: $(B64_DEPS) | $(B)
 	CC="$(CC)" MINGW="$(MINGW)" B64_EXTRA="-DB64_SECONDS=0.15 -DB64_POWEROFF" sh bench/b64/build.sh $(B)/b64q $@
-$(B)/vslbench-host: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h | $(B)
+$(B)/vslbench-host: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h bench/b64/diskmark.h | $(B)
 	$(CC) -O2 -Wall -Wextra -static -pthread -o $@ $(B64_HOST)
-$(B)/vslbench-host.exe: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h | $(B)
+$(B)/vslbench-host.exe: $(B64_HOST) bench/b64/bench64.h bench/b64/netproto.h bench/b64/diskmark.h | $(B)
 	$(MINGW) -O2 -Wall -Wextra -static -o $@ $(B64_HOST) -lws2_32
 
 $(B)/bootdemo.img: tests/bootdemo.img | $(B)
@@ -323,6 +323,7 @@ test: all
 	./tests/test_manager.sh
 	./tests/test_vmlib.sh
 	./tests/test_import.sh
+	./tests/test_ova.sh
 	./tests/test_update.sh
 	./tests/test_release_tool.sh
 	./tests/test_ci_reuse.sh
@@ -362,6 +363,7 @@ test: all
 	./tests/test_version.sh
 	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh
+	./tests/test_tpm_file.sh
 	./tests/test_tpm_ppi.sh
 	./tests/test_tpm_ppi_linux.sh
 	./tests/test_fw_vars.sh
@@ -377,11 +379,14 @@ test: all
 	./tests/test_vnc.sh
 	./tests/test_vnc_linux.sh
 	./tests/test_snapshot.sh
+	./tests/test_tsc_sync.sh
 	./tests/test_snapshot_linux.sh
+	./tests/test_snap_tsc_linux.sh
 	./tests/test_virtiofs_snap_linux.sh
 	./tests/test_compat.sh
 	./tests/test_gdb.sh
 	./tests/test_nested.sh
+	./tests/test_nested_snap_linux.sh
 	./tests/test_hyperv.sh
 	./tests/test_hyperv_linux.sh
 	./tests/test_mem_pages.sh

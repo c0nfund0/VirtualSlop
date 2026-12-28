@@ -16,7 +16,10 @@
  */
 #define STUB_OWN_FILES   /* real files: snap_read() below */
 #define STUB_OWN_SAVE    /* host_save_pieces() below */
+#define STUB_OWN_CPU_STATE   /* cpu_state_get()/set() with TSCs below */
 #include "control_stub.h"
+#include "core/cpu_hyperv.h"   /* HVF_*: -hyperv's snapshots */
+#include "core/tsc_sync.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -186,6 +189,122 @@ static void test_clock_reanchor(void)
           (unsigned long long)(gap / 1000000000ull), (unsigned long long)(now - port61_t0));
 }
 
+/* 0.6.5: a save through the control port reads the CPUs first (their TSCs
+ * as of that moment, snap_now_ns) and builds the devices later (a live
+ * snapshot's disk work in between): the devices' clocks must be saved as
+ * of the CPUs' moment too, or after a load the PM timer, PIT and port 61h
+ * stand ahead of the TSC by the time in between (a Linux guest's watchdog
+ * then marked the TSC unstable: "skewed -231 ms over watchdog acpi_pm"). */
+static void test_clock_as_of_cpus(void)
+{
+    const uint64_t late = 400000000ull;   /* the devices built 0.4 s after the CPUs were read */
+    bus_out(0x43, 1, 0x34); bus_out(0x40, 1, 100); bus_out(0x61, 1, 0x01);   /* t0s: now */
+    uint64_t t0 = host_ns();
+    uint64_t pm0 = pm_vns();
+    snap_now_ns = t0;                      /* control.c: the CPUs were read now */
+    stub_now += late;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (clocks as of the CPUs): %s", snap_err);
+    snap_now_ns = 0;
+    stub_now += 5000000000ull;
+    CHECK(snap_apply(b.p, b.n), "snap_apply (clocks as of the CPUs): %s", snap_err);
+    free(b.p);
+    uint64_t pm = pm_vns(), now = host_ns();
+    CHECK(pm - pm0 < 1000000ull, "PM timer saved as of the CPUs' reads, not 0.4 s later (%llu ns on)", (unsigned long long)(pm - pm0));
+    CHECK(now - pit_ctr[0].t0 < 1000000ull && now - port61_t0 < 1000000ull,
+          "PIT and port 61h as of the CPUs' reads (%llu, %llu ns)", (unsigned long long)(now - pit_ctr[0].t0),
+          (unsigned long long)(now - port61_t0));
+}
+
+/* The platform for test_tsc_as_of_devices(): the CPUs' states as the
+ * stub keeps them; with tscm_on, each CPU has a TSC that counts with the
+ * host (guest = host + tscm_off[i], one tick a ns: the stub's clock), and
+ * each CPU's turn takes TSCM_TURN_NS of it - WHP's way (src/vslop.c
+ * whp_snap_get()/whp_snap_set(), core/tsc_sync.h): a read is moved back
+ * to the moment, a write on to stand as of it. */
+#define TSCM_TURN_NS 40000ull
+static int tscm_on;
+static uint64_t tscm_off[64], tscm_ref;
+void ctl_plat_snap_cpus(int begin, int load) { (void)load; tscm_ref = begin ? stub_now : 0; }
+int cpu_state_get(int cpu, struct CpuState *s)
+{
+    *s = stub_cpu[cpu];
+    if (!tscm_on) return 1;
+    stub_now += TSCM_TURN_NS;
+    uint64_t v = tsc_sync_saved(stub_now + tscm_off[cpu], stub_now, tscm_ref);
+    for (uint32_t i = 0; i < s->nmsr; i++) if (s->msr_idx[i] == 0x10) { s->msr_val[i] = v; return 1; }
+    snap_msr_add(s, 0x10, v);
+    return 1;
+}
+int cpu_state_set(int cpu, const struct CpuState *s)
+{
+    if (cpu == stub_cpu_set_fail) return snap_cpu_fail(cpu, "stub refusal of CPU %d", cpu);
+    stub_cpu[cpu] = *s;
+    uint64_t v;
+    if (!tscm_on || !snap_msr_find(s, 0x10, &v)) return 1;
+    stub_now += TSCM_TURN_NS;
+    tscm_off[cpu] = tsc_sync_load(v, stub_now, tscm_ref) - stub_now;
+    return 1;
+}
+static void tscm_slow(void) { stub_now += 30000000ull; }   /* a device section that takes 30 ms */
+/* Every CPU's TSC less the PM timer (in ns, as the TSC ticks once a ns
+ * here), at one instant; 1 = all CPUs within 5 us of CPU 0's. */
+static int tscm_skew(int n, int64_t *d0)
+{
+    uint64_t pm = pm_vns(), t = stub_now;   /* pm_vns() read the clock last */
+    int together = 1;
+    for (int i = 0; i < n; i++) {
+        int64_t d = (int64_t)(t + tscm_off[i] - pm);
+        if (!i) *d0 = d;
+        else if (d - *d0 > 5000 || *d0 - d > 5000) together = 0;
+    }
+    return together;
+}
+/* 0.6.5 (owner, WHP, 4-CPU Linux guest): after a snapshot save and load
+ * the guest's clocksource watchdog saw its TSC 158 ms behind the ACPI PM
+ * timer and dropped the TSC. Through the control port's own path
+ * (ctl_snapshot(): the moment, the CPUs' turns, the device sections), a
+ * guest's TSCs and its PM timer must keep the distance they had: every
+ * device section applied after the load's moment moves neither, and the
+ * CPUs' turns move no TSC against another. Fails before the fix: the PM
+ * timer was set as its section was applied, the TSCs only once every
+ * section was (120+ ms ahead here, every UNLOCK() taking 30 ms). */
+static void test_tsc_as_of_devices(void)
+{
+    int saved_ncpu = g_ncpu;
+    const char *saved_dir = g_snapdir;
+    g_ncpu = 4;
+    g_snapdir = "build/snapshot-test";
+    remove("build/snapshot-test/tscm");
+    for (int i = 0; i < 4; i++) tscm_off[i] = 5000000000000ull;   /* together, as a guest's TSCs run */
+    tscm_on = 1;
+    int64_t before, after;
+    CHECK(tscm_skew(4, &before), "the model's TSCs start together");
+    ctl_paused = 1;
+    char msg[400];
+    save_real = 1;
+    int ok = ctl_snapshot(0, "tscm", 4, msg, sizeof msg);
+    save_real = 0;
+    CHECK(ok, "save through the control port: %s", msg);
+    stub_now += 7000000000ull;   /* the guest runs on, its TSCs and PM timer with it */
+    for (int i = 0; i < 4; i++) tscm_off[i] += 123456789ull;   /* and something moved its TSCs (a WRMSR) */
+    stub_on_unlock = tscm_slow;
+    ok = ctl_snapshot(1, "tscm", 4, msg, sizeof msg);
+    stub_on_unlock = NULL;
+    CHECK(ok, "load through the control port: %s", msg);
+    stub_now += 1000000000ull;   /* paused a while after the load: both clocks run */
+    int together = tscm_skew(4, &after);
+    CHECK(together, "after the load every CPU's TSC stands with CPU 0's");
+    CHECK(after - before < 50000 && before - after < 50000,
+          "after the load the TSC and the PM timer keep the distance they had: %+.3f ms",
+          (double)(after - before) / 1e6);
+    ctl_paused = 0;
+    tscm_on = 0;
+    g_ncpu = saved_ncpu;
+    g_snapdir = saved_dir;
+    remove("build/snapshot-test/tscm");
+}
+
 static void test_unknown_section_skipped(void)
 {
     SnapBuf b;
@@ -202,6 +321,40 @@ static void test_unknown_section_skipped(void)
     snap_put(&spliced, b.p + hdr, b.n - hdr);
     CHECK(snap_apply(spliced.p, spliced.n), "an unrecognised section is skipped, not rejected");
     free(spliced.p); free(b.p);
+}
+
+/* A required section in a newer vslop's form, in its place (as TPM1 is
+ * TPM0's): refused, and said as a newer vslop's, the unknown tag shown
+ * only as letters and digits; one simply missing is "incomplete". */
+static void test_newer_section_in_place(void)
+{
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (newer section setup)");
+    size_t i = 20, at = 0;   /* magic, version, RAM size, high RAM */
+    while (i + 12 <= b.n) {
+        uint32_t tag; uint64_t len;
+        memcpy(&tag, b.p + i, 4); memcpy(&len, b.p + i + 4, 8);
+        if (len > b.n - i - 12) break;
+        if (tag == SNAP_T_TPM) at = i;
+        i += 12 + (size_t)len;
+    }
+    CHECK(at, "the snapshot has a TPM0 section");
+    if (!at) { free(b.p); return; }
+    memcpy(b.p + at, "TPM9", 4);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "newer vslop") && strstr(snap_err, "(TPM9)"),
+          "a newer vslop's section in TPM0's place: \"%s\"", snap_err);
+    memcpy(b.p + at, "T\x1b\x07" "9", 4);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "(T??9)"), "an unknown tag's control bytes reached the message: \"%s\"", snap_err);
+    memcpy(b.p + at, "PIC0", 4);   /* a known section twice, TPM0 missing: no unknown one */
+    CHECK(!snap_apply(b.p, b.n) && !strstr(snap_err, "newer"), "a damaged file said as a newer vslop's: \"%s\"", snap_err);
+    memcpy(b.p + at, "TPM0", 4);
+    CHECK(snap_apply(b.p, b.n), "the unchanged snapshot loads: %s", snap_err);
+    uint64_t len;
+    memcpy(&len, b.p + at + 4, 8);
+    memmove(b.p + at, b.p + at + 12 + len, b.n - at - 12 - (size_t)len);   /* TPM0 taken out */
+    b.n -= 12 + (size_t)len;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "incomplete (a section is missing)"), "TPM0 missing: \"%s\"", snap_err);
+    free(b.p);
 }
 
 /* A huge section length (as a corrupt file, or a hostile one if this ever
@@ -347,10 +500,12 @@ static void test_missing_cpu_section_refused(void)
     g_ncpu = saved_ncpu;
 }
 
-/* Nested virtualization: a CPU with VMX (CR4.VMXE) or SVM (EFER.SVME) on
- * is refused at save - through cpu_state_get() and through the control
- * port's per-CPU states alike - and the reason names the CPU and the way
- * out; with both off again the save works. */
+/* Nested virtualization on a host that cannot save the guest hypervisor's
+ * state (no snap_nest_ops; test_nested_snapshots() has the hosts that
+ * can): a CPU with VMX (CR4.VMXE) or SVM (EFER.SVME) on is refused at
+ * save - through cpu_state_get() and through the control port's per-CPU
+ * states alike - and the reason names the CPU and the way out; with both
+ * off again the save works. */
 static void test_nested_refused(void)
 {
     int saved_ncpu = g_ncpu;
@@ -377,9 +532,389 @@ static void test_nested_refused(void)
     g_ncpu = saved_ncpu;
 }
 
+/* ---- Hyper-V enlightenments (-hyperv, format 6, 0.6.5) */
+static int hv_get_calls, hv_set_calls, hv_set_before_cpus, hv_can = 1;
+static SnapHvPart hv_set_got;
+static int hv_stub_can(char *why, size_t n) { if (!hv_can) snprintf(why, n, "this host has no such call"); return hv_can; }
+static int hv_stub_get(SnapHvPart *p) { hv_get_calls++; p->plat = SNAP_PLAT_NONE; p->has_time = 1; p->time = 0x1122334455667788ull; return 1; }
+static int hv_stub_set(const SnapHvPart *p)
+{
+    hv_set_calls++;
+    hv_set_got = *p;
+    hv_set_before_cpus = stub_cpu[0].hv_n == 0 && stub_cpu[1].hv_n == 0;   /* no CPU's state set yet */
+    return 1;
+}
+/* after_cpus: once per load, after every CPU's state (T22-21: the
+ * reference time is checked again after the TSCs are written) */
+static int hv_after_calls, hv_after_cpus_in;
+static void hv_stub_after(void)
+{
+    hv_after_calls++;
+    hv_after_cpus_in = stub_cpu[0].hv_n != 0 && stub_cpu[1].hv_n != 0;
+}
+static const SnapHvOps hv_stub_ops = { hv_stub_can, hv_stub_get, hv_stub_set, NULL, hv_stub_after };
+static uint32_t snap_fmt_of(const SnapBuf *b) { return (uint32_t)b->p[4] | (uint32_t)b->p[5] << 8 | (uint32_t)b->p[6] << 16 | (uint32_t)b->p[7] << 24; }
+static void hv_cpu_fill(struct CpuState *c, int i)
+{
+    memset(c, 0, sizeof *c);
+    c->cr0 = 0x80000011; c->rip = 0x1000u + (unsigned)i;
+    snap_hv_put(c, 0x40000000u, 0x8100000000000000ull);   /* guest OS id */
+    snap_hv_put(c, 0x40000001u, 0x7F000001ull);           /* hypercall page, enabled */
+    snap_hv_put(c, 0x40000021u, 0x7F001001ull);           /* reference TSC page */
+    snap_hv_put(c, 0x40000080u, 1);                       /* SCONTROL */
+    snap_hv_put(c, 0x40000083u, 0x7F002001ull);           /* SIMP */
+    snap_hv_put(c, 0x40000090u + 2, 0x00000F2ull);        /* SINT2: vector F2h */
+    snap_hv_put(c, 0x400000B0u, 0x20003ull);              /* STIMER0: enabled, periodic, SINT2 */
+    snap_hv_put(c, 0x400000B1u, 100000ull);
+    c->hv_blob_n[0] = c->hv_blob_n[1] = 4096; c->hv_blob_n[2] = 64;
+    for (int k = 0; k < 3; k++) memset(c->hv_blob[k], 0x30 + k + i, c->hv_blob_n[k]);
+}
+/* Through the control port's load (ctl_snapshot()): a -hyperv load asks
+ * the platform, on each CPU's thread, whether it will take the CPUs'
+ * Hyper-V state before anything changes (SnapHvOps.try_cpu). A refusal
+ * leaves RAM, CPUs and the machine as they were and says why. A CPU that
+ * refuses its state later (partway) stops the machine as crashed, saying
+ * which CPU, why, and that the file is unchanged; the same file loads
+ * after a reset. */
+static int hv_try_refuse, hv_try_calls;
+static int hv_t_try(int cpu, const struct CpuState *s, char *why, size_t n)
+{
+    uint64_t v = 0;
+    hv_try_calls++;
+    if (hv_try_refuse && snap_hv_find(s, 0x40000001u, &v)) {
+        snprintf(why, n, "CPU %d: stub says no to %llx", cpu, (unsigned long long)v);
+        return 0;
+    }
+    return 1;
+}
+static const SnapHvOps hv_try_ops = { hv_stub_can, hv_stub_get, hv_stub_set, hv_t_try, hv_stub_after };
+static void test_hyperv_load_try(void)
+{
+    int saved_ncpu = g_ncpu;
+    uint32_t saved_hv = vm_opts.hyperv;
+    const char *saved_dir = g_snapdir;
+    g_snapdir = "build/snapshot-test";
+    g_ncpu = 2;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX;
+    snap_hv_ops = &hv_try_ops;
+    for (int i = 0; i < 2; i++) {
+        memset(&stub_cpu[i], 0, sizeof stub_cpu[i]);
+        stub_cpu[i].cr0 = 0x80000011; stub_cpu[i].rip = 0x2000u + (unsigned)i;
+        snap_hv_put(&stub_cpu[i], 0x40000000u, 0x8100000000000000ull);
+        snap_hv_put(&stub_cpu[i], 0x40000001u, 0x262003ull);   /* hypercall page, enabled and locked */
+    }
+    static const char nm[] = "hvtry.snap";
+    char msg[1000];
+    remove("build/snapshot-test/hvtry.snap");
+    save_real = 1;
+    ctl_pause_set(1, NULL);
+    stub_cpus_pass();
+    CHECK(ctl_snapshot(0, nm, strlen(nm), msg, sizeof msg), "-hyperv save through the control port: %s", msg);
+    stub_cpu[0].rip = stub_cpu[1].rip = 0x9999;   /* the machine ran on after the save */
+    ram[8192] ^= 0x5A;
+    uint8_t was = ram[8192];
+    hv_try_refuse = 1; hv_try_calls = 0;
+    CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) &&
+          !strcmp(msg, "snapshot load: CPU 0: stub says no to 262003; nothing was changed"), "a refused try: %s", msg);
+    CHECK(hv_try_calls == 2 && stub_cpu[0].rip == 0x9999 && stub_cpu[1].rip == 0x9999 && ram[8192] == was && !vm_crashed,
+          "each CPU was asked; CPUs and RAM unchanged, not crashed (%d calls)", hv_try_calls);
+    hv_try_refuse = 0;
+    stub_cpu_set_fail = 1;
+    hv_after_calls = 0;
+    CHECK(!ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && !strncmp(msg, "snapshot load: CPU 1 refused its state: stub refusal of CPU 1", 61)
+          && strstr(msg, "partly loaded and stopped") && strstr(msg, "the snapshot file is unchanged") && vm_crashed,
+          "a CPU refusing partway: stopped, said which and why: %s", msg);
+    CHECK(strstr(vm_crash_reason(), "CPU 1 refused its state") != NULL, "the crash says which CPU: %s", vm_crash_reason());
+    stub_cpu_set_fail = -1;
+    LOCK(); vm_crash_clear(); UNLOCK();   /* what a reset does to the crash (the rest of a reset: not here) */
+    ctl_pause_set(1, NULL);
+    stub_cpus_pass();
+    CHECK(hv_after_calls == 0, "a load refused partway: no after_cpus (%d)", hv_after_calls);
+    CHECK(ctl_snapshot(1, nm, strlen(nm), msg, sizeof msg) && stub_cpu[0].rip == 0x2000 && stub_cpu[1].rip == 0x2001,
+          "after a reset the same file loads: %s", msg);
+    CHECK(hv_after_calls == 1 && hv_after_cpus_in, "through the control port: after_cpus once, after every CPU (%d %d)",
+          hv_after_calls, hv_after_cpus_in);
+    ctl_pause_set(0, NULL);
+    stub_cpus_pass();
+    remove("build/snapshot-test/hvtry.snap");
+    save_real = 0;
+    snap_hv_ops = NULL;
+    vm_opts.hyperv = saved_hv;
+    g_snapdir = saved_dir;
+    g_ncpu = saved_ncpu;
+}
+static void test_hyperv_snapshots(void)
+{
+    int saved_ncpu = g_ncpu;
+    uint32_t saved_hv = vm_opts.hyperv;
+    g_ncpu = 2;
+    static struct CpuState c[2], got[2];
+    hv_cpu_fill(&c[0], 0); hv_cpu_fill(&c[1], 1);
+    cpu_state_set(0, &c[0]); cpu_state_set(1, &c[1]);
+    SnapBuf b = { 0 };
+    /* without -hyperv: format 5, the Hyper-V part not written, loads */
+    vm_opts.hyperv = 0;
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 5, "no -hyperv: format 5 (%s)", snap_err);
+    SnapBuf plain = b;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    snap_hv_ops = NULL;
+    CHECK(!snap_can_save() && strstr(snap_err, "-hyperv") && strstr(snap_err, "cannot save"), "no platform support: snapshot check refuses (%s)", snap_err);
+    CHECK(!snap_build(&b), "and so does save");
+    snap_hv_ops = &hv_stub_ops;
+    hv_can = 0;
+    CHECK(!snap_can_save() && strstr(snap_err, "this host has no such call"), "the platform's reason is passed on (%s)", snap_err);
+    hv_can = 1;
+    CHECK(snap_can_save(), "with the platform's support: snapshot check says possible (%s)", snap_err);
+    hv_get_calls = 0;
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 6 && hv_get_calls == 1, "-hyperv: format 6, reference time read once (%s)", snap_err);
+    /* load: the reference time first, then the CPUs, each byte for byte */
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    hv_set_calls = 0; hv_after_calls = 0; hv_after_cpus_in = 0;
+    CHECK(snap_apply(b.p, b.n), "format 6 loads with the same features (%s)", snap_err);
+    CHECK(hv_after_calls == 1 && hv_after_cpus_in, "after_cpus once, after every CPU's state (%d %d)", hv_after_calls, hv_after_cpus_in);
+    CHECK(hv_set_calls == 1 && hv_set_before_cpus && hv_set_got.has_time && hv_set_got.time == 0x1122334455667788ull,
+          "the reference time is set once, before any CPU's state (%d %d)", hv_set_calls, hv_set_before_cpus);
+    cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);
+    CHECK(!memcmp(&got[0], &c[0], sizeof c[0]) && !memcmp(&got[1], &c[1], sizeof c[1]), "each CPU's Hyper-V MSRs and blocks round-trip");
+    /* refusals; each changes nothing */
+    ram[4096] = 0xA5;
+    vm_opts.hyperv = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "taken with Hyper-V enlightenments on"), "format 6 without -hyperv: refused (%s)", snap_err);
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    CHECK(!snap_apply(plain.p, plain.n) && strstr(snap_err, "taken without Hyper-V"), "format 5 with -hyperv: refused (%s)", snap_err);
+    vm_opts.hyperv |= HVF_RUNTIME;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "differ") && strstr(snap_err, "-hyperv relaxed,vpindex,time,synic,stimer)")
+          && strstr(snap_err, "(relaxed,vpindex,runtime,time,synic,stimer)"), "another feature list: refused, both named (%s)", snap_err);
+    vm_opts.hyperv &= ~(uint32_t)HVF_RUNTIME;
+    snap_hv_ops = NULL;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "cannot restore"), "a host without the support: refused (%s)", snap_err);
+    snap_hv_ops = &hv_stub_ops;
+    b.p[4] = 8;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "format 8"), "a newer format: refused (%s)", snap_err);
+    b.p[4] = 6;
+    hv_set_calls = 0;
+    for (size_t cut = 1; cut < 30000 && cut < b.n - SNAP_RAM_AT; cut += 997)
+        CHECK(!snap_apply(b.p, b.n - cut), "format 6 cut by %zu bytes: refused", cut);
+    CHECK(hv_set_calls == 0 && ram[4096] == 0xA5, "no refused file set the reference time or RAM");
+    free(b.p);
+    /* values the guest could not have written: refused at load (untrusted file) */
+    static const struct { uint32_t idx; uint64_t v; const char *what; } badv[] = {
+        { 0x40000090u, 0x5, "an unmasked SINT with vector 5" },
+        { 0x40000091u, 1ull << 19, "a SINT reserved bit" },
+        { 0x40000083u, 0x7F002003ull, "a SIMP reserved bit" },
+        { 0x40000001u, 1ull << 60, "a hypercall page above 2^52" },
+        { 0x400000B2u, 1ull << 12, "a direct-mode timer without stimer-direct" },
+        { 0x40000073u, 0x1000, "VP assist without vapic" },
+        { 0x40000002u, 0, "VP_INDEX (not kept)" },
+        { 0x12345678u, 0, "an unknown MSR" },
+    };
+    for (size_t k = 0; k < sizeof badv / sizeof badv[0]; k++) {
+        struct CpuState x = c[1];
+        uint32_t j = 0;
+        while (j < x.hv_n && x.hv_idx[j] != badv[k].idx) j++;
+        if (j < x.hv_n) x.hv_val[j] = badv[k].v;   /* one the CPU has: its value */
+        else snap_hv_put(&x, badv[k].idx, badv[k].v);
+        cpu_state_set(1, &x);
+        CHECK(snap_build(&b), "build (%s)", badv[k].what);
+        CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "Hyper-V state is damaged"), "%s: refused (%s)", badv[k].what, snap_err);
+        free(b.p);
+    }
+    struct CpuState x = c[1];
+    snap_hv_put(&x, 0x40000080u, 0);   /* an MSR twice */
+    cpu_state_set(1, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n), "an MSR twice: refused");
+    free(b.p);
+    x = c[1]; x.hv_blob_n[0] = 100;    /* a SynIC page not 4 KB */
+    cpu_state_set(1, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n) && strstr(snap_err, "block 0"), "a 100-byte message page: refused (%s)", snap_err);
+    free(b.p);
+    x = c[1]; x.plat = SNAP_PLAT_KVM;  /* KVM keeps no blocks of the hypervisor's */
+    cpu_state_set(1, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n), "blocks in a KVM snapshot: refused");
+    free(b.p);
+    CHECK(ram[4096] == 0xA5, "no refused file changed RAM");
+    free(plain.p);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    snap_hv_ops = NULL;
+    vm_opts.hyperv = saved_hv;
+    g_ncpu = saved_ncpu;
+}
+
+/* ---- nested virtualization: a hypervisor running in the guest (format 7, 0.6.5) */
+static int nest_can = 1;
+static int nest_stub_can(char *why, size_t n) { if (!nest_can) snprintf(why, n, "this host has no nested call"); return nest_can; }
+static const SnapNestOps nest_stub_ops = { nest_stub_can, NULL };
+/* struct kvm_nested_state's header: flags, format, size (+ data bytes) */
+static void nest_kvm(struct CpuState *c, uint16_t flags, uint16_t fmt, uint32_t n)
+{
+    memset(c->nest, 0, sizeof c->nest);
+    c->nest[0] = (uint8_t)flags; c->nest[1] = (uint8_t)(flags >> 8);
+    c->nest[2] = (uint8_t)fmt;   c->nest[3] = (uint8_t)(fmt >> 8);
+    for (int k = 0; k < 4; k++) c->nest[4 + k] = (uint8_t)(n >> (8 * k));
+    if (fmt == 0) memset(c->nest + 8, 0xFF, 16);   /* VMX: vmxon_pa, vmcs12_pa = -1 */
+    for (uint32_t k = 128; k < n; k++) c->nest[k] = (uint8_t)(k * 7);
+    c->nest_n = n;
+}
+static void test_nested_snapshots(void)
+{
+    int saved_ncpu = g_ncpu, saved_nested = vm_opts.nested;
+    uint32_t saved_hv = vm_opts.hyperv;
+    g_ncpu = 2;
+    static struct CpuState c[2], got[2], x;
+    memset(c, 0, sizeof c);
+    for (int i = 0; i < 2; i++) { c[i].cr0 = 0x80000011; c[i].rip = 0x2000u + (unsigned)i; c[i].plat = SNAP_PLAT_KVM; }
+    c[0].efer = 0x1500;                     /* SVME: an idle guest hypervisor */
+    nest_kvm(&c[0], 0x100, 1, 128);         /* GIF set, SVM, header only */
+    snap_nx_put(&c[0], 0xC0010117u, 0x11000);
+    snap_nx_put(&c[1], 0xC0010117u, 0);
+    cpu_state_set(0, &c[0]); cpu_state_set(1, &c[1]);
+    vm_opts.nested = 1;
+    snap_nest_ops = &nest_stub_ops;
+    SnapBuf b = { 0 };
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 7, "SVM on with its state: format 7 (%s)", snap_err);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    CHECK(snap_apply(b.p, b.n), "format 7 loads with -nested (%s)", snap_err);
+    cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);
+    CHECK(!memcmp(&got[0], &c[0], sizeof c[0]) && !memcmp(&got[1], &c[1], sizeof c[1]), "the nested MSRs and block round-trip");
+    /* the control port's check pass hands every CPU's state over (the trial needs it) */
+    static struct CpuState out[2];
+    memset(out, 0, sizeof out);
+    CHECK(snap_apply_ex(b.p, b.n, 0, out) && out[0].nest_n == 128 && !memcmp(&out[0], &c[0], sizeof c[0]),
+          "the check pass gives the CPUs' states to the caller");
+    /* refusals; each changes nothing */
+    ram[4096] = 0xA5;
+    vm_opts.nested = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "start it with -nested"), "without -nested: refused (%s)", snap_err);
+    vm_opts.nested = 1;
+    snap_nest_ops = NULL;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "cannot set that state"), "a host that cannot: refused (%s)", snap_err);
+    snap_nest_ops = &nest_stub_ops;
+    for (size_t cut = 1; cut < 20000 && cut < b.n - SNAP_RAM_AT; cut += 499)
+        CHECK(!snap_apply(b.p, b.n - cut), "format 7 cut by %zu bytes: refused", cut);
+    free(b.p);
+    /* nothing nested: formats 5 and 6 as before (older vslops read them) */
+    x = c[0]; x.efer = 0x500; x.nest_n = 0;
+    cpu_state_set(0, &x);
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 5, "no guest hypervisor: format 5 (%s)", snap_err);
+    free(b.p);
+    /* VMX or SVM on and the host gave no state: the save is refused with the host's reason */
+    x = c[0]; x.nest_n = 0;
+    cpu_state_set(0, &x);
+    nest_can = 0;
+    CHECK(!snap_build(&b) && strstr(snap_err, "CPU 0 has SVM (EFER.SVME) on") && strstr(snap_err, "this host has no nested call"),
+          "SVM on, no state: refused with the host's reason (%s)", snap_err);
+    nest_can = 1;
+    /* a nested guest running on an Intel CPU shows its own CR4 (VMXE off): the state alone makes it format 7 */
+    x = c[0]; x.efer = 0x500; nest_kvm(&x, 0x1, 0, 128 + 4096);
+    x.nest[8] = 0; x.nest[9] = 0x30;        /* vmxon_pa 3000h */
+    for (int k = 10; k < 16; k++) x.nest[k] = 0;
+    cpu_state_set(0, &x);
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 7 && snap_apply(b.p, b.n), "VMX guest mode, VMXE not shown: format 7, loads (%s)", snap_err);
+    free(b.p);
+    /* with -hyperv: HYV0, the Hyper-V part and then the nested part; the -hyperv setting must agree */
+    snap_hv_ops = &hv_stub_ops;
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    hv_cpu_fill(&x, 0); x.plat = SNAP_PLAT_WHP; x.efer = 0x1500;
+    memset(x.nest, 0, sizeof x.nest); x.nest_n = 8192; x.nest[0] = 1; x.nest[4] = 0x5;   /* WHP: SVM, GuestMode + HostSaveGpaValid */
+    static struct CpuState y;
+    y = x; y.efer = 0x500; y.nest_n = 0; memset(y.nest, 0, sizeof y.nest); y.rip++;
+    cpu_state_set(0, &x); cpu_state_set(1, &y);
+    CHECK(snap_build(&b) && snap_fmt_of(&b) == 7, "-hyperv and a guest hypervisor: format 7 (%s)", snap_err);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    CHECK(snap_apply(b.p, b.n), "loads with the same -hyperv (%s)", snap_err);
+    cpu_state_get(0, &got[0]); cpu_state_get(1, &got[1]);
+    CHECK(!memcmp(&got[0], &x, sizeof x) && !memcmp(&got[1], &y, sizeof y), "Hyper-V and nested parts both round-trip");
+    vm_opts.hyperv = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "taken with Hyper-V enlightenments on"), "without -hyperv: refused (%s)", snap_err);
+    SnapBuf nohv;
+    cpu_state_set(0, &c[0]); cpu_state_set(1, &c[1]);
+    CHECK(snap_build(&nohv) && snap_fmt_of(&nohv) == 7, "format 7 without -hyperv (%s)", snap_err);
+    vm_opts.hyperv = HVF_RELAXED | HVF_VPINDEX | HVF_TIME | HVF_SYNIC | HVF_STIMER;
+    CHECK(!snap_apply(nohv.p, nohv.n) && strstr(snap_err, "taken without Hyper-V"), "into a -hyperv VM: refused (%s)", snap_err);
+    free(nohv.p);
+    free(b.p);
+    vm_opts.hyperv = 0;
+    snap_hv_ops = NULL;
+    CHECK(ram[4096] == 0xA5, "no refused file changed RAM");
+    /* hostile nested parts (an untrusted file): snap_nest_check() on each, and one through a whole file */
+    static const struct { uint16_t flags, fmt; uint32_t n, size; uint64_t efer; const char *what; } kb[] = {
+        { 0x100, 1, 128, 0, 0x1500, NULL },                   /* fine: SVM idle */
+        { 0x103, 1, 128 + 4096, 0, 0x1500, NULL },            /* fine: SVM, nested guest, run pending */
+        { 0x100, 1, 128, 0, 0x500, "SVM state with SVME off" },
+        { 0x200, 1, 128, 0, 0x1500, "an unknown flag" },
+        { 0x102, 1, 128, 0, 0x1500, "run pending outside guest mode" },
+        { 0x100, 1, 200, 0, 0x1500, "an odd size" },
+        { 0x100, 1, 128 + 8192, 0, 0x1500, "SVM with two pages" },
+        { 0x100, 1, 128, 4096, 0x1500, "a size field that differs" },
+        { 0x000, 2, 128, 0, 0x1500, "an unknown format" },
+        { 0x001, 0, 128, 0, 0x500, "VMX guest mode without VMX operation" },
+        { 0x100, 0, 128, 0, 0x500, "GIF on VMX" },
+        { 0x000, 1, 100, 0, 0x1500, "shorter than the header" },
+    };
+    for (size_t k = 0; k < sizeof kb / sizeof kb[0]; k++) {
+        x = c[0]; x.efer = kb[k].efer;
+        nest_kvm(&x, kb[k].flags, kb[k].fmt, kb[k].n);
+        if (kb[k].size) for (int j = 0; j < 4; j++) x.nest[4 + j] = (uint8_t)(kb[k].size >> (8 * j));
+        int r = snap_nest_check(0, &x);
+        if (kb[k].what) CHECK(!r && strstr(snap_err, "damaged"), "KVM block, %s: refused (%s)", kb[k].what, snap_err);
+        else CHECK(r, "KVM block %zu: accepted (%s)", k, snap_err);
+    }
+    x = c[0]; x.plat = SNAP_PLAT_WHP; x.nest_n = 8192; memset(x.nest, 0, 16);
+    x.nest[0] = 0; x.nest[4] = 0x3F;  CHECK(snap_nest_check(0, &x), "WHP VMX block, 6 flags: accepted (%s)", snap_err);
+    x.nest[4] = 0x40;                 CHECK(!snap_nest_check(0, &x), "WHP VMX block, a reserved flag: refused");
+    x.nest[0] = 1; x.nest[4] = 0x10;  CHECK(!snap_nest_check(0, &x), "WHP SVM block, a reserved flag: refused");
+    x.nest[0] = 2; x.nest[4] = 0;     CHECK(!snap_nest_check(0, &x), "WHP block, an unknown vendor: refused");
+    x.nest[0] = 1; x.nest_n = 4096;   CHECK(!snap_nest_check(0, &x), "WHP block of 4 KB: refused");
+    x = c[0]; x.plat = SNAP_PLAT_NONE; CHECK(!snap_nest_check(0, &x), "a block from no platform: refused");
+    x = c[0]; x.nest_n = 0;           CHECK(!snap_nest_check(0, &x) && strstr(snap_err, "no state of its hypervisor"), "SVM on, no block: refused (%s)", snap_err);
+    static const struct { uint32_t idx; uint64_t v; const char *what; } nb[] = {
+        { 0xC0010117u, 0x11001, "VM_HSAVE_PA not a page" },
+        { 0xC0010117u, 1ull << 52, "VM_HSAVE_PA above 2^52" },
+        { 0xC0010114u, 0x20, "a VM_CR reserved bit" },
+        { 0x480, 0, "a VMX capability MSR (not kept)" },
+        { 0x3A, 5, NULL },
+    };
+    for (size_t k = 0; k < sizeof nb / sizeof nb[0]; k++) {
+        x = c[0]; x.nx_n = 0;
+        snap_nx_put(&x, nb[k].idx, nb[k].v);
+        int r = snap_nest_check(0, &x);
+        if (nb[k].what) CHECK(!r && strstr(snap_err, "damaged"), "%s: refused (%s)", nb[k].what, snap_err);
+        else CHECK(r, "FEATURE_CONTROL: accepted (%s)", snap_err);
+    }
+    x = c[0]; snap_nx_put(&x, 0xC0010117u, 0x12000);
+    CHECK(!snap_nest_check(0, &x), "an MSR twice: refused");
+    cpu_state_set(0, &x);                   /* and through a whole file: refused at load, RAM unchanged */
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n) && strstr(snap_err, "nested virtualization state is damaged") && ram[4096] == 0xA5,
+          "a file with an MSR twice: refused, nothing changed (%s)", snap_err);
+    free(b.p);
+    x = c[0]; nest_kvm(&x, 0x100, 1, 128); x.nest[4] = 0x81;   /* the size field */
+    cpu_state_set(0, &x);
+    CHECK(snap_build(&b) && !snap_apply(b.p, b.n) && ram[4096] == 0xA5, "a file with a bad block: refused (%s)", snap_err);
+    free(b.p);
+    memset(stub_cpu, 0, 2 * sizeof stub_cpu[0]);
+    snap_nest_ops = NULL;
+    vm_opts.nested = saved_nested;
+    vm_opts.hyperv = saved_hv;
+    g_ncpu = saved_ncpu;
+}
+
 /* ---- third increment (2026-12-18): every later device module, the rest
  * of the CPU, the two-pass load, the save-time refusals. */
 
+/* T22-21: XSS and the CET MSRs are kept (a fresh partition has them 0),
+ * XSS with room for the shadow-stack pointer's entry besides. */
+static void test_msr_list(void)
+{
+    int xss = 0, cet = 0;
+    for (int i = 0; i < SNAP_NMSRS; i++) {
+        xss += SNAP_MSRS[i] == 0xDA0;
+        cet += SNAP_MSRS[i] == 0x6A0 || SNAP_MSRS[i] == 0x6A2 || (SNAP_MSRS[i] >= 0x6A4 && SNAP_MSRS[i] <= 0x6A8);
+        for (int k = 0; k < i; k++) CHECK(SNAP_MSRS[k] != SNAP_MSRS[i], "MSR %x listed twice", SNAP_MSRS[i]);
+        CHECK(SNAP_MSRS[i] != SNAP_MSR_SSP, "the SSP index is no MSR to read");
+    }
+    CHECK(xss == 1 && cet == 7, "XSS and the CET MSRs are kept (%d %d)", xss, cet);
+    CHECK(SNAP_NMSRS + 1 <= SNAP_MSR_MAX, "the list and SSP fit (%d)", SNAP_NMSRS);
+}
 /* The extended CpuState fields (MSRs, XSAVE, local APIC, events) survive
  * the format byte for byte. */
 static void test_cpu_ext_roundtrip(void)
@@ -903,7 +1438,10 @@ int main(void)
     test_ram_size_mismatch_refused();
     test_truncated_refused();
     test_clock_reanchor();
+    test_clock_as_of_cpus();
+    test_tsc_as_of_devices();
     test_unknown_section_skipped();
+    test_newer_section_in_place();
     test_huge_section_length_refused();
     test_snapshot_name_validation();
     test_big_files();
@@ -912,6 +1450,10 @@ int main(void)
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();
     test_nested_refused();
+    test_msr_list();
+    test_hyperv_snapshots();
+    test_nested_snapshots();
+    test_hyperv_load_try();
     test_devices_roundtrip();
     test_save_refusals();
     test_mismatch_changes_nothing();

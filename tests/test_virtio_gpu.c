@@ -822,6 +822,55 @@ static void test_kick_budget(void)
     CHECK(unref(900) == OK, "unref 900");
 }
 
+/* The handover at a desktop login (gdm's compositor gives the screen to
+ * the user's, 2026-12-27): Linux's virtio_gpu turns the scanout off, the
+ * old framebuffer goes, a new one is made, filled and shown - every
+ * command fenced, as plane updates are since Linux 6.13. Each fence comes
+ * back at once (2D: nothing is queued), with its id; the new resource is
+ * on screen; then the same id made again for the next session. stat says
+ * what waits. Leaves resource 1 on screen as test_basic() left it. */
+static uint32_t fenced(uint8_t *b, uint32_t len, uint64_t fence)
+{
+    p32(b + 4, 1); p64(b + 8, fence);
+    uint32_t r = cmd(b, len);
+    CHECK((u32(rep + 4) & 1) && u64(rep + 8) == fence, "fence %llu answered with its id", (unsigned long long)fence);
+    return r;
+}
+static void test_handover(void)
+{
+    uint8_t b[64];
+    uint64_t fence = 1000;
+    for (int round = 0; round < 2; round++) {
+        uint32_t old = 61, id = 61;   /* round 0: resource 1 stays (test_unref_reset() uses it) */
+        hdr(b, SCANOUT); rect(b + 24, 0, 0, 0, 0); p32(b + 40, 0); p32(b + 44, 0);
+        CHECK(fenced(b, 48, fence++) == OK, "scanout off");
+        if (round) { hdr(b, UNREF); p32(b + 24, old); p32(b + 28, 0); CHECK(fenced(b, 32, fence++) == OK, "old framebuffer unref'd"); }
+        hdr(b, CREATE); p32(b + 24, id); p32(b + 28, 2); p32(b + 32, 64); p32(b + 36, 32);
+        CHECK(fenced(b, 40, fence++) == OK, "new framebuffer %u", id);
+        uint64_t ad[2] = { FB_AT, FB_AT2 }; uint32_t ln[2] = { 4000, 64 * 32 * 4 - 4000 };
+        CHECK(attach(id, 2, ad, ln) == OK, "its backing");
+        fill_backing(0x2468AC + (uint32_t)round);
+        hdr(b, TRANSFER); rect(b + 24, 0, 0, 64, 32); p64(b + 40, 0); p32(b + 48, id); p32(b + 52, 0);
+        CHECK(fenced(b, 56, fence++) == OK, "transfer");
+        hdr(b, SCANOUT); rect(b + 24, 0, 0, 64, 32); p32(b + 40, 0); p32(b + 44, id);
+        CHECK(fenced(b, 48, fence++) == OK, "scanout on %u", id);
+        hdr(b, FLUSH); rect(b + 24, 0, 0, 64, 32); p32(b + 40, id); p32(b + 44, 0);
+        CHECK(fenced(b, 48, fence++) == OK, "flush");
+        CHECK(render() == DISPLAY_FB && pw == 64 && ph == 32 && at(3, 7) == backing_px(0x2468AC + (uint32_t)round, 3, 7),
+              "round %d: the new framebuffer is on screen", round);
+        char st[1024];
+        vgpu_stat(st, sizeof st);
+        CHECK(strstr(st, "scanout resource 61 64x32") && strstr(st, "control queue: 0 waiting") &&
+              strstr(st, "0 answers held"), "stat: %s", st);
+        if (round) { CHECK(unref(id) == OK, "unref %u", id); }
+    }
+    CHECK(vgpu.last_fence == fence - 1, "the last fence %llu", (unsigned long long)vgpu.last_fence);
+    char st[1024];
+    vgpu_stat(st, sizeof st);
+    CHECK(strstr(st, "no scanout (the screen is black)"), "no scanout, driver running: black (%s)", st);
+    CHECK(scanout(0, 1, 0, 0, 64, 32) == OK, "resource 1 on screen again");
+}
+
 static void test_unref_reset(void)
 {
     int w, h;
@@ -1598,6 +1647,7 @@ int main(void)
     return fails ? 1 : 0;
 #endif
     fprintf(stderr, "-- cursor\n");  test_cursor();
+    fprintf(stderr, "-- handover\n"); test_handover();
     fprintf(stderr, "-- hostile\n"); test_hostile();
     fprintf(stderr, "-- budget\n");  test_kick_budget();
     fprintf(stderr, "-- reset\n");   test_unref_reset();

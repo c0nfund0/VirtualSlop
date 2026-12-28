@@ -110,6 +110,15 @@
  *    whole section first (the same bounds as the guest's own commands,
  *    vrp_stream_check() on every stream), then makes it all again. What
  *    cannot be replayed refuses the snapshot (vgpu_snap_ok() says which).
+ * VSLOP_DEBUG=vgpu (or `debug vgpu` on the control port while it runs):
+ * one line on stderr for every control-queue command - its type, the
+ * resource, scanout and context ids, rectangle, fence id - and its answer,
+ * every held fenced answer when it goes back, UPDATE_CURSOR (MOVE_CURSOR
+ * only counted), display-change events, events_clear, resets and batches
+ * cut short by the budget. Numbers only, never the guest's strings; at
+ * most VGPU_TRACE_MAX lines a run. The control port's `stat` also says
+ * what waits in each queue (popped or not), the fenced answers held, and
+ * whether an interrupt waits behind a masked MSI-X vector.
  * Threads: commands run on a vCPU thread under LOCK(); the windows and
  * screenshots draw through vgpu_render(), which takes LOCK() itself (both
  * platforms' locks are recursive), so a resource cannot be freed under it.
@@ -191,7 +200,7 @@ struct vgpu_state {
      * them back). 0 / none without a queueing backend. */
     uint32_t async_last;
     uint32_t held_at, held_n;
-    struct { uint16_t head; uint32_t len, job; } held[VGPU_QSIZE];
+    struct { uint16_t head; uint32_t len, job; uint64_t fence; } held[VGPU_QSIZE];
     uint64_t held_total;            /* fenced answers that were held */
     /* Screen read-backs queued by RESOURCE_FLUSH (read_rect_async), in
      * order: the pixels go to the resource's staging buffer and the screen
@@ -208,6 +217,8 @@ struct vgpu_state {
     uint64_t fl_n, fl_ns, fl_max, so_held, so_late;
     uint64_t xfer_async;             /* gpuflush: transfers queued (fenced ones) */
     uint64_t bk_n, bk_ns, bk_max;    /* gpuflush: held answers' way back from their job's end (ns) */
+    uint64_t moves;                  /* MOVE_CURSOR commands (VSLOP_DEBUG=vgpu logs the others) */
+    uint64_t last_fence;             /* the last fence answered (stat) */
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);

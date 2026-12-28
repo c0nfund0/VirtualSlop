@@ -37,7 +37,7 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own (only bridged networking uses the TAP-Windows adapter driver). It runs
 VirtualBox VM disks and snapshots as they are.
 
-It is one program with no installer: the 0.6.3 Windows zip is 13 MB, and
+It is one program with no installer: the 0.6.5 Windows zip is 13 MB, and
 `vslop.exe`, with 3D and the TPM built in, is 19 MB. It is free and open
 source (GPL-3.0-or-later) and runs on every Windows edition, Home
 included.
@@ -78,10 +78,6 @@ included.
 
 The full list, with the version each feature arrived in and Windows/Linux
 availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#features).
-
-**Known issue:** with `-gpu3d on`, Firefox's GPU renderer draws no text. In
-Firefox's `about:config` set `gfx.text.subpixel-position.force-disabled =
-true` (or `gfx.webrender.software = true`).
 
 ## Requirements
 
@@ -133,20 +129,17 @@ walks through common tasks.
 
 ## Roadmap
 
-- **0.6.5**: the UEFI variable store read as memory, so the firmware
-  starts faster.
-- **0.7.0**: import OVA/OVF appliances, snapshots with Hyper-V
-  enlightenments on and with a hypervisor running in the guest, disk
-  tests in the vslbench64 benchmark, the TPM's state encrypted for the
-  Windows user (optional), the Firefox fix for 3D checked on Windows.
-- **0.8.0**: signed programs and an installer, a guest list run
-  automatically for each release candidate, a finished user guide,
-  published performance figures against VirtualBox and Hyper-V.
-- **1.0.0**: release candidates and soak tests; from then on VM files,
-  options and scripts keep working.
+- **0.7.0**: import and export OVA/OVF appliances, a disk's snapshots
+  combined into one image, 3D for Windows guests, several monitors, a
+  microphone, drag and drop and a seamless mode, an always-present CD
+  drive, disk tests in the vslbench64 benchmark.
+- **1.0.0**: signed programs and an installer, every feature run on
+  Windows, a guest list run automatically for each release candidate, a
+  finished user guide, published performance figures; release candidates
+  and soak tests. From then on VM files, options and scripts keep working.
 - **Later**: isolated analysis sessions (1.1), a Linux release with its own
   manager and packages (on hold), and wishes such as port forwarding,
-  several monitors and passthrough.
+  RDP and passthrough.
 
 Details: [docs/ROADMAP_1.0.md](docs/ROADMAP_1.0.md).
 
@@ -223,6 +216,15 @@ in `tools/third_party.lock` (libtpms 0.10.3, OpenSSL 3.5.10 LTS, TRE
 The Linux window (`-display sdl`) is SDL2 (https://libsdl.org, zlib
 licence, compatible with the GPL), linked dynamically and
 optional.
+
+### The deflate decoder
+
+Appliance import (`vslop import`, 0.7.0) decodes deflate data with
+`src/disk/inflate.c`, written for vslop from RFC 1950-1952. Its code-table
+construction and bit-by-bit decoding are adapted from Mark Adler's
+`puff.c` (zlib's contrib/puff, version 2.3), under the zlib licence, which
+is compatible with the GPL; the altered parts are marked and the notice is
+kept in the source file. No zlib library is linked.
 
 ### The text-mode font
 

@@ -811,7 +811,11 @@ by libtpms through `host_save_file()` on every NV write, per the Stage 4b
 section above). A snapshot should reference that file's path and a
 content hash, not re-implement TPM state capture - restoring a snapshot
 whose TPM file does not match is a correctness problem (PCR values, keys)
-worth refusing loudly rather than silently proceeding with a mismatched TPM.
+worth refusing loudly rather than silently proceeding with a mismatched TPM. (Changed
+2026-12-27, the owner's decision: a snapshot holds the TPM's permanent
+state itself, section TPM1, and a load writes it back to the file, so a
+guest that changes TPM NV - Windows does - no longer makes its snapshots
+unloadable. The hash rule stays for older snapshots.)
 
 **Format.** A versioned container: a header (format version, vslop version,
 machine configuration summary) followed by length-prefixed, tagged sections,

@@ -19,8 +19,8 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-25",
-  release: "0.6.3",
+  lastUpdated: "2026-12-28",
+  release: "0.6.5",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
   statuses: {
@@ -37,6 +37,7 @@ window.VSLOP_STATUS = {
       { name: "UEFI, ACPI, SMBIOS", detail: "OVMF firmware (bundled with the release since 0.4.1), each VM with its own variable store", since: "0.1", win: "yes", linux: "yes" },
       { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", since: "0.1", win: "yes", linux: "yes" },
       { name: "TPM 2.0", detail: "libtpms with the physical presence interface (`-tpm`)", since: "0.1", win: "yes", linux: "yes" },
+      { name: "TPM state encrypted for the user", detail: "`-tpm-protect user`: the TPM's state file encrypted with DPAPI for the Windows user and tied to the VM, so a copied VM folder does not give away BitLocker's or Windows Hello's keys; off by default", since: "0.6.5", win: "yes", linux: "no" },
       { name: "Several CPUs", detail: "`-smp N`, local and I/O APIC", since: "0.1", win: "yes", linux: "yes" },
       { name: "Guest CPU priority and CPU limit", detail: "the guest CPUs' threads at time-critical priority when the host has cores to spare, so the host's programs do not stall the guest (`-priority`); `-cpu-limit` caps a background VM", since: "0.6.4", win: "yes", linux: "no" },
       { name: "Nested virtualization", detail: "`-nested`: KVM (or vslop) inside a Linux guest, on Intel VT-x and AMD-V", since: "0.1", win: "yes", linux: "yes" },
@@ -74,6 +75,7 @@ window.VSLOP_STATUS = {
     ]},
     { group: "Snapshots", items: [
       { name: "Live snapshots", detail: "the running machine and its disks together, also with shared folders in use", since: "0.3", win: "yes", linux: "yes" },
+      { name: "Snapshots with Hyper-V or nested virtualization", detail: "live snapshots with `-hyperv` on and while the guest runs its own hypervisor (KVM, WSL2, Hyper-V); the guest's clock and the TPM's state go back with the machine", since: "0.6.5", win: "yes", linux: "yes" },
       { name: "3D snapshots", detail: "live snapshots while the guest uses `-gpu3d`: its GL state and 3D textures are saved and made again on load", since: "0.6", win: "yes", linux: "yes" },
       { name: "Disk snapshots", detail: "take, restore and delete (`vslop -snapshot`, `vslop snapshot`, the manager's Snapshots window); take and restore also while the VM runs, delete with it powered off", since: "0.2", win: "yes", linux: "yes" },
       { name: "Save state", detail: "`vslop stop NAME --save`: the next start continues where it stopped", since: "0.4", win: "yes", linux: "yes" }
@@ -105,32 +107,25 @@ window.VSLOP_STATUS = {
 
   /* ---- known issues: short, with the workaround ---- */
   issues: [
-    { title: "Firefox shows no text with `-gpu3d on`", note: "Firefox's GPU renderer (WebRender) draws no text in a 3D guest. In about:config set `gfx.text.subpixel-position.force-disabled = true`, or `gfx.webrender.software = true`. A fix is planned for 0.7.0." },
     { title: "Not a boundary for hostile guests yet", note: "vslop has had AI-run security reviews and is fuzzed, but no independent human audit. Do not use it to contain malware." },
-    { title: "Programs not code-signed", note: "Windows SmartScreen may warn on the first start (\"More info\", \"Run anyway\"). Signing is planned for 0.8.0." }
+    { title: "Programs not code-signed", note: "Windows SmartScreen may warn on the first start (\"More info\", \"Run anyway\"). Signing is planned for 1.0.0." }
   ],
 
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
-    { version: "0.6.5", title: "Faster UEFI start", items: [
-      "The UEFI variable store read as memory, so the firmware no longer stops for each read (on Linux/KVM its start went from 3.3 s to 0.8 s)"
-    ]},
-    { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
-      "Import OVA/OVF appliances",
-      "Snapshots with Hyper-V enlightenments on (`-hyperv`)",
-      "Snapshots with nested virtualization while the guest runs its own hypervisor (KVM, WSL2, Hyper-V)",
+    { version: "0.7.0", title: "Appliances, desktop integration, 3D for Windows guests", items: [
+      "Import and export OVA/OVF appliances; the export dialog also shows the commands that convert the disks by hand for QEMU, VirtualBox and VMware",
+      "Combine a disk's snapshots into one image in the manager, with a progress bar (MB and %) for that and for deleting a snapshot",
+      "3D for Windows guests",
+      "Several monitors, a microphone (off by default), drag and drop of files, a seamless mode; RDP if it turns out simple",
+      "An empty CD drive in every VM with Devices > Insert disc..., AltGr characters in guests, no stutter during heavy disk writes",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",
-      "The TPM's state encrypted for the Windows user (DPAPI), optional",
-      "Firefox's missing text with `-gpu3d on`: the fix checked on Windows",
       "If time allows: a finer boot trace, faster receive of many small packets, a halted CPU woken sooner on AMD"
     ]},
-    { version: "0.8.0", title: "Windows installation, signing and compatibility", items: [
-      "Signed Windows programs and an installer",
+    { version: "1.0.0", title: "Signing, installation and stability", items: [
+      "Signed Windows programs and an installer; every feature run on Windows, on AMD and Intel hosts",
       "A list of guests (Windows 11 and 10, Ubuntu, Fedora, Debian, Alpine, FreeDOS) run automatically for every release candidate",
-      "A finished user guide with troubleshooting",
-      "Published performance figures against VirtualBox and Hyper-V, with the method"
-    ]},
-    { version: "1.0.0", title: "Release candidates and stability", items: [
+      "A finished user guide with troubleshooting, and published performance figures against VirtualBox and Hyper-V",
       "Release candidates on the update channel, soak tests of several days, nothing new between the first candidate and 1.0",
       "From 1.0 on, VM files, options and scripts keep working: an incompatible change needs 2.0"
     ]},
@@ -141,10 +136,10 @@ window.VSLOP_STATUS = {
       "A Linux VM manager like the Windows one, and `.deb`/`.rpm` packages"
     ]},
     { version: "After 1.0", title: "Wanted later", items: [
-      "Port forwarding, several monitors, a microphone, RDP or SPICE, drag and drop, PXE boot, disk encryption, network filters, PCI and GPU passthrough, a chosen CPU layout (sockets, cores, hyper-threads)"
+      "Port forwarding, RDP or SPICE, PXE boot, disk encryption, network filters, PCI and GPU passthrough, a chosen CPU layout (sockets, cores, hyper-threads)"
     ]},
     { version: "Not in 1.0", title: "Said openly", items: [
-      "3D for Windows guests, macOS hosts, live migration between hosts, disk formats other than raw and VirtualBox `.vdi` (qcow2, vhdx)"
+      "macOS hosts, live migration between hosts, disk formats other than raw and VirtualBox `.vdi` (qcow2, vhdx)"
     ]}
   ]
 };

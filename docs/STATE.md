@@ -43,8 +43,10 @@ Run on Linux/KVM:
   local APIC page, pending events and run state; each CPU reads/sets its
   own on its own thread via `ctl_snap_req[]` in control.h) and every
   device (`src/core/vslop_snap.c` Stage 2 modules, `src/core/vslop_snap_dev.c` the
-  rest). `SNAP_VERSION` 4. Load = two passes: check everything (format,
-  -m, -smp, devices, disk sizes, -tpm file hash, KVM vs WHP) and change
+  rest). `SNAP_VERSION` 4. With a TPM (since 0.6.5, section TPM1) the
+  TPM's permanent state is in the snapshot, sealed under -tpm-protect
+  user, and a load writes it back to the -tpm file. Load = two passes: check everything (format,
+  -m, -smp, devices, disk sizes, KVM vs WHP; a snapshot before 0.6.5: the -tpm file's hash) and change
   nothing if refused, then apply. Refused at save: disk command in
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections
@@ -343,6 +345,16 @@ Run on Linux/KVM:
   Manager" entry), and the old `-bios images:OVMF.fd` line still boots
   it (Secure Boot False). Exact lines: docs/USAGE.md "UEFI variables and
   Secure Boot".
+  ROMD (2026-12-27): while the chip is in read-array mode the store is
+  mapped into the guest read-only (`hv_map_ram()` with `HV_MAP_READONLY`:
+  a KVM_MEM_READONLY slot, a WHP range with the read flag only), so
+  OVMF's scans of it cost no exits; a command write unmaps it, the next
+  array-mode read that exits maps it again (dev_fw.h). On KVM: the bundled
+  OVMF (release 0.4.1 build) from 3.3 s / 418,000 exits to 0.8 s / about
+  92,000 exits before its first console line; `tests/test_uefi_flash.sh`
+  (all four parts), `tests/test_snapshot_linux.sh` with OVMF +
+  `-bios-vars`, `tests/test_fw_vars.sh` (map/unmap calls counted).
+  **Never run on WHP.**
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -632,6 +644,22 @@ Device status in one line each (Linux/KVM):
   WHP after several fast.com runs in a row. Cause: the NAT's missing
   zero-window probe (above). If a network stall comes back:
   `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
+- TPM state encrypted for the Windows user (`-tpm-protect user`, vm.cfg
+  `tpm-protect`, vslop-manager Settings > Security; 0.6.5, off by default):
+  `src/dev/tpm_file.c` (header `vslopTPM`, version, flags, DPAPI blob;
+  entropy = tag + `-uuid` + header), `src/host/tpm_dpapi_win.c`
+  (CryptProtectData/CryptUnprotectData, UI forbidden, crypt32 loaded
+  from System32 before the sandbox by `tpmf_check()`), conversion both
+  ways at the start in `tpm_register()`, a file that does not decrypt
+  stops vslop. Tests: `tests/test_tpm_file.sh` (stand-in DPAPI + ASan,
+  real DPAPI under Wine: round trip, another VM's UUID, changed and cut
+  files, hostile files), `tests/test_tpm.sh` (conversions through the
+  device with libtpms; under Wine with DPAPI with `TPM_WINE=1`; the
+  Linux vslop on KVM refuses the option and an encrypted file),
+  `tests/test_sandbox.sh` (DPAPI after the sandbox under Wine), manager
+  `--selftest`. **Never run on WHP / real Windows**: DPAPI under the
+  real sandbox, another Windows user, the manager box. Snapshots are not
+  encrypted (their RAM holds the guest's secrets anyway).
 - TPM 2.0 (`-tpm FILE`; **by default since 2026-12-19 with `-bios` and a
   writable `-hda`: DISK.tpm**, `tpm_default()` called from
   `machine_open_disks()`; `-tpm none` / `tpm = none` for none; not for a
@@ -800,13 +828,34 @@ Device status in one line each (Linux/KVM):
   when asked for, so an error is clearer than quietly running without).
   KVM: a host with nested=0 -> a note and no VMX/SVM. vslop-manager: the
   box is unticked for new VMs, ticked writes `nested = on`, no line means
-  off. Snapshots:
-  vslop does not save KVM_GET_NESTED_STATE (and WHP has no such call), so
-  `snapshot save` is refused while a CPU has CR4.VMXE or EFER.SVME on
-  (`snap_virt_refused()` in `src/core/vslop_snap.c`; unit test in
-  `tests/test_snapshot.c`; on KVM `tests/test_defaults_linux.sh` with
-  `tests/nested_on.S`, which sets EFER.SVME on this AMD host: refused,
-  and without `-nested` saved). The same script: Alpine sees no `svm` in
+  off. Snapshots (0.6.5, 2026-12-27; before, `snapshot save` was refused
+  while a CPU had CR4.VMXE or EFER.SVME on): snapshot format 7, written
+  only when a CPU carries nested state - each CPU's nested MSRs
+  (IA32_FEATURE_CONTROL, VM_CR, VM_HSAVE_PA) and the platform's block:
+  KVM's struct kvm_nested_state (header checked by `snap_nest_check()`,
+  at most `SNAP_NEST_MAX` bytes, the rest checked by KVM) or WHP's
+  WHV_X64_NESTED_STATE (8 KB; vendor and flag bits checked). KVM
+  (`src/vslop_kvm.c`): KVM_GET/SET_NESTED_STATE in QEMU's order (nested
+  MSRs, the "off" state, sregs, nested state, regs); a load is first tried
+  on each CPU's thread with the old state put back (`try_set`, run by
+  `ctl_snap_try()` in `src/ctl/control.c` before RAM changes), so a block
+  KVM refuses leaves the VM as it was. WHP (`src/vslop.c`):
+  WHvGet/SetVirtualProcessorState type 0x1002 (Microsoft Learn; the values
+  from a newer MinGW-w64 header, MinGW-w64 8.0 has none), no trial: a
+  refusal there is reported after the load began. **Never run on WHP.**
+  A CPU with VMX/SVM on and no block (a host without the call) is still
+  refused (`snap_virt_refused()`), with the host's reason. Tests:
+  `tests/test_snapshot.c` (round trips with KVM and WHP blocks, with and
+  without `-hyperv`; hostile blocks and MSRs; format 7 without `-nested`
+  or support), fuzz `snapshot` (bit 0x20); on KVM (AMD, 2026-12-27)
+  `tests/test_nested_snap_linux.sh` with `tests/nested_svm.S`, a tiny
+  SVM hypervisor: SVM idle saved and loaded into a fresh vslop, then its
+  nested guest runs; the nested guest running (guest mode) saved and
+  loaded afresh, it returns to its hypervisor; a VMCB KVM refuses (ASID
+  0) and a damaged size refused with the registers unchanged; and
+  `tests/test_defaults_linux.sh` (`tests/nested_on.S`: format 7 with SVM
+  on, format 5 without `-nested`). Intel's VMX path is the same code with
+  KVM's VMX format: **never run on Intel/KVM**. The same script: Alpine sees no `svm` in
   /proc/cpuinfo with no options, and sees it with `-nested` (this host's
   kvm_amd has nested=1).
 - Hyper-V enlightenments (`-hyperv [on|off|LIST]`, 0.4, 2026-12-20; off
@@ -829,10 +878,20 @@ Device status in one line each (Linux/KVM):
   (Linux 6.8, AMD, 2026-12-20): Alpine 6.6 reports "Hypervisor detected:
   Microsoft Hyper-V" and switches to hyperv_clocksource_tsc_page; a named
   list with -smp 2 and -nested; no Hyper-V without the option; the
-  refusals; `snapshot save` refused with it, saved without. Every feature
+  refusals. Every feature
   but `idle` is offered by this KVM. vm.cfg `hyperv` (alone = on),
   vslop-manager Settings > System tick box (keeps a hand-written list;
   `--selftest` under Wine), `vslop_mgr.py` passes it.
+  Snapshots with it on (0.6.5, snapshot format 6; docs/HYPERV_ENLIGHTENMENTS.md
+  "Snapshots"): KVM saves the synthetic MSRs and the kvmclock, WHP the
+  synthetic registers, the per-CPU SynIC pages and timer block and the
+  partition's reference time. `tests/test_hyperv_linux.sh` (KVM, AMD,
+  2026-12-27): `snapshot check` possible, format 6 with it and 5 without,
+  loads refused when the features differ; a Linux guest on the Hyper-V
+  clock and stimer0, 2 CPUs, saved and loaded live and in a vslop started
+  afresh (clock on from the saved time, synthetic timers firing on both
+  CPUs); `tests/test_snapshot.c` (order, format 5/6, hostile values), fuzz
+  `snapshot`. **Never run on WHP.**
   `tools/hyperv_bench.ps1` (never run: no PowerShell here) is the
   measurement; QUESTIONS.md 14 what the bench settles.
 - **No host access by default (2026-12-18, owner's decision, WP-A of
@@ -1376,7 +1435,7 @@ Device status in one line each (Linux/KVM):
   menu: Right Ctrl+R resets on a second press within 5 s (title asks),
   Home lists the keys on the terminal, snapshots and screenshots stay with
   the control port (CPU 0's thread runs that window; the sandbox limits
-  where it may write). Title: `NAME - vslop` + state (ui_title()); no line
+  where it may write). Title: `NAME - vslop VERSION` + state (ui_title()); no line
   below the picture (owner: the top is enough). The control port's pause
   and snapshot became `ctl_pause_set()` / `ctl_snapshot()` for the window.
   Version: tools/version_info.sh / build.bat write build/gen/vslop_build.h
@@ -1835,3 +1894,44 @@ removed. KVM: `tests/test_disk_hotplug_linux.sh` (Alpine's ahci makes
 /dev/sdb, a write reaches the image, sdb goes at detach) passed on the
 first boot (2026-12-23); unit `tests/test_disk_hotplug.sh`. Never run on
 WHP; storahci (Windows guests) never tried.
+
+**AHCI flushes on the worker, the lock let go (2026-12-27).** The
+owner's Ubuntu guest (kernel 7.0, AHCI, 2 vCPUs, WHP, with the flush fix)
+logged `blk_mq_requeue_work hogged CPU for >10000us` more and more often.
+Cause: FLUSH CACHE ran inside the guest's PxCI write, under the device
+lock, for as long as the host's flush took (libata issues a FLUSH from the
+requeue work once the NCQ commands before it are answered: a non-NCQ
+command waits for the link to be idle, which is why it is requeued).
+Measured on KVM (nested, 2 vCPUs, four parallel fsync writers on ext4):
+~410 PxCI writes over 1 ms, 7-22 over 10 ms, max 134-231 ms, every one of
+them a flush; non-flush writes 6 us on average. Now dev_ahci.c
+ahci_flush(): FLUSH CACHE (EXT) and FUA NCQ writes go to the worker,
+which flushes with the lock let go (flushing[port], Disk.unlocked_io keep
+detach, snapshot save/load and disk_reopen() off the disk meanwhile):
+none over 1 ms, 6.8 us average, same throughput. Unit:
+tests/test_ahci_worker.sh (a host flush held open: the vCPU gets the lock,
+detach/snapshot/reopen wait, a port reset drops the command; ASan+UBSan,
+TSan). IDE's FLUSH CACHE still runs inside the register write (no worker
+there). Never run on WHP.
+
+**Doorbells (virtio queue notifies without an exit, 0.6.5).**
+src/core/doorbell.c + each platform's thread: KVM ioeventfds, WHP
+doorbell events (WHvRegisterPartitionDoorbellEvent). On by default for
+virtio-blk and virtio-net since 2026-12-27; the thread looks for the next
+notify for 50 us before it sleeps (without that, KVM nested, 4 KB reads at
+queue depth 1 took 31 us instead of 11 through the exit), and on Linux a
+device's kick() from it now wakes CPU 0. KVM (nested, vslbench64 disk
+tests on a tmpfs image): 4 KB read at QD1 11.3 -> 7.0 us, one notify write
+10.3 -> 6.9 us; `test_virtio_blk_linux.sh`, `test_virtio_rng_linux.sh`
+(`VSLOP_DEBUG=doorbells`), `test_net_ip6_linux.sh` pass; unit
+`tests/test_doorbell.sh` (+ TSan). **Never run on WHP**: the owner's
+0.6.4 test build had none (off by default then), so its disk_doorbell
+and net_doorbell rows were ordinary exits. The control port's `stat` says how
+many are armed and counts doorbells against exits (`VSLOP_DEBUG=dbcount`
+logs them).
+virtio-net's default doorbell taken back (2026-12-28, the 0.6.5 pull
+request): with it `NET_MODEL=virtio tests/test_net.sh` failed every
+boot in 3 of 4 runs on KVM (Linux's virtio_net stalled in the 16 MB
+HTTP download; the sanitizers job in CI too), with it off or on
+bootstrap none; a kick() of CPU 0 after each transmit batch did not
+cure it. Open: why the NAT stalls with transmit on the doorbell thread.

@@ -108,7 +108,7 @@ typedef struct VirtioDev {
     uint8_t devcfg[VIRTIO_DEVCFG_MAX];
     uint32_t devcfg_len;
     int bar;                       /* BAR index of the virtio registers (0 unless attached to another function) */
-    uint8_t doorbell;              /* 1: its notifies may be doorbells (core/doorbell.h); none sets it (dev_virtio.c) */
+    uint8_t doorbell;              /* 1: its notifies are doorbells (core/doorbell.h) by default (dev_virtio.c) */
     void (*queue_notify)(struct VirtioDev *v, int q);   /* the driver kicked queue q */
     void (*devcfg_write)(struct VirtioDev *v, uint32_t off, int sz, uint64_t val);   /* NULL: read-only */
     void (*dev_reset)(struct VirtioDev *v);             /* device reset (status 0 or machine reset) */

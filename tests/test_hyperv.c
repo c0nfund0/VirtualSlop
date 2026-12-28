@@ -194,6 +194,64 @@ static void test_cpuid(void)
     EXPECT(hv_from_cpuid(0, ~0u, ~0u) == 0);   /* no hypercall MSR: nothing */
 }
 
+/* Snapshots (format 6): the MSRs kept, their order, the values a file may
+ * hold (each as the guest could have written it), the blocks' sizes. */
+static void test_snap(void)
+{
+    const uint32_t all = HVF_ALL & ~(uint32_t)HVF_STIMER_DIRECT;
+    int at_os = -1, at_hc = -1, last_synic = -1, first_stimer = HV_SNAP_NMSRS;
+    for (int i = 0; i < HV_SNAP_NMSRS; i++) {
+        uint32_t x = HV_SNAP_MSRS[i].idx, feat = HV_SNAP_MSRS[i].feat;
+        if (x == HVM_GUEST_OS_ID) at_os = i;
+        if (x == HVM_HYPERCALL) at_hc = i;
+        if (feat == HVF_SYNIC) last_synic = i;
+        if (feat == HVF_STIMER) {
+            if (first_stimer > i) first_stimer = i;
+            EXPECT((x & 1) == (uint32_t)((i - first_stimer) & 1));   /* config, count */
+        }
+    }
+    EXPECT(at_os == 0 && at_hc == 1);                       /* guest OS id before the hypercall page */
+    EXPECT(last_synic >= 0 && last_synic < first_stimer);   /* SynIC before the timers */
+    EXPECT(first_stimer == HV_SNAP_NMSRS - 8);              /* the timers last */
+    EXPECT(hv_snap_msr_known(HVM_GUEST_OS_ID, HVF_RELAXED));
+    EXPECT(!hv_snap_msr_known(HVM_GUEST_OS_ID, 0));
+    EXPECT(!hv_snap_msr_known(HVM_SIMP, HVF_RELAXED | HVF_VPINDEX));
+    EXPECT(!hv_snap_msr_known(0x40000002u, all));           /* VP_INDEX: not kept */
+    EXPECT(hv_snap_msr_ok(HVM_HYPERCALL, 0x7F000003ull, all));   /* enabled, locked */
+    EXPECT(!hv_snap_msr_ok(HVM_HYPERCALL, 0x7F000005ull, all));
+    EXPECT(!hv_snap_msr_ok(HVM_REFERENCE_TSC, 0x7F000003ull, all));
+    EXPECT(!hv_snap_msr_ok(HVM_SIEFP, 1ull << 52, all));
+    EXPECT(hv_snap_msr_ok(HVM_SCONTROL, 1, all) && !hv_snap_msr_ok(HVM_SCONTROL, 2, all));
+    EXPECT(hv_snap_msr_ok(HVM_SINT0 + 15, 0x10000, all));        /* masked, vector 0 */
+    EXPECT(hv_snap_msr_ok(HVM_SINT0, 0x300F2, all));             /* auto-EOI, masked, F2h */
+    EXPECT(!hv_snap_msr_ok(HVM_SINT0, 0x0F, all));               /* unmasked below 16 */
+    EXPECT(!hv_snap_msr_ok(HVM_SINT0 + 16, 0x10000, all));       /* no SINT16 */
+    EXPECT(hv_snap_msr_ok(HVM_STIMER0_CONFIG + 6, 0xF000F, all));
+    EXPECT(!hv_snap_msr_ok(HVM_STIMER0_CONFIG, 1ull << 12, all));
+    EXPECT(hv_snap_msr_ok(HVM_STIMER0_CONFIG, 1ull << 12, all | HVF_STIMER_DIRECT));
+    EXPECT(!hv_snap_msr_ok(HVM_STIMER0_CONFIG, 1ull << 13, all | HVF_STIMER_DIRECT));
+    EXPECT(hv_snap_msr_ok(HVM_STIMER0_CONFIG + 7, ~0ull, all));   /* a count: any */
+    EXPECT(!hv_snap_msr_ok(HVM_STIMER0_CONFIG + 1, 5, HVF_RELAXED | HVF_VPINDEX | HVF_SYNIC));
+    EXPECT(hv_snap_blob_ok(HV_BLOB_MSG_PAGE, 4096, HVF_SYNIC) && !hv_snap_blob_ok(HV_BLOB_MSG_PAGE, 4095, HVF_SYNIC));
+    EXPECT(!hv_snap_blob_ok(HV_BLOB_EVENT_PAGE, 4096, HVF_TIME) && hv_snap_blob_ok(HV_BLOB_EVENT_PAGE, 0, HVF_TIME));
+    EXPECT(hv_snap_blob_ok(HV_BLOB_TIMERS, 200, HVF_STIMER) && !hv_snap_blob_ok(HV_BLOB_TIMERS, 4097, HVF_STIMER));
+    EXPECT(!hv_snap_blob_ok(HV_NBLOBS, 16, HVF_ALL));
+}
+
+/* T22-21: the reference time after a load's TSC writes */
+static void test_ref_moved(void)
+{
+    uint64_t fix = 0;
+    EXPECT(!hv_ref_moved(1000000, 1000000, 50, &fix));                  /* stood still */
+    EXPECT(!hv_ref_moved(1000000, 1000050, 50, &fix));                  /* ran on with the host */
+    EXPECT(!hv_ref_moved(1000000, 1000000 + 50 + HV_REF_SLACK, 50, &fix));
+    EXPECT(hv_ref_moved(1000000, 1000000 + 51 + HV_REF_SLACK, 50, &fix) && fix == 1000050);   /* carried ahead by a TSC */
+    EXPECT(hv_ref_moved(1000000, 999999, 50, &fix) && fix == 1000050);  /* went back */
+    EXPECT(hv_ref_moved(1000000, 0, 0, &fix) && fix == 1000000);        /* a fresh partition's 0: the set did not hold */
+    EXPECT(!hv_ref_moved(~0ull - 10, 5, 20, &fix));                     /* across the wrap */
+    EXPECT(!hv_ref_moved(7, 7 + 1000, ~0ull, &fix));                     /* no overflow in the limit */
+}
+
 int main(void)
 {
     test_parse();
@@ -202,6 +260,8 @@ int main(void)
     test_settle();
     test_whp();
     test_cpuid();
+    test_snap();
+    test_ref_moved();
     if (fails) { printf("test_hyperv: %d failure(s)\n", fails); return 1; }
     printf("test_hyperv: all checks passed\n");
     return 0;

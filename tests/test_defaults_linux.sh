@@ -8,8 +8,10 @@
 #     this host's kvm_amd/kvm_intel has nested=1 (else vslop's note says
 #     why). With -nested off -agent off: neither. -noapic -nested: refused.
 #  2. tests/nested_on.S with -nested switches SVM (EFER.SVME) or VMX
-#     (CR4.VMXE) on: "snapshot save" is refused with the reason; without
-#     -nested the CPU has neither and the save works.
+#     (CR4.VMXE) on: "snapshot save" works and writes format 7 (the guest
+#     hypervisor's state, KVM_GET_NESTED_STATE; since 0.6.5 - before, it was
+#     refused); without -nested the CPU has neither and the save writes
+#     format 5. tests/test_nested_snap_linux.sh loads such snapshots.
 #  3. -bios + -hda (Ubuntu's kernel in build/ubk/vmlinuz, tpm_crb built in):
 #     DISK.tpm is created (owner-only) and Linux finds the TPM; -tpm none:
 #     no file, no TPM; a read-only disk: no TPM and a note.
@@ -79,14 +81,16 @@ if gcc -m16 -c tests/nested_on.S -o $W/n.o 2>/dev/null && ld -m elf_i386 -Ttext 
     snaptry $W/snap-on.log on.snap -nested
     case "$line" in
     *"SVME on"*|*"VMXE on"*)
-        echo "$r" | grep -q 'ERR snapshot save: CPU 0 has \(SVM (EFER.SVME)\|VMX (CR4.VMXE)\) on: a hypervisor runs in the guest' &&
-            [ ! -e $W/on.snap ] && ok "$line: snapshot save refused ($(echo "$r" | cut -c1-60)...)" || bad "$line: snapshot save: $r";;
+        f=$(od -An -tu4 -j4 -N4 $W/on.snap 2>/dev/null | tr -d ' ')
+        echo "$r" | grep -q '^OK snapshot saved' && [ "$f" = 7 ] && ok "$line: snapshot saved, format 7" ||
+            bad "$line: snapshot save: $r (format ${f:-none})";;
     *"none"*) skipped="$skipped snapshot-refusal(host offers no SVM/VMX)"; echo "  skip: the CPU shows no SVM/VMX (nested=0 on this host)";;
     *) bad "nested_on.S printed nothing: $line";;
     esac
     snaptry $W/snap-off.log off.snap
     case "$line" in
-    *"none"*) echo "$r" | grep -q '^OK snapshot saved' && [ -s $W/off.snap ] && ok "no -nested: $line, snapshot saved" || bad "no -nested: $r";;
+    *"none"*) f=$(od -An -tu4 -j4 -N4 $W/off.snap 2>/dev/null | tr -d ' ')
+        echo "$r" | grep -q '^OK snapshot saved' && [ "$f" = 5 ] && ok "no -nested: $line, snapshot saved (format 5)" || bad "no -nested: $r (format ${f:-none})";;
     *) bad "no -nested: the guest still found SVM/VMX: $line";;
     esac
 else
@@ -124,7 +128,7 @@ else
 fi
 
 if [ $fails = 0 ]; then
-    echo "PASS: defaults on KVM (nested off unless -nested, agent port, -noapic -nested refused, snapshot refused with SVM/VMX on, default TPM)${skipped:+; skipped:$skipped}"
+    echo "PASS: defaults on KVM (nested off unless -nested, agent port, -noapic -nested refused, snapshot with SVM/VMX on, default TPM)${skipped:+; skipped:$skipped}"
     rm -rf $W
 else
     echo "FAIL: defaults on KVM: $fails checks (logs in $W)"
