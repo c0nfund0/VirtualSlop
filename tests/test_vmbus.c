@@ -714,7 +714,8 @@ static void test_vpci(void)
     CHECK(open_result(3) == 0, "vPCI channel open");
 
     CHECK(vp_status(VP(0x07), 0, 0, 16) == 0xC000000Du, "D0 entry before the protocol version: refused");
-    CHECK(vp_status(VP(0x13), 0x10005, 0, 8) == 0xC0000059u, "protocol 1.5: revision mismatch (the guest steps down)");
+    CHECK(vp_status(VP(0x13), 0x10006, 0, 8) == 0xC0000059u, "protocol 1.6 (Windows 11's first): revision mismatch");
+    CHECK(vp_status(VP(0x13), 0x10005, 0, 8) == 0, "protocol 1.5 accepted");
     CHECK(vp_status(VP(0x13), 0x20000, 0, 8) == 0xC0000059u, "protocol 2.0: revision mismatch");
     CHECK(vp_status(VP(0x13), 0x10004, 0, 8) == 0, "protocol 1.4 accepted");
 
@@ -734,7 +735,20 @@ static void test_vpci(void)
     p64(m + 8, ~0ull & ~0xFFFull); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du, "window at 2^64 - 4 KB refused");
     CHECK(vp_call(m, 12, 1, r, sizeof r, NULL) == 1 && le32(r) == 0xC000000Du && vpci_window() == 0, "short D0 entry refused");
     uint64_t win = wb + ws - 0x2000;
-    p64(m + 8, win); CHECK(vp_call(m, 16, 1, r, sizeof r, NULL) == 1 && le32(r) == 0 && vpci_window() == win, "D0 entry: window at the top");
+    {   /* D0 entry as Windows does it: the completion, then the host's unsolicited BUS_RELATIONS2 */
+        uint16_t type; uint64_t tid; uint32_t dl;
+        uint8_t q[64];
+        p64(m + 8, win);
+        g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0xD0, m, 16);
+        vmbus_hc_signal_event(0, 0x10003u);
+        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_COMP && tid == 0xD0 && le32(q) == 0 && vpci_window() == win,
+              "D0 entry: window at the top, completion status 0 with the transaction id");
+        CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_INBAND && dl >= 36 && le32(q) == VP(0x19) &&
+              le32(q + 4) == 1 && (q[8] | q[9] << 8) == 0x1414 && (q[10] | q[11] << 8) == 0x008E && q[12] == 0 &&
+              q[13] == 0 && q[14] == 0x80 && q[15] == 0x03 && le32(q + 16) == 0x008E1414u && le32(q + 20) == 0 &&
+              le32(q + 24) == 1 && le32(q + 28) == 0 && le32(q + 32) == 0, "then BUS_RELATIONS2 unsolicited (protocol 1.5): one function, its 28-byte description");
+        CHECK(!g_recv(&h2g, &type, &tid, q, sizeof q, &dl), "nothing more");
+    }
 
     /* configuration space through the window, as Linux's dxgkrnl reads it */
     mmio_write(win, 4, 0);

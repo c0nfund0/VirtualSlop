@@ -241,8 +241,8 @@ vpci driver; its configuration space names the vGPU channel.
 
 | Guest -> host | vslop |
 |---|---|
-| QUERY_PROTOCOL_VERSION (1.5, 1.4, ... newest first) | 1.1-1.4 accepted, others STATUS_REVISION_MISMATCH (the guest steps down) |
-| BUS_D0ENTRY (the configuration window's address) | accepted when page aligned and inside the VMBus MMIO window with 8 KB of room; the window is then trapped |
+| QUERY_PROTOCOL_VERSION (Windows 11: 1.6, 1.5, ...) | 1.1-1.5 accepted (1.5 adds RESET_DEVICE), others STATUS_REVISION_MISMATCH (the guest steps down) |
+| BUS_D0ENTRY (the configuration window's address) | accepted when page aligned and inside the VMBus MMIO window with 8 KB of room; the window is then trapped, and BUS_RELATIONS2 follows unsolicited |
 | QUERY_BUS_RELATIONS | BUS_RELATIONS2 (1.3+) or BUS_RELATIONS: one function, 1414:008E, class 03/80/00, slot 0 |
 | QUERY_RESOURCE_REQUIREMENTS | no BARs |
 | RESOURCES_ASSIGNED / 2 / 3, RESOURCES_RELEASED | taken |
@@ -440,6 +440,28 @@ finds data no signal announced. Expected lines:
 If instead `data found by polling the ring, not by a signal` appears, the
 port did not catch the signal (the vPCI exchange still proceeds, at up
 to 10 ms a message).
+
+### test34: the relations
+
+test34 (ba4778b): the notification port caught the guest's first signal,
+wvpci started (Device Manager: OK), negotiated 1.4 after refusals of 1.6
+and 1.5, sent BUS_D0ENTRY with the window at 0x407FFFE000, and then
+nothing: Windows does not ask for the bus relations; Hyper-V sends them.
+Now every completion is logged, 1.5 is accepted, and BUS_RELATIONS2
+follows each D0 entry unsolicited. Expected next:
+
+    vslop: vpci: protocol 1.6: STATUS_REVISION_MISMATCH
+    vslop: vpci: protocol 1.5: accepted
+    vslop: vpci: -> completion trans 0x...: status 0x0, 4 bytes
+    vslop: vpci: <- BUS_D0ENTRY (0x42490007), 16 bytes, trans 0x... (completion asked)
+    vslop: vpci: D0 entry: configuration window at 0x407FFFE000
+    vslop: vpci: -> completion trans 0x...: status 0x0, 4 bytes
+    vslop: vpci: -> BUS_RELATIONS2: 1 function, 1414:008E class 038000, slot 0
+    vslop: vpci: <- QUERY_RESOURCE_REQUIREMENTS ...   slot 0 resource requirements: no BARs
+    vslop: vpci: <- RESOURCES_ASSIGNED2 ...           slot 0 resources assigned (n MSI descriptor(s)): taken
+
+and in PnP a `PCI\VEN_1414&DEV_008E&SUBSYS_008E1414&REV_00` child of
+the Virtual PCI Bus.
 
 ## Open unknowns after phase 1b
 

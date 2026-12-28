@@ -41,6 +41,7 @@ static const char *const M_NAMES[M_COUNT] = {
 #define VER_1_1             0x10001u
 #define VER_1_3             0x10003u
 #define VER_1_4             0x10004u
+#define VER_1_5             0x10005u   /* adds RESET_DEVICE (answered); 1.6 (Windows 11 asks it first) is unknown here */
 #define CFG_WINDOW          0x2000u   /* slot select page, then the configuration page */
 #define CFG_PAGE            0x1000u
 #define LOG_MAX             20000u
@@ -150,8 +151,10 @@ static void win_set(uint64_t base)
 static void complete(const VmbusPkt *p, const uint8_t *r, uint32_t n)
 {
     if (!(p->flags & VMB_PKT_FLAG_COMPLETION)) return;
-    if (vmbus_send(vp.ch, VMB_PKT_COMP, 0, p->trans_id, r, n) == 0) vp.replies++;
-    else VLOG("vpci: completion trans 0x%llX not sent (ring full or channel stopped)", (unsigned long long)p->trans_id);
+    if (vmbus_send(vp.ch, VMB_PKT_COMP, 0, p->trans_id, r, n) == 0) {
+        vp.replies++;
+        VLOG("vpci: -> completion trans 0x%llX: status 0x%X, %u bytes", (unsigned long long)p->trans_id, (unsigned)le32(r), (unsigned)n);
+    } else VLOG("vpci: completion trans 0x%llX not sent (ring full or channel stopped)", (unsigned long long)p->trans_id);
 }
 static void status(const VmbusPkt *p, uint32_t st)
 {
@@ -234,7 +237,7 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
     switch (k) {
     case M_QUERY_PROTOCOL_VERSION: {
         uint32_t v = len >= 8 ? le32(d + 4) : 0;
-        int ok = v >= VER_1_1 && v <= VER_1_4;
+        int ok = v >= VER_1_1 && v <= VER_1_5;
         if (ok) vp.version = v;
         VLOG("vpci: protocol %u.%u: %s", (unsigned)(v >> 16), (unsigned)(v & 0xFFFF), ok ? "accepted" : "STATUS_REVISION_MISMATCH");
         status(p, ok ? ST_SUCCESS : ST_REVISION_MISMATCH);
@@ -247,6 +250,9 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
              ok ? "" : ": outside the VMBus MMIO window, not page aligned or short: refused");
         if (ok) win_set(base);
         status(p, ok ? ST_SUCCESS : ST_INVALID_PARAM);
+        /* Windows' wvpci does not ask for the relations (test34): Hyper-V
+         * sends them unsolicited; the guest may still ask (Linux does) */
+        if (ok) send_relations();
         break;
     }
     case M_BUS_D0EXIT:

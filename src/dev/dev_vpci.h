@@ -9,11 +9,12 @@
  * from its configuration space (offsets 192, 208, 212).
  *
  * Implemented, every message logged (numbers only):
- *   QUERY_PROTOCOL_VERSION    1.1-1.4 accepted, others STATUS_REVISION_MISMATCH
+ *   QUERY_PROTOCOL_VERSION    1.1-1.5 accepted, others STATUS_REVISION_MISMATCH
  *   BUS_D0ENTRY / D0EXIT      the configuration window: two pages the guest
  *                             places in the VMBus MMIO window (slot select at
  *                             +0, the function's configuration space at +4 KB)
- *   QUERY_BUS_RELATIONS       answered with BUS_RELATIONS (BUS_RELATIONS2 from 1.3)
+ *   QUERY_BUS_RELATIONS       answered with BUS_RELATIONS (BUS_RELATIONS2 from 1.3);
+ *                             also sent unsolicited after each D0 entry
  *   QUERY_RESOURCE_REQUIREMENTS  no BARs
  *   RESOURCES_ASSIGNED(2/3), RESOURCES_RELEASED, POWER_STATE_CHANGE, RESET_DEVICE
  *   CREATE_INTERRUPT_MESSAGE(2/3)  an x86 MSI address/data for the vector
