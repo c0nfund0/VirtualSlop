@@ -263,6 +263,148 @@ static int log_has(const char *path, const char *what)
     return hit;
 }
 
+static int log_count(const char *path, const char *what)
+{
+    FILE *f = fopen(path, "r");
+    char line[256];
+    int n = 0;
+    while (f && fgets(line, sizeof line, f)) n += strstr(line, what) != NULL;
+    if (f) fclose(f);
+    return n;
+}
+
+/* ---- bulk IN pipelining (dev_xhci.c XHCI_PIPE): the guest's queued bulk
+ * IN TDs all reach the server before the first completes (a webcam over
+ * bulk loses data while no read is pending), complete in ring order, and
+ * an error on the oldest halts the endpoint with nothing behind it run.
+ * The loopback's bulk IN waits for data (pending at the server). */
+#define PIPE_N 3
+#define PIPE_LEN 1000u
+static int pipe_wait_submits(const char *logf, int want)
+{
+    int n = 0;
+    for (int i = 0; i < 300 && (n = log_count(logf, "submit 1-2 ep 2 in")) < want; i++) { poll1(); sleep_ms(10); }
+    return n;
+}
+static void pipe_queue(int slot, uint64_t buf, uint64_t *td)
+{
+    for (int k = 0; k < PIPE_N; k++)
+        td[k] = ring_put(&trr[slot][5], buf + 0x400ull * (unsigned)k, PIPE_LEN, 1u << 10 | 1u << 5 | 1u << 2);
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+}
+/* Bulk OUT of n bytes, not waited for: its TRB (its event comes among
+ * the IN TDs' events; pipe_ev() sets it aside). */
+static uint64_t pipe_out_td;
+static int pipe_out_cc;
+static void pipe_out(int slot, const uint8_t *d, uint32_t n)
+{
+    gpa_write(BUF + 0x2000, d, n);
+    pipe_out_td = trr[slot][2].base + 16ull * (unsigned)trr[slot][2].idx;
+    if (trr[slot][2].idx == 15) pipe_out_td = trr[slot][2].base;   /* ring_put() links back first */
+    pipe_out_cc = -1;
+    xfer(slot, 2, BUF + 0x2000, n, 0, NULL);
+}
+/* The next transfer event that is not the bulk OUT's. */
+static int pipe_ev(Ev *e, int ms)
+{
+    for (int i = 0; i < 4; i++) {
+        if (!wait_ev(32, e, ms)) return 0;
+        if (e->param != pipe_out_td) return 1;
+        pipe_out_cc = ev_cc(e);
+    }
+    return 0;
+}
+/* The events of the IN TDs td[from..PIPE_N-1], in order, each its own
+ * PIPE_LEN bytes of d. */
+static void pipe_expect(int from, const uint64_t *td, uint64_t buf, const uint8_t *d, const char *what)
+{
+    for (int k = from; k < PIPE_N; k++) {
+        Ev e;
+        int ok = pipe_ev(&e, 3000);
+        CHECK(ok && e.param == td[k] && ev_cc(&e) == 1 && (e.status & 0xFFFFFF) == 0,
+              "pipeline (%s): TD %d completes in ring order (event at %llx cc %d, TD %llx)", what, k,
+              ok ? (unsigned long long)e.param : 0ull, ok ? ev_cc(&e) : -1, (unsigned long long)td[k]);
+        uint8_t back[PIPE_LEN];
+        gpa_read(buf + 0x400ull * (unsigned)k, back, PIPE_LEN);
+        CHECK(!memcmp(back, d + (size_t)(k - from) * PIPE_LEN, PIPE_LEN), "pipeline (%s): TD %d has its own data", what, k);
+    }
+    Ev e;
+    for (int i = 0; i < 200 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    CHECK(pipe_out_cc == 1, "pipeline (%s): the bulk OUT completed (cc %d)", what, pipe_out_cc);
+}
+static void pipeline_test(int slot, const char *logf)
+{
+    const uint64_t pb = BUF + 0x8000;
+    uint8_t pat[PIPE_N * PIPE_LEN];
+    uint64_t td[PIPE_N];
+    Ev e;
+    for (size_t i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)(i * 7 + 3);
+    /* 1: three TDs in flight at once, completed in order */
+    int c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    int n = pipe_wait_submits(logf, c0 + PIPE_N);
+    CHECK(n == c0 + PIPE_N, "pipeline: all %d queued bulk IN TDs reached the server before any completed (%d)", PIPE_N, n - c0);
+    pipe_out(slot, pat, sizeof pat);
+    pipe_expect(0, td, pb, pat, "in flight together");
+    uint32_t c2 = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 2);
+    uint64_t after = trr[slot][5].base + 16ull * (unsigned)trr[slot][5].idx;
+    CHECK((c2 & ~0xFu) == (uint32_t)after, "pipeline: the dequeue pointer is past the three TDs (%x, %llx)", c2, (unsigned long long)after);
+    /* 2: the oldest stalls while the two after it have their answers: a
+     * Stall event for it, the endpoint halted, nothing from the others */
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    n = pipe_wait_submits(logf, c0 + PIPE_N);
+    CHECK(n == c0 + PIPE_N, "pipeline (stall): %d TDs at the server (%d)", PIPE_N, n - c0);
+    CHECK(ctl(slot, 0x40, 4, 0, 0, 0, NULL) == 1, "pipeline: the loopback's next bulk IN is to stall");
+    pipe_out(slot, pat, 2 * PIPE_LEN);             /* the stall, then two answers with data */
+    int ok = pipe_ev(&e, 3000);
+    CHECK(ok && e.param == td[0] && ev_cc(&e) == 6, "pipeline: Stall event on the oldest TD (cc %d)", ok ? ev_cc(&e) : -1);
+    uint32_t c0d = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 0);
+    c2 = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 2);
+    CHECK((c0d & 7) == 2 && (c2 & ~0xFu) == (uint32_t)td[1], "pipeline: halted, dequeue past the stalled TD only (state %u, %x)",
+          c0d & 7, c2);
+    int extra = 0;
+    for (int i = 0; i < 4 && next_ev(&e, 300); i++) {
+        if (ev_type(&e) == 32 && e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+        else extra++;
+    }
+    CHECK(!extra && pipe_out_cc == 1, "pipeline: no event for the TDs behind the stalled one (%d), the OUT done (cc %d)",
+          extra, pipe_out_cc);
+    /* the driver resets the endpoint and points it at the next TD: both run again */
+    CHECK(cmd(14, 0, slot, 5, &e) == 1, "pipeline: Reset Endpoint");
+    uint8_t t1[16];
+    gpa_read(td[1], t1, 16);
+    CHECK(cmd(16, td[1] | (t1[12] & 1u), slot, 5, &e) == 1, "pipeline: Set TR Dequeue Pointer to the next TD");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    n = pipe_wait_submits(logf, c0 + PIPE_N - 1);
+    CHECK(n == c0 + PIPE_N - 1, "pipeline: the two TDs behind it were sent again (%d)", n - c0);
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }   /* the old answers' unlinks settle */
+    pipe_out(slot, pat + PIPE_LEN, 2 * PIPE_LEN);
+    pipe_expect(1, td, pb, pat + PIPE_LEN, "after the stall");
+    /* 3: Stop Endpoint with three in flight: Stopped at the oldest, every one unlinked */
+    int u0 = log_count(logf, "pending");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    n = pipe_wait_submits(logf, c0 + PIPE_N);
+    ring_put(&cmdr, 0, 0, 15u << 10 | (uint32_t)slot << 24 | 5u << 16);
+    wr(XHCI_DB, 0);
+    int stopped = 0, done = 0, others = 0;
+    for (int i = 0; i < 8 && !done; i++) {
+        if (!next_ev(&e, 3000)) break;
+        if (ev_type(&e) == 32 && ev_cc(&e) == 26 && e.param == td[0]) stopped = 1;
+        else if (ev_type(&e) == 32) others++;
+        if (ev_type(&e) == 33) done = ev_cc(&e);
+    }
+    CHECK(stopped && done == 1 && !others, "pipeline: Stop Endpoint: Stopped at the oldest TD (%d), done (%d), no other event (%d)",
+          stopped, done, others);
+    c2 = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 2);
+    CHECK((c2 & ~0xFu) == (uint32_t)td[0], "pipeline: the dequeue pointer stays at the oldest stopped TD");
+    int u = 0;
+    for (int i = 0; i < 300 && (u = log_count(logf, "pending") - u0) < PIPE_N; i++) { poll1(); sleep_ms(10); }
+    CHECK(u == PIPE_N, "pipeline: all %d pending URBs unlinked at the server (%d)", PIPE_N, u);
+}
+
 static void storage_test(int port, const char *name)
 {
     int slot = bring_up(port, port >= 4 ? 512 : 64);
@@ -331,6 +473,7 @@ static void loopback_test(const char *logf)
     cc = xfer(slot, 5, BUF + 0x4000, 3000, 3000, &got);
     gpa_read(BUF + 0x4000, back, sizeof back);
     CHECK(cc == 1 && got == 3000 && !memcmp(back, pat, sizeof pat), "loopback: bulk IN echoes it (cc %d, %u)", cc, got);
+    pipeline_test(slot, logf);
     /* an interrupt IN that never completes, then Stop Endpoint: Stopped event, unlink */
     uint64_t td = trr[slot][7].base + 16ull * (unsigned)trr[slot][7].idx;
     xfer(slot, 7, BUF + 0x6000, 8, 0, NULL);

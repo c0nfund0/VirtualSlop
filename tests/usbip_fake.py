@@ -14,7 +14,8 @@ Devices (bus IDs):
   2-1  the same disk at SuperSpeed (BOS and endpoint companion descriptors)
   1-2  loopback, high speed, vendor class: bulk OUT 01h -> bulk IN 82h echo,
        interrupt IN 83h that never completes (for unlinks), vendor request
-       01h IN answers "vslop", vendor request 02h stalls
+       01h IN answers "vslop", vendor request 02h stalls, vendor request
+       04h makes the next bulk IN that has data stall
   3-1, 3-2  UVC cameras, high speed, shaped like a two-camera UVC scanner:
        MJPEG only, 640x480 / 1280x720 / 1280x1024 at 10 fps, a camera
        terminal (auto exposure mode, exposure time absolute 1..60), a
@@ -262,6 +263,7 @@ class Loopback(Dev):
     def __init__(self):
         super().__init__("1-2", 3, 0x1209, 0x0002, [(0xFF, 0, 0)])
         self.fifo = bytearray()
+        self.stall_in = False
         self.strings[1] = "USB/IP fake loopback"
 
     def config_desc(self):
@@ -277,6 +279,9 @@ class Loopback(Dev):
         if rt == 0x40 and req == 3:                     # vendor OUT: store the data stage
             self.fifo += data
             return 0, b""
+        if rt == 0x40 and req == 4:                     # vendor: the next bulk IN that has data stalls
+            self.stall_in = True
+            return 0, b""
         return -32, b""
 
     def bulk_out(self, ep, data):
@@ -286,6 +291,9 @@ class Loopback(Dev):
     def bulk_in(self, ep, n):
         if ep == 3 or not self.fifo:
             return None                                 # interrupt IN never answers; bulk IN waits for data
+        if self.stall_in:
+            self.stall_in = False
+            return -32, b""
         d, self.fifo = bytes(self.fifo[:n]), self.fifo[n:]
         return 0, d
 

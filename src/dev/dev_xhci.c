@@ -26,6 +26,7 @@ static volatile atom_t xhci_input_waiting;
 static void xa_cancel(int slot, int dci, int stopped);
 static void xa_cancel_slot(int slot);
 static void xa_cancel_dev(const UsbDev *d);
+static int xiso_is(int slot, int dci);
 
 /* ---- guest memory (DMA): only while the guest lets the device master the bus */
 static uint8_t *xhci_ptr(uint64_t a, uint64_t n)
@@ -583,27 +584,43 @@ static void xhci_int_in(int slot, int dci)
 /* ---- asynchronous devices (usb_pass.h, docs/USB_PASSTHROUGH.md)
  * A TD for a host device becomes one UsbXfer, handed to the device's
  * submit() and completed in xhci_poll() when the device says it is done.
- * One TD in flight per endpoint: the ring's dequeue pointer stays at its
- * first TRB until it completes, so Stop Endpoint can leave it there and a
- * halted endpoint runs nothing queued behind it. Budget: XHCI_ASYNC TDs in
- * flight, each at most XHCI_ASYNC_BYTES of data and XHCI_ATD_MAX TRBs (a
- * 1 MB bulk TD in 4 KB pages has 256). All of it on the vCPU thread, under
- * the device lock; the buffers belong to the device from submit() until
- * x.done. */
-#define XHCI_ASYNC       16
+ * The ring's dequeue pointer stays at the first TRB of the oldest TD in
+ * flight until that one completes, so Stop Endpoint can leave it there.
+ * Control, interrupt and bulk OUT endpoints have one TD in flight. Bulk
+ * IN endpoints have up to XHCI_PIPE (docs/USB_PASSTHROUGH.md "Bulk IN
+ * pipelining"): the TDs the guest queued go to the device one after the
+ * other without waiting for each other's round trip (a webcam streaming
+ * over bulk loses data while no read is pending at the real device), and
+ * complete into the guest strictly in ring order. When the oldest ends in
+ * an error the endpoint halts and every later TD in flight is cancelled,
+ * its result thrown away (the guest's driver resets the endpoint and its
+ * TDs run again from the ring), so a halted endpoint still runs nothing
+ * queued behind the failed TD. Budget: XHCI_ASYNC TDs in flight, each at
+ * most XHCI_ASYNC_BYTES of data and XHCI_ATD_MAX TRBs (a 1 MB bulk TD in
+ * 4 KB pages has 256), at most XHCI_ASYNC_TOTAL bytes of buffers in all
+ * (a TD that would pass it waits for others to complete). All of it on
+ * the vCPU thread, under the device lock; the buffers belong to the
+ * device from submit() until x.done. */
+#define XHCI_ASYNC       32
+#define XHCI_PIPE        8
 #define XHCI_ATD_MAX     512
 #define XHCI_ASYNC_BYTES (4u << 20)
-typedef struct {
+#define XHCI_ASYNC_TOTAL (64u << 20)
+#define XA_WAIT          (-1)              /* xa_build(): over XHCI_ASYNC_TOTAL now, try again later */
+typedef struct XhciAsync {
     UsbXfer x;
     UsbDev *dev;
     int busy;                      /* handed to dev, not yet collected */
     int dropped;                   /* cancelled: the result is thrown away */
     int slot, dci, n, st;          /* st: control, the Status TRB's index */
+    uint32_t bytes;                /* x.buf's size, counted in xa_bytes */
     XhciRing next;                 /* the ring position after the TD */
+    struct XhciAsync *later;       /* the next TD in flight on the same endpoint (ring order) */
     TdTrb td[XHCI_ATD_MAX];
 } XhciAsync;
 static XhciAsync xa[XHCI_ASYNC];
-static XhciAsync *xa_ep[XHCI_SLOTS + 1][32];   /* the TD in flight on each endpoint */
+static XhciAsync *xa_ep[XHCI_SLOTS + 1][32];   /* the oldest TD in flight on each endpoint; ->later the rest */
+static uint64_t xa_bytes;                      /* transfer buffers allocated now (<= XHCI_ASYNC_TOTAL) */
 /* Isochronous IN endpoints of host devices (docs/USB_PASSTHROUGH.md
  * "Isochronous IN"): the device streams from the first doorbell until the
  * endpoint stops; each Isoch TD takes the next packet the device queued,
@@ -627,13 +644,31 @@ void xhci_async_done(void) { ATOM_XCHG(&xa_waiting, 1); kick(); }
 static void xa_free(XhciAsync *a)
 {
     free(a->x.buf);
+    xa_bytes -= a->bytes <= xa_bytes ? a->bytes : xa_bytes;
     memset(&a->x, 0, sizeof a->x);
     a->busy = a->dropped = 0;
+    a->bytes = 0;
+    a->later = NULL;
     a->dev = NULL;
 }
 
-/* The TD in flight on (slot, dci) is no longer wanted; with `stopped` (Stop
- * Endpoint) its first TRB gets a Stopped event, as the specification asks. */
+/* TD a and every one after it in its endpoint's list (already taken off
+ * the list) are no longer wanted; each still completes (done) at the
+ * device before xa_collect() frees its entry. */
+static void xa_drop_after(XhciAsync *a)
+{
+    while (a) {
+        XhciAsync *n = a->later;
+        a->later = NULL;
+        a->dropped = 1;
+        if (a->dev && a->dev->cancel) a->dev->cancel(a->dev, &a->x);
+        a = n;
+    }
+}
+
+/* The TDs in flight on (slot, dci) are no longer wanted; with `stopped`
+ * (Stop Endpoint) the oldest one's first TRB gets a Stopped event, as the
+ * specification asks (the dequeue pointer stays there). */
 static void xa_cancel(int slot, int dci, int stopped)
 {
     if (slot < 1 || slot > XHCI_SLOTS || dci < 1 || dci > 31) return;
@@ -641,9 +676,8 @@ static void xa_cancel(int slot, int dci, int stopped)
     XhciAsync *a = xa_ep[slot][dci];
     if (!a) return;
     xa_ep[slot][dci] = NULL;
-    a->dropped = 1;
     if (stopped) xhci_xfer_event(a->td[0].at, CC_STOPPED, trb_len(&a->td[0].t), slot, dci, 0);
-    if (a->dev && a->dev->cancel) a->dev->cancel(a->dev, &a->x);
+    xa_drop_after(a);
 }
 static void xa_cancel_slot(int slot) { for (int dci = 1; dci < 32; dci++) xa_cancel(slot, dci, 0); }
 static void xa_cancel_dev(const UsbDev *d)
@@ -704,8 +738,11 @@ static int xa_build(XhciAsync *a)
                  (unsigned long long)len, XHCI_ASYNC_BYTES);
         return CC_TRB_ERROR;
     }
+    if (len > XHCI_ASYNC_TOTAL - (xa_bytes < XHCI_ASYNC_TOTAL ? xa_bytes : XHCI_ASYNC_TOTAL)) return XA_WAIT;
     x->len = (uint32_t)len;
     if (len && !(x->buf = (uint8_t *)calloc(1, (size_t)len))) return CC_TX_ERROR;
+    a->bytes = (uint32_t)len;
+    xa_bytes += len;
     if (!x->in && len) td_out_copy(a->td, from, to, x->buf, x->len);
     return CC_SUCCESS;
 }
@@ -740,22 +777,37 @@ static void xa_finish(XhciAsync *a, int cc, uint32_t actual)
     ep_sync(slot, dci);
 }
 
-/* Start TDs on (slot, dci) while the endpoint runs and nothing is in
- * flight there. */
+/* Bulk IN: several TDs in flight (XHCI_PIPE); every other kind one. */
+static int xa_pipelined(int slot, int dci)
+{
+    uint64_t out = xhci_devctx(slot);
+    return out && dci > 1 && (dci & 1) && ((ctx_rd(out, dci, 1) >> 3) & 7) == 6;
+}
+
+/* Start TDs on (slot, dci) while the endpoint runs and it has room: none
+ * in flight, or fewer than XHCI_PIPE on a bulk IN endpoint. A TD after
+ * others completes only in ring order, so one that cannot start (no
+ * entry, over a budget, refused, malformed) is left on the ring until it
+ * is the oldest; only then does it fail at once. */
 static void xa_start(int slot, int dci)
 {
     Xhci *x = &xhci;
     for (int guard = 0; guard < 64; guard++) {
         UsbDev *d = x->slot_dev[slot];
-        if (!d || !d->submit || xa_ep[slot][dci] || ep_state(slot, dci) != 1) return;
+        if (!d || !d->submit || ep_state(slot, dci) != 1) return;
+        XhciAsync *head = xa_ep[slot][dci], *tail = head;
+        int depth = head ? 1 : 0;
+        while (tail && tail->later) { tail = tail->later; depth++; }
+        if (head && (depth >= XHCI_PIPE || !xa_pipelined(slot, dci))) return;
         XhciAsync *a = NULL;
         for (int i = 0; i < XHCI_ASYNC && !a; i++) if (!xa[i].busy) a = &xa[i];
         if (!a) { xa_starved = 1; return; }
-        XhciRing p = x->ep[slot][dci];
+        XhciRing p = tail ? tail->next : x->ep[slot][dci];
         int n = td_gather(&p, a->td, XHCI_ATD_MAX, dci == 1);
         if (!n) return;                            /* not all of it there yet */
-        a->slot = slot; a->dci = dci; a->dev = d; a->dropped = 0;
+        a->slot = slot; a->dci = dci; a->dev = d; a->dropped = 0; a->later = NULL;
         if (n < 0) {                               /* longer than we take: halt with a TRB Error */
+            if (head) return;                      /* once it is the oldest */
             log_once(LOG_WARN, "xHCI: a TD of more than %d TRBs for a host USB device: endpoint halted", XHCI_ATD_MAX);
             xhci_xfer_event(x->ep[slot][dci].deq, CC_TRB_ERROR, 0, slot, dci, 0);
             ep_set_state(slot, dci, 2);
@@ -765,15 +817,44 @@ static void xa_start(int slot, int dci)
         a->n = n; a->next = p;
         memset(&a->x, 0, sizeof a->x);
         int cc = xa_build(a);
+        if (cc == XA_WAIT) { xa_starved = 1; return; }   /* buffers over budget: again when one is freed */
         if (cc == CC_SUCCESS) {
             a->busy = 1;
-            xa_ep[slot][dci] = a;
-            if (d->submit(d, &a->x)) return;       /* one in flight: the next starts when it completes */
-            xa_ep[slot][dci] = NULL;
+            if (tail) tail->later = a; else xa_ep[slot][dci] = a;
+            if (d->submit(d, &a->x)) continue;     /* bulk IN: the next one may go too */
+            if (tail) tail->later = NULL; else xa_ep[slot][dci] = NULL;
             cc = CC_TX_ERROR;
+        }
+        if (head) {                                /* not the oldest: it waits on the ring */
+            xa_free(a);
+            return;
         }
         xa_finish(a, cc, 0);
         xa_free(a);
+    }
+}
+
+/* Complete the TDs at the front of (slot, dci)'s list that are done, in
+ * ring order; an error halts the endpoint and drops the rest. */
+static void xa_drain(int slot, int dci)
+{
+    Xhci *x = &xhci;
+    XhciAsync *a;
+    while ((a = xa_ep[slot][dci]) && ATOM_LOAD(&a->x.done)) {
+        xa_ep[slot][dci] = a->later;
+        a->later = NULL;
+        int cc = CC_TX_ERROR, live = x->slot_on[slot] && x->slot_dev[slot] == a->dev && ep_state(slot, dci) == 1;
+        if (live) {
+            int st = a->x.status;
+            cc = st == USB_XS_OK ? CC_SUCCESS : st == USB_XS_STALL ? CC_STALL : CC_TX_ERROR;
+            xa_finish(a, cc, a->x.actual);
+        }
+        xa_free(a);
+        if (!live || cc != CC_SUCCESS) {           /* halted or gone: nothing behind it runs */
+            XhciAsync *rest = xa_ep[slot][dci];
+            xa_ep[slot][dci] = NULL;
+            xa_drop_after(rest);
+        }
     }
 }
 
@@ -785,21 +866,16 @@ static void xa_collect(void)
         XhciAsync *a = &xa[i];
         if (!a->busy || !ATOM_LOAD(&a->x.done)) continue;
         int slot = a->slot, dci = a->dci;
-        if (!a->dropped && xa_ep[slot][dci] == a) {
-            xa_ep[slot][dci] = NULL;
-            if (x->slot_on[slot] && x->slot_dev[slot] == a->dev && ep_state(slot, dci) == 1) {
-                int st = a->x.status;
-                xa_finish(a, st == USB_XS_OK ? CC_SUCCESS : st == USB_XS_STALL ? CC_STALL : CC_TX_ERROR, a->x.actual);
-            }
-        }
-        xa_free(a);
+        if (a->dropped) xa_free(a);
+        else xa_drain(slot, dci);                  /* frees a once every TD before it is done */
         if (x->slot_on[slot]) xa_start(slot, dci);
     }
     if (xa_starved) {                              /* an entry is free again: endpoints that waited for one */
         xa_starved = 0;
         for (int s = 1; s <= XHCI_SLOTS; s++)
             if (x->slot_on[s] && x->slot_dev[s] && x->slot_dev[s]->submit)
-                for (int dci = 1; dci < 32; dci++) if (!xa_ep[s][dci] && ep_state(s, dci) == 1) xa_start(s, dci);
+                for (int dci = 1; dci < 32; dci++)
+                    if (ep_state(s, dci) == 1 && !(x->slot_dev[s]->iso_take && xiso_is(s, dci))) xa_start(s, dci);
     }
 }
 
