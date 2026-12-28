@@ -40,10 +40,27 @@
  *  - a request without a 16-byte header or a status byte marks the device
  *    DEVICE_NEEDS_RESET;
  *  - per kick at most VBLK_KICK_BYTES of data (at least one request) under
- *    the device lock; the rest waits for the next machine_poll() (SEC-006);
+ *    the device lock; the rest waits for the next machine_poll() (SEC-006),
+ *    or on the worker for its next pass (the lock let go in between);
  *  - memory: one VBLK_BOUNCE buffer, used only when a guest buffer is not
  *    whole sectors; otherwise data moves straight between the image and
  *    guest memory.
+ * Who runs requests (0.7, docs/DISK_LOCKING.md): each device has a worker
+ * thread. A notify (the guest's register write on a vCPU, or the doorbell
+ * thread) only wakes it, so the vCPU goes straight back to the guest. The
+ * worker takes the device lock, pops a request and checks it, resolves its
+ * guest ranges and asks disk_io_may(); then lets go of the lock for the
+ * host I/O itself (disk_io_*(): reads, writes, flushes, VDI block
+ * allocation, discard, write zeroes), takes it back and answers through
+ * the used ring and the queue's interrupt as before. One request at a
+ * time, in queue order, so a FLUSH runs only after every write answered
+ * before it is in the image. A request whose buffers are not whole sectors
+ * (the bounce buffer) still runs under the lock. A device reset while the
+ * worker has let go drops the request (gen) and waits for its transfer
+ * into guest memory (dma); snapshots wait for the worker to be idle
+ * (vblk_quiesce(), the vCPUs parked). Without a thread (host_thread()
+ * failed, the tests' stub platforms, VSLOP_DEBUG=diskinline) every request
+ * runs inside the notify under the lock, as before.
  * Snapshots: the transport (section VBK0) between requests; refused while
  * a request is held or work is left for the next poll.
  */
@@ -64,6 +81,7 @@
 #define VBLK_DISCARD_SEG 64u                    /* max_discard_seg, max_write_zeroes_seg */
 #define VBLK_DISCARD_MAX (1u << 22)             /* sectors per discard range (2 GB) */
 #define VBLK_WZ_MAX      (1u << 16)             /* sectors per write-zeroes range (32 MB) */
+#define VBLK_WK_IRQ_EVERY 8                     /* the worker interrupts the guest at least every 8 answers */
 
 #define VBLK_F_SIZE_MAX     (1ull << 1)
 #define VBLK_F_SEG_MAX      (1ull << 2)
@@ -89,10 +107,18 @@ struct vb_state {
     Disk *disk;                        /* &hd while the device exists */
     VioChain ch;                       /* the request being run (kept while held) */
     VioSeg rng[1024];                  /* its data ranges in guest memory */
+    uint8_t *rp[1024];                 /* the same as host pointers (resolved under the lock) */
     uint8_t *bounce;                   /* VBLK_BOUNCE bytes, made at the first need */
     int held;                          /* ch is a write the host refused: run again by the retry */
     int more;                          /* requests left for the next poll (the kick's budget ran out) */
     uint64_t reqs, notifies, bounced;
+    /* the worker (above); all under the device lock except the atomics */
+    void *wk_evt;                      /* its wake-up; NULL = no worker: requests run inline */
+    atom_t wk_kick;                    /* the queue has news for it */
+    atom_t gen;                        /* +1 at each reset and snapshot load */
+    atom_t dma;                        /* the worker is in a request's host I/O without the lock */
+    int wk_run;                        /* the worker is in a pass (it may have let go of the lock) */
+    uint64_t wk_passes, wk_unlocked;   /* passes, requests whose I/O ran without the lock */
 };
 extern struct vb_state vb;
 
@@ -114,6 +140,7 @@ int vblk_option(int argc, char **argv, int *i);
     "  -virtio-blk-empty  an empty read-only virtio-blk disk beside an AHCI/IDE hard\n" \
     "            disk, so Windows sets up viostor before -hd-bus virtio (README)\n"
 int vblk_busy(const char **why);       /* a snapshot must wait */
+int vblk_quiesce(void);                /* no lock, vCPUs parked: wait until the workers are idle; 0 = not in time */
 void vblk_poll(void);
 void virtio_blk_register(void);
 void snap_save_vblk(SnapBuf *out);
