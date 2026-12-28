@@ -23,6 +23,8 @@
 #include "bios/bios_disk.h"
 #include "dev/dev_pci.h"
 #include "dev/dev_hda.h"
+#include "dev/vmbus.h"
+#include "dev/dev_gpupv.h"
 #include "dev/dev_ata.h"
 #include "dev/dev_ahci.h"
 #include "dev/dev_pm.h"
@@ -122,6 +124,7 @@ static const MachDev machine_devs[] = {
     { "nvme",         nvme_register,         NULL,          nvme_poll,     NULL },   /* -hd-bus nvme: -hda on NVMe at 00:10.0 */
     { "virtio-rng",   virtio_rng_register,   NULL,          vrng_poll,     NULL },   /* -rng (on by default): entropy at 00:18.0 */
     { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
+    { "gpu-pv",       gpupv_register,        vmbus_reset,   vmbus_poll,    NULL },   /* VSLOP_DEBUG=gpup: VMBus + GPU-PV logging (WHP) */
     { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
     { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */
     { "doorbells",    NULL,                  NULL,          doorbell_poll, NULL },   /* after a snapshot load (doorbell.h) */

@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * dev_gpupv.h - the GPU-PV device, phase 1 (docs/GPUP_PLAN.md): the two
+ * VMBus channels a Windows guest's GPU paravirtualization driver looks for
+ * (the global DXGK channel and one virtual GPU's channel, class GUIDs from
+ * Linux's hyperv.h), on the bus of dev/vmbus.h. Off unless VSLOP_DEBUG
+ * names "gpup".
+ *
+ * Implemented: every packet the guest sends is logged - channel, length,
+ * transaction id, flags, the DXGK extension header (command offset, vGPU
+ * LUID) when present, the command header (command id, process, channel
+ * type, async flag, command type by name from dxgvmbus.h) and the first
+ * bytes after it in hex; SETIOSPACEREGION's range is decoded. Requests that
+ * ask for a completion get the minimum answer: SETIOSPACEREGION success,
+ * commands that return a handle first a null handle, the rest
+ * STATUS_NOT_SUPPORTED.
+ *
+ * Not implemented: everything a GPU does. No D3DKMT call, no host GPU,
+ * no IoSpace mapping, no host -> guest commands, no PCI device 1414:008E
+ * (unknown U1), no snapshot (the bus refuses them while on).
+ */
+#ifndef VSLOP_DEV_DEV_GPUPV_H
+#define VSLOP_DEV_DEV_GPUPV_H
+#include "core/base.h"
+
+void gpupv_register(void);   /* machine_devs[]: the channels, when VSLOP_DEBUG names gpup */
+void gpupv_attach(void);     /* the channels, unconditionally (tests, fuzz target) */
+/* Tests: packets seen on the global (0) or vGPU (1) channel, and how many
+ * completions were sent back. */
+uint64_t gpupv_count(int vgpu);
+uint64_t gpupv_replies(int vgpu);
+
+#endif /* VSLOP_DEV_DEV_GPUPV_H */

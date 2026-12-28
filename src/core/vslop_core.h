@@ -55,6 +55,8 @@
 #include "dev/dev_virtio_blk.h"
 #include "dev/dev_nvme.h"
 #include "dev/dev_hda.h"
+#include "dev/vmbus.h"
+#include "dev/dev_gpupv.h"
 #include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
 #include "core/vslop_snap_dev.h"

@@ -8,6 +8,7 @@
 #include "bios/bios_disk.h"
 #include "dev/dev_pci.h"
 #include "dev/dev_hda.h"
+#include "dev/vmbus.h"   /* the refusal while GPU-PV logging is on */
 #include "dev/dev_ata.h"
 #include "dev/dev_ahci.h"
 #include "dev/dev_pm.h"
@@ -96,6 +97,9 @@ int snap_dev_lasting(void)
                          "detach them first (usb detach BUSID)", usb_pass_attached());
     char why[400];
     if (!vgpu_snap_ok(why, sizeof why)) return snap_fail("%s", why);
+    if (vmbus_on())
+        return snap_fail("GPU-PV logging (VSLOP_DEBUG=gpup) is on: the VMBus state cannot be saved yet; "
+                         "start the VM without it to take snapshots");
     return 1;
 }
 
