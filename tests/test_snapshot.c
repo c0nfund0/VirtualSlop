@@ -1111,7 +1111,7 @@ static void test_vgpu_roundtrip(void)
     r->back[0] = (VgpuSeg){ 0x10000, 0, 256 }; r->back[1] = (VgpuSeg){ 0x20000, 256, 256 };
     r->nback = 2; r->back_len = 512;
     vgpu.mem_used = 16 * 8 * 4 + 2 * sizeof(VgpuSeg);
-    vgpu.so_res = 42; vgpu.so_w = 16; vgpu.so_h = 8;
+    vgpu.so[0].res = 42; vgpu.so[0].w = 16; vgpu.so[0].h = 8;
     vgpu.cur_on = 1; vgpu.cur_px[3] = 0xFF112233; vgpu.cur_x = 100; vgpu.cur_y = -5;
     vgpu.v.status = 0x0F; vgpu.v.q[0].desc = 0x30000; vgpu.v.q[0].last_avail = 9;
     SnapBuf b;
@@ -1126,7 +1126,7 @@ static void test_vgpu_roundtrip(void)
     for (int i = 0; px_ok && i < 16 * 8 * 4; i++) px_ok = r->px[i] == (uint8_t)(i * 3);
     CHECK(r->id == 42 && r->w == 16 && r->h == 8 && px_ok, "resource and its pixels restored");
     CHECK(r->nback == 2 && r->back && r->back[1].addr == 0x20000 && r->back[1].start == 256 && r->back_len == 512, "backing restored");
-    CHECK(vgpu.so_res == 42 && vgpu.cur_on && vgpu.cur_px[3] == 0xFF112233 && vgpu.cur_x == 100 && vgpu.cur_y == -5, "scanout and cursor restored");
+    CHECK(vgpu.so[0].res == 42 && vgpu.cur_on && vgpu.cur_px[3] == 0xFF112233 && vgpu.cur_x == 100 && vgpu.cur_y == -5, "scanout and cursor restored");
     CHECK(vgpu.v.status == 0x0F && vgpu.v.q[0].desc == 0x30000 && vgpu.v.q[0].last_avail == 9, "virtio transport restored");
     CHECK(vgpu.mem_used == 16 * 8 * 4 + 2 * sizeof(VgpuSeg), "memory accounted: %llu", (unsigned long long)vgpu.mem_used);
     /* a backing that points outside guest RAM: refused, nothing changed */

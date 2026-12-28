@@ -739,7 +739,7 @@ static void test_resize(void)
     int keep = g_vga_virtio;
     g_vga_virtio = 1;
     const char *r = cmd("resize 1601 901");
-    CHECK(starts(r, "OK resize 1600x900") && vgpu.disp_w == 1600 && vgpu.disp_h == 900, "resize: %s", r);
+    CHECK(starts(r, "OK resize 1600x900") && vgpu.so[0].disp_w == 1600 && vgpu.so[0].disp_h == 900, "resize: %s", r);
     r = cmd("resize 1600 900");
     CHECK(starts(r, "OK resize 1600x900 unchanged"), "same again: %s", r);
     r = cmd("resize 10 9999");
@@ -748,7 +748,7 @@ static void test_resize(void)
                                        "resize 800 x", "resize 70000 600", "resize 99999999999999999999999 1" };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         r = cmd(bad[i]);
-        CHECK(starts(r, "ERR resize") && vgpu.disp_w == 640, "%s: %s", bad[i], r);
+        CHECK(starts(r, "ERR resize") && vgpu.so[0].disp_w == 640, "%s: %s", bad[i], r);
     }
     g_vga_virtio = 0;
     r = cmd("resize 800 600");
