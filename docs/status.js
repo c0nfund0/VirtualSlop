@@ -19,8 +19,8 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-27",
-  release: "0.6.4",
+  lastUpdated: "2026-12-28",
+  release: "0.6.5",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
   statuses: {
@@ -37,6 +37,7 @@ window.VSLOP_STATUS = {
       { name: "UEFI, ACPI, SMBIOS", detail: "OVMF firmware (bundled with the release since 0.4.1), each VM with its own variable store", since: "0.1", win: "yes", linux: "yes" },
       { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", since: "0.1", win: "yes", linux: "yes" },
       { name: "TPM 2.0", detail: "libtpms with the physical presence interface (`-tpm`)", since: "0.1", win: "yes", linux: "yes" },
+      { name: "TPM state encrypted for the user", detail: "`-tpm-protect user`: the TPM's state file encrypted with DPAPI for the Windows user and tied to the VM, so a copied VM folder does not give away BitLocker's or Windows Hello's keys; off by default", since: "0.6.5", win: "yes", linux: "no" },
       { name: "Several CPUs", detail: "`-smp N`, local and I/O APIC", since: "0.1", win: "yes", linux: "yes" },
       { name: "Guest CPU priority and CPU limit", detail: "the guest CPUs' threads at time-critical priority when the host has cores to spare, so the host's programs do not stall the guest (`-priority`); `-cpu-limit` caps a background VM", since: "0.6.4", win: "yes", linux: "no" },
       { name: "Nested virtualization", detail: "`-nested`: KVM (or vslop) inside a Linux guest, on Intel VT-x and AMD-V", since: "0.1", win: "yes", linux: "yes" },
@@ -74,6 +75,7 @@ window.VSLOP_STATUS = {
     ]},
     { group: "Snapshots", items: [
       { name: "Live snapshots", detail: "the running machine and its disks together, also with shared folders in use", since: "0.3", win: "yes", linux: "yes" },
+      { name: "Snapshots with Hyper-V or nested virtualization", detail: "live snapshots with `-hyperv` on and while the guest runs its own hypervisor (KVM, WSL2, Hyper-V); the guest's clock and the TPM's state go back with the machine", since: "0.6.5", win: "yes", linux: "yes" },
       { name: "3D snapshots", detail: "live snapshots while the guest uses `-gpu3d`: its GL state and 3D textures are saved and made again on load", since: "0.6", win: "yes", linux: "yes" },
       { name: "Disk snapshots", detail: "take, restore and delete (`vslop -snapshot`, `vslop snapshot`, the manager's Snapshots window); take and restore also while the VM runs, delete with it powered off", since: "0.2", win: "yes", linux: "yes" },
       { name: "Save state", detail: "`vslop stop NAME --save`: the next start continues where it stopped", since: "0.4", win: "yes", linux: "yes" }
@@ -111,12 +113,6 @@ window.VSLOP_STATUS = {
 
   /* ---- the roadmap, from docs/ROADMAP_1.0.md ---- */
   roadmap: [
-    { version: "0.6.5", title: "Snapshots on Windows, faster UEFI start", items: [
-      "Snapshots of Windows guests that keep the clock (TSC) and the TPM's state, also with Hyper-V enlightenments on (`-hyperv`) and while the guest runs its own hypervisor",
-      "The TPM's state encrypted for the Windows user (DPAPI), optional",
-      "The UEFI variable store read as memory, so the firmware no longer stops for each read (on Linux/KVM its start went from 3.3 s to 0.8 s)",
-      "Disk and TPM fixes: AHCI flushes no longer hold the guest, TPM state writes no longer stall a Windows login"
-    ]},
     { version: "0.7.0", title: "Imports and snapshots everywhere", items: [
       "Import OVA/OVF appliances",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",

@@ -367,7 +367,7 @@ the guest CPUs' cores to the host's other normal-priority threads.
   lost-time rows run three times and report the median and the worst, so
   one unlucky run does not decide them.
 
-## 0.6.5 - snapshots on Windows, faster UEFI start
+## 0.6.5 - snapshots on Windows, faster UEFI start (released 2026-12-28)
 
 - The UEFI variable store is mapped into the guest as read-only memory
   while the flash chip is in read-array mode (QEMU's "ROMD" mode), so

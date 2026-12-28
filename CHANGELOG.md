@@ -15,6 +15,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-28
+
 ### Added
 - `-tpm-protect user` (Windows; vm.cfg `tpm-protect`, vslop-manager
   Settings > Security "Encrypt the TPM's state for this Windows user"):
@@ -1467,7 +1469,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.5
 [0.6.4]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.4
 [0.6.3]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.3
 [0.6.2]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.6.2
