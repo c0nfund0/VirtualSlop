@@ -56,6 +56,7 @@
 typedef struct {
     int paused, crashed, agent, kbd_fi, mouse_cap;
     int agent_files;         /* files may go to the guest (-agent-files both or to-guest): Send files */
+    int seamless, seamless_ok;   /* seamless mode on; it can start (an agent that reports its windows) */
     int snapshot;            /* snapshots can be made (control port module, not crashed for load) */
     int recording;           /* a screen recording runs (host_record.h) */
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
@@ -83,6 +84,7 @@ static struct {
     const VmwOps *ops;
     HMENU bar;
     int fullscreen;
+    int no_fullscreen;           /* seamless mode is on: full screen waits until it ends */
     LONG_PTR style;
     WINDOWPLACEMENT wp;
     DWORD fs_since;
@@ -184,6 +186,7 @@ static void vmwin_build(HMENU parent, int bar)
     m = CreatePopupMenu();
     vmw_item(m, VMC_FULLSCREEN, L"&Full screen");
     vmw_item(m, VMC_FIT, L"Fit the &window to the guest screen");
+    vmw_item(m, VMC_SEAMLESS, L"Sea&mless mode");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SCREENSHOT, L"Save a &screenshot");
     vmw_item(m, VMC_RECORD, L"Start &recording (screen and sound)");
@@ -231,6 +234,9 @@ static void vmwin_update(HMENU m)
     CheckMenuRadioItem(m, VMW_ID(VMC_KBD_US), VMW_ID(VMC_KBD_FI), VMW_ID(s.kbd_fi ? VMC_KBD_FI : VMC_KBD_US),
                        MF_BYCOMMAND);
     VMW_CK(VMC_FULLSCREEN, vmw.fullscreen);
+    VMW_EN(VMC_FULLSCREEN, !s.seamless);
+    VMW_CK(VMC_SEAMLESS, s.seamless);
+    VMW_EN(VMC_SEAMLESS, s.seamless || s.seamless_ok);
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
@@ -516,7 +522,7 @@ static void vmwin_about(HWND h)
 /* ---- full screen */
 static void vmwin_fullscreen(HWND h, int on)
 {
-    if (!on == !vmw.fullscreen) return;
+    if (!on == !vmw.fullscreen || (on && vmw.no_fullscreen)) return;
     if (on) {
         MONITORINFO mi;
         memset(&mi, 0, sizeof mi);

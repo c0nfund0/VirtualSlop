@@ -59,6 +59,7 @@ enum {
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
+    VMC_SEAMLESS,            /* View > Seamless mode (0.7; Windows hosts, docs/SEAMLESS_DESIGN.md) */
     VMC_COUNT
 };
 
@@ -170,6 +171,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { UIK_HOME, VMC_MENU,         "Home",   "Show the menu (also in full screen)" },
     { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
     { 'D',      VMC_CD_TOOLS,     "D",      "Insert the guest tools disc into the CD drive" },
+    { 'L',      VMC_SEAMLESS,     "L",      "Seamless mode on / off (the guest's windows on the host's desktop)" },
 };
 #define UI_HOSTKEY_N ((int)(sizeof ui_hostkey_keys / sizeof ui_hostkey_keys[0]))
 

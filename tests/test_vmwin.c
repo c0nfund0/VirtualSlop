@@ -29,6 +29,7 @@ int main(void)
     CHECK(hk(&k, HOST, 0, 0x11D, 1) == UI_HK_EAT, "host down eaten");
     CHECK(ui_hostkey(&k, HOST, 0, 0x11D, 1, 1) == UI_HK_EAT, "host repeat eaten");
     CHECK(hk(&k, 0, 'R', R_ID, 1) == VMC_RESET, "host+R: reset");
+    CHECK(ui_hostkey_cmd('L') == VMC_SEAMLESS, "host+L: seamless mode");
     CHECK(ui_hostkey(&k, 0, 'R', R_ID, 1, 1) == UI_HK_EAT, "host+R repeat: eaten, no second command");
     CHECK(hk(&k, HOST, 0, 0x11D, 0) == UI_HK_EAT, "host up after a chord: no release");
     CHECK(hk(&k, 0, 'R', R_ID, 0) == UI_HK_EAT, "R's key-up after the host key went up: eaten too");

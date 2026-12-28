@@ -79,6 +79,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
+#include "ui_seamless.h"    /* seamless mode's decisions (the window's part is seam_* below) */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
  * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
@@ -4793,9 +4794,98 @@ static void win_open_url(HWND h)
     vmw.msgbox(h, L"vslop could not start the web browser (the sandbox refuses new processes). The address is on "
                   L"the clipboard:\n\n" UI_PROJECT_URL, L"vslop", MB_OK | MB_ICONINFORMATION);
 }
+/* Seamless mode (docs/SEAMLESS_DESIGN.md): the window without its frame
+ * at the corner of its monitor, the guest's screen 1:1 (client = guest
+ * pixels, so the tablet maps straight), and shaped (SetWindowRgn) to the
+ * guest's windows as its agent reports them. UI thread only. */
+static struct {
+    int on, gw, gh, aw, ah;          /* the guest screen it started at; the area it may cover */
+    LONG_PTR style;
+    WINDOWPLACEMENT wp;
+    uint32_t gen;                    /* agent_win_list()'s */
+    UiSeam last;
+} seam;
+static int seam_able(void)
+{
+    int gw = 0, gh = 0;
+    if (display_size(&gw, &gh) != DISPLAY_FB) gw = gh = 0;
+    return !ui_seam_refuse(g_vser, g_vser && agent_connected(), g_vser && agent_win_able(), input_tablet_active(), gw, gh);
+}
+static void seam_set(HWND h, int on, const char *why)
+{
+    if (!on == !seam.on) return;
+    if (on) {
+        int gw = 0, gh = 0;
+        if (display_size(&gw, &gh) != DISPLAY_FB) gw = gh = 0;
+        const char *no = ui_seam_refuse(g_vser, g_vser && agent_connected(), g_vser && agent_win_able(), input_tablet_active(), gw, gh);
+        if (no) { win_note("seamless mode: %s", no); return; }
+        if (vmw.fullscreen) vmwin_fullscreen(h, 0);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof mi);
+        mi.cbSize = sizeof mi;
+        seam.wp.length = sizeof seam.wp;
+        if (!GetWindowPlacement(h, &seam.wp) || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
+        int r = agent_win_watch(1);
+        if (r != AGENT_R_OK) { win_note("seamless mode: %s", agent_result_text(r)); return; }
+        mouse_grab(h, 0);
+        vmwin_untap(h);
+        seam.style = GetWindowLongPtrW(h, GWL_STYLE);
+        seam.on = 1; seam.gw = gw; seam.gh = gh;
+        seam.aw = mi.rcMonitor.right - mi.rcMonitor.left; seam.ah = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        if (seam.aw > gw) seam.aw = gw;
+        if (seam.ah > gh) seam.ah = gh;
+        seam.last.n = -1;
+        vmw.no_fullscreen = 1;
+        SetMenu(h, NULL);
+        win_fitting++;
+        if (IsZoomed(h)) ShowWindow(h, SW_RESTORE);
+        SetWindowLongPtrW(h, GWL_STYLE, (seam.style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, seam.aw, seam.ah, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        win_fitting--;
+        win_note("seamless mode: %s+L leaves", UI_HOSTKEY_NAME);
+    } else {
+        seam.on = 0;
+        vmw.no_fullscreen = 0;
+        agent_win_watch(0);
+        SetWindowRgn(h, NULL, TRUE);
+        win_fitting++;
+        SetWindowLongPtrW(h, GWL_STYLE, seam.style);
+        SetMenu(h, vmw.always ? vmw.bar : NULL);
+        SetWindowPlacement(h, &seam.wp);
+        SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        win_fitting--;
+        if (why) win_note("seamless mode off: %s", why);
+    }
+    InvalidateRect(h, NULL, FALSE);
+}
+/* From WM_TIMER: a new window list becomes the window's region; seamless
+ * mode ends by itself when it cannot go on. */
+static void seam_tick(HWND h)
+{
+    if (!seam.on) return;
+    int gw = 0, gh = 0;
+    if (!agent_connected() || !agent_win_able()) { seam_set(h, 0, "the guest agent went away"); return; }
+    if (display_size(&gw, &gh) != DISPLAY_FB || gw != seam.gw || gh != seam.gh) { seam_set(h, 0, "the guest screen changed size"); return; }
+    if (!input_tablet_active()) { seam_set(h, 0, "the guest stopped reading its tablet"); return; }
+    AgpWinList l;
+    int r = agent_win_list(&l, &seam.gen);
+    if (!r) return;
+    UiSeam s;
+    ui_seam_fit(r > 0 ? &l : NULL, seam.aw, seam.ah, &s);
+    if (s.n == seam.last.n && s.hash == seam.last.hash) return;
+    seam.last = s;
+    if (r < 0) { SetWindowRgn(h, NULL, TRUE); return; }   /* no list (yet): the whole screen */
+    HRGN rg = CreateRectRgn(0, 0, 0, 0);
+    for (int i = 0; rg && i < s.n; i++) {
+        HRGN one = CreateRectRgn(s.r[i].x, s.r[i].y, s.r[i].x + s.r[i].w, s.r[i].y + s.r[i].h);
+        if (one) { CombineRgn(rg, rg, one, RGN_OR); DeleteObject(one); }
+    }
+    if (rg && !SetWindowRgn(h, rg, TRUE)) DeleteObject(rg);   /* on success Windows owns it */
+}
 static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again */
 {
     if (vmw.fullscreen) vmwin_fullscreen(h, 0);
+    seam_set(h, 0, NULL);
     win_user_sized = 0;
     KillTimer(h, WIN_TIMER_ASK);
     if (IsZoomed(h)) { win_fitting++; ShowWindow(h, SW_RESTORE); win_fitting--; }
@@ -4837,6 +4927,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
+    case VMC_SEAMLESS: seam_set(h, !seam.on, NULL); break;
     case VMC_SCREENSHOT: win_screenshot(h); break;
     case VMC_RECORD: win_record(h); break;
     case VMC_WEBSITE: win_open_url(h); break;
@@ -4849,6 +4940,8 @@ static void win_state(VmwState *s)
     s->crashed = vm_crashed != 0;
     s->agent = g_vser != 0;
     s->agent_files = g_vser && agent_files_to_guest();
+    s->seamless = seam.on;
+    s->seamless_ok = seam_able();
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = !win_snap_busy;
@@ -4992,6 +5085,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         win_fit(h);
         win_title(h);
         agent_tick(h);
+        seam_tick(h);
         static int n;
         if (!(n++ % 30)) {   /* about once a second: the refresh rate of the monitor the window is on */
             MONITORINFOEXW mi;
