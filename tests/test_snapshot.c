@@ -532,7 +532,7 @@ static void test_nested_refused(void)
     g_ncpu = saved_ncpu;
 }
 
-/* ---- Hyper-V enlightenments (-hyperv, format 6, 0.7) */
+/* ---- Hyper-V enlightenments (-hyperv, format 6, 0.6.5) */
 static int hv_get_calls, hv_set_calls, hv_set_before_cpus, hv_can = 1;
 static SnapHvPart hv_set_got;
 static int hv_stub_can(char *why, size_t n) { if (!hv_can) snprintf(why, n, "this host has no such call"); return hv_can; }
@@ -740,7 +740,7 @@ static void test_hyperv_snapshots(void)
     g_ncpu = saved_ncpu;
 }
 
-/* ---- nested virtualization: a hypervisor running in the guest (format 7, 0.7) */
+/* ---- nested virtualization: a hypervisor running in the guest (format 7, 0.6.5) */
 static int nest_can = 1;
 static int nest_stub_can(char *why, size_t n) { if (!nest_can) snprintf(why, n, "this host has no nested call"); return nest_can; }
 static const SnapNestOps nest_stub_ops = { nest_stub_can, NULL };

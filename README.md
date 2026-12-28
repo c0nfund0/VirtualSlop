@@ -37,7 +37,7 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own (only bridged networking uses the TAP-Windows adapter driver). It runs
 VirtualBox VM disks and snapshots as they are.
 
-It is one program with no installer: the 0.6.4 Windows zip is 13 MB, and
+It is one program with no installer: the 0.6.5 Windows zip is 13 MB, and
 `vslop.exe`, with 3D and the TPM built in, is 19 MB. It is free and open
 source (GPL-3.0-or-later) and runs on every Windows edition, Home
 included.
@@ -129,13 +129,8 @@ walks through common tasks.
 
 ## Roadmap
 
-- **0.6.5**: snapshots of Windows guests that keep the clock and the
-  TPM's state, also with Hyper-V enlightenments on and with a hypervisor
-  running in the guest; the TPM's state encrypted for the Windows user
-  (optional); the UEFI variable store read as memory, so the firmware
-  starts faster.
-- **0.7.0**: import OVA/OVF appliances, disk tests in the vslbench64
-  benchmark.
+- **0.7.0**: import and export OVA/OVF appliances, a disk's snapshots
+  combined into one image, disk tests in the vslbench64 benchmark.
 - **0.8.0**: signed programs and an installer, a guest list run
   automatically for each release candidate, a finished user guide,
   published performance figures against VirtualBox and Hyper-V.

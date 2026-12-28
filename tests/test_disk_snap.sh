@@ -188,7 +188,9 @@ rm -rf s-copy; cp -r s s-copy; find s-copy -exec touch {} +
 q $T read s-copy s/m1                             # the copied folder, new times
 chmod u+w s/disk.img; touch -d '2001-01-01' s/disk.img; chmod a-w s/disk.img
 q $T read s s/m1                                  # only the time changed: still fine
-chmod u+w s/disk.img; printf 'X' | dd of=s/disk.img bs=1 seek=4194304 conv=notrunc 2>/dev/null; touch -d '2001-01-01' s/disk.img; chmod a-w s/disk.img
+# (the disk is random bytes: write X, or Y where X is there already - 1 run in 256)
+nb=X; [ "$(dd if=s/disk.img bs=1 skip=4194304 count=1 2>/dev/null)" = X ] && nb=Y
+chmod u+w s/disk.img; printf '%s' $nb | dd of=s/disk.img bs=1 seek=4194304 conv=notrunc 2>/dev/null; touch -d '2001-01-01' s/disk.img; chmod a-w s/disk.img
 qn $T read s s/m1                                 # one byte in the middle changed
 grep -q "contents differ from the recorded hash" log || fail "no message for a changed base"
 rm -rf s-copy
