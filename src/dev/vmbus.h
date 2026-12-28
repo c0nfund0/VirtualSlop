@@ -94,7 +94,8 @@ int vmbus_wanted(void);
 void vmbus_set_ops(const VmbusOps *ops);
 int vmbus_on(void);
 /* The window the ACPI tables give the bus for its devices' MMIO (the
- * channels' mmio_mb together): above RAM and 256 GB. 0 when off. */
+ * channels' mmio_mb together and 64 MB more, in whole GB): above RAM and
+ * 256 GB. 0 when off. */
 int vmbus_mmio_window(uint64_t *base, uint64_t *size);
 
 /* The guest's hypercalls (device lock held): the HV status for RAX.

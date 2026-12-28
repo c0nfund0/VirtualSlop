@@ -737,7 +737,8 @@ int vmbus_mmio_window(uint64_t *base, uint64_t *size)
 {
     uint64_t mb = 0;
     for (int i = 0; i < vb.nch; i++) mb += vb.ch[i].dev.mmio_mb;
-    if (!vmbus_on() || !mb) return 0;
+    if (!vmbus_on() || !vb.nch) return 0;
+    mb += 64;   /* room besides the channels' own: a vPCI bus's configuration window (8 KB) and its like */
     const uint64_t gb = 1ull << 30;
     uint64_t top = RAM_HIGH_BASE + ram_high;
     uint64_t b = (top + gb - 1) & ~(gb - 1);

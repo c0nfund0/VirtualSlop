@@ -15,9 +15,14 @@
  * commands that return a handle first a null handle, the rest
  * STATUS_NOT_SUPPORTED.
  *
+ * With them, the VMBus PCI bus of dev/dev_vpci.h (phase 1b): Windows has
+ * no driver for the DXGK channels themselves (test31, U1); the render
+ * function 1414:008E on that bus names the vGPU channel in its
+ * configuration space. VSLOP_DEBUG=gpupnodirect offers only the bus.
+ *
  * Not implemented: everything a GPU does. No D3DKMT call, no host GPU,
- * no IoSpace mapping, no host -> guest commands, no PCI device 1414:008E
- * (unknown U1), no snapshot (the bus refuses them while on).
+ * no IoSpace mapping, no host -> guest commands, no snapshot (the bus
+ * refuses them while on).
  */
 #ifndef VSLOP_DEV_DEV_GPUPV_H
 #define VSLOP_DEV_DEV_GPUPV_H

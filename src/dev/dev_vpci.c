@@ -1,0 +1,384 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * dev_vpci.c - the VMBus PCI bus with the GPU-PV render function
+ * (dev_vpci.h; docs/GPUP_PLAN.md, phase 1b). Message numbers and layouts
+ * are those of Linux's drivers/pci/controller/pci-hyperv.c, the
+ * configuration offsets those of drivers/hv/dxgkrnl (facts only: those
+ * files are GPL-2.0; this code is vslop's own). Packets arrive as copies
+ * (vmbus.h): each field is read once and checked; only numbers reach the
+ * log.
+ */
+#include "dev/dev_vpci.h"
+#include "dev/vmbus.h"
+#include "dev/dev_ioapic.h"   /* g_ncpu */
+#include "core/bus.h"
+
+#define MSG_BASE        0x42490000u
+enum {
+    M_BUS_RELATIONS = 0x00, M_QUERY_BUS_RELATIONS = 0x01, M_POWER_STATE_CHANGE = 0x04,
+    M_QUERY_RESOURCE_REQUIREMENTS = 0x05, M_QUERY_RESOURCE_RESOURCES = 0x06, M_BUS_D0ENTRY = 0x07,
+    M_BUS_D0EXIT = 0x08, M_READ_BLOCK = 0x09, M_WRITE_BLOCK = 0x0A, M_EJECT = 0x0B, M_QUERY_STOP = 0x0C,
+    M_REENABLE = 0x0D, M_QUERY_STOP_FAILED = 0x0E, M_EJECTION_COMPLETE = 0x0F, M_RESOURCES_ASSIGNED = 0x10,
+    M_RESOURCES_RELEASED = 0x11, M_INVALIDATE_BLOCK = 0x12, M_QUERY_PROTOCOL_VERSION = 0x13,
+    M_CREATE_INTERRUPT = 0x14, M_DELETE_INTERRUPT = 0x15, M_RESOURCES_ASSIGNED2 = 0x16,
+    M_CREATE_INTERRUPT2 = 0x17, M_DELETE_INTERRUPT2 = 0x18, M_BUS_RELATIONS2 = 0x19,
+    M_RESOURCES_ASSIGNED3 = 0x1A, M_CREATE_INTERRUPT3 = 0x1B, M_RESET_DEVICE = 0x1C, M_COUNT = 0x1D
+};
+static const char *const M_NAMES[M_COUNT] = {
+    "BUS_RELATIONS", "QUERY_BUS_RELATIONS", "2", "3", "POWER_STATE_CHANGE", "QUERY_RESOURCE_REQUIREMENTS",
+    "QUERY_RESOURCE_RESOURCES", "BUS_D0ENTRY", "BUS_D0EXIT", "READ_BLOCK", "WRITE_BLOCK", "EJECT", "QUERY_STOP",
+    "REENABLE", "QUERY_STOP_FAILED", "EJECTION_COMPLETE", "RESOURCES_ASSIGNED", "RESOURCES_RELEASED",
+    "INVALIDATE_BLOCK", "QUERY_PROTOCOL_VERSION", "CREATE_INTERRUPT_MESSAGE", "DELETE_INTERRUPT_MESSAGE",
+    "RESOURCES_ASSIGNED2", "CREATE_INTERRUPT_MESSAGE2", "DELETE_INTERRUPT_MESSAGE2", "BUS_RELATIONS2",
+    "RESOURCES_ASSIGNED3", "CREATE_INTERRUPT_MESSAGE3", "RESET_DEVICE"
+};
+
+#define ST_SUCCESS          0x00000000u
+#define ST_INVALID_PARAM    0xC000000Du
+#define ST_NO_SUCH_DEVICE   0xC000000Eu
+#define ST_REVISION_MISMATCH 0xC0000059u
+#define ST_NOT_SUPPORTED    0xC00000BBu
+#define VER_1_1             0x10001u
+#define VER_1_3             0x10003u
+#define VER_1_4             0x10004u
+#define CFG_WINDOW          0x2000u   /* slot select page, then the configuration page */
+#define CFG_PAGE            0x1000u
+#define LOG_MAX             20000u
+#define FUNC_SLOT           0u        /* device 0, function 0 */
+
+static struct {
+    VmbusChan *ch;
+    uint32_t version;          /* negotiated; 0 before */
+    uint64_t win;              /* the configuration window while in D0, else 0 */
+    int mmio_h;                /* its MMIO handle (added once, moved) */
+    uint32_t sel;              /* the slot the guest selected */
+    uint8_t cfg[256];          /* the function's configuration space (the rest reads 0) */
+    uint32_t guest_caps;       /* written at 212; reads there give the LUID */
+    int ejecting;
+    uint64_t n, replies;
+    uint32_t logged;
+} vp = { .mmio_h = -1 };
+
+static int show(void)
+{
+    if (vp.logged < LOG_MAX) { vp.logged++; return 1; }
+    if (vp.logged == LOG_MAX) { vp.logged++; vlog(LOG_NOTE, "vpci: %u lines logged: no more", LOG_MAX); }
+    return 0;
+}
+#define VLOG(...) do { if (show()) vlog(LOG_NOTE, __VA_ARGS__); } while (0)
+
+static uint32_t le32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t le64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static void put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static const char *mname(uint32_t t) { return t >= MSG_BASE && t - MSG_BASE < M_COUNT ? M_NAMES[t - MSG_BASE] : "unknown"; }
+
+/* -------------------------------------------- the function's config space */
+static void cfg_init(const uint8_t vgpu_inst[16])
+{
+    uint8_t *c = vp.cfg;
+    memset(c, 0, sizeof vp.cfg);
+    put16(c + 0x00, VPCI_VENDOR); put16(c + 0x02, VPCI_DEVICE);
+    c[0x08] = 0;                     /* revision */
+    c[0x09] = 0; c[0x0A] = 0x80; c[0x0B] = 0x03;   /* display controller, other */
+    put16(c + 0x2C, VPCI_VENDOR); put16(c + 0x2E, VPCI_DEVICE);   /* subsystem */
+    memcpy(c + 192, vgpu_inst, 16);  /* DXGK_VMBUS_CHANNEL_ID_OFFSET */
+    put32(c + 208, VPCI_DXGK_VERSION);   /* DXGK_VMBUS_VERSION_OFFSET (the guest writes its own back) */
+    put64(c + 212, 0x0000000000007032ull);   /* DXGK_VMBUS_VGPU_LUID_OFFSET: the vGPU's LUID */
+    put32(c + 220, 0);               /* DXGK_VMBUS_HOSTCAPS_OFFSET: no host capabilities */
+    vp.guest_caps = 0;
+}
+static uint64_t cfg_rd(uint32_t off, int sz)
+{
+    uint64_t v = 0;
+    for (int i = 0; i < sz; i++) {
+        uint32_t o = off + (uint32_t)i;
+        v |= (uint64_t)(o < sizeof vp.cfg ? vp.cfg[o] : 0) << (8 * i);
+    }
+    return v;
+}
+static void cfg_wr(uint32_t off, int sz, uint64_t v)
+{
+    for (int i = 0; i < sz; i++) {
+        uint32_t o = off + (uint32_t)i;
+        uint8_t b = (uint8_t)(v >> (8 * i));
+        if (o == 0x04) vp.cfg[o] = b & 0x07;                       /* command: I/O, memory, bus master */
+        else if (o >= 208 && o < 212) vp.cfg[o] = b;               /* the interface version the guest settles on */
+        else if (o >= 212 && o < 216) vp.guest_caps = (vp.guest_caps & ~(0xFFu << (8 * (o - 212)))) | (uint32_t)b << (8 * (o - 212));
+        /* everything else is read-only */
+    }
+}
+
+/* The configuration window: a 32-bit slot select at +0, the selected
+ * function's configuration space at +4 KB. Any other slot reads all ones. */
+static uint64_t win_rd(void *ctx, uint64_t a, int sz)
+{
+    (void)ctx;
+    uint64_t off = a - vp.win;
+    if (!vp.win || off >= CFG_WINDOW || (sz != 1 && sz != 2 && sz != 4)) return ~0ull;
+    if (off < CFG_PAGE) return off == 0 && sz == 4 ? vp.sel : 0;
+    off -= CFG_PAGE;
+    if (vp.sel != FUNC_SLOT || off + (uint64_t)sz > CFG_PAGE) return sz == 4 ? 0xFFFFFFFFull : sz == 2 ? 0xFFFFull : 0xFFull;
+    return cfg_rd((uint32_t)off, sz);
+}
+static void win_wr(void *ctx, uint64_t a, int sz, uint64_t v)
+{
+    (void)ctx;
+    uint64_t off = a - vp.win;
+    if (!vp.win || off >= CFG_WINDOW || (sz != 1 && sz != 2 && sz != 4)) return;
+    if (off < CFG_PAGE) { if (off == 0 && sz == 4) vp.sel = (uint32_t)v; return; }
+    off -= CFG_PAGE;
+    if (vp.sel == FUNC_SLOT && off + (uint64_t)sz <= CFG_PAGE) {
+        if (off >= 208 && off < 216)
+            VLOG("vpci: config write 0x%X (%d bytes) = 0x%llX%s", (unsigned)off, sz, (unsigned long long)v,
+                 off < 212 ? ": DXGK interface version" : ": DXGK guest capabilities");
+        cfg_wr((uint32_t)off, sz, v);
+    }
+}
+static void win_set(uint64_t base)
+{
+    vp.win = base;
+    vp.sel = 0;
+    if (vp.mmio_h >= 0) {
+        if (base) bus_move_mmio(vp.mmio_h, base, base + CFG_WINDOW - 1);
+        else bus_move_mmio(vp.mmio_h, 1, 0);
+    }
+}
+
+/* ---------------------------------------------------------- the messages */
+static void complete(const VmbusPkt *p, const uint8_t *r, uint32_t n)
+{
+    if (!(p->flags & VMB_PKT_FLAG_COMPLETION)) return;
+    if (vmbus_send(vp.ch, VMB_PKT_COMP, 0, p->trans_id, r, n) == 0) vp.replies++;
+    else VLOG("vpci: completion trans 0x%llX not sent (ring full or channel stopped)", (unsigned long long)p->trans_id);
+}
+static void status(const VmbusPkt *p, uint32_t st)
+{
+    uint8_t r[4];
+    put32(r, st);
+    complete(p, r, sizeof r);
+}
+
+/* BUS_RELATIONS(2): the one function, 20 (28) bytes after the count. */
+static void send_relations(void)
+{
+    uint8_t m[8 + 28];
+    memset(m, 0, sizeof m);
+    int two = vp.version >= VER_1_3;   /* the longer description (NUMA node) from 1.3 */
+    put32(m, MSG_BASE + (two ? M_BUS_RELATIONS2 : M_BUS_RELATIONS));
+    put32(m + 4, 1);
+    uint8_t *f = m + 8;
+    put16(f, VPCI_VENDOR); put16(f + 2, VPCI_DEVICE);
+    f[4] = vp.cfg[0x08]; f[5] = vp.cfg[0x09]; f[6] = vp.cfg[0x0A]; f[7] = vp.cfg[0x0B];
+    put32(f + 8, (uint32_t)VPCI_DEVICE << 16 | VPCI_VENDOR);
+    put32(f + 12, FUNC_SLOT);
+    put32(f + 16, 1);            /* serial number */
+    /* f + 20: flags 0, virtual NUMA node 0 */
+    uint32_t n = two ? 8 + 28 : 8 + 20;
+    int ok = vmbus_send(vp.ch, VMB_PKT_INBAND, 0, 0, m, n) == 0;
+    VLOG("vpci: -> %s: 1 function, %04X:%04X class %02X%02X%02X, slot %u%s", two ? "BUS_RELATIONS2" : "BUS_RELATIONS",
+         VPCI_VENDOR, VPCI_DEVICE, vp.cfg[0x0B], vp.cfg[0x0A], vp.cfg[0x09], FUNC_SLOT, ok ? "" : ": not sent");
+}
+
+void vpci_eject(void)
+{
+    if (!vp.ch || !vp.version) return;
+    uint8_t m[8];
+    put32(m, MSG_BASE + M_EJECT);
+    put32(m + 4, FUNC_SLOT);
+    vp.ejecting = vmbus_send(vp.ch, VMB_PKT_INBAND, 0, 0, m, sizeof m) == 0;
+    VLOG("vpci: -> EJECT slot %u%s", FUNC_SLOT, vp.ejecting ? "" : ": not sent");
+}
+
+/* CREATE_INTERRUPT_MESSAGE(2/3): an x86 MSI for the vector, aimed at the
+ * first CPU asked for. vec, mode, count, cpus and n as the guest gave them. */
+static void create_interrupt(const VmbusPkt *p, uint32_t vec, uint32_t mode, uint32_t count, uint32_t cpu, int nk)
+{
+    uint8_t r[24];
+    memset(r, 0, sizeof r);
+    uint32_t st = ST_SUCCESS;
+    if (vec < 0x10 || vec > 0xFF || count == 0 || count > 32 || cpu >= (uint32_t)g_ncpu || mode > 7) st = ST_INVALID_PARAM;
+    put32(r, st);
+    /* r + 4 reserved; tran_int_desc at +8: u16 reserved, u16 count, u32 data, u64 address */
+    if (st == ST_SUCCESS) {
+        put16(r + 10, (uint16_t)count);
+        put32(r + 12, vec);
+        put64(r + 16, 0xFEE00000ull | (uint64_t)cpu << 12);
+    }
+    VLOG("vpci: <- CREATE_INTERRUPT_MESSAGE%s vector 0x%X, mode %u, %u vector(s), CPU %u -> %s",
+         nk == 1 ? "" : nk == 2 ? "2" : "3", (unsigned)vec, (unsigned)mode, (unsigned)count, (unsigned)cpu,
+         st == ST_SUCCESS ? "MSI address 0xFEE..., data = vector" : "STATUS_INVALID_PARAMETER");
+    complete(p, r, sizeof r);
+}
+
+static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
+{
+    (void)ch; (void)ctx;
+    vp.n++;
+    if (p->type != VMB_PKT_INBAND) { VLOG("vpci: packet type %u (%u bytes): ignored", (unsigned)p->type, (unsigned)p->len); return; }
+    if (p->len < 4) { VLOG("vpci: packet of %u bytes: dropped", (unsigned)p->len); return; }
+    const uint8_t *d = p->data;
+    uint32_t t = le32(d), len = p->len;
+    uint32_t k = t - MSG_BASE;
+    int child = len >= 8;
+    uint32_t slot = child ? le32(d + 4) : ~0u;
+    VLOG("vpci: <- %s (0x%X), %u bytes, trans 0x%llX%s", mname(t), (unsigned)t, (unsigned)len,
+         (unsigned long long)p->trans_id, (p->flags & VMB_PKT_FLAG_COMPLETION) ? " (completion asked)" : "");
+    if (t < MSG_BASE || k >= M_COUNT) { status(p, ST_NOT_SUPPORTED); return; }
+    if (k != M_QUERY_PROTOCOL_VERSION && !vp.version) {
+        VLOG("vpci: %s before QUERY_PROTOCOL_VERSION: refused", mname(t));
+        status(p, ST_INVALID_PARAM);
+        return;
+    }
+    switch (k) {
+    case M_QUERY_PROTOCOL_VERSION: {
+        uint32_t v = len >= 8 ? le32(d + 4) : 0;
+        int ok = v >= VER_1_1 && v <= VER_1_4;
+        if (ok) vp.version = v;
+        VLOG("vpci: protocol %u.%u: %s", (unsigned)(v >> 16), (unsigned)(v & 0xFFFF), ok ? "accepted" : "STATUS_REVISION_MISMATCH");
+        status(p, ok ? ST_SUCCESS : ST_REVISION_MISMATCH);
+        break;
+    }
+    case M_BUS_D0ENTRY: {   /* u32 type, u32 reserved, u64 the configuration window */
+        uint64_t base = len >= 16 ? le64(d + 8) : 0, wb = 0, ws = 0;
+        int ok = len >= 16 && vmbus_mmio_window(&wb, &ws) && !(base & 0xFFF) && base >= wb && base - wb <= ws - CFG_WINDOW;
+        VLOG("vpci: D0 entry: configuration window at 0x%llX%s", (unsigned long long)base,
+             ok ? "" : ": outside the VMBus MMIO window, not page aligned or short: refused");
+        if (ok) win_set(base);
+        status(p, ok ? ST_SUCCESS : ST_INVALID_PARAM);
+        break;
+    }
+    case M_BUS_D0EXIT:
+        VLOG("vpci: D0 exit: configuration window removed");
+        win_set(0);
+        status(p, ST_SUCCESS);
+        break;
+    case M_QUERY_BUS_RELATIONS:
+        send_relations();
+        status(p, ST_SUCCESS);   /* only if asked: Linux does not */
+        break;
+    case M_QUERY_RESOURCE_REQUIREMENTS: {   /* status, then the six BARs' size masks: none */
+        uint8_t r[4 + 24];
+        memset(r, 0, sizeof r);
+        uint32_t st = child && slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE;
+        put32(r, st);
+        VLOG("vpci: slot %u resource requirements: %s", (unsigned)slot, st == ST_SUCCESS ? "no BARs" : "no such function");
+        complete(p, r, sizeof r);
+        break;
+    }
+    case M_RESOURCES_ASSIGNED: case M_RESOURCES_ASSIGNED2: case M_RESOURCES_ASSIGNED3: {
+        /* wslot, 6 x 20-byte memory ranges at +8, then the MSI descriptor count at +128 */
+        uint32_t msis = len >= 132 ? le32(d + 128) : 0;
+        uint32_t st = child && slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE;
+        VLOG("vpci: slot %u resources assigned (%u MSI descriptor(s)): %s", (unsigned)slot, (unsigned)msis,
+             st == ST_SUCCESS ? "taken" : "no such function");
+        status(p, st);
+        break;
+    }
+    case M_RESOURCES_RELEASED:
+        VLOG("vpci: slot %u resources released", (unsigned)slot);
+        status(p, ST_SUCCESS);
+        break;
+    case M_POWER_STATE_CHANGE: {   /* wslot, u32 state; answer: status, wslot, resulting state, reserved */
+        uint32_t state = len >= 12 ? le32(d + 8) : 0;
+        uint8_t r[16];
+        memset(r, 0, sizeof r);
+        uint32_t st = child && slot == FUNC_SLOT && state <= 5 ? ST_SUCCESS : ST_INVALID_PARAM;
+        put32(r, st); put32(r + 4, slot); put32(r + 8, state);
+        VLOG("vpci: slot %u power state D%u: %s", (unsigned)slot, (unsigned)state, st == ST_SUCCESS ? "taken" : "refused");
+        complete(p, r, sizeof r);
+        break;
+    }
+    case M_CREATE_INTERRUPT:   /* wslot, u8 vector, u8 mode, u16 count, u32 reserved, u64 cpu mask */
+        if (len < 24 || slot != FUNC_SLOT) { status(p, ST_INVALID_PARAM); break; }
+        {
+            uint64_t mask = le64(d + 16);
+            uint32_t cpu = 0;
+            while (cpu < 64 && !(mask >> cpu & 1)) cpu++;
+            create_interrupt(p, d[8], d[9], (uint32_t)(d[10] | d[11] << 8), mask ? cpu : 64, 1);
+        }
+        break;
+    case M_CREATE_INTERRUPT2:   /* wslot, u8 vector, u8 mode, u16 count, u16 ncpu, u16 cpus[32] */
+    case M_CREATE_INTERRUPT3: { /* wslot, u32 vector, u8 mode, u8 reserved, u16 count, u16 ncpu, u16 cpus[32] */
+        int three = k == M_CREATE_INTERRUPT3;
+        uint32_t at = three ? 8 + 8 : 8 + 6;   /* the processor count */
+        if (len < at + 4 || slot != FUNC_SLOT) { status(p, ST_INVALID_PARAM); break; }
+        uint32_t vec = three ? le32(d + 8) : d[8];
+        uint32_t mode = three ? d[12] : d[9];
+        uint32_t count = three ? (uint32_t)(d[14] | d[15] << 8) : (uint32_t)(d[10] | d[11] << 8);
+        uint32_t ncpu = (uint32_t)(d[at] | d[at + 1] << 8);
+        uint32_t cpu = ncpu >= 1 && ncpu <= 32 ? (uint32_t)(d[at + 2] | d[at + 3] << 8) : 64;
+        create_interrupt(p, vec, mode, count, cpu, three ? 3 : 2);
+        break;
+    }
+    case M_DELETE_INTERRUPT:
+        VLOG("vpci: slot %u interrupt deleted", (unsigned)slot);
+        status(p, ST_SUCCESS);
+        break;
+    case M_RESET_DEVICE:
+        VLOG("vpci: slot %u reset", (unsigned)slot);
+        if (slot == FUNC_SLOT) vp.cfg[0x04] = 0;
+        status(p, slot == FUNC_SLOT ? ST_SUCCESS : ST_NO_SUCH_DEVICE);
+        break;
+    case M_EJECTION_COMPLETE:
+        VLOG("vpci: slot %u ejection complete%s", (unsigned)slot, vp.ejecting ? "" : " (not asked)");
+        vp.ejecting = 0;
+        break;
+    case M_READ_BLOCK: {   /* configuration blocks: none; status, then no bytes */
+        uint8_t r[4];
+        put32(r, ST_NOT_SUPPORTED);
+        complete(p, r, sizeof r);
+        break;
+    }
+    default:
+        status(p, ST_NOT_SUPPORTED);
+        break;
+    }
+}
+
+static void on_opened(VmbusChan *ch, void *ctx)
+{
+    (void)ctx;
+    vp.version = 0;
+    vp.ejecting = 0;
+    VLOG("vpci: PCI bus channel open (relid %u)", (unsigned)vmbus_relid(ch));
+}
+static void on_closed(VmbusChan *ch, void *ctx)
+{
+    (void)ctx;
+    win_set(0);
+    vp.version = 0;
+    vlog(LOG_NOTE, "vpci: PCI bus channel closed (relid %u): %llu message(s), %llu completion(s)", (unsigned)vmbus_relid(ch),
+         (unsigned long long)vp.n, (unsigned long long)vp.replies);
+}
+
+void vpci_attach(const uint8_t vgpu_inst[16])
+{
+    int h = vp.mmio_h;
+    memset(&vp, 0, sizeof vp);
+    if (h < 0) h = bus_add_mmio(1, 0, win_rd, win_wr, NULL);   /* once: placed at D0 entry */
+    vp.mmio_h = h;
+    cfg_init(vgpu_inst);
+    VmbusDev d;
+    memset(&d, 0, sizeof d);
+    d.name = "vpci";
+    /* PCI pass-through class {44c4f61d-4444-4400-9d52-802e27ede19f}, wire order */
+    static const uint8_t type[16] = { 0x1d, 0xf6, 0xc4, 0x44, 0x44, 0x44, 0x00, 0x44,
+                                      0x9d, 0x52, 0x80, 0x2e, 0x27, 0xed, 0xe1, 0x9f };
+    /* instance {5d5b0a1c-6f73-4c6f-8a70-76736c6f7033}; bytes 4-5 give Linux its PCI domain */
+    static const uint8_t inst[16] = { 0x1c, 0x0a, 0x5b, 0x5d, 0x73, 0x6f, 0x6f, 0x4c,
+                                      0x8a, 0x70, 0x76, 0x73, 0x6c, 0x6f, 0x70, 0x33 };
+    memcpy(d.type_guid, type, 16);
+    memcpy(d.inst_guid, inst, 16);
+    d.mmio_mb = 0;   /* no BARs */
+    d.opened = on_opened; d.packet = on_packet; d.closed = on_closed;
+    vp.ch = vmbus_add(&d);
+    if (!vp.ch) vlog(LOG_WARN, "vpci: no room on the VMBus for the PCI bus channel");
+    else vlog(LOG_NOTE, "vpci: offering a VMBus PCI bus with %04X:%04X (GPU-PV render function), "
+              "DXGK interface %u, vGPU channel instance in its configuration space", VPCI_VENDOR, VPCI_DEVICE, VPCI_DXGK_VERSION);
+}
+
+uint64_t vpci_count(void) { return vp.n; }
+uint64_t vpci_replies(void) { return vp.replies; }
+uint64_t vpci_window(void) { return vp.win; }

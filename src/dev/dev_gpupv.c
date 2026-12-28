@@ -9,6 +9,7 @@
  */
 #include "dev/dev_gpupv.h"
 #include "dev/vmbus.h"
+#include "dev/dev_vpci.h"
 
 #define GPV_LOG_MAX     20000u   /* packets logged in full; after that only counted */
 #define GPV_REPLY_LEN   64u      /* every completion: an NTSTATUS or handle first, zeros after */
@@ -194,6 +195,7 @@ static void guid(uint8_t out[16], uint32_t a, uint16_t b, uint16_t c, uint64_t d
     for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(d >> (56 - 8 * i));
 }
 
+static int gpv_direct = 1;   /* the two DXGK channels offered as VMBus devices (VSLOP_DEBUG=gpupnodirect: not) */
 void gpupv_attach(void)
 {
     memset(gpv, 0, sizeof gpv);
@@ -209,7 +211,7 @@ void gpupv_attach(void)
     guid(d.inst_guid, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7031ull);
     d.mmio_mb = 1024;
     d.ctx = &gpv[0];
-    if (!vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the global channel");
+    if (gpv_direct && !vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the global channel");
     /* one virtual GPU's channel {6e382d18-3336-4f4b-acc4-2b7703d4df4a} */
     gpv[1].name = "vgpu"; gpv[1].vgpu = 1;
     d.name = "gpup-vgpu";
@@ -217,13 +219,20 @@ void gpupv_attach(void)
     guid(d.inst_guid, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7032ull);
     d.mmio_mb = 0;
     d.ctx = &gpv[1];
-    if (!vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the vGPU channel");
+    if (gpv_direct && !vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the vGPU channel");
+    /* phase 1b: the VMBus PCI bus with the render function 1414:008E, whose
+     * configuration space names the vGPU channel (U1: Windows has no driver
+     * for the DXGK channels themselves; test31) */
+    vpci_attach(d.inst_guid);
 }
 
 void gpupv_register(void)
 {
     static int seen, on;
     if (!debug_on("gpup", &seen, &on)) return;
+    static int nd_seen, nd_on;
+    gpv_direct = !debug_on("gpupnodirect", &nd_seen, &nd_on);
+    if (!gpv_direct) vlog(LOG_NOTE, "gpup: VSLOP_DEBUG=gpupnodirect: the DXGK channels only through the PCI function, not offered themselves");
     gpupv_attach();
 }
 
