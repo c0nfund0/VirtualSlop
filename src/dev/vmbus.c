@@ -239,11 +239,15 @@ static uint32_t gpadl_word(Gpadl *g, uint64_t w)
 }
 static int gpadl_complete(const Gpadl *g) { return g->ranges_left == 0 && g->want == 0; }
 
-/* Feed n words from p; on refusal the GPADL is replied to and freed. */
+/* Feed up to n words from p; on refusal the GPADL is replied to and freed.
+ * Words after the last page number are padding and ignored: a message is
+ * filled to its 240 bytes (Windows 11's header carries 26 page numbers in
+ * 212 bytes and 4 bytes more, test32), and a body's last words may be
+ * unused. */
 static void gpadl_feed(Gpadl *g, const uint8_t *p, uint32_t n)
 {
     uint32_t st = 0;
-    for (uint32_t i = 0; i < n && !st; i++) st = gpadl_word(g, le64(p + 8u * i));
+    for (uint32_t i = 0; i < n && !st && !gpadl_complete(g); i++) st = gpadl_word(g, le64(p + 8u * i));
     if (st) {
         uint32_t relid = g->relid, id = g->id;
         gpadl_free(g);
@@ -268,7 +272,8 @@ static void on_gpadl_header(const uint8_t *m, uint32_t len)
     VmbusChan *c = chan_by_relid(relid);
     if (!c || c->state == CH_IDLE) { VLOG("vmbus: GPADL_HEADER for unknown relid %u: dropped", (unsigned)relid); return; }
     if (id == 0 || gpadl_find(id)) { gpadl_reply(relid, id, ST_INVALID_PARAM); return; }
-    if (nr == 0 || nr > GPADL_RANGES_MAX || (len - 20) % 8) { gpadl_reply(relid, id, ST_INVALID_PARAM); return; }
+    /* the range list may continue in GPADL_BODY messages; a part word at the end is padding */
+    if (nr == 0 || nr > GPADL_RANGES_MAX || len < 28) { gpadl_reply(relid, id, ST_INVALID_PARAM); return; }
     Gpadl *g = NULL;
     for (int i = 0; i < GPADL_MAX && !g; i++) if (!vb.gp[i].state) g = &vb.gp[i];
     if (!g) { gpadl_reply(relid, id, ST_NO_RESOURCES); return; }
@@ -282,8 +287,8 @@ static void on_gpadl_body(const uint8_t *m, uint32_t len)
 {
     uint32_t id = le32(m + 12);
     Gpadl *g = gpadl_find(id);
-    if (!g || g->state != 1 || (len - 16) % 8) {
-        VLOG("vmbus: <- GPADL_BODY gpadl 0x%X (%u bytes): no such GPADL awaiting pages, or a torn length: dropped",
+    if (!g || g->state != 1 || len < 24) {
+        VLOG("vmbus: <- GPADL_BODY gpadl 0x%X (%u bytes): no such GPADL awaiting pages, or no page number in it: dropped",
              (unsigned)id, (unsigned)len);
         return;
     }

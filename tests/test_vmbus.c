@@ -320,7 +320,8 @@ static void test_gpadls(void)
     gpadl(1, 0xC4, far, 2, 0, 8192);
     CHECK(created(0xC4) > 0, "page number at 2^40 refused");
     gpadl(1, 0xC5, pf, 3, 0, 8192);
-    CHECK(created(0xC5) > 0, "more page numbers than the range holds refused");
+    CHECK(created(0xC5) == 0, "a page number past what the range holds: padding, ignored");
+    relid_msg(11, 1, 0xC5, 16); drain_inbox();
     {   /* range count 0 and 17 */
         uint8_t m[40] = { 0 };
         p32(m, 8); p32(m + 8, 1); p32(m + 12, 0xC6); p16(m + 18, 0);
@@ -368,6 +369,29 @@ static void test_gpadls(void)
         CHECK(created(0x2000) > 0, "the 129th refused");
         for (uint32_t k = 0; k < 127; k++) relid_msg(11, 2, 0x1000 + k, 16);
         drain_inbox();
+    }
+    {   /* Windows 11's split (test32): 34 pages, 240-byte header with 26 page numbers and 4 bytes of
+         * padding, then a 240-byte body with 8 page numbers and 20 words of padding (junk here) */
+        uint8_t h[240], b[240];
+        memset(h, 0xEE, sizeof h); memset(b, 0xEE, sizeof b);
+        p32(h, 8); p32(h + 4, 0); p32(h + 8, 1); p32(h + 12, 0x1); p16(h + 16, 280); p16(h + 18, 1);
+        p32(h + 20, 34 * 4096); p32(h + 24, 0);
+        for (int i = 0; i < 26; i++) p64(h + 28 + 8 * i, 0x300 + (uint64_t)i);
+        msg(h, 240);
+        CHECK(pending() == 0, "Windows' GPADL header: waits for the rest");
+        p32(b, 9); p32(b + 4, 0); p32(b + 8, 1); p32(b + 12, 0x1);
+        for (int i = 0; i < 8; i++) p64(b + 16 + 8 * i, 0x300 + 26 + (uint64_t)i);
+        msg(b, 240);
+        CHECK(created(0x1) == 0, "Windows' split GPADL (26 + 8 page numbers, padded messages) created");
+        msg(b, 240);
+        CHECK(pending() == 0, "a body after it was created: dropped");
+        relid_msg(11, 1, 0x1, 16);
+        CHECK(next_msg(NULL) == 12, "its teardown");
+        /* the same split, but the body's page numbers run out of range: still refused */
+        msg(h, 240);
+        p64(b + 16 + 8 * 3, 1ull << 40);
+        msg(b, 240);
+        CHECK(created(0x1) > 0, "a bad page number in the body refused");
     }
     relid_msg(11, 1, 0xB2, 16);
     CHECK(next_msg(NULL) == 12, "teardown of the 60-page GPADL");
