@@ -40,6 +40,20 @@ void gpupv_attach(void);     /* the channels, unconditionally (tests, fuzz targe
 /* Tests: packets seen on the global (0) or vGPU (1) channel, and how many
  * completions were sent back. */
 uint64_t gpupv_count(int vgpu);
+/* Phase 2: the host adapter GETINTERNALADAPTERINFO describes (the platform
+ * fills it from the host, read-only queries; tests from a fake). The
+ * fields are the result's: dxgk_device_types bits, driver store copy
+ * mode, DDI version, the flag word (bit 0 secure VM ... bit 6 async
+ * messages, bits 7-8 hardware support state), the host LUID, a
+ * description and a device instance id (UTF-16, NUL-terminated). */
+typedef struct {
+    int valid;
+    uint32_t luid_lo, luid_hi;
+    uint32_t device_types, copy_mode, ddi_version, flags;
+    uint16_t desc[80];
+    uint16_t inst[260];
+} GpupHost;
+void gpupv_set_host(const GpupHost *h);   /* NULL: none (made-up values) */
 uint64_t gpupv_replies(int vgpu);
 
 #endif /* VSLOP_DEV_DEV_GPUPV_H */

@@ -936,6 +936,24 @@ static void test_vgpu(void)
     n = dxg_vgpu(b, 36, NULL, 0);
     CHECK(vg_call(b, n, 0x72, r, sizeof r, &rl) && rl == 712 && le32(r) == 0 && le32(r + 16) == 0x5D5B0A1Du && r[24] == 'v' &&
           le32(r + 704) == 0x5D5B0A1Cu, "GETINTERNALADAPTERINFO: 712 bytes, LUIDs, a description");
+    {   /* phase 2: from the host adapter (a fake source here) */
+        GpupHost h;
+        memset(&h, 0, sizeof h);
+        h.valid = 1; h.luid_lo = 0x1234; h.luid_hi = 0x0; h.device_types = 0x1; h.copy_mode = 2; h.ddi_version = 3100; h.flags = 0x40;
+        static const char nm[] = "Fake GPU 9000";
+        for (int i = 0; nm[i]; i++) h.desc[i] = (uint16_t)nm[i];
+        h.desc[13] = 0x00E9;   /* a non-ASCII character goes through as UTF-16 */
+        h.inst[0] = 'P'; h.inst[1] = 'C'; h.inst[2] = 'I';
+        for (int i = 3; i < 260; i++) h.inst[i] = 'x';   /* unterminated: cut at 259 */
+        gpupv_set_host(&h);
+        n = dxg_vgpu(b, 36, NULL, 0);
+        CHECK(vg_call(b, n, 0x7A, r, sizeof r, &rl) && rl == 712 && le32(r) == 1 && le32(r + 4) == 2 && le32(r + 8) == 3100 &&
+              le32(r + 12) == 0x40 && le32(r + 16) == 0x1234 && le32(r + 20) == 0 && r[24] == 'F' && r[25] == 0 &&
+              r[24 + 26] == 0xE9 && r[24 + 27] == 0 && r[184] == 'P' && r[184 + 2 * 258] == 'x' && r[184 + 2 * 259] == 0 &&
+              le32(r + 704) == 0x5D5B0A1Cu && le32(r + 708) == 0x4C6F6F73u,
+              "GETINTERNALADAPTERINFO from the host adapter: types, copy mode, DDI version, flags, LUID, UTF-16 strings, vGPU LUID");
+        gpupv_set_host(NULL);
+    }
     uint8_t qa[8] = { 0 };
     p32(qa, 1); p32(qa + 4, 100);
     n = dxg_vgpu(b, 2, qa, 8);

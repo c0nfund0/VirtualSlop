@@ -623,6 +623,41 @@ A completion shorter than the result makes Linux's dxgkrnl fail the call
 (-EOVERFLOW) and a longer one is cut; the sizes above are exact, so a
 wrong guess should fail the call, not overrun a buffer.
 
+### test42: OPENADAPTER accepted, GETINTERNALADAPTERINFO not
+
+test42 (35d21cb): OPENADAPTER (interface 44, last compatible 16, guest
+adapter LUID 00000000:00005C8F) took the success answer; vrd then sent
+GETINTERNALADAPTERINFO, got the made-up 712 bytes, and logged LOGEVENT
+with word 1 = 5 (test40: 2), STATUS_UNSUCCESSFUL; then CLOSEADAPTER,
+ADAPTERSTOP, close, problem 43. Word 1 looks like the step vrd failed
+at; the log calls it "stage N?" (no source names it).
+
+## Phase 2, step 1: the host adapter (test43)
+
+GETINTERNALADAPTERINFO now describes a real host adapter (src/vslop.c,
+whp_gpup_host(), once when the bus comes on). Read-only D3DKMT through
+gdi32, looked up at run time, every NTSTATUS logged:
+D3DKMTEnumAdapters2, then per adapter D3DKMTQueryAdapterInfo for
+ADAPTERTYPE (15), DRIVERVERSION (13, the WDDM version: 3100 = WDDM 3.1),
+GETSEGMENTSIZE (3), ADAPTERREGISTRYINFO (8, the adapter name) and
+PHYSICALADAPTERPNPKEY (41, the hardware key), then D3DKMTCloseAdapter.
+No device is made. The sandbox allows these: no Win32k lockdown, and
+dynamic code is not involved.
+
+The adapter: `VSLOP_GPUP_ADAPTER=HI:LO` (the LUID as logged), else the
+render adapter (not software) with the most dedicated video memory. Into
+the result:
+- device types: from ADAPTERTYPE (post device -> bit 0, software -> bit 2,
+  indirect display -> bit 8);
+- DDI version: the DRIVERVERSION value (a guess: whether vrd wants that or
+  a DXGKDDI_INTERFACE_VERSION is open);
+- driver store copy mode, flags: 0 (no source names their values);
+- host adapter LUID, the name (79 UTF-16 characters), the instance id
+  (the hardware key after `\Enum\`); the vGPU LUID as before.
+`VSLOP_GPUP_DDI`, `VSLOP_GPUP_TYPES`, `VSLOP_GPUP_COPY` and
+`VSLOP_GPUP_FLAGS` (hex) override those four for experiments without a
+rebuild. Debug variables, like VSLOP_DEBUG: no option yet.
+
 ## Phase 2: the sequence to serve
 
 The message sequence a Windows guest's vrd sends, as far as the tests
@@ -634,7 +669,8 @@ show; each test41+ run extends it:
 | 2 | VMBus: GPADL (514 pages), OPENCHANNEL on the vGPU channel | yes | test40 |
 | 3 | OPENADAPTER (interface 44) | success, host handle | test40 (refused) |
 | 4 | (on failure) LOGEVENT 2 / STATUS_UNSUCCESSFUL, ADAPTERSTOP, close | success | test40 |
-| 5 | next: GETINTERNALADAPTERINFO, QUERYADAPTERINFO, ... expected from Linux's order (open adapter, internal adapter info, then queries) | see phase 1c | test41 |
+| 5 | GETINTERNALADAPTERINFO | made up (test42, rejected: LOGEVENT stage 5); from the host adapter (test43) | test42 |
+| 6 | next: QUERYADAPTERINFO, ... expected from Linux's order | see phase 1c | test43 |
 
 Phase 2 serves each of these from the host's own adapter (D3DKMT on the
 Windows host) instead of made-up values, in the order the guest asks.

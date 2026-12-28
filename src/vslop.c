@@ -2524,6 +2524,153 @@ static int whp_vmbus_fired(uint32_t conn)
 }
 static const VmbusOps whp_vmbus_ops = { whp_vmbus_post, whp_vmbus_signal, whp_vmbus_watch, whp_vmbus_fired };
 
+/* GPU-PV phase 2 (docs/GPUP_PLAN.md): the host adapter that the vGPU's
+ * GETINTERNALADAPTERINFO describes, from D3DKMT in gdi32 - queries only:
+ * the adapters are enumerated, queried and closed, no device is made.
+ * Layouts: the Windows SDK's d3dkmthk.h (x64), written out here as the
+ * MinGW-w64 this project builds with has no d3dkmthk.h; the calls are
+ * looked up at run time. Every result is logged with its NTSTATUS.
+ * VSLOP_GPUP_ADAPTER=HI:LO (hex, as logged) picks an adapter; else the
+ * render adapter with the most dedicated video memory. VSLOP_GPUP_DDI,
+ * VSLOP_GPUP_TYPES, VSLOP_GPUP_COPY, VSLOP_GPUP_FLAGS (hex) override
+ * what goes to the guest, for experiments without a rebuild. */
+typedef LONG KmtStatus;
+typedef struct { UINT hAdapter; LUID luid; ULONG sources; BOOL precise; } KmtAdapterInfo;        /* D3DKMT_ADAPTERINFO */
+typedef struct { ULONG n; KmtAdapterInfo *adapters; } KmtEnum2;                                   /* D3DKMT_ENUMADAPTERS2 */
+typedef struct { UINT hAdapter; UINT type; void *data; UINT size; } KmtQuery;                     /* D3DKMT_QUERYADAPTERINFO */
+typedef struct { UINT hAdapter; } KmtClose;                                                       /* D3DKMT_CLOSEADAPTER */
+typedef struct { ULONGLONG dedicated_video, dedicated_system, shared_system; } KmtSegSize;        /* D3DKMT_SEGMENTSIZEINFO */
+typedef struct { UINT phys_index; UINT key_type; WCHAR *dest; UINT *cch; } KmtPnpKey;            /* D3DKMT_QUERY_PHYSICAL_ADAPTER_PNP_KEY */
+typedef KmtStatus (APIENTRY *KmtEnumFn)(KmtEnum2 *);
+typedef KmtStatus (APIENTRY *KmtQueryFn)(const KmtQuery *);
+typedef KmtStatus (APIENTRY *KmtCloseFn)(const KmtClose *);
+enum { KMTQAI_GETSEGMENTSIZE = 3, KMTQAI_ADAPTERREGISTRYINFO = 8, KMTQAI_DRIVERVERSION = 13, KMTQAI_ADAPTERTYPE = 15,
+       KMTQAI_PHYSICALADAPTERPNPKEY = 41 };
+#define KMT_MAX 16
+
+static int env_hex(const char *name, uint32_t *v)
+{
+    const char *e = getenv(name);
+    if (!e || !*e) return 0;
+    char *end = NULL;
+    unsigned long x = strtoul(e, &end, 16);
+    if (!end || *end) { vlog(LOG_WARN, "note: %s: not a hex number, ignored", name); return 0; }
+    *v = (uint32_t)x;
+    return 1;
+}
+
+/* dxgk_device_types from D3DKMT_ADAPTERTYPE: post device (bit 3 -> 0),
+ * software (2 -> 2), indirect display (6 -> 8); the rest unknown, 0. */
+static uint32_t kmt_device_types(uint32_t at)
+{
+    return ((at >> 3) & 1) | (at & 4) | (((at >> 6) & 1) << 8);
+}
+
+static void whp_gpup_host(void)
+{
+    static int done;
+    if (done++) return;
+    GpupHost best, cur;
+    memset(&best, 0, sizeof best);
+    HMODULE g = GetModuleHandleW(L"gdi32.dll");
+    if (!g) g = LoadLibraryExW(L"gdi32.dll", NULL, 0x800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+    KmtEnumFn en = g ? (KmtEnumFn)(void (*)(void))GetProcAddress(g, "D3DKMTEnumAdapters2") : NULL;
+    KmtQueryFn qa = g ? (KmtQueryFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryAdapterInfo") : NULL;
+    KmtCloseFn cl = g ? (KmtCloseFn)(void (*)(void))GetProcAddress(g, "D3DKMTCloseAdapter") : NULL;
+    if (!en || !qa || !cl) {
+        vlog(LOG_NOTE, "gpup: host: no D3DKMT in gdi32 (EnumAdapters2 %s, QueryAdapterInfo %s, CloseAdapter %s): "
+             "GETINTERNALADAPTERINFO made up", en ? "found" : "missing", qa ? "found" : "missing", cl ? "found" : "missing");
+        return;
+    }
+    static KmtAdapterInfo ad[KMT_MAX];
+    KmtEnum2 e;
+    memset(&e, 0, sizeof e);
+    memset(ad, 0, sizeof ad);
+    e.n = KMT_MAX;
+    e.adapters = ad;
+    KmtStatus st = en(&e);
+    vlog(LOG_NOTE, "gpup: host: D3DKMTEnumAdapters2: NTSTATUS 0x%08lX, %lu adapter(s)", (unsigned long)st, (unsigned long)e.n);
+    if (st < 0) return;
+    uint32_t want_hi = 0, want_lo = 0, want = 0;
+    {
+        const char *w = getenv("VSLOP_GPUP_ADAPTER");
+        unsigned long hi, lo;
+        if (w && *w && sscanf(w, "%lx:%lx", &hi, &lo) == 2) { want = 1; want_hi = (uint32_t)hi; want_lo = (uint32_t)lo; }
+        else if (w && *w) vlog(LOG_WARN, "note: VSLOP_GPUP_ADAPTER: not HI:LO in hex (as the log shows a LUID), ignored");
+    }
+    ULONGLONG best_mem = 0;
+    int picked = 0;
+    for (ULONG i = 0; i < e.n && i < KMT_MAX; i++) {
+        KmtQuery q;
+        memset(&cur, 0, sizeof cur);
+        cur.luid_lo = ad[i].luid.LowPart;
+        cur.luid_hi = (uint32_t)ad[i].luid.HighPart;
+        UINT atype = 0, ver = 0;
+        KmtSegSize seg;
+        memset(&seg, 0, sizeof seg);
+        static WCHAR reg[4 * 260];   /* D3DKMT_ADAPTERREGISTRYINFO: adapter, BIOS, DAC, chip strings */
+        memset(reg, 0, sizeof reg);
+        q.hAdapter = ad[i].hAdapter; q.type = KMTQAI_ADAPTERTYPE; q.data = &atype; q.size = sizeof atype;
+        KmtStatus s1 = qa(&q);
+        q.type = KMTQAI_DRIVERVERSION; q.data = &ver; q.size = sizeof ver;
+        KmtStatus s2 = qa(&q);
+        q.type = KMTQAI_GETSEGMENTSIZE; q.data = &seg; q.size = sizeof seg;
+        KmtStatus s3 = qa(&q);
+        q.type = KMTQAI_ADAPTERREGISTRYINFO; q.data = reg; q.size = sizeof reg;
+        KmtStatus s4 = qa(&q);
+        static WCHAR key[512];
+        UINT cch = 512;
+        memset(key, 0, sizeof key);
+        KmtPnpKey pk = { 0, 1 /* D3DKMT_PNP_KEY_HARDWARE */, key, &cch };
+        q.type = KMTQAI_PHYSICALADAPTERPNPKEY; q.data = &pk; q.size = sizeof pk;
+        KmtStatus s5 = qa(&q);
+        KmtClose c = { ad[i].hAdapter };
+        cl(&c);
+        key[511] = 0;
+        reg[259] = 0;
+        /* the description: the adapter string, at most 79 characters; the
+         * instance id: the hardware key after "\Enum\" (PCI\VEN_...) */
+        for (int k = 0; k < 79 && s4 >= 0 && reg[k]; k++) cur.desc[k] = reg[k];
+        const WCHAR *ip = NULL;
+        for (int k = 0; s5 >= 0 && key[k] && k < 500; k++)
+            if (key[k] == L'\\' && (key[k + 1] | 0x20) == L'e' && (key[k + 2] | 0x20) == L'n' && (key[k + 3] | 0x20) == L'u' &&
+                (key[k + 4] | 0x20) == L'm' && key[k + 5] == L'\\') { ip = key + k + 6; break; }
+        for (int k = 0; ip && k < 259 && ip[k]; k++) cur.inst[k] = ip[k];
+        cur.device_types = s1 >= 0 ? kmt_device_types(atype) : 0;
+        cur.ddi_version = s2 >= 0 ? ver : 0;
+        cur.valid = 1;
+        char d8[80], i8[96];
+        size_t k8 = 0;
+        for (int k = 0; k < 79 && cur.desc[k] && k8 + 1 < sizeof d8; k++) d8[k8++] = cur.desc[k] >= 0x20 && cur.desc[k] < 0x7F ? (char)cur.desc[k] : '?';
+        d8[k8] = 0;
+        k8 = 0;
+        for (int k = 0; k < 95 && cur.inst[k] && k8 + 1 < sizeof i8; k++) i8[k8++] = cur.inst[k] >= 0x20 && cur.inst[k] < 0x7F ? (char)cur.inst[k] : '?';
+        i8[k8] = 0;
+        int render = s1 >= 0 && (atype & 1) && !(atype & 4);
+        vlog(LOG_NOTE, "gpup: host adapter %lu: LUID %08X:%08X, type 0x%X (%s%s%s) [0x%08lX], WDDM driver version %u [0x%08lX], "
+             "dedicated video %llu MB, dedicated system %llu MB, shared %llu MB [0x%08lX], name \"%s\" [0x%08lX], PnP \"%s\" [0x%08lX]",
+             (unsigned long)i, (unsigned)cur.luid_hi, (unsigned)cur.luid_lo, (unsigned)atype, (atype & 1) ? "render" : "no render",
+             (atype & 2) ? ", display" : "", (atype & 4) ? ", software" : "", (unsigned long)s1, (unsigned)ver, (unsigned long)s2,
+             (unsigned long long)(seg.dedicated_video >> 20), (unsigned long long)(seg.dedicated_system >> 20),
+             (unsigned long long)(seg.shared_system >> 20), (unsigned long)s3, d8, (unsigned long)s4, i8, (unsigned long)s5);
+        int take = want ? cur.luid_hi == want_hi && cur.luid_lo == want_lo : render && (!picked || seg.dedicated_video > best_mem);
+        if (take) { best = cur; best_mem = seg.dedicated_video; picked = 1; }
+    }
+    if (!picked) {
+        vlog(LOG_NOTE, "gpup: host: %s: GETINTERNALADAPTERINFO made up", want ? "no adapter has the VSLOP_GPUP_ADAPTER LUID" : "no render adapter");
+        return;
+    }
+    uint32_t v;
+    if (env_hex("VSLOP_GPUP_DDI", &v)) best.ddi_version = v;
+    if (env_hex("VSLOP_GPUP_TYPES", &v)) best.device_types = v;
+    if (env_hex("VSLOP_GPUP_COPY", &v)) best.copy_mode = v;
+    if (env_hex("VSLOP_GPUP_FLAGS", &v)) best.flags = v;
+    vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
+         (unsigned)best.luid_hi, (unsigned)best.luid_lo, want ? "VSLOP_GPUP_ADAPTER" : "the most dedicated video memory",
+         (unsigned)best.device_types, (unsigned)best.ddi_version, (unsigned)best.copy_mode, (unsigned)best.flags);
+    gpupv_set_host(&best);
+}
+
 /* After each partition is set up: the bus on, or one note why not. */
 static void whp_vmbus_start(void)
 {
@@ -2536,6 +2683,7 @@ static void whp_vmbus_start(void)
     if (whp_vmbus_want && !whp_hc_exit) whp_vmbus_why = "this Windows refused the hypercall exit (HypercallExit)";
     vmbus_set_ops(on ? &whp_vmbus_ops : NULL);
     if (!vmbus_wanted()) return;
+    if (on) whp_gpup_host();   /* once: the host adapter for GETINTERNALADAPTERINFO */
     uint64_t base = 0, size = 0;
     if (on && !told_on++ && vmbus_mmio_window(&base, &size))
         vlog(LOG_NOTE, "vmbus: on (VSLOP_DEBUG=gpup): hypercall exits, IoSpace at 0x%llX (%llu MB)",

@@ -85,6 +85,7 @@ static Gpv gpv[2];
 static uint32_t gpv_logged;
 static uint32_t guest_if_version;   /* OPENADAPTER's, 0 before */
 static uint8_t gpv_out[GPV_QAI_MAX + 64];
+static GpupHost gpv_host;   /* the host adapter (gpupv_set_host()), valid 0: none */
 static uint64_t iospace_base, iospace_len;
 
 static uint32_t le32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -111,6 +112,25 @@ static void count_cmd(Gpv *g, uint32_t cmd)
     uint32_t i = g->vgpu ? cmd : cmd - 1000;
     if ((g->vgpu || cmd >= 1000) && i < (g->vgpu ? NVGPU : NGLOBAL)) g->count[i]++;
     else g->other++;
+}
+
+/* GETINTERNALADAPTERINFO's result, n bytes (GIAI_LEN, or 8 fewer below
+ * interface version 40): from the host adapter when there is one, else
+ * made-up LUIDs and a description; the vGPU LUID last. */
+static void giai_pack(uint8_t *r, uint32_t n, const GpupHost *h)
+{
+    static const char desc[] = "vslop GPU-PV (no host adapter)";
+    memset(r, 0, n);
+    if (h->valid) {
+        put32(r, h->device_types); put32(r + 4, h->copy_mode); put32(r + 8, h->ddi_version); put32(r + 12, h->flags);
+        put32(r + 16, h->luid_lo); put32(r + 20, h->luid_hi);
+        for (uint32_t i = 0; i < 79 && h->desc[i]; i++) { r[GIAI_DESC + 2 * i] = (uint8_t)h->desc[i]; r[GIAI_DESC + 2 * i + 1] = (uint8_t)(h->desc[i] >> 8); }
+        for (uint32_t i = 0; i < 259 && h->inst[i]; i++) { r[GIAI_INST + 2 * i] = (uint8_t)h->inst[i]; r[GIAI_INST + 2 * i + 1] = (uint8_t)(h->inst[i] >> 8); }
+    } else {
+        put32(r + 16, GPV_HOST_LUID_LO); put32(r + 20, GPV_HOST_LUID_HI);
+        for (uint32_t i = 0; desc[i]; i++) r[GIAI_DESC + 2 * i] = (uint8_t)desc[i];
+    }
+    if (n >= GIAI_LEN) { put32(r + GIAI_VGPU_LUID, 0x5D5B0A1Cu); put32(r + GIAI_VGPU_LUID + 4, 0x4C6F6F73u); }
 }
 
 /* The answer to a request that wants a completion. c: the command header,
@@ -144,13 +164,12 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         put32(r, ST_SUCCESS); n = 4; what = "STATUS_SUCCESS";
         break;
     case V_GETINTERNALADAPTERINFO: {   /* no status: the information itself */
-        static const char desc[] = "vslop GPU-PV (phase 1c)";
         n = guest_if_version && guest_if_version < GPV_IF_VERSION ? GIAI_LEN - 8 : GIAI_LEN;
-        memset(r, 0, n);
-        put32(r + 16, GPV_HOST_LUID_LO); put32(r + 20, GPV_HOST_LUID_HI);
-        for (uint32_t i = 0; desc[i]; i++) r[GIAI_DESC + 2 * i] = (uint8_t)desc[i];
-        if (n == GIAI_LEN) { put32(r + GIAI_VGPU_LUID, 0x5D5B0A1Cu); put32(r + GIAI_VGPU_LUID + 4, 0x4C6F6F73u); }
-        what = "device types 0, DDI version 0, flags 0, host adapter LUID 4C6F6F73:5D5B0A1D, host vGPU LUID 4C6F6F73:5D5B0A1C";
+        giai_pack(r, n, &gpv_host);
+        snprintf(wb, sizeof wb, "%s: device types 0x%X, copy mode %u, DDI version 0x%X, flags 0x%X, host adapter LUID %08X:%08X",
+                 gpv_host.valid ? "the host adapter" : "made up (no host adapter)", (unsigned)le32(r), (unsigned)le32(r + 4),
+                 (unsigned)le32(r + 8), (unsigned)le32(r + 12), (unsigned)le32(r + 20), (unsigned)le32(r + 16));
+        what = wb;
         break;
     }
     case V_QUERYADAPTERINFO: {   /* status, then the private data the guest asked for (from interface version 40) */
@@ -199,7 +218,10 @@ static void decode(const Gpv *g, uint32_t cmd, const uint8_t *c, uint32_t after)
             at += (size_t)snprintf(t + at, sizeof t - at, "%s0x%X%s", i ? " " : "", (unsigned)w,
                                    (w & 0xC0000000u) == 0xC0000000u ? (w == 0xC0000001u ? "=STATUS_UNSUCCESSFUL" : "=NTSTATUS error") : "");
         }
-        vlog(LOG_NOTE, "gpup: vgpu LOGEVENT (%u bytes): words %s", (unsigned)after, t);
+        /* word 1 grew from 2 (OPENADAPTER refused, test40) to 5 (after
+         * GETINTERNALADAPTERINFO, test42): read as the step vrd failed at */
+        vlog(LOG_NOTE, "gpup: vgpu LOGEVENT (%u bytes): stage %u?, words %s", (unsigned)after,
+             after >= 8 ? (unsigned)le32(a + 4) : 0u, t);
     }
 }
 
@@ -341,6 +363,11 @@ void gpupv_register(void)
     if (!gpv_global) vlog(LOG_NOTE, "gpup: VSLOP_DEBUG=gpupnoglobal: the global DXGK channel not offered");
     if (!gpv_direct) vlog(LOG_NOTE, "gpup: VSLOP_DEBUG=gpupnodirect: the DXGK channels only through the PCI function, not offered themselves");
     gpupv_attach();
+}
+
+void gpupv_set_host(const GpupHost *h)
+{
+    if (h) gpv_host = *h; else memset(&gpv_host, 0, sizeof gpv_host);
 }
 
 uint64_t gpupv_count(int vgpu) { return gpv[vgpu != 0].n; }
