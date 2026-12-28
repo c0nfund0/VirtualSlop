@@ -16,6 +16,22 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Combine a VM's snapshots: `vslop -snapshot VM combine -yes` and
+  vslop-manager's Snapshots > Combine... delete every snapshot and leave
+  each disk one image holding its current state, at the path vm.cfg
+  names (a raw base stays raw, a VDI base becomes a dynamic VDI with the
+  same UUID). Without `-yes` the command lists the snapshots and saved
+  running states it would delete and changes nothing; the manager asks
+  with the same list. The new image is written next to the old one and
+  renamed over it before any snapshot file is deleted, so a crash or a
+  full drive leaves a VM that starts with its current state; `repair`
+  undoes or finishes it. Refused while the VM runs and for linked clones
+  and their sources.
+- Progress for deleting a snapshot and for combining: vslop prints
+  `Merging: 1.2 GB of 3.4 GB (35%)` on one updating line, counting the
+  snapshot images' data blocks it has read (so it ends at 100%), and the
+  manager's Snapshots window shows that line with a bar that fills,
+  instead of only a busy marquee.
 - `-tpm-protect user` (Windows; vm.cfg `tpm-protect`, vslop-manager
   Settings > Security "Encrypt the TPM's state for this Windows user"):
   the TPM's state file encrypted for the Windows user with DPAPI and tied

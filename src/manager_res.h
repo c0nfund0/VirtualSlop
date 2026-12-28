@@ -236,6 +236,7 @@
 #define IDC_SN_REASON   1955
 #define IDC_SN_NAME     1956
 #define IDC_SN_NOTE     1957
+#define IDC_SN_COMBINE  1958
 
 /* captures (manager_capt_win.h) */
 #define IDC_CA_LIST     1960

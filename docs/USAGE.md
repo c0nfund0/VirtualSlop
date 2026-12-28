@@ -1778,13 +1778,14 @@ that moment with the VM running.
     vslop -snapshot "My VM" take "Before the update" -note "Windows 11 23H2\nclean install"
     vslop -snapshot "My VM" restore "Before the update" [-keep "After the update"]
     vslop -snapshot "My VM" delete "Before the update"
+    vslop -snapshot "My VM" combine [-yes]
     vslop -snapshot "My VM" repair
     vslop snapshot "My VM" take "Before the update"      (by name, from the library; also while it runs)
 
 The first argument is the VM's folder (or its `vm.cfg`). In the manager:
 the **Snapshots** button opens the same as a window, with the tree of
 snapshots, the current state under the one it builds on, a snapshot's
-description, and Take, Restore and Delete.
+description, and Take, Restore, Delete and Combine.
 
 **While the VM runs** (0.3): `vslop snapshot NAME take|restore ...` (the
 library command, by the VM's name) and the manager's Take and Restore ask
@@ -1834,6 +1835,28 @@ the reason; Reset starts it fresh, from the disks as saved.
   snapshot with two branches after it (after a restore and new snapshots)
   cannot be deleted, as in VirtualBox: delete one branch first. Deleting
   the last snapshot merges everything back into the original disk files.
+- **Combine** (0.7) deletes every snapshot at once and leaves each disk
+  one image holding its current state, at the path vm.cfg names: a raw
+  base stays a raw file, a VDI base becomes a growing (dynamic) VDI with
+  the same UUID. What the VM sees does not change. Use it to drop the
+  history, or before copying the disk somewhere else as a single file.
+  Without `-yes` vslop lists what it would delete - every snapshot,
+  their saved running states - and changes nothing; the manager's
+  **Combine...** asks with the same list. It is refused while the VM
+  runs, for a linked clone (vslop clone makes a full copy instead), and
+  for a VM a linked clone builds on. It writes a new copy of each disk
+  next to it first (`BASE.vslop-combine`, the disk's data without its
+  blocks of zeros; vslop checks the room and `-disk-reserve` first), then
+  renames it over the old file; the old snapshot images go only after
+  that. Cut off before the renames, nothing has changed (the next
+  operation or `repair` deletes the new files); cut off during them, the
+  VM still starts with its current state and `repair` finishes the
+  combine.
+- **Progress** (0.7). Delete and Combine print how much of the snapshot
+  images they have read, on one line that updates itself:
+  `Merging: 1.2 GB of 3.4 GB (35%)`. It counts the blocks that hold data,
+  so it ends at 100%. The manager's Snapshots window shows the same
+  line under the tree with a bar that fills.
 - **Safety.** Every operation opens the VM's current disk images
   exclusively, so it is refused while the VM (or anything else) uses
   them. Each one changes files in an order that survives a crash or a
