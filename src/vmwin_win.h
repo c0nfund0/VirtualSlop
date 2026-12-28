@@ -64,6 +64,11 @@ typedef struct {
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
     char disk_name[6][80];
+    int hub;                 /* the machine has a shared-folder hub: Shared folders works (0.7) */
+    int nshare;              /* Shared folders' entries: the hub's folders, each its slot, name, folder */
+    int share_slot[16], share_shown[16], share_ro[16];
+    char share_name[16][40];
+    char share_path[16][120];
 } VmwState;
 
 typedef struct {
@@ -112,11 +117,13 @@ static struct {
     int taps;                    /* taps that opened the menu (loop or pop-up) */
     int (*msgbox)(HWND, const wchar_t *, const wchar_t *, UINT);
     int asked;                   /* questions asked */
+    int test_share;              /* the shared folder dialog answers itself: name "docs", read-only, OK */
 } vmw;
 
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
 static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
 static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
+static HMENU vmw_share_menus[2]; /* Devices > Shared folders: filled when it opens (vmw_share_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -177,6 +184,11 @@ static void vmwin_build(HMENU parent, int bar)
         AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"...");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
         vmw_disk_menus[bar ? 0 : 1] = d;
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        d = CreatePopupMenu();
+        AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_SHARE_ADD), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"Shared &folders");
+        vmw_share_menus[bar ? 0 : 1] = d;
     }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
@@ -260,6 +272,113 @@ static void vmw_disk_fill(HMENU m)
         AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_DISK_DETACH0 + s.disk_port[i]), t);
     }
     if (!s.ndisk) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"(no disk that can be detached)");
+}
+
+/* Devices > Shared folders, as it opens (0.7): Add shared folder..., the
+ * hub's folders named at the start but not in it (Add NAME), then those
+ * in it (Remove NAME) */
+static void vmw_share_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    UINT off = (!s.hub || s.crashed) ? MF_GRAYED : 0;
+    AppendMenuW(m, MF_STRING | off, VMW_ID(VMC_SHARE_ADD), L"&Add shared folder...");
+    if (!s.hub) {
+        AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_SHARE_ATTACH0), L"(this VM has no shared-folder hub: start it with -share-hub)");
+        return;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        int sep = 0;
+        for (int i = 0; i < s.nshare && i < 16; i++) {
+            if (s.share_shown[i] != pass) continue;
+            if (!sep++) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            wchar_t n[40], f[120], t[200];
+            if (!MultiByteToWideChar(CP_UTF8, 0, s.share_name[i], -1, n, 40)) n[0] = 0;
+            if (!MultiByteToWideChar(CP_UTF8, 0, s.share_path[i], -1, f, 120)) f[0] = 0;
+            _snwprintf(t, 199, L"%ls %ls (%ls%ls)", pass ? L"Remove" : L"Add", n, f, s.share_ro[i] ? L", read-only" : L"");
+            t[199] = 0;
+            int base = pass ? VMC_SHARE_REMOVE0 : VMC_SHARE_ATTACH0;
+            AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(base + s.share_slot[i]), t);
+        }
+    }
+}
+
+/* Add shared folder's second step (0.7): the folder's name in the hub and
+ * read-only. name[n] comes in as the suggestion (the folder's own name);
+ * 1 = OK with a name, *ro set. */
+static wchar_t *vmw_sh_name;
+static int vmw_sh_n, *vmw_sh_ro;
+static const wchar_t *vmw_sh_text;
+static INT_PTR CALLBACK vmw_share_dlg_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    (void)l;
+    if (m == WM_INITDIALOG) {
+        SetDlgItemTextW(d, 100, vmw_sh_text);
+        SetDlgItemTextW(d, 101, vmw_sh_name);
+        SendDlgItemMessageW(d, 101, EM_LIMITTEXT, 36, 0);
+        if (vmw.test_share) SetTimer(d, 92, 120, NULL);
+        return TRUE;
+    }
+    if (m == WM_TIMER && w == 92 && vmw.test_share) {   /* the test's answer */
+        KillTimer(d, 92);
+        SetDlgItemTextW(d, 101, L"docs");
+        CheckDlgButton(d, 102, BST_CHECKED);
+        PostMessageW(d, WM_COMMAND, IDOK, 0);
+        return TRUE;
+    }
+    if (m == WM_COMMAND) {
+        if (LOWORD(w) == IDOK) {
+            GetDlgItemTextW(d, 101, vmw_sh_name, vmw_sh_n);
+            *vmw_sh_ro = IsDlgButtonChecked(d, 102) == BST_CHECKED;
+            EndDialog(d, 1);
+        } else if (LOWORD(w) == IDCANCEL) EndDialog(d, 0);
+        return TRUE;
+    }
+    return FALSE;
+}
+static int vmwin_ask_share(HWND h, const wchar_t *folder, wchar_t *name, int n, int *ro)
+{
+    static wchar_t text[400];
+    _snwprintf(text, 399, L"%ls\n\nIts name in the guest (a folder in the shared-folder hub): letters, digits, '_', '-', '.'", folder);
+    text[399] = 0;
+    vmw_sh_text = text; vmw_sh_name = name; vmw_sh_n = n; vmw_sh_ro = ro;
+    *ro = 0;
+    unsigned char b[1400];   /* DLGTEMPLATE + 5 items, as vmwin_usb_win.h's bus ID dialog */
+    memset(b, 0, sizeof b);
+    unsigned char *p = b;
+    const wchar_t *head = L"vslop: add shared folder";
+    *(unsigned long *)(p + 0) = DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    *(unsigned long *)(p + 4) = 0;
+    *(unsigned short *)(p + 8) = 5;
+    *(short *)(p + 10) = 0; *(short *)(p + 12) = 0; *(short *)(p + 14) = 220; *(short *)(p + 16) = 92;
+    p += 18;
+    *(unsigned short *)p = 0; p += 2;
+    *(unsigned short *)p = 0; p += 2;
+    wcscpy((wchar_t *)p, head); p += (wcslen(head) + 1) * 2;
+    p = (unsigned char *)(((uintptr_t)p + 3) & ~(uintptr_t)3);
+    static const struct { unsigned short atom, id; short x, y, cx, cy; unsigned long style; const wchar_t *text; } items[5] = {
+        { 0x0082, 100, 6, 4, 208, 34, SS_LEFT, L"" },
+        { 0x0081, 101, 6, 40, 208, 12, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, L"" },
+        { 0x0080, 102, 6, 56, 208, 12, BS_AUTOCHECKBOX | WS_TABSTOP, L"&Read-only (the guest cannot change anything in it)" },
+        { 0x0080, IDOK, 112, 74, 46, 13, BS_DEFPUSHBUTTON | WS_TABSTOP, L"&Add" },
+        { 0x0080, IDCANCEL, 166, 74, 46, 13, BS_PUSHBUTTON | WS_TABSTOP, L"Cancel" },
+    };
+    for (int i = 0; i < 5; i++) {
+        *(unsigned long *)(p + 0) = items[i].style | WS_CHILD | WS_VISIBLE;
+        *(unsigned long *)(p + 4) = 0;
+        *(short *)(p + 8) = items[i].x; *(short *)(p + 10) = items[i].y;
+        *(short *)(p + 12) = items[i].cx; *(short *)(p + 14) = items[i].cy;
+        *(unsigned short *)(p + 16) = items[i].id;
+        p += 18;
+        *(unsigned short *)p = 0xFFFF; p += 2;
+        *(unsigned short *)p = items[i].atom; p += 2;
+        wcscpy((wchar_t *)p, items[i].text); p += (wcslen(items[i].text) + 1) * 2;
+        *(unsigned short *)p = 0; p += 2;
+        p = (unsigned char *)(((uintptr_t)p + 3) & ~(uintptr_t)3);
+    }
+    return DialogBoxIndirectParamW(NULL, (DLGTEMPLATE *)b, h, vmw_share_dlg_proc, 0) == 1 && name[0];
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -741,6 +860,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_INITMENUPOPUP:
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
+        else if ((HMENU)w == vmw_share_menus[0] || (HMENU)w == vmw_share_menus[1]) vmw_share_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;

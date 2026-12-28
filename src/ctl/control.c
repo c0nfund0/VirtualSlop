@@ -32,6 +32,7 @@
 #include "core/vslop_config.h"     /* cfg_file: a VM folder's live snapshots */
 #include "disk/disk_snap.h"
 #include "disk/drives.h"
+#include "dev/dev_virtiofs.h"      /* share: the hub (0.7) */
 #include "ctl/agent.h"
 #include "net/net_user.h"         /* the cards */
 #include "net/net_pcap.h"         /* capture */
@@ -557,6 +558,11 @@ static const char CTL_HELP[] =
     "                         with -config also into vm.cfg, so it is there at the next start\n"
     "  disk detach N          take the extra disk on AHCI port N off (flushed first; refused while\n"
     "                         it has commands in flight), and out of vm.cfg\n"
+    "  share                  the shared folders: OK share TAG (device[, ro]); NAME (hub, in|later[, ro]) ...\n"
+    "  share add NAME         show folder NAME in the hub (one -share NAME=DIR,later named at the start;\n"
+    "                         this port never names a host folder)\n"
+    "  share remove NAME [force]  take folder NAME out of the hub; refused while the guest has files open\n"
+    "                         there, unless force (they are closed, the guest gets errors on them)\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -1436,6 +1442,66 @@ int ctl_disk_detach(int port, char *msg, size_t msgn)
     snprintf(msg, msgn, "disk: %s off AHCI port %d%s%s", b, port, fl ? "" : " (its last flush failed)", note);
     return 1;
 }
+/* Shared folders in the hub (0.7, docs/SHARES_RUNTIME.md). ctl_share_add():
+ * path NULL = a folder named at the start (-share NAME=DIR,later), by name
+ * (the control port); else the folder the user picked in the window. */
+int ctl_share_add(const char *name, const char *path, int ro, char *msg, size_t msgn)
+{
+    if (ctl_snap_busy) return snprintf(msg, msgn, "share add: a snapshot is being taken or loaded; try again"), 0;
+    LOCK();
+    int ok = vfs_hub_add(name, path, ro, msg, msgn);
+    UNLOCK();
+    return ok;
+}
+int ctl_share_remove(const char *name, int force, char *msg, size_t msgn)
+{
+    if (ctl_snap_busy) return snprintf(msg, msgn, "share remove: a snapshot is being taken or loaded; try again"), 0;
+    LOCK();
+    int ok = vfs_hub_remove(name, force, msg, msgn);
+    UNLOCK();
+    return ok;
+}
+static void ctl_cmd_share(CtlConn *c, const char *p)
+{
+    size_t an, bn, en, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn), *e = ctl_word(&p, &en);
+    ctl_word(&p, &xn);
+    char msg[1600], name[40];
+    if (!an) {
+        char list[1400];
+        size_t ln = 0;
+        int any = 0;
+        LOCK();
+        for (int i = 0; i < vfs_nshares && ln < sizeof list; i++) {
+            const VfsShare *s = vfs_shares[i];
+            int k = snprintf(list + ln, sizeof list - ln, "%s%s (%s%s)", any++ ? "; " : "", s->tag,
+                             s->hub ? "hub device" : "device", s->ro ? ", ro" : "");
+            if (k > 0) ln += (size_t)k;
+        }
+        for (int i = 0; i < VFS_HUB_MAX && ln < sizeof list; i++) {
+            const VfsShare *s = vfs_subs[i];
+            if (!s) continue;
+            int k = snprintf(list + ln, sizeof list - ln, "%s%s (hub, %s%s)", any++ ? "; " : "", s->tag,
+                             s->shown ? "in" : "later", s->ro ? ", ro" : "");
+            if (k > 0) ln += (size_t)k;
+        }
+        UNLOCK();
+        if (ln >= sizeof list) ln = sizeof list - 1;
+        list[ln] = 0;
+        ctl_reply(c, "OK share %s", any ? list : "none");
+        return;
+    }
+    if (bn && bn < sizeof name) { memcpy(name, b, bn); name[bn] = 0; }
+    int ok;
+    if (ctl_is(a, an, "add") && bn && bn < sizeof name && !en) ok = ctl_share_add(name, NULL, 0, msg, sizeof msg);
+    else if (ctl_is(a, an, "remove") && bn && bn < sizeof name && !xn && (!en || ctl_is(e, en, "force")))
+        ok = ctl_share_remove(name, en != 0, msg, sizeof msg);
+    else {
+        ctl_reply(c, "ERR share [add NAME | remove NAME [force]]");
+        return;
+    }
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
 static void ctl_cmd_disk(CtlConn *c, const char *p)
 {
     size_t an, bn, en, xn;
@@ -1905,6 +1971,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
+    else if (ctl_is(w, n, "share")) ctl_cmd_share(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);

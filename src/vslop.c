@@ -4459,7 +4459,8 @@ static void win_snap_done(HWND h, WinSnapJob *j)
 static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
-    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) {   /* 0.6: the disks being saved */
+    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||   /* 0.6: the disks being saved */
+        (cmd >= VMC_SHARE_ADD && cmd <= VMC_SHARE_REMOVE_LAST)) {                              /* 0.7: the shared folders */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
         return 1;
     }
@@ -4637,6 +4638,70 @@ static void win_disk_detach(HWND h, int port)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
     vmw.msgbox(h, wm, L"vslop: detach disk", MB_OK | MB_ICONWARNING);
 }
+/* Devices > Shared folders (0.7, docs/SHARES_RUNTIME.md). Add shared
+ * folder...: a folder picked here (the user's own choice, in-process: the
+ * control port can never name one), then its name in the hub and
+ * read-only; ctl_share_add(). */
+static void win_share_say(HWND h, int ok, const char *msg)
+{
+    if (ok) { win_note("%s", msg); return; }
+    wchar_t wm[1600];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
+    vmw.msgbox(h, wm, L"vslop: shared folders", MB_OK | MB_ICONWARNING);
+}
+static void win_share_add(HWND h)
+{
+    HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    wchar_t dir[MAX_PATH * 2] = L"";
+    BROWSEINFOW bi;
+    memset(&bi, 0, sizeof bi);
+    bi.hwndOwner = h;
+    bi.lpszTitle = L"Add a shared folder: the guest sees it in the shared-folder hub while the VM runs";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | (SUCCEEDED(ci) ? BIF_NEWDIALOGSTYLE : 0);
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    int got = pidl && SHGetPathFromIDListW(pidl, dir) && dir[0];
+    if (pidl) CoTaskMemFree(pidl);
+    if (SUCCEEDED(ci)) CoUninitialize();
+    if (!got) return;
+    /* the suggested name: the folder's own, with what a name may not have left out */
+    wchar_t name[40] = L"";
+    const wchar_t *b = dir;
+    for (const wchar_t *q = dir; *q; q++) if ((*q == L'\\' || *q == L'/') && q[1]) b = q + 1;
+    int k = 0;
+    for (; *b && *b != L'\\' && k < 36; b++)
+        if ((*b >= L'a' && *b <= L'z') || (*b >= L'A' && *b <= L'Z') || (*b >= L'0' && *b <= L'9') || *b == L'_' || *b == L'-' || *b == L'.')
+            name[k++] = *b;
+    name[k] = 0;
+    if (!wcscmp(name, L".") || !wcscmp(name, L"..")) name[0] = 0;
+    if (!name[0]) wcscpy(name, L"share");
+    int ro = 0;
+    if (!vmwin_ask_share(h, dir, name, 40, &ro)) return;
+    char n8[160], d8[MAX_PATH * 3], msg[1600];
+    if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, n8, sizeof n8, NULL, NULL) ||
+        !WideCharToMultiByte(CP_UTF8, 0, dir, -1, d8, sizeof d8, NULL, NULL)) return;
+    int ok = ctl_share_add(n8, d8, ro, msg, sizeof msg);
+    win_share_say(h, ok, msg);
+}
+/* ... > Add NAME / Remove NAME: the hub's folder in slot `slot` */
+static void win_share_slot(HWND h, int slot, int add)
+{
+    char name[40] = "", msg[1600];
+    LOCK();
+    if (slot >= 0 && slot < VFS_HUB_MAX && vfs_subs[slot]) snprintf(name, sizeof name, "%s", vfs_subs[slot]->tag);
+    UNLOCK();
+    if (!name[0]) return;
+    if (add) { int ok = ctl_share_add(name, NULL, 0, msg, sizeof msg); win_share_say(h, ok, msg); return; }
+    if (ctl_share_remove(name, 0, msg, sizeof msg)) { win_note("%s", msg); return; }
+    if (!strstr(msg, "open in shared folder")) { win_share_say(h, 0, msg); return; }
+    wchar_t head[200], body[1700];
+    _snwprintf(head, 199, L"Remove shared folder %hs anyway?", name);
+    head[199] = 0;
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, body, 1600);
+    wcscat(body, L"\n\nRemoving it now closes them: programs in the guest get errors on those files.");
+    if (!vmwin_ask(h, head, body, L"&Remove")) return;
+    int ok = ctl_share_remove(name, 1, msg, sizeof msg);
+    win_share_say(h, ok, msg);
+}
 static void win_snap_load(HWND h)
 {
     if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
@@ -4762,6 +4827,8 @@ static void win_cmd(HWND h, int cmd)
 {
     if (win_snap_refuse(cmd)) { win_title(h); return; }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
+    if (cmd >= VMC_SHARE_ATTACH0 && cmd <= VMC_SHARE_ATTACH_LAST) { win_share_slot(h, cmd - VMC_SHARE_ATTACH0, 1); win_title(h); return; }
+    if (cmd >= VMC_SHARE_REMOVE0 && cmd <= VMC_SHARE_REMOVE_LAST) { win_share_slot(h, cmd - VMC_SHARE_REMOVE0, 0); win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
@@ -4790,6 +4857,7 @@ static void win_cmd(HWND h, int cmd)
         win_note("%s", msg);
         break; }
     case VMC_DISK_ATTACH: win_disk_attach(h); break;
+    case VMC_SHARE_ADD: win_share_add(h); break;
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
@@ -4821,6 +4889,15 @@ static void win_state(VmwState *s)
         for (const char *q = f; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
         s->disk_port[s->ndisk] = p;
         snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
+    }
+    s->hub = vfs_hub != NULL;   /* Shared folders (0.7) */
+    for (int k = 0; k < VFS_HUB_MAX && s->nshare < 16; k++) {
+        const VfsShare *f = vfs_subs[k];
+        if (!f) continue;
+        int i = s->nshare++;
+        s->share_slot[i] = k; s->share_shown[i] = f->shown; s->share_ro[i] = f->ro;
+        snprintf(s->share_name[i], sizeof s->share_name[0], "%s", f->tag);
+        snprintf(s->share_path[i], sizeof s->share_path[0], "%s", f->path ? f->path : "");
     }
     UNLOCK();
 }

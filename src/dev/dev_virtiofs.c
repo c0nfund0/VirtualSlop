@@ -3,6 +3,7 @@
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_pci.h"
 #include "core/fd_budget.h"
+#include <time.h>
 
 /* ------------------------------------------------------------ names */
 /* Strict UTF-8: no overlong forms, no surrogates, nothing past U+10FFFF. */
@@ -52,7 +53,17 @@ int vfs_nshares;
 static uint32_t vfs_fds;     /* handles in use, all shares (each may hold a host descriptor) */
 static unsigned vfs_budget_told;
 /* fd_budget.h: the share roots and every handle */
-static uint32_t vfs_fds_open(void) { return vfs_fds + (uint32_t)vfs_nshares; }
+static uint32_t vfs_sub_roots;   /* hub folders shown: each holds its root open */
+static uint32_t vfs_fds_open(void) { return vfs_fds + (uint32_t)vfs_nshares + vfs_sub_roots; }
+/* the hub (dev_virtiofs.h) */
+VfsShare *vfs_hub;
+VfsShare *vfs_subs[VFS_HUB_MAX];
+static uint8_t vfs_sub_epoch[VFS_HUB_MAX];   /* bumped when a slot's folder goes: the guest's old ids fail */
+static char vfs_hub_tag[37];
+static uint64_t vfs_hub_mtime;               /* the hub root's time: when a folder came or went */
+#if VFS_MAX_NODES > 65536u || VFS_MAX_HANDLES > 65536u
+#error "the hub keeps a folder's slot in bits 16-31 of node ids and handles"
+#endif
 
 /* little-endian fields of the copied request / the reply */
 static uint32_t vfs_g32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -80,11 +91,13 @@ static int vfs_name_eq(const char *a, const char *b, size_t len)
     for (size_t i = 0; i < len; i++) if (vfs_fold((uint8_t)a[i]) != vfs_fold((uint8_t)b[i])) return 0;
     return 1;
 }
-static uint64_t vfs_nodeid(const VfsShare *s, uint32_t i) { return (uint64_t)s->nodes[i].gen << 32 | i; }
+static uint64_t vfs_nodeid(const VfsShare *s, uint32_t i) { return (uint64_t)s->nodes[i].gen << 32 | s->idbits | i; }
 /* A node id from the guest -> index, or 0 if it names no live node. */
 static uint32_t vfs_node(const VfsShare *s, uint64_t id)
 {
     uint32_t i = (uint32_t)id, gen = (uint32_t)(id >> 32);
+    if ((i & 0xFFFF0000u) != s->idbits) return 0;
+    i &= 0xFFFFu;
     if (i == 0 || i >= VFS_MAX_NODES || i >= s->ntop) return 0;
     if (!s->nodes[i].used || s->nodes[i].gen != gen) return 0;
     return i;
@@ -240,10 +253,12 @@ static void vfs_handle_drop(VfsShare *s, uint32_t k)
     s->handles[k].used = 0;
     vfs_fds--;
 }
-static uint64_t vfs_fh(const VfsShare *s, uint32_t i) { return (uint64_t)s->handles[i].gen << 32 | i; }
+static uint64_t vfs_fh(const VfsShare *s, uint32_t i) { return (uint64_t)s->handles[i].gen << 32 | s->idbits | i; }
 static VfsHandle *vfs_handle(VfsShare *s, uint64_t fh, int isdir)
 {
     uint32_t i = (uint32_t)fh;
+    if ((i & 0xFFFF0000u) != s->idbits) return NULL;
+    i &= 0xFFFFu;
     if (i == 0 || i >= VFS_MAX_HANDLES) return NULL;
     VfsHandle *h = &s->handles[i];
     if (!h->used || h->gen != (uint32_t)(fh >> 32) || h->isdir != isdir) return NULL;
@@ -271,6 +286,8 @@ static void vfs_forget_all(VfsShare *s)
         s->ntop = 2; s->nfree = 0; s->nused = 1;
     }
     s->inited = 0;
+    if (s->hub)   /* the hub's driver went: so did what it held in every folder */
+        for (int k = 0; k < VFS_HUB_MAX; k++) if (vfs_subs[k] && vfs_subs[k]->shown) vfs_forget_all(vfs_subs[k]);
 }
 
 /* ------------------------------------------------------------ replies */
@@ -942,6 +959,217 @@ static int vfs_dispatch(VfsShare *s, VfsReq *q)
     }
 }
 
+/* ------------------------------------------------------------ the hub
+ * Its root is vslop's own, read-only directory: one entry per folder
+ * shown (vfs_subs[]). Every other node id and handle carries its folder's
+ * slot and epoch (VfsShare.idbits), and the request goes to that folder's
+ * own FUSE server above, which checks them again. */
+static VfsShare *vfs_sub_of(uint64_t id)
+{
+    uint32_t lo = (uint32_t)id, k = lo >> 24;
+    if (!k || k > VFS_HUB_MAX) return NULL;
+    VfsShare *s = vfs_subs[k - 1];
+    return s && s->shown && (lo & 0xFFFF0000u) == s->idbits ? s : NULL;
+}
+static int vfs_hub_eq(const char *a, const char *b)   /* folder names: case ignored (Windows guests) */
+{
+    for (;; a++, b++) {
+        char x = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a, y = *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+static VfsShare *vfs_sub_named(const char *name, int *slot)
+{
+    for (int k = 0; k < VFS_HUB_MAX; k++)
+        if (vfs_subs[k] && vfs_hub_eq(vfs_subs[k]->tag, name)) { if (slot) *slot = k; return vfs_subs[k]; }
+    return NULL;
+}
+static void vfs_hub_attr(const VfsShare *h, HfsAttr *a)
+{
+    memset(a, 0, sizeof *a);
+    a->ino = 1; a->mode = VFS_S_IFDIR | 0555; a->nlink = 2;
+    a->atime = a->mtime = a->ctime = (int64_t)vfs_hub_mtime;
+    a->uid = h->uid; a->gid = h->gid;
+}
+/* A folder shown while the guest's driver runs: as FUSE_INIT left the hub. */
+static void vfs_sub_init(const VfsShare *h, VfsShare *s)
+{
+    s->inited = h->inited; s->minor = h->minor;
+    if (!s->uid_set) s->uid = h->uid;
+    if (!s->gid_set) s->gid = h->gid;
+}
+static int vfs_hub_lookup(VfsShare *h, VfsReq *q)
+{
+    if (q->blen == 0 || !memchr(q->b, 0, q->blen)) return -VFS_EINVAL;
+    const char *nm = (const char *)q->b;
+    HfsAttr a;
+    uint8_t *o = vfs_payload(h, q, 128);
+    if (!o) return -VFS_EINVAL;
+    if (!strcmp(nm, ".") || !strcmp(nm, "..")) {
+        vfs_hub_attr(h, &a);
+        h->nodes[VFS_ROOT].nlookup++;
+        vfs_entry_out(h, o, VFS_ROOT, &a);
+        return 0;
+    }
+    VfsShare *s = vfs_sub_named(nm, NULL);
+    if (!s || !s->shown) { q->rlen = 0; return -VFS_ENOENT; }
+    int r = hfs_fstat(s->root, &a);
+    if (r) { q->rlen = 0; return r; }
+    s->nodes[VFS_ROOT].nlookup++;
+    vfs_entry_out(s, o, VFS_ROOT, &a);
+    return 0;
+}
+/* READDIR(PLUS) of the hub's root: ".", "..", then the folders shown, by slot.
+ * The offset is the entry's number; a folder going between two calls
+ * moves the later ones up by one (as on a host whose folder changes). */
+static int vfs_hub_readdir(VfsShare *h, VfsReq *q, int plus)
+{
+    NEED(24);
+    VfsHandle *hd = vfs_handle(h, vfs_g64(q->b), 1);
+    if (!hd) return -VFS_EBADF;
+    uint64_t want = vfs_g64(q->b + 8);
+    uint32_t size = vfs_g32(q->b + 16), used = 0;
+    if (size > VFS_MAX_IO) size = VFS_MAX_IO;
+    if (size > q->room) size = (uint32_t)q->room;
+    const VfsShare *list[VFS_HUB_MAX + 2];
+    uint64_t n = 2;
+    list[0] = list[1] = NULL;
+    for (int k = 0; k < VFS_HUB_MAX; k++) if (vfs_subs[k] && vfs_subs[k]->shown) list[n++] = vfs_subs[k];
+    uint8_t *o = h->rep + 16;
+    for (uint64_t e = want; e < n; e++) {
+        const char *nm = e == 0 ? "." : e == 1 ? ".." : list[e]->tag;
+        size_t nl = strlen(nm);
+        uint32_t rec = (uint32_t)((24 + nl + 7) & ~(size_t)7), full = rec + (plus ? 128 : 0);
+        if (full > size - used) break;
+        uint8_t *p = o + used;
+        memset(p, 0, full);
+        uint64_t ino = 1;
+        if (plus) {
+            HfsAttr a;
+            VfsShare *s = (VfsShare *)list[e];
+            if (s && hfs_fstat(s->root, &a) == 0) {
+                s->nodes[VFS_ROOT].nlookup++;
+                vfs_entry_out(s, p, VFS_ROOT, &a);
+                ino = a.ino;
+            } else {   /* "." and "..": no node, the type in the mode (as vfs_op_readdir) */
+                vfs_p64(p + 128 - 88, 1);
+                vfs_p32(p + 128 - 88 + 60, VFS_S_IFDIR | 0555);
+                vfs_p32(p + 128 - 88 + 64, 1);
+            }
+            p += 128;
+        }
+        vfs_p64(p, ino ? ino : 1);
+        vfs_p64(p + 8, e + 1);
+        vfs_p32(p + 16, (uint32_t)nl);
+        vfs_p32(p + 20, 4);   /* DT_DIR */
+        memcpy(p + 24, nm, nl);
+        used += full;
+        h->work += VFS_ENT_COST;
+    }
+    hd->pos = want;
+    q->rlen = used;
+    return 0;
+}
+static int vfs_hub_statfs(VfsShare *h, VfsReq *q)
+{
+    for (int k = 0; k < VFS_HUB_MAX; k++)   /* the first folder's drive: what a copy into the hub checks */
+        if (vfs_subs[k] && vfs_subs[k]->shown) {
+            VfsShare *s = vfs_subs[k];
+            s->rep = h->rep;
+            return vfs_op_statfs(s, q);
+        }
+    uint8_t *o = vfs_payload(h, q, 80);
+    if (!o) return -VFS_EINVAL;
+    memset(o, 0, 80);
+    vfs_p32(o + 40, 4096); vfs_p32(o + 44, 255); vfs_p32(o + 48, 4096);
+    return 0;
+}
+/* A request to the hub: its root here, the rest to the folder it names. */
+static int vfs_hub_dispatch(VfsShare *h, VfsReq *q)
+{
+    if (!h->inited && q->opcode != 26) return -VFS_EIO;
+    switch (q->opcode) {
+    case 26: {
+        int r = vfs_op_init(h, q);   /* (forgets what every folder held) */
+        for (int k = 0; k < VFS_HUB_MAX; k++) if (vfs_subs[k] && vfs_subs[k]->shown) vfs_sub_init(h, vfs_subs[k]);
+        return r;
+    }
+    case 38: vfs_forget_all(h); return 0;   /* DESTROY */
+    case 36: return VFS_NOREPLY;
+    case 2: {
+        VfsShare *s = vfs_sub_of(q->nodeid);
+        if (s) vfs_op_forget(s, q);
+        return VFS_NOREPLY;
+    }
+    case 42: {
+        if (q->blen < 8) return VFS_NOREPLY;
+        uint32_t n = vfs_g32(q->b), max = (q->blen - 8) / 16;
+        if (n > max) n = max;
+        for (uint32_t k = 0; k < n; k++) {
+            uint64_t id = vfs_g64(q->b + 8 + 16 * k);
+            VfsShare *s = vfs_sub_of(id);
+            if (s) vfs_forget_one(s, id, vfs_g64(q->b + 16 + 16 * k));
+        }
+        return VFS_NOREPLY;
+    }
+    }
+    /* the requests on an open file or listing name it by its handle */
+    int byfh = 0;
+    switch (q->opcode) {
+    case 15: case 16: case 18: case 20: case 25: case 28: case 29: case 30: case 43: case 44: byfh = 1; break;
+    }
+    uint64_t key = byfh ? (q->blen >= 8 ? vfs_g64(q->b) : 0) : q->nodeid;
+    if ((uint32_t)key >> 24) {
+        VfsShare *s = vfs_sub_of(key);
+        if (!s) return byfh ? -VFS_EBADF : -VFS_ENOENT;
+        if (q->opcode == 12 || q->opcode == 45) {   /* RENAME: both directories in one folder */
+            if (q->blen < 8) return -VFS_EINVAL;
+            if (vfs_sub_of(vfs_g64(q->b)) != s) return -VFS_EXDEV;
+        }
+        s->req = h->req; s->rep = h->rep;
+        s->work = 0;
+        int r = vfs_dispatch(s, q);
+        h->work += s->work;
+        return r;
+    }
+    /* the hub's own root (node 1) and its listings */
+    if (!byfh && q->nodeid != VFS_ROOT) return -VFS_ENOENT;
+    HfsAttr a;
+    switch (q->opcode) {
+    case 1: return vfs_hub_lookup(h, q);
+    case 3: {
+        uint8_t *o = vfs_payload(h, q, 104);
+        if (!o) return -VFS_EINVAL;
+        vfs_hub_attr(h, &a);
+        vfs_attr_out(h, o, &a);
+        return 0;
+    }
+    case 27: {
+        uint32_t k = vfs_handle_new(h);
+        if (!k) return -VFS_ENFILE;
+        uint8_t *o = vfs_payload(h, q, 16);
+        if (!o) { vfs_handle_drop(h, k); return -VFS_EINVAL; }
+        VfsHandle *hd = &h->handles[k];
+        hd->isdir = 1; hd->node = VFS_ROOT; hd->ngen = 0; hd->hf = HFS_O_READ;
+        memset(o, 0, 16);
+        vfs_p64(o, vfs_fh(h, k));
+        return 0;
+    }
+    case 28: return vfs_hub_readdir(h, q, 0);
+    case 44: return vfs_hub_readdir(h, q, 1);
+    case 29: return vfs_op_release(h, q, 1);
+    case 30: case 50: return 0;                       /* FSYNCDIR, SYNCFS */
+    case 17: return vfs_hub_statfs(h, q);
+    case 14: return -VFS_EISDIR;
+    case 5:  return -VFS_EINVAL;
+    case 6:  case 13: return -VFS_EPERM;
+    case 4:  case 8: case 9: case 10: case 11: case 12: case 35: case 45: return -VFS_EACCES;   /* the root is vslop's */
+    case 15: case 16: case 18: case 20: case 25: case 43: return -VFS_EBADF;   /* no files in the root */
+    default: return -VFS_ENOSYS;
+    }
+}
+
 /* Serve one chain from queue qi. */
 static void vfs_serve(VfsShare *s, int qi)
 {
@@ -961,7 +1189,7 @@ static void vfs_serve(VfsShare *s, int qi)
     if (q.len < 40 || q.len > n) r = -VFS_EINVAL;
     else {
         q.b = s->req + 40; q.blen = q.len - 40;
-        r = vfs_dispatch(s, &q);
+        r = s->hub ? vfs_hub_dispatch(s, &q) : vfs_dispatch(s, &q);
     }
     if (r == VFS_NOREPLY || c->wr_len < 16) { virtq_push(&s->v, qi, c, 0); return; }
     if (r < 0) q.rlen = 0;
@@ -1024,12 +1252,11 @@ static void vfs_pci_add5(void) { vfs_pci_add_n(5); }
 static void vfs_pci_add6(void) { vfs_pci_add_n(6); }
 static void vfs_pci_add7(void) { vfs_pci_add_n(7); }
 
-/* -share TAG=HOSTDIR[,ro][,reserve=MB][,uid=N][,gid=N]: remembered here, opened by virtiofs_register().
- * 1 = ok; else a message in err. */
+/* -share TAG=HOSTDIR[,ro][,reserve=MB][,uid=N][,gid=N][,hub|,later]: remembered here, opened by
+ * virtiofs_register(). 1 = ok; else a message in err. */
 int vfs_parse_opt(const char *arg, char *err, size_t errn)
 {
     const char *eq = strchr(arg, '=');
-    if (vfs_nshares >= VFS_MAX_SHARES) { snprintf(err, errn, "at most %d shares", VFS_MAX_SHARES); return 0; }
     if (!eq || eq == arg || eq - arg > 36) { snprintf(err, errn, "-share TAG=HOSTDIR[,ro][,reserve=MB][,uid=N][,gid=N]: TAG is 1-36 characters"); return 0; }
     for (const char *p = arg; p < eq; p++)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.')) {
@@ -1037,11 +1264,9 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
             return 0;
         }
     size_t tl = (size_t)(eq - arg);
-    for (int i = 0; i < vfs_nshares; i++)
-        if (strlen(vfs_shares[i]->tag) == tl && !memcmp(vfs_shares[i]->tag, arg, tl)) { snprintf(err, errn, "-share: tag used twice"); return 0; }
     const char *path = eq + 1;
     size_t pl = strlen(path);
-    int ro = 0, uid_set = 0, gid_set = 0;
+    int ro = 0, uid_set = 0, gid_set = 0, hub = 0;
     uint32_t uid = 0, gid = 0;
     uint64_t reserve = 0;
     /* options at the end, any order: ,ro ,reserve=MB ,uid=N ,gid=N (a folder's own
@@ -1052,6 +1277,8 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
         if (!c) break;
         size_t ol = pl - (size_t)(c - path) - 1;
         if (ol == 2 && !memcmp(c + 1, "ro", 2)) ro = 1;
+        else if (ol == 3 && !memcmp(c + 1, "hub", 3)) hub = hub ? hub : 1;
+        else if (ol == 5 && !memcmp(c + 1, "later", 5)) hub = 2;
         else if (ol > 8 && !memcmp(c + 1, "reserve=", 8)) {
             uint64_t mb = 0;
             for (size_t k = 9; k <= ol; k++) {
@@ -1073,6 +1300,19 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
         pl = (size_t)(c - path);
     }
     if (!pl) { snprintf(err, errn, "-share: no host folder"); return 0; }
+    int slot = -1;
+    if (hub) {   /* a folder in the hub (,hub: from the start; ,later: when `share add NAME` shows it) */
+        char nm[37];
+        memcpy(nm, arg, tl); nm[tl] = 0;
+        if (!vfs_hub_name_ok(nm)) { snprintf(err, errn, "-share: NAME may not be \".\" or \"..\""); return 0; }
+        if (vfs_sub_named(nm, NULL)) { snprintf(err, errn, "-share: %s: name used twice in the hub (,hub/,later)", nm); return 0; }
+        for (int k = 0; k < VFS_HUB_MAX && slot < 0; k++) if (!vfs_subs[k]) slot = k;
+        if (slot < 0) { snprintf(err, errn, "at most %d folders in the hub (,hub/,later)", VFS_HUB_MAX); return 0; }
+    } else {
+        if (vfs_nshares >= VFS_MAX_SHARES) { snprintf(err, errn, "at most %d shares", VFS_MAX_SHARES); return 0; }
+        for (int i = 0; i < vfs_nshares; i++)
+            if (strlen(vfs_shares[i]->tag) == tl && !memcmp(vfs_shares[i]->tag, arg, tl)) { snprintf(err, errn, "-share: tag used twice"); return 0; }
+    }
     VfsShare *s = calloc(1, sizeof *s);
     char *pc = malloc(pl + 1);
     if (!s || !pc) { free(s); free(pc); snprintf(err, errn, "out of memory"); return 0; }
@@ -1080,8 +1320,137 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
     memcpy(s->tag, arg, tl); s->tag[tl] = 0;
     s->path = pc; s->ro = ro; s->root = HFS_NONE; s->reserve = reserve;
     s->uid_set = uid_set; s->uid = uid; s->gid_set = gid_set; s->gid = gid;
-    vfs_shares[vfs_nshares++] = s;
+    if (hub) {
+        s->declared = 1; s->at_start = hub == 1;
+        vfs_subs[slot] = s;
+    } else vfs_shares[vfs_nshares++] = s;
     return 1;
+}
+
+/* ---- the hub's folders (dev_virtiofs.h) */
+int vfs_hub_name_ok(const char *nm)
+{
+    size_t l = strlen(nm);
+    if (!l || l > 36 || !strcmp(nm, ".") || !strcmp(nm, "..")) return 0;
+    for (const char *p = nm; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.'))
+            return 0;
+    return 1;
+}
+static int vfs_hub_on;
+int vfs_hub_opt(const char *tag, char *err, size_t errn)
+{
+    if (!vfs_hub_name_ok(tag)) {
+        snprintf(err, errn, "-share-hub TAG: 1-36 letters, digits, '_', '-' and '.'");
+        return 0;
+    }
+    snprintf(vfs_hub_tag, sizeof vfs_hub_tag, "%s", tag);
+    vfs_hub_on = 1;
+    return 1;
+}
+int vfs_hub_wanted(void)
+{
+    if (vfs_hub_on) return 1;
+    for (int k = 0; k < VFS_HUB_MAX; k++) if (vfs_subs[k]) return 1;
+    return 0;
+}
+static uint64_t vfs_now(void) { return (uint64_t)time(NULL); }
+/* Open folder s's root and tables, put it in slot k, shown. 0 = done, else why in msg. */
+static int vfs_sub_attach(VfsShare *s, int k, char *msg, size_t n)
+{
+    if (hfs_root_open(s->path, &s->root)) {
+        s->root = HFS_NONE;
+        snprintf(msg, n, "shared folder %s: cannot open the folder %s", s->tag, s->path);
+        return 0;
+    }
+    s->nodes = calloc(VFS_MAX_NODES, sizeof *s->nodes);
+    s->hash = calloc(VFS_HASH, sizeof *s->hash);
+    s->free_nodes = calloc(VFS_MAX_NODES, sizeof *s->free_nodes);
+    s->handles = calloc(VFS_MAX_HANDLES, sizeof *s->handles);
+    if (!s->nodes || !s->hash || !s->free_nodes || !s->handles) {
+        free(s->nodes); free(s->hash); free(s->free_nodes); free(s->handles);
+        s->nodes = NULL; s->hash = NULL; s->free_nodes = NULL; s->handles = NULL;
+        hfs_close(s->root); s->root = HFS_NONE;
+        snprintf(msg, n, "shared folder %s: out of memory", s->tag);
+        return 0;
+    }
+    s->idbits = (uint32_t)(k + 1) << 24 | (uint32_t)vfs_sub_epoch[k] << 16;
+    s->req = vfs_hub->req; s->rep = vfs_hub->rep;
+    vfs_forget_all(s);
+    vfs_sub_init(vfs_hub, s);
+    s->shown = 1;
+    vfs_sub_roots++;
+    vfs_hub_mtime = vfs_now();
+    return 1;
+}
+/* Close everything folder s holds; the slot's next folder gets new ids. */
+static void vfs_sub_detach(VfsShare *s, int k)
+{
+    vfs_forget_all(s);                      /* every handle closed, every name freed */
+    if (s->root != HFS_NONE) hfs_close(s->root);
+    s->root = HFS_NONE;
+    free(s->nodes); free(s->hash); free(s->free_nodes); free(s->handles);
+    s->nodes = NULL; s->hash = NULL; s->free_nodes = NULL; s->handles = NULL;
+    s->ntop = s->nused = s->nfree = 0;
+    s->shown = 0;
+    vfs_sub_roots--;
+    vfs_sub_epoch[k]++;
+    vfs_hub_mtime = vfs_now();
+}
+int vfs_hub_add(const char *name, const char *path, int ro, char *msg, size_t n)
+{
+    if (!vfs_hub) { snprintf(msg, n, "this machine has no shared-folder hub: start it with -share-hub TAG (or a -share NAME=DIR,later)"); return 0; }
+    int k = -1;
+    VfsShare *s = vfs_sub_named(name, &k);
+    if (!path) {   /* the control port: a folder named at the start, by its name */
+        if (!s) { snprintf(msg, n, "no shared folder %s was named at the start (-share %s=DIR,later)", name, name); return 0; }
+        if (s->shown) { snprintf(msg, n, "shared folder %s is already in the hub", s->tag); return 0; }
+        if (!vfs_sub_attach(s, k, msg, n)) return 0;
+        snprintf(msg, n, "shared folder %s added (%s%s)", s->tag, s->path, s->ro ? ", read-only" : "");
+        return 1;
+    }
+    /* the window: a folder the user picked, under a new name */
+    if (!vfs_hub_name_ok(name)) { snprintf(msg, n, "a shared folder's name is 1-36 letters, digits, '_', '-' and '.'"); return 0; }
+    if (s) { snprintf(msg, n, "the name %s is taken in the hub", s->tag); return 0; }
+    for (int j = 0; j < VFS_HUB_MAX && k < 0; j++) if (!vfs_subs[j]) k = j;
+    if (k < 0) { snprintf(msg, n, "the hub has %d folders, all it holds; remove one first", VFS_HUB_MAX); return 0; }
+    s = calloc(1, sizeof *s);
+    char *pc = strdup(path);
+    if (!s || !pc) { free(s); free(pc); snprintf(msg, n, "out of memory"); return 0; }
+    snprintf(s->tag, sizeof s->tag, "%s", name);
+    s->path = pc; s->ro = ro != 0; s->root = HFS_NONE;
+    if (!vfs_sub_attach(s, k, msg, n)) { free(pc); free(s); return 0; }
+    vfs_subs[k] = s;
+    snprintf(msg, n, "shared folder %s added (%s%s)", s->tag, s->path, s->ro ? ", read-only" : "");
+    return 1;
+}
+int vfs_hub_remove(const char *name, int force, char *msg, size_t n)
+{
+    int k = -1;
+    VfsShare *s = vfs_hub ? vfs_sub_named(name, &k) : NULL;
+    if (!s || !s->shown) { snprintf(msg, n, "no shared folder %s in the hub", name); return 0; }
+    unsigned open = 0;
+    for (uint32_t i = 1; i < VFS_MAX_HANDLES; i++) open += s->handles[i].used;
+    if (open && !force) {
+        snprintf(msg, n, "the guest has %u file%s or folder%s open in shared folder %s: close %s first (or remove it anyway: "
+                 "the guest then gets errors on them)", open, open == 1 ? "" : "s", open == 1 ? "" : "s", s->tag,
+                 open == 1 ? "it" : "them");
+        return 0;
+    }
+    char tag[37];
+    snprintf(tag, sizeof tag, "%s", s->tag);
+    vfs_sub_detach(s, k);
+    if (!s->declared) { free((char *)s->path); free(s); vfs_subs[k] = NULL; }
+    snprintf(msg, n, "shared folder %s removed%s", tag, open ? " (the files the guest had open there are closed)" : "");
+    return 1;
+}
+int vfs_hub_changed(void)
+{
+    for (int k = 0; k < VFS_HUB_MAX; k++) {
+        const VfsShare *s = vfs_subs[k];
+        if (s && (s->declared ? s->shown != s->at_start : 1)) return 1;
+    }
+    return 0;
 }
 
 /* Open each share's folder and put its device in the machine. */
@@ -1089,10 +1458,23 @@ void virtiofs_register(void)
 {
     static void (*const adders[VFS_MAX_SHARES])(void) = { vfs_pci_add0, vfs_pci_add1, vfs_pci_add2, vfs_pci_add3,
                                                           vfs_pci_add4, vfs_pci_add5, vfs_pci_add6, vfs_pci_add7 };
+    if (vfs_hub_wanted()) {   /* the hub: one more device, its root vslop's own (after the -share devices) */
+        if (vfs_nshares >= VFS_MAX_SHARES) die("-share: at most %d shares, the hub (,hub/,later, -share-hub) one of them", VFS_MAX_SHARES);
+        if (!vfs_hub_tag[0]) strcpy(vfs_hub_tag, "vslop");
+        for (int i = 0; i < vfs_nshares; i++)
+            if (!strcmp(vfs_shares[i]->tag, vfs_hub_tag)) die("-share-hub: tag %s is a -share's too; give the hub another (-share-hub TAG)", vfs_hub_tag);
+        VfsShare *h = calloc(1, sizeof *h);
+        if (!h) die("-share: out of memory");
+        snprintf(h->tag, sizeof h->tag, "%s", vfs_hub_tag);
+        h->hub = 1; h->root = HFS_NONE;
+        vfs_hub = h;
+        vfs_shares[vfs_nshares++] = h;
+        vfs_hub_mtime = vfs_now();
+    }
     if (vfs_nshares) fd_budget_add(vfs_fds_open);
     for (int n = 0; n < vfs_nshares; n++) {
         VfsShare *s = vfs_shares[n];
-        if (hfs_root_open(s->path, &s->root)) die("-share %s: cannot open the folder %s", s->tag, s->path);
+        if (!s->hub && hfs_root_open(s->path, &s->root)) die("-share %s: cannot open the folder %s", s->tag, s->path);
         s->nodes = calloc(VFS_MAX_NODES, sizeof *s->nodes);
         s->hash = calloc(VFS_HASH, sizeof *s->hash);
         s->free_nodes = calloc(VFS_MAX_NODES, sizeof *s->free_nodes);
@@ -1116,6 +1498,9 @@ void virtiofs_register(void)
         virtio_register(v);
         pci_add_device(adders[n]);
     }
+    char msg[600];
+    for (int k = 0; k < VFS_HUB_MAX; k++)   /* the hub's folders from the start (,hub) */
+        if (vfs_subs[k] && vfs_subs[k]->at_start && !vfs_sub_attach(vfs_subs[k], k, msg, sizeof msg)) die("-share: %s", msg);
 }
 
 /* ---------------------------------------------------------- snapshot
@@ -1138,22 +1523,42 @@ void virtiofs_register(void)
  * still uses. A file the guest holds open after it was deleted cannot be
  * reopened: vfs_snap_ok() refuses the snapshot while one exists. */
 #define VFS_SNAP_STATE 0x80000000u
+/* The hub (0.7): its share's `on` byte is 2, and after its own tables come
+ * the folders shown - count, then each one's slot, epoch, name and tables
+ * (as a share's, without the transport). A snapshot holds the hub as the
+ * machine started: vfs_snap_ok() refuses one while folders were added or
+ * removed since (docs/SHARES_RUNTIME.md). */
+static int vfs_handles_ok(const VfsShare *s, char *why, size_t whyn)
+{
+    if (!s->handles) return 1;
+    for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) {
+        const VfsHandle *h = &s->handles[k];
+        if (!h->used) continue;
+        uint32_t n = h->node;
+        if (!n || n >= s->ntop || !s->nodes[n].used || s->nodes[n].gen != h->ngen || s->nodes[n].gone) {
+            snprintf(why, whyn, "shared folder %s: the guest holds open a file that was deleted or renamed over "
+                     "(a snapshot cannot reopen it); close it in the guest and pause again", s->tag);
+            return 0;
+        }
+    }
+    return 1;
+}
 /* 1 = every share's state can be saved; else why says which file. */
 int vfs_snap_ok(char *why, size_t whyn)
 {
+    if (vfs_hub && vfs_hub_changed()) {
+        snprintf(why, whyn, "shared folders were added to or removed from the hub since the machine started, and a "
+                 "snapshot holds them as they were then: put them back as they were (Devices > Shared folders, "
+                 "`share add/remove NAME`), or restart the machine");
+        return 0;
+    }
     for (int i = 0; i < vfs_nshares; i++) {
         VfsShare *s = vfs_shares[i];
-        if (!s || !s->v.status || !s->handles) continue;
-        for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) {
-            const VfsHandle *h = &s->handles[k];
-            if (!h->used) continue;
-            uint32_t n = h->node;
-            if (!n || n >= s->ntop || !s->nodes[n].used || s->nodes[n].gen != h->ngen || s->nodes[n].gone) {
-                snprintf(why, whyn, "shared folder %s: the guest holds open a file that was deleted or renamed over "
-                         "(a snapshot cannot reopen it); close it in the guest and pause again", s->tag);
-                return 0;
-            }
-        }
+        if (!s || !s->v.status) continue;
+        if (!vfs_handles_ok(s, why, whyn)) return 0;
+        if (s->hub)
+            for (int k = 0; k < VFS_HUB_MAX; k++)
+                if (vfs_subs[k] && vfs_subs[k]->shown && !vfs_handles_ok(vfs_subs[k], why, whyn)) return 0;
     }
     return 1;
 }
@@ -1161,6 +1566,32 @@ static int vfs_any_active(void)
 {
     for (int i = 0; i < vfs_nshares; i++) if (vfs_shares[i] && vfs_shares[i]->v.status) return 1;
     return 0;
+}
+/* A share's FUSE state: what FUSE_INIT gave, the nodes, the open handles. */
+static void vfs_save_tables(SnapBuf *b, const VfsShare *s)
+{
+    snap_pu8(b, (uint8_t)s->inited); snap_pu32(b, s->minor); snap_pu32(b, s->uid); snap_pu32(b, s->gid);
+    snap_pu32(b, s->ntop);
+    for (uint32_t n = 0; n < s->ntop; n++) snap_pu32(b, s->nodes[n].gen);
+    snap_pu32(b, s->nused);
+    for (uint32_t n = 2; n < s->ntop; n++) {   /* the root (1) is implied */
+        const VfsNode *nd = &s->nodes[n];
+        if (!nd->used) continue;
+        size_t len = nd->name ? strlen(nd->name) : 0;
+        snap_pu32(b, n); snap_pu32(b, nd->parent); snap_pu8(b, nd->gone); snap_pu64(b, nd->nlookup);
+        snap_pu16(b, (uint16_t)len); snap_put(b, nd->name, len);
+    }
+    snap_pu64(b, s->nodes[VFS_ROOT].nlookup);
+    uint32_t nh = 0;
+    for (uint32_t k = 0; k < VFS_MAX_HANDLES; k++) snap_pu32(b, s->handles[k].gen);
+    for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) nh += s->handles[k].used;
+    snap_pu32(b, nh);
+    for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) {
+        const VfsHandle *h = &s->handles[k];
+        if (!h->used) continue;
+        snap_pu32(b, k); snap_pu8(b, h->isdir); snap_pu8(b, (uint8_t)h->hf); snap_pu32(b, h->node);
+        snap_pu64(b, h->isdir ? h->pos : 0);
+    }
 }
 void snap_save_vfs(SnapBuf *out)
 {
@@ -1176,38 +1607,30 @@ void snap_save_vfs(SnapBuf *out)
     for (int i = 0; i < vfs_nshares; i++) {
         VfsShare *s = vfs_shares[i];
         uint8_t on = s && s->v.status && s->nodes && s->handles;
+        if (on && s->hub) on = 2;
         snap_pu8(&b, on);
         if (!on) continue;
         snap_put_vio(&b, &s->v);
-        snap_pu8(&b, (uint8_t)s->inited); snap_pu32(&b, s->minor); snap_pu32(&b, s->uid); snap_pu32(&b, s->gid);
-        snap_pu32(&b, s->ntop);
-        for (uint32_t n = 0; n < s->ntop; n++) snap_pu32(&b, s->nodes[n].gen);
-        snap_pu32(&b, s->nused);
-        for (uint32_t n = 2; n < s->ntop; n++) {   /* the root (1) is implied */
-            const VfsNode *nd = &s->nodes[n];
-            if (!nd->used) continue;
-            size_t len = nd->name ? strlen(nd->name) : 0;
-            snap_pu32(&b, n); snap_pu32(&b, nd->parent); snap_pu8(&b, nd->gone); snap_pu64(&b, nd->nlookup);
-            snap_pu16(&b, (uint16_t)len); snap_put(&b, nd->name, len);
-        }
-        snap_pu64(&b, s->nodes[VFS_ROOT].nlookup);
-        uint32_t nh = 0;
-        for (uint32_t k = 0; k < VFS_MAX_HANDLES; k++) snap_pu32(&b, s->handles[k].gen);
-        for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) nh += s->handles[k].used;
-        snap_pu32(&b, nh);
-        for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) {
-            const VfsHandle *h = &s->handles[k];
-            if (!h->used) continue;
-            snap_pu32(&b, k); snap_pu8(&b, h->isdir); snap_pu8(&b, (uint8_t)h->hf); snap_pu32(&b, h->node);
-            snap_pu64(&b, h->isdir ? h->pos : 0);
+        vfs_save_tables(&b, s);
+        if (on != 2) continue;
+        uint8_t ns = 0;
+        for (int k = 0; k < VFS_HUB_MAX; k++) ns += vfs_subs[k] && vfs_subs[k]->shown;
+        snap_pu8(&b, ns);
+        for (int k = 0; k < VFS_HUB_MAX; k++) {
+            VfsShare *f = vfs_subs[k];
+            if (!f || !f->shown) continue;
+            size_t tl = strlen(f->tag);
+            snap_pu8(&b, (uint8_t)k); snap_pu8(&b, vfs_sub_epoch[k]); snap_pu8(&b, (uint8_t)tl); snap_put(&b, f->tag, tl);
+            vfs_save_tables(&b, f);
         }
     }
     UNLOCK();
     snap_section(out, SNAP_T_VFS, &b);
 }
 
-/* One share's saved state, read and checked (apply 0) or put in place. */
-static int vfs_load_share(SnapRd *r, VfsShare *s, int apply)
+/* One share's saved state, read and checked (apply 0) or put in place;
+ * vio 0: a hub folder's (no transport of its own). */
+static int vfs_load_share(SnapRd *r, VfsShare *s, int apply, int vio)
 {
     VirtioDev *t = (VirtioDev *)malloc(sizeof *t);
     VfsNode *nodes = (VfsNode *)calloc(VFS_MAX_NODES, sizeof *nodes);
@@ -1217,7 +1640,7 @@ static int vfs_load_share(SnapRd *r, VfsShare *s, int apply)
     uint8_t inited = 0;
     uint32_t minor = 0, uid = 0, gid = 0, ntop = 0, nused = 0, nh = 0;
     uint64_t rootlook = 0;
-    ok = snap_get_vio(r, t, &s->v) && snap_gu8(r, &inited) && inited <= 1 && snap_gu32(r, &minor) &&
+    ok = (!vio || snap_get_vio(r, t, &s->v)) && snap_gu8(r, &inited) && inited <= 1 && snap_gu32(r, &minor) &&
          snap_gu32(r, &uid) && snap_gu32(r, &gid) && snap_gu32(r, &ntop) && ntop >= 2 && ntop <= VFS_MAX_NODES;
     for (uint32_t n = 0; ok && n < ntop; n++) ok = snap_gu32(r, &nodes[n].gen);
     ok = ok && snap_gu32(r, &nused) && nused >= 1 && nused <= ntop - 1;
@@ -1283,6 +1706,7 @@ static int vfs_load_share(SnapRd *r, VfsShare *s, int apply)
         *h = hs[k];
         if (!h->used) continue;
         vfs_fds++;
+        if (s->hub) { h->l = NULL; h->h = HFS_NONE; continue; }   /* the hub root's listings: vslop's own */
         int rc;
         if (h->isdir) {
             HfsH d;
@@ -1304,15 +1728,37 @@ static int vfs_load_share(SnapRd *r, VfsShare *s, int apply)
     if (lost)
         fprintf(stderr, "virtio-fs: shared folder %s: %u file%s the guest had open could not be opened again "
                 "(gone from the host?); the guest gets EBADF on them\n", s->tag, lost, lost == 1 ? "" : "s");
-    snap_vio_apply(&s->v, t);
+    if (vio) snap_vio_apply(&s->v, t);
     s->inited = inited; s->minor = minor;
     if (!s->uid_set) s->uid = uid;
     if (!s->gid_set) s->gid = gid;
-    s->more = 3;                                    /* requests the saved machine may have left queued */
+    if (vio) s->more = 3;                           /* requests the saved machine may have left queued */
 out:
     if (nodes) for (uint32_t n = 0; n < VFS_MAX_NODES; n++) free(nodes[n].name);
     free(nodes); free(hs); free(t);
     return ok;
+}
+/* The hub's folders after its own state: the same ones, in the same slots. */
+static int vfs_load_hub(SnapRd *r, int apply)
+{
+    uint8_t ns = 0, shown = 0;
+    for (int k = 0; k < VFS_HUB_MAX; k++) shown += vfs_subs[k] && vfs_subs[k]->shown;
+    if (!snap_gu8(r, &ns)) return 0;
+    if (ns != shown) return snap_fail("the snapshot's shared-folder hub had %u folder%s, this machine's has %u", ns, ns == 1 ? "" : "s", shown);
+    for (uint8_t c = 0; c < ns; c++) {
+        uint8_t k, ep, tl;
+        if (!snap_gu8(r, &k) || !snap_gu8(r, &ep) || !snap_gu8(r, &tl) || k >= VFS_HUB_MAX || !tl || tl > 36 || tl > r->n - r->i) return 0;
+        VfsShare *f = vfs_subs[k];
+        if (!f || !f->shown || strlen(f->tag) != tl || memcmp(f->tag, r->p + r->i, tl))
+            return snap_fail("the snapshot's shared-folder hub had a folder %.*s that this machine's does not", (int)tl, (const char *)r->p + r->i);
+        r->i += tl;
+        if (!vfs_load_share(r, f, apply, 0)) return 0;
+        if (apply) {
+            vfs_sub_epoch[k] = ep;
+            f->idbits = (uint32_t)(k + 1) << 24 | (uint32_t)ep << 16;
+        }
+    }
+    return 1;
 }
 int snap_load_vfs(SnapRd *r, int apply)
 {
@@ -1326,9 +1772,11 @@ int snap_load_vfs(SnapRd *r, int apply)
     for (int i = 0; ok && i < vfs_nshares; i++) {
         VfsShare *s = vfs_shares[i];
         uint8_t on = 0;
-        if (n & VFS_SNAP_STATE) ok = snap_gu8(r, &on) && on <= 1 && (!on || (s && s->nodes && s->handles));
-        if (!ok) break;
-        if (on) ok = vfs_load_share(r, s, apply);
+        if (n & VFS_SNAP_STATE)
+            ok = snap_gu8(r, &on) && on <= 2 && (!on || (s && s->nodes && s->handles && (on == 2) == (s->hub != 0)));
+        if (!ok) { if (on == 2 || (s && s->hub && on)) snap_fail("the snapshot's shared-folder hub does not match this machine's (-share-hub, ,hub/,later)"); break; }
+        if (on) ok = vfs_load_share(r, s, apply, 1);
+        if (ok && on == 2) ok = vfs_load_hub(r, apply);
         else if (apply && s && s->v.status) vio_reset(&s->v);   /* not in use in the snapshot: as a device reset */
     }
     if (apply) UNLOCK();

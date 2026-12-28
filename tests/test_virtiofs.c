@@ -1401,6 +1401,124 @@ static void test_interrupts(void)
     unlink_(&D, 1, "r", 0);
 }
 
+/* The shared-folder hub (0.7, docs/SHARES_RUNTIME.md): -share hA=..,hub and
+ * hB=..,later,ro, -share-hub hub; folders shown and taken away while the
+ * driver runs; the window's own folder (a path); snapshots. */
+static Drv H;                       /* the hub's device */
+static char HUBA[1100], HUBB[1100], HUBC[1100];
+static void hmkdir(const char *p)
+{
+#ifdef _WIN32
+    CreateDirectoryA(p, NULL);
+#else
+    mkdir(p, 0755);
+#endif
+}
+static void test_hub(void)
+{
+    char got[4096], why[600], msg[600];
+    int calls;
+    CHECK(vfs_hub && vfs_hub->hub && !strcmp(vfs_hub->tag, "hub") && vfs_nshares == 3, "the hub is the third device");
+    CHECK(!memcmp(vfs_hub->v.devcfg, "hub", 3) && vfs_hub->v.devcfg[3] == 0, "its tag");
+    CHECK(do_init(&H) == 0, "INIT on the hub");
+    CHECK(list_dir(&H, 1, 0, 4096, got, sizeof got, &calls) == 0 && !strcmp(got, ".|..|hA/"), "root lists the ,hub folder: %s", got);
+    ld_type_bad = 0;
+    CHECK(list_dir(&H, 1, 1, 4096, got, sizeof got, &calls) == 0 && !strcmp(got, ".|..|hA/") && !ld_type_bad, "READDIRPLUS too: %s", got);
+    CHECK((getattr_mode(&H, 1) & 0170777) == (VFS_S_IFDIR | 0555), "root: a read-only folder");
+    CHECK(lookup(&H, 1, "hB") == E(ENOENT), ",later is not there yet");
+    CHECK(lookup(&H, 1, "ha") == 0 && (l_mode & 0170000) == VFS_S_IFDIR && (uint32_t)l_node >> 24 == 1, "hA, case ignored: %llx",
+          (unsigned long long)l_node);
+    uint64_t a = l_node;
+    CHECK(create(&H, a, "f.txt", 2 | 0100) == 0 && c_fh && (uint32_t)c_fh >> 24 == 1, "create in hA");
+    uint64_t fnode = c_node, fh = c_fh;
+    CHECK(write_(&H, fnode, fh, 0, "hub!") == 0 && hread(HUBA, "f.txt", got, sizeof got) == 4 && !strcmp(got, "hub!"), "written to its folder");
+    CHECK(read_(&H, fnode, fh, 0, 10) == 0 && rn == 4, "read back");
+    CHECK(mkdir_(&H, 1, "x") == E(EACCES) && create(&H, 1, "y", 2 | 0100) == E(EACCES) && unlink_(&H, 1, "hA", 1) == E(EACCES) &&
+          rename_(&H, 1, "hA", 1, "hZ", -1) == E(EACCES), "the root is vslop's: no changes");
+    CHECK(open_(&H, 1, 0) == E(EISDIR), "root: no open");
+    CHECK(fuse(&H, STATFS, 1, NULL, 0) == 0 && rn == 80 && u32(rep + 40) > 0, "statfs: the first folder's drive");
+    /* forged and stale ids */
+    CHECK(lookup(&H, (uint64_t)5 << 24 | 1, "f.txt") == E(ENOENT) && read_(&H, 0, ((uint64_t)5 << 24) | 1, 0, 10) == E(EBADF),
+          "a slot with no folder");
+    CHECK(read_(&H, 0, (uint32_t)fh & 0x00FFFFFFu, 0, 10) == E(EBADF), "a handle without its slot");
+    CHECK(vfs_hub_changed() == 0, "as at the start");
+    /* ,later shown by name; the control port's whole say */
+    CHECK(!vfs_hub_add("nope", NULL, 0, msg, sizeof msg) && strstr(msg, "named at the start"), "an unknown name: %s", msg);
+    CHECK(!vfs_hub_add("hA", NULL, 0, msg, sizeof msg) && strstr(msg, "already"), "hA already in: %s", msg);
+    CHECK(vfs_hub_add("hB", NULL, 0, msg, sizeof msg) && strstr(msg, "read-only"), "hB added: %s", msg);
+    CHECK(vfs_hub_changed() == 1 && !vfs_snap_ok(why, sizeof why) && strstr(why, "hub"), "snapshot refused: %s", why);
+    CHECK(list_dir(&H, 1, 0, 4096, got, sizeof got, &calls) == 0 && !strcmp(got, ".|..|hA/|hB/"), "root: %s", got);
+    CHECK(lookup(&H, 1, "hB") == 0 && (uint32_t)l_node >> 24 == 2, "hB looked up");
+    uint64_t b = l_node;
+    CHECK(create(&H, b, "no", 2 | 0100) == E(EROFS) && mkdir_(&H, b, "no") == E(EROFS), "hB is read-only");
+    CHECK(rename_(&H, a, "f.txt", b, "f.txt", -1) == E(EXDEV) && rename_(&H, a, "f.txt", 1, "f.txt", 0) == E(EXDEV), "no rename across folders");
+    /* take hA away while the guest holds a file there */
+    uint32_t fds = vfs_fds, roots = vfs_sub_roots;
+    CHECK(!vfs_hub_remove("hA", 0, msg, sizeof msg) && strstr(msg, "1 file"), "refused while open: %s", msg);
+    CHECK(vfs_hub_remove("HA", 1, msg, sizeof msg) && strstr(msg, "closed"), "forced: %s", msg);
+    CHECK(vfs_fds == fds - 1 && vfs_sub_roots == roots - 1 && !vfs_subs[0]->shown && !vfs_subs[0]->handles, "its handle and root closed");
+    CHECK(read_(&H, fnode, fh, 0, 10) == E(EBADF) && lookup(&H, a, "f.txt") == E(ENOENT) && lookup(&H, 1, "hA") == E(ENOENT),
+          "the guest's old ids fail");
+    CHECK(hread(HUBA, "f.txt", got, sizeof got) == 4, "the host folder is untouched");
+    CHECK(!vfs_hub_remove("hA", 0, msg, sizeof msg), "not in the hub any more");
+    CHECK(vfs_hub_add("hA", NULL, 0, msg, sizeof msg), "back: %s", msg);
+    CHECK(lookup(&H, a, "f.txt") == E(ENOENT), "an id from before still fails (new epoch)");
+    CHECK(lookup(&H, 1, "hA") == 0 && l_node != a, "a new id");
+    a = l_node;
+    CHECK(vfs_hub_remove("hB", 0, msg, sizeof msg), "hB out: %s", msg);
+    CHECK(vfs_hub_changed() == 0 && vfs_snap_ok(why, sizeof why), "as at the start again: snapshots allowed");
+    /* the window's folder: a path the user picked, a new name */
+    CHECK(!vfs_hub_add("a/b", HUBC, 0, msg, sizeof msg) && !vfs_hub_add("..", HUBC, 0, msg, sizeof msg) &&
+          !vfs_hub_add("", HUBC, 0, msg, sizeof msg), "bad names refused");
+    CHECK(!vfs_hub_add("HB", HUBC, 0, msg, sizeof msg) && strstr(msg, "taken"), "a name in use (,later too): %s", msg);
+    CHECK(!vfs_hub_add("gone", "/nonexistent-vslop-dir", 0, msg, sizeof msg) && strstr(msg, "cannot open"), "a missing folder: %s", msg);
+    CHECK(vfs_hub_add("pick", HUBC, 0, msg, sizeof msg), "picked folder added: %s", msg);
+    CHECK(vfs_hub_changed() == 1, "differs from the start");
+    CHECK(lookup(&H, 1, "pick") == 0 && create(&H, l_node, "c.txt", 2 | 0100) == 0, "used");
+    CHECK(hexists(HUBC, "c.txt"), "the file is in the picked folder");
+    CHECK(release(&H, c_fh, 0) == 0, "released");
+    int ps = -1;
+    vfs_sub_named("pick", &ps);
+    CHECK(ps >= 0 && vfs_hub_remove("pick", 0, msg, sizeof msg) && !vfs_subs[ps], "removed: its slot free (%s)", msg);
+    CHECK(vfs_hub_changed() == 0, "as at the start");
+    /* forgets go to the folder */
+    CHECK(lookup(&H, a, "f.txt") == 0, "lookup f.txt");
+    uint64_t f2 = l_node;
+    uint32_t i2 = f2 & 0xFFFF;
+    uint64_t look = vfs_subs[0]->nodes[i2].nlookup;
+    forget(&H, f2, 1);
+    CHECK(vfs_subs[0]->nodes[i2].nlookup == look - 1 || !vfs_subs[0]->nodes[i2].used, "FORGET through the hub");
+    /* a snapshot with the hub in use: a file held open in hA */
+    CHECK(lookup(&H, a, "f.txt") == 0 && open_(&H, l_node, 2) == 0, "open f.txt");
+    uint64_t sn = l_node, sfh = o_fh;
+    SnapBuf sb = { 0 };
+    snap_save_vfs(&sb);
+    SnapRd rd = { sb.p + 12, sb.n - 12, 0, 0 };
+    CHECK(snap_load_vfs(&rd, 0) && rd.i == rd.n, "hub snapshot checks out, all read");
+    CHECK(release(&H, sfh, 0) == 0 && read_(&H, sn, sfh, 0, 10) == E(EBADF), "released after the save");
+    rd.i = 0; rd.bad = 0;
+    CHECK(snap_load_vfs(&rd, 1), "loaded");
+    CHECK(read_(&H, sn, sfh, 0, 10) == 0 && rn == 4 && !memcmp(rep, "hub!", 4), "the hub folder's handle reads again");
+    CHECK(release(&H, sfh, 0) == 0, "and releases");
+    /* loading into a hub whose folders differ: refused */
+    CHECK(vfs_hub_add("hB", NULL, 0, msg, sizeof msg), "hB in");
+    rd.i = 0; rd.bad = 0;
+    CHECK(!snap_load_vfs(&rd, 0), "a snapshot of another set of folders refused");
+    CHECK(vfs_hub_remove("hB", 0, msg, sizeof msg), "hB out");
+    free(sb.p);
+    /* DESTROY on the hub closes what every folder held */
+    CHECK(lookup(&H, a, "f.txt") == 0 && open_(&H, l_node, 0) == 0, "open again");
+    fds = vfs_fds;
+    CHECK(fuse(&H, DESTROY, 0, NULL, 0) == 0 && vfs_fds == fds - 1, "DESTROY closed it");
+    CHECK(lookup(&H, 1, "hA") == E(EIO), "not initialised after DESTROY");
+    CHECK(do_init(&H) == 0 && lookup(&H, 1, "hA") == 0, "INIT again");
+    /* option parsing */
+    char err[200];
+    CHECK(!vfs_parse_opt("hA=/x,hub", err, sizeof err) && strstr(err, "twice"), "a hub name twice: %s", err);
+    CHECK(!vfs_parse_opt("..=/x,later", err, sizeof err), "\"..\" refused");
+    CHECK(!vfs_hub_opt("a/b", err, sizeof err) && !vfs_hub_opt("", err, sizeof err), "bad hub tags refused");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 4) { fprintf(stderr, "usage: test_virtiofs SHARE OUTSIDE ROSHARE\n"); return 2; }
@@ -1413,6 +1531,14 @@ int main(int argc, char **argv)
     CHECK(vfs_parse_opt(opt, err, sizeof err), "parse %s: %s", opt, err);
     snprintf(opt, sizeof opt, "ro=%s,ro", ROSHARE);
     CHECK(vfs_parse_opt(opt, err, sizeof err), "parse ro: %s", err);
+    snprintf(HUBA, sizeof HUBA, "%s-hubA", SHARE); snprintf(HUBB, sizeof HUBB, "%s-hubB", SHARE);
+    snprintf(HUBC, sizeof HUBC, "%s-hubC", SHARE);
+    hmkdir(HUBA); hmkdir(HUBB); hmkdir(HUBC);
+    snprintf(opt, sizeof opt, "hA=%s,hub", HUBA);
+    CHECK(vfs_parse_opt(opt, err, sizeof err), "parse ,hub: %s", err);
+    snprintf(opt, sizeof opt, "hB=%s,later,ro", HUBB);
+    CHECK(vfs_parse_opt(opt, err, sizeof err), "parse ,later: %s", err);
+    CHECK(vfs_hub_opt("hub", err, sizeof err) && vfs_hub_wanted(), "-share-hub");
     CHECK(!vfs_parse_opt("share=/tmp", err, sizeof err), "duplicate tag refused");
     CHECK(!vfs_parse_opt("=/tmp", err, sizeof err) && !vfs_parse_opt("a b=/tmp", err, sizeof err) &&
           !vfs_parse_opt("x", err, sizeof err) && !vfs_parse_opt("y=", err, sizeof err) &&
@@ -1423,6 +1549,7 @@ int main(int argc, char **argv)
     pci_bios_place();
     CHECK(drv_setup(&D, 8, 0x100000, QS), "driver set-up, share 1");
     CHECK(drv_setup(&R, 9, 0x200000, QS), "driver set-up, share 2");
+    CHECK(drv_setup(&H, 10, 0x300000, QS), "driver set-up, the hub");
     fprintf(stderr, "-- %s\n", "test_transport_basics();");
     test_transport_basics();
     fprintf(stderr, "-- %s\n", "test_fuse_basic();");
@@ -1457,6 +1584,8 @@ int main(int argc, char **argv)
     test_owners();
     fprintf(stderr, "-- %s\n", "test_interrupts();");
     test_interrupts();
+    fprintf(stderr, "-- %s\n", "test_hub();");
+    test_hub();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

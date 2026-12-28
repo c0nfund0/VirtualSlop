@@ -259,6 +259,15 @@ int ctl_cdrom_eject(char *msg, size_t msgn);
  * out of vm.cfg. 1 = done; msg says what or why. */
 int ctl_disk_attach(const char *name, char *msg, size_t msgn);
 int ctl_disk_detach(int port, char *msg, size_t msgn);
+/* Shared folders in the hub (0.7, `share add|remove`, the window's Devices >
+ * Shared folders). Any thread, the lock NOT held. ctl_share_add(): path
+ * NULL = folder NAME named at the start (-share NAME=DIR,later): all the
+ * control port may do, it never names a host folder; path given = the
+ * folder the user picked in the window (in-process, trusted).
+ * ctl_share_remove(): out of the hub; refused while the guest has files
+ * open there unless force. 1 = done; msg says what or why. */
+int ctl_share_add(const char *name, const char *path, int ro, char *msg, size_t msgn);
+int ctl_share_remove(const char *name, int force, char *msg, size_t msgn);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */

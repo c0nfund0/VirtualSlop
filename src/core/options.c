@@ -160,6 +160,12 @@ static int opt_share(const char *v)
     if (!vfs_parse_opt(v, err, sizeof err)) die("%s", err);
     return 1;
 }
+static int opt_share_hub(const char *v)
+{
+    char err[200];
+    if (!vfs_hub_opt(v, err, sizeof err)) die("%s", err);
+    return 1;
+}
 
 const OptDef opts_machine[] = {
     OPT_V("-m", opt_m, NULL, NULL),
@@ -379,7 +385,13 @@ const OptDef opts_machine[] = {
              "            shared folder (virtio-fs): host folder DIR, mounted in the\n"
              "            guest by TAG (Linux: mount -t virtiofs TAG /mnt);\n")
           "            ,ro = read-only; ,reserve=MB: guest writes fail (ENOSPC) while the\n"
-          "            host drive has less than MB free; up to 8 shares\n"),
+          "            host drive has less than MB free; up to 8 shares;\n"
+          "            ,hub = a folder NAME in the hub (below); ,later = in the hub once\n"
+          "            \"share add NAME\" (control port) or Devices > Shared folders adds it\n"),
+    OPT_V("-share-hub", opt_share_hub, NULL,
+          "  -share-hub TAG  the shared-folder hub: one more virtio-fs device (tag TAG,\n"
+          "            default vslop when ,hub/,later name it) that holds the folders added\n"
+          "            and removed while the VM runs, each a folder in its root\n"),
     OPT_S("-snapdir", &g_snapdir,
           "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
           "            working folder); NAME is always a bare file name, never a path\n"),

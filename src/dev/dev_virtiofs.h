@@ -207,10 +207,41 @@ typedef struct {
     uint64_t work;               /* bytes of work in this vfs_run() (AUD-04) */
     uint32_t more;               /* bit q: queue q has requests left for vfs_poll() */
     uint64_t pauses;             /* batches cut short by the budget */
+    /* the shared-folder hub (0.7, docs/SHARES_RUNTIME.md) */
+    int hub;                     /* this device is the hub: its root lists the folders in vfs_subs[] */
+    uint32_t idbits;             /* a folder in the hub: bits 16-31 of the low word of every node id and
+                                  * file handle it gives (slot + 1 << 24 | epoch << 16); 0 otherwise */
+    int declared;                /* a folder in the hub named at the start (-share NAME=DIR,hub|later) */
+    int at_start, shown;         /* ... in the hub at the start / now (the guest sees it) */
 } VfsShare;
 extern VfsShare *vfs_shares[VFS_MAX_SHARES];
 extern int vfs_nshares;
 int vfs_parse_opt(const char *arg, char *err, size_t errn);
+
+/* ------------------------------------------------- the hub (0.7)
+ * One more virtio-fs device whose root is vslop's own: a folder per
+ * share in it, added and removed while the machine runs, without PCI
+ * hot-plug (docs/SHARES_RUNTIME.md). The guest mounts the hub once (tag
+ * -share-hub TAG, default "vslop"); folders show and go in its root.
+ * Folders come from -share NAME=DIR,hub (in the hub from the start) or
+ * ,later (named, shown by `share add NAME`), and from the Windows
+ * window's Devices > Shared folders > Add shared folder... (a folder the
+ * user picked). The control port only shows or takes away a folder by
+ * NAME: it never names a host folder. The caller holds the device lock. */
+#define VFS_HUB_MAX 16
+extern VfsShare *vfs_hub;                    /* NULL: this machine has no hub */
+extern VfsShare *vfs_subs[VFS_HUB_MAX];      /* the hub's folders by slot; NULL = free */
+int vfs_hub_opt(const char *tag, char *err, size_t errn);   /* -share-hub TAG */
+int vfs_hub_wanted(void);                    /* the hub will be in the machine (options) */
+/* Show folder NAME in the hub: path NULL = one named at the start; else a
+ * folder the user picked in the window (a new NAME). 1 = done; msg says. */
+int vfs_hub_add(const char *name, const char *path, int ro, char *msg, size_t n);
+/* Take NAME out of the hub: refused while the guest holds files open in
+ * it, unless force (they are closed; the guest gets EBADF). */
+int vfs_hub_remove(const char *name, int force, char *msg, size_t n);
+/* 1: the folders shown differ from the start (snapshots refused) */
+int vfs_hub_changed(void);
+int vfs_hub_name_ok(const char *name);
 void virtiofs_register(void);
 void vfs_poll(void);
 void snap_save_vfs(SnapBuf *out);

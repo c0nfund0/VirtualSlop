@@ -69,6 +69,10 @@ void sandbox_collect(void)
         if (vfs_shares[i] && vfs_shares[i]->path)
             sandbox_add(vfs_shares[i]->path, vfs_shares[i]->ro ? SBX_READ | SBX_DIR
                                                              : SBX_READ | SBX_DIR | SBX_WRITE | SBX_CREATE | SBX_TREE);
+    for (int k = 0; k < VFS_HUB_MAX; k++)   /* the hub's folders named at the start, ,later ones too */
+        if (vfs_subs[k] && vfs_subs[k]->path)
+            sandbox_add(vfs_subs[k]->path, vfs_subs[k]->ro ? SBX_READ | SBX_DIR
+                                                         : SBX_READ | SBX_DIR | SBX_WRITE | SBX_CREATE | SBX_TREE);
     int rw = 0;
     const char *ad = agent_sandbox_dir(&rw);
     if (ad) sandbox_add(ad, SBX_READ | SBX_DIR | (rw ? SBX_WRITE | SBX_CREATE : 0));

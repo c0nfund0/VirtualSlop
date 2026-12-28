@@ -59,6 +59,11 @@ enum {
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
+    VMC_SHARE_ADD,           /* Devices > Shared folders > Add shared folder... (0.7; control.c ctl_share_add()) */
+    VMC_SHARE_ATTACH0,       /* ... > Add NAME: the hub's folder in slot N named at the start (,later) */
+    VMC_SHARE_ATTACH_LAST = VMC_SHARE_ATTACH0 + 15,
+    VMC_SHARE_REMOVE0,       /* ... > Remove NAME: the hub's folder in slot N */
+    VMC_SHARE_REMOVE_LAST = VMC_SHARE_REMOVE0 + 15,
     VMC_COUNT
 };
 
