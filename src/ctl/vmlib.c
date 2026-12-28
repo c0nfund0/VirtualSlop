@@ -1261,7 +1261,9 @@ static int vl_imp_name(VlImp *k, const char *stem, const char *ext, char *out, s
         for (size_t j = 0; j < sizeof own / sizeof own[0]; j++) taken |= !vl_casecmp(out, own[j]);
         for (int j = 0; j < k->n; j++) taken |= !vl_casecmp(out, k->used[j]);
         if (taken) continue;
-        if (k->n < VL_IMP_FILES) snprintf(k->used[k->n++], MGR_PATH, "%s", out);
+        /* out may be k->out[i]: copied with memcpy, as snprintf() from one
+         * member of *k into another trips newer GCCs' -Wrestrict */
+        if (k->n < VL_IMP_FILES && (size_t)w < MGR_PATH) memcpy(k->used[k->n++], out, (size_t)w + 1);
         return 1;
     }
     return 0;
