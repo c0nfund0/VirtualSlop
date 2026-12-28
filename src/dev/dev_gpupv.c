@@ -195,7 +195,8 @@ static void guid(uint8_t out[16], uint32_t a, uint16_t b, uint16_t c, uint64_t d
     for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(d >> (56 - 8 * i));
 }
 
-static int gpv_direct = 1;   /* the two DXGK channels offered as VMBus devices (VSLOP_DEBUG=gpupnodirect: not) */
+static int gpv_direct = 1;
+static uint16_t gpv_flags;   /* VSLOP_DEBUG=gpupiface: the DXGK offers ask for a device interface (flag 1) */   /* the two DXGK channels offered as VMBus devices (VSLOP_DEBUG=gpupnodirect: not) */
 void gpupv_attach(void)
 {
     memset(gpv, 0, sizeof gpv);
@@ -204,6 +205,7 @@ void gpupv_attach(void)
     VmbusDev d;
     memset(&d, 0, sizeof d);
     d.opened = on_opened; d.packet = on_packet; d.closed = on_closed;
+    d.chn_flags = gpv_flags;
     /* the global DXGK channel {dde9cbc0-5060-4436-9448-ea1254a5d177}; IoSpace for the guest to set aside */
     gpv[0].name = "global"; gpv[0].vgpu = 0;
     d.name = "gpup-global";
@@ -232,6 +234,10 @@ void gpupv_register(void)
     if (!debug_on("gpup", &seen, &on)) return;
     static int nd_seen, nd_on;
     gpv_direct = !debug_on("gpupnodirect", &nd_seen, &nd_on);
+    static int if_seen, if_on;
+    gpv_flags = debug_on("gpupiface", &if_seen, &if_on) ? 1 : 0;
+    if (gpv_flags) vlog(LOG_NOTE, "gpup: VSLOP_DEBUG=gpupiface: the DXGK channels offered with flag 1 (enumerate as a device "
+                        "interface, not a PnP device): a test whether vrd finds its channel that way");
     if (!gpv_direct) vlog(LOG_NOTE, "gpup: VSLOP_DEBUG=gpupnodirect: the DXGK channels only through the PCI function, not offered themselves");
     gpupv_attach();
 }

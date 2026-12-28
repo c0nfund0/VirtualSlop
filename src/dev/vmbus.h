@@ -80,6 +80,7 @@ typedef struct {
     uint8_t type_guid[16];       /* the device class (in the wire's byte order) */
     uint8_t inst_guid[16];       /* this device */
     uint16_t mmio_mb;            /* MMIO space the guest should set aside (offer's mmio_megabytes) */
+    uint16_t chn_flags;          /* the offer's channel flags (1: enumerate as a device interface) */
     void (*opened)(VmbusChan *ch, void *ctx);
     void (*packet)(VmbusChan *ch, void *ctx, const VmbusPkt *pkt);
     void (*closed)(VmbusChan *ch, void *ctx);

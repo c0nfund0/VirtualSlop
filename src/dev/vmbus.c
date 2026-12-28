@@ -539,6 +539,7 @@ static void offer(const VmbusChan *c)
     put32(m, CM_OFFERCHANNEL);
     memcpy(m + 8, c->dev.type_guid, 16);
     memcpy(m + 24, c->dev.inst_guid, 16);
+    put16(m + 56, c->dev.chn_flags);
     put16(m + 58, c->dev.mmio_mb);
     put32(m + 184, c->relid);
     put16(m + 190, 1);                 /* is_dedicated_interrupt */
@@ -546,8 +547,8 @@ static void offer(const VmbusChan *c)
     const uint8_t *t = c->dev.type_guid;
     snprintf(g, sizeof g, "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", (unsigned)le32(t), (unsigned)le16(t + 4),
              (unsigned)le16(t + 6), t[8], t[9], t[10], t[11], t[12], t[13], t[14], t[15]);
-    VLOG("vmbus: -> OFFERCHANNEL relid %u %s {%s} mmio %u MB, connection 0x%X", (unsigned)c->relid, c->dev.name, g,
-         (unsigned)c->dev.mmio_mb, (unsigned)c->conn);
+    VLOG("vmbus: -> OFFERCHANNEL relid %u %s {%s} mmio %u MB, connection 0x%X, flags 0x%X", (unsigned)c->relid, c->dev.name, g,
+         (unsigned)c->dev.mmio_mb, (unsigned)c->conn, (unsigned)c->dev.chn_flags);
     send_msg(m, sizeof m);
 }
 

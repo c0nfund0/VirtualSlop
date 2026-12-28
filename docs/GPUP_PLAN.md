@@ -526,6 +526,26 @@ rest is read-only. Every configuration access is logged, up to 256
 reads and 256 writes per D0 entry, so the next log shows each field
 Windows reads next.
 
+### test38: the Microsoft Virtual Render Driver
+
+test38 (ce05f42): Windows walked the capabilities, created
+`PCI\VEN_1414&DEV_008E&SUBSYS_008E1414&REV_00` and loaded its in-box
+"Microsoft Virtual Render Driver" (vrd.inf, Display), which failed with
+problem 43 (CM_PROB_FAILED_POST_START). On the way: QUERY_RESOURCE_RESOURCES
+refused three times, a full configuration dump, RESOURCES_ASSIGNED3 with
+one MSI, power D0, MSI programmed and enabled (0xFEE00000, data 0x52),
+the DXGK interface version written back (40), then MSI off, D3,
+resources released; no GPADL or OPENCHANNEL on relid 1 or 2.
+
+Changes for test39: QUERY_RESOURCE_RESOURCES answered as OpenVMM does
+(status, a partial resource list: version 1, revision 1, six empty BAR
+descriptors); DXGK-area reads (0xC0..0xFF) logged apart, the general cap
+at 1024; MSI enable/disable logged; one MSI raised after the interface
+version write (does vrd wait for an interrupt?). Optional:
+`VSLOP_DEBUG=gpup,gpupiface` offers the two DXGK channels with channel
+flag 1 (enumerate as a device interface instead of a PnP device), in
+case vrd finds its channel through an interface rather than a devnode.
+
 ## Open unknowns after phase 1b
 
 - **U1** (answered): Windows binds neither DXGK channel as a VMBus device.

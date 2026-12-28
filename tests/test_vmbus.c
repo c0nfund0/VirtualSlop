@@ -296,6 +296,7 @@ static void test_offers(void)
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
           "offer of the vGPU channel");
     memcpy(offered_vgpu_inst, p + 24, 16);
+    CHECK((p[56] | p[57] << 8) == 0, "channel flags 0 by default (VSLOP_DEBUG=gpupiface: 1)");
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 3 && p[8] == 0x1d && p[9] == 0xf6 && p[15] == 0x44 &&
           (p[58] | p[59] << 8) == 0 && le32(p + 192) == 0x10003, "offer of the VMBus PCI bus {44c4f61d-...}");
     CHECK(next_msg(NULL) == 4, "ALLOFFERS_DELIVERED");
