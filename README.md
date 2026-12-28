@@ -68,7 +68,8 @@ included.
   files, guest IP, clean shutdown, clock), a drivers disc bundled with the
   release.
 - **VM manager** (Windows): create, configure, start, pause and stop VMs,
-  groups and tags, the command line of a VM, VirtualBox import, background
+  groups and tags, the command line of a VM, VirtualBox import, OVA/OVF
+  appliance import and export, background
   VMs and Windows services, an update check; `vslop list/start/stop/set`
   from a command line.
 - **Security:** a process sandbox, always on; a secure device profile;
@@ -223,7 +224,9 @@ Appliance import (`vslop import`, 0.7.0) decodes deflate data with
 construction and bit-by-bit decoding are adapted from Mark Adler's
 `puff.c` (zlib's contrib/puff, version 2.3), under the zlib licence, which
 is compatible with the GPL; the altered parts are marked and the notice is
-kept in the source file. No zlib library is linked.
+kept in the source file. No zlib library is linked. Appliance export
+(`vslop export`) compresses with `src/disk/deflate.c`, vslop's own
+encoder (fixed Huffman codes, RFC 1951), written from the RFCs.
 
 ### The text-mode font
 
