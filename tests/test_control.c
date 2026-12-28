@@ -964,6 +964,23 @@ static void test_cdrom(const char *dir)
     remove(a); remove(t); remove(bad);
 }
 
+/* nic (0.7.0, net/net_link.h): the list and the cable command's form;
+ * the cards' side is in tests/test_e1000e.c and test_virtio_net.c */
+static void test_nic(void)
+{
+    const char *r = cmd("nic");
+    CHECK(!strcmp(r, "OK nic none\n"), "nic without a card: %s", r);
+    r = cmd("nic 0 link off");
+    CHECK(!strncmp(r, "ERR ", 4) && strstr(r, "no network card"), "a cable without a card: %s", r);
+    static const char *const bad[] = { "nic 0", "nic 0 link", "nic 0 link maybe", "nic 4 link on", "nic -1 link on",
+                                       "nic x link on", "nic 0 cable on", "nic 0 link on now" };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(!strcmp(r, "ERR nic [N link on|off]\n"), "%s: %s", bad[i], r);
+    }
+    CHECK(strstr(cmd("help"), "\n  nic N link on|off "), "nic in help");
+}
+
 int main(int argc, char **argv)
 {
     stub_machine(1);   /* with the xHCI controller, so the tablet exists; g_usb switched per test */
@@ -980,6 +997,7 @@ int main(int argc, char **argv)
     test_mouse_ps2();
     test_read();
     test_machine_commands();
+    test_nic();
     test_crashed();
     test_snap_load_quiesce();
     test_serial();

@@ -215,6 +215,8 @@ drives refuses to load, as before.
 | `capture stop [CARD]` | 0.4 | `OK ...` |
 | `dns reload [CARD]` | 0.4 | `OK ...`: the `dns-hosts=` files read again (default every card's); a file that does not parse leaves the old entries in use (`ERR ...`) |
 | `dns log [CARD] [N]` | 0.4 | `DATA N text`: the last N (1-32, default 10) DNS queries of card CARD with `dns-log` on, one per line as the log file has them |
+| `nic` | 0.7 | `OK nic 0 virtio-net, NAT, link up; 1 e1000e, internal network, link down`: each card (0-3), its model and backend, whether its cable is in; `OK nic none` |
+| `nic N link on\|off` | 0.7 | `OK card N (...): cable plugged in` / `pulled out` (or `... already`): card N's cable in or out; the guest sees the link come and go, and no frames move while it is out (docs/USAGE.md "Network cable") |
 
 ## Versions
 
