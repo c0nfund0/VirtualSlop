@@ -423,6 +423,7 @@ test: all
 	./tests/test_virtio_input_linux.sh
 	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh
+	./tests/test_mic_linux.sh
 	./tests/test_record.sh
 	./tests/test_record_linux.sh
 	./tests/test_mem_pages_linux.sh
