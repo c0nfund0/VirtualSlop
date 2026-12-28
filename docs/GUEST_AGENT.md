@@ -1,4 +1,4 @@
-# Guest agent: clipboard, file transfer, addresses, shutdown, clock
+# Guest agent: clipboard, file transfer and drag and drop, addresses, shutdown, clock
 
 Design for shared clipboard (text) and file transfer in both directions
 between the host and a Windows or Linux guest (branch feature/guest-agent,
@@ -46,7 +46,11 @@ off` or `-noagent` turns it off (`agent = off` in `-config`), and under
   working folder (for vslop-manager and vslop_mgr.py: the VM's folder),
   made on first use. Named by the owner only (docs/CODING.md 2.7).
 - `-agent-clip both|to-guest|from-guest|off` (default both).
-- `-agent-files both|to-guest|from-guest|off` (default both).
+- `-agent-files both|to-guest|from-guest|off` (default off since 0.7.0;
+  vm.cfg `agent-files`, the manager's Settings > Shared folders > "Drag
+  and drop"). Off, the window takes no drops, `drop` is refused and the
+  host refuses every file the guest sends, so a guest can put no file on
+  the host unless the owner turned it on for that VM.
 
 ## Protocol (src/ctl/agent_proto.h)
 
@@ -71,8 +75,11 @@ guest). Types:
 | 10   | POWER       | u32 id, u32 action (1 power off, 2 restart)            | host      |
 | 11   | TIME_SET    | u32 id, u32 nanoseconds, u64 seconds since 1970 (UTC)  | host      |
 | 12   | REPLY       | u32 id, u16 the request's type, u16 status             | guest     |
+| 13   | DROP_BEGIN  | u32 batch (not 0), u32 files (1..4096)                 | host      |
+| 14   | DROP_END    | u32 batch, u32 files received well (0..4096)           | host      |
 
-HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
+HELLO's version: 3 since 0.7.0 (protocol 3 adds DROP_BEGIN/DROP_END and
+the FILE_DONE status 9, "too many files"). HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
 session starts - the guest opened the port, or a snapshot was loaded - and
 the guest agent answers with its own; the host answers a guest's HELLO
 with flag 0. The session counts as up once the host has the guest's HELLO
@@ -80,7 +87,8 @@ with flag 0. The session counts as up once the host has the guest's HELLO
 
 caps: 1 clipboard to guest, 2 clipboard from guest, 4 files to guest,
 8 files from guest; protocol 2: 16 interfaces (INFO), 32 shutdown
-(POWER), 64 clock (TIME_SET), named only by the guest. The host's HELLO says what the owner allows
+(POWER), 64 clock (TIME_SET), named only by the guest; protocol 3: 128
+drop batches (DROP_BEGIN/DROP_END), named only by the guest. The host's HELLO says what the owner allows
 (`-agent-clip`, `-agent-files`); the guest's what it can do. Unknown
 message types with a well-formed header are skipped (later versions may
 add some); unknown caps bits are ignored.
@@ -101,6 +109,18 @@ nothing may follow, the body is at most 3461 bytes. The agents leave out
 interfaces that are down, loopback interfaces and loopback addresses.
 TIME_SET's seconds must lie in 2000-01-01..2200-01-01.
 
+**Drop batches (protocol 3, since 0.7.0).** Files dropped together on the
+window, chosen together in Send files, or sent by one `drop`, are a
+batch. To a guest whose HELLO names cap 128 the host sends DROP_BEGIN
+before the batch's first FILE_START and DROP_END after its last file is
+over (FILE_DONE, or the host could not open it), with the number the
+guest took well. Neither is answered. The guest agent shows its folder
+once at DROP_END when anything came, and never opens a received file;
+without a batch (an older vslop) it keeps the old rule (Windows: the
+folder at most once per 10 s). An older agent gets no DROP_* and the
+files as before. If the guest agent reconnects in the middle, the
+batch's DROP_BEGIN goes again to the new session. The host ignores
+DROP_* from the guest; a malformed one is ignored by the guest agent.
 The protocol is stable since 0.4: see "Stable since 0.4" below.
 
 Clipboard is pushed, not offered and fetched: text is small (1 MiB limit),
@@ -124,6 +144,17 @@ dots and spaces are removed; Windows' reserved names (CON, PRN, AUX, NUL,
 COM1-9, LPT1-9, with any extension) get a `_` in front; empty, `.` and
 `..` are refused; at most 200 bytes (cut at a character boundary). An
 existing file is never replaced: `name (1).ext` ... `name (99).ext`.
+With the separators and `:` gone a name can carry no path, absolute or
+relative, and no NTFS stream; names are created one at a time under the
+folder with no link or reparse point followed (`hfs_*`).
+
+On the host, a name from the guest is also defused (`agp_name_defuse()`,
+since 0.7.0): Explorer reads shortcut and shell files while it only shows
+a folder, and one pointing at `\\server\icon` makes Windows send the
+user's NTLM hash to that server. Names ending in `.lnk`, `.url`, `.scf`,
+`.library-ms`, `.searchConnector-ms`, `.website`, `.appref-ms`, `.theme`,
+`.themepack`, `.pif`, `.desklink`, `.mapimail`, and `desktop.ini`,
+`autorun.inf`, `folder.htt`, get a `_` at the end (`x.url` -> `x.url_`).
 
 ## Host side (src/ctl/agent.c)
 
@@ -142,9 +173,15 @@ followed; names are checked against the host's rules too).
   losing the focus (the guest agent notices a copy within half a second);
   otherwise it waits until the window is focused again.
 - **Drag and drop in** (Windows `DragAcceptFiles`/`WM_DROPFILES`, SDL
-  `SDL_DROPFILE`): each dropped file is queued (at most 64); folders are
-  refused. In the guest the files land in `Downloads\vslop` (Windows; the
-  agent opens that folder once per batch) or `~/Downloads/vslop` (Linux).
+  `SDL_DROPBEGIN`..`SDL_DROPCOMPLETE`): the files dropped together are
+  queued as one batch (`agent_send_paths()`, at most 64 waiting); folders
+  are refused. The Windows window accepts drops only while file transfer
+  to the guest is on (no drop cursor otherwise), and its title shows the
+  batch ("to the guest: file 2 of 5, NAME 40%", from
+  `agent_drop_state()`) and then how many arrived. In the guest the files
+  land in `Downloads\vslop` (Windows) or `~/Downloads/vslop` (Linux), and
+  a protocol 3 agent opens that folder once the batch is in (Linux:
+  `xdg-open` when `DISPLAY` or `WAYLAND_DISPLAY` is set).
 - **Files from the guest** ("drag out"): real drag-out needs the guest
   agent to catch a drag leaving the guest's screen and the host to start
   an OLE drag of a file that does not exist yet; VirtualBox needs a
@@ -155,7 +192,8 @@ followed; names are checked against the host's rules too).
   menu has "Open received files", which opens that folder in Explorer
   (from where they can be dragged anywhere).
 - **Budgets**: one incoming file at a time, at most 16 GiB per file and
-  64 GiB per run, and never with less than 2 GiB left free on the disk;
+  64 GiB and `AGENT_RUN_FILES` (10000) files per run (the rest refused
+  with status 9), and never with less than 2 GiB left free on the disk;
   the guest's half-written file is deleted on any error, cancel, session
   end or reset. 2 MiB of queued output, 1 MiB clipboard.
 
@@ -164,7 +202,8 @@ Control port (for scripts and agents without a GUI):
   transfers going on and the last files received.
 - `clipboard`: the last text the guest sent (DATA); `clipboard set TEXT`
   sends TEXT (with `keys`' escapes) to the guest as if copied on the host.
-- `drop NAME`: send `-agent-dir`/NAME (a bare name) to the guest.
+- `drop NAME`: send `-agent-dir`/NAME (a bare name) to the guest (a
+  batch of one; needs `-agent-files both` or `to-guest`).
 - `agent ip`: one line `OK ip NAME MAC ADDR/PREFIX ...; NAME - ADDR/PREFIX`
   (`-`: no MAC; `OK ip none`: no interfaces). The list is asked for at the
   agent's hello; `agent ip` answers at once from the last one and asks
@@ -214,7 +253,8 @@ INFO and REPLY messages are dropped; a malformed one ends the session.
 
 ## Guest agents (tools/guest-agent/)
 
-Protocol 2 (vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
+Protocol 3 (vslop-agent 3, 0.7.0): drop batches as above. Protocol 2
+(vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
 `GetAdaptersAddresses()` (Windows); shutdown and restart through
 `systemctl --no-ask-password poweroff|reboot` (logind lets the desktop
 user), else `poweroff`/`reboot` (Linux), or `ExitWindowsEx` with
@@ -373,7 +413,7 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   client is dropped; clock and shutdown keep working. A locked console
   still has an active console session, so nothing changes there.
 - **No privileged dispatch over the pipe**: only the allow-listed frame
-  types (HELLO, CLIP_TEXT, FILE_*) cross it; anything else - including a
+  types (HELLO, CLIP_TEXT, FILE_*, DROP_BEGIN/DROP_END) cross it; anything else - including a
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
   Relay is capped at 16 MiB per direction; overflow drops and counts.
 - **Port ACL transaction (fail closed)**: while the service runs, the
@@ -423,6 +463,9 @@ and vslop-agent
   shutdown|reboot`, `agent time-sync`, `clipboard`, `clipboard set`,
   `drop`; docs/CONTROL_API.md).
 
+Protocol 3 (0.7.0) added message types 13 and 14, caps bit 128 and
+FILE_DONE status 9 under these rules; nothing before them changed.
+
 What may change: new message types (a peer skips one it does not know,
 and a protocol 2 agent answers an unknown request with REPLY status 1),
 new caps bits (ignored by older peers), new REPLY status values, a higher
@@ -438,11 +481,16 @@ does not send it one, so this only matters to a peer that ignores caps).
   and name cleaning, the device driven like Linux's virtio_console
   (multiport handshake, port open, data both ways, hostile control
   messages and rings), the host agent end to end over the device (files
-  both ways into a temporary folder, clipboard, limits, hostile messages).
+  both ways into a temporary folder, clipboard, limits, hostile messages);
+  protocol 3: DROP bodies, defused names, batches (order, counts, missing
+  and refused files, a reconnect in the middle, an older agent), the
+  per-run file cap.
 - `tests/fuzz/fuzz_agent.c`: the device (control messages, raw rings,
   BAR0) and the host agent behind it (templated messages with fuzzed
   fields, drops, snapshot section round trip).
 - `tests/test_agent_linux.sh` (needs /dev/kvm): Alpine's kernel (virtio_console
   is built in) and the static Linux agent in the initrd; clipboard both
   ways and files both ways through the control port, MD5s compared;
-  snapshot refused mid-transfer, session going on after a load.
+  snapshot refused mid-transfer, session going on after a load; a
+  `drop` seen by the agent as a batch, a guest's `evil.url` landing as
+  `evil.url_`.

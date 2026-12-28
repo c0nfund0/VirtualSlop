@@ -16,6 +16,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Drag and drop of files between the host and the guest, through the
+  guest agent, off by default and turned on per VM (vslop-manager
+  Settings > Shared folders > "Drag and drop", or `-agent-files both`).
+  Files dropped together on the VM window, or chosen in Devices > Send
+  files to the guest..., go as one batch; the window's title shows the
+  progress and how many arrived, and the 0.7 guest agent (protocol 3)
+  opens its Downloads\vslop folder once they are all in (Linux:
+  `xdg-open` on a desktop, `--no-open` to stop it). The manager also sets
+  the host folder files from the guest go to ("Files from the guest go
+  to", `-agent-dir`). Files from the guest whose names Explorer would
+  read just by showing the folder (`.lnk`, `.url`, `.scf`,
+  `desktop.ini`, ...) get a `_` at the end of the name, and a run takes
+  at most 10000 files from the guest. Older guest agents keep working
+  without the folder being opened once per drop.
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
   [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,
@@ -51,6 +65,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+
+### Changed
+- The guest agent's file transfer (`-agent-files`, vm.cfg `agent-files`)
+  is off by default: drops on the window, the control port's `drop` and
+  the guest's Send to > VirtualSlop host need `agent-files = both` (or the
+  manager's new "Drag and drop" tick box) for the VM. A VM that used file
+  transfer before needs that line. The clipboard stays on.
 
 ## [0.6.5] - 2026-12-28
 

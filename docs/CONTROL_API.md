@@ -142,7 +142,7 @@ words after it are for people and may change.
 | `agent time-sync` | 0.4 | `OK guest clock set to the host's` |
 | `clipboard` | 0.2 | `DATA N text`: the guest's clipboard text as its agent last sent it; `ERR clipboard: nothing from the guest yet` |
 | `clipboard set TEXT` | 0.2 | `OK clipboard sent (N bytes)`: TEXT (escapes as `keys`) onto the guest's clipboard |
-| `drop NAME` | 0.2 | `OK queued NAME`: sends file NAME (a bare name in the `-agent-dir` folder) to the guest |
+| `drop NAME` | 0.2 | `OK queued NAME`: sends file NAME (a bare name in the `-agent-dir` folder) to the guest; refused unless file transfer is on (`-agent-files both` or `to-guest`, off by default since 0.7.0) |
 
 ### CD drive
 
