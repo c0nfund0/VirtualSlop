@@ -3601,6 +3601,7 @@ static volatile LONG64 frame_seen_at;   /* when paint_step() last saw a change (
 /* parked: every CPU stopped (paused, held, crashed): the picture stands
  * still, so it is repainted when that starts or ends and 4 times a second,
  * also without tracking (a snapshot's progress bar comes from WM_TIMER). */
+static void mon_paint_step(void);   /* monitors 2-4 (monwin_win.h) */
 static void paint_step(int parked)
 {
     static uint64_t next_ok, next_full;
@@ -3776,6 +3777,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step(parked);
+        mon_paint_step();
         vpstat_step();
     }
     return 0;
@@ -4167,6 +4169,10 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
     display_size(&w, &ht);
     display_view(rc.right, rc.bottom, w, ht, v);
     display_view_tablet(v, x, y, &tx, &ty);
+    if (display_heads() > 1) {   /* -monitors: the tablet spans every monitor (display_head_tablet()) */
+        (void)display_view_pixel(v, w, ht, x, y, &px, &py);
+        display_head_tablet(0, px, py, w, ht, &tx, &ty);
+    }
     input_tablet_event(tx, ty, tab_btn, wheel);
     int sw, sh;
     if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == ht) {
@@ -4190,7 +4196,8 @@ static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
     if (w != VK_CONTROL || ((l >> 24) & 1)) return 0;   /* left Ctrl only (right Ctrl is E0) */
     int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
     MSG nx;
-    if (!PeekMessageA(&nx, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) return 0;
+    (void)h;   /* any of this thread's windows: keys typed into a monitor window come here too (monwin_win.h) */
+    if (!PeekMessageA(&nx, NULL, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) return 0;
     int nx_down = nx.message == WM_KEYDOWN || nx.message == WM_SYSKEYDOWN;
     int nx_up = nx.message == WM_KEYUP || nx.message == WM_SYSKEYUP;
     return nx.wParam == VK_MENU && ((nx.lParam >> 24) & 1) && (down ? nx_down : nx_up) &&
@@ -5578,8 +5585,10 @@ static void cpus_start(void)
     CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
 }
 
+#include "monwin_win.h"      /* -monitors: the windows of monitors 2-4 */
+
 /* The window: its class, title-bar menu, the agent's clipboard and drops,
- * the close dialog, the frame timer. */
+ * the close dialog, the frame timer; then monitors 2-4's windows. */
 static void window_create(void)
 {
     WNDCLASSA wc;
@@ -5608,6 +5617,8 @@ static void window_create(void)
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);
+    mon_create(wc.hInstance, wc.hIcon);
+    if (mon_hwnd[1]) SetForegroundWindow(g_hwnd);   /* the keyboard starts on monitor 1's window */
 }
 
 static int vslop_main(int argc, char **argv)
