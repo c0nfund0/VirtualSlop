@@ -245,7 +245,7 @@ static int mgr_net_internal(const char *net, char *name, size_t n)
 }
 /* The card moved to internal network NAME (name NULL: back to the NAT,
  * "user"; also from a bridged card): model=, mac=, capture= / capture-max=
- * and rate= / rate-in= / rate-out= kept, the NAT's own parts
+ * rate= / rate-in= / rate-out= and link= kept, the NAT's own parts
  * dropped (vslop refuses them on an internal card; a card going back to
  * the NAT starts with its defaults). 0 = an invalid name or no room. */
 static int mgr_net_to_internal(char *net, size_t n, const char *name)
@@ -256,7 +256,7 @@ static int mgr_net_to_internal(char *net, size_t n, const char *name)
     for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ',')) {
         size_t l = strcspn(p + 1, ",");
         if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "mac=", 4) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12) &&
-            strncmp(p + 1, "rate", 4)) continue;
+            strncmp(p + 1, "rate", 4) && strncmp(p + 1, "link=", 5)) continue;
         if ((size_t)o + 1 + l >= sizeof out) return 0;
         out[o++] = ','; memcpy(out + o, p + 1, l); o += (int)l;
     }

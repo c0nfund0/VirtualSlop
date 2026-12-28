@@ -39,6 +39,7 @@
 #include "dev/dev_e1000e.h"
 #include "net/net_nohost.h"
 #include "net/net_user.h"
+#include "net/net_link.h"
 #include "dev/usb_hid.h"
 #include "dev/dev_xhci.h"
 #include "net/usbip.h"

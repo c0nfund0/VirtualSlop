@@ -3,7 +3,8 @@
 # The e1000e's TCP segmentation (src/dev/dev_e1000e.c) without a
 # hypervisor: tests/test_e1000e.c puts TSO packets on the transmit ring
 # like a driver and checks the frames the card hands on, including a
-# context whose header length is too short for TCP. ASan + UBSan.
+# context whose header length is too short for TCP; the network cable
+# (src/net/net_link.c: link bits, LSC, no frames while out). ASan + UBSan.
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh

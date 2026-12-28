@@ -309,6 +309,12 @@ each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
 and refuses it ("incomplete").
 
+Section `LNK0` (0.7.0, optional) holds the network cables
+(`src/net/net_link.h`): `u8` cards, then per card `u8` 1 = the cable in, 0
+= pulled out. It is written only while a cable is out; a file without it
+(every older one) loads with every cable in, and an older vslop skips it.
+A load refuses another number of cards or a value other than 0 or 1.
+
 Format 6 (0.6.5) is format 5 with the Hyper-V enlightenments' state, written
 only by a machine with `-hyperv` on (every other file stays format 5, so
 older vslops load it; they refuse format 6 by its number). Section `HYV0`
