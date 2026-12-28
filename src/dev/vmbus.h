@@ -93,6 +93,9 @@ VmbusChan *vmbus_add(const VmbusDev *d);
  * the ring is full (nothing written). len at most VMB_PKT_MAX - 16. */
 int vmbus_send(VmbusChan *ch, uint16_t type, uint16_t flags, uint64_t trans_id, const void *data, uint32_t len);
 uint32_t vmbus_relid(const VmbusChan *ch);
+/* Signal the guest for the channel now if its interrupts are on (after a
+ * packet it did not ask for): 1 = signalled. */
+int vmbus_kick(VmbusChan *ch);
 
 /* The platform: does any device want the bus (decided at start-up)? Then,
  * at each partition set-up, the delivery calls, or NULL (bus off). */

@@ -93,6 +93,8 @@ struct VmbusChan {
     Ring in, out;              /* guest -> host, host -> guest */
     int more;                  /* packets left over the last pass's budget */
     int watched;               /* the platform watches its connection id (VmbusOps.watch) */
+    int kick_wait;             /* a packet was written without a signal: the poll's look may signal */
+    unsigned kicks;            /* such signals since open (bounded) */
     uint8_t *buf;              /* one packet, VMB_PKT_MAX (while open) */
 };
 
@@ -416,9 +418,24 @@ int vmbus_send(VmbusChan *c, uint16_t type, uint16_t flags, uint64_t trans_id, c
     if (!ring_st(r, RB_WRITE, at)) { chan_break(c, "its ring header is not RAM"); return -1; }
     r->idx = at;
     gm_fence();
-    uint32_t mask, rg2;
-    if (ring_ld(r, RB_MASK, &mask) && !mask && ring_ld(r, RB_READ, &rg2) && rg2 == wi) chan_signal(c);
+    uint32_t mask = 1, rg2 = 0;
+    int sig = ring_ld(r, RB_MASK, &mask) && !mask && ring_ld(r, RB_READ, &rg2) && rg2 == wi;
+    if (sig) chan_signal(c);
+    else c->kick_wait = 1;   /* the poll signals again if the guest leaves it unread with interrupts on */
+    VLOG("vmbus: -> ring %u: type %u, %u bytes, write %u -> %u, guest read %u, interrupt mask %u: %s", (unsigned)c->relid,
+         (unsigned)type, (unsigned)plen + 8, (unsigned)wi, (unsigned)at, (unsigned)rg2, (unsigned)mask,
+         sig ? "signalled" : "not signalled (the guest is still reading, or masked)");
     return 0;
+}
+
+int vmbus_kick(VmbusChan *c)
+{
+    uint32_t mask = 1;
+    if (!c || c->state != CH_OPEN || !ring_ld(&c->out, RB_MASK, &mask) || mask) return 0;
+    chan_signal(c);
+    c->kick_wait = 0;
+    VLOG("vmbus: -> ring %u: signalled again (write %u)", (unsigned)c->relid, (unsigned)c->out.idx);
+    return 1;
 }
 
 /* -------------------------------------------------------------- channels */
@@ -496,6 +513,8 @@ static void on_open(const uint8_t *m)
     c->openid = openid;
     c->target_vp = vp;
     c->more = 0;
+    c->kick_wait = 0;
+    c->kicks = 0;
     c->state = CH_OPEN;
     /* the guest signals the channel with HvSignalEvent on its connection id;
      * where the hypervisor keeps those to itself (WHP without a port), the
@@ -807,6 +826,17 @@ void vmbus_poll(void)
             c->more = 1;
         }
         if (c->more) chan_drain(c, KICK_PKTS, KICK_BYTES);
+        /* host -> guest: written without a signal, still unread at the 10 ms look, interrupts
+         * on: signal (a guest that does not look again after unmasking would wait forever) */
+        uint32_t rg;
+        if (look && c->kick_wait && c->state == CH_OPEN && ring_ld(&c->out, RB_READ, &rg)) {
+            if (rg == c->out.idx) c->kick_wait = 0;
+            else if (c->kicks < 1000 && vmbus_kick(c)) {
+                c->kicks++;
+                if (c->kicks == 1) vlog(LOG_NOTE, "vmbus: channel %u (%s): host -> guest data left unread with interrupts on: signalled again",
+                                        (unsigned)c->relid, c->dev.name);
+            }
+        }
     }
     q_flush();
 }
