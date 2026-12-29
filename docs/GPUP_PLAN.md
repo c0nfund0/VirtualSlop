@@ -4364,7 +4364,7 @@ system, vslop writes MokList and starts it again with the same files
 (the window and the RDP session reconnect). Until the old certificate is
 gone both keys are trusted, which is harmless: both are this VM's.
 
-### 6.11 A virtual TPM in the HCS VMs (research; hcs-t1, hcs-t2)
+### 6.11 A virtual TPM in the HCS VMs (hcs-t1, hcs-t2: works, .vmgs unencrypted)
 How HCS turns it on, without VMMS (facts from hcsshim's schema and from
 NanaBox and appsandbox, all MIT):
 - The HCS schema has `VirtualMachine.SecuritySettings`: `EnableTpm` and
@@ -4428,6 +4428,57 @@ systemd-cryptenroll) live in the .vmgs: losing it or swapping in an older
 copy loses them, so the .vmgs is part of the VM and of its backups, and a
 VM moved to another PC may lose the vTPM if vmwp binds it to this host. A
 Windows guest that sees a TPM may turn on device encryption by itself.
+
+Results (2026-12-30, the owner's AMD 7800X3D host, run by the runner as
+hcs-u8 and hcs-w22):
+- hcs-u6 passed. tpm-info: AMD fTPM 2.0; RSA-2048 yes, RSA-3072 no
+  (NTE_INVALID_PARAMETER), ECDSA P-256 and P-384 yes. tpm-keygen and the
+  self test passed; `[sign] #1`; DKMS signed dxgkrnl with "VirtualSlop
+  TPM MOK ubuntu-gpup", it loaded under Secure Boot, /dev/dxg, CUDA work
+  OK. So RSA-2048 stays (3072 is not there on this TPM).
+- HCS gives both guests a TPM 2.0 with only the SecuritySettings above:
+  Ubuntu sees "Microsoft Virtual TPM 2.0" (ACPI TPM2 "VRTUAL VTPM",
+  tpm_crb MSFT1001, /dev/tpm0 and /dev/tpmrm0); Windows 11 reports
+  TpmPresent True, TpmReady True, Secure Boot on.
+- **The .vmgs is not encrypted.** At the first boot with --tpm vmwp turned
+  the version 1 file into a VMGS v3 file with encryption "none": files
+  BIOS_NVRAM, TPM_PPI (28 bytes), TPM_NVRAM (32 KB), RTC_SKEW (8 bytes,
+  Windows) and the extended file table, none marked encrypted. So no key
+  protector is involved and nothing needs decrypting: option 1.
+- The conversion kept PK, KEK, db, dbx, the boot entries and SbatLevel,
+  but **MokList was gone** after the first vTPM boot (the guest said "not
+  enrolled", dxgkrnl did not load). vmgs-mok add on the v3 file put it
+  back; the next boot had "already enrolled", the kernel loaded the
+  certificate into its machine keyring, dxgkrnl loaded and /dev/dxg was
+  there.
+- The vTPM's state survived that write: TPM2_ReadClock's resetCount was 2
+  in boot 1 and 3 in boot 2 (the add between them rewrote only
+  BIOS_NVRAM, the file table and a header; TPM_NVRAM is left as it was,
+  as also checked under Wine on a synthetic v3 file).
+- Windows started BitLocker device encryption by itself once it saw the
+  TPM (VolumeStatus EncryptionInProgress, ProtectionStatus Off: a clear
+  key until the protector is turned on). From then on that disk belongs
+  with disk-tpm.vmgs.
+
+What that means for the product (built in the tools):
+- vTPM on: `--tpm` with a guest state file (and a runtime state file, as
+  NanaBox and appsandbox do). Default on for Windows HCS VMs, opt-in for
+  Linux (the owner's choice).
+- MokList is written before every start of a Secure Boot VM with
+  host-signed drivers ("ensure"): `vmgs-mok add` writes nothing when the
+  certificate is there, and exits with 3 on a file that has never booted.
+  Turning the vTPM on for an existing VM costs one boot without MokList
+  (the conversion drops it); the next start puts it back. With
+  StopOnReset the product can do that at the guest's own restart.
+- `vmgs-mok dump` now names the v3 files and prints each one's bits per
+  byte, to see whether TPM_NVRAM itself is plain or encrypted inside the
+  unencrypted file (`hcs-t3.cmd`, read only; not run yet). If it is
+  plain, the .vmgs carries the vTPM's secrets (BitLocker's, Hello's,
+  LUKS's) in the clear: the product then creates the .vmgs and .vmrs with
+  an owner-only ACL (plus the VM's grant), treats the file as part of the
+  VM in backups and moves, and may later encrypt it at rest with the host
+  TPM key while the VM is off. Either way a copied .vmgs carries the
+  vTPM, and a lost one loses it.
 
 ## Iterating without a restart: the control port's gpup commands
 

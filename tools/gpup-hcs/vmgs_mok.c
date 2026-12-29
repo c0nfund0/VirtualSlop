@@ -14,6 +14,11 @@
  *                        first original. Crash-safe like the format's own
  *                        writer: new data and file table go to free blocks,
  *                        then the other header slot gets sequence + 1.
+ *                        Adding a certificate already there writes nothing,
+ *                        so it can run before every start ("ensure"); exit
+ *                        code 3 when the file was never booted (no header
+ *                        yet). With a vTPM (6.11) the file is v3 and still
+ *                        unencrypted; this works on it unchanged.
  *   keygen DIR NAME      a module signing pair for the guest's DKMS:
  *                        DIR\MOK.der (self-signed X.509, RSA 2048, SHA-256,
  *                        codeSigning, CN=VirtualSlop MOK NAME, 10 years)
@@ -58,6 +63,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 #include <wchar.h>
 #include "modsign.h"
 #include "tpmkey.h"
@@ -145,6 +151,7 @@ typedef struct {
     vmgs_header hdr;
     int active; /* header slot 0 or 1 */
     file_entry table[NFILES];
+    int empty; /* no header at all: made by HcsCreateEmptyGuestStateFile, never booted */
 } vmgs;
 
 static int rd(HANDLE h, uint64_t off, void *p, DWORD n)
@@ -223,6 +230,7 @@ static int vmgs_open(vmgs *v, const wchar_t *path, int write)
     }
     if (bad[0] && bad[1]) {
         printf("no valid header (an empty guest state: boot the VM once first)\n");
+        v->empty = 1;
         return 0;
     }
     if (!bad[0] && !bad[1]) {
@@ -387,6 +395,34 @@ static int dump_var(const nv_var *h, const uint8_t *name, const uint8_t *data, v
 
 static int dump_v1(vmgs *v);
 
+/* the file ids' names (openvmm's vmgs_format, MIT: facts) */
+static const char *file_name(int id)
+{
+    static const char *const names[] = {
+        "FILE_TABLE", "BIOS_NVRAM", "TPM_PPI", "TPM_NVRAM", "RTC_SKEW", "ATTEST", "KEY_PROTECTOR",
+        "VM_UNIQUE_ID", "GUEST_FIRMWARE", "CUSTOM_UEFI", "GUEST_WATCHDOG", "HW_KEY_PROTECTOR", "",
+        "GUEST_SECRET_KEY", "HIBERNATION_TOKEN", "PLATFORM_SEED", "PROVENANCE_DOC",
+        "TPM_NVRAM_BACKUP", "PROVISIONING_MARKER", "TPM_185_NVRAM"};
+    if (id == 63)
+        return "EXTENDED_FILE_TABLE";
+    return id >= 0 && id < (int)(sizeof names / sizeof names[0]) && names[id][0] ? names[id] : "?";
+}
+
+/* Shannon entropy of the bytes, in bits per byte */
+static double entropy(const uint8_t *p, uint32_t n)
+{
+    uint32_t c[256] = {0};
+    double e = 0;
+    for (uint32_t i = 0; i < n; i++)
+        c[p[i]]++;
+    for (int i = 0; i < 256; i++)
+        if (c[i]) {
+            double q = (double)c[i] / n;
+            e -= q * log2(q);
+        }
+    return e;
+}
+
 static int cmd_dump(const wchar_t *path)
 {
     vmgs v;
@@ -396,10 +432,18 @@ static int cmd_dump(const wchar_t *path)
     } else if (ok) {
         printf("files:\n");
         for (int i = 0; i < NFILES; i++)
-            if (v.table[i].alloc)
-                printf("  %2d: block %u, %u blocks, %llu bytes%s\n", i, v.table[i].offset,
-                       v.table[i].alloc, (unsigned long long)v.table[i].valid,
+            if (v.table[i].alloc) {
+                uint32_t fn = 0;
+                uint8_t *fb = read_file(&v, i, &fn);
+                printf("  %2d %-19s block %u, %u blocks, %llu bytes%s", i, file_name(i),
+                       v.table[i].offset, v.table[i].alloc, (unsigned long long)v.table[i].valid,
                        v.table[i].attributes & 1 ? ", encrypted" : "");
+                if (fb && fn >= 256)
+                    printf(", %.2f bits/byte", entropy(fb, fn));
+                printf("\n");
+                free(fb);
+            }
+        printf("(bits/byte near 8: random or encrypted; plain data is lower)\n");
         uint32_t n;
         uint8_t *b = read_file(&v, BIOS_NVRAM, &n);
         if (!b) {
@@ -1171,6 +1215,11 @@ static int cmd_add(const wchar_t *path, const wchar_t *cert_path)
     add_ctx c;
     memset(&c, 0, sizeof c);
     int kind = vmgs_open(&v, path, 1);
+    if (!kind && v.empty) {
+        printf("nothing written: the VM has not booted with this file yet (exit code 3)\n");
+        rc = 3;
+        goto out;
+    }
     if (kind == 2) {
         rc = add_v1(&v, cert, cn);
         if (!rc) {
