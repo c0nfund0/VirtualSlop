@@ -567,6 +567,23 @@ including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
 for all shipped features. Run the guest list on AMD and Intel hosts and
 publish the benchmark method and results.
 
+### Windows 3D (GPU-P) through HCS (owner, 2026-12-29)
+
+A VM that needs 3D runs through the Host Compute Service (HCS) with a GPU
+partition; vslop's own engine stays the default for every other VM, on
+Windows (WHP) and Linux (KVM). The reason: in test83 the host's NVIDIA
+driver refused every GPU submission that vslop's own process forwarded
+(its DdiValidateSubmitCommand accepts them only from a Hyper-V VM
+process), while in hcs-7 CUDA work ran in a VM vslop's probe created
+through HCS (docs/GPUP_PLAN.md, option C). Hyper-V separates GPU work per
+VM and per guest process, so vslop needs no per-guest GPU helper and no
+one-GPU-P-VM limit of its own. vslop's part: build and check the HCS
+settings it sends, bring its own PCI devices through the HDV API where
+they fit, copy the host's NVIDIA driver package into the guest, and show
+the screen. HCS needs administrator rights (or a service) and boots from
+a VHD with Hyper-V's UEFI. The WHP GPU-P code (feature/gpup-vmbus) stays
+test-only, off by default.
+
 ### Release candidates and production stability
 
 - Release candidates (`v1.0.0-rcN`, pre-releases) for anyone on the
