@@ -1705,8 +1705,9 @@ directly.
 
 ### Route A: guest RAM as a section
 
-Written 2026-12-29. **Not run on Windows.** What has run: the Linux and
-MinGW builds (-Werror), tests/test_guest_mem.sh (the checks below, with
+Written 2026-12-29. **Run on Windows (WHP) in test72 and test73; see
+"Route A on Windows" and "Route A: the hybrid" at the end of this
+section.** What ran on Linux first: the Linux and MinGW builds (-Werror), tests/test_guest_mem.sh (the checks below, with
 ASan/UBSan), the snapshot, memory-pages, sandbox, VMBus and bootdemo
 tests on KVM (whose build only gained stubs), and, under Wine 6 only, a
 scratch program with the same CreateFileMappingW/MapViewOfFileEx calls
@@ -1824,7 +1825,9 @@ documentation and the Linux dxgkrnl say.**
    (D3DKMTCreateAllocation2, ExistingSysMem | StandardAllocation, the
    Linux dxgkrnl's rules: one allocation, no driver data, page-aligned
    address and size) over (a) private VirtualAlloc memory, the baseline,
-   (b) and (c); each NTSTATUS is printed and logged, each allocation
+   (b), (c) and (d), PAGES pages inside the test section's own 64-page
+   view (part of one region; added after test73); each NTSTATUS is
+   printed and logged, each allocation
    destroyed at once. `guest` adds (e): a view of guest pages 2, 1, 3
    (compared with guest RAM, never written) and, only if (c) was taken,
    an allocation over it, destroyed at once with no GPU work.
@@ -1834,13 +1837,123 @@ documentation and the Linux dxgkrnl say.**
    whose guest pages form one run can be wrapped and the others are
    copied (route B); all three taken = route A works as designed.
 
-**Open risks.** WHP with a section view (item 1). dxgkrnl and a range of
-several views (item 5). Each run is a view (a VAD) in vslop's process: a
-guest with many scattered allocations makes many of them - the per-
-process caps must count runs, not only bytes. The section's pages are
-pagefile-backed and can still be paged out like private RAM (the
-working-set minimum is the same soft promise). The handle is never
-duplicated or inherited; no other process can open it (no name).
+**Open risks (before test72).** WHP with a section view (item 1; test72:
+works). dxgkrnl and a range of several views (item 5; test73: refused).
+Each view is a VAD in vslop's process, so the per-process caps must count
+views, not only bytes. The section's pages are pagefile-backed and can
+still be paged out like private RAM (the working-set minimum is the same
+soft promise). The handle is never duplicated or inherited; no other
+process can open it (no name).
+
+#### Route A on Windows (test72, test73; AMD 7800X3D, RTX 3080)
+
+- test72 (f247572; -m 4096 -smp 2 -hyperv on, TPM, OVMF): "guest RAM: a
+  4100 MB section backed by the paging file", then "Windows keeps 4100 MB
+  of it in memory"; Windows 11 booted to the desktop as usual. **WHP
+  accepts section memory** for guest RAM. Snapshots and -mem-pages large
+  with the switch: not tested yet.
+- test73 (bd79976, `gpup ramtest`): guest RAM a section; VirtualAlloc2
+  and MapViewOfFile3 found. The one-run view (b) and the 16-run stitched
+  view (c) of the test section both match it and see writes; a view of
+  guest pages 2, 1, 3 (e) is identical to guest RAM.
+  D3DKMTCreateAllocation2, standard EXISTINGHEAP: (a) private memory
+  0x00000000, (b) one-run section view 0x00000000, **(c) stitched view
+  0xC000000D** (STATUS_INVALID_PARAMETER).
+- So the host driver takes section memory as existing system memory but
+  wants **one region** (one VAD) - what D3D12's documentation says of
+  OpenExistingHeapFromAddress, "it wraps the entire VirtualAlloc region".
+  A stitched view never works; a guest allocation is wrapped directly
+  only when the host side is one view.
+- Not yet known, `gpup ramtest` (d) asks it: whether a part of a bigger
+  view is taken (pages 8.. of the test section's own 64-page view). If it
+  is, guest RAM's one big view could serve every allocation with no view
+  of its own; if not (the likely reading of "the entire region": the
+  driver may wrap the whole region, or refuse a part), each allocation
+  gets its own view of exactly its range (host_ram_view_span()).
+
+#### Route A: the hybrid (design; nothing wired yet)
+
+Route B's agent owns the allocation path (feature/gpup-present,
+src/dev/dev_gpupv_present.c); this is the API and the plan for it.
+
+**The order of events** (route B as built, from the guest's sender): the
+guest's CREATEALLOCATION needs the size in our answer, then the guest
+locks its MDL and sends SETEXISTINGSYSMEMPAGES with the PFNs (pieces, any
+order). Route B makes the host allocation over vslop's buffer at
+CREATEALLOCATION. Route A cannot: the pages are not known yet. So for an
+existing-system-memory standard allocation:
+
+1. CREATEALLOCATION: answer our handle, the size and the description as
+   route B does, but make **no host allocation** yet (the guest needs
+   only our handle; it sends the pages before anything else names the
+   allocation, inside the same VmBusSendCreateAllocation).
+2. SETEXISTINGSYSMEMPAGES: collect the PFNs (copied once, route B
+   already checks each piece). With the last one, decide with
+   `gpa_pfn_plan(pfn, count, runs, max_runs, 2, &plan)`:
+   - `GPA_PLAN_ONE`: one host EXISTINGHEAP allocation over
+     `host_ram_view_span(plan.off, plan.bytes)` (or, if ramtest (d) says
+     parts are taken, over `gpa_ram_span(plan.off, plan.bytes)` with no
+     view). No buffer, no copies: the GPU reads and writes the guest's
+     pages.
+   - `GPA_PLAN_WINDOW` (the pages scattered inside a window at most 2x
+     the allocation): one host allocation over a view of the window. The
+     guest's MAPGPUVIRTUALADDRESS for the allocation becomes a host
+     ReserveGpuVirtualAddress of the allocation's size at the guest's
+     address, then one host MapGpuVirtualAddress per run at base + the
+     run's offset in the allocation, mapping window offset
+     (run.off - plan.off), BaseAddress fixed. The GPU then sees the
+     guest's pages in the guest's order. MAKERESIDENT/EVICT name the one
+     host allocation. The whole window is pinned (at most 2x the size,
+     and HOST_RAM_VIEW_PAGES). Only for allocations the guest maps by GPU
+     VA (WDDM 2 GPU VA mode: NVIDIA); anything that names the allocation
+     by handle in the kernel (a present, a paging copy, LOCK2's host CPU
+     address) sees the window's layout, not the guest's - those stay on
+     route B. To check: that the host driver takes a partial
+     MapGpuVirtualAddress (offset and size in pages) of an EXISTINGHEAP
+     allocation; D3DDDI_MAPGPUVIRTUALADDRESS has both fields.
+   - `GPA_PLAN_COPY` (too many runs, a window too large): route B -
+     vslop's buffer, the host allocation over it, the copies. The host
+     allocation is made now, at the last page, instead of at
+     CREATEALLOCATION; nothing else changes.
+   - `GPA_PLAN_REFUSE`: a page that is not guest RAM: refuse, as route B
+     does.
+3. DESTROYALLOCATION: the host allocation(s), then host_ram_view_close().
+
+**max_runs.** It bounds the GPU mappings one allocation costs (WINDOW)
+and the plan's work: 256 is a start, a per-process cap on views (VADs)
+and pinned bytes on top (the window counts in full).
+
+**How contiguous are a Windows guest's pages?** Not measured yet; the
+plan will log it. What is known: an existing-system-memory allocation
+names pages the guest's user-mode driver already has (its own
+VirtualAlloc memory, D3D11/12 system-memory resources, staging); the
+guest's dxgkrnl locks an MDL over that memory. Windows hands out user
+pages from its free and zeroed lists, coloured, so physically scattered
+pages are the rule for anything bigger than a page, and contiguous runs
+come mostly from large pages (2 MB, which the guest's user mode rarely
+gets) or a freshly booted guest's long free runs. The cross-adapter
+shared primary - the surface the display path cares about - is a
+kernel-made allocation; whether the guest's dxgkrnl backs it with
+contiguous memory (MmAllocateContiguousMemory-like) or with
+MmAllocatePagesForMdl (scattered) decides whether route A helps the
+display at all. So: before wiring WINDOW, log for every
+SETEXISTINGSYSMEMPAGES the allocation's size, its run count and its
+window ratio (gpa_pfn_plan() gives all three) - route B's agent can add
+that line now, with route B still doing the work - and look at test74's
+numbers. If the shared primary is one run or a tight window, the
+display gets route A; if everything is scattered, route B stays the
+path and route A is for the few large contiguous allocations.
+
+**The API for route B's agent** (this branch, `src/core/guest_mem.h` and
+`src/core/base.h`):
+
+| Call | Use |
+|---|---|
+| `gpa_pfn_plan(pfn, count, runs, max_runs, 2, &plan)` | at the last SETEXISTINGSYSMEMPAGES: ONE, WINDOW, COPY or REFUSE, the runs, the range |
+| `host_ram_section()` | 0: always route B (private guest RAM, `VSLOP_GPUP_RAMSECTION=0`, large pages, KVM) |
+| `host_ram_view_span(off, bytes, &v)` | ONE/WINDOW: the one view to give D3DKMTCreateAllocation2 as pSystemMem (v.ptr, v.bytes) |
+| `host_ram_view_close(&v)` | after the host allocation is destroyed |
+| `gpa_pfn_runs()`, `host_ram_view_pages()` | the runs alone; a stitched view (CPU-side only: the host driver refuses it) |
 
 ## Iterating without a restart: the control port's gpup commands
 

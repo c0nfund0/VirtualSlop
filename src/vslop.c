@@ -6460,6 +6460,16 @@ int host_ram_view(uint64_t gpa, uint64_t n, HostRamView *v)
     r.bytes = n;
     return ram_view_runs(ram_sec, &r, 1, v);
 }
+int host_ram_view_span(uint64_t off, uint64_t bytes, HostRamView *v)
+{
+    if (!v) return 0;
+    memset(v, 0, sizeof *v);
+    if (!ram_sec || !bytes || bytes > (uint64_t)HOST_RAM_VIEW_PAGES * GPA_PAGE || ((off | bytes) & (GPA_PAGE - 1)) ||
+        !gpa_ram_span(off, bytes))
+        return 0;
+    GpaRun r = { off, bytes };
+    return ram_view_runs(ram_sec, &r, 1, v);
+}
 int host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v)
 {
     if (!v) return 0;
@@ -6484,7 +6494,9 @@ void host_ram_view_close(HostRamView *v)
  * host driver takes a standard EXISTINGHEAP allocation (D3DKMTCreate-
  * Allocation2, ExistingSysMem) over (a) private memory, the baseline, (b)
  * a one-run view of a section, (c) a view stitched from PAGES scattered
- * runs of it, the way host_ram_view_pages() makes views of guest RAM. The
+ * runs of it, the way host_ram_view_pages() makes views of guest RAM, (d)
+ * PAGES pages inside the section's own 64-page view (part of one region:
+ * could guest RAM's one big view do without a view each?). The
  * section is a 64-page test section of its own, not guest RAM; each view
  * is checked against it (contents, and a write through the view seen in
  * the section) before the allocation. "guest": also a view of three guest
@@ -6586,6 +6598,8 @@ static int whp_gpup_ramtest(int pages, int guest, char *out, size_t n)
     else {
         if (priv) rt_line(out, n, "(a) private memory: NTSTATUS 0x%08lX", (unsigned long)rt_alloc(dev, priv, (uint64_t)pages * GPA_PAGE));
         if (ok1) rt_line(out, n, "(b) one-run section view: NTSTATUS 0x%08lX", (unsigned long)rt_alloc(dev, v1.ptr, v1.bytes));
+        rt_line(out, n, "(d) part of a bigger section view (pages 8.. of the 64-page view): NTSTATUS 0x%08lX",
+                (unsigned long)rt_alloc(dev, tb + 8 * GPA_PAGE, (uint64_t)pages * GPA_PAGE));
         int32_t sm = okm ? rt_alloc(dev, vm.ptr, vm.bytes) : -1;
         if (okm) rt_line(out, n, "(c) stitched section view: NTSTATUS 0x%08lX", (unsigned long)sm);
         if (vg.ptr) {

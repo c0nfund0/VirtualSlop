@@ -87,6 +87,36 @@ uint32_t gpa_pfn_runs(const uint64_t *pfn, uint32_t count, GpaRun *runs, uint32_
     return nr;
 }
 
+int gpa_pfn_plan(const uint64_t *pfn, uint32_t count, GpaRun *runs, uint32_t max_runs, uint32_t win_max_x, GpaPlan *p)
+{
+    memset(p, 0, sizeof *p);
+    uint32_t nr = gpa_pfn_runs(pfn, count, runs, max_runs);
+    if (!count) return p->kind = GPA_PLAN_REFUSE;
+    if (!nr) {   /* not RAM (refuse), or too many runs (copy) */
+        for (uint32_t i = 0; i < count; i++)
+            if (pfn[i] > (UINT64_MAX >> 12) || !gpa_ram_pages(pfn[i] << 12, GPA_PAGE, NULL)) return p->kind = GPA_PLAN_REFUSE;
+        p->kind = GPA_PLAN_COPY; p->bytes = (uint64_t)count * GPA_PAGE;
+        return p->kind;
+    }
+    p->nruns = nr;
+    uint64_t lo = runs[0].off, hi = runs[0].off + runs[0].bytes, total = 0;
+    for (uint32_t i = 0; i < nr; i++) {
+        if (runs[i].off < lo) lo = runs[i].off;
+        if (runs[i].off + runs[i].bytes > hi) hi = runs[i].off + runs[i].bytes;
+        total += runs[i].bytes;
+    }
+    if (nr == 1) { p->kind = GPA_PLAN_ONE; p->off = lo; p->bytes = total; return p->kind; }
+    /* a page named twice (the window would map it twice) is fine; the
+     * window lies inside the RAM buffer (low RAM then high RAM, no gap) */
+    uint64_t win = hi - lo;
+    if (win_max_x && win / win_max_x <= total && win <= (uint64_t)HOST_RAM_VIEW_PAGES * GPA_PAGE) {
+        p->kind = GPA_PLAN_WINDOW; p->off = lo; p->bytes = win;
+        return p->kind;
+    }
+    p->kind = GPA_PLAN_COPY; p->bytes = total;
+    return p->kind;
+}
+
 /* Little-endian loads and stores at low guest addresses, for the BIOS and
  * the legacy devices. Checked: outside RAM, loads read as all ones (like an
  * empty bus) and stores are dropped. */

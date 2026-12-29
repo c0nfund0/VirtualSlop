@@ -203,6 +203,11 @@ typedef struct { uint8_t *ptr; uint64_t bytes; void **part; uint32_t nparts; } H
 int      host_ram_section(void);
 int      host_ram_view(uint64_t gpa, uint64_t n, HostRamView *v);
 int      host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v);
+/* host_ram_view_span(off, bytes, v): a view of the section's [off, off +
+ * bytes) (gpa_pfn_plan()'s ONE or WINDOW range; page aligned, inside
+ * guest RAM, at most HOST_RAM_VIEW_PAGES), one region of its own - what
+ * the host driver takes as existing system memory (test73). */
+int      host_ram_view_span(uint64_t off, uint64_t bytes, HostRamView *v);
 void     host_ram_view_close(HostRamView *v);
 /* Host sockets, for user-mode networking (net_user.h). All non-blocking;
  * addresses and ports in host byte order; a socket handle is -1 if invalid. */

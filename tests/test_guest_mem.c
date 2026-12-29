@@ -163,6 +163,23 @@ static void run(uint32_t low, uint64_t high)
     CHECK(gpa_pfn_runs(wrap, 2, rr, 4) == 0);
     uint64_t one[1] = { UINT64_MAX >> 12 };
     CHECK(gpa_pfn_runs(one, 1, rr, 4) == 0);
+    /* gpa_pfn_plan: one run, a window up to 2x, copy, refuse */
+    GpaRun pr[8];
+    GpaPlan pp;
+    uint64_t r1[3] = { 10, 11, 12 };
+    CHECK(gpa_pfn_plan(r1, 3, pr, 8, 2, &pp) == GPA_PLAN_ONE && pp.nruns == 1 && pp.off == 10 * 4096 && pp.bytes == 3 * 4096);
+    uint64_t w1[4] = { 20, 22, 21, 23 };                           /* window 20..23 = 4 pages for 4: taken */
+    CHECK(gpa_pfn_plan(w1, 4, pr, 8, 2, &pp) == GPA_PLAN_WINDOW && pp.nruns == 4 && pp.off == 20 * 4096 && pp.bytes == 4 * 4096);
+    uint64_t w2[3] = { 30, 32, 35 };                               /* window 30..35 = 6 pages for 3: 2x, taken */
+    CHECK(gpa_pfn_plan(w2, 3, pr, 8, 2, &pp) == GPA_PLAN_WINDOW && pp.off == 30 * 4096 && pp.bytes == 6 * 4096);
+    uint64_t w3[3] = { 30, 33, 37 };                               /* 8 pages for 3: more than 2x, copied */
+    CHECK(gpa_pfn_plan(w3, 3, pr, 8, 2, &pp) == GPA_PLAN_COPY && pp.bytes == 3 * 4096);
+    CHECK(gpa_pfn_plan(w3, 3, pr, 8, 0, &pp) == GPA_PLAN_COPY);     /* windows off */
+    CHECK(gpa_pfn_plan(w1, 4, pr, 3, 2, &pp) == GPA_PLAN_COPY && pp.nruns == 0 && pp.bytes == 4 * 4096);   /* too many runs */
+    uint64_t rb[2] = { 1, low >> 12 };
+    CHECK(gpa_pfn_plan(rb, 2, pr, 8, 2, &pp) == GPA_PLAN_REFUSE);
+    CHECK(gpa_pfn_plan(rb, 2, pr, 1, 2, &pp) == GPA_PLAN_REFUSE);   /* not RAM wins over too many runs */
+    CHECK(gpa_pfn_plan(rb, 0, pr, 8, 2, &pp) == GPA_PLAN_REFUSE);
     if (high) {   /* the last low page and the first high page: neighbours in the buffer, one run */
         uint64_t edge[3] = { (low >> 12) - 1, RAM_HIGH_BASE >> 12, (RAM_HIGH_BASE >> 12) + 1 };
         CHECK(gpa_pfn_runs(edge, 3, rr, 4) == 1 && rr[0].off == low - 4096 && rr[0].bytes == 3 * 4096);

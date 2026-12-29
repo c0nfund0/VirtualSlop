@@ -72,6 +72,27 @@ uint8_t *gpa_ram_pages(uint64_t a, uint64_t n, uint64_t *off);
  * would be needed (nothing in runs[] to be used then). */
 typedef struct { uint64_t off, bytes; } GpaRun;
 uint32_t gpa_pfn_runs(const uint64_t *pfn, uint32_t count, GpaRun *runs, uint32_t max_runs);
+/* Route A's choice for one guest allocation's page list (docs/GPUP_PLAN.md
+ * "Route A: the hybrid"). The host driver takes an existing-system-memory
+ * allocation only over one region of host memory (test73), so:
+ *   GPA_PLAN_ONE     the pages are one run of the section: one host
+ *                    allocation straight over [off, off + bytes);
+ *   GPA_PLAN_WINDOW  the runs lie in a window of the section no larger
+ *                    than win_max_x times the allocation (and at most
+ *                    HOST_RAM_VIEW_PAGES): one host allocation over the
+ *                    window [off, off + bytes), the guest's GPU mappings
+ *                    split into one per run (runs[i] -> window offset
+ *                    runs[i].off - off); the whole window is pinned;
+ *   GPA_PLAN_COPY    anything else (more than max_runs runs, or a window
+ *                    too large): route B's buffer and copies;
+ *   GPA_PLAN_REFUSE  no pages, or a page that is not guest RAM.
+ * nruns: the runs filled in (0 for COPY past max_runs, and REFUSE).
+ * max_runs bounds both the runs and the GPU mappings one allocation may
+ * need. off/bytes: ONE and WINDOW's range of the section; COPY's bytes
+ * the allocation's size. Returns kind. */
+enum { GPA_PLAN_REFUSE, GPA_PLAN_COPY, GPA_PLAN_ONE, GPA_PLAN_WINDOW };
+typedef struct { int kind; uint32_t nruns; uint64_t off, bytes; } GpaPlan;
+int gpa_pfn_plan(const uint64_t *pfn, uint32_t count, GpaRun *runs, uint32_t max_runs, uint32_t win_max_x, GpaPlan *p);
 uint8_t rd8(uint32_t a);
 void wr8(uint32_t a, uint8_t v);
 uint16_t rd16(uint32_t a);
