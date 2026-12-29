@@ -2510,7 +2510,7 @@ inbox. Windows 8 and later converted with disk2vhd boot on Gen2 as they
 are, because vmbus and storvsc are boot-start on client SKUs. That is
 expected, not checked, on this image.
 
-- The prep script (5.6) reads `HKLM\SYSTEM\CurrentControlSet\Services\{vmbus,storvsc}\Start`
+- The prep script (5.5) reads `HKLM\SYSTEM\CurrentControlSet\Services\{vmbus,storvsc}\Start`
   while the VM still runs under vslop.
 - If either is not 0, it sets 0 and clears `StartOverride`.
 - No offline registry edit and no fallback boot are needed.
