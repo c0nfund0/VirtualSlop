@@ -31,16 +31,14 @@ if [ "${1:-}" != desktop ]; then
     up vslop-gpup-early.service /etc/systemd/system/vslop-gpup-early.service 0644 && r=1
     up vslop-gpup-early.sh "$D/vslop-gpup-early.sh" 0644
     up vslop-hv.py "$D/vslop-hv.py" 0644
-    up vslop-gl /usr/local/bin/vslop-gl 0755
     if [ $r = 1 ]; then
         systemctl daemon-reload
         [ -e /etc/systemd/system/vslop-gpup-early.service ] && systemctl enable vslop-gpup-early.service 2>&1
     fi
 
-    # the session-wide d3d12 choice: d3d12-env-on (with 90-vslop-d3d12 and
-    # vslop-d3d12-shell.conf: version 2, real users only, gnome-shell
-    # excluded) or d3d12-env-off; vslop-gpup-early.service applies "off"
-    # before the login screen from the next boot on
+    # d3d12-env-off: removes a session-wide d3d12 setting (6.6; the owner
+    # chose none for now); vslop-gpup-early.service applies it before the
+    # login screen from the next boot on
     SH1=/etc/systemd/user/org.gnome.Shell@wayland.service.d/vslop-d3d12.conf
     SH2=/etc/systemd/user/org.gnome.Shell@x11.service.d/vslop-d3d12.conf
     if [ -e "$IN/d3d12-env-off" ]; then
@@ -54,12 +52,6 @@ if [ "${1:-}" != desktop ]; then
                 systemctl restart display-manager.service 2>&1 && echo "restarted the login screen"
             fi
         fi
-    elif [ -s "$IN/d3d12-env-on" ] && [ -s "$IN/90-vslop-d3d12" ] && [ -s "$IN/vslop-d3d12-shell.conf" ] &&
-         grep -q 'id -u' "$IN/90-vslop-d3d12"; then
-        install -D -m 0644 "$IN/vslop-d3d12-shell.conf" "$SH1"
-        install -D -m 0644 "$IN/vslop-d3d12-shell.conf" "$SH2"
-        install -D -m 0755 "$IN/90-vslop-d3d12" "$GEN"
-        echo "installed the session-wide d3d12 setting (version 2; sessions from the next login)"
     fi
 
     # Secure Boot: enroll the DKMS key with shim (vslop-mok-on, with

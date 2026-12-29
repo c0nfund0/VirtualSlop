@@ -1,9 +1,0 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
-# vslop-gl PROGRAM [ARGS] - run one program with OpenGL on the RTX 3080
-# (Mesa's d3d12 on /dev/dxg) in an HCS VM with GPU-P; elsewhere it just
-# runs the program (docs/GPUP_PLAN.md 6.6). Steam: vslop-gl %command%
-if [ -e /dev/dxg ]; then
-    export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
-fi
-exec "$@"

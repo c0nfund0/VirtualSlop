@@ -3769,6 +3769,15 @@ SecureBootTemplateId, StopOnBootFailure, EnableDebugger) have nothing for
 it. The red bar with an open lock at the top during the firmware is
 Hyper-V's UEFI showing that Secure Boot is off (6.7).
 
+Run: the setting was removed and the login screen came up; gnome-shell
+stays on llvmpipe. glxgears on d3d12: about 85 fps windowed, 73 full
+screen, against llvmpipe's 1650 and 690: every frame is read back from
+the GPU through /dev/dxg (about 12 ms) and copied into the X window. The
+owner chose no session-wide setting and no wrapper for now; version 2 and
+vslop-gl were taken out again, d3d12-env-off stays. Later: a Linux fast
+path without the read-back (frames presented from the GPU to the host,
+as appsandbox's Linux display agent does).
+
 ### 6.7 Secure Boot on, with dxgkrnl enrolled through shim
 The red bar with an open lock is Hyper-V's UEFI saying Secure Boot is off.
 `--secure-boot` now works in linux-vhd mode with the Microsoft UEFI CA
