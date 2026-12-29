@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# gpup-logon.ps1 - the logon task gpup-win-prep.ps1 registers (elevated, in
+# the user's desktop session). In the HCS VM of gpup_hcs_probe's windows
+# mode (docs/GPUP_PLAN.md, option C step 5) it puts the proof on screen and
+# sends it to the host; anywhere else (under vslop) the host's HvSocket
+# service does not answer and it exits.
+#
+#  - screenshots every 3 s (hvshot shots), with d3dspin.log's new lines
+#  - Device Manager on the left half, d3dspin (D3D11 spinning cube, fps
+#    and adapter in its title) on the right half
+#  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
+$d = 'C:\vslop-gpup'
+$hv = Join-Path $d 'hvshot.exe'
+& $hv probe 120
+if ($LASTEXITCODE -ne 0) { exit 0 }  # not in the HCS VM
+
+Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log" -WindowStyle Hidden
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class W {
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+}
+'@
+function Place($proc, $x, $y, $w, $h) {
+    for ($i = 0; $i -lt 30; $i++) {
+        $proc.Refresh()
+        if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+            [W]::ShowWindow($proc.MainWindowHandle, 1) | Out-Null
+            [W]::SetWindowPos($proc.MainWindowHandle, [IntPtr]::Zero, $x, $y, $w, $h, 0x40) | Out-Null
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+$sw = [W]::GetSystemMetrics(0); $sh = [W]::GetSystemMetrics(1) - 48
+$half = [int]($sw / 2)
+
+$mmc = Start-Process mmc.exe -ArgumentList 'devmgmt.msc' -PassThru
+Start-Sleep -Seconds 3
+$mmcw = Get-Process mmc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+if ($mmcw) { Place $mmcw 0 0 $half $sh }
+
+Remove-Item "$d\d3dspin.log" -ErrorAction SilentlyContinue
+$spin = Start-Process (Join-Path $d 'd3dspin.exe') -WorkingDirectory $d -PassThru
+Place $spin $half 0 ($sw - $half) $sh
+
+$r = Join-Path $d 'reports'
+New-Item -ItemType Directory -Force $r | Out-Null
+Get-PnpDevice -Class Display | Format-List Status, Problem, FriendlyName, InstanceId, Manufacturer |
+    Out-File -Encoding ascii "$r\display-devices.txt"
+& $hv text "$r\display-devices.txt"
+pnputil /enum-devices /class Display /drivers | Out-File -Encoding ascii "$r\pnputil-display.txt"
+& $hv text "$r\pnputil-display.txt"
+$smi = Get-ChildItem 'C:\Windows\System32\HostDriverStore\FileRepository\*\nvidia-smi.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $smi) { $smi = Get-Item 'C:\Windows\System32\nvidia-smi.exe' -ErrorAction SilentlyContinue }
+if ($smi) { & $smi.FullName 2>&1 | Out-File -Encoding ascii "$r\nvidia-smi.txt" } else { 'nvidia-smi.exe not found' | Out-File -Encoding ascii "$r\nvidia-smi.txt" }
+& $hv text "$r\nvidia-smi.txt"
+Start-Process dxdiag.exe -ArgumentList '/t', "$r\dxdiag.txt" -Wait
+& $hv text "$r\dxdiag.txt"

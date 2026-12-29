@@ -2710,6 +2710,64 @@ Risks, most likely first:
 - HostDriverStore mismatches: yellow mark, code 43;
 - the screenshot task starting before the desktop is ready: it retries.
 
+
+### 5.8 Built (first version, not yet run on the host)
+
+The owner decided to keep both backends: vslop's WHP stays the default,
+and HCS becomes an optional GPU-P mode for Windows guests on Windows
+hosts. The pieces of 5.5, on research/gpup-hcs:
+
+- **`tools/gpup-hcs/vdi2vhd.c`**, used by the probe's `vdi2vhd` mode and
+  also built on Linux for tests.
+  - Checked against VDIs made by qemu-img and by vslop `-create`, and
+    against a hand-made differencing VDI on its base: `qemu-img compare`
+    finds the raw contents and the VHD identical.
+  - The test VDI has an odd size (103.5 MB), allocated, zero and
+    unallocated blocks, and a block of zeros over an allocated parent
+    block.
+  - The footer's creator is "win ", so readers take the size from the
+    footer as Hyper-V does; qemu-img reports the exact byte size.
+  - The checks also covered: a differencing image given alone, chain order
+    and UUID mismatches. Only base file names are printed.
+- **`gpup_hcs_probe windows VHD`**:
+  - the create document of 5.5, with StopOnReset false (Windows may
+    restart once on new hardware);
+  - the VHD granted to the VM and revoked at the end;
+  - GPU `List` with the GPU partition interface path that contains
+    VEN_10DE (two tries), else Mirror. `service` lists the paths.
+  - `--out`: the HvSocket item receiver (5000 items, 32 MB each, 2 GB in
+    all, a 30 s receive limit; host-chosen file names);
+  - `--com-in FILE`: lines go to COM1 with CR, and `!stop` asks the guest
+    to shut down (60 s), then terminates. The COM1 handle is now
+    overlapped, read and written at once.
+
+  Checked under Wine against a stub computecore.dll that logs the calls:
+  the document parses as JSON, and the order is grant, create, start,
+  GPU, wait, terminate, revoke.
+- **`tools/gpup-hcs/win/hvshot.c`**: probe, text, shots with
+  `-watch FILE`, and save (checked under Wine: a PNG of the screen).
+- **d3dspin**: built from `origin/tools/d3d-spin` (a51dd32), unchanged.
+  It renders on the first hardware adapter.
+- **`win/gpup-win-prep.cmd`** and **`.ps1`**, **`win/gpup-logon.ps1`**:
+  - The prep copies itself to C:\vslop-gpup, then runs elevated.
+  - The logon task runs elevated in the user's session. That is needed
+    to place Device Manager's window, which auto-elevates.
+  - The logon script exits at once unless the host's service answers.
+- **`hcs-w0.cmd`/`.ps1`** (host, not elevated) and **`hcs-w1.cmd`** (host,
+  elevated). hcs-w1.cmd refuses a VDI next to snapshots.cfg or a
+  Snapshots folder.
+
+The PowerShell scripts parse without errors (pwsh 7.4); they have not run
+on Windows yet.
+
+Run order:
+
+1. Host, not elevated: `hcs-w0.cmd` fills `win11-out\share\gpup-win`.
+2. In the test VM under vslop: Win+R `Z:\gpup-win\gpup-win-prep.cmd`. The
+   report lands next to it. Then shut the VM down from Start.
+3. Host, elevated: `hcs-w1.cmd <the VM's disk.vdi>` converts the disk and
+   boots it for up to 15 minutes. Screenshots go to `hcs-w1-out\`.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

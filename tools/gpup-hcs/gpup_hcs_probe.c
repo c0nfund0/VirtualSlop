@@ -61,13 +61,42 @@
  *   mkinitrd BASE OUT [--wsl-libs DIR] [--nv-store DIR] [--nv-all]
  *                      only writes that combined initrd to OUT (new file),
  *                      no VM.
+ *   vdi2vhd OUT.vhd TOP.vdi [PARENT.vdi ...]
+ *                      a VDI (with its snapshot parents) to a new dynamic
+ *                      VHD (vdi2vhd.c); the sources are only read. No VM,
+ *                      no elevation needed.
+ *   windows VHD        (step 5) boot a Windows disk: Hyper-V UEFI (no
+ *                      BootThis: it falls back to \EFI\BOOT\BOOTX64.EFI),
+ *                      VHD on synthetic SCSI, synthetic video, keyboard and
+ *                      mouse, COM1 ("com1|" lines), the GPU added after
+ *                      start, and an HvSocket service (port 50124) that
+ *                      takes screenshots and text files from hvshot.exe in
+ *                      the guest and writes them to --out. Runs until the
+ *                      guest shuts down, --seconds pass, or "!stop" comes
+ *                      through --com-in; then asks the guest to shut down
+ *                      (60 s), then terminates.
+ * Windows mode options:
+ *   --gpu list|mirror  list (default): only the GPU partition adapter whose
+ *                      interface path contains --gpu-match (default
+ *                      VEN_10DE, NVIDIA), AssignmentMode "List"; if that
+ *                      fails, Mirror (every GPU). `service` lists the paths.
+ *   --gpu-match TEXT   see --gpu
+ *   --secure-boot      Secure Boot with the Microsoft Windows template
+ *   --cpus N           virtual processors (default 2)
+ *   --res WxH          synthetic video resolution (default 1600x900)
+ *   --out DIR          where screenshots/texts go (default .\hcs-w-out)
+ *   --com-in FILE      lines appended to FILE (polled every 0.5 s) are sent
+ *                      to COM1 (Windows' SAC, if EMS is on), CR-terminated;
+ *                      a line "!stop" ends the run instead. Opt-in remote
+ *                      driving: whoever can write FILE can type into SAC.
  *
  * Safety: the only host changes are the compute system itself (created
  * with ShouldTerminateOnLastHandleClosed, so it ends when this process
  * ends, also on Ctrl+C or a crash), and in linux mode an ACE for the VM on
  * BZIMAGE and INITRD (HcsGrantVmAccess), removed at the end
  * (HcsRevokeVmAccess; --no-grant skips both), plus the temporary initrd
- * above. No network, no disk, no settings. HCS needs an elevated prompt (or the Hyper-V Administrators
+ * above; in windows mode the same ACE on the VHD, and files in --out. No
+ * network, no settings. HCS needs an elevated prompt (or the Hyper-V Administrators
  * group); without it every call answers HCS_E_ACCESS_DENIED (0x8037011B).
  *
  * Facts used: Microsoft's public HCS/HDV documentation
@@ -77,7 +106,8 @@
  * AddFlexibleIoDevice; MIT). Written fresh; no code copied.
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
- *            tools/gpup-hcs/gpup_hcs_probe.c -lole32 -ladvapi32 -lws2_32
+ *            tools/gpup-hcs/gpup_hcs_probe.c tools/gpup-hcs/vdi2vhd.c \
+ *            -lole32 -ladvapi32 -lws2_32 -lsetupapi
  * computecore.dll and vmdevicehost.dll are loaded at run time, so the
  * build needs no Windows SDK.
  */
@@ -87,6 +117,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <sddl.h>
+#include <setupapi.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,6 +143,8 @@ typedef void (WINAPI *pfnHcsCloseComputeSystem)(HCS_SYSTEM);
 typedef HRESULT (WINAPI *pfnHcsGetServiceProperties)(PCWSTR, PWSTR *);
 typedef HRESULT (WINAPI *pfnHcsVmAccess)(PCWSTR, PCWSTR);
 typedef HRESULT (WINAPI *pfnHcsWaitForComputeSystemExit)(HCS_SYSTEM, DWORD, PWSTR *);
+typedef HRESULT (WINAPI *pfnHcsShutDownComputeSystem)(HCS_SYSTEM, HCS_OPERATION, PCWSTR);
+int vdi2vhd(const char *out, int nsrc, char **src); /* vdi2vhd.c */
 
 typedef enum { HdvDeviceTypeUndefined = 0, HdvDeviceTypePCI } HDV_DEVICE_TYPE;
 typedef enum { HdvPciDeviceInterfaceVersionInvalid = 0, HdvPciDeviceInterfaceVersion1 = 1 }
@@ -154,6 +187,7 @@ static struct {
     pfnHcsGetServiceProperties ServiceProps;
     pfnHcsVmAccess Grant, Revoke;
     pfnHcsWaitForComputeSystemExit WaitExit; /* optional */
+    pfnHcsShutDownComputeSystem ShutDown;    /* optional */
     pfnHdvInitializeDeviceHost HdvInit;
     pfnHdvTeardownDeviceHost HdvTeardown;
     pfnHdvCreateDeviceInstance HdvCreate;
@@ -299,6 +333,8 @@ static void load_hcs(int want_hdv)
     hcs.Revoke = (pfnHcsVmAccess)must_proc(cc, "HcsRevokeVmAccess");
     hcs.WaitExit = (pfnHcsWaitForComputeSystemExit)(void *)GetProcAddress(
         cc, "HcsWaitForComputeSystemExit");
+    hcs.ShutDown = (pfnHcsShutDownComputeSystem)(void *)GetProcAddress(
+        cc, "HcsShutDownComputeSystem");
     if (want_hdv) {
         /* The SDK's import library for HDV is vmdevicehost.lib; the docs
          * also name computecore.dll. Try both. */
@@ -526,7 +562,8 @@ static void liner_add(liner *l, const char *p, size_t n)
  * until it exists. (test hcs-3: when this tool made the pipe itself, the
  * worker never connected.) */
 static wchar_t com_name[80];
-static volatile LONG com_stop;
+static volatile LONG com_stop, stop_requested;
+static HANDLE com_h = INVALID_HANDLE_VALUE; /* overlapped: read and written at once */
 
 static DWORD WINAPI com_reader(void *arg)
 {
@@ -536,8 +573,8 @@ static DWORD WINAPI com_reader(void *arg)
     DWORD n, last = 0;
     HANDLE h = INVALID_HANDLE_VALUE;
     while (!com_stop) {
-        h = CreateFileW(com_name, GENERIC_READ, 0, NULL, OPEN_EXISTING,
-                        SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
+        h = CreateFileW(com_name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
         if (h != INVALID_HANDLE_VALUE)
             break;
         last = GetLastError();
@@ -550,13 +587,94 @@ static DWORD WINAPI com_reader(void *arg)
         say("[com1] never connected (last error %lu)\n", last);
         return 0;
     }
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    com_h = h;
     say("[com1] connected\n");
-    while (ReadFile(h, buf, sizeof buf, &n, NULL) && n)
+    while (!com_stop && ev) {
+        OVERLAPPED o = {0};
+        o.hEvent = ev;
+        if (!ReadFile(h, buf, sizeof buf, NULL, &o) && GetLastError() != ERROR_IO_PENDING)
+            break;
+        if (!GetOverlappedResult(h, &o, &n, TRUE) || !n)
+            break;
         liner_add(&l, buf, n);
+    }
     if (l.len)
         liner_flush(&l);
+    com_h = INVALID_HANDLE_VALUE;
     CloseHandle(h);
+    if (ev)
+        CloseHandle(ev);
     say("[com1] closed\n");
+    return 0;
+}
+
+static void com_send(const char *p, DWORD n)
+{
+    HANDLE h = com_h, ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    OVERLAPPED o = {0};
+    DWORD put = 0;
+    if (h == INVALID_HANDLE_VALUE || !ev) {
+        say("[com-in] COM1 not connected, %lu bytes dropped\n", n);
+    } else {
+        o.hEvent = ev;
+        if ((WriteFile(h, p, n, NULL, &o) || GetLastError() == ERROR_IO_PENDING) &&
+            GetOverlappedResult(h, &o, &put, TRUE))
+            say("[com-in] sent %lu bytes\n", put);
+        else
+            say("[com-in] write failed: %lu\n", GetLastError());
+    }
+    if (ev)
+        CloseHandle(ev);
+}
+
+/* --com-in FILE: what is appended to FILE goes to COM1, line by line, each
+ * ended with CR (SAC's Enter). "!stop" ends the run. At most 1 MB in all. */
+static wchar_t *com_in_path;
+static DWORD WINAPI com_in_thread(void *arg)
+{
+    (void)arg;
+    LONGLONG done = -1, total = 0;
+    char line[1024];
+    size_t len = 0;
+    while (!com_stop && total < (1 << 20)) {
+        Sleep(500);
+        HANDLE f = CreateFileW(com_in_path, GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE)
+            continue;
+        LARGE_INTEGER sz;
+        if (GetFileSizeEx(f, &sz)) {
+            if (done < 0 || sz.QuadPart < done)
+                done = sz.QuadPart; /* start at the end; a truncated file starts over */
+            LARGE_INTEGER at;
+            at.QuadPart = done;
+            char buf[4096];
+            DWORD n = 0;
+            if (sz.QuadPart > done && SetFilePointerEx(f, at, NULL, FILE_BEGIN) &&
+                ReadFile(f, buf, sizeof buf, &n, NULL) && n) {
+                done += n;
+                total += n;
+                for (DWORD i = 0; i < n; i++) {
+                    if (buf[i] == '\n' || len == sizeof line - 1) {
+                        line[len] = 0;
+                        if (!strcmp(line, "!stop")) {
+                            say("[com-in] !stop\n");
+                            InterlockedExchange(&stop_requested, 1);
+                        } else {
+                            line[len++] = '\r';
+                            com_send(line, (DWORD)len);
+                        }
+                        len = 0;
+                    } else if (buf[i] != '\r') {
+                        line[len++] = buf[i];
+                    }
+                }
+            }
+        }
+        CloseHandle(f);
+    }
     return 0;
 }
 
@@ -578,34 +696,198 @@ typedef struct {
 } SOCKADDR_HV_;
 static SOCKET hv_listen = INVALID_SOCKET, hv_conn = INVALID_SOCKET;
 
-static int hv_start(const GUID *vm)
+/* 00000000-facb-11e6-bd58-64006a7986d3 with Data1 = the port */
+static GUID port_guid(unsigned port)
+{
+    GUID g;
+    static const unsigned char d4[8] = {0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3};
+    g.Data1 = port;
+    g.Data2 = 0xfacb;
+    g.Data3 = 0x11e6;
+    memcpy(g.Data4, d4, 8);
+    return g;
+}
+
+static SOCKET hv_listen_on(const GUID *vm, unsigned port)
 {
     WSADATA wd;
     SOCKADDR_HV_ a;
     if (WSAStartup(MAKEWORD(2, 2), &wd))
-        return 0;
-    hv_listen = socket(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW);
-    if (hv_listen == INVALID_SOCKET) {
+        return INVALID_SOCKET;
+    SOCKET s = socket(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW);
+    if (s == INVALID_SOCKET) {
         say("[hvsock] socket failed: %d\n", WSAGetLastError());
-        return 0;
+        return s;
     }
     memset(&a, 0, sizeof a);
     a.Family = AF_HYPERV;
     a.VmId = *vm;
-    /* 00000000-facb-11e6-bd58-64006a7986d3 with Data1 = the port */
-    a.ServiceId.Data1 = HVSOCK_PORT;
-    a.ServiceId.Data2 = 0xfacb;
-    a.ServiceId.Data3 = 0x11e6;
-    static const unsigned char d4[8] = {0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3};
-    memcpy(a.ServiceId.Data4, d4, 8);
-    if (bind(hv_listen, (struct sockaddr *)&a, sizeof a) || listen(hv_listen, 1)) {
-        say("[hvsock] bind/listen failed: %d\n", WSAGetLastError());
-        closesocket(hv_listen);
-        hv_listen = INVALID_SOCKET;
-        return 0;
+    a.ServiceId = port_guid(port);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) {
+        say("[hvsock] bind/listen on port %u failed: %d\n", port, WSAGetLastError());
+        closesocket(s);
+        return INVALID_SOCKET;
     }
-    say("[hvsock] listening on port %u\n", HVSOCK_PORT);
+    say("[hvsock] listening on port %u\n", port);
+    return s;
+}
+
+static int hv_start(const GUID *vm)
+{
+    hv_listen = hv_listen_on(vm, HVSOCK_PORT);
+    return hv_listen != INVALID_SOCKET;
+}
+
+/* ---- windows mode: screenshots and texts from hvshot.exe in the guest ----
+ * One item per connection: "VSH1", u32 type (1 text, 2 PNG), u32 name
+ * length (<= 64), u32 data length (<= 32 MB), the name, the data (all
+ * little-endian). The host picks the file names; the guest's name is only
+ * a label (letters, digits, '.', '-', '_' kept). Bounded: 5000 items,
+ * 2 GB in all, 30 s without data ends a connection. */
+#define SHOT_PORT 50124u
+#define SHOT_MAX_ITEM (32u << 20)
+static SOCKET shot_listen = INVALID_SOCKET;
+static wchar_t out_dir[MAX_PATH];
+
+static int recv_all(SOCKET s, void *p, int n)
+{
+    char *c = p;
+    while (n > 0) {
+        int r = recv(s, c, n, 0);
+        if (r <= 0)
+            return 0;
+        c += r;
+        n -= r;
+    }
     return 1;
+}
+
+static int write_out(const wchar_t *name, const void *p, DWORD n)
+{
+    wchar_t path[MAX_PATH * 2];
+    DWORD put = 0;
+    _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\%ls", out_dir, name);
+    path[MAX_PATH * 2 - 1] = 0;
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+    int ok = WriteFile(f, p, n, &put, NULL) && put == n;
+    CloseHandle(f);
+    return ok;
+}
+
+static DWORD WINAPI shot_thread(void *arg)
+{
+    (void)arg;
+    unsigned items = 0, shots = 0;
+    unsigned long long bytes = 0;
+    char *data = malloc(SHOT_MAX_ITEM);
+    if (!data)
+        return 0;
+    while (items < 5000 && bytes < (2ull << 30)) {
+        SOCKET c = accept(shot_listen, NULL, NULL);
+        if (c == INVALID_SOCKET)
+            break;
+        DWORD tmo = 30000;
+        setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
+        unsigned char h[16];
+        char name[65] = "";
+        if (!recv_all(c, h, 16) || memcmp(h, "VSH1", 4)) {
+            say("[shot] bad header\n");
+            closesocket(c);
+            continue;
+        }
+        unsigned type = h[4] | h[5] << 8 | h[6] << 16 | (unsigned)h[7] << 24;
+        unsigned nl = h[8] | h[9] << 8 | h[10] << 16 | (unsigned)h[11] << 24;
+        unsigned dl = h[12] | h[13] << 8 | h[14] << 16 | (unsigned)h[15] << 24;
+        if ((type != 1 && type != 2) || nl > 64 || dl > SHOT_MAX_ITEM ||
+            !recv_all(c, name, (int)nl) || (dl && !recv_all(c, data, (int)dl))) {
+            say("[shot] bad item (type %u, name %u, data %u)\n", type, nl, dl);
+            closesocket(c);
+            continue;
+        }
+        closesocket(c);
+        name[nl] = 0;
+        for (unsigned i = 0; i < nl; i++)
+            if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') ||
+                  (name[i] >= '0' && name[i] <= '9') || name[i] == '.' || name[i] == '-' ||
+                  name[i] == '_'))
+                name[i] = '_';
+        items++;
+        bytes += dl;
+        wchar_t fn[128];
+        if (type == 2) {
+            shots++;
+            _snwprintf(fn, 127, L"shot-%04u.png", shots);
+            fn[127] = 0;
+            int ok = write_out(fn, data, dl) && write_out(L"latest.png", data, dl);
+            say("[shot] %ls (%u bytes)%s\n", fn, dl, ok ? "" : " NOT WRITTEN");
+        } else {
+            _snwprintf(fn, 127, L"text-%04u-%hs.txt", items, name);
+            fn[127] = 0;
+            int ok = write_out(fn, data, dl);
+            say("[shot] %ls (%u bytes)%s\n", fn, dl, ok ? "" : " NOT WRITTEN");
+            liner l = {"g", {0}, 0};
+            unsigned lines = 0;
+            for (unsigned i = 0; i < dl && lines < 300; i++) {
+                if (data[i] == '\n')
+                    lines++;
+                liner_add(&l, data + i, 1);
+            }
+            if (l.len)
+                liner_flush(&l);
+        }
+    }
+    free(data);
+    return 0;
+}
+
+/* ---- GPU partition adapters (the interface HCS's "List" mode names) ---- */
+static const GUID GPU_PARTITION_IFACE = {0x064092b3, 0x625e, 0x43bf,
+                                         {0x9e, 0xb5, 0xdc, 0x84, 0x58, 0x97, 0xdd, 0x59}};
+
+/* Prints them; returns the first whose path contains match (or NULL). */
+static wchar_t *gpu_partition_paths(const wchar_t *match)
+{
+    wchar_t *found = NULL;
+    HDEVINFO set = SetupDiGetClassDevsW(&GPU_PARTITION_IFACE, NULL, NULL,
+                                        DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) {
+        say("GPU partition adapters: cannot list (%lu)\n", GetLastError());
+        return NULL;
+    }
+    SP_DEVICE_INTERFACE_DATA ifd;
+    memset(&ifd, 0, sizeof ifd);
+    ifd.cbSize = sizeof ifd;
+    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, NULL, &GPU_PARTITION_IFACE, i, &ifd); i++) {
+        DWORD need = 0;
+        SetupDiGetDeviceInterfaceDetailW(set, &ifd, NULL, 0, &need, NULL);
+        if (!need || need > 65536)
+            continue;
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W *d = calloc(1, need);
+        SP_DEVINFO_DATA dev;
+        memset(&dev, 0, sizeof dev);
+        dev.cbSize = sizeof dev;
+        if (!d)
+            break;
+        d->cbSize = sizeof *d;
+        if (SetupDiGetDeviceInterfaceDetailW(set, &ifd, d, need, NULL, &dev)) {
+            wchar_t desc[256] = L"?";
+            SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_DEVICEDESC, NULL, (BYTE *)desc,
+                                              sizeof desc - sizeof(wchar_t), NULL);
+            say("GPU partition adapter %lu: %ls\n  %ls\n", i, desc, d->DevicePath);
+            wchar_t up[1024];
+            wcsncpy(up, d->DevicePath, 1023);
+            up[1023] = 0;
+            _wcsupr(up);
+            if (!found && match && wcsstr(up, match))
+                found = _wcsdup(d->DevicePath);
+        }
+        free(d);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return found;
 }
 
 static DWORD WINAPI hv_reader(void *arg)
@@ -794,6 +1076,9 @@ static void usage(void)
             "       gpup_hcs_probe gpu [options]\n"
             "       gpup_hcs_probe linux BZIMAGE INITRD [options]\n"
             "       gpup_hcs_probe mkinitrd BASE OUT [--wsl-libs DIR] [--nv-store DIR]\n"
+            "       gpup_hcs_probe vdi2vhd OUT.vhd TOP.vdi [PARENT.vdi ...]\n"
+            "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
+            "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -839,7 +1124,9 @@ int main(int argc, char **argv)
      * first messages to and from the host in hex. */
     const char *mode, *append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200 loglevel=7 "
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
-    wchar_t *kernel = NULL, *initrd = NULL;
+    wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
+    int win = 0, gpu_list = 1, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900;
+    const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
     init_profile();
@@ -859,6 +1146,26 @@ int main(int argc, char **argv)
         initrd = full_path(argv[2]);
         mk_out = full_path_any(argv[3], 0);
         i = 4;
+    } else if (!strcmp(mode, "vdi2vhd")) {
+        if (argc < 4 || argc - 3 > 64)
+            usage();
+        char *u8[64];
+        for (int k = 2; k < argc; k++) {
+            wchar_t *w = full_path_any(argv[k], k > 2);
+            int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+            u8[k - 2] = n > 0 ? malloc((size_t)n) : NULL;
+            if (!u8[k - 2] || !WideCharToMultiByte(CP_UTF8, 0, w, -1, u8[k - 2], n, NULL, NULL))
+                return 1;
+            free(w);
+        }
+        return vdi2vhd(u8[0], argc - 3, u8 + 1) ? 4 : 0;
+    } else if (!strcmp(mode, "windows")) {
+        if (argc < 3)
+            usage();
+        vhd = full_path(argv[2]);
+        win = 1;
+        seconds = 900;
+        i = 3;
     } else if (strcmp(mode, "gpu") && strcmp(mode, "service")) {
         usage();
     }
@@ -889,6 +1196,31 @@ int main(int argc, char **argv)
             nv_store = full_path(argv[++i]);
         } else if (!strcmp(argv[i], "--nv-all")) {
             nv_all = 1;
+        } else if (win && !strcmp(argv[i], "--gpu") && i + 1 < argc) {
+            i++;
+            if (!strcmp(argv[i], "list"))
+                gpu_list = 1;
+            else if (!strcmp(argv[i], "mirror"))
+                gpu_list = 0;
+            else
+                usage();
+        } else if (win && !strcmp(argv[i], "--gpu-match") && i + 1 < argc) {
+            gpu_match = widen(argv[++i]);
+            _wcsupr(gpu_match);
+        } else if (win && !strcmp(argv[i], "--secure-boot")) {
+            secure_boot = 1;
+        } else if (win && !strcmp(argv[i], "--cpus") && i + 1 < argc) {
+            cpus = atoi(argv[++i]);
+            if (cpus < 1 || cpus > 64)
+                usage();
+        } else if (win && !strcmp(argv[i], "--res") && i + 1 < argc) {
+            if (sscanf(argv[++i], "%dx%d", &res_w, &res_h) != 2 || res_w < 640 || res_w > 7680 ||
+                res_h < 480 || res_h > 4320)
+                usage();
+        } else if (win && !strcmp(argv[i], "--out") && i + 1 < argc) {
+            out_arg = argv[++i];
+        } else if (win && !strcmp(argv[i], "--com-in") && i + 1 < argc) {
+            com_in_path = full_path_any(argv[++i], 0);
         } else if (!strcmp(argv[i], "--schema") && i + 1 < argc) {
             schema = atoi(argv[++i]);
             if (schema < 0 || schema > 20)
@@ -914,13 +1246,25 @@ int main(int argc, char **argv)
     report("HcsGetServiceProperties", hr, sp);
     if (FAILED(hr))
         return 3;
-    if (!strcmp(mode, "service"))
-        return 0;
+    if (!strcmp(mode, "service") || win) {
+        wchar_t *m = gpu_partition_paths(gpu_match);
+        if (win && gpu_list && !m)
+            say("no GPU partition adapter matches \"%ls\": Mirror instead\n", gpu_match);
+        if (win && gpu_list && m)
+            say("assigning only adapter path %ls\n", m);
+        if (!win)
+            return 0;
+        if (!m)
+            gpu_list = 0;
+        gpu_match = m;
+    }
     if (schema < 0)
         schema = best < 0 ? 3 : (best > 7 ? 7 : best);
     say("schema: 2.%d%s\n", schema, best < 0 ? " (versions not found, assumed)" : "");
     if (!memory)
-        memory = kernel ? ((n_wsl || nv_store) ? 4096 : 1024) : 512;
+        memory = win ? 8192 : kernel ? ((n_wsl || nv_store) ? 4096 : 1024) : 512;
+    if (!cpus)
+        cpus = win ? 2 : 1;
 
     GUID vm_guid, dev_class, dev_inst;
     wchar_t id[40], cls[40], inst[40], pipe_name[80] = L"";
@@ -931,10 +1275,24 @@ int main(int argc, char **argv)
     guid_str(&dev_class, cls);
     guid_str(&dev_inst, inst);
 
-    if (kernel) {
+    if (kernel || win) {
         _snwprintf(pipe_name, 79, L"\\\\.\\pipe\\vslop-hcs-%ls", id);
         pipe_name[79] = 0;
         wcscpy(com_name, pipe_name);
+    }
+    if (win) {
+        wchar_t *od = full_path_any(out_arg, 0);
+        wcsncpy(out_dir, od, MAX_PATH - 1);
+        free(od);
+        if (!CreateDirectoryW(out_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            say_path("cannot create ", out_dir, "\n");
+            return 3;
+        }
+        say_path("screenshots and texts go to ", out_dir, "\n");
+        if (grant)
+            report("HcsGrantVmAccess(vhd)", hcs.Grant(id, vhd), NULL);
+    }
+    if (kernel) {
         if (n_wsl || nv_store) {
             wchar_t tdir[MAX_PATH], tpath[MAX_PATH + 64];
             DWORD n = GetTempPathW(MAX_PATH, tdir);
@@ -958,8 +1316,8 @@ int main(int argc, char **argv)
     wchar_t *wappend = widen(append);
     wb_fmt(&cfg, L"{\"Owner\":\"vslop-gpup-hcs-probe\",\"SchemaVersion\":{\"Major\":2,"
                  L"\"Minor\":%d},\"ShouldTerminateOnLastHandleClosed\":true,"
-                 L"\"VirtualMachine\":{\"StopOnReset\":true,\"Chipset\":{",
-           schema);
+                 L"\"VirtualMachine\":{\"StopOnReset\":%ls,\"Chipset\":{",
+           schema, win ? L"false" : L"true"); /* Windows may restart once on new hardware */
     if (kernel) {
         wb_add(&cfg, L"\"LinuxKernelDirect\":{\"KernelFilePath\":");
         wb_str(&cfg, kernel);
@@ -968,12 +1326,19 @@ int main(int argc, char **argv)
         wb_add(&cfg, L",\"KernelCmdLine\":");
         wb_str(&cfg, wappend);
         wb_add(&cfg, L"}");
+    } else if (win) {
+        /* No BootThis: with fresh variables Hyper-V's UEFI falls back to
+         * \\EFI\\BOOT\\BOOTX64.EFI on the disk's ESP. */
+        wb_add(&cfg, secure_boot
+                         ? L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Apply\","
+                           L"\"SecureBootTemplateId\":\"1734c6e8-3154-4dda-ba5f-a874cc483422\"}"
+                         : L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Skip\"}");
     } else {
         wb_add(&cfg, L"\"Uefi\":{}");
     }
     wb_fmt(&cfg, L"},\"ComputeTopology\":{\"Memory\":{\"SizeInMB\":%d,\"AllowOvercommit\":true},"
-                 L"\"Processor\":{\"Count\":1}",
-           memory);
+                 L"\"Processor\":{\"Count\":%d}",
+           memory, cpus);
     if (gpu && gpu_at_create) {
         wb_add(&cfg, L",\"Gpu\":");
         wb_add(&cfg, GPU_MIRROR);
@@ -986,6 +1351,24 @@ int main(int argc, char **argv)
         wb_add(&cfg, L"}},\"HvSocket\":{\"HvSocketConfig\":{"
                      L"\"DefaultBindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
                      L"\"DefaultConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\"}}");
+        first = 0;
+    } else if (win) {
+        wchar_t sg[40];
+        GUID g = port_guid(SHOT_PORT);
+        guid_str(&g, sg);
+        wb_add(&cfg, L"\"Scsi\":{\"Primary\":{\"Attachments\":{\"0\":{\"Type\":\"VirtualDisk\",\"Path\":");
+        wb_str(&cfg, vhd);
+        wb_fmt(&cfg, L"}}}},\"VideoMonitor\":{\"HorizontalResolution\":%d,\"VerticalResolution\":%d},"
+                     L"\"Keyboard\":{},\"Mouse\":{},\"ComPorts\":{\"0\":{\"NamedPipe\":",
+               res_w, res_h);
+        wb_str(&cfg, pipe_name);
+        wb_fmt(&cfg, L"}},\"HvSocket\":{\"HvSocketConfig\":{"
+                     L"\"DefaultBindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"DefaultConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"ServiceTable\":{\"%ls\":{\"BindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"ConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"AllowWildcardBinds\":true}}}}",
+               sg);
         first = 0;
     }
     if (use_hdv) {
@@ -1018,11 +1401,19 @@ int main(int argc, char **argv)
         }
     }
 
-    HANDLE reader = NULL, hreader = NULL;
-    if (kernel) {
+    HANDLE reader = NULL, hreader = NULL, sreader = NULL, cin = NULL;
+    if (kernel || win)
         reader = CreateThread(NULL, 0, com_reader, NULL, 0, NULL);
-        if (hv_start(&vm_guid))
-            hreader = CreateThread(NULL, 0, hv_reader, NULL, 0, NULL);
+    if (kernel && hv_start(&vm_guid))
+        hreader = CreateThread(NULL, 0, hv_reader, NULL, 0, NULL);
+    if (win) {
+        shot_listen = hv_listen_on(&vm_guid, SHOT_PORT);
+        if (shot_listen != INVALID_SOCKET)
+            sreader = CreateThread(NULL, 0, shot_thread, NULL, 0, NULL);
+        if (com_in_path) {
+            say_path("COM1 input from ", com_in_path, " (lines appended from now on)\n");
+            cin = CreateThread(NULL, 0, com_in_thread, NULL, 0, NULL);
+        }
     }
 
     op = hcs.CreateOperation(NULL, NULL);
@@ -1032,26 +1423,68 @@ int main(int argc, char **argv)
 
     if (gpu && !gpu_at_create) {
         /* WSL's AddMirroredGpu: an Update on VirtualMachine/ComputeTopology/Gpu
-         * after the VM started. */
-        wbuf m = {0};
-        wb_add(&m, L"{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Gpu\","
-                   L"\"RequestType\":\"Update\",\"Settings\":");
-        wb_add(&m, GPU_MIRROR);
-        wb_add(&m, L"}");
-        op = hcs.CreateOperation(NULL, NULL);
-        hcs_finish("HcsModifyComputeSystem(Gpu)", op, hcs.Modify(sys, op, m.s, NULL));
-        free(m.s);
+         * after the VM started. Windows mode prefers "List" with only the
+         * matching adapter (AssignmentRequest: its interface path, 65535 as
+         * AppSandbox sends; MIT, read for facts). */
+        HRESULT ghr = E_FAIL;
+        if (win && gpu_list) {
+            wbuf m = {0};
+            wb_add(&m, L"{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Gpu\","
+                       L"\"RequestType\":\"Update\",\"Settings\":{\"AssignmentMode\":\"List\","
+                       L"\"AssignmentRequest\":{");
+            wb_str(&m, gpu_match);
+            wb_add(&m, L":65535},\"AllowVendorExtension\":true}}");
+            for (int t = 0; t < 2 && FAILED(ghr); t++) {
+                if (t)
+                    Sleep(500);
+                op = hcs.CreateOperation(NULL, NULL);
+                ghr = hcs_finish("HcsModifyComputeSystem(Gpu List)", op,
+                                 hcs.Modify(sys, op, m.s, NULL));
+            }
+            free(m.s);
+        }
+        if (FAILED(ghr)) {
+            wbuf m = {0};
+            wb_add(&m, L"{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Gpu\","
+                       L"\"RequestType\":\"Update\",\"Settings\":");
+            wb_add(&m, GPU_MIRROR);
+            wb_add(&m, L"}");
+            op = hcs.CreateOperation(NULL, NULL);
+            hcs_finish("HcsModifyComputeSystem(Gpu)", op, hcs.Modify(sys, op, m.s, NULL));
+            free(m.s);
+        }
     }
 
     op = hcs.CreateOperation(NULL, NULL);
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
 
     if (hcs.WaitExit) {
-        /* Until the guest powers off (the linux init does) or the time is up. */
-        PWSTR doc = NULL;
+        /* Until the guest powers off (the linux init does), the time is up,
+         * or "!stop" came through --com-in. */
         say("waiting up to %d s for the VM to exit ...\n", seconds);
-        hr = hcs.WaitExit(sys, (DWORD)seconds * 1000u, &doc);
-        report("HcsWaitForComputeSystemExit", hr, doc);
+        ULONGLONG end = GetTickCount64() + (ULONGLONG)seconds * 1000u;
+        int exited = 0;
+        while (!exited && !stop_requested && GetTickCount64() < end) {
+            PWSTR doc = NULL;
+            ULONGLONG t0 = GetTickCount64();
+            hr = hcs.WaitExit(sys, 2000, &doc);
+            if (hr == S_OK) {
+                report("HcsWaitForComputeSystemExit", hr, doc);
+                exited = 1;
+            } else if (GetTickCount64() - t0 < 1000) {
+                Sleep(1000);
+            }
+            if (doc)
+                LocalFree(doc);
+        }
+        if (!exited && win && hcs.ShutDown) {
+            say("asking the guest to shut down (60 s) ...\n");
+            op = hcs.CreateOperation(NULL, NULL);
+            hcs_finish("HcsShutDownComputeSystem", op, hcs.ShutDown(sys, op, NULL));
+            PWSTR doc = NULL;
+            hr = hcs.WaitExit(sys, 60000, &doc);
+            report("HcsWaitForComputeSystemExit", hr, doc);
+        }
         hr = S_OK;
     } else {
         say("running for %d s ...\n", seconds);
@@ -1070,10 +1503,23 @@ stop:
     com_stop = 1;
     if (reader) {
         if (WaitForSingleObject(reader, 5000) != WAIT_OBJECT_0) {
+            HANDLE h = com_h;
+            if (h != INVALID_HANDLE_VALUE)
+                CancelIoEx(h, NULL);
             CancelSynchronousIo(reader);
             WaitForSingleObject(reader, 2000);
         }
         CloseHandle(reader);
+    }
+    if (cin) {
+        WaitForSingleObject(cin, 2000);
+        CloseHandle(cin);
+    }
+    if (sreader) {
+        closesocket(shot_listen); /* ends a pending accept */
+        shot_listen = INVALID_SOCKET;
+        if (WaitForSingleObject(sreader, 35000) == WAIT_OBJECT_0)
+            CloseHandle(sreader);
     }
     if (hreader) {
         if (WaitForSingleObject(hreader, 3000) != WAIT_OBJECT_0) {
@@ -1088,6 +1534,8 @@ stop:
     if (hv_listen != INVALID_SOCKET)
         closesocket(hv_listen);
 out:
+    if (win && grant)
+        report("HcsRevokeVmAccess(vhd)", hcs.Revoke(id, vhd), NULL);
     if (kernel && grant) {
         report("HcsRevokeVmAccess(kernel)", hcs.Revoke(id, kernel), NULL);
         report("HcsRevokeVmAccess(initrd)", hcs.Revoke(id, initrd), NULL);
