@@ -33,6 +33,14 @@ cp -L /lib64/ld-linux-x86-64.so.2 "$W/lib64/"
 for l in libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libgcc_s.so.1 libstdc++.so.6 libz.so.1; do
     [ -e /lib/x86_64-linux-gnu/$l ] && cp -L /lib/x86_64-linux-gnu/$l "$W/lib/x86_64-linux-gnu/"
 done
+# strace for the diagnosis of the NVIDIA user-mode stack (hcs-4: nvidia-smi
+# and cuInit failed before any /dev/dxg traffic), with its libraries.
+if command -v strace >/dev/null; then
+    cp -L "$(command -v strace)" "$W/bin/strace"
+    ldd "$(command -v strace)" | awk '/=> \//{print $3}' | while read -r l; do
+        cp -L "$l" "$W/lib/x86_64-linux-gnu/"
+    done
+fi
 cat > "$W/init" <<'EOF'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -56,16 +64,29 @@ echo "hcs: dxgkrnl log:"; dmesg | grep -i -E 'dxg|hv_pci|vmbus' | head -80
 dxgprobe
 if [ -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
     export LD_LIBRARY_PATH=/usr/lib/wsl/lib
-    echo "hcs: driver store:"; ls /usr/lib/wsl/drivers
+    echo "hcs: /usr/lib/wsl/lib:"; ls -la /usr/lib/wsl/lib
+    echo "hcs: /usr/lib/wsl/drivers:"; ls -laR /usr/lib/wsl/drivers
+    echo "hcs: libraries with missing dependencies:"
+    for f in /usr/lib/wsl/lib/*.so* /usr/lib/wsl/drivers/*/*.so*; do
+        m=$(/lib64/ld-linux-x86-64.so.2 --list "$f" 2>&1 | grep -E 'not found|error')
+        [ -n "$m" ] && echo "  $f: $m"
+    done
     P=/sys/module/dxgkrnl/parameters
-    if [ -e $P/dump_sel ]; then echo 1 > $P/dump_sel; echo 50 > $P/dump_sum; echo 400 > $P/dump; fi
-    [ -x /usr/lib/wsl/lib/nvidia-smi ] && /usr/lib/wsl/lib/nvidia-smi 2>&1 | head -30
-    cudaprobe
+    # nvidia-smi: every message to the host dumped (driver store queries)
+    if [ -e $P/dump_sel ]; then echo 0 > $P/dump_sel; echo 400 > $P/dump; fi
+    echo "hcs: nvidia-smi under strace:"
+    strace -f -s 160 -e trace=%file,ioctl,mmap -o /tmp/smi.st /usr/lib/wsl/lib/nvidia-smi 2>&1 | head -30
+    grep -E 'dxg|wsl|ENOENT|EACCES|EPERM|EINVAL|ioctl' /tmp/smi.st | grep -v -E 'locale|gconv|/etc/ld.so|glibc-hwcaps|/tls"|/x86_64"|haswell|/usr/lib/wsl/lib/lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|z)\.so' | head -400
+    # cudaprobe: the context and submission messages dumped
+    if [ -e $P/dump_sel ]; then echo 1 > $P/dump_sel; echo 5000 > $P/dump_sum; echo 400 > $P/dump; fi
+    echo "hcs: cudaprobe under strace:"
+    strace -f -s 160 -e trace=%file,ioctl -o /tmp/cuda.st cudaprobe
+    grep -E 'dxg|wsl|ENOENT|EACCES|EPERM|EINVAL|ioctl' /tmp/cuda.st | grep -v -E 'locale|gconv|/etc/ld.so|glibc-hwcaps|/tls"|/x86_64"|haswell|/usr/lib/wsl/lib/lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|z)\.so' | head -600
     [ -e $P/dump ] && echo 0 > $P/dump
 else
     echo "hcs: no NVIDIA libraries in this initrd (gpup_hcs_probe --wsl-libs/--nv-store adds them)"
 fi
-echo "hcs: full dxgkrnl log:"; dmesg | grep -i dxg
+echo "hcs: dxgkrnl log (last 3000 lines):"; dmesg | grep -i dxg | tail -3000
 echo "hcs: done"
 }
 # Everything to COM1 (stdout) and to the host over an HvSocket.

@@ -2308,6 +2308,44 @@ also shows the pieces for step 5, a Windows guest:
     `NanaBox.HostLxssLib` = System32\lxss\lib;
   - or VirtualSmb shares with the same names.
 
+### C.10 hcs-4: real GPU-P in our own HCS VM; the NVIDIA libraries do not start
+
+hcs-4 (both output paths worked):
+
+- **The guest gets Hyper-V's real GPU-P.**
+  - The vGPU channels are offered. OPENADAPTER returns handle 0x40000000,
+    version 44.
+  - GETINTERNALADAPTERINFO reports "NVIDIA GeForce RTX 3080": device types
+    0xc03, copy mode 1, DDI 0x11007, flags 0x970.
+  - The AMD iGPU is a second adapter, because Mirror assigns every GPU.
+  - gpup_dxgprobe lists 2 adapters, ADAPTERTYPE 0x91 and 0x20A1.
+  - These answers come from the real host side, and the dxgdump kernel
+    logged them in hex for comparison with vslop's.
+- **The NVIDIA libraries do not start.** nvidia-smi: "Failed to initialize
+  NVML: GPU access blocked by the operating system". cudaprobe: cuInit
+  304 (CUDA_ERROR_OPERATING_SYSTEM). The kernel log shows no
+  /dev/dxg traffic at all after gpup_dxgprobe's: no CREATEPROCESS for
+  nvidia-smi or cudaprobe. So the libraries fail before they open the
+  adapter: a library that does not load, or a file or path they look for.
+- **The driver-store folder** taken from Win32_VideoController was
+  `nvmd.inf_amd64_<hash>`. Whether that is the folder that holds the Linux
+  user-mode files (libcuda.so.1.1, ...) was not checked.
+
+hcs-5 (this branch):
+
+- `hcs-5.cmd` lists the folders that InstalledDisplayDrivers names, every
+  FileRepository folder that has `libcuda.so.1.1`, and the files of
+  lxss\lib. It takes the folder that has libcuda.so.1.1.
+- The init lists /usr/lib/wsl/lib and /usr/lib/wsl/drivers. It reports
+  every library there with a dependency the loader cannot resolve
+  (`ld-linux --list`).
+- It runs nvidia-smi and cudaprobe under strace (the build machine's
+  strace and its libraries are in the image) and prints the file and ioctl
+  calls that fail or touch dxg/wsl.
+- dxgdump: all messages are dumped for nvidia-smi (dump_sel=0, dump=400).
+  For cudaprobe only the context and submission messages are dumped
+  (dump_sel=1, dump_sum=5000, dump=400).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
