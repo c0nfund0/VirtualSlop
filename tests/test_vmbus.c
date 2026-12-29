@@ -1064,6 +1064,7 @@ static int32_t fake_lock2(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t
     fl_live++; *va = (uint64_t)(uintptr_t)fl_mem; *size = 8192;
     return 0;
 }
+static uint64_t fake_alloc_size(uint32_t dev, uint32_t alloc) { (void)dev; return alloc ? 0x4000 : 0; }
 static void fake_unlock2(uint32_t dev, uint32_t alloc) { (void)dev; (void)alloc; if (fl_live) fl_live--; fl_unlocks++; }
 static uint8_t fb_mem[3 * 4096] __attribute__((aligned(4096)));
 static unsigned fb_live;
@@ -1260,7 +1261,7 @@ static void test_vgpu(void)
         h.make_resident = fake_make_resident; h.evict = fake_evict; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         h.iospace_map_rw = fake_iospace_map_rw; h.wait_start = fake_wait_start; h.wait_poll = fake_wait_poll; h.wait_end = fake_wait_end;
-        h.host_pid = 0x1234;
+        h.host_pid = 0x1234; h.alloc_size = fake_alloc_size;
         h.signal_cpu = fake_signal_cpu; h.lock2 = fake_lock2; h.unlock2 = fake_unlock2; h.bounce_alloc = fake_bounce_alloc; h.bounce_free = fake_bounce_free;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1514,6 +1515,8 @@ static void test_vgpu(void)
                       le32(r + 88) != 0 && le32(r + 92) == 4 && r[160] == 0xC3 && r[168] == 0xD4 && fa_count == 2 && fa_rt == 4 && fa_rp == 4 &&
                       fa_p0 == 0xC3 && fa_res == 1 && fa_allocs == 2,
                       "CREATEALLOCATION: a host resource and two allocations, our handles, the driver data back (176 bytes)");
+                CHECK(le32(r + 16 + 16) == 0x4000 && le32(r + 16 + 20) == 0 && le32(r + 88 + 16) == 0x4000,
+                      "CREATEALLOCATION: each allocation's size as the host's lock shows it (test73: the guest maps LOCK2 with it)");
                 uint32_t rh = le32(r + 4), a0 = le32(r + 16);
                 gpupv_ctl_set("ALLOCPRIVATE", "off", cm, sizeof cm);
                 n = dxg_vgpu(b, 4, ca, sizeof ca);

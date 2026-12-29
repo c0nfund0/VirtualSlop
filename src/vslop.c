@@ -2897,6 +2897,13 @@ static void whp_gpup_unlock2(uint32_t dev, uint32_t alloc)
     kmt_guard_on();
     kmt_guard_off((int32_t)kmt_unlock2(&u), "D3DKMTUnlock2");
 }
+static uint64_t whp_gpup_alloc_size(uint32_t dev, uint32_t alloc)
+{
+    uint64_t va = 0, size = 0;
+    if (whp_gpup_lock2(dev, alloc, 0, &va, &size) < 0) return 0;
+    whp_gpup_unlock2(dev, alloc);
+    return (size + 4095u) & ~4095ull;
+}
 static uint64_t whp_gpup_bounce_alloc(uint64_t size)
 {
     return (uint64_t)(uintptr_t)VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -3220,6 +3227,7 @@ static void whp_gpup_host(void)
         best.signal_cpu = whp_gpup_signal_cpu; best.lock2 = whp_gpup_lock2; best.unlock2 = whp_gpup_unlock2;
         best.bounce_alloc = whp_gpup_bounce_alloc; best.bounce_free = whp_gpup_bounce_free;
         best.host_pid = (uint32_t)GetCurrentProcessId();
+        best.alloc_size = whp_gpup_alloc_size;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

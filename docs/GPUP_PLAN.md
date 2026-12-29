@@ -1559,6 +1559,32 @@ caller, which is vslop. ESCPID (on unless "off") puts vslop's process id
 at +52 for the host and gives the guest its own value back. Refused
 escapes are now logged in full.
 
+### test73: the allocation size, not the escape
+
+test73 (eed881a): even with the process id swapped, the host still
+refuses escape 0x01000090. Facts from the public symbols of the host-side
+escape handler in dxgkrnl.sys (DXG_HOST_VIRTUALGPU_VMBUS::VmBusEscape):
+- it takes escape types 0, 1, 3, 8, 28 and 29;
+- it passes the guest's flags through unchanged and adds nothing such as
+  VirtualMachineData;
+- it calls the escape in the VM worker's process, so the host driver sees
+  that process as the caller, not the guest's process id either;
+- on failure it returns only the status.
+So on Hyper-V too this escape may well fail, and the UMD may cope with
+that.
+
+The real lead is the guest's LOCK2 sender (public symbols, facts only).
+It maps the returned IoSpace address into the process with the
+allocation size from the CREATEALLOCATION return. It allocates virtual
+memory of that size and builds a page list of size/4096 entries. We
+returned 0 there, so every guest LOCK2 failed, and the test program got
+E_INVALIDARG.
+
+Now (ALLOCSIZE, on unless off): after the host creates the allocations,
+vslop locks each one, takes the size of the CPU mapping (VirtualQuery,
+page aligned), unlocks, and returns that size. An allocation that cannot
+be locked keeps size 0. The ESCAPE log line shows both process ids.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
