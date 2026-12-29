@@ -10,6 +10,8 @@
  *   - on and recording: opened once, the tone in the guest's buffer;
  *   - the recording stops: closed; starts again: opened again;
  *   - switched off while recording: closed, and silence from then on;
+ *   - the sound clock thread (hda_service()) records on its own for a
+ *     second while CPU 0 does not poll;
  *   - host_audio_stop(): nothing left open.
  * The main thread is CPU 0 (hda_poll() under the lock). tests/test_hda.sh
  * runs it plainly and under TSan.
@@ -71,6 +73,14 @@ static void rec(int on)
     wr(0x88, 4, IBUF_LEN); wr(0x8C, 2, 1); wr(0x92, 2, 0x0011);   /* 48 kHz 16-bit stereo */
     wr(0x82, 1, 1 << 4);                              /* stream tag 1 */
     wr(0x80, 1, 0x1E);                                /* RUN */
+}
+/* stat's "frames recorded" */
+static unsigned long long rec_frames(void)
+{
+    static char st[2048];
+    LOCK(); hda_stat(st, sizeof st); UNLOCK();
+    const char *p = strstr(st, " times), ");
+    return p ? strtoull(p + 9, NULL, 10) : 0;
 }
 static uint8_t buf[IBUF_LEN];
 static void grab(void) { LOCK(); gpa_read(IBUF, buf, sizeof buf); UNLOCK(); }
@@ -134,7 +144,7 @@ int main(void)
     }
     CHECK(peak > 7500 && peak <= 8000, "the tone's level: %d", peak);
     CHECK(zc > 620 && zc < 700, "1 kHz: %d zero crossings in 341 ms (682)", zc);
-    char st[800];
+    char st[2048];
     LOCK(); hda_stat(st, sizeof st); UNLOCK();
     CHECK(strstr(st, "microphone on (tone, 1 kHz)") && strstr(st, "device open (opened 1 times)"), "stat: %s", st);
 
@@ -159,6 +169,21 @@ int main(void)
     CHECK(len > 4800 * 4 && silent(at + 64, len - 64), "switched off: silence from then on (%u bytes)", len);
     CHECK(!hda_mic_wanted() && ATOM_LOAD(&hda_mic_opens) == 2, "switched off: not wanted, not opened again");
     rec(0);
+
+    fprintf(stderr, "-- the sound clock runs the stream while CPU 0 stays away\n");
+    hda_mic_set(1);
+    rec(1);
+    CHECK(wait_open(1, 5000), "recording: open");
+    unsigned long long f0 = rec_frames();
+    host_sleep_ms(1000);                              /* no hda_poll(): only the sound clock thread */
+    unsigned long long f1 = rec_frames();
+    grab();
+    int pk = 0;
+    for (uint32_t f = 0; f < IBUF_LEN / 4; f++) { int16_t a; memcpy(&a, buf + 4 * f, 2); if (a > pk) pk = a; }
+    CHECK(f1 - f0 > 38400 && f1 - f0 < 52800, "1 s without CPU 0: %llu frames recorded (48000)", f1 - f0);
+    CHECK(pk > 7500, "the tone reached the guest's buffer: peak %d", pk);
+    rec(0);
+    CHECK(wait_open(0, 5000), "stopped: closed");
 
     fprintf(stderr, "-- stop\n");
     hda_mic_set(1);
