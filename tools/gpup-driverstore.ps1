@@ -35,12 +35,24 @@ $pkgName = Split-Path -Leaf $pkg
 Write-Host "Package:   $pkg"
 
 # Files the package installed outside the DriverStore (System32, SysWOW64):
-# the guest needs them in the same place.
-$extra = Get-CimInstance Win32_PnPSignedDriverCIMDataFile |
-    Where-Object { $_.Antecedent.DeviceID -eq $gpu.PNPDeviceID } |
-    ForEach-Object { $_.Dependent.Name } |
-    Where-Object { $_ -and $_ -notlike "*\DriverStore\*" -and ($_ -like "*\System32\*" -or $_ -like "*\SysWOW64\*") } |
-    Sort-Object -Unique
+# the guest needs them in the same place. The package's .inf names every
+# file it copies; those of them present in System32 / SysWOW64 are taken.
+# (A WMI query of the driver's files, Win32_PnPSignedDriverCIMDataFile,
+# took minutes on the owner's host.)
+$names = @{}
+Get-ChildItem -Path $pkg -Filter *.inf | ForEach-Object {
+    Select-String -Path $_.FullName -Pattern '[A-Za-z0-9_\-\.]+\.(dll|exe|json|bin)\b' -AllMatches |
+        ForEach-Object { $_.Matches } | ForEach-Object { $names[$_.Value.ToLower()] = 1 }
+}
+$extra = @()
+foreach ($n in $names.Keys) {
+    foreach ($dir in @("$env:SystemRoot\System32", "$env:SystemRoot\SysWOW64")) {
+        $f = Join-Path $dir $n
+        if (Test-Path -LiteralPath $f -PathType Leaf) { $extra += $f }
+    }
+}
+$extra = $extra | Sort-Object -Unique
+Write-Host "Outside the DriverStore: $($extra.Count) file(s) named in the package's .inf"
 
 Write-Host ""
 Write-Host "1. On the host (copies into the share; run these yourself):"

@@ -685,6 +685,54 @@ Changes for test44:
 - docs/GPUP_SETUP.md and tools/gpup-driverstore.ps1: the HostDriverStore
   copy, the Hyper-V GPU-P way, by hand.
 
+### test45/46: stage 5 whatever the guessed fields
+
+Every run: OPENADAPTER, GETINTERNALADAPTERINFO, LOGEVENT stage 5
+(0xC0000001), CLOSEADAPTER, ADAPTERSTOP. Tried: copy mode 1 and 2, types
+0x4001, flags 0x40, DDI 0xF003 and 0x10004, `gpupnoglobal` (the unknown
+device went away: it was the global channel; vrd does not need it), and
+the host's NVIDIA package in the guest's HostDriverStore with its
+System32 files.
+
+### The consistency set (test47)
+
+Read again in Linux's dxgkrnl (dxgmodule.c, dxgvmbus.c, dxgkrnl.h), the
+values that must agree:
+
+| relation | source | before | now |
+|---|---|---|---|
+| vGPU channel instance GUID, first 8 bytes = host adapter LUID | dxgkrnl.h guid_to_luid(): "the host sets the lower part of the value to the host adapter LUID" | made up 4C6F6F73:5D5B0A1C | the host adapter's LUID |
+| config 192 = the vGPU channel's instance GUID | dxgmodule.c dxg_pci_probe_device(), the adapter is matched to its channel by it | yes | yes |
+| GETINTERNALADAPTERINFO host adapter LUID = that LUID | the same adapter | made up 5D5B0A1D | the same |
+| config 212 (vGPU LUID) = GETINTERNALADAPTERINFO host vGPU LUID; the ext header's LUID | dxgmodule.c reads 212 into host_vgpu_luid; GETINTERNALADAPTERINFO replaces it; init_message() puts it in every ext header | 0x7032 vs 4C6F6F73:5D5B0A1C | both 00000000:00007032 (`VSLOP_GPUP_VGPU_LUID=HI:LO`) |
+| config 208 interface version = OPENADAPTER's answer | dxgmodule.c negotiates at 208; OPENADAPTER carries it | 40, 40 | 40, 40 (`VSLOP_GPUP_IFVER`, e.g. 44) |
+| config 220 host caps | dxgk_vmbus_hostcaps: bit 0 map_guest_memory | 0 | 0 (`VSLOP_GPUP_HOSTCAPS`) |
+
+In test40-46 Windows' vrd put 4C6F6F73:5D5B0A1C, the instance GUID's
+first 8 bytes, in its ext header, not config 212's 0x7032: each packet's
+line now says whether its ext LUID is "the vGPU LUID", "the host adapter
+LUID" or "neither".
+
+A guest at interface 44 may expect a longer GETINTERNALADAPTERINFO than
+dxgvmbus.h's 712 bytes (Linux stops at 40): `VSLOP_GPUP_GIAI_PAD=N` adds
+N zero bytes (4096 at most); Linux's dxgkrnl takes a longer completion and
+ignores the rest. The result is logged field by field as sent.
+
+### The real host's values: tools/gpup-wsl-probe.py
+
+WSL2 is a GPU-PV guest of the same host. `sudo python3
+tools/gpup-wsl-probe.py > out.txt` inside WSL2 dumps, read-only: the
+DXGK VMBus channels and their instance GUIDs (as LUIDs), the vPCI
+function's configuration space with the DXGK fields at 192..223, the
+adapters /dev/dxg reports (their LUID is the host adapter LUID the real
+GETINTERNALADAPTERINFO returned), the host's answers to QUERYADAPTERINFO
+for KMTQAITYPE 0-64, dxg kernel log lines and /usr/lib/wsl/drivers.
+Linux's dxgkrnl keeps the rest of GETINTERNALADAPTERINFO (device types,
+copy mode, DDI version, flags) to itself and logs them only in debug
+builds: those stay unknown without a custom kernel. /usr/lib/wsl/drivers
+is the host's DriverStore packages mounted into the guest, the WSL
+counterpart of HostDriverStore.
+
 ## Phase 2: the sequence to serve
 
 The message sequence a Windows guest's vrd sends, as far as the tests

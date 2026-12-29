@@ -774,6 +774,7 @@ VmbusChan *vmbus_add(const VmbusDev *d)
     return c;
 }
 uint32_t vmbus_relid(const VmbusChan *c) { return c ? c->relid : 0; }
+void vmbus_set_instance(VmbusChan *c, const uint8_t inst[16]) { if (c) memcpy(c->dev.inst_guid, inst, 16); }
 int vmbus_wanted(void) { return vb.nch > 0; }
 void vmbus_set_ops(const VmbusOps *ops) { vb.ops = vb.nch > 0 ? ops : NULL; }
 int vmbus_on(void) { return vb.ops != NULL; }

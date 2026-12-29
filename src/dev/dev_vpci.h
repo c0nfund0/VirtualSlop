@@ -44,5 +44,12 @@ uint64_t vpci_window(void);
 #define VPCI_VENDOR   0x1414u
 #define VPCI_DEVICE   0x008Eu
 #define VPCI_DXGK_VERSION 40u   /* DXGK_VMBUS_INTERFACE_VERSION (Linux dxgkrnl.h) */
+#define VPCI_VGPU_LUID    0x0000000000007032ull   /* the vGPU's LUID by default (made up) */
+/* The DXGK fields once the host adapter is known (dev_gpupv.c): the vGPU
+ * channel instance (its first 8 bytes the host adapter LUID, as Linux's
+ * dxgkrnl reads them), the interface version, the vGPU LUID, host caps. */
+void vpci_set_dxgk(const uint8_t vgpu_inst[16], uint32_t version, uint64_t vgpu_luid, uint32_t host_caps);
+/* Tests: 8 bytes of the function's configuration space. */
+uint64_t vpci_cfg64(uint32_t off);
 
 #endif /* VSLOP_DEV_DEV_VPCI_H */

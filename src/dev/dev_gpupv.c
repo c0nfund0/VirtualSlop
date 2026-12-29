@@ -60,10 +60,11 @@ static const uint32_t HANDLE_FIRST[] = { 0 /* CREATEDEVICE */, 6 /* CREATECONTEX
 enum { V_QUERYADAPTERINFO = 2, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
        V_GETINTERNALADAPTERINFO = 36, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 #define GPV_HOST_ADAPTER   0x40000040u   /* made up: the host adapter handle OPENADAPTER returns */
-#define GPV_HOST_LUID_LO   0x5D5B0A1Du   /* made up: the host adapter's LUID (the vGPU's is ...0A1C) */
+#define GPV_HOST_LUID_LO   0x5D5B0A1Cu   /* made up: the host adapter's LUID without a host adapter (the instance GUID's start) */
 #define GPV_HOST_LUID_HI   0x4C6F6F73u
 #define GPV_IF_VERSION     40u           /* DXGK_VMBUS_INTERFACE_VERSION */
 #define GPV_IF_LAST_COMPAT 16u           /* DXGK_VMBUS_LAST_COMPATIBLE_INTERFACE_VERSION */
+#define GPV_GIAI_PAD_MAX   4096u         /* zero bytes after GETINTERNALADAPTERINFO's result at most */
 #define GPV_QAI_MAX        65536u        /* QUERYADAPTERINFO private data answered at most */
 /* GETINTERNALADAPTERINFO's result: device types, driver store copy mode,
  * DDI version, flags (4 bytes each), host adapter LUID (8), description
@@ -84,7 +85,8 @@ typedef struct {
 static Gpv gpv[2];
 static uint32_t gpv_logged;
 static uint32_t guest_if_version;   /* OPENADAPTER's, 0 before */
-static uint8_t gpv_out[GPV_QAI_MAX + 64];
+static uint8_t gpv_out[GPV_QAI_MAX + GPV_GIAI_PAD_MAX + 64];
+static VmbusChan *gpv_vgpu_ch;
 static GpupHost gpv_host;   /* the host adapter (gpupv_set_host()), valid 0: none */
 static uint64_t iospace_base, iospace_len;
 
@@ -114,6 +116,13 @@ static void count_cmd(Gpv *g, uint32_t cmd)
     else g->other++;
 }
 
+static uint32_t if_version(void) { return gpv_host.if_version ? gpv_host.if_version : GPV_IF_VERSION; }
+static uint64_t vgpu_luid(void) { return gpv_host.vgpu_luid ? gpv_host.vgpu_luid : VPCI_VGPU_LUID; }
+static uint64_t host_luid(void)
+{
+    return gpv_host.valid ? (uint64_t)gpv_host.luid_hi << 32 | gpv_host.luid_lo : (uint64_t)GPV_HOST_LUID_HI << 32 | GPV_HOST_LUID_LO;
+}
+
 /* GETINTERNALADAPTERINFO's result, n bytes (GIAI_LEN, or 8 fewer below
  * interface version 40): from the host adapter when there is one, else
  * made-up LUIDs and a description; the vGPU LUID last. */
@@ -130,7 +139,30 @@ static void giai_pack(uint8_t *r, uint32_t n, const GpupHost *h)
         put32(r + 16, GPV_HOST_LUID_LO); put32(r + 20, GPV_HOST_LUID_HI);
         for (uint32_t i = 0; desc[i]; i++) r[GIAI_DESC + 2 * i] = (uint8_t)desc[i];
     }
-    if (n >= GIAI_LEN) { put32(r + GIAI_VGPU_LUID, 0x5D5B0A1Cu); put32(r + GIAI_VGPU_LUID + 4, 0x4C6F6F73u); }
+    if (n >= GIAI_LEN) { uint64_t v = vgpu_luid(); put32(r + GIAI_VGPU_LUID, (uint32_t)v); put32(r + GIAI_VGPU_LUID + 4, (uint32_t)(v >> 32)); }
+}
+
+/* What GETINTERNALADAPTERINFO sent, field by field (numbers; the strings
+ * are the host's or vslop's own, printable ASCII shown, the rest '?'). */
+static void giai_show(const uint8_t *r, uint32_t n, uint32_t pad)
+{
+    char d[81], in[100];
+    for (uint32_t i = 0; i < 80; i++) { uint16_t ch = (uint16_t)(r[GIAI_DESC + 2 * i] | r[GIAI_DESC + 2 * i + 1] << 8); d[i] = !ch ? 0 : ch >= 0x20 && ch < 0x7F ? (char)ch : '?'; if (!ch) break; }
+    d[80] = 0;
+    for (uint32_t i = 0; i < 99; i++) { uint16_t ch = (uint16_t)(r[GIAI_INST + 2 * i] | r[GIAI_INST + 2 * i + 1] << 8); in[i] = !ch ? 0 : ch >= 0x20 && ch < 0x7F ? (char)ch : '?'; if (!ch) break; }
+    in[99] = 0;
+    vlog(LOG_NOTE, "gpup: GETINTERNALADAPTERINFO as sent (%u bytes + %u zero): +0 device types 0x%08X, +4 driver store copy mode %u, "
+         "+8 DDI version 0x%X, +12 flags 0x%08X (secure VM %u, VM reset %u, VAIL %u, HW sched on %u, capable %u, VA-backed %u, async %u, "
+         "HW support state %u), +16 host adapter LUID %08X:%08X", (unsigned)n, (unsigned)pad, (unsigned)le32(r), (unsigned)le32(r + 4),
+         (unsigned)le32(r + 8), (unsigned)le32(r + 12), (unsigned)(le32(r + 12) & 1), (unsigned)(le32(r + 12) >> 1 & 1),
+         (unsigned)(le32(r + 12) >> 2 & 1), (unsigned)(le32(r + 12) >> 3 & 1), (unsigned)(le32(r + 12) >> 4 & 1),
+         (unsigned)(le32(r + 12) >> 5 & 1), (unsigned)(le32(r + 12) >> 6 & 1), (unsigned)(le32(r + 12) >> 7 & 3),
+         (unsigned)le32(r + 20), (unsigned)le32(r + 16));
+    vlog(LOG_NOTE, "gpup: GETINTERNALADAPTERINFO as sent: +24 description \"%s\", +184 instance id \"%s%s\"%s", d, in,
+         r[GIAI_INST + 198] ? "..." : "", n >= GIAI_LEN ? "" : ", no vGPU LUID (below interface version 40)");
+    if (n >= GIAI_LEN)
+        vlog(LOG_NOTE, "gpup: GETINTERNALADAPTERINFO as sent: +704 host vGPU LUID %08X:%08X", (unsigned)le32(r + GIAI_VGPU_LUID + 4),
+             (unsigned)le32(r + GIAI_VGPU_LUID));
 }
 
 /* The answer to a request that wants a completion. c: the command header,
@@ -151,7 +183,7 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     if (known && g->vgpu) switch (cmd) {
     case V_OPENADAPTER: {   /* host adapter handle, status, interface version, last compatible version */
         uint32_t gv = after >= 8 ? le32(c + CMD_HDR) : 0, gl = after >= 8 ? le32(c + CMD_HDR + 4) : 0;
-        uint32_t v = gv < GPV_IF_VERSION ? gv : GPV_IF_VERSION;
+        uint32_t v = gv < if_version() ? gv : if_version();
         guest_if_version = v;
         put32(r, GPV_HOST_ADAPTER); put32(r + 4, ST_SUCCESS); put32(r + 8, v); put32(r + 12, GPV_IF_LAST_COMPAT);
         n = 16;
@@ -166,6 +198,10 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     case V_GETINTERNALADAPTERINFO: {   /* no status: the information itself */
         n = guest_if_version && guest_if_version < GPV_IF_VERSION ? GIAI_LEN - 8 : GIAI_LEN;
         giai_pack(r, n, &gpv_host);
+        uint32_t pad = gpv_host.giai_pad < GPV_GIAI_PAD_MAX ? gpv_host.giai_pad : GPV_GIAI_PAD_MAX;
+        if (show) giai_show(r, n, pad);
+        memset(r + n, 0, pad);
+        n += pad;
         snprintf(wb, sizeof wb, "%s: device types 0x%X, copy mode %u, DDI version 0x%X, flags 0x%X, host adapter LUID %08X:%08X",
                  gpv_host.valid ? "the host adapter" : "made up (no host adapter)", (unsigned)le32(r), (unsigned)le32(r + 4),
                  (unsigned)le32(r + 8), (unsigned)le32(r + 12), (unsigned)le32(r + 20), (unsigned)le32(r + 16));
@@ -280,10 +316,11 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
             if (after >= 20) snprintf(extra + strlen(extra), sizeof extra - strlen(extra), " shared page gpadl 0x%X",
                                       (unsigned)le32(c + CMD_HDR + 16));
         }
-        vlog(LOG_NOTE, "gpup: %s #%llu in-band %u bytes, trans 0x%llX%s: %s%08X:%08X %s (%u), channel type %u%s, "
+        const char *lw = !base ? "" : luid == vgpu_luid() ? " (the vGPU LUID)" : luid == host_luid() ? " (the host adapter LUID)" : " (neither LUID)";
+        vlog(LOG_NOTE, "gpup: %s #%llu in-band %u bytes, trans 0x%llX%s: %s%08X:%08X%s %s (%u), channel type %u%s, "
              "process 0x%X, id %llu;%s data[%u]: %s", g->name, (unsigned long long)g->n, (unsigned)p->len,
              (unsigned long long)p->trans_id, wants ? " (completion asked)" : "", base ? "ext LUID " : "no ext header, ",
-             (unsigned)(luid >> 32), (unsigned)luid, name, (unsigned)cmd, (unsigned)(g->vgpu ? word & 0xFF : word),
+             (unsigned)(luid >> 32), (unsigned)luid, lw, name, (unsigned)cmd, (unsigned)(g->vgpu ? word & 0xFF : word),
              g->vgpu && ((word >> 8) & 1) ? " async" : "", (unsigned)proc, (unsigned long long)id, extra, (unsigned)after, hx);
     }
     if (show) decode(g, cmd, c, after);
@@ -318,6 +355,15 @@ static void guid(uint8_t out[16], uint32_t a, uint16_t b, uint16_t c, uint64_t d
     for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(d >> (56 - 8 * i));
 }
 
+/* The vGPU channel's instance GUID: the host adapter LUID in its first 8
+ * bytes (Linux's dxgkrnl, guid_to_luid(): "the host sets the lower part
+ * of the value to the host adapter LUID"), vslop's bytes after. */
+static void vgpu_inst(uint8_t out[16])
+{
+    uint64_t l = host_luid();
+    guid(out, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7032ull);
+    memcpy(out, &l, 8);
+}
 static int gpv_direct = 1;   /* the two DXGK channels offered as VMBus devices (VSLOP_DEBUG=gpupnodirect: not) */
 static uint16_t gpv_flags = 1;   /* the DXGK offers ask for a device interface (flag 1; test40: vrd opened the vGPU channel
                                   * that way); VSLOP_DEBUG=gpupdevnode: 0, a PnP device each */
@@ -344,14 +390,16 @@ void gpupv_attach(void)
     gpv[1].name = "vgpu"; gpv[1].vgpu = 1;
     d.name = "gpup-vgpu";
     guid(d.type_guid, 0x6e382d18u, 0x3336, 0x4f4b, 0xacc42b7703d4df4aull);
-    guid(d.inst_guid, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7032ull);
+    vgpu_inst(d.inst_guid);
     d.mmio_mb = 0;
     d.ctx = &gpv[1];
-    if (gpv_direct && !vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the vGPU channel");
+    gpv_vgpu_ch = gpv_direct ? vmbus_add(&d) : NULL;
+    if (gpv_direct && !gpv_vgpu_ch) vlog(LOG_WARN, "gpup: no room on the VMBus for the vGPU channel");
     /* phase 1b: the VMBus PCI bus with the render function 1414:008E, whose
      * configuration space names the vGPU channel (U1: Windows has no driver
      * for the DXGK channels themselves; test31) */
     vpci_attach(d.inst_guid);
+    if (gpv_host.valid) vpci_set_dxgk(d.inst_guid, if_version(), vgpu_luid(), gpv_host.host_caps);
 }
 
 void gpupv_register(void)
@@ -373,6 +421,10 @@ void gpupv_register(void)
 void gpupv_set_host(const GpupHost *h)
 {
     if (h) gpv_host = *h; else memset(&gpv_host, 0, sizeof gpv_host);
+    uint8_t g[16];
+    vgpu_inst(g);
+    vmbus_set_instance(gpv_vgpu_ch, g);
+    vpci_set_dxgk(g, if_version(), vgpu_luid(), gpv_host.host_caps);
 }
 
 uint64_t gpupv_count(int vgpu) { return gpv[vgpu != 0].n; }

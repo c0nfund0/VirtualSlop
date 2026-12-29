@@ -143,7 +143,7 @@ static void cfg_init(const uint8_t vgpu_inst[16])
     memcpy(c + 192, vgpu_inst, 16);  /* DXGK_VMBUS_CHANNEL_ID_OFFSET */
     put32(c + 208, VPCI_DXGK_VERSION);   /* DXGK_VMBUS_VERSION_OFFSET (the guest writes its own back) */
     wmask(208, 4, 0xFFFFFFFFu);
-    put64(c + 212, 0x0000000000007032ull);   /* DXGK_VMBUS_VGPU_LUID_OFFSET: the vGPU's LUID */
+    put64(c + 212, VPCI_VGPU_LUID);  /* DXGK_VMBUS_VGPU_LUID_OFFSET: the vGPU's LUID (= GETINTERNALADAPTERINFO's host vGPU LUID) */
     put32(c + 220, 0);               /* DXGK_VMBUS_HOSTCAPS_OFFSET: no host capabilities */
     vp.guest_caps = 0;
 }
@@ -565,6 +565,18 @@ void vpci_attach(const uint8_t vgpu_inst[16])
               "DXGK interface %u, vGPU channel instance in its configuration space", VPCI_VENDOR, VPCI_DEVICE, VPCI_DXGK_VERSION);
 }
 
+void vpci_set_dxgk(const uint8_t vgpu_inst[16], uint32_t version, uint64_t vgpu_luid, uint32_t host_caps)
+{
+    memcpy(vp.cfg + 192, vgpu_inst, 16);
+    put32(vp.cfg + 208, version);
+    put64(vp.cfg + 212, vgpu_luid);
+    put32(vp.cfg + 220, host_caps);
+    vlog(LOG_NOTE, "vpci: DXGK fields: vGPU channel instance starting %02X%02X%02X%02X-%02X%02X%02X%02X (the host adapter LUID), "
+         "interface version %u, vGPU LUID %08X:%08X, host capabilities 0x%X", vgpu_inst[3], vgpu_inst[2], vgpu_inst[1], vgpu_inst[0],
+         vgpu_inst[7], vgpu_inst[6], vgpu_inst[5], vgpu_inst[4], (unsigned)version, (unsigned)(vgpu_luid >> 32), (unsigned)vgpu_luid,
+         (unsigned)host_caps);
+}
+uint64_t vpci_cfg64(uint32_t off) { return off + 8 <= sizeof vp.cfg ? le64(vp.cfg + off) : 0; }
 uint64_t vpci_count(void) { return vp.n; }
 unsigned vpci_stall_lines(uint64_t now) { if (vp.ch) stall_check(vp.ch, now); return vp.stall_lines; }
 uint64_t vpci_replies(void) { return vp.replies; }

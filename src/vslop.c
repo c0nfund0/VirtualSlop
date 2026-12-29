@@ -2560,6 +2560,17 @@ static int env_hex(const char *name, uint32_t *v)
     return 1;
 }
 
+static int env_num(const char *name, uint32_t *v)
+{
+    const char *e = getenv(name);
+    if (!e || !*e) return 0;
+    char *end = NULL;
+    unsigned long x = strtoul(e, &end, 0);
+    if (!end || *end) { vlog(LOG_WARN, "note: %s: not a number, ignored", name); return 0; }
+    *v = (uint32_t)x;
+    return 1;
+}
+
 /* dxgk_device_types from D3DKMT_ADAPTERTYPE: post device (bit 3 -> 0),
  * software (2 -> 2), indirect display (6 -> 8); the rest unknown, 0. */
 static uint32_t kmt_device_types(uint32_t at)
@@ -2693,7 +2704,7 @@ static void whp_gpup_host(void)
     }
     if (!picked) {
         vlog(LOG_NOTE, "gpup: host: %s: GETINTERNALADAPTERINFO made up", want ? "no adapter has the VSLOP_GPUP_ADAPTER LUID" : "no render adapter");
-        return;
+        memset(&best, 0, sizeof best);
     }
     uint32_t v;
     if (env_hex("VSLOP_GPUP_DDI", &v)) best.ddi_version = v;
@@ -2706,9 +2717,23 @@ static void whp_gpup_host(void)
         for (int k = 0; k < 259 && sp[k]; k++) best.store[k] = (uint16_t)(unsigned char)sp[k];
         vlog(LOG_NOTE, "gpup: host: VSLOP_GPUP_STOREPATH: the driver store folder set by hand");
     }
-    vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
-         (unsigned)best.luid_hi, (unsigned)best.luid_lo, want ? "VSLOP_GPUP_ADAPTER" : "the most dedicated video memory",
-         (unsigned)best.device_types, (unsigned)best.ddi_version, (unsigned)best.copy_mode, (unsigned)best.flags);
+    /* the DXGK consistency set (dev_gpupv.h): decimal or 0x-hex; the vGPU LUID HI:LO in hex */
+    if (env_num("VSLOP_GPUP_IFVER", &v)) best.if_version = v;
+    if (env_hex("VSLOP_GPUP_HOSTCAPS", &v)) best.host_caps = v;
+    if (env_num("VSLOP_GPUP_GIAI_PAD", &v)) best.giai_pad = v;
+    {
+        const char *w = getenv("VSLOP_GPUP_VGPU_LUID");
+        unsigned long hi, lo;
+        if (w && *w && sscanf(w, "%lx:%lx", &hi, &lo) == 2) best.vgpu_luid = (uint64_t)hi << 32 | (uint32_t)lo;
+        else if (w && *w) vlog(LOG_WARN, "note: VSLOP_GPUP_VGPU_LUID: not HI:LO in hex, ignored");
+    }
+    if (picked)
+        vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
+             (unsigned)best.luid_hi, (unsigned)best.luid_lo, want ? "VSLOP_GPUP_ADAPTER" : "the most dedicated video memory",
+             (unsigned)best.device_types, (unsigned)best.ddi_version, (unsigned)best.copy_mode, (unsigned)best.flags);
+    vlog(LOG_NOTE, "gpup: host: interface version %u%s, host caps 0x%X, vGPU LUID %s, %u zero bytes after GETINTERNALADAPTERINFO",
+         (unsigned)(best.if_version ? best.if_version : 40), best.if_version ? " (VSLOP_GPUP_IFVER)" : "", (unsigned)best.host_caps,
+         best.vgpu_luid ? "set by VSLOP_GPUP_VGPU_LUID" : "the default 00000000:00007032", (unsigned)best.giai_pad);
     gpupv_set_host(&best);
 }
 

@@ -934,8 +934,9 @@ static void test_vgpu(void)
     CHECK(n == 56 && vg_call(b, n, 0x71, r, sizeof r, &rl) && rl == 16 && le32(r) == 0x40000040u && le32(r + 4) == 0 &&
           le32(r + 8) == 40 && le32(r + 12) == 16, "OPENADAPTER (56 bytes, version 44): host handle, success, version 40, 16");
     n = dxg_vgpu(b, 36, NULL, 0);
-    CHECK(vg_call(b, n, 0x72, r, sizeof r, &rl) && rl == 712 && le32(r) == 0 && le32(r + 16) == 0x5D5B0A1Du && r[24] == 'v' &&
-          le32(r + 704) == 0x5D5B0A1Cu, "GETINTERNALADAPTERINFO: 712 bytes, LUIDs, a description");
+    CHECK(vg_call(b, n, 0x72, r, sizeof r, &rl) && rl == 712 && le32(r) == 0 && le32(r + 16) == 0x5D5B0A1Cu && le32(r + 20) == 0x4C6F6F73u &&
+          r[24] == 'v' && le32(r + 704) == 0x7032u && le32(r + 708) == 0,
+          "GETINTERNALADAPTERINFO: 712 bytes; host adapter LUID = the instance GUID's start, vGPU LUID = config 0xD4's");
     {   /* phase 2: from the host adapter (a fake source here) */
         GpupHost h;
         memset(&h, 0, sizeof h);
@@ -945,13 +946,16 @@ static void test_vgpu(void)
         h.desc[13] = 0x00E9;   /* a non-ASCII character goes through as UTF-16 */
         h.inst[0] = 'P'; h.inst[1] = 'C'; h.inst[2] = 'I';
         for (int i = 3; i < 260; i++) h.inst[i] = 'x';   /* unterminated: cut at 259 */
+        h.vgpu_luid = 0x0000000700000099ull; h.if_version = 44; h.host_caps = 1; h.giai_pad = 88;
         gpupv_set_host(&h);
+        CHECK(vpci_cfg64(192) == 0x1234 && vpci_cfg64(212) == 0x0000000700000099ull && (uint32_t)vpci_cfg64(208) == 44 &&
+              (uint32_t)vpci_cfg64(220) == 1, "config: instance GUID starts with the host LUID; vGPU LUID, version 44, host caps");
         n = dxg_vgpu(b, 36, NULL, 0);
-        CHECK(vg_call(b, n, 0x7A, r, sizeof r, &rl) && rl == 712 && le32(r) == 1 && le32(r + 4) == 2 && le32(r + 8) == 3100 &&
+        CHECK(vg_call(b, n, 0x7A, r, sizeof r, &rl) && rl == 800 && le32(r) == 1 && le32(r + 4) == 2 && le32(r + 8) == 3100 &&
               le32(r + 12) == 0x40 && le32(r + 16) == 0x1234 && le32(r + 20) == 0 && r[24] == 'F' && r[25] == 0 &&
               r[24 + 26] == 0xE9 && r[24 + 27] == 0 && r[184] == 'P' && r[184 + 2 * 258] == 'x' && r[184 + 2 * 259] == 0 &&
-              le32(r + 704) == 0x5D5B0A1Cu && le32(r + 708) == 0x4C6F6F73u,
-              "GETINTERNALADAPTERINFO from the host adapter: types, copy mode, DDI version, flags, LUID, UTF-16 strings, vGPU LUID");
+              le32(r + 704) == 0x99u && le32(r + 708) == 7 && r[799] == 0,
+              "GETINTERNALADAPTERINFO from the host adapter: types, copy mode, DDI version, flags, LUID, UTF-16 strings, vGPU LUID, 88 zero bytes");
         gpupv_set_host(NULL);
     }
     uint8_t qa[8] = { 0 };
@@ -983,6 +987,21 @@ static void test_vgpu(void)
     relid_msg(7, 2, 0, 12);
     vmbus_reset();
     drain_inbox();
+    {   /* the offer after the host adapter is known: its instance starts with the host LUID */
+        GpupHost h;
+        memset(&h, 0, sizeof h);
+        h.valid = 1; h.luid_lo = 0x13F1D; h.luid_hi = 0;
+        gpupv_set_host(&h);
+        initiate(0x60000, 0, 0);
+        msg_type(3);
+        const uint8_t *p;
+        int ok = 0;
+        while (pending()) if (next_msg(&p) == 1 && le32(p + 184) == 2) ok = le64(p + 24) == 0x13F1Dull && p[24 + 15] == 0x32;
+        CHECK(ok, "vGPU offer: instance GUID = host adapter LUID, then vslop's bytes");
+        drain_inbox();
+        vmbus_reset();
+        gpupv_set_host(NULL);
+    }
 }
 
 static void test_signal_paths(void)

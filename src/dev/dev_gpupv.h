@@ -52,6 +52,12 @@ typedef struct {
     uint32_t device_types, copy_mode, ddi_version, flags;
     uint16_t desc[80];
     uint16_t inst[260];
+    /* the DXGK consistency set (0: the default): the interface version in
+     * the vPCI configuration space and OPENADAPTER's answer (40), the host
+     * caps there (0), the vGPU LUID there and in GETINTERNALADAPTERINFO
+     * (VPCI_VGPU_LUID), zero bytes after GETINTERNALADAPTERINFO's 712 */
+    uint32_t if_version, host_caps, giai_pad;
+    uint64_t vgpu_luid;
     uint16_t store[260];   /* the driver package's folder in the host's DriverStore\FileRepository (no result field
                             * carries it: kept for the driver store commands, logged) */
 } GpupHost;

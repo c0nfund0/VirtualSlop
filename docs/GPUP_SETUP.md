@@ -48,3 +48,6 @@ changes with each driver version.
   (GETINTERNALADAPTERINFO, "stage 5") is not known; the driver store copy
   mode field is a guess (`VSLOP_GPUP_COPY`).
 - Copying automatically (through the guest agent) once the protocol works.
+- The script finds the files outside the DriverStore from the names in the
+  package's .inf (present in System32 or SysWOW64); a WMI query of the
+  driver's files took minutes on the owner's host.
