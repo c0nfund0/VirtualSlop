@@ -3640,6 +3640,27 @@ folder for the files):
    port 50123, `linux/vslop-hv.py log`) and sends the whole log as a text
    item (port 50124, hvshot's VSH1 protocol) to --out.
 
+### 6.3 Step 2 results; step 3: OpenGL in the desktop session
+Run hcs-u2 (Ubuntu 24.04.4, kernel 7.0.0-56-generic, dxgkrnl built by DKMS
+in the vslop run): /dev/dxg there, nvidia-smi shows the RTX 3080 (driver
+610.88, CUDA 13.3), cudaprobe's memset and read-back right. Mesa
+25.2.8: d3d12_dri.so is there (Ubuntu builds the d3d12 gallium driver),
+but eglinfo surfaceless failed ("failed to create dri2 screen": no render
+node, and surfaceless only takes the software path when forced). Vulkan:
+Ubuntu builds no dzn (microsoft-experimental), so only llvmpipe; dzn would
+need our own Mesa build (-Dvulkan-drivers=microsoft-experimental).
+
+Step 3 needs no new prep: a new vslop-gpup-test.sh in hcs-u2-in tries
+surfaceless EGL forced to the software path with GALLIUM_DRIVER=d3d12,
+then waits up to 10 minutes for a login on the live window and runs, as
+that user in the session, glxinfo -B (Mesa's own choice, then d3d12 with
+LIBGL_DEBUG=verbose), eglinfo -B on Wayland, and glxgears for 20 s each
+with Mesa's choice, d3d12 and llvmpipe (vsync off, the FPS compared).
+Expected: with no /dev/dri render node, X clients take Mesa's software
+DRI path, whose screen tries d3d12 first when libd3d12.so loads (it is in
+/usr/lib/wsl/lib through ld.wsl.conf), so GL_RENDERER "D3D12 (NVIDIA
+GeForce RTX 3080)", frames copied to the window by the CPU.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
