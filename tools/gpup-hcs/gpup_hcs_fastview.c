@@ -606,6 +606,10 @@ static DWORD WINAPI rx_thread(void *arg)
         g_frames_seen = 0;
         g_last_msg_ms = GetTickCount64();
         InterlockedExchange(&g_conn_up, 1);
+        {
+            struct fv_view v = {g_manual == 2 ? 1u : 0u, 0};
+            send_msg(FV_VIEW, &v, sizeof v);
+        }
         HANDLE pt = CreateThread(NULL, 0, ping_thread, NULL, 0, NULL);
         for (;;) {
             struct fv_hdr h;
@@ -778,6 +782,16 @@ static void rel_update(void)
     } else if (!want && g_rel) {
         rel_leave(!g_guest_rel ? "the guest shows the pointer" : g_mode != 1 ? "RDP shown" : "window not in front");
     }
+}
+
+/* the hand choice to the guest: RDP chosen -> its service turns the
+ * virtual monitor off so RDP shows the desktop; only hand choices, so an
+ * automatic fallback cannot start a back-and-forth */
+static void send_view(void)
+{
+    struct fv_view v = {g_manual == 2 ? 1u : 0u, 0};
+    if (send_msg(FV_VIEW, &v, sizeof v))
+        logf_("told the guest: %s\n", v.rdp ? "RDP chosen (virtual monitor off)" : "fast view (virtual monitor on)");
 }
 
 static void set_mode(int m, const char *why)
@@ -996,6 +1010,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case IDM_RDP:
             g_manual = (wp & 0xfff0) == IDM_AUTO ? 0 : (wp & 0xfff0) == IDM_FAST ? 1 : 2;
             logf_("window menu: %s\n", g_manual == 0 ? "automatic" : g_manual == 1 ? "fast view" : "RDP");
+            send_view();
             mode_tick();
             update_title();
             return 0;
@@ -1004,6 +1019,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_TOGGLE:
         g_manual = g_mode == 1 ? 2 : 1;
         logf_("Ctrl+Alt+F: %s\n", g_manual == 1 ? "fast view" : "RDP");
+        send_view();
         mode_tick();
         update_title();
         return 0;

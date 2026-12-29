@@ -3439,6 +3439,45 @@ presenting. Run 13's numbers say whether the socket (sending/receiving
 dominate) or the copies limit the rate; if it is the socket, the next step
 is compression.
 
+### 5.20 Run 13 results; run 14: RDP always live, the capture per desktop
+
+**Run 13.** The service started at boot, enabled the virtual monitor, made
+it primary in session 1 with its SYSTEM token and started the capture; the
+one window and Ctrl+Alt+F work. The fast view reached 66 frames/s on the
+host while the guest's duplication did up to 125 frames/s at 1.1 ms
+capture+copy, 0.24 ms packing and almost no wait for the socket: the guest
+is no longer the limit. Two problems: (1) the RDP view was "frozen": it
+shows Hyper-V Video, which was the secondary display with nothing on it;
+(2) after a logoff both views stayed black: the service followed (session
+2, virtual monitor primary, capture process started) but the capture
+produced nothing, so the logon screen sat on the virtual monitor, which
+RDP does not show.
+
+**Run 14.**
+- The virtual monitor is on only while a capture stream runs and the host
+  has not chosen RDP by hand. The capture process writes a heartbeat (each
+  second with the host) and the host's choice (FV_VIEW, sent on each hand
+  switch and at connect) into a shared block (Global\VSlopScreenState,
+  SYSTEM only); the service checks it twice a second: stream up and no RDP
+  wish -> enable and make primary; RDP chosen -> off at once; no stream for
+  10 s -> off (the safety net). The service starts with it off, so boot and
+  the logon screen are on Hyper-V Video, which RDP shows, until the stream
+  is up. Only hand choices go to the guest, so the window's automatic
+  fallback cannot start a back-and-forth.
+- The capture process moves to the input desktop as its very first step
+  (a fresh thread), and when the input desktop changes it exits (code 3)
+  and the service starts a new one at once (0.3 s), instead of calling
+  SetThreadDesktop on a thread that already used user32 and DXGI, which
+  likely failed in run 13 on the Winlogon desktop. Its log is appended,
+  one header line per process (session, desktop).
+- The service logs every session event (logon, logoff, lock, unlock,
+  console connect/disconnect), each capture start and end and each
+  virtual monitor change, and sends vslop-service.log and vslop-screen.log
+  to the host (hvshot text) on every change; a crash filter logs crashes
+  (run 13's second "enable" at 20:59:12 may have been a restart after one).
+- hcs-w14.cmd takes the converted disk.vhd directly (the owner renamed
+  w11-gpup.vhd), or disk.vdi with disk.vhd / w11-gpup.vhd next to it.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

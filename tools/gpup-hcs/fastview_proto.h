@@ -29,6 +29,10 @@
  *               time input to picture; the first frame presented after
  *               the guest replayed it carries the id in fv_frame.mark
  *   FV_MOUSEREL struct fv_mouse with x, y as a relative move (mickeys)
+ *   FV_VIEW     struct fv_view: the user chose RDP by hand (1) or not (0);
+ *               sent on each hand switch and when the guest connects. The
+ *               guest's service then turns the virtual monitor off, so RDP
+ *               (Hyper-V Video) shows the live desktop (run 14)
  * All input goes out of one host thread and is replayed by one guest
  * thread, in order: moves, buttons and wheel are never reordered.
  */
@@ -60,6 +64,7 @@ enum {
     FV_KEY = 12,
     FV_MARK = 13,
     FV_MOUSEREL = 14,
+    FV_VIEW = 15,
 };
 
 #pragma pack(push, 1)
@@ -113,6 +118,10 @@ struct fv_mark {
 struct fv_ptrmode {
     uint32_t relative; /* 1: pointer hidden or clipped by the foreground program */
     uint32_t why;      /* bit 0 hidden, bit 1 clipped */
+};
+struct fv_view {
+    uint32_t rdp; /* 1: RDP chosen by hand */
+    uint32_t reserved;
 };
 struct fv_markack {
     uint32_t id;

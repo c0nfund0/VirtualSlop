@@ -10,9 +10,10 @@
 #  - run 12: the Virtual Display Driver (VirtualDrivers, MIT; GPUP_PLAN 5.18)
 #    as a second monitor rendered on the NVIDIA adapter; Hyper-V Video stays
 #  - run 13 (5.19): vslop-screen.exe installed as the service VSlopScreen
-#    (auto start, LocalSystem): it owns the virtual monitor (on and primary
-#    while it runs, off when it stops) and streams whatever desktop has the
-#    input, logon/lock/UAC included, to the host's one window
+#    (auto start, LocalSystem): it streams whatever desktop has the input,
+#    logon/lock/UAC included, to the host's one window, and owns the virtual
+#    monitor: on and primary only while the stream runs and the host has not
+#    chosen RDP (run 14), off otherwise, so RDP shows the live desktop
 #  - .zip files from the host onto the desktop; gpu-watch.ps1 reports the
 #    GPU engine use per process and adapter every 10 s
 #  - d3dspin windowed for 20 s on the primary display (no cube left running)

@@ -84,6 +84,17 @@ static volatile LONG g_dead; /* the connection broke */
 static int g_out_x, g_out_y, g_w, g_h; /* the captured output, desktop coords */
 static wchar_t g_out_name[32]; /* its GDI name (\\.\DISPLAYn) */
 static unsigned g_out_hz; /* its refresh rate */
+/* run 14: shared between the service and its capture process */
+struct vs_state {
+    volatile LONG want_rdp;            /* the host chose RDP by hand (FV_VIEW) */
+    volatile LONG agent_pid;
+    volatile LONGLONG last_stream_ms;  /* GetTickCount64 of the agent's last second with the host */
+    volatile LONG exit_why;            /* the agent's last exit: 3 desktop changed */
+};
+static struct vs_state *g_state;
+static int g_agent; /* started by the service (-agent) */
+#define STATE_NAME L"Global\\VSlopScreenState"
+
 /* the latest input mark (FV_MARK) and when its input had been replayed */
 static CRITICAL_SECTION g_mark_lock;
 static uint32_t g_mark_id, g_mark_sent;
@@ -319,6 +330,12 @@ static DWORD WINAPI input_thread(void *arg)
             send_msg(FV_PONG, &p, sizeof p, NULL, 0);
         } else if (h.type == FV_MOUSE && h.len == sizeof(struct fv_mouse)) {
             do_mouse((const struct fv_mouse *)buf, 0);
+        } else if (h.type == FV_VIEW && h.len == sizeof(struct fv_view)) {
+            struct fv_view v;
+            memcpy(&v, buf, sizeof v);
+            logf_("host: %s\n", v.rdp ? "RDP chosen by hand" : "fast view");
+            if (g_state)
+                InterlockedExchange(&g_state->want_rdp, v.rdp ? 1 : 0);
         } else if (h.type == FV_MOUSEREL && h.len == sizeof(struct fv_mouse)) {
             do_mouse((const struct fv_mouse *)buf, 1);
         } else if (h.type == FV_KEY && h.len == sizeof(struct fv_key)) {
@@ -824,6 +841,8 @@ static void stats_tick(uint64_t *last, int capture)
              (double)st.wait_t * ms / nf, st.sends ? (double)st.send_t * ms / (double)st.sends : 0.0);
     logf_("%s\n", line);
     send_msg(FV_STATS, line, strlen(line), NULL, 0);
+    if (g_state && !g_dead)
+        g_state->last_stream_ms = (LONGLONG)GetTickCount64();
     memset(&st, 0, sizeof st);
     *last = now;
 }
@@ -848,6 +867,8 @@ static void svc_status(DWORD state, DWORD wait_ms)
     SetServiceStatus(g_ssh, &g_ss);
 }
 
+static const char *wts_name(DWORD t);
+static volatile LONG g_events;
 static DWORD WINAPI svc_handler(DWORD ctl, DWORD type, void *data, void *ctx)
 {
     (void)ctx;
@@ -859,10 +880,14 @@ static DWORD WINAPI svc_handler(DWORD ctl, DWORD type, void *data, void *ctx)
         svc_status(SERVICE_STOP_PENDING, 15000);
         SetEvent(g_stop_ev);
         return NO_ERROR;
-    case SERVICE_CONTROL_SESSIONCHANGE:
+    case SERVICE_CONTROL_SESSIONCHANGE: {
+        DWORD sid = data ? ((WTSSESSION_NOTIFICATION *)data)->dwSessionId : 0xffffffffu;
+        logf_("service: session %lu: %s\n", (unsigned long)sid, wts_name(type));
         if (type == WTS_SESSION_LOGON && data)
-            InterlockedExchange(&g_logon_sid, (LONG)((WTSSESSION_NOTIFICATION *)data)->dwSessionId);
+            InterlockedExchange(&g_logon_sid, (LONG)sid);
+        InterlockedExchange(&g_events, 1);
         return NO_ERROR;
+    }
     case SERVICE_CONTROL_INTERROGATE:
         return NO_ERROR;
     }
@@ -957,65 +982,144 @@ static DWORD primary_in_session(DWORD sid, int user)
     return code;
 }
 
+/* the logs to the host (hvshot text), without waiting */
+static void send_logs(void)
+{
+    if (g_log)
+        fflush(g_log);
+    const wchar_t *files[2] = {L"vslop-service.log", L"vslop-screen.log"};
+    for (int i = 0; i < 2; i++) {
+        wchar_t cmd[MAX_PATH * 3];
+        _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%lshvshot.exe\" text \"%ls%ls\"", g_dir, g_dir, files[i]);
+        cmd[MAX_PATH * 3 - 1] = 0;
+        STARTUPINFOW si;
+        memset(&si, 0, sizeof si);
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_dir, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 3000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+}
+
+static const char *wts_name(DWORD t)
+{
+    switch (t) {
+    case WTS_CONSOLE_CONNECT: return "console connect";
+    case WTS_CONSOLE_DISCONNECT: return "console disconnect";
+    case WTS_REMOTE_CONNECT: return "remote connect";
+    case WTS_REMOTE_DISCONNECT: return "remote disconnect";
+    case WTS_SESSION_LOGON: return "logon";
+    case WTS_SESSION_LOGOFF: return "logoff";
+    case WTS_SESSION_LOCK: return "lock";
+    case WTS_SESSION_UNLOCK: return "unlock";
+    default: return "other";
+    }
+}
+
+
+static LONG WINAPI svc_crash(EXCEPTION_POINTERS *ep)
+{
+    logf_("service: CRASH 0x%08lx at %p\n", (unsigned long)ep->ExceptionRecord->ExceptionCode,
+          ep->ExceptionRecord->ExceptionAddress);
+    if (g_log)
+        fflush(g_log);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void WINAPI svc_main(DWORD argc, wchar_t **argv)
 {
     (void)argc;
     (void)argv;
+    SetUnhandledExceptionFilter(svc_crash);
     g_ssh = RegisterServiceCtrlHandlerExW(SVC_NAME, svc_handler, NULL);
     if (!g_ssh)
         return;
     g_stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     svc_status(SERVICE_START_PENDING, 30000);
-    /* the service owns the virtual monitor: on while it runs */
-    run_vdd(L"enable", 30000);
+    /* the shared state (SYSTEM and administrators only: the default) */
+    HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(struct vs_state), STATE_NAME);
+    g_state = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(struct vs_state)) : NULL;
+    if (g_state)
+        memset((void *)g_state, 0, sizeof *g_state);
+    else
+        logf_("service: shared state: error %lu\n", (unsigned long)GetLastError());
+    /* The virtual monitor is on only while a capture stream runs and the
+     * host has not chosen RDP by hand; otherwise Hyper-V Video alone, which
+     * RDP shows (boot, logon screen until the stream is up, safety net). */
+    run_vdd(L"disable", 30000);
+    int vdd_on = 0, primary_tries = 0;
     svc_status(SERVICE_RUNNING, 0);
+    send_logs();
     HANDLE agent = NULL;
-    DWORD agent_sid = 0xffffffffu, primary_sid = 0xffffffffu;
-    int primary_tries = 0;
-    while (WaitForSingleObject(g_stop_ev, 1000) == WAIT_TIMEOUT) {
+    DWORD agent_sid = 0xffffffffu;
+    ULONGLONG agent_started = 0;
+    while (WaitForSingleObject(g_stop_ev, 500) == WAIT_TIMEOUT) {
+        int changed = InterlockedExchange(&g_events, 0) != 0;
         DWORD sid = WTSGetActiveConsoleSessionId();
         if (sid == 0xffffffffu)
             continue;
-        LONG lsid = InterlockedExchange(&g_logon_sid, -1);
-        if (lsid >= 0) /* the user's own display settings may differ */
-            primary_in_session((DWORD)lsid, 1);
-        if (sid != primary_sid) {
-            /* right after "enable" the monitor may not be there yet: retry
-             * for about 20 s */
-            if (primary_in_session(sid, 0) == 0 || ++primary_tries >= 10) {
-                primary_sid = sid;
-                primary_tries = 0;
-            } else if (!agent) {
-                continue;
-            }
-        }
+        /* the capture process: one, in the console session */
         if (agent && (sid != agent_sid || WaitForSingleObject(agent, 0) == WAIT_OBJECT_0)) {
             DWORD code = 0;
             GetExitCodeProcess(agent, &code);
             if (code == STILL_ACTIVE)
                 TerminateProcess(agent, 0);
-            logf_("service: capture process in session %lu ended (0x%08lx)\n", (unsigned long)agent_sid,
-                  (unsigned long)code);
+            logf_("service: capture process in session %lu ended (%s0x%08lx)\n", (unsigned long)agent_sid,
+                  code == 3 ? "input desktop changed, " : "", (unsigned long)code);
             CloseHandle(agent);
             agent = NULL;
+            changed = 1;
         }
-        if (!agent) {
+        if (!agent && GetTickCount64() - agent_started > (agent_sid == sid ? 300u : 0u)) {
             wchar_t cmd[MAX_PATH * 3];
             _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" -agent -log \"%lsvslop-screen.log\"", g_self, g_dir);
             cmd[MAX_PATH * 3 - 1] = 0;
             agent = launch_in_session(sid, cmd, 0);
             agent_sid = sid;
+            agent_started = GetTickCount64();
             if (agent)
                 logf_("service: capture process started in session %lu\n", (unsigned long)sid);
+            changed = 1;
         }
+        /* the virtual monitor */
+        ULONGLONG now = GetTickCount64();
+        LONGLONG last = g_state ? g_state->last_stream_ms : 0;
+        int up = last && now - (ULONGLONG)last < 4000;
+        int want_rdp = g_state && g_state->want_rdp;
+        if (up && !want_rdp && !vdd_on) {
+            logf_("service: stream up: virtual monitor on\n");
+            run_vdd(L"enable", 20000);
+            vdd_on = 1;
+            primary_tries = 10;
+            changed = 1;
+        } else if (vdd_on && (want_rdp || !last || now - (ULONGLONG)last > 10000)) {
+            logf_("service: %s: virtual monitor off (Hyper-V Video, RDP)\n",
+                  want_rdp ? "the host chose RDP" : "no stream for 10 s");
+            run_vdd(L"disable", 20000);
+            vdd_on = 0;
+            primary_tries = 0;
+            changed = 1;
+        }
+        if (vdd_on && primary_tries > 0) {
+            if (primary_in_session(sid, 0) == 0 || --primary_tries == 0)
+                primary_tries = 0;
+        }
+        LONG lsid = InterlockedExchange(&g_logon_sid, -1);
+        if (lsid >= 0 && vdd_on) /* the user's own display settings may differ */
+            primary_in_session((DWORD)lsid, 1);
+        if (changed)
+            send_logs();
     }
     if (agent) {
         TerminateProcess(agent, 0);
         CloseHandle(agent);
     }
-    /* off again: Hyper-V Video alone, RDP shows everything */
     run_vdd(L"disable", 15000);
     logf_("service: stopped\n");
+    send_logs();
     svc_status(SERVICE_STOPPED, 0);
 }
 
@@ -1093,7 +1197,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         else if (!wcscmp(argv[i], L"-bgra"))
             g_bpp = 4;
         else if (!wcscmp(argv[i], L"-agent"))
-            ; /* started by the service: as without it */
+            g_agent = 1; /* started by the service */
         else if (!wcscmp(argv[i], L"-service"))
             mode = 1;
         else if (!wcscmp(argv[i], L"-install"))
@@ -1121,7 +1225,29 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     }
     if (!logpath[0])
         _snwprintf(logpath, MAX_PATH, L"%ls%ls", g_dir, mode == 1 ? L"vslop-service.log" : L"vslop-screen.log");
-    g_log = _wfopen(logpath, mode == 1 ? L"a" : L"w");
+    if (g_agent) /* first, while this thread has touched nothing: the input desktop */
+        sync_desktop();
+    if (g_agent) { /* appended: one process per desktop; kept under 2 MB */
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExW(logpath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > (2u << 20))
+            DeleteFileW(logpath);
+    }
+    g_log = _wfopen(logpath, mode == 1 || g_agent ? L"a" : L"w");
+    if (g_agent) {
+        DWORD sid = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &sid);
+        wchar_t dn[64] = L"?";
+        DWORD n;
+        GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, dn, sizeof dn - 2, &n);
+        logf_("== capture process %lu in session %lu on the %ls desktop\n", (unsigned long)GetCurrentProcessId(),
+              (unsigned long)sid, dn);
+        HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, STATE_NAME);
+        g_state = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(struct vs_state)) : NULL;
+        if (!g_state)
+            logf_("shared state: error %lu\n", (unsigned long)GetLastError());
+        else
+            g_state->agent_pid = (LONG)GetCurrentProcessId();
+    }
     if (mode == 1) {
         logf_("service: starting\n");
         SERVICE_TABLE_ENTRYW t[] = {{SVC_NAME, svc_main}, {NULL, NULL}};
@@ -1192,7 +1318,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             static ULONGLONG next_desk;
             if (GetTickCount64() >= next_desk) {
                 next_desk = GetTickCount64() + 250;
-                if (desktop_differs()) {
+                if (desktop_differs() && g_agent) {
+                    /* a fresh process on the new desktop: the service starts
+                     * it at once (SetThreadDesktop fails on a thread that
+                     * has used user32/DXGI) */
+                    logf_("input desktop changed: exiting for a restart on it\n");
+                    if (g_state)
+                        g_state->exit_why = 3;
+                    InterlockedExchange(&g_dead, 1);
+                    closesocket(g_s);
+                    if (g_log)
+                        fflush(g_log);
+                    ExitProcess(3);
+                } else if (desktop_differs()) {
                     dda_close();
                     if (sync_desktop()) {
                         capture = 0;
