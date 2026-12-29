@@ -1415,8 +1415,9 @@ codec driver) uses it, and Windows' own HD Audio driver should (not tried
 yet). Where the sound goes:
 
 - `-audio` or `-audio host`: the host's speakers. Windows: waveOut (the
-  default output device; by design about 40-80 ms behind the guest, not
-  yet measured). Linux: ALSA's
+  default output device; by design about 90 ms behind the guest: three
+  20 ms buffers and about 30 ms in the card's buffer; not yet measured).
+  Linux: ALSA's
   `default` device (PulseAudio/PipeWire through their ALSA plugin), only in
   a build made where ALSA's headers were installed (`make` says so;
   `NOALSA=1` leaves it out); without it, or when the host has no sound
@@ -1428,8 +1429,13 @@ yet). Where the sound goes:
 
 The guest's sound is turned to 48 kHz stereo; when the host falls behind
 vslop drops the newest sound, when the guest falls behind it plays
-silence - the guest is never slowed down. The control port's `stat` has
-an `audio:` line (frames played and dropped, the DAC's volume). In
+silence - the guest is never slowed down. The card's streams are run
+every 2 ms by a thread of vslop's own (the sound clock), not only when a
+guest CPU leaves the guest, so a busy or idle guest does not starve them.
+The host's speakers and microphone tick on their own crystals, a little
+faster or slower than vslop's clock; vslop corrects the rate by up to
+0.2 % (inaudible) to keep its buffers at a steady level. The control
+port's `stat` has three lines about it (see "Sound statistics" below). In
 `-config`: `audio`, `audio = wav:out.wav` (inside the VM file's folder: an absolute path
 or `..` is refused, SEC-014) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
@@ -1468,6 +1474,55 @@ the VM with `-mic on` (or `-audio host`) if you want to use the
 microphone. A microphone switched on later under the full sandbox stays
 silent, and vslop prints a note. `-mic tone` gives the guest a 1 kHz test
 tone instead of a device (for tests).
+
+#### Sound statistics
+
+The control port's `stat` (or `vslop_ctl.py ADDR stat`) has three lines
+for the sound card. Counters run from vslop's start; frames are 48 kHz
+frames (48 = 1 ms).
+
+`audio:` - the card, the sink and the microphone:
+
+- `frames played`: frames the guest's output stream put into the buffer
+  for the speakers (after the conversion to 48 kHz), silence included
+  while a stream runs and the guest has nothing to play.
+- `dropped (sink behind)`: frames lost because that buffer (341 ms) was
+  full - the speakers took sound more slowly than the guest made it.
+- `underruns (N ms of silence)`: how often the speakers found the buffer
+  empty while the guest's stream ran (each time vslop plays silence until
+  the buffer has refilled), and how much silence that was in all.
+- `frames recorded`: microphone frames that reached the guest.
+- `underruns (N ms of silence)` (microphone): how often its buffer ran
+  dry while the guest recorded; the guest then got silence until 40 ms
+  were queued again.
+- `skipped (N times over 200 ms queued)`: frames thrown away because more
+  than 200 ms had piled up (the guest's stream was not run for that long):
+  the oldest are dropped down to 40 ms so the delay stays short.
+- `dropped (ring full)`: frames the microphone delivered when its buffer
+  (341 ms) was full.
+- `thrown away (not recording or paused)`: frames captured while nothing
+  was to take them - the machine paused or in a snapshot, the guest's
+  input not on the microphone, the start of a recording. Not a loss.
+
+`audio out:` and `audio in:` - how the streams run, one line each way:
+
+- `ring A/B/C ms (min/avg/max, target T)`: the buffer's level, looked at
+  every 10 ms after each stream's first second. A minimum near 0 means
+  underruns are close; the average should sit near the target.
+- `rate correction N ppm`: the correction now (parts per million; + = the
+  buffer is above its target). It settles at about the difference between
+  the host device's clock and vslop's, usually under 100 ppm.
+- `run every p50 <= X us, p99 <= Y us, longest Z ms`: the gaps between two
+  runs of the stream (the sound clock runs it every 2 ms; the guest's
+  reads of the position run it too). `late stretches over 20 ms` counts
+  gaps longer than 20 ms; `ms not caught up` is the time of gaps over
+  100 ms that the stream skipped (the host was stalled).
+
+What to look for after a test: `underruns` and the microphone's
+`skipped`/`dropped` should not grow while the guest plays or records;
+if they do, the `audio out:`/`audio in:` line says whether the stream was
+not run in time (late stretches, longest gap) or the host device's clock
+is further off than the correction reaches (the correction at +-2000 ppm).
 
 The guest asks for its own rate and format (44.1 or 48 kHz, 16-bit,
 stereo; mono where the driver offers it); vslop converts. The control
