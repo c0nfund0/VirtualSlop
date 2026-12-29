@@ -321,9 +321,10 @@ static struct { uint64_t host; uint32_t refs; } gpv_ios[GPV_IOS_MAX];
 static unsigned gpv_ios_used;
 static int ios_window_ok(uint64_t base, uint64_t len)
 {
-    uint64_t ram_top = RAM_HIGH_BASE + ram_high;
+    uint64_t ram_top = RAM_HIGH_BASE + ram_high, wb = 0, ws = 0;
     return base && len >= GPV_PAGE && !(base & (GPV_PAGE - 1)) && !(len & (GPV_PAGE - 1)) && base >= ram_top &&
-           len <= (1ull << 46) && base <= (1ull << 46) - len;
+           len <= (1ull << 46) && base <= (1ull << 46) - len &&
+           vmbus_mmio_window(&wb, &ws) && base >= wb && len <= ws && base - wb <= ws - len;   /* inside the VMBus MMIO window (review finding 7) */
 }
 /* host_va's page mapped in the window; *gpa: its guest-physical address
  * with host_va's offset in the page. 0: done. */
@@ -2511,6 +2512,9 @@ size_t gpupv_ctl_get(char *out, size_t n)
        (unsigned)guest_if_version);
     GP("channels: global %s, vgpu %s, vpci %s; replug %s\n", gpv_global_ch ? "offered" : "none", gpv_vgpu_ch ? "offered" : "none",
        vpci_channel() ? "offered" : "none", gpv_replug_phase ? "in progress" : "idle");
+    GP("IoSpace window 0x%llX+0x%llX: %s; %u page(s), %u range(s) (0x%llX bytes) mapped\n", (unsigned long long)iospace_base,
+       (unsigned long long)iospace_len, ios_window_ok(iospace_base, iospace_len) ? "usable" : "not usable (inside the VMBus MMIO window, above RAM, aligned?)",
+       gpv_ios_used, gpv_nrng, (unsigned long long)gpv_rng_bytes);
     GP("set over the control port (%d):\n", gpv_nset);
     for (int i = 0; i < gpv_nset; i++) GP("  %s=%s\n", gpv_set[i].key, gpv_set[i].val);
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
@@ -2802,6 +2806,7 @@ static uint32_t ddi_built(uint32_t type, const uint8_t *in, uint32_t isz, uint8_
  * guest's input (14: level, physical adapter; 13, 15: adapter index). */
 static uint32_t ddi_qai(uint32_t type, const uint8_t *in, uint32_t isz, uint8_t *d, uint32_t size, char *why, size_t whyn)
 {
+    if (whyn) why[0] = 0;   /* every path's text, set or empty (review finding 9) */
     char k[40];
     snprintf(k, sizeof k, "VSLOP_GPUP_DDIQAI_%u", (unsigned)type);
     const char *v = gpv_getenv(k);

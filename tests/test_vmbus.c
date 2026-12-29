@@ -471,6 +471,27 @@ static void test_traffic(void)
     CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && type == VMB_PKT_COMP && tid == 0x55 && dl == 8 && le32(r) == 0,
           "completion: STATUS_SUCCESS for SETIOSPACEREGION (8 bytes, as a real host)");
     CHECK(sig_n[1] == 1 && sig_vp == 1, "guest signalled once, on the CPU it opened the channel on");
+    {   /* review finding 7: the IoSpace window must lie inside the VMBus MMIO window */
+        static char gt[8192];
+        uint64_t wb = 0, ws = 0;
+        vmbus_mmio_window(&wb, &ws);
+        CHECK(gpupv_ctl_get(gt, sizeof gt) && strstr(gt, "IoSpace window 0x4000000000+0x40000000: usable"), "IoSpace window inside the VMBus window: usable");
+        const uint64_t bad[][2] = { { wb - 0x40000000ull, 0x40000000ull }, { wb + ws - 0x1000, 0x2000 }, { wb, ws + 0x1000 } };
+        for (unsigned i = 0; i < 3; i++) {
+            n = dxg_global(b, 1010, bad[i][0], bad[i][1]);
+            g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x5A, b, n);
+            vmbus_hc_signal_event(0, 0x10001u);
+            while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) {}
+            gpupv_ctl_get(gt, sizeof gt);
+            CHECK(strstr(gt, ": not usable") != NULL, i == 0 ? "IoSpace window below the VMBus window: not usable" :
+                  i == 1 ? "IoSpace window running past its end: not usable" : "IoSpace window larger than the VMBus window: not usable");
+        }
+        n = dxg_global(b, 1010, 0x4000000000ull, 0x40000000ull);
+        g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x5B, b, n);
+        vmbus_hc_signal_event(0, 0x10001u);
+        while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) {}
+        CHECK(gpupv_ctl_get(gt, sizeof gt) && strstr(gt, ": usable"), "the good window again");
+    }
     n = dxg_global(b, 1000, 0, 0);
     g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x56, b, n);
     vmbus_hc_signal_event(0, 0x10001u);
