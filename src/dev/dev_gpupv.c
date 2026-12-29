@@ -25,7 +25,7 @@
 #define CMD_HDR    24u
 #define EXT_HDR    16u
 
-enum { CMD_SETIOSPACEREGION = 1010, CMD_CREATEPROCESS = 1000, CMD_DESTROYPROCESS = 1001, CMD_DESTROYSYNCOBJECT = 1003 };
+enum { CMD_SETIOSPACEREGION = 1010, CMD_CREATEPROCESS = 1000, CMD_DESTROYPROCESS = 1001, CMD_DESTROYSYNCOBJECT = 1003, CMD_OPENSYNCOBJECT = 1002 };
 #define GPV_PROCESS_BASE   0x40000040u   /* host process handles CREATEPROCESS returns, after the adapter's (0x40 apart) */
 static const char *const GLOBAL_NAMES[] = {   /* 1000.. */
     "CREATEPROCESS", "DESTROYPROCESS", "OPENSYNCOBJECT", "DESTROYSYNCOBJECT", "CREATENTSHAREDOBJECT",
@@ -59,7 +59,7 @@ static const uint32_t HANDLE_FIRST[] = { 0xFFFFFFFFu /* none left */ };
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
        V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATEALLOCATION = 4, V_DESTROYALLOCATION = 5, V_ESCAPE = 13, V_MAKERESIDENT = 11, V_EVICT = 12, V_FREEGPUVA = 16, V_MAPGPUVA = 17, V_RESERVEGPUVA = 18, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATEPAGINGQUEUE = 9, V_DESTROYPAGINGQUEUE = 10, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68,
-       V_WAITFROMCPU = 22, V_LOCK2 = 23, V_UNLOCK2 = 24, V_SUBMITCOMMAND = 20, V_WAITFROMGPU = 25, V_FLUSHDEVICE = 42 };
+       V_WAITFROMCPU = 22, V_LOCK2 = 23, V_UNLOCK2 = 24, V_SUBMITCOMMAND = 20, V_WAITFROMGPU = 25, V_FLUSHDEVICE = 42, V_SETCTXPRIO = 33 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -165,6 +165,7 @@ static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] 
     { 76, QF_FWD, -1, 4 },     /* CROSSADAPTERRESOURCE_SUPPORT */
     { 24, QF_FWD, -1, 4 },     /* WDDM_2_0_CAPS (test74) */
     { 77, QF_FWD, -1, 4 },     /* WDDM_3_0_CAPS (test74) */
+    { 34, QF_FWD, 0, 12 },     /* QUERY_GPUMMU_CAPS (test75): physical adapter index at 0 */
     { 0, QF_UMDPRIV, -1, 65536 },   /* UMDRIVERPRIVATE: the UMD's private query to its KMD, any size up to 64 KB; off unless UMDPRIVATE=on */
     { 25, QF_NODE, -1, 78 },   /* NODEMETADATA: +0 node ordinal and adapter index, +4 the host's node, as DDIGETNODEMETADATA's */
     { 30, QF_ONE, -1, 4 },     /* PHYSICALADAPTERCOUNT */
@@ -276,6 +277,7 @@ typedef struct {
     uint32_t lock_refs;     /* an allocation's LOCK2s not yet unlocked */
     uint32_t host_wait;     /* a paging queue's sync object: the host's (owned by the host queue, for waits only) */
     uint64_t lock_gpa, lock_va, lock_size, lock_bounce;   /* where the guest sees it, the host's CPU address, the bytes, route B's copy (0: none) */
+    uint32_t alias;         /* a sync object OPENSYNCOBJECT made: the one it opened (its host object in host_wait, not owned) */
 } GpvObj;
 #define GPV_OBJ_MAX      16384u
 #define GPV_OBJ_PER_PROC 8192u
@@ -438,6 +440,11 @@ static void obj_free(unsigned slot)
         gpv_host.alloc_destroy(obj_host_device(o->device), ps >= 0 ? gpv_obj[ps].host : 0, &o->host, 1);
     }
     if (o->type == GO_VARANGE && o->va_size && gpv_host.free_va) gpv_host.free_va(o->va, o->va_size);
+    if (o->type == GO_SYNC) {   /* what OPENSYNCOBJECT made from it loses the host object */
+        uint32_t h = obj_handle(slot);
+        for (unsigned i = 0; i < GPV_OBJ_MAX; i++)
+            if (gpv_obj[i].type == GO_SYNC && gpv_obj[i].alias == h) { gpv_obj[i].alias = 0; gpv_obj[i].host_wait = 0; }
+    }
     if (o->type == GO_SYNC && o->host && gpv_host.sync_destroy) gpv_host.sync_destroy(o->host);
     if (o->type == GO_CONTEXT && o->host && gpv_host.context_destroy) gpv_host.context_destroy(o->host);
     if (o->type == GO_DEVICE && o->host && gpv_host.device_destroy) gpv_host.device_destroy(o->host);
@@ -508,7 +515,7 @@ static uint32_t create_sync(uint32_t proc, const uint8_t *a, uint32_t after, uin
     if (type == 5) {
         uint32_t ho = 0;
         hs = gpv_host.sync_create(gpv_obj[ds].host, type, flags & 0xF8u, o->fence, le32(a + SO_INITIAL + 24), &ho, &cva, &gva);
-        if (hs >= 0) o->host = ho;
+        if (hs >= 0) { o->host = ho; o->va = gva; }
         if (hs < 0 || !ho || ios_map(cva, &o->ios) != 0) {
             uint32_t nh = o->host;
             obj_free((unsigned)s);
@@ -539,6 +546,57 @@ static uint32_t create_sync(uint32_t proc, const uint8_t *a, uint32_t after, uin
              type == 1 ? "mutex" : type == 2 ? "semaphore" : "fence", (unsigned)flags, (unsigned)hint, (unsigned)proc, (unsigned)h,
              (unsigned)(h + GPV_OBJ_GLOBAL), o->host ? "a host object behind it" : "emulated (no host object)", (unsigned)hs);
     return ST_SUCCESS;
+}
+/* OPENSYNCOBJECT (global 1002): +0 the device (0: none), +4 a sync
+ * object's global handle, +8 the engine affinity, +12 the flags
+ * (D3DDDI_SYNCHRONIZATIONOBJECT_FLAGS, bits 0..7). The answer (24 bytes):
+ * +0 the new handle, +4 an NTSTATUS, +8 a monitored fence's GPU VA, +16
+ * its value's guest-physical address in the IoSpace. The new object is
+ * this process's; it shares the opened one's host object (host_wait:
+ * not destroyed with it) and IoSpace page, and loses the host object
+ * when the opened one goes. A paging queue's sync object or one opened
+ * already is not opened again. Returns the new handle, 0: refused (the
+ * status at +4). */
+#define OS_LEN      16u
+#define OS_RET_LEN  24u
+static uint32_t open_sync(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, char *wb, size_t wbn)
+{
+    if (after < OS_LEN) {
+        put32(r + 4, ST_INVALID_PARAMETER);
+        snprintf(wb, wbn, "OPENSYNCOBJECT: %u bytes, not the 16 of the layout: STATUS_INVALID_PARAMETER", (unsigned)after);
+        return 0;
+    }
+    uint32_t dev = le32(a), gh = le32(a + 4), aff = le32(a + 8), fl = le32(a + 12);
+    int s = gh >= GPV_OBJ_BASE && ((gh - GPV_OBJ_BASE) & 0x3Fu) == GPV_OBJ_GLOBAL ? obj_find(gh, GO_SYNC) : -1;
+    int ds = dev ? obj_find(dev, GO_DEVICE) : -1;
+    if (s < 0 || gpv_obj[s].parent || gpv_obj[s].alias || (dev && (ds < 0 || gpv_obj[ds].proc != proc)) || (fl & ~0xFFu)) {
+        put32(r + 4, ST_INVALID_PARAMETER);
+        snprintf(wb, wbn, "OPENSYNCOBJECT global 0x%X, device 0x%X, flags 0x%X, process 0x%X: %s, STATUS_INVALID_PARAMETER", (unsigned)gh,
+                 (unsigned)dev, (unsigned)fl, (unsigned)proc, s < 0 ? "not a global handle of ours" : (fl & ~0xFFu) ? "flags past bit 7" :
+                 dev && (ds < 0 || gpv_obj[ds].proc != proc) ? "not this process's device" : "a paging queue's or an opened one");
+        return 0;
+    }
+    int n = obj_new(GO_SYNC, proc);
+    if (n < 0) {
+        put32(r + 4, ST_INSUFFICIENT_RESOURCES);
+        snprintf(wb, wbn, "OPENSYNCOBJECT global 0x%X: %u objects (limit %u, %u per process): refused", (unsigned)gh, gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC);
+        return 0;
+    }
+    const GpvObj *src = &gpv_obj[s];
+    GpvObj *o = &gpv_obj[n];
+    o->sync_type = src->sync_type; o->flags = (uint16_t)fl; o->device = dev; o->fence = src->fence;
+    o->host_wait = src->host ? src->host : src->host_wait;
+    o->alias = obj_handle((unsigned)s);
+    uint32_t h = obj_handle((unsigned)n);
+    put32(r + 4, ST_SUCCESS);
+    if (src->sync_type == 5) {
+        put32(r + 8, (uint32_t)src->va); put32(r + 12, (uint32_t)(src->va >> 32));
+        put32(r + 16, (uint32_t)src->ios); put32(r + 20, (uint32_t)(src->ios >> 32));
+    }
+    snprintf(wb, wbn, "OPENSYNCOBJECT global 0x%X (type %u), device 0x%X, affinity 0x%X, flags 0x%X, process 0x%X: sync object 0x%X, %s, %u objects",
+             (unsigned)gh, (unsigned)src->sync_type, (unsigned)dev, (unsigned)aff, (unsigned)fl, (unsigned)proc, (unsigned)h,
+             o->host_wait ? "the host object shared" : "emulated (no host object)", gpv_nobj);
+    return h;
 }
 /* DESTROYSYNCOBJECT (global 1003, sent without a completion): +0 the
  * sync object (its handle or its global handle) */
@@ -1541,6 +1599,9 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     if (known && !isv && cmd == CMD_DESTROYSYNCOBJECT) {   /* test71: sent with a completion too; destroyed before (on_packet) */
         st = ST_SUCCESS; n = 4; what = "STATUS_SUCCESS";
     }
+    if (known && !isv && cmd == CMD_OPENSYNCOBJECT) {   /* +0 the handle, +4 the NTSTATUS */
+        st = open_sync(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb); n = OS_RET_LEN; what = wb;
+    }
     if (known && !isv && cmd == CMD_DESTROYPROCESS) {   /* its objects go with it */
         st = ST_SUCCESS; n = 4;
         snprintf(wb, sizeof wb, "STATUS_SUCCESS, %u object(s) of process 0x%X dropped", objects_drop(1, le32(c + 8), "DESTROYPROCESS"), (unsigned)le32(c + 8));
@@ -1635,6 +1696,18 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
                  after >= 8 ? (unsigned)le32(c + CMD_HDR + 4) : 0u);
         what = wb;
         break;
+    case V_SETCTXPRIO: {   /* +0 the context, +4 the priority, +8 in process: an NTSTATUS. Taken, not given to the host:
+                              * a guest does not set the priority of vslop's own GPU work */
+        uint32_t h = after >= 12 ? le32(c + CMD_HDR) : 0;
+        int cs = h ? obj_find(h, GO_CONTEXT) : -1;
+        int ok = cs >= 0 && gpv_obj[cs].proc == le32(c + 8);
+        put32(r, ok ? ST_SUCCESS : ST_INVALID_PARAMETER); n = 4;
+        snprintf(wb, sizeof wb, "SETCONTEXTSCHEDULINGPRIORITY context 0x%X, priority %d, in process %u: %s", (unsigned)h,
+                 after >= 12 ? (int)(int32_t)le32(c + CMD_HDR + 4) : 0, after >= 12 ? (unsigned)c[CMD_HDR + 8] : 0u,
+                 ok ? "STATUS_SUCCESS (not given to the host)" : "not this process's context, STATUS_INVALID_PARAMETER");
+        what = wb;
+        break;
+    }
     case V_WAITFROMCPU:   /* an NTSTATUS; the guest's event signalled later */
         put32(r, wait_cpu(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
         break;

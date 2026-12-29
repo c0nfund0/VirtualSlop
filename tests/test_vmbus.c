@@ -1434,7 +1434,30 @@ static void test_vgpu(void)
             p32(so, 0);
             n = dxg_vgpu(b, 8, so, 60);
             CHECK(vg_call(b, n, 0x85, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "a short request: refused");
+            /* OPENSYNCOBJECT (global 1002): +0 device, +4 the global handle, +8 affinity, +12 flags (test75: 0x83) */
+            uint8_t osy[16];
+            memset(osy, 0, sizeof osy);
+            p32(osy + 4, 0x40400002u); p32(osy + 12, 0x83);
+            n = dxg_vgpu(b, 1002, osy, 16);
+            CHECK(vg_call(b, n, 0xF0, r, sizeof r, &rl) && rl == 24 && le32(r) == 0x40400080u && le32(r + 4) == 0 && fs_live == 2,
+                  "OPENSYNCOBJECT by the global handle: a new handle, success at +4, the host fence shared (none made)");
+            p32(osy + 4, 0x40400000u);
+            n = dxg_vgpu(b, 1002, osy, 16);
+            CHECK(vg_call(b, n, 0xF2, r, sizeof r, &rl) && rl == 24 && le32(r) == 0 && le32(r + 4) == 0xC000000Du, "OPENSYNCOBJECT by a local handle: refused");
+            p32(osy + 4, 0x40400082u);
+            n = dxg_vgpu(b, 1002, osy, 16);
+            CHECK(vg_call(b, n, 0xF3, r, sizeof r, &rl) && rl == 24 && le32(r) == 0 && le32(r + 4) == 0xC000000Du, "OPENSYNCOBJECT of an opened one: refused");
+            p32(osy + 4, 0x40400002u); p32(osy + 12, 0x100);
+            n = dxg_vgpu(b, 1002, osy, 16);
+            CHECK(vg_call(b, n, 0xF4, r, sizeof r, &rl) && rl == 24 && le32(r + 4) == 0xC000000Du, "OPENSYNCOBJECT flags past bit 7: refused");
+            n = dxg_vgpu(b, 1002, osy, 8);
+            CHECK(vg_call(b, n, 0xF5, r, sizeof r, &rl) && rl == 24 && le32(r + 4) == 0xC000000Du, "OPENSYNCOBJECT short: refused");
             uint8_t ds[4];
+            p32(ds, 0x40400080u);   /* the opened one: the host fence stays */
+            n = dxg_vgpu(b, 1003, ds, 4);
+            g_send(&g2h, VMB_PKT_INBAND, 0, 0xF6, b, n);
+            vmbus_hc_signal_event(0, 0x10002u);
+            CHECK(fs_live == 2, "DESTROYSYNCOBJECT of an opened one: the shared host fence not destroyed");
             p32(ds, 0x40400002u);   /* by the global handle, no completion asked */
             n = dxg_vgpu(b, 1003, ds, 4);
             g_send(&g2h, VMB_PKT_INBAND, 0, 0x86, b, n);
@@ -1488,6 +1511,15 @@ static void test_vgpu(void)
             n = dxg_vgpu(b, 6, cx, 32);
             CHECK(vg_call(b, n, 0x9A, r, sizeof r, &rl) && le32(r + 24) != 0 && fc_live == 1, "another context, left for CLOSEADAPTER");
             uint32_t ctx2 = le32(r + 24);
+            /* SETCONTEXTSCHEDULINGPRIORITY (33), test75's: +0 context, +4 priority 1, +8 in process */
+            uint8_t sp[12];
+            memset(sp, 0, sizeof sp);
+            p32(sp, ctx2); p32(sp + 4, 1); sp[8] = 1;
+            n = dxg_vgpu(b, 33, sp, 12);
+            CHECK(vg_call(b, n, 0xF8, r, sizeof r, &rl) && le32(r) == 0, "SETCONTEXTSCHEDULINGPRIORITY on our context: success (not given to the host)");
+            p32(sp, 0x1234);
+            n = dxg_vgpu(b, 33, sp, 12);
+            CHECK(vg_call(b, n, 0xF9, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "SETCONTEXTSCHEDULINGPRIORITY on a context not ours: refused");
             /* CREATEPAGINGQUEUE (9): a host queue, its fence page in the IoSpace window (test_traffic's: 0x4000000000) */
             char cm[256];
             uint8_t pq[32];
@@ -1817,6 +1849,14 @@ static void test_vgpu(void)
             p32(qn + 8, 9);
             n = dxg_vgpu(b, 2, qn, sizeof qn);
             CHECK(vg_call(b, n, 0x9C, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "QUERYADAPTERINFO 25 node 9: refused");
+            /* QUERYADAPTERINFO 34 (QUERY_GPUMMU_CAPS, 12 bytes, test75): the host's, physical adapter 0 */
+            uint8_t qmm[8 + 12];
+            memset(qmm, 0, sizeof qmm);
+            p32(qmm, 34); p32(qmm + 4, 12); p32(qmm + 8, 1);
+            fq_type = 99;
+            n = dxg_vgpu(b, 2, qmm, sizeof qmm);
+            CHECK(vg_call(b, n, 0xF7, r, sizeof r, &rl) && le32(r) == 0 && fq_type == 34 && fq_in0 == 0 && r[8] == 3 && r[12] == 47,
+                  "QUERYADAPTERINFO 34: the host's GPUMMU caps, physical adapter index 0");
             /* QUERYSTATISTICS (48): 808 bytes in, 784 out */
             static uint8_t qs[808];
             memset(qs, 0, sizeof qs);

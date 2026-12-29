@@ -1617,6 +1617,69 @@ Monitored fence values that the GPU writes show in the guest through the
 fence pages already mapped in the IoSpace. The route-B copy hooks around
 submissions come with feature/gpup-present.
 
+### test75: D3D11 device made; every submission refused by the host
+
+test75 (98275c4 with route B): D3D11CreateDevice succeeds (feature level
+11_1). No frame finishes, because every host D3DKMTSubmitCommand returns
+STATUS_INVALID_PARAMETER (0xC000000D). Examples: GPU VA 0x47B6000, 0x1000
+bytes, 2452 bytes of private data; GPU VA 0x15330000, 0x8000 bytes, 852
+bytes.
+
+What dxgkrnl.sys does with a submission (Microsoft public symbols and
+disassembly, facts only, no code copied):
+
+- **The layout is right.** Hyper-V's own handler
+  (VmBusSubmitCommand@DXG_HOST_VIRTUALGPU_VMBUS) copies the guest's
+  384-byte D3DKMT_SUBMITCOMMAND and sets HistoryBufferArray (+376) and
+  pPrivateDriverData (+288) to the data after it. It then calls the same
+  DxgkSubmitCommand that NtGdiDdDDISubmitCommand calls for user mode.
+  vslop's offsets match.
+- **Some of the checks in DxgkSubmitCommand** that give
+  INVALID_PARAMETER (the function has about 50 such exits; not all were
+  read):
+  - the context's creation flags: HwQueueSupported or
+    SynchronizationOnly refuse it (the guest's contexts have flags 0:
+    passes);
+  - the broadcast count 1..64 and at most 16 primaries (passes);
+  - the context must be a virtual context (CreateContextVirtual:
+    passes);
+  - **PrivateDriverDataSize must be at most the context's
+    DmaBufferPrivateDataSize**, which the host's kernel-mode driver
+    (NVIDIA's) returns in DXGK_CONTEXTINFO when the context is made.
+- **The guest never makes this check.** A paravirtual adapter's
+  DxgkSubmitCommand goes straight to VmBusSendSubmitCommand, and a
+  paravirtual context's DXGK_CONTEXTINFO is never filled. So the guest's
+  UMD can send private data of any size; only the host checks it.
+- **The host process is the likely difference.** For a guest process,
+  the host makes a DXGPROCESSVM. dxgkrnl tells the driver at
+  DxgkDdiCreateProcess that it is a virtual machine process (flag from
+  DXGPROCESS::IsVmProcessOrVmValidation, bit 0x100 of the process
+  flags). vslop's host process is an ordinary process. NVIDIA's driver
+  probably reports its native DmaBufferPrivateDataSize to it, which is
+  smaller than the guest UMD's paravirtual private data (852 and 2452
+  bytes). This has not been proven: no user-mode call reads a context's
+  DmaBufferPrivateDataSize. If it is the cause, every submission from
+  vslop's process fails the same way, whatever vslop sends.
+- **"VM validation"** is a dxgkrnl test mode (a global setting, read in
+  IsVmProcessOrVmValidation) that treats ordinary processes as VM
+  processes. It is not a product path; it would only confirm the cause
+  on a test host.
+
+Also fixed from test75:
+
+- **SETCONTEXTSCHEDULINGPRIORITY (33):** +0 the context, +4 the
+  priority, +8 in process. Success for this process's contexts. The
+  value is not given to the host: a guest does not set the priority of
+  vslop's own GPU work.
+- **OPENSYNCOBJECT (global 1002):** +0 the device, +4 the global handle
+  (handle + 2), +8 the affinity, +12 the flags. vslop makes a new object
+  for this process that shares the opened one's host object, so the
+  host object is not destroyed with it. A monitored fence also shares
+  the GPU VA and the IoSpace page. The answer is 24 bytes: handle,
+  NTSTATUS, GPU VA, guest-physical address.
+- **QAI 34 (QUERY_GPUMMU_CAPS, 12 bytes)** goes to the host, with the
+  physical adapter index set to 0.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
