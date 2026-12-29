@@ -69,7 +69,18 @@
  * BAR + 100Ch, queue 1's CQ head, between two `stat`s). The admin queue
  * keeps its register values (Linux uses no shadow for it). A controller
  * reset turns them off; Windows' stornvme and OVMF do not use them.
- * Statistics: the control port's `stat` has a line (nvme_stat()).
+ * Doorbell events (core/doorbell.h): while shadow doorbells are on, the
+ * I/O queues' doorbell registers are KVM ioeventfds or WHP doorbell
+ * events, so the rings that remain do not exit either: the doorbell
+ * thread runs the commands under the device lock (as virtio-blk's), and
+ * the value comes from the shadow page. Without shadow doorbells (OVMF,
+ * Windows' stornvme, an older Linux) nothing is armed: the register's
+ * value is needed. On under KVM; under WHP only with
+ * VSLOP_DEBUG=doorbells, as for virtio (dev_virtio.c); VSLOP_DEBUG=dboff
+ * turns them off. A ring the hypervisor does not match (KVM without
+ * any-length ioeventfds matches 2-byte writes only) exits as before.
+ * Statistics: the control port's `stat` has a line (nvme_stat()), and the
+ * doorbell lines count each slot's events and exits.
  *
  * Disk full or gone (disk_guard.h): a read or write the host cannot do
  * with -werror stop is held - its completion is not posted, the
@@ -129,6 +140,7 @@ typedef struct {
     uint64_t cmds, batches, cqes, irqs;   /* commands run; nv_run() passes that ran any; completions; MSI-X messages */
     uint64_t batch_max;                   /* most commands in one pass */
     uint64_t ex_sq, ex_cq, ex_admin;      /* doorbell register writes that exited: I/O SQ tail, I/O CQ head, admin */
+    uint64_t db_ev;                       /* I/O doorbell writes that came as doorbell events (no exit) */
     uint64_t lat_n, lat_b[24];            /* pass time, doorbell to interrupt: power-of-two buckets from 1 us */
 } NvmeStat;
 

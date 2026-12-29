@@ -35,11 +35,25 @@
  *     does: bad pages refused, the shadows' start values, an SQ ring per
  *     command and no CQ head ring with MSI-X, a batch found without a
  *     ring, a full CQ continued by the head's ring, a shadow value past
- *     the queue, INTx, snapshots (layout 2, hostile pages), reset.
- * tests/test_nvme.sh runs it under ASan and UBSan.
+ *     the queue, INTx, snapshots (layout 2, hostile pages), reset; with
+ *     a fake hypervisor that refuses doorbells (they exit as before);
+ *   - doorbell events on a fake hypervisor that takes them: the I/O
+ *     queues' 8 registers armed only while shadow doorbells are on and
+ *     the BAR decoded, commands and a full CQ run from events with no
+ *     exit, a command left unrung before a snapshot run after the load,
+ *     a controller reset disarms; a doorbell thread racing the vCPU's
+ *     register writes and BAR moves (for TSan).
+ * tests/test_nvme.sh runs it under ASan and UBSan, and under TSan.
  */
+#include <pthread.h>
+/* a real, recursive device lock: the doorbell thread test needs one */
+static pthread_mutex_t g_mtx;
+#define STUB_OWN_LOCK
+void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
+void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #define STUB_OWN_FILES
 #include "control_stub.h"
+#include "core/doorbell.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -49,6 +63,25 @@
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
     fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+/* ---- the fake hypervisor's doorbells (core/doorbell.h): which slot is
+ * matched where; fk_ok = 0 refuses every one, as a platform without them */
+static uint64_t fk_at[DOORBELL_MAX];
+static int fk_ok, fk_bad;
+static int fk_create(int slot) { (void)slot; return 1; }
+static int fk_arm(int slot, uint64_t gpa)
+{
+    if (!fk_ok) return 0;
+    if (fk_at[slot]) fk_bad++;
+    fk_at[slot] = gpa;
+    return 1;
+}
+static void fk_disarm(int slot, uint64_t gpa) { if (fk_at[slot] != gpa) fk_bad++; fk_at[slot] = 0; }
+static int fk_pend(int slot) { (void)slot; return 0; }
+static void fk_wake(void) { }
+static const DoorbellPlat fk = { fk_create, fk_arm, fk_disarm, fk_pend, fk_wake };
+static int fk_slot_at(uint64_t a) { for (int i = 0; i < DOORBELL_MAX; i++) if (fk_at[i] == a) return i; return -1; }
+static int fk_armed(void) { int n = 0; for (int i = 0; i < DOORBELL_MAX; i++) n += fk_at[i] != 0; return n; }
 
 /* ------------------------------------------------- files, with faults */
 static int pw_all_fail;        /* every write fails ("the drive is full") */
@@ -909,12 +942,15 @@ static uint32_t g32(uint64_t a) { uint32_t v; g_get(a, &v, 4); return v; }
 static void s32(uint64_t a, uint32_t v) { g_put(a, &v, 4); }
 static int need_event(uint16_t ei, uint16_t nw, uint16_t old) { return (uint16_t)(nw - ei - 1) < (uint16_t)(nw - old); }
 /* Linux's nvme_dbbuf_update_and_check_event(): the shadow, then the register only past the EventIdx */
+/* ... a register the fake hypervisor matches signals its slot instead of exiting */
 static void sh_db(int idx, uint32_t v)
 {
     uint16_t old = (uint16_t)g32(SDB + 4u * (uint32_t)idx);
     s32(SDB + 4u * (uint32_t)idx, v);
     if (need_event((uint16_t)g32(SEI + 4u * (uint32_t)idx), (uint16_t)v, old)) {
-        mw(0x1000 + 4u * (uint32_t)idx, 4, v);
+        int sl = fk_slot_at(BAR + 0x1000 + 4u * (uint32_t)idx);
+        if (sl >= 0) { doorbell_signal(sl); doorbell_run(0); }
+        else mw(0x1000 + 4u * (uint32_t)idx, 4, v);
         if (idx & 1) sh_rings_cq++; else sh_rings_sq++;
     }
 }
@@ -983,6 +1019,7 @@ static void test_shadow(void)
     CHECK(sh_rings_sq == 600 && nv.st.ex_sq - ex_sq0 == 600, "an SQ ring each (%u)", sh_rings_sq);
     CHECK(sh_rings_cq <= 3 && nv.st.ex_cq - ex_cq0 == sh_rings_cq, "CQ head rings: %u of 600 (at most one per wrap)", sh_rings_cq);
     CHECK(stub_msi_n - m0 == 600, "an interrupt each (%u)", stub_msi_n - m0);
+    CHECK(fk_armed() == 0 && nv.st.db_ev == 0, "the platform refused the doorbells: they exited");
     /* a batch the guest wrote into the shadow without ringing is found by the next pass */
     for (int i = 0; i < 3; i++) { cmd_init(c, 0x00, 1); post_only(1, c); }
     s32(SDB + 8, dsq[1].tail);                    /* no ring */
@@ -1049,10 +1086,124 @@ static void test_shadow(void)
     CHECK(strstr(st, "nvme: ") && strstr(st, "I/O CQ head") && strstr(st, "shadow doorbells off") && strstr(st, "p99 <"), "stat: %s", st);
 }
 
+/* ---- doorbell events on a platform that takes them */
+static void test_db_events(void)
+{
+    uint8_t c[64];
+    CHECK(doorbell_count() == 8, "8 slots: the 4 I/O queues' SQ tail and CQ head (%d)", doorbell_count());
+    fk_ok = 1;
+    doorbell_vm_gone(); doorbell_vm_ready();
+    CHECK(drv_up(), "up again");
+    CHECK(fk_armed() == 0, "nothing armed without shadow doorbells (the register's value is needed)");
+    cmd_init(c, 0x09, 0); cdw(c, 10, 7); cdw(c, 11, 1u | 1u << 16);
+    CHECK(admin(c, NULL) == 0, "two queue pairs");
+    static uint8_t z[8192];
+    g_put(SDB, z, sizeof z); g_put(SEI, z, sizeof z);
+    CHECK(create_cq(1, IOCQ, IOQN, 1, 1, 0) == 0 && create_sq(1, IOSQ, IOQN, 1) == 0, "queue pair 1");
+    CHECK(create_cq(2, SCQ2, 4, 1, 2, 0) == 0 && create_sq(2, SSQ2, 16, 2) == 0, "queue pair 2: CQ of 4");
+    CHECK(dbbuf_cmd(SDB, SEI) == 0, "shadow doorbells on");
+    int all = 1;
+    for (uint32_t i = 2; i < 10; i++) all &= fk_slot_at(BAR + 0x1000 + 4 * i) >= 0;
+    CHECK(fk_armed() == 8 && all && fk_slot_at(BAR + 0x1000) < 0 && fk_slot_at(BAR + 0x1004) < 0,
+          "the I/O queues' 8 registers armed, the admin queue's not");
+    uint64_t ex0 = nv.st.ex_sq + nv.st.ex_cq, ev0 = nv.st.db_ev;
+    sh_rings_sq = sh_rings_cq = 0;
+    int done = 0, errs = 0;
+    for (int i = 0; i < 300; i++) {
+        cmd_init(c, 0x00, 1); post_only(1, c); sh_ring(1);
+        done += sh_reap_all(1, &errs);
+    }
+    CHECK(done == 300 && !errs, "300 commands from doorbell events (%d, %d errors)", done, errs);
+    CHECK(nv.st.ex_sq + nv.st.ex_cq == ex0 && nv.st.db_ev - ev0 == sh_rings_sq + sh_rings_cq && sh_rings_sq == 300,
+          "no exit: %llu events for %u rings", (unsigned long long)(nv.st.db_ev - ev0), sh_rings_sq + sh_rings_cq);
+    /* a full CQ continued by the head's event */
+    sh_rings_cq = 0;
+    for (int i = 0; i < 7; i++) { cmd_init(c, 0x00, 1); post_only(2, c); }
+    sh_ring(2);
+    done = 0;
+    for (int k = 0; k < 4; k++) done += sh_reap_all(2, NULL);
+    CHECK(done == 7 && sh_rings_cq == 2, "7 through a CQ of 4 by head events (%d, %u)", done, sh_rings_cq);
+    /* the BAR's decoding off and on */
+    cfg_wr(4, 2, 4);
+    CHECK(fk_armed() == 0, "decoding off: disarmed");
+    cfg_wr(4, 2, 6);
+    CHECK(fk_armed() == 8 && fk_slot_at(BAR + 0x1008) >= 0, "on again: armed");
+    /* a command written to the shadow but not signalled before a snapshot: run after the load */
+    nvme_poll();
+    const char *why;
+    CHECK(!nvme_busy(&why), "idle");
+    SnapBuf b = save_body();
+    cmd_init(c, 0x00, 1); post_only(1, c);
+    s32(SDB + 8, dsq[1].tail);
+    SnapRd r = { b.p + 12, b.n - 12, 0, 0 };
+    CHECK(snap_load_nvme(&r, 1) && fk_armed() == 8, "loaded, still armed");
+    free(b.p);
+    doorbell_after_load();
+    doorbell_poll();
+    CHECK(sh_reap_all(1, NULL) == 1, "the unsignalled command ran after the load");
+    char st[512];
+    nvme_stat(st, sizeof st);
+    CHECK(strstr(st, "as doorbell events") && strstr(st, "shadow doorbells on"), "stat: %s", st);
+    /* a controller reset disarms */
+    mw(0x14, 4, 0);
+    CHECK(fk_armed() == 0 && !fk_bad, "reset: disarmed");
+}
+
+/* The doorbell thread against the vCPU: events run under the lock while
+ * the "guest" posts commands and the vCPU moves the BAR's decoding and
+ * reads `stat` (TSan: every field touched under the lock). */
+static volatile int th_stop;
+static int th_slot;
+static void *db_thread(void *arg)
+{
+    (void)arg;
+    while (!__atomic_load_n(&th_stop, __ATOMIC_SEQ_CST)) { doorbell_signal(th_slot); doorbell_run(1); }
+    return NULL;
+}
+static void test_db_thread(void)
+{
+    uint8_t c[64];
+    CHECK(drv_up(), "up again");
+    cmd_init(c, 0x09, 0); cdw(c, 10, 7); cdw(c, 11, 0);
+    CHECK(admin(c, NULL) == 0 && create_cq(1, IOCQ, IOQN, 1, 1, 0) == 0 && create_sq(1, IOSQ, IOQN, 1) == 0, "queue pair 1");
+    static uint8_t z[8192];
+    g_put(SDB, z, sizeof z); g_put(SEI, z, sizeof z);
+    CHECK(dbbuf_cmd(SDB, SEI) == 0, "shadow doorbells on");
+    th_slot = fk_slot_at(BAR + 0x1008);
+    CHECK(th_slot >= 0, "queue 1's SQ tail armed");
+    pthread_t th;
+    th_stop = 0;
+    if (pthread_create(&th, NULL, db_thread, NULL)) { CHECK(0, "thread"); return; }
+    int done = 0;
+    for (int i = 0; i < 2000; i++) {
+        LOCK();
+        cmd_init(c, 0x00, 1); post_only(1, c); s32(SDB + 8, dsq[1].tail);
+        UNLOCK();
+        if (i % 97 == 0) { LOCK(); cfg_wr(4, 2, 4); cfg_wr(4, 2, 6); UNLOCK(); }   /* disarm and re-arm under its feet (an exit holds the lock) */
+        if (i % 50 == 0) { char st[512]; LOCK(); nvme_stat(st, sizeof st); UNLOCK(); }
+        for (int k = 0; k < 100000; k++) {
+            LOCK();
+            int n = sh_reap_all(1, NULL);
+            UNLOCK();
+            if (n) { done += n; break; }
+            LOCK(); mw(0x1008, 4, dsq[1].tail); UNLOCK();   /* while disarmed: the exit's way */
+        }
+    }
+    __atomic_store_n(&th_stop, 1, __ATOMIC_SEQ_CST);
+    pthread_join(th, NULL);
+    CHECK(done == 2000, "2000 commands with the doorbell thread racing (%d)", done);
+    mw(0x14, 4, 0);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: test_nvme DIR\n"); return 2; }
     snprintf(g_img, sizeof g_img, "%s/disk.raw", argv[1]);
+    pthread_mutexattr_t ma;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_mtx, &ma);
+    doorbell_platform(&fk);   /* before the devices register: the NVMe's slots */
     fprintf(stderr, "-- option\n");   test_option();
     machine_up();
     fprintf(stderr, "-- identity\n"); test_identity();
@@ -1068,6 +1219,9 @@ int main(int argc, char **argv)
     fprintf(stderr, "-- full\n");     test_full();
     fprintf(stderr, "-- snapshot\n"); test_snapshot();
     fprintf(stderr, "-- shadow\n");   test_shadow();
+    fprintf(stderr, "-- db events\n"); test_db_events();
+    fprintf(stderr, "-- db thread\n"); test_db_thread();
+    CHECK(drv_up(), "up for the shutdown test");
     fprintf(stderr, "-- shutdown\n"); test_shutdown();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

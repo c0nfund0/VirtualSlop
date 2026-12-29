@@ -5,6 +5,7 @@
 #include "core/guest_mem.h"
 #include "disk/disk_guard.h"
 #include "core/boot_trace.h"
+#include "core/doorbell.h"
 
 struct nvme_state nv;
 
@@ -142,6 +143,36 @@ static void nv_ei_put(uint32_t idx, uint32_t v)
     uint8_t *p = nv_dbuf(nv.eis, idx);
     if (p) gm_st32(p, v);
 }
+/* ---------------------------------------------------------- doorbell events
+ * dev_nvme.h "Doorbell events". Each I/O queue's two registers have a
+ * slot (core/doorbell.h), placed only while shadow doorbells are on: a
+ * write matched by the hypervisor carries no value, and the shadow page
+ * has it. Slot + 1 per doorbell index (0: none); set at start-up, before
+ * the doorbell thread starts. */
+static int nv_db_slot[2 * NVME_NQ];
+/* As dev_virtio.c's vio_doorbell_on(): on under KVM; under WHP only with
+ * VSLOP_DEBUG=doorbells (the doorbell thread woke too slowly there,
+ * 2026-12-27); never with VSLOP_DEBUG=dboff. */
+static int nv_doorbells_wanted(void)
+{
+    static int seen, on, seen_no, no;
+    if (debug_on("dboff", &seen_no, &no)) return 0;
+    if (debug_on("doorbells", &seen, &on)) return 1;
+#ifdef _WIN32
+    return 0;
+#else
+    return 1;
+#endif
+}
+/* Lock held: the slots where the registers are now (nowhere while
+ * shadow doorbells are off or the BAR is not decoded). */
+static void nv_db_place(void)
+{
+    uint64_t bar = nv.pci ? pci_bar_addr(nv.pci, 0) : 0;
+    for (uint32_t i = 2; i < 2 * NVME_NQ; i++)
+        if (nv_db_slot[i]) doorbell_move(nv_db_slot[i] - 1, nv.dbs && bar ? bar + R_DB + 4ull * i : 0);
+}
+
 /* Each I/O completion queue's EventIdx: its head while it is full (the
  * guest's next head rings) or the line follows the head (INTx), else its
  * tail (the guest's head never passes it: no ring). */
@@ -592,6 +623,7 @@ static int nv_dbbuf_config(const uint8_t *cmd)
         if (nv.sq[q].on) nv_ei_put(2 * q, nv.sq[q].tail);
     }
     nv_cq_ei_all();
+    nv_db_place();
     return ST_OK;
 }
 
@@ -729,12 +761,13 @@ void nvme_stat(char *b, size_t n)
     const NvmeStat *t = &nv.st;
     char p50[24], p99[24];
     snprintf(b, n, "nvme: %llu commands in %llu passes (%.1f a pass, most %llu), %llu completions, %llu interrupts;"
-             " doorbell writes that exited: I/O SQ tail %llu, I/O CQ head %llu, admin %llu; shadow doorbells %s;"
+             " doorbell writes that exited: I/O SQ tail %llu, I/O CQ head %llu, admin %llu; as doorbell events %llu;"
+             " shadow doorbells %s;"
              " pass (doorbell to interrupt) p50 %s, p99 %s\n",
              (unsigned long long)t->cmds, (unsigned long long)t->batches,
              t->batches ? (double)t->cmds / (double)t->batches : 0.0, (unsigned long long)t->batch_max,
              (unsigned long long)t->cqes, (unsigned long long)t->irqs, (unsigned long long)t->ex_sq,
-             (unsigned long long)t->ex_cq, (unsigned long long)t->ex_admin, nv.dbs ? "on" : "off",
+             (unsigned long long)t->ex_cq, (unsigned long long)t->ex_admin, (unsigned long long)t->db_ev, nv.dbs ? "on" : "off",
              t->lat_n ? nv_pct(p50, sizeof p50, 50) : "-", t->lat_n ? nv_pct(p99, sizeof p99, 99) : "-");
 }
 
@@ -759,6 +792,7 @@ static void nv_ctrl_reset(void)
     nv.more = 0;
     nv.intms = 0;
     nv.dbs = nv.eis = 0;   /* shadow doorbells off: the driver gives them again */
+    nv_db_place();
     nv_feat_defaults();
     nv.csts = 0;   /* not ready, no fatal status, shutdown state normal */
     nv_intx_update();
@@ -797,6 +831,7 @@ static void nv_doorbell(uint32_t idx, uint32_t v)
     uint32_t qid = idx / 2;
     if (qid >= NVME_NQ || !nv_ready()) return;
     if (!qid) nv.st.ex_admin++; else if (idx & 1) nv.st.ex_cq++; else nv.st.ex_sq++;
+    if (nv.dbs && nv_db_slot[idx]) doorbell_trapped(nv_db_slot[idx] - 1);   /* placed, but exited (core/doorbell.h) */
     if (idx & 1) {
         NvmeCq *c = &nv.cq[qid];
         if (!c->on || v >= c->size) { log_limit(4, LOG_WARN, "nvme: completion queue %u head doorbell %u ignored", qid, v); return; }
@@ -808,6 +843,18 @@ static void nv_doorbell(uint32_t idx, uint32_t v)
         s->tail = v;
     }
     if (disk_hold) { nv.more = 1; return; }   /* the machine is pausing: nvme_poll() once it runs again */
+    if (!nv.held) nv_run();
+}
+/* The doorbell thread, lock held: a write to doorbell idx came as an
+ * event (no value: the shadow page has it); also after a snapshot load,
+ * with nothing new. */
+static void nv_db_event(void *ctx, int idx)
+{
+    (void)ctx;
+    if (!nv_ready() || !nv.dbs || idx < 2 || idx >= 2 * NVME_NQ) return;
+    nv.st.db_ev++;
+    if (idx & 1) { nv_cq_sync((uint32_t)idx / 2); nv_intx_update(); }
+    if (disk_hold) { nv.more = 1; return; }
     if (!nv.held) nv_run();
 }
 
@@ -880,6 +927,7 @@ static void nv_cfg_written(PciFn *f)
     if (m) bus_move_mmio(nv.mmio, m, m + NVME_BAR_SIZE - 1); else bus_move_mmio(nv.mmio, 1, 0);
     pci_msix_poll(&nv.msix);
     nv_intx_update();
+    nv_db_place();                              /* the BAR moved, or its decoding went on or off */
     if (nv_dma_ok() && !nv.held) nv.more = 1;   /* bus mastering may just have come on: the poll looks */
 }
 /* Called from pci_reset(): a fresh controller. */
@@ -913,6 +961,10 @@ void nvme_register(void)
     if (!nvme_present()) return;
     nv.disk = &hd;
     nv.mmio = bus_add_mmio(1, 0, nv_mmio_rd, nv_mmio_wr, NULL);
+    for (uint32_t i = 2; i < 2 * NVME_NQ && nv_doorbells_wanted(); i++) {
+        int sl = doorbell_add(nv_db_event, NULL, (int)i);
+        nv_db_slot[i] = sl >= 0 ? sl + 1 : 0;
+    }
     disk_hold_register(nv_retry);
     pci_add_device(nv_pci_add);
 }
@@ -1046,6 +1098,7 @@ int snap_load_nvme(SnapRd *r, int apply)
         nv.naer = t->naer;
         memcpy(nv.aer_cid, t->aer_cid, sizeof nv.aer_cid);
         nv.dbs = t->dbs; nv.eis = t->eis;
+        nv_db_place();
         memcpy(nv.msix.tab, t->msix.tab, sizeof nv.msix.tab);
         memcpy(nv.msix.pending, t->msix.pending, sizeof nv.msix.pending);
         nv.held = 0;

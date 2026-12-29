@@ -20,7 +20,8 @@
 #     read back cold, NVMe against virtio-blk (NVME_BENCH=0: skipped).
 #  6. Shadow doorbells: the guest's 4 KB reads, then the control port's
 #     `stat`: Doorbell Buffer Config taken, CQ head writes that exited
-#     fewer than 1 in 20 completions.
+#     fewer than 1 in 20 completions; with KVM's any-length ioeventfds
+#     the SQ tail writes too, the rings coming as doorbell events.
 # Needs /dev/kvm, a static busybox, bsdtar, unsquashfs, python3, prlimit,
 # build/test-alpine.iso (tests/test_iso_boot.sh downloads it); part 2
 # qemu-img, part 4 /usr/share/ovmf/OVMF.fd. Skips (exit 0) without them.
@@ -206,8 +207,15 @@ wait $VM || true
 L=$(grep -a '^nvme:' $W/shadow.stat || true)
 CQE=$(echo "$L" | sed -n 's/.* \([0-9]*\) completions.*/\1/p')
 EXCQ=$(echo "$L" | sed -n 's/.*I\/O CQ head \([0-9]*\),.*/\1/p')
-if echo "$L" | grep -q 'shadow doorbells on' && [ -n "$CQE" ] && [ -n "$EXCQ" ] && [ "$CQE" -ge 200 ] && [ "$EXCQ" -lt $((CQE / 20)) ]; then
-    PASSES="$PASSES shadow doorbells: on, $EXCQ CQ head exits for $CQE completions;"
+EXSQ=$(echo "$L" | sed -n 's/.*I\/O SQ tail \([0-9]*\),.*/\1/p')
+EV=$(echo "$L" | sed -n 's/.*as doorbell events \([0-9]*\);.*/\1/p')
+# with ioeventfds of any length the SQ tail rings come as events too
+SQOK=1
+if grep -aq '^doorbells: KVM ioeventfd (any write size)' $W/shadow.stat; then
+    [ -n "$EXSQ" ] && [ -n "$EV" ] && [ "$EXSQ" -lt $((CQE / 20)) ] && [ "$EV" -ge $((CQE / 2)) ] || SQOK=0
+fi
+if echo "$L" | grep -q 'shadow doorbells on' && [ -n "$CQE" ] && [ -n "$EXCQ" ] && [ "$CQE" -ge 200 ] && [ "$EXCQ" -lt $((CQE / 20)) ] && [ $SQOK = 1 ]; then
+    PASSES="$PASSES shadow doorbells: on, for $CQE completions $EXCQ CQ head and $EXSQ SQ tail exits, $EV doorbell events;"
 else
     echo "FAIL: shadow doorbells: stat '$L' (log build/nvme-shadow.log)"; tail -n 15 $W/shadow.log
     cp $W/shadow.log build/nvme-shadow.log 2>/dev/null || true; FAILS=$((FAILS + 1))
