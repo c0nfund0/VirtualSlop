@@ -15,6 +15,7 @@
  *   hcs_fast_win.c  the fast view: the guest tools' capture over a Hyper-V
  *                   socket, presented with D3D11
  *   hcs_cert_win.c  the basic session's TLS certificate (-hcs-cert)
+ *   agent_hvsock_win.c  the guest agent's channel: a Hyper-V socket
  *
  * Moved from research/gpup-hcs (51d33ef, f6333d2): tools/gpup-hcs/
  * gpup_hcs_probe.c (windows mode), gpup_hcs_view.c and vmms_cert.c, which
@@ -75,6 +76,7 @@ typedef struct {
      * VMC_POWEROFF (ui_vmwin.h); 1 = done, else msg says why not */
     int (*machine)(void *ctx, int cmd, char *msg, size_t n);
     int (*paused)(void *ctx);
+    int agent;                      /* the guest agent listens (agent_hvsock_start()): Devices' files, the clipboard */
 } HcsView;
 /* Runs the window's message loop on this thread until it closes. 0 =
  * closed; else the window or the RDP control could not be made (the
@@ -104,5 +106,12 @@ int hcs_fast_key(int sc, int ext, int up);      /* any thread */
 int hcs_fast_text(const wchar_t *t, size_t n);  /* to type in the guest */
 void hcs_fast_release_mouse(void);
 uint32_t *hcs_fast_picture(int *w, int *h);     /* a copy of the guest's screen (free()), NULL = none yet */
+
+/* ---- agent_hvsock_win.c: the guest agent (ctl/agent.h) on the Hyper-V
+ * socket service port HCS_PORT_AGENT, bound to the VM vm_id names (the
+ * compute system's id, no braces). 1 = listening; 0 = -agent off, or the
+ * socket could not be made (said why). Stop before the VM's id is gone. */
+int agent_hvsock_start(const wchar_t *vm_id);
+void agent_hvsock_stop(void);
 
 #endif /* VSLOP_HOST_HCS_WIN_H */

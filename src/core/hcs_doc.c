@@ -24,6 +24,9 @@ static const HcsOpt hcs_opts[] = {
     { "-m", HO_USE, NULL }, { "-smp", HO_USE, NULL }, { "-hda", HO_USE, NULL }, { "-drive", HO_USE, NULL },
     { "-engine", HO_USE, NULL }, { "-gpu", HO_USE, NULL }, { "-control", HO_USE, NULL },
     { "-display", HO_USE, NULL }, { "-guest-os", HO_USE, NULL }, { "-secure-boot", HO_USE, NULL }, { "-guest-state", HO_USE, NULL },
+    /* the guest agent, on its Hyper-V socket (host/agent_hvsock_win.c) */
+    { "-agent", HO_USE, NULL }, { "-noagent", HO_USE, NULL }, { "-agent-dir", HO_USE, NULL },
+    { "-agent-clip", HO_USE, NULL }, { "-agent-files", HO_USE, NULL },
     /* Hyper-V's machine has its own of these, or the first increment none */
     { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_USE, NULL },
     { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },
@@ -34,8 +37,7 @@ static const HcsOpt hcs_opts[] = {
     { "-ahci", HO_IGNORE, NULL }, { "-ide", HO_IGNORE, NULL }, { "-hd-bus", HO_IGNORE, NULL },
     { "-usb", HO_IGNORE, NULL }, { "-kbd", HO_IGNORE, NULL }, { "-rtc", HO_IGNORE, NULL },
     { "-vga", HO_IGNORE, NULL }, { "-uuid", HO_IGNORE, NULL }, { "-rng", HO_IGNORE, NULL },
-    { "-agent", HO_IGNORE, NULL }, { "-noagent", HO_IGNORE, NULL }, { "-agent-dir", HO_IGNORE, NULL },
-    { "-agent-clip", HO_IGNORE, NULL }, { "-agent-files", HO_IGNORE, NULL }, { "-snapdir", HO_IGNORE, NULL },
+    { "-snapdir", HO_IGNORE, NULL },
     { "-capture-dir", HO_IGNORE, NULL }, { "-on-crash", HO_IGNORE, NULL }, { "-werror", HO_IGNORE, NULL },
     { "-disk-reserve", HO_IGNORE, NULL }, { "-profile", HO_IGNORE, NULL }, { "-accel", HO_IGNORE, NULL },
     { "-close", HO_IGNORE, NULL }, { "-menu", HO_IGNORE, NULL }, { "-host-key", HO_IGNORE, NULL },

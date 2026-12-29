@@ -746,6 +746,7 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.poweroff = hcs_ask_poweroff;
     hcs_ctl_ops.stat = hcs_stat;
     ctl_engine_cmd = hcs_ctl_command;
+    int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */
     ctl_start();   /* -control: listens now (dies on failure: the system ends with this process) */
     HANDLE waiter = CreateThread(NULL, 0, hcs_waiter, NULL, 0, NULL);
     if (!waiter) hcs_fail(sys, wid, vhd, "-engine hcs: cannot start the thread that waits for the VM");
@@ -783,11 +784,13 @@ int hcs_run(const HcsRun *r)
         v.menu = r->menu;
         v.machine = hcs_machine;
         v.paused = hcs_paused;
+        v.agent = agent;
         shown = wpipe && hcs_view_run(&v) == 0;
         free(wpipe);
         if (!shown) vlog(LOG_WARN, "-engine hcs: no window: the VM runs on; Ctrl-C (or the control port's shutdown) ends it");
     }
     WaitForSingleObject(hs.ended, INFINITE);
+    agent_hvsock_stop();
     WaitForSingleObject(waiter, 10000);
     CloseHandle(waiter);
     hcs.Close(sys);

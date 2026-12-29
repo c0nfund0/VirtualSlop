@@ -16,6 +16,9 @@ static const char HCS_CTL_HELP[] =
     "  shutdown [SECONDS]   ask the guest to shut down (its shutdown service); with\n"
     "                       SECONDS (1-3600): switch it off then unless it is down first\n"
     "  poweroff             switch the VM off at once\n"
+    "  agent [ip | shutdown | reboot | time-sync], clipboard [set TEXT], drop NAME\n"
+    "                       the guest agent, as with the native engine (over its\n"
+    "                       Hyper-V socket; not with -agent off)\n"
     "  quit                 end this session (the VM runs on)\n";
 
 /* the protocol's other commands (control.c CTL_HELP): known, not here */

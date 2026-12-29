@@ -298,9 +298,11 @@ static void test_args(void)
     CHECK(args("-engine hcs -hda disk.vdi", err, sizeof err, notes, sizeof notes) && !notes[0], "minimal: %s", err);
     CHECK(args("-engine hcs -drive disk.vdi -m 8192 -smp 4 -gpu partition -control pipe:w11 -display none -guest-os linux -secure-boot on",
                err, sizeof err, notes, sizeof notes) && !notes[0], "every used option: %s / %s", err, notes);
+    CHECK(args("-engine hcs -hda d.vdi -agent on -agent-dir x -agent-clip both -agent-files to-guest -noagent", err, sizeof err, notes,
+               sizeof notes) && !notes[0], "the guest agent's options are used (its Hyper-V socket): %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -net user -nic user -tpm d.tpm -usb -bios bundled:ovmf -cdrom x.iso -agent off -rtc local -net user",
                err, sizeof err, notes, sizeof notes), "ignored ones refused: %s", err);
-    CHECK(!strcmp(notes, "-net -nic -usb -bios -cdrom -agent -rtc"), "notes: [%s]", notes);   /* -tpm: the vTPM */
+    CHECK(!strcmp(notes, "-net -nic -usb -bios -cdrom -rtc"), "notes: [%s]", notes);   /* -tpm: the vTPM; -agent: its Hyper-V socket */
     CHECK(args("-engine hcs -hda d.vdi -drive x.iso,media=cdrom", err, sizeof err, notes, sizeof notes) &&
           strstr(notes, "-drive(CD)"), "a CD drive: %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off -gpu3d", err, sizeof err, notes, sizeof notes) == 0 &&

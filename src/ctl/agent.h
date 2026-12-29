@@ -2,8 +2,9 @@
 /*
  * agent.h - the host side of the guest agent: shared clipboard and file
  * transfer, and (protocol 2) the guest's addresses, a clean shutdown and
- * setting its clock, over the virtio-serial port (src/dev/dev_virtio_serial.c),
- * speaking src/ctl/agent_proto.h. docs/GUEST_AGENT.md has the design.
+ * setting its clock, over the virtio-serial port (src/dev/dev_virtio_serial.c)
+ * or, with -engine hcs, a Hyper-V socket (AgentTransport below), speaking
+ * src/ctl/agent_proto.h. docs/GUEST_AGENT.md has the design.
  *
  *   -agent                 the device (also on with -guest-tools; -noagent: off)
  *   -agent-dir DIR         files from the guest land here; `drop NAME` sends
@@ -11,9 +12,10 @@
  *   -agent-clip MODE       both | to-guest | from-guest | off (default both)
  *   -agent-files MODE      the same for files
  *
- * Threads: all state is under the device lock. The device's callbacks come
- * with it held (vCPU thread); the functions below that the window or the
- * control port call take it themselves. Files are read and written with
+ * Threads: all state is under the device lock. The device's callbacks (or
+ * the stream transport's, on its own thread) come with it held (vCPU
+ * thread); the functions below that the window or the control port call
+ * take it themselves. Files are read and written with
  * the hfs_* contract (src/host/host_fs_*.c): one checked name at a time
  * under a folder, no links or reparse points followed.
  *
@@ -73,6 +75,33 @@ int agent_mode_parse(const char *s, int *mode);
  * set and before the devices register. Never fails: a folder that cannot
  * be opened is reported when a file arrives. */
 void agent_init(const AgentCfg *cfg);
+
+/* ---- the transport (docs/GUEST_AGENT.md "Transports"). One agent, two
+ * transports: the virtio-serial port on the native engine (agent_init()
+ * attaches it to the device) and a byte stream on -engine hcs (a Hyper-V
+ * socket: ctl/agent_stream.h, host/agent_hvsock_win.c). Everything above
+ * and below - limits, parsers, requests - is the same on both. A transport
+ * gives one write function and calls the four events, all with the device
+ * lock held. */
+typedef struct {
+    const char *name;                                   /* for `agent`: "port" (virtio-serial), "Hyper-V socket" */
+    /* bytes taken now; 0 = none (room() follows once there is room). Never waits. */
+    uint32_t (*write)(const uint8_t *p, uint32_t n);
+} AgentTransport;
+/* agent_init() on another transport: no device is attached. */
+void agent_init_on(const AgentCfg *cfg, const AgentTransport *t);
+/* agent_setup() for an engine without the virtio-serial device: the
+ * options as parsed (-agent off, -profile secure: off), on t. 1 = on. */
+int agent_setup_on(const AgentTransport *t);
+/* The transport's events (lock held): the guest side connected (1) or went
+ * away (0) - a session is one connection; bytes from it (NULL: bytes were
+ * lost, the session waits for a new connection); it takes bytes again; a
+ * periodic poll (the clock watch, file data), at least every 100 ms while
+ * connected. */
+void agent_tr_open(int open);
+void agent_tr_bytes(const uint8_t *p, uint32_t n);
+void agent_tr_room(void);
+void agent_tr_poll(void);
 int agent_connected(void);              /* the guest agent said hello */
 /* Host clipboard text (UTF-8) to the guest. 1 = sent, 0 = no agent or not
  * allowed (or the same text the guest just sent), -1 = not UTF-8 (or a NUL)

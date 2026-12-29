@@ -67,6 +67,10 @@ static struct {
     uint64_t hello_ans;                 /* host_ns() of the last answer to a repeated hello */
 } ag = { .root = HFS_NONE };
 
+/* The transport (agent.h): the virtio-serial port unless agent_init_on() named another. */
+static const AgentTransport ag_vser_tr = { "port", vser_to_guest };
+static const AgentTransport *ag_tr = &ag_vser_tr;
+
 static uint64_t ag_clock_default(void) { return (uint64_t)time(NULL) * AG_NS; }
 static uint64_t (*ag_clock)(void) = ag_clock_default;
 void agent_set_clock(uint64_t (*utc_ns)(void)) { ag_clock = utc_ns ? utc_ns : ag_clock_default; }
@@ -134,8 +138,8 @@ static int ag_send(uint16_t type, const void *a, uint32_t an, const void *b, uin
 static void ag_flush(void)
 {
     while (ag.oq_len) {
-        uint32_t k = vser_to_guest(ag.oq + ag.oq_head, ag.oq_len);
-        if (!k) break;
+        uint32_t k = ag_tr->write(ag.oq + ag.oq_head, ag.oq_len);
+        if (!k || k > ag.oq_len) break;   /* a transport taking more than it was given: nothing taken */
         ag.oq_head += k; ag.oq_len -= k;
     }
     if (!ag.oq_len) ag.oq_head = 0;
@@ -590,9 +594,15 @@ static void ag_poll(void) { ag_clock_watch(); ag_pump(); }
 /* A snapshot was loaded: the guest's clock is what it was when it was saved. */
 static void ag_restored(void) { ag.tsync_want = 1; ag.tsync_last = 0; ag.last_poll = 0; }
 static const VserBackend ag_backend = { ag_from_guest, ag_open, ag_room, ag_poll, ag_restored };
+/* the same events for another transport (agent.h) */
+void agent_tr_open(int open) { if (ag.on) ag_open(open); }
+void agent_tr_bytes(const uint8_t *p, uint32_t n) { if (ag.on && ag.open) ag_from_guest(p, n); }
+void agent_tr_room(void) { if (ag.on) ag_room(); }
+void agent_tr_poll(void) { if (ag.on) ag_poll(); }
 
-void agent_init(const AgentCfg *cfg)
+void agent_init_on(const AgentCfg *cfg, const AgentTransport *t)
 {
+    ag_tr = t;
     ag.on = 1;
     ag.clip = cfg->clip;
     ag.files = cfg->files;
@@ -602,6 +612,10 @@ void agent_init(const AgentCfg *cfg)
     ag.oq = (uint8_t *)malloc(AGENT_OQ);
     if (!ag.body || !ag.oq) die("out of memory (guest agent buffers)");
     agp_dec_init(&ag.dec, ag.body);
+}
+void agent_init(const AgentCfg *cfg)
+{
+    agent_init_on(cfg, &ag_vser_tr);
     vser_set_backend(&ag_backend);
 }
 
@@ -650,6 +664,16 @@ void agent_setup(int guest_tools)
     }
     AgentCfg c = { ag_opts.dir, ag_opts.clip, ag_opts.files };
     agent_init(&c);
+}
+int agent_setup_on(const AgentTransport *t)
+{
+    if (ag_opts.off) {
+        if (ag_opts.dir) fprintf(stderr, "vslop: -agent-dir has no effect with -agent off\n");
+        return 0;
+    }
+    AgentCfg c = { ag_opts.dir, ag_opts.clip, ag_opts.files };
+    agent_init_on(&c, t);
+    return 1;
 }
 
 /* ------------------------------------------------------------ for the window and the control port */
@@ -764,7 +788,9 @@ void agent_status(char *out, size_t cap)
                 AP("guest interfaces: %s\n", t);
             }
         }
-        else AP("guest agent not connected (port %s%s)\n", ag.open ? "open" : "closed", ag.broken ? ", stream broken" : "");
+        else if (ag_tr == &ag_vser_tr) AP("guest agent not connected (port %s%s)\n", ag.open ? "open" : "closed", ag.broken ? ", stream broken" : "");
+        else AP("guest agent not connected (%s: %s%s)\n", ag_tr->name, ag.open ? "connected" : "waiting for the guest",
+                ag.broken ? ", stream broken" : "");
         AP("clipboard %s, files %s, folder %s\n",
            ag.clip == AGENT_BOTH ? "both" : ag.clip == AGENT_TO_GUEST ? "to-guest" : ag.clip == AGENT_FROM_GUEST ? "from-guest" : "off",
            ag.files == AGENT_BOTH ? "both" : ag.files == AGENT_TO_GUEST ? "to-guest" : ag.files == AGENT_FROM_GUEST ? "from-guest" : "off",

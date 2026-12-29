@@ -14,6 +14,8 @@
  *                           (1-3600), switch it off after that long
  *                           unless it is down first
  *   poweroff                switch the VM off at once (as pulling the plug)
+ *   agent, clipboard, drop  control.c's own, when the guest agent runs on
+ *                           its Hyper-V socket (ctl_engine_agent); else as below
  * Every other command of the protocol answers "ERR <command> is not
  * available with -engine hcs"; anything else "ERR unknown command".
  *
