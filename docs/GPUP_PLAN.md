@@ -905,6 +905,25 @@ display). DESTROYPROCESS follows. Linux does not check the content of
 GETINTERNALADAPTERINFO beyond its size, so Windows' stage-5 refusal has
 to come from something only vrd checks.
 
+## test52: stage 8, the driver store
+
+After QAI 48 (QUERYREGISTRY, 1072 bytes: D3DDDI_QUERYREGISTRY_INFO's 552
+and room for a path; query type 3, the driver image path) the guest sent
+GETDRIVERSTOREFILE (53) with 8 bytes of arguments (01 00 .. 00); refused,
+it logged stage 8 with STATUS_NOT_SUPPORTED and stopped the adapter.
+Commands 53/54/55 (GETDRIVERSTOREFILE, READDRIVERSTOREFILE,
+GETNEXTHARDLINK) are only numbers in Linux's dxgvmbus.h: no public source
+has their layouts. The guest asks for them because GETINTERNALADAPTERINFO
+said copy mode 1. Microsoft's "GPU paravirtualization" page (Host
+DriverStore for full VMs): the driver store copy to a VM "is disabled in
+the released version of the OS"; DriverStoreCopyMode 0 = no copy, and the
+UMD's files are expected in the guest's
+%windir%\system32\HostDriverStore\FileRepository\<folder> (vslop logs the
+folder at start: "driver store folder ..."). So on WHP vslop now says
+copy mode 0 (VSLOP_GPUP_COPY=1 for the dump's 1), and QUERYREGISTRY goes
+to the host's D3DKMT (query types 0-3 only, the value name terminated,
+physical adapter 0, outputs cleared before the call).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

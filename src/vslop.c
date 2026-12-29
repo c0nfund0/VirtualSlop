@@ -2693,9 +2693,16 @@ static void whp_gpup_host(void)
          * adapter): DDI version 0x11007 (the host's, not the driver's
          * 3200), copy mode 1, VA-backed VM and async messages always, the
          * hardware scheduler capable (state 2) when the driver supports
-         * it, not enabled */
+         * it, not enabled. Copy mode here 0, not the dump's 1: with 1 a
+         * Windows guest fetches the driver store over VMBus
+         * (GETDRIVERSTOREFILE, test52: refused -> LOGEVENT stage 8),
+         * whose layouts no public source has; the docs ("GPU
+         * paravirtualization", Host DriverStore for full VMs) call that
+         * copy disabled in released Windows, mode 0 = no copy: the files
+         * are expected in the guest's HostDriverStore already.
+         * VSLOP_GPUP_COPY=1 (or gpup set COPY 1) for the dump's value. */
         cur.ddi_version = 0x11007;
-        cur.copy_mode = 1;
+        cur.copy_mode = 0;
         cur.flags = 0x60u | (s7 >= 0 && (caps27 & 1) ? 0x10u | 2u << 7 : 0u);
         cur.valid = 1;
         vlog(LOG_NOTE, "gpup: host adapter %lu: WDDM 2.7 caps 0x%X [0x%08lX] (HW scheduler supported %u, enabled %u)", (unsigned long)i,

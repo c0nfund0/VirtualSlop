@@ -928,11 +928,13 @@ static int vg_call(uint8_t *b, uint32_t n, uint64_t tid, uint8_t *r, uint32_t rm
     while (g_recv(&h2g, &type, &t, r, rmax, &dl)) if (type == VMB_PKT_COMP && t == tid) { got = 1; *rl = dl; }
     return got;
 }
-static uint32_t fq_type, fq_size, fq_in0;
+static uint32_t fq_type, fq_size, fq_in0, fq_pidx, fq_out;
+static uint16_t fq_nameend;
 static int32_t fake_qai(uint32_t type, void *data, uint32_t size)
 {
     uint8_t *d = data;
     fq_type = type; fq_size = size; memcpy(&fq_in0, d, 4);
+    if (size >= 552) { memcpy(&fq_pidx, d + 532, 4); memcpy(&fq_nameend, d + 526, 2); memcpy(&fq_out, d + 544, 4); }
     for (uint32_t i = 4; i < size; i++) d[i] = (uint8_t)(0xA0 + i);
     return 0;
 }
@@ -984,7 +986,7 @@ static void test_replug(void)
 
 static void test_vgpu(void)
 {
-    static uint8_t b[1024], r[1024];
+    static uint8_t b[2048], r[2048];
     uint32_t rl = 0;
     initiate(0x60000, 0, 0);
     msg_type(3);
@@ -1075,6 +1077,24 @@ static void test_vgpu(void)
         p32(q, 48); p32(q + 4, 552);
         n = dxg_vgpu(b, 2, q, 8 + 552 > sizeof q ? 8 + 524 : 8 + 552);
         CHECK(vg_call(b, n, 0x7E, r, sizeof r, &rl) && rl == 560 && le32(r) == 0xC00000BBu, "QAI QUERYREGISTRY without all its bytes: refused");
+        {   /* QUERYREGISTRY with room for the value (test52: 1072 bytes, DRIVERIMAGEPATH) */
+            static uint8_t qr[8 + 1072];
+            memset(qr, 0x41, sizeof qr);   /* a name with no end, outputs filled by the guest */
+            p32(qr, 48); p32(qr + 4, 1072); p32(qr + 8, 3); p32(qr + 8 + 532, 7);
+            n = dxg_vgpu(b, 2, qr, sizeof qr);
+            CHECK(vg_call(b, n, 0x6A, r, sizeof r, &rl) && rl == 1080 && le32(r) == 0 && fq_type == 48 && fq_size == 1072 && fq_in0 == 3 &&
+                  fq_pidx == 0 && fq_nameend == 0 && fq_out == 0 && r[4 + 1071] == (uint8_t)(0xA0 + 1071),
+                  "QUERYREGISTRY 1072 bytes (1076, padded to 1080): the host's D3DKMT; physical adapter 0, the name ended, the outputs cleared");
+            p32(qr + 8, 9);
+            fq_type = 0;
+            n = dxg_vgpu(b, 2, qr, sizeof qr);
+            CHECK(vg_call(b, n, 0x6B, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fq_type == 0, "QUERYREGISTRY query type 9: refused, the host not asked");
+            gpupv_set_host(NULL);
+            p32(qr + 8, 2);
+            n = dxg_vgpu(b, 2, qr, sizeof qr);
+            CHECK(vg_call(b, n, 0x6C, r, sizeof r, &rl) && le32(r) == 0xC0000034u, "QUERYREGISTRY without a host D3DKMT: not found");
+            gpupv_set_host(&h);
+        }
         gpupv_set_host(NULL);
         uint8_t fe[4] = { 7, 0, 0, 0 };
         n = dxg_vgpu(b, 68, fe, 4);

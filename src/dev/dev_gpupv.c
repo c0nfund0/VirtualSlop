@@ -104,9 +104,22 @@ static uint32_t gpv_processes;
  * any physical adapter index in the input set to 0 (pidx: its offset);
  * QF_ONE: one physical adapter; QF_UMD: UMDRIVERNAME, only the D3D12
  * driver (version 3), others STATUS_INVALID_PARAMETER as a real host;
- * QF_NOTFOUND: STATUS_OBJECT_NAME_NOT_FOUND (registry queries, as a real
- * host answered its one). Everything else: STATUS_NOT_SUPPORTED. */
-enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_NOTFOUND };
+ * QF_REG: QUERYREGISTRY, D3DDDI_QUERYREGISTRY_INFO (552 bytes) and room
+ * for the value after it (test52's guest: 1072 bytes, DRIVERIMAGEPATH),
+ * the host's D3DKMT on the backing adapter - only the four query types
+ * (service key, adapter key, driver store path, driver image path: the
+ * driver's own keys, read-only; docs "GPU paravirtualization", Registry
+ * access from UMD), the value name terminated, the physical adapter 0;
+ * without a host D3DKMT STATUS_OBJECT_NAME_NOT_FOUND (a real host's
+ * answer to the WSL2 guest's one). Everything else: STATUS_NOT_SUPPORTED. */
+enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_REG };
+#define QREG_LEN      552u     /* D3DDDI_QUERYREGISTRY_INFO with an 8-byte value */
+#define QREG_NAME     8u       /* ValueName[260], UTF-16 */
+#define QREG_VTYPE    528u
+#define QREG_PIDX     532u
+#define QREG_OUTSIZE  536u
+#define QREG_STATUS   540u
+#define QREG_MAX      (QREG_LEN + 32768u)
 static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] = {
     { 15, QF_FWD, -1, 4 },     /* ADAPTERTYPE */
     { 57, QF_FWD, -1, 4 },     /* ADAPTERTYPE_RENDER */
@@ -125,7 +138,7 @@ static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] 
     { 27, QF_FWD, -1, 4 },     /* XBOX */
     { 30, QF_ONE, -1, 4 },     /* PHYSICALADAPTERCOUNT */
     { 1, QF_UMD, -1, 524 },    /* UMDRIVERNAME: version, 260 UTF-16 */
-    { 48, QF_NOTFOUND, -1, 552 },   /* QUERYREGISTRY */
+    { 48, QF_REG, -1, QREG_LEN },   /* QUERYREGISTRY */
 };
 static GpupHost gpv_host;   /* the host adapter (gpupv_set_host()), valid 0: none */
 static uint64_t iospace_base, iospace_len;
@@ -273,7 +286,8 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         int old = guest_if_version && guest_if_version < GPV_IF_VERSION;
         int k = -1;
         for (int i = 0; i < (int)(sizeof QAI_OK / sizeof QAI_OK[0]); i++) if (QAI_OK[i].type == qt) { k = i; break; }
-        if (!old && k >= 0 && pds == QAI_OK[k].size && after >= 8 + pds) {
+        int size_ok = k >= 0 && (QAI_OK[k].how == QF_REG ? pds >= QREG_LEN && pds <= QREG_MAX : pds == QAI_OK[k].size);
+        if (!old && size_ok && after >= 8 + pds) {
             uint8_t *d = r + 4;
             memcpy(d, c + CMD_HDR + 8, pds);   /* the guest's input, a copy (the packet stays the guest's) */
             uint32_t qs = ST_NOT_SUPPORTED;
@@ -288,7 +302,20 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
                 if (le32(d) != 3) qs = ST_INVALID_PARAMETER;
                 else if (gpv_host.qai) { memset(d + 4, 0, pds - 4); qs = (uint32_t)gpv_host.qai(qt, d, pds); }
                 break;
-            default: qs = ST_NAME_NOT_FOUND; break;
+            case QF_REG: {
+                uint32_t qtype = le32(d);
+                memset(d + QREG_NAME + 2 * 259, 0, 2);   /* the name ends inside its 260 characters */
+                put32(d + QREG_PIDX, 0);
+                memset(d + QREG_OUTSIZE, 0, pds - QREG_OUTSIZE);   /* outputs: the host's alone */
+                if (qtype > 3) qs = ST_INVALID_PARAMETER;
+                else if (gpv_host.qai) qs = (uint32_t)gpv_host.qai(qt, d, pds);
+                else qs = ST_NAME_NOT_FOUND;
+                if (show) vlog(LOG_NOTE, "gpup: QUERYREGISTRY query type %u, value type %u, %u bytes: NTSTATUS 0x%08X, "
+                               "registry status %u, output %u bytes", (unsigned)qtype, (unsigned)le32(d + QREG_VTYPE), (unsigned)pds,
+                               (unsigned)qs, (unsigned)le32(d + QREG_STATUS), (unsigned)le32(d + QREG_OUTSIZE));
+                break;
+            }
+            default: break;
             }
             put32(r, qs);
             n = 4 + pds;
