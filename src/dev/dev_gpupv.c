@@ -317,7 +317,7 @@ static int obj_new(uint8_t t, uint32_t proc)
  * that need a page are refused). */
 #define GPV_IOS_MAX  16384u   /* 64 MB of the window */
 #define GPV_PAGE     4096ull
-static struct { uint64_t host; uint32_t refs; uint8_t rng; } gpv_ios[GPV_IOS_MAX];
+static struct { uint64_t host; uint32_t refs; } gpv_ios[GPV_IOS_MAX];
 static unsigned gpv_ios_used;
 static int ios_window_ok(uint64_t base, uint64_t len)
 {
@@ -336,7 +336,7 @@ static int ios_map(uint64_t host_va, uint64_t *gpa)
     if (slots > GPV_IOS_MAX) slots = GPV_IOS_MAX;
     int fr = -1;
     for (unsigned i = 0; i < slots; i++) {
-        if (gpv_ios[i].refs && !gpv_ios[i].rng && gpv_ios[i].host == page) { gpv_ios[i].refs++; *gpa = iospace_base + i * GPV_PAGE + off; return 0; }
+        if (gpv_ios[i].refs && gpv_ios[i].host == page) { gpv_ios[i].refs++; *gpa = iospace_base + i * GPV_PAGE + off; return 0; }
         if (!gpv_ios[i].refs && fr < 0) fr = (int)i;
     }
     if (fr < 0) return -1;
@@ -346,44 +346,56 @@ static int ios_map(uint64_t host_va, uint64_t *gpa)
     *gpa = g + off;
     return 0;
 }
+/* Read-write ranges (LOCK2): above the page slots, from GPV_RNG_BASE
+ * of the window up to GPV_RNG_SPAN more (test77: the guest keeps its
+ * allocations locked, 64 MB of slots were not enough), at most
+ * GPV_RNG_MAX ranges, sorted by offset, first fit. Never shared. */
+#define GPV_RNG_BASE  ((uint64_t)GPV_IOS_MAX * GPV_PAGE)
+#define GPV_RNG_SPAN  (4ull << 30)
+#define GPV_RNG_MAX   4096u
+static struct { uint64_t off, size; } gpv_rng[GPV_RNG_MAX];
+static unsigned gpv_nrng;
+static uint64_t gpv_rng_bytes;
 /* host memory at host_va (page aligned), size bytes, mapped read-write
- * in free consecutive slots of the window (never shared); *gpa: where.
- * 0: done. */
+ * in a free part of the range area; *gpa: where. 0: done. */
 static int ios_map_range(uint64_t host_va, uint64_t size, uint64_t *gpa)
 {
     const char *v = gpv_getenv("VSLOP_GPUP_IOSPACE");
     if ((v && !strcmp(v, "off")) || !gpv_host.iospace_map_rw || !host_va || (host_va & (GPV_PAGE - 1)) || !size ||
-        (size & (GPV_PAGE - 1)) || !ios_window_ok(iospace_base, iospace_len))
+        (size & (GPV_PAGE - 1)) || size > 0xFFFFF000ull || !ios_window_ok(iospace_base, iospace_len) || gpv_nrng >= GPV_RNG_MAX)
         return -1;
-    uint64_t slots = iospace_len / GPV_PAGE, n = size / GPV_PAGE;
-    if (slots > GPV_IOS_MAX) slots = GPV_IOS_MAX;
-    if (n > slots) return -1;
-    for (uint64_t i = 0; i + n <= slots; i++) {
-        uint64_t k = 0;
-        while (k < n && !gpv_ios[i + k].refs) k++;
-        if (k < n) { i += k; continue; }
-        uint64_t g = iospace_base + i * GPV_PAGE;
-        if (size > 0xFFFFFFFFull || gpv_host.iospace_map_rw(g, host_va, (uint32_t)size) != 0) return -1;
-        for (k = 0; k < n; k++) { gpv_ios[i + k].host = host_va + k * GPV_PAGE; gpv_ios[i + k].refs = 1; gpv_ios[i + k].rng = 1; }
-        gpv_ios_used += (unsigned)n;
-        *gpa = g;
-        return 0;
+    uint64_t lim = iospace_len < GPV_RNG_BASE + GPV_RNG_SPAN ? iospace_len : GPV_RNG_BASE + GPV_RNG_SPAN;
+    uint64_t at = GPV_RNG_BASE;
+    unsigned i = 0;
+    for (; i < gpv_nrng; i++) {   /* at most GPV_RNG_MAX steps */
+        if (gpv_rng[i].off >= at && gpv_rng[i].off - at >= size) break;
+        at = gpv_rng[i].off + gpv_rng[i].size;
     }
-    return -1;
+    if (at > lim || lim - at < size) return -1;
+    if (gpv_host.iospace_map_rw(iospace_base + at, host_va, (uint32_t)size) != 0) return -1;
+    memmove(&gpv_rng[i + 1], &gpv_rng[i], (gpv_nrng - i) * sizeof gpv_rng[0]);
+    gpv_rng[i].off = at; gpv_rng[i].size = size;
+    gpv_nrng++; gpv_rng_bytes += size;
+    *gpa = iospace_base + at;
+    return 0;
 }
 static void ios_unmap_range(uint64_t gpa, uint64_t size)
 {
-    if (gpa < iospace_base || !size || size > (uint64_t)GPV_IOS_MAX * GPV_PAGE || gpa - iospace_base > (uint64_t)GPV_IOS_MAX * GPV_PAGE - size) return;
-    unsigned i0 = (unsigned)((gpa - iospace_base) / GPV_PAGE), n = (unsigned)(size / GPV_PAGE);
-    if (gpv_host.iospace_unmap) gpv_host.iospace_unmap(gpa, (uint32_t)size);
-    for (unsigned k = 0; k < n; k++)
-        if (gpv_ios[i0 + k].refs && gpv_ios[i0 + k].rng) { memset(&gpv_ios[i0 + k], 0, sizeof gpv_ios[0]); gpv_ios_used--; }
+    if (gpa < iospace_base || !size) return;
+    uint64_t off = gpa - iospace_base;
+    for (unsigned i = 0; i < gpv_nrng; i++)
+        if (gpv_rng[i].off == off && gpv_rng[i].size == size) {
+            if (gpv_host.iospace_unmap) gpv_host.iospace_unmap(gpa, (uint32_t)size);
+            memmove(&gpv_rng[i], &gpv_rng[i + 1], (gpv_nrng - i - 1) * sizeof gpv_rng[0]);
+            gpv_nrng--; gpv_rng_bytes -= size;
+            return;
+        }
 }
 static void ios_unmap(uint64_t gpa)
 {
     if (gpa < iospace_base || gpa - iospace_base >= (uint64_t)GPV_IOS_MAX * GPV_PAGE) return;
     unsigned i = (unsigned)((gpa - iospace_base) / GPV_PAGE);
-    if (gpv_ios[i].rng || !gpv_ios[i].refs || --gpv_ios[i].refs) return;
+    if (!gpv_ios[i].refs || --gpv_ios[i].refs) return;
     if (gpv_host.iospace_unmap) gpv_host.iospace_unmap(iospace_base + i * GPV_PAGE, (uint32_t)GPV_PAGE);
     gpv_ios[i].host = 0; gpv_ios_used--;
 }
@@ -393,6 +405,9 @@ static void ios_reset(void)
         if (gpv_ios[i].refs && gpv_host.iospace_unmap) gpv_host.iospace_unmap(iospace_base + i * GPV_PAGE, (uint32_t)GPV_PAGE);
     memset(gpv_ios, 0, sizeof gpv_ios);
     gpv_ios_used = 0;
+    for (unsigned i = 0; i < gpv_nrng; i++)
+        if (gpv_host.iospace_unmap) gpv_host.iospace_unmap(iospace_base + gpv_rng[i].off, (uint32_t)gpv_rng[i].size);
+    gpv_nrng = 0; gpv_rng_bytes = 0;
 }
 static uint32_t obj_host_device(uint32_t dev)
 {
@@ -413,6 +428,11 @@ static void lock_drop(GpvObj *o, int host_call)
     o->lock_refs = 0; o->lock_gpa = o->lock_va = o->lock_size = o->lock_bounce = 0;
 }
 static void waits_cancel(int all, uint32_t device);
+/* paging queues destroyed with their device, for the guest's own
+ * DESTROYPAGINGQUEUE after it (a short ring; an entry answers once) */
+#define GPV_PQ_GONE 64u
+static struct { uint32_t h, proc; } gpv_pq_gone[GPV_PQ_GONE];
+static unsigned gpv_pq_gone_n;
 static void obj_free(unsigned slot)
 {
     GpvObj *o = &gpv_obj[slot];
@@ -649,7 +669,15 @@ static uint32_t destroy_device(const uint8_t *a, uint32_t after, char *wb, size_
     int s = obj_find(h, GO_DEVICE);
     if (s < 0) { snprintf(wb, wbn, "DESTROYDEVICE 0x%X: not ours, STATUS_INVALID_PARAMETER", (unsigned)h); return ST_INVALID_PARAMETER; }
     unsigned kids = 0;
-    for (unsigned i = 0; i < GPV_OBJ_MAX; i++) if (gpv_obj[i].type && gpv_obj[i].device == h) { obj_free(i); kids++; }
+    for (unsigned i = 0; i < GPV_OBJ_MAX; i++)
+        if (gpv_obj[i].type && gpv_obj[i].device == h) {
+            if (gpv_obj[i].type == GO_PAGINGQUEUE) {   /* the guest destroys its paging queues after the device (test77) */
+                gpv_pq_gone[gpv_pq_gone_n % GPV_PQ_GONE].h = obj_handle(i);
+                gpv_pq_gone[gpv_pq_gone_n % GPV_PQ_GONE].proc = gpv_obj[i].proc;
+                gpv_pq_gone_n++;
+            }
+            obj_free(i); kids++;
+        }
     obj_free((unsigned)s);
     snprintf(wb, wbn, "DESTROYDEVICE 0x%X: destroyed with %u object(s), STATUS_SUCCESS", (unsigned)h, kids);
     return ST_SUCCESS;
@@ -775,7 +803,18 @@ static uint32_t destroy_pq(uint32_t proc, const uint8_t *a, uint32_t after, char
 {
     uint32_t h = after >= 4 ? le32(a) : 0;
     int q = obj_find(h, GO_PAGINGQUEUE);
-    if (q < 0 || gpv_obj[q].proc != proc) { snprintf(wb, wbn, "DESTROYPAGINGQUEUE 0x%X: not this process's, STATUS_INVALID_PARAMETER", (unsigned)h); return ST_INVALID_PARAMETER; }
+    if (q < 0 || gpv_obj[q].proc != proc) {
+        for (unsigned i = 0; i < GPV_PQ_GONE; i++)
+            if (gpv_pq_gone[i].h == h && gpv_pq_gone[i].proc == proc) {
+                gpv_pq_gone[i].h = 0;
+                snprintf(wb, wbn, "DESTROYPAGINGQUEUE 0x%X: destroyed already with its device, STATUS_SUCCESS", (unsigned)h);
+                return ST_SUCCESS;
+            }
+        if (q < 0) snprintf(wb, wbn, "DESTROYPAGINGQUEUE 0x%X: not a live paging queue, STATUS_INVALID_PARAMETER", (unsigned)h);
+        else snprintf(wb, wbn, "DESTROYPAGINGQUEUE 0x%X: process 0x%X's, not this process's, STATUS_INVALID_PARAMETER", (unsigned)h,
+                             (unsigned)gpv_obj[q].proc);
+        return ST_INVALID_PARAMETER;
+    }
     obj_free((unsigned)q);
     snprintf(wb, wbn, "DESTROYPAGINGQUEUE 0x%X: destroyed, %u objects, %u IoSpace page(s)", (unsigned)h, gpv_nobj, gpv_ios_used);
     return ST_SUCCESS;
@@ -816,6 +855,13 @@ static uint32_t create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, ui
     int ds = obj_find(dev, GO_DEVICE);
     if (ds < 0 || gpv_obj[ds].proc != proc || !gpv_obj[ds].host || !gpv_host.alloc_create) {
         snprintf(wb, wbn, "CREATEALLOCATION on device 0x%X: not this process's device with a host device, refused", (unsigned)dev);
+        return ST_INVALID_PARAMETER;
+    }
+    if (fl & 0x52u) {   /* create_shared (1), restrict_shared_access (4), nt_security_sharing (6): a resource another guest process
+                         * opens (OPENRESOURCE, CREATENTSHAREDOBJECT: route B's, feature/gpup-present) */
+        snprintf(wb, wbn, "CREATEALLOCATION %u allocation(s), flags 0x%X: shared (%s%s%s), not taken here (the sharing commands are route B's): refused",
+                 (unsigned)cnt, (unsigned)fl, fl & 2u ? "create_shared " : "", fl & 0x10u ? "restrict_shared_access " : "",
+                 fl & 0x40u ? "nt_security_sharing" : "");
         return ST_INVALID_PARAMETER;
     }
     if (!cnt || cnt > GPUP_ALLOC_MAX || rts > CA_BLOB_MAX || rps > CA_BLOB_MAX || (fl & ~CA_FLAGS_OK) || (res && (fl & 1u))) {
@@ -1327,7 +1373,8 @@ static uint32_t lock2(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *
         if (!bounce || ios_map_range(bounce, size, &gpa) != 0) {
             if (bounce && gpv_host.bounce_free) gpv_host.bounce_free(bounce, size);
             gpv_host.unlock2(gpv_obj[ds].host, o->host);
-            snprintf(wb, wbn, "LOCK2 allocation 0x%X: 0x%llX bytes, no room in the IoSpace, refused", (unsigned)al, (unsigned long long)size);
+            snprintf(wb, wbn, "LOCK2 allocation 0x%X: 0x%llX bytes, no room in the IoSpace (%u range(s), 0x%llX bytes locked, window 0x%llX): refused",
+                     (unsigned)al, (unsigned long long)size, gpv_nrng, (unsigned long long)gpv_rng_bytes, (unsigned long long)iospace_len);
             return ST_INSUFFICIENT_RESOURCES;
         }
     }
@@ -1887,11 +1934,17 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
             case QF_ONE: put32(d, 1); qs = ST_SUCCESS; break;
             case QF_UMDPRIV: {   /* guest bytes into the host driver's QueryAdapterInfo: the owner's switch */
                 const char *uv = gpv_getenv("VSLOP_GPUP_UMDPRIVATE");
+                static unsigned umdq;   /* numbered: their order against CREATECONTEXTVIRTUAL shows in the log */
+                char hin[3 * 32 + 8], hout[3 * 32 + 8];
+                hex(d, pds < 32 ? pds : 32, hin, sizeof hin);   /* the guest's query, before the host writes over it */
                 if (!(uv && !strcmp(uv, "on"))) { memset(d, 0, pds); qs = ST_NOT_SUPPORTED; }
                 else if (gpv_host.qai) qs = (uint32_t)gpv_host.qai(qt, d, pds);
                 if ((int32_t)qs < 0) memset(d, 0, pds);
-                if (show) vlog(LOG_NOTE, "gpup: UMDRIVERPRIVATE %u bytes: %s, NTSTATUS 0x%08X", (unsigned)pds,
-                               uv && !strcmp(uv, "on") ? "the host driver's" : "refused (UMDPRIVATE is off)", (unsigned)qs);
+                hex(d, pds < 32 ? pds : 32, hout, sizeof hout);
+                umdq++;
+                if (show) vlog(LOG_NOTE, "gpup: UMDRIVERPRIVATE #%u, process 0x%X, %u bytes: %s, NTSTATUS 0x%08X; guest's +0: %s; answer +0: %s",
+                               umdq, (unsigned)le32(c + 8), (unsigned)pds, uv && !strcmp(uv, "on") ? "the host driver's" : "refused (UMDPRIVATE is off)",
+                               (unsigned)qs, hin, hout);
                 break;
             }
             case QF_NODE: {
@@ -2065,8 +2118,8 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
     uint32_t after = p->len > base + CMD_HDR ? p->len - base - CMD_HDR : 0;
     if (cmd == CMD_SETIOSPACEREGION && !g->vgpu && after >= 16) {   /* the window for the IoSpace pages (whether logged or not) */
         uint64_t nb = le64(c + CMD_HDR), nl = le64(c + CMD_HDR + 8);
-        if (!gpv_ios_used) { iospace_base = nb; iospace_len = nl; }
-        else vlog(LOG_NOTE, "gpup: SETIOSPACEREGION while %u IoSpace page(s) are mapped: the window kept", gpv_ios_used);
+        if (!gpv_ios_used && !gpv_nrng) { iospace_base = nb; iospace_len = nl; }
+        else vlog(LOG_NOTE, "gpup: SETIOSPACEREGION while %u IoSpace page(s) and %u range(s) are mapped: the window kept", gpv_ios_used, gpv_nrng);
         if (!ios_window_ok(nb, nl)) vlog(LOG_NOTE, "gpup: SETIOSPACEREGION 0x%llX+0x%llX: not a usable window (RAM ends at 0x%llX): no IoSpace pages",
                                          (unsigned long long)nb, (unsigned long long)nl, (unsigned long long)(RAM_HIGH_BASE + ram_high));
     }

@@ -1680,6 +1680,105 @@ Also fixed from test75:
 - **QAI 34 (QUERY_GPUMMU_CAPS, 12 bytes)** goes to the host, with the
   physical adapter index set to 0.
 
+### test77: the submit question, and the owner's options
+
+test77 (35b4b96 with route B). `gpup ctxprobe` worked:
+
+- The host's legacy D3DKMTCreateContext works on nodes 0 and 5:
+  CommandBufferSize 12288, AllocationListSize 128, PatchLocationListSize
+  165. It also works with the guest's 3569-byte context private data.
+- All 33 submissions (852 bytes of private data with 0x8000-byte
+  command buffers, 2452 bytes with 0x1000-byte ones) still get
+  STATUS_INVALID_PARAMETER from the host.
+
+**What is known** (dxgkrnl.sys, Microsoft public symbols and
+disassembly, facts only):
+
+- Our D3DKMT_SUBMITCOMMAND layout matches Hyper-V's own handler, and
+  the context checks before the size check pass.
+- The first check in the inner submit function refuses private data
+  larger than the context's DmaBufferPrivateDataSize. The host driver
+  sets that limit when the context is made.
+- The private-data copy right after that check runs under an exception
+  handler that also returns STATUS_INVALID_PARAMETER. So no submission
+  can tell "too large" from "fits" without sending wrong data to
+  NVIDIA's driver.
+- No user-mode call returns the limit; D3DKMT_CREATECONTEXT has no
+  field for it.
+- The guest's dxgkrnl never makes this check for a paravirtual adapter.
+- The host tells the driver at process creation that a process is a
+  virtual machine process only for the process objects that Hyper-V's
+  GPU-P service makes in the kernel. In order: VmBusCreateProcess →
+  DXGPROCESSVMWP, under a DXGVIRTUALMACHINE that the GPU-P service
+  sets up (SetVirtualGpuVmBus / DxgkDdiCreateVirtualGpu) for a Hyper-V
+  partition with an assigned GPU.
+- No user-mode call promotes an ordinary process such as vslop's, and a
+  WHP partition is not known to this path.
+- For a GPU-P adapter the guest builds the adapter type itself, with
+  Paravirtualized set. vslop cannot change that bit.
+- NVIDIA's escape 0x01000090 fails on the host from vslop's process
+  (0xC000000D) even with vslop's process id in it. It may be a VM-only
+  query.
+
+**Hypothesis (not proven):** to NVIDIA's driver, vslop is an ordinary
+process, so the driver gives its contexts a native DmaBufferPrivateDataSize.
+That is smaller than the private data the guest's paravirtual-mode UMD
+sends. If so, every submission from vslop's process fails the same way,
+whatever vslop sends.
+
+**Options for the owner:**
+
+- **(a) Confirm the limit.** On the host, with admin rights, run a
+  dxgkrnl ETW trace during one failing submit. dxgkrnl's trace call on
+  that refusal gets both numbers (the size sent and the context's
+  limit). Decoding it may need trace formats Microsoft does not publish,
+  so it may not work. Cheap to try; no product change.
+- **(b) Escape and caps answers.** Change vslop's answers to the
+  escape 0x01000090 or the caps queries, so that the guest's UMD might
+  pick another private-data format. This changes what the guest driver
+  thinks it is. Which input the UMD reads is unknown, and finding out
+  means reading NVIDIA's binaries.
+- **(c) A real Hyper-V GPU-P worker.** Create the VM through the Host
+  Compute Service with a GPU partition (WSL2's utility VM gets GPU-PV
+  this way). The VM worker would then be Hyper-V's vmwp, not vslop's
+  own WHP partition: this needs Hyper-V, is not portable, and changes
+  what vslop is.
+- **(d) API forwarding (virgl/venus over VirtIO-GPU).** Linux guests
+  already ship the drivers in Mesa and the kernel (no driver of our
+  own), and the host side is vslop's. Windows guests have no such
+  stock driver, so for them this goes against the no-own-drivers rule.
+- **(e) Truncate the private data to the limit, once (a) gives the
+  number.** This sends the host driver data that is not in the format
+  it expects, so it can hang the host GPU and reset its driver.
+  Experiment only, and only if the owner allows it.
+
+Also from test77 (no owner decision needed):
+
+- **LOCK2 refused:** "0x85C000 bytes, no room in the IoSpace". The guest
+  keeps its allocations locked (no UNLOCK2 in the whole log), and the
+  read-write ranges shared the 64 MB of page slots.
+  - The ranges now get their own area: from 64 MB into the guest's
+    window (8 GB in these tests) up to 4 GB more, at most 4096 ranges,
+    first fit.
+  - The window checks are unchanged: it must be page aligned, above the
+    guest's RAM, and within 46 bits.
+- **CREATEALLOCATION flags 0x57:** create_resource, create_shared,
+  non_secure, restrict_shared_access and nt_security_sharing. That is a
+  shared resource another guest process opens, such as DWM's. It is
+  still refused, now with a log line that names the bits. Sharing
+  belongs with route B's commands (OPENRESOURCE, CREATENTSHAREDOBJECT on
+  feature/gpup-present). It is not existing system memory.
+- **DESTROYPAGINGQUEUE "not this process's":** the guest destroys a
+  device first (its paging queues go with it), then sends
+  DESTROYPAGINGQUEUE for the queue. vslop remembers the queues that
+  went with a device (64 at most) and answers that DESTROYPAGINGQUEUE
+  once with success. Any other refusal now says whether the queue is
+  gone or belongs to another process.
+- **UMDRIVERPRIVATE** queries are logged numbered, with the process,
+  the size, the NTSTATUS, and the first 32 bytes of the guest's query
+  and of the host's answer. The answers are unchanged. The numbering
+  shows which queries come just before each CREATECONTEXTVIRTUAL.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,

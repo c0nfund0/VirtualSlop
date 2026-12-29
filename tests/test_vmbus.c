@@ -1554,6 +1554,25 @@ static void test_vgpu(void)
             p32(pq + 4, 5);
             n = dxg_vgpu(b, 9, pq, 32);
             CHECK(vg_call(b, n, 0xA5, r, sizeof r, &rl) && rl == 24 && le32(r + 4) == 0 && fp_live == 0, "CREATEPAGINGQUEUE priority 5: refused");
+            {   /* test77: the guest destroys a device, then its paging queue (gone with the device) */
+                n = dxg_vgpu(b, 0, cd2, 8);
+                CHECK(vg_call(b, n, 0xFD, r, sizeof r, &rl) && rl == 8 && le32(r) != 0, "a second device with a host device");
+                uint32_t dv3 = le32(r);
+                uint8_t pq3[32];
+                memset(pq3, 0, sizeof pq3);
+                p32(pq3, dv3);
+                n = dxg_vgpu(b, 9, pq3, 32);
+                CHECK(vg_call(b, n, 0xFA, r, sizeof r, &rl) && rl == 24 && le32(r) != 0, "CREATEPAGINGQUEUE on it");
+                uint32_t pq3h = le32(r);
+                uint8_t dd3[4];
+                p32(dd3, dv3);
+                n = dxg_vgpu(b, 1, dd3, 4);
+                CHECK(vg_call(b, n, 0xFE, r, sizeof r, &rl) && le32(r) == 0, "DESTROYDEVICE: its paging queue goes with it");
+                p32(dd3, pq3h);
+                n = dxg_vgpu(b, 10, dd3, 4);
+                CHECK(vg_call(b, n, 0xFB, r, sizeof r, &rl) && le32(r) == 0, "DESTROYPAGINGQUEUE after its device (test77): success, it went with the device");
+                CHECK(vg_call(b, n, 0xFC, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "DESTROYPAGINGQUEUE of it again: refused");
+            }
             p32(pq + 4, 0);
             gpupv_ctl_set("IOSPACE", "off", cm, sizeof cm);
             n = dxg_vgpu(b, 9, pq, 32);
@@ -1708,8 +1727,8 @@ static void test_vgpu(void)
                 memset(fl_mem, 0x5A, sizeof fl_mem);
                 n = dxg_vgpu(b, 23, lk, 36);
                 CHECK(vg_call(b, n, 0xD2, r, sizeof r, &rl) && rl == 16 && le32(r) == 0 && fl_live == 1 && fi_rwlive == 1 && fi_rwhost == (uint64_t)(uintptr_t)fl_mem &&
-                      fi_rwsize == 8192 && (le32(r + 8) | (uint64_t)le32(r + 12) << 32) == fi_rwgpa && fi_rwgpa >= 0x4000000000ull,
-                      "LOCK2: the host's pages mapped read-write in the IoSpace, the address back (16 bytes)");
+                      fi_rwsize == 8192 && (le32(r + 8) | (uint64_t)le32(r + 12) << 32) == fi_rwgpa && fi_rwgpa == 0x4000000000ull + 0x4000000ull,
+                      "LOCK2: the host's pages mapped read-write in the IoSpace past the 64 MB of page slots, the address back (16 bytes)");
                 uint64_t lg = fi_rwgpa;
                 n = dxg_vgpu(b, 23, lk, 36);
                 CHECK(vg_call(b, n, 0xD3, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1 && (le32(r + 8) | (uint64_t)le32(r + 12) << 32) == lg,
@@ -1727,7 +1746,7 @@ static void test_vgpu(void)
                 fi_rwfail = 1;   /* route B: the partition cannot map the host's pages */
                 n = dxg_vgpu(b, 23, lk, 36);
                 CHECK(vg_call(b, n, 0xD7, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1 && fb_live == 1 && fi_rwhost == (uint64_t)(uintptr_t)fb_mem &&
-                      fb_mem[0] == 0x5A && fb_mem[8191] == 0x5A, "LOCK2, route B: a copy of the host's bytes mapped");
+                      fb_mem[0] == 0x5A && fb_mem[8191] == 0x5A && fi_rwgpa == lg, "LOCK2, route B: a copy of the host's bytes mapped (the freed range used again)");
                 memset(fb_mem, 0x33, 8192);   /* the guest writes */
                 n = dxg_vgpu(b, 24, ul, 12);
                 CHECK(vg_call(b, n, 0xD8, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 0 && fb_live == 0 && fl_mem[0] == 0x33 && fl_mem[8191] == 0x33 &&
