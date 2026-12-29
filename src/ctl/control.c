@@ -555,6 +555,7 @@ static const char CTL_HELP[] =
     "  gpup get               GPU-PV (VSLOP_DEBUG=gpup): the values the guest is answered with\n"
     "  gpup set KEY VALUE     a VSLOP_GPUP_* value, ANSWER_<command> or QAI_<type> (NTSTATUS hex); next replug\n"
     "  gpup replug            rescind the GPU-PV channels and the vPCI bus, offer them again\n"
+    "  gpup ctxprobe          the host's legacy context sizes and the last submissions' private data sizes\n"
     "  gpup log [LINES]       the last gpup, vpci and vmbus log lines (40)\n"
     "  disk                   the AHCI ports' disks: OK ahci N NAME; N NAME ...\n"
     "  disk attach FILE [bus=ahci]  a raw disk image FILE (a bare name ending in .img or .raw in the\n"
@@ -1815,6 +1816,16 @@ static void ctl_cmd_gpup(CtlConn *c, const char *p)
         int ok = gpupv_ctl_replug(msg, sizeof msg);
         UNLOCK();
         ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+    } else if (sn && ctl_is(sub, sn, "ctxprobe")) {
+        static char pm[2048];
+        LOCK();
+        int ok = gpupv_ctl_ctxprobe(pm, sizeof pm);
+        UNLOCK();
+        if (!ok) { ctl_reply(c, "ERR %s", pm); return; }
+        CtlOut o = { 0 };
+        co_printf(&o, "%s\n", pm);
+        ctl_data(c, &o, "gpup ctxprobe");
+        free(o.p);
     } else if (sn && ctl_is(sub, sn, "log")) {
         const char *a = ctl_word(&p, &kn);
         int lines = 40;
@@ -1825,7 +1836,7 @@ static void ctl_cmd_gpup(CtlConn *c, const char *p)
         co_printf(&o, "%.*s", (int)k, b);
         ctl_data(c, &o, "gpup log");
         free(o.p);
-    } else ctl_reply(c, "ERR gpup get | set KEY VALUE | replug | log [LINES]");
+    } else ctl_reply(c, "ERR gpup get | set KEY VALUE | replug | ctxprobe | log [LINES]");
 }
 
 static void ctl_cmd_dns(CtlConn *c, const char *p)

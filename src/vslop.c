@@ -3078,6 +3078,39 @@ static void whp_gpup_context_destroy(uint32_t host)
     UINT h = host;
     kmt_dctx(&h);
 }
+/* D3DKMT_CREATECONTEXT (legacy, x64, 96 bytes): +0 hDevice, +4 node, +8
+ * engine affinity, +12 flags, +16 private data pointer, +24 its size,
+ * +28 client hint; out: +32 hContext, +40 pCommandBuffer, +48
+ * CommandBufferSize, +56 pAllocationList, +64 AllocationListSize, +72
+ * pPatchLocationList, +80 PatchLocationListSize, +88 CommandBuffer (GPU
+ * VA). The offsets match what dxgkrnl's NtGdiDdDDICreateContext writes
+ * back (public symbols, facts only). gpup ctxprobe only. */
+typedef struct {
+    UINT hDevice, node, affinity, flags; const void *priv; UINT priv_len, hint, hContext, pad0;
+    void *cmdbuf; UINT cmdbuf_size, pad1; void *alloc_list; UINT alloc_list_size, pad2; void *patch_list; UINT patch_list_size, pad3;
+    uint64_t cmdbuf_va;
+} KmtCreateCtxLegacy;
+_Static_assert(sizeof(KmtCreateCtxLegacy) == 96, "D3DKMT_CREATECONTEXT");
+_Static_assert(offsetof(KmtCreateCtxLegacy, cmdbuf_size) == 48 && offsetof(KmtCreateCtxLegacy, alloc_list_size) == 64 &&
+               offsetof(KmtCreateCtxLegacy, patch_list_size) == 80, "D3DKMT_CREATECONTEXT outputs");
+typedef KmtStatus (APIENTRY *KmtCreateCtxLegacyFn)(KmtCreateCtxLegacy *);
+static KmtCreateCtxLegacyFn kmt_cctx_legacy;
+static int32_t whp_gpup_ctx_probe(uint32_t dev, uint32_t node, uint32_t flags, uint32_t hint, const uint8_t *priv, uint32_t priv_len,
+                                  GpupCtxProbe *out)
+{
+    if (!kmt_cctx_legacy || !dev) return (int32_t)0xC00000BBu;
+    KmtCreateCtxLegacy c;
+    memset(&c, 0, sizeof c);
+    c.hDevice = dev; c.node = node; c.flags = flags; c.hint = hint;
+    c.priv = priv_len ? priv : NULL; c.priv_len = priv_len;
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_cctx_legacy(&c), "D3DKMTCreateContext");
+    memset(out, 0, sizeof *out);
+    out->cmdbuf_size = c.cmdbuf_size; out->alloc_list_size = c.alloc_list_size; out->patch_list_size = c.patch_list_size;
+    out->cmdbuf = c.cmdbuf != NULL; out->alloc_list = c.alloc_list != NULL; out->patch_list = c.patch_list != NULL;
+    if (st >= 0 && c.hContext && kmt_dctx) { UINT h = c.hContext; kmt_dctx(&h); }
+    return st;
+}
 /* D3DKMT_QUERYSTATISTICS (x64, 0x328 bytes): +0 type, +4 adapter LUID,
  * +16 hProcess (NULL: adapter-level types only), +24 the result (0x308),
  * +0x320 the type's input (indices) */
@@ -3141,6 +3174,7 @@ static void whp_gpup_host(void)
     kmt_dpq = g ? (KmtDestroyPqFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyPagingQueue") : NULL;
     kmt_cctx = g ? (KmtCreateCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateContextVirtual") : NULL;
     kmt_dctx = g ? (KmtDestroyCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyContext") : NULL;
+    kmt_cctx_legacy = g ? (KmtCreateCtxLegacyFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateContext") : NULL;
     kmt_qstats = g ? (KmtQueryStatsFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryStatistics") : NULL;
     if (!en || !qa || !cl) {
         vlog(LOG_NOTE, "gpup: host: no D3DKMT in gdi32 (EnumAdapters2 %s, QueryAdapterInfo %s, CloseAdapter %s): "
@@ -3290,6 +3324,7 @@ static void whp_gpup_host(void)
         best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
         best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
         best.context_create = whp_gpup_context_create; best.context_destroy = whp_gpup_context_destroy;
+        best.ctx_probe = whp_gpup_ctx_probe;
         best.escape = whp_gpup_escape;
         best.map_va = whp_gpup_map_va; best.reserve_va = whp_gpup_reserve_va; best.free_va = whp_gpup_free_va;
         best.make_resident = whp_gpup_make_resident; best.evict = whp_gpup_evict;

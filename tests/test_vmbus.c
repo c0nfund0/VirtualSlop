@@ -1067,6 +1067,15 @@ static int32_t fake_lock2(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t
 static unsigned fsu_n;
 static GpupSubmit fsu;
 static int32_t fake_submit(const GpupSubmit *su) { fsu = *su; fsu_n++; return 0; }
+static uint32_t fcp_dev, fcp_len, fcp_n;
+static int32_t fake_ctx_probe(uint32_t dev, uint32_t node, uint32_t flags, uint32_t hint, const uint8_t *priv, uint32_t priv_len, GpupCtxProbe *out)
+{
+    (void)node; (void)flags; (void)hint; (void)priv;
+    fcp_dev = dev; fcp_len = priv_len; fcp_n++;
+    memset(out, 0, sizeof *out);
+    out->cmdbuf_size = 0x10000; out->alloc_list_size = 2048; out->patch_list_size = 4096; out->cmdbuf = 1;
+    return 0;
+}
 static uint32_t fsgg_ctx, fsgg_obj, fsgg_n;
 static uint64_t fsgg_val;
 static int fsgg_mon;
@@ -1283,7 +1292,7 @@ static void test_vgpu(void)
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         h.iospace_map_rw = fake_iospace_map_rw; h.wait_start = fake_wait_start; h.wait_poll = fake_wait_poll; h.wait_end = fake_wait_end;
         h.host_pid = 0x1234; h.alloc_size = fake_alloc_size;
-        h.submit = fake_submit; h.signal_gpu = fake_signal_gpu; h.wait_gpu = fake_wait_gpu;
+        h.submit = fake_submit; h.signal_gpu = fake_signal_gpu; h.wait_gpu = fake_wait_gpu; h.ctx_probe = fake_ctx_probe;
         h.signal_cpu = fake_signal_cpu; h.lock2 = fake_lock2; h.unlock2 = fake_unlock2; h.bounce_alloc = fake_bounce_alloc; h.bounce_free = fake_bounce_free;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1741,6 +1750,13 @@ static void test_vgpu(void)
                 CHECK(fsu_n == fsn + 1 && fsu.cmdbuf == 0x0402E000u && fsu.length == 0x8000 && fsu.nctx == 1 && fsu.ctx[0] == 0x999 && fsu.nhist == 1 &&
                       fsu.hist[0] == 0x6000 && fsu.priv_len == 16 && fsu.priv[0] == 0xE5 && fsu.priv[15] == 0xE5,
                       "SUBMITCOMMAND (async): the host's, context and history buffer translated, the private data");
+                {   /* gpup ctxprobe: two legacy contexts (without, with the last context's private data), the submissions' sizes */
+                    static char pm[2048];
+                    unsigned cn = fcp_n;
+                    CHECK(gpupv_ctl_ctxprobe(pm, sizeof pm) && fcp_n == cn + 1 && fcp_dev != 0 && strstr(pm, "with private data: none kept") && strstr(pm, "CommandBufferSize 65536") &&
+                          strstr(pm, "AllocationListSize 2048 (no list)") && strstr(pm, " 16 bytes private/0x8000 command/0x00000000"),
+                          "gpup ctxprobe: the host's legacy context sizes (the guest's context had no private data), the last submission's private data size");
+                }
                 p32(su + 28, 0x40400FC0u);
                 n = dxg_vgpu(b, 20, su, sizeof su);
                 CHECK(vg_call(b, n, 0xDE, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fsu_n == fsn + 1, "SUBMITCOMMAND on a context not ours: refused");

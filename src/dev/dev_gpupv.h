@@ -87,6 +87,13 @@ typedef struct {
     const uint8_t *priv;
     uint32_t priv_len;
 } GpupSubmit;
+/* gpup ctxprobe: what the host's legacy D3DKMTCreateContext returned
+ * (the context destroyed at once). D3DKMT_CREATECONTEXT has no field for
+ * the driver's DmaBufferPrivateDataSize. */
+typedef struct {
+    uint32_t cmdbuf_size, alloc_list_size, patch_list_size;
+    int cmdbuf, alloc_list, patch_list;   /* the pointers came back non-null */
+} GpupCtxProbe;
 
 typedef struct {
     int valid;
@@ -178,6 +185,10 @@ typedef struct {
     int32_t (*make_resident)(uint32_t pq, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *fence, uint64_t *trim);
     int32_t (*evict)(uint32_t device, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *trim);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
+    /* gpup ctxprobe: a legacy context on host device dev, made and
+     * destroyed (no submission, nothing reaches the GPU) */
+    int32_t (*ctx_probe)(uint32_t dev, uint32_t node, uint32_t flags, uint32_t hint, const uint8_t *priv, uint32_t priv_len,
+                         GpupCtxProbe *out);
     uint16_t desc[80];
     uint16_t inst[260];
     /* the DXGK consistency set (0: the default): the interface version in
@@ -208,4 +219,5 @@ void gpupv_host_init(const GpupHost *base, int fake);
 int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n);
 size_t gpupv_ctl_get(char *out, size_t n);
 int gpupv_ctl_replug(char *msg, size_t n);
+int gpupv_ctl_ctxprobe(char *msg, size_t n);
 #endif /* VSLOP_DEV_DEV_GPUPV_H */

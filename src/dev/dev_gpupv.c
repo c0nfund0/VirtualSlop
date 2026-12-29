@@ -665,6 +665,8 @@ static uint32_t destroy_device(const uint8_t *a, uint32_t after, char *wb, size_
  * context; an NTSTATUS. */
 #define CC_PRIV       28u
 #define GPV_CTX_PRIV_MAX 8192u
+/* the last CREATECONTEXTVIRTUAL the guest sent, as it sent it (gpup ctxprobe) */
+static struct { uint32_t dev, node, flags, hint, len; uint8_t priv[GPV_CTX_PRIV_MAX]; } gpv_last_ctx;
 static uint32_t create_context(uint32_t proc, uint8_t *a, uint32_t after, char *wb, size_t wbn)
 {
     if (after < CC_PRIV) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL: %u bytes: refused", (unsigned)after); return 0; }
@@ -686,6 +688,8 @@ static uint32_t create_context(uint32_t proc, uint8_t *a, uint32_t after, char *
     if (s < 0) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL: %u objects (limit %u, %u per process): refused", gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC); return 0; }
     static uint8_t priv[GPV_CTX_PRIV_MAX];
     memcpy(priv, a + CC_PRIV, ps);   /* a copy; the driver's answer goes back in the packet's copy */
+    gpv_last_ctx.dev = dev; gpv_last_ctx.node = node; gpv_last_ctx.flags = fl & 0x1Bu; gpv_last_ctx.hint = hint; gpv_last_ctx.len = ps;
+    memcpy(gpv_last_ctx.priv, priv, ps);
     if (ps && log_ok())   /* the guest driver's private data, whole (hex only): what the host driver gets */
         for (uint32_t o = 0; o < ps; o += 64) {
             char hl[3 * 64 + 8];
@@ -1400,6 +1404,10 @@ static uint32_t signal_gpu(uint32_t proc, const uint8_t *a, uint32_t after, uint
     return (uint32_t)hs;
 }
 
+/* the last submissions' sizes and host results (gpup ctxprobe) */
+#define GPV_SUB_LOG 8u
+static struct { uint32_t priv_len, length, status; } gpv_sub_log[GPV_SUB_LOG];
+static unsigned gpv_sub_n;
 /* SUBMITCOMMAND (vGPU 20; async, no completion; dxgvmbus.h): +0
  * D3DKMT_SUBMITCOMMAND (384 bytes: +0 the command buffer's GPU VA, +8
  * its length, +12 flags, +16 the present history token, +24 the
@@ -1455,6 +1463,10 @@ static uint32_t submit_cmd(uint32_t proc, const uint8_t *a, uint32_t after, char
     s.priv = priv;
     if (!gpv_host.submit) { snprintf(wb, wbn, "SUBMITCOMMAND: no host submissions, refused"); return ST_NOT_SUPPORTED; }
     int32_t hs = gpv_host.submit(&s);
+    gpv_sub_log[gpv_sub_n % GPV_SUB_LOG].priv_len = s.priv_len;   /* gpup ctxprobe shows them */
+    gpv_sub_log[gpv_sub_n % GPV_SUB_LOG].length = s.length;
+    gpv_sub_log[gpv_sub_n % GPV_SUB_LOG].status = (uint32_t)hs;
+    gpv_sub_n++;
     snprintf(wb, wbn, "SUBMITCOMMAND context 0x%X (%u), GPU VA 0x%llX, 0x%X bytes, flags 0x%X, %u bytes of private data, %u history buffer(s)%s: "
              "NTSTATUS 0x%08X", (unsigned)le32(a + 28), (unsigned)s.nctx, (unsigned long long)s.cmdbuf, (unsigned)s.length, (unsigned)s.flags,
              (unsigned)s.priv_len, (unsigned)s.nhist, token ? ", present history token not passed" : "", (unsigned)hs);
@@ -2504,6 +2516,48 @@ int gpupv_ctl_replug(char *msg, size_t n)
     gpv_replug_deadline = host_ns() + 10000000000ull;
     vlog(LOG_NOTE, "gpup: replug: rescinded (vpci %d, vgpu %d, global %d); waiting for the guest to release them", a, b, c);
     snprintf(msg, n, "replug started: rescinded vpci %d, vgpu %d, global %d (gpup log shows the rest)", a, b, c);
+    return 1;
+}
+
+/* gpup ctxprobe: the host's legacy D3DKMTCreateContext on the host
+ * device behind the guest's last CREATECONTEXTVIRTUAL (else any device
+ * with a host device), made and destroyed at once: once without private
+ * data, once with the guest's last context private data (the bytes the
+ * host driver already took for a virtual context). No submission;
+ * nothing reaches the GPU. Shows what it returns (D3DKMT_CREATECONTEXT
+ * has no DmaBufferPrivateDataSize field) and the last submissions'
+ * private data sizes. */
+int gpupv_ctl_ctxprobe(char *msg, size_t n)
+{
+    if (!gpv_host.valid || !gpv_host.ctx_probe) { snprintf(msg, n, "gpup ctxprobe: no host D3DKMTCreateContext"); return 0; }
+    int ds = gpv_last_ctx.dev ? obj_find(gpv_last_ctx.dev, GO_DEVICE) : -1;
+    if (ds < 0 || !gpv_obj[ds].host)
+        for (unsigned i = 0; i < GPV_OBJ_MAX && (ds < 0 || !gpv_obj[ds].host); i++)
+            if (gpv_obj[i].type == GO_DEVICE && gpv_obj[i].host) ds = (int)i;
+    if (ds < 0 || !gpv_obj[ds].host) { snprintf(msg, n, "gpup ctxprobe: no guest device with a host device yet"); return 0; }
+    uint32_t node = gpv_last_ctx.dev ? gpv_last_ctx.node : 0;
+    size_t k = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t pl = pass ? gpv_last_ctx.len : 0;
+        if (pass && !pl) { k += (size_t)snprintf(msg + k, k < n ? n - k : 0, "; with private data: none kept"); continue; }
+        static uint8_t pb[GPV_CTX_PRIV_MAX];
+        memcpy(pb, gpv_last_ctx.priv, pl);   /* the driver may write in it */
+        GpupCtxProbe pr;
+        int32_t st = gpv_host.ctx_probe(gpv_obj[ds].host, node, pass ? gpv_last_ctx.flags : 0, pass ? gpv_last_ctx.hint : 0, pb, pl, &pr);
+        k += (size_t)snprintf(msg + k, k < n ? n - k : 0, "%slegacy context, node %u, %u bytes of private data: NTSTATUS 0x%08X, "
+                              "CommandBufferSize %u%s, AllocationListSize %u%s, PatchLocationListSize %u%s", pass ? "; " : "",
+                              (unsigned)node, (unsigned)pl, (unsigned)st, (unsigned)pr.cmdbuf_size, pr.cmdbuf ? "" : " (no buffer)",
+                              (unsigned)pr.alloc_list_size, pr.alloc_list ? "" : " (no list)", (unsigned)pr.patch_list_size,
+                              pr.patch_list ? "" : " (no list)");
+    }
+    unsigned m = gpv_sub_n < GPV_SUB_LOG ? gpv_sub_n : GPV_SUB_LOG;
+    k += (size_t)snprintf(msg + k, k < n ? n - k : 0, "; last %u of %u submission(s):", m, gpv_sub_n);
+    for (unsigned i = 0; i < m; i++) {
+        unsigned j = (gpv_sub_n - m + i) % GPV_SUB_LOG;
+        k += (size_t)snprintf(msg + k, k < n ? n - k : 0, " %u bytes private/0x%X command/0x%08X", (unsigned)gpv_sub_log[j].priv_len,
+                              (unsigned)gpv_sub_log[j].length, (unsigned)gpv_sub_log[j].status);
+    }
+    vlog(LOG_NOTE, "gpup: ctxprobe on host device 0x%X: %s", (unsigned)gpv_obj[ds].host, msg);
     return 1;
 }
 
