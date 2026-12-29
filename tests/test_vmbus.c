@@ -935,6 +935,16 @@ static int32_t fake_qai(uint32_t type, void *data, uint32_t size)
     uint8_t *d = data;
     fq_type = type; fq_size = size; memcpy(&fq_in0, d, 4);
     if (size >= 552) { memcpy(&fq_pidx, d + 532, 4); memcpy(&fq_nameend, d + 526, 2); memcpy(&fq_out, d + 544, 4); }
+    if (type == 25) {   /* NODEMETADATA: dxgkrnl takes exactly 78 bytes; 3 nodes here */
+        if (size != 78 || (fq_in0 & 0xFFFFu) >= 3) return (int32_t)0xC000000Du;
+        memset(d + 4, 0, 74); d[4] = fq_in0 ? 6 : 1; d[4 + 68] = 0xFF; d[4 + 73] = 1;
+        return 0;
+    }
+    if (type == 34) {   /* QUERY_GPUMMU_CAPS: 12 bytes, 47 VA bits */
+        if (size != 12) return (int32_t)0xC000000Du;
+        memset(d + 4, 0, 8); d[4] = 3; d[8] = 47;
+        return 0;
+    }
     for (uint32_t i = 4; i < size; i++) d[i] = (uint8_t)(0xA0 + i);
     return 0;
 }
@@ -1128,7 +1138,7 @@ static void test_vgpu(void)
             p32(dq, 1); p32(dq + 8, 592);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
             CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 592 && le32(r) == 0xFFFFFFFFu && le32(r + 4) == 0xFFFFu &&
-                  le32(r + 64) == 0x1D && le32(r + 68) == 0x460 && le32(r + 76) == 64 && le32(r + 92) == 100 &&
+                  le32(r + 64) == 0x1D && le32(r + 68) == 0x460 && le32(r + 76) == 3 && le32(r + 92) == 100 &&
                   le32(r + 96) == 100 && r[102] == 1 && r[160] == 0 && le32(r + 336) == 0x3000 && r[591] == 0,
                   "DDIQUERYADAPTERINFO type 1: the output alone, 592 bytes (as the guest's sender takes it); DXGK_DRIVERCAPS built");
             CHECK(gpupv_ctl_set("DDIQAI_1", "1", m, sizeof m) && vg_call(b, n, 0x5F, r, sizeof r, &rl) && rl == 592 && le32(r) == 0 && le32(r + 68) == 0,
@@ -1149,7 +1159,7 @@ static void test_vgpu(void)
             p32(dq, 2);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
             CHECK(vg_call(b, n, 0x62, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "DDIQUERYADAPTERINFO type 2: refused by default (8 bytes: short, the guest fails it)");
-            p32(dq, 0); dq[16] = 0x5A;
+            p32(dq, 0); p32(dq + 4, 4); dq[12] = 0x5A;   /* the input: its size at +4, its bytes at +12 */
             n = dxg_vgpu(b, 3, dq, sizeof dq);
             fq_type = 99;
             CHECK(vg_call(b, n, 0x63, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fq_type == 99, "type 0 (UMDRIVERPRIVATE): refused, the host not asked, by default");
@@ -1161,6 +1171,50 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x65, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "an output size past the packet: refused");
             for (int i = 0; i < 3; i++) { char k[16]; snprintf(k, sizeof k, "DDIPATCH_%d", i); gpupv_ctl_set(k, "", m, sizeof m); }
             gpupv_ctl_set("DDIQAI_0", "", m, sizeof m);
+            /* the GPU MMU as the guest's dxgkrnl and dxgmms2 check it (47 VA bits from the host: a 8-bit root, 3 levels of 9) */
+            memset(dq, 0, sizeof dq);
+            p32(dq, 13); p32(dq + 4, 4); p32(dq + 8, 24);
+            n = dxg_vgpu(b, 3, dq, 16 + 4 + 24);
+            CHECK(vg_call(b, n, 0x66, r, sizeof r, &rl) && rl == 24 && le32(r) == 0 && le32(r + 4) == 0 && le32(r + 8) == 47 &&
+                  le32(r + 16) == 4 && le32(r + 20) == 0, "DDIQUERYADAPTERINFO 13 GPUMMUCAPS: built, the host's 47 VA bits, 4 levels");
+            CHECK(gpupv_ctl_set("DDIPATCH_3", "13:C:00100000", m, sizeof m) && vg_call(b, n, 0x67, r, sizeof r, &rl) && rl == 24 &&
+                  le32(r + 12) == 0x1000 && le32(r + 8) == 47, "DDIPATCH on a built answer, a hex offset with a letter (13:C:...)");
+            gpupv_ctl_set("DDIPATCH_3", "", m, sizeof m);
+            p32(dq + 12, 1);
+            n = dxg_vgpu(b, 3, dq, 16 + 4 + 24);
+            CHECK(vg_call(b, n, 0x68, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "GPUMMUCAPS of physical adapter 1: refused");
+            unsigned sum = 0, ok14 = 1;
+            for (unsigned lv = 0; lv < 4; lv++) {
+                p32(dq, 14); p32(dq + 4, 4); p32(dq + 8, 20); p32(dq + 12, lv);
+                n = dxg_vgpu(b, 3, dq, 16 + 4 + 24);
+                if (!vg_call(b, n, 0x70 + lv, r, sizeof r, &rl) || rl != 24 ||   /* 20, padded to 8 */
+                    le32(r + 12) != 4096 || le32(r + 16) != 4096 || le32(r + 4) || le32(r + 8))
+                    ok14 = 0;
+                if (lv == 0 && le32(r) != 8) ok14 = 0;
+                sum += le32(r);
+            }
+            CHECK(ok14 && sum == 47 - 12, "DDIQUERYADAPTERINFO 14: 4 levels, root 8 bits, the bits add up to VA - 12, 4 KB tables");
+            p32(dq + 12, 4);
+            n = dxg_vgpu(b, 3, dq, 16 + 4 + 24);
+            CHECK(vg_call(b, n, 0x74, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "PAGETABLELEVELDESC level 4 of 4: refused");
+            p32(dq, 15); p32(dq + 8, 32); p32(dq + 12, 0);
+            n = dxg_vgpu(b, 3, dq, 16 + 4 + 32);
+            CHECK(vg_call(b, n, 0x75, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "15 PHYSICALADAPTERCAPS: refused by default (the guest falls back to DRIVERCAPS)");
+            CHECK(gpupv_ctl_set("DDIQAI_15", "4", m, sizeof m) && vg_call(b, n, 0x76, r, sizeof r, &rl) && rl == 32 && r[0] == 3 && r[1] == 0 &&
+                  le32(r + 16) == 0, "DDIQAI_15=4: built, the host's 3 nodes");
+            gpupv_ctl_set("DDIQAI_15", "", m, sizeof m);
+            /* DDIGETNODEMETADATA (vGPU 44): 80 bytes, DXGK_NODEMETADATA then the status at +76 */
+            uint8_t nq[4];
+            p32(nq, 1);
+            n = dxg_vgpu(b, 44, nq, 4);
+            CHECK(vg_call(b, n, 0x77, r, sizeof r, &rl) && rl == 80 && le32(r) == 6 && le32(r + 68) == 0 && r[72] == 1 && r[73] == 0 &&
+                  le32(r + 76) == 0, "DDIGETNODEMETADATA node 1: the host's copy engine, flags cleared, GpuMmu on, IoMmu off, status at +76");
+            p32(nq, 3);
+            n = dxg_vgpu(b, 44, nq, 4);
+            CHECK(vg_call(b, n, 0x78, r, sizeof r, &rl) && rl == 80 && le32(r + 76) == 0xC000000Du, "DDIGETNODEMETADATA node 3 of 3: STATUS_INVALID_PARAMETER");
+            p32(nq, 0x10000);
+            n = dxg_vgpu(b, 44, nq, 4);
+            CHECK(vg_call(b, n, 0x79, r, sizeof r, &rl) && rl == 80 && le32(r + 76) == 0xC000000Du, "DDIGETNODEMETADATA on physical adapter 1: refused");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */
             uint8_t one[8] = { 1 };

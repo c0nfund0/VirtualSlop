@@ -939,7 +939,8 @@ command 3 (nothing in the WSL2 dump). vslop now answers it as status +
 the output size asked: per type VSLOP_GPUP_DDIQAI_<type> 0 refuse, 1
 zeros (type 1's default), 2 (type 0 only, off by default) the host's
 KMTQAITYPE_UMDRIVERPRIVATE with the guest's bytes; DDIPATCH_<n> =
-TYPE:OFFSET:HEX patches bytes into an answer. Both are read at each
+TYPE:OFFSET:HEX (TYPE decimal, OFFSET and bytes hex) patches bytes into
+an answer. Both are read at each
 request: gpup set takes effect at once.
 
 ## test55: PAGE_FAULT_IN_NONPAGED_AREA after three refusals
@@ -1049,6 +1050,55 @@ NO_MORE_FILES at +0; DDIQUERYADAPTERINFO -> the output alone (DRIVERCAPS
 built, the WDDM version at 336 from the host's DRIVERVERSION), a refusal
 8 bytes (short, the guest fails it cleanly). ANSWER_<cmd> overrides put
 the status at the command's own offset.
+
+## test59: GPUMMUCAPS, the page table levels, the node metadata
+
+test59 reached DDIQUERYADAPTERINFO 15, 39, 47, four ISFEATUREENABLED and
+13 (GPUMMUCAPS), which the guest needs: refused or zero, it closes the
+adapter. Read from the guest's public symbols (dxgkrnl.sys and
+dxgmms2.sys of build 26100, both from the symbol server by timestamp and
+size; facts only, no code taken):
+
+- A real host (DXG_HOST_VIRTUALGPU_VMBUS::VmBusDdiQueryAdapterInfo)
+  forwards only DXGKQAITYPE 1, 10, 13, 14, 15, 26 and 27 to its KMD and
+  refuses the rest: 39 and 47 refused is what the guest sees on Hyper-V
+  too. It then masks a few fields by the guest's interface version.
+- The request: +0 type, +4 input size, +8 output size, the input at +12.
+- 15 PHYSICALADAPTERCAPS (32 bytes): +0 USHORT execution nodes, +2
+  USHORT paging node, +8 handle (zeroed by the host), +16 flags. Refused,
+  the guest fills it from DRIVERCAPS (nodes at 76, paging node at 72)
+  and goes on - vslop's default. Zeros would mean 0 nodes.
+- 13 GPUMMUCAPS (24 bytes, input: the physical adapter): +0 flags (bit
+  7 wants +12 a nonzero 4 KB multiple), +4 page table update mode 0..2,
+  +8 virtual address bits 13..63 (equal on all physical adapters), +16
+  levels 2..6, +20 legacy behaviours (1 bit). dxgkrnl asks it only when
+  DRIVERCAPS has GpuMmuSupported (VidMmCaps bit 6).
+- 14 PAGETABLELEVELDESC, once per level, root first (input: USHORT
+  level, USHORT physical adapter; 20 bytes, 16 below DDI 0x5012): +0
+  index bits, +4 page table segment, +8 paging process page table segment
+  (0 none, at most the segment count), +12 table size (not 0), +16
+  alignment (a power of two). dxgmms2 wants the root's bits 1..VA-13 and,
+  from 3 levels, all the bits to add up to VA - 12.
+- Then per node DDIGETNODEMETADATA (vGPU command 44, input
+  NodeOrdinalAndAdapterIndex): 80 bytes, DXGK_NODEMETADATA (74) at +0 and
+  the NTSTATUS at +76; a failure ends the adapter's start. +68 flags
+  with bits 5..15 set fail it; +72 GpuMmuSupported needs the GpuMmu cap,
+  +73 IoMmuSupported the IoMmu cap.
+- After that 26 (ADAPTERPERFDATA_CAPS, 28 bytes), 27 (GPUVERSION, 128)
+  and 10 (HISTORYBUFFERPRECISION, 4 per node, each 1..31) - their
+  failures are logged, not fatal; 38 only for user-mode-submission
+  nodes.
+- ISFEATUREENABLED: a 16-byte reply (status, the 6-byte descriptor, the
+  4-byte result); not enabled is a valid answer (features off).
+
+vslop now: 13 built (VA bits from the host's D3DKMT QUERY_GPUMMU_CAPS,
+48 without; flags 0, update mode 0), 14 built (9 index bits per level
+under the root, 4 KB tables, segment 0), 15 refused (DDIQAI_15=4 builds
+it), DDIGETNODEMETADATA from the host's D3DKMT NODEMETADATA (now 78
+bytes: test59's 80 was refused with 0xC000000D, the "0 nodes"), flags
+cleared, GpuMmu 1, IoMmu 0. Settings: VABITS, NODES, NODEFLAGS (next
+replug); DDIQAI_<type> 4 = built; DDIPATCH's TYPE is decimal now
+(test59's "13:..." was read as hex 0x13), OFFSET and bytes hex.
 
 ## Iterating without a restart: the control port's gpup commands
 

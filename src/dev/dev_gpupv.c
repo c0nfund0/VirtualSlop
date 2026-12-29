@@ -59,7 +59,7 @@ static const uint32_t HANDLE_FIRST[] = { 0 /* CREATEDEVICE */, 6 /* CREATECONTEX
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
-       V_GETINTERNALADAPTERINFO = 36, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
+       V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -71,6 +71,7 @@ enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE =
 #define GPV_GIAI_PAD_MAX   4096u         /* zero bytes after GETINTERNALADAPTERINFO's result at most */
 #define GPV_QAI_MAX        65536u        /* QUERYADAPTERINFO private data answered at most */
 #define GPV_DDIQAI_MAX     16384u        /* DDIQUERYADAPTERINFO output answered at most */
+#define GPV_DDIQAI_IN_MAX  64u           /* and its input taken (14: 4 bytes) */
 /* GETINTERNALADAPTERINFO's result: device types, driver store copy mode,
  * DDI version, flags (4 bytes each), host adapter LUID (8), description
  * (80 UTF-16), instance id (260 UTF-16), host vGPU LUID (8, from
@@ -96,6 +97,14 @@ static uint32_t gpv_logged;
  * refusals in a row. */
 static uint32_t gpv_refuse_len = 8;
 static unsigned gpv_nodes;      /* the host adapter's engine nodes, counted once per host */
+static unsigned gpv_vabits;     /* its GPU virtual address bits, once per host */
+/* DXGK_NODEMETADATA (74 bytes, see host_nodes()) */
+#define NM_LEN      74u
+#define NM_FLAGS    68u
+#define NM_GPUMMU   72u
+#define NM_IOMMU    73u
+static unsigned host_nodes(void);
+static uint32_t node_metadata(uint32_t na, uint8_t *o, unsigned *etype);
 static int gpv_qai48 = 1;      /* VSLOP_GPUP_QAI48=off: QUERYREGISTRY refused, as before test54 */
 static uint32_t gpv_delay_s;   /* VSLOP_GPUP_DELAY_OFFER: seconds (or 'replug': only then) */
 static int gpv_delay_replug;
@@ -238,7 +247,7 @@ static void giai_show(const uint8_t *r, uint32_t n, uint32_t pad)
 static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
 static int answer_override(const char *what, uint32_t n, uint32_t *st);
 static const char *gpv_getenv(const char *name);
-static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn);
+static uint32_t ddi_qai(uint32_t type, const uint8_t *in, uint32_t isz, uint8_t *d, uint32_t size, char *why, size_t whyn);
 static int env_u32(const char *name, int base, uint32_t *v);
 static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int known, int show, const uint8_t *c, uint32_t after)
 {
@@ -312,6 +321,22 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         n = 8; memset(r, 0, n);
         what = "no registry values (count 0, STATUS_SUCCESS)";
         break;
+    case V_DDIGETNODEMETADATA: {   /* +0 NodeOrdinalAndAdapterIndex; the guest's sender wants 80 bytes:
+                                    * DXGK_NODEMETADATA (74) at +0, the NTSTATUS at +76; one per node
+                                    * (DXGK_PHYSICALADAPTERCAPS's or DRIVERCAPS's count), a failure ends
+                                    * the adapter's start */
+        uint32_t na = after >= 4 ? le32(c + CMD_HDR) : 0xFFFFFFFFu;
+        unsigned et = 0;
+        n = 80; memset(r, 0, n);
+        uint32_t ns = node_metadata(na, r, &et);
+        put32(r + 76, ns);
+        if (ns == ST_SUCCESS)
+            snprintf(wb, sizeof wb, "node %u of %u: engine type %u, flags 0x%X, GpuMmu 1 (STATUS_SUCCESS at +76)", (unsigned)(na & 0xFFFFu),
+                     host_nodes(), et, (unsigned)le32(r + NM_FLAGS));
+        else snprintf(wb, sizeof wb, "node 0x%X: not one of %u, STATUS_INVALID_PARAMETER at +76", (unsigned)na, host_nodes());
+        what = wb;
+        break;
+    }
     case V_DDIQUERYADAPTERINFO: {   /* the host KMD's DxgkDdiQueryAdapterInfo: status, then the output (test54) */
         /* the request as test54's guest sent it (inferred, no public layout):
          * +0 DXGKQAITYPE (1), +4 0, +8 the output size (0x250), +12 0, then
@@ -334,10 +359,18 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         if (env_u32("VSLOP_GPUP_DDIQAI_LEN", 0, &v) && v >= 4 && v <= GPV_DDIQAI_MAX) total = v;
         const char *sv = gpv_getenv("VSLOP_GPUP_DDIQAI_STATUS");
         int with_status = sv && !strcmp(sv, "1");
+        /* the input (the guest's sender: +4 its size, at +12): 13 and 15
+         * the physical adapter index, 14 the level (USHORT) and the
+         * adapter (USHORT); a copy */
+        uint32_t isz = le32(c + CMD_HDR + 4);
+        uint8_t in[GPV_DDIQAI_IN_MAX];
+        if (isz > GPV_DDIQAI_IN_MAX || after < 12 + isz) isz = 0;
+        memset(in, 0, sizeof in);
+        memcpy(in, c + CMD_HDR + 12, isz);
         uint8_t *d = r + 4;
-        memcpy(d, c + CMD_HDR + 16, osz);   /* the guest's bytes, a copy */
-        char why[96];
-        uint32_t qs = ddi_qai(dt, d, osz, why, sizeof why);
+        memset(d, 0, osz);
+        char why[112];
+        uint32_t qs = ddi_qai(dt, in, isz, d, osz, why, sizeof why);
         if (with_status) put32(r, qs);
         else memmove(r, d, osz);   /* the output from offset 0 */
         uint32_t have = with_status ? 4 + osz : osz;
@@ -427,9 +460,10 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
             (answer_override("ANSWER", cmd, &os) || (qt != 0xFFFFFFFFu && answer_override("QAI", qt, &os)))) {
             if (isv && cmd == V_OPENADAPTER) put32(r + 4, os);   /* after the adapter handle */
             else if (isv && cmd == V_DDIQUERYADAPTERINFO) { memset(r, 0, 8); put32(r, os); n = 8; }   /* short: the guest fails it */
-            else {   /* the status where the command's return has it: GETDRIVERSTOREFILE +16, GETREGISTRYKEYS +4 (+0: the count) */
+            else {   /* the status where the command's return has it: GETDRIVERSTOREFILE +16, GETREGISTRYKEYS +4 (+0: the count),
+                      * DDIGETNODEMETADATA +76 */
                 memset(r, 0, n);
-                put32(r + (isv && cmd == V_GETDRIVERSTOREFILE ? 16 : isv && cmd == V_GETREGISTRYKEYS ? 4 : 0), os);
+                put32(r + (isv && cmd == V_GETDRIVERSTOREFILE ? 16 : isv && cmd == V_GETREGISTRYKEYS ? 4 : isv && cmd == V_DDIGETNODEMETADATA ? 76 : 0), os);
             }
             snprintf(wb, sizeof wb, "NTSTATUS 0x%08X set over the control port (%u bytes)", (unsigned)os, (unsigned)n);
             what = wb;
@@ -752,6 +786,7 @@ void gpupv_set_host(const GpupHost *h)
 {
     if (h) gpv_host = *h; else memset(&gpv_host, 0, sizeof gpv_host);
     gpv_nodes = 0;
+    gpv_vabits = 0;
     uint8_t g[16];
     vgpu_inst(g);
     vmbus_set_instance(gpv_vgpu_ch, g);
@@ -822,7 +857,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -876,7 +911,8 @@ size_t gpupv_ctl_get(char *out, size_t n)
     for (int i = 0; i < gpv_nset; i++) GP("  %s=%s\n", gpv_set[i].key, gpv_set[i].val);
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
-       "the host's UMDRIVERPRIVATE), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, hex numbers)\n");
+       "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug)\n");
 #undef GP
     return at;
 }
@@ -932,14 +968,7 @@ int gpupv_ctl_replug(char *msg, size_t n)
 }
 
 /* DDIQUERYADAPTERINFO (the host KMD's DxgkDdiQueryAdapterInfo, test54):
- * per DXGKQAITYPE, VSLOP_GPUP_DDIQAI_<type>: 0 STATUS_NOT_SUPPORTED, 1
- * success with zeros (and the DDIPATCH_<n> bytes), 2 (type 0,
- * UMDRIVERPRIVATE, only) the guest's bytes through the host's
- * D3DKMTQueryAdapterInfo KMTQAITYPE_UMDRIVERPRIVATE - into the host's
- * driver, so off unless set; size capped. Default: type 1 zeros (the
- * guest stops on a refusal; the layout is not known), others refused.
- * VSLOP_GPUP_DDIPATCH_<n> = TYPE:OFFSET:HEX (bytes in hex) patches the
- * answer of that type. */
+ * the modes and defaults are at ddi_qai() below. */
 /* DXGK_DRIVERCAPS (the public d3dkmddi.h layout: 160 bytes; the guest
  * asks 592, the rest stays zero) for a GPU-PV render adapter, from the
  * documented fields; the offsets (docs/GPUP_PLAN.md has the table): */
@@ -951,21 +980,68 @@ int gpupv_ctl_replug(char *msg, size_t n)
 #define DC_PER_ENGINE_TDR 102u   /* BOOLEAN SupportPerEngineTDR */
 #define DC_LEN            160u
 #define DC_WDDM_VERSION2  336u   /* a WDDM version the guest caps at 0x3200 (its sender masks 48, 52, 60, 64, 68, 576) */
-#define KMTQAI_NODEMETADATA 25u  /* D3DKMT_NODEMETADATA: node ordinal (and adapter index), 80 bytes */
+/* D3DKMT_NODEMETADATA: NodeOrdinalAndAdapterIndex (node | adapter << 16),
+ * then DXGK_NODEMETADATA. dxgkrnl takes exactly 78 bytes (its
+ * DxgkQueryAdapterInfoImpl, build 26100): test59's 80 failed with
+ * 0xC000000D, so 0 nodes were counted. DXGK_NODEMETADATA as the guest's
+ * dxgkrnl copies it (74 bytes): +0 DXGK_ENGINE_TYPE, +4 WCHAR[32] name,
+ * +68 flags (bits 5..15 set: the guest fails the adapter), +72
+ * GpuMmuSupported, +73 IoMmuSupported. */
+#define KMTQAI_NODEMETADATA 25u
+#define KMT_NM_LEN  78u
+#define GPV_NODES_MAX 32u
+static uint8_t gpv_nm[GPV_NODES_MAX][NM_LEN];   /* the host's node metadata, gpv_nm_have of them */
+static unsigned gpv_nm_have;
 static unsigned host_nodes(void)
 {
-    if (gpv_nodes || !gpv_host.qai) return gpv_nodes ? gpv_nodes : 1;
-    uint8_t nm[80];
+    if (gpv_nodes) return gpv_nodes;
     unsigned n = 0;
-    while (n < 64) {
+    int32_t st = (int32_t)ST_NOT_SUPPORTED;
+    gpv_nm_have = 0;
+    while (gpv_host.qai && n < GPV_NODES_MAX) {
+        uint8_t nm[KMT_NM_LEN];
         memset(nm, 0, sizeof nm);
         put32(nm, n);   /* ordinal n on physical adapter 0 */
-        if (gpv_host.qai(KMTQAI_NODEMETADATA, nm, sizeof nm) < 0) break;
+        st = gpv_host.qai(KMTQAI_NODEMETADATA, nm, KMT_NM_LEN);
+        if (st < 0) break;
+        memcpy(gpv_nm[n], nm + 4, NM_LEN);
         n++;
     }
-    vlog(LOG_NOTE, "gpup: host adapter: %u engine node(s) (D3DKMT NODEMETADATA)", n);
+    gpv_nm_have = n;
+    uint32_t v;
+    if (env_u32("VSLOP_GPUP_NODES", 0, &v) && v >= 1 && v <= GPV_NODES_MAX) {
+        vlog(LOG_NOTE, "gpup: host adapter: %u engine node(s) from D3DKMT NODEMETADATA, %u set (VSLOP_GPUP_NODES)", n, (unsigned)v);
+        n = v;
+    } else if (n) vlog(LOG_NOTE, "gpup: host adapter: %u engine node(s) (D3DKMT NODEMETADATA)", n);
+    else vlog(LOG_NOTE, "gpup: host adapter: no D3DKMT NODEMETADATA (NTSTATUS 0x%08X): 1 node (3D)", (unsigned)st);
     gpv_nodes = n ? n : 1;
     return gpv_nodes;
+}
+/* DDIGETNODEMETADATA's answer for NodeOrdinalAndAdapterIndex na: the
+ * host's node (else node 0 a 3D engine, the rest copy engines), the
+ * flags cleared (VSLOP_GPUP_NODEFLAGS sets them: bits 0..4 only),
+ * GpuMmuSupported 1 (DRIVERCAPS says GpuMmu), IoMmuSupported 0 (the
+ * guest wants IoMmu caps for it). */
+static uint32_t node_metadata(uint32_t na, uint8_t *o, unsigned *etype)
+{
+    unsigned node = na & 0xFFFFu, nodes = host_nodes();
+    if (na >> 16 || node >= nodes) return ST_INVALID_PARAMETER;
+    memset(o, 0, NM_LEN);
+    if (node < gpv_nm_have) memcpy(o, gpv_nm[node], NM_LEN);
+    else {
+        static const char *const nm[2] = { "3D", "Copy" };
+        const char *s = nm[node ? 1 : 0];
+        put32(o, node ? 6u : 1u);   /* DXGK_ENGINE_TYPE_3D, _COPY */
+        for (unsigned i = 0; s[i]; i++) o[4 + 2 * i] = (uint8_t)s[i];
+    }
+    if (le32(o) > 8) put32(o, 0);   /* DXGK_ENGINE_TYPE_OTHER */
+    uint32_t f = 0;
+    if (env_u32("VSLOP_GPUP_NODEFLAGS", 16, &f)) f &= 0x1Fu;
+    put32(o + NM_FLAGS, f);
+    o[NM_GPUMMU] = 1;
+    o[NM_IOMMU] = 0;
+    *etype = le32(o);
+    return ST_SUCCESS;
 }
 static unsigned drivercaps(uint8_t *d, uint32_t size)
 {
@@ -986,29 +1062,129 @@ static unsigned drivercaps(uint8_t *d, uint32_t size)
     }
     return nodes;
 }
-static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn)
+/* The GPU MMU (DXGKQAITYPE 13 GPUMMUCAPS, 14 PAGETABLELEVELDESC) as the
+ * guest checks it (its dxgkrnl's ADAPTER_RENDER::Initialize and
+ * dxgmms2's VIDMM_PHYSICAL_ADAPTER::InitializeGpuVaState, build 26100):
+ * DXGK_GPUMMUCAPS (24 bytes): +0 flags (bit 7: +12 a nonzero 4 KB
+ * multiple), +4 page table update mode 0..2, +8 virtual address bits
+ * 13..63 (the same on every physical adapter), +12 (see bit 7), +16
+ * page table levels 2..6, +20 legacy behaviours. A level (20 bytes; 16
+ * below DDI 0x5012), root first: +0 index bits (the root's 1..VA-13; from
+ * 3 levels the sum must be VA - 12), +4 page table segment, +8 paging
+ * process page table segment (0: none; at most the segment count), +12
+ * page table size (not 0), +16 alignment (a power of two). A real host
+ * forwards both to its KMD; a user-mode host has only the VA width
+ * (D3DKMT QUERY_GPUMMU_CAPS), the levels are built: 9 index bits each
+ * under the root, 4 KB pages and tables. */
+#define KMTQAI_QUERY_GPUMMU_CAPS 34u   /* D3DKMT_QUERY_GPUMMU_CAPS: +0 physical adapter index, +4 flags, +8 VA bits (12 bytes) */
+static unsigned host_vabits(void)
+{
+    if (gpv_vabits) return gpv_vabits;
+    uint32_t v, b = 48;
+    int32_t st = (int32_t)ST_NOT_SUPPORTED;
+    uint8_t q[12];
+    memset(q, 0, sizeof q);
+    if (env_u32("VSLOP_GPUP_VABITS", 0, &v) && v >= 32 && v <= 63) b = v;
+    else if (gpv_host.qai && (st = gpv_host.qai(KMTQAI_QUERY_GPUMMU_CAPS, q, sizeof q)) >= 0 && le32(q + 8) >= 32 && le32(q + 8) <= 63)
+        b = le32(q + 8);
+    vlog(LOG_NOTE, "gpup: GPU virtual address bits %u (host D3DKMT QUERY_GPUMMU_CAPS: NTSTATUS 0x%08X, flags 0x%X, %u bits)",
+         (unsigned)b, (unsigned)st, (unsigned)le32(q + 4), (unsigned)le32(q + 8));
+    gpv_vabits = b;
+    return b;
+}
+static unsigned mmu_levels(unsigned vab, unsigned bits[6])   /* root first; vab 32..63: 3..6 levels */
+{
+    unsigned rest = vab - 12, k = 0;
+    while (rest > 9 && k < 5) { k++; rest -= 9; }
+    bits[0] = rest;
+    for (unsigned i = 1; i <= k; i++) bits[i] = 9;
+    return k + 1;
+}
+#define MMU_FLAGS 0u
+#define MMU_UPDATE_MODE 4u
+#define MMU_VABITS 8u
+#define MMU_LEVELS 16u
+#define MMU_LEN 24u
+#define PTL_BITS 0u
+#define PTL_SIZE 12u
+#define PTL_ALIGN 16u
+/* DXGKQAITYPE 15 PHYSICALADAPTERCAPS (32 bytes, 24 below DDI version 27):
+ * +0 USHORT execution nodes, +2 USHORT paging node, +8 handle (a real
+ * host zeroes it), +16 flags (+24 a node below the count when bit 5). The
+ * guest falls back to DRIVERCAPS's nodes and paging node when refused
+ * (the default). */
+static uint32_t ddi_built(uint32_t type, const uint8_t *in, uint32_t isz, uint8_t *d, uint32_t size, char *why, size_t whyn)
+{
+    uint32_t pidx = isz >= 4 ? le32(in) : 0;
+    if (type == 13) {
+        if (size < MMU_LEN || pidx) { snprintf(why, whyn, "GPUMMUCAPS: output %u, adapter %u refused", (unsigned)size, (unsigned)pidx); return ST_INVALID_PARAMETER; }
+        unsigned bits[6], vab = host_vabits(), lv = mmu_levels(vab, bits);
+        put32(d + MMU_FLAGS, 0); put32(d + MMU_UPDATE_MODE, 0); put32(d + MMU_VABITS, vab); put32(d + MMU_LEVELS, lv);
+        snprintf(why, whyn, "DXGK_GPUMMUCAPS built: %u VA bits, %u levels", vab, lv);
+        return ST_SUCCESS;
+    }
+    if (type == 14) {
+        unsigned bits[6], lv = mmu_levels(host_vabits(), bits), level = pidx & 0xFFFFu;
+        if (size < 16 || isz < 4 || pidx >> 16 || level >= lv) {
+            snprintf(why, whyn, "PAGETABLELEVELDESC: level %u adapter %u (of %u levels), output %u refused", level, (unsigned)(pidx >> 16), lv, (unsigned)size);
+            return ST_INVALID_PARAMETER;
+        }
+        put32(d + PTL_BITS, bits[level]);
+        put32(d + PTL_SIZE, 4096);
+        if (size >= 20) put32(d + PTL_ALIGN, 4096);
+        snprintf(why, whyn, "DXGK_PAGE_TABLE_LEVEL_DESC built: level %u, %u index bits, 4096-byte table", level, bits[level]);
+        return ST_SUCCESS;
+    }
+    if (type == 15) {
+        if (size < 24 || pidx) { snprintf(why, whyn, "PHYSICALADAPTERCAPS: output %u, adapter %u refused", (unsigned)size, (unsigned)pidx); return ST_INVALID_PARAMETER; }
+        unsigned nodes = host_nodes();
+        d[0] = (uint8_t)nodes; d[1] = (uint8_t)(nodes >> 8);
+        snprintf(why, whyn, "DXGK_PHYSICALADAPTERCAPS built: %u node(s), paging node 0", nodes);
+        return ST_SUCCESS;
+    }
+    snprintf(why, whyn, "refused (no built answer for type %u)", (unsigned)type);
+    return ST_NOT_SUPPORTED;
+}
+/* Per DXGKQAITYPE, VSLOP_GPUP_DDIQAI_<type>: 0 refuse, 1 zeros, 2 (type 0
+ * only) the host's UMDRIVERPRIVATE, 3 (type 1) DXGK_DRIVERCAPS built, 4
+ * (13, 14, 15) built. Defaults: 1 -> 3, 13 and 14 -> 4, the rest refused
+ * (a real host's dxgkrnl answers only 1, 10, 13, 14, 15, 26, 27 and
+ * refuses the others: 39 and 47 as test59's guest asked them).
+ * VSLOP_GPUP_DDIPATCH_<n> = TYPE:OFFSET:HEX (TYPE decimal, OFFSET and the
+ * bytes hex) patches every answer of that type that is sent. in/isz: the
+ * guest's input (14: level, physical adapter; 13, 15: adapter index). */
+static uint32_t ddi_qai(uint32_t type, const uint8_t *in, uint32_t isz, uint8_t *d, uint32_t size, char *why, size_t whyn)
 {
     char k[40];
     snprintf(k, sizeof k, "VSLOP_GPUP_DDIQAI_%u", (unsigned)type);
     const char *v = gpv_getenv(k);
-    int mode = v ? atoi(v) : type == 1 ? 3 : 0;
+    int mode = v ? atoi(v) : type == 1 ? 3 : type == 13 || type == 14 ? 4 : 0;
     if (mode == 2 && type == 0) {
         if (!gpv_host.qai) { snprintf(why, whyn, "no host D3DKMT"); return ST_NOT_SUPPORTED; }
         if (size > 4096) { snprintf(why, whyn, "UMDRIVERPRIVATE over 4096 bytes refused"); return ST_NOT_SUPPORTED; }
+        memset(d, 0, size);
+        memcpy(d, in, isz < size ? isz : size);
         snprintf(why, whyn, "the host's UMDRIVERPRIVATE");
         return (uint32_t)gpv_host.qai(0, d, size);
     }
-    if (mode != 1 && !(mode == 3 && type == 1)) { snprintf(why, whyn, "refused (DDIQAI_%u=%d)", (unsigned)type, mode); return ST_NOT_SUPPORTED; }
+    if (mode != 1 && !(mode == 3 && type == 1) && !(mode == 4 && (type == 13 || type == 14 || type == 15))) {
+        snprintf(why, whyn, "refused (DDIQAI_%u=%d)", (unsigned)type, mode);
+        return ST_NOT_SUPPORTED;
+    }
     memset(d, 0, size);
     unsigned nodes = 0;
     if (mode == 3) nodes = drivercaps(d, size);
+    if (mode == 4) {
+        uint32_t st = ddi_built(type, in, isz, d, size, why, whyn);
+        if (st != ST_SUCCESS) return st;
+    }
     unsigned np = 0;
     for (int i = 0; i < 100; i++) {
         snprintf(k, sizeof k, "VSLOP_GPUP_DDIPATCH_%d", i);
         const char *pv = gpv_getenv(k);
         unsigned pt, off;
         int used = 0;
-        if (!pv || sscanf(pv, "%x:%x:%n", &pt, &off, &used) != 2 || !used || pt != type) continue;
+        if (!pv || sscanf(pv, "%u:%x:%n", &pt, &off, &used) != 2 || !used || pt != type) continue;
         const char *h = pv + used;
         for (; h[0] && h[1] && off < size; h += 2, off++) {
             unsigned b;
@@ -1017,7 +1193,9 @@ static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, siz
         }
         np++;
     }
+    size_t l = strlen(why);
     if (mode == 3) snprintf(why, whyn, "DXGK_DRIVERCAPS built, %u node(s), %u patch(es)", nodes, np);
-    else snprintf(why, whyn, "zeros, %u patch(es)", np);
+    else if (mode == 4 && l + 16 < whyn) snprintf(why + l, whyn - l, ", %u patch(es)", np);
+    else if (mode == 1) snprintf(why, whyn, "zeros, %u patch(es)", np);
     return ST_SUCCESS;
 }
