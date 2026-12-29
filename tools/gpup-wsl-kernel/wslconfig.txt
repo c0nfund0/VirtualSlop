@@ -1,0 +1,3 @@
+[wsl2]
+kernel=C:\\vslop-wsl\\bzImage-dxgdump
+kernelCommandLine=log_buf_len=16M dxgkrnl.dump=400

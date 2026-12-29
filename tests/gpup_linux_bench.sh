@@ -8,12 +8,14 @@
 # GPU-PV protocol, with hv_vmbus and pci-hyperv. Booted under vslop's KVM
 # build with VSLOP_DEBUG=gpup and -hyperv, it talks to vslop's VMBus, vPCI
 # bus and vGPU channel the way a WSL2 guest talks to Windows, and prints
-# what it does (a local patch turns dxgkrnl's traces into printk). The
+# what it does (a local patch, tools/gpup-wsl-kernel/dxgdump.py, prints
+# dxgkrnl's traces and hex dumps of every message and reply). The
 # guest's init lists the VMBus and PCI devices and runs gpup_dxgprobe
 # (/dev/dxg: adapters and their type).
 #
 #   sh tests/gpup_linux_bench.sh            build what is missing, boot, log in build/gpup-bench/boot.log
 #   sh tests/gpup_linux_bench.sh boot       boot only
+#   GPUP_BENCH_APPEND=dxgkrnl.dump_ifver=44 sh tests/gpup_linux_bench.sh boot   more on the kernel command line
 #
 # Work directory: $GPUP_BENCH_DIR (default ~/.cache/wsl-kernel); the host
 # tools the kernel build needs (flex, bison, libelf headers) come from
@@ -49,17 +51,8 @@ kernel() {
         curl -sSfL -o $D/wsl.tar.gz https://github.com/microsoft/WSL2-Linux-Kernel/archive/refs/heads/$BRANCH.tar.gz
         (cd $D && tar xzf wsl.tar.gz && rm -f wsl.tar.gz)
     fi
-    # the local patch: dxgkrnl's DXG_TRACE() to the console (not part of vslop)
-    if ! grep -q 'vslop bench' $KSRC/drivers/hv/dxgkrnl/dxgkrnl.h; then
-        python3 - "$KSRC/drivers/hv/dxgkrnl/dxgkrnl.h" <<'EOF'
-import sys
-p = sys.argv[1]; s = open(p).read()
-old = "#else\n\n#define DXG_TRACE(...)"
-s = s.replace(old, '#else\n\n/* vslop bench: traces to the console */\n'
-              '#define DXG_TRACE(fmt, ...) pr_info("dxgk: %s: " fmt "\\n", __func__, ##__VA_ARGS__)\n#define DXG_TRACE_UNUSED(...)', 1)
-open(p, "w").write(s)
-EOF
-    fi
+    # the local patch (not part of vslop): dxgkrnl's traces and hex dumps, tools/gpup-wsl-kernel/dxgdump.py
+    python3 -I tools/gpup-wsl-kernel/dxgdump.py $KSRC
     mkdir -p $KOUT
     (cd $KSRC && make O=$KOUT tinyconfig >/dev/null)
     $KSRC/scripts/config --file $KOUT/.config -e 64BIT -e PRINTK -e EARLY_PRINTK -e PRINTK_TIME -e TTY -e SERIAL_8250 \
@@ -99,9 +92,9 @@ boot() {
     : "${VSLOP_GPUP_INSTANCE:=PCI\\VEN_10DE&DEV_2216&SUBSYS_38961462&REV_A1\\4&20c46444&0&0009}"
     export VSLOP_DEBUG=${VSLOP_DEBUG:-gpup} VSLOP_GPUP_ADAPTER VSLOP_GPUP_NAME VSLOP_GPUP_TYPES VSLOP_GPUP_DDI VSLOP_GPUP_INSTANCE VSLOP_GPUP_KMTTYPE
     timeout 150 build/vslop -hyperv on -m 1024 -kernel $KOUT/arch/x86/boot/bzImage -initrd $D/initramfs.gz \
-        -append "console=ttyS0 earlyprintk=serial loglevel=8 panic=-1" -timeout 120 -failon 'Kernel panic' \
+        -append "console=ttyS0 earlyprintk=serial loglevel=8 panic=-1 dxgkrnl.trace=1 $GPUP_BENCH_APPEND" -timeout 120 -failon 'Kernel panic' \
         -expect 'bench: done' </dev/null >build/gpup-bench/boot.log 2>&1 || true
-    grep -a -E 'dxgk|hv_vmbus|hv_pci|vmbus|vpci|gpup|bench:|dxgprobe' build/gpup-bench/boot.log | head -300
+    grep -a -E 'dxgdump: [A-Za-z]|dxgk|hv_vmbus|hv_pci|vmbus|vpci|gpup|bench:|dxgprobe' build/gpup-bench/boot.log | head -300
     echo "log: $R/build/gpup-bench/boot.log"
 }
 

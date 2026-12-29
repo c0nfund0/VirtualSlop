@@ -1,0 +1,197 @@
+diff -ru a/drivers/hv/dxgkrnl/dxgkrnl.h b/drivers/hv/dxgkrnl/dxgkrnl.h
+--- a/drivers/hv/dxgkrnl/dxgkrnl.h	2026-12-29 02:40:30.574483400 +0200
++++ b/drivers/hv/dxgkrnl/dxgkrnl.h	2026-12-29 02:40:30.577483358 +0200
+@@ -1010,6 +1010,10 @@
+ 				   struct d3dkmt_isfeatureenabled *args);
+ 
+ void signal_host_cpu_event(struct dxghostevent *eventhdr);
++/* dxgdump */
++extern int dxgk_trace, dxgk_dump, dxgk_dump_ifver;
++void dxgdump_hex(const char *what, const void *p, u32 n);
++void dxgdump_wstr(const char *what, const u16 *w, u32 n);
+ int ntstatus2int(struct ntstatus status);
+ 
+ #ifdef DEBUG
+@@ -1028,7 +1032,8 @@
+ 
+ #else
+ 
+-#define DXG_TRACE(...)
++/* dxgdump: traces with dxgkrnl.trace=1 */
++#define DXG_TRACE(fmt, ...) do { if (dxgk_trace) pr_info("dxgk: %s: " fmt "\n", __func__, ##__VA_ARGS__); } while (0)
+ #define DXG_ERR(fmt, ...) do {					\
+ 	dev_err(DXGDEV, "%s: " fmt, __func__, ##__VA_ARGS__);	\
+ } while (0)
+diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
+--- a/drivers/hv/dxgkrnl/dxgmodule.c	2026-12-29 02:40:30.525484101 +0200
++++ b/drivers/hv/dxgkrnl/dxgmodule.c	2026-12-29 02:40:30.577483358 +0200
+@@ -18,6 +18,29 @@
+ #include "dxgkrnl.h"
+ #include "dxgsyncfile.h"
+ 
++/* dxgdump: see the kernel command line knobs in tools/gpup-wsl-kernel/dxgdump.py (vslop) */
++int dxgk_trace;
++module_param_named(trace, dxgk_trace, int, 0644);
++int dxgk_dump = 200;
++module_param_named(dump, dxgk_dump, int, 0644);
++int dxgk_dump_ifver;
++module_param_named(dump_ifver, dxgk_dump_ifver, int, 0444);
++static void dxgdump_cfg(struct pci_dev *dev, const char *when)
++{
++	u32 v[16];
++	int i;
++
++	for (i = 0; i < 16; i++)
++		if (pci_read_config_dword(dev, 0xC0 + 4 * i, &v[i]))
++			v[i] = 0xDEADBEEF;
++	pr_info("dxgdump: config 0xC0..0xFF %s: %08x %08x %08x %08x | %08x %08x %08x %08x\n", when,
++		v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
++	pr_info("dxgdump: config 0xE0..0xFF %s: %08x %08x %08x %08x %08x %08x %08x %08x\n", when,
++		v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
++	pr_info("dxgdump: pci %04x:%04x subsys %04x:%04x rev %02x class %06x\n", dev->vendor, dev->device,
++		dev->subsystem_vendor, dev->subsystem_device, dev->revision, dev->class);
++}
++
+ #define PCI_VENDOR_ID_MICROSOFT		0x1414
+ #define PCI_DEVICE_ID_VIRTUAL_RENDER	0x008E
+ #define PCI_DEVICE_ID_COMPUTE_ACCELERATOR	0x008A
+@@ -525,6 +548,7 @@
+ 	struct dxgk_vmbus_hostcaps host_caps = {};
+ 
+ 	mutex_lock(&dxgglobal->device_mutex);
++	dxgdump_cfg(dev, "at probe");
+ 
+ 	if (dxgglobal->vmbus_ver == 0)  {
+ 		/* Report capabilities to the host */
+@@ -547,7 +571,9 @@
+ 			goto read_channel_id;
+ 
+ 		ret = pci_write_config_dword(dev, DXGK_VMBUS_VERSION_OFFSET,
+-					DXGK_VMBUS_INTERFACE_VERSION);
++					dxgk_dump_ifver ? dxgk_dump_ifver : DXGK_VMBUS_INTERFACE_VERSION);
++		pr_info("dxgdump: host interface version %u, wrote %u\n", vmbus_interface_ver,
++			dxgk_dump_ifver ? dxgk_dump_ifver : DXGK_VMBUS_INTERFACE_VERSION);
+ 		if (ret)
+ 			goto cleanup;
+ 
+@@ -577,6 +603,8 @@
+ 			goto cleanup;
+ 	}
+ 
++	dxgdump_cfg(dev, "after negotiation");
++	pr_info("dxgdump: adapter channel %pUb, version %d, vGPU LUID %x:%x\n", &guid, dxgglobal->vmbus_ver, vgpu_luid.b, vgpu_luid.a);
+ 	DXG_TRACE("Adapter channel: %pUb", &guid);
+ 	DXG_TRACE("Vmbus interface version: %d", dxgglobal->vmbus_ver);
+ 	DXG_TRACE("Host luid: %x-%x", vgpu_luid.b, vgpu_luid.a);
+@@ -765,6 +793,13 @@
+ 	struct dxgglobal *dxgglobal = dxggbl();
+ 
+ 	mutex_lock(&dxgglobal->device_mutex);
++	pr_info("dxgdump: offer type %pUb instance %pUb relid %u flags 0x%x mmio %u MB sub %u monitor %u/%u dedicated %u conn %u\n",
++		&hdev->channel->offermsg.offer.if_type, &hdev->channel->offermsg.offer.if_instance,
++		hdev->channel->offermsg.child_relid, hdev->channel->offermsg.offer.chn_flags,
++		hdev->channel->offermsg.offer.mmio_megabytes, hdev->channel->offermsg.offer.sub_channel_index,
++		hdev->channel->offermsg.monitorid, hdev->channel->offermsg.monitor_allocated,
++		hdev->channel->offermsg.is_dedicated_interrupt, hdev->channel->offermsg.connection_id);
++	dxgdump_hex("offer", &hdev->channel->offermsg.offer, sizeof(hdev->channel->offermsg.offer));
+ 
+ 	if (guid_equal(&hdev->dev_type, &dxg_vmbus_id_table[0].guid)) {
+ 		/* This is a new virtual GPU channel */
+diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
+--- a/drivers/hv/dxgkrnl/dxgvmbus.c	2026-12-29 02:40:30.525484101 +0200
++++ b/drivers/hv/dxgkrnl/dxgvmbus.c	2026-12-29 02:40:30.578483343 +0200
+@@ -22,6 +22,26 @@
+ #include "dxgkrnl.h"
+ #include "dxgvmbus.h"
+ 
++/* dxgdump */
++void dxgdump_hex(const char *what, const void *p, u32 n)
++{
++	if (dxgk_dump <= 0)
++		return;
++	dxgk_dump--;
++	pr_info("dxgdump: %s: %u bytes\n", what, n);
++	print_hex_dump(KERN_INFO, "dxgdump:   ", DUMP_PREFIX_OFFSET, 16, 1, p, min_t(u32, n, 4096), true);
++}
++void dxgdump_wstr(const char *what, const u16 *w, u32 n)
++{
++	char b[264];
++	u32 i;
++
++	for (i = 0; i < n && i < sizeof(b) - 1 && w[i]; i++)
++		b[i] = w[i] >= 0x20 && w[i] < 0x7f ? (char)w[i] : '?';
++	b[i] = 0;
++	pr_info("dxgdump: %s: \"%s\" (%u chars)\n", what, b, i);
++}
++
+ #pragma GCC diagnostic ignored "-Warray-bounds"
+ 
+ #undef dev_fmt
+@@ -369,6 +389,14 @@
+ 		}
+ 	}
+ 	spin_unlock_irqrestore(&channel->packet_list_mutex, flags);
++	{
++		char what[96];
++
++		snprintf(what, sizeof(what), "completion on the %s channel, trans %llu, %s %u bytes",
++			channel->adapter ? "vGPU" : "global", desc->trans_id,
++			packet ? "expected" : "no request,", packet ? packet->buffer_length : 0);
++		dxgdump_hex(what, hv_pkt_data(desc), packet_length);
++	}
+ 	if (packet) {
+ 		if (packet->buffer_length) {
+ 			if (packet_length < packet->buffer_length) {
+@@ -445,6 +473,13 @@
+ 	}
+ 
+ 	packet->request_id = atomic64_inc_return(&channel->packet_request_id);
++	{
++		char what[96];
++
++		snprintf(what, sizeof(what), "send on the %s channel, trans %llu, %u bytes, result %u bytes (first 128 shown)",
++			channel->adapter ? "vGPU" : "global", packet->request_id, cmd_size, result_size);
++		dxgdump_hex(what, command, min_t(u32, cmd_size, 128));
++	}
+ 	init_completion(&packet->wait);
+ 	packet->buffer = result;
+ 	packet->buffer_length = result_size;
+@@ -1026,7 +1061,7 @@
+ 	command = (void *)msg.msg;
+ 
+ 	command_vgpu_to_host_init1(&command->hdr, DXGK_VMBCOMMAND_OPENADAPTER);
+-	command->vmbus_interface_version = dxgglobal->vmbus_ver;
++	command->vmbus_interface_version = dxgk_dump_ifver ? dxgk_dump_ifver : dxgglobal->vmbus_ver;
+ 	command->vmbus_last_compatible_interface_version =
+ 	    DXGK_VMBUS_LAST_COMPATIBLE_INTERFACE_VERSION;
+ 
+@@ -1035,6 +1070,9 @@
+ 	if (ret < 0)
+ 		goto cleanup;
+ 
++	pr_info("dxgdump: OPENADAPTER: handle 0x%x status 0x%x version %u last compatible %u (sent %u)\n",
++		result.host_adapter_handle.v, result.status.v, result.vmbus_interface_version,
++		result.vmbus_last_compatible_interface_version, command->vmbus_interface_version);
+ 	ret = ntstatus2int(result.status);
+ 	adapter->host_handle = result.host_adapter_handle;
+ 
+@@ -1088,7 +1126,19 @@
+ 
+ 	ret = dxgvmb_send_sync_msg(msg.channel, msg.hdr, msg.size,
+ 				   &result, result_size);
++	pr_info("dxgdump: GETINTERNALADAPTERINFO: ret %d, asked %u bytes\n", ret, result_size);
+ 	if (ret >= 0) {
++		u32 w[4];
++
++		memcpy(w, &result, sizeof(w));
++		pr_info("dxgdump: GIAI device_types 0x%x copy_mode %u ddi_version 0x%x flags 0x%x (secure %u reset %u vail %u hwsch %u/%u va_backed %u async %u hw_support %u)\n",
++			w[0], w[1], w[2], w[3], result.secure_virtual_machine, result.virtual_machine_reset,
++			result.is_vail_supported, result.hw_sch_enabled, result.hw_sch_capable, result.va_backed_vm,
++			result.async_msg_enabled, result.hw_support_state);
++		pr_info("dxgdump: GIAI host adapter LUID %x:%x, host vGPU LUID %x:%x\n",
++			result.host_adapter_luid.b, result.host_adapter_luid.a, result.host_vgpu_luid.b, result.host_vgpu_luid.a);
++		dxgdump_wstr("GIAI description", result.device_description, 80);
++		dxgdump_wstr("GIAI instance id", result.device_instance_id, WIN_MAX_PATH);
+ 		adapter->host_adapter_luid = result.host_adapter_luid;
+ 		adapter->host_vgpu_luid = result.host_vgpu_luid;
+ 		wcsncpy(adapter->device_description, result.device_description,
