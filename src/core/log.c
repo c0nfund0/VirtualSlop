@@ -41,6 +41,15 @@ size_t log_ring_get(unsigned n, char *out, size_t outn)
     while (ATOM_XCHG(&ring_guard, 1)) { }
     unsigned have = ring_n < LOG_RING ? ring_n : LOG_RING;
     if (n > have) n = have;
+    /* the newest lines that fit: an older one is left out, never a newer */
+    size_t need = 0;
+    unsigned fit = 0;
+    while (fit < n) {
+        size_t l = strlen(ring[(ring_n - 1 - fit) % LOG_RING]) + 1;
+        if (need + l + 1 > outn) break;
+        need += l; fit++;
+    }
+    n = fit;
     for (unsigned i = ring_n - n; i != ring_n && at + 2 < outn; i++) {
         int k = snprintf(out + at, outn - at, "%s\n", ring[i % LOG_RING]);
         if (k < 0) break;

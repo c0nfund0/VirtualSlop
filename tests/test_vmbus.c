@@ -1018,10 +1018,18 @@ static void test_replug(void)
     CHECK(created(0xEA) == 0, "replug: a new vGPU ring GPADL");
     open_ch(2, 3, 0xEA, 0, 4);
     CHECK(open_result(2) == 0, "replug: the vGPU channel opens again");
-    size_t k = log_ring_get(128, lb, sizeof lb);
+    size_t k = log_ring_get(512, lb, sizeof lb);
     CHECK(k > 0 && strstr(lb, "RESCIND_CHANNELOFFER relid 3") && strstr(lb, "replug: offered again (global 1, vgpu 1, vpci 1)"),
           "gpup log holds the replug's lines");
     CHECK(log_ring_get(1, lb, sizeof lb) > 0 && strchr(lb, '\n') == lb + strlen(lb) - 1, "gpup log 1: one line");
+    {   /* more lines asked than fit: the newest kept */
+        char last[1100], small[600];
+        log_ring_get(1, last, sizeof last);
+        size_t ks = log_ring_get(512, small, sizeof small);
+        CHECK(ks > 0 && ks < sizeof small && strstr(small, last) && small[ks - 1] == '\n', "gpup log 512 into a small buffer: the newest line in it");
+        size_t kb = log_ring_get(512, lb, sizeof lb);
+        CHECK(kb > 0 && kb >= strlen(last) && !strcmp(lb + kb - strlen(last), last), "gpup log 512: ends with the newest line");
+    }
     CHECK(gpupv_ctl_get(lb, sizeof lb) > 0 && strstr(lb, "VSLOP_GPUP_GLOBAL_FLAGS=0"), "gpup get lists what was set");
     gpupv_ctl_set("GLOBAL_FLAGS", "", m, sizeof m);
     relid_msg(7, 2, 0, 12);
