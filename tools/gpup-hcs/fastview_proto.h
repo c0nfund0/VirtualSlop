@@ -21,6 +21,10 @@
  *               less to send; the default)
  *   FV_PTRMODE  struct fv_ptrmode: the foreground program hid or clipped
  *               the pointer (a game): the host should send relative moves
+ *   FV_CAPTURE  struct fv_capture: the capture works on the input desktop
+ *               (up 1) or not / the desktop is changing (up 0); sent on
+ *               every change and at connect (run 15: the window shows the
+ *               fast view only while it is up and frames came since)
  * host -> guest
  *   FV_PING     struct fv_ping (host_t)
  *   FV_MOUSE    struct fv_mouse (absolute, in guest desktop pixels)
@@ -59,6 +63,7 @@ enum {
     FV_MARKACK = 7,
     FV_FRAME24 = 8,
     FV_PTRMODE = 9,
+    FV_CAPTURE = 16,
     FV_PING = 10,
     FV_MOUSE = 11,
     FV_KEY = 12,
@@ -118,6 +123,11 @@ struct fv_mark {
 struct fv_ptrmode {
     uint32_t relative; /* 1: pointer hidden or clipped by the foreground program */
     uint32_t why;      /* bit 0 hidden, bit 1 clipped */
+};
+struct fv_capture {
+    uint32_t up;
+    uint32_t session;
+    char desktop[32]; /* "Default", "Winlogon", ...; NUL-terminated */
 };
 struct fv_view {
     uint32_t rdp; /* 1: RDP chosen by hand */

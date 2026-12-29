@@ -3478,6 +3478,43 @@ RDP does not show.
 - hcs-w14.cmd takes the converted disk.vhd directly (the owner renamed
   w11-gpup.vhd), or disk.vdi with disk.vhd / w11-gpup.vhd next to it.
 
+### 5.21 Run 14 results; run 15: "up" means a working capture
+
+**Run 14.** The owner: switching is slow and not automatic; after a logoff
+the window stayed on the fast view (the old picture). The window switched
+to the fast view by itself at first, later only by hand. Service log: the
+user-token "primary" at logon failed (exit code 1); the monitor came on
+about 2 s after the stream; after the logoff the capture started in
+session 3 ended with 0xC0000142 (DLL init failed: started on a desktop it
+could not initialise on, in a session just made) and was restarted; the
+window never fell back to RDP and the safety net never fired, because the
+connection and its pings counted as "stream up".
+
+**Run 15.**
+- The guest sends FV_CAPTURE (up/down, session, desktop name) on every
+  change: up = desktop duplication or GDI works and the thread is on the
+  input desktop; down at connect, when the input desktop changes (before
+  the capture process exits for a fresh one) and when capturing fails. The
+  window shows the fast view only while the capture is up and a frame came
+  after the last "down"; on a gap it keeps the last picture up to 1.5 s,
+  then shows RDP; the first frame of the new capture brings the fast view
+  back.
+- The service uses the same state: the capture process stamps a shared
+  time while it captures the input desktop; the monitor goes on when that
+  is fresh (under 1 s) and RDP is not chosen, off after 3 s without it (at
+  once for a hand-chosen RDP). Lock, unlock and UAC gaps are shorter than
+  3 s and no longer flip the monitor.
+- A capture process that ends with 0xC0000142 is restarted 0.7 s later on
+  the other desktop (winsta0\winlogon instead of winsta0\default, and
+  back); exit codes and lifetimes are logged.
+- The user-token "primary" at logon is dropped (the SYSTEM-token one works).
+- Speed: `vslop-vdd on` does enable + wait for the monitor (polled every
+  100 ms, up to 5 s) + primary in one process in the console session, its
+  output and per-step times in vslop-service.log; it extends the desktop
+  only when the monitor is not attached yet (that is a mode set), and the
+  1.5 s sleep after applying is gone. The capture checks for a new primary
+  display every 250 ms (was 1 s).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

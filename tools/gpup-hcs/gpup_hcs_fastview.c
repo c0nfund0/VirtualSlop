@@ -112,6 +112,8 @@ static ULONGLONG g_rdp_next;
 static volatile LONG g_mode = -1; /* 0 RDP shown, 1 fast view shown */
 static int g_manual;              /* 0 automatic, 1 fast view, 2 RDP */
 static volatile LONG g_conn_up, g_frames_seen;
+static volatile LONG g_cap_up;              /* run 15: the guest's capture works (FV_CAPTURE) */
+static volatile ULONGLONG g_down_since_ms;  /* when the capture or the connection went down */
 static volatile ULONGLONG g_last_msg_ms;
 static CRITICAL_SECTION g_dx_lock;
 /* relative mouse */
@@ -605,6 +607,7 @@ static DWORD WINAPI rx_thread(void *arg)
         LeaveCriticalSection(&g_send_lock);
         g_frames_seen = 0;
         g_last_msg_ms = GetTickCount64();
+        InterlockedExchange(&g_cap_up, 0);
         InterlockedExchange(&g_conn_up, 1);
         {
             struct fv_view v = {g_manual == 2 ? 1u : 0u, 0};
@@ -651,6 +654,25 @@ static DWORD WINAPI rx_thread(void *arg)
             case FV_FRAME24:
                 ok = on_frame(buf, h.len, 3);
                 break;
+            case FV_CAPTURE:
+                if (h.len == sizeof(struct fv_capture)) {
+                    struct fv_capture c;
+                    memcpy(&c, buf, sizeof c);
+                    c.desktop[31] = 0;
+                    for (int i = 0; c.desktop[i]; i++)
+                        if (c.desktop[i] < 32 || c.desktop[i] > 126)
+                            c.desktop[i] = '?';
+                    logf_("guest capture %s (session %u, %s desktop)\n", c.up ? "up" : "down", c.session, c.desktop);
+                    if (c.up) {
+                        InterlockedExchange(&g_cap_up, 1);
+                    } else { /* the fast view again with the first frame after this */
+                        if (g_cap_up)
+                            g_down_since_ms = GetTickCount64();
+                        InterlockedExchange(&g_cap_up, 0);
+                        g_frames_seen = 0;
+                    }
+                }
+                break;
             case FV_PTRMODE:
                 if (h.len == sizeof(struct fv_ptrmode)) {
                     struct fv_ptrmode m;
@@ -696,6 +718,9 @@ static DWORD WINAPI rx_thread(void *arg)
         EnterCriticalSection(&g_send_lock);
         g_conn = INVALID_SOCKET;
         LeaveCriticalSection(&g_send_lock);
+        if (g_cap_up)
+            g_down_since_ms = GetTickCount64();
+        InterlockedExchange(&g_cap_up, 0);
         InterlockedExchange(&g_conn_up, 0);
         PostMessageW(g_wnd, WM_APP_PTRMODE, 0, 0); /* no guest: no captured mouse */
         closesocket(s);
@@ -894,9 +919,18 @@ static void mode_tick(void)
             }
         }
     }
-    int live = g_conn_up && g_frames_seen && GetTickCount64() - g_last_msg_ms < 3000;
+    /* run 15: live = the guest's capture works on its input desktop and a
+     * frame came from it; a gap (lock, UAC, logoff, a new capture process)
+     * shows RDP only after 1.5 s */
+    int live = g_conn_up && g_cap_up && g_frames_seen;
     int m = !g_rdp_pipe ? 1 : g_manual == 1 ? 1 : g_manual == 2 ? 0 : live;
-    set_mode(m, g_manual ? "switched by hand" : live ? "the fast stream is up" : g_conn_up ? "no frames from the guest" : "no fast stream");
+    if (!g_manual && !live && g_mode == 1 && g_rdp_pipe && GetTickCount64() - g_down_since_ms < 1500)
+        m = 1;
+    set_mode(m, g_manual ? "switched by hand"
+                : live   ? "the guest's capture is up"
+                : !g_conn_up ? "no fast stream"
+                : !g_cap_up  ? "the guest's capture is down (desktop change?)"
+                             : "waiting for the first frame");
 }
 
 /* Ctrl+Alt+F switches; Ctrl+Alt releases a captured mouse. A low-level

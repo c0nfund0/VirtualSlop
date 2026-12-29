@@ -15,6 +15,9 @@
  *                                      rate <= HZ (default: highest); the
  *                                      other displays go to its right
  *   vslop-vdd modes                    the virtual monitor's modes
+ *   vslop-vdd on [W H [HZ]]            run 15: enable + wait for the monitor
+ *                                      + primary in one go, each step timed
+ *                                      (run it in the console session)
  *   vslop-vdd enable | disable         turn the virtual monitor's device on
  *                                      or off (persistent; run 13: the
  *                                      vslop-screen service owns it, so
@@ -215,20 +218,49 @@ static int do_modes(void)
     return 0;
 }
 
+static ULONGLONG g_t0;
+static unsigned long ms(void) { return (unsigned long)(GetTickCount64() - g_t0); }
+
+static int vdd_attached(const wchar_t *name)
+{
+    DISPLAY_DEVICEW dv;
+    for (DWORD i = 0;; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            return 0;
+        if (!wcscmp(dv.DeviceName, name))
+            return (dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0;
+    }
+}
+
 static int do_primary(DWORD w, DWORD h, DWORD hz)
 {
-    wprintf(L"primary: before\n");
+    if (!g_t0)
+        g_t0 = GetTickCount64();
+    wprintf(L"primary: before (%lu ms)\n", ms());
     list_displays();
-    LONG r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
-    wprintf(L"primary: extend the desktop: %ld\n", r);
     wchar_t name[32];
-    if (!find_vdd_display(name)) {
+    /* the monitor may take a moment after the device starts: wait up to 5 s */
+    int found = 0;
+    for (int i = 0; i < 50 && !(found = find_vdd_display(name)); i++)
+        Sleep(100);
+    wprintf(L"primary: virtual monitor %ls (%lu ms)\n", found ? name : L"not there", ms());
+    LONG r;
+    if (!found || !vdd_attached(name)) { /* only then: extending is a mode set */
+        r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        wprintf(L"primary: extend the desktop: %ld (%lu ms)\n", r, ms());
+        if (!found)
+            for (int i = 0; i < 20 && !(found = find_vdd_display(name)); i++)
+                Sleep(100);
+    }
+    if (!found) {
         wprintf(L"primary: no virtual monitor (is the driver running? vslop-vdd status)\n");
         return 1;
     }
     /* the highest rate <= hz in w x h; if w x h is missing, the largest mode */
     DEVMODEW best = {.dmSize = sizeof best}, dm = {.dmSize = sizeof dm};
-    int found = 0;
+    found = 0;
     for (DWORD i = 0; EnumDisplaySettingsW(name, i, &dm); i++) {
         if (dm.dmBitsPerPel != 32 || dm.dmPelsWidth != w || dm.dmPelsHeight != h)
             continue;
@@ -271,8 +303,7 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
         x += (LONG)o.dmPelsWidth;
     }
     r = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
-    wprintf(L"primary: apply: %ld\n", r);
-    Sleep(1500);
+    wprintf(L"primary: apply: %ld (%lu ms)\n", r, ms());
     wprintf(L"primary: after\n");
     list_displays();
     return r == DISP_CHANGE_SUCCESSFUL ? 0 : 1;
@@ -296,10 +327,22 @@ int wmain(int argc, wchar_t **argv)
         DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
         return do_primary(w, h, hz);
     }
+    if (argc >= 2 && !wcscmp(argv[1], L"on")) {
+        g_t0 = GetTickCount64();
+        g_state_change = DICS_ENABLE;
+        int n = for_vdd(set_state);
+        wprintf(L"on: enabled %d device(s) (%lu ms)\n", n, ms());
+        DWORD w = argc >= 4 ? (DWORD)_wtoi(argv[2]) : 1920, h = argc >= 4 ? (DWORD)_wtoi(argv[3]) : 1080;
+        DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
+        int rc = do_primary(w, h, hz);
+        wprintf(L"on: done, exit %d (%lu ms)\n", rc, ms());
+        return rc;
+    }
     if (argc >= 2 && (!wcscmp(argv[1], L"enable") || !wcscmp(argv[1], L"disable"))) {
+        g_t0 = GetTickCount64();
         g_state_change = !wcscmp(argv[1], L"enable") ? DICS_ENABLE : DICS_DISABLE;
         int n = for_vdd(set_state);
-        wprintf(L"%ls: %d device(s)\n", argv[1], n);
+        wprintf(L"%ls: %d device(s) (%lu ms)\n", argv[1], n, ms());
         return n && !g_state_fail ? 0 : 1;
     }
     if (argc >= 2 && !wcscmp(argv[1], L"remove")) {
@@ -307,6 +350,6 @@ int wmain(int argc, wchar_t **argv)
         wprintf(L"remove: %d device(s)\n", n);
         return 0;
     }
-    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | enable | disable | remove\n");
+    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | enable | disable | remove\n");
     return 2;
 }
