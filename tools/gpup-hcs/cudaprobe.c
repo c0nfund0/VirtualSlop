@@ -14,11 +14,16 @@
  * needs no CUDA toolkit:
  *     gcc -O2 -Wall -o build/cudaprobe tools/gpup-hcs/cudaprobe.c -ldl
  */
+#define _GNU_SOURCE
 #include <dlfcn.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
+#include <ucontext.h>
+#include <unistd.h>
 
 typedef int CUresult;
 typedef int CUdevice;
@@ -48,6 +53,37 @@ static int check(const char *what, CUresult r)
     return r == 0;
 }
 
+/* hcs-6: cuInit died with SIGSEGV and printed nothing. Say where (the
+ * module and offset of the faulting instruction) and leave. Diagnostic
+ * only: not async-signal-safe, the process is going away anyway. */
+static void on_fault(int sig, siginfo_t *si, void *uc_)
+{
+    ucontext_t *uc = uc_;
+    void *ip = (void *)uc->uc_mcontext.gregs[REG_RIP];
+    Dl_info di = {0};
+    dladdr(ip, &di);
+    printf("cudaprobe: signal %d (%s) at address %p, code %d, ip %p = %s+0x%lx (%s+0x%lx)\n",
+           sig, strsignal(sig), si->si_addr, si->si_code, ip,
+           di.dli_fname ? di.dli_fname : "?",
+           (unsigned long)((char *)ip - (char *)di.dli_fbase),
+           di.dli_sname ? di.dli_sname : "?",
+           di.dli_saddr ? (unsigned long)((char *)ip - (char *)di.dli_saddr) : 0ul);
+    void **fp = (void **)uc->uc_mcontext.gregs[REG_RBP];
+    for (int i = 0; i < 8 && fp && ((uintptr_t)fp & 7) == 0; i++) {
+        void *ra = fp[1];
+        Dl_info d2 = {0};
+        if (!ra || !dladdr(ra, &d2))
+            break;
+        printf("cudaprobe:   frame %d: %s+0x%lx\n", i, d2.dli_fname ? d2.dli_fname : "?",
+               (unsigned long)((char *)ra - (char *)d2.dli_fbase));
+        void **next = fp[0];
+        if (next <= fp)
+            break;
+        fp = next;
+    }
+    _exit(128 + sig);
+}
+
 static double now(void)
 {
     struct timespec t;
@@ -59,6 +95,15 @@ int main(void)
 {
     const size_t words = 1u << 18; /* 1 MB */
     const unsigned pattern = 0x76736c70u;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    struct sigaction sa = {0};
+    sa.sa_sigaction = on_fault;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
     lib = dlopen("libcuda.so.1", RTLD_NOW);
     if (!lib) {
         printf("cudaprobe: dlopen libcuda.so.1: %s\n", dlerror());
@@ -85,6 +130,7 @@ int main(void)
     CUdeviceptr p;
     char name[128] = "";
     size_t mem = 0;
+    printf("cudaprobe: libcuda.so.1 loaded, calling cuInit\n");
     if (!check("cuInit", cuInit(0)))
         return 1;
     cuDriverGetVersion(&ver);

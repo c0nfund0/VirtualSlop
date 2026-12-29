@@ -50,7 +50,8 @@
  *                      libdxcore.so, libd3d12.so, libd3d12core.so)
  *   --nv-store DIR     linux mode: add DIR (the NVIDIA driver store folder,
  *                      ...\DriverStore\FileRepository\nv_dispi.inf_amd64_*)
- *                      as /usr/lib/wsl/drivers/<its name>: its *.so* files
+ *                      as /usr/lib/wsl/drivers/<its name>: its *.so* and
+ *                      *.bin files (libcuda loads nvcubins.bin from there)
  *                      and files without an extension (nvidia-smi)
  *   --nv-all           with --nv-store: every file of DIR
  * With --wsl-libs/--nv-store the tool writes %TEMP%\vslop-hcs-<id>.img:
@@ -700,6 +701,12 @@ static void to_utf8(const wchar_t *w, char *out, int n)
         out[0] = 0;
 }
 
+static int ends_with(const char *s, const char *tail)
+{
+    size_t a = strlen(s), b = strlen(tail);
+    return a >= b && !_stricmp(s + a - b, tail);
+}
+
 /* The files at the top of DIR (no subfolders) as PREFIX/<name>. */
 static void cdir(cpio_t *c, const wchar_t *dir, const char *prefix, int only_so)
 {
@@ -720,7 +727,7 @@ static void cdir(cpio_t *c, const wchar_t *dir, const char *prefix, int only_so)
         to_utf8(fd.cFileName, n8, sizeof n8);
         if (!n8[0] || strchr(n8, '/'))
             continue;
-        if (only_so && !strstr(n8, ".so") && strchr(n8, '.'))
+        if (only_so && !strstr(n8, ".so") && strchr(n8, '.') && !ends_with(n8, ".bin"))
             continue;
         snprintf(name, sizeof name, "%s/%s", prefix, n8);
         _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\%ls", dir, fd.cFileName);

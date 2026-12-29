@@ -2380,6 +2380,43 @@ hcs-6 (this branch):
 - The image also gets glibc's libutil.so.1 (libcudadebugger wants it).
 - strace and the dxgdump settings are as in hcs-5.
 
+### C.12 hcs-6: nvidia-smi works; cuInit crashes without nvcubins.bin
+
+hcs-6:
+
+- **nvidia-smi works in our own HCS VM.** It reports driver 610.57.01
+  (KMD 610.88, CUDA UMD 13.3), the RTX 3080 with 10240 MiB, and live
+  usage. So a plain Linux guest in a non-WSL HCS VM gets the full
+  GPU-P path: the adapters, the driver store queries and NVML.
+- **cudaprobe died inside cuInit with SIGSEGV** and printed nothing
+  (the shell's "Segmentation fault" came before the strace lines). The
+  trace before the crash:
+  - libcuda.so.1, libdxcore.so and /dev/dxg are opened, then the
+    driver store's libcuda.so.1.1 and libnvdxgdmal.so.1;
+  - /dev/nvidia-uvm is missing, as in WSL;
+  - CREATEDEVICE, CREATEPAGINGQUEUE (0x07), CREATESYNCHRONIZATIONOBJECT
+    (0x10), ESCAPE (0x0d) all return 0, and so does CREATECONTEXTVIRTUAL
+    (ctx 0x40000040, node 0, private data 3569 bytes);
+  - libcuda then opens `<driver store>/nvcubins.bin`: ENOENT;
+  - DESTROYPAGINGQUEUE (0x1c), DESTROYSYNCHRONIZATIONOBJECT (0x1d) and
+    DESTROYDEVICE (0x19) follow, and then the crash. No submission was
+    made, so dump_sel saw none (it already covers CREATEHWQUEUE and
+    SUBMITCOMMANDTOHWQUEUE).
+- **Why nvcubins.bin was missing:** `--nv-store` copied only the *.so*
+  files and the files without an extension. WSL shares the whole folder.
+
+hcs-7 (this branch):
+
+- `--nv-store` also copies *.bin files (nvcubins.bin). The Windows DLLs
+  and .sys files are still left out (`--nv-all` takes everything).
+- cudaprobe's stdout is unbuffered. It prints a line before cuInit, and
+  on a fatal signal it prints the faulting module+offset and a short
+  frame-pointer walk.
+- The init runs cudaprobe once alone (`timeout 60`, exit code printed),
+  prints the `dxgdump: NAME` summary lines, then runs it under
+  `strace -f` with the exit/signal lines and the trace's tail kept.
+- `hcs-7.cmd` runs it, writing hcs-7-libs.txt and hcs-7b-cuda.txt.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

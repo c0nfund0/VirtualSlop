@@ -77,16 +77,36 @@ if [ -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
     echo "hcs: nvidia-smi under strace:"
     strace -f -s 160 -e trace=%file,ioctl,mmap -o /tmp/smi.st /usr/lib/wsl/lib/nvidia-smi 2>&1 | head -30
     grep -E 'dxg|wsl|ENOENT|EACCES|EPERM|EINVAL|ioctl' /tmp/smi.st | grep -v -E 'locale|gconv|/etc/ld.so|glibc-hwcaps|/tls"|/x86_64"|haswell|/usr/lib/wsl/lib/lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|z)\.so' | head -400
-    # cudaprobe: the context and submission messages dumped
+    # cudaprobe (hcs-7): hcs-6 died with SIGSEGV inside cuInit right after
+    # libcuda failed to open nvcubins.bin from the driver store folder.
+    # Once on its own (its output, exit code, 60 s limit), then under strace
+    # with the exit/signal lines kept. dump_sel=1 dumps CREATECONTEXTVIRTUAL,
+    # SUBMITCOMMAND, CREATEHWQUEUE and SUBMITCOMMANDTOHWQUEUE; dump_sum
+    # prints one "dxgdump: NAME ..." line for each.
+    echo "hcs: driver store files libcuda looks for:"
+    ls -la /usr/lib/wsl/drivers/*/*.bin 2>&1 | head -20
     if [ -e $P/dump_sel ]; then echo 1 > $P/dump_sel; echo 5000 > $P/dump_sum; echo 400 > $P/dump; fi
-    echo "hcs: cudaprobe under strace:"
-    strace -f -s 160 -e trace=%file,ioctl -o /tmp/cuda.st cudaprobe
+    echo "hcs: cudaprobe (no strace, 60 s limit):"
+    timeout 60 cudaprobe 2>&1
+    echo "hcs: cudaprobe exit $? (124 = timed out, 128+N = signal N)"
+    echo "hcs: dxgdump summary lines so far:"
+    dmesg | grep -E 'dxgdump: [A-Z]' | tail -200
+    if [ -e $P/dump ]; then echo 0 > $P/dump; echo 5000 > $P/dump_sum; fi
+    echo "hcs: cudaprobe under strace -f (60 s limit):"
+    timeout 60 strace -f -s 160 -e trace=%file,ioctl,mmap,munmap,mprotect -o /tmp/cuda.st cudaprobe 2>&1
+    echo "hcs: strace exit $?"
+    echo "hcs: strace file/ioctl lines:"
     grep -E 'dxg|wsl|ENOENT|EACCES|EPERM|EINVAL|ioctl' /tmp/cuda.st | grep -v -E 'locale|gconv|/etc/ld.so|glibc-hwcaps|/tls"|/x86_64"|haswell|/usr/lib/wsl/lib/lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|z)\.so' | head -600
-    [ -e $P/dump ] && echo 0 > $P/dump
+    echo "hcs: strace exit/signal lines:"
+    grep -E '\+\+\+|---|killed|exited|SIG' /tmp/cuda.st | head -40
+    echo "hcs: strace last 40 lines:"
+    tail -40 /tmp/cuda.st
 else
     echo "hcs: no NVIDIA libraries in this initrd (gpup_hcs_probe --wsl-libs/--nv-store adds them)"
 fi
-echo "hcs: dxgkrnl log (last 3000 lines):"; dmesg | grep -i dxg | tail -3000
+echo "hcs: dxgdump summary lines:"; dmesg | grep -E 'dxgdump: [A-Z]' | tail -400
+echo "hcs: kernel faults/oops:"; dmesg | grep -i -E 'segfault|trap|oops|BUG|call trace' | head -40
+echo "hcs: dxgkrnl log (last 1500 lines):"; dmesg | grep -i dxg | tail -1500
 echo "hcs: done"
 }
 # Everything to COM1 (stdout) and to the host over an HvSocket.
