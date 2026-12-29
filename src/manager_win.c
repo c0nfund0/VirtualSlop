@@ -995,7 +995,7 @@ has_boot:;
     if (elevated) {   /* one elevation prompt; its handles cannot be passed on, so vslop writes console.log itself */
         static wchar_t params[32768];
         static char logp8[MGR_PATH];
-        const char *eargs[MGR_RUN_ARGS + 2];
+        const char *eargs[MGR_RUN_ARGS + 4];
         HANDLE ph = NULL;
         DWORD e = 0;
         wchar_t logp[WPATH], oldp[WPATH];
@@ -1003,6 +1003,10 @@ has_boot:;
         snprintf(logp8, sizeof logp8, "%s\\console.log", it->dir8);
         eargs[ne++] = "-console-log";   /* first on the line (vslop.c main()) */
         eargs[ne++] = logp8;
+        if (vm->debug[0]) {   /* VSLOP_DEBUG does not pass through an elevation */
+            eargs[ne++] = "-console-debug";
+            eargs[ne++] = vm->debug;
+        }
         for (int i = 1; i < na; i++) eargs[ne++] = args[i];
         if (!build_cmdline(eargs, ne, params, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
         join_w(logp, it->dir, L"console.log");
@@ -4857,10 +4861,11 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     ST(!file_exists_w(p), "no .part left");
     /* accepted: started that way, switched off through its control pipe */
     join_w(p, d, L"manager.cfg");
-    write_file_w(p, "extra = --window\n", 17);
+    write_file_w(p, "debug = hcs\nextra = --window\n", 29);
     g_st_runas_err = 0;
     g_st_last_ask[0] = 0;
     ST(vm_start(i, err, sizeof err), "the elevated start: %s", err);
+    ST(wcsstr(g_st_runas, L"-console-debug hcs "), "Settings > Debug passed through the elevation: %ls", g_st_runas);
     ST(!strstr(g_st_last_ask, "Convert now"), "no second conversion: %s", g_st_last_ask);
     int slot = run_find(d);
     ST(slot >= 0 && g_run[slot].elevated, "running, marked elevated");

@@ -5629,7 +5629,8 @@ static int win_random(void *p, size_t n) { return host_random(p, n); }
  * GPU partition). An elevated process cannot inherit the manager's handles,
  * so vslop's messages go to FILE itself (appended, so the manager's note at
  * its top stays) and its own console window goes away. 0 = FILE cannot be
- * opened: the console stays, so the messages are not lost. */
+ * opened: the console stays, so the messages are not lost. -console-debug
+ * WORDS may follow it (main()). */
 static int console_log_to(const char *path)
 {
     WCHAR w[MAX_PATH * 2];
@@ -5658,6 +5659,14 @@ int main(int argc, char **argv)
         argv[2] = argv[0];
         argv += 2;
         argc -= 2;
+        /* -console-debug WORDS right after it: VSLOP_DEBUG, which does not pass
+         * through an elevation either (the manager's Settings > Debug) */
+        if (argc > 2 && !strcmp(argv[1], "-console-debug")) {
+            _putenv_s("VSLOP_DEBUG", argv[2]);
+            argv[2] = argv[0];
+            argv += 2;
+            argc -= 2;
+        }
     }
     win_keep_resident();   /* runs on when the drive with vslop.exe goes away (win_resident.h) */
     win_crash_note_init("vslop");

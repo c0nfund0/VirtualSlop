@@ -195,7 +195,8 @@ prompt (ShellExecuteEx "runas"); declined, the start ends with one
 message. An elevated vslop.exe cannot inherit the manager's handles, so
 the manager passes `-console-log FILE` first on its command line: vslop
 appends its messages to the VM's console.log itself and closes its own
-console window (it shows for a moment). Stop switches it off through its
+console window (it shows for a moment); Settings > Debug's traces follow
+as `-console-debug WORDS` (VSLOP_DEBUG does not pass an elevation either). Stop switches it off through its
 control pipe. Without the GPU, an HCS
 VM starts without a prompt for a member of "Hyper-V Administrators". If
 vslop says the user is not one, the manager shows once the command to run
