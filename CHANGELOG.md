@@ -32,6 +32,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
   clones, shared folders, USB devices, sound and vslop's own devices are
   refused in this mode, each with the reason; the Linux build refuses
   both options (docs/HCS_ENGINE.md).
+- The HCS engine's window has two views: the boot view (Hyper-V's basic
+  session) from the firmware on, and the fast view, the guest's desktop
+  (with a GPU partition, its own picture at the guest's refresh rate) from
+  the guest tools' new VSlopScreen service and Virtual Display Driver
+  over a Hyper-V socket, presented with Direct3D 11. It switches once to
+  the fast view and back only when the guest's capture is gone or by
+  hand. The window has vslop's menus and host key, greyed from one
+  capability table both engines share (docs/ENGINES.md). Linux guests
+  (`-guest-os linux` or vm.cfg's os): Secure Boot with the UEFI CA keys,
+  the guest state file `<disk>.vmgs` (`-guest-state`), and a per-VM
+  module signing key written into MokList so the guest's dxgkrnl module
+  loads (guest tools `install.sh --gpup`). Windows guests get a vTPM by
+  default (`-tpm none` turns it off; `-tpm on` gives Linux guests one).
+  Only `-gpu partition` needs administrator rights now; otherwise a member
+  of Hyper-V Administrators runs it.
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
   [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,

@@ -18,17 +18,20 @@ partition, shutdown and power off.
 - Windows 11 (or Windows Server 2022 and later) with the **Hyper-V** or
   **Virtual Machine Platform** feature turned on. HCS and its management
   service come with them; no other software is needed.
-- vslop.exe **run as administrator**: HCS accepts only administrators.
-  Without elevation vslop refuses at start with that reason. (Running the
-  engine for a normal user through a service is a later step.)
+- **Rights**: a member of the local "Hyper-V Administrators" group, or
+  vslop.exe run as administrator. Only `-gpu partition` needs
+  administrator rights (owner, 2026-12-29); vslop-manager asks once (UAC)
+  when it starts such a VM. A user who is neither is told the one command
+  that adds them (`net localgroup "Hyper-V Administrators" %USERNAME% /add`,
+  elevated, then sign out and in); vslop never changes the group itself.
 - For the window: the VM worker's **TLS certificate** in the computer's
   certificate store (below). vslop checks it at every start that shows a
   window and says how to add it; it never adds it by itself.
 - For `gpu = partition`: a host GPU whose driver supports GPU partitioning
   (as WSL2 needs), and **the host's driver files copied into the guest**
   once (below).
-- The guest: Windows 10/11 (UEFI). A guest that has run under vslop's
-  native engine needs the steps under "Preparing the guest".
+- The guest: Windows 10/11 or Linux (UEFI). A guest that has run under
+  vslop's native engine needs the steps under "Preparing the guest".
 
 ## Using it
 
@@ -45,6 +48,10 @@ or on the command line, in an elevated prompt:
 | --- | --- | --- |
 | `-engine` | `native` (default; also `whp` on Windows, `kvm` on Linux), `hcs` | `hcs` only in vslop.exe |
 | `-gpu` | `none` (default), `partition` | `partition` only with `-engine hcs` |
+| `-guest-os` | `windows`, `linux` | default: vm.cfg's `os`, else windows; picks the Secure Boot template and the guest tools' parts |
+| `-secure-boot` | `on` (default), `off` | Hyper-V's UEFI: Microsoft's Windows keys, or the UEFI CA keys (shim) for Linux |
+| `-tpm` | `none`, anything else = on | the vTPM: on for Windows guests by default, `-tpm on` for Linux (below) |
+| `-guest-state` | a file | the guest state file; default `<disk>.vmgs` |
 | `-hcs-cert` | `check`, `create`, `remove` | vslop.exe; create/remove elevated |
 
 The Linux build refuses `-engine hcs` and `-gpu partition` with the reason.
@@ -52,8 +59,13 @@ The Linux build refuses `-engine hcs` and `-gpu partition` with the reason.
 What the VM gets: `-m` MB of memory (4096 when `-m` is not given),
 `-smp` processors (2 when not given), the one hard disk on a SCSI
 controller, a 1600x900 synthetic display, keyboard and mouse, UEFI with
-Secure Boot off, the shutdown and heartbeat integration services, and with
-`-gpu partition` every host GPU (assignment mode "Mirror").
+Secure Boot (the guest OS's template) and its variables kept in the guest
+state file `<disk>.vmgs` next to the disk, a vTPM for Windows guests, the
+shutdown and heartbeat integration services, the guest tools' Hyper-V
+socket services (the agent on port 50126, the fast view on 50125), and
+with `-gpu partition` every host GPU (assignment mode "Mirror"). No boot
+entry is fixed: the firmware boots what the guest state file names, else
+the disk's default loader, and the guest may restart.
 
 ### The disk
 
@@ -76,13 +88,40 @@ list for the VM's id, removed again at the end).
 
 ### The window
 
-The title is "VirtualSlop — *VM name*", with "engine: Hyper-V (HCS)".
-The window shows Hyper-V's basic session: the VM worker draws the guest's
-screen and passes keyboard and mouse, before and after logon, without any
-software in the guest. It uses Windows' own RDP client control over a
-named pipe that only your user may open. Win and Alt+Tab go to the VM.
-The picture is scaled to the window. After a guest restart the window
-connects again by itself.
+The title is "VirtualSlop — *VM name*", with "engine: Hyper-V (HCS)" and
+the view it shows. One window, two views:
+
+- **The boot view** is Hyper-V's basic session: the VM worker draws the
+  guest's screen and passes keyboard and mouse from the firmware on,
+  before and after logon, without any software in the guest. It uses
+  Windows' own RDP client control over a named pipe that only your user
+  may open. After a guest restart it connects again by itself.
+- **The fast view** (Windows guests with the guest tools' VSlopScreen
+  service): the guest's desktop, with a GPU partition the partition's own
+  picture at the guest's refresh rate, sent over a Hyper-V socket that
+  only this VM can reach and presented with Direct3D 11. vslop checks
+  every message from the guest (src/core/fastview.c) and drops the
+  connection on the first bad one.
+
+The window starts on the boot view and switches once to the fast view
+when that has its first picture; it goes back only when the guest's
+capture is gone for 6 s (a restart) or when you choose View > Boot view
+(RDP); choosing the same item again returns to automatic. While it
+switches, the picture being left stays, dimmed, under a band that says
+so.
+
+The menus and the host key are vslop's own (Right Ctrl, or `-host-key`;
+tapped alone it shows the menu bar): Machine > Pause, Power button, Power
+off; Input > Ctrl+Alt+Del, Lock the guest, the Windows key, Paste (the
+clipboard typed in the guest); View > Fast view, Boot view (RDP),
+Screenshot (a PNG in the capture folder), Fit, Full screen. Items the
+engine cannot do are greyed and say why (docs/ENGINES.md). In the fast
+view the Windows key, Alt+Tab, Alt+Esc and Ctrl+Esc go to the guest; Win+L
+stays this computer's (Windows lets no program take it): the guest's lock
+is the host key + L. The pointer over the window gives the shown view the
+keyboard, so the guest gets moves and keys without a click. A game that
+hides or clips the pointer gets relative mouse moves; the host key
+releases the mouse.
 
 Closing the window asks: **Yes** asks the guest to shut down (the window
 closes when it is off), **No** switches the VM off at once, **Cancel**
