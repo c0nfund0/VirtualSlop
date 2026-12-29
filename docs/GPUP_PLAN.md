@@ -1151,6 +1151,39 @@ IoSpace: the fence's page (the host fence's CPU VA, page aligned) mapped
 at an IoSpace GPA with WHvMapGpaRange, its address in the reply, and kept
 until the fence goes - the next step when a guest asks one.
 
+### After CREATESYNCOBJECT: what comes next
+
+In ADAPTER_RENDER::Initialize the adapter fence (client hint 11, kept by
+the adapter; a failure ends the start) is the last object; then come
+DDIQUERYADAPTERINFO 10 (HISTORYBUFFERPRECISION, per physical adapter;
+refused = logged, not fatal) and power management set up inside the
+guest (no messages). Devices (DXGDEVICE::Initialize -> CREATEDEVICE),
+paging queues, contexts (CREATECONTEXTVIRTUAL), allocations and
+QUERYVIDEOMEMORYINFO are made by their own callers - the guest's CDD
+for a display adapter, the user mode (DWM, D3D runtimes with the
+vendor's UMD) for a render one - not by the adapter's start. So the
+adapter should reach "started" with the fence alone; the next objects
+come from user mode.
+
+Answered now, each with its own refusal switch:
+
+- CREATEDEVICE (vGPU 0): +0 flags (bits 0..3), +4 a CDD flag; the
+  guest wants 8 bytes, +0 the device (0 = failed). A device of ours
+  (DEVICE=off refuses); its host device comes when a context needs one.
+- DESTROYDEVICE (1): +0 the device; its objects go with it; an NTSTATUS.
+- SIGNALSYNCOBJECT (26, async once GIAI's async flag is on): +0 object
+  count (32 at most), +4 flags, +8 context count, +16 the fence value,
+  +24 the device or a guest event, then the handles and contexts. A CPU
+  signal of our fences is kept (the fence emulated); GPU (context) and
+  event signals are refused.
+
+Still refused (the next steps, in the order user mode will ask them):
+CREATEPAGINGQUEUE (9: needs a host device and a fence page in the
+IoSpace), CREATECONTEXTVIRTUAL (6: host context on a node, the UMD's
+private data checked by size only), CREATEALLOCATION (4: host
+allocations, GPADL or IoSpace backing), WAITFORSYNCOBJECTFROMCPU,
+QUERYVIDEOMEMORYINFO (forwardable from the host's D3DKMT).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

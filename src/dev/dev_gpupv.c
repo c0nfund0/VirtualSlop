@@ -54,12 +54,12 @@ static const char *const VGPU_NAMES[] = {     /* 0.. */
 #define NVGPU   ((uint32_t)(sizeof VGPU_NAMES / sizeof VGPU_NAMES[0]))
 /* vGPU commands whose result starts with a handle, not an NTSTATUS:
  * answered with zeros (a null handle) */
-static const uint32_t HANDLE_FIRST[] = { 0 /* CREATEDEVICE */, 6 /* CREATECONTEXTVIRTUAL */,
+static const uint32_t HANDLE_FIRST[] = { 6 /* CREATECONTEXTVIRTUAL */,
                                          9 /* CREATEPAGINGQUEUE */, 13 /* ESCAPE */ };
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
-       V_CREATESYNCOBJECT = 8, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
+       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -250,7 +250,7 @@ static const char *gpv_getenv(const char *name);
  * GPV_OBJ_PER_PROC per guest process. Torn down at CLOSEADAPTER, when
  * the vGPU channel closes (replug, guest unload), at DESTROYPROCESS for
  * that process's, and at VM exit (the host's device with it). */
-enum { GO_FREE = 0, GO_SYNC = 1 };
+enum { GO_FREE = 0, GO_SYNC = 1, GO_DEVICE = 2 };
 typedef struct {
     uint8_t type;
     uint8_t sync_type;      /* D3DDDI_SYNCHRONIZATIONOBJECT_TYPE */
@@ -337,7 +337,7 @@ static uint32_t create_sync(uint32_t proc, const uint8_t *a, uint32_t after, uin
         return ST_NOT_SUPPORTED;
     }
     if (flags & ~0xFFu) { snprintf(wb, wbn, "CREATESYNCOBJECT flags 0x%X: bits past 7, refused", (unsigned)flags); return ST_INVALID_PARAMETER; }
-    if (dev) { snprintf(wb, wbn, "CREATESYNCOBJECT on device 0x%X: no such device, refused", (unsigned)dev); return ST_INVALID_PARAMETER; }
+    if (dev && obj_find(dev, GO_DEVICE) < 0) { snprintf(wb, wbn, "CREATESYNCOBJECT on device 0x%X: not ours, refused", (unsigned)dev); return ST_INVALID_PARAMETER; }
     int s = obj_new(GO_SYNC, proc);
     if (s < 0) { snprintf(wb, wbn, "CREATESYNCOBJECT: %u objects (limit %u, %u per process): refused", gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC); return 0xC000009Au; }
     GpvObj *o = &gpv_obj[s];
@@ -367,6 +367,73 @@ static void destroy_sync(uint32_t proc, const uint8_t *a, uint32_t after, int sh
     if (s >= 0) obj_free((unsigned)s);
     if (show) vlog(LOG_NOTE, "gpup: DESTROYSYNCOBJECT 0x%X (process 0x%X): %s, %u objects", (unsigned)h, (unsigned)proc,
                    s >= 0 ? "destroyed" : "not ours, ignored", gpv_nobj);
+}
+
+/* CREATEDEVICE (vGPU 0): +0 D3DKMT_CREATEDEVICEFLAGS (bits 0..3:
+ * legacy mode, vsync, no GPU timeout, GDI device), +4 a CDD device
+ * flag. The guest's sender wants 8 bytes, +0 the device handle (0: it
+ * failed). The device is ours (no host device yet: the host's is made
+ * with the first object that needs one). DESTROYDEVICE (1): +0 the
+ * device; its sync objects go with it; an NTSTATUS. */
+static uint32_t create_device(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, char *wb, size_t wbn)
+{
+    uint32_t fl = after >= 4 ? le32(a) : 0, cdd = after >= 5 ? a[4] : 0;
+    const char *v = gpv_getenv("VSLOP_GPUP_DEVICE");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "CREATEDEVICE: refused (VSLOP_GPUP_DEVICE=off)"); return ST_NOT_SUPPORTED; }
+    if (after < 8 || fl & ~0xFu) { snprintf(wb, wbn, "CREATEDEVICE flags 0x%X (%u bytes): refused", (unsigned)fl, (unsigned)after); return ST_INVALID_PARAMETER; }
+    int s = obj_new(GO_DEVICE, proc);
+    if (s < 0) { snprintf(wb, wbn, "CREATEDEVICE: %u objects (limit %u, %u per process): refused", gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC); return 0xC000009Au; }
+    gpv_obj[s].flags = (uint16_t)(fl | (cdd ? 0x100u : 0u));
+    put32(r, obj_handle((unsigned)s));
+    snprintf(wb, wbn, "CREATEDEVICE flags 0x%X%s, process 0x%X: device 0x%X (ours, no host device yet)", (unsigned)fl, cdd ? " (CDD)" : "",
+             (unsigned)proc, (unsigned)obj_handle((unsigned)s));
+    return ST_SUCCESS;
+}
+static uint32_t destroy_device(const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    uint32_t h = after >= 4 ? le32(a) : 0;
+    int s = obj_find(h, GO_DEVICE);
+    if (s < 0) { snprintf(wb, wbn, "DESTROYDEVICE 0x%X: not ours, STATUS_INVALID_PARAMETER", (unsigned)h); return ST_INVALID_PARAMETER; }
+    unsigned kids = 0;
+    for (unsigned i = 0; i < GPV_OBJ_MAX; i++) if (gpv_obj[i].type && gpv_obj[i].device == h) { obj_free(i); kids++; }
+    obj_free((unsigned)s);
+    snprintf(wb, wbn, "DESTROYDEVICE 0x%X: destroyed with %u object(s), STATUS_SUCCESS", (unsigned)h, kids);
+    return ST_SUCCESS;
+}
+
+/* SIGNALSYNCOBJECT (vGPU 26; async once GIAI's async flag is on): +0
+ * object count, +4 D3DDDICB_SIGNALFLAGS (bit 0 at submission, 1 enqueue
+ * a CPU event, 2 allow rewind), +8 context count, +16 the fence value,
+ * +24 the device (a signal from the CPU) or a guest event, then the
+ * object handles and the contexts. Taken: a CPU signal of our fences
+ * (no context, no event: the value kept here, the fence emulated - no
+ * GPU work runs yet); refused otherwise. */
+#define SIG_MAX_OBJ 32u
+#define SIG_MAX_CTX 64u
+static uint32_t signal_sync(const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    if (after < 32) { snprintf(wb, wbn, "SIGNALSYNCOBJECT: %u bytes, refused", (unsigned)after); return ST_INVALID_PARAMETER; }
+    uint32_t cnt = le32(a), fl = le32(a + 4), ctx = le32(a + 8);
+    uint64_t val = le64(a + 16);
+    if (!cnt || cnt > SIG_MAX_OBJ || ctx > SIG_MAX_CTX || after < 32 + 4 * (cnt + ctx)) {
+        snprintf(wb, wbn, "SIGNALSYNCOBJECT %u object(s), %u context(s), %u bytes: refused", (unsigned)cnt, (unsigned)ctx, (unsigned)after);
+        return ST_INVALID_PARAMETER;
+    }
+    if (ctx || (fl & 2u)) {
+        snprintf(wb, wbn, "SIGNALSYNCOBJECT flags 0x%X, %u context(s): GPU or event signals not taken, STATUS_NOT_SUPPORTED", (unsigned)fl, (unsigned)ctx);
+        return ST_NOT_SUPPORTED;
+    }
+    int slot[SIG_MAX_OBJ];
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint32_t h = le32(a + 32 + 4 * i);
+        if ((slot[i] = obj_find(h, GO_SYNC)) < 0) { snprintf(wb, wbn, "SIGNALSYNCOBJECT: 0x%X is not our sync object, refused", (unsigned)h); return ST_INVALID_PARAMETER; }
+    }
+    for (uint32_t i = 0; i < cnt; i++) {
+        GpvObj *o = &gpv_obj[slot[i]];
+        if (val > o->fence || (fl & 4u)) o->fence = val;
+    }
+    snprintf(wb, wbn, "SIGNALSYNCOBJECT from the CPU: %u fence(s) to 0x%llX, STATUS_SUCCESS", (unsigned)cnt, (unsigned long long)val);
+    return ST_SUCCESS;
 }
 
 /* The answer to a request that wants a completion. c: the command header,
@@ -424,6 +491,18 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         put32(r, ST_SUCCESS); n = 4;
         snprintf(wb, sizeof wb, "STATUS_SUCCESS, %u object(s) dropped", objects_drop(0, 0, cmd == V_CLOSEADAPTER ? "CLOSEADAPTER" : "ADAPTERSTOP"));
         what = wb;
+        break;
+    case V_CREATEDEVICE: {   /* 8 bytes: the device handle (0: failed, the guest takes it so) */
+        uint32_t ds = create_device(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
+        what = wb; n = 8;
+        if (ds != ST_SUCCESS) memset(r, 0, 8);
+        break;
+    }
+    case V_DESTROYDEVICE:
+        put32(r, destroy_device(c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
+        break;
+    case V_SIGNALSYNCOBJECT:
+        put32(r, signal_sync(c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
         break;
     case V_CREATESYNCOBJECT: {   /* the return (32 bytes), or a short refusal (the guest fails it) */
         uint32_t ss = create_sync(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
@@ -722,6 +801,11 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
     }
     if (show) decode(g, cmd, c, after);
     if (cmd == CMD_DESTROYSYNCOBJECT) destroy_sync(proc, c + CMD_HDR, after, show);
+    if (!wants && cmd == V_SIGNALSYNCOBJECT) {   /* async (on either channel) */
+        char wb[160];
+        uint32_t ss = signal_sync(c + CMD_HDR, after, wb, sizeof wb);
+        if (show) vlog(LOG_NOTE, "gpup: %s (async, NTSTATUS 0x%08X not sent)", wb, (unsigned)ss);
+    }
     if (wants) reply(ch, g, p, cmd, known, show, c, after);
 }
 
@@ -999,7 +1083,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -1033,7 +1117,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -1055,7 +1139,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 (sync objects refused / not backed on the host)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off (sync objects refused / not backed on the host, devices refused)\n");
 #undef GP
     return at;
 }
