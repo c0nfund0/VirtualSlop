@@ -260,6 +260,13 @@ $(B)/memlat: tools/memlat/memlat.c | $(B)
 $(B)/memlat.exe: tools/memlat/memlat.c | $(B)
 	$(MINGW) -O2 -Wall -Wextra -static -o $@ $<
 
+# tools/d3dspin: Direct3D 11 smoke test and fps meter to run inside a
+# Windows guest (tools/d3dspin/README.md). Windows only, not in `all`:
+# `make d3dspin`.
+d3dspin: $(B)/d3dspin.exe
+$(B)/d3dspin.exe: tools/d3dspin/d3dspin.c | $(B)
+	$(MINGW) $(CFLAGS) -Werror -Wconversion -Wshadow $(MHARDEN_CF) -s -static -o $@ $< $(MHARDEN_LD) -ld3d11 -ldxgi -luuid
+
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
 	@$(if $(SDL_CFLAGS),echo "$(SDL_CFLAGS)"; echo "$(SDL_LIBS)",true)
@@ -448,4 +455,4 @@ fuzz:
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test test-changed clean tpm-check fuzz bench bench64 sdl-flags
+.PHONY: all windows test test-changed clean tpm-check fuzz bench bench64 sdl-flags d3dspin
