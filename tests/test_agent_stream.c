@@ -14,7 +14,12 @@
  *    AF_UNIX stream with the device lock, a 3 MB file to a guest that reads
  *    slowly (the host's writes cut short, then room), 1 MB back, the
  *    guest's close and the stop flag ending the session, garbage breaking
- *    the stream.
+ *    the stream;
+ *  - "vsock AGENT": the Linux guest agent (tools/guest-agent/vslop-agent.c)
+ *    over AF_VSOCK on this machine (CID 1, vsock_loopback) - its Hyper-V
+ *    socket path: hello, a file to it, the clipboard both ways, and its
+ *    reconnect after the host's side closed. Skipped (exit 0, "SKIP") when
+ *    this kernel has no vsock loopback.
  * tests/test_agent.sh builds and runs it under ASan and UBSan.
  */
 #define STUB_OWN_LOCK
@@ -32,6 +37,12 @@
 #include <unistd.h>
 #include "control_stub.h"
 #include "ctl/agent_stream.h"
+#if defined(__has_include)
+#if __has_include(<linux/vm_sockets.h>)
+#include <linux/vm_sockets.h>
+#define T_HAVE_VSOCK 1
+#endif
+#endif
 
 /* the device lock: a real one, recursive as the platforms' */
 static pthread_mutex_t t_mtx;
@@ -418,6 +429,127 @@ static void test_socketpair(void)
     gm_clear();
 }
 
+/* ------------------------------------------------------------ vsock: the Linux guest agent's Hyper-V socket path */
+#ifdef T_HAVE_VSOCK
+static int vs_listen(unsigned port)
+{
+    int s = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_vm a;
+    memset(&a, 0, sizeof a);
+    a.svm_family = AF_VSOCK; a.svm_cid = VMADDR_CID_ANY; a.svm_port = port;
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 1)) { close(s); return -1; }
+    return s;
+}
+static int vs_accept(int ls, int ms)
+{
+    struct pollfd pf = { ls, POLLIN, 0 };
+    if (poll(&pf, 1, ms) <= 0) return -1;
+    return accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+}
+static int vs_loopback(unsigned port, int ls)   /* can this machine reach itself (CID 1)? */
+{
+    int c = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (c < 0) return 0;
+    struct sockaddr_vm a;
+    memset(&a, 0, sizeof a);
+    a.svm_family = AF_VSOCK; a.svm_cid = 1; a.svm_port = port;
+    int ok = connect(c, (struct sockaddr *)&a, sizeof a) == 0;
+    close(c);
+    if (ok) { int s = vs_accept(ls, 1000); if (s >= 0) close(s); }
+    return ok;
+}
+static char g_clip_path[600], g_dir_path[600];
+static int guest_has_file(void) { char p[700]; snprintf(p, sizeof p, "%s/tohost.txt", g_dir_path); return file_size(p) == 9; }
+static uint32_t clip_gen0;
+static int host_has_clip(void) { return agent_clip_gen() != clip_gen0; }
+static int guest_has_clip(void)
+{
+    char b[64] = "";
+    FILE *f = fopen(g_clip_path, "rb");
+    size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+    if (f) fclose(f);
+    b[n] = 0;
+    return !strcmp(b, "from the host");
+}
+static int test_vsock(const char *agent)
+{
+    unsigned port = 40000u + (unsigned)getpid() % 20000u;
+    int ls = vs_listen(port);
+    if (ls < 0 || !vs_loopback(port, ls)) {
+        printf("SKIP: no vsock loopback on this kernel (AF_VSOCK to CID 1); the guest agent's Hyper-V socket path not run\n");
+        if (ls >= 0) close(ls);
+        return 0;
+    }
+    AgentCfg cfg = { DIRP, AGENT_BOTH, AGENT_BOTH };
+    agent_init_on(&cfg, &agent_stream_transport);
+    snprintf(g_clip_path, sizeof g_clip_path, "%s/guest-clip.txt", DIRP);
+    snprintf(g_dir_path, sizeof g_dir_path, "%s/guest-received", DIRP);
+    mkdir(g_dir_path, 0755);
+    unlink(g_clip_path);
+    char vs[64], clip[700];
+    snprintf(vs, sizeof vs, "1:%u", port);
+    snprintf(clip, sizeof clip, "file:%s", g_clip_path);
+    char log[600];
+    snprintf(log, sizeof log, "%s/guest-agent.log", DIRP);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) { dup2(fd, 2); dup2(fd, 1); }
+        execl(agent, agent, "--vsock", vs, "--clip", clip, "--dir", g_dir_path, "--no-power", "--no-time", (char *)NULL);
+        _exit(127);
+    }
+    int c = vs_accept(ls, 5000);
+    CHECK(c >= 0, "the guest agent connected over vsock");
+    if (c < 0) { kill(pid, SIGTERM); waitpid(pid, NULL, 0); close(ls); return 1; }
+    Serve s;
+    pthread_t th;
+    serve_start(&s, c, &th);
+    CHECK(wait_until(is_connected, 5000), "the guest agent said hello over vsock");
+    static char st[8192];
+    agent_status(st, sizeof st);
+    CHECK(strstr(st, "\"vslop-agent 2\"") != NULL, "it is vslop-agent: %s", st);
+    /* a file to it */
+    FILE *f = fopen(path_in("tohost.txt"), "wb");
+    if (f) { fputs("to guest\n", f); fclose(f); }
+    char err[200];
+    CHECK(agent_send_name("tohost.txt", err, sizeof err), "file queued: %s", err);
+    CHECK(wait_until(guest_has_file, 5000), "the file arrived in the guest's folder");
+    /* the clipboard both ways (the agent polls its file once a second) */
+    clip_gen0 = agent_clip_gen();
+    f = fopen(g_clip_path, "wb");
+    if (f) { fputs("from the guest", f); fclose(f); }
+    CHECK(wait_until(host_has_clip, 5000), "the guest's clipboard reached the host");
+    uint32_t gen = clip_gen0;
+    size_t n = 0;
+    char *t = agent_clip_from_guest(&gen, &n);
+    CHECK(t && !strcmp(t, "from the guest"), "... as written: %s", t ? t : "(none)");
+    free(t);
+    CHECK(agent_clip_to_guest("from the host", 13) == 1, "clipboard to the guest queued");
+    CHECK(wait_until(guest_has_clip, 5000), "the host's text reached the guest's clipboard");
+    /* the host's side closes: the agent reconnects by itself */
+    ATOM_XCHG(&s.stop, 1);
+    pthread_join(th, NULL);
+    close(c);
+    c = vs_accept(ls, 5000);
+    CHECK(c >= 0, "the guest agent connected again after the host closed");
+    if (c >= 0) {
+        serve_start(&s, c, &th);
+        CHECK(wait_until(is_connected, 5000), "... and said hello");
+        kill(pid, SIGTERM);
+        pthread_join(th, NULL);
+        CHECK(s.why == 0, "the agent ended: the guest closed it (%d)", s.why);
+        close(c);
+    } else kill(pid, SIGTERM);
+    int ws = 0;
+    waitpid(pid, &ws, 0);
+    if (fails) { FILE *l = fopen(log, "rb"); char line[400]; while (l && fgets(line, sizeof line, l)) fprintf(stderr, "  guest: %s", line); if (l) fclose(l); }
+    close(ls);
+    printf("vsock: the guest agent over AF_VSOCK (CID 1 port %u)\n", port);
+    return 1;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     pthread_mutexattr_t ma;
@@ -428,9 +560,16 @@ int main(int argc, char **argv)
     snprintf(DIRP, sizeof DIRP, "build/agent-test/xfer-stream");
     mkdir("build/agent-test", 0755);
     mkdir(DIRP, 0755);
-    (void)argc; (void)argv;
-    fprintf(stderr, "-- memory\n"); test_memory();
-    fprintf(stderr, "-- socket pair\n"); test_socketpair();
+    if (argc >= 3 && !strcmp(argv[1], "vsock")) {
+#ifdef T_HAVE_VSOCK
+        test_vsock(argv[2]);
+#else
+        printf("SKIP: built without <linux/vm_sockets.h>\n");
+#endif
+    } else {
+        fprintf(stderr, "-- memory\n"); test_memory();
+        fprintf(stderr, "-- socket pair\n"); test_socketpair();
+    }
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

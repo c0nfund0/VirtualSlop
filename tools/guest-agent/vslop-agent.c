@@ -7,7 +7,12 @@
  * src/ctl/agent_proto.c.
  *
  *   vslop-agent [options]          run: talk to vslop over the virtio-serial
- *                                  port "org.virtualslop.agent.0"
+ *                                  port "org.virtualslop.agent.0", or where
+ *                                  there is none (vslop's HCS engine) over
+ *                                  the Hyper-V socket AGP_HVSOCK_PORT
+ *                                  (Windows AF_HYPERV to the parent, Linux
+ *                                  AF_VSOCK to CID 2); reconnects with a
+ *                                  backoff of 1 to 16 s
  *   vslop-agent send FILE...       hand files to the running agent, which
  *                                  sends them to the host's -agent-dir folder
  *   vslop-agent status             (Linux) ask the running agent whether it
@@ -41,6 +46,8 @@
  *   --no-time        do not set the clock when the host asks
  * Linux only:
  *   --port PATH      the port device (default: found by name in sysfs)
+ *   --vsock CID:PORT only the Hyper-V socket, as vsock CID:PORT (tests:
+ *                    CID 1 is this machine); default without a port 2:50126
  *   --clip x11|wayland|none|file:PATH   clipboard backend (default: wayland
  *                    when WAYLAND_DISPLAY is set and wl-copy/wl-paste exist,
  *                    else x11 when DISPLAY is set and xclip exists, else
@@ -129,6 +136,18 @@ static void va_wts_free(PVOID p)
 #include <linux/rtc.h>
 #include <sys/ioctl.h>
 #include <sys/timex.h>
+#if defined(__has_include)
+#if __has_include(<linux/vm_sockets.h>)
+#include <linux/vm_sockets.h>
+#define VA_HAVE_VM_SOCKETS 1
+#endif
+#endif
+#ifndef VA_HAVE_VM_SOCKETS   /* the kernel's struct sockaddr_vm, for a system without its header */
+struct sockaddr_vm { unsigned short svm_family, svm_reserved1; unsigned int svm_port, svm_cid; unsigned char svm_zero[4]; };
+#endif
+#ifndef AF_VSOCK
+#define AF_VSOCK 40
+#endif
 #endif
 #include <stdarg.h>
 #include <stdint.h>
@@ -204,6 +223,21 @@ static struct {
     uint8_t *body2;                /* service mode: the pipe input decoder's buffer */
 #endif
 } ag;
+
+/* Reconnecting (both transports): each attempt waits g_retry_ms after the
+ * one before, doubled up to RETRY_MAX_MS while no host answers; back to
+ * RETRY_MIN_MS once the host said hello, so a host that accepts and drops
+ * the connection does not make a tight loop either. */
+#define RETRY_MIN_MS 1000u
+#define RETRY_MAX_MS 16000u
+static uint32_t g_retry_ms = RETRY_MIN_MS;
+static uint64_t g_retry_at;           /* ms on the loop's clock: the next attempt not before */
+static int retry_due(uint64_t now) { return now >= g_retry_at; }
+static void retry_tried(uint64_t now)
+{
+    g_retry_at = now + g_retry_ms;
+    g_retry_ms = g_retry_ms >= RETRY_MAX_MS / 2 ? RETRY_MAX_MS : g_retry_ms * 2;
+}
 
 #if defined(__MINGW32__)
 #define AGENT_PRINTF __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2)))
@@ -459,6 +493,7 @@ static int on_bytes(const uint8_t *p, size_t n)
         if (ag.dec.bad) { say("the host's stream is broken; reconnecting"); return 0; }
         if (ag.dec.ready) { on_msg(ag.dec.type, ag.dec.body, ag.dec.len); agp_dec_next(&ag.dec); }
     }
+    if (ag.hello) g_retry_ms = RETRY_MIN_MS;   /* the host answered: reconnect quickly next time */
     return 1;
 }
 static void session_start(void)
@@ -486,10 +521,81 @@ static size_t crlf_to_lf(char *t, size_t n)
 #ifdef _WIN32
 /* ================================================================ Windows */
 static HWND g_wnd;
-static HANDLE g_port = INVALID_HANDLE_VALUE, g_rd_ev, g_wr_ev;
+static HANDLE g_port = INVALID_HANDLE_VALUE, g_rd_ev, g_wr_ev;   /* the port, or the Hyper-V socket (g_hv) */
 static OVERLAPPED g_rd_ov;
 static uint8_t g_rd_buf[65536];
 static int g_rd_pending;
+static int g_hv;                  /* g_port is a SOCKET: the Hyper-V socket */
+
+/* ---- the Hyper-V socket (docs/GUEST_AGENT.md "Transports"): without
+ * the virtio-serial port (vslop's HCS engine) the agent connects to the
+ * parent partition's service AGP_HVSOCK_PORT. ws2_32.dll's functions are
+ * looked up at run time from System32, as wtsapi32's: every build line
+ * links the agent the same way without naming the library. */
+#define VA_AF_HYPERV 34
+#define VA_HV_PROTOCOL_RAW 1
+#define VA_HVSOCKET_CONNECT_TIMEOUT 1
+#define VA_CONNECT_MS 2000u
+typedef struct { ADDRESS_FAMILY Family; USHORT Reserved; GUID VmId; GUID ServiceId; } VaSockaddrHv;
+static const GUID va_hv_parent = { 0xa42e7cda, 0xd03f, 0x480c, { 0x9c, 0xc2, 0xa4, 0xde, 0x20, 0xab, 0xb8, 0x78 } };   /* HV_GUID_PARENT */
+static struct {
+    int tried, ok;
+    int (WSAAPI *startup)(WORD, LPWSADATA);
+    SOCKET (WSAAPI *socket_w)(int, int, int, LPWSAPROTOCOL_INFOW, GROUP, DWORD);
+    int (WSAAPI *setopt)(SOCKET, int, int, const char *, int);
+    int (WSAAPI *conn)(SOCKET, const struct sockaddr *, int);
+    int (WSAAPI *recv_ov)(SOCKET, LPWSABUF, DWORD, LPDWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+    int (WSAAPI *send_ov)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+    BOOL (WSAAPI *ov_result)(SOCKET, LPWSAOVERLAPPED, LPDWORD, BOOL, LPDWORD);
+    int (WSAAPI *close)(SOCKET);
+    int (WSAAPI *lasterr)(void);
+} va_ws;
+static int va_ws_get(HMODULE m, const char *name, void *dst, size_t n)
+{
+    FARPROC f = GetProcAddress(m, name);
+    if (!f || n != sizeof f) return 0;
+    memcpy(dst, &f, n);   /* a function pointer of the field's own type */
+    return 1;
+}
+#define VA_WS_FN(field, name) va_ws_get(m, name, &va_ws.field, sizeof va_ws.field)
+static int va_ws_load(void)
+{
+    if (va_ws.tried) return va_ws.ok;
+    va_ws.tried = 1;
+    HMODULE m = LoadLibraryExW(L"ws2_32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    WSADATA wd;
+    va_ws.ok = m && VA_WS_FN(startup, "WSAStartup") && VA_WS_FN(socket_w, "WSASocketW") && VA_WS_FN(setopt, "setsockopt") &&
+               VA_WS_FN(conn, "connect") && VA_WS_FN(recv_ov, "WSARecv") && VA_WS_FN(send_ov, "WSASend") &&
+               VA_WS_FN(ov_result, "WSAGetOverlappedResult") && VA_WS_FN(close, "closesocket") &&
+               VA_WS_FN(lasterr, "WSAGetLastError") && va_ws.startup(MAKEWORD(2, 2), &wd) == 0;
+    return va_ws.ok;
+}
+/* Connect to the host: 1 = g_port is the socket; 0 = *err says why. */
+static int hv_open(DWORD *err)
+{
+    if (!va_ws_load()) { *err = ERROR_MOD_NOT_FOUND; return 0; }
+    SOCKET s = va_ws.socket_w(VA_AF_HYPERV, SOCK_STREAM, VA_HV_PROTOCOL_RAW, NULL, 0, WSA_FLAG_OVERLAPPED);
+    if (s == INVALID_SOCKET) { *err = (DWORD)va_ws.lasterr(); return 0; }   /* WSAEAFNOSUPPORT: not a Hyper-V guest */
+    DWORD to = VA_CONNECT_MS;
+    va_ws.setopt(s, VA_HV_PROTOCOL_RAW, VA_HVSOCKET_CONNECT_TIMEOUT, (const char *)&to, sizeof to);
+    VaSockaddrHv a;
+    memset(&a, 0, sizeof a);
+    a.Family = VA_AF_HYPERV;
+    a.VmId = va_hv_parent;
+    a.ServiceId.Data1 = AGP_HVSOCK_PORT;
+    a.ServiceId.Data2 = 0xfacb;
+    a.ServiceId.Data3 = 0x11e6;
+    static const BYTE d4[8] = { 0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3 };
+    memcpy(a.ServiceId.Data4, d4, 8);
+    if (va_ws.conn(s, (const struct sockaddr *)&a, sizeof a)) {
+        *err = (DWORD)va_ws.lasterr();
+        va_ws.close(s);
+        return 0;
+    }
+    g_port = (HANDLE)s;
+    g_hv = 1;
+    return 1;
+}
 static WCHAR g_dir[MAX_PATH], g_logpath[MAX_PATH];
 static HANDLE g_in_h = INVALID_HANDLE_VALUE, g_out_h = INVALID_HANDLE_VALUE;
 static WCHAR g_in_part[MAX_PATH + 64];
@@ -555,9 +661,16 @@ static WCHAR *u2w(const char *s, size_t n)
 static void port_close(void)
 {
     if (g_port == INVALID_HANDLE_VALUE) return;
-    CancelIo(g_port);
-    if (g_rd_pending) { DWORD got; GetOverlappedResult(g_port, &g_rd_ov, &got, TRUE); }
-    CloseHandle(g_port);
+    if (g_hv) {   /* closing the socket ends a pending read (its event is set) */
+        va_ws.close((SOCKET)g_port);
+        if (g_rd_pending) WaitForSingleObject(g_rd_ev, 2000);
+        g_hv = 0;
+    } else {
+        CancelIo(g_port);
+        if (g_rd_pending) { DWORD got; GetOverlappedResult(g_port, &g_rd_ov, &got, TRUE); }
+        CloseHandle(g_port);
+    }
+    ResetEvent(g_rd_ev);   /* the ended read's: the loops wait on it only for the next one */
     g_port = INVALID_HANDLE_VALUE;
     g_rd_pending = 0;
     if (ag.connected) say("port closed");
@@ -569,13 +682,24 @@ static void read_start(void)
     while (g_port != INVALID_HANDLE_VALUE && !g_rd_pending) {
         memset(&g_rd_ov, 0, sizeof g_rd_ov);
         g_rd_ov.hEvent = g_rd_ev;
-        DWORD got = 0;
-        if (ReadFile(g_port, g_rd_buf, sizeof g_rd_buf, &got, &g_rd_ov)) {   /* done at once */
+        DWORD got = 0, e = 0;
+        int done;
+        if (g_hv) {
+            WSABUF wb = { sizeof g_rd_buf, (char *)g_rd_buf };
+            DWORD fl = 0;
+            done = va_ws.recv_ov((SOCKET)g_port, &wb, 1, &got, &fl, &g_rd_ov, NULL) == 0;
+            if (!done) e = (DWORD)va_ws.lasterr();
+            if (done && !got) { say("the host closed the Hyper-V socket"); port_close(); return; }
+        } else {
+            done = ReadFile(g_port, g_rd_buf, sizeof g_rd_buf, &got, &g_rd_ov) != 0;
+            if (!done) e = GetLastError();
+        }
+        if (done) {   /* done at once */
             if (got && !on_bytes(g_rd_buf, got)) { port_close(); return; }
             continue;
         }
-        if (GetLastError() == ERROR_IO_PENDING) { g_rd_pending = 1; return; }
-        say("reading the port failed (%lu)", GetLastError());
+        if (e == (g_hv ? (DWORD)WSA_IO_PENDING : ERROR_IO_PENDING)) { g_rd_pending = 1; return; }
+        say("reading the %s failed (%lu)", g_hv ? "Hyper-V socket" : "port", e);
         port_close();
     }
 }
@@ -583,35 +707,58 @@ static void read_done(void)
 {
     DWORD got = 0;
     g_rd_pending = 0;
-    if (!GetOverlappedResult(g_port, &g_rd_ov, &got, FALSE)) { say("reading the port failed (%lu)", GetLastError()); port_close(); return; }
+    if (g_hv) {
+        DWORD fl = 0;
+        if (!va_ws.ov_result((SOCKET)g_port, &g_rd_ov, &got, FALSE, &fl)) {
+            say("reading the Hyper-V socket failed (%d)", va_ws.lasterr());
+            port_close();
+            return;
+        }
+        if (!got) { say("the host closed the Hyper-V socket"); port_close(); return; }
+    } else if (!GetOverlappedResult(g_port, &g_rd_ov, &got, FALSE)) { say("reading the port failed (%lu)", GetLastError()); port_close(); return; }
     if (got && !on_bytes(g_rd_buf, got)) { port_close(); return; }
     read_start();
 }
-static DWORD g_open_err;   /* the last reason opening the port failed, said once */
+static DWORD g_open_err, g_hv_err;   /* the last reasons opening the port / the Hyper-V socket failed, said once */
+/* The virtio-serial port when it is there, else the Hyper-V socket. */
 static int port_open(void)
 {
     if (g_port != INVALID_HANDLE_VALUE) return 1;
     g_port = CreateFileW(L"\\\\.\\Global\\" TEXT(AGP_PORT_NAME), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
                          FILE_FLAG_OVERLAPPED, NULL);
+    DWORD e = g_port == INVALID_HANDLE_VALUE ? GetLastError() : 0, he = 0;
+    /* no port (2, 3): vslop's HCS engine, or vslop without -agent */
+    if ((e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && hv_open(&he)) e = 0;
     if (g_port == INVALID_HANDLE_VALUE) {
-        /* retried every 5 s: say why once per new reason (5: the port's
-         * access list lets only administrators in - install.ps1 opens it
-         * to the desktop user; 2: no port, vslop without -agent) */
-        DWORD e = GetLastError();
-        if (e != g_open_err) {
-            g_open_err = e;
-            say("cannot open the port (error %lu%s)", e,
-                e == ERROR_ACCESS_DENIED ? ": access denied - run the guest tools' install.cmd again" :
-                e == ERROR_FILE_NOT_FOUND ? ": not there - is vslop running with -agent?" : "");
+        /* retried with a backoff: say why once per new reason (5: the
+         * port's access list lets only administrators in - install.ps1
+         * opens it to the desktop user; 2: no port and no host on the
+         * Hyper-V socket) */
+        if (e != g_open_err || he != g_hv_err) {
+            g_open_err = e; g_hv_err = he;
+            if (he) say("cannot reach the host: no agent port (is vslop running with -agent?) and no Hyper-V socket (error %lu%s)",
+                        he, he == WSAEAFNOSUPPORT ? ": not a Hyper-V guest" : "");
+            else say("cannot open the port (error %lu%s)", e,
+                     e == ERROR_ACCESS_DENIED ? ": access denied - run the guest tools' install.cmd again" :
+                     e == ERROR_FILE_NOT_FOUND ? ": not there - is vslop running with -agent?" : "");
         }
         return 0;
     }
-    g_open_err = 0;
+    g_open_err = 0; g_hv_err = 0;
     ag.connected = 1;
-    say("port open");
+    if (g_hv) say("connected to the host's Hyper-V socket (port %u)", AGP_HVSOCK_PORT);
+    else say("port open");
     session_start();
     read_start();
     return g_port != INVALID_HANDLE_VALUE;
+}
+/* port_open() when the backoff allows (the timers: every second) */
+static void port_try(void)
+{
+    ULONGLONG now = GetTickCount64();
+    if (g_port != INVALID_HANDLE_VALUE || !retry_due(now)) return;
+    retry_tried(now);
+    port_open();
 }
 static int pipe_write_raw(const void *p, size_t n);   /* below */
 static int port_write_raw(const void *p, size_t n)
@@ -622,7 +769,16 @@ static int port_write_raw(const void *p, size_t n)
         OVERLAPPED ov;
         memset(&ov, 0, sizeof ov);
         ov.hEvent = g_wr_ev;
-        if (!WriteFile(g_port, b, k, &put, &ov)) {
+        if (g_hv) {
+            WSABUF wb = { k, (char *)b };
+            DWORD fl = 0;
+            if (va_ws.send_ov((SOCKET)g_port, &wb, 1, &put, 0, &ov, NULL) &&
+                (va_ws.lasterr() != WSA_IO_PENDING || !va_ws.ov_result((SOCKET)g_port, &ov, &put, TRUE, &fl))) {
+                say("writing the Hyper-V socket failed (%d)", va_ws.lasterr());
+                port_close();
+                return 0;
+            }
+        } else if (!WriteFile(g_port, b, k, &put, &ov)) {
             if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_port, &ov, &put, TRUE)) {
                 DWORD e = GetLastError();
                 say("writing the port failed (%lu%s)", e, e == 554 /* ERROR_CANT_WAIT */ ? ": the host end is not open" : "");
@@ -898,8 +1054,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (g_pipe == INVALID_HANDLE_VALUE) pipe_connect();
             } else if (g_pipe != INVALID_HANDLE_VALUE) {
                 pipe_close();
-                if (g_port == INVALID_HANDLE_VALUE) port_open();
-            } else if (g_port == INVALID_HANDLE_VALUE) port_open();
+                port_try();
+            } else port_try();
         }
         return 0;
     case WM_COPYDATA: {   /* "vslop-agent send FILE...": UTF-16 paths, NUL-separated */
@@ -1390,11 +1546,12 @@ static int svc_loop(void)
     SetWaitableTimer(g_sess_timer, &due, 5000, NULL, NULL, FALSE);
     say("service loop starting");
     pipe_server_restart();
-    port_open();
+    port_try();
     for (;;) {
         HANDLE hs[4] = { g_rd_ev, g_pipe_ev, g_svc_ev, g_sess_timer };
-        DWORD r = WaitForMultipleObjects(4, hs, FALSE, INFINITE);
+        DWORD r = WaitForMultipleObjects(4, hs, FALSE, 1000);
         if (r == WAIT_OBJECT_0 + 2 || r == WAIT_FAILED) break;
+        if (r == WAIT_TIMEOUT) { port_try(); continue; }
         if (r == WAIT_OBJECT_0 && g_rd_pending) { read_done(); continue; }
         if (r == WAIT_OBJECT_0 + 1) {
             ResetEvent(g_pipe_ev);
@@ -1410,7 +1567,7 @@ static int svc_loop(void)
             continue;
         }
         if (r == WAIT_OBJECT_0 + 3) {
-            if (g_port == INVALID_HANDLE_VALUE) port_open();
+            port_try();
             WCHAR usr[300] = L"", logon[64] = L"";
             DWORD sess = 0xFFFFFFFF;
             if (session_user(usr, 300, &sess, logon, 64)) {
@@ -1576,8 +1733,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     AddClipboardFormatListener(g_wnd);
     say("started; files from the host go to %ls", g_dir);
     if (g_mode != MODE_STANDALONE && svc_running()) pipe_connect();
-    else port_open();
-    SetTimer(g_wnd, TIMER_PORT, 5000, NULL);
+    else port_try();
+    SetTimer(g_wnd, TIMER_PORT, 1000, NULL);   /* the port or the Hyper-V socket, with port_try()'s backoff */
 
     for (;;) {
         int busy = ag.connected && ag.hello && (ag.qn || (ag.out.active && !ag.out.ended));
@@ -1603,7 +1760,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
 #else
 /* ================================================================ Linux */
-static int g_port = -1, g_lsock = -1;
+static int g_port = -1, g_lsock = -1;   /* the port, or the vsock connection (g_vsock) */
+static int g_vsock;                       /* g_port is the Hyper-V socket, as AF_VSOCK */
+static unsigned g_vs_cid = 2, g_vs_port = AGP_HVSOCK_PORT;   /* the host (VMADDR_CID_HOST); --vsock CID:PORT */
+static int g_vs_only;                     /* --vsock given: no port search (tests) */
 static char g_dir[4096], g_port_path[512], g_sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static enum { CLIP_NONE, CLIP_X11, CLIP_WAYLAND, CLIP_FILE } g_clip;
 static char g_clip_file[4096];
@@ -1647,10 +1807,42 @@ static int find_port(char *out, size_t cap)
 }
 static void port_close(void)
 {
-    if (g_port >= 0) { close(g_port); say("port closed"); }
+    if (g_port >= 0) { close(g_port); say("%s closed", g_vsock ? "Hyper-V socket" : "port"); }
     g_port = -1;
+    g_vsock = 0;
     ag.connected = 0;
     session_end();
+}
+/* The Hyper-V socket (docs/GUEST_AGENT.md "Transports"): vslop's HCS
+ * engine listens on AGP_HVSOCK_PORT; in a Hyper-V VM the kernel's hv_sock
+ * reaches it as AF_VSOCK, CID 2. Connects within VA_CONNECT_MS. 1 = g_port
+ * is the socket; 0 = why says why. */
+#define VA_CONNECT_MS 2000
+static int vsock_open(char *why, size_t n)
+{
+    int s = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (s < 0) { snprintf(why, n, "%s", strerror(errno)); return 0; }
+    struct sockaddr_vm a;
+    memset(&a, 0, sizeof a);
+    a.svm_family = AF_VSOCK;
+    a.svm_cid = g_vs_cid;
+    a.svm_port = g_vs_port;
+    int r = connect(s, (struct sockaddr *)&a, sizeof a), e = r ? errno : 0;
+    if (r && e == EINPROGRESS) {
+        struct pollfd pf = { s, POLLOUT, 0 };
+        socklen_t el = sizeof e;
+        r = poll(&pf, 1, VA_CONNECT_MS);
+        if (r == 0) e = ETIMEDOUT;
+        else if (r < 0 || getsockopt(s, SOL_SOCKET, SO_ERROR, &e, &el)) e = errno;
+    }
+    if (e || fcntl(s, F_SETFL, fcntl(s, F_GETFL) & ~O_NONBLOCK)) {
+        snprintf(why, n, "%s", strerror(e ? e : errno));
+        close(s);
+        return 0;
+    }
+    g_port = s;
+    g_vsock = 1;
+    return 1;
 }
 static int port_open(void)
 {
@@ -1658,9 +1850,20 @@ static int port_open(void)
     if (g_port >= 0) return 1;
     char why[sizeof g_port_why];
     if (g_port_path[0]) snprintf(p, sizeof p, "%s", g_port_path);
-    else if (!find_port(p, sizeof p)) {
-        snprintf(g_port_why, sizeof g_port_why, "no agent port in this VM: start vslop with -agent (or -guest-tools)");
-        return 0;
+    else if (g_vs_only || !find_port(p, sizeof p)) {   /* no port: the Hyper-V socket (vslop's HCS engine) */
+        char e[200];
+        if (!vsock_open(e, sizeof e)) {
+            snprintf(why, sizeof why, "no agent port in this VM (start vslop with -agent, or -guest-tools) and no host on "
+                     "the Hyper-V socket (vsock CID %u port %u: %s)", g_vs_cid, g_vs_port, e);
+            if (strcmp(why, g_port_why)) say("%s", why);   /* once per reason */
+            memcpy(g_port_why, why, sizeof why);
+            return 0;
+        }
+        g_port_why[0] = 0;
+        ag.connected = 1;
+        say("connected to the host's Hyper-V socket (vsock CID %u port %u)", g_vs_cid, g_vs_port);
+        session_start();
+        return 1;
     }
     g_port = open(p, O_RDWR | O_CLOEXEC | O_NOCTTY);
     if (g_port < 0) {
@@ -2295,8 +2498,20 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-time")) ag.no_time = 1;
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) snprintf(g_dir, sizeof g_dir, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--vsock") && i + 1 < argc) {   /* CID:PORT, only the Hyper-V socket (tests: 1 = this machine) */
+            char *e = NULL;
+            errno = 0;
+            unsigned long c = strtoul(argv[++i], &e, 10), pt = 0;
+            if (!errno && e && *e == ':' && e[1] >= '0' && e[1] <= '9') pt = strtoul(e + 1, &e, 10);
+            if (errno || !e || *e || c < 1 || c > 0xFFFFFFFEul || pt < 1 || pt > 0xFFFFFFFEul) {
+                fprintf(stderr, "vslop-agent: --vsock CID:PORT\n");
+                return 2;
+            }
+            g_vs_cid = (unsigned)c; g_vs_port = (unsigned)pt; g_vs_only = 1;
+        }
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
-        else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH] [--clip x11|wayland|none|file:PATH] [--no-files] [--no-clip]\n"
+        else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH | --vsock CID:PORT] [--clip x11|wayland|none|file:PATH]\n"
+                               "                   [--no-files] [--no-clip]\n"
                                "                   [--no-power] [--no-time]\n"
                                "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
     }
@@ -2315,12 +2530,12 @@ int main(int argc, char **argv)
     signal(SIGINT, on_sig);
     listen_start();
     say("files from the host go to %s", g_dir);
-    uint64_t last_try = 0, last_clip = 0;
+    uint64_t last_clip = 0;
     static uint8_t buf[65536];
     while (!g_stop) {
         uint64_t now = now_ms();
-        if (g_port < 0 && now - last_try >= 2000) {
-            last_try = now;
+        if (g_port < 0 && retry_due(now)) {   /* with a backoff: 1, 2, 4 ... 16 s */
+            retry_tried(now);
             port_open();
         }
         int busy = g_port >= 0 && ag.hello && (ag.qn || (ag.out.active && !ag.out.ended));

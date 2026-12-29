@@ -4,8 +4,9 @@
 # the protocol (src/ctl/agent_proto.c), the virtio-serial device
 # (src/dev/dev_virtio_serial.c) driven like Linux's virtio_console, and the
 # host agent (src/ctl/agent.c) end to end with a real folder; its stream
-# transport (src/ctl/agent_stream.c, tests/test_agent_stream.c). ASan + UBSan.
-# covers: src/ctl/agent.c src/ctl/agent_proto.c src/ctl/agent_stream.c
+# transport (src/ctl/agent_stream.c) and the guest agent's vsock path
+# (tests/test_agent_stream.c). ASan + UBSan.
+# covers: src/ctl/agent.c src/ctl/agent_proto.c src/ctl/agent_stream.c tools/guest-agent/vslop-agent.c
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
@@ -19,7 +20,8 @@ ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: guest agent unit test"; exit 1; }
 echo "PASS: guest agent: $(tail -n 1 $B/log)"
 # The second transport (src/ctl/agent_stream.c, -engine hcs's Hyper-V
-# socket): in memory and over a socket pair (threads, the real lock).
+# socket): in memory and over a socket pair (threads, the real lock); then
+# the Linux guest agent over vsock on this machine (skipped without it).
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_agent_stream tests/test_agent_stream.c \
     $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX -lpthread
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent_stream >$B/log-stream 2>&1 ||
@@ -34,3 +36,8 @@ if echo 'int main(void){return 0;}' | cc -fsanitize=thread -x c -o $B/probe - 2>
         { cat $B/log-stream-tsan; echo "FAIL: guest agent over a stream (TSan)"; exit 1; }
     echo "PASS: guest agent over a stream under TSan: $(tail -n 1 $B/log-stream-tsan)"
 fi
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -o $B/vslop-agent tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
+ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent_stream vsock $B/vslop-agent >$B/log-vsock 2>&1 ||
+    { cat $B/log-vsock; echo "FAIL: the guest agent over vsock"; exit 1; }
+if grep -q '^SKIP' $B/log-vsock; then grep '^SKIP' $B/log-vsock
+else echo "PASS: the guest agent over vsock: $(tail -n 1 $B/log-vsock)"; fi
