@@ -29,7 +29,7 @@ set "VHD=%VD%\ubuntu-gpup.vhd"
 if not exist gpup_hcs_view.exe (echo gpup_hcs_view.exe is missing in this folder & goto :end)
 if exist "%VHD%" goto :have
 if exist "%~dp1snapshots.cfg" (echo %~dp1 has snapshots.cfg: the current disk state may be in a snapshot overlay, not in %~nx1. Finish or check the merge, ask Claude. & goto :end)
-if exist "%~dp1Snapshots\" (echo %~dp1 has a Snapshots folder: the current disk state may be in an overlay, not in %~nx1. Finish or check the merge, ask Claude. & goto :end)
+if exist "%~dp1Snapshots\" (dir /b /a-d "%~dp1Snapshots" 2>nul | findstr . >nul && (echo %~dp1Snapshots has files: the current disk state may be in an overlay, not in %~nx1. Finish or check the merge, ask Claude. & goto :end))
 echo converting %VDI% to %VHD% (the VDI is only read) ...
 gpup_hcs_probe.exe vdi2vhd "%VHD%" "%VDI%" > hcs-u1-convert.txt 2>&1
 if errorlevel 1 (type hcs-u1-convert.txt & echo conversion FAILED & goto :end)
