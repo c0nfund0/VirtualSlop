@@ -567,6 +567,15 @@ including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
 for all shipped features. Run the guest list on AMD and Intel hosts and
 publish the benchmark method and results.
 
+### Windows 3D (GPU-P): one guest at a time (owner, 2026-12-29)
+
+Until the GPU is separated per guest process (after 1.0, below), 1.0
+limits GPU partitioning instead: while a VM with GPU-P runs, vslop and
+the manager refuse to start another VM, with a message that names the
+running GPU-P VM. Starting a GPU-P VM while other VMs run is refused the
+same way. (Whether VMs without GPU-P may run beside it is the owner's
+call when this is built.)
+
 ### Release candidates and production stability
 
 - Release candidates (`v1.0.0-rcN`, pre-releases) for anyone on the
