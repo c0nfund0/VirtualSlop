@@ -3369,6 +3369,76 @@ Expected: with the virtual monitor primary, DXGI enumerates the NVIDIA
 adapter first, so games choose it without a preference, present with flip
 model, and the fast view runs at the monitor's rate (above 64 frames/s).
 
+### 5.19 Run 12 results; run 13: one window, the capture service
+
+**Run 12 worked.** The Virtual Display Driver installed silently with the
+SignPath Foundation certificate in TrustedPublisher (no test mode);
+DISPLAY2 (the virtual monitor) ran 1920x1080 at 165 Hz as the primary on
+the RTX 3080, Hyper-V Video at (1920,0); the RTX 3080 became DXGI adapter
+[0]; d3dspin presented with flip discard at 165 fps (vsync), tearing
+supported. The owner: Fairwind is faster, "some problems with mouse
+input". The fast view peaked at 92 frames/s (raw 1080p). d3dspin's pixel
+check failed on the flip path: a flip-model Present unbinds the back
+buffer and d3dspin bound it once, so after the first frame only the clear
+reached the screen; fixed on tools/d3d-spin (84aaf7c: target and viewport
+set every frame).
+
+**One window.** gpup_hcs_fastview with `--rdp-pipe` starts the RDP viewer
+as a child (`gpup_hcs_view --embed HWND`, a WS_CHILD of the fast view's
+window, closing with it, restarted if it ends) and shows it until the fast
+stream is up: connected, a frame seen, and a message (frames or the guest's
+once-a-second line) within 3 s; then it hides the child and presents the
+fast view; when the stream stops it shows RDP again. The RDP session stays
+connected all the time, so the switch is instant both ways. Ctrl+Alt+F (a
+low-level keyboard hook, only while the window is in front, so it works
+while the RDP child has the keyboard) and the window menu switch by hand
+("Automatic" returns to switching by itself). The probe's `--one-window`
+starts only this window. Switches go into fastview-measure.txt.
+
+**The capture service.** vslop-screen.exe `-install` registers the service
+VSlopScreen (LocalSystem, auto start, recovery: restart, restart, then run
+`vslop-vdd disable`; pre-shutdown 15 s). The service:
+- owns the virtual monitor: `vslop-vdd enable` when it starts, `disable`
+  when it stops or the machine shuts down, so without the service the guest
+  has Hyper-V Video only and RDP shows everything (also the third crash);
+- every second: starts the capture process (`-agent`) in the active console
+  session with its own SYSTEM token moved to that session
+  (DuplicateTokenEx + SetTokenInformation(TokenSessionId) +
+  CreateProcessAsUser on winsta0\default), restarts it if it ends or the
+  console session changes; makes the virtual monitor primary in a session
+  once (`vslop-vdd primary`, SYSTEM token) and again with the user's token
+  at each logon (WTS_SESSION_LOGON), whose display settings may differ;
+- the agent follows the input desktop: every 250 ms and on a lost
+  duplication it compares OpenInputDesktop with its thread's desktop and
+  moves the capture thread (SetThreadDesktop) after closing the
+  duplication; the input thread moves before replaying input. So the logon
+  screen, lock screen and UAC prompts (Winlogon desktop) are captured and
+  take input. A user-started vslop-screen cannot open Winlogon and stays as
+  before.
+The logon script installs or updates the service (stopping it before
+replacing its files) instead of starting vslop-screen itself.
+
+**Relative mouse.** The agent checks every 100 ms whether the foreground
+program clipped the pointer (GetClipCursor smaller than the desktop) or hid
+it (GetCursorInfo without CURSOR_SHOWING) while its window covers the whole
+output; stable for 300 ms, it sends FV_PTRMODE. The window then captures
+the mouse (ClipCursor to the client area, no cursor, raw input) and sends
+FV_MOUSEREL with the raw deltas, buttons and wheel; it lets go when the
+guest shows the pointer, when the window loses the front, when RDP is shown
+or on Ctrl+Alt; a click takes it again. "Hidden" alone does not count for
+ordinary windows (Windows hides the pointer while typing). Order: the host
+sends all input from its UI thread (each message whole under the send
+lock) and the guest replays it on one thread, so moves, buttons and wheel
+cannot be reordered.
+
+**Faster frames.** Pixels go as 24-bit BGR (FV_FRAME24, a quarter less;
+`-bgra` keeps 32-bit), and a sender thread sends one frame while the next
+is packed. Both sides log per-frame time: guest capture+copy, packing,
+waiting for the socket, sending; host receiving, into the buffer,
+presenting. Run 13's numbers say whether the socket (sending/receiving
+dominate) or the copies limit the rate; if it is the socket, the next step
+is compression.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

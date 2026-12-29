@@ -8,9 +8,11 @@
 #  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
 #  - screenshots every 3 s (hvshot shots), with the logs' new lines
 #  - run 12: the Virtual Display Driver (VirtualDrivers, MIT; GPUP_PLAN 5.18)
-#    as a second monitor rendered on the NVIDIA adapter, made the primary
-#    display; Hyper-V Video stays as the second display (boot, logon, RDP)
-#  - vslop-screen.exe: the fast display stream of the primary display
+#    as a second monitor rendered on the NVIDIA adapter; Hyper-V Video stays
+#  - run 13 (5.19): vslop-screen.exe installed as the service VSlopScreen
+#    (auto start, LocalSystem): it owns the virtual monitor (on and primary
+#    while it runs, off when it stops) and streams whatever desktop has the
+#    input, logon/lock/UAC included, to the host's one window
 #  - .zip files from the host onto the desktop; gpu-watch.ps1 reports the
 #    GPU engine use per process and adapter every 10 s
 #  - d3dspin windowed for 20 s on the primary display (no cube left running)
@@ -31,6 +33,16 @@ if (-not $Updated) {
     $got = & $hv fetch $inc
     if ($LASTEXITCODE -eq 0) {
         $old = Get-FileHash (Join-Path $d 'gpup-logon.ps1') -ErrorAction SilentlyContinue
+        # run 13: the service runs vslop-screen.exe (and calls vslop-vdd.exe):
+        # stop it before replacing them; -install below starts it again
+        foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
+            $a = Get-FileHash (Join-Path $inc $f) -ErrorAction SilentlyContinue
+            $b = Get-FileHash (Join-Path $d $f) -ErrorAction SilentlyContinue
+            if ($a -and (-not $b -or $a.Hash -ne $b.Hash) -and (Get-Service VSlopScreen -ErrorAction SilentlyContinue)) {
+                Stop-Service VSlopScreen -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+            }
+        }
         Copy-Item -Force (Join-Path $inc '*') $d
         $got | Out-File -Encoding ascii "$d\fetched.txt"
         & $hv text "$d\fetched.txt"
@@ -42,7 +54,7 @@ if (-not $Updated) {
     }
 }
 
-Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log", '-watch', "$d\vslop-screen.log" -WindowStyle Hidden
+Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log", '-watch', "$d\vslop-screen.log", '-watch', "$d\vslop-service.log" -WindowStyle Hidden
 $r = Join-Path $d 'reports'
 New-Item -ItemType Directory -Force $r | Out-Null
 
@@ -96,18 +108,23 @@ if ((Test-Path (Join-Path $vdir 'MttVDD.inf')) -and (Test-Path $tmpl)) {
         Start-Sleep -Seconds 5
     }
     $vl += (& $vdd modes 2>&1)
-    $vl += (& $vdd primary 1920 1080 2>&1)
-    $vl += "exit code $LASTEXITCODE"
 } else {
     $vl += 'no MttVDD.inf / vdd_settings.xml from the host: skipped'
 }
+# run 13: the service (installed or updated, then started): it enables the
+# virtual monitor, makes it primary and starts the capture in the console
+# session; the old per-logon start of vslop-screen is gone
+$vs = Join-Path $d 'vslop-screen.exe'
+if (Test-Path $vs) {
+    $p = Start-Process $vs -ArgumentList '-install' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput "$r\service-install.txt"
+    $vl += (Get-Content "$r\service-install.txt" -ErrorAction SilentlyContinue)
+    $vl += "vslop-screen -install: exit code $($p.ExitCode)"
+    Start-Sleep -Seconds 8
+    $vl += (Get-Service VSlopScreen -ErrorAction SilentlyContinue | Format-List Name, Status, StartType | Out-String)
+    $vl += (& (Join-Path $d 'vslop-vdd.exe') status 2>&1)
+}
 $vl | Out-File -Encoding ascii $vlog
 & $hv text $vlog
-
-# the fast display stream to the host (step 5c): the primary display (the
-# virtual monitor once it is primary), input back with SendInput
-$vs = Join-Path $d 'vslop-screen.exe'
-if (Test-Path $vs) { Start-Process $vs -WorkingDirectory $d }
 
 # files for the owner to try (any .zip from the host): onto the desktop
 Get-ChildItem $d -Filter *.zip -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item -Force $_.FullName ([Environment]::GetFolderPath('Desktop')) }

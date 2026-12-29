@@ -17,6 +17,10 @@
  *   FV_STATS    text: the guest's once-a-second line
  *   FV_MARKACK  struct fv_markack: when the guest had replayed the input
  *               before mark `id` (its SendInput returned)
+ *   FV_FRAME24  like FV_FRAME, pixels as w*h*3 bytes BGR (run 13: a quarter
+ *               less to send; the default)
+ *   FV_PTRMODE  struct fv_ptrmode: the foreground program hid or clipped
+ *               the pointer (a game): the host should send relative moves
  * host -> guest
  *   FV_PING     struct fv_ping (host_t)
  *   FV_MOUSE    struct fv_mouse (absolute, in guest desktop pixels)
@@ -24,6 +28,9 @@
  *   FV_MARK     struct fv_mark: sent right after a click or key press, to
  *               time input to picture; the first frame presented after
  *               the guest replayed it carries the id in fv_frame.mark
+ *   FV_MOUSEREL struct fv_mouse with x, y as a relative move (mickeys)
+ * All input goes out of one host thread and is replayed by one guest
+ * thread, in order: moves, buttons and wheel are never reordered.
  */
 #ifndef FASTVIEW_PROTO_H
 #define FASTVIEW_PROTO_H
@@ -46,10 +53,13 @@ enum {
     FV_PONG = 5,
     FV_STATS = 6,
     FV_MARKACK = 7,
+    FV_FRAME24 = 8,
+    FV_PTRMODE = 9,
     FV_PING = 10,
     FV_MOUSE = 11,
     FV_KEY = 12,
     FV_MARK = 13,
+    FV_MOUSEREL = 14,
 };
 
 #pragma pack(push, 1)
@@ -99,6 +109,10 @@ struct fv_mark {
     uint32_t id; /* never 0 */
     uint32_t reserved;
     uint64_t host_t; /* host QPC when the input was sent */
+};
+struct fv_ptrmode {
+    uint32_t relative; /* 1: pointer hidden or clipped by the foreground program */
+    uint32_t why;      /* bit 0 hidden, bit 1 clipped */
 };
 struct fv_markack {
     uint32_t id;

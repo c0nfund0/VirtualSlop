@@ -25,6 +25,9 @@
  *   --name     shown in the title: "VirtualSlop - TEXT (engine: Hyper-V HCS)"
  *   --res      the VM's resolution, for the first window size (1600x900)
  *   --parent   close when that process ends (gpup_hcs_probe passes itself)
+ *   --embed    HWND: a child window filling that window's client area, no
+ *              frame of its own (run 13: gpup_hcs_fastview's one window
+ *              shows it until the fast stream is up); closes with it
  *   --measure  write, once a second, how often the picture in the window
  *              changed and the longest gap between changes (the window is
  *              copied from the screen every 5 ms and compared); gaps over
@@ -139,6 +142,7 @@ static int g_res_w = 1600, g_res_h = 900;
 static HANDLE g_parent;
 static int g_events = 0, g_reuse = 0, g_need_new, g_diag;
 static FILE *g_log;
+static HWND g_embed; /* --embed: the host window this one is a child of */
 static int g_state; /* 0 idle, 1 pipe connecting, 2 RDP session (until OnDisconnected) */
 static ULONGLONG g_state_since;
 static volatile LONG g_rdp_state = -1; /* from the events: 1 connected, 0 not, for the measurer */
@@ -769,6 +773,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (half++ & 1)
                 diag_tick();
         }
+        if (g_embed && !IsWindow(g_embed)) {
+            logf_("the host window closed\n");
+            g_exit_reason = "the host window closed";
+            DestroyWindow(h);
+            return 0;
+        }
         if (g_parent && WaitForSingleObject(g_parent, 0) == WAIT_OBJECT_0) {
             logf_("the VM's process ended\n");
             g_exit_reason = "the VM's process ended";
@@ -973,7 +983,7 @@ static void usage(void)
 {
     MessageBoxW(NULL,
                 L"usage: gpup_hcs_view --pipe \\\\.\\pipe\\NAME.BasicSession [--name TEXT]\n"
-                L"           [--res WxH] [--parent PID] [--measure FILE]\n"
+                L"           [--res WxH] [--parent PID] [--embed HWND] [--measure FILE]\n"
                 L"           [--events on|off] [--reuse on|off] [--diag]",
                 L"VirtualSlop viewer", MB_ICONINFORMATION);
     ExitProcess(1);
@@ -999,6 +1009,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         } else if (!wcscmp(argv[i], L"--parent") && i + 1 < argc) {
             DWORD pid = (DWORD)wcstoul(argv[++i], NULL, 10);
             g_parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        } else if (!wcscmp(argv[i], L"--embed") && i + 1 < argc) {
+            g_embed = (HWND)(ULONG_PTR)wcstoull(argv[++i], NULL, 10);
+            if (!IsWindow(g_embed))
+                usage();
         } else if (!wcscmp(argv[i], L"--events") && i + 1 < argc) {
             g_events = !wcscmp(argv[++i], L"on");
         } else if (!wcscmp(argv[i], L"--diag")) {
@@ -1073,16 +1087,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     RECT wr = {0, 0, cw, ch};
     AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    g_main = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                             CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left,
-                             wr.bottom - wr.top, NULL, NULL, inst, NULL);
+    if (g_embed) {
+        RECT pr;
+        GetClientRect(g_embed, &pr);
+        g_main = CreateWindowExW(0, wc.lpszClassName, title, WS_CHILD | WS_CLIPCHILDREN, 0, 0, pr.right,
+                                 pr.bottom, g_embed, NULL, inst, NULL);
+    } else {
+        g_main = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                                 CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left,
+                                 wr.bottom - wr.top, NULL, NULL, inst, NULL);
+    }
     if (!g_main)
         fatal(L"CreateWindowEx", HRESULT_FROM_WIN32(GetLastError()));
     create_control();
     logf_("viewer up, pipe %ls, events %s, reuse %s\n", g_pipe, g_events ? "on" : "off",
           g_reuse ? "on" : "off");
 
-    ShowWindow(g_main, show);
+    ShowWindow(g_main, g_embed ? SW_SHOWNA : show); /* embedded: the host decides what is shown */
     UpdateWindow(g_main);
     layout();
     start_pipe();

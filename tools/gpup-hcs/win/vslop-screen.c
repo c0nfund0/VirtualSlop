@@ -11,12 +11,26 @@
  * bandwidth (hundreds of MB/s) carries raw pixels and no encoder adds
  * latency. The pointer shape and position go separately. The host's mouse
  * and keyboard come back on the same socket and are replayed with
- * SendInput (not on the secure desktop: UAC and the logon screen stay on
- * the RDP window).
+ * SendInput.
+ * Run 13 (GPUP_PLAN 5.19): as the service "VSlopScreen" (LocalSystem, auto
+ * start) it owns the virtual monitor (Virtual Display Driver): it enables
+ * the device and makes it primary when it starts, and disables it when it
+ * stops (also at shutdown; a third failure runs "vslop-vdd disable"), so
+ * without the service the guest has only Hyper-V Video, which RDP shows.
+ * It starts its capture process (-agent) in the active console session
+ * with its own SYSTEM token, so the capture follows the input desktop:
+ * the logon screen, lock screen and UAC prompts (Winlogon desktop) are
+ * captured and take input like the user's desktop. Pixels go as 24-bit
+ * BGR (FV_FRAME24) from a sender thread, so packing the next frame
+ * overlaps sending the last. When the foreground program clips the
+ * pointer, or hides it while covering the screen (a game), it tells the
+ * host (FV_PTRMODE), which then sends relative moves.
  * When duplication is not available it falls back to GDI (BitBlt, changed
  * 64x64 tiles, the cursor drawn into the picture).
  *
- * usage: vslop-screen [-seconds N] [-gdi] [-log FILE]
+ * usage: vslop-screen [-seconds N] [-gdi] [-bgra] [-log FILE] [-agent]
+ *        vslop-screen -install | -uninstall    (elevated; the service)
+ *   -bgra      32-bit pixels as before run 13 (FV_FRAME)
  *   default log: vslop-screen.log next to the exe (a line per second)
  *   VSLOP_FV_TCP=PORT: TCP to 127.0.0.1:PORT instead of the HvSocket
  *   (tests under Wine)
@@ -25,7 +39,7 @@
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -municode -mwindows -s \
  *            -o vslop-screen.exe vslop-screen.c -ld3d11 -ldxgi -luuid \
- *            -lws2_32 -lgdi32 -luser32 -lshell32
+ *            -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
@@ -34,6 +48,14 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
+#include <io.h>
+#ifndef SERVICE_ACCEPT_PRESHUTDOWN
+#define SERVICE_ACCEPT_PRESHUTDOWN 0x100
+#endif
+#ifndef SERVICE_CONTROL_PRESHUTDOWN
+#define SERVICE_CONTROL_PRESHUTDOWN 0x0F
+#endif
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <stdarg.h>
@@ -169,24 +191,83 @@ static int recv_all(void *p, int n)
     return 1;
 }
 
+/* ---- the input desktop (run 13: Winlogon for logon, lock, UAC) ---- */
+static __thread HDESK t_desk; /* the desktop this thread was moved to */
+
+/* 1 if input goes to another desktop than this thread's */
+static int desktop_differs(void)
+{
+    HDESK in = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (!in)
+        return 0;
+    wchar_t a[64] = L"", b[64] = L"";
+    DWORD n;
+    GetUserObjectInformationW(in, UOI_NAME, a, sizeof a - 2, &n);
+    GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, b, sizeof b - 2, &n);
+    CloseDesktop(in);
+    return wcscmp(a, b) != 0;
+}
+
+/* moves the calling thread to the desktop that gets input now; 1 if it
+ * moved. Works for SYSTEM (the service's agent); for a user process the
+ * Winlogon desktop does not open and nothing changes. */
+static int sync_desktop(void)
+{
+    HDESK in = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (!in)
+        return 0;
+    wchar_t a[64] = L"", b[64] = L"";
+    DWORD n;
+    GetUserObjectInformationW(in, UOI_NAME, a, sizeof a - 2, &n);
+    GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, b, sizeof b - 2, &n);
+    if (!wcscmp(a, b)) {
+        CloseDesktop(in);
+        return 0;
+    }
+    if (!SetThreadDesktop(in)) {
+        static DWORD said;
+        if (said != GetLastError())
+            logf_("SetThreadDesktop %ls: error %lu\n", a, (unsigned long)(said = GetLastError()));
+        CloseDesktop(in);
+        return 0;
+    }
+    if (t_desk)
+        CloseDesktop(t_desk);
+    t_desk = in;
+    logf_("now on the %ls desktop (was %ls)\n", a, b);
+    return 1;
+}
+
 /* ---- input from the host ---- */
-static void do_mouse(const struct fv_mouse *m)
+/* absolute (FV_MOUSE, guest desktop pixels) or relative (FV_MOUSEREL,
+ * mickeys); buttons and wheel in the same SendInput, after the move */
+static void do_mouse(const struct fv_mouse *m, int rel)
 {
     static uint32_t old_buttons;
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (vw < 2 || vh < 2)
         return;
-    int x = m->x < 0 ? 0 : m->x >= g_w ? g_w - 1 : m->x;
-    int y = m->y < 0 ? 0 : m->y >= g_h ? g_h - 1 : m->y;
     INPUT in[5];
     int n = 0;
     memset(in, 0, sizeof in);
-    in[n].type = INPUT_MOUSE;
-    in[n].mi.dx = (LONG)(((int64_t)(g_out_x + x - vx) * 65535) / (vw - 1));
-    in[n].mi.dy = (LONG)(((int64_t)(g_out_y + y - vy) * 65535) / (vh - 1));
-    in[n].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    n++;
+    if (rel) {
+        if (m->x || m->y) {
+            in[n].type = INPUT_MOUSE;
+            in[n].mi.dx = m->x < -4096 ? -4096 : m->x > 4096 ? 4096 : m->x;
+            in[n].mi.dy = m->y < -4096 ? -4096 : m->y > 4096 ? 4096 : m->y;
+            in[n].mi.dwFlags = MOUSEEVENTF_MOVE;
+            n++;
+        }
+    } else {
+        int x = m->x < 0 ? 0 : m->x >= g_w ? g_w - 1 : m->x;
+        int y = m->y < 0 ? 0 : m->y >= g_h ? g_h - 1 : m->y;
+        in[n].type = INPUT_MOUSE;
+        in[n].mi.dx = (LONG)(((int64_t)(g_out_x + x - vx) * 65535) / (vw - 1));
+        in[n].mi.dy = (LONG)(((int64_t)(g_out_y + y - vy) * 65535) / (vh - 1));
+        in[n].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        n++;
+    }
     static const DWORD down[3] = {MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_MIDDLEDOWN};
     static const DWORD up[3] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP};
     for (int b = 0; b < 3; b++) {
@@ -204,7 +285,8 @@ static void do_mouse(const struct fv_mouse *m)
         in[n].mi.mouseData = (DWORD)m->wheel;
         n++;
     }
-    SendInput((UINT)n, in, sizeof(INPUT));
+    if (n)
+        SendInput((UINT)n, in, sizeof(INPUT));
 }
 
 static void do_key(const struct fv_key *k)
@@ -228,13 +310,17 @@ static DWORD WINAPI input_thread(void *arg)
         unsigned char buf[256];
         if (h.len && !recv_all(buf, (int)h.len))
             break;
+        if (h.type != FV_PING)
+            sync_desktop(); /* input goes to the desktop shown now */
         if (h.type == FV_PING && h.len == sizeof(struct fv_ping)) {
             struct fv_ping p;
             memcpy(&p, buf, sizeof p);
             p.guest_t = qpc();
             send_msg(FV_PONG, &p, sizeof p, NULL, 0);
         } else if (h.type == FV_MOUSE && h.len == sizeof(struct fv_mouse)) {
-            do_mouse((const struct fv_mouse *)buf);
+            do_mouse((const struct fv_mouse *)buf, 0);
+        } else if (h.type == FV_MOUSEREL && h.len == sizeof(struct fv_mouse)) {
+            do_mouse((const struct fv_mouse *)buf, 1);
         } else if (h.type == FV_KEY && h.len == sizeof(struct fv_key)) {
             do_key((const struct fv_key *)buf);
         } else if (h.type == FV_MARK && h.len == sizeof(struct fv_mark)) {
@@ -254,13 +340,69 @@ static DWORD WINAPI input_thread(void *arg)
 }
 
 /* ---- sending a frame: the rectangles out of a top-down BGRA image ---- */
-static unsigned char *g_pay;
-static size_t g_pay_cap;
+static unsigned char *g_pay; /* the slot being packed */
 static struct {
     unsigned frames, rects;
     unsigned long long bytes;
-    double cap_ms;
+    double cap_ms;                          /* QPC ticks: acquire to mapped */
+    uint64_t pack_t, wait_t, send_t, sends; /* QPC ticks */
 } st;
+
+/* run 13: two payload buffers; the sender thread sends one while the next
+ * frame is packed into the other */
+static int g_bpp = 3;
+static struct {
+    unsigned char *p;
+    size_t cap, n;
+} g_slot[2];
+static int g_cur;
+static HANDLE g_go, g_done, g_sender;
+static volatile LONG g_go_slot, g_sender_quit;
+
+static DWORD WINAPI sender_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        DWORD w = WaitForSingleObject(g_go, 200);
+        if (g_sender_quit || g_dead)
+            break;
+        if (w != WAIT_OBJECT_0)
+            continue;
+        int k = (int)g_go_slot;
+        uint64_t t = qpc();
+        int ok = send_msg(g_bpp == 3 ? FV_FRAME24 : FV_FRAME, g_slot[k].p, g_slot[k].n, NULL, 0);
+        st.send_t += qpc() - t;
+        st.sends++;
+        SetEvent(g_done);
+        if (!ok)
+            break;
+    }
+    SetEvent(g_done);
+    return 0;
+}
+
+static void sender_start(void)
+{
+    if (!g_go) {
+        g_go = CreateEventW(NULL, FALSE, FALSE, NULL);
+        g_done = CreateEventW(NULL, FALSE, TRUE, NULL);
+    }
+    ResetEvent(g_go);
+    SetEvent(g_done);
+    g_sender_quit = 0;
+    g_sender = CreateThread(NULL, 0, sender_thread, NULL, 0, NULL);
+}
+
+static void sender_stop(void)
+{
+    g_sender_quit = 1;
+    SetEvent(g_go);
+    if (g_sender) {
+        WaitForSingleObject(g_sender, 5000);
+        CloseHandle(g_sender);
+        g_sender = NULL;
+    }
+}
 
 static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, uint64_t present_t,
                       uint32_t seq, uint32_t acc)
@@ -274,16 +416,20 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         r = &full;
         nr = 1;
     }
+    uint64_t t0 = qpc();
     size_t need = sizeof(struct fv_frame) + (size_t)nr * sizeof(struct fv_rect);
     for (int i = 0; i < nr; i++)
-        need += (size_t)(r[i].right - r[i].left) * (size_t)(r[i].bottom - r[i].top) * 4;
-    if (need > g_pay_cap) {
-        free(g_pay);
-        g_pay = malloc(need);
-        g_pay_cap = g_pay ? need : 0;
-        if (!g_pay)
+        need += (size_t)(r[i].right - r[i].left) * (size_t)(r[i].bottom - r[i].top) * (size_t)g_bpp;
+    /* the slot to pack into was handed over two frames ago and is sent:
+     * the sender confirmed it before the last hand-over */
+    if (need > g_slot[g_cur].cap) {
+        free(g_slot[g_cur].p);
+        g_slot[g_cur].p = malloc(need);
+        g_slot[g_cur].cap = g_slot[g_cur].p ? need : 0;
+        if (!g_slot[g_cur].p)
             return 0;
     }
+    g_pay = g_slot[g_cur].p;
     unsigned char *o = g_pay + sizeof(struct fv_frame);
     int kept = 0;
     for (int i = 0; i < nr; i++) {
@@ -294,8 +440,17 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         memcpy(o, &fr, sizeof fr);
         o += sizeof fr;
         for (int row = 0; row < h; row++) {
-            memcpy(o, img + (size_t)(y + row) * pitch + (size_t)x * 4, (size_t)w * 4);
-            o += (size_t)w * 4;
+            const unsigned char *src = img + (size_t)(y + row) * pitch + (size_t)x * 4;
+            if (g_bpp == 4) {
+                memcpy(o, src, (size_t)w * 4);
+                o += (size_t)w * 4;
+            } else {
+                for (int c = 0; c < w; c++, src += 4, o += 3) {
+                    o[0] = src[0];
+                    o[1] = src[1];
+                    o[2] = src[2];
+                }
+            }
         }
         kept++;
     }
@@ -313,7 +468,20 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
     st.frames++;
     st.rects += (unsigned)kept;
     st.bytes += n;
-    return send_msg(FV_FRAME, g_pay, n, NULL, 0);
+    uint64_t t1 = qpc();
+    st.pack_t += t1 - t0;
+    /* wait until the sender has the last one out, then hand this one over */
+    while (WaitForSingleObject(g_done, 200) != WAIT_OBJECT_0)
+        if (g_dead || !g_sender)
+            return 0;
+    st.wait_t += qpc() - t1;
+    if (g_dead)
+        return 0;
+    g_slot[g_cur].n = n;
+    InterlockedExchange(&g_go_slot, g_cur);
+    SetEvent(g_go);
+    g_cur ^= 1;
+    return 1;
 }
 
 static void send_hello(int capture)
@@ -599,6 +767,45 @@ static int gdi_round(uint32_t *seq)
     return ok ? 1 : -1;
 }
 
+/* run 13: relative mouse wanted? The foreground program clipped the
+ * pointer, or hid it while covering the whole output (typing hides the
+ * pointer in ordinary windows too: not that). Stable for 300 ms. */
+static uint32_t g_ptr_sent = 0xffffffffu;
+static void ptrmode_tick(void)
+{
+    static ULONGLONG next, since;
+    static uint32_t seen;
+    ULONGLONG now = GetTickCount64();
+    if (now < next)
+        return;
+    next = now + 100;
+    uint32_t why = 0;
+    RECT clip, wr, out = {g_out_x, g_out_y, g_out_x + g_w, g_out_y + g_h};
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (GetClipCursor(&clip) && (clip.right - clip.left < vw || clip.bottom - clip.top < vh))
+        why |= 2;
+    CURSORINFO ci;
+    memset(&ci, 0, sizeof ci);
+    ci.cbSize = sizeof ci;
+    HWND fg = GetForegroundWindow();
+    if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING) && fg && GetWindowRect(fg, &wr) &&
+        wr.left <= out.left && wr.top <= out.top && wr.right >= out.right && wr.bottom >= out.bottom)
+        why |= 1;
+    if (why != seen) {
+        seen = why;
+        since = now;
+    }
+    uint32_t rel = why ? 1u : 0u;
+    if (now - since >= 300 && (rel != (g_ptr_sent & 1) || g_ptr_sent == 0xffffffffu)) {
+        struct fv_ptrmode m = {rel, why};
+        if (send_msg(FV_PTRMODE, &m, sizeof m, NULL, 0)) {
+            g_ptr_sent = rel;
+            logf_("pointer mode: %s (%s%s)\n", rel ? "relative" : "absolute", (why & 1) ? "hidden, full screen " : "",
+                  (why & 2) ? "clipped" : "");
+        }
+    }
+}
+
 static void stats_tick(uint64_t *last, int capture)
 {
     LARGE_INTEGER f;
@@ -608,15 +815,265 @@ static void stats_tick(uint64_t *last, int capture)
         return;
     double secs = (double)(now - *last) / (double)f.QuadPart;
     char line[256];
+    double ms = 1000.0 / (double)f.QuadPart, nf = st.frames ? st.frames : 1;
     snprintf(line, sizeof line,
-             "%s: %.1f frames/s, %.1f MB/s, %.1f rects/frame, %.2f ms capture+copy per frame",
+             "%s: %.1f frames/s, %.1f MB/s, %.1f rects/frame, per frame ms: %.2f capture+copy, %.2f pack "
+             "(%d bit), %.2f waiting for the socket, %.2f send",
              capture == 1 ? "duplication" : "gdi", st.frames / secs, (double)st.bytes / 1048576.0 / secs,
-             st.frames ? (double)st.rects / st.frames : 0.0,
-             st.frames ? st.cap_ms * 1000.0 / (double)f.QuadPart / st.frames : 0.0);
+             (double)st.rects / nf, st.cap_ms * ms / nf, (double)st.pack_t * ms / nf, g_bpp * 8,
+             (double)st.wait_t * ms / nf, st.sends ? (double)st.send_t * ms / (double)st.sends : 0.0);
     logf_("%s\n", line);
     send_msg(FV_STATS, line, strlen(line), NULL, 0);
     memset(&st, 0, sizeof st);
     *last = now;
+}
+
+/* ---- run 13: the service ---- */
+#define SVC_NAME L"VSlopScreen"
+static wchar_t g_dir[MAX_PATH];  /* this exe's folder, with the backslash */
+static wchar_t g_self[MAX_PATH]; /* this exe */
+static SERVICE_STATUS_HANDLE g_ssh;
+static SERVICE_STATUS g_ss;
+static HANDLE g_stop_ev;
+static volatile LONG g_logon_sid = -1; /* a user logged on in this session */
+
+static void svc_status(DWORD state, DWORD wait_ms)
+{
+    g_ss.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    g_ss.dwCurrentState = state;
+    g_ss.dwControlsAccepted =
+        state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE : 0;
+    g_ss.dwWaitHint = wait_ms;
+    g_ss.dwCheckPoint++;
+    SetServiceStatus(g_ssh, &g_ss);
+}
+
+static DWORD WINAPI svc_handler(DWORD ctl, DWORD type, void *data, void *ctx)
+{
+    (void)ctx;
+    switch (ctl) {
+    case SERVICE_CONTROL_STOP:
+    case SERVICE_CONTROL_PRESHUTDOWN:
+    case SERVICE_CONTROL_SHUTDOWN:
+        logf_("service: %s\n", ctl == SERVICE_CONTROL_STOP ? "stop" : "shutdown");
+        svc_status(SERVICE_STOP_PENDING, 15000);
+        SetEvent(g_stop_ev);
+        return NO_ERROR;
+    case SERVICE_CONTROL_SESSIONCHANGE:
+        if (type == WTS_SESSION_LOGON && data)
+            InterlockedExchange(&g_logon_sid, (LONG)((WTSSESSION_NOTIFICATION *)data)->dwSessionId);
+        return NO_ERROR;
+    case SERVICE_CONTROL_INTERROGATE:
+        return NO_ERROR;
+    }
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+/* vslop-vdd.exe ARGS in session 0, output into the service log */
+static DWORD run_vdd(const wchar_t *args, DWORD wait_ms)
+{
+    wchar_t cmd[MAX_PATH * 2];
+    _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%lsvslop-vdd.exe\" %ls", g_dir, args);
+    cmd[MAX_PATH * 2 - 1] = 0;
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    HANDLE out = INVALID_HANDLE_VALUE;
+    if (g_log) {
+        fflush(g_log);
+        out = (HANDLE)_get_osfhandle(_fileno(g_log));
+        SetHandleInformation(out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = si.hStdError = out;
+    }
+    PROCESS_INFORMATION pi;
+    DWORD code = 0xffffffffu;
+    if (CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, g_dir, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, wait_ms);
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    logf_("service: vslop-vdd %ls: exit code %lu\n", args, (unsigned long)code);
+    return code;
+}
+
+/* CMD in console session SID on winsta0\default, with this service's
+ * SYSTEM token moved to that session (the agent follows the input desktop
+ * from there), or with the session's user token (user = 1) */
+static HANDLE launch_in_session(DWORD sid, const wchar_t *cmdline, int user)
+{
+    HANDLE tok = NULL, prim = NULL;
+    if (user) {
+        if (!WTSQueryUserToken(sid, &prim)) {
+            logf_("service: no user token in session %lu (%lu)\n", (unsigned long)sid, (unsigned long)GetLastError());
+            return NULL;
+        }
+    } else {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &tok))
+            return NULL;
+        BOOL ok = DuplicateTokenEx(tok, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenPrimary, &prim);
+        CloseHandle(tok);
+        if (!ok || !SetTokenInformation(prim, TokenSessionId, &sid, sizeof sid)) {
+            logf_("service: token for session %lu: error %lu\n", (unsigned long)sid, (unsigned long)GetLastError());
+            if (prim)
+                CloseHandle(prim);
+            return NULL;
+        }
+    }
+    wchar_t cmd[MAX_PATH * 3];
+    wcsncpy(cmd, cmdline, MAX_PATH * 3 - 1);
+    cmd[MAX_PATH * 3 - 1] = 0;
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.lpDesktop = L"winsta0\\default";
+    PROCESS_INFORMATION pi;
+    BOOL ok = CreateProcessAsUserW(prim, NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_dir, &si, &pi);
+    DWORD e = ok ? 0 : GetLastError();
+    CloseHandle(prim);
+    if (!ok) {
+        logf_("service: starting in session %lu: error %lu\n", (unsigned long)sid, (unsigned long)e);
+        return NULL;
+    }
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+static DWORD primary_in_session(DWORD sid, int user)
+{
+    wchar_t cmd[MAX_PATH * 2];
+    _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%lsvslop-vdd.exe\" primary 1920 1080", g_dir);
+    cmd[MAX_PATH * 2 - 1] = 0;
+    HANDLE h = launch_in_session(sid, cmd, user);
+    DWORD code = 0xffffffffu;
+    if (h) {
+        WaitForSingleObject(h, 20000);
+        GetExitCodeProcess(h, &code);
+        CloseHandle(h);
+    }
+    logf_("service: virtual monitor primary in session %lu (%s token): exit code %lu\n", (unsigned long)sid,
+          user ? "user" : "SYSTEM", (unsigned long)code);
+    return code;
+}
+
+static void WINAPI svc_main(DWORD argc, wchar_t **argv)
+{
+    (void)argc;
+    (void)argv;
+    g_ssh = RegisterServiceCtrlHandlerExW(SVC_NAME, svc_handler, NULL);
+    if (!g_ssh)
+        return;
+    g_stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    svc_status(SERVICE_START_PENDING, 30000);
+    /* the service owns the virtual monitor: on while it runs */
+    run_vdd(L"enable", 30000);
+    svc_status(SERVICE_RUNNING, 0);
+    HANDLE agent = NULL;
+    DWORD agent_sid = 0xffffffffu, primary_sid = 0xffffffffu;
+    int primary_tries = 0;
+    while (WaitForSingleObject(g_stop_ev, 1000) == WAIT_TIMEOUT) {
+        DWORD sid = WTSGetActiveConsoleSessionId();
+        if (sid == 0xffffffffu)
+            continue;
+        LONG lsid = InterlockedExchange(&g_logon_sid, -1);
+        if (lsid >= 0) /* the user's own display settings may differ */
+            primary_in_session((DWORD)lsid, 1);
+        if (sid != primary_sid) {
+            /* right after "enable" the monitor may not be there yet: retry
+             * for about 20 s */
+            if (primary_in_session(sid, 0) == 0 || ++primary_tries >= 10) {
+                primary_sid = sid;
+                primary_tries = 0;
+            } else if (!agent) {
+                continue;
+            }
+        }
+        if (agent && (sid != agent_sid || WaitForSingleObject(agent, 0) == WAIT_OBJECT_0)) {
+            DWORD code = 0;
+            GetExitCodeProcess(agent, &code);
+            if (code == STILL_ACTIVE)
+                TerminateProcess(agent, 0);
+            logf_("service: capture process in session %lu ended (0x%08lx)\n", (unsigned long)agent_sid,
+                  (unsigned long)code);
+            CloseHandle(agent);
+            agent = NULL;
+        }
+        if (!agent) {
+            wchar_t cmd[MAX_PATH * 3];
+            _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" -agent -log \"%lsvslop-screen.log\"", g_self, g_dir);
+            cmd[MAX_PATH * 3 - 1] = 0;
+            agent = launch_in_session(sid, cmd, 0);
+            agent_sid = sid;
+            if (agent)
+                logf_("service: capture process started in session %lu\n", (unsigned long)sid);
+        }
+    }
+    if (agent) {
+        TerminateProcess(agent, 0);
+        CloseHandle(agent);
+    }
+    /* off again: Hyper-V Video alone, RDP shows everything */
+    run_vdd(L"disable", 15000);
+    logf_("service: stopped\n");
+    svc_status(SERVICE_STOPPED, 0);
+}
+
+static int svc_install(int install)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+    if (!m) {
+        printf("OpenSCManager: error %lu (elevated?)\n", (unsigned long)GetLastError());
+        return 1;
+    }
+    SC_HANDLE sv = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS);
+    if (sv) { /* stop it first: a reinstall replaces the exe */
+        SERVICE_STATUS ss;
+        if (ControlService(sv, SERVICE_CONTROL_STOP, &ss))
+            for (int i = 0; i < 60 && QueryServiceStatus(sv, &ss) && ss.dwCurrentState != SERVICE_STOPPED; i++)
+                Sleep(500);
+    }
+    if (!install) {
+        BOOL ok = sv && DeleteService(sv);
+        printf("service %ls: %s\n", SVC_NAME, ok ? "removed" : "not removed");
+        if (sv)
+            CloseServiceHandle(sv);
+        CloseServiceHandle(m);
+        return ok ? 0 : 1;
+    }
+    wchar_t bin[MAX_PATH + 32];
+    _snwprintf(bin, MAX_PATH + 31, L"\"%ls\" -service", g_self);
+    bin[MAX_PATH + 31] = 0;
+    if (!sv)
+        sv = CreateServiceW(m, SVC_NAME, L"VirtualSlop screen", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+                            SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, bin, NULL, NULL, NULL, NULL, NULL);
+    else
+        ChangeServiceConfigW(sv, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, bin, NULL,
+                             NULL, NULL, NULL, NULL, L"VirtualSlop screen");
+    if (!sv) {
+        printf("CreateService: error %lu\n", (unsigned long)GetLastError());
+        CloseServiceHandle(m);
+        return 1;
+    }
+    SERVICE_DESCRIPTIONW desc = {L"VirtualSlop guest screen: the fast display stream to the host window and "
+                                 L"the virtual monitor it owns (off when this service is not running)."};
+    ChangeServiceConfig2W(sv, SERVICE_CONFIG_DESCRIPTION, &desc);
+    /* crashes: restart twice, then turn the virtual monitor off */
+    wchar_t off[MAX_PATH + 32];
+    _snwprintf(off, MAX_PATH + 31, L"\"%lsvslop-vdd.exe\" disable", g_dir);
+    off[MAX_PATH + 31] = 0;
+    SC_ACTION acts[3] = {{SC_ACTION_RESTART, 2000}, {SC_ACTION_RESTART, 2000}, {SC_ACTION_RUN_COMMAND, 0}};
+    SERVICE_FAILURE_ACTIONSW fa = {86400, NULL, off, 3, acts};
+    if (!ChangeServiceConfig2W(sv, SERVICE_CONFIG_FAILURE_ACTIONS, &fa))
+        printf("failure actions: error %lu\n", (unsigned long)GetLastError());
+    SERVICE_PRESHUTDOWN_INFO ps = {15000};
+    ChangeServiceConfig2W(sv, SERVICE_CONFIG_PRESHUTDOWN_INFO, &ps);
+    BOOL ok = StartServiceW(sv, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
+    printf("service %ls: installed, %s (%lu)\n", SVC_NAME, ok ? "started" : "NOT started",
+           ok ? 0ul : (unsigned long)GetLastError());
+    CloseServiceHandle(sv);
+    CloseServiceHandle(m);
+    return ok ? 0 : 1;
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
@@ -625,7 +1082,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     (void)prev;
     (void)cmd;
     (void)show;
-    int argc = 0, seconds = 0, force_gdi = 0;
+    int argc = 0, seconds = 0, force_gdi = 0, mode = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     wchar_t logpath[MAX_PATH + 32] = L"";
     for (int i = 1; argv && i < argc; i++) {
@@ -633,16 +1090,46 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             seconds = _wtoi(argv[++i]);
         else if (!wcscmp(argv[i], L"-gdi"))
             force_gdi = 1;
+        else if (!wcscmp(argv[i], L"-bgra"))
+            g_bpp = 4;
+        else if (!wcscmp(argv[i], L"-agent"))
+            ; /* started by the service: as without it */
+        else if (!wcscmp(argv[i], L"-service"))
+            mode = 1;
+        else if (!wcscmp(argv[i], L"-install"))
+            mode = 2;
+        else if (!wcscmp(argv[i], L"-uninstall"))
+            mode = 3;
         else if (!wcscmp(argv[i], L"-log") && i + 1 < argc)
             wcsncpy(logpath, argv[++i], MAX_PATH);
     }
-    if (!logpath[0]) {
-        DWORD n = GetModuleFileNameW(NULL, logpath, MAX_PATH);
-        while (n && logpath[n - 1] != L'\\')
+    {
+        DWORD n = GetModuleFileNameW(NULL, g_self, MAX_PATH);
+        g_self[n < MAX_PATH ? n : MAX_PATH - 1] = 0;
+        wcscpy(g_dir, g_self);
+        n = (DWORD)wcslen(g_dir);
+        while (n && g_dir[n - 1] != L'\\')
             n--;
-        wcscpy(logpath + n, L"vslop-screen.log");
+        g_dir[n] = 0;
     }
-    g_log = _wfopen(logpath, L"w");
+    if (mode == 2 || mode == 3) { /* from an elevated console or script */
+        HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE);
+        if ((!so || so == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
+            freopen("CONOUT$", "w", stdout); /* redirected output (a script) is kept */
+        setvbuf(stdout, NULL, _IONBF, 0);
+        return svc_install(mode == 2);
+    }
+    if (!logpath[0])
+        _snwprintf(logpath, MAX_PATH, L"%ls%ls", g_dir, mode == 1 ? L"vslop-service.log" : L"vslop-screen.log");
+    g_log = _wfopen(logpath, mode == 1 ? L"a" : L"w");
+    if (mode == 1) {
+        logf_("service: starting\n");
+        SERVICE_TABLE_ENTRYW t[] = {{SVC_NAME, svc_main}, {NULL, NULL}};
+        StartServiceCtrlDispatcherW(t);
+        if (g_log)
+            fclose(g_log);
+        return 0;
+    }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     InitializeCriticalSection(&g_send_lock);
     InitializeCriticalSection(&g_mark_lock);
@@ -662,6 +1149,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         said_wait = 0;
         logf_("connected to the host\n");
         InterlockedExchange(&g_dead, 0);
+        g_cur = 0;
+        g_ptr_sent = 0xffffffffu;
+        sender_start();
         HANDLE it = CreateThread(NULL, 0, input_thread, NULL, 0, NULL);
         uint32_t seq = 0;
         int capture = 0;
@@ -687,6 +1177,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 dda_close();
                 capture = 0;
                 Sleep(200);
+                sync_desktop();
                 retry_dda = 0;
                 if (!dda_open()) {
                     retry_dda = GetTickCount64() + 2000;
@@ -696,6 +1187,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 }
             }
             stats_tick(&last, capture);
+            ptrmode_tick();
+            /* the input desktop changed (logon, lock, UAC): follow it */
+            static ULONGLONG next_desk;
+            if (GetTickCount64() >= next_desk) {
+                next_desk = GetTickCount64() + 250;
+                if (desktop_differs()) {
+                    dda_close();
+                    if (sync_desktop()) {
+                        capture = 0;
+                        retry_dda = 0;
+                    } else if (capture == 1) {
+                        capture = 0;
+                    }
+                }
+            }
             /* the primary display changed (the virtual monitor made primary
              * after logon): capture the new one */
             static ULONGLONG next_check;
@@ -714,6 +1220,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             }
         }
         logf_("connection ended\n");
+        InterlockedExchange(&g_dead, 1);
+        sender_stop();
         dda_close();
         closesocket(g_s);
         g_s = INVALID_SOCKET;

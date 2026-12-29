@@ -15,6 +15,11 @@
  *                                      rate <= HZ (default: highest); the
  *                                      other displays go to its right
  *   vslop-vdd modes                    the virtual monitor's modes
+ *   vslop-vdd enable | disable         turn the virtual monitor's device on
+ *                                      or off (persistent; run 13: the
+ *                                      vslop-screen service owns it, so
+ *                                      without the service the guest has
+ *                                      only Hyper-V Video, which RDP shows)
  *   vslop-vdd remove                   remove the Root\MttVDD devices
  *
  * Exit code 0 on success. Output is plain text for the logon log.
@@ -74,7 +79,7 @@ static int show(HDEVINFO set, SP_DEVINFO_DATA *dd)
         wprintf(L"  %ls: not present (CM 0x%lx)\n", id, (unsigned long)cr);
     else if (st & DN_HAS_PROBLEM)
         wprintf(L"  %ls: problem code %lu%ls\n", id, (unsigned long)prob,
-                prob == 52 ? L" (signature not trusted)" : prob == 28 ? L" (no driver installed)" : L"");
+                prob == 52 ? L" (signature not trusted)" : prob == 22 ? L" (disabled)" : prob == 28 ? L" (no driver installed)" : L"");
     else
         wprintf(L"  %ls: %ls\n", id, (st & DN_STARTED) ? L"running" : L"not started");
     return 1;
@@ -84,6 +89,26 @@ static int del(HDEVINFO set, SP_DEVINFO_DATA *dd)
 {
     BOOL ok = SetupDiCallClassInstaller(DIF_REMOVE, set, dd);
     wprintf(L"  remove: %ls (0x%08lx)\n", ok ? L"ok" : L"failed", ok ? 0ul : (unsigned long)GetLastError());
+    return 1;
+}
+
+static DWORD g_state_change;
+static int g_state_fail;
+
+static int set_state(HDEVINFO set, SP_DEVINFO_DATA *dd)
+{
+    SP_PROPCHANGE_PARAMS pc;
+    memset(&pc, 0, sizeof pc);
+    pc.ClassInstallHeader.cbSize = sizeof pc.ClassInstallHeader;
+    pc.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+    pc.StateChange = g_state_change;
+    pc.Scope = DICS_FLAG_GLOBAL;
+    BOOL ok = SetupDiSetClassInstallParamsW(set, dd, &pc.ClassInstallHeader, sizeof pc) &&
+              SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, dd);
+    wprintf(L"  %ls: %ls (0x%08lx)\n", g_state_change == DICS_ENABLE ? L"enable" : L"disable",
+            ok ? L"ok" : L"failed", ok ? 0ul : (unsigned long)GetLastError());
+    if (!ok)
+        g_state_fail = 1;
     return 1;
 }
 
@@ -271,11 +296,17 @@ int wmain(int argc, wchar_t **argv)
         DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
         return do_primary(w, h, hz);
     }
+    if (argc >= 2 && (!wcscmp(argv[1], L"enable") || !wcscmp(argv[1], L"disable"))) {
+        g_state_change = !wcscmp(argv[1], L"enable") ? DICS_ENABLE : DICS_DISABLE;
+        int n = for_vdd(set_state);
+        wprintf(L"%ls: %d device(s)\n", argv[1], n);
+        return n && !g_state_fail ? 0 : 1;
+    }
     if (argc >= 2 && !wcscmp(argv[1], L"remove")) {
         int n = for_vdd(del);
         wprintf(L"remove: %d device(s)\n", n);
         return 0;
     }
-    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | remove\n");
+    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | enable | disable | remove\n");
     return 2;
 }

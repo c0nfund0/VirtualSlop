@@ -4,15 +4,25 @@
  * step 5c, docs/GPUP_PLAN.md 5.15): a window that shows the frames
  * vslop-screen.exe sends from the guest over an HvSocket (service port
  * 50125, fastview_proto.h), and sends the window's mouse and keyboard
- * back. No RDP, no driver. The RDP basic-session window (gpup_hcs_view)
- * stays as the fallback: it also shows the secure desktop (UAC, logon),
- * which a user-mode capture in the guest cannot.
+ * back. No RDP, no driver.
+ * Run 13 (GPUP_PLAN 5.19): one window. With --rdp-pipe it starts the RDP
+ * basic-session viewer (gpup_hcs_view --embed) as a child filling this
+ * window, shown from boot and whenever the fast stream is down; once the
+ * stream is up (frames or the guest's once-a-second line within 3 s) the
+ * window shows the fast view. Ctrl+Alt+F or the window menu switches by
+ * hand (the menu also has "Automatic"). When the guest says the pointer is
+ * hidden or clipped by a full-screen program (FV_PTRMODE), the window
+ * captures the mouse (clipped, hidden, raw input) and sends relative moves
+ * until the guest shows the pointer again or Ctrl+Alt releases it.
  *
  * The guest is untrusted: every message length and rectangle is checked
  * against the size the guest announced (at most 7680x4320).
  *
  * usage: gpup_hcs_fastview --vmid GUID [--name TEXT] [--parent PID]
  *            [--measure FILE] [--tcp PORT] [--present d3d|gdi] [--automark MS]
+ *            [--rdp-pipe \\.\pipe\NAME.BasicSession --rdp-res WxH]
+ *   --rdp-pipe the one window: RDP as above (VSLOP_VIEW_FLAGS passed on);
+ *              the viewer measures into view-measure.txt next to --measure
  *   --vmid     the compute system's id (gpup_hcs_probe passes it); the VM's
  *              document lists port 50125 in its HvSocket ServiceTable
  *   --measure  a line per second: frames/s, MB/s, latency from the guest's
@@ -65,6 +75,13 @@ typedef struct {
 
 #define WM_APP_HELLO (WM_APP + 1)
 #define WM_APP_SHAPE (WM_APP + 2)
+#define WM_APP_PTRMODE (WM_APP + 3)
+#define WM_APP_TOGGLE (WM_APP + 4)
+#define WM_APP_RELEASE (WM_APP + 5)
+#define WM_APP_PRESENT (WM_APP + 6)
+#define IDM_AUTO 0x110
+#define IDM_FAST 0x120
+#define IDM_RDP 0x130
 
 static HWND g_wnd;
 static FILE *g_log;
@@ -84,10 +101,25 @@ static struct {
     unsigned long long bytes;
     double lat_sum, lat_max, rtt;
     unsigned lat_n;
+    uint64_t recv_t, apply_t, present_t; /* QPC ticks: frame payload in, into the buffer, presented */
 } st;
+/* run 13: the one window */
+static const wchar_t *g_rdp_pipe, *g_rdp_res = L"1600x900", *g_name = L"VM", *g_measure;
+static HWND g_rdp;          /* the viewer's window, a child of ours */
+static HANDLE g_rdp_proc;   /* its process */
+static int g_rdp_starts;
+static ULONGLONG g_rdp_next;
+static volatile LONG g_mode = -1; /* 0 RDP shown, 1 fast view shown */
+static int g_manual;              /* 0 automatic, 1 fast view, 2 RDP */
+static volatile LONG g_conn_up, g_frames_seen;
+static volatile ULONGLONG g_last_msg_ms;
+static CRITICAL_SECTION g_dx_lock;
+/* relative mouse */
+static int g_guest_rel, g_rel, g_rel_released;
 static double g_last_frame_us;
 static void logf_(const char *fmt, ...);
 static double host_us(uint64_t t);
+static uint64_t qpc(void);
 
 static struct { /* input marks, per second */
     unsigned n, acks, arrived, done;
@@ -188,7 +220,18 @@ static int d3d_open(int w, int h)
 
 /* the whole frame buffer into the back buffer (flip discard keeps none),
  * then present at once; called on the receiving thread */
+static int d3d_present_locked(void);
 static int d3d_present(void)
+{
+    uint64_t t = qpc();
+    EnterCriticalSection(&g_dx_lock);
+    int ok = d3d_present_locked();
+    LeaveCriticalSection(&g_dx_lock);
+    st.present_t += qpc() - t;
+    return ok;
+}
+
+static int d3d_present_locked(void)
 {
     if (!dx.ok)
         return 0;
@@ -290,18 +333,21 @@ static int on_hello(const unsigned char *p, uint32_t n)
     g_h = (int)h.h;
     g_guest_freq = (double)h.qpc_freq;
     LeaveCriticalSection(&g_lock);
+    EnterCriticalSection(&g_dx_lock);
     if (g_use_d3d && (!dx.ok || dx.w != (int)h.w || dx.h != (int)h.h) && !d3d_open((int)h.w, (int)h.h)) {
         g_use_d3d = 0;
         logf_("present: falling back to GDI\n");
     }
+    LeaveCriticalSection(&g_dx_lock);
     logf_("guest: %ux%u at %u Hz, capture %s\n", h.w, h.h, h.hz,
           h.capture == 1 ? "desktop duplication" : h.capture == 2 ? "GDI" : "?");
     PostMessageW(g_wnd, WM_APP_HELLO, 0, 0);
     return 1;
 }
 
-static int on_frame(const unsigned char *p, uint32_t n)
+static int on_frame(const unsigned char *p, uint32_t n, int bpp)
 {
+    uint64_t t_in = qpc();
     struct fv_frame f;
     if (n < sizeof f)
         return 0;
@@ -325,20 +371,33 @@ static int on_frame(const unsigned char *p, uint32_t n)
             ok = 0;
             break;
         }
-        size_t bytes = (size_t)r.w * (size_t)r.h * 4;
+        size_t bytes = (size_t)r.w * (size_t)r.h * (size_t)bpp;
         if (n - off < bytes) {
             ok = 0;
             break;
         }
-        for (int row = 0; row < r.h; row++)
-            memcpy(g_fb + ((size_t)(r.y + row) * (size_t)g_w + (size_t)r.x) * 4,
-                   p + off + (size_t)row * (size_t)r.w * 4, (size_t)r.w * 4);
+        for (int row = 0; row < r.h; row++) {
+            unsigned char *d = g_fb + ((size_t)(r.y + row) * (size_t)g_w + (size_t)r.x) * 4;
+            const unsigned char *q = p + off + (size_t)row * (size_t)r.w * (size_t)bpp;
+            if (bpp == 4) {
+                memcpy(d, q, (size_t)r.w * 4);
+            } else {
+                for (int c = 0; c < r.w; c++, d += 4, q += 3) {
+                    d[0] = q[0];
+                    d[1] = q[1];
+                    d[2] = q[2];
+                    d[3] = 0xff;
+                }
+            }
+        }
         off += bytes;
     }
     double gfreq = g_guest_freq;
     LeaveCriticalSection(&g_lock);
+    st.apply_t += qpc() - t_in;
     if (!ok || off != n)
         return 0;
+    InterlockedExchange(&g_frames_seen, 1);
     double t = host_us(now);
     if (f.mark) {
         double d = t - host_us(g_mark_t[f.mark % MARKS]);
@@ -351,7 +410,9 @@ static int on_frame(const unsigned char *p, uint32_t n)
                 mk.arr_max = d;
         }
     }
-    if (dx.ok) {
+    if (g_mode == 0) {
+        /* RDP shown: the buffer is kept up to date, nothing presented */
+    } else if (dx.ok) {
         d3d_present();
         mark_presented(f.mark, host_us(qpc()));
     } else {
@@ -542,6 +603,9 @@ static DWORD WINAPI rx_thread(void *arg)
         EnterCriticalSection(&g_send_lock);
         g_conn = s;
         LeaveCriticalSection(&g_send_lock);
+        g_frames_seen = 0;
+        g_last_msg_ms = GetTickCount64();
+        InterlockedExchange(&g_conn_up, 1);
         HANDLE pt = CreateThread(NULL, 0, ping_thread, NULL, 0, NULL);
         for (;;) {
             struct fv_hdr h;
@@ -550,7 +614,7 @@ static DWORD WINAPI rx_thread(void *arg)
                 break;
             }
             /* the most a message may carry: a full frame of the announced size */
-            uint64_t limit = h.type == FV_FRAME
+            uint64_t limit = h.type == FV_FRAME || h.type == FV_FRAME24
                                  ? sizeof(struct fv_frame) + (uint64_t)FV_MAX_RECTS * sizeof(struct fv_rect) +
                                        (uint64_t)g_w * g_h * 4
                              : h.type == FV_SHAPE ? sizeof(struct fv_shape) + FV_MAX_SHAPE
@@ -566,15 +630,29 @@ static DWORD WINAPI rx_thread(void *arg)
                 if (!buf)
                     break;
             }
+            uint64_t t_rx = qpc();
             if (h.len && !recv_all(s, buf, h.len))
                 break;
+            if (h.type == FV_FRAME || h.type == FV_FRAME24)
+                st.recv_t += qpc() - t_rx;
+            g_last_msg_ms = GetTickCount64();
             int ok = 1;
             switch (h.type) {
             case FV_HELLO:
                 ok = on_hello(buf, h.len);
                 break;
             case FV_FRAME:
-                ok = on_frame(buf, h.len);
+                ok = on_frame(buf, h.len, 4);
+                break;
+            case FV_FRAME24:
+                ok = on_frame(buf, h.len, 3);
+                break;
+            case FV_PTRMODE:
+                if (h.len == sizeof(struct fv_ptrmode)) {
+                    struct fv_ptrmode m;
+                    memcpy(&m, buf, sizeof m);
+                    PostMessageW(g_wnd, WM_APP_PTRMODE, m.relative ? 1 : 0, (LPARAM)m.why);
+                }
                 break;
             case FV_SHAPE:
                 ok = on_shape(buf, h.len);
@@ -614,6 +692,8 @@ static DWORD WINAPI rx_thread(void *arg)
         EnterCriticalSection(&g_send_lock);
         g_conn = INVALID_SOCKET;
         LeaveCriticalSection(&g_send_lock);
+        InterlockedExchange(&g_conn_up, 0);
+        PostMessageW(g_wnd, WM_APP_PTRMODE, 0, 0); /* no guest: no captured mouse */
         closesocket(s);
         if (pt) {
             WaitForSingleObject(pt, 1000);
@@ -652,6 +732,186 @@ static void send_mouse(int x, int y, int wheel)
     g_last_x = x;
     g_last_y = y;
     send_msg(FV_MOUSE, &m, sizeof m);
+}
+
+/* ---- run 13: one window, RDP or the fast view ---- */
+static void update_title(void)
+{
+    wchar_t t[600];
+    _snwprintf(t, 599, L"VirtualSlop \x2014 %ls (engine: Hyper-V HCS) \x2014 %ls%ls%ls", g_name,
+               g_mode == 0 ? L"RDP" : L"fast view", g_manual ? L" (fixed; window menu: Automatic)" : L"",
+               g_rel ? L" \x2014 mouse captured, Ctrl+Alt releases"
+                     : g_rdp_pipe ? L" \x2014 Ctrl+Alt+F switches" : L"");
+    t[599] = 0;
+    SetWindowTextW(g_wnd, t);
+    HMENU m = GetSystemMenu(g_wnd, FALSE);
+    if (m) {
+        CheckMenuItem(m, IDM_AUTO, MF_BYCOMMAND | (g_manual == 0 ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(m, IDM_FAST, MF_BYCOMMAND | (g_manual == 1 ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(m, IDM_RDP, MF_BYCOMMAND | (g_manual == 2 ? MF_CHECKED : MF_UNCHECKED));
+    }
+}
+
+static void rel_leave(const char *why)
+{
+    if (!g_rel)
+        return;
+    ClipCursor(NULL);
+    g_rel = 0;
+    SetCursor(g_cursor ? g_cursor : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+    logf_("relative mouse: off (%s)\n", why);
+    update_title();
+}
+
+static void rel_update(void)
+{
+    int want = g_guest_rel && g_mode == 1 && !g_rel_released && GetForegroundWindow() == g_wnd;
+    if (want && !g_rel) {
+        RECT r;
+        GetClientRect(g_wnd, &r);
+        MapWindowPoints(g_wnd, NULL, (POINT *)&r, 2);
+        ClipCursor(&r);
+        g_rel = 1;
+        SetCursor(NULL);
+        logf_("relative mouse: on (the guest hid or clipped the pointer)\n");
+        update_title();
+    } else if (!want && g_rel) {
+        rel_leave(!g_guest_rel ? "the guest shows the pointer" : g_mode != 1 ? "RDP shown" : "window not in front");
+    }
+}
+
+static void set_mode(int m, const char *why)
+{
+    if (m == g_mode)
+        return;
+    InterlockedExchange(&g_mode, m);
+    if (g_rdp) {
+        if (m == 1) {
+            ShowWindow(g_rdp, SW_HIDE);
+        } else {
+            RECT r;
+            GetClientRect(g_wnd, &r);
+            MoveWindow(g_rdp, 0, 0, r.right, r.bottom, TRUE);
+            ShowWindow(g_rdp, SW_SHOW);
+        }
+    }
+    if (m == 1) {
+        if (GetForegroundWindow() == g_wnd)
+            SetFocus(g_wnd);
+        PostMessageW(g_wnd, WM_APP_PRESENT, 0, 0);
+    } else if (g_rdp && GetForegroundWindow() == g_wnd) {
+        SetFocus(g_rdp);
+    }
+    logf_("window shows %s (%s)\n", m == 1 ? "the fast view" : "RDP", why);
+    rel_update();
+    update_title();
+}
+
+static void rdp_start(void)
+{
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH * 4 + 512], meas[MAX_PATH + 32] = L"";
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(exe, L'\\') : NULL;
+    if (!slash || (size_t)(slash - exe) + 24 >= MAX_PATH)
+        return;
+    wcscpy(slash + 1, L"gpup_hcs_view.exe");
+    if (g_measure) {
+        wcsncpy(meas, g_measure, MAX_PATH);
+        meas[MAX_PATH] = 0;
+        wchar_t *ms = wcsrchr(meas, L'\\');
+        _snwprintf(ms ? ms + 1 : meas, 31, L"view-measure%ls.txt", g_rdp_starts ? L"-2" : L"");
+    }
+    _snwprintf(cmd, sizeof cmd / sizeof cmd[0] - 1, L"\"%ls\" --pipe \"%ls\" --name \"%ls\" --res %ls --embed %llu%ls%ls%ls",
+               exe, g_rdp_pipe, g_name, g_rdp_res, (unsigned long long)(ULONG_PTR)g_wnd,
+               meas[0] ? L" --measure \"" : L"", meas, meas[0] ? L"\"" : L"");
+    cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
+    /* VSLOP_VIEW_FLAGS: letters, digits, spaces and dashes only */
+    wchar_t extra[128];
+    DWORD en = GetEnvironmentVariableW(L"VSLOP_VIEW_FLAGS", extra, 128);
+    if (en > 0 && en < 128) {
+        int ok = 1;
+        for (DWORD k = 0; k < en; k++)
+            if (!iswalnum(extra[k]) && extra[k] != L' ' && extra[k] != L'-')
+                ok = 0;
+        size_t used = wcslen(cmd);
+        if (ok && used + en + 2 < sizeof cmd / sizeof cmd[0]) {
+            cmd[used] = L' ';
+            wcscpy(cmd + used + 1, extra);
+        }
+    }
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    g_rdp_starts++;
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        g_rdp_proc = pi.hProcess;
+        logf_("RDP viewer started in this window (pid %lu)\n", (unsigned long)pi.dwProcessId);
+    } else {
+        logf_("could not start gpup_hcs_view.exe next to this program: error %lu\n", (unsigned long)GetLastError());
+    }
+}
+
+/* every 250 ms: which side to show, the viewer's window and process */
+static void mode_tick(void)
+{
+    if (g_rdp_pipe) {
+        if (g_rdp_proc && WaitForSingleObject(g_rdp_proc, 0) == WAIT_OBJECT_0) {
+            DWORD code = 0;
+            GetExitCodeProcess(g_rdp_proc, &code);
+            logf_("RDP viewer ended, exit code 0x%08lX\n", (unsigned long)code);
+            CloseHandle(g_rdp_proc);
+            g_rdp_proc = NULL;
+            g_rdp = NULL;
+            g_rdp_next = GetTickCount64() + 2000;
+        }
+        if (!g_rdp_proc && g_rdp_starts < 20 && GetTickCount64() >= g_rdp_next)
+            rdp_start();
+        if (!g_rdp && g_rdp_proc) {
+            g_rdp = FindWindowExW(g_wnd, NULL, L"VirtualSlopHcsView", NULL);
+            if (g_rdp) {
+                RECT r;
+                GetClientRect(g_wnd, &r);
+                MoveWindow(g_rdp, 0, 0, r.right, r.bottom, TRUE);
+                ShowWindow(g_rdp, g_mode == 1 ? SW_HIDE : SW_SHOW);
+                if (g_mode != 1 && GetForegroundWindow() == g_wnd)
+                    SetFocus(g_rdp);
+            }
+        }
+    }
+    int live = g_conn_up && g_frames_seen && GetTickCount64() - g_last_msg_ms < 3000;
+    int m = !g_rdp_pipe ? 1 : g_manual == 1 ? 1 : g_manual == 2 ? 0 : live;
+    set_mode(m, g_manual ? "switched by hand" : live ? "the fast stream is up" : g_conn_up ? "no frames from the guest" : "no fast stream");
+}
+
+/* Ctrl+Alt+F switches; Ctrl+Alt releases a captured mouse. A low-level
+ * hook, so it works while the RDP child has the keyboard; only while this
+ * window is in front. */
+static HHOOK g_hook;
+static int g_swallow_f;
+static LRESULT CALLBACK kb_hook(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && GetForegroundWindow() == g_wnd) {
+        KBDLLHOOKSTRUCT *k = (KBDLLHOOKSTRUCT *)lp;
+        int down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+        int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        if (k->vkCode == 'F' && (down ? ctrl && alt : g_swallow_f)) {
+            if (down) {
+                g_swallow_f = 1;
+                PostMessageW(g_wnd, WM_APP_TOGGLE, 0, 0);
+            } else {
+                g_swallow_f = 0;
+            }
+            return 1;
+        }
+        if (down && g_rel &&
+            ((k->vkCode == VK_LCONTROL || k->vkCode == VK_RCONTROL) ? alt
+             : (k->vkCode == VK_LMENU || k->vkCode == VK_RMENU)    ? ctrl
+                                                                   : 0))
+            PostMessageW(g_wnd, WM_APP_RELEASE, 0, 0);
+    }
+    return CallNextHookEx(g_hook, code, wp, lp);
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -698,8 +958,93 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_ERASEBKGND:
         return 1;
+    case WM_SIZE:
+        if (g_rdp)
+            MoveWindow(g_rdp, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+        if (g_rel) {
+            RECT r;
+            GetClientRect(h, &r);
+            MapWindowPoints(h, NULL, (POINT *)&r, 2);
+            ClipCursor(&r);
+        }
+        return 0;
+    case WM_MOVE:
+        if (g_rel) {
+            RECT r;
+            GetClientRect(h, &r);
+            MapWindowPoints(h, NULL, (POINT *)&r, 2);
+            ClipCursor(&r);
+        }
+        return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE)
+            rel_leave("window not in front");
+        else {
+            if (g_mode == 0 && g_rdp)
+                SetFocus(g_rdp);
+            rel_update();
+        }
+        return 0;
+    case WM_SETFOCUS:
+        if (g_mode == 0 && g_rdp)
+            SetFocus(g_rdp);
+        return 0;
+    case WM_SYSCOMMAND:
+        switch (wp & 0xfff0) {
+        case IDM_AUTO:
+        case IDM_FAST:
+        case IDM_RDP:
+            g_manual = (wp & 0xfff0) == IDM_AUTO ? 0 : (wp & 0xfff0) == IDM_FAST ? 1 : 2;
+            logf_("window menu: %s\n", g_manual == 0 ? "automatic" : g_manual == 1 ? "fast view" : "RDP");
+            mode_tick();
+            update_title();
+            return 0;
+        }
+        break;
+    case WM_APP_TOGGLE:
+        g_manual = g_mode == 1 ? 2 : 1;
+        logf_("Ctrl+Alt+F: %s\n", g_manual == 1 ? "fast view" : "RDP");
+        mode_tick();
+        update_title();
+        return 0;
+    case WM_APP_RELEASE:
+        g_rel_released = 1;
+        rel_leave("Ctrl+Alt");
+        return 0;
+    case WM_APP_PTRMODE:
+        if ((int)wp != g_guest_rel)
+            logf_("guest pointer: %s (%s%s)\n", wp ? "hidden/clipped, relative mouse" : "shown, absolute mouse",
+                  (lp & 1) ? "hidden over a full-screen window " : "", (lp & 2) ? "clipped" : "");
+        g_guest_rel = (int)wp;
+        if (!wp)
+            g_rel_released = 0;
+        rel_update();
+        return 0;
+    case WM_APP_PRESENT:
+        if (dx.ok)
+            d3d_present();
+        else
+            InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_INPUT: {
+        if (!g_rel)
+            break;
+        RAWINPUT ri;
+        UINT sz = sizeof ri;
+        if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
+            (ri.data.mouse.lLastX || ri.data.mouse.lLastY)) {
+            struct fv_mouse m = {ri.data.mouse.lLastX, ri.data.mouse.lLastY, g_buttons, 0};
+            send_msg(FV_MOUSEREL, &m, sizeof m);
+        }
+        break; /* DefWindowProc cleans up */
+    }
     case WM_APP_HELLO: {
-        /* first size: the guest's, at most 90% of the work area */
+        /* first size: the guest's, at most 90% of the work area; in the one
+         * window only once (it shows RDP too, which has its own size) */
+        static int sized;
+        if (g_rdp_pipe && sized++)
+            return 0;
         RECT work, wr;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
         int cw = g_w, ch = g_h, maxw = (work.right - work.left) * 9 / 10,
@@ -736,12 +1081,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && g_rel) {
+            SetCursor(NULL);
+            return TRUE;
+        }
         if (LOWORD(lp) == HTCLIENT) {
             SetCursor(g_cursor ? g_cursor : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
             return TRUE;
         }
         break;
     case WM_MOUSEMOVE:
+        if (g_rel) /* raw input carries the moves */
+            return 0;
         to_guest(lp, &x, &y);
         send_mouse(x, y, 0);
         return 0;
@@ -757,13 +1108,27 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             SetCapture(h);
         else
             ReleaseCapture();
-        to_guest(lp, &x, &y);
-        send_mouse(x, y, 0);
+        if (g_rel) { /* buttons in order with the relative moves */
+            struct fv_mouse m = {0, 0, g_buttons, 0};
+            send_msg(FV_MOUSEREL, &m, sizeof m);
+        } else {
+            to_guest(lp, &x, &y);
+            send_mouse(x, y, 0);
+        }
+        if (g_rel_released && g_guest_rel && msg == WM_LBUTTONDOWN) { /* a click takes the mouse again */
+            g_rel_released = 0;
+            rel_update();
+        }
         if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)
             send_mark();
         return 0;
     case WM_MOUSEWHEEL:
-        send_mouse(g_last_x, g_last_y, GET_WHEEL_DELTA_WPARAM(wp));
+        if (g_rel) {
+            struct fv_mouse m = {0, 0, g_buttons, GET_WHEEL_DELTA_WPARAM(wp)};
+            send_msg(FV_MOUSEREL, &m, sizeof m);
+        } else {
+            send_mouse(g_last_x, g_last_y, GET_WHEEL_DELTA_WPARAM(wp));
+        }
         return 0;
     case WM_KEYDOWN:
     case WM_KEYUP:
@@ -782,16 +1147,26 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             send_mark();
             return 0;
         }
+        if (wp == 3) {
+            mode_tick();
+            return 0;
+        }
         if (g_parent && WaitForSingleObject(g_parent, 0) == WAIT_OBJECT_0) {
             logf_("the VM's process ended\n");
             DestroyWindow(h);
             return 0;
         }
-        logf_("fast view: %u frames/s, %.1f MB/s, %.1f rects/frame, latency avg %.1f ms max %.1f ms%s, "
-              "round trip %.2f ms, %u paints/s, %u gaps\n",
-              st.frames, (double)st.bytes / 1048576.0, st.frames ? (double)st.rects / st.frames : 0.0,
-              st.lat_n ? st.lat_sum / st.lat_n / 1000.0 : 0.0, st.lat_max / 1000.0,
-              g_have_offset ? "" : " (clocks not aligned yet)", st.rtt / 1000.0, st.paints, st.gaps);
+        {
+            double ms = 1000.0 / g_host_freq, nf = st.frames ? st.frames : 1;
+            logf_("fast view%s: %u frames/s, %.1f MB/s, %.1f rects/frame, latency avg %.1f ms max %.1f ms%s, "
+                  "round trip %.2f ms, %u paints/s, %u gaps; per frame ms: %.2f receiving, %.2f into the buffer, "
+                  "%.2f presenting\n",
+                  g_mode == 0 ? " (RDP shown)" : "", st.frames, (double)st.bytes / 1048576.0,
+                  st.frames ? (double)st.rects / st.frames : 0.0, st.lat_n ? st.lat_sum / st.lat_n / 1000.0 : 0.0,
+                  st.lat_max / 1000.0, g_have_offset ? "" : " (clocks not aligned yet)", st.rtt / 1000.0, st.paints,
+                  st.gaps, (double)st.recv_t * ms / nf, (double)st.apply_t * ms / nf,
+                  st.paints ? (double)st.present_t * ms / st.paints : 0.0);
+        }
         if (mk.n)
             logf_("input -> picture (%u clicks/keys): replayed in the guest %.1f ms avg (%u); frame "
                   "arrived %.1f/%.1f/%.1f ms, presented %.1f/%.1f/%.1f ms (min/avg/max, %u/%u with a "
@@ -838,6 +1213,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                 g_automark = 0;
         } else if (!wcscmp(argv[i], L"--present") && i + 1 < argc) {
             g_use_d3d = wcscmp(argv[++i], L"gdi") != 0;
+        } else if (!wcscmp(argv[i], L"--rdp-pipe") && i + 1 < argc) {
+            g_rdp_pipe = argv[++i];
+            if (wcsncmp(g_rdp_pipe, L"\\\\.\\pipe\\", 9))
+                g_rdp_pipe = NULL;
+        } else if (!wcscmp(argv[i], L"--rdp-res") && i + 1 < argc) {
+            int rw = 0, rh = 0;
+            g_rdp_res = argv[++i];
+            if (swscanf(g_rdp_res, L"%dx%d", &rw, &rh) != 2 || rw < 320 || rh < 200 || rw > 7680 || rh > 4320)
+                g_rdp_res = L"1600x900";
         } else if (!wcscmp(argv[i], L"--tcp") && i + 1 < argc) {
             ra.tcp = _wtoi(argv[++i]);
         }
@@ -845,12 +1229,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (!have_vm && !ra.tcp) {
         MessageBoxW(NULL,
                     L"usage: gpup_hcs_fastview --vmid GUID [--name TEXT] [--parent PID]\n"
-                    L"           [--measure FILE] [--tcp PORT] [--present d3d|gdi] [--automark MS]",
+                    L"           [--measure FILE] [--tcp PORT] [--present d3d|gdi] [--automark MS]\n"
+                    L"           [--rdp-pipe \\\\.\\pipe\\NAME.BasicSession --rdp-res WxH]",
                     L"VirtualSlop fast view", MB_ICONINFORMATION);
         return 1;
     }
     if (measure)
         g_log = _wfopen(measure, L"w");
+    g_name = name;
+    g_measure = measure;
+    InitializeCriticalSection(&g_dx_lock);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
@@ -873,13 +1261,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     RegisterClassExW(&wc);
     RECT wr = {0, 0, 1600 * 2 / 3, 900 * 2 / 3};
     AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
-    g_wnd = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+    g_wnd = CreateWindowExW(0, wc.lpszClassName, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
                             CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top, NULL, NULL, inst,
                             NULL);
     if (!g_wnd)
         return 2;
+    {
+        HMENU sm = GetSystemMenu(g_wnd, FALSE);
+        AppendMenuW(sm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(sm, MF_STRING, IDM_AUTO, L"Automatic: fast view when it is up, else RDP");
+        AppendMenuW(sm, MF_STRING, IDM_FAST, L"Fast view\tCtrl+Alt+F");
+        AppendMenuW(sm, MF_STRING, IDM_RDP, L"RDP\tCtrl+Alt+F");
+        RAWINPUTDEVICE rid = {0x01, 0x02, 0, g_wnd}; /* the mouse, for relative moves */
+        RegisterRawInputDevices(&rid, 1, sizeof rid);
+        g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, kb_hook, inst, 0);
+    }
     ShowWindow(g_wnd, show);
     SetTimer(g_wnd, 1, 1000, NULL);
+    SetTimer(g_wnd, 3, 250, NULL);
+    mode_tick();
     if (g_automark)
         SetTimer(g_wnd, 2, (UINT)g_automark, NULL);
     CreateThread(NULL, 0, rx_thread, &ra, 0, NULL);
