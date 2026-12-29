@@ -3819,6 +3819,14 @@ with scancodes), Enter on "Enroll MOK", "Continue", "Yes", the password,
 "Reboot", with pauses, and checks between steps that the picture changed
 (MokManager's blue screen; ideally recognised from the view's frames).
 
+Mouse: the Ubuntu runs use the same live window (gpup_hcs_view) as the
+Windows runs; the pointer only becomes active in the guest after a click
+in the window. The fix for focus on hover is being made in gpup_hcs_view
+for the Windows runs (hcs-w18, another branch) and applies here too. To
+check afterwards on Linux: hid_hyperv's absolute pointer (the synthetic
+mouse; `libinput list-devices` in the guest) and whether GNOME draws its
+cursor before the first click.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
