@@ -2623,20 +2623,23 @@ static int32_t whp_gpup_device(void)
     vlog(LOG_NOTE, "gpup: host: D3DKMTCreateDevice for the guest's objects: NTSTATUS 0x%08lX", (unsigned long)st);
     return (int32_t)st;
 }
-static int32_t whp_gpup_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint32_t *host)
+static int32_t whp_gpup_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint64_t initial, uint32_t affinity,
+                                    uint32_t *host, uint64_t *cpu_va, uint64_t *gpu_va)
 {
     if (!host_device) {
         int32_t sd = whp_gpup_device();
         if (sd < 0) return sd;
         host_device = kmt_dev;
     }
-    if (!kmt_csync || type != 3) return (int32_t)0xC00000BBu;
+    if (!kmt_csync || (type != 3 && type != 5)) return (int32_t)0xC00000BBu;
     KmtCreateSync2 c;
     int32_t st;
     memset(&c, 0, sizeof c);
     c.hDevice = host_device; c.type = type; c.flags = flags;
+    c.u[0] = initial;   /* a fence's or a monitored fence's initial value */
+    if (type == 5) c.u[3] = affinity;   /* MonitoredFence: +0 initial, +8 CPU VA, +16 GPU VA (out), +24 engine affinity */
     st = (int32_t)kmt_csync(&c);
-    if (st >= 0) *host = c.hSync;
+    if (st >= 0) { *host = c.hSync; *cpu_va = type == 5 ? c.u[1] : 0; *gpu_va = type == 5 ? c.u[2] : 0; }
     return st;
 }
 static void whp_gpup_sync_destroy(uint32_t host)
@@ -2663,6 +2666,48 @@ static void whp_gpup_device_destroy(uint32_t host)
     if (!kmt_ddev || !host) return;
     KmtDestroyDevice d = { host };
     kmt_ddev(&d);
+}
+/* D3DKMT_CREATEPAGINGQUEUE (x64, 32 bytes): +0 hDevice, +4 priority,
+ * +8 hPagingQueue, +12 hSyncObject, +16 the fence's CPU VA (out), +24
+ * the physical adapter. D3DDDI_DESTROYPAGINGQUEUE: the queue. */
+typedef struct { UINT hDevice; INT priority; UINT hPagingQueue, hSync; void *fence; UINT adapter, pad; } KmtCreatePq;
+_Static_assert(sizeof(KmtCreatePq) == 32, "D3DKMT_CREATEPAGINGQUEUE");
+typedef KmtStatus (APIENTRY *KmtCreatePqFn)(KmtCreatePq *);
+typedef KmtStatus (APIENTRY *KmtDestroyPqFn)(const UINT *);
+static KmtCreatePqFn kmt_cpq;
+static KmtDestroyPqFn kmt_dpq;
+static int32_t whp_gpup_pq_create(uint32_t dev, int32_t priority, uint32_t *pq, uint32_t *sync, uint64_t *cpu_va)
+{
+    if (!kmt_cpq || !dev) return (int32_t)0xC00000BBu;
+    KmtCreatePq c;
+    memset(&c, 0, sizeof c);
+    c.hDevice = dev; c.priority = priority;
+    KmtStatus st = kmt_cpq(&c);
+    if (st >= 0) { *pq = c.hPagingQueue; *sync = c.hSync; *cpu_va = (uint64_t)(uintptr_t)c.fence; }
+    return (int32_t)st;
+}
+static void whp_gpup_pq_destroy(uint32_t pq)
+{
+    if (!kmt_dpq || !pq) return;
+    UINT h = pq;
+    kmt_dpq(&h);
+}
+/* dev_gpupv.c's IoSpace pages: a host page mapped read-only into the
+ * partition (not kept for a new partition: the guest's objects go with
+ * a reset) */
+static int whp_gpup_iospace_map(uint64_t gpa, uint64_t host_va, uint32_t size)
+{
+    EnterCriticalSection(&hv_map_lock);
+    HRESULT hr = g_part ? WHvMapGpaRange(g_part, (void *)(uintptr_t)host_va, gpa, size, WHvMapGpaRangeFlagRead) : E_FAIL;
+    LeaveCriticalSection(&hv_map_lock);
+    vlog(LOG_NOTE, "gpup: host: IoSpace page 0x%llX mapped read-only: HRESULT 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    return SUCCEEDED(hr) ? 0 : -1;
+}
+static void whp_gpup_iospace_unmap(uint64_t gpa, uint32_t size)
+{
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) WHvUnmapGpaRange(g_part, gpa, size);
+    LeaveCriticalSection(&hv_map_lock);
 }
 /* D3DKMT_CREATECONTEXTVIRTUAL (x64, 40 bytes): +0 hDevice, +4 node, +8
  * engine affinity, +12 flags, +16 private data pointer, +24 its size,
@@ -2734,6 +2779,8 @@ static void whp_gpup_host(void)
     kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
     kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
     kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
+    kmt_cpq = g ? (KmtCreatePqFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreatePagingQueue") : NULL;
+    kmt_dpq = g ? (KmtDestroyPqFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyPagingQueue") : NULL;
     kmt_cctx = g ? (KmtCreateCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateContextVirtual") : NULL;
     kmt_dctx = g ? (KmtDestroyCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyContext") : NULL;
     kmt_qstats = g ? (KmtQueryStatsFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryStatistics") : NULL;
@@ -2885,6 +2932,8 @@ static void whp_gpup_host(void)
         best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
         best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
         best.context_create = whp_gpup_context_create; best.context_destroy = whp_gpup_context_destroy;
+        best.pq_create = whp_gpup_pq_create; best.pq_destroy = whp_gpup_pq_destroy;
+        best.iospace_map = whp_gpup_iospace_map; best.iospace_unmap = whp_gpup_iospace_unmap;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

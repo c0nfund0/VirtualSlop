@@ -1274,6 +1274,103 @@ up to 64 KB, the guest's input copied, the size it asked) is forwarded
 to the host driver only with UMDPRIVATE=on (off by default: guest
 bytes into the host's kernel driver, the owner's decision).
 
+### The IoSpace page mapper; paging queues; monitored fences
+
+Not run on Windows yet. The guest sets a window of guest-physical
+addresses aside for the host (SETIOSPACEREGION, global 1010; test40 on:
+0x4040000000, 8 GB) - now taken whether the log is on or not, only
+from the global channel, used only if it is page aligned, above the
+guest's RAM and inside 46 address bits, and not changed while pages
+are mapped. Host pages the guest must read are mapped there read-only
+(WHvMapGpaRange, read flag only: the guest's writes exit to the bus),
+one 4 KB slot each, a host page once however many objects share it,
+at most 1024 slots; an object's page is unmapped before its host
+object is destroyed, and all of them at CLOSEADAPTER, ADAPTERSTOP, the
+vGPU channel's close, a new attach. The KVM build has no host side:
+the objects that need a page are refused there. IOSPACE=off.
+
+- CREATEPAGINGQUEUE (9): the guest's D3DKMT_CREATEPAGINGQUEUE (32
+  bytes: +0 device, +4 priority, +24 physical adapter); the return 24
+  bytes (+0 queue, +4 its sync object - the guest's sender fails on
+  0 -, +8 the fence page in the IoSpace, +16 the offset in it). A host
+  D3DKMTCreatePagingQueue on the device's host device (priority -1..1,
+  adapter 0), its fence page mapped; the sync object goes with the
+  queue (DESTROYSYNCOBJECT ignores it). DESTROYPAGINGQUEUE (10).
+  PAGINGQUEUE=off.
+- CREATESYNCOBJECT type 5 (monitored fence, on a device of the same
+  process with a host device): a host monitored fence (initial value,
+  engine affinity), its value page mapped; the return's +8 the host's
+  GPU VA, +16 the page, +24 the offset. MONFENCE=off.
+
+A Linux guest's dxgkrnl maps the storage address as a page and uses
+it at offset 0; a Windows guest gets the offset. The host's fence page
+holds only this vslop's fences (one guest per vslop process).
+
+### Design: allocations, residency, locks, submission, GPU signals
+
+Where guest memory meets the host GPU, and the order to build it.
+Facts: dxgvmbus.h (Linux, GPL, facts only), the D3DKMT interfaces
+(d3dkmthk.h), the guest's dxgkrnl (public symbols, facts only).
+
+Memory. A guest allocation is either video memory (the host GPU's;
+the guest reaches its bytes only through LOCK2) or system memory the
+guest owns (its pages). The user-mode route for the second: vslop's
+guest RAM is plain memory in vslop's address space (the WHP mapping's
+host side), so a host allocation can wrap guest pages directly -
+D3DKMTCreateAllocation2 with a standard allocation of type
+EXISTINGHEAP (D3DKMT_CREATESTANDARDALLOCATION: a page-aligned pointer
+and size, no driver private data) or D3DDDI_ALLOCATIONINFO2.pSystemMem.
+dxgkrnl locks the pages for the GPU; vslop takes them from
+gpa_ram_span() after checking the guest's page list (guest RAM only,
+never device memory or the IoSpace), and the guest's RAM layout never
+moves while the VM runs. The GPU then reads and writes exactly those
+pages. Video memory allocations need the guest UMD's driver private
+data (the same class as UMDRIVERPRIVATE: guest bytes into the host
+driver), behind their own switch.
+
+GPU virtual addresses. MAPGPUVIRTUALADDRESS, RESERVE, UPDATE, FREE and
+MAKERESIDENT/EVICT go to the host's D3DKMT on the host paging queue;
+their paging fence values come back through the queue's fence page
+(mapped above). The host GPU VA space is per host process and adapter:
+every guest process's objects share vslop's. So one guest process
+could reach another's GPU memory by address, and the guest's GPU
+commands could reach anything vslop itself has on that GPU. The fix is
+a helper process per guest process (or at least one per VM that keeps
+nothing else on the GPU): an owner decision before submission.
+
+LOCK2/UNLOCK2: the host's CPU VA of the allocation mapped into the
+IoSpace (the same mapper, ranges of pages, a larger budget; read-write
+here, unlike the fence pages), unmapped at UNLOCK2 and before the
+allocation goes.
+
+Submission. SUBMITCOMMAND / SUBMITCOMMANDTOHWQUEUE: the command buffer
+is a GPU VA in that shared space plus the UMD's private data: guest
+bytes and guest GPU commands to the host driver and GPU. A guest hang
+is a host TDR (the host desktop blinks; GPU-P has the same). Behind
+SUBMIT=on, off by default.
+
+Signals and waits. SIGNALSYNCOBJECT from a context (GPU signal) and
+WAITFORSYNCOBJECTFROMGPU: the host's D3DKMT with the translated
+handles. WAITFORSYNCOBJECTFROMCPU: a host wait with an event on a
+waiter thread (the VMBus path must not block), the completion sent
+when it fires, a timeout and a cap on outstanding waits per process.
+Monitored fences signalled by the GPU show in the guest at once
+through their mapped page.
+
+Security. Every guest handle goes through the object table (never a
+guest number as a host handle); limits per process on objects, bytes
+of allocations, locked pages, outstanding waits; guest private data
+(UMDRIVERPRIVATE, allocation and submit private data, ESCAPE) reaches
+the host's kernel driver only behind switches the owner turns on - a
+malformed blob can bugcheck the host. ESCAPE stays refused.
+
+Order: (1) the helper-process decision; (2) system-memory allocations
+over guest pages (EXISTINGHEAP), DESTROYALLOCATION; (3) GPU VA map,
+reserve, free, MAKERESIDENT/EVICT on the paging queue; (4) CPU waits
+and signals with the waiter thread; (5) LOCK2 with page ranges; (6)
+SUBMITCOMMAND behind SUBMIT; (7) video memory allocations with private
+data behind ALLOCPRIVATE; (8) OPENRESOURCE and shared objects.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

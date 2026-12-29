@@ -60,7 +60,11 @@ typedef struct {
      * (D3DDDI_SYNCHRONIZATIONOBJECT_TYPE 3, the flags taken) into *host,
      * returns the NTSTATUS; its destruction; everything dropped (the
      * device too). The guest never sees a host handle. */
-    int32_t (*sync_create)(uint32_t host_device, uint32_t type, uint32_t flags, uint32_t *host);   /* host_device 0: the shared one */
+    /* a host sync object: type 3 (fence) or 5 (monitored fence: initial
+     * value and engine affinity in, its CPU VA in vslop's address space
+     * and GPU VA out); host_device 0: the shared one */
+    int32_t (*sync_create)(uint32_t host_device, uint32_t type, uint32_t flags, uint64_t initial, uint32_t affinity,
+                           uint32_t *host, uint64_t *cpu_va, uint64_t *gpu_va);
     void (*sync_destroy)(uint32_t host);
     void (*objects_reset)(void);
     /* a host device for a guest device (D3DKMT_CREATEDEVICEFLAGS bits 0..2
@@ -75,6 +79,15 @@ typedef struct {
     int32_t (*context_create)(uint32_t dev, uint32_t node, uint32_t affinity, uint32_t flags, uint32_t hint,
                               uint8_t *priv, uint32_t priv_len, uint32_t *host);
     void (*context_destroy)(uint32_t host);
+    /* a host paging queue on host device dev (priority -1..1): its handle,
+     * its sync object's and its fence page's CPU VA; its destruction */
+    int32_t (*pq_create)(uint32_t dev, int32_t priority, uint32_t *pq, uint32_t *sync, uint64_t *cpu_va);
+    void (*pq_destroy)(uint32_t pq);
+    /* the IoSpace pages: host memory at host_va (page aligned, size bytes)
+     * mapped read-only at guest-physical gpa; 0: done. Unmapped before
+     * the host object behind it goes. */
+    int (*iospace_map)(uint64_t gpa, uint64_t host_va, uint32_t size);
+    void (*iospace_unmap)(uint64_t gpa, uint32_t size);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
     uint16_t desc[80];
     uint16_t inst[260];

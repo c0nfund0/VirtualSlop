@@ -952,12 +952,34 @@ static unsigned fs_live, fs_resets;
 static uint32_t fs_flags;
 static uint32_t fs_dev;
 static unsigned fd_live;
-static int32_t fake_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint32_t *host)
+static uint64_t fs_initial;
+static uint32_t fs_aff;
+static uint64_t fs_cva = 0x7000123u;
+static int32_t fake_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint64_t initial, uint32_t affinity,
+                                uint32_t *host, uint64_t *cpu_va, uint64_t *gpu_va)
 {
-    if (type != 3) return (int32_t)0xC000000Du;
-    fs_dev = host_device; fs_flags = flags; fs_live++; *host = 0x777;
+    if (type != 3 && type != 5) return (int32_t)0xC000000Du;
+    fs_dev = host_device; fs_flags = flags; fs_initial = initial; fs_aff = affinity; fs_live++; *host = 0x777;
+    *cpu_va = type == 5 ? fs_cva : 0; *gpu_va = type == 5 ? 0xABC000u : 0;
     return 0;
 }
+static unsigned fp_live, fi_live, fi_maps;
+static uint64_t fi_gpa, fi_host;
+static int fi_fail;
+static int32_t fake_pq_create(uint32_t dev, int32_t priority, uint32_t *pq, uint32_t *sync, uint64_t *cpu_va)
+{
+    (void)dev; (void)priority;
+    fp_live++; *pq = 0xAAA; *sync = 0xBBB; *cpu_va = 0x7000008u;
+    return 0;
+}
+static void fake_pq_destroy(uint32_t pq) { if (pq == 0xAAA && fp_live) fp_live--; }
+static int fake_iospace_map(uint64_t gpa, uint64_t host_va, uint32_t size)
+{
+    if (fi_fail || size != 4096 || (host_va & 0xFFF)) return -1;
+    fi_live++; fi_maps++; fi_gpa = gpa; fi_host = host_va;
+    return 0;
+}
+static void fake_iospace_unmap(uint64_t gpa, uint32_t size) { (void)gpa; (void)size; if (fi_live) fi_live--; }
 static void fake_sync_destroy(uint32_t host) { if (host == 0x777 && fs_live) fs_live--; }
 static void fake_objects_reset(void) { fs_resets++; }
 static uint32_t fd_flags;
@@ -1145,6 +1167,7 @@ static void test_vgpu(void)
         h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
         h.device_create = fake_device_create; h.device_destroy = fake_device_destroy; h.stats = fake_stats;
         h.context_create = fake_context_create; h.context_destroy = fake_context_destroy;
+        h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
@@ -1270,7 +1293,7 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x81, r, sizeof r, &rl) && rl == 32 && le32(r) == 0x40400040u && fs_live == 2, "a second: the next handle");
             p32(so + 8, 5);
             n = dxg_vgpu(b, 8, so, sizeof so);
-            CHECK(vg_call(b, n, 0x82, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "a monitored fence: refused (8 bytes, the guest fails it)");
+            CHECK(vg_call(b, n, 0x82, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "a monitored fence without a device: refused (8 bytes, the guest fails it)");
             p32(so + 8, 3); p32(so + 12, 0x100);
             n = dxg_vgpu(b, 8, so, sizeof so);
             CHECK(vg_call(b, n, 0x83, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "flags past bit 7: refused");
@@ -1331,12 +1354,48 @@ static void test_vgpu(void)
             p32(cx + 24, 0);
             n = dxg_vgpu(b, 6, cx, 32);
             CHECK(vg_call(b, n, 0x9A, r, sizeof r, &rl) && le32(r + 24) != 0 && fc_live == 1, "another context, left for CLOSEADAPTER");
+            /* CREATEPAGINGQUEUE (9): a host queue, its fence page in the IoSpace window (test_traffic's: 0x4000000000) */
+            char cm[256];
+            uint8_t pq[32];
+            memset(pq, 0, sizeof pq);
+            p32(pq, dv);
+            n = dxg_vgpu(b, 9, pq, 32);
+            CHECK(vg_call(b, n, 0xA2, r, sizeof r, &rl) && rl == 24 && le32(r) != 0 && le32(r + 4) != 0 && le32(r + 8) == 0 && le32(r + 12) == 0x40 &&
+                  le32(r + 16) == 8 && fp_live == 1 && fi_live == 1 && fi_gpa == 0x4000000000ull && fi_host == 0x7000000u,
+                  "CREATEPAGINGQUEUE: queue, sync object, its fence page at the window's first slot, offset 8");
+            uint32_t pqh = le32(r);
+            /* a monitored fence: its page is the queue's (mapped once) */
+            uint8_t mf[100];
+            memset(mf, 0, sizeof mf);
+            p32(mf, dv); p32(mf + 8, 5); p32(mf + 16, 9); p32(mf + 40, 1);
+            n = dxg_vgpu(b, 8, mf, sizeof mf);
+            CHECK(vg_call(b, n, 0xA3, r, sizeof r, &rl) && rl == 32 && le32(r) != 0 && le32(r + 8) == 0xABC000u && le32(r + 16) == 0 &&
+                  le32(r + 20) == 0x40 && le32(r + 24) == 0x123 && fi_maps == 1 && fi_live == 1 && fs_initial == 9 && fs_aff == 1,
+                  "CREATESYNCOBJECT monitored fence: the host's GPU VA, the same IoSpace page (mapped once), offset 0x123");
+            uint8_t dpq[4];
+            p32(dpq, pqh);
+            n = dxg_vgpu(b, 10, dpq, 4);
+            CHECK(vg_call(b, n, 0xA4, r, sizeof r, &rl) && le32(r) == 0 && fp_live == 0 && fi_live == 1, "DESTROYPAGINGQUEUE: the host queue goes, the page stays for the fence");
+            p32(pq + 4, 5);
+            n = dxg_vgpu(b, 9, pq, 32);
+            CHECK(vg_call(b, n, 0xA5, r, sizeof r, &rl) && rl == 24 && le32(r + 4) == 0 && fp_live == 0, "CREATEPAGINGQUEUE priority 5: refused");
+            p32(pq + 4, 0);
+            gpupv_ctl_set("IOSPACE", "off", cm, sizeof cm);
+            n = dxg_vgpu(b, 9, pq, 32);
+            CHECK(vg_call(b, n, 0xA6, r, sizeof r, &rl) && rl == 24 && le32(r + 4) == 0 && fp_live == 0 && fi_live == 1,
+                  "IOSPACE=off: CREATEPAGINGQUEUE refused, the host queue undone");
+            gpupv_ctl_set("IOSPACE", "", cm, sizeof cm);
+            fi_fail = 1; fs_cva = 0x7100010u;
+            n = dxg_vgpu(b, 8, mf, sizeof mf);
+            unsigned fsl = fs_live;
+            CHECK(vg_call(b, n, 0xA7, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000009Au && fs_live == fsl,
+                  "a monitored fence whose page does not map: refused, the host fence undone");
+            fi_fail = 0; fs_cva = 0x7000123u;
             /* CDD's devices: refused unless CDD=on */
             uint8_t cdv[8] = { 0, 0, 0, 0, 1, 0, 0, 0 };
             unsigned fdl = fd_live;
             n = dxg_vgpu(b, 0, cdv, 8);
             CHECK(vg_call(b, n, 0x9D, r, sizeof r, &rl) && rl == 8 && le32(r) == 0 && fd_live == fdl, "CREATEDEVICE for CDD: refused by default");
-            char cm[256];
             gpupv_ctl_set("CDD", "on", cm, sizeof cm);
             n = dxg_vgpu(b, 0, cdv, 8);
             CHECK(vg_call(b, n, 0x9E, r, sizeof r, &rl) && rl == 8 && le32(r) != 0 && fd_live == fdl + 1, "CREATEDEVICE for CDD with CDD=on: taken");
@@ -1385,7 +1444,7 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x94, r, sizeof r, &rl) && le32(r) == 0, "FLUSHADAPTER: success");
             unsigned rs = fs_resets;
             n = dxg_vgpu(b, 15, NULL, 0);
-            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fs_resets == rs + 1,
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fs_resets == rs + 1,
                   "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */
