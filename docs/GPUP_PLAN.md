@@ -3743,6 +3743,14 @@ Run 18:
     view reports a new picture (OnRemoteDesktopSizeChange, or its
     PrintWindow picture changed, not near black, steady 150 ms), 2.5 s at
     most.
+- Owner on run 20: "mouse is hidden under host mouse" (two pointers): the
+  run-20 test HardwareCursor=false made Windows draw the pointer into the
+  virtual monitor's picture (duplication and GDI), under the host cursor
+  that already takes the guest's shape (FV_SHAPE since run 15). Run 21 has
+  the hardware cursor on again, so the picture has no pointer. Run 22
+  (prepared): when the guest hides its pointer (typing, games) the fast
+  view hides the host cursor too. Ctrl+Alt+Del from the host menu works
+  (the host keeps Ctrl+Alt+Del itself); the host key and menus work.
 
 ## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
 Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed

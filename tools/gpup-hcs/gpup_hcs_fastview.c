@@ -125,6 +125,10 @@ static ULONGLONG g_pend_ms;                 /* run 16: a switch waiting for its 
 static volatile ULONGLONG g_fast_req_ms, g_hello_ms, g_rdp_fresh_ms;
 static volatile LONG g_frames_since_hello;
 static int g_mouse_focus;
+/* run 22: the guest hid its pointer (FV_POINTER visible 0): no host cursor
+ * over the fast view either (typing, games), one pointer on screen */
+static volatile LONG g_ptr_hidden = -1;
+#define WM_APP_PTRVIS (WM_APP + 33)
 #define WM_APP_RDPFRESH (WM_APP + 31) /* from gpup_hcs_view: RDP has a new picture (wParam 1 size, 2 pixels) */
 #define WM_APP_WATCH (WM_APP + 32)    /* to gpup_hcs_view: watch your picture for a change */
 static int g_ever_fast;                     /* run 16: the fast view was shown once */
@@ -741,7 +745,16 @@ static DWORD WINAPI rx_thread(void *arg)
                 logf_("guest: %s\n", line);
                 break;
             }
-            default: /* FV_POINTER and unknown: the cursor shows the shape */
+            case FV_POINTER:
+                if (h.len == sizeof(struct fv_pointer)) {
+                    struct fv_pointer pp;
+                    memcpy(&pp, buf, sizeof pp);
+                    LONG hid = pp.visible ? 0 : 1;
+                    if (InterlockedExchange(&g_ptr_hidden, hid) != hid)
+                        PostMessageW(g_wnd, WM_APP_PTRVIS, 0, 0);
+                }
+                break;
+            default: /* unknown */
                 break;
             }
             if (!ok) {
@@ -1399,8 +1412,19 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             DestroyIcon(old);
         return 0;
     }
+    case WM_APP_PTRVIS: {
+        POINT pt;
+        RECT r;
+        GetCursorPos(&pt);
+        ScreenToClient(h, &pt);
+        GetClientRect(h, &r);
+        logf_("guest pointer %s\n", g_ptr_hidden == 1 ? "hidden" : "shown");
+        if (g_mode == 1 && !g_rel && PtInRect(&r, pt))
+            SetCursor(g_ptr_hidden == 1 ? NULL : g_cursor ? g_cursor : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+        return 0;
+    }
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT && g_rel) {
+        if (LOWORD(lp) == HTCLIENT && (g_rel || (g_mode == 1 && g_ptr_hidden == 1))) {
             SetCursor(NULL);
             return TRUE;
         }
