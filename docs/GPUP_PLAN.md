@@ -1,6 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # GPU-PV phase 1: a VMBus host and a GPU-PV device that logs
 
+**Status 2026-12-29: the WHP GPU-P path is closed.** In test83,
+NVIDIA's DdiValidateSubmitCommand refused every submission from vslop's
+process (see "test83" below). 3D goes through option C: HCS, on branch
+`research/gpup-hcs`. In hcs-7, CUDA worked in our own HCS VM. The WHP
+GPU-P code (dev_gpupv.c, route B, the test switches) stays, test-only
+and off by default.
+
 Written 2026-12-28. **Not yet run on Windows.** What has run is named
 in each section: the unit tests and the fuzz target on Linux.
 docs/GPUP_STUDY.md (branch `study/gpup`) is the study this plan follows.
