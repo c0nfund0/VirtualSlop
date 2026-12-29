@@ -9,10 +9,32 @@
 #  - Device Manager on the left half, d3dspin (D3D11 spinning cube, fps
 #    and adapter in its title) on the right half
 #  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
+#  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
+param([switch]$Updated)
 $d = 'C:\vslop-gpup'
 $hv = Join-Path $d 'hvshot.exe'
 & $hv probe 120
 if ($LASTEXITCODE -ne 0) { exit 0 }  # not in the HCS VM
+
+# Hands-off updates: the files the host serves (gpup_hcs_probe --in DIR)
+# replace those in C:\vslop-gpup before anything starts. A new copy of
+# this script is started in its place (once: -Updated).
+if (-not $Updated) {
+    $inc = Join-Path $d 'incoming'
+    Remove-Item $inc -Recurse -Force -ErrorAction SilentlyContinue
+    $got = & $hv fetch $inc
+    if ($LASTEXITCODE -eq 0) {
+        $old = Get-FileHash (Join-Path $d 'gpup-logon.ps1') -ErrorAction SilentlyContinue
+        Copy-Item -Force (Join-Path $inc '*') $d
+        $got | Out-File -Encoding ascii "$d\fetched.txt"
+        & $hv text "$d\fetched.txt"
+        $new = Get-FileHash (Join-Path $d 'gpup-logon.ps1') -ErrorAction SilentlyContinue
+        if ($new -and $old -and $new.Hash -ne $old.Hash) {
+            Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$d\gpup-logon.ps1", '-Updated'
+            exit 0
+        }
+    }
+}
 
 Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log" -WindowStyle Hidden
 

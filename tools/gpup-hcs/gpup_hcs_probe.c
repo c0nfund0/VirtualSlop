@@ -76,10 +76,12 @@
  *                      through --com-in; then asks the guest to shut down
  *                      (60 s), then terminates.
  * Windows mode options:
- *   --gpu list|mirror  list (default): only the GPU partition adapter whose
- *                      interface path contains --gpu-match (default
- *                      VEN_10DE, NVIDIA), AssignmentMode "List"; if that
- *                      fails, Mirror (every GPU). `service` lists the paths.
+ *   --gpu mirror|list  mirror (default): every GPU, as WSL does. list: only
+ *                      the GPU partition adapter whose interface path
+ *                      contains --gpu-match (default VEN_10DE, NVIDIA),
+ *                      AssignmentMode "List" (step 5 run 1: accepted, but
+ *                      the guest got no vGPU); Mirror if it is refused.
+ *                      `service` lists the paths.
  *   --gpu-match TEXT   see --gpu
  *   --secure-boot      Secure Boot with the Microsoft Windows template
  *   --cpus N           virtual processors (default 2)
@@ -89,6 +91,13 @@
  *                      to COM1 (Windows' SAC, if EMS is on), CR-terminated;
  *                      a line "!stop" ends the run instead. Opt-in remote
  *                      driving: whoever can write FILE can type into SAC.
+ *   --in DIR           files at the top of DIR (plain names, at most 32
+ *                      files, 32 MB each, 128 MB in all) are served to
+ *                      the guest's "hvshot fetch" (gpup-logon.ps1 updates
+ *                      C:\vslop-gpup from them at each boot)
+ * The VM has the Shutdown and Heartbeat integration services; when the
+ * guest's shutdown service does not answer, "hvshot shots" in the guest
+ * asks the host every 3 s and shuts Windows down when told to.
  *
  * Safety: the only host changes are the compute system itself (created
  * with ShouldTerminateOnLastHandleClosed, so it ends when this process
@@ -684,6 +693,7 @@ static DWORD WINAPI com_in_thread(void *arg)
  * to this VM's id; the VM's document allows SYSTEM and Administrators to
  * bind (Devices.HvSocket, as WSL's DefaultBindSecurityDescriptor). */
 #define HVSOCK_PORT 50123u
+#define SHOT_PORT 50124u
 #ifndef AF_HYPERV
 #define AF_HYPERV 34
 #endif
@@ -714,6 +724,23 @@ static SOCKET hv_listen_on(const GUID *vm, unsigned port)
     SOCKADDR_HV_ a;
     if (WSAStartup(MAKEWORD(2, 2), &wd))
         return INVALID_SOCKET;
+    /* VSLOP_HV_TCP=PORT (tests under Wine, which has no AF_HYPERV): a TCP
+     * listener on 127.0.0.1:PORT instead; hvshot.exe honours the same. */
+    const char *tcp = getenv("VSLOP_HV_TCP");
+    if (tcp && port == SHOT_PORT) {
+        struct sockaddr_in in;
+        SOCKET t = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        memset(&in, 0, sizeof in);
+        in.sin_family = AF_INET;
+        in.sin_port = htons((u_short)atoi(tcp));
+        in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (t == INVALID_SOCKET || bind(t, (struct sockaddr *)&in, sizeof in) || listen(t, 4)) {
+            say("[hvsock] test TCP listener failed: %d\n", WSAGetLastError());
+            return INVALID_SOCKET;
+        }
+        say("[hvsock] TEST: TCP 127.0.0.1:%s instead of port %u\n", tcp, port);
+        return t;
+    }
     SOCKET s = socket(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW);
     if (s == INVALID_SOCKET) {
         say("[hvsock] socket failed: %d\n", WSAGetLastError());
@@ -744,7 +771,8 @@ static int hv_start(const GUID *vm)
  * little-endian). The host picks the file names; the guest's name is only
  * a label (letters, digits, '.', '-', '_' kept). Bounded: 5000 items,
  * 2 GB in all, 30 s without data ends a connection. */
-#define SHOT_PORT 50124u
+static volatile LONG guest_shutdown; /* tell hvshot to shut the guest down */
+static wchar_t *in_dir;
 #define SHOT_MAX_ITEM (32u << 20)
 static SOCKET shot_listen = INVALID_SOCKET;
 static wchar_t out_dir[MAX_PATH];
@@ -777,6 +805,112 @@ static int write_out(const wchar_t *name, const void *p, DWORD n)
     return ok;
 }
 
+static int send_all(SOCKET s, const void *p, int n)
+{
+    const char *c = p;
+    while (n > 0) {
+        int r = send(s, c, n, 0);
+        if (r <= 0)
+            return 0;
+        c += r;
+        n -= r;
+    }
+    return 1;
+}
+
+static void put32(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char)v;
+    p[1] = (unsigned char)(v >> 8);
+    p[2] = (unsigned char)(v >> 16);
+    p[3] = (unsigned char)(v >> 24);
+}
+
+static int send_entry(SOCKET c, const char *name, const void *data, unsigned n)
+{
+    unsigned char h[8];
+    unsigned nl = (unsigned)strlen(name);
+    put32(h, nl);
+    put32(h + 4, n);
+    return send_all(c, h, 8) && send_all(c, name, (int)nl) && (!n || send_all(c, data, (int)n));
+}
+
+static int plain_name(const char *n)
+{
+    size_t l = strlen(n);
+    if (!l || l > 64 || n[0] == '.')
+        return 0;
+    for (size_t i = 0; i < l; i++)
+        if (!((n[i] >= 'a' && n[i] <= 'z') || (n[i] >= 'A' && n[i] <= 'Z') ||
+              (n[i] >= '0' && n[i] <= '9') || n[i] == '.' || n[i] == '-' || n[i] == '_'))
+            return 0;
+    return 1;
+}
+
+/* A type 3 item asks for something: "cmd" (answer: "shutdown" or empty)
+ * or "files" (the files of --in). Answer: "VSR1", u32 count, then per
+ * entry u32 name length, u32 data length, name, data. */
+static void answer(SOCKET c, const char *what, char *buf)
+{
+    unsigned char h[8];
+    memcpy(h, "VSR1", 4);
+    if (!strcmp(what, "cmd")) {
+        const char *t = guest_shutdown ? "shutdown" : "";
+        put32(h + 4, 1);
+        if (send_all(c, h, 8))
+            send_entry(c, "cmd", t, (unsigned)strlen(t));
+        if (guest_shutdown)
+            say("[in] told the guest to shut down\n");
+        return;
+    }
+    char names[32][65];
+    unsigned sizes[32], n = 0;
+    unsigned long long total = 0;
+    if (!strcmp(what, "files") && in_dir) {
+        wchar_t pat[MAX_PATH + 4];
+        WIN32_FIND_DATAW fd;
+        _snwprintf(pat, MAX_PATH + 3, L"%ls\\*", in_dir);
+        pat[MAX_PATH + 3] = 0;
+        HANDLE fh = FindFirstFileW(pat, &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            do {
+                char n8[MAX_PATH * 3];
+                if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                    continue;
+                if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, n8, sizeof n8, NULL, NULL) ||
+                    !plain_name(n8) || fd.nFileSizeHigh || fd.nFileSizeLow > SHOT_MAX_ITEM ||
+                    total + fd.nFileSizeLow > (128u << 20))
+                    continue;
+                strcpy(names[n], n8);
+                sizes[n++] = fd.nFileSizeLow;
+                total += fd.nFileSizeLow;
+            } while (n < 32 && FindNextFileW(fh, &fd));
+            FindClose(fh);
+        }
+    }
+    unsigned sent = 0;
+    put32(h + 4, n);
+    if (!send_all(c, h, 8))
+        return;
+    for (unsigned i = 0; i < n; i++) {
+        wchar_t w[80], path[MAX_PATH * 2];
+        DWORD got = 0;
+        MultiByteToWideChar(CP_UTF8, 0, names[i], -1, w, 80);
+        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\%ls", in_dir, w);
+        path[MAX_PATH * 2 - 1] = 0;
+        HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        int ok = f != INVALID_HANDLE_VALUE && ReadFile(f, buf, sizes[i], &got, NULL) && got == sizes[i];
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+        if (!ok)
+            got = 0; /* sent as an empty file; the guest skips empty files */
+        if (!send_entry(c, names[i], buf, got))
+            break;
+        sent += got ? 1 : 0;
+    }
+    say("[in] served %u file(s) to the guest\n", sent);
+}
+
 static DWORD WINAPI shot_thread(void *arg)
 {
     (void)arg;
@@ -801,14 +935,20 @@ static DWORD WINAPI shot_thread(void *arg)
         unsigned type = h[4] | h[5] << 8 | h[6] << 16 | (unsigned)h[7] << 24;
         unsigned nl = h[8] | h[9] << 8 | h[10] << 16 | (unsigned)h[11] << 24;
         unsigned dl = h[12] | h[13] << 8 | h[14] << 16 | (unsigned)h[15] << 24;
-        if ((type != 1 && type != 2) || nl > 64 || dl > SHOT_MAX_ITEM ||
+        if ((type < 1 || type > 3) || nl > 64 || dl > SHOT_MAX_ITEM ||
             !recv_all(c, name, (int)nl) || (dl && !recv_all(c, data, (int)dl))) {
             say("[shot] bad item (type %u, name %u, data %u)\n", type, nl, dl);
             closesocket(c);
             continue;
         }
-        closesocket(c);
         name[nl] = 0;
+        if (type == 3) {
+            answer(c, name, data);
+            shutdown(c, SD_SEND);
+            closesocket(c);
+            continue;
+        }
+        closesocket(c);
         for (unsigned i = 0; i < nl; i++)
             if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') ||
                   (name[i] >= '0' && name[i] <= '9') || name[i] == '.' || name[i] == '-' ||
@@ -1125,7 +1265,7 @@ int main(int argc, char **argv)
     const char *mode, *append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200 loglevel=7 "
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
-    int win = 0, gpu_list = 1, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900;
+    int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
@@ -1219,6 +1359,8 @@ int main(int argc, char **argv)
                 usage();
         } else if (win && !strcmp(argv[i], "--out") && i + 1 < argc) {
             out_arg = argv[++i];
+        } else if (win && !strcmp(argv[i], "--in") && i + 1 < argc) {
+            in_dir = full_path(argv[++i]);
         } else if (win && !strcmp(argv[i], "--com-in") && i + 1 < argc) {
             com_in_path = full_path_any(argv[++i], 0);
         } else if (!strcmp(argv[i], "--schema") && i + 1 < argc) {
@@ -1343,7 +1485,10 @@ int main(int argc, char **argv)
         wb_add(&cfg, L",\"Gpu\":");
         wb_add(&cfg, GPU_MIRROR);
     }
-    wb_add(&cfg, L"},\"Devices\":{");
+    /* Windows: the integration services HcsShutDownComputeSystem needs
+     * (step 5 run 1 without them: 0x80070032, ERROR_NOT_SUPPORTED). */
+    wb_add(&cfg, win ? L"},\"Services\":{\"Shutdown\":{},\"Heartbeat\":{}},\"Devices\":{"
+                     : L"},\"Devices\":{");
     int first = 1;
     if (kernel) {
         wb_add(&cfg, L"\"ComPorts\":{\"0\":{\"NamedPipe\":");
@@ -1477,12 +1622,25 @@ int main(int argc, char **argv)
             if (doc)
                 LocalFree(doc);
         }
-        if (!exited && win && hcs.ShutDown) {
-            say("asking the guest to shut down (60 s) ...\n");
-            op = hcs.CreateOperation(NULL, NULL);
-            hcs_finish("HcsShutDownComputeSystem", op, hcs.ShutDown(sys, op, NULL));
+        if (!exited && win) {
+            HRESULT shr = E_NOTIMPL;
+            if (hcs.ShutDown) {
+                say("asking the guest to shut down ...\n");
+                op = hcs.CreateOperation(NULL, NULL);
+                shr = hcs_finish("HcsShutDownComputeSystem", op, hcs.ShutDown(sys, op, NULL));
+                if (FAILED(shr)) {
+                    op = hcs.CreateOperation(NULL, NULL);
+                    shr = hcs_finish("HcsShutDownComputeSystem(IntegrationService)", op,
+                                     hcs.ShutDown(sys, op, L"{\"Mechanism\":\"IntegrationService\","
+                                                           L"\"Type\":\"Shutdown\"}"));
+                }
+            }
+            /* hvshot in the guest asks every 3 s; it shuts Windows down too */
+            InterlockedExchange(&guest_shutdown, 1);
+            say("waiting up to 90 s for the guest to shut down%s ...\n",
+                FAILED(shr) ? " (through hvshot)" : "");
             PWSTR doc = NULL;
-            hr = hcs.WaitExit(sys, 60000, &doc);
+            hr = hcs.WaitExit(sys, 90000, &doc);
             report("HcsWaitForComputeSystemExit", hr, doc);
         }
         hr = S_OK;

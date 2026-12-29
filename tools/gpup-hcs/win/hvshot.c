@@ -17,8 +17,16 @@
  *                               sends in a row); each -watch FILE's new
  *                               bytes (at most 64 KB a time) go as text
  *   hvshot save FILE.png        one screenshot to a file (a local test)
+ *   hvshot fetch DIR            the files the host serves (the probe's
+ *                               --in folder) into DIR; prints their names
+ *                               and exits 0 if there were any, 3 if none
+ * "shots" also asks the host for a command every round; "shutdown" shuts
+ * Windows down (the host's fallback when the shutdown integration
+ * service does not answer).
  *
- * Item format (the host checks it): "VSH1", u32 type (1 text, 2 PNG), u32
+ * Item format (the host checks it): "VSH1", u32 type (1 text, 2 PNG,
+ * 3 request: name "cmd" or "files", no data; the host answers "VSR1", u32
+ * count, then per entry u32 name length, u32 data length, name, data), u32
  * name length (<= 64), u32 data length (<= 32 MB), name, data;
  * little-endian, one item per connection.
  *
@@ -76,6 +84,21 @@ static int send_all(SOCKET s, const void *p, int n)
 /* Connect with a 5 s limit. */
 static SOCKET hv_connect(void)
 {
+    /* VSLOP_HV_TCP=PORT: TCP to 127.0.0.1:PORT instead (tests under Wine) */
+    const char *tcp = getenv("VSLOP_HV_TCP");
+    if (tcp) {
+        struct sockaddr_in in;
+        SOCKET t = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        memset(&in, 0, sizeof in);
+        in.sin_family = AF_INET;
+        in.sin_port = htons((u_short)atoi(tcp));
+        in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (t != INVALID_SOCKET && connect(t, (struct sockaddr *)&in, sizeof in)) {
+            closesocket(t);
+            t = INVALID_SOCKET;
+        }
+        return t;
+    }
     SOCKET s = socket(AF_HYPERV_, SOCK_STREAM, HV_PROTOCOL_RAW_);
     if (s == INVALID_SOCKET)
         return s;
@@ -138,6 +161,115 @@ static int send_item(uint32_t type, const char *name, const void *data, uint32_t
     shutdown(s, SD_SEND);
     closesocket(s);
     return ok;
+}
+
+static int recv_all(SOCKET s, void *p, int n)
+{
+    char *c = p;
+    while (n > 0) {
+        int r = recv(s, c, n, 0);
+        if (r <= 0)
+            return 0;
+        c += r;
+        n -= r;
+    }
+    return 1;
+}
+
+static uint32_t rd32(const unsigned char *p)
+{
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static int plain_name(const char *n)
+{
+    size_t l = strlen(n);
+    if (!l || l > 64 || n[0] == '.')
+        return 0;
+    for (size_t i = 0; i < l; i++)
+        if (!((n[i] >= 'a' && n[i] <= 'z') || (n[i] >= 'A' && n[i] <= 'Z') ||
+              (n[i] >= '0' && n[i] <= '9') || n[i] == '.' || n[i] == '-' || n[i] == '_'))
+            return 0;
+    return 1;
+}
+
+/* Sends request `what`; for each answer entry calls fn(name, data, len).
+ * Returns the number of entries, -1 if the host did not answer. At most
+ * 32 entries, 32 MB each. */
+typedef void (*entry_fn)(const char *name, const unsigned char *data, uint32_t len, void *ctx);
+static int request(const char *what, entry_fn fn, void *ctx)
+{
+    unsigned char h[16];
+    SOCKET s = hv_connect();
+    if (s == INVALID_SOCKET)
+        return -1;
+    DWORD tmo = 30000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
+    memcpy(h, "VSH1", 4);
+    le32(h + 4, 3);
+    le32(h + 8, (uint32_t)strlen(what));
+    le32(h + 12, 0);
+    int n = -1;
+    if (!send_all(s, h, 16) || !send_all(s, what, (int)strlen(what)) || !recv_all(s, h, 8) ||
+        memcmp(h, "VSR1", 4) || rd32(h + 4) > 32)
+        goto out;
+    uint32_t count = rd32(h + 4);
+    for (n = 0; n < (int)count; n++) {
+        char name[65];
+        if (!recv_all(s, h, 8))
+            break;
+        uint32_t nl = rd32(h), dl = rd32(h + 4);
+        if (nl > 64 || dl > MAX_ITEM || !recv_all(s, name, (int)nl))
+            break;
+        name[nl] = 0;
+        unsigned char *d = malloc(dl + 1);
+        if (!d || (dl && !recv_all(s, d, (int)dl))) {
+            free(d);
+            break;
+        }
+        d[dl] = 0;
+        fn(name, d, dl, ctx);
+        free(d);
+    }
+out:
+    closesocket(s);
+    return n;
+}
+
+static void cmd_entry(const char *name, const unsigned char *data, uint32_t len, void *ctx)
+{
+    (void)name;
+    if (len == 8 && !memcmp(data, "shutdown", 8))
+        *(int *)ctx = 1;
+}
+
+static void file_entry(const char *name, const unsigned char *data, uint32_t len, void *ctx)
+{
+    const wchar_t *dir = ctx;
+    wchar_t w[80], path[MAX_PATH * 2];
+    DWORD put = 0;
+    if (!len || !plain_name(name) || !MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 80))
+        return;
+    _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\%ls", dir, w);
+    path[MAX_PATH * 2 - 1] = 0;
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    int ok = f != INVALID_HANDLE_VALUE && WriteFile(f, data, len, &put, NULL) && put == len;
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
+    printf("%s %s (%u bytes)\n", ok ? "fetched" : "FAILED", name, len);
+}
+
+static void shut_windows_down(void)
+{
+    wchar_t cmd[] = L"shutdown.exe /s /t 5 /f /d p:0:0";
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
 }
 
 /* The whole virtual screen as PNG bytes (malloc'd), or NULL. */
@@ -295,6 +427,12 @@ int wmain(int argc, wchar_t **argv)
         printf("hvshot: %s (%u bytes)\n", ok ? "saved" : "FAILED", n);
         return ok ? 0 : 1;
     }
+    if (!wcscmp(argv[1], L"fetch") && argc == 3) {
+        CreateDirectoryW(argv[2], NULL);
+        int n = request("files", file_entry, argv[2]);
+        printf("hvshot: fetch: %d file(s)\n", n);
+        return n > 0 ? 0 : n == 0 ? 3 : 1;
+    }
     if (!wcscmp(argv[1], L"shots") && argc >= 3) {
         int secs = _wtoi(argv[2]), count = 0, i = 3, nw = 0, fails = 0;
         wchar_t *watch[8];
@@ -327,12 +465,18 @@ int wmain(int argc, wchar_t **argv)
             fails = ok ? 0 : fails + 1;
             if (fails >= 10)
                 return 1; /* the host is gone */
+            int down = 0;
+            if (request("cmd", cmd_entry, &down) >= 0 && down) {
+                send_item(1, "hvshot", "hvshot: shutting Windows down\n", 30);
+                shut_windows_down();
+                return 0;
+            }
             Sleep((DWORD)secs * 1000u);
         }
         return 0;
     }
 usage:
     fprintf(stderr, "usage: hvshot probe SECONDS | text FILE [LABEL] | shots SECONDS [COUNT] "
-                    "[-watch FILE]... | save FILE.png\n");
+                    "[-watch FILE]... | save FILE.png | fetch DIR\n");
     return 2;
 }

@@ -2768,6 +2768,62 @@ Run order:
 3. Host, elevated: `hcs-w1.cmd <the VM's disk.vdi>` converts the disk and
    boots it for up to 15 minutes. Screenshots go to `hcs-w1-out\`.
 
+
+### 5.9 Runs 1-2 and run 3
+
+**Run 1** (`--gpu list`, only the RTX 3080's GPU partition interface path):
+
+- HCS accepted the Modify (hr 0), but the guest got no vGPU.
+  - Device Manager listed only phantom RTX 3080 entries left from earlier
+    installs.
+  - d3dspin saw only the Basic Render Driver.
+  - nvidia-smi could not communicate with the driver.
+- The document matches the schema ("In GPU-PV, string is GPU device
+  interface, and uint16 is 0xffff") and AppSandbox's and NanaBox's. Why
+  it fails is open.
+- **Mirror is now the default; List stays an option.**
+- `HcsShutDownComputeSystem` answered 0x80070032 (ERROR_NOT_SUPPORTED): the
+  VM had no Shutdown integration service. So `!stop` ended in a forced
+  terminate.
+
+**Run 2** (`--gpu mirror`, the coordinator's hcs-w2.cmd):
+
+- **Device Manager: "NVIDIA GeForce RTX 3080", working.**
+- The AMD iGPU is listed with CM_PROB_FAILED_POST_START. That is expected:
+  its driver package is not in the guest.
+- nvidia-smi in the guest works (610.88, WDDM).
+- d3dspin chose the RTX 3080 (feature level 11_1), but
+  `CreateSwapChainForHwnd` with flip discard failed with E_INVALIDARG.
+  The window lives on Hyper-V's synthetic display, and the vGPU is
+  render-only.
+
+**Changes for run 3:**
+
+- **d3dspin** (branch tools/d3d-spin, 9f8e8e5):
+  - The swap chain is made by the render adapter's own factory.
+  - It falls back flip discard → flip sequential → discard (blt) → GDI
+    (offscreen render, read-back, SetDIBitsToDevice). A failing Present
+    also falls to the next mode.
+  - `-present MODE` starts the chain at a given mode.
+- **The probe:**
+  - `VirtualMachine.Services {Shutdown, Heartbeat}`.
+  - HcsShutDownComputeSystem, retried with `{"Mechanism":
+    "IntegrationService","Type":"Shutdown"}`.
+  - A fallback: a type 3 "cmd" request that `hvshot shots` makes every
+    round, answered "shutdown" once the host wants the guest down. hvshot
+    then runs `shutdown /s /t 5 /f`.
+  - `--in DIR`: a type 3 "files" request serves DIR's plain-named files
+    (32 files, 32 MB each, 128 MB in all).
+  - Checked under Wine, with a TCP stand-in for the HvSocket
+    (`VSLOP_HV_TCP`, test only) and the stub computecore: fetch, shots,
+    and the shutdown command all worked.
+- **gpup-logon.ps1:** first `hvshot fetch`. The served files replace
+  C:\vslop-gpup's, and a changed gpup-logon.ps1 restarts itself once. New
+  guest programs then reach the VHD at the next boot without mounting it.
+- **hcs-vhd-put.ps1:** puts these files into the VHD once (Mount-DiskImage,
+  elevated), because the converted disk still has the old logon script.
+- **hcs-w3.cmd:** the one-time put, then Mirror with `--in hcs-w3-in`.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

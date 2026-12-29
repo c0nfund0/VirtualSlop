@@ -8,8 +8,8 @@ rem 1. converts the VDI to FOLDER\w11-gpup.vhd (default: the VDI's folder)
 rem    unless that file exists already; the VDI is only read (and the open
 rem    fails while vslop has it open)
 rem 2. lists the GPU partition adapters (hcs-w1-gpus.txt)
-rem 3. boots the VHD for up to 15 minutes with the RTX 3080 (List mode,
-rem    Mirror if that fails): log hcs-w1-run.txt, screenshots and reports in
+rem 3. boots the VHD for up to 15 minutes with the host GPUs (Mirror; the
+rem    RTX 3080 and the AMD iGPU): log hcs-w1-run.txt, screenshots, reports in
 rem    hcs-w1-out\, lines appended to hcs-w1-com.txt go to the guest's SAC
 rem    (COM1), a line "!stop" shuts the guest down and ends the run.
 setlocal
