@@ -135,6 +135,9 @@ typedef struct {
     /* page-aligned memory of vslop's for route B's copies, zeroed; freed */
     uint64_t (*bounce_alloc)(uint64_t size);
     void (*bounce_free)(uint64_t va, uint64_t size);
+    /* a host allocation's size as far as user mode can learn it (a lock's
+     * CPU mapping, page aligned); 0: not known */
+    uint64_t (*alloc_size)(uint32_t dev, uint32_t alloc);
     /* host allocations: D3DKMTCreateAllocation2 / D3DKMTDestroyAllocation2
      * (a list of allocations, or a resource and count 0: it and its
      * allocations) */

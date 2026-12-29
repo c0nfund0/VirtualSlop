@@ -867,17 +867,27 @@ static uint32_t create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, ui
     memset(r, 0, n);
     put32(r, fl);
     put32(r + 4, (fl & 1u) ? parent : res);
+    /* test73: the guest maps a LOCK2 with the size returned here (0: its
+     * lock fails, D3D11CreateDevice E_INVALIDARG). User mode learns it
+     * from a lock's mapping (ALLOCSIZE, on unless off); not lockable: 0. */
+    const char *asv = gpv_getenv("VSLOP_GPUP_ALLOCSIZE");
+    int want_size = !(asv && !strcmp(asv, "off")) && gpv_host.alloc_size;
+    uint64_t size0 = 0;
     if (shared) put32(r + 8, parent + GPV_OBJ_GLOBAL);   /* the global share OPENRESOURCE takes */
     for (uint32_t i = 0; i < cnt; i++) {
         uint8_t *e = r + CA_RET_HDR + CA_RET_EACH * i;
         put32(e, obj_handle((unsigned)slots[i]));
         put32(e + 4, ai[i].priv_len);
+        uint64_t sz = want_size ? gpv_host.alloc_size(q.device, ai[i].handle) : 0;
+        if (sz > (1ull << 40)) sz = 0;
+        put32(e + 16, (uint32_t)sz); put32(e + 20, (uint32_t)(sz >> 32));
+        if (!i) size0 = sz;
     }
     memcpy(r + CA_RET_HDR + CA_RET_EACH * cnt, blob + rts + rps, (size_t)privs);   /* the driver data as sent (the host's answer is not returned in user mode) */
     *rn = n;
     snprintf(wb, wbn, "CREATEALLOCATION device 0x%X, %u allocation(s), flags 0x%X, resource 0x%X, private data %llu bytes%s: host's behind them, "
-             "first 0x%X, %u objects", (unsigned)dev, (unsigned)cnt, (unsigned)fl, (unsigned)le32(r + 4), (unsigned long long)(rps + privs),
-             a[32] ? ", make resident (not done here)" : "", (unsigned)obj_handle((unsigned)slots[0]), gpv_nobj);
+             "first 0x%X (0x%llX bytes), %u objects", (unsigned)dev, (unsigned)cnt, (unsigned)fl, (unsigned)le32(r + 4), (unsigned long long)(rps + privs),
+             a[32] ? ", make resident (not done here)" : "", (unsigned)obj_handle((unsigned)slots[0]), (unsigned long long)size0, gpv_nobj);
     return ST_SUCCESS;
 }
 /* DESTROYALLOCATION (vGPU 5): +0 device, +4 resource (0: none), +8 the
@@ -953,8 +963,9 @@ static uint32_t do_escape(uint32_t proc, const uint8_t *a, uint32_t after, uint8
     int32_t hs = gpv_host.escape(ds >= 0 ? gpv_obj[ds].host : 0, cs >= 0 ? gpv_obj[cs].host : 0, fl, buf, ps);
     if (pid_swap) put32(buf + 52, gpid);
     if (hs < 0) {
-        snprintf(wb, wbn, "ESCAPE device 0x%X, %u bytes (%s)%s: the host's NTSTATUS 0x%08X", (unsigned)dev, (unsigned)ps, hx,
-                 pid_swap ? ", process id swapped" : "", (unsigned)hs);
+        snprintf(wb, wbn, "ESCAPE device 0x%X, %u bytes (%s)%s%u%s%u: the host's NTSTATUS 0x%08X", (unsigned)dev, (unsigned)ps, hx,
+                 pid_swap ? ", the guest's process id " : "", pid_swap ? (unsigned)gpid : 0u, pid_swap ? " sent as vslop's " : "",
+                 pid_swap ? (unsigned)gpv_host.host_pid : 0u, (unsigned)hs);
         if (gpv_logged <= GPV_LOG_MAX)   /* the whole refused escape, 64 bytes a line (numbers only) */
             for (uint32_t o = 0; o < ps && o < 1024; o += 64) {
                 char lx[3 * 64 + 8];
@@ -2196,7 +2207,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID", "ALLOCSIZE" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (gpvp_key_ok(k)) return 1;   /* route B's switches (dev_gpupv_present.c) */
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
@@ -2230,8 +2241,9 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     }
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
-    snprintf(msg, n, "%s=%s (%s)", k, val, gpvp_key_ok(kk) || !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") ? "applied at once" : "applied at the next gpup replug");
+    snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") ? "applied at once" : "applied at the next gpup replug");
+    if (gpvp_key_ok(kk)) snprintf(msg, n, "%s=%s (applied at once)", k, val);   /* route B's switches */
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
