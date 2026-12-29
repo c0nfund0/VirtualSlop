@@ -1467,6 +1467,57 @@ be this process's); a nonzero device must still be the queue's; the
 allocations must belong to that device. EVICT carries no queue: its
 device stays required.
 
+### test70: waits, locks, EVICT flags
+
+test70 (2e99bac): MAKERESIDENT worked. These were refused next, in this
+order: WAITFORSYNCOBJECTFROMCPU (22) on the paging fence, LOCK2 (23), and
+EVICT with flags 3. Layout facts come from dxgvmbus.h and, from the
+public symbols, the guest's senders and the host-side handlers in the
+same dxgkrnl.sys (facts only):
+
+- **WAITFORSYNCOBJECTFROMCPU** (22) request:
+  - +0 the device, +4 the object count, +8 the flags (bit 0: wait for
+    any);
+  - +16 the guest's event (a guest kernel pointer: only echoed back,
+    never used), +24 whether to dereference it;
+  - +32 the handles, then the u64 fence values right after them.
+- **Answer:** a real host answers with a 4-byte NTSTATUS at once. When
+  the wait is over it sends SIGNALGUESTEVENT (host-to-VM command 0) on
+  the global channel, 48 bytes:
+  - a 24-byte header with channel type 2 (host to VM);
+  - +24 the event, +32 0, +40 the dereference flag.
+  The guest ignores the packet when +32 is not 0.
+- **What vslop does:**
+  - Host objects get a host D3DKMTWaitForSynchronizationObjectFromCpu
+    with an event of vslop's, checked from the VMBus poll. That includes
+    a paging queue's fence, whose host handle is now kept for waits.
+  - Emulated fences are checked against their kept values.
+  - Limits: 32 objects a wait, 256 waits, 64 a process.
+  - A wait is cancelled without a signal when its device, process or
+    objects go.
+  - WAIT=off refuses waits.
+- **SIGNALSYNCOBJECT from the CPU** on host objects now calls the host's
+  D3DKMTSignalSynchronizationObjectFromCpu.
+- **LOCK2** (23) request: D3DKMT_LOCK2 (device, allocation, flags), +24
+  legacy. Answer: 16 bytes, the NTSTATUS and the guest-physical address
+  in the IoSpace.
+  - vslop calls the host's D3DKMTLock2. The size comes from VirtualQuery
+    of the returned mapping, at most 64 MB.
+  - The pages are mapped read-write in consecutive IoSpace slots. The
+    window is now up to 64 MB.
+  - If the partition cannot map that memory, route B: a copy owned by
+    vslop is mapped instead, and written back at the last UNLOCK2 (24).
+  - Nested locks are counted. The lock is dropped (unmapped before the
+    host object goes) when the allocation, its resource or its device
+    goes. Legacy locks are refused. LOCK=off refuses locks.
+- **EVICT:** flags bits 0 and 1 (evict only if necessary, not written
+  to) are taken. The answer is always 8 bytes (the bytes to trim, 0 when
+  refused), as the host handler sends.
+
+Open: the guest maps the lock with the allocation size from the
+CREATEALLOCATION return, and we return 0 there because user mode cannot
+learn it. test71 will show whether the guest's lock then works.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,

@@ -1024,6 +1024,50 @@ static int fake_iospace_map(uint64_t gpa, uint64_t host_va, uint32_t size)
     return 0;
 }
 static void fake_iospace_unmap(uint64_t gpa, uint32_t size) { (void)gpa; (void)size; if (fi_live) fi_live--; }
+/* read-write ranges (LOCK2), CPU waits and signals, locks, route B's copies */
+static int fi_rwfail;
+static unsigned fi_rwlive;
+static uint64_t fi_rwgpa, fi_rwhost;
+static uint32_t fi_rwsize;
+static int fake_iospace_map_rw(uint64_t gpa, uint64_t host_va, uint32_t size)
+{
+    if (fi_rwfail) { fi_rwfail--; return -1; }
+    fi_live++; fi_rwlive++; fi_rwgpa = gpa; fi_rwhost = host_va; fi_rwsize = size;
+    return 0;
+}
+static unsigned fw_live, fw_done;
+static uint32_t fw_dev, fw_obj, fw_count;
+static uint64_t fw_val;
+static int32_t fake_wait_start(uint32_t dev, const uint32_t *objs, const uint64_t *values, uint32_t count, uint32_t flags, uint64_t *token)
+{
+    (void)flags;
+    fw_dev = dev; fw_obj = objs[0]; fw_val = values[0]; fw_count = count; fw_live++; *token = 0x1234;
+    return 0;
+}
+static int fake_wait_poll(uint64_t token) { return token == 0x1234 && fw_done; }
+static void fake_wait_end(uint64_t token) { if (token == 0x1234 && fw_live) fw_live--; }
+static uint32_t fsg_obj;
+static uint64_t fsg_val;
+static int32_t fake_signal_cpu(uint32_t dev, const uint32_t *objs, uint32_t count, uint64_t value, uint32_t flags)
+{
+    (void)dev; (void)count; (void)flags;
+    fsg_obj = objs[0]; fsg_val = value;
+    return 0;
+}
+static uint8_t fl_mem[3 * 4096] __attribute__((aligned(4096)));
+static unsigned fl_live, fl_unlocks;
+static int32_t fake_lock2(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t *va, uint64_t *size)
+{
+    (void)dev; (void)flags;
+    if (alloc != 0x6000) return (int32_t)0xC000000Du;
+    fl_live++; *va = (uint64_t)(uintptr_t)fl_mem; *size = 8192;
+    return 0;
+}
+static void fake_unlock2(uint32_t dev, uint32_t alloc) { (void)dev; (void)alloc; if (fl_live) fl_live--; fl_unlocks++; }
+static uint8_t fb_mem[3 * 4096] __attribute__((aligned(4096)));
+static unsigned fb_live;
+static uint64_t fake_bounce_alloc(uint64_t size) { if (size > sizeof fb_mem || fb_live) return 0; fb_live++; memset(fb_mem, 0, sizeof fb_mem); return (uint64_t)(uintptr_t)fb_mem; }
+static void fake_bounce_free(uint64_t va, uint64_t size) { (void)size; if (va == (uint64_t)(uintptr_t)fb_mem && fb_live) fb_live--; }
 static void fake_sync_destroy(uint32_t host) { if (host == 0x777 && fs_live) fs_live--; }
 static void fake_objects_reset(void) { fs_resets++; }
 static uint32_t fd_flags;
@@ -1214,6 +1258,8 @@ static void test_vgpu(void)
         h.escape = fake_escape; h.map_va = fake_map_va; h.reserve_va = fake_reserve_va; h.free_va = fake_free_va;
         h.make_resident = fake_make_resident; h.evict = fake_evict; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
+        h.iospace_map_rw = fake_iospace_map_rw; h.wait_start = fake_wait_start; h.wait_poll = fake_wait_poll; h.wait_end = fake_wait_end;
+        h.signal_cpu = fake_signal_cpu; h.lock2 = fake_lock2; h.unlock2 = fake_unlock2; h.bounce_alloc = fake_bounce_alloc; h.bounce_free = fake_bounce_free;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
@@ -1485,7 +1531,7 @@ static void test_vgpu(void)
                 p32(q2, dv);
                 n = dxg_vgpu(b, 9, q2, 32);
                 vg_call(b, n, 0xB9, r, sizeof r, &rl);
-                uint32_t q2h = le32(r);
+                uint32_t q2h = le32(r), q2s = le32(r + 4);
                 uint8_t mv[112];
                 memset(mv, 0, sizeof mv);
                 p32(mv, q2h); p32(mv + 32, al); p32(mv + 48, 16); p32(mv + 56, 1); p32(mv + 104, dv);
@@ -1534,6 +1580,79 @@ static void test_vgpu(void)
                 p32(ev, dv); p32(ev + 8, 1); p32(ev + 12, al);
                 n = dxg_vgpu(b, 12, ev, sizeof ev);
                 CHECK(vg_call(b, n, 0xC8, r, sizeof r, &rl) && rl == 8 && le32(r) == 4096, "EVICT: the bytes to trim");
+                p32(ev + 4, 3);
+                n = dxg_vgpu(b, 12, ev, sizeof ev);
+                CHECK(vg_call(b, n, 0xCB, r, sizeof r, &rl) && rl == 8 && le32(r) == 4096, "EVICT flags 3 (only if necessary, not written to): taken");
+                p32(ev + 4, 4);
+                n = dxg_vgpu(b, 12, ev, sizeof ev);
+                CHECK(vg_call(b, n, 0xCC, r, sizeof r, &rl) && rl == 8 && le32(r) == 0, "EVICT flags 4: refused, still 8 bytes (0 to trim)");
+                /* WAITFORSYNCOBJECTFROMCPU (22): an NTSTATUS now, SIGNALGUESTEVENT when the host's wait is over */
+                uint8_t wq[48];
+                memset(wq, 0, sizeof wq);
+                p32(wq, dv); p32(wq + 4, 1); p32(wq + 16, 0xA8A77110u); p32(wq + 20, 0xFFFF9488u); wq[24] = 1; p32(wq + 32, q2s); p32(wq + 36, 7);
+                n = dxg_vgpu(b, 22, wq, 44);
+                CHECK(vg_call(b, n, 0xCD, r, sizeof r, &rl) && rl == 8 && le32(r) == 0 && fw_live == 1 && fw_obj == 0xBBB && fw_val == 7 && fw_dev == 0x888,
+                      "WAITFORSYNCOBJECTFROMCPU on the paging queue's fence: a host wait, STATUS_SUCCESS");
+                uint16_t wt; uint64_t wtid; uint8_t pk[64]; uint32_t pl = 0;
+                vmbus_poll();
+                CHECK(!g_recv(&h2g, &wt, &wtid, pk, sizeof pk, &pl), "the wait not over: no signal");
+                fw_done = 1;
+                vmbus_poll();
+                CHECK(!g_recv(&h2g, &wt, &wtid, pk, sizeof pk, &pl) && fw_live == 0,
+                      "the wait over: the host's wait ended; SIGNALGUESTEVENT goes on the global channel only (not open here), never the vGPU's");
+                fw_done = 0;
+                p32(wq + 16, 0); p32(wq + 20, 0);
+                n = dxg_vgpu(b, 22, wq, 44);
+                CHECK(vg_call(b, n, 0xCE, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fw_live == 0, "WAITFORSYNCOBJECTFROMCPU without an event: refused");
+                p32(wq + 16, 0x1000u); p32(wq + 20, 0xFFFF0000u); p32(wq + 4, 2);
+                n = dxg_vgpu(b, 22, wq, 44);
+                CHECK(vg_call(b, n, 0xCF, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fw_live == 0, "WAITFORSYNCOBJECTFROMCPU of 2 with 1 in the packet: refused");
+                p32(wq + 4, 1);
+                n = dxg_vgpu(b, 22, wq, 44);
+                CHECK(vg_call(b, n, 0xD0, r, sizeof r, &rl) && le32(r) == 0 && fw_live == 1, "another wait, left outstanding");
+                /* SIGNALSYNCOBJECT from the CPU of a host object: the host's */
+                uint8_t sg[40];
+                memset(sg, 0, sizeof sg);
+                p32(sg, 1); p32(sg + 16, 9); p32(sg + 24, dv); p32(sg + 32, q2s);
+                n = dxg_vgpu(b, 26, sg, 36);
+                CHECK(vg_call(b, n, 0xD1, r, sizeof r, &rl) && le32(r) == 0 && fsg_obj == 0xBBB && fsg_val == 9, "SIGNALSYNCOBJECT from the CPU of a host fence: the host's signal");
+                /* LOCK2 (23) / UNLOCK2 (24) */
+                uint8_t lk[40];
+                memset(lk, 0, sizeof lk);
+                p32(lk, dv); p32(lk + 4, al);
+                memset(fl_mem, 0x5A, sizeof fl_mem);
+                n = dxg_vgpu(b, 23, lk, 36);
+                CHECK(vg_call(b, n, 0xD2, r, sizeof r, &rl) && rl == 16 && le32(r) == 0 && fl_live == 1 && fi_rwlive == 1 && fi_rwhost == (uint64_t)(uintptr_t)fl_mem &&
+                      fi_rwsize == 8192 && (le32(r + 8) | (uint64_t)le32(r + 12) << 32) == fi_rwgpa && fi_rwgpa >= 0x4000000000ull,
+                      "LOCK2: the host's pages mapped read-write in the IoSpace, the address back (16 bytes)");
+                uint64_t lg = fi_rwgpa;
+                n = dxg_vgpu(b, 23, lk, 36);
+                CHECK(vg_call(b, n, 0xD3, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1 && (le32(r + 8) | (uint64_t)le32(r + 12) << 32) == lg,
+                      "LOCK2 again: the same address, no host call");
+                uint8_t ul[12];
+                memset(ul, 0, sizeof ul);
+                p32(ul, dv); p32(ul + 4, al);
+                n = dxg_vgpu(b, 24, ul, 12);
+                CHECK(vg_call(b, n, 0xD4, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1, "UNLOCK2 once: still locked");
+                unsigned rwl = fi_live;
+                n = dxg_vgpu(b, 24, ul, 12);
+                CHECK(vg_call(b, n, 0xD5, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 0 && fi_live == rwl - 1, "UNLOCK2 again: unmapped, the host's unlock");
+                n = dxg_vgpu(b, 24, ul, 12);
+                CHECK(vg_call(b, n, 0xD6, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "UNLOCK2 of an allocation not locked: refused");
+                fi_rwfail = 1;   /* route B: the partition cannot map the host's pages */
+                n = dxg_vgpu(b, 23, lk, 36);
+                CHECK(vg_call(b, n, 0xD7, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1 && fb_live == 1 && fi_rwhost == (uint64_t)(uintptr_t)fb_mem &&
+                      fb_mem[0] == 0x5A && fb_mem[8191] == 0x5A, "LOCK2, route B: a copy of the host's bytes mapped");
+                memset(fb_mem, 0x33, 8192);   /* the guest writes */
+                n = dxg_vgpu(b, 24, ul, 12);
+                CHECK(vg_call(b, n, 0xD8, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 0 && fb_live == 0 && fl_mem[0] == 0x33 && fl_mem[8191] == 0x33 &&
+                      fl_mem[8192] == 0x5A, "UNLOCK2, route B: the guest's bytes written back, the copy freed");
+                gpupv_ctl_set("LOCK", "off", cm, sizeof cm);
+                n = dxg_vgpu(b, 23, lk, 36);
+                CHECK(vg_call(b, n, 0xD9, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fl_live == 0, "LOCK=off: refused");
+                gpupv_ctl_set("LOCK", "", cm, sizeof cm);
+                n = dxg_vgpu(b, 23, lk, 36);
+                CHECK(vg_call(b, n, 0xDA, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1, "a lock left for CLOSEADAPTER");
             }
             /* ESCAPE (13): off by default; on: the host's, the data back exactly */
             {
@@ -1616,7 +1735,7 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x94, r, sizeof r, &rl) && le32(r) == 0, "FLUSHADAPTER: success");
             unsigned rs = fs_resets;
             n = dxg_vgpu(b, 15, NULL, 0);
-            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fa_res == 0 && fv_live == 0 && fs_resets == rs + 1,
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fa_res == 0 && fv_live == 0 && fl_live == 0 && fw_live == 0 && fi_rwlive >= 1 && fs_resets == rs + 1,
                   "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */
