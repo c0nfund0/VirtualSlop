@@ -854,17 +854,136 @@ static int hyperv_msrs_set(int cpu, int fd, const struct CpuState *s)
     }
     return 1;
 }
-/* KVM_EXIT_HYPERV: the guest's doing, so never a crash. SynIC's MSRs were
- * written (KVM keeps them; nothing to do), or a hypercall KVM leaves to
- * user space (HvPostMessage, HvSignalEvent: there is no VMBus here, so
- * "invalid hypercall code", as Hyper-V answers what it does not know). */
-static void hyperv_exit(struct kvm_run *k)
+/* VSLOP_DEBUG=gpup on KVM (dev/vmbus.h, docs/GPUP_PLAN.md): the VMBus with
+ * KVM's own SynIC. KVM keeps the SynIC MSRs and tells user space where the
+ * guest put its message and event-flag pages (KVM_EXIT_HYPERV_SYNIC); it
+ * leaves HvPostMessage and HvSignalEvent to user space (KVM_EXIT_HYPERV_HCALL)
+ * while SynIC is on. A message goes into the guest's SIMP slot for the SINT
+ * (payload first, the type word last), an event flag into its SIEFP page;
+ * then the SINT is raised through a KVM_IRQ_ROUTING_HV_SINT route. A busy
+ * slot is left for the VMBus poll to retry. Every page address is the
+ * guest's: through guest_mem.h, page by page. */
+#define KVM_VMB_CPUS 64
+static struct { uint64_t simp, siefp; } kvm_synic[KVM_VMB_CPUS];   /* the MSR values: page | enable bit 0 */
+#define HV_SINT_ROUTES 16
+static struct { uint32_t vp, sint; } sint_route[HV_SINT_ROUTES];
+static int n_sint_routes;
+static struct { uint64_t addr; uint32_t data; int set; } msi_route[IOAPIC_PINS];
+/* KVM_SET_GSI_ROUTING replaces the whole table: the I/O APIC's pins as
+ * GSIs 0..IOAPIC_PINS-1, the SINT routes after them. */
+static int routes_apply(void)
 {
-    if (k->hyperv.type == KVM_EXIT_HYPERV_HCALL) {
-        k->hyperv.u.hcall.result = 2;   /* HV_STATUS_INVALID_HYPERCALL_CODE */
-        log_limit(5, LOG_NOTE, "Hyper-V hypercall 0x%llX from the guest: not implemented",
-                  (unsigned long long)(k->hyperv.u.hcall.input & 0xFFFF));
+    static struct { struct kvm_irq_routing h; struct kvm_irq_routing_entry e[IOAPIC_PINS + HV_SINT_ROUTES]; } rt;
+    memset(&rt, 0, sizeof rt);
+    for (int i = 0; i < IOAPIC_PINS; i++) {
+        if (!msi_route[i].set) continue;
+        struct kvm_irq_routing_entry *e = &rt.e[rt.h.nr++];
+        e->gsi = (uint32_t)i;
+        e->type = KVM_IRQ_ROUTING_MSI;
+        e->u.msi.address_lo = (uint32_t)msi_route[i].addr;
+        e->u.msi.address_hi = (uint32_t)(msi_route[i].addr >> 32);
+        e->u.msi.data = msi_route[i].data;
     }
+    for (int i = 0; i < n_sint_routes; i++) {
+        struct kvm_irq_routing_entry *e = &rt.e[rt.h.nr++];
+        e->gsi = (uint32_t)(IOAPIC_PINS + i);
+        e->type = KVM_IRQ_ROUTING_HV_SINT;
+        e->u.hv_sint.vcpu = sint_route[i].vp;
+        e->u.hv_sint.sint = sint_route[i].sint;
+    }
+    return kioctl(vm_fd, KVM_SET_GSI_ROUTING, &rt) == 0;
+}
+static int kvm_sint_raise(uint32_t vp, uint32_t sint)
+{
+    int i = 0;
+    while (i < n_sint_routes && !(sint_route[i].vp == vp && sint_route[i].sint == sint)) i++;
+    if (i == n_sint_routes) {
+        if (n_sint_routes == HV_SINT_ROUTES) return -1;
+        sint_route[n_sint_routes].vp = vp; sint_route[n_sint_routes].sint = sint;
+        n_sint_routes++;
+        if (!routes_apply()) {
+            n_sint_routes--;
+            log_limit(5, LOG_NOTE, "vmbus: KVM refused a SynIC route (CPU %u, SINT %u): %s", (unsigned)vp, (unsigned)sint, strerror(errno));
+            return -1;
+        }
+    }
+    struct kvm_irq_level l = { .irq = (uint32_t)(IOAPIC_PINS + i), .level = 1 };
+    if (kioctl(vm_fd, KVM_IRQ_LINE, &l) < 0) {
+        log_limit(5, LOG_NOTE, "vmbus: KVM_IRQ_LINE for CPU %u SINT %u: %s", (unsigned)vp, (unsigned)sint, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+static int kvm_vmbus_post(uint32_t vp, uint32_t sint, const uint8_t msg[VMB_MSG_SIZE])
+{
+    if (vp >= KVM_VMB_CPUS || vp >= (uint32_t)g_ncpu || sint > 15) return -1;
+    if (!(kvm_synic[vp].simp & 1)) return 1;   /* the message page not on yet: the poll tries again */
+    uint8_t *slot = gpa_ptr((kvm_synic[vp].simp & ~0xFFFull) + sint * VMB_MSG_SIZE, VMB_MSG_SIZE);
+    if (!slot) return -1;
+    if (gm_ld32(slot) != 0) {   /* the guest has not taken the last one: ask for an EOM, try again later */
+        slot[5] |= 1;           /* message flags: message pending */
+        return 1;
+    }
+    memcpy(slot + 4, msg + 4, VMB_MSG_SIZE - 4);
+    gm_fence();
+    uint32_t type;
+    memcpy(&type, msg, 4);
+    gm_st32(slot, type);
+    gm_fence();
+    return kvm_sint_raise(vp, sint) == 0 ? 0 : -1;
+}
+static int kvm_vmbus_signal(uint32_t vp, uint32_t sint, uint32_t flag)
+{
+    if (vp >= KVM_VMB_CPUS || vp >= (uint32_t)g_ncpu || sint > 15 || flag >= 2048) return -1;
+    if (!(kvm_synic[vp].siefp & 1)) return -1;
+    uint8_t *w = gpa_ptr((kvm_synic[vp].siefp & ~0xFFFull) + sint * 256 + (flag / 32) * 4, 4);
+    if (!w || ((uintptr_t)w & 3)) return -1;
+    __atomic_fetch_or((uint32_t *)(void *)w, 1u << (flag % 32), __ATOMIC_SEQ_CST);
+    return kvm_sint_raise(vp, sint);
+}
+static const VmbusOps kvm_vmbus_ops = { kvm_vmbus_post, kvm_vmbus_signal, NULL, NULL };
+
+/* KVM_EXIT_HYPERV: the guest's doing, so never a crash. SynIC's MSRs were
+ * written (the page addresses kept for the VMBus), or a hypercall KVM
+ * leaves to user space: HvPostMessage and HvSignalEvent for the VMBus when
+ * it is on, else "invalid hypercall code", as Hyper-V answers what it does
+ * not know. */
+static void hyperv_exit(struct kvm_run *k, int cpu)
+{
+    if (k->hyperv.type == KVM_EXIT_HYPERV_SYNIC) {
+        if (cpu >= 0 && cpu < KVM_VMB_CPUS) {
+            kvm_synic[cpu].simp = k->hyperv.u.synic.msg_page;
+            kvm_synic[cpu].siefp = k->hyperv.u.synic.evt_page;
+        }
+        return;
+    }
+    if (k->hyperv.type != KVM_EXIT_HYPERV_HCALL) return;
+    uint64_t in = k->hyperv.u.hcall.input;
+    uint16_t code = (uint16_t)in;
+    int fast = (int)((in >> 16) & 1);
+    uint32_t vp = cpu < 0 ? 0 : (uint32_t)cpu;
+    if (vmbus_on() && (code == HVCALL_POST_MESSAGE || code == HVCALL_SIGNAL_EVENT)) {
+        uint16_t st;
+        uint64_t p0 = k->hyperv.u.hcall.params[0];
+        if ((in >> 32) & 0xFFFu) st = HVS_INVALID_INPUT;   /* neither is a rep call */
+        else if (code == HVCALL_POST_MESSAGE) {
+            if (!fast) st = vmbus_hc_post_message(vp, p0);
+            else {   /* fast: the input in RDX and R8 only (KVM hands no XMM registers) */
+                uint8_t b[16];
+                memcpy(b, &p0, 8);
+                memcpy(b + 8, &k->hyperv.u.hcall.params[1], 8);
+                st = vmbus_post_message(vp, b, sizeof b);
+            }
+        } else if (fast) st = vmbus_hc_signal_event(vp, p0);
+        else {
+            uint64_t v = 0;
+            st = (p0 & 7) ? HVS_INVALID_ALIGNMENT : !gpa_read(p0, &v, 8) ? HVS_INVALID_PARAMETER : vmbus_hc_signal_event(vp, v);
+        }
+        k->hyperv.u.hcall.result = st;
+        return;
+    }
+    k->hyperv.u.hcall.result = 2;   /* HV_STATUS_INVALID_HYPERCALL_CODE */
+    log_limit(5, LOG_NOTE, "Hyper-V hypercall 0x%llX from the guest: not implemented", (unsigned long long)code);
 }
 
 /* ------------------------------------------------- the other CPUs (SMP)
@@ -950,7 +1069,7 @@ static void *ap_main(void *arg)
             else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
             break; }
         case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
-        case KVM_EXIT_HYPERV: hyperv_exit(k); break;
+        case KVM_EXIT_HYPERV: hyperv_exit(k, (int)(a - aps)); break;
         case KVM_EXIT_DEBUG: kvm_debug_exit(a->fd, (int)(a - aps), k); break;
         case KVM_EXIT_FAIL_ENTRY:
             crash("KVM entry failed on CPU %d, hardware reason 0x%llX", (int)(a - aps),
@@ -1007,26 +1126,14 @@ void hv_msi(uint64_t addr, uint32_t data)
 /* I/O APIC input n is KVM GSI n, routed as an MSI to the in-kernel local
  * APIC. KVM needs the routes (not just the message) to know which vectors
  * are level-triggered and must report their EOI (KVM_EXIT_IOAPIC_EOI). */
-static struct { uint64_t addr; uint32_t data; int set; } msi_route[IOAPIC_PINS];
 void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
 {
     if (!msi_route[pin].set || msi_route[pin].addr != addr || msi_route[pin].data != data) {
         msi_route[pin].addr = addr; msi_route[pin].data = data; msi_route[pin].set = 1;
-        static struct { struct kvm_irq_routing h; struct kvm_irq_routing_entry e[IOAPIC_PINS]; } rt;
-        memset(&rt, 0, sizeof rt);
-        for (int i = 0; i < IOAPIC_PINS; i++) {
-            if (!msi_route[i].set) continue;
-            struct kvm_irq_routing_entry *e = &rt.e[rt.h.nr++];
-            e->gsi = (uint32_t)i;
-            e->type = KVM_IRQ_ROUTING_MSI;
-            e->u.msi.address_lo = (uint32_t)msi_route[i].addr;
-            e->u.msi.address_hi = (uint32_t)(msi_route[i].addr >> 32);
-            e->u.msi.data = msi_route[i].data;
-        }
         /* the routes come from the guest's I/O APIC entries: a refusal
          * drops this interrupt instead of ending vslop (SEC-009) */
         static int shown;
-        if (kioctl(vm_fd, KVM_SET_GSI_ROUTING, &rt) < 0) {
+        if (!routes_apply()) {
             if (shown++ < 8)
                 fprintf(stderr, "vslop: KVM_SET_GSI_ROUTING (pin %d, address 0x%llX data 0x%X): %s - dropped\n",
                         pin, (unsigned long long)addr, (unsigned)data, strerror(errno));
@@ -1134,10 +1241,19 @@ void vm_create(void)
     run = r;
 
     hyperv_settle(vcpu_fd);   /* before any CPU's CPUID: what -hyperv gives */
-    if (vmbus_wanted()) {     /* VSLOP_DEBUG=gpup: KVM has no call that posts a SynIC message (docs/GPUP_PLAN.md) */
+    if (vmbus_wanted()) {     /* VSLOP_DEBUG=gpup: the VMBus on KVM's SynIC (kvm_vmbus_ops) */
         static int told;
-        vmbus_set_ops(NULL);
-        if (!told++) vlog(LOG_WARN, "note: VSLOP_DEBUG=gpup: VMBus off: Windows hosts (WHP) only in this phase");
+        int on = (vm_opts.hyperv & HVF_SYNIC) && g_apic;
+        memset(kvm_synic, 0, sizeof kvm_synic);
+        n_sint_routes = 0;
+        vmbus_set_ops(on ? &kvm_vmbus_ops : NULL);
+        uint64_t base = 0, size = 0;
+        if (!told++) {
+            if (on && vmbus_mmio_window(&base, &size))
+                vlog(LOG_NOTE, "vmbus: on (VSLOP_DEBUG=gpup, KVM SynIC): IoSpace at 0x%llX (%llu MB)",
+                     (unsigned long long)base, (unsigned long long)(size >> 20));
+            else vlog(LOG_WARN, "note: VSLOP_DEBUG=gpup: VMBus off: it needs -hyperv with synic and the local APIC");
+        }
     }
     if (vm_opts.hyperv) snap_hv_ops = &hyperv_snap_ops;
     cpuid_set(vcpu_fd, 0);
@@ -2780,7 +2896,7 @@ static void cpu0_exit(struct kvm_run *k)
     case KVM_EXIT_HLT: cpu0_halt(k); break;
     case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
     case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
-    case KVM_EXIT_HYPERV: hyperv_exit(k); break;
+    case KVM_EXIT_HYPERV: hyperv_exit(k, 0); break;
     case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
     case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
         int n = (int)k->mmio.len;
