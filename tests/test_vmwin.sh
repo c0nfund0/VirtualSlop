@@ -8,14 +8,14 @@
 # WM_COMMAND routing, Reset/Power off asking with Cancel the default, the
 # host key's chords, F11/F12/Alt to the guest, full screen. Pictures of
 # the window with its menus: build/vmwin-shots/*.png.
-# covers: src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h
+# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h
 set -e
 cd "$(dirname "$0")/.."
 B=build/vmwin-test
 S=build/vmwin-shots
 mkdir -p $B $S
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc \
-    -o $B/test_vmwin tests/test_vmwin.c src/core/vslop_config.c
+    -o $B/test_vmwin tests/test_vmwin.c src/core/vslop_config.c src/core/engine.c
 $B/test_vmwin
 cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc \
     -o $B/test_pause_overlay tests/test_pause_overlay.c
@@ -23,7 +23,7 @@ $B/test_pause_overlay $S   # also build/vmwin-shots/paused-*.ppm
 if [ "$VMWIN_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
     x86_64-w64-mingw32-windres -Isrc src/vslop.rc -O coff -o $B/vslop_res.o
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Isrc -o $B/test_vmwin_win.exe \
-        tests/test_vmwin_win.c src/core/vslop_config.c $B/vslop_res.o -luser32 -lgdi32 -lshell32
+        tests/test_vmwin_win.c src/core/vslop_config.c src/core/engine.c $B/vslop_res.o -luser32 -lgdi32 -lshell32
     rm -f $S/*.bmp $S/*.png
     # a virtual desktop of its own: the pictures show this window and nothing else of the screen
     WINEDEBUG=-all timeout 120 wine explorer /desktop=vmwintest,800x520 "$(winepath -w $B/test_vmwin_win.exe)" \

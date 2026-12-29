@@ -4836,8 +4836,9 @@ static int win_usb_plug(int attach, const char *busid, char *msg, size_t n)
 static void win_usb_note(HWND h, const char *m) { win_note("%s", m); win_title(h); }
 static wchar_t win_about_text[900];
 static void win_guest_key(int sc, int ext, int down) { win_key_event((uint8_t)sc, ext, down); }
+static EngineCaps win_caps;   /* the native engine's (core/engine.h), filled before the window opens */
 static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note,
-                                win_guest_key };
+                                win_guest_key, &win_caps, 0 };
 static void win_about_init(void)
 {
     _snwprintf(win_about_text, 899,
@@ -5606,6 +5607,10 @@ static void window_create(void)
     win_fitting--;
     win_about_init();
     vmw.trace = keys_dbg;   /* -debug keys: the Windows key's hook says what it takes */
+    {
+        EngineCfg ec = { ENGINE_NATIVE, GPU_NONE, GUEST_OS_WINDOWS };
+        engine_caps(&ec, &win_caps);
+    }
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);

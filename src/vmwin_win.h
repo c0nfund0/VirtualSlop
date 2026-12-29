@@ -76,6 +76,10 @@ typedef struct {
     void (*note)(HWND, const char *utf8);  /* a short note in the title */
     void (*guest_key)(int sc, int ext, int down);   /* one key event to the guest (a host-key combination's
                                                      * key-up; Host+W); NULL: none */
+    const EngineCaps *caps;        /* what the VM's engine can do (core/engine.h): a command it cannot do is
+                                    * greyed, its note says why, and its host-key chord only says so;
+                                    * NULL: every capability */
+    int view_fast;                 /* View > Fast view is checked (the engine shows it) */
 } VmwOps;
 
 static struct {
@@ -150,6 +154,7 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_CAD, L"Send Ctrl+Alt+&Del");
     vmw_item(m, VMC_PASTE, L"&Type the clipboard's text");
     vmw_item(m, VMC_SEND_WIN, L"Send the &Windows key");
+    vmw_item(m, VMC_LOCK, L"&Lock the guest");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_KBD_US, L"Typing layout: &US");
     vmw_item(m, VMC_KBD_FI, L"Typing layout: &Finnish/Swedish");
@@ -183,6 +188,9 @@ static void vmwin_build(HMENU parent, int bar)
     m = CreatePopupMenu();
     vmw_item(m, VMC_FULLSCREEN, L"&Full screen");
     vmw_item(m, VMC_FIT, L"Fit the &window to the guest screen");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_VIEW_FAST, L"Fast &view");
+    vmw_item(m, VMC_VIEW_RDP, L"&Boot view (RDP)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SCREENSHOT, L"Save a &screenshot");
     vmw_item(m, VMC_RECORD, L"Start &recording (screen and sound)");
@@ -230,6 +238,11 @@ static void vmwin_update(HMENU m)
     CheckMenuRadioItem(m, VMW_ID(VMC_KBD_US), VMW_ID(VMC_KBD_FI), VMW_ID(s.kbd_fi ? VMC_KBD_FI : VMC_KBD_US),
                        MF_BYCOMMAND);
     VMW_CK(VMC_FULLSCREEN, vmw.fullscreen);
+    {
+        int fast = vmw.ops && vmw.ops->view_fast;
+        VMW_CK(VMC_VIEW_FAST, fast);
+        VMW_CK(VMC_VIEW_RDP, !fast && vmw.ops && vmw.ops->caps && engine_can(vmw.ops->caps, ECAP_DISPLAY_SWITCH));
+    }
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
@@ -241,8 +254,22 @@ static void vmwin_update(HMENU m)
         t[159] = 0;
         ModifyMenuW(m, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND | MF_STRING | (s.cdrom ? 0 : MF_GRAYED), VMW_ID(VMC_CD_TOOLS), t);
     }
+    /* last: what the engine cannot do is greyed whatever the state says */
+    if (vmw.ops && vmw.ops->caps)
+        for (int c = 1; c < VMC_COUNT; c++)
+            if (!ui_cmd_allowed(vmw.ops->caps, c, NULL)) VMW_EN(c, 0);
 #undef VMW_EN
 #undef VMW_CK
+}
+
+/* A note for a command the engine cannot do: "Reset: Hyper-V's ..." */
+static void vmw_engine_note(HWND h, int cmd)
+{
+    const char *why = NULL;
+    if (!vmw.ops || !vmw.ops->note || ui_cmd_allowed(vmw.ops->caps, cmd, &why) || !why) return;
+    char t[200];
+    snprintf(t, sizeof t, "not available: %s", why);
+    vmw.ops->note(h, t);
 }
 
 /* Devices > Detach disk, as it opens: one item per extra disk (AHCI port, name) */
@@ -579,6 +606,7 @@ static int vmwin_command(HWND h, int id)
     int cmd = id - VMW_ID0;
     if (cmd <= VMC_NONE || cmd >= VMC_COUNT) return 0;
     vmwin_untap(h);   /* a command from the tapped-open bar: the bar goes first (Fit, full screen see the window without it) */
+    if (!ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, cmd, NULL)) { vmw_engine_note(h, cmd); return 1; }   /* a chord */
     if (ui_cmd_asks(cmd) && !vmwin_confirm(h, cmd)) return 1;
     switch (cmd) {
     case VMC_FULLSCREEN: vmwin_fullscreen(h, !vmw.fullscreen); break;
@@ -743,6 +771,9 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
+    case WM_MENUSELECT:   /* a greyed item the engine cannot do: its reason in the title */
+        if (!(HIWORD(w) & MF_POPUP) && HIWORD(w) != 0xFFFF) vmw_engine_note(h, (int)LOWORD(w) - VMW_ID0);
+        return 0;
     case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;
     case WM_TIMER:
         if (w != VMW_TIMER_HINT) return 0;

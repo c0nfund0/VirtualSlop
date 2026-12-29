@@ -70,7 +70,7 @@ static void st_note(HWND h, const char *m) { (void)h; snprintf(note_text, sizeof
 static int gk_sc, gk_ext, gk_down = -1, gk_n;   /* ops->guest_key: the last key vmwin_win.h sent to the guest */
 static void st_guest_key(int sc, int ext, int down) { gk_sc = sc; gk_ext = ext; gk_down = down; gk_n++; }
 static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note,
-                            st_guest_key };
+                            st_guest_key, NULL, 0 };
 static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 {
     (void)h; (void)c; (void)f;
@@ -243,6 +243,56 @@ static HWND make_window(int always)
     SetWindowTextA(h, t);
     pump();
     return h;
+}
+
+/* The engine's capabilities (core/engine.h): with the HCS engine's table
+ * Reset, snapshots, typing layouts and the CD are greyed, a chord for one
+ * only says why, highlighting one says why, and what HCS can do still runs */
+static void engine_tests(void)
+{
+    static EngineCaps hc;
+    static VmwOps hops;
+    EngineCfg ec = { ENGINE_HCS, GPU_PARTITION, GUEST_OS_WINDOWS };
+    engine_caps(&ec, &hc);
+    hops = ops;
+    hops.caps = &hc;
+    HWND h = make_window(1);
+    vmwin_init(h, &hops, UI_MENU_ALWAYS);
+    HMENU bar = GetMenu(h);
+    for (int i = 0; i < 5; i++) SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, i), (LPARAM)i);
+    CHECK(GetMenuState(bar, VMW_ID(VMC_RESET), MF_BYCOMMAND) & MF_GRAYED, "HCS: Reset greyed");
+    CHECK(GetMenuState(bar, VMW_ID(VMC_SNAP_SAVE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save snapshot greyed");
+    CHECK(GetMenuState(bar, VMW_ID(VMC_SAVESTATE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save state greyed");
+    CHECK(GetMenuState(bar, VMW_ID(VMC_KBD_FI), MF_BYCOMMAND) & MF_GRAYED, "HCS: typing layout greyed");
+    CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
+    CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
+    CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_GRAYED), "HCS: Pause enabled");
+    int r0 = ran[VMC_RESET], p0 = ran[VMC_PAUSE], a0 = vmw.asked;
+    note_text[0] = 0;
+    cmd(h, VMC_RESET);
+    CHECK(ran[VMC_RESET] == r0 && vmw.asked == a0 && strstr(note_text, "not available") && strstr(note_text, "reset"),
+          "HCS: Reset's chord runs nothing, asks nothing, says why: %s", note_text);
+    cmd(h, VMC_PAUSE);
+    CHECK(ran[VMC_PAUSE] == p0 + 1, "HCS: Pause still runs");
+    note_text[0] = 0;
+    SendMessageW(h, WM_MENUSELECT, MAKEWPARAM(VMW_ID(VMC_SNAP_SAVE), MF_GRAYED), (LPARAM)GetSubMenu(bar, 0));
+    CHECK(strstr(note_text, "GPU partition") != NULL, "HCS: highlighting Save snapshot says why: %s", note_text);
+    note_text[0] = 0;
+    SendMessageW(h, WM_MENUSELECT, MAKEWPARAM(VMW_ID(VMC_PAUSE), 0), (LPARAM)GetSubMenu(bar, 0));
+    CHECK(note_text[0] == 0, "HCS: highlighting Pause says nothing");
+    ran[VMC_PAUSE] = p0;
+    DestroyWindow(h);
+    /* the native engine's table: Lock and the views greyed, Reset not */
+    EngineCfg en = { ENGINE_NATIVE, GPU_NONE, GUEST_OS_WINDOWS };
+    engine_caps(&en, &hc);
+    h = make_window(1);
+    vmwin_init(h, &hops, UI_MENU_ALWAYS);
+    bar = GetMenu(h);
+    for (int i = 0; i < 5; i++) SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, i), (LPARAM)i);
+    CHECK(GetMenuState(bar, VMW_ID(VMC_VIEW_RDP), MF_BYCOMMAND) & MF_GRAYED, "native: Boot view greyed");
+    CHECK(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED, "native: Lock greyed");
+    CHECK(!(GetMenuState(bar, VMW_ID(VMC_RESET), MF_BYCOMMAND) & MF_GRAYED), "native: Reset enabled");
+    DestroyWindow(h);
 }
 
 /* vslop's own dialog (no task dialog): note its default button, press WANT */
@@ -826,6 +876,7 @@ int main(int argc, char **argv)
         CHECK(shot_menu_open, "the Machine menu opened (picture taken)");
     }
     DestroyWindow(h);
+    engine_tests();
     usb_tests();
     disk_tests();
     printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);

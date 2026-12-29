@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "version.h"
+#include "core/engine.h"
 
 /* The window's commands. The Windows menu's ids are VMW_ID(cmd). */
 enum {
@@ -59,6 +60,8 @@ enum {
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
+    VMC_LOCK,                /* Input > Lock the guest (0.7; the engine's ECAP_LOCK) */
+    VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
     VMC_COUNT
 };
 
@@ -170,6 +173,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { UIK_HOME, VMC_MENU,         "Home",   "Show the menu (also in full screen)" },
     { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
     { 'D',      VMC_CD_TOOLS,     "D",      "Insert the guest tools disc into the CD drive" },
+    { 'L',      VMC_LOCK,         "L",      "Lock the guest (Win+L locks the host)" },
 };
 #define UI_HOSTKEY_N ((int)(sizeof ui_hostkey_keys / sizeof ui_hostkey_keys[0]))
 
@@ -206,6 +210,40 @@ static inline const char *ui_menu_hint(void)
     static char b[40];
     snprintf(b, sizeof b, " - %s: menu", UI_HOSTKEY_NAME);
     return b;
+}
+
+/* The engine capability (core/engine.h) a command needs, or -1 for none:
+ * the window greys the command when its engine lacks it and says why. */
+static inline int ui_cmd_cap(int cmd)
+{
+    switch (cmd) {
+    case VMC_PAUSE: return ECAP_PAUSE;
+    case VMC_RESET: return ECAP_RESET;
+    case VMC_POWER_BUTTON: return ECAP_POWER_BUTTON;
+    case VMC_POWEROFF: return ECAP_POWEROFF;
+    case VMC_SAVESTATE: return ECAP_SAVESTATE;
+    case VMC_SNAP_SAVE: case VMC_SNAP_LOAD: return ECAP_SNAPSHOT;
+    case VMC_CAD: case VMC_SEND_WIN: return ECAP_SEND_KEYS;
+    case VMC_PASTE: return ECAP_TYPE_TEXT;
+    case VMC_KBD_US: case VMC_KBD_FI: case VMC_KBD_TOGGLE: return ECAP_KBD_LAYOUT;
+    case VMC_LOCK: return ECAP_LOCK;
+    case VMC_RECEIVED: case VMC_SEND_FILES: return ECAP_FILES;
+    case VMC_SCREENSHOT: return ECAP_SCREENSHOT;
+    case VMC_RECORD: return ECAP_RECORD;
+    case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
+    case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
+    default:
+        if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
+        return -1;
+    }
+}
+/* 1: CAPS (NULL: every capability) let CMD run; else *why says why not */
+static inline int ui_cmd_allowed(const EngineCaps *caps, int cmd, const char **why)
+{
+    int cap = ui_cmd_cap(cmd);
+    if (!caps || cap < 0 || engine_can(caps, cap)) return 1;
+    if (why) *why = caps->why[cap];
+    return 0;
 }
 
 /* Commands that ask before they run */
