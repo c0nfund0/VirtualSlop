@@ -4025,6 +4025,88 @@ second from the restart on. Typing over COM1 was never tested. The owner
 then chose to write MokList into the guest state from the host instead
 (6.9), so MokManager automation is parked.
 
+### 6.9 MokList written by the host (vmgs-mok)
+The owner's choice instead of MokManager automation: vslop makes the
+module signing key and writes it straight into the VM's UEFI variables
+(HCS: the .vmgs guest state; vslop's own engine later: the OVMF VARS
+file), then gives the key to the guest tools.
+
+The format, from reading microsoft/openvmm (MIT; facts only, the C is
+written fresh in `tools/gpup-hcs/vmgs_mok.c`):
+- A .vmgs is a fixed VHD (data from offset 0, the 512-byte footer at the
+  end) with 4096-byte blocks.
+- It has two 168-byte headers, at offsets 0 and 512. Each carries
+  "GUESTRTS", version 3.0, an IEEE CRC32 over itself with the checksum
+  zeroed, a sequence number and the file table's block. The valid header
+  whose sequence is the other's plus 1 is the active one.
+- The file table is one block of 64 entries of 64 bytes: offset, blocks,
+  valid bytes, nonce, tag, attributes.
+- File 1 (BIOS_NVRAM) holds the UEFI variables, packed back to back. Each
+  is a 48-byte header (type 0, length, attributes, EFI_TIME, vendor GUID,
+  name bytes, data bytes), then the UTF-16 name with its NUL, then the
+  data. Limits: names 2 KB, data 32 KB, the whole blob 128 KB.
+- Without encryption (no key protector, our case) nothing else checks
+  the data.
+- The format's own writer is crash-safe: new data and a new file table go
+  to free blocks, then the inactive header slot gets sequence + 1.
+  vmgs-mok writes the same way.
+- vmgstool can dump and remove variables but not add them.
+
+`vmgs-mok.exe` (mingw: `x86_64-w64-mingw32-gcc -municode -O2 -Wall -o
+build/vmgs-mok.exe tools/gpup-hcs/vmgs_mok.c -lcrypt32 -ladvapi32
+-lole32`) has three commands:
+- `dump FILE`: read only. Shows the headers, files and variables, with
+  the certificates in signature lists (subject, SHA-1).
+- `add FILE CERT.der`: the VM off (the file is opened exclusively). It
+  appends an EFI_SIGNATURE_LIST of one X.509 entry (owner: shim's GUID,
+  as mokutil does) to MokList (605dab50-..., attributes NV|BS; any other
+  attributes and it refuses). It removes MokNew and MokAuth (a pending
+  MokManager request) and keeps FILE.before-mok. Encrypted files are
+  refused, and adding the same certificate twice does nothing.
+- `keygen DIR NAME`: MOK.der, a self-signed X.509 with RSA 2048 and
+  SHA-256, CN "VirtualSlop MOK NAME", 10 years, the same extensions as
+  Ubuntu's DKMS MOK (basicConstraints CA:FALSE, digitalSignature,
+  codeSigning plus 1.3.6.1.4.1.2312.16.1.2, a subject key identifier).
+  MOK.priv, the PKCS#8 PEM; its DER is written by the tool, because
+  crypt32 cannot encode PKCS#8 from a CAPI blob under Wine. The key lives
+  in a temporary CAPI container that is deleted afterwards. DIR and
+  MOK.priv get a protected DACL for the current user only; DPAPI is the
+  other option if the host should keep it encrypted.
+
+Tested under Wine on a synthetic file built from the layout above:
+- add, then read back by an independent reader: the certificate's bytes
+  are equal;
+- the backup equals the original;
+- a second add does nothing; a third certificate is appended;
+- OpenSSL: the cert's self-signature verifies, the key matches the cert,
+  and a SHA-256 signature made with the key verifies.
+
+To check first: that Hyper-V's own UEFI (not OpenHCL) uses this blob for
+file 1. `hcs-u5-dump.cmd` dumps the manually enrolled ubuntu-gpup.vmgs,
+which should list MokList with the guest's DKMS key.
+
+`hcs-u5.cmd` does the full round:
+1. keygen once into FOLDER\ubuntu-gpup-mok\, then add MOK.der to
+   ubuntu-gpup-auto.vmgs (created by an earlier boot).
+2. hcs-u5-in\ gets the hcs-u2-in files plus MOK.der and MOK.priv, and the
+   VM boots with `--secure-boot --guest-state ubuntu-gpup-auto.vmgs`.
+3. The guest (vslop-gpup-test.sh) installs the pair 0600 into
+   /var/lib/shim-signed/mok/, where Ubuntu's DKMS signs from, and keeps
+   the old pair as *.vslop-prev. It shreds the fetched MOK.priv.
+4. If dxgkrnl's sig_key is neither the cert's serial nor its SKI, it runs
+   `dkms build/install --force`, and the dxgkrnl section's modprobe then
+   loads it in the same boot.
+5. MOK.priv is deleted from hcs-u5-in\ after the run.
+
+The fetched --in folder is now 0700 with 0600 files (vslop-hv.py), and the
+early unit removes its copy. The first boot with an older vslop-hv.py
+still fetches with 0644: test.sh chmods at once.
+
+The other way round (option B, not built): the guest makes the pair and
+sends only MOK.der; the private key never leaves the guest. It costs one
+more boot before MokList takes effect, and a reinstalled guest brings a
+new key (the host appends it). The writer is the same.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

@@ -54,9 +54,45 @@ if [ "${1:-}" != desktop ]; then
         fi
     fi
 
+    # Secure Boot with the host's key (6.9): vmgs-mok keygen made MOK.der
+    # and MOK.priv, vmgs-mok add put MOK.der into shim's MokList in the
+    # guest state. DKMS signs with this pair from now on; dxgkrnl, still
+    # signed with the old key, is signed again and loaded in this boot.
+    M=/var/lib/shim-signed/mok
+    chmod 700 "$IN" 2>/dev/null
+    if [ -s "$IN/MOK.der" ] && [ -s "$IN/MOK.priv" ]; then
+        chmod 600 "$IN/MOK.priv"
+        if cmp -s "$IN/MOK.der" "$M/MOK.der" && cmp -s "$IN/MOK.priv" "$M/MOK.priv"; then
+            echo "MOK: the host's key is installed already"
+        else
+            mkdir -p "$M"
+            for f in MOK.der MOK.priv; do
+                [ -e "$M/$f" ] && [ ! -e "$M/$f.vslop-prev" ] && cp -p "$M/$f" "$M/$f.vslop-prev"
+            done
+            install -m 0600 -o root -g root "$IN/MOK.priv" "$M/MOK.priv"
+            install -m 0644 -o root -g root "$IN/MOK.der" "$M/MOK.der"
+            echo "MOK: installed the host's key into $M (the old pair kept as *.vslop-prev)"
+        fi
+        shred -u "$IN/MOK.priv" 2>/dev/null || rm -f "$IN/MOK.priv"
+        echo "MOK: $(mokutil --test-key "$M/MOK.der" 2>&1 | head -1)"
+        hexs() { tr -d ':\n\t ' | tr a-f A-F | sed 's/^0*//'; }
+        want=$(openssl x509 -inform DER -in "$M/MOK.der" -noout -serial 2>/dev/null | sed 's/^serial=//' | hexs)
+        have=$(modinfo -F sig_key dxgkrnl 2>/dev/null | hexs)
+        ski=$(openssl x509 -inform DER -in "$M/MOK.der" -noout -ext subjectKeyIdentifier 2>/dev/null | tail -n +2 | hexs)
+        if [ -n "$want" ] && [ "$want" != "$have" ] && [ "$ski" != "$have" ]; then
+            V=$(sed -n 's/^PACKAGE_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /usr/src/dxgkrnl-*/dkms.conf 2>/dev/null | tail -1)
+            echo "MOK: dxgkrnl is signed by key ${have:-none}, not $want: DKMS signs it again (dxgkrnl $V)"
+            dkms build -m dxgkrnl -v "$V" -k "$(uname -r)" --force 2>&1 | tail -5
+            dkms install -m dxgkrnl -v "$V" -k "$(uname -r)" --force 2>&1 | tail -5
+            echo "MOK: dxgkrnl now signed by $(modinfo -F sig_key dxgkrnl 2>&1 | hexs)"
+        else
+            echo "MOK: dxgkrnl is signed with this key"
+        fi
+    fi
+
     # Secure Boot: enroll the DKMS key with shim (vslop-mok-on, with
     # vslop-mok.sh; hcs-u3.cmd adds it); restarts the guest once
-    if [ -s "$IN/vslop-mok-on" ] && [ -s "$IN/vslop-mok.sh" ]; then
+    if [ -s "$IN/vslop-mok-on" ] && [ -s "$IN/vslop-mok.sh" ] && [ ! -s "$IN/MOK.der" ]; then
         if [ -s "$IN/vslop-mok-auto" ]; then sh "$IN/vslop-mok.sh" auto 2>&1
         else sh "$IN/vslop-mok.sh" 2>&1; fi
     fi

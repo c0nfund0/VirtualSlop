@@ -17,4 +17,5 @@ if [ -e "$IN/d3d12-env-off" ]; then
     rm -rf /etc/systemd/user/org.gnome.Shell@wayland.service.d/vslop-d3d12.conf \
            /etc/systemd/user/org.gnome.Shell@x11.service.d/vslop-d3d12.conf
 fi
+rm -rf "$IN" # nothing else is needed here (and MOK.priv must not stay)
 exit 0
