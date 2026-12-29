@@ -14,19 +14,43 @@
  *                        first original. Crash-safe like the format's own
  *                        writer: new data and file table go to free blocks,
  *                        then the other header slot gets sequence + 1.
+ *                        Adding a certificate already there writes nothing,
+ *                        so it can run before every start ("ensure"); exit
+ *                        code 3 when the file was never booted (no header
+ *                        yet). With a vTPM (6.11) the file is v3 and still
+ *                        unencrypted; this works on it unchanged.
  *   keygen DIR NAME      a module signing pair for the guest's DKMS:
  *                        DIR\MOK.der (self-signed X.509, RSA 2048, SHA-256,
  *                        codeSigning, CN=VirtualSlop MOK NAME, 10 years)
  *                        and DIR\MOK.priv (PKCS#8 PEM, unencrypted). DIR
  *                        and MOK.priv get an ACL for the current user only.
- *                        Existing files are kept.
+ *                        Existing files are kept. For tests: the product
+ *                        model keeps the key in the TPM (below).
+ *   tpm-info             what the host TPM offers: its platform string, the
+ *                        signature algorithms, and whether it makes RSA
+ *                        2048/3072 and ECDSA P-256/P-384 keys (each made
+ *                        and deleted again).
+ *   tpm-keygen DIR NAME [--bits 2048|3072] [--consent]
+ *                        the VM's module signing key VirtualSlop-MOK-NAME
+ *                        inside the TPM (Microsoft Platform Crypto
+ *                        Provider, per user, signing only, not exportable;
+ *                        --consent: the provider asks before each use) and
+ *                        DIR\MOK-TPM.der, its self-signed certificate
+ *                        (signed by the TPM, keygen's extensions). An
+ *                        existing key and its certificate are kept.
+ *   tpm-sign NAME CERT.der FILE OUT.p7s
+ *                        FILE's detached module signature as the guest
+ *                        gets it (modsign.h), verified again by crypt32
+ *                        against CERT before it is written.
+ *   tpm-delete NAME      removes the key from the TPM.
  *
  * The .vmgs format (VMGS v3 in a fixed VHD) and the NVRAM blob layout are
  * facts from reading microsoft/openvmm (MIT): vm/vmgs/vmgs_format,
  * vm/vmgs/vmgs/src/vmgs_impl.rs, vm/devices/firmware/
  * hcl_compat_uefi_nvram_storage. Version 1 files (Hyper-V's own worker)
  * were learned from two of the owner's files (see dump_v1). Written fresh
- * here. Encrypted files are not written. Links -lcrypt32 -ladvapi32 -lole32.
+ * here. Encrypted files are not written. Links -lcrypt32 -ladvapi32 -lole32
+ * -lncrypt.
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
@@ -39,7 +63,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 #include <wchar.h>
+#include "modsign.h"
+#include "tpmkey.h"
 
 #define BLOCK 4096u
 #define HDR_SIZE 168u
@@ -124,6 +151,7 @@ typedef struct {
     vmgs_header hdr;
     int active; /* header slot 0 or 1 */
     file_entry table[NFILES];
+    int empty; /* no header at all: made by HcsCreateEmptyGuestStateFile, never booted */
 } vmgs;
 
 static int rd(HANDLE h, uint64_t off, void *p, DWORD n)
@@ -202,6 +230,7 @@ static int vmgs_open(vmgs *v, const wchar_t *path, int write)
     }
     if (bad[0] && bad[1]) {
         printf("no valid header (an empty guest state: boot the VM once first)\n");
+        v->empty = 1;
         return 0;
     }
     if (!bad[0] && !bad[1]) {
@@ -366,6 +395,34 @@ static int dump_var(const nv_var *h, const uint8_t *name, const uint8_t *data, v
 
 static int dump_v1(vmgs *v);
 
+/* the file ids' names (openvmm's vmgs_format, MIT: facts) */
+static const char *file_name(int id)
+{
+    static const char *const names[] = {
+        "FILE_TABLE", "BIOS_NVRAM", "TPM_PPI", "TPM_NVRAM", "RTC_SKEW", "ATTEST", "KEY_PROTECTOR",
+        "VM_UNIQUE_ID", "GUEST_FIRMWARE", "CUSTOM_UEFI", "GUEST_WATCHDOG", "HW_KEY_PROTECTOR", "",
+        "GUEST_SECRET_KEY", "HIBERNATION_TOKEN", "PLATFORM_SEED", "PROVENANCE_DOC",
+        "TPM_NVRAM_BACKUP", "PROVISIONING_MARKER", "TPM_185_NVRAM"};
+    if (id == 63)
+        return "EXTENDED_FILE_TABLE";
+    return id >= 0 && id < (int)(sizeof names / sizeof names[0]) && names[id][0] ? names[id] : "?";
+}
+
+/* Shannon entropy of the bytes, in bits per byte */
+static double entropy(const uint8_t *p, uint32_t n)
+{
+    uint32_t c[256] = {0};
+    double e = 0;
+    for (uint32_t i = 0; i < n; i++)
+        c[p[i]]++;
+    for (int i = 0; i < 256; i++)
+        if (c[i]) {
+            double q = (double)c[i] / n;
+            e -= q * log2(q);
+        }
+    return e;
+}
+
 static int cmd_dump(const wchar_t *path)
 {
     vmgs v;
@@ -375,10 +432,18 @@ static int cmd_dump(const wchar_t *path)
     } else if (ok) {
         printf("files:\n");
         for (int i = 0; i < NFILES; i++)
-            if (v.table[i].alloc)
-                printf("  %2d: block %u, %u blocks, %llu bytes%s\n", i, v.table[i].offset,
-                       v.table[i].alloc, (unsigned long long)v.table[i].valid,
+            if (v.table[i].alloc) {
+                uint32_t fn = 0;
+                uint8_t *fb = read_file(&v, i, &fn);
+                printf("  %2d %-19s block %u, %u blocks, %llu bytes%s", i, file_name(i),
+                       v.table[i].offset, v.table[i].alloc, (unsigned long long)v.table[i].valid,
                        v.table[i].attributes & 1 ? ", encrypted" : "");
+                if (fb && fn >= 256)
+                    printf(", %.2f bits/byte", entropy(fb, fn));
+                printf("\n");
+                free(fb);
+            }
+        printf("(bits/byte near 8: random or encrypted; plain data is lower)\n");
         uint32_t n;
         uint8_t *b = read_file(&v, BIOS_NVRAM, &n);
         if (!b) {
@@ -888,10 +953,52 @@ static int v1_dump_vars(const v1_store *st)
     return 1;
 }
 
+/* the JSON's outline: top-level keys, each device and its States, with
+ * the size of each value's text (where a vTPM's state would show) */
+static void put_key(const char *k, size_t n)
+{
+    for (size_t i = 0; i < n && i < 60; i++)
+        putchar(k[i] >= 0x20 && k[i] < 0x7f ? k[i] : '?');
+}
+
+static void v1_outline(const v1_store *st)
+{
+    const char *s = st->json;
+    size_t n = st->json_n, dev;
+    static js_member top[64], devs[64], states[64];
+    int nt = js_members(s, 0, n, top, 64);
+    printf("JSON outline:\n");
+    for (int i = 0; i < nt && i < 64; i++)
+    {
+        printf("  ");
+        put_key(s + top[i].key, top[i].key_n);
+        printf(": %llu bytes\n", (unsigned long long)(top[i].val_end - top[i].val));
+    }
+    if (!(dev = js_get(s, 0, n, "Devices")))
+        return;
+    int nd = js_members(s, dev, n, devs, 64);
+    for (int i = 0; i < nd && i < 64; i++) {
+        printf("  Devices/");
+        put_key(s + devs[i].key, devs[i].key_n);
+        printf(": %llu bytes\n", (unsigned long long)(devs[i].val_end - devs[i].val));
+        size_t sts = js_get(s, devs[i].val, n, "States");
+        int ns = sts ? js_members(s, sts, n, states, 64) : 0;
+        for (int k = 0; k < ns && k < 64; k++)
+        {
+            printf("    States/");
+            put_key(s + states[k].key, states[k].key_n);
+            printf(": %llu bytes\n", (unsigned long long)(states[k].val_end - states[k].val));
+        }
+    }
+}
+
 static int dump_v1(vmgs *v)
 {
     v1_store st;
-    int ok = v1_load(v, &st, 1) && v1_dump_vars(&st);
+    int ok = v1_load(v, &st, 1);
+    if (ok)
+        v1_outline(&st);
+    ok = ok && v1_dump_vars(&st);
     free(st.json);
     return ok;
 }
@@ -1108,6 +1215,11 @@ static int cmd_add(const wchar_t *path, const wchar_t *cert_path)
     add_ctx c;
     memset(&c, 0, sizeof c);
     int kind = vmgs_open(&v, path, 1);
+    if (!kind && v.empty) {
+        printf("nothing written: the VM has not booted with this file yet (exit code 3)\n");
+        rc = 3;
+        goto out;
+    }
     if (kind == 2) {
         rc = add_v1(&v, cert, cn);
         if (!rc) {
@@ -1370,6 +1482,72 @@ static int write_new(const wchar_t *path, const void *p, DWORD n, SECURITY_ATTRI
     return ok;
 }
 
+/* a self-signed module signing certificate for the key H (a CAPI
+ * provider with KEYSPEC, or an NCrypt key handle), with the extensions of
+ * Ubuntu's DKMS MOK: codeSigning and the module-signing OID, digital
+ * signature, not a CA, a subject key identifier. SHA-256 with RSA, valid
+ * from yesterday for 10 years. NULL (and a message) on failure. */
+static PCCERT_CONTEXT self_signed(HCRYPTPROV_OR_NCRYPT_KEY_HANDLE h, DWORD keyspec,
+                                  CERT_NAME_BLOB *subject, CRYPT_KEY_PROV_INFO *kpi, DWORD flags)
+{
+    BYTE *eku_enc = NULL, *ku_enc = NULL, *bc_enc = NULL, *ski_enc = NULL;
+    DWORD eku_n, ku_n, bc_n, ski_n;
+    CERT_PUBLIC_KEY_INFO *pki = NULL;
+    PCCERT_CONTEXT cert = NULL;
+    LPSTR eku_ids[] = {(LPSTR)szOID_PKIX_KP_CODE_SIGNING, (LPSTR) "1.3.6.1.4.1.2312.16.1.2"};
+    CERT_ENHKEY_USAGE eku = {2, eku_ids};
+    BYTE ku_bits = CERT_DIGITAL_SIGNATURE_KEY_USAGE;
+    CRYPT_BIT_BLOB ku = {1, &ku_bits, 7};
+    CERT_BASIC_CONSTRAINTS2_INFO bc = {FALSE, FALSE, 0};
+    DWORD pki_n = 0;
+    BYTE ski[20];
+    DWORD ski_len = sizeof ski;
+    if (!CryptExportPublicKeyInfo(h, keyspec, X509_ASN_ENCODING, NULL, &pki_n) ||
+        !(pki = malloc(pki_n)) ||
+        !CryptExportPublicKeyInfo(h, keyspec, X509_ASN_ENCODING, pki, &pki_n) ||
+        !CryptHashCertificate(0, CALG_SHA1, 0, pki->PublicKey.pbData, pki->PublicKey.cbData, ski,
+                              &ski_len)) {
+        printf("cannot read the public key (error %lu)\n", GetLastError());
+        goto out;
+    }
+    CRYPT_DATA_BLOB ski_blob = {ski_len, ski};
+    if (!encode(X509_ENHANCED_KEY_USAGE, &eku, &eku_enc, &eku_n) ||
+        !encode(X509_KEY_USAGE, &ku, &ku_enc, &ku_n) ||
+        !encode(X509_BASIC_CONSTRAINTS2, &bc, &bc_enc, &bc_n) ||
+        !encode(szOID_SUBJECT_KEY_IDENTIFIER, &ski_blob, &ski_enc, &ski_n)) {
+        printf("cannot encode the extensions (error %lu)\n", GetLastError());
+        goto out;
+    }
+    CERT_EXTENSION ext[4] = {
+        {(LPSTR)szOID_BASIC_CONSTRAINTS2, TRUE, {bc_n, bc_enc}},
+        {(LPSTR)szOID_KEY_USAGE, TRUE, {ku_n, ku_enc}},
+        {(LPSTR)szOID_ENHANCED_KEY_USAGE, FALSE, {eku_n, eku_enc}},
+        {(LPSTR)szOID_SUBJECT_KEY_IDENTIFIER, FALSE, {ski_n, ski_enc}},
+    };
+    CERT_EXTENSIONS exts = {4, ext};
+    CRYPT_ALGORITHM_IDENTIFIER alg = {(LPSTR)szOID_RSA_SHA256RSA, {0, NULL}};
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER t = {{ft.dwLowDateTime, ft.dwHighDateTime}}, a = t, b = t;
+    const ULONGLONG day = 864000000000ull;
+    a.QuadPart -= day;
+    b.QuadPart += day * 3652;
+    FILETIME fa = {a.LowPart, a.HighPart}, fb = {b.LowPart, b.HighPart};
+    SYSTEMTIME from, to;
+    FileTimeToSystemTime(&fa, &from);
+    FileTimeToSystemTime(&fb, &to);
+    cert = CertCreateSelfSignCertificate(h, subject, flags, kpi, &alg, &from, &to, &exts);
+    if (!cert)
+        printf("CertCreateSelfSignCertificate failed (error %lu)\n", GetLastError());
+out:
+    free(pki);
+    LocalFree(eku_enc);
+    LocalFree(ku_enc);
+    LocalFree(bc_enc);
+    LocalFree(ski_enc);
+    return cert;
+}
+
 static int cmd_keygen(const wchar_t *dir, const wchar_t *name)
 {
     wchar_t der_path[MAX_PATH], priv_path[MAX_PATH], subj[160], cont[64];
@@ -1411,10 +1589,8 @@ static int cmd_keygen(const wchar_t *dir, const wchar_t *name)
     HCRYPTPROV prov = 0;
     HCRYPTKEY key = 0;
     int rc = 1;
-    BYTE *eku_enc = NULL, *ku_enc = NULL, *bc_enc = NULL, *ski_enc = NULL, *blob = NULL,
-         *pkcs8 = NULL;
-    DWORD eku_n, ku_n, bc_n, ski_n, blob_n = 0, pkcs8_n = 0;
-    CERT_PUBLIC_KEY_INFO *pki = NULL;
+    BYTE *blob = NULL, *pkcs8 = NULL;
+    DWORD blob_n = 0, pkcs8_n = 0;
     PCCERT_CONTEXT cert = NULL;
     char *b64 = NULL;
     if (!CryptAcquireContextW(&prov, cont, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES, CRYPT_NEWKEYSET)) {
@@ -1425,61 +1601,14 @@ static int cmd_keygen(const wchar_t *dir, const wchar_t *name)
         printf("CryptGenKey failed (error %lu)\n", GetLastError());
         goto out;
     }
-    /* extensions like Ubuntu's DKMS MOK: codeSigning and the module-signing
-     * OID, digital signature, not a CA, a subject key identifier */
-    LPSTR eku_ids[] = {(LPSTR)szOID_PKIX_KP_CODE_SIGNING, (LPSTR) "1.3.6.1.4.1.2312.16.1.2"};
-    CERT_ENHKEY_USAGE eku = {2, eku_ids};
-    BYTE ku_bits = CERT_DIGITAL_SIGNATURE_KEY_USAGE;
-    CRYPT_BIT_BLOB ku = {1, &ku_bits, 7};
-    CERT_BASIC_CONSTRAINTS2_INFO bc = {FALSE, FALSE, 0};
-    DWORD pki_n = 0;
-    BYTE ski[20];
-    DWORD ski_len = sizeof ski;
-    if (!CryptExportPublicKeyInfo(prov, AT_SIGNATURE, X509_ASN_ENCODING, NULL, &pki_n) ||
-        !(pki = malloc(pki_n)) ||
-        !CryptExportPublicKeyInfo(prov, AT_SIGNATURE, X509_ASN_ENCODING, pki, &pki_n) ||
-        !CryptHashCertificate(0, CALG_SHA1, 0, pki->PublicKey.pbData, pki->PublicKey.cbData, ski,
-                              &ski_len)) {
-        printf("cannot read the public key (error %lu)\n", GetLastError());
-        goto out;
-    }
-    CRYPT_DATA_BLOB ski_blob = {ski_len, ski};
-    if (!encode(X509_ENHANCED_KEY_USAGE, &eku, &eku_enc, &eku_n) ||
-        !encode(X509_KEY_USAGE, &ku, &ku_enc, &ku_n) ||
-        !encode(X509_BASIC_CONSTRAINTS2, &bc, &bc_enc, &bc_n) ||
-        !encode(szOID_SUBJECT_KEY_IDENTIFIER, &ski_blob, &ski_enc, &ski_n)) {
-        printf("cannot encode the extensions (error %lu)\n", GetLastError());
-        goto out;
-    }
-    CERT_EXTENSION ext[4] = {
-        {(LPSTR)szOID_BASIC_CONSTRAINTS2, TRUE, {bc_n, bc_enc}},
-        {(LPSTR)szOID_KEY_USAGE, TRUE, {ku_n, ku_enc}},
-        {(LPSTR)szOID_ENHANCED_KEY_USAGE, FALSE, {eku_n, eku_enc}},
-        {(LPSTR)szOID_SUBJECT_KEY_IDENTIFIER, FALSE, {ski_n, ski_enc}},
-    };
-    CERT_EXTENSIONS exts = {4, ext};
-    CRYPT_ALGORITHM_IDENTIFIER alg = {(LPSTR)szOID_RSA_SHA256RSA, {0, NULL}};
-    FILETIME ft;
-    GetSystemTimeAsFileTime(&ft);
-    ULARGE_INTEGER t = {{ft.dwLowDateTime, ft.dwHighDateTime}}, a = t, b = t;
-    const ULONGLONG day = 864000000000ull;
-    a.QuadPart -= day;
-    b.QuadPart += day * 3652;
-    FILETIME fa = {a.LowPart, a.HighPart}, fb = {b.LowPart, b.HighPart};
-    SYSTEMTIME from, to;
-    FileTimeToSystemTime(&fa, &from);
-    FileTimeToSystemTime(&fb, &to);
     CRYPT_KEY_PROV_INFO kpi;
     ZeroMemory(&kpi, sizeof kpi);
     kpi.pwszContainerName = cont;
     kpi.pwszProvName = (LPWSTR)MS_ENH_RSA_AES_PROV_W;
     kpi.dwProvType = PROV_RSA_AES;
     kpi.dwKeySpec = AT_SIGNATURE;
-    cert = CertCreateSelfSignCertificate(prov, &subject, 0, &kpi, &alg, &from, &to, &exts);
-    if (!cert) {
-        printf("CertCreateSelfSignCertificate failed (error %lu)\n", GetLastError());
+    if (!(cert = self_signed(prov, AT_SIGNATURE, &subject, &kpi, 0)))
         goto out;
-    }
     /* the private key: CAPI blob -> PKCS#8 (DER written here) -> PEM */
     if (!CryptExportKey(key, 0, PRIVATEKEYBLOB, 0, NULL, &blob_n) || !(blob = malloc(blob_n)) ||
         !CryptExportKey(key, 0, PRIVATEKEYBLOB, 0, blob, &blob_n) ||
@@ -1517,12 +1646,7 @@ out:
         SecureZeroMemory(b64, strlen(b64 + 28) + 28);
     free(blob);
     free(b64);
-    free(pki);
     free(pkcs8);
-    LocalFree(eku_enc);
-    LocalFree(ku_enc);
-    LocalFree(bc_enc);
-    LocalFree(ski_enc);
     if (cert)
         CertFreeCertificateContext(cert);
     if (key)
@@ -1535,6 +1659,297 @@ out:
     return rc;
 }
 
+/* ---- the TPM key (docs/GPUP_PLAN.md 6.10) ---- */
+
+static void print_status(const char *what, SECURITY_STATUS st)
+{
+    printf("%s: 0x%08lx%s\n", what, (unsigned long)st,
+           st == (SECURITY_STATUS)NTE_BAD_KEYSET         ? " (no such key)"
+           : st == (SECURITY_STATUS)NTE_NOT_SUPPORTED    ? " (not supported)"
+           : st == (SECURITY_STATUS)NTE_DEVICE_NOT_READY ? " (TPM not ready)"
+           : st == (SECURITY_STATUS)NTE_PROV_DLL_NOT_FOUND || st == (SECURITY_STATUS)NTE_PROV_TYPE_NOT_DEF
+               ? " (no TPM provider)"
+               : "");
+}
+
+/* a throw-away key of ALG/BITS made and deleted, to see what the TPM takes */
+static void try_key(NCRYPT_PROV_HANDLE prov, LPCWSTR alg, DWORD bits)
+{
+    NCRYPT_KEY_HANDLE k = 0;
+    wchar_t kn[64];
+    _snwprintf(kn, 63, L"VirtualSlop-probe-%lu", GetCurrentProcessId());
+    kn[63] = 0;
+    DWORD t0 = GetTickCount();
+    SECURITY_STATUS st = NCryptCreatePersistedKey(prov, &k, alg, kn, 0, NCRYPT_OVERWRITE_KEY_FLAG);
+    if (st == ERROR_SUCCESS && bits)
+        st = NCryptSetProperty(k, NCRYPT_LENGTH_PROPERTY, (PBYTE)&bits, sizeof bits, 0);
+    if (st == ERROR_SUCCESS)
+        st = NCryptFinalizeKey(k, NCRYPT_SILENT_FLAG);
+    printf("  %ls", alg);
+    if (bits)
+        printf(" %lu", (unsigned long)bits);
+    printf(": %s (%lu ms)", st == ERROR_SUCCESS ? "yes" : "no", (unsigned long)(GetTickCount() - t0));
+    if (st != ERROR_SUCCESS)
+        printf(", 0x%08lx", (unsigned long)st);
+    if (st == ERROR_SUCCESS && !wcscmp(alg, BCRYPT_RSA_ALGORITHM)) {
+        /* which digests the provider signs with PKCS#1 */
+        static const LPCWSTR hs[] = {BCRYPT_SHA256_ALGORITHM, BCRYPT_SHA384_ALGORITHM,
+                                     BCRYPT_SHA512_ALGORITHM};
+        static const DWORD hl[] = {32, 48, 64};
+        BYTE dg[64] = {1}, sig[1024];
+        printf(", PKCS#1 signs:");
+        for (int i = 0; i < 3; i++) {
+            BCRYPT_PKCS1_PADDING_INFO pad = {hs[i]};
+            DWORD n = 0;
+            if (NCryptSignHash(k, &pad, dg, hl[i], sig, sizeof sig, &n, BCRYPT_PAD_PKCS1) ==
+                ERROR_SUCCESS)
+                printf(" %ls", hs[i]);
+        }
+    }
+    printf("\n");
+    if (k && NCryptDeleteKey(k, 0) != ERROR_SUCCESS)
+        NCryptFreeObject(k);
+}
+
+static int cmd_tpm_info(void)
+{
+    NCRYPT_PROV_HANDLE prov = 0;
+    SECURITY_STATUS st = NCryptOpenStorageProvider(&prov, tpmkey_provider(), 0);
+    if (st != ERROR_SUCCESS) {
+        print_status("cannot open the Platform Crypto Provider", st);
+        return 1;
+    }
+    wchar_t pt[256] = L"";
+    DWORD n = 0;
+    if (NCryptGetProperty(prov, NCRYPT_PCP_PLATFORM_TYPE_PROPERTY, (PBYTE)pt, sizeof pt - 2, &n, 0) ==
+        ERROR_SUCCESS)
+        printf("platform: %.*ls\n", (int)(n / 2), pt);
+    DWORD na = 0;
+    NCryptAlgorithmName *al = NULL;
+    if (NCryptEnumAlgorithms(prov, NCRYPT_SIGNATURE_OPERATION, &na, &al, 0) == ERROR_SUCCESS) {
+        printf("signature algorithms:");
+        for (DWORD i = 0; i < na; i++)
+            printf(" %ls", al[i].pszName);
+        printf("\n");
+        NCryptFreeBuffer(al);
+    }
+    printf("keys the TPM makes (each made and deleted again):\n");
+    try_key(prov, BCRYPT_RSA_ALGORITHM, 2048);
+    try_key(prov, BCRYPT_RSA_ALGORITHM, 3072);
+    try_key(prov, BCRYPT_ECDSA_P256_ALGORITHM, 0);
+    try_key(prov, BCRYPT_ECDSA_P384_ALGORITHM, 0);
+    NCryptFreeObject(prov);
+    return 0;
+}
+
+/* tpm-keygen DIR NAME [--bits 2048|3072] [--consent]: the key in the TPM
+ * (kept when it exists) and DIR\MOK-TPM.der, its certificate */
+static int cmd_tpm_keygen(const wchar_t *dir, const wchar_t *name, DWORD bits, int consent)
+{
+    wchar_t kn[80], der_path[MAX_PATH], subj[160];
+    NCRYPT_PROV_HANDLE prov = 0;
+    NCRYPT_KEY_HANDLE key = 0;
+    SECURITY_STATUS st;
+    PCCERT_CONTEXT cert = NULL;
+    uint8_t *old = NULL;
+    uint32_t old_n = 0;
+    int rc = 1;
+    if (!tpmkey_name(name, kn, 80)) {
+        printf("NAME: 1 to %d of A-Z a-z 0-9 . - _\n", TPMKEY_NAME_MAX);
+        return 2;
+    }
+    _snwprintf(der_path, MAX_PATH - 1, L"%ls\\MOK-TPM.der", dir);
+    der_path[MAX_PATH - 1] = 0;
+    if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        printf("cannot create %ls (error %lu)\n", dir, GetLastError());
+        return 1;
+    }
+    if (!tpmkey_open(name, &prov, &key, &st)) {
+        if (st != (SECURITY_STATUS)NTE_BAD_KEYSET) {
+            print_status("cannot open the key", st);
+            return 1;
+        }
+        if ((st = NCryptOpenStorageProvider(&prov, tpmkey_provider(), 0)) != ERROR_SUCCESS) {
+            print_status("cannot open the Platform Crypto Provider", st);
+            return 1;
+        }
+        DWORD usage = NCRYPT_ALLOW_SIGNING_FLAG, export = 0;
+        printf("making %ls (RSA %lu, per user, in the TPM; this can take a minute) ...\n", kn,
+               (unsigned long)bits);
+        st = NCryptCreatePersistedKey(prov, &key, BCRYPT_RSA_ALGORITHM, kn, 0, 0);
+        if (st == ERROR_SUCCESS)
+            st = NCryptSetProperty(key, NCRYPT_LENGTH_PROPERTY, (PBYTE)&bits, sizeof bits, 0);
+        if (st == ERROR_SUCCESS)
+            st = NCryptSetProperty(key, NCRYPT_KEY_USAGE_PROPERTY, (PBYTE)&usage, sizeof usage, 0);
+        if (st == ERROR_SUCCESS) /* the TPM provider cannot export it anyway; say it */
+            st = NCryptSetProperty(key, NCRYPT_EXPORT_POLICY_PROPERTY, (PBYTE)&export, sizeof export, 0);
+        if (st == ERROR_SUCCESS && consent) {
+            NCRYPT_UI_POLICY ui;
+            ZeroMemory(&ui, sizeof ui);
+            ui.dwVersion = 1;
+            ui.dwFlags = NCRYPT_UI_PROTECT_KEY_FLAG;
+            ui.pszDescription = L"VirtualSlop signs a driver for a virtual machine";
+            st = NCryptSetProperty(key, NCRYPT_UI_POLICY_PROPERTY, (PBYTE)&ui, sizeof ui, 0);
+        }
+        if (st == ERROR_SUCCESS)
+            st = NCryptFinalizeKey(key, 0);
+        if (st != ERROR_SUCCESS) {
+            print_status("making the key failed", st);
+            if (key && NCryptDeleteKey(key, 0) == ERROR_SUCCESS)
+                key = 0;
+            goto out;
+        }
+        printf("made the key %ls\n", kn);
+    } else {
+        printf("the key %ls exists: kept\n", kn);
+    }
+    DWORD len = 0, n = 0, ex = 0;
+    NCryptGetProperty(key, NCRYPT_LENGTH_PROPERTY, (PBYTE)&len, sizeof len, &n, 0);
+    if (NCryptGetProperty(key, NCRYPT_EXPORT_POLICY_PROPERTY, (PBYTE)&ex, sizeof ex, &n, 0) != ERROR_SUCCESS)
+        ex = 0;
+    printf("key: RSA %lu, export policy 0x%lx%s\n", (unsigned long)len, (unsigned long)ex,
+           ex ? " (EXPORTABLE?)" : " (not exportable)");
+    if ((old = read_all(der_path, &old_n, 64 << 10))) {
+        if (tpmkey_matches_cert(key, old, old_n)) {
+            print_cert(old, old_n, "kept: ");
+            printf("%ls belongs to this key: kept\n", der_path);
+            rc = 0;
+        } else {
+            printf("%ls is for another key: not touched (remove it, or use another DIR)\n", der_path);
+        }
+        goto out;
+    }
+    _snwprintf(subj, 159, L"CN=VirtualSlop TPM MOK %ls", name);
+    subj[159] = 0;
+    BYTE nm[512];
+    DWORD nl = sizeof nm;
+    if (!CertStrToNameW(X509_ASN_ENCODING, subj, CERT_X500_NAME_STR | CERT_NAME_STR_NO_QUOTING_FLAG,
+                        NULL, nm, &nl, NULL)) {
+        printf("bad name\n");
+        goto out;
+    }
+    CERT_NAME_BLOB subject = {nl, nm};
+    /* signed by the TPM key itself (NCryptSignHash inside crypt32) */
+    if (!(cert = self_signed(key, 0, &subject, NULL, CERT_CREATE_SELFSIGN_NO_KEY_INFO)))
+        goto out;
+    if (!tpmkey_matches_cert(key, cert->pbCertEncoded, cert->cbCertEncoded) ||
+        !write_new(der_path, cert->pbCertEncoded, cert->cbCertEncoded, NULL)) {
+        printf("cannot write %ls (error %lu)\n", der_path, GetLastError());
+        goto out;
+    }
+    print_cert(cert->pbCertEncoded, cert->cbCertEncoded, "made: ");
+    printf("wrote %ls (public; the private key stays in the TPM)\n", der_path);
+    rc = 0;
+out:
+    free(old);
+    if (cert)
+        CertFreeCertificateContext(cert);
+    tpmkey_close(prov, key);
+    return rc;
+}
+
+/* tpm-sign NAME CERT.der FILE OUT.p7s: FILE's detached module signature
+ * (what the guest gets), checked again with crypt32 against CERT */
+static int cmd_tpm_sign(const wchar_t *name, const wchar_t *cert_path, const wchar_t *file,
+                        const wchar_t *out_path)
+{
+    NCRYPT_PROV_HANDLE prov = 0;
+    NCRYPT_KEY_HANDLE key = 0;
+    SECURITY_STATUS st;
+    uint32_t cn = 0, fn = 0;
+    uint8_t *cert = read_all(cert_path, &cn, 64 << 10), *data = read_all(file, &fn, 256u << 20);
+    BYTE dg[32], sig[MODSIGN_MAX_SIG], p7[MODSIGN_MAX_OUT];
+    DWORD dn = sizeof dg, sn = 0;
+    size_t pn = 0;
+    int rc = 1;
+    HCRYPTMSG msg = NULL;
+    PCCERT_CONTEXT cc = NULL;
+    if (!cert || !data) {
+        printf("cannot read %ls\n", !cert ? cert_path : file);
+        goto out;
+    }
+    if (!tpmkey_open(name, &prov, &key, &st)) {
+        print_status("cannot open the key", st);
+        goto out;
+    }
+    if (!tpmkey_matches_cert(key, cert, cn)) {
+        printf("%ls is not this key's certificate\n", cert_path);
+        goto out;
+    }
+    if (!CryptHashCertificate(0, CALG_SHA_256, 0, data, fn, dg, &dn) || dn != 32) {
+        printf("SHA-256 failed (error %lu)\n", GetLastError());
+        goto out;
+    }
+    DWORD t0 = GetTickCount();
+    if ((st = tpmkey_sign_sha256(key, dg, sig, sizeof sig, &sn)) != ERROR_SUCCESS) {
+        print_status("NCryptSignHash failed", st);
+        goto out;
+    }
+    printf("signed by the key in %lu ms (%lu-byte signature)\n", (unsigned long)(GetTickCount() - t0),
+           (unsigned long)sn);
+    if (!(pn = modsign_pkcs7(cert, cn, sig, sn, p7, sizeof p7))) {
+        printf("cannot lay out the PKCS#7\n");
+        goto out;
+    }
+    /* independent check: crypt32 decodes the detached message and verifies
+     * the signer against the certificate's public key */
+    cc = CertCreateCertificateContext(X509_ASN_ENCODING, cert, cn);
+    msg = CryptMsgOpenToDecode(X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, CMSG_DETACHED_FLAG, 0, 0,
+                               NULL, NULL);
+    CMSG_CTRL_VERIFY_SIGNATURE_EX_PARA vp;
+    ZeroMemory(&vp, sizeof vp);
+    vp.cbSize = sizeof vp;
+    vp.dwSignerType = CMSG_VERIFY_SIGNER_PUBKEY;
+    vp.pvSigner = cc ? &cc->pCertInfo->SubjectPublicKeyInfo : NULL;
+    if (!cc || !msg || !CryptMsgUpdate(msg, p7, (DWORD)pn, TRUE) ||
+        !CryptMsgUpdate(msg, data, fn, TRUE) ||
+        !CryptMsgControl(msg, 0, CMSG_CTRL_VERIFY_SIGNATURE_EX, &vp)) {
+        printf("crypt32 does NOT verify the PKCS#7 (error 0x%08lx)\n", GetLastError());
+        goto out;
+    }
+    printf("crypt32 verifies the PKCS#7 (%lu bytes) against the certificate\n", (unsigned long)pn);
+    HANDLE h = CreateFileW(out_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD put = 0;
+    if (h == INVALID_HANDLE_VALUE || !WriteFile(h, p7, (DWORD)pn, &put, NULL) || put != pn) {
+        printf("cannot write %ls\n", out_path);
+        if (h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+        goto out;
+    }
+    CloseHandle(h);
+    printf("wrote %ls\n", out_path);
+    rc = 0;
+out:
+    if (msg)
+        CryptMsgClose(msg);
+    if (cc)
+        CertFreeCertificateContext(cc);
+    tpmkey_close(prov, key);
+    free(cert);
+    free(data);
+    return rc;
+}
+
+static int cmd_tpm_delete(const wchar_t *name)
+{
+    NCRYPT_PROV_HANDLE prov = 0;
+    NCRYPT_KEY_HANDLE key = 0;
+    SECURITY_STATUS st;
+    if (!tpmkey_open(name, &prov, &key, &st)) {
+        print_status("cannot open the key", st);
+        return 1;
+    }
+    st = NCryptDeleteKey(key, 0);
+    if (st != ERROR_SUCCESS) {
+        print_status("NCryptDeleteKey failed", st);
+        tpmkey_close(prov, key);
+        return 1;
+    }
+    tpmkey_close(prov, 0);
+    printf("deleted the key (modules it signed still load while MokList trusts its certificate)\n");
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1544,8 +1959,37 @@ int wmain(int argc, wchar_t **argv)
         return cmd_add(argv[2], argv[3]);
     if (argc == 4 && !wcscmp(argv[1], L"keygen"))
         return cmd_keygen(argv[2], argv[3]);
+    if (argc == 2 && !wcscmp(argv[1], L"tpm-info"))
+        return cmd_tpm_info();
+    if (argc >= 4 && !wcscmp(argv[1], L"tpm-keygen")) {
+        DWORD bits = 2048;
+        int consent = 0;
+        for (int i = 4; i < argc; i++) {
+            if (!wcscmp(argv[i], L"--bits") && i + 1 < argc &&
+                (!wcscmp(argv[i + 1], L"2048") || !wcscmp(argv[i + 1], L"3072")))
+                bits = (DWORD)_wtoi(argv[++i]);
+            else if (!wcscmp(argv[i], L"--consent"))
+                consent = 1;
+            else {
+                printf("tpm-keygen: unknown option %ls\n", argv[i]);
+                return 2;
+            }
+        }
+        return cmd_tpm_keygen(argv[2], argv[3], bits, consent);
+    }
+    if (argc == 6 && !wcscmp(argv[1], L"tpm-sign"))
+        return cmd_tpm_sign(argv[2], argv[3], argv[4], argv[5]);
+    if (argc == 3 && !wcscmp(argv[1], L"tpm-delete"))
+        return cmd_tpm_delete(argv[2]);
     printf("usage: vmgs-mok dump FILE.vmgs\n"
            "       vmgs-mok add FILE.vmgs CERT.der     (the VM shut down)\n"
-           "       vmgs-mok keygen DIR NAME            (DIR\\MOK.der, DIR\\MOK.priv)\n");
+           "       vmgs-mok keygen DIR NAME            (DIR\\MOK.der, DIR\\MOK.priv; tests only)\n"
+           "       vmgs-mok tpm-info                   (what the host TPM offers)\n"
+           "       vmgs-mok tpm-keygen DIR NAME [--bits 2048|3072] [--consent]\n"
+           "                                           (key VirtualSlop-MOK-NAME in the TPM,\n"
+           "                                           DIR\\MOK-TPM.der its certificate)\n"
+           "       vmgs-mok tpm-sign NAME CERT.der FILE OUT.p7s\n"
+           "                                           (FILE's module signature, checked)\n"
+           "       vmgs-mok tpm-delete NAME\n");
     return 2;
 }

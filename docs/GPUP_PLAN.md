@@ -4265,6 +4265,221 @@ host's TPM ("option B-host-signs").
   StopOnReset window between restarts. vslop's own engine: at reset, in
   its own variable store.
 
+### 6.10 The host TPM signs guest modules (built; hcs-u6)
+The target model above, built for the HCS research tools. No private key
+file exists anywhere; the guest gets the public certificate and
+signatures.
+
+Host, `vmgs-mok.exe` (now also `-lncrypt`; the shared parts are in
+`tools/gpup-hcs/tpmkey.h` and `modsign.h`):
+- `tpm-info`: the TPM's platform string, the provider's signature
+  algorithms, and which keys it makes: RSA 2048 and 3072, ECDSA P-256 and
+  P-384 (each made and deleted again), and which digests it signs with
+  PKCS#1. Answers the RSA-3072 question per machine.
+- `tpm-keygen DIR NAME [--bits 2048|3072] [--consent]`: the key
+  `VirtualSlop-MOK-NAME` in CNG's Microsoft Platform Crypto Provider:
+  per user (the account running it; an elevated prompt of the same
+  account sees the same key), signing only, export policy 0 (the provider
+  cannot export TPM keys anyway). `--consent` sets NCRYPT_UI_POLICY
+  (NCRYPT_UI_PROTECT_KEY_FLAG): the provider then asks for the key's PIN
+  before it signs; off by default. That is a per-key PIN, not Windows
+  Hello: Hello-gated keys live in the Passport/NGC provider
+  (KeyCredentialManager), which signs data rather than a given digest, so
+  it would need the whole module on the host. Not built.
+  The certificate DIR\MOK-TPM.der is made by CertCreateSelfSignCertificate
+  with the NCrypt key handle (the TPM signs it), with keygen's extensions,
+  CN "VirtualSlop TPM MOK NAME". An existing key and certificate are kept
+  (and checked to belong together).
+- `tpm-sign NAME CERT FILE OUT.p7s`: FILE's module signature as the guest
+  gets it, verified by crypt32 (CryptMsg, detached, signer by public key)
+  before it is written: hcs-u6 runs it as a self test.
+- `tpm-delete NAME`.
+
+The signature (modsign.h): the kernel's module verifier
+(VERIFYING_MODULE_SIGNATURE) refuses authenticated attributes, so the
+signature is PKCS#1 v1.5 SHA-256 over the module's digest itself
+(NCryptSignHash), in a detached PKCS#7 SignedData: version 1, digest
+sha256, content type id-data, no certificates, one SignerInfo with
+issuer and serial number and rsaEncryption. Checked on Linux
+(`sh tools/gpup-hcs/modsign-check.sh`, with modsign_check.c):
+- the C layout is byte for byte what `openssl cms -sign -noattr -nocerts
+  -binary -md sha256` makes for the same key, and openssl verifies it;
+- a module signed through `vslop-hv.py sign-file` (against a stand-in
+  host that signs with openssl and lays out with modsign.h) is byte for
+  byte the file the kernel's own `scripts/sign-file sha256` makes (6.8
+  headers), also when the module was already signed (the old signature is
+  replaced).
+The digest is always SHA-256: Ubuntu's CONFIG_MODULE_SIG_HASH is sha512,
+but the verifier takes any hash it has, and some TPMs do not sign SHA-512.
+
+The probe: `--sign-key NAME --sign-cert FILE.der` (linux-vhd). At start it
+opens the key and checks the certificate against it; without both it
+does not start (fail closed). A type 3 item "sign" on the hvshot port
+whose data is exactly 32 bytes gets "VSR1", 1, then "pkcs7" (the DER) or
+"error" (a short reason); at most 512 per run, each logged as `[sign]`.
+Whoever is root in the guest can have any digest signed: that is root in
+that guest, and only this VM's MokList trusts the key.
+
+The guest: `vslop-hv.py sign-file HASH KEY CERT MODULE [DEST]` takes the
+arguments of sign-file and kmodsign, sends the SHA-256 of the module
+(without an old signature), appends the PKCS#7, struct module_signature
+(id_type 2, sig_len big-endian) and the marker, and replaces the file
+atomically. vslop-gpup-test.sh, when the --in folder has MOK-TPM.der:
+installs it as /var/lib/vslop/mok/MOK-TPM.der, writes
+/usr/local/sbin/vslop-sign-file (runs the above) and
+/etc/dkms/framework.conf.d/vslop-host-sign.conf (`sign_file`,
+`mok_certificate`, and `mok_signing_key` pointing at a placeholder text
+file, because DKMS makes a key pair when that file is missing; DKMS 3.0.10
+and later read framework.conf.d and these three names). Then DKMS signs
+dxgkrnl again and the new file is loaded in the same boot.
+
+`hcs-u6.cmd` (elevated, VM off): keeps run u5's ubuntu-gpup-auto.vmgs as
+ubuntu-gpup-u5-backup.vmgs (once), starts from a fresh copy
+ubuntu-gpup-u6.vmgs, runs tpm-info, tpm-keygen (key "ubuntu-gpup",
+certificate in FOLDER\ubuntu-gpup-tpm\), the tpm-sign self test and add,
+then boots with `--sign-key`. The copy still trusts u5's file key, which
+may load the old dxgkrnl first; the guest unloads it when unused and
+loads the TPM-signed file. Expected in linux-report.txt: "MOK: dxgkrnl
+now signed by <the TPM cert's serial>, signer VirtualSlop TPM MOK
+ubuntu-gpup", "loaded the TPM-signed dxgkrnl", /dev/dxg; in
+hcs-u6-run.txt `[sign] #1`.
+
+Not checked on Wine: Wine 6's ncrypt is a stub, so the NCrypt paths
+(and crypt32 with an NCrypt key) run first on the owner's machine.
+
+ECDSA (report only, not switched): the kernel verifies ECDSA module
+signatures since 5.13; Ubuntu's 6.8 kernels have CONFIG_CRYPTO_ECDSA=m
+(a module, loaded on demand) and RSA module keys. An ECDSA MOK would
+depend on that on-demand load at the first verification, so RSA-2048
+stays the default; the guest report prints the kernel's settings.
+
+Rotation (design): at an update, a host move or a TPM reset vslop makes
+the new key (VirtualSlop-MOK-NAME-2), adds its certificate to MokList
+next to the old one and signs with the new key from then on. The old
+certificate is removed (a `remove` command, not built) at the next time
+the VM is off after a boot that loaded modules signed by the new key.
+HCS can write the .vmgs only while the VM is not running: the product
+would run the VM with StopOnReset, so a guest restart stops the compute
+system, vslop writes MokList and starts it again with the same files
+(the window and the RDP session reconnect). Until the old certificate is
+gone both keys are trusted, which is harmless: both are this VM's.
+
+### 6.11 A virtual TPM in the HCS VMs (hcs-t1, hcs-t2: works, .vmgs unencrypted)
+How HCS turns it on, without VMMS (facts from hcsshim's schema and from
+NanaBox and appsandbox, all MIT):
+- The HCS schema has `VirtualMachine.SecuritySettings`: `EnableTpm` and
+  `Isolation` {`IsolationType`, `HclEnabled`, `LaunchData`, `DebugHost`,
+  `DebugPort`}. There is no key protector field anywhere in the HCS
+  schema, and GuestState has only GuestStateFilePath, GuestStateFileType,
+  RuntimeStateFilePath and ForceTransientState.
+- NanaBox and appsandbox send exactly `"SecuritySettings":{"EnableTpm":
+  true,"Isolation":{"IsolationType":"GuestStateOnly"}}` with a
+  GuestStateFilePath (.vmgs, HcsCreateEmptyGuestStateFile) and a
+  RuntimeStateFilePath (.vmrs, HcsCreateEmptyRuntimeStateFile). Neither
+  sets up a key protector or touches the "Shielded VM Local
+  Certificates" store. NanaBox documents it for Windows 11 24H2 hosts and
+  later, and not with only the Virtual Machine Platform feature (full
+  Hyper-V needed); appsandbox turns it on for x64 Windows guests (ARM64
+  hosts have no vTPM, it bypasses Setup's TPM check there instead).
+- hcsshim uses IsolationType GuestStateOnly for confidential Windows
+  containers without SNP hardware, with a prebuilt VMGS; its other values
+  are VirtualizationBasedSecurity and SecureNestedPaging.
+
+So for HCS the vTPM's protection is chosen by vmwp itself; Hyper-V's
+classic local key protector (Set-VMKeyProtector -NewLocalKeyProtector, the
+"untrusted guardian" certificates) belongs to VMMS VMs and has no HCS
+equivalent we can pass. What vmwp does to the .vmgs with GuestStateOnly is
+not documented, so the runs measure it:
+- `--tpm` (needs --guest-state) and `--runtime-state FILE.vmrs` in the
+  probe, the JSON as above.
+- `vmgs-mok dump` prints the v1 JSON's outline: the top-level keys, each
+  device and the size of each of its States, so a vTPM state (or a
+  change of format: v3, encryption) shows.
+- The guest report has a TPM section: /dev/tpm*, the TPM version, and
+  TPM2_ReadClock's resetCount, which goes up by one per boot when the
+  vTPM's state is kept in the file.
+- `hcs-t1.cmd` (Ubuntu, after hcs-u6): on a copy of the u5 backup, boot 1
+  with --tpm (once more with a new empty file if HCS refuses the old one),
+  dump, `vmgs-mok add`, boot 2 with --tpm, dump. Boot 2's resetCount =
+  boot 1's + 1 means MokList writing keeps the vTPM's state.
+- `hcs-t2.cmd` (Windows 11, run 21's machine): disk-tpm.vmgs, a kept copy
+  of disk.vmgs, with --tpm; Get-Tpm in secureboot.txt and the dumps.
+
+What the results decide (the owner's choice: vTPM on by default for
+Windows HCS VMs, opt-in for Linux):
+1. NVRAM still readable v1 JSON, vTPM state beside it (the classic
+   Hyper-V layout, where only the vTPM blob is encrypted): vmgs-mok works
+   unchanged; `add` keeps every other byte, so the vTPM blob survives.
+   Product: on as decided, nothing else needed.
+2. The whole file encrypted (a v3 file with an encryption algorithm, or
+   an unreadable slot): MokList can then only be written with the file's
+   key. Look for it where vmwp keeps it (the .vmrs, a per-VM machine key,
+   the local guardian certificates) and decrypt and re-encrypt in
+   vmgs-mok only if that key is reachable from the owner's elevated
+   process. Otherwise the Linux key goes in the other way, through shim
+   from inside the guest (mokutil --import, answered by the host: 6.8,
+   parked) or a Linux guest keeps the vTPM off while it needs host-signed
+   drivers (it is opt-in for Linux anyway).
+3. HCS refuses the TPM (old Windows build, VMP only): the capability flag
+   says no and the option is greyed.
+
+Caveats for the product: the vTPM's secrets (BitLocker, Hello, LUKS with
+systemd-cryptenroll) live in the .vmgs: losing it or swapping in an older
+copy loses them, so the .vmgs is part of the VM and of its backups, and a
+VM moved to another PC may lose the vTPM if vmwp binds it to this host. A
+Windows guest that sees a TPM may turn on device encryption by itself.
+
+Results (2026-12-30, the owner's AMD 7800X3D host, run by the runner as
+hcs-u8 and hcs-w22):
+- hcs-u6 passed. tpm-info: AMD fTPM 2.0; RSA-2048 yes, RSA-3072 no
+  (NTE_INVALID_PARAMETER), ECDSA P-256 and P-384 yes. tpm-keygen and the
+  self test passed; `[sign] #1`; DKMS signed dxgkrnl with "VirtualSlop
+  TPM MOK ubuntu-gpup", it loaded under Secure Boot, /dev/dxg, CUDA work
+  OK. So RSA-2048 stays (3072 is not there on this TPM).
+- HCS gives both guests a TPM 2.0 with only the SecuritySettings above:
+  Ubuntu sees "Microsoft Virtual TPM 2.0" (ACPI TPM2 "VRTUAL VTPM",
+  tpm_crb MSFT1001, /dev/tpm0 and /dev/tpmrm0); Windows 11 reports
+  TpmPresent True, TpmReady True, Secure Boot on.
+- **The .vmgs is not encrypted.** At the first boot with --tpm vmwp turned
+  the version 1 file into a VMGS v3 file with encryption "none": files
+  BIOS_NVRAM, TPM_PPI (28 bytes), TPM_NVRAM (32 KB), RTC_SKEW (8 bytes,
+  Windows) and the extended file table, none marked encrypted. So no key
+  protector is involved and nothing needs decrypting: option 1.
+- The conversion kept PK, KEK, db, dbx, the boot entries and SbatLevel,
+  but **MokList was gone** after the first vTPM boot (the guest said "not
+  enrolled", dxgkrnl did not load). vmgs-mok add on the v3 file put it
+  back; the next boot had "already enrolled", the kernel loaded the
+  certificate into its machine keyring, dxgkrnl loaded and /dev/dxg was
+  there.
+- The vTPM's state survived that write: TPM2_ReadClock's resetCount was 2
+  in boot 1 and 3 in boot 2 (the add between them rewrote only
+  BIOS_NVRAM, the file table and a header; TPM_NVRAM is left as it was,
+  as also checked under Wine on a synthetic v3 file).
+- Windows started BitLocker device encryption by itself once it saw the
+  TPM (VolumeStatus EncryptionInProgress, ProtectionStatus Off: a clear
+  key until the protector is turned on). From then on that disk belongs
+  with disk-tpm.vmgs.
+
+What that means for the product (built in the tools):
+- vTPM on: `--tpm` with a guest state file (and a runtime state file, as
+  NanaBox and appsandbox do). Default on for Windows HCS VMs, opt-in for
+  Linux (the owner's choice).
+- MokList is written before every start of a Secure Boot VM with
+  host-signed drivers ("ensure"): `vmgs-mok add` writes nothing when the
+  certificate is there, and exits with 3 on a file that has never booted.
+  Turning the vTPM on for an existing VM costs one boot without MokList
+  (the conversion drops it); the next start puts it back. With
+  StopOnReset the product can do that at the guest's own restart.
+- `vmgs-mok dump` now names the v3 files and prints each one's bits per
+  byte, to see whether TPM_NVRAM itself is plain or encrypted inside the
+  unencrypted file (`hcs-t3.cmd`, read only; not run yet). If it is
+  plain, the .vmgs carries the vTPM's secrets (BitLocker's, Hello's,
+  LUKS's) in the clear: the product then creates the .vmgs and .vmrs with
+  an owner-only ACL (plus the VM's grant), treats the file as part of the
+  VM in backups and moves, and may later encrypt it at rest with the host
+  TPM key while the VM is off. Either way a copied .vmgs carries the
+  vTPM, and a lost one loses it.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
