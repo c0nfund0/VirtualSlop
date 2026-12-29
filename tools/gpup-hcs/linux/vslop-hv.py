@@ -79,7 +79,10 @@ def do_send(name, path):
 
 
 def do_fetch(dest):
+    # root-only: the folder may carry a private key (MOK.priv, 6.9)
+    os.umask(0o077)
     os.makedirs(dest, exist_ok=True)
+    os.chmod(dest, 0o700)
     got = 0
     with connect(SHOT_PORT, 60.0) as s:
         item(s, 3, "files", b"")

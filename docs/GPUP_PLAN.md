@@ -4045,6 +4045,226 @@ enrolled ubuntu-gpup.vmgs stays). Unverified: whether Hyper-V's UEFI with
 Console ComPort1 gives shim's MokManager a serial ConIn/ConOut, and its
 terminal type (the keys sent are VT100).
 
+Run u4: MokManager's "Press any key" showed in the live window and timed
+out; COM1 got only the firmware's terminal reset (ESC [2J ESC [=3h) and
+no MokManager text: with Console "ComPort1" Hyper-V's UEFI still draws
+shim on the video. So the screens now come from the live window's picture
+(PrintWindow of the view's window from the probe, a 32x32 grid of
+samples; MokManager's background is blue), and the keys still go to COM1:
+whether the firmware reads console input from COM1 is what the next run
+shows. mok_thread: after the request it waits for the firmware's next
+start (the terminal reset on COM1), presses space once shim's blue screen
+is there and checks that the picture changes to the menu (again every
+3 s, 4 times; blind spaces after 20 s without blue), then each answer
+only after the picture changed, saving mok-*.bmp to --out. hcs-u4.cmd
+deletes ubuntu-gpup-auto.vmgs at its start, and the guest revokes an
+older pending request before asking again (the host knows only a password
+sent in its own run). If COM1 input does not reach the firmware, the
+fallback is typing through the RDP control (IMsRdpClientNonScriptable::
+SendKeys): a "keys" command on gpup_hcs_view's machine pipe.
+
+Run u4 v2: the watcher never started. It waited for the firmware's
+terminal reset on COM1, but that comes only at the VM's first start, not
+at the guest's restart (the line was printed late, at its newline). Now
+the probe watches the live window from the request on (2 minutes), saves
+what it sees every 10 s (mok-watch-NN.bmp), and the COM1 detector is gone.
+
+Run u4 v3: the watcher ran, but its 40%-blue test never fired. On
+Hyper-V's video MokManager is light text on black, and its 10 s countdown
+fell between the 10 s grabs. v4 (built, not run, parked): MokManager is
+found by the picture's states. The desktop goes (blank, one colour, or a
+firmware logo), then text on black that changes by itself (the countdown)
+or stays 5 s. The menu is the picture changing after the key and then
+holding still for 2 s. A BMP is saved at every state change and every
+second from the restart on. Typing over COM1 was never tested. The owner
+then chose to write MokList into the guest state from the host instead
+(6.9), so MokManager automation is parked.
+
+### 6.9 MokList written by the host (vmgs-mok)
+The owner's choice instead of MokManager automation: vslop makes the
+module signing key and writes it straight into the VM's UEFI variables
+(HCS: the .vmgs guest state; vslop's own engine later: the OVMF VARS
+file), then gives the key to the guest tools.
+
+The format, from reading microsoft/openvmm (MIT; facts only, the C is
+written fresh in `tools/gpup-hcs/vmgs_mok.c`):
+- A .vmgs is a fixed VHD (data from offset 0, the 512-byte footer at the
+  end) with 4096-byte blocks.
+- It has two 168-byte headers, at offsets 0 and 512. Each carries
+  "GUESTRTS", version 3.0, an IEEE CRC32 over itself with the checksum
+  zeroed, a sequence number and the file table's block. The valid header
+  whose sequence is the other's plus 1 is the active one.
+- The file table is one block of 64 entries of 64 bytes: offset, blocks,
+  valid bytes, nonce, tag, attributes.
+- File 1 (BIOS_NVRAM) holds the UEFI variables, packed back to back. Each
+  is a 48-byte header (type 0, length, attributes, EFI_TIME, vendor GUID,
+  name bytes, data bytes), then the UTF-16 name with its NUL, then the
+  data. Limits: names 2 KB, data 32 KB, the whole blob 128 KB.
+- Without encryption (no key protector, our case) nothing else checks
+  the data.
+- The format's own writer is crash-safe: new data and a new file table go
+  to free blocks, then the inactive header slot gets sequence + 1.
+  vmgs-mok writes the same way.
+- vmgstool can dump and remove variables but not add them.
+
+`vmgs-mok.exe` (mingw: `x86_64-w64-mingw32-gcc -municode -O2 -Wall -o
+build/vmgs-mok.exe tools/gpup-hcs/vmgs_mok.c -lcrypt32 -ladvapi32
+-lole32`) has three commands:
+- `dump FILE`: read only. Shows the headers, files and variables, with
+  the certificates in signature lists (subject, SHA-1).
+- `add FILE CERT.der`: the VM off (the file is opened exclusively). It
+  appends an EFI_SIGNATURE_LIST of one X.509 entry (owner: shim's GUID,
+  as mokutil does) to MokList (605dab50-..., attributes NV|BS; any other
+  attributes and it refuses). It removes MokNew and MokAuth (a pending
+  MokManager request) and keeps FILE.before-mok. Encrypted files are
+  refused, and adding the same certificate twice does nothing.
+- `keygen DIR NAME`: MOK.der, a self-signed X.509 with RSA 2048 and
+  SHA-256, CN "VirtualSlop MOK NAME", 10 years, the same extensions as
+  Ubuntu's DKMS MOK (basicConstraints CA:FALSE, digitalSignature,
+  codeSigning plus 1.3.6.1.4.1.2312.16.1.2, a subject key identifier).
+  MOK.priv, the PKCS#8 PEM; its DER is written by the tool, because
+  crypt32 cannot encode PKCS#8 from a CAPI blob under Wine. The key lives
+  in a temporary CAPI container that is deleted afterwards. DIR and
+  MOK.priv get a protected DACL for the current user only; DPAPI is the
+  other option if the host should keep it encrypted.
+
+Tested under Wine on a synthetic file built from the layout above:
+- add, then read back by an independent reader: the certificate's bytes
+  are equal;
+- the backup equals the original;
+- a second add does nothing; a third certificate is appended;
+- OpenSSL: the cert's self-signature verifies, the key matches the cert,
+  and a SHA-256 signature made with the key verifies.
+
+To check first: that Hyper-V's own UEFI (not OpenHCL) uses this blob for
+file 1. `hcs-u5-dump.cmd` dumps the manually enrolled ubuntu-gpup.vmgs,
+which should list MokList with the guest's DKMS key.
+
+`hcs-u5.cmd` does the full round:
+1. keygen once into FOLDER\ubuntu-gpup-mok\, then add MOK.der to
+   ubuntu-gpup-auto.vmgs (created by an earlier boot).
+2. hcs-u5-in\ gets the hcs-u2-in files plus MOK.der and MOK.priv, and the
+   VM boots with `--secure-boot --guest-state ubuntu-gpup-auto.vmgs`.
+3. The guest (vslop-gpup-test.sh) installs the pair 0600 into
+   /var/lib/shim-signed/mok/, where Ubuntu's DKMS signs from, and keeps
+   the old pair as *.vslop-prev. It shreds the fetched MOK.priv.
+4. If dxgkrnl's sig_key is neither the cert's serial nor its SKI, it runs
+   `dkms build/install --force`, and the dxgkrnl section's modprobe then
+   loads it in the same boot.
+5. MOK.priv is deleted from hcs-u5-in\ after the run.
+
+The fetched --in folder is now 0700 with 0600 files (vslop-hv.py), and the
+early unit removes its copy. The first boot with an older vslop-hv.py
+still fetches with 0644: test.sh chmods at once.
+
+Run u5 (2026-12-29): keygen worked, but ubuntu-gpup-auto.vmgs is a
+**VMGS version 1** file. That is what Hyper-V's own worker (not OpenHCL)
+writes, and openvmm does not read it (vmgstool takes v1 only as
+HvGuestState's JSON export). The layout, learned from the owner's two
+files (one enrolled by MokManager, one not):
+- The fixed VHD holds a GPT with one partition, type
+  700f0c12-1515-4e4d-8d32-53f685bf44af, "Guest Runtime State Partition"
+  (LBA 34..8158).
+- Partition sectors 0 and 1 hold two 0x60-byte headers: "GUESTRTS", u32
+  version 0x00010000, u32 CRC32 (IEEE, over the 0x60 bytes with the
+  checksum zeroed), u32 sequence, u32 header size 0x60, u32 entry size
+  0x20, u32 active slot, then two slot entries {u64 sector, u64 sectors,
+  u64 valid bytes, u64 0}. Sectors are 512 bytes from the partition start;
+  the slots are at sectors 2 and 4063, 4061 sectors each. The valid header
+  with the higher sequence is current and names the active slot.
+- A slot holds the VM's runtime state as UTF-16LE JSON, NUL included:
+  `{"Version":..,"Devices":{"ac6b8dc1-...":{"Version":{"Major":8,..},
+  "States":{"Nvram":{"Vendors":{"<guid>":{"Variables":{"<name>":
+  {"Attributes":N,"Data":[bytes]}}}},"LastUpdateTime":..},
+  "SecureBootTemplate":{..}}},..}}`. This is the same tree as
+  HvGuestState's export; the variables are not encrypted.
+- The worker writes the inactive slot, then the other header with
+  sequence + 1. A half-written slot under the old header was seen in the
+  file that was never enrolled, so this order is what keeps it
+  crash-safe. The GPT and the VHD footer never change.
+- The MokList that MokManager wrote: attributes 3, one X.509 list, owner
+  shim's GUID. That is the same structure vmgs-mok writes.
+
+`dump` and `add` now handle v1:
+- `add` rebuilds only shim's Variables object (it drops MokNew and
+  MokAuth, and appends to or creates MokList). The rest of the JSON text
+  is kept byte for byte, and the result is parsed again before writing.
+- It writes the inactive slot (zero-filled after the data), then the
+  other header.
+
+Checked on copies of the two files:
+- dump of the enrolled one lists MokList with "x-vslop-PC Secure Boot
+  Module Signature key".
+- add on the never-enrolled one: MokNew and MokAuth are gone, MokList
+  carries exactly our cert, and everything else in the JSON is identical.
+  Only header sector 0 and slot 0 changed, and both headers' CRCs are
+  valid.
+- A second add does nothing; add on the enrolled file appends a second
+  list.
+
+Run u5, second try (2026-12-29): PASSED.
+- vmgs-mok add wrote the v1 file, and Ubuntu booted with Secure Boot
+  without a MokManager screen.
+- The report says "MOK: installed the host's key" and "MOK.der is
+  already enrolled". DKMS signed dxgkrnl again (sig_key 25D175E5...,
+  signer "VirtualSlop MOK ubuntu-gpup").
+- /dev/dxg is present, cudaprobe reports GPU work OK, and d3d12probe
+  made a D3D12 device on the RTX 3080, all in the same boot.
+
+So MokList written from the host replaces MokManager for HCS VMs.
+MOK.priv sits in the share's hcs-u5-in\ while the VM runs; hcs-u5.cmd
+deletes it afterwards.
+
+The other way round (option B, not built): the guest makes the pair and
+sends only MOK.der; the private key never leaves the guest. It costs one
+more boot before MokList takes effect, and a reinstalled guest brings a
+new key (the host appends it). The writer is the same.
+
+#### Target product model (owner-approved 2026-12-29; not built)
+Plain key files (vmgs-mok keygen, hcs-u5) are for testing only. The
+product signs guest drivers on the host, with a key that never leaves the
+host's TPM ("option B-host-signs").
+
+- **When.** The key is made when a VM first needs signed guest drivers:
+  Secure Boot on and GPU-P (or any other vslop guest driver) enabled.
+- **Key.** One per VM, created inside the host TPM with CNG's
+  "Microsoft Platform Crypto Provider" (NCrypt). It is a per-user key
+  in the owner's profile and cannot be exported. An optional UI policy
+  (NCRYPT_UI_POLICY) can ask for Windows Hello or a PIN before it signs.
+  - RSA-2048 by default, which every TPM 2.0 and every Ubuntu kernel
+    handle.
+  - ECDSA P-256 or P-384 could be a later option. The kernel verifies
+    ECDSA module signatures since 5.13, but only when CONFIG_CRYPTO_ECDSA
+    is built in. Check on the guest with `grep CONFIG_CRYPTO_ECDSA
+    /boot/config-$(uname -r)`. TPMs always have P-256; P-384 depends on
+    the TPM.
+- **Trust.** vslop makes a self-signed X.509 cert for the key (signed by
+  the TPM through NCryptSignHash, with the same extensions as keygen).
+  vslop writes it into the VM's MokList: on HCS in the guest state file,
+  on vslop's own engine in the OVMF VARS file. shim mirrors MokList to
+  MokListRT, and the kernel's machine keyring trusts it.
+- **Guest API.** It offers the public cert and a signing service.
+  - The guest's DKMS sign hook (DKMS `sign_file`, a vslop helper) sends
+    the module's SHA-256 digest, or the module itself, over HvSocket.
+  - vslop signs a PKCS#1 v1.5 SHA-256 DigestInfo with NCryptSignHash. It
+    writes the CMS SignedData itself: detached, issuer and serial as the
+    signer id, no signed attributes (like sign-file's CMS_NOATTR).
+  - The guest appends the module_signature trailer (id_type
+    PKEY_ID_PKCS7, sig_len big-endian) and the "~Module signature
+    appended~" marker.
+  - The private key never leaves the TPM.
+  - Scope: guest root can have anything signed. That is no worse than
+    root in that guest, because only that VM's MokList trusts the key.
+- **Rotation.** At updates, after a move to another host, or after a TPM
+  reset:
+  1. Make the new key and add its cert to MokList next to the old one.
+  2. Sign with the new key.
+  3. Remove the old cert after the next reboot.
+  
+  MokList can only be written while the VM is not running. HCS: a
+  StopOnReset window between restarts. vslop's own engine: at reset, in
+  its own variable store.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
