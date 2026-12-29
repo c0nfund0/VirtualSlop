@@ -36,7 +36,8 @@ folder, Run as administrator. It installs, after checking each signature:
     New installs: in Windows Setup's "Where do you want to install
     Windows?", Load driver > Browse > this disc's
     windows\drivers\viostor\w11\amd64 (w10 for Windows 10).
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock. Running it again updates in place.
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock,
+-NoService (the agent without its vslop-agent-svc service). Running it again updates in place.
 install.cmd -UninstallAgent removes the guest agent (program, logon entry)
 and takes back the clock right from the accounts install granted it to;
 drivers and the shared-folder service stay.

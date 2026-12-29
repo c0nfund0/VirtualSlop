@@ -57,3 +57,47 @@ for a, b in [('{', '}'), ('(', ')'), ('[', ']')]:
         sys.exit(1)
 print("PASS: install.ps1 brackets balanced (strings/comments stripped)")
 EOF
+# Regressions from a Windows 11 guest (Windows PowerShell 5.1), 2026-12-29:
+# 1. sc.exe create with binPath= "`"$exe`" --service": 5.1 re-quotes an
+#    argument with a space outside its quotes without escaping the inner
+#    quotes, so sc.exe saw binPath= C:\Program plus a stray argument (1639).
+#    No sc.exe call may pass a quoted path followed by more text.
+# 2. A fresh port has no SPDRP_SECURITY_SDS (setupapi: ERROR_INVALID_DATA);
+#    it read as "cannot read" and was skipped silently in standalone mode.
+# 3. The service SID can only be looked up once the service exists.
+python3 - <<'EOF' || { echo "FAIL: install.ps1 agent install checks"; exit 1; }
+import re, sys
+src = open('tools/guest-tools/windows/install.ps1', encoding='utf-8-sig').read()
+code = '\n'.join(l for l in src.splitlines() if not l.lstrip().startswith('#'))
+bad = [l.strip() for l in code.splitlines()
+       if re.search(r'sc\.exe\s', l) and re.search(r'"`"[^"]*`"\s+[^"]', l)]
+if bad:
+    print("FAIL: sc.exe argument with a quoted path and more text (breaks under PowerShell 5.1):", bad); sys.exit(1)
+if re.search(r'sc\.exe\s+create\s+\$svcName', code):
+    print("FAIL: the agent service is made with sc.exe create again"); sys.exit(1)
+if 'New-Service -Name $svcName -BinaryPathName $svcPath' not in code or 'Test-AgentService' not in code:
+    print("FAIL: the agent service is not made with New-Service and verified"); sys.exit(1)
+if not re.search(r'if \(e == 13\) \{ sddl = ""; return 0; \}', src):
+    print("FAIL: GetSddl does not take a missing SDDL (ERROR_INVALID_DATA) as none"); sys.exit(1)
+if 'b == null ? 0 : b.Length' not in src:
+    print("FAIL: SetSddl cannot delete the SDDL (rollback of a fresh port)"); sys.exit(1)
+i_new = code.find('New-Service -Name $svcName')
+i_sid = code.find('$svcSid = (New-Object Security.Principal.NTAccount(')
+if i_new < 0 or i_sid < 0 or i_sid < i_new:
+    print("FAIL: the service SID is looked up before the service is made"); sys.exit(1)
+if "'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GWGR;;;IU)'" not in code:
+    print("FAIL: standalone port SDDL changed (SYSTEM, Administrators, interactive users read/write)"); sys.exit(1)
+var_colon = [l.strip() for l in code.splitlines()
+             if re.search(r'"[^"]*\$(?!env:|script:|global:)[A-Za-z_]\w*:[^\w\\]', l)]
+if var_colon:
+    print('FAIL: "$name:" in a string is a parse error in PowerShell (write ${name}:):', var_colon); sys.exit(1)
+print("PASS: install.ps1: agent service made without sc.exe create quoting, fresh-port SDDL read, SID after create")
+EOF
+# The real PowerShell parser, where pwsh is installed
+if command -v pwsh >/dev/null; then
+    pwsh -NoProfile -NonInteractive -Command '$t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "tools/guest-tools/windows/install.ps1"), [ref]$t, [ref]$e); $e | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }; exit $e.Count' \
+        || { echo "FAIL: install.ps1 does not parse (pwsh)"; exit 1; }
+    echo "PASS: install.ps1 parses (pwsh)"
+else
+    echo "SKIP: install.ps1 PowerShell parse (no pwsh)"
+fi

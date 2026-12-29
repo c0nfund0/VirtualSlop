@@ -51,6 +51,29 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- Windows guest tools: the guest agent could not open its port, after any
+  number of restarts ("cannot open the port (error 5: access denied)",
+  control port: "guest agent not connected"). `install.ps1` read a fresh
+  port, which has no access setting of its own yet, as "cannot be read"
+  and skipped it without a word, while it said "agent port opened to
+  the desktop user". It now opens such a port to interactive users as
+  intended (SYSTEM and Administrators keep it; services and other
+  non-interactive accounts stay out), asks for a restart of Windows, and
+  records what the port had, so `-UninstallAgent` gives it back to
+  SYSTEM and Administrators only.
+- Windows guest tools: the `vslop-agent-svc` service was never made
+  (`sc.exe` printed its usage and "could not create the service
+  (1639)"): under Windows PowerShell 5.1 the program path with its
+  `--service` argument reached `sc.exe create` split in two. The service
+  is now made with `New-Service`, then given its own virtual account and
+  delayed start, and started only once it verifiably runs the agent as
+  `NT SERVICE\vslop-agent-svc`; one that does not verify or does not
+  start is removed, leaving the Run-entry agent working alone. Its rights
+  are granted only once the service exists (its account could not be
+  looked up before). An agent from an earlier disc is stopped, its
+  service first, and replaced; an earlier service that does not match is
+  made again. New `install.ps1 -NoService`: the agent without the
+  service.
 
 ## [0.6.5] - 2026-12-28
 

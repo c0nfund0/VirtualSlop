@@ -31,8 +31,12 @@
 # skips it. The right takes effect at the user's next logon. Under UAC an
 # administrator's everyday (filtered) token does not carry it; a standard
 # user's does.
+#
+# -NoService installs the agent without the vslop-agent-svc service (and
+# removes one an earlier run made): the Run-entry agent alone, opening the
+# port itself (standalone mode).
 param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoInput, [switch]$NoDisk,
-      [switch]$NoClock, [switch]$UninstallAgent)
+      [switch]$NoClock, [switch]$NoService, [switch]$UninstallAgent)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -129,31 +133,43 @@ public static class VslopDevSec {
     static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set, ref DevInfo d, int prop, byte[] buf, int len);
     [DllImport("setupapi.dll")]
     static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
-    // SPDRP_SECURITY_SDS (0x18): the device's security descriptor as SDDL; 0 or a Win32 error
+    // SPDRP_SECURITY_SDS (0x18): the device's security descriptor as SDDL;
+    // "" deletes the device's own one (the driver's default applies again).
+    // 0 or a Win32 error
     public static int SetSddl(string id, string sddl) {
         IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
         if (set == new IntPtr(-1)) return Marshal.GetLastWin32Error();
         try {
             DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(d);
             if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return Marshal.GetLastWin32Error();
-            byte[] b = System.Text.Encoding.Unicode.GetBytes(sddl + "\0");
-            if (!SetupDiSetDeviceRegistryPropertyW(set, ref d, 0x18, b, b.Length)) return Marshal.GetLastWin32Error();
+            byte[] b = sddl.Length == 0 ? null : System.Text.Encoding.Unicode.GetBytes(sddl + "\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(set, ref d, 0x18, b, b == null ? 0 : b.Length)) return Marshal.GetLastWin32Error();
             return 0;
         } finally { SetupDiDestroyDeviceInfoList(set); }
     }
-    // the current SPDRP_SECURITY_SDS, or null when there is none
+    // The current SPDRP_SECURITY_SDS: 0 and the SDDL, "" when the device has
+    // none of its own (setupapi says ERROR_INVALID_DATA: the property does
+    // not exist - a fresh port, where vioserial's default, SYSTEM and
+    // Administrators only, applies); or a Win32 error and null.
     [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr set, ref DevInfo d, int prop, out int type, byte[] buf, int len, out int req);
-    public static string GetSddl(string id) {
+    public static int GetSddl(string id, out string sddl) {
+        sddl = null;
         IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
-        if (set == new IntPtr(-1)) return null;
+        if (set == new IntPtr(-1)) return Marshal.GetLastWin32Error();
         try {
             DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(d);
-            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return null;
+            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return Marshal.GetLastWin32Error();
             int type, req;
             byte[] b = new byte[8192];
-            if (!SetupDiGetDeviceRegistryPropertyW(set, ref d, 0x18, out type, b, b.Length, out req)) return null;
-            return System.Text.Encoding.Unicode.GetString(b).TrimEnd('\0');
+            if (!SetupDiGetDeviceRegistryPropertyW(set, ref d, 0x18, out type, b, b.Length, out req)) {
+                int e = Marshal.GetLastWin32Error();
+                if (e == 13) { sddl = ""; return 0; }   // ERROR_INVALID_DATA: no SDDL of its own
+                return e;
+            }
+            if (req < 0 || req > b.Length) return 122;   // ERROR_INSUFFICIENT_BUFFER
+            sddl = System.Text.Encoding.Unicode.GetString(b, 0, req).TrimEnd('\0');
+            return 0;
         } finally { SetupDiDestroyDeviceInfoList(set); }
     }
 }
@@ -204,18 +220,27 @@ if ($UninstallAgent) {
     }
     if (-not $failed) { Remove-ItemProperty -Path $toolsKey -Name 'SvcRights' -ErrorAction SilentlyContinue }
     # Roll the agent-port ACLs back to exactly what this installer recorded
-    # (standalone mode opens the port to interactive users again)
+    # before it first changed them ("" recorded: the port had no SDDL of its
+    # own; deleting it gives the port back to SYSTEM and Administrators)
     $aclSub = "$toolsKey\PortAcl"
     if (Test-Path $aclSub) {
         Use-DevSec
+        $aclFailed = 0
         foreach ($v in (Get-ItemProperty -Path $aclSub).PSObject.Properties) {
             if ($v.Name -like 'PS*') { continue }
-            $r = [VslopDevSec]::SetSddl($v.Name, [string]$v.Value)
-            if ($r) { Say "could not restore the port ACL of $($v.Name) (error $r)"; $failed++ }
+            $was = [string]$v.Value
+            $r = [VslopDevSec]::SetSddl($v.Name, $was)
+            if ($r -eq 13 -and $was -eq '') { $r = 0 }   # nothing of its own to delete
+            if ($r) { Say "could not restore the port ACL of $($v.Name) (error $r)"; $aclFailed++ }
+            elseif ($was -eq '') { Say "gave the port $($v.Name) back to its driver's default ACL (SYSTEM and Administrators)" }
             else { Say "restored the port ACL of $($v.Name)" }
         }
-        Remove-Item -Path $aclSub -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $toolsKey -Name 'PortAclBy' -ErrorAction SilentlyContinue
+        # the records go only once every port is back (a run again retries)
+        if (-not $aclFailed) {
+            Remove-Item -Path $aclSub -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-ItemProperty -Path $toolsKey -Name 'PortAclBy' -ErrorAction SilentlyContinue
+        }
+        $failed += $aclFailed
     }
     Say 'guest agent removed (the Send to entry goes with each user''s SendTo folder: delete "VirtualSlop host" there)'
     if ($failed) { exit 1 }
@@ -375,8 +400,15 @@ if (-not $NoAgent) {
     else {
         New-Item -ItemType Directory -Force -Path $dst | Out-Null
         $exe = Join-Path $dst 'vslop-agent.exe'
-        Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
+        # Replace a running agent (an older disc's, or this one's): the
+        # service first (the SCM would see its process die), then every
+        # user's Run-entry agent; wait for them to exit before copying
+        if (Get-Service -Name $svcName -ErrorAction SilentlyContinue) { Stop-Service $svcName -Force -ErrorAction SilentlyContinue }
+        $procs = @(Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue)
+        if ($procs) {
+            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+            $procs | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+        }
         Copy-Item -Force $src $exe
         (Get-Item $exe).Attributes = 'Normal'
         Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -Value "`"$exe`" --interactive"
@@ -387,44 +419,109 @@ if (-not $NoAgent) {
         # standalone. It runs under its own virtual account and gets exactly
         # the two rights it needs - granted to that SID only, never to a
         # shared account or group - recorded for -UninstallAgent.
-        $svcSid = $null
-        try { $svcSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$svcName")).Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
-        $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-        if (-not $svc) {
-            Say "creating the $svcName service (delayed autostart, own virtual account)"
-            & sc.exe create $svcName binPath= "`"$exe`" --service" start= delayed-auto obj= "NT SERVICE\$svcName" DisplayName= 'vslop guest agent service' | Out-Host
-            if ($LASTEXITCODE -ne 0) { Say "could not create the service ($LASTEXITCODE): the Run-entry agent keeps working standalone" }
+        #
+        # Not made with one "sc.exe create ... binPath= ..." line: the path
+        # with its argument ("C:\Program Files\...\vslop-agent.exe" --service)
+        # has a space outside its quotes, so Windows PowerShell 5.1 wraps it
+        # in quotes again without escaping the inner ones; sc.exe then got
+        # binPath= C:\Program and a stray argument, printed its usage and
+        # failed with 1639. New-Service hands the path to CreateService as it
+        # is; sc.exe config sets the virtual account and delayed autostart
+        # with values that hold no quotes (PowerShell 5.1 and 7 pass them
+        # alike). The service is made with manual start and only started
+        # once it verifiably runs the agent under its own account: never as
+        # LocalSystem, the account New-Service gives it at first.
+        $svcPath = "`"$exe`" --service"
+        $svcAccount = "NT SERVICE\$svcName"
+        function Test-AgentService {
+            $c = Get-CimInstance Win32_Service -Filter "Name='$svcName'" -ErrorAction SilentlyContinue
+            return [bool]($c -and $c.PathName -eq $svcPath -and $c.StartName -eq $svcAccount)
+        }
+        function Remove-AgentService($why) {
+            Stop-Service $svcName -Force -ErrorAction SilentlyContinue
+            $o = & sc.exe delete $svcName
+            if ($LASTEXITCODE -ne 0) { $o | Out-Host }
+            Start-Sleep -Milliseconds 500
+            if (Get-Service -Name $svcName -ErrorAction SilentlyContinue) {
+                Say "${why}: could not delete the $svcName service now; restart Windows and run this again"
+                $script:failed++
+                return $false
+            }
+            return $true
         }
         $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-        if ($svc) {
-            & sc.exe config $svcName start= delayed-auto | Out-Null
-            if ($svcSid) {
-                Use-Lsa
-                foreach ($right in @('SeShutdownPrivilege', $clockRight)) {
-                    $has = [VslopLsa]::Has((Sid-Bytes $svcSid), $right)
-                    if ($has -lt 0) { Say "could not read the rights of the service account (error $(-$has))"; $failed++ }
-                    elseif ($has -eq 1) { Say "the service account may already $right (left as it is)" }
+        $svcOk = $false
+        if ($NoService) {
+            if ($svc) { if (Remove-AgentService 'service removed (-NoService)') { Say "service $svcName removed (-NoService): the Run-entry agent works standalone" } }
+        } else {
+            if ($svc -and -not (Test-AgentService)) {
+                # e.g. half made by an older disc, or pointing elsewhere: never start it as it is
+                Say "the existing $svcName service does not run $svcPath as ${svcAccount}: making it again"
+                if (Remove-AgentService 'old service not replaced') { $svc = $null }
+            }
+            if (-not $svc) {
+                Say "creating the $svcName service (delayed autostart, own virtual account)"
+                try {
+                    New-Service -Name $svcName -BinaryPathName $svcPath -DisplayName 'vslop guest agent service' -StartupType Manual -ErrorAction Stop | Out-Null
+                    $o = & sc.exe config $svcName obj= $svcAccount start= delayed-auto
+                    if ($LASTEXITCODE -ne 0) { $o | Out-Host; throw "sc.exe config failed ($LASTEXITCODE)" }
+                } catch {
+                    Say "could not create the service ($($_.Exception.Message)): the Run-entry agent keeps working standalone"
+                    if (Get-Service -Name $svcName -ErrorAction SilentlyContinue) { Remove-AgentService 'half-made service' | Out-Null }
+                }
+            } else {
+                $o = & sc.exe config $svcName start= delayed-auto
+                if ($LASTEXITCODE -ne 0) { $o | Out-Host }
+            }
+            $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            $svcOk = $svc -and (Test-AgentService)
+            if ($svc -and -not $svcOk) {
+                Say "the $svcName service does not verify (program path or account): removing it"
+                Remove-AgentService 'unverified service' | Out-Null
+            }
+        }
+        # The service SID (S-1-5-80-...) can be looked up only once the
+        # service exists
+        $svcSid = $null
+        if ($svcOk) {
+            try { $svcSid = (New-Object Security.Principal.NTAccount($svcAccount)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
+            if ($svcSid -notmatch '^S-1-5-80-[0-9-]+$') {
+                Say "cannot look up the service account's SID: removing the service (standalone mode)"
+                Remove-AgentService 'no service SID' | Out-Null
+                $svcOk = $false; $svcSid = $null
+            }
+        }
+        if ($svcOk) {
+            Use-Lsa
+            foreach ($right in @('SeShutdownPrivilege', $clockRight)) {
+                $has = [VslopLsa]::Has((Sid-Bytes $svcSid), $right)
+                if ($has -lt 0) { Say "could not read the rights of the service account (error $(-$has))"; $failed++ }
+                elseif ($has -eq 1) { Say "the service account may already $right (left as it is)" }
+                else {
+                    $r = [VslopLsa]::Add((Sid-Bytes $svcSid), $right)
+                    if ($r) { Say "could not grant $right to the service account (error $r)"; $failed++ }
                     else {
-                        $r = [VslopLsa]::Add((Sid-Bytes $svcSid), $right)
-                        if ($r) { Say "could not grant $right to the service account (error $r)"; $failed++ }
-                        else {
-                            if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
-                            $old = @()
-                            try { $old = @((Get-ItemProperty -Path $toolsKey -Name 'SvcRights' -ErrorAction Stop).SvcRights) } catch { }
-                            New-ItemProperty -Path $toolsKey -Name 'SvcRights' -PropertyType MultiString -Value (@($old + "$svcSid|$right") | Select-Object -Unique) -Force | Out-Null
-                            Say "granted the service account $right (recorded; -UninstallAgent takes it back)"
-                        }
+                        if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
+                        $old = @()
+                        try { $old = @((Get-ItemProperty -Path $toolsKey -Name 'SvcRights' -ErrorAction Stop).SvcRights) } catch { }
+                        New-ItemProperty -Path $toolsKey -Name 'SvcRights' -PropertyType MultiString -Value (@($old + "$svcSid|$right") | Select-Object -Unique) -Force | Out-Null
+                        Say "granted the service account $right (recorded; -UninstallAgent takes it back)"
                     }
                 }
             }
             Start-Service $svcName -ErrorAction SilentlyContinue
             $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
             if ($svc -and $svc.Status -eq 'Running') {
-                Say "$svcName running: it owns the agent port; clock sync and shutdown now work with no user logged on"
+                Say "$svcName running: after the restart of Windows it owns the agent port; clock sync and shutdown then work with no user logged on"
             } else {
-                Say "the service did not start now; it starts at the next boot (delayed autostart) - until then the Run-entry agent works standalone"
+                # Left installed it would start at the next boot and take the
+                # interactive agent onto its pipe while the port stays open
+                # to interactive users only: neither could reach vslop
+                Say "the service did not start: removing it; the Run-entry agent works standalone (its log: $env:ProgramData\vslop-agent-svc.log, and the System event log)"
+                Remove-AgentService 'service did not start' | Out-Null
+                $svc = $null
             }
-        }
+        } else { $svc = $null }
 
         # The agent port: vslop's virtio-serial device (1AF4:1043), there only
         # when vslop runs with -agent (or -guest-tools)
@@ -447,61 +544,74 @@ if (-not $NoAgent) {
         # (SDDL_DEVOBJ_SYS_ALL_ADM_ALL), so the agent, running as the desktop
         # user and never elevated, got "access denied". Open the port device
         # to interactive users as well (the device's own security setting,
-        # which Windows applies when the device starts). Not restarted here:
-        # on WHP (Windows 11 23H2) a port restarted with pnputil connected and
-        # then failed every read with error 995 until Windows restarted, so
-        # a changed setting asks for a restart of Windows instead. Ports this
-        # VM has not had yet (vslop started without -agent) get it when this
-        # script runs again.
+        # SPDRP_SECURITY_SDS, kept in the device's registry key, which
+        # Windows applies to the port each time it starts it, at every boot).
+        # Not restarted here: on WHP (Windows 11 23H2) a port restarted with
+        # pnputil connected and then failed every read with error 995 until
+        # Windows restarted, so a changed setting asks for a restart of
+        # Windows instead. Ports this VM has not had yet (vslop started
+        # without -agent) get it when this script runs again.
         $ports = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like '*\VIOSERIALPORT\*' })
         if ($ports) {
             Use-DevSec
             # With the service running it owns the port: grant the service's
-            # own SID instead of the interactive-users group, and record the
-            # previous SDDL first (marker-owned transaction: one owner, the
-            # recorded SDDL is restored on -UninstallAgent's rollback).
-            # Without the service the legacy grant stays (standalone mode).
-            $svcRunning = ($svc -and $svc.Status -eq 'Running' -and $svcSid)
+            # own SID instead of the interactive-users group. Without the
+            # service, interactive users (standalone mode: whoever is at the
+            # desktop runs the Run-entry agent; services, batch and network
+            # logons and other non-interactive accounts stay out). Either
+            # way the previous SDDL is recorded first (marker-owned
+            # transaction: the first record is the port's own, never
+            # overwritten; -UninstallAgent restores it).
+            $svcRunning = [bool]($svc -and $svc.Status -eq 'Running' -and $svcSid)
             $sddl = if ($svcRunning) { "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;$svcSid)" }
                     else { 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GWGR;;;IU)' }   # as Windows stores it (GRGW comes back GWGR)
             # SDDL compare with Windows' normalisation (GRGW is stored GWGR)
             function Norm-Sddl($s) { return ($s -replace 'GWGR', 'GRGW').ToUpperInvariant() }
+            $changed = 0; $same = 0
             foreach ($p in $ports) {
-                # read the current ACL via setupapi (authoritative); if it cannot
-                # be read, fail closed: leave this port exactly as it is
-                $had = [VslopDevSec]::GetSddl($p.InstanceId)
-                if ($null -eq $had) {
-                    if ($svcRunning) { Say "cannot read the current port ACL of $($p.InstanceId): leaving it unchanged (standalone mode for this port)"; $script:failed++ }
+                # read the current ACL via setupapi (authoritative): "" is a
+                # port with no SDDL of its own (a fresh one: the driver's
+                # default applies). If it cannot be read, fail closed: leave
+                # this port exactly as it is. (Until this version a fresh
+                # port read as "cannot be read" and was skipped without a
+                # word in standalone mode, so it was never opened: the agent
+                # got "access denied" at every logon.)
+                $had = $null
+                $r = [VslopDevSec]::GetSddl($p.InstanceId, [ref]$had)
+                if ($r -or $null -eq $had) {
+                    Say "cannot read the current port ACL of $($p.InstanceId) (error $r): leaving it unchanged"
+                    $script:failed++
                     continue
                 }
-                if ((Norm-Sddl $had) -eq (Norm-Sddl $sddl)) { continue }
-                if ($svcRunning) {
-                    # marker-owned transaction: record the previous SDDL verbatim
-                    # BEFORE changing it; a crash mid-way resumes from the record
-                    $aclSub = "$toolsKey\PortAcl"
-                    if (-not (Test-Path $aclSub)) {
-                        New-Item -Path $aclSub -Force | Out-Null
-                        if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
-                        New-ItemProperty -Path $toolsKey -Name 'PortAclBy' -Value '0.5-service' -Force | Out-Null
-                    }
-                    if (-not (Get-ItemProperty -Path $aclSub -Name $p.InstanceId -ErrorAction SilentlyContinue)) {
-                        New-ItemProperty -Path $aclSub -Name $p.InstanceId -Value $had -Force | Out-Null
-                    }
+                if ($had -and (Norm-Sddl $had) -eq (Norm-Sddl $sddl)) { $same++; continue }
+                # record the previous SDDL verbatim BEFORE changing it; a
+                # crash mid-way resumes from the record
+                $aclSub = "$toolsKey\PortAcl"
+                if (-not (Test-Path $aclSub)) {
+                    if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
+                    New-Item -Path $aclSub -Force | Out-Null
+                    New-ItemProperty -Path $toolsKey -Name 'PortAclBy' -Value 'install.ps1' -Force | Out-Null
+                }
+                if ($null -eq (Get-ItemProperty -Path $aclSub -Name $p.InstanceId -ErrorAction SilentlyContinue)) {
+                    New-ItemProperty -Path $aclSub -Name $p.InstanceId -PropertyType String -Value $had -Force | Out-Null
                 }
                 $r = [VslopDevSec]::SetSddl($p.InstanceId, $sddl)
                 if ($r) { Say "could not set the agent port ACL of $($p.InstanceId) (error $r)"; $script:failed++; continue }
-                # verify the read-back; on mismatch restore the recorded SDDL and fail closed
-                $back = [VslopDevSec]::GetSddl($p.InstanceId)
-                if ($null -eq $back -or (Norm-Sddl $back) -ne (Norm-Sddl $sddl)) {
-                    Say "the new port ACL of $($p.InstanceId) did not verify: restoring the previous one"
+                # verify the read-back; on mismatch restore the previous SDDL and fail closed
+                $back = $null
+                $r = [VslopDevSec]::GetSddl($p.InstanceId, [ref]$back)
+                if ($r -or $null -eq $back -or (Norm-Sddl $back) -ne (Norm-Sddl $sddl)) {
+                    Say "the new port ACL of $($p.InstanceId) did not verify (read back: '$back'): restoring the previous one"
                     [VslopDevSec]::SetSddl($p.InstanceId, $had) | Out-Null
                     $script:failed++
                     continue
                 }
+                $changed++
                 if ($p.Present) { $script:portRestart = $true }
             }
-            if ($svcRunning) { Say 'agent port given to the vslop-agent-svc service account (previous SDDL recorded per device for rollback; verified read-back)' }
-            else { Say 'agent port opened to the desktop user (standalone mode; no service running)' }
+            $who = if ($svcRunning) { 'the vslop-agent-svc service account' } else { 'interactive users (standalone mode; no service running)' }
+            if ($changed) { Say "agent port given to $who on $changed port(s); previous ACL recorded for -UninstallAgent, read-back verified" }
+            elseif ($same) { Say "agent port already open to $who" }
         }
 
         # The right to set the clock, for that one account (see the top)
