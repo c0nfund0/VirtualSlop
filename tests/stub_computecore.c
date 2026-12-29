@@ -16,6 +16,22 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <io.h>
+#include <fcntl.h>
+/* a file for writing through CreateFile (no CRT creation mode; this user's
+ * default access), as a stdio stream; append: at its end, kept */
+static FILE *s_open(const char *path, int append)
+{
+    HANDLE h = CreateFileA(path, append ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ, NULL, append ? OPEN_ALWAYS : CREATE_ALWAYS,
+                      FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, append ? _O_APPEND : 0);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    FILE *f = _fdopen(fd, append ? "ab" : "wb");
+    if (!f) _close(fd);
+    return f;
+}
 
 typedef void *HCS_SYSTEM;
 typedef void *HCS_OPERATION;
@@ -33,7 +49,7 @@ static void out(const char *what, PCWSTR w)
     if (!n || n >= sizeof path) return;
     if (!lock_ok) { InitializeCriticalSection(&lock); lock_ok = 1; }
     EnterCriticalSection(&lock);
-    FILE *f = fopen(path, "ab");
+    FILE *f = s_open(path, 1);
     if (f) {
         fputs(what, f);
         if (w) {

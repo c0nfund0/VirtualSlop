@@ -73,6 +73,22 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <io.h>
+#include <fcntl.h>
+/* a file for writing through CreateFile (no CRT creation mode; this user's
+ * default access), as a stdio stream; append: at its end, kept */
+static FILE *gv_open(const char *path, int append)
+{
+    HANDLE h = CreateFileA(path, append ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ, NULL, append ? OPEN_ALWAYS : CREATE_ALWAYS,
+                      FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, append ? _O_APPEND : 0);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    FILE *f = _fdopen(fd, append ? "ab" : "wb");
+    if (!f) _close(fd);
+    return f;
+}
 #include <string.h>
 #include <wchar.h>
 
@@ -874,7 +890,7 @@ static int write_bmp(const char *path, int *ow, int *oh)
         ok = PrintWindow(w, mem, 1 | 2); /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */
         GdiFlush();
         if (ok) {
-            FILE *f = fopen(path, "wb");
+            FILE *f = gv_open(path, 0);
             DWORD img = (DWORD)r.right * (DWORD)r.bottom * 4;
             BITMAPFILEHEADER fh = {0x4D42, (DWORD)(sizeof fh + sizeof bi.bmiHeader) + img, 0, 0,
                                    (DWORD)(sizeof fh + sizeof bi.bmiHeader)};

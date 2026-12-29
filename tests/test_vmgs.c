@@ -17,6 +17,14 @@
 #include "disk/inflate.h"
 #include "stub_host_disk.h"   /* host_flush() */
 #include <sys/file.h>
+#include <fcntl.h>
+
+/* a test file, 0600 as vslop's own */
+static FILE *wopen(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
 
 /* the rest of the file part of the host contract src/host/uefi_vmgs_file.c
  * uses, as the platforms do it (host_open's lock: flock) */
@@ -39,7 +47,7 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
     char tmp[700];
     (void)cb; (void)ctx;
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
+    FILE *f = wopen(tmp);
     if (!f) return 0;
     for (int i = 0; i < nv; i++) if (fwrite(v[i].p, 1, v[i].n, f) != v[i].n) { fclose(f); return 0; }
     return !fclose(f) && !rename(tmp, path);
@@ -79,7 +87,7 @@ static void footer(Mem *m) { memcpy(m->p + m->n - 512, "conectix", 8); }
 static void guid(const char *s, uint8_t g[16])
 {
     static const int pos[16] = { 6, 4, 2, 0, 11, 9, 16, 14, 19, 21, 24, 26, 28, 30, 32, 34 };
-    for (int i = 0; i < 16; i++) { unsigned v; sscanf(s + pos[i], "%2x", &v); g[i] = (uint8_t)v; }
+    for (int i = 0; i < 16; i++) { unsigned v = 0; if (sscanf(s + pos[i], "%2x", &v) != 1) v = 0; g[i] = (uint8_t)v; }
 }
 static size_t u16(const char *a, uint8_t *o)   /* ASCII -> UTF-16LE with the NUL */
 {
@@ -176,7 +184,7 @@ static void save(const char *name, const Mem *m)
     char path[600];
     if (!g_out) return;
     snprintf(path, sizeof path, "%s/%s", g_out, name);
-    FILE *f = fopen(path, "wb");
+    FILE *f = wopen(path);
     if (f) { fwrite(m->p, 1, m->n, f); fclose(f); }
 }
 
@@ -533,7 +541,7 @@ static void test_file(const char *dir)
     remove(path);
     remove(bak);
     Mem m = v3_build(1);
-    FILE *f = fopen(path, "wb");
+    FILE *f = wopen(path);
     fwrite(m.p, 1, m.n, f);
     fclose(f);
     CHECK(uefi_vmgs_file_encrypted(path, err, sizeof err) == 0);

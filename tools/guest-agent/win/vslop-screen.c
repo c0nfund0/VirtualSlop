@@ -463,7 +463,7 @@ static DWORD WINAPI input_thread(void *arg)
 
 /* ---- sending a frame: the rectangles out of a top-down BGRA image ---- */
 static unsigned char *g_pay; /* the slot being packed */
-static struct {
+static struct screen_stats {
     unsigned frames, rects;
     unsigned long long bytes;
     double cap_ms;                          /* QPC ticks: acquire to mapped */
@@ -1062,7 +1062,8 @@ static void stats_tick(uint64_t *last, int capture)
     send_msg(FV_STATS, line, strlen(line), NULL, 0);
     if (g_state && !g_dead)
         g_state->last_stream_ms = (LONGLONG)GetTickCount64();
-    memset(&st, 0, sizeof st);
+    static const struct screen_stats zero;
+    st = zero;
     *last = now;
 }
 

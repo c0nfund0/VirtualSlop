@@ -267,6 +267,8 @@ static void engine_tests(void)
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_GRAYED), "HCS: Pause enabled");
+    static int saved[VMC_COUNT];
+    memcpy(saved, ran, sizeof saved);   /* the commands run here are this test's own */
     int r0 = ran[VMC_RESET], p0 = ran[VMC_PAUSE], a0 = vmw.asked;
     note_text[0] = 0;
     cmd(h, VMC_RESET);
@@ -280,7 +282,7 @@ static void engine_tests(void)
     note_text[0] = 0;
     SendMessageW(h, WM_MENUSELECT, MAKEWPARAM(VMW_ID(VMC_PAUSE), 0), (LPARAM)GetSubMenu(bar, 0));
     CHECK(note_text[0] == 0, "HCS: highlighting Pause says nothing");
-    ran[VMC_PAUSE] = p0;
+    memcpy(ran, saved, sizeof saved);   /* (not ran[VMC_PAUSE] = p0: CodeQL's build-less C mode misreads it, cpp/overflow-buffer) */
     DestroyWindow(h);
     /* the native engine's table: Lock and the views greyed, Reset not */
     EngineCfg en = { ENGINE_NATIVE, GPU_NONE, GUEST_OS_WINDOWS };

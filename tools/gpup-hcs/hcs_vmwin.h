@@ -25,6 +25,21 @@
 #ifndef GPUP_HCS_VMWIN_H
 #define GPUP_HCS_VMWIN_H
 #include "../../src/ui_vmwin.h"
+#include <io.h>
+#include <fcntl.h>
+/* a file for writing through CreateFile (no CRT creation mode; this user's
+ * default access), as a stdio stream; append: at its end, kept */
+static FILE *hm_wopen(const wchar_t *path, int append)
+{
+    HANDLE h = CreateFileW(path, append ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ, NULL, append ? OPEN_ALWAYS : CREATE_ALWAYS,
+                      FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, append ? _O_APPEND : 0);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    FILE *f = _fdopen(fd, append ? "ab" : "wb");
+    if (!f) _close(fd);
+    return f;
+}
 
 #define HM_ID0 0x2000
 #define HM_ID(c) (HM_ID0 + (c))
@@ -282,7 +297,7 @@ static int hm_png(const wchar_t *path, const unsigned char *bgra, int w, int h)
     size_t row = (size_t)w * 3 + 1, raw = row * (size_t)h;
     size_t nblk = raw / 65535 + 1, zn = 2 + raw + nblk * 5 + 4;
     unsigned char *z = malloc(zn), *r = malloc(row);
-    FILE *f = _wfopen(path, L"wb");
+    FILE *f = hm_wopen(path, 0);
     int ok = z && r && f;
     if (ok) {
         size_t o = 0, left = raw, blk = 0;

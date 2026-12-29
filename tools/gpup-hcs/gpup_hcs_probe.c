@@ -869,8 +869,8 @@ static void mok_keep(const char *tag, int half)
     memcpy(f + sizeof fh, &ih, sizeof ih);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
-            memcpy(f + fh.bfOffBits + (size_t)y * stride + x * 3,
-                   mok_last + ((size_t)y * s * mok_lw + x * s) * 4, 3);
+            memcpy(f + fh.bfOffBits + (size_t)y * stride + (size_t)x * 3,
+                   mok_last + ((size_t)y * s * mok_lw + (size_t)x * s) * 4, 3);
     _snwprintf(name, 47, L"mok-%03d-%hs.bmp", ++mok_kept, tag);
     name[47] = 0;
     write_out(name, f, fh.bfSize);

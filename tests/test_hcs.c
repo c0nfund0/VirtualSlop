@@ -10,6 +10,7 @@
  *
  * usage: test_hcs OUTDIR   (writes OUTDIR/doc-*.json, OUTDIR/disk.raw, OUTDIR/disk.vhd)
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,7 +29,8 @@ static void save(const char *name, const void *p, size_t n)
 {
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", outdir, name);
-    FILE *f = fopen(path, "wb");
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);   /* test files 0600, as vslop's own */
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
     CHECK(f && fwrite(p, 1, n, f) == n, "cannot write %s", path);
     if (f) fclose(f);
 }

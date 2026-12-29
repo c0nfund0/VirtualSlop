@@ -21,11 +21,26 @@
 
 static int fails, checks, saves, privates;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#include <io.h>
+#include <fcntl.h>
+/* a file for writing through CreateFile (no CRT creation mode; this user's
+ * default access), as a stdio stream; append: at its end, kept */
+static FILE *t_open(const char *path, int append)
+{
+    HANDLE h = CreateFileA(path, append ? FILE_APPEND_DATA : GENERIC_WRITE, FILE_SHARE_READ, NULL, append ? OPEN_ALWAYS : CREATE_ALWAYS,
+                      FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, append ? _O_APPEND : 0);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    FILE *f = _fdopen(fd, append ? "ab" : "wb");
+    if (!f) _close(fd);
+    return f;
+}
 
 int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
 {
     (void)cb; (void)ctx;
-    FILE *f = fopen(path, "wb");
+    FILE *f = t_open(path, 0);
     if (!f) return 0;
     for (int i = 0; i < nv; i++) if (fwrite(v[i].p, 1, v[i].n, f) != v[i].n) { fclose(f); return 0; }
     saves++;
@@ -37,7 +52,7 @@ static void put(const char *dir, const char *name, const void *p, size_t n)
 {
     char path[600];
     snprintf(path, sizeof path, "%s\\%s", dir, name);
-    FILE *f = fopen(path, "wb");
+    FILE *f = t_open(path, 0);
     if (f) { fwrite(p, 1, n, f); fclose(f); }
 }
 
