@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 90-vslop-d3d12 - systemd user-environment generator (docs/GPUP_PLAN.md
+# 6.5), installed in /usr/lib/systemd/user-environment-generators/ only on
+# request. Each user session's manager runs it at start; it prints Mesa's
+# d3d12 choice only in a Hyper-V VM with /dev/dxg (an HCS VM with GPU-P),
+# so under vslop's own engine nothing changes. Everything the session
+# starts (gnome-shell included) then renders OpenGL through D3D12 on the
+# RTX 3080 instead of llvmpipe.
+[ -e /dev/dxg ] || exit 0
+[ "$(systemd-detect-virt 2>/dev/null)" = microsoft ] || exit 0
+echo GALLIUM_DRIVER=d3d12
+echo MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA

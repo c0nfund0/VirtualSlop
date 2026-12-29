@@ -20,6 +20,15 @@ if [ -s "$IN/vslop-gpup.service" ] && ! cmp -s "$IN/vslop-gpup.service" /etc/sys
     systemctl daemon-reload
     echo "vslop-gpup.service updated from the host (next boot)"
 fi
+# the session-wide d3d12 choice (90-vslop-d3d12), only on request: a file
+# d3d12-env-on (with the generator) or d3d12-env-off in the --in folder
+GEN=/usr/lib/systemd/user-environment-generators/90-vslop-d3d12
+if [ "${1:-}" != desktop ] && [ -s "$IN/d3d12-env-on" ] && [ -s "$IN/90-vslop-d3d12" ]; then
+    install -D -m 0755 "$IN/90-vslop-d3d12" "$GEN" && echo "installed $GEN (sessions from now on)"
+fi
+if [ "${1:-}" != desktop ] && [ -e "$IN/d3d12-env-off" ] && [ -e "$GEN" ]; then
+    rm -f "$GEN" && echo "removed $GEN"
+fi
 W=/usr/lib/wsl/lib
 sec() { echo; echo "== $*"; }
 if [ "${1:-}" != desktop ]; then
@@ -110,13 +119,27 @@ asuser() {
         XDG_RUNTIME_DIR=/run/user/$UID_ DISPLAY="$(get DISPLAY)" XAUTHORITY="$(get XAUTHORITY)" \
         WAYLAND_DISPLAY="$(get WAYLAND_DISPLAY)" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID_/bus "$@"
 }
-sec "glxinfo -B, Mesa's own order (d3d12 first), NVIDIA adapter"
-asuser $NV timeout 60 glxinfo -B 2>&1 | head -40
-sec "glxinfo -B, GALLIUM_DRIVER=d3d12, NVIDIA adapter, debug"
-asuser $NV GALLIUM_DRIVER=d3d12 $MESADBG timeout 60 glxinfo -B 2>&1 | head -50
-sec "eglinfo -B wayland, NVIDIA adapter"
-asuser $NV timeout 60 eglinfo -B -p wayland 2>&1 | head -40
-sec "glxgears 20 s, NVIDIA adapter (vsync off)"
-asuser $NV vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|GL_VERSION|frames|rror' | head -10
-sec "glxgears 20 s, llvmpipe for comparison (vsync off)"
-asuser GALLIUM_DRIVER=llvmpipe vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|frames' | head -10
+D3D="GALLIUM_DRIVER=d3d12 $NV"
+sec "session-wide d3d12 setting"
+ls -l "$GEN" 2>&1
+echo "$ENV" | grep -E '^(GALLIUM_DRIVER|MESA_D3D12_DEFAULT_ADAPTER_NAME)=' || echo "not set in the session"
+sec "gnome-shell: which Mesa back end it has loaded"
+GS=$(pgrep -u "$U" -x gnome-shell | head -1)
+if [ -n "$GS" ]; then
+    tr '\0' '\n' < /proc/$GS/environ | grep -E '^(GALLIUM_DRIVER|MESA_D3D12|LIBGL)' || echo "no Mesa variables in its environment"
+    grep -o -E '[^/ ]*(libLLVM|libd3d12|libdxcore|libgallium|dri/[a-z_]*)[^ ]*' /proc/$GS/maps | sort -u
+    echo "(libLLVM mapped: llvmpipe; libd3d12/libdxcore mapped: d3d12)"
+fi
+sec "glxinfo -B, d3d12 on the NVIDIA adapter"
+asuser $D3D timeout 60 glxinfo -B 2>&1 | grep -E 'renderer|Device|Accelerated|Video memory|version string' | head -12
+for m in "d3d12:$D3D" "llvmpipe:GALLIUM_DRIVER=llvmpipe"; do
+    name=${m%%:*}; vars=${m#*:}
+    sec "glxgears 20 s windowed, $name (vsync off)"
+    asuser $vars vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|frames|rror' | head -8
+    sec "glxgears 20 s fullscreen, $name (vsync off)"
+    asuser $vars vblank_mode=0 timeout 20 glxgears -fullscreen 2>&1 | grep -E 'frames|rror' | head -8
+done
+if command -v es2gears_x11 >/dev/null; then
+    sec "es2gears_x11 15 s, d3d12 (vsync off)"
+    asuser $D3D vblank_mode=0 timeout 15 es2gears_x11 2>&1 | grep -E 'GL_RENDERER|frames|rror' | head -8
+fi

@@ -3710,6 +3710,32 @@ after it, and the test waited there for a login; now Type=exec, and the
 desktop tests run as their own transient unit (systemd-run) that sends
 text-NNNN-linux-desktop.txt. The test installs the new unit from --in.
 
+### 6.5 OpenGL on the RTX 3080; making it the session's choice
+Run: glxinfo with GALLIUM_DRIVER=d3d12 and MESA_D3D12_DEFAULT_ADAPTER_NAME=
+NVIDIA in the session reports "D3D12 (NVIDIA GeForce RTX 3080)". With the
+adapter name alone Mesa stays on llvmpipe: in this Xwayland software-DRI
+setup its own order does not reach d3d12. Wayland EGL clients still fail
+(no render node). Next round: glxgears windowed and fullscreen on d3d12
+and on llvmpipe (no glmark2: the HCS VM has no network), es2gears_x11 if
+there, and which Mesa back end gnome-shell has loaded (libLLVM or
+libd3d12 in its maps).
+
+Making it permanent, prepared, not on: `linux/90-vslop-d3d12`, a systemd
+user-environment generator that prints both variables only with /dev/dxg
+in a Hyper-V VM (nothing changes under vslop's engine). The boot test
+installs it when the --in folder has d3d12-env-on and 90-vslop-d3d12, and
+removes it when it has d3d12-env-off, so a bad session is undone through
+--in without vslop. Options:
+1. session-wide (the generator): every app, gnome-shell too; gnome-shell
+   would then composite through d3d12 too (untested: faster, or a broken
+   login that d3d12-env-off undoes at the next boot);
+2. apps without gnome-shell: not cleanly possible: GNOME starts apps
+   from gnome-shell's own environment, so unsetting the variables for
+   gnome-shell's unit unsets them for the apps it starts; only per-program
+   wrappers (a script in /usr/local/bin per program) or .desktop overrides;
+3. terminal only: both variables in ~/.bashrc behind the same check:
+   programs started from a terminal, nothing else.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
