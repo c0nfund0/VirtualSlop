@@ -94,6 +94,9 @@ typedef struct {
                                      * NULL: fresh variables in memory each run */
     int guest_ports;                /* 1: the Hyper-V socket service table for HCS_PORT_AGENT and
                                      * HCS_PORT_FAST (the guest tools' channels) */
+    int tpm;                        /* 1: a virtual TPM (SecuritySettings EnableTpm, isolation
+                                     * GuestStateOnly); needs guest_state and runtime_state */
+    const char *runtime_state;      /* the runtime state file (<disk>.vmrs), or NULL */
 } HcsVmDoc;
 /* The create document: schema 2.HCS_SCHEMA_MINOR, the compute system ends
  * with its last handle (vslop's process), Hyper-V's UEFI with or without
@@ -116,7 +119,13 @@ int hcs_doc_shutdown(JsonW *w);
 /* The guest state file for VHD: the same path with ".vmgs" in place of
  * its extension (disk.vhd -> disk.vmgs), next to it. 1 = it fit. */
 int hcs_guest_state_path(const char *vhd, char *out, size_t outn);
-/* -guest-os windows|linux, or vm.cfg's "os" (the manager's windows11,
+/* The same with ".vmrs": the runtime state file a vTPM needs. */
+int hcs_runtime_state_path(const char *vhd, char *out, size_t outn);
+/* -tpm / vm.cfg "tpm" for -engine hcs: "none" = off, any other value =
+ * on (the vTPM's state lives in the guest state file, not in a file of
+ * its own), not given = the guest OS's default (owner, 2026-12-29: on
+ * for Windows, off for Linux). */
+int hcs_tpm_wanted(int given, int none, int guest_os);/* -guest-os windows|linux, or vm.cfg's "os" (the manager's windows11,
  * linux, linux-secure, other): GUEST_OS_*, or -1 for an unknown value */
 int hcs_guest_os_parse(const char *v);
 /* The basic-session pipe's name for compute system id (a GUID's text):

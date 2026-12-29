@@ -308,6 +308,27 @@ off:
 its OVMF backend (vslop's own engine, `-bios-vars`) is not written yet, so
 native-engine guests still enroll their key with MokManager.
 
+### The virtual TPM
+
+A Windows guest gets Hyper-V's virtual TPM by default; a Linux guest only
+with `-tpm on` (vm.cfg `tpm = on`); `-tpm none` turns it off. (Any other
+`-tpm` value, a native VM's TPM file name, also means "on": the vTPM's
+state lives in the guest state file, not in a file of its own.) It needs
+Windows 11 24H2 or later and the full Hyper-V feature; without them a
+default vTPM is left out with a note, and `-tpm on` refuses to start.
+vslop adds the runtime state file `<disk>.vmrs` next to the disk and makes
+both state files readable by this user only (plus the VM's own grant).
+
+The guest state file is not encrypted by the vTPM (isolation
+"GuestStateOnly"); Hyper-V converts a version 1 file to version 3 on the
+first boot with the vTPM, and that boot drops MokList, so vslop puts the
+module signing key back before every start of a Linux guest with Secure
+Boot. A Windows guest may turn on BitLocker (device encryption) by itself
+once it sees a TPM: its disk can then be read only together with its
+`.vmgs`. Keep the two together (move and back up both); the recovery key
+is in the Microsoft account, or `manage-bde -protectors -get C:` in the
+guest.
+
 ## What works and what does not (yet)
 
 Works: start, the window (keyboard, mouse, scaling, reconnect after a

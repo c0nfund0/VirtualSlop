@@ -13,6 +13,7 @@ static const char *const cap_names[ECAP_COUNT] = {
     [ECAP_USB] = "usb", [ECAP_GUEST_CHANNEL] = "guest-channel", [ECAP_FILES] = "files",
     [ECAP_DISPLAY_SWITCH] = "display-switch", [ECAP_SHARE] = "shared-folders", [ECAP_AUDIO] = "audio",
     [ECAP_GPU_PARTITION] = "gpu-partition",
+    [ECAP_TPM] = "tpm",
 };
 
 static void cap_off(EngineCaps *c, int cap, const char *why)

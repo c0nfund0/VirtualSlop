@@ -5675,6 +5675,10 @@ static int hcs_main(int argc, char **argv)
     r.secure_boot = vm_opts.secure_boot != 0;   /* -1 (not given): on */
     r.host_key = ui_hostkey_def()->opt;
     r.menu = g_menu;
+    /* -tpm / vm.cfg tpm: none = no vTPM, any other value = one (a native
+     * VM's state file name too); "on" insists (a host without it refuses) */
+    r.tpm = hcs_tpm_wanted(g_tpm_path != NULL, g_tpm_none, r.guest_os);
+    r.tpm_asked = g_tpm_path && !strcmp(g_tpm_path, "on");
     return hcs_run(&r);
 }
 

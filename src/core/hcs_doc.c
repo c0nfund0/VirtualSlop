@@ -25,7 +25,7 @@ static const HcsOpt hcs_opts[] = {
     { "-engine", HO_USE, NULL }, { "-gpu", HO_USE, NULL }, { "-control", HO_USE, NULL },
     { "-display", HO_USE, NULL }, { "-guest-os", HO_USE, NULL }, { "-secure-boot", HO_USE, NULL },
     /* Hyper-V's machine has its own of these, or the first increment none */
-    { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_IGNORE, NULL },
+    { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_USE, NULL },
     { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },
     { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_IGNORE, NULL }, { "-guest-tools", HO_IGNORE, NULL },
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
@@ -206,15 +206,22 @@ int hcs_view_pipe_name(const char *id, char *out, size_t outn)
     return id && *id && n > 0 && (size_t)n < outn && hcs_pipe_ok(out);
 }
 
-int hcs_guest_state_path(const char *vhd, char *out, size_t outn)
+static int hcs_state_path(const char *vhd, const char *ext, char *out, size_t outn)
 {
     if (!vhd || !*vhd) return 0;
     size_t len = strlen(vhd), b = len;
     while (b && vhd[b - 1] != '/' && vhd[b - 1] != '\\' && vhd[b - 1] != ':') b--;
     const char *dot = strrchr(vhd + b, '.');
     size_t stem = dot && dot > vhd + b ? (size_t)(dot - vhd) : len;
-    int n = snprintf(out, outn, "%.*s.vmgs", (int)stem, vhd);
+    int n = snprintf(out, outn, "%.*s%s", (int)stem, vhd, ext);
     return n > 0 && (size_t)n < outn;
+}
+int hcs_guest_state_path(const char *vhd, char *out, size_t outn) { return hcs_state_path(vhd, ".vmgs", out, outn); }
+int hcs_runtime_state_path(const char *vhd, char *out, size_t outn) { return hcs_state_path(vhd, ".vmrs", out, outn); }
+int hcs_tpm_wanted(int given, int none, int guest_os)
+{
+    if (none) return 0;
+    return given || guest_os == GUEST_OS_WINDOWS;
 }
 
 int hcs_guest_os_parse(const char *v)
@@ -249,6 +256,11 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
         return 0;
     }
     if (d->guest_state && !*d->guest_state) { snprintf(err, errn, "the guest state file's path is empty"); return 0; }
+    if (d->runtime_state && !*d->runtime_state) { snprintf(err, errn, "the runtime state file's path is empty"); return 0; }
+    if (d->tpm && (!d->guest_state || !d->runtime_state)) {
+        snprintf(err, errn, "a virtual TPM needs the guest state and runtime state files");
+        return 0;
+    }
     jw_obj(w);
     jw_key(w, "Owner"); jw_str(w, HCS_OWNER);
     jw_key(w, "SchemaVersion"); jw_obj(w);
@@ -332,6 +344,15 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     if (d->guest_state) {
         jw_key(w, "GuestState"); jw_obj(w);
         jw_key(w, "GuestStateFilePath"); jw_str(w, d->guest_state);
+        if (d->runtime_state) { jw_key(w, "RuntimeStateFilePath"); jw_str(w, d->runtime_state); }
+        jw_end(w);
+    }
+    if (d->tpm) {   /* the vTPM's state in the guest state file (research/hcs-tpm, run on the owner's host) */
+        jw_key(w, "SecuritySettings"); jw_obj(w);
+        jw_key(w, "EnableTpm"); jw_bool(w, 1);
+        jw_key(w, "Isolation"); jw_obj(w);
+        jw_key(w, "IsolationType"); jw_str(w, "GuestStateOnly");
+        jw_end(w);
         jw_end(w);
     }
     jw_end(w);                                  /* VirtualMachine */

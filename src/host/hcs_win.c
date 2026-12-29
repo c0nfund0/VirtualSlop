@@ -65,6 +65,7 @@
 #include "core/sign_key.h"
 #include "core/uefi_vars.h"
 #include "ui_vmwin.h"   /* VMC_*: the window's Machine menu */
+#include "host/win_acl.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")
@@ -95,6 +96,7 @@ static struct {
     pfnHcsWaitForComputeSystemExit WaitExit;
     pfnHcsSystemOp Pause, Resume;              /* optional: Machine > Pause */
     HRESULT (WINAPI *CreateGuestState)(PCWSTR);   /* HcsCreateEmptyGuestStateFile */
+    HRESULT (WINAPI *CreateRuntimeState)(PCWSTR); /* HcsCreateEmptyRuntimeStateFile: a vTPM's */
 } hcs;
 
 #define HCS_OP_TIMEOUT_MS   120000u     /* one HCS call's operation */
@@ -124,6 +126,35 @@ static void hcs_load(void)
     hcs.Pause = (pfnHcsSystemOp)(void (*)(void))GetProcAddress(cc, "HcsPauseComputeSystem");
     hcs.Resume = (pfnHcsSystemOp)(void (*)(void))GetProcAddress(cc, "HcsResumeComputeSystem");
     hcs.CreateGuestState = (HRESULT (WINAPI *)(PCWSTR))(void (*)(void))GetProcAddress(cc, "HcsCreateEmptyGuestStateFile");
+    hcs.CreateRuntimeState = (HRESULT (WINAPI *)(PCWSTR))(void (*)(void))GetProcAddress(cc, "HcsCreateEmptyRuntimeStateFile");
+}
+
+/* Can this host give an HCS VM a virtual TPM? x64 (this build), Windows
+ * 11 24H2 (build 26100) or later, and the full Hyper-V feature (its
+ * management service, vmms): the Virtual Machine Platform alone has the
+ * compute service but no vTPM (research/hcs-tpm on the owner's host).
+ * 1 = yes; else why says why not. */
+static int hcs_tpm_capable(char *why, size_t n)
+{
+    typedef LONG (WINAPI *pRtlGetVersion)(OSVERSIONINFOW *);
+    OSVERSIONINFOW v;
+    memset(&v, 0, sizeof v);
+    v.dwOSVersionInfoSize = sizeof v;
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    pRtlGetVersion gv = nt ? (pRtlGetVersion)(void (*)(void))GetProcAddress(nt, "RtlGetVersion") : NULL;
+    if (!gv || gv(&v) != 0 || v.dwBuildNumber < 26100) {
+        snprintf(why, n, "Windows 11 24H2 (build 26100) or later is needed for an HCS VM's vTPM (this is build %lu)",
+                 (unsigned long)v.dwBuildNumber);
+        return 0;
+    }
+    SC_HANDLE sc = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), s = sc ? OpenServiceW(sc, L"vmms", SERVICE_QUERY_STATUS) : NULL;
+    if (s) CloseServiceHandle(s);
+    if (sc) CloseServiceHandle(sc);
+    if (!s) {
+        snprintf(why, n, "an HCS VM's vTPM needs the full Hyper-V Windows feature (the Virtual Machine Platform alone has none)");
+        return 0;
+    }
+    return 1;
 }
 
 /* Member of the local "Hyper-V Administrators" group (S-1-5-32-578)? */
@@ -541,7 +572,7 @@ static void hcs_mok(const HcsRun *r, const char *vmgs, const char *folder)
 
 /* After the compute system exists: everything torn down (no die() in
  * between: the access entry and the system are cleaned up first). */
-static const wchar_t *hcs_fail_vmgs;   /* the guest state file's access, revoked too */
+static const wchar_t *hcs_fail_vmgs, *hcs_fail_vmrs;   /* the state files' access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
     if (sys) {
@@ -550,6 +581,7 @@ static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *
     }
     hcs.Revoke(id, vhd);
     if (hcs_fail_vmgs) hcs.Revoke(id, hcs_fail_vmgs);
+    if (hcs_fail_vmrs) hcs.Revoke(id, hcs_fail_vmrs);
     die("%s", msg);
 }
 
@@ -596,6 +628,35 @@ int hcs_run(const HcsRun *r)
         if (FAILED(gh)) die("-engine hcs: cannot make the guest state file %s (0x%08lX)", vmgs, (unsigned long)gh);
         vlog(LOG_NOTE, "-engine hcs: made the guest state file %s", hcs_base(vmgs));
     }
+    /* the vTPM (owner, 2026-12-29: on for Windows, opt-in for Linux): its
+     * state in the guest state file, plus a runtime state file */
+    int tpm = r->tpm;
+    char vmrs[1100], why[200];
+    wchar_t *wvmrs = NULL;
+    if (tpm && !hcs_tpm_capable(why, sizeof why)) {
+        if (r->tpm_asked) die("-engine hcs: -tpm: %s; without it: -tpm none", why);
+        vlog(LOG_NOTE, "-engine hcs: no vTPM: %s", why);
+        tpm = 0;
+    }
+    if (tpm) {
+        if (!hcs_runtime_state_path(vhd_u8, vmrs, sizeof vmrs) || !(wvmrs = hcs_wide(vmrs)))
+            die("-engine hcs: the disk's path is too long for its runtime state file");
+        if (!host_path_exists(vmrs)) {
+            HRESULT rh = hcs.CreateRuntimeState ? hcs.CreateRuntimeState(wvmrs) : E_NOTIMPL;
+            if (FAILED(rh)) die("-engine hcs: cannot make the runtime state file %s (0x%08lX); without a vTPM: -tpm none", vmrs,
+                                (unsigned long)rh);
+        }
+        if (r->guest_os == GUEST_OS_WINDOWS)
+            vlog(LOG_NOTE, "-engine hcs: the VM has a vTPM. Windows may turn on BitLocker (device encryption) by itself: the\n"
+                           "disk can then be read only with %s, so keep it with the VM (move and back up both); the\n"
+                           "recovery key is in the Microsoft account, or `manage-bde -protectors -get C:` in the guest.",
+                 hcs_base(vmgs));
+    }
+    /* the guest state holds UEFI variables and the vTPM's state: this user
+     * only (the VM's own grant below is kept) */
+    DWORD ae = wacl_make_private(wvmgs, NULL, 0);
+    if (!ae && wvmrs) ae = wacl_make_private(wvmrs, NULL, 0);
+    if (ae) vlog(LOG_WARN, "-engine hcs: cannot make the VM's state files private to this user (error %lu)", (unsigned long)ae);
     char id[40], pipe[200], sid[192];
     if (!hcs_new_id(id)) die("-engine hcs: no random bytes for the VM's id");
     int view = !r->headless;
@@ -617,6 +678,8 @@ int hcs_run(const HcsRun *r)
     d.secure_boot = r->secure_boot;
     d.guest_state = vmgs;
     d.guest_ports = 1;   /* the guest tools' Hyper-V sockets: the agent, the fast view */
+    d.tpm = tpm;
+    d.runtime_state = tpm ? vmrs : NULL;
     JsonW w;
     jw_init(&w);
     char err[400];
@@ -633,7 +696,13 @@ int hcs_run(const HcsRun *r)
         hcs.Revoke(wid, vhd);
         die("-engine hcs: cannot give the VM access to its guest state file %s: 0x%08lX", hcs_base(vmgs), (unsigned long)hr);
     }
+    if (wvmrs && FAILED(hr = hcs.Grant(wid, wvmrs))) {
+        hcs.Revoke(wid, vhd);
+        hcs.Revoke(wid, wvmgs);
+        die("-engine hcs: cannot give the VM access to its runtime state file %s: 0x%08lX", hcs_base(vmrs), (unsigned long)hr);
+    }
     hcs_fail_vmgs = wvmgs;
+    hcs_fail_vmrs = wvmrs;
     HCS_SYSTEM sys = NULL;
     HCS_OPERATION op = hcs.CreateOperation(NULL, NULL);
     hr = op ? hcs_finish("creating the VM", op, hcs.Create(wid, doc, op, NULL, &sys)) : E_OUTOFMEMORY;
@@ -718,7 +787,9 @@ int hcs_run(const HcsRun *r)
     hr = hcs.Revoke(wid, vhd);
     if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
     hcs.Revoke(wid, wvmgs);
+    if (wvmrs) hcs.Revoke(wid, wvmrs);
     free(wvmgs);
+    free(wvmrs);
     free(wid);
     free(vhd);
     vlog(LOG_NOTE, "-engine hcs: the VM is off");

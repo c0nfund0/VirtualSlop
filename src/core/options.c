@@ -419,7 +419,8 @@ const OptDef opts_machine[] = {
           "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
           "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
           "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
-          "            DEV.vbox.tpm); -tpm none: no TPM\n"),
+          "            DEV.vbox.tpm); -tpm none: no TPM. With -engine hcs: Hyper-V's vTPM, on\n"
+          "            for Windows guests (any value but none), -tpm on for Linux ones\n"),
     OPT_V("-tpm-protect", opt_tpm_protect,
           WL("-tpm-protect: user or none",
              "-tpm-protect: only none in this build (user, the TPM's state encrypted for the Windows user with DPAPI, "

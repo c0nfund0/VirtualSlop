@@ -39,6 +39,8 @@ typedef struct {
     int secure_boot;                /* 1: the guest OS's Secure Boot template */
     const char *host_key;           /* -host-key's name, NULL = Right Ctrl */
     int menu;                       /* -menu: UI_MENU_AUTO or UI_MENU_ALWAYS */
+    int tpm;                        /* 1: a virtual TPM (hcs_tpm_wanted()) */
+    int tpm_asked;                  /* ... asked for (-tpm / vm.cfg tpm), not the guest OS's default */
 } HcsRun;
 /* The whole run; returns vslop's exit code (0: the VM went off). Problems
  * before the VM starts end in die() with what to do. */

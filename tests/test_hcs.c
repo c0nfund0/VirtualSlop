@@ -194,6 +194,31 @@ static void test_docs(void)
         jw_init(&w);
         CHECK(!hcs_doc_create(&l, &w, err, sizeof err), "an empty guest state path is refused");
         jw_free(&w);
+        /* the vTPM: its state in the guest state file, a runtime state file */
+        l.guest_os = GUEST_OS_WINDOWS;
+        l.guest_state = "C:\\VMs\\w\\disk.vmgs";
+        l.runtime_state = "C:\\VMs\\w\\disk.vmrs";
+        l.tpm = 1;
+        jw_init(&w);
+        ok = hcs_doc_create(&l, &w, err, sizeof err);
+        t = jw_text(&w);
+        CHECK(ok && t && strstr(t, "\"GuestState\":{\"GuestStateFilePath\":\"C:\\\\VMs\\\\w\\\\disk.vmgs\",\"RuntimeStateFilePath\":"
+                                     "\"C:\\\\VMs\\\\w\\\\disk.vmrs\"},\"SecuritySettings\":{\"EnableTpm\":true,\"Isolation\":"
+                                     "{\"IsolationType\":\"GuestStateOnly\"}}}}"),
+              "the vTPM: SecuritySettings after GuestState, in VirtualMachine: %s", t ? t : err);
+        if (t) save("doc-create-tpm.json", t, strlen(t));
+        jw_free(&w);
+        l.runtime_state = NULL;
+        jw_init(&w);
+        CHECK(!hcs_doc_create(&l, &w, err, sizeof err) && strstr(err, "TPM"), "a vTPM without a runtime state file is refused");
+        jw_free(&w);
+        l.tpm = 0;
+    }
+    {
+        char rs[64];
+        CHECK(hcs_runtime_state_path("G:\\V\\w\\disk.vhd", rs, sizeof rs) && !strcmp(rs, "G:\\V\\w\\disk.vmrs"), "vmrs path: %s", rs);
+        CHECK(hcs_tpm_wanted(0, 0, GUEST_OS_WINDOWS) && !hcs_tpm_wanted(0, 0, GUEST_OS_LINUX), "vTPM defaults: Windows on, Linux off");
+        CHECK(hcs_tpm_wanted(1, 0, GUEST_OS_LINUX) && !hcs_tpm_wanted(0, 1, GUEST_OS_WINDOWS), "vTPM: asked for, or none");
     }
     {
         char gs[64];
@@ -275,7 +300,7 @@ static void test_args(void)
                err, sizeof err, notes, sizeof notes) && !notes[0], "every used option: %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -net user -nic user -tpm d.tpm -usb -bios bundled:ovmf -cdrom x.iso -agent off -rtc local -net user",
                err, sizeof err, notes, sizeof notes), "ignored ones refused: %s", err);
-    CHECK(!strcmp(notes, "-net -nic -tpm -usb -bios -cdrom -agent -rtc"), "notes: [%s]", notes);
+    CHECK(!strcmp(notes, "-net -nic -usb -bios -cdrom -agent -rtc"), "notes: [%s]", notes);   /* -tpm: the vTPM */
     CHECK(args("-engine hcs -hda d.vdi -drive x.iso,media=cdrom", err, sizeof err, notes, sizeof notes) &&
           strstr(notes, "-drive(CD)"), "a CD drive: %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off -gpu3d", err, sizeof err, notes, sizeof notes) == 0 &&
