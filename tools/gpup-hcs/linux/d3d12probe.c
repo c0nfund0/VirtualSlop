@@ -34,6 +34,12 @@ static const GUID ATTR_D3D12_GRAPHICS = {0x0c9ece4d, 0x2f6e, 0x4f01,
                                          {0x8c, 0x96, 0xe8, 0x9e, 0x33, 0x1b, 0x47, 0xb1}};
 static const GUID ATTR_D3D12_CORE_COMPUTE = {0x248e2800, 0xa793, 0x4724,
                                              {0xab, 0xaa, 0x23, 0xa6, 0xde, 0x1b, 0xe0, 0x90}};
+static const GUID ATTR_D3D11_GRAPHICS = {0x8c47866b, 0x7583, 0x450d,
+                                         {0xf0, 0xf0, 0x6b, 0xad, 0xa8, 0x95, 0xaf, 0x4b}};
+static const GUID ATTR_GENERIC_ML = {0xb71b0d41, 0x1088, 0x422f,
+                                     {0xa2, 0x7c, 0x02, 0x50, 0xb7, 0xd3, 0xa9, 0x88}};
+static const GUID ATTR_GENERIC_MEDIA = {0x8eb2c848, 0x82f6, 0x4b49,
+                                        {0xaa, 0x87, 0xae, 0xcf, 0xcf, 0x01, 0x74, 0xc6}};
 static const GUID IID_ID3D12Device = {0x189819f1, 0x1db6, 0x4b57,
                                       {0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7}};
 
@@ -122,6 +128,13 @@ static void list(Factory *f, const GUID *attr, const char *name, int devices)
         printf("  %u: \"%s\" hardware %d, dedicated %llu MB, driver %u.%u.%u.%u\n", i, desc, hw,
                (unsigned long long)(mem >> 20), (unsigned)(ver >> 48), (unsigned)(ver >> 32) & 0xffff,
                (unsigned)(ver >> 16) & 0xffff, (unsigned)ver & 0xffff);
+        printf("     attributes: d3d11-graphics %d, d3d12-graphics %d, d3d12-core-compute %d, "
+               "generic-ml %d, generic-media %d\n",
+               a->v->IsAttributeSupported(a, &ATTR_D3D11_GRAPHICS),
+               a->v->IsAttributeSupported(a, &ATTR_D3D12_GRAPHICS),
+               a->v->IsAttributeSupported(a, &ATTR_D3D12_CORE_COMPUTE),
+               a->v->IsAttributeSupported(a, &ATTR_GENERIC_ML),
+               a->v->IsAttributeSupported(a, &ATTR_GENERIC_MEDIA));
         if (devices && create_device)
             try_device(desc, a);
         a->v->u.Release((Unk *)a);
@@ -151,7 +164,7 @@ int main(void)
     printf("d3d12probe: DXCoreCreateAdapterFactory: hr=0x%08x\n", (unsigned)hr);
     if (hr < 0 || !f)
         return 1;
-    list(f, &ATTR_D3D12_CORE_COMPUTE, "D3D12 core compute", 0);
+    list(f, &ATTR_D3D12_CORE_COMPUTE, "D3D12 core compute", 1);
     list(f, &ATTR_D3D12_GRAPHICS, "D3D12 graphics", 1);
     if (create_device)
         try_device("default adapter", NULL);

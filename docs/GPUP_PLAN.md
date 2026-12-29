@@ -3681,6 +3681,18 @@ compiled in the guest) separates the D3D12 runtime from Mesa:
   libraries they load (LD_DEBUG=libs) and, with strace, their opens and
   ioctls on /dev/dxg.
 
+Result: d3d12probe did not run (/run is noexec). Ubuntu's libgallium has
+DXCoreCreateAdapterFactory, D3D12CreateDevice and libdxcore.so: Mesa's
+d3d12 is built with DXCore. Mesa loads libd3d12.so, libdxcore.so and
+libd3d12core.so and calls /dev/dxg (44 ioctls), but opens nothing under
+/usr/lib/wsl/drivers: the NVIDIA D3D12 user-mode driver (libnvwgf2umx.so)
+is never loaded. Next: d3d12probe built in /var/lib/vslop-gpup, every
+adapter's attributes and a device per adapter, and strace %file of it and
+of eglinfo, showing the failed file calls and every wsl/drivers/
+DriverStore path tried (WSL maps the host's FileRepository\<folder> to
+/usr/lib/wsl/drivers/<folder>; ours is the folder hcs-find.ps1 picked).
+Desktop tests only when d3d12probe makes a device.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

@@ -35,14 +35,25 @@ timeout 60 $W/nvidia-smi 2>&1 | head -20
 sec "cudaprobe"
 timeout 120 "$D/cudaprobe" 2>&1 | tail -40
 sec "d3d12probe (DXCore adapters, D3D12CreateDevice without Mesa)"
-P=
+# /run is noexec: build where it may run
+P=; PD=/var/lib/vslop-gpup
+mkdir -p "$PD"
 if [ -s "$IN/d3d12probe.c" ]; then
-    gcc -O2 -Wall -o /run/d3d12probe "$IN/d3d12probe.c" -ldl 2>&1 && P=/run/d3d12probe
+    gcc -O2 -Wall -o "$PD/d3d12probe" "$IN/d3d12probe.c" -ldl 2>&1 && P="$PD/d3d12probe"
 elif [ -x "$D/d3d12probe" ]; then P="$D/d3d12probe"; fi
+PROBE_OK=0
 if [ -n "$P" ]; then
-    timeout 60 "$P" 2>&1
-    echo "-- the same with LD_DEBUG=libs (WSL/D3D lines)"
-    LD_DEBUG=libs timeout 60 "$P" 2>&1 | grep -E 'calling init|error|cannot|not found' | grep -E 'wsl|d3d|dxcore|nv' | head -40
+    timeout 60 "$P" > "$PD/probe.txt" 2>&1
+    cat "$PD/probe.txt"
+    grep -q 'D3D12CreateDevice(.*OK' "$PD/probe.txt" && PROBE_OK=1
+    if command -v strace >/dev/null; then
+        echo "-- strace of d3d12probe: file calls that failed, and everything under wsl/drivers/DriverStore"
+        timeout 90 strace -f -e trace=%file -o "$PD/probe.st" "$P" >/dev/null 2>&1
+        grep -E ' = -1 E' "$PD/probe.st" | grep -v -E 'locale|gconv|glibc-hwcaps|/tls/|haswell|x86_64/|/etc/ld.so' | head -80
+        echo "-- wsl/drivers/DriverStore/nv paths"
+        grep -i -E 'wsl|drivers|driverstore|nvwgf|nvd3d|nvldumd|filerepository' "$PD/probe.st" | head -60
+        echo "-- file calls in all: $(wc -l < "$PD/probe.st")"
+    fi
 else
     echo "no d3d12probe.c in the --in folder"
 fi
@@ -63,10 +74,12 @@ env $MESADBG timeout 60 eglinfo -B -p surfaceless 2>&1 | head -60
 echo "-- libraries it loads (LD_DEBUG=libs, D3D/WSL lines)"
 env $MESADBG LD_DEBUG=libs timeout 60 eglinfo -B -p surfaceless 2>&1 | grep -E 'calling init|cannot|not found|error' | grep -E 'wsl|d3d|dxcore|gallium|nv' | head -40
 if command -v strace >/dev/null; then
-    echo "-- strace openat/ioctl (dxg, d3d, wsl, dri)"
-    env $MESADBG timeout 60 strace -f -e trace=openat,ioctl -o /run/egl.st eglinfo -B -p surfaceless >/dev/null 2>&1
-    grep -E 'dxg|d3d|dxcore|wsl|/dev/dri' /run/egl.st | grep -v ENOENT | head -40
-    echo "ioctls in all: $(grep -c ioctl /run/egl.st)"
+    echo "-- strace of eglinfo: file calls that failed, and wsl/drivers/DriverStore paths"
+    env $MESADBG timeout 90 strace -f -e trace=%file,ioctl -o /var/lib/vslop-gpup/egl.st eglinfo -B -p surfaceless >/dev/null 2>&1
+    grep -v ioctl /var/lib/vslop-gpup/egl.st | grep -E ' = -1 E' | grep -v -E 'locale|gconv|glibc-hwcaps|/tls/|haswell|x86_64/|/etc/ld.so|/usr/share/(icons|fonts)' | head -80
+    echo "-- wsl/drivers/DriverStore/nv paths"
+    grep -i -E 'wsl|drivers|driverstore|nvwgf|filerepository' /var/lib/vslop-gpup/egl.st | head -60
+    echo "ioctls: $(grep -c ioctl /var/lib/vslop-gpup/egl.st)"
 else
     echo "-- no strace"
 fi
@@ -75,6 +88,7 @@ fi
 # to 15 minutes for someone to log in on the live window, then runs
 # glxinfo, eglinfo and glxgears as that user in the session (glxgears
 # shows on the desktop for 20 s each).
+if [ "$PROBE_OK" != 1 ]; then echo; echo "== no desktop tests: d3d12probe made no D3D12 device"; exit 0; fi
 sec "desktop session (waiting up to 10 min for a login)"
 journalctl -b -o cat _COMM=gnome-shell 2>/dev/null | grep -i -E 'renderer|llvmpipe|d3d12|kms|gpu' | head -20
 U=; i=0
