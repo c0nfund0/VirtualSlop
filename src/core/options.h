@@ -41,6 +41,7 @@ typedef struct VmOpts {
     int gpu;                 /* -gpu: GPU_NONE or GPU_PARTITION (-engine hcs only) */
     int guest_os;            /* -guest-os: GUEST_OS_* (core/engine.h), -1 not given (vm.cfg's "os", else Windows) */
     int secure_boot;         /* -secure-boot: 1 on, 0 off, -1 not given (-engine hcs: on) */
+    const char *guest_state; /* -guest-state: -engine hcs's guest state file, NULL = the disk's name + .vmgs */
 } VmOpts;
 extern VmOpts vm_opts;
 

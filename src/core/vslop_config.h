@@ -86,6 +86,7 @@ static const CfgOpt cfg_opts[] = {
     { "gpu3d", CFG_ONOFF },
     { "engine", CFG_VALUE }, { "gpu", CFG_VALUE },   /* since 0.7: -engine hcs, -gpu partition */
     { "guest-os", CFG_VALUE }, { "secure-boot", CFG_VALUE },   /* since 0.7 (-engine hcs) */
+    { "guest-state", CFG_PATH },
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "menu", CFG_VALUE },   { "share", CFG_SHARE },
     { "host-key", CFG_VALUE },   /* since 0.4.3 */

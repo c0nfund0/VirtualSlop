@@ -195,6 +195,15 @@ static int opt_secure_boot(const char *v)
     else return 0;
     return 1;
 }
+/* -guest-state FILE: -engine hcs's guest state file (UEFI variables, the
+ * vTPM's state) in place of the disk's name + .vmgs (vm.cfg resolves it
+ * against the VM's folder) */
+static int opt_guest_state(const char *v)
+{
+    if (!*v) return 0;
+    vm_opts.guest_state = v;
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -412,6 +421,9 @@ const OptDef opts_machine[] = {
           "  -secure-boot S  on or off: with -engine hcs, Hyper-V's UEFI checks the boot\n"
           "            loader's signature (on by default there); the native engine's Secure\n"
           "            Boot is its UEFI store's keys (-bios-vars)\n"),
+    OPT_V("-guest-state", opt_guest_state, "-guest-state: a file name",
+          "  -guest-state F  with -engine hcs, the VM's guest state file (UEFI variables,\n"
+          "            the vTPM's state); default: the disk's name + .vmgs next to it\n"),
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),

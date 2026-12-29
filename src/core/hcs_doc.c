@@ -23,7 +23,7 @@ typedef struct {
 static const HcsOpt hcs_opts[] = {
     { "-m", HO_USE, NULL }, { "-smp", HO_USE, NULL }, { "-hda", HO_USE, NULL }, { "-drive", HO_USE, NULL },
     { "-engine", HO_USE, NULL }, { "-gpu", HO_USE, NULL }, { "-control", HO_USE, NULL },
-    { "-display", HO_USE, NULL }, { "-guest-os", HO_USE, NULL }, { "-secure-boot", HO_USE, NULL },
+    { "-display", HO_USE, NULL }, { "-guest-os", HO_USE, NULL }, { "-secure-boot", HO_USE, NULL }, { "-guest-state", HO_USE, NULL },
     /* Hyper-V's machine has its own of these, or the first increment none */
     { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_USE, NULL },
     { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },

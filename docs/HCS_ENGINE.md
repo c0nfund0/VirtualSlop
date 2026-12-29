@@ -316,7 +316,10 @@ with `-tpm on` (vm.cfg `tpm = on`); `-tpm none` turns it off. (Any other
 state lives in the guest state file, not in a file of its own.) It needs
 Windows 11 24H2 or later and the full Hyper-V feature; without them a
 default vTPM is left out with a note, and `-tpm on` refuses to start.
-vslop adds the runtime state file `<disk>.vmrs` next to the disk and makes
+`-guest-state FILE` (vm.cfg `guest-state`) names another guest state
+file than `<disk>.vmgs` (one a VM already booted with, so its vTPM and
+anything sealed to it stay the same). vslop adds the runtime state file
+(the guest state file's name with `.vmrs`) next to it and makes
 both state files readable by this user only (plus the VM's own grant).
 
 The guest state file is not encrypted by the vTPM (isolation

@@ -40,6 +40,7 @@ typedef struct {
     const char *host_key;           /* -host-key's name, NULL = Right Ctrl */
     int menu;                       /* -menu: UI_MENU_AUTO or UI_MENU_ALWAYS */
     int tpm;                        /* 1: a virtual TPM (hcs_tpm_wanted()) */
+    const char *guest_state;        /* -guest-state, NULL = <disk>.vmgs */
     int tpm_asked;                  /* ... asked for (-tpm / vm.cfg tpm), not the guest OS's default */
 } HcsRun;
 /* The whole run; returns vslop's exit code (0: the VM went off). Problems

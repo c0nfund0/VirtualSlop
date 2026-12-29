@@ -619,6 +619,13 @@ int hcs_run(const HcsRun *r)
     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, vhd, -1, vhd_u8, sizeof vhd_u8, NULL, NULL) <= 0 ||
         !hcs_guest_state_path(vhd_u8, vmgs, sizeof vmgs))
         die("-engine hcs: the disk's path is too long for its guest state file");
+    if (r->guest_state) {   /* -guest-state: absolute, as HCS wants every path */
+        wchar_t *g = hcs_wide(r->guest_state), full[1024];
+        DWORD fn = g ? GetFullPathNameW(g, 1024, full, NULL) : 0;
+        free(g);
+        if (!fn || fn >= 1024 || WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, vmgs, sizeof vmgs, NULL, NULL) <= 0)
+            die("-engine hcs: -guest-state: the path is not usable");
+    }
     hcs_folder(vhd_u8, folder, sizeof folder);
     if (r->guest_os == GUEST_OS_LINUX && r->secure_boot) hcs_mok(r, vmgs, folder);
     wchar_t *wvmgs = hcs_wide(vmgs);
@@ -639,7 +646,7 @@ int hcs_run(const HcsRun *r)
         tpm = 0;
     }
     if (tpm) {
-        if (!hcs_runtime_state_path(vhd_u8, vmrs, sizeof vmrs) || !(wvmrs = hcs_wide(vmrs)))
+        if (!hcs_runtime_state_path(vmgs, vmrs, sizeof vmrs) || !(wvmrs = hcs_wide(vmrs)))   /* next to the guest state */
             die("-engine hcs: the disk's path is too long for its runtime state file");
         if (!host_path_exists(vmrs)) {
             HRESULT rh = hcs.CreateRuntimeState ? hcs.CreateRuntimeState(wvmrs) : E_NOTIMPL;

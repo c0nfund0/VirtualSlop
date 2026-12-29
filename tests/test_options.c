@@ -268,6 +268,9 @@ int main(void)
           vm_opts.guest_os == GUEST_OS_WINDOWS && vm_opts.secure_boot == 1);
     CHECK(dies("-guest-os", "macos"));
     CHECK(dies("-secure-boot", "yes"));
+    CHECK(parse("-fda", "x", (char *)NULL) == -1 && !vm_opts.guest_state);
+    CHECK(parse("-guest-state", "w\\disk-tpm.vmgs", "-fda", "x", (char *)NULL) == -1 && vm_opts.guest_state &&
+          !strcmp(vm_opts.guest_state, "w\\disk-tpm.vmgs"));
 
     /* every -config key (vslop_config.h) is an option of the tables or a
      * platform's (those the stub platform does not know are listed) */
