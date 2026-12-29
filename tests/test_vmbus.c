@@ -1323,6 +1323,28 @@ static void test_vgpu(void)
             p32(cx + 24, 0);
             n = dxg_vgpu(b, 6, cx, 32);
             CHECK(vg_call(b, n, 0x9A, r, sizeof r, &rl) && le32(r + 24) != 0 && fc_live == 1, "another context, left for CLOSEADAPTER");
+            /* CDD's devices: refused unless CDD=on */
+            uint8_t cdv[8] = { 0, 0, 0, 0, 1, 0, 0, 0 };
+            unsigned fdl = fd_live;
+            n = dxg_vgpu(b, 0, cdv, 8);
+            CHECK(vg_call(b, n, 0x9D, r, sizeof r, &rl) && rl == 8 && le32(r) == 0 && fd_live == fdl, "CREATEDEVICE for CDD: refused by default");
+            char cm[256];
+            gpupv_ctl_set("CDD", "on", cm, sizeof cm);
+            n = dxg_vgpu(b, 0, cdv, 8);
+            CHECK(vg_call(b, n, 0x9E, r, sizeof r, &rl) && rl == 8 && le32(r) != 0 && fd_live == fdl + 1, "CREATEDEVICE for CDD with CDD=on: taken");
+            gpupv_ctl_set("CDD", "", cm, sizeof cm);
+            /* QUERYADAPTERINFO 0 (UMDRIVERPRIVATE): off unless UMDPRIVATE=on */
+            static uint8_t qu[8 + 600];
+            memset(qu, 0, sizeof qu);
+            p32(qu, 0); p32(qu + 4, 600); qu[8] = 0x42;
+            fq_type = 99;
+            n = dxg_vgpu(b, 2, qu, sizeof qu);
+            CHECK(vg_call(b, n, 0xA0, r, sizeof r, &rl) && rl == 608 && le32(r) == 0xC00000BBu && fq_type == 99, "UMDRIVERPRIVATE: refused by default, the host not asked");
+            gpupv_ctl_set("UMDPRIVATE", "on", cm, sizeof cm);
+            n = dxg_vgpu(b, 2, qu, sizeof qu);
+            CHECK(vg_call(b, n, 0xA1, r, sizeof r, &rl) && rl == 608 && fq_type == 0 && fq_size == 600 && (fq_in0 & 0xFF) == 0x42,
+                  "UMDRIVERPRIVATE with UMDPRIVATE=on: the guest's bytes to the host, the size asked");
+            gpupv_ctl_set("UMDPRIVATE", "", cm, sizeof cm);
             /* QUERYADAPTERINFO 25 (NODEMETADATA): the node, flags cleared */
             uint8_t qn[8 + 78];
             memset(qn, 0, sizeof qn);

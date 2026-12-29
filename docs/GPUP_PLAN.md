@@ -1241,6 +1241,39 @@ must run the work (or the fence never moves: test63's frozen screen
 after a device restart is that kind of wait). CREATEPAGINGQUEUE needs
 the fence page mapped in the guest's IO space (SETIOSPACEREGION).
 
+### test64: CDD on the vGPU, the black screen; UMDRIVERPRIVATE
+
+test64: the context worked (a host context behind it). Then CDD (client
+hint 2) asked DDIGETSTANDARDALLOCATIONDRIVERDATA (39) for a 1024x768
+A8R8G8B8 shared primary (standard allocation type 1), NVIDIA's UMD
+asked QUERYADAPTERINFO 0 (UMDRIVERPRIVATE, 50600 bytes), and the
+guest's screen went black.
+
+Is the vGPU a display adapter? Facts from the guest's dxgkrnl (public
+symbols and disassembly): DXGADAPTER::IsDisplayAdapter is "the
+adapter has an ADAPTER_DISPLAY"; ADAPTER_DISPLAY::CreateDisplayCore
+makes one only when the kernel driver gave the display DDIs (VidPN,
+present, ...), and the vGPU's guest driver is the virtual render
+driver (render only). GETINTERNALADAPTERINFO's device types do not
+change it: DXGADAPTER::InitializeParavirtualizedAdapter takes only
+bits 3 and 4 (soft GPU, WARP) of them; a real host sends its adapter's
+own types too (DXGADAPTER::FillInternalAdapterInfo). So the vGPU is
+render only already. With a display-only (DOD) display adapter,
+Windows composes on a render adapter and presents across adapters:
+the new render adapter takes DWM's and CDD's rendering (as on a
+Hyper-V GPU-P guest, where the display is the Hyper-V video DOD) -
+and the screen waits on work the vGPU does not run yet. The shared
+primary's driver data needs the host driver's
+DxgkDdiGetStandardAllocationDriverData, which no D3DKMT call offers
+to a user-mode host.
+
+Now: CDD's devices (CREATEDEVICE with the CDD flag) are refused by
+default, so the display stays where it works; CDD=on takes them.
+UMDRIVERPRIVATE (QAI 0, the UMD's private query to its kernel driver,
+up to 64 KB, the guest's input copied, the size it asked) is forwarded
+to the host driver only with UMDPRIVATE=on (off by default: guest
+bytes into the host's kernel driver, the owner's decision).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

@@ -133,7 +133,7 @@ static uint32_t gpv_processes;
  * access from UMD), the value name terminated, the physical adapter 0;
  * without a host D3DKMT STATUS_OBJECT_NAME_NOT_FOUND (a real host's
  * answer to the WSL2 guest's one). Everything else: STATUS_NOT_SUPPORTED. */
-enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_REG, QF_NODE };
+enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_REG, QF_NODE, QF_UMDPRIV };
 #define QREG_LEN      552u     /* D3DDDI_QUERYREGISTRY_INFO with an 8-byte value */
 #define QREG_NAME     8u       /* ValueName[260], UTF-16 */
 #define QREG_VTYPE    528u
@@ -159,6 +159,7 @@ static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] 
     { 27, QF_FWD, -1, 4 },     /* XBOX */
     { 22, QF_FWD, -1, 4 },     /* WDDM_1_3_CAPS */
     { 76, QF_FWD, -1, 4 },     /* CROSSADAPTERRESOURCE_SUPPORT */
+    { 0, QF_UMDPRIV, -1, 65536 },   /* UMDRIVERPRIVATE: the UMD's private query to its KMD, any size up to 64 KB; off unless UMDPRIVATE=on */
     { 25, QF_NODE, -1, 78 },   /* NODEMETADATA: +0 node ordinal and adapter index, +4 the host's node, as DDIGETNODEMETADATA's */
     { 30, QF_ONE, -1, 4 },     /* PHYSICALADAPTERCOUNT */
     { 1, QF_UMD, -1, 524 },    /* UMDRIVERNAME: version, 260 UTF-16 */
@@ -385,6 +386,11 @@ static uint32_t create_device(uint32_t proc, const uint8_t *a, uint32_t after, u
     uint32_t fl = after >= 4 ? le32(a) : 0, cdd = after >= 5 ? a[4] : 0;
     const char *v = gpv_getenv("VSLOP_GPUP_DEVICE");
     if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "CREATEDEVICE: refused (VSLOP_GPUP_DEVICE=off)"); return ST_NOT_SUPPORTED; }
+    const char *cv = gpv_getenv("VSLOP_GPUP_CDD");
+    if (cdd && !(cv && !strcmp(cv, "on"))) {
+        snprintf(wb, wbn, "CREATEDEVICE for CDD (process 0x%X): refused (VSLOP_GPUP_CDD is not on: the display stays on the display adapter)", (unsigned)proc);
+        return ST_NOT_SUPPORTED;
+    }
     if (after < 8 || fl & ~0xFu) { snprintf(wb, wbn, "CREATEDEVICE flags 0x%X (%u bytes): refused", (unsigned)fl, (unsigned)after); return ST_INVALID_PARAMETER; }
     int s = obj_new(GO_DEVICE, proc);
     if (s < 0) { snprintf(wb, wbn, "CREATEDEVICE: %u objects (limit %u, %u per process): refused", gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC); return 0xC000009Au; }
@@ -740,7 +746,8 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         int old = guest_if_version && guest_if_version < GPV_IF_VERSION;
         int k = -1;
         for (int i = 0; i < (int)(sizeof QAI_OK / sizeof QAI_OK[0]); i++) if (QAI_OK[i].type == qt) { k = i; break; }
-        int size_ok = k >= 0 && (QAI_OK[k].how == QF_REG ? pds >= QREG_LEN && pds <= QREG_MAX : pds == QAI_OK[k].size);
+        int size_ok = k >= 0 && (QAI_OK[k].how == QF_REG ? pds >= QREG_LEN && pds <= QREG_MAX :
+                                 QAI_OK[k].how == QF_UMDPRIV ? pds >= 1 && pds <= QAI_OK[k].size : pds == QAI_OK[k].size);
         if (!old && size_ok && after >= 8 + pds) {
             uint8_t *d = r + 4;
             memcpy(d, c + CMD_HDR + 8, pds);   /* the guest's input, a copy (the packet stays the guest's) */
@@ -752,6 +759,15 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
                 else if ((qt == 15 || qt == 57) && gpv_host.kmt_type) { put32(d, gpv_host.kmt_type); qs = ST_SUCCESS; }
                 break;
             case QF_ONE: put32(d, 1); qs = ST_SUCCESS; break;
+            case QF_UMDPRIV: {   /* guest bytes into the host driver's QueryAdapterInfo: the owner's switch */
+                const char *uv = gpv_getenv("VSLOP_GPUP_UMDPRIVATE");
+                if (!(uv && !strcmp(uv, "on"))) { memset(d, 0, pds); qs = ST_NOT_SUPPORTED; }
+                else if (gpv_host.qai) qs = (uint32_t)gpv_host.qai(qt, d, pds);
+                if ((int32_t)qs < 0) memset(d, 0, pds);
+                if (show) vlog(LOG_NOTE, "gpup: UMDRIVERPRIVATE %u bytes: %s, NTSTATUS 0x%08X", (unsigned)pds,
+                               uv && !strcmp(uv, "on") ? "the host driver's" : "refused (UMDPRIVATE is off)", (unsigned)qs);
+                break;
+            }
             case QF_NODE: {
                 unsigned et;
                 qs = node_metadata(le32(d), d + 4, &et);
@@ -1225,7 +1241,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -1259,7 +1275,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -1281,7 +1297,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken)\n");
 #undef GP
     return at;
 }
