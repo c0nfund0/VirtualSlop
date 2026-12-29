@@ -1635,6 +1635,115 @@ allocation handles.
 Route A then replaces the buffer and the copies by guest pages wrapped
 directly.
 
+### Route B as built (src/dev/dev_gpupv_present.c)
+
+Not run on Windows. Layouts: dxgvmbus.h and the Windows guest's senders
+(dxgkrnl.sys build 26100, public symbols and disassembly, facts only).
+
+**The size question, answered from the guest's sender.** The Windows
+guest's VmBusSendCreateAllocation takes the allocation size from our
+CREATEALLOCATION return (+16 of each 72-byte entry), builds an MDL of
+exactly that many bytes over its own memory, locks it and sends
+SETEXISTINGSYSMEMPAGES with (size + 4095) / 4096 PFNs (at most 15865 a
+message; SETEXISTINGSYSMEMSTORE with a GPADL only when the host caps
+lack map_guest_memory). So the host must know the size when it answers
+CREATEALLOCATION (option 2 of the design does not work), and a size
+that is wrong breaks the guest's lock. Taken therefore: standard
+allocations, whose size is known (option 1); existing system memory
+with the guest driver's private data stays refused (option 3, logged
+"not a standard allocation").
+
+**39 (DDIGETSTANDARDALLOCATIONDRIVERDATA).** The guest asks twice: with
+sizes 0 (it learns the sizes) and then with buffers of exactly those
+sizes; it wants (36 + sizes) rounded to 8 bytes back, the status at +0,
+the sizes at +4/+8, the type's data at +12 (copied back into its
+arguments: pitches), the driver data at +36. With "no driver data" the
+later CREATEALLOCATION could not be told apart from any other, so vslop
+answers with its own 32 bytes instead ("VSLPSTD1", type, width, height,
+format, pitch, VidPN source); the host driver never sees them. Types 1
+(shared primary), 2 (shadow), 3 (staging), 4 (GDI surface); 16-, 32- and
+64-bit formats, up to 16384 x 16384, rows 256-byte aligned. Only with
+CDD=on (STDALLOC=off refuses).
+
+**CREATEALLOCATION, route B.** One allocation that carries those 32
+bytes, or existing system memory as a standard allocation (flags
+existing_sysmem + standard_allocation, the resource's data a
+D3DKMT_CREATESTANDARDALLOCATION, type 1 EXISTINGHEAP, size page aligned,
+256 MB at most): vslop allocates the buffer (VirtualAlloc), the host
+gets a standard EXISTINGHEAP allocation over it (D3DKMTCreateAllocation2,
+flags 0x10020, no driver data), the guest gets our handle, the size and
+the description (width, height, format). A resource asked for is ours
+alone (no host resource; its allocations go one by one with it). Limits:
+1024 route-B allocations, 1 GB per guest process, 2 GB in all. Other
+allocations go to the existing CREATEALLOCATION.
+
+**SETEXISTINGSYSMEMPAGES (66).** +0 device, +4 allocation, +8 count,
++12 offset in pages, +16 the PFNs. Only for a route-B allocation of the
+same process and device made with existing_sysmem; every page must be
+guest RAM (guest_mem: never device memory or the IoSpace); pieces may
+come in any order. When all are named the guest's bytes are copied to
+the host buffer. SYSMEMPAGES=off.
+
+**Copies.** Each route-B allocation with guest pages keeps which side is
+newer; a copy runs page by page through guest_mem, at most
+COPY_BUDGET_MB (64) a call, the rest from the VMBus poll. The API in
+dev_gpupv.h for the other commands: gpupv_sysmem_mark (UNLOCK2: guest
+newer; submit: host newer), gpupv_sysmem_to_host / _to_guest,
+gpupv_sysmem_before_gpu (MAKERESIDENT, submit), _after_gpu, _gpu_done
+(the fence passed), gpupv_sysmem_host (the buffer, for LOCK2). Not yet
+called by LOCK2/UNLOCK2, MAKERESIDENT, submit or fences: that wiring is
+the main GPU-P work's.
+
+**CDDSYNCGPUACCESS (47).** +0 the allocation, +4 a byte (the CPU's
+access; nonzero taken as a write: to check); an NTSTATUS. Host-newer
+bytes go to the guest's pages; with the byte set the guest side is
+newer afterwards. CDDSYNC=off.
+
+**FLUSHHEAPTRANSITIONS (37).** No arguments; an NTSTATUS: every
+host-newer route-B buffer to the guest's pages. FLUSHHEAP=off.
+
+**OPENRESOURCE (32).** +0 device, +4 NT sharing (a byte), +8 the global
+share, +12 the allocation count (the guest: below 32768), +16 the driver
+data size; the return +0 the resource, +4 an NTSTATUS, +8 the
+allocations, (8 + 4 x count) rounded to 8. CREATEALLOCATION now takes
+create_shared with create_resource (SHARE=off refuses; the host's
+resource is made unshared) and returns the global share (handle + 2).
+Opening makes borrowed handles of the opener's process and device for
+the same host objects: never destroyed through them, and they die with
+the owner's (the host objects belong to the creator's host device; true
+refcounting past that needs host-side sharing, D3DKMTOpenResource on
+the host: next step). Whether the host driver takes an allocation of
+one host device with another device's paging queue: to check.
+SHAREOBJECTWITHHOST (1021) and NT handles stay refused.
+OPENRESOURCE=off.
+
+**BLT (38).** +0 context, +4 its queue, +8 source, +12 destination, +16
+source RECT, +32 destination RECT, +48 sub-rectangle count (8192 at
+most), +52 driver data size (128 KB at most), +56 the sub-rectangles,
+the driver data; an NTSTATUS. Between two route-B surfaces of this
+process with one pixel size and no stretch: a CPU copy of the
+destination rectangle, then the destination to the guest's pages.
+The GPU's writes to the source are not waited for (to check). BLT=off.
+
+PRESENTHISTORYTOKEN (34), SETREDIRECTEDFLIPFENCEVALUE (35) and
+CDDGDICOMMAND (40) are not answered yet (they need submission).
+
+**What to look for in the guest log (VSLOP_DEBUG=gpup, CDD=on):**
+"DDIGETSTANDARDALLOCATIONDRIVERDATA type 1 (shared primary) 1024x768
+...: pitch 4096", then "CREATEALLOCATION standard surface shared
+primary ...: allocation 0x..., vslop's buffer of 3145728 bytes" and the
+host's "D3DKMTCreateAllocation2 EXISTINGHEAP ... NTSTATUS" (the first
+thing to check: does NVIDIA take an existing heap there?). With guest
+pages: "SETEXISTINGSYSMEMPAGES ... N of N named". Refusals say why.
+"existing system memory ... not a standard allocation" means the guest
+driver's own sysmem allocations, still refused.
+
+**Still missing for the first picture:** the host's answer to the
+EXISTINGHEAP allocation; LOCK2/UNLOCK2, submit and fence completion
+calling the copy hooks; SUBMITCOMMAND (DWM's rendering must run); how
+CDD hands the frame to the VirtIO display (BLT, PRESENTHISTORYTOKEN or
+a CPU read after CDDSYNCGPUACCESS: the next test shows which).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
