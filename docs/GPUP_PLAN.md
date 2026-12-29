@@ -4147,6 +4147,19 @@ Checked on copies of the two files:
 - A second add does nothing; add on the enrolled file appends a second
   list.
 
+Run u5, second try (2026-12-29): PASSED.
+- vmgs-mok add wrote the v1 file, and Ubuntu booted with Secure Boot
+  without a MokManager screen.
+- The report says "MOK: installed the host's key" and "MOK.der is
+  already enrolled". DKMS signed dxgkrnl again (sig_key 25D175E5...,
+  signer "VirtualSlop MOK ubuntu-gpup").
+- /dev/dxg is present, cudaprobe reports GPU work OK, and d3d12probe
+  made a D3D12 device on the RTX 3080, all in the same boot.
+
+So MokList written from the host replaces MokManager for HCS VMs.
+MOK.priv sits in the share's hcs-u5-in\ while the VM runs; hcs-u5.cmd
+deletes it afterwards.
+
 The other way round (option B, not built): the guest makes the pair and
 sends only MOK.der; the private key never leaves the guest. It costs one
 more boot before MokList takes effect, and a reinstalled guest brings a
