@@ -65,6 +65,10 @@
  *                      a VDI (with its snapshot parents) to a new dynamic
  *                      VHD (vdi2vhd.c); the sources are only read. No VM,
  *                      no elevation needed.
+ *   vmms-cert check|create|remove
+ *                      the TLS certificate the VM worker's basic-session
+ *                      RDP server needs (vmms_cert.c); create is a
+ *                      persistent host change, only on request
  *   windows VHD        (step 5) boot a Windows disk: Hyper-V UEFI (no
  *                      BootThis: it falls back to \EFI\BOOT\BOOTX64.EFI),
  *                      VHD on synthetic SCSI, synthetic video, keyboard and
@@ -125,7 +129,8 @@
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
  *            tools/gpup-hcs/gpup_hcs_probe.c tools/gpup-hcs/vdi2vhd.c \
- *            -lole32 -ladvapi32 -lws2_32 -lsetupapi
+ *            tools/gpup-hcs/vmms_cert.c \
+ *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lshell32
  * computecore.dll and vmdevicehost.dll are loaded at run time, so the
  * build needs no Windows SDK.
  */
@@ -136,6 +141,9 @@
 #include <objbase.h>
 #include <sddl.h>
 #include <setupapi.h>
+int vmms_cert_check(void); /* vmms_cert.c */
+int vmms_cert_create(void);
+int vmms_cert_remove(void);
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1328,6 +1336,7 @@ static void usage(void)
             "       gpup_hcs_probe linux BZIMAGE INITRD [options]\n"
             "       gpup_hcs_probe mkinitrd BASE OUT [--wsl-libs DIR] [--nv-store DIR]\n"
             "       gpup_hcs_probe vdi2vhd OUT.vhd TOP.vdi [PARENT.vdi ...]\n"
+            "       gpup_hcs_probe vmms-cert check|create|remove\n"
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
             "                [--in DIR] [--view]\n"
@@ -1411,6 +1420,17 @@ int main(int argc, char **argv)
             free(w);
         }
         return vdi2vhd(u8[0], argc - 3, u8 + 1) ? 4 : 0;
+    } else if (!strcmp(mode, "vmms-cert")) {
+        /* vmms_cert.c: the basic session's TLS certificate */
+        if (argc != 3)
+            usage();
+        if (!strcmp(argv[2], "check"))
+            return vmms_cert_check() > 0 ? 0 : 2;
+        if (!strcmp(argv[2], "create"))
+            return vmms_cert_create() ? 0 : 4;
+        if (!strcmp(argv[2], "remove"))
+            return vmms_cert_remove() >= 0 ? 0 : 4;
+        usage();
     } else if (!strcmp(mode, "windows")) {
         if (argc < 3)
             usage();
@@ -1491,6 +1511,8 @@ int main(int argc, char **argv)
     if ((n_wsl || nv_store) && !kernel)
         usage();
 
+    if (win && view)
+        vmms_cert_check(); /* read only: says why a live window would fail */
     load_hcs(use_hdv);
     say("elevated: %s\n", is_elevated() ? "yes" : "no (HCS may refuse)");
 

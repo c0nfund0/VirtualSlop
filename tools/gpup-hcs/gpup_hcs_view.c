@@ -461,6 +461,9 @@ static void log_disconnect(LONG reason)
     }
     logf_("RDP disconnected: reason %ld (0x%lX), extended %ld%ls%ls\n", (long)reason,
           (unsigned long)reason, (long)x, desc[0] ? L": " : L"", desc);
+    if (reason == 4)
+        logf_("reason 4 at once is what the VM worker answers without its TLS certificate: "
+              "gpup_hcs_probe vmms-cert check\n");
 }
 
 static void drop_connector(void)

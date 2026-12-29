@@ -3118,6 +3118,61 @@ need a guest display driver, which the owner's rules forbid (5.3 (d)).
 - **hcs-w7.cmd** runs with `--diag` and no event sink. **hcs-w7-events.cmd**
   runs `--events on --diag`.
 
+### 5.14 Run 7: the session never starts; the VM worker's certificate
+
+**Run 7** (no event sink, `--diag`):
+
+- The control's own window was visible at 1600x900, but PrintWindow of it
+  was 99% white with a constant checksum.
+- All its children stayed hidden: UIMainClass, UIContainerClass,
+  IHWindowClass, OPContainerClass, OPWindowClass.
+- So the session never came up. Without events, `Connected`=1 only meant
+  "connecting". The runs with events showed the real outcome:
+  **disconnect reason 4 ("internal error") within 2-13 ms of
+  "connecting", every time**, also long after the guest was up.
+
+**Cause (most likely), from NanaBox (MIT, facts only: MainWindow.cpp
+RdpClientOnDisconnected, VmmsCertificate.cpp):**
+
+- NanaBox treats exactly this, reason 4 on a VM that never connected, as
+  "the VMMS certificate is missing". It creates the certificate and
+  connects again.
+- The VM worker serves the basic session as RDP over TLS with a
+  certificate that must be:
+  - in LocalMachine\My;
+  - carrying the extension 1.3.6.1.4.1.311.62.1.1.1 (value INTEGER 4);
+  - for server authentication, with key and data encipherment;
+  - backed by an RSA key in a machine container of the Schannel provider;
+  - with that key readable by "NT VIRTUAL MACHINE\Virtual Machines"
+    (S-1-5-83-0).
+- Hyper-V's management service (vmms) creates one. A host that runs VMs
+  only through HCS may have none, so the worker drops every connection
+  at once.
+
+**The pipe:** we never open it. RdpBase.dll's named-pipe connector opens
+it and hands the control a stream, as in NanaBox, so the handle's flags
+are not ours to choose. A `--pipe-mode` switch would have nothing to
+switch. The ConnectionOptions we send match NanaBox's: the pipe name
+format `\\.\pipe\<name>.BasicSession` and AccessSids with the user's SID.
+
+**Built (tools/gpup-hcs/vmms_cert.c, written fresh):**
+
+- `gpup_hcs_probe vmms-cert check|create|remove`:
+  - `check` is read only: it lists the certificates with that extension,
+    their expiry and whether the private key is present. The probe runs it
+    at the start of `windows --view`.
+  - `create` adds a certificate that meets the list above: subject
+    CN=<computer name>, valid 10 years, friendly name "VirtualSlop HCS
+    basic session". **This is a persistent change to the host, so it runs
+    only on request (hcs-cert.cmd create).**
+  - `remove` deletes the certificates with our friendly name and their
+    keys.
+- Under Wine: create, check and remove work, and openssl shows the
+  intended extensions. Wine cannot run the ACL step or open an existing
+  system store, so those were bypassed in a scratch build.
+- gpup_hcs_view's reason-4 line now points at the check.
+- **hcs-w8.cmd** prints the check, then boots with `--events on --diag`.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
