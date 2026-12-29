@@ -62,6 +62,12 @@ typedef struct {
                             * carries it: kept for the driver store commands, logged) */
 } GpupHost;
 void gpupv_set_host(const GpupHost *h);   /* NULL: none (made-up values) */
+/* The VSLOP_GPUP_* debug variables into h: DDI, TYPES, COPY, FLAGS (hex),
+ * STOREPATH, IFVER, GIAI_PAD (numbers), HOSTCAPS (hex), VGPU_LUID (HI:LO).
+ * fake: no host to query (KVM, the Linux bench): VSLOP_GPUP_ADAPTER=HI:LO
+ * makes h a host adapter with that LUID, VSLOP_GPUP_NAME and
+ * VSLOP_GPUP_INSTANCE its description and instance id (ASCII). */
+void gpupv_env(GpupHost *h, int fake);
 uint64_t gpupv_replies(int vgpu);
 
 #endif /* VSLOP_DEV_DEV_GPUPV_H */

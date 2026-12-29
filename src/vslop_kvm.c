@@ -1247,6 +1247,13 @@ void vm_create(void)
         memset(kvm_synic, 0, sizeof kvm_synic);
         n_sint_routes = 0;
         vmbus_set_ops(on ? &kvm_vmbus_ops : NULL);
+        static int host_set;
+        if (on && !host_set++) {   /* no host GPU to ask here: VSLOP_GPUP_ADAPTER and friends describe one (gpupv_env()) */
+            GpupHost h;
+            memset(&h, 0, sizeof h);
+            gpupv_env(&h, 1);
+            gpupv_set_host(&h);
+        }
         uint64_t base = 0, size = 0;
         if (!told++) {
             if (on && vmbus_mmio_window(&base, &size))

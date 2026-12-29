@@ -2531,9 +2531,8 @@ static const VmbusOps whp_vmbus_ops = { whp_vmbus_post, whp_vmbus_signal, whp_vm
  * MinGW-w64 this project builds with has no d3dkmthk.h; the calls are
  * looked up at run time. Every result is logged with its NTSTATUS.
  * VSLOP_GPUP_ADAPTER=HI:LO (hex, as logged) picks an adapter; else the
- * render adapter with the most dedicated video memory. VSLOP_GPUP_DDI,
- * VSLOP_GPUP_TYPES, VSLOP_GPUP_COPY, VSLOP_GPUP_FLAGS (hex) override
- * what goes to the guest, for experiments without a rebuild. */
+ * render adapter with the most dedicated video memory. The other
+ * VSLOP_GPUP_* variables override what goes to the guest (gpupv_env()). */
 typedef LONG KmtStatus;
 typedef struct { UINT hAdapter; LUID luid; ULONG sources; BOOL precise; } KmtAdapterInfo;        /* D3DKMT_ADAPTERINFO */
 typedef struct { ULONG n; KmtAdapterInfo *adapters; } KmtEnum2;                                   /* D3DKMT_ENUMADAPTERS2 */
@@ -2549,27 +2548,7 @@ enum { KMTQAI_UMDRIVERNAME = 1, KMTQAI_GETSEGMENTSIZE = 3, KMTQAI_ADAPTERREGISTR
        KMTQAI_PHYSICALADAPTERPNPKEY = 41 };
 #define KMT_MAX 16
 
-static int env_hex(const char *name, uint32_t *v)
-{
-    const char *e = getenv(name);
-    if (!e || !*e) return 0;
-    char *end = NULL;
-    unsigned long x = strtoul(e, &end, 16);
-    if (!end || *end) { vlog(LOG_WARN, "note: %s: not a hex number, ignored", name); return 0; }
-    *v = (uint32_t)x;
-    return 1;
-}
 
-static int env_num(const char *name, uint32_t *v)
-{
-    const char *e = getenv(name);
-    if (!e || !*e) return 0;
-    char *end = NULL;
-    unsigned long x = strtoul(e, &end, 0);
-    if (!end || *end) { vlog(LOG_WARN, "note: %s: not a number, ignored", name); return 0; }
-    *v = (uint32_t)x;
-    return 1;
-}
 
 /* dxgk_device_types from D3DKMT_ADAPTERTYPE: post device (bit 3 -> 0),
  * software (2 -> 2), indirect display (6 -> 8); the rest unknown, 0. */
@@ -2706,27 +2685,7 @@ static void whp_gpup_host(void)
         vlog(LOG_NOTE, "gpup: host: %s: GETINTERNALADAPTERINFO made up", want ? "no adapter has the VSLOP_GPUP_ADAPTER LUID" : "no render adapter");
         memset(&best, 0, sizeof best);
     }
-    uint32_t v;
-    if (env_hex("VSLOP_GPUP_DDI", &v)) best.ddi_version = v;
-    if (env_hex("VSLOP_GPUP_TYPES", &v)) best.device_types = v;
-    if (env_hex("VSLOP_GPUP_COPY", &v)) best.copy_mode = v;
-    if (env_hex("VSLOP_GPUP_FLAGS", &v)) best.flags = v;
-    const char *sp = getenv("VSLOP_GPUP_STOREPATH");   /* ASCII: the driver store folder name to report */
-    if (sp && *sp) {
-        memset(best.store, 0, sizeof best.store);
-        for (int k = 0; k < 259 && sp[k]; k++) best.store[k] = (uint16_t)(unsigned char)sp[k];
-        vlog(LOG_NOTE, "gpup: host: VSLOP_GPUP_STOREPATH: the driver store folder set by hand");
-    }
-    /* the DXGK consistency set (dev_gpupv.h): decimal or 0x-hex; the vGPU LUID HI:LO in hex */
-    if (env_num("VSLOP_GPUP_IFVER", &v)) best.if_version = v;
-    if (env_hex("VSLOP_GPUP_HOSTCAPS", &v)) best.host_caps = v;
-    if (env_num("VSLOP_GPUP_GIAI_PAD", &v)) best.giai_pad = v;
-    {
-        const char *w = getenv("VSLOP_GPUP_VGPU_LUID");
-        unsigned long hi, lo;
-        if (w && *w && sscanf(w, "%lx:%lx", &hi, &lo) == 2) best.vgpu_luid = (uint64_t)hi << 32 | (uint32_t)lo;
-        else if (w && *w) vlog(LOG_WARN, "note: VSLOP_GPUP_VGPU_LUID: not HI:LO in hex, ignored");
-    }
+    gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */
     if (picked)
         vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
              (unsigned)best.luid_hi, (unsigned)best.luid_lo, want ? "VSLOP_GPUP_ADAPTER" : "the most dedicated video memory",

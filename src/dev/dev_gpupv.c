@@ -418,6 +418,51 @@ void gpupv_register(void)
     gpupv_attach();
 }
 
+static int env_u32(const char *name, int base, uint32_t *v)
+{
+    const char *e = getenv(name);
+    if (!e || !*e) return 0;
+    char *end = NULL;
+    unsigned long x = strtoul(e, &end, base);
+    if (!end || *end) { vlog(LOG_WARN, "note: %s: not a number, ignored", name); return 0; }
+    *v = (uint32_t)x;
+    return 1;
+}
+static int env_luid(const char *name, uint32_t *hi, uint32_t *lo)
+{
+    const char *w = getenv(name);
+    unsigned long h, l;
+    if (!w || !*w) return 0;
+    if (sscanf(w, "%lx:%lx", &h, &l) != 2) { vlog(LOG_WARN, "note: %s: not HI:LO in hex, ignored", name); return 0; }
+    *hi = (uint32_t)h; *lo = (uint32_t)l;
+    return 1;
+}
+static void env_str(const char *name, uint16_t *out, size_t n)
+{
+    const char *e = getenv(name);
+    if (!e || !*e) return;
+    memset(out, 0, n * sizeof *out);
+    for (size_t k = 0; k + 1 < n && e[k]; k++) out[k] = (uint16_t)(unsigned char)e[k];
+}
+void gpupv_env(GpupHost *h, int fake)
+{
+    uint32_t v, hi, lo;
+    if (fake && env_luid("VSLOP_GPUP_ADAPTER", &hi, &lo)) {
+        h->valid = 1; h->luid_hi = hi; h->luid_lo = lo;
+        env_str("VSLOP_GPUP_NAME", h->desc, 80);
+        env_str("VSLOP_GPUP_INSTANCE", h->inst, 260);
+    }
+    if (env_u32("VSLOP_GPUP_DDI", 16, &v)) h->ddi_version = v;
+    if (env_u32("VSLOP_GPUP_TYPES", 16, &v)) h->device_types = v;
+    if (env_u32("VSLOP_GPUP_COPY", 16, &v)) h->copy_mode = v;
+    if (env_u32("VSLOP_GPUP_FLAGS", 16, &v)) h->flags = v;
+    if (env_u32("VSLOP_GPUP_IFVER", 0, &v)) h->if_version = v;
+    if (env_u32("VSLOP_GPUP_HOSTCAPS", 16, &v)) h->host_caps = v;
+    if (env_u32("VSLOP_GPUP_GIAI_PAD", 0, &v)) h->giai_pad = v;
+    if (env_luid("VSLOP_GPUP_VGPU_LUID", &hi, &lo)) h->vgpu_luid = (uint64_t)hi << 32 | lo;
+    env_str("VSLOP_GPUP_STOREPATH", h->store, 260);
+}
+
 void gpupv_set_host(const GpupHost *h)
 {
     if (h) gpv_host = *h; else memset(&gpv_host, 0, sizeof gpv_host);
