@@ -469,7 +469,7 @@ static void test_traffic(void)
     n = dxg_global(b, 1000, 0, 0);
     g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x56, b, n);
     vmbus_hc_signal_event(0, 0x10001u);
-    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x56 && le32(r) == 0, "CREATEPROCESS: a null handle");
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x56 && le32(r) == 0x40000100u && dl == 8, "CREATEPROCESS: a made-up host process handle");
     n = dxg_global(b, 1009, 0, 0);
     g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x57, b, n);
     vmbus_hc_signal_event(0, 0x10001u);
@@ -533,7 +533,7 @@ static void test_traffic(void)
 
     /* a full host -> guest ring: answers not sent, nothing breaks */
     uint64_t rep = gpupv_replies(0);
-    n = dxg_global(b, 1001, 0, 0);
+    n = dxg_global(b, 1009, 0, 0);   /* QUERYETWSESSION: the 64-byte refusal */
     for (int i = 0; i < 200; i++) {
         g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, (uint64_t)i, b, n);
         vmbus_hc_signal_event(0, 0x10001u);

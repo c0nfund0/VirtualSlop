@@ -2651,6 +2651,7 @@ static void whp_gpup_host(void)
         }
         cl(&c);
         cur.device_types = s1 >= 0 ? kmt_device_types(atype) : 0;
+        cur.kmt_type = s1 >= 0 ? atype : 0;
         cur.ddi_version = s2 >= 0 ? ver : 0;
         cur.valid = 1;
         char d8[80], i8[96];

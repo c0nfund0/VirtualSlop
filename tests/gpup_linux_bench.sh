@@ -95,9 +95,9 @@ EOF
 boot() {
     make -s build/vslop
     mkdir -p build/gpup-bench
-    : "${VSLOP_GPUP_ADAPTER:=0:13F1D}" "${VSLOP_GPUP_NAME:=NVIDIA GeForce RTX 3080}" "${VSLOP_GPUP_TYPES:=1}" "${VSLOP_GPUP_DDI:=C80}"
+    : "${VSLOP_GPUP_ADAPTER:=0:13F1D}" "${VSLOP_GPUP_NAME:=NVIDIA GeForce RTX 3080}" "${VSLOP_GPUP_TYPES:=1}" "${VSLOP_GPUP_DDI:=C80}" "${VSLOP_GPUP_KMTTYPE:=31B}"
     : "${VSLOP_GPUP_INSTANCE:=PCI\\VEN_10DE&DEV_2216&SUBSYS_38961462&REV_A1\\4&20c46444&0&0009}"
-    export VSLOP_DEBUG=${VSLOP_DEBUG:-gpup} VSLOP_GPUP_ADAPTER VSLOP_GPUP_NAME VSLOP_GPUP_TYPES VSLOP_GPUP_DDI VSLOP_GPUP_INSTANCE
+    export VSLOP_DEBUG=${VSLOP_DEBUG:-gpup} VSLOP_GPUP_ADAPTER VSLOP_GPUP_NAME VSLOP_GPUP_TYPES VSLOP_GPUP_DDI VSLOP_GPUP_INSTANCE VSLOP_GPUP_KMTTYPE
     timeout 150 build/vslop -hyperv on -m 1024 -kernel $KOUT/arch/x86/boot/bzImage -initrd $D/initramfs.gz \
         -append "console=ttyS0 earlyprintk=serial loglevel=8 panic=-1" -timeout 120 -failon 'Kernel panic' \
         -expect 'bench: done' </dev/null >build/gpup-bench/boot.log 2>&1 || true

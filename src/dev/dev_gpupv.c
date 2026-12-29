@@ -25,7 +25,8 @@
 #define CMD_HDR    24u
 #define EXT_HDR    16u
 
-enum { CMD_SETIOSPACEREGION = 1010, CMD_CREATEPROCESS = 1000 };
+enum { CMD_SETIOSPACEREGION = 1010, CMD_CREATEPROCESS = 1000, CMD_DESTROYPROCESS = 1001 };
+#define GPV_PROCESS_BASE   0x40000100u   /* made up: host process handles CREATEPROCESS returns, one per call */
 static const char *const GLOBAL_NAMES[] = {   /* 1000.. */
     "CREATEPROCESS", "DESTROYPROCESS", "OPENSYNCOBJECT", "DESTROYSYNCOBJECT", "CREATENTSHAREDOBJECT",
     "DESTROYNTSHAREDOBJECT", "SIGNALFENCE", "NOTIFYPROCESSFREEZE", "NOTIFYPROCESSTHAW", "QUERYETWSESSION",
@@ -87,6 +88,8 @@ static uint32_t gpv_logged;
 static uint32_t guest_if_version;   /* OPENADAPTER's, 0 before */
 static uint8_t gpv_out[GPV_QAI_MAX + GPV_GIAI_PAD_MAX + 64];
 static VmbusChan *gpv_vgpu_ch;
+static uint32_t gpv_processes;
+#define KMTQAI_ADAPTERTYPE 15u   /* KMTQUERYADAPTERINFOTYPE (Linux's d3dkmthk.h) */
 static GpupHost gpv_host;   /* the host adapter (gpupv_set_host()), valid 0: none */
 static uint64_t iospace_base, iospace_len;
 
@@ -176,7 +179,13 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     const char *what = "STATUS_NOT_SUPPORTED";
     char wb[160];
     if (known && !g->vgpu && cmd == CMD_SETIOSPACEREGION) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; }
-    if (known && !g->vgpu && cmd == CMD_CREATEPROCESS) { st = 0; what = "a null process handle"; }
+    if (known && !g->vgpu && cmd == CMD_CREATEPROCESS) {   /* the result: a host process handle, 4 bytes */
+        st = GPV_PROCESS_BASE + ((gpv_processes++ & 0xFFFu) << 6);
+        snprintf(wb, sizeof wb, "host process handle 0x%X (made up)", (unsigned)st);
+        what = wb;
+        n = 4;
+    }
+    if (known && !g->vgpu && cmd == CMD_DESTROYPROCESS) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; n = 4; }
     for (size_t i = 0; known && g->vgpu && i < sizeof HANDLE_FIRST / sizeof HANDLE_FIRST[0]; i++)
         if (HANDLE_FIRST[i] == cmd) { st = 0; what = "a null handle"; }
     put32(r, st);
@@ -210,7 +219,12 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     }
     case V_QUERYADAPTERINFO: {   /* status, then the private data the guest asked for (from interface version 40) */
         uint32_t pds = after >= 8 ? le32(c + CMD_HDR + 4) : 0;
-        if (pds <= GPV_QAI_MAX) {
+        uint32_t qt = after >= 4 ? le32(c + CMD_HDR) : 0;
+        if (qt == KMTQAI_ADAPTERTYPE && pds == 4 && gpv_host.kmt_type && !(guest_if_version && guest_if_version < GPV_IF_VERSION)) {
+            put32(r, ST_SUCCESS); put32(r + 4, gpv_host.kmt_type); n = 8;
+            snprintf(wb, sizeof wb, "STATUS_SUCCESS, adapter type 0x%X (the host adapter's)", (unsigned)gpv_host.kmt_type);
+            what = wb;
+        } else if (pds <= GPV_QAI_MAX) {
             n = (guest_if_version && guest_if_version < GPV_IF_VERSION ? 0 : 4) + pds;
             if (n < 4) n = 4;
             memset(r, 0, n);
@@ -372,6 +386,7 @@ void gpupv_attach(void)
 {
     memset(gpv, 0, sizeof gpv);
     gpv_logged = 0;
+    gpv_processes = 0;
     guest_if_version = 0;
     iospace_base = iospace_len = 0;
     VmbusDev d;
@@ -452,6 +467,7 @@ void gpupv_env(GpupHost *h, int fake)
         env_str("VSLOP_GPUP_NAME", h->desc, 80);
         env_str("VSLOP_GPUP_INSTANCE", h->inst, 260);
     }
+    if (env_u32("VSLOP_GPUP_KMTTYPE", 16, &v)) h->kmt_type = v;
     if (env_u32("VSLOP_GPUP_DDI", 16, &v)) h->ddi_version = v;
     if (env_u32("VSLOP_GPUP_TYPES", 16, &v)) h->device_types = v;
     if (env_u32("VSLOP_GPUP_COPY", 16, &v)) h->copy_mode = v;

@@ -50,6 +50,7 @@ typedef struct {
     int valid;
     uint32_t luid_lo, luid_hi;
     uint32_t device_types, copy_mode, ddi_version, flags;
+    uint32_t kmt_type;     /* D3DKMT_ADAPTERTYPE of the host adapter: QUERYADAPTERINFO type 15's answer (0: refused) */
     uint16_t desc[80];
     uint16_t inst[260];
     /* the DXGK consistency set (0: the default): the interface version in
@@ -63,7 +64,7 @@ typedef struct {
 } GpupHost;
 void gpupv_set_host(const GpupHost *h);   /* NULL: none (made-up values) */
 /* The VSLOP_GPUP_* debug variables into h: DDI, TYPES, COPY, FLAGS (hex),
- * STOREPATH, IFVER, GIAI_PAD (numbers), HOSTCAPS (hex), VGPU_LUID (HI:LO).
+ * STOREPATH, IFVER, GIAI_PAD (numbers), HOSTCAPS, KMTTYPE (hex), VGPU_LUID (HI:LO).
  * fake: no host to query (KVM, the Linux bench): VSLOP_GPUP_ADAPTER=HI:LO
  * makes h a host adapter with that LUID, VSLOP_GPUP_NAME and
  * VSLOP_GPUP_INSTANCE its description and instance id (ASCII). */

@@ -771,6 +771,48 @@ Windows host) instead of made-up values, in the order the guest asks.
 - **U2-U5** as in the study. U2 is settled by the probe. U3 is mostly
   settled by whp_gpu_map. U4 and U5 need phase 2.
 
+## The Linux bench (tests/gpup_linux_bench.sh)
+
+A test bench that needs no Windows run: Microsoft's WSL2 kernel (GPL-2.0,
+branch linux-msft-wsl-6.6.y) carries dxgkrnl, the Linux client of the same
+protocol, plus hv_vmbus and pci-hyperv. The script builds it once
+(tinyconfig plus Hyper-V, PCI_HYPERV and DXGKRNL; ~1.5 GB of source and
+~1 GB of objects in `~/.cache/wsl-kernel`, or `$GPUP_BENCH_DIR`), patches
+dxgkrnl's `DXG_TRACE()` to printk (locally, not part of vslop), builds a
+busybox initramfs with `tests/gpup_dxgprobe.c`, and boots it under the KVM
+build with `VSLOP_DEBUG=gpup -hyperv on`. One boot takes about 20 seconds.
+It is not part of `make test`.
+
+    sh tests/gpup_linux_bench.sh        # build what is missing, then boot
+    sh tests/gpup_linux_bench.sh boot   # boot only; log in build/gpup-bench/boot.log
+
+On KVM the VMBus runs on KVM's own SynIC (`kvm_vmbus_ops` in
+src/vslop_kvm.c). KVM reports the SIMP/SIEFP pages (KVM_EXIT_HYPERV_SYNIC)
+and passes HvPostMessage/HvSignalEvent to user space
+(KVM_EXIT_HYPERV_HCALL). vslop writes messages into the SIMP slot and
+raises the SINT through a KVM_IRQ_ROUTING_HV_SINT route that sits in the
+same GSI table as the I/O APIC pins. Since there is no host GPU to ask,
+`VSLOP_GPUP_ADAPTER`, `VSLOP_GPUP_NAME`, `VSLOP_GPUP_INSTANCE`,
+`VSLOP_GPUP_TYPES`, `VSLOP_GPUP_DDI` and `VSLOP_GPUP_KMTTYPE` describe one.
+The script defaults them to the owner's RTX 3080 from test43
+(`gpupv_env()`).
+
+What Linux's dxgkrnl does against vslop (first runs, 2026-12-29):
+hv_vmbus negotiates VMBus 5.3; hv_pci uses vPCI 1.4 (QUERY_RESOURCE_REQUIREMENTS,
+BUS_D0ENTRY, RESOURCES_ASSIGNED2) and creates the bus; dxgkrnl reads config
+0xC0..0xDC (channel GUID 1d3f0100-0000-0000-..., interface version 40,
+vGPU LUID 0:7032) and writes guest caps 1 and version 40. It opens both
+channels and sends SETIOSPACEREGION, then OPENADAPTER and
+GETINTERNALADAPTERINFO (712 bytes): "Adapter started". Opening /dev/dxg
+sends CREATEPROCESS. A null handle there makes the open fail (-131), so
+vslop now returns a made-up host process handle. LX_DXENUMADAPTERS2
+lists one adapter with LUID 0:13F1D. QUERYADAPTERINFO type 15 (ADAPTERTYPE)
+goes to the host with process handle 0x40000100; vslop answers the host
+adapter's type 0x31B and dxgkrnl edits it to 0x91 (paravirtualized, no
+display). DESTROYPROCESS follows. Linux does not check the content of
+GETINTERNALADAPTERINFO beyond its size, so Windows' stage-5 refusal has
+to come from something only vrd checks.
+
 ## Licences
 
 The message layouts, constants and GUIDs come from reading Microsoft's
