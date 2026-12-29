@@ -1456,6 +1456,134 @@ senders' reply sizes, public symbols, facts only):
 All GPU addresses are in vslop's one host address space (single
 process, the known limitation above).
 
+### test69: MAKERESIDENT with device 0
+
+test69 (a38f9e2): no crash, the GeForce still working, the screen still
+frozen. MAPGPUVIRTUALADDRESS worked (the host's VA, paging fence,
+STATUS_PENDING). Then MAKERESIDENT was refused nine times: the guest
+sends device 0 with a paging queue, and each refusal ended the round.
+Now (2e99bac) device 0 means the paging queue's device (the queue must
+be this process's); a nonzero device must still be the queue's; the
+allocations must belong to that device. EVICT carries no queue: its
+device stays required.
+
+### Owner decision: the display path, B first, then A (2026-12-29)
+
+With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
+render only) and presents across adapters to the VirtIO display (a
+display-only driver): the frame goes through system memory both
+adapters reach. The owner chose:
+
+- **B now:** the host GPU works on host memory that vslop owns (not
+  guest RAM); vslop copies between that memory and the guest's pages
+  when it must: at present and flush, at LOCK2/UNLOCK2, and on the
+  fences that end GPU work. Simple and slower; the goal is the first
+  picture.
+- **A later:** guest RAM made as a section, only when GPU-P is on
+  (other VMs unchanged), so the host GPU uses the guest's pages
+  directly (EXISTINGHEAP / pSystemMem over guest RAM), for speed.
+
+### Design: the cross-adapter and shared pieces on route B
+
+Facts: dxgvmbus.h (Linux, GPL, facts only), d3dkmthk.h, the guest's
+dxgkrnl (public symbols, facts only). Items marked "to check" are
+unverified and come first in the next tests.
+
+**What the guest sends for system memory.** An allocation the guest
+backs with its own pages has the existing-sysmem bit in its per-
+allocation flags. After CREATEALLOCATION returns, the guest names its
+pages: SETEXISTINGSYSMEMPAGES (vGPU 66: device, allocation, page count,
+offset in pages, then a u64 PFN per page, in pieces) when the host caps
+say map_guest_memory (bit 0 at config 0xDC: we send 1, as a real host
+does), otherwise SETEXISTINGSYSMEMSTORE (vGPU 45: device, allocation,
+a GPADL). The Linux guest counts the pages from the allocation size in
+the CREATEALLOCATION return. We return size 0 (user mode cannot learn
+it), so the Windows guest's sender is the first thing to check.
+
+**Host side, B.** For an existing-sysmem allocation:
+
+- vslop allocates its own page-aligned buffer (VirtualAlloc, never
+  guest RAM).
+- The host allocation goes over that buffer (pSystemMem, or a standard
+  EXISTINGHEAP allocation when there is no driver data).
+- vslop records the guest's PFN list. Each page is checked as guest RAM,
+  never device memory or the IoSpace, with limits per allocation and per
+  process. The list is copied once, then used.
+
+The open problem is the size. D3DKMTCreateAllocation2 needs the buffer
+when it creates the allocation, but the size is the driver's answer and
+is not returned to user mode. Possible answers:
+
+1. A standard allocation (shared primary, staging, shadow) carries
+   width, height and pitch, so the size is known.
+2. Defer the host allocation until the page list arrives (the
+   allocation is pages x 4 KB). This works only if the guest's sender
+   does not need our size first: to check.
+3. Refuse existing-sysmem with driver data until route A.
+
+**When vslop copies (B).** Each allocation keeps a "newer side" mark:
+
+- **Guest to host:** before the GPU may read the allocation. That means
+  at UNLOCK2, at MAKERESIDENT, and before a submission when the guest
+  side is newer. A submission's allocation list is not parsed: every
+  resident sysmem allocation of the device that is "guest newer" is
+  copied.
+- **Host to guest:** after GPU work ends. That means when the context's
+  fence passes the value of the last submission, at LOCK2, and before a
+  present. The guest's dxgkrnl syncs before the display-only driver
+  reads the shared surface: CDDSYNCGPUACCESS (vGPU 47), the present
+  commands and FLUSHHEAPTRANSITIONS are the places to watch.
+
+Each copy goes page by page through guest_mem (the PFN list), with
+byte budgets per call.
+
+**CDD on, the shared primary.** test64 with CDD on asked
+DDIGETSTANDARDALLOCATIONDRIVERDATA (39) for a 1024x768 A8R8G8B8 shared
+primary. The host driver's DxgkDdiGetStandardAllocationDriverData has no
+D3DKMT equivalent. The B route:
+
+- answer 39 with no driver data (both sizes 0, status 0);
+- when the allocation comes with no driver data, create it on the host
+  as a standard EXISTINGHEAP allocation of pitch x height over vslop's
+  buffer.
+
+To check: whether the guest's dxgkrnl accepts zero sizes, and whether
+NVIDIA renders into a linear system-memory allocation. Hybrid laptops
+present across adapters through exactly that kind of memory, so it is
+plausible. CDD stays off by default until a test shows a picture.
+
+**OPENRESOURCE (vGPU 32) and sharing.** The request carries device, NT
+sharing flag, global share handle, allocation count and the size of the
+driver data. The return is the resource, an NTSTATUS, then the
+allocation handles.
+
+- Inside one VM and one vslop process, a share is an entry in our object
+  table. Opening it makes new guest handles for the same host
+  resource and allocations, refcounted, with the host handles reused
+  (they are valid in vslop's process). No host call is needed except
+  the driver data query (D3DKMTQueryResourceInfo /
+  D3DKMTOpenResource2 on the host's own share, to check).
+- NT-handle sharing with the host (SHAREOBJECTWITHHOST 1021, a host NT
+  handle back) stays refused.
+- The display side never talks to us: the VirtIO display reads the
+  guest pages of the cross-adapter surface. Those pages are only right
+  if the host-to-guest copy has happened, which is why the copy points
+  above matter.
+
+**Order (B):**
+
+1. What follows MAKERESIDENT in test70: waits and signals, then
+   SUBMITCOMMAND.
+2. Existing-sysmem allocations, with the size question answered from the
+   guest's sender.
+3. The copy points.
+4. 39 with no driver data, behind CDD=on.
+5. OPENRESOURCE.
+6. The first picture.
+
+Route A then replaces the buffer and the copies by guest pages wrapped
+directly.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
