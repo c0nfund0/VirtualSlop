@@ -292,7 +292,7 @@ static void test_offers(void)
                                              0x94, 0x48, 0xea, 0x12, 0x54, 0xa5, 0xd1, 0x77 };
     msg_type(3);
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 1 && !memcmp(p + 8, global_guid, 16) &&
-          (p[58] | p[59] << 8) == 1024 && le32(p + 192) == 0x10001 && (p[190] & 1), "offer of the global channel");
+          (p[58] | p[59] << 8) == 8192 && le32(p + 192) == 0x10001 && (p[190] & 1), "offer of the global channel");
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
           "offer of the vGPU channel");
     memcpy(offered_vgpu_inst, p + 24, 16);
@@ -463,13 +463,19 @@ static void test_traffic(void)
     CHECK(vmbus_hc_signal_event(0, 0x10001u) == HVS_SUCCESS, "HvSignalEvent on the channel");
     CHECK(gpupv_count(0) == 1 && gpupv_replies(0) == 1, "one packet seen, one completion");
     CHECK(hdr(&g2h, 4) == hdr(&g2h, 0), "the host's read index caught up with the guest's write index");
-    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && type == VMB_PKT_COMP && tid == 0x55 && dl == 64 && le32(r) == 0,
-          "completion: STATUS_SUCCESS for SETIOSPACEREGION");
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && type == VMB_PKT_COMP && tid == 0x55 && dl == 8 && le32(r) == 0,
+          "completion: STATUS_SUCCESS for SETIOSPACEREGION (8 bytes, as a real host)");
     CHECK(sig_n[1] == 1 && sig_vp == 1, "guest signalled once, on the CPU it opened the channel on");
     n = dxg_global(b, 1000, 0, 0);
     g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x56, b, n);
     vmbus_hc_signal_event(0, 0x10001u);
-    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x56 && le32(r) == 0x40000100u && dl == 8, "CREATEPROCESS: a made-up host process handle");
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x56 && le32(r) == 0x40000040u && dl == 8, "CREATEPROCESS: a host process handle after the adapter's");
+    /* async messages (GIAI's flag, as a real host sets it): vGPU commands on the global channel */
+    n = dxg_global(b, 14, 0x100000002Cull, 0);   /* OPENADAPTER: version 44, last compatible 16 */
+    g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x57, b, n);
+    vmbus_hc_signal_event(0, 0x10001u);
+    CHECK(g_recv(&h2g, &type, &tid, r, sizeof r, &dl) && tid == 0x57 && dl == 16 && le32(r) == 0x40000000u && le32(r + 4) == 0 &&
+          le32(r + 8) == 44, "a vGPU command on the global channel: answered as one (OPENADAPTER, 16 bytes)");
     n = dxg_global(b, 1009, 0, 0);
     g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, 0x57, b, n);
     vmbus_hc_signal_event(0, 0x10001u);
@@ -660,7 +666,7 @@ static void test_teardown_modify_unload(void)
 static void test_acpi_snapshot(void)
 {
     uint64_t base = 0, size = 0;
-    CHECK(vmbus_mmio_window(&base, &size) && base == 256ull << 30 && size == 2ull << 30, "IoSpace window at 256 GB, 2 GB (1024 + 64 MB)");
+    CHECK(vmbus_mmio_window(&base, &size) && base == 256ull << 30 && size == 9ull << 30, "IoSpace window at 256 GB, 9 GB (8192 + 64 MB)");
     acpi_build();
     int vmbus = 0, mod = 0;
     for (uint32_t i = 0; i + 6 < acpi_next; i++) {
@@ -751,7 +757,7 @@ static void test_vpci(void)
         vmbus_hc_signal_event(0, 0x10003u);
         CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_INBAND && tid == 0 && dl >= 36 && le32(q) == VP(0x19) &&
               le32(q + 4) == 1 && (q[8] | q[9] << 8) == 0x1414 && (q[10] | q[11] << 8) == 0x008E && q[12] == 0 &&
-              q[13] == 0 && q[14] == 0x80 && q[15] == 0x03 && le32(q + 16) == 0x008E1414u && le32(q + 20) == 0 &&
+              q[13] == 0 && q[14] == 0x02 && q[15] == 0x03 && le32(q + 16) == 0 && le32(q + 20) == 0 &&
               le32(q + 24) == 0x5d5b0a1cu && le32(q + 28) == 0 && le32(q + 32) == 0,
               "D0 entry: BUS_RELATIONS2 first, unsolicited (protocol 1.5): one function, its 28-byte description");
         CHECK(g_recv(&h2g, &type, &tid, q, sizeof q, &dl) && type == VMB_PKT_COMP && tid == 0xD0 && le32(q) == 0 && vpci_window() == win,
@@ -764,7 +770,7 @@ static void test_vpci(void)
 
     /* configuration space through the window, as Linux's dxgkrnl reads it */
     mmio_write(win, 4, 0);
-    CHECK(cfg_r(win, 0, 4) == 0x008E1414u && cfg_r(win, 0x0A, 2) == 0x0380 && cfg_r(win, 0x2C, 4) == 0x008E1414u, "ids, class, subsystem");
+    CHECK(cfg_r(win, 0, 4) == 0x008E1414u && cfg_r(win, 0x0A, 2) == 0x0302 && cfg_r(win, 0x2C, 4) == 0, "ids, class 0x030200, subsystem 0 (as a real host)");
     CHECK(cfg_r(win, 0x10, 4) == 0 && cfg_r(win, 0x3D, 1) == 0, "no BARs, no INTx pin");
     /* test37: Windows reads Status (2 bytes at 6) first */
     CHECK(cfg_r(win, 6, 2) == 0x0010 && cfg_r(win, 4, 4) == 0x00100000u && cfg_r(win, 7, 1) == 0x00,
@@ -785,12 +791,12 @@ static void test_vpci(void)
         mmio_write(win + 0x1000 + 0x06, 2, 0xFFFF);
         CHECK(cfg_r(win, 6, 2) == 0x0010, "Status read-only");
     }
-    static const uint8_t vgpu_inst[16] = { 0x1c, 0x0a, 0x5b, 0x5d, 0x73, 0x6f, 0x6f, 0x4c, 0x8a, 0x70, 0x76, 0x73, 0x6c, 0x6f, 0x70, 0x32 };
+    static const uint8_t vgpu_inst[16] = { 0x32, 0x70 };   /* the vGPU LUID 0:7032, the rest zero */
     uint8_t g[16];
     for (uint32_t i = 0; i < 16; i += 4) { uint32_t w = (uint32_t)cfg_r(win, 192 + i, 4); memcpy(g + i, &w, 4); }
     CHECK(!memcmp(g, vgpu_inst, 16), "offset 192: the vGPU channel's instance GUID");
     CHECK(!memcmp(g, offered_vgpu_inst, 16), "config 0xC0..0xCF: byte for byte the instance GUID the vGPU offer carried");
-    CHECK(cfg_r(win, 0xD8, 4) == 0 && cfg_r(win, 0xDC, 4) == 0, "LUID high half 0 at 0xD8, host capabilities 0 at 0xDC");
+    CHECK(cfg_r(win, 0xD8, 4) == 0 && cfg_r(win, 0xDC, 4) == 1, "LUID high half 0 at 0xD8, host capabilities 1 at 0xDC");
     {   /* vrd's order (test38): MSI programmed and enabled, then the interface version written: one MSI */
         unsigned m0 = stub_msi_n;
         mmio_write(win + 0x1000 + 0x94, 4, 0xFEE00000u); mmio_write(win + 0x1000 + 0x98, 4, 0);
@@ -802,9 +808,9 @@ static void test_vpci(void)
         mmio_write(win + 0x1000 + 0x92, 2, 0x80);
     }
     mmio_write(win + 0x1000 + 212, 4, 1);   /* guest caps (wsl2) */
-    CHECK(cfg_r(win, 208, 4) == 40, "offset 208: DXGK interface 40");
+    CHECK(cfg_r(win, 208, 4) == 40, "offset 208: the guest's interface version written back");
     mmio_write(win + 0x1000 + 208, 4, 40);
-    CHECK(cfg_r(win, 212, 4) == 0x7032 && cfg_r(win, 216, 4) == 0 && cfg_r(win, 220, 4) == 0, "LUID at 212 after the caps write, host caps 0");
+    CHECK(cfg_r(win, 212, 4) == 0x7032 && cfg_r(win, 216, 4) == 0 && cfg_r(win, 220, 4) == 1, "LUID at 212 after the caps write, host caps 1");
     mmio_write(win + 0x1000, 4, 0x12345678);
     CHECK(cfg_r(win, 0, 4) == 0x008E1414u, "vendor/device read-only");
     mmio_write(win + 0x1000 + 4, 2, 0xFFFF);
@@ -931,8 +937,8 @@ static void test_vgpu(void)
     uint8_t oa[16] = { 0 };
     p32(oa, 0x2C); p32(oa + 4, 16); p64(oa + 8, 0x0000000100000002ull);
     uint32_t n = dxg_vgpu(b, 14, oa, 16);
-    CHECK(n == 56 && vg_call(b, n, 0x71, r, sizeof r, &rl) && rl == 16 && le32(r) == 0x40000040u && le32(r + 4) == 0 &&
-          le32(r + 8) == 40 && le32(r + 12) == 16, "OPENADAPTER (56 bytes, version 44): host handle, success, version 40, 16");
+    CHECK(n == 56 && vg_call(b, n, 0x71, r, sizeof r, &rl) && rl == 16 && le32(r) == 0x40000000u && le32(r + 4) == 0 &&
+          le32(r + 8) == 44 && le32(r + 12) == 16, "OPENADAPTER (56 bytes, version 44): host handle, success, version 44, 16");
     n = dxg_vgpu(b, 36, NULL, 0);
     CHECK(vg_call(b, n, 0x72, r, sizeof r, &rl) && rl == 712 && le32(r) == 0 && le32(r + 16) == 0x5D5B0A1Cu && le32(r + 20) == 0x4C6F6F73u &&
           r[24] == 'v' && le32(r + 704) == 0x7032u && le32(r + 708) == 0,
@@ -948,8 +954,8 @@ static void test_vgpu(void)
         for (int i = 3; i < 260; i++) h.inst[i] = 'x';   /* unterminated: cut at 259 */
         h.vgpu_luid = 0x0000000700000099ull; h.if_version = 44; h.host_caps = 1; h.giai_pad = 88;
         gpupv_set_host(&h);
-        CHECK(vpci_cfg64(192) == 0x1234 && vpci_cfg64(212) == 0x0000000700000099ull && (uint32_t)vpci_cfg64(208) == 44 &&
-              (uint32_t)vpci_cfg64(220) == 1, "config: instance GUID starts with the host LUID; vGPU LUID, version 44, host caps");
+        CHECK(vpci_cfg64(192) == 0x0000000700000099ull && vpci_cfg64(200) == 0 && vpci_cfg64(212) == 0x0000000700000099ull && (uint32_t)vpci_cfg64(208) == 44 &&
+              (uint32_t)vpci_cfg64(220) == 1, "config: instance GUID = the vGPU LUID, then zeros; vGPU LUID, version 44, host caps");
         n = dxg_vgpu(b, 36, NULL, 0);
         CHECK(vg_call(b, n, 0x7A, r, sizeof r, &rl) && rl == 800 && le32(r) == 1 && le32(r + 4) == 2 && le32(r + 8) == 3100 &&
               le32(r + 12) == 0x40 && le32(r + 16) == 0x1234 && le32(r + 20) == 0 && r[24] == 'F' && r[25] == 0 &&
@@ -987,7 +993,7 @@ static void test_vgpu(void)
     relid_msg(7, 2, 0, 12);
     vmbus_reset();
     drain_inbox();
-    {   /* the offer after the host adapter is known: its instance starts with the host LUID */
+    {   /* the offer after the host adapter is known: its instance is the vGPU LUID, the rest zero */
         GpupHost h;
         memset(&h, 0, sizeof h);
         h.valid = 1; h.luid_lo = 0x13F1D; h.luid_hi = 0;
@@ -996,8 +1002,8 @@ static void test_vgpu(void)
         msg_type(3);
         const uint8_t *p;
         int ok = 0;
-        while (pending()) if (next_msg(&p) == 1 && le32(p + 184) == 2) ok = le64(p + 24) == 0x13F1Dull && p[24 + 15] == 0x32;
-        CHECK(ok, "vGPU offer: instance GUID = host adapter LUID, then vslop's bytes");
+        while (pending()) if (next_msg(&p) == 1 && le32(p + 184) == 2) ok = le64(p + 24) == 0x7032ull && le64(p + 32) == 0;
+        CHECK(ok, "vGPU offer: instance GUID = the vGPU LUID, then zeros");
         drain_inbox();
         vmbus_reset();
         gpupv_set_host(NULL);

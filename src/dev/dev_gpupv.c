@@ -26,7 +26,7 @@
 #define EXT_HDR    16u
 
 enum { CMD_SETIOSPACEREGION = 1010, CMD_CREATEPROCESS = 1000, CMD_DESTROYPROCESS = 1001 };
-#define GPV_PROCESS_BASE   0x40000100u   /* made up: host process handles CREATEPROCESS returns, one per call */
+#define GPV_PROCESS_BASE   0x40000040u   /* host process handles CREATEPROCESS returns, after the adapter's (0x40 apart) */
 static const char *const GLOBAL_NAMES[] = {   /* 1000.. */
     "CREATEPROCESS", "DESTROYPROCESS", "OPENSYNCOBJECT", "DESTROYSYNCOBJECT", "CREATENTSHAREDOBJECT",
     "DESTROYNTSHAREDOBJECT", "SIGNALFENCE", "NOTIFYPROCESSFREEZE", "NOTIFYPROCESSTHAW", "QUERYETWSESSION",
@@ -60,10 +60,13 @@ static const uint32_t HANDLE_FIRST[] = { 0 /* CREATEDEVICE */, 6 /* CREATECONTEX
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
        V_GETINTERNALADAPTERINFO = 36, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
-#define GPV_HOST_ADAPTER   0x40000040u   /* made up: the host adapter handle OPENADAPTER returns */
+/* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
+ * the adapter first, host processes after it */
+#define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
 #define GPV_HOST_LUID_LO   0x5D5B0A1Cu   /* made up: the host adapter's LUID without a host adapter (the instance GUID's start) */
 #define GPV_HOST_LUID_HI   0x4C6F6F73u
-#define GPV_IF_VERSION     40u           /* DXGK_VMBUS_INTERFACE_VERSION */
+#define GPV_IF_VERSION     40u           /* DXGK_VMBUS_INTERFACE_VERSION: from here the extension header and 712-byte GIAI */
+#define GPV_IF_HOST        44u           /* what a real host offers (config 0xD0) and answers in OPENADAPTER */
 #define GPV_IF_LAST_COMPAT 16u           /* DXGK_VMBUS_LAST_COMPATIBLE_INTERFACE_VERSION */
 #define GPV_GIAI_PAD_MAX   4096u         /* zero bytes after GETINTERNALADAPTERINFO's result at most */
 #define GPV_QAI_MAX        65536u        /* QUERYADAPTERINFO private data answered at most */
@@ -109,17 +112,19 @@ static int log_ok(void)
 
 static const char *cmd_name(const Gpv *g, uint32_t cmd)
 {
-    if (!g->vgpu) return cmd >= 1000 && cmd - 1000 < NGLOBAL && GLOBAL_NAMES[cmd - 1000] ? GLOBAL_NAMES[cmd - 1000] : "unknown";
+    (void)g;   /* by number: vGPU commands (0..) come on the global channel too with async messages */
+    if (cmd >= 1000) return cmd >= 1000 && cmd - 1000 < NGLOBAL && GLOBAL_NAMES[cmd - 1000] ? GLOBAL_NAMES[cmd - 1000] : "unknown";
     return cmd < NVGPU && VGPU_NAMES[cmd] ? VGPU_NAMES[cmd] : "unknown";
 }
 static void count_cmd(Gpv *g, uint32_t cmd)
 {
+    if (cmd < 1000) g = &gpv[1];   /* a vGPU command, on whichever channel it came */
     uint32_t i = g->vgpu ? cmd : cmd - 1000;
     if ((g->vgpu || cmd >= 1000) && i < (g->vgpu ? NVGPU : NGLOBAL)) g->count[i]++;
     else g->other++;
 }
 
-static uint32_t if_version(void) { return gpv_host.if_version ? gpv_host.if_version : GPV_IF_VERSION; }
+static uint32_t if_version(void) { return gpv_host.if_version ? gpv_host.if_version : GPV_IF_HOST; }
 static uint64_t vgpu_luid(void) { return gpv_host.vgpu_luid ? gpv_host.vgpu_luid : VPCI_VGPU_LUID; }
 static uint64_t host_luid(void)
 {
@@ -172,28 +177,29 @@ static void giai_show(const uint8_t *r, uint32_t n, uint32_t pad)
  * after: the bytes past it (vGPU commands answered in their own layout). */
 static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int known, int show, const uint8_t *c, uint32_t after)
 {
+    int isv = cmd < 1000;   /* vGPU commands come on the global channel too once GIAI's async flag is set */
     uint8_t *r = gpv_out;
     uint32_t n = GPV_REPLY_LEN;
     memset(r, 0, GPV_REPLY_LEN);
     uint32_t st = ST_NOT_SUPPORTED;
     const char *what = "STATUS_NOT_SUPPORTED";
     char wb[160];
-    if (known && !g->vgpu && cmd == CMD_SETIOSPACEREGION) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; }
-    if (known && !g->vgpu && cmd == CMD_CREATEPROCESS) {   /* the result: a host process handle, 4 bytes */
+    if (known && !isv && cmd == CMD_SETIOSPACEREGION) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; n = 8; }   /* a real host: 8 zero bytes */
+    if (known && !isv && cmd == CMD_CREATEPROCESS) {   /* the result: a host process handle (a real host sends 8 bytes) */
         st = GPV_PROCESS_BASE + ((gpv_processes++ & 0xFFFu) << 6);
         snprintf(wb, sizeof wb, "host process handle 0x%X (made up)", (unsigned)st);
         what = wb;
-        n = 4;
+        n = 8;
     }
-    if (known && !g->vgpu && cmd == CMD_DESTROYPROCESS) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; n = 4; }
-    for (size_t i = 0; known && g->vgpu && i < sizeof HANDLE_FIRST / sizeof HANDLE_FIRST[0]; i++)
+    if (known && !isv && cmd == CMD_DESTROYPROCESS) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; n = 4; }
+    for (size_t i = 0; known && isv && i < sizeof HANDLE_FIRST / sizeof HANDLE_FIRST[0]; i++)
         if (HANDLE_FIRST[i] == cmd) { st = 0; what = "a null handle"; }
     put32(r, st);
-    if (known && g->vgpu) switch (cmd) {
+    if (known && isv) switch (cmd) {
     case V_OPENADAPTER: {   /* host adapter handle, status, interface version, last compatible version */
         uint32_t gv = after >= 8 ? le32(c + CMD_HDR) : 0, gl = after >= 8 ? le32(c + CMD_HDR + 4) : 0;
-        uint32_t v = gv < if_version() ? gv : if_version();
-        guest_if_version = v;
+        uint32_t v = if_version();   /* a real host answers its own version (44 to a guest that sent 40) */
+        guest_if_version = gv < v ? gv : v;   /* the layouts follow the lower */
         put32(r, GPV_HOST_ADAPTER); put32(r + 4, ST_SUCCESS); put32(r + 8, v); put32(r + 12, GPV_IF_LAST_COMPAT);
         n = 16;
         snprintf(wb, sizeof wb, "STATUS_SUCCESS, host adapter 0x%X, interface version %u (the guest's %u, last compatible %u)",
@@ -247,7 +253,8 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
 static void decode(const Gpv *g, uint32_t cmd, const uint8_t *c, uint32_t after)
 {
     const uint8_t *a = c + CMD_HDR;
-    if (!g->vgpu) return;
+    (void)g;
+    if (cmd >= 1000) return;
     if (cmd == V_OPENADAPTER && after >= 16)
         vlog(LOG_NOTE, "gpup: vgpu OPENADAPTER: interface version %u, last compatible %u, guest adapter LUID %08X:%08X",
              (unsigned)le32(a), (unsigned)le32(a + 4), (unsigned)le32(a + 12), (unsigned)le32(a + 8));
@@ -322,7 +329,7 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         char hx[3 * GPV_HEX + 16], extra[96];
         hex(c + CMD_HDR, after < GPV_HEX ? after : GPV_HEX, hx, sizeof hx);
         extra[0] = 0;
-        if (!g->vgpu && cmd == CMD_SETIOSPACEREGION && after >= 16) {
+        if (cmd == CMD_SETIOSPACEREGION && after >= 16) {
             iospace_base = le64(c + CMD_HDR);
             iospace_len = le64(c + CMD_HDR + 8);
             snprintf(extra, sizeof extra, " start 0x%llX length 0x%llX", (unsigned long long)iospace_base,
@@ -369,15 +376,19 @@ static void guid(uint8_t out[16], uint32_t a, uint16_t b, uint16_t c, uint64_t d
     for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(d >> (56 - 8 * i));
 }
 
-/* The vGPU channel's instance GUID: the host adapter LUID in its first 8
- * bytes (Linux's dxgkrnl, guid_to_luid(): "the host sets the lower part
- * of the value to the host adapter LUID"), vslop's bytes after. */
+/* The vGPU channel's instance GUID: the vGPU LUID in its first 8 bytes,
+ * the rest zero, as a real host's (WSL2 dump: {94e6d101-0000-0000-0000-
+ * 000000000000} for vGPU LUID 0:1D1E694; config 0xD4 and GIAI's host vGPU
+ * LUID the same). Windows' vrd takes the vGPU LUID from it: test49 sent
+ * the GUID's LUID in its extension headers until GIAI named another one,
+ * then stopped at stage 5. */
 static void vgpu_inst(uint8_t out[16])
 {
-    uint64_t l = host_luid();
-    guid(out, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7032ull);
+    uint64_t l = vgpu_luid();
+    memset(out, 0, 16);
     memcpy(out, &l, 8);
 }
+static int env_u32(const char *name, int base, uint32_t *v);
 static int gpv_direct = 1;   /* the two DXGK channels offered as VMBus devices (VSLOP_DEBUG=gpupnodirect: not) */
 static uint16_t gpv_flags = 1;   /* the DXGK offers ask for a device interface (flag 1; test40: vrd opened the vGPU channel
                                   * that way); VSLOP_DEBUG=gpupdevnode: 0, a PnP device each */
@@ -398,7 +409,11 @@ void gpupv_attach(void)
     d.name = "gpup-global";
     guid(d.type_guid, 0xdde9cbc0u, 0x5060, 0x4436, 0x9448ea1254a5d177ull);
     guid(d.inst_guid, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7031ull);
-    d.mmio_mb = 1024;
+    {   /* IoSpace: a real host offers 8192 MB on this channel (VSLOP_GPUP_IOSPACE_MB: another size) */
+        uint32_t mb = 8192;
+        if (env_u32("VSLOP_GPUP_IOSPACE_MB", 0, &mb) && (mb < 64 || mb > 32768)) mb = 8192;
+        d.mmio_mb = (uint16_t)mb;
+    }
     d.ctx = &gpv[0];
     if (gpv_direct && gpv_global && !vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the global channel");
     /* one virtual GPU's channel {6e382d18-3336-4f4b-acc4-2b7703d4df4a} */
@@ -466,7 +481,9 @@ void gpupv_env(GpupHost *h, int fake)
         h->valid = 1; h->luid_hi = hi; h->luid_lo = lo;
         env_str("VSLOP_GPUP_NAME", h->desc, 80);
         env_str("VSLOP_GPUP_INSTANCE", h->inst, 260);
+        h->ddi_version = 0x11007; h->copy_mode = 1; h->flags = 0x60;   /* as a real host (see vslop.c, whp_gpup_host) */
     }
+    if (!h->host_caps) h->host_caps = 1;   /* a real host: map_guest_memory (config 0xDC) */
     if (env_u32("VSLOP_GPUP_KMTTYPE", 16, &v)) h->kmt_type = v;
     if (env_u32("VSLOP_GPUP_DDI", 16, &v)) h->ddi_version = v;
     if (env_u32("VSLOP_GPUP_TYPES", 16, &v)) h->device_types = v;

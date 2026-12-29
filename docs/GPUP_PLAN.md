@@ -771,6 +771,60 @@ Windows host) instead of made-up values, in the order the guest asks.
 - **U2-U5** as in the study. U2 is settled by the probe. U3 is mostly
   settled by whp_gpu_map. U4 and U5 need phase 2.
 
+## Reference: a real host's answers (WSL2 dump, 2026-12-29)
+
+The dump kernel (tools/gpup-wsl-kernel/) ran in real WSL2 on Windows 11
+24H2 (build 26100) with two host GPUs: an RTX 3080 (WDDM 3.2) and an AMD
+Radeon iGPU. These are the values a real host sends, and vslop's
+defaults now follow them (the VSLOP_GPUP_* overrides still apply):
+
+| what | real host | vslop before | vslop now |
+|---|---|---|---|
+| vGPU channel instance GUID | the vGPU LUID in bytes 0..7, the rest zero (`{94e6d101-0000-0000-0000-000000000000}`) | host adapter LUID + vslop bytes | the vGPU LUID, the rest zero |
+| vGPU LUID (config 0xD4, GIAI +704) | its own LUID per vGPU (0:1D1E694, 0:1D1E6FC: allocated in sequence) | 0:7032 | WHP: AllocateLocallyUniqueId; KVM: 0:7032 |
+| config 0xD0 / 0xDC | 44 / 1 (map_guest_memory) | 40 / 0 | 44 / 1 |
+| config 0xE0..0xFF | zero | zero | zero |
+| PCI function | 1414:008E, subsystem 0000:0000, class 0x030200, rev 0, no BARs | subsystem 1414:008E, class 0x038000 | as the real one |
+| vGPU offer | flags 0x1, mmio 0, no monitor (255), dedicated interrupt | the same | the same |
+| global offer | random instance GUID, flags 0x1, mmio 8192 MB | mmio 1024 | mmio 8192 (VSLOP_GPUP_IOSPACE_MB) |
+| SETIOSPACEREGION completion | 8 zero bytes | 64 bytes | 8 |
+| OPENADAPTER reply | handle 0x40000000, status 0, version 44 (to a guest that sent 40), last compatible 16 | 0x40000040, the lower version | 0x40000000, 44 |
+| GIAI +0 device types | 0xC03 (NVIDIA, D3DKMT type 0x31B), 0xC00 (AMD, 0x2323) | from post/software bits only | post device -> 0x3, display -> 0xC00 |
+| GIAI +4 copy mode | 1 | 0 | 1 |
+| GIAI +8 DDI version | 0x11007 for both adapters (the host's, not the driver's WDDM 3200) | WDDM version (0xC80) | 0x11007 |
+| GIAI +12 flags | 0x970 (NVIDIA: HW sched capable, state 2, VA-backed, async), 0x60 (AMD) | 0 | 0x60, + 0x110 when D3DKMT WDDM 2.7 caps say HW scheduling is supported |
+| GIAI layout | 712 bytes: the fields above, description at +24, instance id at +184, all else zero | the same | the same |
+| CREATEPROCESS | handle 0x40000080 (next in the adapters' table), 8 bytes | 4 bytes | 0x40000040 (one adapter), 8 bytes |
+
+The async flag makes the guest send every vGPU command after GIAI on the
+global channel. vslop now answers commands by number, whichever channel
+they come on. A second adapter's OPENADAPTER also went on the global
+channel. The real host sent nothing unsolicited: there are only
+completions to the guest's requests.
+
+After CREATEPROCESS, WSL's user mode asked QUERYADAPTERINFO for each
+adapter on the global channel with the process handle. The host answered
+with the real D3DKMT values. In order: 15 ADAPTERTYPE (0x31B), 31
+PHYSICALADAPTERDEVICEIDS, 30 PHYSICALADAPTERCOUNT (1), 61/62 node and
+adapter perf data, 18 UMD_DRIVER_VERSION, 17 WDDM_1_2_CAPS, 3
+GETSEGMENTSIZE, 56 DRIVERVERSION_RENDER (0xC80 = 3200), 66
+DRIVER_DESCRIPTION_RENDER (the name, 8192 bytes), 60 ADAPTER_UNIQUE_GUID,
+then 1 UMDRIVERNAME for versions 0..3: STATUS_INVALID_PARAMETER for 0..2,
+and the host's DX12 driver path (C:\WINDOWS\System32\DriverStore\...)
+for 3. 48 QUERYREGISTRY "DXCoreWSLAttributes" got 0xC0000034, and type 0
+UMDRIVERPRIVATE got large blobs. Then CREATEDEVICE (0x40000000),
+CREATEPAGINGQUEUE, RESERVEGPUVIRTUALADDRESS, CREATEALLOCATION,
+MAPGPUVIRTUALADDRESS, LOCK2/UNLOCK2 and more. Forwarding a fixed list of
+these to the host's D3DKMTQueryAdapterInfo is the next step after
+Windows' vrd gets past GIAI.
+
+What Windows' vrd showed in test49: it sends the channel GUID's LUID in
+its extension headers until GIAI. vslop's GUID then started with the
+host adapter LUID 0:157AF, while GIAI named vGPU LUID 0:7032. vrd
+switched to 0:7032 and stopped at stage 5. With the real host's layout
+all three places (GUID, config 0xD4, GIAI +704) carry the same vGPU
+LUID, which is the leading candidate for the stage-5 refusal.
+
 ## The Linux bench (tests/gpup_linux_bench.sh)
 
 A test bench that needs no Windows run: Microsoft's WSL2 kernel (GPL-2.0,

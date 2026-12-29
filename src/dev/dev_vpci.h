@@ -43,7 +43,7 @@ uint64_t vpci_window(void);
 
 #define VPCI_VENDOR   0x1414u
 #define VPCI_DEVICE   0x008Eu
-#define VPCI_DXGK_VERSION 40u   /* DXGK_VMBUS_INTERFACE_VERSION (Linux dxgkrnl.h) */
+#define VPCI_DXGK_VERSION 44u   /* the interface version a real host offers (Linux dxgkrnl.h has 40) */
 #define VPCI_VGPU_LUID    0x0000000000007032ull   /* the vGPU's LUID by default (made up) */
 /* The DXGK fields once the host adapter is known (dev_gpupv.c): the vGPU
  * channel instance (its first 8 bytes the host adapter LUID, as Linux's

@@ -106,9 +106,9 @@ static void cfg_init(const uint8_t vgpu_inst[16])
     put16(c + 0x00, VPCI_VENDOR); put16(c + 0x02, VPCI_DEVICE);
     put16(c + 0x06, 0x0010);         /* Status: capability list */
     c[0x08] = 0;                     /* revision */
-    c[0x09] = 0; c[0x0A] = 0x80; c[0x0B] = 0x03;   /* display controller, other */
+    c[0x09] = 0; c[0x0A] = 0x02; c[0x0B] = 0x03;   /* 3D controller (0x030200), as a real host's GPU-PV function */
     c[0x0E] = 0x00;                  /* header type 0, one function */
-    put16(c + 0x2C, VPCI_VENDOR); put16(c + 0x2E, VPCI_DEVICE);   /* subsystem */
+    /* subsystem 0000:0000, as a real host's (WSL2 on Windows 11 24H2) */
     c[0x34] = CAP_PM;                /* capabilities pointer */
     /* c[0x3D] = 0: no INTx pin; MSI only */
     wmask(0x04, 2, 0x0407);          /* command: I/O, memory, bus master, INTx disable */
@@ -144,7 +144,7 @@ static void cfg_init(const uint8_t vgpu_inst[16])
     put32(c + 208, VPCI_DXGK_VERSION);   /* DXGK_VMBUS_VERSION_OFFSET (the guest writes its own back) */
     wmask(208, 4, 0xFFFFFFFFu);
     put64(c + 212, VPCI_VGPU_LUID);  /* DXGK_VMBUS_VGPU_LUID_OFFSET: the vGPU's LUID (= GETINTERNALADAPTERINFO's host vGPU LUID) */
-    put32(c + 220, 0);               /* DXGK_VMBUS_HOSTCAPS_OFFSET: no host capabilities */
+    put32(c + 220, 1);               /* DXGK_VMBUS_HOSTCAPS_OFFSET: map_guest_memory, as a real host */
     vp.guest_caps = 0;
 }
 /* Any size at any offset: byte by byte, so a 2-byte read at 6 is Status. */
@@ -276,7 +276,7 @@ static void send_relations(void)
     uint8_t *f = m + 8;
     put16(f, VPCI_VENDOR); put16(f + 2, VPCI_DEVICE);
     f[4] = vp.cfg[0x08]; f[5] = vp.cfg[0x09]; f[6] = vp.cfg[0x0A]; f[7] = vp.cfg[0x0B];
-    put32(f + 8, (uint32_t)VPCI_DEVICE << 16 | VPCI_VENDOR);
+    put32(f + 8, 0);   /* subsystem: 0000:0000, as in the configuration space */
     put32(f + 12, FUNC_SLOT);
     put32(f + 16, SERIAL);
     /* f + 20: flags 0, virtual NUMA node 0 */

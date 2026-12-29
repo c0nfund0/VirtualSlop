@@ -2545,16 +2545,20 @@ typedef KmtStatus (APIENTRY *KmtQueryFn)(const KmtQuery *);
 typedef KmtStatus (APIENTRY *KmtCloseFn)(const KmtClose *);
 typedef struct { UINT version; WCHAR name[260]; } KmtUmdName;                                     /* D3DKMT_UMDFILENAMEINFO */
 enum { KMTQAI_UMDRIVERNAME = 1, KMTQAI_GETSEGMENTSIZE = 3, KMTQAI_ADAPTERREGISTRYINFO = 8, KMTQAI_DRIVERVERSION = 13, KMTQAI_ADAPTERTYPE = 15,
-       KMTQAI_PHYSICALADAPTERPNPKEY = 41 };
+       KMTQAI_PHYSICALADAPTERPNPKEY = 41, KMTQAI_WDDM_2_7_CAPS = 70 };
 #define KMT_MAX 16
 
 
 
-/* dxgk_device_types from D3DKMT_ADAPTERTYPE: post device (bit 3 -> 0),
- * software (2 -> 2), indirect display (6 -> 8); the rest unknown, 0. */
+/* dxgk_device_types from D3DKMT_ADAPTERTYPE, as a real host maps them
+ * (WSL2 dump, docs/GPUP_PLAN.md: RTX 3080 type 0x31B -> 0xC03, Radeon
+ * iGPU 0x2323 -> 0xC00): post device (bit 3) -> post device and post
+ * device certain (bits 0, 1); display (bit 1) -> the two DWM clone child
+ * id bits (10, 11); software (2) -> 2 and indirect display (6) -> 8 by
+ * their names (not seen yet). */
 static uint32_t kmt_device_types(uint32_t at)
 {
-    return ((at >> 3) & 1) | (at & 4) | (((at >> 6) & 1) << 8);
+    return (((at >> 3) & 1) ? 3u : 0u) | (at & 4) | (((at >> 6) & 1) << 8) | (((at >> 1) & 1) ? 0xC00u : 0u);
 }
 
 static void whp_gpup_host(void)
@@ -2615,6 +2619,9 @@ static void whp_gpup_host(void)
         KmtPnpKey pk = { 0, 1 /* D3DKMT_PNP_KEY_HARDWARE */, key, &cch };
         q.type = KMTQAI_PHYSICALADAPTERPNPKEY; q.data = &pk; q.size = sizeof pk;
         KmtStatus s5 = qa(&q);
+        UINT caps27 = 0;   /* D3DKMT_WDDM_2_7_CAPS: bit 0 HwSchSupported, 1 HwSchEnabled */
+        q.type = KMTQAI_WDDM_2_7_CAPS; q.data = &caps27; q.size = sizeof caps27;
+        KmtStatus s7 = qa(&q);
         KmtClose c = { ad[i].hAdapter };
         key[511] = 0;
         reg[259] = 0;
@@ -2652,8 +2659,17 @@ static void whp_gpup_host(void)
         cl(&c);
         cur.device_types = s1 >= 0 ? kmt_device_types(atype) : 0;
         cur.kmt_type = s1 >= 0 ? atype : 0;
-        cur.ddi_version = s2 >= 0 ? ver : 0;
+        /* GIAI as a real host fills it (24H2, both a WDDM 3.2 NVIDIA and AMD
+         * adapter): DDI version 0x11007 (the host's, not the driver's
+         * 3200), copy mode 1, VA-backed VM and async messages always, the
+         * hardware scheduler capable (state 2) when the driver supports
+         * it, not enabled */
+        cur.ddi_version = 0x11007;
+        cur.copy_mode = 1;
+        cur.flags = 0x60u | (s7 >= 0 && (caps27 & 1) ? 0x10u | 2u << 7 : 0u);
         cur.valid = 1;
+        vlog(LOG_NOTE, "gpup: host adapter %lu: WDDM 2.7 caps 0x%X [0x%08lX] (HW scheduler supported %u, enabled %u)", (unsigned long)i,
+             (unsigned)caps27, (unsigned long)s7, (unsigned)(caps27 & 1), (unsigned)(caps27 >> 1 & 1));
         char d8[80], i8[96];
         size_t k8 = 0;
         for (int k = 0; k < 79 && cur.desc[k] && k8 + 1 < sizeof d8; k++) d8[k8++] = cur.desc[k] >= 0x20 && cur.desc[k] < 0x7F ? (char)cur.desc[k] : '?';
@@ -2686,14 +2702,20 @@ static void whp_gpup_host(void)
         vlog(LOG_NOTE, "gpup: host: %s: GETINTERNALADAPTERINFO made up", want ? "no adapter has the VSLOP_GPUP_ADAPTER LUID" : "no render adapter");
         memset(&best, 0, sizeof best);
     }
+    {   /* a vGPU LUID of its own, as a real host allocates one per vGPU */
+        LUID l;
+        if (AllocateLocallyUniqueId(&l)) best.vgpu_luid = (uint64_t)(uint32_t)l.HighPart << 32 | l.LowPart;
+    }
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */
     if (picked)
         vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
              (unsigned)best.luid_hi, (unsigned)best.luid_lo, want ? "VSLOP_GPUP_ADAPTER" : "the most dedicated video memory",
              (unsigned)best.device_types, (unsigned)best.ddi_version, (unsigned)best.copy_mode, (unsigned)best.flags);
+    char vl[40];
+    snprintf(vl, sizeof vl, "%08X:%08X", (unsigned)(best.vgpu_luid >> 32), (unsigned)best.vgpu_luid);
     vlog(LOG_NOTE, "gpup: host: interface version %u%s, host caps 0x%X, vGPU LUID %s, %u zero bytes after GETINTERNALADAPTERINFO",
-         (unsigned)(best.if_version ? best.if_version : 40), best.if_version ? " (VSLOP_GPUP_IFVER)" : "", (unsigned)best.host_caps,
-         best.vgpu_luid ? "set by VSLOP_GPUP_VGPU_LUID" : "the default 00000000:00007032", (unsigned)best.giai_pad);
+         (unsigned)(best.if_version ? best.if_version : 44), best.if_version ? " (VSLOP_GPUP_IFVER)" : "", (unsigned)best.host_caps,
+         vl, (unsigned)best.giai_pad);
     gpupv_set_host(&best);
 }
 
