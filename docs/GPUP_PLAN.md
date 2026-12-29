@@ -3769,6 +3769,29 @@ SecureBootTemplateId, StopOnBootFailure, EnableDebugger) have nothing for
 it. The red bar with an open lock at the top during the firmware is
 Hyper-V's UEFI showing that Secure Boot is off (6.7).
 
+### 6.7 Secure Boot on, with dxgkrnl enrolled through shim
+The red bar with an open lock is Hyper-V's UEFI saying Secure Boot is off.
+`--secure-boot` now works in linux-vhd mode with the Microsoft UEFI CA
+template (272e7447-90a4-4563-a4b9-8e4ab00526ce; the Windows template is
+1734c6e8-...), which signs Ubuntu's shim. dxgkrnl is signed by DKMS with
+the guest's own MOK (the prep log: kmodsign, /var/lib/shim-signed/mok/
+MOK.der, made by update-secureboot-policy), so under Secure Boot the key
+must be in shim's MokList, a UEFI variable. Each probe run made a fresh VM
+with in-memory UEFI variables; `--guest-state FILE.vmgs` keeps them
+(VirtualMachine.GuestState.GuestStateFilePath, created empty with
+HcsCreateEmptyGuestStateFile when missing, HcsGrantVmAccess like the VHD).
+
+hcs-u3.cmd: hcs-u2.cmd with --secure-boot and --guest-state
+FOLDER\ubuntu-gpup.vmgs; its --in folder gets hcs-u2-in's files plus
+vslop-mok-on. linux/vslop-mok.sh in the guest: when the key is not
+enrolled and no request is pending, mokutil --import with the one-time
+password vslopvslop and a restart 20 s later; shim's MokManager then shows
+in the live window (Enroll MOK, Continue, Yes, the password, Reboot), the
+VM restarts in the same run (StopOnReset false) and dxgkrnl loads. Later
+runs with the same .vmgs keep the MokList and the boot entries. In
+vslop's own engine the key could instead be written from the host into
+the OVMF variable store (no prompt): a later vslop feature.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

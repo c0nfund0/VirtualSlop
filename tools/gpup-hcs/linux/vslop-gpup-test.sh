@@ -62,6 +62,12 @@ if [ "${1:-}" != desktop ]; then
         echo "installed the session-wide d3d12 setting (version 2; sessions from the next login)"
     fi
 
+    # Secure Boot: enroll the DKMS key with shim (vslop-mok-on, with
+    # vslop-mok.sh; hcs-u3.cmd adds it); restarts the guest once
+    if [ -s "$IN/vslop-mok-on" ] && [ -s "$IN/vslop-mok.sh" ]; then
+        sh "$IN/vslop-mok.sh" 2>&1
+    fi
+
     # the VSlop boot splash: vslop-logo-on (with vslop-logo.sh and
     # vslop-logo.png) or vslop-logo-off; from the next boot
     TH=/usr/share/plymouth/themes
@@ -79,6 +85,7 @@ uname -a
 grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
 nproc; free -m | head -2
 sec "dxgkrnl"
+mokutil --sb-state 2>&1 | head -1; echo "signer: $(modinfo -F signer dxgkrnl 2>&1)"
 modinfo -F version dxgkrnl 2>&1; modinfo -F filename dxgkrnl 2>&1
 lsmod | grep -E '^dxgkrnl|^hv_' || true
 [ -e /dev/dxg ] || modprobe dxgkrnl 2>&1

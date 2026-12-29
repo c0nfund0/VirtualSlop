@@ -88,7 +88,9 @@
  *                      COM1, the GPU added after start, and the "hv|" log
  *                      listener of linux mode (port 50123) besides hvshot's
  *                      port. Takes the windows mode options below except
- *                      --secure-boot, --fast-view and --one-window.
+ *                      --fast-view and --one-window; --secure-boot here
+ *                      uses the Microsoft UEFI CA template (Ubuntu's shim
+ *                      is signed by it).
  * Windows mode options:
  *   --gpu mirror|list  mirror (default): every GPU, as WSL does. list: only
  *                      the GPU partition adapter whose interface path
@@ -98,6 +100,12 @@
  *                      `service` lists the paths.
  *   --gpu-match TEXT   see --gpu
  *   --secure-boot      Secure Boot with the Microsoft Windows template
+ *                      (linux-vhd: the Microsoft UEFI CA template)
+ *   --guest-state FILE the VM's guest state file (.vmgs: UEFI variables -
+ *                      boot entries, Secure Boot keys, MokList - and the
+ *                      vTPM), kept between runs; made empty
+ *                      (HcsCreateEmptyGuestStateFile) when missing. Without
+ *                      it every run starts with fresh, in-memory state.
  *   --cpus N           virtual processors (default 2)
  *   --res WxH          synthetic video resolution (default 1600x900)
  *   --out DIR          where screenshots/texts go (default .\hcs-w-out)
@@ -233,6 +241,7 @@ static struct {
     pfnHcsVmAccess Grant, Revoke;
     pfnHcsWaitForComputeSystemExit WaitExit; /* optional */
     pfnHcsShutDownComputeSystem ShutDown;    /* optional */
+    HRESULT (WINAPI *CreateGuestState)(PCWSTR); /* optional */
     pfnHdvInitializeDeviceHost HdvInit;
     pfnHdvTeardownDeviceHost HdvTeardown;
     pfnHdvCreateDeviceInstance HdvCreate;
@@ -380,6 +389,8 @@ static void load_hcs(int want_hdv)
         cc, "HcsWaitForComputeSystemExit");
     hcs.ShutDown = (pfnHcsShutDownComputeSystem)(void *)GetProcAddress(
         cc, "HcsShutDownComputeSystem");
+    hcs.CreateGuestState = (HRESULT (WINAPI *)(PCWSTR))(void *)GetProcAddress(
+        cc, "HcsCreateEmptyGuestStateFile");
     if (want_hdv) {
         /* The SDK's import library for HDV is vmdevicehost.lib; the docs
          * also name computecore.dll. Try both. */
@@ -1404,9 +1415,9 @@ static void usage(void)
             "       gpup_hcs_probe vmms-cert check|create|remove\n"
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
-            "                [--in DIR] [--view] [--fast-view] [--one-window]\n"
-            "       gpup_hcs_probe linux-vhd VHD [the windows options but --secure-boot,\n"
-            "                --fast-view, --one-window]\n"
+            "                [--in DIR] [--view] [--fast-view] [--one-window] [--guest-state F.vmgs]\n"
+            "       gpup_hcs_probe linux-vhd VHD [the windows options but --fast-view,\n"
+            "                --one-window]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -1455,6 +1466,7 @@ int main(int argc, char **argv)
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
     int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
     int fast_view = 0, one_window = 0, os_linux = 0;
+    wchar_t *guest_state = NULL;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
@@ -1550,6 +1562,8 @@ int main(int argc, char **argv)
             _wcsupr(gpu_match);
         } else if (win && !strcmp(argv[i], "--secure-boot")) {
             secure_boot = 1;
+        } else if (win && !strcmp(argv[i], "--guest-state") && i + 1 < argc) {
+            guest_state = full_path_any(argv[++i], 0);
         } else if (win && !strcmp(argv[i], "--cpus") && i + 1 < argc) {
             cpus = atoi(argv[++i]);
             if (cpus < 1 || cpus > 64)
@@ -1579,8 +1593,8 @@ int main(int argc, char **argv)
         }
     }
 
-    if (os_linux && (secure_boot || fast_view)) {
-        fprintf(stderr, "linux-vhd: no --secure-boot, --fast-view or --one-window\n");
+    if (os_linux && fast_view) {
+        fprintf(stderr, "linux-vhd: no --fast-view or --one-window\n");
         return 2;
     }
     if (mk_out)
@@ -1646,6 +1660,21 @@ int main(int argc, char **argv)
         say_path("screenshots and texts go to ", out_dir, "\n");
         if (grant)
             report("HcsGrantVmAccess(vhd)", hcs.Grant(id, vhd), NULL);
+        if (guest_state) {
+            if (GetFileAttributesW(guest_state) == INVALID_FILE_ATTRIBUTES) {
+                if (!hcs.CreateGuestState) {
+                    say("no HcsCreateEmptyGuestStateFile on this host\n");
+                    return 3;
+                }
+                hr = hcs.CreateGuestState(guest_state);
+                report("HcsCreateEmptyGuestStateFile", hr, NULL);
+                if (FAILED(hr))
+                    return 3;
+            }
+            say_path("guest state: ", guest_state, "\n");
+            if (grant)
+                report("HcsGrantVmAccess(guest state)", hcs.Grant(id, guest_state), NULL);
+        }
     }
     if (kernel) {
         if (n_wsl || nv_store) {
@@ -1697,10 +1726,15 @@ create_again:;
     } else if (win) {
         /* No BootThis: with fresh variables Hyper-V's UEFI falls back to
          * \\EFI\\BOOT\\BOOTX64.EFI on the disk's ESP. */
-        wb_add(&cfg, secure_boot
-                         ? L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Apply\","
-                           L"\"SecureBootTemplateId\":\"1734c6e8-3154-4dda-ba5f-a874cc483422\"}"
-                         : L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Skip\"}");
+        /* templates: Microsoft Windows 1734c6e8-..., Microsoft UEFI CA
+         * 272e7447-... (third-party loaders such as Ubuntu's shim) */
+        if (!secure_boot)
+            wb_add(&cfg, L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Skip\"}");
+        else
+            wb_fmt(&cfg, L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Apply\","
+                         L"\"SecureBootTemplateId\":\"%ls\"}",
+                   os_linux ? L"272e7447-90a4-4563-a4b9-8e4ab00526ce"
+                            : L"1734c6e8-3154-4dda-ba5f-a874cc483422");
     } else {
         wb_add(&cfg, L"\"Uefi\":{}");
     }
@@ -1759,7 +1793,13 @@ create_again:;
                      L"\"External\"}}",
                first ? L"" : L",", inst, cls);
     }
-    wb_add(&cfg, L"}}}");
+    wb_add(&cfg, L"}");
+    if (guest_state) {
+        wb_add(&cfg, L",\"GuestState\":{\"GuestStateFilePath\":");
+        wb_str(&cfg, guest_state);
+        wb_add(&cfg, L"}");
+    }
+    wb_add(&cfg, L"}}");
 
     say("compute system %ls\n", id);
     say_path("create document: ", cfg.s, "\n");
@@ -1955,6 +1995,8 @@ stop:
 out:
     if (win && grant)
         report("HcsRevokeVmAccess(vhd)", hcs.Revoke(id, vhd), NULL);
+    if (win && grant && guest_state)
+        report("HcsRevokeVmAccess(guest state)", hcs.Revoke(id, guest_state), NULL);
     if (kernel && grant) {
         report("HcsRevokeVmAccess(kernel)", hcs.Revoke(id, kernel), NULL);
         report("HcsRevokeVmAccess(initrd)", hcs.Revoke(id, initrd), NULL);
