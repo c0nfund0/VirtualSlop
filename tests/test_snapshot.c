@@ -1412,9 +1412,10 @@ static void test_nvme_roundtrip(void)
     CHECK(at != 0, "the snapshot holds NVM0");
     if (!at) { free(b.p); return; }
     nv.f_arb = 0;
+    uint8_t nver = b.p[at + 12];   /* 1 without shadow doorbells (older vslops read it), 2 with */
     b.p[at + 12] = NVME_SNAP_VERSION + 1;
     CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "layout"), "a newer NVMe layout is refused: %s", snap_err);
-    b.p[at + 12] = NVME_SNAP_VERSION;
+    b.p[at + 12] = nver;
     b.p[at + 13] = 2;
     CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "damaged"), "a damaged NVMe section is refused: %s", snap_err);
     b.p[at + 13] = 1;
