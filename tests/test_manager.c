@@ -820,6 +820,13 @@ static void service_tests(void)
         CHECK(!strcmp(mgr_hyperv_value("relaxed,vpindex,time", 1), "relaxed,vpindex,time"), "hyperv ticked: the file's list kept");
         CHECK(mgr_other_set(&back, "hyperv", mgr_hyperv_value("relaxed,vpindex,time", 1)) &&
               mgr_vm_write(&back, out, sizeof out, e, sizeof e) && strstr(out, "\nhyperv = relaxed,vpindex,time\n"), "hyperv written: %s", out);
+        /* mic: only with the sound card; ticked writes on (a file's tone is kept), unticked no line */
+        CHECK(mgr_mic_set(&back, 1, 1) && mgr_other_get(&back, "mic") && !strcmp(mgr_other_get(&back, "mic"), "on"), "mic ticked: on");
+        CHECK(mgr_other_set(&back, "mic", "tone") && mgr_mic_set(&back, 1, 1) && !strcmp(mgr_other_get(&back, "mic"), "tone"), "mic ticked: tone kept");
+        CHECK(mgr_mic_set(&back, 0, 1) && !mgr_other_get(&back, "mic"), "no sound card: no mic line");
+        CHECK(mgr_other_set(&back, "mic", "off") && mgr_mic_set(&back, 1, 1) && !strcmp(mgr_other_get(&back, "mic"), "on"), "mic off ticked: on");
+        CHECK(mgr_mic_set(&back, 1, 0) && !mgr_other_get(&back, "mic") && mgr_vm_write(&back, out, sizeof out, e, sizeof e) &&
+              !strstr(out, "mic"), "mic unticked: no line: %s", out);
     }
     /* review D24: the TPM state inside the VM's folder is granted on its
      * own (vslop cuts its access list from the folder's) */

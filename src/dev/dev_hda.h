@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_hda.h - sound (-audio): an Intel High Definition Audio controller
- * with one codec that has a DAC and a line-out jack, the way QEMU's
- * intel-hda + hda-output look to a guest, so Linux's snd-hda-intel (with
- * the generic codec parser) and Windows' inbox HD Audio drivers bind
- * without extra drivers. Written from Intel's "High Definition Audio
+ * with one codec that has a DAC and a line-out jack, and an ADC and a
+ * microphone jack, laid out as QEMU's intel-hda + hda-duplex look to a
+ * guest (one converter per pin, each pin on its own association), so
+ * Linux's snd-hda-intel (with the generic codec parser) and Windows'
+ * inbox HD Audio drivers bind without extra drivers and show a line out
+ * and a microphone. Written from Intel's "High Definition Audio
  * Specification" rev. 1.0a; no code from other emulators.
  *
  * What the guest sees:
@@ -18,25 +20,31 @@
  *   is not RAM), the immediate command interface (ICOI/ICII/ICIS), the DMA
  *   position buffer, and per stream SDCTL/SDSTS/LPIB/CBL/LVI/FIFOW/FIFOS/
  *   FMT/BDPL/BDPU, plus the LPIB and WALCLK aliases at 2000h+.
- *   Stream 0 (input): runs and writes silence into the guest's buffers.
+ *   Stream 0 (input): written into the guest's buffers at the rate its
+ *   format says, timed by the host clock like the output: the ADC's frames
+ *   (the microphone, below) in any PCM format SDFMT names (8 bit unsigned,
+ *   16, 32-bit containers; one channel gets left and right mixed), or
+ *   silence.
  *   Stream 1 (output): read from the guest's buffer descriptor list at the
  *   rate its format says, timed by the host clock (LPIB advances with it;
  *   the guest's buffers are read in whole frames). Any PCM format the
  *   guest writes in SDFMT is decoded (8 bit unsigned, 16, 20/24/32 bit in
  *   32-bit containers, 1-16 channels, 5.5-192 kHz); the codec advertises
  *   16-bit at 44.1 and 48 kHz.
- *   Codec 0: 00 root, 01 audio function group, 02 DAC (stereo, output
- *   amplifier with mute and 75 steps of 1 dB, format/amp override), 03 pin
- *   (line out jack, green, rear; output only, no presence detection,
- *   connection list = the DAC). Verbs: get parameter, connection
+ *   Codec 0 (vendor 1AF4:0021): 00 root, 01 audio function group, 02 DAC
+ *   (stereo, output amplifier with mute and 75 steps of 1 dB, format/amp
+ *   override), 03 pin (line out jack, green, rear; output only, no
+ *   presence detection, connection list = the DAC), 04 ADC (stereo, input
+ *   amplifier like the DAC's, connection list = 05), 05 pin (microphone
+ *   jack, pink, rear; input only, no presence detection, no VRef). Verbs:
+ *   get parameter, connection
  *   select/list, power state, converter stream/channel and format, amp
  *   gain/mute, pin control, unsolicited enable, pin sense, EAPD, config
  *   default (read and write), subsystem ID, converter channel count,
  *   processing state/coefficients (read as 0), function reset. Any other
  *   verb answers 0.
  *   Not implemented: unsolicited responses (no jack sensing), wake events,
- *   stream striping and traffic priority, a capture source (the input
- *   stream exists for drivers that expect one), digital (SPDIF/HDMI)
+ *   stream striping and traffic priority, digital (SPDIF/HDMI)
  *   outputs, more codecs, CORB/RIRB sizes other than 256, RIRB overrun
  *   detection (the device cannot know where the guest has read to).
  *
@@ -48,6 +56,21 @@
  * The device never waits for the host: a full ring drops the newest
  * frames (counted), an empty one is the sink's to fill with silence.
  *
+ * The microphone (-mic, off by default): the host's capture thread puts
+ * 48 kHz stereo 16-bit frames into a second ring of HDA_MIC_RING frames
+ * with hda_mic_put(); the input stream takes them through the ADC (its
+ * stream tag, gain and mute, the pin's input enabled, the ADC powered),
+ * resampled (linear) to the stream's rate. The guest gets them only while
+ * the microphone is on (hda_mic_set(), checked for every frame): off, it
+ * records silence and whatever the ring holds is thrown away, and
+ * hda_mic_put() takes nothing. hda_mic_wanted() is what the host side
+ * opens its capture device by: the microphone on AND the input stream
+ * running; the device is closed again when either ends
+ * (src/host/host_audio.c). A stream start, the microphone switched off
+ * and a ring that ran dry start over after HDA_MIC_PREFILL frames; more
+ * than HDA_MIC_MAXQ waiting (the host's clock runs faster than the
+ * guest's) skips the oldest, so the delay stays under 100 ms.
+ *
  * Bounded work (SECURITY.md "Sound"): per poll and per stream at most
  * HDA_POLL_BYTES of guest buffer and 2 * 256 + 2 descriptor steps; time a
  * stream could not run (vslop paused, more than 100 ms) is skipped, not
@@ -58,8 +81,12 @@
  * and a whole list of them is a descriptor error too.
  *
  * Snapshots: section HDA0 (snap_save_hda()): controller, streams (with
- * their place in the descriptor list) and codec; the ring is not saved
- * (at most HDA_RING frames of sound are lost across a load).
+ * their place in the descriptor list) and codec; the rings are not saved
+ * (at most HDA_RING frames of sound are lost across a load). Version 2
+ * (0.7) adds the ADC's and the microphone pin's state after version 1's
+ * fields; a version 1 snapshot loads with them as at power-on. Whether
+ * the microphone is on is the owner's choice, not the guest's: it is not
+ * in a snapshot, and a load never switches it on.
  */
 #ifndef VSLOP_DEV_DEV_HDA_H
 #define VSLOP_DEV_DEV_HDA_H
@@ -70,6 +97,9 @@
 #define HDA_RATE        48000u      /* what the host sink plays: 48 kHz, stereo, 16-bit */
 #define HDA_RING        16384u      /* frames between the device and the sink (341 ms; a power of two) */
 #define HDA_POLL_BYTES  (256u << 10)
+#define HDA_MIC_RING    8192u       /* frames from the host's microphone to the device (170 ms; a power of two) */
+#define HDA_MIC_PREFILL 1440u       /* frames queued before the input stream takes them: 30 ms */
+#define HDA_MIC_MAXQ    4800u       /* more queued than this (100 ms): the oldest are skipped down to the prefill */
 
 extern int g_audio;                 /* -audio: the controller exists */
 extern const char *g_audio_sink;    /* "host", "none" or "wav:FILE" */
@@ -80,6 +110,18 @@ int hda_option(int argc, char **argv, int *i);   /* -audio [SINK] (options.c's h
     "            card works, the sound is dropped) or wav:FILE (the sound written to\n" \
     "            FILE, 48 kHz 16-bit stereo; silent stretches between streams left out)\n"
 
+/* -mic on|off|tone: the microphone (the input stream's source), off by
+ * default; on: the host's default capture device, tone: a 1 kHz sine made
+ * by vslop (tests; no host device is opened). Needs -audio. */
+enum { MIC_SRC_HOST, MIC_SRC_TONE };
+extern int g_mic_src;
+int hda_mic_option(int argc, char **argv, int *i);
+#define HDA_MIC_USAGE \
+    "  -mic on|off  the sound card's microphone input (needs -audio; off by default):\n" \
+    "            on: the guest hears this computer's default microphone, which vslop\n" \
+    "            opens only while the guest records and closes when it stops; off:\n" \
+    "            the guest records silence. tone: a 1 kHz test tone instead of a device\n"
+
 void hda_register(void);
 void hda_poll(void);                /* from machine_poll(), under LOCK() */
 void hda_stat(char *out, size_t n); /* the control port's stat line */
@@ -88,6 +130,17 @@ void hda_stat(char *out, size_t n); /* the control port's stat line */
 uint32_t hda_audio_take(int16_t *out, uint32_t frames);   /* interleaved L/R; frames taken */
 int hda_audio_playing(void);        /* the output stream runs */
 uint32_t hda_audio_queued(void);    /* frames waiting in the ring */
+
+/* ---- the microphone (any thread, no lock) */
+void hda_mic_set(int on);           /* the owner switches it (-mic, the VM window, the control port) */
+int hda_mic_on(void);
+int hda_mic_wanted(void);           /* on, and the guest's input stream runs: the host may capture */
+uint32_t hda_mic_put(const int16_t *s, uint32_t frames);   /* the capture thread only: 48 kHz interleaved L/R;
+                                                            * frames taken (0 while off; a full ring drops) */
+/* the capture side tells hda_stat(): its source (set before it opens),
+ * whether a device is open now, and how often one was opened */
+extern char hda_mic_desc[96];
+extern volatile atom_t hda_mic_open, hda_mic_opens;
 
 /* ---- the host contract for the sink: src/host/host_audio.c, called by the
  * platform files only (never by the machine). host_audio_start() opens the

@@ -51,11 +51,16 @@ enum { S_CTL = 0x00, S_STS = 0x03, S_LPIB = 0x04, S_CBL = 0x08, S_LVI = 0x0C, S_
 #define ICIS_IRV      0x2u
 
 /* codec 0 */
-enum { NID_ROOT, NID_AFG, NID_DAC, NID_PIN, NID_COUNT };
+enum { NID_ROOT, NID_AFG, NID_DAC, NID_PIN, NID_ADC, NID_MIC, NID_COUNT };
+#define NID_V1_COUNT  4                /* snapshot version 1's codec: root, AFG, DAC, line-out pin */
 #define CODEC_VENDOR  0x1AF40021u      /* 1AF4 (Red Hat/QEMU's id for its virtual codecs), "output" */
 #define AMP_STEPS     74u              /* 0..74, 1 dB each; 74 = 0 dB */
 #define PCM_CAPS      ((1u << 17) | (1u << 5) | (1u << 6))   /* 16-bit; 44.1 and 48 kHz */
 #define PIN_CFG_LINEOUT 0x01014110u    /* jack, rear, line out, 1/8", green, no jack detect; assoc 1 seq 0 */
+#define PIN_CFG_MIC   0x01A19120u      /* jack, rear, mic in, 1/8", pink, no jack detect; assoc 2 seq 0 */
+#define AMP_CAPS      ((1u << 31) | (3u << 16) | (AMP_STEPS << 8) | AMP_STEPS)   /* mute; 1 dB steps; 0 dB at the top */
+#define PIN_IN        0x20u            /* pin widget control: input enabled */
+#define PIN_OUT       0x40u
 
 typedef struct {
     uint32_t ctl;                    /* SDCTL, 24 bits */
@@ -81,6 +86,12 @@ typedef struct {
     uint8_t pwr[NID_COUNT];
     uint8_t pin_ctl, pin_unsol, pin_eapd, chan_cnt;
     uint32_t pin_cfg, subsys;
+    /* the input side (snapshot version 2) */
+    uint16_t adc_fmt;
+    uint8_t adc_stream;              /* stream tag << 4 | lowest channel */
+    uint8_t adc_amp[2];              /* left, right: bit 7 mute, 6:0 gain */
+    uint8_t mic_ctl, mic_unsol;
+    uint32_t mic_cfg;
 } HdaCodec;
 
 typedef struct {
@@ -100,8 +111,15 @@ typedef struct {
     /* the resampler (output stream -> HDA_RATE): previous and current input frame, position between them (16.16) */
     int32_t rs_prev[2], rs_cur[2];
     uint32_t rs_frac;
+    /* the microphone (host 48 kHz -> input stream): the frames between which the
+     * next one falls, the position between them (16.16), and whether the
+     * ring has filled to HDA_MIC_PREFILL since it last ran dry */
+    int32_t mic_prev[2], mic_cur[2];
+    uint32_t mic_frac;
+    uint8_t mic_primed;
     /* counters for stat */
     uint64_t frames_out, frames_dropped, desc_errors;
+    uint64_t mic_frames, mic_underruns, mic_skipped;
 } Hda;
 
 int g_audio;
@@ -119,6 +137,19 @@ static int16_t ring[HDA_RING * 2];
 static volatile atom_t ring_w, ring_r;
 static volatile atom_t out_running;
 
+/* The microphone's ring, the other way: mic_w written only by the host's
+ * capture thread (hda_mic_put()), mic_r only by the input stream
+ * (hda_poll() and register reads, LOCK() held); published as above.
+ * mic_on is the owner's switch; in_running says the guest's input stream
+ * runs (written under LOCK()). */
+static int16_t mic_ring[HDA_MIC_RING * 2];
+static volatile atom_t mic_w, mic_r;
+static volatile atom_t mic_on, in_running;
+static volatile atom_t mic_dropped;   /* frames hda_mic_put() could not take (ring full); the capture thread only adds */
+int g_mic_src = MIC_SRC_HOST;
+char hda_mic_desc[96];
+volatile atom_t hda_mic_open, hda_mic_opens;
+
 /* ------------------------------------------------------------ option */
 int hda_option(int argc, char **argv, int *i)
 {
@@ -135,6 +166,19 @@ int hda_option(int argc, char **argv, int *i)
         else if (!strncmp(s, "wav:", 4) && s[4]) g_audio_sink = s;
         else die("-audio: host, none or wav:FILE, not %s", s);
     }
+    return 1;
+}
+
+int hda_mic_option(int argc, char **argv, int *i)
+{
+    const char *a = argv[*i];
+    if (a[0] == '-' && a[1] == '-') a++;
+    if (strcmp(a, "-mic")) return 0;
+    const char *s = *i + 1 < argc ? argv[++*i] : "";
+    if (!strcmp(s, "on")) { g_mic_src = MIC_SRC_HOST; hda_mic_set(1); }
+    else if (!strcmp(s, "off")) { g_mic_src = MIC_SRC_HOST; hda_mic_set(0); }
+    else if (!strcmp(s, "tone")) { g_mic_src = MIC_SRC_TONE; hda_mic_set(1); }
+    else die("-mic: on, off or tone, not %s", *s ? s : "nothing");
     return 1;
 }
 
@@ -162,6 +206,16 @@ static void hda_irq(void)
 }
 
 /* ------------------------------------------------------------ codec */
+/* The input side at power-on (also for a version 1 snapshot, which has none). */
+static void codec_input_defaults(HdaCodec *c)
+{
+    c->adc_amp[0] = c->adc_amp[1] = (uint8_t)AMP_STEPS;   /* 0 dB, not muted */
+    c->adc_fmt = 0x0011;                                   /* 48 kHz, 16-bit, stereo */
+    c->adc_stream = 0;
+    c->mic_ctl = c->mic_unsol = 0;
+    c->mic_cfg = PIN_CFG_MIC;
+    c->pwr[NID_ADC] = c->pwr[NID_MIC] = 0;
+}
 static void codec_reset(void)
 {
     HdaCodec *c = &hda.c;
@@ -172,6 +226,7 @@ static void codec_reset(void)
     c->subsys = 0x1AF41100u;
     c->chan_cnt = 1;                                       /* two channels */
     for (int n = 0; n < NID_COUNT; n++) c->pwr[n] = 0;     /* D0 */
+    codec_input_defaults(c);
 }
 
 static uint32_t codec_param(uint8_t nid, uint8_t p)
@@ -184,7 +239,7 @@ static uint32_t codec_param(uint8_t nid, uint8_t p)
         return 0;
     case NID_AFG:
         switch (p) {
-        case 0x04: return (2u << 16) | 2u;                 /* widgets 02-03 */
+        case 0x04: return (2u << 16) | (NID_COUNT - 2u);  /* widgets 02-05 */
         case 0x05: return 0x01;                            /* audio function group */
         case 0x08: return 0;                               /* no beep, default delays */
         case 0x0A: return PCM_CAPS;
@@ -197,7 +252,24 @@ static uint32_t codec_param(uint8_t nid, uint8_t p)
         case 0x09: return (0u << 20) | 0x1Du;              /* audio output: stereo, out amp, amp override, format override */
         case 0x0A: return PCM_CAPS;
         case 0x0B: return 1;
-        case 0x12: return (1u << 31) | (3u << 16) | (AMP_STEPS << 8) | AMP_STEPS;   /* mute; 1 dB steps; 0 dB at the top */
+        case 0x12: return AMP_CAPS;
+        case 0x0F: return 0x9;
+        default: return 0;
+        }
+    case NID_ADC:
+        switch (p) {
+        case 0x09: return (1u << 20) | (1u << 8) | 0x1Bu;  /* audio input: stereo, in amp, amp override, format override, connection list */
+        case 0x0A: return PCM_CAPS;
+        case 0x0B: return 1;
+        case 0x0D: return AMP_CAPS;
+        case 0x0E: return 1;                               /* one connection: the microphone pin */
+        case 0x0F: return 0x9;
+        default: return 0;
+        }
+    case NID_MIC:
+        switch (p) {
+        case 0x09: return (4u << 20) | 1u;                 /* pin complex: stereo, no connection list */
+        case 0x0C: return 1u << 5;                         /* input capable (no VRef, no presence detection) */
         case 0x0F: return 0x9;
         default: return 0;
         }
@@ -225,19 +297,27 @@ static int codec_verb(uint32_t cmd, uint32_t *resp)
     if (top != 0x7 && top != 0xF) {                        /* a 4-bit verb with a 16-bit payload */
         uint32_t pl = verb & 0xFFFF;
         switch (top) {
-        case 0x2: if (nid == NID_DAC) c->dac_fmt = (uint16_t)(pl & 0x7F7F); break;
-        case 0xA: if (nid == NID_DAC) *resp = c->dac_fmt; break;
-        case 0x3:                                          /* set amplifier gain/mute */
-            if (nid == NID_DAC && (pl & 0x8000) && !(pl >> 8 & 0xF)) {
+        case 0x2:
+            if (nid == NID_DAC) c->dac_fmt = (uint16_t)(pl & 0x7F7F);
+            if (nid == NID_ADC) c->adc_fmt = (uint16_t)(pl & 0x7F7F);
+            break;
+        case 0xA:
+            if (nid == NID_DAC) *resp = c->dac_fmt;
+            if (nid == NID_ADC) *resp = c->adc_fmt;
+            break;
+        case 0x3: {                                        /* set amplifier gain/mute: the DAC's output, the ADC's input 0 */
+            uint8_t *amp = nid == NID_DAC && (pl & 0x8000) ? c->dac_amp : nid == NID_ADC && (pl & 0x4000) ? c->adc_amp : NULL;
+            if (amp && !(pl >> 8 & 0xF)) {
                 uint8_t g = (uint8_t)(pl & 0x7F);
                 if (g > AMP_STEPS) g = (uint8_t)AMP_STEPS;
                 g = (uint8_t)(g | (pl & 0x80));
-                if (pl & 0x2000) c->dac_amp[0] = g;
-                if (pl & 0x1000) c->dac_amp[1] = g;
+                if (pl & 0x2000) amp[0] = g;
+                if (pl & 0x1000) amp[1] = g;
             }
-            break;
+            break; }
         case 0xB:                                          /* get amplifier gain/mute */
             if (nid == NID_DAC && (pl & 0x8000) && !(pl & 0xF)) *resp = c->dac_amp[(pl & 0x2000) ? 0 : 1];
+            if (nid == NID_ADC && !(pl & 0x8000) && !(pl & 0xF)) *resp = c->adc_amp[(pl & 0x2000) ? 0 : 1];
             break;
         default: break;                                    /* coefficients: read as 0 */
         }
@@ -247,23 +327,27 @@ static int codec_verb(uint32_t cmd, uint32_t *resp)
     switch (v12) {
     case 0xF00: *resp = codec_param((uint8_t)nid, (uint8_t)pl); break;
     case 0xF01: break;                                     /* connection select: always entry 0 */
-    case 0xF02: if (nid == NID_PIN && pl == 0) *resp = NID_DAC; break;
+    case 0xF02:
+        if (nid == NID_PIN && pl == 0) *resp = NID_DAC;
+        if (nid == NID_ADC && pl == 0) *resp = NID_MIC;
+        break;
     case 0xF05: *resp = (uint32_t)c->pwr[nid] << 4 | c->pwr[nid]; break;
     case 0x705: c->pwr[nid] = (uint8_t)(pl & 0x3); break;
-    case 0xF06: if (nid == NID_DAC) *resp = c->dac_stream; break;
-    case 0x706: if (nid == NID_DAC) c->dac_stream = (uint8_t)pl; break;
-    case 0xF07: if (nid == NID_PIN) *resp = c->pin_ctl; break;
-    case 0x707: if (nid == NID_PIN) c->pin_ctl = (uint8_t)(pl & 0xE7); break;
-    case 0xF08: if (nid == NID_PIN) *resp = c->pin_unsol; break;
-    case 0x708: if (nid == NID_PIN) c->pin_unsol = (uint8_t)(pl & 0xBF); break;
-    case 0xF09: if (nid == NID_PIN) *resp = 0x80000000u; break;   /* presence: something is plugged in */
+    case 0xF06: if (nid == NID_DAC) *resp = c->dac_stream; if (nid == NID_ADC) *resp = c->adc_stream; break;
+    case 0x706: if (nid == NID_DAC) c->dac_stream = (uint8_t)pl; if (nid == NID_ADC) c->adc_stream = (uint8_t)pl; break;
+    case 0xF07: if (nid == NID_PIN) *resp = c->pin_ctl; if (nid == NID_MIC) *resp = c->mic_ctl; break;
+    case 0x707: if (nid == NID_PIN) c->pin_ctl = (uint8_t)(pl & 0xE7); if (nid == NID_MIC) c->mic_ctl = (uint8_t)(pl & 0xE7); break;
+    case 0xF08: if (nid == NID_PIN) *resp = c->pin_unsol; if (nid == NID_MIC) *resp = c->mic_unsol; break;
+    case 0x708: if (nid == NID_PIN) c->pin_unsol = (uint8_t)(pl & 0xBF); if (nid == NID_MIC) c->mic_unsol = (uint8_t)(pl & 0xBF); break;
+    case 0xF09: if (nid == NID_PIN || nid == NID_MIC) *resp = 0x80000000u; break;   /* presence: something is plugged in */
     case 0xF0C: if (nid == NID_PIN) *resp = c->pin_eapd; break;
     case 0x70C: if (nid == NID_PIN) c->pin_eapd = (uint8_t)(pl & 0x7); break;
-    case 0xF1C: if (nid == NID_PIN) *resp = c->pin_cfg; break;
+    case 0xF1C: if (nid == NID_PIN) *resp = c->pin_cfg; if (nid == NID_MIC) *resp = c->mic_cfg; break;
     case 0x71C: case 0x71D: case 0x71E: case 0x71F:
-        if (nid == NID_PIN) {
+        if (nid == NID_PIN || nid == NID_MIC) {
             int sh = 8 * (int)(v12 - 0x71C);
-            c->pin_cfg = (c->pin_cfg & ~(0xFFu << sh)) | (pl << sh);
+            uint32_t *cfg = nid == NID_PIN ? &c->pin_cfg : &c->mic_cfg;
+            *cfg = (*cfg & ~(0xFFu << sh)) | (pl << sh);
         }
         break;
     case 0xF20: if (nid == NID_AFG) *resp = c->subsys; break;
@@ -360,7 +444,7 @@ static void out_frame(const HdaSd *s, const uint8_t *f, uint32_t rate, uint32_t 
     uint32_t cs = fmt_container(s->fmt), ch = (s->fmt & 0xFu) + 1;
     uint32_t tag = (s->ctl >> 20) & 0xF;
     int32_t v[2] = { 0, 0 };
-    if (tag && (c->dac_stream >> 4) == tag && (c->pin_ctl & 0x40) && c->pwr[NID_DAC] == 0) {
+    if (tag && (c->dac_stream >> 4) == tag && (c->pin_ctl & PIN_OUT) && c->pwr[NID_DAC] == 0) {
         uint32_t lo = c->dac_stream & 0xFu;
         if (lo < ch) {
             uint32_t hi = lo + 1 < ch ? lo + 1 : lo;
@@ -383,6 +467,85 @@ static void out_frame(const HdaSd *s, const uint8_t *f, uint32_t rate, uint32_t 
         hda.rs_frac += inc;
     }
     hda.rs_frac -= 0x10000u;
+}
+
+/* ---- the microphone's side of the input stream */
+/* Throw away what the ring holds and start the resampler over: the
+ * microphone is off, the ADC is not on the stream, or the stream starts. */
+static void mic_discard(void)
+{
+    ATOM_XCHG(&mic_r, ATOM_LOAD(&mic_w));
+    hda.mic_primed = 0;
+    memset(hda.mic_prev, 0, sizeof hda.mic_prev);
+    memset(hda.mic_cur, 0, sizeof hda.mic_cur);
+    hda.mic_frac = 0;
+}
+
+/* The next 48 kHz frame from the ring into hda.mic_cur; silence until the
+ * ring has filled to HDA_MIC_PREFILL, and again after it ran dry. */
+static void mic_take(void)
+{
+    uint32_t w = (uint32_t)ATOM_LOAD(&mic_w), r = (uint32_t)ATOM_LOAD(&mic_r);
+    uint32_t q = w - r;
+    if (q > HDA_MIC_RING) { r = w; q = 0; }               /* cannot happen; a guard for the read below */
+    if (!hda.mic_primed && q >= HDA_MIC_PREFILL) hda.mic_primed = 1;
+    if (hda.mic_primed && !q) { hda.mic_primed = 0; hda.mic_underruns++; }
+    if (!hda.mic_primed) { hda.mic_cur[0] = hda.mic_cur[1] = 0; return; }
+    if (q > HDA_MIC_MAXQ) { hda.mic_skipped += q - HDA_MIC_PREFILL; r = w - HDA_MIC_PREFILL; }   /* keep the delay short */
+    uint32_t i = (r & (HDA_MIC_RING - 1)) * 2;
+    hda.mic_cur[0] = mic_ring[i];
+    hda.mic_cur[1] = mic_ring[i + 1];
+    ATOM_XCHG(&mic_r, (atom_t)(r + 1));
+    hda.mic_frames++;
+}
+
+/* The microphone's left and right at the stream's rate (linear
+ * interpolation between the 48 kHz frames around the output frame). */
+static void mic_next(uint32_t rate, int32_t v[2])
+{
+    uint32_t step = (uint32_t)(((uint64_t)HDA_RATE << 16) / (rate ? rate : 1));
+    while (hda.mic_frac >= 0x10000u) {                     /* at most 48000 / 5512 + 1 frames */
+        hda.mic_prev[0] = hda.mic_cur[0]; hda.mic_prev[1] = hda.mic_cur[1];
+        mic_take();
+        hda.mic_frac -= 0x10000u;
+    }
+    for (int k = 0; k < 2; k++)
+        v[k] = hda.mic_prev[k] + (int32_t)(((int64_t)(hda.mic_cur[k] - hda.mic_prev[k]) * (int64_t)hda.mic_frac) >> 16);
+    hda.mic_frac += step;
+}
+
+static void put_sample(uint8_t *p, uint32_t cs, int32_t x)
+{
+    x = x > 32767 ? 32767 : x < -32768 ? -32768 : x;
+    if (cs == 1) { p[0] = (uint8_t)((x >> 8) + 128); return; }
+    uint32_t u = cs == 2 ? (uint32_t)x & 0xFFFFu : (uint32_t)x << 16;   /* 32-bit containers: MSB-justified */
+    for (uint32_t k = 0; k < cs; k++) p[k] = (uint8_t)(u >> (8 * k));
+}
+
+/* One whole frame of the input stream, in its format, into f (fmt_frame()
+ * bytes, at most 64): the ADC's left and right after its gain and mute,
+ * from the microphone while it is on, else silence. */
+static void in_frame(const HdaSd *s, uint8_t *f, uint32_t rate)
+{
+    const HdaCodec *c = &hda.c;
+    uint32_t cs = fmt_container(s->fmt), ch = (s->fmt & 0xFu) + 1, tag = (s->ctl >> 20) & 0xF;
+    int32_t v[2] = { 0, 0 };
+    int live = tag && (c->adc_stream >> 4) == tag && (c->mic_ctl & PIN_IN) && c->pwr[NID_ADC] == 0 && ATOM_LOAD(&mic_on);
+    if (live) {
+        mic_next(rate, v);
+        for (int k = 0; k < 2; k++)
+            v[k] = (c->adc_amp[k] & 0x80) ? 0 : (int32_t)(((int64_t)v[k] * hda_gain_q16[c->adc_amp[k] & 0x7F]) / 65536);
+    } else if (ATOM_LOAD(&mic_w) != ATOM_LOAD(&mic_r) || hda.mic_primed) {
+        mic_discard();                                     /* nothing of it reaches the guest later either */
+    }
+    uint32_t lo = c->adc_stream & 0xFu;
+    for (uint32_t k = 0; k < ch; k++) {
+        int32_t x = 0;
+        if (ch == 1) x = lo == 0 ? (v[0] + v[1]) / 2 : 0;
+        else if (k == lo) x = v[0];
+        else if (k == lo + 1) x = v[1];
+        put_sample(f + k * cs, cs, x);
+    }
 }
 
 static void sd_pos_update(int i)
@@ -471,7 +634,14 @@ static void sd_advance(int i)
                 } else { out_frame(s, buf + k, rate, rr, &w); k += fsz; }
             }
         } else {
-            memset(buf, 0, take);                          /* capture: silence */
+            for (uint32_t k = 0; k < take; ) {             /* whole frames made, written across entries as they come */
+                if (!s->npart) in_frame(s, s->part, rate); /* npart: bytes of s->part already written */
+                uint32_t n = fsz - s->npart;
+                if (n > take - k) n = take - k;
+                memcpy(buf + k, s->part + s->npart, n);
+                s->npart += n; k += n;
+                if (s->npart == fsz) s->npart = 0;
+            }
             if (!gpa_write(ga, buf, take)) { sd_desc_error(s); break; }
         }
         moved += take;
@@ -509,6 +679,7 @@ static void hda_controller_reset(void)
     for (int i = 0; i < HDA_NSD; i++) sd_reset(&hda.sd[i]);
     codec_reset();
     ATOM_XCHG(&out_running, 0);
+    ATOM_XCHG(&in_running, 0);
 }
 
 /* The register that byte `off` of the BAR belongs to: its start and size. */
@@ -621,9 +792,11 @@ static void sd_ctl_write(int i, uint32_t v)
             s->t_last = host_ns();
             s->acc = 0;
             s->err = 0;
+            if (i == SD_IN) mic_discard();                 /* a recording starts with what the microphone hears from now */
         }
     }
     if (i == SD_OUT) ATOM_XCHG(&out_running, (s->ctl & CTL_RUN) && !(s->ctl & CTL_SRST));
+    if (i == SD_IN) ATOM_XCHG(&in_running, (s->ctl & CTL_RUN) && !(s->ctl & CTL_SRST));
     hda_irq();
 }
 
@@ -758,6 +931,26 @@ uint32_t hda_audio_take(int16_t *out, uint32_t frames)
     return n;
 }
 int hda_audio_playing(void) { return ATOM_LOAD(&out_running) != 0; }
+
+void hda_mic_set(int on) { ATOM_XCHG(&mic_on, on ? 1 : 0); }
+int hda_mic_on(void) { return ATOM_LOAD(&mic_on) != 0; }
+int hda_mic_wanted(void) { return g_audio && ATOM_LOAD(&mic_on) && ATOM_LOAD(&in_running); }
+
+uint32_t hda_mic_put(const int16_t *in, uint32_t frames)
+{
+    if (!ATOM_LOAD(&mic_on)) return 0;                     /* off: nothing is kept */
+    uint32_t w = (uint32_t)ATOM_LOAD(&mic_w), r = (uint32_t)ATOM_LOAD(&mic_r);
+    uint32_t room = HDA_MIC_RING - (w - r > HDA_MIC_RING ? HDA_MIC_RING : w - r);
+    uint32_t n = frames < room ? frames : room;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t i = ((w + k) & (HDA_MIC_RING - 1)) * 2;
+        mic_ring[i] = in[2 * k];
+        mic_ring[i + 1] = in[2 * k + 1];
+    }
+    ATOM_XCHG(&mic_w, (atom_t)(w + n));
+    if (n < frames) ATOM_XCHG(&mic_dropped, ATOM_LOAD(&mic_dropped) + (atom_t)(frames - n));
+    return n;
+}
 uint32_t hda_audio_queued(void)
 {
     uint32_t n = (uint32_t)ATOM_LOAD(&ring_w) - (uint32_t)ATOM_LOAD(&ring_r);
@@ -766,14 +959,22 @@ uint32_t hda_audio_queued(void)
 
 void hda_stat(char *out, size_t n)
 {
-    const HdaSd *s = &hda.sd[SD_OUT];
-    int run = (s->ctl & CTL_RUN) && !(s->ctl & CTL_SRST);
-    snprintf(out, n, "audio: HD Audio, sink %s%s; output %s, %u Hz %u ch, %llu frames played, %llu dropped (sink behind), "
+    const HdaSd *s = &hda.sd[SD_OUT], *si = &hda.sd[SD_IN];
+    int run = (s->ctl & CTL_RUN) && !(s->ctl & CTL_SRST), irun = (si->ctl & CTL_RUN) && !(si->ctl & CTL_SRST);
+    int k = snprintf(out, n, "audio: HD Audio, sink %s%s; output %s, %u Hz %u ch, %llu frames played, %llu dropped (sink behind), "
              "%ld underruns, %llu descriptor errors; DAC %s gain %u/%u",
              g_audio_sink, hda_sink_desc[0] ? hda_sink_desc : "", run ? "running" : "stopped", (unsigned)fmt_rate(s->fmt),
              (unsigned)(s->fmt & 0xF) + 1, (unsigned long long)hda.frames_out, (unsigned long long)hda.frames_dropped,
              (long)ATOM_LOAD(&hda_sink_underruns), (unsigned long long)hda.desc_errors,
              (hda.c.dac_amp[0] & 0x80) ? "muted," : "", (unsigned)(hda.c.dac_amp[0] & 0x7F), (unsigned)AMP_STEPS);
+    if (k < 0 || (size_t)k >= n) return;
+    snprintf(out + k, n - (size_t)k, "; microphone %s (%s%s), input %s, %u Hz %u ch, device %s (opened %ld times), "
+             "%llu frames recorded, %llu underruns, %llu skipped, %ld dropped",
+             ATOM_LOAD(&mic_on) ? "on" : "off", g_mic_src == MIC_SRC_TONE ? "tone" : "host", hda_mic_desc,
+             irun ? "running" : "stopped", (unsigned)fmt_rate(si->fmt), (unsigned)(si->fmt & 0xF) + 1,
+             ATOM_LOAD(&hda_mic_open) ? "open" : "closed", (long)ATOM_LOAD(&hda_mic_opens),
+             (unsigned long long)hda.mic_frames, (unsigned long long)hda.mic_underruns, (unsigned long long)hda.mic_skipped,
+             (long)ATOM_LOAD(&mic_dropped));
 }
 
 /* ------------------------------------------------------------ PCI */
@@ -809,7 +1010,10 @@ static void hda_pci_add(void)
 
 void hda_register(void)
 {
-    if (!g_audio) return;
+    if (!g_audio) {
+        if (ATOM_LOAD(&mic_on)) die("-mic: the microphone is the sound card's input: it needs -audio");
+        return;
+    }
     double g = 65536.0;                                    /* 0 dB at the top step, 1 dB less each step down */
     for (int k = (int)AMP_STEPS; k >= 0; k--) {
         hda_gain_q16[k] = (uint32_t)(g + 0.5);
@@ -820,7 +1024,7 @@ void hda_register(void)
 }
 
 /* ------------------------------------------------------------ snapshot */
-#define HDA_SNAP_VER 1
+#define HDA_SNAP_VER 2              /* 2 (0.7): version 1's fields, then the ADC's and the microphone pin's */
 static void snap_put_sd(SnapBuf *b, const HdaSd *s)
 {
     snap_pu32(b, s->ctl); snap_pu8(b, s->sts); snap_pu32(b, s->lpib); snap_pu32(b, s->cbl);
@@ -857,9 +1061,13 @@ void snap_save_hda(SnapBuf *out)
         snap_pu32(&b, HDA_NSD);
         for (int i = 0; i < HDA_NSD; i++) snap_put_sd(&b, &h->sd[i]);
         snap_pu16(&b, c->dac_fmt); snap_pu8(&b, c->dac_stream); snap_pu8(&b, c->dac_amp[0]); snap_pu8(&b, c->dac_amp[1]);
-        snap_put(&b, c->pwr, sizeof c->pwr);
+        snap_put(&b, c->pwr, NID_V1_COUNT);
         snap_pu8(&b, c->pin_ctl); snap_pu8(&b, c->pin_unsol); snap_pu8(&b, c->pin_eapd); snap_pu8(&b, c->chan_cnt);
         snap_pu32(&b, c->pin_cfg); snap_pu32(&b, c->subsys);
+        /* version 2 */
+        snap_put(&b, c->pwr + NID_V1_COUNT, NID_COUNT - NID_V1_COUNT);
+        snap_pu16(&b, c->adc_fmt); snap_pu8(&b, c->adc_stream); snap_pu8(&b, c->adc_amp[0]); snap_pu8(&b, c->adc_amp[1]);
+        snap_pu8(&b, c->mic_ctl); snap_pu8(&b, c->mic_unsol); snap_pu32(&b, c->mic_cfg);
     }
     snap_section(out, SNAP_T_HDA, &b);
 }
@@ -875,7 +1083,7 @@ int snap_load_hda(SnapRd *r, int apply)
     if (!t) return snap_fail("out of memory");
     *t = hda;
     HdaCodec *c = &t->c;
-    int ok = snap_gu8(r, &ver) && ver == HDA_SNAP_VER &&
+    int ok = snap_gu8(r, &ver) && ver >= 1 && ver <= HDA_SNAP_VER &&
              snap_gu32(r, &t->gctl) && snap_gu32(r, &t->intctl) && snap_gu32(r, &t->ssync) &&
              snap_gu16(r, &t->wakeen) && snap_gu16(r, &t->statests) && snap_gu16(r, &t->gsts) &&
              snap_gu32(r, &t->corblbase) && snap_gu32(r, &t->corbubase) && snap_gu32(r, &t->rirblbase) && snap_gu32(r, &t->rirbubase) &&
@@ -886,11 +1094,17 @@ int snap_load_hda(SnapRd *r, int apply)
              snap_gu32(r, &nsd) && nsd == HDA_NSD;
     for (int i = 0; ok && i < HDA_NSD; i++) ok = snap_get_sd(r, &t->sd[i]);
     ok = ok && snap_gu16(r, &c->dac_fmt) && snap_gu8(r, &c->dac_stream) && snap_gu8(r, &c->dac_amp[0]) &&
-         snap_gu8(r, &c->dac_amp[1]) && snap_get(r, c->pwr, sizeof c->pwr) && snap_gu8(r, &c->pin_ctl) &&
+         snap_gu8(r, &c->dac_amp[1]) && snap_get(r, c->pwr, NID_V1_COUNT) && snap_gu8(r, &c->pin_ctl) &&
          snap_gu8(r, &c->pin_unsol) && snap_gu8(r, &c->pin_eapd) && snap_gu8(r, &c->chan_cnt) &&
          snap_gu32(r, &c->pin_cfg) && snap_gu32(r, &c->subsys);
+    if (ok && ver >= 2)
+        ok = snap_get(r, c->pwr + NID_V1_COUNT, NID_COUNT - NID_V1_COUNT) && snap_gu16(r, &c->adc_fmt) &&
+             snap_gu8(r, &c->adc_stream) && snap_gu8(r, &c->adc_amp[0]) && snap_gu8(r, &c->adc_amp[1]) &&
+             snap_gu8(r, &c->mic_ctl) && snap_gu8(r, &c->mic_unsol) && snap_gu32(r, &c->mic_cfg);
+    else if (ok) codec_input_defaults(c);                  /* version 1: the codec had no input side */
     ok = ok && t->corbwp <= 0xFF && t->corbrp <= 0xFF && t->rirbwp <= 0xFF && t->rintcnt <= 0xFF &&
          (c->dac_amp[0] & 0x7F) <= AMP_STEPS && (c->dac_amp[1] & 0x7F) <= AMP_STEPS &&
+         (c->adc_amp[0] & 0x7F) <= AMP_STEPS && (c->adc_amp[1] & 0x7F) <= AMP_STEPS &&
          !(t->corblbase & 0x7F) && !(t->rirblbase & 0x7F);
     if (!ok) { free(t); return snap_fail("the snapshot's HD Audio section is damaged"); }
     if (apply) {
@@ -899,7 +1113,9 @@ int snap_load_hda(SnapRd *r, int apply)
         for (int i = 0; i < HDA_NSD; i++) { t->sd[i].t_last = now; t->sd[i].acc = 0; }   /* the host clock starts again here */
         t->pci = hda.pci; t->mmio = hda.mmio; t->base = hda.base;
         hda = *t;
+        mic_discard();                                     /* the ring holds this run's sound, not the snapshot's */
         ATOM_XCHG(&out_running, (hda.sd[SD_OUT].ctl & CTL_RUN) && !(hda.sd[SD_OUT].ctl & CTL_SRST));
+        ATOM_XCHG(&in_running, (hda.sd[SD_IN].ctl & CTL_RUN) && !(hda.sd[SD_IN].ctl & CTL_SRST));
         UNLOCK();
     }
     free(t);

@@ -547,6 +547,8 @@ static const char CTL_HELP[] =
     "  clipboard              the guest's clipboard text, as its agent last sent it\n"
     "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
     "  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)\n"
+    "  mic [on|off]           the sound card's microphone (-mic): show, or switch it; off, the guest\n"
+    "                         records silence and the host's capture device is closed\n"
     "  cdrom                  the CD drive's disc: OK cdrom NAME, or OK cdrom empty\n"
     "  cdrom insert tools|FILE  put the bundled guest tools disc, or FILE (a bare name ending in .iso\n"
     "                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc\n"
@@ -804,7 +806,7 @@ static void ctl_cmd_stat(CtlConn *c)
     }
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
-    if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
+    if (g_audio) { char as[800]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
     if (g_tpm) { char ts[512]; tpm_stat(ts, sizeof ts); co_printf(&o, "%s\n", ts); }
     { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
     {   /* doorbells against exits (core/doorbell.h); on the heap: up to DOORBELL_MAX lines */
@@ -1598,6 +1600,18 @@ static void ctl_cmd_debug(CtlConn *c, const char *p)
 
 /* kbd [us|fi]: the guest keyboard layout used to type text (keys, paste),
  * shown or changed while the machine runs, as -kbd does at start. */
+/* "mic [on|off]": the microphone's switch (dev_hda.h); not saved anywhere */
+static void ctl_cmd_mic(CtlConn *c, const char *p)
+{
+    size_t n, xn;
+    const char *w = ctl_word(&p, &n);
+    ctl_word(&p, &xn);
+    if (xn || (n && !ctl_is(w, n, "on") && !ctl_is(w, n, "off"))) { ctl_reply(c, "ERR mic [on|off]"); return; }
+    if (!g_audio) { ctl_reply(c, "ERR mic: this machine has no sound card (start it with -audio)"); return; }
+    if (n) hda_mic_set(ctl_is(w, n, "on"));
+    ctl_reply(c, "OK mic %s", hda_mic_on() ? "on" : "off");
+}
+
 static void ctl_cmd_kbd(CtlConn *c, const char *p)
 {
     size_t n, xn;
@@ -1898,6 +1912,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "stat") && noarg) ctl_cmd_stat(c);
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
     else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
+    else if (ctl_is(w, n, "mic")) ctl_cmd_mic(c, p);
     else if (ctl_is(w, n, "resize")) ctl_cmd_resize(c, p);
     else if (ctl_is(w, n, "agent")) ctl_cmd_agent(c, p);
     else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);

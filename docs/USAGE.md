@@ -333,7 +333,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
-| Sound | the HD Audio card |
+| Sound | the HD Audio card, its microphone (`mic = on`; off by default) |
 | Security | the TPM and its state file, the UEFI variable store (`-bios-vars`, for Secure Boot) |
 | Remote display | VNC (`vnc =`, see "VNC" below): the port, whether other computers may connect (then a password file is required), the password file; the control port (127.0.0.1, random token) |
 | USB devices | this computer's USB devices the VM gets (`usb-device =`, "USB devices from the host" below) |
@@ -861,6 +861,7 @@ to turn each off.
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
 | `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0; with `-hd-bus nvme` the keyboard is at 00:19.0, as NVMe has 00:10.0 - 0.6.1). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
+| `-mic on\|off\|tone` | The sound card's microphone (needs `-audio`): off by default (the guest records silence); `on`: this computer's default microphone, opened only while the guest records; `tone`: a 1 kHz test tone. See "Microphone" below. vslop-manager: Settings > Sound, "Microphone" |
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. FILE is written at most once a second while the guest changes the TPM, and at exit: if vslop itself is killed or crashes, the last second's TPM changes can be missing. Only in builds made with libtpms (see "Licences of linked libraries") |
@@ -1408,11 +1409,10 @@ preset for a new VM.
 
 `-audio` adds an Intel HD Audio controller (ICH6, 8086:2668, PCI 00:1B.0,
 MSI) with one codec: a stereo DAC behind a line-out jack, 44.1 and 48 kHz,
-8/16/20/24/32-bit, with volume and mute. Linux's `snd-hda-intel` (with
-the generic codec driver) uses it, and Windows' own HD Audio driver
-should (not tried yet); there
-is no recording (the input stream exists and gives silence) and no
-microphone. Where the sound goes:
+8/16/20/24/32-bit, with volume and mute, and an ADC behind a microphone
+jack (see "Microphone" below). Linux's `snd-hda-intel` (with the generic
+codec driver) uses it, and Windows' own HD Audio driver should (not tried
+yet). Where the sound goes:
 
 - `-audio` or `-audio host`: the host's speakers. Windows: waveOut (the
   default output device; by design about 40-80 ms behind the guest, not
@@ -1433,6 +1433,46 @@ an `audio:` line (frames played and dropped, the DAC's volume). In
 `-config`: `audio`, `audio = wav:out.wav` (inside the VM file's folder: an absolute path
 or `..` is refused, SEC-014) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
+
+#### Microphone (-mic)
+
+    vslop -audio -mic on -bios OVMF.fd -hda disk.vdi -m 4096
+
+The sound card's microphone input is **off by default**: the guest sees a
+microphone jack, and records silence from it. With `-mic on` the guest
+hears this computer's default microphone, under these rules:
+
+- vslop opens the microphone only while the guest records (its HD Audio
+  input stream runs) and the microphone is on, and closes it as soon as
+  either stops. While it is open Windows shows its microphone-in-use
+  icon in the notification area.
+- Switched off, the guest gets silence from the next sample on; nothing
+  captured before reaches it later.
+- Whether it is on is not part of a snapshot: loading one never switches
+  it on.
+
+Switch it while the VM runs: the VM window's Devices > Microphone (ticked
+while on), or the control port's `mic on` / `mic off` (`mic` shows it).
+That lasts until the VM stops; the next start has what vm.cfg or the
+command line say. In `-config`: `mic = on` (no line: off). vslop-manager:
+Settings > Sound, "Microphone" (offered when the sound card is ticked).
+`-mic` needs `-audio`.
+
+Where the sound comes from: Windows: WASAPI, the default capture device,
+converted to 48 kHz stereo by Windows. If Windows' privacy settings do not
+let desktop apps use the microphone (Settings > Privacy & security >
+Microphone), vslop says so and the guest records silence. Linux: ALSA's
+`default` capture device (PulseAudio/PipeWire), in a build made with
+ALSA's headers. ALSA cannot run inside the full process sandbox, so start
+the VM with `-mic on` (or `-audio host`) if you want to use the
+microphone. A microphone switched on later under the full sandbox stays
+silent, and vslop prints a note. `-mic tone` gives the guest a 1 kHz test
+tone instead of a device (for tests).
+
+The guest asks for its own rate and format (44.1 or 48 kHz, 16-bit,
+stereo; mono where the driver offers it); vslop converts. The control
+port's `stat` line `audio:` also says whether the microphone is on, whether
+a capture device is open now and how often one was opened.
 
 ### Screenshots and recording
 

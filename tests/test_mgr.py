@@ -432,7 +432,7 @@ def run_cases(addr, tok, port):
     os.remove(os.path.join(B, "disks", "a.img.tpm"))
     k, t, _ = start("t6 latest -m 1 -nested maybe")
     case(k == "ERR", "-nested with another word refused: %s" % t)
-    for bad in ("-audio wav:../x.wav", "-audio alsa", "-audio"):
+    for bad in ("-audio wav:../x.wav", "-audio alsa", "-audio", "-audio -mic maybe", "-audio -mic"):
         k, t, _ = start("t7 latest -m 1 " + bad)
         case(k == "ERR", "%s refused: %s" % (bad, t))
     k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")

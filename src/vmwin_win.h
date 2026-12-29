@@ -61,6 +61,7 @@ typedef struct {
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
     int cdrom;               /* the machine has a CD drive: Insert Guest Tools CD / Eject CD work (0.5) */
     int disk_attach;         /* the machine has an AHCI controller: Attach disk works (0.6) */
+    int audio, mic;          /* the machine has a sound card; its microphone is on (Devices > Microphone, 0.7) */
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
     char disk_name[6][80];
@@ -178,6 +179,8 @@ static void vmwin_build(HMENU parent, int bar)
         AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
         vmw_disk_menus[bar ? 0 : 1] = d;
     }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_MIC, L"&Microphone");
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
     m = CreatePopupMenu();
@@ -240,6 +243,12 @@ static void vmwin_update(HMENU m)
                    *k ? L"\t" : L"", k);
         t[159] = 0;
         ModifyMenuW(m, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND | MF_STRING | (s.cdrom ? 0 : MF_GRAYED), VMW_ID(VMC_CD_TOOLS), t);
+    }
+    {   /* ticked while the guest may hear this computer's microphone; without a sound card greyed, saying why */
+        const wchar_t *t = !s.audio ? L"&Microphone (this VM has no sound card)"
+                         : s.mic ? L"&Microphone (on: the guest hears this computer's while it records)" : L"&Microphone";
+        ModifyMenuW(m, VMW_ID(VMC_MIC), MF_BYCOMMAND | MF_STRING | (s.audio ? 0 : MF_GRAYED), VMW_ID(VMC_MIC), t);
+        VMW_CK(VMC_MIC, s.audio && s.mic);
     }
 #undef VMW_EN
 #undef VMW_CK
