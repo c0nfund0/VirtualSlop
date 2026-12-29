@@ -3643,6 +3643,327 @@ Run 18:
   Ctrl+Esc go to the guest; Win+L cannot be stopped on the host (host
   key+L locks the guest).
 
+### 5.25 Run 19: Secure Boot for Windows, one probe for both guests
+
+- research/gpup-hcs-linux merged (merge commit): linux-vhd mode,
+  --guest-state, --uefi-console, --auto-mok stay as the Linux work made
+  them; windows mode uses the same --secure-boot (template "Microsoft
+  Windows" 1734c6e8-3154-4dda-ba5f-a874cc483422; linux-vhd: "Microsoft
+  UEFI CA" 272e7447-90a4-4563-a4b9-8e4ab00526ce) and --guest-state.
+- hcs-w19.cmd: Secure Boot on, guest state kept as disk.vmgs next to the
+  disk (made empty on the first run, HcsGrantVmAccess for the VM).
+  bootmgfw is Microsoft-signed; the Virtual Display Driver is signed by
+  SignPath (a production signature, accepted with Secure Boot); the NVIDIA
+  driver comes from the host's driver store. The guest reports
+  Confirm-SecureBootUEFI, BitLocker, the TPM and the display devices
+  (secureboot.txt).
+- No vTPM yet (a later step: HCS "SecuritySettings"/"Tpm" with the guest
+  state file; the vTPM's keys live in the .vmgs). A BitLocker volume, a
+  Windows Hello PIN or keys protected by the TPM the vslop engine gave this
+  guest do not open here (BitLocker asks for its recovery key; Hello falls
+  back to the password).
+- The machine pipe (\\.\pipe\vslop-hcs-<id>.machine) runs in every UEFI
+  mode and also takes, forwarded to the live window
+  (\\.\pipe\vslop-hcs-<id>.view in gpup_hcs_view):
+  `keys TOKEN...` scan codes through the RDP control's SendKeys ("1c"
+  press, "+1c" down, "-1c" up, "e050" an E0 key, unverified), `type TEXT`
+  (US layout, \n Enter), `shot PATH` (the view's picture as a BMP).
+  Answers "ok ..." or "error ...". For answering shim's MokManager when
+  COM1 input does not reach it, and for screen checks.
+
+## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
+Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed
+under vslop's OVMF, so its disk has an ESP with shim at
+\EFI\BOOT\BOOTX64.EFI) in an HCS VM with GPU-P, then CUDA, then OpenGL
+(Mesa d3d12) and Vulkan (dzn) on /dev/dxg. Steps, smallest first:
+1. Boot it (`linux-vhd` mode, `hcs-u1.cmd`).
+2. dxgkrnl as an out-of-tree module for the guest's installed kernel
+   (WSL2-Linux-Kernel drivers/hv/dxgkrnl, GPL-2.0), the WSL/NVIDIA
+   libraries in /usr/lib/wsl, nvidia-smi and cudaprobe at boot, logged to
+   the host over AF_VSOCK (hv_sock) port 50123.
+3. Mesa d3d12 / dzn: glxinfo, glxgears, vkcube on the RDP desktop.
+4. Later: a Linux fast view (capture + hvsock), relative mouse.
+
+### 6.1 Step 1: `linux-vhd` mode, hcs-u1.cmd
+`gpup_hcs_probe linux-vhd VHD` is windows mode's machine for a Linux disk:
+Hyper-V UEFI with Secure Boot off (ApplySecureBootTemplate "Skip"; no
+BootThis, so the firmware takes \EFI\BOOT\BOOTX64.EFI: Ubuntu's shim,
+whose fbx64.efi adds a boot entry from \EFI\ubuntu\BOOTX64.CSV and resets
+once; StopOnReset is false), the VHD on synthetic SCSI (Ubuntu's initramfs
+with MODULES=most carries hv_storvsc; fstab names UUIDs, so the move from
+vslop's virtio disk changes nothing), synthetic video (hyperv_drm, or
+simpledrm on the UEFI framebuffer), synthetic keyboard and mouse, the
+Shutdown and Heartbeat services (hv_utils), COM1, HvSocket with hvshot's
+port and linux mode's log listener (50123, "hv|" lines), the GPU added
+after start with Mirror. `--secure-boot` and the fast view are refused
+there. No network (an HCS NIC needs an HCN network).
+
+`hcs-u1.cmd PATH\disk.vdi [FOLDER]` converts the VDI once to
+FOLDER\ubuntu-gpup.vhd (default the VDI's folder; refused while
+snapshots.cfg or a Snapshots folder is next to the VDI, so a half-merged
+state is never converted; the VDI is only read), then boots the copy for
+up to 30 minutes with 8 CPUs, 8 GB and the live window. Expected: the
+UEFI logo, maybe one reset (fbx64), GRUB, Ubuntu's boot splash and the
+GDM login in the window; log in with the keyboard and mouse there.
+Ubuntu prints nothing to COM1 without console=ttyS0, so com1| stays
+quiet; the run log shows the GPU Modify's answer.
+
+### 6.2 Step 2: dxgkrnl, the libraries, nvidia-smi and CUDA
+Run 1 of step 1 worked: Ubuntu reached its desktop in the live window,
+HcsModify(Gpu) answered 0 with Mirror (adapters: RTX 3080, AMD Radeon).
+
+Ubuntu's kernel has no dxgkrnl. `tools/gpup-hcs/linux/fetch-dxgkrnl.sh OUT`
+fetches Microsoft's driver (WSL2-Linux-Kernel linux-msft-wsl-6.6.y,
+commit a07f9ea8, each file's SHA-256 pinned; GPL-2.0-only, so it stays out
+of git) and makes a DKMS source folder `dxgkrnl-6.6.123.2` from it with
+our `linux/dxgkrnl/` Makefile, dxg_compat.h and dkms.conf (GPL-2.0-or-later,
+as they are compiled into that module). What a distribution kernel needs:
+- the two VMBus channel GUIDs (WSL's hyperv.h only);
+- `eventfd_signal()` without its count (6.8);
+- `__get_task_comm()` gone (6.14): `strscpy_pad()` of `tsk->comm`;
+- `dma_fence_ops` without `fence_value_str`/`timeline_value_str` and
+  `__dma_fence_is_later(fence, f1, f2)` (7.0): #ifdefs in dxgsyncfile.c,
+  chosen by grepping the kernel's dma-fence.h in the Makefile.
+Compiled here without errors against Ubuntu's 6.8.0-163, 6.14.0-37 and
+7.0.0-56 headers (the last two only up to objtool, whose binary needs a
+newer glibc than this machine has). The module carries the VMBus and PCI
+aliases, so udev loads it when the vGPU appears; /dev/dxg is 0666.
+
+Getting it in: the HCS VM has no network, Ubuntu desktop has no compiler,
+so the prep runs once in vslop's own engine (network for apt, the shared
+folder for the files):
+1. host: `hcs-u2-stage.ps1 guest` copies the WSL and NVIDIA libraries
+   (hcs-find.ps1's folders, the --nv-store selection) to guest\wsl;
+2. Ubuntu under vslop: `sudo sh .../guest/vslop-gpup-prep.sh` installs
+   dkms, build-essential, the running kernel's headers, mesa-utils and
+   vulkan-tools, builds and installs dxgkrnl through DKMS (rebuilt for
+   later kernels), copies the libraries to /usr/lib/wsl/{lib,drivers}
+   with ld.wsl.conf, builds cudaprobe, installs vslop-gpup.service;
+3. host: `hcs-u2.cmd PATH\disk.vdi` converts again (the VDI is newer than
+   the VHD) and boots it. vslop-gpup.service (only with VMBus, so it does
+   nothing under vslop) fetches the probe's --in folder (a newer
+   vslop-gpup-test.sh there runs instead, so the tests change without a
+   new prep), runs the tests (dxgkrnl and /dev/dxg, dmesg, the libraries,
+   nvidia-smi, cudaprobe, eglinfo with GALLIUM_DRIVER=d3d12 surfaceless,
+   vulkaninfo) with the output as "hv|" lines in the run log (AF_VSOCK
+   port 50123, `linux/vslop-hv.py log`) and sends the whole log as a text
+   item (port 50124, hvshot's VSH1 protocol) to --out.
+
+### 6.3 Step 2 results; step 3: OpenGL in the desktop session
+Run hcs-u2 (Ubuntu 24.04.4, kernel 7.0.0-56-generic, dxgkrnl built by DKMS
+in the vslop run): /dev/dxg there, nvidia-smi shows the RTX 3080 (driver
+610.88, CUDA 13.3), cudaprobe's memset and read-back right. Mesa
+25.2.8: d3d12_dri.so is there (Ubuntu builds the d3d12 gallium driver),
+but eglinfo surfaceless failed ("failed to create dri2 screen": no render
+node, and surfaceless only takes the software path when forced). Vulkan:
+Ubuntu builds no dzn (microsoft-experimental), so only llvmpipe; dzn would
+need our own Mesa build (-Dvulkan-drivers=microsoft-experimental).
+
+Step 3 needs no new prep: a new vslop-gpup-test.sh in hcs-u2-in tries
+surfaceless EGL forced to the software path with GALLIUM_DRIVER=d3d12,
+then waits up to 10 minutes for a login on the live window and runs, as
+that user in the session, glxinfo -B (Mesa's own choice, then d3d12 with
+LIBGL_DEBUG=verbose), eglinfo -B on Wayland, and glxgears for 20 s each
+with Mesa's choice, d3d12 and llvmpipe (vsync off, the FPS compared).
+Expected: with no /dev/dri render node, X clients take Mesa's software
+DRI path, whose screen tries d3d12 first when libd3d12.so loads (it is in
+/usr/lib/wsl/lib through ld.wsl.conf), so GL_RENDERER "D3D12 (NVIDIA
+GeForce RTX 3080)", frames copied to the window by the CPU.
+
+### 6.4 Step 3 results; why Mesa's d3d12 does not start
+Run 2 of hcs-u2: glxgears showed on the desktop, but on llvmpipe (about
+1700 fps). With GALLIUM_DRIVER=d3d12: "screen 0 does not appear to be
+DRI3 capable", "glx: failed to create drisw screen", then BadValue on
+X_GLXCreateNewContext; Wayland EGL: no driver for fd -1, zink found no
+device; surfaceless with d3d12 still failed. No reason logged.
+
+The next test (hcs-u2-in: vslop-gpup-test.sh and linux/d3d12probe.c,
+compiled in the guest) separates the D3D12 runtime from Mesa:
+- d3d12probe: DXCoreCreateAdapterFactory, the adapters for D3D12 graphics
+  and core compute (name, hardware, memory, driver version), and
+  D3D12CreateDevice at 11_0 on each and on the default adapter; again
+  with LD_DEBUG=libs;
+- what Ubuntu's libgallium has (strings: dxcore, libd3d12, DXIL);
+- surfaceless EGL and, in the session, glxinfo with the software DRI
+  path forced to d3d12 and every Mesa debug switch (D3D12_DEBUG=verbose,
+  MESA_DEBUG, MESA_LOG_LEVEL=debug, EGL_LOG_LEVEL, LIBGL_DEBUG), the
+  libraries they load (LD_DEBUG=libs) and, with strace, their opens and
+  ioctls on /dev/dxg.
+
+Result: d3d12probe did not run (/run is noexec). Ubuntu's libgallium has
+DXCoreCreateAdapterFactory, D3D12CreateDevice and libdxcore.so: Mesa's
+d3d12 is built with DXCore. Mesa loads libd3d12.so, libdxcore.so and
+libd3d12core.so and calls /dev/dxg (44 ioctls), but opens nothing under
+/usr/lib/wsl/drivers: the NVIDIA D3D12 user-mode driver (libnvwgf2umx.so)
+is never loaded. Next: d3d12probe built in /var/lib/vslop-gpup, every
+adapter's attributes and a device per adapter, and strace %file of it and
+of eglinfo, showing the failed file calls and every wsl/drivers/
+DriverStore path tried (WSL maps the host's FileRepository\<folder> to
+/usr/lib/wsl/drivers/<folder>; ours is the folder hcs-find.ps1 picked).
+Desktop tests only when d3d12probe makes a device.
+
+Result: the D3D12 runtime works. DXCore lists both partitions Mirror
+assigns, "AMD Radeon(TM) Graphics" and "NVIDIA GeForce RTX 3080";
+D3D12CreateDevice is S_OK on the 3080 (libnvwgf2umx.so loads from our
+drivers folder) and 0x887A0004 (DXGI_ERROR_UNSUPPORTED) on the AMD iGPU
+and on the default adapter: its user-mode driver (amdxc64.so in its own
+driver store folder) was never staged. Mesa 25.2.8's d3d12 screen
+(d3d12_dxcore_screen.cpp, choose_dxcore_adapter) takes
+MESA_D3D12_DEFAULT_ADAPTER_NAME if set, else an integrated adapter, else
+the first: the AMD iGPU, so the screen fails and the sw path falls back
+to llvmpipe; its reasons are debug_printf, silent in a release build.
+Next round: MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA for eglinfo, glxinfo
+and glxgears. The slow boot (about 4 minutes black): vslop-gpup.service
+was Type=oneshot and WantedBy=multi-user.target, which orders the target
+after it, and the test waited there for a login; now Type=exec, and the
+desktop tests run as their own transient unit (systemd-run) that sends
+text-NNNN-linux-desktop.txt. The test installs the new unit from --in.
+
+### 6.5 OpenGL on the RTX 3080; making it the session's choice
+Run: glxinfo with GALLIUM_DRIVER=d3d12 and MESA_D3D12_DEFAULT_ADAPTER_NAME=
+NVIDIA in the session reports "D3D12 (NVIDIA GeForce RTX 3080)". With the
+adapter name alone Mesa stays on llvmpipe: in this Xwayland software-DRI
+setup its own order does not reach d3d12. Wayland EGL clients still fail
+(no render node). Next round: glxgears windowed and fullscreen on d3d12
+and on llvmpipe (no glmark2: the HCS VM has no network), es2gears_x11 if
+there, and which Mesa back end gnome-shell has loaded (libLLVM or
+libd3d12 in its maps).
+
+Making it permanent, prepared, not on: `linux/90-vslop-d3d12`, a systemd
+user-environment generator that prints both variables only with /dev/dxg
+in a Hyper-V VM (nothing changes under vslop's engine). The boot test
+installs it when the --in folder has d3d12-env-on and 90-vslop-d3d12, and
+removes it when it has d3d12-env-off, so a bad session is undone through
+--in without vslop. Options:
+1. session-wide (the generator): every app, gnome-shell too; gnome-shell
+   would then composite through d3d12 too (untested: faster, or a broken
+   login that d3d12-env-off undoes at the next boot);
+2. apps without gnome-shell: not cleanly possible: GNOME starts apps
+   from gnome-shell's own environment, so unsetting the variables for
+   gnome-shell's unit unsets them for the apps it starts; only per-program
+   wrappers (a script in /usr/local/bin per program) or .desktop overrides;
+3. terminal only: both variables in ~/.bashrc behind the same check:
+   programs started from a terminal, nothing else.
+
+### 6.6 Option 1 hung the login screen; version 2; the VSlop boot splash
+Option 1 (the generator for every session) hung the boot just before the
+login screen: GDM's greeter runs its own user session, which got
+GALLIUM_DRIVER=d3d12 too, and gnome-shell (mutter: EGL on GBM on
+hyperv_drm's card0, software DRI) did not come up with it. d3d12-env-off
+removed it; the next round shows why (eglinfo -p gbm with d3d12 as root,
+the path mutter takes, killed after 30 s if it hangs).
+
+- vslop-gpup-early.service (Before=display-manager.service, oneshot,
+  30 s at most) fetches --in and applies d3d12-env-off before GDM starts;
+  the late test also restarts the login screen after removing the setting
+  when nobody is logged in.
+- Version 2, prepared, off: the generator prints nothing for uids below
+  1000 (the greeter's gdm user), and a drop-in for org.gnome.Shell@wayland
+  and @x11 (UnsetEnvironment) keeps gnome-shell on Mesa's default. Apps
+  that get the user manager's environment get d3d12: programs started
+  from a terminal (gnome-terminal-server is a user service), D-Bus and
+  systemd activated apps. Apps gnome-shell spawns itself inherit its
+  environment and stay on llvmpipe. GTK4 apps use Wayland EGL; whether
+  d3d12 works there (or hangs like mutter) is in the next desktop report.
+- vslop-gl PROGRAM: one program on d3d12 (Steam: vslop-gl %command%).
+
+Boot splash: vslop-logo.sh makes a Plymouth theme "vslop" from Ubuntu's
+spinner theme (the two-step module and its images, a dark background,
+docs/assets/vslop-icon.png from tools/make_icon.py as the watermark, no
+firmware background), sets it with update-alternatives (the previous
+choice kept) and rebuilds the initramfs; vslop-logo-on / vslop-logo-off
+in --in. The firmware's own logo before GRUB stays: Hyper-V's UEFI draws
+it, and HCS's Uefi settings (BootThis, Console, ApplySecureBootTemplate,
+SecureBootTemplateId, StopOnBootFailure, EnableDebugger) have nothing for
+it. The red bar with an open lock at the top during the firmware is
+Hyper-V's UEFI showing that Secure Boot is off (6.7).
+
+Run: the setting was removed and the login screen came up; gnome-shell
+stays on llvmpipe. glxgears on d3d12: about 85 fps windowed, 73 full
+screen, against llvmpipe's 1650 and 690: every frame is read back from
+the GPU through /dev/dxg (about 12 ms) and copied into the X window. The
+owner chose no session-wide setting and no wrapper for now; version 2 and
+vslop-gl were taken out again, d3d12-env-off stays. Later: a Linux fast
+path without the read-back (frames presented from the GPU to the host,
+as appsandbox's Linux display agent does).
+
+### 6.7 Secure Boot on, with dxgkrnl enrolled through shim
+The red bar with an open lock is Hyper-V's UEFI saying Secure Boot is off.
+`--secure-boot` now works in linux-vhd mode with the Microsoft UEFI CA
+template (272e7447-90a4-4563-a4b9-8e4ab00526ce; the Windows template is
+1734c6e8-...), which signs Ubuntu's shim. dxgkrnl is signed by DKMS with
+the guest's own MOK (the prep log: kmodsign, /var/lib/shim-signed/mok/
+MOK.der, made by update-secureboot-policy), so under Secure Boot the key
+must be in shim's MokList, a UEFI variable. Each probe run made a fresh VM
+with in-memory UEFI variables; `--guest-state FILE.vmgs` keeps them
+(VirtualMachine.GuestState.GuestStateFilePath, created empty with
+HcsCreateEmptyGuestStateFile when missing, HcsGrantVmAccess like the VHD).
+
+hcs-u3.cmd: hcs-u2.cmd with --secure-boot and --guest-state
+FOLDER\ubuntu-gpup.vmgs; its --in folder gets hcs-u2-in's files plus
+vslop-mok-on. linux/vslop-mok.sh in the guest: when the key is not
+enrolled and no request is pending, mokutil --import with the one-time
+password vslopvslop and a restart 20 s later; shim's MokManager then shows
+in the live window (Enroll MOK, Continue, Yes, the password, Reboot), the
+VM restarts in the same run (StopOnReset false) and dxgkrnl loads. Later
+runs with the same .vmgs keep the MokList and the boot entries. In
+vslop's own engine the key could instead be written from the host into
+the OVMF variable store (no prompt): a later vslop feature.
+
+Run hcs-u3: Secure Boot on (the red bar is gone), the VSlop splash shows,
+"SecureBoot enabled", dxgkrnl signed by the guest's key and refused by the
+kernel ("Key was rejected by service"), as expected before enrollment. The
+MOK step did not run: hcs-u3.cmd wrote vslop-mok-on with `echo on>`,
+which in cmd switches command echo on and leaves an empty file, and the
+--in server skips empty files (11 of 12 served). Now `echo enroll>`.
+
+Next, after one manual enrollment works: vslop types the MokManager
+answers itself. The guest's mok step makes a random one-time password
+(not the fixed one), runs mokutil --import with it and sends it to the
+host before restarting (a "mok" item over HvSocket, from the boot service
+only). The host (the probe now, vslop.exe later) types only when that
+request came from the guest in the same run: in the live window, through
+the RDP control's keyboard input (IMsRdpClientNonScriptable::SendKeys
+with scancodes), Enter on "Enroll MOK", "Continue", "Yes", the password,
+"Reboot", with pauses, and checks between steps that the picture changed
+(MokManager's blue screen; ideally recognised from the view's frames).
+
+Mouse: the Ubuntu runs use the same live window (gpup_hcs_view) as the
+Windows runs; the pointer only becomes active in the guest after a click
+in the window. The fix for focus on hover is being made in gpup_hcs_view
+for the Windows runs (hcs-w18, another branch) and applies here too. To
+check afterwards on Linux: hid_hyperv's absolute pointer (the synthetic
+mouse; `libinput list-devices` in the guest) and whether GNOME draws its
+cursor before the first click.
+
+### 6.8 MokManager answered by the host
+The manual round passed: enrolled in MokManager, "MOK.der is already
+enrolled", Secure Boot on, dxgkrnl loaded, nvidia-smi and cudaprobe on the
+RTX 3080, a D3D12 device; the .vmgs keeps it.
+
+Automatic, without the live window: `--uefi-console com1` puts the
+firmware's text console (HCS Uefi.Console "ComPort1") on COM1, so shim's
+MokManager draws its menus there as text and reads its keys from there;
+the probe already owns that pipe. `--auto-mok` (linux-vhd only, needs
+com1): `vslop-mok.sh auto` in the guest makes a random 12-character
+one-time password ([a-z0-9]), runs mokutil --import with it, sends it as a
+"mok-request" item to the hvshot port and restarts 5 s later (if the send
+fails it revokes the request instead). The probe takes one request per
+run, 8 to 16 characters of [a-z0-9], neither written to --out nor logged,
+and only then starts mok_thread: for each MokManager screen it waits for
+its text on COM1 (escape sequences removed, lower case, only text after
+the previous step, the last 64 KB kept) and then types: a space at "Press
+any key" (shim's 10 s countdown), Down+Enter at "Enroll MOK" (Continue
+boot, Enroll MOK), Down+Enter at "View key" (View key 0, Continue),
+Down+Enter at "Enroll the key(s)?" (No, Yes), the password at "Password",
+Enter at "Reboot". A step whose text does not come in time (5 minutes for
+the first, 30 s for the others) stops it; nothing goes anywhere but this
+VM's COM1, so a guest faking the screens only types into itself.
+hcs-u4.cmd tests it with a fresh FOLDER\ubuntu-gpup-auto.vmgs (the
+enrolled ubuntu-gpup.vmgs stays). Unverified: whether Hyper-V's UEFI with
+Console ComPort1 gives shim's MokManager a serial ConIn/ConOut, and its
+terminal type (the keys sent are VT100).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

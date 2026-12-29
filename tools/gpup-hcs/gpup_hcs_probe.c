@@ -79,6 +79,18 @@
  *                      guest shuts down, --seconds pass, or "!stop" comes
  *                      through --com-in; then asks the guest to shut down
  *                      (60 s), then terminates.
+ *   linux-vhd VHD      (option C, Linux guests) the same machine as windows
+ *                      mode for an installed Linux disk (Ubuntu): UEFI with
+ *                      Secure Boot off (shim falls back to \EFI\BOOT\
+ *                      BOOTX64.EFI and its fbx64.efi; the reset that makes
+ *                      is allowed), the VHD on synthetic SCSI (hv_storvsc),
+ *                      synthetic video (hyperv_drm), keyboard and mouse,
+ *                      COM1, the GPU added after start, and the "hv|" log
+ *                      listener of linux mode (port 50123) besides hvshot's
+ *                      port. Takes the windows mode options below except
+ *                      --fast-view and --one-window; --secure-boot here
+ *                      uses the Microsoft UEFI CA template (Ubuntu's shim
+ *                      is signed by it).
  * Windows mode options:
  *   --gpu mirror|list  mirror (default): every GPU, as WSL does. list: only
  *                      the GPU partition adapter whose interface path
@@ -88,6 +100,18 @@
  *                      `service` lists the paths.
  *   --gpu-match TEXT   see --gpu
  *   --secure-boot      Secure Boot with the Microsoft Windows template
+ *                      (linux-vhd: the Microsoft UEFI CA template)
+ *   --uefi-console com1|default
+ *                      the firmware's text console on COM1 (shim's
+ *                      MokManager then talks on COM1) or on the screen
+ *   --auto-mok         linux-vhd, with --uefi-console com1: answer shim's
+ *                      MokManager on COM1 when the guest asks for it in
+ *                      this run with its one-time password (6.8)
+ *   --guest-state FILE the VM's guest state file (.vmgs: UEFI variables -
+ *                      boot entries, Secure Boot keys, MokList - and the
+ *                      vTPM), kept between runs; made empty
+ *                      (HcsCreateEmptyGuestStateFile) when missing. Without
+ *                      it every run starts with fresh, in-memory state.
  *   --cpus N           virtual processors (default 2)
  *   --res WxH          synthetic video resolution (default 1600x900)
  *   --out DIR          where screenshots/texts go (default .\hcs-w-out)
@@ -227,6 +251,7 @@ static struct {
     pfnHcsShutDownComputeSystem ShutDown;    /* optional */
     pfnHcsPauseComputeSystem Pause;          /* optional (run 18: the window's Machine menu) */
     pfnHcsResumeComputeSystem Resume;        /* optional */
+    HRESULT (WINAPI *CreateGuestState)(PCWSTR); /* optional */
     pfnHdvInitializeDeviceHost HdvInit;
     pfnHdvTeardownDeviceHost HdvTeardown;
     pfnHdvCreateDeviceInstance HdvCreate;
@@ -376,6 +401,8 @@ static void load_hcs(int want_hdv)
         cc, "HcsShutDownComputeSystem");
     hcs.Pause = (pfnHcsPauseComputeSystem)(void *)GetProcAddress(cc, "HcsPauseComputeSystem");
     hcs.Resume = (pfnHcsResumeComputeSystem)(void *)GetProcAddress(cc, "HcsResumeComputeSystem");
+    hcs.CreateGuestState = (HRESULT (WINAPI *)(PCWSTR))(void *)GetProcAddress(
+        cc, "HcsCreateEmptyGuestStateFile");
     if (want_hdv) {
         /* The SDK's import library for HDV is vmdevicehost.lib; the docs
          * also name computecore.dll. Try both. */
@@ -606,6 +633,78 @@ static wchar_t com_name[80];
 static volatile LONG com_stop, stop_requested;
 static HANDLE com_h = INVALID_HANDLE_VALUE; /* overlapped: read and written at once */
 
+/* ---- automatic MokManager answers over COM1 (docs/GPUP_PLAN.md 6.8) ----
+ * With --auto-mok and the firmware console on COM1 (--uefi-console com1),
+ * shim's MokManager draws its menus as text on COM1 and reads keys from
+ * it. Only after the guest's boot service asked for it in this run (a
+ * "mok-request" item with its one-time password, shot_thread) does
+ * mok_thread type the answers: a key at "Press any key", then Enroll MOK,
+ * Continue, Yes, the password, Reboot, each only once its screen's text
+ * has come (case-insensitive, escape sequences removed), with a timeout
+ * per step. Everything goes to this VM's own COM1 only. The text kept is
+ * the last MOK_TEXT bytes, so the guest cannot grow it. */
+#define MOK_TEXT 65536
+static CRITICAL_SECTION mok_lock;
+static char mok_text[MOK_TEXT];
+static unsigned long long mok_total; /* bytes of text ever added */
+static int auto_mok, mok_esc;
+static volatile LONG mok_armed;
+static char mok_pw[17];
+
+static void mok_feed(const char *p, DWORD n)
+{
+    if (!auto_mok)
+        return;
+    EnterCriticalSection(&mok_lock);
+    for (DWORD i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (mok_esc == 1) { /* after ESC: '[' starts a CSI sequence */
+            mok_esc = c == '[' ? 2 : 0;
+            continue;
+        }
+        if (mok_esc == 2) { /* CSI: parameters until a final byte */
+            if (c >= 0x40 && c <= 0x7e)
+                mok_esc = 0;
+            continue;
+        }
+        if (c == 0x1b) {
+            mok_esc = 1;
+            continue;
+        }
+        if (c < 0x20 || c > 0x7e)
+            c = ' ';
+        if (c >= 'A' && c <= 'Z')
+            c = (unsigned char)(c - 'A' + 'a');
+        mok_text[mok_total % MOK_TEXT] = (char)c;
+        mok_total++;
+    }
+    LeaveCriticalSection(&mok_lock);
+}
+
+/* has WORD come after text position FROM? */
+static int mok_seen(const char *word, unsigned long long from)
+{
+    char tail[MOK_TEXT + 1];
+    size_t len = strlen(word), k = 0;
+    EnterCriticalSection(&mok_lock);
+    unsigned long long end = mok_total, start = from;
+    if (end - start > MOK_TEXT - 1)
+        start = end - (MOK_TEXT - 1);
+    for (unsigned long long i = start; i < end; i++)
+        tail[k++] = mok_text[i % MOK_TEXT];
+    LeaveCriticalSection(&mok_lock);
+    tail[k] = 0;
+    return len && k >= len && strstr(tail, word) != NULL;
+}
+
+static unsigned long long mok_pos(void)
+{
+    EnterCriticalSection(&mok_lock);
+    unsigned long long t = mok_total;
+    LeaveCriticalSection(&mok_lock);
+    return t;
+}
+
 static DWORD WINAPI com_reader(void *arg)
 {
     (void)arg;
@@ -639,6 +738,7 @@ static DWORD WINAPI com_reader(void *arg)
         if (!GetOverlappedResult(h, &o, &n, TRUE) || !n)
             break;
         liner_add(&l, buf, n);
+        mok_feed(buf, n);
     }
     if (l.len)
         liner_flush(&l);
@@ -667,6 +767,53 @@ static void com_send(const char *p, DWORD n)
     }
     if (ev)
         CloseHandle(ev);
+}
+
+/* The MokManager steps: the screen text to wait for, then the keys
+ * (VT100: ESC [ B is Down, CR is Enter). "pw" types the password + CR. */
+static DWORD WINAPI mok_thread(void *arg)
+{
+    (void)arg;
+    static const struct {
+        const char *wait, *keys;
+        int seconds;
+    } step[] = {
+        {"press any key", " ", 300},          /* shim's 10 s countdown */
+        {"enroll mok", "\x1b[B\r", 30},       /* Continue boot, Enroll MOK */
+        {"view key", "\x1b[B\r", 30},         /* View key 0, Continue */
+        {"enroll the key", "\x1b[B\r", 30},   /* No, Yes */
+        {"password", "pw", 30},
+        {"reboot", "\r", 30},
+    };
+    unsigned long long from = mok_pos();
+    say("[mok] waiting for shim's MokManager on COM1 (up to 5 minutes)\n");
+    for (unsigned i = 0; i < sizeof step / sizeof step[0]; i++) {
+        ULONGLONG end = GetTickCount64() + (ULONGLONG)step[i].seconds * 1000u;
+        while (!com_stop && !mok_seen(step[i].wait, from) && GetTickCount64() < end)
+            Sleep(100);
+        if (com_stop || !mok_seen(step[i].wait, from)) {
+            say("[mok] step %u: \"%s\" did not come within %d s: stopped, nothing more typed\n", i + 1,
+                step[i].wait, step[i].seconds);
+            return 0;
+        }
+        Sleep(i ? 800 : 300); /* let the screen finish drawing */
+        from = mok_pos();
+        if (!strcmp(step[i].keys, "pw")) {
+            char t[20];
+            int n = snprintf(t, sizeof t, "%s\r", mok_pw);
+            for (int k = 0; k < n; k++) { /* one key at a time, as a person types */
+                com_send(t + k, 1);
+                Sleep(60);
+            }
+            say("[mok] step %u: \"%s\" seen, typed the one-time password\n", i + 1, step[i].wait);
+        } else {
+            com_send(step[i].keys, (DWORD)strlen(step[i].keys));
+            say("[mok] step %u: \"%s\" seen, keys sent\n", i + 1, step[i].wait);
+        }
+    }
+    SecureZeroMemory(mok_pw, sizeof mok_pw);
+    say("[mok] all answers typed; the guest restarts with the key enrolled\n");
+    return 0;
 }
 
 /* --com-in FILE: what is appended to FILE goes to COM1, line by line, each
@@ -975,6 +1122,27 @@ static DWORD WINAPI shot_thread(void *arg)
             continue;
         }
         name[nl] = 0;
+        if (type == 1 && !strcmp(name, "mok-request")) {
+            /* the guest's one-time MokManager password: 8..16 of [a-z0-9] */
+            int ok = auto_mok && dl >= 8 && dl <= 16 && !mok_armed;
+            for (unsigned k = 0; ok && k < dl; k++)
+                ok = (data[k] >= 'a' && data[k] <= 'z') || (data[k] >= '0' && data[k] <= '9');
+            closesocket(c);
+            if (!ok) {
+                say("[mok] request refused (%s)\n",
+                    !auto_mok ? "no --auto-mok" : mok_armed ? "one per run" : "bad password");
+                continue;
+            }
+            memcpy(mok_pw, data, dl);
+            mok_pw[dl] = 0;
+            SecureZeroMemory(data, dl);
+            InterlockedExchange(&mok_armed, 1);
+            HANDLE t = CreateThread(NULL, 0, mok_thread, NULL, 0, NULL);
+            if (t)
+                CloseHandle(t);
+            say("[mok] request from the guest: MokManager will be answered on COM1\n");
+            continue;
+        }
         if (type == 3) {
             answer(c, name, data);
             shutdown(c, SD_SEND);
@@ -1287,7 +1455,38 @@ static void add_env_flags(wchar_t *cmd, size_t cap, const wchar_t *var, const ch
  * \\.\pipe\vslop-hcs-<id>.machine: pause, resume, shutdown (the power
  * button) or poweroff; the answer is "ok" or "error 0x...". Local clients
  * only; the pipe's default security (this elevated process, SYSTEM and
- * administrators). Reset has no HCS call: the window greys it. */
+ * administrators). Reset has no HCS call: the window greys it.
+ * Run 19: "keys ...", "type ..." and "shot PATH" go on to the live
+ * window (gpup_hcs_view's \\.\pipe\vslop-hcs-<id>.view, see there):
+ * key presses through the RDP control (also the firmware's screens) and
+ * the view's picture as a BMP. Up to 1 KB a line. */
+static wchar_t machine_pipe[96];
+static void machine_forward(const char *line, char *ans, size_t n)
+{
+    wchar_t vp[96];
+    wcsncpy(vp, machine_pipe, 95);
+    vp[95] = 0;
+    wchar_t *dot = wcsstr(vp, L".machine");
+    if (dot)
+        wcscpy(dot, L".view");
+    HANDLE p = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 3 && p == INVALID_HANDLE_VALUE; i++) {
+        p = CreateFileW(vp, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (p == INVALID_HANDLE_VALUE && !WaitNamedPipeW(vp, 2000))
+            break;
+    }
+    if (p == INVALID_HANDLE_VALUE) {
+        snprintf(ans, n, "error no live window (%lu)", (unsigned long)GetLastError());
+        return;
+    }
+    DWORD mode = PIPE_READMODE_MESSAGE, w = 0;
+    SetNamedPipeHandleState(p, &mode, NULL, NULL);
+    if (WriteFile(p, line, (DWORD)strlen(line), &w, NULL) && ReadFile(p, ans, (DWORD)n - 1, &w, NULL))
+        ans[w] = 0;
+    else
+        snprintf(ans, n, "error the live window did not answer");
+    CloseHandle(p);
+}
 static HCS_SYSTEM machine_sys;
 static volatile LONG machine_poweroff;
 static wchar_t machine_pipe[96];
@@ -1297,17 +1496,30 @@ static DWORD WINAPI machine_thread(void *arg)
     for (;;) {
         HANDLE p = CreateNamedPipeW(machine_pipe, PIPE_ACCESS_DUPLEX,
                                     PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                                    1, 256, 256, 0, NULL);
+                                    1, 256, 1024, 0, NULL);
         if (p == INVALID_HANDLE_VALUE)
             return 1;
         if (!ConnectNamedPipe(p, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) {
             CloseHandle(p);
             continue;
         }
-        char line[64] = "";
+        char line[1024] = "";
         DWORD n = 0;
         if (ReadFile(p, line, sizeof line - 1, &n, NULL)) {
             line[n] = 0;
+            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+                line[--n] = 0;
+            if (!strncmp(line, "keys ", 5) || !strncmp(line, "type ", 5) || !strncmp(line, "shot ", 5)) {
+                char fa[160];
+                machine_forward(line, fa, sizeof fa);
+                say("[pipe] %.5s...: %s\n", line, fa);
+                DWORD w;
+                WriteFile(p, fa, (DWORD)strlen(fa), &w, NULL);
+                FlushFileBuffers(p);
+                DisconnectNamedPipe(p);
+                CloseHandle(p);
+                continue;
+            }
             HRESULT hr = E_NOTIMPL;
             HCS_OPERATION op;
             if (!strcmp(line, "pause") && hcs.Pause) {
@@ -1471,7 +1683,10 @@ static void usage(void)
             "       gpup_hcs_probe vmms-cert check|create|remove\n"
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
-            "                [--in DIR] [--view] [--fast-view] [--one-window]\n"
+            "                [--in DIR] [--view] [--fast-view] [--one-window] [--guest-state F.vmgs]\n"
+            "                [--uefi-console com1|default] [--auto-mok]\n"
+            "       gpup_hcs_probe linux-vhd VHD [the windows options but --fast-view,\n"
+            "                --one-window]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -1519,10 +1734,12 @@ int main(int argc, char **argv)
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
     int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
-    int fast_view = 0, one_window = 0;
+    int fast_view = 0, one_window = 0, os_linux = 0, console_com1 = 0;
+    wchar_t *guest_state = NULL;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
+    InitializeCriticalSection(&mok_lock);
     init_profile();
     if (argc < 2)
         usage();
@@ -1564,11 +1781,12 @@ int main(int argc, char **argv)
         if (!strcmp(argv[2], "remove"))
             return vmms_cert_remove() >= 0 ? 0 : 4;
         usage();
-    } else if (!strcmp(mode, "windows")) {
+    } else if (!strcmp(mode, "windows") || !strcmp(mode, "linux-vhd")) {
         if (argc < 3)
             usage();
         vhd = full_path(argv[2]);
         win = 1;
+        os_linux = mode[0] == 'l';
         seconds = 900;
         i = 3;
     } else if (strcmp(mode, "gpu") && strcmp(mode, "service")) {
@@ -1614,6 +1832,16 @@ int main(int argc, char **argv)
             _wcsupr(gpu_match);
         } else if (win && !strcmp(argv[i], "--secure-boot")) {
             secure_boot = 1;
+        } else if (win && !strcmp(argv[i], "--uefi-console") && i + 1 < argc) {
+            i++;
+            if (!strcmp(argv[i], "com1"))
+                console_com1 = 1;
+            else if (strcmp(argv[i], "default"))
+                usage();
+        } else if (os_linux && !strcmp(argv[i], "--auto-mok")) {
+            auto_mok = 1;
+        } else if (win && !strcmp(argv[i], "--guest-state") && i + 1 < argc) {
+            guest_state = full_path_any(argv[++i], 0);
         } else if (win && !strcmp(argv[i], "--cpus") && i + 1 < argc) {
             cpus = atoi(argv[++i]);
             if (cpus < 1 || cpus > 64)
@@ -1643,6 +1871,14 @@ int main(int argc, char **argv)
         }
     }
 
+    if (auto_mok && !console_com1) {
+        fprintf(stderr, "--auto-mok needs --uefi-console com1\n");
+        return 2;
+    }
+    if (os_linux && fast_view) {
+        fprintf(stderr, "linux-vhd: no --fast-view or --one-window\n");
+        return 2;
+    }
     if (mk_out)
         return build_initrd(initrd, mk_out, wsl_libs, n_wsl, nv_store, nv_all) ? 0 : 4;
     if ((n_wsl || nv_store) && !kernel)
@@ -1706,6 +1942,21 @@ int main(int argc, char **argv)
         say_path("screenshots and texts go to ", out_dir, "\n");
         if (grant)
             report("HcsGrantVmAccess(vhd)", hcs.Grant(id, vhd), NULL);
+        if (guest_state) {
+            if (GetFileAttributesW(guest_state) == INVALID_FILE_ATTRIBUTES) {
+                if (!hcs.CreateGuestState) {
+                    say("no HcsCreateEmptyGuestStateFile on this host\n");
+                    return 3;
+                }
+                hr = hcs.CreateGuestState(guest_state);
+                report("HcsCreateEmptyGuestStateFile", hr, NULL);
+                if (FAILED(hr))
+                    return 3;
+            }
+            say_path("guest state: ", guest_state, "\n");
+            if (grant)
+                report("HcsGrantVmAccess(guest state)", hcs.Grant(id, guest_state), NULL);
+        }
     }
     if (kernel) {
         if (n_wsl || nv_store) {
@@ -1757,10 +2008,16 @@ create_again:;
     } else if (win) {
         /* No BootThis: with fresh variables Hyper-V's UEFI falls back to
          * \\EFI\\BOOT\\BOOTX64.EFI on the disk's ESP. */
-        wb_add(&cfg, secure_boot
-                         ? L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Apply\","
-                           L"\"SecureBootTemplateId\":\"1734c6e8-3154-4dda-ba5f-a874cc483422\"}"
-                         : L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Skip\"}");
+        /* templates: Microsoft Windows 1734c6e8-..., Microsoft UEFI CA
+         * 272e7447-... (third-party loaders such as Ubuntu's shim) */
+        if (!secure_boot)
+            wb_fmt(&cfg, L"\"Uefi\":{\"Console\":\"%ls\",\"ApplySecureBootTemplate\":\"Skip\"}",
+                   console_com1 ? L"ComPort1" : L"Default");
+        else
+            wb_fmt(&cfg, L"\"Uefi\":{\"Console\":\"%ls\",\"ApplySecureBootTemplate\":\"Apply\","
+                         L"\"SecureBootTemplateId\":\"%ls\"}",
+                   console_com1 ? L"ComPort1" : L"Default", os_linux ? L"272e7447-90a4-4563-a4b9-8e4ab00526ce"
+                            : L"1734c6e8-3154-4dda-ba5f-a874cc483422");
     } else {
         wb_add(&cfg, L"\"Uefi\":{}");
     }
@@ -1819,7 +2076,13 @@ create_again:;
                      L"\"External\"}}",
                first ? L"" : L",", inst, cls);
     }
-    wb_add(&cfg, L"}}}");
+    wb_add(&cfg, L"}");
+    if (guest_state) {
+        wb_add(&cfg, L",\"GuestState\":{\"GuestStateFilePath\":");
+        wb_str(&cfg, guest_state);
+        wb_add(&cfg, L"}");
+    }
+    wb_add(&cfg, L"}}");
 
     say("compute system %ls\n", id);
     say_path("create document: ", cfg.s, "\n");
@@ -1861,6 +2124,9 @@ create_again:;
         shot_listen = hv_listen_on(&vm_guid, SHOT_PORT);
         if (shot_listen != INVALID_SOCKET)
             sreader = CreateThread(NULL, 0, shot_thread, NULL, 0, NULL);
+        /* a Linux guest's log over AF_VSOCK, as in linux mode */
+        if (os_linux && hv_start(&vm_guid))
+            hreader = CreateThread(NULL, 0, hv_reader, NULL, 0, NULL);
         if (com_in_path) {
             say_path("COM1 input from ", com_in_path, " (lines appended from now on)\n");
             cin = CreateThread(NULL, 0, com_in_thread, NULL, 0, NULL);
@@ -1910,17 +2176,20 @@ create_again:;
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
 
     int one = one_window && view && with_view_pipe;
-    if (win && fast_view) {
+    if (win) { /* run 18/19: the machine pipe, in every UEFI mode */
         machine_sys = sys;
         _snwprintf(machine_pipe, 95, L"\\\\.\\pipe\\vslop-hcs-%ls.machine", id);
         machine_pipe[95] = 0;
         HANDLE mt = CreateThread(NULL, 0, machine_thread, NULL, 0, NULL);
-        if (mt)
+        if (mt) {
             CloseHandle(mt);
-        else
+            say("machine pipe: %ls (pause, resume, shutdown, poweroff, keys, type, shot)\n", machine_pipe);
+        } else {
             machine_pipe[0] = 0;
-        start_fastview(id, vhd, one ? view_pipe : NULL, res_w, res_h);
+        }
     }
+    if (win && fast_view)
+        start_fastview(id, vhd, one ? view_pipe : NULL, res_w, res_h);
     if (win && with_view_pipe) {
         say("live window pipe: %ls\n", view_pipe);
         if (view && !one)
@@ -2023,6 +2292,8 @@ stop:
 out:
     if (win && grant)
         report("HcsRevokeVmAccess(vhd)", hcs.Revoke(id, vhd), NULL);
+    if (win && grant && guest_state)
+        report("HcsRevokeVmAccess(guest state)", hcs.Revoke(id, guest_state), NULL);
     if (kernel && grant) {
         report("HcsRevokeVmAccess(kernel)", hcs.Revoke(id, kernel), NULL);
         report("HcsRevokeVmAccess(initrd)", hcs.Revoke(id, initrd), NULL);

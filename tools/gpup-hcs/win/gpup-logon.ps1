@@ -68,6 +68,16 @@ Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log", '
 $r = Join-Path $d 'reports'
 New-Item -ItemType Directory -Force $r | Out-Null
 
+# run 19: Secure Boot (the Microsoft Windows template), BitLocker and the
+# TPM (none in the HCS VM yet), and whether the signed drivers loaded
+$sb = @("== $(Get-Date -Format 'HH:mm:ss') Secure Boot")
+try { $sb += "Confirm-SecureBootUEFI: $(Confirm-SecureBootUEFI)" } catch { $sb += "Confirm-SecureBootUEFI: $($_.Exception.Message)" }
+try { $sb += (Get-BitLockerVolume -MountPoint C: | Format-List MountPoint, VolumeStatus, ProtectionStatus, KeyProtector | Out-String) } catch { $sb += "BitLocker: $($_.Exception.Message)" }
+try { $sb += (Get-Tpm | Format-List TpmPresent, TpmReady | Out-String) } catch { $sb += "TPM: $($_.Exception.Message)" }
+$sb += (Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Format-Table -AutoSize Status, Problem, FriendlyName | Out-String)
+$sb | Out-File -Encoding ascii (Join-Path $r 'secureboot.txt')
+& $hv text (Join-Path $r 'secureboot.txt')
+
 # run 12: the virtual monitor on the NVIDIA adapter. Settings first (the
 # driver reads them when it starts), then its publisher certificate into the
 # machine's TrustedPublisher (as the project's silent-install.ps1 does; the
