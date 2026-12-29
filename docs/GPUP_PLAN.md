@@ -3186,6 +3186,79 @@ format `\\.\pipe\<name>.BasicSession` and AccessSids with the user's SID.
 - The integration of the HCS engine into vslop itself goes on in another
   branch (feature/hcs-engine).
 
+### 5.15 Step 5c: a fast display path without RDP (built, not yet run on the host)
+
+**Goal (owner-approved: "guest program, no driver"):** more than the basic
+session's ~48 pictures/s, with no driver in the guest or on the host.
+
+**Design: raw changed rectangles over an HvSocket. No encoder in the
+first version.**
+
+- **Guest:** `vslop-screen.exe` (tools/gpup-hcs/win/vslop-screen.c), our
+  own C, started by the logon task.
+  - It captures with DXGI desktop duplication on the output holding the
+    desktop (Hyper-V's synthetic video).
+  - It copies the frame to a staging texture and sends only the
+    rectangles the duplication reports as dirty or moved. With more than
+    64 rectangles, or more than 60% of the screen, it sends the whole
+    frame.
+  - The pointer shape and position go as their own messages.
+  - Without duplication (another desktop, or a Wine test) it falls back
+    to GDI: BitBlt, changed 64x64 tiles, the cursor drawn in.
+  - Input from the host is replayed with SendInput: absolute mouse,
+    buttons, wheel, and scan-code keys.
+  - It reconnects every 2 s, logs a line per second (vslop-screen.log)
+    and sends that line to the host.
+- **Host:** `gpup_hcs_fastview.exe` (tools/gpup-hcs/gpup_hcs_fastview.c).
+  - It listens on HvSocket port 50125 for the VM (the probe adds the port
+    to the ServiceTable; `--fast-view` starts it with the VM id).
+  - It keeps a BGRA frame buffer and draws it scaled (StretchDIBits).
+  - The guest's pointer shape becomes the window's own cursor, so the
+    pointer has no latency.
+  - Mouse and keyboard go back on the socket.
+  - The guest is untrusted: every length and rectangle is checked
+    against the size it announced, and a bad message drops the
+    connection.
+- **Measurements:**
+  - fastview-measure.txt: frames/s, MB/s, rectangles per frame, paints/s,
+    and gaps over 50 ms.
+  - Latency from the guest's present (the duplication's LastPresentTime)
+    to arrival on the host. The guest's QPC is mapped onto the host's
+    with ping/pong every 250 ms, keeping the shortest round trip.
+  - The guest's own line: frames/s, MB/s, capture and copy time.
+- **The protocol** is in tools/gpup-hcs/fastview_proto.h.
+
+**Why no H.264/HEVC yet:**
+
+- Host and guest are the same machine. A 1600x900 full frame is 5.8 MB,
+  and the socket carries several hundred MB/s.
+- A desktop mostly changes in small rectangles, so raw pixels cost no
+  encode or decode time and no extra latency.
+- If run 9 shows the socket is the limit (full-screen motion), the next
+  step is an encoder:
+  - NVENC through nvEncodeAPI64.dll (the driver copy has it). The header
+    is believed MIT-licensed, as in FFmpeg's nv-codec-headers; that is to
+    be confirmed before any use.
+  - Or Media Foundation's H.264 encoder MFT.
+  - Each would need a cross-adapter copy to the NVIDIA adapter, and a
+    Media Foundation/DXVA decode on the host.
+
+**The RDP window stays:**
+
+- It shows the boot screen, UAC and the logon screen. The guest's
+  user-mode capture cannot reach the secure desktop.
+- hcs-w9.cmd opens both windows.
+
+**Checked here** (Wine, the TCP stand-in `--tcp` / `VSLOP_FV_TCP`):
+
+- The guest's GDI path to the host's window works end to end.
+- Wine has no desktop duplication (0x80004001), so the fallback ran.
+  Wine's BitBlt took ~120 ms, which set the latency in that test.
+- The clock alignment and per-second lines worked.
+- The probe's ServiceTable now has ports 50124 and 50125, and
+  `--fast-view` starts the window with the VM id.
+- Not checked: desktop duplication itself, and SendInput.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

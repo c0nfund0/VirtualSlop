@@ -99,6 +99,10 @@
  *                      program) once the VM runs; it measures what it shows
  *                      into --out\view-measure.txt. The environment variable
  *                      VSLOP_VIEW_FLAGS adds viewer options ("--events off")
+ *   --fast-view        open gpup_hcs_fastview.exe once the VM runs: the window
+ *                      for vslop-screen.exe's stream in the guest (HvSocket
+ *                      port 50125, raw changed rectangles; step 5c), with
+ *                      --out\fastview-measure.txt
  *   --in DIR           files at the top of DIR (plain names, at most 32
  *                      files, 32 MB each, 128 MB in all) are served to
  *                      the guest's "hvshot fetch" (gpup-logon.ps1 updates
@@ -711,6 +715,7 @@ static DWORD WINAPI com_in_thread(void *arg)
  * bind (Devices.HvSocket, as WSL's DefaultBindSecurityDescriptor). */
 #define HVSOCK_PORT 50123u
 #define SHOT_PORT 50124u
+#define FAST_PORT 50125u /* fastview_proto.h FV_PORT */
 #ifndef AF_HYPERV
 #define AF_HYPERV 34
 #endif
@@ -1242,6 +1247,39 @@ static wchar_t *current_user_sid(void)
     return s;
 }
 
+/* gpup_hcs_fastview.exe from this program's folder: the window for
+ * vslop-screen.exe's stream (HvSocket port 50125, step 5c) */
+static void start_fastview(const wchar_t *vmid, const wchar_t *vhd)
+{
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH * 3 + 512], name[64];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(exe, L'\\') : NULL;
+    if (!slash || (size_t)(slash - exe) + 24 >= MAX_PATH)
+        return;
+    wcscpy(slash + 1, L"gpup_hcs_fastview.exe");
+    const wchar_t *b = wcsrchr(vhd, L'\\');
+    wcsncpy(name, b ? b + 1 : vhd, 63);
+    name[63] = 0;
+    wchar_t *dot = wcsrchr(name, L'.');
+    if (dot)
+        *dot = 0;
+    _snwprintf(cmd, sizeof cmd / sizeof cmd[0] - 1,
+               L"\"%ls\" --vmid %ls --name \"%ls\" --parent %lu --measure \"%ls\\fastview-measure.txt\"",
+               exe, vmid, name, (unsigned long)GetCurrentProcessId(), out_dir);
+    cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        say("fast view started (gpup_hcs_fastview.exe, pid %lu); it measures into "
+            "fastview-measure.txt in the output folder\n", (unsigned long)pi.dwProcessId);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        say("could not start gpup_hcs_fastview.exe next to this program: error %lu\n",
+            (unsigned long)GetLastError());
+    }
+}
+
 static HANDLE viewer_proc; /* the live window's process, while it runs */
 static int viewer_restarts;
 static wchar_t viewer_args[3][MAX_PATH + 128]; /* pipe, vhd for a restart */
@@ -1339,7 +1377,7 @@ static void usage(void)
             "       gpup_hcs_probe vmms-cert check|create|remove\n"
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
-            "                [--in DIR] [--view]\n"
+            "                [--in DIR] [--view] [--fast-view]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -1387,6 +1425,7 @@ int main(int argc, char **argv)
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
     int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
+    int fast_view = 0;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
@@ -1493,6 +1532,8 @@ int main(int argc, char **argv)
             out_arg = argv[++i];
         } else if (win && !strcmp(argv[i], "--view")) {
             view = 1;
+        } else if (win && !strcmp(argv[i], "--fast-view")) {
+            fast_view = 1;
         } else if (win && !strcmp(argv[i], "--in") && i + 1 < argc) {
             in_dir = full_path(argv[++i]);
         } else if (win && !strcmp(argv[i], "--com-in") && i + 1 < argc) {
@@ -1647,9 +1688,10 @@ create_again:;
                      L"\"DefaultConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\"}}");
         first = 0;
     } else if (win) {
-        wchar_t sg[40];
-        GUID g = port_guid(SHOT_PORT);
+        wchar_t sg[40], fg[40];
+        GUID g = port_guid(SHOT_PORT), gf = port_guid(FAST_PORT);
         guid_str(&g, sg);
+        guid_str(&gf, fg);
         wb_add(&cfg, L"\"Scsi\":{\"Primary\":{\"Attachments\":{\"0\":{\"Type\":\"VirtualDisk\",\"Path\":");
         wb_str(&cfg, vhd);
         wb_fmt(&cfg, L"}}}},\"VideoMonitor\":{\"HorizontalResolution\":%d,\"VerticalResolution\":%d",
@@ -1668,8 +1710,12 @@ create_again:;
                      L"\"DefaultConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
                      L"\"ServiceTable\":{\"%ls\":{\"BindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
                      L"\"ConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"AllowWildcardBinds\":true},"
+                     /* the fast display stream (gpup_hcs_fastview, step 5c) */
+                     L"\"%ls\":{\"BindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"ConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
                      L"\"AllowWildcardBinds\":true}}}}",
-               sg);
+               sg, fg);
         first = 0;
     }
     if (use_hdv) {
@@ -1767,6 +1813,8 @@ create_again:;
     op = hcs.CreateOperation(NULL, NULL);
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
 
+    if (win && fast_view)
+        start_fastview(id, vhd);
     if (win && with_view_pipe) {
         say("live window pipe: %ls\n", view_pipe);
         if (view)

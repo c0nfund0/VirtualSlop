@@ -9,6 +9,7 @@
 #  - Device Manager on the left half, d3dspin (D3D11 spinning cube, fps
 #    and adapter in its title) on the right half
 #  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
+#  - vslop-screen.exe: the fast display stream to the host (if present)
 #  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
 #  - before the window: d3dspin -headless for 20 s, plain, -quiet -nocheck and -heavy 5
 #    (reports\headless*.txt), to compare with the host and to log stalls
@@ -38,7 +39,7 @@ if (-not $Updated) {
     }
 }
 
-Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log" -WindowStyle Hidden
+Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log", '-watch', "$d\vslop-screen.log" -WindowStyle Hidden
 
 Add-Type @'
 using System;
@@ -86,6 +87,11 @@ Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-heavy', 
 Remove-Item "$d\d3dspin.log" -ErrorAction SilentlyContinue
 $spin = Start-Process (Join-Path $d 'd3dspin.exe') -WorkingDirectory $d -PassThru
 Place $spin $half 0 ($sw - $half) $sh
+
+# the fast display stream to the host (step 5c): raw changed rectangles over
+# the HvSocket to gpup_hcs_fastview, input back with SendInput
+$vs = Join-Path $d 'vslop-screen.exe'
+if (Test-Path $vs) { Start-Process $vs -WorkingDirectory $d }
 
 $r = Join-Path $d 'reports'
 New-Item -ItemType Directory -Force $r | Out-Null
