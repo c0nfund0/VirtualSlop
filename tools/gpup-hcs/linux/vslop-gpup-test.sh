@@ -14,23 +14,65 @@ IN=/var/lib/vslop-gpup/in
 # iGPU, whose driver is not in the guest. Pick the RTX 3080 by name.
 NV="MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA"
 MESADBG="D3D12_DEBUG=verbose MESA_LOG_LEVEL=debug EGL_LOG_LEVEL=info LIBGL_DEBUG=verbose"
-# a newer unit from the host's --in folder (takes effect at the next boot)
-if [ -s "$IN/vslop-gpup.service" ] && ! cmp -s "$IN/vslop-gpup.service" /etc/systemd/system/vslop-gpup.service; then
-    install -m 0644 "$IN/vslop-gpup.service" /etc/systemd/system/vslop-gpup.service
-    systemctl daemon-reload
-    echo "vslop-gpup.service updated from the host (next boot)"
-fi
-# the session-wide d3d12 choice (90-vslop-d3d12), only on request: a file
-# d3d12-env-on (with the generator) or d3d12-env-off in the --in folder
+sec() { echo; echo "== $*"; }
 GEN=/usr/lib/systemd/user-environment-generators/90-vslop-d3d12
-if [ "${1:-}" != desktop ] && [ -s "$IN/d3d12-env-on" ] && [ -s "$IN/90-vslop-d3d12" ]; then
-    install -D -m 0755 "$IN/90-vslop-d3d12" "$GEN" && echo "installed $GEN (sessions from now on)"
-fi
-if [ "${1:-}" != desktop ] && [ -e "$IN/d3d12-env-off" ] && [ -e "$GEN" ]; then
-    rm -f "$GEN" && echo "removed $GEN"
+# Switches from the host's --in folder, at boot only (not in "desktop").
+if [ "${1:-}" != desktop ]; then
+    # newer units and helpers (take effect at the next boot)
+    up() { # up SRC-NAME DEST MODE
+        if [ -s "$IN/$1" ] && ! cmp -s "$IN/$1" "$2"; then
+            install -D -m "$3" "$IN/$1" "$2" && echo "updated $2 from the host"
+            return 0
+        fi
+        return 1
+    }
+    r=0
+    up vslop-gpup.service /etc/systemd/system/vslop-gpup.service 0644 && r=1
+    up vslop-gpup-early.service /etc/systemd/system/vslop-gpup-early.service 0644 && r=1
+    up vslop-gpup-early.sh "$D/vslop-gpup-early.sh" 0644
+    up vslop-hv.py "$D/vslop-hv.py" 0644
+    up vslop-gl /usr/local/bin/vslop-gl 0755
+    if [ $r = 1 ]; then
+        systemctl daemon-reload
+        [ -e /etc/systemd/system/vslop-gpup-early.service ] && systemctl enable vslop-gpup-early.service 2>&1
+    fi
+
+    # the session-wide d3d12 choice: d3d12-env-on (with 90-vslop-d3d12 and
+    # vslop-d3d12-shell.conf: version 2, real users only, gnome-shell
+    # excluded) or d3d12-env-off; vslop-gpup-early.service applies "off"
+    # before the login screen from the next boot on
+    SH1=/etc/systemd/user/org.gnome.Shell@wayland.service.d/vslop-d3d12.conf
+    SH2=/etc/systemd/user/org.gnome.Shell@x11.service.d/vslop-d3d12.conf
+    if [ -e "$IN/d3d12-env-off" ]; then
+        if [ -e "$GEN" ] || [ -e "$SH1" ]; then
+            rm -f "$GEN" "$SH1" "$SH2"
+            echo "removed the session-wide d3d12 setting"
+            # the login screen may hang on it (version 1): restart it when
+            # nobody is logged in
+            if ! loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}' | while read -r id; do
+                    [ "$(loginctl show-session "$id" -p Class --value)" = user ] && echo y; done | grep -q y; then
+                systemctl restart display-manager.service 2>&1 && echo "restarted the login screen"
+            fi
+        fi
+    elif [ -s "$IN/d3d12-env-on" ] && [ -s "$IN/90-vslop-d3d12" ] && [ -s "$IN/vslop-d3d12-shell.conf" ] &&
+         grep -q 'id -u' "$IN/90-vslop-d3d12"; then
+        install -D -m 0644 "$IN/vslop-d3d12-shell.conf" "$SH1"
+        install -D -m 0644 "$IN/vslop-d3d12-shell.conf" "$SH2"
+        install -D -m 0755 "$IN/90-vslop-d3d12" "$GEN"
+        echo "installed the session-wide d3d12 setting (version 2; sessions from the next login)"
+    fi
+
+    # the VSlop boot splash: vslop-logo-on (with vslop-logo.sh and
+    # vslop-logo.png) or vslop-logo-off; from the next boot
+    TH=/usr/share/plymouth/themes
+    if [ -e "$IN/vslop-logo-off" ] && [ -e "$TH/vslop/vslop.plymouth" ] && [ -s "$IN/vslop-logo.sh" ]; then
+        sh "$IN/vslop-logo.sh" off 2>&1
+    elif [ -s "$IN/vslop-logo-on" ] && [ -s "$IN/vslop-logo.sh" ] && [ -s "$IN/vslop-logo.png" ] &&
+         ! cmp -s "$IN/vslop-logo.png" "$TH/vslop/watermark.png"; then
+        sh "$IN/vslop-logo.sh" on "$IN/vslop-logo.png" 2>&1
+    fi
 fi
 W=/usr/lib/wsl/lib
-sec() { echo; echo "== $*"; }
 if [ "${1:-}" != desktop ]; then
 sec system
 uname -a
@@ -75,6 +117,8 @@ dpkg-query -W -f='${Package} ${Version}\n' libgl1-mesa-dri mesa-vulkan-drivers 2
 
 sec "eglinfo surfaceless, d3d12 on the NVIDIA adapter"
 env $NV LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 $MESADBG timeout 60 eglinfo -B -p surfaceless 2>&1 | head -40
+sec "eglinfo gbm on /dev/dri/card0 (the path gnome-shell takes), d3d12 on the NVIDIA adapter"
+env $NV GALLIUM_DRIVER=d3d12 timeout 30 eglinfo -B -p gbm 2>&1 | head -30; echo "exit $? (124: hung, killed after 30 s)"
 
 # Step 3 (docs/GPUP_PLAN.md 6.3): OpenGL in the desktop session. Waits up
 # to 15 minutes for someone to log in on the live window, then runs
@@ -139,6 +183,12 @@ for m in "d3d12:$D3D" "llvmpipe:GALLIUM_DRIVER=llvmpipe"; do
     sec "glxgears 20 s fullscreen, $name (vsync off)"
     asuser $vars vblank_mode=0 timeout 20 glxgears -fullscreen 2>&1 | grep -E 'frames|rror' | head -8
 done
+sec "eglinfo -B wayland, d3d12 on the NVIDIA adapter (GTK4 apps take this path)"
+asuser $D3D timeout 30 eglinfo -B -p wayland 2>&1 | head -30; echo "exit $? (124: hung)"
+if command -v es2gears_wayland >/dev/null; then
+    sec "es2gears_wayland 15 s, d3d12"
+    asuser $D3D vblank_mode=0 timeout 15 es2gears_wayland 2>&1 | grep -E 'GL_RENDERER|frames|rror' | head -8
+fi
 if command -v es2gears_x11 >/dev/null; then
     sec "es2gears_x11 15 s, d3d12 (vsync off)"
     asuser $D3D vblank_mode=0 timeout 15 es2gears_x11 2>&1 | grep -E 'GL_RENDERER|frames|rror' | head -8

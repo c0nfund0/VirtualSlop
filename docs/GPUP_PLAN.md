@@ -3736,6 +3736,39 @@ removes it when it has d3d12-env-off, so a bad session is undone through
 3. terminal only: both variables in ~/.bashrc behind the same check:
    programs started from a terminal, nothing else.
 
+### 6.6 Option 1 hung the login screen; version 2; the VSlop boot splash
+Option 1 (the generator for every session) hung the boot just before the
+login screen: GDM's greeter runs its own user session, which got
+GALLIUM_DRIVER=d3d12 too, and gnome-shell (mutter: EGL on GBM on
+hyperv_drm's card0, software DRI) did not come up with it. d3d12-env-off
+removed it; the next round shows why (eglinfo -p gbm with d3d12 as root,
+the path mutter takes, killed after 30 s if it hangs).
+
+- vslop-gpup-early.service (Before=display-manager.service, oneshot,
+  30 s at most) fetches --in and applies d3d12-env-off before GDM starts;
+  the late test also restarts the login screen after removing the setting
+  when nobody is logged in.
+- Version 2, prepared, off: the generator prints nothing for uids below
+  1000 (the greeter's gdm user), and a drop-in for org.gnome.Shell@wayland
+  and @x11 (UnsetEnvironment) keeps gnome-shell on Mesa's default. Apps
+  that get the user manager's environment get d3d12: programs started
+  from a terminal (gnome-terminal-server is a user service), D-Bus and
+  systemd activated apps. Apps gnome-shell spawns itself inherit its
+  environment and stay on llvmpipe. GTK4 apps use Wayland EGL; whether
+  d3d12 works there (or hangs like mutter) is in the next desktop report.
+- vslop-gl PROGRAM: one program on d3d12 (Steam: vslop-gl %command%).
+
+Boot splash: vslop-logo.sh makes a Plymouth theme "vslop" from Ubuntu's
+spinner theme (the two-step module and its images, a dark background,
+docs/assets/vslop-icon.png from tools/make_icon.py as the watermark, no
+firmware background), sets it with update-alternatives (the previous
+choice kept) and rebuilds the initramfs; vslop-logo-on / vslop-logo-off
+in --in. The firmware's own logo before GRUB stays: Hyper-V's UEFI draws
+it, and HCS's Uefi settings (BootThis, Console, ApplySecureBootTemplate,
+SecureBootTemplateId, StopOnBootFailure, EnableDebugger) have nothing for
+it. The red bar with an open lock at the top during the firmware is
+Hyper-V's UEFI showing that Secure Boot is off (6.7).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
