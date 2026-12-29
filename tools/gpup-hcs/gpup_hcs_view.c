@@ -50,11 +50,13 @@
 #include <windows.h>
 #include <ole2.h>
 #include <oleauto.h>
+#include <ocidl.h>
 #include <mmsystem.h>
 #include <shellapi.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 /* ---- GUIDs ---- */
@@ -70,6 +72,8 @@ static const GUID IID_IRdpPipeCallbacks =
     {0xD923EFE9, 0x0A6D, 0x4344, {0x92, 0xB3, 0x16, 0x42, 0x29, 0xDB, 0x8D, 0x2D}};
 static const GUID CLSID_RdpStaContext =
     {0xFB332AE7, 0x0055, 0x4208, {0x92, 0xB7, 0x20, 0x41, 0x0C, 0xA8, 0x38, 0x2B}};
+static const GUID DIID_IMsTscAxEvents =
+    {0x336d5562, 0xefa8, 0x482e, {0x8c, 0xb3, 0xc5, 0xc0, 0xfc, 0x7a, 0x7d, 0xb6}};
 static const GUID IID_IRdpPlatformContext =
     {0xFB332AE7, 0x000E, 0x4208, {0x92, 0xB7, 0x20, 0x41, 0x0C, 0xA8, 0x38, 0x2B}};
 
@@ -94,6 +98,16 @@ typedef HRESULT(WINAPI *pAtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 
 #define WM_APP_CONNECTED (WM_APP + 1)
 #define WM_APP_CONN_ERROR (WM_APP + 2)
+#define WM_APP_RDP_EVENT (WM_APP + 3) /* wParam DISPID, lParam first argument */
+/* IMsTscAxEvents DISPIDs (public mstscax interface) */
+#define EV_CONNECTING 1
+#define EV_CONNECTED 2
+#define EV_LOGINCOMPLETE 3
+#define EV_DISCONNECTED 4
+#define EV_FATALERROR 10
+#define EV_WARNING 11
+#define EV_DESKTOPSIZE 12
+#define EV_LOGONERROR 22
 #define TIMER_POLL 1
 
 static HWND g_main, g_ax;
@@ -106,10 +120,12 @@ static wchar_t *g_pipe;
 static int g_res_w = 1600, g_res_h = 900;
 static HANDLE g_parent;
 static FILE *g_log;
-static int g_state; /* 0 idle, 1 pipe connecting, 2 RDP connecting/connected */
+static int g_state; /* 0 idle, 1 pipe connecting, 2 RDP session (until OnDisconnected) */
 static ULONGLONG g_state_since;
-static int g_was_connected;
-static volatile LONG g_rdp_state = -1; /* last Connected value, for the measuring thread */
+static volatile LONG g_rdp_state = -1; /* from the events: 1 connected, 0 not, for the measurer */
+static IConnectionPoint *g_cp;
+static DWORD g_cp_cookie;
+static const char *g_exit_reason = "message loop ended";
 static volatile LONG g_quit;
 static pAtlAxAttachControl g_ax_attach;
 static HINSTANCE g_inst;
@@ -264,6 +280,154 @@ static const struct {
              (void *)cb_error};
 static callbacks g_cb = {&cb_vtbl, 1};
 
+/* ---- IMsTscAxEvents sink: the control's state comes only from these
+ * (run 4: polling the Connected property gave -1/0 while the picture was
+ * live, and the reconnects it caused ended in a silent exit) ---- */
+typedef struct {
+    const void *vtbl;
+    LONG refs;
+} events;
+
+static HRESULT STDMETHODCALLTYPE ev_qi(events *self, REFIID riid, void **out)
+{
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDispatch) ||
+        IsEqualGUID(riid, &DIID_IMsTscAxEvents)) {
+        *out = self;
+        InterlockedIncrement(&self->refs);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ev_addref(events *self)
+{
+    return (ULONG)InterlockedIncrement(&self->refs);
+}
+static ULONG STDMETHODCALLTYPE ev_release(events *self)
+{
+    return (ULONG)InterlockedDecrement(&self->refs); /* static object */
+}
+static HRESULT STDMETHODCALLTYPE ev_count(events *self, UINT *n)
+{
+    (void)self;
+    *n = 0;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ev_typeinfo(events *self, UINT i, LCID l, void **t)
+{
+    (void)self;
+    (void)i;
+    (void)l;
+    *t = NULL;
+    return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE ev_ids(events *self, REFIID r, LPOLESTR *n, UINT c, LCID l,
+                                        DISPID *ids)
+{
+    (void)self;
+    (void)r;
+    (void)n;
+    (void)l;
+    for (UINT i = 0; i < c; i++)
+        ids[i] = DISPID_UNKNOWN;
+    return DISP_E_UNKNOWNNAME;
+}
+static LONG arg_long(DISPPARAMS *p, UINT i) /* i counts from the first argument */
+{
+    if (!p || i >= p->cArgs)
+        return 0;
+    VARIANT *v = &p->rgvarg[p->cArgs - 1 - i];
+    VARIANT c;
+    VariantInit(&c);
+    if (FAILED(VariantChangeType(&c, v, 0, VT_I4)))
+        return 0;
+    return c.lVal;
+}
+/* Events come on this thread from inside the control; only posted here, so
+ * the control is never torn down or reconnected inside its own call. */
+static HRESULT STDMETHODCALLTYPE ev_invoke(events *self, DISPID id, REFIID r, LCID l, WORD f,
+                                           DISPPARAMS *p, VARIANT *res, EXCEPINFO *e, UINT *ae)
+{
+    (void)self;
+    (void)r;
+    (void)l;
+    (void)f;
+    (void)res;
+    (void)e;
+    (void)ae;
+    switch (id) {
+    case EV_CONNECTING:
+    case EV_CONNECTED:
+    case EV_LOGINCOMPLETE:
+    case EV_DISCONNECTED:
+    case EV_FATALERROR:
+    case EV_WARNING:
+    case EV_LOGONERROR:
+        PostMessageW(g_main, WM_APP_RDP_EVENT, (WPARAM)id, (LPARAM)arg_long(p, 0));
+        break;
+    case EV_DESKTOPSIZE:
+        PostMessageW(g_main, WM_APP_RDP_EVENT, (WPARAM)id,
+                     (LPARAM)((arg_long(p, 0) & 0xffff) | ((arg_long(p, 1) & 0xffff) << 16)));
+        break;
+    }
+    return S_OK;
+}
+static const struct {
+    void *qi, *addref, *release, *count, *typeinfo, *ids, *invoke;
+} ev_vtbl = {(void *)ev_qi,       (void *)ev_addref, (void *)ev_release, (void *)ev_count,
+             (void *)ev_typeinfo, (void *)ev_ids,    (void *)ev_invoke};
+static events g_ev = {&ev_vtbl, 1};
+
+static void advise_events(void)
+{
+    IConnectionPointContainer *cpc = NULL;
+    HRESULT hr = IUnknown_QueryInterface(g_ctl, &IID_IConnectionPointContainer, (void **)&cpc);
+    if (SUCCEEDED(hr)) {
+        hr = IConnectionPointContainer_FindConnectionPoint(cpc, &DIID_IMsTscAxEvents, &g_cp);
+        IConnectionPointContainer_Release(cpc);
+    }
+    if (SUCCEEDED(hr))
+        hr = IConnectionPoint_Advise(g_cp, (IUnknown *)&g_ev, &g_cp_cookie);
+    logf_("events advised: 0x%08lX\n", (unsigned long)hr);
+}
+
+/* "ExtendedDisconnectReason" and GetErrorDescription(reason, extended) */
+static void log_disconnect(LONG reason)
+{
+    VARIANT ext;
+    LONG x = -1;
+    if (SUCCEEDED(disp_get(g_ctl_disp, L"ExtendedDisconnectReason", &ext))) {
+        VARIANT c;
+        VariantInit(&c);
+        if (SUCCEEDED(VariantChangeType(&c, &ext, 0, VT_I4)))
+            x = c.lVal;
+        VariantClear(&ext);
+    }
+    wchar_t desc[256] = L"";
+    DISPID id;
+    LPOLESTR n = L"GetErrorDescription";
+    if (x >= 0 &&
+        SUCCEEDED(IDispatch_GetIDsOfNames(g_ctl_disp, &IID_NULL, &n, 1, LOCALE_USER_DEFAULT, &id))) {
+        VARIANT a[2], out;
+        VariantInit(&a[0]);
+        VariantInit(&a[1]);
+        VariantInit(&out);
+        a[1].vt = VT_UI4; /* first argument: the disconnect reason */
+        a[1].ulVal = (ULONG)reason;
+        a[0].vt = VT_I4; /* second: the extended reason */
+        a[0].lVal = x;
+        DISPPARAMS dp = {a, NULL, 2, 0};
+        if (SUCCEEDED(IDispatch_Invoke(g_ctl_disp, id, &IID_NULL, LOCALE_USER_DEFAULT,
+                                       DISPATCH_METHOD, &dp, &out, NULL, NULL)) &&
+            out.vt == VT_BSTR && out.bstrVal)
+            _snwprintf(desc, 255, L"%ls", out.bstrVal);
+        desc[255] = 0;
+        VariantClear(&out);
+    }
+    logf_("RDP disconnected: reason %ld (0x%lX), extended %ld%ls%ls\n", (long)reason,
+          (unsigned long)reason, (long)x, desc[0] ? L": " : L"", desc);
+}
+
 static void drop_connector(void)
 {
     if (g_conn) {
@@ -322,17 +486,6 @@ static void on_pipe_connected(IUnknown *stream)
     g_state = SUCCEEDED(hr) ? 2 : 0;
     g_state_since = GetTickCount64();
     SetFocus(g_ax);
-}
-
-/* 0 not connected, 1 connected, 2 connecting */
-static LONG connected_state(void)
-{
-    VARIANT v;
-    if (FAILED(disp_get(g_ctl_disp, L"Connected", &v)))
-        return -1;
-    LONG r = v.vt == VT_I2 ? v.iVal : v.vt == VT_I4 ? v.lVal : -1;
-    VariantClear(&v);
-    return r;
 }
 
 /* ---- measuring what the window shows ---- */
@@ -466,6 +619,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (g_parent && WaitForSingleObject(g_parent, 0) == WAIT_OBJECT_0) {
             logf_("the VM's process ended\n");
+            g_exit_reason = "the VM's process ended";
             DestroyWindow(h);
             return 0;
         }
@@ -476,25 +630,54 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             } else if (g_state == 1 && age >= 20000) {
                 logf_("pipe connect took 20 s, starting over\n");
                 start_pipe();
-            } else if (g_state == 2 && age >= 3000) {
-                LONG c = connected_state();
-                g_rdp_state = c;
-                if (c == 1 && !g_was_connected) {
-                    logf_("RDP connected\n");
-                    g_was_connected = 1;
-                } else if (c == 0 || (c == 2 && age >= 30000)) {
-                    logf_(c ? "RDP still connecting after 30 s, retrying\n"
-                            : "RDP not connected (guest restarting?), retrying\n");
-                    g_was_connected = 0;
-                    drop_connector();
-                    create_control();
-                    g_state = 0;
-                    g_state_since = GetTickCount64();
-                }
             }
+            /* state 2 ends only with OnDisconnected */
         }
         return 0;
+    case WM_APP_RDP_EVENT:
+        switch ((int)wp) {
+        case EV_CONNECTING:
+            logf_("RDP event: connecting\n");
+            break;
+        case EV_CONNECTED:
+            logf_("RDP event: connected\n");
+            g_rdp_state = 1;
+            break;
+        case EV_LOGINCOMPLETE:
+            logf_("RDP event: login complete\n");
+            g_rdp_state = 1;
+            break;
+        case EV_DISCONNECTED:
+            g_rdp_state = 0;
+            log_disconnect((LONG)lp);
+            /* the same control connects again over a new pipe connector,
+             * in 2 s (the guest restarting, or the VM going away) */
+            drop_connector();
+            g_state = 0;
+            g_state_since = GetTickCount64();
+            break;
+        case EV_FATALERROR:
+            logf_("RDP event: fatal error %ld\n", (long)lp);
+            break;
+        case EV_WARNING:
+            logf_("RDP event: warning %ld\n", (long)lp);
+            break;
+        case EV_LOGONERROR:
+            logf_("RDP event: logon error %ld\n", (long)lp);
+            break;
+        case EV_DESKTOPSIZE:
+            logf_("RDP event: remote desktop %ldx%ld\n", (long)(lp & 0xffff),
+                  (long)((lp >> 16) & 0xffff));
+            break;
+        }
+        return 0;
+    case WM_CLOSE:
+        g_exit_reason = "window closed by the user";
+        logf_("window closed by the user\n");
+        DestroyWindow(h);
+        return 0;
     case WM_DESTROY:
+        logf_("window destroyed\n");
         PostQuitMessage(0);
         return 0;
     }
@@ -533,6 +716,11 @@ static void setup_control(void)
  * the control is not reused for a second connection). */
 static void create_control(void)
 {
+    if (g_cp) {
+        IConnectionPoint_Unadvise(g_cp, g_cp_cookie);
+        IConnectionPoint_Release(g_cp);
+        g_cp = NULL;
+    }
     if (g_ctl) {
         disp_call0(g_ctl_disp, L"Disconnect");
         IDispatch_Release(g_ctl_disp);
@@ -558,7 +746,30 @@ static void create_control(void)
     hr = g_ax_attach(g_ctl, g_ax, NULL);
     if (FAILED(hr))
         fatal(L"AtlAxAttachControl", hr);
+    advise_events();
     setup_control();
+}
+
+/* A crash leaves a line: code, address, and module+offset. */
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
+{
+    EXCEPTION_RECORD *r = ep->ExceptionRecord;
+    HMODULE mod = NULL;
+    char name[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)r->ExceptionAddress, &mod) &&
+        GetModuleFileNameA(mod, name, MAX_PATH)) {
+        char *b = strrchr(name, '\\'); /* the base name only (no user paths) */
+        if (b)
+            memmove(name, b + 1, strlen(b));
+    }
+    logf_("CRASH: exception 0x%08lX at %p (%s+0x%llX), first parameters %llX %llX\n",
+          (unsigned long)r->ExceptionCode, r->ExceptionAddress, name,
+          mod ? (unsigned long long)((const char *)r->ExceptionAddress - (const char *)mod) : 0ull,
+          r->NumberParameters > 0 ? (unsigned long long)r->ExceptionInformation[0] : 0ull,
+          r->NumberParameters > 1 ? (unsigned long long)r->ExceptionInformation[1] : 0ull);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static void usage(void)
@@ -602,6 +813,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         if (!g_log)
             fatal(L"opening the --measure file", HRESULT_FROM_WIN32(GetLastError()));
     }
+    SetUnhandledExceptionFilter(crash_filter);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     HRESULT hr = OleInitialize(NULL);
@@ -678,10 +890,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         DispatchMessageW(&msg);
     }
 
+    logf_("exit: %s\n", g_exit_reason);
     g_quit = 1;
     if (mt) {
         WaitForSingleObject(mt, 2000);
         CloseHandle(mt);
+    }
+    if (g_cp) {
+        IConnectionPoint_Unadvise(g_cp, g_cp_cookie);
+        IConnectionPoint_Release(g_cp);
     }
     disp_call0(g_ctl_disp, L"Disconnect");
     drop_connector();

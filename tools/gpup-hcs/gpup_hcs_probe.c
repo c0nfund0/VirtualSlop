@@ -1233,6 +1233,11 @@ static wchar_t *current_user_sid(void)
     return s;
 }
 
+static HANDLE viewer_proc; /* the live window's process, while it runs */
+static int viewer_restarts;
+static wchar_t viewer_args[3][MAX_PATH + 128]; /* pipe, vhd for a restart */
+static int viewer_w, viewer_h;
+
 /* gpup_hcs_view.exe from this program's folder, on the basic-session pipe;
  * it closes itself when this process ends. */
 static void start_viewer(const wchar_t *pipe, const wchar_t *vhd, int w, int h)
@@ -1254,19 +1259,45 @@ static void start_viewer(const wchar_t *pipe, const wchar_t *vhd, int w, int h)
         *dot = 0;
     _snwprintf(cmd, sizeof cmd / sizeof cmd[0] - 1,
                L"\"%ls\" --pipe \"%ls\" --name \"%ls\" --res %dx%d --parent %lu "
-               L"--measure \"%ls\\view-measure.txt\"",
-               exe, pipe, name, w, h, (unsigned long)GetCurrentProcessId(), out_dir);
+               L"--measure \"%ls\\view-measure%ls.txt\"",
+               exe, pipe, name, w, h, (unsigned long)GetCurrentProcessId(), out_dir,
+               viewer_restarts ? L"-2" : L"");
     cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
+    if (pipe != viewer_args[0]) { /* a restart passes the saved copies */
+        wcsncpy(viewer_args[0], pipe, MAX_PATH + 127);
+        wcsncpy(viewer_args[1], vhd, MAX_PATH + 127);
+    }
+    viewer_w = w;
+    viewer_h = h;
     if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         say("live window started (gpup_hcs_view.exe, pid %lu); it measures into "
-            "view-measure.txt in the output folder\n", (unsigned long)pi.dwProcessId);
+            "view-measure%ls.txt in the output folder\n", (unsigned long)pi.dwProcessId,
+            viewer_restarts ? L"-2" : L"");
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        viewer_proc = pi.hProcess;
     } else {
         say("could not start gpup_hcs_view.exe next to this program: error %lu\n",
             (unsigned long)GetLastError());
+    }
+}
+
+/* Called while the VM runs: logs the live window's exit with its code and
+ * starts it once more (run 4: it vanished without a line). */
+static void watch_viewer(void)
+{
+    if (!viewer_proc || WaitForSingleObject(viewer_proc, 0) != WAIT_OBJECT_0)
+        return;
+    DWORD code = 0;
+    GetExitCodeProcess(viewer_proc, &code);
+    CloseHandle(viewer_proc);
+    viewer_proc = NULL;
+    say("live window ended, exit code 0x%08lX%s\n", (unsigned long)code,
+        code == 0 ? " (closed)" : code >= 0xC0000000u ? " (crashed)" : "");
+    if (viewer_restarts++ == 0) {
+        say("starting the live window once more\n");
+        start_viewer(viewer_args[0], viewer_args[1], viewer_w, viewer_h);
     }
 }
 
@@ -1711,6 +1742,7 @@ create_again:;
         int exited = 0;
         while (!exited && !stop_requested && GetTickCount64() < end) {
             PWSTR doc = NULL;
+            watch_viewer();
             ULONGLONG t0 = GetTickCount64();
             hr = hcs.WaitExit(sys, 2000, &doc);
             if (hr == S_OK) {

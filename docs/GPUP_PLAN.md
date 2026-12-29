@@ -2962,6 +2962,58 @@ likely be well under the guest's render rate (tens of fps, not
 thousands). A faster path (the vGPU's frames straight to the host) would
 need a guest display driver, which the owner's rules forbid (5.3 (d)).
 
+### 5.11 Run 4 (the live window) and the changes for run 5
+
+**Run 4** (hcs-w4.cmd):
+
+- The VM and guest worked, and the shutdown was graceful.
+- **The live window showed the guest.** view-measure.txt: pipe connected,
+  ConnectWithEndpoint 0, Connect 0. Then 47-51 picture changes per second,
+  with the longest gap 31-46 ms. **So the basic session is live at about
+  48 fps.**
+- But the viewer's status poll of the control's `Connected` property read
+  -1 and later 0 while the picture was live.
+  - Each time it tore the session down and reconnected: 25 times in 2.5
+    minutes, every 4-9 s.
+  - Then the window vanished. The log has no exit or error line, so the
+    process probably crashed.
+- **Guest d3dspin:**
+  - The ~103 ms slow frames came exactly 1.000 s apart (sometimes 2 or
+    3 s). That is d3dspin's once-a-second pixel read-back (CopySubresource
+    plus a staging Map). In the GPU-P guest, that round trip sometimes
+    takes ~100 ms.
+  - Headless: 3,331 fps with the viewer connected, against 12,600 in
+    run 3.
+  - `-heavy 5`: 2,230 fps, 19 slow frames.
+
+**Changes for run 5:**
+
+- **gpup_hcs_view:**
+  - The session state now comes only from the control's IMsTscAxEvents
+    (connection point): connecting, connected, login complete,
+    disconnected (reason), fatal error, warning, logon error and remote
+    desktop size. The `Connected` property is no longer polled.
+  - On OnDisconnected it logs the reason, the ExtendedDisconnectReason and
+    GetErrorDescription's text. The same control then reconnects over a
+    new pipe connector after 2 s, as NanaBox does; the control is no
+    longer re-created. Events are only posted from the sink, so the
+    control is never torn down inside its own call.
+  - An unhandled exception writes a `CRASH:` line: the code, the address,
+    and the module base name plus offset.
+  - Every exit writes its reason (closed by the user, the VM's process
+    ended).
+- **gpup_hcs_probe:** while the VM runs, it logs when the live window's
+  process ends, with its exit code, and starts it once more
+  (view-measure-2.txt). Checked under Wine with a stand-in that exits
+  with 0xC0000005.
+- **d3dspin** (tools/d3d-spin, 72a91ca):
+  - A slow frame that contained the pixel check says how long the check
+    took, and the summary counts those frames.
+  - `-nocheck` skips the read-back.
+- **gpup-logon.ps1:** adds `d3dspin -headless -nocheck -seconds 20`,
+  written to reports\headless-nocheck.txt.
+- **hcs-w5.cmd:** the same as hcs-w4 with these files.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
