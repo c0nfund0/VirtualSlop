@@ -21,6 +21,12 @@
  *                                      it in the console session
  *   vslop-vdd off                      run 16: disable the device and attach
  *                                      Hyper-V Video again as the primary
+ *   vslop-vdd rdp                      run 19: Hyper-V Video primary, the
+ *                                      virtual monitor detached but its
+ *                                      device kept running (a later "on"
+ *                                      is a mode set only: run 18 took
+ *                                      10-30 s to get a stable duplication
+ *                                      after re-enabling the device)
  *   vslop-vdd enable | disable         turn the virtual monitor's device on
  *                                      or off (persistent; run 13: the
  *                                      vslop-screen service owns it, so
@@ -29,6 +35,9 @@
  *   vslop-vdd remove                   remove the Root\MttVDD devices
  *
  * Exit code 0 on success. Output is plain text for the logon log.
+ * Run 19: every display-layout call (device enable/disable,
+ * ChangeDisplaySettingsEx, SetDisplayConfig) is appended with the time and
+ * process id to vslop-display-calls.log next to this program.
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -municode -s -o vslop-vdd.exe
  *        vslop-vdd.c -lsetupapi -lnewdev -luser32 -lcfgmgr32
@@ -42,8 +51,52 @@
 #include <devguid.h>
 #include <stdio.h>
 #include <wchar.h>
+#include <stdarg.h>
 
 #define HWID L"Root\\MttVDD"
+
+/* run 19: the display-calls log */
+static void calllog(const wchar_t *fmt, ...)
+{
+    static wchar_t path[MAX_PATH];
+    if (!path[0]) {
+        DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH - 32);
+        wchar_t *sl = wcsrchr(path, L'\\');
+        if (!n || !sl)
+            return;
+        wcscpy(sl + 1, L"vslop-display-calls.log");
+    }
+    FILE *f = _wfopen(path, L"a");
+    if (!f)
+        return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    fwprintf(f, L"%02u:%02u:%02u.%03u vslop-vdd %lu: ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
+             (unsigned long)GetCurrentProcessId());
+    va_list ap;
+    va_start(ap, fmt);
+    vfwprintf(f, fmt, ap);
+    va_end(ap);
+    fwprintf(f, L"\n");
+    fclose(f);
+}
+static LONG cds(const wchar_t *dev, DEVMODEW *dm, DWORD flags)
+{
+    LONG r = ChangeDisplaySettingsExW(dev, dm, NULL, flags, NULL);
+    if (dm)
+        calllog(L"ChangeDisplaySettingsEx(%ls, %lux%lu at (%ld,%ld) %lu Hz, flags 0x%lx) = %ld", dev,
+                dm->dmPelsWidth, dm->dmPelsHeight, dm->dmPosition.x, dm->dmPosition.y,
+                (dm->dmFields & DM_DISPLAYFREQUENCY) ? dm->dmDisplayFrequency : 0, (unsigned long)flags, r);
+    else
+        calllog(L"ChangeDisplaySettingsEx(apply) = %ld", r);
+    return r;
+}
+static LONG sdc_extend(void)
+{
+    LONG r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+    calllog(L"SetDisplayConfig(extend) = %ld", r);
+    return r;
+}
 
 static const GUID display_class = {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
 
@@ -113,6 +166,7 @@ static int set_state(HDEVINFO set, SP_DEVINFO_DATA *dd)
               SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, dd);
     wprintf(L"  %ls: %ls (0x%08lx)\n", g_state_change == DICS_ENABLE ? L"enable" : L"disable",
             ok ? L"ok" : L"failed", ok ? 0ul : (unsigned long)GetLastError());
+    calllog(L"device %ls: %ls", g_state_change == DICS_ENABLE ? L"enable" : L"disable", ok ? L"ok" : L"failed");
     if (!ok)
         g_state_fail = 1;
     return 1;
@@ -252,7 +306,7 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
     wprintf(L"primary: virtual monitor %ls (%lu ms)\n", found ? name : L"not there", ms());
     LONG r;
     if (!found || !vdd_attached(name)) { /* only then: extending is a mode set */
-        r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        r = sdc_extend();
         wprintf(L"primary: extend the desktop: %ld (%lu ms)\n", r, ms());
         if (!found)
             for (int i = 0; i < 20 && !(found = find_vdd_display(name)); i++)
@@ -283,7 +337,7 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
     best.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
     best.dmPosition.x = 0;
     best.dmPosition.y = 0;
-    r = ChangeDisplaySettingsExW(name, &best, NULL, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+    r = cds(name, &best, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET);
     wprintf(L"primary: %ls %lux%lu at %lu Hz as primary: %ld\n", name, best.dmPelsWidth, best.dmPelsHeight,
             best.dmDisplayFrequency, r);
     /* the others to its right, in their current modes */
@@ -303,18 +357,18 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
             o.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
             o.dmPosition.x = o.dmPosition.y = 0;
             o.dmPelsWidth = o.dmPelsHeight = 0;
-            LONG r2 = ChangeDisplaySettingsExW(dv.DeviceName, &o, NULL, CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+            LONG r2 = cds(dv.DeviceName, &o, CDS_UPDATEREGISTRY | CDS_NORESET);
             wprintf(L"primary: %ls (%ls) detached: %ld\n", dv.DeviceName, dv.DeviceString, r2);
             continue;
         }
         o.dmFields = DM_POSITION;
         o.dmPosition.x = x;
         o.dmPosition.y = 0;
-        LONG r2 = ChangeDisplaySettingsExW(dv.DeviceName, &o, NULL, CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+        LONG r2 = cds(dv.DeviceName, &o, CDS_UPDATEREGISTRY | CDS_NORESET);
         wprintf(L"primary: %ls to (%ld,0): %ld\n", dv.DeviceName, x, r2);
         x += (LONG)o.dmPelsWidth;
     }
-    r = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+    r = cds(NULL, NULL, 0);
     wprintf(L"primary: apply: %ld (%lu ms)\n", r, ms());
     wprintf(L"primary: after\n");
     list_displays();
@@ -378,20 +432,95 @@ static int do_off(void)
             continue;
         best.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
         best.dmPosition.x = best.dmPosition.y = 0;
-        LONG r = ChangeDisplaySettingsExW(dv.DeviceName, &best, NULL, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET,
-                                          NULL);
-        LONG r2 = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+        LONG r = cds(dv.DeviceName, &best, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET);
+        LONG r2 = cds(NULL, NULL, 0);
         wprintf(L"off: %ls (%ls) attached %lux%lu as primary: %ld/%ld (%lu ms)\n", dv.DeviceName, dv.DeviceString,
                 best.dmPelsWidth, best.dmPelsHeight, r, r2, ms());
         attached = r == DISP_CHANGE_SUCCESSFUL && r2 == DISP_CHANGE_SUCCESSFUL;
     }
     if (!attached) {
-        LONG r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        LONG r = sdc_extend();
         wprintf(L"off: no display attached: extend topology: %ld (%lu ms)\n", r, ms());
     }
     list_displays();
     wprintf(L"off: done (%lu ms)\n", ms());
     return 0;
+}
+
+/* run 19, rdp: Hyper-V Video (the first other display) primary in its
+ * stored or largest mode up to 1920x1080, the virtual monitor detached;
+ * the device stays enabled. Falls back to "off" when that does not take. */
+static int do_rdp(void)
+{
+    g_t0 = GetTickCount64();
+    calllog(L"rdp: begin");
+    wchar_t vname[32] = L"";
+    int have_v = find_vdd_display(vname);
+    DISPLAY_DEVICEW dv;
+    int done = 0;
+    for (DWORD i = 0; !done; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        if (wcsstr(dv.DeviceString, L"Virtual Display"))
+            continue;
+        DEVMODEW best = {.dmSize = sizeof best}, dm = {.dmSize = sizeof dm};
+        if (!EnumDisplaySettingsW(dv.DeviceName, ENUM_REGISTRY_SETTINGS, &best) || !best.dmPelsWidth) {
+            memset(&best, 0, sizeof best);
+            best.dmSize = sizeof best;
+            for (DWORD k = 0; EnumDisplaySettingsW(dv.DeviceName, k, &dm); k++)
+                if (dm.dmBitsPerPel == 32 && dm.dmPelsWidth <= 1920 && dm.dmPelsHeight <= 1080 &&
+                    (unsigned long long)dm.dmPelsWidth * dm.dmPelsHeight >
+                        (unsigned long long)best.dmPelsWidth * best.dmPelsHeight)
+                    best = dm;
+        }
+        if (!best.dmPelsWidth)
+            continue;
+        best.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+        best.dmPosition.x = best.dmPosition.y = 0;
+        LONG r = cds(dv.DeviceName, &best, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET);
+        LONG r1 = 0;
+        if (have_v) {
+            DEVMODEW o = {.dmSize = sizeof o};
+            o.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            r1 = cds(vname, &o, CDS_UPDATEREGISTRY | CDS_NORESET);
+        }
+        LONG r2 = cds(NULL, NULL, 0);
+        wprintf(L"rdp: %ls (%ls) %lux%lu primary, %ls detached: %ld/%ld/%ld (%lu ms)\n", dv.DeviceName,
+                dv.DeviceString, best.dmPelsWidth, best.dmPelsHeight, have_v ? vname : L"no virtual monitor", r, r1,
+                r2, ms());
+        done = 1;
+    }
+    /* judged by the result: the other display attached and primary */
+    int ok = 0;
+    for (DWORD i = 0;; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        if (!wcsstr(dv.DeviceString, L"Virtual Display") && (dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
+            (dv.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE))
+            ok = 1;
+    }
+    list_displays();
+    calllog(L"rdp: %ls (%lu ms)", ok ? L"done" : L"did not take: off", ms());
+    if (!ok)
+        return do_off();
+    wprintf(L"rdp: done (%lu ms)\n", ms());
+    return 0;
+}
+
+/* run 19: started and without a problem (then "on" needs no enable) */
+static int g_started;
+static int is_started(HDEVINFO set, SP_DEVINFO_DATA *dd)
+{
+    (void)set;
+    ULONG st = 0, prob = 0;
+    if (CM_Get_DevNode_Status(&st, &prob, dd->DevInst, 0) == CR_SUCCESS && (st & DN_STARTED) &&
+        !(st & DN_HAS_PROBLEM))
+        g_started = 1;
+    return 1;
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -412,18 +541,29 @@ int wmain(int argc, wchar_t **argv)
         DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
         return do_primary(w, h, hz);
     }
-    if (argc >= 2 && !wcscmp(argv[1], L"off"))
+    if (argc >= 2 && !wcscmp(argv[1], L"off")) {
+        calllog(L"off: begin");
         return do_off();
+    }
+    if (argc >= 2 && !wcscmp(argv[1], L"rdp"))
+        return do_rdp();
     if (argc >= 2 && !wcscmp(argv[1], L"on")) {
         g_t0 = GetTickCount64();
         g_only = 1;
-        g_state_change = DICS_ENABLE;
-        int n = for_vdd(set_state);
-        wprintf(L"on: enabled %d device(s) (%lu ms)\n", n, ms());
+        calllog(L"on: begin");
+        for_vdd(is_started);
+        if (g_started) { /* run 19: kept running by "rdp": a mode set only */
+            wprintf(L"on: the device is running (%lu ms)\n", ms());
+        } else {
+            g_state_change = DICS_ENABLE;
+            int n = for_vdd(set_state);
+            wprintf(L"on: enabled %d device(s) (%lu ms)\n", n, ms());
+        }
         DWORD w = argc >= 4 ? (DWORD)_wtoi(argv[2]) : 1920, h = argc >= 4 ? (DWORD)_wtoi(argv[3]) : 1080;
         DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
         int rc = do_primary(w, h, hz);
         wprintf(L"on: done, exit %d (%lu ms)\n", rc, ms());
+        calllog(L"on: exit %d (%lu ms)", rc, ms());
         return rc;
     }
     if (argc >= 2 && (!wcscmp(argv[1], L"enable") || !wcscmp(argv[1], L"disable"))) {
@@ -438,6 +578,6 @@ int wmain(int argc, wchar_t **argv)
         wprintf(L"remove: %d device(s)\n", n);
         return 0;
     }
-    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | off | enable | disable | remove\n");
+    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | off | rdp | enable | disable | remove\n");
     return 2;
 }

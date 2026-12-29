@@ -3670,6 +3670,32 @@ Run 18:
   (US layout, \n Enter), `shot PATH` (the view's picture as a BMP).
   Answers "ok ..." or "error ...". For answering shim's MokManager when
   COM1 input does not reach it, and for screen checks.
+- Run 18's RDP -> fast view took up to 30 s. Logs: after the virtual
+  monitor came on, every duplication was lost (0x887A0026) 0.1-0.5 s after
+  it was made, with the display layout unchanged, for 11-12 s (also at
+  boot, 22:54:21-22:54:33); the first AcquireNextFrame of each copy counted
+  as "capture up", and the service's 10 s fallback (no working capture)
+  turned the monitor off just before it would have settled, then on again:
+  a loop. Run 19:
+  - RDP by hand: `vslop-vdd rdp` (Hyper-V Video primary, the monitor
+    detached, its device kept running); back to the fast view, `on` is a
+    mode set only (no device start). The fallback still disables it.
+  - No fallback after the host chose the fast view by hand (logged once);
+    otherwise 20 s after turning on, 8 s later (run 18: 10 s and 5 s).
+  - "Capture up" only after a duplication has lasted 0.7 s; quick losses
+    are logged with their age and wait longer before the next copy (0.6 s
+    after 3, 1 s after 6); the capture process gives up after about 20 s.
+  - Every layout call by vslop-vdd (device enable/disable,
+    ChangeDisplaySettingsEx, SetDisplayConfig) goes with time and process
+    id into vslop-display-calls.log (sent with the other logs); the capture
+    process logs WM_DISPLAYCHANGE, device changes, WM_SETTINGCHANGE and DWM
+    composition changes. If the losses go on without a logged change, the
+    next suspect is the driver itself (its hardware cursor, the swap chain
+    on the GPU-P adapter).
+- Run 18's other items, by the logs: Lock by the host key worked
+  (LockWorkStation ok, session lock/unlock); the pointer stayed absolute
+  (no grab) on the desktop; Ctrl+Alt+Del and the menus left no trace in
+  the logs (to be confirmed by the owner).
 
 ## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
 Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed

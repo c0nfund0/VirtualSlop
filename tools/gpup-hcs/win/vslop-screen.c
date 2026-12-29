@@ -99,6 +99,7 @@ struct vs_state {
     volatile LONG in_desk;             /* run 17: input on 1 Winlogon, 0 another desktop, -1 unknown */
     volatile LONG want_sas;            /* run 18: the host asked for Ctrl+Alt+Del (the service sends it) */
     volatile LONG want_lock;           /* run 18: lock the session (the service, when the agent could not) */
+    volatile LONG hand_fast;           /* run 19: the host chose the fast view by hand after RDP: no fallback */
 };
 static struct vs_state *g_state;
 static int g_agent; /* started by the service (-agent) */
@@ -406,8 +407,13 @@ static DWORD WINAPI input_thread(void *arg)
             struct fv_view v;
             memcpy(&v, buf, sizeof v);
             logf_("host: %s\n", v.rdp ? "RDP chosen by hand" : "fast view");
-            if (g_state)
-                InterlockedExchange(&g_state->want_rdp, v.rdp ? 1 : 0);
+            if (g_state) {
+                LONG was = InterlockedExchange(&g_state->want_rdp, v.rdp ? 1 : 0);
+                if (v.rdp)
+                    InterlockedExchange(&g_state->hand_fast, 0);
+                else if (was)
+                    InterlockedExchange(&g_state->hand_fast, 1);
+            }
         } else if (h.type == FV_MOUSEREL && h.len == sizeof(struct fv_mouse)) {
             do_mouse((const struct fv_mouse *)buf, 1);
         } else if (h.type == FV_KEY && h.len == sizeof(struct fv_key)) {
@@ -620,11 +626,13 @@ static void dda_close(void)
 
 /* run 16: a frame came since the last dda_open (only then "capture up") */
 static int g_dda_got;
+static ULONGLONG g_dda_open_ms; /* run 19: when the duplication was made */
 
 /* The output holding the desktop's origin (the primary), on its own adapter. */
 static int dda_open(void)
 {
     g_dda_got = 0;
+    g_dda_open_ms = GetTickCount64();
     IDXGIFactory1 *fac = NULL;
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac)))
         return 0;
@@ -1201,8 +1209,8 @@ static void send_logs(void)
 {
     if (g_log)
         fflush(g_log);
-    const wchar_t *files[2] = {L"vslop-service.log", L"vslop-screen.log"};
-    for (int i = 0; i < 2; i++) {
+    const wchar_t *files[3] = {L"vslop-service.log", L"vslop-screen.log", L"vslop-display-calls.log"};
+    for (int i = 0; i < 3; i++) {
         wchar_t cmd[MAX_PATH * 3];
         _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%lshvshot.exe\" text \"%ls%ls\"", g_dir, g_dir, files[i]);
         cmd[MAX_PATH * 3 - 1] = 0;
@@ -1411,7 +1419,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
     }
     /* run 16: the virtual monitor on at once, the only display, and kept */
     svc_status(SERVICE_RUNNING, 0);
-    int vdd_on = 0;
+    int vdd_on = 0, said_hand = 0;
     ULONGLONG vdd_since = 0, next_on = 0;
     send_logs();
     HANDLE agent = NULL;
@@ -1486,7 +1494,10 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         int up = cap && now - (ULONGLONG)cap < 1000;
         int want_rdp = g_state && g_state->want_rdp;
         ULONGLONG last = cap && (ULONGLONG)cap > vdd_since ? (ULONGLONG)cap : vdd_since;
-        ULONGLONG limit = last == vdd_since ? 10000 : 5000;
+        /* run 19: 20 s right after turning on (run 18: a stable duplication
+         * took 11-12 s, the 10 s fallback cut it off and looped), 8 s later */
+        ULONGLONG limit = last == vdd_since ? 20000 : 8000;
+        int hand_fast = g_state && g_state->hand_fast;
         int on_wl = g_state && g_state->in_desk == 1;
         if (vdd_on && wl_bad && on_wl) {
             /* run 17: where the capture failed before (Winlogon with the
@@ -1516,6 +1527,16 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                 next_on = GetTickCount64() + 10000;
             }
             changed = 1;
+        } else if (vdd_on && !want_rdp && hand_fast && now - last > limit) {
+            /* run 19: the host asked for the fast view by hand: not taken
+             * back as a fallback; reported once per stretch */
+            if (!said_hand) {
+                logf_("service: no working capture for %llu s, but the host chose the fast view by hand: "
+                      "the virtual monitor stays (choose RDP to leave it)\n",
+                      limit / 1000);
+                said_hand = 1;
+                changed = 1;
+            }
         } else if (vdd_on && (want_rdp || now - last > limit)) {
             if (want_rdp)
                 logf_("service: the host chose RDP: virtual monitor off, Hyper-V Video primary\n");
@@ -1527,11 +1548,15 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                 wl_bad = 1;
                 logf_("service: the capture failed on the Winlogon desktop: Hyper-V Video there from now on\n");
             }
-            vdd_in_session(sid, L"off", 20000);
+            /* run 19: RDP by hand keeps the device running (a later "on"
+             * is a mode set); the fallback turns it off */
+            vdd_in_session(sid, want_rdp ? L"rdp" : L"off", 20000);
             vdd_on = 0;
             next_on = GetTickCount64() + (want_rdp ? 0 : 2000);
             changed = 1;
         }
+        if (up)
+            said_hand = 0;
         InterlockedExchange(&g_logon_sid, -1); /* run 15: the user-token call is gone (exit code 1 in run 14) */
         if (g_state && InterlockedExchange(&g_state->want_sas, 0))
             send_sas();
@@ -1677,6 +1702,41 @@ static volatile ULONGLONG g_switch_t0;      /* when the last desktop change was 
 static volatile LONGLONG g_first_frame_ms;  /* first frame of this thread */
 static HDESK g_last_desk;                   /* the ended thread's desktop handle, closed by the caller */
 
+/* run 19: display events seen by the capture process, into its log
+ * (with vslop-display-calls.log: who changed the layout, and when) */
+static LRESULT CALLBACK watch_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_DISPLAYCHANGE)
+        logf_("event: WM_DISPLAYCHANGE %ux%u %u bpp (%s)\n", (unsigned)LOWORD(l), (unsigned)HIWORD(l), (unsigned)w,
+              g_sig_text);
+    else if (m == WM_DEVICECHANGE && w == 0x0007)
+        logf_("event: devices changed (DBT_DEVNODES_CHANGED)\n");
+    else if (m == WM_SETTINGCHANGE)
+        logf_("event: WM_SETTINGCHANGE %u\n", (unsigned)w);
+    else if (m == 0x031E)
+        logf_("event: DWM composition changed\n");
+    return DefWindowProcW(h, m, w, l);
+}
+static DWORD WINAPI watch_thread(void *arg)
+{
+    (void)arg;
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = watch_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"VSlopScreenWatch";
+    RegisterClassW(&wc);
+    /* a hidden top-level window: broadcasts do not reach message-only ones */
+    HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, NULL, NULL,
+                             wc.hInstance, NULL);
+    if (!h)
+        return 1;
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0)
+        DispatchMessageW(&msg);
+    return 0;
+}
+
 static DWORD WINAPI capture_thread(void *arg)
 {
     (void)arg;
@@ -1685,7 +1745,7 @@ static DWORD WINAPI capture_thread(void *arg)
     if (g_state)
         g_state->in_desk = wl;
     uint32_t seq = 0;
-    int capture = 0, lost_run = 0, gdi_from_lost = 0;
+    int capture = 0, lost_run = 0, gdi_from_lost = 0, quick_run = 0;
     uint64_t last = qpc();
     ULONGLONG retry_dda = 0, next_cd = 0, next_desk = 0, next_check = 0, gdi_since = 0;
     int on_input = 1;
@@ -1718,7 +1778,17 @@ static DWORD WINAPI capture_thread(void *arg)
             g_switch_t0 = 0;
         }
         if (r == 0) { /* lost: reopen (mode change, a full-screen program) */
-            lost_run = g_dda_got ? 1 : lost_run + 1;
+            /* run 19: run 18 lost every duplication 0.1-0.5 s after making
+             * it for 10-12 s after the monitor came on; "quick" losses (less
+             * than 1 s after opening) count as a run even with a frame */
+            ULONGLONG alive = GetTickCount64() - g_dda_open_ms;
+            if (alive < 1000)
+                quick_run++;
+            else
+                quick_run = 0;
+            lost_run = g_dda_got && alive >= 1000 ? 1 : lost_run + 1;
+            if (quick_run >= 2)
+                logf_("duplication lost %llu ms after it was made (%d in a row)\n", alive, quick_run);
             dda_close();
             capture = 0;
             if (wl == 1 && lost_run >= 3) {
@@ -1728,7 +1798,7 @@ static DWORD WINAPI capture_thread(void *arg)
                 gdi_from_lost = 1;
                 continue;
             }
-            if (lost_run >= 8) {
+            if (lost_run >= 40) { /* run 19: about 20 s (run 18: 8, the loop around the fallback) */
                 ret = 5;
                 break;
             }
@@ -1738,7 +1808,11 @@ static DWORD WINAPI capture_thread(void *arg)
             {
                 ULONGLONG t0 = GetTickCount64(), stable = t0;
                 unsigned long sig = display_sig(), s2;
-                while (GetTickCount64() - t0 < 3000 && GetTickCount64() - stable < 300 && !g_dead) {
+                /* run 19: after 3 quick losses in a row wait longer (0.6, then
+                 * 1 s): if making the duplication is what changes the mode,
+                 * this shows it in the log and calms the loop */
+                ULONGLONG need = quick_run >= 6 ? 1000 : quick_run >= 3 ? 600 : 300;
+                while (GetTickCount64() - t0 < 3000 && GetTickCount64() - stable < need && !g_dead) {
                     Sleep(50);
                     if ((s2 = display_sig()) != sig) {
                         sig = s2;
@@ -1774,7 +1848,10 @@ static DWORD WINAPI capture_thread(void *arg)
             if (g_state)
                 g_state->in_desk = input_is_winlogon();
         }
-        int up = ((capture == 1 && g_dda_got) || (capture == 2 && g_gdi_lit)) && on_input;
+        /* run 19: up only once the duplication has lasted 0.7 s (run 18:
+         * every reopen reported "up" for a moment and kept the service's
+         * fallback from seeing the loss loop) */
+        int up = ((capture == 1 && g_dda_got && now - g_dda_open_ms >= 700) || (capture == 2 && g_gdi_lit)) && on_input;
         send_capture(up);
         if (up && g_state)
             g_state->cap_ms = (LONGLONG)now;
@@ -1889,6 +1966,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     InitializeCriticalSection(&g_mark_lock);
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
+    {
+        HANDLE wt = CreateThread(NULL, 0, watch_thread, NULL, 0, NULL);
+        if (wt)
+            CloseHandle(wt);
+    }
     ULONGLONG end = seconds > 0 ? GetTickCount64() + (ULONGLONG)seconds * 1000u : 0;
     int said_wait = 0;
 
