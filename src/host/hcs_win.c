@@ -1,0 +1,596 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0A00
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00   /* Windows 10 and later: HCS is no older */
+#endif
+/*
+ * hcs_win.c - hcs_run(): one -engine hcs VM from start to off (hcs_win.h,
+ * docs/HCS_ENGINE.md).
+ *
+ *   1. checks, each refusing with what to do: an elevated vslop (HCS takes
+ *      only administrators), computecore.dll (Hyper-V or the Virtual
+ *      Machine Platform feature), the basic session's certificate (with a
+ *      window), no disk snapshots or linked clones in the VM's folder, a
+ *      disk that is not a differencing VDI;
+ *   2. the disk: a .vhd/.vhdx is used as it is; any other image is
+ *      converted once into <VM folder>\<name>.vhd (core/hcs_doc.h), written
+ *      under a temporary name and renamed when whole. Later starts use the
+ *      VHD; one older than its image (the image ran on the native engine
+ *      since) is refused rather than booted stale;
+ *   3. the VM's folder access for the VM (HcsGrantVmAccess on the VHD,
+ *      revoked at the end), the compute system made from
+ *      hcs_doc_create()'s document (it ends with vslop's process:
+ *      ShouldTerminateOnLastHandleClosed), started, and given every host
+ *      GPU with -gpu partition (a refusal ends the run: asked for, not
+ *      silently dropped);
+ *   4. the control port (-control) with ctl/hcs_ctl.c's commands;
+ *   5. the window (hcs_view_win.c) on this thread, or with -display none
+ *      the console (Ctrl-C asks the guest to shut down, a second Ctrl-C
+ *      switches the VM off), until the VM is off.
+ *
+ * Threads and ownership: hcs_waiter() owns the compute system handle
+ * after the start (waits for its exit, terminates it); hcs_asker() makes
+ * one shutdown request; requests from the control port, the window and
+ * Ctrl-C only set the atomics in HcsState and signal `wake`. The window
+ * runs on the main thread (hcs_view_win.c: an STA).
+ *
+ * Attackers: vm.cfg and the disk image are files the user opens (sizes
+ * from the disk layer, the header through hcs_disk_header_ok(), every
+ * value into the documents through core/json_w.h); control-port peers
+ * through control.c's rules and hcs_ctl.c's strict parsing. Text HCS
+ * returns is printed as printable ASCII only. The guest runs under
+ * Hyper-V and never reaches this process.
+ *
+ * HCS's declarations are from Microsoft's public documentation (the
+ * Windows SDK's computecore.h is not needed: the DLL is loaded at run
+ * time); the order of calls is the one tools/gpup-hcs/gpup_hcs_probe.c
+ * ran on the owner's host (research/gpup-hcs, docs/GPUP_PLAN.md 5.8-5.14).
+ */
+#include "host/hcs_win.h"
+#include <objbase.h>
+#include <sddl.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "core/base.h"
+#include "core/hcs_doc.h"
+#include "core/json_w.h"
+#include "bios/bios_disk.h"
+#include "disk/disk_copy.h"
+#include "disk/disk_snap.h"
+#include "disk/linked_clones.h"
+#include "disk/vhd_write.h"
+#include "ctl/control.h"
+#include "ctl/hcs_ctl.h"
+
+#ifdef _MSC_VER
+#pragma comment(lib, "advapi32.lib")
+#endif
+
+/* ---- HCS (computecore.dll), from the public documentation ---- */
+typedef void *HCS_SYSTEM;
+typedef void *HCS_OPERATION;
+typedef HCS_OPERATION (WINAPI *pfnHcsCreateOperation)(void *, void *);
+typedef void (WINAPI *pfnHcsCloseOperation)(HCS_OPERATION);
+typedef HRESULT (WINAPI *pfnHcsWaitForOperationResult)(HCS_OPERATION, DWORD, PWSTR *);
+typedef HRESULT (WINAPI *pfnHcsCreateComputeSystem)(PCWSTR, PCWSTR, HCS_OPERATION, const SECURITY_DESCRIPTOR *, HCS_SYSTEM *);
+typedef HRESULT (WINAPI *pfnHcsSystemOp)(HCS_SYSTEM, HCS_OPERATION, PCWSTR);
+typedef HRESULT (WINAPI *pfnHcsModifyComputeSystem)(HCS_SYSTEM, HCS_OPERATION, PCWSTR, HANDLE);
+typedef void (WINAPI *pfnHcsCloseComputeSystem)(HCS_SYSTEM);
+typedef HRESULT (WINAPI *pfnHcsVmAccess)(PCWSTR, PCWSTR);
+typedef HRESULT (WINAPI *pfnHcsWaitForComputeSystemExit)(HCS_SYSTEM, DWORD, PWSTR *);
+
+static struct {
+    pfnHcsCreateOperation CreateOperation;
+    pfnHcsCloseOperation CloseOperation;
+    pfnHcsWaitForOperationResult Wait;
+    pfnHcsCreateComputeSystem Create;
+    pfnHcsSystemOp Start, Terminate, ShutDown;
+    pfnHcsModifyComputeSystem Modify;
+    pfnHcsCloseComputeSystem Close;
+    pfnHcsVmAccess Grant, Revoke;
+    pfnHcsWaitForComputeSystemExit WaitExit;
+} hcs;
+
+#define HCS_OP_TIMEOUT_MS   120000u     /* one HCS call's operation */
+#define HCS_E_ACCESS_DENIED 0x8037011Bul
+
+static void hcs_load(void)
+{
+    HMODULE cc = LoadLibraryExW(L"computecore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!cc)
+        die("-engine hcs: computecore.dll is not on this Windows. The Host Compute Service comes with the\n"
+            "\"Virtual Machine Platform\" or \"Hyper-V\" Windows feature: turn one on (Windows Features), reboot,\n"
+            "and start again.");
+    struct { void **slot; const char *name; } want[] = {
+        { (void **)&hcs.CreateOperation, "HcsCreateOperation" }, { (void **)&hcs.CloseOperation, "HcsCloseOperation" },
+        { (void **)&hcs.Wait, "HcsWaitForOperationResult" }, { (void **)&hcs.Create, "HcsCreateComputeSystem" },
+        { (void **)&hcs.Start, "HcsStartComputeSystem" }, { (void **)&hcs.Terminate, "HcsTerminateComputeSystem" },
+        { (void **)&hcs.ShutDown, "HcsShutDownComputeSystem" }, { (void **)&hcs.Modify, "HcsModifyComputeSystem" },
+        { (void **)&hcs.Close, "HcsCloseComputeSystem" }, { (void **)&hcs.Grant, "HcsGrantVmAccess" },
+        { (void **)&hcs.Revoke, "HcsRevokeVmAccess" }, { (void **)&hcs.WaitExit, "HcsWaitForComputeSystemExit" },
+    };
+    for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+        *want[i].slot = (void *)GetProcAddress(cc, want[i].name);
+        if (!*want[i].slot)
+            die("-engine hcs: this Windows's computecore.dll has no %s: it is too old for this mode\n"
+                "(Windows 11 or Windows Server 2022 and later)", want[i].name);
+    }
+}
+
+static int hcs_elevated(void)
+{
+    HANDLE tok;
+    TOKEN_ELEVATION e;
+    DWORD n = 0;
+    memset(&e, 0, sizeof e);
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+    int ok = GetTokenInformation(tok, TokenElevation, &e, sizeof e, &n) && e.TokenIsElevated;
+    CloseHandle(tok);
+    return ok;
+}
+
+/* UTF-8 (vm.cfg's text) to UTF-16 for HCS; NULL for text that is not
+ * valid UTF-8 (fail closed: never a lossy conversion). malloc'ed. */
+static wchar_t *hcs_wide(const char *s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof *w);
+    if (w && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) != n) { free(w); w = NULL; }
+    return w;
+}
+
+/* A result document from HCS, as printable ASCII (it may quote paths). */
+static void hcs_print_doc(const char *what, PWSTR doc)
+{
+    if (!doc || !*doc) return;
+    char line[1024];
+    size_t j = 0;
+    for (const wchar_t *w = doc; *w && j + 1 < sizeof line; w++) line[j++] = *w >= 0x20 && *w < 0x7f ? (char)*w : '.';
+    line[j] = 0;
+    vlog(LOG_NOTE, "%s: HCS says: %s", what, line);
+}
+
+/* One HCS call's operation, waited for; its final HRESULT. */
+static HRESULT hcs_finish(const char *what, HCS_OPERATION op, HRESULT hr)
+{
+    PWSTR doc = NULL;
+    if (SUCCEEDED(hr)) hr = hcs.Wait(op, HCS_OP_TIMEOUT_MS, &doc);
+    if (FAILED(hr)) {
+        vlog(LOG_WARN, "%s: 0x%08lX%s", what, (unsigned long)hr,
+             (unsigned long)hr == HCS_E_ACCESS_DENIED ? " (access denied: vslop must run elevated)" : "");
+        hcs_print_doc(what, doc);
+    } else {
+        log_debug("hcs", "%s: done", what);
+    }
+    if (doc) LocalFree(doc);
+    hcs.CloseOperation(op);
+    return hr;
+}
+
+static HRESULT hcs_call(const char *what, HCS_SYSTEM sys, pfnHcsSystemOp fn, PCWSTR opts)
+{
+    HCS_OPERATION op = hcs.CreateOperation(NULL, NULL);
+    if (!op) return E_OUTOFMEMORY;
+    return hcs_finish(what, op, fn(sys, op, opts));
+}
+
+/* The compute system's id: a random (version 4) GUID's text. */
+static int hcs_new_id(char out[40])
+{
+    uint8_t g[16];
+    if (!host_random(g, sizeof g)) return 0;
+    g[6] = (uint8_t)((g[6] & 0x0F) | 0x40);
+    g[8] = (uint8_t)((g[8] & 0x3F) | 0x80);
+    snprintf(out, 40, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", g[0], g[1], g[2], g[3],
+             g[4], g[5], g[6], g[7], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+    return 1;
+}
+
+/* This process's user SID as text (the basic-session pipe's AccessSids). */
+static int hcs_user_sid(char *out, size_t n)
+{
+    HANDLE tok;
+    union { TOKEN_USER u; BYTE b[256]; } buf;
+    DWORD len = 0;
+    LPSTR s = NULL;
+    int ok = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+    if (GetTokenInformation(tok, TokenUser, buf.b, sizeof buf, &len) && ConvertSidToStringSidA(buf.u.User.Sid, &s)) {
+        ok = strlen(s) < n;
+        if (ok) memcpy(out, s, strlen(s) + 1);
+        LocalFree(s);
+    }
+    CloseHandle(tok);
+    return ok;
+}
+
+/* ------------------------------------------------------------ the disk */
+static const char *hcs_base(const char *p)
+{
+    const char *b = p;
+    for (; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
+    return b;
+}
+
+/* path's folder (with no trailing separator) into out; "." without one */
+static void hcs_folder(const char *path, char *out, size_t n)
+{
+    size_t b = (size_t)(hcs_base(path) - path);
+    while (b > 1 && (path[b - 1] == '\\' || path[b - 1] == '/') && path[b - 2] != ':') b--;
+    if (!b) snprintf(out, n, ".");
+    else snprintf(out, n, "%.*s", (int)b, path);
+}
+
+typedef struct { Disk *d; } HcsSrc;
+static int hcs_src_read(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    Disk *d = ((HcsSrc *)ctx)->d;
+    return n % 512 == 0 && off % 512 == 0 && disk_rw(d, off / 512, n / 512, (uint8_t *)buf, 0);
+}
+static int hcs_dst_write(void *ctx, uint64_t off, const void *buf, uint32_t n)
+{
+    return host_pwrite(*(HostFile *)ctx, off, buf, n);
+}
+static void hcs_progress(void *ctx, uint64_t done, uint64_t total)
+{
+    DcProg *pg = (DcProg *)ctx;
+    (void)total;
+    dcopy_progress(pg, done - pg->done);
+}
+
+/* Converts the image src into a new VHD at vhd (via vhd.part). Dies on a failure. */
+static void hcs_convert(const char *src, const char *vhd)
+{
+    Disk d;
+    if (!disk_open(&d, src, 0, 512)) die("-engine hcs: cannot open %s to convert it", src);
+    uint64_t size = d.nsec * 512;
+    char part[1100];
+    if (snprintf(part, sizeof part, "%s.part", vhd) >= (int)sizeof part) die("-engine hcs: the VHD's path is too long");
+    uint64_t free_b = host_free_space(vhd, NULL, 0);
+    if (free_b != UINT64_MAX && free_b < size / 2)   /* zero blocks are not stored: a rough floor, not a promise */
+        vlog(LOG_WARN, "-engine hcs: %llu MB free for a %llu MB disk: the VHD may not fit", (unsigned long long)(free_b >> 20),
+             (unsigned long long)(size >> 20));
+    HostFile o;
+    int ro = 0;
+    if (!host_save_file(part, "", 0) || !host_open(&o, part, 1, &ro) || ro)   /* created empty (a stale .part replaced), then written */
+        die("-engine hcs: cannot create %s", part);
+    VhdWriteJob j;
+    memset(&j, 0, sizeof j);
+    j.size = size;
+    if (!host_random(j.id, sizeof j.id)) { host_close(o); die("-engine hcs: no random bytes for the VHD's id"); }
+    j.timestamp = (uint32_t)((uint64_t)time(NULL) - 946684800ull);   /* since 2000-01-01 */
+    HcsSrc s = { &d };
+    DcProg pg;
+    memset(&pg, 0, sizeof pg);
+    pg.total = size;
+    pg.name = hcs_base(vhd);
+    pg.verb = "making";
+    pg.pct = -5;
+    j.rd = hcs_src_read; j.rd_ctx = &s;
+    j.wr = hcs_dst_write; j.wr_ctx = &o;
+    j.progress = hcs_progress; j.progress_ctx = &pg;
+    char err[300];
+    uint64_t stored = 0;
+    int ok = vhd_write_dynamic(&j, &stored, err, sizeof err) && host_flush(o);
+    host_close(o);
+    if (!ok || !host_dsnap.rename_dir(part, vhd)) {
+        host_dsnap.remove(part);
+        die("-engine hcs: making %s from %s failed: %s", hcs_base(vhd), hcs_base(src), ok ? "cannot rename the finished file" : err);
+    }
+    vlog(LOG_NOTE, "-engine hcs: %s made from %s (%llu MB disk, %llu MB stored); from now on the VM runs on it and "
+                   "%s is not written while the engine is hcs", hcs_base(vhd), hcs_base(src), (unsigned long long)(size >> 20),
+         (unsigned long long)(stored * 2), hcs_base(src));
+}
+
+/* Steps 1-2 for the disk: vhd (absolute, UTF-16) is what the VM runs on. */
+static wchar_t *hcs_prepare_disk(const HcsRun *r)
+{
+    char folder[1024], vhd[1024], err[400], p[1100];
+    hcs_folder(r->cfg ? r->cfg : r->disk, folder, sizeof folder);
+    snprintf(p, sizeof p, "%s\\%s", folder, DSNAP_FILE);
+    if (r->cfg && host_path_exists(p))
+        die("-engine hcs: this VM has disk snapshots (%s): the HCS engine does not take them yet.\n"
+            "Delete them (vslop -snapshot VM delete NAME) or run the VM on the native engine.", DSNAP_FILE);
+    snprintf(p, sizeof p, "%s\\%s", folder, DSNAP_LINKS);
+    if (r->cfg && host_path_exists(p))
+        die("-engine hcs: other VMs are linked clones of this one (%s): the HCS engine does not take them yet", DSNAP_LINKS);
+    int k = hcs_disk_plan(r->disk, r->cfg ? folder : NULL, vhd, sizeof vhd, err, sizeof err);
+    if (!k) die("-engine hcs: %s", err);
+    if (k == HCS_DISK_CONVERT) {
+        HostFile f;
+        int ro = 0;
+        uint8_t h[512];
+        if (!host_open(&f, r->disk, 0, &ro)) die("-engine hcs: cannot open %s%s", r->disk, host_open_why(ro));
+        int got = host_pread(f, 0, h, sizeof h);
+        host_close(f);
+        if (!got) die("-engine hcs: cannot read %s", r->disk);
+        if (!hcs_disk_header_ok(h, sizeof h, err, sizeof err)) die("-engine hcs: %s", err);
+        uint64_t ts = 0, tv = 0;
+        if (!host_path_exists(vhd)) hcs_convert(r->disk, vhd);
+        else if (host_dsnap.stamp(r->disk, &ts) && host_dsnap.stamp(vhd, &tv) && ts > tv)
+            die("-engine hcs: %s was changed after %s was made from it (the VM ran on the native engine since?).\n"
+                "Which one holds your work? To start over from %s, delete %s; to keep %s, set the disk line to it.",
+                hcs_base(r->disk), hcs_base(vhd), hcs_base(r->disk), hcs_base(vhd), hcs_base(vhd));
+        else vlog(LOG_NOTE, "-engine hcs: the VM runs on %s (made from %s, which is not written)", hcs_base(vhd), hcs_base(r->disk));
+    }
+    wchar_t *w = hcs_wide(vhd);
+    if (!w) die("-engine hcs: the disk's path is not valid UTF-8");
+    DWORD n = GetFullPathNameW(w, 0, NULL, NULL);
+    wchar_t *full = n ? (wchar_t *)malloc((size_t)n * sizeof *full) : NULL;
+    if (!full || GetFullPathNameW(w, n, full, NULL) >= n) die("-engine hcs: cannot make the disk's path absolute");
+    free(w);
+    return full;
+}
+
+/* ------------------------------------------------- the running VM */
+typedef struct {
+    HCS_SYSTEM sys;                 /* hcs_waiter()'s after the start */
+    HANDLE ended;                   /* manual-reset: the VM is off */
+    HANDLE wake;                    /* auto-reset: a request came */
+    volatile LONG running;          /* 1 from the start until the exit */
+    volatile LONG shutdown_asked;   /* 1: a request is wanted; 2: sent */
+    volatile LONG poweroff_asked;
+    volatile LONGLONG deadline;     /* GetTickCount64() to switch off at, 0 = none */
+    volatile LONG ctrl_c;
+    int gpu;                        /* GPU_PARTITION: given */
+    char vhd_name[260];
+    uint32_t memory_mb;
+    int cpus;
+} HcsState;
+static HcsState hs;
+
+static int hcs_ask_shutdown(void *ctx, unsigned seconds)
+{
+    (void)ctx;
+    if (!hs.running) return 0;
+    if (seconds) {
+        LONGLONG at = (LONGLONG)GetTickCount64() + (LONGLONG)seconds * 1000;
+        LONGLONG old = hs.deadline;
+        if (!old || at < old) InterlockedExchange64(&hs.deadline, at);   /* the earliest deadline asked wins */
+    }
+    InterlockedCompareExchange(&hs.shutdown_asked, 1, 0);
+    SetEvent(hs.wake);
+    return 1;
+}
+static void hcs_ask_poweroff(void *ctx)
+{
+    (void)ctx;
+    InterlockedExchange(&hs.poweroff_asked, 1);
+    SetEvent(hs.wake);
+}
+static void hcs_stat(void *ctx, char *out, size_t n)
+{
+    (void)ctx;
+    LONGLONG dl = hs.deadline;
+    long long left = dl ? (dl - (LONGLONG)GetTickCount64()) / 1000 : -1;
+    snprintf(out, n,
+             "engine: hcs (Hyper-V's Host Compute Service)\n"
+             "state: %s%s\n"
+             "disk: %s\n"
+             "memory: %u MB\ncpus: %d\n"
+             "gpu: %s\n",
+             !hs.running ? "off" : hs.shutdown_asked ? "running, shutdown asked" : "running",
+             left >= 0 && hs.running ? (left > 0 ? ", switching off soon" : ", switching off") : "",
+             hs.vhd_name, hs.memory_mb, hs.cpus, hs.gpu ? "partition (every host GPU, Mirror)" : "none");
+}
+
+/* One shutdown request through the guest's integration service. */
+static DWORD WINAPI hcs_asker(void *arg)
+{
+    (void)arg;
+    HRESULT hr = hcs_call("asking the guest to shut down", hs.sys, hcs.ShutDown, NULL);
+    if (FAILED(hr)) {
+        JsonW w;
+        jw_init(&w);
+        wchar_t *opts = hcs_doc_shutdown(&w) ? hcs_wide(jw_text(&w)) : NULL;
+        jw_free(&w);
+        if (opts) hr = hcs_call("asking the guest to shut down (integration service)", hs.sys, hcs.ShutDown, opts);
+        free(opts);
+    }
+    if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: the guest did not take the shutdown request; poweroff switches it off");
+    return 0;
+}
+
+static DWORD WINAPI hcs_waiter(void *arg)
+{
+    (void)arg;
+    int errors = 0;   /* failures in a row that are not a timeout */
+    for (;;) {
+        PWSTR doc = NULL;
+        ULONGLONG t0 = GetTickCount64();
+        HRESULT hr = hcs.WaitExit(hs.sys, 500, &doc);
+        if (hr == S_OK) {
+            hcs_print_doc("the VM ended", doc);
+            if (doc) LocalFree(doc);
+            break;
+        }
+        if (doc) LocalFree(doc);
+        if (hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || hr == HRESULT_FROM_WIN32(WAIT_TIMEOUT)) errors = 0;
+        else if (++errors >= 20) {   /* the system is gone in a way HCS does not call an exit: done (closing
+                                      * the handle ends it, ShouldTerminateOnLastHandleClosed) */
+            vlog(LOG_WARN, "-engine hcs: waiting for the VM fails (0x%08lX): taking it as off", (unsigned long)hr);
+            break;
+        }
+        if (GetTickCount64() - t0 < 100) WaitForSingleObject(hs.wake, 500);   /* an immediate answer: do not spin */
+        LONGLONG dl = hs.deadline;
+        if (hs.poweroff_asked || (dl && (LONGLONG)GetTickCount64() >= dl)) {
+            hcs_call("switching the VM off", hs.sys, hcs.Terminate, NULL);
+            InterlockedExchange(&hs.poweroff_asked, 0);
+            InterlockedExchange64(&hs.deadline, 0);
+        }
+        if (InterlockedCompareExchange(&hs.shutdown_asked, 2, 1) == 1) {
+            HANDLE t = CreateThread(NULL, 0, hcs_asker, NULL, 0, NULL);
+            if (t) CloseHandle(t);
+            else vlog(LOG_WARN, "-engine hcs: cannot start the shutdown request's thread");
+        }
+    }
+    InterlockedExchange(&hs.running, 0);
+    SetEvent(hs.ended);
+    return 0;
+}
+
+static BOOL WINAPI hcs_ctrl_c(DWORD type)
+{
+    if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT && type != CTRL_CLOSE_EVENT) return FALSE;
+    if (type == CTRL_CLOSE_EVENT || InterlockedIncrement(&hs.ctrl_c) > 1) {
+        fprintf(stderr, "vslop: switching the VM off\n");
+        hcs_ask_poweroff(NULL);
+    } else {
+        fprintf(stderr, "vslop: asking the guest to shut down (Ctrl-C again switches it off)\n");
+        hcs_ask_shutdown(NULL, 0);
+    }
+    return TRUE;
+}
+
+/* The window's close button (hcs_view_win.c). */
+static int hcs_on_close(void *ctx, HWND owner)
+{
+    (void)ctx;
+    if (hs.shutdown_asked) {
+        if (MessageBoxW(owner, L"The guest was asked to shut down and has not yet.\n\nSwitch the VM off now? Unsaved work in it is lost.",
+                        L"VirtualSlop", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
+            hcs_ask_poweroff(NULL);
+        return 0;
+    }
+    int a = MessageBoxW(owner, L"Shut the VM down?\n\nYes: ask Windows in the VM to shut down (the window closes when it is off).\n"
+                               L"No: switch the VM off now (unsaved work in it is lost).\nCancel: keep it running.",
+                        L"VirtualSlop", MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (a == IDYES) hcs_ask_shutdown(NULL, 0);
+    else if (a == IDNO) hcs_ask_poweroff(NULL);
+    return 0;   /* the window closes with the VM */
+}
+
+/* After the compute system exists: everything torn down (no die() in
+ * between: the access entry and the system are cleaned up first). */
+static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
+{
+    if (sys) {
+        hcs_call("switching the VM off", sys, hcs.Terminate, NULL);
+        hcs.Close(sys);
+    }
+    hcs.Revoke(id, vhd);
+    die("%s", msg);
+}
+
+int hcs_run(const HcsRun *r)
+{
+    if (!hcs_elevated())
+        die("-engine hcs needs vslop run as administrator (an elevated prompt, or Run as administrator):\n"
+            "the Host Compute Service takes only administrators. Running it for you as a service is a later step.");
+    hcs_load();
+    if (!r->headless && hcs_cert_usable(1) <= 0)
+        die("-engine hcs: the VM's window needs the VM worker's TLS certificate, and this computer has none.\n"
+            "Add it once (elevated): vslop -hcs-cert create   (docs/HCS_ENGINE.md says what it is; -hcs-cert remove takes it away)");
+    memset(&hs, 0, sizeof hs);
+    hs.memory_mb = r->memory_mb;
+    hs.cpus = r->cpus;
+    wchar_t *vhd = hcs_prepare_disk(r);
+    {
+        char b[1024];
+        int n = WideCharToMultiByte(CP_UTF8, 0, vhd, -1, b, sizeof b, NULL, NULL);
+        snprintf(hs.vhd_name, sizeof hs.vhd_name, "%s", n > 0 ? hcs_base(b) : "?");
+    }
+    char id[40], pipe[200], sid[192];
+    if (!hcs_new_id(id)) die("-engine hcs: no random bytes for the VM's id");
+    int view = !r->headless;
+    if (view && (!hcs_user_sid(sid, sizeof sid) || !hcs_view_pipe_name(id, pipe, sizeof pipe)))
+        die("-engine hcs: cannot read this user's SID for the window's pipe");
+    HcsVmDoc d;
+    memset(&d, 0, sizeof d);
+    char vhd8[1024];
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, vhd, -1, vhd8, sizeof vhd8, NULL, NULL) <= 0)
+        die("-engine hcs: the disk's path cannot be written as UTF-8");
+    d.vhd = vhd8;
+    d.memory_mb = r->memory_mb;
+    d.cpus = r->cpus;
+    d.width = HCS_RES_W;
+    d.height = HCS_RES_H;
+    d.view_pipe = view ? pipe : NULL;
+    d.user_sid = view ? sid : NULL;
+    JsonW w;
+    jw_init(&w);
+    char err[400];
+    if (!hcs_doc_create(&d, &w, err, sizeof err)) die("-engine hcs: %s", err);
+    wchar_t *doc = hcs_wide(jw_text(&w)), *wid = hcs_wide(id);
+    jw_free(&w);
+    if (!doc || !wid) die("-engine hcs: out of memory");
+    log_debug("hcs", "hcs: compute system %s", id);
+
+    HRESULT hr = hcs.Grant(wid, vhd);
+    if (FAILED(hr)) die("-engine hcs: cannot give the VM access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    HCS_SYSTEM sys = NULL;
+    HCS_OPERATION op = hcs.CreateOperation(NULL, NULL);
+    hr = op ? hcs_finish("creating the VM", op, hcs.Create(wid, doc, op, NULL, &sys)) : E_OUTOFMEMORY;
+    free(doc);
+    if (FAILED(hr) || !sys) {
+        snprintf(err, sizeof err, "-engine hcs: HCS refused to create the VM (0x%08lX; the line above has its reason)", (unsigned long)hr);
+        hcs_fail(sys, wid, vhd, err);
+    }
+    hs.ended = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hs.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!hs.ended || !hs.wake) hcs_fail(sys, wid, vhd, "-engine hcs: cannot create an event");
+    hr = hcs_call("starting the VM", sys, hcs.Start, NULL);
+    if (FAILED(hr)) {
+        snprintf(err, sizeof err, "-engine hcs: the VM did not start (0x%08lX; the line above has its reason)", (unsigned long)hr);
+        hcs_fail(sys, wid, vhd, err);
+    }
+    if (r->gpu == GPU_PARTITION) {
+        jw_init(&w);
+        wchar_t *m = hcs_doc_gpu(&w) ? hcs_wide(jw_text(&w)) : NULL;
+        jw_free(&w);
+        op = m ? hcs.CreateOperation(NULL, NULL) : NULL;
+        hr = op ? hcs_finish("giving the VM a GPU partition", op, hcs.Modify(sys, op, m, NULL)) : E_OUTOFMEMORY;
+        free(m);
+        if (FAILED(hr)) {
+            snprintf(err, sizeof err, "-engine hcs: -gpu partition: HCS refused the GPU partition (0x%08lX). The host GPU's driver "
+                     "must support GPU partitioning (GPU-PV, as WSL2 uses); without -gpu the VM runs with no GPU.", (unsigned long)hr);
+            hcs_fail(sys, wid, vhd, err);
+        }
+        hs.gpu = 1;
+    }
+    hs.sys = sys;
+    InterlockedExchange(&hs.running, 1);
+    hcs_ctl_ops.shutdown = hcs_ask_shutdown;
+    hcs_ctl_ops.poweroff = hcs_ask_poweroff;
+    hcs_ctl_ops.stat = hcs_stat;
+    ctl_engine_cmd = hcs_ctl_command;
+    ctl_start();   /* -control: listens now (dies on failure: the system ends with this process) */
+    HANDLE waiter = CreateThread(NULL, 0, hcs_waiter, NULL, 0, NULL);
+    if (!waiter) hcs_fail(sys, wid, vhd, "-engine hcs: cannot start the thread that waits for the VM");
+    SetConsoleCtrlHandler(hcs_ctrl_c, TRUE);
+    vlog(LOG_NOTE, "-engine hcs: the VM runs (Hyper-V, %u MB, %d CPUs%s)%s", r->memory_mb, r->cpus,
+         hs.gpu ? ", GPU partition" : "", view ? "" : "; Ctrl-C asks the guest to shut down");
+
+    int shown = 0;
+    if (view) {
+        wchar_t title[400], *name = hcs_wide(r->name && *r->name ? r->name : "VM");
+        _snwprintf(title, 399, L"VirtualSlop \x2014 %ls (engine: Hyper-V (HCS)%ls)", name ? name : L"VM",
+                   hs.gpu ? L", GPU partition" : L"");
+        title[399] = 0;
+        free(name);
+        wchar_t *wpipe = hcs_wide(pipe);
+        HcsView v;
+        memset(&v, 0, sizeof v);
+        v.pipe = wpipe;
+        v.title = title;
+        v.width = HCS_RES_W;
+        v.height = HCS_RES_H;
+        v.ended = hs.ended;
+        v.on_close = hcs_on_close;
+        shown = wpipe && hcs_view_run(&v) == 0;
+        free(wpipe);
+        if (!shown) vlog(LOG_WARN, "-engine hcs: no window: the VM runs on; Ctrl-C (or the control port's shutdown) ends it");
+    }
+    WaitForSingleObject(hs.ended, INFINITE);
+    WaitForSingleObject(waiter, 10000);
+    CloseHandle(waiter);
+    hcs.Close(sys);
+    hr = hcs.Revoke(wid, vhd);
+    if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    free(wid);
+    free(vhd);
+    vlog(LOG_NOTE, "-engine hcs: the VM is off");
+    return 0;
+}

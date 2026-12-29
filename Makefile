@@ -143,7 +143,7 @@ MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
 # the screen recorder (src/host/host_record.h): both builds; Windows adds Media Foundation's
 REC_SRCS := src/host/host_record.c src/host/rec_avi.c src/host/jpeg_enc.c
 LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c src/host/hcs_win.c src/host/hcs_view_win.c src/host/hcs_cert_win.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
 # The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
 # with rustc alone (no cargo, no crates, so no network) into one static
 # library per target, linked in place of the C modules it replaces (same C
@@ -227,7 +227,7 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid -loleaut32 -lcrypt32 -ladvapi32 -luuid
 	python3 tools/pe_swaprun.py $@   # run from swap: survives its drive being pulled (tools/pe_swaprun.py)
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 	@$(if $(MVIRGL),echo "$@: with 3D GPU (virglrenderer OpenGL from $(MINGW_VIRGL_DIR))",echo "$@: without 3D GPU (no virglrenderer in $(MINGW_VIRGL_DIR); see tools/fetch_virglrenderer.sh)")

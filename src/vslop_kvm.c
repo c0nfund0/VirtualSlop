@@ -2361,7 +2361,7 @@ static const OptDef *const kvm_tables[] = { opts_machine, opts_ctl, NULL };
 #define FEAT_SBXDBG ""
 #endif
 /* the Windows build's own options (vslop.c win_option()) */
-static const char *const kvm_other_opts[] = { "-attach", "-attach-owner", "-gditext", "-service", "-service-timeout", NULL };
+static const char *const kvm_other_opts[] = { "-attach", "-attach-owner", "-gditext", "-service", "-service-timeout", "-hcs-cert", NULL };
 static const OptPlat kvm_plat = {
     .other_opts = kvm_other_opts,
     .other_name = "vslop's Windows build",

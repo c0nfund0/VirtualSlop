@@ -56,6 +56,9 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
+#include "core/hcs_doc.h"       /* -engine hcs: the options' policy */
+#include "host/hcs_win.h"       /* -engine hcs: the run, -hcs-cert */
+#include "disk/drives.h"
 #include "host/host_record.h"  /* screenshots, recording */
 #include "host/win_resident.h"   /* the program stays in memory; crash.log */
 #include "net/net_pcap.h"        /* capture= */
@@ -5160,6 +5163,7 @@ static int win_option(int argc, char **argv, int *i, int *rc)
     if (!strcmp(a, "-gditext")) { g_gditext = 1; return 1; }
     if (*i + 1 >= argc) return 0;   /* the rest take a value */
     const char *v = argv[*i + 1];
+    if (!strcmp(a, "-hcs-cert")) { *rc = hcs_cert_command(v); return 1; }   /* docs/HCS_ENGINE.md */
     if (!strcmp(a, "-display")) {
         if (!strcmp(v, "none")) g_headless = 1; else if (!strcmp(v, "window")) g_headless = 0;
         else die("-display: window or none");
@@ -5221,7 +5225,9 @@ static const OptPlat win_plat = {
             "            -display none; stopping it presses the power button and waits\n"
             "            -service-timeout SEC, default 120, before switching the VM off)\n"
             "  -gditext  text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
-            "            old way, instead of vslop's built-in VGA font (the same on every platform)\n",
+            "            old way, instead of vslop's built-in VGA font (the same on every platform)\n"
+            "  -hcs-cert check|create|remove  the TLS certificate the -engine hcs window needs\n"
+            "            (LocalMachine\\My; create and remove need an elevated vslop)\n",
     .tail = "  Window: menus Machine, Input, Devices, View, Help; the host key (-host-key; Right Ctrl) + R reset\n"
             "  (asks), P pause, Del Ctrl+Alt+Del, V types the clipboard, F full screen, Home the menu;\n"
             "  the host key alone releases the mouse; every other key (F11, F12, Alt) is the guest's\n",
@@ -5610,6 +5616,34 @@ static void window_create(void)
     SetTimer(g_hwnd, 1, 33, NULL);
 }
 
+/* -engine hcs (docs/HCS_ENGINE.md): the VM is Hyper-V's, through the
+ * Host Compute Service; none of vslop's own machine is set up. */
+static int hcs_main(int argc, char **argv)
+{
+    char err[300], notes[600];
+    if (svc.on) die("-engine hcs: not as a service yet (-service)");
+    if (!hcs_args_check(argc, argv, err, sizeof err, notes, sizeof notes)) die("-engine hcs: %s", err);
+    if (notes[0]) vlog(LOG_NOTE, "-engine hcs: left out: %s", notes);
+    const char *disk = vm_opts.hda;
+    for (int i = 0; !disk && i < g_ndrives; i++)
+        if (!g_drives[i].cdrom) disk = g_drives[i].file;
+    if (!disk) die("-engine hcs: no hard disk (-hda or a vm.cfg disk line)");
+    ui_vm_name(win_cfg_path, disk, NULL, NULL, NULL, win_name, sizeof win_name);
+    InitializeCriticalSection(&g_lock);   /* control.c's lock */
+    HcsRun r;
+    memset(&r, 0, sizeof r);
+    r.cfg = win_cfg_path;
+    r.name = win_name;
+    r.disk = disk;
+    r.memory_mb = vm_opts.ram_given ? (uint32_t)(((uint64_t)ram_size + ram_high) >> 20) : 4096;
+    int smp = 0;   /* -smp given: its count (g_ncpu); else 2 */
+    for (int i = 1; i < argc; i++) smp |= !strcmp(argv[i], "-smp") || !strcmp(argv[i], "--smp");
+    r.cpus = smp ? g_ncpu : 2;
+    r.gpu = vm_opts.gpu;
+    r.headless = g_headless;
+    return hcs_run(&r);
+}
+
 static int vslop_main(int argc, char **argv)
 {
     dsnap_host = &host_dsnap;   /* disk snapshots' file operations (disk/disk_snap.h, host_*.c) */
@@ -5618,6 +5652,8 @@ static int vslop_main(int argc, char **argv)
         if (!strcmp(argv[i], "-config")) { win_cfg_path = argv[i + 1]; break; }
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
     if (done >= 0) return done;
+    if (vm_opts.engine == ENGINE_HCS) return hcs_main(argc, argv);
+    if (vm_opts.gpu == GPU_PARTITION) die("-gpu partition needs -engine hcs (docs/HCS_ENGINE.md)");
     boot_setup();
     whp_check();
     host_setup();

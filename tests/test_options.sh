@@ -49,7 +49,7 @@ if [ "$OPTIONS_WINE" != 0 ] && [ -f build/vslop.exe ] && command -v wine >/dev/n
     # (-k: WinDbg's, in -serial pipe:'s help)
     names $B/help-linux.txt >$B/n-linux; names $B/help-win.txt >$B/n-win
     only="$(comm -3 $B/n-linux $B/n-win | tr -d '\t' | tr '\n' ' ')"
-    expect="-attach -attach-owner -batch -expect -failon -gditext -iotrace -k -keys -screenshot -service -service-timeout -settle -timeout -trace -waitfor "
+    expect="-attach -attach-owner -batch -expect -failon -gditext -hcs-cert -iotrace -k -keys -screenshot -service -service-timeout -settle -timeout -trace -waitfor "
     [ "$only" = "$expect" ] || { echo "FAIL: options in one help only: $only (expected: $expect)"; exit 1; }
     msg="$msg; vslop.exe's too (under Wine), and both name the same shared options"
 fi
