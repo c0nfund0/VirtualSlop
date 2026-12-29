@@ -3599,6 +3599,47 @@ GDM login in the window; log in with the keyboard and mouse there.
 Ubuntu prints nothing to COM1 without console=ttyS0, so com1| stays
 quiet; the run log shows the GPU Modify's answer.
 
+### 6.2 Step 2: dxgkrnl, the libraries, nvidia-smi and CUDA
+Run 1 of step 1 worked: Ubuntu reached its desktop in the live window,
+HcsModify(Gpu) answered 0 with Mirror (adapters: RTX 3080, AMD Radeon).
+
+Ubuntu's kernel has no dxgkrnl. `tools/gpup-hcs/linux/fetch-dxgkrnl.sh OUT`
+fetches Microsoft's driver (WSL2-Linux-Kernel linux-msft-wsl-6.6.y,
+commit a07f9ea8, each file's SHA-256 pinned; GPL-2.0-only, so it stays out
+of git) and makes a DKMS source folder `dxgkrnl-6.6.123.2` from it with
+our `linux/dxgkrnl/` Makefile, dxg_compat.h and dkms.conf (GPL-2.0-or-later,
+as they are compiled into that module). What a distribution kernel needs:
+- the two VMBus channel GUIDs (WSL's hyperv.h only);
+- `eventfd_signal()` without its count (6.8);
+- `__get_task_comm()` gone (6.14): `strscpy_pad()` of `tsk->comm`;
+- `dma_fence_ops` without `fence_value_str`/`timeline_value_str` and
+  `__dma_fence_is_later(fence, f1, f2)` (7.0): #ifdefs in dxgsyncfile.c,
+  chosen by grepping the kernel's dma-fence.h in the Makefile.
+Compiled here without errors against Ubuntu's 6.8.0-163, 6.14.0-37 and
+7.0.0-56 headers (the last two only up to objtool, whose binary needs a
+newer glibc than this machine has). The module carries the VMBus and PCI
+aliases, so udev loads it when the vGPU appears; /dev/dxg is 0666.
+
+Getting it in: the HCS VM has no network, Ubuntu desktop has no compiler,
+so the prep runs once in vslop's own engine (network for apt, the shared
+folder for the files):
+1. host: `hcs-u2-stage.ps1 guest` copies the WSL and NVIDIA libraries
+   (hcs-find.ps1's folders, the --nv-store selection) to guest\wsl;
+2. Ubuntu under vslop: `sudo sh .../guest/vslop-gpup-prep.sh` installs
+   dkms, build-essential, the running kernel's headers, mesa-utils and
+   vulkan-tools, builds and installs dxgkrnl through DKMS (rebuilt for
+   later kernels), copies the libraries to /usr/lib/wsl/{lib,drivers}
+   with ld.wsl.conf, builds cudaprobe, installs vslop-gpup.service;
+3. host: `hcs-u2.cmd PATH\disk.vdi` converts again (the VDI is newer than
+   the VHD) and boots it. vslop-gpup.service (only with VMBus, so it does
+   nothing under vslop) fetches the probe's --in folder (a newer
+   vslop-gpup-test.sh there runs instead, so the tests change without a
+   new prep), runs the tests (dxgkrnl and /dev/dxg, dmesg, the libraries,
+   nvidia-smi, cudaprobe, eglinfo with GALLIUM_DRIVER=d3d12 surfaceless,
+   vulkaninfo) with the output as "hv|" lines in the run log (AF_VSOCK
+   port 50123, `linux/vslop-hv.py log`) and sends the whole log as a text
+   item (port 50124, hvshot's VSH1 protocol) to --out.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

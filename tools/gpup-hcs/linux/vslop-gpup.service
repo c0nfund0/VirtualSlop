@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# vslop GPU-P boot test (docs/GPUP_PLAN.md 6.2): only in a Hyper-V VM
+[Unit]
+Description=vslop GPU-P report to the host (HCS VMs only)
+ConditionVirtualization=microsoft
+After=local-fs.target systemd-modules-load.service systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/vslop-gpup/vslop-gpup-boot.sh
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
