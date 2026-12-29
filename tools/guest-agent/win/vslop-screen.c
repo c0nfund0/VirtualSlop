@@ -1,49 +1,63 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * vslop-screen - the guest half of the fast display path (Option C step 5c,
- * docs/GPUP_PLAN.md 5.15). A user-mode program, no driver.
+ * vslop-screen.exe - the guest tools' screen service for vslop's HCS
+ * engine (docs/HCS_ENGINE.md "The fast view"). A user-mode program, no
+ * driver of its own.
  *
- * It captures the desktop with DXGI desktop duplication (the output the
- * desktop is on: Hyper-V's synthetic video in an HCS VM), takes only the
- * changed rectangles the duplication reports, and sends them uncompressed
- * over an HvSocket to the host (gpup_hcs_fastview.exe, service port 50125,
- * fastview_proto.h). Host and guest are the same machine, so the socket's
- * bandwidth (hundreds of MB/s) carries raw pixels and no encoder adds
- * latency. The pointer shape and position go separately. The host's mouse
- * and keyboard come back on the same socket and are replayed with
- * SendInput.
- * Run 13 (GPUP_PLAN 5.19): as the service "VSlopScreen" (LocalSystem, auto
- * start) it owns the virtual monitor (Virtual Display Driver).
- * Run 16 (5.22), one way: at service start the virtual monitor goes on as
- * the only display (Hyper-V Video's output detached, the adapter stays)
- * and stays on. It goes off, Hyper-V Video attached again as primary, only
- * when the host chooses RDP by hand, when the capture is down for 5 s,
- * when the service stops (also at shutdown; a third failure runs
- * "vslop-vdd off"), so without the service the guest has only Hyper-V
- * Video, which RDP shows (boot, logon screen while the service is slow).
- * It starts its capture process (-agent) in the active console session
- * with its own SYSTEM token, so the capture follows the input desktop:
- * the logon screen, lock screen and UAC prompts (Winlogon desktop) are
- * captured and take input like the user's desktop. Pixels go as 24-bit
- * BGR (FV_FRAME24) from a sender thread, so packing the next frame
- * overlaps sending the last. When the foreground program clips the
- * pointer, or hides it while covering the screen (a game), it tells the
- * host (FV_PTRMODE), which then sends relative moves.
- * When duplication is not available it falls back to GDI (BitBlt, changed
- * 64x64 tiles, the cursor drawn into the picture).
+ * As the service "VSlopScreen" (LocalSystem, auto start; -install) it
+ *  - owns the virtual monitor (the Virtual Display Driver, controlled
+ *    through vslop-vdd.exe next to it): on at service start as the only
+ *    display, rendered on the GPU partition's adapter, and kept on through
+ *    lock, UAC, logoff and logon. It goes off, Hyper-V Video attached again
+ *    as primary, when the host chooses the boot view (RDP) by hand, when no
+ *    capture has worked for a while (20 s after turning on, 8 s later),
+ *    and when the service stops (also at shutdown; a third crash runs
+ *    "vslop-vdd off"). Without the service the guest has only Hyper-V
+ *    Video, which the host's RDP view shows (boot, a slow service start);
+ *  - starts one capture process (-agent) in the active console session
+ *    with its own SYSTEM token moved to that session, so the capture
+ *    follows the input desktop: the logon screen, lock screen and UAC
+ *    prompts (the Winlogon desktop) are captured and take input like the
+ *    user's desktop;
+ *  - sends Ctrl+Alt+Del (SendSAS) and locks the session for the host;
+ *  - applies what the host staged in %ProgramData%\VirtualSlop\staged at
+ *    its start, before the virtual monitor goes on (staged_apply()): its
+ *    own updated programs and the host's display driver files;
+ *  - does nothing when the guest is not in an HCS VM (no Hyper-V Video):
+ *    installing the guest tools under vslop's own engine is harmless.
  *
- * usage: vslop-screen [-seconds N] [-gdi] [-bgra] [-log FILE] [-agent]
- *        vslop-screen -install | -uninstall    (elevated; the service)
- *   -bgra      32-bit pixels as before run 13 (FV_FRAME)
- *   default log: vslop-screen.log next to the exe (a line per second)
+ * The capture process captures the primary output with DXGI desktop
+ * duplication, takes only the changed rectangles the duplication reports,
+ * and sends them uncompressed over an HvSocket to the host's window
+ * (service port 50125, src/core/fastview_proto.h). Host and guest are the
+ * same machine, so the socket carries raw pixels (24-bit BGR, FV_FRAME24,
+ * from a sender thread that sends one frame while the next is packed) and
+ * no encoder adds latency. The pointer shape and position go separately;
+ * the host's mouse and keyboard come back on the same socket and are
+ * replayed with SendInput on one thread, in order. When the foreground
+ * program clips the pointer, or hides it while covering the screen (a
+ * game), it tells the host (FV_PTRMODE), which then sends relative moves.
+ * Duplication that is lost again and again right after it was made (seen
+ * for tens of seconds after a display change) and the Winlogon desktop,
+ * where the virtual monitor's duplication gives no frame, are covered by
+ * GDI capture (BitBlt, changed 64x64 tiles, the cursor sent as a shape).
+ *
+ * The host is trusted here (it runs the VM); still every message from it
+ * is length-checked before use. Logs: vslop-service.log, vslop-screen.log
+ * and vslop-display-calls.log (vslop-vdd's layout calls) next to the exe,
+ * each kept under 2 MB.
+ *
+ * usage: vslop-screen -install | -uninstall    (elevated; the service)
+ *        vslop-screen [-seconds N] [-gdi] [-bgra] [-log FILE]
+ *                                     (a capture in this session, for tests)
+ *   -gdi       GDI capture only;  -bgra  32-bit pixels (FV_FRAME)
  *   VSLOP_FV_TCP=PORT: TCP to 127.0.0.1:PORT instead of the HvSocket
  *   (tests under Wine)
  * It reconnects every 2 s while the host is not listening, and runs until
  * -seconds pass or the session ends.
  *
- * Build: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -municode -mwindows -s \
- *            -o vslop-screen.exe vslop-screen.c -ld3d11 -ldxgi -luuid \
- *            -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv
+ * Built by the Makefile (`make windows`: build/vslop-screen.exe) and put on
+ * the guest tools disc (windows\screen) by tools/make_guest_tools.py.
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
@@ -69,7 +83,10 @@
 #include <string.h>
 #include <wchar.h>
 
-#include "../fastview_proto.h"
+#include <sddl.h>
+#include <aclapi.h>
+
+#include "core/fastview_proto.h"
 
 #define AF_HYPERV_ 34
 #define HV_PROTOCOL_RAW_ 1
@@ -88,18 +105,18 @@ static volatile LONG g_dead; /* the connection broke */
 static int g_out_x, g_out_y, g_w, g_h; /* the captured output, desktop coords */
 static wchar_t g_out_name[32]; /* its GDI name (\\.\DISPLAYn) */
 static unsigned g_out_hz; /* its refresh rate */
-/* run 14: shared between the service and its capture process */
+/* shared between the service and its capture process */
 struct vs_state {
     volatile LONG want_rdp;            /* the host chose RDP by hand (FV_VIEW) */
     volatile LONG agent_pid;
     volatile LONGLONG last_stream_ms;  /* GetTickCount64 of the agent's last second with the host */
     volatile LONG exit_why;            /* the agent's last exit: 3 desktop changed */
-    volatile LONGLONG cap_ms;          /* run 15: last time the capture worked on the input desktop */
-    volatile LONG want_desk;           /* run 16: the agent's restart goes to 1 Winlogon, 0 Default */
-    volatile LONG in_desk;             /* run 17: input on 1 Winlogon, 0 another desktop, -1 unknown */
-    volatile LONG want_sas;            /* run 18: the host asked for Ctrl+Alt+Del (the service sends it) */
-    volatile LONG want_lock;           /* run 18: lock the session (the service, when the agent could not) */
-    volatile LONG hand_fast;           /* run 19: the host chose the fast view by hand after RDP: no fallback */
+    volatile LONGLONG cap_ms;          /* last time the capture worked on the input desktop */
+    volatile LONG want_desk;           /* the agent's restart goes to 1 Winlogon, 0 Default */
+    volatile LONG in_desk;             /* input on 1 Winlogon, 0 another desktop, -1 unknown */
+    volatile LONG want_sas;            /* the host asked for Ctrl+Alt+Del (the service sends it) */
+    volatile LONG want_lock;           /* lock the session (the service, when the agent could not) */
+    volatile LONG hand_fast;           /* the host chose the fast view by hand after RDP: no fallback */
 };
 static struct vs_state *g_state;
 static int g_agent; /* started by the service (-agent) */
@@ -212,7 +229,7 @@ static int recv_all(void *p, int n)
     return 1;
 }
 
-/* ---- the input desktop (run 13: Winlogon for logon, lock, UAC) ---- */
+/* ---- the input desktop (Winlogon for logon, lock, UAC) ---- */
 static __thread HDESK t_desk; /* the desktop this thread was moved to */
 
 /* 1 if input goes to another desktop than this thread's */
@@ -229,7 +246,7 @@ static int desktop_differs(void)
     return wcscmp(a, b) != 0;
 }
 
-/* run 16: 1 if input goes to the Winlogon desktop, 0 to another, -1 unknown */
+/* 1 if input goes to the Winlogon desktop, 0 to another, -1 unknown */
 static int input_is_winlogon(void)
 {
     HDESK in = OpenInputDesktop(0, FALSE, GENERIC_ALL);
@@ -275,7 +292,7 @@ static int sync_desktop(void)
 /* ---- input from the host ---- */
 /* absolute (FV_MOUSE, guest desktop pixels) or relative (FV_MOUSEREL,
  * mickeys); buttons and wheel in the same SendInput, after the move */
-/* run 21: input from the host, counted for the duplication-loss log */
+/* input from the host, counted for the duplication-loss log */
 static volatile LONG g_n_mouse, g_n_key;
 static void do_mouse(const struct fv_mouse *m, int rel)
 {
@@ -338,7 +355,7 @@ static void do_key(const struct fv_key *k)
     SendInput(1, &in, sizeof in);
 }
 
-/* run 18: text typed as Unicode key strokes (the host's clipboard) */
+/* text typed as Unicode key strokes (the host's clipboard) */
 static void do_text(const unsigned char *p, uint32_t n)
 {
     INPUT in[2 * 128];
@@ -365,7 +382,7 @@ static void do_text(const unsigned char *p, uint32_t n)
         SendInput((UINT)k, in, sizeof in[0]);
 }
 
-/* run 18: Ctrl+Alt+Del (the service, SendSAS), lock, the Windows key */
+/* Ctrl+Alt+Del (the service, SendSAS), lock, the Windows key */
 static void do_action(uint32_t what)
 {
     if (what == 1) {
@@ -453,7 +470,7 @@ static struct {
     uint64_t pack_t, wait_t, send_t, sends; /* QPC ticks */
 } st;
 
-/* run 13: two payload buffers; the sender thread sends one while the next
+/* two payload buffers; the sender thread sends one while the next
  * frame is packed into the other */
 static int g_bpp = 3;
 static struct {
@@ -628,10 +645,10 @@ static void dda_close(void)
     d.dev = NULL;
 }
 
-/* run 16: a frame came since the last dda_open (only then "capture up") */
+/* a frame came since the last dda_open (only then "capture up") */
 static int g_dda_got;
-static ULONGLONG g_dda_open_ms; /* run 19: when the duplication was made */
-static LONG g_dda_open_mouse, g_dda_open_key; /* run 21: input counts then */
+static ULONGLONG g_dda_open_ms; /* when the duplication was made */
+static LONG g_dda_open_mouse, g_dda_open_key; /* input counts then */
 
 /* The output holding the desktop's origin (the primary), on its own adapter. */
 static int dda_open(void)
@@ -804,9 +821,9 @@ static struct {
     int w, h;
 } gd;
 
-static int g_gdi_lit; /* run 17: a GDI picture was not all black */
+static int g_gdi_lit; /* a GDI picture was not all black */
 
-/* run 18: the current cursor drawn on black and on white into 32-bit
+/* the current cursor drawn on black and on white into 32-bit
  * pictures; alpha from the difference (monochrome and XOR cursors too);
  * sent as a colour shape (FV_SHAPE type 2) when it changes */
 static void gdi_cursor(void)
@@ -918,13 +935,13 @@ static int gdi_round(uint32_t *seq)
     HDC sc = GetDC(NULL);
     BitBlt(gd.mem, 0, 0, w, h, sc, 0, 0, SRCCOPY | CAPTUREBLT);
     ReleaseDC(NULL, sc);
-    if (!g_gdi_lit) /* run 17: not all black? (every 997th pixel) */
+    if (!g_gdi_lit) /* not all black? (every 997th pixel) */
         for (size_t k = 0; k < (size_t)w * (size_t)h; k += 997)
             if (((const uint32_t *)gd.bits)[k] & 0xffffffu) {
                 g_gdi_lit = 1;
                 break;
             }
-    gdi_cursor(); /* run 18: the pointer as a shape for the host's cursor, not in the picture */
+    gdi_cursor(); /* the pointer as a shape for the host's cursor, not in the picture */
     GdiFlush();
     /* changed 64x64 tiles, merged along each tile row */
     static RECT r[4096];
@@ -959,7 +976,7 @@ static int gdi_round(uint32_t *seq)
     return ok ? 1 : -1;
 }
 
-/* run 13: relative mouse wanted? The foreground program clipped the
+/* relative mouse wanted? The foreground program clipped the
  * pointer, or hid it while covering the whole output (typing hides the
  * pointer in ordinary windows too: not that). Stable for 300 ms. */
 static uint32_t g_ptr_sent = 0xffffffffu;
@@ -981,8 +998,8 @@ static void ptrmode_tick(void)
     memset(&ci, 0, sizeof ci);
     ci.cbSize = sizeof ci;
     HWND fg = GetForegroundWindow();
-    /* run 18: a pointer Windows suppresses (no mouse input from a real
-     * device yet: injected moves do not count) is not a game hiding it,
+    /* a pointer Windows suppresses (no mouse input from a real device
+     * yet: injected moves do not count) is not a game hiding it,
      * and on Winlogon (logon, lock, UAC) nothing captures the mouse */
     if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING) && !(ci.flags & 0x2 /* CURSOR_SUPPRESSED */) &&
         input_is_winlogon() != 1 && fg && GetWindowRect(fg, &wr) &&
@@ -1003,7 +1020,7 @@ static void ptrmode_tick(void)
     }
 }
 
-/* run 15: capture state to the host: up = producing from the input desktop */
+/* capture state to the host: up = producing from the input desktop */
 static int g_cap_sent = -1;
 static void send_capture(int up)
 {
@@ -1049,7 +1066,7 @@ static void stats_tick(uint64_t *last, int capture)
     *last = now;
 }
 
-/* ---- run 13: the service ---- */
+/* ---- the service ---- */
 #define SVC_NAME L"VSlopScreen"
 static wchar_t g_dir[MAX_PATH];  /* this exe's folder, with the backslash */
 static wchar_t g_self[MAX_PATH]; /* this exe */
@@ -1139,8 +1156,8 @@ static DWORD vdd_in_session(DWORD sid, const wchar_t *args, DWORD wait_ms)
     cmd[MAX_PATH * 2 - 1] = 0;
     HANDLE h = NULL;
     if (sid != 0xffffffffu && sid != 0) {
-        /* run 17: on the desktop that has the input (display changes from
-         * another desktop are refused: SetDisplayConfig error 5 in run 16) */
+        /* on the desktop that has the input (Windows refuses display
+         * changes from another desktop: SetDisplayConfig error 5) */
         g_launch_desk = g_state && g_state->in_desk == 1 ? L"winsta0\\winlogon" : L"winsta0\\default";
         g_launch_to_log = 1;
         h = launch_in_session(sid, cmd, 0);
@@ -1211,15 +1228,22 @@ static HANDLE launch_in_session(DWORD sid, const wchar_t *cmdline, int user)
 }
 
 
-/* the logs to the host (hvshot text), without waiting */
+/* The logs to the host, without waiting: only where the research test
+ * helper hvshot.exe (tools/gpup-hcs/win/hvshot.c) was put next to this
+ * program; the guest tools have none, and the logs stay here. */
 static void send_logs(void)
 {
     if (g_log)
         fflush(g_log);
+    wchar_t hv[MAX_PATH + 32];
+    _snwprintf(hv, MAX_PATH + 31, L"%lshvshot.exe", g_dir);
+    hv[MAX_PATH + 31] = 0;
+    if (GetFileAttributesW(hv) == INVALID_FILE_ATTRIBUTES)
+        return;
     const wchar_t *files[3] = {L"vslop-service.log", L"vslop-screen.log", L"vslop-display-calls.log"};
     for (int i = 0; i < 3; i++) {
         wchar_t cmd[MAX_PATH * 3];
-        _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%lshvshot.exe\" text \"%ls%ls\"", g_dir, g_dir, files[i]);
+        _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" text \"%ls%ls\"", hv, g_dir, files[i]);
         cmd[MAX_PATH * 3 - 1] = 0;
         STARTUPINFOW si;
         memset(&si, 0, sizeof si);
@@ -1258,19 +1282,41 @@ static LONG WINAPI svc_crash(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-/* ---- run 17: updates at service start, never during a live session ----
- * New vslop-screen.exe / vslop-vdd.exe come from the host's files
- * (hvshot fetch, as the logon script does) or from staged\ (the logon
- * script puts them there). Applied before the virtual monitor goes on:
- * vslop-vdd.exe is replaced; this running exe is renamed to .old, the new
- * one copied in, and "-restart-service" (the new exe) starts the service
- * again after this one has stopped. */
+/* ---- what the host staged, applied at service start ----
+ * %ProgramData%\VirtualSlop\staged (docs/HCS_ENGINE.md "The staged
+ * folder"), filled by the host over the guest channel while the VM runs
+ * and applied here at the next service start, before the virtual monitor
+ * goes on (never during a live session: replacing the capture's programs
+ * then freezes the picture):
+ *   screen\vslop-screen.exe, screen\vslop-vdd.exe
+ *       this service's programs: vslop-vdd.exe is replaced; this running
+ *       exe is renamed to .old, the new one copied in, and the new exe
+ *       ("-restart-service") starts the service again once this one stopped
+ *   HostDriverStore\FileRepository\<package>\...
+ *       the host's display driver package (GPU partition) ->
+ *       %SystemRoot%\System32\HostDriverStore\FileRepository\<package>
+ *   System32\<file>, SysWOW64\<file>
+ *       the files that package puts straight into the host's System32 and
+ *       SysWOW64 (NVIDIA: nvapi64.dll and the like) -> the guest's
+ * Files land in System32 and run as SYSTEM, so the folder is trusted only
+ * as far as it is checked here: it is made, or its DACL put back, as
+ * SYSTEM and Administrators only (protected) at every start; a file is
+ * taken only when SYSTEM or the Administrators group owns it; links and
+ * other reparse points, names outside [A-Za-z0-9 ._+()-], more than
+ * STAGE_MAX_FILES files and more than STAGE_MAX_DEPTH folder levels are
+ * refused. Every item is deleted once applied or refused. A file in use
+ * is replaced at the next restart (MoveFileEx DELAY_UNTIL_REBOOT). */
+#define STAGE_MAX_FILES 8192
+#define STAGE_MAX_DEPTH 8
+#define STAGE_PATH 1024 /* wide characters; longer paths are refused */
+#define STAGE_SDDL L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
 static int same_file(const wchar_t *a, const wchar_t *b)
 {
     FILE *fa = _wfopen(a, L"rb"), *fb = _wfopen(b, L"rb");
     int same = fa && fb;
     while (same) {
-        char x[65536], y[65536];
+        static char x[65536], y[65536]; /* the service thread only */
         size_t na = fread(x, 1, sizeof x, fa), nb = fread(y, 1, sizeof y, fb);
         if (na != nb || memcmp(x, y, na))
             same = 0;
@@ -1284,57 +1330,250 @@ static int same_file(const wchar_t *a, const wchar_t *b)
     return same;
 }
 
-/* 1: this exe was replaced (the caller stops, the new one restarts it) */
-static int svc_update(void)
+static int stage_name_ok(const wchar_t *n)
 {
-    wchar_t hv[MAX_PATH + 32], in[MAX_PATH + 32], cmd[MAX_PATH * 3];
-    _snwprintf(hv, MAX_PATH + 31, L"%lshvshot.exe", g_dir);
-    _snwprintf(in, MAX_PATH + 31, L"%lssvc-in", g_dir);
-    if (GetFileAttributesW(hv) != INVALID_FILE_ATTRIBUTES) {
-        CreateDirectoryW(in, NULL);
-        _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" fetch \"%ls\"", hv, in);
-        cmd[MAX_PATH * 3 - 1] = 0;
-        STARTUPINFOW si = {.cb = sizeof si};
-        PROCESS_INFORMATION pi;
-        ULONGLONG t0 = GetTickCount64();
-        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_dir, &si, &pi)) {
-            if (WaitForSingleObject(pi.hProcess, 15000) == WAIT_TIMEOUT)
-                TerminateProcess(pi.hProcess, 1);
-            DWORD code = 1;
-            GetExitCodeProcess(pi.hProcess, &code);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            logf_("service: update check (hvshot fetch): exit code %lu (%llu ms)\n", (unsigned long)code,
-                  GetTickCount64() - t0);
+    size_t l = wcslen(n);
+    if (!l || l > 120 || !wcscmp(n, L".") || !wcscmp(n, L"..") || n[l - 1] == L'.' || n[l - 1] == L' ')
+        return 0;
+    for (const wchar_t *c = n; *c; c++)
+        if (!((*c >= L'a' && *c <= L'z') || (*c >= L'A' && *c <= L'Z') || (*c >= L'0' && *c <= L'9') ||
+              wcschr(L" ._+()-", *c)))
+            return 0;
+    return 1;
+}
+
+/* SYSTEM or the Administrators group owns it */
+static int stage_owner_ok(const wchar_t *path)
+{
+    PSID owner = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd) !=
+        ERROR_SUCCESS)
+        return 0;
+    int ok = owner && (IsWellKnownSid(owner, WinLocalSystemSid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
+    LocalFree(sd);
+    return ok;
+}
+
+static int stage_join(wchar_t *out, const wchar_t *a, const wchar_t *b)
+{
+    int n = _snwprintf(out, STAGE_PATH, L"%ls\\%ls", a, b);
+    return n > 0 && n < STAGE_PATH;
+}
+
+/* the staged folder, made or its DACL put back; 0 when that fails */
+static int stage_dir(wchar_t *out)
+{
+    wchar_t pd[MAX_PATH];
+    DWORD n = ExpandEnvironmentStringsW(L"%ProgramData%", pd, MAX_PATH);
+    if (!n || n > MAX_PATH || pd[0] == L'%')
+        return 0;
+    wchar_t vs[STAGE_PATH];
+    if (!stage_join(vs, pd, L"VirtualSlop") || !stage_join(out, vs, L"staged"))
+        return 0;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(STAGE_SDDL, SDDL_REVISION_1, &sd, NULL))
+        return 0;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, sd, FALSE};
+    CreateDirectoryW(vs, &sa);
+    CreateDirectoryW(out, &sa);
+    BOOL present = FALSE, dflt = FALSE;
+    PACL dacl = NULL;
+    int ok = GetSecurityDescriptorDacl(sd, &present, &dacl, &dflt) && present;
+    DWORD a = GetFileAttributesW(out);
+    ok = ok && a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT);
+    /* SYSTEM as the owner, the protected DACL: whatever another account
+     * put there before cannot pass stage_owner_ok() */
+    PSID sys = NULL;
+    SID_IDENTIFIER_AUTHORITY nt = {SECURITY_NT_AUTHORITY};
+    if (ok && AllocateAndInitializeSid(&nt, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &sys)) {
+        ok = SetNamedSecurityInfoW(out, SE_FILE_OBJECT,
+                                   OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+                                       PROTECTED_DACL_SECURITY_INFORMATION,
+                                   sys, NULL, dacl, NULL) == ERROR_SUCCESS;
+        FreeSid(sys);
+    } else {
+        ok = 0;
+    }
+    LocalFree(sd);
+    return ok;
+}
+
+/* deletes PATH and everything under it; links are deleted, not followed */
+static void stage_remove(const wchar_t *path, int depth)
+{
+    DWORD a = GetFileAttributesW(path);
+    if (a == INVALID_FILE_ATTRIBUTES)
+        return;
+    SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL | (a & FILE_ATTRIBUTE_DIRECTORY));
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        DeleteFileW(path);
+        return;
+    }
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT) && depth < STAGE_MAX_DEPTH + 2) {
+        wchar_t pat[STAGE_PATH], sub[STAGE_PATH];
+        WIN32_FIND_DATAW fd;
+        if (stage_join(pat, path, L"*")) {
+            HANDLE f = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
+            if (f != INVALID_HANDLE_VALUE) {
+                do {
+                    if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..") && stage_join(sub, path, fd.cFileName))
+                        stage_remove(sub, depth + 1);
+                } while (FindNextFileW(f, &fd));
+                FindClose(f);
+            }
         }
     }
-    int self = 0;
+    RemoveDirectoryW(path);
+}
+
+/* one checked file to DST; in use: at the next restart */
+static int stage_copy_file(const wchar_t *src, const wchar_t *dst)
+{
+    if (!stage_owner_ok(src)) {
+        logf_("service: staged: %ls refused (not owned by SYSTEM or Administrators)\n", src);
+        return 0;
+    }
+    if (CopyFileW(src, dst, FALSE))
+        return 1;
+    DWORD e = GetLastError();
+    wchar_t tmp[STAGE_PATH];
+    if ((e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED || e == ERROR_USER_MAPPED_FILE) &&
+        _snwprintf(tmp, STAGE_PATH, L"%ls.vslop-new", dst) > 0 && wcslen(tmp) < STAGE_PATH - 1 &&
+        CopyFileW(src, tmp, FALSE) &&
+        MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT)) {
+        logf_("service: staged: %ls is in use: replaced at the next restart\n", dst);
+        return 1;
+    }
+    logf_("service: staged: %ls -> %ls failed (%lu)\n", src, dst, (unsigned long)e);
+    return 0;
+}
+
+/* SRC's files (and with tree, its folders) into DST; *count bounds them */
+static int stage_copy_dir(const wchar_t *src, const wchar_t *dst, int tree, int depth, int *count)
+{
+    wchar_t pat[STAGE_PATH], s[STAGE_PATH], d[STAGE_PATH];
+    WIN32_FIND_DATAW fd;
+    int done = 0;
+    if (depth > STAGE_MAX_DEPTH || !stage_join(pat, src, L"*"))
+        return 0;
+    if (!CreateDirectoryW(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        logf_("service: staged: cannot make %ls (%lu)\n", dst, (unsigned long)GetLastError());
+        return 0;
+    }
+    HANDLE f = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+            continue;
+        if (++*count > STAGE_MAX_FILES) {
+            logf_("service: staged: more than %d items: the rest refused\n", STAGE_MAX_FILES);
+            break;
+        }
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !stage_name_ok(fd.cFileName) ||
+            !stage_join(s, src, fd.cFileName) || !stage_join(d, dst, fd.cFileName)) {
+            logf_("service: staged: %ls\\%ls refused (a link, an odd name or too long a path)\n", src, fd.cFileName);
+            continue;
+        }
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (tree)
+                done += stage_copy_dir(s, d, 1, depth + 1, count);
+            else
+                logf_("service: staged: %ls refused (only files belong here)\n", s);
+        } else {
+            done += stage_copy_file(s, d);
+        }
+    } while (FindNextFileW(f, &fd));
+    FindClose(f);
+    return done;
+}
+
+/* 1: this exe was replaced (the caller stops, the new one restarts it) */
+static int staged_apply(void)
+{
+    wchar_t top[STAGE_PATH], p[STAGE_PATH], sysroot[MAX_PATH], dst[STAGE_PATH];
+    if (!stage_dir(top)) {
+        logf_("service: staged: the folder could not be made or secured (%lu): nothing applied\n",
+              (unsigned long)GetLastError());
+        return 0;
+    }
+    UINT sl = GetSystemWindowsDirectoryW(sysroot, MAX_PATH);
+    if (!sl || sl >= MAX_PATH)
+        return 0;
+    int count = 0, self = 0;
+    /* the display driver package(s) and their System32/SysWOW64 files */
+    if (stage_join(p, top, L"HostDriverStore\\FileRepository") && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) {
+        wchar_t hds[STAGE_PATH];
+        if (_snwprintf(hds, STAGE_PATH, L"%ls\\System32\\HostDriverStore", sysroot) > 0 &&
+            (CreateDirectoryW(hds, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) &&
+            stage_join(dst, hds, L"FileRepository")) {
+            int n = stage_copy_dir(p, dst, 1, 0, &count);
+            logf_("service: staged: %d driver package file(s) applied to %ls (the guest needs a restart "
+                  "for a new driver)\n", n, dst);
+        }
+    }
+    const wchar_t *flat[2] = {L"System32", L"SysWOW64"};
+    for (int i = 0; i < 2; i++)
+        if (stage_join(p, top, flat[i]) && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES &&
+            stage_join(dst, sysroot, flat[i])) {
+            int n = stage_copy_dir(p, dst, 0, 0, &count);
+            logf_("service: staged: %d file(s) applied to %ls\n", n, dst);
+        }
+    /* this service's own programs */
     const wchar_t *names[2] = {L"vslop-vdd.exe", L"vslop-screen.exe"};
     for (int i = 0; i < 2; i++) {
-        wchar_t cur[MAX_PATH + 32], nw[MAX_PATH + 48], st[MAX_PATH + 48];
+        wchar_t cur[MAX_PATH + 32], src[STAGE_PATH], sub[STAGE_PATH];
         _snwprintf(cur, MAX_PATH + 31, L"%ls%ls", g_dir, names[i]);
-        _snwprintf(nw, MAX_PATH + 47, L"%lssvc-in\\%ls", g_dir, names[i]);
-        _snwprintf(st, MAX_PATH + 47, L"%lsstaged\\%ls", g_dir, names[i]);
-        const wchar_t *src = GetFileAttributesW(nw) != INVALID_FILE_ATTRIBUTES ? nw
-                             : GetFileAttributesW(st) != INVALID_FILE_ATTRIBUTES ? st : NULL;
-        if (src && !same_file(src, cur)) {
-            BOOL ok;
-            if (i == 1) { /* this running exe: renamed out of the way first */
-                wchar_t old[MAX_PATH + 40];
-                _snwprintf(old, MAX_PATH + 39, L"%ls.old", cur);
-                ok = MoveFileExW(cur, old, MOVEFILE_REPLACE_EXISTING) && CopyFileW(src, cur, FALSE);
-                if (!ok)
-                    MoveFileExW(old, cur, 0);
-                self = ok;
-            } else {
-                ok = CopyFileW(src, cur, FALSE);
-            }
-            logf_("service: update: %ls from %ls: %s (%lu)\n", names[i], src == nw ? L"the host" : L"staged",
-                  ok ? "replaced" : "FAILED", ok ? 0ul : (unsigned long)GetLastError());
+        cur[MAX_PATH + 31] = 0;
+        if (!stage_join(sub, top, L"screen") || !stage_join(src, sub, names[i]))
+            continue;
+        DWORD a = GetFileAttributesW(src);
+        if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+            !stage_owner_ok(src)) {
+            if (a != INVALID_FILE_ATTRIBUTES)
+                logf_("service: staged: %ls refused (a folder, a link, or not owned by SYSTEM or Administrators)\n",
+                      src);
+            continue;
         }
-        DeleteFileW(st);
+        if (same_file(src, cur))
+            continue;
+        BOOL ok;
+        if (i == 1) { /* this running exe: renamed out of the way first */
+            wchar_t old[MAX_PATH + 40];
+            _snwprintf(old, MAX_PATH + 39, L"%ls.old", cur);
+            old[MAX_PATH + 39] = 0;
+            ok = MoveFileExW(cur, old, MOVEFILE_REPLACE_EXISTING) && CopyFileW(src, cur, FALSE);
+            if (!ok)
+                MoveFileExW(old, cur, 0);
+            self = ok;
+        } else {
+            ok = CopyFileW(src, cur, FALSE);
+        }
+        logf_("service: staged: %ls: %s (%lu)\n", names[i], ok ? "replaced" : "FAILED",
+              ok ? 0ul : (unsigned long)GetLastError());
     }
+    /* everything staged is used up: applied or refused */
+    const wchar_t *items[4] = {L"HostDriverStore", L"System32", L"SysWOW64", L"screen"};
+    for (int i = 0; i < 4; i++)
+        if (stage_join(p, top, items[i]))
+            stage_remove(p, 0);
     return self;
+}
+
+/* an HCS VM: Hyper-V's synthetic video is there (attached or not) */
+static int in_hcs_vm(void)
+{
+    DISPLAY_DEVICEW dv;
+    for (DWORD i = 0; i < 16; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        if (wcsstr(dv.DeviceString, L"Hyper-V Video"))
+            return 1;
+    }
+    return 0;
 }
 
 /* -restart-service: (the new exe) start the service once the old one stopped */
@@ -1353,7 +1592,7 @@ static int svc_restart(void)
     return ok ? 0 : 1;
 }
 
-/* run 18: Ctrl+Alt+Del from the service (sas.dll SendSAS; a LocalSystem
+/* Ctrl+Alt+Del from the service (sas.dll SendSAS; a LocalSystem
  * service may, with SoftwareSASGeneration allowing services) */
 static void send_sas(void)
 {
@@ -1396,9 +1635,20 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         g_state->want_desk = -1;
         g_state->in_desk = -1;
     }
-    int wl_bad = 0; /* run 17: the capture failed on Winlogon with the virtual monitor */
-    {   /* run 18: no cursor suppression (it hides the pointer until a real
-         * mouse moves; the guest only gets injected moves) */
+    if (!in_hcs_vm()) {
+        /* vslop's own engine (or any machine without Hyper-V Video): no
+         * fast view; the virtual monitor's device stays off */
+        logf_("service: not an HCS VM (no Hyper-V Video): idle\n");
+        run_vdd(L"disable", 20000);
+        svc_status(SERVICE_RUNNING, 0);
+        WaitForSingleObject(g_stop_ev, INFINITE);
+        logf_("service: stopped\n");
+        svc_status(SERVICE_STOPPED, 0);
+        return;
+    }
+    int wl_bad = 0; /* the capture failed on Winlogon with the virtual monitor */
+    {   /* no cursor suppression (it hides the pointer until a real mouse
+         * moves; the guest only gets injected moves) */
         HKEY k;
         if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", 0,
                              NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
@@ -1407,7 +1657,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
             RegCloseKey(k);
         }
     }
-    if (svc_update()) {
+    if (staged_apply()) {
         wchar_t cmd[MAX_PATH * 2];
         _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%ls\" -restart-service", g_self);
         cmd[MAX_PATH * 2 - 1] = 0;
@@ -1424,7 +1674,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         logf_("service: could not start the restart helper (%lu): going on with the old exe\n",
               (unsigned long)GetLastError());
     }
-    /* run 16: the virtual monitor on at once, the only display, and kept */
+    /* the virtual monitor on at once, the only display, and kept */
     svc_status(SERVICE_RUNNING, 0);
     int vdd_on = 0, said_hand = 0;
     ULONGLONG vdd_since = 0, next_on = 0;
@@ -1456,12 +1706,12 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                   (unsigned long)code);
             LONG wd = g_state ? g_state->want_desk : -1;
             if ((code == 3 || code == 4 || code == 5) && wd >= 0) {
-                /* run 16: the agent named the input desktop: start it there */
+                /* the agent named the input desktop: start it there */
                 use_winlogon = wd ? 1 : 0;
                 g_state->want_desk = -1;
                 next_launch = GetTickCount64() + (code == 5 ? 500 : 0);
             } else if (code == 0x40010004u) {
-                /* run 18: ended by the system (logoff ends the session's
+                /* ended by the system (logoff ends the session's
                  * processes): not again at once into the same session */
                 next_launch = GetTickCount64() + 1500;
             } else if (code == 0xC0000142u) {
@@ -1489,7 +1739,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                       use_winlogon ? L"winsta0\\winlogon" : L"winsta0\\default");
             changed = 1;
         }
-        /* the virtual monitor (run 16, one way): on at service start and
+        /* the virtual monitor (one way): on at service start and
          * kept on through lock, UAC, logoff and logon (the capture follows
          * the input desktop, gaps are short). Off, Hyper-V Video attached as
          * primary, when the host chooses RDP by hand or the capture has been
@@ -1501,24 +1751,25 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         int up = cap && now - (ULONGLONG)cap < 1000;
         int want_rdp = g_state && g_state->want_rdp;
         ULONGLONG last = cap && (ULONGLONG)cap > vdd_since ? (ULONGLONG)cap : vdd_since;
-        /* run 19: 20 s right after turning on (run 18: a stable duplication
-         * took 11-12 s, the 10 s fallback cut it off and looped), 8 s later */
+        /* 20 s right after turning on (a stable duplication can take
+         * 11-12 s after the monitor comes on; a shorter limit cuts it off
+         * and loops), 8 s later */
         ULONGLONG limit = last == vdd_since ? 20000 : 8000;
         int hand_fast = g_state && g_state->hand_fast;
         int on_wl = g_state && g_state->in_desk == 1;
         if (vdd_on && wl_bad && on_wl) {
-            /* run 17: where the capture failed before (Winlogon with the
-             * virtual monitor): Hyper-V Video there at once */
+            /* where the capture failed before (Winlogon with the virtual
+             * monitor): Hyper-V Video there at once */
             logf_("service: Winlogon desktop: virtual monitor off (no capture there before)\n");
-            vdd_in_session(sid, L"rdp", 20000); /* run 20: device kept running */
+            vdd_in_session(sid, L"rdp", 20000); /* the device kept running */
             vdd_on = 0;
             changed = 1;
         } else if (!vdd_on && !want_rdp && now >= next_on && (vdd_since == 0 || up) && !(wl_bad && on_wl)) {
             logf_("service: %s: virtual monitor on, the only display\n",
                   vdd_since == 0 ? "service start" : "capture up, RDP not chosen");
             if (vdd_since == 0 && g_state && g_state->in_desk < 0) {
-                /* run 18: at boot the logon screen has the input: turn the
-                 * monitor on there (run 17: from Default, refused) */
+                /* at boot the logon screen has the input: turn the monitor
+                 * on there (from Default, Windows refuses it) */
                 for (int i = 0; i < 20 && g_state->in_desk < 0; i++)
                     Sleep(100);
                 if (g_state->in_desk < 0)
@@ -1535,7 +1786,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
             }
             changed = 1;
         } else if (vdd_on && !want_rdp && hand_fast && now - last > limit) {
-            /* run 19: the host asked for the fast view by hand: not taken
+            /* the host asked for the fast view by hand: not taken
              * back as a fallback; reported once per stretch */
             if (!said_hand) {
                 logf_("service: no working capture for %llu s, but the host chose the fast view by hand: "
@@ -1555,10 +1806,9 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                 wl_bad = 1;
                 logf_("service: the capture failed on the Winlogon desktop: Hyper-V Video there from now on\n");
             }
-            /* run 19: RDP by hand keeps the device running (a later "on"
-             * is a mode set); the fallback turns it off */
-            /* run 20: the fallback too (run 19: "off" made the way back a
-             * device start) */
+            /* RDP by hand and the fallback keep the device running: a
+             * later "on" is then a mode set, not a device start (which
+             * takes seconds more before duplication is stable) */
             vdd_in_session(sid, L"rdp", 20000);
             vdd_on = 0;
             next_on = GetTickCount64() + (want_rdp ? 0 : 2000);
@@ -1566,7 +1816,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         }
         if (up)
             said_hand = 0;
-        InterlockedExchange(&g_logon_sid, -1); /* run 15: the user-token call is gone (exit code 1 in run 14) */
+        InterlockedExchange(&g_logon_sid, -1); /* logons need nothing: the SYSTEM-token "primary" covers them */
         if (g_state && InterlockedExchange(&g_state->want_sas, 0))
             send_sas();
         if (g_state && InterlockedExchange(&g_state->want_lock, 0)) {
@@ -1599,9 +1849,9 @@ static int svc_install(int install)
     _snwprintf(want, MAX_PATH + 31, L"\"%ls\" -service", g_self);
     want[MAX_PATH + 31] = 0;
     if (sv && install) {
-        /* run 17: installed with this exe and running: nothing to do (the
-         * logon script calls this at every logon; a restart there froze
-         * the picture in run 16). New exes are swapped at service start. */
+        /* installed with this exe and running: nothing to do (a restart
+         * during a live session freezes the picture). New exes are
+         * swapped at service start (staged_apply()). */
         union { QUERY_SERVICE_CONFIGW c; char b[8192]; } q;
         DWORD need = 0;
         SERVICE_STATUS ss;
@@ -1663,7 +1913,7 @@ static int svc_install(int install)
     return ok ? 0 : 1;
 }
 
-/* run 18: the attached displays and their modes, as a number (and text
+/* the attached displays and their modes, as a number (and text
  * for the log): a change means "not settled yet" */
 static char g_sig_text[256];
 static unsigned long display_sig(void)
@@ -1704,14 +1954,14 @@ static unsigned long display_sig(void)
     return h;
 }
 
-/* ---- run 17: the capture thread (one per input desktop) ---- */
+/* ---- the capture thread (one per input desktop) ---- */
 static ULONGLONG g_cap_end;
 static int g_cap_force_gdi;
 static volatile ULONGLONG g_switch_t0;      /* when the last desktop change was seen */
 static volatile LONGLONG g_first_frame_ms;  /* first frame of this thread */
 static HDESK g_last_desk;                   /* the ended thread's desktop handle, closed by the caller */
 
-/* run 19: display events seen by the capture process, into its log
+/* display events seen by the capture process, into its log
  * (with vslop-display-calls.log: who changed the layout, and when) */
 static LRESULT CALLBACK watch_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -1755,7 +2005,7 @@ static DWORD WINAPI capture_thread(void *arg)
         g_state->in_desk = wl;
     uint32_t seq = 0;
     int capture = 0, lost_run = 0, gdi_from_lost = 0, quick_run = 0;
-    ULONGLONG gdi_retry = 0; /* run 20: the next duplication try while on GDI */
+    ULONGLONG gdi_retry = 0; /* the next duplication try while on GDI */
     uint64_t last = qpc();
     ULONGLONG retry_dda = 0, next_cd = 0, next_desk = 0, next_check = 0, gdi_since = 0;
     int on_input = 1;
@@ -1764,7 +2014,7 @@ static DWORD WINAPI capture_thread(void *arg)
     g_cap_sent = -1;
     DWORD ret = 0;
     while (!g_dead && (!g_cap_end || GetTickCount64() < g_cap_end)) {
-        /* run 20: on GDI after quick losses: a duplication again every
+        /* on GDI after quick losses: a duplication again every
          * 1.5 s (5 s on Winlogon); back to it once one lasts 1 s */
         if (capture == 2 && gdi_from_lost && GetTickCount64() >= gdi_retry) {
             gdi_retry = GetTickCount64() + (wl == 1 ? 5000 : 1500);
@@ -1803,29 +2053,30 @@ static DWORD WINAPI capture_thread(void *arg)
             g_switch_t0 = 0;
         }
         if (r == 0) { /* lost: reopen (mode change, a full-screen program) */
-            /* run 19: run 18 lost every duplication 0.1-0.5 s after making
-             * it for 10-12 s after the monitor came on; "quick" losses (less
-             * than 1 s after opening) count as a run even with a frame */
+            /* duplication can be lost 0.1-0.5 s after it was made, again
+             * and again, for 10-45 s after a display change: "quick" losses
+             * (less than 1 s after opening) count as a run even with a
+             * frame */
             ULONGLONG alive = GetTickCount64() - g_dda_open_ms;
             if (alive < 1000)
                 quick_run++;
             else
                 quick_run = 0;
             lost_run = g_dda_got && alive >= 1000 ? 1 : lost_run + 1;
-            /* run 21: with the host's input since it was made (is it the
-             * pointer moving over the virtual monitor?) */
+            /* with the host's input since it was made (for support: does
+             * the pointer moving over the virtual monitor matter?) */
             logf_("duplication lost %llu ms after it was made (%d in a row; %ld mouse, %ld key events since)\n", alive,
                   quick_run, g_n_mouse - g_dda_open_mouse, g_n_key - g_dda_open_key);
             dda_close();
             capture = 0;
-            if (gdi_from_lost) { /* run 20: a retry from GDI that did not last */
+            if (gdi_from_lost) { /* a retry from GDI that did not last */
                 capture = 0;
                 continue;
             }
             if (quick_run >= 3 && wl != 1) {
-                /* run 20: run 19 lost every duplication ~140 ms after making
-                 * it for 10-45 s after a monitor change, at logon and on the
-                 * lock screen: GDI keeps the picture going meanwhile */
+                /* GDI keeps the picture going through such a storm of
+                 * losses (after a monitor change, at logon, on the lock
+                 * screen) */
                 logf_("duplication lost %d times in a row soon after it was made: GDI capture, "
                       "duplication again every 1.5 s\n",
                       quick_run);
@@ -1834,24 +2085,24 @@ static DWORD WINAPI capture_thread(void *arg)
                 continue;
             }
             if (wl == 1 && lost_run >= 3) {
-                /* run 16 logs: on the Winlogon desktop the virtual
-                 * monitor's duplication never gave a frame: GDI there */
+                /* on the Winlogon desktop the virtual monitor's
+                 * duplication gives no frame: GDI there */
                 logf_("Winlogon desktop: duplication lost %d times without a frame: GDI capture\n", lost_run);
                 gdi_from_lost = 1;
                 gdi_retry = GetTickCount64() + 5000;
                 continue;
             }
-            if (lost_run >= 40) { /* run 19: about 20 s (run 18: 8, the loop around the fallback) */
+            if (lost_run >= 40) { /* about 20 s: the service then starts a fresh process */
                 ret = 5;
                 break;
             }
-            /* run 18: wait until the desktop and the display modes have
-             * settled (the same for 300 ms, 3 s at most) before opening
-             * again; run 17 reopened into the change every 0.4 s */
+            /* wait until the desktop and the display modes have settled
+             * (the same for 300 ms, 3 s at most) before opening again:
+             * reopening into a change only loses it again */
             {
                 ULONGLONG t0 = GetTickCount64(), stable = t0;
                 unsigned long sig = display_sig(), s2;
-                /* run 19: after 3 quick losses in a row wait longer (0.6, then
+                /* after 3 quick losses in a row wait longer (0.6, then
                  * 1 s): if making the duplication is what changes the mode,
                  * this shows it in the log and calms the loop */
                 ULONGLONG need = quick_run >= 6 ? 1000 : quick_run >= 3 ? 600 : 300;
@@ -1891,9 +2142,9 @@ static DWORD WINAPI capture_thread(void *arg)
             if (g_state)
                 g_state->in_desk = input_is_winlogon();
         }
-        /* run 19: up only once the duplication has lasted 0.7 s (run 18:
-         * every reopen reported "up" for a moment and kept the service's
-         * fallback from seeing the loss loop) */
+        /* up only once the duplication has lasted 0.7 s (a reopen that is
+         * lost at once must not count, or the service's fallback never
+         * sees a loss loop) */
         int up = ((capture == 1 && g_dda_got && now - g_dda_open_ms >= 700) || (capture == 2 && g_gdi_lit)) && on_input;
         send_capture(up);
         if (up && g_state)
@@ -1975,9 +2226,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     }
     if (!logpath[0])
         _snwprintf(logpath, MAX_PATH, L"%ls%ls", g_dir, mode == 1 ? L"vslop-service.log" : L"vslop-screen.log");
-    if (g_agent) { /* appended: one process per desktop; kept under 2 MB */
+    if (g_agent || mode == 1) { /* appended (a process per desktop, the service's runs); kept under 2 MB */
         WIN32_FILE_ATTRIBUTE_DATA fa;
-        if (GetFileAttributesExW(logpath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > (2u << 20))
+        if (GetFileAttributesExW(logpath, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > (2u << 20)))
             DeleteFileW(logpath);
     }
     g_log = _wfopen(logpath, mode == 1 || g_agent ? L"a" : L"w");
@@ -2034,7 +2285,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         sender_start();
         send_capture(0);
         HANDLE it = CreateThread(NULL, 0, input_thread, NULL, 0, NULL);
-        /* run 17: one process per session, a capture thread per input
+        /* one process per session, a capture thread per input
          * desktop: on a desktop change the thread ends and a fresh one
          * moves to the new desktop as its first action (SetThreadDesktop
          * fails on a thread that has windows or hooks); the socket and the

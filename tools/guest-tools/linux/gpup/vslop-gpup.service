@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# vslop's GPU partition in an HCS VM (vslop-gpup.sh boot): the host's staged
+# libraries and signing key applied, dxgkrnl loaded, before the login
+# screen. Only in a Hyper-V VM; under vslop's own engine it does not run.
+[Unit]
+Description=vslop GPU partition (HCS VMs only)
+ConditionVirtualization=microsoft
+After=local-fs.target systemd-modules-load.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/lib/vslop-gpup/vslop-gpup.sh boot
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

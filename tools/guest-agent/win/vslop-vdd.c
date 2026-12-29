@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * vslop-vdd.exe - guest helper for the Virtual Display Driver (VirtualDrivers,
- * MIT; docs/GPUP_PLAN.md 5.18): a virtual monitor whose desktop renders on
- * the GPU-P adapter, so games and the desktop run on the NVIDIA vGPU above
- * Hyper-V Video's 64 Hz. A program, not a driver: it does what devcon /
- * nefcon "install INF Root\MttVDD" do, and sets the display layout.
+ * vslop-vdd.exe - the guest tools' helper for the Virtual Display Driver
+ * (VirtualDrivers/Virtual-Display-Driver, MIT; on the guest tools disc in
+ * windows\vdd): a virtual monitor whose desktop renders on the GPU
+ * partition's adapter in an HCS VM (docs/HCS_ENGINE.md "The fast view"),
+ * so games and the desktop run on the host GPU above Hyper-V Video's
+ * 64 Hz. A program, not a driver: it does what devcon / nefcon "install
+ * INF Root\MttVDD" do, and sets the display layout. The VSlopScreen
+ * service (vslop-screen.exe) owns the virtual monitor and runs this in
+ * the console session; install.ps1 runs "install".
  *
  *   vslop-vdd install DIR\MttVDD.inf   root device Root\MttVDD (made once),
  *                                      then the driver from the INF on it
@@ -15,32 +19,29 @@
  *                                      rate <= HZ (default: highest); the
  *                                      other displays go to its right
  *   vslop-vdd modes                    the virtual monitor's modes
- *   vslop-vdd on [W H [HZ]]            enable + wait for the monitor + primary
- *                                      + (run 16) detach the other displays
- *                                      (Hyper-V Video), each step timed; run
- *                                      it in the console session
- *   vslop-vdd off                      run 16: disable the device and attach
+ *   vslop-vdd on [W H [HZ]]            enable (unless running) + wait for
+ *                                      the monitor + primary + detach the
+ *                                      other displays (Hyper-V Video), each
+ *                                      step timed
+ *   vslop-vdd off                      disable the device and attach
  *                                      Hyper-V Video again as the primary
- *   vslop-vdd rdp                      run 19: Hyper-V Video primary, the
- *                                      virtual monitor detached but its
- *                                      device kept running (a later "on"
- *                                      is a mode set only: run 18 took
- *                                      10-30 s to get a stable duplication
- *                                      after re-enabling the device)
+ *   vslop-vdd rdp                      Hyper-V Video primary, the virtual
+ *                                      monitor detached but its device kept
+ *                                      running (a later "on" is a mode set
+ *                                      only: re-enabling the device costs
+ *                                      10-30 s before a stable duplication)
  *   vslop-vdd enable | disable         turn the virtual monitor's device on
- *                                      or off (persistent; run 13: the
- *                                      vslop-screen service owns it, so
- *                                      without the service the guest has
- *                                      only Hyper-V Video, which RDP shows)
+ *                                      or off (persistent)
  *   vslop-vdd remove                   remove the Root\MttVDD devices
+ *   W 640..7680, H 480..4320, HZ 0..1000.
  *
- * Exit code 0 on success. Output is plain text for the logon log.
- * Run 19: every display-layout call (device enable/disable,
+ * Exit code 0 on success. Output is plain text for the service's log.
+ * Every display-layout call (device enable/disable,
  * ChangeDisplaySettingsEx, SetDisplayConfig) is appended with the time and
- * process id to vslop-display-calls.log next to this program.
+ * process id to vslop-display-calls.log next to this program (kept under
+ * 2 MB), for support: who changed the layout, and when.
  *
- * Build: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -municode -s -o vslop-vdd.exe
- *        vslop-vdd.c -lsetupapi -lnewdev -luser32 -lcfgmgr32
+ * Built by the Makefile (`make windows`: build/vslop-vdd.exe).
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
@@ -55,7 +56,7 @@
 
 #define HWID L"Root\\MttVDD"
 
-/* run 19: the display-calls log */
+/* the display-calls log */
 static void calllog(const wchar_t *fmt, ...)
 {
     static wchar_t path[MAX_PATH];
@@ -66,6 +67,9 @@ static void calllog(const wchar_t *fmt, ...)
             return;
         wcscpy(sl + 1, L"vslop-display-calls.log");
     }
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExW(path, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > (2u << 20)))
+        DeleteFileW(path);
     FILE *f = _wfopen(path, L"a");
     if (!f)
         return;
@@ -372,8 +376,8 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
     wprintf(L"primary: apply: %ld (%lu ms)\n", r, ms());
     wprintf(L"primary: after\n");
     list_displays();
-    /* run 17: judged by the result (run 16: apply said -1 while the
-     * monitor was attached and primary) */
+    /* judged by the result: the apply can say -1 while the monitor ends
+     * up attached and primary */
     int ok = 0;
     DISPLAY_DEVICEW pv;
     for (DWORD i = 0;; i++) {
@@ -447,7 +451,7 @@ static int do_off(void)
     return 0;
 }
 
-/* run 19, rdp: Hyper-V Video (the first other display) primary in its
+/* rdp: Hyper-V Video (the first other display) primary in its
  * stored or largest mode up to 1920x1080, the virtual monitor detached;
  * the device stays enabled. Falls back to "off" when that does not take. */
 static int do_rdp(void)
@@ -511,7 +515,7 @@ static int do_rdp(void)
     return 0;
 }
 
-/* run 19: started and without a problem (then "on" needs no enable) */
+/* started and without a problem (then "on" needs no enable) */
 static int g_started;
 static int is_started(HDEVINFO set, SP_DEVINFO_DATA *dd)
 {
@@ -520,6 +524,21 @@ static int is_started(HDEVINFO set, SP_DEVINFO_DATA *dd)
     if (CM_Get_DevNode_Status(&st, &prob, dd->DevInst, 0) == CR_SUCCESS && (st & DN_STARTED) &&
         !(st & DN_HAS_PROBLEM))
         g_started = 1;
+    return 1;
+}
+
+/* W H [HZ] from argv[2..4]: 0 when out of range */
+static int mode_args(int argc, wchar_t **argv, DWORD *w, DWORD *h, DWORD *hz)
+{
+    long a = argc >= 4 ? wcstol(argv[2], NULL, 10) : 1920, b = argc >= 4 ? wcstol(argv[3], NULL, 10) : 1080;
+    long c = argc >= 5 ? wcstol(argv[4], NULL, 10) : 0;
+    if (a < 640 || a > 7680 || b < 480 || b > 4320 || c < 0 || c > 1000) {
+        fwprintf(stderr, L"vslop-vdd: W 640..7680, H 480..4320, HZ 0..1000\n");
+        return 0;
+    }
+    *w = (DWORD)a;
+    *h = (DWORD)b;
+    *hz = (DWORD)c;
     return 1;
 }
 
@@ -537,8 +556,9 @@ int wmain(int argc, wchar_t **argv)
     if (argc >= 2 && !wcscmp(argv[1], L"modes"))
         return do_modes();
     if (argc >= 2 && !wcscmp(argv[1], L"primary")) {
-        DWORD w = argc >= 4 ? (DWORD)_wtoi(argv[2]) : 1920, h = argc >= 4 ? (DWORD)_wtoi(argv[3]) : 1080;
-        DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
+        DWORD w, h, hz;
+        if (!mode_args(argc, argv, &w, &h, &hz))
+            return 2;
         return do_primary(w, h, hz);
     }
     if (argc >= 2 && !wcscmp(argv[1], L"off")) {
@@ -548,19 +568,20 @@ int wmain(int argc, wchar_t **argv)
     if (argc >= 2 && !wcscmp(argv[1], L"rdp"))
         return do_rdp();
     if (argc >= 2 && !wcscmp(argv[1], L"on")) {
+        DWORD w, h, hz;
+        if (!mode_args(argc, argv, &w, &h, &hz))
+            return 2;
         g_t0 = GetTickCount64();
         g_only = 1;
         calllog(L"on: begin");
         for_vdd(is_started);
-        if (g_started) { /* run 19: kept running by "rdp": a mode set only */
+        if (g_started) { /* kept running by "rdp": a mode set only */
             wprintf(L"on: the device is running (%lu ms)\n", ms());
         } else {
             g_state_change = DICS_ENABLE;
             int n = for_vdd(set_state);
             wprintf(L"on: enabled %d device(s) (%lu ms)\n", n, ms());
         }
-        DWORD w = argc >= 4 ? (DWORD)_wtoi(argv[2]) : 1920, h = argc >= 4 ? (DWORD)_wtoi(argv[3]) : 1080;
-        DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
         int rc = do_primary(w, h, hz);
         wprintf(L"on: done, exit %d (%lu ms)\n", rc, ms());
         calllog(L"on: exit %d (%lu ms)", rc, ms());

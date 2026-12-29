@@ -10,7 +10,8 @@
 
 What goes on it comes from tools/guest-tools.lock: pinned versions, each
 download checked against its SHA-256 before anything reads it. The disc
-holds third-party binaries (virtio-win drivers, the WinFsp installer) that
+holds third-party binaries (virtio-win drivers, the WinFsp installer, the
+Virtual Display Driver) that
 are never committed to this repository; they live in build/ only.
 
 Downloads are untrusted until their hash matches: they go into their own
@@ -29,6 +30,7 @@ import stat
 import subprocess
 import sys
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(ROOT, "tools", "guest-tools.lock")
@@ -44,6 +46,12 @@ DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput", "viostor", "v
 # vslop's own guest agent (tools/guest-agent), built by make
 AGENT_EXE = os.path.join(ROOT, "build", "vslop-agent.exe")
 AGENT_LINUX = os.path.join(ROOT, "build", "vslop-agent")
+# the HCS engine's screen service and the Virtual Display Driver's helper
+# (tools/guest-agent/win), built by make
+SCREEN_EXES = [os.path.join(ROOT, "build", n) for n in ("vslop-screen.exe", "vslop-vdd.exe")]
+# what the Virtual Display Driver's zip holds: exactly these plain files
+VDD_FILES = {"MttVDD.cat", "MttVDD.dll", "MttVDD.inf", "vdd_settings.xml"}
+VDD_FILE_MAX = 16 << 20
 OSES = ["w10", "w11"]
 UA = "vslop-guest-tools-builder"
 
@@ -67,7 +75,7 @@ def read_lock():
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}", name) or ".." in name:
                 die("%s line %d: the URL must end in a plain file name" % (LOCK, n))
             items[w[0]] = {"version": w[1], "sha256": w[2], "url": w[3], "file": name}
-    for need in ("virtio-win", "winfsp"):
+    for need in ("virtio-win", "winfsp", "vdd", "vdd-license"):
         if need not in items:
             die("%s has no %s line" % (LOCK, need))
     return items
@@ -175,6 +183,32 @@ def extract_drivers(iso, dest):
                 die("%s has no .inf or .cat" % p)
 
 
+def extract_vdd(zpath, dest):
+    """The Virtual Display Driver's files (already hash-checked) into dest:
+    exactly VDD_FILES, plain names, each at most VDD_FILE_MAX bytes, or
+    the build stops."""
+    with zipfile.ZipFile(zpath) as z:
+        infos = z.infolist()
+        names = [i.filename for i in infos]
+        if sorted(names) != sorted(VDD_FILES):
+            die("%s holds %s, expected exactly %s" % (zpath, sorted(names), sorted(VDD_FILES)))
+        os.makedirs(dest)
+        for i in infos:
+            if i.is_dir() or i.file_size > VDD_FILE_MAX:
+                die("%s: %s is a folder or too large" % (zpath, i.filename))
+            with z.open(i) as src, open(os.path.join(dest, i.filename), "wb") as out:
+                left = VDD_FILE_MAX + 1
+                while True:
+                    b = src.read(1 << 20)
+                    if not b:
+                        break
+                    left -= len(b)
+                    if left <= 0:
+                        die("%s: %s is larger than it says" % (zpath, i.filename))
+                    out.write(b)
+    check_tree(dest)
+
+
 def mkiso(tree, out):
     if shutil.which("xorriso"):
         cmd = ["xorriso", "-as", "mkisofs"]
@@ -191,14 +225,17 @@ def mkiso(tree, out):
 def build(src):
     if not shutil.which("bsdtar"):
         die("needs bsdtar (package libarchive-tools)")
-    for f in (AGENT_EXE, AGENT_LINUX):
+    for f in [AGENT_EXE, AGENT_LINUX] + SCREEN_EXES:
         if not os.path.isfile(f):
-            die("%s missing: run make first (it builds the guest agent; vslop-agent.exe needs MinGW-w64)" % f)
+            die("%s missing: run make first (it builds the guest agent and the screen service; "
+                "the .exe files need MinGW-w64)" % f)
     lock = read_lock()
     dl = os.path.join(WORK, "dl")
     os.makedirs(dl, exist_ok=True)
     vw = fetch(lock["virtio-win"], dl, src)
     wf = fetch(lock["winfsp"], dl, src)
+    vz = fetch(lock["vdd"], dl, src)
+    vl = fetch(lock["vdd-license"], dl, src)
 
     tree = os.path.join(WORK, "tree")
     if os.path.exists(tree):
@@ -217,6 +254,12 @@ def build(src):
     for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("src/ctl/agent_proto.c", "agent_proto.c"),
                   ("src/ctl/agent_proto.h", "ctl/agent_proto.h"), ("src/version.h", "version.h")):
         shutil.copyfile(os.path.join(ROOT, f), os.path.join(lsrc, to))
+    # the HCS engine's fast view: the screen service, the VDD helper, the driver
+    os.makedirs(os.path.join(win, "screen"))
+    for f in SCREEN_EXES:
+        shutil.copyfile(f, os.path.join(win, "screen", os.path.basename(f)))
+    extract_vdd(vz, os.path.join(win, "vdd"))
+    shutil.copyfile(vl, os.path.join(win, "vdd", "LICENSE-VirtualDisplayDriver.txt"))
     os.makedirs(os.path.join(win, "winfsp"))
     shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
 
@@ -228,7 +271,8 @@ def build(src):
     with open(os.path.join(tree, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(readme)
     v = {n: {"version": i["version"], "sha256": i["sha256"]} for n, i in lock.items()}
-    for n, f in (("vslop-agent.exe", AGENT_EXE), ("vslop-agent", AGENT_LINUX)):
+    for n, f in [("vslop-agent.exe", AGENT_EXE), ("vslop-agent", AGENT_LINUX)] + \
+            [(os.path.basename(f), f) for f in SCREEN_EXES]:
         v[n] = {"version": "built", "sha256": sha256(f)}
     with open(os.path.join(tree, "versions.json"), "w", encoding="utf-8") as f:
         json.dump(v, f, indent=1)
@@ -261,6 +305,15 @@ def check_updates():
         latest = "? (%s)" % e
     print("winfsp:     pinned %s, upstream latest %s" % (lock["winfsp"]["version"], latest))
     found += not latest.startswith("?") and latest != lock["winfsp"]["version"]
+    req = urllib.request.Request("https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest",
+                                 headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            latest = str(json.load(r).get("tag_name", "?"))
+    except (OSError, ValueError) as e:
+        latest = "? (%s)" % e
+    print("vdd:        pinned %s, upstream latest %s" % (lock["vdd"]["version"], latest))
+    found += not latest.startswith("?") and latest != lock["vdd"]["version"]
     if found:
         print("A newer version exists. To take it: edit tools/guest-tools.lock in its own commit "
               "(version, URL, SHA-256 and where the hash came from), rebuild, test in a guest.")

@@ -31,8 +31,23 @@
 # skips it. The right takes effect at the user's next logon. Under UAC an
 # administrator's everyday (filtered) token does not carry it; a standard
 # user's does.
+#
+# The HCS engine's fast view (vslop -engine hcs, docs/HCS_ENGINE.md): the
+# Virtual Display Driver (signed by SignPath Foundation: its catalog and
+# driver are checked first, then that signer's certificate goes into the
+# machine's TrustedPublisher store so the driver installs silently; test
+# signing is never turned on) and the VSlopScreen service (vslop's own
+# vslop-screen.exe, unsigned like the agent, in Program Files). Installed
+# by default only when this guest runs as an HCS VM (Hyper-V Video is
+# there); -Screen installs it under vslop's own engine too, where the
+# service stays idle until the VM runs under HCS. -NoScreen skips it.
+# -HcsPrep runs hcs-prep.ps1 first (BitLocker check, boot from Hyper-V's
+# SCSI, hibernation off: once, before switching the VM to -engine hcs) and
+# implies -Screen. -UninstallScreen removes the service, the virtual
+# monitor's device and their programs (the driver package stays in the
+# driver store; pnputil /delete-driver removes it).
 param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoInput, [switch]$NoDisk,
-      [switch]$NoClock, [switch]$UninstallAgent)
+      [switch]$NoClock, [switch]$UninstallAgent, [switch]$NoScreen, [switch]$Screen, [switch]$HcsPrep, [switch]$UninstallScreen)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -220,6 +235,27 @@ if ($UninstallAgent) {
     Say 'guest agent removed (the Send to entry goes with each user''s SendTo folder: delete "VirtualSlop host" there)'
     if ($failed) { exit 1 }
     exit 0
+}
+
+if ($UninstallScreen) {
+    $sdir = Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'screen'
+    $sexe = Join-Path $sdir 'vslop-screen.exe'
+    $failed = 0
+    if (Test-Path $sexe) { & $sexe -uninstall | Out-Host }
+    elseif (Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue) { & sc.exe delete VSlopScreen | Out-Null }
+    $vdd = Join-Path $sdir 'vslop-vdd.exe'
+    if (Test-Path $vdd) { & $vdd off | Out-Null; & $vdd remove | Out-Host }
+    if (Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue) { Say 'the VSlopScreen service is still there'; $failed++ }
+    else { Remove-Item -Recurse -Force (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'screen'), (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'vdd') -ErrorAction SilentlyContinue }
+    Say 'fast view removed (the SignPath certificate stays in TrustedPublisher; the driver package in the driver store)'
+    if ($failed) { exit 1 }
+    exit 0
+}
+
+if ($HcsPrep) {
+    & (Join-Path $here 'hcs-prep.ps1')
+    if ($LASTEXITCODE -ne 0) { Say 'hcs-prep stopped (see above): nothing else installed'; exit 1 }
+    $Screen = $true
 }
 
 $build = [Environment]::OSVersion.Version.Build
@@ -580,6 +616,98 @@ if (-not $NoAgent) {
             } else {
                 Say "NOT CONNECTED after 20 s (the port is there). If the vioserial driver was just installed, restart Windows; the agent's log: $log"
             }
+        }
+    }
+}
+
+# An HCS VM: Hyper-V's synthetic video is there
+$inHcs = [bool](Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Hyper-V Video*' })
+if (-not $NoScreen -and -not $Screen -and -not $inHcs) {
+    Say 'fast view for -engine hcs: skipped (not an HCS VM; install.cmd -Screen installs it anyway, -HcsPrep prepares the switch)'
+}
+if (-not $NoScreen -and ($Screen -or $inHcs)) {
+    $vsrc = Join-Path $here 'vdd'
+    $ssrc = Join-Path $here 'screen'
+    $vdst = Join-Path $safe 'vdd'
+    $sdst = Join-Path $safe 'screen'
+    $files = @('MttVDD.inf', 'MttVDD.cat', 'MttVDD.dll', 'vdd_settings.xml', 'LICENSE-VirtualDisplayDriver.txt')
+    $missing = @($files | Where-Object { -not (Test-Path (Join-Path $vsrc $_)) }) +
+               @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object { -not (Test-Path (Join-Path $ssrc $_)) })
+    if ($missing) { Say "fast view: missing on the disc: $($missing -join ', ')"; $failed++ }
+    else {
+        # copied first, then checked where only Administrators can write
+        New-Item -ItemType Directory -Force -Path $vdst, $sdst | Out-Null
+        foreach ($f in $files) { Copy-Item -Force (Join-Path $vsrc $f) $vdst; (Get-Item (Join-Path $vdst $f)).Attributes = 'Normal' }
+        $cat = Join-Path $vdst 'MttVDD.cat'
+        $signPath = '*SignPath Foundation*'
+        if (-not (Test-Signed $cat $signPath) -or -not (Test-Signed (Join-Path $vdst 'MttVDD.dll') $signPath)) { $failed++ }
+        else {
+            # the catalog's own signer, just checked, into TrustedPublisher:
+            # nothing else from the disc is trusted this way
+            $signer = (Get-AuthenticodeSignature -FilePath $cat).SignerCertificate
+            $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+            $store.Open('ReadWrite')
+            if (-not ($store.Certificates | Where-Object { $_.Thumbprint -eq $signer.Thumbprint })) {
+                $store.Add($signer)
+                Say "TrustedPublisher: added $($signer.Subject) ($($signer.Thumbprint)) for the Virtual Display Driver"
+            }
+            $store.Close()
+            # its settings, read by the driver when it starts: one monitor,
+            # rendered on the GPU partition's adapter (NVIDIA when there),
+            # 1920x1080 and 1600x900 up to 165 Hz. C:\VirtualDisplayDriver
+            # is where the driver looks; only Administrators may change it.
+            $nv = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA|AMD|Radeon|Intel' -and $_.Name -notmatch 'Hyper-V|Basic' } | Select-Object -First 1).Name
+            if (-not $nv) { $nv = 'default' }
+            $x = Get-Content -Raw (Join-Path $vdst 'vdd_settings.xml')
+            $x = $x -replace '<count>\d+</count>', '<count>1</count>'
+            $x = $x -replace '<friendlyname>[^<]*</friendlyname>', "<friendlyname>$([Security.SecurityElement]::Escape($nv))</friendlyname>"
+            $rates = (60, 120, 144, 160, 165 | ForEach-Object { "        <g_refresh_rate>$_</g_refresh_rate>" }) -join "`r`n"
+            $x = $x -replace '(?s)(<global>).*?(</global>)', "`$1`r`n$rates`r`n    `$2"
+            $res = ((1920, 1080), (1600, 900) | ForEach-Object { "        <resolution>`r`n            <width>$($_[0])</width>`r`n            <height>$($_[1])</height>`r`n            <refresh_rate>144</refresh_rate>`r`n        </resolution>" }) -join "`r`n"
+            $x = $x -replace '(?s)(<resolutions>).*?(</resolutions>)', "`$1`r`n$res`r`n    `$2"
+            $vset = 'C:\VirtualDisplayDriver'
+            New-Item -ItemType Directory -Force $vset | Out-Null
+            & icacls.exe $vset /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+            [IO.File]::WriteAllText((Join-Path $vset 'vdd_settings.xml'), $x, (New-Object Text.UTF8Encoding $false))
+            Say "Virtual Display Driver settings: render adapter '$nv'"
+
+            # the service's programs (a running service takes new ones at
+            # its next start: staged, never replaced under it)
+            $svcScreen = Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue
+            $sexe = Join-Path $sdst 'vslop-screen.exe'
+            if ($svcScreen -and $svcScreen.Status -eq 'Running' -and (Test-Path $sexe)) {
+                # the staged folder's contract (docs/HCS_ENGINE.md): SYSTEM and
+                # Administrators only, files owned by one of them, or the
+                # service refuses them
+                $vsd = Join-Path $env:ProgramData 'VirtualSlop'
+                $stage = Join-Path $vsd 'staged\screen'
+                New-Item -ItemType Directory -Force $stage | Out-Null
+                & icacls.exe $vsd /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+                foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
+                    $a = Get-FileHash (Join-Path $ssrc $f); $b = Get-FileHash (Join-Path $sdst $f) -ErrorAction SilentlyContinue
+                    if (-not $b -or $a.Hash -ne $b.Hash) {
+                        Copy-Item -Force (Join-Path $ssrc $f) $stage
+                        & icacls.exe (Join-Path $stage $f) /setowner '*S-1-5-32-544' | Out-Null
+                        Say "fast view: $f staged for the service's next start"
+                    }
+                }
+            } else {
+                foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') { Copy-Item -Force (Join-Path $ssrc $f) $sdst; (Get-Item (Join-Path $sdst $f)).Attributes = 'Normal' }
+            }
+            $vdd = Join-Path $sdst 'vslop-vdd.exe'
+            $st = (& $vdd status 2>&1) -join "`n"
+            if ($st -match 'status: [1-9]') { Say 'Virtual Display Driver: installed already' }
+            else {
+                Say 'installing the Virtual Display Driver (root device Root\MttVDD)'
+                & $vdd install (Join-Path $vdst 'MttVDD.inf') | Out-Host
+                if ($LASTEXITCODE -ne 0) { Say "Virtual Display Driver install failed ($LASTEXITCODE)"; $failed++ }
+            }
+            # off until the service turns it on in an HCS VM
+            if (-not $inHcs) { & $vdd disable | Out-Null }
+            $p = Start-Process $sexe -ArgumentList '-install' -Wait -PassThru -WindowStyle Hidden
+            if ($p.ExitCode -ne 0) { Say "the VSlopScreen service could not be installed ($($p.ExitCode))"; $failed++ }
+            elseif ($inHcs) { Say 'VSlopScreen service installed and started: the host window switches to the fast view once it has a picture' }
+            else { Say 'VSlopScreen service installed: idle here, it starts the fast view when the VM runs with -engine hcs' }
         }
     }
 }
