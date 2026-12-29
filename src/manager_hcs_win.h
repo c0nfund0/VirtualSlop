@@ -13,8 +13,9 @@
  *    VHD the VM then runs on, here, before the start, with a progress bar
  *    and Cancel (hcs_convert_job()). Why here and not in vslop.exe at its
  *    first start: the conversion needs neither Hyper-V nor administrator
- *    rights, and an elevated vslop.exe cannot write console.log (handles
- *    do not pass through an elevation), so its progress would be lost;
+ *    rights, and an elevated vslop.exe cannot inherit console.log (handles
+ *    do not pass through an elevation; it appends to it itself through
+ *    -console-log, but a progress bar needs more than a log);
  *    the pieces are the same (hcs_disk_plan(), vhd_write_dynamic()).
  *  - The window's certificate: `vslop -hcs-cert check` shown on request;
  *    `create` only on the user's click, through one elevation prompt.

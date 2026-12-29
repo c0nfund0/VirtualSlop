@@ -21,6 +21,8 @@
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #include <windows.h>
+#include <io.h>
+#include <fcntl.h>
 #include <winioctl.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
 #include <bcrypt.h>     /* BCryptGenRandom: the control port's token */
@@ -5730,8 +5732,40 @@ static int win_check_opt(int argc, char **argv, char *why, size_t whyn) { return
 static int win_save_file(const char *path, const void *p, size_t n) { return host_save_file(path, p, n); }
 static int win_random(void *p, size_t n) { return host_random(p, n); }
 
+/* -console-log FILE, first on the line: vslop-manager's elevated start (a
+ * GPU partition). An elevated process cannot inherit the manager's handles,
+ * so vslop's messages go to FILE itself (appended, so the manager's note at
+ * its top stays) and its own console window goes away. 0 = FILE cannot be
+ * opened: the console stays, so the messages are not lost. */
+static int console_log_to(const char *path)
+{
+    WCHAR w[MAX_PATH * 2];
+    if (!host_wpath(path, w, MAX_PATH * 2)) return 0;
+    HANDLE h = CreateFileW(w, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int fd = _open_osfhandle((intptr_t)h, _O_APPEND | _O_BINARY);
+    if (fd < 0) { CloseHandle(h); return 0; }
+    fflush(stdout);
+    fflush(stderr);
+    if (_dup2(fd, 1) || _dup2(fd, 2)) { _close(fd); return 0; }
+    _close(fd);
+    SetStdHandle(STD_OUTPUT_HANDLE, (HANDLE)_get_osfhandle(1));
+    SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(2));
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    FreeConsole();   /* the last process on it: its window closes */
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 2 && !strcmp(argv[1], "-console-log")) {
+        if (!console_log_to(argv[2])) fprintf(stderr, "vslop: -console-log %s: cannot open it; the messages stay here\n", argv[2]);
+        argv[2] = argv[0];
+        argv += 2;
+        argc -= 2;
+    }
     win_keep_resident();   /* runs on when the drive with vslop.exe goes away (win_resident.h) */
     win_crash_note_init("vslop");
     disk_snap_owner = win_disk_snap_owner;

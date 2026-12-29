@@ -992,23 +992,30 @@ has_boot:;
     if (na < 0) { snprintf(err, errn, "Extra options: too many, or one is too long."); return 0; }
     static wchar_t cmd[32768];
     if (!build_cmdline(args, na, cmd, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
-    if (elevated) {   /* one elevation prompt; its handles cannot be passed on, so no console.log */
+    if (elevated) {   /* one elevation prompt; its handles cannot be passed on, so vslop writes console.log itself */
         static wchar_t params[32768];
+        static char logp8[MGR_PATH];
+        const char *eargs[MGR_RUN_ARGS + 2];
         HANDLE ph = NULL;
         DWORD e = 0;
         wchar_t logp[WPATH], oldp[WPATH];
-        if (!build_cmdline(args + 1, na - 1, params, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
+        int ne = 0;
+        snprintf(logp8, sizeof logp8, "%s\\console.log", it->dir8);
+        eargs[ne++] = "-console-log";   /* first on the line (vslop.c main()) */
+        eargs[ne++] = logp8;
+        for (int i = 1; i < na; i++) eargs[ne++] = args[i];
+        if (!build_cmdline(eargs, ne, params, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
+        join_w(logp, it->dir, L"console.log");
+        join_w(oldp, it->dir, L"console.old.log");
+        MoveFileExW(logp, oldp, MOVEFILE_REPLACE_EXISTING);
+        static const char note[] = "vslop-manager: vslop.exe was started as administrator (a GPU partition needs it); "
+                                   "its messages follow.\r\n";
+        write_file_w(logp, note, sizeof note - 1);
         if (!hcs_runas(g_main, g_vslop, params, it->dir, SW_SHOWNORMAL, &ph, &e)) {
             hcs_runas_why(e, "the VM was not started (a GPU partition needs administrator rights at each start; "
                              "with GPU: none in Settings > Engine it starts without the prompt)", err, errn);
             return 0;
         }
-        join_w(logp, it->dir, L"console.log");
-        join_w(oldp, it->dir, L"console.old.log");
-        MoveFileExW(logp, oldp, MOVEFILE_REPLACE_EXISTING);
-        static const char note[] = "vslop-manager: vslop.exe was started as administrator (a GPU partition needs it). "
-                                   "Its messages are in its own console window, not in this file.\r\n";
-        write_file_w(logp, note, sizeof note - 1);
         int slot = run_add(it->dir, ph, GetProcessId(ph), disk);
         if (slot < 0) { snprintf(err, errn, "Too many VMs running in this manager."); return 1; }
         g_run[slot].elevated = 1;
@@ -4840,7 +4847,8 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     g_st_admin = 0;
     g_st_runas[0] = 0;
     ST(!vm_start(i, err, sizeof err) && strstr(err, "declined") && run_find(d) < 0, "a declined prompt: not started, said once: %s", err);
-    ST(wcsstr(g_st_runas, L"-config") && wcsstr(g_st_runas, L"-control pipe:"), "the elevated command: %ls", g_st_runas);
+    ST(!wcsncmp(g_st_runas, L"-console-log ", 13) && wcsstr(g_st_runas, L"console.log") && wcsstr(g_st_runas, L"-config") &&
+       wcsstr(g_st_runas, L"-control pipe:"), "the elevated command, its messages to console.log: %ls", g_st_runas);
     join_w(p, d, L"disk.vhd");
     b = read_file_w(p, 8u << 20, &n);
     ST(b && n > 1024 && !memcmp(b, "conectix", 8) && !memcmp(b + n - 512, "conectix", 8), "the disk converted into disk.vhd (%u bytes)", (unsigned)n);
