@@ -184,6 +184,7 @@ BEGIN
     PUSHBUTTON      "Browse...", IDC_BIOSVARS_BROWSE, 369, 87, 54, 14
     LTEXT           "With UEFI firmware: boot entries, the boot order and Secure Boot keys stay from one start to the next in this file (made at the first start). Off: every start begins with the firmware's own variables.", 3702, 108, 106, 315, 24
     LTEXT           "vslop always runs in its own process sandbox: once the guest runs, vslop cannot open other files, start programs or listen on new ports.", 3703, 108, 136, 315, 24
+    LTEXT           "", IDC_TPM_WHY, 108, 166, 315, 18, SS_NOPREFIX
 
     /* 8 Remote display */
     GROUPBOX        "VNC (screen, keyboard and mouse from any VNC viewer)", 3800, 108, 26, 315, 104
@@ -216,6 +217,23 @@ BEGIN
     LTEXT           "", IDC_USB_INFO, 108, 226, 315, 24, SS_NOPREFIX
     PUSHBUTTON      "&Install usbipd-win", IDC_USB_INSTALL, 108, 252, 80, 14
     PUSHBUTTON      "&Manual install...", IDC_USB_MANUAL, 192, 252, 72, 14
+
+    /* 10 Engine (0.7.0): what runs the VM; manager_engine.h decides, engine_caps() greys */
+    LTEXT           "E&ngine:", 4000, 108, 30, 70, 8
+    COMBOBOX        IDC_ENGINE, 182, 28, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "G&PU:", 4001, 108, 48, 70, 8
+    COMBOBOX        IDC_GPU, 182, 46, 215, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "", IDC_GPU_SHIELD, "Static", SS_ICON | SS_CENTERIMAGE, 403, 45, 20, 14
+    LTEXT           "", IDC_GPU_NOTE, 182, 63, 241, 26, SS_NOPREFIX
+    AUTOCHECKBOX    "Secure &Boot (Hyper-V's UEFI checks the boot loader's signature)", IDC_HCS_SB, 182, 92, 241, 10
+    LTEXT           "", IDC_HCS_SB_WHY, 182, 104, 241, 16, SS_NOPREFIX
+    LTEXT           "The TPM is the Security page's box: with the HCS engine, Hyper-V's vTPM (on for Windows guests, ticked by hand for Linux).", 4002, 108, 124, 315, 16, SS_NOPREFIX
+    LTEXT           "What this engine does not do (greyed in the manager and the VM window):", 4003, 108, 144, 315, 8, SS_NOPREFIX
+    EDITTEXT        IDC_ENGINE_LIMITS, 108, 155, 315, 66, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    LTEXT           "The VM window's certificate (HCS engine only):", 4004, 108, 230, 180, 8, SS_NOPREFIX
+    PUSHBUTTON      "Chec&k", IDC_HCS_CERT_CHECK, 292, 228, 54, 14
+    PUSHBUTTON      "A&dd...", IDC_HCS_CERT_CREATE, 350, 228, 73, 14
+    LTEXT           "Add asks Windows for administrator rights once. A first start converts a disk that is not a VHD (progress shown).", 4005, 108, 246, 315, 16, SS_NOPREFIX
 
     LTEXT           "Changes take effect at the next start.", IDC_SET_NOTE, 108, 272, 200, 8
     DEFPUSHBUTTON   "OK", IDOK, 317, 269, 50, 14

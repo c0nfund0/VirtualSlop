@@ -296,3 +296,14 @@
 #define IDC_OVA_NAME    2001
 #define IDC_OVA_PROGRESS 2002
 #define IDC_OVA_STATUS  2003
+/* 0.7.0: Settings > Engine (the HCS engine, manager_engine.h, manager_hcs_win.h) */
+#define IDC_ENGINE      2010
+#define IDC_GPU         2011
+#define IDC_GPU_SHIELD  2012
+#define IDC_GPU_NOTE    2013
+#define IDC_HCS_SB      2014
+#define IDC_HCS_SB_WHY  2015
+#define IDC_ENGINE_LIMITS 2016
+#define IDC_HCS_CERT_CHECK 2017
+#define IDC_HCS_CERT_CREATE 2018
+#define IDC_TPM_WHY     2019   /* Settings > Security: why the TPM's file is greyed */

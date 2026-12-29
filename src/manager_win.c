@@ -48,6 +48,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "manager_import.h"   /* manager_core.h, and Import command line */
+#include "manager_engine.h"   /* the engines: -engine hcs from the manager (0.7.0) */
 #include "usbipd_win.h"        /* usbipd state: host USB devices (manager_usb.h) */
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "host/win_resident.h"   /* the program stays in memory; crash.log */
@@ -98,6 +99,7 @@ typedef struct {
     char ip[160];                 /* the guest's addresses from its agent (mgr_agent_ips()), "" if unknown */
     DWORD ip_tick;                /* when they were asked for */
     char clock[120];              /* "not set: REASON" when its agent could not set the guest's clock (mgr_agent_clock()) */
+    int elevated;                 /* started through an elevation prompt (a GPU partition): no window messages, the pipe only */
 } Run;
 
 static int svc_query(const VmItem *it);              /* manager_service_win.h */
@@ -520,6 +522,21 @@ static int browse_file(HWND owner, int id, const wchar_t *filter, int save);
 #include "manager_labels_win.h"   /* groups and tags: labels.cfg, the list's order and filter */
 #include "manager_update.h"   /* the update check, Preferences > Updates */
 static void guest_ip_poll(int force);
+/* what VM i's engine greys (manager_engine.h); everything on for a VM
+ * whose vm.cfg cannot be read */
+static void vm_engine_ui(int i, MgrEngineUi *u)
+{
+    EngineCfg c = { ENGINE_NATIVE, GPU_NONE, GUEST_OS_WINDOWS };
+    if (i >= 0 && g_vms[i].ok) mgr_vm_engine_cfg(&g_vms[i].vm, &c);
+    mgr_engine_ui(&c, u);
+}
+/* the VM's folder has snapshots.cfg: snapshots or a saved state */
+static int vm_has_snaps(const wchar_t *dir)
+{
+    wchar_t p[WPATH];
+    join_w(p, dir, L"snapshots.cfg");
+    return file_exists_w(p);
+}
 static void update_buttons(void)
 {
     int i = selected();
@@ -534,9 +551,11 @@ static void update_buttons(void)
     guest_ip_poll(0);
     ui_tb_enable(IDC_SERVICE, ok && !run && !svc_run);
     ui_tb_text(IDC_SERVICE, svc >= 0 ? L"Remove service" : L"Service");
-    ui_tb_enable(IDC_RESET, run);   /* through the control pipe the manager gives every VM */
+    MgrEngineUi eu;
+    vm_engine_ui(i, &eu);
+    ui_tb_enable(IDC_RESET, run && eu.on[MUI_RESET]);   /* through the control pipe the manager gives every VM */
     ui_tb_enable(IDC_SHOT, run);
-    ui_tb_enable(IDC_REC, run);
+    ui_tb_enable(IDC_REC, run && eu.on[MUI_RECORD]);
     {   /* Pause turns into Resume for a paused VM (0.5) */
         int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
         int pz = rr >= 0 && g_run[rr].paused;
@@ -553,7 +572,9 @@ static void update_buttons(void)
     ui_tb_enable(IDC_DELETE, i >= 0 && !run && svc < 0);
     ui_tb_enable(IDC_FOLDER, i >= 0);
     ui_tb_enable(IDC_CAPTS, ok);
-    ui_tb_enable(IDC_SNAPS, ok);   /* the window says why its actions are off while the VM runs */
+    /* the window says why its actions are off while the VM runs; an
+     * engine without snapshots greys it, unless the VM has some to delete */
+    ui_tb_enable(IDC_SNAPS, ok && (eu.on[MUI_SNAPSHOTS] || vm_has_snaps(g_vms[i].dir)));
     ui_tb_enable(IDC_LOG, i >= 0);
     ui_details_update();
     wchar_t st[600] = L"";
@@ -561,7 +582,9 @@ static void update_buttons(void)
     else if (i >= 0) {
         wchar_t hd[400];
         u2w(g_vms[i].vm.hda[0] ? g_vms[i].vm.hda : "(no disk)", hd, 400);
-        _snwprintf(st, 600, L"%ls", g_vms[i].dir);
+        if (eu.on[MUI_SNAPSHOTS] && eu.on[MUI_RESET]) _snwprintf(st, 600, L"%ls", g_vms[i].dir);
+        else _snwprintf(st, 600, L"%ls  |  engine %hs: no snapshots or save state (%hs)%hs%hs", g_vms[i].dir, engine_desc(mgr_vm_engine(&g_vms[i].vm)),
+                        eu.why[MUI_SNAPSHOTS] ? eu.why[MUI_SNAPSHOTS] : "", eu.on[MUI_RESET] ? "" : "; no reset: ", eu.on[MUI_RESET] ? "" : eu.why[MUI_RESET]);
         (void)hd;
         st[599] = 0;
     } else {
@@ -719,12 +742,15 @@ static void reattach_all(void)
         int got = sscanf(b, "%lu %llu", &pid, &t);
         free(b);
         HANDLE h = got == 2 ? OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, pid) : NULL;
+        int elev = 0;
+        if (!h && got == 2 && (h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) elev = 1;   /* started elevated */
         FILETIME c, e, k, u;
         if (h && GetProcessTimes(h, &c, &e, &k, &u) && (((unsigned long long)c.dwHighDateTime << 32) | c.dwLowDateTime) == t &&
             WaitForSingleObject(h, 0) == WAIT_TIMEOUT) {
             char disk[MGR_PATH] = "";
             full_path8(it->dir8, it->vm.hda, disk, sizeof disk);
-            if (run_add(it->dir, h, pid, disk) >= 0) continue;
+            int slot = run_add(it->dir, h, pid, disk);
+            if (slot >= 0) { g_run[slot].elevated = elev; continue; }
         }
         if (h) CloseHandle(h);
         pidfile_remove(it->dir);
@@ -878,6 +904,11 @@ static void vm_run_strings(const VmItem *it, char *exe8, char *cfg8, char *fname
     w2u(cfg, cfg8, WPATH);
     w2u(vm_folder_name(it), fname, MGR_NAME * 3);
 }
+/* manager_hcs_win.h: the HCS engine's start */
+static int hcs_prepare_start(VmItem *it, char *err, size_t errn);
+static int hcs_runas(HWND owner, const wchar_t *exe, const wchar_t *params, const wchar_t *dir, int show, HANDLE *proc, DWORD *e);
+static void hcs_runas_why(DWORD e, const char *what, char *err, size_t errn);
+static int mgr_is_admin(void);
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -941,6 +972,13 @@ has_boot:;
         snprintf(err, errn, "%s is missing: vslop.exe must be in the same folder as vslop-manager.exe.", v);
         return 0;
     }
+    /* the HCS engine: its disk converted first if due; a GPU partition is
+     * the one thing that starts vslop.exe elevated (manager_engine.h) */
+    int elevated = 0;
+    if (mgr_vm_engine(vm) == ENGINE_HCS) {
+        if (!hcs_prepare_start(it, err, errn)) return 0;
+        elevated = mgr_run_elevated(vm, mgr_is_admin());
+    }
     /* the command line */
     static char store[MGR_RUN_ARGS][MGR_PATH];
     const char *args[MGR_RUN_ARGS];
@@ -954,6 +992,29 @@ has_boot:;
     if (na < 0) { snprintf(err, errn, "Extra options: too many, or one is too long."); return 0; }
     static wchar_t cmd[32768];
     if (!build_cmdline(args, na, cmd, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
+    if (elevated) {   /* one elevation prompt; its handles cannot be passed on, so no console.log */
+        static wchar_t params[32768];
+        HANDLE ph = NULL;
+        DWORD e = 0;
+        wchar_t logp[WPATH], oldp[WPATH];
+        if (!build_cmdline(args + 1, na - 1, params, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
+        if (!hcs_runas(g_main, g_vslop, params, it->dir, SW_SHOWNORMAL, &ph, &e)) {
+            hcs_runas_why(e, "the VM was not started (a GPU partition needs administrator rights at each start; "
+                             "with GPU: none in Settings > Engine it starts without the prompt)", err, errn);
+            return 0;
+        }
+        join_w(logp, it->dir, L"console.log");
+        join_w(oldp, it->dir, L"console.old.log");
+        MoveFileExW(logp, oldp, MOVEFILE_REPLACE_EXISTING);
+        static const char note[] = "vslop-manager: vslop.exe was started as administrator (a GPU partition needs it). "
+                                   "Its messages are in its own console window, not in this file.\r\n";
+        write_file_w(logp, note, sizeof note - 1);
+        int slot = run_add(it->dir, ph, GetProcessId(ph), disk);
+        if (slot < 0) { snprintf(err, errn, "Too many VMs running in this manager."); return 1; }
+        g_run[slot].elevated = 1;
+        pidfile_write(it->dir, ph, GetProcessId(ph));
+        return 1;
+    }
 
     /* console.log (the last one kept as console.old.log), stdin from NUL */
     wchar_t logp[WPATH], oldp[WPATH];
@@ -1019,9 +1080,33 @@ static BOOL CALLBACK close_enum(HWND h, LPARAM l)
  * dialog comes up (only the user's X, SC_CLOSE, asks: src/close_win.h). A
  * window the user sent to the background is hidden, not gone, so it is
  * still found here. Terminate if it is still there after a while. */
+/* the control pipe's id of the VM running in slot (as vm_start() gave it) */
+static int run_ctl_id(int slot, char *id, size_t idn)
+{
+    for (int j = 0; j < g_nvms; j++) {
+        if (_wcsicmp(g_vms[j].dir, g_run[slot].dir)) continue;
+        char fname[MGR_NAME * 3];
+        w2u(vm_folder_name(&g_vms[j]), fname, sizeof fname);
+        mgr_attach_id(g_vms[j].vm.name[0] ? g_vms[j].vm.name : fname, id, idn);
+        return 1;
+    }
+    return 0;
+}
+static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn);
 static void vm_stop(int slot)
 {
     Run *r = &g_run[slot];
+    if (r->elevated) {   /* an elevated vslop's window takes no messages from here: its control pipe switches it off */
+        char id[MGR_ID_MAX + 1], e[300] = "";
+        if (run_ctl_id(slot, id, sizeof id) && ctl_pipe_cmd(id, "poweroff", e, sizeof e) > 0) {
+            r->stopping = 1;
+            set_state_text(r->dir, L"stopping");
+            r->wait_s = STOP_WAIT_MS / 1000;
+            SetTimer(g_main, 100 + slot, STOP_WAIT_MS, NULL);
+        } else ask(g_main, MB_OK | MB_ICONWARNING, "The VM runs as administrator and did not take the power-off request%s%s. Close its window instead.",
+                   e[0] ? ": " : "", e);
+        return;
+    }
     CloseCtx c = { r->pid, 0 };
     EnumWindows(close_enum, (LPARAM)&c);
     r->stopping = 1;
@@ -1040,6 +1125,13 @@ static void on_stop_timeout(int slot)
 {
     KillTimer(g_main, 100 + slot);
     if (slot < 0 || slot >= MAX_RUN || !g_run[slot].used || WaitForSingleObject(g_run[slot].proc, 0) != WAIT_TIMEOUT) return;
+    if (g_run[slot].elevated) {   /* this manager cannot end an elevated process */
+        ask(g_main, MB_OK | MB_ICONWARNING, "The VM did not stop within %d seconds. It runs as administrator: close its window, or end vslop.exe "
+            "in Task Manager.", g_run[slot].wait_s);
+        g_run[slot].stopping = 0;
+        set_state_text(g_run[slot].dir, L"running");
+        return;
+    }
     if (ask(g_main, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             "The VM did not stop within %d seconds. Terminate vslop?\n\nAnything the guest has not written to its disk yet is lost.",
             g_run[slot].wait_s) == IDYES)
@@ -1048,6 +1140,7 @@ static void on_stop_timeout(int slot)
 }
 
 static void show_log(const wchar_t *dir);
+static int hcs_exit_hint(const wchar_t *dir);
 static void on_exited(int slot)
 {
     if (slot < 0 || slot >= MAX_RUN || !g_run[slot].used) return;
@@ -1066,7 +1159,7 @@ static void on_exited(int slot)
     if (code) _snwprintf(st, 64, L"stopped (exit code %lu)", (unsigned long)code); else wcscpy(st, vo_saved_dir(dir) ? L"saved" : L"stopped");
     set_state_text(dir, st);
     if (g_selftest) say("exited: code %lu", (unsigned long)code);
-    if (code && !(stopping && code == 1)) {
+    if (code && !(stopping && code == 1) && !hcs_exit_hint(dir)) {   /* an HCS start's log may ask for something itself */
         char d8[WPATH];
         w2u(dir, d8, sizeof d8);
         if (ask(g_main, MB_YESNO | MB_ICONWARNING, "The VM in %s stopped with exit code %lu. Show its log?", d8, (unsigned long)code) == IDYES)
@@ -1425,6 +1518,7 @@ static long rc_run(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn, RcC
 static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn) { return rc_run(exe, cmd, out, outn, NULL); }
 static long run_capture(wchar_t *cmd, char *out, size_t outn) { return run_capture_exe(g_vslop, cmd, out, outn); }
 #include "manager_job_win.h"   /* the same off the UI thread, with a progress window and Cancel (0.6.1) */
+#include "manager_hcs_win.h"   /* the HCS engine: elevation, the disk's conversion, the certificate (0.7.0) */
 
 /* 1 = the drive that holds path (a file or folder; the nearest folder that
  * exists counts) has sparse files, so vslop -create's raw image takes no
@@ -2266,6 +2360,49 @@ static void tools_default(char *out, size_t n)
     join_w(p, g_exe_dir, L"vslop-tools.iso");
     w2u(p, out, (int)n);
 }
+/* Settings > Engine: the page's choices, and what they grey
+ * (manager_engine.h: engine_caps() and which engine reads an option).
+ * g_set_vm: the dialog's VM as it was read (its "guest-os" and "tpm"). */
+static const MgrVm *g_set_vm;
+static void settings_engine_cfg(HWND d, EngineCfg *c)
+{
+    int os = (int)SendDlgItemMessageW(d, IDC_GEN_OS, CB_GETCURSEL, 0, 0);
+    c->engine = SendDlgItemMessageW(d, IDC_ENGINE, CB_GETCURSEL, 0, 0) == 1 ? ENGINE_HCS : ENGINE_NATIVE;
+    c->gpu = SendDlgItemMessageW(d, IDC_GPU, CB_GETCURSEL, 0, 0) == 1 ? GPU_PARTITION : GPU_NONE;
+    c->guest_os = mgr_guest_os_of(g_set_vm ? mgr_other_get(g_set_vm, "guest-os") : NULL, os >= 0 && os < MGR_OS_N ? mgr_os_ids[os] : "");
+}
+/* engine_changed: the Engine box was changed, so the TPM box shows that
+ * engine's answer for the VM's "tpm" line */
+static void settings_engine(HWND d, int engine_changed)
+{
+    EngineCfg c;
+    MgrEngineUi u;
+    settings_engine_cfg(d, &c);
+    mgr_engine_ui(&c, &u);
+    if (!u.on[MUI_GPU] && c.gpu == GPU_PARTITION) { SendDlgItemMessageW(d, IDC_GPU, CB_SETCURSEL, 0, 0); c.gpu = GPU_NONE; mgr_engine_ui(&c, &u); }
+    EnableWindow(GetDlgItem(d, IDC_GPU), u.on[MUI_GPU]);
+    ShowWindow(GetDlgItem(d, IDC_GPU_SHIELD), u.on[MUI_GPU] && IsWindowVisible(GetDlgItem(d, IDC_GPU)) ? SW_SHOWNA : SW_HIDE);
+    char t[400];
+    if (u.on[MUI_GPU]) snprintf(t, sizeof t, "A partition of this computer's GPU needs administrator rights: Windows asks once at each start of "
+                                             "this VM, and the manager itself stays as it is.");
+    else snprintf(t, sizeof t, "GPU partition: %s.", u.why[MUI_GPU]);
+    set_text8(d, IDC_GPU_NOTE, t);
+    EnableWindow(GetDlgItem(d, IDC_HCS_SB), u.on[MUI_SECURE_BOOT]);
+    set_text8(d, IDC_HCS_SB_WHY, u.why[MUI_SECURE_BOOT] ? u.why[MUI_SECURE_BOOT] : "");
+    if (engine_changed && g_set_vm) {
+        char tb[MGR_PATH];
+        int on = c.engine == ENGINE_HCS ? hcs_tpm_wanted(g_set_vm->tpm[0] != 0, !strcmp(g_set_vm->tpm, "none"), c.guest_os)
+                                        : mgr_tpm_file(g_set_vm, tb, sizeof tb) != NULL;
+        CheckDlgButton(d, IDC_TPM, on ? BST_CHECKED : BST_UNCHECKED);
+    }
+    int tpm = IsDlgButtonChecked(d, IDC_TPM) == BST_CHECKED;
+    EnableWindow(GetDlgItem(d, IDC_TPMFILE), tpm && u.on[MUI_TPM_FILE]);
+    EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), tpm && u.on[MUI_TPM_FILE]);
+    set_text8(d, IDC_TPM_WHY, u.why[MUI_TPM_FILE] ? u.why[MUI_TPM_FILE] : "");
+    static char lim[2048];
+    if (!mgr_engine_limits(&c, lim, sizeof lim)) lim[0] = 0;
+    set_text8(d, IDC_ENGINE_LIMITS, lim[0] ? lim : "(nothing)");
+}
 static void settings_enable(HWND d)
 {
     int uefi = SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1;
@@ -2275,8 +2412,7 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_KEEPVARS), uefi);
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS), keep);
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), keep);
-    EnableWindow(GetDlgItem(d, IDC_TPMFILE), IsDlgButtonChecked(d, IDC_TPM));
-    EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), IsDlgButtonChecked(d, IDC_TPM));
+    settings_engine(d, 0);   /* the TPM's file and encryption: the native engine's */
     EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
@@ -2392,10 +2528,29 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_OVMF, vm->bios[0] ? vm->bios : g_set.ovmf);
         set_text8(d, IDC_BOOT, vm->boot);
         CheckDlgButton(d, IDC_USB, vm->usb ? BST_CHECKED : BST_UNCHECKED);
-        {   /* the TPM vslop gives it: "tpm =", or the default DISK.tpm (UEFI and a disk) */
+        g_set_vm = vm;
+        {   /* Engine (0.7.0): engine_desc() names them; the GPU's shield (an elevation prompt at start) */
+            MgrEngineSel es;
+            mgr_engine_sel(vm, &es);
+            wchar_t t[96];
+            _snwprintf(t, 95, L"%hs (default)", engine_desc(ENGINE_NATIVE)); t[95] = 0;
+            SendDlgItemMessageW(d, IDC_ENGINE, CB_ADDSTRING, 0, (LPARAM)t);
+            _snwprintf(t, 95, L"%hs", engine_desc(ENGINE_HCS)); t[95] = 0;
+            SendDlgItemMessageW(d, IDC_ENGINE, CB_ADDSTRING, 0, (LPARAM)t);
+            SendDlgItemMessageW(d, IDC_ENGINE, CB_SETCURSEL, es.engine == ENGINE_HCS, 0);
+            SendDlgItemMessageW(d, IDC_GPU, CB_ADDSTRING, 0, (LPARAM)L"None (default)");
+            SendDlgItemMessageW(d, IDC_GPU, CB_ADDSTRING, 0, (LPARAM)L"A partition of this computer's GPU (needs administrator)");
+            SendDlgItemMessageW(d, IDC_GPU, CB_SETCURSEL, es.gpu == GPU_PARTITION, 0);
+            CheckDlgButton(d, IDC_HCS_SB, es.secure_boot ? BST_CHECKED : BST_UNCHECKED);
+            HICON sh = (HICON)LoadImageW(NULL, IDI_SHIELD, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+            if (sh) SendDlgItemMessageW(d, IDC_GPU_SHIELD, STM_SETICON, (WPARAM)sh, 0);
+            SendDlgItemMessageW(d, IDC_HCS_CERT_CREATE, BCM_SETSHIELD, 0, TRUE);
+        }
+        {   /* the TPM vslop gives it: "tpm =", or the default DISK.tpm (UEFI and a disk); HCS: its vTPM */
             char tb[MGR_PATH];
             const char *tf = mgr_tpm_file(vm, tb, sizeof tb);
             CheckDlgButton(d, IDC_TPM, tf ? BST_CHECKED : BST_UNCHECKED);
+            if (mgr_vm_engine(vm) == ENGINE_HCS) { MgrEngineSel es; mgr_engine_sel(vm, &es); CheckDlgButton(d, IDC_TPM, es.tpm ? BST_CHECKED : BST_UNCHECKED); }
             set_text8(d, IDC_TPMFILE, tf ? tf : "tpm.state");
             const char *tp = mgr_other_get(vm, "tpm-protect");   /* -tpm-protect user: ticked; none or absent: not */
             CheckDlgButton(d, IDC_TPMPROTECT, tp && !strcmp(tp, "user") ? BST_CHECKED : BST_UNCHECKED);
@@ -2570,12 +2725,17 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 int pg = (int)SendDlgItemMessageW(d, IDC_PAGES, LB_GETCURSEL, 0, 0);
                 ui_set_page(d, pg);
                 if (pg == PG_USB && !g_usbh_read) ui_usb_refresh(d);   /* usbipd runs only when the page is looked at */
+                if (pg == PG_ENGINE) settings_engine(d, 0);   /* the shield follows the page */
             }
             return TRUE;
         case IDC_USB_REFRESH: case IDC_USB_REMOVE: case IDC_USB_ADD: case IDC_USB_BIND: case IDC_USB_ATTACH: case IDC_USB_DETACH: case IDC_USB_INSTALL: case IDC_USB_MANUAL:
             ui_usb_command(d, LOWORD(w));
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
+        case IDC_ENGINE: if (HIWORD(w) == CBN_SELCHANGE) settings_engine(d, 1); return TRUE;
+        case IDC_GPU: case IDC_GEN_OS: if (HIWORD(w) == CBN_SELCHANGE) settings_engine(d, 0); return TRUE;
+        case IDC_HCS_CERT_CHECK: hcs_cert_check(d); return TRUE;
+        case IDC_HCS_CERT_CREATE: hcs_cert_create(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
         case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: settings_enable(d); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
@@ -2754,9 +2914,18 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 }
                 if (cpulim[0]) snprintf(cpulim, sizeof cpulim, "%d", n);   /* "050" saved as 50 */
             }
-            if (IsDlgButtonChecked(d, IDC_TPM)) {
+            MgrEngineSel es;   /* Engine: written by mgr_engine_apply() below; the HCS engine's TPM is its vTPM */
+            {
+                EngineCfg ec;
+                settings_engine_cfg(d, &ec);
+                es.engine = ec.engine; es.gpu = ec.gpu;
+                es.secure_boot = IsDlgButtonChecked(d, IDC_HCS_SB) == BST_CHECKED;
+                es.tpm = IsDlgButtonChecked(d, IDC_TPM) == BST_CHECKED;
+            }
+            if (es.engine == ENGINE_HCS) ;   /* "tpm" as it was, for mgr_engine_apply() */
+            else if (IsDlgButtonChecked(d, IDC_TPM)) {
                 get_text8(d, IDC_TPMFILE, v.tpm, sizeof v.tpm);
-                if (!v.tpm[0] || !strcmp(v.tpm, "none")) snprintf(v.tpm, sizeof v.tpm, "tpm.state");
+                if (!v.tpm[0] || !strcmp(v.tpm, "none") || !strcmp(v.tpm, "on")) snprintf(v.tpm, sizeof v.tpm, "tpm.state");   /* on: HCS's word, no file */
             } else {   /* "none" where vslop would give it the default one */
                 char tb[MGR_PATH];
                 v.tpm[0] = 0;
@@ -2807,6 +2976,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 /* -tpm-protect user: the encrypted state is bound to the VM's UUID (src/dev/tpm_file.h) */
                 int tprot = IsDlgButtonChecked(d, IDC_TPM) && IsDlgButtonChecked(d, IDC_TPMPROTECT) == BST_CHECKED;
                 const char *was_tp = mgr_other_get(&it->vm, "tpm-protect"), *was_uu = mgr_other_get(&it->vm, "uuid");
+                if (es.engine == ENGINE_HCS) tprot = was_tp && !strcmp(was_tp, "user");   /* the native engine's, kept as it was */
                 if (tprot && (!uu[0] || strspn(uu, "0-") == strlen(uu))) {
                     ask(d, MB_OK | MB_ICONWARNING, "Encrypting the TPM's state binds it to the VM's SMBIOS UUID, and this VM has none: make one (System > UUID, Generate) first.");
                     PAGE_FOCUS(PG_SYSTEM, IDC_UUID);
@@ -2894,6 +3064,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     return TRUE;
                 }
             }
+            if (!mgr_engine_apply(&v, &es, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_ENGINE, IDC_ENGINE); return TRUE; }
 #undef PAGE_FOCUS
             char err[300];
             if (!vm_save(it->dir, &v, err, sizeof err)) { ask(d, MB_OK | MB_ICONERROR, "Cannot save: %s", err); return TRUE; }
@@ -3913,7 +4084,7 @@ static void do_start(void)
         list_refresh(NULL);
         return;
     }
-    if (!vm_start(i, err, sizeof err)) { ask(g_main, MB_OK | MB_ICONERROR, "Cannot start: %s", err); list_refresh(NULL); return; }
+    if (!vm_start(i, err, sizeof err)) { if (err[0]) ask(g_main, MB_OK | MB_ICONERROR, "Cannot start: %s", err); list_refresh(NULL); return; }
     list_refresh(NULL);
     if (g_path_notes[0]) ask(g_main, MB_OK | MB_ICONINFORMATION, "%s", g_path_notes);
     if (g_usb_notes[0]) ask(g_main, MB_OK | MB_ICONWARNING, "The VM started, but:\n\n%s", g_usb_notes);
@@ -4592,6 +4763,128 @@ static void st_settings_refresh(HWND mw, const wchar_t *lib, const char *name1, 
     list_refresh(dir1);
 }
 
+/* 0.7.0: the HCS engine from the manager (manager_engine.h,
+ * manager_hcs_win.h): Settings > Engine greys by engine_caps() and writes
+ * vm.cfg; a start converts the disk first and goes through one elevation
+ * prompt only for a GPU partition (declined: one message, nothing runs;
+ * under --selftest "runas" is "open"); an elevated VM is switched off
+ * through its pipe; vslop's log's requests shown once */
+static wchar_t g_st_hcs_dir[WPATH];
+static int st_hcs_gone(void) { return run_find(g_st_hcs_dir) < 0; }
+static void st_hcs(HWND mw, const wchar_t *lib)
+{
+    wchar_t *d = g_st_hcs_dir, p[WPATH];
+    char err[1200];
+    join_w(d, lib, L"Hcs VM");
+    mkdirs_w(d);
+    vm_dir_private(d);
+    {   /* a 3 MB raw disk with data in its first block */
+        static char img[3 << 20];
+        for (int k = 0; k < 4096; k++) img[k] = (char)(k * 7 + 1);
+        join_w(p, d, L"disk.img");
+        write_file_w(p, img, sizeof img);
+    }
+    static const char cfg[] = "format = 2\nname = Hcs VM\nos = windows11\nm = 2048\nhda = disk.img\n";
+    join_w(p, d, L"vm.cfg");
+    write_file_w(p, cfg, sizeof cfg - 1);
+    list_refresh(d);
+    int i = find_vm("Hcs VM");
+    ST(i >= 0, "the HCS test VM is listed");
+    if (i < 0) return;
+    HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
+    ST(sd != NULL, "settings of the HCS test VM");
+    if (!sd) return;
+    char t[600];
+    ui_set_page(sd, PG_ENGINE);
+    settings_engine(sd, 0);
+    char tw[300];
+    get_text8(sd, IDC_GPU_NOTE, t, sizeof t);
+    get_text8(sd, IDC_TPM_WHY, tw, sizeof tw);
+    ST(!IsWindowEnabled(GetDlgItem(sd, IDC_GPU)) && strstr(t, "-engine hcs") && !IsWindowEnabled(GetDlgItem(sd, IDC_HCS_SB)) && !tw[0],
+       "Engine: the native engine greys the GPU with engine_caps()'s reason (%s), and HCS's Secure Boot; its TPM file stays (%s)", t, tw);
+    SendDlgItemMessageW(sd, IDC_ENGINE, CB_SETCURSEL, 1, 0);
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_ENGINE, CBN_SELCHANGE), (LPARAM)GetDlgItem(sd, IDC_ENGINE));
+    get_text8(sd, IDC_ENGINE_LIMITS, t, sizeof t);
+    ST(IsWindowEnabled(GetDlgItem(sd, IDC_GPU)) && IsWindowEnabled(GetDlgItem(sd, IDC_HCS_SB)) && IsDlgButtonChecked(sd, IDC_HCS_SB) &&
+       IsDlgButtonChecked(sd, IDC_TPM) && !IsWindowEnabled(GetDlgItem(sd, IDC_TPMFILE)) && strstr(t, "snapshots: ") && strstr(t, "reset: "),
+       "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, the limits listed: %s", t);
+    SendDlgItemMessageW(sd, IDC_GPU, CB_SETCURSEL, 1, 0);
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_GPU, CBN_SELCHANGE), (LPARAM)GetDlgItem(sd, IDC_GPU));
+    get_text8(sd, IDC_GPU_NOTE, t, sizeof t);
+    ST(strstr(t, "administrator") != NULL, "Engine: the GPU partition says it needs administrator rights: %s", t);
+    join_w(p, lib, L"settings-11-engine.bmp"); ST(save_bmp(sd, p), "Engine page picture");
+    g_st_last_ask[0] = 0;
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_HCS_CERT_CHECK, BN_CLICKED), 0);
+    ST(strstr(g_st_last_ask, "-hcs-cert") && strstr(g_st_last_ask, "check"), "Check runs vslop -hcs-cert check and shows it: %s", g_st_last_ask);
+    g_st_runas_err = MGR_RUNAS_DECLINED;
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_HCS_CERT_CREATE, BN_CLICKED), 0);
+    ST(!wcscmp(g_st_runas, L"-hcs-cert create") && strstr(g_st_last_ask, "declined") && strstr(g_st_last_ask, "no certificate"),
+       "Add: vslop -hcs-cert create through one elevation prompt; declined: said once: %s", g_st_last_ask);
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+    DestroyWindow(sd);
+    size_t n = 0;
+    join_w(p, d, L"vm.cfg");
+    char *b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && strstr(b, "\nengine = hcs\n") && strstr(b, "\ngpu = partition\n") && !strstr(b, "secure-boot") && !strstr(b, "\ntpm"),
+       "Engine saved: engine = hcs, gpu = partition, Secure Boot and the vTPM by default:\n%s", b ? b : "(none)");
+    free(b);
+    list_refresh(d);
+    i = find_vm("Hcs VM");
+    if (i < 0) return;
+    ListView_SetItemState(g_list, lbl_row_of(i), LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    update_buttons();
+    GetDlgItemTextA(g_main, IDC_STATUS, t, sizeof t);
+    ST(strstr(t, "no snapshots or save state") && strstr(t, "Hyper-V cannot save a VM that has a GPU partition"),
+       "the main window says why snapshots are greyed: %s", t);
+    /* the start: the disk converted (asked first), then the elevation prompt, declined */
+    g_st_admin = 0;
+    g_st_runas[0] = 0;
+    ST(!vm_start(i, err, sizeof err) && strstr(err, "declined") && run_find(d) < 0, "a declined prompt: not started, said once: %s", err);
+    ST(wcsstr(g_st_runas, L"-config") && wcsstr(g_st_runas, L"-control pipe:"), "the elevated command: %ls", g_st_runas);
+    join_w(p, d, L"disk.vhd");
+    b = read_file_w(p, 8u << 20, &n);
+    ST(b && n > 1024 && !memcmp(b, "conectix", 8) && !memcmp(b + n - 512, "conectix", 8), "the disk converted into disk.vhd (%u bytes)", (unsigned)n);
+    free(b);
+    join_w(p, d, L"disk.vhd.part");
+    ST(!file_exists_w(p), "no .part left");
+    /* accepted: started that way, switched off through its control pipe */
+    join_w(p, d, L"manager.cfg");
+    write_file_w(p, "extra = --window\n", 17);
+    g_st_runas_err = 0;
+    g_st_last_ask[0] = 0;
+    ST(vm_start(i, err, sizeof err), "the elevated start: %s", err);
+    ST(!strstr(g_st_last_ask, "Convert now"), "no second conversion: %s", g_st_last_ask);
+    int slot = run_find(d);
+    ST(slot >= 0 && g_run[slot].elevated, "running, marked elevated");
+    join_w(p, d, L"console.log");
+    b = read_file_w(p, 4096, &n);
+    ST(b && strstr(b, "started as administrator"), "console.log says where its messages are: %s", b ? b : "(none)");
+    free(b);
+    if (slot >= 0) {
+        g_st_pid = g_run[slot].pid;
+        pump(20000, child_has_window);
+        vm_stop(slot);
+        pump(20000, st_hcs_gone);
+        ST(run_find(d) < 0, "the elevated VM switched off through its control pipe");
+    }
+    g_st_admin = -1;
+    /* the requests in vslop's log, the group's once */
+    static const char grp[] = "vslop: -engine hcs: Windows lets only administrators and members of the \"Hyper-V Administrators\" group use its\n"
+                              "Host Compute Service. Add yourself once, from an elevated prompt, then sign out and in again:\n"
+                              "    net localgroup \"Hyper-V Administrators\" %USERNAME% /add\n";
+    join_w(p, d, L"console.log");
+    write_file_w(p, grp, sizeof grp - 1);
+    ST(hcs_exit_hint(d) && strstr(g_st_last_ask, MGR_HVADMINS_CMD) && strstr(g_st_last_ask, "sign out"), "the group's command shown: %s", g_st_last_ask);
+    ST(!hcs_exit_hint(d), "the group's message only once");
+    static const char cert[] = "vslop: -engine hcs: the VM's window needs the VM worker's TLS certificate, and this computer has none.\n"
+                               "Add it once (elevated): vslop -hcs-cert create\n";
+    write_file_w(p, cert, sizeof cert - 1);
+    g_st_runas[0] = 0;
+    ST(hcs_exit_hint(d) && strstr(g_st_last_ask, "certificate") && !g_st_runas[0], "the certificate offered, nothing run without a yes: %s", g_st_last_ask);
+    g_st_runas_err = 0;
+    vo_rm_plain(d, 0);
+    list_refresh(NULL);
+}
 static int selftest(const wchar_t *libarg)
 {
     char err[2000];
@@ -5394,7 +5687,7 @@ static int selftest(const wchar_t *libarg)
         /* a picture of every page */
         mkdirs_w(lib);
         for (int pg = 0; pg < PG_N; pg++) {
-            static const wchar_t *const pn[PG_N] = { L"general", L"system", L"display", L"storage", L"network", L"shares", L"sound", L"security", L"remote", L"usb" };
+            static const wchar_t *const pn[PG_N] = { L"general", L"system", L"display", L"storage", L"network", L"shares", L"sound", L"security", L"remote", L"usb", L"engine" };
             wchar_t fn[64];
             ui_set_page(sd, pg);
 #define SHOWN(id) ((GetWindowLongPtrW(GetDlgItem(sd, (id)), GWL_STYLE) & WS_VISIBLE) != 0)   /* the dialog itself is hidden */
@@ -7214,6 +7507,7 @@ static int selftest(const wchar_t *libarg)
     }
     st_labels_cmdline(mw, lib, name1, dir1);
     st_settings_refresh(mw, lib, name1, dir1);
+    st_hcs(mw, lib);
     show_log(dir1);
     if (g_logdlg) { SetWindowPos(g_logdlg, NULL, 0, 0, 700, 300, SWP_NOZORDER | SWP_NOMOVE); join_w(p, lib, L"log.bmp"); ST(save_bmp(g_logdlg, p), "log picture"); }
     upd_selftest(mw, lib);

@@ -777,11 +777,11 @@ static void ui_details_create(void)
 static void ui_details_update(void) { if (g_details) InvalidateRect(g_details, NULL, FALSE); }
 
 /* ------------------------------------------------------------ settings pages */
-enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_USB, PG_N };
+enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_USB, PG_ENGINE, PG_N };
 static const wchar_t *const ui_page_names[PG_N] = { L"General", L"System", L"Display", L"Storage", L"Network", L"Shared folders",
-                                                    L"Sound", L"Security", L"Remote display", L"USB devices" };
+                                                    L"Sound", L"Security", L"Remote display", L"USB devices", L"Engine" };
 static const int ui_page_icons[PG_N] = { IC_CAT_GENERAL, IC_CAT_SYSTEM, IC_CAT_DISPLAY, IC_CAT_STORAGE, IC_CAT_NETWORK, IC_CAT_SHARE,
-                                         IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB };
+                                         IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB, IC_CAT_SYSTEM };
 static const struct { int id, page; } ui_page_of[] = {
     { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_GEN_GROUP, PG_GENERAL }, { IDC_GEN_TAGS, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
     { IDC_ONCRASH, PG_GENERAL }, { IDC_HEADLESS, PG_GENERAL }, { IDC_MENU_ALWAYS, PG_GENERAL }, { IDC_HOSTKEY, PG_GENERAL }, { IDC_DBG_STAT, PG_GENERAL }, { IDC_DBG_NET, PG_GENERAL },
@@ -804,6 +804,9 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_USBLIST, PG_USB }, { IDC_USB_REMOVE, PG_USB }, { IDC_USB_ATTACH, PG_USB }, { IDC_USB_DETACH, PG_USB }, { IDC_USBHOST, PG_USB },
     { IDC_USB_ADD, PG_USB }, { IDC_USB_BIND, PG_USB }, { IDC_USB_REFRESH, PG_USB }, { IDC_USB_INFO, PG_USB },
     { IDC_USB_INSTALL, PG_USB }, { IDC_USB_MANUAL, PG_USB },
+    { IDC_TPM_WHY, PG_SECURITY },
+    { IDC_ENGINE, PG_ENGINE }, { IDC_GPU, PG_ENGINE }, { IDC_GPU_SHIELD, PG_ENGINE }, { IDC_GPU_NOTE, PG_ENGINE }, { IDC_HCS_SB, PG_ENGINE },
+    { IDC_HCS_SB_WHY, PG_ENGINE }, { IDC_ENGINE_LIMITS, PG_ENGINE }, { IDC_HCS_CERT_CHECK, PG_ENGINE }, { IDC_HCS_CERT_CREATE, PG_ENGINE },
 };
 /* the page a control is on; -1: on every page */
 static int ui_page_for(int id)

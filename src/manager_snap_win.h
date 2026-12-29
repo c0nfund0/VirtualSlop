@@ -499,6 +499,13 @@ static void do_snapshots(void)
     int i = selected();
     if (i < 0) return;
     if (!vm_load(&g_vms[i])) { ask(g_main, MB_ICONWARNING, "%s", g_vms[i].err); return; }
+    MgrEngineUi eu;   /* an engine without snapshots: the window only for deleting the ones the VM has */
+    vm_engine_ui(i, &eu);
+    if (!eu.on[MUI_SNAPSHOTS]) {
+        if (!vm_has_snaps(g_vms[i].dir)) { ask(g_main, MB_OK | MB_ICONINFORMATION, "Snapshots: %s.", eu.why[MUI_SNAPSHOTS]); return; }
+        if (ask(g_main, MB_OKCANCEL | MB_ICONINFORMATION, "Snapshots: %s. The window opens so that you can delete the snapshots or the saved state "
+                "this VM has from its engine %s; the HCS engine starts it only without them.", eu.why[MUI_SNAPSHOTS], engine_desc(ENGINE_NATIVE)) != IDOK) return;
+    }
     DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), g_main, sn_proc, (LPARAM)&g_vms[i]);
     list_refresh(g_vms[i].dir);
 }
