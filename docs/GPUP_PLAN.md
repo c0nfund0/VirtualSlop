@@ -1000,6 +1000,29 @@ fields, which stay zero. Offsets for DDIPATCH (type 1):
 | 0x94 | MaxHwQueuedFlips | 0 |
 | 0x98 | HwQueuedFlipCaps | 0 |
 
+## test57: completion sizes and VMBus padding
+
+The guest's DxgKrnl ETW (test57): command 63 is VmBusGetRegistryKeys
+(the host sends registry values the guest writes under the named key;
+"Classes" asked; with our 8-byte refusal: "Failed to set value of reg
+key ... 0xC000000D", not fatal). DDIQUERYADAPTERINFO failed in
+VmbChannelSendSynchronousRequest with 0xC0000023 (buffer too small):
+our completion was larger than the guest's receive buffer, so the
+DRIVERCAPS contents were never read -> CloseAdapter, Code 43.
+
+VMBus packets carry their length in 8-byte units (offset8/len8): a
+receiver sees every completion padded to 8. vslop sent status + 592 =
+596 bytes, received as 600. A real host is padded the same way, so the
+guest's buffer must be a multiple of 8 below 600: vslop now sends the
+output size asked in all (592: the status, then 588 bytes of output).
+VSLOP_GPUP_DDIQAI_LEN=N (total bytes) and VSLOP_GPUP_DDIQAI_STATUS=0 (the
+output alone, from offset 0) for other layouts; REPLY_LEN_<command>=N
+cuts or zero-fills any command's completion. The same padding is why the
+64-byte refusals overran. Other replies: QUERYADAPTERINFO sends 4 + the
+private data size, padded as the real host's (the WSL2 dump: 556 expected,
+560 sent); OPENADAPTER 16, GIAI 712, CREATEPROCESS and SETIOSPACEREGION 8
+as the dump; 4-byte statuses arrive as 8, as from a real host.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

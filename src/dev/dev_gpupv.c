@@ -238,6 +238,7 @@ static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
 static int answer_override(const char *what, uint32_t n, uint32_t *st);
 static const char *gpv_getenv(const char *name);
 static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn);
+static int env_u32(const char *name, int base, uint32_t *v);
 static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int known, int show, const uint8_t *c, uint32_t after)
 {
     int isv = cmd < 1000;   /* vGPU commands come on the global channel too once GIAI's async flag is set */
@@ -304,15 +305,28 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
             what = wb;
             break;
         }
+        /* the completion's size: VMBus carries lengths in 8-byte units, so
+         * test57's 4 + 592 arrived as 600 and the guest's sync request
+         * failed "buffer too small" (0xC0000023, its ETW). Default: the
+         * output size asked in all, the status first (DDIQAI_LEN: another
+         * total; DDIQAI_STATUS=0: the output alone, no status) */
+        uint32_t total = osz, v;
+        if (env_u32("VSLOP_GPUP_DDIQAI_LEN", 0, &v) && v >= 4 && v <= GPV_DDIQAI_MAX) total = v;
+        const char *sv = gpv_getenv("VSLOP_GPUP_DDIQAI_STATUS");
+        int with_status = !(sv && !strcmp(sv, "0"));
         uint8_t *d = r + 4;
         memcpy(d, c + CMD_HDR + 16, osz);   /* the guest's bytes, a copy */
         char why[96];
         uint32_t qs = ddi_qai(dt, d, osz, why, sizeof why);
-        put32(r, qs);
-        n = 4 + osz;
+        if (with_status) put32(r, qs);
+        else memmove(r, d, osz);   /* the output from offset 0 */
+        uint32_t have = with_status ? 4 + osz : osz;
+        if (total > have) memset(r + have, 0, total - have);
+        n = total;
         char hx8[3 * 16 + 4];
         hex(d, osz < 16 ? osz : 16, hx8, sizeof hx8);
-        snprintf(wb, sizeof wb, "DXGKQAITYPE %u, %u bytes: NTSTATUS 0x%08X (%s), data %s", (unsigned)dt, (unsigned)osz, (unsigned)qs, why, hx8);
+        snprintf(wb, sizeof wb, "DXGKQAITYPE %u, %u bytes: NTSTATUS 0x%08X%s (%s), data %s", (unsigned)dt, (unsigned)osz, (unsigned)qs,
+                 with_status ? "" : " not sent (DDIQAI_STATUS=0)", why, hx8);
         what = wb;
         break;
     }
@@ -394,6 +408,15 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
             else { memset(r, 0, n); put32(r, os); }
             snprintf(wb, sizeof wb, "NTSTATUS 0x%08X set over the control port (%u bytes)", (unsigned)os, (unsigned)n);
             what = wb;
+        }
+    }
+    {   /* gpup set REPLY_LEN_<command>: the completion cut or zero-filled to that many bytes */
+        char k[40];
+        uint32_t len;
+        snprintf(k, sizeof k, "VSLOP_GPUP_REPLY_LEN_%u", (unsigned)cmd);
+        if (known && env_u32(k, 0, &len) && len >= 4 && len <= GPV_QAI_MAX) {
+            if (len > n) memset(r + n, 0, len - n);
+            n = len;
         }
     }
     int ok = vmbus_send(ch, VMB_PKT_COMP, 0, p->trans_id, r, n) == 0;
@@ -775,8 +798,10 @@ static int key_ok(const char *k)
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
                                          "QAI48", "REFUSE_LEN", "DELAY_OFFER" };
-    if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9)) {
-        const char *d = strchr(k, '_') + 1;
+    if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
+    if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
+        !strncmp(k, "REPLY_LEN_", 10)) {
+        const char *d = strrchr(k, '_') + 1;
         if (!*d || strlen(d) > 5) return 0;
         for (; *d; d++) if (*d < '0' || *d > '9') return 0;
         return 1;
@@ -805,7 +830,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     }
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
-    snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) ? "applied at once" : "applied at the next gpup replug");
+    snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }

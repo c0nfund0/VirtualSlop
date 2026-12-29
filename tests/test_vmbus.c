@@ -1127,18 +1127,25 @@ static void test_vgpu(void)
             memset(dq, 0, sizeof dq);
             p32(dq, 1); p32(dq + 8, 592);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
-            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 600 && le32(r) == 0 && le32(r + 4) == 0xFFFFFFFFu && le32(r + 8) == 0xFFFFu &&
+            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 592 && le32(r) == 0 && le32(r + 4) == 0xFFFFFFFFu && le32(r + 8) == 0xFFFFu &&
                   le32(r + 4 + 64) == 0x1D && le32(r + 4 + 68) == 0x460 && le32(r + 4 + 76) == 64 && le32(r + 4 + 92) == 100 &&
-                  le32(r + 4 + 96) == 100 && r[4 + 102] == 1 && r[4 + 160] == 0 && r[4 + 591] == 0,
-                  "DDIQUERYADAPTERINFO type 1: DXGK_DRIVERCAPS built by default (GPU VA, GpuMmu, PV; nodes from the host's NODEMETADATA)");
+                  le32(r + 4 + 96) == 100 && r[4 + 102] == 1 && r[4 + 160] == 0 && r[591] == 0,
+                  "DDIQUERYADAPTERINFO type 1: 592 bytes in all (the size asked: VMBus pads to 8); DXGK_DRIVERCAPS built by default (GPU VA, GpuMmu, PV; nodes from the host's NODEMETADATA)");
             CHECK(gpupv_ctl_set("DDIQAI_1", "1", m, sizeof m) && vg_call(b, n, 0x5F, r, sizeof r, &rl) && le32(r) == 0 && le32(r + 4 + 68) == 0,
                   "DDIQAI_1=1: zeros");
             gpupv_ctl_set("DDIQAI_1", "", m, sizeof m);
-            CHECK(gpupv_ctl_set("DDIPATCH_0", "1:10:A1B2", m, sizeof m) && gpupv_ctl_set("DDIPATCH_1", "1:24E:FFFFFF", m, sizeof m) &&
+            CHECK(gpupv_ctl_set("DDIQAI_STATUS", "0", m, sizeof m) && vg_call(b, n, 0x5E, r, sizeof r, &rl) && rl == 592 &&
+                  le32(r) == 0xFFFFFFFFu && le32(r + 64) == 0x1D, "DDIQAI_STATUS=0: the output from offset 0, no status");
+            CHECK(gpupv_ctl_set("DDIQAI_LEN", "600", m, sizeof m) && vg_call(b, n, 0x5D, r, sizeof r, &rl) && rl == 600 && r[599] == 0,
+                  "DDIQAI_LEN=600: that many bytes");
+            CHECK(gpupv_ctl_set("REPLY_LEN_3", "16", m, sizeof m) && vg_call(b, n, 0x5C, r, sizeof r, &rl) && rl == 16,
+                  "REPLY_LEN_3=16: the completion cut to 16 bytes");
+            gpupv_ctl_set("DDIQAI_STATUS", "", m, sizeof m); gpupv_ctl_set("DDIQAI_LEN", "", m, sizeof m); gpupv_ctl_set("REPLY_LEN_3", "", m, sizeof m);
+            CHECK(gpupv_ctl_set("DDIPATCH_0", "1:10:A1B2", m, sizeof m) && gpupv_ctl_set("DDIPATCH_1", "1:24A:FFFF", m, sizeof m) &&
                   gpupv_ctl_set("DDIPATCH_2", "2:0:11", m, sizeof m), "gpup set DDIPATCH_n");
             CHECK(vg_call(b, n, 0x61, r, sizeof r, &rl) && le32(r) == 0 && r[4 + 0x10] == 0xA1 && r[4 + 0x11] == 0xB2 && r[4 + 0x12] == 0 &&
-                  r[4 + 0x24E] == 0xFF && r[4 + 0x24F] == 0xFF && r[4 + 0x250] == 0 && r[4 + 0x251] == 0 && r[4 + 0x252] == 0,
-                  "DDIPATCH: the bytes at their offsets, none past the output, the other type's patch not applied");
+                  r[4 + 0x24A] == 0xFF && r[4 + 0x24B] == 0xFF && rl == 592,
+                  "DDIPATCH: the bytes at their offsets, the reply still 592 bytes");
             p32(dq, 2);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
             CHECK(vg_call(b, n, 0x62, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "DDIQUERYADAPTERINFO type 2: refused by default");
