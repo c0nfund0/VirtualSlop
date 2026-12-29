@@ -4102,6 +4102,51 @@ The fetched --in folder is now 0700 with 0600 files (vslop-hv.py), and the
 early unit removes its copy. The first boot with an older vslop-hv.py
 still fetches with 0644: test.sh chmods at once.
 
+Run u5 (2026-12-29): keygen worked, but ubuntu-gpup-auto.vmgs is a
+**VMGS version 1** file. That is what Hyper-V's own worker (not OpenHCL)
+writes, and openvmm does not read it (vmgstool takes v1 only as
+HvGuestState's JSON export). The layout, learned from the owner's two
+files (one enrolled by MokManager, one not):
+- The fixed VHD holds a GPT with one partition, type
+  700f0c12-1515-4e4d-8d32-53f685bf44af, "Guest Runtime State Partition"
+  (LBA 34..8158).
+- Partition sectors 0 and 1 hold two 0x60-byte headers: "GUESTRTS", u32
+  version 0x00010000, u32 CRC32 (IEEE, over the 0x60 bytes with the
+  checksum zeroed), u32 sequence, u32 header size 0x60, u32 entry size
+  0x20, u32 active slot, then two slot entries {u64 sector, u64 sectors,
+  u64 valid bytes, u64 0}. Sectors are 512 bytes from the partition start;
+  the slots are at sectors 2 and 4063, 4061 sectors each. The valid header
+  with the higher sequence is current and names the active slot.
+- A slot holds the VM's runtime state as UTF-16LE JSON, NUL included:
+  `{"Version":..,"Devices":{"ac6b8dc1-...":{"Version":{"Major":8,..},
+  "States":{"Nvram":{"Vendors":{"<guid>":{"Variables":{"<name>":
+  {"Attributes":N,"Data":[bytes]}}}},"LastUpdateTime":..},
+  "SecureBootTemplate":{..}}},..}}`. This is the same tree as
+  HvGuestState's export; the variables are not encrypted.
+- The worker writes the inactive slot, then the other header with
+  sequence + 1. A half-written slot under the old header was seen in the
+  file that was never enrolled, so this order is what keeps it
+  crash-safe. The GPT and the VHD footer never change.
+- The MokList that MokManager wrote: attributes 3, one X.509 list, owner
+  shim's GUID. That is the same structure vmgs-mok writes.
+
+`dump` and `add` now handle v1:
+- `add` rebuilds only shim's Variables object (it drops MokNew and
+  MokAuth, and appends to or creates MokList). The rest of the JSON text
+  is kept byte for byte, and the result is parsed again before writing.
+- It writes the inactive slot (zero-filled after the data), then the
+  other header.
+
+Checked on copies of the two files:
+- dump of the enrolled one lists MokList with "x-vslop-PC Secure Boot
+  Module Signature key".
+- add on the never-enrolled one: MokNew and MokAuth are gone, MokList
+  carries exactly our cert, and everything else in the JSON is identical.
+  Only header sector 0 and slot 0 changed, and both headers' CRCs are
+  valid.
+- A second add does nothing; add on the enrolled file appends a second
+  list.
+
 The other way round (option B, not built): the guest makes the pair and
 sends only MOK.der; the private key never leaves the guest. It costs one
 more boot before MokList takes effect, and a reinstalled guest brings a

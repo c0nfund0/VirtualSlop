@@ -24,8 +24,9 @@
  * The .vmgs format (VMGS v3 in a fixed VHD) and the NVRAM blob layout are
  * facts from reading microsoft/openvmm (MIT): vm/vmgs/vmgs_format,
  * vm/vmgs/vmgs/src/vmgs_impl.rs, vm/devices/firmware/
- * hcl_compat_uefi_nvram_storage. Written fresh here. Encrypted files are
- * not written. Links -lcrypt32 -ladvapi32 -lole32.
+ * hcl_compat_uefi_nvram_storage. Version 1 files (Hyper-V's own worker)
+ * were learned from two of the owner's files (see dump_v1). Written fresh
+ * here. Encrypted files are not written. Links -lcrypt32 -ladvapi32 -lole32.
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
@@ -37,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <wchar.h>
 
 #define BLOCK 4096u
@@ -161,7 +163,8 @@ static const char *header_problem(const vmgs_header *h)
     return NULL;
 }
 
-/* opens and checks FILE; WRITE: exclusively, for add */
+/* opens and checks FILE; WRITE: exclusively, for add. 1: a v3 file,
+ * 2: a v1 file (only dump_v1 reads it), 0: neither */
 static int vmgs_open(vmgs *v, const wchar_t *path, int write)
 {
     uint8_t first[2 * SLOT], foot[512];
@@ -190,8 +193,8 @@ static int vmgs_open(vmgs *v, const wchar_t *path, int write)
     memcpy(&h[0], first, HDR_SIZE);
     memcpy(&h[1], first + SLOT, HDR_SIZE);
     if (!memcmp(first + 512, "EFI PART", 8)) {
-        printf("a VMGS version 1 file (GPT inside): not handled\n");
-        return 0;
+        printf("a VMGS version 1 file (GPT inside)\n");
+        return 2;
     }
     for (int i = 0; i < 2; i++) {
         bad[i] = header_problem(&h[i]);
@@ -361,11 +364,15 @@ static int dump_var(const nv_var *h, const uint8_t *name, const uint8_t *data, v
     return 1;
 }
 
+static int dump_v1(vmgs *v);
+
 static int cmd_dump(const wchar_t *path)
 {
     vmgs v;
     int ok = vmgs_open(&v, path, 0);
-    if (ok) {
+    if (ok == 2) {
+        ok = dump_v1(&v);
+    } else if (ok) {
         printf("files:\n");
         for (int i = 0; i < NFILES; i++)
             if (v.table[i].alloc)
@@ -520,6 +527,555 @@ static uint8_t *read_all(const wchar_t *path, uint32_t *n, uint32_t max)
     return p;
 }
 
+/* ---- version 1: what Hyper-V's own worker (vmwp, not OpenHCL) writes.
+ * Learned from two of the owner's files (one enrolled by MokManager, one
+ * not); openvmm reads v1 only from HvGuestState's JSON export:
+ * - the VHD holds a GPT with one partition, type 700f0c12-1515-4e4d-
+ *   8d32-53f685bf44af, "Guest Runtime State Partition";
+ * - the partition's sectors 0 and 1 are two 0x60-byte headers:
+ *   "GUESTRTS", u32 version 0x00010000, u32 CRC32 (over the 0x60 bytes,
+ *   itself zeroed), u32 sequence, u32 header size 0x60, u32 entry size
+ *   0x20, u32 active slot, then two slot entries {u64 sector, u64
+ *   sectors, u64 valid bytes, u64 0} (sectors of 512 from the partition
+ *   start). The valid header with the higher sequence is current;
+ * - a slot holds the VM's runtime state as UTF-16LE JSON with its NUL:
+ *   {"Version":..,"Devices":{"ac6b8dc1-3257-4a70-b1b2-a9c9215659ad":
+ *   {..,"States":{"Nvram":{"Vendors":{"<guid>":{"Variables":{"<name>":
+ *   {"Attributes":N,"Data":[bytes]}}}},"LastUpdateTime":..}}}}};
+ * - the worker writes the other slot, then the other header with
+ *   sequence + 1 naming it (the old slot and header stay valid).
+ * The GPT and the VHD footer do not change. ---- */
+
+#define V1_PART_TYPE "700f0c12-1515-4e4d-8d32-53f685bf44af"
+#define V1_BIOS_DEVICE "ac6b8dc1-3257-4a70-b1b2-a9c9215659ad"
+#define V1_SHIM_VENDOR "605dab50-e046-4300-abb6-3dd810dd8b23"
+
+#pragma pack(push, 1)
+typedef struct {
+    uint64_t signature;
+    uint32_t version, checksum, sequence, header_size, entry_size, active;
+    struct {
+        uint64_t sector, sectors, valid, reserved;
+    } slot[2];
+} v1_header;
+#pragma pack(pop)
+_Static_assert(sizeof(v1_header) == 0x60, "v1 header");
+
+typedef struct {
+    uint64_t part; /* the partition's byte offset */
+    uint64_t part_bytes;
+    v1_header hdr;
+    int cur; /* the current header's sector, 0 or 1 */
+    char *json; /* the active slot's JSON as ASCII */
+    size_t json_n;
+    int had_nul;
+} v1_store;
+
+static int v1_header_ok(const v1_header *h)
+{
+    v1_header z = *h;
+    z.checksum = 0;
+    return !memcmp(&h->signature, "GUESTRTS", 8) && h->version == 0x00010000 &&
+           h->header_size == 0x60 && h->entry_size == 0x20 && h->active < 2 &&
+           crc32_ieee(&z, sizeof z) == h->checksum;
+}
+
+static int v1_load(vmgs *v, v1_store *s, int verbose)
+{
+    uint8_t gh[512], ent[128];
+    uint64_t elba;
+    uint32_t ecount, esize;
+    memset(s, 0, sizeof *s);
+    if (!rd(v->h, 512, gh, 512) || memcmp(gh, "EFI PART", 8))
+        return 0;
+    memcpy(&elba, gh + 72, 8);
+    memcpy(&ecount, gh + 80, 4);
+    memcpy(&esize, gh + 84, 4);
+    if (esize < 128 || esize > 4096 || ecount > 256)
+        return 0;
+    for (uint32_t i = 0; i < ecount && !s->part; i++) {
+        char t[40], name[40];
+        uint64_t fl, ll;
+        if (!rd(v->h, elba * 512 + (uint64_t)i * esize, ent, sizeof ent))
+            return 0;
+        guid_str((const GUID *)ent, t);
+        memcpy(&fl, ent + 32, 8);
+        memcpy(&ll, ent + 40, 8);
+        name_str(ent + 56, 72, name, sizeof name);
+        if (strcmp(t, "00000000-0000-0000-0000-000000000000") && verbose)
+            printf("partition %u: \"%s\" type %s, LBA %llu..%llu\n", i, name, t,
+                   (unsigned long long)fl, (unsigned long long)ll);
+        if (!strcmp(t, V1_PART_TYPE) && ll >= fl + 2 && (ll + 1) * 512 <= v->data_size) {
+            s->part = fl * 512;
+            s->part_bytes = (ll - fl + 1) * 512;
+        }
+    }
+    if (!s->part) {
+        printf("no guest runtime state partition (type %s)\n", V1_PART_TYPE);
+        return 0;
+    }
+    v1_header h[2];
+    int ok[2];
+    for (int i = 0; i < 2; i++) {
+        ok[i] = rd(v->h, s->part + 512u * i, &h[i], sizeof h[i]) && v1_header_ok(&h[i]);
+        if (verbose)
+            printf("header %d: %s, sequence %u, active slot %u, slots: sector %llu (%llu bytes), "
+                   "sector %llu (%llu bytes)\n",
+                   i, ok[i] ? "valid" : "INVALID", h[i].sequence, h[i].active,
+                   (unsigned long long)h[i].slot[0].sector, (unsigned long long)h[i].slot[0].valid,
+                   (unsigned long long)h[i].slot[1].sector, (unsigned long long)h[i].slot[1].valid);
+    }
+    if (!ok[0] && !ok[1]) {
+        printf("no valid header\n");
+        return 0;
+    }
+    s->cur = !ok[0] ? 1 : !ok[1] ? 0 : (int32_t)(h[1].sequence - h[0].sequence) > 0 ? 1 : 0;
+    s->hdr = h[s->cur];
+    for (int i = 0; i < 2; i++)
+        if (s->hdr.slot[i].sector < 2 ||
+            (s->hdr.slot[i].sector + s->hdr.slot[i].sectors) * 512 > s->part_bytes ||
+            s->hdr.slot[i].valid > s->hdr.slot[i].sectors * 512) {
+            printf("slot %d out of the partition\n", i);
+            return 0;
+        }
+    for (int i = 0; i < 2; i++)
+        for (int k = i + 1; k < 2; k++)
+            if (s->hdr.slot[i].sector < s->hdr.slot[k].sector + s->hdr.slot[k].sectors &&
+                s->hdr.slot[k].sector < s->hdr.slot[i].sector + s->hdr.slot[i].sectors) {
+                printf("the slots overlap\n");
+                return 0;
+            }
+    uint32_t a = s->hdr.active;
+    uint64_t n = s->hdr.slot[a].valid;
+    if (n < 4 || n % 2 || n > 16u << 20)
+        return 0;
+    uint8_t *u = malloc((size_t)n);
+    s->json = malloc((size_t)n / 2 + 1);
+    if (!u || !s->json || !rd(v->h, s->part + s->hdr.slot[a].sector * 512, u, (DWORD)n)) {
+        free(u);
+        return 0;
+    }
+    size_t k = 0;
+    for (size_t i = 0; i < n; i += 2) {
+        unsigned c = u[i] | u[i + 1] << 8;
+        if (!c) {
+            s->had_nul = 1;
+            break;
+        }
+        if (c > 0x7e) { /* not ASCII: shown as '?', never written back */
+            c = '?';
+            s->had_nul = -1000;
+        }
+        s->json[k++] = (char)c;
+    }
+    s->json[k] = 0;
+    s->json_n = k;
+    free(u);
+    if (verbose)
+        printf("current: header %d, slot %u, %llu bytes of UTF-16 JSON\n", s->cur, a,
+               (unsigned long long)n);
+    return 1;
+}
+
+/* a tiny JSON walker over the ASCII text: positions, no copies */
+static size_t js_ws(const char *s, size_t i, size_t n)
+{
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        i++;
+    return i;
+}
+
+/* the index after the value at I (after white space), or 0 */
+static size_t js_skip(const char *s, size_t i, size_t n, int depth)
+{
+    i = js_ws(s, i, n);
+    if (i >= n || depth > 64)
+        return 0;
+    if (s[i] == '"') {
+        for (i++; i < n; i++)
+            if (s[i] == '\\')
+                i++;
+            else if (s[i] == '"')
+                return i + 1;
+        return 0;
+    }
+    if (s[i] == '{' || s[i] == '[') {
+        char close = s[i] == '{' ? '}' : ']';
+        i = js_ws(s, i + 1, n);
+        if (i < n && s[i] == close)
+            return i + 1;
+        for (;;) {
+            if (close == '}') {
+                i = js_skip(s, i, n, depth + 1); /* the key */
+                if (!i || (i = js_ws(s, i, n)) >= n || s[i] != ':')
+                    return 0;
+                i++;
+            }
+            i = js_skip(s, i, n, depth + 1);
+            if (!i || (i = js_ws(s, i, n)) >= n)
+                return 0;
+            if (s[i] == close)
+                return i + 1;
+            if (s[i] != ',')
+                return 0;
+            i++;
+        }
+    }
+    size_t b = i;
+    while (i < n && (isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.'))
+        i++;
+    return i > b ? i : 0;
+}
+
+typedef struct {
+    size_t key, key_n; /* inside the quotes */
+    size_t val, val_end;
+    size_t start, end; /* the member's text, key to value */
+} js_member;
+
+/* the members of the object at OBJ ('{'), at most MAX; -1 if malformed */
+static int js_members(const char *s, size_t obj, size_t n, js_member *m, int max)
+{
+    size_t i = js_ws(s, obj, n);
+    int k = 0;
+    if (i >= n || s[i] != '{')
+        return -1;
+    i = js_ws(s, i + 1, n);
+    if (i < n && s[i] == '}')
+        return 0;
+    for (;;) {
+        js_member t;
+        if (i >= n || s[i] != '"')
+            return -1;
+        t.start = i;
+        t.key = i + 1;
+        size_t e = js_skip(s, i, n, 0);
+        if (!e)
+            return -1;
+        t.key_n = e - 1 - t.key;
+        i = js_ws(s, e, n);
+        if (i >= n || s[i] != ':')
+            return -1;
+        t.val = js_ws(s, i + 1, n);
+        t.val_end = js_skip(s, t.val, n, 0);
+        if (!t.val_end)
+            return -1;
+        t.end = t.val_end;
+        if (k < max)
+            m[k] = t;
+        k++;
+        i = js_ws(s, t.val_end, n);
+        if (i < n && s[i] == '}')
+            return k > max ? -1 : k;
+        if (i >= n || s[i] != ',')
+            return -1;
+        i = js_ws(s, i + 1, n);
+    }
+}
+
+static int js_key_is(const char *s, const js_member *m, const char *key)
+{
+    size_t l = strlen(key);
+    return m->key_n == l && !_strnicmp(s + m->key, key, l);
+}
+
+/* the value of KEY in the object at OBJ, or 0 */
+static size_t js_get(const char *s, size_t obj, size_t n, const char *key)
+{
+    static js_member m[512];
+    int k = js_members(s, obj, n, m, 512);
+    for (int i = 0; i < k; i++)
+        if (js_key_is(s, &m[i], key))
+            return m[i].val;
+    return 0;
+}
+
+/* a "Data" array of byte numbers -> malloc'ed bytes */
+static uint8_t *js_bytes(const char *s, size_t i, size_t n, uint32_t *out_n)
+{
+    size_t end = js_skip(s, i, n, 0);
+    *out_n = 0;
+    if (!end || s[i] != '[')
+        return NULL;
+    uint8_t *b = malloc(end - i);
+    uint32_t k = 0;
+    if (!b)
+        return NULL;
+    for (i++; i < end;) {
+        i = js_ws(s, i, end);
+        if (s[i] == ']')
+            break;
+        unsigned v = 0;
+        int dig = 0;
+        while (i < end && s[i] >= '0' && s[i] <= '9' && v < 1000) {
+            v = v * 10 + (unsigned)(s[i++] - '0');
+            dig++;
+        }
+        if (!dig || v > 255) {
+            free(b);
+            return NULL;
+        }
+        b[k++] = (uint8_t)v;
+        i = js_ws(s, i, end);
+        if (s[i] == ',')
+            i++;
+    }
+    *out_n = k;
+    return b;
+}
+
+/* the Vendors object of the BIOS loader's Nvram state, or 0 */
+static size_t v1_vendors(const v1_store *st)
+{
+    const char *s = st->json;
+    size_t n = st->json_n, x = 0;
+    if (!(x = js_get(s, 0, n, "Devices")) || !(x = js_get(s, x, n, V1_BIOS_DEVICE)) ||
+        !(x = js_get(s, x, n, "States")) || !(x = js_get(s, x, n, "Nvram")) ||
+        !(x = js_get(s, x, n, "Vendors")))
+        return 0;
+    return x;
+}
+
+static int v1_dump_vars(const v1_store *st)
+{
+    const char *s = st->json;
+    size_t n = st->json_n, vendors = v1_vendors(st);
+    static js_member ven[64], var[256];
+    if (!vendors) {
+        printf("no Devices/%s/States/Nvram/Vendors in the JSON\n", V1_BIOS_DEVICE);
+        return 0;
+    }
+    int nv = js_members(s, vendors, n, ven, 64);
+    printf("UEFI variables:\n");
+    for (int i = 0; i < nv && i < 64; i++) {
+        GUID g;
+        char gs[40];
+        snprintf(gs, sizeof gs, "%.*s", (int)ven[i].key_n, s + ven[i].key);
+        size_t vars = js_get(s, ven[i].val, n, "Variables");
+        int nvar = vars ? js_members(s, vars, n, var, 256) : -1;
+        unsigned d1, d2, d3, b[8];
+        if (sscanf(gs, "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x", &d1, &d2, &d3, &b[0], &b[1], &b[2],
+                   &b[3], &b[4], &b[5], &b[6], &b[7]) != 11) {
+            printf("  vendor \"%s\": not a GUID\n", gs);
+            continue;
+        }
+        g.Data1 = d1;
+        g.Data2 = (unsigned short)d2;
+        g.Data3 = (unsigned short)d3;
+        for (int k = 0; k < 8; k++)
+            g.Data4[k] = (unsigned char)b[k];
+        for (int k = 0; k < nvar && k < 256; k++) {
+            size_t at = js_get(s, var[k].val, n, "Attributes"), da = js_get(s, var[k].val, n, "Data");
+            uint32_t dn = 0;
+            uint8_t *data = da ? js_bytes(s, da, n, &dn) : NULL;
+            uint8_t name[130];
+            size_t ln = var[k].key_n > 63 ? 63 : var[k].key_n;
+            nv_var h;
+            memset(&h, 0, sizeof h);
+            for (size_t c = 0; c < ln; c++) {
+                name[2 * c] = (uint8_t)s[var[k].key + c];
+                name[2 * c + 1] = 0;
+            }
+            name[2 * ln] = name[2 * ln + 1] = 0;
+            h.attributes = at ? (uint32_t)strtoul(s + at, NULL, 10) : 0;
+            h.vendor = g;
+            h.name_bytes = (uint16_t)(2 * ln + 2);
+            h.data_bytes = (uint16_t)(dn > 65535 ? 65535 : dn);
+            dump_var(&h, name, data ? data : (const uint8_t *)"", NULL);
+            free(data);
+        }
+    }
+    return 1;
+}
+
+static int dump_v1(vmgs *v)
+{
+    v1_store st;
+    int ok = v1_load(v, &st, 1) && v1_dump_vars(&st);
+    free(st.json);
+    return ok;
+}
+
+/* text buffer for the new JSON */
+typedef struct {
+    char *p;
+    size_t n, cap;
+} sbuf;
+
+static int sb_put(sbuf *b, const char *s, size_t n)
+{
+    if (b->n + n + 1 > b->cap) {
+        size_t c = (b->n + n + 1) * 2;
+        char *q = realloc(b->p, c);
+        if (!q)
+            return 0;
+        b->p = q;
+        b->cap = c;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+    return 1;
+}
+
+static int sb_puts(sbuf *b, const char *s)
+{
+    return sb_put(b, s, strlen(s));
+}
+
+static int sb_mok_var(sbuf *b, const uint8_t *d, uint32_t n)
+{
+    char t[8];
+    if (!sb_puts(b, "\"MokList\":{\"Attributes\":3,\"Data\":["))
+        return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        int l = snprintf(t, sizeof t, i ? ",%u" : "%u", d[i]);
+        if (!sb_put(b, t, (size_t)l))
+            return 0;
+    }
+    return sb_put(b, "]}", 2);
+}
+
+static int add_v1(vmgs *v, const uint8_t *cert, uint32_t cn)
+{
+    v1_store st;
+    sbuf out = {0};
+    uint8_t *old_mok = NULL, *mok = NULL, *u = NULL;
+    uint32_t old_n = 0;
+    int rc = 1;
+    static js_member ven[64], var[256];
+    if (!v1_load(v, &st, 1))
+        goto done;
+    if (st.had_nul < 0) {
+        printf("the JSON has non-ASCII text: not written\n");
+        goto done;
+    }
+    const char *s = st.json;
+    size_t n = st.json_n, vendors = v1_vendors(&st);
+    if (!vendors) {
+        printf("no UEFI variables in the JSON: not written\n");
+        goto done;
+    }
+    int nv = js_members(s, vendors, n, ven, 64);
+    if (nv < 0 || nv > 64) {
+        printf("the Vendors object does not parse: not written\n");
+        goto done;
+    }
+    int shim = -1;
+    for (int i = 0; i < nv; i++)
+        if (js_key_is(s, &ven[i], V1_SHIM_VENDOR))
+            shim = i;
+    size_t vars = shim >= 0 ? js_get(s, ven[shim].val, n, "Variables") : 0;
+    int nvar = vars ? js_members(s, vars, n, var, 256) : 0;
+    if (nvar < 0 || nvar > 256) {
+        printf("shim's Variables object does not parse: not written\n");
+        goto done;
+    }
+    int drop = 0, have = 0;
+    for (int k = 0; k < nvar; k++) {
+        if (js_key_is(s, &var[k], "MokList")) {
+            size_t at = js_get(s, var[k].val, n, "Attributes"), da = js_get(s, var[k].val, n, "Data");
+            if (!at || strtoul(s + at, NULL, 10) != VAR_NV_BS || !da ||
+                !(old_mok = js_bytes(s, da, n, &old_n))) {
+                printf("MokList is not NV|BS with data: not written\n");
+                goto done;
+            }
+            have = find_cert(old_mok, old_n, cert, cn);
+        } else if (js_key_is(s, &var[k], "MokNew") || js_key_is(s, &var[k], "MokAuth")) {
+            printf("removing %.*s (a pending MokManager request)\n", (int)var[k].key_n, s + var[k].key);
+            drop++;
+        }
+    }
+    if (have && !drop) {
+        printf("the certificate is in MokList already: nothing to do\n");
+        rc = 0;
+        goto done;
+    }
+    sig_list l;
+    uint32_t add = have ? 0 : sizeof l + 16 + cn;
+    mok = malloc(old_n + add + 1);
+    if (!mok)
+        goto done;
+    if (old_n)
+        memcpy(mok, old_mok, old_n);
+    if (add) {
+        l.type = x509_guid;
+        l.list_size = add;
+        l.header_size = 0;
+        l.sig_size = 16 + cn;
+        memcpy(mok + old_n, &l, sizeof l);
+        memcpy(mok + old_n + sizeof l, &shim_guid, 16);
+        memcpy(mok + old_n + sizeof l + 16, cert, cn);
+    }
+    /* the new text: shim's Variables (or vendor) rebuilt, the rest as it was */
+    if (vars) {
+        int first = 1;
+        if (!sb_put(&out, s, vars) || !sb_put(&out, "{", 1))
+            goto done;
+        for (int k = 0; k < nvar; k++) {
+            if (js_key_is(s, &var[k], "MokList") || js_key_is(s, &var[k], "MokNew") ||
+                js_key_is(s, &var[k], "MokAuth"))
+                continue;
+            if ((!first && !sb_put(&out, ",", 1)) || !sb_put(&out, s + var[k].start, var[k].end - var[k].start))
+                goto done;
+            first = 0;
+        }
+        size_t vend = js_skip(s, vars, n, 0);
+        if ((!first && !sb_put(&out, ",", 1)) || !sb_mok_var(&out, mok, old_n + add) ||
+            !sb_put(&out, "}", 1) || !sb_put(&out, s + vend, n - vend))
+            goto done;
+    } else {
+        size_t in = js_ws(s, vendors, n) + 1;
+        if (!sb_put(&out, s, in) || !sb_puts(&out, "\"" V1_SHIM_VENDOR "\":{\"Variables\":{") ||
+            !sb_mok_var(&out, mok, old_n + add) || !sb_put(&out, "}}", 2) ||
+            (nv && !sb_put(&out, ",", 1)) || !sb_put(&out, s + in, n - in))
+            goto done;
+    }
+    size_t whole = js_skip(out.p, 0, out.n, 0);
+    if (!whole || js_ws(out.p, whole, out.n) != out.n) {
+        printf("internal: the new JSON does not parse\n");
+        goto done;
+    }
+    /* UTF-16LE with the NUL, into the other slot, then the other header */
+    uint32_t b = st.hdr.active ^ 1;
+    uint64_t un = (uint64_t)(out.n + (st.had_nul ? 1 : 0)) * 2, cap = st.hdr.slot[b].sectors * 512;
+    if (un > cap) {
+        printf("the new state (%llu bytes) does not fit the slot (%llu): not written\n",
+               (unsigned long long)un, (unsigned long long)cap);
+        goto done;
+    }
+    u = calloc(1, (size_t)cap);
+    if (!u)
+        goto done;
+    for (size_t i = 0; i < out.n; i++)
+        u[2 * i] = (uint8_t)out.p[i];
+    if (!wr(v->h, st.part + st.hdr.slot[b].sector * 512, u, (DWORD)cap) || !FlushFileBuffers(v->h)) {
+        printf("writing the slot failed (error %lu); the current state is untouched\n", GetLastError());
+        goto done;
+    }
+    v1_header nh = st.hdr;
+    nh.sequence = st.hdr.sequence + 1;
+    nh.active = b;
+    nh.slot[b].valid = un;
+    nh.checksum = 0;
+    nh.checksum = crc32_ieee(&nh, sizeof nh);
+    int hs = st.cur ^ 1;
+    if (!wr(v->h, st.part + 512u * hs, &nh, sizeof nh) || !FlushFileBuffers(v->h)) {
+        printf("writing the header failed (error %lu)\n", GetLastError());
+        goto done;
+    }
+    printf("written: slot %u (%llu bytes of UTF-16 JSON), header %d sequence %u\n", b,
+           (unsigned long long)un, hs, nh.sequence);
+    rc = 0;
+done:
+    free(st.json);
+    free(out.p);
+    free(old_mok);
+    free(mok);
+    free(u);
+    return rc;
+}
+
 static int cmd_add(const wchar_t *path, const wchar_t *cert_path)
 {
     uint32_t cn;
@@ -551,7 +1107,18 @@ static int cmd_add(const wchar_t *path, const wchar_t *cert_path)
     uint8_t *old = NULL, *blob = NULL, *mok = NULL;
     add_ctx c;
     memset(&c, 0, sizeof c);
-    if (!vmgs_open(&v, path, 1))
+    int kind = vmgs_open(&v, path, 1);
+    if (kind == 2) {
+        rc = add_v1(&v, cert, cn);
+        if (!rc) {
+            CloseHandle(v.h);
+            v.h = NULL;
+            printf("\nread back:\n");
+            rc = cmd_dump(path);
+        }
+        goto out;
+    }
+    if (kind != 1)
         goto out;
     if (v.hdr.encryption_algorithm || (v.table[BIOS_NVRAM].attributes & 1)) {
         printf("an encrypted guest state: not written\n");
