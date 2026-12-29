@@ -48,6 +48,42 @@ off` or `-noagent` turns it off (`agent = off` in `-config`), and under
 - `-agent-clip both|to-guest|from-guest|off` (default both).
 - `-agent-files both|to-guest|from-guest|off` (default both).
 
+## Transports
+
+One protocol, two transports (docs/ENGINES.md: one guest tools package,
+one guest channel):
+
+| Engine | Host | Guest |
+| --- | --- | --- |
+| native | the virtio-serial port above (`agent_init()`) | `\\.\Global\org.virtualslop.agent.0`, `/dev/virtio-ports/org.virtualslop.agent.0` |
+| `-engine hcs` | a Hyper-V socket: service port `AGP_HVSOCK_PORT` = 50126 (`HCS_PORT_AGENT`), service id `0000c3ce-facb-11e6-bd58-64006a7986d3`, listened on bound to the VM's own id (`src/host/agent_hvsock_win.c`) | Windows: `AF_HYPERV` to `HV_GUID_PARENT`, that service id; Linux: `AF_VSOCK` to CID 2 (the host), port 50126 (the kernel's `hv_sock`) |
+
+The guest agent uses the port when it is there and the Hyper-V socket
+otherwise (a port that is there but refuses, such as access denied, is not
+passed over). It retries with a backoff: 1, 2, 4 ... 16 s between
+attempts while nothing answers, back to 1 s once the host said hello (a
+host that accepts and drops the connection makes no tight loop either).
+Windows connects within 2 s (`HVSOCKET_CONNECT_TIMEOUT`); its ws2_32
+functions are looked up at run time from System32, as wtsapi32's, so
+every build line links the agent unchanged. Linux: `--vsock CID:PORT` uses
+only the socket (tests: CID 1 is the machine itself).
+
+On the host, `src/ctl/agent.c` takes its transport through a seam
+(`AgentTransport` in agent.h: one write function that never waits, and
+the events open, bytes, room, poll), so both transports run the same
+session, parsers and limits. `src/ctl/agent_stream.c` runs a connected
+stream: one connection at a time on the listener's thread, at most 64 KB
+read per wake and handed to agent.c under the device lock, writes cut
+short when the socket is full and continued when it takes bytes again
+(room), a poll every 50 ms. A session is one connection: when it ends,
+a half-received file is deleted and waiting requests end, as when the
+port closes. The listener accepts the next connection only after the
+current one ended, at most four a second. With HCS the control port's
+`agent`, `clipboard` and `drop` work as with the native engine, and the
+VM window's Devices > Send files, Open received files and the clipboard
+(`src/agent_win.h`, shared by both windows) do too. Snapshots do not
+apply (HCS has none).
+
 ## Protocol (src/ctl/agent_proto.h)
 
 A byte stream of messages. Each message: an 8-byte header, little-endian:
@@ -444,6 +480,14 @@ does not send it one, so this only matters to a peer that ignores caps).
   (multiport handshake, port open, data both ways, hostile control
   messages and rings), the host agent end to end over the device (files
   both ways into a temporary folder, clipboard, limits, hostile messages).
+- `tests/test_agent_stream.c` (run by `tests/test_agent.sh`): the
+  transport seam on an in-memory transport (session per connection,
+  clipboard, files each way through a transport that fills and takes bytes
+  again, requests, hostile streams, a transport that claims too much), the
+  stream transport on a thread over a socket pair (3 MB to a slow guest,
+  1 MB back, close and stop), and the Linux guest agent over vsock on the
+  machine itself (hello, a file, the clipboard both ways, reconnect;
+  skipped without vsock loopback). Nothing here runs on real Hyper-V.
 - `tests/fuzz/fuzz_agent.c`: the device (control messages, raw rings,
   BAR0) and the host agent behind it (templated messages with fuzzed
   fields, drops, snapshot section round trip).

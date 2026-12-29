@@ -1829,6 +1829,7 @@ static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
 }
 
 int (*ctl_engine_cmd)(const char *line, char *out, size_t outn);
+volatile atom_t ctl_engine_agent;
 
 /* -engine hcs: the other engine's commands (control.h) */
 static void ctl_engine_command(CtlConn *c, const char *line)
@@ -1853,7 +1854,14 @@ static void ctl_command(CtlConn *c, const char *line)
     ctl_word(&rest, &rn);                           /* is there anything after the command? */
     int noarg = rn == 0;
     if (!n) return;                                 /* empty line: no reply, as a shell would */
-    if (ctl_engine_cmd) { ctl_engine_command(c, line); return; }
+    if (ctl_engine_cmd) {
+        int ag = ATOM_LOAD(&ctl_engine_agent);
+        if (ag && ctl_is(w, n, "agent")) ctl_cmd_agent(c, p);
+        else if (ag && ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
+        else if (ag && ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
+        else ctl_engine_command(c, line);
+        return;
+    }
     if (ctl_is(w, n, "help") && noarg) { CtlOut o = { 0 }; co_put(&o, CTL_HELP, sizeof CTL_HELP - 1); ctl_data(c, &o, "text"); free(o.p); }
     else if (ctl_is(w, n, "screen")) {
         size_t an; const char *a = ctl_word(&p, &an);

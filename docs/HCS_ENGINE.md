@@ -62,7 +62,7 @@ controller, a 1600x900 synthetic display, keyboard and mouse, UEFI with
 Secure Boot (the guest OS's template) and its variables kept in the guest
 state file `<disk>.vmgs` next to the disk, a vTPM for Windows guests, the
 shutdown and heartbeat integration services, the guest tools' Hyper-V
-socket services (the agent on port 50126, the fast view on 50125), and
+socket services (the guest agent on port 50126, below; the fast view on 50125), and
 with `-gpu partition` every host GPU (assignment mode "Mirror"). No boot
 entry is fixed: the firmware boots what the guest state file names, else
 the disk's default loader, and the guest may restart.
@@ -162,6 +162,7 @@ certificates with that friendly name, and their keys.
 | `stat` | engine, state, disk, memory, processors, GPU |
 | `shutdown [SEC]` | asks the guest to shut down; with SEC (1-3600) switches it off after SEC seconds if it has not |
 | `poweroff` | switches the VM off now |
+| `agent [ip \| shutdown \| reboot \| time-sync]`, `clipboard [set TEXT]`, `drop NAME` | the guest agent, as with the native engine (not with `-agent off`) |
 | `quit` | closes the connection |
 
 Every other command of the native engine is answered "not available with
@@ -223,10 +224,12 @@ Options are sorted into three groups, and anything new is refused until
 it is decided for this mode (fail closed):
 
 - **used**: `-m`, `-smp`, `-hda`, `-drive` (one disk; a CD drive is left
-  out with a note), `-engine`, `-gpu`, `-control`, `-display`;
+  out with a note), `-engine`, `-gpu`, `-control`, `-display`, the guest
+  agent's (`-agent`, `-noagent`, `-agent-dir`, `-agent-clip`,
+  `-agent-files`);
 - **left out, with one note line**: what has no meaning for a Hyper-V VM
   (`-net`, `-nic`, `-tpm`, `-bios`, `-cdrom`, `-boot`, `-usb`, `-vga`,
-  `-uuid`, the guest-agent options, the window options, `-attach` ...);
+  `-uuid`, the window options, `-attach` ...);
 - **refused**: what the user would expect to work but does not here:
   `-share`, `-usbdev`, `-audio`, `-gpu3d on`, `-virtio-input`,
   `-kernel`/`-initrd`/`-append`, `-fda`, `-serial`, `-vnc`, `-record`,
@@ -421,11 +424,37 @@ once it sees a TPM: its disk can then be read only together with its
 is in the Microsoft account, or `manage-bde -protectors -get C:` in the
 guest.
 
+## The guest agent
+
+The guest tools' vslop-agent (docs/GUEST_AGENT.md) talks to vslop over a
+Hyper-V socket here instead of the virtio-serial port: vslop listens on
+service port 50126 (`HCS_PORT_AGENT`), bound to this VM's id, so only this
+VM reaches it; the agent connects there when the guest has no agent port
+(Windows: `AF_HYPERV` to the parent; Linux: `AF_VSOCK`, CID 2). The same
+protocol and host code as on the native engine run over it, with every
+limit: clipboard both ways, files both ways (Devices > Send files, Open
+received files; `-agent-dir`), `agent ip`, a shutdown or restart through
+the agent, setting the guest's clock. One connection at a time.
+`-agent off` turns the listener off.
+
+Where later guest requests plug in: a new request type goes into
+`src/ctl/agent_proto.h` (a capability bit in HELLO, an id-matched answer as
+protocol 2's requests) and its handler into `ag_msg()` in
+`src/ctl/agent.c`, which both transports share. The TPM module-signing
+request (the guest sends a module digest, the host's TPM key signs it:
+`sign_key.h`'s "tpm" provider, research/hcs-tpm "sign") is such a request,
+answered from the host-side provider and bounded by the decoder's
+`AGP_BODY_MAX`. Delivering the staged folder (the host's driver files,
+the module signing key pair) is the existing file transfer with a target
+the guest service accepts: the files go over this channel into the
+staged folder's checks (above), not to Downloads; neither is written yet.
+
 ## What works and what does not (yet)
 
 Works: start, the window (keyboard, mouse, scaling, reconnect after a
 guest restart), the GPU partition, shutdown and power off from the window,
-Ctrl-C and the control port, the disk conversion.
+Ctrl-C and the control port, the disk conversion, the guest agent over its
+Hyper-V socket (clipboard, files, guest IP, clock, shutdown through it).
 
 Not in this increment: snapshots and machine save states, linked clones,
 shared folders, USB devices, sound, network settings (the VM has no
@@ -446,6 +475,8 @@ non-administrator.
 | `src/host/hcs_fast_win.c` | Windows: the fast view's receiver (Hyper-V socket, port 50125) and its D3D11 presenter |
 | `src/core/fastview.c` | portable: the host's checks on every fast-view message (fuzz target `fastview`) |
 | `src/host/hcs_cert_win.c` | Windows: `-hcs-cert` |
+| `src/host/agent_hvsock_win.c` | Windows: the guest agent's Hyper-V socket (port 50126), one connection at a time |
+| `src/ctl/agent_stream.c` | portable: the guest agent (`src/ctl/agent.c`) over a connected stream; tests in `tests/test_agent_stream.c` |
 | `src/manager_engine.h` | portable: the manager's engine settings in vm.cfg, its greying from `engine_caps()`, the elevation decision, the log's hints, the disk's conversion (`tests/test_manager.sh`) |
 | `src/manager_hcs_win.h` | Windows: the manager's elevated start, the conversion's progress window, `-hcs-cert` from the Engine page |
 | `src/disk/vmgs.c` | portable: the guest state file (.vmgs v1 and v3): UEFI variables read, written in place crash-safe |

@@ -166,6 +166,10 @@ extern struct ctl_cfg_state ctl_cfg;
 enum { CTL_ENG_OK, CTL_ENG_ERR, CTL_ENG_DATA, CTL_ENG_BYE };
 #define CTL_ENG_OUT 2048
 extern int (*ctl_engine_cmd)(const char *line, char *out, size_t outn);
+/* ... and with it, set: the guest agent runs on the engine's own channel
+ * (ctl/agent.h on a Hyper-V socket), so `agent`, `clipboard` and `drop`
+ * stay this file's commands (ATOM_XCHG/ATOM_LOAD). */
+extern volatile atom_t ctl_engine_agent;
 int ctl_parse_addr(const char *s, size_t len, uint32_t *ip, uint16_t *port);
 int ctl_parse_token(const char *opt, const char *t, char *out, char *err, size_t errn);
 int ctl_token_eq(const char *want, const char *got, size_t n);

@@ -2,7 +2,8 @@
 /*
  * agent_proto.h - the guest agent protocol (clipboard, file transfer;
  * from protocol 2 also the guest's addresses, shutdown and its clock)
- * spoken over the virtio-serial port "org.virtualslop.agent.0". Pure code:
+ * spoken over the virtio-serial port "org.virtualslop.agent.0" or a Hyper-V
+ * socket (AGP_HVSOCK_PORT). Pure code:
  * no host, guest or device calls, only <stdint.h>/<string.h>, so the host
  * (src/ctl/agent.c) and both guest agents (tools/guest-agent/) link the
  * same file. docs/GUEST_AGENT.md describes the protocol.
@@ -20,6 +21,11 @@
 #include <stdint.h>
 
 #define AGP_PORT_NAME   "org.virtualslop.agent.0"
+/* The same protocol's second transport (docs/GUEST_AGENT.md "Transports"):
+ * a Hyper-V socket, service id <port as 8 hex digits>-facb-11e6-bd58-
+ * 64006a7986d3 (core/hcs_doc.h HCS_PORT_AGENT); a Linux guest reaches it
+ * as AF_VSOCK, CID 2 (the host), this port. */
+#define AGP_HVSOCK_PORT 50126u
 #define AGP_MAGIC       0x5356u          /* "VS" */
 #define AGP_VERSION     2u               /* 1: 0.3's agents (clipboard, files) */
 #define AGP_HDR         8u
