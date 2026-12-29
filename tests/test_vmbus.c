@@ -971,6 +971,24 @@ static int32_t fake_escape(uint32_t device, uint32_t context, uint32_t flags, ui
     if (len) data[0] ^= 0xFF;   /* the driver's answer */
     return 0;
 }
+static unsigned fv_live, fv_res;
+static uint64_t fv_size;
+static uint32_t fv_alloc, fm_count, fm_first;
+static int32_t fake_map_va(GpupMapVa *m) { fv_alloc = m->alloc; fv_size = m->size; m->va = 0x100000000ull; m->fence = 7; fv_live++; return 0x103; }
+static int32_t fake_reserve_va(uint64_t base, uint64_t min, uint64_t max, uint64_t size, uint32_t type, uint64_t dp, uint64_t *va, uint64_t *fence)
+{
+    (void)base; (void)min; (void)max; (void)type; (void)dp;
+    *va = 0x200000000ull; *fence = 0; fv_res++; fv_live++; fv_size = size; return 0;
+}
+static void fake_free_va(uint64_t base, uint64_t size) { (void)base; (void)size; if (fv_live) fv_live--; }
+static int32_t fake_make_resident(uint32_t pq, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *fence, uint64_t *trim)
+{
+    (void)pq; (void)flags; fm_count = count; fm_first = allocs[0]; *fence = 9; *trim = 0; return 0x103;
+}
+static int32_t fake_evict(uint32_t device, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *trim)
+{
+    (void)device; (void)flags; fm_count = count; fm_first = allocs[0]; *trim = 4096; return 0;
+}
 static unsigned fa_res, fa_allocs, fa_single;
 static uint32_t fa_count, fa_rt, fa_rp, fa_p0, fa_flags, fa_lastres;
 static int32_t fake_alloc_create(GpupAlloc *a)
@@ -1193,7 +1211,8 @@ static void test_vgpu(void)
         h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
         h.device_create = fake_device_create; h.device_destroy = fake_device_destroy; h.stats = fake_stats;
         h.context_create = fake_context_create; h.context_destroy = fake_context_destroy;
-        h.escape = fake_escape; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
+        h.escape = fake_escape; h.map_va = fake_map_va; h.reserve_va = fake_reserve_va; h.free_va = fake_free_va;
+        h.make_resident = fake_make_resident; h.evict = fake_evict; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1459,6 +1478,54 @@ static void test_vgpu(void)
                 p32(ca + 52 + 4, 4);
                 n = dxg_vgpu(b, 4, ca, sizeof ca);
                 CHECK(vg_call(b, n, 0xB8, r, sizeof r, &rl) && rl == 176 && fa_res == 1, "another, left for CLOSEADAPTER");
+                uint32_t al = le32(r + 16);
+                /* GPU VA and residency on a paging queue */
+                uint8_t q2[32];
+                memset(q2, 0, sizeof q2);
+                p32(q2, dv);
+                n = dxg_vgpu(b, 9, q2, 32);
+                vg_call(b, n, 0xB9, r, sizeof r, &rl);
+                uint32_t q2h = le32(r);
+                uint8_t mv[112];
+                memset(mv, 0, sizeof mv);
+                p32(mv, q2h); p32(mv + 32, al); p32(mv + 48, 16); p32(mv + 56, 1); p32(mv + 104, dv);
+                n = dxg_vgpu(b, 17, mv, sizeof mv);
+                CHECK(vg_call(b, n, 0xBA, r, sizeof r, &rl) && rl == 24 && le32(r + 4) == 1 && le32(r + 8) == 7 && le32(r + 16) == 0x103 &&
+                      fv_alloc == 0x6000 && fv_size == 16 && fv_live == 1,
+                      "MAPGPUVIRTUALADDRESS: the host's address and paging fence, STATUS_PENDING passed on, the host allocation");
+                p32(mv + 32, 0x40400FC0u);
+                n = dxg_vgpu(b, 17, mv, sizeof mv);
+                CHECK(vg_call(b, n, 0xBB, r, sizeof r, &rl) && rl == 24 && le32(r + 16) == 0xC000000Du && fv_live == 1, "MAPGPUVIRTUALADDRESS of an allocation not ours: refused");
+                p32(mv + 32, al);
+                uint8_t rv[56];
+                memset(rv, 0, sizeof rv);
+                p32(rv, 0x40000000u); p32(rv + 32, 0x10000);
+                n = dxg_vgpu(b, 18, rv, sizeof rv);
+                CHECK(vg_call(b, n, 0xBC, r, sizeof r, &rl) && rl == 16 && le32(r + 4) == 2 && fv_live == 2, "RESERVEGPUVIRTUALADDRESS: the host's range (16 bytes)");
+                p32(rv + 32, 0x10001);
+                n = dxg_vgpu(b, 18, rv, sizeof rv);
+                CHECK(vg_call(b, n, 0xBD, r, sizeof r, &rl) && rl == 8, "RESERVEGPUVIRTUALADDRESS of an unaligned size: refused (8 bytes)");
+                uint8_t fv[24];
+                memset(fv, 0, sizeof fv);
+                p32(fv, 0x40000000u); p32(fv + 12, 2); p32(fv + 16, 0x10000);
+                n = dxg_vgpu(b, 16, fv, sizeof fv);
+                CHECK(vg_call(b, n, 0xBE, r, sizeof r, &rl) && le32(r) == 0 && fv_live == 1, "FREEGPUVIRTUALADDRESS of the reserved range: freed");
+                n = dxg_vgpu(b, 16, fv, sizeof fv);
+                CHECK(vg_call(b, n, 0xBF, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fv_live == 1, "FREEGPUVIRTUALADDRESS again: not ours any more, refused");
+                uint8_t mr[20];
+                memset(mr, 0, sizeof mr);
+                p32(mr, dv); p32(mr + 4, q2h); p32(mr + 12, 1); p32(mr + 16, al);
+                n = dxg_vgpu(b, 11, mr, sizeof mr);
+                CHECK(vg_call(b, n, 0xC6, r, sizeof r, &rl) && rl == 24 && le32(r) == 9 && le32(r + 16) == 0x103 && fm_count == 1 && fm_first == 0x6000,
+                      "MAKERESIDENT: the host's paging fence, the host allocation");
+                p32(mr + 12, 2);
+                n = dxg_vgpu(b, 11, mr, sizeof mr);
+                CHECK(vg_call(b, n, 0xC7, r, sizeof r, &rl) && rl == 24 && le32(r + 16) == 0xC000000Du, "MAKERESIDENT of 2 with 1 in the packet: refused");
+                uint8_t ev[16];
+                memset(ev, 0, sizeof ev);
+                p32(ev, dv); p32(ev + 8, 1); p32(ev + 12, al);
+                n = dxg_vgpu(b, 12, ev, sizeof ev);
+                CHECK(vg_call(b, n, 0xC8, r, sizeof r, &rl) && rl == 8 && le32(r) == 4096, "EVICT: the bytes to trim");
             }
             /* ESCAPE (13): off by default; on: the host's, the data back exactly */
             {
@@ -1541,7 +1608,7 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x94, r, sizeof r, &rl) && le32(r) == 0, "FLUSHADAPTER: success");
             unsigned rs = fs_resets;
             n = dxg_vgpu(b, 15, NULL, 0);
-            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fa_res == 0 && fs_resets == rs + 1,
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fa_res == 0 && fv_live == 0 && fs_resets == rs + 1,
                   "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */

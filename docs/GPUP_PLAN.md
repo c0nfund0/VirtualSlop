@@ -1429,6 +1429,33 @@ ESCAPE (13, NVIDIA's UMD to its KMD), CREATEALLOCATION with driver data
   numbers only.
 - QAI 49 (KMD_DRIVER_VERSION, 8 bytes): forwarded.
 
+### test68: the driver loads; GPU addresses and residency
+
+test68 (UMDPRIVATE and ESCAPE on): Device Manager shows the GeForce
+working (CM_PROB_NONE) for the first time; the guest's screen froze
+after the replug (DWM on the vGPU, waiting). Each round: CREATEDEVICE,
+CREATEPAGINGQUEUE, CREATECONTEXTVIRTUAL, CREATEALLOCATION (taken), then
+MAPGPUVIRTUALADDRESS refused. Now (layouts: dxgvmbus.h and the guest's
+senders' reply sizes, public symbols, facts only):
+
+- MAPGPUVIRTUALADDRESS (17): request D3DDDI_MAPGPUVIRTUALADDRESS (104
+  bytes) and the device (+104); return 24 bytes (address, paging fence,
+  NTSTATUS - STATUS_PENDING passed on). The host's D3DKMT with the
+  queue and allocation translated (this process's), protection bits
+  0..4.
+- RESERVEGPUVIRTUALADDRESS (18): the return 16 bytes (address, paging
+  fence), a refusal 8; on the backing adapter; sizes page aligned.
+- FREEGPUVIRTUALADDRESS (16): only a range this process mapped or
+  reserved (each kept as an object: freed with its device, process,
+  the adapter).
+- MAKERESIDENT (11): return 24 bytes (paging fence, bytes to trim,
+  NTSTATUS); EVICT (12): 8 bytes. Up to 4096 allocations, all this
+  process's and this device's; priorities normal.
+- VA=off, RESIDENCY=off.
+
+All GPU addresses are in vslop's one host address space (single
+process, the known limitation above).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

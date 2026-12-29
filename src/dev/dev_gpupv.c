@@ -58,7 +58,7 @@ static const uint32_t HANDLE_FIRST[] = { 0xFFFFFFFFu /* none left */ };
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
-       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATEALLOCATION = 4, V_DESTROYALLOCATION = 5, V_ESCAPE = 13, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATEPAGINGQUEUE = 9, V_DESTROYPAGINGQUEUE = 10, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
+       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATEALLOCATION = 4, V_DESTROYALLOCATION = 5, V_ESCAPE = 13, V_MAKERESIDENT = 11, V_EVICT = 12, V_FREEGPUVA = 16, V_MAPGPUVA = 17, V_RESERVEGPUVA = 18, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATEPAGINGQUEUE = 9, V_DESTROYPAGINGQUEUE = 10, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -257,7 +257,7 @@ static const char *gpv_getenv(const char *name);
  * GPV_OBJ_PER_PROC per guest process. Torn down at CLOSEADAPTER, when
  * the vGPU channel closes (replug, guest unload), at DESTROYPROCESS for
  * that process's, and at VM exit (the host's device with it). */
-enum { GO_FREE = 0, GO_SYNC = 1, GO_DEVICE = 2, GO_CONTEXT = 3, GO_PAGINGQUEUE = 4, GO_RESOURCE = 5, GO_ALLOCATION = 6 };
+enum { GO_FREE = 0, GO_SYNC = 1, GO_DEVICE = 2, GO_CONTEXT = 3, GO_PAGINGQUEUE = 4, GO_RESOURCE = 5, GO_ALLOCATION = 6, GO_VARANGE = 7 };
 typedef struct {
     uint8_t type;
     uint8_t sync_type;      /* D3DDDI_SYNCHRONIZATIONOBJECT_TYPE; a context's node */
@@ -267,6 +267,7 @@ typedef struct {
     uint32_t host;          /* the host object (0: none, emulated) */
     uint64_t fence;         /* a fence's value */
     uint64_t ios;           /* its page in the guest's IoSpace (guest-physical, the offset in it), 0: none */
+    uint64_t va, va_size;   /* a GPU VA range the guest mapped or reserved */
     uint32_t parent;        /* a paging queue's sync object: the queue; a resource's allocation: the resource (the host destroys them with it) */
 } GpvObj;
 #define GPV_OBJ_MAX      16384u
@@ -380,6 +381,7 @@ static void obj_free(unsigned slot)
         int ps = o->parent ? obj_find(o->parent, GO_RESOURCE) : -1;
         gpv_host.alloc_destroy(obj_host_device(o->device), ps >= 0 ? gpv_obj[ps].host : 0, &o->host, 1);
     }
+    if (o->type == GO_VARANGE && o->va_size && gpv_host.free_va) gpv_host.free_va(o->va, o->va_size);
     if (o->type == GO_SYNC && o->host && gpv_host.sync_destroy) gpv_host.sync_destroy(o->host);
     if (o->type == GO_CONTEXT && o->host && gpv_host.context_destroy) gpv_host.context_destroy(o->host);
     if (o->type == GO_DEVICE && o->host && gpv_host.device_destroy) gpv_host.device_destroy(o->host);
@@ -850,6 +852,156 @@ static uint32_t do_escape(uint32_t proc, const uint8_t *a, uint32_t after, uint8
     return ST_SUCCESS;
 }
 
+/* GPU virtual addresses and residency (dxgvmbus.h; the guest's senders:
+ * public symbols, facts only). All of a guest's GPU addresses live in
+ * vslop's one host GPU address space (single process: a known
+ * limitation, docs/GPUP_PLAN.md). Every range the guest maps or
+ * reserves is kept (an object of its process: freed with it, with the
+ * adapter); FREEGPUVIRTUALADDRESS frees only a range the process has.
+ * VA=off refuses them, RESIDENCY=off MAKERESIDENT and EVICT.
+ *
+ * MAPGPUVIRTUALADDRESS (17): D3DDDI_MAPGPUVIRTUALADDRESS (+0 paging
+ * queue, +8 base, +16 minimum, +24 maximum, +32 allocation, +40 offset
+ * in pages, +48 size in pages, +56 protection, +64 driver protection),
+ * +104 the device; the return 24 bytes: +0 the address, +8 the paging
+ * fence value, +16 an NTSTATUS. RESERVEGPUVIRTUALADDRESS (18): +0 the
+ * adapter, +8 base, +16 minimum, +24 maximum, +32 size, +40 the
+ * reservation type, +48 driver protection; the return 16 bytes: the
+ * address, the paging fence value (shorter: the guest fails it).
+ * FREEGPUVIRTUALADDRESS (16): +0 the adapter, +8 base, +16 size; an
+ * NTSTATUS. MAKERESIDENT (11): +0 device, +4 paging queue, +8 flags, +12
+ * count, +16 the allocations; the return 24 bytes: the paging fence
+ * value, the bytes to trim, an NTSTATUS. EVICT (12): +0 device, +4
+ * flags, +8 count, +12 the allocations; the return 8 bytes, the bytes to
+ * trim. */
+#define GPV_PAGES_MAX   (1ull << 36)   /* 256 TB of 4 KB pages: past any VA */
+#define GPV_RES_MAX     4096u          /* allocations a MAKERESIDENT or EVICT */
+static int va_new(uint32_t proc, uint32_t dev, uint64_t va, uint64_t size)
+{
+    int s = obj_new(GO_VARANGE, proc);
+    if (s < 0) return -1;
+    gpv_obj[s].device = dev; gpv_obj[s].va = va; gpv_obj[s].va_size = size;
+    return s;
+}
+static uint32_t map_va(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, char *wb, size_t wbn)
+{
+    memset(r, 0, 24);
+    if (after < 108) { snprintf(wb, wbn, "MAPGPUVIRTUALADDRESS: %u bytes: refused", (unsigned)after); return ST_INVALID_PARAMETER; }
+    const char *v = gpv_getenv("VSLOP_GPUP_VA");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "MAPGPUVIRTUALADDRESS: refused (VSLOP_GPUP_VA=off)"); return ST_NOT_SUPPORTED; }
+    uint32_t pq = le32(a), al = le32(a + 32), dev = le32(a + 104);
+    GpupMapVa m;
+    memset(&m, 0, sizeof m);
+    m.base = le64(a + 8); m.min = le64(a + 16); m.max = le64(a + 24); m.offset = le64(a + 40); m.size = le64(a + 48);
+    m.protection = le64(a + 56); m.driver_protection = le64(a + 64);
+    int qs = obj_find(pq, GO_PAGINGQUEUE), as = obj_find(al, GO_ALLOCATION);
+    if (qs < 0 || as < 0 || gpv_obj[qs].proc != proc || gpv_obj[as].proc != proc || (dev && gpv_obj[qs].device != dev) || !gpv_host.map_va ||
+        !m.size || m.size > GPV_PAGES_MAX || m.offset > GPV_PAGES_MAX || (m.protection & ~0x1Full)) {
+        snprintf(wb, wbn, "MAPGPUVIRTUALADDRESS queue 0x%X allocation 0x%X, %llu page(s): refused", (unsigned)pq, (unsigned)al, (unsigned long long)m.size);
+        return ST_INVALID_PARAMETER;
+    }
+    if (gpv_nobj >= GPV_OBJ_MAX) { snprintf(wb, wbn, "MAPGPUVIRTUALADDRESS: %u objects: refused", gpv_nobj); return ST_INSUFFICIENT_RESOURCES; }
+    m.pq = gpv_obj[qs].host; m.alloc = gpv_obj[as].host;
+    int32_t hs = gpv_host.map_va(&m);
+    if (hs >= 0 && va_new(proc, gpv_obj[qs].device, m.va, m.size << 12) < 0) {
+        if (gpv_host.free_va) gpv_host.free_va(m.va, m.size << 12);
+        hs = (int32_t)ST_INSUFFICIENT_RESOURCES;
+    }
+    put32(r, (uint32_t)m.va); put32(r + 4, (uint32_t)(m.va >> 32));
+    put32(r + 8, (uint32_t)m.fence); put32(r + 12, (uint32_t)(m.fence >> 32));
+    put32(r + 16, (uint32_t)hs);
+    snprintf(wb, wbn, "MAPGPUVIRTUALADDRESS allocation 0x%X, %llu page(s) at +%llu, base 0x%llX: VA 0x%llX, paging fence %llu, NTSTATUS 0x%08X",
+             (unsigned)al, (unsigned long long)m.size, (unsigned long long)m.offset, (unsigned long long)m.base, (unsigned long long)m.va,
+             (unsigned long long)m.fence, (unsigned)hs);
+    return (uint32_t)hs;
+}
+static uint32_t reserve_va(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, char *wb, size_t wbn)
+{
+    memset(r, 0, 16);
+    if (after < 56) { snprintf(wb, wbn, "RESERVEGPUVIRTUALADDRESS: %u bytes: refused", (unsigned)after); return ST_INVALID_PARAMETER; }
+    const char *v = gpv_getenv("VSLOP_GPUP_VA");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "RESERVEGPUVIRTUALADDRESS: refused (VSLOP_GPUP_VA=off)"); return ST_NOT_SUPPORTED; }
+    uint64_t base = le64(a + 8), mn = le64(a + 16), mx = le64(a + 24), size = le64(a + 32), dp = le64(a + 48);
+    uint32_t type = le32(a + 40);
+    if (!size || size > (GPV_PAGES_MAX << 12) || (size & 0xFFF) || type > 2 || !gpv_host.reserve_va) {
+        snprintf(wb, wbn, "RESERVEGPUVIRTUALADDRESS 0x%llX bytes, type %u: refused", (unsigned long long)size, (unsigned)type);
+        return ST_INVALID_PARAMETER;
+    }
+    if (gpv_nobj >= GPV_OBJ_MAX) { snprintf(wb, wbn, "RESERVEGPUVIRTUALADDRESS: %u objects: refused", gpv_nobj); return ST_INSUFFICIENT_RESOURCES; }
+    uint64_t va = 0, fence = 0;
+    int32_t hs = gpv_host.reserve_va(base, mn, mx, size, type, dp, &va, &fence);
+    if (hs >= 0 && va_new(proc, 0, va, size) < 0) { if (gpv_host.free_va) gpv_host.free_va(va, size); hs = (int32_t)ST_INSUFFICIENT_RESOURCES; }
+    snprintf(wb, wbn, "RESERVEGPUVIRTUALADDRESS 0x%llX bytes, base 0x%llX, type %u: VA 0x%llX, NTSTATUS 0x%08X", (unsigned long long)size,
+             (unsigned long long)base, (unsigned)type, (unsigned long long)va, (unsigned)hs);
+    if (hs < 0) return (uint32_t)hs;
+    put32(r, (uint32_t)va); put32(r + 4, (uint32_t)(va >> 32)); put32(r + 8, (uint32_t)fence); put32(r + 12, (uint32_t)(fence >> 32));
+    return ST_SUCCESS;
+}
+static uint32_t free_va(uint32_t proc, const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    if (after < 24) { snprintf(wb, wbn, "FREEGPUVIRTUALADDRESS: %u bytes: refused", (unsigned)after); return ST_INVALID_PARAMETER; }
+    uint64_t base = le64(a + 8), size = le64(a + 16);
+    for (unsigned i = 0; i < GPV_OBJ_MAX; i++)
+        if (gpv_obj[i].type == GO_VARANGE && gpv_obj[i].proc == proc && gpv_obj[i].va == base && gpv_obj[i].va_size == size) {
+            obj_free(i);
+            snprintf(wb, wbn, "FREEGPUVIRTUALADDRESS 0x%llX, 0x%llX bytes: freed, %u objects", (unsigned long long)base, (unsigned long long)size, gpv_nobj);
+            return ST_SUCCESS;
+        }
+    snprintf(wb, wbn, "FREEGPUVIRTUALADDRESS 0x%llX, 0x%llX bytes: not a range of this process, refused", (unsigned long long)base, (unsigned long long)size);
+    return ST_INVALID_PARAMETER;
+}
+/* the host handles of count allocations at a (all this process's and this device's) */
+static int res_list(uint32_t proc, uint32_t dev, const uint8_t *a, uint32_t count, uint32_t *out)
+{
+    for (uint32_t i = 0; i < count; i++) {
+        int s = obj_find(le32(a + 4 * i), GO_ALLOCATION);
+        if (s < 0 || gpv_obj[s].proc != proc || gpv_obj[s].device != dev || !gpv_obj[s].host) return -1;
+        out[i] = gpv_obj[s].host;
+    }
+    return 0;
+}
+static uint32_t make_resident(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, char *wb, size_t wbn)
+{
+    memset(r, 0, 24);
+    static uint32_t list[GPV_RES_MAX];
+    uint32_t dev = after >= 16 ? le32(a) : 0, pq = after >= 16 ? le32(a + 4) : 0, fl = after >= 16 ? le32(a + 8) : 0, cnt = after >= 16 ? le32(a + 12) : 0;
+    const char *v = gpv_getenv("VSLOP_GPUP_RESIDENCY");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "MAKERESIDENT: refused (VSLOP_GPUP_RESIDENCY=off)"); put32(r + 16, ST_NOT_SUPPORTED); return ST_NOT_SUPPORTED; }
+    int qs = obj_find(pq, GO_PAGINGQUEUE);
+    if (after < 16 || !cnt || cnt > GPV_RES_MAX || 16ull + 4ull * cnt > after || (fl & ~3u) || qs < 0 || gpv_obj[qs].proc != proc ||
+        gpv_obj[qs].device != dev || !gpv_host.make_resident || res_list(proc, dev, a + 16, cnt, list) != 0) {
+        snprintf(wb, wbn, "MAKERESIDENT device 0x%X queue 0x%X, %u allocation(s): refused", (unsigned)dev, (unsigned)pq, (unsigned)cnt);
+        put32(r + 16, ST_INVALID_PARAMETER);
+        return ST_INVALID_PARAMETER;
+    }
+    uint64_t fence = 0, trim = 0;
+    int32_t hs = gpv_host.make_resident(gpv_obj[qs].host, list, cnt, fl, &fence, &trim);
+    put32(r, (uint32_t)fence); put32(r + 4, (uint32_t)(fence >> 32)); put32(r + 8, (uint32_t)trim); put32(r + 12, (uint32_t)(trim >> 32));
+    put32(r + 16, (uint32_t)hs);
+    snprintf(wb, wbn, "MAKERESIDENT device 0x%X, %u allocation(s): paging fence %llu, %llu bytes to trim, NTSTATUS 0x%08X", (unsigned)dev,
+             (unsigned)cnt, (unsigned long long)fence, (unsigned long long)trim, (unsigned)hs);
+    return (uint32_t)hs;
+}
+static uint32_t evict(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, char *wb, size_t wbn)
+{
+    memset(r, 0, 8);
+    static uint32_t list[GPV_RES_MAX];
+    uint32_t dev = after >= 12 ? le32(a) : 0, fl = after >= 12 ? le32(a + 4) : 0, cnt = after >= 12 ? le32(a + 8) : 0;
+    const char *v = gpv_getenv("VSLOP_GPUP_RESIDENCY");
+    int ds = obj_find(dev, GO_DEVICE);
+    if ((v && !strcmp(v, "off")) || after < 12 || !cnt || cnt > GPV_RES_MAX || 12ull + 4ull * cnt > after || (fl & ~1u) || ds < 0 ||
+        gpv_obj[ds].proc != proc || !gpv_host.evict || res_list(proc, dev, a + 12, cnt, list) != 0) {
+        snprintf(wb, wbn, "EVICT device 0x%X, %u allocation(s): refused", (unsigned)dev, (unsigned)cnt);
+        return ST_INVALID_PARAMETER;
+    }
+    uint64_t trim = 0;
+    int32_t hs = gpv_host.evict(gpv_obj[ds].host, list, cnt, fl, &trim);
+    put32(r, (uint32_t)trim); put32(r + 4, (uint32_t)(trim >> 32));
+    snprintf(wb, wbn, "EVICT device 0x%X, %u allocation(s): %llu bytes to trim, NTSTATUS 0x%08X", (unsigned)dev, (unsigned)cnt,
+             (unsigned long long)trim, (unsigned)hs);
+    return hs < 0 ? (uint32_t)hs : ST_SUCCESS;
+}
+
 /* SIGNALSYNCOBJECT (vGPU 26; async once GIAI's async flag is on): +0
  * object count, +4 D3DDDICB_SIGNALFLAGS (bit 0 at submission, 1 enqueue
  * a CPU event, 2 allow rewind), +8 context count, +16 the fence value,
@@ -1001,6 +1153,31 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         what = wb;
         if (as == ST_SUCCESS) n = rn;
         else { memset(r, 0, 8); put32(r, as); n = 8; }
+        break;
+    }
+    case V_MAPGPUVA:   /* 24 bytes: the address, the paging fence, an NTSTATUS */
+        put32(r + 16, map_va(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb));
+        n = 24; what = wb;
+        break;
+    case V_RESERVEGPUVA: {   /* 16 bytes, or an 8-byte refusal */
+        uint32_t vs = reserve_va(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
+        what = wb;
+        if (vs == ST_SUCCESS) n = 16;
+        else { memset(r, 0, 8); put32(r, vs); n = 8; }
+        break;
+    }
+    case V_FREEGPUVA:
+        put32(r, free_va(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
+        break;
+    case V_MAKERESIDENT:   /* 24 bytes: the paging fence, the bytes to trim, an NTSTATUS */
+        make_resident(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
+        n = 24; what = wb;
+        break;
+    case V_EVICT: {   /* 8 bytes, or a 4-byte refusal */
+        uint32_t es2 = evict(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
+        what = wb;
+        n = 8;
+        if (es2 != ST_SUCCESS) { put32(r, es2); n = 4; }
         break;
     }
     case V_ESCAPE: {   /* the private data back, exactly; an 8-byte refusal */
@@ -1359,6 +1536,11 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
     }
     if (show) decode(g, cmd, c, after);
     if (cmd == CMD_DESTROYSYNCOBJECT) destroy_sync(proc, c + CMD_HDR, after, show);
+    if (!wants && cmd == V_FREEGPUVA) {   /* sent without a completion */
+        char wb[200];
+        uint32_t fs2 = free_va(proc, c + CMD_HDR, after, wb, sizeof wb);
+        if (show) vlog(LOG_NOTE, "gpup: %s (NTSTATUS 0x%08X not sent)", wb, (unsigned)fs2);
+    }
     if (!wants && cmd == V_DESTROYALLOCATION) {   /* the guest sends it without a completion */
         char wb[160];
         uint32_t ds = destroy_alloc(proc, c + CMD_HDR, after, wb, sizeof wb);
@@ -1657,7 +1839,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -1691,7 +1873,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -1713,7 +1895,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT)\n");
 #undef GP
     return at;
 }

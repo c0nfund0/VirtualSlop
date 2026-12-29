@@ -2752,6 +2752,75 @@ static void whp_gpup_alloc_destroy(uint32_t device, uint32_t resource, const uin
     d.flags = 1;   /* AssumeNotInUse: the guest's objects are gone */
     kmt_dalloc(&d);
 }
+/* GPU VA and residency (x64): D3DDDI_MAPGPUVIRTUALADDRESS (104 bytes:
+ * +0 paging queue, +8 base, +16 min, +24 max, +32 allocation, +40
+ * offset, +48 size in pages, +56 protection, +64 driver protection, +88
+ * VA out, +96 paging fence out), D3DDDI_RESERVEGPUVIRTUALADDRESS (72:
+ * +0 adapter, +8 base, +16 min, +24 max, +32 size, +40 type, +48 driver
+ * protection, +56 VA, +64 fence), D3DKMT_FREEGPUVIRTUALADDRESS (24),
+ * D3DDDI_MAKERESIDENT (48: +0 queue, +4 count, +8 list, +16 priorities,
+ * +24 flags, +32 fence, +40 trim), D3DKMT_EVICT (32: +0 device, +4
+ * count, +8 list, +16 flags, +24 trim). */
+typedef struct { UINT pq, pad; UINT64 base, min, max; UINT alloc, pad2; UINT64 offset, size, prot, dprot; UINT r0, pad3; UINT64 r1, va, fence; } KmtMapVa;
+typedef struct { UINT adapter, pad; UINT64 base, min, max, size; UINT type, pad2; UINT64 dprot, va, fence; } KmtReserveVa;
+typedef struct { UINT adapter, pad; UINT64 base, size; } KmtFreeVa;
+typedef struct { UINT pq, count; const UINT *list; const UINT *prio; UINT flags, pad; UINT64 fence, trim; } KmtMakeResident;
+typedef struct { UINT dev, count; const UINT *list; UINT flags, pad; UINT64 trim; } KmtEvict;
+_Static_assert(sizeof(KmtMapVa) == 104 && sizeof(KmtReserveVa) == 72 && sizeof(KmtFreeVa) == 24 && sizeof(KmtMakeResident) == 48 &&
+               sizeof(KmtEvict) == 32, "d3dkmthk.h GPU VA layouts");
+typedef KmtStatus (APIENTRY *KmtPtrFn)(void *);
+static KmtPtrFn kmt_mapva, kmt_resva, kmt_freeva, kmt_mkres, kmt_evict;
+static int32_t whp_gpup_map_va(GpupMapVa *m)
+{
+    if (!kmt_mapva) return (int32_t)0xC00000BBu;
+    KmtMapVa k;
+    memset(&k, 0, sizeof k);
+    k.pq = m->pq; k.base = m->base; k.min = m->min; k.max = m->max; k.alloc = m->alloc;
+    k.offset = m->offset; k.size = m->size; k.prot = m->protection; k.dprot = m->driver_protection;
+    int32_t st = (int32_t)kmt_mapva(&k);
+    m->va = k.va; m->fence = k.fence;
+    return st;
+}
+static int32_t whp_gpup_reserve_va(uint64_t base, uint64_t min, uint64_t max, uint64_t size, uint32_t type, uint64_t dprot, uint64_t *va, uint64_t *fence)
+{
+    uint8_t probe[4];
+    if (!kmt_h) whp_gpup_qai(13, probe, 4);
+    if (!kmt_resva || !kmt_h) return (int32_t)0xC00000BBu;
+    KmtReserveVa k;
+    memset(&k, 0, sizeof k);
+    k.adapter = kmt_h; k.base = base; k.min = min; k.max = max; k.size = size; k.type = type; k.dprot = dprot;
+    int32_t st = (int32_t)kmt_resva(&k);
+    *va = k.va; *fence = k.fence;
+    return st;
+}
+static void whp_gpup_free_va(uint64_t base, uint64_t size)
+{
+    if (!kmt_freeva || !kmt_h) return;
+    KmtFreeVa k = { kmt_h, 0, base, size };
+    kmt_freeva(&k);
+}
+static int32_t whp_gpup_make_resident(uint32_t pq, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *fence, uint64_t *trim)
+{
+    static UINT prio[4096];
+    if (!kmt_mkres || count > 4096) return (int32_t)0xC00000BBu;
+    for (uint32_t i = 0; i < count; i++) prio[i] = 0x78000000u;   /* D3DDDI_ALLOCATIONPRIORITY_NORMAL */
+    KmtMakeResident k;
+    memset(&k, 0, sizeof k);
+    k.pq = pq; k.count = count; k.list = (const UINT *)allocs; k.prio = prio; k.flags = flags;
+    int32_t st = (int32_t)kmt_mkres(&k);
+    *fence = k.fence; *trim = k.trim;
+    return st;
+}
+static int32_t whp_gpup_evict(uint32_t device, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *trim)
+{
+    if (!kmt_evict) return (int32_t)0xC00000BBu;
+    KmtEvict k;
+    memset(&k, 0, sizeof k);
+    k.dev = device; k.count = count; k.list = (const UINT *)allocs; k.flags = flags;
+    int32_t st = (int32_t)kmt_evict(&k);
+    *trim = k.trim;
+    return st;
+}
 /* D3DKMT_ESCAPE (x64, 32 bytes): +0 hAdapter, +4 hDevice, +8 type, +12
  * flags, +16 the private data, +24 its size, +28 hContext. */
 typedef struct { UINT hAdapter, hDevice, type, flags; void *priv; UINT priv_len, hContext; } KmtEscape;
@@ -2882,6 +2951,11 @@ static void whp_gpup_host(void)
     kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
     kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
     kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
+    kmt_mapva = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTMapGpuVirtualAddress") : NULL;
+    kmt_resva = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTReserveGpuVirtualAddress") : NULL;
+    kmt_freeva = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTFreeGpuVirtualAddress") : NULL;
+    kmt_mkres = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTMakeResident") : NULL;
+    kmt_evict = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTEvict") : NULL;
     kmt_esc = g ? (KmtEscapeFn)(void (*)(void))GetProcAddress(g, "D3DKMTEscape") : NULL;
     kmt_calloc = g ? (KmtCreateAllocFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateAllocation2") : NULL;
     kmt_dalloc = g ? (KmtDestroyAlloc2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyAllocation2") : NULL;
@@ -3039,6 +3113,8 @@ static void whp_gpup_host(void)
         best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
         best.context_create = whp_gpup_context_create; best.context_destroy = whp_gpup_context_destroy;
         best.escape = whp_gpup_escape;
+        best.map_va = whp_gpup_map_va; best.reserve_va = whp_gpup_reserve_va; best.free_va = whp_gpup_free_va;
+        best.make_resident = whp_gpup_make_resident; best.evict = whp_gpup_evict;
         best.alloc_create = whp_gpup_alloc_create; best.alloc_destroy = whp_gpup_alloc_destroy;
         best.pq_create = whp_gpup_pq_create; best.pq_destroy = whp_gpup_pq_destroy;
         best.iospace_map = whp_gpup_iospace_map; best.iospace_unmap = whp_gpup_iospace_unmap;

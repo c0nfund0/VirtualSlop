@@ -66,6 +66,14 @@ typedef struct {
     uint32_t resource_out;      /* out: the host resource (create_resource) */
 } GpupAlloc;
 
+/* MAPGPUVIRTUALADDRESS's request to the host (host handles; the
+ * address and the paging fence value come back) */
+typedef struct {
+    uint32_t pq, alloc;
+    uint64_t base, min, max, offset, size, protection, driver_protection;
+    uint64_t va, fence;         /* out */
+} GpupMapVa;
+
 typedef struct {
     int valid;
     uint32_t luid_lo, luid_hi;
@@ -117,6 +125,14 @@ typedef struct {
      * or 0; data: the driver private data, the driver's answer written
      * back) */
     int32_t (*escape)(uint32_t device, uint32_t context, uint32_t flags, uint8_t *data, uint32_t len);
+    /* GPU virtual addresses and residency on the backing adapter: the
+     * D3DKMT calls of the same names (host handles) */
+    int32_t (*map_va)(GpupMapVa *m);
+    int32_t (*reserve_va)(uint64_t base, uint64_t min, uint64_t max, uint64_t size, uint32_t type, uint64_t driver_protection,
+                          uint64_t *va, uint64_t *fence);
+    void (*free_va)(uint64_t base, uint64_t size);
+    int32_t (*make_resident)(uint32_t pq, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *fence, uint64_t *trim);
+    int32_t (*evict)(uint32_t device, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *trim);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
     uint16_t desc[80];
     uint16_t inst[260];
