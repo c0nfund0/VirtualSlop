@@ -3605,6 +3605,44 @@ Run 17:
 - Host window: a HELLO of the same size keeps the last picture; gaps keep
   it without a band (the band is only for switches between the views).
 
+### 5.24 Run 17 results; run 18: vslop's menus, keys and a seamless pointer
+
+Run 17 (owner: "some freezes, gone after a few seconds"; "Win+L goes to
+the host"; "the mouse shows only after a click"). Logs:
+- Turning the virtual monitor on gave seconds of 0x887A0026: each fresh
+  duplication got one frame and was lost again (every 0.4 s): reopened
+  into a desktop that was still changing.
+- At boot `vslop-vdd on` ran on Default while Winlogon had the input:
+  refused, the monitor came on only after logon (a mode change then).
+- 0x40010004 exits: the system ending the session's processes at logoff;
+  the service started the capture again into the dying session.
+- "pointer mode: relative (hidden, full screen)" at logon: Windows'
+  cursor suppression (no real mouse; injected moves do not lift it).
+
+Run 18:
+- Capture: after a loss it waits until the attached displays, their modes
+  and the input desktop are the same for 300 ms (3 s at most), logging the
+  displays when it is lost again.
+- Service: the monitor goes on at service start on the desktop that has
+  the input (Winlogon at boot), so logon is no mode change; a capture
+  ended with 0x40010004 is started again only after 1.5 s; cursor
+  suppression off (EnableCursorSuppression 0); Ctrl+Alt+Del by SendSAS
+  (SoftwareSASGeneration allows services); lock by LockWorkStation in the
+  capture process, else the console session disconnected.
+- Pointer: a suppressed pointer or the Winlogon desktop never means
+  relative mode; GDI capture sends the cursor as a shape (drawn on black
+  and on white: alpha) instead of drawing it into the picture; the RDP
+  view gives its control the focus while the pointer is over it.
+- Window (tools/gpup-hcs/hcs_vmwin.h): vslop's menus with its labels and
+  order and its host key from src/ui_vmwin.h; the Machine commands go to
+  the probe over \\.\pipe\vslop-hcs-<id>.machine (pause, resume,
+  shutdown, poweroff); greyed with the reason in the title: Reset (no HCS
+  call), save state and snapshots (GPU partition), Devices, recording,
+  typing layouts. Screenshots as PNG in the disk's folder\screenshots. In
+  the fast view the Windows key, its combinations, Alt+Tab, Alt+Esc and
+  Ctrl+Esc go to the guest; Win+L cannot be stopped on the host (host
+  key+L locks the guest).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

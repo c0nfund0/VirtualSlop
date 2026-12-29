@@ -97,6 +97,8 @@ struct vs_state {
     volatile LONGLONG cap_ms;          /* run 15: last time the capture worked on the input desktop */
     volatile LONG want_desk;           /* run 16: the agent's restart goes to 1 Winlogon, 0 Default */
     volatile LONG in_desk;             /* run 17: input on 1 Winlogon, 0 another desktop, -1 unknown */
+    volatile LONG want_sas;            /* run 18: the host asked for Ctrl+Alt+Del (the service sends it) */
+    volatile LONG want_lock;           /* run 18: lock the session (the service, when the agent could not) */
 };
 static struct vs_state *g_state;
 static int g_agent; /* started by the service (-agent) */
@@ -331,6 +333,56 @@ static void do_key(const struct fv_key *k)
     SendInput(1, &in, sizeof in);
 }
 
+/* run 18: text typed as Unicode key strokes (the host's clipboard) */
+static void do_text(const unsigned char *p, uint32_t n)
+{
+    INPUT in[2 * 128];
+    int k = 0;
+    for (uint32_t i = 0; i + 1 < n && k + 2 <= 2 * 128; i += 2) {
+        WCHAR c = (WCHAR)(p[i] | (p[i + 1] << 8));
+        if (c == L'\r')
+            continue;
+        memset(&in[k], 0, 2 * sizeof in[0]);
+        in[k].type = in[k + 1].type = INPUT_KEYBOARD;
+        if (c == L'\n') {
+            in[k].ki.wVk = in[k + 1].ki.wVk = VK_RETURN;
+        } else if (c == L'\t') {
+            in[k].ki.wVk = in[k + 1].ki.wVk = VK_TAB;
+        } else {
+            in[k].ki.wScan = in[k + 1].ki.wScan = c;
+            in[k].ki.dwFlags = KEYEVENTF_UNICODE;
+            in[k + 1].ki.dwFlags = KEYEVENTF_UNICODE;
+        }
+        in[k + 1].ki.dwFlags |= KEYEVENTF_KEYUP;
+        k += 2;
+    }
+    if (k)
+        SendInput((UINT)k, in, sizeof in[0]);
+}
+
+/* run 18: Ctrl+Alt+Del (the service, SendSAS), lock, the Windows key */
+static void do_action(uint32_t what)
+{
+    if (what == 1) {
+        logf_("host: Ctrl+Alt+Del\n");
+        if (g_state)
+            InterlockedExchange(&g_state->want_sas, 1);
+    } else if (what == 2) {
+        BOOL ok = LockWorkStation();
+        logf_("host: lock: LockWorkStation %s (%lu)\n", ok ? "ok" : "failed, the service locks",
+              ok ? 0ul : (unsigned long)GetLastError());
+        if (!ok && g_state)
+            InterlockedExchange(&g_state->want_lock, 1);
+    } else if (what == 3) {
+        INPUT in[2];
+        memset(in, 0, sizeof in);
+        in[0].type = in[1].type = INPUT_KEYBOARD;
+        in[0].ki.wVk = in[1].ki.wVk = VK_LWIN;
+        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, in, sizeof in[0]);
+    }
+}
+
 static DWORD WINAPI input_thread(void *arg)
 {
     (void)arg;
@@ -360,6 +412,12 @@ static DWORD WINAPI input_thread(void *arg)
             do_mouse((const struct fv_mouse *)buf, 1);
         } else if (h.type == FV_KEY && h.len == sizeof(struct fv_key)) {
             do_key((const struct fv_key *)buf);
+        } else if (h.type == FV_ACTION && h.len == sizeof(struct fv_action)) {
+            struct fv_action a;
+            memcpy(&a, buf, sizeof a);
+            do_action(a.what);
+        } else if (h.type == FV_TEXT && h.len <= 256) {
+            do_text(buf, h.len);
         } else if (h.type == FV_MARK && h.len == sizeof(struct fv_mark)) {
             /* the input before it went through SendInput already (in order) */
             struct fv_mark m;
@@ -732,6 +790,89 @@ static struct {
 } gd;
 
 static int g_gdi_lit; /* run 17: a GDI picture was not all black */
+
+/* run 18: the current cursor drawn on black and on white into 32-bit
+ * pictures; alpha from the difference (monochrome and XOR cursors too);
+ * sent as a colour shape (FV_SHAPE type 2) when it changes */
+static void gdi_cursor(void)
+{
+    static HCURSOR last;
+    static int last_vis = -1;
+    CURSORINFO ci;
+    memset(&ci, 0, sizeof ci);
+    ci.cbSize = sizeof ci;
+    if (!GetCursorInfo(&ci))
+        return;
+    int vis = (ci.flags & CURSOR_SHOWING) != 0;
+    struct fv_pointer pp = {ci.ptScreenPos.x - g_out_x, ci.ptScreenPos.y - g_out_y, (uint32_t)vis};
+    static POINT lastpt;
+    if (ci.ptScreenPos.x != lastpt.x || ci.ptScreenPos.y != lastpt.y || vis != last_vis) {
+        lastpt = ci.ptScreenPos;
+        send_msg(FV_POINTER, &pp, sizeof pp, NULL, 0);
+    }
+    if (ci.hCursor == last && vis == last_vis)
+        return;
+    last = ci.hCursor;
+    last_vis = vis;
+    if (!vis || !ci.hCursor)
+        return;
+    ICONINFO ii;
+    if (!GetIconInfo(ci.hCursor, &ii))
+        return;
+    int w = GetSystemMetrics(SM_CXCURSOR), h = GetSystemMetrics(SM_CYCURSOR);
+    if (w <= 0 || w > 128 || h <= 0 || h > 128)
+        w = h = 32;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    uint32_t *pb = NULL, *pw = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bb = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&pb, NULL, 0);
+    HBITMAP bw = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&pw, NULL, 0);
+    if (dc && bb && bw) {
+        memset(pb, 0x00, (size_t)w * h * 4);
+        memset(pw, 0xff, (size_t)w * h * 4);
+        HGDIOBJ old = SelectObject(dc, bb);
+        DrawIconEx(dc, 0, 0, ci.hCursor, w, h, 0, NULL, DI_NORMAL);
+        SelectObject(dc, bw);
+        DrawIconEx(dc, 0, 0, ci.hCursor, w, h, 0, NULL, DI_NORMAL);
+        SelectObject(dc, old);
+        GdiFlush();
+        static uint32_t argb[128 * 128];
+        for (int i = 0; i < w * h; i++) {
+            uint32_t b = pb[i] & 0xffffff, wh = pw[i] & 0xffffff;
+            int a = 255 - (int)((((wh >> 8) & 0xff) - ((b >> 8) & 0xff)));
+            if (a < 0)
+                a = 0;
+            if (a > 255)
+                a = 255;
+            /* premultiplied on black: the colour is what was drawn there */
+            uint32_t c = b;
+            if (a && a < 255) {
+                uint32_t r = ((c >> 16) & 0xff) * 255u / (uint32_t)a, g = ((c >> 8) & 0xff) * 255u / (uint32_t)a,
+                         bl = (c & 0xff) * 255u / (uint32_t)a;
+                c = ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (bl > 255 ? 255 : bl);
+            }
+            argb[i] = ((uint32_t)a << 24) | c;
+        }
+        struct fv_shape sh = {2, (uint32_t)w, (uint32_t)h, (uint32_t)w * 4, (int32_t)ii.xHotspot, (int32_t)ii.yHotspot};
+        send_msg(FV_SHAPE, &sh, sizeof sh, argb, (size_t)w * h * 4);
+    }
+    if (bb)
+        DeleteObject(bb);
+    if (bw)
+        DeleteObject(bw);
+    if (dc)
+        DeleteDC(dc);
+    if (ii.hbmMask)
+        DeleteObject(ii.hbmMask);
+    if (ii.hbmColor)
+        DeleteObject(ii.hbmColor);
+}
 static int gdi_round(uint32_t *seq)
 {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
@@ -768,20 +909,7 @@ static int gdi_round(uint32_t *seq)
                 g_gdi_lit = 1;
                 break;
             }
-    CURSORINFO ci;
-    memset(&ci, 0, sizeof ci);
-    ci.cbSize = sizeof ci;
-    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING)) {
-        ICONINFO ii;
-        if (GetIconInfo(ci.hCursor, &ii)) {
-            DrawIconEx(gd.mem, ci.ptScreenPos.x - (int)ii.xHotspot, ci.ptScreenPos.y - (int)ii.yHotspot,
-                       ci.hCursor, 0, 0, 0, NULL, DI_NORMAL);
-            if (ii.hbmMask)
-                DeleteObject(ii.hbmMask);
-            if (ii.hbmColor)
-                DeleteObject(ii.hbmColor);
-        }
-    }
+    gdi_cursor(); /* run 18: the pointer as a shape for the host's cursor, not in the picture */
     GdiFlush();
     /* changed 64x64 tiles, merged along each tile row */
     static RECT r[4096];
@@ -820,6 +948,7 @@ static int gdi_round(uint32_t *seq)
  * pointer, or hid it while covering the whole output (typing hides the
  * pointer in ordinary windows too: not that). Stable for 300 ms. */
 static uint32_t g_ptr_sent = 0xffffffffu;
+static int input_is_winlogon(void);
 static void ptrmode_tick(void)
 {
     static ULONGLONG next, since;
@@ -837,7 +966,11 @@ static void ptrmode_tick(void)
     memset(&ci, 0, sizeof ci);
     ci.cbSize = sizeof ci;
     HWND fg = GetForegroundWindow();
-    if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING) && fg && GetWindowRect(fg, &wr) &&
+    /* run 18: a pointer Windows suppresses (no mouse input from a real
+     * device yet: injected moves do not count) is not a game hiding it,
+     * and on Winlogon (logon, lock, UAC) nothing captures the mouse */
+    if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING) && !(ci.flags & 0x2 /* CURSOR_SUPPRESSED */) &&
+        input_is_winlogon() != 1 && fg && GetWindowRect(fg, &wr) &&
         wr.left <= out.left && wr.top <= out.top && wr.right >= out.right && wr.bottom >= out.bottom)
         why |= 1;
     if (why != seen) {
@@ -1205,6 +1338,28 @@ static int svc_restart(void)
     return ok ? 0 : 1;
 }
 
+/* run 18: Ctrl+Alt+Del from the service (sas.dll SendSAS; a LocalSystem
+ * service may, with SoftwareSASGeneration allowing services) */
+static void send_sas(void)
+{
+    HKEY k;
+    if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", 0,
+                         NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &k, NULL)) {
+        DWORD v = 0, n = sizeof v, t = 0;
+        if (RegQueryValueExW(k, L"SoftwareSASGeneration", NULL, &t, (BYTE *)&v, &n) || !(v & 1)) {
+            v |= 1;
+            RegSetValueExW(k, L"SoftwareSASGeneration", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+            logf_("service: SoftwareSASGeneration set to %lu (services may send Ctrl+Alt+Del)\n", (unsigned long)v);
+        }
+        RegCloseKey(k);
+    }
+    HMODULE m = LoadLibraryExW(L"sas.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    void (WINAPI *fn)(BOOL) = m ? (void (WINAPI *)(BOOL))(void *)GetProcAddress(m, "SendSAS") : NULL;
+    if (fn)
+        fn(FALSE);
+    logf_("service: Ctrl+Alt+Del: %s\n", fn ? "SendSAS called" : "sas.dll SendSAS not found");
+}
+
 static void WINAPI svc_main(DWORD argc, wchar_t **argv)
 {
     (void)argc;
@@ -1227,6 +1382,16 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         g_state->in_desk = -1;
     }
     int wl_bad = 0; /* run 17: the capture failed on Winlogon with the virtual monitor */
+    {   /* run 18: no cursor suppression (it hides the pointer until a real
+         * mouse moves; the guest only gets injected moves) */
+        HKEY k;
+        if (!RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", 0,
+                             NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) {
+            DWORD v = 0;
+            RegSetValueExW(k, L"EnableCursorSuppression", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+            RegCloseKey(k);
+        }
+    }
     if (svc_update()) {
         wchar_t cmd[MAX_PATH * 2];
         _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%ls\" -restart-service", g_self);
@@ -1280,6 +1445,10 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                 use_winlogon = wd ? 1 : 0;
                 g_state->want_desk = -1;
                 next_launch = GetTickCount64() + (code == 5 ? 500 : 0);
+            } else if (code == 0x40010004u) {
+                /* run 18: ended by the system (logoff ends the session's
+                 * processes): not again at once into the same session */
+                next_launch = GetTickCount64() + 1500;
             } else if (code == 0xC0000142u) {
                 /* started where it could not initialise (a new session's
                  * logon screen): the other desktop next, a little later */
@@ -1329,6 +1498,14 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         } else if (!vdd_on && !want_rdp && now >= next_on && (vdd_since == 0 || up) && !(wl_bad && on_wl)) {
             logf_("service: %s: virtual monitor on, the only display\n",
                   vdd_since == 0 ? "service start" : "capture up, RDP not chosen");
+            if (vdd_since == 0 && g_state && g_state->in_desk < 0) {
+                /* run 18: at boot the logon screen has the input: turn the
+                 * monitor on there (run 17: from Default, refused) */
+                for (int i = 0; i < 20 && g_state->in_desk < 0; i++)
+                    Sleep(100);
+                if (g_state->in_desk < 0)
+                    g_state->in_desk = 1;
+            }
             DWORD code = vdd_in_session(sid, L"on 1920 1080", 20000);
             vdd_on = 1;
             vdd_since = GetTickCount64();
@@ -1356,6 +1533,12 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
             changed = 1;
         }
         InterlockedExchange(&g_logon_sid, -1); /* run 15: the user-token call is gone (exit code 1 in run 14) */
+        if (g_state && InterlockedExchange(&g_state->want_sas, 0))
+            send_sas();
+        if (g_state && InterlockedExchange(&g_state->want_lock, 0)) {
+            BOOL ok = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, sid, FALSE);
+            logf_("service: lock (the console session disconnected to the logon screen): %s\n", ok ? "ok" : "failed");
+        }
         if (changed)
             send_logs();
     }
@@ -1446,6 +1629,47 @@ static int svc_install(int install)
     return ok ? 0 : 1;
 }
 
+/* run 18: the attached displays and their modes, as a number (and text
+ * for the log): a change means "not settled yet" */
+static char g_sig_text[256];
+static unsigned long display_sig(void)
+{
+    unsigned long h = 5381;
+    size_t o = 0;
+    DISPLAY_DEVICEW dv;
+    for (DWORD i = 0; i < 16; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        if (!(dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+            continue;
+        DEVMODEW dm;
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        EnumDisplaySettingsW(dv.DeviceName, ENUM_CURRENT_SETTINGS, &dm);
+        unsigned long v[5] = {i, dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency,
+                              (dv.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ? 1ul : 0ul};
+        for (int k = 0; k < 5; k++)
+            h = h * 33 + v[k];
+        if (o < sizeof g_sig_text - 48)
+            o += (size_t)snprintf(g_sig_text + o, sizeof g_sig_text - o, "%ls %lux%lu %luHz%s; ", dv.DeviceName,
+                                  dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, v[4] ? " primary" : "");
+    }
+    if (!o)
+        g_sig_text[0] = 0;
+    wchar_t dn[32] = L"";
+    HDESK in = OpenInputDesktop(0, FALSE, GENERIC_READ);
+    if (in) {
+        DWORD n;
+        GetUserObjectInformationW(in, UOI_NAME, dn, sizeof dn - 2, &n);
+        CloseDesktop(in);
+    }
+    for (int k = 0; dn[k]; k++)
+        h = h * 33 + dn[k];
+    return h;
+}
+
 /* ---- run 17: the capture thread (one per input desktop) ---- */
 static ULONGLONG g_cap_end;
 static int g_cap_force_gdi;
@@ -1508,7 +1732,22 @@ static DWORD WINAPI capture_thread(void *arg)
                 ret = 5;
                 break;
             }
-            Sleep(200);
+            /* run 18: wait until the desktop and the display modes have
+             * settled (the same for 300 ms, 3 s at most) before opening
+             * again; run 17 reopened into the change every 0.4 s */
+            {
+                ULONGLONG t0 = GetTickCount64(), stable = t0;
+                unsigned long sig = display_sig(), s2;
+                while (GetTickCount64() - t0 < 3000 && GetTickCount64() - stable < 300 && !g_dead) {
+                    Sleep(50);
+                    if ((s2 = display_sig()) != sig) {
+                        sig = s2;
+                        stable = GetTickCount64();
+                    }
+                }
+                if (lost_run > 1)
+                    logf_("lost again: settled for %llu ms (displays %s)\n", GetTickCount64() - t0, g_sig_text);
+            }
             if (desktop_differs()) {
                 ret = 3;
                 break;

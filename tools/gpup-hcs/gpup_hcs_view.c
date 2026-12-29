@@ -768,6 +768,20 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND:
         return 1; /* the control covers the whole client area */
     case WM_TIMER:
+        if (wp == 77) {
+            /* run 18, embedded: the pointer over the view while the host
+             * window is in front: the control gets the focus, so moves
+             * and keys reach the guest without a click first */
+            POINT pt;
+            RECT r;
+            HWND fg = GetForegroundWindow(), f = GetFocus();
+            if (g_ax && IsWindowVisible(g_main) && fg && fg == GetAncestor(g_embed, GA_ROOT) && GetCursorPos(&pt) &&
+                GetWindowRect(g_main, &r) && PtInRect(&r, pt) && f != g_ax && !IsChild(g_ax, f)) {
+                SetFocus(g_ax);
+                logf_("pointer over the view: focus to the control\n");
+            }
+            return 0;
+        }
         if (g_diag) {
             static int half;
             if (half++ & 1)
@@ -1108,6 +1122,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     layout();
     start_pipe();
     SetTimer(g_main, TIMER_POLL, 500, NULL);
+    if (g_embed)
+        SetTimer(g_main, 77, 100, NULL); /* run 18: focus follows the pointer */
     /* always: the no-picture watchdog needs it; it logs only with --measure */
     HANDLE mt = CreateThread(NULL, 0, measure_thread, NULL, 0, NULL);
 

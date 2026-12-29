@@ -33,6 +33,11 @@
  *               time input to picture; the first frame presented after
  *               the guest replayed it carries the id in fv_frame.mark
  *   FV_MOUSEREL struct fv_mouse with x, y as a relative move (mickeys)
+ *   FV_ACTION   struct fv_action (run 18): 1 Ctrl+Alt+Del (the guest service
+ *               calls SendSAS), 2 lock the guest, 3 the Windows key; keys
+ *               the host itself would act on
+ *   FV_TEXT     (run 18) UTF-16 text to type (the clipboard), at most 120
+ *               characters a message; the guest types it with SendInput
  *   FV_VIEW     struct fv_view: the user chose RDP by hand (1) or not (0);
  *               sent on each hand switch and when the guest connects. The
  *               guest's service then turns the virtual monitor off, so RDP
@@ -70,6 +75,8 @@ enum {
     FV_MARK = 13,
     FV_MOUSEREL = 14,
     FV_VIEW = 15,
+    FV_ACTION = 17,
+    FV_TEXT = 18,
 };
 
 #pragma pack(push, 1)
@@ -128,6 +135,10 @@ struct fv_capture {
     uint32_t up;
     uint32_t session;
     char desktop[32]; /* "Default", "Winlogon", ...; NUL-terminated */
+};
+struct fv_action {
+    uint32_t what; /* 1 Ctrl+Alt+Del, 2 lock, 3 the Windows key */
+    uint32_t reserved;
 };
 struct fv_view {
     uint32_t rdp; /* 1: RDP chosen by hand */

@@ -885,6 +885,8 @@ static void ov_set(const wchar_t *text, int mode)
     InvalidateRect(g_ov_band, NULL, TRUE);
 }
 
+#include "hcs_vmwin.h" /* run 18: vslop's menus and host key */
+
 /* ---- run 13: one window, RDP or the fast view ---- */
 static void update_title(void)
 {
@@ -896,10 +898,18 @@ static void update_title(void)
     else
         wcscpy(mode, L"fast view");
     mode[63] = 0;
-    _snwprintf(t, 599, L"VirtualSlop \x2014 %ls (engine: Hyper-V HCS) \x2014 %ls%ls%ls", g_name,
-               mode, g_manual ? L" (fixed; window menu: Automatic)" : L"",
-               g_rel ? L" \x2014 mouse captured, Ctrl+Alt releases"
-                     : g_rdp_pipe ? L" \x2014 Ctrl+Alt+F switches" : L"");
+    wchar_t extra[260] = L"";
+    if (GetTickCount64() < g_hint_until)
+        _snwprintf(extra, 259, L" \x2014 %ls", g_hint);
+    else if (g_paused)
+        _snwprintf(extra, 259, L" \x2014 Paused (%hs+P resumes)", UI_HOSTKEY_NAME);
+    else if (g_rel)
+        _snwprintf(extra, 259, L" \x2014 mouse captured, %hs releases", UI_HOSTKEY_NAME);
+    else
+        _snwprintf(extra, 259, L"%hs", ui_menu_hint());
+    extra[259] = 0;
+    _snwprintf(t, 599, L"VirtualSlop \x2014 %ls (engine: Hyper-V HCS) \x2014 %ls%ls%ls", g_name, mode,
+               g_manual ? L" (fixed)" : L"", extra);
     t[599] = 0;
     SetWindowTextW(g_wnd, t);
     HMENU m = GetSystemMenu(g_wnd, FALSE);
@@ -1124,11 +1134,25 @@ static LRESULT CALLBACK kb_hook(int code, WPARAM wp, LPARAM lp)
             }
             return 1;
         }
-        if (down && g_rel &&
-            ((k->vkCode == VK_LCONTROL || k->vkCode == VK_RCONTROL) ? alt
-             : (k->vkCode == VK_LMENU || k->vkCode == VK_RMENU)    ? ctrl
-                                                                   : 0))
-            PostMessageW(g_wnd, WM_APP_RELEASE, 0, 0);
+        /* run 18: vslop's host key (Right Ctrl): commands, the menu,
+         * releasing the mouse; in both views */
+        if (hm_key(k, down))
+            return 1;
+        /* run 18, the fast view: keys Windows would act on go to the
+         * guest (the Windows key and its combinations, Alt+Tab, Alt+Esc,
+         * Ctrl+Esc, the menu key). Win+L still locks this computer:
+         * Windows lets no program stop it; the guest's lock is host key+L. */
+        if (g_mode == 1 && g_conn_up) {
+            int win = (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
+            int sys = k->vkCode == VK_LWIN || k->vkCode == VK_RWIN || k->vkCode == VK_APPS ||
+                      (alt && (k->vkCode == VK_TAB || k->vkCode == VK_ESCAPE)) || (ctrl && k->vkCode == VK_ESCAPE) ||
+                      (win && k->vkCode != 'L');
+            if (sys) {
+                struct fv_key fk = {k->scanCode & 0xffu, (down ? 0u : 1u) | ((k->flags & LLKHF_EXTENDED) ? 2u : 0u)};
+                send_msg(FV_KEY, &fk, sizeof fk);
+                return 1;
+            }
+        }
     }
     return CallNextHookEx(g_hook, code, wp, lp);
 }
@@ -1209,6 +1233,38 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SETFOCUS:
         if (g_mode == 0 && g_rdp)
             SetFocus(g_rdp);
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(wp) >= HM_ID0 && LOWORD(wp) <= HM_HOSTKEY + 0x10) {
+            hm_cmd(LOWORD(wp));
+            return 0;
+        }
+        break;
+    case WM_APP_CMD:
+        if (wp == VMC_RELEASE_MOUSE && !g_rel)
+            hm_show_bar(); /* the host key alone: the menu, as in vslop */
+        else
+            hm_cmd((UINT)(HM_ID0 + wp));
+        return 0;
+    case WM_INITMENUPOPUP:
+        hm_update((HMENU)wp);
+        break;
+    case WM_MENUSELECT: {
+        const wchar_t *why = !(HIWORD(wp) & MF_POPUP) && (HIWORD(wp) & MF_GRAYED) ? hm_reason(LOWORD(wp)) : NULL;
+        if (why) {
+            wcsncpy(g_hint, why, 199);
+            g_hint[199] = 0;
+            g_hint_until = GetTickCount64() + 5000;
+            update_title();
+        } else if (g_hint_until) {
+            g_hint_until = 0;
+            update_title();
+        }
+        break;
+    }
+    case WM_EXITMENULOOP:
+        if (GetMenu(h) && !g_full)
+            SetMenu(h, NULL); /* hidden again until the next host-key tap */
         return 0;
     case WM_SYSCOMMAND:
         switch (wp & 0xfff0) {
@@ -1437,6 +1493,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
                 g_automark = 0;
         } else if (!wcscmp(argv[i], L"--present") && i + 1 < argc) {
             g_use_d3d = wcscmp(argv[++i], L"gdi") != 0;
+        } else if (!wcscmp(argv[i], L"--machine-pipe") && i + 1 < argc) {
+            g_machine_pipe = argv[++i];
+        } else if (!wcscmp(argv[i], L"--vm-dir") && i + 1 < argc) {
+            g_vm_dir = argv[++i];
         } else if (!wcscmp(argv[i], L"--rdp-pipe") && i + 1 < argc) {
             g_rdp_pipe = argv[++i];
             if (wcsncmp(g_rdp_pipe, L"\\\\.\\pipe\\", 9))
@@ -1496,6 +1556,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         AppendMenuW(sm, MF_STRING, IDM_AUTO, L"Automatic: fast view when it is up, else RDP");
         AppendMenuW(sm, MF_STRING, IDM_FAST, L"Fast view\tCtrl+Alt+F");
         AppendMenuW(sm, MF_STRING, IDM_RDP, L"RDP\tCtrl+Alt+F");
+        g_bar = CreateMenu();
+        hm_build(g_bar, 1);
         RAWINPUTDEVICE rid = {0x01, 0x02, 0, g_wnd}; /* the mouse, for relative moves */
         RegisterRawInputDevices(&rid, 1, sizeof rid);
         g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, kb_hook, inst, 0);
