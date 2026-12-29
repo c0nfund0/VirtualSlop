@@ -331,12 +331,17 @@ static int on_hello(const unsigned char *p, uint32_t n)
     memcpy(&h, p, sizeof h);
     if (h.w < 1 || h.h < 1 || h.w > FV_MAX_W || h.h > FV_MAX_H || !h.qpc_freq)
         return 0;
-    unsigned char *fb = calloc((size_t)h.w * h.h, 4);
-    if (!fb)
+    /* run 17: the same size again (a new capture thread after a desktop
+     * change): the last picture stays until the new frames overwrite it */
+    int same = g_fb && g_w == (int)h.w && g_h == (int)h.h;
+    unsigned char *fb = same ? NULL : calloc((size_t)h.w * h.h, 4);
+    if (!same && !fb)
         return 0;
     EnterCriticalSection(&g_lock);
-    free(g_fb);
-    g_fb = fb;
+    if (!same) {
+        free(g_fb);
+        g_fb = fb;
+    }
     g_w = (int)h.w;
     g_h = (int)h.h;
     g_guest_freq = (double)h.qpc_freq;

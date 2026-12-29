@@ -3562,6 +3562,49 @@ Run 16:
   debugging aid.
 - Deliverable: hcs-w16.cmd (as run 15), hcs-w16-in.
 
+### 5.23 Run 16 results; run 17: one capture process per session
+
+Run 16 (owner: "works better, but the display freezes after login"). Logs:
+- The logon script restarted the service at logon (it stopped it to
+  replace vslop-screen.exe, and `-install` stopped and started it at
+  every logon); the restarted capture flapped for 3 s, then ran 80-160
+  fps (d3dspin), static desktop 0 fps.
+- On the Winlogon desktop the virtual monitor's duplication never gave a
+  frame (0x887A0026 right after every open, also in a process started on
+  winsta0\Winlogon); it worked there only after the 5 s fallback to
+  Hyper-V Video, and then the service turned the monitor on again: an
+  on/off loop every 10 s (logoff to the logon screen).
+- `vslop-vdd on` from winsta0\Default while Winlogon had the input:
+  SetDisplayConfig error 5, apply -1, but the monitor was primary anyway;
+  the exit code said failure.
+- The process that had moved its thread in-process from Winlogon to
+  Default never got a frame on the virtual monitor; a fresh one did.
+
+Run 17:
+- One capture process per session, a capture thread per input desktop:
+  on a desktop change or a lost duplication without frames the thread
+  ends, a fresh thread calls SetThreadDesktop(OpenInputDesktop()) as its
+  first action and opens D3D and the duplication again on the attached
+  primary output (a new DXGI factory each time, never a DISPLAYn number).
+  The socket and the input thread stay up. Logged: "desktop change: first
+  duplication frame N ms after it" (target under 300 ms). Only a session
+  change, or no frame even in a fresh thread, starts a new process.
+- Winlogon: after 3 losses without a frame the thread captures with GDI
+  ("up" only once a picture is not all black; 3 s of black: down). If the
+  capture still fails there, the service notes it and from then on uses
+  Hyper-V Video while Winlogon has the input (lock, logon screen, UAC)
+  and the virtual monitor on the user's desktop.
+- vslop-vdd runs on the desktop that has the input; `on` succeeds when
+  the monitor ends up attached and primary.
+- Updates: the logon script never stops the service; new service files go
+  to staged\, and the service takes them at its start (it also fetches the
+  host's files itself then, before the monitor goes on), renaming its
+  running exe and starting again through `-restart-service`. `-install`
+  leaves a running service with the same exe alone. hcs-w17.cmd puts the
+  new service files into the disk before the boot (hcs-vhd-put.ps1).
+- Host window: a HELLO of the same size keeps the last picture; gaps keep
+  it without a band (the band is only for switches between the views).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

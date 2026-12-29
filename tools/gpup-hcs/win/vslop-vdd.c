@@ -318,7 +318,22 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
     wprintf(L"primary: apply: %ld (%lu ms)\n", r, ms());
     wprintf(L"primary: after\n");
     list_displays();
-    return r == DISP_CHANGE_SUCCESSFUL ? 0 : 1;
+    /* run 17: judged by the result (run 16: apply said -1 while the
+     * monitor was attached and primary) */
+    int ok = 0;
+    DISPLAY_DEVICEW pv;
+    for (DWORD i = 0;; i++) {
+        memset(&pv, 0, sizeof pv);
+        pv.cb = sizeof pv;
+        if (!EnumDisplayDevicesW(NULL, i, &pv, 0))
+            break;
+        if (!wcscmp(pv.DeviceName, name) && (pv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) &&
+            (pv.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE))
+            ok = 1;
+    }
+    if (r != DISP_CHANGE_SUCCESSFUL)
+        wprintf(L"primary: apply said %ld; the virtual monitor is %ls\n", r, ok ? L"primary all the same" : L"not primary");
+    return ok ? 0 : 1;
 }
 
 /* off: the device disabled, then a display other than the virtual

@@ -96,6 +96,7 @@ struct vs_state {
     volatile LONG exit_why;            /* the agent's last exit: 3 desktop changed */
     volatile LONGLONG cap_ms;          /* run 15: last time the capture worked on the input desktop */
     volatile LONG want_desk;           /* run 16: the agent's restart goes to 1 Winlogon, 0 Default */
+    volatile LONG in_desk;             /* run 17: input on 1 Winlogon, 0 another desktop, -1 unknown */
 };
 static struct vs_state *g_state;
 static int g_agent; /* started by the service (-agent) */
@@ -730,6 +731,7 @@ static struct {
     int w, h;
 } gd;
 
+static int g_gdi_lit; /* run 17: a GDI picture was not all black */
 static int gdi_round(uint32_t *seq)
 {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
@@ -760,6 +762,12 @@ static int gdi_round(uint32_t *seq)
     HDC sc = GetDC(NULL);
     BitBlt(gd.mem, 0, 0, w, h, sc, 0, 0, SRCCOPY | CAPTUREBLT);
     ReleaseDC(NULL, sc);
+    if (!g_gdi_lit) /* run 17: not all black? (every 997th pixel) */
+        for (size_t k = 0; k < (size_t)w * (size_t)h; k += 997)
+            if (((const uint32_t *)gd.bits)[k] & 0xffffffu) {
+                g_gdi_lit = 1;
+                break;
+            }
     CURSORINFO ci;
     memset(&ci, 0, sizeof ci);
     ci.cbSize = sizeof ci;
@@ -974,6 +982,7 @@ static DWORD run_vdd(const wchar_t *args, DWORD wait_ms)
  * session 0 when that fails */
 static HANDLE launch_in_session(DWORD sid, const wchar_t *cmdline, int user);
 static int g_launch_to_log;
+static const wchar_t *g_launch_desk;
 static DWORD vdd_in_session(DWORD sid, const wchar_t *args, DWORD wait_ms)
 {
     ULONGLONG t0 = GetTickCount64();
@@ -982,9 +991,13 @@ static DWORD vdd_in_session(DWORD sid, const wchar_t *args, DWORD wait_ms)
     cmd[MAX_PATH * 2 - 1] = 0;
     HANDLE h = NULL;
     if (sid != 0xffffffffu && sid != 0) {
+        /* run 17: on the desktop that has the input (display changes from
+         * another desktop are refused: SetDisplayConfig error 5 in run 16) */
+        g_launch_desk = g_state && g_state->in_desk == 1 ? L"winsta0\\winlogon" : L"winsta0\\default";
         g_launch_to_log = 1;
         h = launch_in_session(sid, cmd, 0);
         g_launch_to_log = 0;
+        g_launch_desk = L"winsta0\\default";
     }
     if (!h)
         return run_vdd(args, wait_ms);
@@ -1097,6 +1110,101 @@ static LONG WINAPI svc_crash(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* ---- run 17: updates at service start, never during a live session ----
+ * New vslop-screen.exe / vslop-vdd.exe come from the host's files
+ * (hvshot fetch, as the logon script does) or from staged\ (the logon
+ * script puts them there). Applied before the virtual monitor goes on:
+ * vslop-vdd.exe is replaced; this running exe is renamed to .old, the new
+ * one copied in, and "-restart-service" (the new exe) starts the service
+ * again after this one has stopped. */
+static int same_file(const wchar_t *a, const wchar_t *b)
+{
+    FILE *fa = _wfopen(a, L"rb"), *fb = _wfopen(b, L"rb");
+    int same = fa && fb;
+    while (same) {
+        char x[65536], y[65536];
+        size_t na = fread(x, 1, sizeof x, fa), nb = fread(y, 1, sizeof y, fb);
+        if (na != nb || memcmp(x, y, na))
+            same = 0;
+        if (!na)
+            break;
+    }
+    if (fa)
+        fclose(fa);
+    if (fb)
+        fclose(fb);
+    return same;
+}
+
+/* 1: this exe was replaced (the caller stops, the new one restarts it) */
+static int svc_update(void)
+{
+    wchar_t hv[MAX_PATH + 32], in[MAX_PATH + 32], cmd[MAX_PATH * 3];
+    _snwprintf(hv, MAX_PATH + 31, L"%lshvshot.exe", g_dir);
+    _snwprintf(in, MAX_PATH + 31, L"%lssvc-in", g_dir);
+    if (GetFileAttributesW(hv) != INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(in, NULL);
+        _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" fetch \"%ls\"", hv, in);
+        cmd[MAX_PATH * 3 - 1] = 0;
+        STARTUPINFOW si = {.cb = sizeof si};
+        PROCESS_INFORMATION pi;
+        ULONGLONG t0 = GetTickCount64();
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, g_dir, &si, &pi)) {
+            if (WaitForSingleObject(pi.hProcess, 15000) == WAIT_TIMEOUT)
+                TerminateProcess(pi.hProcess, 1);
+            DWORD code = 1;
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            logf_("service: update check (hvshot fetch): exit code %lu (%llu ms)\n", (unsigned long)code,
+                  GetTickCount64() - t0);
+        }
+    }
+    int self = 0;
+    const wchar_t *names[2] = {L"vslop-vdd.exe", L"vslop-screen.exe"};
+    for (int i = 0; i < 2; i++) {
+        wchar_t cur[MAX_PATH + 32], nw[MAX_PATH + 48], st[MAX_PATH + 48];
+        _snwprintf(cur, MAX_PATH + 31, L"%ls%ls", g_dir, names[i]);
+        _snwprintf(nw, MAX_PATH + 47, L"%lssvc-in\\%ls", g_dir, names[i]);
+        _snwprintf(st, MAX_PATH + 47, L"%lsstaged\\%ls", g_dir, names[i]);
+        const wchar_t *src = GetFileAttributesW(nw) != INVALID_FILE_ATTRIBUTES ? nw
+                             : GetFileAttributesW(st) != INVALID_FILE_ATTRIBUTES ? st : NULL;
+        if (src && !same_file(src, cur)) {
+            BOOL ok;
+            if (i == 1) { /* this running exe: renamed out of the way first */
+                wchar_t old[MAX_PATH + 40];
+                _snwprintf(old, MAX_PATH + 39, L"%ls.old", cur);
+                ok = MoveFileExW(cur, old, MOVEFILE_REPLACE_EXISTING) && CopyFileW(src, cur, FALSE);
+                if (!ok)
+                    MoveFileExW(old, cur, 0);
+                self = ok;
+            } else {
+                ok = CopyFileW(src, cur, FALSE);
+            }
+            logf_("service: update: %ls from %ls: %s (%lu)\n", names[i], src == nw ? L"the host" : L"staged",
+                  ok ? "replaced" : "FAILED", ok ? 0ul : (unsigned long)GetLastError());
+        }
+        DeleteFileW(st);
+    }
+    return self;
+}
+
+/* -restart-service: (the new exe) start the service once the old one stopped */
+static int svc_restart(void)
+{
+    SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    SC_HANDLE sv = m ? OpenServiceW(m, SVC_NAME, SERVICE_QUERY_STATUS | SERVICE_START) : NULL;
+    if (!sv)
+        return 1;
+    SERVICE_STATUS ss;
+    for (int i = 0; i < 120 && QueryServiceStatus(sv, &ss) && ss.dwCurrentState != SERVICE_STOPPED; i++)
+        Sleep(250);
+    BOOL ok = StartServiceW(sv, 0, NULL);
+    CloseServiceHandle(sv);
+    CloseServiceHandle(m);
+    return ok ? 0 : 1;
+}
+
 static void WINAPI svc_main(DWORD argc, wchar_t **argv)
 {
     (void)argc;
@@ -1114,8 +1222,28 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         memset((void *)g_state, 0, sizeof *g_state);
     else
         logf_("service: shared state: error %lu\n", (unsigned long)GetLastError());
-    if (g_state)
+    if (g_state) {
         g_state->want_desk = -1;
+        g_state->in_desk = -1;
+    }
+    int wl_bad = 0; /* run 17: the capture failed on Winlogon with the virtual monitor */
+    if (svc_update()) {
+        wchar_t cmd[MAX_PATH * 2];
+        _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%ls\" -restart-service", g_self);
+        cmd[MAX_PATH * 2 - 1] = 0;
+        STARTUPINFOW si = {.cb = sizeof si};
+        PROCESS_INFORMATION pi;
+        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, NULL, g_dir, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            logf_("service: updated: stopping, the new exe starts the service again\n");
+            send_logs();
+            svc_status(SERVICE_STOPPED, 0);
+            return;
+        }
+        logf_("service: could not start the restart helper (%lu): going on with the old exe\n",
+              (unsigned long)GetLastError());
+    }
     /* run 16: the virtual monitor on at once, the only display, and kept */
     svc_status(SERVICE_RUNNING, 0);
     int vdd_on = 0;
@@ -1190,7 +1318,15 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         int want_rdp = g_state && g_state->want_rdp;
         ULONGLONG last = cap && (ULONGLONG)cap > vdd_since ? (ULONGLONG)cap : vdd_since;
         ULONGLONG limit = last == vdd_since ? 10000 : 5000;
-        if (!vdd_on && !want_rdp && now >= next_on && (vdd_since == 0 || up)) {
+        int on_wl = g_state && g_state->in_desk == 1;
+        if (vdd_on && wl_bad && on_wl) {
+            /* run 17: where the capture failed before (Winlogon with the
+             * virtual monitor): Hyper-V Video there at once */
+            logf_("service: Winlogon desktop: virtual monitor off (no capture there before)\n");
+            vdd_in_session(sid, L"off", 20000);
+            vdd_on = 0;
+            changed = 1;
+        } else if (!vdd_on && !want_rdp && now >= next_on && (vdd_since == 0 || up) && !(wl_bad && on_wl)) {
             logf_("service: %s: virtual monitor on, the only display\n",
                   vdd_since == 0 ? "service start" : "capture up, RDP not chosen");
             DWORD code = vdd_in_session(sid, L"on 1920 1080", 20000);
@@ -1210,6 +1346,10 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                 logf_("service: no working capture for %llu s: virtual monitor off, Hyper-V Video primary "
                       "(fallback)\n",
                       limit / 1000);
+            if (!want_rdp && on_wl && !wl_bad) {
+                wl_bad = 1;
+                logf_("service: the capture failed on the Winlogon desktop: Hyper-V Video there from now on\n");
+            }
             vdd_in_session(sid, L"off", 20000);
             vdd_on = 0;
             next_on = GetTickCount64() + (want_rdp ? 0 : 2000);
@@ -1238,7 +1378,26 @@ static int svc_install(int install)
         return 1;
     }
     SC_HANDLE sv = OpenServiceW(m, SVC_NAME, SERVICE_ALL_ACCESS);
-    if (sv) { /* stop it first: a reinstall replaces the exe */
+    wchar_t want[MAX_PATH + 32];
+    _snwprintf(want, MAX_PATH + 31, L"\"%ls\" -service", g_self);
+    want[MAX_PATH + 31] = 0;
+    if (sv && install) {
+        /* run 17: installed with this exe and running: nothing to do (the
+         * logon script calls this at every logon; a restart there froze
+         * the picture in run 16). New exes are swapped at service start. */
+        union { QUERY_SERVICE_CONFIGW c; char b[8192]; } q;
+        DWORD need = 0;
+        SERVICE_STATUS ss;
+        if (QueryServiceConfigW(sv, &q.c, sizeof q, &need) && q.c.lpBinaryPathName &&
+            !_wcsicmp(q.c.lpBinaryPathName, want) && QueryServiceStatus(sv, &ss) &&
+            ss.dwCurrentState != SERVICE_STOPPED) {
+            printf("service %ls: already installed with this exe and running: left alone\n", SVC_NAME);
+            CloseServiceHandle(sv);
+            CloseServiceHandle(m);
+            return 0;
+        }
+    }
+    if (sv && !install) { /* stop it first */
         SERVICE_STATUS ss;
         if (ControlService(sv, SERVICE_CONTROL_STOP, &ss))
             for (int i = 0; i < 60 && QueryServiceStatus(sv, &ss) && ss.dwCurrentState != SERVICE_STOPPED; i++)
@@ -1287,6 +1446,127 @@ static int svc_install(int install)
     return ok ? 0 : 1;
 }
 
+/* ---- run 17: the capture thread (one per input desktop) ---- */
+static ULONGLONG g_cap_end;
+static int g_cap_force_gdi;
+static volatile ULONGLONG g_switch_t0;      /* when the last desktop change was seen */
+static volatile LONGLONG g_first_frame_ms;  /* first frame of this thread */
+static HDESK g_last_desk;                   /* the ended thread's desktop handle, closed by the caller */
+
+static DWORD WINAPI capture_thread(void *arg)
+{
+    (void)arg;
+    sync_desktop(); /* first: this thread has touched nothing yet */
+    int wl = input_is_winlogon();
+    if (g_state)
+        g_state->in_desk = wl;
+    uint32_t seq = 0;
+    int capture = 0, lost_run = 0, gdi_from_lost = 0;
+    uint64_t last = qpc();
+    ULONGLONG retry_dda = 0, next_cd = 0, next_desk = 0, next_check = 0, gdi_since = 0;
+    int on_input = 1;
+    gd.w = 0; /* GDI: a HELLO and a whole picture again */
+    g_gdi_lit = 0;
+    g_cap_sent = -1;
+    DWORD ret = 0;
+    while (!g_dead && (!g_cap_end || GetTickCount64() < g_cap_end)) {
+        if (capture != 1 && !g_cap_force_gdi && !gdi_from_lost && GetTickCount64() >= retry_dda) {
+            if (dda_open()) {
+                capture = 1;
+                send_hello(1);
+            } else {
+                retry_dda = GetTickCount64() + 5000;
+            }
+        }
+        if (capture != 1 && capture != 2) {
+            capture = 2;
+            gd.w = 0; /* sends its HELLO */
+            gdi_since = GetTickCount64();
+        }
+        int r = capture == 1 ? dda_round(&seq) : gdi_round(&seq);
+        if (r < 0)
+            break;
+        if (((capture == 1 && g_dda_got) || (capture == 2 && g_gdi_lit)) && !g_first_frame_ms) {
+            g_first_frame_ms = (LONGLONG)GetTickCount64();
+            if (g_switch_t0)
+                logf_("desktop change: first %s frame %llu ms after it\n", capture == 1 ? "duplication" : "GDI",
+                      GetTickCount64() - g_switch_t0);
+            g_switch_t0 = 0;
+        }
+        if (r == 0) { /* lost: reopen (mode change, a full-screen program) */
+            lost_run = g_dda_got ? 1 : lost_run + 1;
+            dda_close();
+            capture = 0;
+            if (wl == 1 && lost_run >= 3) {
+                /* run 16 logs: on the Winlogon desktop the virtual
+                 * monitor's duplication never gave a frame: GDI there */
+                logf_("Winlogon desktop: duplication lost %d times without a frame: GDI capture\n", lost_run);
+                gdi_from_lost = 1;
+                continue;
+            }
+            if (lost_run >= 8) {
+                ret = 5;
+                break;
+            }
+            Sleep(200);
+            if (desktop_differs()) {
+                ret = 3;
+                break;
+            }
+            retry_dda = 0;
+            if (!dda_open()) {
+                retry_dda = GetTickCount64() + 2000;
+            } else {
+                capture = 1;
+                send_hello(1);
+            }
+        }
+        if (capture == 2 && gdi_from_lost && !g_gdi_lit && GetTickCount64() - gdi_since > 3000) {
+            logf_("GDI capture: only black for 3 s\n");
+            ret = 5;
+            break;
+        }
+        stats_tick(&last, capture);
+        ptrmode_tick();
+        ULONGLONG now = GetTickCount64();
+        if (now >= next_cd) { /* capture state: working and on the input desktop */
+            next_cd = now + 250;
+            on_input = !desktop_differs();
+            if (g_state)
+                g_state->in_desk = input_is_winlogon();
+        }
+        int up = ((capture == 1 && g_dda_got) || (capture == 2 && g_gdi_lit)) && on_input;
+        send_capture(up);
+        if (up && g_state)
+            g_state->cap_ms = (LONGLONG)now;
+        if (now >= next_desk) { /* the input desktop changed: a fresh thread for it */
+            next_desk = now + 100;
+            if (desktop_differs()) {
+                ret = 3;
+                break;
+            }
+        }
+        /* the primary display changed: capture the new one */
+        if (capture == 1 && now >= next_check) {
+            next_check = now + 250;
+            MONITORINFOEXW mi;
+            mi.cbSize = sizeof mi;
+            POINT z = {0, 0};
+            if (GetMonitorInfoW(MonitorFromPoint(z, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&mi) &&
+                wcscmp(mi.szDevice, g_out_name)) {
+                logf_("primary display is now %ls (was %ls): switching\n", mi.szDevice, g_out_name);
+                dda_close();
+                capture = 0;
+                retry_dda = 0;
+            }
+        }
+    }
+    dda_close();
+    g_last_desk = t_desk;
+    t_desk = NULL;
+    return ret;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
     (void)inst;
@@ -1311,6 +1591,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             mode = 2;
         else if (!wcscmp(argv[i], L"-uninstall"))
             mode = 3;
+        else if (!wcscmp(argv[i], L"-restart-service"))
+            mode = 4;
         else if (!wcscmp(argv[i], L"-log") && i + 1 < argc)
             wcsncpy(logpath, argv[++i], MAX_PATH);
     }
@@ -1323,6 +1605,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             n--;
         g_dir[n] = 0;
     }
+    if (mode == 4)
+        return svc_restart();
     if (mode == 2 || mode == 3) { /* from an elevated console or script */
         HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE);
         if ((!so || so == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
@@ -1332,36 +1616,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     }
     if (!logpath[0])
         _snwprintf(logpath, MAX_PATH, L"%ls%ls", g_dir, mode == 1 ? L"vslop-service.log" : L"vslop-screen.log");
-    if (g_agent) /* first, while this thread has touched nothing: the input desktop */
-        sync_desktop();
     if (g_agent) { /* appended: one process per desktop; kept under 2 MB */
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExW(logpath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > (2u << 20))
             DeleteFileW(logpath);
-    }
-    if (g_agent) {
-        /* run 16: started on another desktop than the input one (run 15:
-         * Default while Winlogon had input, duplication then lost access
-         * forever): exit at once, the service starts it on the right one */
-        int wl = input_is_winlogon();
-        wchar_t dn[64] = L"";
-        DWORD n;
-        GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, dn, sizeof dn - 2, &n);
-        if (wl >= 0 && wl != !_wcsicmp(dn, L"Winlogon")) {
-            HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, STATE_NAME);
-            struct vs_state *vs = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(struct vs_state)) : NULL;
-            if (vs) {
-                vs->want_desk = wl;
-                vs->exit_why = 4;
-            }
-            FILE *lf = _wfopen(logpath, L"a");
-            if (lf) {
-                fwprintf(lf, L"== capture process started on the %ls desktop, input is on %ls: restart there\n", dn,
-                         wl ? L"Winlogon" : L"Default");
-                fclose(lf);
-            }
-            ExitProcess(4);
-        }
     }
     g_log = _wfopen(logpath, mode == 1 || g_agent ? L"a" : L"w");
     if (g_agent) {
@@ -1412,119 +1670,54 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         sender_start();
         send_capture(0);
         HANDLE it = CreateThread(NULL, 0, input_thread, NULL, 0, NULL);
-        uint32_t seq = 0;
-        int capture = 0;
-        uint64_t last = qpc();
-        ULONGLONG retry_dda = 0;
+        /* run 17: one process per session, a capture thread per input
+         * desktop: on a desktop change the thread ends and a fresh one
+         * moves to the new desktop as its first action (SetThreadDesktop
+         * fails on a thread that has windows or hooks); the socket and the
+         * input thread stay up */
+        g_cap_end = end;
+        g_cap_force_gdi = force_gdi;
         while (!g_dead && (!end || GetTickCount64() < end)) {
-            if (capture != 1 && !force_gdi && GetTickCount64() >= retry_dda) {
-                if (dda_open()) {
-                    capture = 1;
-                    send_hello(1);
-                } else {
-                    retry_dda = GetTickCount64() + 5000;
-                }
-            }
-            if (capture != 1 && capture != 2) {
-                capture = 2;
-                gd.w = 0; /* sends its HELLO */
-            }
-            int r = capture == 1 ? dda_round(&seq) : gdi_round(&seq);
-            if (r < 0)
+            ULONGLONG t_start = GetTickCount64();
+            InterlockedExchange64(&g_first_frame_ms, 0);
+            HANDLE ct = CreateThread(NULL, 0, capture_thread, NULL, 0, NULL);
+            if (!ct)
                 break;
-            if (r == 0) { /* lost: reopen (desktop switch, mode change) */
-                /* run 16: lost again and again without a frame: down, and in
-                 * the service a fresh process on the input desktop */
-                static int lost_run;
-                lost_run = g_dda_got ? 1 : lost_run + 1;
-                if (g_agent && lost_run >= 8) {
-                    logf_("duplication lost %d times without a frame: exiting for a restart\n", lost_run);
-                    send_capture(0);
-                    if (g_state) {
-                        int wl = input_is_winlogon();
-                        if (wl >= 0)
-                            g_state->want_desk = wl;
-                        g_state->exit_why = 5;
-                    }
-                    InterlockedExchange(&g_dead, 1);
-                    closesocket(g_s);
-                    if (g_log)
-                        fflush(g_log);
-                    ExitProcess(5);
-                }
-                dda_close();
-                capture = 0;
-                Sleep(200);
-                sync_desktop();
-                retry_dda = 0;
-                if (!dda_open()) {
-                    retry_dda = GetTickCount64() + 2000;
-                } else {
-                    capture = 1;
-                    send_hello(1);
-                }
+            WaitForSingleObject(ct, INFINITE);
+            DWORD why = 0;
+            GetExitCodeThread(ct, &why);
+            CloseHandle(ct);
+            if (g_last_desk) {
+                CloseDesktop(g_last_desk);
+                g_last_desk = NULL;
             }
-            stats_tick(&last, capture);
-            ptrmode_tick();
-            {   /* capture state: working and on the input desktop */
-                static ULONGLONG next_cd;
-                static int on_input = 1;
-                if (GetTickCount64() >= next_cd) {
-                    next_cd = GetTickCount64() + 250;
-                    on_input = !desktop_differs();
-                }
-                int up = ((capture == 1 && g_dda_got) || capture == 2) && on_input;
-                send_capture(up);
-                if (up && g_state)
-                    g_state->cap_ms = (LONGLONG)GetTickCount64();
+            if (why == 3) {
+                g_switch_t0 = GetTickCount64();
+                logf_("input desktop changed: a new capture thread (the last one ran %llu ms)\n",
+                      g_switch_t0 - t_start);
+                continue;
             }
-            /* the input desktop changed (logon, lock, UAC): follow it */
-            static ULONGLONG next_desk;
-            if (GetTickCount64() >= next_desk) {
-                next_desk = GetTickCount64() + 250;
-                if (desktop_differs() && g_agent) {
-                    /* a fresh process on the new desktop: the service starts
-                     * it at once (SetThreadDesktop fails on a thread that
-                     * has used user32/DXGI) */
-                    logf_("input desktop changed: exiting for a restart on it\n");
-                    send_capture(0);
-                    if (g_state) {
-                        int wl = input_is_winlogon();
-                        if (wl >= 0)
-                            g_state->want_desk = wl;
-                        g_state->exit_why = 3;
-                    }
-                    InterlockedExchange(&g_dead, 1);
-                    closesocket(g_s);
-                    if (g_log)
-                        fflush(g_log);
-                    ExitProcess(3);
-                } else if (desktop_differs()) {
-                    dda_close();
-                    if (sync_desktop()) {
-                        capture = 0;
-                        retry_dda = 0;
-                    } else if (capture == 1) {
-                        capture = 0;
-                    }
+            if (why == 5 && g_agent) {
+                /* lost again and again without a frame, even in a fresh
+                 * thread: a fresh process (the service starts it) */
+                logf_("no frame in a fresh capture thread: exiting for a restart\n");
+                send_capture(0);
+                if (g_state) {
+                    int wl = input_is_winlogon();
+                    if (wl >= 0)
+                        g_state->want_desk = wl;
+                    g_state->exit_why = 5;
                 }
+                InterlockedExchange(&g_dead, 1);
+                closesocket(g_s);
+                if (g_log)
+                    fflush(g_log);
+                ExitProcess(5);
             }
-            /* the primary display changed (the virtual monitor made primary
-             * after logon): capture the new one */
-            static ULONGLONG next_check;
-            if (capture == 1 && GetTickCount64() >= next_check) {
-                next_check = GetTickCount64() + 250;
-                MONITORINFOEXW mi;
-                mi.cbSize = sizeof mi;
-                POINT z = {0, 0};
-                if (GetMonitorInfoW(MonitorFromPoint(z, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&mi) &&
-                    wcscmp(mi.szDevice, g_out_name)) {
-                    logf_("primary display is now %ls (was %ls): switching\n", mi.szDevice, g_out_name);
-                    dda_close();
-                    capture = 0;
-                    retry_dda = 0;
-                }
-            }
+            if (why == 5)
+                Sleep(500);
+            else
+                break; /* the connection or -seconds ended */
         }
         logf_("connection ended\n");
         InterlockedExchange(&g_dead, 1);

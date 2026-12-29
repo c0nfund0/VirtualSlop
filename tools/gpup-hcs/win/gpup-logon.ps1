@@ -34,18 +34,27 @@ if (-not $Updated) {
     $got = & $hv fetch $inc
     if ($LASTEXITCODE -eq 0) {
         $old = Get-FileHash (Join-Path $d 'gpup-logon.ps1') -ErrorAction SilentlyContinue
-        # run 13: the service runs vslop-screen.exe (and calls vslop-vdd.exe):
-        # stop it before replacing them; -install below starts it again
+        # run 17: the service's own files are never replaced during a live
+        # session (run 16: a service restart here froze the picture). New
+        # ones go to staged\; the service takes them at its next start
+        # (it also fetches them itself then, before the virtual monitor is
+        # on). Only before the service exists are they copied directly.
+        $svc = Get-Service VSlopScreen -ErrorAction SilentlyContinue
+        $stg = Join-Path $d 'staged'
+        Remove-Item "$d\fetched.txt" -ErrorAction SilentlyContinue
         foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
             $a = Get-FileHash (Join-Path $inc $f) -ErrorAction SilentlyContinue
             $b = Get-FileHash (Join-Path $d $f) -ErrorAction SilentlyContinue
-            if ($a -and (-not $b -or $a.Hash -ne $b.Hash) -and (Get-Service VSlopScreen -ErrorAction SilentlyContinue)) {
-                Stop-Service VSlopScreen -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Seconds 2
+            if ($a -and $svc -and $b -and $a.Hash -ne $b.Hash) {
+                New-Item -ItemType Directory -Force $stg | Out-Null
+                Move-Item -Force (Join-Path $inc $f) $stg
+                "staged $f for the service's next start" | Out-File -Append -Encoding ascii "$d\fetched.txt"
+            } elseif ($a -and $svc) {
+                Remove-Item (Join-Path $inc $f) -ErrorAction SilentlyContinue
             }
         }
         Copy-Item -Force (Join-Path $inc '*') $d
-        $got | Out-File -Encoding ascii "$d\fetched.txt"
+        $got | Out-File -Append -Encoding ascii "$d\fetched.txt"
         & $hv text "$d\fetched.txt"
         $new = Get-FileHash (Join-Path $d 'gpup-logon.ps1') -ErrorAction SilentlyContinue
         if ($new -and $old -and $new.Hash -ne $old.Hash) {
@@ -100,7 +109,7 @@ if ((Test-Path (Join-Path $vdir 'MttVDD.inf')) -and (Test-Path $tmpl)) {
     } catch { $vl += "certificate import failed: $_" }
     $vdd = Join-Path $d 'vslop-vdd.exe'
     $st = & $vdd status 2>&1
-    if (($st -join "`n") -match ': running') {
+    if (($st -join "`n") -match ': running|\(disabled\)') {  # run 17: disabled = the service turned it off
         $vl += 'already installed and running:'
         $vl += $st
     } else {
@@ -114,7 +123,8 @@ if ((Test-Path (Join-Path $vdir 'MttVDD.inf')) -and (Test-Path $tmpl)) {
 }
 # run 13: the service (installed or updated, then started): it enables the
 # virtual monitor, makes it primary and starts the capture in the console
-# session; the old per-logon start of vslop-screen is gone
+# session; the old per-logon start of vslop-screen is gone. Run 17: -install
+# leaves a running service with the same exe alone.
 $vs = Join-Path $d 'vslop-screen.exe'
 if (Test-Path $vs) {
     $p = Start-Process $vs -ArgumentList '-install' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput "$r\service-install.txt"
