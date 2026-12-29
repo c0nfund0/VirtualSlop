@@ -1447,6 +1447,20 @@ static void test_vgpu(void)
         n = dxg_vgpu(b, 2, q, 8 + 524);
         CHECK(vg_call(b, n, 0x7D, r, sizeof r, &rl) && rl == 528 && le32(r) == 0 && fq_type == 1 && fq_in0 == 3,
               "QAI UMDRIVERNAME version 3 (D3D12): the host's");
+        p32(q, 1); p32(q + 4, 524); p32(q + 8, 2);
+        fq_type = 0;
+        n = dxg_vgpu(b, 2, q, 8 + 524);
+        CHECK(vg_call(b, n, 0x5D, r, sizeof r, &rl) && rl == 528 && le32(r) == 0 && fq_type == 1 && fq_in0 == 2,
+              "QAI UMDRIVERNAME version 2 (D3D11): the host's (a Windows guest's D3D11 needs it)");
+        char um[160];
+        gpupv_ctl_set("UMDNAMES", "off", um, sizeof um);
+        fq_type = 0;
+        n = dxg_vgpu(b, 2, q, 8 + 524);
+        CHECK(vg_call(b, n, 0x5E, r, sizeof r, &rl) && rl == 528 && le32(r) == 0xC000000Du && fq_type == 0, "UMDNAMES=off: version 2 refused, the host not asked");
+        gpupv_ctl_set("UMDNAMES", "", um, sizeof um);
+        p32(q + 8, 4);
+        n = dxg_vgpu(b, 2, q, 8 + 524);
+        CHECK(vg_call(b, n, 0x5F, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fq_type == 0, "QAI UMDRIVERNAME version 4: refused");
         p32(q, 48); p32(q + 4, 552);
         n = dxg_vgpu(b, 2, q, 8 + 552 > sizeof q ? 8 + 524 : 8 + 552);
         CHECK(vg_call(b, n, 0x7E, r, sizeof r, &rl) && rl == 560 && le32(r) == 0xC00000BBu, "QAI QUERYREGISTRY without all its bytes: refused");
@@ -1584,6 +1598,8 @@ static void test_vgpu(void)
             g_send(&g2h, VMB_PKT_INBAND, 0, 0x87, b, n);
             vmbus_hc_signal_event(0, 0x10002u);
             CHECK(fs_live == 1, "DESTROYSYNCOBJECT of a handle that is not ours: ignored");
+            n = dxg_vgpu(b, 1003, ds, 4);
+            CHECK(vg_call(b, n, 0x8B, r, sizeof r, &rl) && rl == 8 && le32(r) == 0 && fs_live == 1, "DESTROYSYNCOBJECT with a completion asked (test71): an NTSTATUS");
             n = dxg_vgpu(b, 8, so, sizeof so);
             CHECK(vg_call(b, n, 0x88, r, sizeof r, &rl) && rl == 32 && le32(r) == 0x40400000u, "the freed slot used again");
             CHECK(gpupv_ctl_set("SYNC", "off", m, sizeof m) && vg_call(b, n, 0x89, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu,

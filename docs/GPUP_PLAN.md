@@ -1518,6 +1518,24 @@ Open: the guest maps the lock with the allocation size from the
 CREATEALLOCATION return, and we return 0 there because user mode cannot
 learn it. test71 will show whether the guest's lock then works.
 
+### test71: D3D11 needs the older UMD names
+
+test71 (ac94620): CPU waits worked (a host wait, then SIGNALGUESTEVENT).
+LOCK2 worked too: WHP mapped the host's pages read-write. Right after
+that lock the process tore down.
+
+The test program in the guest (tools/d3dspin) showed why:
+D3D11CreateDevice on the GeForce failed with DXGI_ERROR_UNSUPPORTED.
+D3D11 asks UMDRIVERNAME (QAI 1) for versions 0..2 (D3D9, D3D10, D3D11).
+We answered those with STATUS_INVALID_PARAMETER, copying the WSL2 host,
+which refuses them to its Linux guest; a Windows guest needs them.
+
+Changes:
+- Versions 0..3 now all go to the host's D3DKMT. UMDNAMES=off goes back
+  to version 3 only.
+- DESTROYSYNCOBJECT (global 1003) also comes with a completion asked:
+  it is now answered with an NTSTATUS.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
