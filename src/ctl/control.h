@@ -180,6 +180,13 @@ void ctl_ap_point(int cpu, volatile atom_t *stop);
 #define CTL_PARK_WAIT_MS 100         /* longest sleep of a parked CPU between looks */
 void ctl_park_wake(void);
 int ctl_all_parked(void);            /* 1 = every CPU sits at its stopping point */
+/* Lock held, any thread: 1 = the machine runs, so a device's own thread
+ * (the NAT's socket watcher) may do guest-visible work itself - write
+ * guest RAM, raise an MSI - instead of leaving it for CPU 0's poll; 0 =
+ * held: paused, stopped by the debugger, a held disk write, a snapshot
+ * being written or read (its RAM is read in place after the lock is let
+ * go), crashed. */
+int ctl_machine_running(void);
 
 /* ---------------------------------------------------------- key names
  * Scan code set 1 (what the PS/2 path and usb_kbd_scan() take), E0 prefix

@@ -293,6 +293,10 @@ static void ctl_park_wait(int cpu, uint32_t ms)
     if (ctl_park_ev[cpu]) host_event_wait(ctl_park_ev[cpu], ms);
     else host_sleep_ms(2);
 }
+int ctl_machine_running(void)
+{
+    return !vm_crashed && !ctl_paused && !ATOM_LOAD(&gdb_hold) && !disk_hold && !ATOM_LOAD(&ctl_snap_busy);
+}
 int ctl_all_parked(void)
 {
     int n = 0;

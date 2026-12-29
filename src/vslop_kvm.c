@@ -382,6 +382,35 @@ int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSavePr
  * out of the set. */
 static int net_ep = -1;
 static void net_wake_cpu0(void) { ctl_plat_kick(0); }
+static void wake_arm(void);
+/* The pass the news earned, made on this thread (docs/IO_PATHS.md): the
+ * NAT reads its sockets and hands the frames to the card under the device
+ * lock, which writes them into guest RAM and raises the MSI
+ * (KVM_SIGNAL_MSI: any thread) - as the AHCI worker and the USB/IP
+ * receiver complete their work. Before, CPU 0 was signalled out of
+ * KVM_RUN for it and made it in machine_poll(): an exit and a thread
+ * switch per batch of received frames. Not while the machine is held
+ * (ctl_machine_running(): a snapshot reads RAM after the lock is let go),
+ * nor without the APIC (an interrupt through the PIC is delivered by CPU
+ * 0's inject()), nor with VSLOP_DEBUG=netkick (the old way, to compare):
+ * then CPU 0 is kicked as before. CPU 0's timer is armed again for what
+ * the NAT now wants (wake_arm(), lock held: a retransmission). 1 = made. */
+static atom_t net_passes_here, net_passes_cpu0;   /* `stat` (ctl_plat_stat()); written by the watching thread only */
+static int net_pass_here(void)
+{
+    static int seen, old;
+    int run = 0;
+    if (g_apic && !debug_on("netkick", &seen, &old)) {
+        LOCK();
+        run = !g_quit && ctl_machine_running();
+        if (run) { net_poll(); wake_arm(); }
+        UNLOCK();
+    }
+    if (run && ATOM_XCHG(&net_passes_here, ATOM_LOAD(&net_passes_here) + 1) == 0)
+        log_debug("net", "net: the NAT's passes for socket news are made on the watching thread");
+    if (!run) ATOM_XCHG(&net_passes_cpu0, ATOM_LOAD(&net_passes_cpu0) + 1);
+    return run;
+}
 static void net_watch_thread(void *unused)
 {
     (void)unused;
@@ -393,7 +422,7 @@ static void net_watch_thread(void *unused)
             struct timespec ts = { 0, (long)ns };   /* (ns <= NU_POLL_GAP) */
             nanosleep(&ts, NULL);
         }
-        ctl_plat_kick(0);
+        if (!net_pass_here()) ctl_plat_kick(0);
     }
 }
 int host_net_init(void)
@@ -1241,6 +1270,9 @@ static void ctl_read_virt(uint64_t lin, uint8_t *b, unsigned n)
 }
 void ctl_plat_stat(CtlOut *o)
 {
+    if (ATOM_LOAD(&net_passes_here) || ATOM_LOAD(&net_passes_cpu0))
+        co_printf(o, "net: socket news since start: %ld passes made on the watching thread, %ld left to CPU 0 (kicked)\n",
+                  (long)ATOM_LOAD(&net_passes_here), (long)ATOM_LOAD(&net_passes_cpu0));
     CtlRegs r;
     if (!ctl_plat_regs(&r)) { co_printf(o, "cpu 0: cannot read its registers\n"); return; }
     struct kvm_mp_state mp;

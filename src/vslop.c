@@ -472,6 +472,35 @@ static void net_sleep_ns(uint64_t ns)
     }
     Sleep(1);
 }
+/* The pass the news earned, made on this thread (docs/IO_PATHS.md): the
+ * NAT reads its sockets and hands the frames to the card under the device
+ * lock, which writes them into guest RAM and raises the MSI
+ * (WHvRequestInterrupt: any thread) - as the AHCI worker and the USB/IP
+ * receiver complete their work. Before, CPU 0 was cancelled out of the
+ * guest for it (kick(): WHvCancelRunVirtualProcessor) and made it in
+ * machine_poll(): an exit and a thread switch per batch of received
+ * frames. Not while the machine is held (ctl_machine_running(): a
+ * snapshot reads RAM after the lock is let go), nor without the APIC (an
+ * interrupt through the PIC is delivered by CPU 0's inject()), nor with
+ * VSLOP_DEBUG=netkick (the old way, to compare): then CPU 0 is kicked as
+ * before. The NAT's timers stay the timer thread's (net_next_at(), every
+ * millisecond). 1 = made. */
+static atom_t net_passes_here, net_passes_cpu0;   /* `stat` (ctl_plat_stat()); written by the watching thread only */
+static int net_pass_here(void)
+{
+    static int seen, old;
+    int run = 0;
+    if (g_apic && !debug_on("netkick", &seen, &old)) {
+        LOCK();
+        run = !g_quit && ctl_machine_running();
+        if (run) { net_poll(); }
+        UNLOCK();
+    }
+    if (run && ATOM_XCHG(&net_passes_here, ATOM_LOAD(&net_passes_here) + 1) == 0)
+        log_debug("net", "net: the NAT's passes for socket news are made on the watching thread");
+    if (!run) ATOM_XCHG(&net_passes_cpu0, ATOM_LOAD(&net_passes_cpu0) + 1);
+    return run;
+}
 static DWORD WINAPI net_watch_thread(LPVOID unused)
 {
     (void)unused;
@@ -479,7 +508,7 @@ static DWORD WINAPI net_watch_thread(LPVOID unused)
         if (WaitForSingleObject(g_net_evt, 200) != WAIT_OBJECT_0) continue;
         uint64_t ns;
         while (!g_quit && (ns = net_watch_news(host_ns())) != 0) net_sleep_ns(ns);   /* a flood: the bucket's rate */
-        kick();
+        if (!net_pass_here()) kick();
     }
     return 0;
 }
@@ -2116,6 +2145,9 @@ int ctl_plat_regs(CtlRegs *r)
  * kind since the last request, the code at RIP. */
 void ctl_plat_stat(CtlOut *o)
 {
+    if (ATOM_LOAD(&net_passes_here) || ATOM_LOAD(&net_passes_cpu0))
+        co_printf(o, "net: socket news since start: %ld passes made on the watching thread, %ld left to CPU 0 (kicked)\n",
+                  (long)ATOM_LOAD(&net_passes_here), (long)ATOM_LOAD(&net_passes_cpu0));
     CtlRegs r;
     if (!ctl_plat_regs(&r)) { co_printf(o, "cpu 0: cannot read its registers\n"); return; }
     WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
