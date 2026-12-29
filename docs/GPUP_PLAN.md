@@ -3173,6 +3173,19 @@ format `\\.\pipe\<name>.BasicSession` and AccessSids with the user's SID.
 - gpup_hcs_view's reason-4 line now points at the check.
 - **hcs-w8.cmd** prints the check, then boots with `--events on --diag`.
 
+**Run 8: the live window works.**
+
+- With the certificate in place (`hcs-cert.cmd create`, owner-approved),
+  the live window showed the VM from the boot screen on.
+- It refreshed 45-48 times a second.
+- The owner used mouse and keyboard in it, and both worked.
+- d3dspin ran at about 1,000-1,200 fps (GDI mode) next to Device Manager.
+- So a Windows 11 guest in our own HCS VM, with GPU-P on the RTX 3080
+  and a live, interactive window, works with no guest software. That
+  includes Windows 11 Home guests.
+- The integration of the HCS engine into vslop itself goes on in another
+  branch (feature/hcs-engine).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
