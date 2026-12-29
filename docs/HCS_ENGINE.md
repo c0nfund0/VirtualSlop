@@ -150,33 +150,124 @@ than one hard disk, and running as a service. vslop's own devices
 
 ## Preparing the guest
 
-A Windows guest installed under vslop's native engine boots from AHCI or
-NVMe; under HCS it boots from Hyper-V's synthetic SCSI. Once, inside the
-guest, as administrator, before switching the engine:
+The guest tools disc (`-guest-tools`, `tools/make_guest_tools.py`) holds
+everything the guest needs for this mode. Prepare the guest once under
+vslop's native engine, where it still has its network, then switch the
+engine.
 
-1. **BitLocker** off on C: (`manage-bde -status C:`): the HCS VM has a
-   different TPM, so the disk would ask for its recovery key.
-2. **Boot from Hyper-V's SCSI**: the `vmbus` and `storvsc` services must
-   start at boot: `Start` = 0 under
-   `HKLM\SYSTEM\CurrentControlSet\Services\vmbus` and `...\storvsc`, and no
-   `StartOverride` key there.
+### Windows guests
+
+A Windows guest installed under the native engine boots from AHCI or
+NVMe; under HCS it boots from Hyper-V's synthetic SCSI. From the guest
+tools disc, as administrator:
+
+    install.cmd -HcsPrep
+
+runs `windows\hcs-prep.ps1` and then installs the fast view:
+
+1. **BitLocker**: with protection on for C: it stops and changes nothing
+   (`manage-bde -off C:`, wait for the decryption, run it again): the HCS
+   VM has a different TPM, so the disk would ask for its recovery key.
+2. **Boot from Hyper-V's SCSI**: the `vmbus` and `storvsc` services start
+   at boot (`Start` = 0 under `HKLM\SYSTEM\CurrentControlSet\Services\vmbus`
+   and `...\storvsc`, their `StartOverride` keys removed).
 3. **Hibernation** off (`powercfg /h off`): with Fast Startup a shutdown
    leaves a hibernated kernel made for the other hardware.
-4. For `gpu = partition`: **the host's display driver files**. The guest
-   loads the vendor's driver from
-   `C:\Windows\System32\HostDriverStore\FileRepository\<package>`, where
-   `<package>` is the host driver package's folder in
-   `C:\Windows\System32\DriverStore\FileRepository` (for NVIDIA a name
-   like `nv_dispsig.inf_amd64_...`; the adapter's registry key
-   `UserModeDriverName` names it). Copy that folder there, and copy the
-   files the package puts directly into the host's `System32` and
-   `SysWOW64` (for NVIDIA the `nv*` files its `.inf` names, such as
-   `nvapi64.dll`) into the guest's. Then restart the guest. After a driver
-   update on the host, do it again: the folder's name changes with the
-   driver version.
+4. **The fast view** (the `-Screen` component of `install.ps1`; installed
+   by default when the guest already runs under HCS, `-NoScreen` skips
+   it): the Virtual Display Driver (VirtualDrivers/Virtual-Display-Driver,
+   MIT, pinned in `tools/guest-tools.lock`; its catalog and driver must be
+   signed by SignPath Foundation, and only that signer's certificate goes
+   into the machine's TrustedPublisher store), its settings in
+   `C:\VirtualDisplayDriver\vdd_settings.xml` (one monitor on the GPU
+   partition's adapter, 1920x1080 and 1600x900 up to 165 Hz), and the
+   VSlopScreen service (`vslop-screen.exe`, with `vslop-vdd.exe`, in
+   `C:\Program Files\vslop-tools\screen`). Under the native engine the
+   service stays idle (no Hyper-V Video) and the virtual monitor's device
+   stays off. `install.cmd -UninstallScreen` removes them.
 
-vslop copies nothing into the guest by itself. Doing these steps from
-vslop-manager is a later step.
+Then shut the guest down and start it with `-engine hcs`.
+
+For `gpu = partition` the guest needs **the host's display driver files**:
+the vendor's driver from
+`C:\Windows\System32\HostDriverStore\FileRepository\<package>`, where
+`<package>` is the host driver package's folder in
+`C:\Windows\System32\DriverStore\FileRepository` (for NVIDIA a name like
+`nv_dispsig.inf_amd64_...`; the adapter's registry key `UserModeDriverName`
+names it), plus the files the package puts directly into the host's
+`System32` and `SysWOW64` (for NVIDIA the `nv*` files its `.inf` names,
+such as `nvapi64.dll`). vslop delivers them into the staged folder (below)
+and the VSlopScreen service puts them in place at its next start; restart
+the guest after that. After a driver update on the host this repeats: the
+folder's name changes with the driver version.
+
+### The fast view
+
+The guest side of a display faster than the RDP window, for Windows
+guests: the VSlopScreen service (`tools/guest-agent/win/vslop-screen.c`,
+LocalSystem) turns the Virtual Display Driver's monitor on as the only
+display, in the GPU partition's adapter, and runs a capture process in
+the console session (and on the secure desktop: logon, UAC, Ctrl+Alt+Del).
+It captures with DXGI desktop duplication (GDI while duplication is lost),
+sends frames and cursor shapes to vslop over a VM socket (hvsocket service
+port 50125; the messages are in `src/core/fastview_proto.h`) and replays
+the keyboard and mouse vslop sends back (Ctrl+Alt+Del through SendSAS).
+`vslop-vdd.exe rdp` gives the display back to Hyper-V Video for the RDP
+window, `vslop-vdd.exe on` takes it again. Logs, for support, in
+`C:\Program Files\vslop-tools\screen`: `vslop-service.log`,
+`vslop-screen.log`, `vslop-display-calls.log` (each kept under 2 MB).
+
+### Linux guests
+
+From the guest tools disc, in a terminal under the native engine:
+
+    sh /path/to/disc/linux/install.sh --gpup
+
+(`linux/gpup/vslop-gpup.sh setup`): dkms, a compiler and the kernel's
+headers from the distribution, Microsoft's dxgkrnl driver (the WSL2
+kernel's `drivers/hv/dxgkrnl` at a pinned commit, each file hash-checked,
+GPL-2.0-only and never on the disc or in git) built by DKMS for every
+kernel, and `vslop-gpup.service`, which runs only in a Hyper-V VM. At
+every boot under HCS it applies the staged folder (below) and loads
+dxgkrnl (`/dev/dxg`). With Secure Boot, vslop writes the module signing
+key into the VM's MokList on the host and delivers the same key pair to
+the guest, so DKMS signs dxgkrnl with a key the VM's shim trusts.
+
+Programs choose the host's GPU themselves (no session-wide setting):
+`GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA program`
+draws OpenGL through Mesa's d3d12 driver; CUDA and `nvidia-smi` work
+without it.
+
+### The staged folder
+
+What vslop delivers into a running guest is applied there only at the
+next start of the guest side, never under a running session. The guest
+side trusts the folder only as far as it checks it: a file that fails a
+check is refused and logged, and every item is deleted once applied or
+refused.
+
+| Windows: `%ProgramData%\VirtualSlop\staged\` | applied by the VSlopScreen service at its start |
+| --- | --- |
+| `screen\vslop-screen.exe`, `screen\vslop-vdd.exe` | the service's own programs: `vslop-vdd.exe` replaced; the running `vslop-screen.exe` renamed to `.old`, the new one copied in and started with `-restart-service`, which starts the service again |
+| `HostDriverStore\FileRepository\<package>\...` | copied into `%SystemRoot%\System32\HostDriverStore\FileRepository\<package>` (a file in use: at the next restart) |
+| `System32\<file>`, `SysWOW64\<file>` | copied into the guest's `System32` and `SysWOW64` (files only) |
+
+The service makes the folder, or puts it back, owned by SYSTEM with a
+protected DACL giving SYSTEM and Administrators full control and nobody
+else anything, at every start. A file is taken only when SYSTEM or the
+Administrators group owns it; links and other reparse points, names with
+characters outside `A-Z a-z 0-9 space . _ + ( ) -`, more than 8 folder
+levels and more than 8192 items are refused.
+
+| Linux: `/var/lib/vslop/staged/` | applied by `vslop-gpup.service` at boot |
+| --- | --- |
+| `wsl/lib/*` | the host's WSL and GPU libraries (`C:\Windows\System32\lxss\lib`, `C:\Program Files\WSL\lib`): `/usr/lib/wsl/lib` replaced as a whole, `/etc/ld.so.conf.d/ld.wsl.conf`, `ldconfig` |
+| `wsl/drivers/<package>/...` | the host's driver store package: `/usr/lib/wsl/drivers/<package>` replaced |
+| `mok/MOK.der`, `mok/MOK.priv` | the module signing key pair also in the VM's MokList: into `/var/lib/shim-signed/mok/` (the key 0600; the old pair kept once as `*.vslop-prev`); dxgkrnl is rebuilt and signed by DKMS when its `sig_key` is neither the certificate's serial nor its key identifier; the delivered `MOK.priv` is shredded |
+
+The folder (made 0700 by the setup) is used only when root owns it,
+neither group nor others may write to it, and it holds nothing but plain
+files and folders owned by root; otherwise nothing is applied.
 
 ## What works and what does not (yet)
 
@@ -188,7 +279,7 @@ Not in this increment: snapshots and machine save states, linked clones,
 shared folders, USB devices, sound, network settings (the VM has no
 network adapter), CD/DVD images, more than one disk, converting the VHD
 back, the manager's Open screen, running as a service or for a
-non-administrator, copying the guest's driver files automatically.
+non-administrator.
 
 ## How it is built (for developers)
 
@@ -201,6 +292,12 @@ non-administrator, copying the guest's driver files automatically.
 | `src/host/hcs_win.c` | Windows: elevation, computecore.dll (loaded at run time), the VHD, the compute system's life |
 | `src/host/hcs_view_win.c` | Windows: the window and its RDP control on the basic-session pipe |
 | `src/host/hcs_cert_win.c` | Windows: `-hcs-cert` |
+| `src/core/fastview_proto.h` | the fast view's stream between the guest's VSlopScreen service and vslop (hvsocket service port 50125) |
+| `tools/guest-agent/win/vslop-screen.c` | the guest's VSlopScreen service: capture (DXGI duplication, GDI fallback), cursor, input replay, the staged folder |
+| `tools/guest-agent/win/vslop-vdd.c` | the guest's helper for the Virtual Display Driver (install, layout, on/off) |
+| `tools/guest-tools/windows/hcs-prep.ps1`, `install.ps1` (`-Screen`, `-HcsPrep`) | the Windows guest's preparation and the fast view's install |
+| `tools/guest-tools/linux/gpup/` | the Linux guest's dxgkrnl (fetch, DKMS), its boot service and staged folder |
+| `tests/test_guest_gpup.sh` | the guest side without a VM: the Linux staged folder in a fake root, the disc's VDD extraction, the Windows programs under Wine |
 | `tests/test_hcs.sh` | the portable parts on Linux: documents (exact text, JSON parse), escaping, every refusal, the VHD read back by qemu-img, the control commands |
 
 The order of HCS calls: grant the VM access to the VHD, create the compute

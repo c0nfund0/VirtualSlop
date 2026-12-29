@@ -3194,7 +3194,7 @@ session's ~48 pictures/s, with no driver in the guest or on the host.
 **Design: raw changed rectangles over an HvSocket. No encoder in the
 first version.**
 
-- **Guest:** `vslop-screen.exe` (tools/gpup-hcs/win/vslop-screen.c), our
+- **Guest:** `vslop-screen.exe` (tools/gpup-hcs/win/vslop-screen.c, now tools/guest-agent/win), our
   own C, started by the logon task.
   - It captures with DXGI desktop duplication on the output holding the
     desktop (Hyper-V's synthetic video).
@@ -3226,7 +3226,7 @@ first version.**
     to arrival on the host. The guest's QPC is mapped onto the host's
     with ping/pong every 250 ms, keeping the shortest round trip.
   - The guest's own line: frames/s, MB/s, capture and copy time.
-- **The protocol** is in tools/gpup-hcs/fastview_proto.h.
+- **The protocol** is in tools/gpup-hcs/fastview_proto.h (now src/core/fastview_proto.h).
 
 **Why no H.264/HEVC yet:**
 
@@ -3793,7 +3793,7 @@ quiet; the run log shows the GPU Modify's answer.
 Run 1 of step 1 worked: Ubuntu reached its desktop in the live window,
 HcsModify(Gpu) answered 0 with Mirror (adapters: RTX 3080, AMD Radeon).
 
-Ubuntu's kernel has no dxgkrnl. `tools/gpup-hcs/linux/fetch-dxgkrnl.sh OUT`
+Ubuntu's kernel has no dxgkrnl. `tools/guest-tools/linux/gpup/fetch-dxgkrnl.sh OUT`
 fetches Microsoft's driver (WSL2-Linux-Kernel linux-msft-wsl-6.6.y,
 commit a07f9ea8, each file's SHA-256 pinned; GPL-2.0-only, so it stays out
 of git) and makes a DKMS source folder `dxgkrnl-6.6.123.2` from it with

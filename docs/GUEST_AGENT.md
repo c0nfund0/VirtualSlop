@@ -214,6 +214,11 @@ INFO and REPLY messages are dropped; a malformed one ends the session.
 
 ## Guest agents (tools/guest-agent/)
 
+`tools/guest-agent/win/` also holds the HCS engine's guest side for
+Windows: `vslop-screen.c` (the VSlopScreen service, the fast view's
+capture) and `vslop-vdd.c` (the Virtual Display Driver's helper). They do
+not speak this protocol; see docs/HCS_ENGINE.md "The fast view".
+
 Protocol 2 (vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
 `GetAdaptersAddresses()` (Windows); shutdown and restart through
 `systemctl --no-ask-password poweroff|reboot` (logind lets the desktop
