@@ -1251,8 +1251,7 @@ void vm_create(void)
         if (on && !host_set++) {   /* no host GPU to ask here: VSLOP_GPUP_ADAPTER and friends describe one (gpupv_env()) */
             GpupHost h;
             memset(&h, 0, sizeof h);
-            gpupv_env(&h, 1);
-            gpupv_set_host(&h);
+            gpupv_host_init(&h, 1);
         }
         uint64_t base = 0, size = 0;
         if (!told++) {

@@ -96,6 +96,15 @@ VmbusChan *vmbus_add(const VmbusDev *d);
  * the ring is full (nothing written). len at most VMB_PKT_MAX - 16. */
 int vmbus_send(VmbusChan *ch, uint16_t type, uint16_t flags, uint64_t trans_id, const void *data, uint32_t len);
 uint32_t vmbus_relid(const VmbusChan *ch);
+/* Hot unplug and plug (gpup replug): withdraw the offer (1: a rescind sent,
+ * 0: nothing was offered); released once the guest answered
+ * RELID_RELEASED (or nothing was offered); offer it again (1: sent). */
+int vmbus_rescind(VmbusChan *ch);
+int vmbus_released(const VmbusChan *ch);
+int vmbus_offer_again(VmbusChan *ch);
+void vmbus_set_flags(VmbusChan *ch, uint16_t flags);
+/* Called at the start of every vmbus_poll() (under the device lock). */
+void vmbus_set_poll_hook(void (*fn)(uint64_t now));
 /* A channel's instance GUID changed before the guest asks for the offers
  * (the platform's host adapter becomes known after vmbus_add()). */
 void vmbus_set_instance(VmbusChan *ch, const uint8_t inst[16]);

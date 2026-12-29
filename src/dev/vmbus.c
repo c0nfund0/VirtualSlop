@@ -98,6 +98,7 @@ struct VmbusChan {
     int watch_read;            /* after an unasked-for packet: the poll logs when the guest has read it all */
     unsigned kicks;            /* such signals since open (bounded) */
     uint64_t unread_at;        /* host_ns(): the next "unread guest data" line may come then */
+    int rescinding;            /* the offer was withdrawn (RESCIND_CHANNELOFFER): waiting for the guest's RELID_RELEASED */
     uint8_t *buf;              /* one packet, VMB_PKT_MAX (while open) */
 };
 
@@ -566,7 +567,7 @@ static void drop_all(const char *why)
 static void disconnect(const char *why)
 {
     drop_all(why);
-    for (int i = 0; i < vb.nch; i++) vb.ch[i].state = CH_IDLE;
+    for (int i = 0; i < vb.nch; i++) { vb.ch[i].state = CH_IDLE; vb.ch[i].rescinding = 0; }
     vb.connected = 0;
 }
 
@@ -714,7 +715,16 @@ static void on_message(const uint8_t *m, uint32_t len)
     case CM_GPADL_TEARDOWN: on_teardown(m); break;
     case CM_MODIFYCHANNEL: on_modify(m); break;
     case CM_UNLOAD: on_unload(); break;
-    case CM_RELID_RELEASED: VLOG("vmbus: <- RELID_RELEASED relid %u: ignored", (unsigned)le32(m + 8)); break;
+    case CM_RELID_RELEASED: {   /* after a rescind: the relid is free, the channel may be offered again */
+        VmbusChan *c = chan_by_relid(le32(m + 8));
+        if (c && c->rescinding) {
+            chan_close(c, "rescinded");
+            c->state = CH_IDLE;
+            c->rescinding = 0;
+            vlog(LOG_NOTE, "vmbus: <- RELID_RELEASED relid %u (%s): released", (unsigned)c->relid, c->dev.name);
+        } else VLOG("vmbus: <- RELID_RELEASED relid %u: not rescinded, ignored", (unsigned)le32(m + 8));
+        break;
+    }
     default: {   /* the guest's bytes in hex (numbers only), 64 at most */
         char hx[64 * 3 + 1];
         size_t at = 0;
@@ -826,9 +836,38 @@ static void unread_note(VmbusChan *c, uint64_t now, const char *why)
     vmbus_log_rings(c, why);
 }
 
+/* Rescind a channel's offer (the guest closes it, tears its GPADLs down and
+ * answers RELID_RELEASED), offer it again once released. */
+int vmbus_rescind(VmbusChan *c)
+{
+    if (!c) return 0;
+    if (!vb.connected || c->state == CH_IDLE) { c->rescinding = 0; c->state = CH_IDLE; return 0; }
+    if (c->rescinding) return 1;
+    uint8_t m[12];
+    memset(m, 0, sizeof m);
+    put32(m, CM_RESCIND);
+    put32(m + 8, c->relid);
+    c->rescinding = 1;
+    vlog(LOG_NOTE, "vmbus: -> RESCIND_CHANNELOFFER relid %u (%s)", (unsigned)c->relid, c->dev.name);
+    send_msg(m, sizeof m);
+    return 1;
+}
+int vmbus_released(const VmbusChan *c) { return !c || (c->state == CH_IDLE && !c->rescinding); }
+int vmbus_offer_again(VmbusChan *c)
+{
+    if (!c || !vb.connected || c->state != CH_IDLE || c->rescinding) return 0;
+    c->state = CH_OFFERED;
+    offer(c);
+    return 1;
+}
+void vmbus_set_flags(VmbusChan *c, uint16_t flags) { if (c) c->dev.chn_flags = flags; }
+static void (*poll_hook)(uint64_t now);
+void vmbus_set_poll_hook(void (*fn)(uint64_t now)) { poll_hook = fn; }
+
 void vmbus_poll(void)
 {
     if (!vb.ops) return;
+    if (poll_hook) poll_hook(host_ns());
     q_flush();
     uint64_t now = host_ns();
     int look = now >= vb.next_look;

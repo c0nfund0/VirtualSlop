@@ -2740,6 +2740,7 @@ static void whp_gpup_host(void)
         kmt_luid.HighPart = (LONG)best.luid_hi;
         best.qai = whp_gpup_qai;
     }
+    GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */
     if (picked)
         vlog(LOG_NOTE, "gpup: host: the vGPU is backed by adapter %08X:%08X (%s): device types 0x%X, DDI version 0x%X, copy mode %u, flags 0x%X",
@@ -2750,7 +2751,7 @@ static void whp_gpup_host(void)
     vlog(LOG_NOTE, "gpup: host: interface version %u%s, host caps 0x%X, vGPU LUID %s, %u zero bytes after GETINTERNALADAPTERINFO",
          (unsigned)(best.if_version ? best.if_version : 44), best.if_version ? " (VSLOP_GPUP_IFVER)" : "", (unsigned)best.host_caps,
          vl, (unsigned)best.giai_pad);
-    gpupv_set_host(&best);
+    gpupv_host_init(&base, 0);
 }
 
 /* After each partition is set up: the bus on, or one note why not. */

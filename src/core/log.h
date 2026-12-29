@@ -6,6 +6,7 @@
  */
 #ifndef VSLOP_CORE_LOG_H
 #define VSLOP_CORE_LOG_H
+#include <stddef.h>
 #include <stdint.h>
 #include "plat.h"
 
@@ -41,4 +42,8 @@ int log_take(volatile atom_t *count, int n);   /* 1 = *count was below n (and is
     } while (0)
 int debug_on(const char *name, int *seen, int *on);   /* core/base.h: VSLOP_DEBUG */
 
+/* The GPU-PV path's recent log lines (gpup, vpci, vmbus): the last n,
+ * one per line, into out; returns the bytes written. */
+void log_ring_add(const char *line);
+size_t log_ring_get(unsigned n, char *out, size_t outn);
 #endif /* VSLOP_CORE_LOG_H */

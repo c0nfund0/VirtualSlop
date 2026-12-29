@@ -3,6 +3,7 @@
 #include "core/log.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 int g_log_level = LOG_NOTE;
 void vlog(int level, const char *fmt, ...)
@@ -14,6 +15,39 @@ void vlog(int level, const char *fmt, ...)
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
     fprintf(stderr, "vslop: %s\n", line);   /* one call: lines from two threads do not mix */
+    log_ring_add(line);
+}
+
+/* The last LOG_RING lines of the GPU-PV path (gpup, vpci, vmbus), for the
+ * control port's "gpup log". */
+#define LOG_RING 512
+#define LOG_RING_W 320
+static char ring[LOG_RING][LOG_RING_W];
+static unsigned ring_n;   /* lines stored since start */
+static volatile atom_t ring_guard;
+void log_ring_add(const char *line)
+{
+    if (strncmp(line, "gpup", 4) && strncmp(line, "vpci", 4) && strncmp(line, "vmbus", 5) && strncmp(line, "note: VSLOP_GPUP", 16)) return;
+    while (ATOM_XCHG(&ring_guard, 1)) { }
+    snprintf(ring[ring_n % LOG_RING], LOG_RING_W, "%s", line);
+    ring_n++;
+    ATOM_XCHG(&ring_guard, 0);
+}
+size_t log_ring_get(unsigned n, char *out, size_t outn)
+{
+    size_t at = 0;
+    if (!outn) return 0;
+    out[0] = 0;
+    while (ATOM_XCHG(&ring_guard, 1)) { }
+    unsigned have = ring_n < LOG_RING ? ring_n : LOG_RING;
+    if (n > have) n = have;
+    for (unsigned i = ring_n - n; i != ring_n && at + 2 < outn; i++) {
+        int k = snprintf(out + at, outn - at, "%s\n", ring[i % LOG_RING]);
+        if (k < 0) break;
+        at += (size_t)k < outn - at ? (size_t)k : outn - at - 1;
+    }
+    ATOM_XCHG(&ring_guard, 0);
+    return at;
 }
 
 int log_take(volatile atom_t *count, int n)

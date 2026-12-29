@@ -90,7 +90,8 @@ static Gpv gpv[2];
 static uint32_t gpv_logged;
 static uint32_t guest_if_version;   /* OPENADAPTER's, 0 before */
 static uint8_t gpv_out[GPV_QAI_MAX + GPV_GIAI_PAD_MAX + 64];
-static VmbusChan *gpv_vgpu_ch;
+static VmbusChan *gpv_vgpu_ch, *gpv_global_ch;
+static int gpv_replug_phase;
 static uint32_t gpv_processes;
 #define KMTQAI_ADAPTERTYPE 15u   /* KMTQUERYADAPTERINFOTYPE (Linux's d3dkmthk.h) */
 #define ST_INVALID_PARAMETER 0xC000000Du
@@ -209,6 +210,7 @@ static void giai_show(const uint8_t *r, uint32_t n, uint32_t pad)
 /* The answer to a request that wants a completion. c: the command header,
  * after: the bytes past it (vGPU commands answered in their own layout). */
 static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
+static int answer_override(const char *what, uint32_t n, uint32_t *st);
 static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int known, int show, const uint8_t *c, uint32_t after)
 {
     int isv = cmd < 1000;   /* vGPU commands come on the global channel too once GIAI's async flag is set */
@@ -308,6 +310,18 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     }
     default:
         break;
+    }
+    {   /* gpup set ANSWER_N / QAI_N: the status chosen over the control port, zeros after it */
+        uint32_t os;
+        uint32_t qt = isv && cmd == V_QUERYADAPTERINFO && after >= 4 ? le32(c + CMD_HDR) : 0xFFFFFFFFu;
+        /* GETINTERNALADAPTERINFO's return has no status: not overridable */
+        if (known && !(isv && cmd == V_GETINTERNALADAPTERINFO) &&
+            (answer_override("ANSWER", cmd, &os) || (qt != 0xFFFFFFFFu && answer_override("QAI", qt, &os)))) {
+            if (isv && cmd == V_OPENADAPTER) put32(r + 4, os);   /* after the adapter handle */
+            else { memset(r, 0, n); put32(r, os); }
+            snprintf(wb, sizeof wb, "NTSTATUS 0x%08X set over the control port (%u bytes)", (unsigned)os, (unsigned)n);
+            what = wb;
+        }
     }
     int ok = vmbus_send(ch, VMB_PKT_COMP, 0, p->trans_id, r, n) == 0;
     if (ok) g->replies++;
@@ -456,6 +470,30 @@ static void vgpu_inst(uint8_t out[16])
     memcpy(out, &l, 8);
 }
 static int env_u32(const char *name, int base, uint32_t *v);
+static const char *gpv_getenv(const char *name);
+static uint16_t gpv_flags;
+/* The global channel's instance and flags: the fixed instance, flags 1, or
+ * VSLOP_GPUP_GLOBAL_INSTANCE (GUID) and VSLOP_GPUP_GLOBAL_FLAGS (hex). */
+static void global_params(uint8_t inst[16], uint16_t *flags)
+{
+    guid(inst, 0x711dad3au, 0x73ce, 0x468b, 0x90a9ede6906841b2ull);
+    const char *e = gpv_getenv("VSLOP_GPUP_GLOBAL_INSTANCE");
+    unsigned a0, b0, c0, d0, e0, f0, g0, h0, i0, j0, k0;
+    if (e && *e) {
+        if (strlen(e) == 36 && sscanf(e, "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x", &a0, &b0, &c0, &d0, &e0, &f0, &g0, &h0, &i0, &j0, &k0) == 11) {
+            guid(inst, a0, (uint16_t)b0, (uint16_t)c0,
+                 (uint64_t)d0 << 56 | (uint64_t)e0 << 48 | (uint64_t)f0 << 40 | (uint64_t)g0 << 32 |
+                 (uint64_t)h0 << 24 | (uint64_t)i0 << 16 | (uint64_t)j0 << 8 | k0);
+            vlog(LOG_NOTE, "gpup: VSLOP_GPUP_GLOBAL_INSTANCE: the global channel offered with instance {%08X-...}", a0);
+        } else vlog(LOG_WARN, "note: VSLOP_GPUP_GLOBAL_INSTANCE: not a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), ignored");
+    }
+    uint32_t f;
+    *flags = gpv_flags;
+    if (env_u32("VSLOP_GPUP_GLOBAL_FLAGS", 16, &f) && f <= 0xFFFF) {
+        *flags = (uint16_t)f;
+        vlog(LOG_NOTE, "gpup: VSLOP_GPUP_GLOBAL_FLAGS: the global channel offered with flags 0x%X", (unsigned)f);
+    }
+}
 static int gpv_direct = 1;   /* the two DXGK channels offered as VMBus devices (VSLOP_DEBUG=gpupnodirect: not) */
 static uint16_t gpv_flags = 1;   /* the DXGK offers ask for a device interface (flag 1; test40: vrd opened the vGPU channel
                                   * that way); VSLOP_DEBUG=gpupdevnode: 0, a PnP device each */
@@ -481,31 +519,15 @@ void gpupv_attach(void)
      * no such offer -> "Failed to create global VM bus channel", 0xC0000001
      * after an 8 s wait). VSLOP_GPUP_GLOBAL_INSTANCE (GUID) and
      * VSLOP_GPUP_GLOBAL_FLAGS (hex) for experiments. */
-    guid(d.inst_guid, 0x711dad3au, 0x73ce, 0x468b, 0x90a9ede6906841b2ull);
-    {
-        const char *e = getenv("VSLOP_GPUP_GLOBAL_INSTANCE");
-        unsigned a0, b0, c0, d0, e0, f0, g0, h0, i0, j0, k0;
-        if (e && *e) {
-            if (strlen(e) == 36 && sscanf(e, "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x", &a0, &b0, &c0, &d0, &e0, &f0, &g0, &h0, &i0, &j0, &k0) == 11) {
-                guid(d.inst_guid, a0, (uint16_t)b0, (uint16_t)c0,
-                     (uint64_t)d0 << 56 | (uint64_t)e0 << 48 | (uint64_t)f0 << 40 | (uint64_t)g0 << 32 |
-                     (uint64_t)h0 << 24 | (uint64_t)i0 << 16 | (uint64_t)j0 << 8 | k0);
-                vlog(LOG_NOTE, "gpup: VSLOP_GPUP_GLOBAL_INSTANCE: the global channel offered with instance {%08X-...}", a0);
-            } else vlog(LOG_WARN, "note: VSLOP_GPUP_GLOBAL_INSTANCE: not a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), ignored");
-        }
-        uint32_t f;
-        if (env_u32("VSLOP_GPUP_GLOBAL_FLAGS", 16, &f) && f <= 0xFFFF) {
-            d.chn_flags = (uint16_t)f;
-            vlog(LOG_NOTE, "gpup: VSLOP_GPUP_GLOBAL_FLAGS: the global channel offered with flags 0x%X", (unsigned)f);
-        }
-    }
+    global_params(d.inst_guid, &d.chn_flags);
     {   /* IoSpace: a real host offers 8192 MB on this channel (VSLOP_GPUP_IOSPACE_MB: another size) */
         uint32_t mb = 8192;
         if (env_u32("VSLOP_GPUP_IOSPACE_MB", 0, &mb) && (mb < 64 || mb > 32768)) mb = 8192;
         d.mmio_mb = (uint16_t)mb;
     }
     d.ctx = &gpv[0];
-    if (gpv_direct && gpv_global && !vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the global channel");
+    gpv_global_ch = gpv_direct && gpv_global ? vmbus_add(&d) : NULL;
+    if (gpv_direct && gpv_global && !gpv_global_ch) vlog(LOG_WARN, "gpup: no room on the VMBus for the global channel");
     /* one virtual GPU's channel {6e382d18-3336-4f4b-acc4-2b7703d4df4a} */
     gpv[1].name = "vgpu"; gpv[1].vgpu = 1;
     d.chn_flags = gpv_flags;
@@ -541,7 +563,7 @@ void gpupv_register(void)
 
 static int env_u32(const char *name, int base, uint32_t *v)
 {
-    const char *e = getenv(name);
+    const char *e = gpv_getenv(name);
     if (!e || !*e) return 0;
     char *end = NULL;
     unsigned long x = strtoul(e, &end, base);
@@ -551,7 +573,7 @@ static int env_u32(const char *name, int base, uint32_t *v)
 }
 static int env_luid(const char *name, uint32_t *hi, uint32_t *lo)
 {
-    const char *w = getenv(name);
+    const char *w = gpv_getenv(name);
     unsigned long h, l;
     if (!w || !*w) return 0;
     if (sscanf(w, "%lx:%lx", &h, &l) != 2) { vlog(LOG_WARN, "note: %s: not HI:LO in hex, ignored", name); return 0; }
@@ -560,7 +582,7 @@ static int env_luid(const char *name, uint32_t *hi, uint32_t *lo)
 }
 static void env_str(const char *name, uint16_t *out, size_t n)
 {
-    const char *e = getenv(name);
+    const char *e = gpv_getenv(name);
     if (!e || !*e) return;
     memset(out, 0, n * sizeof *out);
     for (size_t k = 0; k + 1 < n && e[k]; k++) out[k] = (uint16_t)(unsigned char)e[k];
@@ -598,3 +620,147 @@ void gpupv_set_host(const GpupHost *h)
 
 uint64_t gpupv_count(int vgpu) { return gpv[vgpu != 0].n; }
 uint64_t gpupv_replies(int vgpu) { return gpv[vgpu != 0].replies; }
+
+/* ------------------------------------------------ the control port (gpup ...) */
+/* Values set over the control port (gpup set KEY VALUE): looked up before
+ * the environment, applied at the next adapter start (gpup replug). Keys
+ * are the VSLOP_GPUP_* names (the prefix may be left out) and ANSWER_N
+ * (the NTSTATUS, hex, for command N) and QAI_N (for QUERYADAPTERINFO
+ * type N). An empty value removes a key. */
+#define GPV_SET_MAX 48
+static struct { char key[40], val[80]; } gpv_set[GPV_SET_MAX];
+static int gpv_nset;
+static const char *set_find(const char *key)
+{
+    for (int i = 0; i < gpv_nset; i++) if (!strcmp(gpv_set[i].key, key)) return gpv_set[i].val;
+    return NULL;
+}
+static const char *gpv_getenv(const char *name)
+{
+    const char *v = set_find(name);
+    return v ? v : getenv(name);
+}
+/* ANSWER_N / QAI_N: 1 and the status when set */
+static int answer_override(const char *what, uint32_t n, uint32_t *st)
+{
+    if (!gpv_nset) return 0;
+    char k[40];
+    snprintf(k, sizeof k, "VSLOP_GPUP_%s_%u", what, (unsigned)n);
+    const char *v = set_find(k);
+    if (!v) return 0;
+    char *end = NULL;
+    unsigned long x = strtoul(v, &end, 16);
+    if (!end || *end) return 0;
+    *st = (uint32_t)x;
+    return 1;
+}
+
+static GpupHost gpv_base;   /* the host adapter as found, before the VSLOP_GPUP_* values */
+static int gpv_base_fake;
+void gpupv_host_init(const GpupHost *base, int fake)
+{
+    GpupHost h;
+    if (base) gpv_base = *base; else memset(&gpv_base, 0, sizeof gpv_base);
+    gpv_base_fake = fake;
+    h = gpv_base;
+    gpupv_env(&h, fake);
+    gpupv_set_host(&h);
+}
+
+static int key_ok(const char *k)
+{
+    static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
+                                         "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS" };
+    if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4)) {
+        const char *d = k + (k[0] == 'A' ? 7 : 4);
+        if (!*d || strlen(d) > 5) return 0;
+        for (; *d; d++) if (*d < '0' || *d > '9') return 0;
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(k, names[i])) return 1;
+    return 0;
+}
+int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
+{
+    char k[40];
+    const char *kk = !strncmp(key, "VSLOP_GPUP_", 11) ? key + 11 : key;
+    if (strlen(kk) > 24 || !key_ok(kk)) { snprintf(msg, n, "gpup set: unknown key (see gpup get)"); return 0; }
+    if (strlen(val) >= sizeof gpv_set[0].val) { snprintf(msg, n, "gpup set: value longer than %u bytes", (unsigned)sizeof gpv_set[0].val - 1); return 0; }
+    for (const char *c = val; *c; c++) if (*c < 0x20 || *c > 0x7E) { snprintf(msg, n, "gpup set: printable ASCII only"); return 0; }
+    snprintf(k, sizeof k, "VSLOP_GPUP_%s", kk);
+    int i = 0;
+    while (i < gpv_nset && strcmp(gpv_set[i].key, k)) i++;
+    if (!*val) {
+        if (i < gpv_nset) { gpv_set[i] = gpv_set[gpv_nset - 1]; gpv_nset--; }
+        snprintf(msg, n, "%s removed (applied at the next gpup replug)", k);
+        return 1;
+    }
+    if (i == gpv_nset) {
+        if (gpv_nset == GPV_SET_MAX) { snprintf(msg, n, "gpup set: %d keys at most", GPV_SET_MAX); return 0; }
+        gpv_nset++;
+    }
+    snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
+    snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
+    snprintf(msg, n, "%s=%s (applied at the next gpup replug)", k, val);
+    vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
+    return 1;
+}
+size_t gpupv_ctl_get(char *out, size_t n)
+{
+    size_t at = 0;
+#define GP(...) do { if (at < n) { int k_ = snprintf(out + at, n - at, __VA_ARGS__); if (k_ > 0) at += (size_t)k_ < n - at ? (size_t)k_ : n - at - 1; } } while (0)
+    GP("host adapter %s %08X:%08X, device types 0x%X, copy mode %u, DDI 0x%X, flags 0x%X, D3DKMT type 0x%X, host D3DKMT %s\n",
+       gpv_host.valid ? "" : "(none)", (unsigned)gpv_host.luid_hi, (unsigned)gpv_host.luid_lo, (unsigned)gpv_host.device_types,
+       (unsigned)gpv_host.copy_mode, (unsigned)gpv_host.ddi_version, (unsigned)gpv_host.flags, (unsigned)gpv_host.kmt_type,
+       gpv_host.qai ? "yes" : "no");
+    GP("interface version %u, host caps 0x%X, vGPU LUID %08X:%08X, GIAI pad %u, guest interface version %u\n", (unsigned)if_version(),
+       (unsigned)gpv_host.host_caps, (unsigned)(vgpu_luid() >> 32), (unsigned)vgpu_luid(), (unsigned)gpv_host.giai_pad,
+       (unsigned)guest_if_version);
+    GP("channels: global %s, vgpu %s, vpci %s; replug %s\n", gpv_global_ch ? "offered" : "none", gpv_vgpu_ch ? "offered" : "none",
+       vpci_channel() ? "offered" : "none", gpv_replug_phase ? "in progress" : "idle");
+    GP("set over the control port (%d):\n", gpv_nset);
+    for (int i = 0; i < gpv_nset; i++) GP("  %s=%s\n", gpv_set[i].key, gpv_set[i].val);
+    GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
+       "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex)\n");
+#undef GP
+    return at;
+}
+
+/* gpup replug: rescind the vPCI bus, the vGPU and the global channel, wait
+ * for the guest to release them (10 s at most), apply the values, offer
+ * them again: global and vGPU first (a Windows guest opens the global
+ * channel when the PCI function's driver is added), the vPCI bus last. */
+static uint64_t gpv_replug_deadline;
+static void replug_poll(uint64_t now)
+{
+    if (!gpv_replug_phase) return;
+    VmbusChan *chs[3] = { vpci_channel(), gpv_vgpu_ch, gpv_global_ch };
+    int all = 1;
+    for (int i = 0; i < 3; i++) all &= vmbus_released(chs[i]);
+    if (!all && now < gpv_replug_deadline) return;
+    if (!all) vlog(LOG_WARN, "gpup: replug: the guest did not release every channel within 10 s (vpci %d, vgpu %d, global %d): offering again anyway",
+                   vmbus_released(chs[0]), vmbus_released(chs[1]), vmbus_released(chs[2]));
+    gpv_replug_phase = 0;
+    gpupv_host_init(&gpv_base, gpv_base_fake);
+    if (gpv_global_ch) {
+        uint8_t inst[16];
+        uint16_t fl;
+        global_params(inst, &fl);
+        vmbus_set_instance(gpv_global_ch, inst);
+        vmbus_set_flags(gpv_global_ch, fl);
+    }
+    int a = vmbus_offer_again(gpv_global_ch), b = vmbus_offer_again(gpv_vgpu_ch), c = vmbus_offer_again(chs[0]);
+    vlog(LOG_NOTE, "gpup: replug: offered again (global %d, vgpu %d, vpci %d)", a, b, c);
+}
+int gpupv_ctl_replug(char *msg, size_t n)
+{
+    if (gpv_replug_phase) { snprintf(msg, n, "gpup replug: already in progress"); return 0; }
+    if (!vmbus_on()) { snprintf(msg, n, "gpup replug: the VMBus is off"); return 0; }
+    vmbus_set_poll_hook(replug_poll);
+    int a = vmbus_rescind(vpci_channel()), b = vmbus_rescind(gpv_vgpu_ch), c = vmbus_rescind(gpv_global_ch);
+    gpv_replug_phase = 1;
+    gpv_replug_deadline = host_ns() + 10000000000ull;
+    vlog(LOG_NOTE, "gpup: replug: rescinded (vpci %d, vgpu %d, global %d); waiting for the guest to release them", a, b, c);
+    snprintf(msg, n, "replug started: rescinded vpci %d, vgpu %d, global %d (gpup log shows the rest)", a, b, c);
+    return 1;
+}

@@ -15,6 +15,7 @@
 #
 #   sh tests/gpup_linux_bench.sh            build what is missing, boot, log in build/gpup-bench/boot.log
 #   sh tests/gpup_linux_bench.sh boot       boot only
+#   sh tests/gpup_linux_bench.sh replug     boot, gpup replug over the control port once the first probe ran, probe again
 #   GPUP_BENCH_APPEND=dxgkrnl.dump_ifver=44 sh tests/gpup_linux_bench.sh boot   more on the kernel command line
 #
 # Work directory: $GPUP_BENCH_DIR (default ~/.cache/wsl-kernel); the host
@@ -78,6 +79,13 @@ echo "bench: vmbus devices:"; ls /sys/bus/vmbus/devices 2>&1
 echo "bench: pci devices:"; for d in /sys/bus/pci/devices/*; do echo "$d $(cat $d/vendor 2>/dev/null):$(cat $d/device 2>/dev/null)"; done
 ls -l /dev/dxg 2>&1
 /bin/dxgprobe
+if grep -q bench.replug /proc/cmdline; then
+    echo "bench: replug now"
+    sleep 12
+    echo "bench: after replug, vmbus devices:"; ls /sys/bus/vmbus/devices 2>&1
+    echo "bench: pci devices:"; for d in /sys/bus/pci/devices/*; do echo "$d $(cat $d/vendor 2>/dev/null):$(cat $d/device 2>/dev/null)"; done
+    /bin/dxgprobe
+fi
 echo "bench: done"
 poweroff -f
 EOF
@@ -98,7 +106,33 @@ boot() {
     echo "log: $R/build/gpup-bench/boot.log"
 }
 
+# boot, and once the guest's first probe is done: gpup replug over the
+# control port (the three offers rescinded and offered again), a second probe
+replug() {
+    make -s build/vslop
+    mkdir -p build/gpup-bench
+    : "${VSLOP_GPUP_ADAPTER:=0:13F1D}" "${VSLOP_GPUP_NAME:=NVIDIA GeForce RTX 3080}" "${VSLOP_GPUP_TYPES:=C03}" "${VSLOP_GPUP_DDI:=11007}" "${VSLOP_GPUP_KMTTYPE:=31B}"
+    : "${VSLOP_GPUP_INSTANCE:=PCI\\VEN_10DE&DEV_2216&SUBSYS_38961462&REV_A1\\4&20c46444&0&0009}"
+    export VSLOP_DEBUG=${VSLOP_DEBUG:-gpup} VSLOP_GPUP_ADAPTER VSLOP_GPUP_NAME VSLOP_GPUP_TYPES VSLOP_GPUP_DDI VSLOP_GPUP_INSTANCE VSLOP_GPUP_KMTTYPE
+    PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    VSLOP_TOKEN=bench-$$-token; export VSLOP_TOKEN
+    L=build/gpup-bench/replug.log
+    timeout 150 build/vslop -hyperv on -m 1024 -kernel $KOUT/arch/x86/boot/bzImage -initrd $D/initramfs.gz \
+        -append "console=ttyS0 earlyprintk=serial loglevel=8 panic=-1 dxgkrnl.trace=1 bench.replug $GPUP_BENCH_APPEND" -timeout 120 \
+        -failon 'Kernel panic' -expect 'bench: done' -control 127.0.0.1:$PORT,token=$VSLOP_TOKEN </dev/null >$L 2>&1 &
+    VP=$!
+    i=0
+    while [ $i -lt 100 ] && ! grep -aq 'bench: replug now' $L; do sleep 1; i=$((i + 1)); done
+    python3 tools/vslop_ctl.py 127.0.0.1:$PORT env gpup replug
+    sleep 4
+    python3 tools/vslop_ctl.py 127.0.0.1:$PORT env gpup log 30
+    wait $VP || true
+    grep -a -E 'dxgk.*(adapter|probe|remove|rescind)|hv_vmbus|hv_pci|RESCIND|RELID|replug|bench:|dxgprobe' $L | head -200
+    echo "log: $R/$L"
+}
+
 case "${1:-all}" in
     boot) boot ;;
+    replug) initramfs; replug ;;
     *) kernel; initramfs; boot ;;
 esac

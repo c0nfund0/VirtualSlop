@@ -45,6 +45,7 @@
 #include "version.h"          /* version: VSLOP_VERSION_NUM */
 #include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
 #include "dev/dev_ahci.h"      /* disk attach|detach */
+#include "dev/dev_gpupv.h"     /* gpup get|set|replug|log */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -551,6 +552,10 @@ static const char CTL_HELP[] =
     "  cdrom insert tools|FILE  put the bundled guest tools disc, or FILE (a bare name ending in .iso\n"
     "                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc\n"
     "  cdrom eject            take the disc out (the drive stays, empty)\n"
+    "  gpup get               GPU-PV (VSLOP_DEBUG=gpup): the values the guest is answered with\n"
+    "  gpup set KEY VALUE     a VSLOP_GPUP_* value, ANSWER_<command> or QAI_<type> (NTSTATUS hex); next replug\n"
+    "  gpup replug            rescind the GPU-PV channels and the vPCI bus, offer them again\n"
+    "  gpup log [LINES]       the last gpup, vpci and vmbus log lines (40)\n"
     "  disk                   the AHCI ports' disks: OK ahci N NAME; N NAME ...\n"
     "  disk attach FILE [bus=ahci]  a raw disk image FILE (a bare name ending in .img or .raw in the\n"
     "                         VM's folder or -snapdir) onto the first free AHCI port, as a SATA hot-plug;\n"
@@ -1779,6 +1784,50 @@ static void ctl_cmd_capture(CtlConn *c, const char *p)
 }
 
 /* dns reload [CARD] | dns log [CARD] [N] (net/net_dnsctl.h, net_dnslog.h) */
+/* gpup ...: the GPU-PV devices (VSLOP_DEBUG=gpup), for iterating on their
+ * answers while the guest runs (docs/GPUP_PLAN.md). */
+static void ctl_cmd_gpup(CtlConn *c, const char *p)
+{
+    size_t sn, kn;
+    const char *sub = ctl_word(&p, &sn);
+    char msg[256];
+    if (sn && ctl_is(sub, sn, "get")) {
+        CtlOut o = { 0 };
+        static char b[8192];
+        LOCK();
+        size_t k = gpupv_ctl_get(b, sizeof b);
+        UNLOCK();
+        co_printf(&o, "%.*s", (int)k, b);
+        ctl_data(c, &o, "gpup");
+        free(o.p);
+    } else if (sn && ctl_is(sub, sn, "set")) {
+        const char *k = ctl_word(&p, &kn);
+        while (*p == ' ') p++;
+        char key[48];
+        if (!kn || kn >= sizeof key) { ctl_reply(c, "ERR gpup set KEY VALUE (an empty VALUE removes KEY; gpup get lists the keys)"); return; }
+        memcpy(key, k, kn); key[kn] = 0;
+        LOCK();
+        int ok = gpupv_ctl_set(key, p, msg, sizeof msg);
+        UNLOCK();
+        ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+    } else if (sn && ctl_is(sub, sn, "replug")) {
+        LOCK();
+        int ok = gpupv_ctl_replug(msg, sizeof msg);
+        UNLOCK();
+        ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+    } else if (sn && ctl_is(sub, sn, "log")) {
+        const char *a = ctl_word(&p, &kn);
+        int lines = 40;
+        if (kn && !ctl_int(a, kn, 1, 512, &lines)) { ctl_reply(c, "ERR gpup log [LINES 1-512]"); return; }
+        static char b[512 * 322];
+        size_t k = log_ring_get((unsigned)lines, b, sizeof b);
+        CtlOut o = { 0 };
+        co_printf(&o, "%.*s", (int)k, b);
+        ctl_data(c, &o, "gpup log");
+        free(o.p);
+    } else ctl_reply(c, "ERR gpup get | set KEY VALUE | replug | log [LINES]");
+}
+
 static void ctl_cmd_dns(CtlConn *c, const char *p)
 {
     size_t n, an, bn, xn;
@@ -1907,6 +1956,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
+    else if (ctl_is(w, n, "gpup")) ctl_cmd_gpup(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "version") && noarg) ctl_reply(c, "OK vslop %s api %d", VSLOP_VERSION_NUM, CTL_API);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }

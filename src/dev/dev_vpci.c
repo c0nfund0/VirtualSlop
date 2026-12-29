@@ -565,6 +565,7 @@ void vpci_attach(const uint8_t vgpu_inst[16])
               "DXGK interface %u, vGPU channel instance in its configuration space", VPCI_VENDOR, VPCI_DEVICE, VPCI_DXGK_VERSION);
 }
 
+VmbusChan *vpci_channel(void) { return vp.ch; }
 void vpci_set_dxgk(const uint8_t vgpu_inst[16], uint32_t version, uint64_t vgpu_luid, uint32_t host_caps)
 {
     memcpy(vp.cfg + 192, vgpu_inst, 16);

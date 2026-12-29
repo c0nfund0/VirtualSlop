@@ -936,6 +936,52 @@ static int32_t fake_qai(uint32_t type, void *data, uint32_t size)
     for (uint32_t i = 4; i < size; i++) d[i] = (uint8_t)(0xA0 + i);
     return 0;
 }
+/* gpup replug: the three offers rescinded, offered again once the guest
+ * released them (with the values set over the control port). */
+static void test_replug(void)
+{
+    const uint8_t *p;
+    char m[256];
+    static char lb[65536];
+    initiate(0x60000, 0, 0);
+    msg_type(3);
+    drain_inbox();
+    ring_gpadl(2, 0xE9);
+    CHECK(created(0xE9) == 0, "replug: vGPU ring GPADL");
+    open_ch(2, 2, 0xE9, 0, 4);
+    CHECK(open_result(2) == 0, "replug: vGPU channel open");
+    CHECK(gpupv_ctl_set("GLOBAL_FLAGS", "0", m, sizeof m), "gpup set GLOBAL_FLAGS 0");
+    CHECK(gpupv_ctl_replug(m, sizeof m), "gpup replug starts");
+    CHECK(!gpupv_ctl_replug(m, sizeof m), "a second replug while one runs: refused");
+    CHECK(next_msg(&p) == 2 && le32(p + 8) == 3 && next_msg(&p) == 2 && le32(p + 8) == 2 && next_msg(&p) == 2 && le32(p + 8) == 1,
+          "RESCIND_CHANNELOFFER for the vPCI bus, the vGPU and the global channel");
+    vmbus_poll();
+    CHECK(pending() == 0, "nothing offered before the guest released them");
+    relid_msg(7, 2, 0, 12);   /* CLOSECHANNEL of the open vGPU channel */
+    relid_msg(13, 3, 0, 12);
+    relid_msg(13, 2, 0, 12);
+    vmbus_poll();
+    CHECK(pending() == 0, "two of three released: still waiting");
+    relid_msg(13, 1, 0, 12);
+    relid_msg(13, 1, 0, 12);   /* again: ignored */
+    vmbus_poll();
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 1 && (p[56] | p[57] << 8) == 0, "the global channel offered again, flags 0 as set");
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && (p[56] | p[57] << 8) == 1, "the vGPU channel offered again");
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 3, "the vPCI bus offered again");
+    CHECK(pending() == 0, "nothing more");
+    ring_gpadl(2, 0xEA);
+    CHECK(created(0xEA) == 0, "replug: a new vGPU ring GPADL");
+    open_ch(2, 3, 0xEA, 0, 4);
+    CHECK(open_result(2) == 0, "replug: the vGPU channel opens again");
+    size_t k = log_ring_get(512, lb, sizeof lb);
+    CHECK(k > 0 && strstr(lb, "RESCIND_CHANNELOFFER relid 3") && strstr(lb, "replug: offered again (global 1, vgpu 1, vpci 1)"),
+          "gpup log holds the replug's lines");
+    CHECK(log_ring_get(1, lb, sizeof lb) > 0 && strchr(lb, '\n') == lb + strlen(lb) - 1, "gpup log 1: one line");
+    CHECK(gpupv_ctl_get(lb, sizeof lb) > 0 && strstr(lb, "VSLOP_GPUP_GLOBAL_FLAGS=0"), "gpup get lists what was set");
+    gpupv_ctl_set("GLOBAL_FLAGS", "", m, sizeof m);
+    relid_msg(7, 2, 0, 12);
+}
+
 static void test_vgpu(void)
 {
     static uint8_t b[1024], r[1024];
@@ -952,6 +998,17 @@ static void test_vgpu(void)
     uint32_t n = dxg_vgpu(b, 14, oa, 16);
     CHECK(n == 56 && vg_call(b, n, 0x71, r, sizeof r, &rl) && rl == 16 && le32(r) == 0x40000000u && le32(r + 4) == 0 &&
           le32(r + 8) == 44 && le32(r + 12) == 16, "OPENADAPTER (56 bytes, version 44): host handle, success, version 44, 16");
+    {   /* gpup set ANSWER_14: OPENADAPTER's status chosen over the control port */
+        char m[256];
+        CHECK(gpupv_ctl_set("ANSWER_14", "C0000001", m, sizeof m) && strstr(m, "VSLOP_GPUP_ANSWER_14=C0000001"), "gpup set ANSWER_14");
+        CHECK(vg_call(b, n, 0x75, r, sizeof r, &rl) && rl == 16 && le32(r) == 0x40000000u && le32(r + 4) == 0xC0000001u,
+              "OPENADAPTER answered with the status set over the control port");
+        CHECK(gpupv_ctl_set("VSLOP_GPUP_ANSWER_14", "", m, sizeof m), "gpup set KEY with no value removes it");
+        CHECK(vg_call(b, n, 0x76, r, sizeof r, &rl) && le32(r + 4) == 0, "OPENADAPTER succeeds again");
+        CHECK(!gpupv_ctl_set("PATH", "x", m, sizeof m) && !gpupv_ctl_set("ANSWER_", "1", m, sizeof m) &&
+              !gpupv_ctl_set("ANSWER_1x", "1", m, sizeof m) && !gpupv_ctl_set("NAME", "a\tb", m, sizeof m),
+              "gpup set refuses unknown keys and control characters");
+    }
     n = dxg_vgpu(b, 36, NULL, 0);
     CHECK(vg_call(b, n, 0x72, r, sizeof r, &rl) && rl == 712 && le32(r) == 0 && le32(r + 16) == 0x5D5B0A1Cu && le32(r + 20) == 0x4C6F6F73u &&
           r[24] == 'v' && le32(r + 704) == 0x7032u && le32(r + 708) == 0,
@@ -1123,6 +1180,7 @@ int main(void)
     test_acpi_snapshot();
     test_vpci();
     test_vgpu();
+    test_replug();
     test_signal_paths();
     vmbus_forget();
     fprintf(stderr, "%d checks, %d failed\n", checks, fails);

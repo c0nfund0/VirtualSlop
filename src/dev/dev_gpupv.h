@@ -75,4 +75,13 @@ void gpupv_set_host(const GpupHost *h);   /* NULL: none (made-up values) */
 void gpupv_env(GpupHost *h, int fake);
 uint64_t gpupv_replies(int vgpu);
 
+/* The host adapter as the platform found it (before the VSLOP_GPUP_*
+ * values; fake: no host to ask, see gpupv_env()): kept, the values
+ * applied, gpupv_set_host(). gpup replug applies them again. */
+void gpupv_host_init(const GpupHost *base, int fake);
+/* The control port's gpup commands (under the device lock): 1 done, 0
+ * refused; msg/out the text to show. */
+int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n);
+size_t gpupv_ctl_get(char *out, size_t n);
+int gpupv_ctl_replug(char *msg, size_t n);
 #endif /* VSLOP_DEV_DEV_GPUPV_H */
