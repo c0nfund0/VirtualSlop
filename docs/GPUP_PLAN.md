@@ -4107,6 +4107,51 @@ sends only MOK.der; the private key never leaves the guest. It costs one
 more boot before MokList takes effect, and a reinstalled guest brings a
 new key (the host appends it). The writer is the same.
 
+#### Target product model (owner-approved 2026-12-29; not built)
+Plain key files (vmgs-mok keygen, hcs-u5) are for testing only. The
+product signs guest drivers on the host, with a key that never leaves the
+host's TPM ("option B-host-signs").
+
+- **When.** The key is made when a VM first needs signed guest drivers:
+  Secure Boot on and GPU-P (or any other vslop guest driver) enabled.
+- **Key.** One per VM, created inside the host TPM with CNG's
+  "Microsoft Platform Crypto Provider" (NCrypt). It is a per-user key
+  in the owner's profile and cannot be exported. An optional UI policy
+  (NCRYPT_UI_POLICY) can ask for Windows Hello or a PIN before it signs.
+  - RSA-2048 by default, which every TPM 2.0 and every Ubuntu kernel
+    handle.
+  - ECDSA P-256 or P-384 could be a later option. The kernel verifies
+    ECDSA module signatures since 5.13, but only when CONFIG_CRYPTO_ECDSA
+    is built in. Check on the guest with `grep CONFIG_CRYPTO_ECDSA
+    /boot/config-$(uname -r)`. TPMs always have P-256; P-384 depends on
+    the TPM.
+- **Trust.** vslop makes a self-signed X.509 cert for the key (signed by
+  the TPM through NCryptSignHash, with the same extensions as keygen).
+  vslop writes it into the VM's MokList: on HCS in the guest state file,
+  on vslop's own engine in the OVMF VARS file. shim mirrors MokList to
+  MokListRT, and the kernel's machine keyring trusts it.
+- **Guest API.** It offers the public cert and a signing service.
+  - The guest's DKMS sign hook (DKMS `sign_file`, a vslop helper) sends
+    the module's SHA-256 digest, or the module itself, over HvSocket.
+  - vslop signs a PKCS#1 v1.5 SHA-256 DigestInfo with NCryptSignHash. It
+    writes the CMS SignedData itself: detached, issuer and serial as the
+    signer id, no signed attributes (like sign-file's CMS_NOATTR).
+  - The guest appends the module_signature trailer (id_type
+    PKEY_ID_PKCS7, sig_len big-endian) and the "~Module signature
+    appended~" marker.
+  - The private key never leaves the TPM.
+  - Scope: guest root can have anything signed. That is no worse than
+    root in that guest, because only that VM's MokList trusts the key.
+- **Rotation.** At updates, after a move to another host, or after a TPM
+  reset:
+  1. Make the new key and add its cert to MokList next to the old one.
+  2. Sign with the new key.
+  3. Remove the old cert after the next reboot.
+  
+  MokList can only be written while the VM is not running. HCS: a
+  StopOnReset window between restarts. vslop's own engine: at reset, in
+  its own variable store.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
