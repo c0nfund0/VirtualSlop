@@ -934,6 +934,7 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
 #define VSLOP_WHV_CAP_SYNTH_BANKS  ((WHV_CAPABILITY_CODE)0x00001008)          /* WHvCapabilityCodeSyntheticProcessorFeaturesBanks */
 #define VSLOP_WHV_PROP_SYNTH_BANKS ((WHV_PARTITION_PROPERTY_CODE)0x0000100C)  /* WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks */
 typedef struct { UINT32 BanksCount, Reserved0; UINT64 Bank0; } VslopSynthBanks;   /* WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS, 1 bank */
+static int whp_gpup_ramtest(int pages, int guest, char *out, size_t n);   /* gpup ramtest: with the guest RAM code */
 static int whp_vmbus_prepare(uint32_t got, uint64_t have);   /* VSLOP_DEBUG=gpup: below, with the other run-time calls */
 static void whp_vmbus_start(void);
 static void hypercall_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex);
@@ -3232,6 +3233,7 @@ static void whp_gpup_host(void)
          (unsigned)(best.if_version ? best.if_version : 44), best.if_version ? " (VSLOP_GPUP_IFVER)" : "", (unsigned)best.host_caps,
          vl, (unsigned)best.giai_pad);
     gpupv_host_init(&base, 0);
+    ctl_gpup_ramtest = whp_gpup_ramtest;   /* gpup ramtest: route A's probe */
 }
 
 /* After each partition is set up: the bus on, or one note why not. */
@@ -6386,7 +6388,7 @@ static int ram_view_fns(RamVa2Fn *va2, RamMv3Fn *mv3)
     *va2 = a; *mv3 = m;
     return a && m;
 }
-static int ram_view_runs(const GpaRun *r, uint32_t nr, HostRamView *v)
+static int ram_view_runs(HANDLE sec, const GpaRun *r, uint32_t nr, HostRamView *v)
 {
     RamVa2Fn va2;
     RamMv3Fn mv3;
@@ -6402,7 +6404,7 @@ static int ram_view_runs(const GpaRun *r, uint32_t nr, HostRamView *v)
         GetSystemInfo(&si);
         uint64_t g = si.dwAllocationGranularity ? si.dwAllocationGranularity : 65536;   /* a view starts on it */
         uint64_t at = r[0].off / g * g, d = r[0].off - at;
-        void *b = MapViewOfFile(ram_sec, FILE_MAP_READ | FILE_MAP_WRITE, (DWORD)(at >> 32), (DWORD)at, (SIZE_T)(d + total));
+        void *b = MapViewOfFile(sec, FILE_MAP_READ | FILE_MAP_WRITE, (DWORD)(at >> 32), (DWORD)at, (SIZE_T)(d + total));
         void **part = b ? (void **)malloc(sizeof *part) : NULL;
         if (!part) { if (b) UnmapViewOfFile(b); return 0; }
         part[0] = b;
@@ -6420,7 +6422,7 @@ static int ram_view_runs(const GpaRun *r, uint32_t nr, HostRamView *v)
     for (i = 0; i < nr; i++) {
         int split = cur + r[i].bytes < end;
         if (split && !VirtualFree(cur, (SIZE_T)r[i].bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) { err = GetLastError(); break; }
-        if (!mv3(ram_sec, me, cur, r[i].off, (SIZE_T)r[i].bytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, NULL, 0)) {
+        if (!mv3(sec, me, cur, r[i].off, (SIZE_T)r[i].bytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, NULL, 0)) {
             err = GetLastError();
             VirtualFree(cur, 0, MEM_RELEASE);   /* this run's placeholder */
             cur += r[i].bytes;
@@ -6447,7 +6449,7 @@ int host_ram_view(uint64_t gpa, uint64_t n, HostRamView *v)
     memset(v, 0, sizeof *v);
     if (!ram_sec || n > (uint64_t)HOST_RAM_VIEW_PAGES * GPA_PAGE || !gpa_ram_pages(gpa, n, &r.off)) return 0;
     r.bytes = n;
-    return ram_view_runs(&r, 1, v);
+    return ram_view_runs(ram_sec, &r, 1, v);
 }
 int host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v)
 {
@@ -6457,7 +6459,7 @@ int host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v)
     GpaRun *r = (GpaRun *)malloc(sizeof *r * HOST_RAM_VIEW_RUNS);
     if (!r) return 0;
     uint32_t nr = gpa_pfn_runs(pfn, count, r, HOST_RAM_VIEW_RUNS);
-    int ok = nr && ram_view_runs(r, nr, v);
+    int ok = nr && ram_view_runs(ram_sec, r, nr, v);
     free(r);
     return ok;
 }
@@ -6467,6 +6469,128 @@ void host_ram_view_close(HostRamView *v)
     for (uint32_t i = 0; i < v->nparts; i++) if (v->part[i]) UnmapViewOfFile(v->part[i]);
     free(v->part);
     memset(v, 0, sizeof *v);
+}
+
+/* gpup ramtest (control port; docs/GPUP_PLAN.md "Route A"): whether the
+ * host driver takes a standard EXISTINGHEAP allocation (D3DKMTCreate-
+ * Allocation2, ExistingSysMem) over (a) private memory, the baseline, (b)
+ * a one-run view of a section, (c) a view stitched from PAGES scattered
+ * runs of it, the way host_ram_view_pages() makes views of guest RAM. The
+ * section is a 64-page test section of its own, not guest RAM; each view
+ * is checked against it (contents, and a write through the view seen in
+ * the section) before the allocation. "guest": also a view of three guest
+ * RAM pages (compared, never written) and, if the driver took (c), an
+ * allocation over it, destroyed at once with no GPU work. Each allocation
+ * is destroyed right after; a device of its own on the backing adapter. */
+#define RT_PAGES 64u
+static void rt_line(char *out, size_t n, const char *fmt, ...)
+{
+    char l[300];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(l, sizeof l, fmt, ap);
+    va_end(ap);
+    vlog(LOG_NOTE, "gpup: ramtest: %s", l);
+    size_t k = strlen(out);
+    if (k < n) snprintf(out + k, n - k, "%s\n", l);
+}
+static int32_t rt_alloc(UINT dev, const void *p, uint64_t bytes)
+{
+    struct { UINT type, reserved; UINT64 size; UINT flags, reserved1; } sa;   /* D3DKMT_CREATESTANDARDALLOCATION, 24 bytes */
+    KmtAllocInfo2 info;
+    KmtCreateAlloc c;
+    memset(&sa, 0, sizeof sa); memset(&info, 0, sizeof info); memset(&c, 0, sizeof c);
+    sa.type = 1;   /* EXISTINGHEAP */
+    sa.size = bytes;
+    info.sysmem = p;
+    c.hDevice = dev; c.priv = &sa; c.priv_len = 0; c.count = 1; c.info = &info;
+    c.flags = (1u << 5) | (1u << 16);   /* ExistingSysMem | StandardAllocation */
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_calloc(&c), "D3DKMTCreateAllocation2 (ramtest)");
+    if (st >= 0) {
+        UINT h = info.hAllocation;
+        whp_gpup_alloc_destroy(dev, c.hResource, c.hResource ? NULL : &h, c.hResource ? 0 : 1);
+    }
+    return st;
+}
+static int rt_check(const char *what, const HostRamView *v, uint8_t *sec_base, const GpaRun *r, uint32_t nr, char *out, size_t n)
+{
+    uint64_t at = 0;
+    for (uint32_t i = 0; i < nr; i++) {
+        if (memcmp(v->ptr + at, sec_base + r[i].off, (size_t)r[i].bytes)) {
+            rt_line(out, n, "%s: run %u differs from the section", what, (unsigned)i);
+            return 0;
+        }
+        at += r[i].bytes;
+    }
+    uint32_t mark = 0x56534C50u ^ (uint32_t)(uintptr_t)v->ptr;
+    memcpy(v->ptr + 8, &mark, 4);   /* the first page of the first run: seen in the section? */
+    uint32_t back;
+    memcpy(&back, sec_base + r[0].off + 8, 4);
+    if (back != mark) { rt_line(out, n, "%s: a write through the view is not in the section", what); return 0; }
+    rt_line(out, n, "%s: %u run(s), %llu KB at %p: contents and a write match the section", what, (unsigned)nr,
+            (unsigned long long)(v->bytes >> 10), (void *)v->ptr);
+    return 1;
+}
+static int whp_gpup_ramtest(int pages, int guest, char *out, size_t n)
+{
+    if (pages < 1 || pages > 16) return 0;
+    HANDLE ts = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_COMMIT, 0, RT_PAGES * GPA_PAGE, NULL);
+    uint8_t *tb = ts ? (uint8_t *)MapViewOfFile(ts, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, RT_PAGES * GPA_PAGE) : NULL;
+    if (!tb) {
+        rt_line(out, n, "the test section: error %lu", (unsigned long)GetLastError());
+        if (ts) CloseHandle(ts);
+        return 0;
+    }
+    for (uint32_t i = 0; i < RT_PAGES; i++) {
+        uint32_t tag = 0x52414D00u | i;
+        memcpy(tb + (uint64_t)i * GPA_PAGE, &tag, 4);
+        memcpy(tb + (uint64_t)i * GPA_PAGE + GPA_PAGE - 4, &tag, 4);
+    }
+    RamVa2Fn va2;
+    RamMv3Fn mv3;
+    rt_line(out, n, "guest RAM is %s; VirtualAlloc2/MapViewOfFile3 %s; %d page(s) per allocation",
+            ram_sec ? "a section" : "private memory", ram_view_fns(&va2, &mv3) ? "found" : "missing", pages);
+    GpaRun one = { 8 * GPA_PAGE, (uint64_t)pages * GPA_PAGE }, many[16];
+    for (int i = 0; i < pages; i++) { many[i].off = (uint64_t)(RT_PAGES - 1 - 2 * i) * GPA_PAGE; many[i].bytes = GPA_PAGE; }   /* 63, 61, 59, ...: every page a run, backwards */
+    HostRamView v1, vm, vg;
+    memset(&v1, 0, sizeof v1); memset(&vm, 0, sizeof vm); memset(&vg, 0, sizeof vg);
+    int ok1 = ram_view_runs(ts, &one, 1, &v1) && rt_check("(b) one-run view", &v1, tb, &one, 1, out, n);
+    if (!v1.ptr) rt_line(out, n, "(b) one-run view: not mapped");
+    int okm = ram_view_runs(ts, many, (uint32_t)pages, &vm) && rt_check("(c) stitched view", &vm, tb, many, (uint32_t)pages, out, n);
+    if (!vm.ptr) rt_line(out, n, "(c) stitched view: not mapped");
+    uint64_t gp[3] = { 2, 1, 3 };
+    if (guest && ram_sec && host_ram_view_pages(gp, 3, &vg)) {
+        int same = 0;
+        for (int i = 0; i < 3; i++) {
+            const uint8_t *g = gpa_ptr(gp[i] << 12, GPA_PAGE);
+            same += g && !memcmp(vg.ptr + (uint64_t)i * GPA_PAGE, g, GPA_PAGE);
+        }
+        rt_line(out, n, "(e) guest pages 2,1,3: a %u-part view, %d of 3 identical to guest RAM now (the guest may be writing them)",
+                (unsigned)vg.nparts, same);
+    } else if (guest) rt_line(out, n, "(e) guest pages: no view (%s)", ram_sec ? "refused or failed" : "guest RAM is not a section");
+    uint8_t *priv = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)pages * GPA_PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    UINT dev = 0;
+    LOCK();   /* the host adapter and device calls, as the bus makes them */
+    int32_t sd = kmt_calloc && kmt_dalloc ? whp_gpup_device_create(0, &dev) : (int32_t)0xC00000BBu;
+    if (sd < 0) rt_line(out, n, "D3DKMTCreateDevice on the backing adapter: NTSTATUS 0x%08lX (no allocations tried)", (unsigned long)sd);
+    else {
+        if (priv) rt_line(out, n, "(a) private memory: NTSTATUS 0x%08lX", (unsigned long)rt_alloc(dev, priv, (uint64_t)pages * GPA_PAGE));
+        if (ok1) rt_line(out, n, "(b) one-run section view: NTSTATUS 0x%08lX", (unsigned long)rt_alloc(dev, v1.ptr, v1.bytes));
+        int32_t sm = okm ? rt_alloc(dev, vm.ptr, vm.bytes) : -1;
+        if (okm) rt_line(out, n, "(c) stitched section view: NTSTATUS 0x%08lX", (unsigned long)sm);
+        if (vg.ptr) {
+            if (sm >= 0) rt_line(out, n, "(e) guest pages view: NTSTATUS 0x%08lX", (unsigned long)rt_alloc(dev, vg.ptr, vg.bytes));
+            else rt_line(out, n, "(e) guest pages view: not tried, (c) was refused");
+        }
+        whp_gpup_device_destroy(dev);
+    }
+    UNLOCK();
+    host_ram_view_close(&v1); host_ram_view_close(&vm); host_ram_view_close(&vg);
+    if (priv) VirtualFree(priv, 0, MEM_RELEASE);
+    UnmapViewOfFile(tb);
+    CloseHandle(ts);
+    return 1;
 }
 
 /* The locks, CPU 0's event, guest RAM. */

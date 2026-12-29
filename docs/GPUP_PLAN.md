@@ -1764,15 +1764,26 @@ documentation and the Linux dxgkrnl say.**
    -hyperv): the RAM goes through gpa_ram_span() as before.
 3. `-mem-pages large` with the switch: "private large pages, not a
    section".
-4. The stitched view: a test hook (not built yet; route B's agent or the
-   next round) that calls host_ram_view_pages() on a few scattered guest
-   pages and checks that writes through the view show in the guest.
-5. D3DKMTCreateAllocation2 with a standard EXISTINGHEAP allocation over a
-   stitched view: whether dxgkrnl accepts a range made of several views
-   (several VADs). D3D12's documentation says "the entire VirtualAlloc
-   region", which may mean one region is required. If it is, only
-   allocations whose guest pages form one run can be wrapped (the guest's
-   large allocations often do), and the others are copied (route B).
+4. and 5. `gpup ramtest [guest] [PAGES]` on the control port (PAGES 1-16,
+   default 16; needs the bus on, so `VSLOP_DEBUG=gpup` and `-hyperv on`).
+   It makes a 64-page test section of its own (not guest RAM) and maps
+   (b) PAGES pages of it as one view and (c) PAGES single pages of it,
+   backwards and every other page, stitched into one view with the same
+   code host_ram_view_pages() uses; each view is compared with the
+   section and written through once. Then, on a D3DKMT device of its own
+   on the backing adapter, a standard EXISTINGHEAP allocation
+   (D3DKMTCreateAllocation2, ExistingSysMem | StandardAllocation, the
+   Linux dxgkrnl's rules: one allocation, no driver data, page-aligned
+   address and size) over (a) private VirtualAlloc memory, the baseline,
+   (b) and (c); each NTSTATUS is printed and logged, each allocation
+   destroyed at once. `guest` adds (e): a view of guest pages 2, 1, 3
+   (compared with guest RAM, never written) and, only if (c) was taken,
+   an allocation over it, destroyed at once with no GPU work.
+   Reading it: (a) refused = EXISTINGHEAP is not accepted at all here;
+   (a) and (b) taken, (c) refused = dxgkrnl wants one region (D3D12's
+   documentation: "the entire VirtualAlloc region"), so only allocations
+   whose guest pages form one run can be wrapped and the others are
+   copied (route B); all three taken = route A works as designed.
 
 **Open risks.** WHP with a section view (item 1). dxgkrnl and a range of
 several views (item 5). Each run is a view (a VAD) in vslop's process: a
@@ -1793,6 +1804,7 @@ With VSLOP_DEBUG=gpup and -control:
                              guest sent RELID_RELEASED for all three (10 s at most), apply the
                              values and offer them again (global, vGPU, then the bus)
     gpup log [LINES]         the last gpup/vpci/vmbus log lines (512 kept)
+    gpup ramtest [guest] [PAGES]  route A's probe (Windows): see "Route A: guest RAM as a section"
 
 Values set over the port are looked up before the environment. ANSWER_N
 replaces the status of command N's completion (zeros after it; for

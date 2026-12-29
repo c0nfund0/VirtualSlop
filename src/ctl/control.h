@@ -131,6 +131,11 @@ int      ctl_plat_regs(CtlRegs *r);                 /* 1 = read */
 void     ctl_plat_stat(CtlOut *o);                  /* append CPU 0's state, as VSLOP_DEBUG=stat shows it */
 /* Any thread: get CPU 0 (all = 1: every CPU) out of the guest soon. */
 void     ctl_plat_kick(int all);
+/* gpup ramtest (docs/GPUP_PLAN.md "Route A"): the platform's probe of
+ * views of a section and host allocations over them; NULL where there is
+ * none (KVM, the test stubs). Server thread, device lock not held; the
+ * text of what it found into out. 1 = it ran. */
+extern int (*ctl_gpup_ramtest)(int pages, int guest, char *out, size_t n);
 /* Server thread, every CPU parked: a snapshot's moment (control.c
  * ctl_snap_moment()) begins (begin 1: before a save's CPU state reads, or
  * before a load applies its devices and then sets the CPUs; load 1 for a

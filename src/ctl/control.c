@@ -555,6 +555,7 @@ static const char CTL_HELP[] =
     "  gpup get               GPU-PV (VSLOP_DEBUG=gpup): the values the guest is answered with\n"
     "  gpup set KEY VALUE     a VSLOP_GPUP_* value, ANSWER_<command> or QAI_<type> (NTSTATUS hex); next replug\n"
     "  gpup replug            rescind the GPU-PV channels and the vPCI bus, offer them again\n"
+    "  gpup ramtest [guest] [PAGES]  route A probe: section views, host allocations over them (Windows)\n"
     "  gpup log [LINES]       the last gpup, vpci and vmbus log lines (40)\n"
     "  disk                   the AHCI ports' disks: OK ahci N NAME; N NAME ...\n"
     "  disk attach FILE [bus=ahci]  a raw disk image FILE (a bare name ending in .img or .raw in the\n"
@@ -1786,6 +1787,7 @@ static void ctl_cmd_capture(CtlConn *c, const char *p)
 /* dns reload [CARD] | dns log [CARD] [N] (net/net_dnsctl.h, net_dnslog.h) */
 /* gpup ...: the GPU-PV devices (VSLOP_DEBUG=gpup), for iterating on their
  * answers while the guest runs (docs/GPUP_PLAN.md). */
+int (*ctl_gpup_ramtest)(int pages, int guest, char *out, size_t n);
 static void ctl_cmd_gpup(CtlConn *c, const char *p)
 {
     size_t sn, kn;
@@ -1825,7 +1827,21 @@ static void ctl_cmd_gpup(CtlConn *c, const char *p)
         co_printf(&o, "%.*s", (int)k, b);
         ctl_data(c, &o, "gpup log");
         free(o.p);
-    } else ctl_reply(c, "ERR gpup get | set KEY VALUE | replug | log [LINES]");
+    } else if (sn && ctl_is(sub, sn, "ramtest")) {
+        int pages = 16, guest = 0;
+        const char *a = ctl_word(&p, &kn);
+        if (kn && ctl_is(a, kn, "guest")) { guest = 1; a = ctl_word(&p, &kn); }
+        if (kn && !ctl_int(a, kn, 1, 16, &pages)) { ctl_reply(c, "ERR gpup ramtest [guest] [PAGES 1-16]"); return; }
+        if (!ctl_gpup_ramtest) { ctl_reply(c, "ERR gpup ramtest: not on this platform (Windows, VSLOP_DEBUG=gpup)"); return; }
+        static char b[4096];
+        b[0] = 0;
+        int ok = ctl_gpup_ramtest(pages, guest, b, sizeof b);
+        CtlOut o = { 0 };
+        co_printf(&o, "%s", b);
+        if (ok) ctl_data(c, &o, "gpup ramtest");
+        else ctl_reply(c, "ERR %s", b);
+        free(o.p);
+    } else ctl_reply(c, "ERR gpup get | set KEY VALUE | replug | log [LINES] | ramtest [guest] [PAGES]");
 }
 
 static void ctl_cmd_dns(CtlConn *c, const char *p)
