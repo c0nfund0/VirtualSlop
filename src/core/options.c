@@ -18,6 +18,7 @@
 #include "core/cpu_prio.h"
 #include "core/capture.h"
 #include "core/hcs_doc.h"
+#include "core/engine.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
@@ -174,6 +175,25 @@ static int opt_gpu(const char *v)
     if (!strcmp(v, "partition")) { vm_opts.gpu = GPU_PARTITION; return 1; }
 #endif
     return 0;
+}
+/* -guest-os windows|linux (vm.cfg "guest-os"; the manager's "os" values
+ * windows11 and linux-secure too): -engine hcs's Secure Boot template and
+ * guest tools */
+static int opt_guest_os(const char *v)
+{
+    int g = hcs_guest_os_parse(v);
+    if (g < 0) return 0;
+    vm_opts.guest_os = g;
+    return 1;
+}
+/* -secure-boot on|off: -engine hcs's UEFI (on by default there); the
+ * native engine's Secure Boot is its UEFI store's keys (-bios-vars) */
+static int opt_secure_boot(const char *v)
+{
+    if (!strcmp(v, "on")) vm_opts.secure_boot = 1;
+    else if (!strcmp(v, "off")) vm_opts.secure_boot = 0;
+    else return 0;
+    return 1;
 }
 static int opt_share(const char *v)
 {
@@ -385,6 +405,13 @@ const OptDef opts_machine[] = {
              "            host's driver files copied in once: docs/HCS_ENGINE.md)\n",
              "  -gpu G    none (default); partition (Hyper-V's GPU-P) is vslop.exe's, with\n"
              "            -engine hcs\n")),
+    OPT_V("-guest-os", opt_guest_os, "-guest-os: windows or linux",
+          "  -guest-os O  windows or linux: with -engine hcs, which Secure Boot keys the\n"
+          "            VM gets and which guest tools apply (default: vm.cfg's os, else windows)\n"),
+    OPT_V("-secure-boot", opt_secure_boot, "-secure-boot: on or off",
+          "  -secure-boot S  on or off: with -engine hcs, Hyper-V's UEFI checks the boot\n"
+          "            loader's signature (on by default there); the native engine's Secure\n"
+          "            Boot is its UEFI store's keys (-bios-vars)\n"),
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),
@@ -581,6 +608,7 @@ static void fw_bundled_fix(const char **v, const char *opt, const OptPlat *p)
 int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
 {
     char cfg_err[400];
+    vm_opts.guest_os = vm_opts.secure_boot = -1;   /* not given (-engine hcs decides) */
     if (!cfg_expand_argv(argcp, argvp, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
     int argc = *argcp;
     char **argv = *argvp;

@@ -39,6 +39,8 @@ typedef struct VmOpts {
                               * 0: "on" (what the host can give) or nothing */
     int engine;              /* -engine: ENGINE_NATIVE (WHP/KVM) or ENGINE_HCS (core/hcs_doc.h) */
     int gpu;                 /* -gpu: GPU_NONE or GPU_PARTITION (-engine hcs only) */
+    int guest_os;            /* -guest-os: GUEST_OS_* (core/engine.h), -1 not given (vm.cfg's "os", else Windows) */
+    int secure_boot;         /* -secure-boot: 1 on, 0 off, -1 not given (-engine hcs: on) */
 } VmOpts;
 extern VmOpts vm_opts;
 

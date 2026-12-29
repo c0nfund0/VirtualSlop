@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* hcs_doc.c - see hcs_doc.h. */
 #include "core/hcs_doc.h"
+#include "core/engine.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -22,7 +23,7 @@ typedef struct {
 static const HcsOpt hcs_opts[] = {
     { "-m", HO_USE, NULL }, { "-smp", HO_USE, NULL }, { "-hda", HO_USE, NULL }, { "-drive", HO_USE, NULL },
     { "-engine", HO_USE, NULL }, { "-gpu", HO_USE, NULL }, { "-control", HO_USE, NULL },
-    { "-display", HO_USE, NULL },
+    { "-display", HO_USE, NULL }, { "-guest-os", HO_USE, NULL }, { "-secure-boot", HO_USE, NULL },
     /* Hyper-V's machine has its own of these, or the first increment none */
     { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_IGNORE, NULL },
     { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },
@@ -205,6 +206,25 @@ int hcs_view_pipe_name(const char *id, char *out, size_t outn)
     return id && *id && n > 0 && (size_t)n < outn && hcs_pipe_ok(out);
 }
 
+int hcs_guest_state_path(const char *vhd, char *out, size_t outn)
+{
+    if (!vhd || !*vhd) return 0;
+    size_t len = strlen(vhd), b = len;
+    while (b && vhd[b - 1] != '/' && vhd[b - 1] != '\\' && vhd[b - 1] != ':') b--;
+    const char *dot = strrchr(vhd + b, '.');
+    size_t stem = dot && dot > vhd + b ? (size_t)(dot - vhd) : len;
+    int n = snprintf(out, outn, "%.*s.vmgs", (int)stem, vhd);
+    return n > 0 && (size_t)n < outn;
+}
+
+int hcs_guest_os_parse(const char *v)
+{
+    if (!v) return -1;
+    if (!strcmp(v, "windows") || !strcmp(v, "windows11")) return GUEST_OS_WINDOWS;
+    if (!strcmp(v, "linux") || !strcmp(v, "linux-secure")) return GUEST_OS_LINUX;
+    return -1;
+}
+
 /* The default bind/connect rule for HvSocket: SYSTEM and Administrators */
 #define HCS_SD_ADMINS "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
 
@@ -224,6 +244,11 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
         snprintf(err, errn, "the basic-session pipe or the user's SID is malformed");
         return 0;
     }
+    if (d->guest_os != GUEST_OS_WINDOWS && d->guest_os != GUEST_OS_LINUX) {
+        snprintf(err, errn, "unknown guest OS %d", d->guest_os);
+        return 0;
+    }
+    if (d->guest_state && !*d->guest_state) { snprintf(err, errn, "the guest state file's path is empty"); return 0; }
     jw_obj(w);
     jw_key(w, "Owner"); jw_str(w, HCS_OWNER);
     jw_key(w, "SchemaVersion"); jw_obj(w);
@@ -236,7 +261,12 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     jw_key(w, "Chipset"); jw_obj(w);
     jw_key(w, "Uefi"); jw_obj(w);
     jw_key(w, "Console"); jw_str(w, "Default");
-    jw_key(w, "ApplySecureBootTemplate"); jw_str(w, "Skip");
+    if (d->secure_boot) {
+        jw_key(w, "ApplySecureBootTemplate"); jw_str(w, "Apply");
+        jw_key(w, "SecureBootTemplateId"); jw_str(w, d->guest_os == GUEST_OS_LINUX ? HCS_SB_UEFI_CA : HCS_SB_WINDOWS);
+    } else {
+        jw_key(w, "ApplySecureBootTemplate"); jw_str(w, "Skip");
+    }
     jw_end(w);
     jw_end(w);
     jw_key(w, "ComputeTopology"); jw_obj(w);
@@ -282,9 +312,28 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     jw_key(w, "HvSocketConfig"); jw_obj(w);
     jw_key(w, "DefaultBindSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
     jw_key(w, "DefaultConnectSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
+    if (d->guest_ports) {   /* the guest tools' services; vslop (an administrator) binds them for this VM */
+        static const unsigned ports[] = { HCS_PORT_AGENT, HCS_PORT_FAST };
+        jw_key(w, "ServiceTable"); jw_obj(w);
+        for (unsigned i = 0; i < sizeof ports / sizeof ports[0]; i++) {
+            char id[40];
+            snprintf(id, sizeof id, "%08x-facb-11e6-bd58-64006a7986d3", ports[i]);
+            jw_key(w, id); jw_obj(w);
+            jw_key(w, "BindSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
+            jw_key(w, "ConnectSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
+            jw_key(w, "AllowWildcardBinds"); jw_bool(w, 1);
+            jw_end(w);
+        }
+        jw_end(w);
+    }
     jw_end(w);
     jw_end(w);
     jw_end(w);                                  /* Devices */
+    if (d->guest_state) {
+        jw_key(w, "GuestState"); jw_obj(w);
+        jw_key(w, "GuestStateFilePath"); jw_str(w, d->guest_state);
+        jw_end(w);
+    }
     jw_end(w);                                  /* VirtualMachine */
     jw_end(w);
     if (!jw_text(w)) { snprintf(err, errn, "the create document could not be written (a path that is not UTF-8?)"); return 0; }

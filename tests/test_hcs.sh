@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")/.."
 B=build/hcs-test
 rm -rf $B; mkdir -p $B/out
-SRCS="tests/test_hcs.c src/core/json_w.c src/core/hcs_doc.c src/core/vslop_config.c src/disk/vhd_write.c src/ctl/hcs_ctl.c"
+SRCS="tests/test_hcs.c src/core/json_w.c src/core/hcs_doc.c src/core/engine.c src/core/vslop_config.c src/disk/vhd_write.c src/ctl/hcs_ctl.c"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_hcs $SRCS

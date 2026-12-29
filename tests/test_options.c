@@ -12,6 +12,7 @@
 #include "control_stub.h"
 #include "core/cpu_hyperv.h"
 #include "core/hcs_doc.h"
+#include "core/engine.h"
 #include "core/cpu_prio.h"
 #include "dev/tpm_file.h"
 
@@ -260,6 +261,13 @@ int main(void)
     CHECK(dies("-engine", "bogus"));
     CHECK(dies("-gpu", "partition"));
     CHECK(dies("-gpu", "all"));
+    CHECK(parse("-fda", "x", (char *)NULL) == -1 && vm_opts.guest_os == -1 && vm_opts.secure_boot == -1);   /* not given */
+    CHECK(parse("-guest-os", "linux", "-secure-boot", "off", "-fda", "x", (char *)NULL) == -1 &&
+          vm_opts.guest_os == GUEST_OS_LINUX && vm_opts.secure_boot == 0);
+    CHECK(parse("-guest-os", "windows11", "-secure-boot", "on", "-fda", "x", (char *)NULL) == -1 &&
+          vm_opts.guest_os == GUEST_OS_WINDOWS && vm_opts.secure_boot == 1);
+    CHECK(dies("-guest-os", "macos"));
+    CHECK(dies("-secure-boot", "yes"));
 
     /* every -config key (vslop_config.h) is an option of the tables or a
      * platform's (those the stub platform does not know are listed) */
@@ -283,7 +291,8 @@ int main(void)
                         : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "host-key") ? "ralt" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
                         : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above"
                         : !strcmp(o->key, "tpm-protect") ? "none" : !strcmp(o->key, "engine") ? "native"
-                        : !strcmp(o->key, "gpu") ? "none" : "1";
+                        : !strcmp(o->key, "gpu") ? "none" : !strcmp(o->key, "guest-os") ? "linux"
+                        : !strcmp(o->key, "secure-boot") ? "off" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

@@ -15,6 +15,7 @@
 #include <string.h>
 #include "core/json_w.h"
 #include "core/hcs_doc.h"
+#include "core/engine.h"
 #include "disk/vhd_write.h"
 #include "ctl/hcs_ctl.h"
 #include "ctl/control.h"
@@ -153,6 +154,59 @@ static void test_docs(void)
     jw_free(&w);
     d.view_pipe = "\\\\.\\pipe\\vslop-hcs-x.BasicSession";
 
+    /* Secure Boot (each guest's template), the guest state file, the guest
+     * tools' Hyper-V socket services */
+    {
+        HcsVmDoc l = d;
+        l.guest_os = GUEST_OS_LINUX;
+        l.secure_boot = 1;
+        l.guest_state = "C:\\VMs\\u\\disk.vmgs";
+        l.guest_ports = 1;
+        jw_init(&w);
+        ok = hcs_doc_create(&l, &w, err, sizeof err);
+        t = jw_text(&w);
+        CHECK(ok && t && strstr(t, "\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Apply\","
+                                     "\"SecureBootTemplateId\":\"272e7447-90a4-4563-a4b9-8e4ab00526ce\"}"),
+              "linux secure boot: the UEFI CA template: %s", t ? t : err);
+        CHECK(t && strstr(t, "}}},\"GuestState\":{\"GuestStateFilePath\":\"C:\\\\VMs\\\\u\\\\disk.vmgs\"}}}"),
+              "the guest state file, inside VirtualMachine after Devices: %s", t ? t : "");
+        CHECK(t && strstr(t, "\"ServiceTable\":{\"0000c3ce-facb-11e6-bd58-64006a7986d3\":{\"BindSecurityDescriptor\":"
+                             "\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\",\"ConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                             "\"AllowWildcardBinds\":true},\"0000c3cd-facb-11e6-bd58-64006a7986d3\":{"),
+              "the agent (50126) and fast view (50125) ports: %s", t ? t : "");
+        if (t) save("doc-create-linux.json", t, strlen(t));
+        jw_free(&w);
+        l.guest_os = GUEST_OS_WINDOWS;
+        l.guest_state = NULL;
+        l.guest_ports = 0;
+        jw_init(&w);
+        ok = hcs_doc_create(&l, &w, err, sizeof err);
+        t = jw_text(&w);
+        CHECK(ok && t && strstr(t, "\"SecureBootTemplateId\":\"1734c6e8-3154-4dda-ba5f-a874cc483422\"") &&
+              !strstr(t, "GuestState") && !strstr(t, "ServiceTable"), "windows secure boot: the Windows template: %s", t ? t : err);
+        jw_free(&w);
+        l.guest_os = 7;
+        jw_init(&w);
+        CHECK(!hcs_doc_create(&l, &w, err, sizeof err) && strstr(err, "guest OS"), "an unknown guest OS is refused");
+        jw_free(&w);
+        l.guest_os = GUEST_OS_LINUX;
+        l.guest_state = "";
+        jw_init(&w);
+        CHECK(!hcs_doc_create(&l, &w, err, sizeof err), "an empty guest state path is refused");
+        jw_free(&w);
+    }
+    {
+        char gs[64];
+        CHECK(hcs_guest_state_path("G:\\V\\u\\ubuntu-gpup.vhd", gs, sizeof gs) && !strcmp(gs, "G:\\V\\u\\ubuntu-gpup.vmgs"), "vmgs path: %s", gs);
+        CHECK(hcs_guest_state_path("C:\\a.b\\disk", gs, sizeof gs) && !strcmp(gs, "C:\\a.b\\disk.vmgs"), "vmgs path, no extension: %s", gs);
+        CHECK(hcs_guest_state_path("/x/y.vhdx", gs, sizeof gs) && !strcmp(gs, "/x/y.vmgs"), "vmgs path, slashes: %s", gs);
+        CHECK(!hcs_guest_state_path("C:\\a-very-long-folder-name\\disk.vhd", gs, 16), "vmgs path too long accepted");
+        CHECK(!hcs_guest_state_path("", gs, sizeof gs), "empty vmgs path accepted");
+        CHECK(hcs_guest_os_parse("windows11") == GUEST_OS_WINDOWS && hcs_guest_os_parse("linux-secure") == GUEST_OS_LINUX &&
+              hcs_guest_os_parse("linux") == GUEST_OS_LINUX && hcs_guest_os_parse("other") == -1 && hcs_guest_os_parse(NULL) == -1,
+              "guest OS names");
+    }
+
     /* bounds and malformed values: refused with a reason, nothing written */
     struct { const char *what; HcsVmDoc d; } bad[] = {
         { "no disk", d }, { "memory below", d }, { "memory above", d }, { "0 cpus", d }, { "65 cpus", d },
@@ -217,7 +271,7 @@ static void test_args(void)
 {
     char err[300], notes[300];
     CHECK(args("-engine hcs -hda disk.vdi", err, sizeof err, notes, sizeof notes) && !notes[0], "minimal: %s", err);
-    CHECK(args("-engine hcs -drive disk.vdi -m 8192 -smp 4 -gpu partition -control pipe:w11 -display none",
+    CHECK(args("-engine hcs -drive disk.vdi -m 8192 -smp 4 -gpu partition -control pipe:w11 -display none -guest-os linux -secure-boot on",
                err, sizeof err, notes, sizeof notes) && !notes[0], "every used option: %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -net user -nic user -tpm d.tpm -usb -bios bundled:ovmf -cdrom x.iso -agent off -rtc local -net user",
                err, sizeof err, notes, sizeof notes), "ignored ones refused: %s", err);
