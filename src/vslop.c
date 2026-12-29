@@ -6395,6 +6395,7 @@ static void ram_keep_resident(uint64_t bytes)
 
 static void host_setup(void)
 {
+    debug_load();   /* VSLOP_DEBUG before guest RAM (gpup's section, noalign2m), not only at legacy_devices_register() */
     InitializeCriticalSection(&g_lock);
     InitializeCriticalSection(&hv_map_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
