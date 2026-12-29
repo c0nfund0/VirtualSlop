@@ -35,13 +35,31 @@
  *   --append TEXT      kernel command line (linux mode)
  *   --schema MINOR     schema 2.MINOR (default: highest the host offers,
  *                      at most 2.7, WSL's choice on Windows 11)
+ *   --memory MB        guest RAM (default 512, linux mode 1024; 4096 with
+ *                      the NVIDIA libraries)
+ *   --wsl-libs DIR     linux mode: add every file of DIR (normally
+ *                      C:\Windows\System32\lxss\lib, NVIDIA's and
+ *                      Microsoft's WSL user-mode libraries) to the initrd
+ *                      as /usr/lib/wsl/lib, like WSL's mount
+ *   --nv-store DIR     linux mode: add DIR (the NVIDIA driver store folder,
+ *                      ...\DriverStore\FileRepository\nv_dispi.inf_amd64_*)
+ *                      as /usr/lib/wsl/drivers/<its name>: its *.so* files
+ *                      and files without an extension (nvidia-smi)
+ *   --nv-all           with --nv-store: every file of DIR
+ * With --wsl-libs/--nv-store the tool writes %TEMP%\vslop-hcs-<id>.img:
+ * INITRD followed by an uncompressed cpio archive of those files (the
+ * kernel unpacks concatenated archives), boots that, and deletes it at
+ * the end. The files stay on this machine.
+ *   mkinitrd BASE OUT [--wsl-libs DIR] [--nv-store DIR] [--nv-all]
+ *                      only writes that combined initrd to OUT (new file),
+ *                      no VM.
  *
  * Safety: the only host changes are the compute system itself (created
  * with ShouldTerminateOnLastHandleClosed, so it ends when this process
  * ends, also on Ctrl+C or a crash), and in linux mode an ACE for the VM on
  * BZIMAGE and INITRD (HcsGrantVmAccess), removed at the end
- * (HcsRevokeVmAccess; --no-grant skips both). No network, no disk, no
- * settings. HCS needs an elevated prompt (or the Hyper-V Administrators
+ * (HcsRevokeVmAccess; --no-grant skips both), plus the temporary initrd
+ * above. No network, no disk, no settings. HCS needs an elevated prompt (or the Hyper-V Administrators
  * group); without it every call answers HCS_E_ACCESS_DENIED (0x8037011B).
  *
  * Facts used: Microsoft's public HCS/HDV documentation
@@ -84,6 +102,7 @@ typedef HRESULT (WINAPI *pfnHcsTerminateComputeSystem)(HCS_SYSTEM, HCS_OPERATION
 typedef void (WINAPI *pfnHcsCloseComputeSystem)(HCS_SYSTEM);
 typedef HRESULT (WINAPI *pfnHcsGetServiceProperties)(PCWSTR, PWSTR *);
 typedef HRESULT (WINAPI *pfnHcsVmAccess)(PCWSTR, PCWSTR);
+typedef HRESULT (WINAPI *pfnHcsWaitForComputeSystemExit)(HCS_SYSTEM, DWORD, PWSTR *);
 
 typedef enum { HdvDeviceTypeUndefined = 0, HdvDeviceTypePCI } HDV_DEVICE_TYPE;
 typedef enum { HdvPciDeviceInterfaceVersionInvalid = 0, HdvPciDeviceInterfaceVersion1 = 1 }
@@ -125,6 +144,7 @@ static struct {
     pfnHcsCloseComputeSystem Close;
     pfnHcsGetServiceProperties ServiceProps;
     pfnHcsVmAccess Grant, Revoke;
+    pfnHcsWaitForComputeSystemExit WaitExit; /* optional */
     pfnHdvInitializeDeviceHost HdvInit;
     pfnHdvTeardownDeviceHost HdvTeardown;
     pfnHdvCreateDeviceInstance HdvCreate;
@@ -227,6 +247,8 @@ static void load_hcs(int want_hdv)
     hcs.ServiceProps = (pfnHcsGetServiceProperties)must_proc(cc, "HcsGetServiceProperties");
     hcs.Grant = (pfnHcsVmAccess)must_proc(cc, "HcsGrantVmAccess");
     hcs.Revoke = (pfnHcsVmAccess)must_proc(cc, "HcsRevokeVmAccess");
+    hcs.WaitExit = (pfnHcsWaitForComputeSystemExit)(void *)GetProcAddress(
+        cc, "HcsWaitForComputeSystemExit");
     if (want_hdv) {
         /* The SDK's import library for HDV is vmdevicehost.lib; the docs
          * also name computecore.dll. Try both. */
@@ -444,14 +466,166 @@ static DWORD WINAPI com_reader(void *arg)
     return 0;
 }
 
+/* ---- the combined initrd: BASE + an uncompressed cpio (newc) archive ---- */
+typedef struct {
+    HANDLE h;
+    unsigned long long off;
+    unsigned ino, files;
+    unsigned long long bytes;
+    int err;
+} cpio_t;
+
+static void cw(cpio_t *c, const void *p, DWORD n)
+{
+    DWORD w = 0;
+    if (c->err || !n)
+        return;
+    if (!WriteFile(c->h, p, n, &w, NULL) || w != n)
+        c->err = 1;
+    c->off += n;
+}
+
+static void cpad(cpio_t *c)
+{
+    static const char z[4] = {0};
+    cw(c, z, (DWORD)((4 - (c->off & 3)) & 3));
+}
+
+static void chdr(cpio_t *c, const char *name, unsigned mode, unsigned size)
+{
+    char h[112];
+    unsigned nl = (unsigned)strlen(name) + 1;
+    snprintf(h, sizeof h, "070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X",
+             ++c->ino, mode, 0u, 0u, 1u, 0u, size, 0u, 0u, 0u, 0u, nl, 0u);
+    cw(c, h, 110);
+    cw(c, name, nl);
+    cpad(c);
+}
+
+/* Copies one host file into the archive as NAME. */
+static int cfile(cpio_t *c, const wchar_t *path, const char *name)
+{
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    LARGE_INTEGER sz;
+    if (f == INVALID_HANDLE_VALUE || !GetFileSizeEx(f, &sz) || sz.QuadPart >= 0xFFFFFFFFll) {
+        say("  skipped (cannot open or too large): %s\n", name);
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+        return 0;
+    }
+    chdr(c, name, 0100755, (unsigned)sz.QuadPart);
+    static char buf[1 << 20];
+    unsigned long long left = (unsigned long long)sz.QuadPart;
+    while (left && !c->err) {
+        DWORD want = left > sizeof buf ? (DWORD)sizeof buf : (DWORD)left, got = 0;
+        if (!ReadFile(f, buf, want, &got, NULL) || got != want) {
+            c->err = 1; /* the size in the header is already written */
+            break;
+        }
+        cw(c, buf, got);
+        left -= got;
+    }
+    CloseHandle(f);
+    cpad(c);
+    c->files++;
+    c->bytes += (unsigned long long)sz.QuadPart;
+    return 1;
+}
+
+static void to_utf8(const wchar_t *w, char *out, int n)
+{
+    if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL))
+        out[0] = 0;
+}
+
+/* The files at the top of DIR (no subfolders) as PREFIX/<name>. */
+static void cdir(cpio_t *c, const wchar_t *dir, const char *prefix, int only_so)
+{
+    wchar_t pat[MAX_PATH + 4], path[MAX_PATH * 2];
+    WIN32_FIND_DATAW fd;
+    _snwprintf(pat, MAX_PATH + 3, L"%ls\\*", dir);
+    pat[MAX_PATH + 3] = 0;
+    HANDLE fh = FindFirstFileW(pat, &fd);
+    if (fh == INVALID_HANDLE_VALUE) {
+        say("cannot list %ls\n", dir);
+        c->err = 1;
+        return;
+    }
+    do {
+        char n8[MAX_PATH * 3], name[MAX_PATH * 4];
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        to_utf8(fd.cFileName, n8, sizeof n8);
+        if (!n8[0] || strchr(n8, '/'))
+            continue;
+        if (only_so && !strstr(n8, ".so") && strchr(n8, '.'))
+            continue;
+        snprintf(name, sizeof name, "%s/%s", prefix, n8);
+        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls\\%ls", dir, fd.cFileName);
+        path[MAX_PATH * 2 - 1] = 0;
+        cfile(c, path, name);
+    } while (FindNextFileW(fh, &fd) && !c->err);
+    FindClose(fh);
+}
+
+static int build_initrd(const wchar_t *base, const wchar_t *out, const wchar_t *wsl_libs,
+                        const wchar_t *nv_store, int nv_all)
+{
+    cpio_t c = {0};
+    c.h = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (c.h == INVALID_HANDLE_VALUE) {
+        say("cannot create %ls: %lu\n", out, GetLastError());
+        return 0;
+    }
+    HANDLE b = CreateFileW(base, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    static char buf[1 << 20];
+    DWORD got;
+    if (b == INVALID_HANDLE_VALUE)
+        c.err = 1;
+    while (!c.err && ReadFile(b, buf, sizeof buf, &got, NULL) && got)
+        cw(&c, buf, got);
+    if (b != INVALID_HANDLE_VALUE)
+        CloseHandle(b);
+    cpad(&c); /* the next archive starts 4-aligned; zeros between are skipped */
+    static const char *dirs[] = {"usr", "usr/lib", "usr/lib/wsl", "usr/lib/wsl/lib",
+                                 "usr/lib/wsl/drivers"};
+    for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
+        chdr(&c, dirs[i], 040755, 0);
+    if (wsl_libs)
+        cdir(&c, wsl_libs, "usr/lib/wsl/lib", 0);
+    if (nv_store) {
+        const wchar_t *bn = wcsrchr(nv_store, L'\\');
+        char b8[MAX_PATH * 3], prefix[MAX_PATH * 4];
+        to_utf8(bn ? bn + 1 : nv_store, b8, sizeof b8);
+        if (!b8[0] || strchr(b8, '/')) {
+            c.err = 1;
+        } else {
+            snprintf(prefix, sizeof prefix, "usr/lib/wsl/drivers/%s", b8);
+            chdr(&c, prefix, 040755, 0);
+            cdir(&c, nv_store, prefix, !nv_all);
+        }
+    }
+    chdr(&c, "TRAILER!!!", 0, 0);
+    CloseHandle(c.h);
+    say("initrd %ls: %u files, %llu MB added%s\n", out, c.files, c.bytes >> 20,
+        c.err ? ", FAILED" : "");
+    if (c.err)
+        DeleteFileW(out);
+    return !c.err;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
             "usage: gpup_hcs_probe service\n"
             "       gpup_hcs_probe gpu [options]\n"
             "       gpup_hcs_probe linux BZIMAGE INITRD [options]\n"
+            "       gpup_hcs_probe mkinitrd BASE OUT [--wsl-libs DIR] [--nv-store DIR]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
-            "         --append TEXT, --schema MINOR (see the comment at the top)\n");
+            "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
+            "         --nv-store DIR, --nv-all (see the comment at the top)\n");
     exit(1);
 }
 
@@ -466,23 +640,33 @@ static wchar_t *widen(const char *s)
     return w;
 }
 
-static wchar_t *full_path(const char *s)
+static wchar_t *full_path_any(const char *s, int must_exist)
 {
     wchar_t *w = widen(s), buf[MAX_PATH];
     DWORD n = GetFullPathNameW(w, MAX_PATH, buf, NULL);
-    if (!n || n >= MAX_PATH || GetFileAttributesW(buf) == INVALID_FILE_ATTRIBUTES) {
+    if (!n || n >= MAX_PATH ||
+        (must_exist && GetFileAttributesW(buf) == INVALID_FILE_ATTRIBUTES)) {
         fprintf(stderr, "not found: %s\n", s);
         exit(1);
     }
     free(w);
+    size_t l = wcslen(buf);
+    while (l > 3 && buf[l - 1] == L'\\')
+        buf[--l] = 0;
     return _wcsdup(buf);
 }
+
+static wchar_t *full_path(const char *s) { return full_path_any(s, 1); }
 
 int main(int argc, char **argv)
 {
     int seconds = 60, gpu = 1, gpu_at_create = 0, use_hdv = 0, grant = 1, schema = -1;
-    const char *mode, *append = "console=ttyS0 earlyprintk=serial loglevel=8 panic=-1 "
-                                "dxgkrnl.trace=1";
+    int memory = 0, nv_all = 0;
+    wchar_t *wsl_libs = NULL, *nv_store = NULL, *tmp_initrd = NULL, *mk_out = NULL;
+    /* dxgkrnl.dump: the dxgdump kernel (tools/gpup-wsl-kernel) logs the
+     * first messages to and from the host in hex. */
+    const char *mode, *append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200 loglevel=7 "
+                                "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL;
 
     InitializeCriticalSection(&out_lock);
@@ -495,6 +679,12 @@ int main(int argc, char **argv)
             usage();
         kernel = full_path(argv[2]);
         initrd = full_path(argv[3]);
+        i = 4;
+    } else if (!strcmp(mode, "mkinitrd")) {
+        if (argc < 4)
+            usage();
+        initrd = full_path(argv[2]);
+        mk_out = full_path_any(argv[3], 0);
         i = 4;
     } else if (strcmp(mode, "gpu") && strcmp(mode, "service")) {
         usage();
@@ -514,6 +704,16 @@ int main(int argc, char **argv)
             grant = 0;
         } else if (!strcmp(argv[i], "--append") && i + 1 < argc) {
             append = argv[++i];
+        } else if (!strcmp(argv[i], "--memory") && i + 1 < argc) {
+            memory = atoi(argv[++i]);
+            if (memory < 256 || memory > 65536)
+                usage();
+        } else if (!strcmp(argv[i], "--wsl-libs") && i + 1 < argc) {
+            wsl_libs = full_path(argv[++i]);
+        } else if (!strcmp(argv[i], "--nv-store") && i + 1 < argc) {
+            nv_store = full_path(argv[++i]);
+        } else if (!strcmp(argv[i], "--nv-all")) {
+            nv_all = 1;
         } else if (!strcmp(argv[i], "--schema") && i + 1 < argc) {
             schema = atoi(argv[++i]);
             if (schema < 0 || schema > 20)
@@ -523,11 +723,18 @@ int main(int argc, char **argv)
         }
     }
 
+    if (mk_out)
+        return build_initrd(initrd, mk_out, wsl_libs, nv_store, nv_all) ? 0 : 4;
+    if ((wsl_libs || nv_store) && !kernel)
+        usage();
+
     load_hcs(use_hdv);
     say("elevated: %s\n", is_elevated() ? "yes" : "no (HCS may refuse)");
 
+    /* WSL asks for the "Basic" properties; their SupportedSchemaVersions
+     * list the versions. A null query answers "{}". */
     PWSTR sp = NULL;
-    HRESULT hr = hcs.ServiceProps(NULL, &sp);
+    HRESULT hr = hcs.ServiceProps(L"{\"PropertyTypes\":[\"Basic\"]}", &sp);
     int best = highest_minor(sp);
     report("HcsGetServiceProperties", hr, sp);
     if (FAILED(hr))
@@ -535,8 +742,10 @@ int main(int argc, char **argv)
     if (!strcmp(mode, "service"))
         return 0;
     if (schema < 0)
-        schema = best < 0 ? 1 : (best > 7 ? 7 : best);
-    say("schema: 2.%d\n", schema);
+        schema = best < 0 ? 3 : (best > 7 ? 7 : best);
+    say("schema: 2.%d%s\n", schema, best < 0 ? " (versions not found, assumed)" : "");
+    if (!memory)
+        memory = kernel ? ((wsl_libs || nv_store) ? 4096 : 1024) : 512;
 
     GUID vm_guid, dev_class, dev_inst;
     wchar_t id[40], cls[40], inst[40], pipe_name[80] = L"";
@@ -566,6 +775,18 @@ int main(int argc, char **argv)
             say("CreateNamedPipe failed: %lu\n", GetLastError());
             return 3;
         }
+        if (wsl_libs || nv_store) {
+            wchar_t tdir[MAX_PATH], tpath[MAX_PATH + 64];
+            DWORD n = GetTempPathW(MAX_PATH, tdir);
+            if (!n || n >= MAX_PATH)
+                return 3;
+            _snwprintf(tpath, MAX_PATH + 63, L"%lsvslop-hcs-%ls.img", tdir, id);
+            tpath[MAX_PATH + 63] = 0;
+            if (!build_initrd(initrd, tpath, wsl_libs, nv_store, nv_all))
+                return 3;
+            tmp_initrd = _wcsdup(tpath);
+            initrd = tmp_initrd;
+        }
         if (grant) {
             report("HcsGrantVmAccess(kernel)", hcs.Grant(id, kernel), NULL);
             report("HcsGrantVmAccess(initrd)", hcs.Grant(id, initrd), NULL);
@@ -592,7 +813,7 @@ int main(int argc, char **argv)
     }
     wb_fmt(&cfg, L"},\"ComputeTopology\":{\"Memory\":{\"SizeInMB\":%d,\"AllowOvercommit\":true},"
                  L"\"Processor\":{\"Count\":1}",
-           kernel ? 1024 : 512);
+           memory);
     if (gpu && gpu_at_create) {
         wb_add(&cfg, L",\"Gpu\":");
         wb_add(&cfg, GPU_MIRROR);
@@ -663,8 +884,17 @@ int main(int argc, char **argv)
     op = hcs.CreateOperation(NULL, NULL);
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
 
-    say("running for %d s ...\n", seconds);
-    Sleep((DWORD)seconds * 1000u);
+    if (hcs.WaitExit) {
+        /* Until the guest powers off (the linux init does) or the time is up. */
+        PWSTR doc = NULL;
+        say("waiting up to %d s for the VM to exit ...\n", seconds);
+        hr = hcs.WaitExit(sys, (DWORD)seconds * 1000u, &doc);
+        report("HcsWaitForComputeSystemExit", hr, doc);
+        hr = S_OK;
+    } else {
+        say("running for %d s ...\n", seconds);
+        Sleep((DWORD)seconds * 1000u);
+    }
 
     op = hcs.CreateOperation(NULL, NULL);
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
@@ -689,6 +919,8 @@ out:
     }
     if (com_pipe != INVALID_HANDLE_VALUE)
         CloseHandle(com_pipe);
+    if (tmp_initrd && !DeleteFileW(tmp_initrd))
+        say("could not delete %ls: %lu\n", tmp_initrd, GetLastError());
     say("hdv events: %ld\n", hdv_events);
     return FAILED(hr) ? 4 : 0;
 }

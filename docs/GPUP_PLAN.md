@@ -2192,6 +2192,70 @@ What the owner would need on the host:
 - nothing else for steps 1-4. Step 5 needs a VHDX and, for the screen,
   possibly an HCN network or an RDP client on the VideoMonitor pipe.
 
+### C.8 First host runs (steps 1-2) and step 3
+
+The owner's runs on Windows 11 build 26300 with the RTX 3080, elevated:
+
+- `service`: S_OK, but with a null query the answer is `{}`. The tool then
+  fell back to schema 2.1. WSL asks with `{"PropertyTypes":["Basic"]}` and
+  reads `SupportedSchemaVersions`; the tool now does the same, and assumes
+  2.3 if no versions come back.
+- `gpu --no-gpu`: create, start, 60 s Running, terminate: all S_OK.
+- `gpu`: create and start S_OK, and **HcsModifyComputeSystem on
+  `VirtualMachine/ComputeTopology/Gpu` (Mirror) S_OK**. The state stayed
+  Running and terminate was S_OK. So HCS assigns the GPU partition to a VM
+  that is not WSL's.
+- `gpu --gpu-at-create` at schema 2.1: 0x8037010D "The virtual machine or
+  container JSON document is invalid". It is to be repeated with the real
+  schema version. WSL only ever adds the GPU after start.
+
+Step 3, the Linux guest (in this branch):
+
+- **Kernel:** `bzImage-dxgdump2` (tools/gpup-wsl-kernel). This is the WSL
+  config kernel, with the dxgdump trace patch that logs the messages to
+  and from the host in hex (`dxgkrnl.dump=200` is on the tool's default
+  command line). It is used instead of the bench's tinyconfig kernel,
+  because Hyper-V's direct kernel boot is what WSL's config is made for.
+- **initramfs:** `tools/gpup-hcs/make_initramfs.sh`. It holds a static
+  busybox, gpup_dxgprobe, cudaprobe and glibc from the build machine. Its
+  init:
+  1. waits up to 40 s for /dev/dxg and an adapter (the GPU arrives after
+     start);
+  2. lists the VMBus devices (device and class ids) and PCI devices;
+  3. prints dxgkrnl's log;
+  4. runs gpup_dxgprobe;
+  5. if NVIDIA's libraries are in the image, runs nvidia-smi and cudaprobe,
+     with the submission dumps on;
+  6. powers off.
+
+  The tool waits for that with HcsWaitForComputeSystemExit. Checked under
+  QEMU/KVM: no GPU there, so the steps up to dxgprobe and the
+  library/glibc part were tested with a stand-in library.
+- **3b, a submission from a VM process to the real host:**
+  - A raw /dev/dxg submit with no vendor library is not workable. Creating
+    the context (CREATECONTEXTVIRTUAL) and submitting both carry NVIDIA's
+    private-data formats, which only NVIDIA's user-mode driver builds.
+    Anything else would send the kernel driver data it does not expect
+    (option e).
+  - So 3b uses NVIDIA's own CUDA library for WSL, as WSL does:
+    - `--wsl-libs C:\Windows\System32\lxss\lib` gives /usr/lib/wsl/lib;
+    - `--nv-store <the nv_dispi.inf_amd64_* folder of the running driver>`
+      gives /usr/lib/wsl/drivers/<name>, the driver-store path the CUDA
+      library looks for.
+  - The tool appends those files on the host as a second, uncompressed
+    cpio archive to a temporary copy of the initrd, so they never leave
+    the machine, and deletes the copy at the end.
+  - `tools/gpup-hcs/cudaprobe.c` loads libcuda.so.1 with dlopen (public
+    driver API only, no toolkit needed). It creates a context and lets the
+    GPU fill 1 MB with cuMemsetD32. It then reads the buffer back and
+    checks it, and times 1000 more submissions.
+  - A correct read-back means the real host side accepts submissions from
+    this VM's process. That is the test77 question, answered for Hyper-V's
+    own GPU-P from a VM created by our own program.
+- `tools/gpup-hcs/hcs-3.cmd` runs 3.0 (schema), 3.1 (GPU at create), 3a
+  and 3b. It finds the driver-store folder from Win32_VideoController's
+  InstalledDisplayDrivers.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
