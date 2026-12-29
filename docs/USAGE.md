@@ -957,9 +957,26 @@ doorbell; `NOT armed` or `doorbells: off` means there are none. A
 doorbell the hypervisor refuses is a note in the log with its code,
 whatever `VSLOP_LOG` says. `VSLOP_DEBUG=dbcount` also logs whether the
 hypervisor has doorbells, how many are armed, and every 5 seconds each
-queue's counts. NVMe's and AHCI's
-doorbell registers always exit: the hypervisor's doorbell event does not
-carry the value written, and their devices need it.
+queue's counts. AHCI's registers always exit: the hypervisor's doorbell
+event does not carry the value written, and the device needs it. NVMe's
+do too, except with **shadow doorbells**, which Linux's nvme driver turns
+on (Doorbell Buffer Config): it writes each queue's new head and tail
+into guest memory and rings the register only when the controller asks
+(its EventIdx), so with MSI-X the completion queue's head doorbell is
+hardly ever written; and while they are on, the four I/O queues' doorbell
+registers are doorbells as above (8 more slots; on Windows hosts with
+`VSLOP_DEBUG=doorbells`). `stat`'s `nvme:` line counts them: `doorbell
+writes that exited: I/O SQ tail A, I/O CQ head B, admin D; as doorbell
+events E; shadow doorbells on|off`, with the time from a doorbell to the
+interrupt (p50, p99). Windows guests (stornvme) do not use shadow
+doorbells. docs/IO_PATHS.md has every device's path.
+**NAT receive.** Data from the NAT's sockets reaches the guest from the
+thread that watches them: it reads the sockets and fills the card's
+receive ring under the device lock and raises the interrupt, instead of
+interrupting CPU 0 to do it. While the machine is held (paused, a
+debugger, a full disk, a snapshot) or without the APIC, CPU 0 is
+interrupted as before. `stat`'s `net:` line counts both;
+`VSLOP_DEBUG=netkick` always takes the old way (to compare).
 
 **Measuring the boot.** `VSLOP_DEBUG=boot` shows where a boot spends its
 time before the guest OS runs: from each machine start or guest reset

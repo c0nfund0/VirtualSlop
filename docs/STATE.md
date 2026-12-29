@@ -1935,3 +1935,21 @@ boot in 3 of 4 runs on KVM (Linux's virtio_net stalled in the 16 MB
 HTTP download; the sanitizers job in CI too), with it off or on
 bootstrap none; a kick() of CPU 0 after each transmit batch did not
 cure it. Open: why the NAT stalls with transmit on the doorbell thread.
+
+**I/O paths (2026-12-29, perf/io-completion; docs/IO_PATHS.md).** An
+audit of where each device's completions are delivered, after the USB
+webcam fix. NVMe: shadow doorbells (Doorbell Buffer Config, OACS bit 8)
+with EventIdx - the owner's Ubuntu guest made 429k exits at the I/O CQ
+head doorbell (BAR + 100Ch) between two `stat`s; with MSI-X the CQ head
+no longer rings while there is room - and, while they are on, the I/O
+queues' 8 doorbell registers as doorbell slots (KVM; WHP only with
+`VSLOP_DEBUG=doorbells`). KVM, Alpine (`test_nvme_linux.sh` part 6): 273
+completions, 0 SQ tail and 0 CQ head exits, 251 doorbell events. Unit
+`test_nvme.sh` (266 checks, + TSan: a doorbell thread racing register
+writes and BAR moves), fuzz `nvme` op 11. NAT receive: the socket
+watcher makes net_poll()'s pass itself under the lock instead of kicking
+CPU 0 (falls back while held, without the APIC, `VSLOP_DEBUG=netkick`);
+`test_nat_persist.sh` (watcher thread phase, + TSan), `test_net.sh` with
+both cards, `test_net_restrict_linux.sh`, `test_net_ip6_linux.sh`,
+`test_net_dns_linux.sh`. `stat`: `nvme:` and `net:` lines. **Never run
+on WHP.**

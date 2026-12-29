@@ -44,6 +44,29 @@ moves those lines under a new version heading (docs/RELEASING.md).
   other disk is left alone. `vslbench-host -disk-bench FILE` times the
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
+- NVMe shadow doorbells (Doorbell Buffer Config): a Linux guest writes its
+  queue heads and tails into memory and touches the doorbell registers
+  only when the controller asks for it, so finishing a batch of disk
+  requests no longer costs an exit (an Ubuntu guest made about 430,000 of
+  them between two `stat`s). With them on, the I/O queues' doorbells are
+  also KVM ioeventfds or WHP doorbell events (on Windows only with
+  `VSLOP_DEBUG=doorbells`, as for virtio). Windows' own NVMe driver does
+  not use them and is unchanged. Machine snapshots taken with them on
+  need this version; others load in older ones as before.
+- The control port's `stat` has an `nvme:` line (commands, completions,
+  interrupts, doorbell writes that exited and that came as doorbell
+  events, the time from doorbell to interrupt) and a `net:` line (the
+  NAT's passes made on its socket thread and those left to CPU 0).
+  docs/IO_PATHS.md describes how every device hears the guest and
+  answers it.
+
+### Changed
+- Network data arriving through the NAT is handed to the guest by the
+  thread that watches the NAT's sockets, instead of interrupting a guest
+  CPU to do it (the way the webcam fix took for USB devices): one exit
+  less per batch of received data. While the machine is paused or a
+  snapshot is being saved or loaded it waits, as before.
+  `VSLOP_DEBUG=netkick` goes the old way, to compare.
 
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
