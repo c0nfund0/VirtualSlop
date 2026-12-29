@@ -60,9 +60,16 @@ typedef struct {
      * (D3DDDI_SYNCHRONIZATIONOBJECT_TYPE 3, the flags taken) into *host,
      * returns the NTSTATUS; its destruction; everything dropped (the
      * device too). The guest never sees a host handle. */
-    int32_t (*sync_create)(uint32_t type, uint32_t flags, uint32_t *host);
+    int32_t (*sync_create)(uint32_t host_device, uint32_t type, uint32_t flags, uint32_t *host);   /* host_device 0: the shared one */
     void (*sync_destroy)(uint32_t host);
     void (*objects_reset)(void);
+    /* a host device for a guest device (D3DKMT_CREATEDEVICEFLAGS bits 0..2
+     * only), its destruction; D3DKMTQueryStatistics for the backing
+     * adapter: an adapter-level type, the 8 bytes of its input (indices
+     * only), the 0x308-byte result */
+    int32_t (*device_create)(uint32_t flags, uint32_t *host);
+    void (*device_destroy)(uint32_t host);
+    int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
     uint16_t desc[80];
     uint16_t inst[260];
     /* the DXGK consistency set (0: the default): the interface version in

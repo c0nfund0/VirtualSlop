@@ -2623,14 +2623,18 @@ static int32_t whp_gpup_device(void)
     vlog(LOG_NOTE, "gpup: host: D3DKMTCreateDevice for the guest's objects: NTSTATUS 0x%08lX", (unsigned long)st);
     return (int32_t)st;
 }
-static int32_t whp_gpup_sync_create(uint32_t type, uint32_t flags, uint32_t *host)
+static int32_t whp_gpup_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint32_t *host)
 {
-    int32_t st = whp_gpup_device();
-    if (st < 0) return st;
+    if (!host_device) {
+        int32_t sd = whp_gpup_device();
+        if (sd < 0) return sd;
+        host_device = kmt_dev;
+    }
     if (!kmt_csync || type != 3) return (int32_t)0xC00000BBu;
     KmtCreateSync2 c;
+    int32_t st;
     memset(&c, 0, sizeof c);
-    c.hDevice = kmt_dev; c.type = type; c.flags = flags;
+    c.hDevice = host_device; c.type = type; c.flags = flags;
     st = (int32_t)kmt_csync(&c);
     if (st >= 0) *host = c.hSync;
     return st;
@@ -2640,6 +2644,42 @@ static void whp_gpup_sync_destroy(uint32_t host)
     if (!kmt_dsync || !host) return;
     KmtDestroySync d = { host };
     kmt_dsync(&d);
+}
+static int32_t whp_gpup_device_create(uint32_t flags, uint32_t *host)
+{
+    if (!kmt_cdev) return (int32_t)0xC00000BBu;
+    uint8_t probe[4];
+    whp_gpup_qai(13, probe, 4);   /* opens the adapter once */
+    if (!kmt_h) return (int32_t)0xC00000BBu;
+    KmtCreateDevice d;
+    memset(&d, 0, sizeof d);
+    d.hAdapter = kmt_h; d.flags = flags & 7u;
+    KmtStatus st = kmt_cdev(&d);
+    if (st >= 0) *host = d.hDevice;
+    return (int32_t)st;
+}
+static void whp_gpup_device_destroy(uint32_t host)
+{
+    if (!kmt_ddev || !host) return;
+    KmtDestroyDevice d = { host };
+    kmt_ddev(&d);
+}
+/* D3DKMT_QUERYSTATISTICS (x64, 0x328 bytes): +0 type, +4 adapter LUID,
+ * +16 hProcess (NULL: adapter-level types only), +24 the result (0x308),
+ * +0x320 the type's input (indices) */
+typedef KmtStatus (APIENTRY *KmtQueryStatsFn)(void *);
+static KmtQueryStatsFn kmt_qstats;
+static int32_t whp_gpup_stats(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len)
+{
+    static uint8_t q[0x328];
+    if (!kmt_qstats || len > 0x308) return (int32_t)0xC00000BBu;
+    memset(q, 0, sizeof q);
+    memcpy(q, &type, 4);
+    memcpy(q + 4, &kmt_luid.LowPart, 4); memcpy(q + 8, &kmt_luid.HighPart, 4);
+    memcpy(q + 0x320, in, 8);
+    KmtStatus st = kmt_qstats(q);
+    if (st >= 0) memcpy(result, q + 24, len);
+    return (int32_t)st;
 }
 static void whp_gpup_objects_reset(void)
 {
@@ -2667,6 +2707,7 @@ static void whp_gpup_host(void)
     kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
     kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
     kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
+    kmt_qstats = g ? (KmtQueryStatsFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryStatistics") : NULL;
     if (!en || !qa || !cl) {
         vlog(LOG_NOTE, "gpup: host: no D3DKMT in gdi32 (EnumAdapters2 %s, QueryAdapterInfo %s, CloseAdapter %s): "
              "GETINTERNALADAPTERINFO made up", en ? "found" : "missing", qa ? "found" : "missing", cl ? "found" : "missing");
@@ -2813,6 +2854,7 @@ static void whp_gpup_host(void)
         kmt_luid.HighPart = (LONG)best.luid_hi;
         best.qai = whp_gpup_qai;
         best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
+        best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

@@ -950,14 +950,26 @@ static int32_t fake_qai(uint32_t type, void *data, uint32_t size)
 }
 static unsigned fs_live, fs_resets;
 static uint32_t fs_flags;
-static int32_t fake_sync_create(uint32_t type, uint32_t flags, uint32_t *host)
+static uint32_t fs_dev;
+static unsigned fd_live;
+static int32_t fake_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint32_t *host)
 {
     if (type != 3) return (int32_t)0xC000000Du;
-    fs_flags = flags; fs_live++; *host = 0x777;
+    fs_dev = host_device; fs_flags = flags; fs_live++; *host = 0x777;
     return 0;
 }
 static void fake_sync_destroy(uint32_t host) { if (host == 0x777 && fs_live) fs_live--; }
 static void fake_objects_reset(void) { fs_resets++; }
+static uint32_t fd_flags;
+static int32_t fake_device_create(uint32_t flags, uint32_t *host) { fd_flags = flags; fd_live++; *host = 0x888; return 0; }
+static void fake_device_destroy(uint32_t host) { if (host == 0x888 && fd_live) fd_live--; }
+static uint32_t fst_type, fst_in;
+static int32_t fake_stats(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len)
+{
+    fst_type = type; memcpy(&fst_in, in, 4);
+    memset(result, 0x5C, len);
+    return 0;
+}
 /* gpup replug: the three offers rescinded, offered again once the guest
  * released them (with the values set over the control port). */
 static void test_replug(void)
@@ -1112,6 +1124,7 @@ static void test_vgpu(void)
         memset(&h, 0, sizeof h);
         h.valid = 1; h.qai = fake_qai; h.kmt_type = 0x31B;
         h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
+        h.device_create = fake_device_create; h.device_destroy = fake_device_destroy; h.stats = fake_stats;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
@@ -1263,9 +1276,40 @@ static void test_vgpu(void)
             CHECK(gpupv_ctl_set("SYNC", "off", m, sizeof m) && vg_call(b, n, 0x89, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu,
                   "SYNC=off: refused");
             gpupv_ctl_set("SYNC", "", m, sizeof m);
+            /* CREATEDEVICE backed by a host device; a fence on it goes on that device */
+            uint8_t cd2[8] = { 0 };
+            p32(cd2, 0xF);
+            n = dxg_vgpu(b, 0, cd2, 8);
+            CHECK(vg_call(b, n, 0x8B, r, sizeof r, &rl) && rl == 8 && le32(r) != 0 && fd_live == 1 && fd_flags == 7,
+                  "CREATEDEVICE: a host device behind it, the GDI flag not passed to the host");
+            uint32_t dv = le32(r);
+            p32(so, dv); p32(so + 12, 0);
+            n = dxg_vgpu(b, 8, so, sizeof so);
+            CHECK(vg_call(b, n, 0x8C, r, sizeof r, &rl) && rl == 32 && fs_dev == 0x888, "a fence on it: made on its host device");
+            p32(so, 0);
+            /* QUERYSTATISTICS (48): 808 bytes in, 784 out */
+            static uint8_t qs[808];
+            memset(qs, 0, sizeof qs);
+            p32(qs, 11); p32(qs + 4, 0x58EC); p32(qs + 0x320, 3);
+            n = dxg_vgpu(b, 48, qs, sizeof qs);
+            CHECK(vg_call(b, n, 0x8D, r, sizeof r, &rl) && rl == 784 && le32(r) == 0 && r[8] == 0x5C && r[783] == 0x5C && fst_type == 11 && fst_in == 3,
+                  "QUERYSTATISTICS ADAPTER2: the host's, 784 bytes (status, reserved, the result)");
+            p32(qs, 13); fst_type = 99;
+            n = dxg_vgpu(b, 48, qs, sizeof qs);
+            CHECK(vg_call(b, n, 0x8E, r, sizeof r, &rl) && rl == 784 && le32(r) == 0 && r[8] == 0 && fst_type == 99,
+                  "QUERYSTATISTICS per process: zeros, the host not asked");
+            p32(qs, 77);
+            n = dxg_vgpu(b, 48, qs, sizeof qs);
+            CHECK(vg_call(b, n, 0x8F, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "QUERYSTATISTICS type 77: refused");
+            n = dxg_vgpu(b, 48, qs, 400);
+            CHECK(vg_call(b, n, 0x93, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "QUERYSTATISTICS short: refused");
+            uint8_t fa[12];
+            p32(fa, 0x40000000u); p32(fa + 4, 5); p32(fa + 8, 0xFFFFFFFFu);
+            n = dxg_vgpu(b, 43, fa, 12);
+            CHECK(vg_call(b, n, 0x94, r, sizeof r, &rl) && le32(r) == 0, "FLUSHADAPTER: success");
             unsigned rs = fs_resets;
             n = dxg_vgpu(b, 15, NULL, 0);
-            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fs_resets == rs + 1,
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fs_resets == rs + 1,
                   "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */

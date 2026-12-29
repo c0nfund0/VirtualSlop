@@ -1184,6 +1184,35 @@ private data checked by size only), CREATEALLOCATION (4: host
 allocations, GPADL or IoSpace backing), WAITFORSYNCOBJECTFROMCPU,
 QUERYVIDEOMEMORYINFO (forwardable from the host's D3DKMT).
 
+### test61: the adapter stays up; devices, statistics
+
+test61: the fence (a host fence on a host device) kept the adapter up
+after the replug; the guest's processes then sent QUERYADAPTERINFO
+(778), CREATEDEVICE (157, then answered null), QUERYSTATISTICS (106),
+CREATEPROCESS/DESTROYPROCESS. It ended with FLUSHADAPTER (reasons 5,
+then 3: ADAPTER_RENDER::FlushScheduler, refused) and CLOSEADAPTER +
+ADAPTERSTOP: the guest's ordered stop of the adapter (a PnP stop), not
+a failed command - the last refusals before it were CREATEDEVICE (null)
+and QUERYADAPTERINFO 76; the Device Manager problem code may come from
+the boot's start, before the replug.
+
+Now:
+- CREATEDEVICE: a host device behind each guest device (D3DKMTCreate-
+  Device on the backing adapter, flags bits 0..2, never a GDI device;
+  HOSTDEVICE=0: emulated), owned by the guest process (dropped at
+  DESTROYPROCESS, DESTROYDEVICE, CLOSEADAPTER); fences on a device are
+  made on its host device.
+- QUERYSTATISTICS (48): the request is D3DKMT_QUERYSTATISTICS (0x328:
+  +0 type, +4 LUID, +16 process, +24 result, +0x320 the input's
+  indices); the guest's sender wants 784 bytes (+0 NTSTATUS, +4
+  reserved, +8 the 0x308-byte result). Adapter-level types (0, 3, 5, 7,
+  10, 11, 12, 16, 17, 18) from the host's D3DKMTQueryStatistics on the
+  backing adapter's LUID with no process; per-process types zeros;
+  others refused (8 bytes).
+- FLUSHADAPTER (43): +0 adapter, +4 reason, +8 node mask; success.
+- QUERYADAPTERINFO 22 (WDDM_1_3_CAPS) and 76 (CROSSADAPTERRESOURCE_
+  SUPPORT), 4 bytes each, forwarded.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
