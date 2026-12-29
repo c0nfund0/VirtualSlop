@@ -16,7 +16,7 @@ start).
 
 ## Run
 
-    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE] [-heavy N]
+    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE] [-heavy N] [-nocheck]
 
 | Option | Meaning |
 |---|---|
@@ -27,6 +27,7 @@ start).
 | `-list` | list the adapters and exit |
 | `-present MODE` | where the present fallback chain starts: `flip` (default), `sequential`, `discard`, `gdi` |
 | `-heavy N` | also draw N thousand small cubes each frame (N 1-1000, one instanced draw), so the GPU's time dominates the frame instead of the per-frame overhead |
+| `-nocheck` | skip the once-a-second pixel read-back. In an HCS GPU-P guest the read-back sometimes took ~100 ms, which showed as slow frames exactly 1 s apart |
 
 ### Presenting on another adapter's display
 
@@ -66,7 +67,7 @@ exe (one `---- d3dspin run <date>` header per run).
     rendering, vsync on; pixels checked once a second
       1 s     60.0 fps   16.67 ms avg   17.10 ms worst  NVIDIA GeForce RTX 3080
       ...
-    summary: NVIDIA GeForce RTX 3080, flip discard, vsync, heavy 0: 10 s, 600 frames, average 60.0 fps, min 59.8, max 60.1 (per-second), 0 frames over 50 ms
+    summary: NVIDIA GeForce RTX 3080, flip discard, vsync, heavy 0: 10 s, 600 frames, average 60.0 fps, min 59.8, max 60.1 (per-second), 0 frames over 50 ms (0 of them with the pixel check)
 
 (The values above are an illustration of the format, not a measurement.)
 
@@ -90,7 +91,9 @@ exe (one `---- d3dspin run <date>` header per run).
 - Every frame that takes over 50 ms (from the end of one frame to the end
   of the next; the first frame is skipped) gets a line
   `slow frame: 104.2 ms at 18:02:11.250, 1.001 s after the previous one`
-  (at most 500 lines a run). A steady "after the previous one" means a
+  (at most 500 lines a run). When the pixel check ran in that frame the
+  line adds `; the pixel check in it took X ms`, and the summary counts
+  those frames separately. A steady "after the previous one" means a
   periodic stall (a timer, a host-side poll); scattered values mean
   contention.
 

@@ -162,6 +162,7 @@ struct opts {
 	int list;
 	int present; /* 0 auto, else the first mode to try (enum present_mode) */
 	int heavy;   /* thousands of extra instanced cubes per frame */
+	int nocheck; /* no pixel read-back */
 };
 
 /* How frames reach the window, tried in this order. A render-only adapter
@@ -187,7 +188,7 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"usage: d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE]\n"
-		"               [-heavy N]\n"
+		"               [-heavy N] [-nocheck]\n"
 		"  -adapter N  render on DXGI adapter N (default: first hardware adapter)\n"
 		"  -seconds N  stop after N seconds and print a summary (default: until closed)\n"
 		"  -novsync    present without waiting for vertical blank (max fps)\n"
@@ -197,6 +198,7 @@ static void usage(void)
 		"              (default flip; each mode that fails falls to the next)\n"
 		"  -heavy N    also draw N thousand small cubes each frame (1-1000), so the GPU's\n"
 		"              time dominates the frame\n"
+		"  -nocheck    skip the once-a-second pixel read-back (it can stall a GPU-P guest)\n"
 		"frames over 50 ms are logged (\"slow frame\") with the time of day\n"
 		"exit codes: 0 ok, 1 usage, 2 API call failed, 3 no adapter, 4 call hung,\n"
 		"            5 GPU did not finish, 6 wrong pixels, 7 device removed\n");
@@ -222,6 +224,8 @@ static void parse_args(int argc, char **argv, struct opts *o)
 			o->headless = 1;
 		} else if (!strcmp(a, "-list")) {
 			o->list = 1;
+		} else if (!strcmp(a, "-nocheck")) {
+			o->nocheck = 1;
 		} else if (!strcmp(a, "-heavy") && i + 1 < argc) {
 			if (parse_int(argv[++i], 1, 1000, &o->heavy) < 0)
 				goto bad;
@@ -936,8 +940,10 @@ static void pump_messages(void)
 #define SLOW_LOG_MAX 500
 
 struct stats {
-	UINT64 frames, sec_frames, slow;
+	UINT64 frames, sec_frames, slow, slow_after_check;
 	double sec_start, sec_worst, last, last_slow;
+	double check_s;  /* how long the last pixel check took */
+	int check_prev;  /* the pixel check ran right after the previous frame */
 	double fps_min, fps_max;
 	int seconds;
 };
@@ -967,23 +973,30 @@ static int stats_frame(struct stats *s, HWND hwnd, const char *name, double t)
 	 * time of day and the time since the previous one, so a regular
 	 * period shows in the log */
 	if (ft > SLOW_FRAME_S && s->frames > 1) {
+		char chk[64] = "";
+
 		s->slow++;
+		if (s->check_prev) {
+			s->slow_after_check++;
+			snprintf(chk, sizeof chk, "; the pixel check in it took %.1f ms", s->check_s * 1000.0);
+		}
 		if (s->slow <= SLOW_LOG_MAX) {
 			SYSTEMTIME st;
 
 			GetLocalTime(&st);
 			if (s->last_slow > 0)
-				logf_("slow frame: %.1f ms at %02u:%02u:%02u.%03u, %.3f s after the previous one\n",
+				logf_("slow frame: %.1f ms at %02u:%02u:%02u.%03u, %.3f s after the previous one%s\n",
 				      ft * 1000.0, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-				      t - s->last_slow);
+				      t - s->last_slow, chk);
 			else
-				logf_("slow frame: %.1f ms at %02u:%02u:%02u.%03u (first)\n", ft * 1000.0,
-				      st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+				logf_("slow frame: %.1f ms at %02u:%02u:%02u.%03u (first)%s\n", ft * 1000.0,
+				      st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, chk);
 			if (s->slow == SLOW_LOG_MAX)
 				logf_("slow frame: %d logged, counting the rest silently\n", SLOW_LOG_MAX);
 		}
 		s->last_slow = t;
 	}
+	s->check_prev = 0;
 	if (ft > s->sec_worst)
 		s->sec_worst = ft;
 	span = t - s->sec_start;
@@ -1042,8 +1055,13 @@ static void run(struct gfx *g, HWND hwnd, const struct opts *o, const char *name
 				gpu_wait_query(g, q);
 			ID3D11DeviceContext_End(g->ctx, (ID3D11Asynchronous *)q);
 		}
-		if (stats_frame(&s, hwnd, name, now_s()))
+		if (stats_frame(&s, hwnd, name, now_s()) && !o->nocheck) {
+			double c0 = now_s();
+
 			check_pixels(g, frame);
+			s.check_s = now_s() - c0;
+			s.check_prev = 1;
+		}
 		if (hwnd && g->mode == PM_GDI) {
 			present_gdi(g);
 		} else if (hwnd) {
@@ -1074,11 +1092,12 @@ static void run(struct gfx *g, HWND hwnd, const struct opts *o, const char *name
 			break;
 	}
 	t0 = now_s() - t0;
-	logf_("summary: %s, %s, %s, heavy %d: %d s, %llu frames, average %.1f fps, min %.1f, max %.1f "
-	      "(per-second), %llu frames over %.0f ms\n",
+	logf_("summary: %s, %s, %s, heavy %d%s: %d s, %llu frames, average %.1f fps, min %.1f, max %.1f "
+	      "(per-second), %llu frames over %.0f ms (%llu of them with the pixel check)\n",
 	      name, hwnd ? pm_name[g->mode] : "headless", o->vsync ? "vsync" : "no vsync", o->heavy,
-	      s.seconds, (unsigned long long)s.frames, t0 > 0 ? (double)s.frames / t0 : 0.0, s.fps_min,
-	      s.fps_max, (unsigned long long)s.slow, SLOW_FRAME_S * 1000.0);
+	      o->nocheck ? ", no check" : "", s.seconds, (unsigned long long)s.frames,
+	      t0 > 0 ? (double)s.frames / t0 : 0.0, s.fps_min, s.fps_max, (unsigned long long)s.slow,
+	      SLOW_FRAME_S * 1000.0, (unsigned long long)s.slow_after_check);
 }
 
 int main(int argc, char **argv)
