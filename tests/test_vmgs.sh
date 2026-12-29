@@ -44,7 +44,7 @@ msg="$msg; Python parses the v1 JSON"
 
 MINGW=${MINGW:-x86_64-w64-mingw32-gcc}
 if command -v $MINGW >/dev/null && command -v wine >/dev/null; then
-    $MINGW -municode -O2 -Wall -o $B/vmgs-mok.exe tools/gpup-hcs/vmgs_mok.c -lcrypt32 -ladvapi32 -lole32
+    $MINGW -municode -O2 -Wall -o $B/vmgs-mok.exe tools/gpup-hcs/vmgs_mok.c -lcrypt32 -lncrypt -lbcrypt -ladvapi32 -lole32
     for v in v1 v3; do
         out=$(cd $B/out && WINEDEBUG=-all wine ../vmgs-mok.exe dump $v-after.vmgs 2>&1)
         n=$(printf '%s\n' "$out" | grep -c "owner 605dab50-e046-4300-abb6-3dd810dd8b23:" || true)
