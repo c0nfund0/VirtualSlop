@@ -958,6 +958,48 @@ length overruns its buffer. Refusals are 8 bytes now
 channels offered that long after start and after every guest reboot, or
 only on gpup replug). QUERYREGISTRY answers are logged in full hex.
 
+## test56: the refusals were it; DXGK_DRIVERCAPS
+
+With 8-byte refusals, four replugs in a row ran without a crash (test55
+with 64-byte ones: two of three crashed): 8 bytes stays the default.
+Each round: 55/53/63 refused, LOGEVENT stage 9 status 0,
+DDIQUERYADAPTERINFO type 1 (DXGKQAITYPE_DRIVERCAPS, 592 bytes) answered
+with zeros, then the guest closed the adapter.
+
+vslop now answers type 1 with a DXGK_DRIVERCAPS (VSLOP_GPUP_DDIQAI_1:
+3 built, the default; 1 zeros; 0 refused). The public layout (the
+d3dkmddi page) is 160 bytes; the guest's 592 leave room for later
+fields, which stay zero. Offsets for DDIPATCH (type 1):
+
+| offset | field | built value |
+| --- | --- | --- |
+| 0x00 | HighestAcceptableAddress (8) | 0x0000FFFFFFFFFFFF |
+| 0x08 | MaxAllocationListSlotId | 0 |
+| 0x10 | ApertureSegmentCommitLimit (8) | 0 |
+| 0x18, 0x1C | MaxPointerWidth, MaxPointerHeight | 0 |
+| 0x20 | PointerCaps | 0 |
+| 0x24, 0x28, 0x2C | InterruptMessageNumber, NumberOfSwizzlingRanges, MaxOverlays | 0 |
+| 0x30 | GammaRampCaps / ColorTransformCaps | 0 |
+| 0x34 | PresentationCaps | 0 |
+| 0x38 | MaxQueuedFlipOnVSync | 0 |
+| 0x3C | FlipCaps | 0 |
+| 0x40 | SchedulingCaps: bit 0 MultiEngineAware, 1 VSyncPowerSaveAware, 2 PreemptionAware, 3 NoDmaPatching, 4 CancelCommandAware, 5 No64BitAtomics, 6 LowIrqlPreemptCommand, 7-10 HwQueuePacketCap, 11 NativeGpuFence | 0x1D |
+| 0x44 | MemoryManagementCaps: bit 5 VirtualAddressingSupported, 6 GpuMmuSupported, 7 IoMmuSupported, 10 ParavirtualizationSupported, 11 IoMmuSecureModeSupported | 0x460 |
+| 0x48 | PagingNode | 0 |
+| 0x4C | GpuEngineTopology.NbAsymetricProcessingNodes | the host's node count (D3DKMT NODEMETADATA) |
+| 0x50 | WDDMVersion (0 from Windows 7 on) | 0 |
+| 0x54, 0x58 | reserved (virtual address, DMA buffer caps) | 0 |
+| 0x5C, 0x60 | PreemptionCaps: graphics, compute granularity (100 DMA buffer boundary ... 500 shader) | 100, 100 |
+| 0x64..0x6B | SupportNonVGA, SmoothRotation, PerEngineTDR, DirectFlip, MultiPlaneOverlay, RuntimePowerManagement, SurpriseRemovalInHibernation, HybridDiscrete (bytes) | PerEngineTDR 1 |
+| 0x6C | MaxOverlayPlanes | 0 |
+| 0x70 | HybridIntegrated (byte) | 0 |
+| 0x78, 0x80 | InternalGpuVirtualAddressRangeStart, End (8 each) | 0 |
+| 0x88..0x8B | SupportSurpriseRemoval, MPO immediate flip, cursor scaled with plane 0, hybrid ACPI chaining (bytes) | 0 |
+| 0x8C | MaxQueuedMultiPlaneOverlayFlipVSync | 0 |
+| 0x90 | MiscCaps: bit 0 ContextlessPresent, 1 Detachable, 2 VirtualGpuOnly, 3 ComputeOnly, 6 DisplayableSupport | 0 |
+| 0x94 | MaxHwQueuedFlips | 0 |
+| 0x98 | HwQueuedFlipCaps | 0 |
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

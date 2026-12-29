@@ -95,6 +95,7 @@ static uint32_t gpv_logged;
  * is the suspect for test55's PAGE_FAULT_IN_NONPAGED_AREA after three
  * refusals in a row. */
 static uint32_t gpv_refuse_len = 8;
+static unsigned gpv_nodes;      /* the host adapter's engine nodes, counted once per host */
 static int gpv_qai48 = 1;      /* VSLOP_GPUP_QAI48=off: QUERYREGISTRY refused, as before test54 */
 static uint32_t gpv_delay_s;   /* VSLOP_GPUP_DELAY_OFFER: seconds (or 'replug': only then) */
 static int gpv_delay_replug;
@@ -702,6 +703,7 @@ void gpupv_env(GpupHost *h, int fake)
 void gpupv_set_host(const GpupHost *h)
 {
     if (h) gpv_host = *h; else memset(&gpv_host, 0, sizeof gpv_host);
+    gpv_nodes = 0;
     uint8_t g[16];
     vgpu_inst(g);
     vmbus_set_instance(gpv_vgpu_ch, g);
@@ -888,20 +890,60 @@ int gpupv_ctl_replug(char *msg, size_t n)
  * guest stops on a refusal; the layout is not known), others refused.
  * VSLOP_GPUP_DDIPATCH_<n> = TYPE:OFFSET:HEX (bytes in hex) patches the
  * answer of that type. */
+/* DXGK_DRIVERCAPS (the public d3dkmddi.h layout: 160 bytes; the guest
+ * asks 592, the rest stays zero) for a GPU-PV render adapter, from the
+ * documented fields; the offsets (docs/GPUP_PLAN.md has the table): */
+#define DC_HIGHEST_ADDR   0u     /* PHYSICAL_ADDRESS */
+#define DC_SCHED          64u    /* DXGK_VIDSCHCAPS */
+#define DC_VIDMM          68u    /* DXGK_VIDMMCAPS: bits, then PagingNode */
+#define DC_NODES          76u    /* DXGK_GPUENGINETOPOLOGY.NbAsymetricProcessingNodes */
+#define DC_PREEMPT        92u    /* D3DKMDT_PREEMPTION_CAPS: graphics, compute granularity */
+#define DC_PER_ENGINE_TDR 102u   /* BOOLEAN SupportPerEngineTDR */
+#define DC_LEN            160u
+#define KMTQAI_NODEMETADATA 25u  /* D3DKMT_NODEMETADATA: node ordinal (and adapter index), 80 bytes */
+static unsigned host_nodes(void)
+{
+    if (gpv_nodes || !gpv_host.qai) return gpv_nodes ? gpv_nodes : 1;
+    uint8_t nm[80];
+    unsigned n = 0;
+    while (n < 64) {
+        memset(nm, 0, sizeof nm);
+        put32(nm, n);   /* ordinal n on physical adapter 0 */
+        if (gpv_host.qai(KMTQAI_NODEMETADATA, nm, sizeof nm) < 0) break;
+        n++;
+    }
+    vlog(LOG_NOTE, "gpup: host adapter: %u engine node(s) (D3DKMT NODEMETADATA)", n);
+    gpv_nodes = n ? n : 1;
+    return gpv_nodes;
+}
+static unsigned drivercaps(uint8_t *d, uint32_t size)
+{
+    if (size < DC_LEN) return 0;
+    unsigned nodes = host_nodes();
+    put32(d + DC_HIGHEST_ADDR, 0xFFFFFFFFu); put32(d + DC_HIGHEST_ADDR + 4, 0x0000FFFFu);   /* 48-bit DMA */
+    put32(d + DC_SCHED, 0x1Du);          /* MultiEngineAware, PreemptionAware, NoDmaPatching, CancelCommandAware */
+    put32(d + DC_VIDMM, 0x460u);         /* VirtualAddressingSupported, GpuMmuSupported, ParavirtualizationSupported */
+    put32(d + DC_NODES, nodes);
+    put32(d + DC_PREEMPT, 100u); put32(d + DC_PREEMPT + 4, 100u);   /* DMA buffer boundary, both */
+    d[DC_PER_ENGINE_TDR] = 1;
+    return nodes;
+}
 static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn)
 {
     char k[40];
     snprintf(k, sizeof k, "VSLOP_GPUP_DDIQAI_%u", (unsigned)type);
     const char *v = gpv_getenv(k);
-    int mode = v ? atoi(v) : type == 1 ? 1 : 0;
+    int mode = v ? atoi(v) : type == 1 ? 3 : 0;
     if (mode == 2 && type == 0) {
         if (!gpv_host.qai) { snprintf(why, whyn, "no host D3DKMT"); return ST_NOT_SUPPORTED; }
         if (size > 4096) { snprintf(why, whyn, "UMDRIVERPRIVATE over 4096 bytes refused"); return ST_NOT_SUPPORTED; }
         snprintf(why, whyn, "the host's UMDRIVERPRIVATE");
         return (uint32_t)gpv_host.qai(0, d, size);
     }
-    if (mode != 1) { snprintf(why, whyn, "refused (DDIQAI_%u=%d)", (unsigned)type, mode); return ST_NOT_SUPPORTED; }
+    if (mode != 1 && !(mode == 3 && type == 1)) { snprintf(why, whyn, "refused (DDIQAI_%u=%d)", (unsigned)type, mode); return ST_NOT_SUPPORTED; }
     memset(d, 0, size);
+    unsigned nodes = 0;
+    if (mode == 3) nodes = drivercaps(d, size);
     unsigned np = 0;
     for (int i = 0; i < 100; i++) {
         snprintf(k, sizeof k, "VSLOP_GPUP_DDIPATCH_%d", i);
@@ -917,6 +959,7 @@ static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, siz
         }
         np++;
     }
-    snprintf(why, whyn, "zeros%s, %u patch(es)", v ? "" : " by default", np);
+    if (mode == 3) snprintf(why, whyn, "DXGK_DRIVERCAPS built, %u node(s), %u patch(es)", nodes, np);
+    else snprintf(why, whyn, "zeros, %u patch(es)", np);
     return ST_SUCCESS;
 }

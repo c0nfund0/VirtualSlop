@@ -1127,8 +1127,13 @@ static void test_vgpu(void)
             memset(dq, 0, sizeof dq);
             p32(dq, 1); p32(dq + 8, 592);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
-            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 600 && le32(r) == 0 && r[4] == 0 && r[4 + 591] == 0,
-                  "DDIQUERYADAPTERINFO type 1: success with 592 zero bytes by default");
+            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 600 && le32(r) == 0 && le32(r + 4) == 0xFFFFFFFFu && le32(r + 8) == 0xFFFFu &&
+                  le32(r + 4 + 64) == 0x1D && le32(r + 4 + 68) == 0x460 && le32(r + 4 + 76) == 64 && le32(r + 4 + 92) == 100 &&
+                  le32(r + 4 + 96) == 100 && r[4 + 102] == 1 && r[4 + 160] == 0 && r[4 + 591] == 0,
+                  "DDIQUERYADAPTERINFO type 1: DXGK_DRIVERCAPS built by default (GPU VA, GpuMmu, PV; nodes from the host's NODEMETADATA)");
+            CHECK(gpupv_ctl_set("DDIQAI_1", "1", m, sizeof m) && vg_call(b, n, 0x5F, r, sizeof r, &rl) && le32(r) == 0 && le32(r + 4 + 68) == 0,
+                  "DDIQAI_1=1: zeros");
+            gpupv_ctl_set("DDIQAI_1", "", m, sizeof m);
             CHECK(gpupv_ctl_set("DDIPATCH_0", "1:10:A1B2", m, sizeof m) && gpupv_ctl_set("DDIPATCH_1", "1:24E:FFFFFF", m, sizeof m) &&
                   gpupv_ctl_set("DDIPATCH_2", "2:0:11", m, sizeof m), "gpup set DDIPATCH_n");
             CHECK(vg_call(b, n, 0x61, r, sizeof r, &rl) && le32(r) == 0 && r[4 + 0x10] == 0xA1 && r[4 + 0x11] == 0xB2 && r[4 + 0x12] == 0 &&
