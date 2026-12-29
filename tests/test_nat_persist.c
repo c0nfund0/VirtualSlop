@@ -10,8 +10,16 @@
  * No hypervisor, no card: a stub platform with one fake host socket that
  * always has data, and the NAT's frames to the guest caught by NU_TO_GUEST.
  * The "guest" here is a few lines of TCP.  tests/test_nat_persist.sh.
+ *
+ * Last, the platform's watching thread making the NAT's passes itself
+ * (vslop_kvm.c / vslop.c net_pass_here(), docs/IO_PATHS.md): a second
+ * thread runs net_poll() under the device lock while the "vCPU" feeds
+ * the guest's frames under it, and skips while the machine is "held";
+ * test_nat_persist.sh also runs it under TSan.
  */
 #define _GNU_SOURCE
+#include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,8 +36,10 @@ static int tp_out(const uint8_t *f, uint32_t n);
 #define host_thread host_thread_real
 #include "host/host_posix.c"      /* built here, without its host_thread() */
 #undef host_thread
-void plat_lock(void) { }
-void plat_unlock(void) { }
+/* a real, recursive device lock: the watcher thread's phase needs one */
+static pthread_mutex_t tp_mtx;
+void plat_lock(void) { pthread_mutex_lock(&tp_mtx); }
+void plat_unlock(void) { pthread_mutex_unlock(&tp_mtx); }
 const int snap_plat_here = SNAP_PLAT_NONE;
 int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }   /* sends on the "vCPU" */
 
@@ -257,8 +267,61 @@ static void tp_passes(void)
     CHECK(nus.polls == p + NU_POLL_BURST + 1 && !ATOM_LOAD(&net_news_), "news held: no pass when its token came");
 }
 
+/* ---- the watching thread's passes (net_pass_here()) */
+static volatile int w_stop;
+static int w_running = 1;           /* lock held: ctl_machine_running()'s stand-in */
+static uint64_t w_passes, w_held_skips;   /* lock held */
+static void *tp_watcher(void *arg)
+{
+    (void)arg;
+    while (!__atomic_load_n(&w_stop, __ATOMIC_SEQ_CST)) {
+        if (net_watch_news(tp_now)) { sched_yield(); continue; }   /* (the clock stands still in this phase) */
+        LOCK();
+        if (w_running) { net_poll(); w_passes++; }
+        else w_held_skips++;
+        UNLOCK();
+        sched_yield();
+    }
+    return NULL;
+}
+static void tp_watcher_phase(void)
+{
+    pthread_t th;
+    __atomic_store_n(&w_stop, 0, __ATOMIC_SEQ_CST);
+    LOCK();
+    uint64_t b0 = g_bytes;
+    UNLOCK();
+    if (pthread_create(&th, NULL, tp_watcher, NULL)) { CHECK(0, "watcher thread"); return; }
+    for (int i = 0; i < 3000; i++) {
+        LOCK();
+        g_wnd = 65535;              /* the application reads */
+        seg(TH_ACK, g_wnd, 0);      /* the guest's ACK, on the "vCPU" */
+        if (i == 1500) w_running = 0;   /* paused: the watcher leaves it to CPU 0 */
+        uint64_t p = nus.polls;
+        UNLOCK();
+        if (i >= 1500 && i < 1600) {
+            sched_yield();
+            LOCK();
+            CHECK(nus.polls == p, "a pass made while the machine was held");
+            UNLOCK();
+        }
+        if (i == 1600) { LOCK(); w_running = 1; UNLOCK(); }
+        sched_yield();
+    }
+    __atomic_store_n(&w_stop, 1, __ATOMIC_SEQ_CST);
+    pthread_join(th, NULL);
+    CHECK(w_passes > 0 && w_held_skips > 0, "watcher: %llu passes, %llu skipped while held",
+          (unsigned long long)w_passes, (unsigned long long)w_held_skips);
+    CHECK(g_bytes > b0 && !g_bad, "the download went on through the watcher's passes (%llu bytes, %d wrong)",
+          (unsigned long long)(g_bytes - b0), g_bad);
+}
+
 int main(void)
 {
+    pthread_mutexattr_t ma;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&tp_mtx, &ma);
     g_net = 1; g_net_virtio = 0;   /* these drive the e1000e (virtio-net is the default since 2026-12-18) */
     net_backend_reset();
     CHECK(nu.ready, "NAT not ready");
@@ -354,6 +417,8 @@ int main(void)
     net_watch_lost();
     CHECK(net_active(), "a socket not watched: polled every millisecond again");
     CHECK(!g_bad, "%d wrong bytes", g_bad);
+    net_watch_set(tp_wake);
+    tp_watcher_phase();
 
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }
     printf("ok: zero window probed (%d probes), download resumed, %llu bytes in order\n",
