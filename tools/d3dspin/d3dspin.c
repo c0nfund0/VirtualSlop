@@ -157,7 +157,16 @@ struct opts {
 	int vsync;
 	int headless;
 	int list;
+	int present; /* 0 auto, else the first mode to try (enum present_mode) */
 };
+
+/* How frames reach the window, tried in this order. A render-only adapter
+ * whose window lives on another adapter's display (a GPU-P vGPU next to
+ * Hyper-V's synthetic video) may refuse the flip models; the last resort
+ * renders offscreen, reads the frame back and draws it with GDI. */
+enum present_mode { PM_FLIP_DISCARD = 1, PM_FLIP_SEQUENTIAL, PM_DISCARD, PM_GDI };
+static const char *const pm_name[] = { "", "flip discard", "flip sequential",
+				       "discard (blt model)", "GDI (offscreen render + readback)" };
 
 static int parse_int(const char *s, int lo, int hi, int *out)
 {
@@ -173,12 +182,14 @@ static int parse_int(const char *s, int lo, int hi, int *out)
 static void usage(void)
 {
 	fprintf(stderr,
-		"usage: d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list]\n"
+		"usage: d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE]\n"
 		"  -adapter N  render on DXGI adapter N (default: first hardware adapter)\n"
 		"  -seconds N  stop after N seconds and print a summary (default: until closed)\n"
 		"  -novsync    present without waiting for vertical blank (max fps)\n"
 		"  -headless   render offscreen, no window\n"
 		"  -list       list the adapters and exit\n"
+		"  -present M  start the present fallback chain at M: flip, sequential, discard, gdi\n"
+		"              (default flip; each mode that fails falls to the next)\n"
 		"exit codes: 0 ok, 1 usage, 2 API call failed, 3 no adapter, 4 call hung,\n"
 		"            5 GPU did not finish, 6 wrong pixels, 7 device removed\n");
 }
@@ -203,6 +214,19 @@ static void parse_args(int argc, char **argv, struct opts *o)
 			o->headless = 1;
 		} else if (!strcmp(a, "-list")) {
 			o->list = 1;
+		} else if (!strcmp(a, "-present") && i + 1 < argc) {
+			const char *m = argv[++i];
+
+			if (!strcmp(m, "flip"))
+				o->present = PM_FLIP_DISCARD;
+			else if (!strcmp(m, "sequential"))
+				o->present = PM_FLIP_SEQUENTIAL;
+			else if (!strcmp(m, "discard"))
+				o->present = PM_DISCARD;
+			else if (!strcmp(m, "gdi"))
+				o->present = PM_GDI;
+			else
+				goto bad;
 		} else {
 			goto bad;
 		}
@@ -386,6 +410,10 @@ struct gfx {
 	UINT w, h;
 	UINT sc_flags;
 	int tearing;
+	int mode;                 /* enum present_mode; 0 headless */
+	ID3D11Texture2D *frame;   /* PM_GDI: full-size staging copy of target */
+	HWND hwnd;
+	IDXGIAdapter1 *ad;
 };
 
 static void compile_shaders(struct gfx *g)
@@ -557,16 +585,40 @@ static void create_offscreen(struct gfx *g)
 	bind_target(g);
 }
 
-static void create_swapchain(struct gfx *g, IDXGIFactory1 *fac1, HWND hwnd)
+static void __attribute__((noreturn)) device_lost(struct gfx *g, const char *what, HRESULT hr);
+
+static void create_frame_copy(struct gfx *g)
+{
+	D3D11_TEXTURE2D_DESC td = { 0 };
+	HRESULT hr;
+
+	td.Width = g->w;
+	td.Height = g->h;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_STAGING;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	hr = ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->frame);
+	if (FAILED(hr))
+		fail_hr("ID3D11Device::CreateTexture2D (GDI frame copy)", hr, EXIT_SETUP);
+}
+
+/* The swap chain is made by the factory that owns the render adapter (its
+ * parent), not by a separate one: on a system with several adapters that
+ * is the factory DXGI expects. Modes are tried from `first` on. */
+static void create_swapchain(struct gfx *g, IDXGIAdapter1 *ad, HWND hwnd, int first)
 {
 	IDXGIFactory2 *fac2;
 	IDXGIFactory5 *fac5;
-	DXGI_SWAP_CHAIN_DESC1 sd = { 0 };
-	HRESULT hr = IDXGIFactory1_QueryInterface(fac1, &IID_IDXGIFactory2, (void **)&fac2);
+	HRESULT hr = IDXGIAdapter1_GetParent(ad, &IID_IDXGIFactory2, (void **)&fac2);
 
+	g->hwnd = hwnd;
+	g->ad = ad;
 	if (FAILED(hr))
-		fail_hr("QueryInterface(IDXGIFactory2) (needs Windows 8 or later)", hr, EXIT_SETUP);
-	if (SUCCEEDED(IDXGIFactory1_QueryInterface(fac1, &IID_IDXGIFactory5, (void **)&fac5))) {
+		fail_hr("IDXGIAdapter::GetParent(IDXGIFactory2) (needs Windows 8 or later)", hr, EXIT_SETUP);
+	if (SUCCEEDED(IDXGIFactory2_QueryInterface(fac2, &IID_IDXGIFactory5, (void **)&fac5))) {
 		BOOL allow = FALSE;
 
 		if (SUCCEEDED(IDXGIFactory5_CheckFeatureSupport(fac5, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
@@ -574,26 +626,86 @@ static void create_swapchain(struct gfx *g, IDXGIFactory1 *fac1, HWND hwnd)
 			g->tearing = 1;
 		IDXGIFactory5_Release(fac5);
 	}
-	sd.Width = g->w;
-	sd.Height = g->h;
-	sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-	sd.SampleDesc.Count = 1;
-	sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	sd.BufferCount = 2;
-	sd.Scaling = DXGI_SCALING_STRETCH;
-	sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-	sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-	g->sc_flags = g->tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
-	sd.Flags = g->sc_flags;
-	wd_arm("IDXGIFactory2::CreateSwapChainForHwnd", CREATE_TIMEOUT_MS);
-	hr = IDXGIFactory2_CreateSwapChainForHwnd(fac2, (IUnknown *)g->dev, hwnd, &sd, NULL, NULL, &g->sc);
-	wd_disarm();
+	for (int m = first ? first : PM_FLIP_DISCARD; m <= PM_GDI; m++) {
+		DXGI_SWAP_CHAIN_DESC1 sd = { 0 };
+
+		if (m == PM_GDI) {
+			g->mode = PM_GDI;
+			g->tearing = 0;
+			g->sc_flags = 0;
+			create_offscreen(g);
+			create_frame_copy(g);
+			logf_("present: %s\n", pm_name[m]);
+			IDXGIFactory2_Release(fac2);
+			return;
+		}
+		sd.Width = g->w;
+		sd.Height = g->h;
+		sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		sd.SampleDesc.Count = 1;
+		sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		sd.BufferCount = m == PM_DISCARD ? 1 : 2;
+		sd.Scaling = DXGI_SCALING_STRETCH;
+		sd.SwapEffect = m == PM_FLIP_DISCARD ? DXGI_SWAP_EFFECT_FLIP_DISCARD
+			      : m == PM_FLIP_SEQUENTIAL ? DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+			      : DXGI_SWAP_EFFECT_DISCARD;
+		sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+		g->sc_flags = (m == PM_FLIP_DISCARD && g->tearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+		sd.Flags = g->sc_flags;
+		wd_arm("IDXGIFactory2::CreateSwapChainForHwnd", CREATE_TIMEOUT_MS);
+		hr = IDXGIFactory2_CreateSwapChainForHwnd(fac2, (IUnknown *)g->dev, hwnd, &sd, NULL, NULL, &g->sc);
+		wd_disarm();
+		if (FAILED(hr)) {
+			logf_("present: %s refused (CreateSwapChainForHwnd HRESULT 0x%08lx), trying the next\n",
+			      pm_name[m], (unsigned long)hr);
+			continue;
+		}
+		g->mode = m;
+		if (m != PM_FLIP_DISCARD)
+			g->tearing = 0;
+		IDXGIFactory2_MakeWindowAssociation(fac2, hwnd, DXGI_MWA_NO_ALT_ENTER);
+		IDXGIFactory2_Release(fac2);
+		logf_("present: %s, %u buffer(s), tearing %s\n", pm_name[m], sd.BufferCount,
+		      g->tearing ? "supported" : "not used");
+		get_backbuffer(g);
+		return;
+	}
+}
+
+/* PM_GDI: copy the finished frame to the CPU and draw it into the window. */
+static void present_gdi(struct gfx *g)
+{
+	D3D11_MAPPED_SUBRESOURCE ms;
+	ULONGLONG start = GetTickCount64();
+	HRESULT hr;
+
+	ID3D11DeviceContext_CopyResource(g->ctx, (ID3D11Resource *)g->frame, (ID3D11Resource *)g->target);
+	for (;;) {
+		wd_arm("ID3D11DeviceContext::Map (GDI frame)", CALL_TIMEOUT_MS);
+		hr = ID3D11DeviceContext_Map(g->ctx, (ID3D11Resource *)g->frame, 0, D3D11_MAP_READ,
+					     D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
+		wd_disarm();
+		if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
+			break;
+		if (GetTickCount64() - start > GPU_TIMEOUT_MS)
+			fail(EXIT_GPUWAIT, "the GPU did not finish a frame within %u ms", GPU_TIMEOUT_MS);
+		Sleep(0);
+	}
 	if (FAILED(hr))
-		fail_hr("IDXGIFactory2::CreateSwapChainForHwnd (flip discard, needs Windows 10)", hr, EXIT_SETUP);
-	IDXGIFactory2_MakeWindowAssociation(fac2, hwnd, DXGI_MWA_NO_ALT_ENTER);
-	IDXGIFactory2_Release(fac2);
-	logf_("swap chain: flip discard, 2 buffers, tearing %s\n", g->tearing ? "supported" : "not supported");
-	get_backbuffer(g);
+		device_lost(g, "ID3D11DeviceContext::Map (GDI frame)", hr);
+	BITMAPINFO bi = { 0 };
+	bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+	bi.bmiHeader.biWidth = (LONG)(ms.RowPitch / 4); /* the row pitch, in pixels */
+	bi.bmiHeader.biHeight = -(LONG)g->h;            /* top-down */
+	bi.bmiHeader.biPlanes = 1;
+	bi.bmiHeader.biBitCount = 32;
+	bi.bmiHeader.biCompression = BI_RGB;
+	HDC dc = GetDC(g->hwnd);
+	if (dc) {
+		SetDIBitsToDevice(dc, 0, 0, g->w, g->h, 0, 0, 0, g->h, ms.pData, &bi, DIB_RGB_COLORS);
+		ReleaseDC(g->hwnd, dc);
+	}
+	ID3D11DeviceContext_Unmap(g->ctx, (ID3D11Resource *)g->frame, 0);
 }
 
 static void resize(struct gfx *g, UINT w, UINT h)
@@ -605,6 +717,12 @@ static void resize(struct gfx *g, UINT w, UINT h)
 	ID3D11Texture2D_Release(g->target);
 	g->w = w;
 	g->h = h;
+	if (g->mode == PM_GDI) {
+		ID3D11Texture2D_Release(g->frame);
+		create_offscreen(g);
+		create_frame_copy(g);
+		return;
+	}
 	wd_arm("IDXGISwapChain::ResizeBuffers", CALL_TIMEOUT_MS);
 	hr = IDXGISwapChain1_ResizeBuffers(g->sc, 0, w, h, DXGI_FORMAT_UNKNOWN, g->sc_flags);
 	wd_disarm();
@@ -826,7 +944,6 @@ static void run(struct gfx *g, HWND hwnd, const struct opts *o, const char *name
 	struct stats s = { 0 };
 	double t0 = now_s();
 	UINT64 frame = 0;
-	UINT present_flags = (!o->vsync && g->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
 
 	s.sec_start = s.last = t0;
 	while (!g_quit) {
@@ -860,16 +977,30 @@ static void run(struct gfx *g, HWND hwnd, const struct opts *o, const char *name
 		}
 		if (stats_frame(&s, hwnd, name, now_s()))
 			check_pixels(g, frame);
-		if (hwnd) {
+		if (hwnd && g->mode == PM_GDI) {
+			present_gdi(g);
+		} else if (hwnd) {
 			HRESULT hr;
 
 			wd_arm("IDXGISwapChain::Present", CALL_TIMEOUT_MS);
-			hr = IDXGISwapChain1_Present(g->sc, o->vsync ? 1 : 0, present_flags);
+			hr = IDXGISwapChain1_Present(g->sc, o->vsync ? 1 : 0,
+						     (!o->vsync && g->tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0);
 			wd_disarm();
 			if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
 				device_lost(g, "IDXGISwapChain::Present", hr);
-			if (FAILED(hr))
-				fail_hr("IDXGISwapChain::Present", hr, EXIT_SETUP);
+			if (FAILED(hr)) {
+				/* the swap chain was made but cannot present (a
+				 * cross-adapter case): the next mode */
+				logf_("present: %s: Present failed (HRESULT 0x%08lx), trying the next mode\n",
+				      pm_name[g->mode], (unsigned long)hr);
+				ID3D11DeviceContext_OMSetRenderTargets(g->ctx, 0, NULL, NULL);
+				ID3D11RenderTargetView_Release(g->rtv);
+				ID3D11Texture2D_Release(g->target);
+				IDXGISwapChain1_Release(g->sc);
+				g->sc = NULL;
+				ID3D11DeviceContext_Flush(g->ctx);
+				create_swapchain(g, g->ad, hwnd, g->mode + 1);
+			}
 		}
 		frame++;
 		if (o->seconds && s.seconds >= o->seconds)
@@ -877,7 +1008,7 @@ static void run(struct gfx *g, HWND hwnd, const struct opts *o, const char *name
 	}
 	t0 = now_s() - t0;
 	logf_("summary: %s, %s, %s: %d s, %llu frames, average %.1f fps, min %.1f, max %.1f (per-second)\n",
-	      name, hwnd ? "window" : "headless", o->vsync ? "vsync" : "no vsync", s.seconds,
+	      name, hwnd ? pm_name[g->mode] : "headless", o->vsync ? "vsync" : "no vsync", s.seconds,
 	      (unsigned long long)s.frames, t0 > 0 ? (double)s.frames / t0 : 0.0, s.fps_min, s.fps_max);
 }
 
@@ -915,7 +1046,7 @@ int main(int argc, char **argv)
 		g_new_w = (LONG)g.w;
 		g_new_h = (LONG)g.h;
 		hwnd = make_window();
-		create_swapchain(&g, fac, hwnd);
+		create_swapchain(&g, ad, hwnd, o.present);
 	}
 	logf_("rendering, %s; pixels checked once a second\n", o.vsync ? "vsync on" : "vsync off");
 	run(&g, hwnd, &o, name);

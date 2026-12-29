@@ -16,7 +16,7 @@ start).
 
 ## Run
 
-    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list]
+    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE]
 
 | Option | Meaning |
 |---|---|
@@ -25,6 +25,26 @@ start).
 | `-novsync` | present without waiting for the vertical blank, to see the maximum rate (uses tearing when the system supports it) |
 | `-headless` | no window: render into an offscreen texture. Use it when the guest's display path is broken but the render adapter may work |
 | `-list` | list the adapters and exit |
+| `-present MODE` | where the present fallback chain starts: `flip` (default), `sequential`, `discard`, `gdi` |
+
+### Presenting on another adapter's display
+
+A GPU-P vGPU is a render-only adapter: the window lives on another
+display (Hyper-V's synthetic video in an HCS VM). There DXGI may refuse a
+flip-model swap chain (seen: `CreateSwapChainForHwnd` E_INVALIDARG with
+flip discard). d3dspin then tries, in order:
+
+1. flip discard (2 buffers, tearing if allowed);
+2. flip sequential (2 buffers);
+3. discard, the blt model (1 buffer);
+4. GDI: render offscreen on the chosen adapter, read the frame back, and
+   draw it into the window with `SetDIBitsToDevice`.
+
+A mode whose `Present` fails also falls to the next. The swap chain is
+made by the chosen adapter's own factory (its parent). The log names the
+mode (`present: ...`) and the summary repeats it. The fps and the pixel
+check work the same in every mode; in GDI mode the fps include the
+read-back.
 
 For an unattended run: `d3dspin -seconds 10` (window) or
 `d3dspin -headless -seconds 10`, then read the exit code and `d3dspin.log`.

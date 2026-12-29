@@ -265,7 +265,7 @@ $(B)/memlat.exe: tools/memlat/memlat.c | $(B)
 # `make d3dspin`.
 d3dspin: $(B)/d3dspin.exe
 $(B)/d3dspin.exe: tools/d3dspin/d3dspin.c | $(B)
-	$(MINGW) $(CFLAGS) -Werror -Wconversion -Wshadow $(MHARDEN_CF) -s -static -o $@ $< $(MHARDEN_LD) -ld3d11 -ldxgi -luuid
+	$(MINGW) $(CFLAGS) -Werror -Wconversion -Wshadow $(MHARDEN_CF) -s -static -o $@ $< $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lgdi32
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
