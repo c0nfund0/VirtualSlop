@@ -567,14 +567,22 @@ including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
 for all shipped features. Run the guest list on AMD and Intel hosts and
 publish the benchmark method and results.
 
-### Windows 3D (GPU-P): one guest at a time (owner, 2026-12-29)
+### Windows 3D (GPU-P) through HCS (owner, 2026-12-29)
 
-Until the GPU is separated per guest process (after 1.0, below), 1.0
-limits GPU partitioning instead: while a VM with GPU-P runs, vslop and
-the manager refuse to start another VM, with a message that names the
-running GPU-P VM. Starting a GPU-P VM while other VMs run is refused the
-same way. (Whether VMs without GPU-P may run beside it is the owner's
-call when this is built.)
+A VM that needs 3D runs through the Host Compute Service (HCS) with a GPU
+partition; vslop's own engine stays the default for every other VM, on
+Windows (WHP) and Linux (KVM). The reason: in test83 the host's NVIDIA
+driver refused every GPU submission that vslop's own process forwarded
+(its DdiValidateSubmitCommand accepts them only from a Hyper-V VM
+process), while in hcs-7 CUDA work ran in a VM vslop's probe created
+through HCS (docs/GPUP_PLAN.md, option C). Hyper-V separates GPU work per
+VM and per guest process, so vslop needs no per-guest GPU helper and no
+one-GPU-P-VM limit of its own. vslop's part: build and check the HCS
+settings it sends, bring its own PCI devices through the HDV API where
+they fit, copy the host's NVIDIA driver package into the guest, and show
+the screen. HCS needs administrator rights (or a service) and boots from
+a VHD with Hyper-V's UEFI. The WHP GPU-P code (feature/gpup-vmbus) stays
+test-only, off by default.
 
 ### Release candidates and production stability
 
@@ -643,35 +651,6 @@ WHP allows); a chosen CPU layout for the guest, like QEMU's
 `-smp N` stays one package of N cores, which Windows Home needs), for
 guests that should see hyper-threading and for multi-socket or NUMA
 testing.
-
-### Windows 3D (GPU-P): the GPU separated per guest (owner, 2026-12-29: after 1.0)
-
-0.7.0's GPU partitioning (branch feature/gpup-vmbus) runs every guest
-GPU object - devices, contexts, allocations, submitted command buffers -
-inside the vslop process, on one host GPU address space. That was the
-owner's choice to reach a first 3D picture sooner ("single process
-first"), and it is a known limit until this is done (to be said in
-the 0.7.0 and 1.0 notes for GPU-P):
-- one guest process can reach another guest process's GPU memory;
-- guest GPU commands run with access to whatever vslop itself has on
-  that GPU.
-
-After 1.0 the guest's GPU work moves out of vslop, as Hyper-V does:
-- a host helper process per guest process (a separate GPU address space
-  for each), started and stopped with the guest process
-  (CREATEPROCESS / DESTROYPROCESS on the vGPU channel); at the least one
-  helper per VM that keeps nothing else on the GPU;
-- the helper runs in user mode with the same sandbox as vslop (job
-  object, mitigations, no files) and talks to vslop over a pipe; no host
-  kernel driver;
-- vslop keeps the object table, the checks of every guest value and the
-  mapping of pages into the guest; the helper only makes the D3DKMT
-  calls;
-- a helper that crashes or hangs (a guest GPU hang, a host driver error)
-  takes down only that guest process's GPU objects, never vslop.
-
-Run on WHP: two guest D3D programs at once, each seeing only its own
-allocations; a guest GPU hang recovers without stopping the VM.
 
 ## Not in 1.0
 
