@@ -4,9 +4,11 @@
 # (docs/GPUP_PLAN.md 6.2): the dxgkrnl module and /dev/dxg, the WSL and
 # NVIDIA libraries, nvidia-smi, cudaprobe (CUDA memset + read-back), and
 # what Mesa offers on /dev/dxg without a display (d3d12 gallium driver,
-# dzn Vulkan). Runs as root from vslop-gpup-boot.sh; a copy named
+# dzn Vulkan), then why Mesa's d3d12 does or does not start (6.4:
+# d3d12probe, the libraries Mesa loads, its debug output). Runs as root from vslop-gpup-boot.sh; a copy named
 # vslop-gpup-test.sh in the host's --in folder runs instead of this one.
 D=/usr/local/lib/vslop-gpup
+IN=/var/lib/vslop-gpup/in
 W=/usr/lib/wsl/lib
 sec() { echo; echo "== $*"; }
 sec system
@@ -29,20 +31,44 @@ ls /usr/lib/wsl/drivers/*/ 2>&1 | head -80
 cat /etc/ld.so.conf.d/ld.wsl.conf 2>&1
 ldconfig -p | grep -E 'libcuda|libdxcore|libd3d12' | head
 sec "nvidia-smi"
-timeout 60 $W/nvidia-smi 2>&1 | head -40
+timeout 60 $W/nvidia-smi 2>&1 | head -20
 sec "cudaprobe"
 timeout 120 "$D/cudaprobe" 2>&1 | tail -40
-sec "Mesa on /dev/dxg (no display)"
-ls -la /usr/lib/x86_64-linux-gnu/dri/d3d12_dri.so 2>&1
-ls /usr/share/vulkan/icd.d/ 2>&1
-ls /dev/dri 2>&1
-dpkg-query -W -f='${Package} ${Version}\n' libgl1-mesa-dri mesa-vulkan-drivers 2>&1
-if command -v eglinfo >/dev/null; then
-    # surfaceless needs a render node unless forced to the software path,
-    # where Mesa's sw screen takes d3d12 first when it can load libd3d12.so
-    echo "-- eglinfo surfaceless, software path, d3d12"
-    LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 EGL_LOG_LEVEL=info timeout 60 \
-        eglinfo -B -p surfaceless 2>&1 | head -30
+sec "d3d12probe (DXCore adapters, D3D12CreateDevice without Mesa)"
+P=
+if [ -s "$IN/d3d12probe.c" ]; then
+    gcc -O2 -Wall -o /run/d3d12probe "$IN/d3d12probe.c" -ldl 2>&1 && P=/run/d3d12probe
+elif [ -x "$D/d3d12probe" ]; then P="$D/d3d12probe"; fi
+if [ -n "$P" ]; then
+    timeout 60 "$P" 2>&1
+    echo "-- the same with LD_DEBUG=libs (WSL/D3D lines)"
+    LD_DEBUG=libs timeout 60 "$P" 2>&1 | grep -E 'calling init|error|cannot|not found' | grep -E 'wsl|d3d|dxcore|nv' | head -40
+else
+    echo "no d3d12probe.c in the --in folder"
+fi
+
+sec "Mesa: what Ubuntu's build has"
+dpkg-query -W -f='${Package} ${Version}\n' libgl1-mesa-dri libgallium mesa-vulkan-drivers 2>&1
+ls -la /usr/lib/x86_64-linux-gnu/dri/d3d12_dri.so /usr/lib/x86_64-linux-gnu/libgallium*.so 2>&1
+ls /usr/share/vulkan/icd.d/ /dev/dri 2>&1
+for f in /usr/lib/x86_64-linux-gnu/libgallium*.so; do
+    echo "-- strings $f (dxcore, d3d12 library names)"
+    strings "$f" | grep -E -i 'dxcore|libd3d12|DXCoreCreate|D3D12CreateDevice|D3D12GetDebug|d3d12_create|DXIL' | sort -u | head -30
+done
+
+# Mesa's software DRI screen (no render node), forced to d3d12, debug on
+MESADBG="LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 D3D12_DEBUG=verbose MESA_DEBUG=1 MESA_LOG_LEVEL=debug EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose"
+sec "eglinfo surfaceless, software path, d3d12, debug"
+env $MESADBG timeout 60 eglinfo -B -p surfaceless 2>&1 | head -60
+echo "-- libraries it loads (LD_DEBUG=libs, D3D/WSL lines)"
+env $MESADBG LD_DEBUG=libs timeout 60 eglinfo -B -p surfaceless 2>&1 | grep -E 'calling init|cannot|not found|error' | grep -E 'wsl|d3d|dxcore|gallium|nv' | head -40
+if command -v strace >/dev/null; then
+    echo "-- strace openat/ioctl (dxg, d3d, wsl, dri)"
+    env $MESADBG timeout 60 strace -f -e trace=openat,ioctl -o /run/egl.st eglinfo -B -p surfaceless >/dev/null 2>&1
+    grep -E 'dxg|d3d|dxcore|wsl|/dev/dri' /run/egl.st | grep -v ENOENT | head -40
+    echo "ioctls in all: $(grep -c ioctl /run/egl.st)"
+else
+    echo "-- no strace"
 fi
 
 # Step 3 (docs/GPUP_PLAN.md 6.3): OpenGL in the desktop session. Waits up
@@ -80,15 +106,9 @@ asuser() {
         XDG_RUNTIME_DIR=/run/user/$UID_ DISPLAY="$(get DISPLAY)" XAUTHORITY="$(get XAUTHORITY)" \
         WAYLAND_DISPLAY="$(get WAYLAND_DISPLAY)" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID_/bus "$@"
 }
-sec "glxinfo -B (Mesa's own choice)"
-asuser timeout 60 glxinfo -B 2>&1 | head -30
-sec "glxinfo -B with GALLIUM_DRIVER=d3d12, LIBGL_DEBUG=verbose"
-asuser GALLIUM_DRIVER=d3d12 LIBGL_DEBUG=verbose timeout 60 glxinfo -B 2>&1 | head -40
-sec "eglinfo -B wayland"
-asuser timeout 60 eglinfo -B -p wayland 2>&1 | head -30
-sec "glxgears 20 s (Mesa's own choice, vsync off)"
-asuser vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|GL_VERSION|frames' | head -10
-sec "glxgears 20 s with GALLIUM_DRIVER=d3d12 (vsync off)"
-asuser GALLIUM_DRIVER=d3d12 vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|GL_VERSION|frames' | head -10
-sec "glxgears 20 s on llvmpipe for comparison"
-asuser GALLIUM_DRIVER=llvmpipe vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|frames' | head -10
+sec "glxinfo -B, software DRI forced to d3d12, debug"
+asuser $MESADBG timeout 60 glxinfo -B 2>&1 | head -60
+echo "-- libraries it loads (LD_DEBUG=libs, D3D/WSL lines)"
+asuser $MESADBG LD_DEBUG=libs timeout 60 glxinfo -B 2>&1 | grep -E 'calling init|cannot|not found|error' | grep -E 'wsl|d3d|dxcore|gallium|nv' | head -40
+sec "glxgears 15 s, software DRI forced to d3d12 (vsync off)"
+asuser LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 vblank_mode=0 timeout 15 glxgears -info 2>&1 | grep -E 'GL_RENDERER|GL_VERSION|frames|rror' | head -10

@@ -3661,6 +3661,26 @@ DRI path, whose screen tries d3d12 first when libd3d12.so loads (it is in
 /usr/lib/wsl/lib through ld.wsl.conf), so GL_RENDERER "D3D12 (NVIDIA
 GeForce RTX 3080)", frames copied to the window by the CPU.
 
+### 6.4 Step 3 results; why Mesa's d3d12 does not start
+Run 2 of hcs-u2: glxgears showed on the desktop, but on llvmpipe (about
+1700 fps). With GALLIUM_DRIVER=d3d12: "screen 0 does not appear to be
+DRI3 capable", "glx: failed to create drisw screen", then BadValue on
+X_GLXCreateNewContext; Wayland EGL: no driver for fd -1, zink found no
+device; surfaceless with d3d12 still failed. No reason logged.
+
+The next test (hcs-u2-in: vslop-gpup-test.sh and linux/d3d12probe.c,
+compiled in the guest) separates the D3D12 runtime from Mesa:
+- d3d12probe: DXCoreCreateAdapterFactory, the adapters for D3D12 graphics
+  and core compute (name, hardware, memory, driver version), and
+  D3D12CreateDevice at 11_0 on each and on the default adapter; again
+  with LD_DEBUG=libs;
+- what Ubuntu's libgallium has (strings: dxcore, libd3d12, DXIL);
+- surfaceless EGL and, in the session, glxinfo with the software DRI
+  path forced to d3d12 and every Mesa debug switch (D3D12_DEBUG=verbose,
+  MESA_DEBUG, MESA_LOG_LEVEL=debug, EGL_LOG_LEVEL, LIBGL_DEBUG), the
+  libraries they load (LD_DEBUG=libs) and, with strace, their opens and
+  ioctls on /dev/dxg.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
