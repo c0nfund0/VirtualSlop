@@ -212,7 +212,7 @@ $(B)/test_tpm.exe: $(TPM_TEST_SRCS) src/host/tpm_dpapi_win.c $(wildcard src/*/*.
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) src/host/tpm_dpapi_win.c $(MTPM_LIBS)
 
 windows: | $(B)
-	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe $(B)/vslop-agent.exe; \
+	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe $(B)/vslop-agent.exe $(B)/vslop-screen.exe $(B)/vslop-vdd.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
 # vslop.exe's manifest: UTF-8 process code page (paths from -config files)
@@ -250,6 +250,13 @@ $(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP)
 $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
+# The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
+# fast view"): the VSlopScreen service and the Virtual Display Driver's
+# helper, on the guest tools disc in windows\screen. Hardened like the agent.
+$(B)/vslop-screen.exe: tools/guest-agent/win/vslop-screen.c src/core/fastview_proto.h | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -Isrc -municode -mwindows -o $@ $< $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv
+$(B)/vslop-vdd.exe: tools/guest-agent/win/vslop-vdd.c | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -municode -o $@ $< $(MHARDEN_LD) -lsetupapi -lnewdev -luser32 -lcfgmgr32
 
 # tools/memlat: memory latency by pointer chasing (tools/memlat/README.md),
 # for the host and for guests (static: runs from a test initramfs). Not in

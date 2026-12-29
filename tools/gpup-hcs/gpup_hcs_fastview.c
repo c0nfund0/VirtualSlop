@@ -65,7 +65,7 @@
 #include <string.h>
 #include <wchar.h>
 
-#include "fastview_proto.h"
+#include "../../src/core/fastview_proto.h"
 
 #define AF_HYPERV_ 34
 #define HV_PROTOCOL_RAW_ 1

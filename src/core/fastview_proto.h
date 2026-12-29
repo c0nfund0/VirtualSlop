@@ -1,8 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * fastview_proto.h - the fast display stream between vslop-screen.exe (in
- * the guest) and gpup_hcs_fastview.exe (on the host), over an HvSocket
- * (service port 50125). Option C step 5c, docs/GPUP_PLAN.md 5.15.
+ * fastview_proto.h - the fast display stream of the HCS engine
+ * (docs/HCS_ENGINE.md) between the guest tools' VSlopScreen service
+ * (tools/guest-agent/win/vslop-screen.c: its capture process in the
+ * guest's console session) and vslop.exe's window on the host, over an
+ * HvSocket (service port 50125). Pure declarations, shared by both sides;
+ * the host's checks of what the guest sends are in fastview_proto.c. The
+ * wire format is the one the research tools ran on the owner's host
+ * (docs/GPUP_PLAN.md 5.15-5.27): do not change a message, add new types.
  *
  * Every message: struct fv_hdr, then `len` bytes. Little-endian, packed.
  * The guest is untrusted: the host checks every length and rectangle.
@@ -17,14 +22,14 @@
  *   FV_STATS    text: the guest's once-a-second line
  *   FV_MARKACK  struct fv_markack: when the guest had replayed the input
  *               before mark `id` (its SendInput returned)
- *   FV_FRAME24  like FV_FRAME, pixels as w*h*3 bytes BGR (run 13: a quarter
- *               less to send; the default)
+ *   FV_FRAME24  like FV_FRAME, pixels as w*h*3 bytes BGR (a quarter less to
+ *               send; the default)
  *   FV_PTRMODE  struct fv_ptrmode: the foreground program hid or clipped
  *               the pointer (a game): the host should send relative moves
  *   FV_CAPTURE  struct fv_capture: the capture works on the input desktop
  *               (up 1) or not / the desktop is changing (up 0); sent on
- *               every change and at connect (run 15: the window shows the
- *               fast view only while it is up and frames came since)
+ *               every change and at connect (the window shows the fast
+ *               view only while it is up and frames came since)
  * host -> guest
  *   FV_PING     struct fv_ping (host_t)
  *   FV_MOUSE    struct fv_mouse (absolute, in guest desktop pixels)
@@ -33,20 +38,20 @@
  *               time input to picture; the first frame presented after
  *               the guest replayed it carries the id in fv_frame.mark
  *   FV_MOUSEREL struct fv_mouse with x, y as a relative move (mickeys)
- *   FV_ACTION   struct fv_action (run 18): 1 Ctrl+Alt+Del (the guest service
+ *   FV_ACTION   struct fv_action: 1 Ctrl+Alt+Del (the guest service
  *               calls SendSAS), 2 lock the guest, 3 the Windows key; keys
  *               the host itself would act on
- *   FV_TEXT     (run 18) UTF-16 text to type (the clipboard), at most 120
+ *   FV_TEXT     UTF-16 text to type (the clipboard), at most 120
  *               characters a message; the guest types it with SendInput
  *   FV_VIEW     struct fv_view: the user chose RDP by hand (1) or not (0);
  *               sent on each hand switch and when the guest connects. The
  *               guest's service then turns the virtual monitor off, so RDP
- *               (Hyper-V Video) shows the live desktop (run 14)
+ *               (Hyper-V Video) shows the live desktop
  * All input goes out of one host thread and is replayed by one guest
  * thread, in order: moves, buttons and wheel are never reordered.
  */
-#ifndef FASTVIEW_PROTO_H
-#define FASTVIEW_PROTO_H
+#ifndef VSLOP_CORE_FASTVIEW_PROTO_H
+#define VSLOP_CORE_FASTVIEW_PROTO_H
 
 #include <stdint.h>
 
@@ -86,7 +91,7 @@ struct fv_hdr {
 struct fv_hello {
     uint32_t w, h;     /* desktop size; a new HELLO means a mode change */
     uint32_t capture;  /* 1 desktop duplication, 2 GDI */
-    uint32_t hz;       /* the captured output's refresh rate (0 unknown; was reserved) */
+    uint32_t hz;       /* the captured output's refresh rate (0 unknown) */
     uint64_t qpc_freq; /* the guest's QueryPerformanceFrequency */
 };
 struct fv_frame {
