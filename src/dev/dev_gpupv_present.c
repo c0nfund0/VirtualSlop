@@ -521,6 +521,14 @@ static uint32_t blt(uint32_t proc, const uint8_t *a, uint32_t after, char *wb, s
     return ST_SUCCESS;
 }
 
+/* the control port's route-B switches (gpup set NAME off; applied at once) */
+int gpvp_key_ok(const char *key)
+{
+    static const char *const keys[] = { "STDALLOC", "SYSMEMPAGES", "CDDSYNC", "FLUSHHEAP", "OPENRESOURCE", "SHARE", "BLT", "COPY_BUDGET_MB" };
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) if (!strcmp(key, keys[i])) return 1;
+    return 0;
+}
+
 /* The vGPU commands answered here (dev_gpupv.c's reply() asks first). */
 int gpvp_reply(uint32_t proc, uint32_t cmd, const uint8_t *a, uint32_t after, uint8_t *r, uint32_t *n, char *wb, size_t wbn)
 {

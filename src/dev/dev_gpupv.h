@@ -168,6 +168,7 @@ typedef struct {
      * caps there (0), the vGPU LUID there and in GETINTERNALADAPTERINFO
      * (VPCI_VGPU_LUID), zero bytes after GETINTERNALADAPTERINFO's 712 */
     uint32_t if_version, host_caps, giai_pad;
+    uint32_t host_pid;     /* vslop's own process id (ESCPID), 0: unknown */
     uint64_t vgpu_luid;
     uint16_t store[260];   /* the driver package's folder in the host's DriverStore\FileRepository (no result field
                             * carries it: kept for the driver store commands, logged) */
@@ -236,4 +237,5 @@ int gpv_switch_off(const char *name);                    /* VSLOP_GPUP_<name>=of
 int gpvp_reply(uint32_t proc, uint32_t cmd, const uint8_t *a, uint32_t after, uint8_t *r, uint32_t *n, char *what, size_t whatn);
 void gpvp_sweep(void);
 void gpvp_poll(void);
+int gpvp_key_ok(const char *key);   /* a route-B switch name (gpup set KEY: applied at once) */
 #endif /* VSLOP_DEV_DEV_GPUPV_H */

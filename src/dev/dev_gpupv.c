@@ -938,9 +938,29 @@ static uint32_t do_escape(uint32_t proc, const uint8_t *a, uint32_t after, uint8
     }
     static uint8_t buf[ESC_MAX];
     memcpy(buf, a + ESC_DATA, ps);
+    /* test72: NVIDIA's escape 0x01000090 (60 bytes, header 0x4E564441, "NVDA") carries
+     * at +48 the value 2 and at +52 what looks like the guest's process
+     * id (2332, 3404: multiples of 4); the host driver refused it
+     * (STATUS_INVALID_PARAMETER). ESCPID (on unless off): vslop's own
+     * process id there for the host, the guest's back in the answer. */
+    uint32_t gpid = 0;
+    int pid_swap = 0;
+    const char *ep = gpv_getenv("VSLOP_GPUP_ESCPID");
+    if (!(ep && !strcmp(ep, "off")) && gpv_host.host_pid && ps == 60 && le32(buf) == 0x4E564441u && le32(buf + 16) == 0x01000090u &&
+        le32(buf + 48) == 2) {
+        gpid = le32(buf + 52); put32(buf + 52, gpv_host.host_pid); pid_swap = 1;
+    }
     int32_t hs = gpv_host.escape(ds >= 0 ? gpv_obj[ds].host : 0, cs >= 0 ? gpv_obj[cs].host : 0, fl, buf, ps);
+    if (pid_swap) put32(buf + 52, gpid);
     if (hs < 0) {
-        snprintf(wb, wbn, "ESCAPE device 0x%X, %u bytes (%s): the host's NTSTATUS 0x%08X", (unsigned)dev, (unsigned)ps, hx, (unsigned)hs);
+        snprintf(wb, wbn, "ESCAPE device 0x%X, %u bytes (%s)%s: the host's NTSTATUS 0x%08X", (unsigned)dev, (unsigned)ps, hx,
+                 pid_swap ? ", process id swapped" : "", (unsigned)hs);
+        if (gpv_logged <= GPV_LOG_MAX)   /* the whole refused escape, 64 bytes a line (numbers only) */
+            for (uint32_t o = 0; o < ps && o < 1024; o += 64) {
+                char lx[3 * 64 + 8];
+                hex(a + ESC_DATA + o, ps - o < 64 ? ps - o : 64, lx, sizeof lx);
+                vlog(LOG_NOTE, "gpup: ESCAPE refused, data +%04X: %s", (unsigned)o, lx);
+            }
         return (uint32_t)hs;
     }
     memcpy(r, buf, ps);
@@ -2176,9 +2196,9 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES",
-                                         "STDALLOC", "SYSMEMPAGES", "CDDSYNC", "FLUSHHEAP", "OPENRESOURCE", "SHARE", "BLT", "COPY_BUDGET_MB" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
+    if (gpvp_key_ok(k)) return 1;   /* route B's switches (dev_gpupv_present.c) */
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
         const char *d = strrchr(k, '_') + 1;
@@ -2210,10 +2230,8 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     }
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
-    snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") ||
-                                     !strcmp(kk, "STDALLOC") || !strcmp(kk, "SYSMEMPAGES") || !strcmp(kk, "CDDSYNC") || !strcmp(kk, "FLUSHHEAP") ||
-                                     !strcmp(kk, "OPENRESOURCE") || !strcmp(kk, "SHARE") || !strcmp(kk, "BLT") || !strcmp(kk, "COPY_BUDGET_MB") ? "applied at once" : "applied at the next gpup replug");
+    snprintf(msg, n, "%s=%s (%s)", k, val, gpvp_key_ok(kk) || !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -2235,7 +2253,8 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT); route B: STDALLOC=off SYSMEMPAGES=off CDDSYNC=off FLUSHHEAP=off OPENRESOURCE=off SHARE=off BLT=off COPY_BUDGET_MB=N (CDD's standard surfaces, guest pages, CPU-access sync, heap flush, opening shares, sharing, CPU blits refused; copy budget per call)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT)\n");
+    GP("route B (dev_gpupv_present.c): STDALLOC=off SYSMEMPAGES=off CDDSYNC=off FLUSHHEAP=off OPENRESOURCE=off SHARE=off BLT=off COPY_BUDGET_MB=N (CDD's standard surfaces, guest pages, CPU-access sync, heap flush, opening shares, sharing, CPU blits refused; copy budget per call)\n");
 #undef GP
     return at;
 }

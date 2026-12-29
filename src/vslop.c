@@ -3256,6 +3256,7 @@ static void whp_gpup_host(void)
         best.wait_start = whp_gpup_wait_start; best.wait_poll = whp_gpup_wait_poll; best.wait_end = whp_gpup_wait_end;
         best.signal_cpu = whp_gpup_signal_cpu; best.lock2 = whp_gpup_lock2; best.unlock2 = whp_gpup_unlock2;
         best.bounce_alloc = whp_gpup_bounce_alloc; best.bounce_free = whp_gpup_bounce_free;
+        best.host_pid = (uint32_t)GetCurrentProcessId();
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */
