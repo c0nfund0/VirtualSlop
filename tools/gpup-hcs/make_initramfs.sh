@@ -5,7 +5,8 @@
 # adapter, lists the VMBus/PCI devices, runs gpup_dxgprobe (adapters
 # through /dev/dxg) and, when the host's NVIDIA WSL libraries were added
 # by gpup_hcs_probe --wsl-libs/--nv-store, nvidia-smi and cudaprobe (real
-# GPU work). Everything goes to COM1; then it powers off.
+# GPU work). Everything goes to COM1 and, through hvlog, to an HvSocket
+# the host tool listens on; then it powers off.
 #
 # The NVIDIA files are not in this image: gpup_hcs_probe appends them on
 # the host as a second, uncompressed cpio archive (the kernel unpacks
@@ -24,6 +25,7 @@ mkdir -p "$W/bin" "$W/dev" "$W/proc" "$W/sys" "$W/tmp" "$W/lib64" \
     "$W/lib/x86_64-linux-gnu" "$W/usr/lib/wsl/lib" "$W/usr/lib/wsl/drivers"
 gcc -static -O2 -Wall -Wextra -o "$W/bin/dxgprobe" tests/gpup_dxgprobe.c
 gcc -O2 -Wall -o "$W/bin/cudaprobe" tools/gpup-hcs/cudaprobe.c -ldl
+gcc -static -O2 -Wall -o "$W/bin/hvlog" tools/gpup-hcs/hvlog.c
 BB=$(command -v busybox)
 file -L "$BB" | grep -q 'statically linked' || { echo "busybox is not static (apt install busybox-static)"; exit 1; }
 cp "$BB" "$W/bin/busybox"
@@ -36,6 +38,7 @@ cat > "$W/init" <<'EOF'
 /bin/busybox --install -s /bin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 mkdir -p /dev/shm; mount -t tmpfs tmpfs /dev/shm
+main() {
 echo "hcs: up, kernel $(uname -r)"
 # The GPU is added after the VM starts: wait for dxgkrnl's adapter.
 i=0
@@ -62,7 +65,11 @@ if [ -e /usr/lib/wsl/lib/libcuda.so.1 ]; then
 else
     echo "hcs: no NVIDIA libraries in this initrd (gpup_hcs_probe --wsl-libs/--nv-store adds them)"
 fi
+echo "hcs: full dxgkrnl log:"; dmesg | grep -i dxg
 echo "hcs: done"
+}
+# Everything to COM1 (stdout) and to the host over an HvSocket.
+main 2>&1 | hvlog 50123
 poweroff -f
 EOF
 chmod +x "$W/init"

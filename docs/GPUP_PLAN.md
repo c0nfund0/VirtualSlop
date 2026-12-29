@@ -2256,6 +2256,58 @@ Step 3, the Linux guest (in this branch):
   and 3b. It finds the driver-store folder from Win32_VideoController's
   InstalledDisplayDrivers.
 
+### C.9 hcs-3: the guest ran, but no output reached us; NanaBox
+
+The owner's hcs-3 runs (Windows build 26300):
+
+- **Schema versions:** the Basic query answers
+  `SupportedSchemaVersions: [{2,11}]`; the probe used 2.7.
+- **GPU at create:** 0x8037010D "JSON document is invalid" at 2.7 too.
+  NanaBox's own code notes that the GPU "need to add at runtime" and only
+  sends it as a Modify. So `--gpu-at-create` is a dead end; the run-time
+  Modify works.
+- **3a and 3b:** create, start and Modify(Gpu) all S_OK. The VM then ended
+  with `GracefulExit`, `SystemExit: Shutdown, Initiator GuestOS` and
+  `WorkerExit: PowerOff`: the kernel booted and the init ran to its
+  poweroff. In 3b, 39 files (947 MB) were added to the initrd.
+- **But nothing came over COM1** ("ConnectNamedPipe failed: 995", the
+  cancel at the end). The tool had made the pipe itself, with at most one
+  instance. For a Hyper-V VM's COM port the VM worker is the pipe
+  **server**; one connects to it as a client, as with PuTTY. NanaBox
+  likewise only names the pipe in the document. So the worker could not
+  create its pipe and the guest's output went nowhere.
+
+The fix (this branch):
+
+- The tool no longer creates the pipe. It connects to the worker's pipe as
+  a client, retrying every 20 ms from before the start.
+- **A second path that does not depend on COM1:** the guest's init pipes
+  all its output through `hvlog` (tools/gpup-hcs/hvlog.c). hvlog writes it
+  to COM1 and also sends it to the host over an HvSocket (AF_VSOCK, CID 2,
+  port 50123; Hyper-V maps that to service id
+  `0000c3cb-facb-11e6-bd58-64006a7986d3`). The tool listens on that service
+  for the VM's id. The VM document's `Devices.HvSocket.HvSocketConfig`
+  lets SYSTEM and Administrators bind and connect, as WSL's does with its
+  user's SID.
+- Lines are tagged `com1|` and `hv|`.
+- Paths under the user profile are printed as `%USERPROFILE%` (the hcs-3b
+  log had the user name in the temporary initrd's path). Tool output is not
+  committed either way.
+- `tools/gpup-hcs/hcs-4.cmd` reruns 3a and 3b.
+
+NanaBox (github.com/M2Team/NanaBox, MIT; read for facts, no code taken)
+also shows the pieces for step 5, a Windows guest:
+
+- **The screen:** `VideoMonitor.ConnectionOptions` with
+  `NamedPipe: \\.\pipe\<name>.BasicSession` and `AccessSids: [the user's
+  SID]`. The RDP ActiveX control connects to that pipe through
+  `IRDPENCNamedPipeDirectConnector`.
+- **The host driver store for the guest:**
+  - Plan9 shares on port 50001: `HostDriverStore` = System32\DriverStore,
+    `NanaBox.HostDrivers` = DriverStore\FileRepository,
+    `NanaBox.HostLxssLib` = System32\lxss\lib;
+  - or VirtualSmb shares with the same names.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

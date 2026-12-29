@@ -22,11 +22,16 @@
  *                      WSL2 kernel with dxgkrnl, an init that lists the
  *                      VMBus/PCI devices and runs gpup_dxgprobe), the guest
  *                      log shows whether the real host VSP offers the vGPU.
+ *                      The guest's output comes twice: "com1|" lines from
+ *                      COM1 (the VM worker's pipe, which this tool opens as
+ *                      a client) and "hv|" lines from an HvSocket the guest
+ *                      connects to (port 50123).
  * Options:
  *   --seconds N        how long the VM runs (default 60, 5..3600)
  *   --no-gpu           do not assign the GPU (control run)
  *   --gpu-at-create    put the GPU in the create document instead of
- *                      adding it after start
+ *                      adding it after start (hcs-3: refused as invalid
+ *                      JSON at 2.7 too; NanaBox also adds it at run time)
  *   --hdv              add one external PCI device emulated by this
  *                      process through HDV (FlexibleIov, HostingModel
  *                      "External"): ID 1b36:0005 class ff, BAR0 4 KB MMIO.
@@ -69,12 +74,13 @@
  * AddFlexibleIoDevice; MIT). Written fresh; no code copied.
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
- *            tools/gpup-hcs/gpup_hcs_probe.c -lole32 -ladvapi32
+ *            tools/gpup-hcs/gpup_hcs_probe.c -lole32 -ladvapi32 -lws2_32
  * computecore.dll and vmdevicehost.dll are loaded at run time, so the
  * build needs no Windows SDK.
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <objbase.h>
 #include <sddl.h>
@@ -166,9 +172,40 @@ static void put_filtered(const char *s, size_t n)
     }
 }
 
+/* The user profile folder (it holds the user's name) is printed as
+ * %USERPROFILE%, plain and JSON-escaped, so logs can be shared. */
+static wchar_t profile[MAX_PATH], profile_json[MAX_PATH * 2];
+
+static void init_profile(void)
+{
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+    if (!n || n >= MAX_PATH) {
+        profile[0] = 0;
+        return;
+    }
+    size_t j = 0;
+    for (size_t i = 0; profile[i] && j + 2 < MAX_PATH * 2; i++) {
+        if (profile[i] == L'\\')
+            profile_json[j++] = L'\\';
+        profile_json[j++] = profile[i];
+    }
+    profile_json[j] = 0;
+}
+
 static void put_wide(const wchar_t *w)
 {
+    size_t pl = wcslen(profile), jl = wcslen(profile_json);
     for (; w && *w; w++) {
+        if (jl > 3 && !_wcsnicmp(w, profile_json, jl)) {
+            fputs("%USERPROFILE%", stdout);
+            w += jl - 1;
+            continue;
+        }
+        if (pl > 3 && !_wcsnicmp(w, profile, pl)) {
+            fputs("%USERPROFILE%", stdout);
+            w += pl - 1;
+            continue;
+        }
         wchar_t c = *w;
         if (c == L'\n' || c == L'\t' || (c >= 0x20 && c < 0x7f))
             fputc((char)c, stdout);
@@ -184,6 +221,16 @@ static void say(const char *fmt, ...)
     va_start(ap, fmt);
     vprintf(fmt, ap);
     va_end(ap);
+    fflush(stdout);
+    LeaveCriticalSection(&out_lock);
+}
+
+static void say_path(const char *before, const wchar_t *path, const char *after)
+{
+    EnterCriticalSection(&out_lock);
+    fputs(before, stdout);
+    put_wide(path);
+    fputs(after, stdout);
     fflush(stdout);
     LeaveCriticalSection(&out_lock);
 }
@@ -443,26 +490,138 @@ static const HDV_PCI_DEVICE_INTERFACE hdv_iface = {
     d_stop, d_cfg_rd, d_cfg_wr, d_mmio_rd, d_mmio_wr,
 };
 
-/* ---- COM1 pipe reader ---- */
-static HANDLE com_pipe = INVALID_HANDLE_VALUE;
+/* ---- guest output: COM1 and an HvSocket, each printed line by line ---- */
+typedef struct {
+    const char *tag;
+    char line[1024];
+    size_t len;
+} liner;
+
+static void liner_flush(liner *l)
+{
+    EnterCriticalSection(&out_lock);
+    printf("%s| ", l->tag);
+    put_filtered(l->line, l->len);
+    printf("\n");
+    fflush(stdout);
+    LeaveCriticalSection(&out_lock);
+    l->len = 0;
+}
+
+static void liner_add(liner *l, const char *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '\n' || l->len == sizeof l->line)
+            liner_flush(l);
+        if (p[i] != '\n' && p[i] != '\r')
+            l->line[l->len++] = p[i];
+    }
+}
+
+/* Hyper-V's VM worker is the server of a COM port's pipe (as for a
+ * Hyper-V VM's COM port and PuTTY): connect to it as a client, retrying
+ * until it exists. (test hcs-3: when this tool made the pipe itself, the
+ * worker never connected.) */
+static wchar_t com_name[80];
+static volatile LONG com_stop;
 
 static DWORD WINAPI com_reader(void *arg)
 {
     (void)arg;
+    liner l = {"com1", {0}, 0};
     char buf[4096];
-    DWORD n;
-    if (!ConnectNamedPipe(com_pipe, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) {
-        say("[com1] ConnectNamedPipe failed: %lu\n", GetLastError());
+    DWORD n, last = 0;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    while (!com_stop) {
+        h = CreateFileW(com_name, GENERIC_READ, 0, NULL, OPEN_EXISTING,
+                        SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, NULL);
+        if (h != INVALID_HANDLE_VALUE)
+            break;
+        last = GetLastError();
+        if (last == ERROR_PIPE_BUSY)
+            WaitNamedPipeW(com_name, 200);
+        else
+            Sleep(20);
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        say("[com1] never connected (last error %lu)\n", last);
         return 0;
     }
     say("[com1] connected\n");
-    while (ReadFile(com_pipe, buf, sizeof buf, &n, NULL) && n) {
-        EnterCriticalSection(&out_lock);
-        put_filtered(buf, n);
-        fflush(stdout);
-        LeaveCriticalSection(&out_lock);
-    }
+    while (ReadFile(h, buf, sizeof buf, &n, NULL) && n)
+        liner_add(&l, buf, n);
+    if (l.len)
+        liner_flush(&l);
+    CloseHandle(h);
     say("[com1] closed\n");
+    return 0;
+}
+
+/* The guest's init also sends everything to the host over an HvSocket
+ * (AF_VSOCK in Linux, port HVSOCK_PORT on CID 2). Hyper-V maps a vsock port
+ * to the service id <port>-facb-11e6-bd58-64006a7986d3. The listener binds
+ * to this VM's id; the VM's document allows SYSTEM and Administrators to
+ * bind (Devices.HvSocket, as WSL's DefaultBindSecurityDescriptor). */
+#define HVSOCK_PORT 50123u
+#ifndef AF_HYPERV
+#define AF_HYPERV 34
+#endif
+#define HV_PROTOCOL_RAW 1
+typedef struct {
+    USHORT Family;
+    USHORT Reserved;
+    GUID VmId;
+    GUID ServiceId;
+} SOCKADDR_HV_;
+static SOCKET hv_listen = INVALID_SOCKET, hv_conn = INVALID_SOCKET;
+
+static int hv_start(const GUID *vm)
+{
+    WSADATA wd;
+    SOCKADDR_HV_ a;
+    if (WSAStartup(MAKEWORD(2, 2), &wd))
+        return 0;
+    hv_listen = socket(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW);
+    if (hv_listen == INVALID_SOCKET) {
+        say("[hvsock] socket failed: %d\n", WSAGetLastError());
+        return 0;
+    }
+    memset(&a, 0, sizeof a);
+    a.Family = AF_HYPERV;
+    a.VmId = *vm;
+    /* 00000000-facb-11e6-bd58-64006a7986d3 with Data1 = the port */
+    a.ServiceId.Data1 = HVSOCK_PORT;
+    a.ServiceId.Data2 = 0xfacb;
+    a.ServiceId.Data3 = 0x11e6;
+    static const unsigned char d4[8] = {0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3};
+    memcpy(a.ServiceId.Data4, d4, 8);
+    if (bind(hv_listen, (struct sockaddr *)&a, sizeof a) || listen(hv_listen, 1)) {
+        say("[hvsock] bind/listen failed: %d\n", WSAGetLastError());
+        closesocket(hv_listen);
+        hv_listen = INVALID_SOCKET;
+        return 0;
+    }
+    say("[hvsock] listening on port %u\n", HVSOCK_PORT);
+    return 1;
+}
+
+static DWORD WINAPI hv_reader(void *arg)
+{
+    (void)arg;
+    liner l = {"hv", {0}, 0};
+    char buf[4096];
+    int n;
+    hv_conn = accept(hv_listen, NULL, NULL);
+    if (hv_conn == INVALID_SOCKET) {
+        say("[hvsock] no connection (%d)\n", WSAGetLastError());
+        return 0;
+    }
+    say("[hvsock] guest connected\n");
+    while ((n = recv(hv_conn, buf, sizeof buf, 0)) > 0)
+        liner_add(&l, buf, (size_t)n);
+    if (l.len)
+        liner_flush(&l);
+    say("[hvsock] closed\n");
     return 0;
 }
 
@@ -548,7 +707,7 @@ static void cdir(cpio_t *c, const wchar_t *dir, const char *prefix, int only_so)
     pat[MAX_PATH + 3] = 0;
     HANDLE fh = FindFirstFileW(pat, &fd);
     if (fh == INVALID_HANDLE_VALUE) {
-        say("cannot list %ls\n", dir);
+        say_path("cannot list ", dir, "\n");
         c->err = 1;
         return;
     }
@@ -575,7 +734,7 @@ static int build_initrd(const wchar_t *base, const wchar_t *out, const wchar_t *
     cpio_t c = {0};
     c.h = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (c.h == INVALID_HANDLE_VALUE) {
-        say("cannot create %ls: %lu\n", out, GetLastError());
+        say_path("cannot create ", out, "\n");
         return 0;
     }
     HANDLE b = CreateFileW(base, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
@@ -609,8 +768,8 @@ static int build_initrd(const wchar_t *base, const wchar_t *out, const wchar_t *
     }
     chdr(&c, "TRAILER!!!", 0, 0);
     CloseHandle(c.h);
-    say("initrd %ls: %u files, %llu MB added%s\n", out, c.files, c.bytes >> 20,
-        c.err ? ", FAILED" : "");
+    say_path("initrd ", out, ": ");
+    say("%u files, %llu MB added%s\n", c.files, c.bytes >> 20, c.err ? ", FAILED" : "");
     if (c.err)
         DeleteFileW(out);
     return !c.err;
@@ -670,6 +829,7 @@ int main(int argc, char **argv)
     wchar_t *kernel = NULL, *initrd = NULL;
 
     InitializeCriticalSection(&out_lock);
+    init_profile();
     if (argc < 2)
         usage();
     mode = argv[1];
@@ -757,24 +917,9 @@ int main(int argc, char **argv)
     guid_str(&dev_inst, inst);
 
     if (kernel) {
-        /* WSL makes the console pipe itself and the VM worker connects to
-         * it. Only SYSTEM, Administrators and the VM worker group
-         * (NT VIRTUAL MACHINE\Virtual Machines, S-1-5-83-0) may open it. */
-        SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, FALSE};
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-83-0)", SDDL_REVISION_1,
-                &sa.lpSecurityDescriptor, NULL))
-            return 3;
         _snwprintf(pipe_name, 79, L"\\\\.\\pipe\\vslop-hcs-%ls", id);
-        com_pipe = CreateNamedPipeW(pipe_name, PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
-                                        PIPE_REJECT_REMOTE_CLIENTS,
-                                    1, 4096, 4096, 0, &sa);
-        LocalFree(sa.lpSecurityDescriptor);
-        if (com_pipe == INVALID_HANDLE_VALUE) {
-            say("CreateNamedPipe failed: %lu\n", GetLastError());
-            return 3;
-        }
+        pipe_name[79] = 0;
+        wcscpy(com_name, pipe_name);
         if (wsl_libs || nv_store) {
             wchar_t tdir[MAX_PATH], tpath[MAX_PATH + 64];
             DWORD n = GetTempPathW(MAX_PATH, tdir);
@@ -823,7 +968,9 @@ int main(int argc, char **argv)
     if (kernel) {
         wb_add(&cfg, L"\"ComPorts\":{\"0\":{\"NamedPipe\":");
         wb_str(&cfg, pipe_name);
-        wb_add(&cfg, L"}}");
+        wb_add(&cfg, L"}},\"HvSocket\":{\"HvSocketConfig\":{"
+                     L"\"DefaultBindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+                     L"\"DefaultConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\"}}");
         first = 0;
     }
     if (use_hdv) {
@@ -834,11 +981,8 @@ int main(int argc, char **argv)
     wb_add(&cfg, L"}}}");
     free(wappend);
 
-    say("compute system %ls\ncreate document: ", id);
-    EnterCriticalSection(&out_lock);
-    put_wide(cfg.s);
-    printf("\n");
-    LeaveCriticalSection(&out_lock);
+    say("compute system %ls\n", id);
+    say_path("create document: ", cfg.s, "\n");
 
     HCS_SYSTEM sys = NULL;
     HCS_OPERATION op = hcs.CreateOperation(NULL, NULL);
@@ -859,9 +1003,12 @@ int main(int argc, char **argv)
         }
     }
 
-    HANDLE reader = NULL;
-    if (kernel)
+    HANDLE reader = NULL, hreader = NULL;
+    if (kernel) {
         reader = CreateThread(NULL, 0, com_reader, NULL, 0, NULL);
+        if (hv_start(&vm_guid))
+            hreader = CreateThread(NULL, 0, hv_reader, NULL, 0, NULL);
+    }
 
     op = hcs.CreateOperation(NULL, NULL);
     hr = hcs_finish("HcsStartComputeSystem", op, hcs.Start(sys, op, NULL));
@@ -905,6 +1052,7 @@ stop:
     if (host)
         report("HdvTeardownDeviceHost", hcs.HdvTeardown(host), NULL);
     hcs.Close(sys);
+    com_stop = 1;
     if (reader) {
         if (WaitForSingleObject(reader, 5000) != WAIT_OBJECT_0) {
             CancelSynchronousIo(reader);
@@ -912,15 +1060,25 @@ stop:
         }
         CloseHandle(reader);
     }
+    if (hreader) {
+        if (WaitForSingleObject(hreader, 3000) != WAIT_OBJECT_0) {
+            closesocket(hv_listen); /* ends a pending accept */
+            hv_listen = INVALID_SOCKET;
+            WaitForSingleObject(hreader, 3000);
+        }
+        CloseHandle(hreader);
+    }
+    if (hv_conn != INVALID_SOCKET)
+        closesocket(hv_conn);
+    if (hv_listen != INVALID_SOCKET)
+        closesocket(hv_listen);
 out:
     if (kernel && grant) {
         report("HcsRevokeVmAccess(kernel)", hcs.Revoke(id, kernel), NULL);
         report("HcsRevokeVmAccess(initrd)", hcs.Revoke(id, initrd), NULL);
     }
-    if (com_pipe != INVALID_HANDLE_VALUE)
-        CloseHandle(com_pipe);
     if (tmp_initrd && !DeleteFileW(tmp_initrd))
-        say("could not delete %ls: %lu\n", tmp_initrd, GetLastError());
+        say_path("could not delete ", tmp_initrd, "\n");
     say("hdv events: %ld\n", hdv_events);
     return FAILED(hr) ? 4 : 0;
 }
