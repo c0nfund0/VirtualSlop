@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "control_stub.h"
 #include "core/cpu_hyperv.h"
+#include "core/hcs_doc.h"
 #include "core/cpu_prio.h"
 #include "dev/tpm_file.h"
 
@@ -252,6 +253,13 @@ int main(void)
     CHECK(dies("-sandbox", "off"));
     CHECK(dies("-sandbox", "on"));
     CHECK(dies("--sandbox", "off"));
+    /* -engine, -gpu (docs/HCS_ENGINE.md): hcs and partition are vslop.exe's */
+    CHECK(parse("-engine", "native", "-fda", "x", (char *)NULL) == -1 && vm_opts.engine == ENGINE_NATIVE);
+    CHECK(parse("-engine", "kvm", "-gpu", "none", "-fda", "x", (char *)NULL) == -1 && vm_opts.gpu == GPU_NONE);
+    CHECK(dies("-engine", "hcs"));
+    CHECK(dies("-engine", "bogus"));
+    CHECK(dies("-gpu", "partition"));
+    CHECK(dies("-gpu", "all"));
 
     /* every -config key (vslop_config.h) is an option of the tables or a
      * platform's (those the stub platform does not know are listed) */
@@ -274,7 +282,8 @@ int main(void)
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
                         : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "host-key") ? "ralt" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
                         : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above"
-                        : !strcmp(o->key, "tpm-protect") ? "none" : "1";
+                        : !strcmp(o->key, "tpm-protect") ? "none" : !strcmp(o->key, "engine") ? "native"
+                        : !strcmp(o->key, "gpu") ? "none" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

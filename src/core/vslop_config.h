@@ -84,6 +84,7 @@ static const CfgOpt cfg_opts[] = {
     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
     { "gpu3d", CFG_ONOFF },
+    { "engine", CFG_VALUE }, { "gpu", CFG_VALUE },   /* since 0.7: -engine hcs, -gpu partition */
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "menu", CFG_VALUE },   { "share", CFG_SHARE },
     { "host-key", CFG_VALUE },   /* since 0.4.3 */

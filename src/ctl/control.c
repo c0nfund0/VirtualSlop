@@ -1828,6 +1828,20 @@ static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
+int (*ctl_engine_cmd)(const char *line, char *out, size_t outn);
+
+/* -engine hcs: the other engine's commands (control.h) */
+static void ctl_engine_command(CtlConn *c, const char *line)
+{
+    char out[CTL_ENG_OUT];
+    out[0] = 0;
+    int k = ctl_engine_cmd(line, out, sizeof out);
+    out[sizeof out - 1] = 0;
+    if (k == CTL_ENG_DATA) { CtlOut o = { 0 }; co_put(&o, out, strlen(out)); ctl_data(c, &o, "text"); free(o.p); }
+    else if (k == CTL_ENG_BYE) { ctl_reply(c, "OK %s", out); c->closing = 1; }
+    else ctl_reply(c, "%s %s", k == CTL_ENG_OK ? "OK" : "ERR", out);
+}
+
 /* One command line (NUL-free, no line end). */
 static void ctl_command(CtlConn *c, const char *line)
 {
@@ -1839,6 +1853,7 @@ static void ctl_command(CtlConn *c, const char *line)
     ctl_word(&rest, &rn);                           /* is there anything after the command? */
     int noarg = rn == 0;
     if (!n) return;                                 /* empty line: no reply, as a shell would */
+    if (ctl_engine_cmd) { ctl_engine_command(c, line); return; }
     if (ctl_is(w, n, "help") && noarg) { CtlOut o = { 0 }; co_put(&o, CTL_HELP, sizeof CTL_HELP - 1); ctl_data(c, &o, "text"); free(o.p); }
     else if (ctl_is(w, n, "screen")) {
         size_t an; const char *a = ctl_word(&p, &an);

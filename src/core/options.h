@@ -37,6 +37,8 @@ typedef struct VmOpts {
                               * platform's vm_create() narrows it to what the guest got */
     int hyperv_named;        /* 1: a list of names (all of them, or refuse to start);
                               * 0: "on" (what the host can give) or nothing */
+    int engine;              /* -engine: ENGINE_NATIVE (WHP/KVM) or ENGINE_HCS (core/hcs_doc.h) */
+    int gpu;                 /* -gpu: GPU_NONE or GPU_PARTITION (-engine hcs only) */
 } VmOpts;
 extern VmOpts vm_opts;
 

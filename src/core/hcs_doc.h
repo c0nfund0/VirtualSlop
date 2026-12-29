@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * hcs_doc.h - the portable half of "-engine hcs" (docs/HCS_ENGINE.md): a
+ * Windows guest run by Hyper-V through the Host Compute Service (HCS,
+ * computecore.dll) instead of vslop's own machine, so that it can get a
+ * GPU partition. The HCS calls, the window and the certificate are
+ * Windows-only (src/host/hcs_win.c, hcs_view_win.c, hcs_cert_win.c); what
+ * is decided before them is here, in plain C, so it is tested on Linux:
+ *
+ *  - which of the VM's options this mode uses, which it leaves out with a
+ *    note, and which it refuses (hcs_args_check());
+ *  - which disk file the VM runs on (hcs_disk_plan(), hcs_disk_header_ok());
+ *  - the documents sent to HCS (hcs_doc_create(), hcs_doc_gpu(),
+ *    hcs_doc_shutdown()), written with core/json_w.h, so every value is
+ *    escaped and nothing from vm.cfg is pasted into the JSON.
+ *
+ * Attackers (docs/CODING.md 2): vm.cfg and the disk image are files the
+ * user opens. Paths the owner named in vm.cfg are trusted as paths, but
+ * their text is still only ever a JSON string value; the disk's header is
+ * read as untrusted bytes. The guest never reaches this code: in this mode
+ * the guest runs under Hyper-V, and vslop only drives the VM from outside.
+ *
+ * Facts used: Microsoft's public HCS documentation (schema 2.x) and the
+ * JSON microsoft/WSL sends (MIT; field names and call order only), as
+ * proven on the owner's host by tools/gpup-hcs/gpup_hcs_probe.c on
+ * research/gpup-hcs (docs/GPUP_PLAN.md option C, 5.8-5.14). Written fresh.
+ */
+#ifndef VSLOP_CORE_HCS_DOC_H
+#define VSLOP_CORE_HCS_DOC_H
+#include <stddef.h>
+#include <stdint.h>
+#include "core/json_w.h"
+
+/* -engine and -gpu (core/options.c) */
+enum { ENGINE_NATIVE, ENGINE_HCS };     /* native: WHP on Windows, KVM on Linux */
+enum { GPU_NONE, GPU_PARTITION };
+
+#define HCS_SCHEMA_MINOR 7              /* schema 2.7: WSL's on Windows 11, the probe's */
+#define HCS_MEM_MIN_MB   512u
+#define HCS_MEM_MAX_MB   (1u << 20)     /* 1 TB */
+#define HCS_CPUS_MAX     64
+#define HCS_RES_W        1600           /* the synthetic video's mode */
+#define HCS_RES_H        900
+#define HCS_OWNER        "VirtualSlop"
+
+/* ------------------------------------------------------------ options
+ * argv: the run's options after -config is expanded (cfg_expand_argv()),
+ * argv[0] the program. Every word starting with '-' is looked up in the
+ * mode's table: used, left out (named in notes, one line), or refused (1
+ * line in err, saying what to remove). A word no table knows is refused:
+ * fail closed, so an option added later is refused here until someone
+ * decides what it means for this mode. Exactly one hard disk (-hda or a
+ * -drive that is not a CD) must be given. 1 = ok. */
+int hcs_args_check(int argc, char **argv, char *err, size_t errn, char *notes, size_t notesn);
+
+/* --------------------------------------------------------------- disk
+ * The disk the VM runs on. A .vhd or .vhdx is used as it is (Hyper-V
+ * opens it in place). Any other image vslop reads (raw, VDI) is converted
+ * once into a dynamic VHD in the VM's folder, named after the image
+ * (disk.vdi -> disk.vhd), and that VHD is the VM's disk from then on
+ * while the engine is hcs; the image is no longer written. A .vbox
+ * (VirtualBox's machine file) is refused: its snapshots and chain are
+ * not this mode's. folder: the VM's folder (vm.cfg's), or NULL for the
+ * image's own folder. out: the VHD's path. Returns HCS_DISK_USE,
+ * HCS_DISK_CONVERT, or 0 with err. */
+enum { HCS_DISK_USE = 1, HCS_DISK_CONVERT = 2 };
+int hcs_disk_plan(const char *disk, const char *folder, char *out, size_t outn, char *err, size_t errn);
+/* The first bytes of the image (n of them, untrusted): 0 with err for a
+ * VDI that is a differencing image (a VirtualBox snapshot, or a linked
+ * clone's disk): not this mode's yet. 1 otherwise. */
+int hcs_disk_header_ok(const uint8_t *p, size_t n, char *err, size_t errn);
+
+/* ---------------------------------------------------------- documents */
+typedef struct {
+    const char *vhd;                /* the VM's disk: absolute path */
+    uint32_t memory_mb;             /* HCS_MEM_MIN_MB..HCS_MEM_MAX_MB */
+    int cpus;                       /* 1..HCS_CPUS_MAX */
+    int width, height;              /* synthetic video, 640x480..7680x4320 */
+    const char *view_pipe;          /* basic-session pipe (\\.\pipe\NAME.BasicSession), NULL = none */
+    const char *user_sid;           /* who may open it: S-1-..., with view_pipe */
+} HcsVmDoc;
+/* The create document: schema 2.HCS_SCHEMA_MINOR, the compute system ends
+ * with its last handle (vslop's process), Hyper-V's UEFI without Secure
+ * Boot (no BootThis: with fresh variables it boots \EFI\BOOT\BOOTX64.EFI
+ * from the disk's ESP), the Shutdown and Heartbeat integration services,
+ * the VHD on synthetic SCSI, synthetic video (with the basic-session pipe
+ * when asked), keyboard and mouse, and HvSocket for SYSTEM and
+ * Administrators only. 1 = written into w (fresh from jw_init()); 0 with
+ * err for a value out of its bounds. */
+int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn);
+/* The Modify that gives the VM a GPU partition after it started: every
+ * host GPU, "Mirror", with the vendor extension (as WSL; "List" was
+ * accepted but gave no vGPU, docs/GPUP_PLAN.md 5.9). */
+int hcs_doc_gpu(JsonW *w);
+/* HcsShutDownComputeSystem's options: the guest's shutdown integration
+ * service. */
+int hcs_doc_shutdown(JsonW *w);
+/* The basic-session pipe's name for compute system id (a GUID's text):
+ * \\.\pipe\vslop-hcs-ID.BasicSession. 1 = it fit. */
+int hcs_view_pipe_name(const char *id, char *out, size_t outn);
+
+#endif /* VSLOP_CORE_HCS_DOC_H */

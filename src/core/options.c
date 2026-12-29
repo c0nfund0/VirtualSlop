@@ -17,6 +17,7 @@
 #include "core/cpu_hyperv.h"
 #include "core/cpu_prio.h"
 #include "core/capture.h"
+#include "core/hcs_doc.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
@@ -153,6 +154,26 @@ static int opt_cpu_limit(const char *v)
     if (n < 0) return 0;
     g_cpu_limit = n;
     return 1;
+}
+/* -engine native|hcs: hcs is the Windows build's (src/host/hcs_win.c);
+ * whp and kvm name the native engine of their own build */
+static int opt_engine(const char *v)
+{
+    if (!strcmp(v, "native") || !strcmp(v, WL("whp", "kvm"))) { vm_opts.engine = ENGINE_NATIVE; return 1; }
+#ifdef _WIN32
+    if (!strcmp(v, "hcs")) { vm_opts.engine = ENGINE_HCS; return 1; }
+#endif
+    return 0;
+}
+/* -gpu none|partition: partition needs -engine hcs (checked by vslop.c
+ * once every option is read; the Linux build has none) */
+static int opt_gpu(const char *v)
+{
+    if (!strcmp(v, "none") || !strcmp(v, "off")) { vm_opts.gpu = GPU_NONE; return 1; }
+#ifdef _WIN32
+    if (!strcmp(v, "partition")) { vm_opts.gpu = GPU_PARTITION; return 1; }
+#endif
+    return 0;
 }
 static int opt_share(const char *v)
 {
@@ -347,6 +368,23 @@ const OptDef opts_machine[] = {
              "            virglrenderer. Windows/WHP host first; without a host backend (a build\n"
              "            without virglrenderer, or Linux/KVM for now) the guest sees no 3D\n"
              "            capset and every 3D command is refused\n")),
+    OPT_V("-engine", opt_engine,
+          WL("-engine: native (or whp) or hcs", "-engine: native (or kvm); hcs is vslop.exe's on Windows (Hyper-V's Host Compute Service)"),
+          WL("  -engine E  what runs the VM: native (whp, the default: vslop's own machine on\n"
+             "            the Windows Hypervisor Platform) or hcs (Hyper-V runs a Windows guest\n"
+             "            through the Host Compute Service, for -gpu partition; needs an\n"
+             "            elevated vslop and the basic-session certificate, -hcs-cert; one VHD\n"
+             "            made from the VM's disk; no snapshots, shares or USB devices yet:\n"
+             "            docs/HCS_ENGINE.md)\n",
+             "  -engine E  what runs the VM: native (kvm, the default); hcs (Hyper-V's Host\n"
+             "            Compute Service) is vslop.exe's on Windows: docs/HCS_ENGINE.md\n")),
+    OPT_V("-gpu", opt_gpu,
+          WL("-gpu: none or partition", "-gpu: none (partition is vslop.exe's, with -engine hcs)"),
+          WL("  -gpu G    none (default) or partition: with -engine hcs, the guest gets a\n"
+             "            partition of every host GPU (Hyper-V's GPU-P; the guest needs the\n"
+             "            host's driver files copied in once: docs/HCS_ENGINE.md)\n",
+             "  -gpu G    none (default); partition (Hyper-V's GPU-P) is vslop.exe's, with\n"
+             "            -engine hcs\n")),
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),

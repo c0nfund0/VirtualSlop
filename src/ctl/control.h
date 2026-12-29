@@ -156,6 +156,16 @@ struct ctl_cfg_state {
     intptr_t pipe_ls;
 };
 extern struct ctl_cfg_state ctl_cfg;
+/* Another engine runs the VM (-engine hcs, src/host/hcs_win.c): set before
+ * ctl_start(), it takes every authenticated command line instead of the
+ * machine's commands (which would touch a machine that does not exist).
+ * The listeners, tokens, access lists, rate limit and session rule stay
+ * this file's. Returns CTL_ENG_OK / CTL_ENG_ERR ("OK " / "ERR " + out),
+ * CTL_ENG_DATA (out is a text block: DATA n text) or CTL_ENG_BYE ("OK " +
+ * out, then the session ends). Runs on the server thread. */
+enum { CTL_ENG_OK, CTL_ENG_ERR, CTL_ENG_DATA, CTL_ENG_BYE };
+#define CTL_ENG_OUT 2048
+extern int (*ctl_engine_cmd)(const char *line, char *out, size_t outn);
 int ctl_parse_addr(const char *s, size_t len, uint32_t *ip, uint16_t *port);
 int ctl_parse_token(const char *opt, const char *t, char *out, char *err, size_t errn);
 int ctl_token_eq(const char *want, const char *got, size_t n);

@@ -301,6 +301,7 @@ $(B)/bootdemo.img: tests/bootdemo.img | $(B)
 	cp tests/bootdemo.img $@
 
 test: all
+	./tests/test_hcs.sh
 	python3 tools/vslop_emu.py tests/bootdemo.img
 	python3 tests/test_pic_pit.py
 	python3 tests/test_cmos.py

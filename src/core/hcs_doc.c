@@ -1,0 +1,314 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* hcs_doc.c - see hcs_doc.h. */
+#include "core/hcs_doc.h"
+#include <stdio.h>
+#include <string.h>
+
+/* ------------------------------------------------------------ options */
+enum { HO_USE, HO_IGNORE, HO_REFUSE };
+typedef struct {
+    const char *name;
+    int what;
+    const char *why;                /* HO_REFUSE: the reason; HO_IGNORE: NULL */
+} HcsOpt;
+
+/* Every option vslop.exe knows (core/options.c, ctl/ctl_options.c and
+ * vslop.c's own). Left out: what Hyper-V's own machine replaces (firmware,
+ * controllers, the CPU features, the input devices) or what the first
+ * increment does not offer yet (network, TPM, CD drives: a note, so a
+ * vm.cfg written for vslop's engine still starts). Refused: what the
+ * owner asked for by hand and would silently lose (shared folders, USB
+ * devices, sound, another boot path, the serial and VNC ports). */
+static const HcsOpt hcs_opts[] = {
+    { "-m", HO_USE, NULL }, { "-smp", HO_USE, NULL }, { "-hda", HO_USE, NULL }, { "-drive", HO_USE, NULL },
+    { "-engine", HO_USE, NULL }, { "-gpu", HO_USE, NULL }, { "-control", HO_USE, NULL },
+    { "-display", HO_USE, NULL },
+    /* Hyper-V's machine has its own of these, or the first increment none */
+    { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_IGNORE, NULL },
+    { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },
+    { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_IGNORE, NULL }, { "-guest-tools", HO_IGNORE, NULL },
+    { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
+    { "-x2apic", HO_IGNORE, NULL }, { "-nested", HO_IGNORE, NULL }, { "-hyperv", HO_IGNORE, NULL },
+    { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
+    { "-ahci", HO_IGNORE, NULL }, { "-ide", HO_IGNORE, NULL }, { "-hd-bus", HO_IGNORE, NULL },
+    { "-usb", HO_IGNORE, NULL }, { "-kbd", HO_IGNORE, NULL }, { "-rtc", HO_IGNORE, NULL },
+    { "-vga", HO_IGNORE, NULL }, { "-uuid", HO_IGNORE, NULL }, { "-rng", HO_IGNORE, NULL },
+    { "-agent", HO_IGNORE, NULL }, { "-noagent", HO_IGNORE, NULL }, { "-agent-dir", HO_IGNORE, NULL },
+    { "-agent-clip", HO_IGNORE, NULL }, { "-agent-files", HO_IGNORE, NULL }, { "-snapdir", HO_IGNORE, NULL },
+    { "-capture-dir", HO_IGNORE, NULL }, { "-on-crash", HO_IGNORE, NULL }, { "-werror", HO_IGNORE, NULL },
+    { "-disk-reserve", HO_IGNORE, NULL }, { "-profile", HO_IGNORE, NULL }, { "-accel", HO_IGNORE, NULL },
+    { "-close", HO_IGNORE, NULL }, { "-menu", HO_IGNORE, NULL }, { "-host-key", HO_IGNORE, NULL },
+    { "-gditext", HO_IGNORE, NULL }, { "-attach", HO_IGNORE, NULL }, { "-attach-owner", HO_IGNORE, NULL },
+    /* asked for by hand, and lost without a word if left out */
+    { "-share", HO_REFUSE, "shared folders are vslop's own device" },
+    { "-usbdev", HO_REFUSE, "host USB devices are vslop's own USB controller" },
+    { "-audio", HO_REFUSE, "sound is vslop's own device" },
+    { "-gpu3d", HO_REFUSE, "-gpu3d is vslop's virtio-gpu; the GPU partition is -gpu partition" },
+    { "-virtio-input", HO_REFUSE, "virtio input is vslop's own device" },
+    { "-virtio-blk-empty", HO_REFUSE, "virtio-blk is vslop's own device" },
+    { "-kernel", HO_REFUSE, "this mode boots Windows from its disk" },
+    { "-initrd", HO_REFUSE, "this mode boots Windows from its disk" },
+    { "-append", HO_REFUSE, "this mode boots Windows from its disk" },
+    { "-fda", HO_REFUSE, "Hyper-V's machine has no floppy drive" },
+    { "-vbox-snapshot", HO_REFUSE, "snapshots are not this mode's yet" },
+    { "-serial", HO_REFUSE, "COM1 is vslop's own device" },
+    { "-vnc", HO_REFUSE, "the VNC server shows vslop's own display" },
+    { "-record", HO_REFUSE, "recording takes vslop's own display" },
+    { "-service", HO_REFUSE, "running as a service is a later step" },
+    { "-service-timeout", HO_REFUSE, "running as a service is a later step" },
+};
+
+static const HcsOpt *hcs_opt_find(const char *a)
+{
+    if (a[0] == '-' && a[1] == '-') a++;        /* "--opt" is "-opt" */
+    for (size_t i = 0; i < sizeof hcs_opts / sizeof hcs_opts[0]; i++)
+        if (!strcmp(hcs_opts[i].name, a)) return &hcs_opts[i];
+    return NULL;
+}
+
+static void hcs_note_add(char *notes, size_t n, const char *name)
+{
+    if (!n) return;
+    size_t at = strlen(notes), l = strlen(name);
+    for (const char *p = notes; (p = strstr(p, name)) != NULL; p += l)   /* each name once, whole words */
+        if ((p == notes || p[-1] == ' ') && (p[l] == 0 || p[l] == ' ')) return;
+    snprintf(notes + at, n - at, "%s%s", at ? " " : "", name);   /* truncated when full: notes only */
+}
+
+/* "-drive FILE,...": a CD (media=cdrom among its options)? */
+static int hcs_drive_is_cd(const char *v)
+{
+    const char *c = strchr(v, ',');
+    while (c) {
+        if (!strncmp(c + 1, "media=cdrom", 11) && (c[12] == 0 || c[12] == ',')) return 1;
+        c = strchr(c + 1, ',');
+    }
+    return 0;
+}
+
+int hcs_args_check(int argc, char **argv, char *err, size_t errn, char *notes, size_t notesn)
+{
+    int disks = 0;
+    if (notesn) notes[0] = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] != '-') continue;              /* a value (paths and numbers do not start with '-') */
+        const HcsOpt *o = hcs_opt_find(a);
+        const char *v = i + 1 < argc ? argv[i + 1] : "";
+        if (!o) {
+            snprintf(err, errn, "%s is not supported with -engine hcs (docs/HCS_ENGINE.md lists what is): remove it", a);
+            return 0;
+        }
+        if (o->what == HO_REFUSE) {
+            if (!strcmp(o->name, "-gpu3d") && !strcmp(v, "off")) continue;   /* -gpu3d off: nothing asked */
+            if (!strcmp(o->name, "-virtio-input") && !strcmp(v, "off")) continue;
+            snprintf(err, errn, "%s cannot be used with -engine hcs (%s): remove it", a, o->why);
+            return 0;
+        }
+        if (o->what == HO_IGNORE) {
+            hcs_note_add(notes, notesn, o->name);
+            continue;
+        }
+        if (!strcmp(o->name, "-hda")) disks++;
+        else if (!strcmp(o->name, "-drive")) {
+            if (hcs_drive_is_cd(v)) hcs_note_add(notes, notesn, "-drive(CD)");
+            else disks++;
+        }
+    }
+    if (disks != 1) {
+        snprintf(err, errn, "-engine hcs needs exactly one hard disk (hda or one disk line), not %d", disks);
+        return 0;
+    }
+    return 1;
+}
+
+/* --------------------------------------------------------------- disk */
+static int hcs_ext_is(const char *ext, const char *want)   /* case-blind, ASCII */
+{
+    for (; *ext && *want; ext++, want++) {
+        char c = *ext;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != *want) return 0;
+    }
+    return !*ext && !*want;
+}
+
+int hcs_disk_plan(const char *disk, const char *folder, char *out, size_t outn, char *err, size_t errn)
+{
+    if (!disk || !*disk) { snprintf(err, errn, "no disk"); return 0; }
+    size_t len = strlen(disk), b = len;
+    while (b && disk[b - 1] != '/' && disk[b - 1] != '\\' && !(b == 2 && disk[1] == ':')) b--;
+    const char *base = disk + b;
+    const char *dot = strrchr(base, '.');
+    const char *ext = dot ? dot + 1 : "";
+    if (hcs_ext_is(ext, "vhd") || hcs_ext_is(ext, "vhdx")) {
+        if (len >= outn) { snprintf(err, errn, "the disk's path is too long"); return 0; }
+        memcpy(out, disk, len + 1);
+        return HCS_DISK_USE;
+    }
+    if (hcs_ext_is(ext, "vbox")) {
+        snprintf(err, errn, "%s is a VirtualBox machine file: -engine hcs needs the disk image itself "
+                 "(and no snapshots); import the VM first (vslop import, or the manager)", base);
+        return 0;
+    }
+    size_t stem = dot && dot > base ? (size_t)(dot - base) : strlen(base);
+    if (!stem) { snprintf(err, errn, "the disk's file name is empty"); return 0; }
+    const char *dir = folder ? folder : disk;
+    size_t dl = folder ? strlen(folder) : b;     /* the image's folder: its path up to the name */
+    int sep = dl && dir[dl - 1] != '/' && dir[dl - 1] != '\\';
+    char sepc = '\\';
+    for (size_t i = 0; i < dl; i++) if (dir[i] == '/') { sepc = '/'; break; }
+    int n = snprintf(out, outn, "%.*s%s%.*s.vhd", (int)dl, dir, sep ? (sepc == '/' ? "/" : "\\") : "", (int)stem, base);
+    if (n < 0 || (size_t)n >= outn) { snprintf(err, errn, "the VHD's path is too long"); return 0; }
+    return HCS_DISK_CONVERT;
+}
+
+static uint32_t hcs_le32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+int hcs_disk_header_ok(const uint8_t *p, size_t n, char *err, size_t errn)
+{
+    /* VDI: signature BEDA107Fh at 40h, the image type at 4Ch (disk/disk_vdi.h) */
+    if (n >= 0x50 && hcs_le32(p + 0x40) == 0xBEDA107Fu && hcs_le32(p + 0x4C) == 4) {
+        snprintf(err, errn, "the disk is a differencing VDI (a VirtualBox snapshot or a linked clone): "
+                 "-engine hcs takes a disk without snapshots yet");
+        return 0;
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------- documents */
+static int hcs_sid_ok(const char *s)            /* S-1-<digits>(-<digits>)*, short */
+{
+    if (!s || strncmp(s, "S-1-", 4) || strlen(s) > 184) return 0;
+    int digits = 0;
+    for (const char *p = s + 4; *p; p++) {
+        if (*p >= '0' && *p <= '9') digits++;
+        else if (*p == '-' && digits) digits = 0;
+        else return 0;
+    }
+    return digits > 0;
+}
+
+static int hcs_pipe_ok(const char *s)           /* \\.\pipe\NAME, NAME printable ASCII without '\' */
+{
+    static const char pre[] = "\\\\.\\pipe\\";
+    size_t pl = sizeof pre - 1;
+    if (!s || strncmp(s, pre, pl) || !s[pl] || strlen(s) > 200) return 0;
+    for (const char *p = s + pl; *p; p++)
+        if (*p <= 0x20 || *p >= 0x7f || *p == '\\' || *p == '/' || *p == '"') return 0;
+    return 1;
+}
+
+int hcs_view_pipe_name(const char *id, char *out, size_t outn)
+{
+    int n = snprintf(out, outn, "\\\\.\\pipe\\vslop-hcs-%s.BasicSession", id ? id : "");
+    return id && *id && n > 0 && (size_t)n < outn && hcs_pipe_ok(out);
+}
+
+/* The default bind/connect rule for HvSocket: SYSTEM and Administrators */
+#define HCS_SD_ADMINS "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+
+int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
+{
+    if (!d->vhd || !*d->vhd) { snprintf(err, errn, "no disk"); return 0; }
+    if (d->memory_mb < HCS_MEM_MIN_MB || d->memory_mb > HCS_MEM_MAX_MB) {
+        snprintf(err, errn, "-m %u: -engine hcs takes %u to %u MB", d->memory_mb, HCS_MEM_MIN_MB, HCS_MEM_MAX_MB);
+        return 0;
+    }
+    if (d->cpus < 1 || d->cpus > HCS_CPUS_MAX) { snprintf(err, errn, "-smp %d: 1 to %d", d->cpus, HCS_CPUS_MAX); return 0; }
+    if (d->width < 640 || d->width > 7680 || d->height < 480 || d->height > 4320) {
+        snprintf(err, errn, "screen %dx%d: 640x480 to 7680x4320", d->width, d->height);
+        return 0;
+    }
+    if (d->view_pipe && (!hcs_pipe_ok(d->view_pipe) || !hcs_sid_ok(d->user_sid))) {
+        snprintf(err, errn, "the basic-session pipe or the user's SID is malformed");
+        return 0;
+    }
+    jw_obj(w);
+    jw_key(w, "Owner"); jw_str(w, HCS_OWNER);
+    jw_key(w, "SchemaVersion"); jw_obj(w);
+    jw_key(w, "Major"); jw_int(w, 2);
+    jw_key(w, "Minor"); jw_int(w, HCS_SCHEMA_MINOR);
+    jw_end(w);
+    jw_key(w, "ShouldTerminateOnLastHandleClosed"); jw_bool(w, 1);
+    jw_key(w, "VirtualMachine"); jw_obj(w);
+    jw_key(w, "StopOnReset"); jw_bool(w, 0);    /* Windows restarts (updates, new hardware) */
+    jw_key(w, "Chipset"); jw_obj(w);
+    jw_key(w, "Uefi"); jw_obj(w);
+    jw_key(w, "Console"); jw_str(w, "Default");
+    jw_key(w, "ApplySecureBootTemplate"); jw_str(w, "Skip");
+    jw_end(w);
+    jw_end(w);
+    jw_key(w, "ComputeTopology"); jw_obj(w);
+    jw_key(w, "Memory"); jw_obj(w);
+    jw_key(w, "SizeInMB"); jw_int(w, d->memory_mb);
+    jw_key(w, "AllowOvercommit"); jw_bool(w, 1);
+    jw_end(w);
+    jw_key(w, "Processor"); jw_obj(w);
+    jw_key(w, "Count"); jw_int(w, d->cpus);
+    jw_end(w);
+    jw_end(w);
+    /* the integration services HcsShutDownComputeSystem needs (without
+     * them it answers ERROR_NOT_SUPPORTED: docs/GPUP_PLAN.md 5.9) */
+    jw_key(w, "Services"); jw_obj(w);
+    jw_key(w, "Shutdown"); jw_obj(w); jw_end(w);
+    jw_key(w, "Heartbeat"); jw_obj(w); jw_end(w);
+    jw_end(w);
+    jw_key(w, "Devices"); jw_obj(w);
+    jw_key(w, "Scsi"); jw_obj(w);
+    jw_key(w, "Primary"); jw_obj(w);
+    jw_key(w, "Attachments"); jw_obj(w);
+    jw_key(w, "0"); jw_obj(w);
+    jw_key(w, "Type"); jw_str(w, "VirtualDisk");
+    jw_key(w, "Path"); jw_str(w, d->vhd);
+    jw_end(w);
+    jw_end(w);
+    jw_end(w);
+    jw_end(w);
+    /* always there: the VM worker fails for a Windows guest without it */
+    jw_key(w, "VideoMonitor"); jw_obj(w);
+    jw_key(w, "HorizontalResolution"); jw_int(w, d->width);
+    jw_key(w, "VerticalResolution"); jw_int(w, d->height);
+    if (d->view_pipe) {
+        jw_key(w, "ConnectionOptions"); jw_obj(w);
+        jw_key(w, "NamedPipe"); jw_str(w, d->view_pipe);
+        jw_key(w, "AccessSids"); jw_arr(w); jw_str(w, d->user_sid); jw_end(w);
+        jw_end(w);
+    }
+    jw_end(w);
+    jw_key(w, "Keyboard"); jw_obj(w); jw_end(w);
+    jw_key(w, "Mouse"); jw_obj(w); jw_end(w);
+    jw_key(w, "HvSocket"); jw_obj(w);
+    jw_key(w, "HvSocketConfig"); jw_obj(w);
+    jw_key(w, "DefaultBindSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
+    jw_key(w, "DefaultConnectSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
+    jw_end(w);
+    jw_end(w);
+    jw_end(w);                                  /* Devices */
+    jw_end(w);                                  /* VirtualMachine */
+    jw_end(w);
+    if (!jw_text(w)) { snprintf(err, errn, "the create document could not be written (a path that is not UTF-8?)"); return 0; }
+    return 1;
+}
+
+int hcs_doc_gpu(JsonW *w)
+{
+    jw_obj(w);
+    jw_key(w, "ResourcePath"); jw_str(w, "VirtualMachine/ComputeTopology/Gpu");
+    jw_key(w, "RequestType"); jw_str(w, "Update");
+    jw_key(w, "Settings"); jw_obj(w);
+    jw_key(w, "AssignmentMode"); jw_str(w, "Mirror");
+    jw_key(w, "AllowVendorExtension"); jw_bool(w, 1);
+    jw_end(w);
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
+
+int hcs_doc_shutdown(JsonW *w)
+{
+    jw_obj(w);
+    jw_key(w, "Mechanism"); jw_str(w, "IntegrationService");
+    jw_key(w, "Type"); jw_str(w, "Shutdown");
+    jw_end(w);
+    return jw_text(w) != NULL;
+}

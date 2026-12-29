@@ -1,0 +1,465 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Unit test of -engine hcs's portable half: the JSON writer
+ * (src/core/json_w.c), the documents and option policy
+ * (src/core/hcs_doc.c), the VHD writer (src/disk/vhd_write.c) and the
+ * control port's commands in that mode (src/ctl/hcs_ctl.c). Built with
+ * ASan + UBSan by tests/test_hcs.sh, which also checks that every
+ * document this writes parses as JSON (Python's json) and that the VHD
+ * reads back as the raw image under qemu-img when it is installed.
+ *
+ * usage: test_hcs OUTDIR   (writes OUTDIR/doc-*.json, OUTDIR/disk.raw, OUTDIR/disk.vhd)
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "core/json_w.h"
+#include "core/hcs_doc.h"
+#include "disk/vhd_write.h"
+#include "ctl/hcs_ctl.h"
+#include "ctl/control.h"
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static const char *outdir = ".";
+
+static void save(const char *name, const void *p, size_t n)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", outdir, name);
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(p, 1, n, f) == n, "cannot write %s", path);
+    if (f) fclose(f);
+}
+
+/* ------------------------------------------------------------- json_w */
+static void str_is(const char *in, const char *want)
+{
+    JsonW w;
+    jw_init(&w);
+    jw_str(&w, in);
+    const char *t = jw_text(&w);
+    if (want) CHECK(t && !strcmp(t, want), "jw_str: got %s, want %s", t ? t : "(bad)", want);
+    else CHECK(!t, "jw_str: %s accepted (should be refused)", t);
+    jw_free(&w);
+}
+
+static void test_json(void)
+{
+    str_is("plain", "\"plain\"");
+    str_is("a\"b\\c", "\"a\\\"b\\\\c\"");
+    str_is("C:\\VMs\\\"x\"\\disk.vhd", "\"C:\\\\VMs\\\\\\\"x\\\"\\\\disk.vhd\"");
+    str_is("tab\tnl\ncr\rbell\x07" "del\x7f" "esc\x1b", "\"tab\\u0009nl\\u000acr\\u000dbell\\u0007del\\u007fesc\\u001b\"");
+    str_is("J\xC3\xB6rg \xE2\x82\xAC \xF0\x9F\x92\xBE", "\"J\xC3\xB6rg \xE2\x82\xAC \xF0\x9F\x92\xBE\"");
+    str_is("}],\"Owner\":\"x", "\"}],\\\"Owner\\\":\\\"x\"");   /* an injection attempt stays one string */
+    str_is("", "\"\"");
+    str_is("bad \xC3", NULL);                  /* cut UTF-8 */
+    str_is("bad \xC0\xAF", NULL);              /* overlong '/' */
+    str_is("bad \xED\xA0\x80", NULL);          /* a surrogate */
+    str_is("bad \xF4\x90\x80\x80", NULL);      /* above U+10FFFF */
+    str_is("bad \xFF", NULL);
+    str_is(NULL, NULL);
+
+    JsonW w;
+    jw_init(&w);
+    jw_obj(&w); jw_key(&w, "a"); jw_int(&w, -5); jw_key(&w, "b"); jw_arr(&w); jw_bool(&w, 1); jw_bool(&w, 0);
+    jw_int(&w, 9223372036854775807LL); jw_obj(&w); jw_end(&w); jw_end(&w); jw_key(&w, "k\"ey"); jw_str(&w, "v"); jw_end(&w);
+    const char *t = jw_text(&w);
+    CHECK(t && !strcmp(t, "{\"a\":-5,\"b\":[true,false,9223372036854775807,{}],\"k\\\"ey\":\"v\"}"), "nested: %s", t ? t : "(bad)");
+    jw_free(&w);
+
+    /* structure errors: each makes the writer bad, and stays bad */
+    jw_init(&w); jw_obj(&w); jw_str(&w, "value without a key"); jw_end(&w);
+    CHECK(!jw_text(&w), "a value where a key belongs was accepted"); jw_free(&w);
+    jw_init(&w); jw_arr(&w); jw_key(&w, "key in an array"); jw_end(&w);
+    CHECK(!jw_text(&w), "a key in an array was accepted"); jw_free(&w);
+    jw_init(&w); jw_obj(&w); jw_key(&w, "a"); jw_key(&w, "b"); jw_int(&w, 1); jw_end(&w);
+    CHECK(!jw_text(&w), "two keys in a row were accepted"); jw_free(&w);
+    jw_init(&w); jw_obj(&w); jw_key(&w, "a"); jw_end(&w);
+    CHECK(!jw_text(&w), "a key without a value was accepted"); jw_free(&w);
+    jw_init(&w); jw_obj(&w);
+    CHECK(!jw_text(&w), "an open object was accepted"); jw_free(&w);
+    jw_init(&w); jw_end(&w);
+    CHECK(!jw_text(&w), "an end with nothing open was accepted"); jw_free(&w);
+    jw_init(&w); jw_int(&w, 1); jw_int(&w, 2);
+    CHECK(!jw_text(&w), "two top-level values were accepted"); jw_free(&w);
+    jw_init(&w);
+    for (int i = 0; i < JW_DEPTH + 1; i++) jw_arr(&w);
+    for (int i = 0; i < JW_DEPTH + 1; i++) jw_end(&w);
+    CHECK(!jw_text(&w), "nesting deeper than JW_DEPTH was accepted"); jw_free(&w);
+    jw_init(&w);
+    for (int i = 0; i < JW_DEPTH; i++) jw_arr(&w);
+    for (int i = 0; i < JW_DEPTH; i++) jw_end(&w);
+    CHECK(jw_text(&w) != NULL, "nesting of exactly JW_DEPTH was refused"); jw_free(&w);
+    jw_init(&w);
+    CHECK(!jw_text(&w), "an empty writer gave text"); jw_free(&w);
+    /* the size cap */
+    {
+        char *big = (char *)malloc(JW_MAX / 4 + 1);
+        memset(big, 'x', JW_MAX / 4);
+        big[JW_MAX / 4] = 0;
+        jw_init(&w); jw_arr(&w);
+        for (int i = 0; i < 5; i++) jw_str(&w, big);
+        jw_end(&w);
+        CHECK(!jw_text(&w), "more than JW_MAX bytes were accepted");
+        jw_free(&w);
+        free(big);
+    }
+}
+
+/* ------------------------------------------------------------ documents */
+static void test_docs(void)
+{
+    char err[300];
+    HcsVmDoc d;
+    memset(&d, 0, sizeof d);
+    d.vhd = "C:\\VMs\\W\xC3\xB6rk \"1\"\\disk.vhd";
+    d.memory_mb = 8192;
+    d.cpus = 4;
+    d.width = HCS_RES_W;
+    d.height = HCS_RES_H;
+    d.view_pipe = "\\\\.\\pipe\\vslop-hcs-0123ABCD-0000-4000-8000-00000000CAFE.BasicSession";
+    d.user_sid = "S-1-5-21-1111-2222-3333-1001";
+    JsonW w;
+    jw_init(&w);
+    int ok = hcs_doc_create(&d, &w, err, sizeof err);
+    const char *t = jw_text(&w);
+    static const char want[] =
+        "{\"Owner\":\"VirtualSlop\",\"SchemaVersion\":{\"Major\":2,\"Minor\":7},"
+        "\"ShouldTerminateOnLastHandleClosed\":true,\"VirtualMachine\":{\"StopOnReset\":false,"
+        "\"Chipset\":{\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Skip\"}},"
+        "\"ComputeTopology\":{\"Memory\":{\"SizeInMB\":8192,\"AllowOvercommit\":true},\"Processor\":{\"Count\":4}},"
+        "\"Services\":{\"Shutdown\":{},\"Heartbeat\":{}},"
+        "\"Devices\":{\"Scsi\":{\"Primary\":{\"Attachments\":{\"0\":{\"Type\":\"VirtualDisk\","
+        "\"Path\":\"C:\\\\VMs\\\\W\xC3\xB6rk \\\"1\\\"\\\\disk.vhd\"}}}},"
+        "\"VideoMonitor\":{\"HorizontalResolution\":1600,\"VerticalResolution\":900,"
+        "\"ConnectionOptions\":{\"NamedPipe\":\"\\\\\\\\.\\\\pipe\\\\vslop-hcs-0123ABCD-0000-4000-8000-00000000CAFE.BasicSession\","
+        "\"AccessSids\":[\"S-1-5-21-1111-2222-3333-1001\"]}},"
+        "\"Keyboard\":{},\"Mouse\":{},\"HvSocket\":{\"HvSocketConfig\":{"
+        "\"DefaultBindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
+        "\"DefaultConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\"}}}}}";
+    CHECK(ok && t && !strcmp(t, want), "create document:\n got  %s\n want %s\n (%s)", t ? t : "(bad)", want, ok ? "" : err);
+    if (t) save("doc-create.json", t, strlen(t));
+    jw_free(&w);
+
+    /* without the pipe: no ConnectionOptions */
+    d.view_pipe = NULL;
+    jw_init(&w);
+    ok = hcs_doc_create(&d, &w, err, sizeof err);
+    t = jw_text(&w);
+    CHECK(ok && t && !strstr(t, "ConnectionOptions") && strstr(t, "\"VideoMonitor\":{\"HorizontalResolution\":1600,\"VerticalResolution\":900}"),
+          "no pipe: %s", t ? t : err);
+    if (t) save("doc-create-nopipe.json", t, strlen(t));
+    jw_free(&w);
+    d.view_pipe = "\\\\.\\pipe\\vslop-hcs-x.BasicSession";
+
+    /* bounds and malformed values: refused with a reason, nothing written */
+    struct { const char *what; HcsVmDoc d; } bad[] = {
+        { "no disk", d }, { "memory below", d }, { "memory above", d }, { "0 cpus", d }, { "65 cpus", d },
+        { "tiny screen", d }, { "huge screen", d }, { "pipe outside \\\\.\\pipe", d }, { "pipe with a quote", d },
+        { "pipe with a backslash", d }, { "SID", d }, { "SID with letters", d }, { "path not UTF-8", d },
+    };
+    bad[0].d.vhd = "";
+    bad[1].d.memory_mb = HCS_MEM_MIN_MB - 1;
+    bad[2].d.memory_mb = HCS_MEM_MAX_MB + 1;
+    bad[3].d.cpus = 0;
+    bad[4].d.cpus = HCS_CPUS_MAX + 1;
+    bad[5].d.width = 320;
+    bad[6].d.height = 5000;
+    bad[7].d.view_pipe = "C:\\x.BasicSession";
+    bad[8].d.view_pipe = "\\\\.\\pipe\\a\"b";
+    bad[9].d.view_pipe = "\\\\.\\pipe\\a\\b";
+    bad[10].d.user_sid = "S-1-5-";
+    bad[11].d.user_sid = "S-1-5-21-ABC";
+    bad[12].d.vhd = "C:\\VMs\\\xFF.vhd";
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        jw_init(&w);
+        err[0] = 0;
+        ok = hcs_doc_create(&bad[i].d, &w, err, sizeof err);
+        CHECK(!ok && err[0], "%s: accepted", bad[i].what);
+        jw_free(&w);
+    }
+
+    jw_init(&w);
+    CHECK(hcs_doc_gpu(&w) && !strcmp(jw_text(&w),
+          "{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Gpu\",\"RequestType\":\"Update\","
+          "\"Settings\":{\"AssignmentMode\":\"Mirror\",\"AllowVendorExtension\":true}}"), "gpu: %s", jw_text(&w));
+    if (jw_text(&w)) save("doc-gpu.json", jw_text(&w), strlen(jw_text(&w)));
+    jw_free(&w);
+    jw_init(&w);
+    CHECK(hcs_doc_shutdown(&w) && !strcmp(jw_text(&w), "{\"Mechanism\":\"IntegrationService\",\"Type\":\"Shutdown\"}"),
+          "shutdown: %s", jw_text(&w));
+    if (jw_text(&w)) save("doc-shutdown.json", jw_text(&w), strlen(jw_text(&w)));
+    jw_free(&w);
+
+    char pipe[200];
+    CHECK(hcs_view_pipe_name("0123ABCD-0000-4000-8000-00000000CAFE", pipe, sizeof pipe) &&
+          !strcmp(pipe, "\\\\.\\pipe\\vslop-hcs-0123ABCD-0000-4000-8000-00000000CAFE.BasicSession"), "pipe name: %s", pipe);
+    CHECK(!hcs_view_pipe_name("", pipe, sizeof pipe), "empty id accepted");
+    CHECK(!hcs_view_pipe_name("a\\b", pipe, sizeof pipe), "id with a backslash accepted");
+    CHECK(!hcs_view_pipe_name("0123ABCD-0000-4000-8000-00000000CAFE", pipe, 20), "a pipe name that does not fit was accepted");
+}
+
+/* -------------------------------------------------------------- options */
+static int args(const char *line, char *err, size_t errn, char *notes, size_t notesn)
+{
+    static char buf[1024];
+    char *v[64];
+    int n = 0;
+    snprintf(buf, sizeof buf, "vslop %s", line);
+    for (char *p = strtok(buf, " "); p && n < 63; p = strtok(NULL, " ")) v[n++] = p;
+    v[n] = NULL;
+    err[0] = 0;
+    return hcs_args_check(n, v, err, errn, notes, notesn);
+}
+
+static void test_args(void)
+{
+    char err[300], notes[300];
+    CHECK(args("-engine hcs -hda disk.vdi", err, sizeof err, notes, sizeof notes) && !notes[0], "minimal: %s", err);
+    CHECK(args("-engine hcs -drive disk.vdi -m 8192 -smp 4 -gpu partition -control pipe:w11 -display none",
+               err, sizeof err, notes, sizeof notes) && !notes[0], "every used option: %s / %s", err, notes);
+    CHECK(args("-engine hcs -hda d.vdi -net user -nic user -tpm d.tpm -usb -bios bundled:ovmf -cdrom x.iso -agent off -rtc local -net user",
+               err, sizeof err, notes, sizeof notes), "ignored ones refused: %s", err);
+    CHECK(!strcmp(notes, "-net -nic -tpm -usb -bios -cdrom -agent -rtc"), "notes: [%s]", notes);
+    CHECK(args("-engine hcs -hda d.vdi -drive x.iso,media=cdrom", err, sizeof err, notes, sizeof notes) &&
+          strstr(notes, "-drive(CD)"), "a CD drive: %s / %s", err, notes);
+    CHECK(args("-engine hcs -hda d.vdi -gpu3d off -gpu3d", err, sizeof err, notes, sizeof notes) == 0 &&
+          strstr(err, "-gpu3d"), "-gpu3d on accepted: %s", err);
+    CHECK(args("-engine hcs -hda d.vdi -gpu3d off", err, sizeof err, notes, sizeof notes), "-gpu3d off refused: %s", err);
+    static const char *const refused[] = {
+        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-audio", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
+        "-serial tcp:5555", "-vnc 5900", "-record x.avi", "-virtio-input", "-vbox-snapshot s", "-service x",
+        "-bogus-option", "-snapshot", "-create",
+    };
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        char line[200];
+        snprintf(line, sizeof line, "-engine hcs -hda d.vdi %s", refused[i]);
+        int ok = args(line, err, sizeof err, notes, sizeof notes);
+        CHECK(!ok && strstr(err, "remove it"), "%s: accepted (%s)", refused[i], err);
+    }
+    CHECK(!args("-engine hcs -hda a.vdi -drive b.vdi", err, sizeof err, notes, sizeof notes) && strstr(err, "exactly one"),
+          "two disks accepted: %s", err);
+    CHECK(!args("-engine hcs -cdrom x.iso", err, sizeof err, notes, sizeof notes) && strstr(err, "not 0"), "no disk accepted: %s", err);
+    /* a tiny notes buffer: truncated, never overrun (ASan) */
+    CHECK(args("-engine hcs -hda d.vdi -net user -tpm x -usb", err, sizeof err, notes, 6), "tiny notes: %s", err);
+    CHECK(strlen(notes) < 6, "notes overran: %s", notes);
+}
+
+/* ----------------------------------------------------------------- disk */
+static void test_disk(void)
+{
+    char out[300], err[300];
+    CHECK(hcs_disk_plan("C:\\VMs\\w11\\disk.vhd", "C:\\VMs\\w11", out, sizeof out, err, sizeof err) == HCS_DISK_USE &&
+          !strcmp(out, "C:\\VMs\\w11\\disk.vhd"), "vhd: %s", out);
+    CHECK(hcs_disk_plan("D:\\x\\Big.VHDX", NULL, out, sizeof out, err, sizeof err) == HCS_DISK_USE, "vhdx: %s", err);
+    CHECK(hcs_disk_plan("C:\\VMs\\w11\\disk.vdi", "C:\\VMs\\w11", out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "C:\\VMs\\w11\\disk.vhd"), "vdi in the folder: %s", out);
+    CHECK(hcs_disk_plan("D:\\images\\win.img", "C:\\VMs\\w11\\", out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "C:\\VMs\\w11\\win.vhd"), "image outside: %s", out);
+    CHECK(hcs_disk_plan("/vms/w11/disk.vdi", "/vms/w11", out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "/vms/w11/disk.vhd"), "posix: %s", out);
+    CHECK(hcs_disk_plan("/img/raw", NULL, out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "/img/raw.vhd"), "no extension: %s", out);
+    CHECK(hcs_disk_plan("disk.vdi", NULL, out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "disk.vhd"), "bare name: %s", out);
+    CHECK(hcs_disk_plan("my.disk.vdi", "C:", out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "C:\\my.disk.vhd"), "two dots: %s", out);
+    CHECK(!hcs_disk_plan("C:\\VMs\\DEV\\DEV.vbox", NULL, out, sizeof out, err, sizeof err) && strstr(err, "VirtualBox"),
+          ".vbox accepted: %s", out);
+    CHECK(hcs_disk_plan("C:\\VMs\\x\\.vdi", NULL, out, sizeof out, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(out, "C:\\VMs\\x\\.vdi.vhd"), "a name that is all extension: %s", out);
+    CHECK(!hcs_disk_plan("C:\\VMs\\x\\", NULL, out, sizeof out, err, sizeof err), "a folder accepted: %s", out);
+    CHECK(!hcs_disk_plan("", NULL, out, sizeof out, err, sizeof err), "empty path accepted");
+    CHECK(!hcs_disk_plan("C:\\VMs\\w11\\disk.vdi", "C:\\VMs\\w11", out, 12, err, sizeof err) && strstr(err, "too long"),
+          "too long accepted: %s", out);
+
+    uint8_t h[512];
+    memset(h, 0, sizeof h);
+    h[0x40] = 0x7F; h[0x41] = 0x10; h[0x42] = 0xDA; h[0x43] = 0xBE;
+    h[0x4C] = 1;
+    CHECK(hcs_disk_header_ok(h, sizeof h, err, sizeof err), "dynamic VDI refused: %s", err);
+    h[0x4C] = 2;
+    CHECK(hcs_disk_header_ok(h, sizeof h, err, sizeof err), "fixed VDI refused: %s", err);
+    h[0x4C] = 4;
+    CHECK(!hcs_disk_header_ok(h, sizeof h, err, sizeof err) && strstr(err, "differencing"), "differencing VDI accepted");
+    CHECK(hcs_disk_header_ok(h, 0x40, err, sizeof err), "a short header refused");
+    memset(h, 0, sizeof h);
+    CHECK(hcs_disk_header_ok(h, sizeof h, err, sizeof err), "a raw image refused: %s", err);
+}
+
+/* ------------------------------------------------------------------ VHD */
+typedef struct { const uint8_t *p; uint64_t n; int fail_at; int calls; } Src;
+typedef struct { uint8_t *p; uint64_t cap, n; int fail; } Sink;
+
+static int src_rd(void *c, uint64_t off, void *buf, uint32_t n)
+{
+    Src *s = (Src *)c;
+    if (s->fail_at && ++s->calls >= s->fail_at) return 0;
+    if (off > s->n || n > s->n - off) return 0;
+    memcpy(buf, s->p + off, n);
+    return 1;
+}
+static int sink_wr(void *c, uint64_t off, const void *buf, uint32_t n)
+{
+    Sink *k = (Sink *)c;
+    if (k->fail || off > k->cap || n > k->cap - off) return 0;
+    memcpy(k->p + off, buf, n);
+    if (off + n > k->n) k->n = off + n;
+    return 1;
+}
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint64_t be64(const uint8_t *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
+static uint32_t sum_without(const uint8_t *p, size_t n, size_t at)   /* the checksum, its own field as zero */
+{
+    uint32_t s = 0;
+    for (size_t i = 0; i < n; i++) if (i < at || i >= at + 4) s += p[i];
+    return ~s;
+}
+static uint64_t progressed;
+static void progress(void *c, uint64_t done, uint64_t total) { (void)c; CHECK(done <= total && done >= progressed, "progress %llu", (unsigned long long)done); progressed = done; }
+
+static void test_vhd(void)
+{
+    /* 5 MB + 512 bytes: blocks 0 (data), 1 (zeros: not stored), 2 (a short
+     * last block, data in its last sector only) */
+    const uint64_t size = (5u << 20) + 512;
+    uint8_t *raw = (uint8_t *)calloc(1, size);
+    for (uint64_t i = 0; i < (2u << 20); i++) raw[i] = (uint8_t)(i * 7 + 3);
+    raw[size - 1] = 0xA5;
+    Src src = { raw, size, 0, 0 };
+    Sink sink = { (uint8_t *)calloc(1, 16u << 20), 16u << 20, 0, 0 };
+    VhdWriteJob j;
+    memset(&j, 0, sizeof j);
+    j.size = size;
+    for (int i = 0; i < 16; i++) j.id[i] = (uint8_t)(0x10 + i);
+    j.timestamp = 0x31000000;
+    j.rd = src_rd; j.rd_ctx = &src;
+    j.wr = sink_wr; j.wr_ctx = &sink;
+    j.progress = progress;
+    char err[300] = "";
+    uint64_t stored = 0;
+    CHECK(vhd_write_dynamic(&j, &stored, err, sizeof err), "vhd: %s", err);
+    CHECK(stored == 2, "%llu blocks stored, want 2", (unsigned long long)stored);
+    CHECK(progressed == size, "progress ended at %llu", (unsigned long long)progressed);
+    /* read it back with this test's own reader of the specification */
+    const uint8_t *v = sink.p;
+    const uint8_t *foot = v + sink.n - 512;
+    CHECK(!memcmp(v, "conectix", 8) && !memcmp(v, foot, 512), "the footer copy at 0 differs from the footer");
+    CHECK(be32(foot + 64) == sum_without(foot, 512, 64), "footer checksum");
+    CHECK(be64(foot + 48) == size && be64(foot + 40) == size && be32(foot + 60) == 3 && !memcmp(foot + 28, "win ", 4),
+          "footer size/type/creator");
+    CHECK(!memcmp(foot + 68, j.id, 16) && be32(foot + 24) == j.timestamp, "footer id/time");
+    const uint8_t *dyn = v + be64(foot + 16);
+    CHECK(!memcmp(dyn, "cxsparse", 8) && be32(dyn + 36) == sum_without(dyn, 1024, 36), "dynamic header");
+    uint32_t entries = be32(dyn + 28);
+    CHECK(entries == 3 && be32(dyn + 32) == VHD_BLOCK, "%u BAT entries", entries);
+    const uint8_t *bat = v + be64(dyn + 16);
+    CHECK(be32(bat + 4) == 0xFFFFFFFFu, "the zero block was stored");
+    for (uint32_t b = 0; b < entries; b++) {
+        uint32_t e = be32(bat + 4 * b);
+        uint64_t start = (uint64_t)b * VHD_BLOCK, want = size - start < VHD_BLOCK ? size - start : VHD_BLOCK;
+        if (e == 0xFFFFFFFFu) {
+            int zero = 1;
+            for (uint64_t i = 0; i < want; i++) zero &= raw[start + i] == 0;
+            CHECK(zero, "block %u unallocated but not zeros", b);
+            continue;
+        }
+        const uint8_t *blk = v + (uint64_t)e * 512;
+        CHECK((uint64_t)e * 512 + 512 + VHD_BLOCK <= sink.n - 512, "block %u past the footer", b);
+        CHECK(blk[0] == 0xFF && blk[511] == 0xFF, "block %u bitmap", b);
+        CHECK(!memcmp(blk + 512, raw + start, want), "block %u contents", b);
+    }
+    save("disk.raw", raw, size);
+    save("disk.vhd", sink.p, sink.n);
+
+    /* refusals: sizes the format cannot hold; read and write failures */
+    uint64_t bad_sizes[] = { 0, (1u << 20), (4u << 20) + 1, VHD_MAX_BYTES + 512 };
+    for (size_t i = 0; i < sizeof bad_sizes / sizeof bad_sizes[0]; i++) {
+        j.size = bad_sizes[i];
+        err[0] = 0;
+        CHECK(!vhd_write_dynamic(&j, NULL, err, sizeof err) && err[0], "size %llu accepted", (unsigned long long)bad_sizes[i]);
+    }
+    j.size = size;
+    progressed = 0;
+    src.fail_at = 2;
+    CHECK(!vhd_write_dynamic(&j, NULL, err, sizeof err) && strstr(err, "read"), "a read failure: %s", err);
+    src.fail_at = 0;
+    progressed = 0;
+    sink.fail = 1;
+    CHECK(!vhd_write_dynamic(&j, NULL, err, sizeof err) && strstr(err, "write"), "a write failure: %s", err);
+    free(raw);
+    free(sink.p);
+}
+
+/* ------------------------------------------------------- control port */
+static int shut_calls, off_calls, running = 1;
+static unsigned shut_sec;
+static int op_shutdown(void *c, unsigned s) { (void)c; shut_calls++; shut_sec = s; return running; }
+static void op_poweroff(void *c) { (void)c; off_calls++; }
+static void op_stat(void *c, char *out, size_t n) { (void)c; snprintf(out, n, "engine: hcs\nstate: running\n"); }
+
+static void cmd_is(const char *line, int kind, const char *want)
+{
+    char out[CTL_ENG_OUT];
+    int k = hcs_ctl_command(line, out, sizeof out);
+    CHECK(k == kind && strstr(out, want), "%s: %d [%s], want %d [%s]", line, k, out, kind, want);
+}
+
+static void test_ctl(void)
+{
+    hcs_ctl_ops.shutdown = op_shutdown;
+    hcs_ctl_ops.poweroff = op_poweroff;
+    hcs_ctl_ops.stat = op_stat;
+    cmd_is("help", CTL_ENG_DATA, "shutdown [SECONDS]");
+    cmd_is("version", CTL_ENG_OK, "api ");
+    cmd_is("stat", CTL_ENG_DATA, "state: running");
+    cmd_is("shutdown", CTL_ENG_OK, "guest asked to shut down");
+    CHECK(shut_calls == 1 && shut_sec == 0, "shutdown: %d calls, %u s", shut_calls, shut_sec);
+    cmd_is("  shutdown   30 ", CTL_ENG_OK, "switching off in 30 s");
+    CHECK(shut_calls == 2 && shut_sec == 30, "shutdown 30: %d calls, %u s", shut_calls, shut_sec);
+    cmd_is("shutdown 3600", CTL_ENG_OK, "3600 s");
+    static const char *const bad[] = { "shutdown 0", "shutdown 3601", "shutdown 012", "shutdown 99999", "shutdown -5",
+                                       "shutdown 5x", "shutdown 1 2", "shutdown button" };
+    int before = shut_calls;
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char out[CTL_ENG_OUT];
+        CHECK(hcs_ctl_command(bad[i], out, sizeof out) == CTL_ENG_ERR, "%s accepted: %s", bad[i], out);
+    }
+    CHECK(shut_calls == before, "a refused shutdown reached the engine");
+    running = 0;
+    cmd_is("shutdown", CTL_ENG_ERR, "not running");
+    cmd_is("poweroff", CTL_ENG_OK, "poweroff");
+    CHECK(off_calls == 1, "poweroff: %d calls", off_calls);
+    cmd_is("poweroff now", CTL_ENG_ERR, "takes no arguments");
+    CHECK(off_calls == 1, "poweroff with an argument reached the engine");
+    cmd_is("quit", CTL_ENG_BYE, "bye");
+    cmd_is("screen png", CTL_ENG_ERR, "screen is not available with -engine hcs");
+    cmd_is("snapshot save x", CTL_ENG_ERR, "snapshot is not available");
+    cmd_is("gdb", CTL_ENG_ERR, "gdb is not available");
+    cmd_is("\x1b]0;evil\x07", CTL_ENG_ERR, "unknown command");
+    {
+        char out[CTL_ENG_OUT];
+        hcs_ctl_command("\x1b]0;evil\x07 more", out, sizeof out);
+        CHECK(!strchr(out, 0x1b), "the line was echoed back: %s", out);
+    }
+    /* a short reply buffer: cut, NUL-terminated */
+    {
+        char out[8];
+        hcs_ctl_command("help", out, sizeof out);
+        CHECK(strlen(out) < sizeof out, "help overran a short buffer");
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) outdir = argv[1];
+    test_json();
+    test_docs();
+    test_args();
+    test_disk();
+    test_vhd();
+    test_ctl();
+    printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
+    return fails ? 1 : 0;
+}
