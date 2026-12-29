@@ -60,6 +60,8 @@ static SOCKET g_s = INVALID_SOCKET;
 static CRITICAL_SECTION g_send_lock;
 static volatile LONG g_dead; /* the connection broke */
 static int g_out_x, g_out_y, g_w, g_h; /* the captured output, desktop coords */
+static wchar_t g_out_name[32]; /* its GDI name (\\.\DISPLAYn) */
+static unsigned g_out_hz; /* its refresh rate */
 /* the latest input mark (FV_MARK) and when its input had been replayed */
 static CRITICAL_SECTION g_mark_lock;
 static uint32_t g_mark_id, g_mark_sent;
@@ -318,9 +320,10 @@ static void send_hello(int capture)
 {
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
-    struct fv_hello h = {(uint32_t)g_w, (uint32_t)g_h, (uint32_t)capture, 0, (uint64_t)f.QuadPart};
+    struct fv_hello h = {(uint32_t)g_w, (uint32_t)g_h, (uint32_t)capture, capture == 1 ? g_out_hz : 0,
+                         (uint64_t)f.QuadPart};
     send_msg(FV_HELLO, &h, sizeof h, NULL, 0);
-    logf_("hello: %dx%d at (%d,%d), capture %s\n", g_w, g_h, g_out_x, g_out_y,
+    logf_("hello: %dx%d at (%d,%d), %u Hz, capture %s\n", g_w, g_h, g_out_x, g_out_y, g_out_hz,
           capture == 1 ? "desktop duplication" : "GDI");
 }
 
@@ -375,7 +378,15 @@ static int dda_open(void)
                 g_h = od.DesktopCoordinates.bottom - od.DesktopCoordinates.top;
                 DXGI_ADAPTER_DESC1 ds;
                 IDXGIAdapter1_GetDesc1(ad, &ds);
-                logf_("output %ls on adapter %ls\n", od.DeviceName, ds.Description);
+                wcsncpy(g_out_name, od.DeviceName, 31);
+                g_out_name[31] = 0;
+                DEVMODEW dm;
+                memset(&dm, 0, sizeof dm);
+                dm.dmSize = sizeof dm;
+                g_out_hz = EnumDisplaySettingsW(od.DeviceName, ENUM_CURRENT_SETTINGS, &dm)
+                               ? (unsigned)dm.dmDisplayFrequency : 0;
+                logf_("output %ls on adapter %ls, %dx%d at %u Hz\n", od.DeviceName, ds.Description,
+                      g_w, g_h, g_out_hz);
                 break;
             }
             IDXGIOutput_Release(o);
@@ -685,6 +696,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                 }
             }
             stats_tick(&last, capture);
+            /* the primary display changed (the virtual monitor made primary
+             * after logon): capture the new one */
+            static ULONGLONG next_check;
+            if (capture == 1 && GetTickCount64() >= next_check) {
+                next_check = GetTickCount64() + 1000;
+                MONITORINFOEXW mi;
+                mi.cbSize = sizeof mi;
+                POINT z = {0, 0};
+                if (GetMonitorInfoW(MonitorFromPoint(z, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&mi) &&
+                    wcscmp(mi.szDevice, g_out_name)) {
+                    logf_("primary display is now %ls (was %ls): switching\n", mi.szDevice, g_out_name);
+                    dda_close();
+                    capture = 0;
+                    retry_dda = 0;
+                }
+            }
         }
         logf_("connection ended\n");
         dda_close();

@@ -5,14 +5,17 @@
 # sends it to the host; anywhere else (under vslop) the host's HvSocket
 # service does not answer and it exits.
 #
-#  - screenshots every 3 s (hvshot shots), with d3dspin.log's new lines
-#  - Device Manager on the left half, d3dspin (D3D11 spinning cube, fps
-#    and adapter in its title) on the right half
-#  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
-#  - vslop-screen.exe: the fast display stream to the host (if present),
-#    started right after logon, before Device Manager and d3dspin
 #  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
-#  - (runs 5-9 also ran d3dspin -headless before the window; dropped in run 10)
+#  - screenshots every 3 s (hvshot shots), with the logs' new lines
+#  - run 12: the Virtual Display Driver (VirtualDrivers, MIT; GPUP_PLAN 5.18)
+#    as a second monitor rendered on the NVIDIA adapter, made the primary
+#    display; Hyper-V Video stays as the second display (boot, logon, RDP)
+#  - vslop-screen.exe: the fast display stream of the primary display
+#  - .zip files from the host onto the desktop; gpu-watch.ps1 reports the
+#    GPU engine use per process and adapter every 10 s
+#  - d3dspin windowed for 20 s on the primary display (no cube left running)
+#  - Device Manager; reports as text items: Display devices, pnputil,
+#    nvidia-smi, dxdiag
 param([switch]$Updated)
 $d = 'C:\vslop-gpup'
 $hv = Join-Path $d 'hvshot.exe'
@@ -40,11 +43,93 @@ if (-not $Updated) {
 }
 
 Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log", '-watch', "$d\vslop-screen.log" -WindowStyle Hidden
+$r = Join-Path $d 'reports'
+New-Item -ItemType Directory -Force $r | Out-Null
 
-# the fast display stream to the host (step 5c), first thing after logon: raw changed rectangles over
-# the HvSocket to gpup_hcs_fastview, input back with SendInput
+# run 12: the virtual monitor on the NVIDIA adapter. Settings first (the
+# driver reads them when it starts), then its publisher certificate into the
+# machine's TrustedPublisher (as the project's silent-install.ps1 does; the
+# chain is GlobalSign's), then the root device and driver (vslop-vdd.exe,
+# like nefcon/devcon "install MttVDD.inf Root\MttVDD"). Test signing is
+# never turned on here: a refusal is logged for the owner.
+$vlog = Join-Path $r 'vdd.txt'
+$vl = @("== $(Get-Date -Format 'HH:mm:ss') virtual display")
+$vdir = Join-Path $d 'vdd'
+New-Item -ItemType Directory -Force $vdir | Out-Null
+foreach ($f in 'MttVDD.inf', 'MttVDD.cat', 'MttVDD.dll', 'LICENSE-VirtualDisplayDriver.txt') {
+    if (Test-Path (Join-Path $d $f)) { Copy-Item -Force (Join-Path $d $f) $vdir }
+}
+$nv = (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'NVIDIA' } | Select-Object -First 1).Name
+if (-not $nv) { $nv = 'default' }
+$vl += "render GPU for the virtual monitor: $nv"
+$tmpl = Join-Path $d 'vdd_settings.xml'
+if ((Test-Path (Join-Path $vdir 'MttVDD.inf')) -and (Test-Path $tmpl)) {
+    $x = Get-Content -Raw $tmpl
+    $x = $x -replace '<count>\d+</count>', '<count>1</count>'
+    $x = $x -replace '<friendlyname>[^<]*</friendlyname>', "<friendlyname>$([Security.SecurityElement]::Escape($nv))</friendlyname>"
+    $rates = (60, 120, 144, 160, 165 | ForEach-Object { "        <g_refresh_rate>$_</g_refresh_rate>" }) -join "`r`n"
+    $x = $x -replace '(?s)(<global>).*?(</global>)', "`$1`r`n$rates`r`n    `$2"
+    $res = ((1920, 1080), (1600, 900) | ForEach-Object { "        <resolution>`r`n            <width>$($_[0])</width>`r`n            <height>$($_[1])</height>`r`n            <refresh_rate>144</refresh_rate>`r`n        </resolution>" }) -join "`r`n"
+    $x = $x -replace '(?s)(<resolutions>).*?(</resolutions>)', "`$1`r`n$res`r`n    `$2"
+    New-Item -ItemType Directory -Force 'C:\VirtualDisplayDriver' | Out-Null
+    [IO.File]::WriteAllText('C:\VirtualDisplayDriver\vdd_settings.xml', $x, (New-Object Text.UTF8Encoding $false))
+    $vl += 'wrote C:\VirtualDisplayDriver\vdd_settings.xml (1 monitor, 1920x1080 and 1600x900, 60/120/144/160/165 Hz)'
+    try {
+        $cs = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+        $cs.Import([IO.File]::ReadAllBytes((Join-Path $vdir 'MttVDD.cat')))
+        $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+        $store.Open('ReadWrite')
+        foreach ($c in $cs) {
+            $ca = $c.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509BasicConstraintsExtension] -and $_.CertificateAuthority }
+            if (-not $ca) { $store.Add($c); $vl += "TrustedPublisher: $($c.Subject) ($($c.Thumbprint))" }
+        }
+        $store.Close()
+    } catch { $vl += "certificate import failed: $_" }
+    $vdd = Join-Path $d 'vslop-vdd.exe'
+    $st = & $vdd status 2>&1
+    if (($st -join "`n") -match ': running') {
+        $vl += 'already installed and running:'
+        $vl += $st
+    } else {
+        $vl += (& $vdd install (Join-Path $vdir 'MttVDD.inf') 2>&1)
+        $vl += "exit code $LASTEXITCODE"
+        Start-Sleep -Seconds 5
+    }
+    $vl += (& $vdd modes 2>&1)
+    $vl += (& $vdd primary 1920 1080 2>&1)
+    $vl += "exit code $LASTEXITCODE"
+} else {
+    $vl += 'no MttVDD.inf / vdd_settings.xml from the host: skipped'
+}
+$vl | Out-File -Encoding ascii $vlog
+& $hv text $vlog
+
+# the fast display stream to the host (step 5c): the primary display (the
+# virtual monitor once it is primary), input back with SendInput
 $vs = Join-Path $d 'vslop-screen.exe'
 if (Test-Path $vs) { Start-Process $vs -WorkingDirectory $d }
+
+# files for the owner to try (any .zip from the host): onto the desktop
+Get-ChildItem $d -Filter *.zip -File -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item -Force $_.FullName ([Environment]::GetFolderPath('Desktop')) }
+# run 11: games on the NVIDIA adapter, and a report of which adapter each
+# process uses. Per-app GPU preference "high performance" for every .exe
+# under the desktop's Fairwind folders (Settings > Display > Graphics does
+# the same), then every 10 s the GPU engine use per process and adapter.
+$desk = [Environment]::GetFolderPath('Desktop')
+$pref = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+New-Item -Force $pref | Out-Null
+Get-ChildItem $desk -Directory -Filter 'Fairwind*' -ErrorAction SilentlyContinue |
+    Get-ChildItem -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+    ForEach-Object { Remove-ItemProperty $pref -Name $_.FullName -ErrorAction SilentlyContinue }  # run 11b: 'high performance' gave a DirectX error, back to the default
+$gpurep = Join-Path $d 'reports\gpu-use.txt'
+Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$d\gpu-watch.ps1", $gpurep, $hv
+$lines0 = @()
+Get-CimInstance Win32_VideoController | ForEach-Object { $lines0 += "$($_.Name)  $($_.Status)" }
+$lines0 += "adapter LUIDs (dxdiag / d3dspin -list):"
+$lines0 += (& (Join-Path $d 'd3dspin.exe') -list 2>&1)
+$lines0 | Out-File -Encoding ascii (Join-Path $d 'reports\adapters.txt')
+& $hv text (Join-Path $d 'reports\adapters.txt')
+
 
 Add-Type @'
 using System;
@@ -74,14 +159,16 @@ Start-Sleep -Seconds 3
 $mmcw = Get-Process mmc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
 if ($mmcw) { Place $mmcw 0 0 $half $sh }
 
-# (run 10: the headless d3dspin measurements are dropped; runs 5-8 have them)
 Remove-Item "$d\d3dspin.log" -ErrorAction SilentlyContinue
-$spin = Start-Process (Join-Path $d 'd3dspin.exe') -WorkingDirectory $d -PassThru
-Place $spin $half 0 ($sw - $half) $sh
-
-
-$r = Join-Path $d 'reports'
-New-Item -ItemType Directory -Force $r | Out-Null
+# run 12: d3dspin in a window for 20 s on the primary display (the virtual
+# monitor): its default adapter and whether a flip-model swap chain works
+# there; then it ends, so the game has the GPU to itself
+$spin = Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-seconds', '20' -WorkingDirectory $d -PassThru -RedirectStandardOutput "$r\d3dspin-vdd.txt" -RedirectStandardError "$r\d3dspin-vdd-err.txt"
+Start-Sleep -Seconds 3
+Place $spin $half 0 $half $sh
+$spin.WaitForExit(40000) | Out-Null
+& $hv text "$r\d3dspin-vdd.txt"
+& $hv text "$r\d3dspin-vdd-err.txt"
 Get-PnpDevice -Class Display | Format-List Status, Problem, FriendlyName, InstanceId, Manufacturer |
     Out-File -Encoding ascii "$r\display-devices.txt"
 & $hv text "$r\display-devices.txt"

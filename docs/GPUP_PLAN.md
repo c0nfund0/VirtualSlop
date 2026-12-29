@@ -3299,6 +3299,76 @@ Run 10 measures input to picture and removes the delay sources found:
   comparison stays by feel (and the RDP window's own frame timing in
   view-measure.txt). RDP stays the fallback and the only view before logon.
 
+### 5.17 Run 11: a game on the GPU-P adapter needs a display on it
+
+The owner's test game (Fairwind, a Go program) ran slowly in the guest:
+DXGI adapter [0] there is Microsoft Basic Render Driver (software), because
+the primary display is Hyper-V Video's. Forced to the RTX 3080 with
+UserGpuPreferences GpuPreference=2, it fails with 0x80070057 from
+CreateSwapChainForHwnd, the same error d3dspin got: a render-only GPU-P
+adapter can't present to a window on Hyper-V Video, which is also fixed at
+64 Hz. The owner allowed a guest display driver ("anything on guest is
+fine"); without our own signing, an existing signed one: option B of the
+survey, the Virtual Display Driver.
+
+### 5.18 Run 12: the Virtual Display Driver's monitor on the NVIDIA adapter
+
+**The driver.** VirtualDrivers/Virtual-Display-Driver release 26.12.3
+("IddCx 1.11 Update", 2026-12-03), VirtualDisplayDriver-x64.Driver.Only.zip,
+SHA-256 9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066
+(MttVDD.cat ee3501e3..., MttVDD.dll b0e39e6e..., MttVDD.inf 2cb2bbf7...,
+vdd_settings.xml f2d9d56c...). tools/gpup-hcs/fetch-vdd.sh fetches and
+checks it; the binaries are not committed.
+
+- Licence: MIT ("Copyright (c) 2024 Virtual Display"), shipped as
+  LICENSE-VirtualDisplayDriver.txt next to the files. Driver.cpp keeps
+  "Copyright (c) Microsoft Corporation" from Microsoft's IddSampleDriver
+  (MS-PL); we ship only their binary, which MS-PL allows under a licence
+  that complies with it (MIT does). Our code takes nothing from it.
+- Signature: the .cat and the .dll are Authenticode-signed by **SignPath
+  Foundation** (GlobalSign GCC R45 CodeSigning CA 2020, root GlobalSign
+  Code Signing Root R45), with a timestamp; **no Microsoft (Windows
+  Hardware Compatibility Publisher) attestation**. It is a UMDF 2.25 driver
+  (IddCx extension; kernel parts are Microsoft's WUDFRd/IndirectKmd), so no
+  kernel signature is needed; the project's own silent-install.ps1 puts the
+  catalog's publisher certificate into LocalMachine\TrustedPublisher and
+  installs with nefcon. Whether Windows takes it without test signing is
+  what run 12 shows (vdd.txt); the script never turns test signing on.
+- Runtime: imports only Windows DLLs and the Universal CRT
+  (api-ms-win-crt-*), no vcruntime140: **no VC++ redistributable needed**
+  on Windows 10/11.
+- Settings: C:\VirtualDisplayDriver\vdd_settings.xml (or the VDDPATH value
+  of HKLM\SOFTWARE\MikeTheTech\VirtualDisplayDriver); `<gpu><friendlyname>`
+  is matched against DXGI adapter descriptions (case-insensitive) and given
+  to IddCxAdapterSetRenderAdapter; "default" picks the "best" GPU.
+
+**Guest side** (gpup-logon.ps1, run 11's version plus):
+1. Writes vdd_settings.xml from the release's template: 1 monitor, the
+   NVIDIA adapter's name read at runtime (Win32_VideoController), 1920x1080
+   and 1600x900, 60/120/144/160/165 Hz.
+2. Imports the catalog's non-CA certificate (SignPath Foundation) into
+   LocalMachine\TrustedPublisher.
+3. `vslop-vdd install vdd\MttVDD.inf`: our helper program (not a driver)
+   creates the root device Root\MttVDD (SetupDiCreateDeviceInfo +
+   DIF_REGISTERDEVICE, what devcon/nefcon do) and installs the INF on it
+   (UpdateDriverForPlugAndPlayDevices); errors are explained (untrusted
+   publisher, no signature, code 52). On later boots it only checks.
+4. `vslop-vdd primary 1920 1080`: extends the desktop (SetDisplayConfig),
+   makes the virtual monitor primary at (0,0) in its highest 1920x1080 rate
+   and moves Hyper-V Video to its right (ChangeDisplaySettingsEx with
+   CDS_SET_PRIMARY); logs the displays before and after.
+5. Starts vslop-screen, which captures the output at (0,0) on whichever
+   adapter has it; it now follows a change of the primary display (checked
+   every second) and puts the output's refresh rate into the HELLO (the
+   former reserved field), so fastview-measure.txt says "guest: WxH at N Hz".
+6. d3dspin in a window for 20 s (default adapter, flip model first), then
+   gpu-watch.ps1 (the coordinator's run 11 script) reports per process and
+   adapter LUID; Fairwind is started by hand without a GPU preference.
+
+Expected: with the virtual monitor primary, DXGI enumerates the NVIDIA
+adapter first, so games choose it without a preference, present with flip
+model, and the fast view runs at the monitor's rate (above 64 frames/s).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

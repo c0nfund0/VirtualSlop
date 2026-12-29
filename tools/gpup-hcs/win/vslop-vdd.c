@@ -1,0 +1,281 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * vslop-vdd.exe - guest helper for the Virtual Display Driver (VirtualDrivers,
+ * MIT; docs/GPUP_PLAN.md 5.18): a virtual monitor whose desktop renders on
+ * the GPU-P adapter, so games and the desktop run on the NVIDIA vGPU above
+ * Hyper-V Video's 64 Hz. A program, not a driver: it does what devcon /
+ * nefcon "install INF Root\MttVDD" do, and sets the display layout.
+ *
+ *   vslop-vdd install DIR\MttVDD.inf   root device Root\MttVDD (made once),
+ *                                      then the driver from the INF on it
+ *   vslop-vdd status                   the Root\MttVDD devices and problems
+ *   vslop-vdd primary [W H [HZ]]       extend the desktop, make the virtual
+ *                                      monitor primary at (0,0) in W x H
+ *                                      (default 1920x1080) at the highest
+ *                                      rate <= HZ (default: highest); the
+ *                                      other displays go to its right
+ *   vslop-vdd modes                    the virtual monitor's modes
+ *   vslop-vdd remove                   remove the Root\MttVDD devices
+ *
+ * Exit code 0 on success. Output is plain text for the logon log.
+ *
+ * Build: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -municode -s -o vslop-vdd.exe
+ *        vslop-vdd.c -lsetupapi -lnewdev -luser32 -lcfgmgr32
+ */
+#define _WIN32_WINNT 0x0A00
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <newdev.h>
+#include <devguid.h>
+#include <stdio.h>
+#include <wchar.h>
+
+#define HWID L"Root\\MttVDD"
+
+static const GUID display_class = {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
+
+/* calls fn for each present-or-not device whose hardware IDs include HWID */
+static int for_vdd(int (*fn)(HDEVINFO, SP_DEVINFO_DATA *))
+{
+    HDEVINFO set = SetupDiGetClassDevsW(&display_class, NULL, NULL, 0);
+    if (set == INVALID_HANDLE_VALUE)
+        return 0;
+    int n = 0;
+    SP_DEVINFO_DATA dd = {.cbSize = sizeof dd};
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dd); i++) {
+        wchar_t ids[1024];
+        DWORD type;
+        if (!SetupDiGetDeviceRegistryPropertyW(set, &dd, SPDRP_HARDWAREID, &type, (BYTE *)ids,
+                                               sizeof ids - 4, NULL))
+            continue;
+        ids[1022] = ids[1023] = 0;
+        for (wchar_t *p = ids; *p; p += wcslen(p) + 1) {
+            if (!_wcsicmp(p, HWID)) {
+                n++;
+                if (fn)
+                    fn(set, &dd);
+                break;
+            }
+        }
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return n;
+}
+
+static int show(HDEVINFO set, SP_DEVINFO_DATA *dd)
+{
+    wchar_t id[256] = L"?";
+    SetupDiGetDeviceInstanceIdW(set, dd, id, 256, NULL);
+    ULONG st = 0, prob = 0;
+    CONFIGRET cr = CM_Get_DevNode_Status(&st, &prob, dd->DevInst, 0);
+    if (cr != CR_SUCCESS)
+        wprintf(L"  %ls: not present (CM 0x%lx)\n", id, (unsigned long)cr);
+    else if (st & DN_HAS_PROBLEM)
+        wprintf(L"  %ls: problem code %lu%ls\n", id, (unsigned long)prob,
+                prob == 52 ? L" (signature not trusted)" : prob == 28 ? L" (no driver installed)" : L"");
+    else
+        wprintf(L"  %ls: %ls\n", id, (st & DN_STARTED) ? L"running" : L"not started");
+    return 1;
+}
+
+static int del(HDEVINFO set, SP_DEVINFO_DATA *dd)
+{
+    BOOL ok = SetupDiCallClassInstaller(DIF_REMOVE, set, dd);
+    wprintf(L"  remove: %ls (0x%08lx)\n", ok ? L"ok" : L"failed", ok ? 0ul : (unsigned long)GetLastError());
+    return 1;
+}
+
+static const wchar_t *explain(DWORD e)
+{
+    switch (e) {
+    case 0x800B0100: return L"no signature";
+    case 0x800B0109: return L"untrusted root certificate";
+    case 0x800B010A: return L"certificate chain incomplete";
+    case 0x800B0111: return L"publisher not trusted (TrustedPublisher)";
+    case 0xE0000242: return L"publisher not trusted";
+    case 0xE000022F: return L"no catalog for the INF";
+    case 0xE0000247: return L"driver store refused the package";
+    case 0xE000024B: return L"signature not valid";
+    case ERROR_CANCELLED: return L"cancelled (a prompt was declined)";
+    case ERROR_NO_SUCH_DEVINST: return L"no such device";
+    default: return L"";
+    }
+}
+
+static int do_install(const wchar_t *inf)
+{
+    wchar_t full[MAX_PATH];
+    if (!GetFullPathNameW(inf, MAX_PATH, full, NULL) || GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) {
+        wprintf(L"install: no file %ls\n", inf);
+        return 1;
+    }
+    int have = for_vdd(NULL);
+    if (!have) {
+        HDEVINFO set = SetupDiCreateDeviceInfoList(&display_class, NULL);
+        SP_DEVINFO_DATA dd = {.cbSize = sizeof dd};
+        static const wchar_t ids[] = HWID L"\0";
+        BOOL ok = set != INVALID_HANDLE_VALUE &&
+                  SetupDiCreateDeviceInfoW(set, L"Display", &display_class, NULL, NULL, DICD_GENERATE_ID, &dd) &&
+                  SetupDiSetDeviceRegistryPropertyW(set, &dd, SPDRP_HARDWAREID, (const BYTE *)ids, sizeof ids) &&
+                  SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, &dd);
+        DWORD e = ok ? 0 : GetLastError();
+        wprintf(L"install: root device %ls: %ls (0x%08lx)\n", HWID, ok ? L"made" : L"FAILED", (unsigned long)e);
+        if (set != INVALID_HANDLE_VALUE)
+            SetupDiDestroyDeviceInfoList(set);
+        if (!ok)
+            return 1;
+    } else {
+        wprintf(L"install: root device %ls exists (%d)\n", HWID, have);
+    }
+    BOOL reboot = FALSE;
+    BOOL ok = UpdateDriverForPlugAndPlayDevicesW(NULL, HWID, full, INSTALLFLAG_FORCE, &reboot);
+    DWORD e = ok ? 0 : GetLastError();
+    wprintf(L"install: driver %ls: %ls (0x%08lx%ls%ls)%ls\n", full, ok ? L"installed" : L"FAILED",
+            (unsigned long)e, *explain(e) ? L", " : L"", explain(e), reboot ? L", restart needed" : L"");
+    for_vdd(show);
+    return ok ? 0 : 1;
+}
+
+/* the virtual monitor's GDI name: the display device whose adapter string
+ * names the Virtual Display Driver */
+static int find_vdd_display(wchar_t *name)
+{
+    DISPLAY_DEVICEW dv;
+    for (DWORD i = 0;; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            return 0;
+        if (wcsstr(dv.DeviceString, L"Virtual Display")) {
+            wcsncpy(name, dv.DeviceName, 31);
+            name[31] = 0;
+            return 1;
+        }
+    }
+}
+
+static void list_displays(void)
+{
+    DISPLAY_DEVICEW dv;
+    for (DWORD i = 0;; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        DEVMODEW dm = {.dmSize = sizeof dm};
+        int cur = EnumDisplaySettingsW(dv.DeviceName, ENUM_CURRENT_SETTINGS, &dm);
+        wprintf(L"  %ls  %ls%ls%ls", dv.DeviceName, dv.DeviceString,
+                (dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) ? L", attached" : L"",
+                (dv.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ? L", PRIMARY" : L"");
+        if (cur && (dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+            wprintf(L"  %lux%lu at %lu Hz, at (%ld,%ld)", dm.dmPelsWidth, dm.dmPelsHeight,
+                    dm.dmDisplayFrequency, dm.dmPosition.x, dm.dmPosition.y);
+        wprintf(L"\n");
+    }
+}
+
+static int do_modes(void)
+{
+    wchar_t name[32];
+    if (!find_vdd_display(name)) {
+        wprintf(L"modes: no virtual monitor\n");
+        return 1;
+    }
+    DEVMODEW dm = {.dmSize = sizeof dm};
+    for (DWORD i = 0; EnumDisplaySettingsW(name, i, &dm); i++)
+        wprintf(L"  %lux%lu %lu Hz %lu bpp\n", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency,
+                dm.dmBitsPerPel);
+    return 0;
+}
+
+static int do_primary(DWORD w, DWORD h, DWORD hz)
+{
+    wprintf(L"primary: before\n");
+    list_displays();
+    LONG r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+    wprintf(L"primary: extend the desktop: %ld\n", r);
+    wchar_t name[32];
+    if (!find_vdd_display(name)) {
+        wprintf(L"primary: no virtual monitor (is the driver running? vslop-vdd status)\n");
+        return 1;
+    }
+    /* the highest rate <= hz in w x h; if w x h is missing, the largest mode */
+    DEVMODEW best = {.dmSize = sizeof best}, dm = {.dmSize = sizeof dm};
+    int found = 0;
+    for (DWORD i = 0; EnumDisplaySettingsW(name, i, &dm); i++) {
+        if (dm.dmBitsPerPel != 32 || dm.dmPelsWidth != w || dm.dmPelsHeight != h)
+            continue;
+        if (hz && dm.dmDisplayFrequency > hz)
+            continue;
+        if (!found || dm.dmDisplayFrequency > best.dmDisplayFrequency)
+            best = dm, found = 1;
+    }
+    if (!found) {
+        wprintf(L"primary: %s has no %lux%lu mode%ls; using its current mode\n", "the virtual monitor",
+                w, h, hz ? L" at that rate" : L"");
+        EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &best);
+        if (!best.dmPelsWidth)
+            EnumDisplaySettingsW(name, ENUM_REGISTRY_SETTINGS, &best);
+    }
+    best.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
+    best.dmPosition.x = 0;
+    best.dmPosition.y = 0;
+    r = ChangeDisplaySettingsExW(name, &best, NULL, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+    wprintf(L"primary: %ls %lux%lu at %lu Hz as primary: %ld\n", name, best.dmPelsWidth, best.dmPelsHeight,
+            best.dmDisplayFrequency, r);
+    /* the others to its right, in their current modes */
+    LONG x = (LONG)best.dmPelsWidth;
+    DISPLAY_DEVICEW dv;
+    for (DWORD i = 0;; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        if (!wcscmp(dv.DeviceName, name) || !(dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+            continue;
+        DEVMODEW o = {.dmSize = sizeof o};
+        if (!EnumDisplaySettingsW(dv.DeviceName, ENUM_CURRENT_SETTINGS, &o))
+            continue;
+        o.dmFields = DM_POSITION;
+        o.dmPosition.x = x;
+        o.dmPosition.y = 0;
+        LONG r2 = ChangeDisplaySettingsExW(dv.DeviceName, &o, NULL, CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+        wprintf(L"primary: %ls to (%ld,0): %ld\n", dv.DeviceName, x, r2);
+        x += (LONG)o.dmPelsWidth;
+    }
+    r = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+    wprintf(L"primary: apply: %ld\n", r);
+    Sleep(1500);
+    wprintf(L"primary: after\n");
+    list_displays();
+    return r == DISP_CHANGE_SUCCESSFUL ? 0 : 1;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc >= 3 && !wcscmp(argv[1], L"install"))
+        return do_install(argv[2]);
+    if (argc >= 2 && !wcscmp(argv[1], L"status")) {
+        int n = for_vdd(show);
+        wprintf(L"status: %d device(s) %ls\n", n, HWID);
+        list_displays();
+        return n ? 0 : 1;
+    }
+    if (argc >= 2 && !wcscmp(argv[1], L"modes"))
+        return do_modes();
+    if (argc >= 2 && !wcscmp(argv[1], L"primary")) {
+        DWORD w = argc >= 4 ? (DWORD)_wtoi(argv[2]) : 1920, h = argc >= 4 ? (DWORD)_wtoi(argv[3]) : 1080;
+        DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
+        return do_primary(w, h, hz);
+    }
+    if (argc >= 2 && !wcscmp(argv[1], L"remove")) {
+        int n = for_vdd(del);
+        wprintf(L"remove: %d device(s)\n", n);
+        return 0;
+    }
+    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | remove\n");
+    return 2;
+}

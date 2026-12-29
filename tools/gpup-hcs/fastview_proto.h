@@ -59,7 +59,7 @@ struct fv_hdr {
 struct fv_hello {
     uint32_t w, h;     /* desktop size; a new HELLO means a mode change */
     uint32_t capture;  /* 1 desktop duplication, 2 GDI */
-    uint32_t reserved;
+    uint32_t hz;       /* the captured output's refresh rate (0 unknown; was reserved) */
     uint64_t qpc_freq; /* the guest's QueryPerformanceFrequency */
 };
 struct fv_frame {

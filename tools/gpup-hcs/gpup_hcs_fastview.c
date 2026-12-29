@@ -294,7 +294,7 @@ static int on_hello(const unsigned char *p, uint32_t n)
         g_use_d3d = 0;
         logf_("present: falling back to GDI\n");
     }
-    logf_("guest: %ux%u, capture %s\n", h.w, h.h,
+    logf_("guest: %ux%u at %u Hz, capture %s\n", h.w, h.h, h.hz,
           h.capture == 1 ? "desktop duplication" : h.capture == 2 ? "GDI" : "?");
     PostMessageW(g_wnd, WM_APP_HELLO, 0, 0);
     return 1;
