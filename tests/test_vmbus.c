@@ -948,6 +948,16 @@ static int32_t fake_qai(uint32_t type, void *data, uint32_t size)
     for (uint32_t i = 4; i < size; i++) d[i] = (uint8_t)(0xA0 + i);
     return 0;
 }
+static unsigned fs_live, fs_resets;
+static uint32_t fs_flags;
+static int32_t fake_sync_create(uint32_t type, uint32_t flags, uint32_t *host)
+{
+    if (type != 3) return (int32_t)0xC000000Du;
+    fs_flags = flags; fs_live++; *host = 0x777;
+    return 0;
+}
+static void fake_sync_destroy(uint32_t host) { if (host == 0x777 && fs_live) fs_live--; }
+static void fake_objects_reset(void) { fs_resets++; }
 /* gpup replug: the three offers rescinded, offered again once the guest
  * released them (with the values set over the control port). */
 static void test_replug(void)
@@ -1101,6 +1111,7 @@ static void test_vgpu(void)
         GpupHost h;
         memset(&h, 0, sizeof h);
         h.valid = 1; h.qai = fake_qai; h.kmt_type = 0x31B;
+        h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
@@ -1215,6 +1226,47 @@ static void test_vgpu(void)
             p32(nq, 0x10000);
             n = dxg_vgpu(b, 44, nq, 4);
             CHECK(vg_call(b, n, 0x79, r, sizeof r, &rl) && rl == 80 && le32(r + 76) == 0xC000000Du, "DDIGETNODEMETADATA on physical adapter 1: refused");
+            /* CREATESYNCOBJECT (vGPU 8) as test60's guest sent it: device 0, a shared fence, client hint 11 */
+            uint8_t so[100];
+            memset(so, 0, sizeof so);
+            p32(so + 8, 3); p32(so + 12, 1); p32(so + 80, 0x40000102); p32(so + 96, 11);
+            n = dxg_vgpu(b, 8, so, sizeof so);
+            CHECK(vg_call(b, n, 0x80, r, sizeof r, &rl) && rl == 32 && le32(r) == 0x40400000u && le32(r + 4) == 0x40400002u &&
+                  le32(r + 8) == 0 && le32(r + 16) == 0 && fs_live == 1 && fs_flags == 0,
+                  "CREATESYNCOBJECT shared fence: our handle and global handle (32 bytes), a host fence behind it, not shared on the host");
+            CHECK(vg_call(b, n, 0x81, r, sizeof r, &rl) && rl == 32 && le32(r) == 0x40400040u && fs_live == 2, "a second: the next handle");
+            p32(so + 8, 5);
+            n = dxg_vgpu(b, 8, so, sizeof so);
+            CHECK(vg_call(b, n, 0x82, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "a monitored fence: refused (8 bytes, the guest fails it)");
+            p32(so + 8, 3); p32(so + 12, 0x100);
+            n = dxg_vgpu(b, 8, so, sizeof so);
+            CHECK(vg_call(b, n, 0x83, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "flags past bit 7: refused");
+            p32(so + 12, 1); p32(so, 0x1234);
+            n = dxg_vgpu(b, 8, so, sizeof so);
+            CHECK(vg_call(b, n, 0x84, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "on a device that is not ours: refused");
+            p32(so, 0);
+            n = dxg_vgpu(b, 8, so, 60);
+            CHECK(vg_call(b, n, 0x85, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "a short request: refused");
+            uint8_t ds[4];
+            p32(ds, 0x40400002u);   /* by the global handle, no completion asked */
+            n = dxg_vgpu(b, 1003, ds, 4);
+            g_send(&g2h, VMB_PKT_INBAND, 0, 0x86, b, n);
+            vmbus_hc_signal_event(0, 0x10002u);
+            CHECK(fs_live == 1, "DESTROYSYNCOBJECT (1003, async): the host fence destroyed");
+            p32(ds, 0x40400041u);
+            n = dxg_vgpu(b, 1003, ds, 4);
+            g_send(&g2h, VMB_PKT_INBAND, 0, 0x87, b, n);
+            vmbus_hc_signal_event(0, 0x10002u);
+            CHECK(fs_live == 1, "DESTROYSYNCOBJECT of a handle that is not ours: ignored");
+            n = dxg_vgpu(b, 8, so, sizeof so);
+            CHECK(vg_call(b, n, 0x88, r, sizeof r, &rl) && rl == 32 && le32(r) == 0x40400000u, "the freed slot used again");
+            CHECK(gpupv_ctl_set("SYNC", "off", m, sizeof m) && vg_call(b, n, 0x89, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu,
+                  "SYNC=off: refused");
+            gpupv_ctl_set("SYNC", "", m, sizeof m);
+            unsigned rs = fs_resets;
+            n = dxg_vgpu(b, 15, NULL, 0);
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fs_resets == rs + 1,
+                  "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */
             uint8_t one[8] = { 1 };

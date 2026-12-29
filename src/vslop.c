@@ -2589,6 +2589,67 @@ static int32_t whp_gpup_qai(uint32_t type, void *data, uint32_t size)
     return (int32_t)kmt_qa(&q);
 }
 
+/* Host objects behind the guest's (dev_gpupv.c's object proxy): one
+ * D3DKMT device on the backing adapter, made at the first object,
+ * destroyed with everything at objects_reset (the adapter's objects go
+ * with their device). Layouts: d3dkmthk.h, x64. */
+typedef struct { UINT64 hAdapter; UINT flags; UINT hDevice; void *cmd; UINT cmd_size; void *alloc; UINT alloc_size; void *patch; UINT patch_size; } KmtCreateDevice;   /* D3DKMT_CREATEDEVICE, 64 bytes */
+typedef struct { UINT hDevice; } KmtDestroyDevice;
+typedef struct { UINT hDevice; UINT pad; UINT type; UINT flags; UINT64 u[8]; UINT shared; UINT pad2; UINT hSync; UINT pad3; } KmtCreateSync2;   /* D3DKMT_CREATESYNCHRONIZATIONOBJECT2, 96 bytes */
+typedef struct { UINT hSync; } KmtDestroySync;
+_Static_assert(sizeof(KmtCreateDevice) == 64 && sizeof(KmtCreateSync2) == 96, "d3dkmthk.h x64 layouts");
+typedef KmtStatus (APIENTRY *KmtCreateDeviceFn)(KmtCreateDevice *);
+typedef KmtStatus (APIENTRY *KmtDestroyDeviceFn)(const KmtDestroyDevice *);
+typedef KmtStatus (APIENTRY *KmtCreateSync2Fn)(KmtCreateSync2 *);
+typedef KmtStatus (APIENTRY *KmtDestroySyncFn)(const KmtDestroySync *);
+static KmtCreateDeviceFn kmt_cdev;
+static KmtDestroyDeviceFn kmt_ddev;
+static KmtCreateSync2Fn kmt_csync;
+static KmtDestroySyncFn kmt_dsync;
+static UINT kmt_dev;
+static int32_t whp_gpup_qai(uint32_t type, void *data, uint32_t size);
+static int32_t whp_gpup_device(void)
+{
+    if (kmt_dev) return 0;
+    if (!kmt_cdev) return (int32_t)0xC00000BBu;
+    uint8_t probe[4];
+    whp_gpup_qai(13, probe, 4);   /* opens the adapter once */
+    if (!kmt_h) return (int32_t)0xC00000BBu;
+    KmtCreateDevice d;
+    memset(&d, 0, sizeof d);
+    d.hAdapter = kmt_h;
+    KmtStatus st = kmt_cdev(&d);
+    if (st >= 0) kmt_dev = d.hDevice;
+    vlog(LOG_NOTE, "gpup: host: D3DKMTCreateDevice for the guest's objects: NTSTATUS 0x%08lX", (unsigned long)st);
+    return (int32_t)st;
+}
+static int32_t whp_gpup_sync_create(uint32_t type, uint32_t flags, uint32_t *host)
+{
+    int32_t st = whp_gpup_device();
+    if (st < 0) return st;
+    if (!kmt_csync || type != 3) return (int32_t)0xC00000BBu;
+    KmtCreateSync2 c;
+    memset(&c, 0, sizeof c);
+    c.hDevice = kmt_dev; c.type = type; c.flags = flags;
+    st = (int32_t)kmt_csync(&c);
+    if (st >= 0) *host = c.hSync;
+    return st;
+}
+static void whp_gpup_sync_destroy(uint32_t host)
+{
+    if (!kmt_dsync || !host) return;
+    KmtDestroySync d = { host };
+    kmt_dsync(&d);
+}
+static void whp_gpup_objects_reset(void)
+{
+    if (!kmt_dev || !kmt_ddev) return;
+    KmtDestroyDevice d = { kmt_dev };
+    KmtStatus st = kmt_ddev(&d);
+    vlog(LOG_NOTE, "gpup: host: D3DKMTDestroyDevice (the guest's objects with it): NTSTATUS 0x%08lX", (unsigned long)st);
+    kmt_dev = 0;
+}
+
 static void whp_gpup_host(void)
 {
     static int done;
@@ -2602,6 +2663,10 @@ static void whp_gpup_host(void)
     KmtCloseFn cl = g ? (KmtCloseFn)(void (*)(void))GetProcAddress(g, "D3DKMTCloseAdapter") : NULL;
     kmt_qa = qa;
     kmt_open = g ? (KmtOpenLuidFn)(void (*)(void))GetProcAddress(g, "D3DKMTOpenAdapterFromLuid") : NULL;
+    kmt_cdev = g ? (KmtCreateDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateDevice") : NULL;
+    kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
+    kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
+    kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
     if (!en || !qa || !cl) {
         vlog(LOG_NOTE, "gpup: host: no D3DKMT in gdi32 (EnumAdapters2 %s, QueryAdapterInfo %s, CloseAdapter %s): "
              "GETINTERNALADAPTERINFO made up", en ? "found" : "missing", qa ? "found" : "missing", cl ? "found" : "missing");
@@ -2747,6 +2812,7 @@ static void whp_gpup_host(void)
         kmt_luid.LowPart = best.luid_lo;
         kmt_luid.HighPart = (LONG)best.luid_hi;
         best.qai = whp_gpup_qai;
+        best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

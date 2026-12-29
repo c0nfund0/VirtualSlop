@@ -1100,6 +1100,57 @@ cleared, GpuMmu 1, IoMmu 0. Settings: VABITS, NODES, NODEFLAGS (next
 replug); DDIQAI_<type> 4 = built; DDIPATCH's TYPE is decimal now
 (test59's "13:..." was read as hex 0x13), OFFSET and bytes hex.
 
+## The object model (phase 2: the object proxy)
+
+test60 finished the adapter-level start (17 nodes, GPUMMUCAPS, levels,
+node metadata) and dxgkrnl began making objects: CREATESYNCOBJECT first.
+How vslop stands behind them:
+
+- One host D3DKMT device per guest adapter: D3DKMTCreateDevice on the
+  backing adapter (opened by LUID), made at the first object that wants
+  a host object, destroyed with all of them.
+- One table of guest objects (GPV_OBJ_MAX 4096, at most 1024 per guest
+  process; the guest's kernel is process 0). Each gets a vslop handle,
+  0x40400000 + slot * 0x40 (a shared object's global handle: + 2). The
+  host handle, if any, stays in the table: the guest never sees one,
+  and a guest handle is looked up by slot and type before use.
+- Teardown: CLOSEADAPTER and ADAPTERSTOP drop everything (and the host
+  device); the vGPU channel closing (gpup replug, guest unload) the same;
+  DESTROYPROCESS that process's objects; vslop's exit frees the host
+  device with the process.
+- Rules: only object types and flags that are understood are taken,
+  everything else refused with a short completion (the guest fails it
+  cleanly); every size checked against the layout; no guest pointer or
+  guest-supplied handle goes to the host (requests are rebuilt from
+  checked fields); host failures fall back to an emulated object where
+  the guest cannot tell, else a refusal; each command keeps a switch
+  to refuse it (SYNC=off), and everything is logged.
+
+### CREATESYNCOBJECT (vGPU 8) and DESTROYSYNCOBJECT (global 1003)
+
+From the guest's sender (VmBusSendCreateSyncObject, build 26100) and
+ADAPTER_RENDER::Initialize, which makes it (facts only):
+
+- The request after the command header: +0 hDevice (0 here: an adapter
+  object), +8 D3DDDI_SYNCHRONIZATIONOBJECTINFO2 (+8 type, +12 flags,
+  +16 the 64-byte union, +80 shared handle), +88 hSyncObject, +96 the
+  client hint (11 here). test60: type 3 (FENCE), flags 1 (shared).
+- The reply, 32 bytes at least: +0 the sync object, +4 the global
+  handle (a device-less object must have one, else the guest fails it),
+  +8 the fence's GPU VA, +16 its storage address in the IoSpace, +24
+  the offset (monitored fences only: the guest maps that IoSpace page).
+  A failure ends the adapter's start.
+- DESTROYSYNCOBJECT comes on the global channel without a completion:
+  +0 the handle.
+
+vslop: type 3 with flags bits 0..7 taken, a host fence behind it
+(unshared; HOSTSYNC=0: none) or emulated if the host refuses; mutexes,
+semaphores, CPU notifications (guest handles in them) and monitored
+fences refused. A monitored fence needs host memory in the guest's
+IoSpace: the fence's page (the host fence's CPU VA, page aligned) mapped
+at an IoSpace GPA with WHvMapGpaRange, its address in the reply, and kept
+until the fence goes - the next step when a guest asks one.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

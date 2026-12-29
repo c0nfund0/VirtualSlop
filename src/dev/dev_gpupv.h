@@ -55,6 +55,14 @@ typedef struct {
      * without one: type, the buffer (in and out), its size; returns the
      * NTSTATUS. Only called for the read-only types dev_gpupv.c lists. */
     int32_t (*qai)(uint32_t type, void *data, uint32_t size);     /* D3DKMT_ADAPTERTYPE of the host adapter: QUERYADAPTERINFO type 15's answer (0: refused) */
+    /* host objects behind the guest's (WHP: D3DKMT on one device of the
+     * backing adapter, made at the first use), NULL without: a fence
+     * (D3DDDI_SYNCHRONIZATIONOBJECT_TYPE 3, the flags taken) into *host,
+     * returns the NTSTATUS; its destruction; everything dropped (the
+     * device too). The guest never sees a host handle. */
+    int32_t (*sync_create)(uint32_t type, uint32_t flags, uint32_t *host);
+    void (*sync_destroy)(uint32_t host);
+    void (*objects_reset)(void);
     uint16_t desc[80];
     uint16_t inst[260];
     /* the DXGK consistency set (0: the default): the interface version in
