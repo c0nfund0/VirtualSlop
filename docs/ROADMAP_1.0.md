@@ -567,6 +567,34 @@ including upgrade and uninstall. Complete the WHP coverage in AGENTS.md
 for all shipped features. Run the guest list on AMD and Intel hosts and
 publish the benchmark method and results.
 
+### Windows 3D (GPU-P): the GPU separated per guest (owner, 2026-12-29)
+
+0.7.0's GPU partitioning (branch feature/gpup-vmbus) runs every guest
+GPU object - devices, contexts, allocations, submitted command buffers -
+inside the vslop process, on one host GPU address space. That was the
+owner's choice to reach a first 3D picture sooner ("single process
+first"), and it is a known limit until this is done:
+- one guest process can reach another guest process's GPU memory;
+- guest GPU commands run with access to whatever vslop itself has on
+  that GPU.
+
+Before 1.0 the guest's GPU work moves out of vslop, as Hyper-V does:
+- a host helper process per guest process (a separate GPU address space
+  for each), started and stopped with the guest process
+  (CREATEPROCESS / DESTROYPROCESS on the vGPU channel); at the least one
+  helper per VM that keeps nothing else on the GPU;
+- the helper runs in user mode with the same sandbox as vslop (job
+  object, mitigations, no files) and talks to vslop over a pipe; no host
+  kernel driver;
+- vslop keeps the object table, the checks of every guest value and the
+  mapping of pages into the guest; the helper only makes the D3DKMT
+  calls;
+- a helper that crashes or hangs (a guest GPU hang, a host driver error)
+  takes down only that guest process's GPU objects, never vslop.
+
+Run on WHP: two guest D3D programs at once, each seeing only its own
+allocations; a guest GPU hang recovers without stopping the VM.
+
 ### Release candidates and production stability
 
 - Release candidates (`v1.0.0-rcN`, pre-releases) for anyone on the
