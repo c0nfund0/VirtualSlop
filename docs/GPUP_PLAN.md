@@ -924,6 +924,24 @@ copy mode 0 (VSLOP_GPUP_COPY=1 for the dump's 1), and QUERYREGISTRY goes
 to the host's D3DKMT (query types 0-3 only, the value name terminated,
 physical adapter 0, outputs cleared before the call).
 
+## test54: past stage 8; DDIQUERYADAPTERINFO
+
+With copy mode 0 and QUERYREGISTRY from the host (type 3: 184 bytes,
+type 2: 158) the guest went on: GETNEXTHARDLINK (55, no arguments) and
+GETDRIVERSTOREFILE (53) refused, command 63 (560 bytes: UTF-16
+"Classes" in 520 bytes; not in Linux's enum, layout unknown) refused,
+LOGEVENT stage 9 with status 0, then DDIQUERYADAPTERINFO (3): 16 bytes
+(01 00 00 00, 0, 0x250, 0) and 592 zero bytes; refused, it closed the
+adapter. Command 3 is the host KMD's DxgkDdiQueryAdapterInfo; DXGKQAITYPE
+1 is DRIVERCAPS, but the public DXGK_DRIVERCAPS is about 160 bytes, not
+592: the layout of what the host returns is not known. Linux never sends
+command 3 (nothing in the WSL2 dump). vslop now answers it as status +
+the output size asked: per type VSLOP_GPUP_DDIQAI_<type> 0 refuse, 1
+zeros (type 1's default), 2 (type 0 only, off by default) the host's
+KMTQAITYPE_UMDRIVERPRIVATE with the guest's bytes; DDIPATCH_<n> =
+TYPE:OFFSET:HEX patches bytes into an answer. Both are read at each
+request: gpup set takes effect at once.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

@@ -58,7 +58,7 @@ static const uint32_t HANDLE_FIRST[] = { 0 /* CREATEDEVICE */, 6 /* CREATECONTEX
                                          9 /* CREATEPAGINGQUEUE */, 13 /* ESCAPE */ };
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
-enum { V_QUERYADAPTERINFO = 2, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
+enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
        V_GETINTERNALADAPTERINFO = 36, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
@@ -70,6 +70,7 @@ enum { V_QUERYADAPTERINFO = 2, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTE
 #define GPV_IF_LAST_COMPAT 16u           /* DXGK_VMBUS_LAST_COMPATIBLE_INTERFACE_VERSION */
 #define GPV_GIAI_PAD_MAX   4096u         /* zero bytes after GETINTERNALADAPTERINFO's result at most */
 #define GPV_QAI_MAX        65536u        /* QUERYADAPTERINFO private data answered at most */
+#define GPV_DDIQAI_MAX     16384u        /* DDIQUERYADAPTERINFO output answered at most */
 /* GETINTERNALADAPTERINFO's result: device types, driver store copy mode,
  * DDI version, flags (4 bytes each), host adapter LUID (8), description
  * (80 UTF-16), instance id (260 UTF-16), host vGPU LUID (8, from
@@ -224,6 +225,8 @@ static void giai_show(const uint8_t *r, uint32_t n, uint32_t pad)
  * after: the bytes past it (vGPU commands answered in their own layout). */
 static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
 static int answer_override(const char *what, uint32_t n, uint32_t *st);
+static const char *gpv_getenv(const char *name);
+static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn);
 static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int known, int show, const uint8_t *c, uint32_t after)
 {
     int isv = cmd < 1000;   /* vGPU commands come on the global channel too once GIAI's async flag is set */
@@ -232,7 +235,7 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     memset(r, 0, GPV_REPLY_LEN);
     uint32_t st = ST_NOT_SUPPORTED;
     const char *what = "STATUS_NOT_SUPPORTED";
-    char wb[160];
+    char wb[288];
     if (known && !isv && cmd == CMD_SETIOSPACEREGION) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; n = 8; }   /* a real host: 8 zero bytes */
     if (known && !isv && cmd == CMD_CREATEPROCESS) {   /* the result: a host process handle (a real host sends 8 bytes) */
         st = GPV_PROCESS_BASE + ((gpv_processes++ & 0xFFFu) << 6);
@@ -277,6 +280,28 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         snprintf(wb, sizeof wb, "%s: device types 0x%X, copy mode %u, DDI version 0x%X, flags 0x%X, host adapter LUID %08X:%08X",
                  gpv_host.valid ? "the host adapter" : "made up (no host adapter)", (unsigned)le32(r), (unsigned)le32(r + 4),
                  (unsigned)le32(r + 8), (unsigned)le32(r + 12), (unsigned)le32(r + 20), (unsigned)le32(r + 16));
+        what = wb;
+        break;
+    }
+    case V_DDIQUERYADAPTERINFO: {   /* the host KMD's DxgkDdiQueryAdapterInfo: status, then the output (test54) */
+        /* the request as test54's guest sent it (inferred, no public layout):
+         * +0 DXGKQAITYPE (1), +4 0, +8 the output size (0x250), +12 0, then
+         * that many bytes (zeros) */
+        uint32_t dt = after >= 4 ? le32(c + CMD_HDR) : 0xFFFFFFFFu, osz = after >= 12 ? le32(c + CMD_HDR + 8) : 0;
+        if (after < 16 || osz > GPV_DDIQAI_MAX || after < 16 + osz) {
+            snprintf(wb, sizeof wb, "DXGKQAITYPE %u, output %u bytes: not the layout seen, STATUS_NOT_SUPPORTED", (unsigned)dt, (unsigned)osz);
+            what = wb;
+            break;
+        }
+        uint8_t *d = r + 4;
+        memcpy(d, c + CMD_HDR + 16, osz);   /* the guest's bytes, a copy */
+        char why[96];
+        uint32_t qs = ddi_qai(dt, d, osz, why, sizeof why);
+        put32(r, qs);
+        n = 4 + osz;
+        char hx8[3 * 16 + 4];
+        hex(d, osz < 16 ? osz : 16, hx8, sizeof hx8);
+        snprintf(wb, sizeof wb, "DXGKQAITYPE %u, %u bytes: NTSTATUS 0x%08X (%s), data %s", (unsigned)dt, (unsigned)osz, (unsigned)qs, why, hx8);
         what = wb;
         break;
     }
@@ -698,8 +723,8 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS" };
-    if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4)) {
-        const char *d = k + (k[0] == 'A' ? 7 : 4);
+    if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9)) {
+        const char *d = strchr(k, '_') + 1;
         if (!*d || strlen(d) > 5) return 0;
         for (; *d; d++) if (*d < '0' || *d > '9') return 0;
         return 1;
@@ -728,7 +753,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     }
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
-    snprintf(msg, n, "%s=%s (applied at the next gpup replug)", k, val);
+    snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -748,7 +773,8 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("set over the control port (%d):\n", gpv_nset);
     for (int i = 0; i < gpv_nset; i++) GP("  %s=%s\n", gpv_set[i].key, gpv_set[i].val);
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
-       "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex)\n");
+       "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
+       "the host's UMDRIVERPRIVATE), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, hex numbers)\n");
 #undef GP
     return at;
 }
@@ -790,4 +816,46 @@ int gpupv_ctl_replug(char *msg, size_t n)
     vlog(LOG_NOTE, "gpup: replug: rescinded (vpci %d, vgpu %d, global %d); waiting for the guest to release them", a, b, c);
     snprintf(msg, n, "replug started: rescinded vpci %d, vgpu %d, global %d (gpup log shows the rest)", a, b, c);
     return 1;
+}
+
+/* DDIQUERYADAPTERINFO (the host KMD's DxgkDdiQueryAdapterInfo, test54):
+ * per DXGKQAITYPE, VSLOP_GPUP_DDIQAI_<type>: 0 STATUS_NOT_SUPPORTED, 1
+ * success with zeros (and the DDIPATCH_<n> bytes), 2 (type 0,
+ * UMDRIVERPRIVATE, only) the guest's bytes through the host's
+ * D3DKMTQueryAdapterInfo KMTQAITYPE_UMDRIVERPRIVATE - into the host's
+ * driver, so off unless set; size capped. Default: type 1 zeros (the
+ * guest stops on a refusal; the layout is not known), others refused.
+ * VSLOP_GPUP_DDIPATCH_<n> = TYPE:OFFSET:HEX (bytes in hex) patches the
+ * answer of that type. */
+static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn)
+{
+    char k[40];
+    snprintf(k, sizeof k, "VSLOP_GPUP_DDIQAI_%u", (unsigned)type);
+    const char *v = gpv_getenv(k);
+    int mode = v ? atoi(v) : type == 1 ? 1 : 0;
+    if (mode == 2 && type == 0) {
+        if (!gpv_host.qai) { snprintf(why, whyn, "no host D3DKMT"); return ST_NOT_SUPPORTED; }
+        if (size > 4096) { snprintf(why, whyn, "UMDRIVERPRIVATE over 4096 bytes refused"); return ST_NOT_SUPPORTED; }
+        snprintf(why, whyn, "the host's UMDRIVERPRIVATE");
+        return (uint32_t)gpv_host.qai(0, d, size);
+    }
+    if (mode != 1) { snprintf(why, whyn, "refused (DDIQAI_%u=%d)", (unsigned)type, mode); return ST_NOT_SUPPORTED; }
+    memset(d, 0, size);
+    unsigned np = 0;
+    for (int i = 0; i < 100; i++) {
+        snprintf(k, sizeof k, "VSLOP_GPUP_DDIPATCH_%d", i);
+        const char *pv = gpv_getenv(k);
+        unsigned pt, off;
+        int used = 0;
+        if (!pv || sscanf(pv, "%x:%x:%n", &pt, &off, &used) != 2 || !used || pt != type) continue;
+        const char *h = pv + used;
+        for (; h[0] && h[1] && off < size; h += 2, off++) {
+            unsigned b;
+            if (sscanf(h, "%2x", &b) != 1) break;
+            d[off] = (uint8_t)b;
+        }
+        np++;
+    }
+    snprintf(why, whyn, "zeros%s, %u patch(es)", v ? "" : " by default", np);
+    return ST_SUCCESS;
 }

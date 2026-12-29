@@ -1095,6 +1095,35 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x6C, r, sizeof r, &rl) && le32(r) == 0xC0000034u, "QUERYREGISTRY without a host D3DKMT: not found");
             gpupv_set_host(&h);
         }
+        {   /* DDIQUERYADAPTERINFO (3) as test54's guest sent it: type, 0, output size, 0, that many zeros */
+            static uint8_t dq[16 + 592];
+            char m[256];
+            memset(dq, 0, sizeof dq);
+            p32(dq, 1); p32(dq + 8, 592);
+            n = dxg_vgpu(b, 3, dq, sizeof dq);
+            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 600 && le32(r) == 0 && r[4] == 0 && r[4 + 591] == 0,
+                  "DDIQUERYADAPTERINFO type 1: success with 592 zero bytes by default");
+            CHECK(gpupv_ctl_set("DDIPATCH_0", "1:10:A1B2", m, sizeof m) && gpupv_ctl_set("DDIPATCH_1", "1:24E:FFFFFF", m, sizeof m) &&
+                  gpupv_ctl_set("DDIPATCH_2", "2:0:11", m, sizeof m), "gpup set DDIPATCH_n");
+            CHECK(vg_call(b, n, 0x61, r, sizeof r, &rl) && le32(r) == 0 && r[4 + 0x10] == 0xA1 && r[4 + 0x11] == 0xB2 && r[4 + 0x12] == 0 &&
+                  r[4 + 0x24E] == 0xFF && r[4 + 0x24F] == 0xFF && r[4 + 0x250] == 0 && r[4 + 0x251] == 0 && r[4 + 0x252] == 0,
+                  "DDIPATCH: the bytes at their offsets, none past the output, the other type's patch not applied");
+            p32(dq, 2);
+            n = dxg_vgpu(b, 3, dq, sizeof dq);
+            CHECK(vg_call(b, n, 0x62, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "DDIQUERYADAPTERINFO type 2: refused by default");
+            p32(dq, 0); dq[16] = 0x5A;
+            n = dxg_vgpu(b, 3, dq, sizeof dq);
+            fq_type = 99;
+            CHECK(vg_call(b, n, 0x63, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fq_type == 99, "type 0 (UMDRIVERPRIVATE): refused, the host not asked, by default");
+            gpupv_ctl_set("DDIQAI_0", "2", m, sizeof m);
+            CHECK(vg_call(b, n, 0x64, r, sizeof r, &rl) && le32(r) == 0 && fq_type == 0 && fq_size == 592 && fq_in0 == 0x5A,
+                  "DDIQAI_0=2: the guest's bytes to the host's UMDRIVERPRIVATE");
+            p32(dq + 8, 593);
+            n = dxg_vgpu(b, 3, dq, sizeof dq);
+            CHECK(vg_call(b, n, 0x65, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "an output size past the packet: refused");
+            for (int i = 0; i < 3; i++) { char k[16]; snprintf(k, sizeof k, "DDIPATCH_%d", i); gpupv_ctl_set(k, "", m, sizeof m); }
+            gpupv_ctl_set("DDIQAI_0", "", m, sizeof m);
+        }
         gpupv_set_host(NULL);
         uint8_t fe[4] = { 7, 0, 0, 0 };
         n = dxg_vgpu(b, 68, fe, 4);
