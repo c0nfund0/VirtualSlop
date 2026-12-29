@@ -1820,6 +1820,64 @@ Also from test77 (no owner decision needed):
   and of the host's answer. The answers are unchanged. The numbering
   shows which queries come just before each CREATECONTEXTVIRTUAL.
 
+### test80: not the size; dxgkrnl's submit checks in order
+
+SUBMITPRIV_MAX 512, then 8: every submission is still 0xC000000D, so the
+private data size is not the cause, unless the limit is 0. vslop's
+requests are simple: one context, flags 0, no primaries, no history
+buffers, present history token 0, and a command buffer at a GPU address
+the host mapped (0x8000 or 0x1000 bytes).
+
+These are the refusals in order, with their trace texts and source line
+numbers. They are facts from Microsoft's public dxgkrnl symbols and
+disassembly; no code is copied. NVIDIA's binaries were not read.
+
+DxgkSubmitCommand (the D3DKMT entry, ordinary process):
+1. Copying the 384 bytes faults: 1640. Does not apply to vslop.
+2. Flags bit 2 (NoKmdAccess) outside test signing: 1653. Our flags are 0.
+3. VM process (DXGPROCESS+408 bit 0x100) with PresentRedirected: 1661
+   ("invalid from virtual machine"). This is the only VM-process check
+   on this path. A non-VM process like vslop goes on normally.
+4. Context handle (BroadcastContext[0]) not this process's: 1671.
+   vslop sends the host context it created.
+5. Hardware-scheduled context: 1678. Synchronization-only context
+   (context flags 0x10 / 0x8): refused. Ours are neither.
+6. BroadcastContextCount 0 or over 64: 1698; NumWrittenPrimaries over
+   16: 1706. Ours are 1 and 0.
+7. Broadcast contexts of another device: 1773.
+8. History buffers (only when some are given): 1892..1937.
+9. "The context does not support virtual addressing": 1832, when
+   DXGCONTEXT+434 is 0. CreateContextVirtual passes 1 there and the
+   legacy CreateContext passes 0, so vslop's contexts pass.
+10. CommandLength 0 with no history buffers: success, returned before
+    the inner submit and the driver. SUBMITLEN_ZERO=on uses this to
+    test checks 1-9 alone.
+
+DXGCONTEXT::SubmitCommand (the inner submit):
+11. PrivateDriverDataSize over the context's DmaBufferPrivateDataSize
+    (from the driver's DXGK_CONTEXTINFO): 2100. 8 bytes failed, so the
+    limit is 0 or this check is not the one.
+12. When DmaBufferPrivateDataSize is not 0, the private data is copied
+    under an exception handler (2222). With private data size 0 on an
+    NVIDIA adapter (vendor 0x10DE) below some adapter version (0x8000
+    at adapter+2304), the submission is refused: 2196. So
+    SUBMITPRIV_MAX=zero succeeds only if the limit really is 0.
+13. When DmaBufferPrivateDataSize is not 0 and the driver has the DDI,
+    dxgkrnl calls the driver's **DdiValidateSubmitCommand** (command
+    buffer address and length, the driver's context handles, the
+    private data). Its NTSTATUS comes back as is: 2267.
+14. The written primaries are referenced: 2282.
+15. Then scheduling (DdiSubmitCommandVirtual).
+
+The most likely refusal is 13: NVIDIA's validation rejects what its
+guest user-mode driver wrote (cut or whole), or rejects it from an
+ordinary process. Two cheap tests tell 1-11 from 13:
+- SUBMITLEN_ZERO=on: success means checks 1-9 pass.
+- The ETW trace (tools/gpup-trace, trace-start.cmd vslop): if
+  DdiValidateSubmitCommand appears for vslop's process id (events
+  105/106 carry the function name), dxgkrnl reached the driver, so the
+  refusal is NVIDIA's.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
