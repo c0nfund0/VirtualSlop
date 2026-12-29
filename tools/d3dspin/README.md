@@ -16,7 +16,7 @@ start).
 
 ## Run
 
-    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE] [-heavy N] [-nocheck]
+    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE] [-heavy N] [-nocheck] [-quiet]
 
 | Option | Meaning |
 |---|---|
@@ -28,6 +28,7 @@ start).
 | `-present MODE` | where the present fallback chain starts: `flip` (default), `sequential`, `discard`, `gdi` |
 | `-heavy N` | also draw N thousand small cubes each frame (N 1-1000, one instanced draw), so the GPU's time dominates the frame instead of the per-frame overhead |
 | `-nocheck` | skip the once-a-second pixel read-back. In an HCS GPU-P guest the read-back sometimes took ~100 ms, which showed as slow frames exactly 1 s apart |
+| `-quiet` | no per-second line and no title updates; the slow frames are listed after the run, so nothing is written while it runs |
 
 ### Presenting on another adapter's display
 
@@ -93,7 +94,10 @@ exe (one `---- d3dspin run <date>` header per run).
   `slow frame: 104.2 ms at 18:02:11.250, 1.001 s after the previous one`
   (at most 500 lines a run). When the pixel check ran in that frame the
   line adds `; the pixel check in it took X ms`, and the summary counts
-  those frames separately. A steady "after the previous one" means a
+  those frames separately. Every line also says when the frame began
+  relative to the per-second line (`began X ms after the per-second
+  line`; with `-quiet`, the per-second mark that was not printed): near 0
+  means the stall follows d3dspin's own once-a-second work. A steady "after the previous one" means a
   periodic stall (a timer, a host-side poll); scattered values mean
   contention.
 
