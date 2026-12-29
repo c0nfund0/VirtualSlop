@@ -309,6 +309,7 @@ $(B)/bootdemo.img: tests/bootdemo.img | $(B)
 
 test: all
 	./tests/test_hcs.sh
+	./tests/test_hcs_wine.sh
 	./tests/test_engine.sh
 	./tests/test_fastview.sh
 	./tests/test_vmgs.sh

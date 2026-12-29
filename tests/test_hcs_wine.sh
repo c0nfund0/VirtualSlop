@@ -1,0 +1,98 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# vslop.exe -engine hcs end to end under Wine, with Hyper-V's compute
+# service stood in for: tests/stub_computecore.c is built as
+# computecore.dll into a Wine prefix of this test's own (build/hcs-wine,
+# made once; vslop loads computecore.dll from system32 only), and logs
+# every call. With -display none (the window needs Windows' RDP control)
+# each run must: create the guest state file next to the disk and grant
+# the VM access to the disk and to it; create the VM with the guest OS's
+# Secure Boot template, the guest state file and the guest tools'
+# Hyper-V socket ports; with -gpu partition, add the GPU; and at the end
+# revoke what it granted. A Linux guest asks for no vTPM; -guest-state
+# names another file; a host without a vTPM leaves a Windows guest's
+# default one out with a note and refuses -tpm on. Skipped without wine, mingw or qemu-img
+# (HCS_WINE=0 skips it too).
+# covers: src/host/hcs_win.c src/core/hcs_doc.c src/vslop.c
+set -e
+cd "$(dirname "$0")/.."
+MINGW=x86_64-w64-mingw32-gcc
+if [ "$HCS_WINE" = 0 ] || ! command -v wine >/dev/null || ! command -v $MINGW >/dev/null || ! command -v qemu-img >/dev/null ||
+   [ ! -f build/vslop.exe ]; then
+    echo "SKIP: hcs under Wine (needs wine, mingw, qemu-img and build/vslop.exe)"; exit 0
+fi
+B=build/hcs-wine
+mkdir -p $B/win $B/vm
+export WINEPREFIX="$PWD/$B/prefix" WINEDEBUG=-all
+[ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
+$MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computecore.dll" tests/stub_computecore.c
+cp build/vslop.exe $B/win/
+for dll in winhvplatform winhvemulation; do   # the hypervisor's DLLs: every import, failing (not used by -engine hcs)
+    x86_64-w64-mingw32-objdump -p build/vslop.exe |
+        awk -v d="DLL Name: $dll.dll" 'index($0, d) { on = 1; next } /DLL Name:/ { on = 0 } on && NF == 3 && $3 ~ /^WHv/ { print $3 }' |
+        sed 's/.*/__declspec(dllexport) long &(void) { return (long)0x80004001; }/' >$B/win/$dll.c
+    $MINGW -shared -o $B/win/$dll.dll $B/win/$dll.c
+done
+
+# run NAME ARGS...: one start of the VM; its calls in $B/NAME.log, its output in $B/NAME.out
+run() {
+    name=$1; shift
+    rm -f $B/$name.log
+    VSLOP_STUB_HCS_LOG="$(winepath -w $B/$name.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none "$@" \
+        >$B/$name.out 2>&1 || { cat $B/$name.out; echo "FAIL: $name: vslop.exe -engine hcs ended with an error"; exit 1; }
+    [ -s $B/$name.log ] || { cat $B/$name.out; echo "FAIL: $name: no call reached the stand-in computecore.dll"; exit 1; }
+}
+
+rm -f $B/vm/*
+qemu-img create -q -f vpc $B/vm/disk.vhd 64M
+VHD="$(winepath -w $B/vm/disk.vhd)"
+run win -hda "$VHD" -m 2048 -gpu partition
+run linux -hda "$VHD" -guest-os linux -tpm none
+run gs -hda "$VHD" -guest-os linux -guest-state "$(winepath -w $B/vm)\\other.vmgs"
+
+python3 - "$B" <<'EOF' || { echo "FAIL: the calls vslop.exe made"; exit 1; }
+import json, sys
+B = sys.argv[1]
+def calls(name):
+    out = []
+    for line in open(f"{B}/{name}.log", encoding="utf-8"):
+        k, _, v = line.rstrip("\n").partition(" ")
+        out.append((k, v))
+    return out
+def doc(c):
+    return json.loads(next(v for k, v in c if k == "create"))
+def order(c, *keys):
+    seen = [k for k, _ in c]
+    idx = [seen.index(k) for k in keys]
+    assert idx == sorted(idx), (keys, seen)
+
+w = calls("win")
+grants = [v for k, v in w if k == "grant"]
+assert any(g.lower().endswith("disk.vhd") for g in grants) and any(g.lower().endswith("disk.vmgs") for g in grants), grants
+assert [v for k, v in w if k == "guest-state"][0].lower().endswith("disk.vmgs")
+vm = doc(w)["VirtualMachine"]
+assert vm["Chipset"]["Uefi"]["SecureBootTemplateId"] == "1734c6e8-3154-4dda-ba5f-a874cc483422", vm["Chipset"]
+assert vm["GuestState"]["GuestStateFilePath"].lower().endswith("disk.vmgs")
+assert any(k == "modify" and "ComputeTopology/Gpu" in v for k, v in w), "no GPU partition asked for"
+order(w, "grant", "create", "start", "modify", "exit", "close", "revoke")
+revokes = [v for k, v in w if k == "revoke"]
+assert sorted(map(str.lower, revokes)) == sorted(map(str.lower, grants)), (grants, revokes)
+
+l = calls("linux")
+vm = doc(l)["VirtualMachine"]
+assert vm["Chipset"]["Uefi"]["SecureBootTemplateId"] == "272e7447-90a4-4563-a4b9-8e4ab00526ce"
+assert "SecuritySettings" not in vm and "RuntimeStateFilePath" not in vm["GuestState"]
+assert not any(k == "modify" for k, _ in l)
+
+g = calls("gs")
+vm = doc(g)["VirtualMachine"]
+assert vm["GuestState"]["GuestStateFilePath"].lower().endswith("other.vmgs"), vm["GuestState"]
+assert any(k == "grant" and v.lower().endswith("other.vmgs") for k, v in g)
+EOF
+grep -q "no vTPM" $B/win.out || { echo "FAIL: a Windows guest's default vTPM on a host without one is not left out with a note"; exit 1; }
+if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -tpm on >$B/tpm.out 2>&1 ||
+   ! grep -q "tpm" $B/tpm.out; then
+    cat $B/tpm.out; echo "FAIL: -tpm on on a host without a vTPM must refuse"; exit 1
+fi
+grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes)"

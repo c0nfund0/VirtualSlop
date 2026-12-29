@@ -408,6 +408,7 @@ non-administrator.
 | `tools/guest-tools/windows/hcs-prep.ps1`, `install.ps1` (`-Screen`, `-HcsPrep`) | the Windows guest's preparation and the fast view's install |
 | `tools/guest-tools/linux/gpup/` | the Linux guest's dxgkrnl (fetch, DKMS), its boot service and staged folder |
 | `tests/test_guest_gpup.sh` | the guest side without a VM: the Linux staged folder in a fake root, the disc's VDD extraction, the Windows programs under Wine |
+| `tests/test_hcs_wine.sh`, `tests/stub_computecore.c` | vslop.exe -engine hcs end to end under Wine, Hyper-V's compute service stood in for by a logging computecore.dll in a test-only Wine prefix: the calls, their order, the documents, grants and revokes |
 | `tests/test_hcs.sh` | the portable parts on Linux: documents (exact text, JSON parse), escaping, every refusal, the VHD read back by qemu-img, the control commands |
 
 The order of HCS calls: grant the VM access to the VHD, create the compute
