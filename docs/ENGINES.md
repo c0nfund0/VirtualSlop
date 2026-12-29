@@ -48,7 +48,7 @@ the fast view's picture stream (below).
 | CD drive, guest tools disc | `cdrom` | yes | no | not yet |
 | Host USB devices | `usb` | yes | no | vslop's own USB controller |
 | Guest agent channel | `guest-channel` | yes (virtio-serial) | yes (Hyper-V socket) | |
-| Files to and from the guest | `files` | yes | no | not yet (the agent over Hyper-V sockets) |
+| Files to and from the guest | `files` | yes | yes (the agent over its Hyper-V socket) | |
 | Boot view / fast view switch | `display-switch` | no | yes (Windows guests) | native: vslop draws the screen itself; Linux guests: no fast view yet |
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
 | Sound | `audio` | yes | no | vslop's own device |

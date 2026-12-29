@@ -87,6 +87,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
  * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
 #include <shlobj.h>
 #include "vmlib_win.h"      /* vslop list|show|start|stop|open|snapshot; a double-click opens the manager (needs shlobj.h) */
+#include "agent_win.h"      /* the guest agent's clipboard, Send files, received files (shared with hcs_view_win.c) */
 #ifdef _MSC_VER
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -4209,77 +4210,18 @@ static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
  * focused or lost the focus less than 2 s ago (its agent sees a copy
  * within half a second); otherwise it waits for the focus. Text is UTF-8
  * with LF line ends between vslop and the agents. */
-#ifndef WM_CLIPBOARDUPDATE
-#define WM_CLIPBOARDUPDATE 0x031D
-#endif
-/* looked up: MinGW declares it only for _WIN32_WINNT >= 0x0600 */
-static void agent_clip_listen(HWND h)
-{
-    typedef BOOL (WINAPI *AddCfl)(HWND);
-    HMODULE u = GetModuleHandleA("user32.dll");
-    AddCfl add = u ? (AddCfl)(void (*)(void))GetProcAddress(u, "AddClipboardFormatListener") : NULL;
-    if (!add || !add(h)) fprintf(stderr, "vslop: cannot watch the clipboard (%lu): copies on the host do not reach the guest\n", GetLastError());
-}
+/* agent_win.h does the moving; here is when */
+static void agent_clip_listen(HWND h) { agw_clip_listen(h); }
 static DWORD agent_unfocus_tick;
 static int agent_was_connected;
 static uint32_t agent_clip_seen;
 static int win_focused(HWND h) { return GetForegroundWindow() == h; }
-static void agent_clip_out(HWND h)
-{
-    if (!g_vser || !agent_connected() || !IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(h)) return;
-    HANDLE d = GetClipboardData(CF_UNICODETEXT);
-    const wchar_t *w = d ? (const wchar_t *)GlobalLock(d) : NULL;
-    char *u = NULL;
-    int n = 0;
-    if (w) {
-        size_t wl = 0, cap = GlobalSize(d) / sizeof(wchar_t);
-        while (wl < cap && w[wl]) wl++;
-        if (wl && wl <= AGP_CLIP_MAX) {
-            n = WideCharToMultiByte(CP_UTF8, 0, w, (int)wl, NULL, 0, NULL, NULL);
-            u = n > 0 ? (char *)malloc((size_t)n) : NULL;
-            if (u) WideCharToMultiByte(CP_UTF8, 0, w, (int)wl, u, n, NULL, NULL);
-        }
-        GlobalUnlock(d);
-    }
-    CloseClipboard();
-    if (!u) return;
-    int o = 0;   /* CR LF -> LF */
-    for (int i = 0; i < n; i++) if (!(u[i] == '\r' && i + 1 < n && u[i + 1] == '\n')) u[o++] = u[i];
-    if ((size_t)o <= AGP_CLIP_MAX) agent_clip_to_guest(u, (size_t)o);
-    free(u);
-}
+static void agent_clip_out(HWND h) { if (g_vser) agw_clip_out(h); }
 static void agent_clip_in(HWND h)
 {
     if (!g_vser || agent_clip_gen() == agent_clip_seen) return;
     if (!win_focused(h) && GetTickCount() - agent_unfocus_tick > 2000) return;   /* waits for the focus */
-    size_t n = 0;
-    char *t = agent_clip_from_guest(&agent_clip_seen, &n);
-    if (!t) return;
-    size_t extra = 0;   /* LF -> CR LF */
-    for (size_t i = 0; i < n; i++) if (t[i] == '\n' && (i == 0 || t[i - 1] != '\r')) extra++;
-    char *c = (char *)malloc(n + extra + 1);
-    int wl = 0;
-    wchar_t *w = NULL;
-    if (c) {
-        size_t o = 0;
-        for (size_t i = 0; i < n; i++) { if (t[i] == '\n' && (i == 0 || t[i - 1] != '\r')) c[o++] = '\r'; c[o++] = t[i]; }
-        wl = MultiByteToWideChar(CP_UTF8, 0, c, (int)o, NULL, 0);
-        w = wl > 0 ? (wchar_t *)malloc(((size_t)wl + 1) * sizeof(wchar_t)) : NULL;
-        if (w) { MultiByteToWideChar(CP_UTF8, 0, c, (int)o, w, wl); w[wl] = 0; }
-    }
-    free(c); free(t);
-    if (!w) return;
-    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, ((size_t)wl + 1) * sizeof(wchar_t));
-    if (g) {
-        memcpy(GlobalLock(g), w, ((size_t)wl + 1) * sizeof(wchar_t));
-        GlobalUnlock(g);
-        if (OpenClipboard(h)) {
-            EmptyClipboard();
-            if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
-            CloseClipboard();
-        } else GlobalFree(g);
-    }
-    free(w);
+    agw_clip_in(h, &agent_clip_seen);
 }
 /* From WM_TIMER: the guest's clipboard, and ours once the agent comes up. */
 static void agent_tick(HWND h)
@@ -4314,34 +4256,7 @@ static void agent_drop(HWND h, HDROP d)
         MessageBoxW(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
     }
 }
-static void agent_open_folder(HWND h)
-{
-    const char *d = agent_dir();
-    CreateDirectoryA(d, NULL);   /* the default folder is made on the first file; show it before that too */
-    char full[MAX_PATH * 2];
-    if (!GetFullPathNameA(d, sizeof full, full, NULL)) return;
-    wchar_t w[MAX_PATH * 2];
-    if (!MultiByteToWideChar(CP_UTF8, 0, full, -1, w, MAX_PATH * 2)) return;
-    /* The sandbox (src/host/sandbox_win.c) forbids child processes, so
-     * ShellExecute's new explorer.exe would be refused: ask the running
-     * shell over COM to show the folder (it opens the window in its own
-     * process), and only then try ShellExecute (in case the job object
-     * could not be applied); failing both, say where the files are. */
-    HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    PIDLIST_ABSOLUTE pidl = NULL;
-    int shown = 0;
-    if (SUCCEEDED(SHParseDisplayName(w, NULL, &pidl, 0, NULL)) && pidl) {
-        shown = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, NULL, 0));
-        CoTaskMemFree(pidl);
-    }
-    if (SUCCEEDED(ci)) CoUninitialize();
-    if (!shown && (INT_PTR)ShellExecuteW(h, L"open", w, NULL, NULL, SW_SHOWNORMAL) <= 32) {
-        wchar_t m[MAX_PATH * 2 + 64];
-        _snwprintf(m, sizeof m / sizeof m[0], L"Received files are in:\n%ls", w);
-        m[sizeof m / sizeof m[0] - 1] = 0;
-        MessageBoxW(h, m, L"vslop: received files", MB_OK | MB_ICONINFORMATION);
-    }
-}
+static void agent_open_folder(HWND h) { agw_open_folder(h); }
 
 /* ------------------------------------------- the menu bar's commands
  * vmwin_win.h asks first where a command needs it (Reset, Power off) and
@@ -4687,32 +4602,10 @@ static void win_snap_load(HWND h)
 }
 static void win_send_files(HWND h)
 {
-    static wchar_t files[32768];
-    files[0] = 0;
-    OPENFILENAMEW of;
-    memset(&of, 0, sizeof of);
-    of.lStructSize = sizeof of;
-    of.hwndOwner = h;
-    of.lpstrFilter = L"All files\0*.*\0";
-    of.lpstrFile = files;
-    of.nMaxFile = sizeof files / sizeof files[0];
-    of.lpstrTitle = L"Send files to the guest (they arrive in Downloads\\vslop there)";
-    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
-    if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
-    /* one file: its full path; several: the folder, then each name */
-    const wchar_t *dir = files, *f = files + wcslen(files) + 1;
-    unsigned sent = 0;
-    char err[256] = "";
-    do {
-        wchar_t p[MAX_PATH * 4];
-        if (*f) _snwprintf(p, MAX_PATH * 4 - 1, L"%ls\\%ls", dir, f);
-        else _snwprintf(p, MAX_PATH * 4 - 1, L"%ls", dir);
-        p[MAX_PATH * 4 - 1] = 0;
-        char u[AGENT_PATH_MAX];
-        if (WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL) && agent_send_path(u, err, sizeof err)) sent++;
-        if (*f) f += wcslen(f) + 1;
-    } while (*f);
-    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", sent);
+    char err[256];
+    int sent = agw_send_dialog(h, err, sizeof err);
+    if (sent < 0) { win_filedlg_failed(h); return; }
+    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", (unsigned)sent);
     if (err[0]) {
         wchar_t m[300];
         MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);

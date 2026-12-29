@@ -60,6 +60,11 @@
  * over the window gives the shown view the keyboard focus, so a guest
  * gets moves and keys without a click first.
  *
+ * With the guest agent on its Hyper-V socket (HcsView.agent,
+ * agent_hvsock_win.c), Devices > Send files and Open received files work,
+ * and the clipboard moves both ways while the window is in front, as in
+ * vslop.c's window (agent_win.h, shared).
+ *
  * Threads: everything here runs on the thread that called hcs_view_run()
  * (an STA: OleInitialize). The pipe connector's callbacks and the event
  * sink only post messages to the window, so the control is never touched,
@@ -81,6 +86,7 @@
 #pragma GCC diagnostic ignored "-Wunused-function"   /* vslop.c uses every helper of these headers; this window some */
 #endif
 #include "vmwin_win.h"
+#include "agent_win.h"      /* the guest agent: clipboard, Send files, received files (as vslop.c's window) */
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -196,6 +202,10 @@ static struct {
     wchar_t about[400];
     char note[200];
     ULONGLONG note_until;
+    /* the guest agent (v->agent): the clipboard moves only while this window is in front (or left it < 2 s ago) */
+    uint32_t clip_seen;
+    int agent_was;
+    ULONGLONG unfocus_ms;
     /* the host key's hook (its own thread; vmw_llkey_thread's pattern) */
     HANDLE ll_thread;
     DWORD ll_tid;
@@ -1137,6 +1147,25 @@ static void hv_fit(HWND h)
     SetWindowPos(h, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+/* the guest agent's clipboard (agent_win.h), from TIMER_POLL */
+static int hv_front(void) { return GetForegroundWindow() == hv.main; }
+static void hv_agent_tick(HWND h)
+{
+    if (!hv.v->agent) return;
+    int c = agent_connected();
+    if (c && !hv.agent_was && hv_front()) agw_clip_out(h);   /* ours once the agent comes up */
+    hv.agent_was = c;
+    if (hv_front() || GetTickCount64() - hv.unfocus_ms <= 2000) agw_clip_in(h, &hv.clip_seen);
+}
+static void hv_send_files(HWND h)
+{
+    char err[256], m[300];
+    int sent = agw_send_dialog(h, err, sizeof err);
+    if (sent < 0) hv_note(h, "the file dialog did not open");
+    else if (err[0]) { snprintf(m, sizeof m, "files to the guest: %s", err); hv_note(h, m); }
+    else if (sent) { snprintf(m, sizeof m, "%d file(s) going to the guest (Downloads\\vslop there)", sent); hv_note(h, m); }
+}
+
 static void hv_cmd(HWND h, int cmd)
 {
     char msg[200] = "";
@@ -1166,6 +1195,8 @@ static void hv_cmd(HWND h, int cmd)
     case VMC_RELEASE_MOUSE: hcs_fast_release_mouse(); hv_title(); break;
     case VMC_SCREENSHOT: hv_screenshot(h); break;
     case VMC_FIT: hv_fit(h); break;
+    case VMC_SEND_FILES: if (hv.v->agent) hv_send_files(h); break;
+    case VMC_RECEIVED: if (hv.v->agent) agw_open_folder(h); break;
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
         if (!hv.fast) break;
@@ -1187,6 +1218,7 @@ static void hv_state(VmwState *s)
     memset(&st, 0, sizeof st);
     if (hv.fast) hcs_fast_state(&st);
     s->mouse_cap = st.mouse_captured;
+    s->agent = hv.v->agent;
     hv.ops.view_fast = hv.mode;
 }
 
@@ -1221,8 +1253,17 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         hv_mode_tick();
         hv_title();
         return 0;
+    case WM_CLIPBOARDUPDATE:
+        if (hv.v->agent && hv_front()) agw_clip_out(h);
+        return 0;
+    case WM_ACTIVATE:
+        if (hv.v->agent) {
+            if (LOWORD(wp) == WA_INACTIVE) hv.unfocus_ms = GetTickCount64();
+            else agw_clip_out(h);
+        }
+        break;
     case WM_TIMER:
-        if (wp == TIMER_POLL) { hv_timer(h); hv_title(); }
+        if (wp == TIMER_POLL) { hv_timer(h); hv_agent_tick(h); hv_title(); }
         else if (wp == TIMER_MODE) { hv_mode_tick(); hv_focus_tick(); }
         return 0;
     case WM_CLOSE:
@@ -1313,6 +1354,7 @@ int hcs_view_run(const HcsView *v)
     hv_start_pipe();
     SetTimer(hv.main, TIMER_POLL, 500, NULL);
     SetTimer(hv.main, TIMER_MODE, 250, NULL);
+    if (v->agent) agw_clip_listen(hv.main);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

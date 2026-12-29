@@ -57,10 +57,14 @@ int main(void)
           "hcs+gpu: no reset, save state, snapshots");
     CHECK(strstr(c.why[ECAP_SNAPSHOT], "GPU partition") != NULL, "hcs+gpu: snapshots refused because of the GPU: %s",
           c.why[ECAP_SNAPSHOT]);
+    CHECK(engine_can(&c, ECAP_GUEST_CHANNEL) && engine_can(&c, ECAP_FILES),
+          "hcs: the guest agent's channel and files (its Hyper-V socket)");
     EngineCfg h0 = { ENGINE_HCS, GPU_NONE, GUEST_OS_LINUX };
     engine_caps(&h0, &c);
     CHECK(!strstr(c.why[ECAP_SNAPSHOT], "GPU"), "hcs without a GPU: another reason: %s", c.why[ECAP_SNAPSHOT]);
     CHECK(!engine_can(&c, ECAP_DISPLAY_SWITCH), "hcs linux: no fast view yet");
+    CHECK(engine_can(&c, ECAP_GUEST_CHANNEL) && engine_can(&c, ECAP_FILES), "hcs linux: the agent's channel and files (vsock)");
+    CHECK(ui_cmd_allowed(&c, VMC_SEND_FILES, NULL) && ui_cmd_allowed(&c, VMC_RECEIVED, NULL), "hcs: Send files and received files allowed");
     CHECK(!strcmp(engine_name(ENGINE_HCS), "hcs") && !strcmp(engine_name(ENGINE_NATIVE), "native"), "engine names");
     CHECK(strstr(engine_desc(ENGINE_HCS), "HCS") != NULL, "HCS's description");
 

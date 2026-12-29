@@ -41,7 +41,6 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_DISK_HOTPLUG, "not with -engine hcs yet");
     cap_off(c, ECAP_CDROM, "not with -engine hcs yet");
     cap_off(c, ECAP_USB, "host USB devices are vslop's own USB controller");
-    cap_off(c, ECAP_FILES, "not with -engine hcs yet (the guest agent over Hyper-V sockets)");
     cap_off(c, ECAP_SHARE, "shared folders are vslop's own device");
     cap_off(c, ECAP_AUDIO, "sound is vslop's own device");
     if (cfg->guest_os != GUEST_OS_WINDOWS) {
