@@ -181,6 +181,29 @@ void     cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t 
 #define HV_MAP_READONLY 0x100
 void    *host_ram_alloc(uint64_t size);
 int      hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size);
+/* GPU-P route A (docs/GPUP_PLAN.md "Route A: guest RAM as a section"):
+ * guest RAM made as one pagefile-backed section, only on Windows with
+ * VSLOP_DEBUG=gpup (VSLOP_GPUP_RAMSECTION=0 turns it off), so the host
+ * GPU can be given the guest's own pages. host_ram_section(): 1 when it is
+ * one (KVM: never).
+ * host_ram_view(gpa, n, v): another host view of guest RAM [gpa, gpa + n)
+ * (gpa_ram_pages()'s checks: whole pages of one RAM span), read-write.
+ * host_ram_view_pages(pfn, count, v): one contiguous host view of the
+ * guest pages listed, in that order (gpa_pfn_runs()'s checks; at most
+ * HOST_RAM_VIEW_PAGES pages in at most HOST_RAM_VIEW_RUNS runs), the same
+ * physical pages the guest sees: what the host GPU can be given as
+ * pSystemMem. v->ptr is the first byte, v->bytes the size; 1 = mapped,
+ * 0 = not a section, refused or failed (v empty). host_ram_view_close()
+ * unmaps (an empty view too). Neither keeps the guest from changing the
+ * pages meanwhile: they stay guest memory. Call from one thread at a time
+ * per view; the views themselves may be used from any thread. */
+#define HOST_RAM_VIEW_PAGES (1u << 18)   /* 1 GB */
+#define HOST_RAM_VIEW_RUNS  4096u
+typedef struct { uint8_t *ptr; uint64_t bytes; void **part; uint32_t nparts; } HostRamView;
+int      host_ram_section(void);
+int      host_ram_view(uint64_t gpa, uint64_t n, HostRamView *v);
+int      host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v);
+void     host_ram_view_close(HostRamView *v);
 /* Host sockets, for user-mode networking (net_user.h). All non-blocking;
  * addresses and ports in host byte order; a socket handle is -1 if invalid. */
 int      host_net_init(void);                              /* 1 = ok */

@@ -6194,6 +6194,180 @@ static uint8_t *ram_alloc_aligned(uint64_t want)
     return a;
 }
 
+/* GPU-P route A (docs/GPUP_PLAN.md "Route A: guest RAM as a section"):
+ * with VSLOP_DEBUG=gpup guest RAM is one section backed by the paging file
+ * (CreateFileMappingW, SEC_COMMIT: all of it committed at once, charged to
+ * the system's commit as VirtualAlloc's MEM_COMMIT is), mapped once in the
+ * same layout - low RAM, the RAM above 4 GB, firmware - on a 2 MB boundary
+ * when that address is still free. The partition maps that view as it
+ * maps private memory. The handle stays open for host_ram_view(): another
+ * view of a page range, for host GPU allocations over guest pages. Large
+ * pages (-mem-pages large, or auto when it got them) keep their private
+ * allocation: no section then (said once). A failure here falls back to
+ * private memory, as vslop allocated it before: only route A is lost. */
+static HANDLE ram_sec;   /* NULL: guest RAM is private memory */
+static int ram_section_wanted(void)
+{
+    static int seen, on;
+    if (!debug_on("gpup", &seen, &on)) return 0;
+    const char *v = getenv("VSLOP_GPUP_RAMSECTION");
+    if (v && !strcmp(v, "0")) {
+        vlog(LOG_NOTE, "guest RAM: private memory (VSLOP_GPUP_RAMSECTION=0): GPU-P cannot wrap guest pages directly");
+        return 0;
+    }
+    return 1;
+}
+static uint8_t *ram_alloc_section(uint64_t want)
+{
+    static int seen, on;
+    if (want != (SIZE_T)want) return NULL;
+    HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_COMMIT,
+                                  (DWORD)(want >> 32), (DWORD)want, NULL);
+    if (!h) {
+        vlog(LOG_WARN, "guest RAM: CreateFileMappingW for %llu MB failed (error %lu): private memory instead, "
+             "GPU-P cannot wrap guest pages directly", (unsigned long long)(want >> 20), (unsigned long)GetLastError());
+        return NULL;
+    }
+    void *p = NULL;
+    uint64_t span = want + MP_LARGE_PAGE;
+    if (!debug_on("noalign2m", &seen, &on) && span > want && span == (SIZE_T)span) {
+        /* a free 2 MB-aligned address: reserved, released, the view put there
+         * (another thread may take it meanwhile: then anywhere, below) */
+        void *r = VirtualAlloc(NULL, (SIZE_T)span, MEM_RESERVE, PAGE_NOACCESS);
+        if (r) {
+            void *a = (void *)(uintptr_t)mp_align_up((uint64_t)(uintptr_t)r, MP_LARGE_PAGE);
+            VirtualFree(r, 0, MEM_RELEASE);
+            p = MapViewOfFileEx(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, (SIZE_T)want, a);
+        }
+    }
+    if (!p) p = MapViewOfFile(h, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, (SIZE_T)want);
+    if (!p) {
+        vlog(LOG_WARN, "guest RAM: MapViewOfFile for %llu MB failed (error %lu): private memory instead, "
+             "GPU-P cannot wrap guest pages directly", (unsigned long long)(want >> 20), (unsigned long)GetLastError());
+        CloseHandle(h);
+        return NULL;
+    }
+    ram_sec = h;
+    return (uint8_t *)p;
+}
+int host_ram_section(void) { return ram_sec != NULL; }
+/* A view made of runs of the section, stitched together at 4 KB
+ * granularity: one placeholder reservation (VirtualAlloc2), split in
+ * front of each run (VirtualFree MEM_PRESERVE_PLACEHOLDER) and replaced
+ * by a view of that run (MapViewOfFile3 MEM_REPLACE_PLACEHOLDER; the 64 KB
+ * alignment rules do not apply there). Windows 10 1803 and later, looked up
+ * at run time; without them only a single run, through MapViewOfFile on a
+ * 64 KB boundary (the view then starts up to 60 KB early). */
+#ifndef MEM_RESERVE_PLACEHOLDER
+#define MEM_RESERVE_PLACEHOLDER 0x00040000
+#endif
+#ifndef MEM_REPLACE_PLACEHOLDER
+#define MEM_REPLACE_PLACEHOLDER 0x00004000
+#endif
+#ifndef MEM_PRESERVE_PLACEHOLDER
+#define MEM_PRESERVE_PLACEHOLDER 0x00000002
+#endif
+typedef PVOID (WINAPI *RamVa2Fn)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, void *, ULONG);
+typedef PVOID (WINAPI *RamMv3Fn)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, void *, ULONG);
+static int ram_view_fns(RamVa2Fn *va2, RamMv3Fn *mv3)
+{
+    static RamVa2Fn a;
+    static RamMv3Fn m;
+    static int looked;
+    if (!looked) {
+        HMODULE k = GetModuleHandleW(L"kernelbase.dll");
+        if (k) {
+            a = (RamVa2Fn)(void (*)(void))GetProcAddress(k, "VirtualAlloc2");
+            m = (RamMv3Fn)(void (*)(void))GetProcAddress(k, "MapViewOfFile3");
+        }
+        looked = 1;
+    }
+    *va2 = a; *mv3 = m;
+    return a && m;
+}
+static int ram_view_runs(const GpaRun *r, uint32_t nr, HostRamView *v)
+{
+    RamVa2Fn va2;
+    RamMv3Fn mv3;
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < nr; i++) total += r[i].bytes;   /* at most HOST_RAM_VIEW_PAGES pages: no wrap */
+    if (!total || total != (SIZE_T)total) return 0;
+    if (!ram_view_fns(&va2, &mv3)) {
+        if (nr != 1) {
+            log_once(LOG_NOTE, "guest RAM: no VirtualAlloc2/MapViewOfFile3 on this Windows: a view of scattered guest pages is refused");
+            return 0;
+        }
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        uint64_t g = si.dwAllocationGranularity ? si.dwAllocationGranularity : 65536;   /* a view starts on it */
+        uint64_t at = r[0].off / g * g, d = r[0].off - at;
+        void *b = MapViewOfFile(ram_sec, FILE_MAP_READ | FILE_MAP_WRITE, (DWORD)(at >> 32), (DWORD)at, (SIZE_T)(d + total));
+        void **part = b ? (void **)malloc(sizeof *part) : NULL;
+        if (!part) { if (b) UnmapViewOfFile(b); return 0; }
+        part[0] = b;
+        v->part = part; v->nparts = 1; v->ptr = (uint8_t *)b + d; v->bytes = total;
+        return 1;
+    }
+    void **part = (void **)calloc(nr, sizeof *part);
+    if (!part) return 0;
+    HANDLE me = GetCurrentProcess();
+    uint8_t *base = (uint8_t *)va2(me, NULL, (SIZE_T)total, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, NULL, 0);
+    if (!base) { free(part); return 0; }
+    uint8_t *cur = base, *end = base + total;
+    uint32_t i;
+    DWORD err = 0;
+    for (i = 0; i < nr; i++) {
+        int split = cur + r[i].bytes < end;
+        if (split && !VirtualFree(cur, (SIZE_T)r[i].bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) { err = GetLastError(); break; }
+        if (!mv3(ram_sec, me, cur, r[i].off, (SIZE_T)r[i].bytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, NULL, 0)) {
+            err = GetLastError();
+            VirtualFree(cur, 0, MEM_RELEASE);   /* this run's placeholder */
+            cur += r[i].bytes;
+            break;
+        }
+        part[i] = cur;
+        cur += r[i].bytes;
+    }
+    if (i < nr) {
+        if (cur < end) VirtualFree(cur, 0, MEM_RELEASE);   /* the rest, still one placeholder */
+        for (uint32_t j = 0; j < i; j++) UnmapViewOfFile(part[j]);
+        free(part);
+        log_limit(5, LOG_NOTE, "guest RAM: a view of %u run(s), %llu KB, failed at run %u (error %lu)",
+                  (unsigned)nr, (unsigned long long)(total >> 10), (unsigned)i, (unsigned long)err);
+        return 0;
+    }
+    v->part = part; v->nparts = nr; v->ptr = base; v->bytes = total;
+    return 1;
+}
+int host_ram_view(uint64_t gpa, uint64_t n, HostRamView *v)
+{
+    GpaRun r;
+    if (!v) return 0;
+    memset(v, 0, sizeof *v);
+    if (!ram_sec || n > (uint64_t)HOST_RAM_VIEW_PAGES * GPA_PAGE || !gpa_ram_pages(gpa, n, &r.off)) return 0;
+    r.bytes = n;
+    return ram_view_runs(&r, 1, v);
+}
+int host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v)
+{
+    if (!v) return 0;
+    memset(v, 0, sizeof *v);
+    if (!ram_sec || !pfn || !count || count > HOST_RAM_VIEW_PAGES) return 0;
+    GpaRun *r = (GpaRun *)malloc(sizeof *r * HOST_RAM_VIEW_RUNS);
+    if (!r) return 0;
+    uint32_t nr = gpa_pfn_runs(pfn, count, r, HOST_RAM_VIEW_RUNS);
+    int ok = nr && ram_view_runs(r, nr, v);
+    free(r);
+    return ok;
+}
+void host_ram_view_close(HostRamView *v)
+{
+    if (!v) return;
+    for (uint32_t i = 0; i < v->nparts; i++) if (v->part[i]) UnmapViewOfFile(v->part[i]);
+    free(v->part);
+    memset(v, 0, sizeof *v);
+}
+
 /* The locks, CPU 0's event, guest RAM. */
 /* Ask Windows to keep the guest's RAM in memory: a working-set minimum of
  * its size on top of what the process has (a soft one: below it only when
@@ -6235,6 +6409,13 @@ static void host_setup(void)
         snprintf(q, sizeof q, "%s\n\nStart this VM with normal pages instead?", explain);
         if (MessageBoxA(NULL, q, "vslop: large pages for guest memory", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
             vslop_exit(1);
+    }
+    int sec = ram_section_wanted();   /* VSLOP_DEBUG=gpup: route A's section */
+    if (p && sec) vlog(LOG_NOTE, "guest RAM: private large pages (-mem-pages), not a section: GPU-P cannot wrap guest pages directly");
+    if (!p && sec && (p = ram_alloc_section(want)) != NULL) {
+        mem_pages.start = (uintptr_t)p; mem_pages.bytes = want;
+        vlog(LOG_NOTE, "guest RAM: a %llu MB section backed by the paging file (GPU-P route A; VSLOP_GPUP_RAMSECTION=0: private memory)",
+             (unsigned long long)(want >> 20));
     }
     if (!p) {
         p = ram_alloc_aligned(want);

@@ -128,6 +128,48 @@ static void run(uint32_t low, uint64_t high)
     die_expected = 0;
     CHECK(died);
 
+    /* gpa_ram_pages (GPU-P route A): whole pages of one RAM span only */
+    uint64_t off = 1;
+    CHECK(gpa_ram_pages(0, low, &off) == ram && off == 0);
+    CHECK(gpa_ram_pages(4096, 8192, &off) == ram + 4096 && off == 4096);
+    CHECK(gpa_ram_pages(low - 4096, 4096, &off) == ram + low - 4096);
+    off = 7;
+    CHECK(gpa_ram_pages(0, 0, &off) == NULL && off == 7);          /* empty */
+    CHECK(gpa_ram_pages(1, 4096, &off) == NULL);                   /* start not aligned */
+    CHECK(gpa_ram_pages(4096, 4095, &off) == NULL);                /* size not whole pages */
+    CHECK(gpa_ram_pages(low - 4096, 8192, &off) == NULL);          /* past low RAM */
+    CHECK(gpa_ram_pages(low, 4096, &off) == NULL);                 /* the hole */
+    CHECK(gpa_ram_pages((uint64_t)0 - 4096, 8192, &off) == NULL);  /* wraps */
+    CHECK(gpa_ram_pages(4096, (uint64_t)0 - 4096, &off) == NULL);
+    CHECK(gpa_ram_pages(RAM_HIGH_BASE - 4096, 8192, &off) == NULL);/* across into high RAM */
+    if (high) {
+        CHECK(gpa_ram_pages(RAM_HIGH_BASE, high, &off) == ram + low && off == low);
+        CHECK(gpa_ram_pages(RAM_HIGH_BASE + high - 4096, 4096, &off) == ram + low + high - 4096 &&
+              off == low + high - 4096);
+        CHECK(gpa_ram_pages(RAM_HIGH_BASE + high - 4096, 8192, &off) == NULL);
+        CHECK(gpa_ram_pages(RAM_HIGH_BASE + high, 4096, &off) == NULL);
+    }
+    CHECK(gpa_ram_pages(0, 4096, NULL) == ram);
+    /* gpa_pfn_runs: page lists merged into runs of the buffer */
+    GpaRun rr[4];
+    uint64_t pl[6] = { 3, 4, 5, 1, 2, 9 };
+    CHECK(gpa_pfn_runs(pl, 6, rr, 4) == 3 && rr[0].off == 3 * 4096 && rr[0].bytes == 3 * 4096 &&
+          rr[1].off == 4096 && rr[1].bytes == 2 * 4096 && rr[2].off == 9 * 4096 && rr[2].bytes == 4096);
+    CHECK(gpa_pfn_runs(pl, 6, rr, 2) == 0);                        /* too many runs */
+    CHECK(gpa_pfn_runs(pl, 0, rr, 4) == 0);
+    uint64_t bad[3] = { 1, low >> 12, 2 };                         /* the first page past low RAM */
+    CHECK(gpa_pfn_runs(bad, 3, rr, 4) == 0);
+    uint64_t wrap[2] = { 1, UINT64_MAX >> 11 };                    /* pfn << 12 would wrap */
+    CHECK(gpa_pfn_runs(wrap, 2, rr, 4) == 0);
+    uint64_t one[1] = { UINT64_MAX >> 12 };
+    CHECK(gpa_pfn_runs(one, 1, rr, 4) == 0);
+    if (high) {   /* the last low page and the first high page: neighbours in the buffer, one run */
+        uint64_t edge[3] = { (low >> 12) - 1, RAM_HIGH_BASE >> 12, (RAM_HIGH_BASE >> 12) + 1 };
+        CHECK(gpa_pfn_runs(edge, 3, rr, 4) == 1 && rr[0].off == low - 4096 && rr[0].bytes == 3 * 4096);
+        uint64_t past[1] = { (RAM_HIGH_BASE + high) >> 12 };
+        CHECK(gpa_pfn_runs(past, 1, rr, 4) == 0);
+    }
+
     /* a million random ranges against the reference */
     for (int i = 0; i < 1000000; i++) {
         uint64_t a = edgy(), n = edgy();
@@ -147,6 +189,6 @@ int main(void)
     run(2u << 20, 0);                  /* the -m floor, no high RAM */
     run(8u << 20, 1u << 20);           /* small low + high (layout as with a large -m) */
     if (fails) { printf("FAIL: guest_mem.h: %d check(s) failed\n", fails); return 1; }
-    printf("PASS: guest_mem.h: RAM edges, the 4 GB hole, addresses near 2^64, checked loads/stores, 2 million random ranges\n");
+    printf("PASS: guest_mem.h: RAM edges, the 4 GB hole, addresses near 2^64, checked loads/stores, whole-page ranges and page lists, 2 million random ranges\n");
     return 0;
 }

@@ -1189,6 +1189,11 @@ void *host_ram_alloc(uint64_t size)
     if (p == MAP_FAILED) die("cannot allocate %llu MB of device memory", (unsigned long long)(size >> 20));
     return p;
 }
+/* GPU-P route A is Windows-only: guest RAM here stays private memory. */
+int host_ram_section(void) { return 0; }
+int host_ram_view(uint64_t gpa, uint64_t n, HostRamView *v) { (void)gpa; (void)n; if (v) memset(v, 0, sizeof *v); return 0; }
+int host_ram_view_pages(const uint64_t *pfn, uint32_t count, HostRamView *v) { (void)pfn; (void)count; if (v) memset(v, 0, sizeof *v); return 0; }
+void host_ram_view_close(HostRamView *v) { (void)v; }
 
 void vm_create(void)
 {

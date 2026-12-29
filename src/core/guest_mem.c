@@ -63,6 +63,30 @@ uint8_t *gpa_ram_span(uint64_t off, uint64_t n)
     return off <= t && n <= t - off ? ram + off : NULL;
 }
 
+uint8_t *gpa_ram_pages(uint64_t a, uint64_t n, uint64_t *off)
+{
+    if (!n || (a & (GPA_PAGE - 1)) || (n & (GPA_PAGE - 1))) return NULL;
+    uint8_t *g = gpa_ptr(a, n);
+    if (!g) return NULL;
+    if (off) *off = (uint64_t)(g - ram);
+    return g;
+}
+
+uint32_t gpa_pfn_runs(const uint64_t *pfn, uint32_t count, GpaRun *runs, uint32_t max_runs)
+{
+    uint32_t nr = 0;
+    if (!count || !max_runs) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t off;
+        if (pfn[i] > (UINT64_MAX >> 12) || !gpa_ram_pages(pfn[i] << 12, GPA_PAGE, &off)) return 0;
+        if (nr && runs[nr - 1].off + runs[nr - 1].bytes == off) { runs[nr - 1].bytes += GPA_PAGE; continue; }
+        if (nr == max_runs) return 0;
+        runs[nr].off = off; runs[nr].bytes = GPA_PAGE;
+        nr++;
+    }
+    return nr;
+}
+
 /* Little-endian loads and stores at low guest addresses, for the BIOS and
  * the legacy devices. Checked: outside RAM, loads read as all ones (like an
  * empty bus) and stores are dropped. */

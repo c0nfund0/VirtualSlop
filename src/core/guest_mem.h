@@ -54,6 +54,24 @@ void gpa_load_all(const void *src);
  * above 4 GB), so a save writes and a load reads them in place, in
  * pieces, without a copy of the whole. NULL when the range is not inside. */
 uint8_t *gpa_ram_span(uint64_t off, uint64_t n);
+/* GPU-P route A (docs/GPUP_PLAN.md "Route A: guest RAM as a section"):
+ * guest-physical [a, a + n) as whole 4 KB pages of RAM, for a host object
+ * made over the guest's own pages. a and n page aligned, n > 0, all of it
+ * in low RAM or all of it in high RAM (never across the hole below 4 GB,
+ * never firmware, device memory or the IoSpace); then the host pointer,
+ * contiguous for all n bytes, and *off its offset in the RAM buffer's file
+ * order (gpa_ram_span()'s), which is also its offset in the platform's
+ * section when guest RAM is one (host_ram_section()). NULL otherwise. */
+#define GPA_PAGE 4096u
+uint8_t *gpa_ram_pages(uint64_t a, uint64_t n, uint64_t *off);
+/* The same for a guest's page list (guest page frame numbers, in the
+ * order the host object sees them: SETEXISTINGSYSMEMPAGES): every page
+ * checked as above, then neighbours whose buffer offsets follow each other
+ * merged into runs {off, bytes}. Returns the number of runs (1..max_runs),
+ * or 0 when count is 0, a page is not RAM, or more than max_runs runs
+ * would be needed (nothing in runs[] to be used then). */
+typedef struct { uint64_t off, bytes; } GpaRun;
+uint32_t gpa_pfn_runs(const uint64_t *pfn, uint32_t count, GpaRun *runs, uint32_t max_runs);
 uint8_t rd8(uint32_t a);
 void wr8(uint32_t a, uint8_t v);
 uint16_t rd16(uint32_t a);
