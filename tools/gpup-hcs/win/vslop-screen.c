@@ -275,8 +275,11 @@ static int sync_desktop(void)
 /* ---- input from the host ---- */
 /* absolute (FV_MOUSE, guest desktop pixels) or relative (FV_MOUSEREL,
  * mickeys); buttons and wheel in the same SendInput, after the move */
+/* run 21: input from the host, counted for the duplication-loss log */
+static volatile LONG g_n_mouse, g_n_key;
 static void do_mouse(const struct fv_mouse *m, int rel)
 {
+    InterlockedIncrement(&g_n_mouse);
     static uint32_t old_buttons;
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -325,6 +328,7 @@ static void do_mouse(const struct fv_mouse *m, int rel)
 
 static void do_key(const struct fv_key *k)
 {
+    InterlockedIncrement(&g_n_key);
     INPUT in;
     memset(&in, 0, sizeof in);
     in.type = INPUT_KEYBOARD;
@@ -627,12 +631,15 @@ static void dda_close(void)
 /* run 16: a frame came since the last dda_open (only then "capture up") */
 static int g_dda_got;
 static ULONGLONG g_dda_open_ms; /* run 19: when the duplication was made */
+static LONG g_dda_open_mouse, g_dda_open_key; /* run 21: input counts then */
 
 /* The output holding the desktop's origin (the primary), on its own adapter. */
 static int dda_open(void)
 {
     g_dda_got = 0;
     g_dda_open_ms = GetTickCount64();
+    g_dda_open_mouse = g_n_mouse;
+    g_dda_open_key = g_n_key;
     IDXGIFactory1 *fac = NULL;
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac)))
         return 0;
@@ -1805,8 +1812,10 @@ static DWORD WINAPI capture_thread(void *arg)
             else
                 quick_run = 0;
             lost_run = g_dda_got && alive >= 1000 ? 1 : lost_run + 1;
-            if (quick_run >= 2)
-                logf_("duplication lost %llu ms after it was made (%d in a row)\n", alive, quick_run);
+            /* run 21: with the host's input since it was made (is it the
+             * pointer moving over the virtual monitor?) */
+            logf_("duplication lost %llu ms after it was made (%d in a row; %ld mouse, %ld key events since)\n", alive,
+                  quick_run, g_n_mouse - g_dda_open_mouse, g_n_key - g_dda_open_key);
             dda_close();
             capture = 0;
             if (gdi_from_lost) { /* run 20: a retry from GDI that did not last */

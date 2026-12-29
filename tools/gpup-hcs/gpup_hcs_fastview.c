@@ -34,6 +34,9 @@
  *              stretched by DXGI, presented on the receiving thread as soon
  *              as a frame is in (tearing allowed when the system has it,
  *              frame latency 1); gdi: StretchDIBits in WM_PAINT (run 9)
+ *   --mouse-focus  run 21 (an A/B for the duplication losses): pointer
+ *                  moves go to the guest only while this window is in
+ *                  front (clicks, keys and the relative mode as before)
  *   --automark MS  also a mark every MS ms without input: with something
  *              moving in the guest it gives mark -> next frame hands-off
  * Input to picture: after each click or key press the window sends a mark;
@@ -116,6 +119,14 @@ static volatile LONG g_cap_up;              /* run 15: the guest's capture works
 static volatile ULONGLONG g_down_since_ms;  /* when the capture or the connection went down */
 static volatile ULONGLONG g_cap_up_ms;      /* run 16: when the capture came up */
 static ULONGLONG g_pend_ms;                 /* run 16: a switch waiting for its side's picture */
+/* run 21: back to the fast view, the band stays until the guest's new
+ * capture (a HELLO after the request) gives frames: 2 within 0.3 s of it,
+ * or one that lasted 1.2 s (no loss storm), 3 s at most */
+static volatile ULONGLONG g_fast_req_ms, g_hello_ms, g_rdp_fresh_ms;
+static volatile LONG g_frames_since_hello;
+static int g_mouse_focus;
+#define WM_APP_RDPFRESH (WM_APP + 31) /* from gpup_hcs_view: RDP has a new picture (wParam 1 size, 2 pixels) */
+#define WM_APP_WATCH (WM_APP + 32)    /* to gpup_hcs_view: watch your picture for a change */
 static int g_ever_fast;                     /* run 16: the fast view was shown once */
 static volatile LONG g_guest_hz;            /* run 16: the guest output's rate (title) */
 static const wchar_t *g_msg;                /* run 16: a short message after a switch ... */
@@ -355,6 +366,8 @@ static int on_hello(const unsigned char *p, uint32_t n)
     InterlockedExchange(&g_guest_hz, (LONG)h.hz);
     logf_("guest: %ux%u at %u Hz, capture %s\n", h.w, h.h, h.hz,
           h.capture == 1 ? "desktop duplication" : h.capture == 2 ? "GDI" : "?");
+    g_hello_ms = GetTickCount64();
+    InterlockedExchange(&g_frames_since_hello, 0);
     PostMessageW(g_wnd, WM_APP_HELLO, 0, 0);
     return 1;
 }
@@ -418,6 +431,7 @@ static int on_frame(const unsigned char *p, uint32_t n, int bpp)
         return 0;
     if (!want_px || any || GetTickCount64() - g_cap_up_ms > 3000)
         InterlockedExchange(&g_frames_seen, 1);
+    InterlockedIncrement(&g_frames_since_hello);
     double t = host_us(now);
     if (f.mark) {
         double d = t - host_us(g_mark_t[f.mark % MARKS]);
@@ -953,6 +967,8 @@ static void rel_update(void)
  * automatic fallback cannot start a back-and-forth */
 static void send_view(void)
 {
+    if (g_manual == 1 || (g_manual == 0 && g_mode == 0))
+        g_fast_req_ms = GetTickCount64(); /* run 21 */
     struct fv_view v = {g_manual == 2 ? 1u : 0u, 0};
     if (send_msg(FV_VIEW, &v, sizeof v))
         logf_("told the guest: %s\n", v.rdp ? "RDP chosen (virtual monitor off)" : "fast view (virtual monitor on)");
@@ -1079,6 +1095,22 @@ static void mode_tick(void)
             logf_("switching to %s ...\n", m == 1 ? "the fast view" : "RDP");
         }
         ULONGLONG wait = m == 1 ? (live ? 0 : 10000) : g_manual == 2 ? 2500 : 1000;
+        if (m == 1 && live && g_fast_req_ms && now - g_fast_req_ms < 3000) {
+            /* run 21: the guest's new capture after the request, frames flowing */
+            ULONGLONG hm = g_hello_ms;
+            LONG nf = g_frames_since_hello;
+            int fresh = hm > g_fast_req_ms && ((nf >= 2 && now - hm >= 300) || (nf >= 1 && now - hm >= 1200));
+            if (!fresh)
+                wait = 3000;
+            else
+                logf_("fast view: new capture with frames %llu ms after the request\n", now - g_fast_req_ms);
+        }
+        if (m == 0 && g_rdp && now == g_pend_ms)
+            PostMessageW(g_rdp, WM_APP_WATCH, 0, 0); /* run 21 */
+        if (m == 0 && g_rdp_fresh_ms > g_pend_ms) {
+            logf_("RDP has a new picture %llu ms after the request\n", g_rdp_fresh_ms - g_pend_ms);
+            wait = 0;
+        }
         if (now - g_pend_ms < wait) {
             ov_set(m == 1           ? L"Switching to the fast view\x2026"
                    : g_manual == 2  ? L"Switching to the boot view (RDP)\x2026"
@@ -1087,6 +1119,8 @@ static void mode_tick(void)
             return;
         }
         logf_("switch after %llu ms\n", now - g_pend_ms);
+        if (m == 1)
+            g_fast_req_ms = 0;
         if (m == 1 && !live) {
             g_msg = L"The fast view has no picture yet";
             g_msg_until = now + 5000;
@@ -1279,6 +1313,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         break;
+    case WM_APP_RDPFRESH:
+        g_rdp_fresh_ms = GetTickCount64();
+        logf_("RDP view: %s\n", wp == 1 ? "the remote desktop size changed" : "its picture changed");
+        mode_tick();
+        return 0;
     case WM_APP_TOGGLE:
         g_manual = g_mode == 1 ? 2 : 1;
         logf_("Ctrl+Alt+F: %s\n", g_manual == 1 ? "fast view" : "RDP");
@@ -1373,6 +1412,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE:
         if (g_rel) /* raw input carries the moves */
             return 0;
+        if (g_mouse_focus && GetForegroundWindow() != h && !g_buttons)
+            return 0; /* run 21 A/B */
         to_guest(lp, &x, &y);
         send_mouse(x, y, 0);
         return 0;
@@ -1487,6 +1528,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             g_parent = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(argv[++i], NULL, 10));
         } else if (!wcscmp(argv[i], L"--measure") && i + 1 < argc) {
             measure = argv[++i];
+        } else if (!wcscmp(argv[i], L"--mouse-focus")) {
+            g_mouse_focus = 1;
         } else if (!wcscmp(argv[i], L"--automark") && i + 1 < argc) {
             g_automark = _wtoi(argv[++i]);
             if (g_automark < 0)

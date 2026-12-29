@@ -106,6 +106,22 @@ if ((Test-Path (Join-Path $vdir 'MttVDD.inf')) -and (Test-Path $tmpl)) {
     New-Item -ItemType Directory -Force 'C:\VirtualDisplayDriver' | Out-Null
     [IO.File]::WriteAllText('C:\VirtualDisplayDriver\vdd_settings.xml', $x, (New-Object Text.UTF8Encoding $false))
     $vl += 'wrote C:\VirtualDisplayDriver\vdd_settings.xml (1 monitor, 1920x1080 and 1600x900, 60/120/144/160/165 Hz)'
+    # run 21: DWM multiplane overlays off as a test (mpo.txt "off", from the
+    # host's put folder): OverlayTestMode=5, effective from the next boot;
+    # "on" (the default) removes the value again if this script set it
+    $mpo = (Get-Content (Join-Path $d 'mpo.txt') -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $dwm = 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm'
+    $mark = Join-Path $d 'mpo-set-by-vslop'
+    if ($mpo -match 'off') {
+        Set-ItemProperty $dwm -Name OverlayTestMode -Type DWord -Value 5
+        New-Item -ItemType File -Force $mark | Out-Null
+        $vl += 'DWM overlays: OverlayTestMode=5 (off; takes effect from the next boot)'
+    } elseif (Test-Path $mark) {
+        Remove-ItemProperty $dwm -Name OverlayTestMode -ErrorAction SilentlyContinue
+        Remove-Item $mark
+        $vl += 'DWM overlays: OverlayTestMode removed (on again from the next boot)'
+    }
+    $vl += "DWM OverlayTestMode now: $((Get-ItemProperty $dwm -ErrorAction SilentlyContinue).OverlayTestMode)"
     if ($x -match '<HardwareCursor>([^<]*)</HardwareCursor>') { $vl += "HardwareCursor: $($Matches[1]) (read by the driver when it starts)" }
     try {
         $cs = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection

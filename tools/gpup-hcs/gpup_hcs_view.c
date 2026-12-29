@@ -130,6 +130,10 @@ typedef HRESULT(WINAPI *pAtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 #define EV_DESKTOPSIZE 12
 #define EV_LOGONERROR 22
 #define TIMER_POLL 1
+#define WM_APP_RDPFRESH (WM_APP + 31) /* run 21, to the host window: a new picture (1 size, 2 pixels) */
+#define WM_APP_WATCH (WM_APP + 32)    /* run 21, from it: watch the picture for a change, 3 s */
+static ULONGLONG g_watch_until, g_watch_since;
+static unsigned long long g_watch_h0, g_watch_last;
 #define WM_APP_PIPECMD (WM_APP + 9) /* run 19: a command from the view's pipe, lParam struct view_req */
 
 static HWND g_main, g_ax;
@@ -651,18 +655,21 @@ static BOOL CALLBACK diag_child(HWND w, LPARAM n)
 }
 
 /* share of pure white pixels (in %) and a checksum of a 32-bit DIB */
+static int g_lit; /* run 21: share of pixels not near black (in %) in the last pixel_stats */
 static void pixel_stats(const unsigned *px, int w, int h, int *white, unsigned long long *hash)
 {
-    unsigned long long x = 1469598103934665603ull, n = 0, wh = 0;
+    unsigned long long x = 1469598103934665603ull, n = 0, wh = 0, lit = 0;
     for (int y = 0; y < h; y += 2)
         for (int i = 0; i < w; i += 2) {
             unsigned c = px[(size_t)y * (size_t)w + (size_t)i] & 0xffffff;
             wh += c == 0xffffff;
+            lit += ((c & 0xff) > 0x20) || (((c >> 8) & 0xff) > 0x20) || ((c >> 16) > 0x20);
             n++;
             x = (x ^ c) * 1099511628211ull;
         }
     *white = n ? (int)(wh * 100 / n) : -1;
     *hash = x;
+    g_lit = n ? (int)(lit * 100 / n) : 0;
 }
 
 /* PrintWindow (what the window itself draws) or a screen copy (what is
@@ -703,6 +710,19 @@ static int grab_stats(HWND w, int use_print, int *white, unsigned long long *has
     }
     DeleteDC(mem);
     return ok;
+}
+
+/* run 21: the control's own picture (PrintWindow) */
+static int ctl_hash(unsigned long long *hash)
+{
+    HWND cw = NULL;
+    IOleWindow *ow = NULL;
+    if (g_ctl && SUCCEEDED(IUnknown_QueryInterface(g_ctl, &IID_IOleWindow, (void **)&ow))) {
+        IOleWindow_GetWindow(ow, &cw);
+        IOleWindow_Release(ow);
+    }
+    int white = 0;
+    return grab_stats(cw ? cw : g_ax, 1, &white, hash);
 }
 
 static void diag_tick(void)
@@ -987,7 +1007,37 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_PIPECMD:
         pipe_cmd((struct view_req *)lp);
         return 0;
+    case WM_APP_WATCH: /* run 21: the host window waits for this view's new picture */
+        g_watch_until = GetTickCount64() + 3000;
+        g_watch_since = 0;
+        if (!ctl_hash(&g_watch_h0))
+            g_watch_h0 = 0;
+        g_watch_last = g_watch_h0;
+        SetTimer(h, 78, 50, NULL);
+        logf_("watch: waiting for a new picture\n");
+        return 0;
     case WM_TIMER:
+        if (wp == 78) {
+            /* run 21: a picture different from the one at the request, not
+             * near black, the same for 150 ms */
+            unsigned long long hs = 0;
+            ULONGLONG now = GetTickCount64();
+            if (now > g_watch_until) {
+                KillTimer(h, 78);
+                logf_("watch: no new picture in 3 s\n");
+            } else if (ctl_hash(&hs) && hs != g_watch_h0 && g_lit >= 2) {
+                if (hs != g_watch_last || !g_watch_since) {
+                    g_watch_last = hs;
+                    g_watch_since = now;
+                } else if (now - g_watch_since >= 150) {
+                    KillTimer(h, 78);
+                    logf_("watch: new picture (%d%% lit)\n", g_lit);
+                    if (g_embed)
+                        PostMessageW(g_embed, WM_APP_RDPFRESH, 2, 0);
+                }
+            }
+            return 0;
+        }
         if (wp == 77) {
             /* run 18, embedded: the pointer over the view while the host
              * window is in front: the control gets the focus, so moves
@@ -1080,6 +1130,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case EV_DESKTOPSIZE:
             logf_("RDP event: remote desktop %ldx%ld\n", (long)(lp & 0xffff),
                   (long)((lp >> 16) & 0xffff));
+            if (g_embed && GetTickCount64() < g_watch_until) /* run 21 */
+                PostMessageW(g_embed, WM_APP_RDPFRESH, 1, lp);
             break;
         }
         return 0;

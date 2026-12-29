@@ -3722,6 +3722,28 @@ Run 18:
     capture's own path was checked: every acquired frame is released, the
     loss comes on the next AcquireNextFrame.
 
+### 5.27 Run 20 results; run 21: switch polish, input and overlay tests
+
+- Run 20: switching "is fast" (GDI covered the storms); back to the fast
+  view a 1 s freeze. HardwareCursor=false did not stop the storms (111
+  losses, 125-190 ms after each duplication was made; on Hyper-V Video
+  the duplication held at once). The storm after the 23:15:09 switch
+  lasted 37 s and ended as the screen went idle: is it the pointer moving
+  over the virtual monitor?
+- Run 21:
+  - Each loss is logged with the host's mouse and key events since the
+    duplication was made.
+  - Tests: VSLOP_FAST_FLAGS=--mouse-focus (pointer moves only while the
+    window is in front), VSLOP_MPO=off (DWM OverlayTestMode=5 from the next
+    boot; without it the value is removed again).
+  - The hardware cursor back on (the driver's default).
+  - Back to the fast view the band (dimmed RDP picture) stays until the
+    guest's new capture gives frames (2 frames 0.3 s after its HELLO, or one
+    HELLO that lasted 1.2 s), 3 s at most. To RDP the band ends when the
+    view reports a new picture (OnRemoteDesktopSizeChange, or its
+    PrintWindow picture changed, not near black, steady 150 ms), 2.5 s at
+    most.
+
 ## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
 Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed
 under vslop's OVMF, so its disk has an ESP with shim at
