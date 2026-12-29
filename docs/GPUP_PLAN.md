@@ -1896,6 +1896,302 @@ allocation handles.
 Route A then replaces the buffer and the copies by guest pages wrapped
 directly.
 
+## Option C: Hyper-V's GPU partition (HCS)
+
+Research of option (c) from test77 (2026-12-29, owner's OK; read-only,
+nothing run on Windows yet). The question: can vslop's VM get Hyper-V's own
+GPU partition, so that the host side of the vGPU channels is dxgkrnl's
+kernel VSP (with a real VM process object, DXGPROCESSVMWP) and not vslop's
+emulation, without a host driver and without own guest drivers?
+
+Sources (facts only, no code copied):
+
+- Microsoft's HCS and HDV documentation (learn.microsoft.com/virtualization/
+  api/hcs, the same text in MicrosoftDocs/Virtualization-Documentation),
+  including the schema reference and the WHP vPCI pages.
+- microsoft/WSL (MIT): `src/windows/common/hcs.cpp` (AddMirroredGpu),
+  `hcs_schema.h` (GpuConfiguration, FlexibleIoDevice),
+  `HcsVirtualMachineBackend.cpp` (the VM document), `DeviceHostProxy.cpp`
+  (HDV devices), `Dmesg.cpp` (the COM pipe).
+- microsoft/hcsshim `internal/hcs/schema2` (the schema in Go).
+- Windows 11 24H2 (10.0.26100.10248) `dxgkrnl.sys` and `vmwp.exe`,
+  `gpupvdev.dll` 26100.9818, from Microsoft's symbol server, with public
+  symbols; disassembly read for facts only.
+
+### C.1 A WHP partition cannot get the kernel vGPU
+
+- **No WHP call attaches a vGPU.** WinHvPlatform's only device calls are
+  the vPCI ones (WHvAllocateVpciResource, WHvCreateVpciDevice, ...). They
+  assign a PCI function to the partition through the IOMMU: an SR-IOV
+  virtual function (WHV_SRIOV_RESOURCE_DESCRIPTOR), a whole device (DDA),
+  or a resource from a registered provider. GPU-PV on a GeForce card such
+  as the RTX 3080 is not a PCI function. It is the VMBus vGPU channel that
+  dxgkrnl serves. WHP has nothing for that.
+- **Who makes the DXGVIRTUALMACHINE** (dxgkrnl.sys, call graph from the
+  public symbols):
+  - The GPU-P virtual device in the VM worker is `gpupvdev.dll` (a vmwp
+    plug-in). Its strings name `IOCTL_GPUP_GET_VALID_PARTITION_COUNTS`,
+    `_SET_PARTITION_COUNT`, `_SET_PARTITION_DETAILS`,
+    `_SET_PARTITION_VMBUS` and others (migration, dirty bitmaps).
+  - dxgkrnl handles them in DpiFdoDispatchIoctl, on the GPU adapter's
+    device object. One branch goes to DpiSetPartitionVmbus →
+    DxgkDdiSetVirtualGpuVmBus → `DXGK_VIRTUAL_GPU_GPUP::SetVirtualGpuVmBus`
+    (also `_PARAV`). Another goes to DxgkDdiCreateVirtualGpu.
+  - SetVirtualGpuVmBus takes the calling process (PsGetCurrentProcess),
+    makes its DXGPROCESS, and calls `DXGPROCESSVMWP::InitializeVmwpProcess`
+    and `DXGVIRTUALMACHINE::InitializeVirtualMachine(handle, ...)`. That
+    function makes the global channel
+    (`DXG_HOST_GLOBAL_VMBUS::CreateVmBusChannel(handle, DXGPROCESSVMWP*)`)
+    on a kernel VMBus server channel (strings
+    "VmbServerChannelInitSetVmbusHandle", "EnsureServerVmBusInterface").
+    The handle is the VM's kernel VMBus handle, from Hyper-V's own VMBus
+    server.
+  - vslop's VMBus is emulated in vslop's process. There is no kernel VMBus
+    for a WHP partition that the VSP could bind to.
+- **Gates on the way:**
+  - The IOCTL branch that creates or destroys a vGPU (→
+    DxgkDdiCreateVirtualGpu) calls
+    DxgkpCheckProcessForVirtualMachineManagementAccess when the request
+    comes from user mode (IRP RequestorMode). That check is
+    RtlCheckTokenMembership against SeExports' LocalSystem SID. Only
+    when dxgkrnl's DRT test setting is on does it also accept the
+    Administrators SID. An elevated vslop is not enough.
+  - dxgkrnl's own device IOCTL 0x234003 (DxgkDeviceIoctl, the VAIL VM
+    object: 16-byte VM GUID in, 8-byte handle out) also makes a
+    DXGPROCESSVMWP and a DXGVIRTUALMACHINE. It first calls
+    CheckTokenForVMGroupMembership: the token must hold S-1-5-83-0
+    (NT VIRTUAL MACHINE\Virtual Machines, the VM worker accounts), or it
+    returns STATUS_PRIVILEGE_NOT_HELD. It also refuses a process in that
+    group that is "not VMWP or VMMEM".
+- **Conclusion for C.1:** a WHP partition cannot get the kernel vGPU. The
+  kernel path wants a Hyper-V VM worker, LocalSystem, and a kernel VMBus
+  for the partition, and vslop's process has none of the three. Running
+  vslop as a SYSTEM service would not help, because the VMBus is still
+  vslop's.
+
+### C.2 What an HCS VM gives
+
+HCS (computecore.dll; the vmcompute service) creates Hyper-V VMs from a
+JSON document. The worker is Hyper-V's `vmwp.exe`, not the caller. WSL2's
+utility VM and Windows Sandbox are made this way, and both get GPU-PV.
+
+- **The GPU, WSL's way.** After HcsStartComputeSystem, WSL sends
+  HcsModifyComputeSystem with
+  `{"ResourcePath":"VirtualMachine/ComputeTopology/Gpu","RequestType":"Update",
+  "Settings":{"AssignmentMode":"Mirror","AllowVendorExtension":true}}`.
+  From schema 2.7 and build 22545 it also sends `DisableGdiAcceleration`
+  and `DisablePresentation`. WSL uses schema 2.7 on Windows 11 and 2.3 on
+  Windows 10.
+- **GpuConfiguration** in the schema reference: AssignmentMode `Disabled`,
+  `Default` (the POST GPU), `List` (AssignmentRequest maps a GPU device
+  interface to a partition id, 0xffff for GPU-PV meaning "find one") or
+  `Mirror` (all current and future GPUs). AllowVendorExtension is a bool.
+  The documented `Topology` lists only Memory and Processor. `Gpu` is
+  there in practice (WSL's path), but undocumented.
+- **The VM document** (WSL): Owner, SchemaVersion,
+  ShouldTerminateOnLastHandleClosed, VirtualMachine.StopOnReset,
+  ComputeTopology (Memory.SizeInMB, AllowOvercommit, Processor.Count),
+  Chipset (LinuxKernelDirect, or Uefi with BootThis VmbFs/ScsiDrive/
+  Network/File), Devices (ComPorts on named pipes that the caller creates
+  and vmwp connects to, Scsi with VHD/VHDX/ISO, VirtioSerial, Plan9,
+  VirtualSmb, HvSocket, VideoMonitor, Keyboard, Mouse, FlexibleIov,
+  VirtualPci, ...). Files that the VM opens get an ACE for the VM through
+  HcsGrantVmAccess, which HcsRevokeVmAccess removes again.
+
+### C.3 vslop's own devices in an HCS VM: the HDV API
+
+HDV ("Host Device Virtualization", vmdevicehost.dll) lets a user-mode
+process emulate **PCI devices** for an HCS VM. WSL does this today for its
+virtio-net, virtiofs, virtio-pmem and 9p devices, in a separate device-host
+process.
+
+- **Declaring the device.** Add a `Devices.FlexibleIov` entry
+  `{"<instance GUID>":{"EmulatorId":"<GUID>","HostingModel":"External"}}`
+  (documented values Internal/External; WSL uses `ExternalRestricted`
+  through HdvProxyDeviceHost). It can be in the create document or added
+  later with a Modify.
+- **The device host.** HdvInitializeDeviceHost(system) starts the host in
+  the caller's process. HdvCreateDeviceInstance(host, HdvDeviceTypePCI,
+  class GUID, instance GUID, HDV_PCI_DEVICE_INTERFACE, context) creates a
+  device. Which GUID of the FlexibleIov entry is which argument is not
+  documented: the tool passes EmulatorId as the class and the key as the
+  instance, and the experiment confirms or refutes it.
+- **The callbacks:** Initialize, Teardown, SetConfiguration, GetDetails
+  (vendor/device/class IDs and the probed sizes of BAR0..5), Start, Stop,
+  ReadConfigSpace/WriteConfigSpace (32-bit) and
+  ReadInterceptedMemory/WriteInterceptedMemory (BAR index, offset,
+  length).
+- **Services to the device:**
+  - HdvReadGuestMemory/HdvWriteGuestMemory, and
+    HdvCreateGuestMemoryAperture (maps guest RAM into the caller, at most
+    UINT32 bytes per aperture): this is the DMA path.
+  - HdvDeliverGuestInterrupt (MSI address and data).
+  - HdvRegisterDoorbell: a guest write to a BAR address sets an event, with
+    no round trip.
+  - HdvCreateSectionBackedMmioRange: a section mapped into a BAR. This
+    gives a framebuffer or rings without intercepts.
+- **What HDV does not give** (from the interface, to be confirmed):
+  - no I/O-port BARs or legacy ports (the callbacks only take memory BARs);
+  - no INTx (only MSI);
+  - no ISA or platform devices.
+  The devices sit on Hyper-V's virtual PCI bus (vPCI over VMBus). The
+  guest needs vpci.sys (inbox in Windows) or pci-hyperv (Linux), as with
+  the GPU-P vGPU itself.
+- **What that means for vslop's devices:**
+  - Devices that work with MMIO and MSI could be ported to HDV callbacks:
+    AHCI (ABAR), e1000e (BAR0), xHCI, HDA, virtio-pci, and vslop's
+    display with a section-backed framebuffer.
+  - The platform could not be ported. CPU, APIC, I/O APIC, PIT, RTC,
+    ACPI, firmware, PS/2 and VGA would be Hyper-V's.
+  - Every intercepted MMIO access goes from vmwp to vslop's process (IPC).
+    Under WHP the exit is handled in vslop's own process. Doorbells and
+    section-backed ranges avoid most of that.
+
+### C.4 Firmware, boot disk, display
+
+- **Firmware:** Hyper-V's own UEFI (`Chipset.Uefi`, Secure Boot templates)
+  or LinuxKernelDirect. hcsshim's schema has a `Chipset.FirmwareFile` with
+  only a `Parameters` byte array, so it is not a way to load a custom
+  image. vslop's OVMF and built-in BIOS would not run.
+- **Boot disk:** Hyper-V's UEFI boots from its synthetic SCSI (VHD/VHDX/
+  ISO), VmbFs, the network, or a file. An HDV AHCI disk would most likely
+  not be bootable (Hyper-V's UEFI has no AHCI driver; not checked).
+  - vslop's raw/VDI images would need converting.
+  - The Win11 test disk would boot as a Hyper-V Gen2 guest. Its drivers
+    and hardware IDs would change.
+- **Display:**
+  - `Devices.VideoMonitor` is Hyper-V's synthetic video. Its
+    ConnectionOptions are RDP (AccessSids, NamedPipe). Hyper-V Manager
+    and vmconnect do not list HCS VMs, so vslop would need an RDP client
+    on that pipe.
+  - Or vslop's own display as an HDV PCI device. The guest then needs a
+    driver for it: VirtIO-GPU display-only is what vslop's Windows guests
+    use today.
+  - Or RDP into the guest over an HCN network. That network is another
+    host object to create and delete.
+- **The guest's GPU driver:**
+  - With GPU-P the guest loads the host's NVIDIA UMD through the vGPU
+    channel's driver-store commands. The host VSP has its own handlers
+    for them (`VmBusGetDriverStoreFile` / `VmBusReadDriverStoreFile` in
+    DXG_HOST_VIRTUALGPU_VMBUS).
+  - Whether a Win11 guest then needs the usual HostDriverStore copy that
+    Hyper-V GPU-P guests get is for the experiment to show.
+  - WSL shares the driver folder over Plan9 for Linux.
+  - No driver of vslop's is involved either way.
+
+### C.5 Requirements
+
+- **Feature:** HCS (computecore.dll, vmcompute) comes with the "Virtual
+  Machine Platform" optional feature, which is what WSL2 needs. That
+  feature exists on Home too; the full Hyper-V feature is not needed.
+  vmdevicehost.dll is part of the same platform: WSL loads it for its HDV
+  devices.
+  - Windows Sandbox (Pro and up) is the precedent for a Windows guest with
+    GPU-PV through HCS.
+- **GPU:** the host driver must support GPU-PV (WDDM 2.9+ for WSL2's).
+  The RTX 3080 does: WSL2 runs CUDA/D3D12 on it on this host
+  (tools/gpup-wsl-probe.py, "Reference: a real host's answers").
+- **Rights:**
+  - HCS answers HCS_E_ACCESS_DENIED (0x8037011B) unless the caller is an
+    administrator or a member of "Hyper-V Administrators" (HCSHResult
+    page). That group is there when Hyper-V's management parts are
+    installed; on Home it may not exist.
+  - WSL2 does not ask users for admin rights because its VM is created by
+    WslService, running as LocalSystem, which users reach through COM.
+  - vslop in HCS mode would need an elevated start, the group, or a
+    service of its own. The service would be ordinary user-mode code, not
+    a driver, but it is installed on the host.
+- **Not portable:** this mode exists only on Windows with the platform
+  feature. Linux/KVM and plain WHP runs are unaffected.
+
+### C.6 Verdict
+
+- **GPU-P for a VM that HCS creates: feasible.** It is the WSL2/Sandbox
+  path, and it gets the real kernel VSP, a DXGPROCESSVMWP, and the native
+  DmaBufferPrivateDataSize. If the test77 hypothesis is right, the
+  submissions would then succeed.
+- **Attaching it to vslop's WHP partition: not possible.** See C.1.
+- **vslop as an HCS-mode VMM: feasible only as a second, different
+  backend.**
+  - Hyper-V runs the CPU, the platform, the firmware and the boot disk.
+  - vslop would keep only its PCI devices (through HDV) and its manager
+    and UI.
+  - That is a large change of what vslop is for this mode. It is still
+    driverless and uses no own guest drivers.
+- **Unknown until a host run:**
+  - whether a VM created by a third-party program gets the GPU with the
+    same JSON as WSL (likely: it is a public API, and Sandbox and WSL
+    both use it);
+  - whether an External HDV device in the caller's own process works on
+    client Windows;
+  - how the GUIDs map (C.3);
+  - what a Windows guest needs for the driver store.
+
+### C.7 The experiment: tools/gpup-hcs/gpup_hcs_probe.c
+
+One C file, MinGW, no SDK: computecore.dll and vmdevicehost.dll are loaded
+at run time. Build:
+
+    x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
+        tools/gpup-hcs/gpup_hcs_probe.c -lole32 -ladvapi32
+
+It changes nothing on the host beyond the VM:
+
+- The compute system is made with ShouldTerminateOnLastHandleClosed, so it
+  ends with the tool, also on Ctrl+C or a crash.
+- In linux mode there is an ACE for the VM on the kernel and initrd files,
+  revoked at the end; `--no-grant` skips it.
+- The COM pipe admits only SYSTEM, Administrators and S-1-5-83-0.
+- Guest text is filtered to printable ASCII.
+
+Steps, in an elevated prompt on the owner's host:
+
+1. `gpup_hcs_probe service`: HCS present and this account allowed. It
+   prints the supported schema versions.
+2. `gpup_hcs_probe gpu --no-gpu`, then `gpup_hcs_probe gpu`: a 512 MB VM
+   (Hyper-V UEFI, nothing to boot), started, then the GPU in Mirror mode.
+   - The Modify's HRESULT and result document show whether HCS gives a GPU
+     partition to a VM that is not WSL's.
+   - Host side: the VM's worker (vmwp.exe) may show up in Task Manager's
+     GPU column (not confirmed).
+   - Then `gpu --gpu-at-create`, the GPU in the create document.
+3. `gpup_hcs_probe linux bzImage initramfs.gz`, with the Linux bench's
+   kernel and initramfs (tests/gpup_linux_bench.sh: WSL2 kernel with
+   dxgkrnl, hv_vmbus and pci-hyperv; its init lists VMBus and PCI devices
+   and runs gpup_dxgprobe). COM1 is printed.
+   - Success means the guest's dxgkrnl logs "Adapter started" against the
+     **real** VSP, and gpup_dxgprobe lists the RTX 3080's LUID. This is the
+     same bench vslop's emulation runs on, now on Hyper-V's host side: the
+     two logs can be compared message for message. With
+     `dxgkrnl.trace=1` and the dxgdump patch (tools/gpup-wsl-kernel) the
+     host's answers are logged.
+   - Risk: the bench kernel is built from tinyconfig for vslop's machine.
+     If it lacks something Hyper-V's LinuxKernelDirect needs (ACPI, the
+     legacy UART), it stays silent. The WSL kernel config is then the
+     fallback.
+4. The same with `--hdv`. A test PCI device (1b36:0005, class ff, 4 KB
+   BAR0) emulated in the tool's own process.
+   - HdvInitializeDeviceHost/HdvCreateDeviceInstance succeed or fail with
+     a code.
+   - The guest's PCI list shows the device.
+   - `[hdv]` lines show which config-space offsets vmwp forwards and the
+     BAR accesses.
+   - This answers whether vslop could bring its own devices into such a
+     VM.
+5. Only if 2-4 work, and the owner wants to go on: a Windows guest. That
+   needs a VHDX copy of the Win11 test disk on Synthetic SCSI, Uefi
+   BootThis ScsiDrive, the GPU, and a way to see the screen (C.4). It
+   would test that D3D11 submissions succeed on the real VSP, which is the
+   test77 question, and that Device Manager shows the RTX 3080. This step
+   is not in the tool yet.
+
+What the owner would need on the host:
+
+- the "Virtual Machine Platform" feature (already on, since WSL2 runs);
+- an elevated prompt for the tool;
+- nothing else for steps 1-4. Step 5 needs a VHDX and, for the screen,
+  possibly an HCN network or an RDP client on the VideoMonitor pipe.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
@@ -1925,3 +2221,9 @@ linux-msft-wsl-6.6.y, read 2026-12-28). Only facts are used: numbers,
 layouts, GUIDs and the ring rules. The C in vslop is written fresh, and no
 code from those files, QEMU or OpenVMM was copied. GuestHouse's code was
 not looked at.
+
+Option C (above) used facts from Microsoft's public HCS/HDV/WHP
+documentation, microsoft/WSL and microsoft/hcsshim (MIT; JSON field names
+and call order), and the public symbols and disassembly of Windows'
+dxgkrnl.sys, vmwp.exe and gpupvdev.dll (function names, call graph,
+strings). tools/gpup-hcs/gpup_hcs_probe.c is written fresh.
