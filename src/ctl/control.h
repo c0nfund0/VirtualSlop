@@ -180,6 +180,7 @@ void ctl_ap_point(int cpu, volatile atom_t *stop);
 #define CTL_PARK_WAIT_MS 100         /* longest sleep of a parked CPU between looks */
 void ctl_park_wake(void);
 int ctl_all_parked(void);            /* 1 = every CPU sits at its stopping point */
+int ctl_machine_held(void);          /* 1 = CPU 0 is held or parked: device threads leave the machine be */
 
 /* ---------------------------------------------------------- key names
  * Scan code set 1 (what the PS/2 path and usb_kbd_scan() take), E0 prefix

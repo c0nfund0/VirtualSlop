@@ -4,6 +4,7 @@
 #include "core/bus.h"
 #include "core/guest_mem.h"
 #include "dev/dev_pci.h"
+#include "dev/dev_ioapic.h"  /* g_apic: through the PIC an interrupt waits for CPU 0 */
 #include <stdlib.h>
 #include <string.h>
 
@@ -79,6 +80,24 @@ typedef struct {
     uint32_t npart;
 } HdaSd;
 
+/* One direction's timing: how the streams were run, the ring's level, the
+ * drift correction (dev_hda.h "Clock drift"). Under the lock. */
+#define HDA_TICK_NS   10000000ull    /* the ring's level looked at every 10 ms */
+#define HDA_LATE_NS   20000000ull    /* a stream not run for longer than this: a late stretch */
+#define HDA_HIST      24             /* gap histogram: bucket b = gaps below 2^b us */
+typedef struct {
+    /* this stream (from its start) */
+    uint64_t t_start, tick_at, looks;
+    int64_t ema;                     /* the ring's level, frames * 256, smoothed (1/32 a look) */
+    int32_t ppm;                     /* the correction now: + = the ring is above the target */
+    /* since vslop started */
+    uint32_t fmin, fmax;             /* the level after each stream's first second (its start filling left out) */
+    uint64_t fsum, fn;
+    uint64_t late, late_max, cut_ns; /* gaps over HDA_LATE_NS; the longest gap; time over 100 ms not caught up */
+    uint64_t gaps;
+    uint32_t hist[HDA_HIST];
+} HdaTiming;
+
 typedef struct {
     uint16_t dac_fmt;
     uint8_t dac_stream;              /* stream tag << 4 | lowest channel */
@@ -108,29 +127,30 @@ typedef struct {
     uint32_t dplbase, dpubase;
     HdaSd sd[HDA_NSD];
     HdaCodec c;
-    /* the resampler (output stream -> HDA_RATE): previous and current input frame, position between them (16.16) */
+    /* the resampler (output stream -> HDA_RATE): previous and current input frame, position between them (32.32) */
     int32_t rs_prev[2], rs_cur[2];
-    uint32_t rs_frac;
+    uint64_t rs_frac;
     /* the microphone (host 48 kHz -> input stream): the frames between which the
-     * next one falls, the position between them (16.16), and whether the
+     * next one falls, the position between them (32.32), and whether the
      * ring has filled to HDA_MIC_PREFILL since it last ran dry */
     int32_t mic_prev[2], mic_cur[2];
-    uint32_t mic_frac;
-    uint8_t mic_primed;
+    uint64_t mic_frac;
+    uint8_t mic_primed, mic_dry;     /* mic_dry: unprimed because the ring ran dry (its silence is counted) */
+    HdaTiming tm[HDA_NSD];
     /* counters for stat */
     uint64_t frames_out, frames_dropped, desc_errors;
-    uint64_t mic_frames, mic_underruns, mic_skipped;
+    uint64_t mic_frames, mic_underruns, mic_silence, mic_skipped, mic_skips, mic_discarded;
 } Hda;
 
 int g_audio;
 const char *g_audio_sink = "host";
 char hda_sink_desc[96];
-volatile atom_t hda_sink_underruns;
+volatile atom_t hda_sink_underruns, hda_sink_silence, hda_sink_paced;
 static Hda hda;
 static uint32_t hda_gain_q16[AMP_STEPS + 1];   /* 65536 = 0 dB */
 
 /* The ring to the host sink: frames [ring_r, ring_w) are waiting. ring_w
- * is written only by hda_poll() (CPU 0's thread, LOCK() held), ring_r
+ * is written only by sd_advance() (any thread, LOCK() held), ring_r
  * only by the sink's thread; each side publishes its index with
  * ATOM_XCHG after touching the frames, so the other sees them complete. */
 static int16_t ring[HDA_RING * 2];
@@ -139,7 +159,7 @@ static volatile atom_t out_running;
 
 /* The microphone's ring, the other way: mic_w written only by the host's
  * capture thread (hda_mic_put()), mic_r only by the input stream
- * (hda_poll() and register reads, LOCK() held); published as above.
+ * (sd_advance(), mic_discard(): LOCK() held); published as above.
  * mic_on is the owner's switch; in_running says the guest's input stream
  * runs (written under LOCK()). */
 static int16_t mic_ring[HDA_MIC_RING * 2];
@@ -455,18 +475,21 @@ static void out_frame(const HdaSd *s, const uint8_t *f, uint32_t rate, uint32_t 
         }
     }
     /* linear interpolation to HDA_RATE: emit every output frame that falls
-     * between the previous input frame and this one */
+     * between the previous input frame and this one. The step is corrected
+     * by the drift correction's ppm (+: the ring is above its target, the
+     * sink plays slower than host_ns(): fewer frames). */
     for (int k = 0; k < 2; k++) { hda.rs_prev[k] = hda.rs_cur[k]; hda.rs_cur[k] = v[k]; }
-    uint32_t inc = (uint32_t)(((uint64_t)rate << 16) / HDA_RATE);
+    uint64_t inc = ((uint64_t)rate << 32) / HDA_RATE;      /* rate <= 192000: below 2^35 */
+    inc = (uint64_t)((int64_t)inc + (int64_t)inc / 1000000 * hda.tm[SD_OUT].ppm);   /* |ppm| <= HDA_DRIFT_MAX */
     if (!inc) inc = 1;
-    while (hda.rs_frac < 0x10000u) {
+    while (hda.rs_frac < (1ull << 32)) {
         int32_t o[2];
         for (int k = 0; k < 2; k++)
-            o[k] = hda.rs_prev[k] + (int32_t)(((int64_t)(hda.rs_cur[k] - hda.rs_prev[k]) * (int64_t)hda.rs_frac) >> 16);
+            o[k] = hda.rs_prev[k] + (int32_t)(((int64_t)(hda.rs_cur[k] - hda.rs_prev[k]) * (int64_t)(hda.rs_frac >> 16)) >> 16);
         ring_put(o[0], o[1], rr, w);
         hda.rs_frac += inc;
     }
-    hda.rs_frac -= 0x10000u;
+    hda.rs_frac -= 1ull << 32;
 }
 
 /* ---- the microphone's side of the input stream */
@@ -474,8 +497,10 @@ static void out_frame(const HdaSd *s, const uint8_t *f, uint32_t rate, uint32_t 
  * microphone is off, the ADC is not on the stream, or the stream starts. */
 static void mic_discard(void)
 {
-    ATOM_XCHG(&mic_r, ATOM_LOAD(&mic_w));
-    hda.mic_primed = 0;
+    uint32_t w = (uint32_t)ATOM_LOAD(&mic_w), q = w - (uint32_t)ATOM_LOAD(&mic_r);
+    hda.mic_discarded += q > HDA_MIC_RING ? HDA_MIC_RING : q;
+    ATOM_XCHG(&mic_r, (atom_t)w);
+    hda.mic_primed = hda.mic_dry = 0;
     memset(hda.mic_prev, 0, sizeof hda.mic_prev);
     memset(hda.mic_cur, 0, sizeof hda.mic_cur);
     hda.mic_frac = 0;
@@ -488,10 +513,18 @@ static void mic_take(void)
     uint32_t w = (uint32_t)ATOM_LOAD(&mic_w), r = (uint32_t)ATOM_LOAD(&mic_r);
     uint32_t q = w - r;
     if (q > HDA_MIC_RING) { r = w; q = 0; }               /* cannot happen; a guard for the read below */
-    if (!hda.mic_primed && q >= HDA_MIC_PREFILL) hda.mic_primed = 1;
-    if (hda.mic_primed && !q) { hda.mic_primed = 0; hda.mic_underruns++; }
-    if (!hda.mic_primed) { hda.mic_cur[0] = hda.mic_cur[1] = 0; return; }
-    if (q > HDA_MIC_MAXQ) { hda.mic_skipped += q - HDA_MIC_PREFILL; r = w - HDA_MIC_PREFILL; }   /* keep the delay short */
+    if (!hda.mic_primed && q >= HDA_MIC_PREFILL) hda.mic_primed = 1, hda.mic_dry = 0;
+    if (hda.mic_primed && !q) { hda.mic_primed = 0; hda.mic_dry = 1; hda.mic_underruns++; }
+    if (!hda.mic_primed) {
+        hda.mic_cur[0] = hda.mic_cur[1] = 0;
+        hda.mic_silence += hda.mic_dry;                    /* silence for a ring that ran dry (not the first prefill) */
+        return;
+    }
+    if (q > HDA_MIC_MAXQ) {                                /* keep the delay short */
+        hda.mic_skipped += q - HDA_MIC_PREFILL;
+        hda.mic_skips++;
+        r = w - HDA_MIC_PREFILL;
+    }
     uint32_t i = (r & (HDA_MIC_RING - 1)) * 2;
     hda.mic_cur[0] = mic_ring[i];
     hda.mic_cur[1] = mic_ring[i + 1];
@@ -503,14 +536,17 @@ static void mic_take(void)
  * interpolation between the 48 kHz frames around the output frame). */
 static void mic_next(uint32_t rate, int32_t v[2])
 {
-    uint32_t step = (uint32_t)(((uint64_t)HDA_RATE << 16) / (rate ? rate : 1));
-    while (hda.mic_frac >= 0x10000u) {                     /* at most 48000 / 5512 + 1 frames */
+    /* +ppm: the ring is above its target (the microphone's clock is faster
+     * than host_ns()): a little more of it a frame */
+    uint64_t step = ((uint64_t)HDA_RATE << 32) / (rate ? rate : 1);   /* below 2^36 */
+    step = (uint64_t)((int64_t)step + (int64_t)step / 1000000 * hda.tm[SD_IN].ppm);
+    while (hda.mic_frac >= (1ull << 32)) {                 /* at most 48000 / 5512 + 1 frames */
         hda.mic_prev[0] = hda.mic_cur[0]; hda.mic_prev[1] = hda.mic_cur[1];
         mic_take();
-        hda.mic_frac -= 0x10000u;
+        hda.mic_frac -= 1ull << 32;
     }
     for (int k = 0; k < 2; k++)
-        v[k] = hda.mic_prev[k] + (int32_t)(((int64_t)(hda.mic_cur[k] - hda.mic_prev[k]) * (int64_t)hda.mic_frac) >> 16);
+        v[k] = hda.mic_prev[k] + (int32_t)(((int64_t)(hda.mic_cur[k] - hda.mic_prev[k]) * (int64_t)(hda.mic_frac >> 16)) >> 16);
     hda.mic_frac += step;
 }
 
@@ -585,6 +621,47 @@ static void sd_next_entry(HdaSd *s)
     s->bvalid = 0;
 }
 
+/* ---- timing and the drift correction (dev_hda.h "Clock drift") */
+static void tm_start(HdaTiming *t, uint64_t now)
+{
+    t->t_start = now;
+    t->tick_at = now;
+    t->looks = 0;
+    t->ema = 0;
+    t->ppm = 0;
+}
+/* A stream was run after `gap` ns without. */
+static void tm_gap(HdaTiming *t, uint64_t gap)
+{
+    uint64_t us = gap / 1000u;
+    int b = 0;
+    while (b < HDA_HIST - 1 && us >= (1ull << b)) b++;
+    t->hist[b]++;
+    t->gaps++;
+    if (gap > HDA_LATE_NS) t->late++;
+    if (gap > t->late_max) t->late_max = gap;
+}
+/* Every HDA_TICK_NS: the ring's level (fill frames) into the stream's
+ * statistics and the smoothed level; after the stream's first second, and
+ * when `adapt`, the correction proportional to the distance from target:
+ * 2 ppm a frame, at most HDA_DRIFT_MAX (a clock 100 ppm off settles 50
+ * frames, 1 ms, from the target; the loop's time constant is ~10 s, far
+ * slower than the smoothing, so it does not swing). */
+static void tm_tick(HdaTiming *t, uint32_t fill, uint32_t target, int adapt, uint64_t now)
+{
+    if (now < t->tick_at) return;
+    t->tick_at = now + HDA_TICK_NS;
+    t->ema = t->looks++ ? t->ema + ((int64_t)fill * 256 - t->ema) / 32 : (int64_t)fill * 256;
+    if (now - t->t_start < 1000000000ull) { t->ppm = 0; return; }   /* the first second: the ring settles */
+    if (!t->fn || fill < t->fmin) t->fmin = fill;
+    if (fill > t->fmax) t->fmax = fill;
+    t->fsum += fill;
+    t->fn++;
+    if (!adapt) { t->ppm = 0; return; }
+    int64_t e = 2 * (t->ema / 256 - (int64_t)target);
+    t->ppm = (int32_t)(e > HDA_DRIFT_MAX ? HDA_DRIFT_MAX : e < -HDA_DRIFT_MAX ? -HDA_DRIFT_MAX : e);
+}
+
 /* Run stream i for the time since it last ran (bounded); out = output. */
 static void sd_advance(int i)
 {
@@ -594,7 +671,11 @@ static void sd_advance(int i)
     if (now <= s->t_last) return;
     uint64_t dt = now - s->t_last;
     s->t_last = now;
-    if (dt > 100000000u) dt = 100000000u;                  /* paused: skip the time, do not catch up */
+    tm_gap(&hda.tm[i], dt);
+    if (dt > 100000000u) {                                 /* stalled: skip the time, do not catch up */
+        hda.tm[i].cut_ns += dt - 100000000u;
+        dt = 100000000u;
+    }
     uint32_t rate = fmt_rate(s->fmt), fsz = fmt_frame(s->fmt);
     s->acc += dt * rate;
     uint64_t frames = s->acc / 1000000000u;
@@ -655,7 +736,13 @@ static void sd_advance(int i)
             sd_next_entry(s);
         }
     }
-    if (out) ATOM_XCHG(&ring_w, (atom_t)w);
+    if (out) {
+        ATOM_XCHG(&ring_w, (atom_t)w);
+        tm_tick(&hda.tm[i], w - (uint32_t)ATOM_LOAD(&ring_r), HDA_OUT_TARGET, ATOM_LOAD(&hda_sink_paced) != 0, now);
+    } else if (hda.mic_primed) {                           /* the level of a ring being taken from */
+        uint32_t q = (uint32_t)ATOM_LOAD(&mic_w) - (uint32_t)ATOM_LOAD(&mic_r);
+        tm_tick(&hda.tm[i], q > HDA_MIC_RING ? HDA_MIC_RING : q, HDA_MIC_PREFILL, 1, now);
+    }
     if (moved) sd_pos_update(i);
     hda_irq();
 }
@@ -792,6 +879,7 @@ static void sd_ctl_write(int i, uint32_t v)
             s->t_last = host_ns();
             s->acc = 0;
             s->err = 0;
+            tm_start(&hda.tm[i], s->t_last);
             if (i == SD_IN) mic_discard();                 /* a recording starts with what the microphone hears from now */
         }
     }
@@ -916,6 +1004,29 @@ void hda_poll(void)
     for (int i = 0; i < HDA_NSD; i++) sd_advance(i);
 }
 
+int hda_service(int (*held)(void))
+{
+    if (!ATOM_LOAD(&out_running) && !ATOM_LOAD(&in_running)) return 0;   /* nothing to run: no lock taken */
+    int wake = 0;
+    LOCK();
+    if (g_audio && hda.pci) {
+        if (held && held()) {                          /* paused, a snapshot, the debugger: no time passes */
+            uint64_t now = host_ns();
+            for (int i = 0; i < HDA_NSD; i++) hda.sd[i].t_last = now;
+            if (ATOM_LOAD(&mic_w) != ATOM_LOAD(&mic_r) || hda.mic_primed) mic_discard();
+        } else {
+            int was = hda.pci->irq_level;
+            hda_poll();
+            /* through the PIC the interrupt waits for CPU 0's inject(): bring
+             * it out of the guest (the I/O APIC and MSI deliver at once) */
+            wake = !g_apic && hda.pci->irq_level && !was;
+        }
+    }
+    UNLOCK();
+    if (wake) kick();
+    return 1;
+}
+
 uint32_t hda_audio_take(int16_t *out, uint32_t frames)
 {
     uint32_t r = (uint32_t)ATOM_LOAD(&ring_r), w = (uint32_t)ATOM_LOAD(&ring_w);
@@ -957,24 +1068,67 @@ uint32_t hda_audio_queued(void)
     return n > HDA_RING ? HDA_RING : n;
 }
 
+/* The gap bucket that p (0-1) of a stream's gaps are below: its top, in us. */
+static uint64_t tm_pct(const HdaTiming *t, double p)
+{
+    uint64_t want = (uint64_t)((double)t->gaps * p), seen = 0;
+    for (int b = 0; b < HDA_HIST; b++) {
+        seen += t->hist[b];
+        if (seen > want || b == HDA_HIST - 1) return 1ull << b;
+    }
+    return 0;
+}
+/* One direction's timing: "ring 20/31/45 ms (min/avg/max, target 30), rate
+ * correction +12 ppm; run every p50 <= 2048 us, p99 <= 4096 us, longest
+ * 9.1 ms, 0 late stretches over 20 ms, 0 ms not caught up". */
+static int tm_stat(char *o, size_t n, const HdaTiming *t, uint32_t target)
+{
+    char lv[96] = "ring level not measured (no stream has run for a second)";
+    if (t->fn)
+        snprintf(lv, sizeof lv, "ring %.1f/%.1f/%.1f ms (min/avg/max, target %.0f)", t->fmin / 48.0,
+                 (double)t->fsum / (double)t->fn / 48.0, t->fmax / 48.0, target / 48.0);
+    if (!t->gaps) return snprintf(o, n, "%s; the stream has not run", lv);
+    return snprintf(o, n, "%s, rate correction %+d ppm; run every p50 <= %llu us, p99 <= %llu us, longest %.1f ms, "
+                    "%llu late stretches over %llu ms, %llu ms not caught up",
+                    lv, (int)t->ppm, (unsigned long long)tm_pct(t, 0.5), (unsigned long long)tm_pct(t, 0.99),
+                    (double)t->late_max / 1e6, (unsigned long long)t->late, (unsigned long long)(HDA_LATE_NS / 1000000u),
+                    (unsigned long long)(t->cut_ns / 1000000u));
+}
+
 void hda_stat(char *out, size_t n)
 {
     const HdaSd *s = &hda.sd[SD_OUT], *si = &hda.sd[SD_IN];
     int run = (s->ctl & CTL_RUN) && !(s->ctl & CTL_SRST), irun = (si->ctl & CTL_RUN) && !(si->ctl & CTL_SRST);
-    int k = snprintf(out, n, "audio: HD Audio, sink %s%s; output %s, %u Hz %u ch, %llu frames played, %llu dropped (sink behind), "
-             "%ld underruns, %llu descriptor errors; DAC %s gain %u/%u",
+    size_t k = 0;
+    int w = snprintf(out, n, "audio: HD Audio, sink %s%s; output %s, %u Hz %u ch, %llu frames played, %llu dropped (sink behind), "
+             "%ld underruns (%.1f ms of silence), %llu descriptor errors; DAC %s gain %u/%u",
              g_audio_sink, hda_sink_desc[0] ? hda_sink_desc : "", run ? "running" : "stopped", (unsigned)fmt_rate(s->fmt),
              (unsigned)(s->fmt & 0xF) + 1, (unsigned long long)hda.frames_out, (unsigned long long)hda.frames_dropped,
-             (long)ATOM_LOAD(&hda_sink_underruns), (unsigned long long)hda.desc_errors,
+             (long)ATOM_LOAD(&hda_sink_underruns), (double)ATOM_LOAD(&hda_sink_silence) / 48.0, (unsigned long long)hda.desc_errors,
              (hda.c.dac_amp[0] & 0x80) ? "muted," : "", (unsigned)(hda.c.dac_amp[0] & 0x7F), (unsigned)AMP_STEPS);
-    if (k < 0 || (size_t)k >= n) return;
-    snprintf(out + k, n - (size_t)k, "; microphone %s (%s%s), input %s, %u Hz %u ch, device %s (opened %ld times), "
-             "%llu frames recorded, %llu underruns, %llu skipped, %ld dropped",
+    if (w < 0 || (size_t)w >= n) return;
+    k += (size_t)w;
+    w = snprintf(out + k, n - k, "; microphone %s (%s%s), input %s, %u Hz %u ch, device %s (opened %ld times), "
+             "%llu frames recorded, %llu underruns (%.1f ms of silence), %llu skipped (%llu times over %u ms queued), "
+             "%ld dropped (ring full), %llu thrown away (not recording or paused)",
              ATOM_LOAD(&mic_on) ? "on" : "off", g_mic_src == MIC_SRC_TONE ? "tone" : "host", hda_mic_desc,
              irun ? "running" : "stopped", (unsigned)fmt_rate(si->fmt), (unsigned)(si->fmt & 0xF) + 1,
              ATOM_LOAD(&hda_mic_open) ? "open" : "closed", (long)ATOM_LOAD(&hda_mic_opens),
-             (unsigned long long)hda.mic_frames, (unsigned long long)hda.mic_underruns, (unsigned long long)hda.mic_skipped,
-             (long)ATOM_LOAD(&mic_dropped));
+             (unsigned long long)hda.mic_frames, (unsigned long long)hda.mic_underruns, (double)hda.mic_silence / 48.0,
+             (unsigned long long)hda.mic_skipped, (unsigned long long)hda.mic_skips, HDA_MIC_MAXQ / 48u,
+             (long)ATOM_LOAD(&mic_dropped), (unsigned long long)hda.mic_discarded);
+    if (w < 0 || (size_t)w >= n - k) return;
+    k += (size_t)w;
+    w = snprintf(out + k, n - k, "\naudio out: ");
+    if (w < 0 || (size_t)w >= n - k) return;
+    k += (size_t)w;
+    w = tm_stat(out + k, n - k, &hda.tm[SD_OUT], HDA_OUT_TARGET);
+    if (w < 0 || (size_t)w >= n - k) return;
+    k += (size_t)w;
+    w = snprintf(out + k, n - k, "\naudio in: ");
+    if (w < 0 || (size_t)w >= n - k) return;
+    k += (size_t)w;
+    (void)tm_stat(out + k, n - k, &hda.tm[SD_IN], HDA_MIC_PREFILL);
 }
 
 /* ------------------------------------------------------------ PCI */
