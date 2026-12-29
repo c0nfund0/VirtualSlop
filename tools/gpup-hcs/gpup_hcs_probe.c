@@ -91,10 +91,18 @@
  *                      to COM1 (Windows' SAC, if EMS is on), CR-terminated;
  *                      a line "!stop" ends the run instead. Opt-in remote
  *                      driving: whoever can write FILE can type into SAC.
+ *   --view             open the live window (gpup_hcs_view.exe next to this
+ *                      program) once the VM runs; it measures what it shows
+ *                      into --out\view-measure.txt
  *   --in DIR           files at the top of DIR (plain names, at most 32
  *                      files, 32 MB each, 128 MB in all) are served to
  *                      the guest's "hvshot fetch" (gpup-logon.ps1 updates
  *                      C:\vslop-gpup from them at each boot)
+ * The VM's synthetic video, keyboard and mouse are also served as an RDP
+ * basic session on \\.\pipe\vslop-hcs-<VM id>.BasicSession, open only to
+ * the user running this (VideoMonitor ConnectionOptions, AccessSids);
+ * gpup_hcs_view.exe shows it (step 5b). If HCS refuses that, the VM is
+ * created again without it.
  * The VM has the Shutdown and Heartbeat integration services; when the
  * guest's shutdown service does not answer, "hvshot shots" in the guest
  * asks the host every 3 s and shuts Windows down when told to.
@@ -1209,6 +1217,59 @@ static int build_initrd(const wchar_t *base, const wchar_t *out, wchar_t *const 
     return !c.err;
 }
 
+/* This user's SID as text (LocalFree it), for AccessSids. An elevated
+ * prompt has the same user SID as the desktop session. */
+static wchar_t *current_user_sid(void)
+{
+    HANDLE tok;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+        return NULL;
+    BYTE buf[256];
+    DWORD n = 0;
+    wchar_t *s = NULL;
+    if (GetTokenInformation(tok, TokenUser, buf, sizeof buf, &n))
+        ConvertSidToStringSidW(((TOKEN_USER *)buf)->User.Sid, &s);
+    CloseHandle(tok);
+    return s;
+}
+
+/* gpup_hcs_view.exe from this program's folder, on the basic-session pipe;
+ * it closes itself when this process ends. */
+static void start_viewer(const wchar_t *pipe, const wchar_t *vhd, int w, int h)
+{
+    wchar_t exe[MAX_PATH], cmd[MAX_PATH * 3 + 512], name[64];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (!n || n >= MAX_PATH)
+        return;
+    wchar_t *slash = wcsrchr(exe, L'\\');
+    if (!slash || (size_t)(slash - exe) + 20 >= MAX_PATH)
+        return;
+    wcscpy(slash + 1, L"gpup_hcs_view.exe");
+    const wchar_t *b = wcsrchr(vhd, L'\\');
+    b = b ? b + 1 : vhd;
+    wcsncpy(name, b, 63);
+    name[63] = 0;
+    wchar_t *dot = wcsrchr(name, L'.');
+    if (dot)
+        *dot = 0;
+    _snwprintf(cmd, sizeof cmd / sizeof cmd[0] - 1,
+               L"\"%ls\" --pipe \"%ls\" --name \"%ls\" --res %dx%d --parent %lu "
+               L"--measure \"%ls\\view-measure.txt\"",
+               exe, pipe, name, w, h, (unsigned long)GetCurrentProcessId(), out_dir);
+    cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        say("live window started (gpup_hcs_view.exe, pid %lu); it measures into "
+            "view-measure.txt in the output folder\n", (unsigned long)pi.dwProcessId);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        say("could not start gpup_hcs_view.exe next to this program: error %lu\n",
+            (unsigned long)GetLastError());
+    }
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -1219,6 +1280,7 @@ static void usage(void)
             "       gpup_hcs_probe vdi2vhd OUT.vhd TOP.vdi [PARENT.vdi ...]\n"
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
+            "                [--in DIR] [--view]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -1265,7 +1327,7 @@ int main(int argc, char **argv)
     const char *mode, *append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200 loglevel=7 "
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
-    int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900;
+    int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
@@ -1359,6 +1421,8 @@ int main(int argc, char **argv)
                 usage();
         } else if (win && !strcmp(argv[i], "--out") && i + 1 < argc) {
             out_arg = argv[++i];
+        } else if (win && !strcmp(argv[i], "--view")) {
+            view = 1;
         } else if (win && !strcmp(argv[i], "--in") && i + 1 < argc) {
             in_dir = full_path(argv[++i]);
         } else if (win && !strcmp(argv[i], "--com-in") && i + 1 < argc) {
@@ -1453,6 +1517,19 @@ int main(int argc, char **argv)
         }
     }
 
+    /* The basic-session pipe for the live window (step 5b), open to this
+     * user only. */
+    wchar_t view_pipe[120] = L"", *user_sid = NULL;
+    if (win) {
+        _snwprintf(view_pipe, 119, L"%ls.BasicSession", pipe_name);
+        view_pipe[119] = 0;
+        user_sid = current_user_sid();
+        if (!user_sid)
+            say("could not read this user's SID: no live window pipe\n");
+    }
+    int with_view_pipe = user_sid != NULL;
+
+create_again:;
     /* The create document. */
     wbuf cfg = {0};
     wchar_t *wappend = widen(append);
@@ -1503,9 +1580,16 @@ int main(int argc, char **argv)
         guid_str(&g, sg);
         wb_add(&cfg, L"\"Scsi\":{\"Primary\":{\"Attachments\":{\"0\":{\"Type\":\"VirtualDisk\",\"Path\":");
         wb_str(&cfg, vhd);
-        wb_fmt(&cfg, L"}}}},\"VideoMonitor\":{\"HorizontalResolution\":%d,\"VerticalResolution\":%d},"
-                     L"\"Keyboard\":{},\"Mouse\":{},\"ComPorts\":{\"0\":{\"NamedPipe\":",
+        wb_fmt(&cfg, L"}}}},\"VideoMonitor\":{\"HorizontalResolution\":%d,\"VerticalResolution\":%d",
                res_w, res_h);
+        if (with_view_pipe) {
+            wb_add(&cfg, L",\"ConnectionOptions\":{\"NamedPipe\":");
+            wb_str(&cfg, view_pipe);
+            wb_add(&cfg, L",\"AccessSids\":[");
+            wb_str(&cfg, user_sid);
+            wb_add(&cfg, L"]}");
+        }
+        wb_add(&cfg, L"},\"Keyboard\":{},\"Mouse\":{},\"ComPorts\":{\"0\":{\"NamedPipe\":");
         wb_str(&cfg, pipe_name);
         wb_fmt(&cfg, L"}},\"HvSocket\":{\"HvSocketConfig\":{"
                      L"\"DefaultBindSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
@@ -1522,7 +1606,6 @@ int main(int argc, char **argv)
                first ? L"" : L",", inst, cls);
     }
     wb_add(&cfg, L"}}}");
-    free(wappend);
 
     say("compute system %ls\n", id);
     say_path("create document: ", cfg.s, "\n");
@@ -1531,6 +1614,15 @@ int main(int argc, char **argv)
     HCS_OPERATION op = hcs.CreateOperation(NULL, NULL);
     hr = hcs_finish("HcsCreateComputeSystem", op, hcs.Create(id, cfg.s, op, NULL, &sys));
     free(cfg.s);
+    if ((FAILED(hr) || !sys) && with_view_pipe) {
+        say("created again without the live window pipe\n");
+        if (sys)
+            hcs.Close(sys);
+        sys = NULL;
+        with_view_pipe = 0;
+        goto create_again;
+    }
+    free(wappend);
     if (FAILED(hr) || !sys)
         goto out;
 
@@ -1602,6 +1694,14 @@ int main(int argc, char **argv)
 
     op = hcs.CreateOperation(NULL, NULL);
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
+
+    if (win && with_view_pipe) {
+        say("live window pipe: %ls\n", view_pipe);
+        if (view)
+            start_viewer(view_pipe, vhd, res_w, res_h);
+    } else if (view) {
+        say("no live window: the pipe is not there\n");
+    }
 
     if (hcs.WaitExit) {
         /* Until the guest powers off (the linux init does), the time is up,

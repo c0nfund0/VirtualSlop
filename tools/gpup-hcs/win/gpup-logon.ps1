@@ -10,6 +10,8 @@
 #    and adapter in its title) on the right half
 #  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
 #  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
+#  - before the window: d3dspin -headless for 20 s, plain and with -heavy 5
+#    (reports\headless*.txt), to compare with the host and to log stalls
 param([switch]$Updated)
 $d = 'C:\vslop-gpup'
 $hv = Join-Path $d 'hvshot.exe'
@@ -71,6 +73,11 @@ New-Item -ItemType Directory -Force (Join-Path $d 'reports') | Out-Null
 Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless.txt" -RedirectStandardError "$d\reports\headless-err.txt"
 & $hv text "$d\reports\headless.txt"
 & $hv text "$d\reports\headless-err.txt"
+# the same with the GPU's time dominating (-heavy 5: 5000 extra cubes a
+# frame); slow-frame lines show whether the stalls are periodic
+Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-heavy', '5', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless-heavy.txt" -RedirectStandardError "$d\reports\headless-heavy-err.txt"
+& $hv text "$d\reports\headless-heavy.txt"
+& $hv text "$d\reports\headless-heavy-err.txt"
 Remove-Item "$d\d3dspin.log" -ErrorAction SilentlyContinue
 $spin = Start-Process (Join-Path $d 'd3dspin.exe') -WorkingDirectory $d -PassThru
 Place $spin $half 0 ($sw - $half) $sh

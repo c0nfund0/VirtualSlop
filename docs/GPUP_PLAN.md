@@ -2824,6 +2824,144 @@ Run order:
   elevated), because the converted disk still has the old logon script.
 - **hcs-w3.cmd:** the one-time put, then Mirror with `--in hcs-w3-in`.
 
+**Run 3** (hcs-w3.cmd, Mirror):
+
+- Windows 11 booted in our HCS VM; Device Manager showed the RTX 3080
+  working, and d3dspin rendered on it.
+- Presenting: flip discard, flip sequential and discard all failed with
+  0x80070057, because the window is on the synthetic video. **The GDI
+  fallback worked.**
+- Headless d3dspin (no window, 800x600): **12,600 fps average in the
+  guest, against about 8,000 on the host.** That does not make the guest
+  faster at the GPU. A headless frame is a few microseconds of GPU work;
+  the rate mostly measures the CPU-side submission and the query round
+  trip. On the host, the same GPU also composes the host's desktop, and
+  the host CPU runs everything else. The guest's two vCPUs run little
+  besides d3dspin.
+- **But the guest shows regular stalls of about 100 ms worst case per
+  second (host: 3-4 ms).** Step 5b measures whether they are periodic.
+- The coordinator's edits are in the branch: hcs-w3.cmd takes disk.vdi and
+  boots the converted copy w11-gpup.vhd next to it (HCS refused the .vdi
+  as corrupted), and gpup-logon.ps1 runs `d3dspin -headless -seconds 20`
+  before the window test.
+
+### 5.10 Step 5b: a live window (built, not yet run on the host)
+
+The owner asked "how do we get live display". The goal: a host window
+that shows the VM's screen live and passes keyboard and mouse, with no
+guest software, and works on Windows 11 Home guests. So no RDP server in
+the guest and no enhanced session.
+
+**How:** 5.3 (b), Hyper-V's basic session.
+
+- `VideoMonitor.ConnectionOptions {NamedPipe, AccessSids}` (schema
+  `RdpConnectionOptions`, in the schema since 2.1) makes the VM worker
+  serve the synthetic video, keyboard and mouse as RDP on a named pipe.
+- That is the same session a Hyper-V console window shows before logon.
+  It comes from the worker, not the guest. It needs no guest software and
+  works for any guest, Home included.
+- The client is Windows' own RDP ActiveX control (mstscax.dll). RdpBase.dll's
+  named-pipe connector gives it the stream: create
+  `CLSID_RDPRuntimeSTAContext` (IRDPENCPlatformContext) and then
+  `CLSID_RDPENCNamedPipeDirectConnector` through `RDPBASE_CreateInstance`,
+  then call StartConnect on the pipe.
+- On OnConnectionCompleted, the stream goes to
+  `IMsRdpClientAdvancedSettings::put_ConnectWithEndpoint`, then
+  `Connect()`.
+- Client settings: AuthenticationLevel 0, EnableCredSspSupport false,
+  NegotiateSecurityLayer true.
+- These facts come from NanaBox (MIT): RdpBase.h, MainWindow.cpp,
+  ConfigurationManager.cpp. No code was taken; ours is written fresh in C.
+
+**Built:**
+
+- **gpup_hcs_probe windows:**
+  - Always adds `ConnectionOptions` with the pipe
+    `\\.\pipe\vslop-hcs-<VM id>.BasicSession`. AccessSids holds only the
+    running user's SID (from the process token; an elevated prompt has
+    the same user SID).
+  - If HCS refuses the document, it creates the VM again without the
+    pipe.
+  - Logs the pipe name.
+  - `--view` starts `gpup_hcs_view.exe` from its own folder once the VM
+    runs, with `--parent <its pid>` and
+    `--measure <out>\view-measure.txt`.
+- **gpup_hcs_view.exe** (tools/gpup-hcs/gpup_hcs_view.c, about 700 lines,
+  no SDK headers):
+  - The window and control:
+    - A resizable Win32 window titled "VirtualSlop — <vm> (engine:
+      Hyper-V HCS)".
+    - It hosts MsRdpClient10NotSafeForScripting in system atl.dll's
+      "AtlAxWin" window (AtlAxWinInit and AtlAxAttachControl, loaded at
+      run time).
+    - SmartSizing scales the picture to the window.
+    - KeyboardHookMode 1: Win and Alt+Tab go to the VM.
+    - Simple properties are set through IDispatch by name. The pipe
+      connector and put_ConnectWithEndpoint are called through their
+      vtables.
+  - Connection handling:
+    - It retries every 2 s until the pipe answers (the VM still starting).
+    - After a disconnect, such as the guest restarting, it reconnects
+      with a fresh control.
+    - It closes when the probe ends. Closing it does not stop the VM.
+  - `--measure FILE`:
+    - Every 5 ms, a thread copies the window's area from the screen and
+      hashes it.
+    - Once a second it writes the number of picture changes and the
+      longest gap between changes.
+    - It logs every gap over 50 ms with a timestamp.
+    - So it measures what the host user sees: the guest's rendering, RDP
+      and the host's composition together.
+- **d3dspin** (tools/d3d-spin, a5330a5):
+  - `-heavy N` draws N thousand small instanced cubes per frame, so the
+    GPU's time dominates.
+  - Every frame over 50 ms is logged with the time of day and the time
+    since the previous slow frame.
+  - The summary counts the frames over 50 ms.
+- **gpup-logon.ps1:** after the plain headless run, `d3dspin -headless
+  -heavy 5 -seconds 20` writes reports\headless-heavy.txt.
+- **hcs-w4.cmd:** an elevated run like hcs-w3 with `--view`, output in
+  hcs-w4-out\. The guest already has the self-updating logon script
+  from run 3, so no VHD put is needed.
+- The screenshot path (hvshot shots) stays as the fallback and as the
+  guest-side record.
+
+**Checked here:**
+
+- Under Wine with the stub computecore:
+  - The create document has the ConnectionOptions with the pipe and a
+    SID.
+  - The retry without the pipe works when the stub refuses it.
+  - The probe starts the viewer with the right arguments.
+- What Wine cannot check:
+  - Wine has neither rdpbase.dll nor mstscax, so the viewer's RDP path is
+    untested until the host run. It stops with a message box naming the
+    failed step.
+  - d3dcompiler under Wine cannot compile d3dspin's shaders, so `-heavy`
+    is also untested here.
+
+**What run 4 measures:**
+
+1. Does the live window show the desktop, and do keyboard and mouse work
+   in it? (The owner can use the guest.)
+2. view-measure.txt:
+   - picture changes per second while d3dspin (GDI mode) spins: the fps
+     as seen through the viewer;
+   - whether gaps over 50 ms show, and how often.
+3. headless.txt and headless-heavy.txt: the slow-frame lines with their
+   spacing. A steady spacing means a periodic stall, perhaps a host-side
+   timer or poll in the GPU-P path. Scattered values mean contention.
+   Compare with the host: run `d3dspin -headless -heavy 5 -seconds 20`
+   there too.
+4. d3dspin.log of the window run: whether the same stalls show while
+   presenting through GDI.
+
+Expected limits of the basic session: it is the synthetic video's frame
+buffer sent over RDP's basic codecs, so the rate through the viewer will
+likely be well under the guest's render rate (tens of fps, not
+thousands). A faster path (the vGPU's frames straight to the host) would
+need a guest display driver, which the owner's rules forbid (5.3 (d)).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
