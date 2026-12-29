@@ -3801,6 +3801,24 @@ runs with the same .vmgs keep the MokList and the boot entries. In
 vslop's own engine the key could instead be written from the host into
 the OVMF variable store (no prompt): a later vslop feature.
 
+Run hcs-u3: Secure Boot on (the red bar is gone), the VSlop splash shows,
+"SecureBoot enabled", dxgkrnl signed by the guest's key and refused by the
+kernel ("Key was rejected by service"), as expected before enrollment. The
+MOK step did not run: hcs-u3.cmd wrote vslop-mok-on with `echo on>`,
+which in cmd switches command echo on and leaves an empty file, and the
+--in server skips empty files (11 of 12 served). Now `echo enroll>`.
+
+Next, after one manual enrollment works: vslop types the MokManager
+answers itself. The guest's mok step makes a random one-time password
+(not the fixed one), runs mokutil --import with it and sends it to the
+host before restarting (a "mok" item over HvSocket, from the boot service
+only). The host (the probe now, vslop.exe later) types only when that
+request came from the guest in the same run: in the live window, through
+the RDP control's keyboard input (IMsRdpClientNonScriptable::SendKeys
+with scancodes), Enter on "Enroll MOK", "Continue", "Yes", the password,
+"Reboot", with pauses, and checks between steps that the picture changed
+(MokManager's blue screen; ideally recognised from the view's frames).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

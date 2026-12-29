@@ -34,7 +34,8 @@ set "VHD=%VD%\ubuntu-gpup.vhd"
 if not exist gpup_hcs_view.exe (echo gpup_hcs_view.exe is missing in this folder & goto :end)
 if not exist hcs-u3-in mkdir hcs-u3-in
 if exist hcs-u2-in\ xcopy /y /q hcs-u2-in\* hcs-u3-in\ >nul
-echo on> hcs-u3-in\vslop-mok-on
+rem not "echo on": that switches command echo on and writes an empty file
+echo enroll> hcs-u3-in\vslop-mok-on
 del /q hcs-u3-in\d3d12-env-on 2>nul
 if not exist "%VHD%" goto :convert
 powershell -NoProfile -Command "exit [int]((Get-Item -LiteralPath $env:VDI).LastWriteTimeUtc -gt (Get-Item -LiteralPath $env:VHD).LastWriteTimeUtc)"
