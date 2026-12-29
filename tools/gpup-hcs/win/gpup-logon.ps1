@@ -10,7 +10,7 @@
 #    and adapter in its title) on the right half
 #  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
 #  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
-#  - before the window: d3dspin -headless for 20 s, plain, -nocheck and -heavy 5
+#  - before the window: d3dspin -headless for 20 s, plain, -quiet -nocheck and -heavy 5
 #    (reports\headless*.txt), to compare with the host and to log stalls
 param([switch]$Updated)
 $d = 'C:\vslop-gpup'
@@ -73,10 +73,11 @@ New-Item -ItemType Directory -Force (Join-Path $d 'reports') | Out-Null
 Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless.txt" -RedirectStandardError "$d\reports\headless-err.txt"
 & $hv text "$d\reports\headless.txt"
 & $hv text "$d\reports\headless-err.txt"
-# without the once-a-second pixel read-back (run 4: its ~100 ms stalls)
-Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-nocheck', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless-nocheck.txt" -RedirectStandardError "$d\reports\headless-nocheck-err.txt"
-& $hv text "$d\reports\headless-nocheck.txt"
-& $hv text "$d\reports\headless-nocheck-err.txt"
+# nothing once a second: no pixel read-back, no per-second output (run 5:
+# the ~100 ms stalls come on whole seconds also with -nocheck)
+Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-quiet', '-nocheck', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless-quiet.txt" -RedirectStandardError "$d\reports\headless-quiet-err.txt"
+& $hv text "$d\reports\headless-quiet.txt"
+& $hv text "$d\reports\headless-quiet-err.txt"
 # the same with the GPU's time dominating (-heavy 5: 5000 extra cubes a
 # frame); slow-frame lines show whether the stalls are periodic
 Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-heavy', '5', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless-heavy.txt" -RedirectStandardError "$d\reports\headless-heavy-err.txt"

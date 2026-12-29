@@ -19,7 +19,8 @@
  * through the control. The picture is scaled to the window (SmartSizing).
  *
  * usage: gpup_hcs_view --pipe \\.\pipe\NAME.BasicSession [--name TEXT]
- *            [--res WxH] [--parent PID] [--measure FILE]
+ *            [--res WxH] [--parent PID] [--measure FILE] [--events on|off]
+ *            [--reuse on|off]
  *   --pipe     the VideoMonitor ConnectionOptions pipe
  *   --name     shown in the title: "VirtualSlop - TEXT (engine: Hyper-V HCS)"
  *   --res      the VM's resolution, for the first window size (1600x900)
@@ -29,6 +30,15 @@
  *              copied from the screen every 5 ms and compared); gaps over
  *              50 ms are written with a timestamp. Measures what the host
  *              user sees, guest render + RDP + host composition together.
+ *   --events   on (default): take the session state from the control's
+ *              events (IMsTscAxEvents), log disconnect reasons; off: no
+ *              event sink at all (run 4's way)
+ *   --reuse    off (default): a new control for every connection attempt
+ *              (run 4: worked); on: reconnect the same control (run 5:
+ *              every attempt after the first failure ended at once with
+ *              "reason 4, an internal error")
+ *   Either way, when the window shows no change in the 10 s after a
+ *   Connect, the attempt is dropped and made again.
  * Until the pipe answers (VM still starting) and after a disconnect (guest
  * restart), it retries every 2 s. Closing the window does not stop the VM.
  *
@@ -119,6 +129,7 @@ static pRDPBASE_CreateInstance g_rdpbase_create;
 static wchar_t *g_pipe;
 static int g_res_w = 1600, g_res_h = 900;
 static HANDLE g_parent;
+static int g_events = 1, g_reuse = 0, g_need_new;
 static FILE *g_log;
 static int g_state; /* 0 idle, 1 pipe connecting, 2 RDP session (until OnDisconnected) */
 static ULONGLONG g_state_since;
@@ -485,6 +496,10 @@ static void on_pipe_connected(IUnknown *stream)
         IUnknown_Release(stream);
     g_state = SUCCEEDED(hr) ? 2 : 0;
     g_state_since = GetTickCount64();
+    if (FAILED(hr))
+        g_need_new = !g_reuse;
+    else if (!g_events)
+        g_rdp_state = 1; /* no events: assume connected, the watchdog checks */
     SetFocus(g_ax);
 }
 
@@ -626,12 +641,27 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         {
             ULONGLONG age = GetTickCount64() - g_state_since;
             if (g_state == 0 && age >= 2000) {
+                if (g_need_new) {
+                    logf_("a new control for this attempt\n");
+                    create_control();
+                    g_need_new = 0;
+                }
                 start_pipe();
             } else if (g_state == 1 && age >= 20000) {
                 logf_("pipe connect took 20 s, starting over\n");
                 start_pipe();
+            } else if (g_state == 2 && age >= 10000 && m.last_change < g_state_since) {
+                /* no picture at all since Connect */
+                logf_("no change in the window 10 s after Connect, trying again\n");
+                if (g_ctl_disp)
+                    disp_call0(g_ctl_disp, L"Disconnect");
+                drop_connector();
+                g_need_new = !g_reuse;
+                g_rdp_state = 0;
+                g_state = 0;
+                g_state_since = GetTickCount64();
             }
-            /* state 2 ends only with OnDisconnected */
+            /* otherwise state 2 ends with OnDisconnected (--events on) */
         }
         return 0;
     case WM_APP_RDP_EVENT:
@@ -653,6 +683,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             /* the same control connects again over a new pipe connector,
              * in 2 s (the guest restarting, or the VM going away) */
             drop_connector();
+            g_need_new = !g_reuse;
             g_state = 0;
             g_state_since = GetTickCount64();
             break;
@@ -746,7 +777,8 @@ static void create_control(void)
     hr = g_ax_attach(g_ctl, g_ax, NULL);
     if (FAILED(hr))
         fatal(L"AtlAxAttachControl", hr);
-    advise_events();
+    if (g_events)
+        advise_events();
     setup_control();
 }
 
@@ -776,7 +808,8 @@ static void usage(void)
 {
     MessageBoxW(NULL,
                 L"usage: gpup_hcs_view --pipe \\\\.\\pipe\\NAME.BasicSession [--name TEXT]\n"
-                L"           [--res WxH] [--parent PID] [--measure FILE]",
+                L"           [--res WxH] [--parent PID] [--measure FILE]\n"
+                L"           [--events on|off] [--reuse on|off]",
                 L"VirtualSlop viewer", MB_ICONINFORMATION);
     ExitProcess(1);
 }
@@ -801,6 +834,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         } else if (!wcscmp(argv[i], L"--parent") && i + 1 < argc) {
             DWORD pid = (DWORD)wcstoul(argv[++i], NULL, 10);
             g_parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        } else if (!wcscmp(argv[i], L"--events") && i + 1 < argc) {
+            g_events = wcscmp(argv[++i], L"off") != 0;
+        } else if (!wcscmp(argv[i], L"--reuse") && i + 1 < argc) {
+            g_reuse = !wcscmp(argv[++i], L"on");
         } else if (!wcscmp(argv[i], L"--measure") && i + 1 < argc)
             measure = argv[++i];
         else
@@ -875,14 +912,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (!g_main)
         fatal(L"CreateWindowEx", HRESULT_FROM_WIN32(GetLastError()));
     create_control();
-    logf_("viewer up, pipe %ls\n", g_pipe);
+    logf_("viewer up, pipe %ls, events %s, reuse %s\n", g_pipe, g_events ? "on" : "off",
+          g_reuse ? "on" : "off");
 
     ShowWindow(g_main, show);
     UpdateWindow(g_main);
     layout();
     start_pipe();
     SetTimer(g_main, TIMER_POLL, 500, NULL);
-    HANDLE mt = g_log ? CreateThread(NULL, 0, measure_thread, NULL, 0, NULL) : NULL;
+    /* always: the no-picture watchdog needs it; it logs only with --measure */
+    HANDLE mt = CreateThread(NULL, 0, measure_thread, NULL, 0, NULL);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

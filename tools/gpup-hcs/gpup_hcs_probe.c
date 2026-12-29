@@ -93,7 +93,8 @@
  *                      driving: whoever can write FILE can type into SAC.
  *   --view             open the live window (gpup_hcs_view.exe next to this
  *                      program) once the VM runs; it measures what it shows
- *                      into --out\view-measure.txt
+ *                      into --out\view-measure.txt. The environment variable
+ *                      VSLOP_VIEW_FLAGS adds viewer options ("--events off")
  *   --in DIR           files at the top of DIR (plain names, at most 32
  *                      files, 32 MB each, 128 MB in all) are served to
  *                      the guest's "hvshot fetch" (gpup-logon.ps1 updates
@@ -1263,6 +1264,24 @@ static void start_viewer(const wchar_t *pipe, const wchar_t *vhd, int w, int h)
                exe, pipe, name, w, h, (unsigned long)GetCurrentProcessId(), out_dir,
                viewer_restarts ? L"-2" : L"");
     cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
+    /* VSLOP_VIEW_FLAGS: extra viewer options (e.g. "--events off"), letters,
+     * digits, spaces and dashes only */
+    wchar_t extra[128];
+    DWORD en = GetEnvironmentVariableW(L"VSLOP_VIEW_FLAGS", extra, 128);
+    if (en > 0 && en < 128) {
+        int ok = 1;
+        for (DWORD k = 0; k < en; k++)
+            if (!iswalnum(extra[k]) && extra[k] != L' ' && extra[k] != L'-')
+                ok = 0;
+        size_t used = wcslen(cmd);
+        if (ok && used + en + 2 < sizeof cmd / sizeof cmd[0]) {
+            cmd[used] = L' ';
+            wcscpy(cmd + used + 1, extra);
+            say("live window options: %ls\n", extra);
+        } else if (!ok) {
+            say("VSLOP_VIEW_FLAGS ignored (only letters, digits, spaces, dashes)\n");
+        }
+    }
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
     if (pipe != viewer_args[0]) { /* a restart passes the saved copies */

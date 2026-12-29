@@ -3014,6 +3014,53 @@ need a guest display driver, which the owner's rules forbid (5.3 (d)).
   written to reports\headless-nocheck.txt.
 - **hcs-w5.cmd:** the same as hcs-w4 with these files.
 
+### 5.12 Run 5 and the changes for run 6
+
+**Run 5:**
+
+- **The live window stayed white.** Every attempt (27, one every ~2.5 s)
+  went the same way:
+  - pipe connected, ConnectWithEndpoint 0, Connect 0;
+  - "remote desktop 1600x900" (first attempt only), then "connecting";
+  - 2-13 ms later: disconnected, reason 4, extended 0, "An internal error
+    has occurred."
+- Run 4 made a new control for each attempt and got a live picture. Run 5
+  added the event sink and reused the control.
+- My reading: the first attempt can fail while the VM is still starting
+  (run 4 could not have shown that: it had no events). A reused control
+  then never connects again. NanaBox does reuse its control, but this
+  host did not allow it.
+- The event sink's Invoke returns S_OK for every DISPID and does nothing
+  but post. Still, it is the other change from run 4, so it is now
+  switchable.
+- **d3dspin:** the ~100 ms slow frames keep a whole-second spacing also
+  with `-nocheck`, and the pixel check itself took 0.3-0.9 ms. **The
+  pixel check is not the cause.**
+
+**Changes for run 6:**
+
+- **gpup_hcs_view** has two switches:
+  - `--events on|off`: on (default) logs the events; off uses no sink, as
+    run 4 did.
+  - `--reuse on|off`: off (default) makes a new control for every
+    attempt.
+  - With either setting, an attempt is dropped and made again when the
+    window shows no change in the 10 s after Connect.
+- **gpup_hcs_probe** passes the environment variable `VSLOP_VIEW_FLAGS`
+  (letters, digits, spaces and dashes only) to the viewer.
+  `hcs-w6-noevents.cmd` sets `--events off --reuse off`.
+- **d3dspin** (tools/d3d-spin, d18483a):
+  - Each slow-frame line says when the frame began relative to the
+    per-second line.
+  - `-quiet` writes nothing while running (no per-second line, no window
+    title) and lists the slow frames after the run.
+- **gpup-logon.ps1:** the headless runs are now plain,
+  `-quiet -nocheck` (reports\headless-quiet.txt) and `-heavy 5`.
+  - If the stalls stay in the quiet run, they are not d3dspin's own
+    once-a-second work.
+  - What remains is the guest (a timer, hvshot's 3 s shots, the vGPU's
+    periodic work) or the GPU scheduling of the GPU-P partition.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
