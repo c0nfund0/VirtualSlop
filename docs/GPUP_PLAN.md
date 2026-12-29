@@ -905,6 +905,26 @@ display). DESTROYPROCESS follows. Linux does not check the content of
 GETINTERNALADAPTERINFO beyond its size, so Windows' stage-5 refusal has
 to come from something only vrd checks.
 
+## Iterating without a restart: the control port's gpup commands
+
+With VSLOP_DEBUG=gpup and -control:
+
+    gpup get                 the values the guest is answered with, and what was set
+    gpup set KEY VALUE       a VSLOP_GPUP_* value (prefix optional), ANSWER_<command> or
+                             QAI_<type> (NTSTATUS, hex); an empty VALUE removes KEY
+    gpup replug              rescind the vPCI bus, the vGPU and the global channel; once the
+                             guest sent RELID_RELEASED for all three (10 s at most), apply the
+                             values and offer them again (global, vGPU, then the bus)
+    gpup log [LINES]         the last gpup/vpci/vmbus log lines (512 kept)
+
+Values set over the port are looked up before the environment. ANSWER_N
+replaces the status of command N's completion (zeros after it; for
+OPENADAPTER the status after the handle; GETINTERNALADAPTERINFO has no
+status and is not overridable). On the Linux bench (`sh
+tests/gpup_linux_bench.sh replug`) dxgkrnl destroys the adapter at the
+rescind and re-creates it from the new offers; the second probe lists
+it.
+
 ## Licences
 
 The message layouts, constants and GUIDs come from reading Microsoft's
