@@ -101,6 +101,12 @@
  *   --gpu-match TEXT   see --gpu
  *   --secure-boot      Secure Boot with the Microsoft Windows template
  *                      (linux-vhd: the Microsoft UEFI CA template)
+ *   --uefi-console com1|default
+ *                      the firmware's text console on COM1 (shim's
+ *                      MokManager then talks on COM1) or on the screen
+ *   --auto-mok         linux-vhd, with --uefi-console com1: answer shim's
+ *                      MokManager on COM1 when the guest asks for it in
+ *                      this run with its one-time password (6.8)
  *   --guest-state FILE the VM's guest state file (.vmgs: UEFI variables -
  *                      boot entries, Secure Boot keys, MokList - and the
  *                      vTPM), kept between runs; made empty
@@ -621,6 +627,78 @@ static wchar_t com_name[80];
 static volatile LONG com_stop, stop_requested;
 static HANDLE com_h = INVALID_HANDLE_VALUE; /* overlapped: read and written at once */
 
+/* ---- automatic MokManager answers over COM1 (docs/GPUP_PLAN.md 6.8) ----
+ * With --auto-mok and the firmware console on COM1 (--uefi-console com1),
+ * shim's MokManager draws its menus as text on COM1 and reads keys from
+ * it. Only after the guest's boot service asked for it in this run (a
+ * "mok-request" item with its one-time password, shot_thread) does
+ * mok_thread type the answers: a key at "Press any key", then Enroll MOK,
+ * Continue, Yes, the password, Reboot, each only once its screen's text
+ * has come (case-insensitive, escape sequences removed), with a timeout
+ * per step. Everything goes to this VM's own COM1 only. The text kept is
+ * the last MOK_TEXT bytes, so the guest cannot grow it. */
+#define MOK_TEXT 65536
+static CRITICAL_SECTION mok_lock;
+static char mok_text[MOK_TEXT];
+static unsigned long long mok_total; /* bytes of text ever added */
+static int auto_mok, mok_esc;
+static volatile LONG mok_armed;
+static char mok_pw[17];
+
+static void mok_feed(const char *p, DWORD n)
+{
+    if (!auto_mok)
+        return;
+    EnterCriticalSection(&mok_lock);
+    for (DWORD i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (mok_esc == 1) { /* after ESC: '[' starts a CSI sequence */
+            mok_esc = c == '[' ? 2 : 0;
+            continue;
+        }
+        if (mok_esc == 2) { /* CSI: parameters until a final byte */
+            if (c >= 0x40 && c <= 0x7e)
+                mok_esc = 0;
+            continue;
+        }
+        if (c == 0x1b) {
+            mok_esc = 1;
+            continue;
+        }
+        if (c < 0x20 || c > 0x7e)
+            c = ' ';
+        if (c >= 'A' && c <= 'Z')
+            c = (unsigned char)(c - 'A' + 'a');
+        mok_text[mok_total % MOK_TEXT] = (char)c;
+        mok_total++;
+    }
+    LeaveCriticalSection(&mok_lock);
+}
+
+/* has WORD come after text position FROM? */
+static int mok_seen(const char *word, unsigned long long from)
+{
+    char tail[MOK_TEXT + 1];
+    size_t len = strlen(word), k = 0;
+    EnterCriticalSection(&mok_lock);
+    unsigned long long end = mok_total, start = from;
+    if (end - start > MOK_TEXT - 1)
+        start = end - (MOK_TEXT - 1);
+    for (unsigned long long i = start; i < end; i++)
+        tail[k++] = mok_text[i % MOK_TEXT];
+    LeaveCriticalSection(&mok_lock);
+    tail[k] = 0;
+    return len && k >= len && strstr(tail, word) != NULL;
+}
+
+static unsigned long long mok_pos(void)
+{
+    EnterCriticalSection(&mok_lock);
+    unsigned long long t = mok_total;
+    LeaveCriticalSection(&mok_lock);
+    return t;
+}
+
 static DWORD WINAPI com_reader(void *arg)
 {
     (void)arg;
@@ -654,6 +732,7 @@ static DWORD WINAPI com_reader(void *arg)
         if (!GetOverlappedResult(h, &o, &n, TRUE) || !n)
             break;
         liner_add(&l, buf, n);
+        mok_feed(buf, n);
     }
     if (l.len)
         liner_flush(&l);
@@ -682,6 +761,53 @@ static void com_send(const char *p, DWORD n)
     }
     if (ev)
         CloseHandle(ev);
+}
+
+/* The MokManager steps: the screen text to wait for, then the keys
+ * (VT100: ESC [ B is Down, CR is Enter). "pw" types the password + CR. */
+static DWORD WINAPI mok_thread(void *arg)
+{
+    (void)arg;
+    static const struct {
+        const char *wait, *keys;
+        int seconds;
+    } step[] = {
+        {"press any key", " ", 300},          /* shim's 10 s countdown */
+        {"enroll mok", "\x1b[B\r", 30},       /* Continue boot, Enroll MOK */
+        {"view key", "\x1b[B\r", 30},         /* View key 0, Continue */
+        {"enroll the key", "\x1b[B\r", 30},   /* No, Yes */
+        {"password", "pw", 30},
+        {"reboot", "\r", 30},
+    };
+    unsigned long long from = mok_pos();
+    say("[mok] waiting for shim's MokManager on COM1 (up to 5 minutes)\n");
+    for (unsigned i = 0; i < sizeof step / sizeof step[0]; i++) {
+        ULONGLONG end = GetTickCount64() + (ULONGLONG)step[i].seconds * 1000u;
+        while (!com_stop && !mok_seen(step[i].wait, from) && GetTickCount64() < end)
+            Sleep(100);
+        if (com_stop || !mok_seen(step[i].wait, from)) {
+            say("[mok] step %u: \"%s\" did not come within %d s: stopped, nothing more typed\n", i + 1,
+                step[i].wait, step[i].seconds);
+            return 0;
+        }
+        Sleep(i ? 800 : 300); /* let the screen finish drawing */
+        from = mok_pos();
+        if (!strcmp(step[i].keys, "pw")) {
+            char t[20];
+            int n = snprintf(t, sizeof t, "%s\r", mok_pw);
+            for (int k = 0; k < n; k++) { /* one key at a time, as a person types */
+                com_send(t + k, 1);
+                Sleep(60);
+            }
+            say("[mok] step %u: \"%s\" seen, typed the one-time password\n", i + 1, step[i].wait);
+        } else {
+            com_send(step[i].keys, (DWORD)strlen(step[i].keys));
+            say("[mok] step %u: \"%s\" seen, keys sent\n", i + 1, step[i].wait);
+        }
+    }
+    SecureZeroMemory(mok_pw, sizeof mok_pw);
+    say("[mok] all answers typed; the guest restarts with the key enrolled\n");
+    return 0;
 }
 
 /* --com-in FILE: what is appended to FILE goes to COM1, line by line, each
@@ -990,6 +1116,27 @@ static DWORD WINAPI shot_thread(void *arg)
             continue;
         }
         name[nl] = 0;
+        if (type == 1 && !strcmp(name, "mok-request")) {
+            /* the guest's one-time MokManager password: 8..16 of [a-z0-9] */
+            int ok = auto_mok && dl >= 8 && dl <= 16 && !mok_armed;
+            for (unsigned k = 0; ok && k < dl; k++)
+                ok = (data[k] >= 'a' && data[k] <= 'z') || (data[k] >= '0' && data[k] <= '9');
+            closesocket(c);
+            if (!ok) {
+                say("[mok] request refused (%s)\n",
+                    !auto_mok ? "no --auto-mok" : mok_armed ? "one per run" : "bad password");
+                continue;
+            }
+            memcpy(mok_pw, data, dl);
+            mok_pw[dl] = 0;
+            SecureZeroMemory(data, dl);
+            InterlockedExchange(&mok_armed, 1);
+            HANDLE t = CreateThread(NULL, 0, mok_thread, NULL, 0, NULL);
+            if (t)
+                CloseHandle(t);
+            say("[mok] request from the guest: MokManager will be answered on COM1\n");
+            continue;
+        }
         if (type == 3) {
             answer(c, name, data);
             shutdown(c, SD_SEND);
@@ -1416,6 +1563,7 @@ static void usage(void)
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
             "                [--in DIR] [--view] [--fast-view] [--one-window] [--guest-state F.vmgs]\n"
+            "                [--uefi-console com1|default] [--auto-mok]\n"
             "       gpup_hcs_probe linux-vhd VHD [the windows options but --fast-view,\n"
             "                --one-window]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
@@ -1465,11 +1613,12 @@ int main(int argc, char **argv)
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
     int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
-    int fast_view = 0, one_window = 0, os_linux = 0;
+    int fast_view = 0, one_window = 0, os_linux = 0, console_com1 = 0;
     wchar_t *guest_state = NULL;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
+    InitializeCriticalSection(&mok_lock);
     init_profile();
     if (argc < 2)
         usage();
@@ -1562,6 +1711,14 @@ int main(int argc, char **argv)
             _wcsupr(gpu_match);
         } else if (win && !strcmp(argv[i], "--secure-boot")) {
             secure_boot = 1;
+        } else if (win && !strcmp(argv[i], "--uefi-console") && i + 1 < argc) {
+            i++;
+            if (!strcmp(argv[i], "com1"))
+                console_com1 = 1;
+            else if (strcmp(argv[i], "default"))
+                usage();
+        } else if (os_linux && !strcmp(argv[i], "--auto-mok")) {
+            auto_mok = 1;
         } else if (win && !strcmp(argv[i], "--guest-state") && i + 1 < argc) {
             guest_state = full_path_any(argv[++i], 0);
         } else if (win && !strcmp(argv[i], "--cpus") && i + 1 < argc) {
@@ -1593,6 +1750,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (auto_mok && !console_com1) {
+        fprintf(stderr, "--auto-mok needs --uefi-console com1\n");
+        return 2;
+    }
     if (os_linux && fast_view) {
         fprintf(stderr, "linux-vhd: no --fast-view or --one-window\n");
         return 2;
@@ -1729,11 +1890,12 @@ create_again:;
         /* templates: Microsoft Windows 1734c6e8-..., Microsoft UEFI CA
          * 272e7447-... (third-party loaders such as Ubuntu's shim) */
         if (!secure_boot)
-            wb_add(&cfg, L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Skip\"}");
+            wb_fmt(&cfg, L"\"Uefi\":{\"Console\":\"%ls\",\"ApplySecureBootTemplate\":\"Skip\"}",
+                   console_com1 ? L"ComPort1" : L"Default");
         else
-            wb_fmt(&cfg, L"\"Uefi\":{\"Console\":\"Default\",\"ApplySecureBootTemplate\":\"Apply\","
+            wb_fmt(&cfg, L"\"Uefi\":{\"Console\":\"%ls\",\"ApplySecureBootTemplate\":\"Apply\","
                          L"\"SecureBootTemplateId\":\"%ls\"}",
-                   os_linux ? L"272e7447-90a4-4563-a4b9-8e4ab00526ce"
+                   console_com1 ? L"ComPort1" : L"Default", os_linux ? L"272e7447-90a4-4563-a4b9-8e4ab00526ce"
                             : L"1734c6e8-3154-4dda-ba5f-a874cc483422");
     } else {
         wb_add(&cfg, L"\"Uefi\":{}");

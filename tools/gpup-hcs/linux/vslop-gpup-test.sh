@@ -57,7 +57,8 @@ if [ "${1:-}" != desktop ]; then
     # Secure Boot: enroll the DKMS key with shim (vslop-mok-on, with
     # vslop-mok.sh; hcs-u3.cmd adds it); restarts the guest once
     if [ -s "$IN/vslop-mok-on" ] && [ -s "$IN/vslop-mok.sh" ]; then
-        sh "$IN/vslop-mok.sh" 2>&1
+        if [ -s "$IN/vslop-mok-auto" ]; then sh "$IN/vslop-mok.sh" auto 2>&1
+        else sh "$IN/vslop-mok.sh" 2>&1; fi
     fi
 
     # the VSlop boot splash: vslop-logo-on (with vslop-logo.sh and

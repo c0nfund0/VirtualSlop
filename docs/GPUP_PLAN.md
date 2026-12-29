@@ -3827,6 +3827,34 @@ check afterwards on Linux: hid_hyperv's absolute pointer (the synthetic
 mouse; `libinput list-devices` in the guest) and whether GNOME draws its
 cursor before the first click.
 
+### 6.8 MokManager answered by the host
+The manual round passed: enrolled in MokManager, "MOK.der is already
+enrolled", Secure Boot on, dxgkrnl loaded, nvidia-smi and cudaprobe on the
+RTX 3080, a D3D12 device; the .vmgs keeps it.
+
+Automatic, without the live window: `--uefi-console com1` puts the
+firmware's text console (HCS Uefi.Console "ComPort1") on COM1, so shim's
+MokManager draws its menus there as text and reads its keys from there;
+the probe already owns that pipe. `--auto-mok` (linux-vhd only, needs
+com1): `vslop-mok.sh auto` in the guest makes a random 12-character
+one-time password ([a-z0-9]), runs mokutil --import with it, sends it as a
+"mok-request" item to the hvshot port and restarts 5 s later (if the send
+fails it revokes the request instead). The probe takes one request per
+run, 8 to 16 characters of [a-z0-9], neither written to --out nor logged,
+and only then starts mok_thread: for each MokManager screen it waits for
+its text on COM1 (escape sequences removed, lower case, only text after
+the previous step, the last 64 KB kept) and then types: a space at "Press
+any key" (shim's 10 s countdown), Down+Enter at "Enroll MOK" (Continue
+boot, Enroll MOK), Down+Enter at "View key" (View key 0, Continue),
+Down+Enter at "Enroll the key(s)?" (No, Yes), the password at "Password",
+Enter at "Reboot". A step whose text does not come in time (5 minutes for
+the first, 30 s for the others) stops it; nothing goes anywhere but this
+VM's COM1, so a guest faking the screens only types into itself.
+hcs-u4.cmd tests it with a fresh FOLDER\ubuntu-gpup-auto.vmgs (the
+enrolled ubuntu-gpup.vmgs stays). Unverified: whether Hyper-V's UEFI with
+Console ComPort1 gives shim's MokManager a serial ConIn/ConOut, and its
+terminal type (the keys sent are VT100).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
