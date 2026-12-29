@@ -3879,6 +3879,17 @@ at the guest's restart (the line was printed late, at its newline). Now
 the probe watches the live window from the request on (2 minutes), saves
 what it sees every 10 s (mok-watch-NN.bmp), and the COM1 detector is gone.
 
+Run u4 v3: the watcher ran, but its 40%-blue test never fired. On
+Hyper-V's video MokManager is light text on black, and its 10 s countdown
+fell between the 10 s grabs. v4 (built, not run, parked): MokManager is
+found by the picture's states. The desktop goes (blank, one colour, or a
+firmware logo), then text on black that changes by itself (the countdown)
+or stays 5 s. The menu is the picture changing after the key and then
+holding still for 2 s. A BMP is saved at every state change and every
+second from the restart on. Typing over COM1 was never tested. The owner
+then chose to write MokList into the guest state from the host instead
+(6.9), so MokManager automation is parked.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

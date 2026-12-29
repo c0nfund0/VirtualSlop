@@ -631,7 +631,7 @@ static HANDLE com_h = INVALID_HANDLE_VALUE; /* overlapped: read and written at o
  * With --auto-mok, after the guest's boot service asked for it in this run
  * (a "mok-request" item with its one-time password, shot_thread),
  * mok_thread answers shim's MokManager: it watches the live window's
- * picture for MokManager's blue screens and sends the keys to COM1 (with
+ * picture for shim's MokManager (by its states) and sends the keys to COM1 (with
  * --uefi-console com1 the firmware's console is a serial terminal too).
  * Keys go to this VM's own COM1 only. */
 static int auto_mok;
@@ -705,9 +705,22 @@ static void com_send(const char *p, DWORD n)
 
 /* The live window's picture, for MokManager's screens (run u4: Hyper-V's
  * UEFI draws shim's MokManager on the video only, COM1 gets just the
- * terminal reset). A 32x32 grid of samples of the view window's client
- * area (PrintWindow, else a copy from the screen). 0 when there is none. */
-#define MOK_GRID 32
+ * terminal reset). The view window's client area is grabbed (PrintWindow,
+ * else a copy from the screen) and boiled down to a 160x90 map of each
+ * block's brightest channel (thin text survives it) and, inside the
+ * remote picture (the window's background colour around it left out),
+ * the share of black and of bright pixels in 1/10000. The last grab is
+ * kept for mok_keep. 0 when there is no window. */
+#define MOK_BW 160
+#define MOK_BH 90
+typedef struct {
+    int black, bright, uniform;
+    unsigned char blk[MOK_BW * MOK_BH];
+} mok_pic;
+enum { MOK_OTHER, MOK_BLANK, MOK_TEXT };
+static const char *const mok_cls_name[] = {"picture", "blank", "text-on-black"};
+static unsigned char *mok_last;
+static int mok_lw, mok_lh, mok_kept;
 static HANDLE viewer_proc;
 static BOOL CALLBACK mok_find_win(HWND w, LPARAM lp)
 {
@@ -723,8 +736,13 @@ static BOOL CALLBACK mok_find_win(HWND w, LPARAM lp)
 
 static int write_out(const wchar_t *name, const void *p, DWORD n);
 
-/* SAVE: also write the whole picture to --out as a BMP (for the log) */
-static int mok_frame(unsigned char *grid, const wchar_t *save)
+static int mok_max3(const unsigned char *q)
+{
+    int m = q[0] > q[1] ? q[0] : q[1];
+    return q[2] > m ? q[2] : m;
+}
+
+static int mok_frame(mok_pic *p)
 {
     HWND found[2] = {NULL, (HWND)(ULONG_PTR)(viewer_proc ? GetProcessId(viewer_proc) : 0)};
     RECT r;
@@ -735,6 +753,8 @@ static int mok_frame(unsigned char *grid, const wchar_t *save)
     if (!found[0] || !GetClientRect(found[0], &r))
         return 0;
     int w = r.right, h = r.bottom;
+    if ((size_t)w * h > 8192u * 8192u)
+        return 0;
     HDC wdc = GetDC(found[0]), mdc = CreateCompatibleDC(wdc);
     BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0}};
     unsigned char *px = NULL;
@@ -744,29 +764,56 @@ static int mok_frame(unsigned char *grid, const wchar_t *save)
         if (!PrintWindow(found[0], mdc, 1 | 2)) /* client only, full content */
             BitBlt(mdc, 0, 0, w, h, wdc, 0, 0, SRCCOPY);
         GdiFlush();
-        for (int y = 0; grid && y < MOK_GRID; y++)
-            for (int x = 0; x < MOK_GRID; x++) {
-                const unsigned char *q = px + ((size_t)(y * h / MOK_GRID) * w + x * w / MOK_GRID) * 4;
-                unsigned char *g = grid + (y * MOK_GRID + x) * 3;
-                g[0] = q[2]; /* r, g, b from BGRA */
-                g[1] = q[1];
-                g[2] = q[0];
-            }
-        SelectObject(mdc, old);
-        ok = 1;
-        if (save && (size_t)w * h <= 8192u * 8192u) {
-            BITMAPFILEHEADER fh = {0x4d42, 0, 0, 0, sizeof fh + sizeof(BITMAPINFOHEADER)};
-            DWORD img = (DWORD)w * (DWORD)h * 4u, tot = fh.bfOffBits + img;
-            unsigned char *f = malloc(tot);
-            if (f) {
-                fh.bfSize = tot;
-                memcpy(f, &fh, sizeof fh);
-                memcpy(f + sizeof fh, &bi.bmiHeader, sizeof(BITMAPINFOHEADER));
-                memcpy(f + fh.bfOffBits, px, img);
-                write_out(save, f, tot);
-                free(f);
+        /* the window's own background around a smaller remote picture
+         * (the firmware's 1024x768 in run u4 v3) has the corner's colour */
+        const unsigned char *c = px;
+        int bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+        memset(p->blk, 0, sizeof p->blk);
+        for (int y = 0; y < h; y++) {
+            const unsigned char *row = px + (size_t)y * w * 4;
+            unsigned char *br = p->blk + (y * MOK_BH / h) * MOK_BW;
+            for (int x = 0; x < w; x++) {
+                const unsigned char *q = row + x * 4;
+                unsigned char *b = br + x * MOK_BW / w;
+                int m = mok_max3(q);
+                if (m > *b)
+                    *b = (unsigned char)m;
+                if (abs(q[0] - c[0]) > 6 || abs(q[1] - c[1]) > 6 || abs(q[2] - c[2]) > 6) {
+                    if (x < bx0) bx0 = x;
+                    if (x > bx1) bx1 = x;
+                    if (y < by0) by0 = y;
+                    if (y > by1) by1 = y;
+                }
             }
         }
+        p->uniform = bx1 < 0;
+        if (mok_max3(c) <= 12 || bx1 < 0) { /* black corner, or one colour: all of it */
+            bx0 = by0 = 0;
+            bx1 = w - 1;
+            by1 = h - 1;
+        }
+        long long nm = 0, nk = 0, nb = 0;
+        for (int y = by0; y <= by1; y++)
+            for (int x = bx0; x <= bx1; x++) {
+                int m = mok_max3(px + ((size_t)y * w + x) * 4);
+                nm++;
+                if (m <= 12)
+                    nk++;
+                else if (m >= 140)
+                    nb++;
+            }
+        p->black = (int)(nk * 10000 / nm);
+        p->bright = (int)(nb * 10000 / nm);
+        SelectObject(mdc, old);
+        if (mok_lw != w || mok_lh != h) {
+            free(mok_last);
+            mok_last = malloc((size_t)w * h * 4);
+            mok_lw = mok_last ? w : 0;
+            mok_lh = mok_last ? h : 0;
+        }
+        if (mok_last)
+            memcpy(mok_last, px, (size_t)w * h * 4);
+        ok = 1;
     }
     if (bm)
         DeleteObject(bm);
@@ -776,108 +823,186 @@ static int mok_frame(unsigned char *grid, const wchar_t *save)
     return ok;
 }
 
-/* share of blue samples (MokManager's background), in percent */
-static int mok_blue(const unsigned char *g)
+/* the last grab to --out as mok-NNN-TAG.bmp (24 bit; HALF: half size),
+ * at most 150 pictures in a run */
+static void mok_keep(const char *tag, int half)
 {
-    int n = 0;
-    for (int i = 0; i < MOK_GRID * MOK_GRID; i++)
-        if (g[i * 3 + 2] > 100 && g[i * 3] < 80 && g[i * 3 + 1] < 80)
-            n++;
-    return n * 100 / (MOK_GRID * MOK_GRID);
+    if (!mok_last || mok_kept >= 150)
+        return;
+    int s = half ? 2 : 1, w = mok_lw / s, h = mok_lh / s, stride = (w * 3 + 3) & ~3;
+    DWORD img = (DWORD)stride * (DWORD)h;
+    BITMAPFILEHEADER fh = {0x4d42, 0, 0, 0, sizeof fh + sizeof(BITMAPINFOHEADER)};
+    BITMAPINFOHEADER ih = {sizeof ih, w, -h, 1, 24, BI_RGB, 0, 0, 0, 0, 0};
+    unsigned char *f = calloc(1, fh.bfOffBits + img);
+    wchar_t name[48];
+    if (!f)
+        return;
+    fh.bfSize = fh.bfOffBits + img;
+    memcpy(f, &fh, sizeof fh);
+    memcpy(f + sizeof fh, &ih, sizeof ih);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            memcpy(f + fh.bfOffBits + (size_t)y * stride + x * 3,
+                   mok_last + ((size_t)y * s * mok_lw + x * s) * 4, 3);
+    _snwprintf(name, 47, L"mok-%03d-%hs.bmp", ++mok_kept, tag);
+    name[47] = 0;
+    write_out(name, f, fh.bfSize);
+    free(f);
 }
 
-static int mok_differs(const unsigned char *a, const unsigned char *b)
+static int mok_class(const mok_pic *p)
 {
-    int n = 0;
-    for (int i = 0; i < MOK_GRID * MOK_GRID * 3; i++)
-        if (abs(a[i] - b[i]) > 40)
-            n++;
-    return n > 6; /* a menu highlight moving changes a few samples */
+    if (p->black >= 9900 && p->bright < 20)
+        return MOK_BLANK;
+    if (p->black >= 3000 && p->bright >= 20) /* light pixels on black: text, or a box on black */
+        return MOK_TEXT;
+    return MOK_OTHER;
 }
 
-/* The answers, after the guest's request: wait for the firmware's next
- * start (its terminal reset on COM1), press space every 0.5 s until the
- * picture turns MokManager-blue (shim waits 10 s for a key), then Enroll
- * MOK, Continue, Yes, the password, Reboot, each only once the picture
- * changed after the previous keys. Without a picture it stops. The keys
- * go to COM1 (VT100: ESC [ B Down, CR Enter): whether Hyper-V's UEFI
- * reads its console input from there is what this run shows. */
+/* blocks whose brightest channel moved by more than 60 (a countdown
+ * digit changing moves a couple) */
+static int mok_changed(const mok_pic *a, const mok_pic *b)
+{
+    int n = 0;
+    for (int i = 0; i < MOK_BW * MOK_BH; i++)
+        if (abs(a->blk[i] - b->blk[i]) > 60)
+            n++;
+    return n;
+}
+
+static void mok_say(ULONGLONG t, const char *what, const mok_pic *p, int d)
+{
+    say("[mok] %3llu.%01llu s %-13s black %d.%02d%% bright %d.%02d%% changed %d %s\n",
+        (unsigned long long)(t / 1000), (unsigned long long)(t % 1000 / 100),
+        mok_cls_name[mok_class(p)], p->black / 100, p->black % 100, p->bright / 100,
+        p->bright % 100, d, what);
+}
+
+/* The answers, after the guest's request. MokManager is found by the
+ * picture's states, not by a colour (run u4 v3: on Hyper-V's video it is
+ * light text on black): the desktop goes (the guest restarts: blank, or a
+ * text-on-black firmware logo), then text on black that changes by
+ * itself (shim's 10 s countdown ticking), or stays 5 s, is shim's "Press
+ * any key". A space then; the menu is the text changing and then holding
+ * still 2 s (the countdown would move every second); again every 5 s, 4
+ * times. Then Enroll MOK, Continue, Yes, the password, Reboot, each only
+ * once the picture changed after the previous keys. A BMP at every state
+ * change and every second from the restart on (half size). The keys go
+ * to COM1 (VT100: ESC [ B Down, CR Enter): whether Hyper-V's UEFI reads
+ * its console input from there is what these runs show. */
 static DWORD WINAPI mok_thread(void *arg)
 {
     (void)arg;
     static const char *keys[] = {"\x1b[B\r", "\x1b[B\r", "\x1b[B\r", "pw", "\r"};
     static const char *what[] = {"Enroll MOK", "Continue", "Yes", "the password", "Reboot"};
-    static unsigned char prev[MOK_GRID * MOK_GRID * 3], cur[MOK_GRID * MOK_GRID * 3];
-    /* From the request on (the reset on COM1 comes only at the VM's first
-     * start, not at the guest's restart: run u4 v2), watch the picture for
-     * shim's blue "Press any key" screen, up to 2 minutes; press a key and
-     * see the picture change to the menu (again every 3 s, 4 times). */
-    say("[mok] watching the live window for MokManager (up to 2 minutes)\n");
-    ULONGLONG t0 = GetTickCount64(), tp = 0;
-    int pressed = 0, menu = 0, frames = 0, blue = 0, tries = 0;
-    while (!com_stop && !menu && GetTickCount64() - t0 < 120000) {
+    static mok_pic cur, prev, last_text, at_key;
+    say("[mok] watching the live window for shim's MokManager (up to 3 minutes)\n");
+    ULONGLONG t0 = GetTickCount64(), t = 0, t_save = 0, t_first_text = 0, t_key = 0, t_change = 0;
+    int phase = 0, pcls = -1, frames = 0, tries = 0, moved = 0, have_prev = 0, menu = 0;
+    while (!com_stop && !menu && (t = GetTickCount64() - t0) < 180000) {
         Sleep(250);
-        if (!mok_frame(cur, NULL))
+        if (!mok_frame(&cur))
             continue;
         frames++;
-        blue = mok_blue(cur);
-        if (!pressed && frames % 40 == 1) { /* every 10 s: what the capture sees */
-            wchar_t w[40];
-            _snwprintf(w, 39, L"mok-watch-%02d.bmp", frames / 40);
-            w[39] = 0;
-            mok_frame(NULL, w);
-            say("[mok] watching: %d%% blue\n", blue);
+        int cls = mok_class(&cur), d = have_prev ? mok_changed(&prev, &cur) : 0;
+        if (cls != pcls) {
+            char tag[24];
+            snprintf(tag, sizeof tag, "%s", cur.uniform ? "one-colour" : mok_cls_name[cls]);
+            mok_say(t, "(new state)", &cur, d);
+            mok_keep(tag, 0);
+            pcls = cls;
+            t_save = t;
+        } else if (t - t_save >= (phase ? 1000u : 10000u)) {
+            mok_say(t, "", &cur, d);
+            mok_keep(phase ? "t" : "watch", 1);
+            t_save = t;
         }
-        if (pressed && mok_differs(prev, cur) && blue >= 40) {
-            menu = 1;
-        } else if (pressed && GetTickCount64() - tp > 3000) {
-            if (tries == 4)
-                break;
-            com_send(" ", 1); /* the key did not take: again */
-            memcpy(prev, cur, sizeof prev);
-            tp = GetTickCount64();
-            tries++;
-        } else if (!pressed && blue >= 40) {
-            mok_frame(prev, L"mok-0-countdown.bmp");
-            com_send(" ", 1);
-            say("[mok] blue screen (%d%%) after %llu s: key sent\n", blue,
-                (unsigned long long)((GetTickCount64() - t0) / 1000));
-            pressed = 1;
-            tp = GetTickCount64();
+        if (d >= 2)
+            t_change = t;
+        if (phase == 0 && (cls != MOK_OTHER || cur.uniform)) {
+            say("[mok] the desktop went: the guest restarts\n");
+            phase = 1;
         }
+        if (phase == 1) {
+            int go = 0;
+            if (cls != MOK_TEXT) {
+                if (t_first_text)
+                    say("[mok] the text on black went without a key\n");
+                t_first_text = 0;
+            } else if (!t_first_text) {
+                t_first_text = t;
+                last_text = cur;
+            } else if (mok_changed(&last_text, &cur) >= 2) {
+                go = 1; /* changed by itself: the countdown */
+            } else if (t - t_first_text >= 5000) {
+                go = 2;
+            }
+            if (go) {
+                mok_keep("countdown", 0);
+                com_send(" ", 1);
+                say("[mok] %s: key sent\n", go == 1 ? "text on black changing by itself (countdown)"
+                                                    : "text on black for 5 s");
+                phase = 2;
+                t_key = t;
+                at_key = cur;
+                moved = 0;
+            }
+        } else if (phase == 2) {
+            if (mok_changed(&at_key, &cur) >= 2)
+                moved = 1;
+            if (moved && cls == MOK_TEXT && t - t_change >= 2000 && t - t_key >= 2000) {
+                menu = 1;
+            } else if (t - t_key >= 5000) {
+                if (tries == 4 || cls != MOK_TEXT) {
+                    if (cls != MOK_TEXT)
+                        say("[mok] the text on black went after the key: booted on?\n");
+                    break;
+                }
+                com_send(" ", 1);
+                say("[mok] no menu (still changing, or unchanged): key sent again\n");
+                t_key = t;
+                at_key = cur;
+                moved = 0;
+                tries++;
+            }
+        }
+        prev = cur;
+        have_prev = 1;
     }
-    mok_frame(cur, L"mok-1-menu.bmp");
+    mok_keep(menu ? "menu" : "end", 0);
     if (!menu) {
-        say("[mok] MokManager's menu did not show (%d frames, last %d%% blue, key %s, %d retries): "
-            "stopped; mok-*.bmp in --out\n", frames, blue, pressed ? "sent" : "not sent", tries);
+        say("[mok] MokManager's menu was not seen (%d frames, %s, %d retries): stopped; "
+            "mok-*.bmp in --out\n", frames, phase == 2 ? "key sent" : phase ? "no countdown seen" : "no restart seen",
+            tries);
         SecureZeroMemory(mok_pw, sizeof mok_pw);
         return 0;
     }
-    say("[mok] MokManager's menu shows (%d%% blue): typing the answers\n", blue);
-    Sleep(1500);
+    say("[mok] MokManager's menu holds still after the key: typing the answers\n");
+    Sleep(1000);
     for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
-        wchar_t shot[40];
-        if (!mok_frame(prev, NULL))
+        char shot[24];
+        if (!mok_frame(&prev))
             break;
         if (!strcmp(keys[i], "pw")) {
-            char t[20];
-            int n = snprintf(t, sizeof t, "%s\r", mok_pw);
+            char tx[20];
+            int n = snprintf(tx, sizeof tx, "%s\r", mok_pw);
             for (int k = 0; k < n; k++) {
-                com_send(t + k, 1);
+                com_send(tx + k, 1);
                 Sleep(80);
             }
+            SecureZeroMemory(tx, sizeof tx);
         } else {
             com_send(keys[i], (DWORD)strlen(keys[i]));
         }
         int changed = 0;
-        for (int t = 0; t < 30 && !changed; t++) {
+        for (int k = 0; k < 30 && !changed; k++) {
             Sleep(200);
-            changed = mok_frame(cur, NULL) && mok_differs(prev, cur);
+            changed = mok_frame(&cur) && mok_changed(&prev, &cur) >= 2;
         }
         Sleep(800);
-        _snwprintf(shot, 39, L"mok-%u-after-step.bmp", i + 2);
-        shot[39] = 0;
-        mok_frame(cur, shot);
+        mok_frame(&cur);
+        snprintf(shot, sizeof shot, "step-%u", i + 1);
+        mok_keep(shot, 0);
         say("[mok] step %u (%s): keys sent, the screen %s\n", i + 1, what[i],
             changed ? "changed" : "did NOT change");
         if (!changed && i + 1 < sizeof keys / sizeof keys[0]) {
