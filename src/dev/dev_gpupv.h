@@ -135,6 +135,9 @@ typedef struct {
     /* page-aligned memory of vslop's for route B's copies, zeroed; freed */
     uint64_t (*bounce_alloc)(uint64_t size);
     void (*bounce_free)(uint64_t va, uint64_t size);
+    /* a host allocation's size as far as user mode can learn it (a lock's
+     * CPU mapping, page aligned); 0: not known */
+    uint64_t (*alloc_size)(uint32_t dev, uint32_t alloc);
     /* host allocations: D3DKMTCreateAllocation2 / D3DKMTDestroyAllocation2
      * (a list of allocations, or a resource and count 0: it and its
      * allocations) */
@@ -160,6 +163,7 @@ typedef struct {
      * caps there (0), the vGPU LUID there and in GETINTERNALADAPTERINFO
      * (VPCI_VGPU_LUID), zero bytes after GETINTERNALADAPTERINFO's 712 */
     uint32_t if_version, host_caps, giai_pad;
+    uint32_t host_pid;     /* vslop's own process id (ESCPID), 0: unknown */
     uint64_t vgpu_luid;
     uint16_t store[260];   /* the driver package's folder in the host's DriverStore\FileRepository (no result field
                             * carries it: kept for the driver store commands, logged) */
