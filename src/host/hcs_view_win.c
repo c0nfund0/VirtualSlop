@@ -43,6 +43,23 @@
  * ran there as its own program; the measuring and --diag parts stayed
  * behind.
  *
+ * One window, two views (research runs 13-22): the RDP control shows the
+ * VM from its firmware on (the "boot view"); a Windows guest with the
+ * guest tools' capture service also sends its desktop over a Hyper-V
+ * socket (hcs_fast_win.c, the "fast view": the GPU partition's picture, at
+ * the guest's refresh rate). The window switches one way: from the boot
+ * view to the fast view once the fast view has a first picture that is not
+ * black, and back only when the capture is down for 6 s (a guest restart,
+ * the capture service gone) or by hand (View). While it switches, the side
+ * being left stays, dimmed, under a band that says so. The menus and the
+ * host key are vslop's own (vmwin_win.h), greyed from the engine's
+ * capabilities (core/engine.h). A low-level keyboard hook takes the host
+ * key while the window is in front, so it works while the RDP control has
+ * the keyboard; in the fast view it also takes the keys Windows would act
+ * on (the Windows key, Alt+Tab) and sends them to the guest. The pointer
+ * over the window gives the shown view the keyboard focus, so a guest
+ * gets moves and keys without a click first.
+ *
  * Threads: everything here runs on the thread that called hcs_view_run()
  * (an STA: OleInitialize). The pipe connector's callbacks and the event
  * sink only post messages to the window, so the control is never touched,
@@ -57,6 +74,16 @@
 #include <string.h>
 #include <wchar.h>
 #include "core/base.h"
+#include "core/capture.h"
+#include "dev/dev_vga.h"   /* img_encode(): screenshots as PNG */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"   /* vslop.c uses every helper of these headers; this window some */
+#endif
+#include "vmwin_win.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 #ifdef _MSC_VER
 #pragma comment(lib, "ole32.lib")
@@ -122,6 +149,9 @@ typedef HRESULT(WINAPI *pAtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 #define EV_DESKTOPSIZE 12
 #define EV_LOGONERROR 22
 #define TIMER_POLL 1
+#define TIMER_MODE 2                    /* every 250 ms: which view shows, the pointer's focus */
+#define WM_APP_FAST (WM_APP + 4)        /* hcs_fast_win.c's state changed */
+#define HV_FALLBACK_MS  6000u           /* the fast view's capture down this long: the boot view again */
 #define HV_RETRY_MS     2000u           /* between connection attempts */
 #define HV_PIPE_MAX_MS  20000u          /* a pipe connect that takes longer is started over */
 #define HV_PICTURE_MS   10000u          /* no change in the window this long after Connect: again */
@@ -147,6 +177,30 @@ static struct {
     DWORD cp_cookie;
     uint64_t pic_hash;                  /* the watchdog's sample of the window */
     int pic_changed;                    /* a change seen since the last Connect */
+    /* the two views */
+    HWND fast;                          /* the fast view's child window, NULL = none (a Linux guest) */
+    volatile LONG mode;                 /* 0 the boot view (RDP) shows, 1 the fast view (read by the hook's thread) */
+    int manual;                         /* 0 automatic, 1 the fast view by hand, 2 the boot view by hand */
+    int ever_fast;                      /* the fast view has shown: switches from now on get a band */
+    ULONGLONG pend_ms;                  /* a switch waits for its picture since then, 0 = none */
+    ULONGLONG fast_req_ms;              /* the fast view asked for by hand then (the guest starts a new capture) */
+    const wchar_t *msg;                 /* the band's note after a switch, until msg_until */
+    ULONGLONG msg_until;
+    /* the band over the picture (owned popups: above both views) */
+    HWND ov_dim, ov_band;
+    wchar_t ov_text[160];
+    int ov_mode;                        /* 0 hidden, 1 low, no veil, 2 centred over the veil */
+    HFONT ov_font;
+    /* menus, title */
+    VmwOps ops;
+    wchar_t about[400];
+    char note[200];
+    ULONGLONG note_until;
+    /* the host key's hook (its own thread; vmw_llkey_thread's pattern) */
+    HANDLE ll_thread;
+    DWORD ll_tid;
+    uint8_t ll_taken[256 / 8];          /* keys taken while down, by virtual key (the hook's thread only) */
+    uint8_t ll_host[256 / 8];           /* ... those that are the host key (or one of its keys) */
 } hv;
 
 /* ---- IDispatch helpers (the control is a dual interface) ---- */
@@ -463,7 +517,7 @@ static void hv_on_pipe_connected(IUnknown *stream)
     else if (!hv.events) hv.connected = 1;   /* no events: assumed; the watchdog checks */
     hv.pic_hash = hv_picture_hash();
     hv.pic_changed = 0;
-    SetFocus(hv.ax);
+    if (!hv.mode && GetForegroundWindow() == hv.main) SetFocus(hv.ax);
 }
 
 static void hv_ext_prop_bool(const wchar_t *name, int val)
@@ -544,8 +598,8 @@ static int hv_create_control(void)
     hv_release_control();
     RECT r;
     GetClientRect(hv.main, &r);
-    hv.ax = CreateWindowExW(0, L"AtlAxWin", NULL, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, r.right, r.bottom,
-                            hv.main, NULL, hv.inst, NULL);
+    hv.ax = CreateWindowExW(0, L"AtlAxWin", NULL, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | (hv.mode ? 0 : WS_VISIBLE), 0, 0,
+                            r.right, r.bottom, hv.main, NULL, hv.inst, NULL);
     if (!hv.ax) { vlog(LOG_ERR, "the VM's window: AtlAxWin failed (error %lu)", (unsigned long)GetLastError()); return 0; }
     HRESULT hr = CoCreateInstance(&CLSID_MsRdpClient10NSFS, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&hv.ctl);
     if (SUCCEEDED(hr)) hr = IUnknown_QueryInterface(hv.ctl, &IID_IDispatch, (void **)&hv.ctl_disp);
@@ -566,6 +620,7 @@ static void hv_layout(void)
     RECT r;
     GetClientRect(hv.main, &r);
     if (hv.ax) MoveWindow(hv.ax, 0, 0, r.right, r.bottom, TRUE);
+    if (hv.fast) MoveWindow(hv.fast, 0, 0, r.right, r.bottom, TRUE);
 }
 
 static void hv_after_disconnect(void)
@@ -609,7 +664,7 @@ static void hv_timer(HWND h)
         log_debug("hcs", "hcs view: the session ended (the guest restarting?), connecting again");
         hv_after_disconnect();   /* a new control and connection in HV_RETRY_MS */
     } else if (hv.state == 2 && !hv.pic_changed) {
-        if (IsIconic(h) || GetForegroundWindow() != h) {   /* the screen does not show it: no judgement */
+        if (IsIconic(h) || GetForegroundWindow() != h || hv.mode) {   /* the screen does not show it: no judgement */
             hv.state_since = GetTickCount64();
             hv.pic_hash = hv_picture_hash();
         } else if (hv_picture_hash() != hv.pic_hash) hv.pic_changed = 1;
@@ -642,12 +697,518 @@ static void hv_rdp_event(int id, LPARAM lp)
     }
 }
 
+/* ---- keys to the guest through the RDP control (the boot view):
+ * IMsRdpClientNonScriptable::SendKeys, set-1 scan codes; 0x100 = E0 */
+static HRESULT hv_send_keys(const long *sc, const VARIANT_BOOL *up, int n)
+{
+    /* IMsRdpClientNonScriptable {2F079C4C-87B2-4AFD-97AB-20CDB43038AE}:
+     * IUnknown 0-2, ten password/salt/device entries, SendKeys 13 */
+    static const IID iid = { 0x2F079C4C, 0x87B2, 0x4AFD, { 0x97, 0xAB, 0x20, 0xCD, 0xB4, 0x30, 0x38, 0xAE } };
+    void *ns = NULL;
+    HRESULT hr = hv.ctl ? IUnknown_QueryInterface(hv.ctl, &iid, &ns) : E_POINTER;
+    if (SUCCEEDED(hr)) {
+        typedef HRESULT(STDMETHODCALLTYPE * fn_keys)(void *, long, VARIANT_BOOL *, long *);
+        hr = ((fn_keys)VT_FN(ns, 13))(ns, n, (VARIANT_BOOL *)up, (long *)sc);
+        IUnknown_Release((IUnknown *)ns);
+    }
+    return hr;
+}
+
+typedef struct { long sc[512]; VARIANT_BOOL up[512]; int n; } HvKeys;
+static void hv_kpush(HvKeys *k, int sc, int up)
+{
+    if (k->n >= 512) return;
+    k->sc[k->n] = sc;
+    k->up[k->n++] = up ? VARIANT_TRUE : VARIANT_FALSE;
+}
+
+/* US layout: ASCII to a set-1 scan code; bit 8 Shift; 0 = none */
+static int hv_us_sc(unsigned char c)
+{
+    static const char *row1 = "1234567890-=", *row1s = "!@#$%^&*()_+";
+    static const char *q = "qwertyuiop[]", *qs = "QWERTYUIOP{}";
+    static const char *a = "asdfghjkl;'`", *as = "ASDFGHJKL:\"~";
+    static const char *z = "\\zxcvbnm,./", *zs = "|ZXCVBNM<>?";
+    const char *p;
+    if (c == ' ') return 0x39;
+    if (c == '\n') return 0x1c;
+    if (c == '\t') return 0x0f;
+    if (!c) return 0;
+    if ((p = strchr(row1, c))) return 0x02 + (int)(p - row1);
+    if ((p = strchr(row1s, c))) return 0x100 | (0x02 + (int)(p - row1s));
+    if ((p = strchr(q, c))) return 0x10 + (int)(p - q);
+    if ((p = strchr(qs, c))) return 0x100 | (0x10 + (int)(p - qs));
+    if ((p = strchr(a, c))) return (p - a) == 11 ? 0x29 : 0x1e + (int)(p - a);
+    if ((p = strchr(as, c))) return 0x100 | ((p - as) == 11 ? 0x29 : 0x1e + (int)(p - as));
+    if ((p = strchr(z, c))) return (p - z) == 0 ? 0x2b : 0x2c + (int)(p - z) - 1;
+    if ((p = strchr(zs, c))) return 0x100 | ((p - zs) == 0 ? 0x2b : 0x2c + (int)(p - zs) - 1);
+    return 0;
+}
+
+/* the fast view is connected and shows: keys and actions go through it */
+static int hv_fast_live(void)
+{
+    HcsFastState st;
+    if (!hv.fast || !hv.mode) return 0;
+    hcs_fast_state(&st);
+    return st.conn_up;
+}
+
+/* one key event to the guest, through the view that shows */
+static void hv_guest_key(int sc, int ext, int down)
+{
+    if (hv_fast_live()) { hcs_fast_key(sc, ext, !down); return; }
+    long k = sc | (ext ? 0x100 : 0);
+    VARIANT_BOOL up = down ? VARIANT_FALSE : VARIANT_TRUE;
+    hv_send_keys(&k, &up, 1);
+}
+
+/* ---- the band over the picture (research run 16): a dark veil and a
+ * centred band with the text, owned layered popups above both views;
+ * click-through, never activated */
+static LRESULT CALLBACK hv_ov_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT r;
+        GetClientRect(h, &r);
+        if (h == hv.ov_band) {
+            HBRUSH b = CreateSolidBrush(RGB(36, 36, 40));
+            FillRect(dc, &r, b);
+            DeleteObject(b);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 255, 255));
+            HGDIOBJ old = SelectObject(dc, hv.ov_font);
+            DrawTextW(dc, hv.ov_text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, old);
+        } else {
+            FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void hv_ov_place(void)
+{
+    if (!hv.ov_band || !hv.ov_mode) return;
+    if (IsIconic(hv.main)) {
+        ShowWindow(hv.ov_band, SW_HIDE);
+        ShowWindow(hv.ov_dim, SW_HIDE);
+        return;
+    }
+    RECT c;
+    GetClientRect(hv.main, &c);
+    MapWindowPoints(hv.main, NULL, (POINT *)&c, 2);
+    HDC dc = GetDC(hv.ov_band);
+    HGDIOBJ old = SelectObject(dc, hv.ov_font);
+    SIZE sz = { 0, 0 };
+    GetTextExtentPoint32W(dc, hv.ov_text, (int)wcslen(hv.ov_text), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(hv.ov_band, dc);
+    int cwid = c.right - c.left, ch = c.bottom - c.top;
+    int bw = sz.cx + 2 * sz.cy, bh = sz.cy * 2;
+    if (bw > cwid) bw = cwid;
+    int x = c.left + (cwid - bw) / 2;
+    int y = hv.ov_mode == 2 ? c.top + (ch - bh) / 2 : c.bottom - bh - ch / 10;
+    UINT f = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if (hv.ov_mode == 2) SetWindowPos(hv.ov_dim, HWND_TOP, c.left, c.top, cwid, ch, f);
+    else ShowWindow(hv.ov_dim, SW_HIDE);
+    SetWindowPos(hv.ov_band, HWND_TOP, x, y, bw, bh, f);
+}
+
+static void hv_ov_set(const wchar_t *text, int mode)
+{
+    if (!hv.ov_band && text) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = hv_ov_proc;
+        wc.hInstance = hv.inst;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.lpszClassName = L"VirtualSlopHcsBand";
+        RegisterClassExW(&wc);
+        NONCLIENTMETRICSW nm;
+        memset(&nm, 0, sizeof nm);
+        nm.cbSize = sizeof nm;
+        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof nm, &nm, 0);
+        nm.lfMessageFont.lfHeight = nm.lfMessageFont.lfHeight * 3 / 2;
+        hv.ov_font = CreateFontIndirectW(&nm.lfMessageFont);
+        DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        hv.ov_dim = CreateWindowExW(ex, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, hv.main, NULL, hv.inst, NULL);
+        hv.ov_band = CreateWindowExW(ex, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, hv.main, NULL, hv.inst, NULL);
+        if (hv.ov_dim) SetLayeredWindowAttributes(hv.ov_dim, 0, 110, LWA_ALPHA);
+        if (hv.ov_band) SetLayeredWindowAttributes(hv.ov_band, 0, 235, LWA_ALPHA);
+    }
+    if (!hv.ov_band || !hv.ov_dim) return;
+    if (!text) mode = 0;
+    if (mode == hv.ov_mode && (!text || !wcscmp(text, hv.ov_text))) return;
+    hv.ov_mode = mode;
+    if (!mode) {
+        ShowWindow(hv.ov_band, SW_HIDE);
+        ShowWindow(hv.ov_dim, SW_HIDE);
+        return;
+    }
+    wcsncpy(hv.ov_text, text, 159);
+    hv.ov_text[159] = 0;
+    hv_ov_place();
+    InvalidateRect(hv.ov_band, NULL, TRUE);
+}
+
+/* ---- the title */
+static void hv_title(void)
+{
+    wchar_t t[700], mode[64], extra[300] = L"";
+    HcsFastState st;
+    memset(&st, 0, sizeof st);
+    if (hv.fast) hcs_fast_state(&st);
+    if (!hv.mode) wcscpy(mode, L"boot view (RDP)");
+    else if (st.hz) _snwprintf(mode, 63, L"fast view %ld Hz", (long)st.hz);
+    else wcscpy(mode, L"fast view");
+    mode[63] = 0;
+    if (hv.note[0] && GetTickCount64() < hv.note_until) _snwprintf(extra, 299, L" \x2014 %hs", hv.note);
+    else if (hv.v->paused && hv.v->paused(hv.v->ctx)) _snwprintf(extra, 299, L" \x2014 Paused (%hs+P resumes)", UI_HOSTKEY_NAME);
+    else if (st.mouse_captured) _snwprintf(extra, 299, L" \x2014 mouse captured, %hs releases", UI_HOSTKEY_NAME);
+    else if (vmwin_hint()) _snwprintf(extra, 299, L" \x2014 %hs: menu", UI_HOSTKEY_NAME);
+    extra[299] = 0;
+    _snwprintf(t, 699, L"%ls \x2014 %ls%ls%ls", hv.v->title, mode, hv.manual ? L" (chosen)" : L"", extra);
+    t[699] = 0;
+    wchar_t old[700];
+    if (!GetWindowTextW(hv.main, old, 700) || wcscmp(old, t)) SetWindowTextW(hv.main, t);
+}
+
+static void hv_note(HWND h, const char *utf8)
+{
+    (void)h;
+    size_t j = 0;   /* our own text, but kept printable */
+    for (const char *c = utf8; c && *c && j + 1 < sizeof hv.note; c++) hv.note[j++] = (*c >= 0x20 && *c < 0x7f) ? *c : '?';
+    hv.note[j] = 0;
+    hv.note_until = GetTickCount64() + 5000;
+    hv_title();
+}
+
+/* ---- the switch between the views */
+static void hv_set_mode(int m)
+{
+    if (m == hv.mode || !hv.fast) return;
+    InterlockedExchange(&hv.mode, m);
+    if (m) {
+        ShowWindow(hv.fast, SW_SHOW);
+        if (hv.ax) ShowWindow(hv.ax, SW_HIDE);
+    } else {
+        if (hv.ax) ShowWindow(hv.ax, SW_SHOW);
+        ShowWindow(hv.fast, SW_HIDE);
+    }
+    hcs_fast_show(m);
+    if (GetForegroundWindow() == hv.main) SetFocus(m ? hv.fast : hv.ax);
+    hv_layout();
+    log_debug("hcs", "hcs view: the window shows the %s", m ? "fast view" : "boot view (RDP)");
+    hv_title();
+}
+
+/* Every 250 ms and on the fast view's news. One way: the boot view from
+ * the start until the guest's capture is up and its first non-black
+ * picture is here, then the fast view; a gap (lock, UAC, logoff, a new
+ * capture process) stays in the fast view; only a capture or stream down
+ * for 6 s (the guest service gives up after 5 s and hands the screen
+ * back to Hyper-V Video) goes back. A calm switch: the side being left
+ * stays, dimmed, under a band until the other side has its picture: the
+ * fast view after its first non-black picture (10 s at most), the boot
+ * view after the guest has handed back the screen and RDP has redrawn
+ * (2.5 s by hand, 1 s after the fallback). */
+static void hv_mode_tick(void)
+{
+    if (!hv.fast) return;
+    HcsFastState st;
+    hcs_fast_state(&st);
+    int live = st.conn_up && st.cap_up && st.frames_seen;
+    int m = hv.manual == 1 ? 1 : hv.manual == 2 ? 0 : live;
+    ULONGLONG now = GetTickCount64();
+    if (!hv.manual && !live && hv.mode && now - st.down_since_ms < HV_FALLBACK_MS) m = 1;
+    if (m != hv.mode && (hv.ever_fast || m)) {
+        if (!hv.pend_ms) hv.pend_ms = now;
+        ULONGLONG wait = m ? (live ? 0 : 10000) : hv.manual == 2 ? 2500 : 1000;
+        if (m && live && hv.fast_req_ms && now - hv.fast_req_ms < 3000) {
+            /* by hand: the guest's new capture after the request, frames flowing */
+            int fresh = st.hello_ms > hv.fast_req_ms &&
+                        ((st.frames_since_hello >= 2 && now - st.hello_ms >= 300) || (st.frames_since_hello >= 1 && now - st.hello_ms >= 1200));
+            if (!fresh) wait = 3000;
+        }
+        if (now - hv.pend_ms < wait) {
+            hv_ov_set(m ? L"Switching to the fast view\x2026"
+                        : hv.manual == 2 ? L"Switching to the boot view (RDP)\x2026"
+                                         : L"The fast view stopped: showing the boot view (RDP)",
+                      2);
+            return;
+        }
+        if (m) hv.fast_req_ms = 0;
+        if (m && !live) { hv.msg = L"The fast view has no picture yet"; hv.msg_until = now + 5000; }
+        else if (!m && hv.manual != 2) { hv.msg = L"The fast view stopped: showing the boot view (RDP)"; hv.msg_until = now + 5000; }
+        else hv.msg_until = 0;
+        hv.pend_ms = 0;
+        hv_set_mode(m);
+    }
+    hv.pend_ms = 0;
+    if (hv.mode) hv.ever_fast = 1;
+    if (now < hv.msg_until) hv_ov_set(hv.msg, 1);
+    else if (!hv.mode && !hv.manual && !hv.ever_fast)
+        hv_ov_set(st.conn_up ? L"Starting the fast view\x2026" : L"Booting \x2014 the fast view starts with the guest tools", 1);
+    else hv_ov_set(NULL, 0);
+}
+
+/* The pointer over the window while it is in front: the shown view gets
+ * the keyboard focus, so moves and keys reach the guest without a click
+ * (the boot view's RDP control takes the mouse only with the focus) */
+static void hv_focus_tick(void)
+{
+    POINT pt;
+    RECT r;
+    HWND target = hv.mode ? hv.fast : hv.ax, f = GetFocus();
+    if (!target || vmw.in_loop || GetForegroundWindow() != hv.main || (GetKeyState(VK_LBUTTON) & 0x8000)) return;
+    if (!GetCursorPos(&pt) || !GetClientRect(hv.main, &r)) return;
+    MapWindowPoints(hv.main, NULL, (POINT *)&r, 2);
+    if (PtInRect(&r, pt) && f != target && !IsChild(target, f)) SetFocus(target);
+}
+
+/* ---- the host key's hook: while the window is in front the host key's
+ * events (and while it is held, every key's) go to the window as key
+ * messages for vmwin_win.h, before the RDP control or Windows see them;
+ * in the fast view the keys Windows would act on go to the guest. Win+L
+ * stays the host's (Windows lets no program take it): the guest's lock is
+ * the host key + L. Injected events are left alone. */
+static int hv_ll_event(const KBDLLHOOKSTRUCT *k, int fg)
+{
+    if (k->flags & LLKHF_INJECTED) return 0;
+    int up = (k->flags & LLKHF_UP) != 0, ext = (k->flags & LLKHF_EXTENDED) != 0, sc = (int)(k->scanCode & 0xff);
+    unsigned vk = k->vkCode & 0xff;
+    uint8_t bit = (uint8_t)(1u << (vk & 7));
+    int taken = (hv.ll_taken[vk >> 3] & bit) != 0, host = ui_hostkey_is_sc(sc, ext) != 0;
+    int held = 0;   /* a host key (member) is down and was taken */
+    for (unsigned i = 0; i < sizeof hv.ll_host; i++) held |= hv.ll_host[i] & ~(i == vk >> 3 ? bit : 0);
+    if (!taken && !fg) return 0;
+    if (host || taken || (held && !up)) {
+        LPARAM lp = 1 | (LPARAM)sc << 16 | (LPARAM)ext << 24;
+        if (up) lp |= (LPARAM)3 << 30;
+        else if (taken) lp |= (LPARAM)1 << 30;
+        if (up) hv.ll_taken[vk >> 3] &= (uint8_t)~bit;
+        else hv.ll_taken[vk >> 3] |= bit;
+        if (up || !host) hv.ll_host[vk >> 3] &= (uint8_t)~bit;
+        else hv.ll_host[vk >> 3] |= bit;
+        UINT m = up ? WM_KEYUP : WM_KEYDOWN;
+        if (k->flags & LLKHF_ALTDOWN) { m = up ? WM_SYSKEYUP : WM_SYSKEYDOWN; lp |= (LPARAM)1 << 29; }
+        PostMessageW(hv.main, m, (WPARAM)vk, lp);
+        return 1;
+    }
+    if (hv.mode) {
+        HcsFastState st;
+        hcs_fast_state(&st);
+        if (!st.conn_up) return 0;
+        int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, alt = (k->flags & LLKHF_ALTDOWN) != 0;
+        int win = (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
+        int sys = vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || (alt && (vk == VK_TAB || vk == VK_ESCAPE)) ||
+                  (ctrl && vk == VK_ESCAPE) || (win && vk != 'L');
+        if (sys) { hcs_fast_key(sc, ext, up); return 1; }
+    }
+    return 0;
+}
+static LRESULT CALLBACK hv_llkey(int code, WPARAM w, LPARAM l)
+{
+    if (code == HC_ACTION && hv.main && hv_ll_event((const KBDLLHOOKSTRUCT *)l, GetForegroundWindow() == hv.main)) return 1;
+    return CallNextHookEx(NULL, code, w, l);
+}
+/* on a thread of its own: Windows drops a low-level hook whose thread is
+ * slow to answer, and the window's thread may be busy */
+static DWORD WINAPI hv_llkey_thread(LPVOID arg)
+{
+    (void)arg;
+    MSG m;
+    PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);
+    HHOOK hk = SetWindowsHookExW(WH_KEYBOARD_LL, hv_llkey, GetModuleHandleW(NULL), 0);
+    if (!hk) {
+        log_debug("hcs", "hcs view: no keyboard hook (error %lu): the host key works in the fast view only",
+                  (unsigned long)GetLastError());
+        return 1;
+    }
+    while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    UnhookWindowsHookEx(hk);
+    return 0;
+}
+
+/* the fast view's key messages: the host key's first (when the hook is not there) */
+static int hv_fast_key_filter(UINT m, WPARAM w, LPARAM l)
+{
+    return vmwin_key(hv.main, m, w, l);
+}
+
+/* ---- the commands */
+static void hv_screenshot(HWND h)
+{
+    int w = 0, ht = 0;
+    uint32_t *px = hv.mode ? hcs_fast_picture(&w, &ht) : NULL;
+    if (!px && hv.ax) {   /* the boot view: what the RDP control draws */
+        RECT r;
+        if (GetClientRect(hv.ax, &r) && r.right > 0 && r.bottom > 0) {
+            BITMAPINFO bi;
+            memset(&bi, 0, sizeof bi);
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+            bi.bmiHeader.biWidth = r.right;
+            bi.bmiHeader.biHeight = -r.bottom;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            void *bits = NULL;
+            HDC mem = CreateCompatibleDC(NULL);
+            HBITMAP bmp = mem ? CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+            if (bmp && bits) {
+                HGDIOBJ old = SelectObject(mem, bmp);
+                if (PrintWindow(hv.ax, mem, 1 | 2) && (px = (uint32_t *)malloc((size_t)r.right * r.bottom * 4)) != NULL) {   /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */
+                    GdiFlush();
+                    memcpy(px, bits, (size_t)r.right * r.bottom * 4);
+                    w = r.right;
+                    ht = r.bottom;
+                }
+                SelectObject(mem, old);
+            }
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+        }
+    }
+    char path[1100], msg[1200];
+    HostTime t;
+    SYSTEMTIME s;
+    GetLocalTime(&s);
+    t.year = s.wYear; t.month = s.wMonth; t.day = s.wDay; t.hour = s.wHour; t.min = s.wMinute; t.sec = s.wSecond; t.dow = s.wDayOfWeek;
+    const char *d = capture_dir();
+    if (!px) snprintf(msg, sizeof msg, "screenshot: no picture yet");
+    else if (!host_path_exists(d) && !CreateDirectoryA(d, NULL)) snprintf(msg, sizeof msg, "screenshot: cannot make the folder %s", d);
+    else if (!capture_new_path(&t, ".png", path, sizeof path)) snprintf(msg, sizeof msg, "screenshot: no free file name in %s", d);
+    else {
+        size_t len = 0;
+        uint8_t *img = img_encode(px, w, ht, 0, &len);
+        if (img && host_save_file(path, img, len)) snprintf(msg, sizeof msg, "screenshot: %s (%dx%d)", path, w, ht);
+        else snprintf(msg, sizeof msg, "screenshot: cannot write %s", path);
+        free(img);
+    }
+    free(px);
+    vlog(LOG_NOTE, "%s", msg);
+    hv_note(h, msg);
+}
+
+/* the clipboard's text typed in the guest: as text through the fast view,
+ * as US-layout key presses through the boot view (ASCII only) */
+static void hv_paste(HWND h)
+{
+    if (!OpenClipboard(h)) return;
+    HANDLE cd = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *t = cd ? (const wchar_t *)GlobalLock(cd) : NULL;
+    if (t) {
+        size_t n = wcsnlen(t, 8192);
+        if (hv_fast_live()) hcs_fast_text(t, n);
+        else {
+            static HvKeys k;
+            k.n = 0;
+            for (size_t i = 0; i < n && k.n + 4 <= 512; i++) {
+                int sc = t[i] < 0x80 ? hv_us_sc((unsigned char)t[i]) : 0;
+                if (!sc) continue;
+                if (sc & 0x100) hv_kpush(&k, 0x2a, 0);
+                hv_kpush(&k, sc & 0xff, 0);
+                hv_kpush(&k, sc & 0xff, 1);
+                if (sc & 0x100) hv_kpush(&k, 0x2a, 1);
+            }
+            if (k.n) hv_send_keys(k.sc, k.up, k.n);
+        }
+        GlobalUnlock(cd);
+    }
+    CloseClipboard();
+}
+
+static void hv_fit(HWND h)
+{
+    int w = 0, ht = 0;
+    uint32_t *px = hv.mode ? hcs_fast_picture(&w, &ht) : NULL;
+    free(px);
+    if (!w) { w = hv.v->width; ht = hv.v->height; }
+    if (IsZoomed(h)) ShowWindow(h, SW_RESTORE);
+    RECT wr = { 0, 0, w, ht };
+    AdjustWindowRectEx(&wr, (DWORD)GetWindowLongPtrW(h, GWL_STYLE), GetMenu(h) != NULL, 0);
+    SetWindowPos(h, NULL, 0, 0, wr.right - wr.left, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void hv_cmd(HWND h, int cmd)
+{
+    char msg[200] = "";
+    static const long cad[6] = { 0x1d, 0x38, 0x153, 0x153, 0x38, 0x1d };
+    static const VARIANT_BOOL cad_up[6] = { VARIANT_FALSE, VARIANT_FALSE, VARIANT_FALSE, VARIANT_TRUE, VARIANT_TRUE, VARIANT_TRUE };
+    static const long win[2] = { 0x15b, 0x15b };
+    static const VARIANT_BOOL win_up[2] = { VARIANT_FALSE, VARIANT_TRUE };
+    switch (cmd) {
+    case VMC_PAUSE:
+    case VMC_POWER_BUTTON:
+    case VMC_POWEROFF:
+        if (hv.v->machine && !hv.v->machine(hv.v->ctx, cmd, msg, sizeof msg) && msg[0]) hv_note(h, msg);
+        hv_title();
+        break;
+    case VMC_CAD:
+        if (hv_fast_live()) hcs_fast_action(1);   /* the guest service: SendSAS */
+        else hv_send_keys(cad, cad_up, 6);
+        break;
+    case VMC_SEND_WIN:
+        if (hv_fast_live()) hcs_fast_action(3);
+        else hv_send_keys(win, win_up, 2);
+        break;
+    case VMC_LOCK:
+        if (!hcs_fast_action(2)) hv_note(h, "Lock: the guest tools' capture service is not connected");
+        break;
+    case VMC_PASTE: hv_paste(h); break;
+    case VMC_RELEASE_MOUSE: hcs_fast_release_mouse(); hv_title(); break;
+    case VMC_SCREENSHOT: hv_screenshot(h); break;
+    case VMC_FIT: hv_fit(h); break;
+    case VMC_VIEW_FAST:
+    case VMC_VIEW_RDP:
+        if (!hv.fast) break;
+        hv.manual = cmd == VMC_VIEW_FAST ? (hv.manual == 1 ? 0 : 1) : (hv.manual == 2 ? 0 : 2);   /* again: automatic */
+        if (hv.manual == 1 || (!hv.manual && !hv.mode)) hv.fast_req_ms = GetTickCount64();
+        hcs_fast_view(hv.manual == 2);   /* the boot view by hand: the guest hands the screen back to Hyper-V Video */
+        hv_mode_tick();
+        hv_title();
+        break;
+    default: break;
+    }
+}
+
+static void hv_state(VmwState *s)
+{
+    memset(s, 0, sizeof *s);
+    s->paused = hv.v->paused ? hv.v->paused(hv.v->ctx) : 0;
+    HcsFastState st;
+    memset(&st, 0, sizeof st);
+    if (hv.fast) hcs_fast_state(&st);
+    s->mouse_cap = st.mouse_captured;
+    hv.ops.view_fast = hv.mode;
+}
+
 static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
+    LRESULT res;
+    if (vmw.ops && vmwin_msg(h, msg, wp, lp, &res)) return res;
     switch (msg) {
-    case WM_SIZE: hv_layout(); return 0;
-    case WM_SETFOCUS: if (hv.ax) SetFocus(hv.ax); return 0;
-    case WM_ERASEBKGND: return 1;   /* the control covers the whole client area */
+    case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
+        /* the hook's keys that are not the host key's after all (a
+         * combination's member alone), or the window's own focus */
+        hv_guest_key((int)((lp >> 16) & 0xff), (int)((lp >> 24) & 1), msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+        return 0;
+    case WM_SYSCHAR: return 0;
+    case WM_SIZE: hv_layout(); hv_ov_place(); return 0;
+    case WM_MOVE: hv_ov_place(); return 0;
+    case WM_SETFOCUS: {
+        HWND t = hv.mode ? hv.fast : hv.ax;
+        if (t) SetFocus(t);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;   /* the views cover the whole client area */
     case WM_APP_CONNECTED: hv_on_pipe_connected((IUnknown *)lp); return 0;
     case WM_APP_CONN_ERROR:
         log_debug("hcs", "hcs view: pipe connector 0x%08lX (the VM still starting?), again", (unsigned long)wp);
@@ -655,11 +1216,22 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         hv_set_state(0);
         return 0;
     case WM_APP_RDP_EVENT: hv_rdp_event((int)wp, lp); return 0;
-    case WM_TIMER: hv_timer(h); return 0;
+    case WM_APP_FAST:
+        if (wp == HCS_FAST_EV_CONNECTED) hcs_fast_view(hv.manual == 2);   /* the guest's service learns the hand choice */
+        hv_mode_tick();
+        hv_title();
+        return 0;
+    case WM_TIMER:
+        if (wp == TIMER_POLL) { hv_timer(h); hv_title(); }
+        else if (wp == TIMER_MODE) { hv_mode_tick(); hv_focus_tick(); }
+        return 0;
     case WM_CLOSE:
         if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0 || hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
         return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        hv_ov_set(NULL, 0);
+        PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -671,6 +1243,7 @@ int hcs_view_run(const HcsView *v)
     memset(&hv, 0, sizeof hv);
     hv.v = v;
     hv.inst = GetModuleHandleW(NULL);
+    if (v->host_key && ui_hostkey_set(v->host_key) < 0) vlog(LOG_WARN, "the VM's window: -host-key %s is not known here", v->host_key);
     char ev[8];
     DWORD en = GetEnvironmentVariableA("VSLOP_HCS_EVENTS", ev, sizeof ev);
     hv.events = en > 0 && en < sizeof ev && ev[0] == '1';
@@ -709,21 +1282,37 @@ int hcs_view_run(const HcsView *v)
     /* first size: the VM's mode, at most 90% of the work area */
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int cw = v->width, ch = v->height;
+    int cwid = v->width, ch = v->height;
     int maxw = (work.right - work.left) * 9 / 10, maxh = (work.bottom - work.top) * 9 / 10;
-    if (cw > maxw && maxw > 0) { ch = ch * maxw / cw; cw = maxw; }
-    if (ch > maxh && maxh > 0) { cw = cw * maxh / ch; ch = maxh; }
-    RECT wr = { 0, 0, cw, ch };
-    AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    if (cwid > maxw && maxw > 0) { ch = ch * maxw / cwid; cwid = maxw; }
+    if (ch > maxh && maxh > 0) { cwid = cwid * maxh / ch; ch = maxh; }
+    RECT wr = { 0, 0, cwid, ch };
+    AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, v->menu == UI_MENU_ALWAYS, 0);
     hv.main = CreateWindowExW(0, wc.lpszClassName, v->title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
                               CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top, NULL, NULL, hv.inst, NULL);
     if (!hv.main) { vlog(LOG_ERR, "the VM's window: CreateWindowEx failed (error %lu)", (unsigned long)GetLastError()); goto out; }
+    /* vslop's menus and host key; this window's commands */
+    _snwprintf(hv.about, 399, L"vslop %hs\nEngine: Hyper-V (HCS), Windows' Host Compute Service", VSLOP_VERSION_NUM);
+    hv.about[399] = 0;
+    hv.ops.cmd = hv_cmd;
+    hv.ops.state = hv_state;
+    hv.ops.about = hv.about;
+    hv.ops.note = hv_note;
+    hv.ops.guest_key = hv_guest_key;
+    hv.ops.caps = v->caps;
+    vmw.no_keystate = 1;   /* the hook takes the host key before Windows' key state sees it */
+    vmwin_init(hv.main, &hv.ops, v->menu);
+    vmw_llkey_set(hv.main, 0);   /* -host-key win: this window's own hook below takes it */
+    hv.ll_thread = CreateThread(NULL, 0, hv_llkey_thread, NULL, 0, &hv.ll_tid);
+    if (v->vm) hv.fast = hcs_fast_create(hv.main, v->vm, WM_APP_FAST, hv_fast_key_filter);
     if (!hv_create_control()) { DestroyWindow(hv.main); goto out; }
     ShowWindow(hv.main, SW_SHOWNORMAL);
     UpdateWindow(hv.main);
     hv_layout();
+    hv_title();
     hv_start_pipe();
     SetTimer(hv.main, TIMER_POLL, 500, NULL);
+    SetTimer(hv.main, TIMER_MODE, 250, NULL);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -731,6 +1320,12 @@ int hcs_view_run(const HcsView *v)
     }
     rc = 0;
 out:
+    if (hv.ll_thread) {
+        PostThreadMessageW(hv.ll_tid, WM_QUIT, 0, 0);
+        WaitForSingleObject(hv.ll_thread, 2000);
+        CloseHandle(hv.ll_thread);
+    }
+    hcs_fast_destroy();
     hv_drop_connector();
     hv_unadvise();
     if (hv.ctl) {
@@ -742,6 +1337,7 @@ out:
         ((fn_v)VT_FN(hv.ctx, SLOT_CTX_TERM))(hv.ctx);
         IUnknown_Release(hv.ctx);
     }
+    if (hv.ov_font) DeleteObject(hv.ov_font);
     memset(&hv, 0, sizeof hv);
     OleUninitialize();
     return rc;

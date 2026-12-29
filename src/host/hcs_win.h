@@ -9,7 +9,11 @@
  *
  *   hcs_win.c       hcs_run(): checks, the disk's VHD, the compute system's
  *                   life, the control port, the window or the console
- *   hcs_view_win.c  hcs_view_run(): the window and its RDP control
+ *   hcs_view_win.c  hcs_view_run(): the window, its RDP control, vslop's
+ *                   menus and host key (vmwin_win.h), the switch between
+ *                   the boot view and the fast view
+ *   hcs_fast_win.c  the fast view: the guest tools' capture over a Hyper-V
+ *                   socket, presented with D3D11
  *   hcs_cert_win.c  the basic session's TLS certificate (-hcs-cert)
  *
  * Moved from research/gpup-hcs (51d33ef, f6333d2): tools/gpup-hcs/
@@ -18,8 +22,10 @@
  */
 #ifndef VSLOP_HOST_HCS_WIN_H
 #define VSLOP_HOST_HCS_WIN_H
+#include <stddef.h>
 #include <stdint.h>
 #include <windows.h>
+#include "core/engine.h"
 
 typedef struct {
     const char *cfg;                /* -config's file, or NULL */
@@ -29,6 +35,10 @@ typedef struct {
     int cpus;
     int gpu;                        /* GPU_NONE or GPU_PARTITION (core/hcs_doc.h) */
     int headless;                   /* -display none: no window; Ctrl-C asks the guest to shut down */
+    int guest_os;                   /* GUEST_OS_WINDOWS or GUEST_OS_LINUX (core/engine.h) */
+    int secure_boot;                /* 1: the guest OS's Secure Boot template */
+    const char *host_key;           /* -host-key's name, NULL = Right Ctrl */
+    int menu;                       /* -menu: UI_MENU_AUTO or UI_MENU_ALWAYS */
 } HcsRun;
 /* The whole run; returns vslop's exit code (0: the VM went off). Problems
  * before the VM starts end in die() with what to do. */
@@ -54,10 +64,42 @@ typedef struct {
      * with `ended`) */
     int (*on_close)(void *ctx, HWND owner);
     void *ctx;
+    const GUID *vm;                 /* the VM's id: the fast view listens for it; NULL = no fast view */
+    const EngineCaps *caps;         /* what the menus offer (core/engine.h) */
+    const char *host_key;           /* -host-key's name, NULL = the default */
+    int menu;                       /* UI_MENU_AUTO or UI_MENU_ALWAYS */
+    /* the Machine menu: VMC_PAUSE (pause or resume), VMC_POWER_BUTTON,
+     * VMC_POWEROFF (ui_vmwin.h); 1 = done, else msg says why not */
+    int (*machine)(void *ctx, int cmd, char *msg, size_t n);
+    int (*paused)(void *ctx);
 } HcsView;
 /* Runs the window's message loop on this thread until it closes. 0 =
  * closed; else the window or the RDP control could not be made (the
  * reason was printed). */
 int hcs_view_run(const HcsView *v);
+
+/* ---- hcs_fast_win.c: the fast view, a child window of the VM's window.
+ * Posts msg to parent with wParam HCS_FAST_EV_* when its state changes.
+ * key_filter sees the child's key messages first (1 = eaten: the host
+ * key's). The window's thread only, except where said. */
+enum { HCS_FAST_EV_CONNECTED = 1, HCS_FAST_EV_HELLO, HCS_FAST_EV_STATE, HCS_FAST_EV_MOUSE };
+typedef struct {
+    int conn_up;                    /* the guest's capture service is connected */
+    int cap_up;                     /* ... and captures */
+    int frames_seen;                /* ... and a first picture that is not black came */
+    LONG frames_since_hello, hz;
+    ULONGLONG hello_ms, down_since_ms;   /* GetTickCount64(): the last HELLO; when the capture went down */
+    int mouse_captured;             /* relative mouse: the pointer is held in the window */
+} HcsFastState;
+HWND hcs_fast_create(HWND parent, const GUID *vm, UINT msg, int (*key_filter)(UINT, WPARAM, LPARAM));
+void hcs_fast_destroy(void);
+void hcs_fast_state(HcsFastState *s);           /* any thread */
+void hcs_fast_show(int on);                     /* presenting (the fast view shows) or not */
+int hcs_fast_view(int rdp);                     /* tell the guest: the boot view chosen by hand (1) or not */
+int hcs_fast_action(unsigned what);             /* FV_ACTION: 1 Ctrl+Alt+Del, 2 lock, 3 the Windows key */
+int hcs_fast_key(int sc, int ext, int up);      /* any thread */
+int hcs_fast_text(const wchar_t *t, size_t n);  /* to type in the guest */
+void hcs_fast_release_mouse(void);
+uint32_t *hcs_fast_picture(int *w, int *h);     /* a copy of the guest's screen (free()), NULL = none yet */
 
 #endif /* VSLOP_HOST_HCS_WIN_H */
