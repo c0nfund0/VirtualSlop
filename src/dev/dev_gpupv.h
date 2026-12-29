@@ -134,6 +134,14 @@ typedef struct {
     int32_t (*make_resident)(uint32_t pq, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *fence, uint64_t *trim);
     int32_t (*evict)(uint32_t device, const uint32_t *allocs, uint32_t count, uint32_t flags, uint64_t *trim);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
+    /* route B (dev_gpupv_present.c): host memory vslop owns - a zeroed,
+     * page-aligned buffer of size bytes (NULL: none), its release (after
+     * the host allocation over it is gone); a standard EXISTINGHEAP
+     * allocation of size bytes over mem on host device dev (no driver
+     * data: D3DKMT_CREATESTANDARDALLOCATION), its handle into *alloc */
+    void *(*buf_alloc)(uint64_t size);
+    void (*buf_free)(void *mem, uint64_t size);
+    int32_t (*alloc_std)(uint32_t dev, void *mem, uint64_t size, uint32_t *alloc);
     uint16_t desc[80];
     uint16_t inst[260];
     /* the DXGK consistency set (0: the default): the interface version in
@@ -163,4 +171,50 @@ void gpupv_host_init(const GpupHost *base, int fake);
 int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n);
 size_t gpupv_ctl_get(char *out, size_t n);
 int gpupv_ctl_replug(char *msg, size_t n);
+
+/* ---- Route B, the display path (dev_gpupv_present.c; docs/GPUP_PLAN.md
+ * "Route B as built"). Guest allocations whose bytes live in host memory
+ * vslop owns: CDD's standard surfaces (DDIGETSTANDARDALLOCATIONDRIVERDATA,
+ * CDD=on) and existing-heap system memory; the guest's pages
+ * (SETEXISTINGSYSMEMPAGES) copied to and from that buffer. Each keeps
+ * which side is newer. Handles are the guest's allocation handles (ours);
+ * unknown handles and allocations without guest pages are ignored. The
+ * calls run under the device lock, on the VMBus thread. */
+enum { GPVP_CLEAN = 0, GPVP_GUEST_NEWER = 1, GPVP_HOST_NEWER = 2 };
+int gpupv_sysmem_is(uint32_t alloc);                     /* 1: a route-B allocation */
+void gpupv_sysmem_mark(uint32_t alloc, int newer);       /* GPVP_*: the guest's CPU wrote (UNLOCK2), the GPU wrote (submit) */
+/* the copies, at most budget bytes each call (the rest from the poll);
+ * only when that side is newer; the bytes copied */
+uint64_t gpupv_sysmem_to_host(uint32_t alloc, uint64_t budget);
+uint64_t gpupv_sysmem_to_guest(uint32_t alloc, uint64_t budget);
+/* every route-B allocation of a device (our device handle, 0: all):
+ * before the GPU reads them (MAKERESIDENT, submit) guest-newer ones go to
+ * the host; after GPU work is queued they are marked host-newer; when the
+ * work's fence passes, host-newer ones go to the guest */
+void gpupv_sysmem_before_gpu(uint32_t device);
+void gpupv_sysmem_after_gpu(uint32_t device);
+void gpupv_sysmem_gpu_done(uint32_t device);
+/* the host buffer behind an allocation (LOCK2 maps it), NULL if none */
+uint8_t *gpupv_sysmem_host(uint32_t alloc, uint64_t *size);
+
+/* internal: between dev_gpupv.c and dev_gpupv_present.c only */
+enum { GPV_GO_DEVICE = 2, GPV_GO_RESOURCE = 5, GPV_GO_ALLOCATION = 6 };
+#define GPV_OF_BORROWED 0x8000u   /* an allocation/resource whose host object another owns (OPENRESOURCE) */
+#define GPV_OF_SHARED   0x4000u   /* a resource made shared (inside this VM only) */
+typedef struct { uint8_t type; uint16_t flags; uint32_t proc, device, host, parent; } GpvObjInfo;
+int gpv_obj_get(uint32_t h, int type, GpvObjInfo *o);     /* the slot of live object h of type, -1: none */
+int gpv_obj_slot_live(unsigned slot, uint32_t handle);    /* 1 while slot still holds handle */
+int gpv_obj_add(int type, uint32_t proc, uint32_t device, uint32_t host, uint32_t parent, uint16_t flags);   /* slot, -1: limits */
+uint32_t gpv_obj_handle_of(unsigned slot);
+void gpv_obj_drop(unsigned slot);
+unsigned gpv_obj_count(void);
+unsigned gpv_obj_children(uint32_t parent, int type, unsigned *slots, unsigned max);   /* how many; the first max slots */
+const GpupHost *gpv_host_get(void);
+const char *gpv_env(const char *name);
+int gpv_switch_off(const char *name);                    /* VSLOP_GPUP_<name>=off */
+/* dev_gpupv.c calls: a vGPU command dev_gpupv_present.c answers (1: r and
+ * *n filled, what the log text), objects gone (after the host's), the poll */
+int gpvp_reply(uint32_t proc, uint32_t cmd, const uint8_t *a, uint32_t after, uint8_t *r, uint32_t *n, char *what, size_t whatn);
+void gpvp_sweep(void);
+void gpvp_poll(void);
 #endif /* VSLOP_DEV_DEV_GPUPV_H */

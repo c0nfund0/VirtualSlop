@@ -373,11 +373,14 @@ static void obj_free(unsigned slot)
     }
     if (o->type == GO_RESOURCE) {   /* its allocations: the host's go with the resource */
         uint32_t h = obj_handle(slot);
-        for (unsigned i = 0; i < GPV_OBJ_MAX; i++)
-            if (gpv_obj[i].type == GO_ALLOCATION && gpv_obj[i].parent == h) { memset(&gpv_obj[i], 0, sizeof gpv_obj[i]); gpv_nobj--; }
-        if (o->host && gpv_host.alloc_destroy) gpv_host.alloc_destroy(obj_host_device(o->device), o->host, NULL, 0);
+        for (unsigned i = 0; i < GPV_OBJ_MAX; i++)   /* an emulated resource's (no host resource): each its own host allocation */
+            if (gpv_obj[i].type == GO_ALLOCATION && gpv_obj[i].parent == h) {
+                if (!o->host) { obj_free(i); continue; }
+                memset(&gpv_obj[i], 0, sizeof gpv_obj[i]); gpv_nobj--;
+            }
+        if (o->host && gpv_host.alloc_destroy && !(o->flags & GPV_OF_BORROWED)) gpv_host.alloc_destroy(obj_host_device(o->device), o->host, NULL, 0);
     }
-    if (o->type == GO_ALLOCATION && o->host && gpv_host.alloc_destroy) {
+    if (o->type == GO_ALLOCATION && o->host && gpv_host.alloc_destroy && !(o->flags & GPV_OF_BORROWED)) {
         int ps = o->parent ? obj_find(o->parent, GO_RESOURCE) : -1;
         gpv_host.alloc_destroy(obj_host_device(o->device), ps >= 0 ? gpv_obj[ps].host : 0, &o->host, 1);
     }
@@ -387,6 +390,7 @@ static void obj_free(unsigned slot)
     if (o->type == GO_DEVICE && o->host && gpv_host.device_destroy) gpv_host.device_destroy(o->host);
     if (o->type) gpv_nobj--;
     memset(o, 0, sizeof *o);
+    gpvp_sweep();   /* route B: buffers and borrowed handles whose objects went (after the host's) */
 }
 /* all of them (proc_only: only process proc's); returns how many */
 static unsigned objects_drop(int proc_only, uint32_t proc, const char *why)
@@ -398,6 +402,43 @@ static unsigned objects_drop(int proc_only, uint32_t proc, const char *why)
     if (!proc_only && gpv_host.objects_reset) gpv_host.objects_reset();
     if (n || !proc_only) vlog(LOG_NOTE, "gpup: objects: %u dropped (%s), %u left", n, why, gpv_nobj);
     return n;
+}
+/* the object table for dev_gpupv_present.c (dev_gpupv.h, internal) */
+int gpv_obj_get(uint32_t h, int type, GpvObjInfo *i)
+{
+    int s = obj_find(h, (uint8_t)type);
+    if (s >= 0 && i) {
+        const GpvObj *o = &gpv_obj[s];
+        i->type = o->type; i->flags = o->flags; i->proc = o->proc; i->device = o->device; i->host = o->host; i->parent = o->parent;
+    }
+    return s;
+}
+int gpv_obj_slot_live(unsigned slot, uint32_t handle) { return slot < GPV_OBJ_MAX && gpv_obj[slot].type && obj_handle(slot) == handle; }
+int gpv_obj_add(int type, uint32_t proc, uint32_t device, uint32_t host, uint32_t parent, uint16_t flags)
+{
+    int s = obj_new((uint8_t)type, proc);
+    if (s >= 0) { gpv_obj[s].device = device; gpv_obj[s].host = host; gpv_obj[s].parent = parent; gpv_obj[s].flags = flags; }
+    return s;
+}
+uint32_t gpv_obj_handle_of(unsigned slot) { return obj_handle(slot); }
+void gpv_obj_drop(unsigned slot) { if (slot < GPV_OBJ_MAX && gpv_obj[slot].type) obj_free(slot); }
+unsigned gpv_obj_count(void) { return gpv_nobj; }
+unsigned gpv_obj_children(uint32_t parent, int type, unsigned *slots, unsigned max)
+{
+    unsigned k = 0;
+    for (unsigned i = 0; i < GPV_OBJ_MAX && parent; i++)
+        if (gpv_obj[i].type == (uint8_t)type && gpv_obj[i].parent == parent) { if (k < max) slots[k] = i; k++; }
+    return k;
+}
+_Static_assert((int)GO_DEVICE == (int)GPV_GO_DEVICE && (int)GO_RESOURCE == (int)GPV_GO_RESOURCE && (int)GO_ALLOCATION == (int)GPV_GO_ALLOCATION, "dev_gpupv.h object types");
+const GpupHost *gpv_host_get(void) { return &gpv_host; }
+const char *gpv_env(const char *name) { return gpv_getenv(name); }
+int gpv_switch_off(const char *name)
+{
+    char k[48];
+    snprintf(k, sizeof k, "VSLOP_GPUP_%s", name);
+    const char *v = gpv_getenv(k);
+    return v && !strcmp(v, "off");
 }
 
 /* CREATESYNCOBJECT (vGPU 8). The request (the guest's sender, build
@@ -700,7 +741,9 @@ static uint32_t create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, ui
         snprintf(wb, wbn, "CREATEALLOCATION on device 0x%X: not this process's device with a host device, refused", (unsigned)dev);
         return ST_INVALID_PARAMETER;
     }
-    if (!cnt || cnt > GPUP_ALLOC_MAX || rts > CA_BLOB_MAX || rps > CA_BLOB_MAX || (fl & ~CA_FLAGS_OK) || (res && (fl & 1u))) {
+    /* create_shared (bit 1) with create_resource: shared inside this VM only (OPENRESOURCE), the host's unshared; SHARE=off refuses */
+    int shared = (fl & 3u) == 3u && !gpv_switch_off("SHARE");
+    if (!cnt || cnt > GPUP_ALLOC_MAX || rts > CA_BLOB_MAX || rps > CA_BLOB_MAX || (fl & ~(CA_FLAGS_OK | (shared ? 2u : 0u))) || (res && (fl & 1u))) {
         snprintf(wb, wbn, "CREATEALLOCATION %u allocation(s), flags 0x%X, runtime %u bytes, resource data %u bytes: refused", (unsigned)cnt,
                  (unsigned)fl, (unsigned)rts, (unsigned)rps);
         return ST_INVALID_PARAMETER;
@@ -730,7 +773,7 @@ static uint32_t create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, ui
     memcpy(blob, a + at, bl);
     GpupAlloc q;
     memset(&q, 0, sizeof q);
-    q.device = gpv_obj[ds].host; q.resource = rs >= 0 ? gpv_obj[rs].host : 0; q.flags = fl; q.count = cnt;
+    q.device = gpv_obj[ds].host; q.resource = rs >= 0 ? gpv_obj[rs].host : 0; q.flags = fl & ~2u; q.count = cnt;
     q.runtime = rts ? blob : NULL; q.runtime_len = rts;
     q.priv = rps ? blob + rts : NULL; q.priv_len = rps;
     uint32_t off = rts + rps;
@@ -749,7 +792,7 @@ static uint32_t create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, ui
     int nr = -1;
     if (fl & 1u) {
         nr = obj_new(GO_RESOURCE, proc);
-        if (nr >= 0) { gpv_obj[nr].device = dev; gpv_obj[nr].host = q.resource_out; parent = obj_handle((unsigned)nr); }
+        if (nr >= 0) { gpv_obj[nr].device = dev; gpv_obj[nr].host = q.resource_out; parent = obj_handle((unsigned)nr); if (shared) gpv_obj[nr].flags |= GPV_OF_SHARED; }
     }
     static int slots[GPUP_ALLOC_MAX];
     int bad = (fl & 1u) && nr < 0;
@@ -770,6 +813,7 @@ static uint32_t create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, ui
     memset(r, 0, n);
     put32(r, fl);
     put32(r + 4, (fl & 1u) ? parent : res);
+    if (shared) put32(r + 8, parent + GPV_OBJ_GLOBAL);   /* the global share OPENRESOURCE takes */
     for (uint32_t i = 0; i < cnt; i++) {
         uint8_t *e = r + CA_RET_HDR + CA_RET_EACH * i;
         put32(e, obj_handle((unsigned)slots[i]));
@@ -1113,7 +1157,8 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     for (size_t i = 0; known && isv && i < sizeof HANDLE_FIRST / sizeof HANDLE_FIRST[0]; i++)
         if (HANDLE_FIRST[i] == cmd) { st = 0; what = "a null handle"; }
     put32(r, st);
-    if (known && isv) switch (cmd) {
+    if (known && isv && gpvp_reply(le32(c + 8), cmd, c + CMD_HDR, after, r, &n, wb, sizeof wb)) what = wb;   /* route B (dev_gpupv_present.c) */
+    else if (known && isv) switch (cmd) {
     case V_OPENADAPTER: {   /* host adapter handle, status, interface version, last compatible version */
         uint32_t gv = after >= 8 ? le32(c + CMD_HDR) : 0, gl = after >= 8 ? le32(c + CMD_HDR + 4) : 0;
         uint32_t v = if_version();   /* a real host answers its own version (44 to a guest that sent 40) */
@@ -1841,7 +1886,8 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY",
+                                         "STDALLOC", "SYSMEMPAGES", "CDDSYNC", "FLUSHHEAP", "OPENRESOURCE", "SHARE", "BLT", "COPY_BUDGET_MB" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -1875,7 +1921,9 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") ||
+                                     !strcmp(kk, "STDALLOC") || !strcmp(kk, "SYSMEMPAGES") || !strcmp(kk, "CDDSYNC") || !strcmp(kk, "FLUSHHEAP") ||
+                                     !strcmp(kk, "OPENRESOURCE") || !strcmp(kk, "SHARE") || !strcmp(kk, "BLT") || !strcmp(kk, "COPY_BUDGET_MB") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -1897,7 +1945,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT); route B: STDALLOC=off SYSMEMPAGES=off CDDSYNC=off FLUSHHEAP=off OPENRESOURCE=off SHARE=off BLT=off COPY_BUDGET_MB=N (CDD's standard surfaces, guest pages, CPU-access sync, heap flush, opening shares, sharing, CPU blits refused; copy budget per call)\n");
 #undef GP
     return at;
 }
@@ -1921,6 +1969,7 @@ static void delay_poll(uint64_t now)
 static void replug_poll(uint64_t now)
 {
     delay_poll(now);
+    gpvp_poll();   /* route B copies left over by their budgets */
     if (!gpv_replug_phase) return;
     VmbusChan *chs[3] = { vpci_channel(), gpv_vgpu_ch, gpv_global_ch };
     int all = 1;

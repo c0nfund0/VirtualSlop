@@ -2752,6 +2752,42 @@ static void whp_gpup_alloc_destroy(uint32_t device, uint32_t resource, const uin
     d.flags = 1;   /* AssumeNotInUse: the guest's objects are gone */
     kmt_dalloc(&d);
 }
+/* Route B (dev_gpupv_present.c): host memory vslop owns, and a standard
+ * EXISTINGHEAP allocation over it - D3DKMT_CREATEALLOCATION with flags
+ * ExistingSysMem (bit 5) and StandardAllocation (bit 16), the
+ * D3DKMT_CREATESTANDARDALLOCATION (24 bytes: +0 type 1 EXISTINGHEAP, +8
+ * the size, +16 flags) where the driver data goes, one allocation whose
+ * pSystemMem is the buffer. No guest bytes reach the host driver. */
+static void *whp_gpup_buf_alloc(uint64_t size)
+{
+    if (!size || size > (1ull << 30)) return NULL;
+    return VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
+static void whp_gpup_buf_free(void *mem, uint64_t size)
+{
+    (void)size;
+    if (mem) VirtualFree(mem, 0, MEM_RELEASE);
+}
+static int32_t whp_gpup_alloc_std(uint32_t dev, void *mem, uint64_t size, uint32_t *alloc)
+{
+    static KmtAllocInfo2 info;
+    struct { UINT type, pad; UINT64 size; UINT flags, pad2; } std;
+    _Static_assert(sizeof std == 24, "D3DKMT_CREATESTANDARDALLOCATION");
+    if (!kmt_calloc || !dev || !mem) return (int32_t)0xC00000BBu;
+    memset(&info, 0, sizeof info);
+    memset(&std, 0, sizeof std);
+    std.type = 1; std.size = size;
+    info.sysmem = mem;
+    KmtCreateAlloc c;
+    memset(&c, 0, sizeof c);
+    c.hDevice = dev; c.priv = &std; c.priv_len = sizeof std; c.count = 1; c.info = &info; c.flags = 0x10020u;
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_calloc(&c), "D3DKMTCreateAllocation2 (EXISTINGHEAP)");
+    if (st >= 0) *alloc = info.hAllocation;
+    vlog(LOG_NOTE, "gpup: host: D3DKMTCreateAllocation2 EXISTINGHEAP %llu bytes: NTSTATUS 0x%08X, allocation 0x%X", (unsigned long long)size,
+         (unsigned)st, st >= 0 ? (unsigned)info.hAllocation : 0u);
+    return st;
+}
 /* GPU VA and residency (x64): D3DDDI_MAPGPUVIRTUALADDRESS (104 bytes:
  * +0 paging queue, +8 base, +16 min, +24 max, +32 allocation, +40
  * offset, +48 size in pages, +56 protection, +64 driver protection, +88
@@ -3116,6 +3152,7 @@ static void whp_gpup_host(void)
         best.map_va = whp_gpup_map_va; best.reserve_va = whp_gpup_reserve_va; best.free_va = whp_gpup_free_va;
         best.make_resident = whp_gpup_make_resident; best.evict = whp_gpup_evict;
         best.alloc_create = whp_gpup_alloc_create; best.alloc_destroy = whp_gpup_alloc_destroy;
+        best.buf_alloc = whp_gpup_buf_alloc; best.buf_free = whp_gpup_buf_free; best.alloc_std = whp_gpup_alloc_std;
         best.pq_create = whp_gpup_pq_create; best.pq_destroy = whp_gpup_pq_destroy;
         best.iospace_map = whp_gpup_iospace_map; best.iospace_unmap = whp_gpup_iospace_unmap;
     }
