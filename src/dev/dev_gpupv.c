@@ -408,7 +408,30 @@ void gpupv_attach(void)
     gpv[0].name = "global"; gpv[0].vgpu = 0;
     d.name = "gpup-global";
     guid(d.type_guid, 0xdde9cbc0u, 0x5060, 0x4436, 0x9448ea1254a5d177ull);
-    guid(d.inst_guid, 0x5d5b0a1cu, 0x6f73, 0x4c6f, 0x8a7076736c6f7031ull);
+    /* the instance: the fixed DXGK_PER_VM_VMBUS_CHANNEL_INSTANCE_ID
+     * {711DAD3A-73CE-468B-90A9-EDE6906841B2}, as a real host offers it (the
+     * WSL2 dump) and a Windows guest's dxgkrnl opens it by (test50's ETW:
+     * no such offer -> "Failed to create global VM bus channel", 0xC0000001
+     * after an 8 s wait). VSLOP_GPUP_GLOBAL_INSTANCE (GUID) and
+     * VSLOP_GPUP_GLOBAL_FLAGS (hex) for experiments. */
+    guid(d.inst_guid, 0x711dad3au, 0x73ce, 0x468b, 0x90a9ede6906841b2ull);
+    {
+        const char *e = getenv("VSLOP_GPUP_GLOBAL_INSTANCE");
+        unsigned a0, b0, c0, d0, e0, f0, g0, h0, i0, j0, k0;
+        if (e && *e) {
+            if (strlen(e) == 36 && sscanf(e, "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x", &a0, &b0, &c0, &d0, &e0, &f0, &g0, &h0, &i0, &j0, &k0) == 11) {
+                guid(d.inst_guid, a0, (uint16_t)b0, (uint16_t)c0,
+                     (uint64_t)d0 << 56 | (uint64_t)e0 << 48 | (uint64_t)f0 << 40 | (uint64_t)g0 << 32 |
+                     (uint64_t)h0 << 24 | (uint64_t)i0 << 16 | (uint64_t)j0 << 8 | k0);
+                vlog(LOG_NOTE, "gpup: VSLOP_GPUP_GLOBAL_INSTANCE: the global channel offered with instance {%08X-...}", a0);
+            } else vlog(LOG_WARN, "note: VSLOP_GPUP_GLOBAL_INSTANCE: not a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx), ignored");
+        }
+        uint32_t f;
+        if (env_u32("VSLOP_GPUP_GLOBAL_FLAGS", 16, &f) && f <= 0xFFFF) {
+            d.chn_flags = (uint16_t)f;
+            vlog(LOG_NOTE, "gpup: VSLOP_GPUP_GLOBAL_FLAGS: the global channel offered with flags 0x%X", (unsigned)f);
+        }
+    }
     {   /* IoSpace: a real host offers 8192 MB on this channel (VSLOP_GPUP_IOSPACE_MB: another size) */
         uint32_t mb = 8192;
         if (env_u32("VSLOP_GPUP_IOSPACE_MB", 0, &mb) && (mb < 64 || mb > 32768)) mb = 8192;
@@ -418,6 +441,7 @@ void gpupv_attach(void)
     if (gpv_direct && gpv_global && !vmbus_add(&d)) vlog(LOG_WARN, "gpup: no room on the VMBus for the global channel");
     /* one virtual GPU's channel {6e382d18-3336-4f4b-acc4-2b7703d4df4a} */
     gpv[1].name = "vgpu"; gpv[1].vgpu = 1;
+    d.chn_flags = gpv_flags;
     d.name = "gpup-vgpu";
     guid(d.type_guid, 0x6e382d18u, 0x3336, 0x4f4b, 0xacc42b7703d4df4aull);
     vgpu_inst(d.inst_guid);

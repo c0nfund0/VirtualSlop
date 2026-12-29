@@ -293,6 +293,11 @@ static void test_offers(void)
     msg_type(3);
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 1 && !memcmp(p + 8, global_guid, 16) &&
           (p[58] | p[59] << 8) == 8192 && le32(p + 192) == 0x10001 && (p[190] & 1), "offer of the global channel");
+    {
+        static const uint8_t global_inst[16] = { 0x3a, 0xad, 0x1d, 0x71, 0xce, 0x73, 0x8b, 0x46,
+                                                 0x90, 0xa9, 0xed, 0xe6, 0x90, 0x68, 0x41, 0xb2 };
+        CHECK(!memcmp(p + 24, global_inst, 16), "global channel instance {711DAD3A-73CE-468B-90A9-EDE6906841B2}, as a real host's");
+    }
     CHECK(next_msg(&p) == 1 && le32(p + 184) == 2 && p[8] == 0x18 && p[9] == 0x2d && le32(p + 192) == 0x10002,
           "offer of the vGPU channel");
     memcpy(offered_vgpu_inst, p + 24, 16);

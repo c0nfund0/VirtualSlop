@@ -786,7 +786,7 @@ defaults now follow them (the VSLOP_GPUP_* overrides still apply):
 | config 0xE0..0xFF | zero | zero | zero |
 | PCI function | 1414:008E, subsystem 0000:0000, class 0x030200, rev 0, no BARs | subsystem 1414:008E, class 0x038000 | as the real one |
 | vGPU offer | flags 0x1, mmio 0, no monitor (255), dedicated interrupt | the same | the same |
-| global offer | random instance GUID, flags 0x1, mmio 8192 MB | mmio 1024 | mmio 8192 (VSLOP_GPUP_IOSPACE_MB) |
+| global offer | instance {711DAD3A-73CE-468B-90A9-EDE6906841B2} (fixed: DXGK_PER_VM_VMBUS_CHANNEL_INSTANCE_ID; Linux prints it as 3aad1d71-ce73-8b46-...), flags 0x1, mmio 8192 MB | vslop's own instance, mmio 1024 | the fixed instance (VSLOP_GPUP_GLOBAL_INSTANCE, VSLOP_GPUP_GLOBAL_FLAGS), mmio 8192 (VSLOP_GPUP_IOSPACE_MB) |
 | SETIOSPACEREGION completion | 8 zero bytes | 64 bytes | 8 |
 | OPENADAPTER reply | handle 0x40000000, status 0, version 44 (to a guest that sent 40), last compatible 16 | 0x40000040, the lower version | 0x40000000, 44 |
 | GIAI +0 device types | 0xC03 (NVIDIA, D3DKMT type 0x31B), 0xC00 (AMD, 0x2323) | from post/software bits only | post device -> 0x3, display -> 0xC00 |
@@ -817,6 +817,20 @@ CREATEPAGINGQUEUE, RESERVEGPUVIRTUALADDRESS, CREATEALLOCATION,
 MAPGPUVIRTUALADDRESS, LOCK2/UNLOCK2 and more. Forwarding a fixed list of
 these to the host's D3DKMTQueryAdapterInfo is the next step after
 Windows' vrd gets past GIAI.
+
+What Windows showed in test50 (its own DxgKrnl ETW trace, captured
+around a restart of the 1414:008E device): AddDevice, then
+DxgkVmBusCreateChannel for the global channel, then 8 s later "Failed
+waiting for VM bus channel to start" (STATUS_TIMEOUT) and "Failed to
+create global VM bus channel", 0xC0000001: that is the LOGEVENT "stage
+5". Only after that does it open the vGPU channel and send OPENADAPTER and
+GIAI. A Windows guest's dxgkrnl opens the global channel as a kernel-mode
+VMBus client by type and instance, and the instance is the fixed
+DXGK_PER_VM_VMBUS_CHANNEL_INSTANCE_ID (a public MIT header, ProjectMile's
+Mile.HyperV.VMBus.h, names it; the WSL2 dump shows the same bytes).
+vslop offered its own instance, which nothing opened, so PnP made it an
+"Unknown device". Linux opens the channel by type alone, which is why
+the bench never saw this.
 
 What Windows' vrd showed in test49: it sends the channel GUID's LUID in
 its extension headers until GIAI. vslop's GUID then started with the

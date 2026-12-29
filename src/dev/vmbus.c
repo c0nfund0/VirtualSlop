@@ -715,7 +715,14 @@ static void on_message(const uint8_t *m, uint32_t len)
     case CM_MODIFYCHANNEL: on_modify(m); break;
     case CM_UNLOAD: on_unload(); break;
     case CM_RELID_RELEASED: VLOG("vmbus: <- RELID_RELEASED relid %u: ignored", (unsigned)le32(m + 8)); break;
-    default: VLOG("vmbus: <- %s (%u), %u bytes: not handled", cm_name(t), (unsigned)t, (unsigned)len); break;
+    default: {   /* the guest's bytes in hex (numbers only), 64 at most */
+        char hx[64 * 3 + 1];
+        size_t at = 0;
+        hx[0] = 0;
+        for (uint32_t i = 0; i < len && i < 64; i++) at += (size_t)snprintf(hx + at, sizeof hx - at, "%02X%s", m[i], (i & 7) == 7 ? " " : "");
+        VLOG("vmbus: <- %s (%u), %u bytes: not handled: %s", cm_name(t), (unsigned)t, (unsigned)len, hx);
+        break;
+    }
     }
 }
 
