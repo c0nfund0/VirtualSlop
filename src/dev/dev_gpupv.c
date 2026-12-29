@@ -125,8 +125,9 @@ static uint32_t gpv_processes;
  * user mode asks them after CREATEPROCESS). None carries a pointer.
  * QF_FWD: the host's D3DKMTQueryAdapterInfo on the backing adapter, with
  * any physical adapter index in the input set to 0 (pidx: its offset);
- * QF_ONE: one physical adapter; QF_UMD: UMDRIVERNAME, only the D3D12
- * driver (version 3), others STATUS_INVALID_PARAMETER as a real host;
+ * QF_ONE: one physical adapter; QF_UMD: UMDRIVERNAME, versions 0..3
+ * (D3D9..D3D12: a Windows guest's D3D11 needs them; the WSL2 host
+ * refused 0..2 to its Linux guest; UMDNAMES=off: version 3 only);
  * QF_REG: QUERYREGISTRY, D3DDDI_QUERYREGISTRY_INFO (552 bytes) and room
  * for the value after it (test52's guest: 1072 bytes, DRIVERIMAGEPATH),
  * the host's D3DKMT on the backing adapter - only the four query types
@@ -1368,6 +1369,9 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         what = wb;
         n = 8;
     }
+    if (known && !isv && cmd == CMD_DESTROYSYNCOBJECT) {   /* test71: sent with a completion too; destroyed before (on_packet) */
+        st = ST_SUCCESS; n = 4; what = "STATUS_SUCCESS";
+    }
     if (known && !isv && cmd == CMD_DESTROYPROCESS) {   /* its objects go with it */
         st = ST_SUCCESS; n = 4;
         snprintf(wb, sizeof wb, "STATUS_SUCCESS, %u object(s) of process 0x%X dropped", objects_drop(1, le32(c + 8), "DESTROYPROCESS"), (unsigned)le32(c + 8));
@@ -1630,10 +1634,14 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
                 if (qs != ST_SUCCESS) memset(d + 4, 0, pds - 4);
                 break;
             }
-            case QF_UMD:
-                if (le32(d) != 3) qs = ST_INVALID_PARAMETER;
+            case QF_UMD: {   /* versions 0..2 (D3D9, D3D10, D3D11) too: a Windows guest's D3D11 needs its UMD's name
+                              * (test71: D3D11CreateDevice DXGI_ERROR_UNSUPPORTED with them refused); UMDNAMES=off: D3D12 only */
+                const char *un = gpv_getenv("VSLOP_GPUP_UMDNAMES");
+                uint32_t ver = le32(d);
+                if (ver > 3 || (ver != 3 && ((un && !strcmp(un, "off")) || !gpv_host.qai))) qs = ST_INVALID_PARAMETER;
                 else if (gpv_host.qai) { memset(d + 4, 0, pds - 4); qs = (uint32_t)gpv_host.qai(qt, d, pds); }
                 break;
+            }
             case QF_REG: {
                 uint32_t qtype = le32(d);
                 memset(d + QREG_NAME + 2 * 259, 0, 2);   /* the name ends inside its 260 characters */
@@ -2123,7 +2131,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -2157,7 +2165,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
