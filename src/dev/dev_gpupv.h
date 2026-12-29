@@ -160,6 +160,7 @@ typedef struct {
      * caps there (0), the vGPU LUID there and in GETINTERNALADAPTERINFO
      * (VPCI_VGPU_LUID), zero bytes after GETINTERNALADAPTERINFO's 712 */
     uint32_t if_version, host_caps, giai_pad;
+    uint32_t host_pid;     /* vslop's own process id (ESCPID), 0: unknown */
     uint64_t vgpu_luid;
     uint16_t store[260];   /* the driver package's folder in the host's DriverStore\FileRepository (no result field
                             * carries it: kept for the driver store commands, logged) */

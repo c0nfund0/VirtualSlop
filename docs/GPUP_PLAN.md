@@ -1536,6 +1536,29 @@ Changes:
 - DESTROYSYNCOBJECT (global 1003) also comes with a completion asked:
   it is now answered with an NTSTATUS.
 
+### test72: the UMD loads; the escape with a process id
+
+test72 (220f26a): the UMD now loads. D3D11CreateDevice fails with
+E_INVALIDARG instead of UNSUPPORTED. In the test program's sequence, the
+only refusal before teardown is NVIDIA's 60-byte escape 0x01000090: the
+host returns STATUS_INVALID_PARAMETER, which matches E_INVALIDARG.
+
+The escape's data:
+- the NVIDIA header 0x4E564441, version 0x00010002, size 60, "**NV",
+  code 0x01000090;
+- at +48 the value 2, and at +52 a number that differs per guest
+  process: 2332 and 3404, both multiples of 4, like Windows process ids.
+
+The 62-byte escape that succeeds (code 0x01000152) has no such field.
+Neither escape contains any of our handles (0x404xxxxx), and neither does
+the context private data. So a host-handle passthrough is not indicated
+by this data.
+
+The likely cause: the host driver checks the process id against the
+caller, which is vslop. ESCPID (on unless "off") puts vslop's process id
+at +52 for the host and gives the guest its own value back. Refused
+escapes are now logged in full.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,

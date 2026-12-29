@@ -963,11 +963,12 @@ static int32_t fake_sync_create(uint32_t host_device, uint32_t type, uint32_t fl
     *cpu_va = type == 5 ? fs_cva : 0; *gpu_va = type == 5 ? 0xABC000u : 0;
     return 0;
 }
-static uint32_t fe_dev, fe_ctx, fe_len;
+static uint32_t fe_dev, fe_ctx, fe_len, fe_pid;
 static int32_t fake_escape(uint32_t device, uint32_t context, uint32_t flags, uint8_t *data, uint32_t len)
 {
     (void)flags;
     fe_dev = device; fe_ctx = context; fe_len = len;
+    if (len >= 56) memcpy(&fe_pid, data + 52, 4);
     if (len) data[0] ^= 0xFF;   /* the driver's answer */
     return 0;
 }
@@ -1259,6 +1260,7 @@ static void test_vgpu(void)
         h.make_resident = fake_make_resident; h.evict = fake_evict; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         h.iospace_map_rw = fake_iospace_map_rw; h.wait_start = fake_wait_start; h.wait_poll = fake_wait_poll; h.wait_end = fake_wait_end;
+        h.host_pid = 0x1234;
         h.signal_cpu = fake_signal_cpu; h.lock2 = fake_lock2; h.unlock2 = fake_unlock2; h.bounce_alloc = fake_bounce_alloc; h.bounce_free = fake_bounce_free;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1690,6 +1692,19 @@ static void test_vgpu(void)
                 p32(es + 20, 0); p32(es + 16, 5000);
                 n = dxg_vgpu(b, 13, es, sizeof es);
                 CHECK(vg_call(b, n, 0xC4, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "ESCAPE data past the packet: refused");
+                {   /* NVIDIA's 0x01000090 (test72): the guest's process id swapped for vslop's, the guest's back */
+                    uint8_t ep[24 + 60];
+                    memset(ep, 0, sizeof ep);
+                    p32(ep, 0x40000000u); p32(ep + 4, dv); p32(ep + 16, 60);
+                    p32(ep + 24, 0x4E564441u); p32(ep + 24 + 16, 0x01000090u); p32(ep + 24 + 48, 2); p32(ep + 24 + 52, 0x91C);
+                    n = dxg_vgpu(b, 13, ep, sizeof ep);
+                    CHECK(vg_call(b, n, 0xDB, r, sizeof r, &rl) && rl == 64 && fe_pid == 0x1234 && le32(r + 52) == 0x91C,
+                          "ESCAPE 0x01000090: vslop's process id to the host, the guest's back in the answer");
+                    gpupv_ctl_set("ESCPID", "off", cm, sizeof cm);
+                    n = dxg_vgpu(b, 13, ep, sizeof ep);
+                    CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 64 && fe_pid == 0x91C, "ESCPID=off: as the guest sent it");
+                    gpupv_ctl_set("ESCPID", "", cm, sizeof cm);
+                }
                 gpupv_ctl_set("ESCAPE", "", cm, sizeof cm);
                 uint8_t mx[100];
                 memset(mx, 0, sizeof mx);
