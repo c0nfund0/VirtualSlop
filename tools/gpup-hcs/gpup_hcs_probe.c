@@ -79,6 +79,16 @@
  *                      guest shuts down, --seconds pass, or "!stop" comes
  *                      through --com-in; then asks the guest to shut down
  *                      (60 s), then terminates.
+ *   linux-vhd VHD      (option C, Linux guests) the same machine as windows
+ *                      mode for an installed Linux disk (Ubuntu): UEFI with
+ *                      Secure Boot off (shim falls back to \EFI\BOOT\
+ *                      BOOTX64.EFI and its fbx64.efi; the reset that makes
+ *                      is allowed), the VHD on synthetic SCSI (hv_storvsc),
+ *                      synthetic video (hyperv_drm), keyboard and mouse,
+ *                      COM1, the GPU added after start, and the "hv|" log
+ *                      listener of linux mode (port 50123) besides hvshot's
+ *                      port. Takes the windows mode options below except
+ *                      --secure-boot, --fast-view and --one-window.
  * Windows mode options:
  *   --gpu mirror|list  mirror (default): every GPU, as WSL does. list: only
  *                      the GPU partition adapter whose interface path
@@ -1395,6 +1405,8 @@ static void usage(void)
             "       gpup_hcs_probe windows VHD [--seconds N] [--gpu list|mirror] [--gpu-match T]\n"
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
             "                [--in DIR] [--view] [--fast-view] [--one-window]\n"
+            "       gpup_hcs_probe linux-vhd VHD [the windows options but --secure-boot,\n"
+            "                --fast-view, --one-window]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -1442,7 +1454,7 @@ int main(int argc, char **argv)
                                 "panic=-1 log_buf_len=16M dxgkrnl.dump=200";
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
     int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
-    int fast_view = 0, one_window = 0;
+    int fast_view = 0, one_window = 0, os_linux = 0;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
@@ -1487,11 +1499,12 @@ int main(int argc, char **argv)
         if (!strcmp(argv[2], "remove"))
             return vmms_cert_remove() >= 0 ? 0 : 4;
         usage();
-    } else if (!strcmp(mode, "windows")) {
+    } else if (!strcmp(mode, "windows") || !strcmp(mode, "linux-vhd")) {
         if (argc < 3)
             usage();
         vhd = full_path(argv[2]);
         win = 1;
+        os_linux = mode[0] == 'l';
         seconds = 900;
         i = 3;
     } else if (strcmp(mode, "gpu") && strcmp(mode, "service")) {
@@ -1566,6 +1579,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (os_linux && (secure_boot || fast_view)) {
+        fprintf(stderr, "linux-vhd: no --secure-boot, --fast-view or --one-window\n");
+        return 2;
+    }
     if (mk_out)
         return build_initrd(initrd, mk_out, wsl_libs, n_wsl, nv_store, nv_all) ? 0 : 4;
     if ((n_wsl || nv_store) && !kernel)
@@ -1784,6 +1801,9 @@ create_again:;
         shot_listen = hv_listen_on(&vm_guid, SHOT_PORT);
         if (shot_listen != INVALID_SOCKET)
             sreader = CreateThread(NULL, 0, shot_thread, NULL, 0, NULL);
+        /* a Linux guest's log over AF_VSOCK, as in linux mode */
+        if (os_linux && hv_start(&vm_guid))
+            hreader = CreateThread(NULL, 0, hv_reader, NULL, 0, NULL);
         if (com_in_path) {
             say_path("COM1 input from ", com_in_path, " (lines appended from now on)\n");
             cin = CreateThread(NULL, 0, com_in_thread, NULL, 0, NULL);

@@ -3562,6 +3562,43 @@ Run 16:
   debugging aid.
 - Deliverable: hcs-w16.cmd (as run 15), hcs-w16-in.
 
+## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
+Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed
+under vslop's OVMF, so its disk has an ESP with shim at
+\EFI\BOOT\BOOTX64.EFI) in an HCS VM with GPU-P, then CUDA, then OpenGL
+(Mesa d3d12) and Vulkan (dzn) on /dev/dxg. Steps, smallest first:
+1. Boot it (`linux-vhd` mode, `hcs-u1.cmd`).
+2. dxgkrnl as an out-of-tree module for the guest's installed kernel
+   (WSL2-Linux-Kernel drivers/hv/dxgkrnl, GPL-2.0), the WSL/NVIDIA
+   libraries in /usr/lib/wsl, nvidia-smi and cudaprobe at boot, logged to
+   the host over AF_VSOCK (hv_sock) port 50123.
+3. Mesa d3d12 / dzn: glxinfo, glxgears, vkcube on the RDP desktop.
+4. Later: a Linux fast view (capture + hvsock), relative mouse.
+
+### 6.1 Step 1: `linux-vhd` mode, hcs-u1.cmd
+`gpup_hcs_probe linux-vhd VHD` is windows mode's machine for a Linux disk:
+Hyper-V UEFI with Secure Boot off (ApplySecureBootTemplate "Skip"; no
+BootThis, so the firmware takes \EFI\BOOT\BOOTX64.EFI: Ubuntu's shim,
+whose fbx64.efi adds a boot entry from \EFI\ubuntu\BOOTX64.CSV and resets
+once; StopOnReset is false), the VHD on synthetic SCSI (Ubuntu's initramfs
+with MODULES=most carries hv_storvsc; fstab names UUIDs, so the move from
+vslop's virtio disk changes nothing), synthetic video (hyperv_drm, or
+simpledrm on the UEFI framebuffer), synthetic keyboard and mouse, the
+Shutdown and Heartbeat services (hv_utils), COM1, HvSocket with hvshot's
+port and linux mode's log listener (50123, "hv|" lines), the GPU added
+after start with Mirror. `--secure-boot` and the fast view are refused
+there. No network (an HCS NIC needs an HCN network).
+
+`hcs-u1.cmd PATH\disk.vdi [FOLDER]` converts the VDI once to
+FOLDER\ubuntu-gpup.vhd (default the VDI's folder; refused while
+snapshots.cfg or a Snapshots folder is next to the VDI, so a half-merged
+state is never converted; the VDI is only read), then boots the copy for
+up to 30 minutes with 8 CPUs, 8 GB and the live window. Expected: the
+UEFI logo, maybe one reset (fbx64), GRUB, Ubuntu's boot splash and the
+GDM login in the window; log in with the keyboard and mouse there.
+Ubuntu prints nothing to COM1 without console=ttyS0, so com1| stays
+quiet; the run log shows the GPU Modify's answer.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
