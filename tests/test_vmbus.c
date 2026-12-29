@@ -1518,6 +1518,14 @@ static void test_vgpu(void)
                 n = dxg_vgpu(b, 11, mr, sizeof mr);
                 CHECK(vg_call(b, n, 0xC6, r, sizeof r, &rl) && rl == 24 && le32(r) == 9 && le32(r + 16) == 0x103 && fm_count == 1 && fm_first == 0x6000,
                       "MAKERESIDENT: the host's paging fence, the host allocation");
+                p32(mr, 0); p32(mr + 8, 1);
+                n = dxg_vgpu(b, 11, mr, sizeof mr);
+                CHECK(vg_call(b, n, 0xC9, r, sizeof r, &rl) && rl == 24 && le32(r + 16) == 0x103 && fm_count == 1,
+                      "MAKERESIDENT with device 0 and a paging queue: the queue's device");
+                p32(mr, 0x40400000u + (60u << 6));
+                n = dxg_vgpu(b, 11, mr, sizeof mr);
+                CHECK(vg_call(b, n, 0xCA, r, sizeof r, &rl) && rl == 24 && le32(r + 16) == 0xC000000Du, "MAKERESIDENT with another device than the queue's: refused");
+                p32(mr, dv); p32(mr + 8, 0);
                 p32(mr + 12, 2);
                 n = dxg_vgpu(b, 11, mr, sizeof mr);
                 CHECK(vg_call(b, n, 0xC7, r, sizeof r, &rl) && rl == 24 && le32(r + 16) == 0xC000000Du, "MAKERESIDENT of 2 with 1 in the packet: refused");

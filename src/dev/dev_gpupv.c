@@ -968,8 +968,10 @@ static uint32_t make_resident(uint32_t proc, const uint8_t *a, uint32_t after, u
     const char *v = gpv_getenv("VSLOP_GPUP_RESIDENCY");
     if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "MAKERESIDENT: refused (VSLOP_GPUP_RESIDENCY=off)"); put32(r + 16, ST_NOT_SUPPORTED); return ST_NOT_SUPPORTED; }
     int qs = obj_find(pq, GO_PAGINGQUEUE);
+    /* the guest sends device 0 with a paging queue: the queue's device then */
+    if (!dev && qs >= 0 && gpv_obj[qs].proc == proc) dev = gpv_obj[qs].device;
     if (after < 16 || !cnt || cnt > GPV_RES_MAX || 16ull + 4ull * cnt > after || (fl & ~3u) || qs < 0 || gpv_obj[qs].proc != proc ||
-        gpv_obj[qs].device != dev || !gpv_host.make_resident || res_list(proc, dev, a + 16, cnt, list) != 0) {
+        !dev || gpv_obj[qs].device != dev || !gpv_host.make_resident || res_list(proc, dev, a + 16, cnt, list) != 0) {
         snprintf(wb, wbn, "MAKERESIDENT device 0x%X queue 0x%X, %u allocation(s): refused", (unsigned)dev, (unsigned)pq, (unsigned)cnt);
         put32(r + 16, ST_INVALID_PARAMETER);
         return ST_INVALID_PARAMETER;
