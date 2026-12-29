@@ -5,12 +5,24 @@
 # NVIDIA libraries, nvidia-smi, cudaprobe (CUDA memset + read-back), and
 # what Mesa offers on /dev/dxg without a display (d3d12 gallium driver,
 # dzn Vulkan), then why Mesa's d3d12 does or does not start (6.4:
-# d3d12probe, the libraries Mesa loads, its debug output). Runs as root from vslop-gpup-boot.sh; a copy named
+# d3d12probe, Mesa on the NVIDIA adapter). Runs as root from
+# vslop-gpup-boot.sh (the desktop part, "desktop", as its own unit); a copy named
 # vslop-gpup-test.sh in the host's --in folder runs instead of this one.
 D=/usr/local/lib/vslop-gpup
 IN=/var/lib/vslop-gpup/in
+# Mesa's d3d12 prefers an integrated adapter: with Mirror that is the AMD
+# iGPU, whose driver is not in the guest. Pick the RTX 3080 by name.
+NV="MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA"
+MESADBG="D3D12_DEBUG=verbose MESA_LOG_LEVEL=debug EGL_LOG_LEVEL=info LIBGL_DEBUG=verbose"
+# a newer unit from the host's --in folder (takes effect at the next boot)
+if [ -s "$IN/vslop-gpup.service" ] && ! cmp -s "$IN/vslop-gpup.service" /etc/systemd/system/vslop-gpup.service; then
+    install -m 0644 "$IN/vslop-gpup.service" /etc/systemd/system/vslop-gpup.service
+    systemctl daemon-reload
+    echo "vslop-gpup.service updated from the host (next boot)"
+fi
 W=/usr/lib/wsl/lib
 sec() { echo; echo "== $*"; }
+if [ "${1:-}" != desktop ]; then
 sec system
 uname -a
 grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
@@ -25,9 +37,8 @@ dmesg | grep -i -E 'dxg|6e382d18|dde9cbc0' | tail -40
 sec "VMBus devices (class ids)"
 cat /sys/bus/vmbus/devices/*/class_id 2>/dev/null | sort | uniq -c
 sec "libraries"
-ls -la $W 2>&1 | head -60
+ls $W 2>&1 | tr "\n" " "; echo
 ls -la /usr/lib/wsl/drivers/ 2>&1
-ls /usr/lib/wsl/drivers/*/ 2>&1 | head -80
 cat /etc/ld.so.conf.d/ld.wsl.conf 2>&1
 ldconfig -p | grep -E 'libcuda|libdxcore|libd3d12' | head
 sec "nvidia-smi"
@@ -46,49 +57,28 @@ if [ -n "$P" ]; then
     timeout 60 "$P" > "$PD/probe.txt" 2>&1
     cat "$PD/probe.txt"
     grep -q 'D3D12CreateDevice(.*OK' "$PD/probe.txt" && PROBE_OK=1
-    if command -v strace >/dev/null; then
-        echo "-- strace of d3d12probe: file calls that failed, and everything under wsl/drivers/DriverStore"
-        timeout 90 strace -f -e trace=%file -o "$PD/probe.st" "$P" >/dev/null 2>&1
-        grep -E ' = -1 E' "$PD/probe.st" | grep -v -E 'locale|gconv|glibc-hwcaps|/tls/|haswell|x86_64/|/etc/ld.so' | head -80
-        echo "-- wsl/drivers/DriverStore/nv paths"
-        grep -i -E 'wsl|drivers|driverstore|nvwgf|nvd3d|nvldumd|filerepository' "$PD/probe.st" | head -60
-        echo "-- file calls in all: $(wc -l < "$PD/probe.st")"
-    fi
 else
     echo "no d3d12probe.c in the --in folder"
 fi
 
-sec "Mesa: what Ubuntu's build has"
-dpkg-query -W -f='${Package} ${Version}\n' libgl1-mesa-dri libgallium mesa-vulkan-drivers 2>&1
-ls -la /usr/lib/x86_64-linux-gnu/dri/d3d12_dri.so /usr/lib/x86_64-linux-gnu/libgallium*.so 2>&1
-ls /usr/share/vulkan/icd.d/ /dev/dri 2>&1
-for f in /usr/lib/x86_64-linux-gnu/libgallium*.so; do
-    echo "-- strings $f (dxcore, d3d12 library names)"
-    strings "$f" | grep -E -i 'dxcore|libd3d12|DXCoreCreate|D3D12CreateDevice|D3D12GetDebug|d3d12_create|DXIL' | sort -u | head -30
-done
+sec "Mesa"
+dpkg-query -W -f='${Package} ${Version}\n' libgl1-mesa-dri mesa-vulkan-drivers 2>&1
 
-# Mesa's software DRI screen (no render node), forced to d3d12, debug on
-MESADBG="LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 D3D12_DEBUG=verbose MESA_DEBUG=1 MESA_LOG_LEVEL=debug EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose"
-sec "eglinfo surfaceless, software path, d3d12, debug"
-env $MESADBG timeout 60 eglinfo -B -p surfaceless 2>&1 | head -60
-echo "-- libraries it loads (LD_DEBUG=libs, D3D/WSL lines)"
-env $MESADBG LD_DEBUG=libs timeout 60 eglinfo -B -p surfaceless 2>&1 | grep -E 'calling init|cannot|not found|error' | grep -E 'wsl|d3d|dxcore|gallium|nv' | head -40
-if command -v strace >/dev/null; then
-    echo "-- strace of eglinfo: file calls that failed, and wsl/drivers/DriverStore paths"
-    env $MESADBG timeout 90 strace -f -e trace=%file,ioctl -o /var/lib/vslop-gpup/egl.st eglinfo -B -p surfaceless >/dev/null 2>&1
-    grep -v ioctl /var/lib/vslop-gpup/egl.st | grep -E ' = -1 E' | grep -v -E 'locale|gconv|glibc-hwcaps|/tls/|haswell|x86_64/|/etc/ld.so|/usr/share/(icons|fonts)' | head -80
-    echo "-- wsl/drivers/DriverStore/nv paths"
-    grep -i -E 'wsl|drivers|driverstore|nvwgf|filerepository' /var/lib/vslop-gpup/egl.st | head -60
-    echo "ioctls: $(grep -c ioctl /var/lib/vslop-gpup/egl.st)"
-else
-    echo "-- no strace"
-fi
+sec "eglinfo surfaceless, d3d12 on the NVIDIA adapter"
+env $NV LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 $MESADBG timeout 60 eglinfo -B -p surfaceless 2>&1 | head -40
 
 # Step 3 (docs/GPUP_PLAN.md 6.3): OpenGL in the desktop session. Waits up
 # to 15 minutes for someone to log in on the live window, then runs
 # glxinfo, eglinfo and glxgears as that user in the session (glxgears
 # shows on the desktop for 20 s each).
 if [ "$PROBE_OK" != 1 ]; then echo; echo "== no desktop tests: d3d12probe made no D3D12 device"; exit 0; fi
+    # the desktop part waits for a login: its own unit, so neither this
+    # report nor the boot waits; it sends text-NNNN-linux-desktop.txt
+    systemd-run --no-block --collect --unit=vslop-gpup-desktop \
+        sh -c "sh '$0' desktop > /var/log/vslop-gpup-desktop.log 2>&1; python3 -I $D/vslop-hv.py send linux-desktop /var/log/vslop-gpup-desktop.log" 2>&1
+    echo "desktop tests started (vslop-gpup-desktop): log in on the live window within 10 minutes"
+    exit 0
+fi
 sec "desktop session (waiting up to 10 min for a login)"
 journalctl -b -o cat _COMM=gnome-shell 2>/dev/null | grep -i -E 'renderer|llvmpipe|d3d12|kms|gpu' | head -20
 U=; i=0
@@ -120,9 +110,13 @@ asuser() {
         XDG_RUNTIME_DIR=/run/user/$UID_ DISPLAY="$(get DISPLAY)" XAUTHORITY="$(get XAUTHORITY)" \
         WAYLAND_DISPLAY="$(get WAYLAND_DISPLAY)" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$UID_/bus "$@"
 }
-sec "glxinfo -B, software DRI forced to d3d12, debug"
-asuser $MESADBG timeout 60 glxinfo -B 2>&1 | head -60
-echo "-- libraries it loads (LD_DEBUG=libs, D3D/WSL lines)"
-asuser $MESADBG LD_DEBUG=libs timeout 60 glxinfo -B 2>&1 | grep -E 'calling init|cannot|not found|error' | grep -E 'wsl|d3d|dxcore|gallium|nv' | head -40
-sec "glxgears 15 s, software DRI forced to d3d12 (vsync off)"
-asuser LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=d3d12 vblank_mode=0 timeout 15 glxgears -info 2>&1 | grep -E 'GL_RENDERER|GL_VERSION|frames|rror' | head -10
+sec "glxinfo -B, Mesa's own order (d3d12 first), NVIDIA adapter"
+asuser $NV timeout 60 glxinfo -B 2>&1 | head -40
+sec "glxinfo -B, GALLIUM_DRIVER=d3d12, NVIDIA adapter, debug"
+asuser $NV GALLIUM_DRIVER=d3d12 $MESADBG timeout 60 glxinfo -B 2>&1 | head -50
+sec "eglinfo -B wayland, NVIDIA adapter"
+asuser $NV timeout 60 eglinfo -B -p wayland 2>&1 | head -40
+sec "glxgears 20 s, NVIDIA adapter (vsync off)"
+asuser $NV vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|GL_VERSION|frames|rror' | head -10
+sec "glxgears 20 s, llvmpipe for comparison (vsync off)"
+asuser GALLIUM_DRIVER=llvmpipe vblank_mode=0 timeout 20 glxgears -info 2>&1 | grep -E 'GL_RENDERER|frames' | head -10

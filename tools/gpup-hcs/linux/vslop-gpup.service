@@ -3,10 +3,12 @@
 [Unit]
 Description=vslop GPU-P report to the host (HCS VMs only)
 ConditionVirtualization=microsoft
-After=local-fs.target systemd-modules-load.service systemd-udev-settle.service
+After=local-fs.target systemd-modules-load.service
 
 [Service]
-Type=oneshot
+# exec, not oneshot: multi-user.target (and the login screen) must not
+# wait for the report, which waits for a login
+Type=exec
 ExecStart=/bin/sh /usr/local/lib/vslop-gpup/vslop-gpup-boot.sh
 TimeoutStartSec=900
 

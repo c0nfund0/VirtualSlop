@@ -3693,6 +3693,23 @@ DriverStore path tried (WSL maps the host's FileRepository\<folder> to
 /usr/lib/wsl/drivers/<folder>; ours is the folder hcs-find.ps1 picked).
 Desktop tests only when d3d12probe makes a device.
 
+Result: the D3D12 runtime works. DXCore lists both partitions Mirror
+assigns, "AMD Radeon(TM) Graphics" and "NVIDIA GeForce RTX 3080";
+D3D12CreateDevice is S_OK on the 3080 (libnvwgf2umx.so loads from our
+drivers folder) and 0x887A0004 (DXGI_ERROR_UNSUPPORTED) on the AMD iGPU
+and on the default adapter: its user-mode driver (amdxc64.so in its own
+driver store folder) was never staged. Mesa 25.2.8's d3d12 screen
+(d3d12_dxcore_screen.cpp, choose_dxcore_adapter) takes
+MESA_D3D12_DEFAULT_ADAPTER_NAME if set, else an integrated adapter, else
+the first: the AMD iGPU, so the screen fails and the sw path falls back
+to llvmpipe; its reasons are debug_printf, silent in a release build.
+Next round: MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA for eglinfo, glxinfo
+and glxgears. The slow boot (about 4 minutes black): vslop-gpup.service
+was Type=oneshot and WantedBy=multi-user.target, which orders the target
+after it, and the test waited there for a login; now Type=exec, and the
+desktop tests run as their own transient unit (systemd-run) that sends
+text-NNNN-linux-desktop.txt. The test installs the new unit from --in.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
