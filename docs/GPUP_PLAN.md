@@ -1405,7 +1405,8 @@ device's host device, our handles for the resource and allocations
 48 KB of allocation driver data, 64 KB each of runtime and resource
 data. Refused: existing system memory and sections (the guest's RAM is
 private memory, not a section, so its scattered pages cannot be one
-host range without making guest RAM a section - a separate change),
+host range without making guest RAM a section - a separate change, now
+prepared: "Route A: guest RAM as a section" below),
 sharing, cross adapter, protected, write watch, primaries. Not known
 in user mode, returned 0: the allocation's size, flags and
 description, and the driver's changes to its private data (returned
@@ -1583,6 +1584,134 @@ allocation handles.
 
 Route A then replaces the buffer and the copies by guest pages wrapped
 directly.
+
+### Route A: guest RAM as a section
+
+Written 2026-12-29. **Not run on Windows.** What has run: the Linux and
+MinGW builds (-Werror), tests/test_guest_mem.sh (the checks below, with
+ASan/UBSan), the snapshot, memory-pages, sandbox, VMBus and bootdemo
+tests on KVM (whose build only gained stubs), and, under Wine 6 only, a
+scratch program with the same CreateFileMappingW/MapViewOfFileEx calls
+(a 4 GB section on a 2 MB boundary, a second view at an offset in high
+RAM, both views seeing each other's writes). Wine 6 has no
+MapViewOfFile3, so the stitched views have not run anywhere.
+
+**What is built.** The RAM side and an API; nothing in the vGPU path uses
+it yet (route B's code owns CREATEALLOCATION).
+
+- With `VSLOP_DEBUG=gpup` (the switch dev_gpupv.c and the sandbox's
+  strict-handle exception use) guest RAM is one section backed by the
+  paging file: `CreateFileMappingW(INVALID_HANDLE_VALUE, PAGE_READWRITE |
+  SEC_COMMIT)`, mapped once with `MapViewOfFileEx` on a 2 MB boundary when
+  the address is free (otherwise anywhere; `VSLOP_DEBUG=noalign2m` skips
+  the alignment, as for private RAM). The layout is unchanged: low RAM,
+  then the RAM above 4 GB, then the firmware, in one view, so `ram`,
+  `gpa_ptr()`, `gpa_ram_span()` and the partition's three
+  `WHvMapGpaRange` calls are the same as before. The handle stays open.
+- `VSLOP_GPUP_RAMSECTION=0` (environment, read at start) keeps private
+  memory with GPU-P on. Without `VSLOP_DEBUG=gpup` nothing changes, and
+  nothing is logged.
+- The log says which one was used: "guest RAM: a N MB section backed by
+  the paging file (GPU-P route A ...)", or why not (switched off; large
+  pages; CreateFileMappingW/MapViewOfFile failed, then private memory as
+  before - only route A is lost, nothing weaker for the guest).
+- Large pages: `-mem-pages large` (or `auto` when it got them) keeps its
+  private `MEM_LARGE_PAGES` allocation; no section then (logged). A large-
+  page section (`SEC_LARGE_PAGES`) is possible but untested with WHP and
+  dxgkrnl: later, if the owner wants both. `ram_keep_resident()` (the
+  working-set minimum) runs as before: the working set counts the view's
+  pages like private ones.
+
+**The API** (`src/core/base.h`, `src/core/guest_mem.h`):
+
+| Call | What |
+|---|---|
+| `gpa_ram_pages(gpa, n, &off)` | machine code: whole 4 KB pages, all in low RAM or all in high RAM (never across the hole, never firmware, device memory or the IoSpace): the host pointer, contiguous for n bytes, and its offset in the RAM buffer = its offset in the section |
+| `gpa_pfn_runs(pfn, count, runs, max)` | machine code: a guest page list (SETEXISTINGSYSMEMPAGES' PFNs) checked page by page, merged into runs of the section; 0 if any page is not RAM or more runs than allowed |
+| `host_ram_section()` | 1 when guest RAM is the section (KVM: 0) |
+| `host_ram_view(gpa, n, &v)` | another read-write view of one RAM range |
+| `host_ram_view_pages(pfn, count, &v)` | one contiguous host view of the listed guest pages in order (at most 1 GB, 4096 runs): what the host GPU can be given as pSystemMem |
+| `host_ram_view_close(&v)` | unmaps it |
+
+The stitched view is the reason for the section. A guest allocation's
+pages are scattered over guest RAM, and D3DKMTCreateAllocation2 takes one
+contiguous, page-aligned user address range. Private memory cannot be
+mapped a second time, so with private RAM the only contiguous range is a
+copy (route B). A section can: `VirtualAlloc2(MEM_RESERVE |
+MEM_RESERVE_PLACEHOLDER)` reserves the whole size, `VirtualFree(...,
+MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)` splits it in front of each run,
+and `MapViewOfFile3(..., MEM_REPLACE_PLACEHOLDER)` puts that run of the
+section there. Microsoft's documentation of MapViewOfFile3: with
+MEM_REPLACE_PLACEHOLDER "the 64k alignment requirements on Offset and
+BaseAddress do not apply"; the offset must be page aligned; Windows 10
+1803 or later. Both are looked up in kernelbase.dll at run time; without
+them only a single run is mapped (MapViewOfFile from a 64 KB boundary).
+
+**D3DKMTCreateAllocation2 over guest pages, from user mode: what the
+documentation and the Linux dxgkrnl say.**
+
+- D3DDDI_ALLOCATIONINFO2 (d3dukmdt.h, Microsoft Learn) has `union {
+  HANDLE hSection; const VOID *pSystemMem; }`: hSection "when
+  D3DKMT_CREATEALLOCATIONFLAGS::ExistingSection is set", pSystemMem
+  otherwise. The flags (d3dkmthk.h; the WSL kernel's uapi copy has the
+  same bits) include ExistingSysMem (bit 5), StandardAllocation (16) and
+  ExistingSection (17).
+- ExistingSection takes a section handle and no offset: it wraps a whole
+  section. D3D12's OpenExistingHeapFromFileMapping (Windows build 20348+)
+  is that path: "It wraps the entire VirtualAlloc region". Guest RAM is
+  one section for all of RAM, so ExistingSection would hand the GPU the
+  whole guest: not usable. A section per allocation would need guest
+  pages copied into it: route B again.
+- ExistingSysMem with pSystemMem is the path: a user address the kernel
+  probes and locks for the GPU (MDL; no "Lock pages in memory" right is
+  needed for that - D3D12's OpenExistingHeapFromAddress is the same call
+  for applications). The Linux dxgkrnl's checks for a standard
+  EXISTINGHEAP allocation (ioctl.c): sysmem not NULL and page aligned,
+  ExistingSysMem set; the size from D3DKMT_STANDARDALLOCATION_EXISTINGHEAP;
+  it pins the pages long-term (pin_user_pages_fast, FOLL_LONGTERM) and
+  sends the host their PFNs. Windows' dxgkrnl is expected to do the same
+  with MmProbeAndLockPages: pagefile-backed section views can be locked
+  like private memory.
+- Page locking and WHP: the pages are then locked twice, by the host's
+  dxgkrnl for the GPU and mapped by the partition; the guest keeps
+  writing them, and the GPU sees its writes (no copy, no coherency step
+  beyond the guest's own flushes). Locked pages cannot be trimmed: the
+  per-process limits on locked bytes (the security list above) apply.
+- The size question (route B's "open problem") changes: with route A the
+  host allocation can be made when the guest's page list arrives
+  (SETEXISTINGSYSMEMPAGES), over a view of exactly those pages; for a
+  standard EXISTINGHEAP allocation the size is pages x 4 KB.
+
+**To check on Windows (first test of route A), in this order:**
+
+1. `set VSLOP_DEBUG=gpup` and start any VM: the log line "a N MB section
+   backed by the paging file"; the guest boots (WHvMapGpaRange accepts a
+   section view - the documentation names no restriction, and vslop
+   has so far given it private memory only). With -m 8192 (RAM above 4 GB) and with the
+   largest -m the host allows (commit charge as before: SEC_COMMIT
+   commits all of it at start). `VSLOP_GPUP_RAMSECTION=0`: "private
+   memory". Without VSLOP_DEBUG=gpup: no line, as before.
+2. A snapshot save and load with the switch on but the bus off (no
+   -hyperv): the RAM goes through gpa_ram_span() as before.
+3. `-mem-pages large` with the switch: "private large pages, not a
+   section".
+4. The stitched view: a test hook (not built yet; route B's agent or the
+   next round) that calls host_ram_view_pages() on a few scattered guest
+   pages and checks that writes through the view show in the guest.
+5. D3DKMTCreateAllocation2 with a standard EXISTINGHEAP allocation over a
+   stitched view: whether dxgkrnl accepts a range made of several views
+   (several VADs). D3D12's documentation says "the entire VirtualAlloc
+   region", which may mean one region is required. If it is, only
+   allocations whose guest pages form one run can be wrapped (the guest's
+   large allocations often do), and the others are copied (route B).
+
+**Open risks.** WHP with a section view (item 1). dxgkrnl and a range of
+several views (item 5). Each run is a view (a VAD) in vslop's process: a
+guest with many scattered allocations makes many of them - the per-
+process caps must count runs, not only bytes. The section's pages are
+pagefile-backed and can still be paged out like private RAM (the
+working-set minimum is the same soft promise). The handle is never
+duplicated or inherited; no other process can open it (no name).
 
 ## Iterating without a restart: the control port's gpup commands
 
