@@ -66,6 +66,11 @@ Start-Sleep -Seconds 3
 $mmcw = Get-Process mmc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
 if ($mmcw) { Place $mmcw 0 0 $half $sh }
 
+# GPU-only measurement first (no window), to compare with the host
+New-Item -ItemType Directory -Force (Join-Path $d 'reports') | Out-Null
+Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless.txt" -RedirectStandardError "$d\reports\headless-err.txt"
+& $hv text "$d\reports\headless.txt"
+& $hv text "$d\reports\headless-err.txt"
 Remove-Item "$d\d3dspin.log" -ErrorAction SilentlyContinue
 $spin = Start-Process (Join-Path $d 'd3dspin.exe') -WorkingDirectory $d -PassThru
 Place $spin $half 0 ($sw - $half) $sh

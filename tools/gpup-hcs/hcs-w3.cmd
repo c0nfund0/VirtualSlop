@@ -14,7 +14,10 @@ setlocal
 cd /d "%~dp0"
 if "%~1"=="" (echo usage: hcs-w3.cmd PATH\w11-gpup.vhd & goto :end)
 set "VHD=%~f1"
-if not exist "%VHD%" (echo no %VHD% & goto :end)
+if /i "%~x1"==".vdi" set "VHD=%~dp1w11-gpup.vhd"
+if /i not "%VHD:~-4%"==".vhd" (echo give disk.vdi or the converted w11-gpup.vhd & goto :end)
+if not exist "%VHD%" (echo no %VHD%: run hcs-w1.cmd first, it makes the copy & goto :end)
+echo booting the copy %VHD% (disk.vdi itself is never used)
 if not exist hcs-w3-put.ok (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0hcs-vhd-put.ps1" -Vhd "%VHD%" -From "%~dp0hcs-w3-in" > hcs-w3-put.txt 2>&1
   type hcs-w3-put.txt
