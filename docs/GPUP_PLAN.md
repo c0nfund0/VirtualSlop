@@ -3061,6 +3061,63 @@ need a guest display driver, which the owner's rules forbid (5.3 (d)).
   - What remains is the guest (a timer, hvshot's 3 s shots, the vGPU's
     periodic work) or the GPU scheduling of the GPU-P partition.
 
+### 5.13 Run 6 and the changes for run 7
+
+**Run 6:**
+
+- With the event sink and a new control for each attempt, every attempt
+  still ended at once with reason 4. **So reusing the control was not the
+  cause; the event sink was.**
+- Without the sink (`--events off`): no reconnects, and `Connected` read 1
+  from the guest's boot on.
+  - The window measured a steady 10-13 changes/s with 94-110 ms gaps.
+  - **But the window was all white except its title bar** for the whole
+    run, even after Windows had logged on.
+  - So the "48 changes/s" in run 4 was most likely flicker too. We have
+    not yet seen the VM's screen through the viewer.
+
+**Compared with NanaBox (facts only):**
+
+- **Hosting is the same:** system atl.dll's AtlAxWin with
+  AtlAxAttachControl, which handles the in-place activation (site, frame,
+  DoVerb). Suspect (A), wrong hosting, is less likely.
+- **Settings we did not send:**
+  - extended properties (IMsRdpExtendedSettings::put_Property):
+    `EnableFrameBufferRedirection`, `EnableHardwareMode`,
+    `AllowAxToContainerEvents`, `AllowRelativeMouseMode`;
+  - `ContainerHandledFullScreen` and `PerformanceFlags` (enhanced
+    graphics, font smoothing, desktop composition).
+  - The frame-buffer redirection is the likely reason for the white
+    window (suspect B).
+- **Settings we sent that NanaBox does not:** `DesktopWidth`/`Height` and
+  `ColorDepth`. NanaBox sets them only for enhanced sessions; a basic
+  session takes the VM's own mode.
+- **The event sink:** NanaBox's is a C++/WinRT object, which is agile
+  (IAgileObject and the free-threaded marshaler). It is advised before the
+  control is attached to its window. Ours was neither agile nor advised
+  first. If the control calls the sink from its own thread, a non-agile
+  sink must be marshaled, which would fit a connection that fails at
+  once.
+
+**Changes for run 7:**
+
+- **gpup_hcs_view:**
+  - Sends the NanaBox settings above, and no longer sends the desktop
+    size or colour depth.
+  - The event sink is agile and advised before attaching, but is off by
+    default.
+  - Our frame does not erase its background.
+  - `--diag`, once a second:
+    - the control's own window (IOleWindow::GetWindow): handle, rect,
+      visibility;
+    - the white share and checksum of PrintWindow(control), of the screen
+      under it, and of the AtlAxWin on screen;
+    - every 10 s, our child windows.
+    - With `--events on --diag`, the sink also logs every interface the
+      control asks it for and does not get.
+- **hcs-w7.cmd** runs with `--diag` and no event sink. **hcs-w7-events.cmd**
+  runs `--events on --diag`.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

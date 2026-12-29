@@ -30,9 +30,13 @@
  *              copied from the screen every 5 ms and compared); gaps over
  *              50 ms are written with a timestamp. Measures what the host
  *              user sees, guest render + RDP + host composition together.
- *   --events   on (default): take the session state from the control's
- *              events (IMsTscAxEvents), log disconnect reasons; off: no
- *              event sink at all (run 4's way)
+ *   --events   off (default): no event sink (run 6: with one, every
+ *              connection ended at once); on: take the session state from
+ *              the control's events (IMsTscAxEvents, an agile sink now),
+ *              log disconnect reasons
+ *   --diag     once a second: the control's own window (handle, rect,
+ *              visible), our child windows, and white share and checksum
+ *              of PrintWindow(control) against the screen copy
  *   --reuse    off (default): a new control for every connection attempt
  *              (run 4: worked); on: reconnect the same control (run 5:
  *              every attempt after the first failure ended at once with
@@ -84,6 +88,10 @@ static const GUID CLSID_RdpStaContext =
     {0xFB332AE7, 0x0055, 0x4208, {0x92, 0xB7, 0x20, 0x41, 0x0C, 0xA8, 0x38, 0x2B}};
 static const GUID DIID_IMsTscAxEvents =
     {0x336d5562, 0xefa8, 0x482e, {0x8c, 0xb3, 0xc5, 0xc0, 0xfc, 0x7a, 0x7d, 0xb6}};
+static const GUID IID_IMsRdpExtendedSettings =
+    {0x302d8188, 0x0052, 0x4807, {0x80, 0x6a, 0x36, 0x2b, 0x62, 0x8f, 0x9a, 0xc5}};
+static const GUID IID_IAgileObject_ =
+    {0x94ea2b94, 0xe9cc, 0x49e0, {0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}};
 static const GUID IID_IRdpPlatformContext =
     {0xFB332AE7, 0x000E, 0x4208, {0x92, 0xB7, 0x20, 0x41, 0x0C, 0xA8, 0x38, 0x2B}};
 
@@ -129,7 +137,7 @@ static pRDPBASE_CreateInstance g_rdpbase_create;
 static wchar_t *g_pipe;
 static int g_res_w = 1600, g_res_h = 900;
 static HANDLE g_parent;
-static int g_events = 1, g_reuse = 0, g_need_new;
+static int g_events = 0, g_reuse = 0, g_need_new, g_diag;
 static FILE *g_log;
 static int g_state; /* 0 idle, 1 pipe connecting, 2 RDP session (until OnDisconnected) */
 static ULONGLONG g_state_since;
@@ -302,10 +310,26 @@ typedef struct {
 static HRESULT STDMETHODCALLTYPE ev_qi(events *self, REFIID riid, void **out)
 {
     if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &DIID_IMsTscAxEvents)) {
+        IsEqualGUID(riid, &DIID_IMsTscAxEvents) || IsEqualGUID(riid, &IID_IAgileObject_)) {
         *out = self;
         InterlockedIncrement(&self->refs);
         return S_OK;
+    }
+    /* Agile like NanaBox's C++/WinRT sink (IAgileObject + the free-threaded
+     * marshaler): the control may call it from another thread without
+     * marshaling; Invoke only posts messages, so that is safe. Run 6: a
+     * plain sink broke every connection ("reason 4"). */
+    if (IsEqualGUID(riid, &IID_IMarshal)) {
+        static IUnknown *ftm;
+        if (!ftm && FAILED(CoCreateFreeThreadedMarshaler((IUnknown *)self, &ftm)))
+            ftm = NULL;
+        if (ftm)
+            return IUnknown_QueryInterface(ftm, riid, out);
+    }
+    if (g_diag) {
+        wchar_t g[40];
+        StringFromGUID2(riid, g, 40);
+        logf_("event sink asked for %ls: no\n", g);
     }
     *out = NULL;
     return E_NOINTERFACE;
@@ -603,6 +627,109 @@ static DWORD WINAPI measure_thread(void *arg)
 
 static void create_control(void);
 
+/* ---- --diag ---- */
+static BOOL CALLBACK diag_child(HWND w, LPARAM n)
+{
+    if ((*(int *)n)++ >= 16)
+        return FALSE;
+    wchar_t cls[64] = L"";
+    GetClassNameW(w, cls, 64);
+    RECT r;
+    GetWindowRect(w, &r);
+    MapWindowPoints(NULL, g_main, (POINT *)&r, 2);
+    logf_("diag:   child %p %ls (%ld,%ld)-(%ld,%ld) %s parent %p\n", (void *)w, cls, r.left, r.top,
+          r.right, r.bottom, IsWindowVisible(w) ? "visible" : "HIDDEN", (void *)GetParent(w));
+    return TRUE;
+}
+
+/* share of pure white pixels (in %) and a checksum of a 32-bit DIB */
+static void pixel_stats(const unsigned *px, int w, int h, int *white, unsigned long long *hash)
+{
+    unsigned long long x = 1469598103934665603ull, n = 0, wh = 0;
+    for (int y = 0; y < h; y += 2)
+        for (int i = 0; i < w; i += 2) {
+            unsigned c = px[(size_t)y * (size_t)w + (size_t)i] & 0xffffff;
+            wh += c == 0xffffff;
+            n++;
+            x = (x ^ c) * 1099511628211ull;
+        }
+    *white = n ? (int)(wh * 100 / n) : -1;
+    *hash = x;
+}
+
+/* PrintWindow (what the window itself draws) or a screen copy (what is
+ * on screen) of w into a DIB, then pixel_stats */
+static int grab_stats(HWND w, int use_print, int *white, unsigned long long *hash)
+{
+    RECT r;
+    if (!GetClientRect(w, &r) || r.right <= 0 || r.bottom <= 0)
+        return 0;
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = r.right;
+    bi.bmiHeader.biHeight = -r.bottom;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HDC mem = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    int ok = 0;
+    if (bmp) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        if (use_print) {
+            ok = PrintWindow(w, mem, 1 | 2); /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */
+        } else {
+            POINT o = {0, 0};
+            ClientToScreen(w, &o);
+            HDC sc = GetDC(NULL);
+            ok = BitBlt(mem, 0, 0, r.right, r.bottom, sc, o.x, o.y, SRCCOPY);
+            ReleaseDC(NULL, sc);
+        }
+        GdiFlush();
+        if (ok)
+            pixel_stats(bits, r.right, r.bottom, white, hash);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(mem);
+    return ok;
+}
+
+static void diag_tick(void)
+{
+    HWND cw = NULL;
+    IOleWindow *ow = NULL;
+    if (g_ctl && SUCCEEDED(IUnknown_QueryInterface(g_ctl, &IID_IOleWindow, (void **)&ow))) {
+        IOleWindow_GetWindow(ow, &cw);
+        IOleWindow_Release(ow);
+    }
+    RECT r = {0, 0, 0, 0};
+    if (cw) {
+        GetWindowRect(cw, &r);
+        MapWindowPoints(NULL, g_main, (POINT *)&r, 2);
+    }
+    int pw_white = -1, sc_white = -1, ax_white = -1;
+    unsigned long long pw_hash = 0, sc_hash = 0, ax_hash = 0;
+    if (cw) {
+        grab_stats(cw, 1, &pw_white, &pw_hash);
+        grab_stats(cw, 0, &sc_white, &sc_hash);
+    }
+    grab_stats(g_ax, 0, &ax_white, &ax_hash);
+    logf_("diag: control window %p (%ld,%ld)-(%ld,%ld) %s; PrintWindow white %d%% #%08llx; "
+          "screen white %d%% #%08llx; AtlAxWin on screen white %d%% #%08llx; state %d rdp %ld\n",
+          (void *)cw, r.left, r.top, r.right, r.bottom,
+          cw ? (IsWindowVisible(cw) ? "visible" : "HIDDEN") : "-", pw_white,
+          pw_hash & 0xffffffffull, sc_white, sc_hash & 0xffffffffull, ax_white,
+          ax_hash & 0xffffffffull, g_state, (long)g_rdp_state);
+    static int every;
+    if (every++ % 10 == 0) {
+        int n = 0;
+        EnumChildWindows(g_main, diag_child, (LPARAM)&n);
+    }
+}
+
 static void layout(void)
 {
     RECT r;
@@ -631,7 +758,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         g_state = 0;
         g_state_since = GetTickCount64();
         return 0;
+    case WM_ERASEBKGND:
+        return 1; /* the control covers the whole client area */
     case WM_TIMER:
+        if (g_diag) {
+            static int half;
+            if (half++ & 1)
+                diag_tick();
+        }
         if (g_parent && WaitForSingleObject(g_parent, 0) == WAIT_OBJECT_0) {
             logf_("the VM's process ended\n");
             g_exit_reason = "the VM's process ended";
@@ -715,6 +849,25 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+/* IMsRdpExtendedSettings::put_Property (vtable slot 3) */
+static void ext_prop_bool(const wchar_t *name, int val)
+{
+    IUnknown *x = NULL;
+    HRESULT hr = IUnknown_QueryInterface(g_ctl, &IID_IMsRdpExtendedSettings, (void **)&x);
+    if (SUCCEEDED(hr)) {
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_BOOL;
+        v.boolVal = val ? VARIANT_TRUE : VARIANT_FALSE;
+        BSTR b = SysAllocString(name);
+        typedef HRESULT(STDMETHODCALLTYPE * put_prop)(void *, BSTR, VARIANT *);
+        hr = ((put_prop)VT_FN(x, 3))(x, b, &v);
+        SysFreeString(b);
+        IUnknown_Release(x);
+    }
+    logf_("extended %ls = %d: 0x%08lX\n", name, val, (unsigned long)hr);
+}
+
 static void setup_control(void)
 {
     /* settings from NanaBox's client set-up (facts): no server
@@ -728,8 +881,18 @@ static void setup_control(void)
         put_bool(adv, L"SmartSizing", 1); /* scale to the window */
         put_bool(adv, L"GrabFocusOnConnect", 1);
         put_long(adv, L"MinInputSendInterval", 5);
+        put_bool(adv, L"ContainerHandledFullScreen", 1);
+        /* TS_PERF_ENABLE_ENHANCED_GRAPHICS | FONT_SMOOTHING | DESKTOP_COMPOSITION */
+        put_long(adv, L"PerformanceFlags", 0x00000010 | 0x00000080 | 0x00000100);
         IDispatch_Release(adv);
     }
+    /* NanaBox sets these extended properties for its VM sessions; the
+     * frame-buffer redirection is likely what a basic session's picture
+     * needs (run 6: connected, but the window stayed white) */
+    ext_prop_bool(L"AllowAxToContainerEvents", 1);
+    ext_prop_bool(L"EnableHardwareMode", 1);
+    ext_prop_bool(L"EnableFrameBufferRedirection", 1);
+    ext_prop_bool(L"AllowRelativeMouseMode", 1);
     IDispatch *sec = sub_object(L"SecuredSettings3");
     if (!sec)
         sec = sub_object(L"SecuredSettings2");
@@ -737,9 +900,8 @@ static void setup_control(void)
         put_long(sec, L"KeyboardHookMode", 1); /* Win/Alt+Tab go to the VM */
         IDispatch_Release(sec);
     }
-    put_long(g_ctl_disp, L"DesktopWidth", g_res_w);
-    put_long(g_ctl_disp, L"DesktopHeight", g_res_h);
-    put_long(g_ctl_disp, L"ColorDepth", 32);
+    /* no DesktopWidth/Height/ColorDepth: a basic session takes the VM's
+     * own mode (NanaBox sets them only for enhanced sessions) */
     put_str(g_ctl_disp, L"ConnectingText", L"Connecting to the VM ...");
 }
 
@@ -774,11 +936,11 @@ static void create_control(void)
     hr = IUnknown_QueryInterface(g_ctl, &IID_IDispatch, (void **)&g_ctl_disp);
     if (FAILED(hr))
         fatal(L"the RDP control's IDispatch", hr);
+    if (g_events)
+        advise_events(); /* before attaching, as NanaBox does */
     hr = g_ax_attach(g_ctl, g_ax, NULL);
     if (FAILED(hr))
         fatal(L"AtlAxAttachControl", hr);
-    if (g_events)
-        advise_events();
     setup_control();
 }
 
@@ -809,7 +971,7 @@ static void usage(void)
     MessageBoxW(NULL,
                 L"usage: gpup_hcs_view --pipe \\\\.\\pipe\\NAME.BasicSession [--name TEXT]\n"
                 L"           [--res WxH] [--parent PID] [--measure FILE]\n"
-                L"           [--events on|off] [--reuse on|off]",
+                L"           [--events on|off] [--reuse on|off] [--diag]",
                 L"VirtualSlop viewer", MB_ICONINFORMATION);
     ExitProcess(1);
 }
@@ -835,7 +997,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             DWORD pid = (DWORD)wcstoul(argv[++i], NULL, 10);
             g_parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
         } else if (!wcscmp(argv[i], L"--events") && i + 1 < argc) {
-            g_events = wcscmp(argv[++i], L"off") != 0;
+            g_events = !wcscmp(argv[++i], L"on");
+        } else if (!wcscmp(argv[i], L"--diag")) {
+            g_diag = 1;
         } else if (!wcscmp(argv[i], L"--reuse") && i + 1 < argc) {
             g_reuse = !wcscmp(argv[++i], L"on");
         } else if (!wcscmp(argv[i], L"--measure") && i + 1 < argc)
