@@ -1572,21 +1572,25 @@ static uint32_t submit_cmd(uint32_t proc, const uint8_t *a, uint32_t after, char
     memcpy(priv, a + SUB_ARGS + 4 * s.nhist, s.priv_len);
     s.priv = priv;
     if (!gpv_host.submit) { snprintf(wb, wbn, "SUBMITCOMMAND: no host submissions, refused"); return ST_NOT_SUPPORTED; }
-    uint32_t cut = 0, orig = s.priv_len;
-    if (env_u32("VSLOP_GPUP_SUBMITPRIV_MAX", 0, &cut) && cut && cut < SUB_PRIV_MAX) {
-        if (gpv_sub_fused) {
-            snprintf(wb, wbn, "SUBMITCOMMAND: refused (SUBMITPRIV_MAX fuse: the host reported the device removed; gpup replug resets it)");
-            return ST_NOT_SUPPORTED;
-        }
-        if (s.priv_len > cut) s.priv_len = cut;
-    } else cut = 0;
+    uint32_t cut = 0, orig = s.priv_len, olen = s.length;
+    int test = 0;   /* a test switch changed what goes to the host: the fuse applies */
+    const char *pm = gpv_getenv("VSLOP_GPUP_SUBMITPRIV_MAX");
+    if (pm && !strcmp(pm, "zero")) { s.priv_len = 0; test = 1; }   /* no private data, a NULL pointer */
+    else if (env_u32("VSLOP_GPUP_SUBMITPRIV_MAX", 0, &cut) && cut && cut < SUB_PRIV_MAX) { if (s.priv_len > cut) s.priv_len = cut; test = 1; }
+    else cut = 0;
+    const char *lz = gpv_getenv("VSLOP_GPUP_SUBMITLEN_ZERO");
+    if (lz && !strcmp(lz, "on")) { s.length = 0; test = 1; }   /* dxgkrnl returns before the driver: its own checks alone */
+    if (test && gpv_sub_fused) {
+        snprintf(wb, wbn, "SUBMITCOMMAND: refused (SUBMITPRIV_MAX fuse: the host reported the device removed; gpup replug resets it)");
+        return ST_NOT_SUPPORTED;
+    }
     int32_t hs = gpv_host.submit(&s);
-    if (cut && sub_fatal((uint32_t)hs) && !gpv_sub_fused) {
+    if (test && sub_fatal((uint32_t)hs) && !gpv_sub_fused) {
         gpv_sub_fused = 1;
         vlog(LOG_WARN, "gpup: SUBMITPRIV_MAX %u: the host answered NTSTATUS 0x%08X (device removed): submissions stopped until the next gpup replug",
              (unsigned)cut, (unsigned)hs);
     }
-    if (cut && s.priv_len < orig && hs >= 0 && !gpv_sub_cut_ok++)
+    if (test && s.priv_len < orig && hs >= 0 && !gpv_sub_cut_ok++)
         vlog(LOG_WARN, "gpup: SUBMITPRIV_MAX %u: the host ACCEPTED a cut submission (%u of %u bytes of private data, NTSTATUS 0x%08X): "
              "the refusal was the size check; the host driver now reads cut data", (unsigned)cut, (unsigned)s.priv_len, (unsigned)orig, (unsigned)hs);
     gpv_sub_log[gpv_sub_n % GPV_SUB_LOG].priv_len = s.priv_len;   /* gpup ctxprobe shows them */
@@ -1599,6 +1603,10 @@ static uint32_t submit_cmd(uint32_t proc, const uint8_t *a, uint32_t after, char
     if (s.priv_len < orig) {
         size_t k = strlen(wb);
         snprintf(wb + k, k < wbn ? wbn - k : 0, " (private data cut from %u bytes, SUBMITPRIV_MAX)", (unsigned)orig);
+    }
+    if (s.length != olen) {
+        size_t k = strlen(wb);
+        snprintf(wb + k, k < wbn ? wbn - k : 0, " (command length 0 sent for 0x%X, SUBMITLEN_ZERO)", (unsigned)olen);
     }
     return (uint32_t)hs;
 }
@@ -2552,7 +2560,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID", "ALLOCSIZE", "SUBMIT", "SUBMITPRIV_MAX" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID", "ALLOCSIZE", "SUBMIT", "SUBMITPRIV_MAX", "SUBMITLEN_ZERO" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10) || !strncmp(k, "QAIPATCH_", 9) || !strncmp(k, "ESCFAKE_", 8)) {
@@ -2586,7 +2594,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") || !strcmp(kk, "SUBMIT") || !strcmp(kk, "SUBMITPRIV_MAX") || !strncmp(kk, "QAIPATCH_", 9) || !strncmp(kk, "ESCFAKE_", 8) ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") || !strcmp(kk, "SUBMIT") || !strcmp(kk, "SUBMITPRIV_MAX") || !strncmp(kk, "QAIPATCH_", 9) || !strncmp(kk, "ESCFAKE_", 8) || !strcmp(kk, "SUBMITLEN_ZERO") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -2611,7 +2619,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT); tests only: SUBMITPRIV_MAX=N (submit private data cut to N bytes, stopped once the host reports the device removed), QAIPATCH_<n> (TYPE:OFFSET:HEXBYTES on QUERYADAPTERINFO answers, TYPE decimal), ESCFAKE_<n> (CODE:OFFSET:HEXBYTES, CODE hex: escapes with that code at +16 answered by vslop, not the host)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT); tests only: SUBMITPRIV_MAX=N|zero (submit private data cut to N bytes, or none; SUBMITLEN_ZERO=on: command length 0; stopped once the host reports the device removed), QAIPATCH_<n> (TYPE:OFFSET:HEXBYTES on QUERYADAPTERINFO answers, TYPE decimal), ESCFAKE_<n> (CODE:OFFSET:HEXBYTES, CODE hex: escapes with that code at +16 answered by vslop, not the host)\n");
 #undef GP
     return at;
 }

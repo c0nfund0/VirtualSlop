@@ -1820,6 +1820,18 @@ static void test_vgpu(void)
                 n = dxg_vgpu(b, 20, su, sizeof su);
                 CHECK(vg_call(b, n, 0xE1, r, sizeof r, &rl) && le32(r) == 0 && fsu_n == fsn + 2 && fsu.priv_len == 8 && fsu.priv[7] == 0xE5,
                       "SUBMITPRIV_MAX 8: 8 of the 16 bytes of private data to the host");
+                gpupv_ctl_set("SUBMITPRIV_MAX", "zero", cm, sizeof cm);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE1, r, sizeof r, &rl) && le32(r) == 0 && fsu_n == fsn + 3 && fsu.priv_len == 0 && fsu.length == 0x8000,
+                      "SUBMITPRIV_MAX zero: no private data to the host");
+                gpupv_ctl_set("SUBMITPRIV_MAX", "", cm, sizeof cm);
+                gpupv_ctl_set("SUBMITLEN_ZERO", "on", cm, sizeof cm);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE1, r, sizeof r, &rl) && le32(r) == 0 && fsu_n == fsn + 4 && fsu.length == 0 && fsu.priv_len == 16,
+                      "SUBMITLEN_ZERO=on: command length 0 to the host (dxgkrnl's own checks only)");
+                gpupv_ctl_set("SUBMITLEN_ZERO", "", cm, sizeof cm);
+                gpupv_ctl_set("SUBMITPRIV_MAX", "8", cm, sizeof cm);
+                fsn += 2;
                 fsu_ret = (int32_t)0xC00002B6u;
                 n = dxg_vgpu(b, 20, su, sizeof su);
                 CHECK(vg_call(b, n, 0xE2, r, sizeof r, &rl) && le32(r) == 0xC00002B6u && fsu_n == fsn + 3, "SUBMITPRIV_MAX: the host reports the device removed");
