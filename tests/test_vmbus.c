@@ -928,9 +928,17 @@ static int vg_call(uint8_t *b, uint32_t n, uint64_t tid, uint8_t *r, uint32_t rm
     while (g_recv(&h2g, &type, &t, r, rmax, &dl)) if (type == VMB_PKT_COMP && t == tid) { got = 1; *rl = dl; }
     return got;
 }
+static uint32_t fq_type, fq_size, fq_in0;
+static int32_t fake_qai(uint32_t type, void *data, uint32_t size)
+{
+    uint8_t *d = data;
+    fq_type = type; fq_size = size; memcpy(&fq_in0, d, 4);
+    for (uint32_t i = 4; i < size; i++) d[i] = (uint8_t)(0xA0 + i);
+    return 0;
+}
 static void test_vgpu(void)
 {
-    static uint8_t b[256], r[1024];
+    static uint8_t b[1024], r[1024];
     uint32_t rl = 0;
     initiate(0x60000, 0, 0);
     msg_type(3);
@@ -979,6 +987,43 @@ static void test_vgpu(void)
     p32(qa + 4, 0);
     n = dxg_vgpu(b, 2, qa, 8);
     CHECK(vg_call(b, n, 0x75, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO for 0 bytes: the status alone");
+    {   /* the types a real host answers (dev_gpupv.c QAI_OK) */
+        uint8_t q[8 + 524];
+        memset(q, 0, sizeof q);
+        p32(q, 30); p32(q + 4, 4); p32(q + 8, 0xA2);
+        n = dxg_vgpu(b, 2, q, 12);
+        CHECK(vg_call(b, n, 0x77, r, sizeof r, &rl) && rl == 8 && le32(r) == 0 && le32(r + 4) == 1, "QAI PHYSICALADAPTERCOUNT (30): success, 1");
+        p32(q, 30); p32(q + 4, 8);
+        n = dxg_vgpu(b, 2, q, 16);
+        CHECK(vg_call(b, n, 0x78, r, sizeof r, &rl) && rl == 16 && le32(r) == 0xC00000BBu, "QAI 30 with 8 bytes (not its size): refused (12 bytes, padded to 16)");
+        p32(q, 1); p32(q + 4, 524); p32(q + 8, 0);
+        n = dxg_vgpu(b, 2, q, 8 + 524);
+        CHECK(vg_call(b, n, 0x79, r, sizeof r, &rl) && rl == 528 && le32(r) == 0xC000000Du && le32(r + 4) == 0,
+              "QAI UMDRIVERNAME version 0: STATUS_INVALID_PARAMETER, the input echoed (as a real host)");
+        p32(q, 31); p32(q + 4, 28); p32(q + 8, 5);
+        n = dxg_vgpu(b, 2, q, 8 + 28);
+        CHECK(vg_call(b, n, 0x7B, r, sizeof r, &rl) && rl == 32 && le32(r) == 0xC00000BBu, "QAI forwarded type without a host D3DKMT: not supported");
+        GpupHost h;
+        memset(&h, 0, sizeof h);
+        h.valid = 1; h.qai = fake_qai; h.kmt_type = 0x31B;
+        gpupv_set_host(&h);
+        n = dxg_vgpu(b, 2, q, 8 + 28);
+        CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
+              r[4 + 4] == 0xA4 && r[4 + 27] == 0xA0 + 27,
+              "QAI PHYSICALADAPTERDEVICEIDS: the host's D3DKMT, the guest's physical adapter index 5 made 0, the answer as long as asked");
+        p32(q, 1); p32(q + 4, 524); p32(q + 8, 3); memset(q + 12, 0x41, 64);
+        n = dxg_vgpu(b, 2, q, 8 + 524);
+        CHECK(vg_call(b, n, 0x7D, r, sizeof r, &rl) && rl == 528 && le32(r) == 0 && fq_type == 1 && fq_in0 == 3,
+              "QAI UMDRIVERNAME version 3 (D3D12): the host's");
+        p32(q, 48); p32(q + 4, 552);
+        n = dxg_vgpu(b, 2, q, 8 + 552 > sizeof q ? 8 + 524 : 8 + 552);
+        CHECK(vg_call(b, n, 0x7E, r, sizeof r, &rl) && rl == 560 && le32(r) == 0xC00000BBu, "QAI QUERYREGISTRY without all its bytes: refused");
+        gpupv_set_host(NULL);
+        uint8_t fe[4] = { 7, 0, 0, 0 };
+        n = dxg_vgpu(b, 68, fe, 4);
+        CHECK(vg_call(b, n, 0x7F, r, sizeof r, &rl) && rl == 16 && le32(r) == 0 && le32(r + 4) == 0 && le32(r + 8) == 0,
+              "ISFEATUREENABLED: success, the feature not known or enabled (16 bytes)");
+    }
     uint8_t le[32] = { 0 };
     p32(le + 4, 2); p32(le + 8, 0xC0000001u);
     n = dxg_vgpu(b, 65, le, 32);

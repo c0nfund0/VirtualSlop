@@ -839,6 +839,30 @@ switched to 0:7032 and stopped at stage 5. With the real host's layout
 all three places (GUID, config 0xD4, GIAI +704) carry the same vGPU
 LUID, which is the leading candidate for the stage-5 refusal.
 
+## test51: past the global channel; QUERYADAPTERINFO
+
+With the fixed global instance, test51 opened the global channel before
+the vGPU channel, and OPENADAPTER and GIAI succeeded. Because of the async
+flag, the next request came on the global channel: QUERYADAPTERINFO type
+30 (PHYSICALADAPTERCOUNT, 4 bytes). vslop refused it, and vrd stopped with
+LOGEVENT stage 11, 0xC00000BB. ISFEATUREENABLED_GLOBAL (1022) followed
+after the adapter stopped.
+
+vslop now answers QUERYADAPTERINFO for the types and exact sizes the real
+host answered (dev_gpupv.c QAI_OK, none with pointers):
+- most are forwarded to the host's D3DKMTQueryAdapterInfo on the backing
+  adapter, opened by LUID, with any physical adapter index forced to 0;
+- PHYSICALADAPTERCOUNT is answered with 1;
+- UMDRIVERNAME is answered only for D3D12 (version 3); other versions get
+  STATUS_INVALID_PARAMETER, as the real host did;
+- QUERYREGISTRY gets STATUS_OBJECT_NAME_NOT_FOUND.
+
+Other types and other sizes stay STATUS_NOT_SUPPORTED. UMDRIVERPRIVATE
+(type 0) is not forwarded yet, because its input goes to the host
+driver. ISFEATUREENABLED (68 and 1022) gets success with an all-zero
+descriptor and result: the feature is not known and not enabled. Each
+answer is logged with its type, size, NTSTATUS and first bytes.
+
 ## The Linux bench (tests/gpup_linux_bench.sh)
 
 A test bench that needs no Windows run: Microsoft's WSL2 kernel (GPL-2.0,

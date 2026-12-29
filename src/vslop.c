@@ -2561,6 +2561,33 @@ static uint32_t kmt_device_types(uint32_t at)
     return (((at >> 3) & 1) ? 3u : 0u) | (at & 4) | (((at >> 6) & 1) << 8) | (((at >> 1) & 1) ? 0xC00u : 0u);
 }
 
+/* QUERYADAPTERINFO for the guest (dev_gpupv.c lists the read-only types
+ * and sizes it forwards): the backing adapter, opened by its LUID once. */
+typedef struct { LUID luid; UINT hAdapter; } KmtOpenLuid;                                          /* D3DKMT_OPENADAPTERFROMLUID */
+typedef KmtStatus (APIENTRY *KmtOpenLuidFn)(KmtOpenLuid *);
+static KmtQueryFn kmt_qa;
+static KmtOpenLuidFn kmt_open;
+static LUID kmt_luid;
+static UINT kmt_h;
+static int32_t whp_gpup_qai(uint32_t type, void *data, uint32_t size)
+{
+    static int tried;
+    if (!kmt_h && !tried++ && kmt_open) {
+        KmtOpenLuid o;
+        memset(&o, 0, sizeof o);
+        o.luid = kmt_luid;
+        KmtStatus st = kmt_open(&o);
+        if (st >= 0) kmt_h = o.hAdapter;
+        vlog(LOG_NOTE, "gpup: host: D3DKMTOpenAdapterFromLuid %08lX:%08lX for QUERYADAPTERINFO: NTSTATUS 0x%08lX",
+             (unsigned long)kmt_luid.HighPart, (unsigned long)kmt_luid.LowPart, (unsigned long)st);
+    }
+    if (!kmt_h || !kmt_qa) return (int32_t)0xC00000BBu;   /* STATUS_NOT_SUPPORTED */
+    KmtQuery q;
+    memset(&q, 0, sizeof q);
+    q.hAdapter = kmt_h; q.type = type; q.data = data; q.size = size;
+    return (int32_t)kmt_qa(&q);
+}
+
 static void whp_gpup_host(void)
 {
     static int done;
@@ -2572,6 +2599,8 @@ static void whp_gpup_host(void)
     KmtEnumFn en = g ? (KmtEnumFn)(void (*)(void))GetProcAddress(g, "D3DKMTEnumAdapters2") : NULL;
     KmtQueryFn qa = g ? (KmtQueryFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryAdapterInfo") : NULL;
     KmtCloseFn cl = g ? (KmtCloseFn)(void (*)(void))GetProcAddress(g, "D3DKMTCloseAdapter") : NULL;
+    kmt_qa = qa;
+    kmt_open = g ? (KmtOpenLuidFn)(void (*)(void))GetProcAddress(g, "D3DKMTOpenAdapterFromLuid") : NULL;
     if (!en || !qa || !cl) {
         vlog(LOG_NOTE, "gpup: host: no D3DKMT in gdi32 (EnumAdapters2 %s, QueryAdapterInfo %s, CloseAdapter %s): "
              "GETINTERNALADAPTERINFO made up", en ? "found" : "missing", qa ? "found" : "missing", cl ? "found" : "missing");
@@ -2705,6 +2734,11 @@ static void whp_gpup_host(void)
     {   /* a vGPU LUID of its own, as a real host allocates one per vGPU */
         LUID l;
         if (AllocateLocallyUniqueId(&l)) best.vgpu_luid = (uint64_t)(uint32_t)l.HighPart << 32 | l.LowPart;
+    }
+    if (picked) {   /* QUERYADAPTERINFO answered from this adapter */
+        kmt_luid.LowPart = best.luid_lo;
+        kmt_luid.HighPart = (LONG)best.luid_hi;
+        best.qai = whp_gpup_qai;
     }
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */
     if (picked)

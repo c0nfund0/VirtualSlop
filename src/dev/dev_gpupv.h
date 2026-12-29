@@ -50,7 +50,11 @@ typedef struct {
     int valid;
     uint32_t luid_lo, luid_hi;
     uint32_t device_types, copy_mode, ddi_version, flags;
-    uint32_t kmt_type;     /* D3DKMT_ADAPTERTYPE of the host adapter: QUERYADAPTERINFO type 15's answer (0: refused) */
+    uint32_t kmt_type;
+    /* the host's D3DKMTQueryAdapterInfo on the backing adapter (WHP), NULL
+     * without one: type, the buffer (in and out), its size; returns the
+     * NTSTATUS. Only called for the read-only types dev_gpupv.c lists. */
+    int32_t (*qai)(uint32_t type, void *data, uint32_t size);     /* D3DKMT_ADAPTERTYPE of the host adapter: QUERYADAPTERINFO type 15's answer (0: refused) */
     uint16_t desc[80];
     uint16_t inst[260];
     /* the DXGK consistency set (0: the default): the interface version in

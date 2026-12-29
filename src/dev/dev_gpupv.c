@@ -93,6 +93,39 @@ static uint8_t gpv_out[GPV_QAI_MAX + GPV_GIAI_PAD_MAX + 64];
 static VmbusChan *gpv_vgpu_ch;
 static uint32_t gpv_processes;
 #define KMTQAI_ADAPTERTYPE 15u   /* KMTQUERYADAPTERINFOTYPE (Linux's d3dkmthk.h) */
+#define ST_INVALID_PARAMETER 0xC000000Du
+#define ST_NAME_NOT_FOUND    0xC0000034u
+#define CMD_ISFEATUREENABLED_GLOBAL 1022u
+/* QUERYADAPTERINFO types answered, with the exact private data size each
+ * must have: the ones a real host answered in the WSL2 dump (the guest's
+ * user mode asks them after CREATEPROCESS). None carries a pointer.
+ * QF_FWD: the host's D3DKMTQueryAdapterInfo on the backing adapter, with
+ * any physical adapter index in the input set to 0 (pidx: its offset);
+ * QF_ONE: one physical adapter; QF_UMD: UMDRIVERNAME, only the D3D12
+ * driver (version 3), others STATUS_INVALID_PARAMETER as a real host;
+ * QF_NOTFOUND: STATUS_OBJECT_NAME_NOT_FOUND (registry queries, as a real
+ * host answered its one). Everything else: STATUS_NOT_SUPPORTED. */
+enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_NOTFOUND };
+static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] = {
+    { 15, QF_FWD, -1, 4 },     /* ADAPTERTYPE */
+    { 57, QF_FWD, -1, 4 },     /* ADAPTERTYPE_RENDER */
+    { 13, QF_FWD, -1, 4 },     /* DRIVERVERSION */
+    { 56, QF_FWD, -1, 4 },     /* DRIVERVERSION_RENDER */
+    { 18, QF_FWD, -1, 8 },     /* UMD_DRIVER_VERSION */
+    { 17, QF_FWD, -1, 12 },    /* WDDM_1_2_CAPS */
+    { 3, QF_FWD, -1, 24 },     /* GETSEGMENTSIZE */
+    { 31, QF_FWD, 0, 28 },     /* PHYSICALADAPTERDEVICEIDS: physical adapter index at 0 */
+    { 61, QF_FWD, 4, 56 },     /* NODEPERFDATA: node ordinal, physical adapter index at 4 */
+    { 62, QF_FWD, 0, 64 },     /* ADAPTERPERFDATA: physical adapter index at 0 */
+    { 60, QF_FWD, -1, 80 },    /* QUERY_ADAPTER_UNIQUE_GUID */
+    { 65, QF_FWD, -1, 8192 },  /* DRIVER_DESCRIPTION */
+    { 66, QF_FWD, -1, 8192 },  /* DRIVER_DESCRIPTION_RENDER */
+    { 55, QF_FWD, -1, 4 },     /* CHECKDRIVERUPDATESTATUS_RENDER */
+    { 27, QF_FWD, -1, 4 },     /* XBOX */
+    { 30, QF_ONE, -1, 4 },     /* PHYSICALADAPTERCOUNT */
+    { 1, QF_UMD, -1, 524 },    /* UMDRIVERNAME: version, 260 UTF-16 */
+    { 48, QF_NOTFOUND, -1, 552 },   /* QUERYREGISTRY */
+};
 static GpupHost gpv_host;   /* the host adapter (gpupv_set_host()), valid 0: none */
 static uint64_t iospace_base, iospace_len;
 
@@ -175,6 +208,7 @@ static void giai_show(const uint8_t *r, uint32_t n, uint32_t pad)
 
 /* The answer to a request that wants a completion. c: the command header,
  * after: the bytes past it (vGPU commands answered in their own layout). */
+static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
 static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int known, int show, const uint8_t *c, uint32_t after)
 {
     int isv = cmd < 1000;   /* vGPU commands come on the global channel too once GIAI's async flag is set */
@@ -192,6 +226,14 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         n = 8;
     }
     if (known && !isv && cmd == CMD_DESTROYPROCESS) { st = ST_SUCCESS; what = "STATUS_SUCCESS"; n = 4; }
+    /* ISFEATUREENABLED (vGPU 68, global 1022): status, the feature
+     * descriptor (6 bytes), the result (4): success with all zero - the
+     * feature not known, not supported, not enabled */
+    if (known && ((isv && cmd == V_ISFEATUREENABLED) || (!isv && cmd == CMD_ISFEATUREENABLED_GLOBAL))) {
+        st = ST_SUCCESS; n = 16;
+        snprintf(wb, sizeof wb, "STATUS_SUCCESS, feature %u not known, not enabled", after >= 4 ? (unsigned)le32(c + CMD_HDR) : 0u);
+        what = wb;
+    }
     for (size_t i = 0; known && isv && i < sizeof HANDLE_FIRST / sizeof HANDLE_FIRST[0]; i++)
         if (HANDLE_FIRST[i] == cmd) { st = 0; what = "a null handle"; }
     put32(r, st);
@@ -226,16 +268,40 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     case V_QUERYADAPTERINFO: {   /* status, then the private data the guest asked for (from interface version 40) */
         uint32_t pds = after >= 8 ? le32(c + CMD_HDR + 4) : 0;
         uint32_t qt = after >= 4 ? le32(c + CMD_HDR) : 0;
-        if (qt == KMTQAI_ADAPTERTYPE && pds == 4 && gpv_host.kmt_type && !(guest_if_version && guest_if_version < GPV_IF_VERSION)) {
-            put32(r, ST_SUCCESS); put32(r + 4, gpv_host.kmt_type); n = 8;
-            snprintf(wb, sizeof wb, "STATUS_SUCCESS, adapter type 0x%X (the host adapter's)", (unsigned)gpv_host.kmt_type);
+        int old = guest_if_version && guest_if_version < GPV_IF_VERSION;
+        int k = -1;
+        for (int i = 0; i < (int)(sizeof QAI_OK / sizeof QAI_OK[0]); i++) if (QAI_OK[i].type == qt) { k = i; break; }
+        if (!old && k >= 0 && pds == QAI_OK[k].size && after >= 8 + pds) {
+            uint8_t *d = r + 4;
+            memcpy(d, c + CMD_HDR + 8, pds);   /* the guest's input, a copy (the packet stays the guest's) */
+            uint32_t qs = ST_NOT_SUPPORTED;
+            switch (QAI_OK[k].how) {
+            case QF_FWD:
+                if (QAI_OK[k].pidx >= 0) put32(d + QAI_OK[k].pidx, 0);
+                if (gpv_host.qai) qs = (uint32_t)gpv_host.qai(qt, d, pds);
+                else if ((qt == 15 || qt == 57) && gpv_host.kmt_type) { put32(d, gpv_host.kmt_type); qs = ST_SUCCESS; }
+                break;
+            case QF_ONE: put32(d, 1); qs = ST_SUCCESS; break;
+            case QF_UMD:
+                if (le32(d) != 3) qs = ST_INVALID_PARAMETER;
+                else if (gpv_host.qai) { memset(d + 4, 0, pds - 4); qs = (uint32_t)gpv_host.qai(qt, d, pds); }
+                break;
+            default: qs = ST_NAME_NOT_FOUND; break;
+            }
+            put32(r, qs);
+            n = 4 + pds;
+            char hx8[3 * 16 + 4];
+            hex(d, pds < 16 ? pds : 16, hx8, sizeof hx8);
+            snprintf(wb, sizeof wb, "type %u, %u bytes: NTSTATUS 0x%08X%s, data %s", (unsigned)qt, (unsigned)pds, (unsigned)qs,
+                     QAI_OK[k].how == QF_FWD ? (gpv_host.qai ? " (the host's D3DKMT)" : " (no host D3DKMT)") : "", hx8);
             what = wb;
         } else if (pds <= GPV_QAI_MAX) {
             n = (guest_if_version && guest_if_version < GPV_IF_VERSION ? 0 : 4) + pds;
             if (n < 4) n = 4;
             memset(r, 0, n);
             put32(r, ST_NOT_SUPPORTED);
-            snprintf(wb, sizeof wb, "STATUS_NOT_SUPPORTED and %u zero bytes of private data", (unsigned)pds);
+            snprintf(wb, sizeof wb, "type %u: STATUS_NOT_SUPPORTED and %u zero bytes of private data%s", (unsigned)qt, (unsigned)pds,
+                     k >= 0 ? " (not the size the type has)" : "");
             what = wb;
         }
         break;
@@ -254,6 +320,7 @@ static void decode(const Gpv *g, uint32_t cmd, const uint8_t *c, uint32_t after)
 {
     const uint8_t *a = c + CMD_HDR;
     (void)g;
+    if (cmd == CMD_ISFEATUREENABLED_GLOBAL && after >= 4) vlog(LOG_NOTE, "gpup: ISFEATUREENABLED_GLOBAL: feature id %u", (unsigned)le32(a));
     if (cmd >= 1000) return;
     if (cmd == V_OPENADAPTER && after >= 16)
         vlog(LOG_NOTE, "gpup: vgpu OPENADAPTER: interface version %u, last compatible %u, guest adapter LUID %08X:%08X",
