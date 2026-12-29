@@ -62,6 +62,9 @@
 #include "disk/vhd_write.h"
 #include "ctl/control.h"
 #include "ctl/hcs_ctl.h"
+#include "core/sign_key.h"
+#include "core/uefi_vars.h"
+#include "ui_vmwin.h"   /* VMC_*: the window's Machine menu */
 
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")
@@ -90,6 +93,8 @@ static struct {
     pfnHcsCloseComputeSystem Close;
     pfnHcsVmAccess Grant, Revoke;
     pfnHcsWaitForComputeSystemExit WaitExit;
+    pfnHcsSystemOp Pause, Resume;              /* optional: Machine > Pause */
+    HRESULT (WINAPI *CreateGuestState)(PCWSTR);   /* HcsCreateEmptyGuestStateFile */
 } hcs;
 
 #define HCS_OP_TIMEOUT_MS   120000u     /* one HCS call's operation */
@@ -116,6 +121,19 @@ static void hcs_load(void)
             die("-engine hcs: this Windows's computecore.dll has no %s: it is too old for this mode\n"
                 "(Windows 11 or Windows Server 2022 and later)", want[i].name);
     }
+    hcs.Pause = (pfnHcsSystemOp)(void (*)(void))GetProcAddress(cc, "HcsPauseComputeSystem");
+    hcs.Resume = (pfnHcsSystemOp)(void (*)(void))GetProcAddress(cc, "HcsResumeComputeSystem");
+    hcs.CreateGuestState = (HRESULT (WINAPI *)(PCWSTR))(void (*)(void))GetProcAddress(cc, "HcsCreateEmptyGuestStateFile");
+}
+
+/* Member of the local "Hyper-V Administrators" group (S-1-5-32-578)? */
+static int hcs_hyperv_admin(void)
+{
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD n = sizeof sid;
+    BOOL member = FALSE;
+    if (!CreateWellKnownSid(WinBuiltinHyperVAdminsSid, NULL, sid, &n)) return 0;
+    return CheckTokenMembership(NULL, sid, &member) && member;
 }
 
 static int hcs_elevated(void)
@@ -335,6 +353,7 @@ typedef struct {
     volatile LONGLONG deadline;     /* GetTickCount64() to switch off at, 0 = none */
     volatile LONG ctrl_c;
     int gpu;                        /* GPU_PARTITION: given */
+    volatile LONG paused;
     char vhd_name[260];
     uint32_t memory_mb;
     int cpus;
@@ -462,8 +481,67 @@ static int hcs_on_close(void *ctx, HWND owner)
     return 0;   /* the window closes with the VM */
 }
 
+/* The window's Machine menu (hcs_view_win.c) */
+static int hcs_machine(void *ctx, int cmd, char *msg, size_t n)
+{
+    (void)ctx;
+    if (!hs.running) { snprintf(msg, n, "the VM is off"); return 0; }
+    switch (cmd) {
+    case VMC_PAUSE: {
+        int resume = hs.paused != 0;
+        pfnHcsSystemOp fn = resume ? hcs.Resume : hcs.Pause;
+        if (!fn) { snprintf(msg, n, "this Windows's compute service cannot pause a VM"); return 0; }
+        HRESULT hr = hcs_call(resume ? "resuming the VM" : "pausing the VM", hs.sys, fn, NULL);
+        if (FAILED(hr)) { snprintf(msg, n, "%s failed (0x%08lX)", resume ? "resuming" : "pausing", (unsigned long)hr); return 0; }
+        InterlockedExchange(&hs.paused, resume ? 0 : 1);
+        return 1;
+    }
+    case VMC_POWER_BUTTON: return hcs_ask_shutdown(NULL, 0);
+    case VMC_POWEROFF: hcs_ask_poweroff(NULL); return 1;
+    }
+    return 0;
+}
+static int hcs_paused(void *ctx) { (void)ctx; return hs.paused != 0; }
+
+/* Before the VM starts, a Linux guest with Secure Boot: this VM's module
+ * signing key (core/sign_key.h, "file": the VM's folder) into the guest
+ * state file's MokList, so shim trusts the dxgkrnl module the guest tools
+ * sign with it (docs/HCS_ENGINE.md "Guest state and the module signing
+ * key"). Never fatal: the VM boots without it, the module is refused. */
+static void hcs_mok(const HcsRun *r, const char *vmgs, const char *folder)
+{
+    char err[600], name[200];
+    SignKey *k = NULL;
+    const uint8_t *der = NULL;
+    size_t n = 0;
+    snprintf(name, sizeof name, "%s", r->name && *r->name ? r->name : "VM");
+    if (!host_path_exists(vmgs)) {
+        vlog(LOG_NOTE, "-engine hcs: a new guest state file: the module signing key goes into it after the first boot");
+        return;
+    }
+    int enc = uefi_vmgs_file_encrypted(vmgs, err, sizeof err);
+    if (enc != 0) {
+        if (enc > 0) vlog(LOG_NOTE, "-engine hcs: the guest state file is encrypted (vTPM): MokList is not written");
+        else vlog(LOG_WARN, "-engine hcs: the guest state file: %s", err);
+        return;
+    }
+    static int registered;
+    if (!registered++) sign_key_register(&sign_key_file_provider);
+    if (!sign_key_open("file", folder, name, 1, &k, err, sizeof err) || !k->ops->cert(k, &der, &n, err, sizeof err)) {
+        vlog(LOG_WARN, "-engine hcs: the module signing key: %s", err);
+        sign_key_close(k);
+        return;
+    }
+    int rc = uefi_vmgs_mok_file(vmgs, der, n, err, sizeof err);
+    if (rc == 1) vlog(LOG_NOTE, "-engine hcs: this VM's module signing key is now in the guest's MokList");
+    else if (rc == 0) vlog(LOG_WARN, "-engine hcs: MokList: %s", err);
+    else log_debug("hcs", "hcs: the module signing key is in MokList already");
+    sign_key_close(k);
+}
+
 /* After the compute system exists: everything torn down (no die() in
  * between: the access entry and the system are cleaned up first). */
+static const wchar_t *hcs_fail_vmgs;   /* the guest state file's access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
     if (sys) {
@@ -471,18 +549,29 @@ static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *
         hcs.Close(sys);
     }
     hcs.Revoke(id, vhd);
+    if (hcs_fail_vmgs) hcs.Revoke(id, hcs_fail_vmgs);
     die("%s", msg);
 }
 
 int hcs_run(const HcsRun *r)
 {
-    if (!hcs_elevated())
-        die("-engine hcs needs vslop run as administrator (an elevated prompt, or Run as administrator):\n"
-            "the Host Compute Service takes only administrators. Running it for you as a service is a later step.");
+    /* elevation only for what needs it (owner, 2026-12-29): a GPU
+     * partition; else a member of Hyper-V Administrators is enough */
+    int elevated = hcs_elevated();
+    if (r->gpu == GPU_PARTITION && !elevated)
+        die("-engine hcs: -gpu partition needs vslop run as administrator (the manager asks once when it starts such a VM;\n"
+            "from a prompt: an elevated one). Without -gpu the VM runs without administrator rights.");
+    if (!elevated && !hcs_hyperv_admin())
+        die("-engine hcs: Windows lets only administrators and members of the \"Hyper-V Administrators\" group use its\n"
+            "Host Compute Service. Add yourself once, from an elevated prompt, then sign out and in again:\n"
+            "    net localgroup \"Hyper-V Administrators\" %%USERNAME%% /add\n"
+            "(or run vslop as administrator).");
     hcs_load();
-    if (!r->headless && hcs_cert_usable(1) <= 0)
+    int certs = r->headless ? 1 : hcs_cert_usable(1);
+    if (certs == 0)
         die("-engine hcs: the VM's window needs the VM worker's TLS certificate, and this computer has none.\n"
             "Add it once (elevated): vslop -hcs-cert create   (docs/HCS_ENGINE.md says what it is; -hcs-cert remove takes it away)");
+    if (certs < 0) log_debug("hcs", "hcs: the certificate store is not readable without administrator rights: not checked");
     memset(&hs, 0, sizeof hs);
     hs.memory_mb = r->memory_mb;
     hs.cpus = r->cpus;
@@ -491,6 +580,21 @@ int hcs_run(const HcsRun *r)
         char b[1024];
         int n = WideCharToMultiByte(CP_UTF8, 0, vhd, -1, b, sizeof b, NULL, NULL);
         snprintf(hs.vhd_name, sizeof hs.vhd_name, "%s", n > 0 ? hcs_base(b) : "?");
+    }
+    /* the guest state file next to the disk: UEFI variables (Secure
+     * Boot's keys, boot entries, MokList), kept between starts */
+    char vmgs[1100], vhd_u8[1024], folder[1024];
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, vhd, -1, vhd_u8, sizeof vhd_u8, NULL, NULL) <= 0 ||
+        !hcs_guest_state_path(vhd_u8, vmgs, sizeof vmgs))
+        die("-engine hcs: the disk's path is too long for its guest state file");
+    hcs_folder(vhd_u8, folder, sizeof folder);
+    if (r->guest_os == GUEST_OS_LINUX && r->secure_boot) hcs_mok(r, vmgs, folder);
+    wchar_t *wvmgs = hcs_wide(vmgs);
+    if (!wvmgs) die("-engine hcs: out of memory");
+    if (!host_path_exists(vmgs)) {
+        HRESULT gh = hcs.CreateGuestState ? hcs.CreateGuestState(wvmgs) : E_NOTIMPL;
+        if (FAILED(gh)) die("-engine hcs: cannot make the guest state file %s (0x%08lX)", vmgs, (unsigned long)gh);
+        vlog(LOG_NOTE, "-engine hcs: made the guest state file %s", hcs_base(vmgs));
     }
     char id[40], pipe[200], sid[192];
     if (!hcs_new_id(id)) die("-engine hcs: no random bytes for the VM's id");
@@ -509,6 +613,10 @@ int hcs_run(const HcsRun *r)
     d.height = HCS_RES_H;
     d.view_pipe = view ? pipe : NULL;
     d.user_sid = view ? sid : NULL;
+    d.guest_os = r->guest_os;
+    d.secure_boot = r->secure_boot;
+    d.guest_state = vmgs;
+    d.guest_ports = 1;   /* the guest tools' Hyper-V sockets: the agent, the fast view */
     JsonW w;
     jw_init(&w);
     char err[400];
@@ -520,6 +628,12 @@ int hcs_run(const HcsRun *r)
 
     HRESULT hr = hcs.Grant(wid, vhd);
     if (FAILED(hr)) die("-engine hcs: cannot give the VM access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    hr = hcs.Grant(wid, wvmgs);
+    if (FAILED(hr)) {
+        hcs.Revoke(wid, vhd);
+        die("-engine hcs: cannot give the VM access to its guest state file %s: 0x%08lX", hcs_base(vmgs), (unsigned long)hr);
+    }
+    hcs_fail_vmgs = wvmgs;
     HCS_SYSTEM sys = NULL;
     HCS_OPERATION op = hcs.CreateOperation(NULL, NULL);
     hr = op ? hcs_finish("creating the VM", op, hcs.Create(wid, doc, op, NULL, &sys)) : E_OUTOFMEMORY;
@@ -579,6 +693,20 @@ int hcs_run(const HcsRun *r)
         v.height = HCS_RES_H;
         v.ended = hs.ended;
         v.on_close = hcs_on_close;
+        GUID vm_guid;
+        wchar_t braced[48];
+        _snwprintf(braced, 47, L"{%ls}", wid);
+        braced[47] = 0;
+        int have_guid = SUCCEEDED(CLSIDFromString(braced, &vm_guid));
+        v.vm = have_guid && r->guest_os == GUEST_OS_WINDOWS ? &vm_guid : NULL;   /* the fast view: Windows guests' capture service */
+        EngineCfg ec = { ENGINE_HCS, hs.gpu ? GPU_PARTITION : GPU_NONE, r->guest_os };
+        static EngineCaps caps;
+        engine_caps(&ec, &caps);
+        v.caps = &caps;
+        v.host_key = r->host_key;
+        v.menu = r->menu;
+        v.machine = hcs_machine;
+        v.paused = hcs_paused;
         shown = wpipe && hcs_view_run(&v) == 0;
         free(wpipe);
         if (!shown) vlog(LOG_WARN, "-engine hcs: no window: the VM runs on; Ctrl-C (or the control port's shutdown) ends it");
@@ -589,6 +717,8 @@ int hcs_run(const HcsRun *r)
     hcs.Close(sys);
     hr = hcs.Revoke(wid, vhd);
     if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    hcs.Revoke(wid, wvmgs);
+    free(wvmgs);
     free(wid);
     free(vhd);
     vlog(LOG_NOTE, "-engine hcs: the VM is off");

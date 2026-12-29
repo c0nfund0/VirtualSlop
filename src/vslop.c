@@ -5621,6 +5621,31 @@ static void window_create(void)
     SetTimer(g_hwnd, 1, 33, NULL);
 }
 
+/* vm.cfg's "os" (the manager's windows11, linux, linux-secure, other) as
+ * a guest OS for -engine hcs; Windows when there is none */
+static int hcs_cfg_os_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    (void)line; (void)err; (void)errn;
+    int g = !strcmp(key, "os") ? hcs_guest_os_parse(val) : -1;
+    if (g >= 0) *(int *)ctx = g;
+    return 1;
+}
+static int hcs_cfg_guest_os(const char *cfg)
+{
+    int g = GUEST_OS_WINDOWS;
+    char err[200];
+    FILE *f = cfg ? fopen(cfg, "rb") : NULL;
+    char *buf = f ? (char *)malloc(CFG_MAX_FILE + 1) : NULL;
+    if (buf) {
+        size_t n = fread(buf, 1, CFG_MAX_FILE, f);
+        buf[n] = 0;
+        cfg_lex(buf, n, hcs_cfg_os_item, &g, err, sizeof err);   /* opts_parse() read it already: no errors here */
+    }
+    if (f) fclose(f);
+    free(buf);
+    return g;
+}
+
 /* -engine hcs (docs/HCS_ENGINE.md): the VM is Hyper-V's, through the
  * Host Compute Service; none of vslop's own machine is set up. */
 static int hcs_main(int argc, char **argv)
@@ -5646,6 +5671,10 @@ static int hcs_main(int argc, char **argv)
     r.cpus = smp ? g_ncpu : 2;
     r.gpu = vm_opts.gpu;
     r.headless = g_headless;
+    r.guest_os = vm_opts.guest_os >= 0 ? vm_opts.guest_os : hcs_cfg_guest_os(win_cfg_path);
+    r.secure_boot = vm_opts.secure_boot != 0;   /* -1 (not given): on */
+    r.host_key = ui_hostkey_def()->opt;
+    r.menu = g_menu;
     return hcs_run(&r);
 }
 
