@@ -100,6 +100,7 @@ NORETURN static void vslop_exit(unsigned code)
     att_end();
     closewin_end();
     svc_exit(code);
+    if (getenv("VSLOP_DEBUG")) fprintf(stderr, "vslop: exiting, code %u\n", code);   /* a log ends with why, or with a crash line */
     ExitProcess(code);
 }
 

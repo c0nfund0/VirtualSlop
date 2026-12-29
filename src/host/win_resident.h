@@ -25,6 +25,14 @@
  * VM - with the time, the program, the exception code and where it
  * happened (the module's offset, for the matching build). Nothing else
  * is recorded. Windows' own crash handling goes on afterwards as before.
+ * The same line, and a short stack (module+offset per frame, unwound from
+ * the faulting context), also go to stderr - written with WriteFile, no
+ * C runtime lock - so a log redirected from stderr shows where it died.
+ * A vectored handler does the same for a stack overflow and heap
+ * corruption, where the unhandled filter may never run (each thread's
+ * stack keeps 32 KB for it: SetThreadStackGuarantee on the main thread;
+ * other threads get Windows' default). __fastfail (stack cookie, CFG)
+ * ends the process with no handler at all: nothing can be printed then.
  */
 #ifndef VSLOP_HOST_WIN_RESIDENT_H
 #define VSLOP_HOST_WIN_RESIDENT_H
@@ -69,30 +77,84 @@ static WRES_MAYBE_UNUSED int win_keep_resident(void)
 
 static wchar_t win_crash_path[MAX_PATH];
 static char win_crash_prog[32];
-static LONG WINAPI win_crash_filter(EXCEPTION_POINTERS *e)
+static volatile LONG win_crash_told;   /* the vectored handler and the filter print once */
+/* the module holding address a: its file's base name into mw, its load address */
+static uintptr_t win_crash_mod(const void *a, wchar_t *mw, const wchar_t **base)
 {
-    if (!win_crash_path[0] || !e || !e->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
-    const EXCEPTION_RECORD *r = e->ExceptionRecord;
     HMODULE mod = NULL;
-    wchar_t mw[MAX_PATH] = L"?";
+    wcscpy(mw, L"?");
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)r->ExceptionAddress, &mod) && mod) {
+                           (LPCWSTR)a, &mod) && mod) {
         GetModuleFileNameW(mod, mw, MAX_PATH);
         mw[MAX_PATH - 1] = 0;
     }
-    const wchar_t *base = wcsrchr(mw, L'\\');
-    base = base ? base + 1 : mw;
+    const wchar_t *b = wcsrchr(mw, L'\\');
+    *base = b ? b + 1 : mw;
+    return (uintptr_t)mod;
+}
+static void win_crash_err(const char *s, int n)
+{
+    HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD wr;
+    if (h && h != INVALID_HANDLE_VALUE && n > 0) WriteFile(h, s, (DWORD)n, &wr, NULL);
+}
+/* stderr: the exception and up to 16 frames, unwound from the context */
+static void win_crash_stderr(const char *line, int n, EXCEPTION_POINTERS *e)
+{
+    win_crash_err(line, n);
+#if defined(_M_X64) || defined(__x86_64__)
+    CONTEXT c = *e->ContextRecord;
+    static wchar_t mw[MAX_PATH];
+    char fl[MAX_PATH + 64];
+    for (int i = 0; i < 16 && c.Rip; i++) {
+        const wchar_t *base;
+        uintptr_t m = win_crash_mod((const void *)c.Rip, mw, &base);
+        int k = snprintf(fl, sizeof fl, "  #%d %ls+0x%llX\r\n", i, base, (unsigned long long)(c.Rip - m));
+        if (k > 0) win_crash_err(fl, k < (int)sizeof fl ? k : (int)sizeof fl - 1);
+        DWORD64 ib = 0;
+        PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(c.Rip, &ib, NULL);
+        if (fe) {
+            PVOID hd = NULL;
+            DWORD64 est = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, ib, c.Rip, fe, &c, &hd, &est, NULL);
+        } else {   /* a leaf: the return address is on top of the stack */
+            MEMORY_BASIC_INFORMATION mi;
+            if (!c.Rsp || !VirtualQuery((LPCVOID)c.Rsp, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
+                (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) break;
+            c.Rip = *(DWORD64 *)c.Rsp;
+            c.Rsp += 8;
+        }
+    }
+#else
+    (void)e;
+#endif
+}
+static LONG WINAPI win_crash_filter(EXCEPTION_POINTERS *e)
+{
+    if (!e || !e->ExceptionRecord || InterlockedExchange(&win_crash_told, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD *r = e->ExceptionRecord;
+    static wchar_t mw[MAX_PATH];
+    const wchar_t *base;
+    uintptr_t mod = win_crash_mod(r->ExceptionAddress, mw, &base);
     SYSTEMTIME t;
     GetLocalTime(&t);
     char line[512];
     int n = snprintf(line, sizeof line, "%04u-%02u-%02u %02u:%02u:%02u %s: exception 0x%08lX at %ls+0x%llX%s\r\n",
                      t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, win_crash_prog,
                      (unsigned long)r->ExceptionCode, base,
-                     (unsigned long long)((uintptr_t)r->ExceptionAddress - (uintptr_t)mod),
+                     (unsigned long long)((uintptr_t)r->ExceptionAddress - mod),
                      r->ExceptionCode == EXCEPTION_IN_PAGE_ERROR
                          ? " (a file it ran from could not be read: its drive went away?)" : "");
     if (n <= 0) return EXCEPTION_CONTINUE_SEARCH;
     if (n >= (int)sizeof line) n = (int)sizeof line - 1;
+    win_crash_stderr(line, n, e);
+    if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2) {
+        char a[96];
+        int k = snprintf(a, sizeof a, "  (%s address 0x%llX)\r\n", r->ExceptionInformation[0] == 8 ? "executing" :
+                         r->ExceptionInformation[0] ? "writing" : "reading", (unsigned long long)r->ExceptionInformation[1]);
+        if (k > 0) win_crash_err(a, k);
+    }
+    if (!win_crash_path[0]) return EXCEPTION_CONTINUE_SEARCH;
     HANDLE f = CreateFileW(win_crash_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f != INVALID_HANDLE_VALUE) {
@@ -102,9 +164,21 @@ static LONG WINAPI win_crash_filter(EXCEPTION_POINTERS *e)
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+/* first chance: only what the unhandled filter may never see */
+static LONG WINAPI win_crash_vectored(EXCEPTION_POINTERS *e)
+{
+    if (e && e->ExceptionRecord &&
+        (e->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW || e->ExceptionRecord->ExceptionCode == 0xC0000374u))
+        win_crash_filter(e);   /* 0xC0000374: heap corruption */
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 static WRES_MAYBE_UNUSED void win_crash_note_init(const char *prog)
 {
     snprintf(win_crash_prog, sizeof win_crash_prog, "%s", prog);
+    SetUnhandledExceptionFilter(win_crash_filter);   /* stderr even when crash.log has no place */
+    AddVectoredExceptionHandler(1, win_crash_vectored);
+    ULONG g = 32768;
+    SetThreadStackGuarantee(&g);
     wchar_t d[MAX_PATH];
     DWORD k = GetEnvironmentVariableW(L"LOCALAPPDATA", d, MAX_PATH);
     if (!k || k >= MAX_PATH - 32) return;
