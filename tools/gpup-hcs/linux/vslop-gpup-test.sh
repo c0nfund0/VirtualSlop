@@ -90,6 +90,55 @@ if [ "${1:-}" != desktop ]; then
         fi
     fi
 
+    # Secure Boot with the host TPM's key (6.10): vmgs-mok tpm-keygen made
+    # the key inside the host's TPM and MOK-TPM.der, its certificate, and
+    # vmgs-mok add put that into MokList. No private key comes here: DKMS
+    # signs through vslop-sign-file, which asks the host over HvSocket
+    # (the probe's --sign-key). dxgkrnl is signed again and loaded now.
+    if [ -s "$IN/MOK-TPM.der" ]; then
+        T=/var/lib/vslop/mok
+        mkdir -p "$T" && chmod 755 "$T"
+        if ! cmp -s "$IN/MOK-TPM.der" "$T/MOK-TPM.der"; then
+            install -m 0644 -o root -g root "$IN/MOK-TPM.der" "$T/MOK-TPM.der"
+            echo "MOK: installed the host TPM key's certificate into $T"
+        fi
+        # DKMS wants a key file to exist (else it makes one): a placeholder
+        echo "not a key: this VM's module signing key is in the host's TPM (VirtualSlop)" > "$T/host-tpm.key"
+        chmod 0644 "$T/host-tpm.key"
+        cat > /usr/local/sbin/vslop-sign-file.tmp <<'EOS'
+#!/bin/sh
+# kernel sign-file arguments; the host's TPM signs (docs/GPUP_PLAN.md 6.10)
+exec python3 -I /usr/local/lib/vslop-gpup/vslop-hv.py sign-file "$@"
+EOS
+        chmod 0755 /usr/local/sbin/vslop-sign-file.tmp && mv -f /usr/local/sbin/vslop-sign-file.tmp /usr/local/sbin/vslop-sign-file
+        mkdir -p /etc/dkms/framework.conf.d
+        printf '%s\n' "# VirtualSlop: modules are signed by the host's TPM key (docs/GPUP_PLAN.md 6.10)" \
+            'sign_file="/usr/local/sbin/vslop-sign-file"' \
+            "mok_signing_key=\"$T/host-tpm.key\"" \
+            "mok_certificate=\"$T/MOK-TPM.der\"" > /etc/dkms/framework.conf.d/vslop-host-sign.conf
+        echo "MOK: DKMS signs through the host (dkms $(dkms --version 2>/dev/null | sed 's/^dkms-*//'))"
+        echo "MOK: $(mokutil --test-key "$T/MOK-TPM.der" 2>&1 | head -1)"
+        echo "MOK: kernel keyrings: $(grep -i 'VirtualSlop' /proc/keys 2>/dev/null | sed 's/.*asymmetri[c]*: *//' | tr '\n' ';')"
+        hexs() { tr -d ':\n\t ' | tr a-f A-F | sed 's/^0*//'; }
+        want=$(openssl x509 -inform DER -in "$T/MOK-TPM.der" -noout -serial 2>/dev/null | sed 's/^serial=//' | hexs)
+        have=$(modinfo -F sig_key dxgkrnl 2>/dev/null | hexs)
+        if [ -n "$want" ] && [ "$want" != "$have" ]; then
+            V=$(sed -n 's/^PACKAGE_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /usr/src/dxgkrnl-*/dkms.conf 2>/dev/null | tail -1)
+            echo "MOK: dxgkrnl is signed by key ${have:-none}, not the TPM key $want: DKMS signs it again (dxgkrnl $V)"
+            dkms build -m dxgkrnl -v "$V" -k "$(uname -r)" --force 2>&1 | grep -i -E 'sign|key|certificate|error|fail' | head -12
+            dkms install -m dxgkrnl -v "$V" -k "$(uname -r)" --force 2>&1 | tail -3
+            echo "MOK: dxgkrnl now signed by $(modinfo -F sig_key dxgkrnl 2>&1 | hexs), signer $(modinfo -F signer dxgkrnl 2>&1)"
+            # the copy of the u5 state still trusts the older key, which may
+            # have loaded dxgkrnl already: load the new file now, when unused
+            if lsmod | awk '$1 == "dxgkrnl" && $3 == 0 { f = 1 } END { exit !f }'; then
+                modprobe -r dxgkrnl 2>&1 && echo "MOK: unloaded the older dxgkrnl"
+            fi
+            [ -e /sys/module/dxgkrnl ] || { modprobe dxgkrnl 2>&1 && echo "MOK: loaded the TPM-signed dxgkrnl"; }
+        else
+            echo "MOK: dxgkrnl is signed with the TPM key"
+        fi
+    fi
+
     # Secure Boot: enroll the DKMS key with shim (vslop-mok-on, with
     # vslop-mok.sh; hcs-u3.cmd adds it); restarts the guest once
     if [ -s "$IN/vslop-mok-on" ] && [ -s "$IN/vslop-mok.sh" ] && [ ! -s "$IN/MOK.der" ]; then
@@ -113,6 +162,30 @@ sec system
 uname -a
 grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
 nproc; free -m | head -2
+echo "module signing: $(grep -h -E '^CONFIG_(MODULE_SIG_HASH|CRYPTO_ECDSA|MODULE_SIG_KEY_TYPE_ECDSA)=' /boot/config-$(uname -r) 2>/dev/null | tr '\n' ' ')"
+sec "TPM (6.11)"
+ls -l /dev/tpm* 2>&1 | head -4
+cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null | sed 's/^/TPM version major: /'
+cat /sys/class/tpm/tpm0/device/description 2>/dev/null
+dmesg | grep -i -E 'tpm' | head -8
+# TPM2_ReadClock: resetCount goes up by one per boot when the vTPM's state
+# is kept (in the .vmgs); back to a small number when it was lost
+for t in /dev/tpmrm0 /dev/tpm0; do
+    [ -c "$t" ] || continue
+    timeout 10 python3 -I -c '
+import os, struct, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+os.write(fd, struct.pack(">HII", 0x8001, 10, 0x181))
+r = os.read(fd, 4096)
+tag, size, rc = struct.unpack(">HII", r[:10])
+if rc or len(r) < 35:
+    print("TPM2_ReadClock: response code 0x%x" % rc)
+else:
+    t, clock, reset, restart, safe = struct.unpack(">QQIIB", r[10:35])
+    print("TPM2_ReadClock: clock %d ms, resetCount %d, restartCount %d, safe %d" % (clock, reset, restart, safe))
+' "$t" 2>&1
+    break
+done
 sec "dxgkrnl"
 mokutil --sb-state 2>&1 | head -1; echo "signer: $(modinfo -F signer dxgkrnl 2>&1)"
 modinfo -F version dxgkrnl 2>&1; modinfo -F filename dxgkrnl 2>&1
