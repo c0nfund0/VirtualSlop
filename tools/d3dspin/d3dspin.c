@@ -4,7 +4,10 @@
  * Windows guest: lists the DXGI adapters, renders a spinning cube on the
  * chosen one (in a window with a flip-model swap chain, or offscreen with
  * -headless), reads back two pixels once a second to prove the GPU drew
- * what was asked, and prints frames per second. Every call that can block
+ * what was asked, and prints frames per second. -heavy N adds N thousand
+ * small instanced cubes per frame so the GPU's time dominates; every frame
+ * that takes over 50 ms is logged with the time of day, to see whether
+ * stalls come at a regular period. Every call that can block
  * in a driver runs under a watchdog, so a broken GPU path ends the program
  * with a distinct exit code instead of hanging. tools/d3dspin/README.md
  * says how to run it and read the output.
@@ -158,6 +161,7 @@ struct opts {
 	int headless;
 	int list;
 	int present; /* 0 auto, else the first mode to try (enum present_mode) */
+	int heavy;   /* thousands of extra instanced cubes per frame */
 };
 
 /* How frames reach the window, tried in this order. A render-only adapter
@@ -183,6 +187,7 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"usage: d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE]\n"
+		"               [-heavy N]\n"
 		"  -adapter N  render on DXGI adapter N (default: first hardware adapter)\n"
 		"  -seconds N  stop after N seconds and print a summary (default: until closed)\n"
 		"  -novsync    present without waiting for vertical blank (max fps)\n"
@@ -190,6 +195,9 @@ static void usage(void)
 		"  -list       list the adapters and exit\n"
 		"  -present M  start the present fallback chain at M: flip, sequential, discard, gdi\n"
 		"              (default flip; each mode that fails falls to the next)\n"
+		"  -heavy N    also draw N thousand small cubes each frame (1-1000), so the GPU's\n"
+		"              time dominates the frame\n"
+		"frames over 50 ms are logged (\"slow frame\") with the time of day\n"
 		"exit codes: 0 ok, 1 usage, 2 API call failed, 3 no adapter, 4 call hung,\n"
 		"            5 GPU did not finish, 6 wrong pixels, 7 device removed\n");
 }
@@ -214,6 +222,9 @@ static void parse_args(int argc, char **argv, struct opts *o)
 			o->headless = 1;
 		} else if (!strcmp(a, "-list")) {
 			o->list = 1;
+		} else if (!strcmp(a, "-heavy") && i + 1 < argc) {
+			if (parse_int(argv[++i], 1, 1000, &o->heavy) < 0)
+				goto bad;
 		} else if (!strcmp(a, "-present") && i + 1 < argc) {
 			const char *m = argv[++i];
 
@@ -314,7 +325,15 @@ static const char k_hlsl[] =
 	"struct V { float4 pos : SV_Position; float4 col : COLOR; };\n"
 	"V vs(float3 p : POSITION, float4 c : COLOR) {\n"
 	"  V o; o.pos = mul(float4(p, 1), m); o.col = c; return o; }\n"
-	"float4 ps(V i) : SV_Target { return i.col; }\n";
+	"float4 ps(V i) : SV_Target { return i.col; }\n"
+	/* -heavy: small copies of the cube, each moved in clip space to a
+	 * pseudo-random spot inside |x|,|y| < 0.8, so the top-left pixel stays
+	 * background and the big cube, drawn last, still covers the centre */
+	"V vsi(float3 p : POSITION, float4 c : COLOR, uint id : SV_InstanceID) {\n"
+	"  float f = (float)id;\n"
+	"  float2 h = frac(sin(float2(f * 12.9898 + 1.0, f * 78.233 + 2.0)) * 43758.5453);\n"
+	"  V o; o.pos = mul(float4(p * 0.12, 1), m);\n"
+	"  o.pos.xy += (h * 1.5 - 0.75) * o.pos.w; o.col = c; return o; }\n";
 
 static void build_cube(struct vertex v[8], UINT16 idx[36])
 {
@@ -412,6 +431,8 @@ struct gfx {
 	int tearing;
 	int mode;                 /* enum present_mode; 0 headless */
 	ID3D11Texture2D *frame;   /* PM_GDI: full-size staging copy of target */
+	UINT heavy;               /* instanced small cubes per frame, 0 = none */
+	ID3D11VertexShader *vs, *vsi;
 	HWND hwnd;
 	IDXGIAdapter1 *ad;
 };
@@ -461,7 +482,24 @@ static void compile_shaders(struct gfx *g)
 	ID3D11DeviceContext_PSSetShader(g->ctx, ps, NULL, 0);
 	ID3D11DeviceContext_IASetInputLayout(g->ctx, il);
 	/* the context holds its own references */
-	ID3D11VertexShader_Release(vs);
+	g->vs = vs; /* kept: draw_frame switches between vs and vsi */
+	if (g->heavy) {
+		ID3DBlob *vib = NULL;
+
+		hr = compile(k_hlsl, sizeof k_hlsl - 1, "d3dspin", NULL, NULL, "vsi", "vs_4_0", 0, 0,
+			     &vib, &err);
+		if (FAILED(hr)) {
+			if (err)
+				logf_("%.*s\n", (int)ID3D10Blob_GetBufferSize(err),
+				      (const char *)ID3D10Blob_GetBufferPointer(err));
+			fail_hr("D3DCompile (vsi)", hr, EXIT_SETUP);
+		}
+		hr = ID3D11Device_CreateVertexShader(g->dev, ID3D10Blob_GetBufferPointer(vib),
+						     ID3D10Blob_GetBufferSize(vib), NULL, &g->vsi);
+		if (FAILED(hr))
+			fail_hr("ID3D11Device::CreateVertexShader (vsi)", hr, EXIT_SETUP);
+		ID3D10Blob_Release(vib);
+	}
 	ID3D11PixelShader_Release(ps);
 	ID3D11InputLayout_Release(il);
 	ID3D10Blob_Release(vsb);
@@ -757,6 +795,11 @@ static void draw_frame(struct gfx *g, UINT64 frame, float t)
 	memcpy(ms.pData, m, sizeof m);
 	ID3D11DeviceContext_Unmap(g->ctx, (ID3D11Resource *)g->cb, 0);
 	ID3D11DeviceContext_ClearRenderTargetView(g->ctx, g->rtv, bg);
+	if (g->heavy) {
+		ID3D11DeviceContext_VSSetShader(g->ctx, g->vsi, NULL, 0);
+		ID3D11DeviceContext_DrawIndexedInstanced(g->ctx, 36, g->heavy, 0, 0, 0);
+		ID3D11DeviceContext_VSSetShader(g->ctx, g->vs, NULL, 0);
+	}
 	ID3D11DeviceContext_DrawIndexed(g->ctx, 36, 0, 0);
 }
 
@@ -889,9 +932,12 @@ static void pump_messages(void)
 
 /* ---- main loop ---- */
 
+#define SLOW_FRAME_S 0.050
+#define SLOW_LOG_MAX 500
+
 struct stats {
-	UINT64 frames, sec_frames;
-	double sec_start, sec_worst, last;
+	UINT64 frames, sec_frames, slow;
+	double sec_start, sec_worst, last, last_slow;
 	double fps_min, fps_max;
 	int seconds;
 };
@@ -917,6 +963,27 @@ static int stats_frame(struct stats *s, HWND hwnd, const char *name, double t)
 	s->last = t;
 	s->frames++;
 	s->sec_frames++;
+	/* the first frame includes the set-up; a slow frame is logged with the
+	 * time of day and the time since the previous one, so a regular
+	 * period shows in the log */
+	if (ft > SLOW_FRAME_S && s->frames > 1) {
+		s->slow++;
+		if (s->slow <= SLOW_LOG_MAX) {
+			SYSTEMTIME st;
+
+			GetLocalTime(&st);
+			if (s->last_slow > 0)
+				logf_("slow frame: %.1f ms at %02u:%02u:%02u.%03u, %.3f s after the previous one\n",
+				      ft * 1000.0, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+				      t - s->last_slow);
+			else
+				logf_("slow frame: %.1f ms at %02u:%02u:%02u.%03u (first)\n", ft * 1000.0,
+				      st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+			if (s->slow == SLOW_LOG_MAX)
+				logf_("slow frame: %d logged, counting the rest silently\n", SLOW_LOG_MAX);
+		}
+		s->last_slow = t;
+	}
 	if (ft > s->sec_worst)
 		s->sec_worst = ft;
 	span = t - s->sec_start;
@@ -1007,9 +1074,11 @@ static void run(struct gfx *g, HWND hwnd, const struct opts *o, const char *name
 			break;
 	}
 	t0 = now_s() - t0;
-	logf_("summary: %s, %s, %s: %d s, %llu frames, average %.1f fps, min %.1f, max %.1f (per-second)\n",
-	      name, hwnd ? pm_name[g->mode] : "headless", o->vsync ? "vsync" : "no vsync", s.seconds,
-	      (unsigned long long)s.frames, t0 > 0 ? (double)s.frames / t0 : 0.0, s.fps_min, s.fps_max);
+	logf_("summary: %s, %s, %s, heavy %d: %d s, %llu frames, average %.1f fps, min %.1f, max %.1f "
+	      "(per-second), %llu frames over %.0f ms\n",
+	      name, hwnd ? pm_name[g->mode] : "headless", o->vsync ? "vsync" : "no vsync", o->heavy,
+	      s.seconds, (unsigned long long)s.frames, t0 > 0 ? (double)s.frames / t0 : 0.0, s.fps_min,
+	      s.fps_max, (unsigned long long)s.slow, SLOW_FRAME_S * 1000.0);
 }
 
 int main(int argc, char **argv)
@@ -1035,6 +1104,9 @@ int main(int argc, char **argv)
 	create_device(&g, ad);
 	g.w = WIN_W;
 	g.h = WIN_H;
+	g.heavy = (UINT)o.heavy * 1000u;
+	if (g.heavy)
+		logf_("heavy: %u extra cubes per frame\n", g.heavy);
 	setup_scene(&g);
 	if (o.headless) {
 		create_offscreen(&g);

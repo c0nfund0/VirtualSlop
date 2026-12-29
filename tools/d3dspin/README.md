@@ -16,7 +16,7 @@ start).
 
 ## Run
 
-    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE]
+    d3dspin [-adapter N] [-seconds N] [-novsync] [-headless] [-list] [-present MODE] [-heavy N]
 
 | Option | Meaning |
 |---|---|
@@ -26,6 +26,7 @@ start).
 | `-headless` | no window: render into an offscreen texture. Use it when the guest's display path is broken but the render adapter may work |
 | `-list` | list the adapters and exit |
 | `-present MODE` | where the present fallback chain starts: `flip` (default), `sequential`, `discard`, `gdi` |
+| `-heavy N` | also draw N thousand small cubes each frame (N 1-1000, one instanced draw), so the GPU's time dominates the frame instead of the per-frame overhead |
 
 ### Presenting on another adapter's display
 
@@ -65,7 +66,7 @@ exe (one `---- d3dspin run <date>` header per run).
     rendering, vsync on; pixels checked once a second
       1 s     60.0 fps   16.67 ms avg   17.10 ms worst  NVIDIA GeForce RTX 3080
       ...
-    summary: NVIDIA GeForce RTX 3080, window, vsync: 10 s, 600 frames, average 60.0 fps, min 59.8, max 60.1 (per-second)
+    summary: NVIDIA GeForce RTX 3080, flip discard, vsync, heavy 0: 10 s, 600 frames, average 60.0 fps, min 59.8, max 60.1 (per-second), 0 frames over 50 ms
 
 (The values above are an illustration of the format, not a measurement.)
 
@@ -85,7 +86,13 @@ exe (one `---- d3dspin run <date>` header per run).
   cube (all channels at least 0.40). Passing it proves the GPU executed the
   draw, not just that calls returned.
 - The summary's average is all frames over the whole run; min and max are
-  over the per-second figures.
+  over the per-second figures. It also counts the frames over 50 ms.
+- Every frame that takes over 50 ms (from the end of one frame to the end
+  of the next; the first frame is skipped) gets a line
+  `slow frame: 104.2 ms at 18:02:11.250, 1.001 s after the previous one`
+  (at most 500 lines a run). A steady "after the previous one" means a
+  periodic stall (a timer, a host-side poll); scattered values mean
+  contention.
 
 ## Exit codes
 
