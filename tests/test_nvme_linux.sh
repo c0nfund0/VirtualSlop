@@ -17,7 +17,10 @@
 #  4. OVMF (NvmExpressDxe) boots from an NVMe disk: a copy of Alpine's ISO
 #     as -hda to a login prompt.
 #  5. Throughput (reported, not checked): 128 MB written with fsync and
-#     read back cold, NVMe against virtio-blk.
+#     read back cold, NVMe against virtio-blk (NVME_BENCH=0: skipped).
+#  6. Shadow doorbells: the guest's 4 KB reads, then the control port's
+#     `stat`: Doorbell Buffer Config taken, CQ head writes that exited
+#     fewer than 1 in 20 completions.
 # Needs /dev/kvm, a static busybox, bsdtar, unsquashfs, python3, prlimit,
 # build/test-alpine.iso (tests/test_iso_boot.sh downloads it); part 2
 # qemu-img, part 4 /usr/share/ovmf/OVMF.fd. Skips (exit 0) without them.
@@ -184,6 +187,33 @@ if [ -f $O1 ]; then
 else
     echo "  (no $O1: OVMF part skipped)"
 fi
+
+# ------------------------------------- 6. shadow doorbells (control `stat`)
+# Linux takes the Doorbell Buffer Config: with MSI-X its CQ head doorbell
+# writes stop exiting (dev_nvme.h "Shadow doorbells"). The guest reads the
+# disk in 4 KB pieces with the cache dropped; `stat` is asked while it waits.
+. tests/free_port.sh
+PORT=$(free_port); TOK=nv-$$-token
+truncate -s 64M $W/s.raw
+SKEYS="$LOAD; echo 3 > /proc/sys/vm/drop_caches; dd if=/dev/nvme0n1 of=/dev/null bs=4k count=8192 iflag=direct 2>/dev/null || dd if=/dev/nvme0n1 of=/dev/null bs=4k count=8192 2>/dev/null; echo SH-\$((6*7)); sleep 10; echo END-\$((1+1)); poweroff -f\r"
+timeout 200 build/vslop -m 256 -smp 2 $KERNEL -hd-bus nvme -hda $W/s.raw -timeout 180 -settle 2500 \
+    -control 127.0.0.1:$PORT,token=$TOK -failon 'Kernel panic|end trace' -keys "$SKEYS" -expect 'END-2' </dev/null >$W/shadow.log 2>&1 &
+VM=$!
+i=0
+until grep -aq 'SH-42' $W/shadow.log || [ $i -ge 170 ] || ! kill -0 $VM 2>/dev/null; do sleep 1; i=$((i + 1)); done
+python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK stat >$W/shadow.stat 2>&1 || true
+wait $VM || true
+L=$(grep -a '^nvme:' $W/shadow.stat || true)
+CQE=$(echo "$L" | sed -n 's/.* \([0-9]*\) completions.*/\1/p')
+EXCQ=$(echo "$L" | sed -n 's/.*I\/O CQ head \([0-9]*\),.*/\1/p')
+if echo "$L" | grep -q 'shadow doorbells on' && [ -n "$CQE" ] && [ -n "$EXCQ" ] && [ "$CQE" -ge 200 ] && [ "$EXCQ" -lt $((CQE / 20)) ]; then
+    PASSES="$PASSES shadow doorbells: on, $EXCQ CQ head exits for $CQE completions;"
+else
+    echo "FAIL: shadow doorbells: stat '$L' (log build/nvme-shadow.log)"; tail -n 15 $W/shadow.log
+    cp $W/shadow.log build/nvme-shadow.log 2>/dev/null || true; FAILS=$((FAILS + 1))
+fi
+echo "  $L"
+rm -f $W/s.raw
 
 # --------------------------------------------- 5. throughput (not checked)
 if [ "${NVME_BENCH:-1}" = 1 ]; then

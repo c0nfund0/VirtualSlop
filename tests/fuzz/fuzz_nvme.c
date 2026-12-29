@@ -25,6 +25,11 @@
  *   9  a raw doorbell: u8 index, u32 value
  *  10  the snapshot section saved, u16 offset and u8 value changed in it,
  *      loaded (applied when it passes the checks), and run on
+ *  11  shadow doorbells: u8 even - Doorbell Buffer Config with two good
+ *      pages; odd - u8 index, u32 value written into the shadow page
+ *      (no ring)
+ * While shadow doorbells are on, every tail and head the harness rings is
+ * written to the shadow page first, as a driver does.
  */
 #define STUB_OWN_FILES
 #include "../control_stub.h"
@@ -46,7 +51,7 @@ int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) {
 
 #define DSZ (8u << 20)
 static const uint64_t ASQ = 0x100000, ACQ = 0x102000, SQ1 = 0x110000, CQ1 = 0x112000, SQ2 = 0x113000, CQ2 = 0x114000;
-static const uint64_t PRPL = 0x120000, DATA = 0x400000;
+static const uint64_t PRPL = 0x120000, DATA = 0x400000, SHB = 0x130000, EIB = 0x131000;
 static const uint32_t QN[3] = { 16, 64, 4 };
 static uint64_t bar;
 static uint32_t tail[3];
@@ -72,13 +77,18 @@ static void submit(int q, uint8_t *c)
     memcpy(c + 2, &cid, 2);
     gpa_write(base + 64u * tail[q], c, 64);
     tail[q] = (tail[q] + 1) % QN[q];
+    if (nv.dbs) gpa_write(nv.dbs + 8u * (uint32_t)q, &tail[q], 4);
     mw(0x1000 + 8u * (uint32_t)q, 4, tail[q]);
 }
 /* consume every completion: the CQ head doorbells at the device's tails */
 static void reap_all(void)
 {
     for (int q = 0; q < 3; q++)
-        if (nv.cq[q].on) mw(0x1000 + 8u * (uint32_t)q + 4, 4, nv.cq[q].tail);
+        if (nv.cq[q].on) {
+            uint32_t t = nv.cq[q].tail;
+            if (nv.dbs) gpa_write(nv.dbs + 8u * (uint32_t)q + 4, &t, 4);
+            mw(0x1000 + 8u * (uint32_t)q + 4, 4, t);
+        }
 }
 static void setup(void)
 {
@@ -178,7 +188,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (int ops = 0; more(1) && ops < 100; ops++) {
         uint8_t c[64];
         memset(c, 0, 64);
-        switch (g8() % 11) {
+        switch (g8() % 12) {
         case 0: {
             static const uint8_t opcs[5] = { 0x00, 0x01, 0x02, 0x08, 0x09 };
             int q = 1 + (g8() & 1);
@@ -197,9 +207,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             submit(q, c);
             break; }
         case 1: {
-            static const uint8_t opcs[10] = { 0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C };
+            static const uint8_t opcs[11] = { 0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x7C };
             uint8_t o = g8();
-            c[0] = o < 240 ? opcs[o % 10] : o;
+            c[0] = o < 240 ? opcs[o % 11] : o;
             uint32_t nsid = g8() & 3;
             memcpy(c + 4, &nsid, 4);
             put32(c, 10, g32()); put32(c, 11, g32()); put32(c, 12, g32());
@@ -224,7 +234,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             else disk_guard_resume(), disk_guard_park();
             break; }
         case 9: { uint8_t i = g8() % 16; mw(0x1000 + 4u * i, 4, g32()); break; }
-        default: snap_mutate(); break;
+        case 10: snap_mutate(); break;
+        default: {
+            uint8_t x = g8();
+            if (!(x & 1)) { c[0] = 0x7C; memcpy(c + 24, &SHB, 8); memcpy(c + 32, &EIB, 8); submit(0, c); break; }
+            uint8_t i = g8() % 16;
+            uint32_t v = g32();
+            gpa_write((nv.dbs ? nv.dbs : SHB) + 4u * i, &v, 4);
+            break; }
         }
         reap_all();
     }

@@ -792,7 +792,7 @@ def seeds_virtio_blk():
 
 
 def seeds_nvme():
-    """fuzz_nvme.c: ops (u8 op % 11, then its fields; see its comment)."""
+    """fuzz_nvme.c: ops (u8 op % 12, then its fields; see its comment)."""
     def io(q, opc, lba, nlb, shape=0, reduce=1, ns=0, c12=0, list_off=0, c10=0, c11=0):
         b = bytes([0, q - 1, opc, ns]) + struct.pack("<Q", lba) + bytes([reduce]) + struct.pack("<HI", nlb, c12)
         if opc == 4:   # Dataset Management (index 4 of the opcode list): CDW10 byte, CDW11
@@ -817,7 +817,11 @@ def seeds_nvme():
         bytes([9, 2]) + struct.pack("<I", 63) + bytes([9, 3]) + struct.pack("<I", 0xFFFFFFFF) + \
         bytes([3]) + struct.pack("<H", 0x14) + bytes([2]) + struct.pack("<Q", 0) + io(1, 2, 0, 7)
     snap = rw + bytes([10]) + struct.pack("<H", 40) + bytes([0xFF]) + bytes([10]) + struct.pack("<H", 3) + bytes([7]) + rw
-    return {"rw": rw, "admin": admin, "cmds": cmds, "disk-full": full, "edges": edges, "snapshot": snap,
+    # shadow doorbells on, I/O through them, a hostile shadow tail, a full CQ 2, a snapshot, reset
+    shadow = bytes([11, 0]) + rw + bytes([11, 1, 2]) + struct.pack("<I", 0xFFFF) + io(1, 2, 100, 7) + \
+        io(2, 2, 10, 0) * 5 + bytes([11, 1, 5]) + struct.pack("<I", 1) + bytes([10]) + struct.pack("<H", 500) + bytes([1]) + \
+        rw + bytes([6]) + rw
+    return {"rw": rw, "admin": admin, "cmds": cmds, "disk-full": full, "edges": edges, "snapshot": snap, "shadow": shadow,
             "reset-poll": rw + bytes([6]) + rw + bytes([7, 5, 4, 1]) + struct.pack("<I", 0)}
 
 

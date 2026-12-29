@@ -101,13 +101,58 @@ static void nv_irqs(void)
         NvmeCq *c = &nv.cq[i];
         if (!c->irq_due) continue;
         c->irq_due = 0;
-        if (msix && c->on && c->ien) pci_msix_send(&nv.msix, c->iv);
+        if (msix && c->on && c->ien) { pci_msix_send(&nv.msix, c->iv); nv.st.irqs++; }
     }
     nv_intx_update();
 }
 
 /* ---------------------------------------------------------- queues */
 static int cq_full(const NvmeCq *c) { return (c->tail + 1) % c->size == c->head; }
+
+/* ---------------------------------------------------------- shadow doorbells
+ * dev_nvme.h "Shadow doorbells". A doorbell's index is 2 * qid for an SQ
+ * tail and 2 * qid + 1 for a CQ head, as the registers are laid out
+ * (stride 4); the two pages are laid out the same way. Every access goes
+ * through gpa_ptr() at the time (the pages were RAM when they were given,
+ * and RAM does not move without a reset, which turns them off). */
+static int nv_shadow(uint32_t qid) { return nv.dbs && qid > 0 && qid < NVME_NQ; }
+static uint8_t *nv_dbuf(uint64_t base, uint32_t idx) { return gpa_ptr(base + 4ull * idx, 4); }
+/* Queue qid's SQ tail from its shadow doorbell; a value past the queue is
+ * ignored, as the register's would be. */
+static void nv_sq_sync(uint32_t qid)
+{
+    NvmeSq *s = &nv.sq[qid];
+    uint8_t *p;
+    if (!nv_shadow(qid) || !s->on || !(p = nv_dbuf(nv.dbs, 2 * qid))) return;
+    uint32_t v = gm_ld32(p);
+    if (v < s->size) s->tail = v;
+    else log_limit(4, LOG_WARN, "nvme: submission queue %u shadow tail %u ignored", qid, v);
+}
+static void nv_cq_sync(uint32_t qid)
+{
+    NvmeCq *c = &nv.cq[qid];
+    uint8_t *p;
+    if (!nv_shadow(qid) || !c->on || !(p = nv_dbuf(nv.dbs, 2 * qid + 1))) return;
+    uint32_t v = gm_ld32(p);
+    if (v < c->size) c->head = v;
+    else log_limit(4, LOG_WARN, "nvme: completion queue %u shadow head %u ignored", qid, v);
+}
+static void nv_ei_put(uint32_t idx, uint32_t v)
+{
+    uint8_t *p = nv_dbuf(nv.eis, idx);
+    if (p) gm_st32(p, v);
+}
+/* Each I/O completion queue's EventIdx: its head while it is full (the
+ * guest's next head rings) or the line follows the head (INTx), else its
+ * tail (the guest's head never passes it: no ring). */
+static void nv_cq_ei_all(void)
+{
+    int msix = nv.pci && pci_msix_on(nv.pci);
+    for (uint32_t q = 1; q < NVME_NQ && nv.dbs; q++) {
+        const NvmeCq *c = &nv.cq[q];
+        if (c->on) nv_ei_put(2 * q + 1, !msix || cq_full(c) ? c->head : c->tail);
+    }
+}
 
 /* Is [base, base + n * esz) page-aligned guest RAM? */
 static int nv_ring_ok(uint64_t base, uint32_t n, uint32_t esz)
@@ -133,6 +178,7 @@ static void nv_post(uint16_t sqid, const uint8_t *cmd, int st, uint32_t dw0)
     gm_st32(e + 12, le16(cmd + 2) | (uint32_t)c->phase << 16 | sf << 17);
     if (++c->tail == c->size) { c->tail = 0; c->phase ^= 1; }
     c->irq_due = 1;
+    nv.st.cqes++;
 }
 
 /* ---------------------------------------------------------- data */
@@ -354,6 +400,7 @@ static void nv_id_ctrl(uint8_t *b)
     b[77] = NVME_MDTS;
     pu32(b + 80, NVME_VS);
     b[111] = 1;                                           /* CNTRLTYPE: I/O controller */
+    pu16(b + 256, 1u << 8);                               /* OACS: Doorbell Buffer Config */
     b[258] = 3;                                           /* ACL: 4 Aborts */
     b[259] = NVME_AER_MAX - 1;                            /* AERL */
     b[260] = 0x03;                                        /* FRMW: one slot, read-only */
@@ -497,6 +544,7 @@ static int nv_create_cq(const uint8_t *cmd)
     NvmeCq *c = &nv.cq[qid];
     memset(c, 0, sizeof *c);
     c->base = base; c->size = n; c->iv = (uint16_t)iv; c->ien = (uint8_t)(c11 >> 1 & 1); c->phase = 1; c->on = 1;
+    nv_cq_ei_all();
     return ST_OK;
 }
 static int nv_create_sq(const uint8_t *cmd)
@@ -512,6 +560,7 @@ static int nv_create_sq(const uint8_t *cmd)
     NvmeSq *s = &nv.sq[qid];
     memset(s, 0, sizeof *s);
     s->base = base; s->size = n; s->cqid = (uint16_t)cqid; s->on = 1;
+    if (nv_shadow(qid)) nv_ei_put(2 * qid, 0);   /* the first command rings */
     return ST_OK;
 }
 static int nv_delete(const uint8_t *cmd, int cq)
@@ -525,6 +574,24 @@ static int nv_delete(const uint8_t *cmd, int cq)
     } else {
         memset(&nv.sq[qid], 0, sizeof nv.sq[qid]);   /* no command of it is held: nothing runs while one is */
     }
+    return ST_OK;
+}
+
+/* Doorbell Buffer Config: PRP1 the shadow doorbells, PRP2 the EventIdx
+ * page, each one page of RAM. The shadows start at the queues' present
+ * values; nothing else of the guest's pages is touched. */
+static int nv_dbbuf_config(const uint8_t *cmd)
+{
+    uint64_t dbs = le64(cmd + 24), eis = le64(cmd + 32);
+    if (!nv_ring_ok(dbs, 1, PAGE) || !nv_ring_ok(eis, 1, PAGE)) return ST_BAD_FIELD;
+    nv.dbs = dbs; nv.eis = eis;
+    for (uint32_t q = 1; q < NVME_NQ; q++) {
+        uint8_t *p;
+        if (nv.sq[q].on && (p = nv_dbuf(dbs, 2 * q))) gm_st32(p, nv.sq[q].tail);
+        if (nv.cq[q].on && (p = nv_dbuf(dbs, 2 * q + 1))) gm_st32(p, nv.cq[q].head);
+        if (nv.sq[q].on) nv_ei_put(2 * q, nv.sq[q].tail);
+    }
+    nv_cq_ei_all();
     return ST_OK;
 }
 
@@ -545,26 +612,60 @@ static int nv_admin(const uint8_t *cmd, uint32_t *dw0)
         if (nv.naer >= NVME_AER_MAX) return ST_AER_LIMIT;
         nv.aer_cid[nv.naer++] = le16(cmd + 2);
         return ST_NO_CQE;
+    case 0x7C: return nv_dbbuf_config(cmd);
     default: return ST_BAD_OPC;
     }
 }
 
 /* ---------------------------------------------------------- the engine */
+/* Lock held: a pass's statistics (dev_nvme.h NvmeStat). */
+static void nv_stat_pass(uint32_t cmds, uint64_t ns)
+{
+    if (!cmds) return;
+    nv.st.cmds += cmds;
+    nv.st.batches++;
+    if (cmds > nv.st.batch_max) nv.st.batch_max = cmds;
+    unsigned k = 0;
+    for (uint64_t us = ns / 1000; us && k < 23; us >>= 1) k++;
+    nv.st.lat_b[k]++;
+    nv.st.lat_n++;
+}
+
 /* Every submission queue in turn, admin first, until empty, its
- * completion queue full or the budget used up (the rest from the poll). */
+ * completion queue full or the budget used up (the rest from the poll).
+ * With shadow doorbells the tails and heads come from the shadow page; a
+ * queue found empty gets its EventIdx (the tail) and is looked at once
+ * more, and a full completion queue gets its head as EventIdx and its
+ * head read again, so a value the guest wrote meanwhile without ringing
+ * is not missed. */
 static void nv_run(void)
 {
-    uint64_t bytes = 0;
+    uint64_t bytes = 0, t0 = host_ns();
     uint32_t cmds = 0;
     nv.more = 0;
     if (!nv_ready() || !nv_dma_ok() || nv.held) goto out;
+    for (uint32_t q = 1; q < NVME_NQ && nv.dbs; q++) { nv_sq_sync(q); nv_cq_sync(q); }
     for (uint16_t q = 0; q < NVME_NQ; q++) {
         NvmeSq *s = &nv.sq[q];
-        while (s->on && s->head != s->tail && nv_ready()) {
+        while (s->on && nv_ready()) {
             NvmeCq *c = &nv.cq[s->cqid];
             uint8_t cmd[64];
             uint32_t dw0 = 0;
-            if (!c->on || cq_full(c)) break;   /* a CQ head doorbell runs it again */
+            if (s->head == s->tail) {
+                if (!nv_shadow(q)) break;
+                nv_ei_put(2u * q, s->tail);
+                gm_fence();
+                nv_sq_sync(q);
+                if (s->head == s->tail) break;
+            }
+            if (!c->on) break;
+            if (cq_full(c)) {                  /* a CQ head doorbell runs it again */
+                if (!nv_shadow(s->cqid)) break;
+                nv_ei_put(2u * s->cqid + 1, c->head);
+                gm_fence();
+                nv_cq_sync(s->cqid);
+                if (cq_full(c)) break;
+            }
             if (bytes >= NVME_KICK_BYTES || cmds >= NVME_KICK_CMDS) { nv.more = 1; goto out; }
             if (!gpa_read(s->base + (uint64_t)s->head * 64, cmd, 64)) { nv_fatal("a submission queue is not in RAM"); goto out; }
             s->head = (s->head + 1) % s->size;
@@ -578,7 +679,9 @@ static void nv_run(void)
         }
     }
 out:
+    nv_cq_ei_all();
     nv_irqs();
+    nv_stat_pass(cmds, host_ns() - t0);
     if (nv.more) kick();   /* CPU 0 to machine_poll() soon */
 }
 
@@ -608,6 +711,33 @@ int nvme_busy(const char **why)
     return 0;
 }
 
+/* The upper bound of the bucket holding the pct'th percentile of the
+ * pass times, as text ("<1 us", "<4 us", ...). */
+static const char *nv_pct(char *b, size_t n, unsigned pct)
+{
+    uint64_t want = (nv.st.lat_n * pct + 99) / 100, sum = 0;
+    unsigned k = 0;
+    for (; k < 23; k++) if ((sum += nv.st.lat_b[k]) >= want) break;
+    snprintf(b, n, "<%llu us", 1ull << k);
+    return b;
+}
+void nvme_stat(char *b, size_t n)
+{
+    if (!n) return;
+    b[0] = 0;
+    if (!nv.pci || !nv.disk) return;
+    const NvmeStat *t = &nv.st;
+    char p50[24], p99[24];
+    snprintf(b, n, "nvme: %llu commands in %llu passes (%.1f a pass, most %llu), %llu completions, %llu interrupts;"
+             " doorbell writes that exited: I/O SQ tail %llu, I/O CQ head %llu, admin %llu; shadow doorbells %s;"
+             " pass (doorbell to interrupt) p50 %s, p99 %s\n",
+             (unsigned long long)t->cmds, (unsigned long long)t->batches,
+             t->batches ? (double)t->cmds / (double)t->batches : 0.0, (unsigned long long)t->batch_max,
+             (unsigned long long)t->cqes, (unsigned long long)t->irqs, (unsigned long long)t->ex_sq,
+             (unsigned long long)t->ex_cq, (unsigned long long)t->ex_admin, nv.dbs ? "on" : "off",
+             t->lat_n ? nv_pct(p50, sizeof p50, 50) : "-", t->lat_n ? nv_pct(p99, sizeof p99, 99) : "-");
+}
+
 /* ---------------------------------------------------------- registers */
 static void nv_feat_defaults(void)
 {
@@ -628,6 +758,7 @@ static void nv_ctrl_reset(void)
     nv.held = 0;
     nv.more = 0;
     nv.intms = 0;
+    nv.dbs = nv.eis = 0;   /* shadow doorbells off: the driver gives them again */
     nv_feat_defaults();
     nv.csts = 0;   /* not ready, no fatal status, shutdown state normal */
     nv_intx_update();
@@ -665,6 +796,7 @@ static void nv_doorbell(uint32_t idx, uint32_t v)
 {
     uint32_t qid = idx / 2;
     if (qid >= NVME_NQ || !nv_ready()) return;
+    if (!qid) nv.st.ex_admin++; else if (idx & 1) nv.st.ex_cq++; else nv.st.ex_sq++;
     if (idx & 1) {
         NvmeCq *c = &nv.cq[qid];
         if (!c->on || v >= c->size) { log_limit(4, LOG_WARN, "nvme: completion queue %u head doorbell %u ignored", qid, v); return; }
@@ -795,7 +927,8 @@ void snap_save_nvme(SnapBuf *out)
 {
     SnapBuf b = { 0 };
     int present = nv.pci != NULL && nv.disk != NULL;
-    snap_pu8(&b, NVME_SNAP_VERSION);
+    uint8_t ver = present && nv.dbs ? NVME_SNAP_VERSION : 1;   /* layout 1 without shadow doorbells: older vslops read it */
+    snap_pu8(&b, ver);
     snap_pu8(&b, (uint8_t)present);
     if (present) {
         snap_pu64(&b, nv.disk->nsec);
@@ -820,6 +953,7 @@ void snap_save_nvme(SnapBuf *out)
         snap_pu32(&b, (uint32_t)nv.msix.nvec);
         snap_pbytes(&b, nv.msix.tab, sizeof nv.msix.tab);
         snap_pbytes(&b, nv.msix.pending, sizeof nv.msix.pending);
+        if (ver >= 2) { snap_pu64(&b, nv.dbs); snap_pu64(&b, nv.eis); }
     }
     snap_section(out, SNAP_T_NVME, &b);
 }
@@ -837,7 +971,7 @@ int snap_load_nvme(SnapRd *r, int apply)
     uint8_t ver, present;
     int here = nv.pci != NULL && nv.disk != NULL;
     if (!snap_gu8(r, &ver) || !snap_gu8(r, &present)) return 0;
-    if (ver != NVME_SNAP_VERSION) return snap_fail("the snapshot's NVMe state has layout %u; this vslop reads %u", ver, NVME_SNAP_VERSION);
+    if (ver < 1 || ver > NVME_SNAP_VERSION) return snap_fail("the snapshot's NVMe state has layout %u; this vslop reads 1 to %u", ver, NVME_SNAP_VERSION);
     if (present > 1) return snap_fail("the snapshot's NVMe state is damaged");
     if (present != here) return snap_fail("the snapshot was taken %s -hd-bus nvme; this machine is %s it",
                                           present ? "with" : "without", here ? "with" : "without");
@@ -868,6 +1002,8 @@ int snap_load_nvme(SnapRd *r, int apply)
     for (int i = 0; ok && i < t->naer; i++) ok = snap_gu16(r, &t->aer_cid[i]);
     ok = ok && snap_gu32(r, &nvec) && nvec == (uint32_t)nv.msix.nvec &&
          snap_gfixed(r, t->msix.tab, sizeof t->msix.tab) && snap_gfixed(r, t->msix.pending, sizeof t->msix.pending);
+    t->dbs = t->eis = 0;
+    if (ok && ver >= 2) ok = snap_gu64(r, &t->dbs) && snap_gu64(r, &t->eis);
     if (!ok) { free(t); return snap_fail("the snapshot's NVMe state is damaged"); }
     t->f_arb = fv[0]; t->f_pm = fv[1]; t->f_tmp_over = fv[2]; t->f_tmp_under = fv[3]; t->f_err = fv[4];
     t->f_vwc = fv[5]; t->f_coal = fv[6]; t->f_wa = fv[7]; t->f_aec = fv[8];
@@ -879,6 +1015,8 @@ int snap_load_nvme(SnapRd *r, int apply)
                (rdy && !(t->cc & CC_EN))))
         ok = 0;
     for (int i = 0; ok && i < NVME_NVEC; i++) if (t->f_ivc[i] & ~0x1FFFFu) ok = 0;
+    /* shadow doorbells: off, or two RAM pages on a ready controller (written by layout 2 only while on) */
+    if (ok && (ver >= 2 ? !rdy || !nv_ring_ok(t->dbs, 1, PAGE) || !nv_ring_ok(t->eis, 1, PAGE) : (t->dbs || t->eis))) ok = 0;
     for (int i = 0; ok && i < NVME_NQ; i++) {
         const NvmeSq *s = &t->sq[i];
         const NvmeCq *c = &t->cq[i];
@@ -907,6 +1045,7 @@ int snap_load_nvme(SnapRd *r, int apply)
         memcpy(nv.cq, t->cq, sizeof nv.cq);
         nv.naer = t->naer;
         memcpy(nv.aer_cid, t->aer_cid, sizeof nv.aer_cid);
+        nv.dbs = t->dbs; nv.eis = t->eis;
         memcpy(nv.msix.tab, t->msix.tab, sizeof nv.msix.tab);
         memcpy(nv.msix.pending, t->msix.pending, sizeof nv.msix.pending);
         nv.held = 0;

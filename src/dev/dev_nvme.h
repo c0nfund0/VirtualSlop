@@ -29,7 +29,7 @@
  *   queues, interrupt coalescing and vector configuration, write
  *   atomicity, asynchronous event configuration), Abort (never aborts),
  *   Asynchronous Event Request (held, never completed: no events are
- *   raised).
+ *   raised), Doorbell Buffer Config (below).
  *   NVM commands: Read, Write (FUA honoured), Flush, Write Zeroes and
  *   Dataset Management's deallocate (writable disks only: disk_discard(),
  *   the path ATA TRIM and virtio-blk DISCARD take).
@@ -47,6 +47,29 @@
  * virtio-blk's do: data moves straight between the image and the guest's
  * pages (through one bounce buffer of NVME_XFER_MAX bytes when a page
  * holds part of a sector).
+ *
+ * Shadow doorbells (Doorbell Buffer Config, admin 7Ch, OACS bit 8; the
+ * NVMe 1.3 feature for emulated controllers, which Linux's nvme driver
+ * uses when it is offered): the guest gives two pages of guest RAM. It
+ * writes each I/O queue's new SQ tail and CQ head into the first (the
+ * shadow doorbells) and rings the real doorbell register only when the
+ * value passes the one the controller put in the second (the EventIdx).
+ * The controller then reads I/O queue tails and heads from the shadow
+ * page (the register write's value is overruled by it), and:
+ *  - for a submission queue writes the tail it has reached as its
+ *    EventIdx, so the guest rings once per batch it adds;
+ *  - for a completion queue with MSI-X writes the queue's tail as its
+ *    EventIdx: the guest's head never passes it, so it never rings the CQ
+ *    head doorbell while there is room. Only when the queue is full does
+ *    the EventIdx become the head, and the next head the guest writes
+ *    rings (the controller continues). With INTx the line follows the
+ *    head, so the EventIdx is always the head (every move rings).
+ * Without them every completion batch cost the guest an exit for the CQ
+ * head (the owner's Ubuntu guest, 2026-12-28: 429k MMIO exits at
+ * BAR + 100Ch, queue 1's CQ head, between two `stat`s). The admin queue
+ * keeps its register values (Linux uses no shadow for it). A controller
+ * reset turns them off; Windows' stornvme and OVMF do not use them.
+ * Statistics: the control port's `stat` has a line (nvme_stat()).
  *
  * Disk full or gone (disk_guard.h): a read or write the host cannot do
  * with -werror stop is held - its completion is not posted, the
@@ -71,7 +94,9 @@
  *    a queue that cannot be read sets CSTS.CFS until the guest resets the
  *    controller.
  * Snapshots: section NVM0 (versioned) between commands; refused while a
- * command is held or work is left for the next poll.
+ * command is held or work is left for the next poll. Layout 2 adds the
+ * shadow doorbell pages and is written only while they are on (layout 1
+ * otherwise, which older vslops read); both are read.
  */
 #ifndef VSLOP_DEV_DEV_NVME_H
 #define VSLOP_DEV_DEV_NVME_H
@@ -94,10 +119,18 @@
 #define NVME_KICK_CMDS   1024u                  /* commands per doorbell or poll */
 #define NVME_AER_MAX     4                      /* outstanding Asynchronous Event Requests (AERL + 1) */
 #define NVME_WZ_MAX      65536u                 /* blocks in one Write Zeroes (its NLB field's limit) */
-#define NVME_SNAP_VERSION 1                     /* section NVM0's layout */
+#define NVME_SNAP_VERSION 2                     /* section NVM0's layout (1: without shadow doorbells) */
 
 typedef struct { uint64_t base; uint32_t size, head, tail; uint16_t cqid; uint8_t on; } NvmeSq;
 typedef struct { uint64_t base; uint32_t size, head, tail; uint16_t iv; uint8_t on, ien, phase, irq_due; } NvmeCq;
+
+/* The control port's `stat` line (nvme_stat()); since start, not saved. */
+typedef struct {
+    uint64_t cmds, batches, cqes, irqs;   /* commands run; nv_run() passes that ran any; completions; MSI-X messages */
+    uint64_t batch_max;                   /* most commands in one pass */
+    uint64_t ex_sq, ex_cq, ex_admin;      /* doorbell register writes that exited: I/O SQ tail, I/O CQ head, admin */
+    uint64_t lat_n, lat_b[24];            /* pass time, doorbell to interrupt: power-of-two buckets from 1 us */
+} NvmeStat;
 
 /* All of it under the device lock (MMIO handlers, the poll, the retry). */
 struct nvme_state {
@@ -121,6 +154,8 @@ struct nvme_state {
     uint8_t held_cmd[64];
     int more;                          /* commands left for the next poll */
     uint8_t *bounce;                   /* NVME_XFER_MAX bytes, made at the first need */
+    uint64_t dbs, eis;                 /* Doorbell Buffer Config: shadow doorbell and EventIdx pages (0: off) */
+    NvmeStat st;                       /* not saved */
     uint64_t rd_bytes, wr_bytes, rd_cmds, wr_cmds, bounced;   /* SMART log; not saved */
 };
 extern struct nvme_state nv;
@@ -129,6 +164,7 @@ void nvme_register(void);
 int nvme_present(void);               /* this machine has the controller (-hd-bus nvme with a disk) */
 void nvme_poll(void);
 int nvme_busy(const char **why);       /* a snapshot must wait */
+void nvme_stat(char *b, size_t n);     /* lock held: `stat`'s line, with a newline; "" without the controller */
 void snap_save_nvme(SnapBuf *out);
 int snap_load_nvme(SnapRd *r, int apply);
 const char *snap_nvme_needed(void);

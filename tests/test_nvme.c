@@ -30,7 +30,12 @@
  *   - snapshots: refused while held; the section round-trips; truncated,
  *     newer-layout and inconsistent sections are refused and change
  *     nothing;
- *   - shutdown (CC.SHN) and controller reset.
+ *   - shutdown (CC.SHN) and controller reset;
+ *   - shadow doorbells (Doorbell Buffer Config) driven as Linux's nvme
+ *     does: bad pages refused, the shadows' start values, an SQ ring per
+ *     command and no CQ head ring with MSI-X, a batch found without a
+ *     ring, a full CQ continued by the head's ring, a shadow value past
+ *     the queue, INTx, snapshots (layout 2, hostile pages), reset.
  * tests/test_nvme.sh runs it under ASan and UBSan.
  */
 #define STUB_OWN_FILES
@@ -833,10 +838,12 @@ static void test_snapshot(void)
     }
     CHECK(!bad && !memcmp(nv.sq, ref.sq, sizeof nv.sq), "every truncated section refused (%d loaded)", bad);
     /* a newer layout */
+    uint8_t ver0 = b.p[12];
+    CHECK(ver0 == 1, "without shadow doorbells: layout 1, which older vslops read (%u)", ver0);
     b.p[12] = NVME_SNAP_VERSION + 1;
     r = (SnapRd){ b.p + 12, b.n - 12, 0, 0 };
     CHECK(!snap_load_nvme(&r, 1) && strstr(snap_err, "layout"), "a newer layout refused: %s", snap_err);
-    b.p[12] = NVME_SNAP_VERSION;
+    b.p[12] = ver0;
     /* inconsistent values: one byte at a time pushed to a hostile value
      * must be either refused or describe a state that still checks out */
     int applied_bad = 0;
@@ -892,6 +899,156 @@ static void test_shutdown(void)
     CHECK(drv_up() && (mr(0x1C, 4) >> 2 & 3) == 0, "enabled again: SHST normal");
 }
 
+/* ---- shadow doorbells (Doorbell Buffer Config), as Linux's nvme uses them */
+#define SDB  0x160000u               /* shadow doorbells */
+#define SEI  0x161000u               /* EventIdx */
+#define SCQ2 0x170000u               /* queue pair 2: a CQ of 4, an SQ of 16 */
+#define SSQ2 0x171000u
+static unsigned sh_rings_sq, sh_rings_cq;
+static uint32_t g32(uint64_t a) { uint32_t v; g_get(a, &v, 4); return v; }
+static void s32(uint64_t a, uint32_t v) { g_put(a, &v, 4); }
+static int need_event(uint16_t ei, uint16_t nw, uint16_t old) { return (uint16_t)(nw - ei - 1) < (uint16_t)(nw - old); }
+/* Linux's nvme_dbbuf_update_and_check_event(): the shadow, then the register only past the EventIdx */
+static void sh_db(int idx, uint32_t v)
+{
+    uint16_t old = (uint16_t)g32(SDB + 4u * (uint32_t)idx);
+    s32(SDB + 4u * (uint32_t)idx, v);
+    if (need_event((uint16_t)g32(SEI + 4u * (uint32_t)idx), (uint16_t)v, old)) {
+        mw(0x1000 + 4u * (uint32_t)idx, 4, v);
+        if (idx & 1) sh_rings_cq++; else sh_rings_sq++;
+    }
+}
+static void sh_ring(int q) { sh_db(2 * q, dsq[q].tail); }
+static int sh_reap(int q, Cqe *e)
+{
+    uint8_t b[16];
+    g_get(dcq[q].base + (uint64_t)dcq[q].head * 16, b, 16);
+    uint32_t d3; memcpy(&d3, b + 12, 4);
+    if ((int)(d3 >> 16 & 1) != dcq[q].phase) return 0;
+    e->cid = (uint16_t)d3; e->st = (int)(d3 >> 17 & 0x7FF);
+    if (++dcq[q].head == dcq[q].n) { dcq[q].head = 0; dcq[q].phase ^= 1; }
+    return 1;
+}
+/* every completion waiting on q, then the head through the shadow; how many */
+static int sh_reap_all(int q, int *errs)
+{
+    Cqe e;
+    int n = 0;
+    while (sh_reap(q, &e)) { n++; if (e.st && errs) (*errs)++; }
+    if (n) sh_db(2 * q + 1, dcq[q].head);
+    return n;
+}
+static int dbbuf_cmd(uint64_t dbs, uint64_t eis)
+{
+    uint8_t c[64];
+    cmd_init(c, 0x7C, 0);
+    cprp(c, dbs, eis);
+    return admin(c, NULL);
+}
+static void test_shadow(void)
+{
+    uint8_t c[64];
+    static uint8_t z[8192];
+    CHECK(drv_up(), "up again");
+    cmd_init(c, 0x06, 0); cprp(c, IDB, 0); cdw(c, 10, 1);
+    CHECK(admin(c, NULL) == 0 && (g32(IDB + 256) & 0x100), "Identify: OACS says Doorbell Buffer Config");
+    cmd_init(c, 0x09, 0); cdw(c, 10, 7); cdw(c, 11, 1u | 1u << 16);
+    CHECK(admin(c, NULL) == 0, "two queue pairs");
+    CHECK(create_cq(1, IOCQ, IOQN, 1, 1, 0) == 0 && create_sq(1, IOSQ, IOQN, 1) == 0, "queue pair 1");
+    /* refused: not page-aligned, outside RAM, none */
+    CHECK(dbbuf_cmd(SDB + 8, SEI) == 2 && dbbuf_cmd(SDB, 0x7FFFF000ull) == 2 && dbbuf_cmd(0, SEI) == 2 && !nv.dbs,
+          "Doorbell Buffer Config with a bad page: Invalid Field, still off");
+    /* a command first, so queue 1's tail is not 0 when they come on */
+    cmd_init(c, 0x00, 1);
+    CHECK(run_cmd(1, 1, c, NULL) == 0, "a flush the old way");
+    memset(z, 0xEE, sizeof z);
+    g_put(SDB, z, 8192);                      /* junk: the controller writes what it uses */
+    CHECK(dbbuf_cmd(SDB, SEI) == 0 && nv.dbs == SDB && nv.eis == SEI, "Doorbell Buffer Config taken");
+    CHECK(g32(SDB + 8) == dsq[1].tail && g32(SDB + 12) == dcq[1].head && g32(SEI + 8) == dsq[1].tail &&
+          g32(SEI + 12) == nv.cq[1].tail, "the shadows start at the queues' values, EventIdx at the tails (%u %u %u %u)",
+          g32(SDB + 8), g32(SDB + 12), g32(SEI + 8), g32(SEI + 12));
+    CHECK(g32(SDB) == 0xEEEEEEEEu && g32(SDB + 4) == 0xEEEEEEEEu, "the admin queue's shadows left alone");
+    /* single commands with MSI-X: each one rings its SQ once, the CQ head never */
+    uint64_t ex_cq0 = nv.st.ex_cq, ex_sq0 = nv.st.ex_sq;
+    unsigned m0 = stub_msi_n;
+    sh_rings_sq = sh_rings_cq = 0;
+    int done = 0, errs = 0;
+    for (int i = 0; i < 600; i++) {               /* past the 256-entry rings' wrap, twice */
+        cmd_init(c, 0x00, 1);
+        post_only(1, c);
+        sh_ring(1);
+        done += sh_reap_all(1, &errs);
+    }
+    CHECK(done == 600 && !errs, "600 commands done (%d, %d errors)", done, errs);
+    CHECK(sh_rings_sq == 600 && nv.st.ex_sq - ex_sq0 == 600, "an SQ ring each (%u)", sh_rings_sq);
+    CHECK(sh_rings_cq <= 3 && nv.st.ex_cq - ex_cq0 == sh_rings_cq, "CQ head rings: %u of 600 (at most one per wrap)", sh_rings_cq);
+    CHECK(stub_msi_n - m0 == 600, "an interrupt each (%u)", stub_msi_n - m0);
+    /* a batch the guest wrote into the shadow without ringing is found by the next pass */
+    for (int i = 0; i < 3; i++) { cmd_init(c, 0x00, 1); post_only(1, c); }
+    s32(SDB + 8, dsq[1].tail);                    /* no ring */
+    CHECK(sh_reap_all(1, NULL) == 0, "not run yet");
+    cmd_init(c, 0x0A, 0); cdw(c, 10, 6);
+    CHECK(admin(c, NULL) == 0 && sh_reap_all(1, NULL) == 3, "an admin doorbell's pass ran them too");
+    /* a full completion queue: the guest's next head rings, the rest then runs */
+    s32(SDB + 16, 0); s32(SDB + 20, 0);           /* as Linux's zeroed buffer */
+    CHECK(create_cq(2, SCQ2, 4, 1, 2, 0) == 0 && create_sq(2, SSQ2, 16, 2) == 0, "queue pair 2: CQ of 4");
+    CHECK(g32(SEI + 16) == 0, "a new SQ's EventIdx: 0, its first command rings");
+    sh_rings_sq = sh_rings_cq = 0;
+    for (int i = 0; i < 7; i++) { cmd_init(c, 0x00, 1); post_only(2, c); }
+    sh_ring(2);
+    CHECK(sh_rings_sq == 1 && nv.sq[2].head == 3, "one ring: 3 run, the CQ full (head %u)", nv.sq[2].head);
+    CHECK(g32(SEI + 20) == nv.cq[2].head, "full: the CQ's EventIdx is its head");
+    done = sh_reap_all(2, NULL);
+    CHECK(done == 3 && sh_rings_cq == 1 && nv.sq[2].head == 6, "the head moved: it rang, 3 more ran (%d, %u, %u)",
+          done, sh_rings_cq, nv.sq[2].head);
+    done = sh_reap_all(2, NULL);                  /* 3, the head rings again (full), the last one runs */
+    done += sh_reap_all(2, NULL);
+    CHECK(done == 4 && sh_rings_cq == 2, "then the last one (%d, %u)", done, sh_rings_cq);
+    CHECK(nv.sq[2].head == nv.sq[2].tail, "all 7 taken");
+    /* the guest's shadow tail past the queue: ignored */
+    s32(SDB + 16, 99);
+    mw(0x1000 + 16, 4, dsq[2].tail);              /* a ring: the shadow would overrule its value */
+    CHECK(nv_ready_t() && nv.sq[2].tail == dsq[2].tail && nv.sq[2].head == dsq[2].tail,
+          "a shadow tail past the queue ignored, nothing run, still running (tail %u)", nv.sq[2].tail);
+    s32(SDB + 16, dsq[2].tail);
+    /* INTx: the line follows the head, so the head always rings */
+    msix_on(0);
+    sh_rings_cq = 0;
+    cmd_init(c, 0x00, 1); post_only(1, c); sh_ring(1);
+    CHECK(nv.pci->irq_level == 1 && g32(SEI + 12) == nv.cq[1].head, "INTx: up; EventIdx at the head");
+    CHECK(sh_reap_all(1, NULL) == 1 && sh_rings_cq == 1 && nv.pci->irq_level == 0, "consumed: rang, down");
+    msix_on(1);
+    /* snapshots: layout 2 while on, round trip */
+    const char *why;
+    nvme_poll();                                  /* the configuration write asked the poll to look */
+    CHECK(!nvme_busy(&why), "idle (%s)", nvme_busy(&why) ? why : "");
+    SnapBuf b = save_body();
+    CHECK(b.n > 14 && b.p[12] == 2, "layout 2 with shadow doorbells (%u)", b.n > 12 ? b.p[12] : 0);
+    nv.dbs = nv.eis = 0;
+    SnapRd r = { b.p + 12, b.n - 12, 0, 0 };
+    CHECK(snap_load_nvme(&r, 1) && nv.dbs == SDB && nv.eis == SEI, "loads: the pages back");
+    /* hostile: the pages moved off a page boundary or out of RAM */
+    b.p[b.n - 16] ^= 0x08;
+    r = (SnapRd){ b.p + 12, b.n - 12, 0, 0 };
+    CHECK(!snap_load_nvme(&r, 1) && nv.dbs == SDB, "an unaligned shadow page refused, nothing applied");
+    b.p[b.n - 16] ^= 0x08;
+    b.p[b.n - 5] = 0x40;
+    r = (SnapRd){ b.p + 12, b.n - 12, 0, 0 };
+    CHECK(!snap_load_nvme(&r, 1) && nv.eis == SEI, "an EventIdx page outside RAM refused");
+    free(b.p);
+    /* a controller reset turns them off; the register values count again */
+    mw(0x14, 4, 0);
+    CHECK(!nv.dbs && !nv.eis, "reset: off");
+    CHECK(drv_up(), "up again");
+    cmd_init(c, 0x09, 0); cdw(c, 10, 7); cdw(c, 11, 1u | 1u << 16);
+    CHECK(admin(c, NULL) == 0 && create_cq(1, IOCQ, IOQN, 1, 1, 0) == 0 && create_sq(1, IOSQ, IOQN, 1) == 0, "queue pair 1 again");
+    cmd_init(c, 0x00, 1);
+    CHECK(run_cmd(1, 1, c, NULL) == 0, "runs by the register's value");
+    char st[512];
+    nvme_stat(st, sizeof st);
+    CHECK(strstr(st, "nvme: ") && strstr(st, "I/O CQ head") && strstr(st, "shadow doorbells off") && strstr(st, "p99 <"), "stat: %s", st);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: test_nvme DIR\n"); return 2; }
@@ -910,6 +1067,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "-- budget\n");   test_budget();
     fprintf(stderr, "-- full\n");     test_full();
     fprintf(stderr, "-- snapshot\n"); test_snapshot();
+    fprintf(stderr, "-- shadow\n");   test_shadow();
     fprintf(stderr, "-- shutdown\n"); test_shutdown();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

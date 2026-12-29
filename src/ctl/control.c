@@ -11,6 +11,7 @@
 #include "dev/dev_virtio_rng.h"
 #include "dev/dev_hda.h"
 #include "dev/dev_tpm.h"
+#include "dev/dev_nvme.h"
 #include "bios/bios_video.h"
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
@@ -806,6 +807,7 @@ static void ctl_cmd_stat(CtlConn *c)
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
     if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
     if (g_tpm) { char ts[512]; tpm_stat(ts, sizeof ts); co_printf(&o, "%s\n", ts); }
+    { char ns[512]; nvme_stat(ns, sizeof ns); if (*ns) co_put(&o, ns, strlen(ns)); }   /* -hd-bus nvme */
     { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
     {   /* doorbells against exits (core/doorbell.h); on the heap: up to DOORBELL_MAX lines */
         char *ds = (char *)malloc(8192);
