@@ -42,10 +42,12 @@
  *                      at most 2.7, WSL's choice on Windows 11)
  *   --memory MB        guest RAM (default 512, linux mode 1024; 4096 with
  *                      the NVIDIA libraries)
- *   --wsl-libs DIR     linux mode: add every file of DIR (normally
- *                      C:\Windows\System32\lxss\lib, NVIDIA's and
- *                      Microsoft's WSL user-mode libraries) to the initrd
- *                      as /usr/lib/wsl/lib, like WSL's mount
+ *   --wsl-libs DIR     linux mode: add every file of DIR to the initrd as
+ *                      /usr/lib/wsl/lib, like WSL's mount. Up to 4 times,
+ *                      later folders win: C:\Windows\System32\lxss\lib
+ *                      (NVIDIA's libraries, the inbox D3D ones) and then
+ *                      WSL's packaged lib folder (C:\Program Files\WSL\lib:
+ *                      libdxcore.so, libd3d12.so, libd3d12core.so)
  *   --nv-store DIR     linux mode: add DIR (the NVIDIA driver store folder,
  *                      ...\DriverStore\FileRepository\nv_dispi.inf_amd64_*)
  *                      as /usr/lib/wsl/drivers/<its name>: its *.so* files
@@ -728,7 +730,8 @@ static void cdir(cpio_t *c, const wchar_t *dir, const char *prefix, int only_so)
     FindClose(fh);
 }
 
-static int build_initrd(const wchar_t *base, const wchar_t *out, const wchar_t *wsl_libs,
+#define MAX_WSL_LIBS 4
+static int build_initrd(const wchar_t *base, const wchar_t *out, wchar_t *const *wsl_libs, int n_wsl,
                         const wchar_t *nv_store, int nv_all)
 {
     cpio_t c = {0};
@@ -752,8 +755,10 @@ static int build_initrd(const wchar_t *base, const wchar_t *out, const wchar_t *
                                  "usr/lib/wsl/drivers"};
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++)
         chdr(&c, dirs[i], 040755, 0);
-    if (wsl_libs)
-        cdir(&c, wsl_libs, "usr/lib/wsl/lib", 0);
+    /* In order: a file of a later folder replaces one of an earlier
+     * (WSL lays its packaged libraries over the inbox ones). */
+    for (int i = 0; i < n_wsl; i++)
+        cdir(&c, wsl_libs[i], "usr/lib/wsl/lib", 0);
     if (nv_store) {
         const wchar_t *bn = wcsrchr(nv_store, L'\\');
         char b8[MAX_PATH * 3], prefix[MAX_PATH * 4];
@@ -821,7 +826,8 @@ int main(int argc, char **argv)
 {
     int seconds = 60, gpu = 1, gpu_at_create = 0, use_hdv = 0, grant = 1, schema = -1;
     int memory = 0, nv_all = 0;
-    wchar_t *wsl_libs = NULL, *nv_store = NULL, *tmp_initrd = NULL, *mk_out = NULL;
+    wchar_t *wsl_libs[MAX_WSL_LIBS] = {0}, *nv_store = NULL, *tmp_initrd = NULL, *mk_out = NULL;
+    int n_wsl = 0;
     /* dxgkrnl.dump: the dxgdump kernel (tools/gpup-wsl-kernel) logs the
      * first messages to and from the host in hex. */
     const char *mode, *append = "console=ttyS0 earlycon=uart8250,io,0x3f8,115200 loglevel=7 "
@@ -869,7 +875,9 @@ int main(int argc, char **argv)
             if (memory < 256 || memory > 65536)
                 usage();
         } else if (!strcmp(argv[i], "--wsl-libs") && i + 1 < argc) {
-            wsl_libs = full_path(argv[++i]);
+            if (n_wsl == MAX_WSL_LIBS)
+                usage();
+            wsl_libs[n_wsl++] = full_path(argv[++i]);
         } else if (!strcmp(argv[i], "--nv-store") && i + 1 < argc) {
             nv_store = full_path(argv[++i]);
         } else if (!strcmp(argv[i], "--nv-all")) {
@@ -884,8 +892,8 @@ int main(int argc, char **argv)
     }
 
     if (mk_out)
-        return build_initrd(initrd, mk_out, wsl_libs, nv_store, nv_all) ? 0 : 4;
-    if ((wsl_libs || nv_store) && !kernel)
+        return build_initrd(initrd, mk_out, wsl_libs, n_wsl, nv_store, nv_all) ? 0 : 4;
+    if ((n_wsl || nv_store) && !kernel)
         usage();
 
     load_hcs(use_hdv);
@@ -905,7 +913,7 @@ int main(int argc, char **argv)
         schema = best < 0 ? 3 : (best > 7 ? 7 : best);
     say("schema: 2.%d%s\n", schema, best < 0 ? " (versions not found, assumed)" : "");
     if (!memory)
-        memory = kernel ? ((wsl_libs || nv_store) ? 4096 : 1024) : 512;
+        memory = kernel ? ((n_wsl || nv_store) ? 4096 : 1024) : 512;
 
     GUID vm_guid, dev_class, dev_inst;
     wchar_t id[40], cls[40], inst[40], pipe_name[80] = L"";
@@ -920,14 +928,14 @@ int main(int argc, char **argv)
         _snwprintf(pipe_name, 79, L"\\\\.\\pipe\\vslop-hcs-%ls", id);
         pipe_name[79] = 0;
         wcscpy(com_name, pipe_name);
-        if (wsl_libs || nv_store) {
+        if (n_wsl || nv_store) {
             wchar_t tdir[MAX_PATH], tpath[MAX_PATH + 64];
             DWORD n = GetTempPathW(MAX_PATH, tdir);
             if (!n || n >= MAX_PATH)
                 return 3;
             _snwprintf(tpath, MAX_PATH + 63, L"%lsvslop-hcs-%ls.img", tdir, id);
             tpath[MAX_PATH + 63] = 0;
-            if (!build_initrd(initrd, tpath, wsl_libs, nv_store, nv_all))
+            if (!build_initrd(initrd, tpath, wsl_libs, n_wsl, nv_store, nv_all))
                 return 3;
             tmp_initrd = _wcsdup(tpath);
             initrd = tmp_initrd;

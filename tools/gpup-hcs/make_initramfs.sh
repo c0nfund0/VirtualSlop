@@ -30,7 +30,7 @@ BB=$(command -v busybox)
 file -L "$BB" | grep -q 'statically linked' || { echo "busybox is not static (apt install busybox-static)"; exit 1; }
 cp "$BB" "$W/bin/busybox"
 cp -L /lib64/ld-linux-x86-64.so.2 "$W/lib64/"
-for l in libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libgcc_s.so.1 libstdc++.so.6 libz.so.1; do
+for l in libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 libgcc_s.so.1 libstdc++.so.6 libz.so.1 libutil.so.1; do
     [ -e /lib/x86_64-linux-gnu/$l ] && cp -L /lib/x86_64-linux-gnu/$l "$W/lib/x86_64-linux-gnu/"
 done
 # strace for the diagnosis of the NVIDIA user-mode stack (hcs-4: nvidia-smi

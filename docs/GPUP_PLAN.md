@@ -2346,6 +2346,40 @@ hcs-5 (this branch):
   For cudaprobe only the context and submission messages are dumped
   (dump_sel=1, dump_sum=5000, dump=400).
 
+### C.11 hcs-5: Microsoft's libdxcore was missing
+
+hcs-5:
+
+- **The driver-store folder was right.** `nvmd.inf_amd64_<hash>` holds
+  libcuda.so.1.1, and it appears at /usr/lib/wsl/drivers/<that name>.
+- **libdxcore.so was missing.** The loader reports "libdxcore.so: cannot
+  open shared object file" for NVIDIA's libraries, and strace shows about
+  100 failed lookups of it. NVML's "GPU access blocked" and cuInit 304
+  follow from that.
+- **Why it was missing:** on this host, System32\lxss\lib holds only
+  NVIDIA's files. WSL (microsoft/WSL, WslCoreVm.cpp) shares two folders
+  for /usr/lib/wsl/lib:
+  - the inbox `%SystemRoot%\System32\lxss\lib`;
+  - the packaged `<WSL install path>\lib` (WSL_GPU_LIB_PATH, normally
+    `C:\Program Files\WSL\lib`), where Microsoft's libdxcore.so,
+    libd3d12.so and libd3d12core.so live now.
+
+  The guest overlays the packaged folder on the inbox one, so the packaged
+  files win.
+
+hcs-6 (this branch):
+
+- `--wsl-libs` may be given up to 4 times. Later folders replace earlier
+  files of the same name; checked under QEMU.
+- `hcs-find.ps1` gives the inbox folder first, then the packaged folder
+  that has libdxcore.so. It looks in Program Files\WSL\lib, then
+  WindowsApps\MicrosoftCorporationII.WindowsSubsystemForLinux_*\lib. It
+  also gives the NVIDIA driver-store folder, and writes a report of what
+  is where.
+- `hcs-6.cmd` runs it.
+- The image also gets glibc's libutil.so.1 (libcudadebugger wants it).
+- strace and the dxgdump settings are as in hcs-5.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
