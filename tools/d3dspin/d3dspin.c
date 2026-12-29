@@ -793,6 +793,13 @@ static void draw_frame(struct gfx *g, UINT64 frame, float t)
 	D3D11_MAPPED_SUBRESOURCE ms;
 	HRESULT hr;
 
+	/* every frame: a flip-model Present unbinds the back buffer, so
+	 * without this only the clear (which takes the view) reached it and
+	 * the cube was never drawn after the first frame (run 12's failed
+	 * pixel check: background at the cube's centre) */
+	D3D11_VIEWPORT vp = { 0, 0, (float)g->w, (float)g->h, 0, 1 };
+	ID3D11DeviceContext_OMSetRenderTargets(g->ctx, 1, &g->rtv, NULL);
+	ID3D11DeviceContext_RSSetViewports(g->ctx, 1, &vp);
 	bg_color(frame, bg);
 	cube_matrix(t, (float)g->w / (float)g->h, m);
 	wd_arm("ID3D11DeviceContext::Map (constant buffer)", CALL_TIMEOUT_MS);
