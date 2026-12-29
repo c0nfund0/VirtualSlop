@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started - VirtualSlop</title>
+<meta name="description" content="Run your first virtual machine with VirtualSlop in a few minutes: turn on Windows Hypervisor Platform, download the zip, start vslop-manager.">
+<meta name="theme-color" content="#0e111a">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+<noscript><style>.theme-toggle { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="VirtualSlop home">
+      <img src="assets/vslop-icon.png" alt="" width="32" height="32">
+      <span>VirtualSlop</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      <a class="nav-hide-sm" href="index.html#features">Features</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="compare.html">Compare</a>
+      <a href="getting-started.html" aria-current="page">Get started</a>
+      <a class="nav-gh" href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
+      <button class="theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode">&#9728;</button>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="page-head">
+    <div class="wrap narrow">
+      <h1>Getting started</h1>
+      <p>Your first virtual machine in four steps. Nothing to install except a Windows feature.</p>
+    </div>
+  </div>
+
+  <section style="padding-top:24px">
+    <div class="wrap narrow">
+
+      <div class="callout" style="margin-bottom:44px">
+        <h2 style="font-size:1.12rem;margin-bottom:.35em">What you need</h2>
+        <p>Windows 10 or 11, 64-bit, any edition including Home. An Intel or AMD processor with hardware virtualization (VT-x or AMD-V) turned on in the firmware settings.</p>
+      </div>
+
+      <ol class="steps">
+        <li>
+          <h2>Turn on Windows Hypervisor Platform</h2>
+          <p>Open <strong>Turn Windows features on or off</strong> from the Start menu, tick <strong>Windows Hypervisor Platform</strong>, press OK and restart.</p>
+          <p>Or run this in PowerShell as Administrator, then restart:</p>
+          <pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre>
+        </li>
+        <li>
+          <h2>Download and unpack</h2>
+          <p>Get <code>vslop-VERSION-windows-x64.zip</code> from the <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it into a folder of its own. That folder is the whole program: there is no installer.</p>
+        </li>
+        <li>
+          <h2>Start vslop-manager.exe</h2>
+          <p>Double-click <code>vslop-manager.exe</code>. The programs are not code-signed yet, so Windows may warn the first time: choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+        </li>
+        <li>
+          <h2>Create a VM</h2>
+          <p>Press <strong>New...</strong>, choose Windows 11 or Linux, add the installer ISO and press <strong>Start</strong>.</p>
+        </li>
+      </ol>
+
+      <figure class="shot" style="margin-top:8px">
+        <img src="assets/vslop-manager.png" width="1082" height="680" loading="lazy"
+             alt="The VirtualSlop VM Manager with its toolbar: New, Import, Settings, Snapshots, Start, Shut down and more, above a list of virtual machines.">
+      </figure>
+      <p class="caption">Already use VirtualBox? <strong>Import</strong> brings in your VirtualBox VMs.</p>
+
+      <h2 style="margin-top:56px;font-size:1.4rem">Prefer the command line?</h2>
+      <p>Every VM can also be started with <code>vslop.exe</code>. This boots a Linux live ISO with 4 GB of memory and 2 CPUs:</p>
+      <pre><code>vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user</code></pre>
+
+      <h2 style="margin-top:48px;font-size:1.4rem">Next steps</h2>
+      <ul class="checks">
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">User guide</a>: every option, explained.</li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/issues">Report a problem</a>: include the output of <code>vslop -version</code>, your Windows version and CPU, and the guest.</li>
+        <li><a href="benchmarks.html">Benchmarks</a>: how vslop compares with other VMs.</li>
+      </ul>
+
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p style="margin:0">VirtualSlop is free software under the GPL-3.0-or-later licence.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/c0nfund0/VirtualSlop">Source code</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop/releases">Releases</a>
+      <a href="compare.html">Compare</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop/issues">Report a bug</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="roadmap.html">Features and roadmap</a>
+      <a href="guide.html">User guide</a>
+      <a href="security.html">Security</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
