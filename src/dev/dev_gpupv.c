@@ -1039,11 +1039,20 @@ static unsigned patch_hex(const char *prefix, uint32_t key, uint8_t *d, uint32_t
     for (int i = 0; i < 100; i++) {
         snprintf(k, sizeof k, "VSLOP_GPUP_%s_%d", prefix, i);
         const char *pv = gpv_getenv(k);
-        unsigned pk, off;
-        int used = 0;
-        if (!pv || sscanf(pv, strcmp(prefix, "QAIPATCH") ? "%x:%x:%n" : "%u:%x:%n", &pk, &off, &used) != 2 || !used || pk != key) continue;
+        if (!pv) continue;
+        /* KEY, then optionally :OFFSET and :HEX ("1000090", "1000090::": a match, nothing written) */
+        char *e = NULL;
+        unsigned long pk = strtoul(pv, &e, strcmp(prefix, "QAIPATCH") ? 16 : 10), off = 0;
+        if (e == pv || (*e && *e != ':') || pk != key) continue;
+        const char *h = "";
+        if (*e == ':') {
+            const char *o = e + 1;
+            off = strtoul(o, &e, 16);
+            if (e == o) off = 0;
+            if (*e == ':') h = e + 1;
+            else if (*e) continue;
+        }
         nm++;
-        const char *h = pv + used;
         int wrote = 0;
         for (; h[0] && h[1] && off < size; h += 2, off++) {
             unsigned b;

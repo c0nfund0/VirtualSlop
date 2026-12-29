@@ -2086,6 +2086,25 @@ static void test_vgpu(void)
                     n = dxg_vgpu(b, 13, ep, sizeof ep);
                     CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "ESCFAKE_0: another code still refused (ESCAPE off)");
                     gpupv_ctl_set("ESCFAKE_0", "", cm, sizeof cm);
+                    {   /* test81: exactly the owner's string and the guest's 60-byte escape, ESCAPE on: faked, not forwarded */
+                        static const uint8_t t81[24] = { 0x41, 0x44, 0x56, 0x4E, 0x02, 0x00, 0x01, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x2A, 0x2A, 0x56, 0x4E,
+                                                         0x90, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00 };
+                        uint8_t e81[24 + 60];
+                        memset(e81, 0, sizeof e81);
+                        p32(e81, 0x40000000u); p32(e81 + 4, dv); p32(e81 + 16, 60);
+                        memcpy(e81 + 24, t81, sizeof t81); p32(e81 + 24 + 48, 2); p32(e81 + 24 + 52, 0x91C);
+                        gpupv_ctl_set("ESCAPE", "on", cm, sizeof cm);
+                        CHECK(gpupv_ctl_set("ESCFAKE_1", "1000090::", cm, sizeof cm) && strstr(cm, "applied at once"), "gpup set ESCFAKE_1 1000090::");
+                        fe_len = 0;
+                        n = dxg_vgpu(b, 13, e81, sizeof e81);
+                        CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 64 && !memcmp(r, t81, sizeof t81) && le32(r + 52) == 0x91C && fe_len == 0,
+                              "ESCFAKE_1 1000090:: (test81): the escape answered by vslop with the guest's bytes, not forwarded");
+                        CHECK(gpupv_ctl_set("ESCFAKE_1", "1000090", cm, sizeof cm), "gpup set ESCFAKE_1 1000090");
+                        n = dxg_vgpu(b, 13, e81, sizeof e81);
+                        CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 64 && !memcmp(r, t81, sizeof t81) && fe_len == 0, "ESCFAKE_1 1000090 (no offset): faked too");
+                        gpupv_ctl_set("ESCFAKE_1", "", cm, sizeof cm);
+                        gpupv_ctl_set("ESCAPE", "", cm, sizeof cm);
+                    }
                 }
                 gpupv_ctl_set("ESCAPE", "", cm, sizeof cm);
                 uint8_t mx[100];
