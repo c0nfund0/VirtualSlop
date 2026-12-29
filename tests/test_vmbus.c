@@ -1064,6 +1064,27 @@ static int32_t fake_lock2(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t
     fl_live++; *va = (uint64_t)(uintptr_t)fl_mem; *size = 8192;
     return 0;
 }
+static unsigned fsu_n;
+static GpupSubmit fsu;
+static int32_t fake_submit(const GpupSubmit *su) { fsu = *su; fsu_n++; return 0; }
+static uint32_t fsgg_ctx, fsgg_obj, fsgg_n;
+static uint64_t fsgg_val;
+static int fsgg_mon;
+static int32_t fake_signal_gpu(const uint32_t *ctx, uint32_t nctx, const uint32_t *objs, uint32_t nobj, uint32_t flags, uint64_t value,
+                               const uint64_t *mvalues)
+{
+    (void)nctx; (void)nobj; (void)flags;
+    fsgg_ctx = ctx[0]; fsgg_obj = objs[0]; fsgg_val = mvalues ? mvalues[0] : value; fsgg_mon = mvalues != NULL; fsgg_n++;
+    return 0;
+}
+static uint32_t fwg_ctx, fwg_obj;
+static uint64_t fwg_val;
+static int32_t fake_wait_gpu(uint32_t ctx, const uint32_t *objs, uint32_t nobj, const uint64_t *values, int legacy)
+{
+    (void)nobj; (void)legacy;
+    fwg_ctx = ctx; fwg_obj = objs[0]; fwg_val = values[0];
+    return 0;
+}
 static uint64_t fake_alloc_size(uint32_t dev, uint32_t alloc) { (void)dev; return alloc ? 0x4000 : 0; }
 static void fake_unlock2(uint32_t dev, uint32_t alloc) { (void)dev; (void)alloc; if (fl_live) fl_live--; fl_unlocks++; }
 static uint8_t fb_mem[3 * 4096] __attribute__((aligned(4096)));
@@ -1262,6 +1283,7 @@ static void test_vgpu(void)
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         h.iospace_map_rw = fake_iospace_map_rw; h.wait_start = fake_wait_start; h.wait_poll = fake_wait_poll; h.wait_end = fake_wait_end;
         h.host_pid = 0x1234; h.alloc_size = fake_alloc_size;
+        h.submit = fake_submit; h.signal_gpu = fake_signal_gpu; h.wait_gpu = fake_wait_gpu;
         h.signal_cpu = fake_signal_cpu; h.lock2 = fake_lock2; h.unlock2 = fake_unlock2; h.bounce_alloc = fake_bounce_alloc; h.bounce_free = fake_bounce_free;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1465,6 +1487,7 @@ static void test_vgpu(void)
             p32(cx + 24, 0);
             n = dxg_vgpu(b, 6, cx, 32);
             CHECK(vg_call(b, n, 0x9A, r, sizeof r, &rl) && le32(r + 24) != 0 && fc_live == 1, "another context, left for CLOSEADAPTER");
+            uint32_t ctx2 = le32(r + 24);
             /* CREATEPAGINGQUEUE (9): a host queue, its fence page in the IoSpace window (test_traffic's: 0x4000000000) */
             char cm[256];
             uint8_t pq[32];
@@ -1674,6 +1697,53 @@ static void test_vgpu(void)
                 gpupv_ctl_set("LOCK", "", cm, sizeof cm);
                 n = dxg_vgpu(b, 23, lk, 36);
                 CHECK(vg_call(b, n, 0xDA, r, sizeof r, &rl) && le32(r) == 0 && fl_live == 1, "a lock left for CLOSEADAPTER");
+                /* SUBMITCOMMAND (20): async, the host's D3DKMTSubmitCommand */
+                static uint8_t su[384 + 4 + 16];
+                memset(su, 0, sizeof su);
+                p32(su, 0x0402E000u); p32(su + 8, 0x8000); p32(su + 24, 1); p32(su + 28, ctx2); p32(su + 296, 16); p32(su + 368, 1);
+                p32(su + 384, al); memset(su + 388, 0xE5, 16);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                unsigned fsn = fsu_n;
+                g_send(&g2h, VMB_PKT_INBAND, 0, 0xDD, b, n);
+                vmbus_hc_signal_event(0, 0x10002u);
+                CHECK(fsu_n == fsn + 1 && fsu.cmdbuf == 0x0402E000u && fsu.length == 0x8000 && fsu.nctx == 1 && fsu.ctx[0] == 0x999 && fsu.nhist == 1 &&
+                      fsu.hist[0] == 0x6000 && fsu.priv_len == 16 && fsu.priv[0] == 0xE5 && fsu.priv[15] == 0xE5,
+                      "SUBMITCOMMAND (async): the host's, context and history buffer translated, the private data");
+                p32(su + 28, 0x40400FC0u);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xDE, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fsu_n == fsn + 1, "SUBMITCOMMAND on a context not ours: refused");
+                p32(su + 28, ctx2); p32(su + 296, 5000);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xDF, r, sizeof r, &rl) && le32(r) == 0xC000000Du && fsu_n == fsn + 1, "SUBMITCOMMAND private data past the packet: refused");
+                p32(su + 296, 16);
+                gpupv_ctl_set("SUBMIT", "off", cm, sizeof cm);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE0, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fsu_n == fsn + 1, "SUBMIT=off: refused");
+                gpupv_ctl_set("SUBMIT", "", cm, sizeof cm);
+                /* SIGNALSYNCOBJECT from the GPU (test74: 1 object, 1 context, the fence value at +16) */
+                uint8_t sgg[48];
+                memset(sgg, 0, sizeof sgg);
+                p32(sgg, 1); p32(sgg + 8, 1); p32(sgg + 16, 11); p32(sgg + 32, q2s); p32(sgg + 36, ctx2);
+                n = dxg_vgpu(b, 26, sgg, 40);
+                CHECK(vg_call(b, n, 0xE1, r, sizeof r, &rl) && le32(r) == 0 && fsgg_ctx == 0x999 && fsgg_obj == 0xBBB && fsgg_val == 11 && !fsgg_mon,
+                      "SIGNALSYNCOBJECT from the GPU: the host's on the host context, the fence value");
+                p32(sgg + 40, 12);
+                n = dxg_vgpu(b, 26, sgg, 48);
+                CHECK(vg_call(b, n, 0xE2, r, sizeof r, &rl) && le32(r) == 0 && fsgg_val == 12 && fsgg_mon, "SIGNALSYNCOBJECT from the GPU with a monitored value");
+                /* WAITFORSYNCOBJECTFROMGPU (25) */
+                uint8_t wg[28];
+                memset(wg, 0, sizeof wg);
+                p32(wg, ctx2); p32(wg + 4, 1); p32(wg + 16, 13); p32(wg + 24, q2s);
+                n = dxg_vgpu(b, 25, wg, 28);
+                CHECK(vg_call(b, n, 0xE3, r, sizeof r, &rl) && le32(r) == 0 && fwg_ctx == 0x999 && fwg_obj == 0xBBB && fwg_val == 13,
+                      "WAITFORSYNCOBJECTFROMGPU: the host's on the host context");
+                p32(wg + 4, 2);
+                n = dxg_vgpu(b, 25, wg, 28);
+                CHECK(vg_call(b, n, 0xE4, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "WAITFORSYNCOBJECTFROMGPU of 2 with 1 in the packet: refused");
+                uint8_t fdv[8];
+                p32(fdv, dv); p32(fdv + 4, 4);
+                n = dxg_vgpu(b, 42, fdv, 8);
+                CHECK(vg_call(b, n, 0xE5, r, sizeof r, &rl) && le32(r) == 0, "FLUSHDEVICE: success (submitted at once)");
             }
             /* ESCAPE (13): off by default; on: the host's, the data back exactly */
             {
@@ -1825,7 +1895,7 @@ static void test_vgpu(void)
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "SIGNALSYNCOBJECT of a handle not ours: refused");
         p32(sg + 32, fence); p32(sg + 8, 1);
         n = dxg_vgpu(b, 26, sg, 40);
-        CHECK(vg_call(b, n, 0x7D, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "SIGNALSYNCOBJECT with a context: not taken");
+        CHECK(vg_call(b, n, 0x7D, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "SIGNALSYNCOBJECT from the GPU with a context not ours: refused");
         p32(sg, 33); p32(sg + 8, 0);
         n = dxg_vgpu(b, 26, sg, 40);
         CHECK(vg_call(b, n, 0x7E, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "SIGNALSYNCOBJECT of 33 objects: refused");

@@ -59,7 +59,7 @@ static const uint32_t HANDLE_FIRST[] = { 0xFFFFFFFFu /* none left */ };
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
        V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATEALLOCATION = 4, V_DESTROYALLOCATION = 5, V_ESCAPE = 13, V_MAKERESIDENT = 11, V_EVICT = 12, V_FREEGPUVA = 16, V_MAPGPUVA = 17, V_RESERVEGPUVA = 18, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATEPAGINGQUEUE = 9, V_DESTROYPAGINGQUEUE = 10, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68,
-       V_WAITFROMCPU = 22, V_LOCK2 = 23, V_UNLOCK2 = 24 };
+       V_WAITFROMCPU = 22, V_LOCK2 = 23, V_UNLOCK2 = 24, V_SUBMITCOMMAND = 20, V_WAITFROMGPU = 25, V_FLUSHDEVICE = 42 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -163,6 +163,8 @@ static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] 
     { 22, QF_FWD, -1, 4 },     /* WDDM_1_3_CAPS */
     { 49, QF_FWD, -1, 8 },     /* KMD_DRIVER_VERSION */
     { 76, QF_FWD, -1, 4 },     /* CROSSADAPTERRESOURCE_SUPPORT */
+    { 24, QF_FWD, -1, 4 },     /* WDDM_2_0_CAPS (test74) */
+    { 77, QF_FWD, -1, 4 },     /* WDDM_3_0_CAPS (test74) */
     { 0, QF_UMDPRIV, -1, 65536 },   /* UMDRIVERPRIVATE: the UMD's private query to its KMD, any size up to 64 KB; off unless UMDPRIVATE=on */
     { 25, QF_NODE, -1, 78 },   /* NODEMETADATA: +0 node ordinal and adapter index, +4 the host's node, as DDIGETNODEMETADATA's */
     { 30, QF_ONE, -1, 4 },     /* PHYSICALADAPTERCOUNT */
@@ -1300,7 +1302,142 @@ static uint32_t unlock2(uint32_t proc, const uint8_t *a, uint32_t after, char *w
  * GPU work runs yet); refused otherwise. */
 #define SIG_MAX_OBJ 32u
 #define SIG_MAX_CTX 64u
-static uint32_t signal_sync(const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+/* GPU signals (SIGNALSYNCOBJECT with contexts): +32 the objects, then
+ * the contexts, then (when the packet has room) a monitored fence value
+ * per object; +16 the fence value otherwise. Contexts and objects this
+ * process's with host objects behind; the host's D3DKMT. SUBMIT=off
+ * refuses them with the submissions. */
+static uint32_t signal_gpu(uint32_t proc, const uint8_t *a, uint32_t after, uint32_t cnt, uint32_t fl, uint32_t ctx, const int *slot,
+                           char *wb, size_t wbn)
+{
+    const char *v = gpv_getenv("VSLOP_GPUP_SUBMIT");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "SIGNALSYNCOBJECT from the GPU: refused (VSLOP_GPUP_SUBMIT=off)"); return ST_NOT_SUPPORTED; }
+    uint32_t hc[SIG_MAX_CTX], ho[SIG_MAX_OBJ];
+    for (uint32_t i = 0; i < ctx; i++) {
+        uint32_t h = le32(a + 32 + 4 * cnt + 4 * i);
+        int cs = obj_find(h, GO_CONTEXT);
+        if (cs < 0 || gpv_obj[cs].proc != proc || !gpv_obj[cs].host) {
+            snprintf(wb, wbn, "SIGNALSYNCOBJECT from the GPU: context 0x%X not this process's, refused", (unsigned)h);
+            return ST_INVALID_PARAMETER;
+        }
+        hc[i] = gpv_obj[cs].host;
+    }
+    for (uint32_t i = 0; i < cnt; i++) {
+        const GpvObj *o = &gpv_obj[slot[i]];
+        ho[i] = o->host ? o->host : o->host_wait;
+        if (o->proc != proc || !ho[i]) {
+            snprintf(wb, wbn, "SIGNALSYNCOBJECT from the GPU: object 0x%X not this process's host object, refused", (unsigned)obj_handle((unsigned)slot[i]));
+            return ST_INVALID_PARAMETER;
+        }
+    }
+    uint64_t mv[SIG_MAX_OBJ];
+    uint32_t mo = 32 + 4 * (cnt + ctx);
+    int mon = after >= mo + 8ull * cnt;
+    if (mon) for (uint32_t i = 0; i < cnt; i++) mv[i] = le64(a + mo + 8 * i);
+    if (!gpv_host.signal_gpu) { snprintf(wb, wbn, "SIGNALSYNCOBJECT from the GPU: no host signals, refused"); return ST_NOT_SUPPORTED; }
+    int32_t hs = gpv_host.signal_gpu(hc, ctx, ho, cnt, fl & 5u, le64(a + 16), mon ? mv : NULL);
+    snprintf(wb, wbn, "SIGNALSYNCOBJECT from the GPU: %u object(s) (first 0x%X), %u context(s) (first 0x%X), %s 0x%llX: NTSTATUS 0x%08X", (unsigned)cnt,
+             (unsigned)obj_handle((unsigned)slot[0]), (unsigned)ctx, (unsigned)le32(a + 32 + 4 * cnt), mon ? "monitored value" : "fence value",
+             (unsigned long long)(mon ? mv[0] : le64(a + 16)), (unsigned)hs);
+    return (uint32_t)hs;
+}
+
+/* SUBMITCOMMAND (vGPU 20; async, no completion; dxgvmbus.h): +0
+ * D3DKMT_SUBMITCOMMAND (384 bytes: +0 the command buffer's GPU VA, +8
+ * its length, +12 flags, +16 the present history token, +24 the
+ * broadcast context count, +28 the contexts (64), +296 the private data
+ * size, +300 the written primaries' count, +304 them (16), +368 the
+ * history buffers' count), then the history buffers' handles, then the
+ * private data. The host's D3DKMTSubmitCommand: contexts, primaries and
+ * history buffers translated (this process's, with host objects), the
+ * private data (the guest UMD's bytes to the host driver: the owner's
+ * "build, default on"). The command buffer's address is in vslop's one
+ * GPU address space (single process). Present history tokens: not
+ * passed (0). SUBMIT=off refuses them. */
+#define SUB_ARGS     384u
+#define SUB_PRIV_MAX 65536u
+static uint32_t submit_cmd(uint32_t proc, const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    const char *v = gpv_getenv("VSLOP_GPUP_SUBMIT");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "SUBMITCOMMAND: refused (VSLOP_GPUP_SUBMIT=off)"); return ST_NOT_SUPPORTED; }
+    if (after < SUB_ARGS) { snprintf(wb, wbn, "SUBMITCOMMAND: %u bytes: refused", (unsigned)after); return ST_INVALID_PARAMETER; }
+    static GpupSubmit s;
+    memset(&s, 0, sizeof s);
+    s.cmdbuf = le64(a); s.length = le32(a + 8); s.flags = le32(a + 12);
+    s.nctx = le32(a + 24); s.priv_len = le32(a + 296); s.nprim = le32(a + 300); s.nhist = le32(a + 368);
+    uint64_t token = le64(a + 16);
+    if (!s.nctx || s.nctx > GPUP_SUBMIT_CTX || s.nprim > GPUP_SUBMIT_PRIM || s.nhist > GPUP_SUBMIT_HIST || s.priv_len > SUB_PRIV_MAX ||
+        (s.flags & ~7u) || (uint64_t)SUB_ARGS + 4ull * s.nhist + s.priv_len > after) {
+        snprintf(wb, wbn, "SUBMITCOMMAND: %u context(s), %u primaries, %u history buffers, %u bytes of private data, flags 0x%X in %u bytes: refused",
+                 (unsigned)s.nctx, (unsigned)s.nprim, (unsigned)s.nhist, (unsigned)s.priv_len, (unsigned)s.flags, (unsigned)after);
+        return ST_INVALID_PARAMETER;
+    }
+    uint32_t dev = 0;
+    for (uint32_t i = 0; i < s.nctx; i++) {
+        uint32_t h = le32(a + 28 + 4 * i);
+        int cs = obj_find(h, GO_CONTEXT);
+        if (cs < 0 || gpv_obj[cs].proc != proc || !gpv_obj[cs].host || (i && gpv_obj[cs].device != dev)) {
+            snprintf(wb, wbn, "SUBMITCOMMAND: context 0x%X not this process's (or another device's), refused", (unsigned)h);
+            return ST_INVALID_PARAMETER;
+        }
+        dev = gpv_obj[cs].device;
+        s.ctx[i] = gpv_obj[cs].host;
+    }
+    for (uint32_t i = 0; i < s.nprim + s.nhist; i++) {
+        uint32_t h = i < s.nprim ? le32(a + 304 + 4 * i) : le32(a + SUB_ARGS + 4 * (i - s.nprim));
+        int as = obj_find(h, GO_ALLOCATION);
+        if (as < 0 || gpv_obj[as].proc != proc || gpv_obj[as].device != dev || !gpv_obj[as].host) {
+            snprintf(wb, wbn, "SUBMITCOMMAND: allocation 0x%X not this process's on the context's device, refused", (unsigned)h);
+            return ST_INVALID_PARAMETER;
+        }
+        if (i < s.nprim) s.prim[i] = gpv_obj[as].host; else s.hist[i - s.nprim] = gpv_obj[as].host;
+    }
+    static uint8_t priv[SUB_PRIV_MAX];
+    memcpy(priv, a + SUB_ARGS + 4 * s.nhist, s.priv_len);
+    s.priv = priv;
+    if (!gpv_host.submit) { snprintf(wb, wbn, "SUBMITCOMMAND: no host submissions, refused"); return ST_NOT_SUPPORTED; }
+    int32_t hs = gpv_host.submit(&s);
+    snprintf(wb, wbn, "SUBMITCOMMAND context 0x%X (%u), GPU VA 0x%llX, 0x%X bytes, flags 0x%X, %u bytes of private data, %u history buffer(s)%s: "
+             "NTSTATUS 0x%08X", (unsigned)le32(a + 28), (unsigned)s.nctx, (unsigned long long)s.cmdbuf, (unsigned)s.length, (unsigned)s.flags,
+             (unsigned)s.priv_len, (unsigned)s.nhist, token ? ", present history token not passed" : "", (unsigned)hs);
+    return (uint32_t)hs;
+}
+
+/* WAITFORSYNCOBJECTFROMGPU (vGPU 25; dxgvmbus.h): +0 the context, +4
+ * the object count, +8 a legacy fence (then 1 object), +16 the fence
+ * values (u64 each), then the handles. The host's D3DKMT on the host
+ * context; an NTSTATUS. SUBMIT=off refuses them. */
+static uint32_t wait_gpu(uint32_t proc, const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    const char *v = gpv_getenv("VSLOP_GPUP_SUBMIT");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "WAITFORSYNCOBJECTFROMGPU: refused (VSLOP_GPUP_SUBMIT=off)"); return ST_NOT_SUPPORTED; }
+    uint32_t ctx = after >= 16 ? le32(a) : 0, cnt = after >= 16 ? le32(a + 4) : 0;
+    int legacy = after >= 16 && a[8] != 0;
+    int cs = obj_find(ctx, GO_CONTEXT);
+    if (after < 16 || !cnt || cnt > WAIT_MAX_OBJ || (legacy && cnt != 1) || 16ull + 12ull * cnt > after || cs < 0 || gpv_obj[cs].proc != proc ||
+        !gpv_obj[cs].host || !gpv_host.wait_gpu) {
+        snprintf(wb, wbn, "WAITFORSYNCOBJECTFROMGPU context 0x%X, %u object(s): refused", (unsigned)ctx, (unsigned)cnt);
+        return ST_INVALID_PARAMETER;
+    }
+    uint32_t ho[WAIT_MAX_OBJ];
+    uint64_t vals[WAIT_MAX_OBJ];
+    for (uint32_t i = 0; i < cnt; i++) {
+        vals[i] = le64(a + 16 + 8 * i);
+        uint32_t h = le32(a + 16 + 8 * cnt + 4 * i);
+        int s = obj_find(h, GO_SYNC);
+        ho[i] = s >= 0 ? (gpv_obj[s].host ? gpv_obj[s].host : gpv_obj[s].host_wait) : 0;
+        if (s < 0 || gpv_obj[s].proc != proc || !ho[i]) {
+            snprintf(wb, wbn, "WAITFORSYNCOBJECTFROMGPU: 0x%X not this process's host object, refused", (unsigned)h);
+            return ST_INVALID_PARAMETER;
+        }
+    }
+    int32_t hs = gpv_host.wait_gpu(gpv_obj[cs].host, ho, cnt, vals, legacy);
+    snprintf(wb, wbn, "WAITFORSYNCOBJECTFROMGPU context 0x%X, %u object(s) (first to 0x%llX)%s: NTSTATUS 0x%08X", (unsigned)ctx, (unsigned)cnt,
+             (unsigned long long)vals[0], legacy ? ", legacy" : "", (unsigned)hs);
+    return (uint32_t)hs;
+}
+
+static uint32_t signal_sync(uint32_t proc, const uint8_t *a, uint32_t after, char *wb, size_t wbn)
 {
     if (after < 32) { snprintf(wb, wbn, "SIGNALSYNCOBJECT: %u bytes, refused", (unsigned)after); return ST_INVALID_PARAMETER; }
     uint32_t cnt = le32(a), fl = le32(a + 4), ctx = le32(a + 8);
@@ -1309,8 +1446,8 @@ static uint32_t signal_sync(const uint8_t *a, uint32_t after, char *wb, size_t w
         snprintf(wb, wbn, "SIGNALSYNCOBJECT %u object(s), %u context(s), %u bytes: refused", (unsigned)cnt, (unsigned)ctx, (unsigned)after);
         return ST_INVALID_PARAMETER;
     }
-    if (ctx || (fl & 2u)) {
-        snprintf(wb, wbn, "SIGNALSYNCOBJECT flags 0x%X, %u context(s): GPU or event signals not taken, STATUS_NOT_SUPPORTED", (unsigned)fl, (unsigned)ctx);
+    if (fl & 2u) {
+        snprintf(wb, wbn, "SIGNALSYNCOBJECT flags 0x%X: CPU event signals not taken, STATUS_NOT_SUPPORTED", (unsigned)fl);
         return ST_NOT_SUPPORTED;
     }
     int slot[SIG_MAX_OBJ];
@@ -1318,6 +1455,7 @@ static uint32_t signal_sync(const uint8_t *a, uint32_t after, char *wb, size_t w
         uint32_t h = le32(a + 32 + 4 * i);
         if ((slot[i] = obj_find(h, GO_SYNC)) < 0) { snprintf(wb, wbn, "SIGNALSYNCOBJECT: 0x%X is not our sync object, refused", (unsigned)h); return ST_INVALID_PARAMETER; }
     }
+    if (ctx) return signal_gpu(proc, a, after, cnt, fl, ctx, slot, wb, wbn);
     /* host objects: the host's signal from the CPU on the device at +24 (all host objects, or none) */
     uint32_t hosts[SIG_MAX_OBJ], nhost = 0;
     for (uint32_t i = 0; i < cnt; i++) {
@@ -1485,6 +1623,18 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         evict(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
         n = 8; what = wb;
         break;
+    case V_SUBMITCOMMAND:   /* async; when a completion is asked: an NTSTATUS */
+        put32(r, submit_cmd(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
+        break;
+    case V_WAITFROMGPU:
+        put32(r, wait_gpu(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
+        break;
+    case V_FLUSHDEVICE:   /* +0 the device, +4 the reason: nothing queued here (submissions go to the host at once) */
+        put32(r, ST_SUCCESS); n = 4;
+        snprintf(wb, sizeof wb, "STATUS_SUCCESS, device 0x%X, reason %u (submitted at once)", after >= 4 ? (unsigned)le32(c + CMD_HDR) : 0u,
+                 after >= 8 ? (unsigned)le32(c + CMD_HDR + 4) : 0u);
+        what = wb;
+        break;
     case V_WAITFROMCPU:   /* an NTSTATUS; the guest's event signalled later */
         put32(r, wait_cpu(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
         break;
@@ -1530,7 +1680,7 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         break;
     }
     case V_SIGNALSYNCOBJECT:
-        put32(r, signal_sync(c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
+        put32(r, signal_sync(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
         break;
     case V_CREATESYNCOBJECT: {   /* the return (32 bytes), or a short refusal (the guest fails it) */
         uint32_t ss = create_sync(le32(c + 8), c + CMD_HDR, after, r, wb, sizeof wb);
@@ -1874,6 +2024,16 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
         uint32_t ds = destroy_context(proc, c + CMD_HDR, after, wb, sizeof wb);
         if (show) vlog(LOG_NOTE, "gpup: %s (NTSTATUS 0x%08X not sent)", wb, (unsigned)ds);
     }
+    if (!wants && cmd == V_SUBMITCOMMAND) {   /* async: no completion */
+        char wb[288];
+        uint32_t ss2 = submit_cmd(proc, c + CMD_HDR, after, wb, sizeof wb);
+        if (show) vlog(LOG_NOTE, "gpup: %s (async, NTSTATUS 0x%08X not sent)", wb, (unsigned)ss2);
+    }
+    if (!wants && cmd == V_WAITFROMGPU) {
+        char wb[200];
+        uint32_t ws = wait_gpu(proc, c + CMD_HDR, after, wb, sizeof wb);
+        if (show) vlog(LOG_NOTE, "gpup: %s (async, NTSTATUS 0x%08X not sent)", wb, (unsigned)ws);
+    }
     if (!wants && cmd == V_UNLOCK2) {   /* in case it comes without a completion */
         char wb[160];
         uint32_t us = unlock2(proc, c + CMD_HDR, after, wb, sizeof wb);
@@ -1881,7 +2041,7 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
     }
     if (!wants && cmd == V_SIGNALSYNCOBJECT) {   /* async (on either channel) */
         char wb[160];
-        uint32_t ss = signal_sync(c + CMD_HDR, after, wb, sizeof wb);
+        uint32_t ss = signal_sync(proc, c + CMD_HDR, after, wb, sizeof wb);
         if (show) vlog(LOG_NOTE, "gpup: %s (async, NTSTATUS 0x%08X not sent)", wb, (unsigned)ss);
     }
     if (wants) reply(ch, g, p, cmd, known, show, c, after);
@@ -2162,7 +2322,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID", "ALLOCSIZE" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID", "ALLOCSIZE", "SUBMIT" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -2196,7 +2356,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") || !strcmp(kk, "SUBMIT") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }

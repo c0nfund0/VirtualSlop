@@ -73,6 +73,20 @@ typedef struct {
     uint64_t base, min, max, offset, size, protection, driver_protection;
     uint64_t va, fence;         /* out */
 } GpupMapVa;
+/* D3DKMTSubmitCommand with host handles; the private data and the lists
+ * are vslop's copies */
+#define GPUP_SUBMIT_CTX   64u
+#define GPUP_SUBMIT_PRIM  16u
+#define GPUP_SUBMIT_HIST  256u
+typedef struct {
+    uint64_t cmdbuf;
+    uint32_t length, flags;
+    uint32_t nctx, ctx[GPUP_SUBMIT_CTX];
+    uint32_t nprim, prim[GPUP_SUBMIT_PRIM];
+    uint32_t nhist, hist[GPUP_SUBMIT_HIST];
+    const uint8_t *priv;
+    uint32_t priv_len;
+} GpupSubmit;
 
 typedef struct {
     int valid;
@@ -138,6 +152,14 @@ typedef struct {
     /* a host allocation's size as far as user mode can learn it (a lock's
      * CPU mapping, page aligned); 0: not known */
     uint64_t (*alloc_size)(uint32_t dev, uint32_t alloc);
+    /* GPU work: D3DKMTSubmitCommand; GPU signals (D3DKMTSignalSynchronization-
+     * Object2, or ...FromGpu2 when mvalues: a monitored value per object) and
+     * GPU waits (D3DKMTWaitForSynchronizationObjectFromGpu: legacy: one
+     * fence value, else a monitored value per object), host handles */
+    int32_t (*submit)(const GpupSubmit *s);
+    int32_t (*signal_gpu)(const uint32_t *ctx, uint32_t nctx, const uint32_t *objs, uint32_t nobj, uint32_t flags, uint64_t value,
+                          const uint64_t *mvalues);
+    int32_t (*wait_gpu)(uint32_t ctx, const uint32_t *objs, uint32_t nobj, const uint64_t *values, int legacy);
     /* host allocations: D3DKMTCreateAllocation2 / D3DKMTDestroyAllocation2
      * (a list of allocations, or a resource and count 0: it and its
      * allocations) */

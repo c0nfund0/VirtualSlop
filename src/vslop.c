@@ -2897,6 +2897,76 @@ static void whp_gpup_unlock2(uint32_t dev, uint32_t alloc)
     kmt_guard_on();
     kmt_guard_off((int32_t)kmt_unlock2(&u), "D3DKMTUnlock2");
 }
+/* GPU work (x64 layouts): D3DKMT_SUBMITCOMMAND (384): +0 the command
+ * buffer, +8 length, +12 flags, +16 present history token, +24 broadcast
+ * count, +28 contexts[64], +288 private data, +296 its size, +300
+ * primaries' count, +304 primaries[16], +368 history count, +376 the
+ * history buffers. D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2 (464): +0
+ * hContext, +4 count, +8 objects[32], +136 flags, +140 broadcast count,
+ * +144 contexts[64], +400 the fence value (union of 64).
+ * D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 (96): +0 count, +8 objects,
+ * +16 flags, +20 broadcast count, +24 contexts, +32 the union (fence
+ * value or monitored values). D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU
+ * (80): +0 hContext, +4 count, +8 objects, +16 the union. */
+typedef struct {
+    UINT64 cmdbuf; UINT length, flags; UINT64 token; UINT nctx, ctx[64], res; const void *priv; UINT priv_len, nprim, prim[16], nhist, res1;
+    const UINT *hist;
+} KmtSubmit;
+_Static_assert(sizeof(KmtSubmit) == 384, "D3DKMT_SUBMITCOMMAND");
+typedef struct { UINT ctx, count, objs[32], flags, nbc, bc[64]; UINT64 u[8]; } KmtSignal2;
+_Static_assert(sizeof(KmtSignal2) == 464, "D3DKMT_SIGNALSYNCHRONIZATIONOBJECT2");
+typedef struct { UINT count, pad; const UINT *objs; UINT flags, nbc; const UINT *bc; UINT64 u[8]; } KmtSignalGpu2;
+_Static_assert(sizeof(KmtSignalGpu2) == 96, "D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2");
+typedef struct { UINT ctx, count; const UINT *objs; UINT64 u[8]; } KmtWaitGpu;
+_Static_assert(sizeof(KmtWaitGpu) == 80, "D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMGPU");
+static KmtPtrFn kmt_submit, kmt_sig2, kmt_siggpu2, kmt_waitgpu;
+static int32_t whp_gpup_submit(const GpupSubmit *s)
+{
+    if (!kmt_submit || s->nctx > 64 || s->nprim > 16) return (int32_t)0xC00000BBu;
+    static KmtSubmit k;
+    memset(&k, 0, sizeof k);
+    k.cmdbuf = s->cmdbuf; k.length = s->length; k.flags = s->flags; k.nctx = s->nctx;
+    memcpy(k.ctx, s->ctx, 4u * s->nctx);
+    k.priv = s->priv_len ? s->priv : NULL; k.priv_len = s->priv_len;
+    k.nprim = s->nprim; memcpy(k.prim, s->prim, 4u * s->nprim);
+    k.nhist = s->nhist; k.hist = s->nhist ? (const UINT *)s->hist : NULL;
+    kmt_guard_on();
+    return kmt_guard_off((int32_t)kmt_submit(&k), "D3DKMTSubmitCommand");
+}
+static int32_t whp_gpup_signal_gpu(const uint32_t *ctx, uint32_t nctx, const uint32_t *objs, uint32_t nobj, uint32_t flags, uint64_t value,
+                                   const uint64_t *mvalues)
+{
+    if (!nctx || nctx > 64 || nobj > 32) return (int32_t)0xC000000Du;
+    int32_t st;
+    kmt_guard_on();
+    if (mvalues) {
+        if (!kmt_siggpu2) { kmt_guard_off(0, "none"); return (int32_t)0xC00000BBu; }
+        KmtSignalGpu2 k;
+        memset(&k, 0, sizeof k);
+        k.count = nobj; k.objs = (const UINT *)objs; k.flags = flags; k.nbc = nctx; k.bc = (const UINT *)ctx;
+        k.u[0] = (UINT64)(uintptr_t)mvalues;
+        st = kmt_guard_off((int32_t)kmt_siggpu2(&k), "D3DKMTSignalSynchronizationObjectFromGpu2");
+    } else {
+        if (!kmt_sig2) { kmt_guard_off(0, "none"); return (int32_t)0xC00000BBu; }
+        static KmtSignal2 k;
+        memset(&k, 0, sizeof k);
+        k.ctx = ctx[0]; k.count = nobj; memcpy(k.objs, objs, 4u * nobj); k.flags = flags;
+        k.nbc = nctx - 1; memcpy(k.bc, ctx + 1, 4u * (nctx - 1));
+        k.u[0] = value;
+        st = kmt_guard_off((int32_t)kmt_sig2(&k), "D3DKMTSignalSynchronizationObject2");
+    }
+    return st;
+}
+static int32_t whp_gpup_wait_gpu(uint32_t ctx, const uint32_t *objs, uint32_t nobj, const uint64_t *values, int legacy)
+{
+    if (!kmt_waitgpu) return (int32_t)0xC00000BBu;
+    KmtWaitGpu k;
+    memset(&k, 0, sizeof k);
+    k.ctx = ctx; k.count = nobj; k.objs = (const UINT *)objs;
+    if (legacy) k.u[0] = values[0]; else k.u[0] = (UINT64)(uintptr_t)values;
+    kmt_guard_on();
+    return kmt_guard_off((int32_t)kmt_waitgpu(&k), "D3DKMTWaitForSynchronizationObjectFromGpu");
+}
 static uint64_t whp_gpup_alloc_size(uint32_t dev, uint32_t alloc)
 {
     uint64_t va = 0, size = 0;
@@ -3060,6 +3130,10 @@ static void whp_gpup_host(void)
     kmt_sigcpu = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTSignalSynchronizationObjectFromCpu") : NULL;
     kmt_lock2 = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTLock2") : NULL;
     kmt_unlock2 = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTUnlock2") : NULL;
+    kmt_submit = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTSubmitCommand") : NULL;
+    kmt_sig2 = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTSignalSynchronizationObject2") : NULL;
+    kmt_siggpu2 = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTSignalSynchronizationObjectFromGpu2") : NULL;
+    kmt_waitgpu = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTWaitForSynchronizationObjectFromGpu") : NULL;
     kmt_esc = g ? (KmtEscapeFn)(void (*)(void))GetProcAddress(g, "D3DKMTEscape") : NULL;
     kmt_calloc = g ? (KmtCreateAllocFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateAllocation2") : NULL;
     kmt_dalloc = g ? (KmtDestroyAlloc2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyAllocation2") : NULL;
@@ -3228,6 +3302,7 @@ static void whp_gpup_host(void)
         best.bounce_alloc = whp_gpup_bounce_alloc; best.bounce_free = whp_gpup_bounce_free;
         best.host_pid = (uint32_t)GetCurrentProcessId();
         best.alloc_size = whp_gpup_alloc_size;
+        best.submit = whp_gpup_submit; best.signal_gpu = whp_gpup_signal_gpu; best.wait_gpu = whp_gpup_wait_gpu;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

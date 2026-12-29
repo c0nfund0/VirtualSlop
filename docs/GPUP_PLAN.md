@@ -1585,6 +1585,38 @@ vslop locks each one, takes the size of the CPU mapping (VirtualQuery,
 page aligned), unlocks, and returns that size. An allocation that cannot
 be locked keeps size 0. The ESCAPE log line shows both process ids.
 
+### test74: submissions, GPU signals, GPU waits
+
+test74 (a395c2e): ALLOCSIZE worked. D3D now creates and locks dozens of
+allocations and submits GPU work. D3D11CreateDevice fails with
+D3DERR_OUTOFVIDEOMEMORY. The last refusal before teardown was
+FLUSHDEVICE; WDDM_2_0_CAPS and WDDM_3_0_CAPS were also refused.
+Layout facts come from dxgvmbus.h (facts only).
+
+- **SUBMITCOMMAND (20).** The guest sends it async, with no completion.
+  - The request is the 384-byte D3DKMT_SUBMITCOMMAND, then the history
+    buffers' handles, then the private data.
+  - vslop calls the host's D3DKMTSubmitCommand. Contexts, written
+    primaries and history buffers are translated, and must belong to
+    this process and the context's device.
+  - The private data goes to the host driver (the owner: "build, default
+    on"). Present history tokens are not passed.
+  - SUBMIT=off refuses submissions.
+- **SIGNALSYNCOBJECT with contexts** (a GPU signal) calls the host's
+  D3DKMTSignalSynchronizationObject2 with the fence value at +16, or
+  ...FromGpu2 when the packet carries a monitored value per object.
+- **WAITFORSYNCOBJECTFROMGPU (25).** The request: +0 context, +4 count,
+  +8 legacy, +16 the values, then the handles. vslop calls the host's
+  D3DKMT.
+- **FLUSHDEVICE (42)** gets success, since submissions go to the host
+  at once.
+- **QAI 24 (WDDM_2_0_CAPS) and 77 (WDDM_3_0_CAPS)**, 4 bytes each, go to
+  the host.
+
+Monitored fence values that the GPU writes show in the guest through the
+fence pages already mapped in the IoSpace. The route-B copy hooks around
+submissions come with feature/gpup-present.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
