@@ -392,6 +392,25 @@ static int create_alloc(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t
     return 1;
 }
 
+/* For route A (guest RAM as a section): the shape of a complete page
+ * list - contiguous runs of guest pages, and the window from the lowest to
+ * the highest page against the allocation's size (100 = contiguous). */
+static void pages_shape(const Gpvp *e)
+{
+    uint64_t lo = UINT64_MAX, hi = 0;
+    uint32_t runs = 0;
+    for (uint32_t i = 0; i < e->npages; i++) {
+        uint64_t f = e->pfn[i];
+        if (f < lo) lo = f;
+        if (f > hi) hi = f;
+        if (!i || f != e->pfn[i - 1] + 1) runs++;
+    }
+    uint64_t win = e->npages ? (hi - lo + 1) * PAGE : 0;
+    vlog(LOG_NOTE, "gpup: route A shape: allocation 0x%X, %llu bytes, %u page(s), %u contiguous run(s), PFNs 0x%llX..0x%llX, window %llu bytes, "
+         "window/size %llu%%", (unsigned)e->handle, (unsigned long long)e->size, (unsigned)e->npages, (unsigned)runs, (unsigned long long)lo,
+         (unsigned long long)hi, (unsigned long long)win, (unsigned long long)(e->size ? win * 100 / e->size : 0));
+}
+
 /* SETEXISTINGSYSMEMPAGES (66; the Windows guest sends it from
  * VmBusSendCreateAllocation when the host caps say map_guest_memory):
  * +0 device, +4 allocation, +8 the page count, +12 the offset in pages,
@@ -424,7 +443,10 @@ static uint32_t set_pages(uint32_t proc, const uint8_t *a, uint32_t after, char 
         e->pfn[off + i] = f;
     }
     uint64_t done = 0;
-    if (e->have == e->npages) { e->newer = GPVP_GUEST_NEWER; e->pend = 0; done = to_host(e, budget_default()); }
+    if (e->have == e->npages) {
+        pages_shape(e);
+        e->newer = GPVP_GUEST_NEWER; e->pend = 0; done = to_host(e, budget_default());
+    }
     snprintf(wb, wbn, "SETEXISTINGSYSMEMPAGES allocation 0x%X: %u page(s) at %u, %u of %u named%s (%llu bytes copied to the host buffer)", (unsigned)al,
              (unsigned)np, (unsigned)off, (unsigned)e->have, (unsigned)e->npages, e->have == e->npages ? ", the guest's bytes to the host" : "",
              (unsigned long long)done);
