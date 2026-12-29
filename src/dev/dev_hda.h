@@ -70,12 +70,17 @@
  * Clock drift: the host's sound devices run on their own crystals, the
  * guest's streams on host_ns(). Every 10 ms the device looks at each
  * ring's level; after a stream's first second it corrects its resampler's
- * ratio by up to HDA_DRIFT_MAX ppm, proportional to how far the smoothed
- * level is from the target (HDA_OUT_TARGET, HDA_MIC_PREFILL), so the
- * rings neither run dry nor fill up over a long stream (the output only
- * with a real-time sink: hda_sink_paced). stat shows per direction the
- * level (min/avg/max), the correction, and how long the streams went
- * without being run (hda_stat()).
+ * ratio by up to HDA_DRIFT_MAX ppm from how far the smoothed level is
+ * from the target (HDA_OUT_TARGET, HDA_MIC_PREFILL): a fast proportional
+ * part and a slow integral one that learns the device's clock difference
+ * (kept across streams), so the rings neither run dry nor fill up over a
+ * long stream (the output only with a real-time sink: hda_sink_paced).
+ * When a host stall cuts more than 100 ms off the input stream, the
+ * microphone's frames of that time are dropped too, so the level does not
+ * jump. stat shows per direction the level (min/avg/max), the correction,
+ * the learnt clock difference and how long the stream went without being
+ * run, and the sound clock thread's own period and device-lock waits
+ * (hda_stat()).
  *
  * The microphone (-mic, off by default): the host's capture thread puts
  * 48 kHz stereo 16-bit frames into a second ring of HDA_MIC_RING frames
@@ -123,7 +128,7 @@
 #define HDA_MIC_RING    16384u      /* frames from the host's microphone to the device (341 ms; a power of two) */
 #define HDA_MIC_PREFILL 1920u       /* frames queued before the input stream takes them, and the level kept: 40 ms */
 #define HDA_MIC_MAXQ    9600u       /* more queued than this (200 ms): the oldest are skipped down to the prefill */
-#define HDA_DRIFT_MAX   2000        /* the largest rate correction, ppm (0.2 %: 3.5 cents) */
+#define HDA_DRIFT_MAX   5000        /* the largest rate correction, ppm (0.5 %: 8.6 cents, inaudible in speech) */
 
 extern int g_audio;                 /* -audio: the controller exists */
 extern const char *g_audio_sink;    /* "host", "none" or "wav:FILE" */
@@ -148,7 +153,7 @@ int hda_mic_option(int argc, char **argv, int *i);
 
 void hda_register(void);
 void hda_poll(void);                /* from machine_poll(), under LOCK() */
-void hda_stat(char *out, size_t n); /* the control port's stat lines (three, joined by newlines) */
+void hda_stat(char *out, size_t n); /* the control port's stat lines (four, joined by newlines) */
 /* The sound clock thread (src/host/host_audio.c), no lock held: runs the
  * streams up to now under the lock, unless held() (asked under the lock;
  * the platform's ctl_machine_held()) says the machine stands still. 1 = a

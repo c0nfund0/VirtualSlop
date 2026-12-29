@@ -644,6 +644,42 @@ static void fake_sink(double ppm, int secs, uint32_t *lo, uint32_t *hi, int *sho
         if (t >= 2000) { if (q < *lo) *lo = q; if (q > *hi) *hi = q; }
     }
 }
+/* A microphone `ppm` fast into an input stream of format fmt for secs
+ * seconds (fed every 10 ms). Out: skipped and underruns added, the ring's
+ * average level (stat, ms -> frames); returns the learnt clock difference. */
+static unsigned long long stat_num_after(const char *st, const char *key, const char *then)
+{
+    const char *p = strstr(st, key);
+    if (p && then) p = strstr(p, then);
+    return p ? strtoull(p + strlen(then ? then : key), NULL, 10) : 0;
+}
+static double mic_run(uint16_t fmt, double ppm, int secs, unsigned long long *dskip, unsigned long long *dund, uint32_t *avg)
+{
+    static char st[2048];
+    hda_stat(st, sizeof st);
+    unsigned long long u0 = stat_num_after(st, "frames recorded, ", NULL), s0 = stat_num_after(st, "frames recorded, ", "), ");
+    mic_stream(fmt, 2);
+    mic_feed(1920, 0, 0, 0);
+    double acc = 0;
+    for (int t = 0; t < secs * 100; t++) {
+        acc += 480.0 * (1.0 + ppm / 1e6);
+        uint32_t n = (uint32_t)acc;
+        acc -= n;
+        mic_feed(n, 0, 0, 0);
+        advance_ms(10);
+        hda_poll();
+    }
+    hda_stat(st, sizeof st);
+    *dund = stat_num_after(st, "frames recorded, ", NULL) - u0;
+    *dskip = stat_num_after(st, "frames recorded, ", "), ") - s0;
+    const char *a = strstr(st, "audio in: ring ");
+    a = a ? strchr(a + 15, '/') : NULL;
+    *avg = a ? (uint32_t)(atof(a + 1) * 48.0) : 0;
+    const char *l = strstr(st, "audio in: ");
+    l = l ? strstr(l, "clock difference learnt ") : NULL;
+    sd_run(0, 0);
+    return l ? atof(l + 24) : 99999;
+}
 static void out_start(void)
 {
     stream_setup(1, BDL, 2 * 4800 * 4, 1, 0x0011, 1);
@@ -653,8 +689,9 @@ static void out_start(void)
 }
 static void test_timing(void)
 {
-    uint32_t lo, hi;
+    uint32_t lo, hi, avg;
     int shorts;
+    unsigned long long d_skip, d_und;
     CHECK(hda_service(ctl_machine_held) == 0, "no stream: the clock thread has nothing to do");
 
     /* a sink 500 ppm fast, the correction off (wav, none): the ring runs dry */
@@ -716,6 +753,34 @@ static void test_timing(void)
           "microphone 1000 ppm fast: %llu skipped, %llu underruns, corrected by %d ppm: %s", skip1 - skip0, und1 - und0, ppm, after);
     sd_run(0, 0);
 
+    /* the learnt clock difference: an exact microphone gives the same at
+     * 48 and at 44.1 kHz (no bias from the stream's rate); one 3000 ppm
+     * fast is within reach, the level on target; 8000 ppm is past the limit,
+     * counted */
+    /* (the slow loop's integral time is 60 s: 300 s from the 1000 ppm above;
+     * the stub's clock gains 1 us a poll, so "exact" reads about -100 ppm) */
+    double l48 = mic_run(0x0011, 0, 300, &d_skip, &d_und, &avg);
+    double l44 = mic_run(0x4011, 0, 300, &d_skip, &d_und, &avg);
+    CHECK(l48 - l44 < 30 && l44 - l48 < 30 && l48 > -200 && l48 < 50, "exact microphone: learnt %+.0f ppm at 48 kHz, %+.0f at 44.1",
+          l48, l44);
+    double l3 = mic_run(0x4011, 3000, 200, &d_skip, &d_und, &avg);
+    CHECK(d_skip == 0 && d_und == 0 && l3 > 2800 && l3 < 3300 && avg > 1700 && avg < 2140,
+          "microphone 3000 ppm fast: learnt %+.0f ppm, level %u (target 1920), %llu skipped, %llu underruns", l3, avg, d_skip, d_und);
+    (void)mic_run(0x0011, 8000, 60, &d_skip, &d_und, &avg);
+    { static char st[2048]; hda_stat(st, sizeof st); const char *a = strstr(st, "audio in: "); a = a ? strstr(a, "ppm, ") : NULL;
+      CHECK(a && atof(a + 5) > 10.0, "8000 ppm: time at the limit counted: %s", a ? a : st); }
+    (void)mic_run(0x0011, 0, 200, &d_skip, &d_und, &avg);   /* back to an exact clock */
+    /* a host stall that cuts input time: the microphone's frames of it go too, the level stays */
+    mic_stream(0x0011, 2);
+    mic_feed(1920, 0, 0, 0);
+    for (int t = 0; t < 200; t++) { mic_feed(480, 0, 0, 0); advance_ms(10); hda_poll(); }
+    mic_feed(4800 * 3, 0, 0, 0);                      /* 300 ms the microphone delivered while nothing ran */
+    advance_ms(300); hda_poll();
+    for (int t = 0; t < 10; t++) { mic_feed(480, 0, 0, 0); advance_ms(10); hda_poll(); }
+    CHECK(stat_has("(the microphone's 200.0 ms of it dropped)") && stat_ppm("audio in: ") < 400,
+          "stall: the cut time's frames dropped, no correction swing (%d ppm)", stat_ppm("audio in: "));
+    sd_run(0, 0);
+
     /* the clock thread's entry runs the streams without CPU 0 */
     out_start();
     uint32_t lp0 = (uint32_t)rd(SD(1, 4), 4);
@@ -745,10 +810,15 @@ static void test_timing(void)
     /* late stretches and time not caught up, in stat */
     advance_ms(50); hda_service(ctl_machine_held);
     advance_ms(300); hda_service(ctl_machine_held);
-    CHECK(stat_has("audio out: ") && stat_has("late stretches over 20 ms") && stat_has("longest 300.0 ms") &&
+    CHECK(stat_has("audio out: ") && stat_has("late stretches over 20 ms") && stat_has("longest without a run 300.0 ms") &&
           stat_has("200 ms not caught up"), "stat: the gaps");
     sd_run(1, 0); sd_run(0, 0);
     CHECK(hda_service(ctl_machine_held) == 0, "stopped: nothing to do");
+    /* the sound clock's own period: runs 2 ms apart */
+    out_start();
+    for (int k = 0; k < 100; k++) { advance_ms(2); hda_service(ctl_machine_held); }
+    CHECK(stat_has("audio clock: ") && stat_has("p50 <= 2048 us"), "stat: the sound clock's period");
+    sd_run(1, 0);
     hda_mic_set(0);
 }
 

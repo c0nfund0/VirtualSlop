@@ -91,11 +91,12 @@ typedef struct {
     int64_t ema;                     /* the ring's level, frames * 256, smoothed (1/32 a look) */
     int32_t ppm;                     /* the correction now: + = the ring is above the target */
     /* since vslop started */
+    int64_t drift;                   /* the slow loop's share, ppm * 1000: the host device's clock vs host_ns() */
+    uint64_t at_limit;               /* level looks with the correction at +-HDA_DRIFT_MAX */
     uint32_t fmin, fmax;             /* the level after each stream's first second (its start filling left out) */
     uint64_t fsum, fn;
     uint64_t late, late_max, cut_ns; /* gaps over HDA_LATE_NS; the longest gap; time over 100 ms not caught up */
     uint64_t gaps;
-    uint32_t hist[HDA_HIST];
 } HdaTiming;
 
 typedef struct {
@@ -139,7 +140,11 @@ typedef struct {
     HdaTiming tm[HDA_NSD];
     /* counters for stat */
     uint64_t frames_out, frames_dropped, desc_errors;
-    uint64_t mic_frames, mic_underruns, mic_silence, mic_skipped, mic_skips, mic_discarded;
+    uint64_t mic_frames, mic_underruns, mic_silence, mic_skipped, mic_skips, mic_discarded, mic_cut;
+    /* the sound clock thread (hda_service()): the time between two of its
+     * runs while a stream runs, and how long it waited for the lock */
+    uint32_t clk_hist[HDA_HIST];
+    uint64_t clk_runs, clk_last, clk_max, clk_wait_max, clk_wait_late;
 } Hda;
 
 int g_audio;
@@ -628,38 +633,57 @@ static void tm_start(HdaTiming *t, uint64_t now)
     t->tick_at = now;
     t->looks = 0;
     t->ema = 0;
-    t->ppm = 0;
+    t->ppm = (int32_t)(t->drift / 1000);                   /* the first second: what the slow loop learnt before */
 }
-/* A stream was run after `gap` ns without. */
-static void tm_gap(HdaTiming *t, uint64_t gap)
+static void hist_add(uint32_t *h, uint64_t ns)
 {
-    uint64_t us = gap / 1000u;
+    uint64_t us = ns / 1000u;
     int b = 0;
     while (b < HDA_HIST - 1 && us >= (1ull << b)) b++;
-    t->hist[b]++;
+    h[b]++;
+}
+/* A stream was run (by anyone: the sound clock, CPU 0's poll, an LPIB
+ * read) after `gap` ns without. */
+static void tm_gap(HdaTiming *t, uint64_t gap)
+{
     t->gaps++;
     if (gap > HDA_LATE_NS) t->late++;
     if (gap > t->late_max) t->late_max = gap;
 }
 /* Every HDA_TICK_NS: the ring's level (fill frames) into the stream's
  * statistics and the smoothed level; after the stream's first second, and
- * when `adapt`, the correction proportional to the distance from target:
- * 2 ppm a frame, at most HDA_DRIFT_MAX (a clock 100 ppm off settles 50
- * frames, 1 ms, from the target; the loop's time constant is ~10 s, far
- * slower than the smoothing, so it does not swing). */
-static void tm_tick(HdaTiming *t, uint32_t fill, uint32_t target, int adapt, uint64_t now)
+ * when `adapt`, the correction: two loops on the distance e (frames) of
+ * the smoothed level from target. The fast one, 2 ppm a frame, brings a
+ * step (a host stall, a stream start) back within ~10 s; the slow one
+ * adds e/3000 ppm a look (integral time 60 s) and so learns the host
+ * device's clock difference: the level then sits on the target, not
+ * drift/2 frames off it, and the next stream starts with it. Both at most
+ * HDA_DRIFT_MAX; the time spent there is counted and logged (a device
+ * further off than that loses or doubles sound slowly). */
+static void tm_tick(HdaTiming *t, uint32_t fill, uint32_t target, int adapt, uint64_t now, const char *dir)
 {
     if (now < t->tick_at) return;
     t->tick_at = now + HDA_TICK_NS;
     t->ema = t->looks++ ? t->ema + ((int64_t)fill * 256 - t->ema) / 32 : (int64_t)fill * 256;
-    if (now - t->t_start < 1000000000ull) { t->ppm = 0; return; }   /* the first second: the ring settles */
+    if (!adapt) t->ppm = 0;
+    if (now - t->t_start < 1000000000ull) return;          /* the first second: the ring settles */
     if (!t->fn || fill < t->fmin) t->fmin = fill;
     if (fill > t->fmax) t->fmax = fill;
     t->fsum += fill;
     t->fn++;
-    if (!adapt) { t->ppm = 0; return; }
-    int64_t e = 2 * (t->ema / 256 - (int64_t)target);
-    t->ppm = (int32_t)(e > HDA_DRIFT_MAX ? HDA_DRIFT_MAX : e < -HDA_DRIFT_MAX ? -HDA_DRIFT_MAX : e);
+    if (!adapt) return;
+    const int64_t lim = (int64_t)HDA_DRIFT_MAX * 1000;
+    int64_t e = t->ema / 256 - (int64_t)target;
+    t->drift += e / 3;                                     /* ppm * 1000: e/3000 ppm */
+    t->drift = t->drift > lim ? lim : t->drift < -lim ? -lim : t->drift;
+    int64_t c = 2 * e + t->drift / 1000;
+    if (c >= HDA_DRIFT_MAX || c <= -HDA_DRIFT_MAX) {
+        c = c > 0 ? HDA_DRIFT_MAX : -HDA_DRIFT_MAX;
+        if (!t->at_limit++)
+            log_limit(4, LOG_NOTE, "audio %s: the rate correction reached its limit (%+d ppm): the host's sound device's "
+                      "clock is that far from vslop's, or the stream was not run for a while", dir, (int)c);
+    }
+    t->ppm = (int32_t)c;
 }
 
 /* Run stream i for the time since it last ran (bounded); out = output. */
@@ -673,8 +697,17 @@ static void sd_advance(int i)
     s->t_last = now;
     tm_gap(&hda.tm[i], dt);
     if (dt > 100000000u) {                                 /* stalled: skip the time, do not catch up */
-        hda.tm[i].cut_ns += dt - 100000000u;
+        uint64_t cut = dt - 100000000u;
+        hda.tm[i].cut_ns += cut;
         dt = 100000000u;
+        if (i == SD_IN && hda.mic_primed) {                /* and the microphone's frames of that time, or */
+            uint32_t r = (uint32_t)ATOM_LOAD(&mic_r), q = (uint32_t)ATOM_LOAD(&mic_w) - r;   /* the level jumps */
+            uint64_t d = cut / 1000u * HDA_RATE / 1000000u;
+            if (q > HDA_MIC_RING) q = 0;
+            if (d > q) d = q;
+            hda.mic_cut += d;
+            ATOM_XCHG(&mic_r, (atom_t)(r + (uint32_t)d));
+        }
     }
     uint32_t rate = fmt_rate(s->fmt), fsz = fmt_frame(s->fmt);
     s->acc += dt * rate;
@@ -738,10 +771,10 @@ static void sd_advance(int i)
     }
     if (out) {
         ATOM_XCHG(&ring_w, (atom_t)w);
-        tm_tick(&hda.tm[i], w - (uint32_t)ATOM_LOAD(&ring_r), HDA_OUT_TARGET, ATOM_LOAD(&hda_sink_paced) != 0, now);
+        tm_tick(&hda.tm[i], w - (uint32_t)ATOM_LOAD(&ring_r), HDA_OUT_TARGET, ATOM_LOAD(&hda_sink_paced) != 0, now, "out");
     } else if (hda.mic_primed) {                           /* the level of a ring being taken from */
         uint32_t q = (uint32_t)ATOM_LOAD(&mic_w) - (uint32_t)ATOM_LOAD(&mic_r);
-        tm_tick(&hda.tm[i], q > HDA_MIC_RING ? HDA_MIC_RING : q, HDA_MIC_PREFILL, 1, now);
+        tm_tick(&hda.tm[i], q > HDA_MIC_RING ? HDA_MIC_RING : q, HDA_MIC_PREFILL, 1, now, "in");
     }
     if (moved) sd_pos_update(i);
     hda_irq();
@@ -1006,9 +1039,22 @@ void hda_poll(void)
 
 int hda_service(int (*held)(void))
 {
-    if (!ATOM_LOAD(&out_running) && !ATOM_LOAD(&in_running)) return 0;   /* nothing to run: no lock taken */
+    static int idle;                                       /* (only the calling thread's: the sound clock) */
+    if (!ATOM_LOAD(&out_running) && !ATOM_LOAD(&in_running)) { idle = 1; return 0; }   /* nothing to run: no lock taken */
     int wake = 0;
+    uint64_t t0 = host_ns();
     LOCK();
+    uint64_t t1 = host_ns(), wait = t1 - t0;
+    if (hda.clk_last && !idle && t1 > hda.clk_last) {    /* (not across a stretch with no stream) */
+        uint64_t g = t1 - hda.clk_last;
+        hist_add(hda.clk_hist, g);
+        hda.clk_runs++;
+        if (g > hda.clk_max) hda.clk_max = g;
+    }
+    hda.clk_last = t1;
+    idle = 0;
+    if (wait > hda.clk_wait_max) hda.clk_wait_max = wait;
+    if (wait > HDA_LATE_NS) hda.clk_wait_late++;
     if (g_audio && hda.pci) {
         if (held && held()) {                          /* paused, a snapshot, the debugger: no time passes */
             uint64_t now = host_ns();
@@ -1068,19 +1114,21 @@ uint32_t hda_audio_queued(void)
     return n > HDA_RING ? HDA_RING : n;
 }
 
-/* The gap bucket that p (0-1) of a stream's gaps are below: its top, in us. */
-static uint64_t tm_pct(const HdaTiming *t, double p)
+/* The bucket that p (0-1) of n gaps are below: its top, in us. */
+static uint64_t hist_pct(const uint32_t *h, uint64_t n, double p)
 {
-    uint64_t want = (uint64_t)((double)t->gaps * p), seen = 0;
+    uint64_t want = (uint64_t)((double)n * p), seen = 0;
     for (int b = 0; b < HDA_HIST; b++) {
-        seen += t->hist[b];
+        seen += h[b];
         if (seen > want || b == HDA_HIST - 1) return 1ull << b;
     }
     return 0;
 }
 /* One direction's timing: "ring 20/31/45 ms (min/avg/max, target 30), rate
- * correction +12 ppm; run every p50 <= 2048 us, p99 <= 4096 us, longest
- * 9.1 ms, 0 late stretches over 20 ms, 0 ms not caught up". */
+ * correction +12 ppm (clock difference learnt +10 ppm, 0 s at the limit);
+ * longest without a run 9.1 ms, 0 late stretches over 20 ms, 0 ms not
+ * caught up". A run is any advance of the stream: the sound clock, CPU 0's
+ * poll, a guest read of LPIB. */
 static int tm_stat(char *o, size_t n, const HdaTiming *t, uint32_t target)
 {
     char lv[96] = "ring level not measured (no stream has run for a second)";
@@ -1088,9 +1136,9 @@ static int tm_stat(char *o, size_t n, const HdaTiming *t, uint32_t target)
         snprintf(lv, sizeof lv, "ring %.1f/%.1f/%.1f ms (min/avg/max, target %.0f)", t->fmin / 48.0,
                  (double)t->fsum / (double)t->fn / 48.0, t->fmax / 48.0, target / 48.0);
     if (!t->gaps) return snprintf(o, n, "%s; the stream has not run", lv);
-    return snprintf(o, n, "%s, rate correction %+d ppm; run every p50 <= %llu us, p99 <= %llu us, longest %.1f ms, "
-                    "%llu late stretches over %llu ms, %llu ms not caught up",
-                    lv, (int)t->ppm, (unsigned long long)tm_pct(t, 0.5), (unsigned long long)tm_pct(t, 0.99),
+    return snprintf(o, n, "%s, rate correction %+d ppm (clock difference learnt %+.0f ppm, %.1f s at the +-%d limit); "
+                    "longest without a run %.1f ms, %llu late stretches over %llu ms, %llu ms not caught up",
+                    lv, (int)t->ppm, (double)t->drift / 1000.0, (double)t->at_limit * (HDA_TICK_NS / 1e9), HDA_DRIFT_MAX,
                     (double)t->late_max / 1e6, (unsigned long long)t->late, (unsigned long long)(HDA_LATE_NS / 1000000u),
                     (unsigned long long)(t->cut_ns / 1000000u));
 }
@@ -1128,7 +1176,20 @@ void hda_stat(char *out, size_t n)
     w = snprintf(out + k, n - k, "\naudio in: ");
     if (w < 0 || (size_t)w >= n - k) return;
     k += (size_t)w;
-    (void)tm_stat(out + k, n - k, &hda.tm[SD_IN], HDA_MIC_PREFILL);
+    w = tm_stat(out + k, n - k, &hda.tm[SD_IN], HDA_MIC_PREFILL);
+    if (w < 0 || (size_t)w >= n - k) return;
+    k += (size_t)w;
+    if (hda.mic_cut) {
+        w = snprintf(out + k, n - k, " (the microphone's %.1f ms of it dropped)", (double)hda.mic_cut / 48.0);
+        if (w < 0 || (size_t)w >= n - k) return;
+        k += (size_t)w;
+    }
+    (void)snprintf(out + k, n - k, "\naudio clock: %llu runs while a stream ran, every (power-of-two buckets) p50 <= %llu us, p99 <= %llu us, "
+                   "longest %.1f ms; waited for the device lock at most %.1f ms (%llu times over %llu ms)",
+                   (unsigned long long)hda.clk_runs, (unsigned long long)hist_pct(hda.clk_hist, hda.clk_runs, 0.5),
+                   (unsigned long long)hist_pct(hda.clk_hist, hda.clk_runs, 0.99), (double)hda.clk_max / 1e6,
+                   (double)hda.clk_wait_max / 1e6, (unsigned long long)hda.clk_wait_late,
+                   (unsigned long long)(HDA_LATE_NS / 1000000u));
 }
 
 /* ------------------------------------------------------------ PCI */
