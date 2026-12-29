@@ -1087,7 +1087,8 @@ static int32_t fake_lock2(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t
 }
 static unsigned fsu_n;
 static GpupSubmit fsu;
-static int32_t fake_submit(const GpupSubmit *su) { fsu = *su; fsu_n++; return 0; }
+static int32_t fsu_ret;
+static int32_t fake_submit(const GpupSubmit *su) { fsu = *su; fsu_n++; return fsu_ret; }
 static uint32_t fcp_dev, fcp_len, fcp_n;
 static int32_t fake_ctx_probe(uint32_t dev, uint32_t node, uint32_t flags, uint32_t hint, const uint8_t *priv, uint32_t priv_len, GpupCtxProbe *out)
 {
@@ -1808,6 +1809,20 @@ static void test_vgpu(void)
                 n = dxg_vgpu(b, 20, su, sizeof su);
                 CHECK(vg_call(b, n, 0xE0, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fsu_n == fsn + 1, "SUBMIT=off: refused");
                 gpupv_ctl_set("SUBMIT", "", cm, sizeof cm);
+                /* SUBMITPRIV_MAX (test only): the private data cut; the device-removed fuse */
+                CHECK(gpupv_ctl_set("SUBMITPRIV_MAX", "8", cm, sizeof cm) && strstr(cm, "applied at once"), "gpup set SUBMITPRIV_MAX 8");
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE1, r, sizeof r, &rl) && le32(r) == 0 && fsu_n == fsn + 2 && fsu.priv_len == 8 && fsu.priv[7] == 0xE5,
+                      "SUBMITPRIV_MAX 8: 8 of the 16 bytes of private data to the host");
+                fsu_ret = (int32_t)0xC00002B6u;
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE2, r, sizeof r, &rl) && le32(r) == 0xC00002B6u && fsu_n == fsn + 3, "SUBMITPRIV_MAX: the host reports the device removed");
+                fsu_ret = 0;
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE3, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fsu_n == fsn + 3, "SUBMITPRIV_MAX fuse: no more submissions to the host");
+                gpupv_ctl_set("SUBMITPRIV_MAX", "", cm, sizeof cm);
+                n = dxg_vgpu(b, 20, su, sizeof su);
+                CHECK(vg_call(b, n, 0xE4, r, sizeof r, &rl) && le32(r) == 0 && fsu_n == fsn + 4 && fsu.priv_len == 16, "SUBMITPRIV_MAX removed: whole private data again");
                 /* SIGNALSYNCOBJECT from the GPU (test74: 1 object, 1 context, the fence value at +16) */
                 uint8_t sgg[48];
                 memset(sgg, 0, sizeof sgg);

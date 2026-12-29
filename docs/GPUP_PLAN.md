@@ -1752,6 +1752,29 @@ whatever vslop sends.
   it expects, so it can hang the host GPU and reset its driver.
   Experiment only, and only if the owner allows it.
 
+Owner (2026-12-29): "A is doable, C can be done and b we can experiment
+with also e can be." (c) went to a separate research agent; (a), (e)
+and (b) are test-only switches, off by default:
+
+- **(a)** tools/gpup-trace: trace-start.cmd / trace-stop.cmd record
+  the Microsoft-Windows-DxgKrnl ETW provider during a vslop round and
+  during a WSL2 GPU workload (wsl-gpu-test.sh), for comparison. The
+  size check's two numbers go only to the watchdog's in-memory log
+  (WdLogSingleEntry2; a fact from Microsoft's public dxgkrnl symbols),
+  not to ETW: wdlog-find.ps1 looks for them in a live kernel dump. The
+  WSL2 side is clearer with the dxgdump2 kernel
+  (tools/gpup-wsl-kernel, dxgkrnl.dump_sel=1). It dumps each
+  CREATECONTEXTVIRTUAL and submission that WSL2 sends to the real
+  Hyper-V host, with the private data sizes the host accepts.
+- **(e)** `gpup set SUBMITPRIV_MAX N` cuts each submission's private
+  data to its first N bytes before the host call. The log line gives
+  the original size, the size sent and the NTSTATUS. The first
+  accepted cut submission is logged as a warning. The fuse: once the
+  host answers a submission with the device removed
+  (STATUS_DEVICE_REMOVED, or any 0xC01Exxxx graphics status), vslop
+  stops forwarding submissions until the next gpup replug. Removing
+  the switch sends whole private data again.
+
 Also from test77 (no owner decision needed):
 
 - **LOCK2 refused:** "0x85C000 bytes, no room in the IoSpace". The guest
