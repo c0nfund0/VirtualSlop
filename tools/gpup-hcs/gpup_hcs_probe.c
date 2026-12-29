@@ -163,7 +163,7 @@
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
  *            tools/gpup-hcs/gpup_hcs_probe.c tools/gpup-hcs/vdi2vhd.c \
  *            tools/gpup-hcs/vmms_cert.c \
- *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lshell32
+ *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lshell32 -lgdi32 -luser32
  * computecore.dll and vmdevicehost.dll are loaded at run time, so the
  * build needs no Windows SDK.
  */
@@ -627,21 +627,19 @@ static wchar_t com_name[80];
 static volatile LONG com_stop, stop_requested;
 static HANDLE com_h = INVALID_HANDLE_VALUE; /* overlapped: read and written at once */
 
-/* ---- automatic MokManager answers over COM1 (docs/GPUP_PLAN.md 6.8) ----
- * With --auto-mok and the firmware console on COM1 (--uefi-console com1),
- * shim's MokManager draws its menus as text on COM1 and reads keys from
- * it. Only after the guest's boot service asked for it in this run (a
- * "mok-request" item with its one-time password, shot_thread) does
- * mok_thread type the answers: a key at "Press any key", then Enroll MOK,
- * Continue, Yes, the password, Reboot, each only once its screen's text
- * has come (case-insensitive, escape sequences removed), with a timeout
- * per step. Everything goes to this VM's own COM1 only. The text kept is
- * the last MOK_TEXT bytes, so the guest cannot grow it. */
-#define MOK_TEXT 65536
+/* ---- automatic MokManager answers (docs/GPUP_PLAN.md 6.8) ----
+ * With --auto-mok, after the guest's boot service asked for it in this run
+ * (a "mok-request" item with its one-time password, shot_thread),
+ * mok_thread answers shim's MokManager: it waits for the firmware's next
+ * start (its terminal reset on COM1, counted here; with
+ * --uefi-console com1 the firmware's console is a serial terminal too),
+ * watches the live window's picture and sends the keys to COM1. Keys go
+ * to this VM's own COM1 only. */
 static CRITICAL_SECTION mok_lock;
-static char mok_text[MOK_TEXT];
-static unsigned long long mok_total; /* bytes of text ever added */
 static int auto_mok, mok_esc;
+static volatile LONG mok_clears; /* ESC [ 2 J seen on COM1: a firmware start */
+static char mok_csi[8];
+static int mok_csi_n;
 static volatile LONG mok_armed;
 static char mok_pw[17];
 
@@ -654,50 +652,27 @@ static void mok_feed(const char *p, DWORD n)
         unsigned char c = (unsigned char)p[i];
         if (mok_esc == 1) { /* after ESC: '[' starts a CSI sequence */
             mok_esc = c == '[' ? 2 : 0;
+            mok_csi_n = 0;
             continue;
         }
         if (mok_esc == 2) { /* CSI: parameters until a final byte */
-            if (c >= 0x40 && c <= 0x7e)
+            if (c >= 0x40 && c <= 0x7e) {
                 mok_esc = 0;
+                if (c == 'J' && mok_csi_n == 1 && mok_csi[0] == '2')
+                    InterlockedIncrement(&mok_clears);
+            } else if (mok_csi_n < (int)sizeof mok_csi) {
+                mok_csi[mok_csi_n++] = (char)c;
+            }
             continue;
         }
         if (c == 0x1b) {
             mok_esc = 1;
             continue;
         }
-        if (c < 0x20 || c > 0x7e)
-            c = ' ';
-        if (c >= 'A' && c <= 'Z')
-            c = (unsigned char)(c - 'A' + 'a');
-        mok_text[mok_total % MOK_TEXT] = (char)c;
-        mok_total++;
     }
     LeaveCriticalSection(&mok_lock);
 }
 
-/* has WORD come after text position FROM? */
-static int mok_seen(const char *word, unsigned long long from)
-{
-    char tail[MOK_TEXT + 1];
-    size_t len = strlen(word), k = 0;
-    EnterCriticalSection(&mok_lock);
-    unsigned long long end = mok_total, start = from;
-    if (end - start > MOK_TEXT - 1)
-        start = end - (MOK_TEXT - 1);
-    for (unsigned long long i = start; i < end; i++)
-        tail[k++] = mok_text[i % MOK_TEXT];
-    LeaveCriticalSection(&mok_lock);
-    tail[k] = 0;
-    return len && k >= len && strstr(tail, word) != NULL;
-}
-
-static unsigned long long mok_pos(void)
-{
-    EnterCriticalSection(&mok_lock);
-    unsigned long long t = mok_total;
-    LeaveCriticalSection(&mok_lock);
-    return t;
-}
 
 static DWORD WINAPI com_reader(void *arg)
 {
@@ -763,50 +738,196 @@ static void com_send(const char *p, DWORD n)
         CloseHandle(ev);
 }
 
-/* The MokManager steps: the screen text to wait for, then the keys
- * (VT100: ESC [ B is Down, CR is Enter). "pw" types the password + CR. */
+/* The live window's picture, for MokManager's screens (run u4: Hyper-V's
+ * UEFI draws shim's MokManager on the video only, COM1 gets just the
+ * terminal reset). A 32x32 grid of samples of the view window's client
+ * area (PrintWindow, else a copy from the screen). 0 when there is none. */
+#define MOK_GRID 32
+static HANDLE viewer_proc;
+static BOOL CALLBACK mok_find_win(HWND w, LPARAM lp)
+{
+    HWND *best = (HWND *)lp;
+    DWORD pid = 0;
+    RECT r;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid == (DWORD)(ULONG_PTR)best[1] && IsWindowVisible(w) && GetClientRect(w, &r) &&
+        r.right > 200 && r.bottom > 150)
+        best[0] = w;
+    return TRUE;
+}
+
+static int write_out(const wchar_t *name, const void *p, DWORD n);
+
+/* SAVE: also write the whole picture to --out as a BMP (for the log) */
+static int mok_frame(unsigned char *grid, const wchar_t *save)
+{
+    HWND found[2] = {NULL, (HWND)(ULONG_PTR)(viewer_proc ? GetProcessId(viewer_proc) : 0)};
+    RECT r;
+    int ok = 0;
+    if (!found[1])
+        return 0;
+    EnumWindows(mok_find_win, (LPARAM)found);
+    if (!found[0] || !GetClientRect(found[0], &r))
+        return 0;
+    int w = r.right, h = r.bottom;
+    HDC wdc = GetDC(found[0]), mdc = CreateCompatibleDC(wdc);
+    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0}};
+    unsigned char *px = NULL;
+    HBITMAP bm = CreateDIBSection(wdc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    if (bm && mdc && px) {
+        HGDIOBJ old = SelectObject(mdc, bm);
+        if (!PrintWindow(found[0], mdc, 1 | 2)) /* client only, full content */
+            BitBlt(mdc, 0, 0, w, h, wdc, 0, 0, SRCCOPY);
+        GdiFlush();
+        for (int y = 0; y < MOK_GRID; y++)
+            for (int x = 0; x < MOK_GRID; x++) {
+                const unsigned char *q = px + ((size_t)(y * h / MOK_GRID) * w + x * w / MOK_GRID) * 4;
+                unsigned char *g = grid + (y * MOK_GRID + x) * 3;
+                g[0] = q[2]; /* r, g, b from BGRA */
+                g[1] = q[1];
+                g[2] = q[0];
+            }
+        SelectObject(mdc, old);
+        ok = 1;
+        if (save && (size_t)w * h <= 8192u * 8192u) {
+            BITMAPFILEHEADER fh = {0x4d42, 0, 0, 0, sizeof fh + sizeof(BITMAPINFOHEADER)};
+            DWORD img = (DWORD)w * (DWORD)h * 4u, tot = fh.bfOffBits + img;
+            unsigned char *f = malloc(tot);
+            if (f) {
+                fh.bfSize = tot;
+                memcpy(f, &fh, sizeof fh);
+                memcpy(f + sizeof fh, &bi.bmiHeader, sizeof(BITMAPINFOHEADER));
+                memcpy(f + fh.bfOffBits, px, img);
+                write_out(save, f, tot);
+                free(f);
+            }
+        }
+    }
+    if (bm)
+        DeleteObject(bm);
+    if (mdc)
+        DeleteDC(mdc);
+    ReleaseDC(found[0], wdc);
+    return ok;
+}
+
+/* share of blue samples (MokManager's background), in percent */
+static int mok_blue(const unsigned char *g)
+{
+    int n = 0;
+    for (int i = 0; i < MOK_GRID * MOK_GRID; i++)
+        if (g[i * 3 + 2] > 100 && g[i * 3] < 80 && g[i * 3 + 1] < 80)
+            n++;
+    return n * 100 / (MOK_GRID * MOK_GRID);
+}
+
+static int mok_differs(const unsigned char *a, const unsigned char *b)
+{
+    int n = 0;
+    for (int i = 0; i < MOK_GRID * MOK_GRID * 3; i++)
+        if (abs(a[i] - b[i]) > 40)
+            n++;
+    return n > 6; /* a menu highlight moving changes a few samples */
+}
+
+/* The answers, after the guest's request: wait for the firmware's next
+ * start (its terminal reset on COM1), press space every 0.5 s until the
+ * picture turns MokManager-blue (shim waits 10 s for a key), then Enroll
+ * MOK, Continue, Yes, the password, Reboot, each only once the picture
+ * changed after the previous keys. Without a picture it stops. The keys
+ * go to COM1 (VT100: ESC [ B Down, CR Enter): whether Hyper-V's UEFI
+ * reads its console input from there is what this run shows. */
 static DWORD WINAPI mok_thread(void *arg)
 {
     (void)arg;
-    static const struct {
-        const char *wait, *keys;
-        int seconds;
-    } step[] = {
-        {"press any key", " ", 300},          /* shim's 10 s countdown */
-        {"enroll mok", "\x1b[B\r", 30},       /* Continue boot, Enroll MOK */
-        {"view key", "\x1b[B\r", 30},         /* View key 0, Continue */
-        {"enroll the key", "\x1b[B\r", 30},   /* No, Yes */
-        {"password", "pw", 30},
-        {"reboot", "\r", 30},
-    };
-    unsigned long long from = mok_pos();
-    say("[mok] waiting for shim's MokManager on COM1 (up to 5 minutes)\n");
-    for (unsigned i = 0; i < sizeof step / sizeof step[0]; i++) {
-        ULONGLONG end = GetTickCount64() + (ULONGLONG)step[i].seconds * 1000u;
-        while (!com_stop && !mok_seen(step[i].wait, from) && GetTickCount64() < end)
-            Sleep(100);
-        if (com_stop || !mok_seen(step[i].wait, from)) {
-            say("[mok] step %u: \"%s\" did not come within %d s: stopped, nothing more typed\n", i + 1,
-                step[i].wait, step[i].seconds);
-            return 0;
+    static const char *keys[] = {"\x1b[B\r", "\x1b[B\r", "\x1b[B\r", "pw", "\r"};
+    static const char *what[] = {"Enroll MOK", "Continue", "Yes", "the password", "Reboot"};
+    static unsigned char prev[MOK_GRID * MOK_GRID * 3], cur[MOK_GRID * MOK_GRID * 3];
+    LONG clears = mok_clears;
+    say("[mok] waiting for the guest's restart (the firmware's terminal reset on COM1)\n");
+    ULONGLONG end = GetTickCount64() + 300000;
+    while (!com_stop && mok_clears == clears && GetTickCount64() < end)
+        Sleep(50);
+    if (mok_clears == clears) {
+        say("[mok] no restart within 5 minutes: nothing typed\n");
+        return 0;
+    }
+    /* shim shows "Press any key to perform MOK management" for 10 s: press
+     * a key once its screen (blue) is there and see the picture change
+     * (the menu); if nothing blue comes within 20 s, press blindly every
+     * 0.5 s and wait for blue (the menu, should the countdown be drawn
+     * otherwise). 60 s in all. */
+    say("[mok] firmware started: waiting for shim's screen in the live window\n");
+    ULONGLONG t0 = GetTickCount64(), tp = 0;
+    int pressed = 0, menu = 0, frames = 0, blue = 0, tries = 0;
+    while (!com_stop && !menu && GetTickCount64() - t0 < 60000) {
+        Sleep(250);
+        if (!mok_frame(cur, NULL))
+            continue;
+        frames++;
+        blue = mok_blue(cur);
+        if (pressed == 1 && mok_differs(prev, cur) && blue >= 40) {
+            menu = 1;
+        } else if (pressed == 1 && GetTickCount64() - tp > 3000 && tries < 4) {
+            com_send(" ", 1); /* the key did not take: again */
+            memcpy(prev, cur, sizeof prev);
+            tp = GetTickCount64();
+            tries++;
+        } else if (!pressed && blue >= 40) {
+            mok_frame(prev, L"mok-0-countdown.bmp");
+            com_send(" ", 1);
+            say("[mok] blue screen (%d%%): key sent\n", blue);
+            pressed = 1;
+            tp = GetTickCount64();
+        } else if (pressed != 1 && GetTickCount64() - t0 > 20000) {
+            if (pressed == 2 && blue >= 40)
+                menu = 1;
+            else {
+                com_send(" ", 1);
+                pressed = 2;
+            }
         }
-        Sleep(i ? 800 : 300); /* let the screen finish drawing */
-        from = mok_pos();
-        if (!strcmp(step[i].keys, "pw")) {
+    }
+    mok_frame(cur, L"mok-1-menu.bmp");
+    if (!menu) {
+        say("[mok] MokManager's menu did not show (%d frames, last %d%% blue, %d retries): stopped; "
+            "mok-*.bmp in --out\n", frames, blue, tries);
+        SecureZeroMemory(mok_pw, sizeof mok_pw);
+        return 0;
+    }
+    say("[mok] MokManager's menu shows (%d%% blue): typing the answers\n", blue);
+    Sleep(1500);
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        wchar_t shot[40];
+        if (!mok_frame(prev, NULL))
+            break;
+        if (!strcmp(keys[i], "pw")) {
             char t[20];
             int n = snprintf(t, sizeof t, "%s\r", mok_pw);
-            for (int k = 0; k < n; k++) { /* one key at a time, as a person types */
+            for (int k = 0; k < n; k++) {
                 com_send(t + k, 1);
-                Sleep(60);
+                Sleep(80);
             }
-            say("[mok] step %u: \"%s\" seen, typed the one-time password\n", i + 1, step[i].wait);
         } else {
-            com_send(step[i].keys, (DWORD)strlen(step[i].keys));
-            say("[mok] step %u: \"%s\" seen, keys sent\n", i + 1, step[i].wait);
+            com_send(keys[i], (DWORD)strlen(keys[i]));
+        }
+        int changed = 0;
+        for (int t = 0; t < 30 && !changed; t++) {
+            Sleep(200);
+            changed = mok_frame(cur, NULL) && mok_differs(prev, cur);
+        }
+        Sleep(800);
+        _snwprintf(shot, 39, L"mok-%u-after-step.bmp", i + 2);
+        shot[39] = 0;
+        mok_frame(cur, shot);
+        say("[mok] step %u (%s): keys sent, the screen %s\n", i + 1, what[i],
+            changed ? "changed" : "did NOT change");
+        if (!changed && i + 1 < sizeof keys / sizeof keys[0]) {
+            say("[mok] stopped\n");
+            break;
         }
     }
     SecureZeroMemory(mok_pw, sizeof mok_pw);
-    say("[mok] all answers typed; the guest restarts with the key enrolled\n");
     return 0;
 }
 
@@ -1482,7 +1603,7 @@ static void start_fastview(const wchar_t *vmid, const wchar_t *vhd, const wchar_
     }
 }
 
-static HANDLE viewer_proc; /* the live window's process, while it runs */
+/* viewer_proc: the live window's process, while it runs (declared above) */
 static int viewer_restarts;
 static wchar_t viewer_args[3][MAX_PATH + 128]; /* pipe, vhd for a restart */
 static int viewer_w, viewer_h;

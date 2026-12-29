@@ -3855,6 +3855,24 @@ enrolled ubuntu-gpup.vmgs stays). Unverified: whether Hyper-V's UEFI with
 Console ComPort1 gives shim's MokManager a serial ConIn/ConOut, and its
 terminal type (the keys sent are VT100).
 
+Run u4: MokManager's "Press any key" showed in the live window and timed
+out; COM1 got only the firmware's terminal reset (ESC [2J ESC [=3h) and
+no MokManager text: with Console "ComPort1" Hyper-V's UEFI still draws
+shim on the video. So the screens now come from the live window's picture
+(PrintWindow of the view's window from the probe, a 32x32 grid of
+samples; MokManager's background is blue), and the keys still go to COM1:
+whether the firmware reads console input from COM1 is what the next run
+shows. mok_thread: after the request it waits for the firmware's next
+start (the terminal reset on COM1), presses space once shim's blue screen
+is there and checks that the picture changes to the menu (again every
+3 s, 4 times; blind spaces after 20 s without blue), then each answer
+only after the picture changed, saving mok-*.bmp to --out. hcs-u4.cmd
+deletes ubuntu-gpup-auto.vmgs at its start, and the guest revokes an
+older pending request before asking again (the host knows only a password
+sent in its own run). If COM1 input does not reach the firmware, the
+fallback is typing through the RDP control (IMsRdpClientNonScriptable::
+SendKeys): a "keys" command on gpup_hcs_view's machine pipe.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
