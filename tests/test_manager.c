@@ -11,6 +11,7 @@
 #include "manager_capt.h"
 #include "manager_cmdline.h"   /* Show command line (0.6) */
 #include "manager_disk.h"
+#include "manager_engine.h"   /* the engines (0.7.0): -engine hcs from the manager */
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
@@ -1678,6 +1679,158 @@ static void disk_tests(void)
     CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
 }
 
+/* manager_engine.h: the engine settings' vm.cfg round trip, the greying
+ * from engine_caps(), the elevation decision, the log hints, the disk plan
+ * and the VHD conversion */
+static int conv_wr(void *ctx, uint64_t off, const void *buf, uint32_t n)
+{
+    uint8_t *m = (uint8_t *)ctx;
+    if (off + n > (16u << 20)) return 0;
+    memcpy(m + off, buf, n);
+    return 1;
+}
+static int conv_rd(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    memcpy(buf, (const uint8_t *)ctx + off, n);
+    return 1;
+}
+static void conv_prog(void *ctx, uint64_t done, uint64_t total) { (void)total; *(uint64_t *)ctx = done; }
+static void engine_tests(void)
+{
+    MgrVm a, b;
+    char out[CFG_MAX_FILE], err[300];
+    MgrEngineSel s;
+    EngineCfg c;
+    /* defaults: no line is the native engine, no GPU, Secure Boot on, the vTPM by the guest OS */
+    CHECK(parse_text("os = windows11\nhda = disk.vdi\n", &a, err, sizeof err), "parse: %s", err);
+    mgr_engine_sel(&a, &s);
+    CHECK(s.engine == ENGINE_NATIVE && s.gpu == GPU_NONE && s.secure_boot && s.tpm, "defaults (Windows): native, none, Secure Boot and vTPM on");
+    CHECK(parse_text("os = linux\n", &a, err, sizeof err), "parse: %s", err);
+    mgr_engine_sel(&a, &s);
+    CHECK(!s.tpm && mgr_vm_guest_os(&a) == GUEST_OS_LINUX, "Linux: the vTPM off by default");
+    CHECK(parse_text("os = other\n", &a, err, sizeof err) && mgr_vm_guest_os(&a) == GUEST_OS_WINDOWS, "os other: Windows, as vslop.exe");
+    CHECK(parse_text("os = windows11\nguest-os = linux\n", &a, err, sizeof err) && mgr_vm_guest_os(&a) == GUEST_OS_LINUX, "guest-os wins over os");
+    /* the round trip of every engine key, through vslop's own parser too */
+    CHECK(parse_text("os = windows11\nhda = disk.vdi\nengine = hcs\ngpu = partition\nsecure-boot = off\ntpm = none\nguest-state = other.vmgs\n",
+                     &a, err, sizeof err), "parse engine keys: %s", err);
+    mgr_engine_sel(&a, &s);
+    CHECK(s.engine == ENGINE_HCS && s.gpu == GPU_PARTITION && !s.secure_boot && !s.tpm, "engine keys read");
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nengine = hcs\n") && strstr(out, "\ngpu = partition\n") &&
+          strstr(out, "\nsecure-boot = off\n") && strstr(out, "\ntpm = none\n") && strstr(out, "\nguest-state = other.vmgs\n"), "engine keys written:\n%s", out);
+    CHECK(parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "engine keys round trip");
+    {
+        size_t n = strlen(out);
+        char *buf = (char *)malloc(n + 1);
+        memcpy(buf, out, n + 1);
+        int cnt = 0, seen = 0;
+        char **v = cfg_parse("/vm/vm.cfg", buf, n, &cnt, err, sizeof err);
+        CHECK(v != NULL, "vslop's parser takes the engine keys: %s", err);
+        for (int i = 0; v && i < cnt; i++) {
+            if (i + 1 < cnt && ((!strcmp(v[i], "-engine") && !strcmp(v[i + 1], "hcs")) || (!strcmp(v[i], "-gpu") && !strcmp(v[i + 1], "partition")) ||
+                                (!strcmp(v[i], "-secure-boot") && !strcmp(v[i + 1], "off")) || (!strcmp(v[i], "-tpm") && !strcmp(v[i + 1], "none")) ||
+                                (!strcmp(v[i], "-guest-state") && !strcmp(v[i + 1], "/vm/other.vmgs")))) seen++;
+            free(v[i]);
+        }
+        free(v);
+        CHECK(seen == 5, "vslop reads all five as options: %d", seen);
+        free(buf);
+    }
+    /* apply: HCS, then back to native */
+    CHECK(parse_text("os = windows11\nhda = disk.vdi\n", &a, err, sizeof err), "parse: %s", err);
+    s.engine = ENGINE_HCS; s.gpu = GPU_PARTITION; s.secure_boot = 1; s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err), "apply HCS: %s", err);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nengine = hcs\n") && strstr(out, "\ngpu = partition\n") &&
+          !strstr(out, "secure-boot") && !strstr(out, "tpm"), "HCS on Windows: defaults not written:\n%s", out);
+    CHECK(mgr_run_elevated(&a, 0) && !mgr_run_elevated(&a, 1), "a GPU partition starts elevated, unless the manager is already");
+    s.secure_boot = 0; s.tpm = 0;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_vm_write(&a, out, sizeof out, err, sizeof err) &&
+          strstr(out, "\nsecure-boot = off\n") && strstr(out, "\ntpm = none\n"), "HCS: Secure Boot and vTPM off written:\n%s", out);
+    s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !a.tpm[0], "vTPM on again for Windows: no line");
+    s.engine = ENGINE_NATIVE; s.gpu = GPU_NONE;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_vm_write(&a, out, sizeof out, err, sizeof err) &&
+          !strstr(out, "engine") && !strstr(out, "gpu ="), "native: no engine or gpu line:\n%s", out);
+    CHECK(!mgr_run_elevated(&a, 0), "the native engine never starts elevated");
+    s.gpu = GPU_PARTITION;
+    CHECK(!mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "-engine hcs"), "a GPU partition without HCS refused: %s", err);
+    /* Linux: the vTPM opt-in is "tpm = on", off is no line; a TPM file kept */
+    CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err), "parse: %s", err);
+    s.engine = ENGINE_HCS; s.gpu = GPU_NONE; s.secure_boot = 1; s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "on"), "Linux vTPM on: tpm = on (%s)", a.tpm);
+    CHECK(!mgr_run_elevated(&a, 0), "HCS without a GPU partition: not elevated");
+    s.tpm = 0;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "none"), "Linux vTPM off after on: none (%s)", a.tpm);
+    CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) && !a.tpm[0],
+          "Linux vTPM off by default: no line");
+    CHECK(parse_text("os = windows11\ntpm = tpm.state\n", &a, err, sizeof err), "parse: %s", err);
+    s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "tpm.state"), "a TPM file name kept (on for HCS)");
+    /* what HCS cannot run is refused with the engine's reason */
+    CHECK(parse_text("os = windows11\nshare = home=C:\\x\n", &a, err, sizeof err), "parse: %s", err);
+    CHECK(!mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "Shared folders: shared folders are vslop's own device"), "shares refused: %s", err);
+    CHECK(parse_text("os = windows11\naudio\n", &a, err, sizeof err) && !mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "sound"), "audio refused: %s", err);
+    CHECK(parse_text("os = windows11\naudio = off\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err), "audio = off is fine: %s", err);
+    CHECK(parse_text("os = windows11\nusb-device = 0781:5581\n", &a, err, sizeof err) && !mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "USB"),
+          "USB devices refused: %s", err);
+    /* greying: from engine_caps() */
+    MgrEngineUi u;
+    c.engine = ENGINE_NATIVE; c.gpu = GPU_NONE; c.guest_os = GUEST_OS_WINDOWS;
+    mgr_engine_ui(&c, &u);
+    CHECK(!u.on[MUI_GPU] && u.why[MUI_GPU] && strstr(u.why[MUI_GPU], "-engine hcs"), "native: GPU greyed, why");
+    CHECK(u.on[MUI_SNAPSHOTS] && u.on[MUI_SAVESTATE] && u.on[MUI_RESET] && u.on[MUI_TPM_FILE] && !u.on[MUI_SECURE_BOOT] && u.why[MUI_SECURE_BOOT],
+          "native: snapshots, save state, reset, TPM file on; HCS Secure Boot greyed");
+    c.engine = ENGINE_HCS;
+    mgr_engine_ui(&c, &u);
+    EngineCaps ec;
+    engine_caps(&c, &ec);
+    CHECK(u.on[MUI_GPU] && u.on[MUI_SECURE_BOOT] && !u.on[MUI_TPM_FILE] && u.why[MUI_TPM_FILE], "HCS: GPU and Secure Boot on, TPM file greyed");
+    CHECK(!u.on[MUI_SNAPSHOTS] && u.why[MUI_SNAPSHOTS] == ec.why[ECAP_SNAPSHOT] && !u.on[MUI_SAVESTATE] && u.why[MUI_SAVESTATE] == ec.why[ECAP_SAVESTATE] &&
+          !u.on[MUI_RESET] && u.why[MUI_RESET] == ec.why[ECAP_RESET] && !u.on[MUI_RECORD], "HCS: snapshots, save state and reset greyed with engine_caps()'s reasons");
+    c.gpu = GPU_PARTITION;
+    mgr_engine_ui(&c, &u);
+    CHECK(!u.on[MUI_SAVESTATE] && strstr(u.why[MUI_SAVESTATE], "GPU partition"), "HCS with a GPU partition: its own reason (%s)", u.why[MUI_SAVESTATE]);
+    CHECK(mgr_engine_limits(&c, out, sizeof out) && strstr(out, "snapshots: ") && strstr(out, "reset: ") && !strstr(out, "gpu-partition"),
+          "the limits listed: %s", out);
+    c.engine = ENGINE_NATIVE; c.gpu = GPU_NONE;
+    CHECK(mgr_engine_limits(&c, out, sizeof out) && strstr(out, "gpu-partition: ") && !strstr(out, "snapshots"), "native limits: %s", out);
+    CHECK(!mgr_engine_limits(&c, out, 8), "limits: too small refused");
+    /* the hints in vslop.exe's log */
+    CHECK(mgr_hcs_hint("vslop: -engine hcs: Windows lets only administrators and members of the \"Hyper-V Administrators\" group use its\n"
+                       "Host Compute Service. Add yourself once, from an elevated prompt, then sign out and in again:\n"
+                       "    net localgroup \"Hyper-V Administrators\" %USERNAME% /add\n") == MGR_HINT_HVADMINS, "hint: the group");
+    CHECK(mgr_hcs_hint("vslop: -engine hcs: the VM's window needs the VM worker's TLS certificate, and this computer has none.\n"
+                       "Add it once (elevated): vslop -hcs-cert create") == MGR_HINT_CERT, "hint: the certificate");
+    CHECK(mgr_hcs_hint("vslop: the guest wrote \"Hyper-V Administrators\" net localgroup") == MGR_HINT_NONE && mgr_hcs_hint(NULL) == MGR_HINT_NONE &&
+          mgr_hcs_hint("") == MGR_HINT_NONE, "hint: nothing else");
+    /* the disk plan */
+    char src[MGR_PATH], vhd[MGR_PATH];
+    CHECK(parse_text("hda = disk.vdi\n", &a, err, sizeof err), "parse: %s", err);
+    CHECK(mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(src, "/vms/w/disk.vdi") && !strcmp(vhd, "/vms/w/disk.vhd"), "plan: convert %s -> %s (%s)", src, vhd, err);
+    CHECK(parse_text("hda = /d/w.vhdx\n", &a, err, sizeof err) && mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err) == HCS_DISK_USE &&
+          !strcmp(vhd, "/d/w.vhdx"), "plan: a VHDX as it is");
+    CHECK(parse_text("hda = x.vbox\n", &a, err, sizeof err) && !mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err) &&
+          strstr(err, "VirtualBox"), "plan: .vbox refused: %s", err);
+    CHECK(parse_text("m = 512\n", &a, err, sizeof err) && !mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err), "plan: no disk");
+    /* the conversion: a 5 MB raw image with data in its first and last block */
+    {
+        uint32_t sz = 5u << 20;
+        uint8_t *img = (uint8_t *)calloc(1, sz), *mem = (uint8_t *)calloc(1, 16u << 20);
+        for (uint32_t i = 0; i < 4096; i++) { img[i] = (uint8_t)(i * 7 + 1); img[sz - 4096 + i] = (uint8_t)(i ^ 0x5A); }
+        ImgSrc is = { conv_rd, img, sz };
+        uint8_t id[16] = { 1, 2, 3 };
+        uint64_t stored = 0, done = 0;
+        CHECK(mgr_hcs_convert(&is, conv_wr, mem, conv_prog, &done, NULL, id, 1, &stored, err, sizeof err), "convert: %s", err);
+        CHECK(!memcmp(mem, "conectix", 8) && stored == 2 && done == sz, "converted: a VHD footer, 2 of 3 blocks stored (%llu), progress to the end (%llu)",
+              (unsigned long long)stored, (unsigned long long)done);
+        volatile int cancel = 1;
+        CHECK(!mgr_hcs_convert(&is, conv_wr, mem, NULL, NULL, &cancel, id, 1, NULL, err, sizeof err) && strstr(err, "cancelled"), "cancel: %s", err);
+        ImgSrc tiny = { conv_rd, img, 1000 };
+        CHECK(!mgr_hcs_convert(&tiny, conv_wr, mem, NULL, NULL, NULL, id, 1, NULL, err, sizeof err), "an image too small refused: %s", err);
+        free(img); free(mem);
+    }
+}
+
 int main(void)
 {
     disk_tests();
@@ -1696,6 +1849,7 @@ int main(void)
     vbox_tests();
     labels_tests();
     cmdline_tests();
+    engine_tests();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
