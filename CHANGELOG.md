@@ -16,6 +16,22 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- The HCS engine (vslop.exe): `engine = hcs` in vm.cfg (or `-engine hcs`)
+  runs a Windows guest under Hyper-V's Host Compute Service instead of
+  vslop's own machine, and `gpu = partition` (`-gpu partition`) gives it a
+  partition of the host's GPUs, used by the vendor's own driver in the
+  guest. The VM's screen is shown in vslop's window (Hyper-V's basic
+  session; keyboard, mouse, scaling, reconnect after a guest restart);
+  closing it asks whether to shut the guest down or switch it off. The
+  VM's disk image is converted once into a VHD in its folder, which is
+  the VM's disk from then on. The control port takes `stat`, `shutdown
+  [SEC]` and `poweroff`. Needs Windows 11 with Hyper-V or the Virtual
+  Machine Platform, an elevated vslop, and for the window the VM worker's
+  certificate, which `vslop -hcs-cert check|create|remove` checks, adds
+  and removes (never added without that command). Snapshots, linked
+  clones, shared folders, USB devices, sound and vslop's own devices are
+  refused in this mode, each with the reason; the Linux build refuses
+  both options (docs/HCS_ENGINE.md).
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
   [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,

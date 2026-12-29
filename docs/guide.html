@@ -42,6 +42,7 @@
       <li><a href="#window">The window and its keys</a></li>
       <li><a href="#linux">Linux from an ISO</a></li>
       <li><a href="#gpu3d">3D for Linux guests</a></li>
+      <li><a href="#hcs">A Windows guest with the host's GPU</a></li>
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#hotdisk">NVMe and more disks</a></li>
@@ -380,6 +381,17 @@ net    = user</code></pre>
         <code>gfx.text.subpixel-position.force-disabled</code> to <code>true</code> (or
         <code>gfx.webrender.software</code> to <code>true</code>), then restart Firefox.</p>
     </div>
+
+    <h2 id="hcs">A Windows guest with the host's GPU (HCS engine)</h2>
+    <p>On Windows, <code>-engine hcs</code> (in a VM file <code>engine = hcs</code>) hands a Windows guest to
+      Hyper-V's Host Compute Service, and <code>-gpu partition</code> gives it a partition of the host's GPUs,
+      used by the graphics vendor's own driver in the guest. The VM's screen is shown in vslop's window. It needs
+      Windows 11 with Hyper-V or the Virtual Machine Platform, vslop run as administrator, a certificate added once
+      with <code>vslop -hcs-cert create</code>, and the host's driver files copied into the guest once.
+      Snapshots, shared folders and USB devices are not available in this mode.
+      <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/HCS_ENGINE.md">docs/HCS_ENGINE.md</a>
+      has the steps.</p>
+    <pre><code>.\vslop.exe -config D:\vm\win11\vm.cfg -engine hcs -gpu partition</code></pre>
 
     <h2 id="win11">Windows 11</h2>
     <ol>

@@ -500,6 +500,17 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    VMs only). Plan: once item 4 renders on WHP, try vgpu3d from the
    guest tools disc in a Windows 11 guest. Until then Windows guests stay
    at 2D with their built-in software 3D.
+6. **GPU partition through Hyper-V: the HCS engine (2026-12-29, branch
+   feature/hcs-engine; docs/HCS_ENGINE.md).** `engine = hcs` hands a
+   Windows guest to Hyper-V's Host Compute Service, `gpu = partition`
+   gives it a partition of the host GPUs (the vendor's own driver in the
+   guest), and vslop.exe shows the basic session in its window. First
+   increment: one VHD (converted once from the VM's image), the window,
+   shutdown/poweroff, the control port's `stat`/`shutdown`/`poweroff`,
+   `-hcs-cert`. Next: converting the VHD back, copying the guest's driver
+   files from vslop-manager, a service so a normal user can run it,
+   snapshots, shared folders, network; the "direct display" path that
+   needs no RDP (research/gpup-hcs).
 
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
 **Status (2026-12-17): works on Windows + WHP with an AMD processor and a

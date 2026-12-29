@@ -8,6 +8,23 @@ unchanged). Newer bench results are in docs/BENCH_REPORTS.md, releases in
 CHANGELOG.md. When a feature's state changes, update its row in AGENTS.md
 and its entry here.
 
+**HCS engine (`-engine hcs`, `-gpu partition`, `-hcs-cert`; 2026-12-29,
+docs/HCS_ENGINE.md).** vslop.exe hands a Windows guest to Hyper-V's Host
+Compute Service. Tested on Linux: `tests/test_hcs.sh` (the create, GPU and
+shutdown documents as exact text and parsed by Python's JSON reader,
+escaping of quotes, controls, DEL and invalid UTF-8, every option's
+policy, the disk plan and header check, a VHD written from a pattern image
+and compared with the raw image by qemu-img, the control commands, the
+Linux build's refusals), `tests/test_options.sh` (vslop.exe's help under
+Wine names `-engine`, `-gpu`, `-hcs-cert`); under Wine vslop.exe refuses
+`-share`, `-gpu partition` without `-engine hcs`, and a host without
+computecore.dll with the reason. Moved from research/gpup-hcs, whose probe
+and viewer ran on the owner's Windows 11 host (NVIDIA): window at 45-48
+fps with keyboard and mouse once the certificate was there (run 8), GPU-P
+in the guest. **Never run on Windows in vslop.exe**: the elevation check,
+the VHD conversion and its access entry, create/start/GPU modify, the
+window in-process, shutdown and poweroff, `-hcs-cert create/remove`.
+
 Run on Linux/KVM:
 - `tests/bootdemo.img` passes (`make test`).
 - FreeDOS 1.3 boot floppy boots to a working `A:\>` (`ver`, `dir`, `mem`).
