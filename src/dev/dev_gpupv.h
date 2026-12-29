@@ -46,6 +46,26 @@ uint64_t gpupv_count(int vgpu);
  * mode, DDI version, the flag word (bit 0 secure VM ... bit 6 async
  * messages, bits 7-8 hardware support state), the host LUID, a
  * description and a device instance id (UTF-16, NUL-terminated). */
+/* CREATEALLOCATION's request to the host (dev_gpupv.c fills it from its
+ * copy of the guest's, the host side fills the handles): device the
+ * host device, resource the host resource to add to (0: none), flags
+ * D3DKMT_CREATEALLOCATIONFLAGS (the bits taken), the runtime's and the
+ * resource's private data, count allocations with their driver private
+ * data, VidPN source and flags. */
+#define GPUP_ALLOC_MAX 256u
+typedef struct {
+    const uint8_t *priv;
+    uint32_t priv_len, vidpn, flags;
+    uint32_t handle;            /* out: the host allocation */
+} GpupAllocInfo;
+typedef struct {
+    uint32_t device, resource, flags, count;
+    const uint8_t *runtime, *priv;
+    uint32_t runtime_len, priv_len;
+    GpupAllocInfo *alloc;
+    uint32_t resource_out;      /* out: the host resource (create_resource) */
+} GpupAlloc;
+
 typedef struct {
     int valid;
     uint32_t luid_lo, luid_hi;
@@ -88,6 +108,11 @@ typedef struct {
      * the host object behind it goes. */
     int (*iospace_map)(uint64_t gpa, uint64_t host_va, uint32_t size);
     void (*iospace_unmap)(uint64_t gpa, uint32_t size);
+    /* host allocations: D3DKMTCreateAllocation2 / D3DKMTDestroyAllocation2
+     * (a list of allocations, or a resource and count 0: it and its
+     * allocations) */
+    int32_t (*alloc_create)(GpupAlloc *a);
+    void (*alloc_destroy)(uint32_t device, uint32_t resource, const uint32_t *allocs, uint32_t count);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
     uint16_t desc[80];
     uint16_t inst[260];

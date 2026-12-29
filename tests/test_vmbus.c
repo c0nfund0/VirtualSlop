@@ -963,6 +963,24 @@ static int32_t fake_sync_create(uint32_t host_device, uint32_t type, uint32_t fl
     *cpu_va = type == 5 ? fs_cva : 0; *gpu_va = type == 5 ? 0xABC000u : 0;
     return 0;
 }
+static unsigned fa_res, fa_allocs, fa_single;
+static uint32_t fa_count, fa_rt, fa_rp, fa_p0, fa_flags, fa_lastres;
+static int32_t fake_alloc_create(GpupAlloc *a)
+{
+    fa_count = a->count; fa_rt = a->runtime_len; fa_rp = a->priv_len; fa_flags = a->flags;
+    fa_p0 = a->count && a->alloc[0].priv_len ? a->alloc[0].priv[0] : 0;
+    if (a->flags & 1u) { a->resource_out = 0x5000; fa_res++; }
+    for (uint32_t i = 0; i < a->count; i++) a->alloc[i].handle = 0x6000 + i;
+    fa_allocs += a->count;
+    return 0;
+}
+static void fake_alloc_destroy(uint32_t device, uint32_t resource, const uint32_t *allocs, uint32_t count)
+{
+    (void)device; (void)allocs;
+    fa_lastres = resource;
+    if (!count && resource == 0x5000 && fa_res) fa_res--;
+    if (count) { fa_single += count; }
+}
 static unsigned fp_live, fi_live, fi_maps;
 static uint64_t fi_gpa, fi_host;
 static int fi_fail;
@@ -1167,6 +1185,7 @@ static void test_vgpu(void)
         h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
         h.device_create = fake_device_create; h.device_destroy = fake_device_destroy; h.stats = fake_stats;
         h.context_create = fake_context_create; h.context_destroy = fake_context_destroy;
+        h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1391,6 +1410,48 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0xA7, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000009Au && fs_live == fsl,
                   "a monitored fence whose page does not map: refused, the host fence undone");
             fi_fail = 0; fs_cva = 0x7000123u;
+            /* CREATEALLOCATION (4): a resource with two allocations */
+            {
+                static uint8_t ca[40 + 24 + 4 + 4 + 12];
+                memset(ca, 0, sizeof ca);
+                p32(ca, dv); p32(ca + 8, 4); p32(ca + 12, 4); p32(ca + 16, 2); p32(ca + 20, 0x1);
+                p32(ca + 40 + 4, 8); p32(ca + 52 + 4, 4);
+                uint8_t *d = ca + 64;
+                memset(d, 0xA1, 4); memset(d + 4, 0xB2, 4); memset(d + 8, 0xC3, 8); memset(d + 16, 0xD4, 4);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB0, r, sizeof r, &rl) && rl == 176 && le32(r) == 1 && le32(r + 4) != 0 && le32(r + 16) != 0 && le32(r + 20) == 8 &&
+                      le32(r + 88) != 0 && le32(r + 92) == 4 && r[160] == 0xC3 && r[168] == 0xD4 && fa_count == 2 && fa_rt == 4 && fa_rp == 4 &&
+                      fa_p0 == 0xC3 && fa_res == 1 && fa_allocs == 2,
+                      "CREATEALLOCATION: a host resource and two allocations, our handles, the driver data back (176 bytes)");
+                uint32_t rh = le32(r + 4), a0 = le32(r + 16);
+                gpupv_ctl_set("ALLOCPRIVATE", "off", cm, sizeof cm);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB1, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu && fa_allocs == 2, "ALLOCPRIVATE=off: driver data refused");
+                gpupv_ctl_set("ALLOCPRIVATE", "", cm, sizeof cm);
+                p32(ca + 20, 0x21);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB2, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "existing system memory: refused");
+                p32(ca + 20, 0x1); p32(ca + 40, 1);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB3, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "a primary allocation: refused");
+                p32(ca + 40, 0); p32(ca + 16, 300);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB4, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "300 allocations: refused");
+                p32(ca + 16, 2); p32(ca + 52 + 4, 4000);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB5, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "driver data past the packet: refused");
+                uint8_t da[20];
+                memset(da, 0, sizeof da);
+                p32(da, dv); p32(da + 4, rh); p32(da + 8, 1); p32(da + 16, a0);
+                n = dxg_vgpu(b, 5, da, 20);
+                CHECK(vg_call(b, n, 0xB6, r, sizeof r, &rl) && le32(r) == 0 && fa_single == 1 && fa_lastres == 0x5000, "DESTROYALLOCATION: one, the host's with its resource");
+                p32(da + 8, 0);
+                n = dxg_vgpu(b, 5, da, 16);
+                CHECK(vg_call(b, n, 0xB7, r, sizeof r, &rl) && le32(r) == 0 && fa_res == 0 && fa_single == 1, "DESTROYALLOCATION of the resource: it and its other allocation");
+                p32(ca + 52 + 4, 4);
+                n = dxg_vgpu(b, 4, ca, sizeof ca);
+                CHECK(vg_call(b, n, 0xB8, r, sizeof r, &rl) && rl == 176 && fa_res == 1, "another, left for CLOSEADAPTER");
+            }
             /* CDD's devices: refused unless CDD=on */
             uint8_t cdv[8] = { 0, 0, 0, 0, 1, 0, 0, 0 };
             unsigned fdl = fd_live;
@@ -1444,7 +1505,7 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x94, r, sizeof r, &rl) && le32(r) == 0, "FLUSHADAPTER: success");
             unsigned rs = fs_resets;
             n = dxg_vgpu(b, 15, NULL, 0);
-            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fs_resets == rs + 1,
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fi_live == 0 && fp_live == 0 && fa_res == 0 && fs_resets == rs + 1,
                   "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */

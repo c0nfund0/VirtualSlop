@@ -1371,6 +1371,46 @@ and signals with the waiter thread; (5) LOCK2 with page ranges; (6)
 SUBMITCOMMAND behind SUBMIT; (7) video memory allocations with private
 data behind ALLOCPRIVATE; (8) OPENRESOURCE and shared objects.
 
+### Owner decisions (2026-12-29); test66/67; allocations
+
+- UMDRIVERPRIVATE: on in tests; the shipped default is open (off).
+- Isolation: single process first. Known limitation: every guest
+  process's GPU objects live in vslop's process on the host, one GPU
+  virtual address space: a guest program can reach another's GPU
+  memory, and anything vslop keeps on that GPU. For 1.0 the owner may
+  refuse to start a second guest while GPU-P is on; separating the GPU
+  work per guest (a helper process) is on the roadmap after 1.0.
+- SUBMIT and ALLOCPRIVATE: built, on whenever GPU-P is on (GPU-P is
+  opt-in); the switches turn them off.
+- Message layouts from Microsoft's public symbols and disassembly:
+  facts only, no code copied.
+
+test66 (UMDPRIVATE on): UMDRIVERPRIVATE answered by the host driver;
+paging queues and monitored fences worked live. Then NVIDIA's UMD sent
+CREATECONTEXTVIRTUAL with 3569 bytes of driver data; the host driver
+took part of it as a handle of vslop's process, and the sandbox's
+strict handle checks made that an exception: vslop ended. Now strict
+handles stay off under GPU-P, and the host calls with guest driver
+data run under a vectored handler that turns that exception into
+STATUS_INVALID_HANDLE. test67: the host driver accepted those contexts.
+
+CREATEALLOCATION (4) / DESTROYALLOCATION (5): the request and the
+return as dxgvmbus.h and the guest's VmBusSendCreateAllocation have
+them (the request: 40 bytes, 12 per allocation, the runtime's data,
+the resource's driver data, each allocation's; the return: 16 bytes,
+72 per allocation, the allocations' driver data, at least what the
+guest computed or it fails). A host D3DKMTCreateAllocation2 on the
+device's host device, our handles for the resource and allocations
+(a resource's allocations go with it). Up to 256 allocations a call,
+48 KB of allocation driver data, 64 KB each of runtime and resource
+data. Refused: existing system memory and sections (the guest's RAM is
+private memory, not a section, so its scattered pages cannot be one
+host range without making guest RAM a section - a separate change),
+sharing, cross adapter, protected, write watch, primaries. Not known
+in user mode, returned 0: the allocation's size, flags and
+description, and the driver's changes to its private data (returned
+as sent). ALLOCATION=off, ALLOCPRIVATE=off.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

@@ -2702,6 +2702,56 @@ static void whp_gpup_device_destroy(uint32_t host)
     KmtDestroyDevice d = { host };
     kmt_ddev(&d);
 }
+/* D3DKMT_CREATEALLOCATION (x64, 72 bytes): +0 hDevice, +4 hResource,
+ * +8 hGlobalShare, +16 the runtime's private data, +24 its size, +32 the
+ * driver private data (or a standard allocation), +40 its size, +44 the
+ * count, +48 D3DDDI_ALLOCATIONINFO2[], +56 flags, +64 the runtime's
+ * resource handle. D3DDDI_ALLOCATIONINFO2 (96 bytes): +0 hAllocation,
+ * +8 pSystemMem, +16 driver private data, +24 its size, +28 VidPN
+ * source, +32 flags, +40 GPU VA, +48 priority. D3DKMT_DESTROYALLOCATION2
+ * (24 bytes): +0 hDevice, +4 hResource, +8 the list, +16 the count, +20
+ * flags. */
+typedef struct { UINT hAllocation, pad; const void *sysmem; const void *priv; UINT priv_len, vidpn, flags, pad2; UINT64 gpuva, prio, reserved[5]; } KmtAllocInfo2;
+typedef struct { UINT hDevice, hResource, hGlobalShare, pad; const void *runtime; UINT runtime_len, pad2; const void *priv; UINT priv_len, count;
+                 KmtAllocInfo2 *info; UINT flags, pad3; UINT64 runtime_handle; } KmtCreateAlloc;
+typedef struct { UINT hDevice, hResource; const UINT *list; UINT count, flags; } KmtDestroyAlloc2;
+_Static_assert(sizeof(KmtAllocInfo2) == 96 && sizeof(KmtCreateAlloc) == 72 && sizeof(KmtDestroyAlloc2) == 24, "d3dkmthk.h allocation layouts");
+typedef KmtStatus (APIENTRY *KmtCreateAllocFn)(KmtCreateAlloc *);
+typedef KmtStatus (APIENTRY *KmtDestroyAlloc2Fn)(const KmtDestroyAlloc2 *);
+static KmtCreateAllocFn kmt_calloc;
+static KmtDestroyAlloc2Fn kmt_dalloc;
+static int32_t whp_gpup_alloc_create(GpupAlloc *a)
+{
+    static KmtAllocInfo2 info[GPUP_ALLOC_MAX];
+    if (!kmt_calloc || !a->device || !a->count || a->count > GPUP_ALLOC_MAX) return (int32_t)0xC00000BBu;
+    memset(info, 0, sizeof info[0] * a->count);
+    for (uint32_t i = 0; i < a->count; i++) {
+        info[i].priv = a->alloc[i].priv; info[i].priv_len = a->alloc[i].priv_len;
+        info[i].vidpn = a->alloc[i].vidpn; info[i].flags = a->alloc[i].flags;
+    }
+    KmtCreateAlloc c;
+    memset(&c, 0, sizeof c);
+    c.hDevice = a->device; c.hResource = a->resource;
+    c.runtime = a->runtime; c.runtime_len = a->runtime_len;
+    c.priv = a->priv; c.priv_len = a->priv_len;
+    c.count = a->count; c.info = info; c.flags = a->flags;
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_calloc(&c), "D3DKMTCreateAllocation2");
+    if (st >= 0) {
+        a->resource_out = c.hResource;
+        for (uint32_t i = 0; i < a->count; i++) a->alloc[i].handle = info[i].hAllocation;
+    }
+    return st;
+}
+static void whp_gpup_alloc_destroy(uint32_t device, uint32_t resource, const uint32_t *allocs, uint32_t count)
+{
+    if (!kmt_dalloc || !device) return;
+    KmtDestroyAlloc2 d;
+    memset(&d, 0, sizeof d);
+    d.hDevice = device; d.hResource = resource; d.list = count ? (const UINT *)allocs : NULL; d.count = count;
+    d.flags = 1;   /* AssumeNotInUse: the guest's objects are gone */
+    kmt_dalloc(&d);
+}
 /* D3DKMT_CREATEPAGINGQUEUE (x64, 32 bytes): +0 hDevice, +4 priority,
  * +8 hPagingQueue, +12 hSyncObject, +16 the fence's CPU VA (out), +24
  * the physical adapter. D3DDDI_DESTROYPAGINGQUEUE: the queue. */
@@ -2815,6 +2865,8 @@ static void whp_gpup_host(void)
     kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
     kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
     kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
+    kmt_calloc = g ? (KmtCreateAllocFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateAllocation2") : NULL;
+    kmt_dalloc = g ? (KmtDestroyAlloc2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyAllocation2") : NULL;
     kmt_cpq = g ? (KmtCreatePqFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreatePagingQueue") : NULL;
     kmt_dpq = g ? (KmtDestroyPqFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyPagingQueue") : NULL;
     kmt_cctx = g ? (KmtCreateCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateContextVirtual") : NULL;
@@ -2968,6 +3020,7 @@ static void whp_gpup_host(void)
         best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
         best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
         best.context_create = whp_gpup_context_create; best.context_destroy = whp_gpup_context_destroy;
+        best.alloc_create = whp_gpup_alloc_create; best.alloc_destroy = whp_gpup_alloc_destroy;
         best.pq_create = whp_gpup_pq_create; best.pq_destroy = whp_gpup_pq_destroy;
         best.iospace_map = whp_gpup_iospace_map; best.iospace_unmap = whp_gpup_iospace_unmap;
     }
