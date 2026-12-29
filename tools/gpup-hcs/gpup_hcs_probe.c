@@ -118,7 +118,10 @@
  *                      and appsandbox pass one with a vTPM
  *   --tpm              a virtual TPM 2.0: SecuritySettings EnableTpm with
  *                      Isolation "GuestStateOnly", as NanaBox and appsandbox
- *                      send it (needs --guest-state; docs/GPUP_PLAN.md 6.11)
+ *                      send it (needs --guest-state; docs/GPUP_PLAN.md 6.11).
+ *                      The state files are made owner-only before each
+ *                      start (you, SYSTEM, the VM; 6.12); with --tpm a file
+ *                      that cannot be is refused
  *   --sign-key NAME --sign-cert FILE.der
  *                      linux-vhd: sign the guest's kernel modules with the
  *                      host TPM key VirtualSlop-MOK-NAME (vmgs-mok
@@ -179,7 +182,7 @@
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
  *            tools/gpup-hcs/gpup_hcs_probe.c tools/gpup-hcs/vdi2vhd.c \
  *            tools/gpup-hcs/vmms_cert.c \
- *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lncrypt -lshell32 -lgdi32 -luser32
+ *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lncrypt -lbcrypt -lshell32 -lgdi32 -luser32
  * computecore.dll and vmdevicehost.dll are loaded at run time, so the
  * build needs no Windows SDK.
  */
@@ -200,6 +203,8 @@ int vmms_cert_remove(void);
 #include <wchar.h>
 #include "modsign.h"
 #include "tpmkey.h"
+#define VMGSPROT_ACL_ONLY /* the probe only makes the files owner-only */
+#include "vmgsprot.h"
 
 /* ---- HCS / HDV declarations (from the public documentation) ---- */
 typedef void *HCS_SYSTEM;
@@ -1330,6 +1335,20 @@ static unsigned char *sign_cert;
 static DWORD sign_cert_n;
 static unsigned sign_count;
 
+/* the state files owner-only before each start (vmgsprot.h, 6.12): with a
+ * vTPM the .vmgs holds its secrets in the clear, so a file that cannot be
+ * made owner-only stops the run; without one it is only reported */
+static int protect_state(const wchar_t *path, int tpm)
+{
+    int r = prot_acl(path, 1, 0);
+    if (r == 1)
+        say_path("[protect] made owner-only: ", path, "\n");
+    if (r >= 0)
+        return 1;
+    say_path("[protect] cannot make owner-only: ", path, tpm ? " (refused: --tpm)\n" : "\n");
+    return !tpm;
+}
+
 static int sign_setup(const char *name, const char *cert_path)
 {
     wchar_t *wn = widen(name), *wc = full_path(cert_path);
@@ -2289,6 +2308,8 @@ int main(int argc, char **argv)
                     return 3;
             }
             say_path("guest state: ", guest_state, "\n");
+            if (!protect_state(guest_state, tpm))
+                return 3;
             if (grant)
                 report("HcsGrantVmAccess(guest state)", hcs.Grant(id, guest_state), NULL);
         }
@@ -2304,6 +2325,8 @@ int main(int argc, char **argv)
                     return 3;
             }
             say_path("runtime state: ", runtime_state, "\n");
+            if (!protect_state(runtime_state, tpm))
+                return 3;
             if (grant)
                 report("HcsGrantVmAccess(runtime state)", hcs.Grant(id, runtime_state), NULL);
         }
