@@ -1739,6 +1739,27 @@ command. The 0.4.0-0.4.2 design (Venus, Vulkan) never started: it passed
 no callbacks to virgl_renderer_init(), which 1.3.0 refuses, and Venus in
 1.3.0 runs only in its separate render server.
 
+## HCS guest state and the module signing key (-engine hcs, 0.7.0, 2026-12-30)
+
+For an HCS VM with Secure Boot and the GPU partition, vslop puts a
+per-VM module signing key's certificate into shim's MokList in the VM's
+guest state file (<disk>.vmgs), so the guest's DKMS-built dxgkrnl loads
+without a MokManager round (docs/HCS_ENGINE.md "Guest state and the module
+signing key").
+- **The guest state file is untrusted input** (the guest wrote its
+  variables): src/disk/vmgs.c bounds every offset and size, checks the
+  CRCs and parses the JSON strictly; it writes only while the VM is off
+  (opened for writing, which fails under a running worker), in the format's
+  own crash-safe order, keeping the first original as <file>.before-mok.
+  An encrypted state (a vTPM) is refused, never written.
+- **The key widens what the guest trusts only for that VM:** one key per
+  VM, trusted by that VM's MokList alone. The "file" provider keeps the
+  private key in the VM's folder, DPAPI-encrypted for the Windows user and
+  private to them, and hands it to the guest tools for DKMS signing:
+  root in that guest can then sign modules for that guest, no more. The
+  TPM provider (research/hcs-tpm) keeps the key in the host's TPM and
+  signs digests instead (core/sign_key.h).
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

@@ -178,6 +178,45 @@ guest, as administrator, before switching the engine:
 vslop copies nothing into the guest by itself. Doing these steps from
 vslop-manager is a later step.
 
+## Guest state and the module signing key
+
+A Linux guest with Secure Boot loads only kernel modules signed by a key
+its firmware trusts. Microsoft's dxgkrnl, which the GPU partition needs, is
+built in the guest by DKMS and signed there, so the guest's own key must
+be in shim's MokList, a UEFI variable. Instead of a MokManager round at
+the guest's console, vslop writes MokList from the host while the VM is
+off:
+
+- **The guest state file** keeps an HCS VM's UEFI variables (boot entries,
+  Secure Boot keys, MokList) between runs: `<disk>.vmgs` next to the VHD.
+  Hyper-V's own worker writes version 1 (a GPT partition holding JSON),
+  OpenHCL version 3 (a block file system); `src/disk/vmgs.c` reads and
+  writes both. It writes the way Hyper-V does (new data first, then the
+  other header with the next sequence number), so a crash leaves the old
+  state; the first original is kept as `<disk>.vmgs.before-mok`. The file
+  must exist and have been booted once (Hyper-V fills it at the first
+  boot); a VM with a vTPM has it encrypted, and then MokList cannot be
+  written: turn the vTPM off for that VM, or let vslop write MokList
+  before its first boot with a vTPM.
+- **The key**: one per VM, made by vslop when the VM first needs signed
+  guest drivers, behind `src/core/sign_key.h`. Today's provider, "file",
+  keeps `vslop-mok.der` (the certificate) and `vslop-mok.key` (the private
+  key, encrypted with DPAPI for your Windows user, readable by you only)
+  in the VM's folder; the certificate is RSA 2048, SHA-256, CN "VirtualSlop
+  MOK *VM name*", code signing plus the kernel's module-signing purpose,
+  10 years. The guest tools receive the key and install it where DKMS signs
+  from (`/var/lib/shim-signed/mok/`). A TPM provider, where the key never
+  leaves the host's TPM and the guest sends module digests to be signed,
+  is being built separately.
+- **MokList** (`src/core/uefi_vars.c`, `uefi_mok_add()`): the certificate
+  is appended as one X.509 signature list (owner: shim's GUID, as mokutil
+  writes it), unless it is there already; a pending MokManager request
+  (MokNew, MokAuth) is removed so shim does not stop at the next boot.
+
+`src/core/uefi_vars.h` is the interface for any engine's UEFI variables;
+its OVMF backend (vslop's own engine, `-bios-vars`) is not written yet, so
+native-engine guests still enroll their key with MokManager.
+
 ## What works and what does not (yet)
 
 Works: start, the window (keyboard, mouse, scaling, reconnect after a
@@ -201,6 +240,12 @@ non-administrator, copying the guest's driver files automatically.
 | `src/host/hcs_win.c` | Windows: elevation, computecore.dll (loaded at run time), the VHD, the compute system's life |
 | `src/host/hcs_view_win.c` | Windows: the window and its RDP control on the basic-session pipe |
 | `src/host/hcs_cert_win.c` | Windows: `-hcs-cert` |
+| `src/disk/vmgs.c` | portable: the guest state file (.vmgs v1 and v3): UEFI variables read, written in place crash-safe |
+| `src/core/uefi_vars.c` | portable: the UEFI variable store interface (the .vmgs backend), MokList |
+| `src/host/uefi_vmgs_file.c` | both builds: MokList into a .vmgs by its path (host_open, the backup) |
+| `src/core/sign_key.c` | portable: the module signing key providers' table |
+| `src/host/sign_key_file_win.c` | Windows: the "file" key provider (CryptoAPI, DPAPI) |
+| `tests/test_vmgs.sh` | synthetic v1/v3 files, hostile files, the research reader as a cross-check, the key provider under Wine checked by OpenSSL; fuzz target `vmgs` |
 | `tests/test_hcs.sh` | the portable parts on Linux: documents (exact text, JSON parse), escaping, every refusal, the VHD read back by qemu-img, the control commands |
 
 The order of HCS calls: grant the VM access to the VHD, create the compute
