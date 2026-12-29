@@ -36,7 +36,20 @@ folder, Run as administrator. It installs, after checking each signature:
     New installs: in Windows Setup's "Where do you want to install
     Windows?", Load driver > Browse > this disc's
     windows\drivers\viostor\w11\amd64 (w10 for Windows 10).
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock. Running it again updates in place.
+  - the fast view for vslop's HCS engine (vslop -engine hcs: the VM run by
+    Hyper-V, with -gpu partition the host's GPU): the Virtual Display
+    Driver (a virtual monitor rendered on the GPU partition, signed by
+    SignPath Foundation; install checks that signature and trusts that one
+    publisher) and the VSlopScreen service (vslop-screen.exe), which
+    streams the guest's screen to vslop's window and applies what vslop
+    staged for it (its own updates, the host's display driver files).
+    Installed by default only in an HCS VM; -Screen installs it under
+    vslop's own engine too (the service then stays idle). Before switching
+    a VM to -engine hcs, run install.cmd -HcsPrep once under vslop's own
+    engine: it checks BitLocker is off, makes Windows boot from Hyper-V's
+    SCSI, turns hibernation off (windows\hcs-prep.ps1) and installs the
+    fast view. install.cmd -UninstallScreen removes it.
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock, -NoScreen, -Screen, -HcsPrep. Running it again updates in place.
 install.cmd -UninstallAgent removes the guest agent (program, logon entry)
 and takes back the clock right from the accounts install granted it to;
 drivers and the shared-folder service stay.
@@ -55,7 +68,14 @@ Licences
     sources at the release's tag); the installer is WinFsp's own, unchanged
     (if you pass this disc on, GPLv3 asks that its source reaches the
     recipients too: https://github.com/winfsp/winfsp/archive/refs/tags/v2.2.tar.gz)
-  The scripts and vslop-agent on this disc: GPL-3.0-or-later, part of vslop
-    (sources: tools/guest-agent in vslop's repository).
+  Virtual Display Driver (windows\vdd): MIT, windows\vdd\
+    LICENSE-VirtualDisplayDriver.txt; sources at
+    https://github.com/VirtualDrivers/Virtual-Display-Driver (its driver
+    derives from Microsoft's IddSampleDriver, MS-PL; only the signed
+    binaries are on this disc, unchanged)
+  The scripts, vslop-agent, vslop-screen and vslop-vdd on this disc:
+    GPL-3.0-or-later, part of vslop (sources: tools/guest-agent in vslop's
+    repository). linux/gpup's dxgkrnl build files: GPL-2.0-or-later (see
+    linux/README.txt).
 This disc is an aggregate of separate programs; none of them is linked
 into vslop.
