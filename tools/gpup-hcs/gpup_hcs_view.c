@@ -130,6 +130,7 @@ typedef HRESULT(WINAPI *pAtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 #define EV_DESKTOPSIZE 12
 #define EV_LOGONERROR 22
 #define TIMER_POLL 1
+#define WM_APP_PIPECMD (WM_APP + 9) /* run 19: a command from the view's pipe, lParam struct view_req */
 
 static HWND g_main, g_ax;
 static IUnknown *g_ctl;      /* the RDP control */
@@ -745,6 +746,222 @@ static void layout(void)
         MoveWindow(g_ax, 0, 0, r.right, r.bottom, TRUE);
 }
 
+
+/* ---- run 19: the view's command pipe ----
+ * \\.\pipe\vslop-hcs-<id>.view (the basic-session pipe's name with ".view"
+ * for ".BasicSession"), one line per connection, answered "ok ..." or
+ * "error ...". gpup_hcs_probe forwards these from its machine pipe
+ * (\\.\pipe\vslop-hcs-<id>.machine), so tools use that one:
+ *   keys TOKEN...  scan codes (hex, set 1) through the RDP control
+ *                  (IMsRdpClientNonScriptable::SendKeys): "1c" press and
+ *                  let go, "+1c" down only, "-1c" up only, "e050" an E0
+ *                  key (sent as 0x150: unverified; "50" is keypad 2 / Down
+ *                  with Num Lock off). Works without the window's focus.
+ *   type TEXT      the text as US-layout key presses (a-z A-Z 0-9 space
+ *                  and the main punctuation; "\n" Enter, "\t" Tab)
+ *   shot PATH      the view's picture now (PrintWindow of the control,
+ *                  full content) as a 32-bit BMP at PATH
+ * Local clients only; the pipe's default security (the elevated user,
+ * SYSTEM, administrators). */
+struct view_req {
+    char cmd[1024];
+    char ans[160];
+};
+static int g_kn;
+static long g_kdata[512];
+static VARIANT_BOOL g_kup[512];
+static void kpush(int sc, int up)
+{
+    if (g_kn < 512) {
+        g_kdata[g_kn] = sc;
+        g_kup[g_kn++] = up ? VARIANT_TRUE : VARIANT_FALSE;
+    }
+}
+static void kpress(int sc, int shift)
+{
+    if (shift)
+        kpush(0x2a, 0);
+    kpush(sc, 0);
+    kpush(sc, 1);
+    if (shift)
+        kpush(0x2a, 1);
+}
+/* US layout: ASCII to set-1 scan code; bit 8 Shift; 0 none */
+static int us_sc(unsigned char c)
+{
+    static const char *row1 = "1234567890-=", *row1s = "!@#$%^&*()_+";
+    static const char *q = "qwertyuiop[]", *qs = "QWERTYUIOP{}";
+    static const char *a = "asdfghjkl;'`", *as = "ASDFGHJKL:\"~";
+    static const char *z = "\\zxcvbnm,./", *zs = "|ZXCVBNM<>?";
+    const char *p;
+    if (c == ' ')
+        return 0x39;
+    if (c == '\n')
+        return 0x1c;
+    if (c == '\t')
+        return 0x0f;
+    if (c && (p = strchr(row1, c)))
+        return 0x02 + (int)(p - row1);
+    if (c && (p = strchr(row1s, c)))
+        return 0x100 | (0x02 + (int)(p - row1s));
+    if (c && (p = strchr(q, c)))
+        return 0x10 + (int)(p - q);
+    if (c && (p = strchr(qs, c)))
+        return 0x100 | (0x10 + (int)(p - qs));
+    if (c && (p = strchr(a, c)))
+        return (p - a) == 11 ? 0x29 : 0x1e + (int)(p - a);
+    if (c && (p = strchr(as, c)))
+        return 0x100 | ((p - as) == 11 ? 0x29 : 0x1e + (int)(p - as));
+    if (c && (p = strchr(z, c)))
+        return (p - z) == 0 ? 0x2b : 0x2c + (int)(p - z) - 1;
+    if (c && (p = strchr(zs, c)))
+        return 0x100 | ((p - zs) == 0 ? 0x2b : 0x2c + (int)(p - zs) - 1);
+    return 0;
+}
+static HRESULT send_keys(void)
+{
+    /* IMsRdpClientNonScriptable {2F079C4C-87B2-4AFD-97AB-20CDB43038AE}:
+     * IUnknown 0-2, then ten password/salt/device entries, SendKeys 13 */
+    static const IID iid = {0x2F079C4C, 0x87B2, 0x4AFD, {0x97, 0xAB, 0x20, 0xCD, 0xB4, 0x30, 0x38, 0xAE}};
+    void *ns = NULL;
+    HRESULT hr = g_ctl ? IUnknown_QueryInterface(g_ctl, &iid, &ns) : E_POINTER;
+    if (SUCCEEDED(hr)) {
+        typedef HRESULT(STDMETHODCALLTYPE * fn_keys)(void *, long, VARIANT_BOOL *, long *);
+        hr = ((fn_keys)VT_FN(ns, 13))(ns, g_kn, g_kup, g_kdata);
+        IUnknown_Release((IUnknown *)ns);
+    }
+    return hr;
+}
+static int write_bmp(const char *path, int *ow, int *oh)
+{
+    RECT r;
+    HWND w = g_ax ? g_ax : g_main;
+    if (!GetClientRect(w, &r) || r.right <= 0 || r.bottom <= 0)
+        return 0;
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = r.right;
+    bi.bmiHeader.biHeight = -r.bottom;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void *bits = NULL;
+    HDC mem = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    int ok = 0;
+    if (bmp) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        ok = PrintWindow(w, mem, 1 | 2); /* PW_CLIENTONLY | PW_RENDERFULLCONTENT */
+        GdiFlush();
+        if (ok) {
+            FILE *f = fopen(path, "wb");
+            DWORD img = (DWORD)r.right * (DWORD)r.bottom * 4;
+            BITMAPFILEHEADER fh = {0x4D42, (DWORD)(sizeof fh + sizeof bi.bmiHeader) + img, 0, 0,
+                                   (DWORD)(sizeof fh + sizeof bi.bmiHeader)};
+            ok = f && fwrite(&fh, sizeof fh, 1, f) == 1 && fwrite(&bi.bmiHeader, sizeof bi.bmiHeader, 1, f) == 1 &&
+                 fwrite(bits, img, 1, f) == 1;
+            if (f && fclose(f))
+                ok = 0;
+        }
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(mem);
+    *ow = r.right;
+    *oh = r.bottom;
+    return ok;
+}
+/* on the window's thread (the control is single-threaded COM) */
+static void pipe_cmd(struct view_req *q)
+{
+    char *c = q->cmd, *arg = strchr(c, ' ');
+    if (arg)
+        *arg++ = 0;
+    else
+        arg = c + strlen(c);
+    g_kn = 0;
+    if (!strcmp(c, "keys")) {
+        for (char *t = strtok(arg, " "); t; t = strtok(NULL, " ")) {
+            int mode = *t == '+' ? 1 : *t == '-' ? 2 : 0;
+            if (mode)
+                t++;
+            unsigned long v = strtoul(t, NULL, 16);
+            int sc = v >= 0xe000 ? (int)(0x100 | (v & 0xff)) : (int)(v & 0xff);
+            if (mode == 0) {
+                kpush(sc, 0);
+                kpush(sc, 1);
+            } else {
+                kpush(sc, mode == 2);
+            }
+        }
+    } else if (!strcmp(c, "type")) {
+        for (const char *t = arg; *t; t++) {
+            unsigned char ch = (unsigned char)*t;
+            if (ch == '\\' && (t[1] == 'n' || t[1] == 't')) {
+                ch = t[1] == 'n' ? '\n' : '\t';
+                t++;
+            }
+            int sc = us_sc(ch);
+            if (sc)
+                kpress(sc & 0xff, sc & 0x100);
+        }
+    } else if (!strcmp(c, "shot")) {
+        int w = 0, h = 0;
+        int ok = write_bmp(arg, &w, &h);
+        if (ok)
+            snprintf(q->ans, sizeof q->ans, "ok %dx%d", w, h);
+        else
+            snprintf(q->ans, sizeof q->ans, "error PrintWindow or the file (%lu)", (unsigned long)GetLastError());
+        logf_("pipe: shot %s: %s\n", arg, q->ans);
+        return;
+    } else {
+        snprintf(q->ans, sizeof q->ans, "error unknown command (keys, type, shot)");
+        return;
+    }
+    HRESULT hr = g_kn ? send_keys() : S_OK;
+    if (SUCCEEDED(hr))
+        snprintf(q->ans, sizeof q->ans, "ok %d key events", g_kn);
+    else
+        snprintf(q->ans, sizeof q->ans, "error SendKeys 0x%08lx", (unsigned long)hr);
+    logf_("pipe: %s (%d key events): 0x%08lx\n", c, g_kn, (unsigned long)hr);
+}
+static DWORD WINAPI view_pipe_thread(void *arg)
+{
+    (void)arg;
+    wchar_t name[256];
+    wcsncpy(name, g_pipe, 200);
+    name[200] = 0;
+    wchar_t *dot = wcsstr(name, L".BasicSession");
+    if (!dot)
+        return 1;
+    wcscpy(dot, L".view");
+    for (;;) {
+        HANDLE p = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                    1, 256, 1024, 0, NULL);
+        if (p == INVALID_HANDLE_VALUE)
+            return 1;
+        if (ConnectNamedPipe(p, NULL) || GetLastError() == ERROR_PIPE_CONNECTED) {
+            static struct view_req q;
+            DWORD n = 0;
+            memset(&q, 0, sizeof q);
+            if (ReadFile(p, q.cmd, sizeof q.cmd - 1, &n, NULL)) {
+                q.cmd[n] = 0;
+                while (n && (q.cmd[n - 1] == '\n' || q.cmd[n - 1] == '\r'))
+                    q.cmd[--n] = 0;
+                DWORD_PTR res = 0;
+                if (!SendMessageTimeoutW(g_main, WM_APP_PIPECMD, 0, (LPARAM)&q, SMTO_NORMAL, 10000, &res))
+                    snprintf(q.ans, sizeof q.ans, "error the window does not answer");
+                DWORD w;
+                WriteFile(p, q.ans, (DWORD)strlen(q.ans), &w, NULL);
+                FlushFileBuffers(p);
+            }
+        }
+        DisconnectNamedPipe(p);
+        CloseHandle(p);
+    }
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -767,7 +984,24 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_ERASEBKGND:
         return 1; /* the control covers the whole client area */
+    case WM_APP_PIPECMD:
+        pipe_cmd((struct view_req *)lp);
+        return 0;
     case WM_TIMER:
+        if (wp == 77) {
+            /* run 18, embedded: the pointer over the view while the host
+             * window is in front: the control gets the focus, so moves
+             * and keys reach the guest without a click first */
+            POINT pt;
+            RECT r;
+            HWND fg = GetForegroundWindow(), f = GetFocus();
+            if (g_ax && IsWindowVisible(g_main) && fg && fg == GetAncestor(g_embed, GA_ROOT) && GetCursorPos(&pt) &&
+                GetWindowRect(g_main, &r) && PtInRect(&r, pt) && f != g_ax && !IsChild(g_ax, f)) {
+                SetFocus(g_ax);
+                logf_("pointer over the view: focus to the control\n");
+            }
+            return 0;
+        }
         if (g_diag) {
             static int half;
             if (half++ & 1)
@@ -1108,6 +1342,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     layout();
     start_pipe();
     SetTimer(g_main, TIMER_POLL, 500, NULL);
+    if (g_pipe) { /* run 19: keys, type, shot */
+        HANDLE pt = CreateThread(NULL, 0, view_pipe_thread, NULL, 0, NULL);
+        if (pt)
+            CloseHandle(pt);
+    }
+    if (g_embed)
+        SetTimer(g_main, 77, 100, NULL); /* run 18: focus follows the pointer */
     /* always: the no-picture watchdog needs it; it logs only with --measure */
     HANDLE mt = CreateThread(NULL, 0, measure_thread, NULL, 0, NULL);
 

@@ -3562,6 +3562,141 @@ Run 16:
   debugging aid.
 - Deliverable: hcs-w16.cmd (as run 15), hcs-w16-in.
 
+### 5.23 Run 16 results; run 17: one capture process per session
+
+Run 16 (owner: "works better, but the display freezes after login"). Logs:
+- The logon script restarted the service at logon (it stopped it to
+  replace vslop-screen.exe, and `-install` stopped and started it at
+  every logon); the restarted capture flapped for 3 s, then ran 80-160
+  fps (d3dspin), static desktop 0 fps.
+- On the Winlogon desktop the virtual monitor's duplication never gave a
+  frame (0x887A0026 right after every open, also in a process started on
+  winsta0\Winlogon); it worked there only after the 5 s fallback to
+  Hyper-V Video, and then the service turned the monitor on again: an
+  on/off loop every 10 s (logoff to the logon screen).
+- `vslop-vdd on` from winsta0\Default while Winlogon had the input:
+  SetDisplayConfig error 5, apply -1, but the monitor was primary anyway;
+  the exit code said failure.
+- The process that had moved its thread in-process from Winlogon to
+  Default never got a frame on the virtual monitor; a fresh one did.
+
+Run 17:
+- One capture process per session, a capture thread per input desktop:
+  on a desktop change or a lost duplication without frames the thread
+  ends, a fresh thread calls SetThreadDesktop(OpenInputDesktop()) as its
+  first action and opens D3D and the duplication again on the attached
+  primary output (a new DXGI factory each time, never a DISPLAYn number).
+  The socket and the input thread stay up. Logged: "desktop change: first
+  duplication frame N ms after it" (target under 300 ms). Only a session
+  change, or no frame even in a fresh thread, starts a new process.
+- Winlogon: after 3 losses without a frame the thread captures with GDI
+  ("up" only once a picture is not all black; 3 s of black: down). If the
+  capture still fails there, the service notes it and from then on uses
+  Hyper-V Video while Winlogon has the input (lock, logon screen, UAC)
+  and the virtual monitor on the user's desktop.
+- vslop-vdd runs on the desktop that has the input; `on` succeeds when
+  the monitor ends up attached and primary.
+- Updates: the logon script never stops the service; new service files go
+  to staged\, and the service takes them at its start (it also fetches the
+  host's files itself then, before the monitor goes on), renaming its
+  running exe and starting again through `-restart-service`. `-install`
+  leaves a running service with the same exe alone. hcs-w17.cmd puts the
+  new service files into the disk before the boot (hcs-vhd-put.ps1).
+- Host window: a HELLO of the same size keeps the last picture; gaps keep
+  it without a band (the band is only for switches between the views).
+
+### 5.24 Run 17 results; run 18: vslop's menus, keys and a seamless pointer
+
+Run 17 (owner: "some freezes, gone after a few seconds"; "Win+L goes to
+the host"; "the mouse shows only after a click"). Logs:
+- Turning the virtual monitor on gave seconds of 0x887A0026: each fresh
+  duplication got one frame and was lost again (every 0.4 s): reopened
+  into a desktop that was still changing.
+- At boot `vslop-vdd on` ran on Default while Winlogon had the input:
+  refused, the monitor came on only after logon (a mode change then).
+- 0x40010004 exits: the system ending the session's processes at logoff;
+  the service started the capture again into the dying session.
+- "pointer mode: relative (hidden, full screen)" at logon: Windows'
+  cursor suppression (no real mouse; injected moves do not lift it).
+
+Run 18:
+- Capture: after a loss it waits until the attached displays, their modes
+  and the input desktop are the same for 300 ms (3 s at most), logging the
+  displays when it is lost again.
+- Service: the monitor goes on at service start on the desktop that has
+  the input (Winlogon at boot), so logon is no mode change; a capture
+  ended with 0x40010004 is started again only after 1.5 s; cursor
+  suppression off (EnableCursorSuppression 0); Ctrl+Alt+Del by SendSAS
+  (SoftwareSASGeneration allows services); lock by LockWorkStation in the
+  capture process, else the console session disconnected.
+- Pointer: a suppressed pointer or the Winlogon desktop never means
+  relative mode; GDI capture sends the cursor as a shape (drawn on black
+  and on white: alpha) instead of drawing it into the picture; the RDP
+  view gives its control the focus while the pointer is over it.
+- Window (tools/gpup-hcs/hcs_vmwin.h): vslop's menus with its labels and
+  order and its host key from src/ui_vmwin.h; the Machine commands go to
+  the probe over \\.\pipe\vslop-hcs-<id>.machine (pause, resume,
+  shutdown, poweroff); greyed with the reason in the title: Reset (no HCS
+  call), save state and snapshots (GPU partition), Devices, recording,
+  typing layouts. Screenshots as PNG in the disk's folder\screenshots. In
+  the fast view the Windows key, its combinations, Alt+Tab, Alt+Esc and
+  Ctrl+Esc go to the guest; Win+L cannot be stopped on the host (host
+  key+L locks the guest).
+
+### 5.25 Run 19: Secure Boot for Windows, one probe for both guests
+
+- research/gpup-hcs-linux merged (merge commit): linux-vhd mode,
+  --guest-state, --uefi-console, --auto-mok stay as the Linux work made
+  them; windows mode uses the same --secure-boot (template "Microsoft
+  Windows" 1734c6e8-3154-4dda-ba5f-a874cc483422; linux-vhd: "Microsoft
+  UEFI CA" 272e7447-90a4-4563-a4b9-8e4ab00526ce) and --guest-state.
+- hcs-w19.cmd: Secure Boot on, guest state kept as disk.vmgs next to the
+  disk (made empty on the first run, HcsGrantVmAccess for the VM).
+  bootmgfw is Microsoft-signed; the Virtual Display Driver is signed by
+  SignPath (a production signature, accepted with Secure Boot); the NVIDIA
+  driver comes from the host's driver store. The guest reports
+  Confirm-SecureBootUEFI, BitLocker, the TPM and the display devices
+  (secureboot.txt).
+- No vTPM yet (a later step: HCS "SecuritySettings"/"Tpm" with the guest
+  state file; the vTPM's keys live in the .vmgs). A BitLocker volume, a
+  Windows Hello PIN or keys protected by the TPM the vslop engine gave this
+  guest do not open here (BitLocker asks for its recovery key; Hello falls
+  back to the password).
+- The machine pipe (\\.\pipe\vslop-hcs-<id>.machine) runs in every UEFI
+  mode and also takes, forwarded to the live window
+  (\\.\pipe\vslop-hcs-<id>.view in gpup_hcs_view):
+  `keys TOKEN...` scan codes through the RDP control's SendKeys ("1c"
+  press, "+1c" down, "-1c" up, "e050" an E0 key, unverified), `type TEXT`
+  (US layout, \n Enter), `shot PATH` (the view's picture as a BMP).
+  Answers "ok ..." or "error ...". For answering shim's MokManager when
+  COM1 input does not reach it, and for screen checks.
+- Run 18's RDP -> fast view took up to 30 s. Logs: after the virtual
+  monitor came on, every duplication was lost (0x887A0026) 0.1-0.5 s after
+  it was made, with the display layout unchanged, for 11-12 s (also at
+  boot, 22:54:21-22:54:33); the first AcquireNextFrame of each copy counted
+  as "capture up", and the service's 10 s fallback (no working capture)
+  turned the monitor off just before it would have settled, then on again:
+  a loop. Run 19:
+  - RDP by hand: `vslop-vdd rdp` (Hyper-V Video primary, the monitor
+    detached, its device kept running); back to the fast view, `on` is a
+    mode set only (no device start). The fallback still disables it.
+  - No fallback after the host chose the fast view by hand (logged once);
+    otherwise 20 s after turning on, 8 s later (run 18: 10 s and 5 s).
+  - "Capture up" only after a duplication has lasted 0.7 s; quick losses
+    are logged with their age and wait longer before the next copy (0.6 s
+    after 3, 1 s after 6); the capture process gives up after about 20 s.
+  - Every layout call by vslop-vdd (device enable/disable,
+    ChangeDisplaySettingsEx, SetDisplayConfig) goes with time and process
+    id into vslop-display-calls.log (sent with the other logs); the capture
+    process logs WM_DISPLAYCHANGE, device changes, WM_SETTINGCHANGE and DWM
+    composition changes. If the losses go on without a logged change, the
+    next suspect is the driver itself (its hardware cursor, the swap chain
+    on the GPU-P adapter).
+- Run 18's other items, by the logs: Lock by the host key worked
+  (LockWorkStation ok, session lock/unlock); the pointer stayed absolute
+  (no grab) on the desktop; Ctrl+Alt+Del and the menus left no trace in
+  the logs (to be confirmed by the owner).
+
 ## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
 Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed
 under vslop's OVMF, so its disk has an ESP with shim at

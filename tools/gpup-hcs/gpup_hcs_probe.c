@@ -203,6 +203,8 @@ typedef HRESULT (WINAPI *pfnHcsGetServiceProperties)(PCWSTR, PWSTR *);
 typedef HRESULT (WINAPI *pfnHcsVmAccess)(PCWSTR, PCWSTR);
 typedef HRESULT (WINAPI *pfnHcsWaitForComputeSystemExit)(HCS_SYSTEM, DWORD, PWSTR *);
 typedef HRESULT (WINAPI *pfnHcsShutDownComputeSystem)(HCS_SYSTEM, HCS_OPERATION, PCWSTR);
+typedef HRESULT (WINAPI *pfnHcsPauseComputeSystem)(HCS_SYSTEM, HCS_OPERATION, PCWSTR);
+typedef HRESULT (WINAPI *pfnHcsResumeComputeSystem)(HCS_SYSTEM, HCS_OPERATION, PCWSTR);
 int vdi2vhd(const char *out, int nsrc, char **src); /* vdi2vhd.c */
 
 typedef enum { HdvDeviceTypeUndefined = 0, HdvDeviceTypePCI } HDV_DEVICE_TYPE;
@@ -247,6 +249,8 @@ static struct {
     pfnHcsVmAccess Grant, Revoke;
     pfnHcsWaitForComputeSystemExit WaitExit; /* optional */
     pfnHcsShutDownComputeSystem ShutDown;    /* optional */
+    pfnHcsPauseComputeSystem Pause;          /* optional (run 18: the window's Machine menu) */
+    pfnHcsResumeComputeSystem Resume;        /* optional */
     HRESULT (WINAPI *CreateGuestState)(PCWSTR); /* optional */
     pfnHdvInitializeDeviceHost HdvInit;
     pfnHdvTeardownDeviceHost HdvTeardown;
@@ -395,6 +399,8 @@ static void load_hcs(int want_hdv)
         cc, "HcsWaitForComputeSystemExit");
     hcs.ShutDown = (pfnHcsShutDownComputeSystem)(void *)GetProcAddress(
         cc, "HcsShutDownComputeSystem");
+    hcs.Pause = (pfnHcsPauseComputeSystem)(void *)GetProcAddress(cc, "HcsPauseComputeSystem");
+    hcs.Resume = (pfnHcsResumeComputeSystem)(void *)GetProcAddress(cc, "HcsResumeComputeSystem");
     hcs.CreateGuestState = (HRESULT (WINAPI *)(PCWSTR))(void *)GetProcAddress(
         cc, "HcsCreateEmptyGuestStateFile");
     if (want_hdv) {
@@ -1648,6 +1654,110 @@ static void add_env_flags(wchar_t *cmd, size_t cap, const wchar_t *var, const ch
 
 /* gpup_hcs_fastview.exe from this program's folder: the window for
  * vslop-screen.exe's stream (HvSocket port 50125, step 5c) */
+/* run 18: the window's Machine menu. The window (gpup_hcs_fastview
+ * --machine-pipe) sends one line per connection on
+ * \\.\pipe\vslop-hcs-<id>.machine: pause, resume, shutdown (the power
+ * button) or poweroff; the answer is "ok" or "error 0x...". Local clients
+ * only; the pipe's default security (this elevated process, SYSTEM and
+ * administrators). Reset has no HCS call: the window greys it.
+ * Run 19: "keys ...", "type ..." and "shot PATH" go on to the live
+ * window (gpup_hcs_view's \\.\pipe\vslop-hcs-<id>.view, see there):
+ * key presses through the RDP control (also the firmware's screens) and
+ * the view's picture as a BMP. Up to 1 KB a line. */
+static wchar_t machine_pipe[96];
+static void machine_forward(const char *line, char *ans, size_t n)
+{
+    wchar_t vp[96];
+    wcsncpy(vp, machine_pipe, 95);
+    vp[95] = 0;
+    wchar_t *dot = wcsstr(vp, L".machine");
+    if (dot)
+        wcscpy(dot, L".view");
+    HANDLE p = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 3 && p == INVALID_HANDLE_VALUE; i++) {
+        p = CreateFileW(vp, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        if (p == INVALID_HANDLE_VALUE && !WaitNamedPipeW(vp, 2000))
+            break;
+    }
+    if (p == INVALID_HANDLE_VALUE) {
+        snprintf(ans, n, "error no live window (%lu)", (unsigned long)GetLastError());
+        return;
+    }
+    DWORD mode = PIPE_READMODE_MESSAGE, w = 0;
+    SetNamedPipeHandleState(p, &mode, NULL, NULL);
+    if (WriteFile(p, line, (DWORD)strlen(line), &w, NULL) && ReadFile(p, ans, (DWORD)n - 1, &w, NULL))
+        ans[w] = 0;
+    else
+        snprintf(ans, n, "error the live window did not answer");
+    CloseHandle(p);
+}
+static HCS_SYSTEM machine_sys;
+static volatile LONG machine_poweroff;
+static wchar_t machine_pipe[96];
+static DWORD WINAPI machine_thread(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        HANDLE p = CreateNamedPipeW(machine_pipe, PIPE_ACCESS_DUPLEX,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                    1, 256, 1024, 0, NULL);
+        if (p == INVALID_HANDLE_VALUE)
+            return 1;
+        if (!ConnectNamedPipe(p, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) {
+            CloseHandle(p);
+            continue;
+        }
+        char line[1024] = "";
+        DWORD n = 0;
+        if (ReadFile(p, line, sizeof line - 1, &n, NULL)) {
+            line[n] = 0;
+            while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+                line[--n] = 0;
+            if (!strncmp(line, "keys ", 5) || !strncmp(line, "type ", 5) || !strncmp(line, "shot ", 5)) {
+                char fa[160];
+                machine_forward(line, fa, sizeof fa);
+                say("[pipe] %.5s...: %s\n", line, fa);
+                DWORD w;
+                WriteFile(p, fa, (DWORD)strlen(fa), &w, NULL);
+                FlushFileBuffers(p);
+                DisconnectNamedPipe(p);
+                CloseHandle(p);
+                continue;
+            }
+            HRESULT hr = E_NOTIMPL;
+            HCS_OPERATION op;
+            if (!strcmp(line, "pause") && hcs.Pause) {
+                op = hcs.CreateOperation(NULL, NULL);
+                hr = hcs_finish("HcsPauseComputeSystem", op, hcs.Pause(machine_sys, op, NULL));
+            } else if (!strcmp(line, "resume") && hcs.Resume) {
+                op = hcs.CreateOperation(NULL, NULL);
+                hr = hcs_finish("HcsResumeComputeSystem", op, hcs.Resume(machine_sys, op, NULL));
+            } else if (!strcmp(line, "shutdown") && hcs.ShutDown) {
+                op = hcs.CreateOperation(NULL, NULL);
+                hr = hcs.ShutDown(machine_sys, op, NULL);
+                if (SUCCEEDED(hr))
+                    hr = hcs.Wait(op, 3000, NULL); /* the guest takes its time: answer soon */
+                if (hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || hr == (HRESULT)0x80070102)
+                    hr = S_OK;
+                hcs.CloseOperation(op);
+                InterlockedExchange(&guest_shutdown, 1); /* hvshot in the guest too */
+            } else if (!strcmp(line, "poweroff")) {
+                InterlockedExchange(&machine_poweroff, 1);
+                InterlockedExchange(&stop_requested, 1);
+                hr = S_OK;
+            }
+            say("[window] %s: 0x%08lx\n", line, (unsigned long)hr);
+            char ans[32];
+            int k = snprintf(ans, sizeof ans, SUCCEEDED(hr) ? "ok" : "error 0x%08lx", (unsigned long)hr);
+            DWORD w;
+            WriteFile(p, ans, (DWORD)k, &w, NULL);
+            FlushFileBuffers(p);
+        }
+        DisconnectNamedPipe(p);
+        CloseHandle(p);
+    }
+}
+
 static void start_fastview(const wchar_t *vmid, const wchar_t *vhd, const wchar_t *rdp_pipe, int rw, int rh)
 {
     wchar_t exe[MAX_PATH], cmd[MAX_PATH * 4 + 512], name[64];
@@ -1666,6 +1776,17 @@ static void start_fastview(const wchar_t *vmid, const wchar_t *vhd, const wchar_
                L"\"%ls\" --vmid %ls --name \"%ls\" --parent %lu --measure \"%ls\\fastview-measure.txt\"",
                exe, vmid, name, (unsigned long)GetCurrentProcessId(), out_dir);
     cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
+    if (machine_pipe[0]) { /* run 18: the Machine menu; screenshots next to the disk */
+        size_t used = wcslen(cmd);
+        wchar_t dir[MAX_PATH];
+        wcsncpy(dir, vhd, MAX_PATH - 1);
+        dir[MAX_PATH - 1] = 0;
+        wchar_t *bs = wcsrchr(dir, L'\\');
+        if (bs)
+            *bs = 0;
+        _snwprintf(cmd + used, sizeof cmd / sizeof cmd[0] - 1 - used, L" --machine-pipe \"%ls\" --vm-dir \"%ls\"",
+                   machine_pipe, dir);
+    }
     if (rdp_pipe) { /* the one window: RDP inside the fast view */
         size_t used = wcslen(cmd);
         _snwprintf(cmd + used, sizeof cmd / sizeof cmd[0] - 1 - used, L" --rdp-pipe \"%ls\" --rdp-res %dx%d",
@@ -2258,6 +2379,18 @@ create_again:;
     hcs_finish("HcsGetComputeSystemProperties", op, hcs.Props(sys, op, NULL));
 
     int one = one_window && view && with_view_pipe;
+    if (win) { /* run 18/19: the machine pipe, in every UEFI mode */
+        machine_sys = sys;
+        _snwprintf(machine_pipe, 95, L"\\\\.\\pipe\\vslop-hcs-%ls.machine", id);
+        machine_pipe[95] = 0;
+        HANDLE mt = CreateThread(NULL, 0, machine_thread, NULL, 0, NULL);
+        if (mt) {
+            CloseHandle(mt);
+            say("machine pipe: %ls (pause, resume, shutdown, poweroff, keys, type, shot)\n", machine_pipe);
+        } else {
+            machine_pipe[0] = 0;
+        }
+    }
     if (win && fast_view)
         start_fastview(id, vhd, one ? view_pipe : NULL, res_w, res_h);
     if (win && with_view_pipe) {
@@ -2288,7 +2421,9 @@ create_again:;
             if (doc)
                 LocalFree(doc);
         }
-        if (!exited && win) {
+        if (!exited && win && machine_poweroff) {
+            say("power off from the window: terminating\n");
+        } else if (!exited && win) {
             HRESULT shr = E_NOTIMPL;
             if (hcs.ShutDown) {
                 say("asking the guest to shut down ...\n");
