@@ -112,6 +112,22 @@
  *                      vTPM), kept between runs; made empty
  *                      (HcsCreateEmptyGuestStateFile) when missing. Without
  *                      it every run starts with fresh, in-memory state.
+ *   --runtime-state FILE
+ *                      the VM's runtime state file (.vmrs), made empty
+ *                      (HcsCreateEmptyRuntimeStateFile) when missing; NanaBox
+ *                      and appsandbox pass one with a vTPM
+ *   --tpm              a virtual TPM 2.0: SecuritySettings EnableTpm with
+ *                      Isolation "GuestStateOnly", as NanaBox and appsandbox
+ *                      send it (needs --guest-state; docs/GPUP_PLAN.md 6.11)
+ *   --sign-key NAME --sign-cert FILE.der
+ *                      linux-vhd: sign the guest's kernel modules with the
+ *                      host TPM key VirtualSlop-MOK-NAME (vmgs-mok
+ *                      tpm-keygen; FILE its certificate): a type 3 "sign"
+ *                      item with a SHA-256 digest gets the detached PKCS#7
+ *                      the kernel expects (modsign.h). At most 512 per run.
+ *                      Whoever is root in the guest can have any digest
+ *                      signed; only this VM's MokList trusts the key
+ *                      (docs/GPUP_PLAN.md 6.10)
  *   --cpus N           virtual processors (default 2)
  *   --res WxH          synthetic video resolution (default 1600x900)
  *   --out DIR          where screenshots/texts go (default .\hcs-w-out)
@@ -163,7 +179,7 @@
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -o build/gpup_hcs_probe.exe \
  *            tools/gpup-hcs/gpup_hcs_probe.c tools/gpup-hcs/vdi2vhd.c \
  *            tools/gpup-hcs/vmms_cert.c \
- *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lshell32 -lgdi32 -luser32
+ *            -lole32 -ladvapi32 -lws2_32 -lsetupapi -lcrypt32 -lncrypt -lshell32 -lgdi32 -luser32
  * computecore.dll and vmdevicehost.dll are loaded at run time, so the
  * build needs no Windows SDK.
  */
@@ -182,6 +198,8 @@ int vmms_cert_remove(void);
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "modsign.h"
+#include "tpmkey.h"
 
 /* ---- HCS / HDV declarations (from the public documentation) ---- */
 typedef void *HCS_SYSTEM;
@@ -252,6 +270,7 @@ static struct {
     pfnHcsPauseComputeSystem Pause;          /* optional (run 18: the window's Machine menu) */
     pfnHcsResumeComputeSystem Resume;        /* optional */
     HRESULT (WINAPI *CreateGuestState)(PCWSTR); /* optional */
+    HRESULT (WINAPI *CreateRuntimeState)(PCWSTR); /* optional */
     pfnHdvInitializeDeviceHost HdvInit;
     pfnHdvTeardownDeviceHost HdvTeardown;
     pfnHdvCreateDeviceInstance HdvCreate;
@@ -403,6 +422,8 @@ static void load_hcs(int want_hdv)
     hcs.Resume = (pfnHcsResumeComputeSystem)(void *)GetProcAddress(cc, "HcsResumeComputeSystem");
     hcs.CreateGuestState = (HRESULT (WINAPI *)(PCWSTR))(void *)GetProcAddress(
         cc, "HcsCreateEmptyGuestStateFile");
+    hcs.CreateRuntimeState = (HRESULT (WINAPI *)(PCWSTR))(void *)GetProcAddress(
+        cc, "HcsCreateEmptyRuntimeStateFile");
     if (want_hdv) {
         /* The SDK's import library for HDV is vmdevicehost.lib; the docs
          * also name computecore.dll. Try both. */
@@ -1295,6 +1316,90 @@ static void answer(SOCKET c, const char *what, char *buf)
     say("[in] served %u file(s) to the guest\n", sent);
 }
 
+/* ---- module signing for the guest (docs/GPUP_PLAN.md 6.10) ----
+ * A type 3 item "sign" whose data is a SHA-256 digest (32 bytes) gets
+ * "VSR1", 1, and either "pkcs7" (the detached PKCS#7 for the module
+ * signature, modsign.h) or "error" (a short reason). The key never leaves
+ * the TPM; the guest only ever sees signatures and the public cert. */
+#define SIGN_MAX 512
+static wchar_t *widen(const char *s);
+static wchar_t *full_path(const char *s);
+static NCRYPT_PROV_HANDLE sign_prov;
+static NCRYPT_KEY_HANDLE sign_key;
+static unsigned char *sign_cert;
+static DWORD sign_cert_n;
+static unsigned sign_count;
+
+static int sign_setup(const char *name, const char *cert_path)
+{
+    wchar_t *wn = widen(name), *wc = full_path(cert_path);
+    SECURITY_STATUS st;
+    HANDLE f = CreateFileW(wc, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    LARGE_INTEGER sz;
+    if (f == INVALID_HANDLE_VALUE || !GetFileSizeEx(f, &sz) || sz.QuadPart < 64 ||
+        sz.QuadPart > 65536 || !(sign_cert = malloc((size_t)sz.QuadPart)) ||
+        !ReadFile(f, sign_cert, (DWORD)sz.QuadPart, &sign_cert_n, NULL) ||
+        sign_cert_n != (DWORD)sz.QuadPart) {
+        say("[sign] cannot read the certificate %s\n", cert_path);
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+        return 0;
+    }
+    CloseHandle(f);
+    if (!tpmkey_open(wn, &sign_prov, &sign_key, &st)) {
+        say("[sign] cannot open the TPM key for %s: 0x%08lx\n", name, (unsigned long)st);
+        return 0;
+    }
+    if (!tpmkey_matches_cert(sign_key, sign_cert, sign_cert_n)) {
+        say("[sign] %s is not the certificate of that key\n", cert_path);
+        return 0;
+    }
+    const unsigned char *iss, *ser;
+    size_t iss_n, ser_n;
+    if (!modsign_cert_ids(sign_cert, sign_cert_n, &iss, &iss_n, &ser, &ser_n)) {
+        say("[sign] cannot read issuer and serial from %s\n", cert_path);
+        return 0;
+    }
+    say("[sign] guest modules are signed with the TPM key VirtualSlop-MOK-%s\n", name);
+    return 1;
+}
+
+static void sign_answer(SOCKET c, const unsigned char *d, unsigned dl)
+{
+    static BYTE p7[MODSIGN_MAX_OUT];
+    BYTE sig[MODSIGN_MAX_SIG];
+    DWORD sn = 0;
+    size_t pn = 0;
+    unsigned char h[8];
+    const char *why = NULL;
+    SECURITY_STATUS st = 0;
+    if (!sign_key)
+        why = "no signing key in this run";
+    else if (dl != MODSIGN_SHA256_LEN)
+        why = "not a SHA-256 digest";
+    else if (sign_count >= SIGN_MAX)
+        why = "too many signatures in this run";
+    else if ((st = tpmkey_sign_sha256(sign_key, d, sig, sizeof sig, &sn)) != ERROR_SUCCESS)
+        why = "the TPM did not sign";
+    else if (!(pn = modsign_pkcs7(sign_cert, sign_cert_n, sig, sn, p7, sizeof p7)))
+        why = "cannot lay out the PKCS#7";
+    memcpy(h, "VSR1", 4);
+    put32(h + 4, 1);
+    if (send_all(c, h, 8)) {
+        if (why)
+            send_entry(c, "error", why, (unsigned)strlen(why));
+        else
+            send_entry(c, "pkcs7", p7, (unsigned)pn);
+    }
+    if (why) {
+        say("[sign] refused: %s (0x%08lx)\n", why, (unsigned long)st);
+    } else {
+        sign_count++;
+        say("[sign] #%u: digest %02x%02x%02x%02x... signed (%u-byte PKCS#7)\n", sign_count, d[0],
+            d[1], d[2], d[3], (unsigned)pn);
+    }
+}
+
 static DWORD WINAPI shot_thread(void *arg)
 {
     (void)arg;
@@ -1345,6 +1450,12 @@ static DWORD WINAPI shot_thread(void *arg)
             if (t)
                 CloseHandle(t);
             say("[mok] request from the guest: MokManager will be answered on COM1\n");
+            continue;
+        }
+        if (type == 3 && !strcmp(name, "sign")) {
+            sign_answer(c, (const unsigned char *)data, dl);
+            shutdown(c, SD_SEND);
+            closesocket(c);
             continue;
         }
         if (type == 3) {
@@ -1889,8 +2000,9 @@ static void usage(void)
             "                [--secure-boot] [--cpus N] [--res WxH] [--out DIR] [--com-in FILE]\n"
             "                [--in DIR] [--view] [--fast-view] [--one-window] [--guest-state F.vmgs]\n"
             "                [--uefi-console com1|default] [--auto-mok]\n"
+            "                [--runtime-state F.vmrs] [--tpm]\n"
             "       gpup_hcs_probe linux-vhd VHD [the windows options but --fast-view,\n"
-            "                --one-window]\n"
+            "                --one-window] [--sign-key NAME --sign-cert FILE.der]\n"
             "options: --seconds N, --no-gpu, --gpu-at-create, --hdv, --no-grant,\n"
             "         --append TEXT, --schema MINOR, --memory MB, --wsl-libs DIR,\n"
             "         --nv-store DIR, --nv-all (see the comment at the top)\n");
@@ -1939,7 +2051,9 @@ int main(int argc, char **argv)
     wchar_t *kernel = NULL, *initrd = NULL, *vhd = NULL, *gpu_match = L"VEN_10DE";
     int win = 0, gpu_list = 0, secure_boot = 0, cpus = 0, res_w = 1600, res_h = 900, view = 0;
     int fast_view = 0, one_window = 0, os_linux = 0, console_com1 = 0;
-    wchar_t *guest_state = NULL;
+    wchar_t *guest_state = NULL, *runtime_state = NULL;
+    int tpm = 0;
+    const char *sign_name = NULL, *sign_cert_arg = NULL;
     const char *out_arg = "hcs-w-out";
 
     InitializeCriticalSection(&out_lock);
@@ -2045,6 +2159,14 @@ int main(int argc, char **argv)
             auto_mok = 1;
         } else if (win && !strcmp(argv[i], "--guest-state") && i + 1 < argc) {
             guest_state = full_path_any(argv[++i], 0);
+        } else if (win && !strcmp(argv[i], "--runtime-state") && i + 1 < argc) {
+            runtime_state = full_path_any(argv[++i], 0);
+        } else if (win && !strcmp(argv[i], "--tpm")) {
+            tpm = 1;
+        } else if (os_linux && !strcmp(argv[i], "--sign-key") && i + 1 < argc) {
+            sign_name = argv[++i];
+        } else if (os_linux && !strcmp(argv[i], "--sign-cert") && i + 1 < argc) {
+            sign_cert_arg = argv[++i];
         } else if (win && !strcmp(argv[i], "--cpus") && i + 1 < argc) {
             cpus = atoi(argv[++i]);
             if (cpus < 1 || cpus > 64)
@@ -2074,6 +2196,16 @@ int main(int argc, char **argv)
         }
     }
 
+    if (tpm && !guest_state) {
+        fprintf(stderr, "--tpm needs --guest-state (the vTPM's state lives there)\n");
+        return 2;
+    }
+    if (!sign_name != !sign_cert_arg) {
+        fprintf(stderr, "--sign-key and --sign-cert go together\n");
+        return 2;
+    }
+    if (sign_name && !sign_setup(sign_name, sign_cert_arg))
+        return 2; /* fail closed: no run that would leave modules unsigned */
     if (auto_mok && !console_com1) {
         fprintf(stderr, "--auto-mok needs --uefi-console com1\n");
         return 2;
@@ -2159,6 +2291,21 @@ int main(int argc, char **argv)
             say_path("guest state: ", guest_state, "\n");
             if (grant)
                 report("HcsGrantVmAccess(guest state)", hcs.Grant(id, guest_state), NULL);
+        }
+        if (runtime_state) {
+            if (GetFileAttributesW(runtime_state) == INVALID_FILE_ATTRIBUTES) {
+                if (!hcs.CreateRuntimeState) {
+                    say("no HcsCreateEmptyRuntimeStateFile on this host\n");
+                    return 3;
+                }
+                hr = hcs.CreateRuntimeState(runtime_state);
+                report("HcsCreateEmptyRuntimeStateFile", hr, NULL);
+                if (FAILED(hr))
+                    return 3;
+            }
+            say_path("runtime state: ", runtime_state, "\n");
+            if (grant)
+                report("HcsGrantVmAccess(runtime state)", hcs.Grant(id, runtime_state), NULL);
         }
     }
     if (kernel) {
@@ -2283,8 +2430,15 @@ create_again:;
     if (guest_state) {
         wb_add(&cfg, L",\"GuestState\":{\"GuestStateFilePath\":");
         wb_str(&cfg, guest_state);
+        if (runtime_state) {
+            wb_add(&cfg, L",\"RuntimeStateFilePath\":");
+            wb_str(&cfg, runtime_state);
+        }
         wb_add(&cfg, L"}");
     }
+    if (tpm) /* what NanaBox and appsandbox send (docs/GPUP_PLAN.md 6.11) */
+        wb_add(&cfg, L",\"SecuritySettings\":{\"EnableTpm\":true,"
+                     L"\"Isolation\":{\"IsolationType\":\"GuestStateOnly\"}}");
     wb_add(&cfg, L"}}");
 
     say("compute system %ls\n", id);
@@ -2497,6 +2651,9 @@ out:
         report("HcsRevokeVmAccess(vhd)", hcs.Revoke(id, vhd), NULL);
     if (win && grant && guest_state)
         report("HcsRevokeVmAccess(guest state)", hcs.Revoke(id, guest_state), NULL);
+    if (win && grant && runtime_state)
+        report("HcsRevokeVmAccess(runtime state)", hcs.Revoke(id, runtime_state), NULL);
+    tpmkey_close(sign_prov, sign_key);
     if (kernel && grant) {
         report("HcsRevokeVmAccess(kernel)", hcs.Revoke(id, kernel), NULL);
         report("HcsRevokeVmAccess(initrd)", hcs.Revoke(id, initrd), NULL);
