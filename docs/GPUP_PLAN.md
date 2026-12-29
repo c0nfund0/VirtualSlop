@@ -1023,6 +1023,33 @@ private data size, padded as the real host's (the WSL2 dump: 556 expected,
 560 sent); OPENADAPTER 16, GIAI 712, CREATEPROCESS and SETIOSPACEREGION 8
 as the dump; 4-byte statuses arrive as 8, as from a real host.
 
+## test58: the minidump - GETREGISTRYKEYS
+
+The guest's kernel triage dump (bugcheck 0x50) resolved with Microsoft's
+public symbols for its dxgkrnl.sys (build 26100, from the symbol server
+by timestamp and size): the fault is in
+DXG_GUEST_VIRTUALGPU_VMBUS::VmBusSendGetRegistryKeys, called by
+DXGADAPTER::CopyRegistryKeys from InitializeParavirtualizedAdapter.
+What each guest sender expects of the host's reply (facts read from the
+senders, for interoperability; no code taken):
+
+| command | reply |
+| --- | --- |
+| 63 GETREGISTRYKEYS | buffer 130040 bytes: +0 count, +4 NTSTATUS, then count entries of 3096 bytes (2048 data, subkey path WCHAR[260], value name WCHAR[260], type, size); the guest checks only that a reply came, then trusts the count |
+| 53 GETDRIVERSTOREFILE | 584 bytes at least, else failed; +16 NTSTATUS (STATUS_NO_MORE_FILES ends the list), FILE_BASIC_INFORMATION at +24, name WCHAR[260] at +60 |
+| 55 GETNEXTHARDLINK | 1052 bytes at least (buffer 1056); +0 NTSTATUS (NO_MORE_FILES ends), +4 type, +8 overwrite, two WCHAR[260] at +12 and +532 |
+| 3 DDIQUERYADAPTERINFO | the output alone, no status; buffer min(asked, 592) rounded to 8; at least the size asked, else failed; for DRIVERCAPS it then masks fields at 48, 52, 60, 64, 68, 576 and caps the value at 336 to 0x3200 |
+
+The crash: vslop's refusal of 63 put 0xC00000BB at +0 - read as the
+count - and 0 at +4 - read as success; the guest then parsed entries from
+its own buffer's stale bytes and ran off the end scanning a name for its
+NUL (test56/57 survived on zeroed pool). Now: 63 -> count 0, success
+(8 bytes); 53 -> 584 bytes, NO_MORE_FILES at +16; 55 -> 1056 bytes,
+NO_MORE_FILES at +0; DDIQUERYADAPTERINFO -> the output alone (DRIVERCAPS
+built, the WDDM version at 336 from the host's DRIVERVERSION), a refusal
+8 bytes (short, the guest fails it cleanly). ANSWER_<cmd> overrides put
+the status at the command's own offset.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

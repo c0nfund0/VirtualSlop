@@ -1127,15 +1127,15 @@ static void test_vgpu(void)
             memset(dq, 0, sizeof dq);
             p32(dq, 1); p32(dq + 8, 592);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
-            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 592 && le32(r) == 0 && le32(r + 4) == 0xFFFFFFFFu && le32(r + 8) == 0xFFFFu &&
-                  le32(r + 4 + 64) == 0x1D && le32(r + 4 + 68) == 0x460 && le32(r + 4 + 76) == 64 && le32(r + 4 + 92) == 100 &&
-                  le32(r + 4 + 96) == 100 && r[4 + 102] == 1 && r[4 + 160] == 0 && r[591] == 0,
-                  "DDIQUERYADAPTERINFO type 1: 592 bytes in all (the size asked: VMBus pads to 8); DXGK_DRIVERCAPS built by default (GPU VA, GpuMmu, PV; nodes from the host's NODEMETADATA)");
-            CHECK(gpupv_ctl_set("DDIQAI_1", "1", m, sizeof m) && vg_call(b, n, 0x5F, r, sizeof r, &rl) && le32(r) == 0 && le32(r + 4 + 68) == 0,
+            CHECK(vg_call(b, n, 0x60, r, sizeof r, &rl) && rl == 592 && le32(r) == 0xFFFFFFFFu && le32(r + 4) == 0xFFFFu &&
+                  le32(r + 64) == 0x1D && le32(r + 68) == 0x460 && le32(r + 76) == 64 && le32(r + 92) == 100 &&
+                  le32(r + 96) == 100 && r[102] == 1 && r[160] == 0 && le32(r + 336) == 0x3000 && r[591] == 0,
+                  "DDIQUERYADAPTERINFO type 1: the output alone, 592 bytes (as the guest's sender takes it); DXGK_DRIVERCAPS built");
+            CHECK(gpupv_ctl_set("DDIQAI_1", "1", m, sizeof m) && vg_call(b, n, 0x5F, r, sizeof r, &rl) && rl == 592 && le32(r) == 0 && le32(r + 68) == 0,
                   "DDIQAI_1=1: zeros");
             gpupv_ctl_set("DDIQAI_1", "", m, sizeof m);
-            CHECK(gpupv_ctl_set("DDIQAI_STATUS", "0", m, sizeof m) && vg_call(b, n, 0x5E, r, sizeof r, &rl) && rl == 592 &&
-                  le32(r) == 0xFFFFFFFFu && le32(r + 64) == 0x1D, "DDIQAI_STATUS=0: the output from offset 0, no status");
+            CHECK(gpupv_ctl_set("DDIQAI_STATUS", "1", m, sizeof m) && vg_call(b, n, 0x5E, r, sizeof r, &rl) && rl == 592 &&
+                  le32(r) == 0 && le32(r + 4) == 0xFFFFFFFFu && le32(r + 4 + 64) == 0x1D, "DDIQAI_STATUS=1: the status first");
             CHECK(gpupv_ctl_set("DDIQAI_LEN", "600", m, sizeof m) && vg_call(b, n, 0x5D, r, sizeof r, &rl) && rl == 600 && r[599] == 0,
                   "DDIQAI_LEN=600: that many bytes");
             CHECK(gpupv_ctl_set("REPLY_LEN_3", "16", m, sizeof m) && vg_call(b, n, 0x5C, r, sizeof r, &rl) && rl == 16,
@@ -1143,24 +1143,37 @@ static void test_vgpu(void)
             gpupv_ctl_set("DDIQAI_STATUS", "", m, sizeof m); gpupv_ctl_set("DDIQAI_LEN", "", m, sizeof m); gpupv_ctl_set("REPLY_LEN_3", "", m, sizeof m);
             CHECK(gpupv_ctl_set("DDIPATCH_0", "1:10:A1B2", m, sizeof m) && gpupv_ctl_set("DDIPATCH_1", "1:24A:FFFF", m, sizeof m) &&
                   gpupv_ctl_set("DDIPATCH_2", "2:0:11", m, sizeof m), "gpup set DDIPATCH_n");
-            CHECK(vg_call(b, n, 0x61, r, sizeof r, &rl) && le32(r) == 0 && r[4 + 0x10] == 0xA1 && r[4 + 0x11] == 0xB2 && r[4 + 0x12] == 0 &&
-                  r[4 + 0x24A] == 0xFF && r[4 + 0x24B] == 0xFF && rl == 592,
+            CHECK(vg_call(b, n, 0x61, r, sizeof r, &rl) && r[0x10] == 0xA1 && r[0x11] == 0xB2 && r[0x12] == 0 &&
+                  r[0x24A] == 0xFF && r[0x24B] == 0xFF && rl == 592,
                   "DDIPATCH: the bytes at their offsets, the reply still 592 bytes");
             p32(dq, 2);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
-            CHECK(vg_call(b, n, 0x62, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "DDIQUERYADAPTERINFO type 2: refused by default");
+            CHECK(vg_call(b, n, 0x62, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "DDIQUERYADAPTERINFO type 2: refused by default (8 bytes: short, the guest fails it)");
             p32(dq, 0); dq[16] = 0x5A;
             n = dxg_vgpu(b, 3, dq, sizeof dq);
             fq_type = 99;
             CHECK(vg_call(b, n, 0x63, r, sizeof r, &rl) && le32(r) == 0xC00000BBu && fq_type == 99, "type 0 (UMDRIVERPRIVATE): refused, the host not asked, by default");
             gpupv_ctl_set("DDIQAI_0", "2", m, sizeof m);
-            CHECK(vg_call(b, n, 0x64, r, sizeof r, &rl) && le32(r) == 0 && fq_type == 0 && fq_size == 592 && fq_in0 == 0x5A,
+            CHECK(vg_call(b, n, 0x64, r, sizeof r, &rl) && rl == 592 && le32(r) == 0x5A && fq_type == 0 && fq_size == 592 && fq_in0 == 0x5A,
                   "DDIQAI_0=2: the guest's bytes to the host's UMDRIVERPRIVATE");
             p32(dq + 8, 593);
             n = dxg_vgpu(b, 3, dq, sizeof dq);
             CHECK(vg_call(b, n, 0x65, r, sizeof r, &rl) && le32(r) == 0xC00000BBu, "an output size past the packet: refused");
             for (int i = 0; i < 3; i++) { char k[16]; snprintf(k, sizeof k, "DDIPATCH_%d", i); gpupv_ctl_set(k, "", m, sizeof m); }
             gpupv_ctl_set("DDIQAI_0", "", m, sizeof m);
+        }
+        {   /* the driver store and registry commands: empty answers in the guest's layouts */
+            uint8_t one[8] = { 1 };
+            n = dxg_vgpu(b, 53, one, 8);
+            CHECK(vg_call(b, n, 0x66, r, sizeof r, &rl) && rl == 584 && le32(r) == 0 && le32(r + 16) == 0x80000006u,
+                  "GETDRIVERSTOREFILE: 584 bytes, STATUS_NO_MORE_FILES at +16");
+            n = dxg_vgpu(b, 55, NULL, 0);
+            CHECK(vg_call(b, n, 0x67, r, sizeof r, &rl) && rl == 1056 && le32(r) == 0x80000006u, "GETNEXTHARDLINK: 1056 bytes, STATUS_NO_MORE_FILES at +0");
+            static uint8_t key[520];
+            memset(key, 0, sizeof key); key[0] = 'C';
+            n = dxg_vgpu(b, 63, key, sizeof key);
+            CHECK(vg_call(b, n, 0x68, r, sizeof r, &rl) && rl == 8 && le32(r) == 0 && le32(r + 4) == 0,
+                  "GETREGISTRYKEYS: count 0, STATUS_SUCCESS (never a status where the count goes)");
         }
         gpupv_set_host(NULL);
         uint8_t fe[4] = { 7, 0, 0, 0 };

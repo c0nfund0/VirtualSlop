@@ -47,7 +47,7 @@ static const char *const VGPU_NAMES[] = {     /* 0.. */
     "QUERYSTATISTICS", "CHANGEVIDEOMEMORYRESERVATION", "CREATEHWQUEUE", "DESTROYHWQUEUE",
     "SUBMITCOMMANDTOHWQUEUE", "GETDRIVERSTOREFILE", "READDRIVERSTOREFILE", "GETNEXTHARDLINK",
     "UPDATEALLOCATIONPROPERTY", "OFFERALLOCATIONS", "RECLAIMALLOCATIONS", "SETALLOCATIONPRIORITY",
-    "GETALLOCATIONPRIORITY", "GETCONTEXTSCHEDULINGPRIORITY", "QUERYCLOCKCALIBRATION", NULL,
+    "GETALLOCATIONPRIORITY", "GETCONTEXTSCHEDULINGPRIORITY", "QUERYCLOCKCALIBRATION", "GETREGISTRYKEYS",
     "QUERYRESOURCEINFO", "LOGEVENT", "SETEXISTINGSYSMEMPAGES", "INVALIDATECACHE", "ISFEATUREENABLED"
 };
 #define NGLOBAL ((uint32_t)(sizeof GLOBAL_NAMES / sizeof GLOBAL_NAMES[0]))
@@ -58,7 +58,7 @@ static const uint32_t HANDLE_FIRST[] = { 0 /* CREATEDEVICE */, 6 /* CREATECONTEX
                                          9 /* CREATEPAGINGQUEUE */, 13 /* ESCAPE */ };
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
-enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
+enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
        V_GETINTERNALADAPTERINFO = 36, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
@@ -108,6 +108,7 @@ static uint32_t gpv_processes;
 #define KMTQAI_ADAPTERTYPE 15u   /* KMTQUERYADAPTERINFOTYPE (Linux's d3dkmthk.h) */
 #define ST_INVALID_PARAMETER 0xC000000Du
 #define ST_NAME_NOT_FOUND    0xC0000034u
+#define ST_NO_MORE_FILES     0x80000006u
 #define CMD_ISFEATUREENABLED_GLOBAL 1022u
 /* QUERYADAPTERINFO types answered, with the exact private data size each
  * must have: the ones a real host answered in the WSL2 dump (the guest's
@@ -295,6 +296,22 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         what = wb;
         break;
     }
+    /* The Windows guest's replies (its dxgkrnl, the public symbols of build
+     * 26100's: what the sender of each checks): an empty answer each. */
+    case V_GETDRIVERSTOREFILE:   /* 584 bytes at least, the NTSTATUS at +16 */
+        n = 584; memset(r, 0, n); put32(r + 16, ST_NO_MORE_FILES);
+        what = "STATUS_NO_MORE_FILES (584 bytes, status at +16): no driver store files";
+        break;
+    case V_GETNEXTHARDLINK:      /* 1052 bytes at least (buffer 1056), the NTSTATUS at +0 */
+        n = 1056; memset(r, 0, n); put32(r, ST_NO_MORE_FILES);
+        what = "STATUS_NO_MORE_FILES (1056 bytes): no hard links";
+        break;
+    case V_GETREGISTRYKEYS:      /* count at +0, NTSTATUS at +4, then count entries of 3096 bytes (42 at most):
+                                  * the guest checks only that something came, then trusts the count - test58's
+                                  * 0x50: our refusal's status read as the count, its stale buffer parsed */
+        n = 8; memset(r, 0, n);
+        what = "no registry values (count 0, STATUS_SUCCESS)";
+        break;
     case V_DDIQUERYADAPTERINFO: {   /* the host KMD's DxgkDdiQueryAdapterInfo: status, then the output (test54) */
         /* the request as test54's guest sent it (inferred, no public layout):
          * +0 DXGKQAITYPE (1), +4 0, +8 the output size (0x250), +12 0, then
@@ -307,13 +324,16 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         }
         /* the completion's size: VMBus carries lengths in 8-byte units, so
          * test57's 4 + 592 arrived as 600 and the guest's sync request
-         * failed "buffer too small" (0xC0000023, its ETW). Default: the
-         * output size asked in all, the status first (DDIQAI_LEN: another
-         * total; DDIQAI_STATUS=0: the output alone, no status) */
+         * failed "buffer too small" (0xC0000023, its ETW). The guest's
+         * sender (build 26100) takes the output alone, no status: its
+         * buffer is min(asked, 592) rounded to 8, at least the size asked
+         * must come or it fails (0xC0000001). Default: the output, the
+         * size asked; a refusal: 8 bytes (short: the guest fails it).
+         * DDIQAI_LEN: another total; DDIQAI_STATUS=1: the status first */
         uint32_t total = osz, v;
         if (env_u32("VSLOP_GPUP_DDIQAI_LEN", 0, &v) && v >= 4 && v <= GPV_DDIQAI_MAX) total = v;
         const char *sv = gpv_getenv("VSLOP_GPUP_DDIQAI_STATUS");
-        int with_status = !(sv && !strcmp(sv, "0"));
+        int with_status = sv && !strcmp(sv, "1");
         uint8_t *d = r + 4;
         memcpy(d, c + CMD_HDR + 16, osz);   /* the guest's bytes, a copy */
         char why[96];
@@ -323,10 +343,11 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         uint32_t have = with_status ? 4 + osz : osz;
         if (total > have) memset(r + have, 0, total - have);
         n = total;
+        if (qs != ST_SUCCESS && !with_status) { memset(r, 0, 8); put32(r, qs); n = 8; }
         char hx8[3 * 16 + 4];
         hex(d, osz < 16 ? osz : 16, hx8, sizeof hx8);
         snprintf(wb, sizeof wb, "DXGKQAITYPE %u, %u bytes: NTSTATUS 0x%08X%s (%s), data %s", (unsigned)dt, (unsigned)osz, (unsigned)qs,
-                 with_status ? "" : " not sent (DDIQAI_STATUS=0)", why, hx8);
+                 with_status ? "" : qs == ST_SUCCESS ? " (not sent: the output alone)" : " (an 8-byte reply: the guest fails it)", why, hx8);
         what = wb;
         break;
     }
@@ -405,7 +426,11 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         if (known && !(isv && cmd == V_GETINTERNALADAPTERINFO) &&
             (answer_override("ANSWER", cmd, &os) || (qt != 0xFFFFFFFFu && answer_override("QAI", qt, &os)))) {
             if (isv && cmd == V_OPENADAPTER) put32(r + 4, os);   /* after the adapter handle */
-            else { memset(r, 0, n); put32(r, os); }
+            else if (isv && cmd == V_DDIQUERYADAPTERINFO) { memset(r, 0, 8); put32(r, os); n = 8; }   /* short: the guest fails it */
+            else {   /* the status where the command's return has it: GETDRIVERSTOREFILE +16, GETREGISTRYKEYS +4 (+0: the count) */
+                memset(r, 0, n);
+                put32(r + (isv && cmd == V_GETDRIVERSTOREFILE ? 16 : isv && cmd == V_GETREGISTRYKEYS ? 4 : 0), os);
+            }
             snprintf(wb, sizeof wb, "NTSTATUS 0x%08X set over the control port (%u bytes)", (unsigned)os, (unsigned)n);
             what = wb;
         }
@@ -925,6 +950,7 @@ int gpupv_ctl_replug(char *msg, size_t n)
 #define DC_PREEMPT        92u    /* D3DKMDT_PREEMPTION_CAPS: graphics, compute granularity */
 #define DC_PER_ENGINE_TDR 102u   /* BOOLEAN SupportPerEngineTDR */
 #define DC_LEN            160u
+#define DC_WDDM_VERSION2  336u   /* a WDDM version the guest caps at 0x3200 (its sender masks 48, 52, 60, 64, 68, 576) */
 #define KMTQAI_NODEMETADATA 25u  /* D3DKMT_NODEMETADATA: node ordinal (and adapter index), 80 bytes */
 static unsigned host_nodes(void)
 {
@@ -951,6 +977,13 @@ static unsigned drivercaps(uint8_t *d, uint32_t size)
     put32(d + DC_NODES, nodes);
     put32(d + DC_PREEMPT, 100u); put32(d + DC_PREEMPT + 4, 100u);   /* DMA buffer boundary, both */
     d[DC_PER_ENGINE_TDR] = 1;
+    if (size >= DC_WDDM_VERSION2 + 4) {   /* the host driver's WDDM version (D3DKMT DRIVERVERSION 3200 -> 0x3200) */
+        uint32_t wv = 3000;
+        uint8_t q[4] = { 0 };
+        if (gpv_host.qai && gpv_host.qai(13, q, 4) >= 0) memcpy(&wv, q, 4);
+        if (wv < 2000 || wv > 3200) wv = 3000;
+        put32(d + DC_WDDM_VERSION2, (wv / 1000) << 12 | (wv / 100 % 10) << 8 | (wv / 10 % 10) << 4 | wv % 10);
+    }
     return nodes;
 }
 static uint32_t ddi_qai(uint32_t type, uint8_t *d, uint32_t size, char *why, size_t whyn)
