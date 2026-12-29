@@ -11,9 +11,14 @@ $VSLOP_MGR_TOKEN instead (keeps the token off the command line).
 
 Commands:
   upload FILE                       store a vslop build; prints its SHA256
-  deploy FILE NAME [-- ARG...]      upload FILE and start it as NAME; adds
+  deploy FILE NAME [VAR=VALUE...] [-- ARG...]
+                                    upload FILE and start it as NAME; adds
                                     -control auto if ARGs have no -control
-  start NAME BUILD [-- ARG...]      BUILD: SHA256, an 8+ digit prefix, or latest
+  start NAME BUILD [VAR=VALUE...] [-- ARG...]
+                                    BUILD: SHA256, an 8+ digit prefix, or latest
+                                    VAR=VALUE: the instance's environment,
+                                    VSLOP_DEBUG=WORDS and VSLOP_GPUP_* only
+                                    (the manager's help lists the rules)
   stop NAME | kill NAME | log NAME [BYTES] | list | builds | files
   rmbuild SHA | rminst NAME | help
   token NAME                        NAME's control and serial tokens ("list"
@@ -90,7 +95,9 @@ def main(argv):
             name, first = rest[0], rest[1]
             if cmd == "deploy":                 # deploy FILE NAME, start NAME BUILD
                 name, first = first, name
-            args = rest[2:]
+            args, env = rest[2:], []
+            while args and args[0] != "--" and not args[0].startswith("-"):
+                env.append(args.pop(0))
             if args and args[0] == "--":
                 args = args[1:]
             if cmd == "deploy":
@@ -98,7 +105,7 @@ def main(argv):
                 print("build %s %s" % (first, how))
                 if "-control" not in args:
                     args = args + ["-control", "auto"]
-            line = "start %s %s %s" % (name, first, " ".join(quote(a) for a in args))
+            line = "start %s %s %s" % (name, first, " ".join(quote(a) for a in env + args))
             kind, text, _ = c.cmd(line.rstrip())
             print(("%s %s" % (kind, text)).rstrip(), file=sys.stdout if kind == "OK" else sys.stderr)
             return 0 if kind == "OK" else 1

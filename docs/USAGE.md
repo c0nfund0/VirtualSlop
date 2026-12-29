@@ -2616,6 +2616,62 @@ cleanly (vslop exits 0) in about 50 s. The line takes one client at a
 time and hands a new one the newest 64 KB first; use one call for a whole
 sequence, or `--fresh` to ignore output from before connecting.
 
+#### Environment variables for a test instance (GPU-PV debug runs)
+
+`start NAME BUILD [VAR=VALUE...] [-- ARG...]` (and `deploy FILE NAME
+[VAR=VALUE...] [-- ARG...]`): the words between BUILD and `--` (or the
+first option) are set in the instance's environment. Only these are
+taken, anything else is refused with an `ERR` naming it:
+
+- `VSLOP_DEBUG=WORD[,WORD]...`: 1 to 16 words of `a-z 0-9 _` (1-24
+  characters each), 200 characters at most. Refused wherever they appear
+  (vslop matches trace names anywhere in the string, also inside another
+  word): `sandbox` (a `SANDBOX_DEBUG` build's seccomp log mode lets
+  blocked calls through), `escapetest` and `escapebind` (the sandbox
+  self-test opens host files, starts a program, binds a port). The other
+  traces only log, slow vslop down or switch an emulation path (`gpup`
+  turns on the GPU-PV experiment); none gives the guest more of the host.
+- `VSLOP_GPUP_*`: the GPU-PV settings vslop reads (`ADAPTER`, `COPY`,
+  `DDI`, `FLAGS`, `GIAI_PAD`, `GLOBAL_FLAGS`, `GLOBAL_INSTANCE`,
+  `HOSTCAPS`, `IFVER`, `INSTANCE`, `IOSPACE_MB`, `KMTTYPE`, `NAME`,
+  `STOREPATH`, `TYPES`, `VGPU_LUID`; the list is `GPUP_ENV_NAMES` in
+  `tools/vslop_mgr.py`), each value 1 to 64 of `A-Z a-z 0-9 : . _ { } -`
+  (hex, a LUID as `HI:LO`, a GUID, a number), no `..`.
+
+At most 20, each once. The instance gets the manager's own environment
+with these over it (`VSLOP_MGR*`, and any variable holding the manager's
+token, are left out). Each start's variables go to `audit.log`, one line
+each.
+
+The owner's Windows 11 GPU-PV test VM (vslop-manager's
+`G:\VSlopVM\Windows11\vm.cfg`) with the manager started as
+
+    python tools\vslop_mgr.py --dir D:\vslop-mgr --images <share>\vslop-test `
+        --disks G:\VSlopVM\Windows11 --disks <share>\vslop-test\win11-out `
+        --protect G:\VSlopVM\Ubuntu
+
+(`<share>\vslop-test` holds `OVMF.fd` and `vslop-tools.iso`), started from
+the stable guest; every vm.cfg line has its option (`bios =
+bundled:OVMF.fd` becomes `images:OVMF.fd`, `audio` a bare `-audio`):
+
+    python3 tools/vslop_mgrctl.py env env start w11 latest VSLOP_DEBUG=gpup -- \
+        -m 4096 -smp 2 -bios images:OVMF.fd -bios-vars disks:OVMF_VARS.fd \
+        -hda disks:disk.vdi -hd-bus ahci -boot dc \
+        -tpm disks:tpm.state -tpm-protect user \
+        -net user,model=e1000e -usb -kbd fi -rtc local -host-key win -audio \
+        -uuid UUID-FROM-VM.CFG -hyperv on -guest-tools images:vslop-tools.iso \
+        -share 'share=<share>\vslop-test\win11-out\share' \
+        -display window -control auto -serial tcp:auto
+
+Notes: the share must be a folder *below* a `--disks` folder (a whole
+`--disks` folder is refused), hence `win11-out\share`; `-tpm-protect user`
+needs the manager to run as the Windows user that made `tpm.state`
+(DPAPI); the VM must be powered off in vslop-manager (the manager only
+knows its own instances' files); `-net user` becomes `user,nohost`.
+There is no `-config` here: a vm.cfg is written out as options as above
+(most keys are an option's name without the `-`, docs/VM_FORMAT.md).
+`-monitors N` (1-4) is passed for builds that have it.
+
 What the manager enforces, and why: a guest that can reach the manager can
 run vslop builds on the host - that is its purpose - so only the stable
 development instance may reach the host at all. Every test instance runs

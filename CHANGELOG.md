@@ -16,6 +16,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `tools/vslop_mgr.py`: `start NAME BUILD [VAR=VALUE...] [-- ARG...]` sets
+  environment variables for the instance, so GPU-PV debug runs start
+  without the owner: only `VSLOP_DEBUG` (checked words; `sandbox`,
+  `escapetest` and `escapebind` refused) and the `VSLOP_GPUP_*` names vslop
+  reads (checked values); every start's variables in `audit.log`.
+  `vslop_mgrctl.py start/deploy` pass them. The manager also takes
+  `-audio` without a value, `-host-key` and `-monitors`, so a
+  vslop-manager Windows 11 VM's settings can be given as options
+  (docs/USAGE.md has the command line).
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF
   Tool export them: `vslop import FILE.ova|FILE.ovf [--name NAME]
   [--dry-run]`, and in vslop-manager Import > Appliance (OVA/OVF)...,

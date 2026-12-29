@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A stand-in for vslop for tests/test_mgr.py: prints its arguments, and
-with -control serves the control port's login and "poweroff". -m 1: exit 3
+"""A stand-in for vslop for tests/test_mgr.py: prints its arguments and its
+VSLOP_* environment variables (and any holding "token"), and with -control
+serves the control port's login and "poweroff". -m 1: exit 3
 at once; -m 2: refuse poweroff (the manager must terminate it); -create P MB:
 make the file and exit. -serial tcp:A:P[,token=T]: says "fake serial
 hello" to each client (after its token line, if T).
@@ -10,6 +11,7 @@ manager looks for that before giving -serial a token), and like vslop
 since the default TPM, "-tpm none: no TPM" (the manager then checks the
 default DISK.tpm file as it would a -tpm FILE)."""
 import json
+import os
 import socket
 import sys
 import threading
@@ -17,6 +19,8 @@ import time
 
 a = sys.argv[1:]
 print("fake vslop args: " + json.dumps(a), flush=True)
+print("fake vslop env: " + json.dumps({k: v for k, v in sorted(os.environ.items())
+                                       if k.startswith("VSLOP_") or "token" in v}), flush=True)
 opt = {a[i]: a[i + 1] for i in range(len(a) - 1) if a[i].startswith("-")}
 if "-create" in opt:
     with open(a[a.index("-create") + 1], "wb") as f:

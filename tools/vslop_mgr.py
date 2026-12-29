@@ -63,13 +63,17 @@ Commands:
                              SHA256" at once (nothing to send)
   builds                     the stored builds (DATA)
   rmbuild SHA                remove a build no running instance uses
-  start NAME BUILD ARG...    start a build (full SHA256, a unique prefix of
+  start NAME BUILD [VAR=VALUE...] [--] ARG...
+                             start a build (full SHA256, a unique prefix of
                              8+ digits, or "latest") with vslop's arguments,
                              quoted as a shell would ('...' or "...", no
                              backslash escapes); -> "OK started NAME pid N
                              [control 127.0.0.1:P token T] [serial
                              127.0.0.1:P]" (the serial line's token: see
-                             "token")
+                             "token"). The words between BUILD and the
+                             first option (or "--") are environment
+                             variables for this instance; only those under
+                             "Environment" below
   stop NAME                  power off through its control port, else
                              terminate; then kill if it does not end
   kill NAME                  end it at once
@@ -82,6 +86,40 @@ Commands:
   files                      images in the allowed folders (DATA)
   rminst NAME                delete a stopped instance's folder
   quit                       close the connection
+
+Environment (start NAME BUILD VAR=VALUE ...; at most 20, each name once):
+  VSLOP_DEBUG=WORD[,WORD]... vslop's debug traces: 1 to 16 words of
+                             [a-z0-9_]{1,24}, 200 characters at most. vslop
+                             matches a trace name anywhere in the string
+                             (strstr), so these are refused wherever they
+                             appear, also inside another word: sandbox (a
+                             SANDBOX_DEBUG build's seccomp log mode: blocked
+                             calls allowed), escapetest and escapebind (the
+                             sandbox self-test: open host files, start a
+                             program, take a port). The other traces only
+                             log, slow vslop down or switch an emulation
+                             path (nofast, dboff, noromd, gpup...); none
+                             gives the guest more of this host
+  VSLOP_GPUP_*=VALUE         GPU-PV experiment settings, the names
+                             dev_gpupv.c / vslop.c read (GPUP_ENV_NAMES
+                             below); VALUE 1 to 64 of A-Z a-z 0-9 : . _ { }
+                             - (hex, LUID HI:LO, GUID, decimal), not ".."
+  Nothing else (no PATH, no other VSLOP_*). The instance gets the
+  manager's own environment with these set over it; variables whose value
+  is the manager's token, and VSLOP_MGR*, are removed. Each start's
+  variables go into the audit log.
+
+A Windows 11 GPU-PV test instance, for example (all of it allowed):
+  start w11 latest VSLOP_DEBUG=gpup,hyperv VSLOP_GPUP_ADAPTER=0:1a2b3c \
+    -bios images:OVMF.fd -bios-vars disks:w11.vars -hda disks:w11.vdi \
+    -hd-bus nvme -tpm disks:w11.tpm -tpm-protect user -m 8192 -smp 4 \
+    -usb -rtc local -vga virtio -net user,model=e1000e -hyperv on \
+    -control auto -serial tcp:auto -share drv=images:gpup-drv,ro \
+    -display window
+  (-monitors N too, for builds that have it). There is no -config/vm.cfg
+  here (nor -drive/-nic): write a VM's settings as these options. Most of
+  vm.cfg's keys are an option's name without the '-' (docs/VM_FORMAT.md);
+  its first "disk = X,bus=B" line is -hda X -hd-bus B, its first CD -cdrom.
 
 Rules start enforces (each instance is a vslop the guest may not escape):
   - only options vslop knows; every file argument resolves (symlinks and
@@ -142,7 +180,7 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 #   None  a flag;  "opt-onoff" a flag that may be followed by on or off
 #   (-nested: off by default, -agent: on by default);  "opt-hyperv" a flag
 #   that may be followed by on, off or a feature list (vslop checks the
-#   names);  "ro"/"rw" a file
+#   names);  "opt-audio" a flag that may be followed by its sink;  "ro"/"rw" a file
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
@@ -157,8 +195,8 @@ OPTIONS = {
     "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-rng": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
-    "-virtio-input": None, "-profile": "profile", "-audio": "audio",
-    "-mem-pages": "mempages", "-hyperv": "opt-hyperv",
+    "-virtio-input": None, "-profile": "profile", "-audio": "opt-audio", "-host-key": "hostkey",
+    "-mem-pages": "mempages", "-hyperv": "opt-hyperv", "-monitors": "monitors",
     "-usbdev": "usbdev",           # a host USB device from the USB/IP server on this host only
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
@@ -168,6 +206,63 @@ OPTIONS = {
 
 class Refused(Exception):
     pass
+
+
+# Environment variables a client may give an instance (start NAME BUILD
+# VAR=VALUE ...; the docstring's "Environment"). Nothing else is passed.
+#
+# GPU-PV settings: the names src/dev/dev_gpupv.c (gpupv_env() and the
+# global channel's set-up) and src/vslop.c (whp_gpup_host()) read with
+# getenv(), on feature/gpup-vmbus as of 2026-12-29. Update this list when
+# those files read a new VSLOP_GPUP_* name (grep -o 'VSLOP_GPUP_[A-Z0-9_]*').
+GPUP_ENV_NAMES = frozenset((
+    "VSLOP_GPUP_ADAPTER", "VSLOP_GPUP_COPY", "VSLOP_GPUP_DDI", "VSLOP_GPUP_FLAGS",
+    "VSLOP_GPUP_GIAI_PAD", "VSLOP_GPUP_GLOBAL_FLAGS", "VSLOP_GPUP_GLOBAL_INSTANCE",
+    "VSLOP_GPUP_HOSTCAPS", "VSLOP_GPUP_IFVER", "VSLOP_GPUP_INSTANCE", "VSLOP_GPUP_IOSPACE_MB",
+    "VSLOP_GPUP_KMTTYPE", "VSLOP_GPUP_NAME", "VSLOP_GPUP_STOREPATH", "VSLOP_GPUP_TYPES",
+    "VSLOP_GPUP_VGPU_LUID",
+))
+GPUP_NAME_RE = re.compile(r"VSLOP_GPUP_[A-Z0-9_]{1,24}")   # fullmatch() (no "$": it lets a final \n through)
+GPUP_VALUE_RE = re.compile(r"[A-Za-z0-9:._{}-]{1,64}")
+# VSLOP_DEBUG trace names that weaken or probe the process sandbox
+# (src/host/sandbox_posix.c, sandbox_win.c, src/core/sandbox.c): "sandbox"
+# puts a SANDBOX_DEBUG build's seccomp filter in log mode (blocked calls
+# allowed); "escapetest"/"escapebind" make vslop open host files, start a
+# program and bind a port to show the sandbox stops them. vslop's
+# debug_on() matches with strstr(), so each is refused anywhere in the value.
+DEBUG_DENIED = ("sandbox", "escapetest", "escapebind")
+DEBUG_WORD_RE = re.compile(r"[a-z0-9_]{1,24}")
+ENV_MAX = 20
+
+
+def check_env(words):
+    """VAR=VALUE words from start -> {VAR: VALUE}; Refused for anything
+    not on the allowlist above."""
+    env = {}
+    if len(words) > ENV_MAX:
+        raise Refused("at most %d environment variables" % ENV_MAX)
+    for w in words:
+        name, eq, val = w.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name):
+            raise Refused("expected VAR=VALUE or an option before the first option, got %r" % w[:60])
+        if name in env:
+            raise Refused("%s given twice" % name)
+        if name == "VSLOP_DEBUG":
+            ws = val.split(",")
+            if not val or len(val) > 200 or len(ws) > 16 or not all(DEBUG_WORD_RE.fullmatch(x) for x in ws):
+                raise Refused("VSLOP_DEBUG: 1 to 16 comma-separated words of a-z 0-9 _ (1-24 each), 200 characters at most")
+            bad = [d for d in DEBUG_DENIED if d in val]
+            if bad:
+                raise Refused("VSLOP_DEBUG: %s not allowed here (it weakens or probes the sandbox)" % ",".join(bad))
+        elif GPUP_NAME_RE.fullmatch(name):
+            if name not in GPUP_ENV_NAMES:
+                raise Refused("%s: not a GPU-PV setting vslop reads" % name)
+            if not GPUP_VALUE_RE.fullmatch(val) or ".." in val:
+                raise Refused("%s: VALUE is 1 to 64 of A-Z a-z 0-9 : . _ { } - (no \"..\")" % name)
+        else:
+            raise Refused("environment variable %s not allowed (only VSLOP_DEBUG and VSLOP_GPUP_*)" % name[:64])
+        env[name] = val
+    return env
 
 
 def norm(p):
@@ -224,6 +319,7 @@ class Instance:
         self.ro, self.rw = set(), set()     # file_key()s
         self.rop, self.rwp = set(), set()   # the same files' norm()ed paths
         self.dirs = []                      # -share folders: (norm()ed path, read-only)
+        self.env = {}                       # the client's environment variables (check_env())
         self.log = None
         self.how = ""
 
@@ -476,11 +572,17 @@ class Manager:
         elif kind == "mempages":
             if v not in ("small", "large", "auto"):
                 raise Refused("-mem-pages: small, large or auto")
+        elif kind == "hostkey":    # src/ui_vmwin.h ui_hostkey_defs
+            if v not in ("rctrl", "win", "ralt+rshift", "ralt", "menu", "scrolllock", "rshift", "lctrl", "lalt"):
+                raise Refused("-host-key: rctrl, win, ralt+rshift, ralt, menu, scrolllock, rshift, lctrl or lalt")
+        elif kind == "monitors":
+            if v not in ("1", "2", "3", "4"):
+                raise Refused("-monitors: 1 to 4")
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
-        elif kind == "audio":      # here always with a value: host, none or wav:FILE (a file vslop writes)
-            if v in ("host", "none", "off"):
+        elif kind == "audio":      # -audio's optional value: on, host, none, off or wav:FILE (a file vslop writes)
+            if v in ("on", "host", "none", "off"):
                 return v
             if not v.startswith("wav:") or len(v) < 5:
                 raise Refused("-audio: host, none or wav:FILE")
@@ -635,6 +737,11 @@ class Manager:
                 if i < len(args) and re.match(r"^[a-z,][a-z,-]{0,199}$", args[i]):
                     out.append(args[i]); i += 1
                 continue
+            if kind == "opt-audio":    # as vslop's hda_option(): the next word unless it is an option
+                out.append(opt); i += 1
+                if i < len(args) and not args[i].startswith("-"):
+                    out.append(self.check_value("audio", opt, args[i], inst)); i += 1
+                continue
             need = 2 if kind == "create" else 1
             if i + need >= len(args):
                 raise Refused("%s needs %d value%s" % (opt, need, "s" if need > 1 else ""))
@@ -690,7 +797,7 @@ class Manager:
     # ------------------------------------------------------------ commands
     def cmd_start(self, words):
         if len(words) < 2:
-            raise Refused("start NAME BUILD ARG...")
+            raise Refused("start NAME BUILD [VAR=VALUE...] [--] ARG...")
         name, build = words[0], words[1]
         if not NAME_RE.match(name):
             raise Refused("NAME: 1 to 32 of a-z 0-9 -")
@@ -705,7 +812,14 @@ class Manager:
         if os.path.islink(folder) or not inside(norm(folder), norm(self.inst_dir)):
             raise Refused("instance folder is not a plain folder")
         inst = Instance(name, sha, os.path.realpath(folder))
-        args = self.check_args(words[2:], inst)
+        rest = words[2:]
+        n = 0     # VAR=VALUE words: up to the first option or "--"
+        while n < len(rest) and rest[n] != "--" and not rest[n].startswith("-"):
+            n += 1
+        inst.env = check_env(rest[:n])
+        if n < len(rest) and rest[n] == "--":
+            n += 1
+        args = self.check_args(rest[n:], inst)
         if len(args) > 64:
             raise Refused("too many arguments")
         for o in self.inst.values():
@@ -722,7 +836,7 @@ class Manager:
         else:
             kw["start_new_session"] = True
         try:
-            inst.proc = subprocess.Popen([self.build_path(sha)] + args, cwd=folder, stdin=subprocess.DEVNULL,
+            inst.proc = subprocess.Popen([self.build_path(sha)] + args, cwd=folder, stdin=subprocess.DEVNULL, env=self.child_env(inst.env),
                                          stdout=inst.log, stderr=subprocess.STDOUT, close_fds=True, shell=False, **kw)
         except OSError as e:
             raise Refused("cannot start: %s" % e)
@@ -737,6 +851,14 @@ class Manager:
         if inst.serial_port:
             r += " serial 127.0.0.1:%d" % inst.serial_port
         return r
+
+    def child_env(self, extra):
+        """The manager's environment, without its test knobs (VSLOP_MGR*) or
+        anything holding its token, with the client's checked variables over it."""
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith("VSLOP_MGR") and self.token not in v}
+        env.update(extra)
+        return env
 
     def _get(self, words, usage):
         if len(words) != 1 or not NAME_RE.match(words[0]):
@@ -981,7 +1103,12 @@ class Conn:
                 raise Refused("quoting: %s" % e)
             with m.lock:
                 r = m.cmd_start(args)
+                env = m.inst[args[0]].env
             self.send("OK " + r)
+            # values are not secret, but checked: no spaces, no "token=";
+            # a line each (the audit log cuts a line at 300 characters)
+            for kv in sorted(env.items()) or [("(none)", "")]:
+                m.audit(self.peer, "(start %s env)" % args[0], "%s=%s" % kv if kv[1] else kv[0])
             return "OK", r
         if cmd == "token":
             with m.lock:

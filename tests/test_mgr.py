@@ -6,6 +6,7 @@ exits at once here without /dev/kvm: an instance that ends by itself).
 Run by tests/test_mgr.sh under python3 -X dev. Every case talks to a real
 manager process over TCP with tools/vslop_mgrctl.py's code."""
 import hashlib
+import json
 import os
 import random
 import shutil
@@ -117,13 +118,25 @@ def main():
     check(got == vslop_mgr.norm(target) and seen[0] == 1,
           "AUD-19: resolve() returned the checked path, no second realpath (%d resolutions of it)" % seen[0])
 
+    # check_env() directly: what cannot arrive over a line (a line break,
+    # which "$" in a regular expression would let through at the end)
+    for w in ("VSLOP_DEBUG=stat\n", "VSLOP_GPUP_COPY=1\n", "VSLOP_GPUP_COPY\n=1", "VSLOP_DEBUG=st\0at", "VSLOP_DEBUG=stat\r"):
+        try:
+            vslop_mgr.check_env([w])
+            check(False, "check_env() took %r" % w)
+        except vslop_mgr.Refused:
+            pass
+    check(vslop_mgr.check_env(["VSLOP_DEBUG=gpup", "VSLOP_GPUP_VGPU_LUID=0:1f"]) ==
+          {"VSLOP_DEBUG": "gpup", "VSLOP_GPUP_VGPU_LUID": "0:1f"}, "check_env() takes the allowed ones")
+
     port, tok = free_port(), "test-token-" + "x" * 20
     tokfile = os.path.join(B, "token")
     write(tokfile, tok + "\n")
     mgr = start_mgr(["--dir", os.path.join(B, "mgr"), "--port", str(port), "--token-file", tokfile,
                      "--images", img, "--disks", dsk, "--disks", os.path.join(B, "stable"), "--protect", stable,
                      "--protect", os.path.join(B, "stable", "inner"),
-                     "--max-instances", "3", "--max-upload-mb", "16"], port)
+                     "--max-instances", "3", "--max-upload-mb", "16"], port,
+                    env={"VSLOP_MGR_TOKEN": tok, "LEAKY_THING": "x" + tok, "VSLOP_DEBUG": "stat"})
     addr = "127.0.0.1:%d" % port
     try:
         run_cases(addr, tok, port)
@@ -141,6 +154,9 @@ def main():
     limits_cases()
     log = read(os.path.join(B, "mgr", "audit.log"), "r")
     check("start t1" in log and "OK started t1" in log, "audit log records commands and results")
+    check("'(start t7 env)' -> VSLOP_DEBUG=gpup,hyperv,stat\n" in log and
+          "'(start t7 env)' -> VSLOP_GPUP_STOREPATH=nv_dispsig.inf_amd64_0123456789abcdef\n" in log and
+          "'(start t1 env)' -> (none)\n" in log, "audit log records each start's environment")
     check(tok not in log and "token=secret-token" not in log and "secret-token-1" not in log and
           all(t not in log for t in SERIAL_TOKENS if t), "audit log holds no tokens")
     if FAILS:
@@ -432,13 +448,14 @@ def run_cases(addr, tok, port):
     os.remove(os.path.join(B, "disks", "a.img.tpm"))
     k, t, _ = start("t6 latest -m 1 -nested maybe")
     case(k == "ERR", "-nested with another word refused: %s" % t)
-    for bad in ("-audio wav:../x.wav", "-audio alsa", "-audio"):
+    for bad in ("-audio wav:../x.wav", "-audio alsa", "-host-key f12", "-monitors 5", "-monitors 0"):
         k, t, _ = start("t7 latest -m 1 " + bad)
         case(k == "ERR", "%s refused: %s" % (bad, t))
     k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")
     case(k == "ERR" and "in use" in t, "t5's disk through another path refused: %s" % t)
     for n in ("t5", "t6"):
         c.cmd("kill " + n)
+    env_cases(c, start, case, tok, addr)
 
     # the real vslop, if built: exits by itself here (no /dev/kvm)
     real = os.path.join(ROOT, "build", "vslop")
@@ -495,6 +512,113 @@ def run_cases(addr, tok, port):
     for x in (c3, c4):
         x.close()
     f3.close()
+
+
+def env_cases(c, start, case, tok, addr):
+    """start NAME BUILD VAR=VALUE ...: the allowlist, refusals, and what the
+    child really gets (the fake prints its VSLOP_* environment)."""
+    def env_of(name):
+        time.sleep(0.5)
+        k, t, d = c.cmd("log %s 100000" % name)
+        d = d.decode() if d else ""
+        line = [x for x in d.splitlines() if x.startswith("fake vslop env: ")]
+        return json.loads(line[-1][16:]) if line else None, d
+    bad = [
+        ("VSLOP_DEBUG=", "empty VSLOP_DEBUG"),
+        ("VSLOP_DEBUG=stat,", "empty debug word"),
+        ("VSLOP_DEBUG=Stat", "upper case debug word"),
+        ("VSLOP_DEBUG=stat;rm", "shell metacharacter in VSLOP_DEBUG"),
+        ("'VSLOP_DEBUG=stat net'", "space in VSLOP_DEBUG"),
+        ("VSLOP_DEBUG=stat=1", "'=' in VSLOP_DEBUG"),
+        ("VSLOP_DEBUG=%s" % ("a" * 25), "debug word of 25"),
+        ("VSLOP_DEBUG=%s" % ",".join(["ab"] * 17), "17 debug words"),
+        ("VSLOP_DEBUG=%s" % ",".join(["a" * 24] * 9), "VSLOP_DEBUG over 200 characters"),
+        ("VSLOP_DEBUG=sandbox", "denied: sandbox"),
+        ("VSLOP_DEBUG=stat,escapetest", "denied: escapetest"),
+        ("VSLOP_DEBUG=escapebind", "denied: escapebind"),
+        ("VSLOP_DEBUG=xsandboxy", "denied word inside another (strstr)"),
+        ("VSLOP_DEBUG=stat VSLOP_DEBUG=net", "VSLOP_DEBUG twice"),
+        ("VSLOP_GPUP_BOGUS=1", "unknown VSLOP_GPUP_ name"),
+        ("VSLOP_GPUP_ADAPTER=", "empty GPU-PV value"),
+        ("VSLOP_GPUP_ADAPTER=0:1$(id)", "shell metacharacters in a GPU-PV value"),
+        ("VSLOP_GPUP_ADAPTER=0:1=2", "'=' in a GPU-PV value"),
+        ("VSLOP_GPUP_STOREPATH=..", "'..' in a GPU-PV value"),
+        ("VSLOP_GPUP_STOREPATH=a/b", "'/' in a GPU-PV value"),
+        ("VSLOP_GPUP_STOREPATH=a\\b", "backslash in a GPU-PV value"),
+        ("VSLOP_GPUP_NAME=%s" % ("x" * 65), "GPU-PV value of 65"),
+        ("VSLOP_GPUP_%s=1" % ("A" * 25), "GPU-PV name too long"),
+        ("vslop_debug=stat", "lower-case name"),
+        ("PATH=/tmp", "PATH"),
+        ("LD_PRELOAD=/tmp/x.so", "LD_PRELOAD"),
+        ("VSLOP_LOG=debug", "another VSLOP_ variable"),
+        ("VSLOP_SANDBOX_LOG=x", "VSLOP_SANDBOX_LOG"),
+        ("VSLOP_MGR_TEST_TIMEOUTS=1,1,1", "the manager's own test knob"),
+        ("=x", "no name"),
+        ("VSLOP_DEBUG", "no '='"),
+        (" ".join("VSLOP_GPUP_COPY=%d" % i for i in range(21)), "21 variables"),
+        ("VSLOP_DEBUG=stat whatever -m 1", "a word that is neither VAR=VALUE nor an option"),
+        ("-m 1 VSLOP_DEBUG=stat", "VAR=VALUE after the options"),
+        ("-- VSLOP_DEBUG=stat -m 1", "VAR=VALUE after --"),
+    ]
+    for line, what in bad:
+        k, t, _ = start("t7 latest %s" % line)
+        case(k == "ERR", "env refused (%s): %s %s" % (what, k, t))
+    case(c.cmd("start t7 latest VSLOP_DEBUG=\x01 -m 1")[0] == "ERR", "control character in VSLOP_DEBUG refused")
+    # a line break ends the command: the rest is a second (unknown) command
+    c.s.sendall(b"start t7 latest VSLOP_DEBUG=stat\nVSLOP_GPUP_COPY=1 -m 1\n")
+    r1, r2 = c.f.readline(), c.f.readline()
+    case(r1.startswith(b"OK started t7") and r2.startswith(b"ERR unknown command"), "newline splits the command: %r %r" % (r1, r2))
+    c.cmd("kill t7")
+
+    k, t, _ = start("t7 latest VSLOP_DEBUG=gpup,hyperv,stat VSLOP_GPUP_ADAPTER=0:1a2b3c "
+                    "VSLOP_GPUP_GLOBAL_INSTANCE={01234567-89ab-cdef-0123-456789abcdef} VSLOP_GPUP_COPY=0x1 "
+                    "VSLOP_GPUP_STOREPATH=nv_dispsig.inf_amd64_0123456789abcdef -- -cdrom images:boot.iso")
+    case(k == "OK", "start with environment variables: %s %s" % (k, t))
+    env, d = env_of("t7")
+    case(env is not None and env.get("VSLOP_DEBUG") == "gpup,hyperv,stat" and env.get("VSLOP_GPUP_ADAPTER") == "0:1a2b3c" and
+         env.get("VSLOP_GPUP_GLOBAL_INSTANCE") == "{01234567-89ab-cdef-0123-456789abcdef}" and
+         env.get("VSLOP_GPUP_COPY") == "0x1" and env.get("VSLOP_GPUP_STOREPATH") == "nv_dispsig.inf_amd64_0123456789abcdef",
+         "the child sees the variables: %r" % env)
+    case(env is not None and "VSLOP_MGR_TOKEN" not in env and tok not in json.dumps(env) and tok not in d,
+         "the manager's token (VSLOP_MGR_TOKEN, a variable holding it) is not passed on: %r" % env)
+    case('"-cdrom"' in d and "VSLOP_DEBUG" not in d.split("fake vslop args: ")[1].split("\n")[0],
+         "the variables are not arguments: %r" % d[-300:])
+    c.cmd("kill t7")
+    k, t, _ = start("t7 latest -m 64")
+    env, d = env_of("t7")
+    case(k == "OK" and env == {"VSLOP_DEBUG": "stat"}, "without variables: the manager's own environment as before: %r" % env)
+    c.cmd("kill t7")
+    # vslop_mgrctl.py's start: VAR=VALUE words before "--"
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "vslop_mgrctl.py"), addr, tok, "start", "t7",
+                        "latest", "VSLOP_DEBUG=gpup", "VSLOP_GPUP_IOSPACE_MB=4096", "--", "-m", "64", "-audio", "-host-key", "win",
+                        "-monitors", "2", "-boot", "dc"], capture_output=True)
+    env, d = env_of("t7")
+    case(r.returncode == 0 and env == {"VSLOP_DEBUG": "gpup", "VSLOP_GPUP_IOSPACE_MB": "4096"} and
+         '"-audio", "-host-key", "win", "-monitors", "2", "-boot", "dc"' in d,
+         "vslop_mgrctl.py start with variables, -audio alone, -host-key, -monitors: %r %r %r" % (r.stderr, env, d[-300:]))
+    c.cmd("kill t7")
+    c.cmd("rminst t7")
+    # the owner's Windows 11 GPU-PV test VM (its vm.cfg as options; docs/USAGE.md)
+    img, dsk = os.path.join(B, "images"), os.path.join(B, "disks")
+    os.makedirs(os.path.join(dsk, "w11"))
+    os.makedirs(os.path.join(dsk, "w11out", "share"))
+    for f in ("OVMF.fd", "vslop-tools.iso"):
+        write(os.path.join(img, f), b"x" * 64)
+    for f in ("disk.vdi", "tpm.state", "OVMF_VARS.fd"):
+        write(os.path.join(dsk, "w11", f), b"\0" * 4096)
+    line = ("w11 latest VSLOP_DEBUG=gpup -- -m 4096 -smp 2 -bios images:OVMF.fd -bios-vars disks:w11/OVMF_VARS.fd "
+            "-hda disks:w11/disk.vdi -hd-bus ahci -boot dc -tpm disks:w11/tpm.state -tpm-protect user "
+            "-net user,model=e1000e -usb -kbd fi -rtc local -host-key win -audio "
+            "-uuid 11166c15-0123-4567-89ab-0123456789ab -hyperv on -guest-tools images:vslop-tools.iso "
+            "-share share=%s -display window -control auto" % os.path.join(dsk, "w11out", "share"))
+    k, t, _ = start(line)
+    case(k == "OK" and "control 127.0.0.1:" in t, "the Windows 11 GPU-PV VM's options: %s %s" % (k, t))
+    env, d = env_of("w11")
+    case(env is not None and env.get("VSLOP_DEBUG") == "gpup" and '"-hyperv", "on", "-guest-tools"' in d and
+         '"-audio", "-uuid"' in d and '"user,nohost,model=e1000e"' in d and '"-tpm-protect", "user"' in d,
+         "the Windows 11 VM got them: %r %r" % (env, d[-400:]))
+    c.cmd("kill w11")
+    c.cmd("rminst w11")
 
 
 def pe_cases():
