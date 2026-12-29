@@ -1321,6 +1321,12 @@ static void test_vgpu(void)
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
               r[4 + 4] == 0xA4 && r[4 + 27] == 0xA0 + 27,
               "QAI PHYSICALADAPTERDEVICEIDS: the host's D3DKMT, the guest's physical adapter index 5 made 0, the answer as long as asked");
+        char qm[256];
+        CHECK(gpupv_ctl_set("QAIPATCH_0", "31:4:DEADBEEF", qm, sizeof qm) && strstr(qm, "applied at once"), "gpup set QAIPATCH_0 (test only)");
+        n = dxg_vgpu(b, 2, q, 8 + 28);
+        CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && r[4 + 4] == 0xDE && r[4 + 7] == 0xEF && r[4 + 8] == 0xA8,
+              "QAIPATCH_0 31:4:DEADBEEF: the host's answer with 4 bytes written at +4");
+        gpupv_ctl_set("QAIPATCH_0", "", qm, sizeof qm);
         p32(q, 1); p32(q + 4, 524); p32(q + 8, 3); memset(q + 12, 0x41, 64);
         n = dxg_vgpu(b, 2, q, 8 + 524);
         CHECK(vg_call(b, n, 0x7D, r, sizeof r, &rl) && rl == 528 && le32(r) == 0 && fq_type == 1 && fq_in0 == 3,
@@ -1880,6 +1886,16 @@ static void test_vgpu(void)
                     n = dxg_vgpu(b, 13, ep, sizeof ep);
                     CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 64 && fe_pid == 0x91C, "ESCPID=off: as the guest sent it");
                     gpupv_ctl_set("ESCPID", "", cm, sizeof cm);
+                    gpupv_ctl_set("ESCAPE", "", cm, sizeof cm);
+                    CHECK(gpupv_ctl_set("ESCFAKE_0", "1000090:30:01000000", cm, sizeof cm), "gpup set ESCFAKE_0 (test only)");
+                    fe_len = 0;
+                    n = dxg_vgpu(b, 13, ep, sizeof ep);
+                    CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 64 && le32(r) == 0x4E564441u && le32(r + 0x30) == 1 && le32(r + 52) == 0x91C && fe_len == 0,
+                          "ESCFAKE_0: escape 0x01000090 answered by vslop (ESCAPE off), 1 written at +0x30, not sent to the host");
+                    p32(ep + 24 + 16, 0x01000091u);
+                    n = dxg_vgpu(b, 13, ep, sizeof ep);
+                    CHECK(vg_call(b, n, 0xDC, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "ESCFAKE_0: another code still refused (ESCAPE off)");
+                    gpupv_ctl_set("ESCFAKE_0", "", cm, sizeof cm);
                 }
                 gpupv_ctl_set("ESCAPE", "", cm, sizeof cm);
                 uint8_t mx[100];

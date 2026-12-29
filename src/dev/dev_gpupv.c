@@ -982,6 +982,37 @@ static uint32_t destroy_alloc(uint32_t proc, const uint8_t *a, uint32_t after, c
     return ST_SUCCESS;
 }
 
+/* Guest-visible answers changed over the control port (test only; the
+ * owner's option (b), docs/GPUP_PLAN.md "test77"): VSLOP_GPUP_<prefix>_<n>
+ * = KEY:OFFSET:HEX (OFFSET and the bytes hex) writes the bytes at OFFSET
+ * of every answer whose key is KEY (QAIPATCH: the QUERYADAPTERINFO type,
+ * decimal as in QAI_<type>; ESCFAKE: the escape's code at +16, hex). Nothing goes to the host.
+ * Returns the number of entries applied, *any the number that matched. */
+static unsigned patch_hex(const char *prefix, uint32_t key, uint8_t *d, uint32_t size, unsigned *any)
+{
+    unsigned np = 0, nm = 0;
+    char k[40];
+    for (int i = 0; i < 100; i++) {
+        snprintf(k, sizeof k, "VSLOP_GPUP_%s_%d", prefix, i);
+        const char *pv = gpv_getenv(k);
+        unsigned pk, off;
+        int used = 0;
+        if (!pv || sscanf(pv, strcmp(prefix, "QAIPATCH") ? "%x:%x:%n" : "%u:%x:%n", &pk, &off, &used) != 2 || !used || pk != key) continue;
+        nm++;
+        const char *h = pv + used;
+        int wrote = 0;
+        for (; h[0] && h[1] && off < size; h += 2, off++) {
+            unsigned b;
+            if (sscanf(h, "%2x", &b) != 1) break;
+            d[off] = (uint8_t)b;
+            wrote = 1;
+        }
+        np += (unsigned)wrote;
+    }
+    if (any) *any = nm;
+    return np;
+}
+
 /* ESCAPE (vGPU 13; the guest's VmBusSendEscape): +0 the adapter (ours),
  * +4 device, +8 D3DKMT_ESCAPETYPE, +12 D3DDDI_ESCAPEFLAGS, +16 the
  * private data size (the guest: at most 128 KB), +20 context, +24 the
@@ -1001,6 +1032,25 @@ static uint32_t do_escape(uint32_t proc, const uint8_t *a, uint32_t after, uint8
     uint32_t dev = le32(a + 4), type = le32(a + 8), fl = le32(a + 12), ps = le32(a + 16), ctx = le32(a + 20);
     char hx[3 * 32 + 8];
     hex(a + ESC_DATA, after - ESC_DATA < 32 ? after - ESC_DATA : 32, hx, sizeof hx);
+    if (type == 0 && ps >= 20 && ps <= ESC_MAX && ps <= after - ESC_DATA) {
+        /* ESCFAKE_<n> = CODE:OFFSET:HEX (test only): an escape whose code at
+         * +16 is CODE (test72: 0x01000090) answered by vslop with success,
+         * the guest's own bytes back with HEX written at OFFSET (HEX may be
+         * empty: the bytes unchanged). Not sent to the host. */
+        static uint8_t fb[ESC_MAX];
+        unsigned nm = 0, np;
+        memcpy(fb, a + ESC_DATA, ps);
+        np = patch_hex("ESCFAKE", le32(fb + 16), fb, ps, &nm);
+        if (nm) {
+            char ox[3 * 32 + 8];
+            memcpy(r, fb, ps);
+            *rn = ps;
+            hex(fb, ps < 32 ? ps : 32, ox, sizeof ox);
+            snprintf(wb, wbn, "ESCAPE code 0x%08X, %u bytes: answered by vslop with success (ESCFAKE, %u patch(es); not sent to the host), +0: %s",
+                     (unsigned)le32(fb + 16), (unsigned)ps, np, ox);
+            return ST_SUCCESS;
+        }
+    }
     const char *v = gpv_getenv("VSLOP_GPUP_ESCAPE");
     if (!(v && !strcmp(v, "on"))) { snprintf(wb, wbn, "ESCAPE type %u, %u bytes (%s): refused (ESCAPE is off)", (unsigned)type, (unsigned)ps, hx); return ST_NOT_SUPPORTED; }
     if (type != 0 || ps > ESC_MAX || ps > after - ESC_DATA || (fl & ~0xCFu) || !gpv_host.escape) {
@@ -2019,6 +2069,14 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
             }
             default: break;
             }
+            if ((int32_t)qs >= 0) {   /* QAIPATCH_<n> = TYPE:OFFSET:HEX (test only): the guest's answer changed */
+                unsigned nm = 0, np = patch_hex("QAIPATCH", qt, d, pds, &nm);
+                if (nm && show) {
+                    char px[3 * 32 + 8];
+                    hex(d, pds < 32 ? pds : 32, px, sizeof px);
+                    vlog(LOG_NOTE, "gpup: QAIPATCH: type %u answer changed by %u patch(es) (not the host's any more), +0: %s", (unsigned)qt, np, px);
+                }
+            }
             put32(r, qs);
             n = 4 + pds;
             char hx8[3 * 16 + 4];
@@ -2497,7 +2555,7 @@ static int key_ok(const char *k)
                                          "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE", "VA", "RESIDENCY", "WAIT", "LOCK", "UMDNAMES", "ESCPID", "ALLOCSIZE", "SUBMIT", "SUBMITPRIV_MAX" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
-        !strncmp(k, "REPLY_LEN_", 10)) {
+        !strncmp(k, "REPLY_LEN_", 10) || !strncmp(k, "QAIPATCH_", 9) || !strncmp(k, "ESCFAKE_", 8)) {
         const char *d = strrchr(k, '_') + 1;
         if (!*d || strlen(d) > 5) return 0;
         for (; *d; d++) if (*d < '0' || *d > '9') return 0;
@@ -2528,7 +2586,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") || !strcmp(kk, "SUBMIT") || !strcmp(kk, "SUBMITPRIV_MAX") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") || !strcmp(kk, "VA") || !strcmp(kk, "RESIDENCY") || !strcmp(kk, "WAIT") || !strcmp(kk, "LOCK") || !strcmp(kk, "UMDNAMES") || !strcmp(kk, "ESCPID") || !strcmp(kk, "ALLOCSIZE") || !strcmp(kk, "SUBMIT") || !strcmp(kk, "SUBMITPRIV_MAX") || !strncmp(kk, "QAIPATCH_", 9) || !strncmp(kk, "ESCFAKE_", 8) ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -2553,7 +2611,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on VA=off RESIDENCY=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded; no GPU VA map/reserve, no MAKERESIDENT/EVICT); tests only: SUBMITPRIV_MAX=N (submit private data cut to N bytes, stopped once the host reports the device removed), QAIPATCH_<n> (TYPE:OFFSET:HEXBYTES on QUERYADAPTERINFO answers, TYPE decimal), ESCFAKE_<n> (CODE:OFFSET:HEXBYTES, CODE hex: escapes with that code at +16 answered by vslop, not the host)\n");
 #undef GP
     return at;
 }

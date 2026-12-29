@@ -1774,6 +1774,24 @@ and (b) are test-only switches, off by default:
   (STATUS_DEVICE_REMOVED, or any 0xC01Exxxx graphics status), vslop
   stops forwarding submissions until the next gpup replug. Removing
   the switch sends whole private data again.
+- **(b)** Guest-visible answers, changed over the control port. Nothing
+  goes to the host, and no NVIDIA binary was read for this: the knobs
+  only let a test round try values.
+  - `gpup set QAIPATCH_<n> TYPE:OFFSET:HEX` (TYPE decimal as in
+    QAI_<type>, OFFSET and bytes hex) writes the bytes into every
+    successful QUERYADAPTERINFO answer of that type, the host's or
+    vslop's. Each change is logged with the answer's first 32 bytes.
+    Candidates are WDDM_2_0_CAPS (24), WDDM_3_0_CAPS (77) and
+    QUERY_GPUMMU_CAPS (34), which the host forwards. ADAPTERTYPE's
+    Paravirtualized bit is set by the guest's dxgkrnl itself, so it
+    cannot be changed from here.
+  - `gpup set ESCFAKE_<n> CODE:OFFSET:HEX` (CODE hex, the escape's code
+    at +16; test72's is 1000090) answers that escape with success, with
+    the guest's own bytes and HEX written at OFFSET. An empty HEX
+    returns the bytes unchanged. The escape is not sent to the host,
+    and ESCAPE may stay off.
+  - DRIVERCAPS for the guest's kernel side already has DDIQAI_1 and
+    DDIPATCH_<n>.
 
 Also from test77 (no owner decision needed):
 
