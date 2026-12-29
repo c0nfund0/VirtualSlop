@@ -27,8 +27,13 @@ t=$(mokutil --test-key "$K" 2>&1)
 echo "vslop-mok: $t"
 case "$t" in *"already enrolled"*) exit 0 ;; esac
 if mokutil --list-new 2>/dev/null | grep -q .; then
-    echo "vslop-mok: an enrollment is pending already: restart the guest to see MokManager"
-    exit 0
+    if [ $AUTO = 0 ]; then
+        echo "vslop-mok: an enrollment is pending already: restart the guest to see MokManager"
+        exit 0
+    fi
+    # auto: the host knows only a password sent in this run: ask again
+    echo "vslop-mok: an older request is pending: revoked, asking again"
+    mokutil --revoke-import 2>&1
 fi
 printf '%s\n%s\n' "$PW" "$PW" | mokutil --import "$K" 2>&1
 if mokutil --list-new 2>/dev/null | grep -q . && [ $AUTO = 1 ]; then
