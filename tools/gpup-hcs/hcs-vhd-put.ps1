@@ -4,8 +4,11 @@
 # docs/GPUP_PLAN.md). Needed once, to put the gpup-logon.ps1 that fetches
 # updates over the HvSocket into a disk converted before it existed; later
 # updates go through gpup_hcs_probe --in. The VM must not be running.
-#   powershell -ExecutionPolicy Bypass -File hcs-vhd-put.ps1 -Vhd X.vhd -From DIR
-param([Parameter(Mandatory)][string]$Vhd, [Parameter(Mandatory)][string]$From)
+#   powershell -ExecutionPolicy Bypass -File hcs-vhd-put.ps1 -Vhd X.vhd -From DIR [-VddSet Name=value,...]
+# -VddSet (run 20): set elements of the guest's
+# C:\VirtualDisplayDriver\vdd_settings.xml (e.g. HardwareCursor=false), so the
+# driver reads them at its first start in the next boot.
+param([Parameter(Mandatory)][string]$Vhd, [Parameter(Mandatory)][string]$From, [string[]]$VddSet = @())
 $ErrorActionPreference = 'Stop'
 $Vhd = (Resolve-Path $Vhd).Path
 $From = (Resolve-Path $From).Path
@@ -23,6 +26,16 @@ try {
     Get-ChildItem $From -File | ForEach-Object {
         Copy-Item -Force $_.FullName $target
         Write-Host "put $($_.Name) ($($_.Length) bytes) into the guest's C:\vslop-gpup"
+    }
+    $vs = Join-Path (Split-Path $target) 'VirtualDisplayDriver\vdd_settings.xml'
+    if ($VddSet.Count -and (Test-Path $vs)) {
+        $x = [IO.File]::ReadAllText($vs)
+        foreach ($kv in $VddSet) {
+            $k, $v = $kv -split '=', 2
+            $x = $x -replace "<$k>[^<]*</$k>", "<$k>$v</$k>"
+            Write-Host "guest's vdd_settings.xml: $k = $v"
+        }
+        [IO.File]::WriteAllText($vs, $x, (New-Object Text.UTF8Encoding $false))
     }
 } finally {
     Dismount-DiskImage -ImagePath $Vhd | Out-Null

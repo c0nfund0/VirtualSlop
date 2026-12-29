@@ -1503,7 +1503,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
             /* run 17: where the capture failed before (Winlogon with the
              * virtual monitor): Hyper-V Video there at once */
             logf_("service: Winlogon desktop: virtual monitor off (no capture there before)\n");
-            vdd_in_session(sid, L"off", 20000);
+            vdd_in_session(sid, L"rdp", 20000); /* run 20: device kept running */
             vdd_on = 0;
             changed = 1;
         } else if (!vdd_on && !want_rdp && now >= next_on && (vdd_since == 0 || up) && !(wl_bad && on_wl)) {
@@ -1550,7 +1550,9 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
             }
             /* run 19: RDP by hand keeps the device running (a later "on"
              * is a mode set); the fallback turns it off */
-            vdd_in_session(sid, want_rdp ? L"rdp" : L"off", 20000);
+            /* run 20: the fallback too (run 19: "off" made the way back a
+             * device start) */
+            vdd_in_session(sid, L"rdp", 20000);
             vdd_on = 0;
             next_on = GetTickCount64() + (want_rdp ? 0 : 2000);
             changed = 1;
@@ -1746,6 +1748,7 @@ static DWORD WINAPI capture_thread(void *arg)
         g_state->in_desk = wl;
     uint32_t seq = 0;
     int capture = 0, lost_run = 0, gdi_from_lost = 0, quick_run = 0;
+    ULONGLONG gdi_retry = 0; /* run 20: the next duplication try while on GDI */
     uint64_t last = qpc();
     ULONGLONG retry_dda = 0, next_cd = 0, next_desk = 0, next_check = 0, gdi_since = 0;
     int on_input = 1;
@@ -1754,6 +1757,21 @@ static DWORD WINAPI capture_thread(void *arg)
     g_cap_sent = -1;
     DWORD ret = 0;
     while (!g_dead && (!g_cap_end || GetTickCount64() < g_cap_end)) {
+        /* run 20: on GDI after quick losses: a duplication again every
+         * 1.5 s (5 s on Winlogon); back to it once one lasts 1 s */
+        if (capture == 2 && gdi_from_lost && GetTickCount64() >= gdi_retry) {
+            gdi_retry = GetTickCount64() + (wl == 1 ? 5000 : 1500);
+            if (dda_open()) {
+                capture = 1;
+                send_hello(1);
+            }
+        }
+        if (capture == 1 && gdi_from_lost && g_dda_got && GetTickCount64() - g_dda_open_ms >= 1000) {
+            logf_("duplication lasted 1 s: off GDI again\n");
+            gdi_from_lost = 0;
+            quick_run = 0;
+            lost_run = 0;
+        }
         if (capture != 1 && !g_cap_force_gdi && !gdi_from_lost && GetTickCount64() >= retry_dda) {
             if (dda_open()) {
                 capture = 1;
@@ -1791,11 +1809,27 @@ static DWORD WINAPI capture_thread(void *arg)
                 logf_("duplication lost %llu ms after it was made (%d in a row)\n", alive, quick_run);
             dda_close();
             capture = 0;
+            if (gdi_from_lost) { /* run 20: a retry from GDI that did not last */
+                capture = 0;
+                continue;
+            }
+            if (quick_run >= 3 && wl != 1) {
+                /* run 20: run 19 lost every duplication ~140 ms after making
+                 * it for 10-45 s after a monitor change, at logon and on the
+                 * lock screen: GDI keeps the picture going meanwhile */
+                logf_("duplication lost %d times in a row soon after it was made: GDI capture, "
+                      "duplication again every 1.5 s\n",
+                      quick_run);
+                gdi_from_lost = 1;
+                gdi_retry = GetTickCount64() + 1500;
+                continue;
+            }
             if (wl == 1 && lost_run >= 3) {
                 /* run 16 logs: on the Winlogon desktop the virtual
                  * monitor's duplication never gave a frame: GDI there */
                 logf_("Winlogon desktop: duplication lost %d times without a frame: GDI capture\n", lost_run);
                 gdi_from_lost = 1;
+                gdi_retry = GetTickCount64() + 5000;
                 continue;
             }
             if (lost_run >= 40) { /* run 19: about 20 s (run 18: 8, the loop around the fallback) */
@@ -1834,7 +1868,7 @@ static DWORD WINAPI capture_thread(void *arg)
                 send_hello(1);
             }
         }
-        if (capture == 2 && gdi_from_lost && !g_gdi_lit && GetTickCount64() - gdi_since > 3000) {
+        if (capture == 2 && gdi_from_lost && wl == 1 && !g_gdi_lit && GetTickCount64() - gdi_since > 3000) {
             logf_("GDI capture: only black for 3 s\n");
             ret = 5;
             break;

@@ -106,6 +106,7 @@ if ((Test-Path (Join-Path $vdir 'MttVDD.inf')) -and (Test-Path $tmpl)) {
     New-Item -ItemType Directory -Force 'C:\VirtualDisplayDriver' | Out-Null
     [IO.File]::WriteAllText('C:\VirtualDisplayDriver\vdd_settings.xml', $x, (New-Object Text.UTF8Encoding $false))
     $vl += 'wrote C:\VirtualDisplayDriver\vdd_settings.xml (1 monitor, 1920x1080 and 1600x900, 60/120/144/160/165 Hz)'
+    if ($x -match '<HardwareCursor>([^<]*)</HardwareCursor>') { $vl += "HardwareCursor: $($Matches[1]) (read by the driver when it starts)" }
     try {
         $cs = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
         $cs.Import([IO.File]::ReadAllBytes((Join-Path $vdir 'MttVDD.cat')))

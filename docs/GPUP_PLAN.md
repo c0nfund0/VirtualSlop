@@ -3697,6 +3697,31 @@ Run 18:
   (no grab) on the desktop; Ctrl+Alt+Del and the menus left no trace in
   the logs (to be confirmed by the owner).
 
+### 5.26 Run 19 results; run 20: GDI through the duplication-loss storms
+
+- Run 19: Confirm-SecureBootUEFI True, C: not encrypted, no TPM; the
+  fast view "is fast". But every change of the virtual monitor (turned on,
+  made primary again after RDP: a mode set of 141 ms) and the logon and
+  lock screens were followed by a storm: each duplication lost ~140 ms
+  after it was made, with no layout call (vslop-display-calls.log) and no
+  WM_DISPLAYCHANGE or device event, for 10 s (logon, lock: then the
+  fallback) or 45 s (after RDP -> fast view by hand, where there is no
+  fallback: the owner's "30 s"). The Windows 11 lock screen runs on the
+  Default desktop, not on Winlogon.
+- Run 20:
+  - After 3 quick losses in a row, on any desktop, GDI capture keeps the
+    picture (about 20 frames/s); a duplication is tried every 1.5 s (5 s on
+    Winlogon) and kept once it lasts 1 s.
+  - The fallback uses `vslop-vdd rdp` (device kept running) too.
+  - A/B for the cause: the virtual monitor's hardware cursor off
+    (HardwareCursor=false, set in the disk by hcs-vhd-put.ps1 -VddSet before
+    boot and in the template; vdd.txt shows the value). Next candidates if
+    the storms stay: multiplane overlays off for DWM
+    (HKLM\SOFTWARE\Microsoft\Windows\Dwm OverlayTestMode=5, needs a
+    restart), then the VDD's swap-chain handling on the GPU-P adapter. The
+    capture's own path was checked: every acquired frame is released, the
+    loss comes on the next AcquireNextFrame.
+
 ## Option C, step 6: an Ubuntu guest in an HCS VM (plan)
 Goal: a full Ubuntu desktop (the owner's vslop VM "ubuntutest", installed
 under vslop's OVMF, so its disk has an ESP with shim at
