@@ -13,10 +13,14 @@
  * and keyboard come back on the same socket and are replayed with
  * SendInput.
  * Run 13 (GPUP_PLAN 5.19): as the service "VSlopScreen" (LocalSystem, auto
- * start) it owns the virtual monitor (Virtual Display Driver): it enables
- * the device and makes it primary when it starts, and disables it when it
- * stops (also at shutdown; a third failure runs "vslop-vdd disable"), so
- * without the service the guest has only Hyper-V Video, which RDP shows.
+ * start) it owns the virtual monitor (Virtual Display Driver).
+ * Run 16 (5.22), one way: at service start the virtual monitor goes on as
+ * the only display (Hyper-V Video's output detached, the adapter stays)
+ * and stays on. It goes off, Hyper-V Video attached again as primary, only
+ * when the host chooses RDP by hand, when the capture is down for 5 s,
+ * when the service stops (also at shutdown; a third failure runs
+ * "vslop-vdd off"), so without the service the guest has only Hyper-V
+ * Video, which RDP shows (boot, logon screen while the service is slow).
  * It starts its capture process (-agent) in the active console session
  * with its own SYSTEM token, so the capture follows the input desktop:
  * the logon screen, lock screen and UAC prompts (Winlogon desktop) are
@@ -91,6 +95,7 @@ struct vs_state {
     volatile LONGLONG last_stream_ms;  /* GetTickCount64 of the agent's last second with the host */
     volatile LONG exit_why;            /* the agent's last exit: 3 desktop changed */
     volatile LONGLONG cap_ms;          /* run 15: last time the capture worked on the input desktop */
+    volatile LONG want_desk;           /* run 16: the agent's restart goes to 1 Winlogon, 0 Default */
 };
 static struct vs_state *g_state;
 static int g_agent; /* started by the service (-agent) */
@@ -218,6 +223,19 @@ static int desktop_differs(void)
     GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, b, sizeof b - 2, &n);
     CloseDesktop(in);
     return wcscmp(a, b) != 0;
+}
+
+/* run 16: 1 if input goes to the Winlogon desktop, 0 to another, -1 unknown */
+static int input_is_winlogon(void)
+{
+    HDESK in = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (!in)
+        return -1;
+    wchar_t a[64] = L"";
+    DWORD n;
+    GetUserObjectInformationW(in, UOI_NAME, a, sizeof a - 2, &n);
+    CloseDesktop(in);
+    return !_wcsicmp(a, L"Winlogon");
 }
 
 /* moves the calling thread to the desktop that gets input now; 1 if it
@@ -541,9 +559,13 @@ static void dda_close(void)
     d.dev = NULL;
 }
 
+/* run 16: a frame came since the last dda_open (only then "capture up") */
+static int g_dda_got;
+
 /* The output holding the desktop's origin (the primary), on its own adapter. */
 static int dda_open(void)
 {
+    g_dda_got = 0;
     IDXGIFactory1 *fac = NULL;
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac)))
         return 0;
@@ -648,6 +670,7 @@ static int dda_round(uint32_t *seq)
         logf_("AcquireNextFrame: 0x%08lX (desktop switch or mode change)\n", (unsigned long)hr);
         return 0;
     }
+    g_dda_got = 1;
     uint64_t t0 = qpc();
     int ok = 1;
     if (fi.LastMouseUpdateTime.QuadPart) {
@@ -946,11 +969,38 @@ static DWORD run_vdd(const wchar_t *args, DWORD wait_ms)
     return code;
 }
 
+/* vslop-vdd.exe ARGS in console session SID with the SYSTEM token (the
+ * display settings are per session), output into the service log; in
+ * session 0 when that fails */
+static HANDLE launch_in_session(DWORD sid, const wchar_t *cmdline, int user);
+static int g_launch_to_log;
+static DWORD vdd_in_session(DWORD sid, const wchar_t *args, DWORD wait_ms)
+{
+    ULONGLONG t0 = GetTickCount64();
+    wchar_t cmd[MAX_PATH * 2];
+    _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%lsvslop-vdd.exe\" %ls", g_dir, args);
+    cmd[MAX_PATH * 2 - 1] = 0;
+    HANDLE h = NULL;
+    if (sid != 0xffffffffu && sid != 0) {
+        g_launch_to_log = 1;
+        h = launch_in_session(sid, cmd, 0);
+        g_launch_to_log = 0;
+    }
+    if (!h)
+        return run_vdd(args, wait_ms);
+    DWORD code = 0xffffffffu;
+    WaitForSingleObject(h, wait_ms);
+    GetExitCodeProcess(h, &code);
+    CloseHandle(h);
+    logf_("service: vslop-vdd %ls in session %lu: exit code %lu (%llu ms)\n", args, (unsigned long)sid,
+          (unsigned long)code, GetTickCount64() - t0);
+    return code;
+}
+
 /* CMD in console session SID on winsta0\default, with this service's
  * SYSTEM token moved to that session (the agent follows the input desktop
  * from there), or with the session's user token (user = 1) */
 static const wchar_t *g_launch_desk = L"winsta0\\default";
-static int g_launch_to_log;
 static HANDLE launch_in_session(DWORD sid, const wchar_t *cmdline, int user)
 {
     HANDLE tok = NULL, prim = NULL;
@@ -1064,12 +1114,12 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         memset((void *)g_state, 0, sizeof *g_state);
     else
         logf_("service: shared state: error %lu\n", (unsigned long)GetLastError());
-    /* The virtual monitor is on only while a capture stream runs and the
-     * host has not chosen RDP by hand; otherwise Hyper-V Video alone, which
-     * RDP shows (boot, logon screen until the stream is up, safety net). */
-    run_vdd(L"disable", 30000);
-    int vdd_on = 0;
+    if (g_state)
+        g_state->want_desk = -1;
+    /* run 16: the virtual monitor on at once, the only display, and kept */
     svc_status(SERVICE_RUNNING, 0);
+    int vdd_on = 0;
+    ULONGLONG vdd_since = 0, next_on = 0;
     send_logs();
     HANDLE agent = NULL;
     DWORD agent_sid = 0xffffffffu;
@@ -1089,9 +1139,20 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                 TerminateProcess(agent, 0);
             ULONGLONG lived = GetTickCount64() - agent_started;
             logf_("service: capture process in session %lu ended after %llu ms (%s0x%08lx)\n", (unsigned long)agent_sid,
-                  lived, code == 3 ? "input desktop changed, " : code == 0xC0000142u ? "DLL init failed, " : "",
+                  lived,
+                  code == 3   ? "input desktop changed, "
+                  : code == 4 ? "started on the wrong desktop, "
+                  : code == 5 ? "no frame, duplication lost, "
+                  : code == 0xC0000142u ? "DLL init failed, "
+                                        : "",
                   (unsigned long)code);
-            if (code == 0xC0000142u) {
+            LONG wd = g_state ? g_state->want_desk : -1;
+            if ((code == 3 || code == 4 || code == 5) && wd >= 0) {
+                /* run 16: the agent named the input desktop: start it there */
+                use_winlogon = wd ? 1 : 0;
+                g_state->want_desk = -1;
+                next_launch = GetTickCount64() + (code == 5 ? 500 : 0);
+            } else if (code == 0xC0000142u) {
                 /* started where it could not initialise (a new session's
                  * logon screen): the other desktop next, a little later */
                 use_winlogon ^= 1;
@@ -1116,37 +1177,42 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
                       use_winlogon ? L"winsta0\\winlogon" : L"winsta0\\default");
             changed = 1;
         }
-        /* the virtual monitor: on while the capture works on the input
-         * desktop and RDP is not chosen by hand; off at once for RDP, after
-         * 3 s without a working capture (lock, UAC, logoff gaps are shorter) */
+        /* the virtual monitor (run 16, one way): on at service start and
+         * kept on through lock, UAC, logoff and logon (the capture follows
+         * the input desktop, gaps are short). Off, Hyper-V Video attached as
+         * primary, when the host chooses RDP by hand or the capture has been
+         * down for 5 s (10 s right after turning on); on again when RDP is
+         * no longer chosen, or after a fallback once a capture works again
+         * (on Hyper-V Video). "Capture up" is sent only after a frame. */
         ULONGLONG now = GetTickCount64();
         LONGLONG cap = g_state ? g_state->cap_ms : 0;
         int up = cap && now - (ULONGLONG)cap < 1000;
         int want_rdp = g_state && g_state->want_rdp;
-        if (up && !want_rdp && !vdd_on) {
-            logf_("service: capture up: virtual monitor on\n");
-            wchar_t cmd[MAX_PATH * 2];
-            _snwprintf(cmd, MAX_PATH * 2 - 1, L"\"%lsvslop-vdd.exe\" on 1920 1080", g_dir);
-            cmd[MAX_PATH * 2 - 1] = 0;
-            g_launch_to_log = 1;
-            HANDLE h = launch_in_session(sid, cmd, 0);
-            g_launch_to_log = 0;
-            DWORD code = 0xffffffffu;
-            if (h) {
-                WaitForSingleObject(h, 15000);
-                GetExitCodeProcess(h, &code);
-                CloseHandle(h);
-            }
-            logf_("service: virtual monitor on in session %lu: exit code %lu (%llu ms)\n", (unsigned long)sid,
-                  (unsigned long)code, GetTickCount64() - now);
+        ULONGLONG last = cap && (ULONGLONG)cap > vdd_since ? (ULONGLONG)cap : vdd_since;
+        ULONGLONG limit = last == vdd_since ? 10000 : 5000;
+        if (!vdd_on && !want_rdp && now >= next_on && (vdd_since == 0 || up)) {
+            logf_("service: %s: virtual monitor on, the only display\n",
+                  vdd_since == 0 ? "service start" : "capture up, RDP not chosen");
+            DWORD code = vdd_in_session(sid, L"on 1920 1080", 20000);
             vdd_on = 1;
+            vdd_since = GetTickCount64();
+            if (code) { /* not up: Hyper-V Video back, another try in 10 s */
+                logf_("service: the virtual monitor did not come up: Hyper-V Video, next try in 10 s\n");
+                vdd_in_session(sid, L"off", 20000);
+                vdd_on = 0;
+                next_on = GetTickCount64() + 10000;
+            }
             changed = 1;
-        } else if (vdd_on && (want_rdp || !cap || now - (ULONGLONG)cap > 3000)) {
-            logf_("service: %s: virtual monitor off (Hyper-V Video, RDP)\n",
-                  want_rdp ? "the host chose RDP" : "no working capture for 3 s");
-            run_vdd(L"disable", 20000);
-            logf_("service: virtual monitor off (%llu ms)\n", GetTickCount64() - now);
+        } else if (vdd_on && (want_rdp || now - last > limit)) {
+            if (want_rdp)
+                logf_("service: the host chose RDP: virtual monitor off, Hyper-V Video primary\n");
+            else
+                logf_("service: no working capture for %llu s: virtual monitor off, Hyper-V Video primary "
+                      "(fallback)\n",
+                      limit / 1000);
+            vdd_in_session(sid, L"off", 20000);
             vdd_on = 0;
+            next_on = GetTickCount64() + (want_rdp ? 0 : 2000);
             changed = 1;
         }
         InterlockedExchange(&g_logon_sid, -1); /* run 15: the user-token call is gone (exit code 1 in run 14) */
@@ -1157,7 +1223,8 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         TerminateProcess(agent, 0);
         CloseHandle(agent);
     }
-    run_vdd(L"disable", 15000);
+    /* stop or shutdown: Hyper-V Video for the next boot */
+    vdd_in_session(WTSGetActiveConsoleSessionId(), L"off", 12000);
     logf_("service: stopped\n");
     send_logs();
     svc_status(SERVICE_STOPPED, 0);
@@ -1204,7 +1271,7 @@ static int svc_install(int install)
     ChangeServiceConfig2W(sv, SERVICE_CONFIG_DESCRIPTION, &desc);
     /* crashes: restart twice, then turn the virtual monitor off */
     wchar_t off[MAX_PATH + 32];
-    _snwprintf(off, MAX_PATH + 31, L"\"%lsvslop-vdd.exe\" disable", g_dir);
+    _snwprintf(off, MAX_PATH + 31, L"\"%lsvslop-vdd.exe\" off", g_dir);
     off[MAX_PATH + 31] = 0;
     SC_ACTION acts[3] = {{SC_ACTION_RESTART, 2000}, {SC_ACTION_RESTART, 2000}, {SC_ACTION_RUN_COMMAND, 0}};
     SERVICE_FAILURE_ACTIONSW fa = {86400, NULL, off, 3, acts};
@@ -1271,6 +1338,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExW(logpath, GetFileExInfoStandard, &fa) && fa.nFileSizeLow > (2u << 20))
             DeleteFileW(logpath);
+    }
+    if (g_agent) {
+        /* run 16: started on another desktop than the input one (run 15:
+         * Default while Winlogon had input, duplication then lost access
+         * forever): exit at once, the service starts it on the right one */
+        int wl = input_is_winlogon();
+        wchar_t dn[64] = L"";
+        DWORD n;
+        GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, dn, sizeof dn - 2, &n);
+        if (wl >= 0 && wl != !_wcsicmp(dn, L"Winlogon")) {
+            HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, STATE_NAME);
+            struct vs_state *vs = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(struct vs_state)) : NULL;
+            if (vs) {
+                vs->want_desk = wl;
+                vs->exit_why = 4;
+            }
+            FILE *lf = _wfopen(logpath, L"a");
+            if (lf) {
+                fwprintf(lf, L"== capture process started on the %ls desktop, input is on %ls: restart there\n", dn,
+                         wl ? L"Winlogon" : L"Default");
+                fclose(lf);
+            }
+            ExitProcess(4);
+        }
     }
     g_log = _wfopen(logpath, mode == 1 || g_agent ? L"a" : L"w");
     if (g_agent) {
@@ -1342,6 +1433,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             if (r < 0)
                 break;
             if (r == 0) { /* lost: reopen (desktop switch, mode change) */
+                /* run 16: lost again and again without a frame: down, and in
+                 * the service a fresh process on the input desktop */
+                static int lost_run;
+                lost_run = g_dda_got ? 1 : lost_run + 1;
+                if (g_agent && lost_run >= 8) {
+                    logf_("duplication lost %d times without a frame: exiting for a restart\n", lost_run);
+                    send_capture(0);
+                    if (g_state) {
+                        int wl = input_is_winlogon();
+                        if (wl >= 0)
+                            g_state->want_desk = wl;
+                        g_state->exit_why = 5;
+                    }
+                    InterlockedExchange(&g_dead, 1);
+                    closesocket(g_s);
+                    if (g_log)
+                        fflush(g_log);
+                    ExitProcess(5);
+                }
                 dda_close();
                 capture = 0;
                 Sleep(200);
@@ -1363,7 +1473,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                     next_cd = GetTickCount64() + 250;
                     on_input = !desktop_differs();
                 }
-                int up = (capture == 1 || capture == 2) && on_input;
+                int up = ((capture == 1 && g_dda_got) || capture == 2) && on_input;
                 send_capture(up);
                 if (up && g_state)
                     g_state->cap_ms = (LONGLONG)GetTickCount64();
@@ -1378,8 +1488,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
                      * has used user32/DXGI) */
                     logf_("input desktop changed: exiting for a restart on it\n");
                     send_capture(0);
-                    if (g_state)
+                    if (g_state) {
+                        int wl = input_is_winlogon();
+                        if (wl >= 0)
+                            g_state->want_desk = wl;
                         g_state->exit_why = 3;
+                    }
                     InterlockedExchange(&g_dead, 1);
                     closesocket(g_s);
                     if (g_log)

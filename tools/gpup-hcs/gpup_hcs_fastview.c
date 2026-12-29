@@ -114,6 +114,12 @@ static int g_manual;              /* 0 automatic, 1 fast view, 2 RDP */
 static volatile LONG g_conn_up, g_frames_seen;
 static volatile LONG g_cap_up;              /* run 15: the guest's capture works (FV_CAPTURE) */
 static volatile ULONGLONG g_down_since_ms;  /* when the capture or the connection went down */
+static volatile ULONGLONG g_cap_up_ms;      /* run 16: when the capture came up */
+static ULONGLONG g_pend_ms;                 /* run 16: a switch waiting for its side's picture */
+static int g_ever_fast;                     /* run 16: the fast view was shown once */
+static volatile LONG g_guest_hz;            /* run 16: the guest output's rate (title) */
+static const wchar_t *g_msg;                /* run 16: a short message after a switch ... */
+static ULONGLONG g_msg_until;               /* ... until then */
 static volatile ULONGLONG g_last_msg_ms;
 static CRITICAL_SECTION g_dx_lock;
 /* relative mouse */
@@ -341,6 +347,7 @@ static int on_hello(const unsigned char *p, uint32_t n)
         logf_("present: falling back to GDI\n");
     }
     LeaveCriticalSection(&g_dx_lock);
+    InterlockedExchange(&g_guest_hz, (LONG)h.hz);
     logf_("guest: %ux%u at %u Hz, capture %s\n", h.w, h.h, h.hz,
           h.capture == 1 ? "desktop duplication" : h.capture == 2 ? "GDI" : "?");
     PostMessageW(g_wnd, WM_APP_HELLO, 0, 0);
@@ -360,6 +367,8 @@ static int on_frame(const unsigned char *p, uint32_t n, int bpp)
     size_t off = sizeof f;
     EnterCriticalSection(&g_lock);
     int ok = g_fb != NULL;
+    int want_px = !g_frames_seen; /* run 16: the first frame counts only when not all black */
+    unsigned any = 0;
     for (uint32_t i = 0; ok && i < f.nrects; i++) {
         struct fv_rect r;
         if (n - off < sizeof r) {
@@ -381,6 +390,9 @@ static int on_frame(const unsigned char *p, uint32_t n, int bpp)
         for (int row = 0; row < r.h; row++) {
             unsigned char *d = g_fb + ((size_t)(r.y + row) * (size_t)g_w + (size_t)r.x) * 4;
             const unsigned char *q = p + off + (size_t)row * (size_t)r.w * (size_t)bpp;
+            if (want_px && !any)
+                for (size_t k = 0; k < (size_t)r.w * (size_t)bpp; k += 7)
+                    any |= q[k];
             if (bpp == 4) {
                 memcpy(d, q, (size_t)r.w * 4);
             } else {
@@ -399,7 +411,8 @@ static int on_frame(const unsigned char *p, uint32_t n, int bpp)
     st.apply_t += qpc() - t_in;
     if (!ok || off != n)
         return 0;
-    InterlockedExchange(&g_frames_seen, 1);
+    if (!want_px || any || GetTickCount64() - g_cap_up_ms > 3000)
+        InterlockedExchange(&g_frames_seen, 1);
     double t = host_us(now);
     if (f.mark) {
         double d = t - host_us(g_mark_t[f.mark % MARKS]);
@@ -664,6 +677,8 @@ static DWORD WINAPI rx_thread(void *arg)
                             c.desktop[i] = '?';
                     logf_("guest capture %s (session %u, %s desktop)\n", c.up ? "up" : "down", c.session, c.desktop);
                     if (c.up) {
+                        if (!g_cap_up)
+                            g_cap_up_ms = GetTickCount64();
                         InterlockedExchange(&g_cap_up, 1);
                     } else { /* the fast view again with the first frame after this */
                         if (g_cap_up)
@@ -763,12 +778,121 @@ static void send_mouse(int x, int y, int wheel)
     send_msg(FV_MOUSE, &m, sizeof m);
 }
 
+/* ---- run 16: the switching message, a band over the (dimmed) picture ----
+ * Two owned layered popups over the client area (above the fast view and
+ * the RDP child alike): a dark veil and a centred band with the text in the
+ * system's message font. Click-through, never activated. */
+static HWND g_ov_dim, g_ov_band;
+static wchar_t g_ov_text[160];
+static int g_ov_mode; /* 0 hidden, 1 band low, no veil, 2 band centred over the veil */
+static HFONT g_ov_font;
+
+static LRESULT CALLBACK ov_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT r;
+        GetClientRect(h, &r);
+        if (h == g_ov_band) {
+            HBRUSH b = CreateSolidBrush(RGB(36, 36, 40));
+            FillRect(dc, &r, b);
+            DeleteObject(b);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 255, 255));
+            HGDIOBJ old = SelectObject(dc, g_ov_font);
+            DrawTextW(dc, g_ov_text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(dc, old);
+        } else {
+            FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if (msg == WM_NCHITTEST)
+        return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE)
+        return MA_NOACTIVATE;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void ov_place(void)
+{
+    if (!g_ov_band || !g_ov_mode)
+        return;
+    RECT c;
+    GetClientRect(g_wnd, &c);
+    MapWindowPoints(g_wnd, NULL, (POINT *)&c, 2);
+    HDC dc = GetDC(g_ov_band);
+    HGDIOBJ old = SelectObject(dc, g_ov_font);
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(dc, g_ov_text, (int)wcslen(g_ov_text), &sz);
+    SelectObject(dc, old);
+    ReleaseDC(g_ov_band, dc);
+    int cw = c.right - c.left, ch = c.bottom - c.top;
+    int bw = sz.cx + 2 * sz.cy, bh = sz.cy * 2;
+    if (bw > cw)
+        bw = cw;
+    int x = c.left + (cw - bw) / 2;
+    int y = g_ov_mode == 2 ? c.top + (ch - bh) / 2 : c.bottom - bh - ch / 10;
+    UINT f = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if (g_ov_mode == 2)
+        SetWindowPos(g_ov_dim, HWND_TOP, c.left, c.top, cw, ch, f);
+    else
+        ShowWindow(g_ov_dim, SW_HIDE);
+    SetWindowPos(g_ov_band, HWND_TOP, x, y, bw, bh, f);
+}
+
+static void ov_set(const wchar_t *text, int mode)
+{
+    if (!g_ov_band && text) {
+        WNDCLASSEXW wc = {.cbSize = sizeof wc, .lpfnWndProc = ov_proc, .hInstance = GetModuleHandleW(NULL),
+                          .hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW), .lpszClassName = L"VirtualSlopHcsBand"};
+        RegisterClassExW(&wc);
+        NONCLIENTMETRICSW nm = {.cbSize = sizeof nm};
+        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof nm, &nm, 0);
+        nm.lfMessageFont.lfHeight = nm.lfMessageFont.lfHeight * 3 / 2;
+        g_ov_font = CreateFontIndirectW(&nm.lfMessageFont);
+        DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        g_ov_dim = CreateWindowExW(ex, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, g_wnd, NULL, wc.hInstance, NULL);
+        g_ov_band = CreateWindowExW(ex, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, g_wnd, NULL, wc.hInstance, NULL);
+        if (g_ov_dim)
+            SetLayeredWindowAttributes(g_ov_dim, 0, 110, LWA_ALPHA);
+        if (g_ov_band)
+            SetLayeredWindowAttributes(g_ov_band, 0, 235, LWA_ALPHA);
+    }
+    if (!g_ov_band)
+        return;
+    if (!text)
+        mode = 0;
+    if (mode == g_ov_mode && (!text || !wcscmp(text, g_ov_text)))
+        return;
+    g_ov_mode = mode;
+    if (!mode) {
+        ShowWindow(g_ov_band, SW_HIDE);
+        ShowWindow(g_ov_dim, SW_HIDE);
+        return;
+    }
+    wcsncpy(g_ov_text, text, 159);
+    g_ov_text[159] = 0;
+    logf_("message: %ls\n", g_ov_text);
+    ov_place();
+    InvalidateRect(g_ov_band, NULL, TRUE);
+}
+
 /* ---- run 13: one window, RDP or the fast view ---- */
 static void update_title(void)
 {
-    wchar_t t[600];
+    wchar_t t[600], mode[64];
+    if (g_mode == 0)
+        wcscpy(mode, L"boot view (RDP)");
+    else if (g_guest_hz)
+        _snwprintf(mode, 63, L"fast view %ld Hz", (long)g_guest_hz);
+    else
+        wcscpy(mode, L"fast view");
+    mode[63] = 0;
     _snwprintf(t, 599, L"VirtualSlop \x2014 %ls (engine: Hyper-V HCS) \x2014 %ls%ls%ls", g_name,
-               g_mode == 0 ? L"RDP" : L"fast view", g_manual ? L" (fixed; window menu: Automatic)" : L"",
+               mode, g_manual ? L" (fixed; window menu: Automatic)" : L"",
                g_rel ? L" \x2014 mouse captured, Ctrl+Alt releases"
                      : g_rdp_pipe ? L" \x2014 Ctrl+Alt+F switches" : L"");
     t[599] = 0;
@@ -919,18 +1043,60 @@ static void mode_tick(void)
             }
         }
     }
-    /* run 15: live = the guest's capture works on its input desktop and a
-     * frame came from it; a gap (lock, UAC, logoff, a new capture process)
-     * shows RDP only after 1.5 s */
+    /* run 16, one way: RDP from boot until the guest's capture is up and its
+     * first non-black frame is here, then the fast view for good. A gap
+     * (lock, UAC, logoff, a new capture process) stays in the fast view;
+     * only a capture or stream down for 6 s (the guest service gives up
+     * after 5 s and attaches Hyper-V Video again) goes back to RDP. */
     int live = g_conn_up && g_cap_up && g_frames_seen;
     int m = !g_rdp_pipe ? 1 : g_manual == 1 ? 1 : g_manual == 2 ? 0 : live;
-    if (!g_manual && !live && g_mode == 1 && g_rdp_pipe && GetTickCount64() - g_down_since_ms < 1500)
+    if (!g_manual && !live && g_mode == 1 && g_rdp_pipe && GetTickCount64() - g_down_since_ms < 6000)
         m = 1;
-    set_mode(m, g_manual ? "switched by hand"
-                : live   ? "the guest's capture is up"
-                : !g_conn_up ? "no fast stream"
-                : !g_cap_up  ? "the guest's capture is down (desktop change?)"
-                             : "waiting for the first frame");
+    /* run 16, a calm switch: the side being left stays, dimmed, under a
+     * message band until the other side has its picture: the fast view
+     * after its first non-black frame (10 s at most), RDP after the guest
+     * has attached Hyper-V Video and RDP has redrawn (2.5 s when chosen by
+     * hand, 1 s after the fallback, where the guest gave up 1 s before) */
+    ULONGLONG now = GetTickCount64();
+    if (m != g_mode && g_rdp_pipe && (g_ever_fast || m == 1)) { /* not the first RDP at start */
+        if (!g_pend_ms) {
+            g_pend_ms = now;
+            logf_("switching to %s ...\n", m == 1 ? "the fast view" : "RDP");
+        }
+        ULONGLONG wait = m == 1 ? (live ? 0 : 10000) : g_manual == 2 ? 2500 : 1000;
+        if (now - g_pend_ms < wait) {
+            ov_set(m == 1           ? L"Switching to the fast view\x2026"
+                   : g_manual == 2  ? L"Switching to the boot view (RDP)\x2026"
+                                    : L"The fast view stopped: showing the boot view (RDP)",
+                   2);
+            return;
+        }
+        logf_("switch after %llu ms\n", now - g_pend_ms);
+        if (m == 1 && !live) {
+            g_msg = L"The fast view has no picture yet";
+            g_msg_until = now + 5000;
+        } else if (m == 0 && g_manual != 2) {
+            g_msg = L"The fast view stopped: showing the boot view (RDP)";
+            g_msg_until = now + 5000;
+        } else {
+            g_msg_until = 0;
+        }
+        g_pend_ms = 0;
+        set_mode(m, g_manual ? "switched by hand"
+                    : live   ? "the guest's capture is up"
+                    : !g_conn_up ? "no fast stream for 6 s"
+                    : !g_cap_up  ? "the guest's capture is down for 6 s"
+                                 : "no picture for 6 s");
+    }
+    g_pend_ms = 0;
+    if (g_mode == 1)
+        g_ever_fast = 1;
+    if (now < g_msg_until)
+        ov_set(g_msg, 1);
+    else if (g_rdp_pipe && g_mode == 0 && !g_manual && !g_ever_fast)
+        ov_set(g_conn_up ? L"Starting the fast view\x2026" : L"Booting \x2014 the fast view starts after the guest's service", 1);
+    else
+        ov_set(NULL, 0);
 }
 
 /* Ctrl+Alt+F switches; Ctrl+Alt releases a captured mouse. A low-level
@@ -1009,6 +1175,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE:
         if (g_rdp)
             MoveWindow(g_rdp, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+        ov_place();
         if (g_rel) {
             RECT r;
             GetClientRect(h, &r);
@@ -1017,6 +1184,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_MOVE:
+        ov_place();
         if (g_rel) {
             RECT r;
             GetClientRect(h, &r);
@@ -1093,6 +1261,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         /* first size: the guest's, at most 90% of the work area; in the one
          * window only once (it shows RDP too, which has its own size) */
         static int sized;
+        update_title(); /* the guest's rate */
         if (g_rdp_pipe && sized++)
             return 0;
         RECT work, wr;

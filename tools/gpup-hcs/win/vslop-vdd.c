@@ -15,9 +15,12 @@
  *                                      rate <= HZ (default: highest); the
  *                                      other displays go to its right
  *   vslop-vdd modes                    the virtual monitor's modes
- *   vslop-vdd on [W H [HZ]]            run 15: enable + wait for the monitor
- *                                      + primary in one go, each step timed
- *                                      (run it in the console session)
+ *   vslop-vdd on [W H [HZ]]            enable + wait for the monitor + primary
+ *                                      + (run 16) detach the other displays
+ *                                      (Hyper-V Video), each step timed; run
+ *                                      it in the console session
+ *   vslop-vdd off                      run 16: disable the device and attach
+ *                                      Hyper-V Video again as the primary
  *   vslop-vdd enable | disable         turn the virtual monitor's device on
  *                                      or off (persistent; run 13: the
  *                                      vslop-screen service owns it, so
@@ -219,6 +222,7 @@ static int do_modes(void)
 }
 
 static ULONGLONG g_t0;
+static int g_only; /* "on": detach the other displays */
 static unsigned long ms(void) { return (unsigned long)(GetTickCount64() - g_t0); }
 
 static int vdd_attached(const wchar_t *name)
@@ -295,6 +299,14 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
         DEVMODEW o = {.dmSize = sizeof o};
         if (!EnumDisplaySettingsW(dv.DeviceName, ENUM_CURRENT_SETTINGS, &o))
             continue;
+        if (g_only) { /* detached: width and height 0 */
+            o.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+            o.dmPosition.x = o.dmPosition.y = 0;
+            o.dmPelsWidth = o.dmPelsHeight = 0;
+            LONG r2 = ChangeDisplaySettingsExW(dv.DeviceName, &o, NULL, CDS_UPDATEREGISTRY | CDS_NORESET, NULL);
+            wprintf(L"primary: %ls (%ls) detached: %ld\n", dv.DeviceName, dv.DeviceString, r2);
+            continue;
+        }
         o.dmFields = DM_POSITION;
         o.dmPosition.x = x;
         o.dmPosition.y = 0;
@@ -307,6 +319,64 @@ static int do_primary(DWORD w, DWORD h, DWORD hz)
     wprintf(L"primary: after\n");
     list_displays();
     return r == DISP_CHANGE_SUCCESSFUL ? 0 : 1;
+}
+
+/* off: the device disabled, then a display other than the virtual
+ * monitor attached as the primary (Hyper-V Video); if that does not take,
+ * the extend topology */
+static int do_off(void)
+{
+    g_t0 = GetTickCount64();
+    g_state_change = DICS_DISABLE;
+    int n = for_vdd(set_state);
+    wprintf(L"off: disabled %d device(s) (%lu ms)\n", n, ms());
+    wchar_t vname[32];
+    for (int i = 0; i < 30 && find_vdd_display(vname); i++)
+        Sleep(100);
+    DISPLAY_DEVICEW dv;
+    int attached = 0;
+    for (DWORD i = 0;; i++) {
+        memset(&dv, 0, sizeof dv);
+        dv.cb = sizeof dv;
+        if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
+            break;
+        if (wcsstr(dv.DeviceString, L"Virtual Display"))
+            continue;
+        if (dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) {
+            attached = 1;
+            continue;
+        }
+        if (attached)
+            continue;
+        /* its stored mode, else the largest 32-bit mode up to 1920x1080 */
+        DEVMODEW best = {.dmSize = sizeof best}, dm = {.dmSize = sizeof dm};
+        if (!EnumDisplaySettingsW(dv.DeviceName, ENUM_REGISTRY_SETTINGS, &best) || !best.dmPelsWidth) {
+            memset(&best, 0, sizeof best);
+            best.dmSize = sizeof best;
+            for (DWORD k = 0; EnumDisplaySettingsW(dv.DeviceName, k, &dm); k++)
+                if (dm.dmBitsPerPel == 32 && dm.dmPelsWidth <= 1920 && dm.dmPelsHeight <= 1080 &&
+                    (unsigned long long)dm.dmPelsWidth * dm.dmPelsHeight >
+                        (unsigned long long)best.dmPelsWidth * best.dmPelsHeight)
+                    best = dm;
+        }
+        if (!best.dmPelsWidth)
+            continue;
+        best.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+        best.dmPosition.x = best.dmPosition.y = 0;
+        LONG r = ChangeDisplaySettingsExW(dv.DeviceName, &best, NULL, CDS_SET_PRIMARY | CDS_UPDATEREGISTRY | CDS_NORESET,
+                                          NULL);
+        LONG r2 = ChangeDisplaySettingsExW(NULL, NULL, NULL, 0, NULL);
+        wprintf(L"off: %ls (%ls) attached %lux%lu as primary: %ld/%ld (%lu ms)\n", dv.DeviceName, dv.DeviceString,
+                best.dmPelsWidth, best.dmPelsHeight, r, r2, ms());
+        attached = r == DISP_CHANGE_SUCCESSFUL && r2 == DISP_CHANGE_SUCCESSFUL;
+    }
+    if (!attached) {
+        LONG r = SetDisplayConfig(0, NULL, 0, NULL, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        wprintf(L"off: no display attached: extend topology: %ld (%lu ms)\n", r, ms());
+    }
+    list_displays();
+    wprintf(L"off: done (%lu ms)\n", ms());
+    return 0;
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -327,8 +397,11 @@ int wmain(int argc, wchar_t **argv)
         DWORD hz = argc >= 5 ? (DWORD)_wtoi(argv[4]) : 0;
         return do_primary(w, h, hz);
     }
+    if (argc >= 2 && !wcscmp(argv[1], L"off"))
+        return do_off();
     if (argc >= 2 && !wcscmp(argv[1], L"on")) {
         g_t0 = GetTickCount64();
+        g_only = 1;
         g_state_change = DICS_ENABLE;
         int n = for_vdd(set_state);
         wprintf(L"on: enabled %d device(s) (%lu ms)\n", n, ms());
@@ -350,6 +423,6 @@ int wmain(int argc, wchar_t **argv)
         wprintf(L"remove: %d device(s)\n", n);
         return 0;
     }
-    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | enable | disable | remove\n");
+    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | off | enable | disable | remove\n");
     return 2;
 }

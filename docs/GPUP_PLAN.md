@@ -3515,6 +3515,53 @@ connection and its pings counted as "stream up".
   1.5 s sleep after applying is gone. The capture checks for a new primary
   display every 250 ms (was 1 s).
 
+### 5.22 Run 15 results; run 16: one way, like appsandbox
+
+Run 15 (owner): d3dspin flip-discard with vsync ran 159.8 fps on the 165 Hz
+virtual monitor (so the cube now follows the refresh rate; 1000+ fps
+earlier was without vsync limits on Hyper-V Video); `vslop-vdd on` took
+219 ms. Fault: after a logoff the service started the capture on
+winsta0\Default while Winlogon had the input; the capture moved its thread
+to Winlogon, reported "capture up", and then lost duplication access every
+0.45 s (0x887A0026) without one frame, so the 3 s safety net never fired
+and RDP showed only the black, secondary Hyper-V Video ("black screen in
+the login screen"). Switching also showed a black picture for seconds.
+
+Owner decision: one way, as appsandbox does (facts from its ui.c and
+agent, MIT): RDP from boot until the fast view has a picture, then the fast
+view for good.
+
+Run 16:
+- Service: the virtual monitor goes on at service start, as the only
+  display (`vslop-vdd on` now also detaches the other displays: Hyper-V
+  Video's output gets width/height 0, the adapter device stays enabled), and
+  stays on through lock, UAC, logoff and logon. Fallback only when needed:
+  capture down for 5 s (10 s just after turning on), the host choosing RDP
+  by hand, service stop and shutdown: `vslop-vdd off` (new: disable the
+  device, attach the Hyper-V Video display again as primary, extend
+  topology if nothing is attached), run in the console session; the third
+  failure's recovery command is `vslop-vdd off` too. After a fallback it
+  turns on again once a capture works for 2 s.
+- Capture: "up" only after a frame came from the duplication since it was
+  opened; 8 losses in a row without a frame end the process (exit 5). A
+  process started on another desktop than the input one exits at once
+  (exit 4); on exits 3/4/5 it writes the input desktop into the shared
+  state and the service starts the next one there (winsta0\Winlogon or
+  winsta0\Default). The output is found by being primary, the monitor by
+  its adapter name, never by the DISPLAYn number.
+- Host window: one way; a gap stays in the fast view; only a capture or
+  stream down for 6 s goes back to RDP. The first fast frame counts only
+  when not all black (or after 3 s). A switch keeps the side it leaves,
+  dimmed, under a centred band in the system message font ("Switching to
+  the fast view...", "Switching to the boot view (RDP)...", "The fast view
+  stopped: showing the boot view (RDP)"; "Starting the fast view..." at the
+  bottom while booting), until the other side has a picture: the fast view
+  with its first non-black frame (10 s at most, then "The fast view has no
+  picture yet"), RDP after 2.5 s (by hand) or 1 s (fallback). The title
+  says "boot view (RDP)" or "fast view 165 Hz". Ctrl+Alt+F stays as a
+  debugging aid.
+- Deliverable: hcs-w16.cmd (as run 15), hcs-w16-in.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
