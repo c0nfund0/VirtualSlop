@@ -1225,6 +1225,183 @@ static void test_delay_offer(void)
     setup_bus();
 }
 
+/* route B (dev_gpupv_present.c): vslop's buffers and existing-heap allocations */
+static unsigned fb_live, fstd_n;
+static uint64_t fstd_size;
+static void *fake_buf_alloc(uint64_t size) { void *p = aligned_alloc(4096, (size_t)size); if (p) { memset(p, 0, (size_t)size); fb_live++; } return p; }
+static void fake_buf_free(void *mem, uint64_t size) { (void)size; if (mem) { free(mem); fb_live--; } }
+static int32_t fake_alloc_std(uint32_t dev, void *mem, uint64_t size, uint32_t *alloc)
+{
+    if (dev != 0x888 || !mem || ((uintptr_t)mem & 0xFFF)) return (int32_t)0xC000000Du;
+    fstd_n++; fstd_size = size; *alloc = 0x7000 + fstd_n;
+    return 0;
+}
+static void test_present(uint8_t *b, uint8_t *r, uint32_t dv)
+{
+    uint32_t n, rl;
+    char m[256];
+    uint8_t q[40];
+    /* 39: CDD's standard allocation driver data, vslop's own (CDD=on here) */
+    memset(q, 0, sizeof q);
+    p32(q, 1); p32(q + 16, 1024); p32(q + 20, 768); p32(q + 24, 21); p32(q + 36, 0);
+    n = dxg_vgpu(b, 39, q, 40);
+    CHECK(vg_call(b, n, 0x300, r, 2048, &rl) && rl == 40 && le32(r) == 0 && le32(r + 4) == 32 && le32(r + 8) == 0 && le32(r + 12) == 1024,
+          "DDIGETSTANDARDALLOCATIONDRIVERDATA sizes 0: our sizes (32, 0), the primary's data back (40 bytes)");
+    p32(q + 4, 32);
+    n = dxg_vgpu(b, 39, q, 40);
+    uint8_t desc[32];
+    CHECK(vg_call(b, n, 0x301, r, 2048, &rl) && rl == 72 && le32(r) == 0 && le32(r + 4) == 32 && !memcmp(r + 36, "VSLPSTD1", 8) &&
+          le32(r + 36 + 8) == 1 && le32(r + 36 + 24) == 4096, "39 with a 32-byte buffer: vslop's driver data, pitch 4096 (72 bytes)");
+    memcpy(desc, r + 36, 32);
+    p32(q + 4, 16);
+    n = dxg_vgpu(b, 39, q, 40);
+    CHECK(vg_call(b, n, 0x302, r, 2048, &rl) && rl == 8 && le32(r) == 0xC000000Du, "39 with a 16-byte buffer: refused (short: the guest fails it)");
+    p32(q + 4, 0); p32(q + 16, 20000);
+    n = dxg_vgpu(b, 39, q, 40);
+    CHECK(vg_call(b, n, 0x303, r, 2048, &rl) && rl == 8 && le32(r) == 0xC000000Du, "39 20000 pixels wide: refused");
+    memset(q, 0, sizeof q);
+    p32(q, 3); p32(q + 16, 256); p32(q + 20, 8);
+    n = dxg_vgpu(b, 39, q, 40);
+    CHECK(vg_call(b, n, 0x304, r, 2048, &rl) && rl == 40 && le32(r) == 0 && le32(r + 20) == 1024, "39 staging 256x8: pitch 1024 in its data");
+    p32(q + 4, 32);
+    n = dxg_vgpu(b, 39, q, 40);
+    vg_call(b, n, 0x305, r, 2048, &rl);
+    uint8_t sdesc[32];
+    memcpy(sdesc, r + 36, 32);
+    gpupv_ctl_set("CDD", "", m, sizeof m);
+    n = dxg_vgpu(b, 39, q, 40);
+    CHECK(vg_call(b, n, 0x306, r, 2048, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "39 without CDD=on: refused");
+    gpupv_ctl_set("CDD", "on", m, sizeof m);
+    /* CREATEALLOCATION with that driver data: the primary, vslop's buffer behind an existing-heap allocation */
+    uint8_t ca[52 + 32];
+    memset(ca, 0, sizeof ca);
+    p32(ca, dv); p32(ca + 16, 1); p32(ca + 20, 0x1); p32(ca + 44, 32); memcpy(ca + 52, desc, 32);
+    unsigned fb0 = fb_live, fs0 = fstd_n;
+    n = dxg_vgpu(b, 4, ca, sizeof ca);
+    CHECK(vg_call(b, n, 0x310, r, 2048, &rl) && rl == 120 && le32(r + 4) != 0 && le32(r + 16) != 0 && le32(r + 20) == 32 && le32(r + 32) == 3145728 &&
+          le32(r + 48) == 1024 && le32(r + 52) == 768 && le32(r + 56) == 21 && !memcmp(r + 88, "VSLPSTD1", 8) && fb_live == fb0 + 1 &&
+          fstd_n == fs0 + 1 && fstd_size == 3145728, "CREATEALLOCATION of the shared primary: an emulated resource, 3 MB host buffer, size and description back");
+    uint32_t pres = le32(r + 4), prim = le32(r + 16);
+    uint64_t psz = 0;
+    uint8_t *pbuf = gpupv_sysmem_host(prim, &psz);
+    CHECK(pbuf && psz == 3145728 && gpupv_sysmem_is(prim), "the primary's host buffer");
+    p32(ca + 52 + 24, 4000);
+    n = dxg_vgpu(b, 4, ca, sizeof ca);
+    CHECK(vg_call(b, n, 0x311, r, 2048, &rl) && rl == 8 && le32(r) == 0xC000000Du && fb_live == fb0 + 1, "driver data with another pitch: refused");
+    /* the staging surface with the guest's pages */
+    memcpy(ca + 52, sdesc, 32); p32(ca + 20, 0x20);
+    n = dxg_vgpu(b, 4, ca, sizeof ca);
+    CHECK(vg_call(b, n, 0x312, r, 2048, &rl) && rl == 120 && le32(r + 4) == 0 && le32(r + 32) == 8192, "the staging surface, existing system memory: 8192 bytes");
+    uint32_t stg = le32(r + 16);
+    uint8_t pat[8192];
+    for (unsigned i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)(i * 7 + 1);
+    g_put(0x1F0000, pat, sizeof pat);
+    uint8_t sp[16 + 24];
+    memset(sp, 0, sizeof sp);
+    p32(sp, dv); p32(sp + 4, stg); p32(sp + 8, 3); p32(sp + 16, 0x1F0); p32(sp + 24, 0x1F1); p32(sp + 32, 0x1F2);
+    n = dxg_vgpu(b, 66, sp, sizeof sp);
+    CHECK(vg_call(b, n, 0x313, r, 2048, &rl) && le32(r) == 0xC000000Du, "SETEXISTINGSYSMEMPAGES of 3 pages into 2: refused");
+    p32(sp + 8, 2); p32(sp + 24, 0x300);
+    n = dxg_vgpu(b, 66, sp, 32);
+    CHECK(vg_call(b, n, 0x314, r, 2048, &rl) && le32(r) == 0xC000000Du, "a page outside guest RAM: refused");
+    p32(sp + 24, 0x1F1); p32(sp + 4, prim);
+    n = dxg_vgpu(b, 66, sp, 32);
+    CHECK(vg_call(b, n, 0x315, r, 2048, &rl) && le32(r) == 0xC000000Du, "pages for an allocation without existing system memory: refused");
+    p32(sp + 4, stg); p32(sp + 8, 1);
+    n = dxg_vgpu(b, 66, sp, 24);
+    uint8_t *sbuf = gpupv_sysmem_host(stg, NULL);
+    CHECK(vg_call(b, n, 0x316, r, 2048, &rl) && le32(r) == 0 && sbuf && sbuf[0] == 0, "one page named: nothing copied yet");
+    p32(sp + 12, 1); p32(sp + 16, 0x1F1);
+    n = dxg_vgpu(b, 66, sp, 24);
+    CHECK(vg_call(b, n, 0x317, r, 2048, &rl) && le32(r) == 0 && !memcmp(sbuf, pat, sizeof pat), "the second page: the guest's bytes in the host buffer");
+    /* BLT from the primary to the staging surface: a CPU copy, then the guest's pages */
+    for (unsigned i = 0; i < 64; i++) pbuf[4096 + i] = (uint8_t)(0xC0 + i);
+    uint8_t bl[56];
+    memset(bl, 0, sizeof bl);
+    p32(bl + 8, prim); p32(bl + 12, stg);
+    p32(bl + 16, 0); p32(bl + 20, 1); p32(bl + 24, 16); p32(bl + 28, 2);
+    p32(bl + 32, 0); p32(bl + 36, 0); p32(bl + 40, 16); p32(bl + 44, 1);
+    n = dxg_vgpu(b, 38, bl, sizeof bl);
+    uint8_t gp[64];
+    CHECK(vg_call(b, n, 0x318, r, 2048, &rl) && le32(r) == 0 && (g_get(0x1F0000, gp, 64), gp[0] == 0xC0 && gp[63] == 0xFF),
+          "BLT primary row 1 -> staging row 0: in the guest's page");
+    p32(bl + 44, 2);
+    n = dxg_vgpu(b, 38, bl, sizeof bl);
+    CHECK(vg_call(b, n, 0x319, r, 2048, &rl) && le32(r) == 0xC00000BBu, "BLT with a stretch: not supported");
+    p32(bl + 44, 1); p32(bl + 40, 300);
+    n = dxg_vgpu(b, 38, bl, sizeof bl);
+    CHECK(vg_call(b, n, 0x31A, r, 2048, &rl) && le32(r) == 0xC00000BBu, "BLT past the staging surface: not supported");
+    /* CDDSYNCGPUACCESS: host-newer bytes to the guest */
+    gpupv_sysmem_mark(stg, GPVP_HOST_NEWER);
+    sbuf[100] = 0x5A;
+    uint8_t cs[8] = { 0 };
+    p32(cs, stg); cs[4] = 1;
+    n = dxg_vgpu(b, 47, cs, 8);
+    uint8_t one;
+    CHECK(vg_call(b, n, 0x320, r, 2048, &rl) && rl == 8 && le32(r) == 0 && (g_get(0x1F0000 + 100, &one, 1), one == 0x5A), "CDDSYNCGPUACCESS: the host's bytes in the guest's page");
+    g_put(0x1F0000 + 200, "\x77", 1);
+    gpupv_sysmem_before_gpu(dv);
+    CHECK(sbuf[200] == 0x77, "before GPU work: the guest's write (access 1: guest newer) in the host buffer");
+    p32(cs, 0x40400FC0u);
+    n = dxg_vgpu(b, 47, cs, 8);
+    CHECK(vg_call(b, n, 0x321, r, 2048, &rl) && le32(r) == 0xC000000Du, "CDDSYNCGPUACCESS of an allocation not ours: refused");
+    n = dxg_vgpu(b, 37, NULL, 0);
+    CHECK(vg_call(b, n, 0x322, r, 2048, &rl) && le32(r) == 0, "FLUSHHEAPTRANSITIONS: success");
+    gpupv_ctl_set("FLUSHHEAP", "off", m, sizeof m);
+    n = dxg_vgpu(b, 37, NULL, 0);
+    CHECK(vg_call(b, n, 0x323, r, 2048, &rl) && le32(r) == 0xC00000BBu, "FLUSHHEAP=off: refused");
+    gpupv_ctl_set("FLUSHHEAP", "", m, sizeof m);
+    /* an existing heap as a standard allocation (D3DKMT_CREATESTANDARDALLOCATION in the resource's data) */
+    uint8_t eh[52 + 24];
+    memset(eh, 0, sizeof eh);
+    p32(eh, dv); p32(eh + 12, 24); p32(eh + 16, 1); p32(eh + 20, 0x10020); p32(eh + 52, 1); p32(eh + 60, 8192);
+    n = dxg_vgpu(b, 4, eh, sizeof eh);
+    CHECK(vg_call(b, n, 0x324, r, 2048, &rl) && rl == 88 && le32(r + 32) == 8192 && fstd_size == 8192, "existing heap 8192 bytes: taken, its size back");
+    p32(eh + 60, 8193);
+    n = dxg_vgpu(b, 4, eh, sizeof eh);
+    CHECK(vg_call(b, n, 0x325, r, 2048, &rl) && rl == 8 && le32(r) == 0xC000000Du, "existing heap of an unaligned size: refused");
+    p32(eh + 60, 0x40000000u);
+    n = dxg_vgpu(b, 4, eh, sizeof eh);
+    CHECK(vg_call(b, n, 0x326, r, 2048, &rl) && rl == 8 && le32(r) == 0xC000000Du, "existing heap of 1 GB: refused");
+    /* OPENRESOURCE: a share made here, new handles for the same host objects */
+    uint8_t sh[52];
+    memset(sh, 0, sizeof sh);
+    p32(sh, dv); p32(sh + 16, 1); p32(sh + 20, 0x3);
+    n = dxg_vgpu(b, 4, sh, sizeof sh);
+    CHECK(vg_call(b, n, 0x330, r, 2048, &rl) && rl == 88 && le32(r + 8) == le32(r + 4) + 2, "CREATEALLOCATION create_shared: the global share back");
+    uint32_t sres = le32(r + 4), gsh = le32(r + 8);
+    uint8_t orq[20];
+    memset(orq, 0, sizeof orq);
+    p32(orq, dv); p32(orq + 8, gsh); p32(orq + 12, 1);
+    n = dxg_vgpu(b, 32, orq, 20);
+    CHECK(vg_call(b, n, 0x331, r, 2048, &rl) && rl == 16 && le32(r + 4) == 0 && le32(r) != 0 && le32(r + 8) != 0, "OPENRESOURCE: a resource and its allocation");
+    uint32_t oal = le32(r + 8);
+    p32(orq + 12, 2);
+    n = dxg_vgpu(b, 32, orq, 20);
+    CHECK(vg_call(b, n, 0x332, r, 2048, &rl) && rl == 8 && le32(r + 4) == 0xC000000Du, "OPENRESOURCE with the wrong count: refused");
+    p32(orq + 12, 1); orq[4] = 1;
+    n = dxg_vgpu(b, 32, orq, 20);
+    CHECK(vg_call(b, n, 0x333, r, 2048, &rl) && le32(r + 4) == 0xC000000Du, "OPENRESOURCE of an NT handle: refused");
+    orq[4] = 0; p32(orq + 8, pres + 2);
+    n = dxg_vgpu(b, 32, orq, 20);
+    CHECK(vg_call(b, n, 0x334, r, 2048, &rl) && le32(r + 4) == 0xC000000Du, "OPENRESOURCE of a resource not shared: refused");
+    p32(cs, oal); cs[4] = 0;
+    n = dxg_vgpu(b, 47, cs, 8);
+    CHECK(vg_call(b, n, 0x335, r, 2048, &rl) && le32(r) == 0, "the opened allocation is ours");
+    unsigned fr0 = fa_res;
+    uint8_t da[16];
+    memset(da, 0, sizeof da);
+    p32(da, dv); p32(da + 4, sres);
+    n = dxg_vgpu(b, 5, da, 16);
+    CHECK(vg_call(b, n, 0x336, r, 2048, &rl) && le32(r) == 0 && fa_res == fr0 - 1, "the owner's resource destroyed: the host's once");
+    n = dxg_vgpu(b, 47, cs, 8);
+    CHECK(vg_call(b, n, 0x337, r, 2048, &rl) && le32(r) == 0xC000000Du, "the opened handles died with it");
+    /* the primary's resource destroyed: its allocation and buffer go (after the host allocation) */
+    unsigned fbl = fb_live;
+    p32(da + 4, pres);
+    n = dxg_vgpu(b, 5, da, 16);
+    CHECK(vg_call(b, n, 0x338, r, 2048, &rl) && le32(r) == 0 && fb_live == fbl - 1 && !gpupv_sysmem_is(prim), "the emulated resource destroyed: the primary and its buffer");
+}
 static void test_vgpu(void)
 {
     static uint8_t b[2048], r[2048];
@@ -1312,6 +1489,7 @@ static void test_vgpu(void)
         h.escape = fake_escape; h.map_va = fake_map_va; h.reserve_va = fake_reserve_va; h.free_va = fake_free_va;
         h.make_resident = fake_make_resident; h.evict = fake_evict; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
+        h.buf_alloc = fake_buf_alloc; h.buf_free = fake_buf_free; h.alloc_std = fake_alloc_std;
         h.iospace_map_rw = fake_iospace_map_rw; h.wait_start = fake_wait_start; h.wait_poll = fake_wait_poll; h.wait_end = fake_wait_end;
         h.host_pid = 0x1234; h.alloc_size = fake_alloc_size;
         h.submit = fake_submit; h.signal_gpu = fake_signal_gpu; h.wait_gpu = fake_wait_gpu; h.ctx_probe = fake_ctx_probe;
@@ -1925,6 +2103,7 @@ static void test_vgpu(void)
             gpupv_ctl_set("CDD", "on", cm, sizeof cm);
             n = dxg_vgpu(b, 0, cdv, 8);
             CHECK(vg_call(b, n, 0x9E, r, sizeof r, &rl) && rl == 8 && le32(r) != 0 && fd_live == fdl + 1, "CREATEDEVICE for CDD with CDD=on: taken");
+            test_present(b, r, dv);   /* route B (dev_gpupv_present.c), CDD on */
             gpupv_ctl_set("CDD", "", cm, sizeof cm);
             /* QUERYADAPTERINFO 0 (UMDRIVERPRIVATE): off unless UMDPRIVATE=on */
             static uint8_t qu[8 + 600];
