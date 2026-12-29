@@ -2666,12 +2666,12 @@ static int32_t whp_gpup_sync_create(uint32_t host_device, uint32_t type, uint32_
         if (sd < 0) return sd;
         host_device = kmt_dev;
     }
-    if (!kmt_csync || (type != 3 && type != 5)) return (int32_t)0xC00000BBu;
+    if (!kmt_csync || (type != 1 && type != 2 && type != 3 && type != 5)) return (int32_t)0xC00000BBu;
     KmtCreateSync2 c;
     int32_t st;
     memset(&c, 0, sizeof c);
     c.hDevice = host_device; c.type = type; c.flags = flags;
-    c.u[0] = initial;   /* a fence's or a monitored fence's initial value */
+    c.u[0] = initial;   /* a fence's or a monitored fence's initial value; a mutex's state; a semaphore's maximum and count */
     if (type == 5) c.u[3] = affinity;   /* MonitoredFence: +0 initial, +8 CPU VA, +16 GPU VA (out), +24 engine affinity */
     st = (int32_t)kmt_csync(&c);
     if (st >= 0) { *host = c.hSync; *cpu_va = type == 5 ? c.u[1] : 0; *gpu_va = type == 5 ? c.u[2] : 0; }
@@ -2751,6 +2751,23 @@ static void whp_gpup_alloc_destroy(uint32_t device, uint32_t resource, const uin
     d.hDevice = device; d.hResource = resource; d.list = count ? (const UINT *)allocs : NULL; d.count = count;
     d.flags = 1;   /* AssumeNotInUse: the guest's objects are gone */
     kmt_dalloc(&d);
+}
+/* D3DKMT_ESCAPE (x64, 32 bytes): +0 hAdapter, +4 hDevice, +8 type, +12
+ * flags, +16 the private data, +24 its size, +28 hContext. */
+typedef struct { UINT hAdapter, hDevice, type, flags; void *priv; UINT priv_len, hContext; } KmtEscape;
+_Static_assert(sizeof(KmtEscape) == 32, "D3DKMT_ESCAPE");
+typedef KmtStatus (APIENTRY *KmtEscapeFn)(const KmtEscape *);
+static KmtEscapeFn kmt_esc;
+static int32_t whp_gpup_escape(uint32_t device, uint32_t context, uint32_t flags, uint8_t *data, uint32_t len)
+{
+    uint8_t probe[4];
+    if (!kmt_h) whp_gpup_qai(13, probe, 4);   /* opens the adapter once */
+    if (!kmt_esc || !kmt_h) return (int32_t)0xC00000BBu;
+    KmtEscape e;
+    memset(&e, 0, sizeof e);
+    e.hAdapter = kmt_h; e.hDevice = device; e.type = 0; e.flags = flags; e.priv = len ? data : NULL; e.priv_len = len; e.hContext = context;
+    kmt_guard_on();
+    return kmt_guard_off((int32_t)kmt_esc(&e), "D3DKMTEscape");
 }
 /* D3DKMT_CREATEPAGINGQUEUE (x64, 32 bytes): +0 hDevice, +4 priority,
  * +8 hPagingQueue, +12 hSyncObject, +16 the fence's CPU VA (out), +24
@@ -2865,6 +2882,7 @@ static void whp_gpup_host(void)
     kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
     kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
     kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
+    kmt_esc = g ? (KmtEscapeFn)(void (*)(void))GetProcAddress(g, "D3DKMTEscape") : NULL;
     kmt_calloc = g ? (KmtCreateAllocFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateAllocation2") : NULL;
     kmt_dalloc = g ? (KmtDestroyAlloc2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyAllocation2") : NULL;
     kmt_cpq = g ? (KmtCreatePqFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreatePagingQueue") : NULL;
@@ -3020,6 +3038,7 @@ static void whp_gpup_host(void)
         best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
         best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
         best.context_create = whp_gpup_context_create; best.context_destroy = whp_gpup_context_destroy;
+        best.escape = whp_gpup_escape;
         best.alloc_create = whp_gpup_alloc_create; best.alloc_destroy = whp_gpup_alloc_destroy;
         best.pq_create = whp_gpup_pq_create; best.pq_destroy = whp_gpup_pq_destroy;
         best.iospace_map = whp_gpup_iospace_map; best.iospace_unmap = whp_gpup_iospace_unmap;

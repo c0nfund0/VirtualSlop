@@ -958,9 +958,17 @@ static uint64_t fs_cva = 0x7000123u;
 static int32_t fake_sync_create(uint32_t host_device, uint32_t type, uint32_t flags, uint64_t initial, uint32_t affinity,
                                 uint32_t *host, uint64_t *cpu_va, uint64_t *gpu_va)
 {
-    if (type != 3 && type != 5) return (int32_t)0xC000000Du;
+    if (type != 1 && type != 2 && type != 3 && type != 5) return (int32_t)0xC000000Du;
     fs_dev = host_device; fs_flags = flags; fs_initial = initial; fs_aff = affinity; fs_live++; *host = 0x777;
     *cpu_va = type == 5 ? fs_cva : 0; *gpu_va = type == 5 ? 0xABC000u : 0;
+    return 0;
+}
+static uint32_t fe_dev, fe_ctx, fe_len;
+static int32_t fake_escape(uint32_t device, uint32_t context, uint32_t flags, uint8_t *data, uint32_t len)
+{
+    (void)flags;
+    fe_dev = device; fe_ctx = context; fe_len = len;
+    if (len) data[0] ^= 0xFF;   /* the driver's answer */
     return 0;
 }
 static unsigned fa_res, fa_allocs, fa_single;
@@ -1185,7 +1193,7 @@ static void test_vgpu(void)
         h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
         h.device_create = fake_device_create; h.device_destroy = fake_device_destroy; h.stats = fake_stats;
         h.context_create = fake_context_create; h.context_destroy = fake_context_destroy;
-        h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
+        h.escape = fake_escape; h.alloc_create = fake_alloc_create; h.alloc_destroy = fake_alloc_destroy;
         h.pq_create = fake_pq_create; h.pq_destroy = fake_pq_destroy; h.iospace_map = fake_iospace_map; h.iospace_unmap = fake_iospace_unmap;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
@@ -1451,6 +1459,34 @@ static void test_vgpu(void)
                 p32(ca + 52 + 4, 4);
                 n = dxg_vgpu(b, 4, ca, sizeof ca);
                 CHECK(vg_call(b, n, 0xB8, r, sizeof r, &rl) && rl == 176 && fa_res == 1, "another, left for CLOSEADAPTER");
+            }
+            /* ESCAPE (13): off by default; on: the host's, the data back exactly */
+            {
+                uint8_t es[24 + 62];
+                memset(es, 0, sizeof es);
+                p32(es, 0x40000000u); p32(es + 4, dv); p32(es + 16, 62); memcpy(es + 24, "NVDA", 4); es[85] = 0x77;
+                n = dxg_vgpu(b, 13, es, sizeof es);
+                CHECK(vg_call(b, n, 0xC0, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "ESCAPE: refused while ESCAPE is off");
+                gpupv_ctl_set("ESCAPE", "on", cm, sizeof cm);
+                n = dxg_vgpu(b, 13, es, sizeof es);
+                CHECK(vg_call(b, n, 0xC1, r, sizeof r, &rl) && rl == 64 && r[0] == ('N' ^ 0xFF) && r[61] == 0x77 && fe_dev == 0x888 && fe_ctx == 0 && fe_len == 62,
+                      "ESCAPE=on: the host driver's answer, the data's size (62, padded to 64), the host device");
+                p32(es + 8, 1);
+                n = dxg_vgpu(b, 13, es, sizeof es);
+                CHECK(vg_call(b, n, 0xC2, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "ESCAPE type 1 (VIDMM): refused");
+                p32(es + 8, 0); p32(es + 20, 0x40400FC0u);
+                n = dxg_vgpu(b, 13, es, sizeof es);
+                CHECK(vg_call(b, n, 0xC3, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "ESCAPE with a context not ours: refused");
+                p32(es + 20, 0); p32(es + 16, 5000);
+                n = dxg_vgpu(b, 13, es, sizeof es);
+                CHECK(vg_call(b, n, 0xC4, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC000000Du, "ESCAPE data past the packet: refused");
+                gpupv_ctl_set("ESCAPE", "", cm, sizeof cm);
+                uint8_t mx[100];
+                memset(mx, 0, sizeof mx);
+                p32(mx, dv); p32(mx + 8, 1); p32(mx + 16, 1);
+                unsigned fsl2 = fs_live;
+                n = dxg_vgpu(b, 8, mx, sizeof mx);
+                CHECK(vg_call(b, n, 0xC5, r, sizeof r, &rl) && rl == 32 && le32(r) != 0 && fs_live == fsl2 + 1 && fs_initial == 1, "CREATESYNCOBJECT mutex: a host mutex");
             }
             /* CDD's devices: refused unless CDD=on */
             uint8_t cdv[8] = { 0, 0, 0, 0, 1, 0, 0, 0 };

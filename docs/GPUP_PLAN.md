@@ -1411,6 +1411,24 @@ in user mode, returned 0: the allocation's size, flags and
 description, and the driver's changes to its private data (returned
 as sent). ALLOCATION=off, ALLOCPRIVATE=off.
 
+### test67: ESCAPE, mutexes, KMD_DRIVER_VERSION
+
+test67: the host driver accepted NVIDIA's contexts. Refused next:
+ESCAPE (13, NVIDIA's UMD to its KMD), CREATEALLOCATION with driver data
+(now built), CREATESYNCOBJECT type 1 (a mutex), QAI 49.
+
+- ESCAPE: +0 the adapter, +4 device, +8 type, +12 flags, +16 the data
+  size, +20 context, +24 the data (the guest's VmBusSendEscape: at most
+  128 KB); the answer is the data as the driver left it, exactly its
+  size. The host's D3DKMTEscape on the backing adapter, device and
+  context translated through the object table (0 or this process's),
+  type 0 only, at most 64 KB, under the exception guard, the first 32
+  bytes logged. ESCAPE=on only (the owner allows it in tests; off by
+  default, as UMDRIVERPRIVATE).
+- CREATESYNCOBJECT types 1 (mutex) and 2 (semaphore): host objects,
+  numbers only.
+- QAI 49 (KMD_DRIVER_VERSION, 8 bytes): forwarded.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

@@ -54,11 +54,11 @@ static const char *const VGPU_NAMES[] = {     /* 0.. */
 #define NVGPU   ((uint32_t)(sizeof VGPU_NAMES / sizeof VGPU_NAMES[0]))
 /* vGPU commands whose result starts with a handle, not an NTSTATUS:
  * answered with zeros (a null handle) */
-static const uint32_t HANDLE_FIRST[] = { 13 /* ESCAPE */ };
+static const uint32_t HANDLE_FIRST[] = { 0xFFFFFFFFu /* none left */ };
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
-       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATEALLOCATION = 4, V_DESTROYALLOCATION = 5, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATEPAGINGQUEUE = 9, V_DESTROYPAGINGQUEUE = 10, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
+       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATEALLOCATION = 4, V_DESTROYALLOCATION = 5, V_ESCAPE = 13, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATEPAGINGQUEUE = 9, V_DESTROYPAGINGQUEUE = 10, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -159,6 +159,7 @@ static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] 
     { 55, QF_FWD, -1, 4 },     /* CHECKDRIVERUPDATESTATUS_RENDER */
     { 27, QF_FWD, -1, 4 },     /* XBOX */
     { 22, QF_FWD, -1, 4 },     /* WDDM_1_3_CAPS */
+    { 49, QF_FWD, -1, 8 },     /* KMD_DRIVER_VERSION */
     { 76, QF_FWD, -1, 4 },     /* CROSSADAPTERRESOURCE_SUPPORT */
     { 0, QF_UMDPRIV, -1, 65536 },   /* UMDRIVERPRIVATE: the UMD's private query to its KMD, any size up to 64 KB; off unless UMDPRIVATE=on */
     { 25, QF_NODE, -1, 78 },   /* NODEMETADATA: +0 node ordinal and adapter index, +4 the host's node, as DDIGETNODEMETADATA's */
@@ -406,8 +407,9 @@ static unsigned objects_drop(int proc_only, uint32_t proc, const char *why)
  * in the IoSpace, +24 the offset there (monitored fences only). Taken:
  * type 3 (FENCE) with flags bits 0..7 (shared, NT sharing, cross
  * adapter, top of pipe, no signal, no wait, no max on TDR, no GPU
- * access); refused: mutexes, semaphores and CPU notifications (they
- * carry guest handles). Type 5 (MONITORED_FENCE, on a device with a
+ * access); types 1 (MUTEX: +16 its initial state) and 2 (SEMAPHORE:
+ * +16 the maximum, +20 the initial count) as host objects the same way
+ * (numbers only); refused: CPU notifications (a guest event). Type 5 (MONITORED_FENCE, on a device with a
  * host device: +16 the initial value, +40 the engine affinity): a host
  * monitored fence, its value page mapped read-only in the guest's
  * IoSpace (the IoSpace page mapper), its GPU VA the host's; MONFENCE=off
@@ -427,7 +429,7 @@ static uint32_t create_sync(uint32_t proc, const uint8_t *a, uint32_t after, uin
     const char *v = gpv_getenv("VSLOP_GPUP_SYNC");
     if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "CREATESYNCOBJECT type %u: refused (VSLOP_GPUP_SYNC=off)", (unsigned)type); return ST_NOT_SUPPORTED; }
     const char *mv = gpv_getenv("VSLOP_GPUP_MONFENCE");
-    if (type != 3 && !(type == 5 && !(mv && !strcmp(mv, "off")))) {
+    if (type != 1 && type != 2 && type != 3 && !(type == 5 && !(mv && !strcmp(mv, "off")))) {
         snprintf(wb, wbn, "CREATESYNCOBJECT type %u (%s): refused", (unsigned)type, type == 5 ? "monitored fence: MONFENCE=off" : "not taken");
         return ST_NOT_SUPPORTED;
     }
@@ -475,9 +477,9 @@ static uint32_t create_sync(uint32_t proc, const uint8_t *a, uint32_t after, uin
                  (unsigned)proc, (unsigned)h, (unsigned long long)o->ios, (unsigned long long)gva, gpv_nobj);
         return ST_SUCCESS;
     }
-    snprintf(wb, wbn, "CREATESYNCOBJECT fence, flags 0x%X, client hint %u, process 0x%X: sync object 0x%X, global 0x%X, %s (NTSTATUS 0x%08X)",
-             (unsigned)flags, (unsigned)hint, (unsigned)proc, (unsigned)h, (unsigned)(h + GPV_OBJ_GLOBAL),
-             o->host ? "a host fence behind it" : "emulated (no host fence)", (unsigned)hs);
+    snprintf(wb, wbn, "CREATESYNCOBJECT %s, flags 0x%X, client hint %u, process 0x%X: sync object 0x%X, global 0x%X, %s (NTSTATUS 0x%08X)",
+             type == 1 ? "mutex" : type == 2 ? "semaphore" : "fence", (unsigned)flags, (unsigned)hint, (unsigned)proc, (unsigned)h,
+             (unsigned)(h + GPV_OBJ_GLOBAL), o->host ? "a host object behind it" : "emulated (no host object)", (unsigned)hs);
     return ST_SUCCESS;
 }
 /* DESTROYSYNCOBJECT (global 1003, sent without a completion): +0 the
@@ -803,6 +805,51 @@ static uint32_t destroy_alloc(uint32_t proc, const uint8_t *a, uint32_t after, c
     return ST_SUCCESS;
 }
 
+/* ESCAPE (vGPU 13; the guest's VmBusSendEscape): +0 the adapter (ours),
+ * +4 device, +8 D3DKMT_ESCAPETYPE, +12 D3DDDI_ESCAPEFLAGS, +16 the
+ * private data size (the guest: at most 128 KB), +20 context, +24 the
+ * private data. The answer is the private data as the driver left it,
+ * exactly its size (shorter: the guest fails it). The host's D3DKMTEscape
+ * on the backing adapter, the device and context translated (0, or this
+ * process's with a host object behind), type 0 (driver private) only,
+ * at most 64 KB, under the exception guard. The guest UMD's bytes go to
+ * the host's kernel driver: ESCAPE=on only (off by default, as
+ * UMDRIVERPRIVATE). */
+#define ESC_DATA     24u
+#define ESC_MAX      65536u
+static uint32_t do_escape(uint32_t proc, const uint8_t *a, uint32_t after, uint8_t *r, uint32_t *rn, char *wb, size_t wbn)
+{
+    *rn = 0;
+    if (after < ESC_DATA) { snprintf(wb, wbn, "ESCAPE: %u bytes: refused", (unsigned)after); return ST_INVALID_PARAMETER; }
+    uint32_t dev = le32(a + 4), type = le32(a + 8), fl = le32(a + 12), ps = le32(a + 16), ctx = le32(a + 20);
+    char hx[3 * 32 + 8];
+    hex(a + ESC_DATA, after - ESC_DATA < 32 ? after - ESC_DATA : 32, hx, sizeof hx);
+    const char *v = gpv_getenv("VSLOP_GPUP_ESCAPE");
+    if (!(v && !strcmp(v, "on"))) { snprintf(wb, wbn, "ESCAPE type %u, %u bytes (%s): refused (ESCAPE is off)", (unsigned)type, (unsigned)ps, hx); return ST_NOT_SUPPORTED; }
+    if (type != 0 || ps > ESC_MAX || ps > after - ESC_DATA || (fl & ~0xCFu) || !gpv_host.escape) {
+        snprintf(wb, wbn, "ESCAPE type %u, flags 0x%X, %u bytes: refused", (unsigned)type, (unsigned)fl, (unsigned)ps);
+        return ST_INVALID_PARAMETER;
+    }
+    int ds = dev ? obj_find(dev, GO_DEVICE) : -1;
+    int cs = ctx ? obj_find(ctx, GO_CONTEXT) : -1;
+    if ((dev && (ds < 0 || gpv_obj[ds].proc != proc || !gpv_obj[ds].host)) || (ctx && (cs < 0 || gpv_obj[cs].device != dev || !gpv_obj[cs].host))) {
+        snprintf(wb, wbn, "ESCAPE device 0x%X context 0x%X: not this process's, refused", (unsigned)dev, (unsigned)ctx);
+        return ST_INVALID_PARAMETER;
+    }
+    static uint8_t buf[ESC_MAX];
+    memcpy(buf, a + ESC_DATA, ps);
+    int32_t hs = gpv_host.escape(ds >= 0 ? gpv_obj[ds].host : 0, cs >= 0 ? gpv_obj[cs].host : 0, fl, buf, ps);
+    if (hs < 0) {
+        snprintf(wb, wbn, "ESCAPE device 0x%X, %u bytes (%s): the host's NTSTATUS 0x%08X", (unsigned)dev, (unsigned)ps, hx, (unsigned)hs);
+        return (uint32_t)hs;
+    }
+    memcpy(r, buf, ps);
+    *rn = ps;
+    snprintf(wb, wbn, "ESCAPE device 0x%X context 0x%X flags 0x%X, %u bytes (%s): the host driver's, NTSTATUS 0x%08X", (unsigned)dev,
+             (unsigned)ctx, (unsigned)fl, (unsigned)ps, hx, (unsigned)hs);
+    return ST_SUCCESS;
+}
+
 /* SIGNALSYNCOBJECT (vGPU 26; async once GIAI's async flag is on): +0
  * object count, +4 D3DDDICB_SIGNALFLAGS (bit 0 at submission, 1 enqueue
  * a CPU event, 2 allow rewind), +8 context count, +16 the fence value,
@@ -954,6 +1001,15 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
         what = wb;
         if (as == ST_SUCCESS) n = rn;
         else { memset(r, 0, 8); put32(r, as); n = 8; }
+        break;
+    }
+    case V_ESCAPE: {   /* the private data back, exactly; an 8-byte refusal */
+        uint32_t rn = 0;
+        uint32_t es = do_escape(le32(c + 8), c + CMD_HDR, after, r, &rn, wb, sizeof wb);
+        what = wb;
+        if (es == ST_SUCCESS) n = rn ? rn : 4;
+        else { memset(r, 0, 8); put32(r, es); n = 8; }
+        if (es == ST_SUCCESS && !rn) put32(r, ST_SUCCESS);
         break;
     }
     case V_DESTROYALLOCATION:
@@ -1601,7 +1657,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT", "UMDPRIVATE", "CDD", "IOSPACE", "PAGINGQUEUE", "MONFENCE", "ALLOCATION", "ALLOCPRIVATE", "ESCAPE" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -1635,7 +1691,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") || !strcmp(kk, "UMDPRIVATE") || !strcmp(kk, "CDD") || !strcmp(kk, "IOSPACE") || !strcmp(kk, "PAGINGQUEUE") || !strcmp(kk, "MONFENCE") || !strcmp(kk, "ALLOCATION") || !strcmp(kk, "ALLOCPRIVATE") || !strcmp(kk, "ESCAPE") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -1657,7 +1713,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off UMDPRIVATE=on CDD=on IOSPACE=off PAGINGQUEUE=off MONFENCE=off ALLOCATION=off ALLOCPRIVATE=off ESCAPE=on (sync objects refused / not backed on the host, devices refused / not backed, contexts refused; UMDRIVERPRIVATE forwarded to the host driver; CDD's devices taken; no IoSpace pages, paging queues, monitored fences, allocations, allocations with driver data; driver escapes forwarded)\n");
 #undef GP
     return at;
 }

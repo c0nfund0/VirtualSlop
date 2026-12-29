@@ -113,6 +113,10 @@ typedef struct {
      * allocations) */
     int32_t (*alloc_create)(GpupAlloc *a);
     void (*alloc_destroy)(uint32_t device, uint32_t resource, const uint32_t *allocs, uint32_t count);
+    /* D3DKMTEscape on the backing adapter (device, context: host handles
+     * or 0; data: the driver private data, the driver's answer written
+     * back) */
+    int32_t (*escape)(uint32_t device, uint32_t context, uint32_t flags, uint8_t *data, uint32_t len);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
     uint16_t desc[80];
     uint16_t inst[260];
