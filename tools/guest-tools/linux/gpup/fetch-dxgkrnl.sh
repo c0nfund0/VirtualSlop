@@ -32,7 +32,7 @@ df3ae757086bc8097e1914e0bb711c569ab9a6ea66a1e426a070a5af2240d17d  drivers/hv/dxg
 de7bc643a6096f581a93f991f94e9dd069d197f1a89e583268320f5c5e3cb8fe  drivers/hv/dxgkrnl/misc.h
 618c16dadff0e9a8203e3de3c972d1c365cc0328f2b536a1b82868cecc40f7aa  include/uapi/misc/d3dkmthk.h
 SUMS
-while read -r sum path; do
+while read -r _sum path; do
     mkdir -p "$tmp/src/$(dirname "$path")"
     curl -fsSL -o "$tmp/src/$path" "$url/$path"
 done < "$tmp/sums"

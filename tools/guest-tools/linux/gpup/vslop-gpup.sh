@@ -77,7 +77,7 @@ apply_wsl() {
         if cp -R "$STAGED/wsl/lib" "$R/usr/lib/wsl/lib.vslop-new"; then
             rm -rf "$R/usr/lib/wsl/lib"
             mv "$R/usr/lib/wsl/lib.vslop-new" "$R/usr/lib/wsl/lib"
-            say "staged: $(ls "$R/usr/lib/wsl/lib" | wc -l) libraries -> /usr/lib/wsl/lib"
+            say "staged: $(find "$R/usr/lib/wsl/lib" -mindepth 1 -maxdepth 1 | wc -l) libraries -> /usr/lib/wsl/lib"
             w=1
         else
             say "staged: wsl/lib could not be applied"
@@ -161,7 +161,8 @@ do_setup() {
     say "kernel $(uname -r)"
     if [ -z "$R" ]; then
         export DEBIAN_FRONTEND=noninteractive
-        apt-get update && apt-get install -y dkms build-essential "linux-headers-$(uname -r)" mesa-utils \
+        apt-get update || die "apt-get update failed (setup needs the network: run it under vslop's own engine)"
+        apt-get install -y dkms build-essential "linux-headers-$(uname -r)" mesa-utils \
             vulkan-tools mokutil openssl curl python3 ||
             die "apt-get failed (setup needs the network: run it under vslop's own engine)"
     fi
@@ -172,7 +173,8 @@ do_setup() {
     sh "$here/fetch-dxgkrnl.sh" "$src" >/dev/null || die "fetching dxgkrnl failed"
     dkms remove "$DXG/$DXG_VER" --all >/dev/null 2>&1
     rm -rf "$R/usr/src/dxgkrnl-6.6.123.2"
-    mkdir -p "$R/usr/src" && cp -R "$src/$DXG-$DXG_VER" "$R/usr/src/$DXG-$DXG_VER" || die "cannot copy the source"
+    mkdir -p "$R/usr/src" || die "cannot make $R/usr/src"
+    cp -R "$src/$DXG-$DXG_VER" "$R/usr/src/$DXG-$DXG_VER" || die "cannot copy the source"
     rm -rf "$R/var/lib/vslop/dxgkrnl-src"
     dkms add "$DXG/$DXG_VER" || die "dkms add failed"
     dkms build "$DXG/$DXG_VER" -k "$(uname -r)" || die "dkms build failed (see /var/lib/dkms/$DXG/$DXG_VER/build/make.log)"
@@ -183,7 +185,8 @@ do_setup() {
         chmod 644 "$R/etc/systemd/system/vslop-gpup.service"
     mkdir -p "$STAGED" && chmod 700 "$STAGED"
     if [ -z "$R" ]; then
-        systemctl daemon-reload && systemctl enable vslop-gpup.service || die "could not enable vslop-gpup.service"
+        systemctl daemon-reload || die "systemctl daemon-reload failed"
+        systemctl enable vslop-gpup.service || die "could not enable vslop-gpup.service"
     fi
     say "done. Shut down; started with -engine hcs -gpu partition the guest has /dev/dxg (with Secure Boot, vslop puts the signing key into its MokList)"
 }
@@ -192,7 +195,7 @@ do_status() {
     say "dxgkrnl: $(modinfo -F version $DXG 2>/dev/null || echo 'not built') (signer: $(modinfo -F signer $DXG 2>/dev/null || echo -))"
     say "/dev/dxg: $([ -e "$R/dev/dxg" ] && echo yes || echo no)"
     say "Secure Boot: $(mokutil --sb-state 2>/dev/null | head -1)"
-    say "/usr/lib/wsl/lib: $(ls "$R/usr/lib/wsl/lib" 2>/dev/null | wc -l) files; drivers: $(ls "$R/usr/lib/wsl/drivers" 2>/dev/null | tr '\n' ' ')"
+    say "/usr/lib/wsl/lib: $(find "$R/usr/lib/wsl/lib" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l) files; drivers: $(find "$R/usr/lib/wsl/drivers" -mindepth 1 -maxdepth 1 -exec basename {} \; 2>/dev/null | tr '\n' ' ')"
     say "boot service: $([ -e "$R/etc/systemd/system/vslop-gpup.service" ] && echo installed || echo 'not installed (vslop-gpup.sh setup)')"
 }
 

@@ -56,9 +56,15 @@ static int fails, checks;
 static char DIRP[256];
 static char *path_in(const char *name) { static char p[512]; snprintf(p, sizeof p, "%s/%s", DIRP, name); return p; }
 static long file_size(const char *path) { struct stat st; return stat(path, &st) ? -1 : (long)st.st_size; }
+/* a test file, 0600 as vslop's own */
+static FILE *wopen(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
 static void make_file(const char *path, size_t n)
 {
-    FILE *f = fopen(path, "wb");
+    FILE *f = wopen(path);
     for (size_t i = 0; f && i < n; i++) fputc((int)((i * 7 + 3) & 0xFF), f);
     if (f) fclose(f);
 }
@@ -79,7 +85,7 @@ static void g_take(const uint8_t *p, size_t n)
         if (gdec.ready) {
             if (ngm < 256) {
                 gm[ngm].type = gdec.type; gm[ngm].len = gdec.len;
-                gm[ngm].b = (uint8_t *)malloc(gdec.len + 1);
+                gm[ngm].b = gdec.len <= AGP_BODY_MAX ? (uint8_t *)malloc((size_t)gdec.len + 1) : NULL;   /* the decoder's bound, again for CodeQL */
                 if (gm[ngm].b) memcpy(gm[ngm].b, gdec.body, gdec.len);
                 ngm++;
             }
@@ -510,14 +516,14 @@ static int test_vsock(const char *agent)
     agent_status(st, sizeof st);
     CHECK(strstr(st, "\"vslop-agent 2\"") != NULL, "it is vslop-agent: %s", st);
     /* a file to it */
-    FILE *f = fopen(path_in("tohost.txt"), "wb");
+    FILE *f = wopen(path_in("tohost.txt"));
     if (f) { fputs("to guest\n", f); fclose(f); }
     char err[200];
     CHECK(agent_send_name("tohost.txt", err, sizeof err), "file queued: %s", err);
     CHECK(wait_until(guest_has_file, 5000), "the file arrived in the guest's folder");
     /* the clipboard both ways (the agent polls its file once a second) */
     clip_gen0 = agent_clip_gen();
-    f = fopen(g_clip_path, "wb");
+    f = wopen(g_clip_path);
     if (f) { fputs("from the guest", f); fclose(f); }
     CHECK(wait_until(host_has_clip, 5000), "the guest's clipboard reached the host");
     uint32_t gen = clip_gen0;
