@@ -3873,6 +3873,12 @@ sent in its own run). If COM1 input does not reach the firmware, the
 fallback is typing through the RDP control (IMsRdpClientNonScriptable::
 SendKeys): a "keys" command on gpup_hcs_view's machine pipe.
 
+Run u4 v2: the watcher never started. It waited for the firmware's
+terminal reset on COM1, but that comes only at the VM's first start, not
+at the guest's restart (the line was printed late, at its newline). Now
+the probe watches the live window from the request on (2 minutes), saves
+what it sees every 10 s (mok-watch-NN.bmp), and the COM1 detector is gone.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
