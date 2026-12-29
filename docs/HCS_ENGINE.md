@@ -167,6 +167,54 @@ certificates with that friendly name, and their keys.
 Every other command of the native engine is answered "not available with
 -engine hcs".
 
+## From vslop-manager
+
+Settings > **Engine** chooses the engine ("vslop (WHP)" or "Hyper-V
+(HCS)", as `engine_desc()` names them) and writes vm.cfg:
+
+| Setting | vm.cfg |
+| --- | --- |
+| Engine | `engine = hcs`; the native engine writes no line |
+| GPU: none or a partition (HCS only; shown with a shield) | `gpu = partition`; none writes no line |
+| Secure Boot (HCS only; on by default) | `secure-boot = off` when unticked |
+| Guest OS | the VM's Type (`os`), which vslop.exe reads; `guest-os` when vm.cfg has one |
+| TPM: the Security page's box (HCS: the vTPM) | off: `tpm = none`; on: no line for Windows (on by default), `tpm = on` for Linux; a native TPM file name is kept |
+
+What the engine cannot do is greyed with `engine_caps()`'s reason: the
+GPU with the native engine, Snapshots, Save state, Reset and Record with
+HCS (the main window's status line and the right-click menu say why; the
+Snapshots window still opens to delete snapshots a VM has from before,
+since HCS refuses to start with them). The page lists every capability
+the engine turns off. Saving HCS with shared folders, a sound card or
+host USB devices is refused with the reason.
+
+Elevation only for the GPU: the manager stays a normal process. Starting
+a VM with `gpu = partition` runs vslop.exe through one administrator
+prompt (ShellExecuteEx "runas"); declined, the start ends with one
+message. An elevated vslop.exe cannot inherit the manager's handles, so
+its messages are in its own console window instead of console.log, and
+Stop switches it off through its control pipe. Without the GPU, an HCS
+VM starts without a prompt for a member of "Hyper-V Administrators". If
+vslop says the user is not one, the manager shows once the command to run
+in an elevated prompt (`net localgroup "Hyper-V Administrators"
+%USERNAME% /add`), then sign out and in. It never changes groups itself.
+
+A disk that is not a VHD is converted by the manager before the first
+start (asked first, with a progress bar and Cancel), into the same
+`<VM folder>\<name>.vhd` vslop.exe would make (`hcs_disk_plan()`; the
+image read by `disk/img_read.c`, written by `vhd_write_dynamic()`, as
+`<name>.vhd.part` renamed when complete). It is done in the manager
+because the conversion needs neither Hyper-V nor administrator rights,
+and an elevated vslop.exe has no console.log to show its progress in.
+
+Check and Add on the Engine page run `vslop -hcs-cert check` and, on that
+click only, `vslop -hcs-cert create` through one administrator prompt. A
+start that fails for want of the certificate offers the same.
+
+Not tested on Windows yet: the elevation prompt, the elevated control
+pipe, the shield and the certificate commands (the manager's self-test
+runs them under Wine, where "runas" is plain "open").
+
 ## What this mode refuses
 
 Options are sorted into three groups, and anything new is refused until
@@ -396,6 +444,8 @@ non-administrator.
 | `src/host/hcs_fast_win.c` | Windows: the fast view's receiver (Hyper-V socket, port 50125) and its D3D11 presenter |
 | `src/core/fastview.c` | portable: the host's checks on every fast-view message (fuzz target `fastview`) |
 | `src/host/hcs_cert_win.c` | Windows: `-hcs-cert` |
+| `src/manager_engine.h` | portable: the manager's engine settings in vm.cfg, its greying from `engine_caps()`, the elevation decision, the log's hints, the disk's conversion (`tests/test_manager.sh`) |
+| `src/manager_hcs_win.h` | Windows: the manager's elevated start, the conversion's progress window, `-hcs-cert` from the Engine page |
 | `src/disk/vmgs.c` | portable: the guest state file (.vmgs v1 and v3): UEFI variables read, written in place crash-safe |
 | `src/core/uefi_vars.c` | portable: the UEFI variable store interface (the .vmgs backend), MokList |
 | `src/host/uefi_vmgs_file.c` | both builds: MokList into a .vmgs by its path (host_open, the backup) |

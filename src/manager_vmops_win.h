@@ -130,6 +130,9 @@ static void do_savestate(void)
 {
     int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
     if (r < 0 || g_run[r].stopping || g_vo_saving) return;
+    MgrEngineUi eu;
+    vm_engine_ui(i, &eu);
+    if (!eu.on[MUI_SAVESTATE]) { ask(g_main, MB_OK | MB_ICONINFORMATION, "Save state: %s.", eu.why[MUI_SAVESTATE]); return; }
     char dir8[WPATH], lib8[WPATH], err[600];
     w2u(g_vms[i].dir, dir8, sizeof dir8);
     snprintf(lib8, sizeof lib8, "%s", g_set.library);
@@ -420,10 +423,15 @@ static void do_vm_menu(void)
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | (up || !g_vms[i].ok ? MF_GRAYED : 0), IDM_VM_START, vo_saved_dir(g_vms[i].dir) ? L"&Start (resume the saved state)" : L"&Start");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_SETTINGS, L"S&ettings...");
-    AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_SNAPS, L"Snaps&hots...");
+    MgrEngineUi eu;   /* the engine's limits, with its reason in the item (manager_engine.h) */
+    vm_engine_ui(i, &eu);
+    wchar_t snt[200], svt[200];
+    if (eu.on[MUI_SNAPSHOTS]) wcscpy(snt, L"Snaps&hots..."); else { _snwprintf(snt, 199, L"Snaps&hots... (%hs)", eu.why[MUI_SNAPSHOTS]); snt[199] = 0; }
+    if (eu.on[MUI_SAVESTATE]) wcscpy(svt, L"Sa&ve state and power off"); else { _snwprintf(svt, 199, L"Sa&ve state (%hs)", eu.why[MUI_SAVESTATE]); svt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (g_vms[i].ok && (eu.on[MUI_SNAPSHOTS] || vm_has_snaps(g_vms[i].dir)) ? 0 : MF_GRAYED), IDM_VM_SNAPS, snt);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_PAUSE, r >= 0 && g_run[r].paused ? L"&Resume" : L"&Pause");
-    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && !g_vo_saving ? 0 : MF_GRAYED), IDM_VM_SAVE, L"Sa&ve state and power off");
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && !g_vo_saving && eu.on[MUI_SAVESTATE] ? 0 : MF_GRAYED), IDM_VM_SAVE, svt);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, L"Attach &disk...");
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, L"De&tach disk...");
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
