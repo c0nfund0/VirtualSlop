@@ -9,10 +9,10 @@
 #  - Device Manager on the left half, d3dspin (D3D11 spinning cube, fps
 #    and adapter in its title) on the right half
 #  - reports as text items: Display devices, pnputil, nvidia-smi, dxdiag
-#  - vslop-screen.exe: the fast display stream to the host (if present)
+#  - vslop-screen.exe: the fast display stream to the host (if present),
+#    started right after logon, before Device Manager and d3dspin
 #  - first, new files from the host replace C:\vslop-gpup's (hvshot fetch)
-#  - before the window: d3dspin -headless for 20 s, plain, -quiet -nocheck and -heavy 5
-#    (reports\headless*.txt), to compare with the host and to log stalls
+#  - (runs 5-9 also ran d3dspin -headless before the window; dropped in run 10)
 param([switch]$Updated)
 $d = 'C:\vslop-gpup'
 $hv = Join-Path $d 'hvshot.exe'
@@ -40,6 +40,11 @@ if (-not $Updated) {
 }
 
 Start-Process $hv -ArgumentList 'shots', '3', '0', '-watch', "$d\d3dspin.log", '-watch', "$d\vslop-screen.log" -WindowStyle Hidden
+
+# the fast display stream to the host (step 5c), first thing after logon: raw changed rectangles over
+# the HvSocket to gpup_hcs_fastview, input back with SendInput
+$vs = Join-Path $d 'vslop-screen.exe'
+if (Test-Path $vs) { Start-Process $vs -WorkingDirectory $d }
 
 Add-Type @'
 using System;
@@ -69,29 +74,11 @@ Start-Sleep -Seconds 3
 $mmcw = Get-Process mmc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
 if ($mmcw) { Place $mmcw 0 0 $half $sh }
 
-# GPU-only measurement first (no window), to compare with the host
-New-Item -ItemType Directory -Force (Join-Path $d 'reports') | Out-Null
-Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless.txt" -RedirectStandardError "$d\reports\headless-err.txt"
-& $hv text "$d\reports\headless.txt"
-& $hv text "$d\reports\headless-err.txt"
-# nothing once a second: no pixel read-back, no per-second output (run 5:
-# the ~100 ms stalls come on whole seconds also with -nocheck)
-Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-quiet', '-nocheck', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless-quiet.txt" -RedirectStandardError "$d\reports\headless-quiet-err.txt"
-& $hv text "$d\reports\headless-quiet.txt"
-& $hv text "$d\reports\headless-quiet-err.txt"
-# the same with the GPU's time dominating (-heavy 5: 5000 extra cubes a
-# frame); slow-frame lines show whether the stalls are periodic
-Start-Process (Join-Path $d 'd3dspin.exe') -ArgumentList '-headless', '-heavy', '5', '-seconds', '20' -WorkingDirectory $d -Wait -WindowStyle Hidden -RedirectStandardOutput "$d\reports\headless-heavy.txt" -RedirectStandardError "$d\reports\headless-heavy-err.txt"
-& $hv text "$d\reports\headless-heavy.txt"
-& $hv text "$d\reports\headless-heavy-err.txt"
+# (run 10: the headless d3dspin measurements are dropped; runs 5-8 have them)
 Remove-Item "$d\d3dspin.log" -ErrorAction SilentlyContinue
 $spin = Start-Process (Join-Path $d 'd3dspin.exe') -WorkingDirectory $d -PassThru
 Place $spin $half 0 ($sw - $half) $sh
 
-# the fast display stream to the host (step 5c): raw changed rectangles over
-# the HvSocket to gpup_hcs_fastview, input back with SendInput
-$vs = Join-Path $d 'vslop-screen.exe'
-if (Test-Path $vs) { Start-Process $vs -WorkingDirectory $d }
 
 $r = Join-Path $d 'reports'
 New-Item -ItemType Directory -Force $r | Out-Null
