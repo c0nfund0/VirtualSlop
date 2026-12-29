@@ -3186,7 +3186,7 @@ format `\\.\pipe\<name>.BasicSession` and AccessSids with the user's SID.
 - The integration of the HCS engine into vslop itself goes on in another
   branch (feature/hcs-engine).
 
-### 5.15 Step 5c: a fast display path without RDP (built, not yet run on the host)
+### 5.15 Step 5c: a fast display path without RDP (run 9: works)
 
 **Goal (owner-approved: "guest program, no driver"):** more than the basic
 session's ~48 pictures/s, with no driver in the guest or on the host.
@@ -3258,6 +3258,46 @@ first version.**
 - The probe's ServiceTable now has ports 50124 and 50125, and
   `--fast-view` starts the window with the VM id.
 - Not checked: desktop duplication itself, and SendInput.
+
+### 5.16 Run 9 results; run 10: input to picture
+
+Run 9 worked first time: the fast view gave 59-64 frames/s, ~150 MB/s raw,
+present-to-arrival latency avg ~8 ms (max ~20 ms) and 0 gaps; the guest's
+duplication takes ~2 ms capture+copy per frame. Mouse and keyboard work.
+The owner: smoothness is hard to tell apart from the RDP window, but the
+fast view has a "very slight delay compared to rdp" in input feel. Run 9's
+latency only covers guest present -> host arrival, not input -> picture.
+
+Run 10 measures input to picture and removes the delay sources found:
+
+- **Marks** (fastview_proto.h FV_MARK 13 / FV_MARKACK 7, fv_frame.mark): after
+  each click or key press the window sends a mark right behind the input
+  message. The guest's input thread handles messages in order, so when the
+  mark comes in, SendInput has returned; it answers with its QPC time and
+  tags the first duplicated frame whose LastPresentTime is after it.
+  fastview-measure.txt has per second "input -> picture": replayed in the
+  guest (avg), frame arrived and presented (min/avg/max), and how many marks
+  led to a change on screen. `--automark MS` also sends a mark every MS ms
+  without input (hcs-w10 default 500); with something moving in the guest
+  that gives mark -> next frame without anyone at the keyboard.
+- **Painting**: run 9 painted with StretchDIBits in WM_PAINT after
+  InvalidateRect, which waits for the UI thread and for DWM's composition
+  of a GDI window. Run 10 presents on the receiving thread the moment a
+  frame is in: a D3D11 flip-discard swap chain of the guest's size (DXGI
+  stretches it to the window), 2 buffers, frame latency 1 (waitable),
+  `DXGI_PRESENT_ALLOW_TEARING` when the system has it, so DWM can show it
+  without a composition step (independent flip). `--present gdi` keeps
+  run 9's way; if the swap chain cannot be made it falls back by itself.
+- **Already right in run 9**, checked: every WM_MOUSEMOVE/button/key goes out
+  at once (no timer, no coalescing besides Windows' own for mouse moves);
+  input has its own thread in the guest, not behind AcquireNextFrame;
+  messages are small single send() calls (TCP test mode sets TCP_NODELAY;
+  HvSocket has no Nagle). The pointer is drawn by the host, so moves show
+  no delay; what can lag is clicks, drags and typing - which is what the
+  marks measure.
+- **RDP comparison**: the RDP control gives no per-input timing, so the
+  comparison stays by feel (and the RDP window's own frame timing in
+  view-measure.txt). RDP stays the fallback and the only view before logon.
 
 ## Iterating without a restart: the control port's gpup commands
 

@@ -12,7 +12,7 @@
  * against the size the guest announced (at most 7680x4320).
  *
  * usage: gpup_hcs_fastview --vmid GUID [--name TEXT] [--parent PID]
- *            [--measure FILE] [--tcp PORT]
+ *            [--measure FILE] [--tcp PORT] [--present d3d|gdi] [--automark MS]
  *   --vmid     the compute system's id (gpup_hcs_probe passes it); the VM's
  *              document lists port 50125 in its HvSocket ServiceTable
  *   --measure  a line per second: frames/s, MB/s, latency from the guest's
@@ -20,17 +20,31 @@
  *              round trip, paints/s; frame gaps over 50 ms; the guest's
  *              own lines
  *   --tcp      listen on 127.0.0.1:PORT instead (tests under Wine)
+ *   --present  d3d (default): a flip-model swap chain of the guest's size,
+ *              stretched by DXGI, presented on the receiving thread as soon
+ *              as a frame is in (tearing allowed when the system has it,
+ *              frame latency 1); gdi: StretchDIBits in WM_PAINT (run 9)
+ *   --automark MS  also a mark every MS ms without input: with something
+ *              moving in the guest it gives mark -> next frame hands-off
+ * Input to picture: after each click or key press the window sends a mark;
+ * the guest answers when it has replayed the input and tags the first
+ * frame presented after it, so the log has, per second: input -> replayed
+ * in the guest, input -> that frame arrived, input -> presented here.
  *
  * Build: x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -municode -mwindows -s \
  *            -o build/gpup_hcs_fastview.exe tools/gpup-hcs/gpup_hcs_fastview.c \
- *            -lws2_32 -lgdi32 -luser32 -lshell32 -lole32
+ *            -lws2_32 -lgdi32 -luser32 -lshell32 -lole32 -ld3d11 -ldxgi -luuid
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#define INITGUID
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <objbase.h>
+#include <d3d11.h>
+#include <dxgi1_5.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -72,6 +86,142 @@ static struct {
     unsigned lat_n;
 } st;
 static double g_last_frame_us;
+static void logf_(const char *fmt, ...);
+static double host_us(uint64_t t);
+
+static struct { /* input marks, per second */
+    unsigned n, acks, arrived, done;
+    double guest_sum, arr_sum, arr_min, arr_max, pres_sum, pres_min, pres_max;
+} mk;
+#define MARKS 256
+static uint64_t g_mark_t[MARKS]; /* host QPC of mark id % MARKS */
+static uint32_t g_mark_next = 1;
+static volatile LONG g_pending_mark; /* GDI mode: the mark to finish at the next paint */
+
+/* ---- D3D11 presenting ---- */
+static int g_use_d3d = 1;
+static int g_automark; /* ms between marks without input, 0 = off */
+static struct {
+    ID3D11Device *dev;
+    ID3D11DeviceContext *ctx;
+    IDXGISwapChain1 *sc;
+    int w, h, tearing, ok;
+    HANDLE waitable;
+} dx;
+
+static void d3d_close(void)
+{
+    if (dx.sc)
+        IDXGISwapChain1_Release(dx.sc);
+    if (dx.ctx)
+        ID3D11DeviceContext_Release(dx.ctx);
+    if (dx.dev)
+        ID3D11Device_Release(dx.dev);
+    memset(&dx, 0, sizeof dx);
+}
+
+/* a swap chain of the guest's size, DXGI stretches it to the window */
+static int d3d_open(int w, int h)
+{
+    d3d_close();
+    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                   NULL, 0, D3D11_SDK_VERSION, &dx.dev, NULL, &dx.ctx);
+    IDXGIDevice *xd = NULL;
+    IDXGIAdapter *ad = NULL;
+    IDXGIFactory2 *f2 = NULL;
+    if (SUCCEEDED(hr))
+        hr = ID3D11Device_QueryInterface(dx.dev, &IID_IDXGIDevice, (void **)&xd);
+    if (SUCCEEDED(hr))
+        hr = IDXGIDevice_GetAdapter(xd, &ad);
+    if (SUCCEEDED(hr))
+        hr = IDXGIAdapter_GetParent(ad, &IID_IDXGIFactory2, (void **)&f2);
+    if (SUCCEEDED(hr)) {
+        IDXGIFactory5 *f5 = NULL;
+        BOOL t = FALSE;
+        if (SUCCEEDED(IDXGIFactory2_QueryInterface(f2, &IID_IDXGIFactory5, (void **)&f5))) {
+            if (FAILED(IDXGIFactory5_CheckFeatureSupport(f5, DXGI_FEATURE_PRESENT_ALLOW_TEARING, &t,
+                                                         sizeof t)))
+                t = FALSE;
+            IDXGIFactory5_Release(f5);
+        }
+        dx.tearing = t != FALSE;
+        DXGI_SWAP_CHAIN_DESC1 d;
+        memset(&d, 0, sizeof d);
+        d.Width = (UINT)w;
+        d.Height = (UINT)h;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.BufferCount = 2;
+        d.Scaling = DXGI_SCALING_STRETCH;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        d.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
+                  (dx.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+        hr = IDXGIFactory2_CreateSwapChainForHwnd(f2, (IUnknown *)dx.dev, g_wnd, &d, NULL, NULL, &dx.sc);
+        if (SUCCEEDED(hr)) {
+            IDXGISwapChain2 *s2 = NULL;
+            if (SUCCEEDED(IDXGISwapChain1_QueryInterface(dx.sc, &IID_IDXGISwapChain2, (void **)&s2))) {
+                IDXGISwapChain2_SetMaximumFrameLatency(s2, 1);
+                dx.waitable = IDXGISwapChain2_GetFrameLatencyWaitableObject(s2);
+                IDXGISwapChain2_Release(s2);
+            }
+            IDXGIFactory2_MakeWindowAssociation(f2, g_wnd, DXGI_MWA_NO_ALT_ENTER);
+        }
+    }
+    if (f2)
+        IDXGIFactory2_Release(f2);
+    if (ad)
+        IDXGIAdapter_Release(ad);
+    if (xd)
+        IDXGIDevice_Release(xd);
+    logf_("present: d3d11 flip swap chain %dx%d%s: 0x%08lX\n", w, h, dx.tearing ? ", tearing" : "",
+          (unsigned long)hr);
+    if (FAILED(hr)) {
+        d3d_close();
+        return 0;
+    }
+    dx.w = w;
+    dx.h = h;
+    dx.ok = 1;
+    return 1;
+}
+
+/* the whole frame buffer into the back buffer (flip discard keeps none),
+ * then present at once; called on the receiving thread */
+static int d3d_present(void)
+{
+    if (!dx.ok)
+        return 0;
+    if (dx.waitable)
+        WaitForSingleObject(dx.waitable, 20);
+    ID3D11Texture2D *bb = NULL;
+    if (FAILED(IDXGISwapChain1_GetBuffer(dx.sc, 0, &IID_ID3D11Texture2D, (void **)&bb)))
+        return 0;
+    EnterCriticalSection(&g_lock);
+    if (g_fb && g_w == dx.w && g_h == dx.h)
+        ID3D11DeviceContext_UpdateSubresource(dx.ctx, (ID3D11Resource *)bb, 0, NULL, g_fb,
+                                              (UINT)g_w * 4, 0);
+    LeaveCriticalSection(&g_lock);
+    ID3D11Texture2D_Release(bb);
+    HRESULT hr = IDXGISwapChain1_Present(dx.sc, 0, dx.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    st.paints++;
+    return SUCCEEDED(hr);
+}
+
+static void mark_presented(uint32_t id, double t_us)
+{
+    if (!id)
+        return;
+    double d = t_us - host_us(g_mark_t[id % MARKS]);
+    if (d < 0 || d > 5e6)
+        return;
+    mk.done++;
+    mk.pres_sum += d;
+    if (!mk.pres_min || d < mk.pres_min)
+        mk.pres_min = d;
+    if (d > mk.pres_max)
+        mk.pres_max = d;
+}
 
 static void logf_(const char *fmt, ...)
 {
@@ -140,6 +290,10 @@ static int on_hello(const unsigned char *p, uint32_t n)
     g_h = (int)h.h;
     g_guest_freq = (double)h.qpc_freq;
     LeaveCriticalSection(&g_lock);
+    if (g_use_d3d && (!dx.ok || dx.w != (int)h.w || dx.h != (int)h.h) && !d3d_open((int)h.w, (int)h.h)) {
+        g_use_d3d = 0;
+        logf_("present: falling back to GDI\n");
+    }
     logf_("guest: %ux%u, capture %s\n", h.w, h.h,
           h.capture == 1 ? "desktop duplication" : h.capture == 2 ? "GDI" : "?");
     PostMessageW(g_wnd, WM_APP_HELLO, 0, 0);
@@ -185,8 +339,26 @@ static int on_frame(const unsigned char *p, uint32_t n)
     LeaveCriticalSection(&g_lock);
     if (!ok || off != n)
         return 0;
-    InvalidateRect(g_wnd, NULL, FALSE);
     double t = host_us(now);
+    if (f.mark) {
+        double d = t - host_us(g_mark_t[f.mark % MARKS]);
+        if (d >= 0 && d < 5e6) {
+            mk.arrived++;
+            mk.arr_sum += d;
+            if (!mk.arr_min || d < mk.arr_min)
+                mk.arr_min = d;
+            if (d > mk.arr_max)
+                mk.arr_max = d;
+        }
+    }
+    if (dx.ok) {
+        d3d_present();
+        mark_presented(f.mark, host_us(qpc()));
+    } else {
+        if (f.mark)
+            InterlockedExchange(&g_pending_mark, (LONG)f.mark);
+        InvalidateRect(g_wnd, NULL, FALSE);
+    }
     st.frames++;
     st.rects += f.nrects;
     st.bytes += n;
@@ -410,6 +582,18 @@ static DWORD WINAPI rx_thread(void *arg)
             case FV_PONG:
                 on_pong(buf, h.len);
                 break;
+            case FV_MARKACK:
+                if (h.len == sizeof(struct fv_markack) && g_have_offset && g_guest_freq > 0) {
+                    struct fv_markack a;
+                    memcpy(&a, buf, sizeof a);
+                    double d = (double)a.guest_t * 1e6 / g_guest_freq + g_offset_us -
+                               host_us(g_mark_t[a.id % MARKS]);
+                    if (d > -5e3 && d < 5e6) {
+                        mk.acks++;
+                        mk.guest_sum += d;
+                    }
+                }
+                break;
             case FV_STATS: {
                 char line[257];
                 uint32_t k = h.len < 256 ? h.len : 256;
@@ -452,6 +636,16 @@ static void to_guest(LPARAM lp, int *x, int *y)
 static uint32_t g_buttons;
 static int g_last_x, g_last_y;
 
+static void send_mark(void)
+{
+    struct fv_mark m = {g_mark_next, 0, qpc()};
+    g_mark_t[m.id % MARKS] = m.host_t;
+    if (++g_mark_next == 0)
+        g_mark_next = 1;
+    mk.n++;
+    send_msg(FV_MARK, &m, sizeof m);
+}
+
 static void send_mouse(int x, int y, int wheel)
 {
     struct fv_mouse m = {x, y, g_buttons, wheel};
@@ -465,6 +659,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     int x, y;
     switch (msg) {
     case WM_PAINT: {
+        if (dx.ok) { /* the swap chain shows the picture */
+            ValidateRect(h, NULL);
+            return 0;
+        }
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
         RECT r;
@@ -482,6 +680,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             StretchDIBits(dc, 0, 0, r.right, r.bottom, 0, 0, g_w, g_h, g_fb, &bi, DIB_RGB_COLORS,
                           SRCCOPY);
             st.paints++;
+            LONG pm = InterlockedExchange(&g_pending_mark, 0);
+            if (pm) {
+                GdiFlush();
+                mark_presented((uint32_t)pm, host_us(qpc()));
+            }
         } else {
             FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
             SetTextColor(dc, RGB(200, 200, 200));
@@ -556,6 +759,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             ReleaseCapture();
         to_guest(lp, &x, &y);
         send_mouse(x, y, 0);
+        if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)
+            send_mark();
         return 0;
     case WM_MOUSEWHEEL:
         send_mouse(g_last_x, g_last_y, GET_WHEEL_DELTA_WPARAM(wp));
@@ -568,9 +773,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                            ((msg == WM_KEYUP || msg == WM_SYSKEYUP) ? 1u : 0) |
                                (((lp >> 24) & 1) ? 2u : 0)};
         send_msg(FV_KEY, &k, sizeof k);
+        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+            send_mark();
         return 0; /* also Alt and F10: no host menu */
     }
     case WM_TIMER: {
+        if (wp == 2) {
+            send_mark();
+            return 0;
+        }
         if (g_parent && WaitForSingleObject(g_parent, 0) == WAIT_OBJECT_0) {
             logf_("the VM's process ended\n");
             DestroyWindow(h);
@@ -581,7 +792,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
               st.frames, (double)st.bytes / 1048576.0, st.frames ? (double)st.rects / st.frames : 0.0,
               st.lat_n ? st.lat_sum / st.lat_n / 1000.0 : 0.0, st.lat_max / 1000.0,
               g_have_offset ? "" : " (clocks not aligned yet)", st.rtt / 1000.0, st.paints, st.gaps);
+        if (mk.n)
+            logf_("input -> picture (%u clicks/keys): replayed in the guest %.1f ms avg (%u); frame "
+                  "arrived %.1f/%.1f/%.1f ms, presented %.1f/%.1f/%.1f ms (min/avg/max, %u/%u with a "
+                  "change on screen)\n",
+                  mk.n, mk.acks ? mk.guest_sum / mk.acks / 1000.0 : 0.0, mk.acks, mk.arr_min / 1000.0,
+                  mk.arrived ? mk.arr_sum / mk.arrived / 1000.0 : 0.0, mk.arr_max / 1000.0,
+                  mk.pres_min / 1000.0, mk.done ? mk.pres_sum / mk.done / 1000.0 : 0.0,
+                  mk.pres_max / 1000.0, mk.arrived, mk.done);
         memset(&st, 0, sizeof st);
+        memset(&mk, 0, sizeof mk);
         return 0;
     }
     case WM_DESTROY:
@@ -612,6 +832,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             g_parent = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(argv[++i], NULL, 10));
         } else if (!wcscmp(argv[i], L"--measure") && i + 1 < argc) {
             measure = argv[++i];
+        } else if (!wcscmp(argv[i], L"--automark") && i + 1 < argc) {
+            g_automark = _wtoi(argv[++i]);
+            if (g_automark < 0)
+                g_automark = 0;
+        } else if (!wcscmp(argv[i], L"--present") && i + 1 < argc) {
+            g_use_d3d = wcscmp(argv[++i], L"gdi") != 0;
         } else if (!wcscmp(argv[i], L"--tcp") && i + 1 < argc) {
             ra.tcp = _wtoi(argv[++i]);
         }
@@ -619,7 +845,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (!have_vm && !ra.tcp) {
         MessageBoxW(NULL,
                     L"usage: gpup_hcs_fastview --vmid GUID [--name TEXT] [--parent PID]\n"
-                    L"           [--measure FILE] [--tcp PORT]",
+                    L"           [--measure FILE] [--tcp PORT] [--present d3d|gdi] [--automark MS]",
                     L"VirtualSlop fast view", MB_ICONINFORMATION);
         return 1;
     }
@@ -654,6 +880,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         return 2;
     ShowWindow(g_wnd, show);
     SetTimer(g_wnd, 1, 1000, NULL);
+    if (g_automark)
+        SetTimer(g_wnd, 2, (UINT)g_automark, NULL);
     CreateThread(NULL, 0, rx_thread, &ra, 0, NULL);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

@@ -15,10 +15,15 @@
  *   FV_SHAPE    struct fv_shape, then pitch*h bytes (DXGI pointer shape)
  *   FV_PONG     struct fv_ping (host_t echoed, guest_t filled in)
  *   FV_STATS    text: the guest's once-a-second line
+ *   FV_MARKACK  struct fv_markack: when the guest had replayed the input
+ *               before mark `id` (its SendInput returned)
  * host -> guest
  *   FV_PING     struct fv_ping (host_t)
  *   FV_MOUSE    struct fv_mouse (absolute, in guest desktop pixels)
  *   FV_KEY      struct fv_key (scan code)
+ *   FV_MARK     struct fv_mark: sent right after a click or key press, to
+ *               time input to picture; the first frame presented after
+ *               the guest replayed it carries the id in fv_frame.mark
  */
 #ifndef FASTVIEW_PROTO_H
 #define FASTVIEW_PROTO_H
@@ -40,9 +45,11 @@ enum {
     FV_SHAPE = 4,
     FV_PONG = 5,
     FV_STATS = 6,
+    FV_MARKACK = 7,
     FV_PING = 10,
     FV_MOUSE = 11,
     FV_KEY = 12,
+    FV_MARK = 13,
 };
 
 #pragma pack(push, 1)
@@ -61,7 +68,7 @@ struct fv_frame {
     uint32_t seq;       /* frame number */
     uint32_t accumulated; /* desktop updates merged into this one */
     uint32_t nrects;
-    uint32_t reserved;
+    uint32_t mark; /* the input mark this frame is the first answer to, 0 none */
 };
 struct fv_rect {
     int32_t x, y, w, h;
@@ -87,6 +94,16 @@ struct fv_mouse {
 struct fv_key {
     uint32_t scan;  /* set 1 scan code */
     uint32_t flags; /* bit 0 key up, bit 1 extended (E0) */
+};
+struct fv_mark {
+    uint32_t id; /* never 0 */
+    uint32_t reserved;
+    uint64_t host_t; /* host QPC when the input was sent */
+};
+struct fv_markack {
+    uint32_t id;
+    uint32_t reserved;
+    uint64_t guest_t; /* guest QPC after the input before it was replayed */
 };
 #pragma pack(pop)
 

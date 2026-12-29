@@ -60,6 +60,10 @@ static SOCKET g_s = INVALID_SOCKET;
 static CRITICAL_SECTION g_send_lock;
 static volatile LONG g_dead; /* the connection broke */
 static int g_out_x, g_out_y, g_w, g_h; /* the captured output, desktop coords */
+/* the latest input mark (FV_MARK) and when its input had been replayed */
+static CRITICAL_SECTION g_mark_lock;
+static uint32_t g_mark_id, g_mark_sent;
+static uint64_t g_mark_t;
 
 static void logf_(const char *fmt, ...)
 {
@@ -231,6 +235,16 @@ static DWORD WINAPI input_thread(void *arg)
             do_mouse((const struct fv_mouse *)buf);
         } else if (h.type == FV_KEY && h.len == sizeof(struct fv_key)) {
             do_key((const struct fv_key *)buf);
+        } else if (h.type == FV_MARK && h.len == sizeof(struct fv_mark)) {
+            /* the input before it went through SendInput already (in order) */
+            struct fv_mark m;
+            memcpy(&m, buf, sizeof m);
+            struct fv_markack a = {m.id, 0, qpc()};
+            EnterCriticalSection(&g_mark_lock);
+            g_mark_id = m.id;
+            g_mark_t = a.guest_t;
+            LeaveCriticalSection(&g_mark_lock);
+            send_msg(FV_MARKACK, &a, sizeof a, NULL, 0);
         }
     }
     InterlockedExchange(&g_dead, 1);
@@ -283,7 +297,15 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         }
         kept++;
     }
-    struct fv_frame f = {present_t, qpc(), seq, acc, (uint32_t)kept, 0};
+    /* the first frame presented after the marked input was replayed */
+    uint32_t mark = 0;
+    EnterCriticalSection(&g_mark_lock);
+    if (g_mark_id && g_mark_id != g_mark_sent && present_t > g_mark_t) {
+        mark = g_mark_id;
+        g_mark_sent = g_mark_id;
+    }
+    LeaveCriticalSection(&g_mark_lock);
+    struct fv_frame f = {present_t, qpc(), seq, acc, (uint32_t)kept, mark};
     memcpy(g_pay, &f, sizeof f);
     size_t n = (size_t)(o - g_pay);
     st.frames++;
@@ -612,6 +634,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     g_log = _wfopen(logpath, L"w");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     InitializeCriticalSection(&g_send_lock);
+    InitializeCriticalSection(&g_mark_lock);
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
     ULONGLONG end = seconds > 0 ? GetTickCount64() + (ULONGLONG)seconds * 1000u : 0;

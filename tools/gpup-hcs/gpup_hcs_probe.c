@@ -102,7 +102,8 @@
  *   --fast-view        open gpup_hcs_fastview.exe once the VM runs: the window
  *                      for vslop-screen.exe's stream in the guest (HvSocket
  *                      port 50125, raw changed rectangles; step 5c), with
- *                      --out\fastview-measure.txt
+ *                      --out\fastview-measure.txt; VSLOP_FAST_FLAGS adds
+ *                      its options ("--present gdi", "--automark 500")
  *   --in DIR           files at the top of DIR (plain names, at most 32
  *                      files, 32 MB each, 128 MB in all) are served to
  *                      the guest's "hvshot fetch" (gpup-logon.ps1 updates
@@ -1247,6 +1248,28 @@ static wchar_t *current_user_sid(void)
     return s;
 }
 
+/* extra options from an environment variable (e.g. VSLOP_VIEW_FLAGS=
+ * "--events off"): letters, digits, spaces and dashes only */
+static void add_env_flags(wchar_t *cmd, size_t cap, const wchar_t *var, const char *what)
+{
+    wchar_t extra[128];
+    DWORD en = GetEnvironmentVariableW(var, extra, 128);
+    if (en == 0 || en >= 128)
+        return;
+    int ok = 1;
+    for (DWORD k = 0; k < en; k++)
+        if (!iswalnum(extra[k]) && extra[k] != L' ' && extra[k] != L'-')
+            ok = 0;
+    size_t used = wcslen(cmd);
+    if (ok && used + en + 2 < cap) {
+        cmd[used] = L' ';
+        wcscpy(cmd + used + 1, extra);
+        say("%s options: %ls\n", what, extra);
+    } else if (!ok) {
+        say("%ls ignored (only letters, digits, spaces, dashes)\n", var);
+    }
+}
+
 /* gpup_hcs_fastview.exe from this program's folder: the window for
  * vslop-screen.exe's stream (HvSocket port 50125, step 5c) */
 static void start_fastview(const wchar_t *vmid, const wchar_t *vhd)
@@ -1267,6 +1290,7 @@ static void start_fastview(const wchar_t *vmid, const wchar_t *vhd)
                L"\"%ls\" --vmid %ls --name \"%ls\" --parent %lu --measure \"%ls\\fastview-measure.txt\"",
                exe, vmid, name, (unsigned long)GetCurrentProcessId(), out_dir);
     cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
+    add_env_flags(cmd, sizeof cmd / sizeof cmd[0], L"VSLOP_FAST_FLAGS", "fast view");
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
     if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
@@ -1310,24 +1334,7 @@ static void start_viewer(const wchar_t *pipe, const wchar_t *vhd, int w, int h)
                exe, pipe, name, w, h, (unsigned long)GetCurrentProcessId(), out_dir,
                viewer_restarts ? L"-2" : L"");
     cmd[sizeof cmd / sizeof cmd[0] - 1] = 0;
-    /* VSLOP_VIEW_FLAGS: extra viewer options (e.g. "--events off"), letters,
-     * digits, spaces and dashes only */
-    wchar_t extra[128];
-    DWORD en = GetEnvironmentVariableW(L"VSLOP_VIEW_FLAGS", extra, 128);
-    if (en > 0 && en < 128) {
-        int ok = 1;
-        for (DWORD k = 0; k < en; k++)
-            if (!iswalnum(extra[k]) && extra[k] != L' ' && extra[k] != L'-')
-                ok = 0;
-        size_t used = wcslen(cmd);
-        if (ok && used + en + 2 < sizeof cmd / sizeof cmd[0]) {
-            cmd[used] = L' ';
-            wcscpy(cmd + used + 1, extra);
-            say("live window options: %ls\n", extra);
-        } else if (!ok) {
-            say("VSLOP_VIEW_FLAGS ignored (only letters, digits, spaces, dashes)\n");
-        }
-    }
+    add_env_flags(cmd, sizeof cmd / sizeof cmd[0], L"VSLOP_VIEW_FLAGS", "live window");
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
     if (pipe != viewer_args[0]) { /* a restart passes the saved copies */
