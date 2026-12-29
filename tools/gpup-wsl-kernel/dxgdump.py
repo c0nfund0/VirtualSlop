@@ -11,6 +11,11 @@
 #   dxgkrnl.dump_ifver=V   offer interface version V to the host (config
 #                          0xD0 and OPENADAPTER) instead of 40; Linux's own
 #                          message layouts stay at 40, so only for a dump
+#   dxgkrnl.dump_sel=1     dump only CREATECONTEXTVIRTUAL, SUBMITCOMMAND,
+#                          CREATEHWQUEUE and SUBMITCOMMANDTOHWQUEUE, whole
+#                          (up to 4096 bytes), with the reply of the sync ones
+#   dxgkrnl.dump_sum=N     one-line summaries left (default 5000) of each
+#                          CREATECONTEXTVIRTUAL and submission (sizes, flags)
 # Also: the DXGK config area 0xC0..0xFF before and after negotiation, the
 # VMBus offer of each dxgkrnl channel, OPENADAPTER and
 # GETINTERNALADAPTERINFO decoded. Idempotent (marker "dxgdump").
@@ -131,5 +136,117 @@ edit("dxgvmbus.c", [
      "\t\tdxgdump_wstr(\"GIAI description\", result.device_description, 80);\n"
      "\t\tdxgdump_wstr(\"GIAI instance id\", result.device_instance_id, WIN_MAX_PATH);\n"
      "\t\tadapter->host_adapter_luid = result.host_adapter_luid;"),
+])
+
+# stage 2 (dump_sel, dump_sum): a separate marker, so a tree with stage 1
+# only gets it added
+def edit2(name, pairs):
+    p = k + name
+    s = open(p).read()
+    if "dxgk_dump_sel" in s:
+        return
+    for old, new in pairs:
+        if s.count(old) != 1:
+            sys.exit("dxgdump.py: %s: text not found once: %r" % (name, old[:60]))
+        s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+
+edit2("dxgkrnl.h", [
+    ("extern int dxgk_trace, dxgk_dump, dxgk_dump_ifver;",
+     "extern int dxgk_trace, dxgk_dump, dxgk_dump_ifver, dxgk_dump_sel, dxgk_dump_sum;"),
+])
+A = "module_param_named(dump_ifver, dxgk_dump_ifver, int, 0444);\n"
+edit2("dxgmodule.c", [
+    (A, A +
+     "/* dump_sel=1: dump only CREATECONTEXTVIRTUAL, SUBMITCOMMAND, CREATEHWQUEUE,\n"
+     " * SUBMITCOMMANDTOHWQUEUE (whole message and reply); dump_sum: one-line\n"
+     " * summaries of submissions, counted apart from dump */\n"
+     "int dxgk_dump_sel;\n"
+     "module_param_named(dump_sel, dxgk_dump_sel, int, 0644);\n"
+     "int dxgk_dump_sum = 5000;\n"
+     "module_param_named(dump_sum, dxgk_dump_sum, int, 0644);\n"),
+])
+W = '\tpr_info("dxgdump: %s: \\"%s\\" (%u chars)\\n", what, b, i);\n}\n'
+SYNC = ('\tDXG_TRACE("completion done: %llu %x",\n'
+        '\t\tpacket->request_id, packet->status);\n'
+        '\tret = packet->status;\n')
+ASYNC = ('\tif (channel->adapter) {\n'
+         '\t\tDXG_ERR("Async message sent to the adapter channel");\n'
+         '\t\treturn -EINVAL;\n'
+         '\t}\n')
+SUB = ('\tcommand_vgpu_to_host_init2(&command->hdr,\n'
+       '\t\t\t\t   DXGK_VMBCOMMAND_SUBMITCOMMAND,\n'
+       '\t\t\t\t   process->host_handle);\n'
+       '\tcommand->args = *args;\n')
+HWQ = ('\tcommand_vgpu_to_host_init2(&command->hdr,\n'
+       '\t\t\t\t   DXGK_VMBCOMMAND_SUBMITCOMMANDTOHWQUEUE,\n'
+       '\t\t\t\t   process->host_handle);\n'
+       '\tcommand->args = *args;\n')
+CTX = ('\t/* Input command is returned back as output */\n'
+       '\tret = dxgvmb_send_sync_msg(msg.channel, msg.hdr, msg.size,\n'
+       '\t\t\t\t   command, cmd_size);\n')
+edit2("dxgvmbus.c", [
+    (W, W +
+     "/* dxgdump: is this one of the messages dump_sel picks? 0 = no, else its command */\n"
+     "static u32 dxgdump_pick(const void *command, u32 cmd_size)\n"
+     "{\n"
+     "\tconst struct dxgkvmb_command_vgpu_to_host *h = command;\n"
+     "\n"
+     "\tif (!dxgk_dump_sel || cmd_size < sizeof(*h) || h->channel_type != DXGKVMB_VGPU_TO_HOST)\n"
+     "\t\treturn 0;\n"
+     "\tswitch ((u32)h->command_type) {\n"
+     "\tcase DXGK_VMBCOMMAND_CREATECONTEXTVIRTUAL:\n"
+     "\tcase DXGK_VMBCOMMAND_SUBMITCOMMAND:\n"
+     "\tcase DXGK_VMBCOMMAND_CREATEHWQUEUE:\n"
+     "\tcase DXGK_VMBCOMMAND_SUBMITCOMMANDTOHWQUEUE:\n"
+     "\t\treturn h->command_type;\n"
+     "\t}\n"
+     "\treturn 0;\n"
+     "}\n"
+     "static void dxgdump_picked(const char *how, const void *command, u32 cmd_size)\n"
+     "{\n"
+     "\tchar what[96];\n"
+     "\tu32 c = dxgdump_pick(command, cmd_size);\n"
+     "\n"
+     "\tif (!c)\n"
+     "\t\treturn;\n"
+     "\tsnprintf(what, sizeof(what), \"picked vGPU command %u, %s\", c, how);\n"
+     "\tdxgdump_hex(what, command, cmd_size);\n"
+     "}\n"),
+    ("\t\tdxgdump_hex(what, command, min_t(u32, cmd_size, 128));\n\t}",
+     "\t\tif (!dxgk_dump_sel)\n"
+     "\t\t\tdxgdump_hex(what, command, min_t(u32, cmd_size, 128));\n"
+     "\t\tdxgdump_picked(\"sync send\", command, cmd_size);\n\t}"),
+    ("\t\tdxgdump_hex(what, hv_pkt_data(desc), packet_length);\n\t}",
+     "\t\tif (!dxgk_dump_sel)\n"
+     "\t\t\tdxgdump_hex(what, hv_pkt_data(desc), packet_length);\n\t}"),
+    (SYNC, SYNC +
+     "\tif (dxgdump_pick(command, cmd_size)) {\n"
+     "\t\tpr_info(\"dxgdump: picked vGPU command %u: status %d\\n\", dxgdump_pick(command, cmd_size), ret);\n"
+     "\t\tif (result && result_size)\n"
+     "\t\t\tdxgdump_hex(\"picked reply\", result, result_size);\n"
+     "\t}\n"),
+    (ASYNC, ASYNC + "\tdxgdump_picked(\"async send (no reply)\", command, cmd_size);\n"),
+    (SUB, SUB +
+     "\tif (dxgk_dump_sum > 0) {\n"
+     "\t\tdxgk_dump_sum--;\n"
+     "\t\tpr_info(\"dxgdump: SUBMITCOMMAND ctx 0x%x (+%u) len %u priv %u hist %u primaries %u flags 0x%x async %u\\n\",\n"
+     "\t\t\targs->broadcast_context[0].v, args->broadcast_context_count, args->command_length,\n"
+     "\t\t\targs->priv_drv_data_size, args->num_history_buffers, args->num_primaries,\n"
+     "\t\t\t*(u32 *)&args->flags, dxgglobal->async_msg_enabled ? 1 : 0);\n"
+     "\t}\n"),
+    (HWQ, HWQ +
+     "\tif (dxgk_dump_sum > 0) {\n"
+     "\t\tdxgk_dump_sum--;\n"
+     "\t\tpr_info(\"dxgdump: SUBMITCOMMANDTOHWQUEUE queue 0x%x len %u priv %u primaries %u\\n\",\n"
+     "\t\t\targs->hwqueue.v, args->command_length, args->priv_drv_data_size, args->num_primaries);\n"
+     "\t}\n"),
+    (CTX, CTX +
+     "\tif (dxgk_dump_sum > 0) {\n"
+     "\t\tdxgk_dump_sum--;\n"
+     "\t\tpr_info(\"dxgdump: CREATECONTEXTVIRTUAL ret %d ctx 0x%x node %u affinity 0x%x flags 0x%x hint %u priv %u\\n\",\n"
+     "\t\t\tret, command->context.v, args->node_ordinal, args->engine_affinity,\n"
+     "\t\t\t*(u32 *)&args->flags, (u32)args->client_hint, args->priv_drv_data_size);\n"
+     "\t}\n"),
 ])
 print("dxgdump.py: patched", k)

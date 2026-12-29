@@ -43,3 +43,26 @@ Steps
    the dump.)
 6. Back to Microsoft's kernel: delete the kernel= and kernelCommandLine=
    lines from %UserProfile%\.wslconfig, then wsl --shutdown.
+
+Submission dump (bzImage-dxgdump2, the same patch plus dump_sel/dump_sum)
+-----------------------------------------------------------------------
+Shows the GPU submissions WSL2's dxgkrnl sends to the real Hyper-V host
+(which accepts them): each one's private data size, and each
+CREATECONTEXTVIRTUAL with its private data and the host's reply, to
+compare with what vslop's Windows guest sends.
+
+1. Copy bzImage-dxgdump2 to C:\vslop-wsl\bzImage-dxgdump2
+2. Put the lines of wslconfig-submit.txt in %UserProfile%\.wslconfig
+   (in place of an earlier kernel= / kernelCommandLine= pair).
+3. PowerShell: wsl --shutdown ; then wsl -d Ubuntu
+4. In Ubuntu (once: sudo apt install mesa-utils vulkan-tools):
+     sh /mnt/c/<the share folder>/vslop-test/wsl-kernel/wsl-gpu-test.sh
+   It turns the dumps on just before the GPU work (it asks for the sudo
+   password), runs a few seconds of OpenGL and Vulkan, and writes
+   dxgdump-submit.txt next to itself.
+Knobs (also under /sys/module/dxgkrnl/parameters/, writable as root):
+  dxgkrnl.dump_sel=1  dump only CREATECONTEXTVIRTUAL, SUBMITCOMMAND,
+                      CREATEHWQUEUE, SUBMITCOMMANDTOHWQUEUE, whole
+  dxgkrnl.dump=N      hex dumps left (0 at boot, the script sets 400)
+  dxgkrnl.dump_sum=N  one-line summaries left (default 5000)
+Back to Microsoft's kernel: step 6 above.

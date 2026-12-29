@@ -1,12 +1,12 @@
 diff -ru a/drivers/hv/dxgkrnl/dxgkrnl.h b/drivers/hv/dxgkrnl/dxgkrnl.h
---- a/drivers/hv/dxgkrnl/dxgkrnl.h	2026-12-29 02:40:30.574483400 +0200
-+++ b/drivers/hv/dxgkrnl/dxgkrnl.h	2026-12-29 02:40:30.577483358 +0200
+--- a/drivers/hv/dxgkrnl/dxgkrnl.h	2026-12-29 15:40:45.233488602 +0200
++++ b/drivers/hv/dxgkrnl/dxgkrnl.h	2026-12-29 15:40:45.213489084 +0200
 @@ -1010,6 +1010,10 @@
  				   struct d3dkmt_isfeatureenabled *args);
  
  void signal_host_cpu_event(struct dxghostevent *eventhdr);
 +/* dxgdump */
-+extern int dxgk_trace, dxgk_dump, dxgk_dump_ifver;
++extern int dxgk_trace, dxgk_dump, dxgk_dump_ifver, dxgk_dump_sel, dxgk_dump_sum;
 +void dxgdump_hex(const char *what, const void *p, u32 n);
 +void dxgdump_wstr(const char *what, const u16 *w, u32 n);
  int ntstatus2int(struct ntstatus status);
@@ -23,9 +23,9 @@ diff -ru a/drivers/hv/dxgkrnl/dxgkrnl.h b/drivers/hv/dxgkrnl/dxgkrnl.h
  	dev_err(DXGDEV, "%s: " fmt, __func__, ##__VA_ARGS__);	\
  } while (0)
 diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
---- a/drivers/hv/dxgkrnl/dxgmodule.c	2026-12-29 02:40:30.525484101 +0200
-+++ b/drivers/hv/dxgkrnl/dxgmodule.c	2026-12-29 02:40:30.577483358 +0200
-@@ -18,6 +18,29 @@
+--- a/drivers/hv/dxgkrnl/dxgmodule.c	2026-12-29 15:40:45.234488578 +0200
++++ b/drivers/hv/dxgkrnl/dxgmodule.c	2026-12-29 15:40:45.216489011 +0200
+@@ -18,6 +18,36 @@
  #include "dxgkrnl.h"
  #include "dxgsyncfile.h"
  
@@ -36,6 +36,13 @@ diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
 +module_param_named(dump, dxgk_dump, int, 0644);
 +int dxgk_dump_ifver;
 +module_param_named(dump_ifver, dxgk_dump_ifver, int, 0444);
++/* dump_sel=1: dump only CREATECONTEXTVIRTUAL, SUBMITCOMMAND, CREATEHWQUEUE,
++ * SUBMITCOMMANDTOHWQUEUE (whole message and reply); dump_sum: one-line
++ * summaries of submissions, counted apart from dump */
++int dxgk_dump_sel;
++module_param_named(dump_sel, dxgk_dump_sel, int, 0644);
++int dxgk_dump_sum = 5000;
++module_param_named(dump_sum, dxgk_dump_sum, int, 0644);
 +static void dxgdump_cfg(struct pci_dev *dev, const char *when)
 +{
 +	u32 v[16];
@@ -55,7 +62,7 @@ diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
  #define PCI_VENDOR_ID_MICROSOFT		0x1414
  #define PCI_DEVICE_ID_VIRTUAL_RENDER	0x008E
  #define PCI_DEVICE_ID_COMPUTE_ACCELERATOR	0x008A
-@@ -525,6 +548,7 @@
+@@ -525,6 +555,7 @@
  	struct dxgk_vmbus_hostcaps host_caps = {};
  
  	mutex_lock(&dxgglobal->device_mutex);
@@ -63,7 +70,7 @@ diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
  
  	if (dxgglobal->vmbus_ver == 0)  {
  		/* Report capabilities to the host */
-@@ -547,7 +571,9 @@
+@@ -547,7 +578,9 @@
  			goto read_channel_id;
  
  		ret = pci_write_config_dword(dev, DXGK_VMBUS_VERSION_OFFSET,
@@ -74,7 +81,7 @@ diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
  		if (ret)
  			goto cleanup;
  
-@@ -577,6 +603,8 @@
+@@ -577,6 +610,8 @@
  			goto cleanup;
  	}
  
@@ -83,7 +90,7 @@ diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
  	DXG_TRACE("Adapter channel: %pUb", &guid);
  	DXG_TRACE("Vmbus interface version: %d", dxgglobal->vmbus_ver);
  	DXG_TRACE("Host luid: %x-%x", vgpu_luid.b, vgpu_luid.a);
-@@ -765,6 +793,13 @@
+@@ -765,6 +800,13 @@
  	struct dxgglobal *dxgglobal = dxggbl();
  
  	mutex_lock(&dxgglobal->device_mutex);
@@ -98,9 +105,9 @@ diff -ru a/drivers/hv/dxgkrnl/dxgmodule.c b/drivers/hv/dxgkrnl/dxgmodule.c
  	if (guid_equal(&hdev->dev_type, &dxg_vmbus_id_table[0].guid)) {
  		/* This is a new virtual GPU channel */
 diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
---- a/drivers/hv/dxgkrnl/dxgvmbus.c	2026-12-29 02:40:30.525484101 +0200
-+++ b/drivers/hv/dxgkrnl/dxgvmbus.c	2026-12-29 02:40:30.578483343 +0200
-@@ -22,6 +22,26 @@
+--- a/drivers/hv/dxgkrnl/dxgvmbus.c	2026-12-29 15:40:45.234488578 +0200
++++ b/drivers/hv/dxgkrnl/dxgvmbus.c	2026-12-29 15:44:39.403854188 +0200
+@@ -22,6 +22,52 @@
  #include "dxgkrnl.h"
  #include "dxgvmbus.h"
  
@@ -123,11 +130,37 @@ diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
 +	b[i] = 0;
 +	pr_info("dxgdump: %s: \"%s\" (%u chars)\n", what, b, i);
 +}
++/* dxgdump: is this one of the messages dump_sel picks? 0 = no, else its command */
++static u32 dxgdump_pick(const void *command, u32 cmd_size)
++{
++	const struct dxgkvmb_command_vgpu_to_host *h = command;
++
++	if (!dxgk_dump_sel || cmd_size < sizeof(*h) || h->channel_type != DXGKVMB_VGPU_TO_HOST)
++		return 0;
++	switch ((u32)h->command_type) {
++	case DXGK_VMBCOMMAND_CREATECONTEXTVIRTUAL:
++	case DXGK_VMBCOMMAND_SUBMITCOMMAND:
++	case DXGK_VMBCOMMAND_CREATEHWQUEUE:
++	case DXGK_VMBCOMMAND_SUBMITCOMMANDTOHWQUEUE:
++		return h->command_type;
++	}
++	return 0;
++}
++static void dxgdump_picked(const char *how, const void *command, u32 cmd_size)
++{
++	char what[96];
++	u32 c = dxgdump_pick(command, cmd_size);
++
++	if (!c)
++		return;
++	snprintf(what, sizeof(what), "picked vGPU command %u, %s", c, how);
++	dxgdump_hex(what, command, cmd_size);
++}
 +
  #pragma GCC diagnostic ignored "-Warray-bounds"
  
  #undef dev_fmt
-@@ -369,6 +389,14 @@
+@@ -369,6 +415,15 @@
  		}
  	}
  	spin_unlock_irqrestore(&channel->packet_list_mutex, flags);
@@ -137,12 +170,13 @@ diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
 +		snprintf(what, sizeof(what), "completion on the %s channel, trans %llu, %s %u bytes",
 +			channel->adapter ? "vGPU" : "global", desc->trans_id,
 +			packet ? "expected" : "no request,", packet ? packet->buffer_length : 0);
-+		dxgdump_hex(what, hv_pkt_data(desc), packet_length);
++		if (!dxgk_dump_sel)
++			dxgdump_hex(what, hv_pkt_data(desc), packet_length);
 +	}
  	if (packet) {
  		if (packet->buffer_length) {
  			if (packet_length < packet->buffer_length) {
-@@ -445,6 +473,13 @@
+@@ -445,6 +500,15 @@
  	}
  
  	packet->request_id = atomic64_inc_return(&channel->packet_request_id);
@@ -151,12 +185,34 @@ diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
 +
 +		snprintf(what, sizeof(what), "send on the %s channel, trans %llu, %u bytes, result %u bytes (first 128 shown)",
 +			channel->adapter ? "vGPU" : "global", packet->request_id, cmd_size, result_size);
-+		dxgdump_hex(what, command, min_t(u32, cmd_size, 128));
++		if (!dxgk_dump_sel)
++			dxgdump_hex(what, command, min_t(u32, cmd_size, 128));
++		dxgdump_picked("sync send", command, cmd_size);
 +	}
  	init_completion(&packet->wait);
  	packet->buffer = result;
  	packet->buffer_length = result_size;
-@@ -1026,7 +1061,7 @@
+@@ -488,6 +552,11 @@
+ 	DXG_TRACE("completion done: %llu %x",
+ 		packet->request_id, packet->status);
+ 	ret = packet->status;
++	if (dxgdump_pick(command, cmd_size)) {
++		pr_info("dxgdump: picked vGPU command %u: status %d\n", dxgdump_pick(command, cmd_size), ret);
++		if (result && result_size)
++			dxgdump_hex("picked reply", result, result_size);
++	}
+ 
+ cleanup:
+ 
+@@ -513,6 +582,7 @@
+ 		DXG_ERR("Async message sent to the adapter channel");
+ 		return -EINVAL;
+ 	}
++	dxgdump_picked("async send (no reply)", command, cmd_size);
+ 
+ 	do {
+ 		ret = vmbus_sendpacket(channel->channel, command, cmd_size,
+@@ -1026,7 +1096,7 @@
  	command = (void *)msg.msg;
  
  	command_vgpu_to_host_init1(&command->hdr, DXGK_VMBCOMMAND_OPENADAPTER);
@@ -165,7 +221,7 @@ diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
  	command->vmbus_last_compatible_interface_version =
  	    DXGK_VMBUS_LAST_COMPATIBLE_INTERFACE_VERSION;
  
-@@ -1035,6 +1070,9 @@
+@@ -1035,6 +1105,9 @@
  	if (ret < 0)
  		goto cleanup;
  
@@ -175,7 +231,7 @@ diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
  	ret = ntstatus2int(result.status);
  	adapter->host_handle = result.host_adapter_handle;
  
-@@ -1088,7 +1126,19 @@
+@@ -1088,7 +1161,19 @@
  
  	ret = dxgvmb_send_sync_msg(msg.channel, msg.hdr, msg.size,
  				   &result, result_size);
@@ -195,3 +251,42 @@ diff -ru a/drivers/hv/dxgkrnl/dxgvmbus.c b/drivers/hv/dxgkrnl/dxgvmbus.c
  		adapter->host_adapter_luid = result.host_adapter_luid;
  		adapter->host_vgpu_luid = result.host_vgpu_luid;
  		wcsncpy(adapter->device_description, result.device_description,
+@@ -1232,6 +1317,12 @@
+ 	/* Input command is returned back as output */
+ 	ret = dxgvmb_send_sync_msg(msg.channel, msg.hdr, msg.size,
+ 				   command, cmd_size);
++	if (dxgk_dump_sum > 0) {
++		dxgk_dump_sum--;
++		pr_info("dxgdump: CREATECONTEXTVIRTUAL ret %d ctx 0x%x node %u affinity 0x%x flags 0x%x hint %u priv %u\n",
++			ret, command->context.v, args->node_ordinal, args->engine_affinity,
++			*(u32 *)&args->flags, (u32)args->client_hint, args->priv_drv_data_size);
++	}
+ 	if (ret < 0) {
+ 		goto cleanup;
+ 	} else {
+@@ -2648,6 +2739,13 @@
+ 				   DXGK_VMBCOMMAND_SUBMITCOMMAND,
+ 				   process->host_handle);
+ 	command->args = *args;
++	if (dxgk_dump_sum > 0) {
++		dxgk_dump_sum--;
++		pr_info("dxgdump: SUBMITCOMMAND ctx 0x%x (+%u) len %u priv %u hist %u primaries %u flags 0x%x async %u\n",
++			args->broadcast_context[0].v, args->broadcast_context_count, args->command_length,
++			args->priv_drv_data_size, args->num_history_buffers, args->num_primaries,
++			*(u32 *)&args->flags, dxgglobal->async_msg_enabled ? 1 : 0);
++	}
+ 
+ 	if (dxgglobal->async_msg_enabled) {
+ 		command->hdr.async_msg = 1;
+@@ -3942,6 +4040,11 @@
+ 				   DXGK_VMBCOMMAND_SUBMITCOMMANDTOHWQUEUE,
+ 				   process->host_handle);
+ 	command->args = *args;
++	if (dxgk_dump_sum > 0) {
++		dxgk_dump_sum--;
++		pr_info("dxgdump: SUBMITCOMMANDTOHWQUEUE queue 0x%x len %u priv %u primaries %u\n",
++			args->hwqueue.v, args->command_length, args->priv_drv_data_size, args->num_primaries);
++	}
+ 
+ 	if (dxgglobal->async_msg_enabled) {
+ 		command->hdr.async_msg = 1;
