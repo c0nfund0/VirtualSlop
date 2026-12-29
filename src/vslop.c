@@ -2857,6 +2857,91 @@ static int32_t whp_gpup_evict(uint32_t device, const uint32_t *allocs, uint32_t 
     *trim = k.trim;
     return st;
 }
+/* CPU waits and signals, locks (x64 layouts):
+ * D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU (40): +0 hDevice, +4 count,
+ * +8 handles, +16 fence values, +24 hAsyncEvent, +32 flags;
+ * D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU (32): +0 hDevice, +4 count,
+ * +8 handles, +16 fence values, +24 flags; D3DKMT_LOCK2 (24): +0 hDevice,
+ * +4 hAllocation, +8 flags, +16 pData; D3DKMT_UNLOCK2 (8). */
+typedef struct { UINT dev, count; const UINT *objs; const UINT64 *values; HANDLE ev; UINT flags, pad; } KmtWaitCpu;
+_Static_assert(sizeof(KmtWaitCpu) == 40, "D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU");
+typedef struct { UINT dev, count; const UINT *objs; const UINT64 *values; UINT flags, pad; } KmtSignalCpu;
+_Static_assert(sizeof(KmtSignalCpu) == 32, "D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU");
+typedef struct { UINT dev, alloc, flags, pad; void *data; } KmtLock2;
+_Static_assert(sizeof(KmtLock2) == 24, "D3DKMT_LOCK2");
+typedef struct { UINT dev, alloc; } KmtUnlock2;
+static KmtPtrFn kmt_waitcpu, kmt_sigcpu, kmt_lock2, kmt_unlock2;
+static int32_t whp_gpup_wait_start(uint32_t dev, const uint32_t *objs, const uint64_t *values, uint32_t count, uint32_t flags, uint64_t *token)
+{
+    if (!kmt_waitcpu) return (int32_t)0xC00000BBu;
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ev) return (int32_t)0xC000009Au;
+    KmtWaitCpu k;
+    memset(&k, 0, sizeof k);
+    k.dev = dev; k.count = count; k.objs = (const UINT *)objs; k.values = (const UINT64 *)values; k.ev = ev; k.flags = flags;
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_waitcpu(&k), "D3DKMTWaitForSynchronizationObjectFromCpu");
+    if (st < 0) { CloseHandle(ev); return st; }
+    *token = (uint64_t)(uintptr_t)ev;
+    return st;
+}
+static int whp_gpup_wait_poll(uint64_t token)
+{
+    return token && WaitForSingleObject((HANDLE)(uintptr_t)token, 0) == WAIT_OBJECT_0;
+}
+static void whp_gpup_wait_end(uint64_t token)
+{
+    if (token) CloseHandle((HANDLE)(uintptr_t)token);   /* the host's wait keeps its own reference while it runs */
+}
+static int32_t whp_gpup_signal_cpu(uint32_t dev, const uint32_t *objs, uint32_t count, uint64_t value, uint32_t flags)
+{
+    static UINT64 vals[32];
+    if (!kmt_sigcpu || count > 32) return (int32_t)0xC00000BBu;
+    for (uint32_t i = 0; i < count; i++) vals[i] = value;
+    KmtSignalCpu k;
+    memset(&k, 0, sizeof k);
+    k.dev = dev; k.count = count; k.objs = (const UINT *)objs; k.values = vals; k.flags = flags;
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_sigcpu(&k), "D3DKMTSignalSynchronizationObjectFromCpu");
+    return st;
+}
+static int32_t whp_gpup_lock2(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t *va, uint64_t *size)
+{
+    if (!kmt_lock2) return (int32_t)0xC00000BBu;
+    KmtLock2 k;
+    memset(&k, 0, sizeof k);
+    k.dev = dev; k.alloc = alloc; k.flags = flags;
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_lock2(&k), "D3DKMTLock2");
+    if (st < 0 || !k.data) return st < 0 ? st : (int32_t)0xC0000001u;
+    MEMORY_BASIC_INFORMATION mb;
+    if (!VirtualQuery(k.data, &mb, sizeof mb) || mb.State != MEM_COMMIT) {
+        KmtUnlock2 u = { dev, alloc };
+        kmt_unlock2(&u);
+        return (int32_t)0xC0000001u;
+    }
+    *va = (uint64_t)(uintptr_t)k.data;
+    *size = (uint64_t)mb.RegionSize - ((uint64_t)(uintptr_t)k.data - (uint64_t)(uintptr_t)mb.BaseAddress);   /* to the region's end */
+    vlog(LOG_NOTE, "gpup: host: LOCK2 0x%X: 0x%llX bytes mapped (type 0x%lX, protection 0x%lX)", (unsigned)alloc,
+         (unsigned long long)*size, (unsigned long)mb.Type, (unsigned long)mb.Protect);
+    return st;
+}
+static void whp_gpup_unlock2(uint32_t dev, uint32_t alloc)
+{
+    if (!kmt_unlock2) return;
+    KmtUnlock2 u = { dev, alloc };
+    kmt_guard_on();
+    kmt_guard_off((int32_t)kmt_unlock2(&u), "D3DKMTUnlock2");
+}
+static uint64_t whp_gpup_bounce_alloc(uint64_t size)
+{
+    return (uint64_t)(uintptr_t)VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
+static void whp_gpup_bounce_free(uint64_t va, uint64_t size)
+{
+    (void)size;
+    if (va) VirtualFree((void *)(uintptr_t)va, 0, MEM_RELEASE);
+}
 /* D3DKMT_ESCAPE (x64, 32 bytes): +0 hAdapter, +4 hDevice, +8 type, +12
  * flags, +16 the private data, +24 its size, +28 hContext. */
 typedef struct { UINT hAdapter, hDevice, type, flags; void *priv; UINT priv_len, hContext; } KmtEscape;
@@ -2908,6 +2993,14 @@ static int whp_gpup_iospace_map(uint64_t gpa, uint64_t host_va, uint32_t size)
     HRESULT hr = g_part ? WHvMapGpaRange(g_part, (void *)(uintptr_t)host_va, gpa, size, WHvMapGpaRangeFlagRead) : E_FAIL;
     LeaveCriticalSection(&hv_map_lock);
     vlog(LOG_NOTE, "gpup: host: IoSpace page 0x%llX mapped read-only: HRESULT 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    return SUCCEEDED(hr) ? 0 : -1;
+}
+static int whp_gpup_iospace_map_rw(uint64_t gpa, uint64_t host_va, uint32_t size)
+{
+    EnterCriticalSection(&hv_map_lock);
+    HRESULT hr = g_part ? WHvMapGpaRange(g_part, (void *)(uintptr_t)host_va, gpa, size, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite) : E_FAIL;
+    LeaveCriticalSection(&hv_map_lock);
+    vlog(LOG_NOTE, "gpup: host: IoSpace 0x%llX+0x%X mapped read-write: HRESULT 0x%08lX", (unsigned long long)gpa, (unsigned)size, (unsigned long)hr);
     return SUCCEEDED(hr) ? 0 : -1;
 }
 static void whp_gpup_iospace_unmap(uint64_t gpa, uint32_t size)
@@ -2992,6 +3085,10 @@ static void whp_gpup_host(void)
     kmt_freeva = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTFreeGpuVirtualAddress") : NULL;
     kmt_mkres = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTMakeResident") : NULL;
     kmt_evict = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTEvict") : NULL;
+    kmt_waitcpu = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTWaitForSynchronizationObjectFromCpu") : NULL;
+    kmt_sigcpu = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTSignalSynchronizationObjectFromCpu") : NULL;
+    kmt_lock2 = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTLock2") : NULL;
+    kmt_unlock2 = g ? (KmtPtrFn)(void (*)(void))GetProcAddress(g, "D3DKMTUnlock2") : NULL;
     kmt_esc = g ? (KmtEscapeFn)(void (*)(void))GetProcAddress(g, "D3DKMTEscape") : NULL;
     kmt_calloc = g ? (KmtCreateAllocFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateAllocation2") : NULL;
     kmt_dalloc = g ? (KmtDestroyAlloc2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyAllocation2") : NULL;
@@ -3155,6 +3252,10 @@ static void whp_gpup_host(void)
         best.buf_alloc = whp_gpup_buf_alloc; best.buf_free = whp_gpup_buf_free; best.alloc_std = whp_gpup_alloc_std;
         best.pq_create = whp_gpup_pq_create; best.pq_destroy = whp_gpup_pq_destroy;
         best.iospace_map = whp_gpup_iospace_map; best.iospace_unmap = whp_gpup_iospace_unmap;
+        best.iospace_map_rw = whp_gpup_iospace_map_rw;
+        best.wait_start = whp_gpup_wait_start; best.wait_poll = whp_gpup_wait_poll; best.wait_end = whp_gpup_wait_end;
+        best.signal_cpu = whp_gpup_signal_cpu; best.lock2 = whp_gpup_lock2; best.unlock2 = whp_gpup_unlock2;
+        best.bounce_alloc = whp_gpup_bounce_alloc; best.bounce_free = whp_gpup_bounce_free;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

@@ -116,6 +116,25 @@ typedef struct {
      * the host object behind it goes. */
     int (*iospace_map)(uint64_t gpa, uint64_t host_va, uint32_t size);
     void (*iospace_unmap)(uint64_t gpa, uint32_t size);
+    /* the same, read-write (a locked allocation's pages) */
+    int (*iospace_map_rw)(uint64_t gpa, uint64_t host_va, uint32_t size);
+    /* CPU waits (D3DKMTWaitForSynchronizationObjectFromCpu with an event
+     * of vslop's, never blocking): started on host device dev for count
+     * host objects and fence values (flags: bit 0 wait for any); *token
+     * names it. wait_poll: 1 done, 0 not yet. wait_end: forgotten (done
+     * or not). */
+    int32_t (*wait_start)(uint32_t dev, const uint32_t *objs, const uint64_t *values, uint32_t count, uint32_t flags, uint64_t *token);
+    int (*wait_poll)(uint64_t token);
+    /* D3DKMTSignalSynchronizationObjectFromCpu: count host objects to value */
+    int32_t (*signal_cpu)(uint32_t dev, const uint32_t *objs, uint32_t count, uint64_t value, uint32_t flags);
+    void (*wait_end)(uint64_t token);
+    /* D3DKMTLock2 / D3DKMTUnlock2 (host handles): the CPU address of the
+     * allocation in vslop and the bytes mapped there (page aligned) */
+    int32_t (*lock2)(uint32_t dev, uint32_t alloc, uint32_t flags, uint64_t *va, uint64_t *size);
+    void (*unlock2)(uint32_t dev, uint32_t alloc);
+    /* page-aligned memory of vslop's for route B's copies, zeroed; freed */
+    uint64_t (*bounce_alloc)(uint64_t size);
+    void (*bounce_free)(uint64_t va, uint64_t size);
     /* host allocations: D3DKMTCreateAllocation2 / D3DKMTDestroyAllocation2
      * (a list of allocations, or a resource and count 0: it and its
      * allocations) */
