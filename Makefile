@@ -424,6 +424,7 @@ test: all
 	./tests/test_agent.sh
 	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
+	./tests/test_guest_gpup.sh
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
