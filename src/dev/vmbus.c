@@ -99,6 +99,7 @@ struct VmbusChan {
     unsigned kicks;            /* such signals since open (bounded) */
     uint64_t unread_at;        /* host_ns(): the next "unread guest data" line may come then */
     int rescinding;            /* the offer was withdrawn (RESCIND_CHANNELOFFER): waiting for the guest's RELID_RELEASED */
+    int hidden, hide_sticky;   /* not offered (yet): vmbus_hide(); sticky: hidden again at every reset */
     uint8_t *buf;              /* one packet, VMB_PKT_MAX (while open) */
 };
 
@@ -567,7 +568,7 @@ static void drop_all(const char *why)
 static void disconnect(const char *why)
 {
     drop_all(why);
-    for (int i = 0; i < vb.nch; i++) { vb.ch[i].state = CH_IDLE; vb.ch[i].rescinding = 0; }
+    for (int i = 0; i < vb.nch; i++) { vb.ch[i].state = CH_IDLE; vb.ch[i].rescinding = 0; vb.ch[i].hidden = vb.ch[i].hide_sticky; }
     vb.connected = 0;
 }
 
@@ -617,6 +618,7 @@ static void on_request_offers(void)
     if (!vb.connected) { VLOG("vmbus: REQUESTOFFERS before INITIATE_CONTACT: dropped"); return; }
     for (int i = 0; i < vb.nch; i++) {
         VmbusChan *c = &vb.ch[i];
+        if (c->hidden && c->state == CH_IDLE) continue;   /* vmbus_hide(): offered later */
         if (c->state == CH_IDLE) c->state = CH_OFFERED;
         offer(c);
     }
@@ -853,8 +855,11 @@ int vmbus_rescind(VmbusChan *c)
     return 1;
 }
 int vmbus_released(const VmbusChan *c) { return !c || (c->state == CH_IDLE && !c->rescinding); }
+void vmbus_hide(VmbusChan *c, int sticky) { if (c) { c->hidden = 1; c->hide_sticky = sticky; } }
+int vmbus_hidden(const VmbusChan *c) { return c && c->hidden; }
 int vmbus_offer_again(VmbusChan *c)
 {
+    if (c) c->hidden = 0;   /* a later REQUESTOFFERS offers it too */
     if (!c || !vb.connected || c->state != CH_IDLE || c->rescinding) return 0;
     c->state = CH_OFFERED;
     offer(c);

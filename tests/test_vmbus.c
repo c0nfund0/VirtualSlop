@@ -544,12 +544,12 @@ static void test_traffic(void)
 
     /* a full host -> guest ring: answers not sent, nothing breaks */
     uint64_t rep = gpupv_replies(0);
-    n = dxg_global(b, 1009, 0, 0);   /* QUERYETWSESSION: the 64-byte refusal */
-    for (int i = 0; i < 200; i++) {
+    n = dxg_global(b, 1009, 0, 0);   /* QUERYETWSESSION: the 8-byte refusal (a 32-byte packet) */
+    for (int i = 0; i < 600; i++) {
         g_send(&g2h, VMB_PKT_INBAND, VMB_PKT_FLAG_COMPLETION, (uint64_t)i, b, n);
         vmbus_hc_signal_event(0, 0x10001u);
     }
-    CHECK(gpupv_replies(0) - rep < 200 && gpupv_replies(0) - rep > 100, "a full ring takes what fits (%llu)",
+    CHECK(gpupv_replies(0) - rep < 600 && gpupv_replies(0) - rep > 100, "a full ring takes what fits (%llu)",
           (unsigned long long)(gpupv_replies(0) - rep));
     while (g_recv(&h2g, &type, &tid, r, sizeof r, &dl)) {}
     CHECK(vmbus_ring_index(c, 0) >= 0, "channel still open");
@@ -984,6 +984,32 @@ static void test_replug(void)
     relid_msg(7, 2, 0, 12);
 }
 
+/* VSLOP_GPUP_DELAY_OFFER=replug: no GPU-PV offers until gpup replug,
+ * and none again after the guest reconnects (a reboot) */
+static void test_delay_offer(void)
+{
+    const uint8_t *p;
+    char m[256];
+    setenv("VSLOP_GPUP_DELAY_OFFER", "replug", 1);
+    setup_bus();
+    initiate(0x60000, 0, 0);
+    drain_inbox();
+    msg_type(3);
+    CHECK(next_msg(NULL) == 4 && pending() == 0, "DELAY_OFFER=replug: REQUESTOFFERS answered with ALLOFFERS_DELIVERED alone");
+    vmbus_poll();
+    CHECK(pending() == 0, "nothing offered by the poll");
+    CHECK(gpupv_ctl_replug(m, sizeof m), "gpup replug");
+    vmbus_poll();
+    CHECK(next_msg(&p) == 1 && le32(p + 184) == 1 && next_msg(&p) == 1 && le32(p + 184) == 2 && next_msg(&p) == 1 && le32(p + 184) == 3,
+          "gpup replug offers global, vGPU, vPCI");
+    initiate(0x60000, 0, 0);
+    drain_inbox();
+    msg_type(3);
+    CHECK(next_msg(NULL) == 4 && pending() == 0, "after the guest reconnects: hidden again");
+    unsetenv("VSLOP_GPUP_DELAY_OFFER");
+    setup_bus();
+}
+
 static void test_vgpu(void)
 {
     static uint8_t b[2048], r[2048];
@@ -1042,7 +1068,7 @@ static void test_vgpu(void)
     CHECK(vg_call(b, n, 0x73, r, sizeof r, &rl) && rl == 104 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO: not supported, status and 100 bytes");
     p32(qa + 4, 0xFFFFFFFFu);
     n = dxg_vgpu(b, 2, qa, 8);
-    CHECK(vg_call(b, n, 0x74, r, sizeof r, &rl) && rl == 64 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO asking 4 GB: the short refusal");
+    CHECK(vg_call(b, n, 0x74, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO asking 4 GB: the short refusal (8 bytes)");
     p32(qa + 4, 0);
     n = dxg_vgpu(b, 2, qa, 8);
     CHECK(vg_call(b, n, 0x75, r, sizeof r, &rl) && rl == 8 && le32(r) == 0xC00000BBu, "QUERYADAPTERINFO for 0 bytes: the status alone");
@@ -1145,7 +1171,7 @@ static void test_vgpu(void)
     CHECK(vg_call(b, n, 0x78, r, sizeof r, &rl) && rl == 8 && le32(r) == 0, "CLOSEADAPTER: success");
     uint8_t cd[16] = { 0 };
     n = dxg_vgpu(b, 0, cd, 16);
-    CHECK(vg_call(b, n, 0x79, r, sizeof r, &rl) && rl == 64 && le32(r) == 0, "CREATEDEVICE: a null handle");
+    CHECK(vg_call(b, n, 0x79, r, sizeof r, &rl) && rl == 8 && le32(r) == 0, "CREATEDEVICE: a null handle (8 bytes)");
     relid_msg(7, 2, 0, 12);
     vmbus_reset();
     drain_inbox();
@@ -1230,6 +1256,7 @@ int main(void)
     test_vpci();
     test_vgpu();
     test_replug();
+    test_delay_offer();
     test_signal_paths();
     vmbus_forget();
     fprintf(stderr, "%d checks, %d failed\n", checks, fails);

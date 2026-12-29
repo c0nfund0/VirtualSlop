@@ -101,7 +101,11 @@ uint32_t vmbus_relid(const VmbusChan *ch);
  * RELID_RELEASED (or nothing was offered); offer it again (1: sent). */
 int vmbus_rescind(VmbusChan *ch);
 int vmbus_released(const VmbusChan *ch);
-int vmbus_offer_again(VmbusChan *ch);
+int vmbus_offer_again(VmbusChan *ch);   /* also un-hides it */
+/* Not offered at REQUESTOFFERS until vmbus_offer_again(); sticky: hidden
+ * again whenever the bus resets (a guest reboot) */
+void vmbus_hide(VmbusChan *ch, int sticky);
+int vmbus_hidden(const VmbusChan *ch);
 void vmbus_set_flags(VmbusChan *ch, uint16_t flags);
 /* Called at the start of every vmbus_poll() (under the device lock). */
 void vmbus_set_poll_hook(void (*fn)(uint64_t now));

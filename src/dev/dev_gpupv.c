@@ -89,6 +89,16 @@ typedef struct {
 } Gpv;
 static Gpv gpv[2];
 static uint32_t gpv_logged;
+/* A refusal's completion: 8 bytes (the status, 4 zeros) unless
+ * VSLOP_GPUP_REFUSE_LEN (4..64). Was 64: more than a guest command's
+ * return may hold, and a Windows guest's copy of an oversized completion
+ * is the suspect for test55's PAGE_FAULT_IN_NONPAGED_AREA after three
+ * refusals in a row. */
+static uint32_t gpv_refuse_len = 8;
+static int gpv_qai48 = 1;      /* VSLOP_GPUP_QAI48=off: QUERYREGISTRY refused, as before test54 */
+static uint32_t gpv_delay_s;   /* VSLOP_GPUP_DELAY_OFFER: seconds (or 'replug': only then) */
+static int gpv_delay_replug;
+static uint64_t gpv_delay_at;
 static uint32_t guest_if_version;   /* OPENADAPTER's, 0 before */
 static uint8_t gpv_out[GPV_QAI_MAX + GPV_GIAI_PAD_MAX + 64];
 static VmbusChan *gpv_vgpu_ch, *gpv_global_ch;
@@ -231,7 +241,7 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
 {
     int isv = cmd < 1000;   /* vGPU commands come on the global channel too once GIAI's async flag is set */
     uint8_t *r = gpv_out;
-    uint32_t n = GPV_REPLY_LEN;
+    uint32_t n = gpv_refuse_len;   /* a refusal: the status and zeros, VSLOP_GPUP_REFUSE_LEN bytes */
     memset(r, 0, GPV_REPLY_LEN);
     uint32_t st = ST_NOT_SUPPORTED;
     const char *what = "STATUS_NOT_SUPPORTED";
@@ -332,12 +342,22 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
                 memset(d + QREG_NAME + 2 * 259, 0, 2);   /* the name ends inside its 260 characters */
                 put32(d + QREG_PIDX, 0);
                 memset(d + QREG_OUTSIZE, 0, pds - QREG_OUTSIZE);   /* outputs: the host's alone */
-                if (qtype > 3) qs = ST_INVALID_PARAMETER;
+                if (!gpv_qai48) { memset(d, 0, pds); qs = ST_NOT_SUPPORTED; }
+                else if (qtype > 3) qs = ST_INVALID_PARAMETER;
                 else if (gpv_host.qai) qs = (uint32_t)gpv_host.qai(qt, d, pds);
                 else qs = ST_NAME_NOT_FOUND;
                 if (show) vlog(LOG_NOTE, "gpup: QUERYREGISTRY query type %u, value type %u, %u bytes: NTSTATUS 0x%08X, "
                                "registry status %u, output %u bytes", (unsigned)qtype, (unsigned)le32(d + QREG_VTYPE), (unsigned)pds,
                                (unsigned)qs, (unsigned)le32(d + QREG_STATUS), (unsigned)le32(d + QREG_OUTSIZE));
+                if (show && gpv_qai48) {   /* the whole answer, 64 bytes a line (the host's path: numbers only) */
+                    uint32_t last = QREG_LEN - 8 + le32(d + QREG_OUTSIZE);
+                    if (last > pds) last = pds;
+                    for (uint32_t o = 0; o < last; o += 64) {
+                        char hl[3 * 64 + 8];
+                        hex(d + o, last - o < 64 ? last - o : 64, hl, sizeof hl);
+                        vlog(LOG_NOTE, "gpup: QUERYREGISTRY answer +%03X: %s", (unsigned)o, hl);
+                    }
+                }
                 break;
             }
             default: break;
@@ -550,6 +570,8 @@ static int gpv_direct = 1;   /* the two DXGK channels offered as VMBus devices (
 static uint16_t gpv_flags = 1;   /* the DXGK offers ask for a device interface (flag 1; test40: vrd opened the vGPU channel
                                   * that way); VSLOP_DEBUG=gpupdevnode: 0, a PnP device each */
 static int gpv_global = 1;      /* the global channel offered (VSLOP_DEBUG=gpupnoglobal: not) */
+static void replug_poll(uint64_t now);
+static void gpv_switches(void);
 void gpupv_attach(void)
 {
     memset(gpv, 0, sizeof gpv);
@@ -595,6 +617,22 @@ void gpupv_attach(void)
      * for the DXGK channels themselves; test31) */
     vpci_attach(d.inst_guid);
     if (gpv_host.valid) vpci_set_dxgk(d.inst_guid, if_version(), vgpu_luid(), gpv_host.host_caps);
+    vmbus_set_poll_hook(replug_poll);
+    /* VSLOP_GPUP_DELAY_OFFER=SECONDS: the three channels offered that long
+     * after start (and after every guest reboot), =replug: only on gpup
+     * replug - so a guest the experiment crashes still boots */
+    const char *dl = gpv_getenv("VSLOP_GPUP_DELAY_OFFER");
+    uint32_t ds = 0;
+    gpv_delay_replug = dl && !strcmp(dl, "replug");
+    gpv_delay_s = 0;
+    gpv_delay_at = 0;
+    if (gpv_delay_replug || (env_u32("VSLOP_GPUP_DELAY_OFFER", 0, &ds) && ds >= 1 && ds <= 3600)) {
+        gpv_delay_s = ds;
+        vmbus_hide(gpv_global_ch, 1); vmbus_hide(gpv_vgpu_ch, 1); vmbus_hide(vpci_channel(), 1);
+        vlog(LOG_NOTE, "gpup: VSLOP_GPUP_DELAY_OFFER: the GPU-PV channels are offered %s", gpv_delay_replug ? "on gpup replug only" : "later");
+        if (!gpv_delay_replug) vlog(LOG_NOTE, "gpup: ... %u s after start and after each guest reboot", (unsigned)ds);
+    }
+    gpv_switches();
 }
 
 void gpupv_register(void)
@@ -707,6 +745,16 @@ static int answer_override(const char *what, uint32_t n, uint32_t *st)
     return 1;
 }
 
+static void gpv_switches(void)
+{
+    uint32_t v;
+    gpv_refuse_len = env_u32("VSLOP_GPUP_REFUSE_LEN", 0, &v) && v >= 4 && v <= GPV_REPLY_LEN ? v : 8;
+    const char *q = gpv_getenv("VSLOP_GPUP_QAI48");
+    gpv_qai48 = !(q && !strcmp(q, "off"));
+    if (!gpv_qai48 || gpv_refuse_len != 8)
+        vlog(LOG_NOTE, "gpup: QUERYREGISTRY %s, refusals %u bytes", gpv_qai48 ? "from the host" : "refused (VSLOP_GPUP_QAI48=off)",
+             (unsigned)gpv_refuse_len);
+}
 static GpupHost gpv_base;   /* the host adapter as found, before the VSLOP_GPUP_* values */
 static int gpv_base_fake;
 void gpupv_host_init(const GpupHost *base, int fake)
@@ -717,12 +765,14 @@ void gpupv_host_init(const GpupHost *base, int fake)
     h = gpv_base;
     gpupv_env(&h, fake);
     gpupv_set_host(&h);
+    gpv_switches();
 }
 
 static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
-                                         "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS" };
+                                         "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER" };
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9)) {
         const char *d = strchr(k, '_') + 1;
         if (!*d || strlen(d) > 5) return 0;
@@ -784,8 +834,20 @@ size_t gpupv_ctl_get(char *out, size_t n)
  * them again: global and vGPU first (a Windows guest opens the global
  * channel when the PCI function's driver is added), the vPCI bus last. */
 static uint64_t gpv_replug_deadline;
+static void delay_poll(uint64_t now)
+{
+    VmbusChan *v = vpci_channel();
+    if (gpv_delay_replug || !gpv_delay_s || !vmbus_hidden(v)) { gpv_delay_at = 0; return; }
+    if (!gpv_delay_at) { gpv_delay_at = now + (uint64_t)gpv_delay_s * 1000000000u; return; }   /* armed at start and after each reset */
+    if (now < gpv_delay_at) return;
+    gpv_delay_at = 0;
+    int a = vmbus_offer_again(gpv_global_ch), b = vmbus_offer_again(gpv_vgpu_ch), c = vmbus_offer_again(v);
+    vlog(LOG_NOTE, "gpup: VSLOP_GPUP_DELAY_OFFER: %u s passed, the GPU-PV channels offered (global %d, vgpu %d, vpci %d)",
+         (unsigned)gpv_delay_s, a, b, c);
+}
 static void replug_poll(uint64_t now)
 {
+    delay_poll(now);
     if (!gpv_replug_phase) return;
     VmbusChan *chs[3] = { vpci_channel(), gpv_vgpu_ch, gpv_global_ch };
     int all = 1;
@@ -809,7 +871,6 @@ int gpupv_ctl_replug(char *msg, size_t n)
 {
     if (gpv_replug_phase) { snprintf(msg, n, "gpup replug: already in progress"); return 0; }
     if (!vmbus_on()) { snprintf(msg, n, "gpup replug: the VMBus is off"); return 0; }
-    vmbus_set_poll_hook(replug_poll);
     int a = vmbus_rescind(vpci_channel()), b = vmbus_rescind(gpv_vgpu_ch), c = vmbus_rescind(gpv_global_ch);
     gpv_replug_phase = 1;
     gpv_replug_deadline = host_ns() + 10000000000ull;

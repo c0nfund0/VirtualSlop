@@ -942,6 +942,22 @@ KMTQAITYPE_UMDRIVERPRIVATE with the guest's bytes; DDIPATCH_<n> =
 TYPE:OFFSET:HEX patches bytes into an answer. Both are read at each
 request: gpup set takes effect at once.
 
+## test55: PAGE_FAULT_IN_NONPAGED_AREA after three refusals
+
+Zeros for DDIQUERYADAPTERINFO type 1 were taken, then the adapter was
+closed. Two later boots crashed the guest (0x50, no dump) right after
+the refusals of 55, 53 and 63. QUERYREGISTRY's answer layout matches the
+real host's (the WSL2 dump's one QAI 48: status, then the structure with
+the inputs echoed, ValueType at 528, OutputValueSize 536, Status 540; the
+host's paths untranslated, C:\WINDOWS\System32\DriverStore\...). The
+suspect now: every refusal was a 64-byte completion, possibly more than
+the command's return; a Windows guest that copies a completion by its
+length overruns its buffer. Refusals are 8 bytes now
+(VSLOP_GPUP_REFUSE_LEN=4..64). Boot-safe switches: VSLOP_GPUP_QAI48=off
+(QUERYREGISTRY refused), VSLOP_GPUP_DELAY_OFFER=SECONDS|replug (the three
+channels offered that long after start and after every guest reboot, or
+only on gpup replug). QUERYREGISTRY answers are logged in full hex.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
