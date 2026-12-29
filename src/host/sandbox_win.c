@@ -37,6 +37,7 @@
  */
 #include "core/sandbox.h"
 #include "core/cpu_prio.h"   /* -cpu-limit: a cap on this job */
+#include "core/log.h"        /* debug_on: GPU-P */
 #include <windows.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")   /* the token calls */
@@ -119,6 +120,15 @@ static void sbx_mitigations(void)
          * shader compilers make executable memory; the rest stays */
         if (g_sandbox_lite && m[i].policy == MP_DYNAMIC_CODE) {
             sandbox_note("%s: dynamic code allowed", g_sandbox_lite);
+            continue;
+        }
+        /* GPU-P (VSLOP_DEBUG=gpup): the host's D3DKMT calls carry the
+         * guest driver's private data, which the host driver may read as
+         * handles of this process; strict handles turn the refusal into
+         * an exception that ends vslop (test66). The call fails instead. */
+        static int gp_seen, gp_on;
+        if (m[i].policy == MP_STRICT_HANDLE && debug_on("gpup", &gp_seen, &gp_on)) {
+            sandbox_note("strict handles: off (GPU-P: the host driver's handle refusals come back as errors)");
             continue;
         }
         DWORD f = m[i].flags;

@@ -2570,6 +2570,38 @@ static KmtQueryFn kmt_qa;
 static KmtOpenLuidFn kmt_open;
 static LUID kmt_luid;
 static UINT kmt_h;
+/* The host calls that carry the guest driver's private data (the host
+ * driver may read parts of it as handles of this process): an invalid
+ * handle raised as an exception there (strict handle checks; the
+ * sandbox leaves them off under GPU-P, this is the second line) comes
+ * back as STATUS_INVALID_HANDLE from the call, not the end of vslop.
+ * kmt_guard: on this thread, around the call only. */
+static __thread int kmt_guard;
+static __thread int kmt_caught;
+static LONG CALLBACK kmt_veh(EXCEPTION_POINTERS *e)
+{
+    if (!kmt_guard || !e || !e->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD *r = e->ExceptionRecord;
+    if (r->ExceptionCode == (DWORD)0xC0000008u && !(r->ExceptionFlags & EXCEPTION_NONCONTINUABLE)) {
+        kmt_caught = 1;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+static void kmt_guard_on(void)
+{
+    static volatile LONG once;
+    if (!InterlockedExchange(&once, 1)) AddVectoredExceptionHandler(1, kmt_veh);
+    kmt_caught = 0;
+    kmt_guard = 1;
+}
+static int32_t kmt_guard_off(int32_t st, const char *what)
+{
+    kmt_guard = 0;
+    if (!kmt_caught) return st;
+    vlog(LOG_NOTE, "gpup: host: %s raised STATUS_INVALID_HANDLE (the guest driver's data names a handle this process lacks): refused", what);
+    return (int32_t)0xC0000008u;
+}
 static int32_t whp_gpup_qai(uint32_t type, void *data, uint32_t size)
 {
     static int tried;
@@ -2586,7 +2618,10 @@ static int32_t whp_gpup_qai(uint32_t type, void *data, uint32_t size)
     KmtQuery q;
     memset(&q, 0, sizeof q);
     q.hAdapter = kmt_h; q.type = type; q.data = data; q.size = size;
-    return (int32_t)kmt_qa(&q);
+    if (type != 0) return (int32_t)kmt_qa(&q);
+    kmt_guard_on();   /* UMDRIVERPRIVATE: the guest UMD's bytes */
+    int32_t st = (int32_t)kmt_qa(&q);
+    return kmt_guard_off(st, "D3DKMTQueryAdapterInfo UMDRIVERPRIVATE");
 }
 
 /* Host objects behind the guest's (dev_gpupv.c's object proxy): one
@@ -2726,9 +2761,10 @@ static int32_t whp_gpup_context_create(uint32_t dev, uint32_t node, uint32_t aff
     memset(&c, 0, sizeof c);
     c.hDevice = dev; c.node = node; c.affinity = affinity; c.flags = flags; c.hint = hint;
     c.priv = priv_len ? priv : NULL; c.priv_len = priv_len;
-    KmtStatus st = kmt_cctx(&c);
+    kmt_guard_on();
+    int32_t st = kmt_guard_off((int32_t)kmt_cctx(&c), "D3DKMTCreateContextVirtual");
     if (st >= 0) *host = c.hContext;
-    return (int32_t)st;
+    return st;
 }
 static void whp_gpup_context_destroy(uint32_t host)
 {

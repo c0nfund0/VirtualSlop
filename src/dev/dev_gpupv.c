@@ -174,6 +174,7 @@ static uint32_t le32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v;
 static uint64_t le64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 
+static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
 static int log_ok(void)
 {
     if (gpv_logged < GPV_LOG_MAX) { gpv_logged++; return 1; }
@@ -548,6 +549,12 @@ static uint32_t create_context(uint32_t proc, uint8_t *a, uint32_t after, char *
     if (s < 0) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL: %u objects (limit %u, %u per process): refused", gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC); return 0; }
     static uint8_t priv[GPV_CTX_PRIV_MAX];
     memcpy(priv, a + CC_PRIV, ps);   /* a copy; the driver's answer goes back in the packet's copy */
+    if (ps && log_ok())   /* the guest driver's private data, whole (hex only): what the host driver gets */
+        for (uint32_t o = 0; o < ps; o += 64) {
+            char hl[3 * 64 + 8];
+            hex(priv + o, ps - o < 64 ? ps - o : 64, hl, sizeof hl);
+            vlog(LOG_NOTE, "gpup: CREATECONTEXTVIRTUAL private data +%04X: %s", (unsigned)o, hl);
+        }
     uint32_t ho = 0;
     int32_t hs = gpv_host.context_create(gpv_obj[ds].host, node, aff, fl & 0x1Bu, hint, priv, ps, &ho);   /* never "no GPU timeout" */
     if (hs < 0 || !ho) {
@@ -706,7 +713,6 @@ static uint32_t query_stats(const uint8_t *a, uint32_t after, uint8_t *r, char *
 
 /* The answer to a request that wants a completion. c: the command header,
  * after: the bytes past it (vGPU commands answered in their own layout). */
-static void hex(const uint8_t *p, uint32_t n, char *out, size_t outn);
 static int answer_override(const char *what, uint32_t n, uint32_t *st);
 static const char *gpv_getenv(const char *name);
 static uint32_t ddi_qai(uint32_t type, const uint8_t *in, uint32_t isz, uint8_t *d, uint32_t size, char *why, size_t whyn);
