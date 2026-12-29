@@ -963,6 +963,17 @@ static void fake_objects_reset(void) { fs_resets++; }
 static uint32_t fd_flags;
 static int32_t fake_device_create(uint32_t flags, uint32_t *host) { fd_flags = flags; fd_live++; *host = 0x888; return 0; }
 static void fake_device_destroy(uint32_t host) { if (host == 0x888 && fd_live) fd_live--; }
+static unsigned fc_live;
+static uint32_t fc_dev, fc_node, fc_flags, fc_plen;
+static int32_t fake_context_create(uint32_t dev, uint32_t node, uint32_t affinity, uint32_t flags, uint32_t hint,
+                                   uint8_t *priv, uint32_t priv_len, uint32_t *host)
+{
+    (void)affinity; (void)hint;
+    fc_dev = dev; fc_node = node; fc_flags = flags; fc_plen = priv_len;
+    if (priv_len) priv[0] = 0xD7;   /* the driver's answer */
+    fc_live++; *host = 0x999; return 0;
+}
+static void fake_context_destroy(uint32_t host) { if (host == 0x999 && fc_live) fc_live--; }
 static uint32_t fst_type, fst_in;
 static int32_t fake_stats(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len)
 {
@@ -1007,7 +1018,7 @@ static void test_replug(void)
     CHECK(created(0xEA) == 0, "replug: a new vGPU ring GPADL");
     open_ch(2, 3, 0xEA, 0, 4);
     CHECK(open_result(2) == 0, "replug: the vGPU channel opens again");
-    size_t k = log_ring_get(512, lb, sizeof lb);
+    size_t k = log_ring_get(128, lb, sizeof lb);
     CHECK(k > 0 && strstr(lb, "RESCIND_CHANNELOFFER relid 3") && strstr(lb, "replug: offered again (global 1, vgpu 1, vpci 1)"),
           "gpup log holds the replug's lines");
     CHECK(log_ring_get(1, lb, sizeof lb) > 0 && strchr(lb, '\n') == lb + strlen(lb) - 1, "gpup log 1: one line");
@@ -1125,6 +1136,7 @@ static void test_vgpu(void)
         h.valid = 1; h.qai = fake_qai; h.kmt_type = 0x31B;
         h.sync_create = fake_sync_create; h.sync_destroy = fake_sync_destroy; h.objects_reset = fake_objects_reset;
         h.device_create = fake_device_create; h.device_destroy = fake_device_destroy; h.stats = fake_stats;
+        h.context_create = fake_context_create; h.context_destroy = fake_context_destroy;
         gpupv_set_host(&h);
         n = dxg_vgpu(b, 2, q, 8 + 28);
         CHECK(vg_call(b, n, 0x7C, r, sizeof r, &rl) && rl == 32 && le32(r) == 0 && fq_type == 31 && fq_size == 28 && fq_in0 == 0 &&
@@ -1287,6 +1299,40 @@ static void test_vgpu(void)
             n = dxg_vgpu(b, 8, so, sizeof so);
             CHECK(vg_call(b, n, 0x8C, r, sizeof r, &rl) && rl == 32 && fs_dev == 0x888, "a fence on it: made on its host device");
             p32(so, 0);
+            /* CREATECONTEXTVIRTUAL (6): the command comes back, the context at +0 */
+            uint8_t cx[32 + 8];
+            memset(cx, 0, sizeof cx);
+            p32(cx + 4, dv); p32(cx + 8, 1); p32(cx + 12, 1); p32(cx + 16, 0x4); p32(cx + 20, 2); p32(cx + 24, 8); cx[28] = 0x11;
+            n = dxg_vgpu(b, 6, cx, 36);
+            CHECK(vg_call(b, n, 0x95, r, sizeof r, &rl) && rl == 64 && le32(r + 16) == 6 && le32(r + 24) != 0 && le32(r + 28) == dv &&
+                  r[24 + 28] == 0xD7 && fc_live == 1 && fc_dev == 0x888 && fc_node == 1 && fc_flags == 0 && fc_plen == 8,
+                  "CREATECONTEXTVIRTUAL: a host context on the host device, no GPU-timeout flag, the driver's private data back");
+            uint32_t ctx = le32(r + 24);
+            p32(cx + 8, 7);
+            n = dxg_vgpu(b, 6, cx, 36);
+            CHECK(vg_call(b, n, 0x96, r, sizeof r, &rl) && rl == 64 && le32(r + 24) == 0 && fc_live == 1, "CREATECONTEXTVIRTUAL node 7 of 3: a null context");
+            p32(cx + 8, 0); p32(cx + 24, 0x7FFFFFFFu);
+            n = dxg_vgpu(b, 6, cx, 36);
+            CHECK(vg_call(b, n, 0x97, r, sizeof r, &rl) && le32(r + 24) == 0 && fc_live == 1, "CREATECONTEXTVIRTUAL private data past the packet: a null context");
+            uint8_t dc[4];
+            p32(dc, ctx);
+            n = dxg_vgpu(b, 7, dc, 4);
+            CHECK(vg_call(b, n, 0x98, r, sizeof r, &rl) && le32(r) == 0 && fc_live == 0, "DESTROYCONTEXT: the host context goes");
+            n = dxg_vgpu(b, 7, dc, 4);
+            CHECK(vg_call(b, n, 0x99, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "DESTROYCONTEXT twice: refused");
+            p32(cx + 24, 0);
+            n = dxg_vgpu(b, 6, cx, 32);
+            CHECK(vg_call(b, n, 0x9A, r, sizeof r, &rl) && le32(r + 24) != 0 && fc_live == 1, "another context, left for CLOSEADAPTER");
+            /* QUERYADAPTERINFO 25 (NODEMETADATA): the node, flags cleared */
+            uint8_t qn[8 + 78];
+            memset(qn, 0, sizeof qn);
+            p32(qn, 25); p32(qn + 4, 78); p32(qn + 8, 1);
+            n = dxg_vgpu(b, 2, qn, sizeof qn);
+            CHECK(vg_call(b, n, 0x9B, r, sizeof r, &rl) && le32(r) == 0 && le32(r + 4) == 1 && r[8] == 6 && r[8 + 68] == 0 && r[8 + 72] == 1 && r[8 + 73] == 0,
+                  "QUERYADAPTERINFO 25: the host's node 1 (copy), flags cleared, GpuMmu");
+            p32(qn + 8, 9);
+            n = dxg_vgpu(b, 2, qn, sizeof qn);
+            CHECK(vg_call(b, n, 0x9C, r, sizeof r, &rl) && le32(r) == 0xC000000Du, "QUERYADAPTERINFO 25 node 9: refused");
             /* QUERYSTATISTICS (48): 808 bytes in, 784 out */
             static uint8_t qs[808];
             memset(qs, 0, sizeof qs);
@@ -1309,7 +1355,7 @@ static void test_vgpu(void)
             CHECK(vg_call(b, n, 0x94, r, sizeof r, &rl) && le32(r) == 0, "FLUSHADAPTER: success");
             unsigned rs = fs_resets;
             n = dxg_vgpu(b, 15, NULL, 0);
-            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fs_resets == rs + 1,
+            CHECK(vg_call(b, n, 0x8A, r, sizeof r, &rl) && le32(r) == 0 && fs_live == 0 && fd_live == 0 && fc_live == 0 && fs_resets == rs + 1,
                   "CLOSEADAPTER: every object dropped, the host device reset");
         }
         {   /* the driver store and registry commands: empty answers in the guest's layouts */

@@ -54,12 +54,11 @@ static const char *const VGPU_NAMES[] = {     /* 0.. */
 #define NVGPU   ((uint32_t)(sizeof VGPU_NAMES / sizeof VGPU_NAMES[0]))
 /* vGPU commands whose result starts with a handle, not an NTSTATUS:
  * answered with zeros (a null handle) */
-static const uint32_t HANDLE_FIRST[] = { 6 /* CREATECONTEXTVIRTUAL */,
-                                         9 /* CREATEPAGINGQUEUE */, 13 /* ESCAPE */ };
+static const uint32_t HANDLE_FIRST[] = { 9 /* CREATEPAGINGQUEUE */, 13 /* ESCAPE */ };
 /* Phase 1c (test40: vrd opened the vGPU channel and sent OPENADAPTER): the
  * commands answered with their own result layout (dxgvmbus.h's *_return) */
 enum { V_QUERYADAPTERINFO = 2, V_DDIQUERYADAPTERINFO = 3, V_GETDRIVERSTOREFILE = 53, V_GETNEXTHARDLINK = 55, V_GETREGISTRYKEYS = 63, V_OPENADAPTER = 14, V_CLOSEADAPTER = 15, V_ADAPTERSTOP = 30,
-       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
+       V_CREATEDEVICE = 0, V_DESTROYDEVICE = 1, V_CREATECONTEXTVIRTUAL = 6, V_DESTROYCONTEXT = 7, V_CREATESYNCOBJECT = 8, V_SIGNALSYNCOBJECT = 26, V_FLUSHADAPTER = 43, V_QUERYSTATISTICS = 48, V_GETINTERNALADAPTERINFO = 36, V_DDIGETNODEMETADATA = 44, V_LOGEVENT = 65, V_ISFEATUREENABLED = 68 };
 /* handles from one table, 0x40 apart, as a real host's (WSL2 dump, docs/GPUP_PLAN.md):
  * the adapter first, host processes after it */
 #define GPV_HOST_ADAPTER   0x40000000u   /* the host adapter handle OPENADAPTER returns */
@@ -134,7 +133,7 @@ static uint32_t gpv_processes;
  * access from UMD), the value name terminated, the physical adapter 0;
  * without a host D3DKMT STATUS_OBJECT_NAME_NOT_FOUND (a real host's
  * answer to the WSL2 guest's one). Everything else: STATUS_NOT_SUPPORTED. */
-enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_REG };
+enum { QF_FWD = 1, QF_ONE, QF_UMD, QF_REG, QF_NODE };
 #define QREG_LEN      552u     /* D3DDDI_QUERYREGISTRY_INFO with an 8-byte value */
 #define QREG_NAME     8u       /* ValueName[260], UTF-16 */
 #define QREG_VTYPE    528u
@@ -160,6 +159,7 @@ static const struct { uint8_t type, how; int8_t pidx; uint32_t size; } QAI_OK[] 
     { 27, QF_FWD, -1, 4 },     /* XBOX */
     { 22, QF_FWD, -1, 4 },     /* WDDM_1_3_CAPS */
     { 76, QF_FWD, -1, 4 },     /* CROSSADAPTERRESOURCE_SUPPORT */
+    { 25, QF_NODE, -1, 78 },   /* NODEMETADATA: +0 node ordinal and adapter index, +4 the host's node, as DDIGETNODEMETADATA's */
     { 30, QF_ONE, -1, 4 },     /* PHYSICALADAPTERCOUNT */
     { 1, QF_UMD, -1, 524 },    /* UMDRIVERNAME: version, 260 UTF-16 */
     { 48, QF_REG, -1, QREG_LEN },   /* QUERYREGISTRY */
@@ -252,10 +252,10 @@ static const char *gpv_getenv(const char *name);
  * GPV_OBJ_PER_PROC per guest process. Torn down at CLOSEADAPTER, when
  * the vGPU channel closes (replug, guest unload), at DESTROYPROCESS for
  * that process's, and at VM exit (the host's device with it). */
-enum { GO_FREE = 0, GO_SYNC = 1, GO_DEVICE = 2 };
+enum { GO_FREE = 0, GO_SYNC = 1, GO_DEVICE = 2, GO_CONTEXT = 3 };
 typedef struct {
     uint8_t type;
-    uint8_t sync_type;      /* D3DDDI_SYNCHRONIZATIONOBJECT_TYPE */
+    uint8_t sync_type;      /* D3DDDI_SYNCHRONIZATIONOBJECT_TYPE; a context's node */
     uint16_t flags;         /* D3DDDI_SYNCHRONIZATIONOBJECT_FLAGS (the bits taken) */
     uint32_t proc;          /* the guest's process handle (0: the guest's kernel) */
     uint32_t device;        /* the vslop device handle it was made on (0: none) */
@@ -293,6 +293,7 @@ static void obj_free(unsigned slot)
 {
     GpvObj *o = &gpv_obj[slot];
     if (o->type == GO_SYNC && o->host && gpv_host.sync_destroy) gpv_host.sync_destroy(o->host);
+    if (o->type == GO_CONTEXT && o->host && gpv_host.context_destroy) gpv_host.context_destroy(o->host);
     if (o->type == GO_DEVICE && o->host && gpv_host.device_destroy) gpv_host.device_destroy(o->host);
     if (o->type) gpv_nobj--;
     memset(o, 0, sizeof *o);
@@ -410,6 +411,62 @@ static uint32_t destroy_device(const uint8_t *a, uint32_t after, char *wb, size_
     for (unsigned i = 0; i < GPV_OBJ_MAX; i++) if (gpv_obj[i].type && gpv_obj[i].device == h) { obj_free(i); kids++; }
     obj_free((unsigned)s);
     snprintf(wb, wbn, "DESTROYDEVICE 0x%X: destroyed with %u object(s), STATUS_SUCCESS", (unsigned)h, kids);
+    return ST_SUCCESS;
+}
+
+/* CREATECONTEXTVIRTUAL (vGPU 6): +0 context (out), +4 device, +8 node
+ * ordinal, +12 engine affinity, +16 D3DDDI_CREATECONTEXTFLAGS, +20
+ * D3DKMT_CLIENTHINT, +24 private driver data size, +28 the private
+ * data. The command comes back as the answer (the guest's sender wants
+ * at least its own size, the context at +0 and the private data the
+ * driver wrote): a host D3DKMTCreateContextVirtual on the device's host
+ * device; our handle back (0: failed). DESTROYCONTEXT (7): +0 the
+ * context; an NTSTATUS. */
+#define CC_PRIV       28u
+#define GPV_CTX_PRIV_MAX 8192u
+static uint32_t create_context(uint32_t proc, uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    if (after < CC_PRIV) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL: %u bytes: refused", (unsigned)after); return 0; }
+    uint32_t dev = le32(a + 4), node = le32(a + 8), aff = le32(a + 12), fl = le32(a + 16), hint = le32(a + 20), ps = le32(a + 24);
+    const char *v = gpv_getenv("VSLOP_GPUP_CONTEXT");
+    if (v && !strcmp(v, "off")) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL: refused (VSLOP_GPUP_CONTEXT=off)"); return 0; }
+    int ds = obj_find(dev, GO_DEVICE);
+    if (ds < 0 || gpv_obj[ds].proc != proc) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL on device 0x%X: not this process's, refused", (unsigned)dev); return 0; }
+    if (ps > GPV_CTX_PRIV_MAX || ps > after - CC_PRIV || node >= host_nodes() || !aff || fl & ~0x1Fu || hint > 64) {
+        snprintf(wb, wbn, "CREATECONTEXTVIRTUAL node %u, affinity 0x%X, flags 0x%X, hint %u, private data %u bytes: refused", (unsigned)node,
+                 (unsigned)aff, (unsigned)fl, (unsigned)hint, (unsigned)ps);
+        return 0;
+    }
+    if (!gpv_obj[ds].host || !gpv_host.context_create) {
+        snprintf(wb, wbn, "CREATECONTEXTVIRTUAL on device 0x%X: no host device behind it, refused", (unsigned)dev);
+        return 0;
+    }
+    int s = obj_new(GO_CONTEXT, proc);
+    if (s < 0) { snprintf(wb, wbn, "CREATECONTEXTVIRTUAL: %u objects (limit %u, %u per process): refused", gpv_nobj, GPV_OBJ_MAX, GPV_OBJ_PER_PROC); return 0; }
+    static uint8_t priv[GPV_CTX_PRIV_MAX];
+    memcpy(priv, a + CC_PRIV, ps);   /* a copy; the driver's answer goes back in the packet's copy */
+    uint32_t ho = 0;
+    int32_t hs = gpv_host.context_create(gpv_obj[ds].host, node, aff, fl & 0x1Bu, hint, priv, ps, &ho);   /* never "no GPU timeout" */
+    if (hs < 0 || !ho) {
+        obj_free((unsigned)s);
+        snprintf(wb, wbn, "CREATECONTEXTVIRTUAL device 0x%X node %u: the host's D3DKMTCreateContextVirtual NTSTATUS 0x%08X: refused",
+                 (unsigned)dev, (unsigned)node, (unsigned)hs);
+        return 0;
+    }
+    gpv_obj[s].host = ho; gpv_obj[s].device = dev; gpv_obj[s].sync_type = (uint8_t)node; gpv_obj[s].flags = (uint16_t)fl;
+    memcpy(a + CC_PRIV, priv, ps);
+    snprintf(wb, wbn, "CREATECONTEXTVIRTUAL device 0x%X node %u affinity 0x%X flags 0x%X hint %u private %u bytes: context 0x%X, "
+             "a host context behind it, %u objects", (unsigned)dev, (unsigned)node, (unsigned)aff, (unsigned)fl, (unsigned)hint, (unsigned)ps,
+             (unsigned)obj_handle((unsigned)s), gpv_nobj);
+    return obj_handle((unsigned)s);
+}
+static uint32_t destroy_context(uint32_t proc, const uint8_t *a, uint32_t after, char *wb, size_t wbn)
+{
+    uint32_t h = after >= 4 ? le32(a) : 0;
+    int s = obj_find(h, GO_CONTEXT);
+    if (s < 0 || gpv_obj[s].proc != proc) { snprintf(wb, wbn, "DESTROYCONTEXT 0x%X: not this process's, STATUS_INVALID_PARAMETER", (unsigned)h); return ST_INVALID_PARAMETER; }
+    obj_free((unsigned)s);
+    snprintf(wb, wbn, "DESTROYCONTEXT 0x%X: destroyed, %u objects", (unsigned)h, gpv_nobj);
     return ST_SUCCESS;
 }
 
@@ -549,6 +606,19 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
     case V_DESTROYDEVICE:
         put32(r, destroy_device(c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
         break;
+    case V_CREATECONTEXTVIRTUAL: {   /* the command back, the context at +0 of its arguments */
+        static uint8_t cc[CMD_HDR + CC_PRIV + GPV_CTX_PRIV_MAX + 8];
+        uint32_t len = after > CC_PRIV + GPV_CTX_PRIV_MAX + 4 ? CC_PRIV + GPV_CTX_PRIV_MAX + 4 : after;
+        memcpy(cc, c, CMD_HDR + len);   /* a copy: the packet stays the guest's */
+        uint32_t ctx = create_context(le32(c + 8), cc + CMD_HDR, len, wb, sizeof wb);
+        put32(cc + CMD_HDR, ctx);
+        memcpy(r, cc, CMD_HDR + len);
+        n = CMD_HDR + len; what = wb;
+        break;
+    }
+    case V_DESTROYCONTEXT:
+        put32(r, destroy_context(le32(c + 8), c + CMD_HDR, after, wb, sizeof wb)); n = 4; what = wb;
+        break;
     case V_FLUSHADAPTER:   /* +0 the host adapter, +4 the reason, +8 a node mask: an NTSTATUS (no GPU work queued here) */
         put32(r, ST_SUCCESS); n = 4;
         snprintf(wb, sizeof wb, "STATUS_SUCCESS, reason %u, nodes 0x%X (nothing queued)", after >= 8 ? (unsigned)le32(c + CMD_HDR + 4) : 0u,
@@ -682,6 +752,12 @@ static void reply(VmbusChan *ch, Gpv *g, const VmbusPkt *p, uint32_t cmd, int kn
                 else if ((qt == 15 || qt == 57) && gpv_host.kmt_type) { put32(d, gpv_host.kmt_type); qs = ST_SUCCESS; }
                 break;
             case QF_ONE: put32(d, 1); qs = ST_SUCCESS; break;
+            case QF_NODE: {
+                unsigned et;
+                qs = node_metadata(le32(d), d + 4, &et);
+                if (qs != ST_SUCCESS) memset(d + 4, 0, pds - 4);
+                break;
+            }
             case QF_UMD:
                 if (le32(d) != 3) qs = ST_INVALID_PARAMETER;
                 else if (gpv_host.qai) { memset(d + 4, 0, pds - 4); qs = (uint32_t)gpv_host.qai(qt, d, pds); }
@@ -862,6 +938,11 @@ static void on_packet(VmbusChan *ch, void *ctx, const VmbusPkt *p)
     }
     if (show) decode(g, cmd, c, after);
     if (cmd == CMD_DESTROYSYNCOBJECT) destroy_sync(proc, c + CMD_HDR, after, show);
+    if (!wants && cmd == V_DESTROYCONTEXT) {   /* sent without a completion (on either channel) */
+        char wb[160];
+        uint32_t ds = destroy_context(proc, c + CMD_HDR, after, wb, sizeof wb);
+        if (show) vlog(LOG_NOTE, "gpup: %s (NTSTATUS 0x%08X not sent)", wb, (unsigned)ds);
+    }
     if (!wants && cmd == V_SIGNALSYNCOBJECT) {   /* async (on either channel) */
         char wb[160];
         uint32_t ss = signal_sync(c + CMD_HDR, after, wb, sizeof wb);
@@ -1144,7 +1225,7 @@ static int key_ok(const char *k)
 {
     static const char *const names[] = { "ADAPTER", "NAME", "INSTANCE", "TYPES", "DDI", "COPY", "FLAGS", "IFVER", "HOSTCAPS",
                                          "GIAI_PAD", "VGPU_LUID", "STOREPATH", "KMTTYPE", "GLOBAL_INSTANCE", "GLOBAL_FLAGS",
-                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE" };
+                                         "QAI48", "REFUSE_LEN", "DELAY_OFFER", "NODES", "NODEFLAGS", "VABITS", "SYNC", "HOSTSYNC", "DEVICE", "HOSTDEVICE", "CONTEXT" };
     if (!strcmp(k, "DDIQAI_LEN") || !strcmp(k, "DDIQAI_STATUS")) return 1;
     if (!strncmp(k, "ANSWER_", 7) || !strncmp(k, "QAI_", 4) || !strncmp(k, "DDIQAI_", 7) || !strncmp(k, "DDIPATCH_", 9) ||
         !strncmp(k, "REPLY_LEN_", 10)) {
@@ -1178,7 +1259,7 @@ int gpupv_ctl_set(const char *key, const char *val, char *msg, size_t n)
     snprintf(gpv_set[i].key, sizeof gpv_set[i].key, "%s", k);
     snprintf(gpv_set[i].val, sizeof gpv_set[i].val, "%s", val);
     snprintf(msg, n, "%s=%s (%s)", k, val, !strncmp(kk, "ANSWER_", 7) || !strncmp(kk, "QAI_", 4) || !strncmp(kk, "DDI", 3) || !strncmp(kk, "REPLY_LEN_", 10) ||
-                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") ? "applied at once" : "applied at the next gpup replug");
+                                     !strcmp(kk, "SYNC") || !strcmp(kk, "HOSTSYNC") || !strcmp(kk, "DEVICE") || !strcmp(kk, "HOSTDEVICE") || !strcmp(kk, "CONTEXT") ? "applied at once" : "applied at the next gpup replug");
     vlog(LOG_NOTE, "gpup: control port: %s set (applied at the next replug)", k);
     return 1;
 }
@@ -1200,7 +1281,7 @@ size_t gpupv_ctl_get(char *out, size_t n)
     GP("keys: ADAPTER NAME INSTANCE TYPES DDI COPY FLAGS IFVER HOSTCAPS GIAI_PAD VGPU_LUID STOREPATH KMTTYPE GLOBAL_INSTANCE "
        "GLOBAL_FLAGS ANSWER_<command> QAI_<type> (NTSTATUS in hex), DDIQAI_<DXGKQAITYPE> (0 refuse, 1 zeros, 2 type 0 only: "
        "the host's UMDRIVERPRIVATE, 3 type 1 only: DRIVERCAPS built, 4 types 13/14/15: built), DDIPATCH_<n> (TYPE:OFFSET:HEXBYTES, "
-       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 (sync objects refused / not backed on the host, devices refused / not backed)\n");
+       "TYPE decimal, OFFSET and bytes hex), NODES NODEFLAGS VABITS (next replug), SYNC=off HOSTSYNC=0 DEVICE=off HOSTDEVICE=0 CONTEXT=off (sync objects refused / not backed on the host, devices refused / not backed, contexts refused)\n");
 #undef GP
     return at;
 }

@@ -2664,6 +2664,33 @@ static void whp_gpup_device_destroy(uint32_t host)
     KmtDestroyDevice d = { host };
     kmt_ddev(&d);
 }
+/* D3DKMT_CREATECONTEXTVIRTUAL (x64, 40 bytes): +0 hDevice, +4 node, +8
+ * engine affinity, +12 flags, +16 private data pointer, +24 its size,
+ * +28 client hint, +32 hContext (out). D3DKMT_DESTROYCONTEXT: hContext. */
+typedef struct { UINT hDevice, node, affinity, flags; void *priv; UINT priv_len, hint, hContext, pad; } KmtCreateCtx;
+_Static_assert(sizeof(KmtCreateCtx) == 40, "D3DKMT_CREATECONTEXTVIRTUAL");
+typedef KmtStatus (APIENTRY *KmtCreateCtxFn)(KmtCreateCtx *);
+typedef KmtStatus (APIENTRY *KmtDestroyCtxFn)(const UINT *);
+static KmtCreateCtxFn kmt_cctx;
+static KmtDestroyCtxFn kmt_dctx;
+static int32_t whp_gpup_context_create(uint32_t dev, uint32_t node, uint32_t affinity, uint32_t flags, uint32_t hint,
+                                       uint8_t *priv, uint32_t priv_len, uint32_t *host)
+{
+    if (!kmt_cctx || !dev) return (int32_t)0xC00000BBu;
+    KmtCreateCtx c;
+    memset(&c, 0, sizeof c);
+    c.hDevice = dev; c.node = node; c.affinity = affinity; c.flags = flags; c.hint = hint;
+    c.priv = priv_len ? priv : NULL; c.priv_len = priv_len;
+    KmtStatus st = kmt_cctx(&c);
+    if (st >= 0) *host = c.hContext;
+    return (int32_t)st;
+}
+static void whp_gpup_context_destroy(uint32_t host)
+{
+    if (!kmt_dctx || !host) return;
+    UINT h = host;
+    kmt_dctx(&h);
+}
 /* D3DKMT_QUERYSTATISTICS (x64, 0x328 bytes): +0 type, +4 adapter LUID,
  * +16 hProcess (NULL: adapter-level types only), +24 the result (0x308),
  * +0x320 the type's input (indices) */
@@ -2707,6 +2734,8 @@ static void whp_gpup_host(void)
     kmt_ddev = g ? (KmtDestroyDeviceFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyDevice") : NULL;
     kmt_csync = g ? (KmtCreateSync2Fn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateSynchronizationObject2") : NULL;
     kmt_dsync = g ? (KmtDestroySyncFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroySynchronizationObject") : NULL;
+    kmt_cctx = g ? (KmtCreateCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTCreateContextVirtual") : NULL;
+    kmt_dctx = g ? (KmtDestroyCtxFn)(void (*)(void))GetProcAddress(g, "D3DKMTDestroyContext") : NULL;
     kmt_qstats = g ? (KmtQueryStatsFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryStatistics") : NULL;
     if (!en || !qa || !cl) {
         vlog(LOG_NOTE, "gpup: host: no D3DKMT in gdi32 (EnumAdapters2 %s, QueryAdapterInfo %s, CloseAdapter %s): "
@@ -2855,6 +2884,7 @@ static void whp_gpup_host(void)
         best.qai = whp_gpup_qai;
         best.sync_create = whp_gpup_sync_create; best.sync_destroy = whp_gpup_sync_destroy; best.objects_reset = whp_gpup_objects_reset;
         best.device_create = whp_gpup_device_create; best.device_destroy = whp_gpup_device_destroy; best.stats = whp_gpup_stats;
+        best.context_create = whp_gpup_context_create; best.context_destroy = whp_gpup_context_destroy;
     }
     GpupHost base = best;   /* as found: gpup replug applies the values to it again */
     gpupv_env(&best, 0);   /* the VSLOP_GPUP_* overrides */

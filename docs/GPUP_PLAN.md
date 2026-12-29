@@ -1213,6 +1213,34 @@ Now:
 - QUERYADAPTERINFO 22 (WDDM_1_3_CAPS) and 76 (CROSSADAPTERRESOURCE_
   SUPPORT), 4 bytes each, forwarded.
 
+### test63: contexts
+
+test63: CREATEDEVICE got a host device (the caller: CDD, flags 0); the
+next command was CREATECONTEXTVIRTUAL (6), answered with a null handle,
+then DESTROYDEVICE, seven rounds. Its layout (dxgvmbus.h, and the
+guest's DXG_GUEST_VIRTUALGPU_VMBUS::VmBusSendCreateContextVirtual,
+Microsoft public symbols and disassembly, facts only): +0 context, +4
+device, +8 node, +12 engine affinity, +16 D3DDDI_CREATECONTEXTFLAGS,
++20 client hint (2: CDD), +24 private data size (the guest's sender:
+at most 0x20000), +28 the private data. The answer is the command
+itself (header included, the guest wants at least its own size): the
+context at +24 of it, the driver's private data at +52.
+
+Now: a host D3DKMTCreateContextVirtual on the device's host device
+(node below the host's node count, nonzero affinity, flags bits 0, 1,
+3, 4 - never "no GPU timeout" -, private data up to 8 KB, copied),
+our handle back, owned by the process (the device must be the same
+process's); DESTROYCONTEXT (7, with or without a completion) destroys
+it; it goes with its device, process and the adapter. CONTEXT=off
+refuses. QUERYADAPTERINFO 25 (NODEMETADATA, 78 bytes) answered as
+DDIGETNODEMETADATA: the host's node, flags cleared.
+
+What comes next: work on those contexts. Once the guest submits to a
+context and waits on a fence the GPU should signal, the host context
+must run the work (or the fence never moves: test63's frozen screen
+after a device restart is that kind of wait). CREATEPAGINGQUEUE needs
+the fence page mapped in the guest's IO space (SETIOSPACEREGION).
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:

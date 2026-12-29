@@ -69,6 +69,12 @@ typedef struct {
      * only), the 0x308-byte result */
     int32_t (*device_create)(uint32_t flags, uint32_t *host);
     void (*device_destroy)(uint32_t host);
+    /* a host context on host device dev (D3DKMTCreateContextVirtual: the
+     * node, engine affinity, flags, client hint; priv: the private driver
+     * data, the driver's answer written back), its destruction */
+    int32_t (*context_create)(uint32_t dev, uint32_t node, uint32_t affinity, uint32_t flags, uint32_t hint,
+                              uint8_t *priv, uint32_t priv_len, uint32_t *host);
+    void (*context_destroy)(uint32_t host);
     int32_t (*stats)(uint32_t type, const uint8_t in[8], uint8_t *result, uint32_t len);
     uint16_t desc[80];
     uint16_t inst[260];
