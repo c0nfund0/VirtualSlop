@@ -2417,6 +2417,299 @@ hcs-7 (this branch):
   `strace -f` with the exit/signal lines and the trace's tail kept.
 - `hcs-7.cmd` runs it, writing hcs-7-libs.txt and hcs-7b-cuda.txt.
 
+
+### C.13 hcs-7: real CUDA work in our own HCS VM (option C proven)
+
+hcs-7, the RTX 3080 host, elevated:
+
+```
+cudaprobe: cuInit ok; RTX 3080, 10239 MB
+cudaprobe: cuCtxCreate, cuMemAlloc, cuMemsetD32, cuCtxSynchronize, cuMemcpyDtoH ok
+cudaprobe: read back 262144 words, 0 wrong: GPU WORK OK
+cudaprobe: 1000 submissions in 0.184 s
+```
+
+- The dxgdump kernel logged 1236 `SUBMITCOMMAND` lines (private data 860
+  and 916 bytes, async messages) and 16 contexts on nodes 0, 4, 5, 10, 14,
+  15 and 16.
+- **The missing piece was nvcubins.bin** from the driver store folder
+  (C.12). With it, cuInit gets past its teardown path.
+- **What this proves:** a VM that vslop's tool creates through HCS, with a
+  plain Linux kernel and initramfs (not WSL), gets Hyper-V's full GPU-P:
+  - adapters, driver store queries, NVML;
+  - contexts and GPU submissions that the host accepts and runs;
+  - read-backs that are correct.
+
+  No driver of ours is involved, on the host or in the guest. It is the
+  test77 question answered on the real host side: submissions from a VM's
+  processes work when Hyper-V's vmwp/VSP drive the partition.
+- About 5.4 µs per cuMemsetD32 submission through the whole stack.
+
+## Option C, step 5: a Windows 11 guest in an HCS VM (plan)
+
+Goal: the owner's first picture of a Windows 11 guest running on Hyper-V's
+GPU-P, created by our tool. The picture should show:
+
+- the desktop;
+- Device Manager with the RTX 3080 working (no yellow mark);
+- a D3D11 program spinning, with its FPS and adapter name.
+
+Smallest viable path, no host changes to vslop itself. Nothing in this
+section is built yet.
+
+### 5.1 The boot disk
+
+**The disk.** We use a COPY of the Win11 test VM's disk: the VDI in the
+owner's `Windows11` VM folder, with the VM shut down. DEV.vdi and every
+other disk stay untouched. The tool only reads the source.
+
+Facts about that guest (docs/STATE.md, AGENTS.md):
+
+- Windows 11 Home 23H2, installed under vslop's OVMF, so the disk is GPT
+  with an ESP.
+- `-tpm` (state encrypted for the Windows user), `-hyperv on`, e1000e.
+- BitLocker off, autologon as administrator, UAC without a prompt.
+
+**The conversion tool.** Options that run on the host without installs:
+
+- `Convert-VHD`: needs the Hyper-V PowerShell module, which comes with the
+  Hyper-V feature. The host has only Virtual Machine Platform, so it is
+  most likely absent.
+- qemu-img for Windows: a download, so it does not qualify.
+- VBoxManage clonemedium: only if VirtualBox is installed.
+- vslop: reads VDI, but writes only raw/VDI (and OVA's VMDK).
+- **Chosen: a `vdi2vhd` mode in gpup_hcs_probe**, writing a *dynamic VHD*.
+  - HCS's `VirtualDisk` attachment takes .vhd as well as .vhdx (vhdmp
+    goes by the file).
+  - Dynamic VHD is about 150 lines: footer, dynamic header, BAT, 2 MB
+    blocks each with a sector bitmap. VHDX needs CRC32C headers, a region
+    table, metadata and a BAT with chunk bitmaps, which is about 3 times
+    the code for nothing we need.
+  - VHD's limit is 2040 GB.
+  - Blocks that are all zero are not written.
+  - The file is an ordinary one: Hyper-V refuses a virtual disk whose file
+    is sparse, compressed or encrypted.
+  - Checked on Linux before it goes to the owner: `qemu-img check` and
+    `qemu-img compare` against the VDI, with VDIs made by qemu-img and
+    vslop.
+  - **Snapshots:** if the VM has any, the current state is an overlay VDI
+    on its parents. `vdi2vhd OUT.vhd TOP.vdi [PARENT.vdi ...]` reads each
+    1 MB block from the first image that has it:
+    - an unallocated entry (0xFFFFFFFF) means "ask the parent";
+    - a zero entry (0xFFFFFFFE) means zeros.
+
+    Each image's UUID is checked against its child's parent UUID.
+  - **Alternative with only inbox code** (kept in reserve):
+    CreateVirtualDisk for a VHDX, AttachVirtualDisk, then raw writes to
+    `\\.\PhysicalDriveN`. It needs admin and races with volume mounting,
+    so it is not the first choice.
+
+**AHCI → Hyper-V SCSI.** Under vslop, Windows boots from AHCI (storahci).
+Under Hyper-V Gen2 it boots from storvsc on vmbus. Both drivers are
+inbox. Windows 8 and later converted with disk2vhd boot on Gen2 as they
+are, because vmbus and storvsc are boot-start on client SKUs. That is
+expected, not checked, on this image.
+
+- The prep script (5.6) reads `HKLM\SYSTEM\CurrentControlSet\Services\{vmbus,storvsc}\Start`
+  while the VM still runs under vslop.
+- If either is not 0, it sets 0 and clears `StartOverride`.
+- No offline registry edit and no fallback boot are needed.
+
+**Firmware.**
+
+- HCS `Chipset.Uefi` without `BootThis`. Hyper-V's UEFI has fresh
+  variables, finds no "Windows Boot Manager" entry, and falls back to
+  `\EFI\BOOT\BOOTX64.EFI` on the ESP, which Windows setup writes.
+  AppSandbox (MIT, read for facts) also leaves BootThis out.
+- **Secure Boot:** `ApplySecureBootTemplate: Skip` at first. The image
+  boots with Secure Boot on and off under vslop. Later: `Apply` with the
+  Microsoft Windows template `1734c6e8-3154-4dda-ba5f-a874cc483422`.
+- **TPM:** none at first.
+  - Windows 11 checks for a TPM only in setup and feature updates.
+  - BitLocker is off, so there is no recovery prompt.
+  - TPM-bound secrets (a Windows Hello PIN) stop working. The password
+    autologon does not use them.
+  - Later, as AppSandbox does: `SecuritySettings: {EnableTpm: true,
+    Isolation: {IsolationType: GuestStateOnly}}` plus a guest state file
+    from `HcsCreateEmptyGuestStateFile`. That is a new vTPM, not vslop's
+    TPM state.
+- **Activation:** the hardware changes (new SMBIOS, new disk controller),
+  so Windows may report itself as not activated. That does not matter for
+  the test.
+- **The disk's identity:** the GPT disk and partition GUIDs are copied
+  bit for bit, so the BCD's references still match.
+
+### 5.2 The NVIDIA driver files in the guest
+
+**What a Windows GPU-P guest needs.** AppSandbox does this with Plan9
+shares and its guest agent copying to `HostDriverStore`; Easy-GPU-PV
+(no licence, facts only) does it from the host. Both deliver the same:
+
+- the host's driver package folder, copied to the guest's
+  `C:\Windows\System32\HostDriverStore\FileRepository\<package>`. On
+  this host that is `nvmd.inf_amd64_<hash>`, driver 610.88. The folder
+  name changes with every driver update.
+- the files the package puts directly in System32 (nvapi64.dll and
+  others) and SysWOW64, copied to the same places in the guest.
+
+The guest's kernel-mode side is the Hyper-V vGPU; no NVIDIA kernel
+driver runs in the guest. docs/GPUP_SETUP.md and tools/gpup-driverstore.ps1
+already describe this copy for vslop's own GPU-P (test45). It is not
+known whether it was done in the test VM, so the prep script checks.
+
+**Delivery.** This is done *before* the conversion, while the VM runs
+under vslop, and we can do it hands-off:
+
+- The host folder goes into the test share with a non-elevated copy
+  (hcs-find.ps1 already finds the folder).
+- vslop's guest agent copies it into place (`agent-files`, or the prep
+  script from the share as administrator).
+- No VHD mounting on the host is needed.
+
+**Fallback.** `Mount-DiskImage` on the VHD (Storage module, inbox, admin),
+then robocopy and `reg load` for anything missed, then `Dismount-DiskImage`.
+
+### 5.3 The screen
+
+**What HCS offers:** `Devices.VideoMonitor`, Hyper-V's synthetic video. A
+Windows guest has the inbox driver for it ("Microsoft Hyper-V Video").
+
+- AppSandbox notes that vmwp crashes (0xC0000005) for Windows guests
+  without a VideoMonitor, so it is always in the document.
+- `ConnectionOptions {NamedPipe, AccessSids}` serves Hyper-V's "basic
+  session" RDP on a pipe; NanaBox connects the inbox mstscax control to it
+  (C.9).
+- `Keyboard` and `Mouse` are synthetic devices, also inbox.
+
+The desktop is drawn on the synthetic display. D3D11 renders on the GPU-P
+adapter and is copied across to it, as in every Easy-GPU-PV VM.
+
+Choices, simplest first:
+
+- **(a) Screenshots from inside the guest over an HvSocket. Chosen for
+  the first picture.**
+  - A small MinGW program, `hvshot.exe`, runs in the autologon session
+    from the HKLM Run key.
+  - Every 2 s it BitBlts the desktop and sends a BMP (or PNG through WIC,
+    which is inbox) to the host over AF_HYPERV. That is the same socket
+    as hvlog, on another port.
+  - The probe tool writes `shot-NNN.png` next to its log.
+  - No driver, no network, no RDP code.
+  - The guest's HvSocket service needs no registration: HCS's
+    `HvSocket.HvSocketConfig.ServiceTable` covers the host side.
+  - AppSandbox sends frames the same way, but from its own Indirect
+    Display Driver; we only capture GDI.
+- **(b) An RDP viewer on the VideoMonitor pipe** (mstscax with
+  `IRDPENCNamedPipeDirectConnector`, all inbox).
+  - Live and interactive, so the owner can use the guest.
+  - About 300-500 lines of COM in C.
+  - Step 5b, after the first picture.
+- (c) RDP into the guest over an HCN network: another host object to
+  create and delete, and the guest's RDP server (Home has none). Not
+  chosen.
+- (d) AppSandbox's IDD: a guest display driver of our own, which the
+  owner's rules forbid. Not chosen.
+
+### 5.4 Driving the guest
+
+- **COM1.** HCS `ComPorts` works for Windows guests too; AppSandbox leaves
+  it out only because it does not need it.
+  - The test VM had EMS/SAC on COM1 under vslop (the agent was started
+    from SAC).
+  - The probe tool's COM reader gets a writer, so SAC's `cmd` channel can
+    run commands: a driving channel with no network and no agent.
+- **HvSocket log.** The prep script's logon task writes its results over
+  the same HvSocket path: dxdiag /t, `pnputil /enum-devices /class
+  Display`, the Windows nvidia-smi.exe from HostDriverStore,
+  Get-PnpDevice status.
+- **vslop's guest agent** speaks virtio-serial, which this VM does not
+  have. An AF_HYPERV transport for vslop-agent is later work, and only
+  if option C becomes a backend.
+- **Network:** none for step 5.
+
+### 5.5 Additions to gpup_hcs_probe
+
+- **`vdi2vhd OUT.vhd TOP.vdi [PARENT.vdi ...]`** (5.1). No admin needed.
+- **`windows VHD [--seconds N] [--secure-boot] [--tpm] [--gpu mirror|list]`:**
+  - schema 2.7 as before;
+  - `Chipset.Uefi {Console: Default}` with the Secure Boot setting;
+  - Memory 8192 MB, 2 processors;
+  - `Scsi.Primary.Attachments.0 {Type: VirtualDisk, Path}`, with
+    HcsGrantVmAccess on the VHD;
+  - `VideoMonitor {1024x768}`, `Keyboard {}`, `Mouse {}`;
+  - `ComPorts.0` on the pipe;
+  - `HvSocket` with the log and shot ports;
+  - start the VM, then add the GPU.
+- **The GPU:** `Mirror` as now, or `List` with `AssignmentRequest {"<the
+  RTX 3080's GPU-partition interface path>": 65535}`, so the AMD iGPU
+  stays out.
+  - The path comes from SetupDiGetClassDevs on the GPU-partition adapter
+    interface `{064092b3-625e-43bf-9eb5-dc845897dd59}`, read in AppSandbox.
+  - The tool lists those paths in `service` mode.
+- **Running:** the VM runs until `--seconds` or Ctrl+C, then the tool
+  shuts it down (HcsShutDownComputeSystem, then terminate).
+- **Output:** the COM1 writer (stdin lines to the pipe) and the shot
+  receiver, which writes PNG files.
+- **Guest programs**, in tools/gpup-hcs/win/, built with MinGW:
+  - `hvshot.exe`;
+  - `d3dspin.exe`: a D3D11 rotating cube on the adapter with vendor
+    0x10DE, chosen with DXGI's EnumAdapters. The adapter name, FPS and
+    frame count go in the window title and once a second to the HvSocket
+    log.
+- **The prep script `gpup-win-prep.ps1`**, run in the test VM under vslop
+  as administrator:
+  - checks for and copies HostDriverStore and the System32 extras;
+  - checks the vmbus/storvsc start types;
+  - reports `manage-bde -status`;
+  - copies hvshot/d3dspin to C:\vslop-gpup;
+  - sets HKLM Run entries for `hvshot`, `d3dspin` and
+    `mmc devmgmt.msc` (the shot shows the Display adapters entry);
+  - writes the report.
+  - The Run entries do nothing under vslop: the HvSocket connect fails
+    and hvshot exits.
+
+### 5.6 Who does what
+
+We automate, hands-off:
+
+- build vdi2vhd, the windows mode and the guest programs, and check them
+  on Linux, Wine and QEMU;
+- through vslop_mgr: start the test VM, run the prep script with the
+  agent, shut it down cleanly.
+
+The owner:
+
+1. Once, non-elevated: copy the NVIDIA driver package folder into the
+   share for the prep step (`hcs-w0.cmd`, using hcs-find.ps1). If vslop_mgr
+   can read the driver store directly, this step goes away.
+2. With the test VM shut down, in an elevated prompt: `hcs-w1.cmd`.
+   - It converts the copy (`vdi2vhd`, minutes for some tens of GB; the
+     copy takes as much room as the guest's data).
+   - It boots the copy with the GPU for 10 minutes, saving screenshots and
+     the log.
+3. Look at the shots, or send them.
+4. After a host driver update: rerun the prep step. The HostDriverStore
+   folder name changes.
+
+### 5.7 Effort
+
+| Part | Agent time |
+|---|---|
+| vdi2vhd and its Linux checks | 0.5-1 day |
+| windows mode, GPU List, COM1 writer, shot receiver | 0.5-1 day |
+| hvshot, d3dspin, prep script | 1 day |
+| first host run, fixes | 0.5-1 day (2-3 owner runs) |
+| **First picture** | **about 3 days** |
+| RDP pipe viewer (5b, optional) | 1-2 days |
+
+Risks, most likely first:
+
+- the first boot on storvsc (INACCESSIBLE_BOOT_DEVICE): the prep check
+  covers it;
+- vmwp's Windows-guest needs beyond AppSandbox's document;
+- HostDriverStore mismatches: yellow mark, code 43;
+- the screenshot task starting before the desktop is ready: it retries.
+
 ## Iterating without a restart: the control port's gpup commands
 
 With VSLOP_DEBUG=gpup and -control:
