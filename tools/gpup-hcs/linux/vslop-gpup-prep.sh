@@ -6,7 +6,7 @@
 #     sudo sh /PATH/TO/SHARE/.../guest/vslop-gpup-prep.sh
 # 1. apt: dkms, build-essential, the headers of the running kernel,
 #    mesa-utils and vulkan-tools (glxinfo, eglinfo, vkcube, vulkaninfo)
-# 2. dxgkrnl (next to this script, from fetch-dxgkrnl.sh) through DKMS,
+# 2. dxgkrnl (next to this script, from tools/guest-tools/linux/gpup/fetch-dxgkrnl.sh) through DKMS,
 #    for this kernel and every later one; it loads by itself when the
 #    Hyper-V vGPU appears (its VMBus alias), so nothing changes under vslop
 # 3. wsl/lib and wsl/drivers (staged by hcs-u2-stage.ps1 on the host: the

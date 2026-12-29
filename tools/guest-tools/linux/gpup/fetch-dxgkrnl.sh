@@ -68,6 +68,6 @@ cat > "$dst/SOURCE.txt" <<TXT
 Microsoft dxgkrnl, GPL-2.0 (SPDX lines in each file), from
 https://github.com/microsoft/WSL2-Linux-Kernel commit $commit
 (branch linux-msft-wsl-6.6.y). Makefile, dxg_compat.h, dkms.conf and the
-#ifdefs in dxgsyncfile.c: VirtualSlop tools/gpup-hcs/linux (GPL-2.0-or-later).
+#ifdefs in dxgsyncfile.c: VirtualSlop tools/guest-tools/linux/gpup (GPL-2.0-or-later).
 TXT
 ls -l "$dst"

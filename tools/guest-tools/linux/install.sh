@@ -17,12 +17,17 @@
 # All root steps are one sudo call (one password prompt). Run it again at
 # any time: what is already in place is left alone.
 #
-#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock]
+#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock] [--gpup]
 #     --no-packages  install no packages (say which are missing)
 #     --no-root      no sudo at all: print the commands to run as root
 #     --no-start     do not start the agent now (it starts at the next login)
 #     --no-clock     no clock service (the guest's clock is then set only by
 #                    NTP, or by the agent if it has CAP_SYS_TIME)
+#     --gpup         also prepare the guest for the host's GPU under vslop's
+#                    HCS engine (-engine hcs -gpu partition): gpup/
+#                    vslop-gpup.sh setup (dkms, Microsoft's dxgkrnl driver,
+#                    its boot service; needs the network, so run it under
+#                    vslop's own engine; its own sudo call)
 # Exit status: 0 the agent is connected (or --no-start), 1 failed,
 # 2 installed but not connected (the reason is printed).
 #
@@ -76,15 +81,16 @@ WantedBy=multi-user.target"
 say() { echo "vslop-tools: $*"; }
 die() { say "$*"; exit 1; }
 
-no_pkg=0 no_root=0 no_start=0 no_clock=0
+no_pkg=0 no_root=0 no_start=0 no_clock=0 gpup=0
 for a in "$@"; do
     case $a in
     --no-packages) no_pkg=1 ;;
     --no-root) no_root=1 ;;
     --no-start) no_start=1 ;;
     --no-clock) no_clock=1 ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
-    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock)" ;;
+    --gpup) gpup=1 ;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock, --gpup)" ;;
     esac
 done
 [ "$(id -u)" != 0 ] || die "run this as your own desktop user, not as root (it uses sudo for the system steps): sh $0"
@@ -257,6 +263,15 @@ if [ -n "$steps" ]; then
     fi
 fi
 [ -z "$root_rule" ] && say "udev rule already in place"
+if [ $gpup = 1 ]; then
+    if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
+        say "GPU partition setup (gpup/vslop-gpup.sh setup) needs root; asking sudo"
+        sudo env ${R:+VSLOP_ROOT="$R"} sh "$here/gpup/vslop-gpup.sh" setup || say "the GPU partition setup failed (see above); the rest goes on"
+    else
+        say "GPU partition setup: as root, run:"
+        echo "  sh $here/gpup/vslop-gpup.sh setup"
+    fi
+fi
 
 # ---- the port and the check
 if [ -z "$port_dev" ]; then
