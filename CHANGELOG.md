@@ -66,15 +66,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   recorded). A sound clock thread now runs both streams every 2 ms,
   whatever the guest's CPUs do, and the guest's sound interrupts come on
   time. The host's speakers and microphone run on their own clocks: a
-  small rate correction (at most 0.2 %, inaudible) keeps the buffers
+  small rate correction (at most 0.5 %, inaudible) that learns each
+  device's clock difference keeps the buffers
   between them and the guest at a steady level, so long streams neither
   run dry nor overflow and the microphone is no longer cut back in
   bursts. Windows: three 20 ms buffers ahead (was two), the sound threads
   at high priority; after an underrun playback waits until its buffer has
   refilled instead of stuttering. A pause no longer counts as lost sound.
-  The control port's `stat` has two new lines, `audio out:` and
-  `audio in:` - buffer level (min/avg/max), the rate correction, how
-  often the streams were run and the longest gap - and the `audio:` line
+  The control port's `stat` has three new lines, `audio out:`,
+  `audio in:` and `audio clock:` - buffer level (min/avg/max), the rate
+  correction and the learnt clock difference, the longest gap, and the
+  sound clock thread's period and waits - and the `audio:` line
   says how much silence the underruns cost and why microphone frames were
   lost (docs/USAGE.md "Sound statistics").
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and

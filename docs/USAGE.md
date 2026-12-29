@@ -1433,9 +1433,10 @@ silence - the guest is never slowed down. The card's streams are run
 every 2 ms by a thread of vslop's own (the sound clock), not only when a
 guest CPU leaves the guest, so a busy or idle guest does not starve them.
 The host's speakers and microphone tick on their own crystals, a little
-faster or slower than vslop's clock; vslop corrects the rate by up to
-0.2 % (inaudible) to keep its buffers at a steady level. The control
-port's `stat` has three lines about it (see "Sound statistics" below). In
+faster or slower than vslop's clock; vslop learns the difference and
+corrects the rate by up to 0.5 % (inaudible) to keep its buffers at a
+steady level. The control port's `stat` has four lines about it (see
+"Sound statistics" below). In
 `-config`: `audio`, `audio = wav:out.wav` (inside the VM file's folder: an absolute path
 or `..` is refused, SEC-014) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
@@ -1477,7 +1478,7 @@ tone instead of a device (for tests).
 
 #### Sound statistics
 
-The control port's `stat` (or `vslop_ctl.py ADDR stat`) has three lines
+The control port's `stat` (or `vslop_ctl.py ADDR stat`) has four lines
 for the sound card. Counters run from vslop's start; frames are 48 kHz
 frames (48 = 1 ms).
 
@@ -1509,20 +1510,38 @@ frames (48 = 1 ms).
 - `ring A/B/C ms (min/avg/max, target T)`: the buffer's level, looked at
   every 10 ms after each stream's first second. A minimum near 0 means
   underruns are close; the average should sit near the target.
-- `rate correction N ppm`: the correction now (parts per million; + = the
-  buffer is above its target). It settles at about the difference between
-  the host device's clock and vslop's, usually under 100 ppm.
-- `run every p50 <= X us, p99 <= Y us, longest Z ms`: the gaps between two
-  runs of the stream (the sound clock runs it every 2 ms; the guest's
-  reads of the position run it too). `late stretches over 20 ms` counts
-  gaps longer than 20 ms; `ms not caught up` is the time of gaps over
-  100 ms that the stream skipped (the host was stalled).
+- `rate correction N ppm (clock difference learnt M ppm, S s at the
+  +-5000 limit)`: the correction now (parts per million; + = the buffer
+  is above its target, or the host device's clock is faster than
+  vslop's), made of a fast part that brings the level back after a step
+  and a slow part that learns the clock difference (M; it settles within
+  a few minutes and is kept for the next stream). M is the host device's
+  real drift - a few hundred ppm is common for USB microphones and
+  webcams. Time at the limit means the device is further off than vslop
+  corrects (a log line says so once).
+- `longest without a run Z ms`: the longest time the stream went without
+  being moved - by the sound clock (every 2 ms), CPU 0, or the guest
+  reading its position (which happens many times a millisecond in a busy
+  guest). `late stretches over 20 ms` counts such gaps longer than 20 ms;
+  `ms not caught up` is the time of gaps over 100 ms that the stream
+  skipped (the host was stalled). For the input, the microphone's frames
+  of that time are dropped as well (shown when it happened), so its
+  buffer does not jump.
+
+`audio clock:` - the sound clock thread itself: how many runs it made
+while a stream ran, the time between two runs (p50, p99, longest; 2 ms
+when the host keeps up), and the longest it waited for the device lock
+(and how often over 20 ms). A long gap on both `audio out:` and
+`audio in:` together with a long gap here means the thread itself was
+held up: by the host's scheduler (the gap is long, the lock wait short)
+or by a guest CPU holding the device lock (the lock wait is long).
 
 What to look for after a test: `underruns` and the microphone's
 `skipped`/`dropped` should not grow while the guest plays or records;
 if they do, the `audio out:`/`audio in:` line says whether the stream was
-not run in time (late stretches, longest gap) or the host device's clock
-is further off than the correction reaches (the correction at +-2000 ppm).
+not run in time (late stretches, longest gap, `audio clock:`) or the
+host device's clock is further off than the correction reaches (time at
+the limit).
 
 The guest asks for its own rate and format (44.1 or 48 kHz, 16-bit,
 stereo; mono where the driver offers it); vslop converts. The control
