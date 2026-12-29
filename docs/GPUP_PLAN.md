@@ -1878,6 +1878,33 @@ ordinary process. Two cheap tests tell 1-11 from 13:
   105/106 carry the function name), dxgkrnl reached the driver, so the
   refusal is NVIDIA's.
 
+### test83: the cause, NVIDIA's validation refuses vslop's submissions
+
+Established in test83 (host ETW trace, tools/gpup-trace). For each of
+vslop's 32 submissions, the DxgKrnl function events show
+DxgkSubmitCommand, then the driver's DdiValidateSubmitCommand (about
+30 to 70 us), then the return, with no DdiSubmitCommandVirtual. Other
+host processes show the whole chain: validate, then
+DdiSubmitCommandVirtual. SUBMITLEN_ZERO=on succeeded, so dxgkrnl's own
+checks 1 to 9 above pass. The refusal is step 13: NVIDIA's kernel
+driver rejects, in DdiValidateSubmitCommand, what its guest user-mode
+driver wrote, when it comes from vslop's process. The test80 cuts (512
+and 8 bytes) also ended there.
+
+Consequence: forwarding NVIDIA's paravirtual submissions from vslop's
+own ordinary process (the single-process design) cannot work. The
+driver expects them from a Hyper-V VM process: a DXGPROCESSVMWP that
+only the kernel's VmBusCreateProcess makes, under a virtual machine
+that Hyper-V's GPU-P set up. The way forward is option (c), an HCS VM
+with real GPU-P:
+- hcs-4: vslop's own HCS VM got the RTX 3080 vGPU.
+- hcs-5: a CUDA test is pending.
+
+The vslop-path switches stay, test-only and off by default:
+SUBMITPRIV_MAX (N or zero, with the device-removed fuse),
+SUBMITLEN_ZERO, QAIPATCH_<n>, ESCFAKE_<n>, and gpup ctxprobe. No more
+submit experiments are planned on this path.
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
