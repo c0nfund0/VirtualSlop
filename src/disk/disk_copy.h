@@ -16,7 +16,8 @@
  *      under it read as the VM reads it) - into one flat image with no
  *      snapshots: a ".vdi" name gets a new dynamic VDI (a new UUID: no
  *      clash with the source in VirtualBox's media registry), a ".vhd" a
- *      new dynamic VHD (a new unique id; disk/vhd_write.h), any other a
+ *      new dynamic VHD (a new unique id; disk/vhd_write.h), a ".vhdx" a new
+ *      dynamic VHDX (new GUIDs; disk/disk_vhdx.h), any other a
  *      raw file; blocks of zeros are not written (sparse). DC_FILE copies
  *      a small file (at most DC_FILE_MAX) byte for byte;
  *   4. vm.cfg written last, the temporary folder renamed to the new one
@@ -75,7 +76,8 @@ int dcopy_linked_image(const char *src_dir, const char *snap, const char *disk, 
  *     (verb NULL: "copying"; quiet: none);
  *   - dcopy_write_image(): a disk of size bytes read through rd (whole
  *     1 MB pieces, the last one shorter) written as dst: a ".vdi" name a
- *     new dynamic VDI, a ".vhd" a new dynamic VHD, any other a raw
+ *     new dynamic VDI, a ".vhd" a new dynamic VHD, a ".vhdx" a new
+ *     dynamic VHDX, any other a raw
  *     file; blocks of zeros not written. rd returns 1 (buf filled), 2 (the piece is all zeros, buf not
  *     filled: a hole the source knows of, so a sparse image's empty
  *     terabytes are not scanned) or 0 (err says why);

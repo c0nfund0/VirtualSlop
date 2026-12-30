@@ -45,7 +45,7 @@ static void do_disk_attach(void)
     memset(&o, 0, sizeof o);
     o.lStructSize = sizeof o;
     o.hwndOwner = g_main;
-    o.lpstrFilter = L"Raw and VHD disk images (*.img, *.raw, *.vhd)\0*.img;*.raw;*.vhd\0";
+    o.lpstrFilter = L"Raw, VHD and VHDX disk images (*.img, *.raw, *.vhd, *.vhdx)\0*.img;*.raw;*.vhd;*.vhdx\0";
     o.lpstrFile = file;
     o.nMaxFile = WPATH;
     o.lpstrInitialDir = dir;

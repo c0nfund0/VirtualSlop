@@ -975,7 +975,7 @@ reports). The drive is tested on KVM; the Windows install script has not
 run in a guest yet. Later: more drivers as vslop gets devices for them
 (vioserial with virtio-serial, a clipboard/guest agent).
 VHD (fixed, dynamic) is read and written in place since 0.7.0
-(src/disk/disk_vhd.h). Still to do: disk formats (qcow2, vhdx, differencing VHD - see Stage V's
+(src/disk/disk_vhd.h), VHDX since 0.7.0 too (src/disk/disk_vhdx.h). Still to do: disk formats (qcow2, differencing VHD and VHDX - docs/DISK_FORMATS.md; see Stage V's
 "Disks" above for why qcow2 in particular matters beyond just being another
 format). Multi-vCPU was listed here before `-smp` landed (Stage 3 step 3);
 removed as done.

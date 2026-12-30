@@ -42,6 +42,25 @@ a running HCS VM in both directions, a VHD Hyper-V wrote (its blocks'
 bitmaps may have clear bits: handled, tested only with built images), the
 manager's and the window's pickers.
 
+**VHDX disks on the native engine (fixed, dynamic, 512-byte logical
+sectors; 2026-12-30, 0.7.0, src/disk/disk_vhdx.h, docs/DISK_FORMATS.md).**
+A `.vhdx` is read and written in place, its log replayed after a crash.
+Tested on Linux: `tests/test_vhdx.sh` (unit test under ASan/UBSan: 36
+hostile files refused, 12 hand-made logs replayed or ignored as they
+should be, a crash at every step of four writes with every subset of
+unflushed writes and torn writes - each result opens and each sector reads
+as before or after; qemu-img 6.2 both ways: its dynamic, fixed, 1 MB and
+256 MB-block files read and written by vslop, vslop's files checked,
+compared and converted by qemu-img, a never-closed file opened by
+qemu-img, a stopped write's log refused read-only and replayed; a VHDX
+floppy booting bootdemo on KVM), `tests/test_vhdx_linux.sh` (Alpine on
+KVM: `vslop -create`'s VHDX on virtio-blk with a guest write into a new
+block, qemu-img's fixed VHDX on AHCI, both checked and compared by
+qemu-img after), `vslop clone` into a `.vhdx` and snapshot/`-resize`
+refusals by hand, fuzz `vhdx` (its seeds and 3000 random mutations clean).
+**Never run on Windows**: a VHDX Hyper-V wrote, the same file under HCS
+after the native engine and back, the window's Attach disk with `.vhdx`.
+
 Run on Linux/KVM:
 - `tests/bootdemo.img` passes (`make test`).
 - FreeDOS 1.3 boot floppy boots to a working `A:\>` (`ver`, `dir`, `mem`).

@@ -84,13 +84,13 @@ Disk *drive_writable(int k);
 
 /* ---- disks attached while the machine runs (0.6: control port `disk
  * attach|detach`, the window's Devices menu; ctl/control.c drives the
- * device side, dev_ahci.h ahci_hotplug()). Only raw and VHD images, on AHCI: a
+ * device side, dev_ahci.h ahci_hotplug()). Only raw, VHD and VHDX images, on AHCI: a
  * hot-added disk is an extra drive like -drive's, at the first free AHCI
  * port, and stays one across a machine reset; at the next start vm.cfg's
  * disk line brings it back.
  *
  * drive_hot_open(): no lock needed; the file at path opened for writing
- * as a raw image or a VHD into *nd (a VirtualBox image, an empty file, one opened
+ * as a raw image, a VHD or a VHDX into *nd (a VirtualBox image, an empty file, one opened
  * only read-only or a file already in use by this machine is refused).
  * drive_hot_add(): lock held; *nd becomes the extra drive at the first
  * free AHCI port, returned (-1: none left, or DRIVE_MAX drives; why).

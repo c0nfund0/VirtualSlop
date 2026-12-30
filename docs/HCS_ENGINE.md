@@ -96,8 +96,10 @@ The VM runs on one VHD file:
   second copy. The two engines never have it open at once: each takes
   the file's lock, and the other is refused with what to do (shut that VM
   down first). Snapshots, linked clones and `-resize` of a VHD are
-  refused for now (they are VDI and raw features); a differencing VHD and
-  VHDX run only on HCS;
+  refused for now (they are VDI and raw features). A `.vhdx` (512-byte
+  logical sectors) is the same since 0.7.0 (src/disk/disk_vhdx.h,
+  docs/DISK_FORMATS.md); a differencing VHD or VHDX and a VHDX with
+  4096-byte logical sectors run only on HCS;
 - any other image vslop can read (`.vdi`, raw `.img`) is converted once,
   at the first start, into `<VM folder>\<name>.vhd` (`disk.vdi` becomes
   `disk.vhd`), with a progress line per 5%. Empty areas are not stored.

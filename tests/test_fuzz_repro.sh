@@ -42,7 +42,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -101,6 +101,7 @@ for t in $TARGETS; do
     vhd) $CC $CF -o $BIN tests/fuzz/fuzz_vhd.c "$(obj src/disk/disk_vhd.c)" $MAIN ;;
     ova) $CC $CF -o $BIN tests/fuzz/fuzz_ova.c $(objs_of src/disk/ova.c src/disk/ovf.c src/disk/xml_lite.c src/disk/img_read.c src/disk/inflate.c \
                                                    src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c) $MAIN ;;
+    vhdx) $CC $CF -o $BIN tests/fuzz/fuzz_vhdx.c "$(obj src/disk/disk_vhdx.c)" $MAIN ;;
     vmgs) $CC $CF -o $BIN tests/fuzz/fuzz_vmgs.c $(objs_of src/disk/vmgs.c src/core/uefi_vars.c src/disk/inflate.c) $MAIN ;;
     snaptree) $CC $CF -o $BIN tests/fuzz/fuzz_snaptree.c "$(obj src/disk/disk_snap.c)" "$(obj src/core/vslop_config.c)" "$(obj src/core/log.c)" $MAIN ;;
     ide2) $CC $CF -DFZ_IDE -DFZ_AVOID_KNOWN -o $BIN tests/fuzz/fuzz_vslop.c $M $MAIN ;;

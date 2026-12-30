@@ -7,6 +7,9 @@
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "disk/vhd_write.h"
+#include "disk/disk_vhd.h"
+#include "disk/disk_vhdx.h"
+#include "disk/disk_vhdx_host.h"
 #include <time.h>
 #include "core/vslop_config.h"
 #include "core/term_filter.h"
@@ -58,6 +61,8 @@ static int dc_open(Disk *d, const char *path, char *err, size_t errn)
 }
 static void dc_close(Disk *d)
 {
+    vhd_detach(d);
+    vhdx_detach(d);
     if (!d->vdi && d->present) host_close(d->h);
     vdi_release_all();
     free(d->path);
@@ -177,8 +182,44 @@ static int dc_write_vhd(DcRead rd, void *ctx, uint64_t size, const char *dst, Dc
     host_close(s.o);
     return ok;
 }
+/* A ".vhdx" name: a new dynamic VHDX (disk_vhdx.h), the pieces with data
+ * written into it, then closed cleanly (its log empty). */
+typedef struct { HostFile o; } DcVhdx;
+static int dc_vx_rd(void *c, uint64_t off, void *buf, uint32_t n) { return host_pread(((DcVhdx *)c)->o, off, buf, n); }
+static int dc_vx_wr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(((DcVhdx *)c)->o, off, buf, n); }
+static int dc_vx_fl(void *c) { return host_flush(((DcVhdx *)c)->o); }
+static int dc_vx_rs(void *c, uint64_t size) { return host_truncate(((DcVhdx *)c)->o, size); }
+static int dc_vx_rnd(void *p, size_t n) { return host_random(p, n); }
+static int dc_write_vhdx(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
+{
+    size = (size + 511) & ~511ull;   /* whole sectors (a raw source may end in a part one) */
+    if (!vhdx_create_file(dst, size, err, errn)) return 0;
+    DcVhdx s;
+    int ro = 0;
+    if (!host_open(&s.o, dst, 1, &ro)) return dc_fail(err, errn, "cannot open %s", dst);
+    VhdxIo io = { dc_vx_rd, dc_vx_wr, dc_vx_fl, dc_vx_rs, dc_vx_rnd, host_size(s.o), &s };
+    char why[200];
+    Vhdx *v = ro ? NULL : vhdx_open(&io, 1, 0, why, sizeof why);
+    uint8_t *buf = (uint8_t *)malloc(DC_CHUNK);
+    int ok = v && buf;
+    if (!ok) dc_fail(err, errn, "%s: %s", dst, ro ? "cannot be written" : !v ? why : "out of memory");
+    for (uint64_t off = 0; ok && off < size; off += DC_CHUNK) {
+        uint32_t n = (uint32_t)(size - off < DC_CHUNK ? size - off : DC_CHUNK);
+        int got = rd(ctx, off, buf, n, err, errn);
+        if (!got) ok = 0;
+        else if (got != 2 && !dc_zero(buf, n) && !vhdx_write(v, off, buf, n))
+            ok = dc_fail(err, errn, "cannot write %s%s", dst, host_io_error() == HOST_IO_FULL ? ": the drive is full" : "");
+        dc_progress(pg, n);
+    }
+    if (v && !vhdx_close(v) && ok) ok = dc_fail(err, errn, "cannot write %s to the drive", dst);
+    if (ok && !host_flush(s.o)) ok = dc_fail(err, errn, "cannot write %s to the drive", dst);
+    host_close(s.o);
+    free(buf);
+    return ok;
+}
 int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
 {
+    if (vhdx_is_name(dst)) return dc_write_vhdx(rd, ctx, size, dst, pg, err, errn);
     if (dc_ends(dst, ".vhd")) return dc_write_vhd(rd, ctx, size, dst, pg, err, errn);
     uint64_t nb = (size + DC_CHUNK - 1) / DC_CHUNK;
     int vdi = dc_is_vdi(dst), ro = 0, ok = 1, have_o = 0;

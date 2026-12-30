@@ -79,6 +79,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #include "core/tsc_sync.h"     /* snapshots: every TSC as of the devices' moment */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
+#include "disk/disk_vhdx_host.h" /* -create NAME.vhdx */
 #include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "net/net_pcap.h"        /* capture= */
@@ -2289,7 +2290,11 @@ static int kvm_option(int argc, char **argv, int *i, int *rc)
     if (!strcmp(a, "-create") && *i + 2 < argc) {   /* NAME.vdi: a growing VDI, as the Windows build */
         long long mb = atoll(argv[*i + 2]);
         if (mb <= 0 || mb > (1ll << 40)) die("-create: size in MB must be a positive number, not \"%s\"", argv[*i + 2]);
-        if (vdi_is_name(argv[*i + 1])) {
+        if (vhdx_is_name(argv[*i + 1])) {
+            char err[600];
+            if (!vhdx_create_file(argv[*i + 1], (uint64_t)mb << 20, err, sizeof err)) die("-create: %s", err);
+            printf("created %s (%lld MB, a growing VHDX image)\n", argv[*i + 1], mb);
+        } else if (vdi_is_name(argv[*i + 1])) {
             char err[600];
             if (!vdi_create_blank(argv[*i + 1], mb, err, sizeof err)) die("-create: %s", err);
             printf("created %s (%lld MB, a growing VDI image)\n", argv[*i + 1], mb);

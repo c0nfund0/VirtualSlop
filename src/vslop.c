@@ -58,6 +58,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/doorbell.h"      /* queue notifies as WHP doorbell events */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "disk/vdi_diff.h"      /* -create NAME.vdi */
+#include "disk/disk_vhdx_host.h" /* -create NAME.vhdx */
 #include "core/hcs_doc.h"       /* -engine hcs: the options' policy */
 #include "host/hcs_win.h"       /* -engine hcs: the run, -hcs-cert */
 #include "disk/drives.h"
@@ -4508,11 +4509,11 @@ static void win_disk_attach(HWND h)
     memset(&of, 0, sizeof of);
     of.lStructSize = sizeof of;
     of.hwndOwner = h;
-    of.lpstrFilter = L"Raw and VHD disk images (*.img, *.raw, *.vhd)\0*.img;*.raw;*.vhd\0";
+    of.lpstrFilter = L"Raw, VHD and VHDX disk images (*.img, *.raw, *.vhd, *.vhdx)\0*.img;*.raw;*.vhd;*.vhdx\0";
     of.lpstrFile = file;
     of.nMaxFile = MAX_PATH * 2;
     of.lpstrInitialDir = dir;
-    of.lpstrTitle = cfg_file ? L"Attach a disk (a raw or VHD image in the VM's folder)" : L"Attach a disk (a raw or VHD image in the -snapdir folder)";
+    of.lpstrTitle = cfg_file ? L"Attach a disk (a raw, VHD or VHDX image in the VM's folder)" : L"Attach a disk (a raw, VHD or VHDX image in the -snapdir folder)";
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
     if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
     wchar_t *base = file + of.nFileOffset, chosen[MAX_PATH * 2];
@@ -5023,6 +5024,13 @@ static int win_create(const char *path, const char *size)
      * NAME.vdi makes a growing VDI there, a few hundred KB at once. */
     long long mb = _atoi64(size);
     if (mb <= 0) die("-create: size in MB must be a positive number, not \"%s\"", size);
+    if (vhdx_is_name(path)) {   /* a growing VHDX: both engines run it as it is */
+        char err[600];
+        if (mb > (64ll << 20)) die("-create: a VHDX image is at most 64 TB");
+        if (!vhdx_create_file(path, (uint64_t)mb << 20, err, sizeof err)) die("-create: %s", err);
+        printf("created %s (%lld MB, a growing VHDX image: it uses host disk space only as the guest writes)\n", path, mb);
+        return 0;
+    }
     if (vdi_is_name(path)) {
         char err[600];
         if (!vdi_create_blank(path, mb, err, sizeof err)) die("-create: %s", err);
