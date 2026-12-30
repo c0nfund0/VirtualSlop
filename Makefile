@@ -348,6 +348,8 @@ test: all
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
 	./tests/test_vdi_chain.sh
+	./tests/test_vhd.sh
+	./tests/test_vhd_linux.sh
 	./tests/test_disk_snap.sh
 	./tests/test_disk_guard.sh
 	./tests/test_disk_safety_linux.sh

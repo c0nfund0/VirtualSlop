@@ -12,6 +12,7 @@
 typedef struct {
     HostFile h; uint64_t off, nsec; uint32_t ssz, cyl, heads, spt; int present, ro, type;
     struct Vdi *vdi;   /* a VirtualBox image (disk_vdi.h), or NULL for a raw one */
+    struct Vhd *vhd;   /* a VHD on h (disk_vhd.h), or NULL */
     char *path;        /* the file written (a VDI chain's top image), for messages and free space */
     uint64_t fs_at, fs_bytes;   /* -disk-reserve: when free space was last looked at, bytes written since */
     int serial;        /* the number in its serial (VSLOP-HD-0002...): 0 = 1, hd's; -drive's extras count on */
@@ -76,6 +77,9 @@ int disk_discard(Disk *d, uint64_t lba, uint64_t cnt);
  * (or nothing to do: read-only, an in-memory overlay); 0 = the host refused
  * (host_io_error() says why). */
 int disk_flush(Disk *d);
+/* 1 = d's file holds the disk's bytes as they are, from d->off (a raw image
+ * or a fixed VHD): a device may punch holes into d->h itself. */
+int disk_flat(const Disk *d);
 extern int last13;
 void fail(Regs *r, int code);
 void okr(Regs *r);
