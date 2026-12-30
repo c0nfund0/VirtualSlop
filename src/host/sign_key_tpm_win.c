@@ -144,8 +144,9 @@ static int skt_matches(NCRYPT_KEY_HANDLE key, const uint8_t *der, size_t dern)
     CERT_PUBLIC_KEY_INFO *pki = NULL;
     PCCERT_CONTEXT c = CertCreateCertificateContext(X509_ASN_ENCODING, der, (DWORD)dern);
     int ok = 0;
-    if (c && CryptExportPublicKeyInfo(key, AT_SIGNATURE, X509_ASN_ENCODING, NULL, &n) && (pki = malloc(n)) &&
-        CryptExportPublicKeyInfo(key, AT_SIGNATURE, X509_ASN_ENCODING, pki, &n))
+    /* key spec 0: an NCrypt key handle (AT_SIGNATURE is for CryptoAPI providers: ERROR_INVALID_PARAMETER) */
+    if (c && CryptExportPublicKeyInfo(key, 0, X509_ASN_ENCODING, NULL, &n) && (pki = malloc(n)) &&
+        CryptExportPublicKeyInfo(key, 0, X509_ASN_ENCODING, pki, &n))
         ok = CertComparePublicKeyInfo(X509_ASN_ENCODING, pki, &c->pCertInfo->SubjectPublicKeyInfo);
     free(pki);
     if (c) CertFreeCertificateContext(c);
@@ -234,8 +235,8 @@ static int skt_certify(SkTpm *k, const char *vm_name, char *err, size_t errn)
     CERT_BASIC_CONSTRAINTS2_INFO bc = { FALSE, FALSE, 0 };
     BYTE ski[20];
     DWORD ski_len = sizeof ski;
-    if (!CryptExportPublicKeyInfo(k->key, AT_SIGNATURE, X509_ASN_ENCODING, NULL, &pki_n) || !(pki = malloc(pki_n)) ||
-        !CryptExportPublicKeyInfo(k->key, AT_SIGNATURE, X509_ASN_ENCODING, pki, &pki_n) ||
+    if (!CryptExportPublicKeyInfo(k->key, 0, X509_ASN_ENCODING, NULL, &pki_n) || !(pki = malloc(pki_n)) ||
+        !CryptExportPublicKeyInfo(k->key, 0, X509_ASN_ENCODING, pki, &pki_n) ||
         !CryptHashCertificate(0, CALG_SHA1, 0, pki->PublicKey.pbData, pki->PublicKey.cbData, ski, &ski_len)) {
         snprintf(err, errn, "the TPM key's public part cannot be read (error 0x%08lX)", GetLastError());
         goto out;
