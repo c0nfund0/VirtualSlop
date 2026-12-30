@@ -89,7 +89,15 @@ the disk's default loader, and the guest may restart.
 
 The VM runs on one VHD file:
 
-- a `.vhd` or `.vhdx` disk is used as it is;
+- a `.vhd` or `.vhdx` disk is used as it is. A `.vhd` (fixed or dynamic)
+  is also a disk vslop's own engine reads and writes in place
+  (src/disk/disk_vhd.h), so a VM whose disk line names a `.vhd` switches
+  between `engine = hcs` and the native engine with no conversion and no
+  second copy. The two engines never have it open at once: each takes
+  the file's lock, and the other is refused with what to do (shut that VM
+  down first). Snapshots, linked clones and `-resize` of a VHD are
+  refused for now (they are VDI and raw features); a differencing VHD and
+  VHDX run only on HCS;
 - any other image vslop can read (`.vdi`, raw `.img`) is converted once,
   at the first start, into `<VM folder>\<name>.vhd` (`disk.vdi` becomes
   `disk.vhd`), with a progress line per 5%. Empty areas are not stored.
@@ -100,6 +108,10 @@ image is not written. Changing back means running the native engine on
 the original image again (converting the VHD back is a later step); vslop
 refuses to start when the original image is newer than the VHD, so a
 stale VHD is never booted without you deciding which one holds your work.
+To leave the conversion behind, make the VHD the VM's disk: set the disk
+line to `<name>.vhd` (the native engine runs it too) and keep the old
+image as a backup until you delete it. The manager does not offer this
+step yet.
 
 The VM gets access to the VHD for the run only (an entry in its access
 list for the VM's id, removed again at the end).

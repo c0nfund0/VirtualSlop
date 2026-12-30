@@ -3,6 +3,7 @@
 #include "disk/disk_resize.h"
 #include "core/base.h"
 #include "disk/disk_vdi.h"
+#include "disk/disk_vhd.h"
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "core/vslop_config.h"
@@ -217,6 +218,7 @@ int disk_resize(const char *path, uint64_t bytes, char *err, size_t errn)
     if (!host_open(&f, path, 1, &ro))
         return drs_fail(err, errn, "cannot open %s%s", path, ro == HOST_OPEN_BUSY ? ": it is in use (the VM is running?); power the VM off first" : "");
     if (ro) { host_close(f); return drs_fail(err, errn, "%s cannot be written (a read-only file?)", path); }
+    if (vhd_file_is(f)) { host_close(f); return drs_fail(err, errn, "%s is a VHD image: vslop -resize grows VDI and raw images, not VHD yet", path); }
     VdiHdr h;
     const char *why = NULL;
     int vdi = vdi_header(f, &h, &why), ok;

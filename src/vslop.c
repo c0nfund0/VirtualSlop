@@ -4508,11 +4508,11 @@ static void win_disk_attach(HWND h)
     memset(&of, 0, sizeof of);
     of.lStructSize = sizeof of;
     of.hwndOwner = h;
-    of.lpstrFilter = L"Raw disk images (*.img, *.raw)\0*.img;*.raw\0";
+    of.lpstrFilter = L"Raw and VHD disk images (*.img, *.raw, *.vhd)\0*.img;*.raw;*.vhd\0";
     of.lpstrFile = file;
     of.nMaxFile = MAX_PATH * 2;
     of.lpstrInitialDir = dir;
-    of.lpstrTitle = cfg_file ? L"Attach a disk (a raw image in the VM's folder)" : L"Attach a disk (a raw image in the -snapdir folder)";
+    of.lpstrTitle = cfg_file ? L"Attach a disk (a raw or VHD image in the VM's folder)" : L"Attach a disk (a raw or VHD image in the -snapdir folder)";
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
     if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
     wchar_t *base = file + of.nFileOffset, chosen[MAX_PATH * 2];

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
+# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/disk/disk_vhd.* src/core/vslop_config.*
 # Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
 # vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
 # vslop on real files.
@@ -39,7 +39,7 @@ rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test_disk_snap.c \
-    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c \
+    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c src/disk/disk_vhd.c \
     src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
@@ -83,6 +83,19 @@ delete_all() {   # every snapshot, leaves first: the base must end as the curren
     [ ! -f $1/snapshots.cfg ] || fail "snapshots left in $1"
     [ -z "$(ls $1/Snapshots 2>/dev/null)" ] || fail "files left in $1/Snapshots: $(ls $1/Snapshots)"
 }
+
+# a VHD disk (src/disk/disk_vhd.c): snapshots (and so linked clones) and
+# -resize refused, nothing written
+if command -v qemu-img >/dev/null; then
+    rm -rf vm-vhd; mkdir vm-vhd
+    qemu-img create -q -f vpc -o subformat=dynamic,force_size=on vm-vhd/disk.vhd 8M
+    printf 'format = 2\nname = t\ndisk = disk.vhd,bus=ahci\n' >vm-vhd/vm.cfg
+    cp vm-vhd/disk.vhd vm-vhd/before
+    : >log; qn $T snap vm-vhd take S1
+    grep -q 'is a VHD image' log && [ ! -f vm-vhd/snapshots.cfg ] || fail "VHD: snapshot not refused, or snapshots.cfg written"
+    : >log; qn $T resize vm-vhd/disk.vhd 16M
+    grep -q 'is a VHD image' log && cmp -s vm-vhd/disk.vhd vm-vhd/before || fail "VHD: -resize not refused, or the image changed"
+fi
 
 # ---------------------------------------------------------------- 1, 2
 for kind in raw vdi created; do

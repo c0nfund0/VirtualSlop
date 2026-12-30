@@ -2267,7 +2267,7 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (HIWORD(w) == EN_CHANGE) new_move_update(d);
             return TRUE;
         case IDC_DISK_BROWSE:
-            if (browse_file(d, IDC_DISK_PATH, L"Disk images (*.img;*.vdi;*.raw;*.vbox)\0*.img;*.vdi;*.raw;*.vbox\0All files\0*.*\0", 0)) {
+            if (browse_file(d, IDC_DISK_PATH, L"Disk images (*.img;*.vdi;*.vhd;*.raw;*.vbox)\0*.img;*.vdi;*.vhd;*.raw;*.vbox\0All files\0*.*\0", 0)) {
                 CheckRadioButton(d, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_OLD);
                 new_move_update(d);
             }

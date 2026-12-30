@@ -3,6 +3,7 @@
 #include "bios/bios_disk.h"
 #include "core/guest_mem.h"
 #include "disk/disk_vdi.h"
+#include "disk/disk_vhd.h"
 #include "disk/disk_guard.h"
 #include "core/term_filter.h"
 #include "core/boot_trace.h"
@@ -59,12 +60,20 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
 {
     memset(d, 0, sizeof *d);
     d->ssz = ssz;
-    if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), else a raw image */
+    if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), a VHD (disk_vhd.h), else a raw image */
         if (!host_open(&d->h, path, rw, &d->ro)) {
-            if (d->ro == HOST_OPEN_BUSY) fprintf(stderr, "vslop: %s%s\n", path, host_open_why(d->ro));
+            if (d->ro == HOST_OPEN_BUSY) {
+                size_t l = strlen(path);
+                fprintf(stderr, "vslop: %s%s\n", path, host_open_why(d->ro));
+                if (l > 4 && (!strcmp(path + l - 4, ".vhd") || !strcmp(path + l - 4, ".VHD")))   /* a hint only: the lock decided */
+                    fprintf(stderr, "vslop: (a VM running on this VHD with the HCS engine, Hyper-V, holds it too: shut that VM down first)\n");
+            }
             return 0;
         }
-        d->nsec = host_size(d->h) / ssz;
+        char why[300];
+        int k = vhd_attach(d, why, sizeof why);
+        if (k < 0) die("%s: %s", path, why);
+        if (!k) d->nsec = host_size(d->h) / ssz;
     }
     {   /* the file written: a VDI chain's top image */
         const char *p = d->vdi && !d->vdi->mem && d->vdi->path ? d->vdi->path : path;
@@ -126,6 +135,7 @@ int disk_reopen(Disk *d, char *why, size_t n)
     }
     host_close(d->h);
     d->h = h;
+    vhd_rebind(d);
     fprintf(stderr, "vslop: %s opened again (its drive is back)\n", d->path);
     return 1;
 }
@@ -235,10 +245,12 @@ int disk_discard(Disk *d, uint64_t lba, uint64_t cnt)
     if (!cnt) return 1;
     uint64_t off = d->off + lba * d->ssz, n = cnt * d->ssz;
     if (d->vdi) return vdi_discard(d, off, n);
+    if (!disk_flat(d)) return 1;   /* a dynamic VHD: blocks are not given back (disk_vhd.h) */
     host_punch(d->h, off, n);
     host_io_error();
     return 1;
 }
+int disk_flat(const Disk *d) { return !d->vdi && (!d->vhd || !d->vhd->dyn); }
 int disk_flush(Disk *d)
 {
     if (!d->present || d->ro) return 1;
@@ -259,6 +271,7 @@ static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
     uint64_t off = d->off + lba * d->ssz;
     uint32_t n = (uint32_t)((uint64_t)cnt * d->ssz);
     if (d->vdi) return vdi_rw(d, off, buf, n, wr);
+    if (!disk_flat(d)) return vhd_rw(d, off, buf, n, wr);
     return wr ? host_pwrite(d->h, off, buf, n) : host_pread(d->h, off, buf, n);
 }
 

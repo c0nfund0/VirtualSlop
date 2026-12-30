@@ -95,6 +95,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
 
+- VHD disks on vslop's own engine: a `.vhd` (fixed or dynamic, as
+  Hyper-V, Virtual PC, qemu-img or the HCS engine's conversion writes it)
+  is read and written in place, as `-hda`, a `-drive`, a vm.cfg disk line
+  or a disk attached while the VM runs; the format is taken from the
+  file's bytes. The HCS engine uses the same file as it is, so a VM on a
+  VHD switches engines with no conversion; the two never open it at once.
+  `vslop clone` copies a VHD into a new VHD. Refused with the reason: a
+  differencing VHD, VHDX, and snapshots, linked clones and `-resize` of a
+  VHD. The manager's disk pickers and Attach disk list `.vhd`.
+
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
   docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought
