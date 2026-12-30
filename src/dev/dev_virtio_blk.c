@@ -141,7 +141,7 @@ static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
  * guest allows unmapping (holes read as zeros), else written. */
 static int vblk_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap)
 {
-    if (unmap && !d->vdi) {
+    if (unmap && disk_flat(d)) {
         if (host_punch(d->h, d->off + lba * 512, cnt * 512)) return VBLK_S_OK;
         host_io_error();   /* not supported here: write them */
     }

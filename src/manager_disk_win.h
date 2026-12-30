@@ -45,11 +45,11 @@ static void do_disk_attach(void)
     memset(&o, 0, sizeof o);
     o.lStructSize = sizeof o;
     o.hwndOwner = g_main;
-    o.lpstrFilter = L"Raw disk images (*.img, *.raw)\0*.img;*.raw\0";
+    o.lpstrFilter = L"Raw and VHD disk images (*.img, *.raw, *.vhd)\0*.img;*.raw;*.vhd\0";
     o.lpstrFile = file;
     o.nMaxFile = WPATH;
     o.lpstrInitialDir = dir;
-    o.lpstrTitle = L"Attach a disk to the running VM (a raw image in its folder)";
+    o.lpstrTitle = L"Attach a disk to the running VM (a raw or VHD image in its folder)";
     o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
     if (!GetOpenFileNameW(&o)) return;
     wchar_t *base = file + o.nFileOffset;

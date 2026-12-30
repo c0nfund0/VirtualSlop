@@ -255,7 +255,7 @@ static int nv_rw(Disk *d, int wr, uint64_t lba, const NvSeg *seg, int n, uint64_
  * guest allows deallocating (holes read as zeros), else written. */
 static int nv_zero(Disk *d, uint64_t lba, uint64_t cnt, int deac)
 {
-    if (deac && !d->vdi) {
+    if (deac && disk_flat(d)) {
         if (host_punch(d->h, d->off + lba * 512, cnt * 512)) return ST_OK;
         host_io_error();   /* not supported here: write them */
     }

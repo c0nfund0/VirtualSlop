@@ -266,7 +266,7 @@ int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn);
 int ctl_cdrom_eject(char *msg, size_t msgn);
 /* Disk hot-plug (0.6: `disk attach|detach` here, the window's Devices >
  * Attach disk / Detach disk). Any thread, the lock NOT held.
- * ctl_disk_attach(): name, a bare file name ending in .img or .raw in the
+ * ctl_disk_attach(): name, a bare file name ending in .img, .raw or .vhd in the
  * VM's folder (-config) or -snapdir, onto the first free AHCI port; with
  * -config a disk line for it in vm.cfg. ctl_disk_detach(): the extra disk
  * on AHCI port `port` off (flushed; refused while busy or held), its line

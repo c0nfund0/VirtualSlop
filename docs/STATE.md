@@ -25,6 +25,23 @@ in the guest. **Never run on Windows in vslop.exe**: the elevation check,
 the VHD conversion and its access entry, create/start/GPU modify, the
 window in-process, shutdown and poweroff, `-hcs-cert create/remove`.
 
+**VHD disks on the native engine (fixed, dynamic; 2026-12-30, 0.7.0,
+src/disk/disk_vhd.h).** A `.vhd` is read and written in place, so a VM on
+a VHD runs on both engines from one file. Tested on Linux:
+`tests/test_vhd.sh` (malformed headers refused, 20000 randomly damaged
+images opened or refused without harm under ASan/UBSan, a new block's
+writes in the crash-safe order, the file stopped at each step of the
+first allocations with the block's write torn, qemu-img's fixed and
+dynamic VHDs and vhd_write_dynamic()'s read and written and read back by
+qemu-img, vslop refusing a VHDX and a damaged VHD), `tests/test_vhd_linux.sh`
+(Alpine on KVM: a dynamic VHD on virtio-blk and a fixed one on AHCI, the
+exact size, the guest's writes read back by qemu-img), snapshots and
+`-resize` refused (`test_disk_snap.sh`), `vslop clone` into a VHD
+(`test_vmlib.sh`), fuzz `vhd`. **Never run on Windows**: the lock against
+a running HCS VM in both directions, a VHD Hyper-V wrote (its blocks'
+bitmaps may have clear bits: handled, tested only with built images), the
+manager's and the window's pickers.
+
 Run on Linux/KVM:
 - `tests/bootdemo.img` passes (`make test`).
 - FreeDOS 1.3 boot floppy boots to a working `A:\>` (`ver`, `dir`, `mem`).
