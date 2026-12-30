@@ -110,7 +110,7 @@ int main(int argc, char **argv)
     size_t der1n = dern;
     char line[300];
     k->ops->describe(k, line, sizeof line);
-    CHECK(strstr(line, "NOT in the TPM") && strstr(line, "certificate SHA-1 "));
+    CHECK((strstr(line, "NOT in the TPM") == NULL) == real && strstr(line, "certificate SHA-1 "));
     uint8_t digest[32], sig[SIGN_KEY_SIG_MAX];
     for (int i = 0; i < 32; i++) digest[i] = (uint8_t)(i * 7 + 3);
     size_t sn = 0;
