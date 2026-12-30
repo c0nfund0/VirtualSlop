@@ -69,6 +69,9 @@ int vxc_create_diff(const char *path, HostFile parent, const char *parent_path, 
  * written; child may be read-only). 1 = ok. */
 int vxc_relink(HostFile child, const char *child_path, HostFile parent, const char *parent_path, int check, int *changed,
                char *err, size_t errn);
+/* The VHD or VHDX f holds data of its own (a block written, or zeros it
+ * records): 1; 0 none (it reads all its parent's); -1 not readable. */
+int vxc_written(HostFile f);
 /* Bytes the parent's file may grow by when child is merged into it. */
 int vxc_merge_need(HostFile child, HostFile parent, uint64_t *bytes, char *err, size_t errn);
 /* Merge the differencing image child into parent (open for writing at

@@ -589,8 +589,15 @@ int vxc_create_diff(const char *path, HostFile parent, const char *parent_path, 
     lv_ident(&P, NULL, link);
     uint64_t size = lv_size(&P);
     uint32_t ts = lv_stamp(&P);
-    int kind = P.kind;
+    int kind = P.kind, lss = 512;
+    if (P.vhdx) {
+        VhdxInfo in;
+        vhdx_info(P.vhdx, &in);
+        lss = (int)in.lss;
+    }
     lv_close_fmt(&P);
+    if (lss != 512)   /* a child has its parent's sector size, and vslop's are 512 bytes */
+        return vc_fail(err, errn, "%s has 4096-byte logical sectors: vslop makes differencing images of 512-byte ones only", parent_path);
     static char rel[UTF16_PATH_MAX], abs[UTF16_PATH_MAX];
     vc_relpath(path, parent_path, rel, sizeof rel);
     vc_winabs(parent_path, abs, sizeof abs);
@@ -664,6 +671,20 @@ int vxc_merge_need(HostFile child, HostFile parent, uint64_t *bytes, char *err, 
     lv_close_fmt(&C);
     lv_close_fmt(&P);
     return 1;
+}
+int vxc_written(HostFile f)
+{
+    VxLevel L;
+    char err[300];
+    if (!vc_single(&L, f, 0, 0, err, sizeof err)) return -1;
+    uint64_t size = lv_size(&L), len;
+    int w = 0;
+    for (uint64_t off = 0; off < size && !w; off += len) {
+        w = L.vhd ? vhd_extent(L.vhd, off, &len) : vhdx_extent(L.vhdx, off, &len);
+        if (!len) break;
+    }
+    lv_close_fmt(&L);
+    return w;
 }
 int vxc_merge(HostFile child, HostFile parent, const char *parent_path, char *err, size_t errn)
 {

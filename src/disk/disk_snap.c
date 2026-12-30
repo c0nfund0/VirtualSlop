@@ -270,7 +270,7 @@ int dsnap_own_kind(const DsImage *im)
     }
     return 0;
 }
-int dsnap_own_name(const DsImage *im) { return dsnap_own_kind(im) == DSNAP_KIND_VDI; }   /* VHD and VHDX: once ds_* make them */
+int dsnap_own_name(const DsImage *im) { return dsnap_own_kind(im) != 0; }
 
 int dsnap_state_ok(const char *folder, const char *rel)
 {
@@ -513,7 +513,7 @@ static int ds_check(const DsTree *t, char *err, size_t errn)
         if (im->raw && im->parent) BAD("image %d: a raw image cannot have a parent", im->id);
         /* AUD-02: what vslop writes, nothing else - a snapshot image is its
          * own Snapshots/{UUID}.vdi, a raw image the base of a disk line */
-        if (im->parent && !dsnap_own_name(im)) BAD("image %d: a snapshot image is %s/{its UUID}.vdi, not %s", im->id, DSNAP_DIR, im->path);
+        if (im->parent && !dsnap_own_name(im)) BAD("image %d: a snapshot image is %s/{its UUID}.vdi (.vhd, .vhdx), not %s", im->id, DSNAP_DIR, im->path);
         if (im->raw) {
             int on = 0;
             for (int d = 0; d < t->ndisk && !on; d++) on = dsnap_same_path(im->path, t->disk[d]);

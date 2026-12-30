@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/disk/disk_vhd.* src/disk/disk_vhdx.* src/core/vslop_config.*
+# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/disk/disk_chain.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/disk/disk_vhd.* src/disk/disk_vhdx.* src/core/vslop_config.*
 # Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
 # vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
 # vslop on real files.
@@ -61,11 +61,14 @@ marker=imported/Snapshots/resume-1-{11111111-2222-3333-4444-555555555555}.state
 touch "$marker"
 qn $T cold imported/vm.cfg
 grep -q 'cannot use vslop snapshots or saved state' log && [ -f "$marker" ] || fail ".vbox interrupted resume"
-mkvm() {   # mkvm DIR raw|vdi|created (created: an empty disk.vdi from vslop -create)
+mkvm() {   # mkvm DIR raw|vdi|created|vhd|vhdx (created: an empty disk.vdi from vslop -create)
     rm -rf $1; mkdir -p $1
     head -c 8M /dev/urandom >$1/base.raw
     if [ $2 = created ]; then truncate -s 0 $1/base.raw; truncate -s 8M $1/base.raw; q $T create $1/disk.vdi 8; D=disk.vdi
-    elif [ $2 = vdi ]; then qemu-img convert -f raw -O vdi $1/base.raw $1/disk.vdi; D=disk.vdi; else cp $1/base.raw $1/disk.img; D=disk.img; fi
+    elif [ $2 = vdi ]; then qemu-img convert -f raw -O vdi $1/base.raw $1/disk.vdi; D=disk.vdi
+    elif [ $2 = vhd ]; then qemu-img convert -f raw -O vpc -o subformat=dynamic,force_size=on $1/base.raw $1/disk.vhd; D=disk.vhd
+    elif [ $2 = vhdx ]; then qemu-img convert -f raw -O vhdx $1/base.raw $1/disk.vhdx; D=disk.vhdx
+    else cp $1/base.raw $1/disk.img; D=disk.img; fi
     printf 'format = 2\nname = t\ndisk = %s,bus=ahci\ndisk = cd.iso,media=cdrom\n' $D >$1/vm.cfg
     cp $1/base.raw $1/m0; rm $1/base.raw
 }
@@ -85,8 +88,8 @@ delete_all() {   # every snapshot, leaves first: the base must end as the curren
     [ -z "$(ls $1/Snapshots 2>/dev/null)" ] || fail "files left in $1/Snapshots: $(ls $1/Snapshots)"
 }
 
-# a VHD or VHDX disk (src/disk/disk_vhd.c, disk_vhdx.c): snapshots (and so linked clones) and
-# -resize refused, nothing written
+# a VHD or VHDX disk (src/disk/disk_vhd.c, disk_vhdx.c): -resize refused,
+# nothing written (its snapshots: below, as VHD or VHDX images)
 if command -v qemu-img >/dev/null; then
     for x in vhd vhdx; do   # (and a VHDX: src/disk/disk_vhdx.c)
         rm -rf vm-vhd; mkdir vm-vhd
@@ -94,19 +97,20 @@ if command -v qemu-img >/dev/null; then
         else qemu-img create -q -f vhdx vm-vhd/disk.vhdx 8M; fi
         printf 'format = 2\nname = t\ndisk = disk.%s,bus=ahci\n' $x >vm-vhd/vm.cfg
         cp vm-vhd/disk.$x vm-vhd/before
-        : >log; qn $T snap vm-vhd take S1
-        grep -q 'is a VHD or VHDX image' log && [ ! -f vm-vhd/snapshots.cfg ] || fail "$x: snapshot not refused, or snapshots.cfg written"
         : >log; qn $T resize vm-vhd/disk.$x 16M
         grep -q 'is a VHD or VHDX image' log && cmp -s vm-vhd/disk.$x vm-vhd/before || fail "$x: -resize not refused, or the image changed"
     done
 fi
 
 # ---------------------------------------------------------------- 1, 2
-for kind in raw vdi created; do
-    [ $kind != raw ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, VDI base skipped"; continue; }
+for kind in raw vdi created vhd vhdx; do
+    [ $kind != raw ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, $kind base skipped"; continue; }
     V=vm-$kind
     mkvm $V $kind
     q $T snap $V take S1 -note 'first\nsecond line'
+    case $kind in vhd|vhdx)   # its snapshot images are of its format, and nothing else
+        [ "$(ls $V/Snapshots | sed 's/.*\.//' | sort -u)" = $kind ] || fail "$kind: snapshot images $(ls $V/Snapshots)";;
+    esac
     # the format written: 2 only when a raw base carries a content hash;
     # a VDI-only tree stays format 1, so a 0.4 vslop reads it unchanged
     if [ $kind = raw ]; then
@@ -134,6 +138,9 @@ for kind in raw vdi created; do
     q $T snap $V delete S1; q $T read $V $V/m3    # the first: merged into the base
     [ ! -f $V/snapshots.cfg ] || fail "$kind: snapshots.cfg left"
     if [ $kind = raw ]; then cmp $V/disk.img $V/m3 || fail "raw base differs from the last state"
+    elif [ $kind = vhd ] || [ $kind = vhdx ]; then
+        F=vpc; [ $kind = vhdx ] && { F=vhdx; qemu-img check -q -f vhdx $V/disk.vhdx || fail "qemu-img check of the merged VHDX"; }
+        qemu-img compare -q -f $F -F raw $V/disk.$kind $V/m3 || fail "qemu-img compare of the merged $kind"
     else
         qemu-img check -q -f vdi $V/disk.vdi || fail "qemu-img check of the merged VDI"
         qemu-img compare -q -f vdi -F raw $V/disk.vdi $V/m3 || fail "qemu-img compare of the merged VDI"
@@ -156,11 +163,8 @@ qn $T create cr/huge.vdi 99999999
 rm -rf cr
 
 # ---------------------------------------------------------------- 3
-mkvm tpl raw
-q $T snap tpl take S1
-cp tpl/m0 tpl/m1; q $T write tpl tpl/m1 11
-q $T snap tpl take S2
-cp tpl/m1 tpl/m2; q $T write tpl tpl/m2 12
+# every file change of take, restore and delete crashed, on a raw base and
+# (0.7.0) on VHD and VHDX bases, whose snapshot images are of their format
 crashes=0
 crash_case() {   # crash_case "OP ARGS" ACCEPT_MODELS...
     op=$1; shift
@@ -171,25 +175,38 @@ crash_case() {   # crash_case "OP ARGS" ACCEPT_MODELS...
     while [ $k -le $n ]; do
         rm -rf c; cp -a tpl c
         set +e; $T -crash $k snap c $op >>log 2>&1; rc=$?; set -e
-        [ $rc = 99 ] || fail "$op: crash $k: exit $rc"
+        [ $rc = 99 ] || fail "$ck $op: crash $k: exit $rc"
         ok=0; for m in "$@"; do $T read c tpl/$m >>log 2>&1 && ok=1; done
-        [ $ok = 1 ] || fail "$op: after a crash before change $k of $n the current state reads wrong"
+        [ $ok = 1 ] || fail "$ck $op: after a crash before change $k of $n the current state reads wrong"
         q $T snap c repair
-        grep -q '^pending' c/snapshots.cfg 2>/dev/null && fail "$op: crash $k: still pending after repair"
+        grep -q '^pending' c/snapshots.cfg 2>/dev/null && fail "$ck $op: crash $k: still pending after repair"
         ok=0; for m in "$@"; do $T read c tpl/$m >>log 2>&1 && ok=1 && cur=$m; done
-        [ $ok = 1 ] || fail "$op: crash $k: wrong after repair"
-        for f in $(ls c/Snapshots); do grep -qF "Snapshots/$f" c/snapshots.cfg || fail "$op: crash $k: stray file $f"; done
+        [ $ok = 1 ] || fail "$ck $op: crash $k: wrong after repair"
+        for f in $(ls c/Snapshots); do grep -qF "Snapshots/$f" c/snapshots.cfg || fail "$ck $op: crash $k: stray file $f"; done
         delete_all c
-        cmp c/disk.img tpl/$cur || fail "$op: crash $k: the base after deleting every snapshot"
+        case $ck in
+        raw) cmp c/disk.img tpl/$cur || fail "$op: crash $k: the base after deleting every snapshot" ;;
+        *) $T read c tpl/$cur >>log 2>&1 || fail "$ck $op: crash $k: the base after deleting every snapshot"
+           F=vpc; [ $ck = vhdx ] && F=vhdx
+           qemu-img compare -q -f $F -F raw c/$D tpl/$cur || fail "$ck $op: crash $k: qemu-img compare of the base" ;;
+        esac
         crashes=$((crashes + 1)); k=$((k + 1))
     done
 }
-crash_case "take S3" m2
-crash_case "restore S1" m2 m0
-crash_case "restore S1 -keep K" m2 m0
-crash_case "delete S2" m2
-q $T snap tpl restore S1; q $T snap tpl delete S2
-crash_case "delete S1" m0
+for ck in raw vhd vhdx; do
+    [ $ck != raw ] && ! command -v qemu-img >/dev/null && continue
+    mkvm tpl $ck
+    q $T snap tpl take S1
+    cp tpl/m0 tpl/m1; q $T write tpl tpl/m1 11
+    q $T snap tpl take S2
+    cp tpl/m1 tpl/m2; q $T write tpl tpl/m2 12
+    crash_case "take S3" m2
+    crash_case "restore S1" m2 m0
+    crash_case "restore S1 -keep K" m2 m0
+    crash_case "delete S2" m2
+    q $T snap tpl restore S1; q $T snap tpl delete S2
+    crash_case "delete S1" m0
+done
 
 # ---------------------------------------------------------------- 4
 mkvm s raw
@@ -415,8 +432,8 @@ strays() {   # every file in Snapshots/ is named in snapshots.cfg, every state= 
     for s in $(sed -n 's/^state = //p' $1/snapshots.cfg 2>/dev/null); do [ -f "$1/$s" ] || fail "$1: missing $s"; done
 }
 lcrash=0
-for kind in raw vdi; do
-    [ $kind = vdi ] && ! command -v qemu-img >/dev/null && continue
+for kind in raw vdi vhd vhdx; do
+    [ $kind != raw ] && ! command -v qemu-img >/dev/null && continue
     L=ls-$kind
     mkvm $L $kind
     q $T livesnap $L $L/m0 take A 1
@@ -605,6 +622,33 @@ sed 's/^linked = 1/linked = 2/' $L/c/snapshots.cfg >$L/bad.cfg
 : >log; qn $T tree $L/bad.cfg; grep -q "linked: 1, once" log || fail "linked: a bad linked value"
 rm -rf $L
 lnk="linked clones (records keep the snapshot and its ancestors from delete and restore, stale ones ignored, 12 bad files refused, the clone's base kept)"
+# a VHD's and a VHDX's linked clone (0.7.0, vslop clone --linked): its own
+# image of the source's format, on the source's snapshot image (outside
+# its folder: found as vm.cfg names it), written without changing the
+# source's files; its snapshots taken and deleted on its own image
+if command -v qemu-img >/dev/null && [ -x ../vslop ]; then
+    for x in vhd vhdx; do
+        L=lib-$x; rm -rf $L; mkdir -p $L
+        mkvm $L/vm $x
+        q $T snap $L/vm take one
+        cp $L/vm/m0 $L/vm/m1; q $T write $L/vm $L/vm/m1 31
+        q $T snap $L/vm take two
+        cp $L/vm/m1 $L/vm/m2; q $T write $L/vm $L/vm/m2 32
+        before=$(cat $L/vm/$D $L/vm/Snapshots/* | sha256sum)
+        q ../vslop clone $L/vm link --linked two --library $L
+        [ "$(ls $L/link/Snapshots | sed 's/.*\.//')" = $x ] || fail "linked $x: the clone's image $(ls $L/link/Snapshots)"
+        q $T read $L/link $L/vm/m1                      # snapshot two's disk, through the source's images
+        cp $L/vm/m1 $L/c1; q $T write $L/link $L/c1 33
+        q $T snap $L/link take mine; cp $L/c1 $L/c2; q $T write $L/link $L/c2 34
+        q $T snap $L/link restore mine; q $T read $L/link $L/c1
+        q $T snap $L/link delete mine; q $T read $L/link $L/c1
+        [ "$(cat $L/vm/$D $L/vm/Snapshots/* | sha256sum)" = "$before" ] || fail "linked $x: the source's images changed"
+        q $T read $L/vm $L/vm/m2                        # the source as it was
+        : >log; qn $T snap $L/vm delete two              # the clone builds on it
+        rm -rf $L
+    done
+    lnk="$lnk; VHD and VHDX linked clones (their own format, the source's images unchanged)"
+fi
 
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw, VDI and vslop -create VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI; the created one resized, size limits refused), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"
+echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (raw, VDI, VHD, VHDX: take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw, VDI, vslop -create VDI, VHD and VHDX bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI and compares the merged VHD and VHDX; the created one resized, size limits refused), $crashes crash points each repaired (raw, VHD and VHDX bases), frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"

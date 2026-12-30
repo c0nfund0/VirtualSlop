@@ -39,11 +39,18 @@
  *
  * Only files in the VM's Snapshots folder named {UUID}.vdi whose header
  * has that UUID are ever deleted, whatever snapshots.cfg lists.
+ *
+ * A VHD or VHDX disk (0.7.0) gets snapshot images of its own format,
+ * Snapshots/{UUID}.vhd or .vhdx (disk_chain.h): the same steps, with
+ * vxc_create_diff(), vxc_merge() and vxc_relink() in place of the VDI
+ * ones, and the same deletion rule (the name, and a differencing image of
+ * that identity). A raw disk's snapshot images stay VDIs.
  */
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_vhd.h"
+#include "disk/disk_chain.h"
 #include "disk/disk_guard.h"
 #include "core/vslop_config.h"
 #include "core/term_filter.h"
@@ -247,7 +254,12 @@ static int ds_lock(DsVm *vm)
                 ok = ds_fail("snapshot: the VM's writes to %s do not go to the file; a snapshot would not hold them", p);
             else if (vm->have && r->vdi && memcmp(r->vdi->uuid, dsnap_image(&vm->t, vm->t.top[d])->uuid, 16))
                 ok = ds_fail("snapshot: %s is not the image %s lists", p, DSNAP_FILE);
-            else { vm->run[d] = r; vm->lock[d] = r->h; vm->nlock = d + 1; }
+            else if (vm->have && (r->vhd || r->vhdx)) {
+                uint8_t u[16];
+                if (!vxc_disk_uuid(r, u) || memcmp(u, dsnap_image(&vm->t, vm->t.top[d])->uuid, 16))
+                    ok = ds_fail("snapshot: %s is not the image %s lists", p, DSNAP_FILE);
+            }
+            if (ok) { vm->run[d] = r; vm->lock[d] = r->h; vm->nlock = d + 1; }
             free(p);
             if (!ok) return 0;
             continue;
@@ -273,8 +285,11 @@ static int ds_locked(const DsVm *vm, int id, HostFile *h)
      * through its handle (a second open could be refused: Windows, flock) */
     const DsImage *im = vm->live ? dsnap_image(&vm->t, id) : NULL;
     for (int d = 0; im && d < DSNAP_MAX_DISKS; d++)
+    {
         for (const Vdi *v = vm->run[d] ? vm->run[d]->vdi : NULL; v; v = v->parent)
             if (v->has_h && !v->mem && !v->raw == !im->raw && !memcmp(v->uuid, im->uuid, 16)) { *h = v->h; return 1; }
+        if (vm->run[d] && !im->raw && vxc_disk_handle(vm->run[d], im->uuid, h)) return 1;
+    }
     return 0;
 }
 
@@ -331,24 +346,43 @@ static int ds_ids_of(const DsVm *vm, const DsImage *im, uint8_t uuid[16], uint8_
     if (im->raw) { memcpy(uuid, im->uuid, 16); memcpy(modify, im->uuid, 16); return 1; }
     HostFile h;
     int own = ds_locked(vm, im->id, &h), ro = 0, ok = 1;
-    char *p = ds_path(vm, im->path), err[300];
+    char *p = ds_path(vm, im->path), err[600];
     if (!p) return 0;
     if (!own && !host_open(&h, p, 0, &ro)) { ok = ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro)); own = 1; }
-    else if (!vdi_ids(h, uuid, modify, NULL, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", p, err);
+    else if (vxc_kind_file(h) ? !vxc_ids(h, uuid, modify, NULL, err, sizeof err) : !vdi_ids(h, uuid, modify, NULL, err, sizeof err))
+        ok = ds_fail("snapshot: %s: %s", p, err);
     else if (memcmp(uuid, im->uuid, 16)) ok = ds_fail("snapshot: %s is not the image %s lists (its UUID differs)", p, DSNAP_FILE);
     if (!own) host_close(h);
     free(p);
     return ok;
 }
 
-/* "Snapshots/{UUID}.vdi" for uuid */
-static char *ds_new_name(const uint8_t uuid[16])
+/* "Snapshots/{UUID}.vdi" (.vhd, .vhdx: kind DSNAP_KIND_*) for uuid */
+static char *ds_new_name(const uint8_t uuid[16], int kind)
 {
     char u[40], *p = (char *)malloc(64);
     if (!p) { ds_fail("out of memory"); return NULL; }
     dsnap_uuid_text(uuid, u);
-    snprintf(p, 64, "%s/%s.vdi", DSNAP_DIR, u);
+    snprintf(p, 64, "%s/%s.%s", DSNAP_DIR, u, kind == DSNAP_KIND_VHD ? "vhd" : kind == DSNAP_KIND_VHDX ? "vhdx" : "vdi");
     return p;
+}
+/* The format of a new image on image par: a raw disk's are VDIs, a
+ * snapshot image's children its own format, a base's by its bytes. 0 =
+ * refused (ds_err). */
+static int ds_kind_on(const DsVm *vm, const DsImage *par)
+{
+    if (par->raw) return DSNAP_KIND_VDI;
+    int k = dsnap_own_kind(par);
+    if (k) return k;
+    HostFile h;
+    int own = ds_locked(vm, par->id, &h), ro = 0;
+    char *p = ds_path(vm, par->path);
+    if (!p) return 0;
+    if (!own && !host_open(&h, p, 0, &ro)) { ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro)); free(p); return 0; }
+    int x = vxc_kind_file(h);
+    if (!own) host_close(h);
+    free(p);
+    return x == VXC_VHD ? DSNAP_KIND_VHD : x == VXC_VHDX ? DSNAP_KIND_VHDX : DSNAP_KIND_VDI;
 }
 /* Delete an image's file: only one of vslop's own (ds_new_name()'s name,
  * a differencing VDI with that UUID). 1 = gone (or was not there). */
@@ -363,7 +397,8 @@ static int ds_delete_file(const DsVm *vm, const DsImage *im)
     if (host_open(&h, p, 0, &ro)) {
         VdiHdr hd;
         const char *why;
-        ours = vdi_header(h, &hd, &why) && !why && hd.type == 4 && !memcmp(hd.uuid, im->uuid, 16);
+        if (dsnap_own_kind(im) == DSNAP_KIND_VDI) ours = vdi_header(h, &hd, &why) && !why && hd.type == 4 && !memcmp(hd.uuid, im->uuid, 16);
+        else ours = vxc_is_diff(h, im->uuid);   /* .vhd, .vhdx: a differencing image of that identity */
         host_close(h);
         if (ours) ok = dsnap_host->remove(p);
         else SAY("note: %s does not hold the image %s lists; left in place\n", p, DSNAP_FILE);
@@ -410,8 +445,10 @@ static int ds_add_overlay(DsVm *vm, int parent)
     im->id = ds_next_img(t);
     im->parent = parent;
     im->drop = 1;
+    int kind = ds_kind_on(vm, dsnap_image(t, parent));
+    if (!kind) return 0;
     if (!vdi_uuid_new(im->uuid)) return ds_fail("snapshot: no random numbers from the host");
-    if (!(im->path = ds_new_name(im->uuid))) return 0;
+    if (!(im->path = ds_new_name(im->uuid, kind))) return 0;
     t->nimg++;
     return im->id;
 }
@@ -421,6 +458,18 @@ static int ds_write_overlay(DsVm *vm, int id)
     DsImage *im = dsnap_image(&vm->t, id), *par = dsnap_image(&vm->t, im->parent);
     uint8_t pu[16], pm[16];
     if (!ds_ids_of(vm, par, pu, pm)) return 0;
+    if (dsnap_own_kind(im) != DSNAP_KIND_VDI) {   /* a VHD or VHDX on its parent of that format */
+        HostFile h;
+        int own = ds_locked(vm, par->id, &h), ro = 0, ok = 1;
+        char *pp = ds_path(vm, par->path), *dir = pp ? ds_path(vm, DSNAP_DIR) : NULL, *p = dir ? ds_path(vm, im->path) : NULL, err[600];
+        if (!p) ok = 0, own = 1;
+        else if (!own && !host_open(&h, pp, 0, &ro)) ok = ds_fail("snapshot: cannot open %s%s", pp, host_open_why(ro)), own = 1;
+        else if (!dsnap_host->mkdir(dir)) ok = ds_fail("snapshot: cannot create the folder %s", dir);
+        else if (!vxc_create_diff(p, h, pp, im->uuid, err, sizeof err)) ok = ds_fail("snapshot: %s", err);
+        if (!own) host_close(h);
+        free(pp); free(dir); free(p);
+        return ok;
+    }
     uint64_t size = par->size;
     if (!par->raw) {
         HostFile h;
@@ -459,12 +508,22 @@ static int ds_relink_all(DsVm *vm)
         HostFile h;
         int own = ds_locked(vm, im->id, &h), ro = 0, top = 0, ok = 1, fix = 0;
         for (int d = 0; d < t->ndisk; d++) top |= t->top[d] == im->id;
-        char *p = ds_path(vm, im->path), err[300];
+        char *p = ds_path(vm, im->path), err[600];
         VdiHdr hd;
         const char *why = NULL;
         if (!p) return 0;
+        int vx = dsnap_own_kind(im) != DSNAP_KIND_VDI;   /* .vhd, .vhdx: disk_chain.h */
+        HostFile hp;
+        char *pp = vx ? ds_path(vm, par->path) : NULL;
+        int ownp = vx && ds_locked(vm, par->id, &hp), openp = 0;
+        if (vx && (!pp || (!ownp && !(openp = host_open(&hp, pp, 0, &ro))))) {
+            if (pp) ds_fail("snapshot: cannot open %s%s", pp, host_open_why(ro));
+            free(pp); free(p);
+            return 0;
+        }
         int opened = !own && host_open(&h, p, 0, &ro);   /* h is ours to close */
         if (!own && !opened) ok = ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro));
+        else if (vx) { if (!vxc_relink(h, p, hp, pp, 1, &fix, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", p, err); }
         else if (!vdi_header(h, &hd, &why) || why) ok = ds_fail("snapshot: %s: %s", p, why ? why : "not a VDI image");
         else fix = memcmp(hd.link, pu, 16) || memcmp(hd.pmodify, pm, 16);
         if (ok && fix && !own) {
@@ -473,9 +532,13 @@ static int ds_relink_all(DsVm *vm)
             opened = host_open(&h, p, 1, &ro);
             if (!opened || ro) ok = ds_fail("snapshot: cannot open %s for writing%s", p, host_open_why(ro));
         }
-        if (ok && fix && !vdi_relink(h, pu, pm, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", p, err);
+        int ch = 0;
+        if (ok && fix && (vx ? !vxc_relink(h, p, hp, pp, 0, &ch, err, sizeof err) : !vdi_relink(h, pu, pm, err, sizeof err)))
+            ok = ds_fail("snapshot: %s: %s", p, err);
         if (ok && fix) SAY("%s now builds on %s\n", im->path, par->path);
         if (opened) host_close(h);
+        if (openp) host_close(hp);
+        free(pp);
         if (ok && fix && !own && !top) dsnap_host->set_readonly(p, 1);
         free(p);
         if (!ok) return 0;
@@ -645,10 +708,6 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
         if (!ok) return 0;
     }
     if (!ds_lock(vm)) return 0;
-    for (int d = 0; d < vm->nlock; d++)   /* (linked clones build on a snapshot: refused with it) */
-        if (vhd_file_is(vm->lock[d]))
-            return ds_fail("snapshot: %s is a VHD or VHDX image: vslop's snapshots take VDI and raw disks, not VHD or VHDX yet "
-                           "(the HCS engine shares the image as it is)", vm->have ? dsnap_image(&vm->t, vm->t.top[d])->path : vm->disk[d]);
     DsTree *t = &vm->t;
     if (!vm->have) {   /* the first snapshot: the list starts with vm.cfg's disks as they are */
         memset(t, 0, sizeof *t);
@@ -663,7 +722,14 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
             if (!(t->disk[d] = ds_dup(vm->disk[d])) || !(im->path = ds_dup(vm->disk[d]))) return 0;
             VdiHdr hd;
             const char *why;
-            if (vdi_header(vm->lock[d], &hd, &why)) {
+            if (vxc_kind_file(vm->lock[d])) {   /* a VHD or VHDX: its snapshot images are of its format */
+                uint8_t link[16];
+                char e[400];
+                if (!vxc_ids(vm->lock[d], im->uuid, link, NULL, e, sizeof e)) return ds_fail("snapshot: %s: %s", im->path, e);
+                int z = 1;
+                for (int k = 0; k < 16; k++) z &= !im->uuid[k] && !link[k];
+                if (z) return ds_fail("snapshot: %s has no unique id; vslop cannot tell it from another image", im->path);
+            } else if (vdi_header(vm->lock[d], &hd, &why)) {
                 if (why) return ds_fail("snapshot: %s: %s", im->path, why);
                 memcpy(im->uuid, hd.uuid, 16);
                 int z = 1;
@@ -735,7 +801,8 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
     for (int d = 0; lv && d < t->ndisk; d++) {
         DsImage *fr = dsnap_image(t, frozen[d]);
         char *p = ds_path(vm, dsnap_image(t, newid[d])->path);
-        int ok = p && vdi_push(vm->run[d], p, fr->raw ? fr->uuid : NULL, err, sizeof err);
+        int ok = p && (vm->run[d]->vhd || vm->run[d]->vhdx ? vxc_push(vm->run[d], p, err, sizeof err)
+                                                            : vdi_push(vm->run[d], p, fr->raw ? fr->uuid : NULL, err, sizeof err));
         free(p);
         if (!ok) return ds_fail("snapshot: the snapshot is taken, but the VM's disk %s could not switch to its new image: %s", t->disk[d], err), -1;
     }
@@ -803,7 +870,8 @@ static int ds_restore(DsVm *vm, const char *name)
                 ims[n] = im;
                 ok = (paths[n++] = ds_path(vm, im->path)) != NULL;
             }
-            ok = ok && vdi_switch(vm->run[d], (const char *const *)paths, ims, n, err, sizeof err);
+            if (vm->run[d]->vhd || vm->run[d]->vhdx) ok = ok && vxc_switch(vm->run[d], paths[0], err, sizeof err);   /* its parents from the file */
+            else ok = ok && vdi_switch(vm->run[d], (const char *const *)paths, ims, n, err, sizeof err);
             while (n) free(paths[--n]);
             if (!ok) return ds_fail("snapshot: the VM's disk %s could not switch to the snapshot's images: %s", t->disk[d], err), -1;
             vm->lock[d] = vm->run[d]->h;   /* the old top is closed */
@@ -912,12 +980,14 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
             HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
-            char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
+            char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[600];
             uint64_t need = 0;
             if (!pi) ok = 0, ownc = 1;
             else if (!ownc && !host_open(&hc, pc, 0, &ro)) ok = ds_fail("snapshot: cannot open %s%s", pc, host_open_why(ro)), ownc = 1;
             else if (!(openi = host_open(&hi, pi, 0, &ro))) ok = ds_fail("snapshot: cannot open %s%s", pi, host_open_why(ro));
-            else if (!vdi_merge_need(hc, hi, I->raw, &need, err, sizeof err)) ok = ds_fail("snapshot: %s into %s: %s", pc, pi, err);
+            else if (dsnap_own_kind(C) != DSNAP_KIND_VDI ? !vxc_merge_need(hc, hi, &need, err, sizeof err)
+                                                         : !vdi_merge_need(hc, hi, I->raw, &need, err, sizeof err))
+                ok = ds_fail("snapshot: %s into %s: %s", pc, pi, err);
             if (openi) host_close(hi);
             if (!ownc) host_close(hc);
             if (ok) ok = ds_space(pi, need, "merging the snapshot's changes");
@@ -938,7 +1008,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
             HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
-            char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
+            char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[600];
             if (!pi) ok = 0, ownc = 1;
             else if (!ownc && !host_open(&hc, pc, 0, &ro)) ok = ds_fail("snapshot: cannot open %s%s", pc, host_open_why(ro)), ownc = 1;
             if (ok) {
@@ -946,7 +1016,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
                 openi = host_open(&hi, pi, 1, &ro);
                 if (!openi || ro) ok = ds_fail("snapshot: cannot open %s for writing%s", pi, host_open_why(ro));
             }
-            if (ok && !vdi_merge(hc, hi, I->raw, err, sizeof err))
+            if (ok && (dsnap_own_kind(C) != DSNAP_KIND_VDI ? !vxc_merge(hc, hi, pi, err, sizeof err) : !vdi_merge(hc, hi, I->raw, err, sizeof err)))
                 ok = ds_fail("snapshot: merging %s into %s: %s\n  Nothing is lost: the VM still starts as before; repair tries again", pc, pi, err);
             if (ok && I->raw) {   /* the merge changed it: refresh its identity (format 2) before the commit */
                 I->size = host_size(hi);
@@ -1142,7 +1212,12 @@ static int ds_resumable(DsVm *vm, const DsSnap *s, const char **why)
         VdiHdr hd;
         const char *bad = NULL;
         if (!p || !host_open(&h, p, 0, &ro)) *why = "a disk image cannot be read";
-        else {
+        else if (dsnap_own_kind(top) != DSNAP_KIND_VDI) {   /* .vhd, .vhdx */
+            int w = vxc_is_diff(h, top->uuid) ? vxc_written(h) : -1;
+            if (w < 0) *why = "a disk image is damaged";
+            else if (w) *why = "its disks were written since";
+            host_close(h);
+        } else {
             if (!vdi_header(h, &hd, &bad) || bad || hd.type != 4) *why = "a disk image is damaged";
             else if (hd.nalloc) *why = "its disks were written since";
             host_close(h);
