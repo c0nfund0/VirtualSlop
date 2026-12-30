@@ -239,6 +239,16 @@ void dsnap_trust_disk(const char *path)
     for (int i = 0; i < ds_ntrusted; i++) if (dsnap_same_path(ds_trusted[i], path)) return;
     if (ds_ntrusted < (int)(sizeof ds_trusted / sizeof ds_trusted[0]) && (ds_trusted[ds_ntrusted] = ds_strdup(path))) ds_ntrusted++;
 }
+int dsnap_trusted(const char *path)
+{
+    for (int i = 0; i < ds_ntrusted; i++) if (dsnap_same_path(ds_trusted[i], path)) return 1;
+    /* the same file named another way (relative, absolute): the real paths */
+    static char a[4096], b[4096];
+    if (!dsnap_host || !dsnap_host->canon || !dsnap_host->canon(path, a, sizeof a)) return 0;
+    for (int i = 0; i < ds_ntrusted; i++)
+        if (dsnap_host->canon(ds_trusted[i], b, sizeof b) && dsnap_same_path(a, b)) return 1;
+    return 0;
+}
 int dsnap_image_allowed(const char *folder, const DsImage *im)
 {
     if (dsnap_path_inside(folder, im->path)) return 1;
@@ -249,13 +259,18 @@ int dsnap_image_allowed(const char *folder, const DsImage *im)
     free(p);
     return ok;
 }
-int dsnap_own_name(const DsImage *im)
+int dsnap_own_kind(const DsImage *im)
 {
+    static const char *const ext[3] = { "vdi", "vhd", "vhdx" };
     char u[40], own[64];
     dsnap_uuid_text(im->uuid, u);
-    snprintf(own, sizeof own, "%s/%s.vdi", DSNAP_DIR, u);
-    return !im->raw && dsnap_same_path(own, im->path);
+    for (int k = 0; k < 3 && !im->raw; k++) {
+        snprintf(own, sizeof own, "%s/%s.%s", DSNAP_DIR, u, ext[k]);
+        if (dsnap_same_path(own, im->path)) return k + 1;
+    }
+    return 0;
 }
+int dsnap_own_name(const DsImage *im) { return dsnap_own_kind(im) == DSNAP_KIND_VDI; }   /* VHD and VHDX: once ds_* make them */
 
 int dsnap_state_ok(const char *folder, const char *rel)
 {

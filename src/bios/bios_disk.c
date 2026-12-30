@@ -72,8 +72,8 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
             return 0;
         }
         char why[300];
-        int k = vhdx_attach(d, why, sizeof why);
-        if (!k) k = vhd_attach(d, why, sizeof why);
+        int k = vhdx_attach(d, path, why, sizeof why);
+        if (!k) k = vhd_attach(d, path, why, sizeof why);
         if (k < 0) die("%s: %s", path, why);
         if (!k) d->nsec = host_size(d->h) / ssz;
     }

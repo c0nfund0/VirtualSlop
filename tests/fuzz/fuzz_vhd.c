@@ -8,8 +8,12 @@
  * Besides ASan/UBSan: no read may reach past the file (every offset is
  * checked before it is read), a write must read back, and an image that
  * opened must open again after the writes (they keep it a valid VHD).
+ * Differencing VHDs are opened too (VHD_ALLOW_PARENT: the parent locators
+ * and the parent name parsed), their parent a pattern; every locator path
+ * that comes out must be free of control characters.
  * Seeds: tests/fuzz/corpus/vhd/ (the VHDs of tests/fuzz/corpus/img/ without
- * their leading configuration byte).
+ * their leading configuration byte; vhd-diff: vhd_build_diff()'s, made by
+ * test_disk_snap vxdiff on a 4 MB dynamic VHD from qemu-img).
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -52,6 +56,27 @@ static int fz_trunc(void *c, uint64_t size)
     return 1;
 }
 
+static int fz_parent(void *c, uint64_t off, void *b, uint32_t n)
+{
+    (void)c;
+    for (uint32_t i = 0; i < n; i++) ((uint8_t *)b)[i] = (uint8_t)((off + i) * 7 >> 9);
+    return 1;
+}
+static void fz_clean(const char *s)
+{
+    for (; *s; s++) if ((uint8_t)*s < 0x20 || *s == 0x7f) abort();
+}
+static Vhd *fz_open(const VhdIo *io, int ro, char *err, size_t errn)
+{
+    Vhd *v = vhd_open_io2(io, ro, VHD_ALLOW_PARENT, err, errn);
+    if (v && v->diff) {
+        fz_clean(v->prel);
+        fz_clean(v->pabs);
+        vhd_set_parent(v, fz_parent, NULL);
+    }
+    return v;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
 {
     if (n > (1u << 20)) return 0;
@@ -59,8 +84,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     if (!f.p) return 0;
     memcpy(f.p, d, n);
     char err[300];
-    VhdIo io = { &f, fz_rd, fz_wr, fz_trunc, f.n };
-    Vhd *v = vhd_open_io(&io, 0, err, sizeof err);
+    VhdIo io = { &f, fz_rd, fz_wr, fz_trunc, f.n, NULL };
+    Vhd *v = fz_open(&io, 0, err, sizeof err);
     if (v) {
         uint8_t b[4096], w[4096];
         uint64_t secs = v->size / 512;
@@ -74,8 +99,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
             if (vhd_write(v, s * 512, w, k * 512) && (!vhd_read(v, s * 512, b, k * 512) || memcmp(b, w, k * 512))) abort();
         }
         vhd_free(v);
-        VhdIo again = { &f, fz_rd, fz_wr, fz_trunc, f.n };
-        v = vhd_open_io(&again, 1, err, sizeof err);
+        VhdIo again = { &f, fz_rd, fz_wr, fz_trunc, f.n, NULL };
+        v = fz_open(&again, 1, err, sizeof err);
         if (!v) abort();   /* the writes left a VHD vslop no longer opens */
         vhd_free(v);
     } else if (!err[0] && vhd_kind(&io)) {

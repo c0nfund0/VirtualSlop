@@ -393,7 +393,14 @@ static void t_log(void)
         MemF ro;
         mf_copy(&ro, &f);
         Vhdx *r = mf_open(&ro, 0, err, sizeof err);
-        if (want_data && want_open) CHECK(!r && strstr(err, "not closed cleanly"), "log %d: a log to replay is refused read-only (%s)", variant, r ? "opened" : err);
+        CHECK(!r == !want_open, "log %d: read-only open %s (%s)", variant, r ? "worked" : "refused", err);
+        if (r && want_open) {   /* read-only: the replay held in memory, the file unchanged */
+            uint8_t w[4096];
+            fill(w, 4096, 99);
+            if (!want_data) memset(w, 0, 4096);
+            CHECK(vhdx_read(r, 0, buf, 4096) && !memcmp(buf, w, 4096), "log %d: read-only, block 0 as after the replay", variant);
+            CHECK(ro.size == f.size && !memcmp(ro.b, f.b, (size_t)f.size), "log %d: a read-only open changed the file", variant);
+        }
         vhdx_close(r);
         mf_free(&ro);
         Vhdx *v = mf_open(&f, 1, err, sizeof err);

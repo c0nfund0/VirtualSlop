@@ -268,8 +268,8 @@ int drive_hot_open(Disk *nd, const char *path, char *why, size_t n)
     char vwhy[300];
     if (!bad) {   /* a VHD's or VHDX's disk is its contents (disk_vhd.h, disk_vhdx_host.h), as at a start */
         nd->ssz = 512;
-        int k = vhdx_attach(nd, vwhy, sizeof vwhy);
-        if (!k) k = vhd_attach(nd, vwhy, sizeof vwhy);
+        int k = vhdx_attach(nd, path, vwhy, sizeof vwhy);
+        if (!k) k = vhd_attach(nd, path, vwhy, sizeof vwhy);
         if (k < 0) bad = vwhy;
     }
     if (!bad && !(nd->fid_ok = host_file_id(nd->h, nd->fid))) bad = "its file id cannot be read";

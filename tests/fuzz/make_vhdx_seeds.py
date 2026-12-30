@@ -4,8 +4,9 @@
 patch lists for fuzz_vhdx.c's fresh 16 MB VHDX (its comment has the
 format): opened as it is, read-only and for writing; a log entry to replay
 (the log GUID set in both headers, one entry at the log's start that puts
-block 0 at 5 MB and grows the file to 6 MB); one header damaged. None is a
-known crash.
+block 0 at 5 MB and grows the file to 6 MB); one header damaged; a
+differencing VHDX, read and written, its locator's key count and a key's
+length damaged. None is a known crash.
 
   python3 -I tests/fuzz/make_vhdx_seeds.py
 """
@@ -47,7 +48,13 @@ def main():
         ("write", bytes([8])),
         ("log", log_seed()),
         ("header1-damaged", bytes([8]) + rec((64 << 10) + 300, b"\x55")),
-        ("parent-flag", bytes([2 | 16]) + rec(2 * MB + (64 << 10) + 4, b"\x02")),
+        # a plain VHDX that says it has a parent: refused without VHDX_ALLOW_PARENT
+        ("parent-flag", bytes([2]) + rec(2 * MB + (64 << 10) + 4, b"\x02")),
+        # differencing (flag 16: metadata at 3 MB, the locator 128 KB past it)
+        ("diff", bytes([16])),
+        ("diff-write", bytes([16 | 8])),
+        ("diff-keycount", bytes([16]) + rec(3 * MB + (128 << 10) + 18, b"\xff\x00")),
+        ("diff-keylen", bytes([16 | 8]) + rec(3 * MB + (128 << 10) + 20 + 8, b"\x01\x7f")),
     ]
     for name, data in seeds:
         with open(os.path.join(d, name), "wb") as f:

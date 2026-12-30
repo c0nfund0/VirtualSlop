@@ -6,14 +6,15 @@
  * vhd_attach(), then takes the file as raw; drive_hot_open() the last
  * three. The format is taken from the bytes ("vhdxfile"), never the name.
  *
+ * A differencing VHDX is the top of a chain (disk_chain.h).
  * Refused with a message: a VHDX vslop cannot read (damaged, a newer
- * format), a differencing VHDX (not yet: docs/DISK_FORMATS.md), one with
+ * format), a differencing VHDX whose parent is not found or not allowed, one with
  * 4096-byte logical sectors (vslop's disk controllers - IDE, AHCI,
  * virtio-blk, NVMe - show 512-byte sectors, and the guest's partitions are
  * laid out in 4 KB ones: such a disk runs with the HCS engine), one used as
- * a CD, and a file with a log to replay that can only be read. Snapshots,
- * linked clones and -resize of a VHDX are refused where a VHD's are
- * (vhd_file_is() knows both).
+ * a CD. A file with a log to replay that can only be read is read with
+ * the replay held in memory (disk_vhdx.h). -resize of a VHDX is refused
+ * where a VHD's is (vhd_file_is() knows both).
  *
  * vslop does not close its disks at exit (the process ends): disk_vhdx.c
  * leaves no valid log entry between writes, so that is safe; a hot-plug
@@ -24,9 +25,10 @@
 #include "core/base.h"
 #include "bios/bios_disk.h"
 
-/* d->h open, d->ro and d->ssz set: -1 refused (err), 0 not a VHDX, 1 d is
- * the VHDX (d->vhdx, d->nsec). */
-int vhdx_attach(Disk *d, char *err, size_t errn);
+/* (defined in disk_chain.c) d->h open, d->ro and d->ssz set, path its
+ * name (a differencing VHDX's parents are found from it: disk_chain.h):
+ * -1 refused (err), 0 not a VHDX, 1 d is the VHDX (d->vhdx, d->nsec). */
+int vhdx_attach(Disk *d, const char *path, char *err, size_t errn);
 int vhdx_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr);
 /* d->h was replaced (disk_reopen()) */
 void vhdx_rebind(Disk *d);

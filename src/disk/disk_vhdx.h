@@ -50,10 +50,17 @@
  *
  * Implemented: dynamic and fixed VHDX, 512-byte and 4 KB logical sectors
  * (the caller decides whether its controller can show 4 KB ones), log
- * replay, writes, creating a new dynamic VHDX. Not here: differencing
- * VHDX (a parent locator: refused with a message, see
- * docs/DISK_FORMATS.md), TRIM (a discard is a hint: ignored), resizing,
- * shrinking or compacting the file.
+ * replay, writes, creating a new dynamic VHDX, and (VHDX_ALLOW_PARENT)
+ * differencing VHDX: the parent locator parsed (bounded: VHDX_LOCATOR_MAX
+ * bytes, VHDX_LOCATOR_KEYS pairs, VHDX_PATH_UNITS per path, every key at
+ * most once), reads of what the child does not hold from the parent the
+ * caller opened (disk_chain.h finds, confines and checks it), partly
+ * present blocks through their sector bitmap. A write to a block the
+ * child does not hold whole copies the rest of the block from the parent
+ * first (data flushed before the BAT entry, as above): vslop's writes
+ * leave only fully present blocks. A relink rewrites the locator and the
+ * metadata table's entry for it in one log entry. Not here: TRIM (a
+ * discard is a hint: ignored), resizing, shrinking or compacting the file.
  *
  * Untrusted input (the file is one the user opens; AGENTS.md security
  * rule 1): every field is bounded - the log at most VHDX_LOG_MAX, the BAT
@@ -83,6 +90,16 @@
 #define VHDX_REPLAY_ZERO_MAX (4ull << 30)    /* bytes zero descriptors may write in one replay */
 #define VHDX_BLOCK_DEFAULT   (32u << 20)     /* what Hyper-V gives a dynamic disk */
 #define VHDX_MB              (1u << 20)
+#define VHDX_DIFF_BLOCK      (2u << 20)      /* what Hyper-V gives a differencing disk, and vslop's */
+#define VHDX_LOCATOR_MAX     (64u << 10)     /* a parent locator item's bytes */
+#define VHDX_LOCATOR_KEYS    64              /* its key-value pairs */
+#define VHDX_PATH_UNITS      1024            /* UTF-16 units of a locator path (UTF16_PATH_UNITS) */
+#define VHDX_PATH_MAX        (3 * VHDX_PATH_UNITS + 1)   /* its UTF-8 bytes, with the NUL */
+
+/* vhdx_open()'s flags */
+#define VHDX_ALLOW_PARENT    1   /* a differencing VHDX is opened (reads need vhdx_set_parent()) */
+#define VHDX_KEEP_DATA_GUID  2   /* writes keep the DataWriteGuid: a merge into a parent whose
+                                  * child shadows every block written (its children stay valid) */
 
 /* The file. pwrite, flush and resize may be NULL for a read-only open.
  * resize: the file becomes size bytes, new bytes reading as zeros. */
@@ -102,7 +119,7 @@ typedef struct {
     uint64_t size;          /* the virtual disk, bytes */
     uint32_t block;         /* payload block size, bytes */
     uint32_t lss, pss;      /* logical and physical sector sizes */
-    int has_parent;         /* a differencing VHDX (not opened here, but described) */
+    int has_parent;         /* a differencing VHDX */
     int replayed;           /* the open replayed a log */
     uint8_t page83[16];     /* the disk's SCSI page 83 identifier */
     uint8_t data_guid[16];  /* the header's DataWriteGuid: a child's parent_linkage */
@@ -113,11 +130,37 @@ typedef struct {
 int vhdx_probe(const uint8_t *p, size_t n);
 
 /* Open the file io describes; rw = writes will come (io->pwrite set). A
- * log is replayed (rw) or refused (read-only). A differencing VHDX is
- * refused unless allow_parent (then only vhdx_info() may be used on it).
- * NULL = refused, err says why (no file text in it). */
-Vhdx *vhdx_open(const VhdxIo *io, int rw, int allow_parent, char *err, size_t errn);
+ * log is replayed: into the file (rw), or in memory over the file's bytes
+ * (read-only: the file is not changed; a parent in a chain, a file another
+ * program holds). A differencing VHDX is
+ * refused unless flags has VHDX_ALLOW_PARENT. NULL = refused, err says why
+ * (no file text in it). */
+Vhdx *vhdx_open(const VhdxIo *io, int rw, unsigned flags, char *err, size_t errn);
 void vhdx_info(const Vhdx *v, VhdxInfo *o);
+
+/* A differencing VHDX's parent locator (untrusted text: the caller
+ * confines the paths, disk_chain.h). linkage: the parent's DataWriteGuid
+ * when this child was made (linkage2: a second one Hyper-V may accept).
+ * Paths are UTF-8, NUL-free, without control characters, "" when absent;
+ * as Windows writes them (backslashes). 1 = a differencing disk. */
+typedef struct {
+    uint8_t linkage[16], linkage2[16];
+    int has_linkage2;
+    char rel[VHDX_PATH_MAX], abs[VHDX_PATH_MAX];
+} VhdxParent;
+int vhdx_parent(const Vhdx *v, VhdxParent *p);
+/* Where a differencing VHDX reads what it does not hold: n bytes at off of
+ * the parent's disk (the same size). Until set, such reads fail. */
+typedef int (*VhdxParentRead)(void *ctx, uint64_t off, void *buf, uint32_t n);
+void vhdx_set_parent(Vhdx *v, VhdxParentRead rd, void *ctx);
+/* The block holding off: 1 = this file decides its contents (data, or
+ * zeros it records), 0 = it reads the parent's (or zeros without one).
+ * *len: bytes from off to the block's end, inside the disk. */
+int vhdx_extent(const Vhdx *v, uint64_t off, uint64_t *len);
+/* Point a differencing VHDX at another parent: its locator rewritten
+ * (linkage, rel, abs; "" leaves a path out), through the log in one entry,
+ * in the room the old locator had. Its DataWriteGuid stays. 1 = done. */
+int vhdx_relink(Vhdx *v, const uint8_t linkage[16], const char *rel, const char *abs);
 /* [off, off + n) of the virtual disk; off and n need no alignment but must
  * lie inside the disk. 1 = done; 0 = refused or the file failed
  * (vhdx_error() says why). */
@@ -142,6 +185,16 @@ int vhdx_close(Vhdx *v);
  * write at once: *out (free() it), *n bytes. random gives the GUIDs. */
 int vhdx_build(uint64_t size, uint32_t block, int (*random)(void *p, size_t n), uint8_t **out, size_t *n,
                char *err, size_t errn);
+
+/* The same as a differencing VHDX on a parent whose DataWriteGuid is
+ * linkage, located by rel (relative to this file's folder) and abs (either
+ * may be "", not both; UTF-8 paths of at most VHDX_PATH_UNITS units, as
+ * Windows writes them), with page83 its identity (vslop's snapshot image
+ * UUID). block 0 = VHDX_DIFF_BLOCK. Every block reads the parent's until
+ * written. */
+int vhdx_build_diff(uint64_t size, uint32_t block, const uint8_t linkage[16], const char *rel, const char *abs,
+                    const uint8_t page83[16], int (*random)(void *p, size_t n), uint8_t **out, size_t *n,
+                    char *err, size_t errn);
 
 /* CRC-32C (Castagnoli), as the format uses it (exposed for the tests). */
 uint32_t vhdx_crc32c(uint32_t crc, const void *p, size_t n);
