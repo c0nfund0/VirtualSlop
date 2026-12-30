@@ -176,6 +176,7 @@ static void test_docs(void)
                              "\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\",\"ConnectSecurityDescriptor\":\"D:P(A;;FA;;;SY)(A;;FA;;;BA)\","
                              "\"AllowWildcardBinds\":true},\"0000c3cd-facb-11e6-bd58-64006a7986d3\":{"),
               "the agent (50126) and fast view (50125) ports: %s", t ? t : "");
+        CHECK(t && strstr(t, ",\"0000c3cf-facb-11e6-bd58-64006a7986d3\":{\"BindSecurityDescriptor\":"), "and the signing service's (50127)");
         if (t) save("doc-create-linux.json", t, strlen(t));
         jw_free(&w);
         l.guest_os = GUEST_OS_WINDOWS;

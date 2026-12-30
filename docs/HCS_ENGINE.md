@@ -62,7 +62,8 @@ controller, a 1600x900 synthetic display, keyboard and mouse, UEFI with
 Secure Boot (the guest OS's template) and its variables kept in the guest
 state file `<disk>.vmgs` next to the disk, a vTPM for Windows guests, the
 shutdown and heartbeat integration services, the guest tools' Hyper-V
-socket services (the guest agent on port 50126, below; the fast view on 50125), and
+socket services (the guest agent on port 50126, below; the fast view on 50125;
+the module signing service on 50127), and
 with `-gpu partition` every host GPU (assignment mode "Mirror"). No boot
 entry is fixed: the firmware boots what the guest state file names, else
 the disk's default loader, and the guest may restart.
@@ -356,7 +357,7 @@ levels and more than 8192 items are refused.
 | --- | --- |
 | `wsl/lib/*` | the host's WSL and GPU libraries (`C:\Windows\System32\lxss\lib`, `C:\Program Files\WSL\lib`): `/usr/lib/wsl/lib` replaced as a whole, `/etc/ld.so.conf.d/ld.wsl.conf`, `ldconfig` |
 | `wsl/drivers/<package>/...` | the host's driver store package: `/usr/lib/wsl/drivers/<package>` replaced |
-| `mok/MOK.der`, `mok/MOK.priv` | the module signing key pair also in the VM's MokList: into `/var/lib/shim-signed/mok/` (the key 0600; the old pair kept once as `*.vslop-prev`); dxgkrnl is rebuilt and signed by DKMS when its `sig_key` is neither the certificate's serial nor its key identifier; the delivered `MOK.priv` is shredded |
+| `mok/MOK.der`, `mok/MOK.priv` | (a guest set up by hand; used only when the host's signing service, below, is not there) the module signing key pair also in the VM's MokList: into `/var/lib/shim-signed/mok/` (the key 0600; the old pair kept once as `*.vslop-prev`); dxgkrnl is rebuilt and signed by DKMS when its `sig_key` is neither the certificate's serial nor its key identifier; the delivered `MOK.priv` is shredded |
 
 The folder (made 0700 by the setup) is used only when root owns it,
 neither group nor others may write to it, and it holds nothing but plain
@@ -383,15 +384,43 @@ off:
   written: turn the vTPM off for that VM, or let vslop write MokList
   before its first boot with a vTPM.
 - **The key**: one per VM, made by vslop when the VM first needs signed
-  guest drivers, behind `src/core/sign_key.h`. Today's provider, "file",
-  keeps `vslop-mok.der` (the certificate) and `vslop-mok.key` (the private
-  key, encrypted with DPAPI for your Windows user, readable by you only)
-  in the VM's folder; the certificate is RSA 2048, SHA-256, CN "VirtualSlop
-  MOK *VM name*", code signing plus the kernel's module-signing purpose,
-  10 years. The guest tools receive the key and install it where DKMS signs
-  from (`/var/lib/shim-signed/mok/`). A TPM provider, where the key never
-  leaves the host's TPM and the guest sends module digests to be signed,
-  is being built separately.
+  guest drivers, behind `src/core/sign_key.h`, and never given to the
+  guest. Two providers:
+  - "tpm" (`src/host/sign_key_tpm_win.c`), taken when the host has a TPM
+    and the VM has no "file" key yet: the key is made inside the host's
+    TPM (CNG's Microsoft Platform Crypto Provider, RSA 2048, signing only,
+    not exportable) for your Windows user; the VM's folder holds its name
+    (`vslop-mok-tpm.id`) and its certificate (`vslop-mok-tpm.der`, CN
+    "VirtualSlop TPM MOK *VM name*", signed by the TPM key itself). The
+    certificate is checked against the key at every start. Another
+    Windows user, another PC or a cleared TPM cannot use it: vslop says so
+    and the VM boots without its signing service (delete the two files to
+    make a new key; the guest's modules are then signed again at its next
+    boot).
+  - "file" (`src/host/sign_key_file_win.c`): `vslop-mok.der` (the
+    certificate) and `vslop-mok.key` (the private key, encrypted with
+    DPAPI for your Windows user, readable by you only) in the VM's folder;
+    a VM that has them keeps them; a host without a TPM gets one.
+  Both certificates are RSA 2048, SHA-256, code signing plus the kernel's
+  module-signing purpose, 10 years.
+- **The signing service** (`src/ctl/sign_svc.c`, on Windows
+  `src/host/sign_hvsock_win.c`): while a Linux guest with Secure Boot
+  runs, vslop listens on Hyper-V socket service port 50127
+  (`HCS_PORT_SIGN`), bound to this VM's id. The guest sends a module's
+  SHA-256 digest and gets back the PKCS#7 signature (no signed
+  attributes, `src/core/modsign.c`), or asks for the certificate. Its
+  `vslop-sign-file` (guest tools, `linux/gpup/`) is DKMS's `sign_file`:
+  it appends the signature exactly as the kernel's `scripts/sign-file`
+  does (`tests/test_sign_svc.sh` compares the two). `vslop-gpup.sh boot`
+  fetches the certificate into `/var/lib/vslop/mok/vslop-mok.der`, writes
+  `/etc/dkms/framework.conf.d/vslop.conf` (that certificate, `sign_file`
+  = vslop-sign-file, a placeholder key file), and has DKMS sign dxgkrnl
+  again when another key signed it. A kernel update under vslop's own
+  engine (no service there) leaves the module unsigned until the next
+  boot under this engine. Requests are bounded (64 bytes, 16 per
+  connection, one connection at a time, 10 s receive timeout); any guest
+  process can ask, and only root loads modules (SECURITY.md "The HCS
+  engine").
 - **MokList** (`src/core/uefi_vars.c`, `uefi_mok_add()`): the certificate
   is appended as one X.509 signature list (owner: shim's GUID, as mokutil
   writes it), unless it is there already; a pending MokManager request
@@ -444,11 +473,10 @@ the agent, setting the guest's clock. One connection at a time.
 Where later guest requests plug in: a new request type goes into
 `src/ctl/agent_proto.h` (a capability bit in HELLO, an id-matched answer as
 protocol 2's requests) and its handler into `ag_msg()` in
-`src/ctl/agent.c`, which both transports share. The TPM module-signing
-request (the guest sends a module digest, the host's TPM key signs it:
-`sign_key.h`'s "tpm" provider, research/hcs-tpm "sign") is such a request,
-answered from the host-side provider and bounded by the decoder's
-`AGP_BODY_MAX`. Delivering the staged folder (the host's driver files,
+`src/ctl/agent.c`, which both transports share. Module signing (the guest
+sends a module digest, the host's key signs it) is not one of them: the
+agent runs as the desktop user, and DKMS runs as root without a session,
+so it has its own port (50127, above). Delivering the staged folder (the host's driver files,
 the module signing key pair) is the existing file transfer with a target
 the guest service accepts: the files go over this channel into the
 staged folder's checks (above), not to Downloads; neither is written yet.
@@ -488,6 +516,10 @@ non-administrator.
 | `src/host/uefi_vmgs_file.c` | both builds: MokList into a .vmgs by its path (host_open, the backup) |
 | `src/core/sign_key.c` | portable: the module signing key providers' table |
 | `src/host/sign_key_file_win.c` | Windows: the "file" key provider (CryptoAPI, DPAPI) |
+| `src/host/sign_key_tpm_win.c` | Windows: the "tpm" key provider (NCrypt, the host's TPM) |
+| `src/ctl/sign_svc.c` | portable: the module signing service's requests and answers (port 50127) |
+| `src/core/modsign.c` | portable: a module signature's PKCS#7 from a certificate and an RSA signature |
+| `src/host/sign_hvsock_win.c` | Windows: the module signing service's Hyper-V socket, one connection at a time |
 | `tests/test_vmgs.sh` | synthetic v1/v3 files, hostile files, the research reader as a cross-check, the key provider under Wine checked by OpenSSL; fuzz target `vmgs` |
 | `src/core/fastview_proto.h` | the fast view's stream between the guest's VSlopScreen service and vslop (hvsocket service port 50125) |
 | `tools/guest-agent/win/vslop-screen.c` | the guest's VSlopScreen service: capture (DXGI duplication, GDI fallback), cursor, input replay, the staged folder |

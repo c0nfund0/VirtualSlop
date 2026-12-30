@@ -9,7 +9,7 @@ if exist build\vslop.exe del build\vslop.exe
 if exist build\vslop-manager.exe del build\vslop-manager.exe
 rem Every module of the machine (src\core, bios, dev, net, disk, ctl: one .c
 rem each, docs\CODING.md), the Windows platform layer and its host contract.
-set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\tpm_dpapi_win.c src\host\host_fs_win.c src\host\host_audio.c src\host\host_gpu3d.c src\host\hcs_win.c src\host\hcs_view_win.c src\host\hcs_fast_win.c src\host\hcs_cert_win.c src\host\agent_hvsock_win.c src\host\sign_key_file_win.c src\host\uefi_vmgs_file.c
+set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\tpm_dpapi_win.c src\host\host_fs_win.c src\host\host_audio.c src\host\host_gpu3d.c src\host\hcs_win.c src\host\hcs_view_win.c src\host\hcs_fast_win.c src\host\hcs_cert_win.c src\host\agent_hvsock_win.c src\host\sign_key_file_win.c src\host\sign_key_tpm_win.c src\host\sign_hvsock_win.c src\host\uefi_vmgs_file.c
 rem host_gpu3d.c compiles to the empty backend unless GPU3D_VIRGL is defined with
 rem virglrenderer's include/lib (the MinGW build gets that from the Makefile when
 rem build\third_party\mingw-virgl exists; an MSVC build of virglrenderer can be wired
@@ -72,7 +72,7 @@ if %errorlevel%==0 (
     cl /nologo /O2 /W3 %MSVC_HARDEN% /D_CRT_SECURE_NO_WARNINGS %VERDEF% /Isrc src\manager_win.c src\core\vslop_config.c src\core\engine.c src\core\hcs_doc.c src\core\json_w.c src\disk\img_read.c src\disk\inflate.c src\disk\vhd_write.c build\manager.res /Fe:build\vslop-manager.exe /Fo:build\obj\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS %MSVC_LHARDEN%
 ) else (
     windres -Isrc %VERDEF% src\vslop.rc -O coff -o build\vslop_res.o
-    gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o %GCC_LHARDEN% -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid -loleaut32 -lcrypt32 -ladvapi32 -luuid
+    gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o %GCC_LHARDEN% -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid -loleaut32 -lcrypt32 -lncrypt -ladvapi32 -luuid
     windres -Isrc %VERDEF% src\manager.rc -O coff -o build\manager_res.o
     gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -municode -mwindows -o build\vslop-manager.exe src\manager_win.c src\core\vslop_config.c src\core\engine.c src\core\hcs_doc.c src\core\json_w.c src\disk\img_read.c src\disk\inflate.c src\disk\vhd_write.c build\manager_res.o %GCC_LHARDEN% -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32
     rem run from swap (MSVC: /SWAPRUN); needs Python, else the programs work but die with a pulled drive

@@ -327,7 +327,7 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     jw_key(w, "DefaultBindSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
     jw_key(w, "DefaultConnectSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
     if (d->guest_ports) {   /* the guest tools' services; vslop (an administrator) binds them for this VM */
-        static const unsigned ports[] = { HCS_PORT_AGENT, HCS_PORT_FAST };
+        static const unsigned ports[] = { HCS_PORT_AGENT, HCS_PORT_FAST, HCS_PORT_SIGN };
         jw_key(w, "ServiceTable"); jw_obj(w);
         for (unsigned i = 0; i < sizeof ports / sizeof ports[0]; i++) {
             char id[40];

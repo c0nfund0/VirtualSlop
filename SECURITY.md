@@ -1773,14 +1773,19 @@ signing key").
   SYSTEM, Administrators and the user (`D:P`, no other account, no remote
   clients) and which still needs the VM's control token; the manager never
   holds a handle with more rights than its own token.
-- **The guest is untrusted on both Hyper-V sockets.** Both listeners are
+- **The guest is untrusted on its Hyper-V sockets.** The listeners are
   bound to the VM's own id and take one connection at a time (the agent's
-  also at most four new ones a second). Port 50126, the guest agent: the same bounded parsers and
+  and the signing service's at most four new ones a second). Port 50126, the guest agent: the same bounded parsers and
   limits as the virtio-serial agent (`src/ctl/agent.c`, fuzz target
   `agent`; `AGP_BODY_MAX`, `AGENT_FILE_MAX`, names cleaned, never
   replacing a file). Port 50125, the fast view: every message is checked
   by `src/core/fastview.c` (sizes, rectangles inside the frame, cursor
   shapes bounded) before anything is drawn; fuzz target `fastview`.
+  Port 50127, the module signing service (Linux guests with Secure Boot
+  only): requests of at most 64 bytes, exactly the two forms
+  `src/ctl/sign_svc.c` knows (a SHA-256 digest to sign, the certificate),
+  16 per connection, a 10 s receive timeout; anything else closes the
+  connection (`tests/test_sign_svc.sh` sends hostile ones).
 - **The bundled Virtual Display Driver** (the fast view's virtual monitor,
   in the guest tools) is third-party code under MIT, signed through the
   SignPath Foundation, pinned by SHA-256 in tools/guest-tools.lock with its
@@ -1801,10 +1806,17 @@ signing key").
   the guest's secrets from other users, not from the host's owner. The vTPM
   is on for Windows guests and opt-in for Linux (`-tpm on`); `-tpm none`
   turns it off.
-- **The module signing key.** The "file" provider (above) is the first
-  one; it keeps the private key on disk, DPAPI-encrypted for the user. Root
-  in that guest can obtain signatures for any module, which only that VM's
-  MokList trusts.
+- **The module signing key** (one per VM, its certificate in that VM's
+  MokList only) never goes to the guest. The "tpm" provider makes it in the
+  host's TPM (not exportable, this Windows user's key): its private part
+  cannot be copied off the host, though anything running as the user can
+  use it while the TPM is there. The "file" provider (a VM that already
+  has one, or a host without a TPM) keeps it on disk, DPAPI-encrypted for
+  the user: anything running as the user can copy it. With either, any
+  process in that guest can obtain signatures for any module through port
+  50127; only root there loads modules, and only that VM's MokList trusts
+  the key, so this gives no guest process more than root in that guest
+  already has.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

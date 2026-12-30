@@ -132,7 +132,50 @@ grep -q 'may be written by others' "$B/out" || fail "group/other-writable folder
 rm -rf "$B/root"
 mkdir -p "$R"
 run
-echo "guest gpup: staged apply ok"
+
+# 6. the host's signing service (stand-in vslop-sign-file: --cert writes the
+#    certificate): the certificate fetched, DKMS set to sign through the
+#    host, dxgkrnl signed again; the staged pair not installed (its private
+#    key shredded)
+stage
+SF=$R/usr/local/lib/vslop-gpup/vslop-sign-file
+mkdir -p "${SF%/*}"
+printf '#!/bin/sh
+echo "sign-file $*" >> "%s/calls"
+[ "$1" = --cert ] && cp "%s/MOK.der" "$2"
+' "$B" "$B" > "$SF"
+chmod 755 "$SF"
+echo "AA:BB" > "$B/sigkey"
+run
+V=$R/var/lib/vslop/mok
+cmp -s "$V/vslop-mok.der" "$B/MOK.der" || fail "the host's certificate not fetched"
+[ "$(stat -c %a "$V/vslop-mok.der")" = 644 ] || fail "the certificate's mode"
+C=$R/etc/dkms/framework.conf.d/vslop.conf
+grep -qx 'sign_file="/usr/local/lib/vslop-gpup/vslop-sign-file"' "$C" &&
+    grep -qx 'mok_certificate="/var/lib/vslop/mok/vslop-mok.der"' "$C" &&
+    grep -qx 'mok_signing_key="/var/lib/vslop/mok/key-is-on-the-host"' "$C" || fail "the DKMS signing config"
+[ -s "$V/key-is-on-the-host" ] || fail "the placeholder key file"
+grep -q '^dkms build -m dxgkrnl .* --force$' "$B/calls" || fail "dxgkrnl not signed again through the host"
+[ "$(cat "$M/MOK.priv")" = oldpriv ] || fail "the staged pair installed though the host signs"
+[ ! -e "$S/mok" ] || fail "the staged private key left"
+# again, the same certificate, dxgkrnl signed with it: nothing rebuilt
+echo "$serial" | sed 's/../&:/g; s/:$//' > "$B/sigkey"
+: > "$B/calls"
+run
+grep -q '^dkms' "$B/calls" && fail "dxgkrnl rebuilt though signed with the host's key"
+grep -q 'the host.s module signing certificate ->' "$B/out" && fail "the same certificate written again"
+# 7. no signing service (exit code 2): the staged pair as before, no DKMS config
+stage
+mkdir -p "${SF%/*}"
+printf '#!/bin/sh
+exit 2
+' > "$SF"
+chmod 755 "$SF"
+run
+grep -q 'no module signing service' "$B/out" || fail "no service not said"
+[ ! -e "$R/etc/dkms/framework.conf.d/vslop.conf" ] || fail "DKMS config without a service"
+cmp -s "$M/MOK.priv" "$B/MOK.priv" || fail "the staged pair not installed without a service"
+echo "guest gpup: staged apply and host signing ok"
 
 # ---- the disc's Virtual Display Driver
 python3 -I - "$(pwd)/tools/make_guest_tools.py" "$B" <<'EOF' > "$B/out" 2>&1 || fail "make_guest_tools VDD checks"

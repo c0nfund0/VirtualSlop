@@ -535,39 +535,54 @@ static int hcs_machine(void *ctx, int cmd, char *msg, size_t n)
 static int hcs_paused(void *ctx) { (void)ctx; return hs.paused != 0; }
 
 /* Before the VM starts, a Linux guest with Secure Boot: this VM's module
- * signing key (core/sign_key.h, "file": the VM's folder) into the guest
- * state file's MokList, so shim trusts the dxgkrnl module the guest tools
- * sign with it (docs/HCS_ENGINE.md "Guest state and the module signing
- * key"). Never fatal: the VM boots without it, the module is refused. */
-static void hcs_mok(const HcsRun *r, const char *vmgs, const char *folder)
+ * signing key (core/sign_key.h) into the guest state file's MokList, so
+ * shim trusts the modules signed with it (dxgkrnl for the GPU partition,
+ * built by the guest's DKMS and signed through the host: ctl/sign_svc.h;
+ * docs/HCS_ENGINE.md "Guest state and the module signing key"). The key:
+ * the "file" key the VM already has, else one in the host's TPM, else a
+ * new "file" key. Returns it open for the signing service (NULL: none).
+ * Never fatal: the VM boots without it, the module is refused. */
+static SignKey *hcs_mok(const HcsRun *r, const char *vmgs, const char *folder)
 {
-    char err[600], name[200];
+    char err[600], name[200], path[1100];
     SignKey *k = NULL;
     const uint8_t *der = NULL;
     size_t n = 0;
     snprintf(name, sizeof name, "%s", r->name && *r->name ? r->name : "VM");
+    static int registered;
+    if (!registered++) {
+        sign_key_register(&sign_key_file_provider);
+        sign_key_register(&sign_key_tpm_provider);
+    }
+    const char *prov = "file";
+    snprintf(path, sizeof path, "%s\\vslop-mok.der", folder);
+    if (!host_path_exists(path)) {
+        snprintf(path, sizeof path, "%s\\vslop-mok-tpm.der", folder);
+        if (host_path_exists(path) || sign_key_tpm_available()) prov = "tpm";
+    }
+    if (!sign_key_open(prov, folder, name, 1, &k, err, sizeof err) || !k->ops->cert(k, &der, &n, err, sizeof err)) {
+        vlog(LOG_WARN, "-engine hcs: the module signing key (%s): %s", prov, err);
+        sign_key_close(k);
+        return NULL;
+    }
+    char what[300];
+    k->ops->describe(k, what, sizeof what);
+    log_debug("hcs", "hcs: module signing key: %s", what);
     if (!host_path_exists(vmgs)) {
         vlog(LOG_NOTE, "-engine hcs: a new guest state file: the module signing key goes into it after the first boot");
-        return;
+        return k;
     }
     int enc = uefi_vmgs_file_encrypted(vmgs, err, sizeof err);
     if (enc != 0) {
         if (enc > 0) vlog(LOG_NOTE, "-engine hcs: the guest state file is encrypted (vTPM): MokList is not written");
         else vlog(LOG_WARN, "-engine hcs: the guest state file: %s", err);
-        return;
-    }
-    static int registered;
-    if (!registered++) sign_key_register(&sign_key_file_provider);
-    if (!sign_key_open("file", folder, name, 1, &k, err, sizeof err) || !k->ops->cert(k, &der, &n, err, sizeof err)) {
-        vlog(LOG_WARN, "-engine hcs: the module signing key: %s", err);
-        sign_key_close(k);
-        return;
+        return k;
     }
     int rc = uefi_vmgs_mok_file(vmgs, der, n, err, sizeof err);
-    if (rc == 1) vlog(LOG_NOTE, "-engine hcs: this VM's module signing key is now in the guest's MokList");
+    if (rc == 1) vlog(LOG_NOTE, "-engine hcs: this VM's module signing key (%s) is now in the guest's MokList", prov);
     else if (rc == 0) vlog(LOG_WARN, "-engine hcs: MokList: %s", err);
     else log_debug("hcs", "hcs: the module signing key is in MokList already");
-    sign_key_close(k);
+    return k;
 }
 
 /* After the compute system exists: everything torn down (no die() in
@@ -627,7 +642,7 @@ int hcs_run(const HcsRun *r)
             die("-engine hcs: -guest-state: the path is not usable");
     }
     hcs_folder(vhd_u8, folder, sizeof folder);
-    if (r->guest_os == GUEST_OS_LINUX && r->secure_boot) hcs_mok(r, vmgs, folder);
+    SignKey *mok = r->guest_os == GUEST_OS_LINUX && r->secure_boot ? hcs_mok(r, vmgs, folder) : NULL;
     wchar_t *wvmgs = hcs_wide(vmgs);
     if (!wvmgs) die("-engine hcs: out of memory");
     if (!host_path_exists(vmgs)) {
@@ -753,6 +768,7 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.stat = hcs_stat;
     ctl_engine_cmd = hcs_ctl_command;
     int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */
+    if (mok) sign_hvsock_start(wid, mok);   /* the guest's DKMS signs through the host (ctl/sign_svc.h) */
     ctl_start();   /* -control: listens now (dies on failure: the system ends with this process) */
     HANDLE waiter = CreateThread(NULL, 0, hcs_waiter, NULL, 0, NULL);
     if (!waiter) hcs_fail(sys, wid, vhd, "-engine hcs: cannot start the thread that waits for the VM");
@@ -797,6 +813,8 @@ int hcs_run(const HcsRun *r)
     }
     WaitForSingleObject(hs.ended, INFINITE);
     agent_hvsock_stop();
+    sign_hvsock_stop();
+    if (!sign_hvsock_running()) sign_key_close(mok);
     WaitForSingleObject(waiter, 10000);
     CloseHandle(waiter);
     hcs.Close(sys);

@@ -43,7 +43,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   (`-guest-os linux` or vm.cfg's os): Secure Boot with the UEFI CA keys,
   the guest state file `<disk>.vmgs` (`-guest-state`), and a per-VM
   module signing key written into MokList so the guest's dxgkrnl module
-  loads (guest tools `install.sh --gpup`). Windows guests get a vTPM by
+  loads (guest tools `install.sh --gpup`). The key is made in the host's
+  TPM when there is one and never goes to the guest: DKMS in the guest
+  signs through vslop (`vslop-sign-file`, a Hyper-V socket on port
+  50127), byte for byte what the kernel's sign-file makes. Windows guests get a vTPM by
   default (`-tpm none` turns it off; `-tpm on` gives Linux guests one).
   Only `-gpu partition` needs administrator rights now; otherwise a member
   of Hyper-V Administrators runs it.

@@ -44,10 +44,12 @@ enum { GPU_NONE, GPU_PARTITION };
 #define HCS_OWNER        "VirtualSlop"
 
 /* Hyper-V socket ports (service id <port>-facb-11e6-bd58-64006a7986d3,
- * the Linux AF_VSOCK port number). The guest agent's channel, and the
- * fast view's own picture stream (docs/ENGINES.md: why it is apart). */
+ * the Linux AF_VSOCK port number). The guest agent's channel, the fast
+ * view's own picture stream (docs/ENGINES.md: why it is apart), and the
+ * module signing service (DKMS in a Linux guest with Secure Boot). */
 #define HCS_PORT_AGENT   50126u
 #define HCS_PORT_FAST    50125u         /* core/fastview_proto.h FV_PORT */
+#define HCS_PORT_SIGN    50127u         /* ctl/sign_svc.h SGN_PORT: modules signed for a Linux guest */
 /* Secure Boot templates of Hyper-V's UEFI: Microsoft's Windows keys (a
  * Windows guest), Microsoft's UEFI CA (third-party loaders: Ubuntu's shim) */
 #define HCS_SB_WINDOWS   "1734c6e8-3154-4dda-ba5f-a874cc483422"
@@ -92,8 +94,8 @@ typedef struct {
     int secure_boot;                /* 1: Secure Boot with the guest's template */
     const char *guest_state;        /* the guest state file (<disk>.vmgs: UEFI variables, the vTPM), or
                                      * NULL: fresh variables in memory each run */
-    int guest_ports;                /* 1: the Hyper-V socket service table for HCS_PORT_AGENT and
-                                     * HCS_PORT_FAST (the guest tools' channels) */
+    int guest_ports;                /* 1: the Hyper-V socket service table for HCS_PORT_AGENT,
+                                     * HCS_PORT_FAST and HCS_PORT_SIGN (the guest tools' channels) */
     int tpm;                        /* 1: a virtual TPM (SecuritySettings EnableTpm, isolation
                                      * GuestStateOnly); needs guest_state and runtime_state */
     const char *runtime_state;      /* the runtime state file (<disk>.vmrs), or NULL */

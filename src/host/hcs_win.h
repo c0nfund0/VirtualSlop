@@ -114,4 +114,13 @@ uint32_t *hcs_fast_picture(int *w, int *h);     /* a copy of the guest's screen 
 int agent_hvsock_start(const wchar_t *vm_id);
 void agent_hvsock_stop(void);
 
+/* ---- sign_hvsock_win.c: the module signing service (ctl/sign_svc.h) on
+ * HCS_PORT_SIGN, bound to the VM, signing with key (kept, not closed). 1 =
+ * listening. After stop, key may be closed unless sign_hvsock_running()
+ * still says 1 (a connection did not end: the key stays open). */
+struct SignKey;
+int sign_hvsock_start(const wchar_t *vm_id, struct SignKey *key);
+void sign_hvsock_stop(void);
+int sign_hvsock_running(void);
+
 #endif /* VSLOP_HOST_HCS_WIN_H */

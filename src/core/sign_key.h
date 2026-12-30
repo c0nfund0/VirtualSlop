@@ -14,13 +14,16 @@
  *  - "file" (src/host/sign_key_file_win.c, vslop.exe): the key made with
  *    CryptoAPI, its certificate and the private key in the VM's folder,
  *    the private key encrypted with DPAPI for the Windows user. Its
- *    limitation: today the guest signs with the key itself (DKMS's own
- *    sign-file), so export_private hands the key to the guest tools,
- *    which install it into the guest and wipe the delivered copy;
- *  - "tpm" (another branch, research/hcs-tpm): the key made inside the
- *    host's TPM (NCrypt, Microsoft Platform Crypto Provider), never
- *    exported; the guest sends a module's digest and vslop signs it
- *    (sign_sha256). export_private is NULL there.
+ *    limitation: anything running as that user can decrypt it;
+ *    export_private hands it out as PEM (tests, a guest set up by hand);
+ *  - "tpm" (src/host/sign_key_tpm_win.c): the key made inside the host's
+ *    TPM (NCrypt, Microsoft Platform Crypto Provider), never exported;
+ *    export_private is NULL there.
+ * With either, the guest sends a module's digest and vslop signs it
+ * (sign_sha256; ctl/sign_svc.h, the HCS engine's signing service): the
+ * HCS engine no longer hands the "file" key to the guest. It takes the
+ * "file" key a VM already has, else "tpm" when the host has a TPM, else
+ * a new "file" key.
  *
  * Threads: providers are registered at start, before any thread uses
  * sign_key_provider() (the table is then only read). A SignKey is used by
@@ -74,6 +77,8 @@ int sign_key_open(const char *provider, const char *vm_dir, const char *vm_name,
                   char *err, size_t errn);
 #ifdef _WIN32
 extern const SignKeyProvider sign_key_file_provider;   /* src/host/sign_key_file_win.c */
+extern const SignKeyProvider sign_key_tpm_provider;    /* src/host/sign_key_tpm_win.c */
+int sign_key_tpm_available(void);                      /* 1 = the TPM's key provider opens */
 #endif
 static inline void sign_key_close(SignKey *k) { if (k) k->ops->close(k); }
 
