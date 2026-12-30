@@ -50,6 +50,7 @@
 #include "host/hcs_win.h"
 #include <objbase.h>
 #include <sddl.h>
+#include <aclapi.h>   /* the discs' read-only access entries */
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -794,6 +795,105 @@ out:
     if (t) CloseHandle(t);
 }
 
+/* ---- read-only discs (-guest-tools, -cdrom) on SCSI
+ * The VM gets read access to the ISO and nothing else: an entry for the
+ * VM's own SID (NT VIRTUAL MACHINE\{id}: S-1-5-83-1 and the id's four
+ * 32-bit words), GENERIC_READ, not HcsGrantVmAccess (whose rights are not
+ * documented as read-only), taken out again when the VM ends. A volume
+ * without access lists (FAT, exFAT) needs none. */
+typedef struct { wchar_t *path; char path8[1100]; int granted; } HcsIso;
+static HcsIso hcs_iso[2];   /* 0 the guest tools disc, 1 -cdrom */
+static int hcs_vm_sid(const wchar_t *wid, PSID *sid)
+{
+    wchar_t br[48];
+    GUID g;
+    _snwprintf(br, 47, L"{%ls}", wid);
+    br[47] = 0;
+    if (FAILED(CLSIDFromString(br, &g))) return 0;
+    DWORD a[4];
+    memcpy(a, &g, sizeof a);
+    SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
+    return AllocateAndInitializeSid(&nt, 6, 83, 1, a[0], a[1], a[2], a[3], 0, 0, sid) != 0;
+}
+/* grant (1) or take back (0) the VM's read access to one ISO; 1 = done or
+ * not needed, 0 = refused (error in *e) */
+static int hcs_iso_access(const wchar_t *wid, HcsIso *iso, int grant, DWORD *e)
+{
+    *e = 0;
+    PSID vm = NULL;
+    if (!hcs_vm_sid(wid, &vm)) { *e = ERROR_INVALID_SID; return 0; }
+    PACL old = NULL, acl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD r = GetNamedSecurityInfoW(iso->path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd);
+    int ok = 0;
+    if (r == ERROR_SUCCESS && !old) ok = 1;   /* no access list: everyone reads it already */
+    else if (r == ERROR_SUCCESS) {
+        EXPLICIT_ACCESSW ea;
+        memset(&ea, 0, sizeof ea);
+        ea.grfAccessPermissions = GENERIC_READ;
+        ea.grfAccessMode = grant ? GRANT_ACCESS : REVOKE_ACCESS;
+        ea.grfInheritance = NO_INHERITANCE;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+        ea.Trustee.ptstrName = (LPWSTR)vm;
+        r = SetEntriesInAclW(1, &ea, old, &acl);
+        if (r == ERROR_SUCCESS) r = SetNamedSecurityInfoW(iso->path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
+        ok = r == ERROR_SUCCESS;
+    }
+    if (!ok) *e = r;
+    if (acl) LocalFree(acl);
+    if (sd) LocalFree(sd);
+    FreeSid(vm);
+    return ok;
+}
+/* The discs asked for, before the document: each one that exists and the
+ * VM may read goes into it; one that does not is left out with a note (a
+ * missing tools disc does not stop the VM). */
+static void hcs_iso_prepare(const HcsRun *r, const wchar_t *wid, HcsVmDoc *d)
+{
+    const char *want[2] = { r->tools_iso, r->cdrom };
+    static const char *const what[2] = { "the guest tools disc", "the CD (-cdrom)" };
+    for (int k = 0; k < 2; k++) {
+        HcsIso *iso = &hcs_iso[k];
+        if (!want[k] || !*want[k]) continue;
+        wchar_t *w = hcs_wide(want[k]), full[1024];
+        DWORD n = w ? GetFullPathNameW(w, 1024, full, NULL) : 0;
+        free(w);
+        DWORD at = n && n < 1024 ? GetFileAttributesW(full) : INVALID_FILE_ATTRIBUTES;
+        if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) {
+            vlog(LOG_WARN, "-engine hcs: %s %s is not there: the VM starts without it%s", what[k], want[k],
+                 k ? "" : " (build it: tools/make_guest_tools.py; it is vslop-tools.iso next to vslop.exe)");
+            continue;
+        }
+        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, iso->path8, sizeof iso->path8, NULL, NULL) <= 0 ||
+            !(iso->path = _wcsdup(full)))
+            continue;
+        DWORD e;
+        if (!hcs_iso_access(wid, iso, 1, &e)) {
+            vlog(LOG_WARN, "-engine hcs: cannot let the VM read %s %s (error %lu): the VM starts without it", what[k], iso->path8,
+                 (unsigned long)e);
+            free(iso->path);
+            iso->path = NULL;
+            continue;
+        }
+        iso->granted = 1;
+        if (k) d->cdrom = iso->path8; else d->tools_iso = iso->path8;
+        vlog(LOG_NOTE, "-engine hcs: %s: %s, read-only (SCSI LUN %d)", what[k], iso->path8, k + 1);
+    }
+}
+static void hcs_iso_release(const wchar_t *wid)
+{
+    for (int k = 0; k < 2; k++) {
+        HcsIso *iso = &hcs_iso[k];
+        DWORD e;
+        if (iso->granted && !hcs_iso_access(wid, iso, 0, &e))
+            vlog(LOG_WARN, "-engine hcs: cannot take back the VM's read access to %s (error %lu)", iso->path8, (unsigned long)e);
+        iso->granted = 0;
+        free(iso->path);
+        iso->path = NULL;
+    }
+}
+
 static const wchar_t *hcs_fail_vmgs, *hcs_fail_vmrs;   /* the state files' access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
@@ -804,6 +904,7 @@ static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *
     hcs.Revoke(id, vhd);
     if (hcs_fail_vmgs) hcs.Revoke(id, hcs_fail_vmgs);
     if (hcs_fail_vmrs) hcs.Revoke(id, hcs_fail_vmrs);
+    hcs_iso_release(id);
     die("%s", msg);
 }
 
@@ -968,24 +1069,29 @@ int hcs_run(const HcsRun *r)
         snprintf(netwarn, sizeof netwarn, "The VM starts without a network: its network card %s.\n\nA card without those "
                  "settings gets Hyper-V's Default Switch (Settings > Network).", net.blocked);
     } else vlog(LOG_NOTE, "-engine hcs: no network card in this VM's settings: no network adapter");
+    wchar_t *wid = hcs_wide(id);
+    if (!wid) die("-engine hcs: out of memory");
+    hcs_iso_prepare(r, wid, &d);
     JsonW w;
     jw_init(&w);
-    if (!hcs_doc_create(&d, &w, err, sizeof err)) die("-engine hcs: %s", err);
-    wchar_t *doc = hcs_wide(jw_text(&w)), *wid = hcs_wide(id);
+    if (!hcs_doc_create(&d, &w, err, sizeof err)) { hcs_iso_release(wid); die("-engine hcs: %s", err); }
+    wchar_t *doc = hcs_wide(jw_text(&w));
     jw_free(&w);
-    if (!doc || !wid) die("-engine hcs: out of memory");
+    if (!doc) { hcs_iso_release(wid); die("-engine hcs: out of memory"); }
     log_debug("hcs", "hcs: compute system %s", id);
 
     HRESULT hr = hcs.Grant(wid, vhd);
-    if (FAILED(hr)) die("-engine hcs: cannot give the VM access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    if (FAILED(hr)) { hcs_iso_release(wid); die("-engine hcs: cannot give the VM access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr); }
     hr = hcs.Grant(wid, wvmgs);
     if (FAILED(hr)) {
         hcs.Revoke(wid, vhd);
+        hcs_iso_release(wid);
         die("-engine hcs: cannot give the VM access to its guest state file %s: 0x%08lX", hcs_base(vmgs), (unsigned long)hr);
     }
     if (wvmrs && FAILED(hr = hcs.Grant(wid, wvmrs))) {
         hcs.Revoke(wid, vhd);
         hcs.Revoke(wid, wvmgs);
+        hcs_iso_release(wid);
         die("-engine hcs: cannot give the VM access to its runtime state file %s: 0x%08lX", hcs_base(vmrs), (unsigned long)hr);
     }
     hcs_fail_vmgs = wvmgs;
@@ -1084,6 +1190,7 @@ int hcs_run(const HcsRun *r)
     if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
     hcs.Revoke(wid, wvmgs);
     if (wvmrs) hcs.Revoke(wid, wvmrs);
+    hcs_iso_release(wid);
     free(wvmgs);
     free(wvmrs);
     free(wid);

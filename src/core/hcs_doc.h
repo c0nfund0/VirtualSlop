@@ -109,6 +109,8 @@ typedef struct {
     const char *runtime_state;      /* the runtime state file (<disk>.vmrs), or NULL */
     const char *nic_endpoint;       /* the network adapter's HCN endpoint id (host/hcn_win.c), NULL = none */
     const char *nic_mac;            /* ... its MAC, "00-15-5D-XX-XX-XX" */
+    const char *tools_iso;          /* the guest tools disc (-guest-tools), absolute; SCSI LUN 1, read-only; NULL = none */
+    const char *cdrom;              /* -cdrom, absolute; SCSI LUN 2, read-only; NULL = none */
 } HcsVmDoc;
 /* The create document: schema 2.HCS_SCHEMA_MINOR, the compute system ends
  * with its last handle (vslop's process), Hyper-V's UEFI with or without

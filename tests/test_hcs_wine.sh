@@ -55,6 +55,9 @@ run gs -hda "$VHD" -guest-os linux -guest-state "$(winepath -w $B/vm)\\other.vmg
 run net -hda "$VHD" -guest-os linux -tpm none -net user,redirect=10.1.2.3:80-8080,mac=52:54:00:12:34:56
 run net2 -hda "$VHD" -guest-os linux -tpm none -net user -hcs-mac 00:15:5d:aa:bb:cc
 run contained -hda "$VHD" -guest-os linux -tpm none -net user,restrict=isolated
+# the guest tools disc and a CD: read-only ISOs on SCSI, the VM's read access given and taken back; a missing one left out
+printf 'CD001' >$B/vm/tools.iso
+run tools -hda "$VHD" -guest-os linux -tpm none -guest-tools "$(winepath -w $B/vm/tools.iso)" -cdrom "$(winepath -w $B/vm)\\nothere.iso"
 VSLOP_STUB_HCN=stale run stale -hda "$VHD" -guest-os linux -tpm none -net user
 VSLOP_STUB_HCN=noswitch run noswitch -hda "$VHD" -guest-os linux -tpm none -net user
 VSLOP_STUB_HCN=denied run denied -hda "$VHD" -guest-os linux -tpm none -net user
@@ -128,6 +131,10 @@ f = calls("fail")
 ep = next(v for k, v in f if k == "hcn-endpoint-id")
 assert ("hcn-delete-endpoint", ep) in f, "the error path left the endpoint"
 
+t = doc(calls("tools"))["VirtualMachine"]["Devices"]["Scsi"]["Primary"]["Attachments"]
+assert t["1"]["Type"] == "Iso" and t["1"]["ReadOnly"] is True and t["1"]["Path"].lower().endswith("tools.iso"), t
+assert "2" not in t and t["0"]["Type"] == "VirtualDisk", t
+assert not any(k == "grant" and v.lower().endswith(".iso") for k, v in calls("tools")), "the ISO went through HcsGrantVmAccess"
 g = calls("gs")
 vm = doc(g)["VirtualMachine"]
 assert vm["GuestState"]["GuestStateFilePath"].lower().endswith("other.vmgs"), vm["GuestState"]
@@ -149,7 +156,7 @@ rm -f $B/ctlp.log
 VSLOP_STUB_HCS_RUN_MS=60000 VSLOP_STUB_HCS_LOG="$(winepath -w $B/ctlp.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none \
     -hda "$VHD" -guest-os linux -tpm none -control 127.0.0.1:$CP,token=SECRETSECRET >$B/ctlp.out 2>&1 &
 CPID=$!
-python3 - "$CP" >$B/ctlp.talk 2>&1 <<'PYEOF' || { cat $B/ctlp.talk $B/ctlp.out; kill $CPID 2>/dev/null; echo "FAIL: pause and resume through the control port"; exit 1; }
+python3 - "$CP" >$B/ctlp.talk 2>&1 <<'PYEOF' || { cat $B/ctlp.talk $B/ctlp.out; kill $CPID 2>/dev/null; echo "FAIL: the guest tools disc and -cdrom as read-only ISOs, pause and resume through the control port"; exit 1; }
 import socket, sys, time
 port = int(sys.argv[1])
 for _ in range(150):
@@ -200,6 +207,8 @@ VSLOP_STUB_HCS_LOG="$(winepath -w $B/clog3.log)" timeout 120 wine $B/win/vslop.e
     grep -q "cannot open or write it" "$FB" && grep -q "the VM is off" "$FB" ||
     { cat $B/clog3.out; [ -n "$FB" ] && cat "$FB"; echo "FAIL: -console-log: an unwritable file is not said, or the fallback is empty"; exit 1; }
 rm -f "$FB"
+grep -q "the guest tools disc: .*tools.iso, read-only (SCSI LUN 1)" $B/tools.out && grep -q "the CD (-cdrom) .*nothere.iso is not there: the VM starts without it" $B/tools.out &&
+    ! grep -q "cannot take back" $B/tools.out || { cat $B/tools.out; echo "FAIL: the guest tools disc under HCS"; exit 1; }
 grep -q "no vTPM" $B/win.out || { echo "FAIL: a Windows guest's default vTPM on a host without one is not left out with a note"; exit 1; }
 if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -tpm on >$B/tpm.out 2>&1 ||
    ! grep -q "tpm" $B/tpm.out; then
@@ -241,4 +250,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): said in a message box too), pause and resume through the control port (idempotent, stat, shutdown resumes first), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): said in a message box too), the guest tools disc and -cdrom as read-only ISOs, pause and resume through the control port (idempotent, stat, shutdown resumes first), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"

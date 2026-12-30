@@ -731,6 +731,15 @@ static void service_tests(void)
         CHECK(mgr_agent_clock("guest agent connected: \"x\" protocol 2 caps 63\nguest clock: not set: no answer\x1b[2J from it\nclipboard both\n",
                               ck, sizeof ck) == 1 && !strcmp(ck, "not set: no answer[2J from it"), "agent -> %s", ck);
         CHECK(mgr_agent_clock("guest agent connected\nclipboard both\n", ck, sizeof ck) == 0 && !ck[0], "set: nothing");
+        char as[200];
+        CHECK(mgr_agent_state("guest agent not connected (hvsock: waiting for the guest)\nclipboard both\n", as, sizeof as) &&
+              strstr(as, "not connected") && strstr(as, "install.cmd") && strstr(as, "guest tools disc"), "agent state: not connected, how: %s", as);
+        CHECK(mgr_agent_state("guest agent connected: \"x\" protocol 2 caps 63\n", as, sizeof as) && !strcmp(as, "connected"), "connected: %s", as);
+        CHECK(mgr_agent_state("guest agent connected: \"x\" protocol 1 caps 1\nthis guest agent cannot set the clock: update the guest tools in the guest\n",
+                              as, sizeof as) && strstr(as, "older agent"), "an older agent: %s", as);
+        CHECK(mgr_agent_state("agent off\n", as, sizeof as) && strstr(as, "off"), "off: %s", as);
+        CHECK(!mgr_agent_state("\x1b[2Jguest agent connected", as, sizeof as) && !as[0] && !mgr_agent_state(NULL, as, sizeof as),
+              "no status: nothing");
         CHECK(mgr_agent_clock("  guest clock: not set: a guest's file name\n", ck, sizeof ck) == 0, "only at a line's start");
         CHECK(mgr_agent_clock("guest clock: not set: the guest agent is not allowed to do this", ck, 12) == 1 && !strcmp(ck, "not set: th"),
               "cut to the buffer: %s", ck);

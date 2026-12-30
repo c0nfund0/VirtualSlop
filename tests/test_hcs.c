@@ -156,6 +156,33 @@ static void test_docs(void)
     jw_free(&w);
     d.view_pipe = "\\\\.\\pipe\\vslop-hcs-x.BasicSession";
 
+    /* the guest tools disc and -cdrom: read-only ISOs on LUN 1 and 2 */
+    {
+        HcsVmDoc l = d;
+        l.tools_iso = "C:\\vslop\\vslop-tools.iso";
+        jw_init(&w);
+        ok = hcs_doc_create(&l, &w, err, sizeof err);
+        t = jw_text(&w);
+        CHECK(ok && t && strstr(t, "\"Attachments\":{\"0\":{\"Type\":\"VirtualDisk\",") &&
+              strstr(t, "\"1\":{\"Type\":\"Iso\",\"Path\":\"C:\\\\vslop\\\\vslop-tools.iso\",\"ReadOnly\":true}}}}") &&
+              !strstr(t, "\"2\":"), "the tools disc on LUN 1, read-only: %s", t ? t : err);
+        if (t) save("doc-create-tools.json", t, strlen(t));
+        jw_free(&w);
+        l.cdrom = "D:\\iso\\x.iso";
+        jw_init(&w);
+        ok = hcs_doc_create(&l, &w, err, sizeof err);
+        t = jw_text(&w);
+        CHECK(ok && t && strstr(t, "\"1\":{\"Type\":\"Iso\"") && strstr(t, "\"2\":{\"Type\":\"Iso\",\"Path\":\"D:\\\\iso\\\\x.iso\",\"ReadOnly\":true}"),
+              "and -cdrom on LUN 2: %s", t ? t : err);
+        jw_free(&w);
+        l.tools_iso = "";
+        jw_init(&w);
+        ok = hcs_doc_create(&l, &w, err, sizeof err);
+        t = jw_text(&w);
+        CHECK(ok && t && !strstr(t, "\"1\":") && strstr(t, "\"2\":{\"Type\":\"Iso\""), "-cdrom alone: LUN 2: %s", t ? t : err);
+        jw_free(&w);
+    }
+
     /* Secure Boot (each guest's template), the guest state file, the guest
      * tools' Hyper-V socket services */
     {
@@ -333,7 +360,7 @@ static void test_args(void)
                sizeof notes) && !notes[0], "the guest agent's options are used (its Hyper-V socket): %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -net user -nic user -tpm d.tpm -usb -bios bundled:ovmf -cdrom x.iso -agent off -rtc local -net user",
                err, sizeof err, notes, sizeof notes), "ignored ones refused: %s", err);
-    CHECK(!strcmp(notes, "-usb -bios -cdrom -rtc"), "notes: [%s]", notes);   /* -net, -nic: hcs_net_plan() */   /* -tpm: the vTPM; -agent: its Hyper-V socket */
+    CHECK(!strcmp(notes, "-usb -bios -rtc"), "notes: [%s]", notes);   /* -cdrom: a read-only ISO on SCSI */   /* -net, -nic: hcs_net_plan() */   /* -tpm: the vTPM; -agent: its Hyper-V socket */
     CHECK(args("-engine hcs -hda d.vdi -drive x.iso,media=cdrom", err, sizeof err, notes, sizeof notes) &&
           strstr(notes, "-drive(CD)"), "a CD drive: %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off -gpu3d", err, sizeof err, notes, sizeof notes) == 0 &&

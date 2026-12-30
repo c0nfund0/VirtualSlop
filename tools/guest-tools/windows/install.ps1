@@ -401,6 +401,9 @@ if (-not $NoDisk) {
     }
 }
 
+# An HCS VM (Hyper-V's synthetic video): the agent talks over the Hyper-V
+# socket there, not vslop's virtio-serial port (0.7.0's agent does both)
+$hcsGuest = [bool](Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Hyper-V Video*' })
 if (-not $NoAgent) {
     # Clipboard and file transfer with the host (vslop -agent, or -guest-tools):
     # the vioserial driver and vslop-agent.exe, started at logon
@@ -587,7 +590,7 @@ if (-not $NoAgent) {
         if ($script:portRestart) {
             Say 'agent installed: restart Windows once; the agent then connects by itself at logon'
             $script:needRestart = $true
-        } elseif (-not $port) {
+        } elseif (-not $port -and -not $hcsGuest) {
             Say 'NOT CONNECTED: this VM has no agent port: vslop was started without -agent.'
             Say '  Shut Windows down and start vslop with -agent (or -guest-tools, which adds it);'
             Say '  the agent then connects by itself at the next logon.'
@@ -614,7 +617,8 @@ if (-not $NoAgent) {
             if ($ok) {
                 Say "agent connected to vslop (as $user): copy and paste with the host; files from the host go to Downloads\vslop; send files with right-click > Send to > VirtualSlop host"
             } else {
-                Say "NOT CONNECTED after 20 s (the port is there). If the vioserial driver was just installed, restart Windows; the agent's log: $log"
+                if ($hcsGuest) { Say "NOT CONNECTED after 20 s over the Hyper-V socket (an HCS VM). Is vslop started with the guest agent on (not -agent off)? The agent's log: $log" }
+                else { Say "NOT CONNECTED after 20 s (the port is there). If the vioserial driver was just installed, restart Windows; the agent's log: $log" }
             }
         }
     }

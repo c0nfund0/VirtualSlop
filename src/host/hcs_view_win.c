@@ -200,6 +200,7 @@ static struct {
     HFONT ov_font;
     /* the pause picture (ui_pause.h) over both views while the VM is paused:
      * the view's last picture, shaded, the mark; a click on the mark resumes */
+    ULONGLONG t0;                       /* the window's start: "guest tools not connected" after a while */
     HWND pz;
     uint32_t *pz_pic;                   /* the picture when the pause came, pz_w x pz_h */
     int pz_w, pz_h;
@@ -891,6 +892,8 @@ static void hv_title(void)
     if (hv.note[0] && GetTickCount64() < hv.note_until) _snwprintf(extra, 299, L" \x2014 %hs", hv.note);
     else if (hv.v->paused && hv.v->paused(hv.v->ctx)) _snwprintf(extra, 299, L" \x2014 Paused (%hs+P resumes)", UI_HOSTKEY_NAME);
     else if (st.mouse_captured) _snwprintf(extra, 299, L" \x2014 mouse captured, %hs releases", UI_HOSTKEY_NAME);
+    else if (hv.v->agent && !agent_connected() && hv.t0 && GetTickCount64() - hv.t0 > 90000)
+        _snwprintf(extra, 299, L" \x2014 guest tools not connected (Devices > Send files says why)");
     else if (vmwin_hint()) _snwprintf(extra, 299, L" \x2014 %hs: menu", UI_HOSTKEY_NAME);
     extra[299] = 0;
     _snwprintf(t, 699, L"%ls \x2014 %ls%ls%ls", hv.v->title, mode, hv.manual ? L" (chosen)" : L"", extra);
@@ -1277,9 +1280,28 @@ static void hv_agent_tick(HWND h)
     hv.agent_was = c;
     if (hv_front() || GetTickCount64() - hv.unfocus_ms <= 2000) agw_clip_in(h, &hv.clip_seen);
 }
+/* the guest tools not connected: what the user most likely needs, said
+ * where a file or the clipboard would go (Send files, a drop) */
+#define HV_AGENT_MISSING L"The guest tools are not connected, so files and the clipboard cannot reach the guest.\n\n" \
+    L"Most likely the guest has an older vslop-agent (before 0.7.0), which talks only over vslop's own virtio port, " \
+    L"not over Hyper-V's socket. Update it: the guest tools disc is in the VM's CD drive while it runs with " \
+    L"\"Guest tools disc\" on (vm.cfg: guest-tools); in the guest, run install.cmd on that disc as administrator. " \
+    L"It replaces the old agent in place.\n\nIf the guest is still starting, wait until you are signed in."
+static int hv_agent_ready(HWND h)
+{
+    if (!hv.v->agent) {
+        MessageBoxW(h, L"The guest agent is off for this VM (-agent off), so files and the clipboard do not reach the guest.",
+                    L"VirtualSlop", MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
+    if (agent_connected()) return 1;
+    MessageBoxW(h, HV_AGENT_MISSING, L"VirtualSlop", MB_OK | MB_ICONWARNING);
+    return 0;
+}
 static void hv_send_files(HWND h)
 {
     char err[256], m[300];
+    if (!hv_agent_ready(h)) return;
     int sent = agw_send_dialog(h, err, sizeof err);
     if (sent < 0) hv_note(h, "the file dialog did not open");
     else if (err[0]) { snprintf(m, sizeof m, "files to the guest: %s", err); hv_note(h, m); }
@@ -1316,7 +1338,7 @@ static void hv_cmd(HWND h, int cmd)
     case VMC_RELEASE_MOUSE: hcs_fast_release_mouse(); hv_title(); break;
     case VMC_SCREENSHOT: hv_screenshot(h); break;
     case VMC_FIT: hv_fit(h); break;
-    case VMC_SEND_FILES: if (hv.v->agent) hv_send_files(h); break;
+    case VMC_SEND_FILES: hv_send_files(h); break;
     case VMC_RECEIVED: if (hv.v->agent) agw_open_folder(h); break;
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
@@ -1468,6 +1490,7 @@ int hcs_view_run(const HcsView *v)
     hv.ll_thread = CreateThread(NULL, 0, hv_llkey_thread, NULL, 0, &hv.ll_tid);
     if (v->vm) hv.fast = hcs_fast_create(hv.main, v->vm, WM_APP_FAST, hv_fast_key_filter);
     if (!hv_create_control()) { DestroyWindow(hv.main); goto out; }
+    hv.t0 = GetTickCount64();
     ShowWindow(hv.main, SW_SHOWNORMAL);
     UpdateWindow(hv.main);
     hv_layout();

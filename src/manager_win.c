@@ -99,6 +99,8 @@ typedef struct {
     char ip[160];                 /* the guest's addresses from its agent (mgr_agent_ips()), "" if unknown */
     DWORD ip_tick;                /* when they were asked for */
     char clock[120];              /* "not set: REASON" when its agent could not set the guest's clock (mgr_agent_clock()) */
+    char agent[200];              /* the guest tools' state (mgr_agent_state()), "" = not known */
+    DWORD started;                /* GetTickCount() at the start: "not connected" only after a while */
     int elevated;                 /* started through an elevation prompt (a GPU partition): no window messages, the pipe only */
 } Run;
 
@@ -705,6 +707,7 @@ static int run_add(const wchar_t *dir, HANDLE proc, DWORD pid, const char *disk)
         wcscpy(r->dir, dir);
         r->proc = proc;
         r->pid = pid;
+        r->started = GetTickCount();
         snprintf(r->disk, sizeof r->disk, "%s", disk);
         if (!RegisterWaitForSingleObject(&r->wait, proc, on_exit, (PVOID)(INT_PTR)i, INFINITE, WT_EXECUTEONLYONCE)) r->wait = NULL;
         return i;
@@ -1342,6 +1345,10 @@ static void guest_clock_poll(const char *id, int r)
     if (ctl_pipe_talk(id, "agent", st, sizeof st, err, sizeof err, 1) <= 0 || !mgr_agent_clock(st, ck, sizeof ck)) ck[0] = 0;
     g_pipe_wait = 5000;
     if (strcmp(ck, g_run[r].clock)) { memcpy(g_run[r].clock, ck, sizeof ck); ui_details_update(); }
+    char ag[sizeof g_run[r].agent];
+    if (!mgr_agent_state(st, ag, sizeof ag)) ag[0] = 0;
+    if (!strncmp(ag, "not connected", 13) && GetTickCount() - g_run[r].started < 90000) ag[0] = 0;   /* the guest still booting */
+    if (strcmp(ag, g_run[r].agent)) { memcpy(g_run[r].agent, ag, sizeof ag); ui_details_update(); }
 }
 static void guest_ip_poll(int force)
 {

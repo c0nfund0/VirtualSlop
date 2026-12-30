@@ -37,6 +37,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   paused fast view is not taken as lost. Shut down resumes a paused VM
   first. The manager greys View, Screenshot and Attach/Detach disk for an
   HCS VM with the reason, instead of failing after the click.
+- HCS: the guest tools disc (`-guest-tools`) and `-cdrom` are attached
+  as read-only ISOs on SCSI; the VM gets read access to that file only
+  (its own SID, taken back at the end). The way to update an older guest
+  agent in a guest with no network. The window's title says "guest
+  tools not connected", Send files explains why (an agent older than
+  0.7.0 has no Hyper-V socket) and how to update it; the manager's
+  details show the guest tools' state. install.ps1 no longer says "no
+  agent port" in an HCS guest.
 - An elevated start's console.log: vslop writes its first line at once;
   if it cannot write the file, its messages go to
   `%LOCALAPPDATA%\VirtualSlop\FOLDER-console.log` and a message box

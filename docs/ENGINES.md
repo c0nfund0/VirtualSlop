@@ -45,7 +45,7 @@ the fast view's picture stream (below).
 | Lock the guest (host key+L) | `lock` | no | yes (Windows guests) | native: not yet; Linux guests: not yet |
 | Firmware variables kept (UEFI store) | `firmware-variables` | yes (`-bios-vars`) | yes (`<disk>.vmgs`) | |
 | Disk hot-plug | `disk-hotplug` | yes | no | not yet |
-| CD drive, guest tools disc | `cdrom` | yes | no | not yet |
+| CD drive, guest tools disc | `cdrom` | yes | yes at start (read-only ISOs on SCSI: `-guest-tools`, `-cdrom`); no changing discs while it runs | HCS: no eject or insert while running yet |
 | Host USB devices | `usb` | yes | no | vslop's own USB controller |
 | Guest agent channel | `guest-channel` | yes (virtio-serial) | yes (Hyper-V socket) | |
 | Files to and from the guest | `files` | yes | yes (the agent over its Hyper-V socket) | |

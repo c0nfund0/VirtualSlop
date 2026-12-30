@@ -286,7 +286,7 @@ it is decided for this mode (fail closed):
   `-agent-files`), `-tpm`, `-net`/`-nic` and `-hcs-mac` (the network
   below: the card's MAC used, its other settings noted as ignored);
 - **left out, with one note line**: what has no meaning for a Hyper-V VM
-  (`-bios`, `-cdrom`, `-boot`, `-usb`, `-vga`,
+  (`-bios`, `-boot`, `-usb`, `-vga`,
   `-uuid`, the window options, `-attach` ...);
 - **refused when given by hand** on the command line: what the user would
   expect to work but does not here: `-share`, `-usbdev`, `-audio`,
@@ -307,6 +307,25 @@ The guest tools disc (`-guest-tools`, `tools/make_guest_tools.py`) holds
 everything the guest needs for this mode. Prepare the guest once under
 vslop's native engine (or under HCS, which has a network since 0.7.0:
 below), then switch the engine.
+
+**Under HCS too (0.7.0)**, `-guest-tools [FILE]` (vm.cfg `guest-tools`,
+the manager's "Guest tools disc") and `-cdrom FILE` are attached as
+read-only ISOs on the synthetic SCSI controller (LUN 1 and 2; Microsoft's
+HCS schema: an Attachment of Type `Iso`, `ReadOnly`). The VM gets read
+access to that file only: an access entry for the VM's own SID
+(`NT VIRTUAL MACHINE\{id}`, GENERIC_READ), added at the start and taken
+out when the VM ends (on a volume without access lists, FAT or exFAT,
+none is needed). A file that is not there, or that the VM cannot be let
+read, is left out with a note and the VM starts without it. This is the
+way to put a newer guest agent into a guest that has no network, shares
+or CD otherwise: in the guest, run `install.cmd` on the disc as
+administrator; it replaces an older `vslop-agent.exe` in place and
+restarts it. An agent older than 0.7.0 talks only over vslop's virtio
+port, which Hyper-V does not have: the window's title then says "guest
+tools not connected", Devices > Send files says why, and the manager's
+details show "Guest tools: not connected" with the same advice.
+(Confirmed under the stand-in DLL only; that Hyper-V's worker reads the
+ISO with just this read entry is for the owner's PC to confirm.)
 
 ### Windows guests
 

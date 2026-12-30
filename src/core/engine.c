@@ -39,7 +39,7 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_RECORD, "not with -engine hcs yet");
     cap_off(c, ECAP_KBD_LAYOUT, "keys go to Hyper-V as scan codes: the guest's own layout applies");
     cap_off(c, ECAP_DISK_HOTPLUG, "not with -engine hcs yet");
-    cap_off(c, ECAP_CDROM, "not with -engine hcs yet");
+    cap_off(c, ECAP_CDROM, "changing the disc while the VM runs is not with -engine hcs yet (the guest tools disc and -cdrom go in at the start)");
     cap_off(c, ECAP_USB, "host USB devices are vslop's own USB controller");
     cap_off(c, ECAP_SHARE, "shared folders are vslop's own device");
     cap_off(c, ECAP_AUDIO, "sound is vslop's own device");

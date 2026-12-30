@@ -2460,4 +2460,23 @@ static int mgr_agent_clock(const char *status, char *out, size_t outn)
     return 0;
 }
 
+/* The guest agent's state from `agent`'s first line (ctl/agent.c
+ * agent_status()), for the details pane: 1 with a short text in out, 0 =
+ * no status (an older vslop, no answer). Only fixed phrases are looked
+ * for; nothing from the line is copied. */
+#define MGR_AGENT_MISSING "not connected - update the guest tools: in the guest, run install.cmd on the guest tools disc " \
+    "(an agent older than 0.7.0 cannot reach an HCS VM's host)"
+static int mgr_agent_state(const char *status, char *out, size_t outn)
+{
+    if (!outn) return 0;
+    out[0] = 0;
+    if (!status) return 0;
+    if (!strncmp(status, "agent off", 9)) snprintf(out, outn, "off (-agent off)");
+    else if (!strncmp(status, "guest agent connected:", 22))
+        snprintf(out, outn, "%s", strstr(status, "update the guest tools") ? "connected (an older agent: update the guest tools)" : "connected");
+    else if (!strncmp(status, "guest agent not connected", 25)) snprintf(out, outn, "%s", MGR_AGENT_MISSING);
+    else return 0;
+    return 1;
+}
+
 #endif /* MANAGER_CORE_H */

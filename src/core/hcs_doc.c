@@ -31,7 +31,7 @@ static const HcsOpt hcs_opts[] = {
     { "-net", HO_USE, NULL }, { "-nic", HO_USE, NULL }, { "-hcs-mac", HO_USE, NULL },   /* hcs_net_plan() */
     { "-tpm", HO_USE, NULL },
     { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },
-    { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_IGNORE, NULL }, { "-guest-tools", HO_IGNORE, NULL },
+    { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_USE, NULL }, { "-guest-tools", HO_USE, NULL },   /* read-only ISOs on SCSI */
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
     { "-x2apic", HO_IGNORE, NULL }, { "-nested", HO_IGNORE, NULL }, { "-hyperv", HO_IGNORE, NULL },
     { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
@@ -332,6 +332,17 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     jw_key(w, "Type"); jw_str(w, "VirtualDisk");
     jw_key(w, "Path"); jw_str(w, d->vhd);
     jw_end(w);
+    /* the guest tools disc (LUN 1) and -cdrom (LUN 2): Attachment Type "Iso",
+     * read-only (Microsoft's HCS schema 2.0, Scsi.Attachments by LUN) */
+    const char *iso[2] = { d->tools_iso, d->cdrom };
+    for (int k = 0; k < 2; k++) {
+        if (!iso[k] || !*iso[k]) continue;
+        jw_key(w, k ? "2" : "1"); jw_obj(w);
+        jw_key(w, "Type"); jw_str(w, "Iso");
+        jw_key(w, "Path"); jw_str(w, iso[k]);
+        jw_key(w, "ReadOnly"); jw_bool(w, 1);
+        jw_end(w);
+    }
     jw_end(w);
     jw_end(w);
     jw_end(w);
