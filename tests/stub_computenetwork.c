@@ -12,6 +12,14 @@
  * as hnsdiag shows it there); "denied" -
  * every call E_ACCESSDENIED; "stale" - listing the endpoints by name finds
  * one a crashed run left. Test code only: never part of a vslop build.
+ *
+ * vslop's own network (made when there is no Default Switch): its state
+ * is shared between vslop processes in the file %VSLOP_STUB_HCN_STATE%:
+ * a line "own PREFIX" while it exists, one line "ep ID" per endpoint on
+ * it. VSLOP_STUB_HCN also: "noswitch-createfail" - HcnCreateNetwork
+ * fails; "noswitch-v1" - the schema 2.0 form is refused, the older one
+ * taken; "noswitch-clash" - its subnet is 127.0.0.0/24 (the loopback
+ * adapter's), every time.
  */
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -48,7 +56,52 @@ static int mode(const char *m)
 {
     char v[32];
     DWORD n = GetEnvironmentVariableA("VSLOP_STUB_HCN", v, sizeof v);
+    if (!strcmp(m, "noswitch")) return n && n < sizeof v && !strncmp(v, "noswitch", 8);
     return n && n < sizeof v && !strcmp(v, m);
+}
+#define OWN_ID L"5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90"
+/* the shared state: "own PREFIX\n" and "ep ID\n" lines */
+static int st_read(char *b, size_t n)
+{
+    char path[MAX_PATH];
+    DWORD k = GetEnvironmentVariableA("VSLOP_STUB_HCN_STATE", path, sizeof path);
+    b[0] = 0;
+    if (!k || k >= sizeof path) return 0;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    DWORD got = 0;
+    ReadFile(h, b, (DWORD)n - 1, &got, NULL);
+    b[got] = 0;
+    CloseHandle(h);
+    return 1;
+}
+static void st_write(const char *b)
+{
+    char path[MAX_PATH];
+    DWORD k = GetEnvironmentVariableA("VSLOP_STUB_HCN_STATE", path, sizeof path);
+    if (!k || k >= sizeof path) return;
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD wr;
+    WriteFile(h, b, (DWORD)strlen(b), &wr, NULL);
+    CloseHandle(h);
+}
+static int st_has_own(void) { char b[4096]; st_read(b, sizeof b); return !strncmp(b, "own ", 4) || strstr(b, "\nown "); }
+/* drop every line starting with prefix (and, for "own ", the endpoints: a deleted network has none) */
+static void st_drop(const char *prefix)
+{
+    char b[4096], o[4096] = "";
+    st_read(b, sizeof b);
+    for (char *l = strtok(b, "\n"); l; l = strtok(NULL, "\n"))
+        if (strncmp(l, prefix, strlen(prefix))) { strcat(o, l); strcat(o, "\n"); }
+    st_write(o);
+}
+static void st_add(const char *line)
+{
+    char b[4096];
+    st_read(b, sizeof b);
+    if (strlen(b) + strlen(line) + 2 < sizeof b) { strcat(b, line); strcat(b, "\n"); }
+    st_write(b);
 }
 static PWSTR dup(const wchar_t *s)
 {
@@ -63,7 +116,8 @@ static void guid_text(const GUID *g, wchar_t out[40])
              g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
 }
 
-static int net_obj[2];
+static int net_obj[3];   /* the Default Switch, the other (WSL's), vslop's own */
+static int ep_obj[64];
 
 __declspec(dllexport) HRESULT WINAPI HcnEnumerateNetworks(PCWSTR q, PWSTR *nets, PWSTR *err)
 {
@@ -71,7 +125,39 @@ __declspec(dllexport) HRESULT WINAPI HcnEnumerateNetworks(PCWSTR q, PWSTR *nets,
     *nets = NULL;
     if (err) *err = NULL;
     if (mode("denied")) return E_ACCESSDENIED;
-    *nets = dup(mode("noswitch") ? L"[\"" OTHER_ID L"\"]" : L"[\"" OTHER_ID L"\",\"" SWITCH_ID L"\"]");
+    wchar_t list[256];
+    swprintf(list, 256, L"[\"%ls\"%ls%ls%ls%ls]", OTHER_ID, mode("noswitch") ? L"" : L",\"", mode("noswitch") ? L"" : SWITCH_ID,
+             mode("noswitch") ? L"" : L"\"", st_has_own() ? L",\"" OWN_ID L"\"" : L"");
+    if (q && wcsstr(q, L"Default Switch") && mode("noswitch")) swprintf(list, 256, L"[]");   /* the name filter, as HCN */
+    *nets = dup(list);
+    return S_OK;
+}
+__declspec(dllexport) HRESULT WINAPI HcnCreateNetwork(REFGUID id, PCWSTR settings, void **n, PWSTR *err)
+{
+    wchar_t t[40];
+    guid_text(id, t);
+    out("hcn-create-network", settings);
+    if (err) *err = NULL;
+    *n = NULL;
+    if (mode("noswitch-createfail")) { if (err) *err = dup(L"{\"Error\":\"stand-in: refused\"}"); return E_FAIL; }
+    if (mode("noswitch-v1") && wcsstr(settings, L"SchemaVersion")) return E_INVALIDARG;
+    if (wcscmp(t, OWN_ID) || !wcsstr(settings, L"\"ICS\"") || !wcsstr(settings, L"\"VirtualSlop\"")) return E_INVALIDARG;
+    if (st_has_own()) return (HRESULT)0x803B0013;   /* already there */
+    static int tries;
+    char line[64];
+    snprintf(line, sizeof line, "own %s", mode("noswitch-clash") ? "127.0.0.0/24" : tries++ ? "172.29.16.0/20" : "172.20.0.0/20");
+    st_add(line);   /* first a subnet that clashes with WSL's network: made again */
+    *n = &net_obj[2];
+    return S_OK;
+}
+__declspec(dllexport) HRESULT WINAPI HcnDeleteNetwork(REFGUID id, PWSTR *err)
+{
+    wchar_t t[40];
+    guid_text(id, t);
+    out("hcn-delete-network", t);
+    if (err) *err = NULL;
+    if (wcscmp(t, OWN_ID)) return E_ACCESSDENIED;   /* never another's */
+    st_drop("own ");
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI HcnOpenNetwork(REFGUID id, void **n, PWSTR *err)
@@ -80,6 +166,12 @@ __declspec(dllexport) HRESULT WINAPI HcnOpenNetwork(REFGUID id, void **n, PWSTR 
     guid_text(id, t);
     out("hcn-open-network", t);
     if (err) *err = NULL;
+    *n = NULL;
+    if (!wcscmp(t, OWN_ID)) {
+        if (!st_has_own()) return (HRESULT)0x803B0002;   /* not found */
+        *n = &net_obj[2];
+        return S_OK;
+    }
     *n = !wcscmp(t, SWITCH_ID) ? &net_obj[0] : &net_obj[1];
     return S_OK;
 }
@@ -87,6 +179,18 @@ __declspec(dllexport) HRESULT WINAPI HcnQueryNetworkProperties(void *n, PCWSTR q
 {
     (void)q;
     if (err) *err = NULL;
+    if (n == &net_obj[2]) {
+        char b[4096];
+        st_read(b, sizeof b);
+        char *o = strstr(b, "own ");
+        wchar_t pre[40] = L"";
+        if (o) { char *e = strchr(o, '\n'); if (e) *e = 0; MultiByteToWideChar(CP_UTF8, 0, o + 4, -1, pre, 40); }
+        wchar_t j[512];
+        swprintf(j, 512, L"{\"ID\":\"%ls\",\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"Ipams\":[{\"Type\":\"Static\",\"Subnets\":[{\"IpAddressPrefix\":\"%ls\"}]}]}",
+                 OWN_ID, pre);
+        *props = dup(j);
+        return S_OK;
+    }
     *props = dup(n == &net_obj[0] ? L"{\"ID\":\"" SWITCH_ID L"\",\"Name\":\"Default Switch\",\"Type\":\"ICS\",\"Policies\":[{\"Name\":\"x\"}]}"
                                   : L"{\"ID\":\"" OTHER_ID L"\",\"Name\":\"WSL (Hyper-V firewall)\",\"Type\":\"ICS\",\"Subnets\":[{\"IpAddressPrefix\":\"172.20.0.0/20\"}]}");
     return S_OK;
@@ -98,9 +202,15 @@ __declspec(dllexport) HRESULT WINAPI HcnCreateEndpoint(void *n, REFGUID id, PCWS
     guid_text(id, t);
     if (err) *err = NULL;
     *e = NULL;
-    if (n != &net_obj[0]) return E_INVALIDARG;
+    if (n != &net_obj[0] && n != &net_obj[2]) return E_INVALIDARG;
+    if (n == &net_obj[2] && !wcsstr(settings, OWN_ID)) return E_INVALIDARG;
     out("hcn-create-endpoint", settings);
     out("hcn-endpoint-id", t);
+    if (n == &net_obj[2]) {
+        char line[64];
+        snprintf(line, sizeof line, "ep %ls", t);
+        st_add(line);
+    }
     *e = &net_obj[1];
     return S_OK;
 }
@@ -111,6 +221,9 @@ __declspec(dllexport) HRESULT WINAPI HcnDeleteEndpoint(REFGUID id, PWSTR *err)
     guid_text(id, t);
     if (err) *err = NULL;
     out("hcn-delete-endpoint", t);
+    char line[64];
+    snprintf(line, sizeof line, "ep %ls", t);
+    st_drop(line);
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI HcnEnumerateEndpoints(PCWSTR q, PWSTR *eps, PWSTR *err)
@@ -119,6 +232,37 @@ __declspec(dllexport) HRESULT WINAPI HcnEnumerateEndpoints(PCWSTR q, PWSTR *eps,
     if (err) *err = NULL;
     *eps = NULL;
     if (mode("denied")) return E_ACCESSDENIED;
-    *eps = dup(mode("stale") ? L"[\"" STALE_ID L"\"]" : L"[]");
+    if (mode("stale")) { *eps = dup(L"[\"" STALE_ID L"\"]"); return S_OK; }
+    if (q && wcsstr(q, L"\\\"Name\\\"")) { *eps = dup(L"[]"); return S_OK; }   /* by name: none (a crashed run's: "stale") */
+    char b[4096];
+    wchar_t list[2048] = L"[";
+    st_read(b, sizeof b);
+    int first = 1;
+    for (char *l = strtok(b, "\n"); l; l = strtok(NULL, "\n"))
+        if (!strncmp(l, "ep ", 3) && wcslen(list) < 1900) {
+            wchar_t id[40];
+            MultiByteToWideChar(CP_UTF8, 0, l + 3, -1, id, 40);
+            swprintf(list + wcslen(list), 2048 - wcslen(list), L"%ls\"%ls\"", first ? L"" : L",", id);
+            first = 0;
+        }
+    wcscat(list, L"]");
+    *eps = dup(list);
+    return S_OK;
+}
+__declspec(dllexport) HRESULT WINAPI HcnOpenEndpoint(REFGUID id, void **e, PWSTR *err)
+{
+    wchar_t t[40];
+    guid_text(id, t);
+    if (err) *err = NULL;
+    static wchar_t ids[64][40];
+    for (int i = 0; i < 64; i++)
+        if (!ids[i][0] || !wcscmp(ids[i], t)) { wcscpy(ids[i], t); *e = &ep_obj[i]; return S_OK; }
+    return E_OUTOFMEMORY;
+}
+__declspec(dllexport) HRESULT WINAPI HcnQueryEndpointProperties(void *e, PCWSTR q, PWSTR *props, PWSTR *err)
+{
+    (void)e; (void)q;
+    if (err) *err = NULL;
+    *props = dup(L"{\"HostComputeNetwork\":\"" OWN_ID L"\"}");   /* the stand-in's listed endpoints are all on it */
     return S_OK;
 }

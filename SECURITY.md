@@ -1804,7 +1804,26 @@ signing key").
   port and sets up no port forward; it carries none of the packets. The
   adapter's MAC never is the host's (Hyper-V's prefix, random once per
   VM, or the card's own `mac=`). HCN's JSON answers are read with bounded
-  parsers (`hcs_json_str()`, `hcs_json_ids()`, tested on hostile text).
+  parsers (`hcs_json_str()`, `hcs_json_ids()`, `hcs_json_prefix4()`,
+  tested on hostile text).
+- **vslop's own network when there is no Default Switch (0.7.0).** On a
+  host with only the Virtual Machine Platform, vslop makes one ICS
+  network named "VirtualSlop" (fixed id, non-persistent, shared by the HCS
+  VMs, deleted by the last one; docs/HCS_ENGINE.md). It is made only for
+  a card that is not blocked above, so the fail-closed rule holds. vslop
+  adds no firewall rule, port forward or driver; HNS makes the switch and
+  its host vEthernet adapter ("vEthernet (VirtualSlop)"), as it does for
+  WSL. What the guest can reach: the internet and the LAN through
+  Windows' NAT; on this computer, the ICS gateway's DHCP and DNS proxy and
+  any service listening on all interfaces or on that adapter, as far as
+  Windows Firewall lets it (Windows normally files such an adapter under
+  the Public profile; unconfirmed on the owner's PC), like a guest on the
+  Default Switch. vslop only ever creates or deletes its own id; other
+  networks (the Default Switch, WSL's, Docker's) are only read, for the
+  subnet clash check. A network with vslop's id but another name is not
+  used or deleted. The lock is a named mutex (`Global\VirtualSlop-HCN`);
+  another local program holding it only delays (30 s) or stops the
+  network, said, never the VM.
 - **The guest is untrusted on its Hyper-V sockets.** The listeners are
   bound to the VM's own id and take one connection at a time (the agent's
   and the signing service's at most four new ones a second). Port 50126, the guest agent: the same bounded parsers and

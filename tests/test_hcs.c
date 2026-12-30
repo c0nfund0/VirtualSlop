@@ -707,6 +707,30 @@ static void test_net(void)
           "ids: top level GUIDs only");
     CHECK(hcs_json_ids("[\"c08cb7b8-9b3c-408e-8e30-5e16a3aeb444\",\"c08cb7b8-9b3c-408e-8e30-5e16a3aeb444\"]", ids, 1) == 1, "ids: max");
     CHECK(hcs_json_ids("[\"c08cb7b8", ids, 4) == 0 && hcs_json_ids("", ids, 4) == 0, "ids: broken");
+    /* vslop's own network: its settings, and the subnet read back (untrusted) */
+    jw_init(&w);
+    CHECK(hcs_doc_own_network(&w, 0) && !strcmp(jw_text(&w), "{\"SchemaVersion\":{\"Major\":2,\"Minor\":0},\"Owner\":\"VirtualSlop\","
+          "\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"Flags\":9}"), "own network v2: %s", jw_text(&w));
+    jw_free(&w);
+    jw_init(&w);
+    CHECK(hcs_doc_own_network(&w, 1) && !strcmp(jw_text(&w), "{\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"IsolateSwitch\":true,\"Flags\":9}"),
+          "own network v1: %s", jw_text(&w));
+    jw_free(&w);
+    uint32_t a;
+    int len;
+    CHECK(hcs_prefix4_parse("172.20.0.0/20", 13, &a, &len) && a == 0xAC140000u && len == 20, "prefix");
+    CHECK(!hcs_prefix4_parse("172.20.0.0", 10, &a, &len) && !hcs_prefix4_parse("256.0.0.0/8", 11, &a, &len) &&
+          !hcs_prefix4_parse("1.2.3.4/33", 10, &a, &len) && !hcs_prefix4_parse("1.2.3/8", 7, &a, &len) &&
+          !hcs_prefix4_parse("1..2.3/8", 8, &a, &len) && !hcs_prefix4_parse("1.2.3.4/", 8, &a, &len) &&
+          !hcs_prefix4_parse("1.2.3.4/8x", 10, &a, &len), "prefix: bad ones");
+    CHECK(hcs_json_prefix4("{\"Ipams\":[{\"Subnets\":[{\"IpAddressPrefix\" : \"192.168.80.0/20\"}]}]}", &a, &len) &&
+          a == 0xC0A85000u && len == 20, "prefix in v2");
+    CHECK(hcs_json_prefix4("{\"Subnets\":[{\"AddressPrefix\":\"x\"},{\"AddressPrefix\":\"10.1.0.0/16\"}]}", &a, &len) &&
+          a == 0x0A010000u && len == 16, "prefix in v1, a bad one skipped");
+    CHECK(!hcs_json_prefix4("{\"IpAddressPrefix\":\"172.20.0.0/20", &a, &len) && !hcs_json_prefix4("{}", &a, &len) &&
+          !hcs_json_prefix4("{\"IpAddressPrefix\":\"fd00::/64\"}", &a, &len), "prefix: none");
+    CHECK(hcs_prefix4_overlap(0xAC140000u, 20, 0xAC140F01u, 24) && !hcs_prefix4_overlap(0xAC140000u, 20, 0xAC141000u, 20) &&
+          hcs_prefix4_overlap(0x0A000000u, 8, 0x0A0A0A0Au, 32) && hcs_prefix4_overlap(1, 0, 0xFFFFFFFFu, 32), "overlap");
 }
 
 int main(int argc, char **argv)

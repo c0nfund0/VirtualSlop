@@ -148,6 +148,7 @@ int hcs_view_pipe_name(const char *id, char *out, size_t outn);
 
 /* ------------------------------------------------------------ network
  * One synthetic network adapter on Hyper-V's "Default Switch" (its NAT),
+ * or without it on vslop's own network (HCS_OWN_NET_*),
  * through an HCN endpoint (host/hcn_win.c), when the VM has a network
  * card in vm.cfg (any "net" but none; no card: no adapter, as with the
  * native engine). The card's MAC is ,mac= of the first -net when given,
@@ -161,6 +162,26 @@ int hcs_view_pipe_name(const char *id, char *out, size_t outn);
  * in notes and ignored. */
 #define HCS_NET_SWITCH  "Default Switch"
 #define HCS_EP_PREFIX   "VirtualSlop-"      /* the endpoints' names: HCS_EP_PREFIX + 16 hex digits */
+/* vslop's own network, made only when the Default Switch is missing (the
+ * Virtual Machine Platform without the full Hyper-V feature): one for all
+ * HCS VMs, by this fixed id and name, an ICS network as WSL's (DHCP, DNS
+ * proxy and NAT from Windows' Internet Connection Sharing), non-persistent
+ * (gone at a restart), its subnet chosen by Windows; deleted when the last
+ * VM on it stops (host/hcn_win.c). */
+#define HCS_OWN_NET_NAME "VirtualSlop"
+#define HCS_OWN_NET_ID   "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90"
+/* HcnCreateNetwork's settings for it: v2 (Microsoft's published HCN
+ * schema 2.0: Name, Type "ICS", Flags EnableDnsProxy|EnableNonPersistent),
+ * or v1 = 1 the older form WSL sends (Name, Type, IsolateSwitch, Flags) */
+int hcs_doc_own_network(JsonW *w, int v1);
+/* An IPv4 prefix in HCN's answer: the first "IpAddressPrefix" or
+ * "AddressPrefix" string anywhere in j that is "a.b.c.d/n" (untrusted,
+ * bounded). 1 = *addr (host order) and *len set. */
+int hcs_json_prefix4(const char *j, uint32_t *addr, int *len);
+/* "a.b.c.d/n" -> host order; 1 = valid */
+int hcs_prefix4_parse(const char *s, size_t n, uint32_t *addr, int *len);
+/* 1 = the two IPv4 prefixes share an address */
+int hcs_prefix4_overlap(uint32_t a, int alen, uint32_t b, int blen);
 enum { HCS_MAC_NONE, HCS_MAC_NET, HCS_MAC_OPT, HCS_MAC_DERIVED };
 typedef struct {
     int on;                         /* 1: an adapter */

@@ -30,6 +30,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   that starts without a network says why in a message box too (most
   often: no Default Switch, which comes only with the full Hyper-V
   feature, not with the Virtual Machine Platform alone).
+- HCS: no Default Switch (the Virtual Machine Platform alone): vslop
+  makes its own network "VirtualSlop" (Windows' ICS NAT, as WSL's;
+  non-persistent; its subnet checked against the host's networks and made
+  again on a clash), shared by the HCS VMs and removed by the last one; a
+  crashed run's is joined. By hand: `hnsdiag delete networks
+  5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90`, or a restart. A blocked card
+  still gets no network; if it cannot be made, the VM starts without one,
+  said.
 - HCS: Pause and Resume from the manager and the control port (`pause`,
   `resume`, idempotent; `stat` starts "paused P"), the same call as the
   window's Machine > Pause; the window shows the paused picture (shaded,

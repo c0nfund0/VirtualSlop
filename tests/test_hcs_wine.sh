@@ -59,7 +59,38 @@ run contained -hda "$VHD" -guest-os linux -tpm none -net user,restrict=isolated
 printf 'CD001' >$B/vm/tools.iso
 run tools -hda "$VHD" -guest-os linux -tpm none -guest-tools "$(winepath -w $B/vm/tools.iso)" -cdrom "$(winepath -w $B/vm)\\nothere.iso"
 VSLOP_STUB_HCN=stale run stale -hda "$VHD" -guest-os linux -tpm none -net user
+# no Default Switch (the Virtual Machine Platform without the full Hyper-V feature; WSL's network only):
+# vslop's own network, made (its first subnet clashes with WSL's: made again), used, removed at the end
+export VSLOP_STUB_HCN_STATE="$(winepath -w $B/hcnstate.txt)"
+rm -f $B/hcnstate.txt
 VSLOP_STUB_HCN=noswitch run noswitch -hda "$VHD" -guest-os linux -tpm none -net user
+[ ! -s $B/hcnstate.txt ] || { cat $B/hcnstate.txt; echo "FAIL: vslop's network or its endpoint left behind"; exit 1; }
+# a crashed run's network: joined, then removed
+printf 'own 172.29.16.0/20\n' >$B/hcnstate.txt
+VSLOP_STUB_HCN=noswitch run ownleft -hda "$VHD" -guest-os linux -tpm none -net user
+[ ! -s $B/hcnstate.txt ] || { cat $B/hcnstate.txt; echo "FAIL: a leftover network not removed"; exit 1; }
+# two VMs at once: the one that ends first leaves the network to the other, which removes it
+rm -f $B/hcnstate.txt $B/twoa.log
+VSLOP_STUB_HCN=noswitch VSLOP_STUB_HCS_RUN_MS=9000 VSLOP_STUB_HCS_LOG="$(winepath -w $B/twoa.log)" timeout 120 wine $B/win/vslop.exe -engine hcs \
+    -display none -hda "$VHD" -guest-os linux -tpm none -net user >$B/twoa.out 2>&1 &
+TWOA=$!
+for i in $(seq 100); do grep -q "^ep " $B/hcnstate.txt 2>/dev/null && break; sleep 0.2; done
+printf 'x' >$B/vm/disk2.vhd; cp $B/vm/disk.vhd $B/vm/disk2.vhd
+VSLOP_STUB_HCN=noswitch run twob -hda "$(winepath -w $B/vm/disk2.vhd)" -guest-os linux -tpm none -net user
+wait $TWOA || { cat $B/twoa.out; echo "FAIL: the first of two VMs"; exit 1; }
+grep -q "stays: 1 other VM is on it" $B/twob.out && grep -q "joined vslop's own network" $B/twob.out &&
+    grep -q "vslop's network \"VirtualSlop\" is removed" $B/twoa.out && [ ! -s $B/hcnstate.txt ] &&
+    ! grep -q "hcn-delete-network" $B/twob.log ||
+    { cat $B/twoa.out $B/twob.out $B/hcnstate.txt; echo "FAIL: two VMs on vslop's network"; exit 1; }
+rm -f $B/vm/disk2.vhd $B/vm/disk2.vmgs
+# it cannot be made, or Windows gives it a subnet in use every time: said, no network; the older form taken
+rm -f $B/hcnstate.txt
+VSLOP_STUB_HCN=noswitch-createfail run nsfail -hda "$VHD" -guest-os linux -tpm none -net user
+VSLOP_STUB_HCN=noswitch-clash run nsclash -hda "$VHD" -guest-os linux -tpm none -net user
+[ ! -s $B/hcnstate.txt ] || { cat $B/hcnstate.txt; echo "FAIL: a clashing network left behind"; exit 1; }
+VSLOP_STUB_HCN=noswitch-v1 run nsv1 -hda "$VHD" -guest-os linux -tpm none -net user
+VSLOP_STUB_HCN=noswitch run nscontained -hda "$VHD" -guest-os linux -tpm none -net user,restrict=internet
+unset VSLOP_STUB_HCN_STATE
 VSLOP_STUB_HCN=denied run denied -hda "$VHD" -guest-os linux -tpm none -net user
 unset VSLOP_STUB_HCN
 rm -f $B/fail.log
@@ -123,7 +154,22 @@ assert s3["Name"] == s1["Name"], "one name per VM"
 st = calls("stale")
 assert st.index(("hcn-delete-endpoint", "99999999-8888-7777-6666-555555555555")) < [k for k, _ in st].index("hcn-create-endpoint")
 assert not any(k == "hcn-create-endpoint" for k, _ in calls("contained")), "a restricted card got the Default Switch"
-for name in ("noswitch", "denied", "contained"):
+for name in ("noswitch", "ownleft", "twob", "nsv1"):   # on vslop's own network
+    c = calls(name)
+    ep = json.loads(next(v for k, v in c if k == "hcn-create-endpoint"))
+    assert ep["HostComputeNetwork"] == "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90", (name, ep)
+    assert "NetworkAdapters" in doc(c)["VirtualMachine"]["Devices"], name
+    assert not any(k == "hcn-delete-network" and v != "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90" for k, v in c), "another network deleted"
+made = [json.loads(v) for k, v in calls("noswitch") if k == "hcn-create-network"]
+assert len(made) == 2 and made[0]["Type"] == "ICS" and made[0]["Name"] == "VirtualSlop" and made[0]["Flags"] == 9 and \
+    made[0]["SchemaVersion"] == {"Major": 2, "Minor": 0}, made
+assert not any(k == "hcn-create-network" for k, _ in calls("ownleft")), "a leftover network made again"
+v1 = [json.loads(v) for k, v in calls("nsv1") if k == "hcn-create-network"]
+assert len(v1) == 4 and "SchemaVersion" in v1[0] and "SchemaVersion" not in v1[1] and v1[1]["IsolateSwitch"] is True, v1
+for name in ("noswitch", "ownleft", "nsv1"):
+    assert calls(name)[-1][0] != "hcn-create-endpoint" and ("hcn-delete-network", "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90") in calls(name), name
+assert not any(k.startswith("hcn-create") for k, _ in calls("nscontained")), "a restricted card made vslop's network"
+for name in ("nsfail", "nsclash", "denied", "contained", "nscontained"):
     c = calls(name)
     assert "NetworkAdapters" not in doc(c)["VirtualMachine"]["Devices"] and not any(k == "hcn-create-endpoint" for k, _ in c), name
 assert not any(k.startswith("hcn-") for k, _ in calls("win")), "no card in vm.cfg: no network"
@@ -140,15 +186,20 @@ vm = doc(g)["VirtualMachine"]
 assert vm["GuestState"]["GuestStateFilePath"].lower().endswith("other.vmgs"), vm["GuestState"]
 assert any(k == "grant" and v.lower().endswith("other.vmgs") for k, v in g)
 EOF
-grep -q "Default Switch\" network is not on this computer" $B/noswitch.out && grep -q "starts without one" $B/noswitch.out &&
+grep -q "no Default Switch on this computer: made vslop's own network \"VirtualSlop\" (Windows' ICS NAT, 172.29.16.0/20" $B/noswitch.out &&
+    grep -q "had the subnet 172.20.0.0/20, which the network \"WSL (Hyper-V firewall)\" uses: made again" $B/noswitch.out &&
+    grep -q "vslop's network \"VirtualSlop\" is removed" $B/noswitch.out && ! grep -q "(message box)" $B/noswitch.out &&
+    grep -q "Default Switch\" network is not on this computer" $B/nsfail.out && grep -q "stand-in: refused" $B/nsfail.out &&
+    grep -q "(message box) The VM starts without a network: Hyper-V's \"Default Switch\" network is not on this computer (it comes only with the full Hyper-V feature" $B/nsfail.out &&
+    grep -q "Virtual Machine Platform" $B/nsfail.out &&
+    grep -q "got the subnet 127.0.0.0/24, which the host's adapter .* uses too" $B/nsclash.out && grep -q "(message box)" $B/nsclash.out &&
+    grep -q "no network adapter: this VM's network card it is restricted" $B/nscontained.out &&
     grep -q "access denied" $B/denied.out && grep -q "port forwards" $B/net.out &&
     grep -q "no network adapter: this VM's network card it is restricted" $B/contained.out &&
     grep -q "no network card in this VM's settings: no network adapter" $B/win.out &&
-    grep -q "(message box) The VM starts without a network: Hyper-V's \"Default Switch\" network is not on this computer. It comes only with the full Hyper-V feature" $B/noswitch.out &&
-    grep -q "Virtual Machine Platform" $B/noswitch.out &&
     grep -q "(message box) The VM starts without a network: its network card it is restricted" $B/contained.out &&
     ! grep -q "(message box)" $B/win.out $B/net.out ||
-    { cat $B/noswitch.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
+    { cat $B/noswitch.out $B/nsfail.out $B/nsclash.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
 # the control port's pause and resume (as the manager's Pause button): Hyper-V's calls, idempotent, stat says so;
 # shutdown while paused resumes first
 CP=$((20000 + RANDOM % 20000))
@@ -250,4 +301,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): said in a message box too), the guest tools disc and -cdrom as read-only ISOs, pause and resume through the control port (idempotent, stat, shutdown resumes first), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): vslop's own ICS network made, a clashing subnet made again, joined by a second VM and after a crash, removed by the last one; cannot be made or clashes: said in a message box too), the guest tools disc and -cdrom as read-only ISOs, pause and resume through the control port (idempotent, stat, shutdown resumes first), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"

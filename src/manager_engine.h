@@ -140,7 +140,7 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
 }
 
 /* -------------------------------------------------------- greying */
-#define MGR_HCS_NET_NOTE "Network (HCS): the first card is one adapter on Hyper-V's Default Switch (NAT): the guest gets an " \
+#define MGR_HCS_NET_NOTE "Network (HCS): the first card is one adapter on Hyper-V's Default Switch (NAT; without it, vslop's own \"VirtualSlop\" network): the guest gets an " \
     "address by DHCP from Windows and reaches the internet, the LAN and this computer. A card that is restricted (internet " \
     "only, this computer only, isolated, no host access), on an internal network, bridged, or with DNS control gets NO " \
     "network with HCS: the Default Switch cannot keep to that. Port forwarding is not used. No card: no network."

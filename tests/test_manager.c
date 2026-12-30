@@ -1819,7 +1819,7 @@ static void engine_tests(void)
           !u.on[MUI_RESET] && u.why[MUI_RESET] == ec.why[ECAP_RESET] && !u.on[MUI_RECORD], "HCS: snapshots, save state and reset greyed with engine_caps()'s reasons");
     CHECK(!u.on[MUI_NATIVE_DEVICES] && strstr(u.why[MUI_NATIVE_DEVICES], "GPU partition") && strstr(u.why[MUI_NATIVE_DEVICES], "kept in vm.cfg"),
           "HCS: vslop's own devices (3D, sound, shares, USB) greyed, kept in vm.cfg");
-    CHECK(u.on[MUI_NET] && u.why[MUI_NET] && strstr(u.why[MUI_NET], "Default Switch (NAT)") && strstr(u.why[MUI_NET], "Port forwarding") &&
+    CHECK(u.on[MUI_NET] && u.why[MUI_NET] && strstr(u.why[MUI_NET], "Default Switch (NAT; without it, vslop's own") && strstr(u.why[MUI_NET], "Port forwarding") &&
           strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
           "HCS: the network is the Default Switch, said");
     CHECK(!u.on[MUI_VIEW] && strstr(u.why[MUI_VIEW], "own window") && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&

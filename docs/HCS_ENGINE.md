@@ -594,7 +594,8 @@ manager's Network page) gets one synthetic network adapter on Hyper-V's
 **Default Switch**, the NAT Windows makes with the full Hyper-V feature
 (Windows Features > Hyper-V). HCS VMs themselves need only the Virtual
 Machine Platform, which does not bring the Default Switch: a host with
-only that (and WSL, whose network is its own) has no Default Switch. The
+only that (and WSL, whose network is its own) has no Default Switch, and
+there vslop makes **its own network, "VirtualSlop"** (below). The
 guest gets an address by DHCP from Windows (172.x, changing with Windows'
 own choice of subnet) and reaches the internet and the LAN through this
 computer, and reaches this computer too, as a Hyper-V Manager VM on the
@@ -629,11 +630,13 @@ Network service (computenetwork.dll):
    its name `VirtualSlop-<16 hex digits of the disk's path>`; other VMs'
    endpoints are never touched;
 2. finds the network named "Default Switch" (by name; its id is not
-   relied on) and creates an endpoint on it with the VM's MAC;
+   relied on), or else makes or joins vslop's own network (above), and
+   creates an endpoint on it with the VM's MAC;
 3. names the endpoint in the create document
    (`Devices.NetworkAdapters`);
 4. deletes the endpoint when the VM is off, on every way out (an error
-   after it was made too).
+   after it was made too), and vslop's own network when no endpoint is
+   left on it.
 
 The MAC: `,mac=` of the card in vm.cfg when given; else `hcs-mac`
 (vm.cfg, `-hcs-mac`), which vslop-manager writes at the first HCS start
@@ -642,8 +645,58 @@ same NIC and DHCP lease; else, from a command line without either, one
 made from the disk's path (stable while the VM stays where it is). Never
 a host MAC.
 
-If the Default Switch is missing (the Virtual Machine Platform without
-the full Hyper-V feature) or HCN refuses (an old Windows, access denied),
+### vslop's own network (no Default Switch, 0.7.0)
+
+When the Default Switch is missing (the Virtual Machine Platform without
+the full Hyper-V feature) and a VM with a network card (not a blocked
+one, above) starts, vslop makes a network of its own and puts the VM's
+endpoint on it:
+
+- **What it is:** an HCN network of type ICS, the kind WSL uses on the
+  same hosts and the Default Switch is: Windows' Internet Connection
+  Sharing gives the guest DHCP, a DNS proxy and NAT to the internet and
+  the LAN. Name **VirtualSlop**, fixed id
+  `5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90`, flags EnableDnsProxy and
+  EnableNonPersistent (Microsoft's published HCN schema 2.0; if this
+  Windows refuses that form, the older one WSL sends, with
+  `IsolateSwitch`). Non-persistent: Windows drops it at a restart.
+- **Its subnet** is Windows' choice (none is asked for). vslop reads it
+  back and compares it with every IPv4 address of the host's adapters
+  and every other HCN network (WSL's, Docker's, ...); a clash: deleted
+  and made again (three tries), then the VM starts without a network,
+  said. console.log names the subnet ("made vslop's own network
+  "VirtualSlop" (Windows' ICS NAT, 172.x.x.x/20 ...)").
+- **Shared by all HCS VMs.** A machine-wide lock (the named mutex
+  `Global\VirtualSlop-HCN`) keeps two vslops from making, joining or
+  deleting it at once. A network a crashed run left is joined (and
+  checked again for a clash); one with vslop's id but another name is
+  left alone and the VM starts without a network.
+- **Removed by the last VM on it:** at the end of each run vslop deletes
+  its endpoint, lists the endpoints left on the network, and deletes the
+  network when there are none. If it cannot be listed or deleted, console.log
+  says so and how to remove it; it also goes at the next restart.
+- **Never another's.** Only vslop's own id is ever made or deleted; the
+  Default Switch, WSL's network and every other network are only read
+  (their subnets, for the clash check).
+- **By hand:** in an administrator PowerShell, `hnsdiag list networks`
+  shows it as `VirtualSlop`; `hnsdiag delete networks
+  5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90` removes it (stop the HCS VMs
+  first), or restart Windows.
+- **Containment:** the same as the Default Switch (above): a card with
+  `restrict=`, `nohost`, an internal network, a bridge, `dns=`/`dns-hosts=`
+  or `-profile secure` gets no adapter, and no network is made for it.
+  vslop opens no firewall rule; what the guest reaches on this computer
+  is in SECURITY.md ("HCS engine").
+- **Only the owner's PC can confirm** (the stand-in DLL in
+  `tests/test_hcs_wine.sh` checks vslop's side: the settings sent, the
+  clash retry, the join, two VMs at once, the last one removing it, a
+  refusal said): that HNS takes the schema 2.0 ICS form without an
+  `Ipams` list (else the older form is used), the subnet it picks, that
+  the guest gets DHCP and DNS on it, and that the delete after the VM is
+  off succeeds with the dropped privileges of an elevated run.
+
+If the Default Switch is missing and vslop's own network cannot be
+made or used, or HCN refuses (an old Windows, access denied),
 vslop says so with the reason, in console.log and in a message box over
 the VM's window, and the VM starts without a network. A card that is
 blocked (above) is said the same way. Rights: HCN is the Host Network Service's; like HCS it takes

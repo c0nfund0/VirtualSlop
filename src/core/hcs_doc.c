@@ -487,6 +487,71 @@ int hcs_doc_endpoint(JsonW *w, const char *network_id, const char *name, const c
     return jw_text(w) != NULL;
 }
 
+int hcs_doc_own_network(JsonW *w, int v1)
+{
+    jw_obj(w);
+    if (!v1) {
+        jw_key(w, "SchemaVersion"); jw_obj(w);
+        jw_key(w, "Major"); jw_int(w, 2);
+        jw_key(w, "Minor"); jw_int(w, 0);
+        jw_end(w);
+        jw_key(w, "Owner"); jw_str(w, HCS_OWN_NET_NAME);
+    }
+    jw_key(w, "Name"); jw_str(w, HCS_OWN_NET_NAME);
+    jw_key(w, "Type"); jw_str(w, "ICS");
+    if (v1) { jw_key(w, "IsolateSwitch"); jw_bool(w, 1); }
+    jw_key(w, "Flags"); jw_int(w, 1 | 8);   /* EnableDnsProxy (v1: EnableDns), EnableNonPersistent */
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
+
+int hcs_prefix4_parse(const char *s, size_t n, uint32_t *addr, int *len)
+{
+    uint32_t a = 0;
+    int part = 0, val = -1, plen = -1;
+    for (size_t i = 0; i <= n; i++) {
+        char c = i < n ? s[i] : 0;
+        if (c >= '0' && c <= '9') {
+            val = (val < 0 ? 0 : val) * 10 + (c - '0');
+            if (val > 255 || (part == 4 && val > 32)) return 0;
+        } else if ((c == '.' && part < 3) || (c == '/' && part == 3) || (c == 0 && part == 4)) {
+            if (val < 0) return 0;
+            if (part < 4) a = a << 8 | (uint32_t)val; else plen = val;
+            part++;
+            val = -1;
+        } else return 0;
+    }
+    if (part != 5 || plen < 0) return 0;
+    *addr = a;
+    *len = plen;
+    return 1;
+}
+int hcs_json_prefix4(const char *j, uint32_t *addr, int *len)
+{
+    static const char *const keys[] = { "\"IpAddressPrefix\"", "\"AddressPrefix\"" };
+    for (const char *p = j; p && *p; p++) {
+        for (int k = 0; k < 2; k++) {
+            size_t kl = strlen(keys[k]);
+            if (strncmp(p, keys[k], kl)) continue;
+            const char *v = p + kl;
+            while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+            if (*v++ != ':') break;
+            while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+            if (*v++ != '"') break;
+            const char *e = v;
+            while (*e && *e != '"' && e - v < 20) e++;
+            if (*e == '"' && hcs_prefix4_parse(v, (size_t)(e - v), addr, len)) return 1;
+        }
+    }
+    return 0;
+}
+int hcs_prefix4_overlap(uint32_t a, int alen, uint32_t b, int blen)
+{
+    int l = alen < blen ? alen : blen;
+    uint32_t m = l <= 0 ? 0 : l >= 32 ? 0xFFFFFFFFu : ~(0xFFFFFFFFu >> l);
+    return (a & m) == (b & m);
+}
+
 static void hcs_part_note(char *notes, size_t n, const char *what)
 {
     if (!n || strstr(notes, what)) return;

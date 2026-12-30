@@ -4872,7 +4872,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     ST(IsWindowEnabled(GetDlgItem(sd, IDC_GPU)) && IsWindowEnabled(GetDlgItem(sd, IDC_HCS_SB)) && IsDlgButtonChecked(sd, IDC_HCS_SB) &&
        IsDlgButtonChecked(sd, IDC_TPM) && !IsWindowEnabled(GetDlgItem(sd, IDC_TPMFILE)) && strstr(t, "snapshots: ") && strstr(t, "reset: ") &&
        strstr(t, "kept in vm.cfg") && !IsWindowEnabled(GetDlgItem(sd, IDC_GPU3D)) && !IsWindowEnabled(GetDlgItem(sd, IDC_AUDIO)) &&
-       strstr(t, "Default Switch (NAT)"),
+       strstr(t, "Default Switch (NAT; without it, vslop's own"),
        "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, 3D and sound greyed, the limits listed: %s", t);
     get_text8(sd, 3400, t, sizeof t);
     ST(strstr(t, "Hyper-V's Default Switch") != NULL, "Network page with HCS: the Default Switch said: %s", t);
