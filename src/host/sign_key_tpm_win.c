@@ -138,17 +138,68 @@ static int skt_name_ok(const char *s, size_t n, wchar_t *out)
 }
 
 /* ------------------------------------------------------------ the key */
+/* the RSA key's public part as a certificate's SubjectPublicKeyInfo: the
+ * RSAPublicKey DER built here from NCryptExportKey's BCRYPT_RSAPUBLIC_BLOB
+ * (allowed for a non-exportable key), rather than through
+ * CryptExportPublicKeyInfo, which not every crypt32 takes an NCrypt
+ * handle in (Wine). pki->PublicKey.pbData points into der[]. */
+typedef struct {
+    CERT_PUBLIC_KEY_INFO pki;
+    BYTE der[600];
+} SktPub;
+static size_t skt_der_int(BYTE *o, const BYTE *v, size_t n)
+{
+    while (n > 1 && !v[0]) { v++; n--; }
+    size_t lead = (v[0] & 0x80) ? 1 : 0, len = n + lead, h = 0;
+    o[h++] = 0x02;
+    if (len < 0x80) o[h++] = (BYTE)len;
+    else if (len < 0x100) { o[h++] = 0x81; o[h++] = (BYTE)len; }
+    else { o[h++] = 0x82; o[h++] = (BYTE)(len >> 8); o[h++] = (BYTE)len; }
+    if (lead) o[h++] = 0;
+    memcpy(o + h, v, n);
+    return h + n;
+}
+static int skt_public(NCRYPT_KEY_HANDLE key, SktPub *p)
+{
+    BYTE blob[1024], body[600];
+    DWORD n = 0;
+    if (NCryptExportKey(key, 0, BCRYPT_RSAPUBLIC_BLOB, NULL, blob, sizeof blob, &n, 0) != ERROR_SUCCESS ||
+        n < sizeof(BCRYPT_RSAKEY_BLOB))
+        return 0;
+    BCRYPT_RSAKEY_BLOB h;
+    memcpy(&h, blob, sizeof h);
+    if (h.Magic != BCRYPT_RSAPUBLIC_MAGIC || !h.cbPublicExp || h.cbPublicExp > 8 || !h.cbModulus || h.cbModulus > 512 ||
+        sizeof h + h.cbPublicExp + h.cbModulus > n)
+        return 0;
+    const BYTE *e = blob + sizeof h, *m = e + h.cbPublicExp;
+    size_t bl = skt_der_int(body, m, h.cbModulus);
+    bl += skt_der_int(body + bl, e, h.cbPublicExp);
+    size_t o = 0;
+    p->der[o++] = 0x30;   /* SEQUENCE { modulus, publicExponent } */
+    if (bl < 0x80) p->der[o++] = (BYTE)bl;
+    else if (bl < 0x100) { p->der[o++] = 0x81; p->der[o++] = (BYTE)bl; }
+    else { p->der[o++] = 0x82; p->der[o++] = (BYTE)(bl >> 8); p->der[o++] = (BYTE)bl; }
+    memcpy(p->der + o, body, bl);
+    static BYTE null_params[2] = { 0x05, 0x00 };
+    memset(&p->pki, 0, sizeof p->pki);
+    p->pki.Algorithm.pszObjId = (LPSTR)szOID_RSA_RSA;
+    p->pki.Algorithm.Parameters.cbData = 2;
+    p->pki.Algorithm.Parameters.pbData = null_params;
+    p->pki.PublicKey.cbData = (DWORD)(o + bl);
+    p->pki.PublicKey.pbData = p->der;
+    return 1;
+}
+
 static int skt_matches(NCRYPT_KEY_HANDLE key, const uint8_t *der, size_t dern)
 {
-    DWORD n = 0;
-    CERT_PUBLIC_KEY_INFO *pki = NULL;
+    SktPub pub;
     PCCERT_CONTEXT c = CertCreateCertificateContext(X509_ASN_ENCODING, der, (DWORD)dern);
     int ok = 0;
-    /* key spec 0: an NCrypt key handle (AT_SIGNATURE is for CryptoAPI providers: ERROR_INVALID_PARAMETER) */
-    if (c && CryptExportPublicKeyInfo(key, 0, X509_ASN_ENCODING, NULL, &n) && (pki = malloc(n)) &&
-        CryptExportPublicKeyInfo(key, 0, X509_ASN_ENCODING, pki, &n))
-        ok = CertComparePublicKeyInfo(X509_ASN_ENCODING, pki, &c->pCertInfo->SubjectPublicKeyInfo);
-    free(pki);
+    if (c && skt_public(key, &pub)) {   /* the modulus and exponent compared, as DER */
+        const CRYPT_BIT_BLOB *cb = &c->pCertInfo->SubjectPublicKeyInfo.PublicKey;
+        ok = !strcmp(c->pCertInfo->SubjectPublicKeyInfo.Algorithm.pszObjId, szOID_RSA_RSA) &&
+             cb->cbData == pub.pki.PublicKey.cbData && !memcmp(cb->pbData, pub.der, cb->cbData);
+    }
     if (c) CertFreeCertificateContext(c);
     return ok;
 }
@@ -224,8 +275,8 @@ static int skt_certify(SkTpm *k, const char *vm_name, char *err, size_t errn)
     }
     CERT_NAME_BLOB subject = { nl, nm };
     BYTE *eku_enc = NULL, *ku_enc = NULL, *bc_enc = NULL, *ski_enc = NULL;
-    DWORD eku_n, ku_n, bc_n, ski_n, pki_n = 0;
-    CERT_PUBLIC_KEY_INFO *pki = NULL;
+    DWORD eku_n, ku_n, bc_n, ski_n;
+    SktPub pub;
     PCCERT_CONTEXT cert = NULL;
     int ok = 0;
     LPSTR eku_ids[] = { (LPSTR)szOID_PKIX_KP_CODE_SIGNING, (LPSTR)"1.3.6.1.4.1.2312.16.1.2" };
@@ -235,9 +286,8 @@ static int skt_certify(SkTpm *k, const char *vm_name, char *err, size_t errn)
     CERT_BASIC_CONSTRAINTS2_INFO bc = { FALSE, FALSE, 0 };
     BYTE ski[20];
     DWORD ski_len = sizeof ski;
-    if (!CryptExportPublicKeyInfo(k->key, 0, X509_ASN_ENCODING, NULL, &pki_n) || !(pki = malloc(pki_n)) ||
-        !CryptExportPublicKeyInfo(k->key, 0, X509_ASN_ENCODING, pki, &pki_n) ||
-        !CryptHashCertificate(0, CALG_SHA1, 0, pki->PublicKey.pbData, pki->PublicKey.cbData, ski, &ski_len)) {
+    if (!skt_public(k->key, &pub) ||
+        !CryptHashCertificate(0, CALG_SHA1, 0, pub.pki.PublicKey.pbData, pub.pki.PublicKey.cbData, ski, &ski_len)) {
         snprintf(err, errn, "the TPM key's public part cannot be read (error 0x%08lX)", GetLastError());
         goto out;
     }
@@ -276,7 +326,6 @@ static int skt_certify(SkTpm *k, const char *vm_name, char *err, size_t errn)
     k->dern = cert->cbCertEncoded;
     ok = 1;
 out:
-    free(pki);
     LocalFree(eku_enc);
     LocalFree(ku_enc);
     LocalFree(bc_enc);
