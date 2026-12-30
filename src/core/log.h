@@ -22,6 +22,10 @@
  * fprintf(stderr, ...)": once (n times) per call site, from any thread. */
 enum { LOG_ERR, LOG_WARN, LOG_NOTE, LOG_DEBUG };
 extern int g_log_level;
+/* NULL: vlog() writes to stderr. Set: every vlog() line goes to it instead
+ * (the text without "vslop: "): vslop.exe's -console-log when its stderr
+ * turned out not to reach the file. */
+extern void (*g_log_sink)(const char *line);
 #if defined(__MINGW32__)
 void vlog(int level, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));   /* %llu, as fprintf takes it there */
 #elif defined(__GNUC__)

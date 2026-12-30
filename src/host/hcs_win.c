@@ -393,6 +393,8 @@ typedef struct {
     volatile LONG running;          /* 1 from the start until the exit */
     volatile LONG shutdown_asked;   /* 1: a request is wanted; 2: sent */
     volatile LONG poweroff_asked;
+    volatile LONG off_failed;       /* the last switching off failed: its HRESULT (stat says so) */
+    volatile LONG cleaning;         /* the VM is off, vslop cleans up (stat: "off, cleaning up") */
     volatile LONGLONG deadline;     /* GetTickCount64() to switch off at, 0 = none */
     volatile LONG ctrl_c;
     int gpu;                        /* GPU_PARTITION: given */
@@ -453,12 +455,13 @@ static void hcs_stat(void *ctx, char *out, size_t n)
     snprintf(out, n,
              "paused %d, engine hcs\n"
              "engine: hcs (Hyper-V's Host Compute Service)\n"
-             "state: %s%s\n"
+             "state: %s%s%s\n"
              "disk: %s\n"
              "memory: %u MB\ncpus: %d\n"
              "gpu: %s\n",
-             hs.paused != 0, !hs.running ? "off" : hs.paused ? "paused" : hs.shutdown_asked ? "running, shutdown asked" : "running",
+             hs.paused != 0, !hs.running ? (hs.cleaning ? "off, cleaning up" : "off") : hs.paused ? "paused" : hs.shutdown_asked ? "running, shutdown asked" : "running",
              left >= 0 && hs.running ? (left > 0 ? ", switching off soon" : ", switching off") : "",
+             hs.running && hs.off_failed ? (hs.poweroff_asked ? ", switching off failed: trying again" : ", switching off failed") : "",
              hs.vhd_name, hs.memory_mb, hs.cpus, hs.gpu ? "partition (every host GPU, Mirror)" : "none");
 }
 
@@ -507,10 +510,27 @@ static DWORD WINAPI hcs_waiter(void *arg)
         }
         if (GetTickCount64() - t0 < 100) WaitForSingleObject(hs.wake, 500);   /* an immediate answer: do not spin */
         LONGLONG dl = hs.deadline;
-        if (hs.poweroff_asked || (dl && (LONGLONG)GetTickCount64() >= dl)) {
-            hcs_call("switching the VM off", hs.sys, hcs.Terminate, NULL);
-            InterlockedExchange(&hs.poweroff_asked, 0);
+        static ULONGLONG off_next;
+        static int off_tries;
+        if ((hs.poweroff_asked || (dl && (LONGLONG)GetTickCount64() >= dl)) && GetTickCount64() >= off_next) {
+            HRESULT thr = hcs_call("switching the VM off", hs.sys, hcs.Terminate, NULL);
             InterlockedExchange64(&hs.deadline, 0);
+            if (SUCCEEDED(thr)) {
+                InterlockedExchange(&hs.off_failed, 0);
+                InterlockedExchange(&hs.poweroff_asked, 0);
+                off_tries = 0;
+            } else if (++off_tries < 5) {   /* again in 2 s: the control port said OK, so it is not let go */
+                InterlockedExchange(&hs.off_failed, (LONG)thr);
+                InterlockedExchange(&hs.poweroff_asked, 1);
+                off_next = GetTickCount64() + 2000;
+                vlog(LOG_WARN, "-engine hcs: switching the VM off failed (0x%08lX): trying again (%d of 5)", (unsigned long)thr, off_tries + 1);
+            } else {
+                InterlockedExchange(&hs.off_failed, (LONG)thr);
+                InterlockedExchange(&hs.poweroff_asked, 0);
+                off_tries = 0;
+                vlog(LOG_ERR, "-engine hcs: switching the VM off failed 5 times (0x%08lX): the VM still runs; shut it down from inside, "
+                     "or end it in an administrator PowerShell: hcsdiag kill (docs/HCS_ENGINE.md)", (unsigned long)thr);
+            }
         }
         if (InterlockedCompareExchange(&hs.shutdown_asked, 2, 1) == 1) {
             HANDLE t = CreateThread(NULL, 0, hcs_asker, NULL, 0, NULL);
@@ -894,6 +914,19 @@ static void hcs_iso_release(const wchar_t *wid)
     }
 }
 
+/* hcn_exit() with a limit: the Host Network Service may not answer (a
+ * delete that hangs); after ms the run goes on to the sealing, said, and
+ * the endpoint or network is removed by the next start or a restart */
+static DWORD WINAPI hcn_exit_thread(void *arg) { (void)arg; hcn_exit(); return 0; }
+static void hcn_exit_bounded(DWORD ms)
+{
+    HANDLE t = CreateThread(NULL, 0, hcn_exit_thread, NULL, 0, NULL);
+    if (!t) { hcn_exit(); return; }
+    if (WaitForSingleObject(t, ms) != WAIT_OBJECT_0)
+        vlog(LOG_WARN, "-engine hcs: cleaning up: the Host Network Service did not answer in %lu s: going on; the next start removes "
+             "what is left (or: hnsdiag delete networks " HCS_OWN_NET_ID ", or a restart)", (unsigned long)(ms / 1000));
+    CloseHandle(t);
+}
 static const wchar_t *hcs_fail_vmgs, *hcs_fail_vmrs;   /* the state files' access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
@@ -1180,12 +1213,19 @@ int hcs_run(const HcsRun *r)
         if (!shown) vlog(LOG_WARN, "-engine hcs: no window: the VM runs on; Ctrl-C (or the control port's shutdown) ends it");
     }
     WaitForSingleObject(hs.ended, INFINITE);
+    /* each step said before it starts, so a hang shows where it is; the
+     * network's are bounded, the sealing never is (cut short, the plain
+     * copy would be lost) */
+    InterlockedExchange(&hs.cleaning, 1);
+    vlog(LOG_NOTE, "-engine hcs: the VM has ended; cleaning up: the guest agent and signing listeners");
     agent_hvsock_stop();
     sign_hvsock_stop();
     if (!sign_hvsock_running()) sign_key_close(mok);
-    WaitForSingleObject(waiter, 10000);
+    if (WaitForSingleObject(waiter, 10000) != WAIT_OBJECT_0) vlog(LOG_WARN, "-engine hcs: cleaning up: the VM's waiter did not end in 10 s");
     CloseHandle(waiter);
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: closing the compute system");
     hcs.Close(sys);
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: taking back the VM's access to its files");
     hr = hcs.Revoke(wid, vhd);
     if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
     hcs.Revoke(wid, wvmgs);
@@ -1195,7 +1235,10 @@ int hcs_run(const HcsRun *r)
     free(wvmrs);
     free(wid);
     free(vhd);
-    hcn_exit();
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: the network endpoint");
+    const char *nm = getenv("VSLOP_HCS_TEST_NET_MS");   /* tests: a shorter limit */
+    hcn_exit_bounded(nm && atoi(nm) > 0 ? (DWORD)atoi(nm) : 30000);
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: the guest state");
     hcs_seal_finish();
     vlog(LOG_NOTE, "-engine hcs: the VM is off");
     return 0;

@@ -340,4 +340,22 @@ static int mgr_hcs_convert(const ImgSrc *src, VhdWriteFn wr, void *wr_ctx, VhdPr
     return ok;
 }
 
+/* An HCS VM asked to stop, from its `stat` (untrusted text, only searched
+ * for fixed phrases): MGR_STOP_CLEANING the VM is off and vslop cleans up
+ * (the network, the guest state's sealing: console.log names the step),
+ * MGR_STOP_FAILED Hyper-V refused to switch it off (it still runs),
+ * MGR_STOP_RUNNING otherwise. */
+enum { MGR_STOP_RUNNING, MGR_STOP_CLEANING, MGR_STOP_FAILED };
+static int mgr_hcs_stop_state(const char *stat)
+{
+    const char *st = stat ? strstr(stat, "\nstate: ") : NULL;
+    if (!st) return MGR_STOP_RUNNING;
+    st += 8;
+    size_t n = strcspn(st, "\n");
+    if (n >= 16 && !strncmp(st, "off, cleaning up", 16)) return MGR_STOP_CLEANING;
+    for (const char *p = st; p + 20 <= st + n; p++)
+        if (!strncmp(p, "switching off failed", 20)) return MGR_STOP_FAILED;
+    return MGR_STOP_RUNNING;
+}
+
 #endif /* VSLOP_MANAGER_ENGINE_H */

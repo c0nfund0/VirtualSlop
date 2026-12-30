@@ -737,7 +737,11 @@ static int port_open(void)
         if (e != g_open_err || he != g_hv_err) {
             g_open_err = e; g_hv_err = he;
             if (he) say("cannot reach the host: no agent port (is vslop running with -agent?) and no Hyper-V socket (error %lu%s)",
-                        he, he == WSAEAFNOSUPPORT ? ": not a Hyper-V guest" : "");
+                        he, he == WSAEAFNOSUPPORT ? ": not a Hyper-V guest"
+                          : he == WSAEACCES ? " WSAEACCES: access denied - this account may not open the Hyper-V socket"
+                          : he == WSAECONNREFUSED ? " WSAECONNREFUSED: nothing listens on the host (vslop not running, or its "
+                                                    "guest agent listener failed: see console.log)"
+                          : he == WSAETIMEDOUT ? " WSAETIMEDOUT: the host did not answer" : "");
             else say("cannot open the port (error %lu%s)", e,
                      e == ERROR_ACCESS_DENIED ? ": access denied - run the guest tools' install.cmd again" :
                      e == ERROR_FILE_NOT_FOUND ? ": not there - is vslop running with -agent?" : "");

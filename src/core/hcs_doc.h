@@ -167,17 +167,29 @@ int hcs_view_pipe_name(const char *id, char *out, size_t outn);
  * HCS VMs, by this fixed id and name, an ICS network as WSL's (DHCP, DNS
  * proxy and NAT from Windows' Internet Connection Sharing), non-persistent
  * (gone at a restart), its subnet chosen by Windows; deleted when the last
- * VM on it stops (host/hcn_win.c). */
+ * VM on it stops (host/hcn_win.c). The flags ask HNS for a DHCP server:
+ * ICS alone gives none (owner's PC, 90e6384: 169.254 in the guest). */
 #define HCS_OWN_NET_NAME "VirtualSlop"
 #define HCS_OWN_NET_ID   "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90"
+/* EnableDnsProxy 1 | EnableDhcpServer 2 | EnableNonPersistent 8: the guest
+ * asks for its address by DHCP (WSL's own network has no DHCP server: WSL
+ * gives its guest the endpoint's address itself) */
+#define HCS_NET_FLAG_DHCP  2
+#define HCS_OWN_NET_FLAGS  (1 | HCS_NET_FLAG_DHCP | 8)
 /* HcnCreateNetwork's settings for it: v2 (Microsoft's published HCN
- * schema 2.0: Name, Type "ICS", Flags EnableDnsProxy|EnableNonPersistent),
+ * schema 2.0: Name, Type "ICS", Flags HCS_OWN_NET_FLAGS),
  * or v1 = 1 the older form WSL sends (Name, Type, IsolateSwitch, Flags) */
 int hcs_doc_own_network(JsonW *w, int v1);
 /* An IPv4 prefix in HCN's answer: the first "IpAddressPrefix" or
  * "AddressPrefix" string anywhere in j that is "a.b.c.d/n" (untrusted,
  * bounded). 1 = *addr (host order) and *len set. */
 int hcs_json_prefix4(const char *j, uint32_t *addr, int *len);
+/* HCN's answer about an endpoint or network (untrusted): the first value
+ * of key at any depth (a string, a number, an array's first one) when it
+ * is made only of digits, hex letters, '.', ':', '/' and ',' (addresses,
+ * a prefix, a number); 1 = out holds it. Nothing else (a name, a path, a
+ * SID) comes out, so it may be logged. */
+int hcs_json_addr(const char *j, const char *key, char *out, size_t outn);
 /* "a.b.c.d/n" -> host order; 1 = valid */
 int hcs_prefix4_parse(const char *s, size_t n, uint32_t *addr, int *len);
 /* 1 = the two IPv4 prefixes share an address */

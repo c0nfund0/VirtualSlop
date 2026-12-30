@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 int g_log_level = LOG_NOTE;
+void (*g_log_sink)(const char *line);
 void vlog(int level, const char *fmt, ...)
 {
     if (level > g_log_level && level != LOG_DEBUG) return;   /* a trace's line: its trace decided */
@@ -13,6 +14,7 @@ void vlog(int level, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
+    if (g_log_sink) { g_log_sink(line); return; }   /* vslop.exe -console-log when stderr cannot reach the file */
     fprintf(stderr, "vslop: %s\n", line);   /* one call: lines from two threads do not mix */
 }
 

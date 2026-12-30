@@ -98,8 +98,12 @@ __declspec(dllexport) HRESULT WINAPI HcsStartComputeSystem(HCS_SYSTEM s, HCS_OPE
 __declspec(dllexport) HRESULT WINAPI HcsTerminateComputeSystem(HCS_SYSTEM s, HCS_OPERATION op, PCWSTR o)
 {
     (void)s; (void)op; (void)o;
-    InterlockedExchange(&ended, 1);
     out("terminate", NULL);
+    char v[16];   /* "terminate": refused twice, then done; "terminate-never": always refused */
+    DWORD n = GetEnvironmentVariableA("VSLOP_STUB_HCS_FAIL", v, sizeof v);
+    static int refused;
+    if (n && n < sizeof v && (!strcmp(v, "terminate-never") || (!strcmp(v, "terminate") && refused++ < 2))) return E_ACCESSDENIED;
+    InterlockedExchange(&ended, 1);
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI HcsShutDownComputeSystem(HCS_SYSTEM s, HCS_OPERATION op, PCWSTR o)

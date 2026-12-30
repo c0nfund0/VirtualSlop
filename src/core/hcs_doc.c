@@ -500,7 +500,7 @@ int hcs_doc_own_network(JsonW *w, int v1)
     jw_key(w, "Name"); jw_str(w, HCS_OWN_NET_NAME);
     jw_key(w, "Type"); jw_str(w, "ICS");
     if (v1) { jw_key(w, "IsolateSwitch"); jw_bool(w, 1); }
-    jw_key(w, "Flags"); jw_int(w, 1 | 8);   /* EnableDnsProxy (v1: EnableDns), EnableNonPersistent */
+    jw_key(w, "Flags"); jw_int(w, HCS_OWN_NET_FLAGS);   /* EnableDnsProxy (v1: EnableDns), EnableDhcpServer, EnableNonPersistent */
     jw_end(w);
     return jw_text(w) != NULL;
 }
@@ -706,4 +706,44 @@ int hcs_json_ids(const char *j, char ids[][40], int max)
         p++;
     }
     return k;
+}
+
+/* the first value of key at any depth: a string, a number, or an array's
+ * first string or number; kept only when every byte is one an address,
+ * a prefix or a number has (digits, hex letters, '.', ':', '/'), so a
+ * name, a path or a SID never comes out of it */
+int hcs_json_addr(const char *j, const char *key, char *out, size_t outn)
+{
+    size_t kl = strlen(key);
+    for (const char *p = j; p && *p; ) {
+        if (*p != '"') { p++; continue; }
+        const char *e = hcs_js_skip(p, NULL);
+        if (!e) return 0;
+        const char *c = hcs_js_ws(e);
+        if (*c != ':' || (size_t)(e - p - 2) != kl || memcmp(p + 1, key, kl)) { p = e; continue; }
+        const char *v = hcs_js_ws(c + 1);
+        if (*v == '[') v = hcs_js_ws(v + 1);
+        const char *b = v, *end;
+        if (*v == '"') {
+            int esc = 0;
+            end = hcs_js_skip(v, &esc);
+            if (!end || esc) return 0;
+            b = v + 1;
+            end--;
+        } else {
+            end = v;
+            while ((*end >= '0' && *end <= '9') || *end == '-') end++;
+        }
+        size_t n = (size_t)(end - b);
+        if (!n || n + 1 > outn) return 0;
+        for (size_t i = 0; i < n; i++) {
+            char ch = b[i];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') || ch == '.' || ch == ':' || ch == '/' || ch == ','))
+                return 0;
+        }
+        memcpy(out, b, n);
+        out[n] = 0;
+        return 1;
+    }
+    return 0;
 }

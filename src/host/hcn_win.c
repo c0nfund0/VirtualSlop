@@ -298,7 +298,8 @@ static int hcn_own_network(char *why, size_t n)
     GUID id;
     hcn_guid(HCS_OWN_NET_ID, &id);
     int made = 0;
-    for (int attempt = 0; attempt < 4; attempt++) {
+    /* each pass opens it; at most one remake for missing DHCP and three for a clashing subnet */
+    for (int attempt = 0, clashes = 0, redone = 0; attempt < 10; attempt++) {
         HCN_NETWORK h = NULL;
         PWSTR rec = NULL;
         HRESULT hr = hcn.OpenNetwork(&id, &h, &rec);
@@ -310,14 +311,30 @@ static int hcn_own_network(char *why, size_t n)
             uint32_t a = 0;
             int len = 0, have = j && hcs_json_prefix4(j, &a, &len);
             int ours = j && hcs_json_str(j, "Name", name, sizeof name) && !strcmp(name, HCS_OWN_NET_NAME);
+            char fl[24];
+            int flags = j && hcs_json_addr(j, "Flags", fl, sizeof fl) ? atoi(fl) : -1;
             free(j);
             if (!ours) {   /* our fixed id with another name: not ours to use or delete */
                 snprintf(why, n, "a network with vslop's id but the name \"%.60s\" is there: left alone", name);
                 return 0;
             }
+            if (!made && !redone++ && flags >= 0 && !(flags & HCS_NET_FLAG_DHCP)) {   /* an older vslop's (90e6384): no DHCP server */
+                int users = hcn_endpoints_on(HCS_OWN_NET_ID);
+                if (users != 0) {
+                    snprintf(why, n, "vslop's network \"" HCS_OWN_NET_NAME "\" was made by an older vslop without a DHCP server "
+                             "(flags %d) and %s on it: shut the other HCS VMs down and start this one again", flags,
+                             users > 0 ? "other VMs are" : "VMs may be");
+                    return 0;
+                }
+                PWSTR r2 = NULL;
+                hcn.DeleteNetwork(&id, &r2);
+                hcn_free(&r2);
+                vlog(LOG_NOTE, "-engine hcs: vslop's network had no DHCP server (flags %d, an older vslop's): made again", flags);
+                continue;
+            }
             if (have && hcn_clash(a, len, clash, sizeof clash)) {
                 int users = hcn_endpoints_on(HCS_OWN_NET_ID);
-                if (users != 0 || attempt == 3) {
+                if (users != 0 || ++clashes > 3) {
                     if (users == 0) {   /* no VM on it: not left behind */
                         PWSTR r3 = NULL;
                         hcn.DeleteNetwork(&id, &r3);
@@ -366,8 +383,32 @@ static int hcn_own_network(char *why, size_t n)
         }
         if (!made) return 0;
     }
+    if (made && hcn_endpoints_on(HCS_OWN_NET_ID) == 0) {   /* not left behind */
+        PWSTR r4 = NULL;
+        hcn.DeleteNetwork(&id, &r4);
+        hcn_free(&r4);
+    }
     if (!why[0]) snprintf(why, n, "vslop's network could not be made");
     return 0;
+}
+
+/* what HNS gave the endpoint, in console.log: if the guest gets no DHCP
+ * answer, these can be set by hand in it (docs/HCS_ENGINE.md), which tells
+ * a DHCP fault from a NAT or firewall one. Only addresses and numbers
+ * (hcs_json_addr()): no name or SID. v2 keys first, then v1's. */
+static void hcn_say_endpoint(HCN_ENDPOINT e, const char *flags, const char *type)
+{
+    char ip[64] = "?", pl[8] = "?", gw[64] = "?", dns[160] = "?";
+    char *j = hcn.QueryEndpoint ? hcn_props((HRESULT (WINAPI *)(void *, PCWSTR, PWSTR *, PWSTR *))hcn.QueryEndpoint, e) : NULL;
+    if (j) {
+        if (!hcs_json_addr(j, "IpAddress", ip, sizeof ip)) hcs_json_addr(j, "IPAddress", ip, sizeof ip);
+        hcs_json_addr(j, "PrefixLength", pl, sizeof pl);
+        if (!hcs_json_addr(j, "NextHop", gw, sizeof gw)) hcs_json_addr(j, "GatewayAddress", gw, sizeof gw);
+        if (!hcs_json_addr(j, "ServerList", dns, sizeof dns)) hcs_json_addr(j, "DNSServerList", dns, sizeof dns);
+    }
+    vlog(LOG_NOTE, "-engine hcs: the network (type %s, flags %s) gave the VM's endpoint address %s/%s, gateway %s, DNS %s%s", type, flags,
+         ip, pl, gw, dns, j ? "" : " (its properties could not be read)");
+    free(j);
 }
 
 int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], char *why, size_t n)
@@ -433,6 +474,15 @@ int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], c
     }
     hr = hcn.CreateEndpoint(h, &eg, ws, &e, &rec);
     free(ws);
+    char h_props_flags[24] = "?", h_props_type[24] = "?";
+    if (SUCCEEDED(hr)) {   /* the network as HNS has it, for the log */
+        char *nj = hcn_props((HRESULT (WINAPI *)(void *, PCWSTR, PWSTR *, PWSTR *))hcn.QueryNetwork, h);
+        char t[24];
+        if (nj && !hcs_json_addr(nj, "Flags", h_props_flags, sizeof h_props_flags)) snprintf(h_props_flags, sizeof h_props_flags, "?");
+        if (nj && hcs_json_str(nj, "Type", t, sizeof t) && strspn(t, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == strlen(t))
+            snprintf(h_props_type, sizeof h_props_type, "%s", t);
+        free(nj);
+    }
     hcn.CloseNetwork(h);
     if (FAILED(hr)) {
         char what[80];
@@ -448,7 +498,10 @@ int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], c
         return 0;
     }
     hcn_free(&rec);
-    if (e) hcn.CloseEndpoint(e);
+    if (e) {
+        hcn_say_endpoint(e, h_props_flags, h_props_type);
+        hcn.CloseEndpoint(e);
+    }
     hcn_ep = eg;
     InterlockedExchange(&hcn_own_used, own);
     InterlockedExchange(&hcn_have, 1);

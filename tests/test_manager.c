@@ -735,6 +735,12 @@ static void service_tests(void)
         CHECK(mgr_agent_state("guest agent not connected (hvsock: waiting for the guest)\nclipboard both\n", as, sizeof as) &&
               strstr(as, "not connected") && strstr(as, "install.cmd") && strstr(as, "guest tools disc"), "agent state: not connected, how: %s", as);
         CHECK(mgr_agent_state("guest agent connected: \"x\" protocol 2 caps 63\n", as, sizeof as) && !strcmp(as, "connected"), "connected: %s", as);
+        CHECK(mgr_hcs_stop_state("paused 0, engine hcs\nengine: hcs\nstate: off, cleaning up\ndisk: x\n") == MGR_STOP_CLEANING &&
+              mgr_hcs_stop_state("paused 0, engine hcs\nstate: running, switching off failed\n") == MGR_STOP_FAILED &&
+              mgr_hcs_stop_state("paused 0, engine hcs\nstate: running, switching off failed: trying again\n") == MGR_STOP_FAILED &&
+              mgr_hcs_stop_state("paused 0, engine hcs\nstate: running\ndisk: switching off failed\n") == MGR_STOP_RUNNING &&
+              mgr_hcs_stop_state("state: off, cleaning up") == MGR_STOP_RUNNING && mgr_hcs_stop_state(NULL) == MGR_STOP_RUNNING &&
+              mgr_hcs_stop_state("x\nstate: off") == MGR_STOP_RUNNING, "an HCS VM asked to stop: its stat read");
         CHECK(mgr_agent_state("guest agent connected: \"x\" protocol 1 caps 1\nthis guest agent cannot set the clock: update the guest tools in the guest\n",
                               as, sizeof as) && strstr(as, "older agent"), "an older agent: %s", as);
         CHECK(mgr_agent_state("agent off\n", as, sizeof as) && strstr(as, "off"), "off: %s", as);

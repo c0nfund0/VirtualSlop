@@ -31,13 +31,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   often: no Default Switch, which comes only with the full Hyper-V
   feature, not with the Virtual Machine Platform alone).
 - HCS: no Default Switch (the Virtual Machine Platform alone): vslop
-  makes its own network "VirtualSlop" (Windows' ICS NAT, as WSL's;
-  non-persistent; its subnet checked against the host's networks and made
+  makes its own network "VirtualSlop" (Windows' ICS NAT, as WSL's, with
+  HNS's DHCP server, which WSL's lacks; non-persistent; its subnet checked against the host's networks and made
   again on a clash), shared by the HCS VMs and removed by the last one; a
   crashed run's is joined. By hand: `hnsdiag delete networks
   5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90`, or a restart. A blocked card
   still gets no network; if it cannot be made, the VM starts without one,
-  said.
+  said. console.log gives the address, gateway and DNS HNS gave the VM,
+  and the guest agent's Hyper-V socket (listening, connected, ended and
+  why); the agent spells out WSAEACCES, WSAECONNREFUSED and WSAETIMEDOUT.
 - HCS: Pause and Resume from the manager and the control port (`pause`,
   `resume`, idempotent; `stat` starts "paused P"), the same call as the
   window's Machine > Pause; the window shows the paused picture (shaded,
@@ -57,7 +59,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   if it cannot write the file, its messages go to
   `%LOCALAPPDATA%\VirtualSlop\FOLDER-console.log` and a message box
   says so. The manager says when console.log holds only its own line
-  after an elevated run, and where to look.
+  after an elevated run, and where to look. vslop no longer frees its console (it hides it), binds
+  streams without a descriptor again, proves stderr reaches the file and
+  else writes its messages to the file directly.
+- HCS: a refused switch-off is logged, tried again and said by `stat`
+  and the manager; each cleaning-up step after the VM ends is logged,
+  the network's is bounded (30 s), and the manager shows "off, cleaning
+  up" meanwhile.
 - vslop-manager starts an HCS VM through one administrator prompt while
   the user is not in "Hyper-V Administrators", after explaining once per
   run how to join the group ("Don't show this again" kept in the

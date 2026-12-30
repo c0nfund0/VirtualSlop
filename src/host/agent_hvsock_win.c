@@ -100,10 +100,21 @@ static DWORD WINAPI ah_thread(void *arg)
         u_long nb = 1;
         if (ioctlsocket(c, FIONBIO, &nb) == 0) {
             AgentStream st = { &c, ah_recv, ah_send, ah_wait };
-            log_debug("agent", "agent: the guest connected on its Hyper-V socket");
+            /* in console.log (the HELLO line is the agent's own, "vslop: agent: guest agent connected"); a
+             * guest that keeps reconnecting is said 20 times, then only in the debug log */
+            static int said;
+            int say = said++ < 20;
+            if (say) vlog(LOG_NOTE, "-engine hcs: guest agent: the guest connected on its Hyper-V socket");
+            else log_debug("agent", "agent: the guest connected on its Hyper-V socket");
             int why = agent_stream_serve(&st, &ah.stop);
-            log_debug("agent", "agent: the Hyper-V socket connection ended (%s)", why == 0 ? "the guest closed it" : why > 0 ? "stop" : "error");
-        }
+            int err = WSAGetLastError();
+            char how[80];
+            if (why == 0) snprintf(how, sizeof how, "the guest closed it");
+            else if (why > 0) snprintf(how, sizeof how, "vslop stops");
+            else snprintf(how, sizeof how, "error %d%s", err, err == WSAECONNRESET ? ", reset by the guest" : "");
+            if (say) vlog(LOG_NOTE, "-engine hcs: guest agent: the Hyper-V socket connection ended (%s)", how);
+            else log_debug("agent", "agent: the Hyper-V socket connection ended (%s)", how);
+        } else vlog(LOG_WARN, "-engine hcs: guest agent: a connection could not be set up (error %d)", WSAGetLastError());
         closesocket(c);
         Sleep(AH_RECONNECT_MS);
     }
@@ -137,6 +148,8 @@ int agent_hvsock_start(const wchar_t *vm_id)
         return 0;
     }
     ah.ls = s;
+    vlog(LOG_NOTE, "-engine hcs: guest agent: listening on its Hyper-V socket (service %08x-facb-11e6-bd58-64006a7986d3, this VM only); "
+         "waiting for the guest tools", (unsigned)HCS_PORT_AGENT);
     ATOM_XCHG(&ah.stop, 0);
     ah.thread = CreateThread(NULL, 0, ah_thread, NULL, 0, NULL);
     if (!ah.thread) {

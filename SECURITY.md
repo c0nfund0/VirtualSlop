@@ -1814,7 +1814,8 @@ signing key").
   adds no firewall rule, port forward or driver; HNS makes the switch and
   its host vEthernet adapter ("vEthernet (VirtualSlop)"), as it does for
   WSL. What the guest can reach: the internet and the LAN through
-  Windows' NAT; on this computer, the ICS gateway's DHCP and DNS proxy and
+  Windows' NAT; on this computer, HNS's DHCP server (the network's
+  EnableDhcpServer flag) and the ICS gateway's DNS proxy, and
   any service listening on all interfaces or on that adapter, as far as
   Windows Firewall lets it (Windows normally files such an adapter under
   the Public profile; unconfirmed on the owner's PC), like a guest on the

@@ -243,17 +243,33 @@ the group, the manager explains it (Continue, Cancel, Copy command;
 command, then sign out and in. An account already in the group whose
 token is not yet (added after signing in) is told to sign out and in. An elevated vslop.exe cannot inherit the manager's handles, so
 the manager passes `-console-log FILE` first on its command line: vslop
-appends its messages to the VM's console.log itself and closes its own
-console window (it shows for a moment); Settings > Debug's traces follow
+appends its messages to the VM's console.log itself and hides its own
+console window (it shows for a moment; hidden, not freed: FreeConsole()
+would close the console's std handles by value, which the log's handle
+may have taken - the likely cause of 90e6384's console.log that stopped
+after its second line); Settings > Debug's traces follow
 as `-console-debug WORDS` (VSLOP_DEBUG does not pass an elevation either).
 vslop writes its first line ("vslop.exe VERSION (process N) writes its
-messages here") into the file at once. If it cannot open or write the
+messages here") into the file at once, then "the messages reach this
+file through stderr" through stderr, and checks that the file grew; a
+stderr or stdout without a descriptor (a start without std handles) is
+bound again first. If the file did not grow, a line says why (the error
+and both streams' handles) and every message is written to the file
+directly from then on. If it cannot open or write the
 file, its messages go to `%LOCALAPPDATA%\VirtualSlop\FOLDER-console.log`
 (FOLDER: the VM folder's name) and a message box says so; if that fails
 too, its console window stays open with them. When the VM ends and
 console.log holds only the manager's own line, the manager says so and
 names that other file. Stop switches it off through its
-control pipe. Without the GPU, an HCS
+control pipe. If Hyper-V refuses to switch it off, vslop logs the
+HRESULT, tries again (5 times, 2 s apart), and `stat` says "switching off
+failed"; the manager says so instead of waiting. After the VM has ended,
+console.log names each cleaning-up step before it starts (the listeners,
+the compute system, the files' access, the network endpoint, the guest
+state); the network's step gives up after 30 s (the next start or a
+restart removes what is left), the guest state's sealing is never cut
+short. Meanwhile `stat` says "off, cleaning up" and the manager shows
+that instead of "running". Without the GPU, an HCS
 VM starts without a prompt for a member of "Hyper-V Administrators". If
 vslop says the user is not one, the manager shows once the command to run
 in an elevated prompt (`net localgroup "Hyper-V Administrators"
@@ -653,13 +669,36 @@ one, above) starts, vslop makes a network of its own and puts the VM's
 endpoint on it:
 
 - **What it is:** an HCN network of type ICS, the kind WSL uses on the
-  same hosts and the Default Switch is: Windows' Internet Connection
-  Sharing gives the guest DHCP, a DNS proxy and NAT to the internet and
-  the LAN. Name **VirtualSlop**, fixed id
-  `5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90`, flags EnableDnsProxy and
-  EnableNonPersistent (Microsoft's published HCN schema 2.0; if this
-  Windows refuses that form, the older one WSL sends, with
-  `IsolateSwitch`). Non-persistent: Windows drops it at a restart.
+  same hosts and the Default Switch is: NAT to the internet and the LAN
+  through Windows' Internet Connection Sharing. Name **VirtualSlop**,
+  fixed id `5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90`, flags 11 =
+  EnableDnsProxy (1), **EnableDhcpServer (2)** and EnableNonPersistent
+  (8) (Microsoft's published HCN schema 2.0; if this Windows refuses that
+  form, the older one WSL sends, with `IsolateSwitch` and the same
+  flags). An ICS network gives no DHCP by itself: WSL's own network has
+  no DHCP server (WSL sets its guest's address from the endpoint), and
+  vslop's first build of this (90e6384) copied WSL's flags 9, so the
+  guest got only a 169.254 address; the DHCP flag asks HNS to answer the
+  guest's DHCP with the endpoint's address. Non-persistent: Windows drops
+  it at a restart.
+- **A network an older vslop made** (flags without EnableDhcpServer) is
+  not joined: with no VM on it, it is deleted and made again ("had no
+  DHCP server ... made again"); with VMs on it, this VM starts without a
+  network and says so (shut the other HCS VMs down first).
+- **What HNS gave the VM** is in console.log after the endpoint is made:
+  "the network (type ICS, flags 11) gave the VM's endpoint address
+  A/P, gateway G, DNS D" (addresses and numbers only). If the guest
+  still gets no DHCP answer (a 169.254 address), set those by hand in the
+  guest: if the internet then works, DHCP is at fault; if not, the NAT
+  or the host's firewall is. Windows guest (administrator prompt; the
+  adapter's name from `netsh interface ipv4 show interfaces`):
+  `netsh interface ipv4 set address name="Ethernet" static A MASK G`
+  (MASK from P: 20 = 255.255.240.0, 24 = 255.255.255.0) and
+  `netsh interface ipv4 set dnsservers name="Ethernet" static D primary`;
+  then `ping G`, `ping 1.1.1.1`, `nslookup example.com`. Back to DHCP:
+  `netsh interface ipv4 set address name="Ethernet" dhcp` and
+  `netsh interface ipv4 set dnsservers name="Ethernet" dhcp`. Linux:
+  `sudo ip addr add A/P dev eth0; sudo ip route add default via G`.
 - **Its subnet** is Windows' choice (none is asked for). vslop reads it
   back and compares it with every IPv4 address of the host's adapters
   and every other HCN network (WSL's, Docker's, ...); a clash: deleted
@@ -692,7 +731,8 @@ endpoint on it:
   clash retry, the join, two VMs at once, the last one removing it, a
   refusal said): that HNS takes the schema 2.0 ICS form without an
   `Ipams` list (else the older form is used), the subnet it picks, that
-  the guest gets DHCP and DNS on it, and that the delete after the VM is
+  the EnableDhcpServer flag makes HNS answer the guest's DHCP (90e6384
+  without it: 169.254 only), DNS on it, and that the delete after the VM is
   off succeeds with the dropped privileges of an elevated run.
 
 If the Default Switch is missing and vslop's own network cannot be

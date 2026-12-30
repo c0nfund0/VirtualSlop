@@ -710,10 +710,10 @@ static void test_net(void)
     /* vslop's own network: its settings, and the subnet read back (untrusted) */
     jw_init(&w);
     CHECK(hcs_doc_own_network(&w, 0) && !strcmp(jw_text(&w), "{\"SchemaVersion\":{\"Major\":2,\"Minor\":0},\"Owner\":\"VirtualSlop\","
-          "\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"Flags\":9}"), "own network v2: %s", jw_text(&w));
+          "\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"Flags\":11}"), "own network v2: %s", jw_text(&w));
     jw_free(&w);
     jw_init(&w);
-    CHECK(hcs_doc_own_network(&w, 1) && !strcmp(jw_text(&w), "{\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"IsolateSwitch\":true,\"Flags\":9}"),
+    CHECK(hcs_doc_own_network(&w, 1) && !strcmp(jw_text(&w), "{\"Name\":\"VirtualSlop\",\"Type\":\"ICS\",\"IsolateSwitch\":true,\"Flags\":11}"),
           "own network v1: %s", jw_text(&w));
     jw_free(&w);
     uint32_t a;

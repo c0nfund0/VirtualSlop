@@ -66,9 +66,18 @@ rm -f $B/hcnstate.txt
 VSLOP_STUB_HCN=noswitch run noswitch -hda "$VHD" -guest-os linux -tpm none -net user
 [ ! -s $B/hcnstate.txt ] || { cat $B/hcnstate.txt; echo "FAIL: vslop's network or its endpoint left behind"; exit 1; }
 # a crashed run's network: joined, then removed
-printf 'own 172.29.16.0/20\n' >$B/hcnstate.txt
+printf 'own 172.29.16.0/20 11\n' >$B/hcnstate.txt
 VSLOP_STUB_HCN=noswitch run ownleft -hda "$VHD" -guest-os linux -tpm none -net user
 [ ! -s $B/hcnstate.txt ] || { cat $B/hcnstate.txt; echo "FAIL: a leftover network not removed"; exit 1; }
+# an older vslop's network (90e6384: no DHCP server, flags 9): made again when no VM is on it; else not joined, said
+printf 'own 172.29.16.0/20 9\n' >$B/hcnstate.txt
+VSLOP_STUB_HCN=noswitch run owndhcp -hda "$VHD" -guest-os linux -tpm none -net user
+[ ! -s $B/hcnstate.txt ] || { cat $B/hcnstate.txt; echo "FAIL: an older network not removed"; exit 1; }
+printf 'own 172.29.16.0/20 9\nep 11111111-2222-3333-4444-555555555555\n' >$B/hcnstate.txt
+VSLOP_STUB_HCN=noswitch run owndhcpbusy -hda "$VHD" -guest-os linux -tpm none -net user
+grep -q "^own 172.29.16.0/20 9" $B/hcnstate.txt && grep -q "^ep 1111" $B/hcnstate.txt ||
+    { cat $B/hcnstate.txt; echo "FAIL: an older network in use touched"; exit 1; }
+rm -f $B/hcnstate.txt
 # two VMs at once: the one that ends first leaves the network to the other, which removes it
 rm -f $B/hcnstate.txt $B/twoa.log
 VSLOP_STUB_HCN=noswitch VSLOP_STUB_HCS_RUN_MS=9000 VSLOP_STUB_HCS_LOG="$(winepath -w $B/twoa.log)" timeout 120 wine $B/win/vslop.exe -engine hcs \
@@ -161,15 +170,21 @@ for name in ("noswitch", "ownleft", "twob", "nsv1"):   # on vslop's own network
     assert "NetworkAdapters" in doc(c)["VirtualMachine"]["Devices"], name
     assert not any(k == "hcn-delete-network" and v != "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90" for k, v in c), "another network deleted"
 made = [json.loads(v) for k, v in calls("noswitch") if k == "hcn-create-network"]
-assert len(made) == 2 and made[0]["Type"] == "ICS" and made[0]["Name"] == "VirtualSlop" and made[0]["Flags"] == 9 and \
+assert len(made) == 2 and made[0]["Type"] == "ICS" and made[0]["Name"] == "VirtualSlop" and made[0]["Flags"] == 11 and \
     made[0]["SchemaVersion"] == {"Major": 2, "Minor": 0}, made
 assert not any(k == "hcn-create-network" for k, _ in calls("ownleft")), "a leftover network made again"
+od = calls("owndhcp")
+assert ("hcn-delete-network", "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90") in od and \
+    set(json.loads(v)["Flags"] for k, v in od if k == "hcn-create-network") == {11}, "an older network not made again with DHCP"
+ob = calls("owndhcpbusy")
+assert not any(k in ("hcn-delete-network", "hcn-create-network", "hcn-create-endpoint") for k, _ in ob), ob
 v1 = [json.loads(v) for k, v in calls("nsv1") if k == "hcn-create-network"]
-assert len(v1) == 4 and "SchemaVersion" in v1[0] and "SchemaVersion" not in v1[1] and v1[1]["IsolateSwitch"] is True, v1
+assert len(v1) == 4 and "SchemaVersion" in v1[0] and "SchemaVersion" not in v1[1] and v1[1]["IsolateSwitch"] is True and \
+    all(x["Flags"] == 11 for x in v1), v1
 for name in ("noswitch", "ownleft", "nsv1"):
     assert calls(name)[-1][0] != "hcn-create-endpoint" and ("hcn-delete-network", "5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90") in calls(name), name
 assert not any(k.startswith("hcn-create") for k, _ in calls("nscontained")), "a restricted card made vslop's network"
-for name in ("nsfail", "nsclash", "denied", "contained", "nscontained"):
+for name in ("nsfail", "nsclash", "denied", "contained", "nscontained", "owndhcpbusy"):
     c = calls(name)
     assert "NetworkAdapters" not in doc(c)["VirtualMachine"]["Devices"] and not any(k == "hcn-create-endpoint" for k, _ in c), name
 assert not any(k.startswith("hcn-") for k, _ in calls("win")), "no card in vm.cfg: no network"
@@ -189,6 +204,11 @@ EOF
 grep -q "no Default Switch on this computer: made vslop's own network \"VirtualSlop\" (Windows' ICS NAT, 172.29.16.0/20" $B/noswitch.out &&
     grep -q "had the subnet 172.20.0.0/20, which the network \"WSL (Hyper-V firewall)\" uses: made again" $B/noswitch.out &&
     grep -q "vslop's network \"VirtualSlop\" is removed" $B/noswitch.out && ! grep -q "(message box)" $B/noswitch.out &&
+    grep -q "the network (type ICS, flags 11) gave the VM's endpoint address 172.29.16.5/20, gateway 172.29.16.1, DNS 172.29.16.1" $B/noswitch.out &&
+    ! grep -q "S-1-5-21\|VirtualSlop-user" $B/noswitch.out $B/net.out &&
+    grep -q "had no DHCP server (flags 9, an older vslop's): made again" $B/owndhcp.out &&
+    grep -q "made by an older vslop without a DHCP server (flags 9) and other VMs are on it" $B/owndhcpbusy.out &&
+    grep -q "(message box)" $B/owndhcpbusy.out &&
     grep -q "Default Switch\" network is not on this computer" $B/nsfail.out && grep -q "stand-in: refused" $B/nsfail.out &&
     grep -q "(message box) The VM starts without a network: Hyper-V's \"Default Switch\" network is not on this computer (it comes only with the full Hyper-V feature" $B/nsfail.out &&
     grep -q "Virtual Machine Platform" $B/nsfail.out &&
@@ -199,7 +219,7 @@ grep -q "no Default Switch on this computer: made vslop's own network \"VirtualS
     grep -q "no network card in this VM's settings: no network adapter" $B/win.out &&
     grep -q "(message box) The VM starts without a network: its network card it is restricted" $B/contained.out &&
     ! grep -q "(message box)" $B/win.out $B/net.out ||
-    { cat $B/noswitch.out $B/nsfail.out $B/nsclash.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
+    { cat $B/noswitch.out $B/owndhcp.out $B/owndhcpbusy.out $B/nsfail.out $B/nsclash.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
 # the control port's pause and resume (as the manager's Pause button): Hyper-V's calls, idempotent, stat says so;
 # shutdown while paused resumes first
 CP=$((20000 + RANDOM % 20000))
@@ -236,6 +256,55 @@ PYEOF
 wait $CPID || { cat $B/ctlp.out; echo "FAIL: the paused VM did not shut down"; exit 1; }
 [ "$(grep -c '^pause' $B/ctlp.log)" = 2 ] && [ "$(grep -c '^resume' $B/ctlp.log)" = 2 ] && grep -q "resumed, so the guest can shut down" $B/ctlp.out ||
     { cat $B/ctlp.talk; cat $B/ctlp.log | cut -c1-80; cat $B/ctlp.out; echo "FAIL: pause/resume: the calls to Hyper-V"; exit 1; }
+# poweroff when Hyper-V refuses to switch the VM off: tried again, said in stat and the log, never a silent OK;
+# refused for good (terminate-never): stat says so, the VM still runs. Then a network delete that hangs: bounded, the
+# run goes on to the end
+for tf in terminate terminate-never; do
+    CP=$((20000 + RANDOM % 20000))
+    VSLOP_STUB_HCS_FAIL=$tf VSLOP_STUB_HCS_RUN_MS=25000 VSLOP_STUB_HCS_LOG="$(winepath -w $B/ctlt.log)" timeout 120 wine $B/win/vslop.exe \
+        -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none -control 127.0.0.1:$CP,token=SECRETSECRET >$B/ctlt-$tf.out 2>&1 &
+    CPID=$!
+    python3 - "$CP" "$tf" >$B/ctlt.talk 2>&1 <<'PYEOF' || { cat $B/ctlt.talk $B/ctlt-$tf.out; kill $CPID 2>/dev/null; echo "FAIL: a refused poweroff ($tf)"; exit 1; }
+import socket, sys, time
+port, tf = int(sys.argv[1]), sys.argv[2]
+for _ in range(150):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=5); break
+    except OSError: time.sleep(0.2)
+else: raise SystemExit("no control port")
+f = s.makefile("rwb")
+def ask(line):
+    f.write((line + "\n").encode()); f.flush()
+    out = f.readline().decode().rstrip("\r\n")
+    if out.startswith("DATA "):
+        out += "\n" + f.read(int(out.split()[1])).decode()
+    print(line, "->", repr(out))
+    return out
+ask("SECRETSECRET")
+r = ask("poweroff"); assert r.startswith("OK"), r
+time.sleep(1.5)
+r = ask("stat")
+if tf == "terminate":
+    assert "switching off failed: trying again" in r or "state: off" in r, r
+else:
+    time.sleep(11)
+    r = ask("stat"); assert "state: running" in r and "switching off failed" in r and "trying again" not in r, r
+PYEOF
+    wait $CPID || { cat $B/ctlt-$tf.out; echo "FAIL: $tf run"; exit 1; }
+done
+grep -q "switching the VM off failed (0x80070005): trying again (2 of 5)" $B/ctlt-terminate.out &&
+    ! grep -q "failed 5 times" $B/ctlt-terminate.out &&
+    grep -q "switching the VM off failed 5 times (0x80070005): the VM still runs" $B/ctlt-terminate-never.out ||
+    { cat $B/ctlt-terminate.out $B/ctlt-terminate-never.out; echo "FAIL: a refused poweroff: the log"; exit 1; }
+printf 'own 172.29.16.0/20 11\n' >$B/hcnstate.txt   # joined (no clash to delete at the start): only the last delete hangs
+export VSLOP_STUB_HCN_STATE="$(winepath -w $B/hcnstate.txt)"
+VSLOP_HCS_TEST_NET_MS=3000 VSLOP_STUB_HCN=noswitch-hang run nshang -hda "$VHD" -guest-os linux -tpm none -net user
+unset VSLOP_STUB_HCN_STATE
+rm -f $B/hcnstate.txt
+grep -q "cleaning up: the network endpoint" $B/nshang.out &&
+    grep -q "the Host Network Service did not answer in 3 s: going on" $B/nshang.out &&
+    grep -q "cleaning up: the guest state" $B/nshang.out && grep -q "the VM is off" $B/nshang.out ||
+    { cat $B/nshang.out; echo "FAIL: a hanging network delete"; exit 1; }
 # -console-log FILE (vslop-manager's elevated start): every message in FILE after the manager's note, vslop's own
 # first line at once, an early error too; FILE not writable: %LOCALAPPDATA%\VirtualSlop\FOLDER-console.log, and said
 printf 'vslop-manager: note\r\n' >$B/vm/console.log
@@ -244,6 +313,26 @@ VSLOP_STUB_HCS_LOG="$(winepath -w $B/clog.log)" timeout 120 wine $B/win/vslop.ex
 head -1 $B/vm/console.log | grep -q "^vslop-manager: note" && sed -n 2p $B/vm/console.log | grep -q "^vslop: vslop.exe .* writes its messages here" &&
     grep -q "the VM is off" $B/vm/console.log && ! grep -q "vslop:" $B/clog.out ||
     { echo "-- out:"; cat $B/clog.out; echo "-- console.log:"; cat $B/vm/console.log; echo "FAIL: -console-log: the messages are not in the file"; exit 1; }
+grep -q "^vslop: the messages reach this file through stderr" $B/vm/console.log ||
+    { cat $B/vm/console.log; echo "FAIL: -console-log: no proof line"; exit 1; }
+# the start states seen on users' PCs: fd 2 closed, no handle behind stdout and stderr, a shell that gives none
+# (bound again, then through stderr); stderr that does not reach the file: the messages written directly
+for st in close2 nostderr shell nogrow; do
+    printf 'vslop-manager: note\r\n' >$B/vm/console.log
+    if [ $st = shell ]; then
+        VSLOP_STUB_HCS_LOG="$(winepath -w $B/clog-$st.log)" timeout 120 wine $B/win/vslop.exe -console-log "$(winepath -w $B/vm/console.log)" \
+            -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none >&- 2>&- </dev/null || { cat $B/vm/console.log; echo "FAIL: -console-log $st"; exit 1; }
+    else
+        VSLOP_TEST_CONSOLE_LOG=$st VSLOP_STUB_HCS_LOG="$(winepath -w $B/clog-$st.log)" timeout 120 wine $B/win/vslop.exe \
+            -console-log "$(winepath -w $B/vm/console.log)" -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none >$B/clog-$st.out 2>&1 ||
+            { cat $B/clog-$st.out $B/vm/console.log; echo "FAIL: -console-log $st"; exit 1; }
+    fi
+    if [ $st = nogrow ]; then
+        grep -q "^vslop: stderr does not reach this file (error [0-9]*; stdout fd .*written here directly from now on" $B/vm/console.log
+    else grep -q "^vslop: the messages reach this file through stderr" $B/vm/console.log; fi &&
+        grep -q "^vslop: -engine hcs: the VM is off" $B/vm/console.log ||
+        { cat $B/vm/console.log; echo "FAIL: -console-log with $st: the messages are not in the file"; exit 1; }
+done
 printf 'vslop-manager: note\r\n' >$B/vm/console.log
 if timeout 120 wine $B/win/vslop.exe -console-log "$(winepath -w $B/vm/console.log)" -engine hcs -display none \
      -hda "$VHD" -tpm on >$B/clog2.out 2>&1; then cat $B/clog2.out; echo "FAIL: -tpm on without a vTPM started"; exit 1; fi
@@ -301,4 +390,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): vslop's own ICS network made, a clashing subnet made again, joined by a second VM and after a crash, removed by the last one; cannot be made or clashes: said in a message box too), the guest tools disc and -cdrom as read-only ISOs, pause and resume through the control port (idempotent, stat, shutdown resumes first), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): vslop's own ICS network made, a clashing subnet made again, joined by a second VM and after a crash, removed by the last one; cannot be made or clashes: said in a message box too; made with HNS's DHCP server, an older one without it made again or, in use, not joined; what HNS gave the endpoint logged, addresses only), the guest tools disc and -cdrom as read-only ISOs, pause and resume through the control port (idempotent, stat, shutdown resumes first), a refused poweroff (tried again, said in stat and the log), a hanging network delete (bounded, the cleanup goes on, each step logged), -console-log (vslop's first line at once, a proof line through stderr; fd 2 closed, no std handles, a shell without them: bound again; stderr not reaching the file: written directly, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"

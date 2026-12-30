@@ -1136,6 +1136,8 @@ static int run_ctl_id(int slot, char *id, size_t idn)
     return 0;
 }
 static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn);
+static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn);
+static DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
 static void vm_stop(int slot)
 {
     Run *r = &g_run[slot];
@@ -1169,6 +1171,24 @@ static void on_stop_timeout(int slot)
     KillTimer(g_main, 100 + slot);
     if (slot < 0 || slot >= MAX_RUN || !g_run[slot].used || WaitForSingleObject(g_run[slot].proc, 0) != WAIT_TIMEOUT) return;
     if (g_run[slot].elevated) {   /* this manager cannot end an elevated process */
+        char id[MGR_ID_MAX + 1], st[1400] = "", e[300];
+        g_pipe_wait = 800;
+        int got = run_ctl_id(slot, id, sizeof id) && ctl_pipe_ask(id, "stat", st, sizeof st, e, sizeof e) > 0;
+        g_pipe_wait = 5000;
+        int k = got ? mgr_hcs_stop_state(st) : MGR_STOP_RUNNING;
+        if (k == MGR_STOP_CLEANING) {   /* off: vslop still cleans up; looked at again later */
+            set_state_text(g_run[slot].dir, L"off, cleaning up");
+            g_run[slot].wait_s += STOP_WAIT_MS / 1000;
+            SetTimer(g_main, 100 + slot, STOP_WAIT_MS, NULL);
+            return;
+        }
+        if (k == MGR_STOP_FAILED) {
+            ask(g_main, MB_OK | MB_ICONWARNING, "Hyper-V refused to switch the VM off (console.log says why). It still runs: shut it down from "
+                "inside the guest, or close its window.");
+            g_run[slot].stopping = 0;
+            set_state_text(g_run[slot].dir, L"running (switching off failed)");
+            return;
+        }
         ask(g_main, MB_OK | MB_ICONWARNING, "The VM did not stop within %d seconds. It runs as administrator: close its window, or end vslop.exe "
             "in Task Manager.", g_run[slot].wait_s);
         g_run[slot].stopping = 0;
@@ -1228,7 +1248,6 @@ static int ctl_line(SOCKET s, char *b, int n)
 /* One command over the VM's control pipe (-control pipe:ID, which the
  * manager always gives; this user only, so no token): greeting, the
  * command, its OK. 1 = done; 0 with the reason in err; -1 no such pipe. */
-static DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
 static int pipe_io(HANDLE h, HANDLE ev, int write, void *p, DWORD n, DWORD *got)
 {
     OVERLAPPED o;

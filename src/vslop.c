@@ -5724,6 +5724,17 @@ static void console_log_say(const WCHAR *text)
     HANDLE th = c ? CreateThread(NULL, 0, console_log_box, c, 0, NULL) : NULL;
     if (th) CloseHandle(th); else free(c);
 }
+/* when stderr does not reach the file: vlog() writes through this handle */
+static HANDLE console_log_keep;
+static void console_log_sink(const char *line)
+{
+    char b[1100];
+    int n = snprintf(b, sizeof b, "vslop: %s\r\n", line);
+    if (n <= 0) return;
+    if (n >= (int)sizeof b) n = (int)sizeof b - 1;
+    DWORD put = 0;
+    WriteFile(console_log_keep, b, (DWORD)n, &put, NULL);   /* one append per line: lines do not mix */
+}
 /* 1 = FILE, 2 = the fallback, 0 = neither: the console stays */
 static int console_log_to(const char *path)
 {
@@ -5746,14 +5757,44 @@ static int console_log_to(const char *path)
         console_log_say(msg);
         return 0;
     }
+    /* one handle of our own to the file, whatever happens to the streams' */
+    HANDLE keep = NULL;
+    DuplicateHandle(GetCurrentProcess(), (HANDLE)_get_osfhandle(fd), GetCurrentProcess(), &keep, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    const char *tst = getenv("VSLOP_TEST_CONSOLE_LOG");   /* tests: the start states seen on users' PCs */
+    if (tst && !strcmp(tst, "close2")) _close(2);                           /* fd 2 closed */
+    if (tst && !strcmp(tst, "nostderr")) { _close(2); _close(1); }          /* no handle behind stdout or stderr */
     fflush(stdout);
     fflush(stderr);
-    if (_dup2(fd, 1) || _dup2(fd, 2)) { _close(fd); return 0; }
+    /* a stream with no descriptor (a process started without std handles:
+     * _fileno() < 0) gets one first, else _dup2() onto 1 or 2 would not
+     * reach it */
+    if (_fileno(stdout) < 0 || _get_osfhandle(_fileno(stdout)) == -1) freopen("NUL", "w", stdout);
+    if (_fileno(stderr) < 0 || _get_osfhandle(_fileno(stderr)) == -1) freopen("NUL", "w", stderr);
+    int o1 = _fileno(stdout), o2 = _fileno(stderr);
+    int dup_ok = o1 >= 0 && o2 >= 0 && !_dup2(fd, o1) && !_dup2(fd, o2);
     _close(fd);
-    SetStdHandle(STD_OUTPUT_HANDLE, (HANDLE)_get_osfhandle(1));
-    SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(2));
+    if (dup_ok) {
+        SetStdHandle(STD_OUTPUT_HANDLE, (HANDLE)_get_osfhandle(o1));
+        SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(o2));
+    }
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+    /* proof: a line through stderr must make the file grow */
+    LARGE_INTEGER before = { 0 }, after = { 0 };
+    GetFileSizeEx(keep, &before);
+    if (dup_ok) fprintf(stderr, "vslop: the messages reach this file through stderr\n");
+    fflush(stderr);
+    GetFileSizeEx(keep, &after);
+    if (!keep || !dup_ok || after.QuadPart <= before.QuadPart || (tst && !strcmp(tst, "nogrow"))) {
+        char d[400];
+        DWORD put = 0, le = GetLastError();
+        int n = snprintf(d, sizeof d, "vslop: stderr does not reach this file (error %lu; stdout fd %d handle %p, stderr fd %d handle %p, "
+                         "std handles %p %p): vslop's messages are written here directly from now on\r\n", (unsigned long)le, o1,
+                         o1 >= 0 ? (void *)_get_osfhandle(o1) : NULL, o2, o2 >= 0 ? (void *)_get_osfhandle(o2) : NULL,
+                         (void *)GetStdHandle(STD_OUTPUT_HANDLE), (void *)GetStdHandle(STD_ERROR_HANDLE));
+        if (keep && n > 0) WriteFile(keep, d, (DWORD)(n < (int)sizeof d ? n : (int)sizeof d - 1), &put, NULL);
+        if (keep) { console_log_keep = keep; g_log_sink = console_log_sink; }
+    } else if (keep) CloseHandle(keep);
     if (which == 2) {
         fprintf(stderr, "vslop: -console-log %ls: cannot open or write it (error %lu): the messages are in this file instead\n", w,
                 (unsigned long)e);
@@ -5762,7 +5803,10 @@ static int console_log_to(const char *path)
         msg[MAX_PATH * 6 - 1] = 0;
         console_log_say(msg);
     }
-    FreeConsole();   /* the last process on it: its window closes */
+    /* its console window hidden, not freed: FreeConsole() would close the
+     * console's std handles by value, which a log handle may have taken */
+    HWND cw = GetConsoleWindow();
+    if (cw) ShowWindow(cw, SW_HIDE);
     return which;
 }
 
