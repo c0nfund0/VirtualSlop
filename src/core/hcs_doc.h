@@ -151,9 +151,12 @@ int hcs_view_pipe_name(const char *id, char *out, size_t outn);
  * native engine). The card's MAC is ,mac= of the first -net when given,
  * else -hcs-mac (vm.cfg "hcs-mac", the manager writes one at the first
  * HCS start so the guest keeps its NIC and DHCP lease), else one made from
- * the disk's path (stable while the VM stays where it is). What else -net
- * says (its mode, port forwards, restrict=, DNS, capture, rates, further
- * cards) is vslop's own network's: named in notes, ignored. */
+ * the disk's path (stable while the VM stays where it is). A card that
+ * keeps the guest in (restrict=, nohost, an internal network, a bridge,
+ * dns=, dns-hosts=, -profile secure) gets NO adapter: the Default Switch
+ * gives the internet, the LAN and this computer (fail closed). Port
+ * forwards, capture, rates, IPv6, DNS logging and further cards are named
+ * in notes and ignored. */
 #define HCS_NET_SWITCH  "Default Switch"
 #define HCS_EP_PREFIX   "VirtualSlop-"      /* the endpoints' names: HCS_EP_PREFIX + 16 hex digits */
 enum { HCS_MAC_NONE, HCS_MAC_NET, HCS_MAC_OPT, HCS_MAC_DERIVED };
@@ -161,12 +164,18 @@ typedef struct {
     int on;                         /* 1: an adapter */
     char mac[18];                   /* "00-15-5D-XX-XX-XX" */
     int mac_from;                   /* HCS_MAC_* */
+    char blocked[300];              /* not empty: the card contains the guest (restrict=, nohost, an
+                                     * internal network, a bridge, dns=/dns-hosts=, -profile secure),
+                                     * which the Default Switch cannot: no adapter, and why */
 } HcsNet;
 /* argv as for hcs_args_check(); hcs_mac: -hcs-mac's value or NULL; seed:
- * the disk's absolute path. 0 with err for a MAC that is not a unicast
- * one. notes: what of -net is not used (empty: nothing). */
-int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, HcsNet *n, char *notes, size_t notesn,
-                 char *err, size_t errn);
+ * the disk's absolute path; profile_secure: the build's default profile
+ * (argv's -profile overrides it). Fails closed: a first card whose settings
+ * keep the guest in (n->blocked says which) gets no adapter. 0 with err
+ * for a MAC that is not a unicast one. notes: what of -net is not used
+ * (empty: nothing). */
+int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, int profile_secure, HcsNet *n, char *notes,
+                 size_t notesn, char *err, size_t errn);
 /* "XX:XX:XX:XX:XX:XX" or with '-': six hex pairs, unicast (bit 0 of the
  * first byte clear), not all zeros. 1 = out holds it as "XX-XX-..",
  * upper case. */

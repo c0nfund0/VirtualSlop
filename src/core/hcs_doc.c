@@ -482,10 +482,32 @@ static void hcs_part_note(char *notes, size_t n, const char *what)
     size_t at = strlen(notes);
     snprintf(notes + at, n - at, "%s%s", at ? "; " : "", what);
 }
-int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, HcsNet *n, char *notes, size_t notesn,
-                 char *err, size_t errn)
+/* the first card's settings that contain a guest, which the Default
+ * Switch cannot enforce: a word for the reason, or NULL */
+static const char *hcs_net_contained(const char *v, size_t pl)
+{
+    if (pl >= 9 && !strncmp(v, "internal=", 9)) return "it is on an internal network (VMs on this computer only)";
+    if (pl != 4 || strncmp(v, "user", 4)) return "its mode (bridged) is vslop's own network's";
+    for (const char *p = v + pl; *p == ','; p += 1 + strcspn(p + 1, ",")) {
+        const char *q = p + 1;
+        size_t ql = strcspn(q, ",");
+        if (ql > 9 && !strncmp(q, "restrict=", 9)) return "it is restricted (restrict=: internet only, this computer only or isolated)";
+        if (ql == 6 && !strncmp(q, "nohost", 6)) return "it may not reach this computer (nohost)";
+        if (ql > 4 && !strncmp(q, "dns=", 4)) return "its DNS is controlled (dns=sinkhole)";
+        if (ql > 10 && !strncmp(q, "dns-hosts=", 10)) return "its DNS is controlled (dns-hosts=)";
+    }
+    return NULL;
+}
+
+int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, int profile_secure, HcsNet *n, char *notes,
+                 size_t notesn, char *err, size_t errn)
 {
     memset(n, 0, sizeof *n);
+    for (int i = 1; i + 1 < argc; i++) {   /* -profile secure: every card internet only, no host (core/profile.c) */
+        const char *a = argv[i];
+        if (a[0] == '-' && a[1] == '-') a++;
+        if (!strcmp(a, "-profile")) profile_secure = !strcmp(argv[++i], "secure");
+    }
     if (notesn) notes[0] = 0;
     const char *mac = NULL;
     size_t macl = 0;
@@ -500,16 +522,21 @@ int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, H
         if (cards++) { hcs_part_note(notes, notesn, "further network cards (one adapter)"); continue; }
         n->on = 1;
         size_t pl = strcspn(v, ",");
-        if (pl != 4 || strncmp(v, "user", 4)) hcs_part_note(notes, notesn, "the card's mode (internal network, bridge)");
+        const char *why = profile_secure ? "-profile secure keeps every card to the internet only, without this computer" : hcs_net_contained(v, pl);
+        if (why) {   /* fail closed: the Default Switch would give it the internet, the LAN and this computer */
+            n->on = 0;
+            snprintf(n->blocked, sizeof n->blocked, "%s, and Hyper-V's Default Switch cannot keep to that (it gives the "
+                     "internet, the LAN and this computer)", why);
+            continue;
+        }
         for (const char *p = v + pl; *p == ','; p += 1 + strcspn(p + 1, ",")) {
             const char *q = p + 1;
             size_t ql = strcspn(q, ",");
             if (ql > 4 && !strncmp(q, "mac=", 4)) { mac = q + 4; macl = ql - 4; }
             else if (ql > 6 && !strncmp(q, "model=", 6)) {}   /* Hyper-V's NIC is its own synthetic one */
             else if (ql > 9 && !strncmp(q, "redirect=", 9)) hcs_part_note(notes, notesn, "port forwards (redirect=)");
-            else if ((ql > 9 && !strncmp(q, "restrict=", 9)) || (ql == 4 && !strncmp(q, "host", 4)) || (ql == 6 && !strncmp(q, "nohost", 6)))
-                hcs_part_note(notes, notesn, "restrict=, host");
-            else hcs_part_note(notes, notesn, "DNS, capture, rate and IPv6 settings");
+            else if (ql == 4 && !strncmp(q, "host", 4)) {}   /* the Default Switch reaches this computer anyway */
+            else hcs_part_note(notes, notesn, "DNS logging, capture, rate and IPv6 settings");
         }
     }
     if (!n->on) return 1;

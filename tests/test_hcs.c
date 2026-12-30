@@ -573,7 +573,7 @@ static int net(const char *line, const char *hcs_mac, HcsNet *n, char *notes, si
     for (char *p = strtok(buf, " "); p && k < 63; p = strtok(NULL, " ")) v[k++] = p;
     v[k] = NULL;
     err[0] = 0;
-    return hcs_net_plan(k, v, hcs_mac, "C:\\VMs\\w11\\disk.vhd", n, notes, notesn, err, errn);
+    return hcs_net_plan(k, v, hcs_mac, "C:\\VMs\\w11\\disk.vhd", 0, n, notes, notesn, err, errn);
 }
 static void test_net(void)
 {
@@ -591,10 +591,24 @@ static void test_net(void)
           n.mac_from == HCS_MAC_NET && !strcmp(n.mac, "52-54-00-AB-CD-EF") && !notes[0], ",mac= first: %s [%s]", n.mac, notes);
     CHECK(net("-net user", "00:15:5d:01:02:03", &n, notes, sizeof notes, err, sizeof err) && n.mac_from == HCS_MAC_OPT &&
           !strcmp(n.mac, "00-15-5D-01-02-03"), "-hcs-mac: %s", n.mac);
-    CHECK(net("-net user,restrict=internet,redirect=10.1.2.3:80-8080,ipv6=off -nic user", NULL, &n, notes, sizeof notes, err, sizeof err) &&
-          n.on && strstr(notes, "port forwards") && strstr(notes, "restrict=") && strstr(notes, "IPv6") && strstr(notes, "further"),
+    CHECK(net("-net user,host,redirect=10.1.2.3:80-8080,ipv6=off,capture=c.pcap -nic user,restrict=isolated", NULL, &n, notes, sizeof notes,
+              err, sizeof err) && n.on && !n.blocked[0] && strstr(notes, "port forwards") && strstr(notes, "IPv6") && strstr(notes, "further"),
           "the rest noted: %s", notes);
-    CHECK(net("-net internal=lab", NULL, &n, notes, sizeof notes, err, sizeof err) && n.on && strstr(notes, "mode"), "mode: %s", notes);
+    /* fail closed: a card that keeps the guest in gets no adapter */
+    static const char *const contained[] = {
+        "-net user,restrict=internet", "-net user,restrict=hostonly", "-net user,restrict=isolated", "-net user,nohost",
+        "-net internal=lab", "-net bridge,ifname=Ethernet", "-net user,dns=sinkhole:10.0.0.1", "-net user,mac=52:54:00:00:00:01,dns-hosts=/x/h.txt",
+        "-profile secure -net user", "--net user,restrict=internet -nic user",
+    };
+    for (size_t i = 0; i < sizeof contained / sizeof contained[0]; i++)
+        CHECK(net(contained[i], NULL, &n, notes, sizeof notes, err, sizeof err) && !n.on && n.blocked[0] && strstr(n.blocked, "Default Switch cannot"),
+              "%s: no adapter (%s)", contained[i], n.blocked);
+    CHECK(net("-profile secure -profile default -net user", NULL, &n, notes, sizeof notes, err, sizeof err) && n.on, "-profile: the last wins");
+    {
+        char *v[] = { "vslop", "-net", "user", NULL };
+        CHECK(hcs_net_plan(3, v, NULL, "d", 1, &n, notes, sizeof notes, err, sizeof err) && !n.on && strstr(n.blocked, "-profile secure"),
+              "the build's default -profile secure: no adapter");
+    }
     CHECK(!net("-net user,mac=01:00:00:00:00:01", NULL, &n, notes, sizeof notes, err, sizeof err) && strstr(err, "unicast"), "multicast: %s", err);
     CHECK(!net("-net user", "00:00:00:00:00:00", &n, notes, sizeof notes, err, sizeof err) && strstr(err, "-hcs-mac"), "zero: %s", err);
     CHECK(net("-net user", NULL, &n, notes, 4, err, sizeof err), "tiny notes");

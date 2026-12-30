@@ -140,9 +140,10 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
 }
 
 /* -------------------------------------------------------- greying */
-#define MGR_HCS_NET_NOTE "Network (HCS): a network card here is one adapter on Hyper-V's Default Switch (NAT): the guest gets an " \
-    "address by DHCP from Windows and reaches the internet through this computer. The cards' modes, port forwarding and DNS " \
-    "settings are vslop's own engine's: kept for it, ignored with HCS. No card: no network."
+#define MGR_HCS_NET_NOTE "Network (HCS): the first card is one adapter on Hyper-V's Default Switch (NAT): the guest gets an " \
+    "address by DHCP from Windows and reaches the internet, the LAN and this computer. A card that is restricted (internet " \
+    "only, this computer only, isolated, no host access), on an internal network, bridged, or with DNS control gets NO " \
+    "network with HCS: the Default Switch cannot keep to that. Port forwarding is not used. No card: no network."
 /* What the manager greys for an engine. The capabilities are
  * engine_caps()'s answer; the vm.cfg options (MUI_SECURE_BOOT,
  * MUI_TPM_FILE) are which engine reads them. why: the reason shown, a

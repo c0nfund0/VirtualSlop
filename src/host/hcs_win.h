@@ -46,6 +46,7 @@ typedef struct {
     int argc;                       /* the options (-net, -nic: hcs_net_plan()) */
     char **argv;
     const char *hcs_mac;            /* -hcs-mac, NULL = none */
+    int profile_secure;             /* -profile secure (the build's default; argv's -profile wins) */
 } HcsRun;
 /* The whole run; returns vslop's exit code (0: the VM went off). Problems
  * before the VM starts end in die() with what to do. */

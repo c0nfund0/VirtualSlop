@@ -895,7 +895,8 @@ int hcs_run(const HcsRun *r)
     /* the network adapter: an endpoint on Hyper-V's Default Switch (host/hcn_win.c); without one the VM runs on */
     HcsNet net;
     char nnotes[300], ep[40];
-    if (!hcs_net_plan(r->argc, r->argv, r->hcs_mac, vhd8, &net, nnotes, sizeof nnotes, err, sizeof err)) die("-engine hcs: %s", err);
+    if (!hcs_net_plan(r->argc, r->argv, r->hcs_mac, vhd8, r->profile_secure, &net, nnotes, sizeof nnotes, err, sizeof err))
+        die("-engine hcs: %s", err);
     if (nnotes[0]) vlog(LOG_NOTE, "-engine hcs: the network is Hyper-V's Default Switch (NAT); vslop's own network's settings ignored: %s",
                         nnotes);
     if (net.on) {
@@ -906,7 +907,10 @@ int hcs_run(const HcsRun *r)
             vlog(LOG_NOTE, "-engine hcs: network: Hyper-V's Default Switch (NAT), MAC %s%s", net.mac,
                  net.mac_from == HCS_MAC_DERIVED ? " (made from the disk's path)" : "");
         } else vlog(LOG_WARN, "-engine hcs: no network for this run: %s. The VM starts without one.", why);
-    }
+    } else if (net.blocked[0])
+        vlog(LOG_WARN, "-engine hcs: no network adapter: this VM's network card %s. The VM starts without a network "
+             "(a card without those settings gets Hyper-V's Default Switch).", net.blocked);
+    else vlog(LOG_NOTE, "-engine hcs: no network card in this VM's settings: no network adapter");
     JsonW w;
     jw_init(&w);
     if (!hcs_doc_create(&d, &w, err, sizeof err)) die("-engine hcs: %s", err);

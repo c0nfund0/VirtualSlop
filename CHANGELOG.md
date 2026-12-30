@@ -22,8 +22,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   next start). The MAC is the card's `mac=`, else `hcs-mac` in vm.cfg
   (vslop-manager writes one at the first HCS start), else one made from
   the disk's path. No Default Switch, or HCN refusing: the VM starts
-  without a network, said once. Port forwards and the native network's
-  other settings are ignored under HCS with a note.
+  without a network, said once. A card that keeps the guest in
+  (`restrict=`, `nohost`, an internal network, a bridge, `dns=`,
+  `dns-hosts=`, `-profile secure`) gets no adapter under HCS (fail
+  closed, said in console.log); a VM without a card says so too. Port
+  forwards, capture and rates are ignored under HCS with a note.
 - vslop-manager starts an HCS VM through one administrator prompt while
   the user is not in "Hyper-V Administrators", after explaining once per
   run how to join the group ("Don't show this again" kept in the

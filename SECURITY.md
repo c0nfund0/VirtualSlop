@@ -1795,8 +1795,12 @@ signing key").
   that of any Hyper-V VM on the Default Switch: Windows' NAT gives the
   guest the internet and the LAN, and the guest can reach the host's
   services listening on the switch's vEthernet interface (unlike vslop's
-  own NAT, where host access is off by default, SEC-011; `restrict=` and
-  `nohost` are not applied under HCS and say so). vslop opens no inbound
+  own NAT, where host access is off by default, SEC-011). A restriction
+  is never dropped silently: a first card with `restrict=`, `nohost`, an
+  internal network, a bridge, `dns=sinkhole:` or `dns-hosts=`, or any card
+  under `-profile secure`, gets no adapter under HCS (fail closed: the VM
+  starts without a network and console.log says why); only port
+  forwards, capture, rates and further cards are ignored with a note. vslop opens no inbound
   port and sets up no port forward; it carries none of the packets. The
   adapter's MAC never is the host's (Hyper-V's prefix, random once per
   VM, or the card's own `mac=`). HCN's JSON answers are read with bounded

@@ -53,6 +53,7 @@ run gs -hda "$VHD" -guest-os linux -guest-state "$(winepath -w $B/vm)\\other.vmg
 # the network: an endpoint on the Default Switch, named in the document, deleted at the end
 run net -hda "$VHD" -guest-os linux -tpm none -net user,redirect=10.1.2.3:80-8080,mac=52:54:00:12:34:56
 run net2 -hda "$VHD" -guest-os linux -tpm none -net user -hcs-mac 00:15:5d:aa:bb:cc
+run contained -hda "$VHD" -guest-os linux -tpm none -net user,restrict=isolated
 VSLOP_STUB_HCN=stale run stale -hda "$VHD" -guest-os linux -tpm none -net user
 VSLOP_STUB_HCN=noswitch run noswitch -hda "$VHD" -guest-os linux -tpm none -net user
 VSLOP_STUB_HCN=denied run denied -hda "$VHD" -guest-os linux -tpm none -net user
@@ -117,7 +118,8 @@ s3 = net_ok("stale", None)
 assert s3["Name"] == s1["Name"], "one name per VM"
 st = calls("stale")
 assert st.index(("hcn-delete-endpoint", "99999999-8888-7777-6666-555555555555")) < [k for k, _ in st].index("hcn-create-endpoint")
-for name in ("noswitch", "denied"):
+assert not any(k == "hcn-create-endpoint" for k, _ in calls("contained")), "a restricted card got the Default Switch"
+for name in ("noswitch", "denied", "contained"):
     c = calls(name)
     assert "NetworkAdapters" not in doc(c)["VirtualMachine"]["Devices"] and not any(k == "hcn-create-endpoint" for k, _ in c), name
 assert not any(k.startswith("hcn-") for k, _ in calls("win")), "no card in vm.cfg: no network"
@@ -131,8 +133,10 @@ assert vm["GuestState"]["GuestStateFilePath"].lower().endswith("other.vmgs"), vm
 assert any(k == "grant" and v.lower().endswith("other.vmgs") for k, v in g)
 EOF
 grep -q "Default Switch\" network is not on this computer" $B/noswitch.out && grep -q "starts without one" $B/noswitch.out &&
-    grep -q "access denied" $B/denied.out && grep -q "port forwards" $B/net.out ||
-    { cat $B/noswitch.out $B/denied.out $B/net.out; echo "FAIL: the network's messages"; exit 1; }
+    grep -q "access denied" $B/denied.out && grep -q "port forwards" $B/net.out &&
+    grep -q "no network adapter: this VM's network card it is restricted" $B/contained.out &&
+    grep -q "no network card in this VM's settings: no network adapter" $B/win.out ||
+    { cat $B/noswitch.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
 grep -q "no vTPM" $B/win.out || { echo "FAIL: a Windows guest's default vTPM on a host without one is not left out with a note"; exit 1; }
 if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -tpm on >$B/tpm.out 2>&1 ||
    ! grep -q "tpm" $B/tpm.out; then
@@ -174,4 +178,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said)"

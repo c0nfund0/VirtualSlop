@@ -562,8 +562,21 @@ manager's Network page) gets one synthetic network adapter on Hyper-V's
 **Default Switch**, the NAT Windows makes with the Hyper-V feature: the
 guest gets an address by DHCP from Windows (172.x, changing with Windows'
 own choice of subnet) and reaches the internet and the LAN through this
-computer, as a Hyper-V Manager VM on the Default Switch does. No card: no
-adapter, as with the native engine. vslop carries none of the VM's
+computer, and reaches this computer too, as a Hyper-V Manager VM on the
+Default Switch does (unlike vslop's own NAT, which keeps the guest away
+from this computer unless the card says `host`). No card: no adapter, as
+with the native engine, and console.log says so ("no network card in
+this VM's settings").
+
+**A card that keeps the guest in gets no network under HCS (fail
+closed).** The Default Switch cannot enforce vslop's restrictions, so a
+first card with `restrict=` (internet only, this computer only,
+isolated), `nohost`, an internal network (`internal=`), a bridge, or DNS
+control (`dns=sinkhole:`, `dns-hosts=`), and any card under
+`-profile secure`, gets no adapter: the VM starts without a network and
+console.log says why ("no network adapter: this VM's network card ...").
+Remove that setting from the card (Settings > Network) to give the VM
+the Default Switch. vslop carries none of the VM's
 packets: the adapter is Hyper-V's (netvsc in the guest; Ubuntu's kernel
 and Windows have its driver built in, so `install.cmd -HcsPrep` and the
 Linux preparation need nothing more for it). The guest sees a new network
@@ -603,9 +616,9 @@ elevation: an access-denied answer is reported as such, and the VM runs
 on).
 
 The card's other settings are vslop's own network's and are ignored
-with a note under HCS (kept in vm.cfg for the native engine): its mode
-(internal network, bridged), `restrict=`, port forwards (`redirect=`),
-DNS control, capture, rates, IPv6, and every card after the first. Port
+with a note under HCS (kept in vm.cfg for the native engine): port
+forwards (`redirect=`), capture, rates, IPv6, DNS logging, and every card
+after the first. Port
 forwards into an HCS guest are a gap: the Default Switch's NAT has no
 forward vslop sets up; reach the guest at its own address from this
 computer instead (the agent shows it).

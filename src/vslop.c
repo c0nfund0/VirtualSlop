@@ -5592,6 +5592,7 @@ static int hcs_main(int argc, char **argv)
     r.argc = argc;
     r.argv = argv;
     r.hcs_mac = vm_opts.hcs_mac;
+    r.profile_secure = g_profile_secure;
     return hcs_run(&r);
 }
 
