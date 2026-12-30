@@ -61,6 +61,7 @@
 #include "bios/bios_disk.h"
 #include "disk/disk_copy.h"
 #include "disk/disk_snap.h"
+#include "disk/disk_chain.h"
 #include "disk/linked_clones.h"
 #include "disk/vhd_write.h"
 #include "ctl/control.h"
@@ -342,15 +343,17 @@ static wchar_t *hcs_prepare_disk(const HcsRun *r)
 {
     char folder[1024], vhd[1024], err[400], p[1100];
     hcs_folder(r->cfg ? r->cfg : r->disk, folder, sizeof folder);
+    int k = hcs_disk_plan(r->disk, r->cfg ? folder : NULL, vhd, sizeof vhd, err, sizeof err);
+    if (!k) die("-engine hcs: %s", err);
+    /* a VHD or VHDX VM's snapshots are differencing VHDs or VHDXs (disk_chain.h):
+     * r->disk is the current one, which Hyper-V runs with its parents as it is */
     snprintf(p, sizeof p, "%s\\%s", folder, DSNAP_FILE);
-    if (r->cfg && host_path_exists(p))
+    if (r->cfg && host_path_exists(p) && k != HCS_DISK_USE)
         die("-engine hcs: this VM has disk snapshots (%s): the HCS engine does not take them yet.\n"
             "Delete them (vslop -snapshot VM delete NAME) or run the VM on the native engine.", DSNAP_FILE);
     snprintf(p, sizeof p, "%s\\%s", folder, DSNAP_LINKS);
-    if (r->cfg && host_path_exists(p))
+    if (r->cfg && host_path_exists(p) && k != HCS_DISK_USE)
         die("-engine hcs: other VMs are linked clones of this one (%s): the HCS engine does not take them yet", DSNAP_LINKS);
-    int k = hcs_disk_plan(r->disk, r->cfg ? folder : NULL, vhd, sizeof vhd, err, sizeof err);
-    if (!k) die("-engine hcs: %s", err);
     if (k == HCS_DISK_USE) {   /* the native engine may run on the same VHD (disk_vhd.h): its lock refuses, with what to do */
         HostFile f;
         int ro = 0;
@@ -693,6 +696,34 @@ static void hcs_seal_finish(void)
     vlog(LOG_NOTE, "-engine hcs: the guest state is sealed in %ls (the key wrapped by %s)", z->sealed, how);
 }
 
+/* A differencing VHD or VHDX disk (disk_chain.h): the VM needs access to
+ * each parent too. top: grant it to the parents of top (found, confined
+ * and checked as the native engine finds them), remembered; 0 = refused
+ * (err; nothing left granted). top NULL: revoke what was granted. The top
+ * itself is the caller's grant. */
+static wchar_t *hcs_chain_w[VXC_MAX_DEPTH];
+static int hcs_chain_n;
+static int hcs_chain_access(const wchar_t *wid, const char *top, char *err, size_t errn)
+{
+    if (!top) {
+        while (hcs_chain_n) { hcs_chain_n--; hcs.Revoke(wid, hcs_chain_w[hcs_chain_n]); free(hcs_chain_w[hcs_chain_n]); }
+        return 1;
+    }
+    char *paths[VXC_MAX_DEPTH];
+    int n = vxc_chain_paths(top, paths, VXC_MAX_DEPTH, err, errn), ok = n > 0;
+    for (int i = 1; ok && i < n; i++) {
+        wchar_t *w = hcs_wide(paths[i]);
+        HRESULT hr = w ? hcs.Grant(wid, w) : E_OUTOFMEMORY;
+        if (FAILED(hr)) {
+            snprintf(err, errn, "cannot give the VM access to %s, a parent of its disk: 0x%08lX", hcs_base(paths[i]), (unsigned long)hr);
+            free(w);
+            ok = 0;
+        } else hcs_chain_w[hcs_chain_n++] = w;
+    }
+    for (int i = 0; i < n; i++) free(paths[i]);
+    if (!ok) hcs_chain_access(wid, NULL, NULL, 0);
+    return ok;
+}
 static const wchar_t *hcs_fail_vmgs, *hcs_fail_vmrs;   /* the state files' access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
@@ -701,6 +732,7 @@ static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *
         hcs.Close(sys);
     }
     hcs.Revoke(id, vhd);
+    hcs_chain_access(id, NULL, NULL, 0);
     if (hcs_fail_vmgs) hcs.Revoke(id, hcs_fail_vmgs);
     if (hcs_fail_vmrs) hcs.Revoke(id, hcs_fail_vmrs);
     die("%s", msg);
@@ -836,6 +868,12 @@ int hcs_run(const HcsRun *r)
         hcs.Revoke(wid, wvmgs);
         die("-engine hcs: cannot give the VM access to its runtime state file %s: 0x%08lX", hcs_base(vmrs), (unsigned long)hr);
     }
+    if (!hcs_chain_access(wid, vhd8, err, sizeof err)) {
+        hcs.Revoke(wid, vhd);
+        hcs.Revoke(wid, wvmgs);
+        if (wvmrs) hcs.Revoke(wid, wvmrs);
+        die("-engine hcs: %s", err);
+    }
     hcs_fail_vmgs = wvmgs;
     hcs_fail_vmrs = wvmrs;
     HCS_SYSTEM sys = NULL;
@@ -927,6 +965,7 @@ int hcs_run(const HcsRun *r)
     hcs.Close(sys);
     hr = hcs.Revoke(wid, vhd);
     if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    hcs_chain_access(wid, NULL, NULL, 0);
     hcs.Revoke(wid, wvmgs);
     if (wvmrs) hcs.Revoke(wid, wvmrs);
     free(wvmgs);
