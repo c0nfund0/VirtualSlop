@@ -89,7 +89,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   VHD switches engines with no conversion; the two never open it at once.
   `vslop clone` copies a VHD into a new VHD. Refused with the reason: a
   differencing VHD, VHDX, and snapshots, linked clones and `-resize` of a
-  VHD. The manager's disk pickers and Attach disk list `.vhd`.
+  VHD (VHDX, differencing disks, snapshots and linked clones: below). The manager's disk pickers and Attach disk list `.vhd`.
 
 - VHDX disks on vslop's own engine: a `.vhdx` (fixed or dynamic, with
   512-byte logical sectors, as Hyper-V makes them) is read and written in
@@ -97,8 +97,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
   file, so a Hyper-V VM's disk opens without converting. `vslop -create
   disk.vhdx MB` makes one, `vslop clone` copies into one, Attach disk and
   `disk attach` take one. Refused with the reason: 4096-byte logical
-  sectors, differencing VHDX, and snapshots, linked clones and `-resize`
-  of a VHDX (docs/DISK_FORMATS.md).
+  sectors and `-resize` of a VHDX (docs/DISK_FORMATS.md).
+
+- Disk snapshots and linked clones of VHD and VHDX disks: `vslop
+  -snapshot` and the manager's snapshot actions make differencing VHDs or
+  VHDXs (`Snapshots/{UUID}.vhd`, `.vhdx`) instead of refusing, with the
+  same crash-safe take, restore, delete (merge) and repair as for VDI,
+  live take and restore included; `vslop clone --linked` makes the
+  clone's image in the source's format. The HCS engine runs such a VM on
+  its current differencing file with its parents (the VM is given access
+  to each). Differencing VHDs and VHDXs made elsewhere open on the native
+  engine when their parents are in the VM's folder; every parent path is
+  checked (no links, devices, UNC or paths outside the folder; identity,
+  size and depth checked; SECURITY.md "VHD and VHDX chains"). A VHDX left
+  with a log to replay now opens read-only with the replay held in
+  memory, the file unchanged.
 
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
