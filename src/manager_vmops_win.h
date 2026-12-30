@@ -432,8 +432,14 @@ static void do_vm_menu(void)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_PAUSE, r >= 0 && g_run[r].paused ? L"&Resume" : L"&Pause");
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && !g_vo_saving && eu.on[MUI_SAVESTATE] ? 0 : MF_GRAYED), IDM_VM_SAVE, svt);
-    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, L"Attach &disk...");
-    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, L"De&tach disk...");
+    wchar_t dat[200], ddt[200];   /* attaching while it runs: not every engine */
+    if (eu.on[MUI_DISK_HOTPLUG]) { wcscpy(dat, L"Attach &disk..."); wcscpy(ddt, L"De&tach disk..."); }
+    else {
+        _snwprintf(dat, 199, L"Attach &disk... (%hs)", eu.why[MUI_DISK_HOTPLUG]); dat[199] = 0;
+        _snwprintf(ddt, 199, L"De&tach disk... (%hs)", eu.why[MUI_DISK_HOTPLUG]); ddt[199] = 0;
+    }
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, dat);
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, ddt);
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CMDLINE, L"Show command &line...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);

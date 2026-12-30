@@ -16,6 +16,7 @@ static const char HCS_CTL_HELP[] =
     "  shutdown [SECONDS]   ask the guest to shut down (its shutdown service); with\n"
     "                       SECONDS (1-3600): switch it off then unless it is down first\n"
     "  poweroff             switch the VM off at once\n"
+    "  pause, resume        stop the VM's CPUs, and go on (Hyper-V's pause)\n"
     "  agent [ip | shutdown | reboot | time-sync], clipboard [set TEXT], drop NAME\n"
     "                       the guest agent, as with the native engine (over its\n"
     "                       Hyper-V socket; not with -agent off)\n"
@@ -23,7 +24,7 @@ static const char HCS_CTL_HELP[] =
 
 /* the protocol's other commands (control.c CTL_HELP): known, not here */
 static const char *const hcs_ctl_machine_cmds[] = {
-    "screen", "text", "screenshot", "record", "keys", "key", "mouse", "reset", "pause", "resume",
+    "screen", "text", "screenshot", "record", "keys", "key", "mouse", "reset",
     "snapshot", "savestate", "regs", "read", "debug", "kbd", "resize", "agent", "clipboard", "drop",
     "usb", "cdrom", "disk", "capture", "dns", "gdb", NULL
 };
@@ -72,7 +73,7 @@ int hcs_ctl_command(const char *line, char *out, size_t outn)
         else snprintf(out, outn, "guest asked to shut down");
         return CTL_ENG_OK;
     }
-    static const char *const noarg[] = { "help", "version", "stat", "poweroff", "quit", NULL };
+    static const char *const noarg[] = { "help", "version", "stat", "poweroff", "quit", "pause", "resume", NULL };
     for (int i = 0; noarg[i]; i++) {
         if (!hcs_is(w, n, noarg[i])) continue;
         if (an) { snprintf(out, outn, "%s takes no arguments", noarg[i]); return CTL_ENG_ERR; }
@@ -88,7 +89,17 @@ int hcs_ctl_command(const char *line, char *out, size_t outn)
             if (hcs_ctl_ops.poweroff) hcs_ctl_ops.poweroff(hcs_ctl_ops.ctx);
             snprintf(out, outn, "poweroff");
             return CTL_ENG_OK;
-        default: snprintf(out, outn, "bye"); return CTL_ENG_BYE;
+        case 4: snprintf(out, outn, "bye"); return CTL_ENG_BYE;
+        default: {
+            int on = i == 5, was = 0;
+            char why[200] = "";
+            if (!hcs_ctl_ops.pause || !hcs_ctl_ops.pause(hcs_ctl_ops.ctx, on, &was, why, sizeof why)) {
+                snprintf(out, outn, "%s: %s", noarg[i], why[0] ? why : "not available");
+                return CTL_ENG_ERR;
+            }
+            snprintf(out, outn, "%s", on ? "paused" : was ? "resumed" : "was not paused");
+            return CTL_ENG_OK;
+        }
         }
     }
     for (int i = 0; hcs_ctl_machine_cmds[i]; i++)

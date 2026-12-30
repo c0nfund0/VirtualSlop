@@ -31,7 +31,7 @@ the fast view's picture stream (below).
 
 | Feature | Capability | native | hcs | Why not |
 | --- | --- | --- | --- | --- |
-| Pause / resume | `pause` | yes | yes | |
+| Pause / resume | `pause` | yes | yes (the window, the control port's `pause`/`resume`, the manager's Pause) | |
 | Reset | `reset` | yes | no | Hyper-V's compute service has no reset: shut down and start again |
 | Power button (guest shuts down) | `power-button` | yes | yes | |
 | Power off | `poweroff` | yes | yes | |

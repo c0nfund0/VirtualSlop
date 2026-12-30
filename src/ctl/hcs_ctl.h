@@ -14,6 +14,9 @@
  *                           (1-3600), switch it off after that long
  *                           unless it is down first
  *   poweroff                switch the VM off at once (as pulling the plug)
+ *   pause, resume           Hyper-V's pause and resume (as the window's
+ *                           Machine > Pause); idempotent: "paused" or
+ *                           "resumed" / "was not paused"
  *   agent, clipboard, drop  control.c's own, when the guest agent runs on
  *                           its Hyper-V socket (ctl_engine_agent); else as below
  * Every other command of the protocol answers "ERR <command> is not
@@ -34,7 +37,10 @@ typedef struct {
     void *ctx;
     int (*shutdown)(void *ctx, unsigned seconds);   /* 1 = asked; seconds 0 = no deadline */
     void (*poweroff)(void *ctx);
-    void (*stat)(void *ctx, char *out, size_t n);   /* lines ending in '\n' */
+    void (*stat)(void *ctx, char *out, size_t n);   /* lines ending in '\n'; the first "paused P, engine hcs" */
+    /* pause (on 1) or resume: idempotent; *was = paused before; 1 = done,
+     * 0 = msg says why not */
+    int (*pause)(void *ctx, int on, int *was, char *msg, size_t n);
 } HcsCtlOps;
 extern HcsCtlOps hcs_ctl_ops;
 

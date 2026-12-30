@@ -510,6 +510,16 @@ static unsigned shut_sec;
 static int op_shutdown(void *c, unsigned s) { (void)c; shut_calls++; shut_sec = s; return running; }
 static void op_poweroff(void *c) { (void)c; off_calls++; }
 static void op_stat(void *c, char *out, size_t n) { (void)c; snprintf(out, n, "engine: hcs\nstate: running\n"); }
+static int op_paused, op_pause_calls, op_pause_fail;
+static int op_pause(void *c, int on, int *was, char *msg, size_t n)
+{
+    (void)c;
+    op_pause_calls++;
+    *was = op_paused;
+    if (op_pause_fail) { snprintf(msg, n, "pausing failed (0x80004005)"); return 0; }
+    op_paused = on;
+    return 1;
+}
 
 static void cmd_is(const char *line, int kind, const char *want)
 {
@@ -546,6 +556,22 @@ static void test_ctl(void)
     cmd_is("poweroff now", CTL_ENG_ERR, "takes no arguments");
     CHECK(off_calls == 1, "poweroff with an argument reached the engine");
     cmd_is("quit", CTL_ENG_BYE, "bye");
+    /* pause and resume: idempotent, through the engine's one call */
+    cmd_is("pause", CTL_ENG_ERR, "pause: not available");
+    hcs_ctl_ops.pause = op_pause;
+    cmd_is("pause", CTL_ENG_OK, "paused");
+    CHECK(op_paused == 1 && op_pause_calls == 1, "pause: %d, %d calls", op_paused, op_pause_calls);
+    cmd_is("pause", CTL_ENG_OK, "paused");
+    CHECK(op_paused == 1, "a second pause did not keep it paused");
+    cmd_is("resume", CTL_ENG_OK, "resumed");
+    cmd_is("resume", CTL_ENG_OK, "was not paused");
+    CHECK(op_paused == 0, "resume");
+    cmd_is("pause now", CTL_ENG_ERR, "takes no arguments");
+    CHECK(op_paused == 0 && op_pause_calls == 4, "pause with an argument reached the engine (%d calls)", op_pause_calls);
+    op_pause_fail = 1;
+    cmd_is("pause", CTL_ENG_ERR, "pause: pausing failed");
+    op_pause_fail = 0;
+    cmd_is("help", CTL_ENG_DATA, "pause, resume");
     cmd_is("screen png", CTL_ENG_ERR, "screen is not available with -engine hcs");
     cmd_is("snapshot save x", CTL_ENG_ERR, "snapshot is not available");
     cmd_is("gdb", CTL_ENG_ERR, "gdb is not available");

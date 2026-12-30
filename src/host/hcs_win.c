@@ -401,6 +401,29 @@ typedef struct {
     int cpus;
 } HcsState;
 static HcsState hs;
+static SRWLOCK hs_pause_lock = SRWLOCK_INIT;   /* the window's Machine > Pause and the control port's pause/resume */
+
+/* Pause (on) or resume the VM: idempotent, one caller at a time, so the
+ * window, its title and `stat` agree. *was: paused before. 1 = done (or
+ * already so); 0 with the reason in msg. */
+static int hcs_set_paused(int on, int *was, char *msg, size_t n)
+{
+    AcquireSRWLockExclusive(&hs_pause_lock);
+    int ok = 0;
+    *was = hs.paused != 0;
+    if (!hs.running) snprintf(msg, n, "the VM is off");
+    else if (*was == (on != 0)) ok = 1;
+    else {
+        pfnHcsSystemOp fn = on ? hcs.Pause : hcs.Resume;
+        HRESULT hr = fn ? hcs_call(on ? "pausing the VM" : "resuming the VM", hs.sys, fn, NULL) : E_NOTIMPL;
+        if (!fn) snprintf(msg, n, "this Windows's compute service cannot pause a VM");
+        else if (FAILED(hr)) snprintf(msg, n, "%s failed (0x%08lX)", on ? "pausing" : "resuming", (unsigned long)hr);
+        else { InterlockedExchange(&hs.paused, on ? 1 : 0); ok = 1; }
+    }
+    ReleaseSRWLockExclusive(&hs_pause_lock);
+    return ok;
+}
+static int hcs_ctl_pause(void *ctx, int on, int *was, char *msg, size_t n) { (void)ctx; return hcs_set_paused(on, was, msg, n); }
 
 static int hcs_ask_shutdown(void *ctx, unsigned seconds)
 {
@@ -427,12 +450,13 @@ static void hcs_stat(void *ctx, char *out, size_t n)
     LONGLONG dl = hs.deadline;
     long long left = dl ? (dl - (LONGLONG)GetTickCount64()) / 1000 : -1;
     snprintf(out, n,
+             "paused %d, engine hcs\n"
              "engine: hcs (Hyper-V's Host Compute Service)\n"
              "state: %s%s\n"
              "disk: %s\n"
              "memory: %u MB\ncpus: %d\n"
              "gpu: %s\n",
-             !hs.running ? "off" : hs.shutdown_asked ? "running, shutdown asked" : "running",
+             hs.paused != 0, !hs.running ? "off" : hs.paused ? "paused" : hs.shutdown_asked ? "running, shutdown asked" : "running",
              left >= 0 && hs.running ? (left > 0 ? ", switching off soon" : ", switching off") : "",
              hs.vhd_name, hs.memory_mb, hs.cpus, hs.gpu ? "partition (every host GPU, Mirror)" : "none");
 }
@@ -441,6 +465,12 @@ static void hcs_stat(void *ctx, char *out, size_t n)
 static DWORD WINAPI hcs_asker(void *arg)
 {
     (void)arg;
+    if (hs.paused) {   /* a paused guest cannot take the request: resumed first */
+        int was;
+        char why[200];
+        if (hcs_set_paused(0, &was, why, sizeof why)) vlog(LOG_NOTE, "-engine hcs: the VM was paused: resumed, so the guest can shut down");
+        else vlog(LOG_WARN, "-engine hcs: the VM is paused and %s: the shutdown request waits; poweroff switches it off", why);
+    }
     HRESULT hr = hcs_call("asking the guest to shut down", hs.sys, hcs.ShutDown, NULL);
     if (FAILED(hr)) {
         JsonW w;
@@ -529,14 +559,9 @@ static int hcs_machine(void *ctx, int cmd, char *msg, size_t n)
     (void)ctx;
     if (!hs.running) { snprintf(msg, n, "the VM is off"); return 0; }
     switch (cmd) {
-    case VMC_PAUSE: {
-        int resume = hs.paused != 0;
-        pfnHcsSystemOp fn = resume ? hcs.Resume : hcs.Pause;
-        if (!fn) { snprintf(msg, n, "this Windows's compute service cannot pause a VM"); return 0; }
-        HRESULT hr = hcs_call(resume ? "resuming the VM" : "pausing the VM", hs.sys, fn, NULL);
-        if (FAILED(hr)) { snprintf(msg, n, "%s failed (0x%08lX)", resume ? "resuming" : "pausing", (unsigned long)hr); return 0; }
-        InterlockedExchange(&hs.paused, resume ? 0 : 1);
-        return 1;
+    case VMC_PAUSE: {   /* the menu toggles */
+        int was;
+        return hcs_set_paused(hs.paused == 0, &was, msg, n);
     }
     case VMC_POWER_BUTTON: return hcs_ask_shutdown(NULL, 0);
     case VMC_POWEROFF: hcs_ask_poweroff(NULL); return 1;
@@ -1000,6 +1025,7 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.shutdown = hcs_ask_shutdown;
     hcs_ctl_ops.poweroff = hcs_ask_poweroff;
     hcs_ctl_ops.stat = hcs_stat;
+    hcs_ctl_ops.pause = hcs_ctl_pause;
     ctl_engine_cmd = hcs_ctl_command;
     hcs_drop_rights();   /* elevated: before anything the guest can reach takes data */
     int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */

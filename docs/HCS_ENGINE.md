@@ -143,8 +143,10 @@ switches, the picture being left stays, dimmed, under a band that says
 so.
 
 The menus and the host key are vslop's own (Right Ctrl, or `-host-key`;
-tapped alone it shows the menu bar): Machine > Pause, Power button, Power
-off; Input > Ctrl+Alt+Del, Lock the guest, the Windows key, Paste (the
+tapped alone it shows the menu bar): Machine > Pause (the picture is shaded
+with the pause mark and how to resume, as in the native window, in both
+views and whoever paused it: the window, the control port or the manager;
+a click on the mark resumes), Power button, Power off; Input > Ctrl+Alt+Del, Lock the guest, the Windows key, Paste (the
 clipboard typed in the guest); View > Fast view, Boot view (RDP),
 Screenshot (a PNG in the capture folder), Fit, Full screen. Items the
 engine cannot do are greyed and say why (docs/ENGINES.md). In the fast
@@ -191,14 +193,18 @@ certificates with that friendly name, and their keys.
 | --- | --- |
 | `help` | the commands |
 | `version` | vslop's version |
-| `stat` | engine, state, disk, memory, processors, GPU |
-| `shutdown [SEC]` | asks the guest to shut down; with SEC (1-3600) switches it off after SEC seconds if it has not |
+| `stat` | `paused P, engine hcs` first (as the native engine's `paused P, ...`), then engine, state, disk, memory, processors, GPU |
+| `pause`, `resume` | Hyper-V's pause and resume, the same call as the window's Machine > Pause; idempotent (`OK paused`, `OK resumed`, `OK was not paused`) |
+| `shutdown [SEC]` | asks the guest to shut down (a paused VM is resumed first, so the guest can); with SEC (1-3600) switches it off after SEC seconds if it has not |
 | `poweroff` | switches the VM off now |
 | `agent [ip \| shutdown \| reboot \| time-sync]`, `clipboard [set TEXT]`, `drop NAME` | the guest agent, as with the native engine (not with `-agent off`) |
 | `quit` | closes the connection |
 
 Every other command of the native engine is answered "not available with
--engine hcs".
+-engine hcs". The manager greys what it would send and an HCS VM cannot
+take, with the reason: View (the VM has its own window), Screenshot (the
+window's Machine > Screenshot), Attach/Detach disk, Reset, Record,
+Snapshots and Save state.
 
 ## From vslop-manager
 

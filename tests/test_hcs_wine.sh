@@ -142,6 +142,42 @@ grep -q "Default Switch\" network is not on this computer" $B/noswitch.out && gr
     grep -q "(message box) The VM starts without a network: its network card it is restricted" $B/contained.out &&
     ! grep -q "(message box)" $B/win.out $B/net.out ||
     { cat $B/noswitch.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
+# the control port's pause and resume (as the manager's Pause button): Hyper-V's calls, idempotent, stat says so;
+# shutdown while paused resumes first
+CP=$((20000 + RANDOM % 20000))
+rm -f $B/ctlp.log
+VSLOP_STUB_HCS_RUN_MS=60000 VSLOP_STUB_HCS_LOG="$(winepath -w $B/ctlp.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none \
+    -hda "$VHD" -guest-os linux -tpm none -control 127.0.0.1:$CP,token=SECRETSECRET >$B/ctlp.out 2>&1 &
+CPID=$!
+python3 - "$CP" >$B/ctlp.talk 2>&1 <<'PYEOF' || { cat $B/ctlp.talk $B/ctlp.out; kill $CPID 2>/dev/null; echo "FAIL: pause and resume through the control port"; exit 1; }
+import socket, sys, time
+port = int(sys.argv[1])
+for _ in range(150):
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=5); break
+    except OSError: time.sleep(0.2)
+else: raise SystemExit("no control port")
+f = s.makefile("rwb")
+def ask(line):
+    f.write((line + "\n").encode()); f.flush()
+    out = f.readline().decode().rstrip("\r\n")
+    if out.startswith("DATA "):
+        out += "\n" + f.read(int(out.split()[1])).decode()
+    print(line, "->", repr(out))
+    return out
+ask("SECRETSECRET")
+r = ask("stat"); assert "paused 0" in r, r
+r = ask("pause"); assert r.startswith("OK paused"), r
+r = ask("pause"); assert r.startswith("OK paused"), r
+r = ask("stat"); assert "paused 1" in r and "state: paused" in r, r
+r = ask("resume"); assert r.startswith("OK resumed"), r
+r = ask("resume"); assert r.startswith("OK was not paused"), r
+r = ask("pause"); assert r.startswith("OK paused"), r
+r = ask("shutdown"); assert r.startswith("OK"), r
+PYEOF
+wait $CPID || { cat $B/ctlp.out; echo "FAIL: the paused VM did not shut down"; exit 1; }
+[ "$(grep -c '^pause' $B/ctlp.log)" = 2 ] && [ "$(grep -c '^resume' $B/ctlp.log)" = 2 ] && grep -q "resumed, so the guest can shut down" $B/ctlp.out ||
+    { cat $B/ctlp.talk; cat $B/ctlp.log | cut -c1-80; cat $B/ctlp.out; echo "FAIL: pause/resume: the calls to Hyper-V"; exit 1; }
 # -console-log FILE (vslop-manager's elevated start): every message in FILE after the manager's note, vslop's own
 # first line at once, an early error too; FILE not writable: %LOCALAPPDATA%\VirtualSlop\FOLDER-console.log, and said
 printf 'vslop-manager: note\r\n' >$B/vm/console.log
@@ -205,4 +241,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): said in a message box too), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): said in a message box too), pause and resume through the control port (idempotent, stat, shutdown resumes first), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"

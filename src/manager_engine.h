@@ -148,14 +148,16 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
  * engine_caps()'s answer; the vm.cfg options (MUI_SECURE_BOOT,
  * MUI_TPM_FILE) are which engine reads them. why: the reason shown, a
  * phrase; NULL when on. */
-enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_NATIVE_DEVICES, MUI_NET, MUI_N };
+enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_NATIVE_DEVICES, MUI_NET,
+       MUI_VIEW, MUI_SHOT, MUI_DISK_HOTPLUG, MUI_N };
 typedef struct { int on[MUI_N]; const char *why[MUI_N]; } MgrEngineUi;
 
 static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
 {
     static const int caps[MUI_N] = { [MUI_GPU] = ECAP_GPU_PARTITION, [MUI_SECURE_BOOT] = -1, [MUI_TPM_FILE] = -1,
                                      [MUI_SNAPSHOTS] = ECAP_SNAPSHOT, [MUI_SAVESTATE] = ECAP_SAVESTATE, [MUI_RESET] = ECAP_RESET,
-                                     [MUI_RECORD] = ECAP_RECORD, [MUI_NATIVE_DEVICES] = -1, [MUI_NET] = -1 };
+                                     [MUI_RECORD] = ECAP_RECORD, [MUI_NATIVE_DEVICES] = -1, [MUI_NET] = -1,
+                                     [MUI_VIEW] = -1, [MUI_SHOT] = -1, [MUI_DISK_HOTPLUG] = ECAP_DISK_HOTPLUG };
     EngineCaps c;
     engine_caps(cfg, &c);
     for (int i = 0; i < MUI_N; i++) {
@@ -176,6 +178,12 @@ static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
      * Default Switch; the cards' own settings are the native engine's */
     u->on[MUI_NET] = 1;
     u->why[MUI_NET] = hcs ? MGR_HCS_NET_NOTE : NULL;
+    /* the manager's running-VM actions that are vslop's own window or
+     * control commands (ctl/hcs_ctl.c answers the rest): greyed with why */
+    u->on[MUI_VIEW] = !hcs;
+    u->why[MUI_VIEW] = hcs ? "an HCS VM shows in its own window (vslop's screen viewer is the native engine's)" : NULL;
+    u->on[MUI_SHOT] = !hcs;
+    u->why[MUI_SHOT] = hcs ? "take it in the VM's window: Machine > Screenshot" : NULL;
     u->on[MUI_TPM_FILE] = !hcs;
     u->why[MUI_TPM_FILE] = hcs ? "Hyper-V keeps its vTPM in the guest state file (<disk>.vmgs), not in a file of its own" : NULL;
 }

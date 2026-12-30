@@ -81,6 +81,7 @@
 #include "core/base.h"
 #include "core/capture.h"
 #include "dev/dev_vga.h"   /* img_encode(): screenshots as PNG */
+#include "ui_pause.h"      /* a paused VM's picture: shaded, a pause mark, how to resume (as vslop.c's window) */
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"   /* vslop.c uses every helper of these headers; this window some */
@@ -197,6 +198,13 @@ static struct {
     wchar_t ov_text[160];
     int ov_mode;                        /* 0 hidden, 1 low, no veil, 2 centred over the veil */
     HFONT ov_font;
+    /* the pause picture (ui_pause.h) over both views while the VM is paused:
+     * the view's last picture, shaded, the mark; a click on the mark resumes */
+    HWND pz;
+    uint32_t *pz_pic;                   /* the picture when the pause came, pz_w x pz_h */
+    int pz_w, pz_h;
+    uint32_t *pz_px;                    /* drawn for the client area, pz_cw x pz_ch */
+    int pz_cw, pz_ch;
     /* menus, title */
     VmwOps ops;
     wchar_t about[400];
@@ -901,6 +909,108 @@ static void hv_note(HWND h, const char *utf8)
     hv_title();
 }
 
+/* ---- the pause picture */
+static uint32_t *hv_picture(int *wp, int *hp);
+#define HV_PAUSE_LINE3 "or clear Machine > Pause"
+static void hv_pause_line2(char *b, size_t n) { snprintf(b, n, "Click the mark or press %s+P to resume", UI_HOSTKEY_NAME); }
+static int hv_is_paused(void) { return hv.v && hv.v->paused && hv.v->paused(hv.v->ctx); }
+/* pz_px for the client area: the picture scaled (nearest), then the mark */
+static void hv_pause_render(int cw, int ch)
+{
+    if (cw <= 0 || ch <= 0) return;
+    if (hv.pz_px && (cw != hv.pz_cw || ch != hv.pz_ch)) { free(hv.pz_px); hv.pz_px = NULL; }
+    if (!hv.pz_px) hv.pz_px = (uint32_t *)malloc((size_t)cw * (size_t)ch * 4);
+    if (!hv.pz_px) return;
+    hv.pz_cw = cw;
+    hv.pz_ch = ch;
+    for (int y = 0; y < ch; y++)
+        for (int x = 0; x < cw; x++)
+            hv.pz_px[(size_t)y * cw + x] = hv.pz_pic && hv.pz_w > 0 && hv.pz_h > 0
+                                               ? hv.pz_pic[(size_t)((int64_t)y * hv.pz_h / ch) * hv.pz_w + (size_t)((int64_t)x * hv.pz_w / cw)]
+                                               : 0x202024;
+    char l2[120];
+    hv_pause_line2(l2, sizeof l2);
+    ui_pause_overlay(hv.pz_px, cw, ch, "Paused", l2, HV_PAUSE_LINE3);
+}
+static LRESULT CALLBACK hv_pz_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        if (hv.pz_px) {
+            BITMAPINFO bi;
+            memset(&bi, 0, sizeof bi);
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+            bi.bmiHeader.biWidth = hv.pz_cw;
+            bi.bmiHeader.biHeight = -hv.pz_ch;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            SetDIBitsToDevice(dc, 0, 0, (DWORD)hv.pz_cw, (DWORD)hv.pz_ch, 0, 0, 0, (UINT)hv.pz_ch, hv.pz_px, &bi, DIB_RGB_COLORS);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;   /* the VM's window keeps the keyboard: the host key resumes too */
+    case WM_LBUTTONDOWN: {   /* on the mark: resume (as vslop.c's window) */
+        char l2[120], m[200] = "";
+        hv_pause_line2(l2, sizeof l2);
+        if (ui_pause_hit(hv.pz_cw, hv.pz_ch, "Paused", l2, HV_PAUSE_LINE3, (short)LOWORD(lp), (short)HIWORD(lp)) && hv_is_paused() &&
+            hv.v->machine && !hv.v->machine(hv.v->ctx, VMC_PAUSE, m, sizeof m) && m[0])
+            hv_note(hv.main, m);
+        hv_title();
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+static void hv_pause_place(void)
+{
+    if (!hv.pz || !IsWindowVisible(hv.pz)) return;
+    if (IsIconic(hv.main)) { ShowWindow(hv.pz, SW_HIDE); return; }
+    RECT c;
+    GetClientRect(hv.main, &c);
+    int cw = c.right - c.left, ch = c.bottom - c.top;
+    MapWindowPoints(hv.main, NULL, (POINT *)&c, 2);
+    hv_pause_render(cw, ch);
+    SetWindowPos(hv.pz, HWND_TOP, c.left, c.top, cw, ch, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(hv.pz, NULL, FALSE);
+}
+/* Every 250 ms and after Machine > Pause: the picture on while the VM is
+ * paused, wherever the pause came from (this window, the control port,
+ * the manager); off, and the view live again, after the resume. */
+static void hv_pause_tick(void)
+{
+    int p = hv_is_paused();
+    int shown = hv.pz && IsWindowVisible(hv.pz);
+    if (p == shown && !(p && IsIconic(hv.main))) return;
+    if (!p) {
+        if (hv.pz) ShowWindow(hv.pz, SW_HIDE);
+        free(hv.pz_pic); hv.pz_pic = NULL;
+        free(hv.pz_px); hv.pz_px = NULL;
+        if (hv.mode && hv.fast) InvalidateRect(hv.fast, NULL, FALSE);
+        else if (hv.ax) InvalidateRect(hv.ax, NULL, FALSE);
+        return;
+    }
+    if (IsIconic(hv.main)) return;
+    if (!hv.pz) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = hv_pz_proc;
+        wc.hInstance = hv.inst;
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_HAND);
+        wc.lpszClassName = L"VirtualSlopHcsPaused";
+        RegisterClassExW(&wc);
+        hv.pz = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, hv.main, NULL, hv.inst, NULL);
+        if (!hv.pz) return;
+    }
+    if (!hv.pz_pic) hv.pz_pic = hv_picture(&hv.pz_w, &hv.pz_h);   /* before the picture covers the view */
+    ShowWindow(hv.pz, SW_SHOWNOACTIVATE);
+    hv_pause_place();
+}
+
 /* ---- the switch between the views */
 static void hv_set_mode(int m)
 {
@@ -932,7 +1042,7 @@ static void hv_set_mode(int m)
  * (2.5 s by hand, 1 s after the fallback). */
 static void hv_mode_tick(void)
 {
-    if (!hv.fast) return;
+    if (!hv.fast || hv_is_paused()) return;   /* paused: no frames, and that is not a lost fast view */
     HcsFastState st;
     hcs_fast_state(&st);
     int live = st.conn_up && st.cap_up && st.frames_seen;
@@ -1055,7 +1165,8 @@ static int hv_fast_key_filter(UINT m, WPARAM w, LPARAM l)
 }
 
 /* ---- the commands */
-static void hv_screenshot(HWND h)
+/* the shown view's picture (malloc'd 0x00RRGGBB, *w x *ht), NULL = none */
+static uint32_t *hv_picture(int *wp, int *hp)
 {
     int w = 0, ht = 0;
     uint32_t *px = hv.mode ? hcs_fast_picture(&w, &ht) : NULL;
@@ -1086,6 +1197,15 @@ static void hv_screenshot(HWND h)
             if (mem) DeleteDC(mem);
         }
     }
+    *wp = w;
+    *hp = ht;
+    return px;
+}
+
+static void hv_screenshot(HWND h)
+{
+    int w = 0, ht = 0;
+    uint32_t *px = hv_picture(&w, &ht);
     char path[1100], msg[1200];
     HostTime t;
     SYSTEMTIME s;
@@ -1179,6 +1299,7 @@ static void hv_cmd(HWND h, int cmd)
     case VMC_POWEROFF:
         if (hv.v->machine && !hv.v->machine(hv.v->ctx, cmd, msg, sizeof msg) && msg[0]) hv_note(h, msg);
         hv_title();
+        hv_pause_tick();
         break;
     case VMC_CAD:
         if (hv_fast_live()) hcs_fast_action(1);   /* the guest service: SendSAS */
@@ -1233,8 +1354,8 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         hv_guest_key((int)((lp >> 16) & 0xff), (int)((lp >> 24) & 1), msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
         return 0;
     case WM_SYSCHAR: return 0;
-    case WM_SIZE: hv_layout(); hv_ov_place(); return 0;
-    case WM_MOVE: hv_ov_place(); return 0;
+    case WM_SIZE: hv_layout(); hv_ov_place(); hv_pause_place(); return 0;
+    case WM_MOVE: hv_ov_place(); hv_pause_place(); return 0;
     case WM_SETFOCUS: {
         HWND t = hv.mode ? hv.fast : hv.ax;
         if (t) SetFocus(t);
@@ -1264,7 +1385,7 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_TIMER:
         if (wp == TIMER_POLL) { hv_timer(h); hv_agent_tick(h); hv_title(); }
-        else if (wp == TIMER_MODE) { hv_mode_tick(); hv_focus_tick(); }
+        else if (wp == TIMER_MODE) { hv_pause_tick(); hv_mode_tick(); hv_focus_tick(); }
         return 0;
     case WM_CLOSE:
         if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0 || hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
@@ -1380,6 +1501,10 @@ out:
         IUnknown_Release(hv.ctx);
     }
     if (hv.ov_font) DeleteObject(hv.ov_font);
+    free(hv.pz_pic);
+    free(hv.pz_px);
+    hv.pz_pic = hv.pz_px = NULL;
+    hv.pz = NULL;   /* an owned window: gone with the main one */
     memset(&hv, 0, sizeof hv);
     OleUninitialize();
     return rc;

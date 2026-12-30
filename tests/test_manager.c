@@ -1813,6 +1813,13 @@ static void engine_tests(void)
     CHECK(u.on[MUI_NET] && u.why[MUI_NET] && strstr(u.why[MUI_NET], "Default Switch (NAT)") && strstr(u.why[MUI_NET], "Port forwarding") &&
           strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
           "HCS: the network is the Default Switch, said");
+    CHECK(!u.on[MUI_VIEW] && strstr(u.why[MUI_VIEW], "own window") && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&
+          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG],
+          "HCS: the manager's View, Screenshot and Attach disk greyed with why (ctl/hcs_ctl.c has no such commands)");
+    c.engine = ENGINE_NATIVE;
+    mgr_engine_ui(&c, &u);
+    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG], "native: View, Screenshot, Attach disk on");
+    c.engine = ENGINE_HCS;
     {
         MgrVm hv;
         uint8_t rnd[3] = { 0xab, 0x01, 0xff };

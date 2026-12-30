@@ -30,6 +30,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   that starts without a network says why in a message box too (most
   often: no Default Switch, which comes only with the full Hyper-V
   feature, not with the Virtual Machine Platform alone).
+- HCS: Pause and Resume from the manager and the control port (`pause`,
+  `resume`, idempotent; `stat` starts "paused P"), the same call as the
+  window's Machine > Pause; the window shows the paused picture (shaded,
+  the mark, how to resume; a click on the mark resumes) in both views; a
+  paused fast view is not taken as lost. Shut down resumes a paused VM
+  first. The manager greys View, Screenshot and Attach/Detach disk for an
+  HCS VM with the reason, instead of failing after the click.
 - An elevated start's console.log: vslop writes its first line at once;
   if it cannot write the file, its messages go to
   `%LOCALAPPDATA%\VirtualSlop\FOLDER-console.log` and a message box

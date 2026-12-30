@@ -547,14 +547,14 @@ static void update_buttons(void)
     ui_tb_enable(IDC_START, ok && !run && !svc_run);
     ui_tb_enable(IDC_STOP, run || svc == SERVICE_RUNNING);
     ui_tb_enable(IDC_SHUTDOWN, run || svc == SERVICE_RUNNING);
-    ui_tb_enable(IDC_VIEW, run || svc_run);
+    MgrEngineUi eu;
+    vm_engine_ui(i, &eu);
+    ui_tb_enable(IDC_VIEW, (run || svc_run) && eu.on[MUI_VIEW]);
     guest_ip_poll(0);
     ui_tb_enable(IDC_SERVICE, ok && !run && !svc_run);
     ui_tb_text(IDC_SERVICE, svc >= 0 ? L"Remove service" : L"Service");
-    MgrEngineUi eu;
-    vm_engine_ui(i, &eu);
     ui_tb_enable(IDC_RESET, run && eu.on[MUI_RESET]);   /* through the control pipe the manager gives every VM */
-    ui_tb_enable(IDC_SHOT, run);
+    ui_tb_enable(IDC_SHOT, run && eu.on[MUI_SHOT]);
     ui_tb_enable(IDC_REC, run && eu.on[MUI_RECORD]);
     {   /* Pause turns into Resume for a paused VM (0.5) */
         int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
@@ -583,8 +583,10 @@ static void update_buttons(void)
         wchar_t hd[400];
         u2w(g_vms[i].vm.hda[0] ? g_vms[i].vm.hda : "(no disk)", hd, 400);
         if (eu.on[MUI_SNAPSHOTS] && eu.on[MUI_RESET]) _snwprintf(st, 600, L"%ls", g_vms[i].dir);
-        else _snwprintf(st, 600, L"%ls  |  engine %hs: no snapshots or save state (%hs)%hs%hs", g_vms[i].dir, engine_desc(mgr_vm_engine(&g_vms[i].vm)),
-                        eu.why[MUI_SNAPSHOTS] ? eu.why[MUI_SNAPSHOTS] : "", eu.on[MUI_RESET] ? "" : "; no reset: ", eu.on[MUI_RESET] ? "" : eu.why[MUI_RESET]);
+        else _snwprintf(st, 600, L"%ls  |  engine %hs: no snapshots or save state (%hs)%hs%hs%hs%hs", g_vms[i].dir,
+                        engine_desc(mgr_vm_engine(&g_vms[i].vm)), eu.why[MUI_SNAPSHOTS] ? eu.why[MUI_SNAPSHOTS] : "",
+                        eu.on[MUI_RESET] ? "" : "; no reset: ", eu.on[MUI_RESET] ? "" : eu.why[MUI_RESET],
+                        eu.on[MUI_SHOT] ? "" : "; screenshot: ", eu.on[MUI_SHOT] ? "" : eu.why[MUI_SHOT]);
         (void)hd;
         st[599] = 0;
     } else {
