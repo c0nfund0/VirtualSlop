@@ -5648,20 +5648,102 @@ static int win_save_file(const char *path, const void *p, size_t n) { return hos
 static int win_random(void *p, size_t n) { return host_random(p, n); }
 
 /* -console-log FILE, first on the line: vslop-manager's elevated start (a
- * GPU partition). An elevated process cannot inherit the manager's handles,
- * so vslop's messages go to FILE itself (appended, so the manager's note at
- * its top stays) and its own console window goes away. 0 = FILE cannot be
- * opened: the console stays, so the messages are not lost. -console-debug
- * WORDS may follow it (main()). */
-static int console_log_to(const char *path)
+ * GPU partition, or not in "Hyper-V Administrators" yet). An elevated
+ * process cannot inherit the manager's handles, so vslop's messages go to
+ * FILE itself (appended, so the manager's note at its top stays) and its own
+ * console window goes away. vslop writes its first line at once, so a
+ * console.log with only the manager's note means vslop never could.
+ * When FILE cannot be opened or written, the messages go to
+ * %LOCALAPPDATA%\VirtualSlop\FOLDER-console.log (FOLDER: the one FILE is
+ * in; the manager looks there too, MGR_LOG_FALLBACK) and a message box says
+ * so; when that fails as well, the console stays, so the messages are not
+ * lost. -console-debug WORDS may follow it (main()). */
+static int console_log_open(const WCHAR *w, DWORD *e)
 {
-    WCHAR w[MAX_PATH * 2];
-    if (!host_wpath(path, w, MAX_PATH * 2)) return 0;
     HANDLE h = CreateFileW(w, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    if (h == INVALID_HANDLE_VALUE) { *e = GetLastError(); return -1; }
+    /* the first line, by the handle itself: a file that takes no writes is found here */
+    char line[160];
+    int n = snprintf(line, sizeof line, "vslop: vslop.exe %s (process %lu) writes its messages here\r\n", VSLOP_VERSION_NUM,
+                     (unsigned long)GetCurrentProcessId());
+    DWORD put = 0;
+    if (n <= 0 || !WriteFile(h, line, (DWORD)n, &put, NULL) || put != (DWORD)n) {
+        *e = GetLastError();
+        if (!*e) *e = ERROR_WRITE_FAULT;
+        CloseHandle(h);
+        return -1;
+    }
     int fd = _open_osfhandle((intptr_t)h, _O_APPEND | _O_BINARY);
-    if (fd < 0) { CloseHandle(h); return 0; }
+    if (fd < 0) { *e = ERROR_INVALID_HANDLE; CloseHandle(h); }
+    return fd;
+}
+/* %LOCALAPPDATA%\VirtualSlop\FOLDER-console.log for FILE (w); 0 = none */
+static int console_log_fallback(const WCHAR *w, WCHAR *out, size_t n)
+{
+    const WCHAR *la = _wgetenv(L"LOCALAPPDATA");
+    if (!la || !*la) return 0;
+    WCHAR dir[MAX_PATH * 2];
+    wcsncpy(dir, w, MAX_PATH * 2 - 1);
+    dir[MAX_PATH * 2 - 1] = 0;
+    WCHAR *sl = wcsrchr(dir, L'\\'), *sl2 = wcsrchr(dir, L'/');
+    if (sl2 && (!sl || sl2 > sl)) sl = sl2;
+    if (sl) *sl = 0; else dir[0] = 0;   /* FILE's folder */
+    sl = wcsrchr(dir, L'\\'); sl2 = wcsrchr(dir, L'/');
+    if (sl2 && (!sl || sl2 > sl)) sl = sl2;
+    const WCHAR *leaf = sl ? sl + 1 : dir;
+    if (!*leaf || wcschr(leaf, L':')) leaf = L"vm";
+    WCHAR base[MAX_PATH * 2];
+    _snwprintf(base, MAX_PATH * 2 - 1, L"%ls\\VirtualSlop", la);
+    base[MAX_PATH * 2 - 1] = 0;
+    CreateDirectoryW(base, NULL);
+    int k = _snwprintf(out, n - 1, L"%ls\\%ls-console.log", base, leaf);
+    out[n - 1] = 0;
+    return k > 0 && (size_t)k < n - 1;
+}
+static DWORD WINAPI console_log_box(LPVOID p)
+{
+    MessageBoxW(NULL, (const WCHAR *)p, L"vslop: its messages", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    free(p);
+    return 0;
+}
+/* said to the user, not only in a log nobody may find: a box of its own
+ * (the VM starts meanwhile); VSLOP_TEST_NOBOX=1: on stderr instead (tests) */
+static void console_log_say(const WCHAR *text)
+{
+    const char *t = getenv("VSLOP_TEST_NOBOX");
+    if (t && *t == '1') {   /* one line */
+        fputs("vslop: (message box) ", stderr);
+        for (const WCHAR *c = text; *c; c++) fputc(*c == L'\n' ? ' ' : *c < 0x80 ? (char)*c : '?', stderr);
+        fputc('\n', stderr);
+        return;
+    }
+    WCHAR *c = _wcsdup(text);
+    HANDLE th = c ? CreateThread(NULL, 0, console_log_box, c, 0, NULL) : NULL;
+    if (th) CloseHandle(th); else free(c);
+}
+/* 1 = FILE, 2 = the fallback, 0 = neither: the console stays */
+static int console_log_to(const char *path)
+{
+    static WCHAR w[MAX_PATH * 2], fb[MAX_PATH * 2], msg[MAX_PATH * 6];
+    DWORD e = 0, e2 = 0;
+    int fd = -1, which = 1;
+    if (!host_wpath(path, w, MAX_PATH * 2)) { e = ERROR_INVALID_NAME; MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH * 2); }
+    else fd = console_log_open(w, &e);
+    if (fd < 0) {
+        which = 2;
+        if (console_log_fallback(w, fb, MAX_PATH * 2)) fd = console_log_open(fb, &e2);
+        else e2 = ERROR_ENVVAR_NOT_FOUND;
+    }
+    if (fd < 0) {
+        _snwprintf(msg, MAX_PATH * 6 - 1, L"vslop cannot write its messages to %ls (error %lu), nor to %ls (error %lu).\n\n"
+                   "They stay in vslop's own console window: keep it open to read them.", w, (unsigned long)e,
+                   fb[0] ? fb : L"%LOCALAPPDATA%\\VirtualSlop", (unsigned long)e2);
+        msg[MAX_PATH * 6 - 1] = 0;
+        fprintf(stderr, "vslop: -console-log %s: cannot open or write it (error %lu); the messages stay here\n", path, (unsigned long)e);
+        console_log_say(msg);
+        return 0;
+    }
     fflush(stdout);
     fflush(stderr);
     if (_dup2(fd, 1) || _dup2(fd, 2)) { _close(fd); return 0; }
@@ -5670,14 +5752,22 @@ static int console_log_to(const char *path)
     SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(2));
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+    if (which == 2) {
+        fprintf(stderr, "vslop: -console-log %ls: cannot open or write it (error %lu): the messages are in this file instead\n", w,
+                (unsigned long)e);
+        _snwprintf(msg, MAX_PATH * 6 - 1, L"vslop cannot write its messages to %ls (error %lu).\n\nThey are in %ls instead.", w,
+                   (unsigned long)e, fb);
+        msg[MAX_PATH * 6 - 1] = 0;
+        console_log_say(msg);
+    }
     FreeConsole();   /* the last process on it: its window closes */
-    return 1;
+    return which;
 }
 
 int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "-console-log")) {
-        if (!console_log_to(argv[2])) fprintf(stderr, "vslop: -console-log %s: cannot open it; the messages stay here\n", argv[2]);
+        console_log_to(argv[2]);   /* says itself where the messages go */
         argv[2] = argv[0];
         argv += 2;
         argc -= 2;

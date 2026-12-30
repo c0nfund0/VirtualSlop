@@ -479,6 +479,32 @@ static char *hcs_log_tail(const wchar_t *dir)
     CloseHandle(h);
     return b;
 }
+/* After an elevated run: a console.log with only the manager's note means
+ * vslop.exe could not write it (it said so in a box of its own then);
+ * where its messages went instead. 1 = said. */
+static int hcs_elevated_log_check(const wchar_t *dir)
+{
+    char *log = hcs_log_tail(dir);
+    int silent = mgr_log_vslop_silent(log);
+    free(log);
+    if (!silent) return 0;
+    wchar_t fb[WPATH] = L"";
+    const wchar_t *la = _wgetenv(L"LOCALAPPDATA"), *leaf = wcsrchr(dir, L'\\');
+    leaf = leaf ? leaf + 1 : dir;
+    if (la && *la) { _snwprintf(fb, WPATH - 1, L"%ls\\VirtualSlop\\%ls-console.log", la, leaf); fb[WPATH - 1] = 0; }
+    char d8[WPATH], f8[WPATH];
+    w2u(dir, d8, sizeof d8);
+    w2u(fb, f8, sizeof f8);
+    if (fb[0] && file_exists_w(fb))
+        ask(g_main, MB_OK | MB_ICONWARNING, "vslop.exe ran as administrator but could not write its messages to console.log in %s.\n\n"
+            "They are in %s.", d8, f8);
+    else
+        ask(g_main, MB_OK | MB_ICONWARNING, "vslop.exe ran as administrator but wrote nothing to console.log in %s, and there is no %s "
+            "either: its messages were only in its own console window, or it ended before it could write.", d8,
+            fb[0] ? f8 : MGR_LOG_FALLBACK);
+    return 1;
+}
+
 /* 1 = the log asked for something and it was shown (instead of "Show its log?") */
 static int hcs_exit_hint(const wchar_t *dir)
 {

@@ -782,6 +782,32 @@ static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *
     die("%s", msg);
 }
 
+/* A problem the user must see, not only in console.log (the manager's
+ * elevated start writes nothing on screen): a message box of its own
+ * thread, so the VM and its window go on meanwhile. Without a window
+ * (-display none) the log line is all; VSLOP_TEST_NOBOX=1: on stderr
+ * (tests). */
+static DWORD WINAPI hcs_tell_box(LPVOID p)
+{
+    MessageBoxW(NULL, (const wchar_t *)p, L"vslop: Hyper-V (HCS)", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    free(p);
+    return 0;
+}
+static void hcs_tell(int view, const char *utf8)
+{
+    const char *t = getenv("VSLOP_TEST_NOBOX");
+    if (t && *t == '1') {   /* one line */
+        fputs("vslop: (message box) ", stderr);
+        for (const char *c = utf8; *c; c++) fputc(*c == '\n' ? ' ' : *c, stderr);
+        fputc('\n', stderr);
+        return;
+    }
+    if (!view) return;
+    wchar_t *w = hcs_wide(utf8);
+    HANDLE th = w ? CreateThread(NULL, 0, hcs_tell_box, w, 0, NULL) : NULL;
+    if (th) CloseHandle(th); else free(w);
+}
+
 int hcs_run(const HcsRun *r)
 {
     /* elevation only for what needs it (owner, 2026-12-29): a GPU
@@ -899,6 +925,7 @@ int hcs_run(const HcsRun *r)
         die("-engine hcs: %s", err);
     if (nnotes[0]) vlog(LOG_NOTE, "-engine hcs: the network is Hyper-V's Default Switch (NAT); vslop's own network's settings ignored: %s",
                         nnotes);
+    char netwarn[700] = "";   /* why the VM has no network, for the user too (hcs_tell()) */
     if (net.on) {
         char why[400];
         if (hcn_endpoint_make(vhd8, net.mac, ep, why, sizeof why)) {
@@ -906,11 +933,16 @@ int hcs_run(const HcsRun *r)
             d.nic_mac = net.mac;
             vlog(LOG_NOTE, "-engine hcs: network: Hyper-V's Default Switch (NAT), MAC %s%s", net.mac,
                  net.mac_from == HCS_MAC_DERIVED ? " (made from the disk's path)" : "");
-        } else vlog(LOG_WARN, "-engine hcs: no network for this run: %s. The VM starts without one.", why);
-    } else if (net.blocked[0])
+        } else {
+            vlog(LOG_WARN, "-engine hcs: no network for this run: %s. The VM starts without one.", why);
+            snprintf(netwarn, sizeof netwarn, "The VM starts without a network: %s.", why);
+        }
+    } else if (net.blocked[0]) {
         vlog(LOG_WARN, "-engine hcs: no network adapter: this VM's network card %s. The VM starts without a network "
              "(a card without those settings gets Hyper-V's Default Switch).", net.blocked);
-    else vlog(LOG_NOTE, "-engine hcs: no network card in this VM's settings: no network adapter");
+        snprintf(netwarn, sizeof netwarn, "The VM starts without a network: its network card %s.\n\nA card without those "
+                 "settings gets Hyper-V's Default Switch (Settings > Network).", net.blocked);
+    } else vlog(LOG_NOTE, "-engine hcs: no network card in this VM's settings: no network adapter");
     JsonW w;
     jw_init(&w);
     if (!hcs_doc_create(&d, &w, err, sizeof err)) die("-engine hcs: %s", err);
@@ -979,6 +1011,7 @@ int hcs_run(const HcsRun *r)
     vlog(LOG_NOTE, "-engine hcs: the VM runs (Hyper-V, %u MB, %d CPUs%s)%s", r->memory_mb, r->cpus,
          hs.gpu ? ", GPU partition" : "", view ? "" : "; Ctrl-C asks the guest to shut down");
 
+    if (netwarn[0]) hcs_tell(view, netwarn);
     int shown = 0;
     if (view) {
         wchar_t title[400], *name = hcs_wide(r->name && *r->name ? r->name : "VM");

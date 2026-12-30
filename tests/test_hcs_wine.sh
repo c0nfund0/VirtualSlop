@@ -35,6 +35,7 @@ for dll in winhvplatform winhvemulation; do   # the hypervisor's DLLs: every imp
     $MINGW -shared -o $B/win/$dll.dll $B/win/$dll.c
 done
 
+export VSLOP_TEST_NOBOX=1   # what vslop shows in a message box goes to stderr: "vslop: (message box) ..."
 # run NAME ARGS...: one start of the VM; its calls in $B/NAME.log, its output in $B/NAME.out
 run() {
     name=$1; shift
@@ -135,8 +136,34 @@ EOF
 grep -q "Default Switch\" network is not on this computer" $B/noswitch.out && grep -q "starts without one" $B/noswitch.out &&
     grep -q "access denied" $B/denied.out && grep -q "port forwards" $B/net.out &&
     grep -q "no network adapter: this VM's network card it is restricted" $B/contained.out &&
-    grep -q "no network card in this VM's settings: no network adapter" $B/win.out ||
+    grep -q "no network card in this VM's settings: no network adapter" $B/win.out &&
+    grep -q "(message box) The VM starts without a network: Hyper-V's \"Default Switch\" network is not on this computer. It comes only with the full Hyper-V feature" $B/noswitch.out &&
+    grep -q "Virtual Machine Platform" $B/noswitch.out &&
+    grep -q "(message box) The VM starts without a network: its network card it is restricted" $B/contained.out &&
+    ! grep -q "(message box)" $B/win.out $B/net.out ||
     { cat $B/noswitch.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
+# -console-log FILE (vslop-manager's elevated start): every message in FILE after the manager's note, vslop's own
+# first line at once, an early error too; FILE not writable: %LOCALAPPDATA%\VirtualSlop\FOLDER-console.log, and said
+printf 'vslop-manager: note\r\n' >$B/vm/console.log
+VSLOP_STUB_HCS_LOG="$(winepath -w $B/clog.log)" timeout 120 wine $B/win/vslop.exe -console-log "$(winepath -w $B/vm/console.log)" \
+    -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none >$B/clog.out 2>&1 || { cat $B/clog.out $B/vm/console.log; echo "FAIL: -console-log run"; exit 1; }
+head -1 $B/vm/console.log | grep -q "^vslop-manager: note" && sed -n 2p $B/vm/console.log | grep -q "^vslop: vslop.exe .* writes its messages here" &&
+    grep -q "the VM is off" $B/vm/console.log && ! grep -q "vslop:" $B/clog.out ||
+    { echo "-- out:"; cat $B/clog.out; echo "-- console.log:"; cat $B/vm/console.log; echo "FAIL: -console-log: the messages are not in the file"; exit 1; }
+printf 'vslop-manager: note\r\n' >$B/vm/console.log
+if timeout 120 wine $B/win/vslop.exe -console-log "$(winepath -w $B/vm/console.log)" -engine hcs -display none \
+     -hda "$VHD" -tpm on >$B/clog2.out 2>&1; then cat $B/clog2.out; echo "FAIL: -tpm on without a vTPM started"; exit 1; fi
+grep -q "^vslop: .*tpm" $B/vm/console.log && ! grep -q "vslop:" $B/clog2.out ||
+    { cat $B/clog2.out $B/vm/console.log; echo "FAIL: -console-log: an early error is not in the file"; exit 1; }
+LA="$(wine cmd /c echo %LOCALAPPDATA% 2>/dev/null | tr -d '\r')"
+FB="$(winepath -u "$LA\\VirtualSlop\\gone-console.log" 2>/dev/null)"
+rm -f "$FB"
+VSLOP_STUB_HCS_LOG="$(winepath -w $B/clog3.log)" timeout 120 wine $B/win/vslop.exe -console-log "$(winepath -w $B/vm)\\gone\\console.log" \
+    -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none >$B/clog3.out 2>&1 || { cat $B/clog3.out; echo "FAIL: -console-log fallback run"; exit 1; }
+[ -n "$FB" ] && grep -q "(message box) vslop cannot write its messages to .*gone.console.log (error [0-9]*).*They are in .*VirtualSlop.gone-console.log instead" "$FB" &&
+    grep -q "cannot open or write it" "$FB" && grep -q "the VM is off" "$FB" ||
+    { cat $B/clog3.out; [ -n "$FB" ] && cat "$FB"; echo "FAIL: -console-log: an unwritable file is not said, or the fallback is empty"; exit 1; }
+rm -f "$FB"
 grep -q "no vTPM" $B/win.out || { echo "FAIL: a Windows guest's default vTPM on a host without one is not left out with a note"; exit 1; }
 if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -tpm on >$B/tpm.out 2>&1 ||
    ! grep -q "tpm" $B/tpm.out; then
@@ -178,4 +205,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network; a restricted card: no adapter, said; no card: said; no Default Switch (WSL's network only): said in a message box too), -console-log (vslop's first line at once, an early error in the file, an unwritable file: the fallback in %LOCALAPPDATA%, said)"

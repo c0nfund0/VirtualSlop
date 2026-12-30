@@ -7,7 +7,9 @@
  * "hcn-create-endpoint SETTINGS", "hcn-delete-endpoint ID", ...).
  *
  * The one network is the "Default Switch" (and a second one of another
- * name). VSLOP_STUB_HCN: "noswitch" - only the other network; "denied" -
+ * name). VSLOP_STUB_HCN: "noswitch" - only the other network, WSL's (a
+ * host with the Virtual Machine Platform but not the full Hyper-V feature,
+ * as hnsdiag shows it there); "denied" -
  * every call E_ACCESSDENIED; "stale" - listing the endpoints by name finds
  * one a crashed run left. Test code only: never part of a vslop build.
  */
@@ -86,7 +88,7 @@ __declspec(dllexport) HRESULT WINAPI HcnQueryNetworkProperties(void *n, PCWSTR q
     (void)q;
     if (err) *err = NULL;
     *props = dup(n == &net_obj[0] ? L"{\"ID\":\"" SWITCH_ID L"\",\"Name\":\"Default Switch\",\"Type\":\"ICS\",\"Policies\":[{\"Name\":\"x\"}]}"
-                                  : L"{\"ID\":\"" OTHER_ID L"\",\"Name\":\"WSL\",\"Type\":\"ICS\"}");
+                                  : L"{\"ID\":\"" OTHER_ID L"\",\"Name\":\"WSL (Hyper-V firewall)\",\"Type\":\"ICS\",\"Subnets\":[{\"IpAddressPrefix\":\"172.20.0.0/20\"}]}");
     return S_OK;
 }
 __declspec(dllexport) HRESULT WINAPI HcnCloseNetwork(void *n) { (void)n; return S_OK; }

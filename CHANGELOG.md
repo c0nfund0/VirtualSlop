@@ -26,7 +26,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   (`restrict=`, `nohost`, an internal network, a bridge, `dns=`,
   `dns-hosts=`, `-profile secure`) gets no adapter under HCS (fail
   closed, said in console.log); a VM without a card says so too. Port
-  forwards, capture and rates are ignored under HCS with a note.
+  forwards, capture and rates are ignored under HCS with a note. A VM
+  that starts without a network says why in a message box too (most
+  often: no Default Switch, which comes only with the full Hyper-V
+  feature, not with the Virtual Machine Platform alone).
+- An elevated start's console.log: vslop writes its first line at once;
+  if it cannot write the file, its messages go to
+  `%LOCALAPPDATA%\VirtualSlop\FOLDER-console.log` and a message box
+  says so. The manager says when console.log holds only its own line
+  after an elevated run, and where to look.
 - vslop-manager starts an HCS VM through one administrator prompt while
   the user is not in "Hyper-V Administrators", after explaining once per
   run how to join the group ("Don't show this again" kept in the

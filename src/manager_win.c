@@ -1179,6 +1179,7 @@ static void on_stop_timeout(int slot)
 
 static void show_log(const wchar_t *dir);
 static int hcs_exit_hint(const wchar_t *dir);
+static int hcs_elevated_log_check(const wchar_t *dir);
 static void on_exited(int slot)
 {
     if (slot < 0 || slot >= MAX_RUN || !g_run[slot].used) return;
@@ -1191,12 +1192,13 @@ static void on_exited(int slot)
     pidfile_remove(r->dir);
     wchar_t dir[WPATH];
     wcscpy(dir, r->dir);
-    int stopping = r->stopping;
+    int stopping = r->stopping, elevated = r->elevated;
     r->used = 0;
     wchar_t st[64];
     if (code) _snwprintf(st, 64, L"stopped (exit code %lu)", (unsigned long)code); else wcscpy(st, vo_saved_dir(dir) ? L"saved" : L"stopped");
     set_state_text(dir, st);
     if (g_selftest) say("exited: code %lu", (unsigned long)code);
+    if (elevated && hcs_elevated_log_check(dir)) return;   /* nothing of vslop's in console.log: where it is */
     if (code && !(stopping && code == 1) && !hcs_exit_hint(dir)) {   /* an HCS start's log may ask for something itself */
         char d8[WPATH];
         w2u(dir, d8, sizeof d8);
@@ -4926,6 +4928,30 @@ static void st_hcs(HWND mw, const wchar_t *lib)
         pump(20000, st_hcs_gone);
         ST(run_find(d) < 0, "the elevated VM switched off through its control pipe");
     }
+    /* an elevated run whose console.log holds only the manager's note: said, with where vslop's messages went */
+    join_w(p, d, L"console.log");
+    write_file_w(p, "vslop-manager: vslop.exe was started as administrator\r\n", 55);
+    g_st_last_ask[0] = 0;
+    ST(hcs_elevated_log_check(d) && strstr(g_st_last_ask, "wrote nothing to console.log") && strstr(g_st_last_ask, "-console.log"),
+       "only the manager's note: said: %s", g_st_last_ask);
+    {
+        wchar_t fb[WPATH];
+        const wchar_t *la = _wgetenv(L"LOCALAPPDATA"), *leaf = wcsrchr(d, L'\\');
+        _snwprintf(fb, WPATH - 1, L"%ls\\VirtualSlop", la ? la : L".");
+        fb[WPATH - 1] = 0;
+        CreateDirectoryW(fb, NULL);
+        _snwprintf(fb, WPATH - 1, L"%ls\\VirtualSlop\\%ls-console.log", la ? la : L".", leaf ? leaf + 1 : d);
+        fb[WPATH - 1] = 0;
+        write_file_w(fb, "vslop: x\r\n", 10);
+        g_st_last_ask[0] = 0;
+        ST(hcs_elevated_log_check(d) && strstr(g_st_last_ask, "They are in") && strstr(g_st_last_ask, "-console.log"),
+           "the fallback file named: %s", g_st_last_ask);
+        DeleteFileW(fb);
+    }
+    write_file_w(p, "vslop: y\r\n", 10);
+    ST(!hcs_elevated_log_check(d), "a vslop line in console.log: nothing said");
+    ST(!mgr_log_vslop_silent("vslop-manager: x\nvslop: y\n") && mgr_log_vslop_silent("vslop-manager: x\r\n") && mgr_log_vslop_silent(NULL),
+       "a vslop line found");
     /* without a GPU partition: a prompt only while the user is not in "Hyper-V Administrators", explained first */
     join_w(p, d, L"vm.cfg");
     b = read_file_w(p, CFG_MAX_FILE, &n);

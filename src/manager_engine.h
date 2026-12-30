@@ -250,6 +250,22 @@ static void mgr_hvadmin_text(int pending, char *out, size_t outn)
  * phrases src/host/hcs_win.c prints): MGR_HINT_HVADMINS, join the group;
  * MGR_HINT_CERT, add the VM worker's certificate; 0, neither. */
 enum { MGR_HINT_NONE, MGR_HINT_HVADMINS, MGR_HINT_CERT };
+/* An elevated start's console.log: vslop.exe writes its first line into it
+ * at once (vslop.c console_log_to()), so a log with no "vslop:" line means
+ * it never could; its messages then are in MGR_LOG_FALLBACK, FOLDER being
+ * the VM folder's name. 1 = no line of vslop's. */
+#define MGR_LOG_FALLBACK "%LOCALAPPDATA%\\VirtualSlop\\FOLDER-console.log"
+static int mgr_log_vslop_silent(const char *log)
+{
+    if (!log) return 1;
+    for (const char *l = log; *l; ) {
+        if (!strncmp(l, "vslop:", 6)) return 0;
+        const char *nl = strchr(l, '\n');
+        if (!nl) break;
+        l = nl + 1;
+    }
+    return 1;
+}
 static int mgr_hcs_hint(const char *log)
 {
     if (!log) return MGR_HINT_NONE;

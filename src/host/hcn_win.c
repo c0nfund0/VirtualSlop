@@ -193,8 +193,9 @@ int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], c
     for (int i = 0; i < k && !net; i++)
         if (hcn_network_name(ids[i], name, sizeof name) && !strcmp(name, HCS_NET_SWITCH)) net = ids[i];
     if (!net) {
-        snprintf(why, n, "Hyper-V's \"" HCS_NET_SWITCH "\" network is not on this computer (it comes with the Hyper-V feature; "
-                 "Hyper-V Manager shows it under Virtual Switch Manager)");
+        snprintf(why, n, "Hyper-V's \"" HCS_NET_SWITCH "\" network is not on this computer. It comes only with the full Hyper-V "
+                 "feature (Windows Features > Hyper-V, on Windows Pro, Enterprise or Education); the Virtual Machine Platform, which "
+                 "is all HCS VMs need, does not bring it (WSL's network is its own and not used)");
         return 0;
     }
     GUID ng, eg;

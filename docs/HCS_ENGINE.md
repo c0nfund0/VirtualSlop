@@ -239,7 +239,14 @@ token is not yet (added after signing in) is told to sign out and in. An elevate
 the manager passes `-console-log FILE` first on its command line: vslop
 appends its messages to the VM's console.log itself and closes its own
 console window (it shows for a moment); Settings > Debug's traces follow
-as `-console-debug WORDS` (VSLOP_DEBUG does not pass an elevation either). Stop switches it off through its
+as `-console-debug WORDS` (VSLOP_DEBUG does not pass an elevation either).
+vslop writes its first line ("vslop.exe VERSION (process N) writes its
+messages here") into the file at once. If it cannot open or write the
+file, its messages go to `%LOCALAPPDATA%\VirtualSlop\FOLDER-console.log`
+(FOLDER: the VM folder's name) and a message box says so; if that fails
+too, its console window stays open with them. When the VM ends and
+console.log holds only the manager's own line, the manager says so and
+names that other file. Stop switches it off through its
 control pipe. Without the GPU, an HCS
 VM starts without a prompt for a member of "Hyper-V Administrators". If
 vslop says the user is not one, the manager shows once the command to run
@@ -559,7 +566,10 @@ the manager's Open screen, running as a service.
 
 A VM with a network card in vm.cfg (any `net` line but `none`; the
 manager's Network page) gets one synthetic network adapter on Hyper-V's
-**Default Switch**, the NAT Windows makes with the Hyper-V feature: the
+**Default Switch**, the NAT Windows makes with the full Hyper-V feature
+(Windows Features > Hyper-V). HCS VMs themselves need only the Virtual
+Machine Platform, which does not bring the Default Switch: a host with
+only that (and WSL, whose network is its own) has no Default Switch. The
 guest gets an address by DHCP from Windows (172.x, changing with Windows'
 own choice of subnet) and reaches the internet and the LAN through this
 computer, and reaches this computer too, as a Hyper-V Manager VM on the
@@ -607,9 +617,11 @@ same NIC and DHCP lease; else, from a command line without either, one
 made from the disk's path (stable while the VM stays where it is). Never
 a host MAC.
 
-If the Default Switch is missing or HCN refuses (an old Windows, access
-denied), vslop says so once with the reason and the VM starts without a
-network. Rights: HCN is the Host Network Service's; like HCS it takes
+If the Default Switch is missing (the Virtual Machine Platform without
+the full Hyper-V feature) or HCN refuses (an old Windows, access denied),
+vslop says so with the reason, in console.log and in a message box over
+the VM's window, and the VM starts without a network. A card that is
+blocked (above) is said the same way. Rights: HCN is the Host Network Service's; like HCS it takes
 administrators and, by Microsoft's documentation of the group,
 "Hyper-V Administrators" (not yet tried on the owner's host without
 elevation: an access-denied answer is reported as such, and the VM runs
