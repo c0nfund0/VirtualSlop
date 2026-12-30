@@ -1800,8 +1800,13 @@ signing key").
   the guest sealed to its TPM (BitLocker keys, Windows Hello, LUKS). vslop
   makes the .vmgs and .vmrs private before every start (SYSTEM,
   Administrators and the user; the VM's own grant is added for the run and
-  removed after it), and refuses to start a VM with a vTPM when that cannot
-  be done (an error, or a volume without access lists such as FAT/exFAT).
+  removed after it), and refuses to start a VM with a vTPM when that fails.
+  On a volume without access lists (FAT, exFAT) the file is kept sealed
+  instead (AES-256-GCM, the key wrapped by a non-exportable RSA key in the
+  host's TPM, DPAPI without a TPM; every length of the sealed file bounded,
+  its header authenticated, the plaintext's SHA-256 checked); while the VM
+  runs, the plain file lives in an owner-only folder under
+  %LOCALAPPDATA%.
   An administrator on the host can still read the files; the vTPM protects
   the guest's secrets from other users, not from the host's owner. The vTPM
   is on for Windows guests and opt-in for Linux (`-tpm on`); `-tpm none`

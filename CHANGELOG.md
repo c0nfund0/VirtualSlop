@@ -47,7 +47,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   TPM when there is one and never goes to the guest: DKMS in the guest
   signs through vslop (`vslop-sign-file`, a Hyper-V socket on port
   50127), byte for byte what the kernel's sign-file makes. Windows guests get a vTPM by
-  default (`-tpm none` turns it off; `-tpm on` gives Linux guests one).
+  default (`-tpm none` turns it off; `-tpm on` gives Linux guests one);
+  on a FAT/exFAT volume its guest state is kept sealed by the host's TPM
+  and decrypted into a private folder only while the VM runs.
   Only `-gpu partition` needs administrator rights now; otherwise a member
   of Hyper-V Administrators runs it.
 - Import of OVA/OVF appliances, as VirtualBox, VMware Workstation and OVF

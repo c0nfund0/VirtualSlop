@@ -444,8 +444,22 @@ anything sealed to it stay the same). vslop adds the runtime state file
 (the guest state file's name with `.vmrs`) next to it and makes
 both state files readable by this user only (plus SYSTEM, Administrators
 and the VM's own grant). The vTPM's state lies unencrypted in the guest
-state file, so a VM with a vTPM is refused when that cannot be done (an
-access-list error, or a FAT/exFAT volume); SECURITY.md "The HCS engine".
+state file, so where the file cannot be made private, because its volume
+keeps no access lists (FAT, exFAT), it is kept sealed there instead:
+`<file>.vsenc`, AES-256-GCM under a random key wrapped by an RSA key in
+the host's TPM ("VirtualSlop-VMGS-*id*", your Windows user's, decrypt
+only, not exportable; DPAPI on a host without a TPM;
+`src/host/vmgs_seal_win.c`). While the VM runs, the plain file and the
+runtime state file are in `%LOCALAPPDATA%\VirtualSlop\state\<id>\`
+(owner-only, NTFS); at the end the file is sealed again, read back and
+decrypted before the plain copy is deleted. A run that did not end leaves
+the plain copy there and the next start uses it. A plain file found at
+the path the first time is moved in and deleted after the first seal (its
+old clusters stay on the volume until reused). The sealed file opens only
+for the same Windows user on the same PC with the same TPM: copy the VM
+elsewhere and its vTPM state is lost (`-tpm none` starts it without).
+Other failures to make the files private still refuse the start;
+SECURITY.md "The HCS engine".
 
 The guest state file is not encrypted by the vTPM (isolation
 "GuestStateOnly"); Hyper-V converts a version 1 file to version 3 on the
@@ -520,6 +534,7 @@ non-administrator.
 | `src/ctl/sign_svc.c` | portable: the module signing service's requests and answers (port 50127) |
 | `src/core/modsign.c` | portable: a module signature's PKCS#7 from a certificate and an RSA signature |
 | `src/host/sign_hvsock_win.c` | Windows: the module signing service's Hyper-V socket, one connection at a time |
+| `src/host/vmgs_seal_win.c` | Windows: a vTPM VM's guest state sealed at rest (TPM-wrapped AES-256-GCM) where it cannot be made private |
 | `tests/test_vmgs.sh` | synthetic v1/v3 files, hostile files, the research reader as a cross-check, the key provider under Wine checked by OpenSSL; fuzz target `vmgs` |
 | `src/core/fastview_proto.h` | the fast view's stream between the guest's VSlopScreen service and vslop (hvsocket service port 50125) |
 | `tools/guest-agent/win/vslop-screen.c` | the guest's VSlopScreen service: capture (DXGI duplication, GDI fallback), cursor, input replay, the staged folder |

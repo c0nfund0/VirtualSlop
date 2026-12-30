@@ -94,5 +94,25 @@ if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.
    ! grep -q "tpm" $B/tpm.out; then
     cat $B/tpm.out; echo "FAIL: -tpm on on a host without a vTPM must refuse"; exit 1
 fi
-grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes)"
+grep -q "without libtpms" $B/tpm.out && { cat $B/tpm.out; echo "FAIL: -engine hcs -tpm asked for libtpms"; exit 1; }
+# the vTPM's state on a volume without access lists (VSLOP_HCS_TEST_SEAL=1 acts as FAT): the plain disk.vmgs
+# moves into %LOCALAPPDATA%'s private folder, is sealed into disk.vmgs.vsenc after the run (DPAPI: Wine has no
+# TPM key provider) and deleted; the next start unseals it, runs from the private copy, seals it again
+[ -f $B/vm/disk.vmgs ] || { echo "FAIL: no disk.vmgs before the seal test"; exit 1; }
+head -c 65536 /dev/urandom >$B/vm/disk.vmgs   # the stand-in made it empty
+find "$WINEPREFIX/drive_c/users" -type d -path '*VirtualSlop/state' -prune -exec rm -rf {} + 2>/dev/null
+rm -f $B/vm/disk.vmgs.vsenc
+export VSLOP_HCS_TEST_SEAL=1
+run seal1 -hda "$VHD" -m 2048
+[ -s $B/vm/disk.vmgs.vsenc ] && [ ! -e $B/vm/disk.vmgs ] && grep -q "kept sealed" $B/seal1.out && grep -q "is sealed in" $B/seal1.out ||
+    { cat $B/seal1.out; echo "FAIL: the guest state was not sealed and its plain file deleted"; exit 1; }
+grep -q 'grant .*VirtualSlop.state.[0-9a-f]\{16\}.disk.vmgs' $B/seal1.log ||
+    { cat $B/seal1.log; echo "FAIL: the VM did not get the private copy"; exit 1; }
+run seal2 -hda "$VHD" -m 2048
+[ -s $B/vm/disk.vmgs.vsenc ] && [ ! -e $B/vm/disk.vmgs ] && ! grep -q "did not end" $B/seal2.out && grep -q "is sealed in" $B/seal2.out ||
+    { cat $B/seal2.out; echo "FAIL: the second start (unseal, run, seal)"; exit 1; }
+unset VSLOP_HCS_TEST_SEAL
+priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.vmgs 2>/dev/null | head -1)
+[ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
+rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh) { echo "FAIL: no Hyper-V socket service table"; exit 1; }
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again)"

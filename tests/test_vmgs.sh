@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/vmgs.c src/core/uefi_vars.c src/host/uefi_vmgs_file.c src/core/sign_key.c src/host/sign_key_file_win.c src/host/sign_key_tpm_win.c
+# covers: src/disk/vmgs.c src/core/uefi_vars.c src/host/uefi_vmgs_file.c src/core/sign_key.c src/host/sign_key_file_win.c src/host/sign_key_tpm_win.c src/host/vmgs_seal_win.c
 # The guest state file's UEFI variables and the module signing key
 # (docs/HCS_ENGINE.md "Guest state and the module signing key"):
 # tests/test_vmgs.c with ASan+UBSan on synthetic v1 and v3 files; the v1
@@ -60,6 +60,10 @@ if command -v $MINGW >/dev/null && command -v wine >/dev/null; then
         src/core/sign_key.c src/host/sign_key_tpm_win.c -lncrypt -lcrypt32 -lbcrypt -ladvapi32
     (cd $B && WINEDEBUG=-all wine ./test_sign_key_tpm.exe sk) >$B/skt.log 2>&1 || { cat $B/skt.log; echo "FAIL: TPM sign key under Wine"; exit 1; }
     msg="$msg; $(tail -n 1 $B/skt.log | sed 's/^PASS: //')"
+    $MINGW -std=gnu11 -O2 -Wall -Wextra -Wconversion -Wshadow -Werror -Isrc -o $B/test_vmgs_seal.exe tests/test_vmgs_seal_win.c \
+        src/host/vmgs_seal_win.c -lncrypt -lcrypt32 -lbcrypt -ladvapi32
+    (cd $B && WINEDEBUG=-all wine ./test_vmgs_seal.exe .) >$B/seal.log 2>&1 || { cat $B/seal.log; echo "FAIL: guest state sealing under Wine"; exit 1; }
+    msg="$msg; $(tail -n 1 $B/seal.log | sed 's/^PASS: //')"
     if command -v openssl >/dev/null; then
         S=$B/sk
         openssl x509 -inform der -in $S/cert.der -out $S/cert.pem

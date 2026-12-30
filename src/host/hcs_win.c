@@ -52,6 +52,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <wctype.h>
+#include <wincrypt.h>
 #include "core/base.h"
 #include "core/hcs_doc.h"
 #include "core/json_w.h"
@@ -66,6 +68,7 @@
 #include "core/uefi_vars.h"
 #include "ui_vmwin.h"   /* VMC_*: the window's Machine menu */
 #include "host/win_acl.h"
+#include "host/vmgs_seal_win.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")
@@ -587,6 +590,101 @@ static SignKey *hcs_mok(const HcsRun *r, const char *vmgs, const char *folder)
 
 /* After the compute system exists: everything torn down (no die() in
  * between: the access entry and the system are cleaned up first). */
+/* A vTPM's state where the guest state file cannot be made private (a
+ * volume without access lists: FAT, exFAT; the owner's G:, run hcs-t4):
+ * there the file is kept only sealed, FILE.vsenc (vmgs_seal_win.c: the key
+ * wrapped by the host's TPM); while the VM runs, the plain file lives in
+ * an owner-only NTFS folder of this user, %LOCALAPPDATA%\VirtualSlop\
+ * state\<id>\ (<id>: 16 hex digits of the SHA-256 of the file's path, so
+ * the same path finds it again), with the runtime state file next to it.
+ * At the end it is sealed back and the plain copy deleted; a run that did
+ * not end leaves it there, and the next start uses it (newer than the
+ * sealed one). A plain file found at the path (from before) is copied in,
+ * and deleted after the first seal. */
+typedef struct {
+    int on, migrate;
+    wchar_t home[1100], sealed[1100], plain[1100], name[24];
+} HcsSeal;
+static HcsSeal hseal;
+
+static int hcs_seal_prepare(char *vmgs, size_t vmgsn)
+{
+    wchar_t *h = hcs_wide(vmgs), dir[1100];
+    if (!h) return 0;
+    const char *t = getenv("VSLOP_HCS_TEST_SEAL");   /* tests (Wine's volumes keep access lists): as on FAT */
+    if (wcslen(h) >= 1090 || (wacl_volume_keeps_acls(h) && !(t && !strcmp(t, "1")))) { free(h); return 0; }
+    HcsSeal *z = &hseal;
+    memset(z, 0, sizeof *z);
+    wcscpy(z->home, h);
+    free(h);
+    _snwprintf(z->sealed, 1099, L"%ls.vsenc", z->home);
+    wchar_t low[1100];
+    size_t L = wcslen(z->home);
+    for (size_t i = 0; i <= L; i++) low[i] = (wchar_t)towlower(z->home[i]);
+    BYTE sum[32];
+    DWORD sl = 32;
+    if (!CryptHashCertificate(0, CALG_SHA_256, 0, (const BYTE *)low, (DWORD)(L * sizeof(wchar_t)), sum, &sl))
+        die("-engine hcs: cannot hash the guest state file's path");
+    for (int i = 0; i < 8; i++) _snwprintf(z->name + 2 * i, 3, L"%02x", sum[i]);
+    const wchar_t *la = _wgetenv(L"LOCALAPPDATA");
+    if (!la || !*la) die("-engine hcs: the vTPM's state on a volume without access lists needs %%LOCALAPPDATA%%");
+    _snwprintf(dir, 1099, L"%ls\\VirtualSlop", la);
+    CreateDirectoryW(dir, NULL);
+    wcscat(dir, L"\\state");
+    CreateDirectoryW(dir, NULL);
+    wcscat(dir, L"\\");
+    wcscat(dir, z->name);
+    CreateDirectoryW(dir, NULL);
+    DWORD e = wacl_make_private(dir, NULL, 1);
+    int test = t && !strcmp(t, "1");   /* Wine keeps no "protected" bit */
+    if (e || !wacl_volume_keeps_acls(dir) || (!wacl_is_protected(dir) && !test))
+        die("-engine hcs: the private folder for the vTPM's state, %ls, cannot be made owner-only (error %lu)", dir, (unsigned long)e);
+    const wchar_t *b = z->home + L;
+    while (b > z->home && b[-1] != L'\\' && b[-1] != L'/') b--;
+    _snwprintf(z->plain, 1099, L"%ls\\%ls", dir, b);
+    char err[400];
+    if (GetFileAttributesW(z->plain) != INVALID_FILE_ATTRIBUTES) {
+        vlog(LOG_WARN, "-engine hcs: the guest state from a run that did not end is in %ls: used (newer than the sealed file)", z->plain);
+    } else if (GetFileAttributesW(z->sealed) != INVALID_FILE_ATTRIBUTES) {
+        if (!vmgs_unseal(z->sealed, z->plain, err, sizeof err))
+            die("-engine hcs: cannot unseal the guest state %ls: %s (the sealed file is untouched)", z->sealed, err);
+        log_debug("hcs", "hcs: unsealed %ls into %ls", z->sealed, z->plain);
+    } else if (GetFileAttributesW(z->home) != INVALID_FILE_ATTRIBUTES) {
+        if (!CopyFileW(z->home, z->plain, TRUE)) die("-engine hcs: cannot copy %ls into the private folder (error %lu)", z->home, GetLastError());
+        z->migrate = 1;
+        vlog(LOG_NOTE, "-engine hcs: %ls cannot be made private on its volume: from now on it is kept sealed (.vsenc, the key in this\n"
+                       "PC's TPM); the plain file goes after this run", z->home);
+    }
+    if (GetFileAttributesW(z->plain) != INVALID_FILE_ATTRIBUTES) wacl_make_private(z->plain, NULL, 0);
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, z->plain, -1, vmgs, (int)vmgsn, NULL, NULL) <= 0)
+        die("-engine hcs: the private folder's path is too long");
+    z->on = 1;
+    vlog(LOG_NOTE, "-engine hcs: the guest state is kept sealed in %ls; while the VM runs it is in %ls (yours only)", z->sealed, dir);
+    return 1;
+}
+
+/* after the VM: sealed back, the plain copy deleted */
+static void hcs_seal_finish(void)
+{
+    HcsSeal *z = &hseal;
+    char how[400];
+    if (!z->on) return;
+    z->on = 0;
+    if (GetFileAttributesW(z->plain) == INVALID_FILE_ATTRIBUTES) return;
+    if (!vmgs_seal(z->plain, z->sealed, z->name, how, sizeof how)) {
+        vlog(LOG_WARN, "-engine hcs: sealing the guest state failed: %s; it stays in %ls (yours only) and is used at the next start", how,
+             z->plain);
+        return;
+    }
+    if (!DeleteFileW(z->plain)) vlog(LOG_WARN, "-engine hcs: cannot delete %ls (error %lu)", z->plain, GetLastError());
+    if (z->migrate && GetFileAttributesW(z->home) != INVALID_FILE_ATTRIBUTES) {
+        if (DeleteFileW(z->home))
+            vlog(LOG_NOTE, "-engine hcs: deleted the plain %ls (its old clusters stay on the volume until reused)", z->home);
+        else vlog(LOG_WARN, "-engine hcs: cannot delete the plain %ls (error %lu): delete it by hand", z->home, GetLastError());
+    }
+    vlog(LOG_NOTE, "-engine hcs: the guest state is sealed in %ls (the key wrapped by %s)", z->sealed, how);
+}
+
 static const wchar_t *hcs_fail_vmgs, *hcs_fail_vmrs;   /* the state files' access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
@@ -641,6 +739,7 @@ int hcs_run(const HcsRun *r)
         if (!fn || fn >= 1024 || WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1, vmgs, sizeof vmgs, NULL, NULL) <= 0)
             die("-engine hcs: -guest-state: the path is not usable");
     }
+    if (r->tpm) hcs_seal_prepare(vmgs, sizeof vmgs);   /* a volume without access lists: sealed at rest */
     hcs_folder(vhd_u8, folder, sizeof folder);
     SignKey *mok = r->guest_os == GUEST_OS_LINUX && r->secure_boot ? hcs_mok(r, vmgs, folder) : NULL;
     wchar_t *wvmgs = hcs_wide(vmgs);
@@ -826,6 +925,7 @@ int hcs_run(const HcsRun *r)
     free(wvmrs);
     free(wid);
     free(vhd);
+    hcs_seal_finish();
     vlog(LOG_NOTE, "-engine hcs: the VM is off");
     return 0;
 }
