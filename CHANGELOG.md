@@ -177,6 +177,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- The manager's Screen button on an HCS VM brings the VM's own window to
+  the front (the control port's new `window` command); without a window
+  (`-display none`, or it could not be opened) it says why, instead of
+  being greyed. Snapshots of a running HCS VM are greyed with the reason.
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
   docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6

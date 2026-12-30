@@ -158,6 +158,8 @@ typedef HRESULT(WINAPI *pAtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 #define TIMER_POLL 1
 #define TIMER_MODE 2                    /* every 250 ms: which view shows, the pointer's focus */
 #define WM_APP_FAST (WM_APP + 4)        /* hcs_fast_win.c's state changed */
+#define WM_APP_FRONT (WM_APP + 5)       /* hcs_view_front(): to the front */
+static HWND volatile hv_front_wnd; /* the open window, for hcs_view_front() (another thread) */
 #define HV_FALLBACK_MS  6000u           /* the fast view's capture down this long: the boot view again */
 #define HV_RETRY_MS     2000u           /* between connection attempts */
 #define HV_PIPE_MAX_MS  20000u          /* a pipe connect that takes longer is started over */
@@ -1412,7 +1414,12 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0 || hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
         return 0;
+    case WM_APP_FRONT:
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        SetForegroundWindow(h);
+        return 0;
     case WM_DESTROY:
+        hv_front_wnd = NULL;
         hv_ov_set(NULL, 0);
         PostQuitMessage(0);
         return 0;
@@ -1493,6 +1500,7 @@ int hcs_view_run(const HcsView *v)
     hv.t0 = GetTickCount64();
     ShowWindow(hv.main, SW_SHOWNORMAL);
     UpdateWindow(hv.main);
+    hv_front_wnd = hv.main;
     hv_layout();
     hv_title();
     hv_start_pipe();
@@ -1531,4 +1539,10 @@ out:
     memset(&hv, 0, sizeof hv);
     OleUninitialize();
     return rc;
+}
+
+int hcs_view_front(void)
+{
+    HWND h = hv_front_wnd;
+    return h && IsWindow(h) && PostMessageW(h, WM_APP_FRONT, 0, 0);
 }

@@ -97,6 +97,10 @@ typedef struct {
  * closed; else the window or the RDP control could not be made (the
  * reason was printed). */
 int hcs_view_run(const HcsView *v);
+/* Any thread: the window to the front (restored if minimised; the
+ * foreground needs the caller's AllowSetForegroundWindow, as the
+ * manager's View gives). 1 = asked; 0 = no window is open. */
+int hcs_view_front(void);
 
 /* ---- hcs_fast_win.c: the fast view, a child window of the VM's window.
  * Posts msg to parent with wParam HCS_FAST_EV_* when its state changes.

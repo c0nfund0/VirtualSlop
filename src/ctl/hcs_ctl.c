@@ -17,6 +17,7 @@ static const char HCS_CTL_HELP[] =
     "                       SECONDS (1-3600): switch it off then unless it is down first\n"
     "  poweroff             switch the VM off at once\n"
     "  pause, resume        stop the VM's CPUs, and go on (Hyper-V's pause)\n"
+    "  window               bring the VM's window to the front\n"
     "  agent [ip | shutdown | reboot | time-sync], clipboard [set TEXT], drop NAME\n"
     "                       the guest agent, as with the native engine (over its\n"
     "                       Hyper-V socket; not with -agent off)\n"
@@ -71,6 +72,16 @@ int hcs_ctl_command(const char *line, char *out, size_t outn)
         }
         if (sec) snprintf(out, outn, "guest asked to shut down; switching off in %u s unless it is down first", sec);
         else snprintf(out, outn, "guest asked to shut down");
+        return CTL_ENG_OK;
+    }
+    if (hcs_is(w, n, "window")) {
+        if (an) { snprintf(out, outn, "window takes no arguments"); return CTL_ENG_ERR; }
+        char why[200] = "";
+        if (!hcs_ctl_ops.window || !hcs_ctl_ops.window(hcs_ctl_ops.ctx, why, sizeof why)) {
+            snprintf(out, outn, "window: %s", why[0] ? why : "the VM has no window");
+            return CTL_ENG_ERR;
+        }
+        snprintf(out, outn, "window shown");
         return CTL_ENG_OK;
     }
     static const char *const noarg[] = { "help", "version", "stat", "poweroff", "quit", "pause", "resume", NULL };

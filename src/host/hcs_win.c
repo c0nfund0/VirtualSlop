@@ -398,6 +398,7 @@ typedef struct {
     volatile LONG poweroff_asked;
     volatile LONG off_failed;       /* the last switching off failed: its HRESULT (stat says so) */
     volatile LONG cleaning;         /* the VM is off, vslop cleans up (stat: "off, cleaning up") */
+    int headless;                   /* -display none: no window (the control port's "window" says so) */
     volatile LONGLONG deadline;     /* GetTickCount64() to switch off at, 0 = none */
     volatile LONG ctrl_c;
     int gpu;                        /* GPU_PARTITION: given */
@@ -430,6 +431,16 @@ static int hcs_set_paused(int on, int *was, char *msg, size_t n)
     return ok;
 }
 static int hcs_ctl_pause(void *ctx, int on, int *was, char *msg, size_t n) { (void)ctx; return hcs_set_paused(on, was, msg, n); }
+/* the manager's View: the window to the front, or why there is none */
+static int hcs_ctl_window(void *ctx, char *msg, size_t n)
+{
+    (void)ctx;
+    if (hcs_view_front()) return 1;
+    if (hs.cleaning) snprintf(msg, n, "the VM is off; vslop is cleaning up");
+    else if (hs.headless) snprintf(msg, n, "this VM was started without a window (-display none); it runs on: shut it down to get one at the next start");
+    else snprintf(msg, n, "the VM's window could not be opened (vslop's console.log says why); the VM runs on: shut it down, then start it again");
+    return 0;
+}
 
 static int hcs_ask_shutdown(void *ctx, unsigned seconds)
 {
@@ -1108,6 +1119,7 @@ int hcs_run(const HcsRun *r)
     char id[40], pipe[200], sid[192];
     if (!hcs_new_id(id)) die("-engine hcs: no random bytes for the VM's id");
     int view = !r->headless;
+    hs.headless = !view;
     if (view && (!hcs_user_sid(sid, sizeof sid) || !hcs_view_pipe_name(id, pipe, sizeof pipe)))
         die("-engine hcs: cannot read this user's SID for the window's pipe");
     HcsVmDoc d;
@@ -1223,6 +1235,7 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.poweroff = hcs_ask_poweroff;
     hcs_ctl_ops.stat = hcs_stat;
     hcs_ctl_ops.pause = hcs_ctl_pause;
+    hcs_ctl_ops.window = hcs_ctl_window;
     ctl_engine_cmd = hcs_ctl_command;
     hcs_drop_rights();   /* elevated: before anything the guest can reach takes data */
     int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */

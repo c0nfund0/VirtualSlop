@@ -245,6 +245,7 @@ def ask(line):
     return out
 ask("SECRETSECRET")
 r = ask("stat"); assert "paused 0" in r, r
+r = ask("window"); assert r.startswith("ERR window: this VM was started without a window (-display none)"), r
 r = ask("pause"); assert r.startswith("OK paused"), r
 r = ask("pause"); assert r.startswith("OK paused"), r
 r = ask("stat"); assert "paused 1" in r and "state: paused" in r, r

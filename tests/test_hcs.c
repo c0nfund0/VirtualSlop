@@ -548,6 +548,15 @@ static int op_pause(void *c, int on, int *was, char *msg, size_t n)
     return 1;
 }
 
+static int op_window_calls, op_window_none;
+static int op_window(void *c, char *msg, size_t n)
+{
+    (void)c;
+    op_window_calls++;
+    if (op_window_none) { snprintf(msg, n, "the VM has no window (started with -display none)"); return 0; }
+    return 1;
+}
+
 static void cmd_is(const char *line, int kind, const char *want)
 {
     char out[CTL_ENG_OUT];
@@ -599,6 +608,16 @@ static void test_ctl(void)
     cmd_is("pause", CTL_ENG_ERR, "pause: pausing failed");
     op_pause_fail = 0;
     cmd_is("help", CTL_ENG_DATA, "pause, resume");
+    /* window: the manager's View; no window says why */
+    cmd_is("window", CTL_ENG_ERR, "window: the VM has no window");
+    hcs_ctl_ops.window = op_window;
+    cmd_is("window", CTL_ENG_OK, "window shown");
+    cmd_is("window now", CTL_ENG_ERR, "takes no arguments");
+    op_window_none = 1;
+    cmd_is("window", CTL_ENG_ERR, "window: the VM has no window (started with -display none)");
+    op_window_none = 0;
+    CHECK(op_window_calls == 2, "window: %d calls", op_window_calls);
+    cmd_is("help", CTL_ENG_DATA, "window ");
     cmd_is("screen png", CTL_ENG_ERR, "screen is not available with -engine hcs");
     cmd_is("snapshot save x", CTL_ENG_ERR, "snapshot is not available");
     cmd_is("gdb", CTL_ENG_ERR, "gdb is not available");

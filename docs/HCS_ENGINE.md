@@ -213,12 +213,13 @@ certificates with that friendly name, and their keys.
 | `pause`, `resume` | Hyper-V's pause and resume, the same call as the window's Machine > Pause; idempotent (`OK paused`, `OK resumed`, `OK was not paused`) |
 | `shutdown [SEC]` | asks the guest to shut down (a paused VM is resumed first, so the guest can); with SEC (1-3600) switches it off after SEC seconds if it has not |
 | `poweroff` | switches the VM off now |
+| `window` | brings the VM's window to the front (restored if minimised): the manager's Screen button. `ERR window: ...` says why there is none (started with `-display none`, the window could not be opened, the VM is cleaning up); the window closes only with the VM, so it cannot be reopened while the VM runs |
 | `agent [ip \| shutdown \| reboot \| time-sync]`, `clipboard [set TEXT]`, `drop NAME` | the guest agent, as with the native engine (not with `-agent off`) |
 | `quit` | closes the connection |
 
 Every other command of the native engine is answered "not available with
 -engine hcs". The manager greys what it would send and an HCS VM cannot
-take, with the reason: View (the VM has its own window), Screenshot (the
+take, with the reason: Screenshot (the
 window's Machine > Screenshot), Attach/Detach disk, Reset, Record,
 Snapshots and Save state.
 

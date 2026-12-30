@@ -182,8 +182,8 @@ static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
     u->why[MUI_NET] = hcs ? MGR_HCS_NET_NOTE : NULL;
     /* the manager's running-VM actions that are vslop's own window or
      * control commands (ctl/hcs_ctl.c answers the rest): greyed with why */
-    u->on[MUI_VIEW] = !hcs;
-    u->why[MUI_VIEW] = hcs ? "an HCS VM shows in its own window (vslop's screen viewer is the native engine's)" : NULL;
+    u->on[MUI_VIEW] = 1;   /* HCS: its own window to the front (ctl/hcs_ctl.c "window") */
+    u->why[MUI_VIEW] = NULL;
     u->on[MUI_SHOT] = !hcs;
     u->why[MUI_SHOT] = hcs ? "take it in the VM's window: Machine > Screenshot" : NULL;
     u->on[MUI_TPM_FILE] = !hcs;
