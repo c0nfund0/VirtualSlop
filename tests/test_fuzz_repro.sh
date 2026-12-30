@@ -98,7 +98,7 @@ for t in $TARGETS; do
     fastview) $CC $CF -o $BIN tests/fuzz/fuzz_fastview.c "$(obj src/core/fastview.c)" $MAIN ;;
     ovf) $CC $CF -o $BIN tests/fuzz/fuzz_ovf.c "$(obj src/disk/ovf.c)" "$(obj src/disk/xml_lite.c)" $MAIN ;;
     img) $CC $CF -o $BIN tests/fuzz/fuzz_img.c "$(obj src/disk/img_read.c)" "$(obj src/disk/inflate.c)" $MAIN ;;
-    vhd) $CC $CF -o $BIN tests/fuzz/fuzz_vhd.c "$(obj src/disk/disk_vhd.c)" $MAIN ;;
+    vhd) $CC $CF -o $BIN tests/fuzz/fuzz_vhd.c "$(obj src/disk/disk_vhd.c)" "$(obj src/disk/vhd_write.c)" $MAIN ;;
     ova) $CC $CF -o $BIN tests/fuzz/fuzz_ova.c $(objs_of src/disk/ova.c src/disk/ovf.c src/disk/xml_lite.c src/disk/img_read.c src/disk/inflate.c \
                                                    src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c) $MAIN ;;
     vhdx) $CC $CF -o $BIN tests/fuzz/fuzz_vhdx.c "$(obj src/disk/disk_vhdx.c)" $MAIN ;;
