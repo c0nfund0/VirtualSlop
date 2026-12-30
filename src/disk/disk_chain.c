@@ -369,7 +369,12 @@ static int lv_chain(VxLevel *L, const char *path, VcSeen *seen, char *err, size_
         if (!P) { free(pp); return vc_fail(err, errn, "out of memory"); }
         P->path = pp;
         int ro = 0, ok = 1;
-        if (!host_open(&P->h, pp, 0, &ro)) { free(pp); free(P); return vc_fail(err, errn, "%s: cannot open its parent %s%s", cpath, pp, host_open_why(ro)); }
+        if (!host_open(&P->h, pp, 0, &ro)) {   /* the message first: it names pp */
+            vc_fail(err, errn, "%s: cannot open its parent %s%s", cpath, pp, host_open_why(ro));
+            free(pp);
+            free(P);
+            return 0;
+        }
         P->own = 1;
         lv_attach_parent(child, P);   /* (released with L from here on) */
         if (vc_seen(seen, P->h)) ok = vc_fail(err, errn, "%s: its chain of parent images loops back to %s", cpath, pp);
