@@ -976,7 +976,17 @@ has_boot:;
      * the one thing that starts vslop.exe elevated (manager_engine.h) */
     int elevated = 0;
     if (mgr_vm_engine(vm) == ENGINE_HCS) {
+        static wchar_t keep[WPATH];
+        wcscpy(keep, it->dir);
         if (!hcs_prepare_start(it, err, errn)) return 0;
+        /* the conversion's window ran the message loop: the folder watcher
+         * may have refreshed the list (g_vms moved), so the VM is found again */
+        int j = -1;
+        for (int k = 0; k < g_nvms && j < 0; k++) if (!_wcsicmp(g_vms[k].dir, keep)) j = k;
+        if (j < 0) { snprintf(err, errn, "The VM's folder is gone from the list."); return 0; }
+        it = &g_vms[j];
+        if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
+        vm = &it->vm;
         elevated = mgr_run_elevated(vm, mgr_is_admin());
     }
     /* the command line */
