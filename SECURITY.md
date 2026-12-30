@@ -1838,6 +1838,20 @@ signing key").
   `src/ctl/sign_svc.c` knows (a SHA-256 digest to sign, the certificate),
   16 per connection, a 10 s receive timeout; anything else closes the
   connection (`tests/test_sign_svc.sh` sends hostile ones).
+- **Files dropped on the VM's window, and the window brought forward
+  (0.7.0).** A drop's paths are given by another program (Explorer or
+  whatever drags), so they are untrusted input: each goes through
+  `agent_send_path()` with the same limits and `-agent-files` setting as
+  Devices > Send files, folders refused. An elevated vslop (the GPU
+  partition, or a user not yet in Hyper-V Administrators) takes no drops
+  at all: Windows blocks drops from programs with less rights and vslop
+  does not open its message filter (`ChangeWindowMessageFilterEx`) for
+  them, since an elevated vslop could read, and send into the guest,
+  files the dragging program cannot. Send files stays: the user picks
+  the files in vslop's own dialog, which a lower program cannot drive.
+  The manager's Screen button asks the control pipe's `window` (no
+  arguments, this user's pipe only) and hands the foreground to that
+  vslop's process id only (`AllowSetForegroundWindow(pid)`).
 - **The bundled Virtual Display Driver** (the fast view's virtual monitor,
   in the guest tools) is third-party code under MIT, signed through the
   SignPath Foundation, pinned by SHA-256 in tools/guest-tools.lock with its

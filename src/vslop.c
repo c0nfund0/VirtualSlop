@@ -4236,30 +4236,7 @@ static void agent_tick(HWND h)
     agent_was_connected = c;
     agent_clip_in(h);
 }
-static void agent_drop(HWND h, HDROP d)
-{
-    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0), sent = 0;
-    char err[256] = "";
-    for (UINT i = 0; i < n; i++) {
-        wchar_t p[MAX_PATH * 4];
-        if (!DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) continue;
-        DWORD at = GetFileAttributesW(p);
-        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
-            snprintf(err, sizeof err, "folders cannot be sent (zip the folder first)");
-            continue;
-        }
-        char u[AGENT_PATH_MAX];
-        if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL)) continue;
-        if (agent_send_path(u, err, sizeof err)) sent++;
-    }
-    DragFinish(d);
-    if (sent) fprintf(stderr, "vslop: %u file(s) going to the guest (Downloads\\vslop there)\n", sent);
-    if (err[0]) {
-        wchar_t m[300];
-        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
-        MessageBoxW(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
-    }
-}
+static void agent_drop(HWND h, HDROP d) { agw_drop(h, d); }
 static void agent_open_folder(HWND h) { agw_open_folder(h); }
 
 /* ------------------------------------------- the menu bar's commands
@@ -5518,7 +5495,7 @@ static void window_create(void)
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
-        DragAcceptFiles(g_hwnd, TRUE);
+        if (agw_drop_ok()) DragAcceptFiles(g_hwnd, TRUE);   /* not elevated: agent_win.h */
     }
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);

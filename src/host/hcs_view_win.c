@@ -1414,6 +1414,10 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0 || hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
         return 0;
+    case WM_DROPFILES:
+        if (hv.v->agent) agw_drop(h, (HDROP)wp);
+        else DragFinish((HDROP)wp);
+        return 0;
     case WM_APP_FRONT:
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
         SetForegroundWindow(h);
@@ -1506,7 +1510,14 @@ int hcs_view_run(const HcsView *v)
     hv_start_pipe();
     SetTimer(hv.main, TIMER_POLL, 500, NULL);
     SetTimer(hv.main, TIMER_MODE, 250, NULL);
-    if (v->agent) agw_clip_listen(hv.main);
+    if (v->agent) {
+        agw_clip_listen(hv.main);
+        /* files dropped on the window (the RDP view and the fast view are
+         * its children: the drop goes to the nearest window taking files) */
+        if (agw_drop_ok()) DragAcceptFiles(hv.main, TRUE);
+        else vlog(LOG_NOTE, "the VM's window takes no dropped files while vslop runs as administrator (Windows blocks drops from "
+                            "programs with less rights, and vslop keeps it so): use Devices > Send files to the guest");
+    }
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

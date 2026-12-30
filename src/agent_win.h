@@ -161,4 +161,49 @@ static int agw_send_dialog(HWND h, char *err, size_t errn)
     return sent;
 }
 
+/* Files dropped on a VM window (WM_DROPFILES): each to agent_send_path()
+ * (its limits and -agent-files' setting; a folder refused). Says what
+ * went and the last refusal ("the guest agent is not running in the
+ * guest" when it is not connected). The window takes drops only when
+ * vslop runs with the user's normal rights: agw_drop_ok(). */
+static void agw_drop(HWND h, HDROP d)
+{
+    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0), sent = 0;
+    char err[256] = "";
+    for (UINT i = 0; i < n; i++) {
+        wchar_t p[MAX_PATH * 4];
+        if (!DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) continue;
+        DWORD at = GetFileAttributesW(p);
+        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
+            snprintf(err, sizeof err, "folders cannot be sent (zip the folder first)");
+            continue;
+        }
+        char u[AGENT_PATH_MAX];
+        if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL)) continue;
+        if (agent_send_path(u, err, sizeof err)) sent++;
+    }
+    DragFinish(d);
+    if (sent) fprintf(stderr, "vslop: %u file(s) going to the guest (Downloads\\vslop there)\n", sent);
+    if (err[0]) {
+        wchar_t m[300];
+        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
+        MessageBoxW(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    }
+}
+/* May the window take dropped files? Not when vslop runs elevated: the
+ * paths would come from a program with less rights (Windows blocks such
+ * drops, and vslop does not open its message filter for them), and an
+ * elevated vslop could read files that program cannot. Devices > Send
+ * files is the user's own choice in vslop's own dialog, so it stays. */
+static int agw_drop_ok(void)
+{
+    HANDLE t;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return 0;
+    TOKEN_ELEVATION e;
+    DWORD n = 0;
+    int el = GetTokenInformation(t, TokenElevation, &e, sizeof e, &n) && e.TokenIsElevated;
+    CloseHandle(t);
+    return !el;
+}
+
 #endif /* VSLOP_AGENT_WIN_H */

@@ -632,10 +632,15 @@ service port 50126 (`HCS_PORT_AGENT`), bound to this VM's id, so only this
 VM reaches it; the agent connects there when the guest has no agent port
 (Windows: `AF_HYPERV` to the parent; Linux: `AF_VSOCK`, CID 2). The same
 protocol and host code as on the native engine run over it, with every
-limit: clipboard both ways, files both ways (Devices > Send files, Open
-received files; `-agent-dir`), `agent ip`, a shutdown or restart through
+limit: clipboard both ways, files both ways (Devices > Send files, files
+dropped on the window, Open received files; `-agent-dir`), `agent ip`, a shutdown or restart through
 the agent, setting the guest's clock. One connection at a time.
-`-agent off` turns the listener off.
+`-agent off` turns the listener off. Dropped files: on either view (the
+RDP view and the fast view are children of the window, which takes the
+drop); not while vslop runs as administrator (the GPU partition, or not
+yet in Hyper-V Administrators): Windows blocks drops from Explorer into
+an elevated window and vslop keeps it so (SECURITY.md); console.log says
+so, and Devices > Send files works.
 
 Where later guest requests plug in: a new request type goes into
 `src/ctl/agent_proto.h` (a capability bit in HELLO, an id-matched answer as

@@ -177,6 +177,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- Files dropped on an HCS VM's window go to the guest through the guest
+  agent, as on the native engine (not while vslop runs as administrator:
+  Devices > Send files then).
 - The manager's Screen button on an HCS VM brings the VM's own window to
   the front (the control port's new `window` command); without a window
   (`-display none`, or it could not be opened) it says why, instead of
