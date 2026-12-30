@@ -43,6 +43,15 @@
  *                        gets it (modsign.h), verified again by crypt32
  *                        against CERT before it is written.
  *   tpm-delete NAME      removes the key from the TPM.
+ *   protect FILE... [--check]
+ *                        the .vmgs/.vmrs owner-only (vmgsprot.h): a
+ *                        protected DACL for you and SYSTEM, VM accounts
+ *                        (S-1-5-83-*) kept. --check only reports.
+ *   seal FILE NAME [--dpapi] [--remove-plain]
+ *   unseal FILE.vsenc [OUT]
+ *                        the guest state encrypted at rest while the VM is
+ *                        off (AES-256-GCM, the key wrapped by the TPM key
+ *                        VirtualSlop-VMGS-NAME or by DPAPI); vmgsprot.h.
  *
  * The .vmgs format (VMGS v3 in a fixed VHD) and the NVRAM blob layout are
  * facts from reading microsoft/openvmm (MIT): vm/vmgs/vmgs_format,
@@ -50,7 +59,7 @@
  * hcl_compat_uefi_nvram_storage. Version 1 files (Hyper-V's own worker)
  * were learned from two of the owner's files (see dump_v1). Written fresh
  * here. Encrypted files are not written. Links -lcrypt32 -ladvapi32 -lole32
- * -lncrypt.
+ * -lncrypt -lbcrypt.
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
@@ -67,6 +76,7 @@
 #include <wchar.h>
 #include "modsign.h"
 #include "tpmkey.h"
+#include "vmgsprot.h"
 
 #define BLOCK 4096u
 #define HDR_SIZE 168u
@@ -1981,6 +1991,34 @@ int wmain(int argc, wchar_t **argv)
         return cmd_tpm_sign(argv[2], argv[3], argv[4], argv[5]);
     if (argc == 3 && !wcscmp(argv[1], L"tpm-delete"))
         return cmd_tpm_delete(argv[2]);
+    if (argc >= 3 && !wcscmp(argv[1], L"protect")) {
+        int check = argc >= 4 && !wcscmp(argv[argc - 1], L"--check"), worst = 0;
+        for (int i = 2; i < argc - check; i++) {
+            printf("%ls:\n", argv[i]);
+            int r = prot_acl(argv[i], !check, 1);
+            printf("  %s\n", r == 0 ? "owner-only (you, SYSTEM, the VM)" : r == 1 ? "REPAIRED: now owner-only"
+                              : r == 2 ? "OPEN to others (not changed: --check)" : "error");
+            if (r < 0 || r == 2)
+                worst = 1;
+        }
+        return worst;
+    }
+    if (argc >= 4 && !wcscmp(argv[1], L"seal")) {
+        int dpapi = 0, rm = 0;
+        for (int i = 4; i < argc; i++) {
+            if (!wcscmp(argv[i], L"--dpapi"))
+                dpapi = 1;
+            else if (!wcscmp(argv[i], L"--remove-plain"))
+                rm = 1;
+            else {
+                printf("seal: unknown option %ls\n", argv[i]);
+                return 2;
+            }
+        }
+        return prot_seal(argv[2], argv[3], dpapi, rm);
+    }
+    if ((argc == 3 || argc == 4) && !wcscmp(argv[1], L"unseal"))
+        return prot_unseal(argv[2], argc == 4 ? argv[3] : NULL);
     printf("usage: vmgs-mok dump FILE.vmgs\n"
            "       vmgs-mok add FILE.vmgs CERT.der     (the VM shut down)\n"
            "       vmgs-mok keygen DIR NAME            (DIR\\MOK.der, DIR\\MOK.priv; tests only)\n"
@@ -1990,6 +2028,11 @@ int wmain(int argc, wchar_t **argv)
            "                                           DIR\\MOK-TPM.der its certificate)\n"
            "       vmgs-mok tpm-sign NAME CERT.der FILE OUT.p7s\n"
            "                                           (FILE's module signature, checked)\n"
-           "       vmgs-mok tpm-delete NAME\n");
+           "       vmgs-mok tpm-delete NAME\n"
+           "       vmgs-mok protect FILE... [--check]  (owner-only ACL: you, SYSTEM, the VM)\n"
+           "       vmgs-mok seal FILE NAME [--dpapi] [--remove-plain]\n"
+           "                                           (FILE.vsenc, the key wrapped by the TPM\n"
+           "                                           key VirtualSlop-VMGS-NAME; VM off)\n"
+           "       vmgs-mok unseal FILE.vsenc [OUT]    (never over a different file)\n");
     return 2;
 }

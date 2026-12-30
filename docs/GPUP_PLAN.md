@@ -4472,13 +4472,90 @@ What that means for the product (built in the tools):
   StopOnReset the product can do that at the guest's own restart.
 - `vmgs-mok dump` now names the v3 files and prints each one's bits per
   byte, to see whether TPM_NVRAM itself is plain or encrypted inside the
-  unencrypted file (`hcs-t3.cmd`, read only; not run yet). If it is
-  plain, the .vmgs carries the vTPM's secrets (BitLocker's, Hello's,
+  unencrypted file (`hcs-t3.cmd`, read only; result below: plain). If
+  it is plain, the .vmgs carries the vTPM's secrets (BitLocker's, Hello's,
   LUKS's) in the clear: the product then creates the .vmgs and .vmrs with
   an owner-only ACL (plus the VM's grant), treats the file as part of the
   VM in backups and moves, and may later encrypt it at rest with the host
   TPM key while the VM is off. Either way a copied .vmgs carries the
   vTPM, and a lost one loses it.
+- hcs-t3 (read only, both files after their vTPM boots): encryption
+  "none"; Ubuntu's TPM_NVRAM 32768 bytes at 0.23 bits per byte, Windows'
+  at 1.49; BIOS_NVRAM about 7.5 (not compression: dump parses its
+  variables directly; the 21 KB dbx of SHA-256 hashes and the
+  certificates are random-looking data). **The vTPM's state is stored in
+  the clear**: mostly zeros with the TPM's seeds and objects in between.
+  Whoever can read the .vmgs can rebuild the vTPM and unseal what the
+  guest sealed to it (BitLocker's key, Hello, LUKS with
+  systemd-cryptenroll). Hence 6.12.
+
+### 6.12 Protecting the guest state (built: vmgsprot.h; hcs-t4)
+Two layers, both in `tools/gpup-hcs/vmgsprot.h`, used by vmgs-mok and
+(the first) by the probe.
+
+**Owner-only files.** `prot_acl()` makes a file's DACL protected (nothing
+inherited from the folder) with full access for the current user and
+SYSTEM, and keeps every ACE of a VM account (S-1-5-83-*, which
+HcsGrantVmAccess adds; S-1-5-83-0 is the "Virtual Machines" group). It
+reads the result back and reports an error if it did not take (Wine, or
+a volume without ACLs such as exFAT). `vmgs-mok protect FILE...
+[--check]`. The probe runs it on --guest-state and --runtime-state
+before every start: with --tpm a file it cannot make owner-only stops the
+run (fail closed); without --tpm it only says so. The product does the
+same at creation (HcsCreateEmptyGuestStateFile, HcsCreateEmptyRuntime
+StateFile) and before each start, and refuses a vTPM on a volume
+without ACLs unless the file is sealed.
+
+**Sealed while the VM is off.** `vmgs-mok seal FILE NAME [--dpapi]
+[--remove-plain]` writes FILE.vsenc: AES-256-GCM (BCrypt) under a fresh
+random key; that key is wrapped by an RSA-2048 key in the host TPM,
+"VirtualSlop-VMGS-NAME" (Platform Crypto Provider, per user, decrypt
+only, not exportable, made on first use; OAEP-SHA256, PKCS#1 v1.5 when
+the TPM lacks it), or with DPAPI (`--dpapi`: user-bound, for hosts
+without a TPM, and the path tested on Wine). Layout: "VSLSEAL1", version,
+wrap type, lengths, the plain file's SHA-256, nonce, tag, then the key
+name, the wrapped key and the ciphertext; the header, name and wrapped
+key are GCM's additional data. `unseal FILE.vsenc [OUT]` decrypts,
+checks the tag and the SHA-256, and writes OUT (default FILE).
+Never losing the file:
+- every write goes to a new random name next to the target (CREATE_NEW,
+  write-through), is flushed, made owner-only and renamed over it;
+- seal reads its result back from the disk and decrypts it the way
+  unseal will (so the TPM's decrypt path runs on every seal) and compares
+  it with the plain file before it reports success; only then does
+  `--remove-plain` delete the plain file;
+- unseal never overwrites a different existing file (an equal one is
+  "nothing to do") and keeps the sealed file.
+Tested on Wine with DPAPI on a 4 MB synthetic v3 file: seal, unseal over
+an equal file, seal --remove-plain then unseal gives the same bytes; a
+differing plain file is not overwritten; a flipped ciphertext byte, an
+out-of-range length and a truncated file are refused without writing
+anything. The TPM wrap needs the owner's machine (hcs-t4.cmd: protect,
+seal, unseal elsewhere and compare, seal --remove-plain, unseal, a vTPM
+boot, seal again).
+
+What it protects and what not:
+- It protects the .vmgs at rest: a copy of the VM folder, a backup, the
+  file read by another account (with the ACL), and a disk taken out of
+  the PC (the key is in this PC's TPM; with DPAPI, in the user's
+  profile).
+- It does not protect while the VM runs (vmwp needs the plain file), nor
+  against the same user or an administrator on the running host, nor the
+  old clusters of a deleted plain file (NTFS keeps them until reused; an
+  SSD trims them eventually). The plain file exists only from start to
+  stop.
+- Losing the TPM key (TPM cleared, Windows reinstalled, another PC)
+  loses the sealed file. The product therefore keeps the plain file
+  until sealing verified, offers an explicit "export unsealed" for moves,
+  and seals with --dpapi where there is no TPM.
+
+Product flow (for the integration, not wired into the probe): at start,
+if FILE.vsenc exists and FILE does not, unseal; protect; grant; start.
+At stop, after the compute system has ended and its handles are closed,
+seal --remove-plain. A crash between start and stop leaves the plain
+file, which the next start uses (seal is only ever a copy until it
+verified). Sealing is an option ("encrypt the VM's TPM state at rest"),
+on by default when the vTPM is on and the host has a TPM.
 
 ## Iterating without a restart: the control port's gpup commands
 
