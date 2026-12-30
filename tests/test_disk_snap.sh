@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/disk/disk_vhd.* src/core/vslop_config.*
+# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/disk/disk_vhd.* src/disk/disk_vhdx.* src/core/vslop_config.*
 # Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
 # vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
 # vslop on real files.
@@ -84,17 +84,20 @@ delete_all() {   # every snapshot, leaves first: the base must end as the curren
     [ -z "$(ls $1/Snapshots 2>/dev/null)" ] || fail "files left in $1/Snapshots: $(ls $1/Snapshots)"
 }
 
-# a VHD disk (src/disk/disk_vhd.c): snapshots (and so linked clones) and
+# a VHD or VHDX disk (src/disk/disk_vhd.c, disk_vhdx.c): snapshots (and so linked clones) and
 # -resize refused, nothing written
 if command -v qemu-img >/dev/null; then
-    rm -rf vm-vhd; mkdir vm-vhd
-    qemu-img create -q -f vpc -o subformat=dynamic,force_size=on vm-vhd/disk.vhd 8M
-    printf 'format = 2\nname = t\ndisk = disk.vhd,bus=ahci\n' >vm-vhd/vm.cfg
-    cp vm-vhd/disk.vhd vm-vhd/before
-    : >log; qn $T snap vm-vhd take S1
-    grep -q 'is a VHD image' log && [ ! -f vm-vhd/snapshots.cfg ] || fail "VHD: snapshot not refused, or snapshots.cfg written"
-    : >log; qn $T resize vm-vhd/disk.vhd 16M
-    grep -q 'is a VHD image' log && cmp -s vm-vhd/disk.vhd vm-vhd/before || fail "VHD: -resize not refused, or the image changed"
+    for x in vhd vhdx; do   # (and a VHDX: src/disk/disk_vhdx.c)
+        rm -rf vm-vhd; mkdir vm-vhd
+        if [ $x = vhd ]; then qemu-img create -q -f vpc -o subformat=dynamic,force_size=on vm-vhd/disk.vhd 8M
+        else qemu-img create -q -f vhdx vm-vhd/disk.vhdx 8M; fi
+        printf 'format = 2\nname = t\ndisk = disk.%s,bus=ahci\n' $x >vm-vhd/vm.cfg
+        cp vm-vhd/disk.$x vm-vhd/before
+        : >log; qn $T snap vm-vhd take S1
+        grep -q 'is a VHD or VHDX image' log && [ ! -f vm-vhd/snapshots.cfg ] || fail "$x: snapshot not refused, or snapshots.cfg written"
+        : >log; qn $T resize vm-vhd/disk.$x 16M
+        grep -q 'is a VHD or VHDX image' log && cmp -s vm-vhd/disk.$x vm-vhd/before || fail "$x: -resize not refused, or the image changed"
+    done
 fi
 
 # ---------------------------------------------------------------- 1, 2

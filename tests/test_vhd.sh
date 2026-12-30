@@ -9,11 +9,11 @@
 #     qemu-img wrote read as the raw image; random writes into them, and
 #     into an empty one, read back by qemu-img as the model; a VHD that
 #     vhd_write_dynamic() (-engine hcs's conversion) wrote reads and takes
-#     writes the same way; qemu-img's VHDX refused;
+#     writes the same way; qemu-img's VHDX refused by the VHD reader;
 #  3. crash safety: the file stops taking writes at each step of the first
 #     block allocations (a new block's write torn); the image opened again
 #     must check, every sector old or new, and qemu-img must read it;
-#  4. build/vslop (when built) refuses a VHDX and a damaged VHD at start.
+#  4. build/vslop (when built) refuses a damaged VHD at start (a VHDX it runs: test_vhdx.sh).
 # Test images are small and sparse; they go to $TMPDIR (tmpfs if set).
 set -e
 cd "$(dirname "$0")/.."
@@ -77,12 +77,11 @@ MSG="$MSG; stopped at $n points of block allocation (torn block writes), each im
 qemu-img create -q -f vhdx $W/x.vhdx 16M
 $T refuse $W/x.vhdx VHDX >/dev/null || { echo "FAIL: VHDX not refused"; exit 1; }
 if [ -x build/vslop ]; then
-    build/vslop -hda $W/x.vhdx -timeout 5 >$W/v.log 2>&1 </dev/null && { echo "FAIL: vslop started on a VHDX"; exit 1; }
-    grep -q 'VHDX' $W/v.log || { cat $W/v.log; echo "FAIL: vslop's VHDX refusal"; exit 1; }
+    # (vslop itself runs a VHDX through disk_vhdx_host.c: tests/test_vhdx.sh)
     cp $W/ours.vhd $W/bad.vhd
     printf 'X' | dd of=$W/bad.vhd bs=1 seek=$(( $(stat -c %s $W/bad.vhd) - 512 + 50 )) conv=notrunc 2>/dev/null
     build/vslop -hda $W/bad.vhd -timeout 5 >$W/v.log 2>&1 </dev/null && { echo "FAIL: vslop started on a damaged VHD"; exit 1; }
     grep -q 'checksum' $W/v.log || { cat $W/v.log; echo "FAIL: vslop's damaged-VHD refusal"; exit 1; }
-    MSG="$MSG; vslop refuses a VHDX and a damaged VHD at start"
+    MSG="$MSG; vslop refuses a damaged VHD at start"
 fi
 echo "PASS: VHD: $MSG"

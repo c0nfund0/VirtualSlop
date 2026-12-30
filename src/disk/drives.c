@@ -2,6 +2,7 @@
 /* drives.c - see drives.h. */
 #include "disk/drives.h"
 #include "disk/disk_vhd.h"
+#include "disk/disk_vhdx_host.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -262,12 +263,13 @@ int drive_hot_open(Disk *nd, const char *path, char *why, size_t n)
     if (ro) bad = "it can only be read (a read-only file, or a frozen disk snapshot image)";
     else if (size < 512) bad = "it is smaller than one 512-byte sector";
     else if (host_pread(nd->h, VDI_SIG_OFF, sig, 4) && (sig[0] | sig[1] << 8 | sig[2] << 16 | (uint32_t)sig[3] << 24) == VDI_SIG)
-        bad = "it is a VirtualBox image (VDI); only raw and VHD images are attached while the machine runs";
+        bad = "it is a VirtualBox image (VDI); only raw, VHD and VHDX images are attached while the machine runs";
     host_io_error();
     char vwhy[300];
-    if (!bad) {   /* a VHD's disk is its contents (disk_vhd.h), as at a start */
+    if (!bad) {   /* a VHD's or VHDX's disk is its contents (disk_vhd.h, disk_vhdx_host.h), as at a start */
         nd->ssz = 512;
-        int k = vhd_attach(nd, vwhy, sizeof vwhy);
+        int k = vhdx_attach(nd, vwhy, sizeof vwhy);
+        if (!k) k = vhd_attach(nd, vwhy, sizeof vwhy);
         if (k < 0) bad = vwhy;
     }
     if (!bad && !(nd->fid_ok = host_file_id(nd->h, nd->fid))) bad = "its file id cannot be read";
@@ -276,10 +278,10 @@ int drive_hot_open(Disk *nd, const char *path, char *why, size_t n)
     UNLOCK();
     size_t k = strlen(path) + 1;
     if (!bad && !(nd->path = (char *)malloc(k))) bad = "out of memory";
-    if (bad) { snprintf(why, n, "%s", bad); vhd_detach(nd); host_close(nd->h); memset(nd, 0, sizeof *nd); return 0; }
+    if (bad) { snprintf(why, n, "%s", bad); vhd_detach(nd); vhdx_detach(nd); host_close(nd->h); memset(nd, 0, sizeof *nd); return 0; }
     memcpy(nd->path, path, k);
     nd->ssz = 512; nd->fsize = size; nd->present = 1;
-    if (!nd->vhd) nd->nsec = size / 512;
+    if (!nd->vhd && !nd->vhdx) nd->nsec = size / 512;
     hd_geom(nd);
     return 1;
 }
@@ -334,6 +336,7 @@ void drive_hot_close(Disk *old)
     if (!old->present) return;
     if (old->vdi) return;   /* a -drive VDI from the start: its reader cannot be closed; it stays open, unused */
     vhd_detach(old);
+    vhdx_detach(old);
     host_close(old->h);
     free(old->path);
     memset(old, 0, sizeof *old);

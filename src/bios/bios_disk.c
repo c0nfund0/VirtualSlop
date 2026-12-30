@@ -4,6 +4,7 @@
 #include "core/guest_mem.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_vhd.h"
+#include "disk/disk_vhdx_host.h"
 #include "disk/disk_guard.h"
 #include "core/term_filter.h"
 #include "core/boot_trace.h"
@@ -71,7 +72,8 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
             return 0;
         }
         char why[300];
-        int k = vhd_attach(d, why, sizeof why);
+        int k = vhdx_attach(d, why, sizeof why);
+        if (!k) k = vhd_attach(d, why, sizeof why);
         if (k < 0) die("%s: %s", path, why);
         if (!k) d->nsec = host_size(d->h) / ssz;
     }
@@ -136,6 +138,7 @@ int disk_reopen(Disk *d, char *why, size_t n)
     host_close(d->h);
     d->h = h;
     vhd_rebind(d);
+    vhdx_rebind(d);
     fprintf(stderr, "vslop: %s opened again (its drive is back)\n", d->path);
     return 1;
 }
@@ -245,12 +248,12 @@ int disk_discard(Disk *d, uint64_t lba, uint64_t cnt)
     if (!cnt) return 1;
     uint64_t off = d->off + lba * d->ssz, n = cnt * d->ssz;
     if (d->vdi) return vdi_discard(d, off, n);
-    if (!disk_flat(d)) return 1;   /* a dynamic VHD: blocks are not given back (disk_vhd.h) */
+    if (!disk_flat(d)) return 1;   /* a dynamic VHD, a VHDX: blocks are not given back (disk_vhd.h, disk_vhdx.h) */
     host_punch(d->h, off, n);
     host_io_error();
     return 1;
 }
-int disk_flat(const Disk *d) { return !d->vdi && (!d->vhd || !d->vhd->dyn); }
+int disk_flat(const Disk *d) { return !d->vdi && !d->vhdx && (!d->vhd || !d->vhd->dyn); }
 int disk_flush(Disk *d)
 {
     if (!d->present || d->ro) return 1;
@@ -271,6 +274,7 @@ static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
     uint64_t off = d->off + lba * d->ssz;
     uint32_t n = (uint32_t)((uint64_t)cnt * d->ssz);
     if (d->vdi) return vdi_rw(d, off, buf, n, wr);
+    if (d->vhdx) return vhdx_rw(d, off, buf, n, wr);
     if (!disk_flat(d)) return vhd_rw(d, off, buf, n, wr);
     return wr ? host_pwrite(d->h, off, buf, n) : host_pread(d->h, off, buf, n);
 }

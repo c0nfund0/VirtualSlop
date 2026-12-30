@@ -127,6 +127,8 @@ int vhdx_write(Vhdx *v, uint64_t off, const void *buf, uint32_t n);
 int vhdx_hole(const Vhdx *v, uint64_t off, uint64_t n);
 int vhdx_flush(Vhdx *v);
 const char *vhdx_error(const Vhdx *v);
+/* the file's size as this open has made it (it grows by whole blocks) */
+uint64_t vhdx_file_size(const Vhdx *v);
 /* Close: after writes, the log emptied (headers updated, flushed). The io's
  * file stays the caller's. 1 = clean; 0 = the last header update failed
  * (the file is still consistent: the next open replays the log). */

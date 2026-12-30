@@ -552,8 +552,8 @@ static const char CTL_HELP[] =
     "                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc\n"
     "  cdrom eject            take the disc out (the drive stays, empty)\n"
     "  disk                   the AHCI ports' disks: OK ahci N NAME; N NAME ...\n"
-    "  disk attach FILE [bus=ahci]  a raw or VHD disk image FILE (a bare name ending in .img, .raw or\n"
-    "                         .vhd in the VM's folder or -snapdir) onto the first free AHCI port, as a\n"
+    "  disk attach FILE [bus=ahci]  a raw, VHD or VHDX disk image FILE (a bare name ending in .img, .raw,\n"
+    "                         .vhd or .vhdx in the VM's folder or -snapdir) onto the first free AHCI port, as a\n"
     "                         SATA hot-plug; with -config also into vm.cfg, for the next start\n"
     "  disk detach N          take the extra disk on AHCI port N off (flushed first; refused while\n"
     "                         it has commands in flight), and out of vm.cfg\n"
@@ -1321,10 +1321,10 @@ static void ctl_cmd_cdrom(CtlConn *c, const char *p)
 
 /* ------------------------------------------------------------ disk hot-plug
  * "disk", "disk attach FILE [bus=ahci]", "disk detach N" (0.6). FILE is a
- * bare name ending in .img, .raw or .vhd in the VM's folder (-config) or else
+ * bare name ending in .img, .raw, .vhd or .vhdx in the VM's folder (-config) or else
  * the -snapdir folder, as cdrom insert's: a control client must not make
- * any host file a disk the guest writes. The image is raw or a VHD
- * (disk_vhd.h), not a VDI (a VirtualBox image's reader cannot be closed
+ * any host file a disk the guest writes. The image is raw, a VHD
+ * (disk_vhd.h) or a VHDX (disk_vhdx_host.h), not a VDI (a VirtualBox image's reader cannot be closed
  * again). The disk goes onto
  * the first free AHCI port as a SATA hot-plug (dev_ahci.h ahci_hotplug());
  * with -config, vm.cfg gets a disk line for it (and loses it at detach),
@@ -1333,7 +1333,10 @@ static void ctl_cmd_cdrom(CtlConn *c, const char *p)
  * held for a disk (disk_guard.h). */
 static int ctl_disk_name_ok(const char *b, size_t bn)
 {
-    if (bn < 5 || !snap_name_ok(b, bn) || b[0] == ' ' || memchr(b, '"', bn) || b[bn - 4] != '.') return 0;
+    if (bn < 5 || !snap_name_ok(b, bn) || b[0] == ' ' || memchr(b, '"', bn)) return 0;
+    if (bn >= 6 && b[bn - 5] == '.' && (b[bn - 4] | 0x20) == 'v' && (b[bn - 3] | 0x20) == 'h' && (b[bn - 2] | 0x20) == 'd' &&
+        (b[bn - 1] | 0x20) == 'x') return 1;
+    if (b[bn - 4] != '.') return 0;
     char e[4] = { (char)(b[bn - 3] | 0x20), (char)(b[bn - 2] | 0x20), (char)(b[bn - 1] | 0x20), 0 };
     return !strcmp(e, "img") || !strcmp(e, "raw") || !strcmp(e, "vhd");
 }
@@ -1382,7 +1385,7 @@ int ctl_disk_attach(const char *name, char *msg, size_t msgn)
 {
     char path[1400], why[300], note[160];
     if (!ctl_disk_name_ok(name, strlen(name)))
-        return snprintf(msg, msgn, "disk attach: FILE must be a bare file name ending in .img, .raw or .vhd, in the VM's folder "
+        return snprintf(msg, msgn, "disk attach: FILE must be a bare file name ending in .img, .raw, .vhd or .vhdx, in the VM's folder "
                                    "(-config) or the -snapdir folder"), 0;
     if (!ctl_folder_file(name, path, sizeof path)) return snprintf(msg, msgn, "disk attach: the path is too long"), 0;
     if (ctl_snap_busy) return snprintf(msg, msgn, "disk attach: a snapshot is being taken or loaded; try again"), 0;

@@ -117,7 +117,9 @@ struct Vhdx {
     char err[200];
 };
 
-#if defined(__GNUC__)
+#if defined(__MINGW32__)
+__attribute__((format(gnu_printf, 2, 3)))   /* %llu, as MinGW's vsnprintf() takes it */
+#elif defined(__GNUC__)
 __attribute__((format(printf, 2, 3)))
 #endif
 static int vx_fail(Vhdx *v, const char *fmt, ...)
@@ -590,6 +592,7 @@ void vhdx_info(const Vhdx *v, VhdxInfo *o)
         o->blocks_present += (vx_bat_get(v, vx_bat_index(v, b)) & 7) == VX_FULL;
 }
 const char *vhdx_error(const Vhdx *v) { return v->err; }
+uint64_t vhdx_file_size(const Vhdx *v) { return v->fsize; }
 int vhdx_flush(Vhdx *v)
 {
     if (!v->rw) return 1;
