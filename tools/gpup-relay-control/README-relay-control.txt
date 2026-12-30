@@ -30,6 +30,9 @@ HOW TO RUN
    submit, each printing its RESULT line. It stops early if the direct
    run fails or a step removes the device (the screen may flash).
    One run by hand: gpup-relay-control.exe --relay=device --log=x.log
+   Controls (by hand): --qai-passthrough=48 sends those adapter queries
+   to the host directly; --escpid=on keeps the relay's escape
+   process-id rewrite (run 1's behaviour; off by default since run 2).
 
 WHAT TO SEND BACK
 - relay-logs\summary.txt (the RESULT, RELAY, SUBMIT, FIRST-REFUSED-GROUP

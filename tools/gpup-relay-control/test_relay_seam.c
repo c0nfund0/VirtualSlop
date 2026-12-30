@@ -96,7 +96,14 @@ static int32_t f_submit(const GpupSubmit *s)
     sub_ctx = s->ctx[0]; sub_priv_len = s->priv_len; sub_hash = fnv(s->priv, s->priv_len);
     return (int32_t)sub_status;
 }
-static int32_t f_esc(uint32_t d, uint32_t c, uint32_t f, uint8_t *data, uint32_t len) { (void)d; (void)c; (void)f; if (len) data[0] = 0x5A; return 0; }
+static uint32_t esc_at52;
+static int32_t f_esc(uint32_t d, uint32_t c, uint32_t f, uint8_t *data, uint32_t len)
+{
+    (void)d; (void)c; (void)f;
+    if (len == 60) { memcpy(&esc_at52, data + 52, 4); return 0; }
+    if (len) data[0] = 0x5A;
+    return 0;
+}
 
 static void quiet(const char *l) { (void)l; }
 
@@ -110,6 +117,7 @@ int main(void)
     h.alloc_create = f_alloc; h.alloc_destroy = f_alloc_gone; h.alloc_size = f_alloc_size; h.lock2 = f_lock; h.unlock2 = f_unlock;
     h.map_va = f_map; h.reserve_va = f_reserve; h.free_va = f_free; h.make_resident = f_res; h.evict = f_evict;
     h.wait_start = f_wait; h.wait_poll = f_wait_poll; h.wait_end = f_wait_end; h.signal_cpu = f_sigcpu; h.submit = f_submit; h.escape = f_esc;
+    h.host_pid = 4242;   /* what gpup_kmt_host gives: this process's id */
     rs_set_log(quiet);
     char err[200] = "";
     CHECK(rs_init(&h, err, sizeof err) == 0, "rs_init: %s", err);
@@ -136,6 +144,12 @@ int main(void)
     uint8_t esc[12] = { 1, 2, 3 };
     RkEscape e = { 0, cd.hDevice, 0, 0, (uint64_t)(uintptr_t)esc, sizeof esc, 0 };
     CHECK(rk_escape(&e, &why) == 0 && esc[0] == 0x5A, "ESCAPE: the driver's bytes back (%s)", why);
+    /* NVIDIA's 0x01000090 shape (test72): ESCPID's rewrite must not fire in a host process */
+    uint32_t nv[15];
+    memset(nv, 0, sizeof nv);
+    nv[0] = 0x4E564441u; nv[4] = 0x01000090u; nv[12] = 2; nv[13] = 976;
+    RkEscape en = { 0, cd.hDevice, 0, 0, (uint64_t)(uintptr_t)nv, 60, 0 };
+    CHECK(rk_escape(&en, &why) == 0 && esc_at52 == 976 && nv[13] == 976, "ESCAPE 0x01000090: +52 reaches the host unchanged (%u; %s)", (unsigned)esc_at52, why);
 
     /* allocations, residency */
     RkCreatePq pq;
@@ -161,6 +175,15 @@ int main(void)
     RkCreateAlloc cs = ca;
     cs.count = 1; cs.info = (uint64_t)(uintptr_t)&sm; cs.flags = 0; cs.hResource = 0;
     CHECK(rk_create_alloc(&cs, &why) == (int32_t)0xC00000BBu && strstr(why, "COVERAGE"), "existing system memory: a coverage refusal (%s)", why);
+    uint8_t ap2[6] = { 3 };
+    RkAllocInfo1 a1;
+    memset(&a1, 0, sizeof a1);
+    a1.priv = (uint64_t)(uintptr_t)ap2; a1.priv_len = sizeof ap2;
+    RkCreateAlloc c1;
+    memset(&c1, 0, sizeof c1);
+    c1.hDevice = cd.hDevice; c1.count = 1; c1.info = (uint64_t)(uintptr_t)&a1;
+    CHECK(rk_create_alloc_v1(&c1, &why) == 0 && a1.hAllocation && rs_map_get(a1.hAllocation, GPV_GO_ALLOCATION) && ap2[0] == 0xA5,
+          "CREATEALLOCATION v1 as v2: handle 0x%X, the driver data back (%s)", (unsigned)a1.hAllocation, why);
     RkMapVa mv;
     memset(&mv, 0, sizeof mv);
     mv.pq = pq.hPq; mv.alloc = ai[0].hAllocation; mv.size = 16; mv.offset = 2;
@@ -182,6 +205,11 @@ int main(void)
     CHECK(rk_create_sync(&ms, &why) == 0 && ms.u[1] == (uint64_t)(uintptr_t)(mfence_page + 16) && ms.u[2] == 0xABC000 && ms.hSync >= 0x6000,
           "CREATESYNCOBJECT monitored fence: CPU and GPU addresses (%s)", why);
     CHECK(rs_map_subtype(ms.hSync) == 5, "its type kept");
+    RkCreateSync1 s1;
+    memset(&s1, 0, sizeof s1);
+    s1.hDevice = cd.hDevice; s1.type = 1; s1.u[0] = 1;   /* a mutex, initially owned */
+    CHECK(rk_create_sync_v1(&s1, &why) == 0 && s1.hSync && rs_map_subtype(s1.hSync) == 1, "CREATESYNCHRONIZATIONOBJECT v1 as v2: 0x%X (%s)",
+          (unsigned)s1.hSync, why);
     uint64_t val = 3;
     RkWaitCpu wc = { cd.hDevice, 1, (uint64_t)(uintptr_t)&ms.hSync, (uint64_t)(uintptr_t)&val, 0, 0, 0 };
     uint64_t tok = 0;

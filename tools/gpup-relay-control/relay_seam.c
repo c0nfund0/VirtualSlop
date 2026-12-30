@@ -199,9 +199,12 @@ static int rs_send(int vgpu, uint32_t cmd, const void *args, uint32_t len, const
 int rs_vgpu(uint32_t cmd, const void *args, uint32_t len, const uint8_t **reply, uint32_t *rlen) { return rs_send(1, cmd, args, len, reply, rlen); }
 int rs_global(uint32_t cmd, const void *args, uint32_t len, const uint8_t **reply, uint32_t *rlen) { return rs_send(0, cmd, args, len, reply, rlen); }
 
+static int rs_escpid;
+void rs_set_escpid(int on) { rs_escpid = on; }
 int rs_init(const GpupHost *h, char *err, size_t errn)
 {
     GpupHost hh = *h;
+    if (!rs_escpid) hh.host_pid = 0;   /* no guest process id here: ESCPID's rewrite off (relay_seam.h) */
     hh.iospace_map = ios_map_cb; hh.iospace_map_rw = ios_map_cb; hh.iospace_unmap = ios_unmap_cb;
     char m[160];
     if (!gpupv_ctl_set("UMDPRIVATE", "on", m, sizeof m) || !gpupv_ctl_set("ESCAPE", "on", m, sizeof m)) {
@@ -453,6 +456,25 @@ int32_t rk_create_alloc(RkCreateAlloc *c, const char **why)
     }
     return relay_said(why, ST_SUCCESS);
 }
+int32_t rk_create_alloc_v1(RkCreateAlloc *c, const char **why)
+{
+    static RkAllocInfo2 a2[GPUP_ALLOC_MAX];
+    if (!c->count || c->count > GPUP_ALLOC_MAX || !c->info) return seam_fail(why, ST_INVALID_PARAMETER, "CREATEALLOCATION (v1): %u allocations", (unsigned)c->count);
+    RkAllocInfo1 *a1 = ptr(c->info);
+    memset(a2, 0, sizeof a2[0] * c->count);
+    for (uint32_t i = 0; i < c->count; i++) {
+        a2[i].sysmem = a1[i].sysmem; a2[i].priv = a1[i].priv; a2[i].priv_len = a1[i].priv_len;
+        a2[i].vidpn = a1[i].vidpn; a2[i].flags = a1[i].flags;
+    }
+    RkCreateAlloc k = *c;
+    k.info = (uint64_t)(uintptr_t)a2;
+    int32_t st = rk_create_alloc(&k, why);
+    if (st >= 0) {
+        c->hResource = k.hResource;
+        for (uint32_t i = 0; i < c->count; i++) a1[i].hAllocation = a2[i].hAllocation;
+    }
+    return st;
+}
 int32_t rk_destroy_alloc(const RkDestroyAlloc2 *d, int v1, const char **why)
 {
     uint32_t dev, res;
@@ -586,6 +608,16 @@ int32_t rk_create_sync(RkCreateSync2 *s, const char **why)
     rs_map_put(app, h, GPV_GO_SYNC, (int)s->type);
     s->hSync = app;
     return relay_said(why, ST_SUCCESS);
+}
+int32_t rk_create_sync_v1(RkCreateSync1 *s, const char **why)
+{
+    RkCreateSync2 k;
+    memset(&k, 0, sizeof k);
+    k.hDevice = s->hDevice; k.type = s->type;
+    memcpy(k.u, s->u, sizeof s->u);
+    int32_t st = rk_create_sync(&k, why);
+    if (st >= 0) s->hSync = k.hSync;
+    return st;
 }
 static int32_t sync_list(uint8_t *out, const uint32_t *objs, uint32_t count, int *monitored, const char **why)
 {
@@ -730,4 +762,4 @@ _Static_assert(sizeof(RkQai) == 24 && sizeof(RkCreateDevice) == 64 && sizeof(RkC
                sizeof(RkMapVa) == 104 && sizeof(RkReserveVa) == 72 && sizeof(RkFreeVa) == 24 && sizeof(RkMakeResident) == 48 &&
                sizeof(RkEvict) == 32 && sizeof(RkLock2) == 24 && sizeof(RkCreateSync2) == 96 && sizeof(RkWaitCpu) == 40 &&
                sizeof(RkSignalCpu) == 32 && sizeof(RkWaitGpu) == 80 && sizeof(RkSignalGpu2) == 96 && sizeof(RkSignal2) == 464 &&
-               sizeof(RkSubmit) == 384, "d3dkmthk.h x64 layouts");
+               sizeof(RkSubmit) == 384 && sizeof(RkAllocInfo1) == 40 && sizeof(RkCreateSync1) == 76, "d3dkmthk.h x64 layouts");

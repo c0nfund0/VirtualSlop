@@ -34,6 +34,11 @@ static uint32_t g_hi, g_lo;
 static uint8_t g_guid[80];
 static int g_have_guid;
 static volatile LONG g_stop;
+static int g_escpid;
+#define QPASS_MAX 16
+static uint32_t qpass[QPASS_MAX];
+static unsigned nqpass;
+static unsigned n_dropped;
 static HANDLE g_poll;
 
 /* ---- the hooked calls */
@@ -77,11 +82,22 @@ static uint64_t fnv_add(uint64_t h, const void *p, size_t n)
 #define FNV0 1469598103934665603ull
 static uint64_t fnv(uint64_t a, uint32_t n) { return a && n ? fnv_add(FNV0, (const void *)(uintptr_t)a, n) : 0; }
 static void *P(uint64_t a) { return (void *)(uintptr_t)a; }
+static const char *hex64(uint64_t a, uint32_t n, char *b)   /* the first 64 bytes, b: 140 bytes */
+{
+    const uint8_t *p = P(a);
+    unsigned k = 0;
+    b[0] = 0;
+    for (uint32_t i = 0; p && i < n && i < 64; i++) k += (unsigned)sprintf(b + k, "%s%02X", i && !(i % 8) ? " " : "", p[i]);
+    return b;
+}
 
 static void relay_line(const char *line)   /* dev_gpupv.c's log (rl held) */
 {
     EnterCriticalSection(&ll);
-    if (lg) fprintf(lg, "    relay: %s\n", line);
+    /* the context private data dumps carry the process's command line,
+     * paths and the user's SID (run 1): not written; hashes stay */
+    if (strstr(line, "CREATECONTEXTVIRTUAL private data +")) n_dropped++;
+    else if (lg) fprintf(lg, "    relay: %s\n", line);
     LeaveCriticalSection(&ll);
 }
 static void logc(int h, int group, int rel, NTST st, const char *extra, uint32_t plen, uint64_t hb, uint64_t ha, const char *why)
@@ -241,11 +257,23 @@ static NTST APIENTRY h_QueryAdapterInfo(void *p)
     char ex[48], wb[400] = "";
     snprintf(ex, sizeof ex, "type=%u", (unsigned)q->type);
     uint64_t hb = fnv(q->data, q->size);
-    int rel = on(RG_ADAPTER) && gpupv_qai_known(q->type) && is_target(q->hAdapter);
+    int pass = 0;
+    for (unsigned i = 0; i < nqpass; i++) pass |= qpass[i] == q->type;
+    int rel = on(RG_ADAPTER) && !pass && gpupv_qai_known(q->type) && is_target(q->hAdapter);
+    char hin[140] = "", hout[140];
+    if (q->type == 48 || pass) {   /* QUERYREGISTRY, or a type held back: the bytes both ways */
+        hex64(q->data, q->size, hin);
+        if (pass && on(RG_ADAPTER)) snprintf(ex, sizeof ex, "type=%u (--qai-passthrough)", (unsigned)q->type);
+    }
     NTST st;
     if (rel) RELAY(rk_qai(q, WHY));
     else st = CALL_REAL(QueryAdapterInfo);
     logc(H_QueryAdapterInfo, RG_ADAPTER, rel, st, ex, q->size, hb, fnv(q->data, q->size), wb);
+    if (hin[0]) {
+        EnterCriticalSection(&ll);
+        if (lg) fprintf(lg, "    type %u in:  %s\n    type %u out: %s\n", (unsigned)q->type, hin, (unsigned)q->type, hex64(q->data, q->size, hout));
+        LeaveCriticalSection(&ll);
+    }
     return st;
 }
 static NTST APIENTRY h_Escape(void *p)
@@ -257,10 +285,17 @@ static NTST APIENTRY h_Escape(void *p)
     uint64_t hb = fnv(e->priv, e->priv_len);
     int rel = on(group) && e->type == 0 && is_target(e->hAdapter) && (!e->hDevice || mapped(e->hDevice, GPV_GO_DEVICE)) &&
               (!e->hContext || mapped(e->hContext, GPV_GO_CONTEXT));
+    char hin[140], hout[140];
+    hex64(e->priv, e->priv_len, hin);
     NTST st;
     if (rel) RELAY(rk_escape(e, WHY));
     else st = CALL_REAL(Escape);
     logc(H_Escape, group, rel, st, ex, e->priv_len, hb, fnv(e->priv, e->priv_len), wb);
+    if (e->priv_len <= 128) {   /* small control blocks only (larger ones may carry names and paths) */
+        EnterCriticalSection(&ll);
+        if (lg) fprintf(lg, "    escape in:  %s\n    escape out: %s\n", hin, hex64(e->priv, e->priv_len, hout));
+        LeaveCriticalSection(&ll);
+    }
     return st;
 }
 
@@ -330,9 +365,7 @@ static NTST APIENTRY h_SetContextSchedulingPriority(void *p)
         return st; \
     }
 PASS_NOTE(CreateContext, RG_DEVICE, on(RG_DEVICE) && mapped(*(UINT *)p, GPV_GO_DEVICE), "a legacy context on a relayed device (no relay command)")
-PASS_NOTE(CreateAllocation, RG_ALLOC, on(RG_ALLOC) && mapped(*(UINT *)p, GPV_GO_DEVICE), "D3DKMTCreateAllocation (v1) on a relayed device (the relay takes v2)")
 PASS_NOTE(UpdateGpuVirtualAddress, RG_ALLOC, on(RG_ALLOC), "UpdateGpuVirtualAddress has no relay command")
-PASS_NOTE(CreateSynchronizationObject, RG_SYNC, on(RG_SYNC) && mapped(*(UINT *)p, GPV_GO_DEVICE), "CreateSynchronizationObject (v1) on a relayed device")
 PASS_NOTE(CreateHwQueue, RG_SUBMIT, on(RG_SUBMIT), "hardware queues have no relay command")
 
 /* ---- group 3: allocations, GPU VA, residency */
@@ -347,16 +380,35 @@ static NTST APIENTRY h_CreatePagingQueue(void *p)
     logc(H_CreatePagingQueue, RG_ALLOC, rel, st, "", 0, 0, 0, wb);
     return st;
 }
-static uint64_t alloc_hash(const RkCreateAlloc *c, uint32_t *len)
+/* the private data of an allocation call, all of it; v1: D3DDDI_ALLOCATIONINFO (40 bytes) infos */
+static uint64_t alloc_hash_v(const RkCreateAlloc *c, uint32_t *len, int v1)
 {
     uint64_t h = FNV0;
     *len = c->runtime_len + c->priv_len;
     if (c->runtime && c->runtime_len) h = fnv_add(h, P(c->runtime), c->runtime_len);
     if (c->priv && c->priv_len) h = fnv_add(h, P(c->priv), c->priv_len);
-    const RkAllocInfo2 *ai = P(c->info);
-    for (uint32_t i = 0; ai && i < c->count && i < 256; i++)
-        if (ai[i].priv && ai[i].priv_len) { h = fnv_add(h, P(ai[i].priv), ai[i].priv_len); *len += ai[i].priv_len; }
+    for (uint32_t i = 0; c->info && i < c->count && i < 256; i++) {
+        uint64_t pp; uint32_t pn;
+        if (v1) { const RkAllocInfo1 *a = (const RkAllocInfo1 *)P(c->info) + i; pp = a->priv; pn = a->priv_len; }
+        else { const RkAllocInfo2 *a = (const RkAllocInfo2 *)P(c->info) + i; pp = a->priv; pn = a->priv_len; }
+        if (pp && pn) { h = fnv_add(h, P(pp), pn); *len += pn; }
+    }
     return h;
+}
+static uint64_t alloc_hash(const RkCreateAlloc *c, uint32_t *len) { return alloc_hash_v(c, len, 0); }
+static NTST APIENTRY h_CreateAllocation(void *p)
+{
+    RkCreateAlloc *c = p;
+    char wb[400] = "", ex[96];
+    uint32_t plen, pl2;
+    uint64_t hb = alloc_hash_v(c, &plen, 1);
+    int rel = on(RG_ALLOC) && mapped(c->hDevice, GPV_GO_DEVICE);
+    NTST st;
+    if (rel) RELAY(rk_create_alloc_v1(c, WHY));   /* as v2, the one VMBus form */
+    else st = CALL_REAL(CreateAllocation);
+    snprintf(ex, sizeof ex, "v1 count=%u flags=0x%X", (unsigned)c->count, (unsigned)c->flags);
+    logc(H_CreateAllocation, RG_ALLOC, rel, st, ex, plen, hb, alloc_hash_v(c, &pl2, 1), wb);
+    return st;
 }
 static NTST APIENTRY h_CreateAllocation2(void *p)
 {
@@ -488,6 +540,18 @@ static NTST APIENTRY h_CreateSynchronizationObject2(void *p)
     logc(H_CreateSynchronizationObject2, RG_SYNC, rel, st, ex, 0, 0, 0, wb);
     return st;
 }
+static NTST APIENTRY h_CreateSynchronizationObject(void *p)
+{
+    RkCreateSync1 *s = p;
+    char wb[400] = "", ex[48];
+    int rel = on(RG_SYNC) && mapped(s->hDevice, GPV_GO_DEVICE);
+    NTST st;
+    if (rel) RELAY(rk_create_sync_v1(s, WHY));   /* as v2 with no flags */
+    else st = CALL_REAL(CreateSynchronizationObject);
+    snprintf(ex, sizeof ex, "v1 type=%u", (unsigned)s->type);
+    logc(H_CreateSynchronizationObject, RG_SYNC, rel, st, ex, 0, 0, 0, wb);
+    return st;
+}
 /* CPU waits answered later by the relay's SIGNALGUESTEVENT: the caller's
  * event set from the poll thread, or the caller blocked here */
 #define ASYNC_MAX 256
@@ -574,10 +638,11 @@ static NTST APIENTRY h_SignalSynchronizationObjectFromCpu(void *p)
 static NTST APIENTRY h_SubmitCommand(void *p)
 {
     RkSubmit *s = p;
-    char wb[400] = "", ex[96];
+    char wb[400] = "", ex[160];
     uint64_t hb = fnv(s->priv, s->priv_len);
-    snprintf(ex, sizeof ex, "va=0x%llX len=0x%X flags=0x%X contexts=%u history=%u", (unsigned long long)s->cmdbuf, (unsigned)s->length,
-             (unsigned)s->flags, (unsigned)s->nctx, (unsigned)s->nhist);
+    snprintf(ex, sizeof ex, "va=0x%llX len=0x%X flags=0x%X contexts=%u context=0x%X%s history=%u", (unsigned long long)s->cmdbuf,
+             (unsigned)s->length, (unsigned)s->flags, (unsigned)s->nctx, s->nctx ? (unsigned)s->ctx[0] : 0u,
+             s->nctx && mapped(s->ctx[0], GPV_GO_CONTEXT) ? " (the relay's)" : "", (unsigned)s->nhist);
     NTST st;
     EnterCriticalSection(&rl);
     int fused = rk_fuse_blown();
@@ -802,6 +867,7 @@ int rh_start(uint32_t luid_hi, uint32_t luid_lo, int level, FILE *log, char *err
                  (unsigned)luid_hi, (unsigned)luid_lo, pk);
         return -1;
     }
+    rs_set_escpid(g_escpid);
     EnterCriticalSection(&rl);
     int ri = rs_init(&h, err, errn);
     LeaveCriticalSection(&rl);
@@ -830,6 +896,17 @@ hooks:;
     if (!g_poll) { snprintf(err, errn, "no poll thread"); return -1; }
     return 0;
 }
+void rh_options(int escpid, const char *qai_pass)
+{
+    g_escpid = escpid;
+    for (const char *q = qai_pass; q && *q && nqpass < QPASS_MAX; ) {
+        char *e;
+        unsigned long v = strtoul(q, &e, 0);
+        if (e == q) break;
+        qpass[nqpass++] = (uint32_t)v;
+        q = *e == ',' ? e + 1 : e;
+    }
+}
 void rh_stop(void)
 {
     InterlockedExchange(&g_stop, 1);
@@ -849,6 +926,7 @@ int rh_summary(FILE *out)
     fprintf(out, "SUBMIT: %u seen, %u relayed, %u passed, %u not forwarded (fuse); NTSTATUS:", n_sub, n_sub_rel, n_sub - n_sub_rel - n_sub_fused, n_sub_fused);
     for (unsigned i = 0; i < n_sub_st; i++) fprintf(out, " 0x%08X x%u", (unsigned)sub_st[i].st, sub_st[i].n);
     fprintf(out, "%s\n", n_sub_st ? "" : " none");
+    if (n_dropped) fprintf(out, "NOTE: %u line(s) of context private data not logged (they hold the command line and the user's SID)\n", n_dropped);
     fprintf(out, "COVERAGE: %u call(s) touched a relayed object with no relay command (lines with COVERAGE in the log)\n", n_coverage);
     LeaveCriticalSection(&ll);
     return first;

@@ -1963,12 +1963,65 @@ step removes the device.
 
 | What the runs show | Meaning | Next |
 | --- | --- | --- |
-| relay=submit: pixels correct, and ETW shows DdiSubmitCommandVirtual for the relayed submissions | the relay carries valid work from an ordinary process | the refusal in test83 is about the guest's data or the VM context, not the relay |
-| the submissions are refused (DdiValidateSubmitCommand, no DdiSubmitCommandVirtual) from some step on | the relay changes something | the first step that changes the outcome names the group; compare its hashes and the direct run |
+| relay=submit: pixels correct, D3DKMTSubmitCommand 0 for the relayed submissions | the relay carries valid work from an ordinary process | the refusal in test83 is about the guest's data or the VM context, not the relay |
+| the submissions are refused (NTSTATUS in the log; ETW: DxgkSubmitCommand, DdiValidateSubmitCommand, return) from some step on | the relay changes something | the first step that changes the outcome names the group; compare its hashes and the relay=none run |
 | an earlier call fails (FIRST-REFUSED-GROUP before submit, or COVERAGE lines) | relay coverage or a handle bug | fix it and repeat from that step |
 | no SubmitCommand seen at all | the workload took another submission path (hardware queues) | INCONCLUSIVE: say so, adapt the hooks |
 
-**Result:** pending (the owner's run on the host).
+Correction after run 1: DdiSubmitCommandVirtual is never in the
+submitting process's events, not even for good work. In every run
+(direct included) it appears only in System's threads (PID 4), where
+the scheduler hands work to the driver later; the submitting process
+shows DxgkSubmitCommand, DdiValidateSubmitCommand, return. So the
+per-process sign of a refusal is the call's NTSTATUS (this tool's log),
+not a missing DdiSubmitCommandVirtual, and DdiValidateSubmitCommand's
+Stop event carries no status. test83's refusal stands on its NTSTATUS
+(0xC000000D); its "other host processes show the whole chain" should be
+read with this in mind.
+
+**Run 1 result (2026-12-30): inconclusive at submit.** RTX 3080 host.
+direct, relay=none and relay=adapter: PASS (pixels correct; relay=none:
+139 imports patched, 487 calls, 6 submissions all 0). From
+relay=device on, the D3D11 device was not made, so no submission was
+relayed. Reasons, from the logs:
+- **QUERYADAPTERINFO type 48 (QUERYREGISTRY)**, a DWORD value
+  "EnableVGPUIndicator": the relay answered 0xC0000034, but so did the
+  host in relay=none (passed straight through), with the same bytes
+  after. Not a difference; the relay's guest policy stays.
+- **ESCAPE 0x01000090 (60 bytes) refused, 0xC000000D**, the first
+  real difference. ESCPID (test72) wrote this process's id at +52,
+  taking the value there for a guest's process id. Here it was 976,
+  980, 864, 532, 824 (small multiples of 4) while the process id was a
+  5-digit number: in a native process the field is not the process id.
+  The UMD's input was the same as in relay=none (the input hash of
+  relay=device's escape #39 equals relay=none's #39, which the host
+  accepted), so the rewrite was the only change. What the field is in a
+  guest (test72's 2332, 3404) is open; the guest path is unchanged.
+- With that escape refused, the 4 pass-through submissions in
+  relay=device (on relay-made contexts: every CreateContextVirtual on the
+  device was relayed) returned 0xC000000D; ETW: DxgkSubmitCommand,
+  DdiValidateSubmitCommand (about 14 us, against 3 us in relay=none),
+  return. Not read further: the setup was already half failed.
+- **relay=alloc and later: MapGpuVirtualAddress 0xC0000008** on
+  allocation 0x40000A80, made by D3DKMTCreateAllocation (v1), which the
+  tool passed through: a coverage gap. Likewise 9 CreateSynchronizationObject
+  (v1) calls in relay=sync.
+
+Fixes for run 2 (tools only, vslop's guest path unchanged):
+- the seam starts the relay with GpupHost.host_pid 0 ("unknown"), which
+  turns ESCPID's rewrite off in this process; `--escpid=on` reproduces
+  run 1. The Linux test checks +52 reaches the host unchanged.
+- CreateAllocation (v1) is relayed in alloc, CreateSynchronizationObject
+  (v1) in sync, both sent as the v2 form (the one VMBus form, as a
+  guest's dxgkrnl sends them).
+- `--qai-passthrough=48` (any types) sends those queries straight to
+  the host; type 48's bytes in and out are logged in every hooked run.
+- Escapes of up to 128 bytes are logged in hex both ways; submissions
+  with their context and whether the relay made it. The context
+  private-data dumps are no longer written to the tool's log (they
+  carry the command line and the user's SID).
+
+**Result:** pending run 2.
 
 ### Owner decision: the display path, B first, then A (2026-12-29)
 

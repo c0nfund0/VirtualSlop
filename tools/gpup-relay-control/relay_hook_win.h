@@ -13,9 +13,9 @@
  *   2 device    CreateDevice, DestroyDevice, CreateContextVirtual,
  *               DestroyContext, SetContextSchedulingPriority, escapes on
  *               a device or context
- *   3 alloc     paging queues, CreateAllocation2, DestroyAllocation(2),
+ *   3 alloc     paging queues, CreateAllocation(2) (v1 sent as v2), DestroyAllocation(2),
  *               GPU VA map/reserve/free, MakeResident, Evict, Lock2, Unlock2
- *   4 sync      CreateSynchronizationObject2, DestroySynchronizationObject,
+ *   4 sync      CreateSynchronizationObject(2) (v1 as v2), DestroySynchronizationObject,
  *               CPU and GPU waits and signals
  *   5 submit    SubmitCommand
  * Calls with no command in the relay (adapter enumeration and opening,
@@ -35,6 +35,10 @@ extern const char *const rh_group_names[RG_COUNT];
  * the last group relayed (RG_NONE: the relay not started, every call
  * passes through, logged: the hooks alone).
  * 0: started; -1: err says why (nothing patched). */
+/* Before rh_start. escpid: 1 keeps ESCPID's process-id rewrite on (run 1;
+ * relay_seam.h rs_set_escpid). qai_pass: QueryAdapterInfo types, comma
+ * separated, passed to the host directly even when adapter is relayed. */
+void rh_options(int escpid, const char *qai_pass);
 int rh_start(uint32_t luid_hi, uint32_t luid_lo, int level, FILE *log, char *err, size_t errn);
 void rh_rescan(void);   /* patch modules loaded since (also done after each LoadLibrary*) */
 void rh_stop(void);     /* the poll thread ends; the patches stay (the process is ending) */

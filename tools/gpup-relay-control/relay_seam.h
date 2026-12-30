@@ -45,6 +45,8 @@ typedef struct { uint32_t hAllocation, pad; uint64_t sysmem, priv; uint32_t priv
 typedef struct { uint32_t hDevice, hResource, hGlobalShare, pad; uint64_t runtime; uint32_t runtime_len, pad2; uint64_t priv; uint32_t priv_len, count;
                  uint64_t info; uint32_t flags, pad3; uint64_t runtime_handle; } RkCreateAlloc;
 typedef struct { uint32_t hDevice, hResource; uint64_t list; uint32_t count, flags; } RkDestroyAlloc2;
+/* D3DDDI_ALLOCATIONINFO (D3DKMTCreateAllocation, v1: the same D3DKMT_CREATEALLOCATION, smaller infos) */
+typedef struct { uint32_t hAllocation, pad; uint64_t sysmem, priv; uint32_t priv_len, vidpn, flags, pad2; } RkAllocInfo1;
 typedef struct { uint32_t pq, pad; uint64_t base, min, max; uint32_t alloc, pad2; uint64_t offset, size, prot, dprot; uint32_t r0, pad3;
                  uint64_t r1, va, fence; } RkMapVa;
 typedef struct { uint32_t adapter, pad; uint64_t base, min, max, size; uint32_t type, pad2; uint64_t dprot, va, fence; } RkReserveVa;
@@ -54,6 +56,8 @@ typedef struct { uint32_t dev, count; uint64_t list; uint32_t flags, pad; uint64
 typedef struct { uint32_t dev, alloc, flags, pad; uint64_t data; } RkLock2;
 typedef struct { uint32_t dev, alloc; } RkUnlock2;
 typedef struct { uint32_t hDevice, pad, type, flags; uint64_t u[8]; uint64_t shared; uint32_t hSync, pad3; } RkCreateSync2;
+/* D3DKMT_CREATESYNCHRONIZATIONOBJECT (v1): the type and its union, no flags */
+typedef struct { uint32_t hDevice, type, u[16], hSync; } RkCreateSync1;
 typedef struct { uint32_t dev, count; uint64_t objs, values, event; uint32_t flags, pad; } RkWaitCpu;
 typedef struct { uint32_t dev, count; uint64_t objs, values; uint32_t flags, pad; } RkSignalCpu;
 typedef struct { uint32_t ctx, count; uint64_t objs; uint64_t u[8]; } RkWaitGpu;      /* also D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMGPU */
@@ -71,6 +75,14 @@ const char *rs_last_line(void);
  * seam's table). Test switches set: UMDPRIVATE=on and ESCAPE=on (the
  * owner's approval for tests), nothing else. Then the guest's start-up:
  * CREATEPROCESS, SETIOSPACEREGION, OPENADAPTER. 0: ready; -1: *err says. */
+/* ESCPID (dev_gpupv.c, test72) puts vslop's process id at +52 of
+ * NVIDIA's escape 0x01000090, taking the value there for a guest's
+ * process id. In this host process there is no guest process id (run 1:
+ * the value there was a small multiple of 4, not this process's id), so
+ * the relay is started with GpupHost.host_pid 0 ("unknown"), which turns
+ * the rewrite off; vslop's guest path is unchanged. on: keep the real
+ * process id (the rewrite fires, as in run 1). Before rs_init. */
+void rs_set_escpid(int on);
 int rs_init(const GpupHost *h, char *err, size_t errn);
 /* One command with a completion asked. 0: *reply and *rlen the completion
  * (valid until the next command); -1: no completion (or too large for a
@@ -115,6 +127,9 @@ int32_t rk_escape(RkEscape *e, const char **why);
 int32_t rk_create_pq(RkCreatePq *q, const char **why);
 int32_t rk_destroy_pq(uint32_t hPq, const char **why);
 int32_t rk_create_alloc(RkCreateAlloc *c, const char **why);
+/* D3DKMTCreateAllocation (v1): sent as the v2 form, as a guest's dxgkrnl
+ * sends every allocation (the VMBus command has one form) */
+int32_t rk_create_alloc_v1(RkCreateAlloc *c, const char **why);
 int32_t rk_destroy_alloc(const RkDestroyAlloc2 *d, int v1, const char **why);
 int32_t rk_map_va(RkMapVa *m, const char **why);
 int32_t rk_reserve_va(RkReserveVa *r, const char **why);
@@ -124,6 +139,7 @@ int32_t rk_evict(RkEvict *e, const char **why);
 int32_t rk_lock2(RkLock2 *l, const char **why);
 int32_t rk_unlock2(const RkUnlock2 *u, const char **why);
 int32_t rk_create_sync(RkCreateSync2 *s, const char **why);
+int32_t rk_create_sync_v1(RkCreateSync1 *s, const char **why);   /* as v2 with no flags */
 int32_t rk_destroy_sync(uint32_t hSync, const char **why);
 /* a CPU wait: started; *token the event the relay signals (0: none was
  * started, e.g. refused) */

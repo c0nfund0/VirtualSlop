@@ -48,6 +48,9 @@ static void usage(void)
          "  --name=TEXT           or the first whose description contains TEXT\n"
          "  --log=FILE            the call log (default: stdout only)\n"
          "  --loops=N             clear, draw, read back N times (1..20, default 2)\n"
+         "  --qai-passthrough=T   QueryAdapterInfo types (comma separated, e.g. 48) sent to the host directly\n"
+         "                        even when adapter is relayed\n"
+         "  --escpid=on           keep the relay's escape process-id rewrite (as run 1; default off here)\n"
          "Save your work first: a bad submission can reset the display driver.");
 }
 
@@ -174,7 +177,8 @@ static long round_once(ID3D11Device *dev, ID3D11DeviceContext *cx, ID3D11VertexS
 int main(int argc, char **argv)
 {
     int relay = 0, level = RG_SUBMIT, loops = 2;
-    const char *luid = NULL, *name = NULL, *logp = NULL;
+    const char *luid = NULL, *name = NULL, *logp = NULL, *qpass = NULL;
+    int escpid = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--direct")) relay = 0;
@@ -186,13 +190,18 @@ int main(int argc, char **argv)
         } else if (!strncmp(a, "--adapter=", 10)) luid = a + 10;
         else if (!strncmp(a, "--name=", 7)) name = a + 7;
         else if (!strncmp(a, "--log=", 6)) logp = a + 6;
+        else if (!strncmp(a, "--qai-passthrough=", 18)) qpass = a + 18;
+        else if (!strcmp(a, "--escpid=on")) escpid = 1;
+        else if (!strcmp(a, "--escpid=off")) escpid = 0;
         else if (!strncmp(a, "--loops=", 8)) { loops = atoi(a + 8); if (loops < 1 || loops > 20) { usage(); return 2; } }
         else { usage(); return 2; }
     }
     if (argc < 2) { usage(); return 2; }
     if (logp && !(lg = fopen(logp, "w"))) { printf("FAIL: cannot write the log %s\n", logp); return 2; }
-    char mode[48];
-    snprintf(mode, sizeof mode, relay ? "relay=%s" : "direct", rh_group_names[relay ? level : 0]);
+    char mode[96];
+    if (relay)
+        snprintf(mode, sizeof mode, "relay=%s%s%s%s", rh_group_names[level], escpid ? ",escpid" : "", qpass ? ",qai-passthrough=" : "", qpass ? qpass : "");
+    else snprintf(mode, sizeof mode, "direct");
     say("gpup-relay-control: mode %s. Save your work first: a bad submission can reset the display driver.\n", mode);
     clear_gpup_env();
     LUID l;
@@ -202,6 +211,7 @@ int main(int argc, char **argv)
     say("using adapter %08lX:%08lX\n", (unsigned long)l.HighPart, (unsigned long)l.LowPart);
     if (relay) {
         char err[300];
+        rh_options(escpid, qpass);
         if (rh_start((uint32_t)l.HighPart, l.LowPart, level, lg ? lg : stdout, err, sizeof err)) {
             say("RESULT: mode=%s SETUP-FAIL (the relay did not start: %s)\n", mode, err);
             return 2;
