@@ -43,6 +43,7 @@
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "disk/disk_vdi.h"
+#include "disk/disk_vhd.h"
 #include "disk/disk_guard.h"
 #include "core/vslop_config.h"
 #include "core/term_filter.h"
@@ -644,6 +645,10 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
         if (!ok) return 0;
     }
     if (!ds_lock(vm)) return 0;
+    for (int d = 0; d < vm->nlock; d++)   /* (linked clones build on a snapshot: refused with it) */
+        if (vhd_file_is(vm->lock[d]))
+            return ds_fail("snapshot: %s is a VHD image: vslop's snapshots take VDI and raw disks, not VHD yet "
+                           "(the HCS engine shares the VHD as it is)", vm->have ? dsnap_image(&vm->t, vm->t.top[d])->path : vm->disk[d]);
     DsTree *t = &vm->t;
     if (!vm->have) {   /* the first snapshot: the list starts with vm.cfg's disks as they are */
         memset(t, 0, sizeof *t);

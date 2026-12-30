@@ -6,6 +6,8 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
+#include "disk/vhd_write.h"
+#include <time.h>
 #include "core/vslop_config.h"
 #include "core/term_filter.h"
 
@@ -125,8 +127,59 @@ static int dc_copy_disk(const char *top, const char *dst, DcProg *pg, char *err,
     dc_close(&d);
     return ok;
 }
+/* A ".vhd" name: a new dynamic VHD (vhd_write_dynamic(), as -engine hcs
+ * converts), so a VM on a VHD stays one both engines run. */
+static int dc_ends(const char *name, const char *ext)
+{
+    size_t n = strlen(name), m = strlen(ext);
+    if (n <= m) return 0;
+    for (size_t i = 0; i < m; i++)
+        if ((name[n - m + i] | 0x20) != ext[i]) return 0;
+    return 1;
+}
+typedef struct { DcRead rd; void *ctx; DcProg *pg; uint64_t done; char why[300]; HostFile o; } DcVhd;
+static int dc_vhd_rd(void *c, uint64_t off, void *buf, uint32_t n)
+{
+    DcVhd *s = (DcVhd *)c;
+    for (uint32_t k = 0; k < n; k += DC_CHUNK) {   /* whole 1 MB pieces, as rd takes them */
+        uint32_t m = n - k < DC_CHUNK ? n - k : DC_CHUNK;
+        int got = s->rd(s->ctx, off + k, (uint8_t *)buf + k, m, s->why, sizeof s->why);
+        if (!got) return 0;
+        if (got == 2) memset((uint8_t *)buf + k, 0, m);
+    }
+    return 1;
+}
+static int dc_vhd_wr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(((DcVhd *)c)->o, off, buf, n); }
+static void dc_vhd_prog(void *c, uint64_t done, uint64_t total)
+{
+    DcVhd *s = (DcVhd *)c;
+    (void)total;
+    dc_progress(s->pg, done - s->done);
+    s->done = done;
+}
+static int dc_write_vhd(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
+{
+    DcVhd s;
+    memset(&s, 0, sizeof s);
+    s.rd = rd; s.ctx = ctx; s.pg = pg;
+    VhdWriteJob j;
+    memset(&j, 0, sizeof j);
+    j.size = size;
+    j.timestamp = (uint32_t)((uint64_t)time(NULL) - 946684800ull);   /* since 2000-01-01 */
+    j.rd = dc_vhd_rd; j.rd_ctx = &s; j.wr = dc_vhd_wr; j.wr_ctx = &s; j.progress = dc_vhd_prog; j.progress_ctx = &s;
+    int ro = 0;
+    if (!host_random(j.id, sizeof j.id)) return dc_fail(err, errn, "no random numbers from the host");
+    if (!host_save_file(dst, "", 0) || !host_open(&s.o, dst, 1, &ro)) return dc_fail(err, errn, "cannot create %s", dst);
+    char why[300];
+    int ok = !ro && vhd_write_dynamic(&j, NULL, why, sizeof why);
+    if (ok && !host_flush(s.o)) ok = dc_fail(err, errn, "cannot write %s to the drive", dst);
+    else if (!ok) dc_fail(err, errn, "%s: %s", dst, ro ? "cannot be written" : s.why[0] ? s.why : why);
+    host_close(s.o);
+    return ok;
+}
 int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
 {
+    if (dc_ends(dst, ".vhd")) return dc_write_vhd(rd, ctx, size, dst, pg, err, errn);
     uint64_t nb = (size + DC_CHUNK - 1) / DC_CHUNK;
     int vdi = dc_is_vdi(dst), ro = 0, ok = 1, have_o = 0;
     uint32_t *map = NULL, nalloc = 0;
