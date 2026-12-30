@@ -1760,6 +1760,52 @@ signing key").
   TPM provider (research/hcs-tpm) keeps the key in the host's TPM and
   signs digests instead (core/sign_key.h).
 
+### The HCS engine: rights, channels, the vTPM (0.7.0, 2026-12-30)
+
+- **Administrator rights only for the GPU partition.** `-engine hcs`
+  without `-gpu partition` runs as a member of "Hyper-V Administrators"
+  (vslop says once which command adds the user; it never changes groups).
+  vslop-manager stays a normal process: a VM with `gpu = partition` is
+  started through one elevation prompt (ShellExecuteEx "runas"), declined
+  means not started, nothing retries. The elevated vslop.exe writes its own
+  console.log (`-console-log`) because handles do not pass an elevation.
+  The manager stops it through the VM's control pipe, whose access list is
+  SYSTEM, Administrators and the user (`D:P`, no other account, no remote
+  clients) and which still needs the VM's control token; the manager never
+  holds a handle with more rights than its own token.
+- **The guest is untrusted on both Hyper-V sockets.** Both listeners are
+  bound to the VM's own id and take one connection at a time (the agent's
+  also at most four new ones a second). Port 50126, the guest agent: the same bounded parsers and
+  limits as the virtio-serial agent (`src/ctl/agent.c`, fuzz target
+  `agent`; `AGP_BODY_MAX`, `AGENT_FILE_MAX`, names cleaned, never
+  replacing a file). Port 50125, the fast view: every message is checked
+  by `src/core/fastview.c` (sizes, rectangles inside the frame, cursor
+  shapes bounded) before anything is drawn; fuzz target `fastview`.
+- **The bundled Virtual Display Driver** (the fast view's virtual monitor,
+  in the guest tools) is third-party code under MIT, signed through the
+  SignPath Foundation, pinned by SHA-256 in tools/guest-tools.lock with its
+  licence; the guest installer checks the signature before installing it.
+  It runs in the guest only; the host never loads it.
+- **MokList is written only while the VM is off:** the guest state file is
+  opened for writing, which fails while a VM worker holds it, so a running
+  guest never sees its variables change underneath it.
+- **The virtual TPM.** Hyper-V keeps the vTPM's state unencrypted inside
+  the guest state file (.vmgs) when the VM runs through HCS (there is no
+  key protector for HCS VMs). Whoever can read that file can recover what
+  the guest sealed to its TPM (BitLocker keys, Windows Hello, LUKS). vslop
+  makes the .vmgs and .vmrs private before every start (SYSTEM,
+  Administrators and the user; the VM's own grant is added for the run and
+  removed after it), and refuses to start a VM with a vTPM when that cannot
+  be done (an error, or a volume without access lists such as FAT/exFAT).
+  An administrator on the host can still read the files; the vTPM protects
+  the guest's secrets from other users, not from the host's owner. The vTPM
+  is on for Windows guests and opt-in for Linux (`-tpm on`); `-tpm none`
+  turns it off.
+- **The module signing key.** The "file" provider (above) is the first
+  one; it keeps the private key on disk, DPAPI-encrypted for the user. Root
+  in that guest can obtain signatures for any module, which only that VM's
+  MokList trusts.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

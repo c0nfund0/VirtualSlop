@@ -663,6 +663,12 @@ int hcs_run(const HcsRun *r)
      * only (the VM's own grant below is kept) */
     DWORD ae = wacl_make_private(wvmgs, NULL, 0);
     if (!ae && wvmrs) ae = wacl_make_private(wvmrs, NULL, 0);
+    if (tpm && (ae || !wacl_volume_keeps_acls(wvmgs) || !wacl_is_protected(wvmgs) || (wvmrs && !wacl_is_protected(wvmrs))))
+        /* the vTPM's state lies unencrypted in the guest state file: whoever
+         * reads it has what the guest sealed (BitLocker's key) */
+        die("-engine hcs: the vTPM's state cannot be kept private to this user in %s (error %lu, or a volume without access\n"
+            "lists such as FAT/exFAT): other users could read what the guest keeps in its TPM. Move the VM to an NTFS folder,\n"
+            "or start it without a vTPM: -tpm none", hcs_base(vmgs), (unsigned long)ae);
     if (ae) vlog(LOG_WARN, "-engine hcs: cannot make the VM's state files private to this user (error %lu)", (unsigned long)ae);
     char id[40], pipe[200], sid[192];
     if (!hcs_new_id(id)) die("-engine hcs: no random bytes for the VM's id");

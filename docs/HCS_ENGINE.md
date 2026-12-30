@@ -413,7 +413,10 @@ default vTPM is left out with a note, and `-tpm on` refuses to start.
 file than `<disk>.vmgs` (one a VM already booted with, so its vTPM and
 anything sealed to it stay the same). vslop adds the runtime state file
 (the guest state file's name with `.vmrs`) next to it and makes
-both state files readable by this user only (plus the VM's own grant).
+both state files readable by this user only (plus SYSTEM, Administrators
+and the VM's own grant). The vTPM's state lies unencrypted in the guest
+state file, so a VM with a vTPM is refused when that cannot be done (an
+access-list error, or a FAT/exFAT volume); SECURITY.md "The HCS engine".
 
 The guest state file is not encrypted by the vTPM (isolation
 "GuestStateOnly"); Hyper-V converts a version 1 file to version 3 on the
