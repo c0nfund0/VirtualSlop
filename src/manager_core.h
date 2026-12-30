@@ -1521,6 +1521,8 @@ static int mgr_uuid_ok(const char *s)
  * caller has said why). The strings go into store[*k...]. -1: no room. */
 static int mgr_usb_run_args(const MgrVm *vm, const char **args, int *n, char store[][MGR_PATH], int *k, int max)
 {
+    const char *eng = mgr_other_get(vm, "engine");
+    if (eng && !strcmp(eng, "hcs")) return 0;   /* USB devices are vslop's own engine's: kept in vm.cfg, not passed */
     for (int i = 0; i < vm->nusb && i < MGR_USB; i++) {
         if (!vm->usbd[i].vid[0] || !vm->usbd[i].at[0]) continue;
         if (*n + 2 > max || *k + 1 > max) return -1;

@@ -2420,8 +2420,15 @@ static void settings_engine(HWND d, int engine_changed)
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), tpm && u.on[MUI_TPM_FILE]);
     EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), tpm && u.on[MUI_TPM_FILE]);
     set_text8(d, IDC_TPM_WHY, u.why[MUI_TPM_FILE] ? u.why[MUI_TPM_FILE] : "");
+    static const int native_ids[] = { IDC_GPU3D, IDC_AUDIO, IDC_SHARELIST, IDC_SHARE_ADD, IDC_USBLIST, IDC_USB_ADD };
+    for (size_t i = 0; i < sizeof native_ids / sizeof native_ids[0]; i++)
+        EnableWindow(GetDlgItem(d, native_ids[i]), u.on[MUI_NATIVE_DEVICES]);   /* their values stay as they are */
     static char lim[2048];
     if (!mgr_engine_limits(&c, lim, sizeof lim)) lim[0] = 0;
+    if (u.why[MUI_NATIVE_DEVICES]) {
+        size_t l = strlen(lim);
+        snprintf(lim + l, sizeof lim - l, "%s%s", l ? "\r\n" : "", u.why[MUI_NATIVE_DEVICES]);
+    }
     set_text8(d, IDC_ENGINE_LIMITS, lim[0] ? lim : "(nothing)");
 }
 static void settings_enable(HWND d)
@@ -4815,7 +4822,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
     ST(sd != NULL, "settings of the HCS test VM");
     if (!sd) return;
-    char t[600];
+    char t[2048];
     ui_set_page(sd, PG_ENGINE);
     settings_engine(sd, 0);
     char tw[300];
@@ -4827,8 +4834,9 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_ENGINE, CBN_SELCHANGE), (LPARAM)GetDlgItem(sd, IDC_ENGINE));
     get_text8(sd, IDC_ENGINE_LIMITS, t, sizeof t);
     ST(IsWindowEnabled(GetDlgItem(sd, IDC_GPU)) && IsWindowEnabled(GetDlgItem(sd, IDC_HCS_SB)) && IsDlgButtonChecked(sd, IDC_HCS_SB) &&
-       IsDlgButtonChecked(sd, IDC_TPM) && !IsWindowEnabled(GetDlgItem(sd, IDC_TPMFILE)) && strstr(t, "snapshots: ") && strstr(t, "reset: "),
-       "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, the limits listed: %s", t);
+       IsDlgButtonChecked(sd, IDC_TPM) && !IsWindowEnabled(GetDlgItem(sd, IDC_TPMFILE)) && strstr(t, "snapshots: ") && strstr(t, "reset: ") &&
+       strstr(t, "kept in vm.cfg") && !IsWindowEnabled(GetDlgItem(sd, IDC_GPU3D)) && !IsWindowEnabled(GetDlgItem(sd, IDC_AUDIO)),
+       "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, 3D and sound greyed, the limits listed: %s", t);
     SendDlgItemMessageW(sd, IDC_GPU, CB_SETCURSEL, 1, 0);
     SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_GPU, CBN_SELCHANGE), (LPARAM)GetDlgItem(sd, IDC_GPU));
     get_text8(sd, IDC_GPU_NOTE, t, sizeof t);

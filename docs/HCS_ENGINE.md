@@ -187,8 +187,11 @@ GPU with the native engine, Snapshots, Save state, Reset and Record with
 HCS (the main window's status line and the right-click menu say why; the
 Snapshots window still opens to delete snapshots a VM has from before,
 since HCS refuses to start with them). The page lists every capability
-the engine turns off. Saving HCS with shared folders, a sound card or
-host USB devices is refused with the reason.
+the engine turns off. One VM runs on both engines: vslop's own devices
+(3D graphics, sound, shared folders, host USB devices) stay in vm.cfg
+for the native engine; with HCS their controls are greyed with the
+reason, the start does not pass them (no `-usbdev`), and back on the
+native engine they are as they were.
 
 Elevation only for the GPU: the manager stays a normal process. Starting
 a VM with `gpu = partition` runs vslop.exe through one administrator
@@ -232,10 +235,13 @@ it is decided for this mode (fail closed):
 - **left out, with one note line**: what has no meaning for a Hyper-V VM
   (`-net`, `-nic`, `-tpm`, `-bios`, `-cdrom`, `-boot`, `-usb`, `-vga`,
   `-uuid`, the window options, `-attach` ...);
-- **refused**: what the user would expect to work but does not here:
-  `-share`, `-usbdev`, `-audio`, `-gpu3d on`, `-virtio-input`,
-  `-kernel`/`-initrd`/`-append`, `-fda`, `-serial`, `-vnc`, `-record`,
-  `-service`, `-vbox-snapshot`.
+- **refused when given by hand** on the command line: what the user would
+  expect to work but does not here: `-share`, `-usbdev`, `-audio`,
+  `-gpu3d on`, `-virtio-input`, `-kernel`/`-initrd`/`-append`, `-fda`,
+  `-serial`, `-vnc`, `-record`, `-service`, `-vbox-snapshot`. The same
+  settings coming from `-config`'s vm.cfg (a VM that also runs on vslop's
+  own engine), and options this mode does not know from there, are
+  ignored with one note line ("ignored with the HCS engine: ...").
 
 Also refused: a VM with disk snapshots (`snapshots.cfg`) or with linked
 clones (`linked-clones.cfg`), a differencing VDI, a `.vbox` file, more

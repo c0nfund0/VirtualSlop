@@ -89,22 +89,47 @@ static int hcs_drive_is_cd(const char *v)
     return 0;
 }
 
+/* was option a given on the command line itself (hand_argv), not only by
+ * -config's vm.cfg? */
+static int hcs_by_hand(const char *a, int hand_argc, char **hand_argv)
+{
+    if (!hand_argv) return 1;
+    if (a[0] == '-' && a[1] == '-') a++;
+    for (int i = 1; i < hand_argc; i++) {
+        const char *h = hand_argv[i];
+        if (h[0] == '-' && h[1] == '-') h++;
+        if (!strcmp(h, a)) return 1;
+    }
+    return 0;
+}
+
 int hcs_args_check(int argc, char **argv, char *err, size_t errn, char *notes, size_t notesn)
+{
+    return hcs_args_check_src(argc, argv, 0, NULL, err, errn, notes, notesn, NULL, 0);
+}
+
+int hcs_args_check_src(int argc, char **argv, int hand_argc, char **hand_argv, char *err, size_t errn, char *notes, size_t notesn,
+                       char *ignored, size_t ignoredn)
 {
     int disks = 0;
     if (notesn) notes[0] = 0;
+    if (ignoredn) ignored[0] = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] != '-') continue;              /* a value (paths and numbers do not start with '-') */
         const HcsOpt *o = hcs_opt_find(a);
         const char *v = i + 1 < argc ? argv[i + 1] : "";
+        int hand = hcs_by_hand(a, hand_argc, hand_argv);
         if (!o) {
+            if (!hand && ignoredn) { hcs_note_add(ignored, ignoredn, a); continue; }   /* vm.cfg's, for the native engine */
             snprintf(err, errn, "%s is not supported with -engine hcs (docs/HCS_ENGINE.md lists what is): remove it", a);
             return 0;
         }
         if (o->what == HO_REFUSE) {
             if (!strcmp(o->name, "-gpu3d") && !strcmp(v, "off")) continue;   /* -gpu3d off: nothing asked */
             if (!strcmp(o->name, "-virtio-input") && !strcmp(v, "off")) continue;
+            /* a native-engine setting in vm.cfg (one VM for both engines): kept there, a note here */
+            if (!hand && ignoredn) { hcs_note_add(ignored, ignoredn, o->name); continue; }
             snprintf(err, errn, "%s cannot be used with -engine hcs (%s): remove it", a, o->why);
             return 0;
         }

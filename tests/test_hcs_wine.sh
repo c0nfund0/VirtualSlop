@@ -94,6 +94,13 @@ if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.
    ! grep -q "tpm" $B/tpm.out; then
     cat $B/tpm.out; echo "FAIL: -tpm on on a host without a vTPM must refuse"; exit 1
 fi
+# one VM for both engines: vm.cfg's native-engine settings (3D, sound, a shared folder) ignored with a note
+printf 'name = both\nengine = hcs\nhda = %s\ngpu3d = on\naudio = host\nshare = s=%s\n' "$(winepath -w $B/vm/disk.vhd | sed 's/\\/\//g')" \
+    "$(winepath -w $B/vm | sed 's/\\/\//g')" >$B/vm/vm.cfg
+run cfg -config "$(winepath -w $B/vm/vm.cfg)" -tpm none
+grep -q "ignored with the HCS engine.*-gpu3d.*-audio.*-share" $B/cfg.out || { cat $B/cfg.out; echo "FAIL: vm.cfg's native settings not ignored with a note"; exit 1; }
+if timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -audio host >$B/hand.out 2>&1 ||
+   ! grep -q "\-audio cannot be used" $B/hand.out; then cat $B/hand.out; echo "FAIL: -audio by hand not refused"; exit 1; fi
 grep -q "without libtpms" $B/tpm.out && { cat $B/tpm.out; echo "FAIL: -engine hcs -tpm asked for libtpms"; exit 1; }
 # the vTPM's state on a volume without access lists (VSLOP_HCS_TEST_SEAL=1 acts as FAT): the plain disk.vmgs
 # moves into %LOCALAPPDATA%'s private folder, is sealed into disk.vmgs.vsenc after the run (DPAPI: Wine has no

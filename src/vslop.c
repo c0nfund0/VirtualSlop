@@ -5543,12 +5543,17 @@ static int hcs_cfg_guest_os(const char *cfg)
 
 /* -engine hcs (docs/HCS_ENGINE.md): the VM is Hyper-V's, through the
  * Host Compute Service; none of vslop's own machine is set up. */
+static int g_hand_argc;          /* the command line before -config's expansion (vslop_main) */
+static char **g_hand_argv;
 static int hcs_main(int argc, char **argv)
 {
     char err[300], notes[600];
     if (svc.on) die("-engine hcs: not as a service yet (-service)");
-    if (!hcs_args_check(argc, argv, err, sizeof err, notes, sizeof notes)) die("-engine hcs: %s", err);
+    char ignored[600];
+    if (!hcs_args_check_src(argc, argv, g_hand_argc, g_hand_argv, err, sizeof err, notes, sizeof notes, ignored, sizeof ignored))
+        die("-engine hcs: %s", err);
     if (notes[0]) vlog(LOG_NOTE, "-engine hcs: left out: %s", notes);
+    if (ignored[0]) vlog(LOG_NOTE, "-engine hcs: ignored with the HCS engine (vm.cfg's settings for vslop's own engine, kept there): %s", ignored);
     const char *disk = vm_opts.hda;
     for (int i = 0; !disk && i < g_ndrives; i++)
         if (!g_drives[i].cdrom) disk = g_drives[i].file;
@@ -5584,6 +5589,10 @@ static int vslop_main(int argc, char **argv)
     tpm_crypt = &host_tpm_dpapi;   /* -tpm-protect user: the TPM state encrypted for this user (host/tpm_dpapi_win.c) */
     for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the title: -config's (opts_parse() expands it) */
         if (!strcmp(argv[i], "-config")) { win_cfg_path = argv[i + 1]; break; }
+    g_hand_argc = argc;   /* what was given by hand, before -config adds vm.cfg's (hcs_main) */
+    g_hand_argv = malloc(((size_t)argc + 1) * sizeof *g_hand_argv);
+    if (g_hand_argv) memcpy(g_hand_argv, argv, ((size_t)argc + 1) * sizeof *g_hand_argv);
+    else g_hand_argc = 0;
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
     if (done >= 0) return done;
     if (vm_opts.engine == ENGINE_HCS) return hcs_main(argc, argv);

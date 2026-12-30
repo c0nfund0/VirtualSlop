@@ -74,7 +74,9 @@ static void mgr_engine_sel(const MgrVm *vm, MgrEngineSel *s)
 }
 
 /* What the VM has that cfg's engine cannot do: 1 = nothing, else err
- * names the first such setting, the engine's reason and what to do. */
+ * names the first such setting, the engine's reason and what to do. Not a
+ * refusal any more (those settings stay in vm.cfg for the native engine). */
+MAYBE_UNUSED
 static int mgr_engine_conflicts(const MgrVm *vm, const EngineCfg *cfg, char *err, size_t errn)
 {
     EngineCaps c;
@@ -114,7 +116,10 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
         snprintf(err, errn, "GPU partition: %s.", c.why[ECAP_GPU_PARTITION] ? c.why[ECAP_GPU_PARTITION] : "not with this engine");
         return 0;
     }
-    if (!mgr_engine_conflicts(vm, &cfg, err, errn)) return 0;
+    /* vslop's own devices (shares, sound, USB, 3D) are kept for the native
+     * engine: the HCS start does not pass them, vslop ignores vm.cfg's with
+     * a note (owner, 0.7.0: one VM for both engines); mgr_engine_conflicts()
+     * names them for the Engine page */
     int ok = mgr_other_set(vm, "engine", cfg.engine == ENGINE_HCS ? "hcs" : NULL) &&
              mgr_other_set(vm, "gpu", cfg.gpu == GPU_PARTITION ? "partition" : NULL);
     if (ok && cfg.engine == ENGINE_HCS) {
@@ -136,14 +141,14 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
  * engine_caps()'s answer; the vm.cfg options (MUI_SECURE_BOOT,
  * MUI_TPM_FILE) are which engine reads them. why: the reason shown, a
  * phrase; NULL when on. */
-enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_N };
+enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_NATIVE_DEVICES, MUI_N };
 typedef struct { int on[MUI_N]; const char *why[MUI_N]; } MgrEngineUi;
 
 static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
 {
     static const int caps[MUI_N] = { [MUI_GPU] = ECAP_GPU_PARTITION, [MUI_SECURE_BOOT] = -1, [MUI_TPM_FILE] = -1,
                                      [MUI_SNAPSHOTS] = ECAP_SNAPSHOT, [MUI_SAVESTATE] = ECAP_SAVESTATE, [MUI_RESET] = ECAP_RESET,
-                                     [MUI_RECORD] = ECAP_RECORD };
+                                     [MUI_RECORD] = ECAP_RECORD, [MUI_NATIVE_DEVICES] = -1 };
     EngineCaps c;
     engine_caps(cfg, &c);
     for (int i = 0; i < MUI_N; i++) {
@@ -154,6 +159,12 @@ static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
     int hcs = cfg->engine == ENGINE_HCS;
     u->on[MUI_SECURE_BOOT] = hcs;
     u->why[MUI_SECURE_BOOT] = hcs ? NULL : "with this engine, Secure Boot is the UEFI variables the VM was made with (New VM)";
+    /* vslop's own devices (3D virtio-gpu, sound, shared folders, USB devices,
+     * virtio input): kept in vm.cfg for that engine; the HCS start does not
+     * pass them and vslop -engine hcs ignores vm.cfg's with a note */
+    u->on[MUI_NATIVE_DEVICES] = !hcs;
+    u->why[MUI_NATIVE_DEVICES] = hcs ? "3D graphics (vslop's virtio-gpu; with Hyper-V use GPU partition), sound, shared folders and USB devices "
+                                       "are vslop's own engine's: kept in vm.cfg for it, ignored with the HCS engine" : NULL;
     u->on[MUI_TPM_FILE] = !hcs;
     u->why[MUI_TPM_FILE] = hcs ? "Hyper-V keeps its vTPM in the guest state file (<disk>.vmgs), not in a file of its own" : NULL;
 }

@@ -64,6 +64,14 @@ enum { GPU_NONE, GPU_PARTITION };
  * decides what it means for this mode. Exactly one hard disk (-hda or a
  * -drive that is not a CD) must be given. 1 = ok. */
 int hcs_args_check(int argc, char **argv, char *err, size_t errn, char *notes, size_t notesn);
+/* The same, knowing which options were given by hand: hand_argv is the
+ * command line before -config's expansion. An option refused (or unknown)
+ * that came only from vm.cfg - a native-engine setting of a VM that runs on
+ * both engines (-gpu3d, -audio, -share, -serial, ...) - is named in
+ * ignored instead ("ignored with the HCS engine") and the start goes on;
+ * given by hand it is still refused. hand_argv NULL: all by hand. */
+int hcs_args_check_src(int argc, char **argv, int hand_argc, char **hand_argv, char *err, size_t errn, char *notes, size_t notesn,
+                       char *ignored, size_t ignoredn);
 
 /* --------------------------------------------------------------- disk
  * The disk the VM runs on. A .vhd or .vhdx is used as it is (Hyper-V

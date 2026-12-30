@@ -1194,6 +1194,11 @@ static void usb_tests(void)
               "-usbdev args (%d): %s %s", na, na > 8 ? args[8] : "", na > 10 ? args[10] : "");
         snprintf(a.usbd[1].at, 32, "1 7");   /* not a bus ID: refused, never passed on */
         CHECK(mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS) < 0, "bad found bus ID");
+        /* the HCS engine: the USB devices stay in vm.cfg, not passed (vslop would refuse -usbdev by hand) */
+        CHECK(mgr_other_set(&a, "engine", "hcs"), "engine line");
+        na = mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS);
+        CHECK(na == 9 && !strcmp(args[7], "-m"), "HCS engine: -usbdev passed (%d)", na);
+        CHECK(mgr_other_set(&a, "engine", NULL), "engine line removed");
         a.usbd[1].at[0] = 0;
         CHECK(mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, 9) < 0, "no room for -usbdev");
         static char sstore[MGR_SVC_ARGS][MGR_PATH];
@@ -1765,18 +1770,25 @@ static void engine_tests(void)
     CHECK(parse_text("os = windows11\ntpm = tpm.state\n", &a, err, sizeof err), "parse: %s", err);
     s.tpm = 1;
     CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "tpm.state"), "a TPM file name kept (on for HCS)");
-    /* what HCS cannot run is refused with the engine's reason */
+    /* one VM for both engines: what HCS cannot run is kept in vm.cfg for the native engine, not refused */
     CHECK(parse_text("os = windows11\nshare = home=C:\\x\n", &a, err, sizeof err), "parse: %s", err);
-    CHECK(!mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "Shared folders: shared folders are vslop's own device"), "shares refused: %s", err);
-    CHECK(parse_text("os = windows11\naudio\n", &a, err, sizeof err) && !mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "sound"), "audio refused: %s", err);
-    CHECK(parse_text("os = windows11\naudio = off\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err), "audio = off is fine: %s", err);
-    CHECK(parse_text("os = windows11\nusb-device = 0781:5581\n", &a, err, sizeof err) && !mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "USB"),
-          "USB devices refused: %s", err);
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && a.nshare == 1, "shares kept: %s", err);
+    CHECK(!mgr_engine_conflicts(&a, &(EngineCfg){ ENGINE_HCS, GPU_NONE, GUEST_OS_WINDOWS }, err, sizeof err) &&
+          strstr(err, "Shared folders: shared folders are vslop's own device"), "shares named: %s", err);
+    CHECK(parse_text("os = windows11\naudio\ngpu3d = on\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) &&
+          mgr_other_get(&a, "audio") && !strcmp(mgr_other_get(&a, "gpu3d"), "on"), "audio and 3D kept: %s", err);
+    s.engine = ENGINE_NATIVE;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_other_get(&a, "audio") && !strcmp(mgr_other_get(&a, "gpu3d"), "on") &&
+          !mgr_other_get(&a, "engine"), "back to native: audio and 3D as they were: %s", err);
+    s.engine = ENGINE_HCS;
+    CHECK(parse_text("os = windows11\nusb-device = 0781:5581\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) && a.nusb == 1,
+          "USB devices kept: %s", err);
     /* greying: from engine_caps() */
     MgrEngineUi u;
     c.engine = ENGINE_NATIVE; c.gpu = GPU_NONE; c.guest_os = GUEST_OS_WINDOWS;
     mgr_engine_ui(&c, &u);
     CHECK(!u.on[MUI_GPU] && u.why[MUI_GPU] && strstr(u.why[MUI_GPU], "-engine hcs"), "native: GPU greyed, why");
+    CHECK(u.on[MUI_NATIVE_DEVICES] && !u.why[MUI_NATIVE_DEVICES], "native: its own devices on");
     CHECK(u.on[MUI_SNAPSHOTS] && u.on[MUI_SAVESTATE] && u.on[MUI_RESET] && u.on[MUI_TPM_FILE] && !u.on[MUI_SECURE_BOOT] && u.why[MUI_SECURE_BOOT],
           "native: snapshots, save state, reset, TPM file on; HCS Secure Boot greyed");
     c.engine = ENGINE_HCS;
@@ -1786,6 +1798,8 @@ static void engine_tests(void)
     CHECK(u.on[MUI_GPU] && u.on[MUI_SECURE_BOOT] && !u.on[MUI_TPM_FILE] && u.why[MUI_TPM_FILE], "HCS: GPU and Secure Boot on, TPM file greyed");
     CHECK(!u.on[MUI_SNAPSHOTS] && u.why[MUI_SNAPSHOTS] == ec.why[ECAP_SNAPSHOT] && !u.on[MUI_SAVESTATE] && u.why[MUI_SAVESTATE] == ec.why[ECAP_SAVESTATE] &&
           !u.on[MUI_RESET] && u.why[MUI_RESET] == ec.why[ECAP_RESET] && !u.on[MUI_RECORD], "HCS: snapshots, save state and reset greyed with engine_caps()'s reasons");
+    CHECK(!u.on[MUI_NATIVE_DEVICES] && strstr(u.why[MUI_NATIVE_DEVICES], "GPU partition") && strstr(u.why[MUI_NATIVE_DEVICES], "kept in vm.cfg"),
+          "HCS: vslop's own devices (3D, sound, shares, USB) greyed, kept in vm.cfg");
     c.gpu = GPU_PARTITION;
     mgr_engine_ui(&c, &u);
     CHECK(!u.on[MUI_SAVESTATE] && strstr(u.why[MUI_SAVESTATE], "GPU partition"), "HCS with a GPU partition: its own reason (%s)", u.why[MUI_SAVESTATE]);

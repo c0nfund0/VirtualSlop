@@ -295,9 +295,37 @@ static int args(const char *line, char *err, size_t errn, char *notes, size_t no
     return hcs_args_check(n, v, err, errn, notes, notesn);
 }
 
+/* hand: the command line by hand after "-config vm.cfg"; cfg: what -config adds (vm.cfg's) */
+static int args_src(const char *hand, const char *cfg, char *err, size_t errn, char *notes, size_t notesn, char *ign, size_t ignn)
+{
+    static char hb[512], all[1024];
+    char *hv[32], *v[64];
+    int hn = 0, n = 0;
+    snprintf(hb, sizeof hb, "vslop -config vm.cfg %s", hand);
+    snprintf(all, sizeof all, "vslop %s %s", cfg, hand);   /* -config replaced by vm.cfg's options */
+    for (char *p = strtok(hb, " "); p && hn < 31; p = strtok(NULL, " ")) hv[hn++] = p;
+    hv[hn] = NULL;
+    for (char *p = strtok(all, " "); p && n < 63; p = strtok(NULL, " ")) v[n++] = p;
+    v[n] = NULL;
+    err[0] = 0;
+    return hcs_args_check_src(n, v, hn, hv, err, errn, notes, notesn, ign, ignn);
+}
+
 static void test_args(void)
 {
-    char err[300], notes[300];
+    char err[300], notes[300], ign[300];
+    /* one VM for both engines: vm.cfg's native-engine settings are ignored with a note, by hand still refused */
+    CHECK(args_src("-attach w11 -control pipe:w11", "-engine hcs -hda d.vdi -gpu3d on -audio host -share C:\\s -serial tcp:1 "
+                   "-virtio-input on -some-new-option x", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
+              !strcmp(ign, "-gpu3d -audio -share -serial -virtio-input -some-new-option"), "vm.cfg's native settings: %s / %s", err, ign);
+    CHECK(!args_src("-audio host", "-engine hcs -hda d.vdi", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
+              strstr(err, "-audio cannot be used"), "-audio by hand accepted: %s", err);
+    CHECK(!args_src("--share x", "-engine hcs -hda d.vdi -share y", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
+              strstr(err, "share cannot be used"), "--share by hand accepted: %s", err);
+    CHECK(!args_src("-usbdev 1-2", "-engine hcs -hda d.vdi", err, sizeof err, notes, sizeof notes, ign, sizeof ign),
+          "-usbdev by hand accepted");
+    CHECK(!args_src("", "-engine hcs -hda d.vdi -drive e.vdi -gpu3d on", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
+              strstr(err, "exactly one"), "two disks from vm.cfg accepted: %s", err);
     CHECK(args("-engine hcs -hda disk.vdi", err, sizeof err, notes, sizeof notes) && !notes[0], "minimal: %s", err);
     CHECK(args("-engine hcs -drive disk.vdi -m 8192 -smp 4 -gpu partition -control pipe:w11 -display none -guest-os linux -secure-boot on",
                err, sizeof err, notes, sizeof notes) && !notes[0], "every used option: %s / %s", err, notes);
