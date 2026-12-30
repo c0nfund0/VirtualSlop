@@ -254,10 +254,11 @@ void gpupv_sysmem_gpu_done(uint32_t device);
 uint8_t *gpupv_sysmem_host(uint32_t alloc, uint64_t *size);
 
 /* internal: between dev_gpupv.c and dev_gpupv_present.c only */
-enum { GPV_GO_DEVICE = 2, GPV_GO_RESOURCE = 5, GPV_GO_ALLOCATION = 6 };
+enum { GPV_GO_SYNC = 1, GPV_GO_DEVICE = 2, GPV_GO_CONTEXT = 3, GPV_GO_PAGINGQUEUE = 4, GPV_GO_RESOURCE = 5, GPV_GO_ALLOCATION = 6 };
 #define GPV_OF_BORROWED 0x8000u   /* an allocation/resource whose host object another owns (OPENRESOURCE) */
 #define GPV_OF_SHARED   0x4000u   /* a resource made shared (inside this VM only) */
-typedef struct { uint8_t type; uint16_t flags; uint32_t proc, device, host, parent; } GpvObjInfo;
+/* host_wait: a sync object's host object it does not own (a paging queue's, an opened one's) */
+typedef struct { uint8_t type; uint16_t flags; uint32_t proc, device, host, parent, host_wait; } GpvObjInfo;
 int gpv_obj_get(uint32_t h, int type, GpvObjInfo *o);     /* the slot of live object h of type, -1: none */
 int gpv_obj_slot_live(unsigned slot, uint32_t handle);    /* 1 while slot still holds handle */
 int gpv_obj_add(int type, uint32_t proc, uint32_t device, uint32_t host, uint32_t parent, uint16_t flags);   /* slot, -1: limits */
@@ -275,4 +276,9 @@ void gpvp_sweep(void);
 void gpvp_poll(void);
 int gpvp_key_ok(const char *key);   /* a route-B switch name (gpup set KEY: applied at once) */
 int gpupv_ctl_ctxprobe(char *msg, size_t n);
+/* 1: QUERYADAPTERINFO type is one the vGPU channel answers (the table in
+ * dev_gpupv.c), 0: a guest's dxgkrnl answers it itself. For
+ * tools/gpup-relay-control, which routes a host process's queries the
+ * way a guest's would go. */
+int gpupv_qai_known(uint32_t type);
 #endif /* VSLOP_DEV_DEV_GPUPV_H */

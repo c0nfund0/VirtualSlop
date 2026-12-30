@@ -494,6 +494,7 @@ int gpv_obj_get(uint32_t h, int type, GpvObjInfo *i)
     if (s >= 0 && i) {
         const GpvObj *o = &gpv_obj[s];
         i->type = o->type; i->flags = o->flags; i->proc = o->proc; i->device = o->device; i->host = o->host; i->parent = o->parent;
+        i->host_wait = o->host_wait;
     }
     return s;
 }
@@ -514,7 +515,14 @@ unsigned gpv_obj_children(uint32_t parent, int type, unsigned *slots, unsigned m
         if (gpv_obj[i].type == (uint8_t)type && gpv_obj[i].parent == parent) { if (k < max) slots[k] = i; k++; }
     return k;
 }
-_Static_assert((int)GO_DEVICE == (int)GPV_GO_DEVICE && (int)GO_RESOURCE == (int)GPV_GO_RESOURCE && (int)GO_ALLOCATION == (int)GPV_GO_ALLOCATION, "dev_gpupv.h object types");
+_Static_assert((int)GO_DEVICE == (int)GPV_GO_DEVICE && (int)GO_RESOURCE == (int)GPV_GO_RESOURCE && (int)GO_ALLOCATION == (int)GPV_GO_ALLOCATION &&
+               (int)GO_SYNC == (int)GPV_GO_SYNC && (int)GO_CONTEXT == (int)GPV_GO_CONTEXT && (int)GO_PAGINGQUEUE == (int)GPV_GO_PAGINGQUEUE,
+               "dev_gpupv.h object types");
+int gpupv_qai_known(uint32_t type)
+{
+    for (size_t i = 0; i < sizeof QAI_OK / sizeof QAI_OK[0]; i++) if (QAI_OK[i].type == type) return 1;
+    return 0;
+}
 const GpupHost *gpv_host_get(void) { return &gpv_host; }
 const char *gpv_env(const char *name) { return gpv_getenv(name); }
 int gpv_switch_off(const char *name)

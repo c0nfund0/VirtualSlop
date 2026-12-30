@@ -1912,6 +1912,64 @@ SUBMITPRIV_MAX (N or zero, with the device-removed fuse),
 SUBMITLEN_ZERO, QAIPATCH_<n>, ESCFAKE_<n>, and gpup ctxprobe. No more
 submit experiments are planned on this path.
 
+### test1-relay-control: does the relay carry valid work? (result pending)
+
+**Purpose.** test83 showed NVIDIA's DdiValidateSubmitCommand refusing
+every submission from vslop's process, and the explanation above (the
+driver takes paravirtual submissions only from a Hyper-V VM process) is
+a theory. This host-only control separates two causes: vslop's relay
+changing something on the way (then it can be fixed), or the calling
+process alone (then the theory stands). A known-good workload, no guest.
+
+**Method.** tools/gpup-relay-control: gpup-relay-control.exe is a small
+D3D11 program on the NVIDIA adapter (by LUID or name): a 64x64 target
+cleared to (32,96,160,255), two triangles over its left half (when
+d3dcompiler_47.dll is there), copied to a staging texture, mapped, every
+pixel checked. `--direct` runs it unmodified (the baseline). `--relay=G`
+patches the import tables of every module in the process (d3d11, dxgi,
+NVIDIA's user-mode driver; GetProcAddress and LoadLibrary* too, for
+later lookups and modules) and sends the D3DKMT calls of the groups up
+to G through vslop's relay, in the same process: dev_gpupv.c gets each
+call as the guest command a VM would send (same handles' translation,
+same private data), and its host side makes the real D3DKMT call
+(src/host/gpup_kmt_win.c, factored out of src/vslop.c for this; vslop.exe
+links the same file). Groups, cumulative: none (hooks only), adapter
+(QueryAdapterInfo, adapter escapes), device (device, contexts), alloc
+(paging queues, allocations, GPU VA, residency, Lock2), sync (sync
+objects, fences, waits), submit (SubmitCommand). The rest passes
+straight through. Nothing is recorded and replayed; no NVIDIA data is
+edited; no SUBMITPRIV_MAX or zero-length tricks; the device-removed fuse
+holds (no submission forwarded after 0xC00002B6 or 0xC01Exxxx). Each
+call is logged with its group, NTSTATUS, and the private data's size and
+FNV-1a hash before and after the relay; at the end, the first group
+with a refused relayed call and SubmitCommand's statuses.
+
+**The seam.** tools/gpup-relay-control/relay_seam.c hands
+D3DKMT-shaped arguments to dev_gpupv.c as VMBus packets on a fake
+channel and takes the completion back (fake vmbus_*/gpa_* functions; the
+host-memory window maps "guest" addresses to the process's own
+pointers). dev_gpupv.c gained only small accessors (gpupv_qai_known,
+GpvObjInfo.host_wait, more object-type names); no second copy of the
+translation. tests/test_gpup_relay.sh tests the seam on Linux with a
+fake host (ASan, UBSan).
+
+**Run.** run-relay-control.cmd, from an administrator prompt for the
+DxgKrnl ETW trace (as in test83; without elevation the runs go ahead
+untraced): --direct, then relay none, adapter, device, alloc, sync,
+submit, each with its own trace. It stops when the baseline fails or a
+step removes the device.
+
+**Reading the outcome.**
+
+| What the runs show | Meaning | Next |
+| --- | --- | --- |
+| relay=submit: pixels correct, and ETW shows DdiSubmitCommandVirtual for the relayed submissions | the relay carries valid work from an ordinary process | the refusal in test83 is about the guest's data or the VM context, not the relay |
+| the submissions are refused (DdiValidateSubmitCommand, no DdiSubmitCommandVirtual) from some step on | the relay changes something | the first step that changes the outcome names the group; compare its hashes and the direct run |
+| an earlier call fails (FIRST-REFUSED-GROUP before submit, or COVERAGE lines) | relay coverage or a handle bug | fix it and repeat from that step |
+| no SubmitCommand seen at all | the workload took another submission path (hardware queues) | INCONCLUSIVE: say so, adapt the hooks |
+
+**Result:** pending (the owner's run on the host).
+
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
 With GPU-P on, Windows composes the desktop on the RTX 3080 (the vGPU,
