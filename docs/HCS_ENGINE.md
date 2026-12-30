@@ -256,9 +256,10 @@ it is decided for this mode (fail closed):
 - **used**: `-m`, `-smp`, `-hda`, `-drive` (one disk; a CD drive is left
   out with a note), `-engine`, `-gpu`, `-control`, `-display`, the guest
   agent's (`-agent`, `-noagent`, `-agent-dir`, `-agent-clip`,
-  `-agent-files`);
+  `-agent-files`), `-tpm`, `-net`/`-nic` and `-hcs-mac` (the network
+  below: the card's MAC used, its other settings noted as ignored);
 - **left out, with one note line**: what has no meaning for a Hyper-V VM
-  (`-net`, `-nic`, `-tpm`, `-bios`, `-cdrom`, `-boot`, `-usb`, `-vga`,
+  (`-bios`, `-cdrom`, `-boot`, `-usb`, `-vga`,
   `-uuid`, the window options, `-attach` ...);
 - **refused when given by hand** on the command line: what the user would
   expect to work but does not here: `-share`, `-usbdev`, `-audio`,
@@ -277,8 +278,8 @@ than one hard disk, and running as a service. vslop's own devices
 
 The guest tools disc (`-guest-tools`, `tools/make_guest_tools.py`) holds
 everything the guest needs for this mode. Prepare the guest once under
-vslop's native engine, where it still has its network, then switch the
-engine.
+vslop's native engine (or under HCS, which has a network since 0.7.0:
+below), then switch the engine.
 
 ### Windows guests
 
@@ -531,13 +532,69 @@ staged folder's checks (above), not to Downloads; neither is written yet.
 Works: start, the window (keyboard, mouse, scaling, reconnect after a
 guest restart), the GPU partition, shutdown and power off from the window,
 Ctrl-C and the control port, the disk conversion, the guest agent over its
-Hyper-V socket (clipboard, files, guest IP, clock, shutdown through it).
+Hyper-V socket (clipboard, files, guest IP, clock, shutdown through it),
+the network (one adapter on Hyper-V's Default Switch, below).
 
 Not in this increment: snapshots and machine save states, linked clones,
-shared folders, USB devices, sound, network settings (the VM has no
-network adapter), CD/DVD images, more than one disk, converting the VHD
-back, the manager's Open screen, running as a service or for a
-non-administrator.
+shared folders, USB devices, sound, port forwards into the guest and the
+native network's other settings (modes, DNS control, capture, more than
+one card), CD/DVD images, more than one disk, converting the VHD back,
+the manager's Open screen, running as a service.
+
+## Network
+
+A VM with a network card in vm.cfg (any `net` line but `none`; the
+manager's Network page) gets one synthetic network adapter on Hyper-V's
+**Default Switch**, the NAT Windows makes with the Hyper-V feature: the
+guest gets an address by DHCP from Windows (172.x, changing with Windows'
+own choice of subnet) and reaches the internet and the LAN through this
+computer, as a Hyper-V Manager VM on the Default Switch does. No card: no
+adapter, as with the native engine. vslop carries none of the VM's
+packets: the adapter is Hyper-V's (netvsc in the guest; Ubuntu's kernel
+and Windows have its driver built in, so `install.cmd -HcsPrep` and the
+Linux preparation need nothing more for it). The guest sees a new network
+card (Windows: "Microsoft Hyper-V Network Adapter"; Linux: `eth0`) and
+asks for an address by DHCP, as Windows and NetworkManager (Ubuntu
+Desktop) do for any new card. A Linux server whose netplan file names
+only the native engine's card (`enp0s3`, `ens3`) needs a match for the
+new one too, for example `match: {driver: hv_netvsc}` with
+`dhcp4: true`.
+
+At each start vslop (`src/host/hcn_win.c`), through the Host Compute
+Network service (computenetwork.dll):
+
+1. deletes an endpoint an earlier run of this VM left (a crash), found by
+   its name `VirtualSlop-<16 hex digits of the disk's path>`; other VMs'
+   endpoints are never touched;
+2. finds the network named "Default Switch" (by name; its id is not
+   relied on) and creates an endpoint on it with the VM's MAC;
+3. names the endpoint in the create document
+   (`Devices.NetworkAdapters`);
+4. deletes the endpoint when the VM is off, on every way out (an error
+   after it was made too).
+
+The MAC: `,mac=` of the card in vm.cfg when given; else `hcs-mac`
+(vm.cfg, `-hcs-mac`), which vslop-manager writes at the first HCS start
+(Hyper-V's prefix 00:15:5D and three random bytes) so the guest keeps the
+same NIC and DHCP lease; else, from a command line without either, one
+made from the disk's path (stable while the VM stays where it is). Never
+a host MAC.
+
+If the Default Switch is missing or HCN refuses (an old Windows, access
+denied), vslop says so once with the reason and the VM starts without a
+network. Rights: HCN is the Host Network Service's; like HCS it takes
+administrators and, by Microsoft's documentation of the group,
+"Hyper-V Administrators" (not yet tried on the owner's host without
+elevation: an access-denied answer is reported as such, and the VM runs
+on).
+
+The card's other settings are vslop's own network's and are ignored
+with a note under HCS (kept in vm.cfg for the native engine): its mode
+(internal network, bridged), `restrict=`, port forwards (`redirect=`),
+DNS control, capture, rates, IPv6, and every card after the first. Port
+forwards into an HCS guest are a gap: the Default Switch's NAT has no
+forward vslop sets up; reach the guest at its own address from this
+computer instead (the agent shows it).
 
 ## How it is built (for developers)
 

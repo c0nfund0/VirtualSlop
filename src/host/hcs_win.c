@@ -883,9 +883,24 @@ int hcs_run(const HcsRun *r)
     d.guest_ports = 1;   /* the guest tools' Hyper-V sockets: the agent, the fast view */
     d.tpm = tpm;
     d.runtime_state = tpm ? vmrs : NULL;
+    char err[400];
+    /* the network adapter: an endpoint on Hyper-V's Default Switch (host/hcn_win.c); without one the VM runs on */
+    HcsNet net;
+    char nnotes[300], ep[40];
+    if (!hcs_net_plan(r->argc, r->argv, r->hcs_mac, vhd8, &net, nnotes, sizeof nnotes, err, sizeof err)) die("-engine hcs: %s", err);
+    if (nnotes[0]) vlog(LOG_NOTE, "-engine hcs: the network is Hyper-V's Default Switch (NAT); vslop's own network's settings ignored: %s",
+                        nnotes);
+    if (net.on) {
+        char why[400];
+        if (hcn_endpoint_make(vhd8, net.mac, ep, why, sizeof why)) {
+            d.nic_endpoint = ep;
+            d.nic_mac = net.mac;
+            vlog(LOG_NOTE, "-engine hcs: network: Hyper-V's Default Switch (NAT), MAC %s%s", net.mac,
+                 net.mac_from == HCS_MAC_DERIVED ? " (made from the disk's path)" : "");
+        } else vlog(LOG_WARN, "-engine hcs: no network for this run: %s. The VM starts without one.", why);
+    }
     JsonW w;
     jw_init(&w);
-    char err[400];
     if (!hcs_doc_create(&d, &w, err, sizeof err)) die("-engine hcs: %s", err);
     wchar_t *doc = hcs_wide(jw_text(&w)), *wid = hcs_wide(id);
     jw_free(&w);
@@ -1002,6 +1017,7 @@ int hcs_run(const HcsRun *r)
     free(wvmrs);
     free(wid);
     free(vhd);
+    hcn_exit();
     hcs_seal_finish();
     vlog(LOG_NOTE, "-engine hcs: the VM is off");
     return 0;

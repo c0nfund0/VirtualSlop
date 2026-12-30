@@ -28,7 +28,8 @@ static const HcsOpt hcs_opts[] = {
     { "-agent", HO_USE, NULL }, { "-noagent", HO_USE, NULL }, { "-agent-dir", HO_USE, NULL },
     { "-agent-clip", HO_USE, NULL }, { "-agent-files", HO_USE, NULL },
     /* Hyper-V's machine has its own of these, or the first increment none */
-    { "-net", HO_IGNORE, NULL }, { "-nic", HO_IGNORE, NULL }, { "-tpm", HO_USE, NULL },
+    { "-net", HO_USE, NULL }, { "-nic", HO_USE, NULL }, { "-hcs-mac", HO_USE, NULL },   /* hcs_net_plan() */
+    { "-tpm", HO_USE, NULL },
     { "-tpm-protect", HO_IGNORE, NULL }, { "-bios", HO_IGNORE, NULL }, { "-bios-vars", HO_IGNORE, NULL },
     { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_IGNORE, NULL }, { "-guest-tools", HO_IGNORE, NULL },
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
@@ -367,6 +368,14 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     }
     jw_end(w);
     jw_end(w);
+    if (d->nic_endpoint) {   /* the synthetic NIC on the endpoint (host/hcn_win.c) */
+        jw_key(w, "NetworkAdapters"); jw_obj(w);
+        jw_key(w, "nic0"); jw_obj(w);
+        jw_key(w, "EndpointId"); jw_str(w, d->nic_endpoint);
+        jw_key(w, "MacAddress"); jw_str(w, d->nic_mac ? d->nic_mac : "");
+        jw_end(w);
+        jw_end(w);
+    }
     jw_end(w);                                  /* Devices */
     if (d->guest_state) {
         jw_key(w, "GuestState"); jw_obj(w);
@@ -408,4 +417,190 @@ int hcs_doc_shutdown(JsonW *w)
     jw_key(w, "Type"); jw_str(w, "Shutdown");
     jw_end(w);
     return jw_text(w) != NULL;
+}
+
+/* ------------------------------------------------------------ network */
+static uint64_t hcs_fnv(const char *s)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+        if (c == '/') c = '\\';
+        h = (h ^ c) * 0x100000001b3ull;
+    }
+    return h;
+}
+static int hcs_hex(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+int hcs_mac_parse(const char *s, size_t len, char out[18])
+{
+    uint8_t b[6];
+    if (len != 17) return 0;
+    for (int i = 0; i < 6; i++) {
+        int h = hcs_hex(s[i * 3]), l = hcs_hex(s[i * 3 + 1]);
+        if (h < 0 || l < 0 || (i < 5 && s[i * 3 + 2] != ':' && s[i * 3 + 2] != '-')) return 0;
+        b[i] = (uint8_t)(h << 4 | l);
+    }
+    if ((b[0] & 1) || !(b[0] | b[1] | b[2] | b[3] | b[4] | b[5])) return 0;
+    snprintf(out, 18, "%02X-%02X-%02X-%02X-%02X-%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
+    return 1;
+}
+void hcs_mac_bytes(const uint8_t b[3], char out[18])
+{
+    snprintf(out, 18, "00-15-5D-%02X-%02X-%02X", b[0], b[1], b[2]);
+}
+void hcs_mac_derive(const char *seed, char out[18])
+{
+    uint64_t h = hcs_fnv(seed ? seed : "");
+    uint8_t b[3] = { (uint8_t)(h >> 40), (uint8_t)(h >> 24), (uint8_t)(h >> 8) };
+    hcs_mac_bytes(b, out);
+}
+void hcs_endpoint_name(const char *seed, char *out, size_t outn)
+{
+    snprintf(out, outn, HCS_EP_PREFIX "%016llx", (unsigned long long)hcs_fnv(seed ? seed : ""));
+}
+int hcs_doc_endpoint(JsonW *w, const char *network_id, const char *name, const char *mac)
+{
+    jw_obj(w);
+    jw_key(w, "SchemaVersion"); jw_obj(w);
+    jw_key(w, "Major"); jw_int(w, 2);
+    jw_key(w, "Minor"); jw_int(w, 0);
+    jw_end(w);
+    jw_key(w, "Name"); jw_str(w, name);
+    jw_key(w, "HostComputeNetwork"); jw_str(w, network_id);
+    jw_key(w, "MacAddress"); jw_str(w, mac);
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
+
+static void hcs_part_note(char *notes, size_t n, const char *what)
+{
+    if (!n || strstr(notes, what)) return;
+    size_t at = strlen(notes);
+    snprintf(notes + at, n - at, "%s%s", at ? "; " : "", what);
+}
+int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, HcsNet *n, char *notes, size_t notesn,
+                 char *err, size_t errn)
+{
+    memset(n, 0, sizeof *n);
+    if (notesn) notes[0] = 0;
+    const char *mac = NULL;
+    size_t macl = 0;
+    int cards = 0;
+    for (int i = 1; i + 1 < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] == '-' && a[1] == '-') a++;
+        int net = !strcmp(a, "-net"), nic = !strcmp(a, "-nic");
+        if (!net && !nic) continue;
+        const char *v = argv[++i];
+        if (!strcmp(v, "none")) continue;
+        if (cards++) { hcs_part_note(notes, notesn, "further network cards (one adapter)"); continue; }
+        n->on = 1;
+        size_t pl = strcspn(v, ",");
+        if (pl != 4 || strncmp(v, "user", 4)) hcs_part_note(notes, notesn, "the card's mode (internal network, bridge)");
+        for (const char *p = v + pl; *p == ','; p += 1 + strcspn(p + 1, ",")) {
+            const char *q = p + 1;
+            size_t ql = strcspn(q, ",");
+            if (ql > 4 && !strncmp(q, "mac=", 4)) { mac = q + 4; macl = ql - 4; }
+            else if (ql > 6 && !strncmp(q, "model=", 6)) {}   /* Hyper-V's NIC is its own synthetic one */
+            else if (ql > 9 && !strncmp(q, "redirect=", 9)) hcs_part_note(notes, notesn, "port forwards (redirect=)");
+            else if ((ql > 9 && !strncmp(q, "restrict=", 9)) || (ql == 4 && !strncmp(q, "host", 4)) || (ql == 6 && !strncmp(q, "nohost", 6)))
+                hcs_part_note(notes, notesn, "restrict=, host");
+            else hcs_part_note(notes, notesn, "DNS, capture, rate and IPv6 settings");
+        }
+    }
+    if (!n->on) return 1;
+    if (mac) {
+        if (!hcs_mac_parse(mac, macl, n->mac)) {
+            snprintf(err, errn, "-net ...,mac=%.*s: not a unicast MAC address (XX:XX:XX:XX:XX:XX)", (int)(macl < 40 ? macl : 40), mac);
+            return 0;
+        }
+        n->mac_from = HCS_MAC_NET;
+    } else if (hcs_mac && *hcs_mac) {
+        if (!hcs_mac_parse(hcs_mac, strlen(hcs_mac), n->mac)) {
+            snprintf(err, errn, "-hcs-mac %.40s: not a unicast MAC address (XX:XX:XX:XX:XX:XX)", hcs_mac);
+            return 0;
+        }
+        n->mac_from = HCS_MAC_OPT;
+    } else {
+        hcs_mac_derive(seed, n->mac);
+        n->mac_from = HCS_MAC_DERIVED;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------- reading JSON */
+/* past the JSON string at p (p at its '"'); NULL at a bad one. esc: it has escapes */
+static const char *hcs_js_skip(const char *p, int *esc)
+{
+    for (p++; *p && *p != '"'; p++) {
+        if ((unsigned char)*p < 0x20) return NULL;
+        if (*p == '\\') { if (esc) *esc = 1; if (!*++p) return NULL; }
+    }
+    return *p ? p + 1 : NULL;
+}
+static const char *hcs_js_ws(const char *p)
+{
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    return p;
+}
+int hcs_json_str(const char *j, const char *key, char *out, size_t outn)
+{
+    int depth = 0;
+    size_t kl = strlen(key);
+    for (const char *p = j; p && *p; ) {
+        if (*p == '"') {
+            int esc = 0;
+            const char *e = hcs_js_skip(p, &esc);
+            if (!e) return 0;
+            const char *c = hcs_js_ws(e);
+            if (depth == 1 && *c == ':' && !esc && (size_t)(e - p - 2) == kl && !memcmp(p + 1, key, kl)) {
+                const char *v = hcs_js_ws(c + 1);
+                if (*v != '"') return 0;
+                int vesc = 0;
+                const char *ve = hcs_js_skip(v, &vesc);
+                size_t vl = ve ? (size_t)(ve - v - 2) : 0;
+                if (!ve || vesc || vl + 1 > outn) return 0;
+                memcpy(out, v + 1, vl);
+                out[vl] = 0;
+                return 1;
+            }
+            p = e;
+            continue;
+        }
+        if (*p == '{' || *p == '[') depth++;
+        else if (*p == '}' || *p == ']') depth--;
+        p++;
+    }
+    return 0;
+}
+static int hcs_is_guid(const char *s, size_t n)
+{
+    if (n != 36) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (i == 8 || i == 13 || i == 18 || i == 23 ? s[i] != '-' : hcs_hex(s[i]) < 0) return 0;
+    return 1;
+}
+int hcs_json_ids(const char *j, char ids[][40], int max)
+{
+    int k = 0, depth = 0;
+    for (const char *p = j; p && *p && k < max; ) {
+        if (*p == '"') {
+            const char *e = hcs_js_skip(p, NULL);
+            if (!e) break;
+            if (depth == 1 && hcs_is_guid(p + 1, (size_t)(e - p - 2))) {
+                memcpy(ids[k], p + 1, 36);
+                ids[k++][36] = 0;
+            }
+            p = e;
+            continue;
+        }
+        if (*p == '{' || *p == '[') depth++;
+        else if (*p == '}' || *p == ']') depth--;
+        p++;
+    }
+    return k;
 }

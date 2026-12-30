@@ -140,18 +140,21 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
 }
 
 /* -------------------------------------------------------- greying */
+#define MGR_HCS_NET_NOTE "Network (HCS): a network card here is one adapter on Hyper-V's Default Switch (NAT): the guest gets an " \
+    "address by DHCP from Windows and reaches the internet through this computer. The cards' modes, port forwarding and DNS " \
+    "settings are vslop's own engine's: kept for it, ignored with HCS. No card: no network."
 /* What the manager greys for an engine. The capabilities are
  * engine_caps()'s answer; the vm.cfg options (MUI_SECURE_BOOT,
  * MUI_TPM_FILE) are which engine reads them. why: the reason shown, a
  * phrase; NULL when on. */
-enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_NATIVE_DEVICES, MUI_N };
+enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_NATIVE_DEVICES, MUI_NET, MUI_N };
 typedef struct { int on[MUI_N]; const char *why[MUI_N]; } MgrEngineUi;
 
 static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
 {
     static const int caps[MUI_N] = { [MUI_GPU] = ECAP_GPU_PARTITION, [MUI_SECURE_BOOT] = -1, [MUI_TPM_FILE] = -1,
                                      [MUI_SNAPSHOTS] = ECAP_SNAPSHOT, [MUI_SAVESTATE] = ECAP_SAVESTATE, [MUI_RESET] = ECAP_RESET,
-                                     [MUI_RECORD] = ECAP_RECORD, [MUI_NATIVE_DEVICES] = -1 };
+                                     [MUI_RECORD] = ECAP_RECORD, [MUI_NATIVE_DEVICES] = -1, [MUI_NET] = -1 };
     EngineCaps c;
     engine_caps(cfg, &c);
     for (int i = 0; i < MUI_N; i++) {
@@ -168,8 +171,25 @@ static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
     u->on[MUI_NATIVE_DEVICES] = !hcs;
     u->why[MUI_NATIVE_DEVICES] = hcs ? "3D graphics (vslop's virtio-gpu; with Hyper-V use GPU partition), sound, shared folders and USB devices "
                                        "are vslop's own engine's: kept in vm.cfg for it, ignored with the HCS engine" : NULL;
+    /* the network: with HCS, a card in vm.cfg is one adapter on Hyper-V's
+     * Default Switch; the cards' own settings are the native engine's */
+    u->on[MUI_NET] = 1;
+    u->why[MUI_NET] = hcs ? MGR_HCS_NET_NOTE : NULL;
     u->on[MUI_TPM_FILE] = !hcs;
     u->why[MUI_TPM_FILE] = hcs ? "Hyper-V keeps its vTPM in the guest state file (<disk>.vmgs), not in a file of its own" : NULL;
+}
+
+/* The manager's part of the HCS network (core/hcs_doc.h hcs_net_plan()):
+ * a VM with a network card and no MAC of its own (,mac= or "hcs-mac")
+ * gets "hcs-mac" with Hyper-V's prefix and rnd's three bytes, so the
+ * guest keeps its NIC and DHCP lease across starts. 1 = added (vm.cfg is
+ * to be saved), 0 = nothing to do. */
+static int mgr_hcs_mac_ensure(MgrVm *vm, const uint8_t rnd[3])
+{
+    if (mgr_vm_engine(vm) != ENGINE_HCS || !vm->net[0] || mgr_net_has_prefix(vm->net, "mac=") || mgr_other_get(vm, "hcs-mac")) return 0;
+    char m[18];
+    snprintf(m, sizeof m, "00:15:5d:%02x:%02x:%02x", rnd[0], rnd[1], rnd[2]);
+    return mgr_other_set(vm, "hcs-mac", m);
 }
 
 /* The engine's limits as lines "name: why" (the Engine page's note),

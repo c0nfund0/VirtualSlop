@@ -53,6 +53,7 @@ the fast view's picture stream (below).
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
 | Sound | `audio` | yes | no | vslop's own device |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |
+| Network card | `network` | yes (vslop's NAT, internal networks, bridged; port forwards) | yes (one adapter on Hyper-V's Default Switch, NAT; the card's MAC kept) | HCS: the card's mode, port forwards, DNS and capture settings are the native engine's, ignored |
 | TPM 2.0 | `tpm` | yes (`-tpm FILE`) | yes (Hyper-V's vTPM: on for Windows guests, `-tpm on` for Linux; its state is in the guest state file; Windows 11 24H2+ with full Hyper-V) | a Windows guest may turn on BitLocker: keep the `.vmgs` with the disk |
 
 Options are a separate list: each one is used, left out with a note, or

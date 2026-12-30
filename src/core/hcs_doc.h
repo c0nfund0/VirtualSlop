@@ -107,6 +107,8 @@ typedef struct {
     int tpm;                        /* 1: a virtual TPM (SecuritySettings EnableTpm, isolation
                                      * GuestStateOnly); needs guest_state and runtime_state */
     const char *runtime_state;      /* the runtime state file (<disk>.vmrs), or NULL */
+    const char *nic_endpoint;       /* the network adapter's HCN endpoint id (host/hcn_win.c), NULL = none */
+    const char *nic_mac;            /* ... its MAC, "00-15-5D-XX-XX-XX" */
 } HcsVmDoc;
 /* The create document: schema 2.HCS_SCHEMA_MINOR, the compute system ends
  * with its last handle (vslop's process), Hyper-V's UEFI with or without
@@ -141,5 +143,47 @@ int hcs_guest_os_parse(const char *v);
 /* The basic-session pipe's name for compute system id (a GUID's text):
  * \\.\pipe\vslop-hcs-ID.BasicSession. 1 = it fit. */
 int hcs_view_pipe_name(const char *id, char *out, size_t outn);
+
+/* ------------------------------------------------------------ network
+ * One synthetic network adapter on Hyper-V's "Default Switch" (its NAT),
+ * through an HCN endpoint (host/hcn_win.c), when the VM has a network
+ * card in vm.cfg (any "net" but none; no card: no adapter, as with the
+ * native engine). The card's MAC is ,mac= of the first -net when given,
+ * else -hcs-mac (vm.cfg "hcs-mac", the manager writes one at the first
+ * HCS start so the guest keeps its NIC and DHCP lease), else one made from
+ * the disk's path (stable while the VM stays where it is). What else -net
+ * says (its mode, port forwards, restrict=, DNS, capture, rates, further
+ * cards) is vslop's own network's: named in notes, ignored. */
+#define HCS_NET_SWITCH  "Default Switch"
+#define HCS_EP_PREFIX   "VirtualSlop-"      /* the endpoints' names: HCS_EP_PREFIX + 16 hex digits */
+enum { HCS_MAC_NONE, HCS_MAC_NET, HCS_MAC_OPT, HCS_MAC_DERIVED };
+typedef struct {
+    int on;                         /* 1: an adapter */
+    char mac[18];                   /* "00-15-5D-XX-XX-XX" */
+    int mac_from;                   /* HCS_MAC_* */
+} HcsNet;
+/* argv as for hcs_args_check(); hcs_mac: -hcs-mac's value or NULL; seed:
+ * the disk's absolute path. 0 with err for a MAC that is not a unicast
+ * one. notes: what of -net is not used (empty: nothing). */
+int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, HcsNet *n, char *notes, size_t notesn,
+                 char *err, size_t errn);
+/* "XX:XX:XX:XX:XX:XX" or with '-': six hex pairs, unicast (bit 0 of the
+ * first byte clear), not all zeros. 1 = out holds it as "XX-XX-..",
+ * upper case. */
+int hcs_mac_parse(const char *s, size_t len, char out[18]);
+/* Hyper-V's prefix 00-15-5D and three bytes: from b, or from seed's hash */
+void hcs_mac_bytes(const uint8_t b[3], char out[18]);
+void hcs_mac_derive(const char *seed, char out[18]);
+/* The VM's endpoint name: HCS_EP_PREFIX + 16 hex digits of seed's hash
+ * (case folded: Windows paths). */
+void hcs_endpoint_name(const char *seed, char *out, size_t outn);
+/* HcnCreateEndpoint's settings (schema 2.0): the network, the name, the MAC */
+int hcs_doc_endpoint(JsonW *w, const char *network_id, const char *name, const char *mac);
+/* Reading HCN's answers (untrusted text, bounded): the string value of
+ * key at the top level of a JSON object (1 = found, fit, and has no
+ * escapes); the GUID strings of a top-level JSON array (count, at most
+ * max; other values skipped). */
+int hcs_json_str(const char *j, const char *key, char *out, size_t outn);
+int hcs_json_ids(const char *j, char ids[][40], int max);
 
 #endif /* VSLOP_CORE_HCS_DOC_H */

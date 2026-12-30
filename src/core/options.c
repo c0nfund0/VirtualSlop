@@ -204,6 +204,13 @@ static int opt_guest_state(const char *v)
     vm_opts.guest_state = v;
     return 1;
 }
+static int opt_hcs_mac(const char *v)
+{
+    char m[18];
+    if (!hcs_mac_parse(v, strlen(v), m)) return 0;
+    vm_opts.hcs_mac = v;
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -424,6 +431,9 @@ const OptDef opts_machine[] = {
     OPT_V("-guest-state", opt_guest_state, "-guest-state: a file name",
           "  -guest-state F  with -engine hcs, the VM's guest state file (UEFI variables,\n"
           "            the vTPM's state); default: the disk's name + .vmgs next to it\n"),
+    OPT_V("-hcs-mac", opt_hcs_mac, "-hcs-mac: a unicast MAC address, XX:XX:XX:XX:XX:XX",
+          "  -hcs-mac M  with -engine hcs, the network adapter's MAC (vslop-manager writes\n"
+          "            one at the first HCS start; ,mac= of -net comes first)\n"),
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),

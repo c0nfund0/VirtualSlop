@@ -46,6 +46,7 @@ enum {
     ECAP_AUDIO,          /* sound */
     ECAP_GPU_PARTITION,  /* a partition of the host's GPU */
     ECAP_TPM,            /* a TPM 2.0 (native: dev_tpm, -tpm FILE; HCS: Hyper-V's vTPM in the guest state file) */
+    ECAP_NETWORK,        /* a network card (native: vslop's NAT, internal networks, bridge; HCS: Hyper-V's Default Switch) */
     ECAP_COUNT
 };
 

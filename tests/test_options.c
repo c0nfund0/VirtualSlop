@@ -269,6 +269,9 @@ int main(void)
     CHECK(dies("-guest-os", "macos"));
     CHECK(dies("-secure-boot", "yes"));
     CHECK(parse("-fda", "x", (char *)NULL) == -1 && !vm_opts.guest_state);
+    CHECK(parse("-hcs-mac", "00:15:5D:0a:0b:0c", "-fda", "x", (char *)NULL) == -1 && vm_opts.hcs_mac && !strcmp(vm_opts.hcs_mac, "00:15:5D:0a:0b:0c"));
+    CHECK(dies("-hcs-mac", "01:00:00:00:00:00"));
+    CHECK(dies("-hcs-mac", "00:15:5d"));
     CHECK(parse("-guest-state", "w\\disk-tpm.vmgs", "-fda", "x", (char *)NULL) == -1 && vm_opts.guest_state &&
           !strcmp(vm_opts.guest_state, "w\\disk-tpm.vmgs"));
 
@@ -295,7 +298,7 @@ int main(void)
                         : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above"
                         : !strcmp(o->key, "tpm-protect") ? "none" : !strcmp(o->key, "engine") ? "native"
                         : !strcmp(o->key, "gpu") ? "none" : !strcmp(o->key, "guest-os") ? "linux"
-                        : !strcmp(o->key, "secure-boot") ? "off" : "1";
+                        : !strcmp(o->key, "secure-boot") ? "off" : !strcmp(o->key, "hcs-mac") ? "00:15:5d:01:02:03" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

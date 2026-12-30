@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- The HCS engine has a network: a VM with a network card gets one
+  adapter on Hyper-V's Default Switch (NAT), through an HCN endpoint
+  vslop makes for the run and deletes after it (a crashed run's at the
+  next start). The MAC is the card's `mac=`, else `hcs-mac` in vm.cfg
+  (vslop-manager writes one at the first HCS start), else one made from
+  the disk's path. No Default Switch, or HCN refusing: the VM starts
+  without a network, said once. Port forwards and the native network's
+  other settings are ignored under HCS with a note.
 - vslop-manager starts an HCS VM through one administrator prompt while
   the user is not in "Hyper-V Administrators", after explaining once per
   run how to join the group ("Don't show this again" kept in the

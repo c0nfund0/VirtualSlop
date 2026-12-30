@@ -333,7 +333,7 @@ static void test_args(void)
                sizeof notes) && !notes[0], "the guest agent's options are used (its Hyper-V socket): %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -net user -nic user -tpm d.tpm -usb -bios bundled:ovmf -cdrom x.iso -agent off -rtc local -net user",
                err, sizeof err, notes, sizeof notes), "ignored ones refused: %s", err);
-    CHECK(!strcmp(notes, "-net -nic -usb -bios -cdrom -rtc"), "notes: [%s]", notes);   /* -tpm: the vTPM; -agent: its Hyper-V socket */
+    CHECK(!strcmp(notes, "-usb -bios -cdrom -rtc"), "notes: [%s]", notes);   /* -net, -nic: hcs_net_plan() */   /* -tpm: the vTPM; -agent: its Hyper-V socket */
     CHECK(args("-engine hcs -hda d.vdi -drive x.iso,media=cdrom", err, sizeof err, notes, sizeof notes) &&
           strstr(notes, "-drive(CD)"), "a CD drive: %s / %s", err, notes);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off -gpu3d", err, sizeof err, notes, sizeof notes) == 0 &&
@@ -563,12 +563,92 @@ static void test_ctl(void)
     }
 }
 
+/* -------------------------------------------------------------- network */
+static int net(const char *line, const char *hcs_mac, HcsNet *n, char *notes, size_t notesn, char *err, size_t errn)
+{
+    static char buf[1024];
+    char *v[64];
+    int k = 0;
+    snprintf(buf, sizeof buf, "vslop %s", line);
+    for (char *p = strtok(buf, " "); p && k < 63; p = strtok(NULL, " ")) v[k++] = p;
+    v[k] = NULL;
+    err[0] = 0;
+    return hcs_net_plan(k, v, hcs_mac, "C:\\VMs\\w11\\disk.vhd", n, notes, notesn, err, errn);
+}
+static void test_net(void)
+{
+    HcsNet n;
+    char notes[300], err[300], m[18], m2[18];
+    CHECK(net("-hda d.vhd", NULL, &n, notes, sizeof notes, err, sizeof err) && !n.on && !notes[0], "no card: no adapter");
+    CHECK(net("-hda d.vhd -net none", NULL, &n, notes, sizeof notes, err, sizeof err) && !n.on, "-net none: no adapter");
+    CHECK(net("-net user", NULL, &n, notes, sizeof notes, err, sizeof err) && n.on && n.mac_from == HCS_MAC_DERIVED &&
+          !strncmp(n.mac, "00-15-5D-", 9) && strlen(n.mac) == 17 && !notes[0], "user: derived MAC %s [%s]", n.mac, notes);
+    hcs_mac_derive("c:/vms/W11/DISK.vhd", m);
+    CHECK(!strcmp(m, n.mac), "the derived MAC folds case and slashes: %s %s", m, n.mac);
+    hcs_mac_derive("C:\\VMs\\w12\\disk.vhd", m2);
+    CHECK(strcmp(m, m2), "another VM, another MAC");
+    CHECK(net("--net user,mac=52:54:00:ab:cd:ef,model=virtio", "00:15:5d:01:02:03", &n, notes, sizeof notes, err, sizeof err) &&
+          n.mac_from == HCS_MAC_NET && !strcmp(n.mac, "52-54-00-AB-CD-EF") && !notes[0], ",mac= first: %s [%s]", n.mac, notes);
+    CHECK(net("-net user", "00:15:5d:01:02:03", &n, notes, sizeof notes, err, sizeof err) && n.mac_from == HCS_MAC_OPT &&
+          !strcmp(n.mac, "00-15-5D-01-02-03"), "-hcs-mac: %s", n.mac);
+    CHECK(net("-net user,restrict=internet,redirect=10.1.2.3:80-8080,ipv6=off -nic user", NULL, &n, notes, sizeof notes, err, sizeof err) &&
+          n.on && strstr(notes, "port forwards") && strstr(notes, "restrict=") && strstr(notes, "IPv6") && strstr(notes, "further"),
+          "the rest noted: %s", notes);
+    CHECK(net("-net internal=lab", NULL, &n, notes, sizeof notes, err, sizeof err) && n.on && strstr(notes, "mode"), "mode: %s", notes);
+    CHECK(!net("-net user,mac=01:00:00:00:00:01", NULL, &n, notes, sizeof notes, err, sizeof err) && strstr(err, "unicast"), "multicast: %s", err);
+    CHECK(!net("-net user", "00:00:00:00:00:00", &n, notes, sizeof notes, err, sizeof err) && strstr(err, "-hcs-mac"), "zero: %s", err);
+    CHECK(net("-net user", NULL, &n, notes, 4, err, sizeof err), "tiny notes");
+    CHECK(net("-net user,redirect=10.1.2.3:80-8080", NULL, &n, notes, 4, err, sizeof err) && strlen(notes) < 4, "tiny notes overran");
+    CHECK(hcs_mac_parse("00-15-5d-0a-0b-0c", 17, m) && !strcmp(m, "00-15-5D-0A-0B-0C"), "dashes: %s", m);
+    CHECK(!hcs_mac_parse("00-15-5d-0a-0b-0", 16, m) && !hcs_mac_parse("00-15-5d-0a-0b-0g", 17, m) && !hcs_mac_parse("00.15.5d.0a.0b.0c", 17, m),
+          "bad MACs");
+    char name[64], name2[64];
+    hcs_endpoint_name("C:\\VMs\\w11\\disk.vhd", name, sizeof name);
+    hcs_endpoint_name("c:/vms/w11/disk.VHD", name2, sizeof name2);
+    CHECK(!strncmp(name, HCS_EP_PREFIX, strlen(HCS_EP_PREFIX)) && strlen(name) == strlen(HCS_EP_PREFIX) + 16 && !strcmp(name, name2),
+          "endpoint name: %s", name);
+    /* the endpoint's settings and the create document's adapter */
+    JsonW w;
+    jw_init(&w);
+    CHECK(hcs_doc_endpoint(&w, "c08cb7b8-9b3c-408e-8e30-5e16a3aeb444", name, "00-15-5D-01-02-03") && jw_text(&w), "endpoint doc");
+    if (jw_text(&w)) save("doc-endpoint.json", jw_text(&w), strlen(jw_text(&w)));
+    jw_free(&w);
+    HcsVmDoc d;
+    memset(&d, 0, sizeof d);
+    d.vhd = "C:\\VMs\\w11\\disk.vhd";
+    d.memory_mb = 2048;
+    d.cpus = 2;
+    d.width = HCS_RES_W;
+    d.height = HCS_RES_H;
+    d.nic_endpoint = "0b1e8a3c-1111-4222-8333-444455556666";
+    d.nic_mac = "00-15-5D-01-02-03";
+    jw_init(&w);
+    CHECK(hcs_doc_create(&d, &w, err, sizeof err) && jw_text(&w) &&
+          strstr(jw_text(&w), "\"NetworkAdapters\":{\"nic0\":{\"EndpointId\":\"0b1e8a3c-1111-4222-8333-444455556666\","
+                              "\"MacAddress\":\"00-15-5D-01-02-03\"}}"), "the adapter in the document: %s", jw_text(&w) ? jw_text(&w) : err);
+    if (jw_text(&w)) save("doc-create-net.json", jw_text(&w), strlen(jw_text(&w)));
+    jw_free(&w);
+    /* HCN's answers */
+    char s[64], ids[4][40];
+    const char *props = "{\"Policies\":[{\"Name\":\"inner\"}],\"ID\":\"x\",\"Name\" : \"Default Switch\",\"Type\":\"ICS\"}";
+    CHECK(hcs_json_str(props, "Name", s, sizeof s) && !strcmp(s, "Default Switch"), "the top-level Name, not a policy's: %s", s);
+    CHECK(!hcs_json_str(props, "Name", s, 5), "too long: refused");
+    CHECK(!hcs_json_str("{\"Name\":\"a\\\"b\"}", "Name", s, sizeof s), "escapes: refused");
+    CHECK(!hcs_json_str("{\"Name\":\"abc", "Name", s, sizeof s) && !hcs_json_str("{\"Name\":3}", "Name", s, sizeof s), "broken: refused");
+    CHECK(hcs_json_ids("[\"c08cb7b8-9b3c-408e-8e30-5e16a3aeb444\", 3, \"no\", [\"11111111-2222-3333-4444-555555555555\"],"
+                       "\"11111111-2222-3333-4444-555555555555\"]", ids, 4) == 2 && !strcmp(ids[1], "11111111-2222-3333-4444-555555555555"),
+          "ids: top level GUIDs only");
+    CHECK(hcs_json_ids("[\"c08cb7b8-9b3c-408e-8e30-5e16a3aeb444\",\"c08cb7b8-9b3c-408e-8e30-5e16a3aeb444\"]", ids, 1) == 1, "ids: max");
+    CHECK(hcs_json_ids("[\"c08cb7b8", ids, 4) == 0 && hcs_json_ids("", ids, 4) == 0, "ids: broken");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) outdir = argv[1];
     test_json();
     test_docs();
     test_args();
+    test_net();
     test_disk();
     test_vhd();
     test_ctl();

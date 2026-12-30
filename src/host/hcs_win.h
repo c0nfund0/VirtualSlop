@@ -43,10 +43,22 @@ typedef struct {
     int tpm;                        /* 1: a virtual TPM (hcs_tpm_wanted()) */
     const char *guest_state;        /* -guest-state, NULL = <disk>.vmgs */
     int tpm_asked;                  /* ... asked for (-tpm / vm.cfg tpm), not the guest OS's default */
+    int argc;                       /* the options (-net, -nic: hcs_net_plan()) */
+    char **argv;
+    const char *hcs_mac;            /* -hcs-mac, NULL = none */
 } HcsRun;
 /* The whole run; returns vslop's exit code (0: the VM went off). Problems
  * before the VM starts end in die() with what to do. */
 int hcs_run(const HcsRun *r);
+
+/* ---- hcn_win.c: the VM's network adapter on Hyper-V's Default Switch.
+ * An endpoint for the VM whose disk is seed (its name: hcs_endpoint_name()),
+ * with mac ("00-15-5D-.."); an earlier run's endpoint of the same name is
+ * deleted first. 1 = made, endpoint_id its id; 0 with why (the VM then
+ * runs without a network). hcn_exit(): the endpoint deleted (any thread,
+ * once; vslop_exit() calls it on every way out). */
+int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], char *why, size_t n);
+void hcn_exit(void);
 
 /* ---- hcs_cert_win.c: the VM worker serves the basic session as RDP
  * over TLS with a certificate in LocalMachine\My that carries the

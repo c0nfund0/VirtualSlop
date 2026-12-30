@@ -1810,6 +1810,21 @@ static void engine_tests(void)
           !u.on[MUI_RESET] && u.why[MUI_RESET] == ec.why[ECAP_RESET] && !u.on[MUI_RECORD], "HCS: snapshots, save state and reset greyed with engine_caps()'s reasons");
     CHECK(!u.on[MUI_NATIVE_DEVICES] && strstr(u.why[MUI_NATIVE_DEVICES], "GPU partition") && strstr(u.why[MUI_NATIVE_DEVICES], "kept in vm.cfg"),
           "HCS: vslop's own devices (3D, sound, shares, USB) greyed, kept in vm.cfg");
+    CHECK(u.on[MUI_NET] && u.why[MUI_NET] && strstr(u.why[MUI_NET], "Default Switch (NAT)") && strstr(u.why[MUI_NET], "port forwarding"),
+          "HCS: the network is the Default Switch, said");
+    {
+        MgrVm hv;
+        uint8_t rnd[3] = { 0xab, 0x01, 0xff };
+        CHECK(parse_text("engine = hcs\nhda = disk.vhd\nnet = user\n", &hv, err, sizeof err), "parse: %s", err);
+        CHECK(mgr_hcs_mac_ensure(&hv, rnd) && !strcmp(mgr_other_get(&hv, "hcs-mac"), "00:15:5d:ab:01:ff") && !mgr_hcs_mac_ensure(&hv, rnd),
+              "HCS: a MAC made once");
+        CHECK(mgr_vm_write(&hv, out, sizeof out, err, sizeof err) && strstr(out, "\nhcs-mac = 00:15:5d:ab:01:ff\n"), "and written:\n%s", out);
+        CHECK(parse_text(out, &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd), "and read back: %s", err);
+        CHECK(parse_text("engine = hcs\nhda = disk.vhd\nnet = user,mac=52:54:00:00:00:01\n", &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd),
+              "HCS: the card's own MAC kept");
+        CHECK(parse_text("engine = hcs\nhda = disk.vhd\n", &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd), "HCS, no card: no MAC");
+        CHECK(parse_text("hda = disk.vhd\nnet = user\n", &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd), "native: no MAC");
+    }
     c.gpu = GPU_PARTITION;
     mgr_engine_ui(&c, &u);
     CHECK(!u.on[MUI_SAVESTATE] && strstr(u.why[MUI_SAVESTATE], "GPU partition"), "HCS with a GPU partition: its own reason (%s)", u.why[MUI_SAVESTATE]);

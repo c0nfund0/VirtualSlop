@@ -9,7 +9,8 @@
  * (UTF-8): "grant PATH", "create ID DOC", "start", "modify DOC", "guest-state
  * PATH", ... The compute system "runs" until it is terminated or shut down,
  * or for VSLOP_STUB_HCS_RUN_MS (default 1500 ms) after its start, then
- * HcsWaitForComputeSystemExit reports its exit. Test code only: it is
+ * HcsWaitForComputeSystemExit reports its exit. VSLOP_STUB_HCS_FAIL=create:
+ * HcsCreateComputeSystem fails. Test code only: it is
  * never part of a vslop build.
  */
 #define _WIN32_WINNT 0x0A00
@@ -80,6 +81,9 @@ __declspec(dllexport) HRESULT WINAPI HcsCreateComputeSystem(PCWSTR id, PCWSTR do
     (void)op; (void)sd;
     out("create-id", id);
     out("create", doc);
+    char v[16];
+    DWORD n = GetEnvironmentVariableA("VSLOP_STUB_HCS_FAIL", v, sizeof v);
+    if (n && n < sizeof v && !strcmp(v, "create")) { *sys = NULL; return E_FAIL; }   /* an error path after the network */
     *sys = &sys_obj;
     return S_OK;
 }

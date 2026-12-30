@@ -989,6 +989,10 @@ has_boot:;
         it = &g_vms[j];
         if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
         vm = &it->vm;
+        uint8_t rnd[3];   /* the network adapter's MAC: made once, kept in vm.cfg */
+        if (BCryptGenRandom(NULL, rnd, sizeof rnd, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 && mgr_hcs_mac_ensure(vm, rnd) &&
+            !vm_save(it->dir, vm, err, errn))
+            return 0;
         int admin, hvadmin;
         mgr_hcs_rights(&admin, &hvadmin);
         elevated = mgr_run_elevated(vm, admin, hvadmin);
@@ -2442,7 +2446,15 @@ static void settings_engine(HWND d, int engine_changed)
         size_t l = strlen(lim);
         snprintf(lim + l, sizeof lim - l, "%s%s", l ? "\r\n" : "", u.why[MUI_NATIVE_DEVICES]);
     }
+    if (u.why[MUI_NET]) {
+        size_t l = strlen(lim);
+        snprintf(lim + l, sizeof lim - l, "%s%s", l ? "\r\n" : "", u.why[MUI_NET]);
+    }
     set_text8(d, IDC_ENGINE_LIMITS, lim[0] ? lim : "(nothing)");
+    /* the Network page's note: the engine's own network */
+    static char net_native[700];
+    if (!net_native[0]) GetDlgItemTextA(d, 3400, net_native, sizeof net_native);
+    set_text8(d, 3400, u.why[MUI_NET] ? u.why[MUI_NET] : net_native);
 }
 static void settings_enable(HWND d)
 {
@@ -4825,7 +4837,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
         join_w(p, d, L"disk.img");
         write_file_w(p, img, sizeof img);
     }
-    static const char cfg[] = "format = 2\nname = Hcs VM\nos = windows11\nm = 2048\nhda = disk.img\n";
+    static const char cfg[] = "format = 2\nname = Hcs VM\nos = windows11\nm = 2048\nhda = disk.img\nnet = user\n";
     join_w(p, d, L"vm.cfg");
     write_file_w(p, cfg, sizeof cfg - 1);
     list_refresh(d);
@@ -4835,7 +4847,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
     ST(sd != NULL, "settings of the HCS test VM");
     if (!sd) return;
-    char t[2048];
+    char t[3072];
     ui_set_page(sd, PG_ENGINE);
     settings_engine(sd, 0);
     char tw[300];
@@ -4848,8 +4860,11 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     get_text8(sd, IDC_ENGINE_LIMITS, t, sizeof t);
     ST(IsWindowEnabled(GetDlgItem(sd, IDC_GPU)) && IsWindowEnabled(GetDlgItem(sd, IDC_HCS_SB)) && IsDlgButtonChecked(sd, IDC_HCS_SB) &&
        IsDlgButtonChecked(sd, IDC_TPM) && !IsWindowEnabled(GetDlgItem(sd, IDC_TPMFILE)) && strstr(t, "snapshots: ") && strstr(t, "reset: ") &&
-       strstr(t, "kept in vm.cfg") && !IsWindowEnabled(GetDlgItem(sd, IDC_GPU3D)) && !IsWindowEnabled(GetDlgItem(sd, IDC_AUDIO)),
+       strstr(t, "kept in vm.cfg") && !IsWindowEnabled(GetDlgItem(sd, IDC_GPU3D)) && !IsWindowEnabled(GetDlgItem(sd, IDC_AUDIO)) &&
+       strstr(t, "Default Switch (NAT)"),
        "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, 3D and sound greyed, the limits listed: %s", t);
+    get_text8(sd, 3400, t, sizeof t);
+    ST(strstr(t, "Hyper-V's Default Switch") != NULL, "Network page with HCS: the Default Switch said: %s", t);
     SendDlgItemMessageW(sd, IDC_GPU, CB_SETCURSEL, 1, 0);
     SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_GPU, CBN_SELCHANGE), (LPARAM)GetDlgItem(sd, IDC_GPU));
     get_text8(sd, IDC_GPU_NOTE, t, sizeof t);
@@ -4926,6 +4941,10 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     ST(i >= 0 && vm_start(i, err, sizeof err), "in the group: started: %s", err);
     slot = run_find(d);
     ST(slot >= 0 && !g_run[slot].elevated && !g_st_runas[0] && !g_st_rights_shown, "in the group: no prompt, no explanation");
+    join_w(p, d, L"vm.cfg");
+    b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && strstr(b, "\nhcs-mac = 00:15:5d:"), "the network adapter's MAC made once and kept in vm.cfg:\n%s", b ? b : "(none)");
+    free(b);
     if (slot >= 0) {
         g_st_pid = g_run[slot].pid;
         pump(20000, child_has_window);

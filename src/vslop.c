@@ -102,6 +102,7 @@ NORETURN static void vslop_exit(unsigned code)
 {
     if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
     host_record_stop();   /* a recording's file finished (ExitProcess runs no atexit handlers) */
+    hcn_exit();           /* -engine hcs: the VM's network endpoint deleted (die() on an error path too) */
     inet_exit();          /* the internal networks' member files */
     att_end();
     closewin_end();
@@ -5580,6 +5581,9 @@ static int hcs_main(int argc, char **argv)
      * VM's state file name too); "on" insists (a host without it refuses) */
     r.tpm = hcs_tpm_wanted(g_tpm_path != NULL, g_tpm_none, r.guest_os);
     r.tpm_asked = g_tpm_path && !strcmp(g_tpm_path, "on");
+    r.argc = argc;
+    r.argv = argv;
+    r.hcs_mac = vm_opts.hcs_mac;
     return hcs_run(&r);
 }
 

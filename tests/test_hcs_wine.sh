@@ -13,7 +13,7 @@
 # names another file; a host without a vTPM leaves a Windows guest's
 # default one out with a note and refuses -tpm on. Skipped without wine, mingw or qemu-img
 # (HCS_WINE=0 skips it too).
-# covers: src/host/hcs_win.c src/core/hcs_doc.c src/vslop.c
+# covers: src/host/hcs_win.c src/host/hcn_win.c src/core/hcs_doc.c src/vslop.c
 set -e
 cd "$(dirname "$0")/.."
 MINGW=x86_64-w64-mingw32-gcc
@@ -26,6 +26,7 @@ mkdir -p $B/win $B/vm
 export WINEPREFIX="$PWD/$B/prefix" WINEDEBUG=-all
 [ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computecore.dll" tests/stub_computecore.c
+$MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computenetwork.dll" tests/stub_computenetwork.c -lole32
 cp build/vslop.exe $B/win/
 for dll in winhvplatform winhvemulation; do   # the hypervisor's DLLs: every import, failing (not used by -engine hcs)
     x86_64-w64-mingw32-objdump -p build/vslop.exe |
@@ -49,6 +50,19 @@ VHD="$(winepath -w $B/vm/disk.vhd)"
 run win -hda "$VHD" -m 2048 -gpu partition
 run linux -hda "$VHD" -guest-os linux -tpm none
 run gs -hda "$VHD" -guest-os linux -guest-state "$(winepath -w $B/vm)\\other.vmgs"
+# the network: an endpoint on the Default Switch, named in the document, deleted at the end
+run net -hda "$VHD" -guest-os linux -tpm none -net user,redirect=10.1.2.3:80-8080,mac=52:54:00:12:34:56
+run net2 -hda "$VHD" -guest-os linux -tpm none -net user -hcs-mac 00:15:5d:aa:bb:cc
+VSLOP_STUB_HCN=stale run stale -hda "$VHD" -guest-os linux -tpm none -net user
+VSLOP_STUB_HCN=noswitch run noswitch -hda "$VHD" -guest-os linux -tpm none -net user
+VSLOP_STUB_HCN=denied run denied -hda "$VHD" -guest-os linux -tpm none -net user
+unset VSLOP_STUB_HCN
+rm -f $B/fail.log
+if VSLOP_STUB_HCS_FAIL=create VSLOP_STUB_HCS_LOG="$(winepath -w $B/fail.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none \
+     -hda "$VHD" -guest-os linux -tpm none -net user >$B/fail.out 2>&1; then
+    cat $B/fail.out; echo "FAIL: a refused create did not end with an error"; exit 1
+fi
+
 python3 - "$B" <<'EOF' || { echo "FAIL: the calls vslop.exe made"; exit 1; }
 import json, sys
 B = sys.argv[1]
@@ -83,11 +97,42 @@ assert vm["Chipset"]["Uefi"]["SecureBootTemplateId"] == "272e7447-90a4-4563-a4b9
 assert "SecuritySettings" not in vm and "RuntimeStateFilePath" not in vm["GuestState"]
 assert not any(k == "modify" for k, _ in l)
 
+def net_ok(name, mac):
+    c = calls(name)
+    vm = doc(c)["VirtualMachine"]
+    nic = vm["Devices"]["NetworkAdapters"]["nic0"]
+    ep = next(v for k, v in c if k == "hcn-endpoint-id")
+    s = json.loads(next(v for k, v in c if k == "hcn-create-endpoint"))
+    assert s["HostComputeNetwork"] == "c08cb7b8-9b3c-408e-8e30-5e16a3aeb444" and s["Name"].startswith("VirtualSlop-"), s
+    assert nic["EndpointId"] == ep and nic["MacAddress"] == s["MacAddress"], (nic, s)
+    if mac: assert nic["MacAddress"] == mac, nic
+    else: assert nic["MacAddress"].startswith("00-15-5D-"), nic
+    order(c, "hcn-enum-endpoints", "hcn-enum-networks", "hcn-create-endpoint", "create", "exit")
+    assert ("hcn-delete-endpoint", ep) in c and c.index(("hcn-delete-endpoint", ep)) > [k for k, _ in c].index("exit"), \
+        "the endpoint was not deleted after the VM was off"
+    return s
+s1 = net_ok("net", "52-54-00-12-34-56")
+net_ok("net2", "00-15-5D-AA-BB-CC")
+s3 = net_ok("stale", None)
+assert s3["Name"] == s1["Name"], "one name per VM"
+st = calls("stale")
+assert st.index(("hcn-delete-endpoint", "99999999-8888-7777-6666-555555555555")) < [k for k, _ in st].index("hcn-create-endpoint")
+for name in ("noswitch", "denied"):
+    c = calls(name)
+    assert "NetworkAdapters" not in doc(c)["VirtualMachine"]["Devices"] and not any(k == "hcn-create-endpoint" for k, _ in c), name
+assert not any(k.startswith("hcn-") for k, _ in calls("win")), "no card in vm.cfg: no network"
+f = calls("fail")
+ep = next(v for k, v in f if k == "hcn-endpoint-id")
+assert ("hcn-delete-endpoint", ep) in f, "the error path left the endpoint"
+
 g = calls("gs")
 vm = doc(g)["VirtualMachine"]
 assert vm["GuestState"]["GuestStateFilePath"].lower().endswith("other.vmgs"), vm["GuestState"]
 assert any(k == "grant" and v.lower().endswith("other.vmgs") for k, v in g)
 EOF
+grep -q "Default Switch\" network is not on this computer" $B/noswitch.out && grep -q "starts without one" $B/noswitch.out &&
+    grep -q "access denied" $B/denied.out && grep -q "port forwards" $B/net.out ||
+    { cat $B/noswitch.out $B/denied.out $B/net.out; echo "FAIL: the network's messages"; exit 1; }
 grep -q "no vTPM" $B/win.out || { echo "FAIL: a Windows guest's default vTPM on a host without one is not left out with a note"; exit 1; }
 if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -tpm on >$B/tpm.out 2>&1 ||
    ! grep -q "tpm" $B/tpm.out; then
@@ -129,4 +174,4 @@ priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
 rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
 grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on)"
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on), the network on the Default Switch (endpoint made, named, deleted, a stale one removed, no switch or access denied: no network)"

@@ -1788,6 +1788,19 @@ signing key").
   SYSTEM, Administrators and the user (`D:P`, no other account, no remote
   clients) and which still needs the VM's control token; the manager never
   holds a handle with more rights than its own token.
+- **The network is Hyper-V's Default Switch (0.7.0).** A VM with a
+  network card gets one synthetic adapter on the Default Switch, through
+  an HCN endpoint vslop makes before the start and deletes after it (and
+  at the next start, by its per-VM name, after a crash). The exposure is
+  that of any Hyper-V VM on the Default Switch: Windows' NAT gives the
+  guest the internet and the LAN, and the guest can reach the host's
+  services listening on the switch's vEthernet interface (unlike vslop's
+  own NAT, where host access is off by default, SEC-011; `restrict=` and
+  `nohost` are not applied under HCS and say so). vslop opens no inbound
+  port and sets up no port forward; it carries none of the packets. The
+  adapter's MAC never is the host's (Hyper-V's prefix, random once per
+  VM, or the card's own `mac=`). HCN's JSON answers are read with bounded
+  parsers (`hcs_json_str()`, `hcs_json_ids()`, tested on hostile text).
 - **The guest is untrusted on its Hyper-V sockets.** The listeners are
   bound to the VM's own id and take one connection at a time (the agent's
   and the signing service's at most four new ones a second). Port 50126, the guest agent: the same bounded parsers and
