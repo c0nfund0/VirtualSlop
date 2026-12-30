@@ -1890,9 +1890,11 @@ ordinary process. Two cheap tests tell 1-11 from 13:
 Established in test83 (host ETW trace, tools/gpup-trace). For each of
 vslop's 32 submissions, the DxgKrnl function events show
 DxgkSubmitCommand, then the driver's DdiValidateSubmitCommand (about
-30 to 70 us), then the return, with no DdiSubmitCommandVirtual. Other
-host processes show the whole chain: validate, then
-DdiSubmitCommandVirtual. SUBMITLEN_ZERO=on succeeded, so dxgkrnl's own
+30 to 70 us), then the return with STATUS_INVALID_PARAMETER.
+(Corrected by test1-relay-control: DdiSubmitCommandVirtual never shows
+in a submitting process's events, not even for accepted work; it runs
+on System's threads (PID 4) when the scheduler hands the work to the
+driver. Its absence is no sign of a refusal; the NTSTATUS is.) SUBMITLEN_ZERO=on succeeded, so dxgkrnl's own
 checks 1 to 9 above pass. The refusal is step 13: NVIDIA's kernel
 driver rejects, in DdiValidateSubmitCommand, what its guest user-mode
 driver wrote, when it comes from vslop's process. The test80 cuts (512
@@ -1976,8 +1978,7 @@ shows DxgkSubmitCommand, DdiValidateSubmitCommand, return. So the
 per-process sign of a refusal is the call's NTSTATUS (this tool's log),
 not a missing DdiSubmitCommandVirtual, and DdiValidateSubmitCommand's
 Stop event carries no status. test83's refusal stands on its NTSTATUS
-(0xC000000D); its "other host processes show the whole chain" should be
-read with this in mind.
+(0xC000000D); its description is corrected above.
 
 **Run 1 result (2026-12-30): inconclusive at submit.** RTX 3080 host.
 direct, relay=none and relay=adapter: PASS (pixels correct; relay=none:
@@ -2021,7 +2022,27 @@ Fixes for run 2 (tools only, vslop's guest path unchanged):
   private-data dumps are no longer written to the tool's log (they
   carry the command line and the user's SID).
 
-**Result:** pending run 2.
+**Run 2 result (2026-12-30): PASS.** Same host. Every step, direct
+to relay=submit, drew the picture right (8192 of 8192 pixels).
+relay=submit relayed every group: 10 adapter queries, 19 device and
+context calls, 212 allocation calls, 232 sync calls and all 6
+submissions (on relay-made contexts), each submission NTSTATUS 0.
+COVERAGE 0 in every step. ETW, the process's own events: each relayed
+submission is DxgkSubmitCommand, DdiValidateSubmitCommand, return, as in
+relay=none; DdiValidateSubmitCommand took 1.5 to 3.0 us in both (run 1's
+refused ones: 11 to 14 us). The only refusals were native behaviour,
+the same in relay=none's pass-through: QUERYADAPTERINFO type 48
+(0xC0000034), and escape #270 (code 0x0100012E, 72 bytes, 0xC000000D,
+same input hash).
+
+**Conclusion.** vslop's relay carries valid native work end to end, all
+groups and submissions included. A relay bug is excluded as the cause of
+the refusals in test75 to test83. What remains is what differs there:
+the guest user-mode driver's paravirtual private data, and/or the
+context's status as a VM's (NVIDIA's kernel driver accepting
+paravirtual submissions only from a VM process). Hyper-V's VM
+validation mode would separate the two; it is not approved and not
+planned. 3D stays on the HCS path (hcs-4, hcs-5).
 
 ### Owner decision: the display path, B first, then A (2026-12-29)
 
