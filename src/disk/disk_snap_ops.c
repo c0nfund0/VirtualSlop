@@ -514,6 +514,7 @@ static int ds_relink_all(DsVm *vm)
         if (!p) return 0;
         int vx = dsnap_own_kind(im) != DSNAP_KIND_VDI;   /* .vhd, .vhdx: disk_chain.h */
         HostFile hp;
+        memset(&hp, 0, sizeof hp);   /* set by ds_locked() or host_open() before use; MSVC cannot tell (C4703) */
         char *pp = vx ? ds_path(vm, par->path) : NULL;
         int ownp = vx && ds_locked(vm, par->id, &hp), openp = 0;
         if (vx && (!pp || (!ownp && !(openp = host_open(&hp, pp, 0, &ro))))) {
