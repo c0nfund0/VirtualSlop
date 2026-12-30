@@ -52,7 +52,7 @@ for t in $TARGETS; do
     fastview) $CLANG $CF -o "$OUT/fuzz_fastview" tests/fuzz/fuzz_fastview.c src/core/fastview.c ;;
     ovf) $CLANG $CF -o "$OUT/fuzz_ovf" tests/fuzz/fuzz_ovf.c src/disk/ovf.c src/disk/xml_lite.c ;;
     img) $CLANG $CF -o "$OUT/fuzz_img" tests/fuzz/fuzz_img.c src/disk/img_read.c src/disk/inflate.c ;;
-    vhd) $CLANG $CF -o "$OUT/fuzz_vhd" tests/fuzz/fuzz_vhd.c src/disk/disk_vhd.c ;;
+    vhd) $CLANG $CF -o "$OUT/fuzz_vhd" tests/fuzz/fuzz_vhd.c src/disk/disk_vhd.c src/disk/vhd_write.c ;;
     ova) $CLANG $CF -o "$OUT/fuzz_ova" tests/fuzz/fuzz_ova.c $OVA_SRCS ;;
     vhdx) $CLANG $CF -o "$OUT/fuzz_vhdx" tests/fuzz/fuzz_vhdx.c src/disk/disk_vhdx.c ;;
     vmgs) $CLANG $CF -o "$OUT/fuzz_vmgs" tests/fuzz/fuzz_vmgs.c src/disk/vmgs.c src/core/uefi_vars.c src/disk/inflate.c ;;

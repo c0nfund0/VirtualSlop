@@ -36,7 +36,7 @@ the fast view's picture stream (below).
 | Power button (guest shuts down) | `power-button` | yes | yes | |
 | Power off | `poweroff` | yes | yes | |
 | Save state | `save-state` | yes | no | with a GPU partition Hyper-V cannot save the VM; without one, not yet |
-| Snapshots | `snapshots` | yes | no | as save state |
+| Snapshots | `snapshots` | yes | no (powered off: a VHD or VHDX VM's disk snapshots, taken with `vslop -snapshot`, run on HCS as their chain of differencing files; 0.7.0) | live: as save state; VDI snapshots (raw and VDI disks): the HCS engine runs only VHD/VHDX files |
 | Screenshot | `screenshot` | yes | yes | |
 | Recording | `record` | yes | no | not yet |
 | Ctrl+Alt+Del, Windows key, host-key chords | `send-keys` | yes | yes | |
@@ -54,8 +54,8 @@ the fast view's picture stream (below).
 | Sound | `audio` | yes | no | vslop's own device |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |
 | Network card | `network` | yes (vslop's NAT, internal networks, bridged; port forwards) | yes (one adapter on Hyper-V's Default Switch, NAT, or without it vslop's own ICS network "VirtualSlop"; the card's MAC kept) | HCS: a restricted card (`restrict=`, `nohost`), an internal network, a bridge, DNS control or `-profile secure` gets no adapter (fail closed); port forwards, capture and rates are ignored |
-| VHD disk, one file for both engines (`.vhd`, fixed or dynamic) | - (a disk format, no command) | yes (read and written in place: disk_vhd.h; snapshots, linked clones and `-resize` of a VHD refused) | yes (Hyper-V opens it as it is) | the two engines never open one VHD at once (the file lock); differencing VHD: not on the native engine |
-| VHDX disk, one file for both engines (`.vhdx`, fixed or dynamic) | - (a disk format, no command) | yes, with 512-byte logical sectors (read and written in place, its log replayed: docs/DISK_FORMATS.md; snapshots, linked clones and `-resize` refused) | yes (Hyper-V opens it as it is) | native: 4096-byte logical sectors refused (the controllers show 512-byte ones), differencing VHDX not yet |
+| VHD disk, one file for both engines (`.vhd`, fixed or dynamic) | - (a disk format, no command) | yes (read and written in place: disk_vhd.h; snapshots and linked clones as differencing VHDs, 0.7.0; `-resize` refused) | yes (Hyper-V opens it as it is, with its parents) | the two engines never open one VHD at once (the file lock) |
+| VHDX disk, one file for both engines (`.vhdx`, fixed or dynamic) | - (a disk format, no command) | yes, with 512-byte logical sectors (read and written in place, its log replayed: docs/DISK_FORMATS.md; snapshots and linked clones as differencing VHDXs, 0.7.0; `-resize` refused) | yes (Hyper-V opens it as it is, with its parents) | native: 4096-byte logical sectors refused (the controllers show 512-byte ones) |
 | TPM 2.0 | `tpm` | yes (`-tpm FILE`) | yes (Hyper-V's vTPM: on for Windows guests, `-tpm on` for Linux; its state is in the guest state file; Windows 11 24H2+ with full Hyper-V) | a Windows guest may turn on BitLocker: keep the `.vmgs` with the disk |
 
 Options are a separate list: each one is used, left out with a note, or

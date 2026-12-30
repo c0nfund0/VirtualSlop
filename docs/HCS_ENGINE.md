@@ -95,11 +95,27 @@ The VM runs on one VHD file:
   between `engine = hcs` and the native engine with no conversion and no
   second copy. The two engines never have it open at once: each takes
   the file's lock, and the other is refused with what to do (shut that VM
-  down first). Snapshots, linked clones and `-resize` of a VHD are
-  refused for now (they are VDI and raw features). A `.vhdx` (512-byte
-  logical sectors) is the same since 0.7.0 (src/disk/disk_vhdx.h,
-  docs/DISK_FORMATS.md); a differencing VHD or VHDX and a VHDX with
-  4096-byte logical sectors run only on HCS;
+  down first). A `.vhdx` (512-byte logical sectors) is the same since
+  0.7.0 (src/disk/disk_vhdx.h, docs/DISK_FORMATS.md); a VHDX with
+  4096-byte logical sectors runs only on HCS. Disk snapshots and linked
+  clones of a VHD or VHDX VM (0.7.0, taken powered off with `vslop
+  -snapshot`) are differencing files of the same format: HCS runs the
+  current one with its parents (docs/DISK_FORMATS.md). The current one
+  gets Hyper-V's own grant (HcsGrantVmAccess, full control for the VM);
+  each parent only read access for this run's VM SID (NT VIRTUAL
+  MACHINE\{id}, a new id each start), so a second VM on a shared parent
+  (a linked clone) keeps its own entry when the first one stops, and
+  neither VM can change a parent. Whether Hyper-V's worker needs more
+  than read on a parent is for the owner's PC to confirm (a refusal shows
+  as the start failing with the parent named). Snapshots of an HCS VM
+  are taken, restored and deleted only while it is off (the manager
+  greys them while it runs). The vTPM's state (`.vmgs`, `.vmgs.vsenc`)
+  is not part of a snapshot: a restore brings back the disks with the
+  vTPM as it is now. BitLocker and Windows Hello keep working after a
+  restore (the vTPM's keys are not changed by it); what a restored
+  Windows had sealed with a TPM key made after the snapshot is lost to
+  it, and a vTPM cleared since then makes BitLocker ask for the recovery
+  key. Never delete the `.vmgs` to "match" a snapshot. `-resize` of a VHD or VHDX is refused;
 - any other image vslop can read (`.vdi`, raw `.img`) is converted once,
   at the first start, into `<VM folder>\<name>.vhd` (`disk.vdi` becomes
   `disk.vhd`), with a progress line per 5%. Empty areas are not stored.
@@ -222,8 +238,9 @@ Settings > **Engine** chooses the engine ("vslop (WHP)" or "Hyper-V
 What the engine cannot do is greyed with `engine_caps()`'s reason: the
 GPU with the native engine, Snapshots, Save state, Reset and Record with
 HCS (the main window's status line and the right-click menu say why; the
-Snapshots window still opens to delete snapshots a VM has from before,
-since HCS refuses to start with them). The page lists every capability
+Snapshots window still opens: for a VHD or VHDX VM its powered-off
+snapshots, which HCS runs; for a VDI VM to delete snapshots it has from
+the native engine, since HCS refuses to start with those). The page lists every capability
 the engine turns off. One VM runs on both engines: vslop's own devices
 (3D graphics, sound, shared folders, host USB devices) stay in vm.cfg
 for the native engine; with HCS their controls are greyed with the
@@ -312,8 +329,9 @@ it is decided for this mode (fail closed):
   own engine), and options this mode does not know from there, are
   ignored with one note line ("ignored with the HCS engine: ...").
 
-Also refused: a VM with disk snapshots (`snapshots.cfg`) or with linked
-clones (`linked-clones.cfg`), a differencing VDI, a `.vbox` file, more
+Also refused: a VDI or raw VM with disk snapshots (`snapshots.cfg`) or
+with linked clones (`linked-clones.cfg`; a VHD or VHDX VM's are its own
+differencing files and run), a differencing VDI, a `.vbox` file, more
 than one hard disk, and running as a service. vslop's own devices
 (virtio, e1000e, xHCI, its TPM) do not exist in this mode.
 

@@ -251,9 +251,13 @@ static void sn_info(HWND d)
     u2w(u, w, 16000);
     SetDlgItemTextW(d, IDC_SN_INFO, w);
     int run = !g_sn.busy && sn_running(g_sn.it);
-    int old = run && !sn_has_pipe(g_sn.it);
+    /* an HCS VM has no live snapshots (Hyper-V's disk is open and its
+     * state is Hyper-V's): Take, Restore and Delete only powered off */
+    int hcs_run = run && mgr_vm_engine(&g_sn.it->vm) == ENGINE_HCS;
+    int old = run && !hcs_run && !sn_has_pipe(g_sn.it);
     static char why[400];
     if (g_sn.busy) snprintf(why, sizeof why, "%s", g_sn.what[0] ? g_sn.what : "Working...");
+    else if (hcs_run) snprintf(why, sizeof why, "The VM runs on the HCS engine (Hyper-V): shut it down to take, restore or delete snapshots.");
     else if (old) snprintf(why, sizeof why, "%s.", SN_OLD_VSLOP);
     else if (run && g_sn.check[0]) snprintf(why, sizeof why, "Take is off: the running VM cannot be snapshotted now (why, and what to do: on the right).");
     else if (run && s && !s->state)
@@ -262,8 +266,8 @@ static void sn_info(HWND d)
     else if (run) snprintf(why, sizeof why, "The VM is running: Take and Restore include its running state. Delete needs the VM powered off.");
     else why[0] = 0;
     set_text8(d, IDC_SN_REASON, why);
-    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy && !old && !(run && g_sn.check[0]));
-    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && !old && s && (!run || s->state));
+    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy && !old && !hcs_run && !(run && g_sn.check[0]));
+    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && !old && !hcs_run && s && (!run || s->state));
     EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !g_sn.busy && s && !run);
     EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
     if (g_sn.bar) {   /* the marquee runs only while it shows */
@@ -503,8 +507,9 @@ static void do_snapshots(void)
     vm_engine_ui(i, &eu);
     if (!eu.on[MUI_SNAPSHOTS]) {
         if (!vm_has_snaps(g_vms[i].dir)) { ask(g_main, MB_OK | MB_ICONINFORMATION, "Snapshots: %s.", eu.why[MUI_SNAPSHOTS]); return; }
-        if (ask(g_main, MB_OKCANCEL | MB_ICONINFORMATION, "Snapshots: %s. The window opens so that you can delete the snapshots or the saved state "
-                "this VM has from its engine %s; the HCS engine starts it only without them.", eu.why[MUI_SNAPSHOTS], engine_desc(ENGINE_NATIVE)) != IDOK) return;
+        if (ask(g_main, MB_OKCANCEL | MB_ICONINFORMATION, "Snapshots: %s. The window opens for the snapshots this VM has: the HCS engine runs a "
+                "VHD or VHDX disk's snapshots (taken, restored and deleted powered off; the vTPM's state is not part of them), not a VDI's "
+                "or a saved state from %s.", eu.why[MUI_SNAPSHOTS], engine_desc(ENGINE_NATIVE)) != IDOK) return;
     }
     DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), g_main, sn_proc, (LPARAM)&g_vms[i]);
     list_refresh(g_vms[i].dir);

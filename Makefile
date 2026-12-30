@@ -353,6 +353,7 @@ test: all
 	./tests/test_vhd_linux.sh
 	./tests/test_vhdx_linux.sh
 	./tests/test_disk_snap.sh
+	./tests/test_disk_chain.sh
 	./tests/test_disk_guard.sh
 	./tests/test_disk_safety_linux.sh
 	./tests/test_disk_snap_linux.sh

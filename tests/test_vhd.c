@@ -79,7 +79,7 @@ static Vhd *t_open(const char *path, TFile *t, int ro, char *err, size_t errn)
 {
     memset(t, 0, sizeof *t);
     if ((t->fd = open(path, ro ? O_RDONLY : O_RDWR)) < 0) bye("cannot open %s", path);
-    VhdIo io = { t, t_rd, t_wr, t_trunc, host_size(t->fd) };
+    VhdIo io = { t, t_rd, t_wr, t_trunc, host_size(t->fd), NULL };
     return vhd_open_io(&io, ro, err, errn);
 }
 static uint8_t *slurp(const char *path, size_t *n)
@@ -309,7 +309,7 @@ static void refix(Mem *m)   /* checksums made right again after a change */
 }
 static Vhd *m_open(Mem *m, int ro, char *err, size_t errn)
 {
-    VhdIo io = { m, m_rd, m_wr, NULL, m->n };
+    VhdIo io = { m, m_rd, m_wr, NULL, m->n, NULL };
     return vhd_open_io(&io, ro, err, errn);
 }
 static void expect_refused(Mem *m, const char *text, const char *what)

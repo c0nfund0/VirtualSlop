@@ -27,6 +27,11 @@
  * deletes files inside the VM's Snapshots folder whose names are its own
  * ({UUID}.vdi) and whose header says so, whatever the file lists.
  *
+ * A VHD or VHDX disk (0.7.0) gets differencing VHDs or VHDXs of its own
+ * format instead (disk_chain.h: Snapshots/{UUID}.vhd, .vhdx), which the
+ * HCS engine opens too; their parents are found through the files' own
+ * parent locators, confined as disk_chain.h says.
+ *
  * Which files it may name (SECURITY.md AUD-02, AUD-03): a snapshot image
  * (an image with a parent) is always vslop's own Snapshots/{UUID}.vdi with
  * its own UUID (dsnap_parse() refuses anything else); a raw image is the
@@ -178,8 +183,16 @@ int dsnap_link_name_ok(const char *name, size_t n);          /* a bare folder na
 int dsnap_path_inside(const char *folder, const char *path);
 void dsnap_trust_disk(const char *path);
 int dsnap_image_allowed(const char *folder, const DsImage *im);
-/* im's path is vslop's own name for a snapshot image: Snapshots/{its UUID}.vdi */
+/* im's path is vslop's own name for a snapshot image: Snapshots/{its
+ * UUID}.vdi, or (0.7.0) .vhd or .vhdx on a VHD or VHDX disk.
+ * dsnap_own_kind(): DSNAP_KIND_VDI, _VHD, _VHDX for such a name, else 0. */
+#define DSNAP_KIND_VDI  1
+#define DSNAP_KIND_VHD  2
+#define DSNAP_KIND_VHDX 3
 int dsnap_own_name(const DsImage *im);
+int dsnap_own_kind(const DsImage *im);
+/* path is a disk the user named (dsnap_trust_disk()): exactly that file */
+int dsnap_trusted(const char *path);
 /* rel (a snapshot's "state =") is vslop's own name for a state file,
  * Snapshots/{UUID}.state, inside folder */
 int dsnap_state_ok(const char *folder, const char *rel);

@@ -1910,15 +1910,16 @@ serves both engines and a Hyper-V VM's disk opens as it is.
   entries, blocks 1-256 MB a power of two; every region, metadata item
   and stored block lies inside the file and clear of the headers, the log,
   the BAT and the metadata, all checked before the guest's first request.
-  An unknown required region or metadata item, a differencing VHDX and
-  4096-byte logical sectors are refused.
+  An unknown required region or metadata item and 4096-byte logical
+  sectors are refused; a differencing VHDX: "VHD and VHDX chains" below.
 - **Log replay** writes into the file only what a fully checked sequence
   says (every entry's CRC-32C, log GUID, consecutive sequence numbers from
   the head's tail, every data sector's sequence number), never into the
   first 192 KB or the log itself, with zero runs bounded to 4 GB per
   replay and at most 16 heads tried, so a hostile log costs bounded work
   and changes nothing outside the file's own structures and data. A file
-  with a log to replay opened read-only is refused.
+  with a log to replay opened read-only gets the same checked replay held
+  in memory (bounded by the log's 32 MB), the file unchanged.
 - **Crash safety:** a new block's data is flushed before its BAT entry,
   which goes through the log (entry, flush, page in place, flush, entry
   wiped, flush): a crash or power failure leaves a file whose BAT points
@@ -1927,6 +1928,49 @@ serves both engines and a Hyper-V VM's disk opens as it is.
 - Tests: tests/test_vhdx.sh (36 hostile files, 12 hostile logs, a crash
   at every step with unflushed and torn writes, qemu-img both ways),
   tests/test_vhdx_linux.sh, fuzz target `vhdx`.
+
+## VHD and VHDX chains: differencing disks, snapshots, linked clones (0.7.0, 2026-12-30)
+
+A differencing VHD or VHDX names its parent by path (src/disk/disk_chain.c,
+the locators parsed by disk_vhd.c and disk_vhdx.c). The attacker is the
+file: a VHD or VHDX from anywhere, whose locators can name any path.
+- **Locator parsing is bounded**: a VHDX locator item at most 64 KB with
+  at most 64 keys, each key once, offsets and lengths inside the item;
+  VHD locators at most 8, each kind once, inside the file; paths at most
+  1024 UTF-16 units, refused with an unpaired surrogate, NUL or any C0,
+  DEL or C1 control character, so no locator text can drive the
+  terminal. Fuzz targets `vhdx` (flag 16) and `vhd` cover both parsers.
+- **Confinement**: only the relative locator (or the absolute one's last
+  part as a name in the child's folder) is followed; absolute paths,
+  drives, `:` (streams, device paths), UNC paths, DOS device names,
+  wildcards and names ending in a dot or space are refused; `..` stops at
+  the VM folder (the child's folder, or its parent for `Snapshots/`);
+  outside it only a disk vm.cfg names, exactly. The parent's real path
+  (`dsnap_host->canon`: realpath, GetFinalPathNameByHandle) must equal the
+  folder's real path plus the parts, so a symlink, junction or other
+  reparse point inside the folder is refused. Error messages name the
+  resolved path, never echo locator text.
+- **Identity before data**: each parent is opened read-only and must have
+  the child's format and size and the identity the child recorded (a
+  VHD's unique id, a VHDX's DataWriteGuid) before any of its data is
+  read; at most 60 files; a loop (the same host file id twice) is
+  refused. Parents are never written; a snapshot's frozen image opened for
+  writing is opened read-only (the start then refuses it).
+- **Crash safety**: new blocks are written whole (data flushed before the
+  BAT entry; VHDX BAT pages through the log), merges write through the
+  parent's own crash-safe path with the child shadowing each block until
+  the commit, and a relink switches one sector (VHD: two header slots) or
+  one log entry (VHDX). tests/test_disk_chain.sh and test_disk_snap.sh
+  crash every file change of these.
+- **Deletion** (snapshot delete, repair) removes only a file named
+  `Snapshots/{UUID}.vhd` or `.vhdx` in the VM folder that is a differencing
+  image of that identity, as for `.vdi`.
+- **HCS**: the VM is given access to each parent the same checks found
+  (hcs_win.c `hcs_chain_access()`), and loses it at the end and on every
+  failure path.
+- **Not covered**: a local process that swaps a link into the VM folder
+  between the check and the open (the folder is the user's own; outside
+  the threat model); on Windows the checks have not run yet.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

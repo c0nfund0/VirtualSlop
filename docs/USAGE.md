@@ -1796,9 +1796,13 @@ format the HCS engine runs (docs/HCS_ENGINE.md), so a VM on a `.vhd`
 switches between `engine = hcs` and the native engine with no conversion;
 the two never open the file at once (the lock below). A dynamic VHD grows
 by whole blocks (2 MB in the ones Hyper-V makes) as the guest writes; TRIM does not
-shrink it. Refused, with the reason: a differencing VHD, a damaged one,
-and disk snapshots, linked clones and `-resize` of a VHD (VDI and raw
-features for now). `vslop clone` copies it into a new VHD.
+shrink it. Disk snapshots and linked clones of a VHD disk (0.7.0) are
+differencing VHDs in the VM's `Snapshots` folder, which the HCS engine
+runs too; a differencing VHD made elsewhere opens with its parents when
+they are in the VM's folder (docs/DISK_FORMATS.md says which parent paths
+vslop follows). Refused, with the reason: a damaged VHD, a parent outside
+the VM's folder, and `-resize` of a VHD. `vslop clone` copies it into a
+new VHD.
 
 ### VHDX disks
 
@@ -1813,12 +1817,15 @@ for a Generation 2 VM; docs/DISK_FORMATS.md "Importing a Hyper-V VM").
 by 32 MB blocks as the guest writes; TRIM does not shrink it), and `vslop
 clone` copies a disk into a new VHDX when the copy's name ends in
 `.vhdx`. If vslop or the host stopped in the middle of a write, the
-file's log is replayed at the next start (vslop says so); such a file
-cannot be opened read-only until then. Refused, with the reason: a VHDX
-with 4096-byte logical sectors (vslop's disk controllers show 512-byte
-sectors: run that VM with `engine = hcs`), a differencing VHDX (a
-Hyper-V checkpoint's `.avhdx`), a damaged one, and disk snapshots, linked
-clones and `-resize` of a VHDX (for now). Details: docs/DISK_FORMATS.md.
+file's log is replayed at the next start (vslop says so; opened
+read-only, the replay is held in memory and the file left as it is).
+Disk snapshots and linked clones of a VHDX disk (0.7.0) are differencing
+VHDXs in the VM's `Snapshots` folder, which the HCS engine runs too; a
+differencing VHDX made elsewhere opens with its parents when they are in
+the VM's folder. Refused, with the reason: a VHDX with 4096-byte logical
+sectors (vslop's disk controllers show 512-byte sectors: run that VM with
+`engine = hcs`; its snapshots too), a damaged one, a parent outside the
+VM's folder, and `-resize` of a VHDX. Details: docs/DISK_FORMATS.md.
 
 ### VirtualBox disks
 

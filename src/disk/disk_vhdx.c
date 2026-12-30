@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* disk_vhdx.c - see disk_vhdx.h. */
 #include "disk/disk_vhdx.h"
+#include "disk/utf16_path.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,7 +107,12 @@ struct Vhdx {
     uint64_t size;
     uint32_t block, lss, pss, chunk, nbat, nblocks;
     int has_parent;
+    unsigned flags;                 /* vhdx_open()'s */
     uint8_t page83[16];
+    VhdxParent par;                 /* has_parent: the locator, parsed */
+    uint32_t par_off, par_len, par_ent;   /* its item: offset in the metadata region, bytes, table entry */
+    VhdxParentRead prd;             /* where a differencing disk reads what it does not hold */
+    void *pctx;
     uint8_t *bat;                   /* the BAT as in the file (little-endian), whole 4 KB pages */
     size_t bat_bytes;
     int session;                    /* the headers name this session's log; GUIDs changed */
@@ -114,6 +120,11 @@ struct Vhdx {
     uint64_t log_seq;
     uint32_t log_pos;
     int replayed;
+    /* read-only with a log to replay: the replay kept in memory, laid over
+     * the file's bytes (rio: the file itself) */
+    struct VxOv { uint64_t off, len; uint8_t *data; } *ov;   /* data NULL: zeros */
+    uint32_t nov, ovcap;
+    VhdxIo rio;
     char err[200];
 };
 
@@ -313,8 +324,54 @@ static int vx_ent_cmp(const void *a, const void *b)
 }
 /* zeros into [off, off + len) of the file; what lies at or past its end is
  * left to the file growing (new space reads as zeros) */
+/* read-only replay: the change recorded instead of written */
+static int vx_ov_add(Vhdx *v, uint64_t off, uint64_t len, const uint8_t *data)
+{
+    if (v->nov == v->ovcap) {
+        uint32_t cap = v->ovcap ? 2 * v->ovcap : 64;
+        struct VxOv *n = (struct VxOv *)realloc(v->ov, sizeof *n * cap);
+        if (!n) return 0;
+        v->ov = n;
+        v->ovcap = cap;
+    }
+    uint8_t *d = NULL;
+    if (data && !(d = (uint8_t *)malloc((size_t)len))) return 0;
+    if (d) memcpy(d, data, (size_t)len);
+    v->ov[v->nov].off = off;
+    v->ov[v->nov].len = len;
+    v->ov[v->nov].data = d;
+    v->nov++;
+    if (off + len > v->fsize) v->fsize = off + len;
+    return 1;
+}
+/* the file as the replay would leave it: its bytes (zeros past its end), then the changes in order */
+static int vx_ov_pread(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    Vhdx *v = (Vhdx *)ctx;
+    uint8_t *p = (uint8_t *)buf;
+    uint64_t have = off < v->rio.size ? v->rio.size - off : 0;
+    uint32_t k = have < n ? (uint32_t)have : n;
+    if (k && !v->rio.pread(v->rio.ctx, off, p, k)) return 0;
+    memset(p + k, 0, n - k);
+    for (uint32_t i = 0; i < v->nov; i++) {
+        const struct VxOv *o = &v->ov[i];
+        uint64_t a = o->off > off ? o->off : off, z = o->off + o->len < off + n ? o->off + o->len : off + n;
+        if (a >= z) continue;
+        if (o->data) memcpy(p + (a - off), o->data + (a - o->off), (size_t)(z - a));
+        else memset(p + (a - off), 0, (size_t)(z - a));
+    }
+    return 1;
+}
+static void vx_ov_free(Vhdx *v)
+{
+    for (uint32_t i = 0; i < v->nov; i++) free(v->ov[i].data);
+    free(v->ov);
+    v->ov = NULL;
+    v->nov = v->ovcap = 0;
+}
 static int vx_write_zeros(Vhdx *v, uint64_t off, uint64_t len)
 {
+    if (!v->rw) return vx_ov_add(v, off, len, NULL);
     static const uint8_t z[64 << 10];
     uint64_t end = off + len;
     for (uint64_t p = off; p < end && p < v->fsize; ) {
@@ -341,6 +398,7 @@ static int vx_apply(Vhdx *v, const uint8_t *log, const VxEnt *e)
             memcpy(sec, d + 8, 8);                          /* leading bytes */
             memcpy(sec + 8, s + 8, VX_SECTOR - 12);
             memcpy(sec + VX_SECTOR - 4, d + 4, 4);          /* trailing bytes */
+            if (!v->rw) { if (!vx_ov_add(v, fo, VX_SECTOR, sec)) return 0; continue; }
             if (!v->io.pwrite(v->io.ctx, fo, sec, VX_SECTOR)) return 0;
             if (fo + VX_SECTOR > v->fsize) v->fsize = fo + VX_SECTOR;
         } else if (!vx_write_zeros(v, fo, vx_le64(d + 8))) {
@@ -373,12 +431,25 @@ static int vx_replay(Vhdx *v)
         goto done;
     }
     const VxEnt head = ent[found];
+    if (head.flushed > v->fsize) { vx_fail(v, "the file is shorter than its log says it was (truncated?)"); goto done; }
     if (!v->rw) {
-        vx_fail(v, "its log holds changes not yet written into it (it was not closed cleanly); open it once "
-                "with write access to replay them");
+        /* read-only (a parent in a chain, a file another program holds):
+         * the replay is laid over the file in memory, the file unchanged */
+        uint32_t c = head.tail;
+        for (uint32_t i = 0; i < nseq; i++) {
+            VxEnt e;
+            vx_ent_head(v, log, c, &e);
+            if (!vx_apply(v, log, &e)) { vx_fail(v, "out of memory for its log's changes"); goto done; }
+            c = (uint32_t)(((uint64_t)c + e.len) % v->log_len);
+        }
+        if (head.last > v->fsize) v->fsize = (head.last + VHDX_MB - 1) / VHDX_MB * VHDX_MB;
+        v->rio = v->io;
+        v->io.pread = vx_ov_pread;
+        v->io.ctx = v;
+        v->replayed = 1;
+        r = 1;
         goto done;
     }
-    if (head.flushed > v->fsize) { vx_fail(v, "the file is shorter than its log says it was (truncated?)"); goto done; }
     /* the whole sequence is checked; now it is written, oldest entry first */
     uint32_t cur = head.tail;
     for (uint32_t i = 0; i < nseq; i++) {
@@ -445,6 +516,133 @@ static int vx_regions(Vhdx *v)
     if (!ok && !v->err[0]) vx_fail(v, "neither of its region tables is valid (signature or CRC-32C)");
     return ok;
 }
+/* ------------------------------------------------------------ the parent locator */
+static const uint8_t vx_g_loctype[16] = VX_GUID(0xB04AEFB7, 0xD19E, 0x4A81, 0xB7, 0x89, 0x25, 0xB8, 0xE9, 0x44, 0x59, 0x13);
+static int vx_hexval(int c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+/* "{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" (UTF-16LE, n units) -> the GUID as stored */
+static int vx_guid_parse16(const uint8_t *u, uint32_t n, uint8_t g[16])
+{
+    static const uint8_t order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+    if (n != 38) return 0;
+    char t[39];
+    for (uint32_t i = 0; i < n; i++) {
+        uint16_t c = vx_le16(u + 2 * i);
+        if (c > 0x7F) return 0;
+        t[i] = (char)c;
+    }
+    t[38] = 0;
+    if (t[0] != '{' || t[37] != '}' || t[9] != '-' || t[14] != '-' || t[19] != '-' || t[24] != '-') return 0;
+    uint8_t raw[16];
+    int k = 0;
+    for (int i = 1; i < 37; i++) {
+        if (t[i] == '-') continue;
+        int hi = vx_hexval(t[i]), lo = i + 1 < 37 ? vx_hexval(t[i + 1]) : -1;
+        if (hi < 0 || lo < 0 || k >= 16) return 0;
+        raw[k++] = (uint8_t)(hi << 4 | lo);
+        i++;
+    }
+    if (k != 16) return 0;
+    for (int i = 0; i < 16; i++) g[order[i]] = raw[i];
+    return 1;
+}
+/* the GUID as stored -> "{...}" in UTF-16LE: 76 bytes */
+static void vx_guid_text16(const uint8_t g[16], uint8_t out[76])
+{
+    static const uint8_t order[16] = { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+    static const char hx[] = "0123456789ABCDEF";
+    char t[39];
+    int o = 0;
+    t[o++] = '{';
+    for (int i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) t[o++] = '-';
+        t[o++] = hx[g[order[i]] >> 4];
+        t[o++] = hx[g[order[i]] & 15];
+    }
+    t[o++] = '}';
+    for (int i = 0; i < 38; i++) vx_put16(out + 2 * i, (uint16_t)t[i]);
+}
+/* the key at u (n units) is the ASCII text k */
+static int vx_key_is(const uint8_t *u, uint32_t n, const char *k)
+{
+    if (n != strlen(k)) return 0;
+    for (uint32_t i = 0; i < n; i++) if (vx_le16(u + 2 * i) != (uint8_t)k[i]) return 0;
+    return 1;
+}
+/* The parent locator item (par_off, par_len), parsed into v->par. */
+static int vx_locator(Vhdx *v)
+{
+    if (v->par_len < 20 || v->par_len > VHDX_LOCATOR_MAX) return vx_fail(v, "its parent locator has %u bytes", v->par_len);
+    uint8_t *b = (uint8_t *)malloc(v->par_len);
+    if (!b) return vx_fail(v, "out of memory");
+    int ok = 0, seen[5] = { 0 };
+    if (!v->io.pread(v->io.ctx, v->meta_off + v->par_off, b, v->par_len)) { vx_fail(v, "cannot read its parent locator"); goto done; }
+    if (memcmp(b, vx_g_loctype, 16)) { vx_fail(v, "its parent locator is of a type vslop does not know"); goto done; }
+    uint32_t cnt = vx_le16(b + 18);
+    if (cnt > VHDX_LOCATOR_KEYS || 20 + 12 * cnt > v->par_len) { vx_fail(v, "its parent locator has %u entries", cnt); goto done; }
+    memset(&v->par, 0, sizeof v->par);
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t *e = b + 20 + 12 * i;
+        uint32_t ko = vx_le32(e), vo = vx_le32(e + 4), kl = vx_le16(e + 8), vl = vx_le16(e + 10);
+        if (!kl || !vl || kl % 2 || vl % 2 || ko > v->par_len || kl > v->par_len - ko || vo > v->par_len || vl > v->par_len - vo)
+            { vx_fail(v, "an entry of its parent locator lies outside it"); goto done; }
+        const uint8_t *k = b + ko, *val = b + vo;
+        uint32_t ku = kl / 2, vu = vl / 2;
+        int which = vx_key_is(k, ku, "parent_linkage") ? 0 : vx_key_is(k, ku, "parent_linkage2") ? 1 :
+                    vx_key_is(k, ku, "relative_path") ? 2 : vx_key_is(k, ku, "absolute_win32_path") ? 3 :
+                    vx_key_is(k, ku, "volume_path") ? 4 : -1;
+        if (which < 0) continue;   /* a key vslop does not use */
+        if (seen[which]++) { vx_fail(v, "its parent locator has a key twice"); goto done; }
+        int good = which == 0 ? vx_guid_parse16(val, vu, v->par.linkage) :
+                   which == 1 ? (v->par.has_linkage2 = vx_guid_parse16(val, vu, v->par.linkage2)) :
+                   which == 2 ? utf16_path_to8(val, vu, v->par.rel) :
+                   which == 3 ? utf16_path_to8(val, vu, v->par.abs) : 1;
+        if (!good) { vx_fail(v, "a value in its parent locator is not valid"); goto done; }
+    }
+    if (!seen[0]) { vx_fail(v, "its parent locator has no parent_linkage"); goto done; }
+    if (!v->par.rel[0] && !v->par.abs[0]) { vx_fail(v, "its parent locator names no path"); goto done; }
+    ok = 1;
+done:
+    free(b);
+    return ok;
+}
+/* The locator item for (linkage, rel, abs): *n bytes into out (VHDX_LOCATOR_MAX). 1 = ok. */
+static int vx_locator_build(const uint8_t linkage[16], const char *rel, const char *abs, uint8_t *out, uint32_t *n)
+{
+    static uint8_t r16[2 * VHDX_PATH_UNITS], a16[2 * VHDX_PATH_UNITS];
+    int ru = rel && rel[0] ? utf16_path_from8(rel, r16) : 0, au = abs && abs[0] ? utf16_path_from8(abs, a16) : 0;
+    if (ru < 0 || au < 0 || (!ru && !au)) return 0;
+    static const char *const keys[3] = { "parent_linkage", "relative_path", "absolute_win32_path" };
+    uint8_t g16[76];
+    vx_guid_text16(linkage, g16);
+    const uint8_t *vals[3] = { g16, r16, a16 };
+    uint32_t vlen[3] = { 76, (uint32_t)ru * 2, (uint32_t)au * 2 };
+    uint32_t cnt = 0;
+    for (int i = 0; i < 3; i++) cnt += vlen[i] > 0;
+    memset(out, 0, VHDX_LOCATOR_MAX);
+    memcpy(out, vx_g_loctype, 16);
+    vx_put16(out + 18, (uint16_t)cnt);
+    uint32_t o = 20 + 12 * cnt, e = 20;
+    for (int i = 0; i < 3; i++) {
+        if (!vlen[i]) continue;
+        uint32_t kl = (uint32_t)strlen(keys[i]) * 2;
+        if (o + kl + vlen[i] > VHDX_LOCATOR_MAX) return 0;
+        vx_put32(out + e, o);
+        for (uint32_t j = 0; j < kl / 2; j++) vx_put16(out + o + 2 * j, (uint16_t)keys[i][j]);
+        o += kl;
+        vx_put32(out + e + 4, o);
+        memcpy(out + o, vals[i], vlen[i]);
+        o += vlen[i];
+        vx_put16(out + e + 8, (uint16_t)kl);
+        vx_put16(out + e + 10, (uint16_t)vlen[i]);
+        e += 12;
+    }
+    *n = o;
+    return 1;
+}
+
 /* one known metadata item's value: exactly len bytes */
 static int vx_meta_item(Vhdx *v, uint32_t off, uint32_t ilen, uint8_t *out, uint32_t len)
 {
@@ -477,6 +675,7 @@ static int vx_metadata(Vhdx *v)
             continue;
         }
         if (have[k]++) { vx_fail(v, "its metadata lists an item twice"); goto done; }
+        if (k == 5) { v->par_off = off; v->par_len = len; v->par_ent = i; }
         int r = k == 0 ? vx_meta_item(v, off, len, fp, 8) : k == 1 ? vx_meta_item(v, off, len, vs, 8) :
                 k == 2 ? vx_meta_item(v, off, len, ls, 4) : k == 3 ? vx_meta_item(v, off, len, ps, 4) :
                 k == 4 ? vx_meta_item(v, off, len, v->page83, 16) : 1;
@@ -495,7 +694,7 @@ static int vx_metadata(Vhdx *v)
     if (!v->size || v->size > VHDX_SIZE_MAX || v->size % v->lss)
         { vx_fail(v, "a disk size of %llu bytes (whole sectors, at most 64 TB)", (unsigned long long)v->size); goto done; }
     if (v->has_parent && !have[5]) { vx_fail(v, "it is a differencing disk without a parent locator"); goto done; }
-    ok = 1;
+    ok = !v->has_parent || vx_locator(v);
 done:
     free(t);
     return ok;
@@ -533,7 +732,10 @@ static int vx_bat(Vhdx *v)
             continue;
         }
         uint32_t b = i - i / (v->chunk + 1);
-        if (b >= v->nblocks) return vx_fail(v, "its BAT does not fit the disk");   /* (not reached: nbat's formula) */
+        if (b >= v->nblocks) {   /* a differencing disk's BAT is whole chunks: entries past the disk hold nothing */
+            if (st != VX_NOT_PRESENT) return vx_fail(v, "BAT entry %u lies past the disk's end", i);
+            continue;
+        }
         switch (st) {
         case VX_NOT_PRESENT: case VX_UNDEFINED: case VX_ZERO: case VX_UNMAPPED: case VX_UNMAPPED_OLD:
             break;
@@ -553,11 +755,12 @@ static int vx_bat(Vhdx *v)
 }
 
 /* ------------------------------------------------------------ open, close */
-Vhdx *vhdx_open(const VhdxIo *io, int rw, int allow_parent, char *err, size_t errn)
+Vhdx *vhdx_open(const VhdxIo *io, int rw, unsigned flags, char *err, size_t errn)
 {
     Vhdx *v = (Vhdx *)calloc(1, sizeof *v);
     if (!v) { snprintf(err, errn, "out of memory"); return NULL; }
     v->io = *io;
+    v->flags = flags;
     v->rw = rw && io->pwrite && io->flush && io->resize && io->random;
     v->fsize = io->size;
     uint8_t id[8];
@@ -566,11 +769,12 @@ Vhdx *vhdx_open(const VhdxIo *io, int rw, int allow_parent, char *err, size_t er
     else if (v->fsize < 3ull * VHDX_MB || v->fsize > VHDX_FILE_MAX) vx_fail(v, "a file of %llu bytes cannot be a VHDX", (unsigned long long)v->fsize);
     else if (!io->pread(io->ctx, 0, id, 8) || !vhdx_probe(id, 8)) vx_fail(v, "no VHDX file identifier");
     else if (!vx_headers(v) || vx_replay(v) < 0 || !vx_regions(v) || !vx_metadata(v)) ;
-    else if (v->has_parent && !allow_parent)
+    else if (v->has_parent && !(flags & VHDX_ALLOW_PARENT))
         vx_fail(v, "it is a differencing disk (a snapshot or linked clone of another VHDX): not supported yet");
     else ok = vx_bat(v);
     if (!ok) {
         snprintf(err, errn, "%s", v->err[0] ? v->err : "damaged");
+        vx_ov_free(v);
         free(v->bat);
         free(v);
         return NULL;
@@ -606,6 +810,7 @@ int vhdx_close(Vhdx *v)
         static const uint8_t none[16];
         ok = v->io.flush(v->io.ctx) && vx_hdr_put2(v, NULL, NULL, none);
     }
+    vx_ov_free(v);
     free(v->bat);
     free(v);
     return ok;
@@ -617,6 +822,58 @@ static int vx_range_ok(Vhdx *v, uint64_t off, uint32_t n)
     if (!v->bat || off > v->size || n > v->size - off) return vx_fail(v, "a request outside the disk");
     return 1;
 }
+/* what [off, off + k) of block b holds when it is not fully present here:
+ * the parent's (or zeros), or zeros this file records */
+static int vx_inherits(const Vhdx *v, uint32_t st)
+{
+    return v->has_parent && (st == VX_NOT_PRESENT || st == VX_UNDEFINED);
+}
+static int vx_parent_read(Vhdx *v, uint64_t off, uint8_t *p, uint32_t k)
+{
+    if (!v->prd) return vx_fail(v, "its parent disk is not open");
+    return v->prd(v->pctx, off, p, k) || vx_fail(v, "cannot read its parent disk");
+}
+/* The sector bitmap bits of [off, off + k) (one block): bm gets one byte
+ * per sector (1 = present here). */
+static int vx_bitmap(Vhdx *v, uint64_t off, uint32_t k, uint8_t *bm)
+{
+    uint32_t b = (uint32_t)(off / v->block), c = b / v->chunk;
+    uint64_t e = vx_bat_get(v, c * (v->chunk + 1) + v->chunk);
+    if ((e & 7) != VX_SB_PRESENT) return vx_fail(v, "a partly present block has no sector bitmap");
+    uint64_t s0 = (off - (uint64_t)c * v->chunk * v->block) / v->lss, s1 = s0 + (k + v->lss - 1) / v->lss;
+    uint64_t b0 = s0 / 8, b1 = (s1 + 7) / 8;   /* bytes of the 1 MB bitmap, inside it */
+    uint8_t tmp[4096];
+    for (uint64_t at = b0; at < b1; at += sizeof tmp) {
+        uint32_t m = (uint32_t)(b1 - at < sizeof tmp ? b1 - at : sizeof tmp);
+        if (!v->io.pread(v->io.ctx, (e & VX_OFF_MASK) + at, tmp, m)) return vx_fail(v, "cannot read a sector bitmap");
+        for (uint64_t s = at * 8 > s0 ? at * 8 : s0; s < s1 && s < (at + m) * 8; s++)
+            bm[s - s0] = tmp[s / 8 - at] >> (s % 8) & 1;
+    }
+    return 1;
+}
+/* a partly present block's [off, off + k): present sectors from the file at
+ * base (the block's data), the others from the parent */
+static int vx_read_partial(Vhdx *v, uint64_t off, uint8_t *p, uint32_t k, uint64_t base)
+{
+    uint32_t ns = (uint32_t)((off % v->lss + k + v->lss - 1) / v->lss);
+    uint8_t *bm = (uint8_t *)malloc(ns);
+    if (!bm) return vx_fail(v, "out of memory");
+    int ok = vx_bitmap(v, off - off % v->lss, (uint32_t)(ns * v->lss), bm);
+    uint64_t in0 = off % v->block, first = off - off % v->lss;
+    for (uint32_t i = 0; ok && i < ns; ) {
+        uint32_t j = i;
+        while (j < ns && bm[j] == bm[i]) j++;
+        uint64_t a = first + (uint64_t)i * v->lss, z = first + (uint64_t)j * v->lss;
+        if (a < off) a = off;
+        if (z > off + k) z = off + k;
+        uint32_t m = (uint32_t)(z - a);
+        ok = bm[i] ? (v->io.pread(v->io.ctx, base + in0 + (a - off), p + (a - off), m) || vx_fail(v, "cannot read it"))
+                   : vx_parent_read(v, a, p + (a - off), m);
+        i = j;
+    }
+    free(bm);
+    return ok;
+}
 int vhdx_read(Vhdx *v, uint64_t off, void *buf, uint32_t n)
 {
     if (!vx_range_ok(v, off, n)) return 0;
@@ -625,10 +882,15 @@ int vhdx_read(Vhdx *v, uint64_t off, void *buf, uint32_t n)
         uint32_t b = (uint32_t)(off / v->block), in = (uint32_t)(off % v->block);
         uint32_t k = v->block - in < n ? v->block - in : n;
         uint64_t e = vx_bat_get(v, vx_bat_index(v, b));
-        if ((e & 7) == VX_FULL) {
+        uint32_t st = (uint32_t)(e & 7);
+        if (st == VX_FULL) {
             if (!v->io.pread(v->io.ctx, (e & VX_OFF_MASK) + in, p, k)) return vx_fail(v, "cannot read it");
+        } else if (st == VX_PARTIAL) {
+            if (!vx_read_partial(v, off, p, k, e & VX_OFF_MASK)) return 0;
+        } else if (vx_inherits(v, st)) {
+            if (!vx_parent_read(v, off, p, k)) return 0;
         } else {
-            memset(p, 0, k);   /* not present, zero, unmapped, undefined: zeros in a disk without a parent */
+            memset(p, 0, k);   /* zero, unmapped (or nothing, without a parent): zeros */
         }
         p += k; off += k; n -= k;
     }
@@ -636,13 +898,23 @@ int vhdx_read(Vhdx *v, uint64_t off, void *buf, uint32_t n)
 }
 int vhdx_hole(const Vhdx *v, uint64_t off, uint64_t n)
 {
-    if (!v->bat || off > v->size || n > v->size - off) return 0;
+    if (!v->bat || v->has_parent || off > v->size || n > v->size - off) return 0;
     for (uint64_t end = off + n; off < end; off = (off / v->block + 1) * v->block)
         if ((vx_bat_get(v, vx_bat_index(v, (uint32_t)(off / v->block))) & 7) == VX_FULL) return 0;
     return 1;
 }
-/* The first change of this open: new file and data write GUIDs (a child
- * made on this disk sees it changed) and a new log, in both headers. */
+int vhdx_extent(const Vhdx *v, uint64_t off, uint64_t *len)
+{
+    *len = 0;
+    if (!v->bat || off >= v->size) return 0;
+    uint64_t end = (off / v->block + 1) * v->block;
+    *len = (end < v->size ? end : v->size) - off;
+    uint32_t st = (uint32_t)(vx_bat_get(v, vx_bat_index(v, (uint32_t)(off / v->block))) & 7);
+    return v->has_parent ? !vx_inherits(v, st) : st == VX_FULL;
+}
+/* The first change of this open: a new file write GUID (and, unless
+ * VHDX_KEEP_DATA_GUID, data write GUID: a child made on this disk sees it
+ * changed) and a new log, in both headers. */
 static int vx_session(Vhdx *v)
 {
     if (v->session) return 1;
@@ -650,72 +922,123 @@ static int vx_session(Vhdx *v)
     uint8_t g[48];
     if (!v->io.random(g, sizeof g)) return vx_fail(v, "no random numbers from the host");
     if (vx_zero16(g + 32)) g[32] = 1;
-    if (!vx_hdr_put2(v, g, g + 16, g + 32)) return 0;
+    if (!vx_hdr_put2(v, g, v->flags & VHDX_KEEP_DATA_GUID ? NULL : g + 16, g + 32)) return 0;
     memcpy(v->log_guid, g + 32, 16);
     v->log_seq = 1;
     v->log_pos = 0;
     v->session = 1;
     return 1;
 }
-/* One 4 KB page of the file through the log: the entry written and flushed,
- * then the page in place and flushed. */
-static int vx_log_page(Vhdx *v, uint64_t at, const uint8_t page[VX_SECTOR])
+#define VX_LOG_PAGES 32   /* 4 KB pages in one entry of ours (the BAT's, a relink's) */
+/* n 4 KB pages of the file (pages[i] for at[i]) through the log, as one
+ * entry: the entry written and flushed, then the pages in place and
+ * flushed, then the entry made invalid and flushed. */
+static int vx_log_pages(Vhdx *v, uint32_t n, const uint64_t *at, const uint8_t *pages)
 {
-    uint8_t e[2 * VX_SECTOR];
+    if (!n || n > VX_LOG_PAGES) return vx_fail(v, "internal: %u pages in one log entry", n);
+    uint32_t len = (n + 1) * VX_SECTOR;
+    uint8_t *e = (uint8_t *)calloc(1, len);
+    if (!e) return vx_fail(v, "out of memory");
     uint64_t seq = v->log_seq;
-    if ((uint64_t)v->log_pos + sizeof e > v->log_len) v->log_pos = 0;
-    memset(e, 0, sizeof e);
+    if ((uint64_t)v->log_pos + len > v->log_len) v->log_pos = 0;
     memcpy(e, "loge", 4);
-    vx_put32(e + 8, sizeof e);
+    vx_put32(e + 8, len);
     vx_put32(e + 12, v->log_pos);     /* the tail: every older entry is applied and flushed */
     vx_put64(e + 16, seq);
-    vx_put32(e + 24, 1);
+    vx_put32(e + 24, n);
     memcpy(e + 32, v->log_guid, 16);
     vx_put64(e + 48, v->fsize);       /* FlushedFileOffset */
     vx_put64(e + 56, v->fsize);       /* LastFileOffset */
-    uint8_t *d = e + 64, *s = e + VX_SECTOR;
-    memcpy(d, "desc", 4);
-    memcpy(d + 4, page + VX_SECTOR - 4, 4);
-    memcpy(d + 8, page, 8);
-    vx_put64(d + 16, at);
-    vx_put64(d + 24, seq);
-    memcpy(s, "data", 4);
-    vx_put32(s + 4, (uint32_t)(seq >> 32));
-    memcpy(s + 8, page + 8, VX_SECTOR - 12);
-    vx_put32(s + VX_SECTOR - 4, (uint32_t)seq);
-    vx_put32(e + 4, vhdx_crc32c(0, e, sizeof e));
-    if (!v->io.pwrite(v->io.ctx, v->log_off + v->log_pos, e, sizeof e) || !v->io.flush(v->io.ctx))
-        return vx_fail(v, "cannot write its log");
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *page = pages + (size_t)i * VX_SECTOR;
+        uint8_t *d = e + 64 + 32 * i, *s = e + (size_t)(i + 1) * VX_SECTOR;
+        memcpy(d, "desc", 4);
+        memcpy(d + 4, page + VX_SECTOR - 4, 4);
+        memcpy(d + 8, page, 8);
+        vx_put64(d + 16, at[i]);
+        vx_put64(d + 24, seq);
+        memcpy(s, "data", 4);
+        vx_put32(s + 4, (uint32_t)(seq >> 32));
+        memcpy(s + 8, page + 8, VX_SECTOR - 12);
+        vx_put32(s + VX_SECTOR - 4, (uint32_t)seq);
+    }
+    vx_put32(e + 4, vhdx_crc32c(0, e, len));
+    int ok = v->io.pwrite(v->io.ctx, v->log_off + v->log_pos, e, len) && v->io.flush(v->io.ctx);
+    if (!ok) { free(e); return vx_fail(v, "cannot write its log"); }
     uint64_t ent = v->log_off + v->log_pos;
-    v->log_pos += sizeof e;
+    v->log_pos += len;
     v->log_seq++;
-    if (!v->io.pwrite(v->io.ctx, at, page, VX_SECTOR) || !v->io.flush(v->io.ctx))
-        return vx_fail(v, "cannot write its BAT");
+    for (uint32_t i = 0; ok && i < n; i++) ok = v->io.pwrite(v->io.ctx, at[i], pages + (size_t)i * VX_SECTOR, VX_SECTOR);
+    if (!ok || !v->io.flush(v->io.ctx)) { free(e); return vx_fail(v, "cannot write its metadata or BAT"); }
     /* applied and flushed: the entry is no longer needed, and is made
      * invalid, so the log is empty again even if vslop never closes the file
      * (it ends with the process): read-only openers need no replay */
     memset(e, 0, VX_SECTOR);
-    if (!v->io.pwrite(v->io.ctx, ent, e, VX_SECTOR) || !v->io.flush(v->io.ctx))
-        return vx_fail(v, "cannot write its log");
-    return 1;
+    ok = v->io.pwrite(v->io.ctx, ent, e, VX_SECTOR) && v->io.flush(v->io.ctx);
+    free(e);
+    return ok || vx_fail(v, "cannot write its log");
 }
-/* block b gets a new place at the end of the file, holding [in, in + k) of
- * p and zeros elsewhere, then its BAT entry (through the log) */
-static int vx_alloc_write(Vhdx *v, uint32_t b, uint32_t in, const uint8_t *p, uint32_t k)
+/* BAT entry i becomes val (through the log) */
+static int vx_bat_set(Vhdx *v, uint32_t i, uint64_t val)
 {
-    uint64_t at = (v->fsize + VHDX_MB - 1) / VHDX_MB * VHDX_MB;
-    if (at > VHDX_FILE_MAX - v->block) return vx_fail(v, "the file is as large as it may be");
-    if (!v->io.resize(v->io.ctx, at + v->block)) return vx_fail(v, "cannot grow it (is the drive full?)");
-    v->fsize = at + v->block;
-    if (!v->io.pwrite(v->io.ctx, at + in, p, k) || !v->io.flush(v->io.ctx)) return vx_fail(v, "cannot write it");
-    uint32_t i = vx_bat_index(v, b);
     size_t pg = (size_t)i * 8 / VX_SECTOR * VX_SECTOR;
     uint8_t page[VX_SECTOR];
     memcpy(page, v->bat + pg, VX_SECTOR);
-    vx_put64(page + (size_t)i * 8 - pg, at | VX_FULL);
-    if (!vx_log_page(v, v->bat_off + pg, page)) return 0;
+    vx_put64(page + (size_t)i * 8 - pg, val);
+    uint64_t at = v->bat_off + pg;
+    if (!vx_log_pages(v, 1, &at, page)) return 0;
     memcpy(v->bat + pg, page, VX_SECTOR);
     return 1;
+}
+static int vx_all_zero(const uint8_t *p, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) if (p[i]) return 0;
+    return 1;
+}
+#define VX_PIECE VHDX_MB
+/* Block b's whole contents written at base (its data, need bytes) with
+ * [in, in + k) from p and the rest as the block reads now (st: its state;
+ * base0: its old data, a partly present block's). Zeros are not written:
+ * a new block's bytes read as zeros already (resize). */
+static int vx_fill(Vhdx *v, uint32_t b, uint32_t st, uint64_t base0, uint64_t base, uint32_t in, const uint8_t *p, uint32_t k, uint64_t need)
+{
+    uint8_t *buf = NULL;
+    uint64_t blk = (uint64_t)b * v->block;
+    int fresh = base != base0;   /* a new place: unwritten bytes are zeros */
+    int ok = 1;
+    for (uint64_t a = 0; ok && a < need; a += VX_PIECE) {
+        uint32_t m = (uint32_t)(need - a < VX_PIECE ? need - a : VX_PIECE);
+        if (a >= in && a + m <= (uint64_t)in + k) {   /* all new data */
+            ok = v->io.pwrite(v->io.ctx, base + a, p + (a - in), m) || vx_fail(v, "cannot write it");
+            continue;
+        }
+        if (!buf && !(buf = (uint8_t *)malloc(VX_PIECE))) return vx_fail(v, "out of memory");
+        if (st == VX_PARTIAL) ok = vx_read_partial(v, blk + a, buf, m, base0);
+        else if (vx_inherits(v, st)) ok = vx_parent_read(v, blk + a, buf, m);
+        else memset(buf, 0, m);
+        uint64_t lo = a > in ? a : in, hi = a + m < (uint64_t)in + k ? a + m : (uint64_t)in + k;
+        if (ok && lo < hi) memcpy(buf + (lo - a), p + (lo - in), (size_t)(hi - lo));
+        if (ok && (!fresh || !vx_all_zero(buf, m))) ok = v->io.pwrite(v->io.ctx, base + a, buf, m) || vx_fail(v, "cannot write it");
+    }
+    free(buf);
+    return ok;
+}
+/* block b (state st, entry e) gets all its data in this file: a new place
+ * at the end (or, partly present, its own), holding [in, in + k) of p and
+ * the rest as it read before; flushed; then its BAT entry, through the log */
+static int vx_alloc_write(Vhdx *v, uint32_t b, uint64_t e, const uint8_t *p, uint32_t in, uint32_t k)
+{
+    uint32_t st = (uint32_t)(e & 7);
+    uint64_t need = vx_block_need(v, b), base = e & VX_OFF_MASK;
+    if (st != VX_PARTIAL) {
+        base = (v->fsize + VHDX_MB - 1) / VHDX_MB * VHDX_MB;
+        if (base > VHDX_FILE_MAX - v->block) return vx_fail(v, "the file is as large as it may be");
+        if (!v->io.resize(v->io.ctx, base + v->block)) return vx_fail(v, "cannot grow it (is the drive full?)");
+        v->fsize = base + v->block;
+    }
+    if (!vx_fill(v, b, st, e & VX_OFF_MASK, base, in, p, k, need)) return 0;
+    if (!v->io.flush(v->io.ctx)) return vx_fail(v, "cannot write it");
+    return vx_bat_set(v, vx_bat_index(v, b), base | VX_FULL);
 }
 int vhdx_write(Vhdx *v, uint64_t off, const void *buf, uint32_t n)
 {
@@ -727,12 +1050,75 @@ int vhdx_write(Vhdx *v, uint64_t off, const void *buf, uint32_t n)
         uint64_t e = vx_bat_get(v, vx_bat_index(v, b));
         if ((e & 7) == VX_FULL) {
             if (!v->io.pwrite(v->io.ctx, (e & VX_OFF_MASK) + in, p, k)) return vx_fail(v, "cannot write it");
-        } else if (!vx_alloc_write(v, b, in, p, k)) {
+        } else if (!vx_alloc_write(v, b, e, p, in, k)) {
             return 0;
         }
         p += k; off += k; n -= k;
     }
     return 1;
+}
+
+/* ------------------------------------------------------------ the parent */
+int vhdx_parent(const Vhdx *v, VhdxParent *p)
+{
+    if (!v->has_parent) { memset(p, 0, sizeof *p); return 0; }
+    *p = v->par;
+    return 1;
+}
+void vhdx_set_parent(Vhdx *v, VhdxParentRead rd, void *ctx)
+{
+    v->prd = rd;
+    v->pctx = ctx;
+}
+int vhdx_relink(Vhdx *v, const uint8_t linkage[16], const char *rel, const char *abs)
+{
+    if (!v->has_parent) return vx_fail(v, "it is not a differencing disk");
+    if (!v->rw) return vx_fail(v, "it is open read-only");
+    /* the room the item has: up to the next item, or the region's end */
+    uint8_t *t = (uint8_t *)malloc(VX_META_TABLE), *item = t ? (uint8_t *)malloc(VHDX_LOCATOR_MAX + VX_SECTOR) : NULL;
+    int ok = 0;
+    if (!item) { free(t); return vx_fail(v, "out of memory"); }
+    if (!v->io.pread(v->io.ctx, v->meta_off, t, VX_META_TABLE)) { vx_fail(v, "cannot read its metadata"); goto done; }
+    uint32_t room = v->meta_len - v->par_off, cnt = vx_le16(t + 10), len = 0;
+    for (uint32_t i = 0; i < cnt && i < VHDX_TABLE_ENTRIES; i++) {
+        uint32_t o = vx_le32(t + 32 + 32 * i + 16), l = vx_le32(t + 32 + 32 * i + 20);
+        if (l && o > v->par_off && o - v->par_off < room) room = o - v->par_off;
+    }
+    if (room > VHDX_LOCATOR_MAX) room = VHDX_LOCATOR_MAX;
+    if (!vx_locator_build(linkage, rel, abs, item, &len)) { vx_fail(v, "the new parent's path cannot be written into a VHDX"); goto done; }
+    if (len > room) { vx_fail(v, "the new parent's path does not fit its parent locator (%u of %u bytes)", len, room); goto done; }
+    /* the pages: the table's page with the entry, the item's pages (read
+     * first: other items may share them) */
+    uint64_t at[VX_LOG_PAGES];
+    static uint8_t pages[VX_LOG_PAGES * VX_SECTOR];
+    uint64_t ent = v->meta_off + 32 + 32 * (uint64_t)v->par_ent, ipos = v->meta_off + v->par_off;
+    uint32_t span = v->par_len > len ? v->par_len : len;   /* the old item's bytes are cleared too */
+    uint64_t p0 = ipos / VX_SECTOR * VX_SECTOR, p1 = (ipos + span + VX_SECTOR - 1) / VX_SECTOR * VX_SECTOR;
+    uint32_t np = (uint32_t)((p1 - p0) / VX_SECTOR);
+    uint64_t tp = ent / VX_SECTOR * VX_SECTOR;
+    int tin = tp >= p0 && tp < p1;   /* the entry's page among the item's */
+    if (np + !tin > VX_LOG_PAGES) { vx_fail(v, "its parent locator is too large to rewrite"); goto done; }
+    if (!vx_session(v)) goto done;
+    if (!v->io.pread(v->io.ctx, p0, pages, np * VX_SECTOR)) { vx_fail(v, "cannot read its metadata"); goto done; }
+    memset(pages + (ipos - p0), 0, span);
+    memcpy(pages + (ipos - p0), item, len);
+    for (uint32_t i = 0; i < np; i++) at[i] = p0 + (uint64_t)i * VX_SECTOR;
+    uint8_t *tpage = tin ? pages + (tp - p0) : pages + (size_t)np * VX_SECTOR;
+    if (!tin) { memcpy(tpage, t + (tp - v->meta_off), VX_SECTOR); at[np++] = tp; }
+    vx_put32(tpage + (ent - tp) + 20, len);
+    if (!vx_log_pages(v, np, at, pages)) goto done;
+    v->par_len = len;
+    VhdxParent np2;
+    memset(&np2, 0, sizeof np2);
+    memcpy(np2.linkage, linkage, 16);
+    snprintf(np2.rel, sizeof np2.rel, "%s", rel ? rel : "");
+    snprintf(np2.abs, sizeof np2.abs, "%s", abs ? abs : "");
+    v->par = np2;
+    ok = 1;
+done:
+    free(t);
+    free(item);
+    return ok;
 }
 
 /* ------------------------------------------------------------ a new file */
@@ -750,22 +1136,25 @@ static void vx_meta_entry(uint8_t *m, const uint8_t guid[16], uint32_t off, uint
     vx_put32(m + 20, len);
     vx_put32(m + 24, flags);
 }
-int vhdx_build(uint64_t size, uint32_t block, int (*random)(void *p, size_t n), uint8_t **out, size_t *n, char *err, size_t errn)
+/* a new file: loc (len bytes) the parent locator of a differencing one, else NULL */
+static int vx_build(uint64_t size, uint32_t block, const uint8_t *loc, uint32_t loclen, const uint8_t *page83,
+                    int (*random)(void *p, size_t n), uint8_t **out, size_t *n, char *err, size_t errn)
 {
     *out = NULL;
     *n = 0;
-    if (!block) block = VHDX_BLOCK_DEFAULT;
+    if (!block) block = loc ? VHDX_DIFF_BLOCK : VHDX_BLOCK_DEFAULT;
     if (block < VHDX_MB || block > (256u << 20) || (block & (block - 1)))
         return snprintf(err, errn, "a VHDX block is 1 MB to 256 MB, a power of two"), 0;
     if (size < VHDX_MB || size > VHDX_SIZE_MAX || size % 512)
         return snprintf(err, errn, "a VHDX disk is 1 MB to 64 TB in whole 512-byte sectors, not %llu bytes", (unsigned long long)size), 0;
     uint64_t chunk = ((uint64_t)1 << 23) * 512 / block, nb = (size + block - 1) / block;
-    uint64_t nbat = nb + (nb - 1) / chunk;
+    uint64_t nbat = loc ? (nb + chunk - 1) / chunk * (chunk + 1) : nb + (nb - 1) / chunk;
     if (nbat > VHDX_BAT_MAX) return snprintf(err, errn, "too many blocks for a VHDX: a larger block size"), 0;
     const uint64_t log_off = VHDX_MB, meta_off = 2 * VHDX_MB, bat_off = 3 * VHDX_MB;
     uint64_t bat_len = (nbat * 8 + VHDX_MB - 1) / VHDX_MB * VHDX_MB, total = bat_off + bat_len;
     uint8_t g[48];
     if (!random(g, sizeof g)) return snprintf(err, errn, "no random numbers from the host"), 0;
+    if (page83) memcpy(g + 32, page83, 16);
     uint8_t *f = (uint8_t *)calloc(1, (size_t)total);
     if (!f) return snprintf(err, errn, "out of memory"), 0;
     memcpy(f, "vhdxfile", 8);
@@ -793,7 +1182,7 @@ int vhdx_build(uint64_t size, uint32_t block, int (*random)(void *p, size_t n), 
     }
     uint8_t *m = f + meta_off;
     memcpy(m, "metadata", 8);
-    vx_put16(m + 10, 5);
+    vx_put16(m + 10, loc ? 6 : 5);
     const uint32_t vd = 2 | 4, rq = 4;   /* IsVirtualDisk, IsRequired */
     vx_meta_entry(m + 32, vx_g_fparam, VX_META_TABLE, 8, rq);
     vx_meta_entry(m + 64, vx_g_vsize, VX_META_TABLE + 8, 8, vd);
@@ -801,12 +1190,34 @@ int vhdx_build(uint64_t size, uint32_t block, int (*random)(void *p, size_t n), 
     vx_meta_entry(m + 128, vx_g_lss, VX_META_TABLE + 32, 4, vd);
     vx_meta_entry(m + 160, vx_g_pss, VX_META_TABLE + 36, 4, vd);
     uint8_t *val = m + VX_META_TABLE;
-    vx_put32(val, block);               /* file parameters: no flags (dynamic, no parent) */
+    vx_put32(val, block);               /* file parameters: dynamic; HasParent for a differencing disk */
+    vx_put32(val + 4, loc ? 2u : 0u);
     vx_put64(val + 8, size);
     memcpy(val + 16, g + 32, 16);       /* page 83 data */
     vx_put32(val + 32, 512);
     vx_put32(val + 36, 4096);
+    if (loc) {   /* the locator in its own 64 KB, so a relink has room */
+        vx_meta_entry(m + 192, vx_g_parent, 2 * VX_META_TABLE, loclen, rq);
+        memcpy(m + 2 * VX_META_TABLE, loc, loclen);
+    }
     *out = f;                           /* the log and the BAT: zeros (empty; no block present) */
     *n = (size_t)total;
     return 1;
+}
+int vhdx_build(uint64_t size, uint32_t block, int (*random)(void *p, size_t n), uint8_t **out, size_t *n, char *err, size_t errn)
+{
+    return vx_build(size, block, NULL, 0, NULL, random, out, n, err, errn);
+}
+int vhdx_build_diff(uint64_t size, uint32_t block, const uint8_t linkage[16], const char *rel, const char *abs,
+                    const uint8_t page83[16], int (*random)(void *p, size_t n), uint8_t **out, size_t *n,
+                    char *err, size_t errn)
+{
+    uint8_t *loc = (uint8_t *)malloc(VHDX_LOCATOR_MAX);
+    uint32_t len = 0;
+    if (!loc) return snprintf(err, errn, "out of memory"), 0;
+    int ok = vx_locator_build(linkage, rel, abs, loc, &len) ||
+             (snprintf(err, errn, "the parent's path cannot be written into a VHDX (at most %d characters, no control characters)", VHDX_PATH_UNITS), 0);
+    ok = ok && vx_build(size, block, loc, len, page83, random, out, n, err, errn);
+    free(loc);
+    return ok;
 }

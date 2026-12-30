@@ -366,6 +366,20 @@ printf 'name = both\nengine = hcs\nhda = %s\ngpu3d = on\naudio = host\nshare = s
     "$(winepath -w $B/vm | sed 's/\\/\//g')" >$B/vm/vm.cfg
 run cfg -config "$(winepath -w $B/vm/vm.cfg)" -tpm none
 grep -q "ignored with the HCS engine.*-gpu3d.*-audio.*-share" $B/cfg.out || { cat $B/cfg.out; echo "FAIL: vm.cfg's native settings not ignored with a note"; exit 1; }
+# a VHD VM with a snapshot (a differencing VHD over its base): the top granted by Hyper-V's call, the base only
+# read access for this VM's SID (not HcsGrantVmAccess's full control); both taken back
+if command -v qemu-img >/dev/null && [ -x build/vslop ]; then
+    rm -rf $B/snapvm; mkdir -p $B/snapvm
+    qemu-img create -q -f vpc -o subformat=dynamic,force_size=on $B/snapvm/disk.vhd 8M
+    printf 'format = 2\nname = snapvm\nhda = disk.vhd\n' >$B/snapvm/vm.cfg
+    build/vslop -snapshot $B/snapvm take S1 >/dev/null 2>&1 || { echo "FAIL: a snapshot of the VHD VM"; exit 1; }
+    run chain -config "$(winepath -w $B/snapvm/vm.cfg)" -guest-os linux -tpm none
+    grep -q "the disk is a differencing image: the VM may read its 1 parent image, not change them" $B/chain.out &&
+        grep -q '^grant .*Snapshots.{.*}\.vhd' $B/chain.log && ! grep -q '^grant .*snapvm.disk\.vhd' $B/chain.log &&
+        grep -q '^revoke .*Snapshots.{.*}\.vhd' $B/chain.log ||
+        { cat $B/chain.out; grep -a "grant\|revoke" $B/chain.log; echo "FAIL: a differencing VHD's parent"; exit 1; }
+    rm -rf $B/snapvm
+else echo "note: no qemu-img or build/vslop: the differencing VHD case skipped"; fi
 if timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -audio host >$B/hand.out 2>&1 ||
    ! grep -q "\-audio cannot be used" $B/hand.out; then cat $B/hand.out; echo "FAIL: -audio by hand not refused"; exit 1; fi
 # an elevated vslop drops its privileges before the guest-facing services start; a failed drop is said, the VM runs on

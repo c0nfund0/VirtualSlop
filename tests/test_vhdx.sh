@@ -76,14 +76,17 @@ qemu-img check -q -f vhdx "$B/n.vhdx" || { echo "FAIL: qemu-img check of a VHDX 
 qemu-img compare -q -f vhdx -F raw "$B/n.vhdx" "$B/model.raw" || { echo "FAIL: qemu-img compare of a VHDX vslop did not close"; exit 1; }
 
 # a write stopped after its log entry: qemu-img (read-only) refuses the
-# file, vslop read-only refuses it, vslop read-write replays the log, and
-# then qemu-img checks it and sees the data
+# file, vslop read-only opens it with the replay in memory (the file
+# unchanged), vslop read-write replays the log, and then qemu-img checks it
+# and sees the data
 rm -f "$B/d.vhdx"
 "$B/test_vhdx" create "$B/d.vhdx" 40
 ASAN_OPTIONS=detect_leaks=0 "$B/test_vhdx" dirty "$B/d.vhdx" $((3 << 20))   # (ends without a close: leaks on purpose)
-if "$B/test_vhdx" open "$B/d.vhdx" >"$B/ro.log" 2>&1 || ! grep -q "not closed cleanly" "$B/ro.log"; then
-    cat "$B/ro.log"; echo "FAIL: a VHDX with a log to replay opened read-only"; exit 1
+sum0=$(sha256sum <"$B/d.vhdx")
+if ! "$B/test_vhdx" open "$B/d.vhdx" >"$B/ro.log" 2>&1 || ! grep -q "replayed 1" "$B/ro.log"; then
+    cat "$B/ro.log"; echo "FAIL: a VHDX with a log to replay did not open read-only"; exit 1
 fi
+[ "$(sha256sum <"$B/d.vhdx")" = "$sum0" ] || { echo "FAIL: a read-only open changed the file"; exit 1; }
 if qemu-img info -f vhdx "$B/d.vhdx" >/dev/null 2>&1; then echo "FAIL: the stopped write left no log (qemu-img opened it)"; exit 1; fi
 "$B/test_vhdx" open "$B/d.vhdx" rw | grep -q "replayed 1" || { echo "FAIL: the log was not replayed"; exit 1; }
 qemu-img check -q -f vhdx "$B/d.vhdx" || { echo "FAIL: qemu-img check after the replay"; exit 1; }

@@ -13,6 +13,7 @@ static void vh_put32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
 }
+static void vh_put64(uint8_t *p, uint64_t v) { vh_put32(p, (uint32_t)(v >> 32)); vh_put32(p + 4, (uint32_t)v); }
 /* one's complement of the byte sum, the 4 bytes at skip counted as zero */
 static uint32_t vh_sum(const uint8_t *p, size_t n, size_t skip)
 {
@@ -44,6 +45,39 @@ static int vh_cmp32(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+#define VH_W2RU 0x57327275u   /* "W2ru": a relative Windows path, UTF-16LE */
+#define VH_W2KU 0x57326B75u   /* "W2ku": an absolute one */
+/* A differencing VHD's parent: its unique id, time stamp and locators
+ * (dh: the checked dynamic header). Every locator inside the file, at
+ * most VHD_LOC_BYTES, each kind once. */
+static int vh_locators(Vhd *v, const uint8_t *dh, char *err, size_t errn)
+{
+    memcpy(v->puid, dh + 40, 16);
+    v->pts = vh_be32(dh + 56);
+    v->prel[0] = v->pabs[0] = 0;
+    int seen = 0;
+    uint8_t *b = (uint8_t *)malloc(VHD_LOC_BYTES);
+    if (!b) return vh_fail(err, errn, "out of memory");
+    int ok = 1;
+    for (int i = 0; i < 8 && ok; i++) {
+        const uint8_t *e = dh + 0x240 + 24 * i;
+        uint32_t code = vh_be32(e), len = vh_be32(e + 8);
+        uint64_t off = vh_be64(e + 16);
+        int k = code == VH_W2RU ? 1 : code == VH_W2KU ? 2 : 0;
+        if (!k || !len) continue;   /* none, or a kind vslop does not follow (Mac, the old ASCII ones) */
+        if (seen & k) ok = vh_fail(err, errn, "the differencing VHD names a kind of parent locator twice (the file is damaged)");
+        else if (len > VHD_LOC_BYTES || len % 2 || off < SEC || off > v->foot_off || v->foot_off - off < len)
+            ok = vh_fail(err, errn, "a parent locator of the differencing VHD lies outside the file or is too long");
+        else if (!v->io.rd(v->io.ctx, off, b, len)) ok = vh_fail(err, errn, "cannot read the differencing VHD's parent locator");
+        else if (!utf16_path_to8(b, len / 2, k == 1 ? v->prel : v->pabs))
+            ok = vh_fail(err, errn, "a parent locator of the differencing VHD is not a valid path");
+        seen |= k;
+    }
+    free(b);
+    if (ok && !v->prel[0] && !v->pabs[0]) ok = vh_fail(err, errn, "the differencing VHD names no Windows path to its parent");
+    return ok;
+}
+
 /* The dynamic header and the BAT, checked (disk_vhd.h "Untrusted input"). */
 static int vh_dynamic(Vhd *v, char *err, size_t errn)
 {
@@ -70,6 +104,8 @@ static int vh_dynamic(Vhd *v, char *err, size_t errn)
         vh_overlap(bat, bat_bytes, doff, sizeof dh))
         return vh_fail(err, errn, "the VHD's block table is outside the file or on its header (the file is damaged)");
     v->bat_off = bat;
+    v->doff = doff;
+    if (v->diff && !vh_locators(v, dh, err, errn)) return 0;
     v->bat = (uint32_t *)malloc((size_t)v->nblk * 4 + 4);
     v->full = (uint8_t *)calloc((size_t)v->nblk + 1, 1);
     uint32_t *sorted = (uint32_t *)malloc((size_t)v->nblk * 4 + 4);
@@ -99,7 +135,8 @@ static int vh_dynamic(Vhd *v, char *err, size_t errn)
     return ok;
 }
 
-Vhd *vhd_open_io(const VhdIo *io, int ro, char *err, size_t errn)
+Vhd *vhd_open_io(const VhdIo *io, int ro, char *err, size_t errn) { return vhd_open_io2(io, ro, 0, err, errn); }
+Vhd *vhd_open_io2(const VhdIo *io, int ro, unsigned flags, char *err, size_t errn)
 {
     err[0] = 0;
     int k = vhd_kind(io);
@@ -119,8 +156,9 @@ Vhd *vhd_open_io(const VhdIo *io, int ro, char *err, size_t errn)
         v->size = vh_be64(v->foot + 48);
         v->foot_off = io->size - SEC;
         if (vh_be32(v->foot + 12) >> 16 != 1) ok = vh_fail(err, errn, "the VHD is of a format version vslop does not read");
-        else if (type == 4) ok = vh_fail(err, errn, "it is a differencing VHD (built on a parent disk): not read yet; merge it first");
-        else if (type != 2 && type != 3) ok = vh_fail(err, errn, "the VHD's disk type is not fixed or dynamic");
+        else if (type == 4 && !(flags & VHD_ALLOW_PARENT))
+            ok = vh_fail(err, errn, "it is a differencing VHD (built on a parent disk), opened here only as a disk's image");
+        else if (type != 2 && type != 3 && type != 4) ok = vh_fail(err, errn, "the VHD's disk type is not fixed, dynamic or differencing");
         else if (!v->size || v->size % SEC || v->size > VHD_MAX_BYTES)
             ok = vh_fail(err, errn, "the VHD's size is not whole sectors of at most 2040 GB");
         else if (v->foot[84] && !ro)
@@ -129,6 +167,7 @@ Vhd *vhd_open_io(const VhdIo *io, int ro, char *err, size_t errn)
             if (v->size > v->foot_off) ok = vh_fail(err, errn, "the fixed VHD is smaller than its footer says (the file is cut short)");
         } else {
             v->dyn = 1;
+            v->diff = type == 4;
             if (io->size % SEC) ok = vh_fail(err, errn, "the dynamic VHD is not whole sectors long (the file is damaged)");
             else ok = vh_dynamic(v, err, errn);
         }
@@ -168,16 +207,18 @@ int vhd_read(Vhd *v, uint64_t off, uint8_t *buf, uint32_t n)
         uint32_t k = v->bsize - in < n ? v->bsize - in : n;
         uint32_t e = v->bat[b];
         if (e == VHD_FREE) {
-            memset(buf, 0, k);
+            if (v->diff) { if (!v->prd || !v->prd(v->pctx, off, buf, k)) { free(bm); return 0; } }
+            else memset(buf, 0, k);
         } else {
             if (!bm && !v->full[b] && !(bm = (uint8_t *)malloc(v->bmp))) return 0;
             int full = vh_full(v, b, bm);
             ok = full >= 0 && v->io.rd(v->io.ctx, (uint64_t)e * SEC + v->bmp + in, buf, k);
             for (uint32_t s = in / SEC; ok && !full && s <= (in + k - 1) / SEC; s++) {
-                if (vh_bit(bm, s)) continue;   /* absent: zeros, whatever the file has there */
+                if (vh_bit(bm, s)) continue;   /* absent: zeros (the parent's), whatever the file has there */
                 uint32_t a = s * SEC > in ? s * SEC - in : 0, z = (s + 1) * SEC - in;
                 if (z > k) z = k;
-                memset(buf + a, 0, z - a);
+                if (!v->diff) memset(buf + a, 0, z - a);
+                else ok = v->prd && v->prd(v->pctx, off + a, buf + a, z - a);
             }
         }
         off += k; buf += k; n -= k;
@@ -194,6 +235,10 @@ static int vh_alloc(Vhd *v, uint32_t b, uint32_t in, const uint8_t *data, uint32
     uint8_t *blk = (uint8_t *)calloc(1, (size_t)span);
     if (!blk) return 0;
     memset(blk, 0xFF, v->bmp);
+    if (v->diff) {   /* the rest of the block as it read: the parent's */
+        uint64_t at0 = (uint64_t)b * v->bsize, m = v->size - at0 < v->bsize ? v->size - at0 : v->bsize;
+        if (!v->prd || !v->prd(v->pctx, at0, blk + v->bmp, (uint32_t)m)) { free(blk); return 0; }
+    }
     memcpy(blk + v->bmp + in, data, k);
     if (!v->io.wr(v->io.ctx, nf, v->foot, SEC)) {   /* 1: the footer, after the new block */
         if (v->io.trunc) v->io.trunc(v->io.ctx, at + SEC);
@@ -241,49 +286,145 @@ int vhd_write(Vhd *v, uint64_t off, const uint8_t *buf, uint32_t n)
     return 1;
 }
 
+/* ------------------------------------------------------------ differencing VHDs */
+void vhd_set_parent(Vhd *v, int (*rd)(void *ctx, uint64_t off, void *buf, uint32_t n), void *ctx)
+{
+    v->prd = rd;
+    v->pctx = ctx;
+}
+int vhd_extent(const Vhd *v, uint64_t off, uint64_t *len)
+{
+    *len = 0;
+    if (off >= v->size) return 0;
+    if (!v->dyn) { *len = v->size - off; return 1; }
+    uint64_t end = (off / v->bsize + 1) * v->bsize;
+    *len = (end < v->size ? end : v->size) - off;
+    return v->bat[off / v->bsize] != VHD_FREE;
+}
+/* vslop's differencing VHD: two header slots, each with its two locators */
+#define VH_HDR_A   512u
+#define VH_HDR_B   1536u
+#define VH_LOC_A   2560u                       /* slot A: W2ru, then W2ku, VHD_LOC_BYTES each */
+#define VH_LOC_B   (VH_LOC_A + 2 * VHD_LOC_BYTES)
+#define VH_BAT     (VH_LOC_B + 2 * VHD_LOC_BYTES)
+/* the dynamic header dh's parent fields and locators for slot (0 A, 1 B);
+ * the locators' data into loc (2 * VHD_LOC_BYTES) */
+static int vh_parent_fields(uint8_t *dh, int slot, const uint8_t puid[16], uint32_t pts, const char *rel, const char *abs,
+                            uint8_t *loc, char *err, size_t errn)
+{
+    static uint8_t u[2][2 * UTF16_PATH_UNITS];
+    int n[2] = { rel && rel[0] ? utf16_path_from8(rel, u[0]) : 0, abs && abs[0] ? utf16_path_from8(abs, u[1]) : 0 };
+    if (n[0] < 0 || n[1] < 0 || (!n[0] && !n[1]))
+        return vh_fail(err, errn, "the parent's path cannot be written into a VHD (at most 1024 characters, no control characters)");
+    memcpy(dh + 40, puid, 16);
+    vh_put32(dh + 56, pts);
+    memset(dh + 0x40, 0, 512 + 8 * 24);
+    /* the parent's name: the last part of a path, UTF-16 big-endian, at most 256 units */
+    int src = n[0] ? 0 : 1, from = 0;
+    for (int i = 0; i < n[src]; i++) {
+        uint16_t c = (uint16_t)(u[src][2 * i] | u[src][2 * i + 1] << 8);
+        if (c == '\\' || c == '/') from = i + 1;
+    }
+    for (int i = from, o = 0; i < n[src] && o < 256; i++, o++) {
+        dh[0x40 + 2 * o] = u[src][2 * i + 1];
+        dh[0x40 + 2 * o + 1] = u[src][2 * i];
+    }
+    memset(loc, 0, 2 * VHD_LOC_BYTES);
+    uint64_t base = slot ? VH_LOC_B : VH_LOC_A;
+    for (int k = 0, e = 0; k < 2; k++) {
+        if (!n[k]) continue;
+        uint8_t *ent = dh + 0x240 + 24 * e++;
+        vh_put32(ent, k ? VH_W2KU : VH_W2RU);
+        vh_put32(ent + 4, VHD_LOC_BYTES);   /* the space, in bytes, as Windows writes it */
+        vh_put32(ent + 8, (uint32_t)n[k] * 2);
+        vh_put64(ent + 16, base + (uint64_t)k * VHD_LOC_BYTES);
+        memcpy(loc + (size_t)k * VHD_LOC_BYTES, u[k], (size_t)n[k] * 2);
+    }
+    vh_put32(dh + 36, 0);
+    vh_put32(dh + 36, vh_sum(dh, 1024, 36));
+    return 1;
+}
+int vhd_build_diff(uint64_t size, uint32_t bsize, const uint8_t puid[16], uint32_t pts, const char *rel, const char *abs,
+                   const uint8_t id[16], uint32_t timestamp, uint8_t **out, size_t *n, char *err, size_t errn)
+{
+    *out = NULL;
+    *n = 0;
+    if (!bsize) bsize = VHD_BLOCK;
+    if (bsize < VHD_BS_MIN || bsize > VHD_BS_MAX || (bsize & (bsize - 1))) return vh_fail(err, errn, "a VHD block is 64 KB to 32 MB, a power of two");
+    if (!size || size % SEC || size > VHD_MAX_BYTES) return vh_fail(err, errn, "a VHD is whole sectors of at most 2040 GB");
+    uint64_t entries = (size + bsize - 1) / bsize, bat_bytes = (entries * 4 + SEC - 1) / SEC * SEC;
+    if (entries > VHD_BAT_MAX) return vh_fail(err, errn, "too many blocks for a VHD");
+    size_t total = (size_t)(VH_BAT + bat_bytes + SEC);
+    uint8_t *f = (uint8_t *)calloc(1, total);
+    if (!f) return vh_fail(err, errn, "out of memory");
+    uint8_t foot[SEC];
+    vhd_footer(foot, size, id, timestamp);
+    vh_put32(foot + 60, 4);   /* differencing */
+    vh_put32(foot + 64, 0);
+    vh_put32(foot + 64, vh_sum(foot, SEC, 64));
+    memcpy(f, foot, SEC);
+    memcpy(f + total - SEC, foot, SEC);
+    uint8_t *dh = f + VH_HDR_A;
+    memcpy(dh, "cxsparse", 8);
+    vh_put64(dh + 8, ~0ull);
+    vh_put64(dh + 16, VH_BAT);
+    vh_put32(dh + 24, 0x00010000);
+    vh_put32(dh + 28, (uint32_t)entries);
+    vh_put32(dh + 32, bsize);
+    if (!vh_parent_fields(dh, 0, puid, pts, rel, abs, f + VH_LOC_A, err, errn)) { free(f); return 0; }
+    memset(f + VH_BAT, 0xFF, (size_t)entries * 4);   /* no block stored: all the parent's */
+    *out = f;
+    *n = total;
+    return 1;
+}
+int vhd_relink(Vhd *v, const uint8_t puid[16], uint32_t pts, const char *rel, const char *abs, char *err, size_t errn)
+{
+    if (!v->diff || v->ro) return vh_fail(err, errn, "it is not a differencing VHD open for writing");
+    if ((v->doff != VH_HDR_A && v->doff != VH_HDR_B) || v->bat_off < VH_BAT)
+        return vh_fail(err, errn, "it is not one of vslop's differencing VHDs (no room for a second header)");
+    int slot = v->doff == VH_HDR_A;   /* the one not in use */
+    uint8_t dh[1024], *loc = (uint8_t *)malloc(2 * VHD_LOC_BYTES);
+    if (!loc) return vh_fail(err, errn, "out of memory");
+    int ok = v->io.rd(v->io.ctx, v->doff, dh, sizeof dh) || vh_fail(err, errn, "cannot read its header");
+    ok = ok && vh_parent_fields(dh, slot, puid, pts, rel, abs, loc, err, errn);
+    /* 1: the new header and locators where nothing reads them yet */
+    ok = ok && ((v->io.wr(v->io.ctx, slot ? VH_LOC_B : VH_LOC_A, loc, 2 * VHD_LOC_BYTES) &&
+                 v->io.wr(v->io.ctx, slot ? VH_HDR_B : VH_HDR_A, dh, sizeof dh) &&
+                 (!v->io.flush || v->io.flush(v->io.ctx))) || vh_fail(err, errn, "cannot write it"));
+    free(loc);
+    if (!ok) return 0;
+    /* 2: the footer names it: one sector at the end, then the copy at 0 */
+    uint8_t foot[SEC];
+    memcpy(foot, v->foot, SEC);
+    vh_put64(foot + 16, slot ? VH_HDR_B : VH_HDR_A);
+    vh_put32(foot + 64, 0);
+    vh_put32(foot + 64, vh_sum(foot, SEC, 64));
+    if (!v->io.wr(v->io.ctx, v->foot_off, foot, SEC) || (v->io.flush && !v->io.flush(v->io.ctx)))
+        return vh_fail(err, errn, "cannot write its footer");
+    memcpy(v->foot, foot, SEC);
+    v->doff = slot ? VH_HDR_B : VH_HDR_A;
+    memcpy(v->puid, puid, 16);
+    v->pts = pts;
+    snprintf(v->prel, sizeof v->prel, "%s", rel ? rel : "");
+    snprintf(v->pabs, sizeof v->pabs, "%s", abs ? abs : "");
+    if (!v->io.wr(v->io.ctx, 0, foot, SEC) || (v->io.flush && !v->io.flush(v->io.ctx)))
+        return vh_fail(err, errn, "cannot write its footer's copy");
+    return 1;
+}
+
 /* ------------------------------------------------------------ the disk layer */
 typedef struct { HostFile h; } VhFile;
 static int vh_hrd(void *c, uint64_t off, void *buf, uint32_t n) { return host_pread(((VhFile *)c)->h, off, buf, n); }
 static int vh_hwr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(((VhFile *)c)->h, off, buf, n); }
 /* (host_io_error() is left to the caller: the failed write's reason, a full drive, decides the hold) */
-static int vh_htrunc(void *c, uint64_t size) { return host_truncate(((VhFile *)c)->h, size); }
 
 int vhd_file_is(HostFile f)
 {
     VhFile vf = { f };
-    VhdIo io = { &vf, vh_hrd, vh_hwr, NULL, host_size(f) };
+    VhdIo io = { &vf, vh_hrd, vh_hwr, NULL, host_size(f), NULL };
     int k = vhd_kind(&io);
     host_io_error();
     return k != 0;
 }
 
-int vhd_attach(Disk *d, char *err, size_t errn)
-{
-    VhFile *vf = (VhFile *)calloc(1, sizeof *vf);
-    if (!vf) { snprintf(err, errn, "out of memory"); return -1; }
-    vf->h = d->h;
-    VhdIo io = { vf, vh_hrd, vh_hwr, vh_htrunc, host_size(d->h) };
-    Vhd *v = vhd_open_io(&io, d->ro, err, errn);
-    host_io_error();
-    if (!v) { free(vf); return err[0] ? -1 : 0; }
-    v->file = vf;
-    d->vhd = v;
-    d->nsec = v->size / d->ssz;
-    return 1;
-}
-void vhd_rebind(Disk *d) { if (d->vhd) ((VhFile *)d->vhd->file)->h = d->h; }
-void vhd_detach(Disk *d)
-{
-    if (!d->vhd) return;
-    free(d->vhd->file);
-    vhd_free(d->vhd);
-    d->vhd = NULL;
-}
-int vhd_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr)
-{
-    Vhd *v = d->vhd;
-    if (!wr) return vhd_read(v, off, buf, n);
-    int ok = vhd_write(v, off, buf, n);
-    d->fsize = v->foot_off + SEC;   /* disk_reopen() knows the file by its size */
-    return ok;
-}
+/* vhd_attach(), vhd_rw(), vhd_rebind(), vhd_detach(): disk_chain.c (a VHD may be the top of a chain) */

@@ -6,6 +6,7 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
+#include "disk/disk_chain.h"
 #include "disk/vhd_write.h"
 #include "disk/disk_vhd.h"
 #include "disk/disk_vhdx.h"
@@ -388,15 +389,21 @@ static int dc_link_build(const DcPlan *p, char *err, size_t errn)
         uint8_t pu[16], pm[16];
         uint64_t size = I->size;
         memcpy(pu, I->uuid, 16); memcpy(pm, I->uuid, 16);
+        HostFile h = 0;
+        int vx = 0;   /* a VHD or VHDX: the clone's image of its format, on h (disk_chain.h) */
         if (!I->raw) {
-            HostFile h;
             int ro = 0;
-            char why[300];
+            char why[600];
             if (!host_open(&h, abs, 0, &ro)) { ok = dc_fail(err, errn, "cannot open %s%s", abs, host_open_why(ro)); break; }
-            int got = vdi_ids(h, pu, pm, &size, why, sizeof why);
-            host_close(h);
+            vx = vxc_kind_file(h);
+            int got = vx ? vxc_ids(h, pu, pm, &size, why, sizeof why) : vdi_ids(h, pu, pm, &size, why, sizeof why);
+            if (!vx || !got) host_close(h);
             if (!got) { ok = dc_fail(err, errn, "%s: %s", abs, why); break; }
-            if (memcmp(pu, I->uuid, 16)) { ok = dc_fail(err, errn, "%s is not the image %s lists (its UUID differs)", abs, DSNAP_FILE); break; }
+            if (memcmp(pu, I->uuid, 16)) {
+                if (vx) host_close(h);
+                ok = dc_fail(err, errn, "%s is not the image %s lists (its UUID differs)", abs, DSNAP_FILE);
+                break;
+            }
         }
         DsImage *b = &img[2 * nd], *o = &img[2 * nd + 1];
         b->id = 2 * nd + 1; b->parent = 0; b->raw = I->raw; memcpy(b->uuid, I->uuid, 16); b->size = I->size; b->mtime = I->mtime;
@@ -404,14 +411,20 @@ static int dc_link_build(const DcPlan *p, char *err, size_t errn)
         b->path = abs;
         o->id = 2 * nd + 2; o->parent = b->id;
         char u[40], rel[64];
-        if (!vdi_uuid_new(o->uuid)) { ok = dc_fail(err, errn, "no random numbers from the host"); break; }
+        if (!vdi_uuid_new(o->uuid)) { if (vx) host_close(h); ok = dc_fail(err, errn, "no random numbers from the host"); break; }
         dsnap_uuid_text(o->uuid, u);
-        snprintf(rel, sizeof rel, "%s/%s.vdi", DSNAP_DIR, u);
-        char *rp = dsnap_resolve("", rel), *ap = dc_join(p->tmp_dir, rel), why[400];
+        snprintf(rel, sizeof rel, "%s/%s.%s", DSNAP_DIR, u, vx == VXC_VHD ? "vhd" : vx == VXC_VHDX ? "vhdx" : "vdi");
+        char *rp = dsnap_resolve("", rel), *ap = dc_join(p->tmp_dir, rel), why[600];
         own[nown++] = rp; own[nown++] = ap;
-        if (!rp || !ap) { ok = dc_fail(err, errn, "out of memory"); break; }
+        if (!rp || !ap) { if (vx) host_close(h); ok = dc_fail(err, errn, "out of memory"); break; }
         o->path = rp;
-        if (!vdi_create_diff(ap, size, pu, pm, o->uuid, why, sizeof why)) { ok = dc_fail(err, errn, "%s", why); break; }
+        /* a VHD's or VHDX's locator holds the path from the new folder's
+         * Snapshots to the source's image: the new folder is renamed into
+         * place beside the source's (dc_link_build()'s first check), at
+         * the same depth, so the relative path stays true */
+        int made = vx ? vxc_create_diff(ap, h, abs, o->uuid, why, sizeof why) : vdi_create_diff(ap, size, pu, pm, o->uuid, why, sizeof why);
+        if (vx) host_close(h);
+        if (!made) { ok = dc_fail(err, errn, "%s", why); break; }
         c.disk[nd] = abs;
         c.top[nd] = o->id;
         snap.img[nd] = b->id;

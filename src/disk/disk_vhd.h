@@ -44,7 +44,13 @@
  * vslop does not flush between the steps: the order holds for a crash of
  * vslop, not for a power failure of the host (the guest's FLUSH flushes).
  *
- * Refused with a message: a differencing VHD (type 4), VHDX, a VHD marked
+ * Differencing VHDs (type 4): opened with VHD_ALLOW_PARENT (disk_chain.h
+ * finds, confines and checks the parent): a block not stored, or a sector
+ * whose bit is clear, reads the parent's; a new block copies the parent's
+ * block first (then every bit is set). vslop's own (vhd_build_diff())
+ * have two dynamic header slots, so a relink never rewrites the header in
+ * use (the footer's one sector switches).
+ * Refused with a message: a differencing VHD without that flag, VHDX, a VHD marked
  * as part of a saved state, a VHD in use (host_open()'s lock: on Windows
  * a VM running on it under the HCS engine holds it, so the two engines
  * never open one VHD at once).
@@ -64,11 +70,14 @@
 #include <stdint.h>
 #include "bios/bios_disk.h"   /* Disk, core/base.h */
 #include "disk/vhd_write.h"   /* VHD_MAX_BYTES */
+#include "disk/utf16_path.h"
 
 #define VHD_BS_MIN   (64u << 10)
 #define VHD_BS_MAX   (32u << 20)      /* a new block is written whole from memory (2 MB in every common VHD) */
 #define VHD_BAT_MAX  (1u << 22)       /* entries: 16 MB of table at most */
 #define VHD_FREE     0xFFFFFFFFu
+#define VHD_LOC_BYTES (2u * UTF16_PATH_UNITS)   /* a parent locator's path: UTF-16 bytes at most */
+#define VHD_ALLOW_PARENT 1           /* vhd_open_io2(): a differencing VHD is opened (reads need vhd_set_parent()) */
 
 /* The file under a VHD: n bytes at off. 1 = all of them. trunc may be NULL. */
 typedef struct {
@@ -77,6 +86,7 @@ typedef struct {
     int (*wr)(void *ctx, uint64_t off, const void *buf, uint32_t n);
     int (*trunc)(void *ctx, uint64_t size);
     uint64_t size;                    /* the file's size at open */
+    int (*flush)(void *ctx);          /* may be NULL: vhd_relink()'s order then holds for a crash of vslop only */
 } VhdIo;
 
 typedef struct Vhd {
@@ -90,6 +100,14 @@ typedef struct Vhd {
     uint32_t *bat;                    /* nblk entries, host order */
     uint8_t *full;                    /* per block: 1 = its bitmap is known to have every bit set */
     void *file;                       /* the Disk glue's (disk_vhd.c) */
+    /* a differencing VHD (type 4): what its dynamic header says of the parent */
+    int diff;
+    uint64_t doff;                    /* the dynamic header's offset (the footer's) */
+    uint8_t puid[16];                 /* the parent's unique id */
+    uint32_t pts;                     /* the parent's time stamp when this was made */
+    char prel[UTF16_PATH_MAX], pabs[UTF16_PATH_MAX];   /* W2ru, W2ku locators (UTF-8; "" = none) */
+    int (*prd)(void *ctx, uint64_t off, void *buf, uint32_t n);   /* the parent's disk */
+    void *pctx;
 } Vhd;
 
 /* What the bytes are: 0 not a VHD (raw, VDI ...), 1 a VHD (usable or not),
@@ -98,15 +116,36 @@ int vhd_kind(const VhdIo *io);
 /* The VHD on io (ro: never written). NULL: err says why, or err[0] == 0
  * when the bytes are not a VHD at all. */
 Vhd *vhd_open_io(const VhdIo *io, int ro, char *err, size_t errn);
+/* The same; flags VHD_ALLOW_PARENT opens a differencing VHD. Its locators
+ * are untrusted text (W2ru relative, W2ku absolute; at most
+ * VHD_LOC_BYTES each, inside the file; disk_chain.h confines them). */
+Vhd *vhd_open_io2(const VhdIo *io, int ro, unsigned flags, char *err, size_t errn);
+/* A differencing VHD's parent disk (the same size): what it does not hold. */
+void vhd_set_parent(Vhd *v, int (*rd)(void *ctx, uint64_t off, void *buf, uint32_t n), void *ctx);
+/* The block holding off: 1 = this file holds it (a stored block), 0 = it
+ * reads the parent's (or zeros). *len: bytes to the block's end. */
+int vhd_extent(const Vhd *v, uint64_t off, uint64_t *len);
+/* A new differencing VHD (dynamic layout, bsize 0 = 2 MB blocks) on the
+ * parent with unique id puid and time stamp pts, located by rel and abs
+ * (UTF-8, either may be ""), id its own unique id: *out, *n bytes (free()). */
+int vhd_build_diff(uint64_t size, uint32_t bsize, const uint8_t puid[16], uint32_t pts, const char *rel, const char *abs,
+                   const uint8_t id[16], uint32_t timestamp, uint8_t **out, size_t *n, char *err, size_t errn);
+/* Point the differencing VHD v (one vhd_build_diff() made: its two header
+ * slots) at another parent: the new header and locators go into the slot
+ * not in use, flushed; then the footer at the end (one sector) names it,
+ * then the copy at 0. A crash leaves the old or the new header. 1 = done. */
+int vhd_relink(Vhd *v, const uint8_t puid[16], uint32_t pts, const char *rel, const char *abs, char *err, size_t errn);
 /* Bytes [off, off + n) of the disk, inside v->size. 1 = ok. Writes in
  * whole sectors only. */
 int vhd_read(Vhd *v, uint64_t off, uint8_t *buf, uint32_t n);
 int vhd_write(Vhd *v, uint64_t off, const uint8_t *buf, uint32_t n);
 void vhd_free(Vhd *v);
 
-/* ---- the disk layer (bios_disk.c), on d->h ---- */
-/* d->h open (d->ro set): -1 refused (err), 0 not a VHD, 1 d is the VHD (d->vhd, d->nsec). */
-int vhd_attach(Disk *d, char *err, size_t errn);
+/* ---- the disk layer (bios_disk.c), on d->h: defined in disk_chain.c ---- */
+/* d->h open (d->ro set), path its name (a differencing VHD's parents are
+ * found from it: disk_chain.h): -1 refused (err), 0 not a VHD, 1 d is the
+ * VHD (d->vhd, d->nsec). */
+int vhd_attach(Disk *d, const char *path, char *err, size_t errn);
 int vhd_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr);
 /* d->h was replaced (disk_reopen()) */
 void vhd_rebind(Disk *d);
