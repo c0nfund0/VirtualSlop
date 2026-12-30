@@ -91,6 +91,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   differencing VHD, VHDX, and snapshots, linked clones and `-resize` of a
   VHD. The manager's disk pickers and Attach disk list `.vhd`.
 
+- VHDX disks on vslop's own engine: a `.vhdx` (fixed or dynamic, with
+  512-byte logical sectors, as Hyper-V makes them) is read and written in
+  place, its log replayed after a crash; the HCS engine runs the same
+  file, so a Hyper-V VM's disk opens without converting. `vslop -create
+  disk.vhdx MB` makes one, `vslop clone` copies into one, Attach disk and
+  `disk attach` take one. Refused with the reason: 4096-byte logical
+  sectors, differencing VHDX, and snapshots, linked clones and `-resize`
+  of a VHDX (docs/DISK_FORMATS.md).
+
 ### Fixed
 - The user guide (docs/USAGE.md), docs/VM_FORMAT.md and
   docs/HYPERV_ENLIGHTENMENTS.md named 0.7 as the version that brought

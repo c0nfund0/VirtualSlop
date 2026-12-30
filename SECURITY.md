@@ -1846,6 +1846,36 @@ vslop's own engine reads and writes `.vhd` disks in place
 - Tests: tests/test_vhd.sh (malformed headers, 20000 damaged images,
   crash points, qemu-img round trips), fuzz target `vhd`.
 
+## VHDX images on the native engine (0.7.0, 2026-12-30)
+
+vslop's own engine reads and writes `.vhdx` disks in place
+(src/disk/disk_vhdx.c, its host glue disk_vhdx_host.c), so one file
+serves both engines and a Hyper-V VM's disk opens as it is.
+- **The image is untrusted input** (a file the user opens, possibly made
+  elsewhere): headers and region tables are used only with a valid
+  CRC-32C; the log at most 32 MB, the BAT at most 2^24 entries (128 MB of
+  table), the disk at most 64 TB, region and metadata tables at most 2047
+  entries, blocks 1-256 MB a power of two; every region, metadata item
+  and stored block lies inside the file and clear of the headers, the log,
+  the BAT and the metadata, all checked before the guest's first request.
+  An unknown required region or metadata item, a differencing VHDX and
+  4096-byte logical sectors are refused.
+- **Log replay** writes into the file only what a fully checked sequence
+  says (every entry's CRC-32C, log GUID, consecutive sequence numbers from
+  the head's tail, every data sector's sequence number), never into the
+  first 192 KB or the log itself, with zero runs bounded to 4 GB per
+  replay and at most 16 heads tried, so a hostile log costs bounded work
+  and changes nothing outside the file's own structures and data. A file
+  with a log to replay opened read-only is refused.
+- **Crash safety:** a new block's data is flushed before its BAT entry,
+  which goes through the log (entry, flush, page in place, flush, entry
+  wiped, flush): a crash or power failure leaves a file whose BAT points
+  only at written data, or a log the next open replays.
+- **One engine at a time:** the same host_open() lock as a VHD's.
+- Tests: tests/test_vhdx.sh (36 hostile files, 12 hostile logs, a crash
+  at every step with unflushed and torn writes, qemu-img both ways),
+  tests/test_vhdx_linux.sh, fuzz target `vhdx`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

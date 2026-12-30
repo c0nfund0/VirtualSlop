@@ -784,7 +784,7 @@ is made, in [docs/RELEASING.md](RELEASING.md).
     vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
     vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
     vslop -config vm.cfg [more options]
-    vslop -create disk.img|disk.vdi SIZE_MB
+    vslop -create disk.img|disk.vdi|disk.vhdx SIZE_MB
     vslop -compact disk.img|disk.vdi
     vslop -resize disk.img|disk.vdi SIZE
 
@@ -1796,10 +1796,29 @@ format the HCS engine runs (docs/HCS_ENGINE.md), so a VM on a `.vhd`
 switches between `engine = hcs` and the native engine with no conversion;
 the two never open the file at once (the lock below). A dynamic VHD grows
 by whole blocks (2 MB in the ones Hyper-V makes) as the guest writes; TRIM does not
-shrink it. Refused, with the reason: a differencing VHD, a VHDX (convert
-it with `qemu-img convert -O vpc`), a damaged one, and disk snapshots,
-linked clones and `-resize` of a VHD (VDI and raw features for now).
-`vslop clone` copies it into a new VHD.
+shrink it. Refused, with the reason: a differencing VHD, a damaged one,
+and disk snapshots, linked clones and `-resize` of a VHD (VDI and raw
+features for now). `vslop clone` copies it into a new VHD.
+
+### VHDX disks
+
+`-hda disk.vhdx` (or a `-drive`, a vm.cfg disk line, Attach disk) uses a
+VHDX as it is, fixed or dynamic, reading and writing it in place (0.7.0):
+the format Hyper-V gives new disks, and one the HCS engine runs as it is,
+so a VM on a `.vhdx` switches engines with no conversion, as with a VHD.
+A Hyper-V VM's disk can be the disk of a vslop VM this way (with `-bios`
+for a Generation 2 VM; docs/DISK_FORMATS.md "Importing a Hyper-V VM").
+
+`vslop -create disk.vhdx 65536` makes a new, empty one (a few MB, growing
+by 32 MB blocks as the guest writes; TRIM does not shrink it), and `vslop
+clone` copies a disk into a new VHDX when the copy's name ends in
+`.vhdx`. If vslop or the host stopped in the middle of a write, the
+file's log is replayed at the next start (vslop says so); such a file
+cannot be opened read-only until then. Refused, with the reason: a VHDX
+with 4096-byte logical sectors (vslop's disk controllers show 512-byte
+sectors: run that VM with `engine = hcs`), a differencing VHDX (a
+Hyper-V checkpoint's `.avhdx`), a damaged one, and disk snapshots, linked
+clones and `-resize` of a VHDX (for now). Details: docs/DISK_FORMATS.md.
 
 ### VirtualBox disks
 
@@ -2183,13 +2202,13 @@ menu items are greyed without one.
 
 ### Adding a disk to a running VM
 
-A raw or VHD disk image can be attached to a running VM and taken off again
+A raw, VHD or VHDX disk image can be attached to a running VM and taken off again
 (0.6), as a SATA disk plugged into a free AHCI port: the VM window's
 Devices > Attach disk... and Devices > Detach disk, the manager's
 right-click Attach disk... / Detach disk..., or the control port's `disk
 attach FILE` / `disk detach N` (docs/CONTROL_API.md "Disks"). The image
 must be in the VM's folder (or `-snapdir` without `-config`): vslop takes
-only a bare file name ending in `.img`, `.raw` or `.vhd` there, so a control
+only a bare file name ending in `.img`, `.raw`, `.vhd` or `.vhdx` there, so a control
 client cannot make any other host file a disk the guest writes. Make one
 with `vslop -create data.img 20480` (MB) in that folder. Linux sees a new
 `/dev/sdX` at once; Windows a new disk in Disk Management (initialise

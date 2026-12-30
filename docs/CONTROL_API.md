@@ -170,7 +170,7 @@ same disc in (`ERR` says which).
 | Command | Since | Reply |
 |---|---|---|
 | `disk` | 0.6 | `OK ahci N NAME; N NAME ...`: each AHCI port with a disk or CD drive, its file name, `(hd)` for the boot disk, `(CD)` for a CD drive (`(empty)` without a disc); `OK ahci none`; `OK ahci (no AHCI controller)` |
-| `disk attach FILE [bus=ahci]` | 0.6 | `OK disk: FILE on AHCI port N (SIZE MB); kept in vm.cfg`: FILE, a bare file name ending in `.img`, `.raw` or (0.7) `.vhd` in the VM's folder (`-config`) or else the `-snapdir` folder, onto the first free AHCI port. Never a path |
+| `disk attach FILE [bus=ahci]` | 0.6 | `OK disk: FILE on AHCI port N (SIZE MB); kept in vm.cfg`: FILE, a bare file name ending in `.img`, `.raw` or (0.7) `.vhd` or `.vhdx` in the VM's folder (`-config`) or else the `-snapdir` folder, onto the first free AHCI port. Never a path |
 | `disk detach N` | 0.6 | `OK disk: FILE off AHCI port N; removed from vm.cfg`: the extra disk on AHCI port N taken off |
 
 What the guest sees is a SATA hot-plug, as a real controller reports
