@@ -38,6 +38,10 @@
 #include <lm.h>
 #define SECURITY_WIN32
 #include <security.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "netapi32.lib")   /* NetUserGetLocalGroups (MSVC; the MinGW link names -lnetapi32) */
+#pragma comment(lib, "secur32.lib")    /* GetUserNameExW */
+#endif
 
 #define WM_APP_CONVPROG (WM_APP + 13)   /* wParam: percent */
 #define WM_APP_CONVDONE (WM_APP + 14)
