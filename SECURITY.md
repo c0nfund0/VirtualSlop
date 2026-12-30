@@ -1762,12 +1762,27 @@ signing key").
 
 ### The HCS engine: rights, channels, the vTPM (0.7.0, 2026-12-30)
 
-- **Administrator rights only for the GPU partition.** `-engine hcs`
-  without `-gpu partition` runs as a member of "Hyper-V Administrators"
-  (vslop says once which command adds the user; it never changes groups).
-  vslop-manager stays a normal process: a VM with `gpu = partition` is
-  started through one elevation prompt (ShellExecuteEx "runas"), declined
-  means not started, nothing retries. The elevated vslop.exe writes its own
+- **Administrator rights for the GPU partition, and until the user joins
+  "Hyper-V Administrators".** `-engine hcs` without `-gpu partition` runs
+  as a member of that group (vslop says once which command adds the user;
+  it never changes groups). vslop-manager stays a normal process: a VM with
+  `gpu = partition`, or any HCS VM while the user's token is not in the
+  group (owner, 2026-12-30, after an explanation of how to join it once),
+  is started through one elevation prompt (ShellExecuteEx "runas"),
+  declined means not started, nothing retries. The group itself gives
+  control over every Hyper-V VM on the PC; an elevation gives everything
+  for that one run.
+- **An elevated vslop drops its privileges before the guest can reach
+  it.** An escape from the VM itself lands in Hyper-V's VM worker
+  (vmwp.exe), not in vslop; vslop's own guest-facing code (the Hyper-V
+  socket services below, the window) is what an elevated vslop exposes.
+  Once the VM has started, and before any of those takes data, it
+  removes every privilege but SeChangeNotify for good
+  (SE_PRIVILEGE_REMOVED); a failure is logged once and the VM runs on.
+  Still left: the Administrators group (it cannot be taken out of a
+  running process) and High integrity (Medium is untried with HCS). The
+  full fix, an elevated HCS broker and an unelevated vslop for everything
+  guest-facing, is planned after 0.7.0. The elevated vslop.exe writes its own
   console.log (`-console-log`) because handles do not pass an elevation.
   The manager stops it through the VM's control pipe, whose access list is
   SYSTEM, Administrators and the user (`D:P`, no other account, no remote

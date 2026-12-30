@@ -191,7 +191,8 @@ static void vm_cfg_tests(void)
     memset(&s1, 0, sizeof s1); memset(&s2, 0, sizeof s2);
     snprintf(s1.library, sizeof s1.library, "C:\\Users\\Jörg\\vslop VMs");
     snprintf(s1.ovmf, sizeof s1.ovmf, "C:\\vslop\\OVMF.fd");
-    CHECK(mgr_settings_write(&s1, out, sizeof out), "settings write");
+    s1.hcs_rights_note_off = 1;   /* "don't show again" for the HCS start's prompt */
+    CHECK(mgr_settings_write(&s1, out, sizeof out) && strstr(out, "\nhcs-rights-note = off\n"), "settings write");
     { size_t n = strlen(out); char *cp = malloc(n + 1); memcpy(cp, out, n);
       CHECK(mgr_settings_parse(cp, n, &s2, err, sizeof err) && !memcmp(&s1, &s2, sizeof s1), "settings round trip: %s", err); free(cp); }
     { char t[] = "library = x\nbogus = 1\n";
@@ -1746,7 +1747,7 @@ static void engine_tests(void)
     CHECK(mgr_engine_apply(&a, &s, err, sizeof err), "apply HCS: %s", err);
     CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nengine = hcs\n") && strstr(out, "\ngpu = partition\n") &&
           !strstr(out, "secure-boot") && !strstr(out, "tpm"), "HCS on Windows: defaults not written:\n%s", out);
-    CHECK(mgr_run_elevated(&a, 0) && !mgr_run_elevated(&a, 1), "a GPU partition starts elevated, unless the manager is already");
+    CHECK(mgr_run_elevated(&a, 0, 1) && !mgr_run_elevated(&a, 1, 0), "a GPU partition starts elevated, unless the manager is already");
     s.secure_boot = 0; s.tpm = 0;
     CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_vm_write(&a, out, sizeof out, err, sizeof err) &&
           strstr(out, "\nsecure-boot = off\n") && strstr(out, "\ntpm = none\n"), "HCS: Secure Boot and vTPM off written:\n%s", out);
@@ -1755,14 +1756,23 @@ static void engine_tests(void)
     s.engine = ENGINE_NATIVE; s.gpu = GPU_NONE;
     CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_vm_write(&a, out, sizeof out, err, sizeof err) &&
           !strstr(out, "engine") && !strstr(out, "gpu ="), "native: no engine or gpu line:\n%s", out);
-    CHECK(!mgr_run_elevated(&a, 0), "the native engine never starts elevated");
+    CHECK(!mgr_run_elevated(&a, 0, 1) && !mgr_run_elevated(&a, 0, 0), "the native engine never starts elevated");
     s.gpu = GPU_PARTITION;
     CHECK(!mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "-engine hcs"), "a GPU partition without HCS refused: %s", err);
     /* Linux: the vTPM opt-in is "tpm = on", off is no line; a TPM file kept */
     CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err), "parse: %s", err);
     s.engine = ENGINE_HCS; s.gpu = GPU_NONE; s.secure_boot = 1; s.tpm = 1;
     CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "on"), "Linux vTPM on: tpm = on (%s)", a.tpm);
-    CHECK(!mgr_run_elevated(&a, 0), "HCS without a GPU partition: not elevated");
+    CHECK(!mgr_run_elevated(&a, 0, 1), "HCS without a GPU partition, in Hyper-V Administrators: not elevated");
+    CHECK(mgr_run_elevated(&a, 0, 0) && !mgr_run_elevated(&a, 1, 0), "HCS, not in the group: elevated, unless the manager is already");
+    {
+        char t[1024];
+        mgr_hvadmin_text(0, t, sizeof t);
+        CHECK(strstr(t, MGR_HVADMINS_CMD) && strstr(t, "sign out") && strstr(t, "all Hyper-V VMs") && strstr(t, "never changes groups"),
+              "the explanation: %s", t);
+        mgr_hvadmin_text(1, t, sizeof t);
+        CHECK(strstr(t, "already in") && strstr(t, "Sign out") && !strstr(t, "net localgroup"), "pending: %s", t);
+    }
     s.tpm = 0;
     CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "none"), "Linux vTPM off after on: none (%s)", a.tpm);
     CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) && !a.tpm[0],

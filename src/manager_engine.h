@@ -12,7 +12,10 @@
  *    only rules of this file's own are which vm.cfg options an engine
  *    reads (mgr_engine_ui());
  *  - the one place that decides a start needs administrator rights
- *    (mgr_run_elevated()): a GPU partition, nothing else;
+ *    (mgr_run_elevated()): an HCS VM with a GPU partition, or any HCS VM
+ *    while the user is not in "Hyper-V Administrators" (owner,
+ *    2026-12-30: a prompt, explained, until the user has joined the group
+ *    - the manager never changes a group itself);
  *  - what a failed HCS start's log asks the user to do (mgr_hcs_hint());
  *  - the disk an HCS VM runs on, and its one-time conversion into a VHD
  *    (mgr_hcs_disk(), mgr_hcs_convert()): core/hcs_doc.c's plan, the
@@ -188,14 +191,36 @@ static int mgr_engine_limits(const EngineCfg *cfg, char *out, size_t outn)
 
 /* ------------------------------------------------------- elevation */
 /* The one decision whether a start of vm needs administrator rights: a
- * GPU partition, which Hyper-V gives only to an elevated process (an HCS
- * VM without one runs for a member of "Hyper-V Administrators"; the
- * native engine never needs it). admin: the manager itself already runs
- * elevated (its children are, too). 1 = start vslop.exe through one
- * elevation prompt ("runas"). */
-static int mgr_run_elevated(const MgrVm *vm, int admin)
+ * GPU partition, which Hyper-V gives only to an elevated process; and
+ * any HCS VM while this user's token is not in "Hyper-V Administrators"
+ * (Windows lets only administrators and that group use the Host Compute
+ * Service). The native engine never needs it. admin: the manager itself
+ * already runs elevated (its children are, too); hvadmin: the token is in
+ * "Hyper-V Administrators". 1 = start vslop.exe through one elevation
+ * prompt ("runas"). */
+static int mgr_run_elevated(const MgrVm *vm, int admin, int hvadmin)
 {
-    return !admin && mgr_vm_engine(vm) == ENGINE_HCS && mgr_vm_gpu(vm) == GPU_PARTITION;
+    return !admin && mgr_vm_engine(vm) == ENGINE_HCS && (mgr_vm_gpu(vm) == GPU_PARTITION || !hvadmin);
+}
+
+#define MGR_HVADMINS_CMD "net localgroup \"Hyper-V Administrators\" %USERNAME% /add"
+/* The explanation shown before the first such prompt of a manager run
+ * (not for a GPU partition, which needs the prompt anyway). pending: the
+ * account is in the group already, the token not yet (it was added after
+ * signing in). */
+static void mgr_hvadmin_text(int pending, char *out, size_t outn)
+{
+    if (pending)
+        snprintf(out, outn,
+                 "Your account is already in \"Hyper-V Administrators\", but Windows gives a group's rights only when you sign in. "
+                 "Sign out of Windows and in again to finish; until then Windows asks for permission at each start of an HCS VM.");
+    else
+        snprintf(out, outn,
+                 "Windows lets only administrators and members of \"Hyper-V Administrators\" run Hyper-V VMs, so for now Windows "
+                 "will ask for permission at each start of an HCS VM.\n\n"
+                 "To stop the prompts, add yourself once from an elevated command prompt:\n\n    %s\n\n"
+                 "then sign out of Windows and in again. The group gives control over all Hyper-V VMs on this PC. "
+                 "vslop never changes groups itself.", MGR_HVADMINS_CMD);
 }
 /* ShellExecuteEx's error for a declined elevation prompt (ERROR_CANCELLED) */
 #define MGR_RUNAS_DECLINED 1223ul
@@ -204,7 +229,6 @@ static int mgr_run_elevated(const MgrVm *vm, int admin)
  * phrases src/host/hcs_win.c prints): MGR_HINT_HVADMINS, join the group;
  * MGR_HINT_CERT, add the VM worker's certificate; 0, neither. */
 enum { MGR_HINT_NONE, MGR_HINT_HVADMINS, MGR_HINT_CERT };
-#define MGR_HVADMINS_CMD "net localgroup \"Hyper-V Administrators\" %USERNAME% /add"
 static int mgr_hcs_hint(const char *log)
 {
     if (!log) return MGR_HINT_NONE;

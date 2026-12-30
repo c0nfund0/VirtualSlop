@@ -49,7 +49,6 @@ VHD="$(winepath -w $B/vm/disk.vhd)"
 run win -hda "$VHD" -m 2048 -gpu partition
 run linux -hda "$VHD" -guest-os linux -tpm none
 run gs -hda "$VHD" -guest-os linux -guest-state "$(winepath -w $B/vm)\\other.vmgs"
-
 python3 - "$B" <<'EOF' || { echo "FAIL: the calls vslop.exe made"; exit 1; }
 import json, sys
 B = sys.argv[1]
@@ -101,6 +100,13 @@ run cfg -config "$(winepath -w $B/vm/vm.cfg)" -tpm none
 grep -q "ignored with the HCS engine.*-gpu3d.*-audio.*-share" $B/cfg.out || { cat $B/cfg.out; echo "FAIL: vm.cfg's native settings not ignored with a note"; exit 1; }
 if timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -audio host >$B/hand.out 2>&1 ||
    ! grep -q "\-audio cannot be used" $B/hand.out; then cat $B/hand.out; echo "FAIL: -audio by hand not refused"; exit 1; fi
+# an elevated vslop drops its privileges before the guest-facing services start; a failed drop is said, the VM runs on
+VSLOP_HCS_TEST_DROP=1 run drop -hda "$VHD" -guest-os linux -tpm none
+grep -q "privileges removed for good\|privileges could not be removed" $B/drop.out || { cat $B/drop.out; echo "FAIL: no privilege drop"; exit 1; }
+VSLOP_HCS_TEST_DROP=fail run dropfail -hda "$VHD" -guest-os linux -tpm none
+grep -q "privileges could not be removed (error 5): the VM runs on" $B/dropfail.out && grep -q "the VM is off" $B/dropfail.out ||
+    { cat $B/dropfail.out; echo "FAIL: a failed drop stopped the start"; exit 1; }
+unset VSLOP_HCS_TEST_DROP   # (dash keeps a function call's assignments)
 grep -q "without libtpms" $B/tpm.out && { cat $B/tpm.out; echo "FAIL: -engine hcs -tpm asked for libtpms"; exit 1; }
 # the vTPM's state on a volume without access lists (VSLOP_HCS_TEST_SEAL=1 acts as FAT): the plain disk.vmgs
 # moves into %LOCALAPPDATA%'s private folder, is sealed into disk.vmgs.vsenc after the run (DPAPI: Wine has no
@@ -121,5 +127,6 @@ run seal2 -hda "$VHD" -m 2048
 unset VSLOP_HCS_TEST_SEAL
 priv=$(find "$WINEPREFIX/drive_c/users" -path '*VirtualSlop/state/*' -name disk.vmgs 2>/dev/null | head -1)
 [ -z "$priv" ] || { echo "FAIL: the plain copy $priv was left after sealing"; exit 1; }
-rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh) { echo "FAIL: no Hyper-V socket service table"; exit 1; }
-echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again)"
+rm -f $B/vm/disk.vmgs.vsenc   # (the data's round trip: tests/test_vmgs_seal_win.c in test_vmgs.sh)
+grep -q "ServiceTable" $B/win.log || { echo "FAIL: no Hyper-V socket service table"; exit 1; }
+echo "PASS: vslop.exe -engine hcs under Wine with a stand-in computecore.dll: Windows guest with a GPU partition, Linux guest, -guest-state (grants, Secure Boot templates, guest state, revokes), the guest state sealed at rest on a volume without access lists (moved in, sealed, unsealed, sealed again), the elevated run's privileges dropped (a failed drop said, the VM runs on)"

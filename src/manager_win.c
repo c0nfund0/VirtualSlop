@@ -909,6 +909,8 @@ static int hcs_prepare_start(VmItem *it, char *err, size_t errn);
 static int hcs_runas(HWND owner, const wchar_t *exe, const wchar_t *params, const wchar_t *dir, int show, HANDLE *proc, DWORD *e);
 static void hcs_runas_why(DWORD e, const char *what, char *err, size_t errn);
 static int mgr_is_admin(void);
+static void mgr_hcs_rights(int *admin, int *hvadmin);
+static int hcs_rights_explain(HWND owner);
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -974,7 +976,7 @@ has_boot:;
     }
     /* the HCS engine: its disk converted first if due; a GPU partition is
      * the one thing that starts vslop.exe elevated (manager_engine.h) */
-    int elevated = 0;
+    int elevated = 0, for_rights = 0;
     if (mgr_vm_engine(vm) == ENGINE_HCS) {
         static wchar_t keep[WPATH];
         wcscpy(keep, it->dir);
@@ -987,7 +989,15 @@ has_boot:;
         it = &g_vms[j];
         if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
         vm = &it->vm;
-        elevated = mgr_run_elevated(vm, mgr_is_admin());
+        int admin, hvadmin;
+        mgr_hcs_rights(&admin, &hvadmin);
+        elevated = mgr_run_elevated(vm, admin, hvadmin);
+        for_rights = elevated && mgr_vm_gpu(vm) != GPU_PARTITION;
+        if (for_rights && !hcs_rights_explain(g_main)) {
+            snprintf(err, errn, "The VM was not started: you chose Cancel. Windows asks for permission at each HCS start until you are "
+                     "in \"Hyper-V Administrators\".");
+            return 0;
+        }
     }
     /* the command line */
     static char store[MGR_RUN_ARGS][MGR_PATH];
@@ -1022,12 +1032,15 @@ has_boot:;
         join_w(logp, it->dir, L"console.log");
         join_w(oldp, it->dir, L"console.old.log");
         MoveFileExW(logp, oldp, MOVEFILE_REPLACE_EXISTING);
-        static const char note[] = "vslop-manager: vslop.exe was started as administrator (a GPU partition needs it); "
-                                   "its messages follow.\r\n";
-        write_file_w(logp, note, sizeof note - 1);
+        char note[300];
+        snprintf(note, sizeof note, "vslop-manager: vslop.exe was started as administrator (%s); its messages follow.\r\n",
+                 for_rights ? "you are not in \"Hyper-V Administrators\" yet" : "a GPU partition needs it");
+        write_file_w(logp, note, strlen(note));
         if (!hcs_runas(g_main, g_vslop, params, it->dir, SW_SHOWNORMAL, &ph, &e)) {
-            hcs_runas_why(e, "the VM was not started (a GPU partition needs administrator rights at each start; "
-                             "with GPU: none in Settings > Engine it starts without the prompt)", err, errn);
+            hcs_runas_why(e, for_rights ? "the VM was not started (until you are in \"Hyper-V Administrators\", an HCS VM needs "
+                                          "administrator rights at each start)"
+                                        : "the VM was not started (a GPU partition needs administrator rights at each start; "
+                                          "with GPU: none in Settings > Engine it starts without the prompt)", err, errn);
             return 0;
         }
         int slot = run_add(it->dir, ph, GetProcessId(ph), disk);
@@ -4898,6 +4911,56 @@ static void st_hcs(HWND mw, const wchar_t *lib)
         pump(20000, st_hcs_gone);
         ST(run_find(d) < 0, "the elevated VM switched off through its control pipe");
     }
+    /* without a GPU partition: a prompt only while the user is not in "Hyper-V Administrators", explained first */
+    join_w(p, d, L"vm.cfg");
+    b = read_file_w(p, CFG_MAX_FILE, &n);
+    char *gl = b ? strstr(b, "gpu = partition\n") : NULL;
+    if (gl) { memmove(gl, gl + 16, strlen(gl + 16) + 1); write_file_w(p, b, strlen(b)); }
+    free(b);
+    ST(gl != NULL, "GPU partition taken out of vm.cfg");
+    list_refresh(NULL);
+    i = find_vm("Hcs VM");
+    g_st_hvadmin = 1;
+    g_st_runas[0] = 0;
+    g_st_rights_shown = 0;
+    ST(i >= 0 && vm_start(i, err, sizeof err), "in the group: started: %s", err);
+    slot = run_find(d);
+    ST(slot >= 0 && !g_run[slot].elevated && !g_st_runas[0] && !g_st_rights_shown, "in the group: no prompt, no explanation");
+    if (slot >= 0) {
+        g_st_pid = g_run[slot].pid;
+        pump(20000, child_has_window);
+        vm_stop(slot);
+        pump(20000, st_hcs_gone);
+    }
+    g_st_hvadmin = 0;
+    g_st_hvadmin_pending = 0;
+    g_st_rights_choice = 2;   /* Cancel */
+    ST(!vm_start(i, err, sizeof err) && strstr(err, "you chose Cancel") && !g_st_runas[0] && g_st_rights_shown == 1 && run_find(d) < 0,
+       "not in the group, the explanation cancelled: not started, no prompt: %s", err);
+    ST(strstr(g_st_last_ask, MGR_HVADMINS_CMD) && strstr(g_st_last_ask, "all Hyper-V VMs"), "the explanation: %s", g_st_last_ask);
+    g_st_rights_choice = 0;   /* Continue; the prompt declined */
+    g_st_runas_err = MGR_RUNAS_DECLINED;
+    ST(!vm_start(i, err, sizeof err) && strstr(err, "declined") && strstr(err, "Hyper-V Administrators") && g_st_rights_shown == 2 &&
+       !wcsncmp(g_st_runas, L"-console-log ", 13) && run_find(d) < 0, "not in the group: explained, then the prompt (declined: cancelled): %s", err);
+    g_st_runas[0] = 0;
+    ST(!vm_start(i, err, sizeof err) && g_st_rights_shown == 2 && g_st_runas[0], "the explanation once per manager run, the prompt each start");
+    g_hcs_rights_explained = 0;   /* as in a new manager run: "don't show again" */
+    g_st_hvadmin_pending = 1;
+    g_st_rights_choice = 1;
+    ST(!vm_start(i, err, sizeof err) && g_st_rights_shown == 3 && strstr(g_st_last_ask, "Sign out") && g_set.hcs_rights_note_off,
+       "pending: sign out and in; don't show again ticked: %s", g_st_last_ask);
+    b = read_file_w(g_set_path, CFG_MAX_FILE, &n);
+    ST(b && strstr(b, "\nhcs-rights-note = off\n"), "don't show again saved in the manager's settings");
+    free(b);
+    g_hcs_rights_explained = 0;
+    memset(&g_set, 0, sizeof g_set);
+    settings_load();
+    ST(g_set.hcs_rights_note_off && !vm_start(i, err, sizeof err) && g_st_rights_shown == 3, "and read back: not shown again");
+    g_set.hcs_rights_note_off = 0;
+    settings_save();
+    g_st_rights_choice = 0;
+    g_st_hvadmin = 1;
+    g_st_hvadmin_pending = -1;
     g_st_admin = -1;
     /* the requests in vslop's log, the group's once */
     static const char grp[] = "vslop: -engine hcs: Windows lets only administrators and members of the \"Hyper-V Administrators\" group use its\n"
@@ -4924,6 +4987,7 @@ static int selftest(const wchar_t *libarg)
     mkdirs_w(lib);
     w2u(lib, g_set.library, sizeof g_set.library);
     join_w(g_set_path, lib, L"manager-settings.cfg");
+    g_st_hvadmin = 1;   /* HCS starts without a prompt, but where st_hcs() asks otherwise */
     join_w(p, lib, L"OVMF.fd");
     write_file_w(p, "fake firmware", 13);
     w2u(p, g_set.ovmf, sizeof g_set.ovmf);

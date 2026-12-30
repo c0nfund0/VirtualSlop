@@ -113,6 +113,7 @@ typedef struct {
 typedef struct {
     char library[MGR_PATH];       /* folder holding one folder per VM */
     char ovmf[MGR_PATH];          /* where OVMF.fd is */
+    int hcs_rights_note_off;      /* "hcs-rights-note = off": the HCS start's explanation of its prompt not shown */
 } MgrSettings;
 
 /* bios / bios-vars-from = bundled:NAME (core/fw_bundled.h): defined with the
@@ -898,6 +899,7 @@ static int mgr_side_item(void *ctx, int line, const char *key, const char *val, 
     else if (c->vm && !strcmp(key, "extra")) ok = mgr_copy(c->vm->extra, sizeof c->vm->extra, val ? val : "");
     else if (c->s && !strcmp(key, "library")) ok = mgr_copy(c->s->library, sizeof c->s->library, val ? val : "");
     else if (c->s && !strcmp(key, "ovmf")) ok = mgr_copy(c->s->ovmf, sizeof c->s->ovmf, val ? val : "");
+    else if (c->s && !strcmp(key, "hcs-rights-note")) c->s->hcs_rights_note_off = val && !strcmp(val, "off");
     else { snprintf(err, errn, "line %d: unknown setting '%s'", line, key); return 0; }
     if (!ok) { snprintf(err, errn, "line %d: value too long", line); return 0; }
     return 1;
@@ -931,6 +933,7 @@ static int mgr_settings_write(const MgrSettings *s, char *out, size_t outn)
     o = (size_t)w;
     if (s->library[0] && !mgr_put(out, outn, &o, "library", s->library)) return 0;
     if (s->ovmf[0] && !mgr_put(out, outn, &o, "ovmf", s->ovmf)) return 0;
+    if (s->hcs_rights_note_off && !mgr_put(out, outn, &o, "hcs-rights-note", "off")) return 0;
     return 1;
 }
 

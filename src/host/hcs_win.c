@@ -685,6 +685,82 @@ static void hcs_seal_finish(void)
     vlog(LOG_NOTE, "-engine hcs: the guest state is sealed in %ls (the key wrapped by %s)", z->sealed, how);
 }
 
+/* An elevated vslop (a GPU partition, or a user not in "Hyper-V
+ * Administrators"; the manager's prompt) after the VM has started and
+ * before any guest-facing service takes data (the agent 50126, the
+ * signing service 50127, the fast view 50125, the window's view): every
+ * privilege but SeChangeNotify removed from the token for good
+ * (SE_PRIVILEGE_REMOVED: none can be enabled again), so code of vslop's
+ * that a guest manages to subvert has no SeDebug, SeBackup, SeRestore,
+ * SeTakeOwnership, SeLoadDriver, SeImpersonate, ... What stays needs none:
+ * HCS calls (pause, resume, shut down, terminate, close: vmcompute checks
+ * the caller's groups), revoking the VM's file access (the files' owner
+ * may change their access lists), sealing the guest state (the user's TPM
+ * key, files of the user's), the control pipe. The Administrators group
+ * itself cannot be taken out of a running process's token; the integrity
+ * level stays High (Medium is untried with HCS and the VM worker's pipe:
+ * VSLOP_HCS_IL=medium tries it). The full answer, a small elevated HCS
+ * broker and an unelevated vslop for everything guest-facing, is planned
+ * after 0.7.0 (docs/HCS_ENGINE.md "Rights"). A failure is said once and
+ * the VM runs on. VSLOP_HCS_TEST_DROP (tests): "1" drops when not
+ * elevated too, "fail" acts as if the drop failed. */
+static int hcs_token_elevated(HANDLE t)
+{
+    TOKEN_ELEVATION e;
+    DWORD n = 0;
+    return GetTokenInformation(t, TokenElevation, &e, sizeof e, &n) && e.TokenIsElevated;
+}
+static void hcs_drop_rights(void)
+{
+    const char *tst = getenv("VSLOP_HCS_TEST_DROP");
+    HANDLE t = NULL;
+    TOKEN_PRIVILEGES *have = NULL, *drop = NULL;
+    DWORD n = 0, e = 0, kept = 0, removed = 0;
+    LUID notify;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_DEFAULT | TOKEN_QUERY, &t)) {
+        e = GetLastError();
+        goto out;
+    }
+    if (!hcs_token_elevated(t) && !tst) goto out;   /* not elevated: nothing to drop */
+    if (tst && !strcmp(tst, "fail")) { e = ERROR_ACCESS_DENIED; goto out; }
+    if (!LookupPrivilegeValueA(NULL, "SeChangeNotifyPrivilege", &notify)) { e = GetLastError(); goto out; }
+    GetTokenInformation(t, TokenPrivileges, NULL, 0, &n);
+    if (!n || !(have = malloc(n)) || !GetTokenInformation(t, TokenPrivileges, have, n, &n)) { e = have ? GetLastError() : ERROR_OUTOFMEMORY; goto out; }
+    drop = malloc(sizeof *drop + (size_t)have->PrivilegeCount * sizeof drop->Privileges[0]);
+    if (!drop) { e = ERROR_OUTOFMEMORY; goto out; }
+    drop->PrivilegeCount = 0;
+    for (DWORD i = 0; i < have->PrivilegeCount; i++) {
+        LUID l = have->Privileges[i].Luid;
+        if (l.LowPart == notify.LowPart && l.HighPart == notify.HighPart) { kept++; continue; }
+        drop->Privileges[drop->PrivilegeCount].Luid = l;
+        drop->Privileges[drop->PrivilegeCount++].Attributes = SE_PRIVILEGE_REMOVED;
+    }
+    if (drop->PrivilegeCount) {
+        SetLastError(ERROR_SUCCESS);
+        if (!AdjustTokenPrivileges(t, FALSE, drop, 0, NULL, NULL) || GetLastError() != ERROR_SUCCESS) { e = GetLastError(); goto out; }
+        removed = drop->PrivilegeCount;
+    }
+    const char *il = getenv("VSLOP_HCS_IL");
+    if (il && !strcmp(il, "medium")) {   /* untried: see above */
+        PSID m = NULL;
+        if (ConvertStringSidToSidW(L"S-1-16-8192", &m)) {
+            TOKEN_MANDATORY_LABEL ml = { { m, SE_GROUP_INTEGRITY } };
+            if (!SetTokenInformation(t, TokenIntegrityLevel, &ml, sizeof ml + GetLengthSid(m)))
+                vlog(LOG_WARN, "-engine hcs: VSLOP_HCS_IL=medium: the integrity level stays High (error %lu)", GetLastError());
+            else vlog(LOG_NOTE, "-engine hcs: VSLOP_HCS_IL=medium: the integrity level is Medium now");
+            LocalFree(m);
+        }
+    }
+    vlog(LOG_NOTE, "-engine hcs: running as administrator: %lu privileges removed for good (%lu kept: SeChangeNotify)",
+         (unsigned long)removed, (unsigned long)kept);
+out:
+    if (e) vlog(LOG_WARN, "-engine hcs: running as administrator, and its privileges could not be removed (error %lu): the VM runs "
+                          "on with them", (unsigned long)e);
+    free(have);
+    free(drop);
+    if (t) CloseHandle(t);
+}
+
 static const wchar_t *hcs_fail_vmgs, *hcs_fail_vmrs;   /* the state files' access, revoked too */
 static NORETURN void hcs_fail(HCS_SYSTEM sys, const wchar_t *id, const wchar_t *vhd, const char *msg)
 {
@@ -866,6 +942,7 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.poweroff = hcs_ask_poweroff;
     hcs_ctl_ops.stat = hcs_stat;
     ctl_engine_cmd = hcs_ctl_command;
+    hcs_drop_rights();   /* elevated: before anything the guest can reach takes data */
     int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */
     if (mok) sign_hvsock_start(wid, mok);   /* the guest's DKMS signs through the host (ctl/sign_svc.h) */
     ctl_start();   /* -control: listens now (dies on failure: the system ends with this process) */

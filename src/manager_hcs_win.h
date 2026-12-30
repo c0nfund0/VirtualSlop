@@ -5,10 +5,15 @@
  * vslop-manager"); the decisions are manager_engine.h's, tested on Linux.
  * Included once by manager_win.c, after manager_job_win.h.
  *
- *  - Elevation only where it is needed: a VM with a GPU partition is
- *    started through one elevation prompt (ShellExecuteEx "runas",
- *    hcs_runas()); the manager itself stays a normal process. A declined
- *    prompt ends that start with one message; nothing asks again.
+ *  - Elevation only where it is needed: a VM with a GPU partition, and any
+ *    HCS VM while this user's token is not in "Hyper-V Administrators"
+ *    (manager_engine.h mgr_run_elevated()), is started through one
+ *    elevation prompt (ShellExecuteEx "runas", hcs_runas()); the manager
+ *    itself stays a normal process. For the group's case, the first prompt
+ *    of a manager run is explained first (hcs_rights_explain(): how to
+ *    join the group once; "don't show again" in the manager's settings).
+ *    A declined prompt ends that start with one message; nothing asks
+ *    again. The manager never changes a group.
  *  - The disk: an image that is not a VHD is converted once into the
  *    VHD the VM then runs on, here, before the start, with a progress bar
  *    and Cancel (hcs_convert_job()). Why here and not in vslop.exe at its
@@ -29,6 +34,10 @@
 #ifndef VSLOP_MANAGER_HCS_WIN_H
 #define VSLOP_MANAGER_HCS_WIN_H
 #include <time.h>
+#include <sddl.h>
+#include <lm.h>
+#define SECURITY_WIN32
+#include <security.h>
 
 #define WM_APP_CONVPROG (WM_APP + 13)   /* wParam: percent */
 #define WM_APP_CONVDONE (WM_APP + 14)
@@ -55,6 +64,132 @@ static int mgr_is_admin(void)
         CloseHandle(t);
     }
     return r;
+}
+
+/* --selftest: what mgr_is_hvadmin() and mgr_hvadmin_pending() answer
+ * (-1: ask Windows); the explanation's answer (0 Continue, 1 Continue with
+ * "don't show again", 2 Cancel) and how often it was shown */
+static int g_st_hvadmin = -1, g_st_hvadmin_pending = -1, g_st_rights_choice, g_st_rights_shown;
+static int g_hcs_rights_explained;   /* the explanation: once per manager run */
+
+/* is the SID (SDDL string) enabled in this process's token? */
+static int mgr_token_in(const char *sid)
+{
+    PSID s = NULL;
+    BOOL m = FALSE;
+    if (!ConvertStringSidToSidA(sid, &s)) return 0;
+    if (!CheckTokenMembership(NULL, s, &m)) m = FALSE;
+    LocalFree(s);
+    return m != FALSE;
+}
+#define MGR_SID_HVADMINS "S-1-5-32-578"   /* BUILTIN\Hyper-V Administrators (its name is localised) */
+static int mgr_is_hvadmin(void)
+{
+    if (g_st_hvadmin >= 0) return g_st_hvadmin;
+    return mgr_token_in(MGR_SID_HVADMINS);
+}
+/* is the account in the group already, though the token is not (added
+ * after signing in)? NetUserGetLocalGroups reads the account database. */
+static int mgr_hvadmin_pending(void)
+{
+    if (g_st_hvadmin_pending >= 0) return g_st_hvadmin_pending;
+    wchar_t user[512], gname[256], dom[256];
+    ULONG un = 512;
+    DWORD gl = 256, dl = 256;
+    SID_NAME_USE use;
+    PSID s = NULL;
+    int r = 0;
+    LOCALGROUP_USERS_INFO_0 *g = NULL;
+    DWORD read = 0, total = 0;
+    if (!GetUserNameExW(NameSamCompatible, user, &un) || !ConvertStringSidToSidA(MGR_SID_HVADMINS, &s)) goto out;
+    if (!LookupAccountSidW(NULL, s, gname, &gl, dom, &dl, &use)) goto out;
+    if (NetUserGetLocalGroups(NULL, user, 0, LG_INCLUDE_INDIRECT, (LPBYTE *)&g, MAX_PREFERRED_LENGTH, &read, &total) == NERR_Success && g) {
+        for (DWORD i = 0; i < read && !r; i++) r = g[i].lgrui0_name && !_wcsicmp(g[i].lgrui0_name, gname);
+        NetApiBufferFree(g);
+    }
+out:
+    if (s) LocalFree(s);
+    return r;
+}
+
+/* the current token: elevated (or an administrator with UAC off), and in
+ * "Hyper-V Administrators" (an administrator counts as one) */
+static void mgr_hcs_rights(int *admin, int *hvadmin)
+{
+    *admin = mgr_is_admin() || (g_st_admin < 0 && mgr_token_in("S-1-5-32-544"));
+    *hvadmin = *admin || mgr_is_hvadmin();
+}
+
+static HRESULT CALLBACK hcs_rights_cb(HWND h, UINT n, WPARAM w, LPARAM l, LONG_PTR ref)
+{
+    (void)l; (void)ref;
+    if (n == TDN_BUTTON_CLICKED && w == 100) {   /* Copy command: the dialog stays */
+        static const wchar_t cmd[] = L"net localgroup \"Hyper-V Administrators\" %USERNAME% /add";
+        if (OpenClipboard(h)) {
+            HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof cmd);
+            EmptyClipboard();
+            if (g) {
+                void *p = GlobalLock(g);
+                if (p) { memcpy(p, cmd, sizeof cmd); GlobalUnlock(g); }
+                if (!p || !SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+            }
+            CloseClipboard();
+        }
+        return S_FALSE;
+    }
+    return S_OK;
+}
+
+/* Before an HCS start's prompt that is there only because this user is
+ * not in "Hyper-V Administrators": why, and how to stop it (once per
+ * manager run, unless "don't show again" was ticked). 1 = go on (the
+ * prompt follows), 0 = Cancel. */
+static int hcs_rights_explain(HWND owner)
+{
+    if (g_hcs_rights_explained || g_set.hcs_rights_note_off) return 1;
+    int pending = mgr_hvadmin_pending();
+    char t8[1500];
+    mgr_hvadmin_text(pending, t8, sizeof t8);
+    int go, never = 0;
+    if (g_selftest) {
+        g_st_rights_shown++;
+        say("message: %s", t8);
+        snprintf(g_st_last_ask, sizeof g_st_last_ask, "%s", t8);
+        go = g_st_rights_choice != 2;
+        never = g_st_rights_choice == 1;
+    } else {
+        wchar_t t[1500];
+        MultiByteToWideChar(CP_UTF8, 0, t8, -1, t, 1500);
+        TASKDIALOG_BUTTON b[] = { { IDOK, L"Continue" }, { 100, L"Copy command" } };
+        TASKDIALOGCONFIG c;
+        memset(&c, 0, sizeof c);
+        c.cbSize = sizeof c;
+        c.hwndParent = owner;
+        c.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
+        c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+        c.pszWindowTitle = L"vslop-manager";
+        c.pszMainIcon = TD_SHIELD_ICON;
+        c.pszMainInstruction = pending ? L"Sign out and in to finish" : L"Windows will ask for permission to start this VM";
+        c.pszContent = t;
+        c.pButtons = b;
+        c.cButtons = pending ? 1 : 2;
+        c.nDefaultButton = IDOK;
+        c.pszVerificationText = L"Don't show this again";
+        c.pfCallback = hcs_rights_cb;
+        int pressed = IDCANCEL;
+        BOOL ver = FALSE;
+        if (FAILED(TaskDialogIndirect(&c, &pressed, NULL, &ver)))   /* no TaskDialog: a plain question */
+            pressed = MessageBoxW(owner, t, L"vslop-manager", MB_OKCANCEL | MB_ICONINFORMATION) == IDOK ? IDOK : IDCANCEL;
+        go = pressed == IDOK;
+        never = ver != FALSE;
+    }
+    if (!go) return 0;
+    g_hcs_rights_explained = 1;
+    if (never) {
+        g_set.hcs_rights_note_off = 1;
+        settings_save();
+    }
+    return 1;
 }
 
 /* exe with params through one elevation prompt. 1 = started (*proc its
@@ -352,7 +487,8 @@ static int hcs_exit_hint(const wchar_t *dir)
         ask(g_main, MB_OK | MB_ICONINFORMATION,
             "Windows lets only administrators and members of the \"Hyper-V Administrators\" group run Hyper-V's VMs. "
             "Add yourself once: open a Command Prompt as administrator and run\n\n    " MGR_HVADMINS_CMD "\n\n"
-            "then sign out of Windows and in again. vslop-manager does not change groups itself.");
+            "then sign out of Windows and in again; until then vslop-manager starts HCS VMs through an administrator prompt. "
+            "The group gives control over all Hyper-V VMs on this PC. vslop never changes groups itself.");
         return 1;
     }
     if (k == MGR_HINT_CERT) {

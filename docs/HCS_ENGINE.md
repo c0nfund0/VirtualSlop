@@ -19,11 +19,28 @@ partition, shutdown and power off.
   **Virtual Machine Platform** feature turned on. HCS and its management
   service come with them; no other software is needed.
 - **Rights**: a member of the local "Hyper-V Administrators" group, or
-  vslop.exe run as administrator. Only `-gpu partition` needs
-  administrator rights (owner, 2026-12-29); vslop-manager asks once (UAC)
-  when it starts such a VM. A user who is neither is told the one command
-  that adds them (`net localgroup "Hyper-V Administrators" %USERNAME% /add`,
-  elevated, then sign out and in); vslop never changes the group itself.
+  vslop.exe run as administrator. `-gpu partition` always needs
+  administrator rights (owner, 2026-12-29). vslop-manager starts an HCS
+  VM through one administrator prompt (UAC) when it has a GPU partition,
+  and also while the user is not in "Hyper-V Administrators" (owner,
+  2026-12-30), explaining that first (below). vslop.exe from a command
+  line does not elevate itself: a user who is neither is told the one
+  command that adds them (`net localgroup "Hyper-V Administrators"
+  %USERNAME% /add`, elevated, then sign out and in). vslop never changes
+  groups itself. The group gives control over every Hyper-V VM on the PC.
+- **Running as administrator, contained**: an escape from the VM itself
+  lands in Hyper-V's VM worker (vmwp.exe), not in vslop. What an elevated
+  vslop exposes is its own guest-facing code (the agent, signing service,
+  fast view and window). So once the VM has started, and before any of
+  those takes data, an elevated vslop removes every privilege but
+  SeChangeNotify from its token for good (SeDebug, SeBackup, SeRestore,
+  SeTakeOwnership, SeLoadDriver, SeImpersonate, ...); a failure is said
+  in console.log and the VM runs on. The Administrators group cannot be
+  taken out of a running process, and the integrity level stays High
+  (Medium is untried with HCS and the VM worker's pipe;
+  `VSLOP_HCS_IL=medium` tries it). The full fix, a small elevated HCS
+  broker and an unelevated vslop for everything guest-facing, is planned
+  after 0.7.0.
 - For the window: the VM worker's **TLS certificate** in the computer's
   certificate store (below). vslop checks it at every start that shows a
   window and says how to add it; it never adds it by itself.
@@ -193,10 +210,18 @@ for the native engine; with HCS their controls are greyed with the
 reason, the start does not pass them (no `-usbdev`), and back on the
 native engine they are as they were.
 
-Elevation only for the GPU: the manager stays a normal process. Starting
-a VM with `gpu = partition` runs vslop.exe through one administrator
+The manager stays a normal process. Starting a VM with
+`gpu = partition`, or any HCS VM while the user's token is not in
+"Hyper-V Administrators" (CheckTokenMembership, S-1-5-32-578; an
+administrator token counts), runs vslop.exe through one administrator
 prompt (ShellExecuteEx "runas"); declined, the start ends with one
-message. An elevated vslop.exe cannot inherit the manager's handles, so
+message. Before the first prompt of a manager run that is there only for
+the group, the manager explains it (Continue, Cancel, Copy command;
+"Don't show this again" is kept in the manager's settings as
+`hcs-rights-note = off`): Windows lets only administrators and members of
+"Hyper-V Administrators" run Hyper-V VMs; add yourself once with the
+command, then sign out and in. An account already in the group whose
+token is not yet (added after signing in) is told to sign out and in. An elevated vslop.exe cannot inherit the manager's handles, so
 the manager passes `-console-log FILE` first on its command line: vslop
 appends its messages to the VM's console.log itself and closes its own
 console window (it shows for a moment); Settings > Debug's traces follow
@@ -205,7 +230,7 @@ control pipe. Without the GPU, an HCS
 VM starts without a prompt for a member of "Hyper-V Administrators". If
 vslop says the user is not one, the manager shows once the command to run
 in an elevated prompt (`net localgroup "Hyper-V Administrators"
-%USERNAME% /add`), then sign out and in. It never changes groups itself.
+%USERNAME% /add`), then sign out and in. vslop never changes groups itself.
 
 A disk that is not a VHD is converted by the manager before the first
 start (asked first, with a progress bar and Cancel), into the same

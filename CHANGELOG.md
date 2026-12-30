@@ -16,6 +16,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslop-manager starts an HCS VM through one administrator prompt while
+  the user is not in "Hyper-V Administrators", after explaining once per
+  run how to join the group ("Don't show this again" kept in the
+  manager's settings); vslop never changes groups itself. An elevated
+  vslop.exe removes every privilege but SeChangeNotify from its token
+  before the guest-facing services start.
 - The HCS engine (vslop.exe): `engine = hcs` in vm.cfg (or `-engine hcs`)
   runs a Windows guest under Hyper-V's Host Compute Service instead of
   vslop's own machine, and `gpu = partition` (`-gpu partition`) gives it a
