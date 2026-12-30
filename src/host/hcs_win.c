@@ -12,7 +12,8 @@
  *      Machine Platform feature), the basic session's certificate (with a
  *      window), no disk snapshots or linked clones in the VM's folder, a
  *      disk that is not a differencing VDI;
- *   2. the disk: a .vhd/.vhdx is used as it is; any other image is
+ *   2. the disk: a .vhd/.vhdx is used as it is (refused while another
+ *      vslop holds it: the native engine runs .vhd files too); any other image is
  *      converted once into <VM folder>\<name>.vhd (core/hcs_doc.h), written
  *      under a temporary name and renamed when whole. Later starts use the
  *      VHD; one older than its image (the image ran on the native engine
@@ -350,6 +351,13 @@ static wchar_t *hcs_prepare_disk(const HcsRun *r)
         die("-engine hcs: other VMs are linked clones of this one (%s): the HCS engine does not take them yet", DSNAP_LINKS);
     int k = hcs_disk_plan(r->disk, r->cfg ? folder : NULL, vhd, sizeof vhd, err, sizeof err);
     if (!k) die("-engine hcs: %s", err);
+    if (k == HCS_DISK_USE) {   /* the native engine may run on the same VHD (disk_vhd.h): its lock refuses, with what to do */
+        HostFile f;
+        int ro = 0;
+        if (host_open(&f, vhd, 1, &ro)) host_close(f);
+        else if (ro == HOST_OPEN_BUSY)
+            die("-engine hcs: %s is in use (a vslop running a VM on it with the native engine?): shut that VM down first", hcs_base(vhd));
+    }
     if (k == HCS_DISK_CONVERT) {
         HostFile f;
         int ro = 0;

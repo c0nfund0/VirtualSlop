@@ -1011,7 +1011,7 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         switch (LOWORD(w)) {
         case IDC_DSK_BROWSE:
             if (e->mode == 1) browse_file(d, IDC_DSK_FILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0);
-            else browse_file(d, IDC_DSK_FILE, L"Disk images (*.img;*.vdi;*.raw)\0*.img;*.vdi;*.raw\0All files\0*.*\0", e->mode == 2);
+            else browse_file(d, IDC_DSK_FILE, L"Disk images (*.img;*.vdi;*.vhd;*.raw)\0*.img;*.vdi;*.vhd;*.raw\0All files\0*.*\0", e->mode == 2);
             return TRUE;
         case IDOK: {
             MgrDisk n = e->d;
