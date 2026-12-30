@@ -565,6 +565,46 @@ once it sees a TPM: its disk can then be read only together with its
 is in the Microsoft account, or `manage-bde -protectors -get C:` in the
 guest.
 
+### Switching the engine of a Windows VM that uses BitLocker
+
+Each engine has its own virtual TPM: vslop's native engine keeps its TPM
+in the disk's `.tpm` file (or the Security page's file), Hyper-V in the
+guest state file (`.vmgs`, sealed as `.vmgs.vsenc` on FAT/exFAT). A
+Windows whose BitLocker is sealed to one of them does not find its key in
+the other, so after an engine switch it will probably ask for the
+BitLocker recovery key at the next start, and Windows Hello PINs may need
+setting up again.
+
+When the engine is changed in vslop-manager (Settings > Engine, either
+way), the manager looks at the VM's disks before saving, read-only: the
+boot disk, the other hard disk lines, and from HCS to native also the
+VHD the HCS engine made from a VDI or raw disk. It reads each partition
+table (MBR with its extended partitions, or GPT; 512-byte or 4 KB
+sectors) through the readers it has for VDI, VHD, VHDX and raw images,
+and the first sector of each partition, for BitLocker's "-FVE-FS-"
+signature (`src/disk/fve_probe.c`; every offset bounded, the disk is
+untrusted). A disk the running VM holds is not opened (a disk open for
+writing elsewhere is refused by the open itself). If a volume uses
+BitLocker, a dialog says so, where the recovery key is (the Microsoft
+account, account.microsoft.com/devices/recoverykey, or
+`manage-bde -protectors -get C:` in the guest as administrator) and to
+have it before switching; **No** (the default) stays on the current
+engine, **Yes** switches anyway. A disk that cannot be read (a VDI with
+snapshots, a VHDX with a log to replay, a broken partition table, the VM
+running) is said to be unchecked, with the same advice; it is not taken
+as "no BitLocker".
+
+A switch never deletes, overwrites or converts either engine's TPM state
+(the TPM file, `.vmgs`, `.vmrs`, `.vsenc`): switching back finds the old
+TPM as it was, and Windows unlocks again without the key. An engine
+changed by hand in vm.cfg is not checked; vslop.exe logs one note at the
+start when the other engine's TPM state file is newer than this one's
+("this VM last ran on the native engine ..."), nothing more.
+
+Not in 0.7.0: preparing Windows for the switch (suspending BitLocker in
+the guest first through the agent, so the next start reseals to the new
+TPM); docs/ROADMAP.md.
+
 ## The guest agent
 
 The guest tools' vslop-agent (docs/GUEST_AGENT.md) talks to vslop over a

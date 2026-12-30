@@ -34,6 +34,8 @@
 #include "core/hcs_doc.h"
 #include "disk/img_read.h"
 #include "disk/vhd_write.h"
+#include "disk/disk_vhdx.h"
+#include "disk/fve_probe.h"
 
 /* --------------------------------------------------- vm.cfg's values */
 static int mgr_vm_engine(const MgrVm *vm)
@@ -338,6 +340,70 @@ static int mgr_hcs_convert(const ImgSrc *src, VhdWriteFn wr, void *wr_ctx, VhdPr
     img_close(im);
     if (!ok) snprintf(err, errn, "%s", e[0] ? e : ve);
     return ok;
+}
+
+/* ------------------------------------------------ BitLocker and engines
+ * Each engine has its own virtual TPM (vslop's TPM file; Hyper-V's in the
+ * .vmgs), so a Windows that uses BitLocker with the TPM asks for its
+ * recovery key after the engine is switched. Before the manager saves an
+ * engine change it looks at the VM's disks, read-only, for a BitLocker
+ * volume (disk/fve_probe.h) through the readers it already has: VHDX
+ * (disk/disk_vhdx.c), else VDI, VHD and raw (disk/img_read.c). A disk that
+ * cannot be read (a differencing VDI, a VHDX with a log to replay, a
+ * broken table) is "could not be checked", never "no BitLocker". */
+typedef struct { Img *im; Vhdx *vx; char *err; size_t errn; } MgrFveRd;
+static int mgr_fve_read(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    MgrFveRd *r = (MgrFveRd *)ctx;
+    return r->vx ? vhdx_read(r->vx, off, buf, n) : img_read(r->im, off, (uint8_t *)buf, n, r->err, r->errn);
+}
+/* FVE_FOUND, FVE_NONE or FVE_UNKNOWN (why) for the image src */
+static int mgr_fve_image(const ImgSrc *src, char *why, size_t whyn)
+{
+    uint8_t head[8];
+    char e[300] = "";
+    MgrFveRd r = { NULL, NULL, e, sizeof e };
+    uint64_t size;
+    if (src->size < sizeof head || !src->pread(src->ctx, 0, head, sizeof head)) { snprintf(why, whyn, "the disk cannot be read"); return FVE_UNKNOWN; }
+    if (vhdx_probe(head, sizeof head)) {
+        VhdxIo io;
+        memset(&io, 0, sizeof io);
+        io.pread = src->pread; io.ctx = src->ctx; io.size = src->size;
+        if (!(r.vx = vhdx_open(&io, 0, 0, e, sizeof e))) { snprintf(why, whyn, "the VHDX cannot be read: %s", e); return FVE_UNKNOWN; }
+        VhdxInfo inf;
+        vhdx_info(r.vx, &inf);
+        size = inf.size;
+    } else {
+        if (!(r.im = img_open(src, (uint64_t)1 << 50, 1, NULL, NULL, e, sizeof e))) {
+            snprintf(why, whyn, "the disk cannot be read: %s", e[0] ? e : "unknown format");
+            return FVE_UNKNOWN;
+        }
+        size = img_size(r.im);
+    }
+    char fw[200] = "";
+    int k = fve_scan(mgr_fve_read, &r, size, NULL, NULL, fw, sizeof fw);
+    if (k == FVE_UNKNOWN) snprintf(why, whyn, "%s", e[0] ? e : fw);
+    if (r.vx) vhdx_close(r.vx);
+    if (r.im) img_close(r.im);
+    return k;
+}
+/* The dialog's text before an engine change of a VM: found (1) or could
+ * not be checked (0, why: the disk's reason). from, to: engine_desc(). */
+static void mgr_fve_text(int found, const char *disk, const char *why, const char *from, const char *to, char *out, size_t n)
+{
+    if (found)
+        snprintf(out, n, "This VM's disk %s has a Windows volume that uses BitLocker.\n\n"
+                 "Each engine has its own virtual TPM, so after switching from %s to %s Windows will probably ask for the BitLocker "
+                 "recovery key at the next start, and Windows Hello PINs may need setting up again.\n\n"
+                 "Have the recovery key before you switch: it is in the Microsoft account the PC was set up with "
+                 "(account.microsoft.com/devices/recoverykey), or run in the VM, as administrator:  manage-bde -protectors -get C:\n\n"
+                 "Switch anyway?  Yes: switch to %s.  No: stay on %s.", disk, from, to, to, from);
+    else
+        snprintf(out, n, "Whether this VM's disk %s uses BitLocker could not be checked (%s).\n\n"
+                 "If Windows in it uses BitLocker, each engine has its own virtual TPM: after switching from %s to %s Windows will "
+                 "probably ask for the BitLocker recovery key, and Windows Hello PINs may need setting up again. Have the key first "
+                 "(the Microsoft account, or in the VM as administrator:  manage-bde -protectors -get C:).\n\n"
+                 "Switch anyway?  Yes: switch to %s.  No: stay on %s.", disk, why, from, to, to, from);
 }
 
 /* An HCS VM asked to stop, from its `stat` (untrusted text, only searched

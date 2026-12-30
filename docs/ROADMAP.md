@@ -914,6 +914,19 @@ vCPU register capture (needed before `snapshot load` is safe to run on a
 live guest), and save/load for every device module after Stage 2.
 
 ## Later
+**Engine switch: "Prepare Windows first" (after 0.7.0).** Today the
+manager warns before an engine switch of a VM whose disk uses BitLocker
+(docs/HCS_ENGINE.md "Switching the engine of a Windows VM that uses
+BitLocker"). The next step offers, with the VM running on the old engine,
+to suspend BitLocker for one restart through the guest agent
+(`manage-bde -protectors -disable C: -RebootCount 1`), shut down, switch,
+and let Windows reseal to the new engine's TPM at the next start. The test
+it needs: a Windows 11 VM with device encryption on each engine, switched
+both ways with "Prepare" (no recovery key asked; `manage-bde -status`
+shows protection on again after the start) and without it (the key
+asked), the agent missing (the choice greyed with the reason), and a
+suspend that fails (the switch not made).
+
 Network modes (owner, 2026-12-18), per network card, chosen on the
 command line and in vslop-manager's Settings:
 - **NAT** (`-net user`, today): from the review plan, P0: no host access

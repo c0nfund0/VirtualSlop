@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h src/disk/linked_clones.h src/core/engine.c src/core/hcs_doc.c src/disk/img_read.c src/disk/vhd_write.c
+# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h src/disk/linked_clones.h src/core/engine.c src/core/hcs_doc.c src/disk/img_read.c src/disk/vhd_write.c src/disk/disk_vhdx.c src/disk/fve_probe.c
 # The VM manager's logic (src/manager_core.h): tests/test_manager.c with
 # ASan and UBSan. Then, when MinGW-w64 and Wine are here (MANAGER_WINE=0
 # skips it), build/vslop-manager.exe --selftest under Wine: it creates a VM
@@ -18,7 +18,7 @@ rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_manager tests/test_manager.c src/core/vslop_config.c src/net/net_inet_proto.c src/net/net_seal.c \
-    src/core/engine.c src/core/hcs_doc.c src/core/json_w.c src/disk/img_read.c src/disk/inflate.c src/disk/vhd_write.c
+    src/core/engine.c src/core/hcs_doc.c src/core/json_w.c src/disk/img_read.c src/disk/inflate.c src/disk/vhd_write.c src/disk/disk_vhdx.c src/disk/fve_probe.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 $RUN $B/test_manager >$B/log 2>&1 || { cat $B/log; echo "FAIL: manager unit test"; exit 1; }
 msg="$(tail -n 1 $B/log)"

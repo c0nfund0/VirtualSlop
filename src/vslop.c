@@ -5554,6 +5554,7 @@ static int hcs_cfg_guest_os(const char *cfg)
  * Host Compute Service; none of vslop's own machine is set up. */
 static int g_hand_argc;          /* the command line before -config's expansion (vslop_main) */
 static char **g_hand_argv;
+static void engine_switch_note(const char *disk, int hcs);   /* below, with -console-log */
 static int hcs_main(int argc, char **argv)
 {
     char err[300], notes[600];
@@ -5567,6 +5568,7 @@ static int hcs_main(int argc, char **argv)
     for (int i = 0; !disk && i < g_ndrives; i++)
         if (!g_drives[i].cdrom) disk = g_drives[i].file;
     if (!disk) die("-engine hcs: no hard disk (-hda or a vm.cfg disk line)");
+    engine_switch_note(disk, 1);
     ui_vm_name(win_cfg_path, disk, NULL, NULL, NULL, win_name, sizeof win_name);
     InitializeCriticalSection(&g_lock);   /* control.c's lock */
     HcsRun r;
@@ -5612,6 +5614,7 @@ static int vslop_main(int argc, char **argv)
     if (done >= 0) return done;
     if (vm_opts.engine == ENGINE_HCS) return hcs_main(argc, argv);
     if (vm_opts.gpu == GPU_PARTITION) die("-gpu partition needs -engine hcs (docs/HCS_ENGINE.md)");
+    engine_switch_note(vm_opts.hda, 0);
     boot_setup();
     whp_check();
     host_setup();
@@ -5724,6 +5727,32 @@ static void console_log_say(const WCHAR *text)
     HANDLE th = c ? CreateThread(NULL, 0, console_log_box, c, 0, NULL) : NULL;
     if (th) CloseHandle(th); else free(c);
 }
+/* vm.cfg's engine changed by hand (the manager asks first, BitLocker):
+ * one note at the start when the other engine's TPM state is newer than
+ * this engine's - the disk's ".tpm" (the native TPM's default file) against
+ * the disk's ".vmgs" or ".vmgs.vsenc" (HCS) - so the VM last ran on the
+ * other engine. Only file times: cheap, nothing opened, nothing blocked. */
+static ULONGLONG engine_file_time(const char *path)
+{
+    WCHAR w[MAX_PATH * 2];
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!host_wpath(path, w, MAX_PATH * 2) || !GetFileAttributesExW(w, GetFileExInfoStandard, &a)) return 0;
+    return (ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime;
+}
+static void engine_switch_note(const char *disk, int hcs)
+{
+    char tpm[1100], vmgs[1100], enc[1100];
+    if (!disk || snprintf(tpm, sizeof tpm, "%s.tpm", disk) >= (int)sizeof tpm || !hcs_guest_state_path(disk, vmgs, sizeof vmgs) ||
+        snprintf(enc, sizeof enc, "%s.vsenc", vmgs) >= (int)sizeof enc) return;
+    ULONGLONG t_native = engine_file_time(tpm), t_hcs = engine_file_time(vmgs), t_enc = engine_file_time(enc);
+    if (t_enc > t_hcs) t_hcs = t_enc;
+    ULONGLONG mine = hcs ? t_hcs : t_native, other = hcs ? t_native : t_hcs;
+    if (other && other > mine)
+        vlog(LOG_NOTE, "this VM last ran on the %s engine (its TPM state is newer than this engine's): each engine has its own TPM, so "
+             "if Windows in it uses BitLocker it will probably ask for the recovery key now (docs/HCS_ENGINE.md, \"engine switch\")",
+             hcs ? "native" : "HCS");
+}
+
 /* when stderr does not reach the file: vlog() writes through this handle */
 static HANDLE console_log_keep;
 static void console_log_sink(const char *line)

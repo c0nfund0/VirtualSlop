@@ -2432,6 +2432,76 @@ static void tools_default(char *out, size_t n)
  * (manager_engine.h: engine_caps() and which engine reads an option).
  * g_set_vm: the dialog's VM as it was read (its "guest-os" and "tpm"). */
 static const MgrVm *g_set_vm;
+/* An engine switch of a VM whose Windows uses BitLocker (manager_engine.h
+ * "BitLocker and engines"): its disks read, read-only and never while the
+ * VM runs; a dialog when one has a BitLocker volume or one could not be
+ * checked, "No" (stay) the default. 1 = go on with the switch. The engines'
+ * TPM states (the TPM file, .vmgs, .vmrs, .vsenc) are never touched here. */
+typedef struct { HANDLE h; } FveFile;
+static int fve_pread(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.Offset = (DWORD)off; o.OffsetHigh = (DWORD)(off >> 32);
+    DWORD got = 0;
+    return ReadFile(((FveFile *)ctx)->h, buf, n, &got, &o) && got == n;
+}
+/* FVE_* for one disk file (path absolute, UTF-8); -2: no such file */
+static int fve_file(const char *path, char *why, size_t whyn)
+{
+    wchar_t w[MAX_PATH * 2];
+    u2w(path, w, MAX_PATH * 2);
+    if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) return -2;
+    /* FILE_SHARE_READ only: a disk someone has open for writing (a VM) is not opened */
+    FveFile f = { CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) };
+    if (f.h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        snprintf(why, whyn, e == ERROR_SHARING_VIOLATION ? "it is in use" : "it cannot be opened (error %lu)", (unsigned long)e);
+        return FVE_UNKNOWN;
+    }
+    LARGE_INTEGER sz;
+    int k;
+    if (!GetFileSizeEx(f.h, &sz)) { snprintf(why, whyn, "its size cannot be read"); k = FVE_UNKNOWN; }
+    else {
+        ImgSrc src = { fve_pread, &f, (uint64_t)sz.QuadPart };
+        k = mgr_fve_image(&src, why, whyn);
+    }
+    CloseHandle(f.h);
+    return k;
+}
+static int engine_switch_ok(HWND d, const VmItem *it, int to)
+{
+    int from = mgr_vm_engine(&it->vm);
+    char dir8[MGR_PATH * 3], list[MGR_DISKS + 2][MGR_PATH * 3], why[400] = "", bad[MGR_PATH * 3] = "", text[2048];
+    int n = 0, found = 0, unknown = 0;
+    w2u(it->dir, dir8, sizeof dir8);
+    if (run_find(it->dir) >= 0 || (svc_query(it) >= 0 && svc_query(it) != SERVICE_STOPPED)) {
+        unknown = 1;
+        snprintf(why, sizeof why, "the VM is running");
+        snprintf(bad, sizeof bad, "%s", it->vm.hda[0] ? it->vm.hda : "(none)");
+    } else {
+        const char *names[MGR_DISKS + 1];
+        int k = 0;
+        if (it->vm.hda[0]) names[k++] = it->vm.hda;
+        for (int i = 0; i < it->vm.ndisk && k < MGR_DISKS + 1; i++) if (!it->vm.disk[i].cdrom) names[k++] = it->vm.disk[i].file;
+        for (int i = 0; i < k; i++)
+            if (mgr_path_abs(names[i]) ? mgr_copy(list[n], sizeof list[n], names[i]) : mgr_join(dir8, names[i], list[n], sizeof list[n])) n++;
+        char src[MGR_PATH * 3], vhd[MGR_PATH * 3], e[300];
+        /* the HCS engine's own copy of a VDI or raw disk (hcs_disk_plan()) holds what Windows last wrote under HCS */
+        if (from == ENGINE_HCS && n < MGR_DISKS + 2 && mgr_hcs_disk(&it->vm, dir8, src, sizeof src, vhd, sizeof vhd, e, sizeof e) == HCS_DISK_CONVERT)
+            mgr_copy(list[n++], sizeof list[0], vhd);
+        for (int i = 0; i < n && !found; i++) {
+            char w1[300] = "";
+            int r = fve_file(list[i], w1, sizeof w1);
+            if (r == FVE_FOUND) { found = 1; snprintf(bad, sizeof bad, "%s", list[i]); }
+            else if (r == FVE_UNKNOWN && !unknown) { unknown = 1; snprintf(why, sizeof why, "%s", w1); snprintf(bad, sizeof bad, "%s", list[i]); }
+        }
+    }
+    if (!found && !unknown) return 1;
+    mgr_fve_text(found, bad, why, engine_desc(from), engine_desc(to), text, sizeof text);
+    return ask(d, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2, "%s", text) == IDYES;
+}
+
 static void settings_engine_cfg(HWND d, EngineCfg *c)
 {
     int os = (int)SendDlgItemMessageW(d, IDC_GEN_OS, CB_GETCURSEL, 0, 0);
@@ -3005,6 +3075,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 es.secure_boot = IsDlgButtonChecked(d, IDC_HCS_SB) == BST_CHECKED;
                 es.tpm = IsDlgButtonChecked(d, IDC_TPM) == BST_CHECKED;
             }
+            if (es.engine != mgr_vm_engine(&it->vm) && !engine_switch_ok(d, it, es.engine)) { PAGE_FOCUS(PG_ENGINE, IDC_ENGINE); return TRUE; }
             if (es.engine == ENGINE_HCS) ;   /* "tpm" as it was, for mgr_engine_apply() */
             else if (IsDlgButtonChecked(d, IDC_TPM)) {
                 get_text8(d, IDC_TPMFILE, v.tpm, sizeof v.tpm);
@@ -4907,7 +4978,27 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_HCS_CERT_CREATE, BN_CLICKED), 0);
     ST(!wcscmp(g_st_runas, L"-hcs-cert create") && strstr(g_st_last_ask, "declined") && strstr(g_st_last_ask, "no certificate"),
        "Add: vslop -hcs-cert create through one elevation prompt; declined: said once: %s", g_st_last_ask);
+    {   /* the disk with a BitLocker volume: the switch asks first, "No" (the default) keeps the engine */
+        static char img[3 << 20];
+        for (int k = 0; k < 4096; k++) img[k] = (char)(k * 7 + 1);
+        join_w(p, d, L"disk.img");
+        memcpy(img + 3, "-FVE-FS-", 8);
+        write_file_w(p, img, sizeof img);
+        g_st_last_ask[0] = 0;
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        size_t bn = 0;
+        wchar_t cp[WPATH];
+        join_w(cp, d, L"vm.cfg");
+        char *cb = read_file_w(cp, CFG_MAX_FILE, &bn);
+        ST(strstr(g_st_last_ask, "uses BitLocker") && strstr(g_st_last_ask, "recovery key") && strstr(g_st_last_ask, "No: stay on") &&
+           cb && !strstr(cb, "engine"), "an engine switch of a BitLocker disk: asked, No kept the engine: %s", g_st_last_ask);
+        free(cb);
+        memcpy(img + 3, "\x16\x1d\x24\x2b\x32\x39\x40\x47", 8);   /* as it was (k * 7 + 1) */
+        write_file_w(p, img, sizeof img);
+    }
+    g_st_last_ask[0] = 0;
     SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+    ST(!strstr(g_st_last_ask, "BitLocker"), "no BitLocker: no question: %s", g_st_last_ask);
     DestroyWindow(sd);
     size_t n = 0;
     join_w(p, d, L"vm.cfg");

@@ -7,6 +7,7 @@
  * hostile files (plus random corruptions of a good one). Built with ASan and
  * UBSan by tests/test_manager.sh.
  */
+#include <unistd.h>   /* rmdir: the engine-switch test's folder */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
 #include "manager_cmdline.h"   /* Show command line (0.6) */
@@ -1774,6 +1775,38 @@ static void engine_tests(void)
     CHECK(!mgr_run_elevated(&a, 0, 1) && !mgr_run_elevated(&a, 0, 0), "the native engine never starts elevated");
     s.gpu = GPU_PARTITION;
     CHECK(!mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "-engine hcs"), "a GPU partition without HCS refused: %s", err);
+    /* an engine switch never deletes, overwrites or converts either engine's TPM state: the files stay as they were */
+    {
+        char tdir[300];
+        const char *tmp = getenv("TMPDIR");
+        snprintf(tdir, sizeof tdir, "%s/vslop-fve-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        if (mkdtemp(tdir)) {
+            static const char *const st[] = { "disk.vdi.tpm", "disk.vmgs", "disk.vmrs", "disk.vmgs.vsenc" };
+            char pth[4][400];
+            for (int i = 0; i < 4; i++) {
+                snprintf(pth[i], sizeof pth[i], "%s/%s", tdir, st[i]);
+                FILE *f = fopen(pth[i], "wb");
+                if (f) { fprintf(f, "state %d", i); fclose(f); }
+            }
+            MgrVm t;
+            CHECK(parse_text("os = windows11\nhda = disk.vdi\n", &t, err, sizeof err), "parse: %s", err);
+            for (int r = 0; r < 4; r++) {
+                MgrEngineSel x = { r & 1 ? ENGINE_NATIVE : ENGINE_HCS, GPU_NONE, 1, 1 };
+                CHECK(mgr_engine_apply(&t, &x, err, sizeof err) && mgr_vm_write(&t, out, sizeof out, err, sizeof err), "switch %d: %s", r, err);
+            }
+            for (int i = 0; i < 4; i++) {
+                char b[32] = "", want[32];
+                FILE *f = fopen(pth[i], "rb");
+                size_t k = f ? fread(b, 1, sizeof b - 1, f) : 0;
+                if (f) fclose(f);
+                b[k] = 0;
+                snprintf(want, sizeof want, "state %d", i);
+                CHECK(!strcmp(b, want), "%s kept as it was over four engine switches: \"%s\"", st[i], b);
+                remove(pth[i]);
+            }
+            rmdir(tdir);
+        }
+    }
     /* Linux: the vTPM opt-in is "tpm = on", off is no line; a TPM file kept */
     CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err), "parse: %s", err);
     s.engine = ENGINE_HCS; s.gpu = GPU_NONE; s.secure_boot = 1; s.tpm = 1;
@@ -1893,8 +1926,147 @@ static void engine_tests(void)
     }
 }
 
+/* ------------------------------------------- BitLocker before an engine switch */
+typedef struct { uint8_t *p; size_t n; } MemDisk;
+static int md_read(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    MemDisk *m = (MemDisk *)ctx;
+    if (off > m->n || m->n - off < n) return 0;
+    memcpy(buf, m->p + off, n);
+    return 1;
+}
+static int md_write(void *ctx, uint64_t off, const void *buf, uint32_t n)
+{
+    MemDisk *m = (MemDisk *)ctx;
+    if (off > m->n || m->n - off < n) return 0;
+    memcpy(m->p + off, buf, n);
+    return 1;
+}
+static int md_flush(void *ctx) { (void)ctx; return 1; }
+static int md_resize(void *ctx, uint64_t size)
+{
+    MemDisk *m = (MemDisk *)ctx;
+    uint8_t *q = realloc(m->p, (size_t)size);
+    if (!q) return 0;
+    if (size > m->n) memset(q + m->n, 0, (size_t)size - m->n);
+    m->p = q; m->n = (size_t)size;
+    return 1;
+}
+static int md_random(void *p, size_t n) { for (size_t i = 0; i < n; i++) ((uint8_t *)p)[i] = (uint8_t)(i * 37 + 11); return 1; }
+static int md_fve(MemDisk *m, char *why, size_t n)
+{
+    ImgSrc src = { md_read, m, m->n };
+    return mgr_fve_image(&src, why, n);
+}
+static void md_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void md_le64(uint8_t *p, uint64_t v) { md_le32(p, (uint32_t)v); md_le32(p + 4, (uint32_t)(v >> 32)); }
+static void md_mbr(uint8_t *d, int slot, uint8_t type, uint32_t lba, uint32_t count)
+{
+    uint8_t *e = d + 446 + 16 * slot;
+    e[0] = 0; e[4] = type;
+    md_le32(e + 8, lba); md_le32(e + 12, count);
+    d[510] = 0x55; d[511] = 0xAA;
+}
+static void md_gpt(uint8_t *d, uint32_t ss, uint32_t num, uint32_t esz, uint64_t first)
+{
+    md_mbr(d, 0, 0xEE, 1, 0xFFFFFFFFu);
+    memcpy(d + ss, "EFI PART", 8);
+    md_le64(d + ss + 72, 2);
+    md_le32(d + ss + 80, num); md_le32(d + ss + 84, esz);
+    uint8_t *e = d + 2 * ss;
+    memset(e, 0xA2, 16);                      /* a type GUID (basic data) */
+    md_le64(e + 32, first); md_le64(e + 40, first + 100);
+}
+static void fve_tests(void)
+{
+    const size_t SZ = 4u << 20;
+    MemDisk m = { calloc(1, SZ), SZ };
+    char why[400];
+    if (!m.p) { CHECK(0, "memory"); return; }
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "an empty disk: nothing");
+    memcpy(m.p + 3, "-FVE-FS-", 8); m.p[510] = 0x55; m.p[511] = 0xAA;
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "a BitLocker volume without a table");
+    memcpy(m.p + 3, "NTFS    ", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "an NTFS volume without a table");
+    memset(m.p, 0, SZ);
+    md_mbr(m.p, 0, 0x07, 2048, 4096);
+    memcpy(m.p + 2048 * 512 + 3, "NTFS    ", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "MBR, NTFS: no BitLocker");
+    md_mbr(m.p, 1, 0x07, 6144, 100);
+    memcpy(m.p + 6144 * 512 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "MBR, the second partition uses BitLocker");
+    md_mbr(m.p, 2, 0x07, 0x7FFFFFF0u, 10);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "past the disk's end"), "MBR: a partition past the end: %s", why);
+    md_mbr(m.p, 2, 0, 0, 0);
+    m.p[446] = 0x33;
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "broken"), "MBR: a bad status byte: %s", why);
+    /* an extended partition: a logical one with BitLocker; a chain going back */
+    memset(m.p, 0, SZ);
+    md_mbr(m.p, 0, 0x0F, 2048, 6000);
+    uint8_t *ebr = m.p + 2048 * 512;
+    md_mbr(ebr, 0, 0x07, 63, 100);
+    md_mbr(ebr, 1, 0x05, 1000, 100);
+    md_mbr(m.p + 3048 * 512, 0, 0x07, 63, 100);
+    memcpy(m.p + (3048 + 63) * 512 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "a logical partition uses BitLocker: %s", why);
+    md_mbr(m.p + 3048 * 512, 1, 0x05, 500, 100);   /* back to 2548 < 3048 */
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "goes back"), "an EBR chain going back: %s", why);
+    /* GPT, 512 and 4096-byte sectors; hostile headers */
+    memset(m.p, 0, SZ);
+    md_gpt(m.p, 512, 128, 128, 4000);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "GPT: no BitLocker: %s", why);
+    memcpy(m.p + 4000 * 512 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "GPT: BitLocker");
+    md_le32(m.p + 512 + 80, 100000);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "GPT: too many entries");
+    md_le32(m.p + 512 + 80, 128); md_le32(m.p + 512 + 84, 100);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "GPT: a bad entry size");
+    md_le32(m.p + 512 + 84, 128); md_le64(m.p + 512 + 72, (uint64_t)1 << 60);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "GPT: entries past the end");
+    md_le64(m.p + 512 + 72, 2); md_le64(m.p + 1024 + 40, (uint64_t)-1);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "outside"), "GPT: an entry outside the disk: %s", why);
+    memset(m.p + 512, 0, 512);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "there is none"), "a protective MBR without a GPT: %s", why);
+    memset(m.p, 0, SZ);
+    md_gpt(m.p, 4096, 128, 128, 200);
+    memcpy(m.p + 200 * 4096 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "GPT with 4 KB sectors: BitLocker: %s", why);
+    /* a disk shorter than its first read, and a differencing VDI: not checked */
+    MemDisk tiny = { m.p, 4 };
+    CHECK(md_fve(&tiny, why, sizeof why) == FVE_UNKNOWN, "a 4-byte file");
+    memset(m.p, 0, 512);
+    md_le32(m.p + 0x40, 0xBEDA107Fu); md_le32(m.p + 0x44, 0x00010001u); md_le32(m.p + 0x4C, 4);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "a differencing VDI: %s", why);
+    free(m.p);
+    /* a VHDX: empty, then a GPT with BitLocker written into it */
+    uint8_t *vx = NULL;
+    size_t vn = 0;
+    char e[200];
+    CHECK(vhdx_build(8u << 20, 0, md_random, &vx, &vn, e, sizeof e), "vhdx_build: %s", e);
+    MemDisk v = { vx, vn };
+    CHECK(md_fve(&v, why, sizeof why) == FVE_NONE, "an empty VHDX: %s", why);
+    VhdxIo io = { md_read, md_write, md_flush, md_resize, md_random, v.n, &v };
+    Vhdx *h = vhdx_open(&io, 1, 0, e, sizeof e);
+    CHECK(h != NULL, "VHDX open: %s", e);
+    if (h) {
+        uint8_t d[3 * 512] = { 0 }, vol[512] = { 0 };
+        md_gpt(d, 512, 4, 128, 4096);
+        memcpy(vol + 3, "-FVE-FS-", 8);
+        CHECK(vhdx_write(h, 0, d, sizeof d) && vhdx_write(h, 4096 * 512, vol, sizeof vol) && vhdx_close(h), "VHDX written");
+        CHECK(md_fve(&v, why, sizeof why) == FVE_FOUND, "a VHDX with BitLocker: %s", why);
+    }
+    free(v.p);
+    char t[2000];
+    mgr_fve_text(1, "disk.vdi", NULL, "vslop (WHP)", "Hyper-V (HCS)", t, sizeof t);
+    CHECK(strstr(t, "uses BitLocker") && strstr(t, "recovery key") && strstr(t, "manage-bde -protectors -get C:") &&
+          strstr(t, "Windows Hello") && strstr(t, "No: stay on vslop (WHP)"), "the dialog: %s", t);
+    mgr_fve_text(0, "disk.vdi", "a differencing VDI", "Hyper-V (HCS)", "vslop (WHP)", t, sizeof t);
+    CHECK(strstr(t, "could not be checked (a differencing VDI)") && !strstr(t, "has a Windows volume"), "not checked: %s", t);
+}
+
 int main(void)
 {
+    fve_tests();
     disk_tests();
     usbipd_tests();
     usb_tests();

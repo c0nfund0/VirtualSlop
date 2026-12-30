@@ -62,6 +62,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   after an elevated run, and where to look. vslop no longer frees its console (it hides it), binds
   streams without a descriptor again, proves stderr reaches the file and
   else writes its messages to the file directly.
+- vslop-manager: changing a VM's engine checks its disks, read-only, for
+  a Windows volume that uses BitLocker (MBR or GPT, VDI, VHD, VHDX, raw;
+  bounded; never a disk in use) and asks first: each engine has its own
+  TPM, so Windows will probably ask for the recovery key; where to find
+  it; "No" stays. A disk that cannot be checked is said so. The engines'
+  TPM states are never touched by a switch. vslop.exe notes at the start
+  when the VM last ran on the other engine.
 - HCS: a refused switch-off is logged, tried again and said by `stat`
   and the manager; each cleaning-up step after the VM ends is logged,
   the network's is bounded (30 s), and the manager shows "off, cleaning
