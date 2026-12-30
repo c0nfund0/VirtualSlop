@@ -1787,6 +1787,20 @@ With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
 kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
 shell.
 
+### VHD disks
+
+`-hda disk.vhd` (or a `-drive`, a vm.cfg disk line, Attach disk) uses a
+VHD as it is, fixed or dynamic, reading and writing it in place: the
+format is taken from the file's bytes, whatever its name. It is the
+format the HCS engine runs (docs/HCS_ENGINE.md), so a VM on a `.vhd`
+switches between `engine = hcs` and the native engine with no conversion;
+the two never open the file at once (the lock below). A dynamic VHD grows
+by whole blocks (2 MB in the ones Hyper-V makes) as the guest writes; TRIM does not
+shrink it. Refused, with the reason: a differencing VHD, a VHDX (convert
+it with `qemu-img convert -O vpc`), a damaged one, and disk snapshots,
+linked clones and `-resize` of a VHD (VDI and raw features for now).
+`vslop clone` copies it into a new VHD.
+
 ### VirtualBox disks
 
 `-hda MyVM.vdi` uses a VirtualBox disk as it is, reading and writing it in
@@ -2169,13 +2183,13 @@ menu items are greyed without one.
 
 ### Adding a disk to a running VM
 
-A raw disk image can be attached to a running VM and taken off again
+A raw or VHD disk image can be attached to a running VM and taken off again
 (0.6), as a SATA disk plugged into a free AHCI port: the VM window's
 Devices > Attach disk... and Devices > Detach disk, the manager's
 right-click Attach disk... / Detach disk..., or the control port's `disk
 attach FILE` / `disk detach N` (docs/CONTROL_API.md "Disks"). The image
 must be in the VM's folder (or `-snapdir` without `-config`): vslop takes
-only a bare file name ending in `.img` or `.raw` there, so a control
+only a bare file name ending in `.img`, `.raw` or `.vhd` there, so a control
 client cannot make any other host file a disk the guest writes. Make one
 with `vslop -create data.img 20480` (MB) in that folder. Linux sees a new
 `/dev/sdX` at once; Windows a new disk in Disk Management (initialise

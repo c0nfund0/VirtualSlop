@@ -1823,6 +1823,29 @@ signing key").
   the key, so this gives no guest process more than root in that guest
   already has.
 
+## VHD images on the native engine (0.7.0, 2026-12-30)
+
+vslop's own engine reads and writes `.vhd` disks in place
+(src/disk/disk_vhd.c), so one file serves both engines.
+- **The image is untrusted input** (a file the user opens, possibly made
+  elsewhere): the footer's and the dynamic header's checksums are
+  verified; the size is whole sectors of at most 2040 GB, the block size a
+  power of two from 64 KB to 32 MB (a new block is one buffer of that
+  size, the guest's only allocation here), the table at most 4M entries; every
+  offset is checked against the file's size; every stored block must lie
+  inside the file, clear of the headers, the table and every other block,
+  all before the guest's first request. Differencing VHDs, VHDX and a VHD
+  marked as part of a saved Hyper-V state are refused. A fixed VHD's
+  guest sees exactly its current size: no guest write reaches the footer.
+- **Crash safety:** a new block is stored at the end in an order that
+  keeps the footer whole and the table pointing only at written data
+  (disk_vhd.h); without a flush between the steps, as for VDI.
+- **One engine at a time:** the file lock host_open() takes (Windows'
+  share mode, Linux's flock) keeps the native engine and an HCS VM (whose
+  worker holds the VHD) from opening it together.
+- Tests: tests/test_vhd.sh (malformed headers, 20000 damaged images,
+  crash points, qemu-img round trips), fuzz target `vhd`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

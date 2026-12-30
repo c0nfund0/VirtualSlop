@@ -53,6 +53,7 @@ the fast view's picture stream (below).
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
 | Sound | `audio` | yes | no | vslop's own device |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |
+| VHD disk, one file for both engines (`.vhd`, fixed or dynamic) | - (a disk format, no command) | yes (read and written in place: disk_vhd.h; snapshots, linked clones and `-resize` of a VHD refused) | yes (Hyper-V opens it as it is) | the two engines never open one VHD at once (the file lock); differencing VHD and VHDX: not on the native engine |
 | TPM 2.0 | `tpm` | yes (`-tpm FILE`) | yes (Hyper-V's vTPM: on for Windows guests, `-tpm on` for Linux; its state is in the guest state file; Windows 11 24H2+ with full Hyper-V) | a Windows guest may turn on BitLocker: keep the `.vmgs` with the disk |
 
 Options are a separate list: each one is used, left out with a note, or

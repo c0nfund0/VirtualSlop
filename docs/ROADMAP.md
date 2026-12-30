@@ -974,7 +974,8 @@ and WinFsp downloads; updates manual and reviewed, `--check-updates` only
 reports). The drive is tested on KVM; the Windows install script has not
 run in a guest yet. Later: more drivers as vslop gets devices for them
 (vioserial with virtio-serial, a clipboard/guest agent).
-Still to do: disk formats (qcow2, vhdx - see Stage V's
+VHD (fixed, dynamic) is read and written in place since 0.7.0
+(src/disk/disk_vhd.h). Still to do: disk formats (qcow2, vhdx, differencing VHD - see Stage V's
 "Disks" above for why qcow2 in particular matters beyond just being another
 format). Multi-vCPU was listed here before `-smp` landed (Stage 3 step 3);
 removed as done.

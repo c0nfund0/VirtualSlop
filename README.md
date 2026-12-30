@@ -53,8 +53,9 @@ included.
 - **Guests:** Windows 11 (UEFI, Secure Boot, TPM 2.0, no workarounds),
   Linux, DOS and old boot loaders; several CPUs; nested virtualization
   (KVM inside a Linux guest) on Intel and AMD.
-- **Storage:** IDE, SATA (AHCI), virtio-blk and NVMe; raw images and
-  VirtualBox `.vdi`/`.vbox` with their snapshots; disks added and detached
+- **Storage:** IDE, SATA (AHCI), virtio-blk and NVMe; raw images,
+  VirtualBox `.vdi`/`.vbox` with their snapshots, and `.vhd` (fixed or
+  dynamic, the same file the HCS engine runs); disks added and detached
   while the VM runs; clone and resize.
 - **Network:** a built-in NAT (no admin rights, IPv4 and IPv6), restricted
   and isolated modes, internal networks between VMs, DNS control, packet
