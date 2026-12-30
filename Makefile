@@ -347,6 +347,7 @@ test: all
 	./tests/test_timeout_watchdog.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
+	./tests/test_vhdx.sh
 	./tests/test_vdi_chain.sh
 	./tests/test_disk_snap.sh
 	./tests/test_disk_guard.sh
