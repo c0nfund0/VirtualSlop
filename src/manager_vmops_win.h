@@ -315,6 +315,8 @@ static void do_clone(void)
         join_w(dst, lib, nw);
         list_refresh(dst);
         SetDlgItemTextW(g_main, IDC_STATUS, L"Cloned.");
+        const char *tn = strstr(g_vc.msg, "the TPM's state is not copied");   /* vslop clone's note (src/ctl/vmlib.c) */
+        if (tn) ask(g_main, MB_OK | MB_ICONINFORMATION, "Cloned. Note: %s", tn);
     } else if (g_vc.code != -2) {
         ask(g_main, MB_OK | MB_ICONWARNING, "The VM was not cloned.\n\n%s", g_vc.msg[0] ? g_vc.msg : "vslop clone failed.");
     }

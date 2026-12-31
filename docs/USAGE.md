@@ -1727,8 +1727,12 @@ vslop's console says it when it encrypts the file.
   or an administrator's reset of the user's password (DPAPI's key goes
   with it) makes the TPM unreadable. Keep BitLocker's recovery key, and
   turn the option off (vslop then decrypts the file at its next start)
-  before moving the VM. Changing the VM's UUID has the same effect;
-  vslop-manager refuses it while the option is on.
+  before moving the VM. Changing the VM's UUID has the same effect, so
+  `vslop set NAME uuid=...` and vslop-manager refuse it while the file is
+  encrypted (or cannot be read with the option on): turn the option off,
+  start the VM once (that decrypts the file), then change the UUID. A
+  clone gets a new UUID and a new, empty TPM; its state is not copied, and
+  `vslop clone` says so.
 
 Turned on, the existing plain file is encrypted at the next start and
 replaced in one step (no plain copy is left beside it); the old plain

@@ -919,6 +919,28 @@ static int vl_set_list(const VlVm *v)
     return 0;
 }
 
+/* -tpm-protect user binds the TPM's encrypted state to the VM's UUID
+ * (mgr_uuid_change_ok()): what the state file holds now decides */
+static int vl_tpm_state(const VmlibHost *h, const VlVm *v)
+{
+    char tb[MGR_PATH], p[MGR_PATH];
+    const char *tf = mgr_tpm_file(&v->vm, tb, sizeof tb);
+    if (!tf) return MGR_TPMS_NONE;
+    if (!mgr_join(v->dir, tf, p, sizeof p) || !h->read_file) return MGR_TPMS_UNKNOWN;
+    if (!h->is_file(p)) return MGR_TPMS_NONE;   /* not made yet: the next start makes it with the new UUID */
+    size_t n = 0;
+    char *b = h->read_file(p, 32u << 20, &n);   /* tpm_file.h: TPMF_STATE_MAX, 16 MB */
+    int st = mgr_tpm_state_of(b, n);
+    free(b);
+    return st;
+}
+static int vl_uuid_change_ok(const VmlibHost *h, const VlVm *v, const MgrVm *nw, char *why, size_t whyn)
+{
+    const char *a = mgr_other_get(&v->vm, "uuid"), *b = mgr_other_get(nw, "uuid");
+    if ((!a && !b) || (a && b && !strcmp(a, b))) return 1;   /* unchanged: the file need not be read */
+    return mgr_uuid_change_ok(&v->vm, nw, vl_tpm_state(h, v), why, whyn);
+}
+
 static int vl_set(VlCtx *c, VlVm *v)
 {
     const VmlibHost *h = c->h;
@@ -972,6 +994,7 @@ static int vl_set(VlCtx *c, VlVm *v)
         }
     }
     if (!mgr_set_finish(&vm, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
+    if (!vl_uuid_change_ok(h, v, &vm, why, sizeof why)) { fprintf(stderr, "vslop set: uuid: %s\n", why); return 1; }
     MgrVnc x;
     if (vm.vnc[0] && mgr_vnc_parse(vm.vnc, &x) && x.password[0]) {   /* the Settings dialog's check */
         char pw[MGR_PATH];
@@ -1224,6 +1247,14 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
         printf("\")");
     }
     printf("\n");
+    /* a new SMBIOS UUID and a TPM of its own: the source's TPM state - and
+     * with tpm-protect = user, sealed with the source's UUID, it could not
+     * open in the clone anyway - is not copied */
+    int ts = vl_tpm_state(h, v);
+    if (ts != MGR_TPMS_NONE)
+        printf("Note: the TPM's state is not copied%s: the clone starts with a new, empty TPM. A Windows guest that\n"
+               "  uses BitLocker asks for its recovery key at the clone's first start; Windows Hello PINs are set up again.\n",
+               ts == MGR_TPMS_SEALED ? " (it is encrypted for this Windows user and bound to the source's UUID)" : "");
     return 0;
 }
 

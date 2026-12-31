@@ -295,6 +295,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   only finishes the cleanup. The refusal that lists vm.cfg's disks and
   the snapshots' disks, and the combine list, print the disk names from
   snapshots.cfg through the terminal filter.
+- `vslop set NAME uuid=...` changed the UUID of a VM whose TPM state is
+  encrypted for the Windows user (`tpm-protect = user`). The encrypted
+  state is bound to the VM's UUID, so the TPM's keys were lost at the next
+  start (BitLocker then asks for its recovery key). It is refused now while
+  the state file is encrypted, also when vm.cfg already says
+  `tpm-protect = none` but the VM has not started since, saying to keep
+  the UUID or to turn tpm-protect off and start the VM once first.
+  vslop-manager's Settings looks at the state file the same way.
+  `vslop clone` says that the TPM's state is not copied (the clone gets a
+  new UUID and a new, empty TPM).
 
 ## [0.6.5] - 2026-12-28
 
