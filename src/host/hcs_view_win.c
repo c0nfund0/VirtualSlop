@@ -725,13 +725,15 @@ static void hv_rdp_event(int id, LPARAM lp)
 static HRESULT hv_send_keys(const long *sc, const VARIANT_BOOL *up, int n)
 {
     /* IMsRdpClientNonScriptable {2F079C4C-87B2-4AFD-97AB-20CDB43038AE}:
-     * IUnknown 0-2, ten password/salt/device entries, SendKeys 13 */
+     * IUnknown 0-2, IMsTscNonScriptable's ten (passwords, salts,
+     * ResetPassword) 3-12, NotifyRedirectDeviceChange 13, SendKeys 14 */
+    enum { SLOT_NS_SENDKEYS = 14 };
     static const IID iid = { 0x2F079C4C, 0x87B2, 0x4AFD, { 0x97, 0xAB, 0x20, 0xCD, 0xB4, 0x30, 0x38, 0xAE } };
     void *ns = NULL;
     HRESULT hr = hv.ctl ? IUnknown_QueryInterface(hv.ctl, &iid, &ns) : E_POINTER;
     if (SUCCEEDED(hr)) {
         typedef HRESULT(STDMETHODCALLTYPE * fn_keys)(void *, long, VARIANT_BOOL *, long *);
-        hr = ((fn_keys)VT_FN(ns, 13))(ns, n, (VARIANT_BOOL *)up, (long *)sc);
+        hr = ((fn_keys)VT_FN(ns, SLOT_NS_SENDKEYS))(ns, n, (VARIANT_BOOL *)up, (long *)sc);
         IUnknown_Release((IUnknown *)ns);
     }
     return hr;

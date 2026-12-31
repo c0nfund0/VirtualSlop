@@ -177,6 +177,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- HCS engine: Send the Windows key, Ctrl+Alt+Del and Paste in the boot
+  view called the wrong function of the RDP control and could crash vslop.
 - HCS engine: the Windows key as the host key (`-host-key win`) also works
   in the boot view; the RDP control took it first and the guest's Start
   menu opened.

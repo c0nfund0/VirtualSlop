@@ -857,13 +857,13 @@ static int us_sc(unsigned char c)
 static HRESULT send_keys(void)
 {
     /* IMsRdpClientNonScriptable {2F079C4C-87B2-4AFD-97AB-20CDB43038AE}:
-     * IUnknown 0-2, then ten password/salt/device entries, SendKeys 13 */
+     * IUnknown 0-2, IMsTscNonScriptable 3-12, NotifyRedirectDeviceChange 13, SendKeys 14 */
     static const IID iid = {0x2F079C4C, 0x87B2, 0x4AFD, {0x97, 0xAB, 0x20, 0xCD, 0xB4, 0x30, 0x38, 0xAE}};
     void *ns = NULL;
     HRESULT hr = g_ctl ? IUnknown_QueryInterface(g_ctl, &iid, &ns) : E_POINTER;
     if (SUCCEEDED(hr)) {
         typedef HRESULT(STDMETHODCALLTYPE * fn_keys)(void *, long, VARIANT_BOOL *, long *);
-        hr = ((fn_keys)VT_FN(ns, 13))(ns, g_kn, g_kup, g_kdata);
+        hr = ((fn_keys)VT_FN(ns, 14))(ns, g_kn, g_kup, g_kdata);
         IUnknown_Release((IUnknown *)ns);
     }
     return hr;
