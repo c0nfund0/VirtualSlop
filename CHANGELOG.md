@@ -422,6 +422,28 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer size wait at the camera whatever the guest has queued, and
   the guest's transfers take their data in order. The receiver part and
   the read-ahead not yet run on Windows.
+- Sound and the microphone no longer break up when the guest keeps its
+  first CPU busy or idle: the HD Audio card's streams were moved only
+  when that CPU left the guest, which can take tens of milliseconds, so
+  the speakers got gaps of silence and the microphone lost up to 45 % of
+  what it heard (an Ubuntu guest on Windows: 263 underruns in 18 s of
+  playback; 102399 frames skipped and 110292 dropped for 270189
+  recorded). A sound clock thread now runs both streams every 2 ms,
+  whatever the guest's CPUs do, and the guest's sound interrupts come on
+  time. The host's speakers and microphone run on their own clocks: a
+  small rate correction (at most 0.5 %, inaudible) that learns each
+  device's clock difference keeps the buffers
+  between them and the guest at a steady level, so long streams neither
+  run dry nor overflow and the microphone is no longer cut back in
+  bursts. Windows: three 20 ms buffers ahead (was two), the sound threads
+  at high priority; after an underrun playback waits until its buffer has
+  refilled instead of stuttering. A pause no longer counts as lost sound.
+  The control port's `stat` has three new lines, `audio out:`,
+  `audio in:` and `audio clock:` - buffer level (min/avg/max), the rate
+  correction and the learnt clock difference, the longest gap, and the
+  sound clock thread's period and waits - and the `audio:` line
+  says how much silence the underruns cost and why microphone frames were
+  lost (docs/USAGE.md "Sound statistics").
 
 ## [0.6.5] - 2026-12-28
 

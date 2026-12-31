@@ -56,6 +56,32 @@
  * The device never waits for the host: a full ring drops the newest
  * frames (counted), an empty one is the sink's to fill with silence.
  *
+ * Who runs the streams (2026-12-29): both streams move by the host clock
+ * whenever sd_advance() runs - CPU 0's machine_poll(), a guest read of
+ * LPIB, and the sound clock thread (hda_service(), started by
+ * host_audio_start(), every 2 ms while a stream runs, under the device
+ * lock as the AHCI worker and the USB/IP receiver do). Before, only CPU 0
+ * moved them, so a guest that kept CPU 0 busy or idle without exits
+ * starved the rings for tens of milliseconds at a time: the sink played
+ * silence (underruns) and the microphone's ring overflowed (dropped) or
+ * was cut back (skipped). While the machine is held (paused, a snapshot,
+ * the debugger) no time passes for the streams, and what the microphone
+ * captured meanwhile is thrown away (counted apart).
+ * Clock drift: the host's sound devices run on their own crystals, the
+ * guest's streams on host_ns(). Every 10 ms the device looks at each
+ * ring's level; after a stream's first second it corrects its resampler's
+ * ratio by up to HDA_DRIFT_MAX ppm from how far the smoothed level is
+ * from the target (HDA_OUT_TARGET, HDA_MIC_PREFILL): a fast proportional
+ * part and a slow integral one that learns the device's clock difference
+ * (kept across streams), so the rings neither run dry nor fill up over a
+ * long stream (the output only with a real-time sink: hda_sink_paced).
+ * When a host stall cuts more than 100 ms off the input stream, the
+ * microphone's frames of that time are dropped too, so the level does not
+ * jump. stat shows per direction the level (min/avg/max), the correction,
+ * the learnt clock difference and how long the stream went without being
+ * run, and the sound clock thread's own period and device-lock waits
+ * (hda_stat()).
+ *
  * The microphone (-mic, off by default): the host's capture thread puts
  * 48 kHz stereo 16-bit frames into a second ring of HDA_MIC_RING frames
  * with hda_mic_put(); the input stream takes them through the ADC (its
@@ -67,9 +93,10 @@
  * opens its capture device by: the microphone on AND the input stream
  * running; the device is closed again when either ends
  * (src/host/host_audio.c). A stream start, the microphone switched off
- * and a ring that ran dry start over after HDA_MIC_PREFILL frames; more
- * than HDA_MIC_MAXQ waiting (the host's clock runs faster than the
- * guest's) skips the oldest, so the delay stays under 100 ms.
+ * and a ring that ran dry start over after HDA_MIC_PREFILL frames; the
+ * drift correction keeps the level there; only if more than HDA_MIC_MAXQ
+ * pile up anyway (the input stream was not run for that long) are the
+ * oldest skipped down to the prefill, so the delay stays under 200 ms.
  *
  * Bounded work (SECURITY.md "Sound"): per poll and per stream at most
  * HDA_POLL_BYTES of guest buffer and 2 * 256 + 2 descriptor steps; time a
@@ -97,9 +124,11 @@
 #define HDA_RATE        48000u      /* what the host sink plays: 48 kHz, stereo, 16-bit */
 #define HDA_RING        16384u      /* frames between the device and the sink (341 ms; a power of two) */
 #define HDA_POLL_BYTES  (256u << 10)
-#define HDA_MIC_RING    8192u       /* frames from the host's microphone to the device (170 ms; a power of two) */
-#define HDA_MIC_PREFILL 1440u       /* frames queued before the input stream takes them: 30 ms */
-#define HDA_MIC_MAXQ    4800u       /* more queued than this (100 ms): the oldest are skipped down to the prefill */
+#define HDA_OUT_TARGET  1440u       /* the output ring's level the drift correction keeps (30 ms, on average) */
+#define HDA_MIC_RING    16384u      /* frames from the host's microphone to the device (341 ms; a power of two) */
+#define HDA_MIC_PREFILL 1920u       /* frames queued before the input stream takes them, and the level kept: 40 ms */
+#define HDA_MIC_MAXQ    9600u       /* more queued than this (200 ms): the oldest are skipped down to the prefill */
+#define HDA_DRIFT_MAX   5000        /* the largest rate correction, ppm (0.5 %: 8.6 cents, inaudible in speech) */
 
 extern int g_audio;                 /* -audio: the controller exists */
 extern const char *g_audio_sink;    /* "host", "none" or "wav:FILE" */
@@ -124,7 +153,12 @@ int hda_mic_option(int argc, char **argv, int *i);
 
 void hda_register(void);
 void hda_poll(void);                /* from machine_poll(), under LOCK() */
-void hda_stat(char *out, size_t n); /* the control port's stat line */
+void hda_stat(char *out, size_t n); /* the control port's stat lines (four, joined by newlines) */
+/* The sound clock thread (src/host/host_audio.c), no lock held: runs the
+ * streams up to now under the lock, unless held() (asked under the lock;
+ * the platform's ctl_machine_held()) says the machine stands still. 1 = a
+ * stream runs (call again in a few ms), 0 = none (look again later). */
+int hda_service(int (*held)(void));
 
 /* ---- the host sink's side (any one thread, no lock) */
 uint32_t hda_audio_take(int16_t *out, uint32_t frames);   /* interleaved L/R; frames taken */
@@ -160,6 +194,11 @@ extern void (*volatile host_audio_tap)(const int16_t *s, uint32_t frames);
  * starts) and how often it had to play silence because the ring ran dry */
 extern char hda_sink_desc[96];
 extern volatile atom_t hda_sink_underruns;
+extern volatile atom_t hda_sink_silence;   /* frames of silence it played in those underruns */
+/* Set by a sink that plays in real time on a device of its own (host):
+ * the output's drift correction is on. 0 (none, wav:FILE): the ratio
+ * stays exact. */
+extern volatile atom_t hda_sink_paced;
 
 void snap_save_hda(SnapBuf *out);
 int snap_load_hda(SnapRd *r, int apply);

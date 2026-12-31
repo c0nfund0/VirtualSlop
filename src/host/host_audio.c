@@ -9,8 +9,9 @@
  *          rather than WASAPI: plain C with no COM, in every Windows and in
  *          MinGW and MSVC alike, and since Windows Vista it is a shared-mode
  *          WASAPI client itself (the audio engine mixes and resamples it);
- *          what it costs is latency (four 20 ms buffers queued), which a
- *          VM's sound can afford.
+ *          what it costs is latency (three 20 ms buffers queued, AU_QUEUE,
+ *          and about 30 ms in the card's ring), which a VM's sound can
+ *          afford.
  *          Linux: ALSA's "default" PCM when the build found
  *          <alsa/asoundlib.h> (HAVE_ALSA, the Makefile checks); without it
  *          "host" is refused with a note to use wav:FILE. ALSA's plugins
@@ -22,11 +23,23 @@
  *          in the file. Stops at 2 GB.
  *   none   frames taken and dropped.
  * Timing: the device paces itself by the host clock and never waits for
- * the sink. host_audio_tap (the screen recorder, src/host/host_record.c)
- * gets a copy of every frame taken, on this thread. A playing sink that finds the ring empty plays silence (an
- * underrun, counted in hda_sink_underruns); a sink that falls behind makes
- * the device drop frames. A stream start waits until 40 ms are queued (or
- * 100 ms have passed) so the first periods do not underrun.
+ * the sink. A thread of its own, the sound clock (au_clock_thread()), runs
+ * the card's streams every 2 ms while one runs (hda_service(): under the
+ * device lock, so the rings fill and the guest's interrupts come on time
+ * however long CPU 0 stays in the guest); the sink's thread never takes
+ * the device lock, so a vCPU holding it cannot hold up the speakers.
+ * host_audio_tap (the screen recorder, src/host/host_record.c) gets a
+ * copy of every frame taken, on this thread. A stream start waits until
+ * AU_PREFILL frames are queued (or 200 ms have passed). A playing sink
+ * that finds the ring empty plays silence (an underrun, counted in
+ * hda_sink_underruns, the frames in hda_sink_silence) and then waits for
+ * the ring to refill to AU_RELEASE before it plays again - one gap rather
+ * than a run of short ones; a sink that falls behind makes the device drop
+ * frames. The device's drift correction (dev_hda.h) keeps the ring near
+ * HDA_OUT_TARGET for a real-time sink (hda_sink_paced). On Windows the
+ * sink's, the clock's and the capture thread run at THREAD_PRIORITY_HIGHEST:
+ * they wake every few milliseconds and do little, and must not wait
+ * behind the guest's CPUs.
  *
  * The microphone (-mic, dev_hda.h): a capture thread of its own, started
  * by the sink's thread when hda_mic_wanted() says so (the microphone on
@@ -55,6 +68,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core/sandbox.h"   /* g_sandbox_lite: ALSA's capture needs the lite sandbox */
+#include "ctl/control.h"    /* ctl_machine_held(): the sound clock leaves a held machine be */
 #ifdef _WIN32
 #define COBJMACROS
 #include <windows.h>
@@ -71,13 +85,17 @@
 #endif
 
 #define AU_PERIOD   960u             /* frames per write: 20 ms */
-#define AU_PREFILL  1920u            /* frames queued before a stream starts playing: 40 ms */
+#define AU_QUEUE    3                /* waveOut buffers queued at most: 60 ms */
+/* frames queued before a stream starts playing: after AU_QUEUE periods go
+ * to the device, the ring is half a period below its target (80 ms) */
+#define AU_PREFILL  (HDA_OUT_TARGET - AU_PERIOD / 2 + AU_QUEUE * AU_PERIOD)
+#define AU_RELEASE  (HDA_OUT_TARGET + AU_PERIOD)   /* after an underrun: play again from this level */
 #define WAV_MAX     0x7FFFFFFFull    /* data bytes */
 
 enum { SINK_NONE, SINK_WAV, SINK_HOST };
 static int au_kind;
 void (*volatile host_audio_tap)(const int16_t *s, uint32_t frames);
-static volatile atom_t au_stop, au_done, au_started;
+static volatile atom_t au_stop, au_done, au_started, clk_done;
 static FILE *au_wav;
 static uint64_t au_wav_bytes;
 #ifdef HAVE_ALSA
@@ -99,28 +117,54 @@ static int wav_header(FILE *f, uint32_t data)
     return fseek(f, 0, SEEK_SET) == 0 && fwrite(h, 1, sizeof h, f) == sizeof h && fseek(f, 0, SEEK_END) == 0;
 }
 
+static void thread_prio_high(void)
+{
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+#endif
+}
+
+/* The sound clock: the card's streams run every 2 ms while one runs,
+ * whatever CPU 0 does (dev_hda.h "Who runs the streams"). */
+static void au_clock_thread(void *arg)
+{
+    (void)arg;
+    thread_prio_high();
+    while (!ATOM_LOAD(&au_stop)) host_sleep_ms(hda_service(ctl_machine_held) ? 2 : 10);
+    ATOM_XCHG(&clk_done, 1);
+}
+
 #if defined(HAVE_ALSA) || defined(_WIN32)
-/* Wait (at most 100 ms) until a starting stream has AU_PREFILL frames queued. */
+/* Wait (at most 200 ms) until a starting stream has AU_PREFILL frames queued. */
 static void au_prefill(void)
 {
-    for (int k = 0; k < 10 && hda_audio_queued() < AU_PREFILL && hda_audio_playing() && !ATOM_LOAD(&au_stop); k++)
+    for (int k = 0; k < 20 && hda_audio_queued() < AU_PREFILL && hda_audio_playing() && !ATOM_LOAD(&au_stop); k++)
         host_sleep_ms(10);
 }
 
 /* One period for a real device: frames, then silence for what the ring
- * did not have while the guest plays. 0 = nothing to play (idle). */
+ * did not have while the guest plays; after such an underrun, silence
+ * until the ring is back at AU_RELEASE (au_dry). 0 = nothing to play
+ * (idle). */
+static int au_dry;
 static uint32_t au_fill(int16_t *buf, int *was_playing)
 {
     int playing = hda_audio_playing();
-    if (playing && !*was_playing) au_prefill();
-    for (int k = 0; k < 3 && playing && hda_audio_queued() < AU_PERIOD && !ATOM_LOAD(&au_stop); k++)
-        host_sleep_ms(5);                                  /* the device's next poll is due */
-    uint32_t n = hda_audio_take(buf, AU_PERIOD);
+    if (playing && !*was_playing) { au_prefill(); au_dry = 0; }
+    if (!playing) au_dry = 0;
+    for (int k = 0; k < 3 && playing && !au_dry && hda_audio_queued() < AU_PERIOD && !ATOM_LOAD(&au_stop); k++)
+        host_sleep_ms(5);                                  /* the sound clock's next run is due */
+    uint32_t n = 0;
+    if (!au_dry || hda_audio_queued() >= AU_RELEASE) { au_dry = 0; n = hda_audio_take(buf, AU_PERIOD); }
     if (n && host_audio_tap) host_audio_tap(buf, n);
     *was_playing = playing;
     if (!n && !playing) return 0;
     if (n < AU_PERIOD) {
-        if (playing) ATOM_XCHG(&hda_sink_underruns, ATOM_LOAD(&hda_sink_underruns) + 1);   /* this thread only adds */
+        if (playing) {                                     /* this thread only adds to both */
+            if (!au_dry) ATOM_XCHG(&hda_sink_underruns, ATOM_LOAD(&hda_sink_underruns) + 1);
+            au_dry = 1;
+            ATOM_XCHG(&hda_sink_silence, ATOM_LOAD(&hda_sink_silence) + (atom_t)(AU_PERIOD - n));
+        }
         memset(buf + 2 * n, 0, (size_t)(AU_PERIOD - n) * 4);
     }
     return AU_PERIOD;
@@ -305,6 +349,7 @@ static void mic_thread(void *arg)
     (void)arg;
     static int16_t buf[MIC_CHUNK * 2];
     char err[300] = "";
+    thread_prio_high();
 #ifdef _WIN32
     HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 #endif
@@ -348,6 +393,7 @@ static void au_thread(void *arg)
     static int16_t buf[AU_PERIOD * 2];
     int was = 0;
     uint64_t hdr_at = host_ns();
+    if (au_kind == SINK_HOST) thread_prio_high();
     while (!ATOM_LOAD(&au_stop)) {
         mic_poll();
         if (au_kind == SINK_HOST) {
@@ -374,8 +420,8 @@ static void au_thread(void *arg)
                     waveOutUnprepareHeader(au_wo, h, sizeof *h);
                     h->dwFlags = 0;
                 }
-                /* two buffers (40 ms) ahead are enough: more only as the ring has whole periods */
-                if (queued >= 2 && hda_audio_queued() < AU_PERIOD) break;
+                /* at most AU_QUEUE; past two (40 ms ahead) only as the ring has whole periods */
+                if (queued >= AU_QUEUE || (queued >= 2 && hda_audio_queued() < AU_PERIOD)) break;
                 if (!au_fill(wbuf[k], &was)) break;
                 queued++;
                 memset(h, 0, sizeof *h);
@@ -411,7 +457,9 @@ void host_audio_stop(void)
 {
     if (!ATOM_XCHG(&au_started, 0)) return;
     ATOM_XCHG(&au_stop, 1);
+    ATOM_XCHG(&hda_sink_paced, 0);
     for (int k = 0; k < 100 && !ATOM_LOAD(&au_done); k++) host_sleep_ms(10);
+    for (int k = 0; k < 5 && !ATOM_LOAD(&clk_done); k++) host_sleep_ms(10);   /* (it may wait for the device lock: not longer) */
     for (int k = 0; k < 100 && ATOM_LOAD(&mic_running); k++) host_sleep_ms(10);   /* the capture thread closes its device */
     if (!ATOM_LOAD(&au_done)) return;   /* the thread is stuck in the device: leave it be */
     if (au_wav) {
@@ -494,9 +542,16 @@ int host_audio_start(const char *sink, char *err, size_t errn)
     }
     ATOM_XCHG(&au_stop, 0);
     ATOM_XCHG(&au_done, 0);
+    ATOM_XCHG(&clk_done, 0);
+    ATOM_XCHG(&hda_sink_paced, au_kind == SINK_HOST);
     if (!host_thread(au_thread, NULL)) {
         snprintf(err, errn, "cannot start the sound thread");
+        ATOM_XCHG(&hda_sink_paced, 0);
         return 0;
+    }
+    if (!host_thread(au_clock_thread, NULL)) {
+        ATOM_XCHG(&clk_done, 1);                           /* CPU 0's poll still runs the streams, as before */
+        log_once(LOG_WARN, "audio: cannot start the sound clock thread; the streams run from CPU 0 only");
     }
     ATOM_XCHG(&au_started, 1);
     static int registered;

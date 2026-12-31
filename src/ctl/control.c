@@ -235,6 +235,14 @@ static int ctl_held(int cpu)
     if (vm_crashed) return !(cpu == 0 && g_reset);
     return (ctl_paused || gdb_hold || disk_hold || ctl_snap_busy) && !gdb_released[cpu];
 }
+/* The machine stands still: CPU 0 is held or sits parked. For device
+ * threads that run guest-visible work on their own (the sound clock,
+ * dev_hda.c's hda_service()): while this says 1 they leave the machine
+ * be, so a pause or a snapshot sees it unchanged. Any thread. */
+int ctl_machine_held(void)
+{
+    return ctl_held(0) || ATOM_LOAD(&ctl_parked[0]) != 0;
+}
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
@@ -842,7 +850,7 @@ static void ctl_cmd_stat(CtlConn *c)
     }
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
-    if (g_audio) { char as[800]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
+    if (g_audio) { char as[2048]; hda_stat(as, sizeof as); co_put(&o, as, strlen(as)); co_put(&o, "\n", 1); }   /* four lines */
     if (g_tpm) { char ts[512]; tpm_stat(ts, sizeof ts); co_printf(&o, "%s\n", ts); }
     { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
     {   /* doorbells against exits (core/doorbell.h); on the heap: up to DOORBELL_MAX lines */
