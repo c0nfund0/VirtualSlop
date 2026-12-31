@@ -250,6 +250,12 @@ AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 # Hardened like vslop; the Linux one as a static PIE (ASLR without a loader).
 $(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
+# The Linux VM manager (GTK 3: Ubuntu/Debian libgtk-3-dev, Fedora gtk3-devel).
+# A program of its own, not in "all": nothing else here needs GTK.
+GTKMGR_SRCS := $(wildcard src/manager_gtk*.c) src/core/vslop_config.c
+$(B)/vslop-manager: $(GTKMGR_SRCS) $(wildcard src/manager_*.h) src/core/vslop_config.h src/vslop.ico src/version.h $(VER_STAMP) | $(B)
+	@pkg-config --exists gtk+-3.0 || { echo "$@: GTK 3's headers are missing (Ubuntu/Debian: libgtk-3-dev, Fedora: gtk3-devel, Arch: gtk3)"; exit 1; }
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) $(VERSION_CF) -Isrc $$(pkg-config --cflags gtk+-3.0) -o $@ $(GTKMGR_SRCS) $$(pkg-config --libs gtk+-3.0) -lm
 $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
@@ -337,6 +343,7 @@ test: all
 	./tests/test_doorbell.sh
 	./tests/test_manager.sh
 	./tests/test_vmlib.sh
+	./tests/test_manager_gtk.sh
 	./tests/test_import.sh
 	./tests/test_ova.sh
 	./tests/test_update.sh
