@@ -1947,6 +1947,44 @@ MAYBE_UNUSED static int mgr_snap_saved(char *buf, size_t n)
     return sc.cur_named && sc.cur_state;
 }
 
+/* The disks a VM's snapshots.cfg holds ("disk =" lines, as vm.cfg named
+ * them), for Settings > Storage's Remove (detach-disk, 0.7): at most max
+ * into out. The file is untrusted: bounded, only looked at; vslop checks
+ * it in full when it runs. -1 = it does not read. */
+typedef struct { char (*out)[MGR_PATH]; int n, max; const char *key; } MgrSnapDisks;
+static int mgr_snap_disk_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    MgrSnapDisks *sc = (MgrSnapDisks *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (val && !strcmp(key, sc->key) && sc->n < sc->max && strlen(val) < MGR_PATH) snprintf(sc->out[sc->n++], MGR_PATH, "%s", val);
+    return 1;
+}
+/* the same for another key: "aside", the disks set aside (detach-disk
+ * keep), which Combine merges into their files too (0.7) */
+MAYBE_UNUSED static int mgr_snap_disks_key(char *buf, size_t n, const char *key, char (*out)[MGR_PATH], int max)
+{
+    MgrSnapDisks sc = { out, 0, max, key };
+    char e[200];
+    if (!cfg_lex_lim(buf, n, 512 * 1024, 8192, mgr_snap_disk_item, &sc, e, sizeof e)) return -1;
+    return sc.n;
+}
+MAYBE_UNUSED static int mgr_snap_disks(char *buf, size_t n, char (*out)[MGR_PATH], int max)
+{
+    return mgr_snap_disks_key(buf, n, "disk", out, max);
+}
+/* The disks vm writes (the boot disk unless it is a .vbox, and the
+ * read-write disk lines): the ones snapshots hold */
+MAYBE_UNUSED static int mgr_rw_disks(const MgrVm *vm, const char **out, int max)
+{
+    int n = 0;
+    size_t hl = strlen(vm->hda);
+    int vbox = hl > 5 && vm->hda[hl - 5] == '.';
+    for (int k = 0; vbox && k < 4; k++) vbox = tolower((unsigned char)vm->hda[hl - 4 + k]) == "vbox"[k];
+    if (vm->hda[0] && !vbox && n < max) out[n++] = vm->hda;
+    for (int i = 0; i < vm->ndisk && n < max; i++) if (!vm->disk[i].ro && !vm->disk[i].cdrom) out[n++] = vm->disk[i].file;
+    return n;
+}
+
 /* ------------------------------------------------------- VirtualBox */
 #define VBOX_MAX_FILE  (4u << 20)
 #define VBOX_MAX_ATTR  4096

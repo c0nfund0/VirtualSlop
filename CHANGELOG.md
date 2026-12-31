@@ -183,6 +183,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   saved states taken without the drive (by older vslops too) still load,
   and the disc in the drive no longer refuses a load (docs/USAGE.md
   "Changing the disc while the VM runs").
+- Removing a disk that has snapshots: `vslop -snapshot VM detach-disk
+  DISK merge|keep`, and in vslop-manager Settings > Storage > Remove,
+  which asks. `merge` deletes that disk's snapshots, merging its layers
+  into the disk's own file, which then holds the disk as it was last;
+  `keep` sets them aside in snapshots.cfg, untouched, to merge later. In
+  both cases the other disks keep their snapshots, and the next snapshot
+  is no longer refused with "put the disks back in vm.cfg". A
+  snapshots.cfg with a disk set aside has new keys (`aside`,
+  `aside-top`, `aside-images`), which a vslop older than 0.7 refuses
+  (docs/VM_FORMAT.md, docs/USAGE.md "Disk snapshots").
 - Combine a VM's snapshots: `vslop -snapshot VM combine -yes` and
   vslop-manager's Snapshots > Combine... delete every snapshot and leave
   each disk one image holding its current state, at the path vm.cfg
@@ -193,9 +203,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   renamed over it before any snapshot file is deleted, so a crash or a
   full drive leaves a VM that starts with its current state; `repair`
   undoes or finishes it. Refused while the VM runs and for linked clones
-  and their sources. Raw and VDI disks only: with a VHD or VHDX disk it is
-  refused before anything changes (delete the snapshots one by one).
-- Progress for deleting a snapshot and for combining: vslop prints
+  and their sources. A disk set aside by `detach-disk ... keep` is
+  combined too (its file then holds the disk as it was last and leaves
+  the snapshots); the list and the manager's question name it. One that
+  lies outside the VM's folder is refused with the command to merge it
+  first (`detach-disk PATH merge`). Raw and VDI disks only: with a VHD or
+  VHDX disk, combine and `detach-disk` are refused before anything
+  changes (delete the snapshots one by one).
+- Progress for deleting a snapshot, for combining and for `detach-disk
+  merge`: vslop prints
   `Merging: 1.2 GB of 3.4 GB (35%)` on one updating line, counting the
   snapshot images' data blocks it has read (so it ends at 100%), and the
   manager's Snapshots window shows that line with a bar that fills,
@@ -273,6 +289,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   dropped, leaving Ctrl held. A lone left Ctrl now waits up to 40 ms for its right
   Alt; the guest gets right Alt (E0 38) alone, and a real left Ctrl is
   passed on in order (at once when another key follows it).
+- `vslop -snapshot VM repair` matches an interrupted operation's
+  `pending` value whole: a damaged value such as `delete 1x` was read as
+  `delete 1` and deleted snapshot 1; now anything but the exact forms
+  only finishes the cleanup. The refusal that lists vm.cfg's disks and
+  the snapshots' disks, and the combine list, print the disk names from
+  snapshots.cfg through the terminal filter.
 
 ## [0.6.5] - 2026-12-28
 

@@ -173,6 +173,8 @@ until the commit, so the chain reads the same at every step. A VHDX parent
 keeps its DataWriteGuid through the merge (`VHDX_KEEP_DATA_GUID`), so C and
 its siblings stay valid children of I. Then the commit, C's children
 relinked to I, C deleted; repair finishes any of it.
+Combine and `detach-disk` (0.7.0) fold more than one layer and are not
+done for these formats yet: refused before anything changes.
 
 **Linked clones:** the clone's `Snapshots/{UUID}.vhd` or `.vhdx` builds on
 the source snapshot's image. Its relative locator is written from the

@@ -2761,6 +2761,64 @@ static void mempages_help(HWND d)
 }
 
 static void disk_size_dialog(HWND d, const VmItem *it, const char *file);   /* manager_vmops_win.h */
+/* Settings > Storage removed a disk the VM's snapshots hold (0.7): ask
+ * whether its snapshots go (merged into the disk's file, which then holds
+ * the disk as it is now) or stay set aside in snapshots.cfg, and run
+ * `vslop -snapshot DIR detach-disk PATH merge|keep` before vm.cfg is saved
+ * - so the two always agree. 0 = cancelled or refused: nothing is saved
+ * (a disk detached before a later one was refused stays detached; vm.cfg
+ * still names it, and vslop starts it read-only until it is removed). */
+static wchar_t g_sn_vslop[WPATH];   /* (tentative: manager_snap_win.h defines it) */
+#define MGR_SNAP_DISKS 9            /* disk/disk_snap.h DSNAP_MAX_DISKS */
+static int g_st_detach_answer;   /* --selftest: IDYES = merge; 0: the default button (keep) */
+static wchar_t g_st_detach_cmd[8192];
+static int settings_detach_disks(HWND d, const VmItem *it, const MgrVm *nv)
+{
+    wchar_t sp[WPATH];
+    join_w(sp, it->dir, L"snapshots.cfg");
+    size_t n = 0;
+    char *b = read_file_w(sp, 512 * 1024, &n);
+    if (!b) return 1;   /* no snapshots */
+    static char sd[MGR_SNAP_DISKS][MGR_PATH];
+    int ns = mgr_snap_disks(b, n, sd, MGR_SNAP_DISKS);
+    free(b);
+    const char *was[MGR_DISKS + 1], *now[MGR_DISKS + 1];
+    int nw = mgr_rw_disks(&it->vm, was, MGR_DISKS + 1), nn = mgr_rw_disks(nv, now, MGR_DISKS + 1);
+    for (int i = 0; i < nw; i++) {
+        char fw[MGR_PATH], f2[MGR_PATH];
+        if (!full_path8(it->dir8, was[i], fw, sizeof fw)) continue;
+        int kept = 0, snap = 0;
+        for (int k = 0; k < nn && !kept; k++) kept = full_path8(it->dir8, now[k], f2, sizeof f2) && !_stricmp(fw, f2);
+        for (int k = 0; k < ns && !snap && !kept; k++) snap = full_path8(it->dir8, sd[k], f2, sizeof f2) && !_stricmp(fw, f2);
+        if (kept || !snap) continue;
+        int r = g_selftest && g_st_detach_answer ? g_st_detach_answer :
+                ask(d, MB_YESNOCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION,
+                    "The disk %s is in this VM's snapshots.\n\n"
+                    "Yes: delete its snapshots. Its layers are merged into %s, which then holds the disk as it is now; "
+                    "the other disks keep their snapshots. This can take a while for a large disk.\n\n"
+                    "No: keep its snapshots, set aside in snapshots.cfg. The other disks keep running and restoring as before; "
+                    "%s stays as it was at its first snapshot (vslop -snapshot can merge them later).\n\n"
+                    "Cancel: do not remove the disk.", imp_base(was[i]), imp_base(was[i]), imp_base(was[i]));
+        if (r == IDCANCEL) return 0;
+        int merge = r == IDYES;
+        char exe8[WPATH], dir8[WPATH], out[8192];
+        static wchar_t cmd[8192];
+        w2u(g_sn_vslop[0] ? g_sn_vslop : g_vslop, exe8, sizeof exe8);
+        w2u(it->dir, dir8, sizeof dir8);
+        const char *a[] = { exe8, "-snapshot", dir8, "detach-disk", fw, merge ? "merge" : "keep" };
+        if (!build_cmdline(a, 6, cmd, 8192)) { ask(d, MB_OK | MB_ICONERROR, "The command line is too long."); return 0; }
+        wcscpy(g_st_detach_cmd, cmd);
+        wchar_t exe[WPATH];
+        wcscpy(exe, g_sn_vslop[0] ? g_sn_vslop : g_vslop);
+        long code = mgr_job_run(d, exe, cmd, merge ? "Merging the disk's snapshots into it..." : "Setting the disk's snapshots aside...", out, sizeof out);
+        if (code != 0) {
+            ask(d, MB_OK | MB_ICONWARNING, "The disk was not removed: its snapshots could not be %s.\n\n%s", merge ? "merged" : "set aside",
+                code == MGR_JOB_CANCELLED ? "Cancelled (vslop -snapshot VM repair finishes an interrupted merge)." : out[0] ? out : "vslop -snapshot failed.");
+            return 0;
+        }
+    }
+    return 1;
+}
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     /* it = &item, the window's own copy: g_vms is freed by every list_refresh(),
@@ -3330,6 +3388,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             }
             if (!mgr_engine_apply(&v, &es, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_ENGINE, IDC_ENGINE); return TRUE; }
 #undef PAGE_FOCUS
+            if (!settings_detach_disks(d, it, &v)) return TRUE;   /* a removed disk's snapshots first (0.7) */
             char err[300];
             if (!vm_save(it->dir, &v, err, sizeof err)) { ask(d, MB_OK | MB_ICONERROR, "Cannot save: %s", err); return TRUE; }
             it->vm = v;
@@ -6369,6 +6428,83 @@ static int selftest(const wchar_t *libarg)
             DestroyWindow(id);
         }
     }
+    /* 12a. Settings > Storage: removing a disk the snapshots hold asks, then
+     * runs vslop.exe -snapshot DIR detach-disk PATH keep|merge before vm.cfg
+     * is saved (0.7; --snap-vslop: the real vslop.exe) */
+    if (g_sn_vslop[0]) {
+        for (int round = 0; round < 2; round++) {
+            const wchar_t *vn = round ? L"Detach Merge" : L"Detach Keep";
+            wchar_t ddir[WPATH], f[WPATH];
+            join_w(ddir, lib, vn);
+            CreateDirectoryW(ddir, NULL);
+            char dcfg[200];
+            snprintf(dcfg, sizeof dcfg, "format = 2\nname = %s\nm = 256\ndisk = disk.img,bus=ahci\ndisk = data.img,bus=ahci\n",
+                     round ? "Detach Merge" : "Detach Keep");
+            join_w(f, ddir, L"vm.cfg"); write_file_w(f, dcfg, strlen(dcfg));
+            static char dimg[1 << 20];
+            for (size_t q = 0; q < sizeof dimg; q++) dimg[q] = (char)(q * 13 + round);
+            join_w(f, ddir, L"disk.img"); write_file_w(f, dimg, sizeof dimg);
+            join_w(f, ddir, L"data.img"); write_file_w(f, dimg, sizeof dimg);
+            char exe8[WPATH], dir8[WPATH], out[4096];
+            static wchar_t cmd[8192];
+            w2u(g_sn_vslop, exe8, sizeof exe8);
+            w2u(ddir, dir8, sizeof dir8);
+            const char *a[] = { exe8, "-snapshot", dir8, "take", "S1" };
+            long code = build_cmdline(a, 5, cmd, 8192) ? mgr_job_run(mw, g_sn_vslop, cmd, "Taking...", out, sizeof out) : -1;
+            ST(code == 0, "detach: a snapshot of two disks taken: %ld %s", code, out);
+            char vn8[64];
+            w2u(vn, vn8, sizeof vn8);
+            list_refresh(NULL);
+            int k = find_vm(vn8);
+            HWND sd = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[k]) : NULL;
+            ST(sd != NULL, "detach: settings of %s", vn8);
+            if (!sd) continue;
+            int at = -1;
+            for (int q = 0; q < g_ndrv; q++) if (!strcmp(g_drv[q].d.file, "data.img")) at = q;
+            ST(at >= 0, "detach: data.img in the Storage list");
+            ListView_SetItemState(GetDlgItem(sd, IDC_DISKS), at, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_DISK_REMOVE, BN_CLICKED), 0);
+            g_st_detach_answer = round ? IDYES : 0;   /* 0: the default button, keep */
+            g_st_detach_cmd[0] = 0;
+            SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            g_st_detach_answer = 0;
+            if (IsWindow(sd)) DestroyWindow(sd);
+            size_t n = 0;
+            join_w(f, ddir, L"snapshots.cfg");
+            char *sc = read_file_w(f, 512 * 1024, &n);
+            join_w(f, ddir, L"vm.cfg");
+            size_t vnn = 0;
+            char *vc = read_file_w(f, 64 * 1024, &vnn);
+            ST(wcsstr(g_st_detach_cmd, L" detach-disk ") && wcsstr(g_st_detach_cmd, round ? L" merge" : L" keep"),
+               "detach: vslop run with detach-disk %s: %ls", round ? "merge" : "keep", g_st_detach_cmd);
+            ST(vc && !strstr(vc, "data.img"), "detach: vm.cfg saved without the disk:\n%s", vc ? vc : "");
+            if (round) ST(sc && !strstr(sc, "data.img") && strstr(sc, "disk = disk.img"), "detach merge: snapshots.cfg without it, the other disk's kept:\n%s", sc ? sc : "");
+            else ST(sc && strstr(sc, "\naside = data.img\n") && strstr(sc, "\naside-images = "), "detach keep: set aside in snapshots.cfg:\n%s", sc ? sc : "");
+            free(sc); free(vc);
+            if (round) continue;
+            /* Combine with the disk set aside: the question names it, and it
+             * is merged into data.img too (its contents as it was last) */
+            list_refresh(NULL);
+            k = find_vm(vn8);
+            HWND cd = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), mw, sn_proc, (LPARAM)&g_vms[k]) : NULL;
+            ST(cd != NULL, "detach keep, combine: the snapshots window");
+            if (!cd) continue;
+            g_st_last_ask[0] = 0;
+            sn_combine(cd);
+            ST(strstr(g_st_last_ask, "set aside") && strstr(g_st_last_ask, "data.img"),
+               "detach keep, combine: the question names the disk set aside: %s", g_st_last_ask);
+            ST(wcsstr(g_sn_cmd, L" combine -yes"), "detach keep, combine: vslop run with combine -yes: %ls", g_sn_cmd);
+            join_w(f, ddir, L"snapshots.cfg");
+            sc = read_file_w(f, 512 * 1024, &n);
+            ST(!sc && g_sn.l.n == 0, "detach keep, combine: no snapshots left (%s)", g_sn.last);
+            free(sc);
+            join_w(f, ddir, L"data.img");
+            char *dd = read_file_w(f, sizeof dimg + 1, &n);
+            ST(dd && n == sizeof dimg && !memcmp(dd, dimg, n), "detach keep, combine: data.img holds the disk (%zu bytes)", n);
+            free(dd);
+            DestroyWindow(cd);
+        }
+    } else say("note: no --snap-vslop: Storage's detach of a disk with snapshots is not run");
     /* 12. snapshots: the window, and Take/Restore/Delete through vslop.exe
      * -snapshot (--snap-vslop: the real one, with stand-in WHP DLLs) */
     {

@@ -520,11 +520,32 @@ static void sn_combine(HWND d)
         k += (size_t)r;
         if (i == 12) break;
     }
+    /* disks set aside (detach-disk keep, 0.7): merged into their own files
+     * too, and no longer part of the snapshots */
+    char aside[700];
+    aside[0] = 0;
+    {
+        wchar_t sp[WPATH];
+        static char ad[MGR_SNAP_DISKS][MGR_PATH];
+        size_t n = 0;
+        join_w(sp, g_sn.it->dir, L"snapshots.cfg");
+        char *b = read_file_w(sp, 512 * 1024, &n);
+        int na = b ? mgr_snap_disks_key(b, n, "aside", ad, MGR_SNAP_DISKS) : 0;
+        free(b);
+        size_t k2 = 0;
+        for (int i = 0; i < na; i++) {
+            int r = snprintf(aside + k2, sizeof aside - k2, "%s  - %.80s\n", i ? "" :
+                             "\nThese disks were set aside (taken out of the VM with their snapshots kept): each is merged into its own file, "
+                             "which then holds the disk as it was last, and leaves the snapshots:\n\n", imp_base(ad[i]));
+            if (r < 0 || (size_t)r >= sizeof aside - k2) break;
+            k2 += (size_t)r;
+        }
+    }
     if (ask(d, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             "Combine the disks into one image each?\n\nEvery disk keeps its current state, and every snapshot is deleted - this cannot "
-            "be undone. These %d snapshot%s go:\n\n%s\nvslop writes a new copy of each disk next to it first and removes the old files "
+            "be undone. %s %d snapshot%s go%s:\n\n%s%s\nvslop writes a new copy of each disk next to it first and removes the old files "
             "only after switching over, so it needs free space for the disk's data (it checks first) and can take a while.",
-            g_sn.l.n, g_sn.l.n == 1 ? "" : "s", list) != IDYES && !g_selftest) return;
+            g_sn.l.n == 1 ? "This" : "These", g_sn.l.n, g_sn.l.n == 1 ? "" : "s", g_sn.l.n == 1 ? "es" : "", list, aside) != IDYES && !g_selftest) return;
     const char *a[2] = { "combine", "-yes" };
     sn_run(d, a, 2);
 }
