@@ -9,6 +9,8 @@
  *   atom_t, ATOM_XCHG(p,v) integer type + atomic exchange for cross-thread flags
  *   ATOM_LOAD(p)           atomic read of an atom_t (acquire: what the writer
  *                          stored before its ATOM_XCHG is visible after it)
+ *   ATOM_ADD(p,v)          atomic add to an atom_t (a counter several threads
+ *                          change); the value before
  *   SegReg                 segment register type with .Selector and .Base
  *   HostFile               host file handle type
  *
@@ -38,9 +40,11 @@ typedef long atom_t;
 #include <intrin.h>
 #define ATOM_XCHG(p, v) _InterlockedExchange((volatile long *)(p), (long)(v))
 #define ATOM_LOAD(p)    _InterlockedOr((volatile long *)(p), 0)
+#define ATOM_ADD(p, v)  _InterlockedExchangeAdd((volatile long *)(p), (long)(v))
 #else
 #define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
 #define ATOM_LOAD(p)    __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define ATOM_ADD(p, v)  __atomic_fetch_add((p), (v), __ATOMIC_SEQ_CST)
 #endif
 /* The same layout as WHP's WHV_X64_SEGMENT_REGISTER (Base, Limit, Selector,
  * Attributes; 16 bytes): vslop.c copies whole registers in and out and
@@ -53,6 +57,7 @@ typedef void *HostFile;
 typedef int atom_t;
 #define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
 #define ATOM_LOAD(p)    __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define ATOM_ADD(p, v)  __atomic_fetch_add((p), (v), __ATOMIC_SEQ_CST)
 typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 #endif

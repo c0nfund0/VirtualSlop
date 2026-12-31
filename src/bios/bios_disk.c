@@ -212,6 +212,7 @@ uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
 static int disk_rw_count(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
+    disk_io_wait(d);   /* a device thread's unlocked request on the same image first (INT 13h on hd) */
     uint64_t t0 = BT_ON() ? host_ns() : 0;   /* VSLOP_DEBUG=boot */
     int ok = disk_rw_do(d, lba, cnt, buf, wr);
     if (t0) bt_disk(wr, ok ? (uint64_t)cnt * d->ssz : 0, host_ns() - t0);
@@ -272,6 +273,87 @@ int disk_flush(Disk *d)
     if (d->vdi) return d->vdi->mem || !d->vdi->has_h ? 1 : host_flush(d->vdi->h);
     return host_flush(d->h);
 }
+/* ------------------------------------------- device threads (bios_disk.h) */
+void disk_io_wait(Disk *d)
+{
+    for (int i = 0; ATOM_LOAD(&d->io_busy); i++) host_sleep_ms(i < 200 ? 0 : 1);
+}
+int disk_io_may(Disk *d, int wr, uint64_t bytes)
+{
+    if (!g_werror_stop || !d->present) return 1;
+    return wr ? !d->ro && disk_guard_may_write(d, bytes) : disk_guard_may_read();
+}
+void disk_io_out(Disk *d)
+{
+    d->unlocked_io++;
+    ATOM_ADD(&d->io_busy, 1);
+    UNLOCK();
+}
+void disk_io_back(Disk *d)
+{
+    ATOM_ADD(&d->io_busy, -1);   /* before the lock: a waiter in disk_io_wait() holds it */
+    LOCK();
+    d->unlocked_io--;
+}
+void disk_io_finish(Disk *d)
+{
+    for (int i = 0; i < 500 && ATOM_LOAD(&d->io_busy); i++) host_sleep_ms(10);
+}
+int disk_io_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr, int *err)
+{
+    if (wr && (!d->present || d->ro)) { *err = HOST_IO_OK; return 0; }
+    host_io_error();   /* (per thread) */
+    uint64_t t0 = BT_ON() ? host_ns() : 0;   /* VSLOP_DEBUG=boot (bt_disk(): any thread) */
+    int ok = disk_rw_do(d, lba, cnt, buf, wr);
+    if (ok && wr && d->wt) ok = disk_flush(d);   /* ATA's write cache off; never set for these devices */
+    if (t0) bt_disk(wr, ok ? (uint64_t)cnt * d->ssz : 0, host_ns() - t0);
+    *err = ok ? HOST_IO_OK : host_io_error();
+    return ok;
+}
+int disk_io_flush(Disk *d, int *err)
+{
+    host_io_error();
+    int ok = disk_flush(d);
+    *err = ok ? HOST_IO_OK : host_io_error();
+    return ok;
+}
+int disk_io_discard(Disk *d, uint64_t lba, uint64_t cnt)
+{
+    int ok = disk_discard(d, lba, cnt);
+    return ok;
+}
+int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *zeros, uint32_t zn, int *err)
+{
+    *err = HOST_IO_OK;
+    uint32_t per = d->ssz ? zn / d->ssz : 0;
+    if (!d->present || d->ro || !per || lba > d->nsec || cnt > d->nsec - lba) return 0;
+    host_io_error();
+    int ok = 1, done = 0;
+    if (unmap && disk_flat(d)) {   /* a raw image or a fixed VHD: holes read as zeros */
+        done = host_punch(d->h, d->off + lba * d->ssz, cnt * d->ssz);
+        host_io_error();      /* not supported here: write them */
+    }
+    for (uint64_t s = 0; !done && ok && s < cnt; s += per) {
+        uint32_t k = cnt - s < per ? (uint32_t)(cnt - s) : per;
+        ok = disk_rw_do(d, lba + s, k, (uint8_t *)(uintptr_t)zeros, 1);
+    }
+    if (!ok) *err = host_io_error();
+    return ok;
+}
+int disk_io_done(Disk *d, int kind, uint64_t bytes, int ok, int err)
+{
+    if (kind != DIO_FLUSH) {
+        if (!ok) disk_st_fail++;
+        else if (kind == DIO_WRITE) { disk_st_wr++; disk_st_wr_b += bytes; }
+        else { disk_st_rd++; disk_st_rd_b += bytes; }
+    }
+    if (ok) return 1;
+    if (err == HOST_IO_OK) return 0;   /* not the host's doing: a bad range, a full in-memory overlay */
+    if (kind == DIO_READ) return g_werror_stop && err == HOST_IO_GONE && disk_guard_failed(d, err, 1) ? DISK_HOLD : 0;
+    if (kind == DIO_WRITE && !g_werror_stop) { disk_guard_failed(d, err, 0); return 0; }
+    return disk_guard_failed(d, err, 1) ? DISK_HOLD : 0;   /* a write, or a flush (held with -werror report too, as before) */
+}
+
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
     /* SECURITY.md SEC-008: lba is guest-controlled (INT 13h AH=42h/43h's

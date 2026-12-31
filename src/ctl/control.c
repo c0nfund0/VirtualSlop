@@ -1122,6 +1122,10 @@ static int ctl_snapshot_live(int load, const char *name, const char *extra, char
     if (drives_hot_changed())   /* the running disks are no longer the ones vm.cfg and snapshots.cfg name */
         return snprintf(msg, msgn, "snapshot %s: a disk was attached or detached since the VM started; disk snapshots "
                                    "and save state need the disks it started with: power it off and start it again first", what), 0;
+    {   /* the disks' worker threads idle before the disks are flushed and the state is saved or loaded */
+        char qwhy[200];
+        if (!snap_dev_quiesce(qwhy, sizeof qwhy)) return snprintf(msg, msgn, "snapshot %s: %s", what, qwhy), 0;
+    }
     Disk *run[DSNAP_MAX_DISKS];
     int n = 0;
     for (Disk *d; n < DSNAP_MAX_DISKS && (d = drive_writable(n)); n++) run[n] = d;
@@ -1197,6 +1201,8 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     }
     if (!load) {
         if (snap_exists(path)) CTL_SNAP_ERR("snapshot save: %.*s already exists", (int)an, a);
+        char qwhy[200];   /* the disks' worker threads idle: the RAM is written after the lock is let go */
+        if (!snap_dev_quiesce(qwhy, sizeof qwhy)) CTL_SNAP_ERR("snapshot save: %s", qwhy);
         if (!ctl_snap_cpu_all(1)) CTL_SNAP_ERR("snapshot save: a CPU did not give its state");
         if (!snap_save_ex(path, ctl_snap_cpus)) CTL_SNAP_ERR("snapshot save: %s", snap_err);
         snprintf(msg, msgn, "snapshot saved");

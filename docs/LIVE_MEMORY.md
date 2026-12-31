@@ -54,8 +54,9 @@ and how fast.
   it otherwise, and a block given back under it would crash vslop). A
   block stops being RAM there before it is unmapped, so a device whose ring
   or buffer lies in it finds a bad address, as anywhere outside RAM. Blocks
-  the 3D renderer holds pointers into are pinned: their unplug is answered
-  BUSY.
+  the 3D renderer holds pointers into, and those an NVMe or virtio-blk
+  worker transfers to or from without the lock, are pinned: their unplug is
+  answered BUSY.
 - Requests are done in slices of about 1 ms, one at a time, so a large one
   does not hold the lock.
 - A machine reset takes all blocks away; the guest gets them again when its

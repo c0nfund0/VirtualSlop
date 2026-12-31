@@ -95,7 +95,6 @@ static int cd_grow(const char *id, uint64_t bytes, char *msg, size_t msgn)
     if (bytes == was) return snprintf(msg, msgn, "%s %s is %llu MB already", id, name, (unsigned long long)(was >> 20)), 1;
     if (bytes < was) return snprintf(msg, msgn, "%s is %llu MB: disks are made larger, never smaller", name, (unsigned long long)(was >> 20)), 0;
     if (disk_hold) return snprintf(msg, msgn, "the machine is held for a disk (stat says why): resume it first"), 0;
-    if (c.d->unlocked_io) return snprintf(msg, msgn, "%s is being flushed; try again", name), 0;
     why[0] = 0;
     if (!disk_grow_live(c.d, bytes, why, sizeof why)) return snprintf(msg, msgn, "%s: %s", name, why), 0;
     disk_note_ids(c.d);   /* disk_reopen() knows a raw image by its size too */

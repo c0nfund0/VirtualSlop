@@ -417,7 +417,6 @@ static int t_states(const char *path)
     refuse_live(&d, DRS_MAX_BYTES + mb, "16 TB");
     refuse_live(&d, UINT64_MAX - mb + 1, "16 TB");
     d.ro = 1; refuse_live(&d, now + mb, "read-only"); d.ro = 0;
-    d.unlocked_io = 1; refuse_live(&d, now + mb, "busy"); d.unlocked_io = 0;
     disk_hold = DG_FULL; refuse_live(&d, now + mb, "held"); disk_hold = DG_RUN;
     d.drive = 1; refuse_live(&d, now + mb, "CD"); d.drive = 0;
     Disk was = cd;

@@ -886,6 +886,14 @@ char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uin
     free(folder);
     return r;
 }
+/* a and b name one file */
+static int ds_same_file(const char *a, const char *b)
+{
+    char x[4096], y[4096];
+    if (dsnap_same_path(a, b)) return 1;
+    /* one named through a link or a junction: the real paths */
+    return dsnap_host && dsnap_host->canon && dsnap_host->canon(a, x, sizeof x) && dsnap_host->canon(b, y, sizeof y) && dsnap_same_path(x, y);
+}
 /* path is an image of t (in folder) that no disk's current state uses */
 static int ds_tree_frozen(const DsTree *t, const char *folder, const char *path)
 {
@@ -894,7 +902,7 @@ static int ds_tree_frozen(const DsTree *t, const char *folder, const char *path)
         int top = 0;
         for (int d = 0; d < t->ndisk; d++) top |= t->top[d] == t->img[i].id;
         char *p = top ? NULL : dsnap_resolve(folder, t->img[i].path);
-        frozen = p && dsnap_same_path(p, path);
+        frozen = p && ds_same_file(p, path);
         free(p);
     }
     return frozen;

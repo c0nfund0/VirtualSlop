@@ -37,7 +37,9 @@
 #include <stdint.h>
 #include "bios/bios_disk.h"
 
-/* Device lock held, no request in flight on d. bytes: the new size, whole
+/* Device lock held. A device thread's read, write or flush on d is waited
+ * for (at most one request's host calls); its next request finds the new
+ * size. bytes: the new size, whole
  * MB. 1 = the image is durably larger and d->nsec says so (set last); 0 =
  * refused or failed: err says why, d and the image are usable as before.
  * The BIOS geometry (d->cyl) stays: it is the running guest's. */

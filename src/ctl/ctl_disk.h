@@ -19,11 +19,13 @@
  * device (after a link reset or a suspend) and drops the disk when it
  * differs (ata_dev_revalidate(), "n_sectors mismatch").
  *
- * Requests and races. NVMe and virtio-blk run every request whole under
- * the device lock (LOCK()), so with the lock taken none is in flight but
- * one held for the host's drive, and then the machine is held (disk_hold):
- * refused. Requests the guest queued meanwhile wait for the lock and are
- * checked against the new size. The lock is kept over the image's change
+ * Requests and races. The NVMe and virtio-blk workers let go of the device
+ * lock (LOCK()) only for a request's host calls. disk_grow_live() waits,
+ * the lock held, until none runs on the disk (disk_io_wait()); the next one
+ * starts when the lock is free again and is checked against the new size.
+ * So a grow holds the lock for at most one request's host calls and its
+ * own flushes. A request held for the host's drive holds the machine
+ * (disk_hold): refused. The lock is kept over the image's change
  * and the device's: a reset, a detach, another grow and the CPUs' register
  * accesses come before or after, never between. A snapshot sets its busy
  * flag and then waits for the lock once, so either it is seen here

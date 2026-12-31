@@ -14,7 +14,7 @@ static const char *const xs_names[XS_N] = {
 typedef char xs_names_complete[sizeof xs_names / sizeof xs_names[0] == XS_N ? 1 : -1];
 
 /* device lock (exit_stats.h) */
-static struct { uint64_t n, ns, hv, out, run, out_n; } xs[XS_N];
+static struct { uint64_t n, ns, hv, out, run, out_n, mx; } xs[XS_N];   /* mx: the longest one (non-exit kinds) */
 enum { XS_POLLS = 48 };
 static struct { const char *name; uint64_t n, ns; } xs_poll[XS_POLLS];
 static uint64_t xs_since, xs_hv_cur;
@@ -27,8 +27,10 @@ static uint64_t xs_since_t(uint64_t now, uint64_t t0) { return now >= t0 ? now -
 void xs_add(int kind, uint64_t t0)
 {
     if (!t0 || kind < 0 || kind >= XS_N) return;
+    uint64_t d = xs_since_t(host_ns(), t0);
     xs[kind].n++;
-    xs[kind].ns += xs_since_t(host_ns(), t0);
+    xs[kind].ns += d;
+    if (d > xs[kind].mx) xs[kind].mx = d;
 }
 
 void xs_cpu_init(XsCpu *c)
@@ -114,8 +116,8 @@ static void xs_print(uint64_t now)
                         xs_us(xs[k].ns, xs[k].n), xs_us(xs[k].hv, xs[k].n), xs_us(xs[k].out, xs[k].out_n),
                         xs_us(xs[k].run, xs[k].n));
             else
-                fprintf(stderr, "  %-14s %9llu %8.0f/s  %7.2f\n", xs_names[k], (unsigned long long)xs[k].n,
-                        s > 0 ? (double)xs[k].n / s : 0.0, xs_us(xs[k].ns, xs[k].n));
+                fprintf(stderr, "  %-14s %9llu %8.0f/s  %7.2f  max %9.1f\n", xs_names[k], (unsigned long long)xs[k].n,
+                        s > 0 ? (double)xs[k].n / s : 0.0, xs_us(xs[k].ns, xs[k].n), (double)xs[k].mx / 1000.0);
         }
         char line[1024];
         size_t at = 0;

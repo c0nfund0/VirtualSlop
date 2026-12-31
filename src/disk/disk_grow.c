@@ -100,7 +100,10 @@ int disk_grow_live(Disk *d, uint64_t bytes, char *err, size_t errn)
     if (bytes & ((1u << 20) - 1) || bytes > DRS_MAX_BYTES) return dg_no(err, errn, "the size must be whole MB, at most 16 TB");
     if (bytes / 512 <= d->nsec) return dg_no(err, errn, "a disk is made larger, never smaller");
     if (disk_hold) return dg_no(err, errn, "the machine is held because a host drive refused a disk write: resolve that first");
-    if (d->unlocked_io || !d->path) return dg_no(err, errn, "the disk is busy: try again");
+    if (!d->path) return dg_no(err, errn, "there is no image");
+    /* a device thread's host call without the lock ends first; none starts
+     * while the lock is held here (bios_disk.h disk_io_out()) */
+    disk_io_wait(d);
     /* what the guest wrote so far first: the steps count on it being there */
     host_io_error();
     if (!disk_flush(d)) { host_io_error(); return dg_no(err, errn, "the drive holding it does not take what was written so far"); }

@@ -121,8 +121,8 @@ static const MachDev machine_devs[] = {
     { "virtio-fs",    virtiofs_register,     NULL,          vfs_poll,      NULL },   /* one device per -share */
     { "virtio-serial",virtio_serial_register,NULL,          vser_poll,     NULL },   /* -agent: the guest agent's port */
     { "virtio-input", virtio_input_register, NULL,          vin_poll,      NULL },   /* -virtio-input: keyboard and tablet */
-    { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     NULL },   /* -hd-bus virtio: -hda on virtio-blk */
-    { "nvme",         nvme_register,         NULL,          nvme_poll,     NULL },   /* -hd-bus nvme: -hda on NVMe at 00:10.0 */
+    { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     vblk_exit_wait },   /* -hd-bus virtio: -hda on virtio-blk */
+    { "nvme",         nvme_register,         NULL,          nvme_poll,     nvme_exit_wait },   /* -hd-bus nvme: -hda on NVMe at 00:10.0 */
     { "virtio-rng",   virtio_rng_register,   NULL,          vrng_poll,     NULL },   /* -rng (on by default): entropy at 00:18.0 */
     { "virtio-mem",   virtio_mem_register,   NULL,          vmem_poll,     NULL },   /* -mem-max: memory added while running, at 00:1C.0 */
     { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
