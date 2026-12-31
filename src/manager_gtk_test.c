@@ -15,8 +15,8 @@ static const char *g_dir, *g_iso;
 static int g_fails, g_checks;
 static int (*g_fill)(GtkWidget *d, const char *name);    /* the step's hand on a window: its answer */
 static const char *g_want_ask;                            /* text the next message must have */
-static int g_ask_yes, g_asks, g_shots;
-static char g_file[2][MGR_PATH], g_opened[MGR_PATH], g_last_ask[3000];
+static int g_ask_yes, g_shots;
+static char g_file[2][MGR_PATH], g_opened[MGR_PATH];
 
 static void ck(int ok, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
 static void ck(int ok, const char *fmt, ...)
@@ -39,18 +39,18 @@ static void pump(int ms)
     g_timeout_add((guint)ms, wake, &t);
     while (!t) gtk_main_iteration();
 }
+/* what the X server shows of the window (nothing else is on this display) */
 static void shot(GtkWidget *w, const char *name)
 {
     char p[MGR_PATH];
-    int sc = gtk_widget_get_scale_factor(w), wd = gtk_widget_get_allocated_width(w), ht = gtk_widget_get_allocated_height(w);
-    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, wd * sc, ht * sc);
-    cairo_surface_set_device_scale(s, sc, sc);
-    cairo_t *cr = cairo_create(s);
-    gtk_widget_draw(w, cr);
-    cairo_destroy(cr);
+    GdkWindow *g = gtk_widget_get_window(w);
+    if (!g || gtk_widget_get_allocated_width(w) < 2) return;
+    gdk_window_raise(g);
+    pump(120);
+    GdkPixbuf *b = gdk_pixbuf_get_from_window(g, 0, 0, gdk_window_get_width(g), gdk_window_get_height(g));
     snprintf(p, sizeof p, "%s/%02d-%s.png", g_dir, ++g_shots, name);
-    ck(cairo_surface_write_to_png(s, p) == CAIRO_STATUS_SUCCESS, "%s not written", p);
-    cairo_surface_destroy(s);
+    ck(b && gdk_pixbuf_save(b, p, "png", NULL, NULL), "%s not written", p);
+    if (b) g_object_unref(b);
 }
 int gm_test_dialog(GtkWidget *d, const char *name)
 {
@@ -63,8 +63,6 @@ int gm_test_dialog(GtkWidget *d, const char *name)
 }
 int gm_test_ask(const char *text)
 {
-    snprintf(g_last_ask, sizeof g_last_ask, "%s", text);
-    g_asks++;
     if (g_want_ask) { ck(strstr(text, g_want_ask) != NULL, "a message says \"%s\", not \"%s\"", text, g_want_ask); g_want_ask = NULL; return g_ask_yes; }
     ck(0, "unexpected message: %s", text);
     return 0;
@@ -109,7 +107,7 @@ static int fill_new(GtkWidget *d, const char *name)
 {
     if (strcmp(name, "new")) return GTK_RESPONSE_CANCEL;
     switch (g_try++) {
-    case 0: set(d, "name", "a/b"); expect("name", 0); return GTK_RESPONSE_OK;       /* refused */
+    case 0: set(d, "name", "a/b"); expect("A name cannot contain", 0); return GTK_RESPONSE_OK;   /* refused */
     case 1:
         asked("New VM, a bad name");
         set(d, "name", "Test VM");
@@ -124,7 +122,7 @@ static int fill_new(GtkWidget *d, const char *name)
 static int fill_new_linux(GtkWidget *d, const char *name)
 {
     if (strcmp(name, "new") || g_try++) return GTK_RESPONSE_CANCEL;
-    set(d, "name", "\xC3\x84lpine <b>&amp;");
+    set(d, "name", "\xC3\x84lpine &amp; co");
     pick(d, "os", MGR_OS_LINUX);
     shot(d, "new-linux");
     tick(d, "dnone", 1);
@@ -145,7 +143,7 @@ static void t_new(void)
     if (!fw[0]) expect("needs UEFI firmware", 1);
     gm_act("New");
     asked("New VM without firmware");
-    v = sel("\xC3\x84lpine <b>&amp;", 0, 5);
+    v = sel("\xC3\x84lpine &amp; co", 0, 5);
     if (v) ck(v->ok && !!v->vm.bios[0] == !!fw[0] && !v->vm.hda[0], "New Linux VM: vm.cfg differs");
 }
 static int fill_open(GtkWidget *d, const char *name) { (void)d; (void)name; pump(1200); shot(d, name); g_try++; return GTK_RESPONSE_CANCEL; }
@@ -170,11 +168,10 @@ static void t_delete(void)
     if (f) fclose(f);
     sel("Test VM", 0, 5);
     g_fill = fill_del_all;
-    int n = g_asks;
-    g_want_ask = "mine.txt"; g_ask_yes = 1;
+    expect("not made by the manager", 1);
     gm_act("Delete");
     pump(600);
-    if (g_asks == n) g_want_ask = NULL;   /* the folder that stays may be told or not */
+    asked("Delete, a folder that stays");
     ck(!there(libp("Test VM", "disk.vdi")) && !there(libp("Test VM", "vm.cfg")), "Delete with its files: files are left");
     ck(there(libp("Test VM", "mine.txt")), "Delete: a file the manager did not make is gone");
 }
@@ -254,7 +251,9 @@ static void t_run(void)
     ctl_step("Save state", n, 0, 40);
     v = gm_selected();
     ck(v && v->saved, "Save state: no saved state shown");
-    ctl_step("Start headless", n, 1, 20);
+    ctl_step("Start", n, 1, 20);   /* with its window, which resumes the saved state */
+    pump(1500);
+    ck(gm_vm_running(libp(n, NULL)), "Start: the VM with a window ended");
     expect("pulling the plug", 1);
     ctl_step("Stop", n, 0, 20);
     asked("Stop");
@@ -262,6 +261,7 @@ static void t_run(void)
 int gm_test_main(const char *dir, const char *iso)
 {
     g_dir = dir; g_iso = iso;
+    g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
     gm_env_probe();
     ck(gm_env.vslop_ok, "vslop: %s", gm_env.vslop_why);
     gm_refresh(NULL);

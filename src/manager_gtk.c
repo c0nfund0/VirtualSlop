@@ -437,9 +437,10 @@ static void scan_done(gpointer u)
     gm_list_free(&g_l);
     g_l = s->l;
     g_free(s);
+    int moved = g_want[0] && strcmp(g_sel, g_want);
     if (g_want[0]) { snprintf(g_sel, sizeof g_sel, "%s", g_want); g_want[0] = 0; }
     refresh_view();
-    if (first || n != g_l.n) status_default();
+    if (first || moved || n != g_l.n) status_default();
     if (g_again) { g_again = 0; gm_refresh(NULL); }
 }
 static void scan_start(int poll)
@@ -676,6 +677,8 @@ static void act_done(int code, const char *out, gpointer u)
     Act *a = (Act *)u;
     char *t = gm_tidy(out);
     ui_of(a->dir)->busy = NULL;
+    /* vslop can end before its answer to "savestate" arrives: what the folder holds decides */
+    if (a->kind == ACT_SAVE && code > 0 && !gm_vm_running(a->dir) && gm_vm_saved(a->dir)) code = 0;
     if (code == 0) {
         if (a->kind == ACT_HEADLESS) gm_status("\"%s\" runs without a window: VNC (Settings > Remote display) shows its screen, Log its messages", a->name);
         else if (a->kind == ACT_START) gm_status("Started \"%s\"", a->name);
@@ -1085,7 +1088,7 @@ static void main_create(void)
 {
     gm_main = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(gm_main), "VirtualSlop VM Manager " VSLOP_VERSION);
-    gtk_window_set_default_size(GTK_WINDOW(gm_main), 1180, 680);
+    gtk_window_set_default_size(GTK_WINDOW(gm_main), 1290, 700);
     g_signal_connect(gm_main, "delete-event", G_CALLBACK(on_close), NULL);
     GtkWidget *v = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(gm_main), v);
@@ -1099,6 +1102,7 @@ static void main_create(void)
         if (g_tb_def[i].id < 0) t = gtk_separator_tool_item_new();
         else {
             t = gtk_tool_button_new(gm_icon_new(g_tb_def[i].icon, 24), g_tb_def[i].text);
+            gtk_tool_item_set_homogeneous(t, FALSE);   /* the whole toolbar fits the window's first width */
             gtk_tool_item_set_tooltip_text(t, g_tb_def[i].tip);
             g_signal_connect(t, "clicked", G_CALLBACK(on_tool), GINT_TO_POINTER(g_tb_def[i].id));
             g_tb[g_tb_def[i].id] = t;
@@ -1159,7 +1163,7 @@ static void main_create(void)
     cls(ds, "gm-details");
     gtk_paned_pack1(GTK_PANED(pane), ls, TRUE, FALSE);
     gtk_paned_pack2(GTK_PANED(pane), ds, FALSE, FALSE);
-    gtk_paned_set_position(GTK_PANED(pane), 760);
+    gtk_paned_set_position(GTK_PANED(pane), 850);
     gtk_box_pack_start(GTK_BOX(v), pane, TRUE, TRUE, 0);
 
     g_status = gm_label("");

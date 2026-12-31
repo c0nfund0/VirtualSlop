@@ -52,7 +52,7 @@ N="$(cat "$W/display")"
 
 cp tests/bootdemo.img "$W/lib/Boot Demo/"
 truncate -s 1M "$W/lib/Boot Demo/disk.img"
-printf 'format = 2\nname = Boot Demo\nos = other\nm = 16\nfda = bootdemo.img\nhda = disk.img\nboot = a\nkeep-this-line = 1\n' >"$W/lib/Boot Demo/vm.cfg"
+printf 'format = 2\nname = Boot Demo\nos = other\nm = 16\nfda = bootdemo.img\nhda = disk.img\nboot = a\nrtc = local\nnote = <b>not bold</b> &amp;\n' >"$W/lib/Boot Demo/vm.cfg"
 
 "$B/vslop-manager" -version | grep -q "^vslop-manager [0-9]" || fail "-version"
 if "$B/vslop-manager" --library "$W/lib" >"$W/nodisplay" 2>&1; then fail "it ran without a display"; fi
