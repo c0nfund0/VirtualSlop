@@ -182,6 +182,10 @@ int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int)
     return 0;
 }
 int g_ncpu = 1, g_apic = 1;
+/* guest_mem.c takes the device lock for -mem-max's memory only: none here */
+PLAT_TLS int plat_lock_depth;
+void plat_lock(void) { }
+void plat_unlock(void) { }
 uint8_t ioapic_id(int ncpu) { return ncpu >= 1 && ncpu <= 14 ? (uint8_t)ncpu : 0; }  /* as dev_ioapic.c (not linked here) */
 uint32_t ram_size = 512u << 20;
 uint8_t *ram;   /* guest-ram-setup */

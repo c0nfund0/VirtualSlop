@@ -114,7 +114,7 @@ static int cq_full(const NvmeCq *c) { return (c->tail + 1) % c->size == c->head;
 /* Is [base, base + n * esz) page-aligned guest RAM? */
 static int nv_ring_ok(uint64_t base, uint32_t n, uint32_t esz)
 {
-    return base && !(base & (PAGE - 1)) && gpa_ptr(base, (uint64_t)n * esz) != NULL;
+    return base && !(base & (PAGE - 1)) && gpa_snap_ok(base, (uint64_t)n * esz);   /* a snapshot's rings too */
 }
 
 /* The completion of command `cmd` taken from SQ sqid: status st, DW0 dw0.

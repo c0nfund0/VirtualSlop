@@ -177,10 +177,20 @@ static VgpuRes *vgpu_find(uint32_t id)
     return NULL;
 }
 
+/* While the renderer holds pointers into r's backing, memory taken back
+ * from the running guest (dev_virtio_mem.h) must not be under them. */
+static void vgpu_pin(VgpuRes *r, int on)
+{
+    if (r->pinned == on) return;
+    for (uint32_t i = 0; i < r->nback; i++) gpa_pin(r->back[i].addr, r->back[i].len, on ? 1 : -1);
+    r->pinned = (uint8_t)on;
+}
+
 static void vgpu_detach(VgpuRes *r)
 {
     /* 3D: the renderer holds pointers into this guest RAM; drop them first */
     if (r->is3d && r->back && gpu3d_backend && gpu3d_backend->res_detach) gpu3d_backend->res_detach(r->id);
+    vgpu_pin(r, 0);
     if (r->back) vgpu.mem_used -= (uint64_t)r->nback * sizeof *r->back;
     free(r->back);
     r->back = NULL; r->nback = 0; r->back_len = 0;
@@ -326,6 +336,7 @@ static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
         if (rc) { free(b); return VGPU_RESP_ERR_UNSPEC; }
     }
     r->back = b; r->nback = k; r->back_len = total;
+    if (r->is3d) vgpu_pin(r, 1);
     vgpu.mem_used += (uint64_t)k * sizeof(VgpuSeg);
     return VGPU_RESP_OK_NODATA;
 }
@@ -1550,6 +1561,7 @@ static void vgpu_snap_to_renderer(void)
         if (iov) {
             for (uint32_t k = 0; k < rs->nback; k++) { iov[k].base = gpa_ptr(rs->back[k].addr, rs->back[k].len); iov[k].len = rs->back[k].len; }
             rc = gpu3d_backend->res_attach(rs->id, iov, rs->nback);
+            if (!rc) vgpu_pin(rs, 1);
             free(iov);
         }
         if (!rc) rc = gpu3d_backend->transfer(0, rs->id, 1, 0, 0, 0, rs->w, rs->h, 1, 0, 0, 0, 0);
@@ -1595,7 +1607,7 @@ static int vgpu_load_back(SnapRd *r, int apply, VgpuRes *rs, VgpuLoad *L)
     for (uint32_t s = 0; s < nb; s++) {
         VgpuSeg sg;
         if (!snap_gu64(r, &sg.addr) || !snap_gu64(r, &sg.start) || !snap_gu32(r, &sg.len) ||
-            sg.start != total || gpa_ptr(sg.addr, sg.len) == NULL) return 0;
+            sg.start != total || !gpa_snap_ok(sg.addr, sg.len)) return 0;
         total += sg.len;
         if (rs->back) rs->back[s] = sg;
     }
@@ -1766,6 +1778,7 @@ static void vgpu_load_apply_3d(VgpuLoad *L)
             if (iov) {
                 for (uint32_t k = 0; k < rs->nback; k++) { iov[k].base = gpa_ptr(rs->back[k].addr, rs->back[k].len); iov[k].len = rs->back[k].len; }
                 rc = gpu3d_backend->res_attach(rs->id, iov, rs->nback);
+                if (!rc) vgpu_pin(rs, 1);
                 free(iov);
             }
             if (rc) vlog(LOG_WARN, "virtio-gpu: snapshot load: 3D resource %u: its backing was not handed over\n", rs->id);
