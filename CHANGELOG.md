@@ -182,6 +182,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   vslop.
 
 ### Fixed
+- Linux guest tools: on an X11 desktop that does not follow the VM
+  window's size itself (Xfce, as in Kali), the agent now switches the
+  screen to it (`--no-resize`: off).
+- The VM window (vslop's own engine, and the Hyper-V engine's fast view):
+  a key held while the window loses the focus (Alt+Tab) or, on vslop's own
+  engine, while its menu opens is let go in the guest. Alt, Ctrl or the
+  Windows key stayed down there, so letters acted as shortcuts until that
+  key was pressed again.
 - Guest tools: the fast view's service (VSlopScreen) stayed idle when it
   started before Windows showed it Hyper-V's display; it now looks for the
   device itself and keeps looking. The VM's window says when the fast view

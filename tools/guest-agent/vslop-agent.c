@@ -54,6 +54,9 @@
  *                    none: on a Wayland desktop xclip only sees XWayland's
  *                    clipboard, which GNOME does not keep in step); file: a
  *                    plain file, for tests
+ *   --no-resize      do not switch the screen to the size the VM's window asks
+ *                    for (an X11 desktop that does not do so itself, as Xfce)
+ *   --drm DIR        instead of /sys/class/drm (tests)
  *   --once-hello     exit 0 as soon as the host answered hello (tests)
  * Windows only:
  *   --no-open        do not open the folder when files arrive
@@ -2458,6 +2461,78 @@ static int send_mode(int argc, char **argv)
     return 0;
 }
 
+/* ---- the screen's size (X11). The VM window's new size reaches the guest
+ * as the virtual connector's preferred mode, which GNOME switches to and
+ * Xfce does not. When that mode changed and RESIZE_WAIT_MS later the screen
+ * still has another one, "xrandr --output NAME --auto" sets it. Only a
+ * change counts: a mode the user picked stays until the window is resized. */
+#define RESIZE_WAIT_MS 1500
+static const char *g_drm = "/sys/class/drm";
+static int g_resize;
+static struct { char name[64]; unsigned w, h; uint64_t due; } g_rs;   /* the last size seen; due: look at the screen then (0: no) */
+
+/* The one connected virtual connector and its preferred (first) mode. 1 = found */
+static int drm_preferred(char *name, size_t cap, unsigned *w, unsigned *h)
+{
+    int n = 0;
+    DIR *d = opendir(g_drm);
+    if (!d) return 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        const char *v = strstr(e->d_name, "-Virtual-");
+        char p[4600], b[64] = "";
+        unsigned mw, mh;
+        if (strncmp(e->d_name, "card", 4) || !v || strlen(v + 1) >= cap) continue;
+        if (strspn(v + 9, "0123456789") != strlen(v + 9)) continue;
+        snprintf(p, sizeof p, "%s/%s/modes", g_drm, e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        int ok = fgets(b, sizeof b, f) && sscanf(b, "%5ux%5u", &mw, &mh) == 2 && mw && mh;   /* no line: not connected */
+        fclose(f);
+        if (!ok) continue;
+        snprintf(name, cap, "%s", v + 1);
+        *w = mw; *h = mh;
+        n++;
+    }
+    closedir(d);
+    return n == 1;   /* several screens: their layout is the user's */
+}
+/* The size X shows on that output now ("NAME connected [primary] WxH+X+Y"). 1 = known */
+static int x11_size(const char *name, unsigned *w, unsigned *h)
+{
+    char *a[] = { "xrandr", "--current", NULL }, *t = NULL;
+    size_t n = 0, k = strlen(name);
+    int ok = 0;
+    if (run_io(a, NULL, 0, &t, &n) == 0 && t)
+        for (char *l = t; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            if (strncmp(l, name, k) || strncmp(l + k, " connected ", 11)) continue;
+            l += k + 11;
+            if (!strncmp(l, "primary ", 8)) l += 8;
+            ok = sscanf(l, "%5ux%5u+", w, h) == 2;
+            break;
+        }
+    free(t);
+    return ok;
+}
+static void resize_poll(uint64_t now)
+{
+    char name[64];
+    unsigned w, h, cw, ch;
+    if (!drm_preferred(name, sizeof name, &w, &h)) return;
+    if (w != g_rs.w || h != g_rs.h || strcmp(name, g_rs.name)) {
+        int first = !g_rs.w;
+        snprintf(g_rs.name, sizeof g_rs.name, "%s", name);
+        g_rs.w = w; g_rs.h = h;
+        g_rs.due = first ? 0 : now + RESIZE_WAIT_MS;   /* the desktop's own turn first */
+        return;
+    }
+    if (!g_rs.due || now < g_rs.due) return;
+    g_rs.due = 0;
+    if (!x11_size(name, &cw, &ch) || (cw == w && ch == h)) return;
+    char *a[] = { "xrandr", "--output", name, "--auto", NULL };
+    int r = run_io(a, NULL, 0, NULL, NULL);
+    say("screen %s: %ux%u -> %ux%u%s", name, cw, ch, w, h, r ? ": xrandr failed" : "");
+}
+
 static volatile sig_atomic_t g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
@@ -2494,6 +2569,7 @@ int main(int argc, char **argv)
         return r == AGP_R_OK ? 0 : 1;
     }
     const char *clip = NULL, *home = getenv("HOME");
+    int no_resize = 0;
     if (home && *home) {
         char dl[4096];
         struct stat st;
@@ -2507,6 +2583,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--once-hello")) ag.once_hello = 1;
         else if (!strcmp(argv[i], "--no-power")) ag.no_power = 1;
         else if (!strcmp(argv[i], "--no-time")) ag.no_time = 1;
+        else if (!strcmp(argv[i], "--no-resize")) no_resize = 1;
+        else if (!strcmp(argv[i], "--drm") && i + 1 < argc) g_drm = argv[++i];
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) snprintf(g_dir, sizeof g_dir, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--vsock") && i + 1 < argc) {   /* CID:PORT, only the Hyper-V socket (tests: 1 = this machine) */
@@ -2523,7 +2601,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
         else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH | --vsock CID:PORT] [--clip x11|wayland|none|file:PATH]\n"
                                "                   [--no-files] [--no-clip]\n"
-                               "                   [--no-power] [--no-time]\n"
+                               "                   [--no-power] [--no-time] [--no-resize]\n"
                                "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }
@@ -2541,7 +2619,9 @@ int main(int argc, char **argv)
     signal(SIGINT, on_sig);
     listen_start();
     say("files from the host go to %s", g_dir);
-    uint64_t last_clip = 0;
+    const char *xd = getenv("DISPLAY"), *wd = getenv("WAYLAND_DISPLAY");
+    g_resize = !no_resize && xd && *xd && !(wd && *wd) && have_prog("xrandr");
+    uint64_t last_clip = 0, last_rs = 0;
     static uint8_t buf[65536];
     while (!g_stop) {
         uint64_t now = now_ms();
@@ -2569,6 +2649,7 @@ int main(int argc, char **argv)
             last_clip = now;
             clip_poll();
         }
+        if (g_resize && now - last_rs >= 500) { last_rs = now; resize_poll(now); }
         if (busy) out_step();
     }
     if (g_lsock >= 0) unlink(g_sock_path);

@@ -434,6 +434,7 @@ test: all
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
+	./tests/test_agent_resize.sh
 	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
 	./tests/test_guest_gpup.sh
