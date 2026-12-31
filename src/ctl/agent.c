@@ -59,6 +59,9 @@ static struct {
      * begun: its DROP_BEGIN went to this session's guest */
     struct { uint32_t id, files, ok, failed, gen; int active, begun; } bt;
     uint32_t next_batch;
+    /* seamless mode: watching = the window wants the guest's windows; the
+     * latest list only (no queue), win_gen counts the lists taken */
+    struct { int watching, have; uint32_t gen; AgpWinList l; } win;
     char log[AGENT_LOG][320];
     int logn;
     /* protocol 2 requests: at most one of each kind waiting (id 0: none) */
@@ -159,6 +162,12 @@ static void ag_send_done(uint32_t id, uint32_t status)
     uint8_t b[8];
     agp_p32(b, id); agp_p32(b + 4, status);
     ag_send(AGP_FILE_DONE, b, 8, NULL, 0);
+}
+static void ag_send_win_watch(int on)
+{
+    uint8_t b[4];
+    agp_p32(b, on ? 1u : 0u);
+    ag_send(AGP_WIN_WATCH, b, 4, NULL, 0);
 }
 static void ag_send_hello(uint32_t flags)
 {
@@ -557,6 +566,7 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
          * agent restarted, or given the right to set it only now); sent by
          * the next poll, still at most every AGENT_TSYNC_MIN_S */
         if (!again && (caps & AGP_CAP_TIME)) ag.tsync_want = 1;
+        if (!again && ag.win.watching && (caps & AGP_CAP_WINDOWS)) ag_send_win_watch(1);   /* seamless on: a new session watches too */
         break; }
     case AGP_CLIP_TEXT: {
         if (!(ag.clip & AGENT_FROM_GUEST)) return;
@@ -595,7 +605,13 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!agp_parse_reply(b, n, &id, &rt, &rs)) { ag.broken = 1; return; }
         ag_on_reply(id, rt, rs);
         break; }
-    case AGP_DROP_BEGIN: case AGP_DROP_END: break;   /* the host's to send: a guest's is ignored */
+    case AGP_DROP_BEGIN: case AGP_DROP_END: case AGP_WIN_WATCH: break;   /* the host's to send: a guest's is ignored */
+    case AGP_WIN_LIST: {
+        static AgpWinList l;            /* under the lock, like the rest */
+        if (!agp_parse_winlist(b, n, &l)) { ag.broken = 1; return; }
+        if (!ag.win.watching) { ag.dropped++; return; }   /* not asked for */
+        ag.win.l = l; ag.win.have = 1; ag.win.gen++;
+        break; }
     default: break;   /* a later protocol's message: skipped */
     }
 }
@@ -613,6 +629,7 @@ static void ag_session_end(void)
     ag.bt.begun = 0;                    /* a batch going on is announced again to the next session */
     memset(ag.rq, 0, sizeof ag.rq);     /* waiting requests: AGENT_R_NOAGENT */
     ag.ifs_ok = 0; ag.tsync_auto = 0; ag.tsync_told = 0;
+    if (ag.win.have) { ag.win.have = 0; ag.win.gen++; }   /* the window sees the list gone */
 }
 static void ag_from_guest(const uint8_t *p, uint32_t n)
 {
@@ -809,6 +826,35 @@ int agent_send_paths(const char *const *paths, int n, char *err, size_t errn)
     if (n <= 0) return 0;
     LOCK();
     int r = ag_queue_locked(paths, n, 0, err, errn);
+    UNLOCK();
+    return r;
+}
+int agent_win_watch(int on)
+{
+    int r = AGENT_R_OK;
+    LOCK();
+    if (!on) {
+        if (ag.win.watching && ag_up() && (ag.gcaps & AGP_CAP_WINDOWS)) { ag_send_win_watch(0); ag_flush(); }
+        ag.win.watching = 0;
+        if (ag.win.have) { ag.win.have = 0; ag.win.gen++; }
+    } else if (!ag.on) r = AGENT_R_OFF;
+    else if (!ag_up()) r = AGENT_R_NOAGENT;
+    else if (!(ag.gcaps & AGP_CAP_WINDOWS)) r = AGENT_R_OLD;
+    else if (!ag_send(AGP_WIN_WATCH, "\1\0\0\0", 4, NULL, 0)) r = AGENT_R_BUSY;
+    else { ag.win.watching = 1; ag_flush(); }
+    UNLOCK();
+    return r;
+}
+int agent_win_able(void) { LOCK(); int r = ag_up() && (ag.gcaps & AGP_CAP_WINDOWS); UNLOCK(); return r; }
+int agent_win_list(AgpWinList *out, uint32_t *gen)
+{
+    int r = 0;
+    LOCK();
+    if (*gen != ag.win.gen) {
+        *gen = ag.win.gen;
+        r = ag.win.have ? 1 : -1;
+        if (ag.win.have) *out = ag.win.l;
+    }
     UNLOCK();
     return r;
 }

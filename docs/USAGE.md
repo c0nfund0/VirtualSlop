@@ -117,6 +117,7 @@ reaches the guest:
 | Home | Open the menu as a pop-up |
 | W | Send the guest a Windows key (its Start menu; 0.5) |
 | D | Insert the guest tools disc into the CD drive (0.5) |
+| S | Seamless mode on / off: the guest's windows on the host's desktop (0.7, Windows hosts, native engine) |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
 them); Right Ctrl alone or Right Ctrl+Home do.
@@ -162,8 +163,8 @@ The menu bar:
   files to the guest... (needs the guest agent and file transfer on for
   the VM: `-agent-files both`), Open received files, Insert disc..., Insert Guest Tools CD, Eject CD, Attach disk..., Detach
   disk ("Adding a disk to a running VM").
-- **View**: Full screen, Fit the window to the guest screen, Save a
-  screenshot, Start recording / Stop recording ("Screenshots and
+- **View**: Full screen, Fit the window to the guest screen, Seamless
+  mode ("Seamless mode" below), Save a screenshot, Start recording / Stop recording ("Screenshots and
   recording").
 - **Help**: Keyboard shortcuts, Project website, About vslop (the exact
   version and build date, the features it was built with, the licence).
@@ -2496,6 +2497,30 @@ has `agent` (status), `clipboard` / `clipboard set TEXT`, `drop NAME`
 `OK ip NAME MAC ADDR/PREFIX ...; ...`), `agent shutdown`, `agent reboot`
 and `agent time-sync`. These replies are a stable format from 0.4 on. Design and protocol: docs/GUEST_AGENT.md;
 what a hostile guest can and cannot do: SECURITY.md "Guest agent".
+
+### Seamless mode (Windows hosts)
+
+View > Seamless mode (Host+S) shows the guest's windows on the host's
+desktop without the rest of the guest's screen: the VM window loses its
+frame and menu bar, moves to the top-left corner of the monitor it is on
+at the guest screen's size (one guest pixel to one host pixel, cut at the
+monitor's edge), and only the parts where the guest has windows -
+including its own taskbar - show. Clicks beside them reach the host's
+desktop and programs; click a guest window to type into it. Host+S again
+brings the normal window back.
+
+It needs the 0.7 guest tools' agent running in the guest, a USB or
+virtio tablet (`-usb` or `-virtio-input`: the mouse is never captured in
+seamless mode) and a graphical screen; the menu item is greyed otherwise
+and Host+S says why in the title. Windows guests and Linux guests on X11
+work (the Linux agent uses `wmctrl` and `xwininfo`, which the guest
+tools' `install.sh` installs); a Wayland desktop cannot tell any program
+where the other windows are, so it cannot. Seamless mode ends by itself
+when the agent goes away or the guest screen changes size. Windows are
+shown as rectangles (rounded corners show a little of the guest's
+desktop), at most 64, following a moved window within a fraction of a
+second; menus of X11 programs show only over their window. The Linux SDL
+window has no seamless mode. Design and limits: docs/SEAMLESS_DESIGN.md.
 
 ### Background VMs: headless, and as Windows services
 

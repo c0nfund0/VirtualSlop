@@ -16,7 +16,8 @@
  *   4  an agent message to port 1: u8 type, then a template (hello, clipboard,
  *      file start with a fuzzed name and size, data, end, cancel, done; the
  *      interface list and the reply of protocol 2; protocol 3's DROP_BEGIN,
- *      which only the host may send) with fuzzed fields,
+ *      which only the host may send; WIN_LIST, seamless mode's window list)
+ *      with fuzzed fields,
  *      split over 1-3 writes
  *   5  BAR0 write: u16 offset, u8 size, u64 value;  6  BAR0 read
  *   7  the host's side: clipboard to the guest, a drop, a status, a busy
@@ -113,7 +114,7 @@ static void empty_dir(void)
 static uint8_t msg[AGP_CHUNK + 300];
 static void agent_msg(void)
 {
-    uint8_t type = (uint8_t)(g8() % 14);
+    uint8_t type = (uint8_t)(g8() % 17);
     uint32_t n = 0;
     uint8_t *b = msg + 8;
     switch (type) {
@@ -147,6 +148,12 @@ static void agent_msg(void)
         break; }
     case AGP_REPLY: agp_p32(b, g8() % 8); agp_p16(b + 4, (uint16_t)(g8() % 14)); agp_p16(b + 6, (uint16_t)(g8() % 6)); n = 8; break;
     case AGP_DROP_BEGIN: agp_p32(b, g8() % 4); agp_p32(b + 4, g16()); n = 8; break;   /* the host's message, from the guest */
+    case AGP_WIN_LIST: {   /* seamless: screen, count and rectangles fuzzed, the length to match */
+        uint32_t cnt = g8() % 70;
+        agp_p32(b, g32()); agp_p16(b + 4, g16()); agp_p16(b + 6, g16()); agp_p16(b + 8, cnt); agp_p16(b + 10, g8() & 0x80 ? 1 : 0);
+        for (uint32_t i = 0; i < cnt * 4; i++) agp_p32(b + 12 + 4 * i, g8() & 1 ? g32() : g16());
+        n = 12 + 16 * cnt;
+        break; }
     default: n = g8(); memset(b, 0, n); break;
     }
     if (g8() & 1) n = (uint32_t)(n + (g8() % 5)) - 2u;   /* lengths a little off */
@@ -212,7 +219,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 6: { uint16_t off = g16(); (void)mr(off % 0x4000, (int)(1u << (g8() % 4))); break; }
         case 7: {
             char err[128];
-            switch (g8() % 10) {
+            switch (g8() % 11) {
             case 0: { char t[64]; uint32_t n = g8() % 64; for (uint32_t i = 0; i < n; i++) t[i] = (char)(g8() | 0x20); agent_clip_to_guest(t, n); break; }
             case 1: agent_send_name("seed.bin", err, sizeof err); break;
             case 2: agent_send_path(XFER "/seed.bin", err, sizeof err); break;
@@ -221,6 +228,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             case 5: agent_result(g8() % AGENT_REQ_N, g8() % 8); break;
             case 6: { char s[4096]; agent_ip(s, 1 + g16() % sizeof s, 0); break; }
             case 7: agent_time_sync_soon(); host_sleep_ms(g16()); break;
+            case 9: {   /* seamless mode: watch on/off, the list taken */
+                static AgpWinList wl;
+                static uint32_t wg;
+                if (g8() & 1) agent_win_watch(g8() & 1);
+                agent_win_list(&wl, &wg);
+                break; }
             case 8: {   /* a drop of several files (protocol 3 batches), some missing */
                 const char *ps[3] = { XFER "/seed.bin", XFER "/missing", XFER "/seed.bin" };
                 AgentDropState ds;

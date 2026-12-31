@@ -48,7 +48,7 @@ static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
 static void st_state(VmwState *s)
 {
-    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
+    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->seamless_ok = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
     s->ndisk = st_ndisk;
     for (int i = 0; i < st_ndisk; i++) {
@@ -617,11 +617,20 @@ int main(int argc, char **argv)
     CHECK(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_CHECKED, "Pause checked while paused");
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
     CHECK(GetMenuState(bar, VMW_ID(VMC_SEND_FILES), MF_BYCOMMAND) & MF_GRAYED, "no agent: Send files greyed");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 3), 3);
+    CHECK(GetMenuState(bar, VMW_ID(VMC_SEAMLESS), MF_BYCOMMAND) & MF_GRAYED, "no agent: View > Seamless mode greyed");
     st_paused = 0; st_agent = 1;
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 0), 0);
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_CHECKED), "Pause unchecked when running");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_SEND_FILES), MF_BYCOMMAND) & MF_GRAYED), "agent: Send files there");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 3), 3);
+    CHECK(!(GetMenuState(bar, VMW_ID(VMC_SEAMLESS), MF_BYCOMMAND) & MF_GRAYED), "an agent that reports windows: Seamless mode there");
+    {
+        wchar_t st[160];
+        GetMenuStringW(bar, VMW_ID(VMC_SEAMLESS), st, 160, MF_BYCOMMAND);
+        CHECK(wcsstr(st, L"Sea&mless mode") && wcsstr(st, L"+S"), "Seamless mode shows its host key: %ls", st);
+    }
     /* Devices > Insert Guest Tools CD / Eject CD (0.5): greyed, saying why, without a CD drive */
     {
         wchar_t ct[160];
@@ -653,7 +662,7 @@ int main(int argc, char **argv)
     /* WM_COMMAND -> the command, for every command vslop.c carries out */
     static const int plain[] = { VMC_PAUSE, VMC_POWER_BUTTON, VMC_SNAP_SAVE, VMC_SNAP_LOAD, VMC_CAD, VMC_PASTE,
                                  VMC_KBD_US, VMC_KBD_FI, VMC_KBD_TOGGLE, VMC_RELEASE_MOUSE, VMC_RECEIVED,
-                                 VMC_SEND_FILES, VMC_FIT, VMC_SCREENSHOT, VMC_WEBSITE };
+                                 VMC_SEND_FILES, VMC_FIT, VMC_SCREENSHOT, VMC_WEBSITE, VMC_SEAMLESS };
     for (unsigned i = 0; i < sizeof plain / sizeof plain[0]; i++) {
         int before = ran[plain[i]];
         cmd(h, plain[i]);

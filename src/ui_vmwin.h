@@ -63,6 +63,7 @@ enum {
     VMC_LOCK,                /* Input > Lock the guest (0.7; the engine's ECAP_LOCK) */
     VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
     VMC_CD_INSERT,           /* Devices > Insert disc... (0.7): any ISO the user picks into the CD drive */
+    VMC_SEAMLESS,            /* View > Seamless mode (0.7; Windows hosts, docs/SEAMLESS_DESIGN.md) */
     VMC_COUNT
 };
 
@@ -175,6 +176,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
     { 'D',      VMC_CD_TOOLS,     "D",      "Insert the guest tools disc into the CD drive" },
     { 'L',      VMC_LOCK,         "L",      "Lock the guest (Win+L locks the host)" },
+    { 'S',      VMC_SEAMLESS,     "S",      "Seamless mode on / off (the guest's windows on the host's desktop)" },
 };
 #define UI_HOSTKEY_N ((int)(sizeof ui_hostkey_keys / sizeof ui_hostkey_keys[0]))
 
@@ -228,6 +230,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_PASTE: return ECAP_TYPE_TEXT;
     case VMC_KBD_US: case VMC_KBD_FI: case VMC_KBD_TOGGLE: return ECAP_KBD_LAYOUT;
     case VMC_LOCK: return ECAP_LOCK;
+    case VMC_SEAMLESS: return ECAP_SEAMLESS;
     case VMC_RECEIVED: case VMC_SEND_FILES: return ECAP_FILES;
     case VMC_SCREENSHOT: return ECAP_SCREENSHOT;
     case VMC_RECORD: return ECAP_RECORD;

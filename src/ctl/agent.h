@@ -42,6 +42,7 @@
 #define VSLOP_CTL_AGENT_H
 #include <stddef.h>
 #include <stdint.h>
+#include "ctl/agent_proto.h"   /* AgpWinList */
 
 #define AGENT_FILE_MAX  (16ull << 30)
 #define AGENT_RUN_MAX   (64ull << 30)
@@ -138,6 +139,16 @@ typedef struct {
     uint64_t sent, size;
 } AgentDropState;
 int agent_drop_state(AgentDropState *s);
+/* Seamless mode (docs/SEAMLESS_DESIGN.md). agent_win_watch(1): ask the
+ * guest agent for its windows (AGENT_R_OK, or AGENT_R_OFF/NOAGENT/OLD/
+ * BUSY); (0): stop. A new session is asked again while watching.
+ * agent_win_able(): a connected agent names AGP_CAP_WINDOWS.
+ * agent_win_list(): 1 = a newer list in *out (*gen updated), -1 = the
+ * list is gone (the agent went away, or watching stopped), 0 = nothing
+ * new. */
+int agent_win_watch(int on);
+int agent_win_able(void);
+int agent_win_list(AgpWinList *out, uint32_t *gen);
 /* The folder files from the guest land in, as given (or the default). */
 const char *agent_dir(void);
 /* The sandbox (core/sandbox.c): the folder file transfer reads from (and,

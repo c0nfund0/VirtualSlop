@@ -45,7 +45,7 @@ int main(void)
     EngineCfg nat = { ENGINE_NATIVE, GPU_NONE, GUEST_OS_WINDOWS };
     engine_caps(&nat, &c);
     CHECK(engine_can(&c, ECAP_RESET) && engine_can(&c, ECAP_SNAPSHOT) && engine_can(&c, ECAP_SAVESTATE) &&
-          engine_can(&c, ECAP_FILES) && engine_can(&c, ECAP_CDROM), "native: reset, snapshots, save state, files, CD");
+          engine_can(&c, ECAP_FILES) && engine_can(&c, ECAP_CDROM) && engine_can(&c, ECAP_SEAMLESS), "native: reset, snapshots, save state, files, CD, seamless");
     CHECK(!engine_can(&c, ECAP_GPU_PARTITION) && !engine_can(&c, ECAP_DISPLAY_SWITCH), "native: no GPU partition, no view switch");
 
     EngineCfg hg = { ENGINE_HCS, GPU_PARTITION, GUEST_OS_WINDOWS };

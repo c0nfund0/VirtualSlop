@@ -251,7 +251,8 @@ def build(src):
     # its source, for linux/install.sh to build when the static binary does not run
     lsrc = os.path.join(tree, "linux", "src")
     os.makedirs(os.path.join(lsrc, "ctl"))
-    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("src/ctl/agent_proto.c", "agent_proto.c"),
+    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("tools/guest-agent/winlist_x11.h", "winlist_x11.h"),
+                  ("src/ctl/agent_proto.c", "agent_proto.c"),
                   ("src/ctl/agent_proto.h", "ctl/agent_proto.h"), ("src/version.h", "version.h")):
         shutil.copyfile(os.path.join(ROOT, f), os.path.join(lsrc, to))
     # the HCS engine's fast view: the screen service, the VDD helper, the driver

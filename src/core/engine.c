@@ -13,7 +13,7 @@ static const char *const cap_names[ECAP_COUNT] = {
     [ECAP_USB] = "usb", [ECAP_GUEST_CHANNEL] = "guest-channel", [ECAP_FILES] = "files",
     [ECAP_DISPLAY_SWITCH] = "display-switch", [ECAP_SHARE] = "shared-folders", [ECAP_AUDIO] = "audio",
     [ECAP_GPU_PARTITION] = "gpu-partition",
-    [ECAP_TPM] = "tpm", [ECAP_NETWORK] = "network",
+    [ECAP_TPM] = "tpm", [ECAP_NETWORK] = "network", [ECAP_SEAMLESS] = "seamless",
 };
 
 static void cap_off(EngineCaps *c, int cap, const char *why)
@@ -43,6 +43,7 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_USB, "host USB devices are vslop's own USB controller");
     cap_off(c, ECAP_SHARE, "shared folders are vslop's own device");
     cap_off(c, ECAP_AUDIO, "sound is vslop's own device");
+    cap_off(c, ECAP_SEAMLESS, "not with -engine hcs yet: its window always shows the guest's whole screen");
     if (cfg->guest_os != GUEST_OS_WINDOWS) {
         cap_off(c, ECAP_DISPLAY_SWITCH, "the fast view needs the Windows guest tools (Linux: not yet)");
         cap_off(c, ECAP_LOCK, "not for Linux guests yet");

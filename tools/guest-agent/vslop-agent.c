@@ -3,8 +3,9 @@
  * vslop-agent - the guest side of vslop's shared clipboard and file
  * transfer, and (protocol 2) the guest's addresses, a clean shutdown or
  * restart, and setting the clock for the host; (protocol 3) the folder
- * shown once a batch of files dropped on the host's window is in
- * (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI
+ * shown once a batch of files dropped on the host's window is in, and
+ * the top-level windows' rectangles for seamless mode while the host asks
+ * (docs/GUEST_AGENT.md, docs/SEAMLESS_DESIGN.md). One source for Windows (MinGW, a GUI
  * program with no window shown) and Linux (static), linked with
  * src/ctl/agent_proto.c.
  *
@@ -181,6 +182,7 @@ static int pipe_frame_allowed(uint16_t t)
     case AGP_FILE_START: case AGP_FILE_DATA: case AGP_FILE_END:
     case AGP_FILE_DONE: case AGP_FILE_CANCEL:
     case AGP_DROP_BEGIN: case AGP_DROP_END:     /* protocol 3: the host's batch, for the desktop agent */
+    case AGP_WIN_WATCH: case AGP_WIN_LIST:      /* seamless: the desktop agent lists the windows */
         return 1;
     default:
         return 0;   /* INFO/POWER/TIME_SET/REPLY/INFO and unknowns: never relayed */
@@ -226,6 +228,7 @@ static struct {
     uint32_t next_id;
     uint32_t received_batch;       /* files received since the folder was last shown */
     struct { uint32_t batch, files, got; } drop;   /* protocol 3: the host's batch (0: none) */
+    struct { int watching; uint32_t seq; uint64_t hash; } win;   /* seamless: the host watches */
 #ifdef _WIN32
     uint8_t *body2;                /* service mode: the pipe input decoder's buffer */
 #endif
@@ -267,6 +270,9 @@ static int out_read(uint64_t off, void *p, uint32_t n);
 static void out_close(void);
 static void files_arrived(void);                         /* a file came outside a batch */
 static void folder_show(void);                           /* the folder the files went to, on the desktop */
+static int win_can(void);                                /* this desktop can list its windows (seamless) */
+static int win_get(AgpWinList *l);                       /* the top-level windows now; 1 = ok */
+static void win_watch_changed(void);                     /* start or stop the platform's polling */
 static int ifs_get(AgpIfList *l);                        /* 1 = ok */
 static int power_check(uint32_t action);                 /* AGP_R_OK, or why it cannot */
 static int power_do(uint32_t action);                    /* AGP_R_*: started, or why not */
@@ -291,6 +297,7 @@ static void send_hello(void)
     caps |= AGP_CAP_INFO;
     if (!ag.no_power) caps |= AGP_CAP_POWER;
     if (!ag.no_time) caps |= AGP_CAP_TIME;
+    if (win_can()) caps |= AGP_CAP_WINDOWS;
     agp_p16(b, AGP_VERSION);
 #ifdef _WIN32
     agp_p16(b + 2, (g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE) ? AGP_HELLO_PIPE : 0);
@@ -313,6 +320,32 @@ static void send_reply(uint32_t id, uint16_t type, uint16_t st)
     agp_p32(b, id); agp_p16(b + 4, type); agp_p16(b + 6, st);
     send_msg(AGP_REPLY, b, 8, NULL, 0);
 }
+/* ---- seamless mode: the window list when it changed (at once when the
+ * host starts watching); the platform polls win_send() */
+static void win_send(int force)
+{
+    static AgpWinList l;
+    static uint8_t out[AGP_WINLIST_MAX];
+    if (!ag.win.watching || !ag.hello) return;
+    memset(&l, 0, sizeof l);
+    if (!win_get(&l)) return;
+    uint32_t k = agp_put_winlist(out, sizeof out, &l);   /* seq 0 here: the hash covers the rest */
+    uint64_t h = hash64(out, k);
+    if (!k || (!force && h == ag.win.hash)) return;
+    agp_p32(out, ++ag.win.seq);
+    if (send_msg(AGP_WIN_LIST, out, k, NULL, 0)) ag.win.hash = h;
+}
+static void on_win_watch(const uint8_t *b, uint32_t n)
+{
+    if (n != 4 || !win_can()) return;
+    int on = agp_g32(b) != 0;
+    if (on == ag.win.watching) { if (on) win_send(1); return; }
+    ag.win.watching = on;
+    say("seamless mode %s by the host", on ? "started" : "ended");
+    win_watch_changed();
+    if (on) win_send(1);
+}
+
 /* ---- protocol 2: the host's requests */
 static void on_info_req(const uint8_t *b, uint32_t n)
 {
@@ -513,6 +546,8 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
     case AGP_POWER: on_power(b, n); break;
     case AGP_TIME_SET: on_time_set(b, n); break;
     case AGP_DROP_BEGIN: case AGP_DROP_END: on_drop(type, b, n); break;
+    case AGP_WIN_WATCH: on_win_watch(b, n); break;
+    case AGP_WIN_LIST: break;                       /* ours to send */
     case AGP_INFO: case AGP_REPLY: break;           /* ours to send, not to take */
     default:   /* a later protocol's request: say so, so the host can tell the user to update */
         send_reply(n >= 4 ? agp_g32(b) : 0, type, AGP_R_UNKNOWN);
@@ -542,6 +577,7 @@ static void session_end(void)
 {
     in_drop();
     ag.drop.batch = 0;
+    if (ag.win.watching) { ag.win.watching = 0; win_watch_changed(); }   /* the host asks again in its next session */
     if (ag.out.active) { out_close(); ag.out.active = 0; }
     ag.hello = 0;
 }
@@ -967,6 +1003,58 @@ static void files_arrived(void)
     ag.received_batch = 0;
 }
 static void folder_show(void) { ShellExecuteW(NULL, L"open", g_dir, NULL, NULL, SW_SHOWNORMAL); }
+
+/* ---- seamless: the top-level windows (docs/SEAMLESS_DESIGN.md). DWM
+ * through LoadLibrary (no import of dwmapi.dll). The service has no
+ * desktop: it names the cap and relays WIN_WATCH/WIN_LIST to the desktop
+ * agent behind its pipe, which lists. */
+#define TIMER_WIN 3
+#define VA_DWMWA_EXTENDED_FRAME_BOUNDS 9
+#define VA_DWMWA_CLOAKED 14
+typedef HRESULT (WINAPI *va_dwmattr_fn)(HWND, DWORD, PVOID, DWORD);
+static va_dwmattr_fn va_dwm_attr(void)
+{
+    static va_dwmattr_fn f;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        HMODULE m = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (m) f = (va_dwmattr_fn)(void (*)(void))GetProcAddress(m, "DwmGetWindowAttribute");
+    }
+    return f;
+}
+static int win_can(void) { return 1; }
+static BOOL CALLBACK win_enum_one(HWND w, LPARAM p)
+{
+    AgpWinList *l = (AgpWinList *)p;
+    if (l->n >= AGP_WIN_MAX) return FALSE;
+    if (w == g_wnd || !IsWindowVisible(w) || IsIconic(w)) return TRUE;
+    WCHAR cls[32];
+    if (GetClassNameW(w, cls, 32) && (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW"))) return TRUE;   /* the desktop */
+    va_dwmattr_fn da = va_dwm_attr();
+    DWORD cloaked = 0;
+    if (da && SUCCEEDED(da(w, VA_DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked) return TRUE;   /* another virtual desktop, a suspended app */
+    RECT r;
+    if (!(da && SUCCEEDED(da(w, VA_DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) && !GetWindowRect(w, &r)) return TRUE;
+    if (r.right <= r.left || r.bottom <= r.top) return TRUE;
+    AgpRect *o = &l->r[l->n++];
+    o->x = r.left; o->y = r.top; o->w = (uint32_t)(r.right - r.left); o->h = (uint32_t)(r.bottom - r.top);
+    return TRUE;
+}
+static int win_get(AgpWinList *l)
+{
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    if (sw < 1 || sh < 1 || sw > (int)AGP_WIN_SCREEN_MAX || sh > (int)AGP_WIN_SCREEN_MAX) return 0;
+    l->sw = (uint16_t)sw; l->sh = (uint16_t)sh; l->n = 0;
+    EnumWindows(win_enum_one, (LPARAM)l);   /* top to bottom; the host needs only the union */
+    return 1;
+}
+static void win_watch_changed(void)
+{
+    if (g_mode == MODE_SERVICE || !g_wnd) return;
+    if (ag.win.watching) SetTimer(g_wnd, TIMER_WIN, 200, NULL);
+    else KillTimer(g_wnd, TIMER_WIN);
+}
 
 
 /* ---- protocol 2: interfaces, power, clock */
@@ -1660,7 +1748,8 @@ static int selftest(void)
        pipe_frame_allowed(AGP_FILE_START) && pipe_frame_allowed(AGP_FILE_DATA) &&
        pipe_frame_allowed(AGP_FILE_END) && pipe_frame_allowed(AGP_FILE_DONE) &&
        pipe_frame_allowed(AGP_FILE_CANCEL) && pipe_frame_allowed(AGP_DROP_BEGIN) &&
-       pipe_frame_allowed(AGP_DROP_END), "clip/file/drop frames allowed over the pipe");
+       pipe_frame_allowed(AGP_DROP_END) && pipe_frame_allowed(AGP_WIN_WATCH) && pipe_frame_allowed(AGP_WIN_LIST),
+       "clip/file/drop/window frames allowed over the pipe");
     CK(!pipe_frame_allowed(AGP_INFO_REQ) && !pipe_frame_allowed(AGP_POWER) &&
        !pipe_frame_allowed(AGP_TIME_SET) && !pipe_frame_allowed(AGP_REPLY) &&
        !pipe_frame_allowed(AGP_INFO) && !pipe_frame_allowed(99), "privileged/unknown frames refused over the pipe");
@@ -1801,6 +1890,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
 #else
 /* ================================================================ Linux */
+#include "winlist_x11.h"
 static int g_port = -1, g_lsock = -1;   /* the port, or the vsock connection (g_vsock) */
 static int g_vsock;                       /* g_port is the Hyper-V socket, as AF_VSOCK */
 static unsigned g_vs_cid = 2, g_vs_port = AGP_HVSOCK_PORT;   /* the host (VMADDR_CID_HOST); --vsock CID:PORT */
@@ -2407,6 +2497,41 @@ static void folder_show(void)
     while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
 }
 
+/* ---- seamless: the windows of an X11 desktop through wmctrl and
+ * xwininfo (winlist_x11.h parses their text). A Wayland session cannot
+ * list other programs' windows: no cap there (docs/SEAMLESS_DESIGN.md). */
+static int win_can(void)
+{
+    static int can = -1;
+    if (can < 0) {
+        const char *d = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY"), *st = getenv("XDG_SESSION_TYPE");
+        can = d && *d && !(w && *w) && !(st && !strcmp(st, "wayland")) && have_prog("wmctrl") && have_prog("xwininfo");
+    }
+    return can;
+}
+static int win_get(AgpWinList *l)
+{
+    static int sw, sh, polls;
+    char *o = NULL, *d = NULL;
+    size_t on = 0, dn = 0;
+    if (!sw || !(++polls % 10)) {   /* the screen's size: every 10th poll */
+        char *const av[] = { (char *)"xwininfo", (char *)"-root", NULL };
+        if (run_io(av, NULL, 0, &o, &on) != 0 || !o || !wl_root_size(o, &sw, &sh)) sw = sh = 0;
+        free(o); o = NULL;
+    }
+    if (!sw) return 0;
+    char *const ad[] = { (char *)"wmctrl", (char *)"-d", NULL };
+    char *const al[] = { (char *)"wmctrl", (char *)"-lG", NULL };
+    long cur = -2;
+    if (run_io(ad, NULL, 0, &d, &dn) == 0 && d) cur = wl_cur_desktop(d);
+    free(d);
+    int ok = run_io(al, NULL, 0, &o, &on) == 0 && o;
+    if (ok) wl_parse_wmctrl(o, cur, sw, sh, l);
+    free(o);
+    return ok;
+}
+static void win_watch_changed(void) {}   /* main()'s loop polls while watching */
+
 /* ---- "vslop-agent send": a socket only this user can reach */
 static void sock_path(void)
 {
@@ -2700,6 +2825,8 @@ int main(int argc, char **argv)
             clip_poll();
         }
         if (g_resize && now - last_rs >= 200) { last_rs = now; resize_poll(now); }
+        static uint64_t last_win;
+        if (g_port >= 0 && ag.win.watching && now - last_win >= 500) { last_win = now; win_send(0); }   /* seamless: a few short programs a poll */
         if (busy) out_step();
     }
     if (g_lsock >= 0) unlink(g_sock_path);

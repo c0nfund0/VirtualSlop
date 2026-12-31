@@ -53,6 +53,7 @@ the fast view's picture stream (below).
 | Boot view / fast view switch | `display-switch` | no | yes (Windows guests) | native: vslop draws the screen itself; Linux guests: no fast view yet |
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
 | Sound | `audio` | yes | no | vslop's own device |
+| Seamless mode (the guest's windows on the host's desktop, host key+S; 0.7.0, Windows hosts) | `seamless` | yes (needs the guest agent and a tablet) | no | not yet: the HCS window always shows the guest's whole screen |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |
 | Network card | `network` | yes (vslop's NAT, internal networks, bridged; port forwards) | yes (one adapter on Hyper-V's Default Switch, NAT, or without it vslop's own ICS network "VirtualSlop"; the card's MAC kept) | HCS: a restricted card (`restrict=`, `nohost`), an internal network, a bridge, DNS control or `-profile secure` gets no adapter (fail closed); port forwards, capture and rates are ignored |
 | VHD disk, one file for both engines (`.vhd`, fixed or dynamic) | - (a disk format, no command) | yes (read and written in place: disk_vhd.h; snapshots and linked clones as differencing VHDs, 0.7.0; `-resize` refused) | yes (Hyper-V opens it as it is, with its parents) | the two engines never open one VHD at once (the file lock) |

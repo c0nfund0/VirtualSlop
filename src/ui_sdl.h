@@ -335,6 +335,7 @@ static void sdl_cmd(int cmd)
                 fprintf(stderr, "  %-5s %s\r\n", ui_hostkey_keys[i].name, ui_hostkey_keys[i].what);
         fprintf(stderr, "  %s alone releases the mouse; every other key goes to the guest\r\n", UI_HOSTKEY_NAME);
         break;
+    case VMC_SEAMLESS: fprintf(stderr, "vslop: seamless mode is for Windows hosts only (docs/SEAMLESS_DESIGN.md)\r\n"); break;
     default:   /* snapshots: the control port (this window runs on CPU 0's thread, which a snapshot stops) */
         fprintf(stderr, "vslop: not in this window: use the control port (-control; snapshot save NAME)\r\n");
         break;
