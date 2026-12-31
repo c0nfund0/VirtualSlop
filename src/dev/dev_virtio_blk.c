@@ -97,24 +97,23 @@ static uint8_t *vblk_bounce(void)
  * 1 = let go: the caller runs only disk_io_*() calls on the image and
  * guest memory it resolved before, checks vblk_gen_moved() between them,
  * and calls vblk_io_back(); 0 = not on the worker: all of it under the
- * lock as before. vb.dma tells a reset (vblk_dev_reset()) that a transfer
- * into guest memory may be under way; vb.disk->unlocked_io keeps
- * disk_reopen() off the image's handles meanwhile. */
-static int vblk_io_out(int *g)
+ * lock as before. dma: guest memory is used, and vb.dma tells a reset
+ * (vblk_dev_reset()) to wait for it; it does not wait for a flush, which
+ * may take the host a second. disk_io_out() keeps disk_reopen() off the
+ * image's handles meanwhile. */
+static int vblk_io_out(int *g, int dma)
 {
     *g = ATOM_LOAD(&vb.gen);
     if (!vb_on_worker) return 0;
-    vb.disk->unlocked_io++;
     vb.wk_unlocked++;
-    ATOM_XCHG(&vb.dma, 1);
-    UNLOCK();
+    ATOM_XCHG(&vb.dma, dma);
+    disk_io_out(vb.disk);
     return 1;
 }
 static void vblk_io_back(void)
 {
     ATOM_XCHG(&vb.dma, 0);
-    LOCK();
-    vb.disk->unlocked_io--;
+    disk_io_back(vb.disk);
 }
 static int vblk_gen_moved(int g) { return ATOM_LOAD(&vb.gen) != g; }
 
@@ -132,7 +131,7 @@ static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
         for (int i = 0; i < nr; i++)   /* every range resolved under the lock (RAM does not move) */
             if (!(vb.rp[i] = gpa_ptr(vb.rng[i].addr, vb.rng[i].len))) return VBLK_S_IOERR;
         if (!disk_io_may(d, out, n)) return VBLK_HELD;   /* the machine is held, or below -disk-reserve */
-        int g, un = vblk_io_out(&g), ok = 1, err = HOST_IO_OK;
+        int g, un = vblk_io_out(&g, 1), ok = 1, err = HOST_IO_OK;
         uint64_t s = lba;
         for (int i = 0; i < nr && ok; i++) {
             if (un && vblk_gen_moved(g)) break;
@@ -187,7 +186,7 @@ static int vblk_ranges_op(Disk *d, int wz, uint64_t n, uint64_t *cost)
         memset(z, 0, VBLK_BOUNCE);
         if (!disk_io_may(d, 1, zb)) return VBLK_HELD;
     }
-    int g, un = vblk_io_out(&g), ok = 1, err = HOST_IO_OK;
+    int g, un = vblk_io_out(&g, 0), ok = 1, err = HOST_IO_OK;
     for (uint64_t i = 0; i < n && ok; i += 16) {
         uint64_t lba = vb_g64(r + i), cnt = vb_g32(r + i + 8);
         if (!cnt) continue;
@@ -225,10 +224,14 @@ static int64_t vblk_req(uint64_t *cost)
         break;
     case VBLK_T_FLUSH: {   /* the writes answered before it are in the image already: one at a time, in order */
         if (!vblk_has(VBLK_F_FLUSH)) { st = VBLK_S_UNSUPP; break; }
-        int g, un = vblk_io_out(&g), err;
+        if (vb_on_worker) virtq_kick_guest(&vb.v, 0);   /* the requests answered before it do not wait for it */
+        int g, un = vblk_io_out(&g, 0), err;
         int ok = disk_io_flush(d, &err);
         if (un) vblk_io_back();
-        if (un && vblk_gen_moved(g)) return VBLK_GONE;
+        if (un && vblk_gen_moved(g)) {
+            if (!ok) log_once(LOG_WARN, "virtio-blk: the image could not be flushed; the guest dropped the request");
+            return VBLK_GONE;
+        }
         int r = disk_io_done(d, DIO_FLUSH, 0, ok, err);
         st = r == DISK_HOLD ? VBLK_HELD : r ? VBLK_S_OK : VBLK_S_IOERR;
         break; }
@@ -346,6 +349,8 @@ void vblk_poll(void)
         if (vb.wk_evt) { vb.more = 0; vblk_wake(); } else vblk_run();
     }
 }
+
+void vblk_exit_wait(void) { VB_EACH(p) if (p->disk) disk_io_finish(p->disk); }
 
 int vblk_busy(const char **why)
 {

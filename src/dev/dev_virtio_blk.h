@@ -116,7 +116,7 @@ struct vb_state {
     void *wk_evt;                      /* its wake-up; NULL = no worker: requests run inline */
     atom_t wk_kick;                    /* the queue has news for it */
     atom_t gen;                        /* +1 at each reset and snapshot load */
-    atom_t dma;                        /* the worker is in a request's host I/O without the lock */
+    atom_t dma;                        /* the worker is in a read or write without the lock: guest memory in use */
     int wk_run;                        /* the worker is in a pass (it may have let go of the lock) */
     uint64_t wk_passes, wk_unlocked;   /* passes, requests whose I/O ran without the lock */
 };
@@ -140,6 +140,7 @@ int vblk_option(int argc, char **argv, int *i);
     "  -virtio-blk-empty  an empty read-only virtio-blk disk beside an AHCI/IDE hard\n" \
     "            disk, so Windows sets up viostor before -hd-bus virtio (README)\n"
 int vblk_busy(const char **why);       /* a snapshot must wait */
+void vblk_exit_wait(void);             /* machine_save_state(): the workers' host calls run to their end */
 int vblk_quiesce(void);                /* no lock, vCPUs parked: wait until the workers are idle; 0 = not in time */
 void vblk_poll(void);
 void virtio_blk_register(void);

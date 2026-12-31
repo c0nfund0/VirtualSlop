@@ -26,7 +26,9 @@ static PLAT_TLS int nv_on_worker;   /* this thread is the controller's worker (n
 #define CC_EN    1u
 #define CSTS_RDY 1u
 #define CSTS_CFS 2u
+#define CSTS_SHST_BUSY (1u << 2)
 #define CSTS_SHST_DONE (2u << 2)
+#define CSTS_SHST_MASK (3u << 2)
 #define NVME_VS  0x00010400u                  /* 1.4 */
 #define PAGE     4096u
 
@@ -212,22 +214,22 @@ static int nv_xfer(const uint8_t *cmd, void *buf, uint64_t len, int to_guest)
  * (docs/DISK_LOCKING.md), as virtio-blk's vblk_io_out(): lock held, *g
  * the controller's generation; 1 = let go (only disk_io_*() calls on the
  * image and guest memory resolved before, nv_gen_moved() between them,
- * then nv_io_back()), 0 = not on the worker: under the lock as before. */
-static int nv_io_out(int *g)
+ * then nv_io_back()), 0 = not on the worker: under the lock as before.
+ * dma: guest memory is used, so a reset waits for it (nv.dma); it does not
+ * wait for a flush, which may take the host a second. */
+static int nv_io_out(int *g, int dma)
 {
     *g = ATOM_LOAD(&nv.gen);
     if (!nv_on_worker) return 0;
-    nv.disk->unlocked_io++;
     nv.wk_unlocked++;
-    ATOM_XCHG(&nv.dma, 1);
-    UNLOCK();
+    ATOM_XCHG(&nv.dma, dma);
+    disk_io_out(nv.disk);
     return 1;
 }
 static void nv_io_back(void)
 {
     ATOM_XCHG(&nv.dma, 0);
-    LOCK();
-    nv.disk->unlocked_io--;
+    disk_io_back(nv.disk);
 }
 static int nv_gen_moved(int g) { return ATOM_LOAD(&nv.gen) != g; }
 /* disk_io_done()'s answer as a status */
@@ -235,11 +237,36 @@ static int nv_done_st(int r, int fail) { return r == DISK_HOLD ? ST_HELD : r ? S
 
 static int nv_flush(Disk *d)
 {
-    int g, un = nv_io_out(&g), err;
+    if (nv_on_worker) nv_irqs();   /* the commands answered before it do not wait for it */
+    int g, un = nv_io_out(&g, 0), err;
     int ok = disk_io_flush(d, &err);
     if (un) nv_io_back();
-    if (un && nv_gen_moved(g)) return ST_GONE;
+    if (un && nv_gen_moved(g)) {
+        if (!ok) log_once(LOG_WARN, "nvme: the image could not be flushed; the guest dropped the command");
+        return ST_GONE;
+    }
     return nv_done_st(disk_io_done(d, DIO_FLUSH, 0, ok, err), ST_WRITE_FAULT);
+}
+
+static void nv_wake(void)
+{
+    if (!ATOM_XCHG(&nv.wk_kick, 1)) host_event_set(nv.wk_evt);
+}
+/* CC.SHN: the data to stable storage, then CSTS.SHST says done (lock held).
+ * On the worker with the lock let go; a reset or a new enable meanwhile
+ * clears nv.shn, another notification sets it to 1 again. */
+static void nv_shutdown(void)
+{
+    while (nv.shn == 1) {
+        nv.shn = 2;
+        int g, un = nv_io_out(&g, 0), err;
+        int ok = disk_io_flush(nv.disk, &err);
+        if (un) nv_io_back();
+        if (nv.shn != 2) continue;
+        nv.shn = 0;
+        if (!ok) log_once(LOG_WARN, "nvme: the image could not be flushed at the guest's shutdown");
+        nv.csts = (nv.csts & ~CSTS_SHST_MASK) | CSTS_SHST_DONE;
+    }
 }
 
 /* Read or write bytes at block lba through seg[]. */
@@ -251,7 +278,7 @@ static int nv_rw(Disk *d, int wr, uint64_t lba, const NvSeg *seg, int n, uint64_
         static uint8_t *rp[NVME_SEG_MAX];   /* the ranges as host pointers, resolved under the lock */
         for (int i = 0; i < n; i++) if (!(rp[i] = gpa_ptr(seg[i].a, seg[i].n))) return ST_XFER_ERR;
         if (!disk_io_may(d, wr, bytes)) return ST_HELD;   /* the machine is held, or below -disk-reserve */
-        int g, un = nv_io_out(&g), ok = 1, err = HOST_IO_OK;
+        int g, un = nv_io_out(&g, 1), ok = 1, err = HOST_IO_OK;
         for (int i = 0; i < n && ok; i++) {
             if (un && nv_gen_moved(g)) break;
             uint32_t cnt = (uint32_t)(seg[i].n / 512);
@@ -287,7 +314,7 @@ static int nv_zero(Disk *d, uint64_t lba, uint64_t cnt, int deac)
     if (!b) return ST_INTERNAL;
     memset(b, 0, NVME_XFER_MAX);
     if (!disk_io_may(d, 1, cnt * 512)) return ST_HELD;
-    int g, un = nv_io_out(&g), err;
+    int g, un = nv_io_out(&g, 0), err;
     int ok = disk_io_zero(d, lba, cnt, deac, b, NVME_XFER_MAX, &err);
     if (un) nv_io_back();
     if (un && nv_gen_moved(g)) return ST_GONE;
@@ -308,7 +335,7 @@ static int nv_dsm(Disk *d, const uint8_t *cmd)
         uint64_t lba = le64(r + 16 * i + 8), cnt = le32(r + 16 * i + 4);
         if (lba > d->nsec || cnt > d->nsec - lba) return ST_LBA_RANGE;
     }
-    int g, un = nv_io_out(&g), ok = 1;
+    int g, un = nv_io_out(&g, 0), ok = 1;
     for (uint32_t i = 0; i < nr && ok; i++) {
         uint64_t lba = le64(r + 16 * i + 8), cnt = le32(r + 16 * i + 4);
         if (un && nv_gen_moved(g)) break;
@@ -580,10 +607,6 @@ static int nv_admin(const uint8_t *cmd, uint32_t *dw0)
 /* ---------------------------------------------------------- the engine */
 /* Every submission queue in turn, admin first, until empty, its
  * completion queue full or the budget used up (the rest from the poll). */
-static void nv_wake(void)
-{
-    if (!ATOM_XCHG(&nv.wk_kick, 1)) host_event_set(nv.wk_evt);
-}
 static void nv_run(void)
 {
     uint64_t bytes = 0;
@@ -614,6 +637,10 @@ static void nv_run(void)
         }
     }
 out:
+    if (nv.shn && nv_on_worker && !nv.more && !nv.held) {
+        if (disk_hold) nv.more = 1;
+        else nv_shutdown();
+    }
     nv_irqs();
     if (nv.more && nv_on_worker && !disk_hold) { nv.more = 0; ATOM_XCHG(&nv.wk_kick, 1); }   /* another pass, the lock let go first */
     else if (nv.more) kick();   /* CPU 0 to machine_poll() soon */
@@ -662,10 +689,12 @@ void nvme_poll(void)
     }
 }
 
+void nvme_exit_wait(void) { if (nv.disk) disk_io_finish(nv.disk); }
+
 int nvme_busy(const char **why)
 {
     if (nv.held) { *why = "an NVMe command is held (the host drive is full or gone)"; return 1; }
-    if (nv.more || nv.wk_run || ATOM_LOAD(&nv.wk_kick)) { *why = "NVMe commands are in progress"; return 1; }
+    if (nv.more || nv.shn || nv.wk_run || ATOM_LOAD(&nv.wk_kick)) { *why = "NVMe commands are in progress"; return 1; }
     return 0;
 }
 
@@ -708,6 +737,7 @@ static void nv_ctrl_reset(void)
     nv.naer = 0;
     nv.held = 0;
     nv.more = 0;
+    nv.shn = 0;
     nv.intms = 0;
     nv_feat_defaults();
     nv.csts = 0;   /* not ready, no fatal status, shutdown state normal */
@@ -716,7 +746,8 @@ static void nv_ctrl_reset(void)
 static void nv_enable(void)
 {
     uint32_t asqs = (nv.aqa & 0xFFF) + 1, acqs = (nv.aqa >> 16 & 0xFFF) + 1;
-    nv.csts &= ~(uint32_t)(3u << 2);          /* SHST: normal again */
+    nv.csts &= ~CSTS_SHST_MASK;               /* SHST: normal again */
+    nv.shn = 0;
     if ((nv.cc >> 4 & 7) || (nv.cc >> 7 & 15) || (nv.cc >> 11 & 7) || asqs < 2 || acqs < 2 ||
         !nv_ring_ok(nv.asq, asqs, 64) || !nv_ring_ok(nv.acq, acqs, 16)) {
         nv_fatal("the guest enabled the controller with an unusable set-up (CC, AQA, ASQ or ACQ)");
@@ -736,9 +767,9 @@ static void nv_cc_write(uint32_t v)
     }
     else if (!(old & CC_EN) && (v & CC_EN)) nv_enable();
     if ((v >> 14 & 3) && !(old >> 14 & 3)) {   /* shutdown: the data to stable storage, then done */
-        host_io_error();
-        if (!disk_flush(nv.disk)) { host_io_error(); log_once(LOG_WARN, "nvme: the image could not be flushed at the guest's shutdown"); }
-        nv.csts = (nv.csts & ~(uint32_t)(3u << 2)) | CSTS_SHST_DONE;
+        nv.csts = (nv.csts & ~CSTS_SHST_MASK) | CSTS_SHST_BUSY;
+        nv.shn = 1;
+        if (nv.wk_evt) nv_wake(); else nv_shutdown();   /* the worker: after the commands it has (nv_run()) */
     }
 }
 
@@ -996,6 +1027,7 @@ int snap_load_nvme(SnapRd *r, int apply)
         memcpy(nv.msix.tab, t->msix.tab, sizeof nv.msix.tab);
         memcpy(nv.msix.pending, t->msix.pending, sizeof nv.msix.pending);
         nv.held = 0;
+        nv.shn = 0;
         ATOM_ADD(&nv.gen, 1);   /* (quiesced first: snap_dev_quiesce()) */
         nv.more = 1;   /* commands the guest posted behind a full completion queue: the poll looks */
         UNLOCK();

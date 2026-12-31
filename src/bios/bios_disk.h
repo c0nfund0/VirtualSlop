@@ -91,19 +91,23 @@ int disk_flat(const Disk *d);
  *   disk_io_may()   lock held, before: 1 = go; 0 = hold the request now
  *                   (DISK_HOLD's case: the machine is held, or the drive
  *                   is below -disk-reserve). wr: a write of `bytes`
+ *   disk_io_out()   lock held once: marks d in use (io_busy, unlocked_io),
+ *                   THEN lets go of the lock, so no one who takes it next
+ *                   can miss the calls that follow
  *   disk_io_rw(), disk_io_flush(), disk_io_discard(), disk_io_zero()   NO lock (one
- *                   thread per disk at a time): the image's host calls;
- *                   1 = done, 0 = failed with *err host_io_error()'s kind.
- *                   d->io_busy counts them while they run
+ *                   thread per disk at a time; or all of it under the
+ *                   lock, without out/back): the image's host calls;
+ *                   1 = done, 0 = failed with *err host_io_error()'s kind
+ *   disk_io_back()  no lock: the marks off, the lock taken again
  *   disk_io_done()  lock held, after: the counters (`bytes` moved) and a
  *                   failure as disk_write_hold()/disk_read_hold() report
  *                   it: 1 = done, 0 = the guest's error, DISK_HOLD = hold
  *                   the request (the machine is pausing). kind DIO_*.
- * What runs unlocked touches only the image (its handles, a VDI's block
- * map and chain): disk_reopen() leaves a disk alone while the device
+ * What runs unlocked touches only the image (its handles, a VDI's, VHD's
+ * or VHDX's block map, log and chain, which no two open disks share):
+ * disk_reopen() leaves a disk alone while the device
  * counts it in d->unlocked_io, and every caller under the lock waits for
- * d->io_busy to reach 0 first (disk_io_wait(): INT 13h on the same disk,
- * a device reset that must not leave a transfer into guest RAM behind). */
+ * d->io_busy to reach 0 first (disk_io_wait(): INT 13h on the same disk). */
 enum { DIO_READ, DIO_WRITE, DIO_FLUSH };
 int disk_io_may(Disk *d, int wr, uint64_t bytes);
 int disk_io_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr, int *err);
@@ -113,6 +117,9 @@ int disk_io_discard(Disk *d, uint64_t lba, uint64_t cnt);
  * (holes read as zeros), else written from `zeros` (zn bytes of them) */
 int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *zeros, uint32_t zn, int *err);
 int disk_io_done(Disk *d, int kind, uint64_t bytes, int ok, int err);
+void disk_io_out(Disk *d);
+void disk_io_back(Disk *d);
+void disk_io_finish(Disk *d); /* vslop ends (any thread, lock or not): a host write or flush under way runs to its end, at most 5 s */
 void disk_io_wait(Disk *d);   /* until no disk_io_*() call runs on d (any thread; spins, then sleeps) */
 extern int last13;
 void fail(Regs *r, int code);

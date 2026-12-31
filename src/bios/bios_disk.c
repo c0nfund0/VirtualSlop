@@ -271,33 +271,43 @@ int disk_io_may(Disk *d, int wr, uint64_t bytes)
     if (!g_werror_stop || !d->present) return 1;
     return wr ? !d->ro && disk_guard_may_write(d, bytes) : disk_guard_may_read();
 }
+void disk_io_out(Disk *d)
+{
+    d->unlocked_io++;
+    ATOM_ADD(&d->io_busy, 1);
+    UNLOCK();
+}
+void disk_io_back(Disk *d)
+{
+    ATOM_ADD(&d->io_busy, -1);   /* before the lock: a waiter in disk_io_wait() holds it */
+    LOCK();
+    d->unlocked_io--;
+}
+void disk_io_finish(Disk *d)
+{
+    for (int i = 0; i < 500 && ATOM_LOAD(&d->io_busy); i++) host_sleep_ms(10);
+}
 int disk_io_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr, int *err)
 {
     if (wr && (!d->present || d->ro)) { *err = HOST_IO_OK; return 0; }
-    ATOM_ADD(&d->io_busy, 1);
     host_io_error();   /* (per thread) */
     uint64_t t0 = BT_ON() ? host_ns() : 0;   /* VSLOP_DEBUG=boot (bt_disk(): any thread) */
     int ok = disk_rw_do(d, lba, cnt, buf, wr);
     if (ok && wr && d->wt) ok = disk_flush(d);   /* ATA's write cache off; never set for these devices */
     if (t0) bt_disk(wr, ok ? (uint64_t)cnt * d->ssz : 0, host_ns() - t0);
-    ATOM_ADD(&d->io_busy, -1);
     *err = ok ? HOST_IO_OK : host_io_error();
     return ok;
 }
 int disk_io_flush(Disk *d, int *err)
 {
-    ATOM_ADD(&d->io_busy, 1);
     host_io_error();
     int ok = disk_flush(d);
-    ATOM_ADD(&d->io_busy, -1);
     *err = ok ? HOST_IO_OK : host_io_error();
     return ok;
 }
 int disk_io_discard(Disk *d, uint64_t lba, uint64_t cnt)
 {
-    ATOM_ADD(&d->io_busy, 1);
     int ok = disk_discard(d, lba, cnt);
-    ATOM_ADD(&d->io_busy, -1);
     return ok;
 }
 int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *zeros, uint32_t zn, int *err)
@@ -305,7 +315,6 @@ int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *
     *err = HOST_IO_OK;
     uint32_t per = d->ssz ? zn / d->ssz : 0;
     if (!d->present || d->ro || !per || lba > d->nsec || cnt > d->nsec - lba) return 0;
-    ATOM_ADD(&d->io_busy, 1);
     host_io_error();
     int ok = 1, done = 0;
     if (unmap && disk_flat(d)) {   /* a raw image or a fixed VHD: holes read as zeros */
@@ -316,7 +325,6 @@ int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *
         uint32_t k = cnt - s < per ? (uint32_t)(cnt - s) : per;
         ok = disk_rw_do(d, lba + s, k, (uint8_t *)(uintptr_t)zeros, 1);
     }
-    ATOM_ADD(&d->io_busy, -1);
     if (!ok) *err = host_io_error();
     return ok;
 }

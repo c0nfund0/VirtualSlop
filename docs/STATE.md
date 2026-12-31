@@ -1967,6 +1967,14 @@ detach/snapshot/reopen wait, a port reset drops the command; ASan+UBSan,
 TSan). IDE's FLUSH CACHE still runs inside the register write (no worker
 there). Never run on WHP.
 
+**virtio-blk and NVMe I/O on workers (merged 2026-12-31).** The owner's
+Linux guest on NVMe froze for about a second at each sync: requests ran
+under the device lock. docs/DISK_LOCKING.md has the design and the numbers.
+`tests/test_disk_worker.sh`: slow writes and flushes, resets under them,
+refused flushes, every image format beside INT 13h and a second disk (ASan,
+TSan). Still under the lock: AHCI's 4 MB chunks, IDE, requests that do not
+use whole sectors. Never run on WHP.
+
 **Doorbells (virtio queue notifies without an exit, 0.6.5).**
 src/core/doorbell.c + each platform's thread: KVM ioeventfds, WHP
 doorbell events (WHvRegisterPartitionDoorbellEvent). On by default for

@@ -139,7 +139,8 @@ struct nvme_state {
     void *wk_evt;                      /* its wake-up; NULL = no worker: commands run inline */
     atom_t wk_kick;                    /* a doorbell (or the poll) has news for it */
     atom_t gen;                        /* +1 at each controller reset, snapshot load, deletion of wk_sq */
-    atom_t dma;                        /* the worker is in a command's host I/O without the lock */
+    atom_t dma;                        /* the worker is in a read or write without the lock: guest memory in use */
+    uint8_t shn;                       /* CC.SHN's flush: 1 due, 2 under way */
     int wk_run;                        /* the worker is in a pass (it may have let go of the lock) */
     uint16_t wk_sq;                    /* the queue of the command being run */
     uint64_t wk_passes, wk_unlocked;
@@ -150,6 +151,7 @@ void nvme_register(void);
 int nvme_present(void);               /* this machine has the controller (-hd-bus nvme with a disk) */
 void nvme_poll(void);
 int nvme_busy(const char **why);       /* a snapshot must wait */
+void nvme_exit_wait(void);             /* machine_save_state(): the worker's host call runs to its end */
 int nvme_quiesce(void);                /* no lock, vCPUs parked: wait until the worker is idle; 0 = not in time */
 void snap_save_nvme(SnapBuf *out);
 int snap_load_nvme(SnapRd *r, int apply);

@@ -45,8 +45,8 @@ interrupt is late stutters.
   and lets go between chunks; FLUSH CACHE and FUA run on the worker with
   the lock let go. Still under the lock: each chunk's host read or write
   (up to 4 MB) and the inline commands.
-- Not disk I/O but in the same place: the NVMe shutdown flush (once, at the
-  guest's shutdown) and live snapshots' flushes (machine paused).
+- In the same place: the NVMe shutdown flush (once, at the guest's
+  shutdown; on the worker since 0.7) and live snapshots' flushes (machine paused).
 
 Measured on KVM before the change (the probe below, 15 s of 1 MB writes in
 a Linux guest, -smp 2, a machine shared with other work): a vCPU waited up
@@ -67,10 +67,14 @@ AHCI has:
    (header, ranges, PRPs: guest input is still read once and checked under
    the lock), resolves its guest buffers to host pointers and asks
    `disk_io_may()` (the hold and `-disk-reserve` checks).
-3. It lets go of the lock for the host I/O itself: `disk_io_rw()`,
+3. It lets go of the lock for the host I/O itself (`disk_io_out()`, which
+   marks the disk in use before the lock is free): `disk_io_rw()`,
    `disk_io_flush()`, `disk_io_zero()`, `disk_io_discard()`. These touch only
-   the image: its handles, a VDI's block map and chain. The image formats
-   and their crash-safe write order are the same code as before.
+   the image: its handles, the block map, log and chain of a VDI, VHD or
+   VHDX. No two open disks share any of that, so the workers of two disks
+   run side by side. The image formats and their crash-safe write order are
+   the same code as before (a VHDX's new block: about four host flushes,
+   which nothing waits for now but the guest's own request).
 4. It takes the lock back and answers as before: the status byte, the used
    ring and the queue's interrupt (virtio), the completion entry and the
    MSI-X / INTx interrupt (NVMe), at least every 8 answers and when the
@@ -94,12 +98,20 @@ Guarantees kept:
   dropped when the worker takes the lock back, never answered into the new
   queues. The reset waits for the transfer into guest memory that is under
   way (`dma`, at most one range's host call), so nothing writes the guest's
-  RAM after a reset. Deleting the NVMe I/O queue of the command in flight
+  RAM after a reset; it does not wait for a flush, zeros or a discard,
+  which use no guest memory. Deleting the NVMe I/O queue of the command in flight
   drops it the same way.
 - **Other users of the image**: `disk_reopen()` leaves a disk alone while a
   worker counts it in `unlocked_io`; INT 13h (the BIOS on `hd`) and any
   other caller under the lock wait in `disk_io_wait()` until no
-  `disk_io_*()` call runs on that image (`io_busy`).
+  `disk_io_*()` call runs on that image (`io_busy`, from `disk_io_out()`
+  to `disk_io_back()`). Once `io_busy` is 0 and the caller holds the lock,
+  no such call can start before it lets go.
+- **The end**: before vslop exits (`machine_save_state()`) a host write or
+  flush under way runs to its end, at most 5 s.
+- **NVMe's shutdown notification** (CC.SHN): CSTS.SHST says "occurring"
+  until the worker has run the commands before it and flushed.
+- **Interrupts**: what was answered before a flush is signalled before it.
 - **Snapshots**: `snap_dev_quiesce()` waits (at most 5 s) for the workers
   to be idle before a save or load (the vCPUs are parked, so nothing new
   arrives); a save writes the RAM after letting go of the lock, so nothing
@@ -114,6 +126,22 @@ Without `host_thread()` (the tests' stub platforms) it is the same.
 
 AHCI is unchanged: its chunks still do their host I/O under the lock (4 MB
 at a time). Moving that I/O out of the lock the same way is the next step.
+
+## Measured
+
+KVM (nested, 2 vCPUs, 256 MB), a Linux guest that writes 64 KB with fsync
+in a loop on a raw image, every host flush made to take 300 ms, while a
+control-port client sends `key` about every 15 ms for 10 s (2026-12-31):
+
+| `key` round trip | median | p95 | max |
+|---|---|---|---|
+| NVMe, before | 288 ms | 290 ms | 589 ms |
+| NVMe, workers | 0.1 ms | 0.2 ms | 2.8 ms |
+| virtio-blk, before | 288 ms | 290 ms | 292 ms |
+| virtio-blk, workers | 0.1 ms | 0.2 ms | 10.6 ms |
+
+The guest did as many syncs before as after (46): one flush at a time is
+all the host gave. Never measured on Windows.
 
 ## Measuring
 

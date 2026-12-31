@@ -20,19 +20,38 @@
  *     before, idle after
  *   - a held write (host drive "full") on the worker: the machine pauses,
  *     the retry completes it with the data intact
+ *   - a slow host flush: the window's keys (kbd_raw(), under the device
+ *     lock) do not wait for it, nor does a reset; the requests answered
+ *     before it have raised their interrupt; what the reset dropped is
+ *     never answered, also when its id comes again; disk_reopen() and a
+ *     snapshot save are refused meanwhile, vslop's exit waits
+ *   - a refused flush: held and retried, dropped by a reset, an error with
+ *     -werror report; NVMe: CC.SHN's flush, a full completion queue
+ *   - every image format (raw, VDI, VHD and VHDX, the last two also as a
+ *     differencing disk): random writes, write zeroes with unmap, discards,
+ *     flushes, reads and resets by the guest, while another thread does
+ *     INT 13h's calls on the same disk under the lock and a third one runs
+ *     another disk of the format as its worker would; every byte checked,
+ *     at the end through a new open of the file
  *
- *   test_disk_worker DIR virtio|nvme [inline]
+ *   test_disk_worker DIR virtio|nvme [inline | raw|vdi|vhd|vhdx|vhdxdiff]
  *   (tests/test_disk_worker.sh: ASan+UBSan, TSan; `inline` runs with
  *   VSLOP_DEBUG=diskinline, no worker, and expects the vCPU to wait - the
  *   check that the test sees the problem it is for)
  */
 #define STUB_OWN_FILES
 #define STUB_OWN_LOCK
+#define STUB_OWN_SAVE
 #define host_thread    stub_host_thread_unused
 #define host_event_new stub_host_event_new_unused
 #define host_event_set stub_host_event_set_unused
 #define host_event_wait stub_host_event_wait_unused
 #include "control_stub.h"
+#include "disk/disk_chain.h"
+#include "disk/disk_vhd.h"
+#include "disk/disk_vhdx_host.h"
+#include "disk/vdi_diff.h"
+#include "disk/vhd_write.h"
 #undef host_thread
 #undef host_event_new
 #undef host_event_set
@@ -101,7 +120,7 @@ static int pw_slow, pw_fail, pw_in, pw_done;   /* atomic */
 #define A_ST(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
 int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
-    *ro = 0;
+    *ro = !rw;
     int fd = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
     if (fd < 0) return 0;
     *f = fd;
@@ -121,6 +140,14 @@ int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     return ok;
 }
 void host_close(HostFile f) { close(f); }
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
+{
+    (void)cb; (void)ctx;
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600), ok = fd >= 0;
+    for (int i = 0; ok && i < nv; i++) ok = write(fd, v[i].p, v[i].n) == (ssize_t)v[i].n;
+    if (fd >= 0) close(fd);
+    return ok;
+}
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 
 /* -------------------------------------------------------- the machine */
@@ -166,7 +193,54 @@ static void fill(uint64_t a, uint64_t lba, uint32_t bytes, int seed)
 }
 #define BUF 0x400000u               /* data, 4 MB */
 
-static void machine_up(const char *dir)
+/* disk_open(), the images' parents found (host_path_exists()) */
+static int image_open(Disk *d, const char *path, int rw)
+{
+    stub_path_exists = 1;
+    int ok = disk_open(d, path, rw, 512);
+    stub_path_exists = 0;
+    return ok;
+}
+/* An image of format fmt at base + a suffix, its name in out: DSZ bytes of zeros. */
+static void image_make(const char *fmt, const char *base, char *out, size_t n)
+{
+    char err[300] = "", par[560];
+    static uint8_t id[16];
+    for (int i = 0; i < 16; i++) id[i] = (uint8_t)(i + 1);
+    int ok = 1, diff = !strcmp(fmt, "vhdxdiff") || !strcmp(fmt, "vhd");
+    snprintf(par, sizeof par, "%s-base.%s", base, !strcmp(fmt, "vhd") ? "vhd" : "vhdx");
+    snprintf(out, n, "%s.%s", base, !strcmp(fmt, "vhdxdiff") ? "vhdx" : fmt);
+    unlink(out); unlink(par);
+    if (!strcmp(fmt, "vdi")) ok = vdi_create_dynamic(out, DSZ, id, err, sizeof err);
+    else if (!strcmp(fmt, "vhdx")) ok = vhdx_create_file(out, DSZ, err, sizeof err);
+    else if (!strcmp(fmt, "vhdxdiff")) ok = vhdx_create_file(par, DSZ, err, sizeof err);
+    else {   /* raw, or a fixed VHD: the bytes and a footer */
+        uint8_t f[512];
+        int fd = open(diff ? par : out, O_RDWR | O_CREAT | O_TRUNC, 0600);
+        vhd_footer(f, DSZ, id, 1);   /* a dynamic one's: */
+        memset(f + 16, 0xFF, 8);     /* no dynamic header */
+        f[63] = 2;                   /* fixed */
+        memset(f + 64, 0, 4);
+        uint32_t sum = 0;
+        for (int i = 0; i < 512; i++) sum += f[i];
+        sum = ~sum;
+        for (int i = 0; i < 4; i++) f[64 + i] = (uint8_t)(sum >> (24 - 8 * i));
+        if (fd < 0 || ftruncate(fd, (off_t)DSZ) || (diff && pwrite(fd, f, 512, (off_t)DSZ) != 512)) die("disk");
+        close(fd);
+    }
+    if (ok && diff) {
+        int ro;
+        HostFile h;
+        if (!host_open(&h, par, 0, &ro)) die("parent");
+        id[0] = 99;
+        ok = vxc_create_diff(out, h, par, id, err, sizeof err);
+        host_close(h);
+    }
+    if (!ok) die("%s: %s", out, err);
+}
+
+static void bar_get(void) { BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32; }
+static void machine_up(const char *dir, const char *fmt)
 {
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);
@@ -178,18 +252,17 @@ static void machine_up(const char *dir)
     g_ahci = 1;
     g_hd_bus = g_nvme ? HD_BUS_NVME : HD_BUS_VIRTIO;
     g_disk_reserve = 0;
-    snprintf(g_img, sizeof g_img, "%s/disk.raw", dir);
-    int fd = open(g_img, O_RDWR | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0 || ftruncate(fd, (off_t)DSZ)) die("disk");
-    close(fd);
-    if (!disk_open(&hd, g_img, 1, 512)) die("open disk");
+    char base[400];
+    snprintf(base, sizeof base, "%s/disk", dir);
+    image_make(fmt, base, g_img, sizeof g_img);
+    if (!image_open(&hd, g_img, 1)) die("open disk");
     hd_geom(&hd);
     LOCK();
     legacy_devices_register();
     machine_reset();
     pci_bios_place();
     cfg_wr(4, 2, 6);
-    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    bar_get();
     UNLOCK();
     int worker = g_nvme ? nv.wk_evt != NULL : vb.wk_evt != NULL;
     CHECK(worker == !g_inline, "the worker %s", g_inline ? "is off (VSLOP_DEBUG=diskinline)" : "started");
@@ -205,7 +278,7 @@ static int v_setup(void)
 {
     mw(0x14, 1, 0);
     mw(0x14, 1, 1); mw(0x14, 1, 3);
-    uint64_t feat = VBLK_F_FLUSH | VIRTIO_F_VERSION_1;
+    uint64_t feat = VBLK_F_FLUSH | VBLK_F_DISCARD | VBLK_F_WRITE_ZEROES | VIRTIO_F_VERSION_1;
     mw(0x08, 4, 0); mw(0x0C, 4, (uint32_t)feat);
     mw(0x08, 4, 1); mw(0x0C, 4, (uint32_t)(feat >> 32));
     mw(0x14, 1, 0x0B);
@@ -245,6 +318,7 @@ static void v_post(int k, uint32_t type, uint64_t sector, uint32_t bytes)
 }
 static uint64_t v_kick(void) { return mw_ms(0x1800, 2, 0); }
 static int v_used(void) { return (uint16_t)(r16(QU + 2) - useen); }
+#define KN 60000   /* status bytes STS has room for */
 static uint8_t v_sts(int k) { uint8_t s; g_get(STS + (uint32_t)k, &s, 1); return s; }
 
 /* ------------------------------------------------- the NVMe driver */
@@ -255,8 +329,8 @@ static uint8_t v_sts(int k) { uint8_t s; g_get(STS + (uint32_t)k, &s, 1); return
 #define IOCQ 0x118000u
 #define IOQN 64u
 #define PRPL 0x120000u
-static uint32_t sqt[2], cqh[2], cqp[2], cqn[2], sqn[2];
-static uint64_t sqb[2], cqb[2];
+static uint32_t sqt[3], cqh[3], cqp[3], cqn[3], sqn[3];
+static uint64_t sqb[3], cqb[3];
 static uint16_t cid_next = 1;
 static uint16_t n_post(int q, uint8_t opc, uint32_t nsid, uint64_t p1, uint64_t p2, uint32_t c10, uint32_t c11, uint32_t c12)
 {
@@ -467,15 +541,343 @@ static void test_held(void)
     CHECK(kick < 100 && answer(k, &st, 3000) && st == 0, "the worker takes the next request (status %d)", st);
 }
 
+/* --------------------------------------------------- a slow host flush */
+static unsigned flushes(void) { return __atomic_load_n(&stub_flushes, __ATOMIC_SEQ_CST); }
+static int start_flush(uint16_t *k)
+{
+    if (g_nvme) { *k = n_post(1, 0x00, 1, 0, 0, 0, 0, 0); return (int)n_ring(1); }
+    *k = (uint16_t)k_next;
+    v_post(k_next++, VBLK_T_FLUSH, 0, 0);
+    return (int)v_kick();
+}
+static int in_use(void) { LOCK(); int u = hd.unlocked_io; UNLOCK(); return u; }
+static int dev_held(void) { LOCK(); int h = (g_nvme ? nv.held : vb.held) && disk_hold == DG_FULL; UNLOCK(); return h; }
+static int held_now(void) { LOCK(); int h = disk_hold; UNLOCK(); return h; }
+static void resume(void) { LOCK(); disk_guard_resume(); disk_guard_park(); ctl_park_step(0, 0); UNLOCK(); }
+/* the slowest of the window's keys for ms, in ms */
+static double keys_for(int ms)
+{
+    uint64_t end = host_ns() + (uint64_t)ms * 1000000ull, max = 0;
+    for (int i = 0; host_ns() < end; i++) {
+        uint64_t t = host_ns();
+        kbd_raw(0x2A, 0, i & 1, 0);
+        if (host_ns() - t > max) max = host_ns() - t;
+        usleep(1000);
+    }
+    return (double)max / 1e6;
+}
+static void gate_later(void *ms) { usleep((useconds_t)(uintptr_t)ms * 1000); A_ST(&stub_flush_gate, 0); }
+static void gate_open_in(int ms) { host_thread(gate_later, (void *)(uintptr_t)ms); }
+
+static void test_slow_flush(void)
+{
+    uint16_t kw, k;
+    int st = -1;
+    A_ST(&stub_flush_gate, 1);
+    fill(BUF, 1000, 1u << 20, 21);
+    if (g_nvme) { kw = n_rw(1, 1000, 1u << 20); k = n_post(1, 0x00, 1, 0, 0, 0, 0, 0); n_ring(1); }
+    else { kw = (uint16_t)k_next; v_post(k_next++, VBLK_T_OUT, 1000, 1u << 20); k = (uint16_t)k_next; v_post(k_next++, VBLK_T_FLUSH, 0, 0); v_kick(); }
+    CHECK(wait_flag(&stub_flush_in, 2000), "the host flushes");
+    double key = keys_for(300);
+    printf("%s, a host flush of 300 ms: the slowest key %.2f ms\n", g_nvme ? "NVMe" : "virtio-blk", key);
+    CHECK(key < 100 && A_LD(&stub_flush_in), "the window's keys do not wait for it (%.1f ms)", key);
+    LOCK(); int due = g_nvme ? nv.cq[1].irq_due : vb.v.q[0].signalled != vb.v.q[0].used_idx; UNLOCK();
+    CHECK(!due && answer(kw, &st, 10) && st == 0, "the write before it is answered, its interrupt raised");
+    char why[300] = "";
+    LOCK();
+    snap_err[0] = 0;
+    CHECK(!disk_reopen(&hd, why, sizeof why), "disk_reopen() leaves the disk alone");
+    CHECK(!snap_dev_check(), "a snapshot save is refused");
+    UNLOCK();
+    CHECK(!answer(k, &st, 20), "the flush is not answered before the host's is done");
+    gate_open_in(150);
+    if (g_nvme) nvme_exit_wait(); else vblk_exit_wait();
+    CHECK(!A_LD(&stub_flush_in), "vslop's exit waits for it");
+    CHECK(answer(k, &st, 3000) && st == 0 && !in_use(), "then it is answered");
+}
+
+static void test_reset_in_flush(void)
+{
+    for (int m = 0; m < 2; m++) {
+        const char *what = m ? "machine reset" : g_nvme ? "controller reset" : "device reset";
+        uint16_t old, k;
+        int st;
+        A_ST(&stub_flush_gate, 1);
+        start_flush(&old);
+        CHECK(wait_flag(&stub_flush_in, 2000), "the host flushes");
+        if (m) gate_open_in(150);
+        uint64_t t = now_ms();
+        if (m) { LOCK(); machine_reset(); pci_bios_place(); cfg_wr(4, 2, 6); bar_get(); UNLOCK(); }
+        else if (g_nvme) mw(0x14, 4, 0);
+        else mw(0x14, 1, 0);
+        t = now_ms() - t;
+        if (m) CHECK(t >= 100, "a machine reset waits: the built-in BIOS reads the boot sector (%llu ms)", (unsigned long long)t);
+        else CHECK(t < 100 && A_LD(&stub_flush_in) && in_use() == 1, "a %s does not wait for the host's flush (%llu ms)", what, (unsigned long long)t);
+        if (m) {
+            uint8_t ee = 0xEE;   /* (the reset cleared RAM) */
+            g_put(STS + old, &ee, 1);
+            CHECK(dev_setup(), "set up again");
+            cid_next = old;
+            start_flush(&k);
+        } else if (!g_nvme) {   /* set up again while the old one is out, the same chain */
+            CHECK(dev_setup(), "set up during the old flush");
+            start_flush(&k);
+            CHECK(!answer(k, &st, 100) && v_sts(old) == 0xEE, "%s: nothing is answered while the old flush is out", what);
+            A_ST(&stub_flush_gate, 0);
+        } else {
+            gate_open_in(150);
+            CHECK(dev_setup(), "set up during the old flush");
+            cid_next = old;
+            start_flush(&k);
+            CHECK(k == old, "the same command id");
+        }
+        CHECK(answer(k, &st, 3000) && st == 0, "%s: the new flush is answered", what);
+        CHECK(!answer(k, &st, 50) && (g_nvme || v_sts(old) == 0xEE), "%s: and nothing else", what);
+        CHECK(!in_use(), "%s: the disk is free", what);
+        cid_next = 1000;
+    }
+}
+
+static void test_refused_flush(void)
+{
+    uint16_t k;
+    int st;
+    A_ST(&stub_flush_fail, 1);
+    start_flush(&k);
+    for (int i = 0; i < 2000 && !dev_held(); i++) usleep(1000);
+    CHECK(dev_held() && !answer(k, &st, 20), "a refused flush is held, the machine pausing");
+    resume();
+    CHECK(dev_held(), "still refused: held");
+    A_ST(&stub_flush_fail, 0);
+    resume();
+    st = -1;
+    CHECK(answer(k, &st, 3000) && st == 0, "taken: answered without an error");
+    A_ST(&stub_flush_fail, 1);
+    start_flush(&k);
+    for (int i = 0; i < 2000 && !dev_held(); i++) usleep(1000);
+    if (g_nvme) mw(0x14, 4, 0); else mw(0x14, 1, 0);
+    A_ST(&stub_flush_fail, 0);
+    resume();
+    CHECK(!dev_held() && !held_now(), "a reset drops a held flush, the machine runs on");
+    CHECK(dev_setup() && !answer(k, &st, 50), "nothing is answered for it");
+    g_werror_stop = 0;
+    A_ST(&stub_flush_fail, 1);
+    start_flush(&k);
+    CHECK(answer(k, &st, 3000) && st == (g_nvme ? 0x280 : VBLK_S_IOERR), "-werror report: the guest's error (%X)", (unsigned)st);
+    A_ST(&stub_flush_fail, 0);
+    CHECK(!held_now(), "no pause");
+    g_werror_stop = 1;
+}
+
+static int shst(void) { return (int)(mr(0x1C, 4) >> 2 & 3); }
+static void test_nvme_only(void)
+{
+    /* CC.SHN: after the write before it, the lock free, a reset forgets it */
+    uint16_t k, cid;
+    int st;
+    const char *why;
+    for (int again = 0; again < 2; again++) {
+        A_ST(&stub_flush_gate, 1);
+        start_write(1000, 30 + again, &k);
+        uint64_t t = now_ms();
+        mw(0x14, 4, (uint32_t)mr(0x14, 4) | 1u << 14);
+        CHECK(now_ms() - t < 100 && shst() == 1, "shutdown notification: SHST occurring (%d)", shst());
+        CHECK(wait_flag(&stub_flush_in, 2000) && file_has(1000, 1u << 20, 30 + again), "the flush, after the write");
+        LOCK(); int busy = nvme_busy(&why); UNLOCK();
+        CHECK(busy && keys_for(100) < 50, "busy, the keys do not wait");
+        if (again) mw(0x14, 4, 0);
+        A_ST(&stub_flush_gate, 0);
+        for (int i = 0; i < 2000 && !again && shst() != 2; i++) usleep(1000);
+        CHECK(nvme_quiesce() && shst() == (again ? 0 : 2), again ? "a reset forgot it" : "SHST done");
+        if (!again) { mw(0x14, 4, 0); }
+        CHECK(dev_setup(), "set up again");
+    }
+    /* a completion queue with room for one */
+    static uint8_t z[64];
+    g_put(IOCQ + 0x4000, z, 32);
+    CHECK(!n_admin(0x05, IOCQ + 0x4000, 2u | 1u << 16, 1u) && !n_admin(0x01, IOSQ + 0x4000, 2u | 15u << 16, 1u | 2u << 16), "queue pair 2");
+    sqb[2] = IOSQ + 0x4000; cqb[2] = IOCQ + 0x4000; sqn[2] = 16; cqn[2] = 2; sqt[2] = cqh[2] = 0; cqp[2] = 1;
+    uint16_t c[5];
+    for (int i = 0; i < 5; i++) c[i] = n_post(2, 0x00, 1, 0, 0, 0, 0, 0);
+    n_ring(2);
+    CHECK(nvme_quiesce(), "the worker stops at the full queue");
+    int ok = 1;
+    for (int i = 0; i < 5; i++) ok &= n_wait(2, &cid, &st, 2000) && cid == c[i] && !st;
+    CHECK(ok && !n_wait(2, &cid, &st, 20), "each flush once there is room, in order, once");
+}
+
+/* ------------------------------------------------------ the image formats */
+#define PG 4096u
+#define CHUNK 16u                   /* pages; the guest writes the even chunks, INT 13h the odd ones */
+#define NPG (DSZ / PG)
+typedef struct { Disk *d; int16_t seed[NPG]; unsigned rnd; const char *who; } Model;   /* a page: pat(seed), 0 = zeros, -1 = not known */
+static Model g_model, bios_model, other_model;
+static Disk other;
+static int quit;
+static unsigned rnd(Model *m) { m->rnd = m->rnd * 1103515245u + 12345u; return m->rnd >> 8; }
+static void pages_make(uint8_t *b, uint32_t pg, uint32_t n, int seed)
+{
+    for (uint32_t i = 0; i < n * PG; i++) b[i] = seed ? pat(seed, (uint64_t)pg * PG + i) : 0;
+}
+static int pages_ok(const Model *m, const uint8_t *b, uint32_t pg, uint32_t n)
+{
+    for (uint32_t p = 0; p < n; p++) {
+        int sd = m->seed[pg + p];
+        if (sd < 0) continue;
+        for (uint32_t i = 0; i < PG; i++) {
+            uint64_t at = (uint64_t)(pg + p) * PG + i;
+            if (b[p * PG + i] == (sd ? pat(sd, at) : 0)) continue;
+            fprintf(stderr, "%s: byte %llu is %02X, not pattern %d\n", m->who, (unsigned long long)at, b[p * PG + i], sd);
+            return 0;
+        }
+    }
+    return 1;
+}
+/* n pages from *pg: inside one chunk of the given parity */
+static uint32_t pick(Model *m, int odd, uint32_t *pg)
+{
+    uint32_t c = (rnd(m) % (NPG / CHUNK / 2)) * 2 + (uint32_t)odd, p = rnd(m) % CHUNK;
+    *pg = c * CHUNK + p;
+    return 1 + rnd(m) % (CHUNK - p);
+}
+/* INT 13h's calls: disk_rw() on the guest's disk, the lock held */
+static int bios_bad, bios_ops;
+static void *bios_main(void *a)
+{
+    static uint8_t b[CHUNK * PG];
+    (void)a;
+    while (!A_LD(&quit)) {
+        Model *m = &bios_model;
+        uint32_t pg, n = pick(m, 1, &pg);
+        int wr = rnd(m) & 1, sd = 1 + (int)(rnd(m) % 250);
+        if (wr) pages_make(b, pg, n, sd);
+        LOCK();
+        int ok = disk_rw(&hd, (uint64_t)pg * 8, n * 8, b, wr);
+        UNLOCK();
+        if (wr) for (uint32_t i = 0; i < n; i++) m->seed[pg + i] = (int16_t)sd;
+        if (!ok || (!wr && !pages_ok(m, b, pg, n))) bios_bad++;
+        bios_ops++;
+        usleep(200);
+    }
+    return NULL;
+}
+/* another disk of the same format, as its device's worker runs it */
+static int other_bad, other_ops;
+static void *other_main(void *a)
+{
+    static uint8_t b[CHUNK * PG];
+    (void)a;
+    while (!A_LD(&quit)) {
+        Model *m = &other_model;
+        uint32_t pg, n = pick(m, (int)(rnd(m) & 1), &pg);
+        int wr = rnd(m) & 1, sd = 1 + (int)(rnd(m) % 250), err;
+        if (wr) pages_make(b, pg, n, sd);
+        LOCK();
+        disk_io_out(&other);
+        int ok = disk_io_rw(&other, (uint64_t)pg * 8, n * 8, b, wr, &err);
+        if (rnd(m) % 8 == 0) ok &= disk_io_flush(&other, &err);
+        disk_io_back(&other);
+        UNLOCK();
+        if (wr) for (uint32_t i = 0; i < n; i++) m->seed[pg + i] = (int16_t)sd;
+        if (!ok || (!wr && !pages_ok(m, b, pg, n))) other_bad++;
+        other_ops++;
+    }
+    return NULL;
+}
+/* one request of the guest's: op 0 write, 1 read, 2 flush, 3 write zeroes (unmap), 4 discard */
+static uint16_t guest_send(int op, uint32_t pg, uint32_t n)
+{
+    static const uint32_t vt[5] = { VBLK_T_OUT, VBLK_T_IN, VBLK_T_FLUSH, VBLK_T_WRITE_ZEROES, VBLK_T_DISCARD };
+    uint64_t lba = (uint64_t)pg * 8;
+    uint32_t cnt = n * 8;
+    uint8_t rg[16] = { 0 };
+    uint16_t k;
+    if (g_nvme) {
+        memcpy(rg + 4, &cnt, 4); memcpy(rg + 8, &lba, 8);
+        if (op == 4) g_put(BUF, rg, 16);
+        k = op < 2 ? n_rw(!op, lba, n * PG) : op == 2 ? n_post(1, 0x00, 1, 0, 0, 0, 0, 0) :
+            op == 3 ? n_post(1, 0x08, 1, 0, 0, (uint32_t)lba, 0, (cnt - 1) | 1u << 25) : n_post(1, 0x09, 1, BUF, 0, 0, 4, 0);
+        n_ring(1);
+        return k;
+    }
+    memcpy(rg, &lba, 8); memcpy(rg + 8, &cnt, 4); rg[12] = op == 3;
+    if (op > 2) g_put(BUF, rg, 16);
+    if (k_next >= KN) k_next = 0;
+    k = (uint16_t)k_next++;
+    v_post(k % 1024, vt[op], lba, op < 2 ? n * PG : op == 2 ? 0 : 16);
+    v_kick();
+    return (uint16_t)(k % 1024);
+}
+static void test_format(const char *dir, const char *fmt)
+{
+    static uint8_t b[CHUNK * PG];
+    char base[400], p2[512];
+    pthread_t t1, t2;
+    Model *m = &g_model;
+    int ops = 0, resets = 0, st;
+    snprintf(base, sizeof base, "%s/other", dir);
+    image_make(fmt, base, p2, sizeof p2);
+    LOCK();
+    if (!image_open(&other, p2, 1)) die("open %s", p2);
+    UNLOCK();
+    m->rnd = 1; bios_model.rnd = 2; other_model.rnd = 3;
+    m->who = "guest"; bios_model.who = "INT 13h"; other_model.who = "the other disk";
+    if (pthread_create(&t1, NULL, bios_main, NULL) || pthread_create(&t2, NULL, other_main, NULL)) die("no thread");
+    for (uint64_t end = now_ms() + 2500; now_ms() < end && !fails; ops++) {
+        uint32_t pg, n = pick(m, 0, &pg), o = rnd(m) % 16;
+        int op = o < 7 ? 0 : o < 12 ? 1 : o < 13 ? 2 : o < 15 ? 3 : 4, sd = op ? 0 : 1 + (int)(rnd(m) % 250);
+        if (!op) { pages_make(b, pg, n, sd); g_put(BUF, b, n * PG); }
+        uint16_t k = guest_send(op, pg, n);
+        int rst = rnd(m) % 64 == 0;
+        if (rst) {   /* a reset under it: what it wrote is not known */
+            CHECK(dev_setup(), "reset and set up");
+            resets++;
+        } else {
+            st = -1;
+            CHECK(answer(k, &st, 5000) && st == 0, "op %d at page %u: status %d", op, pg, st);
+        }
+        if (op == 1 && !rst) { g_get(BUF, b, n * PG); CHECK(pages_ok(m, b, pg, n), "read back at page %u", pg); }
+        if (op == 0 || op > 2) for (uint32_t i = 0; i < n; i++) m->seed[pg + i] = (int16_t)(rst || op == 4 ? -1 : sd);
+    }
+    A_ST(&quit, 1);
+    pthread_join(t1, NULL); pthread_join(t2, NULL);
+    char why[200];
+    CHECK(snap_dev_quiesce(why, sizeof why) && !in_use(), "idle at the end");
+    CHECK(!bios_bad && !other_bad && ops > 50 && bios_ops > 50 && other_ops > 50, "%d bad of %d INT 13h calls, %d of %d on the other disk, %d guest requests",
+          bios_bad, bios_ops, other_bad, other_ops, ops);
+    /* what a new open of the files reads */
+    Disk now[2];
+    LOCK();
+    if (!image_open(&now[0], g_img, 0) || !image_open(&now[1], p2, 0)) die("open again");
+    int bad = 0;
+    for (uint32_t c = 0; c < NPG / CHUNK; c++) {
+        if (!disk_rw(&now[0], (uint64_t)c * CHUNK * 8, CHUNK * 8, b, 0) || !pages_ok(c & 1 ? &bios_model : m, b, c * CHUNK, CHUNK)) bad++;
+        if (!disk_rw(&now[1], (uint64_t)c * CHUNK * 8, CHUNK * 8, b, 0) || !pages_ok(&other_model, b, c * CHUNK, CHUNK)) bad++;
+    }
+    UNLOCK();
+    CHECK(!bad, "%d chunks differ in the files", bad);
+    fprintf(stderr, "%s: %d guest requests, %d resets, %d INT 13h calls, %d on the other disk\n", fmt, ops, resets, bios_ops, other_ops);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "usage: test_disk_worker DIR virtio|nvme [inline]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: test_disk_worker DIR virtio|nvme [inline|FORMAT]\n"); return 2; }
     g_nvme = !strcmp(argv[2], "nvme");
     g_inline = argc > 3 && !strcmp(argv[3], "inline");
-    machine_up(argv[1]);
+    const char *fmt = argc > 3 && !g_inline ? argv[3] : NULL;
+    machine_up(argv[1], fmt ? fmt : "raw");
     CHECK(dev_setup(), "the driver set the device up");
+    if (fmt) {
+        fprintf(stderr, "-- format %s\n", fmt); test_format(argv[1], fmt);
+        printf("%d checks, %d failed\n", checks, fails);
+        return fails ? 1 : 0;
+    }
     fprintf(stderr, "-- vcpu\n");  test_vcpu_free();
     if (!g_inline) {
+        fprintf(stderr, "-- slow flush\n");     test_slow_flush();
+        fprintf(stderr, "-- reset, flush\n");   test_reset_in_flush();
+        fprintf(stderr, "-- refused flush\n");  test_refused_flush();
+        if (g_nvme) { fprintf(stderr, "-- nvme\n"); test_nvme_only(); }
         fprintf(stderr, "-- flush\n");   test_flush_order();
         fprintf(stderr, "-- reset\n");   test_reset_in_flight();
         fprintf(stderr, "-- quiesce\n"); test_quiesce();
