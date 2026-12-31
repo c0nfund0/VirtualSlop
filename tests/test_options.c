@@ -302,7 +302,7 @@ int main(void)
                         : !strcmp(o->key, "hyperv") ? "relaxed,time" : !strcmp(o->key, "priority") ? "above"
                         : !strcmp(o->key, "tpm-protect") ? "none" : !strcmp(o->key, "engine") ? "native"
                         : !strcmp(o->key, "gpu") ? "none" : !strcmp(o->key, "guest-os") ? "linux"
-                        : !strcmp(o->key, "secure-boot") ? "off" : !strcmp(o->key, "hcs-mac") ? "00:15:5d:01:02:03" : "1";
+                        : !strcmp(o->key, "secure-boot") ? "off" : !strcmp(o->key, "hcs-mac") ? "00:15:5d:01:02:03" : !strcmp(o->key, "mic") ? "off" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

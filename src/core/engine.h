@@ -48,6 +48,7 @@ enum {
     ECAP_TPM,            /* a TPM 2.0 (native: dev_tpm, -tpm FILE; HCS: Hyper-V's vTPM in the guest state file) */
     ECAP_NETWORK,        /* a network card (native: vslop's NAT, internal networks, bridge; HCS: Hyper-V's Default Switch) */
     ECAP_SEAMLESS,       /* seamless mode: the guest's windows on the host's desktop (docs/SEAMLESS_DESIGN.md) */
+    ECAP_MIC,            /* the microphone switch (the sound card's input) */
     ECAP_COUNT
 };
 _Static_assert(ECAP_COUNT <= 32, "EngineCaps.on is a 32-bit mask");

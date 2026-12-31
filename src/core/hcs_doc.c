@@ -47,6 +47,7 @@ static const HcsOpt hcs_opts[] = {
     { "-share", HO_REFUSE, "shared folders are vslop's own device" },
     { "-usbdev", HO_REFUSE, "host USB devices are vslop's own USB controller" },
     { "-audio", HO_REFUSE, "sound is vslop's own device" },
+    { "-mic", HO_REFUSE, "the microphone is part of vslop's own sound card" },
     { "-gpu3d", HO_REFUSE, "-gpu3d is vslop's virtio-gpu; the GPU partition is -gpu partition" },
     { "-virtio-input", HO_REFUSE, "virtio input is vslop's own device" },
     { "-virtio-blk-empty", HO_REFUSE, "virtio-blk is vslop's own device" },

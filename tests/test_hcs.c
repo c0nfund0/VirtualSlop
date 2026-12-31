@@ -367,7 +367,7 @@ static void test_args(void)
           strstr(err, "-gpu3d"), "-gpu3d on accepted: %s", err);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off", err, sizeof err, notes, sizeof notes), "-gpu3d off refused: %s", err);
     static const char *const refused[] = {
-        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-audio", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
+        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-audio", "-mic on", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
         "-serial tcp:5555", "-vnc 5900", "-record x.avi", "-virtio-input", "-vbox-snapshot s", "-service x",
         "-bogus-option", "-snapshot", "-create",
     };

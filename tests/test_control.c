@@ -732,6 +732,29 @@ static void test_kbd(void)
     }
 }
 
+/* mic [on|off]: the microphone's switch (only with -audio) */
+static void test_mic(void)
+{
+    login();
+    int keep = g_audio;
+    g_audio = 0;
+    const char *r = cmd("mic on");
+    CHECK(starts(r, "ERR mic: this machine has no sound card") && !hda_mic_on(), "no -audio: %s", r);
+    g_audio = 1;
+    r = cmd("mic");
+    CHECK(starts(r, "OK mic off"), "off by default: %s", r);
+    r = cmd("mic on");
+    CHECK(starts(r, "OK mic on") && hda_mic_on(), "mic on: %s", r);
+    static const char *const bad[] = { "mic maybe", "mic ON", "mic on off", "mic %s%n" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(starts(r, "ERR mic [on|off]") && hda_mic_on(), "%s: %s", bad[i], r);
+    }
+    r = cmd("mic off");
+    CHECK(starts(r, "OK mic off") && !hda_mic_on(), "mic off: %s", r);
+    g_audio = keep;
+}
+
 /* resize W H: the window's resize, from the control port */
 static void test_resize(void)
 {
@@ -976,6 +999,7 @@ int main(int argc, char **argv)
     test_text_screen(argc > 1 ? argv[1] : NULL);
     test_keys();
     test_kbd();
+    test_mic();
     test_resize();
     test_mouse_ps2();
     test_read();

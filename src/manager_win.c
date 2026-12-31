@@ -2650,6 +2650,7 @@ static void settings_engine(HWND d, int engine_changed)
     static const int native_ids[] = { IDC_GPU3D, IDC_AUDIO, IDC_SHARELIST, IDC_SHARE_ADD, IDC_USBLIST, IDC_USB_ADD };
     for (size_t i = 0; i < sizeof native_ids / sizeof native_ids[0]; i++)
         EnableWindow(GetDlgItem(d, native_ids[i]), u.on[MUI_NATIVE_DEVICES]);   /* their values stay as they are */
+    EnableWindow(GetDlgItem(d, IDC_MIC), u.on[MUI_NATIVE_DEVICES] && IsDlgButtonChecked(d, IDC_AUDIO));   /* the sound card's input */
     static char lim[2048];
     if (!mgr_engine_limits(&c, lim, sizeof lim)) lim[0] = 0;
     if (u.why[MUI_NATIVE_DEVICES]) {
@@ -2937,7 +2938,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             { const char *g3 = mgr_other_get(vm, "gpu3d");      /* -gpu3d on: ticked; off (the default) or absent: not */
               CheckDlgButton(d, IDC_GPU3D, g3 && !strcmp(g3, "on") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *au = mgr_other_get(vm, "audio");
-              CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED); }
+              CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED);
+              const char *mi = mgr_other_get(vm, "mic");          /* on or tone: ticked; off or absent: not */
+              CheckDlgButton(d, IDC_MIC, mi && strcmp(mi, "off") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *mp = mgr_other_get(vm, "mem-pages");   /* -mem-pages: large or auto = on */
               CheckDlgButton(d, IDC_MEMPAGES, mp && (!strcmp(mp, "large") || !strcmp(mp, "auto")) ? BST_CHECKED : BST_UNCHECKED); }
             { const char *rt = mgr_other_get(vm, "rtc");          /* -rtc local; anything else is vslop's UTC */
@@ -3062,7 +3065,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_HCS_CERT_CHECK: hcs_cert_check(d); return TRUE;
         case IDC_HCS_CERT_CREATE: hcs_cert_create(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
         case IDC_AGENTDIR_BROWSE: browse_folder(d, IDC_AGENTDIR, L"The folder for files from the guest"); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
@@ -3396,6 +3399,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_other_set(&v, "gpu3d", IsDlgButtonChecked(d, IDC_GPU3D) == BST_CHECKED ? "on" : NULL) ||
                     !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
+                    !mgr_mic_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED, IsDlgButtonChecked(d, IDC_MIC) == BST_CHECKED) ||
                     !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
                                    (mgr_other_get(&it->vm, "mem-pages") && !strcmp(mgr_other_get(&it->vm, "mem-pages"), "auto") ? "auto" : "large")) ||
                     !mgr_other_set(&v, "rtc", IsDlgButtonChecked(d, IDC_RTC_LOCAL) == BST_CHECKED ? "local" :
@@ -5910,6 +5914,7 @@ static int selftest(const wchar_t *libarg)
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
+        ST(!IsDlgButtonChecked(sd, IDC_MIC) && !IsWindowEnabled(GetDlgItem(sd, IDC_MIC)), "settings dialog: microphone off, greyed without sound");
         ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
         ST(IsDlgButtonChecked(sd, IDC_RTC_LOCAL) == BST_CHECKED, "settings dialog: the Windows 11 VM's clock in local time (rtc = local)");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
@@ -5939,6 +5944,9 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_AUDIO, BN_CLICKED), 0);
+        ST(IsWindowEnabled(GetDlgItem(sd, IDC_MIC)) && !IsDlgButtonChecked(sd, IDC_MIC), "settings dialog: sound on offers the microphone, still off");
+        CheckDlgButton(sd, IDC_MIC, BST_CHECKED);
         ST(!IsDlgButtonChecked(sd, IDC_TPMPROTECT) && IsWindowEnabled(GetDlgItem(sd, IDC_TPMPROTECT)),
            "settings dialog: TPM state encryption off by default, offered with the TPM on");
         CheckDlgButton(sd, IDC_TPMPROTECT, BST_CHECKED);
@@ -6259,6 +6267,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
+            ST(sv && strstr(cb, "\nmic = on\n"), "settings saved: mic = on (the tick box)");
             ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
             ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n"),

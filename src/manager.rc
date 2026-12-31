@@ -177,7 +177,9 @@ BEGIN
 
     /* 6 Sound */
     AUTOCHECKBOX    "Sou&nd card (Intel HD Audio), played on this computer's speakers", IDC_AUDIO, 108, 30, 315, 10
-    LTEXT           "Linux and Windows have the driver built in. The secure profile has no sound card.", 3600, 108, 48, 315, 20
+    AUTOCHECKBOX    "&Microphone: the guest hears this computer's microphone while it records", IDC_MIC, 118, 46, 305, 10
+    LTEXT           "Off by default: the guest then records silence. On, vslop opens the microphone only while the guest records and closes it when it stops; the VM window's Devices menu switches it while the VM runs.", 3601, 118, 60, 305, 26
+    LTEXT           "Linux and Windows have the driver built in. The secure profile has no sound card.", 3600, 108, 92, 315, 20
 
     /* 7 Security */
     AUTOCHECKBOX    "&TPM 2.0, state file:", IDC_TPM, 108, 30, 80, 10

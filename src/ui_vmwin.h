@@ -64,6 +64,7 @@ enum {
     VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
     VMC_CD_INSERT,           /* Devices > Insert disc... (0.7): any ISO the user picks into the CD drive */
     VMC_SEAMLESS,            /* View > Seamless mode (0.7; Windows hosts, docs/SEAMLESS_DESIGN.md) */
+    VMC_MIC,                 /* Devices > Microphone: the sound card's microphone on/off (0.7; dev_hda.h hda_mic_set()) */
     VMC_COUNT
 };
 
@@ -231,6 +232,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_KBD_US: case VMC_KBD_FI: case VMC_KBD_TOGGLE: return ECAP_KBD_LAYOUT;
     case VMC_LOCK: return ECAP_LOCK;
     case VMC_SEAMLESS: return ECAP_SEAMLESS;
+    case VMC_MIC: return ECAP_MIC;
     case VMC_RECEIVED: case VMC_SEND_FILES: return ECAP_FILES;
     case VMC_SCREENSHOT: return ECAP_SCREENSHOT;
     case VMC_RECORD: return ECAP_RECORD;

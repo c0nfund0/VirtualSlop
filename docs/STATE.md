@@ -1683,6 +1683,24 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+  Microphone (`-mic on|off|tone`, 0.7): the codec gained an ADC (04,
+  input amp as the DAC's) and a mic jack (05, pink, rear, assoc 2), laid
+  out as QEMU's hda-duplex; the vendor ID stays 1AF4:0021. The input
+  stream takes 48 kHz frames from a second ring (`hda_mic_put()`),
+  resampled and converted to its format; silence and an emptied ring
+  while the microphone is off. The host's capture thread
+  (`host_audio.c`: WASAPI, ALSA under the lite sandbox only, or a 1 kHz
+  tone) is started by the sink's thread while `hda_mic_wanted()` (on AND
+  the input stream running) and closes the device when it ends. HDA0
+  version 2. Switches: vm.cfg `mic`, control `mic [on|off]`, the VM
+  window's Devices > Microphone, the manager's Sound page. Tested:
+  `tests/test_hda.sh` (586 checks, fake sine source; `tests/test_mic.c`
+  capture thread with real threads, plain and TSan), fuzz `hda`,
+  `tests/test_mic_linux.sh` (KVM, Alpine snd-hda-intel records the tone at
+  48 and 44.1 kHz, silence after `mic off`, opened twice),
+  `tests/test_vmwin.sh` and the manager self-test under Wine. **Never run
+  on Windows/WHP:** WASAPI capture, the privacy refusal, Windows' HD Audio
+  driver with the microphone, the menu and the manager box on Windows.
 - Several disks and network cards (2026-12-19). `-drive
   FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]` (`src/disk/drives.c`):
   up to 8; the first disk/CD fill `-hda`/`-cdrom`'s places, the rest the

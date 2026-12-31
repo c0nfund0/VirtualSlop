@@ -45,11 +45,13 @@ static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
+static int st_audio = 1, st_mic;   /* a sound card; its microphone on (Devices > Microphone) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
 static void st_state(VmwState *s)
 {
     s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->seamless_ok = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
+    s->audio = st_audio; s->mic = st_mic;
     s->ndisk = st_ndisk;
     for (int i = 0; i < st_ndisk; i++) {
         s->disk_port[i] = i ? 5 : 3;
@@ -657,6 +659,31 @@ int main(int argc, char **argv)
         cmd(h, VMC_CD_INSERT);
         CHECK(ran[VMC_CD_TOOLS] == b0 + 1 && ran[VMC_CD_EJECT] == b1 + 1 && ran[VMC_CD_INSERT] == b2 + 1, "Insert disc/tools, Eject CD routed");
         ran[VMC_CD_TOOLS] = b0; ran[VMC_CD_EJECT] = b1; ran[VMC_CD_INSERT] = b2;   /* the "unknown ids" count below is the plain list's */
+    }
+    /* Devices > Microphone (0.7): ticked when on, greyed saying why without a sound card */
+    {
+        wchar_t mt[160];
+        st_audio = 1; st_mic = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        UINT ms = GetMenuState(bar, VMW_ID(VMC_MIC), MF_BYCOMMAND);
+        GetMenuStringW(bar, VMW_ID(VMC_MIC), mt, 160, MF_BYCOMMAND);
+        CHECK(ms != (UINT)-1 && !(ms & MF_GRAYED) && !(ms & MF_CHECKED) && !wcscmp(mt, L"&Microphone"), "microphone off: unticked (%ls)", mt);
+        st_mic = 1;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        ms = GetMenuState(bar, VMW_ID(VMC_MIC), MF_BYCOMMAND);
+        GetMenuStringW(bar, VMW_ID(VMC_MIC), mt, 160, MF_BYCOMMAND);
+        CHECK((ms & MF_CHECKED) && !(ms & MF_GRAYED) && wcsstr(mt, L"on: the guest hears"), "microphone on: ticked, says so (%ls)", mt);
+        st_audio = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        ms = GetMenuState(bar, VMW_ID(VMC_MIC), MF_BYCOMMAND);
+        GetMenuStringW(bar, VMW_ID(VMC_MIC), mt, 160, MF_BYCOMMAND);
+        CHECK((ms & MF_GRAYED) && !(ms & MF_CHECKED) && wcsstr(mt, L"no sound card"), "no sound card: greyed, unticked, says why (%ls)", mt);
+        st_audio = 1; st_mic = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        int m0 = ran[VMC_MIC];
+        cmd(h, VMC_MIC);
+        CHECK(ran[VMC_MIC] == m0 + 1, "Microphone routed");
+        ran[VMC_MIC] = m0;
     }
 
     /* WM_COMMAND -> the command, for every command vslop.c carries out */

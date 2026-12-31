@@ -111,6 +111,7 @@
 #define IDC_ONCRASH     1238
 #define IDC_VINPUT      1239
 #define IDC_AUDIO       1240
+#define IDC_MIC         1295   /* Sound: mic = on (off by default: no line) */
 #define IDC_MEMPAGES    1241
 #define IDC_MEMPAGES_HELP 1242
 #define IDC_MENU_ALWAYS 1243

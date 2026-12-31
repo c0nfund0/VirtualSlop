@@ -377,6 +377,7 @@ const OptDef opts_machine[] = {
              "            to X,Y (0-32767) with buttons B\n")),
     OPT_H("-usbdev", usb_pass_option, USB_PASS_USAGE),
     OPT_H("-audio", hda_option, HDA_USAGE),
+    OPT_H("-mic", hda_mic_option, HDA_MIC_USAGE),
     OPT_H("-virtio-input", profile_option,
           WL("  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
              "            the guest's driver runs (Linux built in; Windows: vioinput from\n"

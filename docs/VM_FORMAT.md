@@ -150,7 +150,7 @@ optionally a serial) into a `usb-device` line.
 
 Every other key is the command-line option of the same name: `m`, `smp`,
 `bios`, `bios-vars`, `bios-vars-from`, `tpm`, `usb`, `nested`, `hyperv`, `kbd`,
-`rtc`, `vga`, `boot`, `audio`, `agent`, `rng`, `virtio-input`, `profile`,
+`rtc`, `vga`, `boot`, `audio`, `mic` (0.7: `on`; no line means off), `agent`, `rng`, `virtio-input`, `profile`,
 `control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3),
 `x2apic` (0.7: on by default; the manager writes `x2apic = off` only when
 its x2APIC box is unticked, so a vm.cfg without the line means on),
@@ -353,7 +353,11 @@ file without it loads when the machine can do without (the device starts
 as at power-on, or the load is refused with the reason). The CPU sections
 hold each platform's own encoding of the local APIC and pending events:
 a file from Linux/KVM loads only on Linux/KVM, one from Windows/WHP only
-on WHP. The virtio GPU's section is `VGP0`, or `VGP1` (0.6) when the guest
+on WHP. HD Audio's section `HDA0` is versioned inside (the byte after
+"present"): version 1 until 0.6, version 2 (0.7) adds the codec's input
+side (the ADC's and the microphone pin's state) after version 1's fields;
+a version 1 body still loads, its input side as at power-on. Whether the
+microphone is on is not saved. The virtio GPU's section is `VGP0`, or `VGP1` (0.6) when the guest
 used 3D (`-gpu3d on`): `VGP0`'s body plus the 3D resources' contents and
 each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`

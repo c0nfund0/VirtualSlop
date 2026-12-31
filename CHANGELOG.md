@@ -254,6 +254,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   windows), with a USB or virtio tablet, on the native engine. It ends by itself when the agent
   goes away or the guest screen changes size. Design and limits:
   docs/SEAMLESS_DESIGN.md.
+- A microphone for the guest: the HD Audio card now has a microphone jack
+  that Linux's and Windows' built-in drivers show as a microphone. It is
+  off by default, and the guest then records silence. `-mic on` (vm.cfg
+  `mic = on`, vslop-manager Settings > Sound "Microphone") gives the guest
+  this computer's default microphone (Windows: WASAPI; Linux: ALSA).
+  vslop opens it only while the guest records and closes it when the
+  recording stops. The VM window's Devices > Microphone and the control
+  port's `mic on|off` switch it while the VM runs. The guest's rate and
+  format (44.1/48 kHz, 16-bit, mono or stereo) are converted. Snapshots
+  of a VM with sound from older versions still load (docs/USAGE.md
+  "Microphone").
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc
