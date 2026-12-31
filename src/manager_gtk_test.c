@@ -47,10 +47,19 @@ static void shot(GtkWidget *w, const char *name)
     if (!g || gtk_widget_get_allocated_width(w) < 2) return;
     gdk_window_raise(g);
     pump(120);
-    GdkPixbuf *b = gdk_pixbuf_get_from_window(g, 0, 0, gdk_window_get_width(g), gdk_window_get_height(g));
+    /* not gdk_pixbuf_get_from_window(): it marks the window's surface dirty
+     * without a flush, and cairo aborts when GDK has a change-notify mark on
+     * it (any icon drawn since the last flush leaves one) */
+    int sc = gdk_window_get_scale_factor(g);
+    cairo_surface_t *b = cairo_image_surface_create(CAIRO_FORMAT_RGB24, gdk_window_get_width(g) * sc, gdk_window_get_height(g) * sc);
+    cairo_surface_set_device_scale(b, sc, sc);
+    cairo_t *cr = cairo_create(b);
+    gdk_cairo_set_source_window(cr, g, 0, 0);
+    cairo_paint(cr);
+    cairo_destroy(cr);
     snprintf(p, sizeof p, "%s/%02d-%s.png", g_dir, ++g_shots, name);
-    ck(b && gdk_pixbuf_save(b, p, "png", NULL, NULL), "%s not written", p);
-    if (b) g_object_unref(b);
+    ck(cairo_surface_write_to_png(b, p) == CAIRO_STATUS_SUCCESS, "%s not written", p);
+    cairo_surface_destroy(b);
 }
 int gm_test_dialog(GtkWidget *d, const char *name)
 {
