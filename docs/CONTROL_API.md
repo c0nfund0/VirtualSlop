@@ -101,14 +101,25 @@ words after it are for people and may change.
 | `mic [on\|off]` | 0.7 | `OK mic on\|off`: shows or switches the sound card's microphone (as `-mic`) until the VM stops; off, the guest records silence and the host's capture device is closed. `ERR ...` without `-audio` |
 | `mouse X Y [BUTTONS [WHEEL]]` | 0.2 | `OK tablet X,Y of WxH` (virtio or USB tablet) or `OK ps2 moved DX,DY` (PS/2, relative); X, Y in screen pixels; BUTTONS bit 0 left, 1 right, 2 middle; WHEEL -127..127 |
 | `resize W H` | 0.2 | `OK resize WxH ...`: asks the guest for a W x H display (virtio-gpu only; 640x480 to 3840x2160, W rounded down to a multiple of 8) |
+| `monitor` | 0.7 | `OK monitors 1 on 2 off ...`: each monitor (`-monitors`) and whether it is connected |
+| `monitor N on\|off` | 0.7 | `OK monitor N on\|off ...`: connects or disconnects monitor N (2 to the VM's number of monitors), as plugging or pulling its cable; monitor 1 cannot be disconnected (`ERR`) |
 
 With `-monitors` (0.7), `screen`, `screenshot`, `resize` and `mouse` take
 an optional last word `monitor=N`: that monitor, 1 (the default, as
 before) to the VM's number of monitors; another N is `ERR`. `screen` and
 `screenshot` answer `ERR` for a monitor the guest does not use yet; `mouse`
 on monitor 2-4 needs the tablet, and its X, Y are that monitor's pixels
-(the tablet spans every monitor side by side, left to right). A
-screenshot NAME may therefore not start with `monitor=`.
+(the tablet spans every connected monitor as the guest arranged them
+when it shows them from one framebuffer, as X11 does, else side by side
+in number order). A screenshot NAME may therefore not start with
+`monitor=`.
+
+`monitor N off` is what closing monitor N's window does on Windows: the
+guest's virtio-gpu driver gets a display-change event and sees that
+monitor not enabled (Linux: the connector `Virtual-N` disconnected);
+`on` plugs it back, and the guest decides where to put it. The state is
+kept in a snapshot. `screen`/`screenshot`/`mouse` with `monitor=N` of a
+disconnected monitor answer `ERR`, as for one the guest does not use.
 
 ### Power and run state
 

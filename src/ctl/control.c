@@ -527,6 +527,8 @@ static const char CTL_HELP[] =
     "  kbd [us|fi]            show or set the guest keyboard layout for keys and paste (as -kbd)\n"
     "  resize W H             ask the guest for a W x H display, as resizing the window does\n"
     "                         (virtio-gpu only; 640x480..3840x2160, W rounded down to a multiple of 8)\n"
+    "  monitor [N on|off]     connect or disconnect monitor N (2..-monitors), as plugging its cable;\n"
+    "                         alone: each monitor's state\n"
     "  key NAME [down|up|press]  one key by name: a-z 0-9 f1-f12 esc enter tab space backspace\n"
     "                         shift rshift ctrl rctrl alt ralt win menu up down left right home end\n"
     "                         pgup pgdn insert delete capslock ... (press = down then up, the default)\n"
@@ -1685,6 +1687,40 @@ static void ctl_cmd_resize(CtlConn *c, const char *p)
                    r == VGPU_REQ_SENT ? "asked" : r == VGPU_REQ_SAME ? "unchanged" : "kept for the driver");
 }
 
+/* monitor [N on|off]: monitor N (2 to -monitors's N) connected or
+ * disconnected, as plugging or pulling its cable (the window's X, Devices >
+ * Monitors); alone, each monitor's state. Monitor 1 always stays. */
+static void ctl_cmd_monitor(CtlConn *c, const char *p)
+{
+    size_t n[3];
+    const char *w[3];
+    for (int i = 0; i < 3; i++) w[i] = ctl_word(&p, &n[i]);
+    if (vgpu_monitor_on(0) < 0) { ctl_reply(c, "ERR monitor: needs the virtio GPU (not -vga std)"); return; }
+    if (!n[0]) {
+        char b[96];
+        int k = snprintf(b, sizeof b, "OK monitors");
+        for (int m = 0; m < VGPU_MAX_SCANOUTS; m++) {
+            int on = vgpu_monitor_on(m);
+            if (on < 0) break;
+            k += snprintf(b + k, sizeof b - (size_t)k, " %d %s", m + 1, on ? "on" : "off");   /* at most 4 x 7 bytes */
+        }
+        ctl_reply(c, "%s", b);
+        return;
+    }
+    int m, heads = 0;
+    while (heads < VGPU_MAX_SCANOUTS && vgpu_monitor_on(heads) >= 0) heads++;
+    int on = n[1] && ctl_is(w[1], n[1], "on"), off = n[1] && ctl_is(w[1], n[1], "off");
+    if (n[2] || (!on && !off) || !ctl_int(w[0], n[0], 1, VGPU_MAX_SCANOUTS, &m)) {
+        ctl_reply(c, "ERR monitor [N on|off], N from 2 to %d (-monitors)", heads);
+        return;
+    }
+    if (m == 1) { ctl_reply(c, "ERR monitor: monitor 1 cannot be disconnected"); return; }
+    int r = vgpu_monitor_set(m - 1, on);
+    if (r == VGPU_REQ_NONE) { ctl_reply(c, "ERR monitor: this VM has %d monitor%s (-monitors)", heads, heads == 1 ? "" : "s"); return; }
+    ctl_reply(c, "OK monitor %d %s %s", m, on ? "on" : "off",
+              r == VGPU_REQ_SENT ? "(the guest was told)" : r == VGPU_REQ_SAME ? "(unchanged)" : "(the guest's driver reads it when it starts)");
+}
+
 /* agent [ip | shutdown | reboot | time-sync] / clipboard [set TEXT] / drop
  * NAME: the guest agent (src/ctl/agent.c). The requests wait for the
  * guest's answer here (at most AGENT_REPLY_MS), as usb waits on its server. */
@@ -1981,6 +2017,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
     else if (ctl_is(w, n, "mic")) ctl_cmd_mic(c, p);
     else if (ctl_is(w, n, "resize")) ctl_cmd_resize(c, p);
+    else if (ctl_is(w, n, "monitor")) ctl_cmd_monitor(c, p);
     else if (ctl_is(w, n, "agent")) ctl_cmd_agent(c, p);
     else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);

@@ -68,10 +68,14 @@
  * k + 1, head k of dev_display.h (its own window on Windows, -vnc
  * ...,monitor=, the control port's monitor=). Each has its own size asked
  * of the guest (vgpu_request_size_head(), the DISPLAY event), scanout and
- * held switch; the one cursor is drawn on the scanout the guest put it on
- * (UPDATE/MOVE_CURSOR's scanout id), or under the host's pointer on the
- * window it is over. The tablet spans all monitors: dev_display.h's
- * layout. A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
+ * held switch and cursor plane: the cursor image is drawn on each scanout
+ * whose plane the guest shows (UPDATE/MOVE_CURSOR's scanout id; hiding
+ * one plane leaves the others), or under the host's pointer on the window
+ * it is over while any plane shows. The tablet spans all monitors: dev_display.h's
+ * layout, the guest's own arrangement when every monitor shows one shared
+ * framebuffer (X11, the console: SET_SCANOUT's rectangles), else side by
+ * side in number order (vgpu_layout()). Monitors 2-4 can be disconnected
+ * and connected again while the guest runs (vgpu_monitor_set()). A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
  * transport's saved configuration, so a snapshot from before (or of one
  * monitor) loads as one monitor until the driver resets the device.
  *
@@ -188,6 +192,7 @@ typedef struct {
      * read-back has arrived (else it shows that buffer's pixels from frames
      * before: the old text, then the new - ghosting). res.. change then. */
     struct { uint32_t res, x, y, w, h; uint64_t t; } next;
+    uint8_t unplugged;             /* monitors 2-4: disconnected (vgpu_monitor_set()); kept across device resets */
 } VgpuScanout;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
@@ -212,6 +217,17 @@ struct vgpu_state {
     uint32_t cur_px[VGPU_CURSOR * VGPU_CURSOR];    
     int32_t cur_x, cur_y, cur_hx, cur_hy;
     uint32_t cur_so;                /* the scanout the guest put the cursor on */
+    /* Each scanout has its own cursor plane (Linux: one per CRTC), and the
+     * guest shows and hides each on its own: X11 shows the pointer on
+     * every monitor it is within 64 pixels of and hides it on the rest
+     * (UPDATE_CURSOR with resource 0 on that scanout). Bit k of cur_vis:
+     * scanout k's plane shows the image; cur_sx/cur_sy[k]: its position.
+     * The image and hot spot are shared (X11 gives every plane the same
+     * one). cur_on is cur_vis != 0, and cur_so, cur_x, cur_y name a plane
+     * that shows (the last one the guest changed, if it shows): what
+     * snapshots keep. */
+    uint8_t cur_vis;
+    int32_t cur_sx[VGPU_MAX_SCANOUTS], cur_sy[VGPU_MAX_SCANOUTS];
     int hp_on;                      
     int32_t hp_x, hp_y;
     uint32_t hp_so;                 /* the scanout whose window the host's pointer is over */
@@ -261,6 +277,15 @@ int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 int vgpu_request_size_head(int head, int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
 void vgpu_host_pointer_head(int head, int on, int x, int y);
+/* Monitor head + 1 connected (on 1) or disconnected (on 0), as plugging or
+ * pulling its cable: GET_DISPLAY_INFO reports it enabled or not, and a
+ * running driver gets the DISPLAY event. Monitor 1 (head 0) stays. Returns
+ * VGPU_REQ_NONE (no such monitor, or head 0), VGPU_REQ_SAME, VGPU_REQ_SENT
+ * or VGPU_REQ_KEPT (no driver now). Any thread; takes LOCK(). */
+int vgpu_monitor_set(int head, int on);
+/* 1 = monitor head + 1 is connected, 0 = disconnected, -1 = there is none
+ * (past the scanouts the guest has). Any thread; takes LOCK(). */
+int vgpu_monitor_on(int head);
 void vgpu_stat(char *s, size_t n);
 void virtio_gpu_register(void);
 void snap_save_vgpu(SnapBuf *out);

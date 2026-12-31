@@ -369,7 +369,11 @@ configuration (`num_scanouts`); an optional section `VGM0` follows with
 `u32` layout 1, `u32` the count (equal to `num_scanouts`), for each of
 monitors 2..count the size asked of the guest (`u32` width, height) and
 its scanout (`u32` resource, x, y, width, height; resource 0 none), then
-`u32` the scanout the cursor is on. `VGM0` is written only with more than
+`u32` the scanout the cursor is on. Layout 2 (written only while a
+monitor is disconnected; with every monitor connected the section stays
+layout 1) adds one `u32` after it: bit k set = monitor k + 1
+disconnected (bit 0 never). Layout 1 loads with every monitor connected.
+`VGM0` is written only with more than
 one monitor, so a one-monitor file is what it was before 0.7 and an older
 vslop loads it; one with `VGM0` an older vslop refuses ("incomplete"). A
 file without it loads as one monitor; one with more monitors than

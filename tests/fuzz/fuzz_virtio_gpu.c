@@ -347,7 +347,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             uint8_t what = g8();
             uint32_t a = g32(), c = g32();
             int head = (what >> 4) % 6 - 1;   /* -1 to 4: past the ends too */
-            if (what & 1) vgpu_host_pointer_head(head, what & 2, (int)a, (int)c);
+            if ((what & 9) == 9) (void)vgpu_monitor_set(head, what & 2);   /* a monitor connected or disconnected */
+            else if (what & 1) vgpu_host_pointer_head(head, what & 2, (int)a, (int)c);
             else (void)vgpu_request_size_head(head, (int32_t)a, (int32_t)c, NULL, NULL);
             break; }
         default: {
@@ -355,7 +356,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (display_head_size(head, &w, &h) && (size_t)w * (size_t)h <= sizeof px / 4) display_head_render(head, px, w, h, 0);
             (void)display_take_dirty_head(head, r);
             int x0, y0, tw, th;
-            if (display_ext.layout) (void)display_ext.layout(head, &x0, &y0, &tw, &th);
+            if (display_ext.layout && display_ext.layout(head, &x0, &y0, &tw, &th)) {
+                /* the desktop is never empty, and the monitor lies in it */
+                if (tw < 1 || th < 1 || x0 < 0 || y0 < 0 || x0 >= tw || y0 >= th) abort();
+            }
             break; }
         }
         vgpu_poll();   /* as machine_poll() does: what a long batch left (AUD-05) */

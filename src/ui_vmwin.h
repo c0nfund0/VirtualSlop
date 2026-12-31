@@ -65,6 +65,8 @@ enum {
     VMC_CD_INSERT,           /* Devices > Insert disc... (0.7): any ISO the user picks into the CD drive */
     VMC_SEAMLESS,            /* View > Seamless mode (0.7; Windows hosts, docs/SEAMLESS_DESIGN.md) */
     VMC_MIC,                 /* Devices > Microphone: the sound card's microphone on/off (0.7; dev_hda.h hda_mic_set()) */
+    VMC_MONITOR0,            /* Devices > Monitors > Monitor K + 1: VMC_MONITOR0 + K (K 1-3), connect / disconnect (0.7) */
+    VMC_MONITOR_LAST = VMC_MONITOR0 + 3,
     VMC_COUNT
 };
 
@@ -240,6 +242,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
+        if (cmd >= VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) return ECAP_MONITORS;
         return -1;
     }
 }

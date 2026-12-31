@@ -4204,6 +4204,10 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
         }
     }
 }
+/* With a button held, a move over another monitor window goes there
+ * (monwin_win.h); else as tablet_send(). */
+static int mon_drag_move(HWND h, LPARAM l, int wheel);
+static void tablet_move(HWND h, LPARAM l, int wheel) { if (!mon_drag_move(h, l, wheel)) tablet_send(h, l, wheel); }
 
 /* AltGr on a Windows host arrives as two keys, a made-up left Ctrl and
  * right Alt with the same message time; the guest gets only right Alt
@@ -4784,9 +4788,16 @@ static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again
     fb_w = fb_h = -1;
     win_fit(h);
 }
+static void mon_connect(int k, int on);   /* monitors 2-4 (monwin_win.h) */
 static void win_cmd(HWND h, int cmd)
 {
     if (win_snap_refuse(cmd)) { win_title(h); return; }
+    if (cmd > VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) {   /* Devices > Monitors: connect / disconnect */
+        int k = cmd - VMC_MONITOR0;
+        mon_connect(k, vgpu_monitor_on(k) == 0);
+        win_title(h);
+        return;
+    }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
@@ -4848,6 +4859,8 @@ static void win_state(VmwState *s)
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
+    s->monitors = g_vga_virtio ? g_monitors : 1;
+    for (int k = 0; k < s->monitors && k < 4; k++) s->monitor_on[k] = vgpu_monitor_on(k) > 0;
     LOCK();
     s->disk_attach = ahci.pci != NULL;
     s->audio = g_audio != 0;
@@ -4963,10 +4976,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case WM_LBUTTONDOWN: tab_btn |= 1; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_RBUTTONDOWN: tab_btn |= 2; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_MBUTTONDOWN: tab_btn |= 4; SetCapture(h); tablet_send(h, l, 0); return 0;
-        case WM_LBUTTONUP: tab_btn &= ~1; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_RBUTTONUP: tab_btn &= ~2; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_MBUTTONUP: tab_btn &= ~4; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_MOUSEMOVE: tablet_send(h, l, 0); return 0;
+        /* a button-up goes where the drag ended (tablet_move()), then the capture ends */
+        case WM_LBUTTONUP: tab_btn &= ~1; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_RBUTTONUP: tab_btn &= ~2; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MBUTTONUP: tab_btn &= ~4; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MOUSEMOVE: tablet_move(h, l, 0); return 0;
         case WM_MOUSELEAVE: tab_tracking = 0; vgpu_host_pointer(0, 0, 0); return 0;
         case WM_MOUSEWHEEL: {
             POINT p = { (short)LOWORD(l), (short)HIWORD(l) };   /* screen coordinates here */
@@ -5653,6 +5667,14 @@ static void cpus_start(void)
     CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
 }
 
+/* A monitor window lost the focus (the main one does this itself, in
+ * vmwin_msg()): the keys the guest holds go up, the host key is forgotten. */
+static void win_keys_let_go(void)
+{
+    ui_altgr_unfocus(&altgr);
+    ui_hostkey_reset(&vmw.hk);
+    vmw_guest_release();
+}
 #include "monwin_win.h"      /* -monitors: the windows of monitors 2-4 */
 
 /* The window: its class, title-bar menu, the agent's clipboard and drops,

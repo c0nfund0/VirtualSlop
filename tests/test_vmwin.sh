@@ -9,8 +9,10 @@
 # host key's chords, F11/F12/Alt to the guest, full screen; AltGr's made-up
 # left Ctrl kept from the guest (src/ui_altgr.h natively, src/altgr_win.h
 # under Wine). Pictures of
-# the window with its menus: build/vmwin-shots/*.png.
-# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h src/ui_altgr.h src/altgr_win.h src/attach_view_win.h
+# the window with its menus: build/vmwin-shots/*.png. Then src/monwin_win.h
+# (the windows of monitors 2-4) on stand-in machine functions
+# (tests/test_monwin_win.c): minimized stays minimized, the X disconnects.
+# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h src/ui_altgr.h src/altgr_win.h src/attach_view_win.h src/monwin_win.h
 set -e
 cd "$(dirname "$0")/.."
 B=build/vmwin-test
@@ -54,6 +56,11 @@ for p in sys.argv[1:]:
 PY
     rm -f $S/*.bmp
     echo "pictures: $(ls $S/*.png 2>/dev/null | tr '\n' ' ')"
+    x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Isrc -o $B/test_monwin_win.exe \
+        tests/test_monwin_win.c -luser32 -lgdi32
+    WINEDEBUG=-all timeout 120 wine "$(winepath -w $B/test_monwin_win.exe)" >$B/mlog 2>&1 || true
+    tr -d '\r' <$B/mlog | grep -v '^vslop: '
+    tr -d '\r' <$B/mlog | grep -q '^PASS' || { echo "FAIL: monitor windows under Wine"; exit 1; }
 else
     echo "SKIP: the Windows menus (needs MinGW-w64 and Wine)"
 fi

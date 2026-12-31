@@ -263,6 +263,39 @@ int display_view_pixel(const int r[4], int w, int h, int x, int y, int *px, int 
     return in;
 }
 
+/* Dragging across monitor windows: a mouse button went down in window
+ * win[cur] and is still held, so the host sends every move to that window
+ * (mouse capture), wherever the pointer is. Screen point (sx, sy) is over
+ * which of the n windows, and which picture pixel of it (*px, *py,
+ * clamped into the picture; *in: on the picture, not a bar or outside)?
+ * win[hit], the window the host says is on top there (-1: none of these),
+ * if the point is in its client area; else win[cur] if it is in that;
+ * else the first window it is in; else win[cur], the point clamped to its
+ * nearest edge. A window without a client area or picture is never
+ * picked, other than as cur. Returns the window's index (-1: cur is not
+ * one of them). Pure: the caller maps the pixel into the desktop
+ * (display_head_tablet()). */
+static int drag_in(const DisplayWin *d, int sx, int sy)
+{
+    return d->cw > 0 && d->ch > 0 && d->w > 0 && d->h > 0 && (int64_t)sx >= d->x && (int64_t)sy >= d->y &&
+           (int64_t)sx < (int64_t)d->x + d->cw && (int64_t)sy < (int64_t)d->y + d->ch;
+}
+static int drag_rel(int64_t v) { return v < -(1 << 30) ? -(1 << 30) : v > (1 << 30) ? (1 << 30) : (int)v; }
+int display_drag_pick(const DisplayWin *win, int n, int cur, int hit, int sx, int sy, int *px, int *py, int *in)
+{
+    *px = *py = *in = 0;
+    if (n < 1 || cur < 0 || cur >= n) return -1;
+    int i = cur;
+    if (hit >= 0 && hit < n && drag_in(&win[hit], sx, sy)) i = hit;
+    else if (!drag_in(&win[cur], sx, sy))
+        for (int k = 0; k < n; k++) if (drag_in(&win[k], sx, sy)) { i = k; break; }
+    const DisplayWin *d = &win[i];
+    int v[4];
+    display_view(d->cw, d->ch, d->w, d->h, v);
+    *in = display_view_pixel(v, d->w, d->h, drag_rel((int64_t)sx - d->x), drag_rel((int64_t)sy - d->y), px, py);
+    return i;
+}
+
 /* ---- screenshots (-screenshot FILE, the control port's "screen"), PNG or PPM */
 
 /* The picture on screen: w * h pixels, 0x00RRGGBB, malloc'd; NULL if out of
