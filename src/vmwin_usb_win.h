@@ -54,10 +54,11 @@ static struct {
     char msg[700];               /* its result, written by the worker before it posts DONE */
     HWND win;
     int done;                    /* tests: results seen */
-    int (*ask)(HWND, const wchar_t *, const wchar_t *, wchar_t *, int);   /* tests: the bus ID dialog */
+    int (*ask)(HWND, const wchar_t *, const wchar_t *, wchar_t *, int);   /* tests: the dialog */
 } vmu;
 
-/* ---- the bus ID dialog (DialogBoxIndirect, one edit) ---- */
+/* ---- the bus ID dialog (DialogBoxIndirect, one edit); Devices > Grow disk
+ * asks its size with it too ---- */
 static wchar_t vmwu_dlg_head[128], vmwu_dlg_text[300];
 static wchar_t *vmu_dlg_out;
 static int vmu_dlg_n;
@@ -87,7 +88,7 @@ static INT_PTR CALLBACK vmwu_dlg_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     return FALSE;
 }
 /* 1 = the user entered text into out[n] */
-static int vmwu_ask_busid(HWND h, const wchar_t *head, const wchar_t *text, wchar_t *out, int n)
+static int vmwu_ask_text(HWND h, const wchar_t *head, const wchar_t *text, wchar_t *out, int n)
 {
     if (vmu.ask) return vmu.ask(h, head, text, out, n);
     wcsncpy(vmwu_dlg_head, head, 127); vmwu_dlg_head[127] = 0;
@@ -101,7 +102,7 @@ static int vmwu_ask_busid(HWND h, const wchar_t *head, const wchar_t *text, wcha
     *(unsigned long *)(p + 0) = DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU;   /* style */
     *(unsigned long *)(p + 4) = 0;                    /* dwExtendedStyle */
     *(unsigned short *)(p + 8) = 4;                   /* cdit */
-    *(short *)(p + 10) = 0; *(short *)(p + 12) = 0; *(short *)(p + 14) = 160; *(short *)(p + 16) = 62;
+    *(short *)(p + 10) = 0; *(short *)(p + 12) = 0; *(short *)(p + 14) = 180; *(short *)(p + 16) = 78;
     p += 18;
     *(unsigned short *)p = 0; p += 2;                /* menu: none */
     *(unsigned short *)p = 0; p += 2;                /* window class: none */
@@ -109,10 +110,10 @@ static int vmwu_ask_busid(HWND h, const wchar_t *head, const wchar_t *text, wcha
     p = (unsigned char *)(((uintptr_t)p + 3) & ~(uintptr_t)3);   /* items are DWORD-aligned */
     /* items: static text 100, edit 101, OK, Cancel */
     static const struct { unsigned short atom, id; short x, y, cx, cy; unsigned long style; const wchar_t *text; } items[4] = {
-        { 0x0082, 100, 6, 4, 148, 22, SS_LEFT, L"" },
-        { 0x0081, 101, 6, 28, 148, 12, WS_BORDER | ES_AUTOHSCROLL, L"" },
-        { 0x0080, IDOK, 40, 46, 34, 12, BS_DEFPUSHBUTTON, L"OK" },
-        { 0x0080, IDCANCEL, 86, 46, 34, 12, BS_PUSHBUTTON, L"Cancel" },
+        { 0x0082, 100, 6, 4, 168, 36, SS_LEFT, L"" },
+        { 0x0081, 101, 6, 43, 168, 12, WS_BORDER | ES_AUTOHSCROLL, L"" },
+        { 0x0080, IDOK, 50, 61, 34, 12, BS_DEFPUSHBUTTON, L"OK" },
+        { 0x0080, IDCANCEL, 96, 61, 34, 12, BS_PUSHBUTTON, L"Cancel" },
     };
     for (int i = 0; i < 4; i++) {
         *(unsigned long *)(p + 0) = items[i].style | WS_CHILD | WS_VISIBLE;   /* style */
@@ -236,7 +237,7 @@ static void vmwu_click(HWND h, int i)
     _snwprintf(head, 127, L"vslop: %ls a USB device", attach ? L"attach" : L"detach"); head[127] = 0;
     _snwprintf(text, 299, L"The bus ID of the device (e.g. 1-4); \"vslop usb NAME list\" in a terminal lists this computer's devices.\n"
                           L"%ls:", attach ? L"Attach a device already shared with VMs" : L"Detach a device from this VM"); text[299] = 0;
-    if (!vmwu_ask_busid(h, head, text, id, MGR_USB_BUSID)) return;   /* cancelled */
+    if (!vmwu_ask_text(h, head, text, id, MGR_USB_BUSID)) return;   /* cancelled */
     char a[MGR_USB_BUSID];
     int k = WideCharToMultiByte(CP_UTF8, 0, id, -1, a, sizeof a, NULL, NULL);
     if (k <= 0 || !mgr_usb_busid_ok(a)) {

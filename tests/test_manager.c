@@ -13,6 +13,7 @@
 #include "manager_cmdline.h"   /* Show command line (0.6) */
 #include "manager_disk.h"
 #include "manager_engine.h"   /* the engines (0.7.0): -engine hcs from the manager */
+#include "manager_mem.h"
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
@@ -1710,6 +1711,40 @@ static void cmdline_tests(void)
 }
 
 /* Detach disk... (src/manager_disk.h, 0.6): the control port's `disk` answer, from the VM's process */
+/* manager_mem.h: mem-max in Settings, and the running VM's `memory` answer */
+static void mem_tests(void)
+{
+    MgrMem m;
+    CHECK(mgr_mem_parse("memory start=1024 now=1536 asked=2048 max=4096 step=2 driver=running", &m) && m.start == 1024 && m.now == 1536 &&
+          m.asked == 2048 && m.max == 4096 && m.step == 2 && m.driver && !m.why[0], "memory: read");
+    CHECK(mgr_mem_parse("memory start=64 now=64 asked=64 max=64 step=0 driver=none fixed: no\x1b max", &m) && !m.driver && !strcmp(m.why, "no? max"), "memory: fixed, with why");
+    CHECK(mgr_mem_parse("memory start=64 now=64 asked=64 max=128 step=2 driver=running note: the host", &m) && !m.why[0], "a note is no refusal");
+    static const char *const junk[] = { "", "memory", "memory start=", "memory start=1", "memory start=x now=1 asked=1 max=1 step=1 driver=none",
+        "memory start=1 now=1 asked=1 max=1 step=1 driver=maybe", "memory start=1 now=1 asked=1 max=1 step=1", "memory start=2 now=1 asked=2 max=4 step=1 driver=none",
+        "memory start=1 now=5 asked=1 max=4 step=1 driver=none", "memory start=1 now=1 asked=5 max=4 step=1 driver=none", "memory start=0 now=0 asked=0 max=0 step=0 driver=none",
+        "memory start=1234567890 now=1 asked=1 max=1 step=1 driver=none", "memory start=1 now=1 asked=1 max=1 step=1 driver=none fixed: ", "memory: 3 MB" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(!mgr_mem_parse(junk[i], &m), "memory: junk %d refused", (int)i);
+    char lng[700] = "memory start=1 now=1 asked=1 max=1 step=1 driver=none fixed: ";
+    size_t l = strlen(lng);
+    memset(lng + l, 'w', 600); lng[l + 600] = 0;
+    CHECK(mgr_mem_parse(lng, &m) && strlen(m.why) == sizeof m.why - 1, "a long reason is cut");
+    static MgrVm v;
+    char why[300];
+    memset(&v, 0, sizeof v);
+    v.ram_mb = 1024;
+    CHECK(mgr_mem_max_set(&v, "", why, sizeof why) && !v.nother, "no maximum: no line");
+    static const char *const bad[] = { "1024", "1151", "x", "4096x", " 4096", "-1", "16777217", "99999999999" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!mgr_mem_max_set(&v, bad[i], why, sizeof why) && strstr(why, "1152 MB") && !v.nother, "maximum %s refused", bad[i]);
+    CHECK(mgr_mem_max_set(&v, "4096", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-max"), "4096") && !mgr_other_get(&v, "mem-now"), "a maximum");
+    mgr_other_set(&v, "mem-now", "2048");
+    CHECK(mgr_mem_max_set(&v, "3072", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-now"), "2048"), "the size now is kept");
+    CHECK(mgr_mem_max_set(&v, "1536", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-now"), "1536"), "and brought under a smaller maximum");
+    v.ram_mb = 2048;
+    CHECK(mgr_mem_max_set(&v, "4096", why, sizeof why) && !mgr_other_get(&v, "mem-now"), "below the memory it starts with: dropped");
+    mgr_other_set(&v, "mem-now", "3000");
+    CHECK(mgr_mem_max_set(&v, "", why, sizeof why) && !v.nother, "no maximum again: both lines go");
+}
+
 static void disk_tests(void)
 {
     MgdDisk d[MGD_MAX];
@@ -1722,6 +1757,25 @@ static void disk_tests(void)
     memset(big + 7, 'a', 500); big[507] = 0;
     CHECK(mgd_parse(big, d, MGD_MAX) == 1 && strlen(d[0].name) == MGD_NAME - 1, "a long name is cut");
     CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
+    /* Size... on a running VM: `disk list`'s answer */
+    MgdGrow g[MGD_GROW_MAX];
+    n = mgd_grow_parse("hd nvme 131072 grow my disk.img\nwhy hd not for one that grows\nvirtio1 virtio 64 grow D\x1b.raw\n"
+                       "ahci2 ahci 100 fixed sata.img\nwhy ahci2 a SATA\x07 disk\nwhy nobody x\nlater new line\n", g, MGD_GROW_MAX);
+    CHECK(n == 3 && !strcmp(g[0].id, "hd") && g[0].mb == 131072 && g[0].grow && !strcmp(g[0].name, "my disk.img") && !g[0].why[0] &&
+          !strcmp(g[1].name, "D?.raw") && !g[2].grow && !strcmp(g[2].why, "a SATA? disk"), "disk list: three disks, one fixed: %d", n);
+    CHECK(mgd_grow_find(g, n, "C:\\VMs\\W\\My Disk.IMG") == 0 && mgd_grow_find(g, n, "sata.img") == 2 && mgd_grow_find(g, n, "x/sata.im") == -1 &&
+          mgd_grow_find(g, n, "") == -1, "found by the image's file name");
+    CHECK(mgd_grow_parse("hd nvme 1 grow a.img\nahci1 ahci 1 fixed A.img\n", g, MGD_GROW_MAX) == 2 && mgd_grow_find(g, 2, "a.img") == -2, "two of one name: neither");
+    static const char *const junk[] = { "", "\n\n", "hd", "hd ", "hd nvme", "hd nvme ", "hd nvme 12", "hd nvme 12 grow", "hd nvme 12 grow ", "hd nvme x grow a", "hd nvme 1234567890 grow a",
+        "HD nvme 1 grow a", "hd;poweroff nvme 1 grow a", "abcdefghijklmno nvme 1 grow a", "hd nvme 1 maybe a", "why ", "why hd", "why hd ", "ahci (no AHCI controller)",
+        "hd nvme 1\n grow a", "hd nvme 1 grow \nx" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(mgd_grow_parse(junk[i], g, MGD_GROW_MAX) == 0, "junk %d: no disk", (int)i);
+    char many[4000] = "";
+    for (int i = 0; i < 40; i++) strcat(many, "ahci1 ahci 1 grow a\n");
+    CHECK(mgd_grow_parse(many, g, MGD_GROW_MAX) == MGD_GROW_MAX, "at most %d", MGD_GROW_MAX);
+    char lng[1200] = "hd nvme 5 fixed ";
+    memset(lng + 16, 'n', 500); strcpy(lng + 516, "\nwhy hd "); memset(lng + 524, 'w', 600); lng[1124] = 0;
+    CHECK(mgd_grow_parse(lng, g, MGD_GROW_MAX) == 1 && strlen(g[0].name) == sizeof g[0].name - 1 && strlen(g[0].why) == sizeof g[0].why - 1, "long texts cut");
 }
 
 /* manager_engine.h: the engine settings' vm.cfg round trip, the greying
@@ -1885,11 +1939,12 @@ static void engine_tests(void)
           strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
           "HCS: the network is the Default Switch, said");
     CHECK(u.on[MUI_VIEW] && !u.why[MUI_VIEW] && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&
-          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG],
+          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG] &&
+          !u.on[MUI_DISK_GROW] && u.why[MUI_DISK_GROW] == ec.why[ECAP_DISK_GROW] && !u.on[MUI_MEMORY] && u.why[MUI_MEMORY] == ec.why[ECAP_MEMORY],
           "HCS: View on (its own window to the front), Screenshot and Attach disk greyed with why");
     c.engine = ENGINE_NATIVE;
     mgr_engine_ui(&c, &u);
-    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG], "native: View, Screenshot, Attach disk on");
+    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG] && u.on[MUI_DISK_GROW] && u.on[MUI_MEMORY], "native: View, Screenshot, Attach disk on");
     c.engine = ENGINE_HCS;
     {
         MgrVm hv;
@@ -2093,6 +2148,7 @@ int main(void)
 {
     fve_tests();
     disk_tests();
+    mem_tests();
     usbipd_tests();
     usb_tests();
     capt_tests();

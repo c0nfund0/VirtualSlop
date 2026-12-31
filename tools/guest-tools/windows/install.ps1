@@ -361,6 +361,9 @@ if (-not $NoInput) {
 # viorng, so the device is not an unknown one in Device Manager; Windows'
 # own random number generator can then take entropy from the host
 Install-Driver 'viorng'
+# virtio-mem (vslop -mem-max; harmless without it): viomem, for changing the
+# VM's memory while Windows runs
+Install-Driver 'viomem'
 if (-not $NoDisk) {
     # virtio-blk disk driver (vslop -hd-bus virtio). Install it while Windows
     # still starts from its SATA/IDE disk: pnputil puts it in the driver

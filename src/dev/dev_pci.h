@@ -20,7 +20,7 @@
  * keyboard, 11 virtio tablet, 12-14 -drive's virtio-blk disks
  * (DRIVE_VBLK_SLOT0, DRIVE_VIRTIO_MAX), 15-17 network cards 1-3
  * (NET_SLOT0 + card, NET_CARDS), 18 virtio-rng, 19 the virtio keyboard
- * when NVMe has 10, 1B HD Audio. Free: 1A, 1C-1F.
+ * when NVMe has 10, 1B HD Audio, 1C virtio-mem. Free: 1A, 1D-1F.
  *
  * Each function has a 256-byte configuration space and a per-byte mask of
  * which bits the guest may change; base address registers report their size

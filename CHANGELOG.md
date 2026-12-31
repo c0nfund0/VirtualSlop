@@ -295,6 +295,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
   frames move while it is out. `link=off` on a `-net`/`-nic` card or a
   vm.cfg `net` line starts it unplugged. Snapshots keep a pulled cable;
   older ones load connected (docs/USAGE.md "Network cable").
+- A disk can be made larger while the guest runs: the control port's
+  `disk grow DISK SIZE` (`disk list` names the disks), the VM window's
+  Devices > Grow disk, and vslop-manager's Settings > Storage > Size...,
+  which now works on a running VM. For the boot
+  disk on NVMe (the guest gets the Namespace Attribute Changed event,
+  which vslop's controller now offers) and disks on virtio-blk (a
+  configuration change). A SATA or IDE disk cannot tell the guest and is
+  refused with the reason. Only larger, never smaller; the partition is
+  extended in the guest afterwards. Tested with Linux guests; not yet
+  with Windows.
+- A VM's memory can be changed while it runs, up to a maximum set before
+  the start (`-mem-max`, vm.cfg `mem-max`, vslop-manager's Settings >
+  System): the control port's `memory set SIZE` and `memory`, the VM
+  window's Machine > Memory..., and Settings > System > Memory now...
+  Memory the guest gives back returns to the host. The guest needs a
+  virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem`, now on
+  the guest tools disc). Without a maximum nothing changes. Not on the HCS
+  engine (greyed there).
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc

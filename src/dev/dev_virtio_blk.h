@@ -113,6 +113,12 @@ int vblk_option(int argc, char **argv, int *i);
     "            driver). Default: ahci with -bios, else ide (-ahci/-ide)\n" \
     "  -virtio-blk-empty  an empty read-only virtio-blk disk beside an AHCI/IDE hard\n" \
     "            disk, so Windows sets up viostor before -hd-bus virtio (README)\n"
+/* d (a disk on virtio-blk) was made larger, no request being run (lock
+ * held: requests run whole under it; the caller checked that none is held,
+ * disk_hold): the capacity, the configuration generation and the
+ * configuration-change interrupt. 1 = a running driver was told; 0 = none
+ * runs yet (it reads the capacity when it starts). */
+int vblk_disk_grown(const Disk *d);
 int vblk_busy(const char **why);       /* a snapshot must wait */
 void vblk_poll(void);
 void virtio_blk_register(void);

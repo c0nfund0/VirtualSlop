@@ -323,6 +323,7 @@ static void do_clone(void)
     }
 }
 
+#include "manager_disk.h"
 /* ------------------------------------------------------------ Size... */
 /* a disk image's size for the dialog: a VDI's virtual size, else the file's */
 static unsigned long long vo_disk_size(const wchar_t *path)
@@ -375,14 +376,26 @@ static INT_PTR CALLBACK vo_size_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 /* Settings > Storage > Size...: FILE (as vm.cfg names it) of the VM at
  * vmdir8, made larger by vslop -resize at once (not on the dialog's OK:
- * an image cannot be made smaller again) */
+ * an image cannot be made smaller again); while the VM runs, by the VM
+ * itself (`disk grow` on its control pipe) */
 static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb);
+static int mgd_grow_ask(const VmItem *it, const char *file, MgdGrow *g, char *why, size_t n, DWORD wait);   /* manager_disk_win.h */
+static void mgd_grow_run(HWND d, const VmItem *it, const MgdGrow *g, unsigned gb);
 static void disk_size_dialog(HWND d, const VmItem *it, const char *file)
 {
     char full[MGR_PATH];
     VoSize s;
     memset(&s, 0, sizeof s);
-    if (sn_running(it)) { ask(d, MB_OK | MB_ICONINFORMATION, "The VM is running: shut it down to change a disk's size."); return; }
+    if (sn_running(it)) {
+        MgdGrow g;
+        char why[1400];
+        if (!mgd_grow_ask(it, file, &g, why, sizeof why, 5000)) { ask(d, MB_OK | MB_ICONINFORMATION, "%s", why[0] ? why : "The VM did not answer: try again."); return; }
+        if (!g.grow) { ask(d, MB_OK | MB_ICONINFORMATION, "%s: %s.", g.name, g.why[0] ? g.why : "its size cannot change while the VM runs"); return; }
+        u2w(g.name, s.path, WPATH);
+        s.now = g.mb << 20;
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_DISKSIZE), d, vo_size_proc, (LPARAM)&s) == IDOK) mgd_grow_run(d, it, &g, s.gb);
+        return;
+    }
     if (!full_path8(it->dir8, file, full, sizeof full) || !u2w(full, s.path, WPATH)) { ask(d, MB_OK | MB_ICONERROR, "The path is too long."); return; }
     if (!file_exists_w(s.path)) { ask(d, MB_OK | MB_ICONWARNING, "%s does not exist.", full); return; }
     s.now = vo_disk_size(s.path);
@@ -417,6 +430,7 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
 
 /* ------------------------------------------------------------ the menu */
 #include "manager_disk_win.h"   /* Attach disk... / Detach disk... (0.6) */
+#include "manager_mem_win.h"    /* Settings > System > Memory now... */
 static int vo_saved_dir(const wchar_t *dir);
 static void do_export(void);   /* manager_ovx_win.h */
 static void do_vm_menu(void)

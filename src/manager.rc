@@ -108,6 +108,9 @@ BEGIN
     EDITTEXT        IDC_RAM, 182, 28, 50, 13, ES_NUMBER
     LTEXT           "&CPUs:", 3101, 250, 30, 30, 8
     EDITTEXT        IDC_CPUS, 282, 28, 30, 13, ES_NUMBER
+    LTEXT           "Memory, most:", 3120, 320, 30, 52, 8
+    EDITTEXT        IDC_MEM_MAX, 373, 28, 50, 13, ES_NUMBER
+    PUSHBUTTON      "Memory no&w...", IDC_MEM_NOW, 369, 45, 54, 14
     LTEXT           "&Firmware:", 3102, 108, 48, 70, 8
     COMBOBOX        IDC_FIRMWARE, 182, 46, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "OVMF.fd:", 3103, 108, 66, 70, 8
@@ -132,6 +135,7 @@ BEGIN
     LTEXT           "CPU limi&t (%):", 3109, 108, 248, 70, 8
     EDITTEXT        IDC_CPULIMIT, 182, 246, 30, 13, ES_NUMBER
     LTEXT           "Of all processors together; empty: no limit", 3110, 218, 248, 205, 8
+    LTEXT           "", IDC_MEM_WHY, 108, 261, 315, 8, SS_NOPREFIX | SS_ENDELLIPSIS
 
     /* 2 Display */
     LTEXT           "D&isplay adapter:", 3200, 108, 30, 70, 8
@@ -545,6 +549,19 @@ BEGIN
     LTEXT           "", IDC_CMD_NOTE, 7, 121, 406, 52, SS_NOPREFIX
     PUSHBUTTON      "&Copy", IDC_CMD_COPY, 307, 179, 50, 14
     DEFPUSHBUTTON   "Close", IDCANCEL, 363, 179, 50, 14
+END
+
+IDD_MEMSIZE DIALOGEX 0, 0, 240, 92
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Memory of the running VM"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_MS_NOW, 7, 7, 226, 16, SS_NOPREFIX
+    LTEXT           "&New size (MB):", -1, 7, 29, 60, 8
+    EDITTEXT        IDC_MS_MB, 70, 27, 50, 13, ES_NUMBER
+    LTEXT           "The guest makes the change, in its own time, and gives back only memory it can empty. The size is kept for the next start.", -1, 7, 45, 226, 24, SS_NOPREFIX
+    DEFPUSHBUTTON   "Change", IDOK, 127, 72, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 183, 72, 50, 14
 END
 
 IDD_DISKSIZE DIALOGEX 0, 0, 240, 84

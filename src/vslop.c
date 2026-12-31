@@ -84,6 +84,8 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
+#include "ctl/ctl_disk.h"   /* Devices > Grow disk */
+#include "ctl/ctl_memory.h" /* Machine > Memory */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include "altgr_win.h"      /* AltGr's made-up left Ctrl kept from the guest */
 #include "ui_seamless.h"    /* seamless mode's decisions (the window's part is seam_* below) */
@@ -1043,6 +1045,67 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
     LeaveCriticalSection(&hv_map_lock);
     return ok;
 }
+/* Memory added while the guest runs (-mem-max, dev/dev_virtio_mem.h): one
+ * mapping for each block that is there, changed while CPUs run as the
+ * framebuffer's is, under hv_map_lock. The host range is reserved whole; a
+ * block's memory is committed before it is mapped (zeroes, and Windows
+ * refuses here when it has none) and decommitted after it was unmapped.
+ * Normal pages, also with -mem-pages large. */
+static uint8_t *whp_hot_reserve(uint64_t bytes, uint64_t end, uint32_t blocks, char *why, size_t whyn)
+{
+    int r[4] = { 0 };
+    (void)blocks;
+    __cpuid(r, (int)0x80000000);
+    unsigned bits = 36;
+    if ((unsigned)r[0] >= 0x80000008u) { __cpuid(r, (int)0x80000008); bits = (unsigned)r[0] & 0xFF; }
+    if (bits < 52 && end > 1ull << bits)
+        return snprintf(why, whyn, "the processor's %u address bits do not reach that far", bits), NULL;
+    const uint64_t pg = 2ull << 20;
+    uint8_t *p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(bytes + pg), MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return snprintf(why, whyn, "no address space for it (error %lu)", (unsigned long)GetLastError()), NULL;
+    return (uint8_t *)(uintptr_t)mp_align_up((uint64_t)(uintptr_t)p, pg);
+}
+static int whp_hot_plug(uint32_t idx, uint8_t *host, uint64_t gpa, uint64_t n)
+{
+    (void)idx;
+    if (!VirtualAlloc(host, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE)) {
+        vlog(LOG_WARN, "Windows has no memory for the guest: error %lu", (unsigned long)GetLastError());
+        return 0;
+    }
+    HRESULT hr = E_FAIL;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) hr = WHvMapGpaRange(g_part, host, gpa, n, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+    LeaveCriticalSection(&hv_map_lock);
+    if (SUCCEEDED(hr)) return 1;
+    vlog(LOG_WARN, "guest memory at 0x%llX not added: 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    VirtualFree(host, (SIZE_T)n, MEM_DECOMMIT);
+    return 0;
+}
+static int whp_hot_unmap(uint32_t idx, uint64_t gpa, uint64_t n)
+{
+    (void)idx;
+    HRESULT hr = S_OK;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) hr = WHvUnmapGpaRange(g_part, gpa, n);
+    LeaveCriticalSection(&hv_map_lock);
+    if (SUCCEEDED(hr)) return 1;
+    vlog(LOG_WARN, "guest memory at 0x%llX not removed: 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    return 0;
+}
+static void whp_hot_release(uint8_t *host, uint64_t n)
+{
+    if (!VirtualFree(host, (SIZE_T)n, MEM_DECOMMIT))
+        log_once(LOG_WARN, "VirtualFree(MEM_DECOMMIT): error %lu: memory taken from the guest is not given back", (unsigned long)GetLastError());
+}
+static uint64_t whp_hot_avail(void)   /* free memory, or what may still be committed when that is less */
+{
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return 0;
+    return m.ullAvailPhys < m.ullAvailPageFile ? m.ullAvailPhys : m.ullAvailPageFile;
+}
+static const VmemPlat whp_vmem = { whp_hot_reserve, whp_hot_plug, whp_hot_unmap, whp_hot_release, whp_hot_avail };
+
 void *host_ram_alloc(uint64_t size)
 {
     void *p = VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -1255,6 +1318,8 @@ void vm_destroy(void)
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
+    for (uint32_t i = 0; i < gpa_hot.nblk; i++)   /* -mem-max's blocks: the device gives their memory back at its reset */
+        if (gpa_hot.st[i] != GPA_HOT_OFF) WHvUnmapGpaRange(g_part, gpa_hot.base + ((uint64_t)i << gpa_hot.shift), 1ull << gpa_hot.shift);
     if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE + fw_flash_len, fw_size - fw_flash_len);
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
@@ -1449,7 +1514,10 @@ static HRESULT CALLBACK emu_io(VOID *ctx, WHV_EMULATOR_IO_ACCESS_INFO *io)
  * device. */
 static void gpa_access(uint64_t g, int n, int write, void *data)
 {
-    uint8_t *h = gpa_ptr(g, (uint64_t)n);
+    if (gpa_is_hot(g)) {   /* a block may be taken back meanwhile (-mem-max): under the lock */
+        if (write ? gpa_write(g, data, (uint64_t)n) : gpa_read(g, data, (uint64_t)n)) return;
+    }
+    uint8_t *h = gpa_is_hot(g) ? NULL : gpa_ptr(g, (uint64_t)n);
     if (h && g < RAM_HIGH_BASE && mmio_find(g)) h = NULL;   /* a device placed over low RAM */
     if (h) {
         if (write) memcpy(h, data, (size_t)n);
@@ -4399,7 +4467,8 @@ static void win_snap_done(HWND h, WinSnapJob *j)
 static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
-    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||   /* 0.6: the disks being saved */
+    if (cmd == VMC_MEMORY || cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||
+        (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) ||                 /* 0.6: the disks being saved */
         cmd == VMC_CD_INSERT || cmd == VMC_CD_TOOLS || cmd == VMC_CD_EJECT ||   /* a load may take the CD drive away */
         (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST)) {                                  /* 0.7: the cables too */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
@@ -4608,6 +4677,53 @@ static void win_disk_detach(HWND h, int port)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
     vmw.msgbox(h, wm, L"vslop: detach disk", MB_OK | MB_ICONWARNING);
 }
+/* Devices > Grow disk > one: the new size asked, then ctl_disk_grow() with
+ * the name the menu had (win_state() filled win_grow as it opened): never
+ * by position, as a disk detached meanwhile would shift them. */
+typedef char win_grow_fits[CTL_DISKS_MAX == VMC_DISK_GROWS ? 1 : -1];   /* the menu has room for every disk */
+static CtlDiskInfo win_grow[CTL_DISKS_MAX];
+static int win_ngrow;
+static const char *win_bus_name(const char *bus)
+{
+    return !strcmp(bus, "nvme") ? "NVMe" : !strcmp(bus, "virtio") ? "virtio-blk" : !strcmp(bus, "ahci") ? "SATA" : "IDE";
+}
+static void win_disk_grow(HWND h, int i)
+{
+    if (i < 0 || i >= win_ngrow) return;
+    CtlDiskInfo d = win_grow[i];
+    char t[400], a[32], msg[1600];
+    wchar_t wt[300], wa[24] = L"", wm[1600];
+    snprintf(t, sizeof t, "%.60s is %.1f GB. New size in GB (larger only, it cannot be undone):", d.name, (double)d.bytes / (1024.0 * 1024 * 1024));
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, L"Grow disk", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, 30, NULL, NULL)) return;
+    size_t n = strlen(a);
+    while (n && a[n - 1] == ' ') a[--n] = 0;
+    if (n && a[n - 1] >= '0' && a[n - 1] <= '9') { a[n] = 'G'; a[n + 1] = 0; }   /* a bare number is GB here */
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = ctl_disk_grow(d.id, a, msg, sizeof msg);
+    SetCursor(c);
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
+    vmw.msgbox(h, wm, L"vslop: grow disk", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+}
+/* Machine > Memory...: the size asked, then ctl_memory_set() */
+static void win_memory(HWND h)
+{
+    VmemInfo m;
+    const char *why = ctl_memory(&m);
+    char t[400], a[64], msg[1600];
+    wchar_t wt[300], wa[24] = L"", wm[1600];
+    if (why) { win_note("memory: %s", why); return; }
+    snprintf(t, sizeof t, "The guest has %llu MB now (asked for: %llu MB). New size in MB, %llu to %llu; the guest changes it in its own time:",
+             (unsigned long long)(m.now >> 20), (unsigned long long)(m.asked >> 20), (unsigned long long)(m.start >> 20), (unsigned long long)(m.max >> 20));
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, L"Memory", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, sizeof a, NULL, NULL)) return;
+    for (size_t n = strlen(a); n && a[n - 1] == ' '; ) a[--n] = 0;
+    int ok = ctl_memory_set(a, msg, sizeof msg);
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
+    vmw.msgbox(h, wm, L"vslop: memory", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+}
 static void win_snap_load(HWND h)
 {
     if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
@@ -4813,7 +4929,9 @@ static void win_cmd(HWND h, int cmd)
         win_title(h);
         return;
     }
+    if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) { win_disk_grow(h, cmd - VMC_DISK_GROW0); win_title(h); return; }
     switch (cmd) {
+    case VMC_MEMORY: win_memory(h); break;
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
         if (ctl_paused) ctl_pause_set(0, NULL);   /* a reset runs: the machine starts again */
@@ -4894,6 +5012,21 @@ static void win_state(VmwState *s)
         s->ncard = i + 1;
     }
     UNLOCK();
+    {
+        VmemInfo m;
+        const char *why = ctl_memory(&m);
+        s->mem_ok = !why;
+        if (m.max == m.start) snprintf(s->mem_text, sizeof s->mem_text, "%llu MB (fixed: no maximum in Settings)", (unsigned long long)(m.start >> 20));
+        else snprintf(s->mem_text, sizeof s->mem_text, "%llu of at most %llu MB%s", (unsigned long long)(m.now >> 20), (unsigned long long)(m.max >> 20),
+                      !why ? "" : m.driver ? " - reset the machine first" : " - no driver in the guest");
+    }
+    win_ngrow = s->ngrow = ctl_disks(win_grow, CTL_DISKS_MAX);
+    for (int i = 0; i < win_ngrow; i++) {
+        const CtlDiskInfo *d = &win_grow[i];
+        s->grow_ok[i] = !d->why;
+        snprintf(s->grow_text[i], sizeof s->grow_text[0], "%.100s (%s, %.1f GB)%s%s", d->name, win_bus_name(d->bus),
+                 (double)d->bytes / (1024.0 * 1024 * 1024), d->brief ? " - " : "", d->brief ? d->brief : "");
+    }
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
 static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }
@@ -5654,6 +5787,7 @@ static void devices_setup(void)
     agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
     gpu3d_notify = kick_try;   /* queued 3D work has run: CPU 0 hands the fenced answers back */
+    vmem_plat = &whp_vmem;
     wdb_setup();           /* doorbells, if this Windows has them: before the devices take their slots */
     legacy_devices_register();
     wdb_start();

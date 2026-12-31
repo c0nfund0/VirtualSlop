@@ -29,6 +29,7 @@
 #include "dev/dev_virtio_blk.h"
 #include "dev/dev_nvme.h"
 #include "dev/dev_virtio_rng.h"
+#include "dev/dev_virtio_mem.h"
 #include "ctl/agent.h"
 #include "dev/dev_fw.h"
 static void snap_save_bios(SnapBuf *out)
@@ -70,6 +71,7 @@ int snap_load_bios(SnapRd *r, int apply)
 /* ------------------------------------------------------ save-time check */
 int snap_dev_check(void)
 {
+    vmem_settle();                     /* a memory request half done: finished, answered in guest RAM */
     if (g_vga_virtio) vgpu_settle();   /* queued 3D work run, its fenced answers in guest RAM before it is saved */
     for (int i = 0; i < 2; i++)
         if (!snap_ata_idle(&ata_ch[i])) return snap_fail("an IDE command is in progress; pause again in a moment");
@@ -160,6 +162,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_NVME, snap_save_nvme,   snap_load_nvme,   snap_nvme_needed },   /* since 0.6 */
     { SNAP_T_VGPM, snap_save_vgpm,   snap_load_vgpm,   need_nothing },   /* since 0.7: -monitors 2-4; after VGP0/VGP1 */
     { SNAP_T_NLNK, snap_save_nlink,  snap_load_nlink,  need_nothing },       /* since 0.7: a cable out (after VNT0) */
+    { SNAP_T_VMEM, snap_save_vmem,   snap_load_vmem,   snap_vmem_needed },   /* since 0.7: after VGPU, whose old pointers hold blocks */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);
@@ -195,6 +198,9 @@ int snap_dev_complete(uint32_t seen, int optional)
     int kr = snap_sect_find(SNAP_T_VRNG);   /* its section and its PCI function come together */
     if (optional && kr >= 0 && (seen >> kr & 1) && snap_vrng_had_state() && snap_pci_absent(VRNG_SLOT))
         return snap_fail("the snapshot has virtio-rng's state but not its PCI function: it is damaged");
+    int km = snap_sect_find(SNAP_T_VMEM);
+    if (optional && km >= 0 && (seen >> km & 1) && snap_vmem_had_state() && snap_pci_absent(VMEM_SLOT))
+        return snap_fail("the snapshot has virtio-mem's state but not its PCI function: it is damaged");
     for (int k = 0; k < snap_nsects; k++) {
         if ((seen >> k & 1) || !snap_sects[k].needed != !optional) continue;   /* seen, or the other kind */
         if (!optional) return snap_fail_missing();
@@ -211,6 +217,8 @@ void snap_dev_finish(void)
     if (kr >= 0 && (!(snap_dev_seen >> kr & 1) || !snap_vrng_had_state())) snap_vrng_absent();   /* an older vslop's snapshot */
     int kl = snap_sect_find(SNAP_T_NLNK);
     if (kl >= 0 && !(snap_dev_seen >> kl & 1)) nlink_absent();   /* every cable in: an older vslop's, or none was out */
+    int km = snap_sect_find(SNAP_T_VMEM);
+    if (km >= 0 && !(snap_dev_seen >> km & 1)) snap_vmem_absent();   /* taken without -mem-max */
     if (snap_net_dropped) {   /* every card's NAT (-nic) */
         LOCK();
         for (int i = 0; i < net_ncards(); i++) { net_select(i); net_backend_reset(); }

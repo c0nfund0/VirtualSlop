@@ -216,6 +216,8 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Several disks and NICs (`-drive`, `-nic`), VM format 2 | `test_drives_linux.sh` (virtio/AHCI/IDE disks + CD, e1000e + virtio-net cards), `test_config.sh` | - | all of it; Windows guests |
 | Disk hot-plug (0.6: `disk attach\|detach`, VM window Devices > Attach/Detach disk, manager right-click; AHCI SATA hot-plug, vm.cfg kept) | `test_disk_hotplug.sh` (MMIO: PCS/PRCS, IDENTIFY, write, refusals, vm.cfg), `test_disk_hotplug_linux.sh` (Alpine: sdb appears, write, sdb goes), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser) | - | all of it: storahci in a Windows guest, the window's and manager's dialogs |
 | Network cable (0.7.0: `nic N link on\|off`, VM window Devices > Network cable, `link=off`; e1000e STATUS.LU/PHY/LSC, virtio-net LINK_UP + config interrupt; snapshot section LNK0) | `test_e1000e.sh`, `test_virtio_net.sh` (bits, interrupts, no frames while out, LNK0), `test_control.sh` (`nic`), `test_vmwin.sh` (Wine: the menu and the pop-up), `test_manager.sh` (link= kept), `test_net_link_linux.sh` (Alpine: e1000e and virtio_net carrier follows `nic N link`) | - | **all of it, never run on WHP**: Windows' "cable unplugged" (e1000e, NetKVM), the window's menu |
+| Disks made larger while the VM runs (0.7: `disk list`, `disk grow DISK SIZE`, src/ctl/ctl_disk.*; NVMe: Namespace Attribute Changed, virtio-blk: configuration change; SATA/IDE refused; Devices > Grow disk, the manager's Size...) | `test_nvme.sh`, `test_virtio_blk.sh`, `test_disk_hotplug.sh` (refusals), `test_disk_grow_linux.sh` (Alpine on KVM: grows under write+compare loops, snapshots), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser, `--selftest` against a stand-in VM) | - | a Windows guest on either (stornvme, viostor), the window's and manager's dialogs with a real VM |
+| Memory changed while the VM runs (0.7: `-mem-max`, `memory set SIZE`; virtio-mem; Machine > Memory..., the manager's Memory now...) | `test_virtio_mem.sh`, `test_live_memory_linux.sh` (Alpine on KVM: up and down under write+compare loops, host memory, snapshot, reset), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser, `--selftest`) | - | all of it on WHP, a Windows guest (viomem), the dialogs with a real VM, HCS |
 | VNC (`-vnc`) | `test_vnc.sh`, `test_vnc_linux.sh` (picture = `screen`, keys, password), fuzz `vnc` | bench 2026-12-19 (owner, 0.2 test build): a viewer on 127.0.0.1:5900 | a password from a Windows viewer |
 | HD Audio (`-audio`); microphone (`-mic`, 0.7, off by default) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio; records `-mic tone` at 48/44.1 kHz, silence after `mic off` (`test_mic_linux.sh`) | bench 2026-12-19 (owner, 0.2 test build): sound heard in a recording with `-audio` | Windows' HD Audio driver in detail, MSVC build; the microphone: **never run on WHP** (WASAPI capture, Devices > Microphone, the manager box) |
 | Screenshots, recording (`screenshot`, `record`, `-record`) | `test_record.sh` (stub encoder, TSan, AVI read by avi_check.py + ffmpeg, Wine falls back to AVI), `test_record_linux.sh` | bench 2026-12-19 (owner, 0.2 test build): MP4 with sound plays in Photos and VLC, manager Screenshot/Record | under the sandbox with `-record` from start; the manager's Captures window (Wine only: listing, thumbnails, rename, delete to the Recycle Bin) |
@@ -348,6 +350,8 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `src/dev/tpm_file.c` - the state file's plain and encrypted forms
   (`-tpm-protect`), `src/host/tpm_dpapi_win.c` its DPAPI layer;
   `tests/test_tpm_file.sh` (+ `.c`, `tests/stub_tpm_crypt.h`)
+- `src/ctl/ctl_disk.*` - the hard disks by name and one made larger while
+  the guest runs (`disk list`, `disk grow`)
 - `src/ctl/control.c` - the control port (`-control`): protocol, session, CPU 0
   requests and pause; platform contract at its top, implemented by
   `src/host/host_posix.c` / `src/host/host_win.c` (listening sockets, thread, random)
@@ -572,6 +576,11 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `src/dev/dev_virtio_rng.c` - virtio-rng (`-rng`, on by default; entropy
   from `host_random()`, 64 KB per doorbell, 1 MB/s); `tests/test_virtio_rng.sh`
   (+ `.c`), `tests/fuzz/fuzz_virtio_rng.c`, `tests/test_virtio_rng_linux.sh`
+- `src/dev/dev_virtio_mem.c` - virtio-mem (`-mem-max`, off by default):
+  memory added and taken back while the guest runs (docs/LIVE_MEMORY.md);
+  `src/ctl/ctl_memory.c` (`memory`, `memory set`), `src/manager_mem.h`;
+  `tests/test_virtio_mem.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_mem.c`,
+  `tests/test_live_memory_linux.sh`
 - `src/dev/dev_virtio_blk.c` - virtio-blk (`-hd-bus virtio`); `tests/test_virtio_blk.sh`
   (+ `.c`), `tests/fuzz/fuzz_virtio_blk.c`, `tests/test_virtio_blk_linux.sh`
   (KVM: Alpine, OVMF, full drive, VDI, AHCI comparison)

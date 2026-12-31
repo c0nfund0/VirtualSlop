@@ -35,6 +35,7 @@ static const HcsOpt hcs_opts[] = {
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
     { "-x2apic", HO_IGNORE, NULL }, { "-nested", HO_IGNORE, NULL }, { "-hyperv", HO_IGNORE, NULL },
     { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
+    { "-mem-max", HO_IGNORE, NULL }, { "-mem-now", HO_IGNORE, NULL },   /* hcs_doc_memory(): not yet */
     { "-ahci", HO_IGNORE, NULL }, { "-ide", HO_IGNORE, NULL }, { "-hd-bus", HO_IGNORE, NULL },
     { "-usb", HO_IGNORE, NULL }, { "-kbd", HO_IGNORE, NULL }, { "-rtc", HO_IGNORE, NULL },
     { "-vga", HO_IGNORE, NULL }, { "-uuid", HO_IGNORE, NULL }, { "-rng", HO_IGNORE, NULL },
@@ -410,6 +411,16 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     return 1;
 }
 
+int hcs_doc_memory(JsonW *w, uint64_t mb)
+{
+    if (!mb || mb % 2 || mb > HCS_MEM_MB_MAX) return 0;
+    jw_obj(w);
+    jw_key(w, "ResourcePath"); jw_str(w, "VirtualMachine/ComputeTopology/Memory/SizeInMB");
+    jw_key(w, "RequestType"); jw_str(w, "Update");
+    jw_key(w, "Settings"); jw_int(w, (int64_t)mb);
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
 int hcs_doc_gpu(JsonW *w)
 {
     jw_obj(w);

@@ -312,6 +312,13 @@
 #define IDC_ENGINE_LIMITS 2016
 #define IDC_HCS_CERT_CHECK 2017
 #define IDC_HCS_CERT_CREATE 2018
+/* Settings > System: the memory of a running VM (manager_mem_win.h) */
+#define IDD_MEMSIZE     130
+#define IDC_MEM_MAX     2030
+#define IDC_MEM_NOW     2031
+#define IDC_MS_NOW      2032
+#define IDC_MS_MB       2033
+#define IDC_MEM_WHY     3121   /* a label of the page: why Memory now... is greyed */
 #define IDC_TPM_WHY     2019   /* Settings > Security: why the TPM's file is greyed */
 /* 0.7.0: a VM's Export... (manager_ovx_win.h) */
 #define IDD_OVX         121

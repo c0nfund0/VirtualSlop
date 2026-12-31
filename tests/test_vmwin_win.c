@@ -53,8 +53,17 @@ static int st_audio = 1, st_mic;   /* a sound card; its microphone on (Devices >
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
 static int st_monitors = 1, st_mon_on[4] = { 1, 1, 1, 1 };   /* Devices > Monitors */
 static int st_ncard, st_card_up[4];   /* Devices > Network cable: the cards and their cables (0.7.0) */
+static int st_mem;     /* Machine > Memory: 1 it can be set */
+static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
+    s->mem_ok = st_mem;
+    snprintf(s->mem_text, sizeof s->mem_text, st_mem ? "1536 of at most 4096 MB" : "1024 MB (fixed: no maximum in Settings)");
+    s->ngrow = st_ngrow;
+    for (int i = 0; i < st_ngrow; i++) {
+        s->grow_ok[i] = i != 1;
+        snprintf(s->grow_text[i], sizeof s->grow_text[i], i == 1 ? "b.img (SATA, 4.0 GB) - SATA or IDE: only while the VM is off" : "R&D \xc3\xa4\t.img (NVMe, 64.0 GB)");
+    }
     s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->seamless_ok = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
     s->audio = st_audio; s->mic = st_mic;
@@ -286,6 +295,17 @@ static void engine_tests(void)
     CHECK(GetMenuState(bar, VMW_ID(VMC_SNAP_SAVE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save snapshot greyed");
     CHECK(GetMenuState(bar, VMW_ID(VMC_SAVESTATE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save state greyed");
     CHECK(GetMenuState(bar, VMW_ID(VMC_KBD_FI), MF_BYCOMMAND) & MF_GRAYED, "HCS: typing layout greyed");
+    {
+        wchar_t gw[200];
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_grow_menus[0], 0);
+        CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
+              wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
+    }
+    {
+        wchar_t gw[300];
+        CHECK(GetMenuStringW(bar, VMW_ID(VMC_MEMORY), gw, 300, MF_BYCOMMAND) && wcsstr(gw, L"not with -engine hcs yet") &&
+              (GetMenuState(bar, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "HCS: Memory greyed, with why");
+    }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_GRAYED), "HCS: Pause enabled");
@@ -403,6 +423,39 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    /* Devices > Grow disk */
+    HMENU g = vmw_grow_menus[0];
+    CHECK(g != NULL, "Devices has a Grow disk submenu");
+    st_ngrow = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuItemCount(g) == 1 && (GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED), "no disk: one greyed line");
+    st_ngrow = 3;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuItemCount(g) == 3 && GetMenuStringW(g, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"R&&D \x00e4?.img (NVMe, 64.0 GB)..."),
+          "a disk by name, & and control characters made harmless");
+    CHECK(!(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED) && !(GetMenuState(g, 2, MF_BYPOSITION) & MF_GRAYED), "NVMe: can grow");
+    CHECK(GetMenuStringW(g, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"only while the VM is off") && (GetMenuState(g, 1, MF_BYPOSITION) & MF_GRAYED),
+          "SATA: greyed, with why");
+    before = ran[VMC_DISK_GROW0 + 2];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(g, 2), 0);
+    CHECK(ran[VMC_DISK_GROW0 + 2] == before + 1 && ran[VMC_DISK_GROW0] == 0, "a click grows that disk");
+    st_crashed = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED, "a crashed machine: greyed");
+    st_crashed = st_ngrow = 0;
+    /* Machine > Memory */
+    HMENU mm = GetSubMenu(vmw.bar, 0);
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
+    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1024 MB (fixed: no maximum in Settings)") &&
+          (GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "Memory without a maximum: greyed, with why: %ls", w);
+    st_mem = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
+    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1536 of at most 4096 MB...") &&
+          !(GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "with one: on, the size shown: %ls", w);
+    before = ran[VMC_MEMORY];
+    SendMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(VMC_MEMORY), 0);
+    CHECK(ran[VMC_MEMORY] == before + 1, "a click runs it");
+    st_mem = 0;
     DestroyWindow(h);
 }
 /* Devices > Monitors: monitors 2..N ticked while connected, a click

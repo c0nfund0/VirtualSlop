@@ -789,7 +789,7 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_DBG_KEYS, PG_GENERAL }, { IDC_DBG_INTR, PG_GENERAL }, { IDC_DBG_AHCI, PG_GENERAL }, { IDC_DBG_XHCI, PG_GENERAL },
     { IDC_DBG_EXITS, PG_GENERAL }, { IDC_DBG_VPCOUNT, PG_GENERAL }, { IDC_DBG_GPUFLUSH, PG_GENERAL }, { IDC_DBG_BOOT, PG_GENERAL },
     { IDC_EXTRA, PG_GENERAL },
-    { IDC_RAM, PG_SYSTEM }, { IDC_CPUS, PG_SYSTEM }, { IDC_FIRMWARE, PG_SYSTEM }, { IDC_OVMF, PG_SYSTEM }, { IDC_OVMF_BROWSE, PG_SYSTEM },
+    { IDC_RAM, PG_SYSTEM }, { IDC_MEM_MAX, PG_SYSTEM }, { IDC_MEM_NOW, PG_SYSTEM }, { IDC_CPUS, PG_SYSTEM }, { IDC_FIRMWARE, PG_SYSTEM }, { IDC_OVMF, PG_SYSTEM }, { IDC_OVMF_BROWSE, PG_SYSTEM },
     { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM }, { IDC_HYPERV, PG_SYSTEM }, { IDC_X2APIC, PG_SYSTEM }, { IDC_PRIORITY, PG_SYSTEM }, { IDC_CPULIMIT, PG_SYSTEM },
     { IDC_VGA, PG_DISPLAY }, { IDC_GPU3D, PG_DISPLAY }, { IDC_MONITORS, PG_DISPLAY }, { IDC_USB, PG_DISPLAY }, { IDC_VINPUT, PG_DISPLAY },
     { IDC_DISKS, PG_STORAGE }, { IDC_DISK_ADD, PG_STORAGE }, { IDC_DISK_CREATE, PG_STORAGE }, { IDC_CD_ADD, PG_STORAGE },
@@ -925,6 +925,7 @@ static const char *ui_bus_name(const char *bus, int role, HWND d)
     if (role == DR_CD) return "default";
     return !strcmp(bus, "ide") ? "IDE" : !strcmp(bus, "ahci") ? "SATA (AHCI)" : !strcmp(bus, "virtio") ? "virtio-blk" : "as the boot disk";
 }
+static void ui_disk_size_state(HWND d, int s);   /* manager_disk_win.h */
 static void ui_drives_show(HWND d)
 {
     HWND lv = GetDlgItem(d, IDC_DISKS);
@@ -945,7 +946,7 @@ static void ui_drives_show(HWND d)
     int s = ui_lv_sel(d, IDC_DISKS);
     EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
-    EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
+    ui_disk_size_state(d, s);
     int extra = 0;
     for (int i = 0; i < g_ndrv; i++) extra += g_drv[i].role == DR_EXTRA;
     int full = extra >= MGR_DISKS;

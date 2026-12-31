@@ -26,6 +26,8 @@ struct nvme_state nv;
 #define CSTS_CFS 2u
 #define CSTS_SHST_DONE (2u << 2)
 #define NVME_VS  0x00010400u                  /* 1.4 */
+#define AEN_NS_ATTR 0x100u                     /* OAES and feature 0Bh, bit 8: Namespace Attribute Notices */
+#define LOG_CHANGED_NS 0x04u                   /* log page: Changed Namespace List */
 #define PAGE     4096u
 
 /* statuses: (status code type << 8) | status code; DNR is added on errors */
@@ -112,7 +114,7 @@ static int cq_full(const NvmeCq *c) { return (c->tail + 1) % c->size == c->head;
 /* Is [base, base + n * esz) page-aligned guest RAM? */
 static int nv_ring_ok(uint64_t base, uint32_t n, uint32_t esz)
 {
-    return base && !(base & (PAGE - 1)) && gpa_ptr(base, (uint64_t)n * esz) != NULL;
+    return base && !(base & (PAGE - 1)) && gpa_snap_ok(base, (uint64_t)n * esz);   /* a snapshot's rings too */
 }
 
 /* The completion of command `cmd` taken from SQ sqid: status st, DW0 dw0.
@@ -353,6 +355,7 @@ static void nv_id_ctrl(uint8_t *b)
     b[72] = 6;                                            /* RAB */
     b[77] = NVME_MDTS;
     pu32(b + 80, NVME_VS);
+    pu32(b + 92, AEN_NS_ATTR);                            /* OAES: the namespace's size may change (nvme_disk_grown()) */
     b[111] = 1;                                           /* CNTRLTYPE: I/O controller */
     b[258] = 3;                                           /* ACL: 4 Aborts */
     b[259] = NVME_AER_MAX - 1;                            /* AERL */
@@ -405,6 +408,33 @@ static int nv_identify(const uint8_t *cmd)
     return nv_xfer(cmd, b, PAGE, 1);
 }
 
+/* The Namespace Attribute Changed event (a notice, 02h/00h, about the
+ * Changed Namespace List): completes one outstanding Asynchronous Event
+ * Request when the guest enabled the notice. Sent once per read of that
+ * log, as the specification masks an event type until its log is read;
+ * what cannot be sent yet (no request outstanding, the notice not
+ * enabled, the queue full) stays due and is looked at after every batch. */
+static void nv_events(void)
+{
+    if (!nv.ns_changed || nv.ns_sent || !nv.naer || !(nv.f_aec & AEN_NS_ATTR)) return;
+    if (!nv_ready() || !nv_dma_ok() || nv.held || !nv.cq[0].on || cq_full(&nv.cq[0])) return;
+    uint8_t cmd[4] = { 0x0C, 0, 0, 0 };
+    pu16(cmd + 2, nv.aer_cid[0]);
+    nv.naer--;
+    memmove(nv.aer_cid, nv.aer_cid + 1, nv.naer * sizeof nv.aer_cid[0]);
+    nv.ns_sent = 1;
+    nv_post(0, cmd, ST_OK, 0x02u | 0x00u << 8 | LOG_CHANGED_NS << 16);
+}
+
+int nvme_disk_grown(void)
+{
+    if (!nv_ready()) return 0;                /* the driver reads the size when it starts the controller */
+    nv.ns_changed = 1;
+    nv_events();
+    nv_irqs();
+    return (nv.f_aec & AEN_NS_ATTR) != 0;
+}
+
 static int nv_get_log(const uint8_t *cmd)
 {
     uint8_t b[PAGE];
@@ -427,12 +457,18 @@ static int nv_get_log(const uint8_t *cmd)
         b[0] = 1;
         pstr(b + 8, 8, "1.0");
         break;
+    case LOG_CHANGED_NS:                                  /* up to 1024 namespace IDs, then zeros */
+        size = PAGE;
+        if (nv.ns_changed) pu32(b, 1);
+        break;
     default: return ST_LOG_INVALID;
     }
     if (len > PAGE || (off & 3) || off >= size) return ST_BAD_FIELD;
     memmove(b, b + off, (size_t)(size - off));
     memset(b + (size - off), 0, (size_t)(PAGE - (size - off)));
-    return nv_xfer(cmd, b, len, 1);
+    int st = nv_xfer(cmd, b, len, 1);
+    if (!st && lid == LOG_CHANGED_NS && !(c10 >> 15 & 1)) nv.ns_changed = nv.ns_sent = 0;   /* read (Retain Asynchronous Event off) */
+    return st;
 }
 
 static int nv_features(const uint8_t *cmd, int set, uint32_t *dw0)
@@ -541,7 +577,7 @@ static int nv_admin(const uint8_t *cmd, uint32_t *dw0)
     case 0x08: *dw0 = 1; return ST_OK;        /* Abort: "not aborted" (every command is finished or held) */
     case 0x09: return nv_features(cmd, 1, dw0);
     case 0x0A: return nv_features(cmd, 0, dw0);
-    case 0x0C:                                 /* Asynchronous Event Request: kept, no events come */
+    case 0x0C:                                 /* Asynchronous Event Request: kept for nv_events() */
         if (nv.naer >= NVME_AER_MAX) return ST_AER_LIMIT;
         nv.aer_cid[nv.naer++] = le16(cmd + 2);
         return ST_NO_CQE;
@@ -578,6 +614,7 @@ static void nv_run(void)
         }
     }
 out:
+    nv_events();
     nv_irqs();
     if (nv.more) kick();   /* CPU 0 to machine_poll() soon */
 }
@@ -625,6 +662,7 @@ static void nv_ctrl_reset(void)
     memset(nv.sq, 0, sizeof nv.sq);
     memset(nv.cq, 0, sizeof nv.cq);
     nv.naer = 0;
+    nv.ns_changed = nv.ns_sent = 0;           /* the guest identifies the namespace again */
     nv.held = 0;
     nv.more = 0;
     nv.intms = 0;
@@ -786,16 +824,20 @@ void nvme_register(void)
 }
 
 /* ---------------------------------------------------------- snapshot
- * Section NVM0: u8 layout version (NVME_SNAP_VERSION), u8 present; when
- * present: u64 blocks, the registers, the features, every queue, the
- * outstanding event requests' command ids and the MSI-X table. Between
+ * Section NVM0: u8 layout version, u8 present; when present: u64 blocks,
+ * the registers, the features, every queue, the outstanding event
+ * requests' command ids and the MSI-X table. Layout 2 adds u8: bit 0 the
+ * Changed Namespace List names the namespace, bit 1 its event was sent.
+ * It is written only while bit 0 is set (the disk grew and the guest has
+ * not read the list yet), so other snapshots load in older vslops. Between
  * commands only (nvme_busy()). Everything is checked before any of it is
  * used: a damaged or hostile file is refused, never half applied. */
 void snap_save_nvme(SnapBuf *out)
 {
     SnapBuf b = { 0 };
     int present = nv.pci != NULL && nv.disk != NULL;
-    snap_pu8(&b, NVME_SNAP_VERSION);
+    int ev = present && nv.ns_changed;
+    snap_pu8(&b, ev ? NVME_SNAP_VERSION : 1);
     snap_pu8(&b, (uint8_t)present);
     if (present) {
         snap_pu64(&b, nv.disk->nsec);
@@ -820,6 +862,7 @@ void snap_save_nvme(SnapBuf *out)
         snap_pu32(&b, (uint32_t)nv.msix.nvec);
         snap_pbytes(&b, nv.msix.tab, sizeof nv.msix.tab);
         snap_pbytes(&b, nv.msix.pending, sizeof nv.msix.pending);
+        if (ev) snap_pu8(&b, (uint8_t)(1 | (nv.ns_sent ? 2 : 0)));
     }
     snap_section(out, SNAP_T_NVME, &b);
 }
@@ -837,7 +880,7 @@ int snap_load_nvme(SnapRd *r, int apply)
     uint8_t ver, present;
     int here = nv.pci != NULL && nv.disk != NULL;
     if (!snap_gu8(r, &ver) || !snap_gu8(r, &present)) return 0;
-    if (ver != NVME_SNAP_VERSION) return snap_fail("the snapshot's NVMe state has layout %u; this vslop reads %u", ver, NVME_SNAP_VERSION);
+    if (ver < 1 || ver > NVME_SNAP_VERSION) return snap_fail("the snapshot's NVMe state has layout %u; this vslop reads up to %u", ver, NVME_SNAP_VERSION);
     if (present > 1) return snap_fail("the snapshot's NVMe state is damaged");
     if (present != here) return snap_fail("the snapshot was taken %s -hd-bus nvme; this machine is %s it",
                                           present ? "with" : "without", here ? "with" : "without");
@@ -847,7 +890,7 @@ int snap_load_nvme(SnapRd *r, int apply)
     *t = nv;
     uint64_t nsec;
     uint32_t fv[9], nvec;
-    uint8_t nvc, nq;
+    uint8_t nvc, nq, ev = 0;
     int ok = snap_gu64(r, &nsec) && snap_gu32(r, &t->cc) && snap_gu32(r, &t->csts) && snap_gu32(r, &t->aqa) &&
              snap_gu32(r, &t->intms) && snap_gu64(r, &t->asq) && snap_gu64(r, &t->acq) && snap_gu16(r, &t->nsq) &&
              snap_gu16(r, &t->ncq) && snap_gu8(r, &t->nq_set);
@@ -868,6 +911,7 @@ int snap_load_nvme(SnapRd *r, int apply)
     for (int i = 0; ok && i < t->naer; i++) ok = snap_gu16(r, &t->aer_cid[i]);
     ok = ok && snap_gu32(r, &nvec) && nvec == (uint32_t)nv.msix.nvec &&
          snap_gfixed(r, t->msix.tab, sizeof t->msix.tab) && snap_gfixed(r, t->msix.pending, sizeof t->msix.pending);
+    if (ok && ver >= 2) ok = snap_gu8(r, &ev) && (ev == 1 || ev == 3);
     if (!ok) { free(t); return snap_fail("the snapshot's NVMe state is damaged"); }
     t->f_arb = fv[0]; t->f_pm = fv[1]; t->f_tmp_over = fv[2]; t->f_tmp_under = fv[3]; t->f_err = fv[4];
     t->f_vwc = fv[5]; t->f_coal = fv[6]; t->f_wa = fv[7]; t->f_aec = fv[8];
@@ -909,6 +953,7 @@ int snap_load_nvme(SnapRd *r, int apply)
         memcpy(nv.aer_cid, t->aer_cid, sizeof nv.aer_cid);
         memcpy(nv.msix.tab, t->msix.tab, sizeof nv.msix.tab);
         memcpy(nv.msix.pending, t->msix.pending, sizeof nv.msix.pending);
+        nv.ns_changed = ev & 1; nv.ns_sent = ev >> 1 & 1;
         nv.held = 0;
         nv.more = 1;   /* commands the guest posted behind a full completion queue: the poll looks */
         UNLOCK();

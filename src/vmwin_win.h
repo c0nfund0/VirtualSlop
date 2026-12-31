@@ -73,6 +73,11 @@ typedef struct {
     int ncard;               /* Network cable's entries: the network cards (0.7.0) */
     int card_up[4];          /* ... the cable in */
     char card_what[4][80];   /* ... "virtio-net, NAT" (net_link.h nlink_describe()) */
+    int mem_ok;              /* Machine > Memory...: 0 greyed, the text says why */
+    char mem_text[120];      /* "1024 MB, at most 4096 MB" */
+    int ngrow;               /* Grow disk's entries: the hard disks, in the order VMC_DISK_GROW0 + i names them */
+    int grow_ok[VMC_DISK_GROWS];          /* 0: greyed, the text says why */
+    char grow_text[VMC_DISK_GROWS][200];  /* "disk.img (NVMe, 128 GB)" */
 } VmwState;
 
 typedef struct {
@@ -135,6 +140,8 @@ static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens 
 static HMENU vmw_mon_menus[2];   /* Devices > Monitors: filled when it opens (vmw_mon_fill()) */
 static HMENU vmw_net_menus[2];   /* Devices > Network cable: filled when it opens (vmw_net_fill()) */
 
+static HMENU vmw_grow_menus[2];  /* Devices > Grow disk: the same (vmw_grow_fill()) */
+
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
 {
@@ -156,6 +163,8 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_POWER_BUTTON, L"Press the power &button (shut down)");
     vmw_item(m, VMC_POWEROFF, L"Power &off...");
     vmw_item(m, VMC_SAVESTATE, L"Sa&ve state and power off");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_MEMORY, L"&Memory...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SNAP_SAVE, L"&Save snapshot");
     vmw_item(m, VMC_SNAP_LOAD, L"&Load snapshot...");
@@ -210,6 +219,12 @@ static void vmwin_build(HMENU parent, int bar)
         AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"&Monitors");
         vmw_mon_menus[bar ? 0 : 1] = d;
     }
+    {
+        HMENU g = CreatePopupMenu();
+        AppendMenuW(g, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)g, L"Gro&w disk");
+        vmw_grow_menus[bar ? 0 : 1] = g;
+    }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
     m = CreatePopupMenu();
@@ -240,6 +255,7 @@ static void vmwin_build(HMENU parent, int bar)
 }
 
 /* Checks and greyed items, from the machine's state (WM_INITMENUPOPUP) */
+static void vmw_menu_text(const char *utf8, wchar_t *out, int n);
 static void vmwin_update(HMENU m)
 {
     VmwState s;
@@ -275,6 +291,15 @@ static void vmwin_update(HMENU m)
     VMW_CK(VMC_SEAMLESS, s.seamless);
     VMW_EN(VMC_SEAMLESS, s.seamless || s.seamless_ok);
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
+    {
+        wchar_t t[300], w[250];
+        const char *why = NULL;
+        int can = ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, VMC_MEMORY, &why);
+        vmw_menu_text(can ? s.mem_text : why ? why : "not with this engine", w, 250);
+        _snwprintf(t, 299, L"&Memory: %ls%ls", w, can && s.mem_ok ? L"..." : L"");
+        t[299] = 0;
+        ModifyMenuW(m, VMW_ID(VMC_MEMORY), MF_BYCOMMAND | MF_STRING | (can && s.mem_ok ? 0 : MF_GRAYED), VMW_ID(VMC_MEMORY), t);
+    }
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
     VMW_EN(VMC_CD_INSERT, s.cdrom);
@@ -366,6 +391,41 @@ static void vmw_mon_fill(HMENU m)
     if (s.monitors < 2)
         AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_MONITOR0 + 1),
                     can ? L"(one monitor: more with -monitors, or Settings > Display)" : L"(this VM's engine shows one monitor)");
+}
+/* A menu item's text from outside (a file name): no accelerator, no tab */
+static void vmw_menu_text(const char *utf8, wchar_t *out, int n)
+{
+    wchar_t w[260];
+    int o = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 260)) w[0] = 0;
+    for (int i = 0; w[i] && o < n - 2; i++) {
+        if (w[i] == L'&') out[o++] = L'&';
+        out[o++] = w[i] < 0x20 ? L'?' : w[i];
+    }
+    out[o] = 0;
+}
+
+/* Devices > Grow disk, as it opens: every hard disk, those that cannot
+ * grow while the VM runs greyed, saying why */
+static void vmw_grow_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    const char *why = NULL;
+    wchar_t t[300];
+    memset(&s, 0, sizeof s);
+    if (!ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, VMC_DISK_GROW0, &why)) {
+        vmw_menu_text(why ? why : "not with this engine", t, 300);
+        AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), t);
+        return;
+    }
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ngrow && i < VMC_DISK_GROWS; i++) {
+        vmw_menu_text(s.grow_text[i], t, 296);
+        if (s.grow_ok[i]) wcscat(t, L"...");
+        AppendMenuW(m, MF_STRING | (s.crashed || !s.grow_ok[i] ? MF_GRAYED : 0), VMW_ID(VMC_DISK_GROW0 + i), t);
+    }
+    if (!s.ngrow) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"(this VM has no hard disk)");
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -917,6 +977,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
         else if ((HMENU)w == vmw_mon_menus[0] || (HMENU)w == vmw_mon_menus[1]) vmw_mon_fill((HMENU)w);
         else if ((HMENU)w == vmw_net_menus[0] || (HMENU)w == vmw_net_menus[1]) vmw_net_fill((HMENU)w);
+        else if ((HMENU)w == vmw_grow_menus[0] || (HMENU)w == vmw_grow_menus[1]) vmw_grow_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case WM_MENUSELECT:   /* a greyed item the engine cannot do: its reason in the title */

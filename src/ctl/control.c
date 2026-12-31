@@ -46,6 +46,8 @@
 #include "version.h"          /* version: VSLOP_VERSION_NUM */
 #include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
 #include "dev/dev_ahci.h"      /* disk attach|detach */
+#include "ctl/ctl_disk.h"      /* disk list|grow */
+#include "ctl/ctl_memory.h"    /* memory [set] */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -230,6 +232,7 @@ void ctl_service(void)
  * guest RAM is read or written in place, so every CPU stays parked even if
  * a "resume" comes meanwhile (it takes effect afterwards). */
 static volatile atom_t ctl_snap_busy;
+int ctl_snapshot_busy(void) { return ATOM_LOAD(&ctl_snap_busy) != 0; }
 static int ctl_held(int cpu)
 {
     if (vm_crashed) return !(cpu == 0 && g_reset);
@@ -312,6 +315,7 @@ static void ctl_snap_busy_set(int on)
 {
     if (!on && snap_now_ns) { snap_now_ns = 0; ctl_plat_snap_cpus(0, 0); }   /* the moment ends (ctl_snap_moment()) */
     ATOM_XCHG(&ctl_snap_busy, (atom_t)on);
+    if (on) { LOCK(); UNLOCK(); }   /* a `disk grow` that saw it clear (ctl_snapshot_busy()) has finished */
     if (!on) ctl_park_wake();
 }
 /* One look at the stopping point for CPU `cpu`, on its own thread: park
@@ -591,6 +595,14 @@ static const char CTL_HELP[] =
     "                         SATA hot-plug; with -config also into vm.cfg, for the next start\n"
     "  disk detach N          take the extra disk on AHCI port N off (flushed first; refused while\n"
     "                         it has commands in flight), and out of vm.cfg\n"
+    "  disk list              every hard disk: its name (hd, virtio1, ahci3...), controller, size in MB,\n"
+    "                         \"grow\" or \"fixed\", file name; after a fixed one, a line with why\n"
+    "  disk grow DISK SIZE    make the disk with that name larger while the guest runs, to SIZE MB (or\n"
+    "                         40G, 1T; never smaller): NVMe and virtio-blk; the guest then extends its\n"
+    "                         partition\n"
+    "  memory                 the guest's memory in MB: what it started with, now, asked for, the most\n"
+    "  memory set SIZE        ask for SIZE MB (or 6G) of memory in all while the guest runs, between -m and\n"
+    "                         -mem-max; its driver (virtio-mem) does the change; kept in vm.cfg (mem-now)\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -870,6 +882,7 @@ static void ctl_cmd_stat(CtlConn *c)
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
+    if (g_mem_max) { char vs[300]; vmem_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
     if (g_rng) { char rs[200]; vrng_stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
     { char us[4096]; usb_pass_stat(us, sizeof us); if (*us) co_put(&o, us, strlen(us)); }
     if (ctl_media) { char rs[600]; ctl_media->stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
@@ -1367,7 +1380,8 @@ static void ctl_cmd_cdrom(CtlConn *c, const char *p)
 }
 
 /* ------------------------------------------------------------ disk hot-plug
- * "disk", "disk attach FILE [bus=ahci]", "disk detach N" (0.6). FILE is a
+ * "disk", "disk attach FILE [bus=ahci]", "disk detach N" (0.6); "disk
+ * list" and "disk grow DISK SIZE" are ctl_disk.c. FILE is a
  * bare name ending in .img, .raw, .vhd or .vhdx in the VM's folder (-config) or else
  * the -snapdir folder, as cdrom insert's: a control client must not make
  * any host file a disk the guest writes. The image is raw, a VHD
@@ -1487,6 +1501,18 @@ int ctl_disk_detach(int port, char *msg, size_t msgn)
     snprintf(msg, msgn, "disk: %s off AHCI port %d%s%s", b, port, fl ? "" : " (its last flush failed)", note);
     return 1;
 }
+static void ctl_disk_list(CtlConn *c)
+{
+    CtlDiskInfo d[CTL_DISKS_MAX];
+    int n = ctl_disks(d, CTL_DISKS_MAX);
+    CtlOut o = { 0 };
+    for (int i = 0; i < n; i++) {
+        co_printf(&o, "%s %s %llu %s %s\n", d[i].id, d[i].bus, (unsigned long long)(d[i].bytes >> 20), d[i].why ? "fixed" : "grow", d[i].name);
+        if (d[i].why) co_printf(&o, "why %s %s\n", d[i].id, d[i].why);
+    }
+    ctl_data(c, &o, "text");
+    free(o.p);
+}
 static void ctl_cmd_disk(CtlConn *c, const char *p)
 {
     size_t an, bn, en, xn;
@@ -1513,8 +1539,14 @@ static void ctl_cmd_disk(CtlConn *c, const char *p)
         ctl_reply(c, "OK ahci %s", any ? list : have ? "none" : "(no AHCI controller)");
         return;
     }
+    if (ctl_is(a, an, "list") && !bn) { ctl_disk_list(c); return; }
     int ok;
-    if (ctl_is(a, an, "attach") && bn && !xn && (!en || ctl_is(e, en, "bus=ahci")) && bn < 256) {
+    if (ctl_is(a, an, "grow") && en && !xn && bn < 12 && en < 24) {
+        char id[12], size[24];
+        memcpy(id, b, bn); id[bn] = 0;
+        memcpy(size, e, en); size[en] = 0;
+        ok = ctl_disk_grow(id, size, msg, sizeof msg);
+    } else if (ctl_is(a, an, "attach") && bn && !xn && (!en || ctl_is(e, en, "bus=ahci")) && bn < 256) {
         char name[256];
         memcpy(name, b, bn); name[bn] = 0;
         ok = ctl_disk_attach(name, msg, sizeof msg);
@@ -1523,9 +1555,23 @@ static void ctl_cmd_disk(CtlConn *c, const char *p)
         if (!ctl_num(b, bn, 0, &v) || v >= AHCI_PORTS) { ctl_reply(c, "ERR disk detach N: N is an AHCI port, 0-%d", AHCI_PORTS - 1); return; }
         ok = ctl_disk_detach((int)v, msg, sizeof msg);
     } else {
-        ctl_reply(c, "ERR disk [attach FILE [bus=ahci] | detach N]");
+        ctl_reply(c, "ERR disk [list | grow DISK SIZE | attach FILE [bus=ahci] | detach N]");
         return;
     }
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
+/* memory [set SIZE]: ctl_memory.h */
+static void ctl_cmd_memory(CtlConn *c, const char *p)
+{
+    size_t an, bn, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn);
+    ctl_word(&p, &xn);
+    char msg[900], size[24];
+    if (!an) { ctl_memory_line(msg, sizeof msg); ctl_reply(c, "OK memory %s", msg); return; }
+    if (!ctl_is(a, an, "set") || !bn || xn || bn >= sizeof size) { ctl_reply(c, "ERR memory [set SIZE]"); return; }
+    memcpy(size, b, bn); size[bn] = 0;
+    int ok = ctl_memory_set(size, msg, sizeof msg);
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
@@ -2075,6 +2121,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
+    else if (ctl_is(w, n, "memory")) ctl_cmd_memory(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "nic")) ctl_cmd_nic(c, p);

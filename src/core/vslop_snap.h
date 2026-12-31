@@ -44,7 +44,8 @@
  *
  * Size: any, and the RAM is never copied whole. A save builds the device
  * sections in memory and writes the file in pieces (host_save_pieces()):
- * the header, the RAM straight from guest memory, the rest. A load
+ * the header, the RAM straight from guest memory (then the memory added
+ * while running, section HRM0: dev/dev_virtio_mem.h), the rest. A load
  * (snap_open()) reads everything but the RAM's bytes, checks it all, and
  * only then reads the RAM straight into guest memory; if that read fails
  * part-way, the control port marks the machine crashed (reset it). Every
@@ -95,7 +96,7 @@ int snap_read(const char *path, uint8_t **buf, size_t *n);
 /* A streamed load (the control port, docs above): snap_open() reads all
  * but the RAM's bytes, snap_apply_file() checks (apply 0) or applies them,
  * snap_load_ram() reads the RAM straight into guest memory, snap_close(). */
-typedef struct { HostFile f; int open; uint8_t *buf; size_t n; uint64_t ram_at; } SnapFile;
+typedef struct { HostFile f; int open; uint8_t *buf; size_t n; uint64_t ram_at, hot_at; } SnapFile;   /* hot_at: HRM0's contents in the file, 0 without */
 int snap_open(const char *path, SnapFile *sf);
 int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus);
 int snap_load_ram(const SnapFile *sf);

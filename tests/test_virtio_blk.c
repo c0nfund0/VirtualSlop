@@ -19,7 +19,10 @@
  *   - a full host drive: the write is held, the machine pauses (`stat`),
  *     the retry and `resume` complete it with the data intact; -werror
  *     report; -disk-reserve; a device reset while held;
- *   - snapshots: refused while held, the section round-trips.
+ *   - snapshots: refused while held, the section round-trips;
+ *   - the disk made larger while the driver runs (`disk grow hd SIZE`):
+ *     capacity, generation, the configuration interrupt (MSI-X and INTx),
+ *     none before DRIVER_OK; the new sectors used, the old data intact.
  * tests/test_virtio_blk.sh runs it under ASan and UBSan.
  */
 #define STUB_OWN_FILES
@@ -570,6 +573,48 @@ static void test_snapshot(void)
     CHECK(req(VBLK_T_IN, 0, (uint32_t[]){ 512 }, 1, 1, NULL) == VBLK_S_OK, "still works");
 }
 
+static void test_grow(void)
+{
+    const uint64_t MBs = 2048;
+    uint32_t d1[1] = { 512 };
+    CHECK(drv_setup(FEAT_ALL), "set up");
+    mw(0x2010, 4, 0xFEE00000u); mw(0x2014, 4, 0); mw(0x2018, 4, 0x77); mw(0x201C, 4, 0);
+    mw(0x10, 2, 1);                           /* configuration changes on MSI-X vector 1 */
+    uint64_t cap = dc32(0) | (uint64_t)dc32(4) << 32;
+    CHECK(cap == 128 * MBs, "128 MB before");
+    CHECK(req(VBLK_T_IN, 128 * MBs, d1, 1, 1, NULL) == VBLK_S_IOERR, "past the end: IOERR");
+    const char *r = ctl("disk list");
+    CHECK(strstr(r, "\nhd virtio 128 grow disk.raw\n"), "disk list: %s", r);
+    LOCK(); disk_hold = DG_FULL; UNLOCK();
+    CHECK(strstr(r = ctl("disk grow hd 192"), "ERR disk grow: the machine is held"), "held: %s", r);
+    LOCK(); disk_hold = DG_RUN; UNLOCK();
+    uint8_t gen = (uint8_t)mr(0x15, 1);
+    (void)mr(0x800, 1);
+    CHECK(!strncmp(r = ctl("disk grow hd 128M"), "OK", 2) && mr(0x15, 1) == gen, "the same size: nothing changes: %s", r);
+    unsigned irq0 = stub_msi_n;
+    r = ctl("disk grow virtio0 192");
+    CHECK(!strncmp(r, "OK disk: virtio0 disk.raw is 192 MB (was 128 MB); the guest is told: ", 69), "grown: %s", r);
+    cap = dc32(0) | (uint64_t)dc32(4) << 32;
+    CHECK(cap == 192 * MBs && mr(0x15, 1) == (uint8_t)(gen + 1), "capacity and generation");
+    CHECK(stub_msi_n == irq0 + 1 && stub_msi_data == 0x77 && !mr(0x800, 1), "one MSI-X message, the configuration vector (%u, %X)", stub_msi_n - irq0, stub_msi_data);
+    CHECK(req(VBLK_T_IN, 128 * MBs, d1, 1, 1, NULL) == VBLK_S_OK && req(VBLK_T_OUT, 192 * MBs - 1, d1, 1, 0, NULL) == VBLK_S_OK, "the new sectors");
+    CHECK(req(VBLK_T_IN, 192 * MBs, d1, 1, 1, NULL) == VBLK_S_IOERR, "past the new end: IOERR");
+    /* before DRIVER_OK: the size, no interrupt */
+    mw(0x14, 1, 0); mw(0x14, 1, 1); mw(0x14, 1, 3);
+    (void)mr(0x800, 1);
+    CHECK(strstr(r = ctl("disk grow hd 200"), "the guest runs no driver") && mr(0x800, 1) == 0 && dc32(0) == 200 * MBs, "no driver yet: %s", r);
+    LOCK(); machine_reset(); UNLOCK();
+    pci_bios_place();
+    cfg_wr(4, 2, 7);
+    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    CHECK(drv_setup(FEAT_ALL) && dc32(0) == 200 * MBs, "a machine reset keeps the size");
+    CHECK(!strncmp(r = ctl("disk grow hd 208"), "OK", 2) && vb.v.pci->irq_level && mr(0x800, 1) == 2 && mr(0x800, 1) == 0 && !vb.v.pci->irq_level,
+          "MSI-X off: INTx and the ISR's configuration bit, cleared by the read: %s", r);
+    /* above 2^32 sectors: both halves (a sparse image) */
+    r = ctl("disk grow hd 3T");
+    CHECK(!strncmp(r, "OK", 2) && dc32(0) == 0x80000000u && dc32(4) == 1, "3 TB: %08X %08X %s", dc32(4), dc32(0), r);
+}
+
 /* -virtio-blk-empty (a separate run: devices register once per process):
  * the hard disk stays on AHCI port 0, and 00:07.0 is a virtio-blk device
  * with an empty read-only disk, for Windows to install viostor on */
@@ -630,6 +675,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "-- budget\n");   test_budget();
     fprintf(stderr, "-- full\n");     test_full();
     fprintf(stderr, "-- snapshot\n"); test_snapshot();
+    fprintf(stderr, "-- grow\n");     test_grow();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

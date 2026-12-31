@@ -350,9 +350,12 @@ one per vCPU), every device (`PIC0`, `PIT0`, ... `RNG0`). The last
 character of a tag is the section's own version. A section this vslop does
 not know is skipped; a device's section added after format 5 was set
 (virtio-serial, virtio-input, virtio-blk, HD Audio, the network cards,
-`-drive`, a live snapshot's link, virtio-rng) is optional, so an older
+`-drive`, a live snapshot's link, virtio-rng, virtio-mem) is optional, so an older
 file without it loads when the machine can do without (the device starts
-as at power-on, or the load is refused with the reason). The CPU sections
+as at power-on, or the load is refused with the reason). `VMM0`
+(virtio-mem) is there with `-mem-max` only, and `HRM0`, right after the
+RAM, only when the guest had been given memory above `-m`: which blocks,
+then their contents. Such a file needs the same `-m` and `-mem-max`. The CPU sections
 hold each platform's own encoding of the local APIC and pending events:
 a file from Linux/KVM loads only on Linux/KVM, one from Windows/WHP only
 on WHP. HD Audio's section `HDA0` is versioned inside (the byte after
@@ -441,7 +444,7 @@ vslop-manager:
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
   `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
-  `accel`, from 0.6.4 `priority`, `cpu-limit`, and from 0.7 `tpm-protect`), whose values may still change;
+  `accel`, from 0.6.4 `priority`, `cpu-limit`, and from 0.7 `tpm-protect`, `mem-max`, `mem-now`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on

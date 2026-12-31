@@ -39,6 +39,7 @@
 #include "version.h"
 #include "core/engine.h"
 
+#define VMC_DISK_GROWS 9     /* hard disks a machine can have (CTL_DISKS_MAX) */
 /* The window's commands. The Windows menu's ids are VMW_ID(cmd). */
 enum {
     VMC_NONE = 0,
@@ -70,6 +71,9 @@ enum {
     VMC_NET_CABLE0,          /* Devices > Network cable > card N: VMC_NET_CABLE0 + N toggles its cable (0.7.0;
                               * control.c ctl_nic_link()) */
     VMC_NET_CABLE_LAST = VMC_NET_CABLE0 + 3,
+    VMC_DISK_GROW0,          /* Devices > Grow disk > the menu's disk N (ctl/ctl_disk.h) */
+    VMC_DISK_GROW_LAST = VMC_DISK_GROW0 + VMC_DISK_GROWS - 1,
+    VMC_MEMORY,              /* Machine > Memory... (ctl/ctl_memory.h) */
     VMC_COUNT
 };
 
@@ -243,10 +247,12 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_RECORD: return ECAP_RECORD;
     case VMC_CD_INSERT: case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
+    case VMC_MEMORY: return ECAP_MEMORY;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
         if (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST) return ECAP_NET_CABLE;
         if (cmd >= VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) return ECAP_MONITORS;
+        if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) return ECAP_DISK_GROW;
         return -1;
     }
 }
