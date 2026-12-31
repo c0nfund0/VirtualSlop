@@ -106,6 +106,9 @@ int hcs_view_front(void);
 /* Any thread: the open window, or NULL (hcs_win.c's watchdog hides it
  * when its thread hangs after the VM ended) */
 HWND hcs_view_hwnd(void);
+/* The window was hidden, not taken down, as the VM ended: the RDP control
+ * still lives, so the process ends without an orderly exit */
+int hcs_view_left(void);
 
 /* ---- hcs_fast_win.c: the fast view, a child window of the VM's window.
  * Posts msg to parent with wParam HCS_FAST_EV_* when its state changes.

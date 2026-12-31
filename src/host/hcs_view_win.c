@@ -666,13 +666,28 @@ static int hv_connected_prop(void)
     return r;
 }
 
+/* The VM is off: the window hidden, not destroyed. Destroying it (the RDP
+ * control inside it, whose VM is gone) hung on the owner's PC, and the
+ * process ends after the cleanup anyway (hcs_win.c, hcs_view_left()). */
+static volatile LONG hv_left;
+static void hv_ov_set(const wchar_t *text, int mode);
+static void hv_leave(HWND h)
+{
+    if (InterlockedExchange(&hv_left, 1)) return;
+    vlog(LOG_NOTE, "the VM's window: the VM has ended: hiding the window (its parts go with the process)");
+    KillTimer(h, TIMER_POLL);
+    KillTimer(h, TIMER_MODE);
+    hv_ov_set(NULL, 0);
+    if (hv.pz) ShowWindow(hv.pz, SW_HIDE);
+    ShowWindow(h, SW_HIDE);
+    hv_front_wnd = NULL;
+    ClipCursor(NULL);
+    PostQuitMessage(0);
+}
+
 static void hv_timer(HWND h)
 {
-    if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0) {
-        vlog(LOG_NOTE, "the VM's window: the VM has ended: closing the window");
-        DestroyWindow(h);
-        return;
-    }
+    if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0) { hv_leave(h); return; }
     ULONGLONG age = GetTickCount64() - hv.state_since;
     if (hv.state == 0 && age >= HV_RETRY_MS) {
         if (hv.need_new) {
@@ -1432,7 +1447,8 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         else if (wp == TIMER_MODE) { hv_pause_tick(); hv_mode_tick(); hv_focus_tick(); hv_rehook_tick(); }
         return 0;
     case WM_CLOSE:
-        if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0 || hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
+        if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0) hv_leave(h);
+        else if (hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
         return 0;
     case WM_DROPFILES:
         if (hv.v->agent) agw_drop(h, (HDROP)wp);
@@ -1543,6 +1559,7 @@ int hcs_view_run(const HcsView *v)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (hv_left) return 0;   /* nothing taken down: other threads may still use it, the process ends next */
     rc = 0;
     vlog(LOG_NOTE, "the VM's window: closed; taking it down");
 out:
@@ -1588,3 +1605,4 @@ int hcs_view_front(void)
     return h && IsWindow(h) && PostMessageW(h, WM_APP_FRONT, 0, 0);
 }
 HWND hcs_view_hwnd(void) { return hv_front_wnd; }
+int hcs_view_left(void) { return hv_left != 0; }

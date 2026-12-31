@@ -287,8 +287,10 @@ the compute system, the files' access, the network endpoint, the guest
 state); the network's step gives up after 30 s (the next start or a
 restart removes what is left), the guest state's sealing is never cut
 short. Meanwhile `stat` says "off, cleaning up" and the manager shows
-that instead of "running". The cleanup does not depend on the window:
-its own teardown is logged step by step too ("the VM's window: taking
+that instead of "running". When the VM has ended the window is hidden, not
+destroyed (destroying the RDP control hung on the owner's PC), and goes
+with the process after the cleanup. The cleanup does not depend on the window:
+its own teardown (closed while the VM still runs) is logged step by step too ("the VM's window: taking
 down: ..."), and if the window's thread has not returned 5 s after the VM
 ended (on the owner's PC a clean guest shutdown left vslop.exe running,
 stuck in that teardown), a watchdog hides the window, runs the cleanup

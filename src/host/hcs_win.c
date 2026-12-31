@@ -1140,10 +1140,11 @@ static void hcs_end(int from_watchdog)
         for (;;) Sleep(INFINITE);   /* the other thread runs it and ends the process */
     hcs_cleanup();
     fflush(NULL);
-    if (from_watchdog || hcs_test_env("VSLOP_HCS_TEST_EXIT_HANG")) {
-        /* the main thread is stuck in the window: no orderly exit (tests:
+    if (from_watchdog || hcs_view_left() || hcs_test_env("VSLOP_HCS_TEST_EXIT_HANG")) {
+        /* the main thread is stuck in the window, or the window's parts
+         * were left as they are: no orderly exit (tests:
          * the bound below, as if a library's detach hung) */
-        if (!from_watchdog) {
+        if (!from_watchdog && !hcs_view_left()) {
             HANDLE g = CreateThread(NULL, 0, hcs_exit_guard, NULL, 0, NULL);
             if (g) { vlog(LOG_NOTE, "-engine hcs: test: the process's exit hangs"); for (;;) Sleep(INFINITE); }
         }
