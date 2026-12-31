@@ -182,6 +182,8 @@ int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int)
     return 0;
 }
 int g_ncpu = 1, g_apic = 1;
+int g_cpu_max;                                  /* dev/dev_cpuhp.h: the CPU count is fixed here */
+int cpu_on(int cpu) { return cpu < g_ncpu; }
 /* guest_mem.c takes the device lock for -mem-max's memory only: none here */
 PLAT_TLS int plat_lock_depth;
 void plat_lock(void) { }
