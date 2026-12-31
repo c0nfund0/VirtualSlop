@@ -143,7 +143,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   other disk is left alone. `vslbench-host -disk-bench FILE` times the
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
-
 - VHD disks on vslop's own engine: a `.vhd` (fixed or dynamic, as
   Hyper-V, Virtual PC, qemu-img or the HCS engine's conversion writes it)
   is read and written in place, as `-hda`, a `-drive`, a vm.cfg disk line
@@ -153,7 +152,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `vslop clone` copies a VHD into a new VHD. Refused with the reason: a
   differencing VHD, VHDX, and snapshots, linked clones and `-resize` of a
   VHD (VHDX, differencing disks, snapshots and linked clones: below). The manager's disk pickers and Attach disk list `.vhd`.
-
 - VHDX disks on vslop's own engine: a `.vhdx` (fixed or dynamic, with
   512-byte logical sectors, as Hyper-V makes them) is read and written in
   place, its log replayed after a crash; the HCS engine runs the same
@@ -161,7 +159,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   disk.vhdx MB` makes one, `vslop clone` copies into one, Attach disk and
   `disk attach` take one. Refused with the reason: 4096-byte logical
   sectors and `-resize` of a VHDX (docs/DISK_FORMATS.md).
-
 - Disk snapshots and linked clones of VHD and VHDX disks: `vslop
   -snapshot` and the manager's snapshot actions make differencing VHDs or
   VHDXs (`Snapshots/{UUID}.vhd`, `.vhdx`) instead of refusing, with the
@@ -175,7 +172,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   size and depth checked; SECURITY.md "VHD and VHDX chains"). A VHDX left
   with a log to replay now opens read-only with the replay held in
   memory, the file unchanged.
-
 - An empty CD drive in every VM started without `-cdrom` or
   `-guest-tools` (`-cd-drive on`, the default; `-cd-drive off` or vm.cfg
   `cd-drive = off` leaves it out), so a disc can go in while the VM
@@ -187,6 +183,23 @@ moves those lines under a new version heading (docs/RELEASING.md).
   saved states taken without the drive (by older vslops too) still load,
   and the disc in the drive no longer refuses a load (docs/USAGE.md
   "Changing the disc while the VM runs").
+- Combine a VM's snapshots: `vslop -snapshot VM combine -yes` and
+  vslop-manager's Snapshots > Combine... delete every snapshot and leave
+  each disk one image holding its current state, at the path vm.cfg
+  names (a raw base stays raw, a VDI base becomes a dynamic VDI with the
+  same UUID). Without `-yes` the command lists the snapshots and saved
+  running states it would delete and changes nothing; the manager asks
+  with the same list. The new image is written next to the old one and
+  renamed over it before any snapshot file is deleted, so a crash or a
+  full drive leaves a VM that starts with its current state; `repair`
+  undoes or finishes it. Refused while the VM runs and for linked clones
+  and their sources. Raw and VDI disks only: with a VHD or VHDX disk it is
+  refused before anything changes (delete the snapshots one by one).
+- Progress for deleting a snapshot and for combining: vslop prints
+  `Merging: 1.2 GB of 3.4 GB (35%)` on one updating line, counting the
+  snapshot images' data blocks it has read (so it ends at 100%), and the
+  manager's Snapshots window shows that line with a bar that fills,
+  instead of only a busy marquee.
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc

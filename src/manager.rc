@@ -414,6 +414,7 @@ BEGIN
     PUSHBUTTON      "&Take...", IDC_SN_TAKE, 7, 219, 55, 14
     PUSHBUTTON      "&Restore...", IDC_SN_RESTORE, 66, 219, 55, 14
     PUSHBUTTON      "&Delete...", IDC_SN_DELETE, 125, 219, 55, 14
+    PUSHBUTTON      "C&ombine...", IDC_SN_COMBINE, 184, 219, 55, 14
     PUSHBUTTON      "Close", IDCANCEL, 338, 219, 55, 14
 END
 

@@ -129,6 +129,13 @@ Run on Linux/KVM:
   `tests/test_snapshot_copy.sh` passed on Linux with 328cd72. The 0.4
   harness at 62ab312 read and restored a VDI-only tree made by 328cd72.
   **Portable raw snapshots never run on WHP.**
+  Combine (0.7, `vslop -snapshot VM combine -yes`, the manager's
+  Combine...: every snapshot deleted, each disk one image with its
+  current state) and the progress line of delete and combine (the
+  manager's determinate bar): `tests/test_disk_snap.sh` section 9 (chains
+  of 1, 2 and 5 snapshots on raw and VDI bases byte-identical, refusals,
+  a failed write, every crash point), manager `--selftest` under Wine
+  (the question, the bar, the disk kept).
   Crash-safe ordering (pending /
   drop records, atomic replace of snapshots.cfg, repair). Tests:
   `tests/test_disk_snap.sh` (ASan/UBSan; raw and VDI bases, every state

@@ -32,6 +32,10 @@
 #     switched to another chain, refusals that change nothing.
 #  7. live snapshots through dsnap_live(): take/restore with a stand-in
 #     state, refusals, every file change of a live take and restore crashed.
+#  8. linked clones' records.
+#  9. combine (0.7): chains of 1, 2 and 5 snapshots into one image each,
+#     byte-identical to the chain; the progress line; refusals; a failed
+#     write; a crash before every file change.
 set -e
 cd "$(dirname "$0")/.."
 B=build/disk-snap-test
@@ -650,5 +654,139 @@ if command -v qemu-img >/dev/null && [ -x ../vslop ]; then
     lnk="$lnk; VHD and VHDX linked clones (their own format, the source's images unchanged)"
 fi
 
+# ---------------------------------------------------------------- 9
+# combine (0.7): every snapshot deleted, each disk one image holding its
+# current state - byte for byte what the chain read as - at the path vm.cfg
+# names. Chains of 1, 2 and 5 snapshots on raw, vslop -create (empty) and
+# qemu-img VDI bases, with blocks no layer has, blocks of zeros written as
+# data, TRIMmed blocks and blocks overwritten in later layers; the progress
+# line goes up to 100% and never back (delete's too); refusals change no
+# file; a failed write undoes it; a crash before each file change leaves
+# the current state readable, and repair goes back (before the switch) or
+# finishes it.
+progress_ok() {   # progress_ok FILE WHAT
+    tr '\r' '\n' <$1 | sed -n 's/^Merging: .* of .* (\([0-9]*\)%)$/\1/p' >pct
+    [ -s pct ] || fail "$2: no progress lines"
+    awk 'NR > 1 && $1 < p {exit 1} {p = $1} END {exit p != 100}' pct || fail "$2: progress $(tr '\n' ' ' <pct)"
+}
+filesum() { find $1 -type f | sort | xargs md5sum; }
+combines=0
+for kind in raw created vdi; do
+    [ $kind = vdi ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, combine of a qemu-img VDI skipped"; continue; }
+    for layers in 1 2 5; do
+        V=cb-$kind-$layers
+        mkvm $V $kind
+        cp $V/m0 $V/m
+        L=1
+        while [ $L -le $layers ]; do
+            q $T snap $V take S$L
+            q $T fill $V $V/m $((L % 8)) $((L * 17))     # overwritten again by later layers
+            q $T fill $V $V/m $(((L + 2) % 8)) 0         # zeros written as data
+            [ $kind = raw ] && [ $L = 1 ] && q $T write $V $V/m 41
+            q $T trim $V $V/m $(((L + 5) % 8))           # zeros in the map
+            L=$((L + 1))
+        done
+        q $T read $V $V/m
+        before=$(filesum $V)
+        : >log; qn $T snap $V combine
+        grep -q "add -yes to combine" log && grep -q "#1 S1" log || { cat log; fail "$V: combine without -yes"; }
+        [ "$(filesum $V)" = "$before" ] || fail "$V: combine without -yes changed a file"
+        $T snap $V combine -yes >cb.out 2>cb.err || { cat cb.out cb.err; fail "$V: combine -yes"; }
+        progress_ok cb.err "$V: combine"
+        [ ! -f $V/snapshots.cfg ] || fail "$V: snapshots.cfg left"
+        [ -z "$(ls $V/Snapshots)" ] || fail "$V: files left in Snapshots: $(ls $V/Snapshots)"
+        ! ls $V | grep -q vslop-combine || fail "$V: the new image's temporary file left"
+        q $T read $V $V/m
+        if [ $kind = raw ]; then cmp $V/disk.img $V/m || fail "$V: the combined raw image"
+        elif command -v qemu-img >/dev/null; then
+            qemu-img check -q -f vdi $V/disk.vdi || fail "$V: qemu-img check"
+            qemu-img compare -q -f vdi -F raw $V/disk.vdi $V/m || fail "$V: qemu-img compare"
+        fi
+        [ -w $V/$D ] || fail "$V: the combined disk is read-only"
+        # blocks of zeros are not stored: one block of data in the combined empty VDI
+        [ $V != cb-created-1 ] || [ "$(stat -c %s $V/disk.vdi)" -lt 3000000 ] || fail "$V: the VDI stores blocks of zeros"
+        q $T snap $V take again; q $T write $V $V/m 9; q $T read $V $V/m   # an ordinary disk again
+        q $T snap $V delete again; q $T read $V $V/m
+        combines=$((combines + 1))
+    done
+done
+# delete's merge: the same progress line
+mkvm dp raw; q $T snap dp take S1; cp dp/m0 dp/m; q $T write dp dp/m 5; q $T snap dp take S2
+$T snap dp delete S1 >cb.out 2>cb.err || { cat cb.out cb.err; fail "delete with progress"; }
+progress_ok cb.err "delete"; q $T read dp dp/m
+# refusals: nothing changes
+mkvm r raw
+: >log; qn $T snap r combine -yes; grep -q "has no snapshots" log || fail "combine: no snapshots"
+q $T snap r take S1; cp r/m0 r/m; q $T write r r/m 6; q $T snap r take S2
+before=$(filesum r)
+: >log; qn $T snap r combine -force; grep -q 'combine takes only -yes' log || fail "combine: a bad argument"
+cur=$($T current r 2>/dev/null)
+( flock -x 9; sleep 3 ) 9<"$cur" &
+sleep 0.5
+: >log; qn $T snap r combine -yes; grep -q "the VM is running" log || fail "combine: a running VM"
+wait
+[ "$(filesum r)" = "$before" ] || fail "combine: a refusal changed a file"
+mkdir -p "Cl Cb"; : >"Cl Cb/vm.cfg"
+printf 'format = 1\nclone = 1,Cl Cb\n' >r/linked-clones.cfg; before=$(filesum r)
+: >log; qn $T snap r combine -yes; grep -q 'linked clone "Cl Cb" is built on snapshot "S1"; combining is refused' log || fail "combine: a linked clone's source"
+[ "$(filesum r)" = "$before" ] || fail "combine: the linked refusal changed a file"
+rm -rf r/linked-clones.cfg "Cl Cb"
+cp r/snapshots.cfg r/keep.cfg; sed -i '0,/^images = /s//linked = 1\nimages = /' r/snapshots.cfg
+: >log; qn $T snap r combine -yes; grep -q "this VM is a linked clone" log || fail "combine: a linked clone itself"
+mv r/keep.cfg r/snapshots.cfg
+chmod u+w r/disk.img; printf 'X' | dd of=r/disk.img bs=1 seek=4194304 conv=notrunc 2>/dev/null; touch -d '2001-01-01' r/disk.img
+before=$(filesum r)
+: >log; qn $T snap r combine -yes; grep -q "has been changed since the snapshots were taken" log || fail "combine: a changed raw base"
+[ "$(filesum r)" = "$before" ] || fail "combine: the changed-base refusal changed a file"
+# a write that fails (a full drive) on the way: undone, every file as before
+mkvm wf raw; q $T snap wf take S1; cp wf/m0 wf/m; q $T write wf wf/m 7; q $T snap wf take S2
+before=$(filesum wf)
+: >log; T_FAIL_WRITE=3 $T snap wf combine -yes >>log 2>&1 && fail "combine: a failing write was not reported"
+grep -q "Nothing has changed" log || { cat log; fail "combine: no message for a failed write"; }
+[ "$(filesum wf)" = "$before" ] || fail "combine: a failed write left a change"
+q $T read wf wf/m
+# crashes before every file change, raw and VDI bases
+ccrashes=0
+for kind in raw created; do
+    mkvm cbt $kind; q $T snap cbt take S1; cp cbt/m0 cbt/m; q $T write cbt cbt/m 51; q $T snap cbt take S2
+    q $T fill cbt cbt/m 2 0; q $T write cbt cbt/m 52
+    rm -rf c; cp -a cbt c
+    n=$($T -crash 0 snap c combine -yes 2>>log | sed -n 's/^changes: //p')
+    [ -n "$n" ] && [ "$n" -gt 0 ] || fail "combine: no changes counted"
+    k=1
+    while [ $k -le $n ]; do
+        rm -rf c; cp -a cbt c
+        set +e; $T -crash $k snap c combine -yes >>log 2>&1; rc=$?; set -e
+        [ $rc = 99 ] || fail "combine ($kind): crash $k: exit $rc"
+        q $T read c cbt/m
+        q $T snap c repair
+        grep -q '^pending' c/snapshots.cfg 2>/dev/null && fail "combine ($kind): crash $k: still pending after repair"
+        q $T read c cbt/m
+        ! ls c | grep -q vslop-combine || fail "combine ($kind): crash $k: the temporary file left"
+        if [ -f c/snapshots.cfg ]; then
+            for f in $(ls c/Snapshots); do grep -qF "Snapshots/$f" c/snapshots.cfg || fail "combine ($kind): crash $k: stray file $f"; done
+            q $T snap c combine -yes; q $T read c cbt/m
+        fi
+        [ ! -f c/snapshots.cfg ] && [ -z "$(ls c/Snapshots)" ] || fail "combine ($kind): crash $k: snapshots left after finishing"
+        ccrashes=$((ccrashes + 1)); k=$((k + 1))
+    done
+done
+# a VHD or VHDX disk: refused with the way out, nothing changed; delete still merges
+if command -v qemu-img >/dev/null; then
+    for kind in vhd vhdx; do
+        rm -rf cv; mkvm cv $kind
+        $T write cv cv/m 7 >>log; $T snap cv take S1 >>log; $T write cv cv/m 8 >>log
+        before=$(filesum cv)
+        for y in "" -yes; do
+            : >log; qn $T snap cv combine $y
+            grep -q "is a VHD or VHDX, whose snapshots combine does not handle yet" log || { cat log; fail "combine $y ($kind): not refused"; }
+            [ "$(filesum cv)" = "$before" ] || fail "combine $y ($kind): the refusal changed a file"
+        done
+        q $T snap cv delete S1; q $T read cv cv/m
+    done
+    rm -rf cv
+fi
+cmb="combine (VHD and VHDX refused unchanged, $combines chains of 1, 2 and 5 snapshots byte-identical, progress to 100%, refusals unchanged, a failed write undone, $ccrashes crash points repaired)"
+
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (raw, VDI, VHD, VHDX: take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw, VDI, vslop -create VDI, VHD and VHDX bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI and compares the merged VHD and VHDX; the created one resized, size limits refused), $crashes crash points each repaired (raw, VHD and VHDX bases), frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"
+echo "PASS: disk snapshots: $cmb, $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (raw, VDI, VHD, VHDX: take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw, VDI, vslop -create VDI, VHD and VHDX bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI and compares the merged VHD and VHDX; the created one resized, size limits refused), $crashes crash points each repaired (raw, VHD and VHDX bases), frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"

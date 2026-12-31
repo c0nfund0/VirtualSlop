@@ -614,4 +614,11 @@ static int hds_canon(const char *path, char *out, size_t n)
 }
 static int hds_rename_dir(const char *from, const char *to) { return MoveFileExA(from, to, 0) != 0; }   /* no REPLACE_EXISTING */
 static int hds_rmdir(const char *path) { return RemoveDirectoryA(path) != 0; }
-const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon, hds_rename_dir, hds_rmdir };
+/* `from` renamed over `to` (a read-only `to` made writable first: Windows
+ * refuses to replace it), written through to the drive */
+static int hds_replace(const char *from, const char *to)
+{
+    hds_set_readonly(to, 0);
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon, hds_rename_dir, hds_rmdir, hds_replace };
