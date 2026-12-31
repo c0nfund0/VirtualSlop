@@ -16,6 +16,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `vslop -resize` also makes VHD and VHDX disks larger, dynamic and fixed
+  (a VHD to 2040 GB, the format's limit), whole at every step if vslop or
+  the host stops midway (docs/USAGE.md "Disk space"). Refused as for a
+  VDI: snapshots, linked clones, a snapshot's own image, a disk in use;
+  now also a disk whose `snapshots.cfg` or `linked-clones.cfg` cannot be
+  read. A dynamic VHD whose file ends in a sector of zeros (a power
+  failure while it grew) opens with the footer's copy at its start.
+  Checked with qemu-img on Linux; not yet with Hyper-V.
+- The disk layer can make the image a running machine has open larger
+  (raw, dynamic VDI, VHD, VHDX: `src/disk/disk_grow.h`); no command uses
+  it yet.
 - The HCS engine has a network: a VM with a network card gets one
   adapter on Hyper-V's Default Switch (NAT), through an HCN endpoint
   vslop makes for the run and deletes after it (a crashed run's at the
