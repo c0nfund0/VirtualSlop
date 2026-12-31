@@ -1100,7 +1100,10 @@ static void hv_mode_tick(void)
     if (hv.mode) hv.ever_fast = 1;
     if (now < hv.msg_until) hv_ov_set(hv.msg, 1);
     else if (!hv.mode && !hv.manual && !hv.ever_fast)
-        hv_ov_set(st.conn_up ? L"Starting the fast view\x2026" : L"Booting \x2014 the fast view starts with the guest tools", 1);
+        /* "Booting" only while it may be: after 2 minutes the band goes
+         * (View > Fast view says what is missing) */
+        hv_ov_set(st.conn_up ? L"Starting the fast view\x2026" :
+                  now - hv.t0 > 120000 ? NULL : L"Booting \x2014 the fast view starts with the guest tools", 1);
     else hv_ov_set(NULL, 0);
 }
 
@@ -1380,6 +1383,14 @@ static void hv_cmd(HWND h, int cmd)
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
         if (!hv.fast) break;
+        {
+            HcsFastState st;
+            hcs_fast_state(&st);
+            if (cmd == VMC_VIEW_FAST && !st.conn_up) {   /* nothing to switch to: said, not silently ignored */
+                hv_note(h, "The fast view is not connected: the guest tools' screen service (VSlopScreen) does not answer yet");
+                break;
+            }
+        }
         hv.manual = cmd == VMC_VIEW_FAST ? (hv.manual == 1 ? 0 : 1) : (hv.manual == 2 ? 0 : 2);   /* again: automatic */
         if (hv.manual == 1 || (!hv.manual && !hv.mode)) hv.fast_req_ms = GetTickCount64();
         hcs_fast_view(hv.manual == 2);   /* the boot view by hand: the guest hands the screen back to Hyper-V Video */

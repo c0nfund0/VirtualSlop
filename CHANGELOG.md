@@ -177,6 +177,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- Guest tools: the fast view's service (VSlopScreen) stayed idle when it
+  started before Windows showed it Hyper-V's display; it now looks for the
+  device itself and keeps looking. The VM's window says when the fast view
+  is not connected, and "Booting" goes after 2 minutes.
+- Guest tools: install.cmd stops an older VSlopScreen service, replaces its
+  programs and starts it again, as it did with the agent.
 - HCS engine: the VM's window goes away as soon as the VM is off, instead
   of standing still for 5 s until the watchdog ended it.
 - HCS engine: Send the Windows key, Ctrl+Alt+Del and Paste in the boot

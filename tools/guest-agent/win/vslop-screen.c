@@ -67,6 +67,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <wtsapi32.h>
+#include <cfgmgr32.h>
 #include <io.h>
 #ifndef SERVICE_ACCEPT_PRESHUTDOWN
 #define SERVICE_ACCEPT_PRESHUTDOWN 0x100
@@ -1562,9 +1563,27 @@ static int staged_apply(void)
     return self;
 }
 
+/* Hyper-V's synthetic video as a present device on the VM bus (its class
+ * GUID, the same in every language): there as soon as the bus is, before
+ * a service that starts early sees a display with its name */
+static int hv_video_present(void)
+{
+    static wchar_t ids[32768];
+    if (CM_Get_Device_ID_ListW(L"VMBUS", ids, sizeof ids / sizeof ids[0],
+                               CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS)
+        return 0;
+    static const wchar_t want[] = L"VMBUS\\{da0a7802-e377-4aac-8e77-0558eb1073f8}";
+    for (const wchar_t *p = ids; *p; p += wcslen(p) + 1)
+        if (!_wcsnicmp(p, want, sizeof want / sizeof want[0] - 1))
+            return 1;
+    return 0;
+}
+
 /* an HCS VM: Hyper-V's synthetic video is there (attached or not) */
 static int in_hcs_vm(void)
 {
+    if (hv_video_present())
+        return 1;
     DISPLAY_DEVICEW dv;
     for (DWORD i = 0; i < 16; i++) {
         memset(&dv, 0, sizeof dv);
@@ -1642,10 +1661,19 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         logf_("service: not an HCS VM (no Hyper-V Video): idle\n");
         run_vdd(L"disable", 20000);
         svc_status(SERVICE_RUNNING, 0);
-        WaitForSingleObject(g_stop_ev, INFINITE);
-        logf_("service: stopped\n");
-        svc_status(SERVICE_STOPPED, 0);
-        return;
+        /* looked at again: the service can start before the device does
+         * (every second for 2 minutes, then every 30 s) */
+        int n = 0, found = 0;
+        while (!found && WaitForSingleObject(g_stop_ev, n < 120 ? 1000 : 30000) == WAIT_TIMEOUT) {
+            n++;
+            found = in_hcs_vm();
+        }
+        if (!found) {
+            logf_("service: stopped\n");
+            svc_status(SERVICE_STOPPED, 0);
+            return;
+        }
+        logf_("service: Hyper-V Video came after the service started (look %d): going on\n", n);
     }
     int wl_bad = 0; /* the capture failed on Winlogon with the virtual monitor */
     {   /* no cursor suppression (it hides the pointer until a real mouse

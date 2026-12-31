@@ -675,11 +675,26 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
             [IO.File]::WriteAllText((Join-Path $vset 'vdd_settings.xml'), $x, (New-Object Text.UTF8Encoding $false))
             Say "Virtual Display Driver settings: render adapter '$nv'"
 
-            # the service's programs (a running service takes new ones at
-            # its next start: staged, never replaced under it)
-            $svcScreen = Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue
+            # the service's programs: when they differ from the disc's, the old
+            # service is stopped first (it hands the screen back to Hyper-V
+            # Video: the host window shows the boot view meanwhile), then
+            # they are replaced and the service started again below
             $sexe = Join-Path $sdst 'vslop-screen.exe'
-            if ($svcScreen -and $svcScreen.Status -eq 'Running' -and (Test-Path $sexe)) {
+            $newer = @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object {
+                $b = Get-FileHash (Join-Path $sdst $_) -ErrorAction SilentlyContinue
+                -not $b -or $b.Hash -ne (Get-FileHash (Join-Path $ssrc $_)).Hash })
+            $svcScreen = Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue
+            if ($newer -and $svcScreen -and $svcScreen.Status -ne 'Stopped') {
+                Say 'fast view: stopping the old VSlopScreen service (the screen may flicker or go black for a few seconds)'
+                try {
+                    Stop-Service -InputObject $svcScreen -Force -NoWait -ErrorAction Stop
+                    $svcScreen.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(40))
+                    Get-Process -Name 'vslop-screen', 'vslop-vdd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Milliseconds 500   # its files let go
+                } catch { Say "the old service did not stop ($($_.Exception.Message)): its new programs are staged; restart Windows"; $needRestart = $true }
+                $svcScreen.Refresh()
+            }
+            if ($newer -and $svcScreen -and $svcScreen.Status -ne 'Stopped' -and (Test-Path $sexe)) {
                 # the staged folder's contract (docs/HCS_ENGINE.md): SYSTEM and
                 # Administrators only, files owned by one of them, or the
                 # service refuses them
@@ -695,7 +710,7 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
                         Say "fast view: $f staged for the service's next start"
                     }
                 }
-            } else {
+            } elseif ($newer) {
                 foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') { Copy-Item -Force (Join-Path $ssrc $f) $sdst; (Get-Item (Join-Path $sdst $f)).Attributes = 'Normal' }
             }
             $vdd = Join-Path $sdst 'vslop-vdd.exe'
