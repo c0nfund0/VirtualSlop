@@ -151,7 +151,7 @@ static int mgr_engine_apply(MgrVm *vm, const MgrEngineSel *s, char *err, size_t 
  * MUI_TPM_FILE) are which engine reads them. why: the reason shown, a
  * phrase; NULL when on. */
 enum { MUI_GPU, MUI_SECURE_BOOT, MUI_TPM_FILE, MUI_SNAPSHOTS, MUI_SAVESTATE, MUI_RESET, MUI_RECORD, MUI_NATIVE_DEVICES, MUI_NET,
-       MUI_VIEW, MUI_SHOT, MUI_DISK_HOTPLUG, MUI_DISK_GROW, MUI_N };
+       MUI_VIEW, MUI_SHOT, MUI_DISK_HOTPLUG, MUI_DISK_GROW, MUI_CPU_LIMIT, MUI_CPU_COUNT, MUI_N };
 typedef struct { int on[MUI_N]; const char *why[MUI_N]; } MgrEngineUi;
 
 static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
@@ -160,7 +160,8 @@ static void mgr_engine_ui(const EngineCfg *cfg, MgrEngineUi *u)
                                      [MUI_SNAPSHOTS] = ECAP_SNAPSHOT, [MUI_SAVESTATE] = ECAP_SAVESTATE, [MUI_RESET] = ECAP_RESET,
                                      [MUI_RECORD] = ECAP_RECORD, [MUI_NATIVE_DEVICES] = -1, [MUI_NET] = -1,
                                      [MUI_VIEW] = -1, [MUI_SHOT] = -1, [MUI_DISK_HOTPLUG] = ECAP_DISK_HOTPLUG,
-                                     [MUI_DISK_GROW] = ECAP_DISK_GROW };
+                                     [MUI_DISK_GROW] = ECAP_DISK_GROW,
+                                     [MUI_CPU_LIMIT] = ECAP_CPU_LIMIT, [MUI_CPU_COUNT] = ECAP_CPU_COUNT };
     EngineCaps c;
     engine_caps(cfg, &c);
     for (int i = 0; i < MUI_N; i++) {

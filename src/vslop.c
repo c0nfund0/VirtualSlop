@@ -85,6 +85,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "ctl/ctl_disk.h"   /* Devices > Grow disk */
+#include "ctl/ctl_cpu.h"    /* Machine > CPUs */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
@@ -4683,6 +4684,30 @@ static void win_disk_grow(HWND h, int i)
     if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
     vmw.msgbox(h, wm, L"vslop: grow disk", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
 }
+/* Machine > CPUs: the limit or the count asked, then `cpu`'s own code */
+static void win_cpu(HWND h, int count)
+{
+    char t[300], a[64], msg[1000];
+    wchar_t wt[300], wa[24] = L"", wm[1000];
+    if (count) snprintf(t, sizeof t, "CPUs, 1 to %d (Linux guests; Windows takes none while it runs):", g_ncpu);
+    else snprintf(t, sizeof t, "At most this many percent of all %d processors of this computer together, 1 to 100; 100 is no limit. "
+                               "Works with every guest:", cpu_throttle_lps());
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, count ? L"CPUs" : L"CPU limit", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, sizeof a, NULL, NULL)) return;
+    size_t n = strlen(a);
+    while (n && (a[n - 1] == ' ' || a[n - 1] == '%')) a[--n] = 0;
+    int v = 0, ok = n >= 1 && n <= 3;
+    for (size_t i = 0; ok && i < n; i++) { ok = a[i] >= '0' && a[i] <= '9'; v = v * 10 + a[i] - '0'; }
+    if (!ok || v < 1) snprintf(msg, sizeof msg, "Not a number that can be used here."), ok = 0;
+    else {
+        HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+        ok = count ? ctl_cpu_count(v, msg, sizeof msg) : ctl_cpu_limit(v, msg, sizeof msg);
+        SetCursor(c);
+    }
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1000)) return;
+    vmw.msgbox(h, wm, L"vslop: CPUs", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+}
 static void win_snap_load(HWND h)
 {
     if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
@@ -4787,6 +4812,7 @@ static void win_cmd(HWND h, int cmd)
     if (win_snap_refuse(cmd)) { win_title(h); return; }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
     if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) { win_disk_grow(h, cmd - VMC_DISK_GROW0); win_title(h); return; }
+    if (cmd == VMC_CPU_LIMIT || cmd == VMC_CPU_COUNT) { win_cpu(h, cmd == VMC_CPU_COUNT); win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
@@ -4848,6 +4874,22 @@ static void win_state(VmwState *s)
         snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
     }
     UNLOCK();
+    {
+        CpuhpInfo ci;
+        LOCK();
+        cpuhp_info(&ci);
+        const char *no = ctl_cpu_fixed();
+        UNLOCK();
+        int m = cpu_throttle_milli();
+        s->cpu_ok = !no;
+        if (m) snprintf(s->cpu_limit_text, sizeof s->cpu_limit_text, "CPU limit: %d%% of this computer (%d.%d of %d processors)", cpu_throttle_pct(),
+                        m / 1000, m % 1000 / 100, cpu_throttle_lps());
+        else snprintf(s->cpu_limit_text, sizeof s->cpu_limit_text, "CPU limit: none");
+        if (no) snprintf(s->cpu_count_text, sizeof s->cpu_count_text, "CPUs: %d - %s", ci.on,
+                         cpuhp_on() ? no : "fixed while the VM runs (Linux guests: max-cpus, set before the start)");
+        else if (ci.adding || ci.removing) snprintf(s->cpu_count_text, sizeof s->cpu_count_text, "CPUs: %d, %d asked for, of at most %d", ci.on, ci.want, ci.max);
+        else snprintf(s->cpu_count_text, sizeof s->cpu_count_text, "CPUs: %d of at most %d (Linux guests)", ci.on, ci.max);
+    }
     win_ngrow = s->ngrow = ctl_disks(win_grow, CTL_DISKS_MAX);
     for (int i = 0; i < win_ngrow; i++) {
         const CtlDiskInfo *d = &win_grow[i];

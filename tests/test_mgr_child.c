@@ -10,7 +10,7 @@
  *                     control port does with no token: a greeting, then
  *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/
  *                     pause/resume ("DATA" to stat: its paused line)/
- *                     snapshot take|restore .../disk list|grow/quit (logged as
+ *                     snapshot take|restore .../disk list|grow/cpu .../quit (logged as
  *                     "control: LINE"); "poweroff" ends it (exit 0), as vslop's does
  *   --off-on-shutdown (with --window) "shutdown N" ends it too, as a guest that
  *                     shuts down when its power button is pressed (vslop stop;
@@ -66,6 +66,11 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                                                          "why ahci1 a SATA or IDE disk cannot tell the guest a new size while in use\n" :
                             !strcmp(line, "disk grow hd 4G") ? "OK disk: hd disk.img is 4096 MB (was 2048 MB); the guest is told: then extend the partition in the guest\n" :
                             !strcmp(line, "disk grow hd 5G") ? "ERR disk grow: disk.img: no room\n" :
+                            !strcmp(line, "cpu") ? "DATA 104 text\ncount 2\nasked 2\nmax 4\nadding 0\nremoving 0\nrefused 0\nchange yes\nlimit off\nslows 0\nhost-cpus 8\nused-cpus 0.10\n" :
+                            !strcmp(line, "cpu limit 30") ? "OK cpu: at most 30% of this computer's CPU time \x1b; kept in vm.cfg\n" :
+                            !strcmp(line, "cpu limit off") ? "OK cpu: no limit; kept in vm.cfg\n" :
+                            !strcmp(line, "cpu count 3") ? "OK cpu: 3 CPUs (was 2); kept in vm.cfg\n" :
+                            !strcmp(line, "cpu count 9") ? "ERR cpu count: N is 1 to 4 (max-cpus)\n" :
                             !strcmp(line, "pause") ? (paused = 1, "OK paused\n") :
                             !strcmp(line, "resume") ? (paused = 0, "OK resumed\n") :
                             !strcmp(line, "stat") ? (paused ? "DATA 23 text\npaused 1, 1 CPU, apic 1\n" : "DATA 23 text\npaused 0, 1 CPU, apic 1\n") :

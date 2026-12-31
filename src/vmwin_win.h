@@ -67,6 +67,8 @@ typedef struct {
     int ngrow;               /* Grow disk's entries: the hard disks, in the order VMC_DISK_GROW0 + i names them */
     int grow_ok[VMC_DISK_GROWS];          /* 0: greyed, the text says why */
     char grow_text[VMC_DISK_GROWS][200];  /* "disk.img (NVMe, 128 GB)" */
+    int cpu_ok;              /* Machine > CPUs: the count can change now (0: greyed, the text says why) */
+    char cpu_limit_text[120], cpu_count_text[200];
 } VmwState;
 
 typedef struct {
@@ -126,6 +128,7 @@ static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the po
 static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
 
 static HMENU vmw_grow_menus[2];  /* Devices > Grow disk: the same (vmw_grow_fill()) */
+static HMENU vmw_cpu_menus[2];   /* Machine > CPUs: the same (vmw_cpu_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -151,6 +154,13 @@ static void vmwin_build(HMENU parent, int bar)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SNAP_SAVE, L"&Save snapshot");
     vmw_item(m, VMC_SNAP_LOAD, L"&Load snapshot...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    {
+        HMENU c = CreatePopupMenu();
+        AppendMenuW(c, MF_STRING | MF_GRAYED, VMW_ID(VMC_CPU_LIMIT), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)c, L"CP&Us");
+        vmw_cpu_menus[bar ? 0 : 1] = c;
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_CLOSE, L"&Close...");
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Machine");
@@ -332,6 +342,29 @@ static void vmw_grow_fill(HMENU m)
         AppendMenuW(m, MF_STRING | (s.crashed || !s.grow_ok[i] ? MF_GRAYED : 0), VMW_ID(VMC_DISK_GROW0 + i), t);
     }
     if (!s.ngrow) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"(this VM has no hard disk)");
+}
+
+/* Machine > CPUs, as it opens: the limit, then the count; what cannot
+ * change now greyed, saying why */
+static void vmw_cpu_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < 2; i++) {
+        int cmd = i ? VMC_CPU_COUNT : VMC_CPU_LIMIT;
+        const char *why = NULL;
+        char a[300];
+        wchar_t t[310];
+        int on = ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, cmd, &why);
+        if (!on) snprintf(a, sizeof a, "%s: %s", i ? "CPUs" : "CPU limit", why ? why : "not with this engine");
+        else snprintf(a, sizeof a, "%s", i ? s.cpu_count_text : s.cpu_limit_text);
+        if (i) on = on && s.cpu_ok && !s.crashed;
+        vmw_menu_text(a, t, 300);
+        if (on) wcscat(t, L"...");
+        AppendMenuW(m, MF_STRING | (on ? 0 : MF_GRAYED), VMW_ID(cmd), t);
+    }
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -815,6 +848,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
         else if ((HMENU)w == vmw_grow_menus[0] || (HMENU)w == vmw_grow_menus[1]) vmw_grow_fill((HMENU)w);
+        else if ((HMENU)w == vmw_cpu_menus[0] || (HMENU)w == vmw_cpu_menus[1]) vmw_cpu_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case WM_MENUSELECT:   /* a greyed item the engine cannot do: its reason in the title */

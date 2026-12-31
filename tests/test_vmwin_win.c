@@ -39,10 +39,14 @@ static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]+
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static int st_cpu_ok = 1;   /* Machine > CPUs: the count can change */
 static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
     s->ngrow = st_ngrow;
+    s->cpu_ok = st_cpu_ok;
+    snprintf(s->cpu_limit_text, sizeof s->cpu_limit_text, "CPU limit: none");
+    snprintf(s->cpu_count_text, sizeof s->cpu_count_text, st_cpu_ok ? "CPUs: 2 of at most 4 (Linux guests)" : "CPUs: 2 - fixed while the VM runs");
     for (int i = 0; i < st_ngrow; i++) {
         s->grow_ok[i] = i != 1;
         snprintf(s->grow_text[i], sizeof s->grow_text[i], i == 1 ? "b.img (SATA, 4.0 GB) - SATA or IDE: only while the VM is off" : "R&D \xc3\xa4\t.img (NVMe, 64.0 GB)");
@@ -275,6 +279,10 @@ static void engine_tests(void)
         SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_grow_menus[0], 0);
         CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
               wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_cpu_menus[0], 0);
+        CHECK(GetMenuItemCount(vmw_cpu_menus[0]) == 2 && GetMenuStringW(vmw_cpu_menus[0], 0, gw, 200, MF_BYPOSITION) &&
+              wcsstr(gw, L"CPU limit: not with -engine hcs yet") && (GetMenuState(vmw_cpu_menus[0], 0, MF_BYPOSITION) & MF_GRAYED) &&
+              (GetMenuState(vmw_cpu_menus[0], 1, MF_BYPOSITION) & MF_GRAYED), "HCS: CPUs greyed, with why");
     }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
@@ -393,6 +401,20 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    /* Machine > CPUs */
+    HMENU cm = vmw_cpu_menus[0];
+    CHECK(cm != NULL, "Machine has a CPUs submenu");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)cm, 0);
+    CHECK(GetMenuItemCount(cm) == 2 && GetMenuStringW(cm, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"CPU limit: none...") &&
+          GetMenuStringW(cm, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"CPUs: 2 of at most 4 (Linux guests)..."), "the limit and the count");
+    before = ran[VMC_CPU_COUNT];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(cm, 1), 0);
+    CHECK(ran[VMC_CPU_COUNT] == before + 1 && !ran[VMC_CPU_LIMIT], "a click asks for the count");
+    st_cpu_ok = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)cm, 0);
+    CHECK(!(GetMenuState(cm, 0, MF_BYPOSITION) & MF_GRAYED) && (GetMenuState(cm, 1, MF_BYPOSITION) & MF_GRAYED) &&
+          GetMenuStringW(cm, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"fixed while the VM runs"), "a fixed count: greyed, with why; the limit stays");
+    st_cpu_ok = 1;
     /* Devices > Grow disk */
     HMENU g = vmw_grow_menus[0];
     CHECK(g != NULL, "Devices has a Grow disk submenu");

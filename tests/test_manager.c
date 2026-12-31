@@ -12,6 +12,7 @@
 #include "manager_capt.h"
 #include "manager_cmdline.h"   /* Show command line (0.6) */
 #include "manager_disk.h"
+#include "manager_cpu.h"
 #include "manager_engine.h"   /* the engines (0.7.0): -engine hcs from the manager */
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
@@ -1720,6 +1721,23 @@ static void disk_tests(void)
     CHECK(mgd_grow_parse(lng, g, MGD_GROW_MAX) == 1 && strlen(g[0].name) == sizeof g[0].name - 1 && strlen(g[0].why) == sizeof g[0].why - 1, "long texts cut");
 }
 
+/* manager_cpu.h: `cpu`'s answer, from a VM that may say anything */
+static void cpu_tests(void)
+{
+    MgdCpu c;
+    CHECK(mgd_cpu_parse("count 2\nasked 3\nmax 4\nadding 0\nchange yes\nlimit 25\nlimit-cpus 1.00\nlater x\n", &c) && c.count == 2 && c.asked == 3 &&
+          c.max == 4 && c.change && c.limit == 25, "cpu: an answer");
+    CHECK(mgd_cpu_parse("count 1\nasked 1\nmax 1\nchange no fixed\x1b[1m\nlimit off", &c) && !c.change && !strcmp(c.why, "fixed?[1m") && !c.limit, "cpu: fixed, why");
+    static const char *const junk[] = { "", "\n", "count 2", "count 0\nasked 1\nmax 1\nchange yes\nlimit off\n", "count 65\nasked 1\nmax 1\nchange yes\nlimit off\n",
+        "count 1x\nasked 1\nmax 1\nchange yes\nlimit off\n", "count 1\nasked 1\nmax 1\nchange yes\nlimit 101\n", "count 1\nasked 1\nmax 1\nchange maybe\nlimit off\n",
+        "count 1\nasked 99999999999999\nmax 1\nchange yes\nlimit off\n" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(!mgd_cpu_parse(junk[i], &c), "cpu junk %d", (int)i);
+    char lng[900] = "count 1\nasked 1\nmax 1\nlimit off\nchange no ";
+    size_t at = strlen(lng);
+    memset(lng + at, 'w', 700); lng[at + 700] = 0;
+    CHECK(mgd_cpu_parse(lng, &c) && strlen(c.why) == sizeof c.why - 1, "cpu: a long reason cut");
+}
+
 /* manager_engine.h: the engine settings' vm.cfg round trip, the greying
  * from engine_caps(), the elevation decision, the log hints, the disk plan
  * and the VHD conversion */
@@ -1882,11 +1900,12 @@ static void engine_tests(void)
           "HCS: the network is the Default Switch, said");
     CHECK(u.on[MUI_VIEW] && !u.why[MUI_VIEW] && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&
           !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG] &&
-          !u.on[MUI_DISK_GROW] && u.why[MUI_DISK_GROW] == ec.why[ECAP_DISK_GROW],
+          !u.on[MUI_DISK_GROW] && u.why[MUI_DISK_GROW] == ec.why[ECAP_DISK_GROW] &&
+          !u.on[MUI_CPU_LIMIT] && u.why[MUI_CPU_LIMIT] && !u.on[MUI_CPU_COUNT] && u.why[MUI_CPU_COUNT],
           "HCS: View on (its own window to the front), Screenshot and Attach disk greyed with why");
     c.engine = ENGINE_NATIVE;
     mgr_engine_ui(&c, &u);
-    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG] && u.on[MUI_DISK_GROW], "native: View, Screenshot, Attach disk on");
+    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG] && u.on[MUI_DISK_GROW] && u.on[MUI_CPU_LIMIT] && u.on[MUI_CPU_COUNT], "native: View, Screenshot, Attach disk on");
     c.engine = ENGINE_HCS;
     {
         MgrVm hv;
@@ -2090,6 +2109,7 @@ int main(void)
 {
     fve_tests();
     disk_tests();
+    cpu_tests();
     usbipd_tests();
     usb_tests();
     capt_tests();

@@ -2526,6 +2526,9 @@ static void tools_default(char *out, size_t n)
  * g_set_vm: the dialog's VM as it was read (its "guest-os" and "tpm"). */
 static const MgrVm *g_set_vm;
 static const VmItem *g_set_it;   /* and its item: ui_disk_size_state() (manager_disk_win.h) */
+#include "manager_cpu.h"
+static void mgd_cpu_note(HWND d, const VmItem *it);   /* manager_cpu_win.h */
+static int mgd_cpu_apply(const VmItem *it, const MgrVm *was, char *out, size_t n);
 /* An engine switch of a VM whose Windows uses BitLocker (manager_engine.h
  * "BitLocker and engines"): its disks read, read-only and never while the
  * VM runs; a dialog when one has a BitLocker volume or one could not be
@@ -2884,6 +2887,10 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 SendDlgItemMessageW(d, IDC_PRIORITY, CB_SETCURSEL, pk, 0);
                 const char *cl = mgr_other_get(vm, "cpu-limit");
                 set_text8(d, IDC_CPULIMIT, cl ? cl : "");
+                cl = mgr_other_get(vm, "max-cpus");
+                set_text8(d, IDC_CPUMAX, cl ? cl : "");
+                EnableWindow(GetDlgItem(d, IDC_CPUMAX), !engine_cpu_count_why());
+                mgd_cpu_note(d, it);
             }
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
@@ -3162,6 +3169,17 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 }
                 if (cpulim[0]) snprintf(cpulim, sizeof cpulim, "%d", n);   /* "050" saved as 50 */
             }
+            char cpumax[16];
+            get_text8(d, IDC_CPUMAX, cpumax, sizeof cpumax);
+            {
+                int n = mgd_cpu_num(cpumax, MGR_CPUS_MAX);
+                if (cpumax[0] && n < (int)cpus) {
+                    ask(d, MB_OK | MB_ICONWARNING, "CPUs, up to: %u to %d, or empty (the count is then fixed while the VM runs; right for Windows guests).", cpus, MGR_CPUS_MAX);
+                    PAGE_FOCUS(PG_SYSTEM, IDC_CPUMAX);
+                    return TRUE;
+                }
+                if (cpumax[0]) snprintf(cpumax, sizeof cpumax, "%d", n);
+            }
             MgrEngineSel es;   /* Engine: written by mgr_engine_apply() below; the HCS engine's TPM is its vTPM */
             {
                 EngineCfg ec;
@@ -3304,6 +3322,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "x2apic", IsDlgButtonChecked(d, IDC_X2APIC) == BST_CHECKED ? NULL : "off") ||
                     !mgr_other_set(&v, "priority", pr_val) ||
                     !mgr_other_set(&v, "cpu-limit", cpulim[0] ? cpulim : NULL) ||
+                    !mgr_other_set(&v, "max-cpus", cpumax[0] ? cpumax : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "tpm-protect", tprot ? "user" : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
@@ -3338,8 +3357,13 @@ static void do_settings(void)
         ask(g_main, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             "This VM has a saved state, taken with its settings as they are. A changed setting can keep it from "
             "resuming (the VM then stops as crashed, and Reset starts it fresh).\n\nChange the settings anyway?") != IDYES) return;
+    static MgrVm was;   /* large */
+    was = g_vms[i].vm;
     if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)&g_vms[i]) == IDOK) {
-        if (run_find(g_vms[i].dir) >= 0) ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved. The VM is running: the changes take effect at its next start.");
+        char now[3000];
+        if (run_find(g_vms[i].dir) >= 0 && mgd_cpu_apply(&g_vms[i], &was, now, sizeof now))
+            ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved.\n\n%s\nEvery other change takes effect at the VM's next start.", now);
+        else if (run_find(g_vms[i].dir) >= 0) ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved. The VM is running: the changes take effect at its next start.");
         list_refresh(NULL);
     }
 }
@@ -5593,6 +5617,35 @@ static int selftest(const wchar_t *libarg)
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
             ST(!g_run[sl].paused, "Resume after it");
         }
+        if (sl >= 0) {   /* a running VM's CPUs and limit (0.7): `cpu` (the stand-in's answers) */
+            const VmItem *vi = &g_vms[i1];
+            static MgrVm was;
+            static VmItem now;
+            char out[3000];
+            wchar_t nt[400] = L"";
+            was = vi->vm;
+            now = *vi;
+            ST(!mgd_cpu_apply(vi, &was, out, sizeof out), "nothing changed: nothing sent");
+            was.cpus = 2; now.vm.cpus = 3;
+            mgr_other_set(&was, "cpu-limit", NULL); mgr_other_set(&now.vm, "cpu-limit", "30");
+            {   /* the count is off on Windows hosts, unless it is being tried */
+                HWND od = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
+                ST(od && !IsWindowEnabled(GetDlgItem(od, IDC_CPUMAX)), "System: CPUs up to: greyed");
+                if (od) { GetDlgItemTextW(od, 3112, nt, 400); DestroyWindow(od); }
+                ST(wcsstr(nt, L"the limit changes at once. CPUs at the next start: not on Windows hosts yet"), "System: says why: %ls", nt);
+                ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && !strstr(out, "CPUs"), "only the limit is sent: %s", out);
+            }
+            _putenv("VSLOP_DEBUG=cpuhp");
+            ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && strstr(out, "CPUs: cpu: 3 CPUs (was 2)") && !strchr(out, '\x1b'),
+               "limit and count sent to the VM: %s", out);
+            now.vm.cpus = 9;
+            mgr_other_set(&was, "cpu-limit", "30"); mgr_other_set(&now.vm, "cpu-limit", NULL);
+            ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "no limit") && strstr(out, "CPUs (from the next start): cpu count: N is 1 to 4"), "a refusal said: %s", out);
+            HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
+            if (sd) { GetDlgItemTextW(sd, 3112, nt, 400); DestroyWindow(sd); }
+            _putenv("VSLOP_DEBUG=");
+            ST(wcsstr(nt, L"CPUs too (1 to 4, now 2) with a Linux guest, not with Windows"), "System: what changes while the VM runs: %ls", nt);
+        }
         if (sl >= 0) {   /* Size... of the running VM's disks (0.7): `disk list`, `disk grow` (the stand-in's answers) */
             const VmItem *vi = &g_vms[i1];
             MgdGrow g;
@@ -5859,6 +5912,7 @@ static int selftest(const wchar_t *libarg)
             SendDlgItemMessageW(sd, IDC_PRIORITY, CB_SETCURSEL, mm, 0);
         }
         SetDlgItemTextW(sd, IDC_CPULIMIT, L"040");
+        SetDlgItemTextW(sd, IDC_CPUMAX, L"08");
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
@@ -6178,8 +6232,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
             ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
-            ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n"),
-               "settings saved: priority = mmcss, cpu-limit = 40");
+            ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n") && strstr(cb, "\nmax-cpus = 8\n"),
+               "settings saved: priority = mmcss, cpu-limit = 40, max-cpus = 8");
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");

@@ -116,6 +116,7 @@
 #define IDC_X2APIC      1248   /* System: x2APIC, on by default; unticked: x2apic = off */
 #define IDC_PRIORITY    1290   /* System: priority = normal|above|highest|mmcss|high (Automatic: no line) */
 #define IDC_CPULIMIT    1291   /* System: cpu-limit = 1..100 (empty: no line) */
+#define IDC_CPUMAX      1294   /* System: max-cpus = 1..64 (empty: no line, the count is fixed while the VM runs) */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251
