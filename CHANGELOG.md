@@ -447,8 +447,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   burst's 5 ms), a webcam's bulk stream is now read ahead: after the
   guest commits a UVC streaming format, up to 24 reads of the stream's
   transfer size wait at the camera whatever the guest has queued, and
-  the guest's transfers take their data in order. The receiver part and
-  the read-ahead not yet run on Windows.
+  the guest's transfers take their data in order.
 - Sound and the microphone no longer break up when the guest keeps its
   first CPU busy or idle: the HD Audio card's streams were moved only
   when that CPU left the guest, which can take tens of milliseconds, so
@@ -485,6 +484,29 @@ moves those lines under a new version heading (docs/RELEASING.md).
   refused when the path of the VM's folder has a comma in it (SEC-015).
 - Snapshots and saved states are refused when the VM folder's `Snapshots`
   is a link that leads out of the folder.
+- Windows guest tools: the guest agent could not open its port, after any
+  number of restarts ("cannot open the port (error 5: access denied)",
+  control port: "guest agent not connected"). `install.ps1` read a fresh
+  port, which has no access setting of its own yet, as "cannot be read"
+  and skipped it without a word, while it said "agent port opened to
+  the desktop user". It now opens such a port to interactive users as
+  intended (SYSTEM and Administrators keep it; services and other
+  non-interactive accounts stay out), asks for a restart of Windows, and
+  records what the port had, so `-UninstallAgent` gives it back to
+  SYSTEM and Administrators only.
+- Windows guest tools: the `vslop-agent-svc` service was never made
+  (`sc.exe` printed its usage and "could not create the service
+  (1639)"): under Windows PowerShell 5.1 the program path with its
+  `--service` argument reached `sc.exe create` split in two. The service
+  is now made with `New-Service`, then given its own virtual account and
+  delayed start, and started only once it verifiably runs the agent as
+  `NT SERVICE\vslop-agent-svc`; one that does not verify or does not
+  start is removed, leaving the Run-entry agent working alone. Its rights
+  are granted only once the service exists (its account could not be
+  looked up before). An agent from an earlier disc is stopped, its
+  service first, and replaced; an earlier service that does not match is
+  made again. New `install.ps1 -NoService`: the agent without the
+  service.
 
 ## [0.6.5] - 2026-12-28
 

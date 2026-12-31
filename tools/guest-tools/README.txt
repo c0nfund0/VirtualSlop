@@ -51,7 +51,8 @@ folder, Run as administrator. It installs, after checking each signature:
     engine: it checks BitLocker is off, makes Windows boot from Hyper-V's
     SCSI, turns hibernation off (windows\hcs-prep.ps1) and installs the
     fast view. install.cmd -UninstallScreen removes it.
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock, -NoScreen, -Screen, -HcsPrep. Running it again updates in place.
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock, -NoScreen, -Screen, -HcsPrep,
+-NoService (the agent without its vslop-agent-svc service). Running it again updates in place.
 install.cmd -UninstallAgent removes the guest agent (program, logon entry)
 and takes back the clock right from the accounts install granted it to;
 drivers and the shared-folder service stay.

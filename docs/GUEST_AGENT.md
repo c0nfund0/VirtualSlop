@@ -479,18 +479,34 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
   Relay is capped at 16 MiB per direction; overflow drops and counts.
 - **Port ACL transaction (fail closed)**: while the service runs, the
-  vioserial port's device SDDL grants the service SID instead of `IU`.
-  `install.ps1` reads the current SDDL via setupapi first - if it cannot
-  be read, the port is left unchanged; records it verbatim per device under
-  `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker `PortAclBy`) before changing
-  it; applies the new SDDL; and verifies the read-back, restoring the
-  recorded SDDL on mismatch. One owner at every intermediate version;
-  `-UninstallAgent` restores exactly the recorded SDDLs. A pipe protocol
-  mismatch alone never reopens the port.
+  vioserial port's device SDDL grants the service SID instead of `IU`
+  (standalone mode: SYSTEM, Administrators and `IU` read/write).
+  `install.ps1` reads the current SDDL via setupapi first - a port with
+  no SDDL of its own (a fresh one, `ERROR_INVALID_DATA`: vioserial's
+  default, SYSTEM and Administrators only) reads as empty; if it cannot
+  be read, the port is left unchanged; records the first one it finds
+  verbatim per device under `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker
+  `PortAclBy`) before changing it, in either mode; applies the new SDDL;
+  and verifies the read-back, restoring the previous SDDL on mismatch.
+  The setting lives in the device's registry key and Windows applies it
+  each time it starts the port, so it holds across reboots; a change takes
+  effect at the next restart of Windows. `-UninstallAgent` restores
+  exactly the recorded SDDLs (an empty record deletes the port's own
+  SDDL). A pipe protocol mismatch alone never reopens the port.
 - **Install/upgrade/rollback**: binaries and the Run entry first, the
   service last (delayed autostart), so a failed service install leaves
   the standalone Run-entry agent fully working; the previous binaries
   stay replaceable in place under Program Files (Administrators only).
+  The service is made with `New-Service` (the program path with its
+  `--service` argument goes to CreateService as it is; one `sc.exe create`
+  line broke under Windows PowerShell 5.1's argument quoting), with
+  manual start, then `sc.exe config` sets `obj= NT SERVICE\vslop-agent-svc`
+  and `start= delayed-auto`; it is started only once `Win32_Service`
+  shows exactly that program path and account, never as LocalSystem. A
+  service from an earlier run that does not match is made again; one
+  that does not verify or does not start is removed, so no service is
+  left to take the port at the next boot. `-NoService` installs (or
+  falls back to) the Run-entry agent alone.
   `-UninstallAgent` stops and deletes the service, removes the recorded
   service rights and port ACLs, the Run entry and the program.
 
