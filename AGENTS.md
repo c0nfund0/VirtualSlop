@@ -459,6 +459,12 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `src/manager_capt.h` (names, folder, sorting; unit-tested in
   `tests/test_manager.c`) + `src/manager_capt_win.h` - the Captures
   window (a VM's screenshots and recordings)
+- `src/manager_gtk*.c` (+ `manager_gtk.h`, which lists them) - `vslop-manager`
+  for Linux (GTK 3, `make build/vslop-manager`, not in `make all`): the
+  Windows manager's windows on the same parsers (manager_core.h ...); it
+  runs `vslop start|stop|snapshot|clone ...` as children and the control
+  socket for the rest; `tests/test_manager_gtk.sh` (`--selftest` on a
+  private Xvfb; skips without GTK or Xvfb)
 - `src/dev/dev_virtio.c` - virtio over PCI (transport for virtio devices);
   `src/dev/dev_virtiofs.c` - shared folders (virtio-fs + FUSE server, `-share`),
   host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (linked into

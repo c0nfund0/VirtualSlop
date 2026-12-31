@@ -823,6 +823,48 @@ checked). `make NOSDL=1` builds without.
 when MinGW-w64 is installed, so `build/` can be copied to a Windows machine
 as it is.
 
+### The VM manager (Linux)
+
+Not in a release yet; it comes after 0.7.0. `vslop-manager` is the Windows
+manager's counterpart for a Linux desktop: the same window, toolbar,
+details pane, dialogs and words, on the same VM folders and `vm.cfg` (see
+"The VM manager (Windows)" above for what each button does). It is a
+native GTK 3 program and needs no Wine. Build it with GTK's headers
+(Ubuntu and Debian: `libgtk-3-dev`) and, for VMs with a window, SDL2's:
+
+    sudo apt install gcc make pkg-config libgtk-3-dev libsdl2-dev
+    make build/vslop build/vslop-manager
+    build/vslop-manager
+
+`make` alone does not build it, and nothing else needs GTK.
+
+- It runs the `vslop` next to it, else the one in `PATH`. A bar above the
+  list says when there is none, when it is too old or was built without
+  SDL2 (its VMs then have no window: use VNC), and when `/dev/kvm` cannot
+  be used, with the group to join (`sudo usermod -aG kvm $USER`, then log
+  out and in).
+- The library is the one `vslop list` shows: `--library DIR`, or the
+  folder in Preferences (`~/.config/vslop/manager.cfg`). VMs are started,
+  stopped, copied and snapshotted by running `vslop start`, `vslop stop`,
+  `vslop snapshot` and so on, so both can be used on the same VMs at the
+  same time. A VM keeps running when the manager is closed.
+- **Start** (or a double click) opens the VM's window; the menu under the
+  right mouse button also has **Start without a window**, **Save state
+  and power off**, **CPUs...**, **Memory...**, **Clone...**, **Export as
+  appliance (OVA)...** and **Show command line...**.
+- **Settings** has the pages General, System, Display, Storage, Network,
+  Shared folders, Sound, Security and Remote display. Options of `vm.cfg`
+  that no page shows (USB devices of the host, the Windows engines) are
+  kept as they are.
+- **Delete** asks first, names what it would delete, and offers to take
+  the VM off the list only. Disks outside the VM's folder are never
+  deleted.
+
+Not there yet, compared with Windows: the USB page, the check for new
+versions, and importing a VirtualBox VM or a vslop command line (appliances
+in OVA and OVF files can be imported). There are no `.deb` or `.rpm`
+packages.
+
 ### Build hardening and versions
 
 Every program is built hardened: on Linux with stack canaries,

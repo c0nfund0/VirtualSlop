@@ -13,6 +13,18 @@ between minor versions.
 Each change adds a line under **Unreleased** (docs/CODING.md 9). A release
 moves those lines under a new version heading (docs/RELEASING.md).
 
+## Unreleased (after 0.7.0)
+
+### Added
+- A VM manager for Linux desktops: `vslop-manager`, a native GTK 3 program
+  with the Windows manager's window, toolbar, details pane, dialogs and
+  words, on the same VM folders and `vm.cfg` (`make build/vslop-manager`,
+  needs `libgtk-3-dev`; docs/USAGE.md "The VM manager (Linux)"). It makes,
+  starts, stops, configures, clones, imports (OVA, OVF), exports and
+  deletes VMs, with the snapshot tree and the CPU and memory sliders of a
+  running VM. Not yet: the USB page, the update check, importing a
+  VirtualBox VM or a command line, packages.
+
 ## [Unreleased]
 
 ### Added

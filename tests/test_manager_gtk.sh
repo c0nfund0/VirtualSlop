@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/manager_gtk*.c src/manager_gtk.h src/manager_core.h src/manager_labels.h src/manager_mem.h src/manager_cpu.h src/ctl/vmlib.c src/vslop.ico
+# covers: src/manager_gtk*.c src/manager_gtk.h src/manager_core.h src/manager_labels.h src/manager_mem.h src/manager_cpu.h src/manager_disk.h src/manager_import.h src/manager_cmdline.h src/ctl/vmlib.c src/vslop.ico
 # vslop-manager for Linux (src/manager_gtk*.c): --selftest opens its real
 # windows on a private Xvfb display, fills them in and checks the files; with
 # /dev/kvm it also starts, pauses, snapshots and stops a VM of 16 MB
