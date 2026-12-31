@@ -28,8 +28,6 @@ static void caps_native(EngineCaps *c)
     cap_off(c, ECAP_LOCK, "not with the native engine yet (use the guest's own Lock)");
     cap_off(c, ECAP_DISPLAY_SWITCH, "the native engine draws the guest's screen itself");
     cap_off(c, ECAP_GPU_PARTITION, "a GPU partition needs -engine hcs");
-    const char *count = engine_cpu_count_why();
-    if (count) cap_off(c, ECAP_CPU_COUNT, count);
 }
 
 static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)

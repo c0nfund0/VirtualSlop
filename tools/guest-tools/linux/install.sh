@@ -5,7 +5,9 @@
 #   1. the clipboard tool the session needs (wl-clipboard on Wayland, xclip
 #      on X11), from the distribution's packages        (root, via sudo)
 #   2. a udev rule giving the user at the desktop the agent's port
-#      (TAG+="uaccess", as for sound cards; other users get nothing) (root)
+#      (TAG+="uaccess", as for sound cards; other users get nothing), and
+#      one that switches on a CPU added while the guest runs (vslop
+#      -max-cpus), as Ubuntu's own rule does on Hyper-V and Xen     (root)
 #   3. ~/.local/bin/vslop-agent (the static binary on this disc; built from
 #      linux/src with cc if that does not run here) and an autostart entry
 #   4. the clock service (systemd only): a root copy of the agent in
@@ -36,7 +38,8 @@ set -u
 R=${VSLOP_ROOT:-}
 here=$(cd "$(dirname "$0")" && pwd)
 PORT_NAME=org.virtualslop.agent.0
-RULE='KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"'
+RULE='KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"
+SUBSYSTEM=="cpu", ACTION=="add", DEVPATH=="/devices/system/cpu/cpu[0-9]*", TEST=="online", ATTR{online}!="1", ATTR{online}="1"'
 RULE_FILE=/etc/udev/rules.d/70-vslop-agent.rules
 SVC_BIN=/usr/local/libexec/vslop-agent/vslop-agent
 UNIT_FILE=/etc/systemd/system/vslop-clock.service
@@ -89,7 +92,7 @@ for a in "$@"; do
     --no-start) no_start=1 ;;
     --no-clock) no_clock=1 ;;
     --gpup) gpup=1 ;;
-    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock, --gpup)" ;;
     esac
 done
@@ -212,6 +215,7 @@ if [ -n "$rule" ]; then
     mkdir -p "$R${rule_file%/*}" && printf "%s\n" "$rule" > "$R$rule_file" || rc=1
     udevadm control --reload || rc=1
     udevadm trigger --action=change --subsystem-match=virtio-ports || rc=1
+    udevadm trigger --action=add --subsystem-match=cpu || rc=1
 fi
 if [ -n "$svc_from" ]; then
     echo "vslop-tools: installing the clock service ($unit_file, $svc_bin)"
@@ -238,7 +242,7 @@ elif cmp -s "$bin/vslop-agent" "$R$SVC_BIN" && [ "$(cat "$R$UNIT_FILE" 2>/dev/nu
 else
     svc_from=$bin/vslop-agent
 fi
-steps="${pkgs:+packages ($pkgs), }${root_rule:+the udev rule for the agent port, }${svc_from:+the clock service, }"
+steps="${pkgs:+packages ($pkgs), }${root_rule:+the udev rules for the agent port and added CPUs, }${svc_from:+the clock service, }"
 if [ -n "$steps" ]; then
     if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
         say "system steps need root: ${steps%, }; asking sudo"
@@ -253,6 +257,7 @@ if [ -n "$steps" ]; then
             echo "  echo '$RULE' > $RULE_FILE"
             echo "  udevadm control --reload"
             echo "  udevadm trigger --action=change --subsystem-match=virtio-ports"
+            echo "  udevadm trigger --action=add --subsystem-match=cpu"
         fi
         if [ -n "$svc_from" ]; then
             echo "  install -D -m 755 $svc_from $SVC_BIN"
@@ -262,7 +267,7 @@ if [ -n "$steps" ]; then
         fi
     fi
 fi
-[ -z "$root_rule" ] && say "udev rule already in place"
+[ -z "$root_rule" ] && say "udev rules already in place"
 if [ $gpup = 1 ]; then
     if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
         say "GPU partition setup (gpup/vslop-gpup.sh setup) needs root; asking sudo"

@@ -934,7 +934,7 @@ the new value written to vm.cfg so the next start keeps it.
    guest. Snapshots must record the current size.
 3. **CPUs.** Native: the most the VM may get declared at the start (WHP
    and the ACPI tables need it), the rest off until added through ACPI
-   CPU hot-add (done for Linux hosts, off on Windows ones until tried; the CPU limit on both: docs/CPU_HOTPLUG.md). Linux guests take that; Windows is believed to accept
+   CPU hot-add (done, as is the CPU limit: docs/CPU_HOTPLUG.md). Linux guests take that; Windows is believed to accept
    added CPUs only in its Server editions (to be checked first), so for
    Windows 11 a CPU limit (percent) may be all that can change live. HCS:
    no count change known; its processor limit is to be tried.

@@ -39,8 +39,9 @@ sources:
   there, unless they know the hypervisor. So with `max-cpus` each CPU is
   a package of its own.
 - An added CPU is offline until something switches it on: `echo 1 >
-  /sys/devices/system/cpu/cpuN/online`, or a udev rule. (That Ubuntu's own
-  rule does so only on Hyper-V and Xen is from memory, not checked.)
+  /sys/devices/system/cpu/cpuN/online`, or a udev rule. Ubuntu's own rule
+  (40-vm-hotadd.rules, read on 22.04) does so only on Hyper-V and Xen; our
+  guest tools' `linux/install.sh` adds the same for vslop.
 - CPU 0 cannot be removed. The guest refuses a removal when it cannot
   switch the CPU off.
 
@@ -66,14 +67,13 @@ CPUs come from that room. KVM cannot destroy a CPU: a removed one is kept
 without a thread and set back to its power-on state when it is added
 again; on WHP it is deleted and made anew.
 
-**Windows hosts: off.** Making and deleting a WHP virtual processor while
-others run has never been tried, so `-max-cpus` is ignored there with a
-note. To try it: in PowerShell `$env:VSLOP_DEBUG = 'cpuhp'`, then from it
-`vslop -config VM\vm.cfg -max-cpus 4 -control 5555,token=SECRET12` with a
-Linux VM of 2 CPUs, and `cpu count 4`, `cpu count 1`, `cpu count 3` while
-the guest works; in the guest `nproc`, and `dmesg | grep -i -E
-'tsc|clocksource'` must not say that the TSC is unstable. console.log has a
-"cpuhp:" line per CPU with its TSC's distance from CPU 0's.
+**Windows hosts.** WHP makes and deletes a virtual processor while others
+run: an Ubuntu guest went from 2 CPUs to 1, 4 and 2 (2026-12-31, AMD, a
+Windows 11 host); the new CPUs' TSCs were within 30,000 ticks of CPU 0's
+and needed no setting. Not measured there: changes under load. With
+`VSLOP_DEBUG=cpuhp` console.log has a "cpuhp:" line per CPU added or taken
+off; in the guest, `dmesg | grep -i -E 'tsc|clocksource'` must not say that
+the TSC is unstable.
 
 ## HCS
 

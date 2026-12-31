@@ -191,10 +191,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and holds back the guest CPUs only, no longer the whole vslop process
   (its window, disk and network helpers), so vslop may use a little more
   than the percentage; the percentage means the same as before.
-- On Linux hosts a Linux guest's CPU count changes while it runs, in a VM
-  started with the new `-max-cpus` (`max-cpus`): `cpu count N`. VMs without
-  it are as before. Off on Windows hosts, untested there; Windows guests
-  take an added CPU only at their next start (docs/CPU_HOTPLUG.md).
+- A Linux guest's CPU count changes while it runs, in a VM started with the
+  new `-max-cpus` (`max-cpus`; vslop-manager's Settings > System, CPUs "up
+  to"): `cpu count N`, the VM window's Machine > CPUs, or Settings. VMs
+  without it are as before. The guest tools for Linux switch an added CPU
+  on. Windows guests take an added CPU only at their next start
+  (docs/CPU_HOTPLUG.md).
 - Neither works with `-engine hcs` yet.
 
 ### Changed

@@ -19,8 +19,6 @@
  */
 #ifndef VSLOP_CORE_ENGINE_H
 #define VSLOP_CORE_ENGINE_H
-#include <stdlib.h>
-#include <string.h>
 #include <stdint.h>
 #include "core/hcs_doc.h"       /* ENGINE_NATIVE, ENGINE_HCS, GPU_NONE, GPU_PARTITION */
 
@@ -75,19 +73,6 @@ void engine_caps(const EngineCfg *cfg, EngineCaps *out);
 static inline int engine_can(const EngineCaps *c, int cap)
 {
     return cap >= 0 && cap < ECAP_COUNT && (c->on >> cap & 1u);
-}
-/* Why the native engine on this computer does not change the CPU count of
- * a running VM (-max-cpus), or NULL. On Windows it has never run (WHP
- * making and deleting a virtual processor while others run), so it is off
- * there until it has; VSLOP_DEBUG=cpuhp, for vslop.exe and vslop-manager,
- * turns it on to try it (docs/CPU_HOTPLUG.md). */
-static inline const char *engine_cpu_count_why(void)
-{
-#ifdef _WIN32
-    const char *d = getenv("VSLOP_DEBUG");
-    if (!d || !strstr(d, "cpuhp")) return "not on Windows hosts yet (untested): shut the VM down to change its CPUs";
-#endif
-    return NULL;
 }
 /* "native" / "hcs": the vm.cfg and command-line value */
 const char *engine_name(int engine);

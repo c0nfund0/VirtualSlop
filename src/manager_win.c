@@ -773,19 +773,13 @@ static void reattach_all(void)
 }
 
 /* the environment block of this process with VSLOP_DEBUG set to dbg (or
- * removed); malloc'ed. A manager started with VSLOP_DEBUG=cpuhp passes that
- * one on: it unlocks the CPU count in both programs (core/engine.h) */
+ * removed); malloc'ed */
 static wchar_t *child_env(const char *dbg)
 {
     wchar_t *cur = GetEnvironmentStringsW();
     size_t n = 0;
     while (cur[n]) n += wcslen(cur + n) + 1;
     wchar_t wdbg[200];
-    char all[200];
-    if (!engine_cpu_count_why() && !strstr(dbg, "cpuhp")) {
-        snprintf(all, sizeof all, "%s%scpuhp", dbg, dbg[0] ? "," : "");
-        dbg = all;
-    }
     u2w(dbg, wdbg, 200);
     size_t add = wdbg[0] ? wcslen(wdbg) + 16 : 0;
     wchar_t *env = (wchar_t *)malloc((n + add + 2) * sizeof *env);
@@ -2895,7 +2889,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 set_text8(d, IDC_CPULIMIT, cl ? cl : "");
                 cl = mgr_other_get(vm, "max-cpus");
                 set_text8(d, IDC_CPUMAX, cl ? cl : "");
-                EnableWindow(GetDlgItem(d, IDC_CPUMAX), !engine_cpu_count_why());
                 mgd_cpu_note(d, it);
             }
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
@@ -5634,29 +5627,14 @@ static int selftest(const wchar_t *libarg)
             ST(!mgd_cpu_apply(vi, &was, out, sizeof out), "nothing changed: nothing sent");
             was.cpus = 2; now.vm.cpus = 3;
             mgr_other_set(&was, "cpu-limit", NULL); mgr_other_set(&now.vm, "cpu-limit", "30");
-            {   /* the count is off on Windows hosts, unless it is being tried */
-                HWND od = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
-                ST(od && !IsWindowEnabled(GetDlgItem(od, IDC_CPUMAX)), "System: CPUs up to: greyed");
-                if (od) { GetDlgItemTextW(od, 3112, nt, 400); DestroyWindow(od); }
-                ST(wcsstr(nt, L"the limit changes at once. CPUs at the next start: not on Windows hosts yet"), "System: says why: %ls", nt);
-                ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && !strstr(out, "CPUs"), "only the limit is sent: %s", out);
-            }
-            _putenv("VSLOP_DEBUG=cpuhp");
-            for (int k = 0; k < 2; k++) {   /* and a VM started now gets it, beside its own switches */
-                wchar_t *env = child_env(k ? "stat" : "");
-                const wchar_t *w = env;
-                while (w && *w && wcsncmp(w, L"VSLOP_DEBUG=", 12)) w += wcslen(w) + 1;
-                ST(w && !wcscmp(w, k ? L"VSLOP_DEBUG=stat,cpuhp" : L"VSLOP_DEBUG=cpuhp"), "the VM's environment: %ls", w ? w : L"");
-                free(env);
-            }
             ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && strstr(out, "CPUs: cpu: 3 CPUs (was 2)") && !strchr(out, '\x1b'),
                "limit and count sent to the VM: %s", out);
             now.vm.cpus = 9;
             mgr_other_set(&was, "cpu-limit", "30"); mgr_other_set(&now.vm, "cpu-limit", NULL);
             ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "no limit") && strstr(out, "CPUs (from the next start): cpu count: N is 1 to 4"), "a refusal said: %s", out);
             HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
+            ST(sd && IsWindowEnabled(GetDlgItem(sd, IDC_CPUMAX)), "System: CPUs up to: can be set");
             if (sd) { GetDlgItemTextW(sd, 3112, nt, 400); DestroyWindow(sd); }
-            _putenv("VSLOP_DEBUG=");
             ST(wcsstr(nt, L"CPUs too (1 to 4, now 2) with a Linux guest, not with Windows"), "System: what changes while the VM runs: %ls", nt);
         }
         if (sl >= 0) {   /* Size... of the running VM's disks (0.7): `disk list`, `disk grow` (the stand-in's answers) */

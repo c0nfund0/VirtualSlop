@@ -2,7 +2,6 @@
 /* ctl_cpu.c - see ctl_cpu.h. */
 #include "ctl/ctl_cpu.h"
 #include "core/cpu_throttle.h"
-#include "core/engine.h"
 #include "core/vm_crash.h"
 #include "core/vslop_config.h"
 #include "ctl/gdbstub.h"
@@ -37,7 +36,6 @@ static void cc_cfg(const char *key, const char *val, char *note, size_t noten)
 
 const char *ctl_cpu_fixed(void)
 {
-    if (!cpuhp_on() && engine_cpu_count_why()) return engine_cpu_count_why();
     if (!cpuhp_on()) return "this VM's CPU count is fixed while it runs: shut it down to change it, or, for a Linux guest, start it with room "
                             "for more (max-cpus in vm.cfg, -max-cpus N)";
     if (vm_crashed) return "the machine crashed: reset it first";

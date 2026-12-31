@@ -157,8 +157,7 @@ its x2APIC box is unticked, so a vm.cfg without the line means on),
 `priority` and `cpu-limit` (0.6.4: the guest CPUs' threads' priority,
 Windows only, and a CPU cap, from 0.7 on Linux too; the manager writes no
 line for Automatic and for no limit), `max-cpus` (0.7: the CPU count can
-change while a Linux guest runs, up to this, on Linux hosts; elsewhere
-ignored with a note; no line: it is fixed), `tpm-protect` (0.6.5, Windows: `user` encrypts the TPM's
+change while a Linux guest runs, up to this; no line: it is fixed), `tpm-protect` (0.6.5, Windows: `user` encrypts the TPM's
 state for the Windows user with DPAPI, bound to `uuid`; the manager
 writes the line only when its Security box is ticked, so no line means
 `none`; docs/USAGE.md "Encrypting the TPM's state"), ...

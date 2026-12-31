@@ -2,7 +2,6 @@
 /* dev_cpuhp.c - see dev_cpuhp.h. */
 #include "dev/dev_cpuhp.h"
 #include "core/bus.h"
-#include "core/engine.h"
 #include "core/log.h"
 #include "dev/dev_pm.h"
 
@@ -45,12 +44,6 @@ int cpu_max_option(const char *v)
 void cpuhp_options_done(void)
 {
     if (!cpuhp_on()) return;
-    const char *no = engine_cpu_count_why();
-    if (no) {   /* the machine then is the one it is without the option */
-        vlog(LOG_NOTE, "-max-cpus %d ignored: %s", g_cpu_max, no);
-        g_cpu_max = 0;
-        return;
-    }
     if (g_cpu_max < g_ncpu) die("-max-cpus %d: fewer than the machine starts with (-smp %d)", g_cpu_max, g_ncpu);
     hp.want = g_ncpu;
     g_ncpu = g_cpu_max;

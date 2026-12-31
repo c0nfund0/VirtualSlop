@@ -249,8 +249,7 @@ const OptDef opts_machine[] = {
     OPT_V("-max-cpus", cpu_max_option, "-max-cpus must be between 1 and 64",
           "  -max-cpus M  the CPU count can be changed while a Linux guest runs, up to M (the\n"
           "            control port's \"cpu count N\"); it starts with -smp. Every CPU is then a\n"
-          "            socket of its own. Not for Windows, which takes no CPU while it runs\n"
-          WL("            (On Windows hosts not yet: ignored with a note)\n", "")),
+          "            socket of its own. Not for Windows, which takes no CPU while it runs\n"),
     OPT_V("-priority", opt_priority, "-priority: auto, normal, above, highest, critical, mmcss or high",
           WL("  -priority P  how the threads that run the guest CPUs compete with this\n"
              "            computer's other programs (the window and helpers stay normal):\n"

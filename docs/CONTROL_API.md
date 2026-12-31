@@ -256,8 +256,7 @@ with `M`, `G` or `T`, at most 16T; never smaller than now.
   processors together, as `-cpu-limit` always was: 25 on 16 of them is 4
   processors' worth. The guest takes no part and is not told. At least 0.1
   processor is given.
-- **The count** changes only on Linux hosts (on Windows not yet: it has not
-  been tested there), in a VM started with `-max-cpus` (`max-cpus` in
+- **The count** changes only in a VM started with `-max-cpus` (`max-cpus` in
   vm.cfg), with a Linux guest. The guest is told (ACPI) and switches a CPU
   off before it gives it back; one that does not listen keeps it, and
   vslop takes nothing by force. Windows: docs/CPU_HOTPLUG.md.

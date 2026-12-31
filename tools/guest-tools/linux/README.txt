@@ -16,7 +16,8 @@ a terminal in your desktop session, as yourself (not root):
     sh /path/to/disc/linux/install.sh
 It asks sudo once to install the clipboard tool your session needs
 (wl-clipboard on Wayland, xclip on X11) and a udev rule that gives the user
-at the desktop the agent's port (/etc/udev/rules.d/70-vslop-agent.rules),
+at the desktop the agent's port (/etc/udev/rules.d/70-vslop-agent.rules;
+it also switches on CPUs added while the guest runs),
 copies the agent to ~/.local/bin, adds an autostart entry, starts it and
 says whether it is connected. Where systemd runs it also installs the
 clock service (vslop-clock.service: the guest's clock set again after the
