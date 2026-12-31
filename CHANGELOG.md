@@ -181,6 +181,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   started before Windows showed it Hyper-V's display; it now looks for the
   device itself and keeps looking. The VM's window says when the fast view
   is not connected, and "Booting" goes after 2 minutes.
+- Clipboard: text copied a second time reaches the other side again when
+  its clipboard has changed meanwhile, or the guest has restarted.
 - Guest tools: install.cmd stops an older VSlopScreen service, replaces its
   programs and starts it again, as it did with the agent.
 - HCS engine: the VM's window goes away as soon as the VM is off, instead

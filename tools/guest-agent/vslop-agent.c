@@ -351,7 +351,10 @@ static void clip_changed(const char *t, size_t n)
     if (!agp_utf8_ok((const uint8_t *)t, n)) return;
     uint64_t h = hash64(t, n);
     if (h == ag.clip_set_hash || h == ag.clip_sent_hash) return;   /* the host's own text, or already sent */
-    if (send_msg(AGP_CLIP_TEXT, t, (uint32_t)n, NULL, 0)) ag.clip_sent_hash = h;
+    if (send_msg(AGP_CLIP_TEXT, t, (uint32_t)n, NULL, 0)) {
+        ag.clip_sent_hash = h;
+        ag.clip_set_hash = 0;   /* the host's text is gone from here: copied again, it is news */
+    }
 }
 
 static void in_drop(void)
@@ -463,6 +466,10 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
     case AGP_CLIP_TEXT:
         if (ag.no_clip || n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;
         ag.clip_set_hash = hash64(b, n);
+#ifdef _WIN32
+        ag.clip_sent_hash = 0;   /* ours is replaced: copied again, it is news (elsewhere the
+                                  * clipboard is polled, and a late read of the old text would go back) */
+#endif
         clip_set((const char *)b, n);
         break;
     case AGP_FILE_START: on_file_start(b, n); break;

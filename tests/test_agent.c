@@ -572,6 +572,28 @@ static void test_agent(void)
     msg_write(AGP_CLIP_TEXT, "host text", 9);   /* the guest agent setting it raises its own change */
     pump(1);
     CHECK(agent_clip_from_guest(&gen, &n) == NULL, "host text coming back is not taken as the guest's");
+    /* only what the guest holds now is skipped, not what it once had */
+    gm_clear();
+    CHECK(agent_clip_to_guest("host text", 9) == 1, "the text the guest holds: nothing to do");
+    pump(1);
+    CHECK(gm_find(AGP_CLIP_TEXT) == NULL, "... and nothing sent");
+    msg_write(AGP_CLIP_TEXT, "guest 2", 7);
+    pump(1);
+    free(agent_clip_from_guest(&gen, &n));
+    gm_clear();
+    CHECK(agent_clip_to_guest("host text", 9) == 1, "the host's older text copied again");
+    pump(1);
+    CHECK(gm_find(AGP_CLIP_TEXT) != NULL, "... is sent again");
+    gm_clear();
+    agent_clip_to_guest("guest 2", 7);
+    pump(1);
+    CHECK(gm_find(AGP_CLIP_TEXT) != NULL, "the guest's older text copied again on the host is sent");
+    hello(AGP_CAP_ALL);   /* the guest's agent started again: its clipboard is empty */
+    pump(1);
+    gm_clear();
+    agent_clip_to_guest("guest 2", 7);
+    pump(1);
+    CHECK(gm_find(AGP_CLIP_TEXT) != NULL, "the same text is sent to an agent that started again");
     CHECK(agent_clip_to_guest("\xff", 1) == -1, "non-UTF-8 host text refused");
     /* The control port's "clipboard set" with non-ASCII text, as
      * tools/vslop_ctl.py sends it (UTF-8; it used to send latin-1, so

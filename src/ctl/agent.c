@@ -38,7 +38,9 @@ static struct {
     char *clip_in;                      /* the guest's latest text */
     size_t clip_in_n;
     uint32_t clip_in_gen;
-    uint64_t clip_in_hash, clip_out_hash;   /* not echoed back: what each side last got */
+    uint64_t clip_has;                      /* the text the guest's clipboard holds, as far as known (0: not known):
+                                             * its own last one or ours, whichever came later; never sent back */
+    int clip_ask;                           /* the agent is new (a guest restart): clip_has may be gone there */
     /* a file coming from the guest */
     struct { int active; uint32_t id; uint64_t size, got; HfsH f; char name[AGP_NAME_OUT + 1]; char part[48]; } in;
     uint32_t refused_id; int refused;   /* FILE_DATA of a refused file: dropped quietly */
@@ -494,6 +496,7 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!agp_parse_hello(b, n, &ver, &caps, nm)) { ag.broken = 1; return; }
         int again = ag.hello;
         ag.hello = 1; ag.gver = ver; ag.gcaps = caps;
+        ag.clip_ask = 1;
         memcpy(ag.gname, nm, sizeof nm);
         if (!again) ag_note("guest agent connected: \"%s\", protocol %u, can%s%s%s%s%s%s%s", nm, ver,
                             caps & AGP_CAP_CLIP_TO_GUEST ? " clipboard-in" : "", caps & AGP_CAP_CLIP_FROM_GUEST ? " clipboard-out" : "",
@@ -513,13 +516,14 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!(ag.clip & AGENT_FROM_GUEST)) return;
         if (n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;   /* not text: ignored */
         uint64_t h = ag_hash(b, n);
-        if (h == ag.clip_out_hash) return;                      /* our own text coming back */
+        if (h == ag.clip_has) return;                           /* our own text coming back */
         char *t = (char *)malloc((size_t)n + 1);
         if (!t) return;
         memcpy(t, b, n); t[n] = 0;
         free(ag.clip_in);
         ag.clip_in = t; ag.clip_in_n = n;
-        ag.clip_in_hash = h;
+        ag.clip_has = h;
+        ag.clip_ask = 0;
         ag.clip_in_gen++;
         if (ag_dbg()) fprintf(stderr, "vslop: agent: guest clipboard, %u bytes\n", (unsigned)n);
         break; }
@@ -692,9 +696,9 @@ int agent_clip_to_guest(const char *utf8, size_t n)
     if (n > AGP_CLIP_MAX || !agp_utf8_ok((const uint8_t *)utf8, n)) r = -1;
     else if (ag.on && ag.open && ag.hello && !ag.broken && (ag.clip & AGENT_TO_GUEST) && (ag.gcaps & AGP_CAP_CLIP_TO_GUEST)) {
         uint64_t h = ag_hash(utf8, n);
-        if (h == ag.clip_in_hash) r = 0;                        /* the guest's own text, put on the host clipboard */
-        else if (h == ag.clip_out_hash) r = 1;                  /* already there */
-        else if (ag_send(AGP_CLIP_TEXT, utf8, (uint32_t)n, NULL, 0)) { ag.clip_out_hash = h; ag_pump(); ag_flush(); r = 1; }
+        if (h == ag.clip_has && !ag.clip_ask) r = ag.clip_in && ag.clip_in_n == n && !memcmp(ag.clip_in, utf8, n) ? 0 : 1;   /* there already:
+                                                                 * the guest's own text (0) or ours */
+        else if (ag_send(AGP_CLIP_TEXT, utf8, (uint32_t)n, NULL, 0)) { ag.clip_has = h; ag.clip_ask = 0; ag_pump(); ag_flush(); r = 1; }
         else r = -2;
     }
     UNLOCK();
