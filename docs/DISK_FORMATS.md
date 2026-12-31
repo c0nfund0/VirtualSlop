@@ -57,7 +57,7 @@ log; zero descriptors at most 4 GB per replay; at most 16 heads tried.
 `.vhdx` name write a dynamic VHDX as Hyper-V makes one: 32 MB blocks,
 512-byte logical and 4 KB physical sectors, a 1 MB log.
 
-**Not done:** TRIM gives no space back (a hint, ignored), `-resize`,
+**Not done:** TRIM gives no space back (a hint, ignored),
 `-compact`, 4 KB logical sectors on the native engine (refused: IDE,
 AHCI, virtio-blk and NVMe all show 512-byte sectors; adding 4Kn to each
 controller is possible but is a device change of its own).
@@ -92,6 +92,51 @@ this branch:
    message naming the HCS engine.
 6. Kill vslop.exe (Task Manager) while the guest writes, start again: no
    replay message is needed, the disk checks (`chkdsk` in the guest).
+
+## Making a disk larger
+
+`vslop -resize` (VM off; `disk/disk_resize.c`) and `disk_grow_live()` (the
+image a running machine has open, under the device lock;
+`disk/disk_grow.c`, the control port's `disk grow`) use the same steps.
+Never smaller. Each arrow is a flush; a stop anywhere leaves the disk
+whole, at its old or its new size.
+
+| Format | VM off | Running | Steps |
+|---|---|---|---|
+| raw | yes | yes, on a drive with sparse files | the file's length |
+| VDI dynamic | yes | yes | disk_resize.h |
+| VDI fixed | no | no | |
+| VHD dynamic | yes, to 2040 GB | the same | the footer behind the room needed -> blocks in the bigger table's way copied -> their entries -> the new entries (no block) -> the header's count -> the footer's copy at 0 -> the footer at the end, which decides |
+| VHD fixed | yes, to 2040 GB | no | the footer at the new end -> the old one zeroed |
+| VHDX dynamic | yes, to 16 TB | the same | the new BAT entries, or a bigger BAT in a new region at the end -> one log entry with the disk size and both region tables -> the pages in place -> the entry invalid |
+| VHDX fixed | yes, to 16 TB | no | the same, the new blocks at the end of the file first |
+
+- Fixed images are refused while the machine runs: they hold all of their
+  space in the file, and Windows writes zeros up to a write near a long
+  file's new end, with the device lock held. Raw images grow live only as
+  sparse files, for the same reason. A fixed VHD's only footer also has to
+  move.
+- A fixed VHD has no second footer. Where a file system keeps a file's new
+  length but not its data over a power failure, the new footer can read as
+  zeros: `-resize` to the same size writes it again. A dynamic VHD has the
+  copy at 0, which the reader takes when the file's last sector is all
+  zeros (only then).
+- What builds on the image refuses it: `snapshots.cfg`,
+  `linked-clones.cfg` (also when they cannot be read), or a differencing
+  image in `Snapshots` (VHD, VHDX: in its own folder too) that names it.
+  A child somewhere else is not found.
+- A VHD whose creator is Virtual PC, Virtual Server or qemu gets the
+  creator `win `: qemu-img takes those files' size from the CHS geometry,
+  which cannot say most sizes.
+
+**Tests:** `tests/test_disk_grow.sh` (Linux, no guest; raw, VDI, VHD, VHDX
+of qemu-img and of vslop): stopped after every write, change of length and
+flush with up to 32 combinations of what was not flushed, each operation
+failing, the results compared and checked by qemu-img, a stopped VHDX's
+log replayed by qemu-img; `tests/test_disk_snap.sh` (the refusals with
+snapshots); fuzz `vhd` and `vhdx` (each image that opens is grown).
+Nothing of it has run on Windows, and no grown VHD or VHDX has been opened
+by Hyper-V yet.
 
 ## Importing a Hyper-V VM (0.7.0: minimal)
 

@@ -787,7 +787,7 @@ is made, in [docs/RELEASING.md](RELEASING.md).
     vslop -config vm.cfg [more options]
     vslop -create disk.img|disk.vdi|disk.vhdx SIZE_MB
     vslop -compact disk.img|disk.vdi
-    vslop -resize disk.img|disk.vdi SIZE
+    vslop -resize disk.img|disk.vdi|disk.vhd|disk.vhdx SIZE
 
 **Defaults (changed 2026-12-19):** what a VM gets without asking, and how
 to turn each off.
@@ -1801,9 +1801,9 @@ shrink it. Disk snapshots and linked clones of a VHD disk (0.7.0) are
 differencing VHDs in the VM's `Snapshots` folder, which the HCS engine
 runs too; a differencing VHD made elsewhere opens with its parents when
 they are in the VM's folder (docs/DISK_FORMATS.md says which parent paths
-vslop follows). Refused, with the reason: a damaged VHD, a parent outside
-the VM's folder, and `-resize` of a VHD. `vslop clone` copies it into a
-new VHD.
+vslop follows). Refused, with the reason: a damaged VHD, and a parent
+outside the VM's folder. `vslop clone` copies it into a new VHD;
+`-resize` makes it larger ("Disk space" below).
 
 ### VHDX disks
 
@@ -1825,8 +1825,9 @@ VHDXs in the VM's `Snapshots` folder, which the HCS engine runs too; a
 differencing VHDX made elsewhere opens with its parents when they are in
 the VM's folder. Refused, with the reason: a VHDX with 4096-byte logical
 sectors (vslop's disk controllers show 512-byte sectors: run that VM with
-`engine = hcs`; its snapshots too), a damaged one, a parent outside the
-VM's folder, and `-resize` of a VHDX. Details: docs/DISK_FORMATS.md.
+`engine = hcs`; its snapshots too), a damaged one, and a parent outside
+the VM's folder. `-resize` makes it larger ("Disk space" below).
+Details: docs/DISK_FORMATS.md.
 
 ### VirtualBox disks
 
@@ -2073,10 +2074,24 @@ unpartitioned room at the end: make the partition larger in the guest
   mismatch" for a moved block counted twice: room in the file that is not
   used, no data lost; `vslop -compact` gives it back). With very few
   unused blocks it grows in two steps.
-- Refused: a fixed-size `.vdi`, a disk with snapshots (vslop's, or a
-  VirtualBox snapshot's image in the `Snapshots` folder next to it: the
-  snapshots would no longer match - delete them first), a snapshot's own
-  image, a disk in use, and a `.vdi` with every block allocated and no
+- A `.vhd`, dynamic or fixed, up to 2040 GB (the format's limit; a disk
+  that must be larger: `vslop clone` into a `.vhdx`). A dynamic one
+  grows like a `.vdi`: a few blocks may move to the end of the file. A
+  fixed one gets its new space at the end of the file.
+- A `.vhdx`, dynamic or fixed (all of a fixed one's new blocks are in the
+  file at once). The change goes through the file's log.
+- Each is done in an order that leaves the disk whole, at its old or new
+  size, if vslop or the host stops midway; running `-resize` again
+  finishes it. One case needs that second run: after a power failure
+  while a fixed `.vhd` grew, the file can be left without its footer
+  (vslop then takes it for a raw image a sector larger); `-resize` with
+  the same SIZE writes the footer again.
+- Refused: a fixed-size `.vdi`; a disk with snapshots or linked clones
+  (vslop's, or an image in the `Snapshots` folder - for a `.vhd` or
+  `.vhdx` also in its own folder - that builds on it: they would no
+  longer match - delete them first); a disk next to a `snapshots.cfg` or
+  `linked-clones.cfg` that cannot be read (whether they need it is not
+  known); a snapshot's own image; a disk in use; and a `.vdi` with every block allocated and no
   room for its map: copy it to a new VDI first (`vslop clone` of the VM,
   or `VBoxManage clonemedium`) and resize the copy, or use `qemu-img
   resize`.

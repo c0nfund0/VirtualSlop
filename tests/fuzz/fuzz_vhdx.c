@@ -132,6 +132,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
                     wrote |= okw[k];
                 }
             }
+            if (rw && b && !in.has_parent) {   /* made larger, by a number the whole input gives: the old bytes stay, zeros behind them */
+                static uint8_t c[4096];
+                uint32_t len = (uint32_t)(in.size < sizeof c ? in.size : sizeof c);
+                int had = vhdx_read(v, in.size - len, c, len);
+                uint32_t h = 2166136261u;
+                for (size_t k = 0; k < n; k++) h = (h ^ d[k]) * 16777619u;
+                uint64_t to = in.size + (uint64_t)in.lss * ((1 + ((uint64_t)h >> 4)) >> (h & 15));   /* up to 128 GB: a bigger BAT region too */
+                if (to == in.size) to += in.lss;
+                int ok = vhdx_grow(v, to);
+                VhdxInfo now;
+                vhdx_info(v, &now);
+                if (now.size != (ok ? to : in.size)) abort();
+                if (had && (!vhdx_read(v, in.size - len, b, len) || memcmp(b, c, len))) abort();
+                if (ok && (!vhdx_read(v, in.size, b, in.lss) || b[0] || memcmp(b, b + 1, in.lss - 1))) abort();
+            }
             if (!vhdx_close(v)) wrote = 0;   /* the host failed under it: nothing promised */
             v = NULL;
             if (wrote) {   /* what a session wrote and closed must open again */

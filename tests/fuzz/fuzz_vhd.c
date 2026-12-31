@@ -7,13 +7,16 @@
  * few reads and writes (whole sectors, from bytes of the input) go to it.
  * Besides ASan/UBSan: no read may reach past the file (every offset is
  * checked before it is read), a write must read back, and an image that
- * opened must open again after the writes (they keep it a valid VHD).
+ * opened must open again after the writes (they keep it a valid VHD). It
+ * is then made larger (vhd_grow()): what it held is still there.
  * Differencing VHDs are opened too (VHD_ALLOW_PARENT: the parent locators
  * and the parent name parsed), their parent a pattern; every locator path
  * that comes out must be free of control characters.
  * Seeds: tests/fuzz/corpus/vhd/ (the VHDs of tests/fuzz/corpus/img/ without
  * their leading configuration byte; vhd-diff: vhd_build_diff()'s, made by
- * test_disk_snap vxdiff on a 4 MB dynamic VHD from qemu-img).
+ * test_disk_snap vxdiff on a 4 MB dynamic VHD from qemu-img;
+ * vhd-block-in-the-way: 64 KB blocks, the stored one right behind a full
+ * block table and past the old end non-zero, so growing moves and clears it).
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -77,6 +80,27 @@ static Vhd *fz_open(const VhdIo *io, int ro, char *err, size_t errn)
     return v;
 }
 
+/* Made larger, by a number the whole input gives: what it read before it reads after, the
+ * new part's start is zeros; refused: it reads as before too. */
+static void fz_grow(Vhd *v, const uint8_t *d, size_t n)
+{
+    static uint8_t a[2][65536], b[65536];
+    if (v->diff || v->bsize > (2u << 20)) return;
+    char err[300] = "";
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ d[i]) * 16777619u;
+    uint64_t was = v->size, add = 512ull * ((1 + ((h >> 8) & 0xFFFFFu)) >> (h & 15));
+    if (!add) add = 512;
+    uint64_t at[2] = { 0, was > sizeof b ? was - sizeof b : 0 };
+    uint32_t k = was < sizeof b ? (uint32_t)was : (uint32_t)sizeof b;
+    int had[2];
+    for (int i = 0; i < 2; i++) had[i] = vhd_read(v, at[i], a[i], k);
+    int ok = vhd_grow(v, was + add, err, sizeof err);
+    if (v->size != (ok ? was + add : was) || (!ok && !err[0])) abort();
+    for (int i = 0; i < 2; i++) if (had[i] && (!vhd_read(v, at[i], b, k) || memcmp(a[i], b, k))) abort();
+    if (ok && v->dyn && (!vhd_read(v, was, b, 512) || b[0] || memcmp(b, b + 1, 511))) abort();
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
 {
     if (n > (1u << 20)) return 0;
@@ -98,6 +122,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
             memset(w, d[i + 3], sizeof w);
             if (vhd_write(v, s * 512, w, k * 512) && (!vhd_read(v, s * 512, b, k * 512) || memcmp(b, w, k * 512))) abort();
         }
+        fz_grow(v, d, n);
         vhd_free(v);
         VhdIo again = { &f, fz_rd, fz_wr, fz_trunc, f.n, NULL };
         v = fz_open(&again, 1, err, sizeof err);

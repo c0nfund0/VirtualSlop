@@ -43,6 +43,23 @@
  * program made) writes the data first, then sets the bits. As disk_vdi.c,
  * vslop does not flush between the steps: the order holds for a crash of
  * vslop, not for a power failure of the host (the guest's FLUSH flushes).
+ * A host that stopped after the file grew and before the new footer was on
+ * the drive leaves zeros at the end: the footer is then the copy at 0,
+ * written at the end again when the file is opened for writing.
+ *
+ * Growing (vhd_grow(), flushed after every step): a dynamic VHD's table
+ * needs more entries. Blocks in the way of the bigger table move to the end
+ * of the file (the footer behind them, the copies, then their entries);
+ * the new entries are written (no block); the header counts them (one
+ * sector); the size goes into the footer's copy at 0, then into the footer
+ * at the end (one sector each), which decides. A stop at any point leaves
+ * the disk whole at its old or new size, at worst with unused room in the
+ * file. A fixed VHD: the footer is written at the new end, then the old
+ * one zeroed (a stop between them: the first new sector holds that footer's
+ * copy instead of zeros). Its footer has no copy: a power failure just then can leave
+ * zeros there on a file system that extends a file before its data is
+ * written; the disk's bytes are all there, and vslop -resize to the same
+ * size writes the footer again (disk_resize.h).
  *
  * Differencing VHDs (type 4): opened with VHD_ALLOW_PARENT (disk_chain.h
  * finds, confines and checks the parent): a block not stored, or a sector
@@ -55,7 +72,7 @@
  * a VM running on it under the HCS engine holds it, so the two engines
  * never open one VHD at once).
  * Not done (docs/HCS_ENGINE.md): TRIM of a dynamic VHD (a hint, ignored),
- * snapshots, linked clones and -resize of a VHD (refused).
+ * making one smaller.
  *
  * Untrusted input (the file is one the user opens): checksums of the
  * footer and the dynamic header verified; the size 1 sector..VHD_MAX_BYTES
@@ -139,6 +156,13 @@ int vhd_relink(Vhd *v, const uint8_t puid[16], uint32_t pts, const char *rel, co
  * whole sectors only. */
 int vhd_read(Vhd *v, uint64_t off, uint8_t *buf, uint32_t n);
 int vhd_write(Vhd *v, uint64_t off, const uint8_t *buf, uint32_t n);
+/* The disk made bytes large (whole sectors, not smaller; "Growing" above).
+ * 1 = done and flushed (or that size already). 0 = refused or failed: err,
+ * the disk as it was and v usable. A differencing VHD is refused; that
+ * nothing is built on this one is the caller's to know. */
+int vhd_grow(Vhd *v, uint64_t bytes, char *err, size_t errn);
+/* The footer of a fixed VHD of size bytes (vhd_footer()'s is a dynamic one's). */
+void vhd_footer_fixed(uint8_t f[512], uint64_t size, const uint8_t id[16], uint32_t timestamp);
 void vhd_free(Vhd *v);
 
 /* ---- the disk layer (bios_disk.c), on d->h: defined in disk_chain.c ---- */
@@ -151,7 +175,5 @@ int vhd_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr);
 void vhd_rebind(Disk *d);
 /* d->vhd freed (d->h left to the caller) */
 void vhd_detach(Disk *d);
-/* 1 = the file f is a VHD or VHDX by its bytes (refusals elsewhere: snapshots, -resize). */
-int vhd_file_is(HostFile f);
 
 #endif /* VSLOP_DISK_DISK_VHD_H */
