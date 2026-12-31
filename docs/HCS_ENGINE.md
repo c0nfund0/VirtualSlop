@@ -452,6 +452,20 @@ a new size, another display or a new desktop: vslop keeps its picture on
 one of the same size, but lets a fast view chosen by hand wait for the
 frames after it. Every try, loss and switch is in `vslop-screen.log`.
 
+**A frame's way.** The duplication's thread copies the frame into one of
+three staging textures and asks every 0.5 ms whether the copy is done,
+without waiting in Direct3D; the capture thread packs it (24-bit, SSE4.1
+with streaming loads where the processor has it) while the next frame is
+copied, and the sender thread sends one packed frame while the next is
+packed. At most one frame waits. While the socket holds the sending up, a
+waiting frame older than 16 ms is replaced by a newer one; its changed
+areas go along with the newer. The three threads run in Windows'
+multimedia scheduler ("Capture" task), the copy has the highest relative
+GPU thread priority. Sending 32 bits saves nothing: packing a 1920x1080
+frame took 0.37 ms to 24 bits and 0.32 ms to 32 (Ryzen 7800X3D, not in the
+processor's cache; the byte loop before it 1.1 ms), and 2 MB more to send
+cost more than that.
+
 **Full-screen games and lost duplications.** Microsoft documents that a
 duplication ends (`DXGI_ERROR_ACCESS_LOST`) at a desktop switch, a mode
 change, and a change to or from another full-screen program, and must be

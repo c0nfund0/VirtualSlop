@@ -38,4 +38,49 @@ void scr_dup_lost(ScrDup *s, uint64_t now);
  * GDI has shown only black) */
 int scr_give_up(int winlogon, int losses, int ever_live, uint64_t black_ms);
 
+/* ---- the areas changed since the last picture that was sent */
+#define SCR_RECTS 64
+typedef struct { int32_t l, t, r, b; } ScrRect;
+typedef struct {
+    int n;               /* 0 with whole 0: nothing */
+    int whole;
+    ScrRect r[SCR_RECTS];
+} ScrDirty;
+void scr_dirty_add(ScrDirty *d, ScrRect r);   /* too many: the whole picture */
+
+/* ---- the staging textures between the GPU's copy and the packing.
+ * One picture is packed while the next is copied; at most one waits. While
+ * the packing is held up (the socket), a waiting picture older than
+ * SCR_STALE_US is replaced by a newer one, so none is sent late. The
+ * changed areas of a replaced picture stay in ScrDirty. */
+#define SCR_SLOTS 3
+#define SCR_STALE_US 16000u
+typedef struct {
+    int wait, ready;     /* the slot copied into or copied (-1 none); readable */
+    int pack;            /* the slot being packed (-1 none) */
+    uint64_t wait_us;    /* when wait was filled */
+} ScrRing;
+enum {
+    SCR_ACQUIRE,         /* wait for the next frame */
+    SCR_POLL,            /* a newer frame, if there is one */
+    SCR_MAP,             /* see whether the copy is done */
+    SCR_GIVE,            /* hand the waiting picture to the packing */
+    SCR_IDLE             /* wait for the packing */
+};
+void scr_ring_init(ScrRing *r);
+int scr_ring_next(const ScrRing *r, uint64_t now_us, int wanted);
+/* the slot for a new copy; *drop: the slot it replaces (-1 none) */
+int scr_ring_copy(ScrRing *r, uint64_t now_us, int *drop);
+void scr_ring_kept(ScrRing *r, uint64_t now_us);   /* SCR_POLL found nothing newer */
+void scr_ring_given(ScrRing *r);
+
+/* ---- packing: n pixels of 4 bytes at src into dst as B,G,R (bpp 3) or
+ * B,G,R,x (bpp 4); rgba: src is R,G,B,x. Returns the bytes written. The
+ * source may be a staging texture, which can be write-combined memory
+ * (uncached for ordinary reads): with SSE4.1 it is read with streaming
+ * loads, 64 bytes at a time. */
+size_t scr_pack_row(uint8_t *dst, const uint8_t *src, size_t n, int bpp, int rgba);
+size_t scr_pack_row_plain(uint8_t *dst, const uint8_t *src, size_t n, int bpp, int rgba);
+int scr_pack_simd(void); /* 1: this CPU has SSE4.1 */
+
 #endif

@@ -150,6 +150,13 @@ uint64_t qpc(void)
     return (uint64_t)c.QuadPart;
 }
 
+static uint64_t qpc_freq(void)
+{
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)f.QuadPart;
+}
+
 /* ---- socket ---- */
 static SOCKET connect_host(void)
 {
@@ -229,6 +236,24 @@ static int recv_all(void *p, int n)
         n -= k;
     }
     return 1;
+}
+
+/* The capture's threads before a game's: Windows' multimedia scheduler
+ * (its "Capture" task) runs them first and keeps a share of the processor
+ * for everybody else; without it, a little above normal. */
+void boost_thread(const char *who)
+{
+    static HANDLE(WINAPI * set)(LPCWSTR, LPDWORD);
+    if (!set) {
+        HMODULE m = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        set = m ? (HANDLE(WINAPI *)(LPCWSTR, LPDWORD))(void (*)(void))GetProcAddress(m, "AvSetMmThreadCharacteristicsW")
+                : NULL;
+    }
+    DWORD task = 0;
+    if (set && set(L"Capture", &task))
+        return; /* until the thread ends */
+    logf_("%s: no multimedia scheduling (%lu): priority above normal\n", who, (unsigned long)GetLastError());
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
 /* ---- the input desktop (Winlogon for logon, lock, UAC) ---- */
@@ -490,6 +515,7 @@ static volatile LONG g_go_slot, g_sender_quit;
 static DWORD WINAPI sender_thread(void *arg)
 {
     (void)arg;
+    boost_thread("sending");
     for (;;) {
         DWORD w = WaitForSingleObject(g_go, 200);
         if (g_sender_quit || g_dead)
@@ -532,8 +558,10 @@ static void sender_stop(void)
     }
 }
 
-static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, uint64_t present_t,
-                      uint32_t seq, uint32_t acc)
+/* rgba: the image is R,G,B,x. done: called when the image is no longer
+ * read, before any wait for the socket (may be NULL). */
+static int send_frame(const unsigned char *img, size_t pitch, int rgba, const RECT *r, int nr, uint64_t present_t,
+                      uint32_t seq, uint32_t acc, void (*done)(void))
 {
     /* many small or one big: send the whole frame */
     long long area = 0;
@@ -554,8 +582,11 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         free(g_slot[g_cur].p);
         g_slot[g_cur].p = malloc(need);
         g_slot[g_cur].cap = g_slot[g_cur].p ? need : 0;
-        if (!g_slot[g_cur].p)
+        if (!g_slot[g_cur].p) {
+            if (done)
+                done();
             return 0;
+        }
     }
     g_pay = g_slot[g_cur].p;
     unsigned char *o = g_pay + sizeof(struct fv_frame);
@@ -569,19 +600,12 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         o += sizeof fr;
         for (int row = 0; row < h; row++) {
             const unsigned char *src = img + (size_t)(y + row) * pitch + (size_t)x * 4;
-            if (g_bpp == 4) {
-                memcpy(o, src, (size_t)w * 4);
-                o += (size_t)w * 4;
-            } else {
-                for (int c = 0; c < w; c++, src += 4, o += 3) {
-                    o[0] = src[0];
-                    o[1] = src[1];
-                    o[2] = src[2];
-                }
-            }
+            o += scr_pack_row(o, src, (size_t)w, g_bpp, rgba);
         }
         kept++;
     }
+    if (done)
+        done();
     /* the first frame presented after the marked input was replayed */
     uint32_t mark = 0;
     EnterCriticalSection(&g_mark_lock);
@@ -654,6 +678,7 @@ static struct {
     HBITMAP bmp;
     unsigned char *bits, *prev;
     int w, h;
+    HANDLE timer;
 } gd;
 
 static int g_gdi_lit;   /* a GDI picture was not all black */
@@ -835,10 +860,13 @@ static int gdi_round(uint32_t *seq)
     if (nr) {
         memcpy(gd.prev, gd.bits, (size_t)w * h * 4);
         st.cap_ms += (double)(qpc() - t0);
-        ok = send_frame(gd.bits, (size_t)w * 4, r, nr, t0, (*seq)++, 1);
+        ok = send_frame(gd.bits, (size_t)w * 4, 0, r, nr, t0, (*seq)++, 1, NULL);
     }
     g_gdi_whole = 0;
-    Sleep(15);
+    /* a moving picture: a round every 20 ms, with a rest of 4 ms at least
+     * (reading the screen back takes the GPU's time too) */
+    uint64_t took = (qpc() - t0) * 1000000u / qpc_freq();
+    scr_nap(&gd.timer, !nr ? 15000 : took < 16000 ? (unsigned)(20000 - took) : 4000);
     return ok ? 1 : -1;
 }
 
@@ -1901,11 +1929,11 @@ static int dup_round(uint32_t *seq)
     static struct dup_frame f;
     if (!dup_take(&f, 20))
         return 1;
-    st.cap_ms += (double)f.copy_t;
+    st.cap_ms += (double)f.copy_us / 1e6 * (double)qpc_freq();
     tell_output(f.out.name, f.out.x, f.out.y, f.out.w, f.out.h, 1);
     RECT full = {0, 0, g_w, g_h};
-    int ok = send_frame(f.px, f.pitch, f.nr ? f.rects : &full, f.nr ? f.nr : 1, f.present_t, (*seq)++, f.acc);
-    dup_done();
+    int ok = send_frame(f.px, f.pitch, f.rgba, f.nr ? f.rects : &full, f.nr ? f.nr : 1, f.present_t, (*seq)++, f.acc,
+                        dup_done);
     return ok ? 1 : -1;
 }
 
@@ -1917,6 +1945,7 @@ static DWORD WINAPI capture_thread(void *arg)
 {
     (void)arg;
     sync_desktop(); /* first: this thread has touched nothing yet */
+    boost_thread("capture");
     int wl = input_is_winlogon();
     if (g_state)
         g_state->in_desk = wl;

@@ -5,8 +5,9 @@
  * Who owns what: a struct dupt belongs to its thread, except quit, live,
  * losses, ever_live and box (atomic) and `frame`, which belongs to the
  * duplication's thread except while box is BOX_READING: then the capture
- * thread reads it, and nothing is unmapped or closed. g_dt and g_old are the capture thread's (one at a time;
- * the next starts after the last has ended).
+ * thread reads it, and nothing is unmapped or closed. g_dt and g_old are
+ * the capture thread's (one at a time; the next starts after the last has
+ * ended).
  */
 #include "screen_dup.h"
 #include "screen_core.h"
@@ -25,6 +26,7 @@ struct dupt {
     struct dup_frame frame;
     ScrDup pol;
     int winlogon;
+    HANDLE timer;
     /* the pointer as last reported; sent once the duplication is live */
     struct fv_pointer ptr;
     struct fv_shape shape;
@@ -34,7 +36,7 @@ struct dupt {
     struct dupt *next;
 };
 static struct dupt *g_dt, *g_old;
-static volatile LONG g_gen, g_kicks;
+static volatile LONG g_gen, g_kicks, g_dropped;
 
 static void keep_pointer(struct dupt *t, const struct dxs_frame *f)
 {
@@ -63,11 +65,10 @@ static void keep_pointer(struct dupt *t, const struct dxs_frame *f)
 
 /* the capture thread reads the pixels only for a moment (never while it
  * waits for the socket) */
-static void wait_box(struct dupt *t, int take_back)
+static void wait_box(struct dupt *t)
 {
-    if (take_back)
-        InterlockedCompareExchange(&t->box, BOX_IDLE, BOX_FULL);
-    while (t->box == BOX_READING || t->box == BOX_FULL)
+    InterlockedCompareExchange(&t->box, BOX_IDLE, BOX_FULL); /* taken back */
+    while (t->box == BOX_READING)
         WaitForSingleObject(t->ev_free, 100);
 }
 
@@ -81,36 +82,87 @@ static int primary_moved(const struct dxs_info *info)
            wcscmp(mi.szDevice, info->name) != 0;
 }
 
-/* a frame into the box; 0 = the copy failed */
-static int deliver(struct dupt *t, struct dxs *d, const struct dxs_info *info, const struct dxs_frame *f, int whole)
+/* 0.5 ms (Windows 10 1803; else a tick of the system timer) */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2
+#endif
+void scr_nap(HANDLE *timer, unsigned us)
 {
-    uint64_t t0 = qpc();
-    if (!dxs_copy(d, 0))
-        return 0;
-    struct dup_frame *o = &t->frame;
-    o->copy_t = qpc() - t0;
-    while (!t->quit && t->box != BOX_WANTED)
-        WaitForSingleObject(t->ev_free, 100);
-    if (t->quit)
-        return 1;
-    t0 = qpc();
-    if (dxs_map(d, 0, 1, &o->px, &o->pitch, &o->rgba) != 1)
-        return 0;
-    o->copy_t += qpc() - t0;
-    o->out = *info;
-    o->present_t = f->present_t;
-    o->acc = f->acc;
-    o->nr = whole || f->nr > DUP_RECTS ? 0 : f->nr;
-    for (int i = 0; i < o->nr; i++)
-        o->rects[i] = f->rects[i];
-    if (InterlockedCompareExchange(&t->box, BOX_FULL, BOX_WANTED) == BOX_WANTED) {
-        SetEvent(t->ev_frame);
-        wait_box(t, 0);
-        dxs_unmap(d, 0);
-        return 1;
+    if (!*timer)
+        *timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)us * 10;
+    if (*timer && SetWaitableTimer(*timer, &due, 0, NULL, NULL, FALSE))
+        WaitForSingleObject(*timer, 20);
+    else
+        Sleep(us < 1000 ? 1 : us / 1000);
+}
+
+static uint64_t now_us(void)
+{
+    static uint64_t freq; /* the same from every thread */
+    if (!freq) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        freq = (uint64_t)f.QuadPart;
     }
-    dxs_unmap(d, 0);
-    return 2; /* no longer wanted (it waits again soon): the next frame must bring this one's changes too */
+    uint64_t t = qpc();
+    return t / freq * 1000000u + t % freq * 1000000u / freq;
+}
+
+/* a duplication while it gives the picture: what waits to be sent */
+struct flow {
+    ScrRing ring;
+    ScrDirty dirty;       /* since the last picture given */
+    uint32_t acc;         /* presents in them */
+    uint64_t present_t, copy_us;
+    const unsigned char *px; /* of the waiting picture, once it is ready */
+    size_t pitch;
+    int rgba;
+};
+
+/* the acquired frame into a staging texture; 0 = the copy failed */
+static int flow_copy(struct flow *w, struct dxs *d, const struct dxs_frame *f)
+{
+    if (!f->nr)
+        w->dirty.whole = 1;
+    for (int i = 0; i < f->nr; i++) {
+        ScrRect r = {f->rects[i].left, f->rects[i].top, f->rects[i].right, f->rects[i].bottom};
+        scr_dirty_add(&w->dirty, r);
+    }
+    w->acc += f->acc;
+    w->present_t = f->present_t;
+    int drop, was_ready = w->ring.ready, k = scr_ring_copy(&w->ring, now_us(), &drop);
+    if (drop >= 0) {
+        InterlockedIncrement(&g_dropped);
+        if (was_ready)
+            dxs_unmap(d, drop);
+    }
+    return dxs_copy(d, k);
+}
+
+/* the waiting picture into the box */
+static void flow_give(struct flow *w, struct dupt *t, const struct dxs_info *info)
+{
+    struct dup_frame *o = &t->frame;
+    o->px = w->px;
+    o->pitch = w->pitch;
+    o->rgba = w->rgba;
+    o->out = *info;
+    o->present_t = w->present_t;
+    o->acc = w->acc;
+    o->copy_us = w->copy_us;
+    o->nr = w->dirty.whole ? 0 : w->dirty.n;
+    for (int i = 0; i < o->nr; i++) {
+        const ScrRect *r = &w->dirty.r[i];
+        SetRect(&o->rects[i], r->l, r->t, r->r, r->b);
+    }
+    if (InterlockedCompareExchange(&t->box, BOX_FULL, BOX_WANTED) != BOX_WANTED)
+        return; /* the capture thread is ending */
+    scr_ring_given(&w->ring);
+    memset(&w->dirty, 0, sizeof w->dirty);
+    w->acc = 0;
+    SetEvent(t->ev_frame);
 }
 
 /* one duplication, from the opening to its loss */
@@ -118,6 +170,7 @@ static void run_one(struct dupt *t)
 {
     struct dxs_info info;
     struct dxs_frame f;
+    struct flow w;
     long err = 0;
     ULONGLONG t0 = GetTickCount64(), next_check = 0;
     struct dxs *d = dxs_open(t->pol.how, &info, &err);
@@ -129,34 +182,62 @@ static void run_one(struct dupt *t)
         return;
     }
     scr_dup_opened(&t->pol, now);
-    int whole = 1, frames = 0;
+    memset(&w, 0, sizeof w);
+    scr_ring_init(&w.ring);
+    w.dirty.whole = 1; /* the first picture */
+    int frames = 0;
     const char *why = "lost";
-    for (;;) {
-        int r = dxs_acquire(d, 50, &f, &err);
-        now = GetTickCount64();
-        if (r < 0 || t->quit)
-            break;
-        if (r) {
-            frames++;
-            keep_pointer(t, &f);
+    while (!t->quit) {
+        if (w.ring.pack >= 0 && t->box != BOX_FULL && t->box != BOX_READING) { /* packed */
+            dxs_unmap(d, w.ring.pack);
+            w.ring.pack = -1;
         }
-        if (scr_dup_tick(&t->pol, r, now)) {
-            logf_("duplication: held for %llu ms with %d frames (%s, made in %llu ms): the picture comes from it now\n",
-                  now - t->pol.opened, frames, info.how ? "DuplicateOutput1" : "DuplicateOutput", t->pol.opened - t0);
-            t->ever_live = 1;
-            LONG g = InterlockedIncrement(&g_gen);
-            InterlockedExchange(&t->live, g ? g : InterlockedIncrement(&g_gen));
-            if (r)
+        int act = scr_ring_next(&w.ring, now_us(), t->box == BOX_WANTED);
+        if (act == SCR_ACQUIRE || act == SCR_POLL) {
+            int r = dxs_acquire(d, act == SCR_POLL ? 0 : 50, &f, &err);
+            if (r < 0)
+                break;
+            if (r) {
+                frames++;
                 keep_pointer(t, &f);
-        }
-        if (r && f.image && t->live) {
-            int ok = deliver(t, d, &info, &f, whole);
-            if (!ok) {
+            }
+            now = GetTickCount64();
+            if (scr_dup_tick(&t->pol, r, now)) {
+                logf_("duplication: held for %llu ms with %d frames (%s, made in %llu ms): the picture comes from it "
+                      "now\n", now - t->pol.opened, frames, info.how ? "DuplicateOutput1" : "DuplicateOutput",
+                      t->pol.opened - t0);
+                t->ever_live = 1;
+                LONG g = InterlockedIncrement(&g_gen);
+                InterlockedExchange(&t->live, g ? g : InterlockedIncrement(&g_gen));
+                if (r)
+                    keep_pointer(t, &f);
+            }
+            if (r && f.image && t->live) {
+                if (!flow_copy(&w, d, &f)) {
+                    why = "a frame could not be copied";
+                    break;
+                }
+            } else if (act == SCR_POLL) {
+                scr_ring_kept(&w.ring, now_us());
+            }
+        } else if (act == SCR_MAP) {
+            int r = dxs_map(d, w.ring.wait, 0, &w.px, &w.pitch, &w.rgba);
+            if (r < 0) {
                 why = "a frame could not be read";
                 break;
             }
-            whole = ok == 2;
+            if (r) {
+                w.ring.ready = 1;
+                w.copy_us = now_us() - w.ring.wait_us;
+            } else {
+                scr_nap(&t->timer, 500);
+            }
+        } else if (act == SCR_GIVE) {
+            flow_give(&w, t, &info);
+        } else {
+            WaitForSingleObject(t->ev_free, 4);
         }
+        now = GetTickCount64();
         if (now >= next_check) { /* the primary display changed: the new one */
             next_check = now + 250;
             if (primary_moved(&info)) {
@@ -166,11 +247,16 @@ static void run_one(struct dupt *t)
         }
     }
     InterlockedExchange(&t->live, 0);
-    wait_box(t, 1);
+    wait_box(t);
+    if (w.ring.pack >= 0)
+        dxs_unmap(d, w.ring.pack);
+    if (w.ring.ready)
+        dxs_unmap(d, w.ring.wait);
     dxs_close(d);
     if (t->quit)
         return;
     ULONGLONG opened = t->pol.opened;
+    now = GetTickCount64();
     scr_dup_lost(&t->pol, now);
     t->losses = t->pol.losses;
     char ctx[200];
@@ -188,6 +274,7 @@ static DWORD WINAPI dup_thread(void *arg)
         CloseHandle(t->before);
     }
     sync_desktop(); /* first: only a thread on the input desktop may duplicate it */
+    boost_thread("duplication");
     scr_dup_init(&t->pol, t->winlogon, GetTickCount64());
     LONG kicks = g_kicks;
     HWND fg = GetForegroundWindow();
@@ -204,6 +291,8 @@ static DWORD WINAPI dup_thread(void *arg)
         }
         WaitForSingleObject(t->ev_quit, w < 100 ? (DWORD)w : 100);
     }
+    if (t->timer)
+        CloseHandle(t->timer);
     t->desk = desk_take();
     return 0;
 }
@@ -288,6 +377,11 @@ int dup_losses(void)
 int dup_ever_live(void)
 {
     return g_dt && g_dt->ever_live;
+}
+
+unsigned dup_dropped(void)
+{
+    return (unsigned)InterlockedExchange(&g_dropped, 0);
 }
 
 void dup_kick(void)

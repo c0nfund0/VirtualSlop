@@ -348,6 +348,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- The fast view is faster with 3D games: the next frame is copied from the
+  graphics card while the last one is packed (before, one after the
+  other), packing uses SSE4.1 (a fifth to a third of the time on our test
+  machine), a frame that waited for a slow connection is replaced by a
+  newer one, and the capture's threads run before the game's. Needs the
+  new guest tools.
 - The fast view keeps its picture while a full-screen game makes Windows
   end the guest's desktop duplication again and again: the slower capture
   (GDI) goes on without a pause, a thread of its own tries duplications,

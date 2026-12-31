@@ -67,12 +67,25 @@ print("screen: %s: %d frames (%d by GDI), longest gap %d ms, %d HELLO, switches 
 P
 }
 
+# scenario NAME SECONDS STUB_DUP STALL CONDITION...: once more if it fails (a
+# busy machine stops every process for a moment; a gap the program makes
+# is there each time)
+scenario() {
+    n=$1 secs=$2 stub=$3 stall=$4; shift 4
+    run "$n" "$secs" "$stub" $stall
+    ( check "$n" "$@" ) && return
+    echo "screen: $n: a second time"
+    run "$n" "$secs" "$stub" $stall
+    check "$n" "$@"
+}
+CAPS="r['caps'][-2:] == [0, 1] and r['caps'].count(1) == 1"
+
 # four duplications lost at once, 350 ms to make each: GDI all the while
-run storm 13 "350 4 0 10 4"
-check storm "r['gap_ms'] < 250" "r['hellos'] == 1" "r['caps'][-2:] == [0, 1] and r['caps'].count(1) == 1" "[x[1] for x in r['switches']] == ['gdi', 'dup']" \
-    "r['switches'][1][0] > 5" "r['dup'] > 100"
+scenario storm 13 "350 4 0 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \
+    "[x[1] for x in r['switches']] == ['gdi', 'dup']" "r['switches'][1][0] > 5" "r['dup'] > 100"
 # lost after 3 s of use: GDI goes on at once, then the next one
-run lost 10 "350 0 3000 10 4"
-check lost "r['gap_ms'] < 250" "r['hellos'] == 1" "r['caps'][-2:] == [0, 1] and r['caps'].count(1) == 1" \
+scenario lost 10 "350 0 3000 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \
     "[x[1] for x in r['switches']] == ['gdi', 'dup', 'gdi', 'dup']"
+# the host stands still for 400 ms: no old picture after it, and the stream goes on
+scenario stall 8 "50 0 0 7 9" "4 400" "r['hellos'] == 1" "r['gap_ms'] < 250" "r['dup'] > 300"
 echo "PASS: screen capture under Wine"

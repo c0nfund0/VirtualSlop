@@ -112,8 +112,107 @@ static void test_winlogon(void)
     CHECK(!scr_give_up(0, 9, 0, 60000) && scr_give_up(0, 10, 0, 60000) && !scr_give_up(0, 99, 1, 60000), "a fresh process");
 }
 
+static void test_dirty(void)
+{
+    ScrDirty d;
+    memset(&d, 0, sizeof d);
+    scr_dirty_add(&d, (ScrRect){ 10, 10, 20, 20 });
+    scr_dirty_add(&d, (ScrRect){ 12, 12, 18, 18 });       /* inside */
+    scr_dirty_add(&d, (ScrRect){ 5, 5, 5, 50 });          /* empty */
+    CHECK(d.n == 1 && !d.whole, "n %d", d.n);
+    scr_dirty_add(&d, (ScrRect){ 0, 0, 30, 30 });         /* around */
+    CHECK(d.n == 1 && d.r[0].r == 30, "n %d", d.n);
+    for (int i = 0; i < SCR_RECTS - 1; i++) scr_dirty_add(&d, (ScrRect){ 100 + 10 * i, 0, 105 + 10 * i, 5 });
+    CHECK(d.n == SCR_RECTS && !d.whole, "n %d", d.n);
+    scr_dirty_add(&d, (ScrRect){ 0, 500, 5, 505 });
+    CHECK(d.whole && !d.n, "too many are not the whole picture");
+}
+
+/* The duplication's thread and the packing against a game, in steps of
+ * 0.1 ms: pictures sent, their age when packing starts, the worst age, and
+ * that no slot is used twice. stall: the packing takes this long once. */
+static void ring_run(int game_us, int copy_us, int pack_us, int stall_us, int *sent, int *mean_age, int *max_age, int *drops)
+{
+    ScrRing r;
+    uint64_t made[SCR_SLOTS] = { 0 }, copied[SCR_SLOTS] = { 0 }, shown = 0, taken = 0, pack_end = 0, nap = 0, age_sum = 0, last = 0;
+    scr_ring_init(&r);
+    *sent = *max_age = *drops = 0;
+    for (uint64_t now = 100000; now < 2100000; now += 100) {
+        if (now % (uint64_t)game_us < 100) shown = now;
+        if (r.pack >= 0 && now >= pack_end) r.pack = -1;
+        if (now < nap) continue;
+        int act = scr_ring_next(&r, now, r.pack < 0), drop;
+        if ((act == SCR_ACQUIRE || act == SCR_POLL) && shown > taken) {
+            int k = scr_ring_copy(&r, now, &drop);
+            CHECK(k >= 0 && k < SCR_SLOTS && k != r.pack && k != drop, "slot %d (packing %d, dropped %d)", k, r.pack, drop);
+            *drops += drop >= 0;
+            made[k] = taken = shown;
+            copied[k] = now + (uint64_t)copy_us;
+        } else if (act == SCR_POLL) {
+            scr_ring_kept(&r, now);
+        } else if (act == SCR_MAP) {
+            if (now >= copied[r.wait]) r.ready = 1;
+            else nap = now + 500;
+        } else if (act == SCR_GIVE) {
+            int k = r.wait, age = (int)(now - made[k]);
+            CHECK(made[k] > last, "an older picture after a newer one");
+            last = made[k];
+            scr_ring_given(&r);
+            pack_end = now + (uint64_t)(stall_us && *sent == 20 ? stall_us : pack_us);
+            ++*sent;
+            age_sum += (uint64_t)age;
+            if (age > *max_age) *max_age = age;
+        }
+    }
+    *mean_age = *sent ? (int)(age_sum / (uint64_t)*sent) : 0;
+}
+
+static void test_ring(void)
+{
+    int sent, age, worst, drops;
+    /* the copy and the packing overlap: every frame of a 100 Hz game, where one after the other gives 58 */
+    ring_run(10000, 9000, 8000, 0, &sent, &age, &worst, &drops);
+    CHECK(sent >= 195 && age < 10500, "100 Hz: %d sent, %d us old", sent, age);
+    /* a fast game, slow packing: what the packing can take, and a picture
+     * waits for one packing at most (its copy, 3 to 3.5 ms, and 12 ms) */
+    ring_run(5000, 3000, 12000, 0, &sent, &age, &worst, &drops);
+    CHECK(sent >= 160 && worst < 17000, "200 Hz, packing 12 ms: %d sent, at most %d us old", sent, worst);
+    /* the socket stands still for 200 ms: the picture after it is a new one */
+    ring_run(10000, 5000, 5000, 200000, &sent, &age, &worst, &drops);
+    CHECK(worst < 40000 && drops >= 5, "a stall: at most %d us old, %d replaced", worst, drops);
+    /* an idle screen: nothing dropped */
+    ring_run(500000, 2000, 1000, 0, &sent, &age, &worst, &drops);
+    CHECK(sent == 4 && !drops, "an idle screen: %d sent, %d dropped", sent, drops);
+}
+
+static void test_pack(void)
+{
+    enum { N = 200 };
+    static uint8_t raw[N * 4 + 64], a[N * 4 + 64], b[N * 4 + 64];
+    uint8_t *src = raw + (16 - ((uintptr_t)raw & 15));
+    for (int i = 0; i < N * 4 + 40; i++) src[i] = (uint8_t)(i * 7 + i / 251);
+    printf("screen core: packing with %s\n", scr_pack_simd() ? "SSE4.1" : "plain C");
+    for (int bpp = 3; bpp <= 4; bpp++)
+        for (int rgba = 0; rgba < 2; rgba++)
+            for (size_t off = 0; off < 5; off++)
+                for (size_t n = 0; n < 150; n++) {
+                    memset(a, 0xA5, sizeof a);
+                    memset(b, 0xA5, sizeof b);
+                    size_t x = scr_pack_row(a, src + off * 4, n, bpp, rgba), y = scr_pack_row_plain(b, src + off * 4, n, bpp, rgba);
+                    if (rgba && bpp == 4)   /* the fourth byte means nothing */
+                        for (size_t i = 0; i < n; i++) a[i * 4 + 3] = b[i * 4 + 3];
+                    CHECK(x == y && x == n * (size_t)bpp && !memcmp(a, b, sizeof a), "bpp %d rgba %d off %zu n %zu", bpp, rgba, off, n);
+                }
+    static const uint8_t px[4] = { 1, 2, 3, 4 };
+    scr_pack_row(a, px, 1, 3, 1);
+    CHECK(a[0] == 3 && a[1] == 2 && a[2] == 1, "RGBA is not turned into BGR");
+}
+
 int main(void)
 {
+    test_dirty();
+    test_ring();
+    test_pack();
     test_storm();
     test_hold();
     test_ways();

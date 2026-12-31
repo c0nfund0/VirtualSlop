@@ -146,6 +146,15 @@ struct dxs *dxs_open(int how, struct dxs_info *info, long *err)
     }
     d->w = info->w;
     d->h = info->h;
+    /* one copy a frame, before a game's queued work: the highest relative
+     * priority (documented as -7..7; what it does in a GPU partition is not) */
+    IDXGIDevice *xd = NULL;
+    if (SUCCEEDED(ID3D11Device_QueryInterface(d->dev, &IID_IDXGIDevice, (void **)&xd))) {
+        HRESULT pr = IDXGIDevice_SetGPUThreadPriority(xd, 7);
+        if (FAILED(pr))
+            logf_("SetGPUThreadPriority: 0x%08lX\n", (unsigned long)pr);
+        IDXGIDevice_Release(xd);
+    }
     DXGI_OUTDUPL_DESC dd;
     memset(&dd, 0, sizeof dd);
     IDXGIOutputDuplication_GetDesc(d->dup, &dd);
