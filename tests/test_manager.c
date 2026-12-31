@@ -1725,8 +1725,8 @@ static void disk_tests(void)
 static void cpu_tests(void)
 {
     MgdCpu c;
-    CHECK(mgd_cpu_parse("count 2\nasked 3\nmax 4\nadding 0\nchange yes\nlimit 25\nlimit-cpus 1.00\nlater x\n", &c) && c.count == 2 && c.asked == 3 &&
-          c.max == 4 && c.change && c.limit == 25, "cpu: an answer");
+    CHECK(mgd_cpu_parse("count 2\nasked 3\nmax 4\nadding 0\nchange yes\nlimit 25\nlimit-cpus 1.00\nrefused 1\nhost-cpus 16\nlater x\n", &c) && c.count == 2 && c.asked == 3 &&
+          c.refused && c.host == 16 && c.max == 4 && c.change && c.limit == 25, "cpu: an answer");
     CHECK(mgd_cpu_parse("count 1\nasked 1\nmax 1\nchange no fixed\x1b[1m\nlimit off", &c) && !c.change && !strcmp(c.why, "fixed?[1m") && !c.limit, "cpu: fixed, why");
     static const char *const junk[] = { "", "\n", "count 2", "count 0\nasked 1\nmax 1\nchange yes\nlimit off\n", "count 65\nasked 1\nmax 1\nchange yes\nlimit off\n",
         "count 1x\nasked 1\nmax 1\nchange yes\nlimit off\n", "count 1\nasked 1\nmax 1\nchange yes\nlimit 101\n", "count 1\nasked 1\nmax 1\nchange maybe\nlimit off\n",

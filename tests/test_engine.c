@@ -83,8 +83,7 @@ int main(void)
     CHECK(!ui_cmd_allowed(&c, VMC_DISK_DETACH0 + 3, &why), "hcs: Detach disk refused");
     CHECK(!ui_cmd_allowed(&c, VMC_DISK_GROW_LAST, &why) && strstr(why, "not with -engine hcs yet"), "hcs: Grow disk refused with its reason");
     CHECK(ui_cmd_cap(VMC_DISK_GROW0) == ECAP_DISK_GROW && ui_cmd_cap(VMC_DISK_DETACH_LAST) == ECAP_DISK_HOTPLUG, "the two ranges do not overlap");
-    CHECK(!ui_cmd_allowed(&c, VMC_CPU_LIMIT, &why) && strstr(why, "not with -engine hcs yet") && !ui_cmd_allowed(&c, VMC_CPU_COUNT, &why) &&
-          strstr(why, "shut the VM down"), "hcs: the CPU limit and count refused with their reasons");
+    CHECK(!ui_cmd_allowed(&c, VMC_CPUS, &why) && strstr(why, "not with -engine hcs yet"), "hcs: CPUs... refused with its reason");
     CHECK(ui_cmd_allowed(&c, VMC_PAUSE, NULL) && ui_cmd_allowed(&c, VMC_ABOUT, NULL), "hcs: Pause and About allowed");
     CHECK(ui_cmd_allowed(NULL, VMC_RESET, NULL), "no table: everything allowed");
     CHECK(ui_hostkey_cmd('L') == VMC_LOCK, "host key + L locks the guest");

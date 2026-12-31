@@ -330,7 +330,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | Page | What it sets |
 |---|---|
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush, boot), extra command-line options |
-| System | memory, CPUs ("up to" sets `max-cpus`, for changing the count of a running Linux guest), CPU limit, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
+| System | memory, CPUs, whether their number can change while a Linux guest runs (`max-cpus`; off by default), CPU limit, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`, not under a snapshot; while the VM runs through the VM itself, NVMe and virtio-blk disks only, else greyed with the reason below the list), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
@@ -2263,23 +2263,29 @@ to the disks). Not tested yet with a Windows guest.
 Two things can change: how much of this computer's CPU time the VM may use
 (every guest), and how many CPUs it has (Linux guests).
 
-**The limit.** The VM window's Machine > CPUs > CPU limit, vslop-manager's
-Settings > System "CPU limit (%)" (on a running VM it applies on OK), or the
-control port's `cpu limit 25`, `cpu limit off`. It is a percentage of all of
+In the VM window Machine > CPUs..., in vslop-manager a right-click on the
+running VM > CPUs...: a slider for each, with what there is now and what you
+chose. What cannot change is greyed and says why. Apply shows whether the
+guest has done it.
+
+**The limit.** That slider, vslop-manager's Settings > System "CPU limit (%)"
+(on a running VM it applies on OK), or the control port's `cpu limit 25`, `cpu limit off`. It is a percentage of all of
 this computer's processors together: on 16 logical processors, 25 gives the
 VM 4 processors' worth, whatever its number of CPUs. The answer says it in
 processors too, and whether it slows this VM at all. For a **Windows 11**
 guest this is the one that can change while it runs.
 
 **The count.** Windows takes no CPU away while it runs, and an added one only
-at its next start: change its CPUs with the VM off. For a
-Linux guest, on Windows and Linux hosts:
+at its next start: change its CPUs with the VM off. For a Linux
+guest, on Windows and Linux hosts:
 
 1. With the VM off, set the most it may ever get: vslop-manager's Settings >
-   System, CPUs "up to", or `max-cpus = 8` in vm.cfg (`vslop set NAME
-   max-cpus=8`). A VM without it has a fixed count, as always.
-2. While it runs: the VM window's Machine > CPUs, CPUs in the manager's
-   Settings, or `cpu count 6` on the control port.
+   System, "CPUs can be changed while running", which saves this PC's number
+   of logical processors, or `max-cpus = 8` in vm.cfg (`vslop set NAME
+   max-cpus=8`). The saved number stays when the VM moves to another PC. A VM
+   without it has a fixed count, as always. A snapshot taken while the VM ran
+   loads only with the setting it was taken with.
+2. While it runs: the slider, or `cpu count 6` on the control port.
 3. Most guests leave an added CPU switched off. The guest tools'
    `linux/install.sh` sets up a rule that switches it on; without it:
    `echo 1 | sudo tee /sys/devices/system/cpu/cpu[1-9]*/online`.

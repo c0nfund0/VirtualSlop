@@ -28,6 +28,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include "close_win.h"
+#include "live_cpu_win.h"
 #include "vmwin_win.h"
 
 static int fails, checks;
@@ -39,14 +40,10 @@ static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]+
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
-static int st_cpu_ok = 1;   /* Machine > CPUs: the count can change */
 static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
     s->ngrow = st_ngrow;
-    s->cpu_ok = st_cpu_ok;
-    snprintf(s->cpu_limit_text, sizeof s->cpu_limit_text, "CPU limit: none");
-    snprintf(s->cpu_count_text, sizeof s->cpu_count_text, st_cpu_ok ? "CPUs: 2 of at most 4 (Linux guests)" : "CPUs: 2 - fixed while the VM runs");
     for (int i = 0; i < st_ngrow; i++) {
         s->grow_ok[i] = i != 1;
         snprintf(s->grow_text[i], sizeof s->grow_text[i], i == 1 ? "b.img (SATA, 4.0 GB) - SATA or IDE: only while the VM is off" : "R&D \xc3\xa4\t.img (NVMe, 64.0 GB)");
@@ -127,6 +124,87 @@ static void save_bmp(const char *name, HWND h, int below)
     }
     free(px);
     DeleteObject(b); DeleteDC(m); ReleaseDC(NULL, s);
+}
+
+/* A stand-in VM for the CPUs dialog: 2 of 4 CPUs; it gives one up only
+ * after a while, refuses a limit of 13 %, and can have a fixed count. */
+static volatile LONG lv_now = 2, lv_asked = 2, lv_limit, lv_slow, lv_fixed, lv_gone, lv_done;
+static int lv_cmd(void *ctx, const char *c, char *out, size_t n)
+{
+    int v = 0;
+    (void)ctx;
+    if (lv_gone) return snprintf(out, n, "The VM is gone."), 0;
+    if (sscanf(c, "cpu count %d", &v) == 1) {
+        lv_asked = v;
+        Sleep(200);
+        if (!lv_slow) lv_now = v;
+        return snprintf(out, n, "cpu: fine"), 1;
+    }
+    if (sscanf(c, "cpu limit %d", &v) == 1 && v == 13) return snprintf(out, n, "cpu limit: this computer refused"), 0;
+    if (!strncmp(c, "cpu limit", 9)) { lv_limit = v; return snprintf(out, n, "cpu: fine"), 1; }
+    snprintf(out, n, "count %ld\nasked %ld\nmax %d\nchange %s\nlimit ", lv_now, lv_asked, lv_fixed ? 2 : 4,
+             lv_fixed ? "no this VM's CPU count is fixed while it runs" : "yes");
+    size_t o = strlen(out);
+    if (lv_limit) snprintf(out + o, n - o, "%ld\nhost-cpus 8\n", lv_limit); else snprintf(out + o, n - o, "off\nhost-cpus 8\n");
+    return 1;
+}
+static void pump_wait(int ms);
+static void lv_end(void *ctx) { (void)ctx; InterlockedIncrement(&lv_done); }
+static int lv_text(HWND d, int id, const wchar_t *want)   /* waits up to 5 s for it, as the dialog's own keyboard loop would */
+{
+    wchar_t w[700] = L"";
+    for (int k = 0; k < 250; k++) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) if (!IsDialogMessageW(d, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        GetDlgItemTextW(d, id, w, 700);
+        if (wcsstr(w, want)) return 1;
+        Sleep(20);
+    }
+    printf("  %d says: %ls\n", id, w);
+    return 0;
+}
+static void lv_slide(HWND d, int row, int pos)
+{
+    SendDlgItemMessageW(d, LD_ID(row, 1), TBM_SETPOS, TRUE, pos);
+    SendMessageW(d, WM_HSCROLL, TB_ENDTRACK, (LPARAM)GetDlgItem(d, LD_ID(row, 1)));
+}
+static void cpu_dialog_test(HWND h)
+{
+    HWND d = live_cpu_dialog(h, lv_cmd, NULL, lv_end, 1);
+    CHECK(d && lv_text(d, LD_ID(0, 2), L"Now: 2 CPUs") && lv_text(d, LD_ID(1, 3), L"New: No limit"), "CPUs dialog: what there is");
+    if (!d) return;
+    ShowWindow(d, SW_SHOW);
+    HWND s0 = GetDlgItem(d, LD_ID(0, 1)), s1 = GetDlgItem(d, LD_ID(1, 1));
+    CHECK(IsWindowEnabled(s0) && SendMessageW(s0, TBM_GETNUMTICS, 0, 0) == 4 && !IsWindowEnabled(GetDlgItem(d, LD_APPLY)), "a tick a CPU; nothing to apply");
+    CHECK(GetNextDlgTabItem(d, s0, FALSE) == s1 && GetNextDlgTabItem(d, s1, FALSE) == GetDlgItem(d, IDOK), "tab order");
+    SendMessageW(s0, WM_KEYDOWN, VK_LEFT, 0);
+    CHECK(lv_text(d, LD_ID(0, 3), L"New: 1 CPU") && IsWindowEnabled(GetDlgItem(d, LD_APPLY)), "the arrow key moves the slider");
+    lv_slow = 1;
+    SendMessageW(d, WM_COMMAND, LD_APPLY, 0);
+    CHECK(lv_text(d, LD_STATUS, L"2 CPUs now, 1 CPU asked for: waiting for the guest"), "Apply: the progress");
+    pump_wait(900);
+    CHECK(lv_text(d, LD_STATUS, L"waiting for the guest") && !IsWindowEnabled(GetDlgItem(d, LD_APPLY)), "still waiting, seen by asking the VM");
+    if (shots) save_bmp("vmwin_cpus", d, 0);
+    lv_now = 1;
+    CHECK(lv_text(d, LD_STATUS, L"Done.") && lv_text(d, LD_ID(0, 2), L"Now: 1 CPU"), "the guest did it");
+    lv_slide(d, 1, 12);
+    CHECK(lv_text(d, LD_ID(1, 4), L"13% = 1.0 of this PC's 8 processors"), "the limit in processors");
+    SendMessageW(d, WM_COMMAND, IDOK, 0);
+    CHECK(lv_text(d, LD_STATUS, L"this computer refused") && IsWindow(d) && lv_text(d, LD_ID(1, 3), L"New: 13%"), "OK, refused: the dialog stays and says why");
+    lv_gone = 1;
+    lv_slide(d, 1, 24);
+    CHECK(lv_text(d, LD_STATUS, L"The VM is gone."), "a VM that ended");
+    lv_gone = 0;
+    SendMessageW(d, WM_COMMAND, IDCANCEL, 0);
+    DestroyWindow(d);
+    for (int k = 0; k < 100 && !lv_done; k++) Sleep(20);
+    CHECK(lv_done == 1, "closed: the thread ended");
+    lv_fixed = 1; lv_now = lv_asked = 2; lv_slow = 0;
+    d = live_cpu_dialog(h, lv_cmd, NULL, lv_end, 1);
+    CHECK(d && lv_text(d, LD_ID(0, 4), L"CPUs can be changed while running") && !IsWindowEnabled(GetDlgItem(d, LD_ID(0, 1))) &&
+          IsWindowEnabled(GetDlgItem(d, LD_ID(1, 1))), "a fixed count: greyed, which box changes it; the limit stays");
+    if (d) DestroyWindow(d);
+    lv_fixed = 0;
 }
 
 static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -279,10 +357,7 @@ static void engine_tests(void)
         SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_grow_menus[0], 0);
         CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
               wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
-        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_cpu_menus[0], 0);
-        CHECK(GetMenuItemCount(vmw_cpu_menus[0]) == 2 && GetMenuStringW(vmw_cpu_menus[0], 0, gw, 200, MF_BYPOSITION) &&
-              wcsstr(gw, L"CPU limit: not with -engine hcs yet") && (GetMenuState(vmw_cpu_menus[0], 0, MF_BYPOSITION) & MF_GRAYED) &&
-              (GetMenuState(vmw_cpu_menus[0], 1, MF_BYPOSITION) & MF_GRAYED), "HCS: CPUs greyed, with why");
+        CHECK(GetMenuState(bar, VMW_ID(VMC_CPUS), MF_BYCOMMAND) & MF_GRAYED, "HCS: CPUs greyed");
     }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
@@ -401,20 +476,11 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
-    /* Machine > CPUs */
-    HMENU cm = vmw_cpu_menus[0];
-    CHECK(cm != NULL, "Machine has a CPUs submenu");
-    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)cm, 0);
-    CHECK(GetMenuItemCount(cm) == 2 && GetMenuStringW(cm, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"CPU limit: none...") &&
-          GetMenuStringW(cm, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"CPUs: 2 of at most 4 (Linux guests)..."), "the limit and the count");
-    before = ran[VMC_CPU_COUNT];
-    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(cm, 1), 0);
-    CHECK(ran[VMC_CPU_COUNT] == before + 1 && !ran[VMC_CPU_LIMIT], "a click asks for the count");
-    st_cpu_ok = 0;
-    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)cm, 0);
-    CHECK(!(GetMenuState(cm, 0, MF_BYPOSITION) & MF_GRAYED) && (GetMenuState(cm, 1, MF_BYPOSITION) & MF_GRAYED) &&
-          GetMenuStringW(cm, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"fixed while the VM runs"), "a fixed count: greyed, with why; the limit stays");
-    st_cpu_ok = 1;
+    /* Machine > CPUs...: the item, then its dialog on a stand-in VM */
+    before = ran[VMC_CPUS];
+    SendMessageW(h, WM_COMMAND, VMW_ID(VMC_CPUS), 0);
+    CHECK(ran[VMC_CPUS] == before + 1, "Machine > CPUs... runs its command");
+    cpu_dialog_test(h);
     /* Devices > Grow disk */
     HMENU g = vmw_grow_menus[0];
     CHECK(g != NULL, "Devices has a Grow disk submenu");

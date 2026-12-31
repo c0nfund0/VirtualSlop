@@ -454,6 +454,9 @@ static void do_vm_menu(void)
     }
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, dat);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, ddt);
+    wchar_t cpt[200];
+    if (eu.on[MUI_CPU_LIMIT]) wcscpy(cpt, L"CP&Us..."); else { _snwprintf(cpt, 199, L"CP&Us... (%hs)", eu.why[MUI_CPU_LIMIT]); cpt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (up && eu.on[MUI_CPU_LIMIT] ? 0 : MF_GRAYED), IDM_VM_CPUS, cpt);
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CMDLINE, L"Show command &line...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -471,6 +474,7 @@ static void do_vm_menu(void)
     case IDM_VM_PAUSE: do_pause(); break;
     case IDM_VM_DISK_ATTACH: do_disk_attach(); break;
     case IDM_VM_DISK_DETACH: do_disk_detach(); break;
+    case IDM_VM_CPUS: do_cpus(); break;
     case IDM_VM_CLONE: do_clone(); break;
     case IDM_VM_CMDLINE: do_cmdline(); break;
     case IDM_VM_DELETE: do_delete(); break;

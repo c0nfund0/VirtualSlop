@@ -65,7 +65,7 @@ enum {
     VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
     VMC_DISK_GROW0,          /* Devices > Grow disk > the menu's disk N (ctl/ctl_disk.h) */
     VMC_DISK_GROW_LAST = VMC_DISK_GROW0 + VMC_DISK_GROWS - 1,
-    VMC_CPU_LIMIT, VMC_CPU_COUNT, /* Machine > CPUs (0.7; ctl/ctl_cpu.h) */
+    VMC_CPUS,                /* Machine > CPUs... (0.7; live_cpu_win.h) */
     VMC_COUNT
 };
 
@@ -236,8 +236,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_RECORD: return ECAP_RECORD;
     case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
-    case VMC_CPU_LIMIT: return ECAP_CPU_LIMIT;
-    case VMC_CPU_COUNT: return ECAP_CPU_COUNT;
+    case VMC_CPUS: return ECAP_CPU_LIMIT;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
         if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) return ECAP_DISK_GROW;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * manager_cpu.h - a running VM's CPUs for vslop-manager's Settings (0.7):
+ * manager_cpu.h - a running VM's CPUs for vslop-manager and live_cpu_win.h (0.7):
  * the control port's `cpu` answer (docs/CONTROL_API.md), "KEY VALUE"
  * lines. The answer is the VM's (a sandboxed process): numbers are taken
  * only within their range, the reason is cut and shown only.
@@ -14,6 +14,8 @@ typedef struct {
     int count, asked, max;    /* CPUs there now, asked for, possible */
     int change;               /* 1 = the count can change now; else why */
     int limit;                /* percent of the host; 0 = none */
+    int refused;              /* the guest kept a CPU it was asked for */
+    int host;                 /* the host's logical processors; 0 = not said */
     char why[240];
 } MgdCpu;
 
@@ -39,6 +41,8 @@ static inline int mgd_cpu_parse(const char *s, MgdCpu *c)
         if (!strncmp(l, "count ", 6)) seen |= (c->count = mgd_cpu_num(l + 6, 64)) ? 1 : 0;
         else if (!strncmp(l, "asked ", 6)) seen |= (c->asked = mgd_cpu_num(l + 6, 64)) ? 2 : 0;
         else if (!strncmp(l, "max ", 4)) seen |= (c->max = mgd_cpu_num(l + 4, 64)) ? 4 : 0;
+        else if (!strncmp(l, "host-cpus ", 10)) c->host = mgd_cpu_num(l + 10, 999);
+        else if (!strncmp(l, "refused ", 8)) c->refused = mgd_cpu_num(l + 8, 999) != 0;
         else if (!strcmp(l, "change yes")) c->change = 1, seen |= 8;
         else if (!strncmp(l, "change no ", 10)) {
             size_t w = strlen(l + 10);

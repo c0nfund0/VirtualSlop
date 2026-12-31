@@ -8,7 +8,7 @@
 # WM_COMMAND routing, Reset/Power off asking with Cancel the default, the
 # host key's chords, F11/F12/Alt to the guest, full screen. Pictures of
 # the window with its menus: build/vmwin-shots/*.png.
-# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h
+# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h src/live_dlg_win.h src/live_cpu_win.h src/manager_cpu.h
 set -e
 cd "$(dirname "$0")/.."
 B=build/vmwin-test
