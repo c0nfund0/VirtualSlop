@@ -880,7 +880,7 @@ done
 # a VHD or VHDX disk: refused with the way out, nothing changed; delete still merges
 if command -v qemu-img >/dev/null; then
     for kind in vhd vhdx; do
-        rm -rf cv; mkvm cv $kind
+        rm -rf cv; mkvm cv $kind; cp cv/m0 cv/m
         $T write cv cv/m 7 >>log; $T snap cv take S1 >>log; $T write cv cv/m 8 >>log
         before=$(filesum cv)
         for y in "" -yes; do
