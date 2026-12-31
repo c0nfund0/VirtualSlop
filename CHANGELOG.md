@@ -285,6 +285,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `,monitor=N`. Snapshots keep monitors 2-4 in a new optional section; a
   snapshot of one monitor is written as before, and an older snapshot
   loads as one monitor.
+- Network cable: each card's cable can be pulled out and plugged in while
+  the VM runs, from the VM window's Devices > Network cable (one item per
+  card, ticked while connected; also in the host key's pop-up menu) or
+  the control port's `nic N link on|off` (`nic` lists the cards). The
+  guest sees the link go down and up as from real hardware (e1000e:
+  STATUS.LU, the PHY's link bits and the link-change interrupt;
+  virtio-net: the LINK_UP status and a configuration interrupt), and no
+  frames move while it is out. `link=off` on a `-net`/`-nic` card or a
+  vm.cfg `net` line starts it unplugged. Snapshots keep a pulled cable;
+  older ones load connected (docs/USAGE.md "Network cable").
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc

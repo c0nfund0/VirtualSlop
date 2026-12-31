@@ -67,6 +67,9 @@ enum {
     VMC_MIC,                 /* Devices > Microphone: the sound card's microphone on/off (0.7; dev_hda.h hda_mic_set()) */
     VMC_MONITOR0,            /* Devices > Monitors > Monitor K + 1: VMC_MONITOR0 + K (K 1-3), connect / disconnect (0.7) */
     VMC_MONITOR_LAST = VMC_MONITOR0 + 3,
+    VMC_NET_CABLE0,          /* Devices > Network cable > card N: VMC_NET_CABLE0 + N toggles its cable (0.7.0;
+                              * control.c ctl_nic_link()) */
+    VMC_NET_CABLE_LAST = VMC_NET_CABLE0 + 3,
     VMC_COUNT
 };
 
@@ -242,6 +245,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
+        if (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST) return ECAP_NET_CABLE;
         if (cmd >= VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) return ECAP_MONITORS;
         return -1;
     }

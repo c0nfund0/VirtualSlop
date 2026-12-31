@@ -10,6 +10,7 @@
 #include "net/net_dnslog.h"
 #include "net/net_inet.h"
 #include "net/net_rate.h"
+#include "net/net_link.h"
 #include "net/net_bridge.h"
 #include "net/net_ip6.h"
 
@@ -1618,7 +1619,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
             return 0;
         }
     } else if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
-    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT, has_mac = 0, ip6 = 1;
+    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT, has_mac = 0, ip6 = 1, link_up = 1;
     uint8_t mac[6] = { 0 };
     const char *cap = NULL;
     size_t capn = 0;
@@ -1632,6 +1633,13 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
         int rr = nr_parse_opt(p, n, &rate_in, &rate_out, err, errn);   /* rate=, rate-in=, rate-out= (net_rate.h): every backend */
         if (rr < 0) return 0;
         if (rr > 0) { p += n; continue; }
+        if (n >= 5 && !strncmp(p, "link=", 5)) {   /* the cable (net_link.h, 0.7.0): every backend */
+            if (n == 7 && !strncmp(p + 5, "on", 2)) link_up = 1;
+            else if (n == 8 && !strncmp(p + 5, "off", 3)) link_up = 0;
+            else { snprintf(err, errn, "link=on or link=off (the cable in or out at the start)"); return 0; }
+            p += n;
+            continue;
+        }
         if (bridged && n > 7 && !strncmp(p, "ifname=", 7) && !bname) {
             bname = p + 7; bnl = n - 7;
             if (!bridge_name_ok(bname, bnl)) {
@@ -1642,11 +1650,11 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
             continue;
         }
         if (bridged && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 4 && !strncmp(p, "mac=", 4)) && !(n > 8 && !strncmp(p, "capture", 7))) {
-            snprintf(err, errn, "%.*s: not on a bridged card (no NAT there); it takes ifname=, model=, mac=, capture=, capture-max= and rate=", (int)(n > 60 ? 60 : n), p);
+            snprintf(err, errn, "%.*s: not on a bridged card (no NAT there); it takes ifname=, model=, mac=, capture=, capture-max=, rate= and link=", (int)(n > 60 ? 60 : n), p);
             return 0;
         }
         if (iname && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 4 && !strncmp(p, "mac=", 4)) && !(n > 8 && !strncmp(p, "capture", 7))) {
-            snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, mac=, capture=, capture-max= and rate=", (int)(n > 60 ? 60 : n), p);
+            snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, mac=, capture=, capture-max=, rate= and link=", (int)(n > 60 ? 60 : n), p);
             return 0;
         }
         if (n == 4 && !strncmp(p, "host", 4)) host = 1;
@@ -1689,6 +1697,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
     ndc_set(card, &dc);
     nip6_set(card, ip6);
     nr_set(card, rate_in, rate_out);
+    nlink_start(card, link_up);
     c->has_mac = has_mac;
     memcpy(c->mac, mac, 6);
     inet_set(card, iname, inl, err, errn);   /* NULL: not internal; the name was checked above */
@@ -1706,6 +1715,7 @@ int net_option(const char *m)
         inet_set(0, NULL, 0, NULL, 0);
         bridge_set(0, NULL, 0, NULL, 0);
         nr_set(0, 0, 0);
+        nlink_start(0, 1);
         return 1;
     }
     if (!net_parse_card(m, 0, &c, err, sizeof err)) {

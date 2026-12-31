@@ -707,7 +707,7 @@ static void test_net(void)
     /* fail closed: a card that keeps the guest in gets no adapter */
     static const char *const contained[] = {
         "-net user,restrict=internet", "-net user,restrict=hostonly", "-net user,restrict=isolated", "-net user,nohost",
-        "-net internal=lab", "-net bridge,ifname=Ethernet", "-net user,dns=sinkhole:10.0.0.1", "-net user,mac=52:54:00:00:00:01,dns-hosts=/x/h.txt",
+        "-net internal=lab", "-net user,link=off", "-net bridge,ifname=Ethernet", "-net user,dns=sinkhole:10.0.0.1", "-net user,mac=52:54:00:00:00:01,dns-hosts=/x/h.txt",
         "-profile secure -net user", "--net user,restrict=internet -nic user",
     };
     for (size_t i = 0; i < sizeof contained / sizeof contained[0]; i++)

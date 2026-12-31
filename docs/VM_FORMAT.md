@@ -379,6 +379,12 @@ vslop loads it; one with `VGM0` an older vslop refuses ("incomplete"). A
 file without it loads as one monitor; one with more monitors than
 `-monitors` gives is refused.
 
+Section `LNK0` (0.7.0, optional) holds the network cables
+(`src/net/net_link.h`): `u8` cards, then per card `u8` 1 = the cable in, 0
+= pulled out. It is written only while a cable is out; a file without it
+(every older one) loads with every cable in, and an older vslop skips it.
+A load refuses another number of cards or a value other than 0 or 1.
+
 Format 6 (0.6.5) is format 5 with the Hyper-V enlightenments' state, written
 only by a machine with `-hyperv` on (every other file stays format 5, so
 older vslops load it; they refuse format 6 by its number). Section `HYV0`

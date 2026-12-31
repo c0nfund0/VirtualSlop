@@ -50,6 +50,7 @@ enum {
     ECAP_SEAMLESS,       /* seamless mode: the guest's windows on the host's desktop (docs/SEAMLESS_DESIGN.md) */
     ECAP_MIC,            /* the microphone switch (the sound card's input) */
     ECAP_MONITORS,       /* several monitors (-monitors 2-4) */
+    ECAP_NET_CABLE,      /* pull and plug a network card's cable while the VM runs */
     ECAP_COUNT
 };
 _Static_assert(ECAP_COUNT <= 32, "EngineCaps.on is a 32-bit mask");

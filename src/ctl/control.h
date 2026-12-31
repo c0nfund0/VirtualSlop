@@ -274,6 +274,11 @@ int ctl_cdrom_eject(char *msg, size_t msgn);
  * out of vm.cfg. 1 = done; msg says what or why. */
 int ctl_disk_attach(const char *name, char *msg, size_t msgn);
 int ctl_disk_detach(int port, char *msg, size_t msgn);
+/* Network cables (0.7.0: `nic N link on|off` here, the window's Devices >
+ * Network cable; net/net_link.h). Any thread, the lock NOT held: card's
+ * cable in (up 1) or out, refused while a snapshot is taken or loaded.
+ * 1 = done (or so already); msg says what or why. */
+int ctl_nic_link(int card, int up, char *msg, size_t msgn);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */

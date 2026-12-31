@@ -17,8 +17,10 @@
  * What is modelled:
  *  - EEPROM (64 words, read through EERD) holding the MAC address and a valid
  *    checksum; RAL0/RAH0 loaded from it at reset, as the hardware's auto-read.
- *  - PHY (BM, id 0141:0CB1) through MDIC, link always up at 1000 Mb/s full
- *    duplex, autonegotiation complete; STATUS says the same.
+ *  - PHY (BM, id 0141:0CB1) through MDIC, link up at 1000 Mb/s full
+ *    duplex, autonegotiation complete; STATUS says the same. With the cable
+ *    out (net_link.h, 0.7.0) STATUS.LU and the PHY's link bits are clear
+ *    and LSC is raised at each change; frames are dropped both ways.
  *  - Interrupt causes ICR/ICS/IMS/IMC with auto-mask (CTRL_EXT.IAME + IAM)
  *    and clear-on-read. Throttling and delay registers are stored and
  *    ignored: every interrupt is immediate.
@@ -122,6 +124,7 @@ extern struct nst_state nst;
 #define E1K_TX_DESC_MAX 1024u
 #define E1K_TX_WORK_MAX (4u << 20)
 void e1k_poll(void);
+void e1k_link_changed(void);   /* net_link.c: the cable went in or out */
 int e1k_rx_room(uint32_t frames);
 int e1k_receive(const uint8_t *frame, uint32_t len);
 uint32_t csum_add(uint32_t s, const uint8_t *p, uint32_t n);

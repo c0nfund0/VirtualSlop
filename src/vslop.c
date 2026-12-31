@@ -4400,7 +4400,8 @@ static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
     if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||   /* 0.6: the disks being saved */
-        cmd == VMC_CD_INSERT || cmd == VMC_CD_TOOLS || cmd == VMC_CD_EJECT) {   /* a load may take the CD drive away */
+        cmd == VMC_CD_INSERT || cmd == VMC_CD_TOOLS || cmd == VMC_CD_EJECT ||   /* a load may take the CD drive away */
+        (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST)) {                                  /* 0.7: the cables too */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
         return 1;
     }
@@ -4801,6 +4802,17 @@ static void win_cmd(HWND h, int cmd)
         return;
     }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
+    if (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST) {   /* Devices > Network cable: toggle (net/net_link.h) */
+        char msg[300];
+        int card = cmd - VMC_NET_CABLE0;
+        LOCK();
+        int up = nlink_up(card);
+        UNLOCK();
+        ctl_nic_link(card, !up, msg, sizeof msg);
+        win_note("%s", msg);
+        win_title(h);
+        return;
+    }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
@@ -4875,6 +4887,11 @@ static void win_state(VmwState *s)
         for (const char *q = f; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
         s->disk_port[s->ndisk] = p;
         snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
+    }
+    for (int i = 0; i < net_ncards() && i < 4; i++) {   /* Devices > Network cable */
+        s->card_up[i] = nlink_up(i);
+        nlink_describe(i, s->card_what[i], sizeof s->card_what[0]);
+        s->ncard = i + 1;
     }
     UNLOCK();
 }

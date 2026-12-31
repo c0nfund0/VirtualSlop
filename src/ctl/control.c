@@ -40,6 +40,7 @@
 #include "net/net_rate.h"          /* stat: bandwidth limits */
 #include "net/net_bridge.h"        /* stat: bridged cards */
 #include "net/net_dnslog.h"       /* dns log */
+#include "net/net_link.h"         /* nic: the cables */
 #include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
 #include "version.h"          /* version: VSLOP_VERSION_NUM */
@@ -589,6 +590,9 @@ static const char CTL_HELP[] =
     "  capture start [CARD] [NAME]  every frame of network card CARD (default 0) into NAME, a bare\n"
     "                         file name in the capture folder (default vslop-DATE-TIME.pcap); pcap\n"
     "  capture stop [CARD]    end it (the rest of its queue is still written); stat shows captures\n"
+    "  nic                    the network cards: model, backend, cable in or out\n"
+    "  nic N link on|off      plug network card N's cable in or pull it out (the guest sees the link\n"
+    "                         come and go; no frames move while it is out)\n"
     "  dns reload [CARD]      read the dns-hosts= file(s) again (default: every card's); a file that\n"
     "                         does not parse leaves the old entries in use\n"
     "  dns log [CARD] [N]     the last N (default 10, at most 32) DNS queries of card CARD (default 0)\n"
@@ -1865,6 +1869,45 @@ static void ctl_cmd_capture(CtlConn *c, const char *p)
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
+/* nic | nic N link on|off (net/net_link.h) */
+int ctl_nic_link(int card, int up, char *msg, size_t msgn)
+{
+    if (ctl_snap_busy) return snprintf(msg, msgn, "nic: a snapshot is being taken or loaded; try again"), 0;
+    LOCK();
+    int ok = nlink_set(card, up, msg, msgn);
+    UNLOCK();
+    return ok;
+}
+static void ctl_cmd_nic(CtlConn *c, const char *p)
+{
+    size_t an, bn, en, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn), *e = ctl_word(&p, &en);
+    ctl_word(&p, &xn);
+    char msg[300];
+    if (!an) {
+        char list[NET_CARDS * 120 + 8];
+        size_t ln = 0;
+        LOCK();
+        int n = net_ncards();
+        for (int i = 0; i < n && ln < sizeof list; i++) {
+            char what[100];
+            nlink_describe(i, what, sizeof what);
+            int k = snprintf(list + ln, sizeof list - ln, "%s%d %s, link %s", i ? "; " : "", i, what, nlink_up(i) ? "up" : "down");
+            if (k > 0) ln += (size_t)k;
+        }
+        UNLOCK();
+        ctl_reply(c, "OK nic %s", n ? list : "none");
+        return;
+    }
+    int card;
+    if (!ctl_int(a, an, 0, NET_CARDS - 1, &card) || !ctl_is(b, bn, "link") || xn || !(ctl_is(e, en, "on") || ctl_is(e, en, "off"))) {
+        ctl_reply(c, "ERR nic [N link on|off]");
+        return;
+    }
+    int ok = ctl_nic_link(card, ctl_is(e, en, "on"), msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* dns reload [CARD] | dns log [CARD] [N] (net/net_dnsctl.h, net_dnslog.h) */
 static void ctl_cmd_dns(CtlConn *c, const char *p)
 {
@@ -2026,6 +2069,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
+    else if (ctl_is(w, n, "nic")) ctl_cmd_nic(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "version") && noarg) ctl_reply(c, "OK vslop %s api %d", VSLOP_VERSION_NUM, CTL_API);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }

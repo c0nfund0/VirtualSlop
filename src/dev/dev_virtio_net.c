@@ -5,6 +5,7 @@
 #include "dev/dev_e1000e.h"
 #include "core/vslop_snap_dev.h"
 #include "net/net_user.h"
+#include "net/net_link.h"
 #define VNET_SLOT        4
 #define VNET_QSIZE       256
 #define VNET_HDR         12u          /* struct virtio_net_hdr_v1 (VERSION_1: with num_buffers) */
@@ -39,6 +40,7 @@ static int vnet_has(uint64_t f) { return (vn.v.drv_features & f) == f; }
 /* ---- transmit */
 static void vnet_send(const uint8_t *p, uint32_t len)
 {
+    if (!nlink_up(net_cur)) { nlink_dropped[0]++; return; }   /* the cable is out (net_link.h): the packet is handed back, nothing goes */
     vn.tx_frames++;
     vn.tx_work += len;
     nst.out++; nst.out_b += len;
@@ -200,6 +202,7 @@ uint32_t vnet_tso_max(void)
 int vnet_receive(const uint8_t *f, uint32_t n)
 {
     VirtioDev *v = &vn.v;
+    if (!nlink_up(net_cur)) { nlink_dropped[1]++; return 1; }   /* the cable is out: nothing arrives */
     if (!vnet_running() || !v->q[0].enabled) return 1;
     if (n < 14 || n > 14 + 65535) return 1;
     uint8_t h[VNET_HDR];
@@ -279,6 +282,21 @@ static void vnet_dev_reset(VirtioDev *v)
     net_select(vn_card(v));
     vn.tx_more = 0;
 }
+/* The cable (net_link.h), the card selected: the configuration's status
+ * field says VIRTIO_NET_S_LINK_UP while it is in. A change moves the
+ * configuration generation and raises the configuration interrupt, as
+ * the specification's device does (5.1.4.2); a driver that took
+ * VIRTIO_NET_F_STATUS reads the field again, Linux's virtio_net from its
+ * config_changed handler. Before the driver is ready the field alone. */
+void vnet_link_loaded(void) { vn_p16(vn.v.devcfg + 6, nlink_up(net_cur) ? 1u : 0u); }
+void vnet_link_changed(void)
+{
+    VirtioDev *v = &vn.v;
+    if (!v->pci) return;
+    vnet_link_loaded();
+    v->cfg_gen++;
+    if ((v->status & VIRTIO_S_DRIVER_OK) && !(v->status & VIRTIO_S_NEEDS_RST)) vio_irq_config(v);
+}
 /* Called from net_poll(): packets left by a long transmit batch, and the
  * receive queue's kicks kept off (a driver reset or a new queue set-up
  * puts the flag back). */
@@ -322,7 +340,7 @@ static void virtio_net_register_one(int card)
     v->dev_features = VNET_F_CSUM | VNET_F_GUEST_CSUM | VNET_F_MAC | VNET_F_GUEST_TSO4 | VNET_F_HOST_TSO4 |
                       VNET_F_HOST_TSO6 | VNET_F_MRG_RXBUF | VNET_F_STATUS | VIRTIO_F_RING_EVENT_IDX;
     net_card_mac(card, v->devcfg);
-    vn_p16(v->devcfg + 6, 1);      /* status: link up */
+    vn_p16(v->devcfg + 6, nlink_up(card) ? 1u : 0u);   /* status: VIRTIO_NET_S_LINK_UP unless started with link=off */
     vn_p16(v->devcfg + 8, 1);      /* max_virtqueue_pairs (read only with MQ) */
     v->devcfg_len = 12;            /* mac, status, max_virtqueue_pairs, mtu (read only with MTU) */
     v->queue_notify = vnet_notify;

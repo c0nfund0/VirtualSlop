@@ -573,6 +573,7 @@ static const char *hcs_net_contained(const char *v, size_t pl)
         if (ql == 6 && !strncmp(q, "nohost", 6)) return "it may not reach this computer (nohost)";
         if (ql > 4 && !strncmp(q, "dns=", 4)) return "its DNS is controlled (dns=sinkhole)";
         if (ql > 10 && !strncmp(q, "dns-hosts=", 10)) return "its DNS is controlled (dns-hosts=)";
+        if (ql == 8 && !strncmp(q, "link=off", 8)) return "its cable is out (link=off)";
     }
     return NULL;
 }
@@ -613,6 +614,7 @@ int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, i
             if (ql > 4 && !strncmp(q, "mac=", 4)) { mac = q + 4; macl = ql - 4; }
             else if (ql > 6 && !strncmp(q, "model=", 6)) {}   /* Hyper-V's NIC is its own synthetic one */
             else if (ql > 9 && !strncmp(q, "redirect=", 9)) hcs_part_note(notes, notesn, "port forwards (redirect=)");
+            else if (ql == 7 && !strncmp(q, "link=on", 7)) {}   /* the cable in: as it is */
             else if (ql == 4 && !strncmp(q, "host", 4)) {}   /* the Default Switch reaches this computer anyway */
             else hcs_part_note(notes, notesn, "DNS logging, capture, rate and IPv6 settings");
         }

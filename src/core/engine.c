@@ -15,6 +15,7 @@ static const char *const cap_names[ECAP_COUNT] = {
     [ECAP_GPU_PARTITION] = "gpu-partition",
     [ECAP_TPM] = "tpm", [ECAP_NETWORK] = "network", [ECAP_SEAMLESS] = "seamless",
     [ECAP_MIC] = "microphone", [ECAP_MONITORS] = "monitors",
+    [ECAP_NET_CABLE] = "network-cable",
 };
 
 static void cap_off(EngineCaps *c, int cap, const char *why)
@@ -46,6 +47,7 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_AUDIO, "sound is vslop's own device");
     cap_off(c, ECAP_MIC, "the microphone is part of vslop's own sound card");
     cap_off(c, ECAP_MONITORS, "not with -engine hcs yet: the guest has one monitor");
+    cap_off(c, ECAP_NET_CABLE, "not with -engine hcs yet: the network card is Hyper-V's");
     cap_off(c, ECAP_SEAMLESS, "not with -engine hcs yet: its window always shows the guest's whole screen");
     if (cfg->guest_os != GUEST_OS_WINDOWS) {
         cap_off(c, ECAP_DISPLAY_SWITCH, "the fast view needs the Windows guest tools (Linux: not yet)");

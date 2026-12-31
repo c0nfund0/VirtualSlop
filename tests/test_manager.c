@@ -1068,6 +1068,11 @@ static void net_tests(void)
         CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
         CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
         CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        {   /* the cable (link=, 0.7.0) goes with the card to every backend */
+            char lk[MGR_NET] = "user,host,link=off,model=e1000e";
+            CHECK(mgr_net_to_internal(lk, sizeof lk, "lab") && !strcmp(lk, "internal=lab,link=off,model=e1000e"), "link= kept to internal: %s", lk);
+            CHECK(mgr_net_to_bridge(lk, sizeof lk, "tap0") && !strcmp(lk, "bridge,ifname=tap0,link=off,model=e1000e"), "link= kept to a bridge: %s", lk);
+        }
         /* bridged cards and speed limits (0.6): the rules as net_bridge.c's and net_rate.c's (tests/test_net_bridge.c and
          * test_net_rate.c hold vslop's side of the same lists) */
         static const struct { const char *n; int ok; } bn[] = { { "vslop0", 1 }, { "Ethernet 3", 1 }, { "{4D36E972-E325-11CE-BFC1-08002BE10318}", 1 },
