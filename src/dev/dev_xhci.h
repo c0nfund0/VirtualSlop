@@ -27,7 +27,7 @@
  * memory, port reset/enable/connect status changes, interrupts through MSI
  * (pci_add_msi()) or INTx; for host devices (-usbdev, usb_pass.h) also bulk
  * and interrupt OUT endpoints, completed asynchronously (one TD in flight
- * per endpoint), hot-plug and Stop Endpoint's "Stopped" event, and
+ * per endpoint, up to 8 on bulk IN), hot-plug and Stop Endpoint's "Stopped" event, and
  * isochronous IN endpoints (Isoch TDs filled from the device's packet
  * queue, one packet per TD, Frame ID and SIA not looked at). Not
  * modelled: isochronous endpoints of the emulated devices and
@@ -40,7 +40,8 @@
  * guest rings a doorbell, or, for an interrupt endpoint with nothing to
  * report, when host input arrives (xhci_input(), then xhci_poll() on the
  * vCPU thread). A host device's transfer completes when the USB/IP server
- * answers (xhci_async_done(), then xhci_poll()).
+ * answers: on the receiver thread (xhci_async_run()), or from the vCPU's
+ * xhci_poll() after xhci_async_done().
  */
 #ifndef VSLOP_DEV_DEV_XHCI_H
 #define VSLOP_DEV_DEV_XHCI_H
@@ -93,6 +94,15 @@ void xhci_wr32(uint32_t off, uint32_t v);
  * a transfer handed to a device's submit() is done (wakes the vCPU; the
  * xHCI collects it in xhci_poll()). */
 void xhci_async_done(void);
+/* The same from a device's own thread (the USB/IP receiver) with no lock
+ * held: takes the device lock and completes finished transfers into the
+ * guest there and then (events, interrupt, the next TDs submitted), as
+ * xhci_poll() would, without waiting for a vCPU to be kicked out of the
+ * guest. Never from inside the xHCI (a device's submit()/cancel()). */
+void xhci_async_run(void);
+/* stat lines for d's IN endpoints with host transfers (each ending in
+ * '\n'), prefixed with `name`; "" with none. Lock held. */
+void xhci_async_stat(const UsbDev *d, const char *name, char *o, size_t n);
 /* Plug d into a free root port of its speed's kind (d->speed 4: USB 3
  * ports 5-8, else USB 2 ports 3-4), or unplug it (on = 0). The port
  * changes on the next xhci_poll(). Any thread. Returns the port index,

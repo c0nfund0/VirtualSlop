@@ -402,6 +402,26 @@ moves those lines under a new version heading (docs/RELEASING.md).
   second (without smoothing) while the window is moved or resized.
   `VSLOP_DEBUG=frame` prints each move: how long, how many steps, the
   "show window contents while dragging" setting.
+- Webcams that stream over bulk endpoints (UVC bulk) through host USB
+  passthrough (`-usbdev`, usbipd-win) lost frames: 28% of the larger
+  camera's frames with an idle guest, 81% with its CPUs busy, and
+  sometimes a cut-off picture. The xHCI sent one bulk transfer at a time
+  and waited for its whole round trip, so the camera often had no read
+  pending and dropped data. Bulk IN endpoints now have up to 8 of the
+  guest's queued transfers at the device at once, completed in order;
+  an error or Stop Endpoint cancels those behind it (owner's Windows
+  host: 28.5% -> 4.6% idle, 81% -> 7.7% busy). The USB/IP receiver thread
+  now also completes each transfer into the guest itself instead of
+  waiting for guest CPU 0 to be interrupted and to poll, and the control
+  port's `stat` shows per endpoint the transfers in flight, the delay
+  from the device's answer to the guest's event and how often the guest
+  had no transfer queued. Since that showed the guest's own short
+  stalls (the uvcvideo driver keeps only 5 transfers queued, about one
+  burst's 5 ms), a webcam's bulk stream is now read ahead: after the
+  guest commits a UVC streaming format, up to 24 reads of the stream's
+  transfer size wait at the camera whatever the guest has queued, and
+  the guest's transfers take their data in order. The receiver part and
+  the read-ahead not yet run on Windows.
 
 ## [0.6.5] - 2026-12-28
 
