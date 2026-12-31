@@ -4930,6 +4930,12 @@ static void st_labels_cmdline(HWND mw, const wchar_t *lib, const char *name1, co
     join_w(p, lib, L"window-labels.bmp"); ST(save_bmp(mw, p), "main window with groups, filter and command line picture");
     ST(!IsRectEmpty(&g_ui_cl_link), "the details pane has the command line link");
     ST(st_pick_filter(L"All VMs") && st_rows() == all, "All VMs again: %d rows", st_rows());
+    RECT fr, lr;
+    GetWindowRect(g_lbl_label, &fr); GetWindowRect(g_list, &lr);
+    ST(fr.bottom - fr.top < ui_px(g_main, 48) && lr.top - fr.top < ui_px(g_main, 60), "the filter row is one line high: %ld, the list %ld below",
+       (long)(fr.bottom - fr.top), (long)(lr.top - fr.top));
+    ST(lbl_row_h(24, 18) == 24 && lbl_row_h(200, 18) == 24 && lbl_row_h(300, 18) == 24 && lbl_row_h(48, 38) == 48 && lbl_row_h(10, 18) == 24,
+       "the filter row's height with the combo box not shrunk yet");
     lbl_column_click(0);   /* by name: StLabels before "Test VM..." */
     ST(lbl_row_of(j) < lbl_row_of(i), "ordered by name");
     lbl_column_click(0);

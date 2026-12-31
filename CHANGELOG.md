@@ -182,6 +182,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   vslop.
 
 ### Fixed
+- vslop-manager: the "Show:" row above the VM list sometimes took half the
+  window until the window was resized.
 - Linux guest tools: on an X11 desktop that does not follow the VM
   window's size itself (Xfce, as in Kali), the agent now switches the
   screen to it (`--no-resize`: off).
