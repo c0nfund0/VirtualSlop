@@ -913,6 +913,32 @@ and RAM + Stage 2 device save/load, `src/core/vslop_snap.c`. Still not attempted
 vCPU register capture (needed before `snapshot load` is safe to run on a
 live guest), and save/load for every device module after Stage 2.
 
+## Stage H - change a running VM: memory, CPUs, disks (owner, 2026-12-31)
+
+Not started; proposed for after 0.7.0. The owner wants all three from both
+vslop-manager and the VM's window: one control-port command each, which
+both call, checked in vslop (engine capabilities, docs/ENGINES.md), and
+the new value written to vm.cfg so the next start keeps it.
+
+1. **Disks, grow only.** Native: NVMe (the namespace-changed event) and
+   virtio-blk (capacity and a config interrupt); SATA has no such signal.
+   First, with the VM off, `-resize` for VHD and VHDX. HCS: Hyper-V grows
+   a `.vhdx` on its SCSI controller live, not a `.vhd`; whether HCS lets
+   vslop do it is to be tried. Snapshots and linked clones: refused, as
+   now. The guest extends its partition itself.
+2. **Memory.** A maximum set before the start, the size changed below it.
+   HCS: a memory modify request on the compute system (to be tried).
+   Native: virtio-mem (Linux has the driver; virtio-win has one for
+   Windows, not on our disc) or a balloon, which only takes back and
+   returns memory the VM started with. Taking memory away depends on the
+   guest. Snapshots must record the current size.
+3. **CPUs.** Native: the most the VM may get declared at the start (WHP
+   and the ACPI tables need it), the rest off until added through ACPI
+   CPU hot-add. Linux guests take that; Windows is believed to accept
+   added CPUs only in its Server editions (to be checked first), so for
+   Windows 11 a CPU limit (percent) may be all that can change live. HCS:
+   no count change known; its processor limit is to be tried.
+
 ## Later
 **Engine switch: "Prepare Windows first" (after 0.7.0).** Today the
 manager warns before an engine switch of a VM whose disk uses BitLocker
