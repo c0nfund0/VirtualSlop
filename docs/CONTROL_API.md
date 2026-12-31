@@ -228,6 +228,26 @@ with `M`, `G` or `T`, at most 16T; never smaller than now.
 - The reply comes when the image is flushed; other commands and the
   guest's devices wait meanwhile. With `-engine hcs`: `ERR`, not yet.
 
+### Memory
+
+| Command | Since | Reply |
+|---|---|---|
+| `memory` | 0.7 | `OK memory start=N now=N asked=N max=N step=N driver=running\|none`, in MB: what the VM started with (`-m`), has now, was last asked to have, can have at most (`-mem-max`), and the step sizes change in. Then ` fixed: WHY` when it cannot be changed now, or ` note: ...` |
+| `memory set SIZE` | 0.7 | `OK memory: N MB asked for (was M MB), K MB now; ...`: the new size, as `-resize` takes it (MB, or with `M`, `G`, `T`), between `start` and `max`, rounded up to a step. Else `ERR memory set: ...`, nothing changed |
+
+- `memory set` answers at once. The guest's driver then makes the change in
+  its own time, and may give back less than asked: `now` in `memory` says
+  how far it is.
+- With `-config`, vslop writes `mem-now = N` to vm.cfg, so the next start
+  asks for the same size.
+- Without a driver in the guest the size is kept and taken up when one
+  starts. Without `-mem-max` there is nothing to change: `ERR`.
+- Refused below `start` or above `max`, when the host has not the memory for
+  it, while a snapshot is taken or loaded, and when the machine crashed. With
+  `-engine hcs`: `ERR`, not yet.
+- If the host runs out of memory while the guest takes it, `asked` goes back
+  to the size before, and `memory` has a note.
+
 ### Host USB devices (USB/IP)
 
 | Command | Since | Reply |

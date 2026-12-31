@@ -46,6 +46,7 @@
 #include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
 #include "dev/dev_ahci.h"      /* disk attach|detach */
 #include "ctl/ctl_disk.h"      /* disk list|grow */
+#include "ctl/ctl_memory.h"    /* memory [set] */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -565,6 +566,9 @@ static const char CTL_HELP[] =
     "  disk grow DISK SIZE    make the disk with that name larger while the guest runs, to SIZE MB (or\n"
     "                         40G, 1T; never smaller): NVMe and virtio-blk; the guest then extends its\n"
     "                         partition\n"
+    "  memory                 the guest's memory in MB: what it started with, now, asked for, the most\n"
+    "  memory set SIZE        ask for SIZE MB (or 6G) of memory in all while the guest runs, between -m and\n"
+    "                         -mem-max; its driver (virtio-mem) does the change; kept in vm.cfg (mem-now)\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -832,6 +836,7 @@ static void ctl_cmd_stat(CtlConn *c)
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
+    if (g_mem_max) { char vs[300]; vmem_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
     if (g_rng) { char rs[200]; vrng_stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
     { char us[4096]; usb_pass_stat(us, sizeof us); if (*us) co_put(&o, us, strlen(us)); }
     if (ctl_media) { char rs[600]; ctl_media->stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
@@ -1509,6 +1514,20 @@ static void ctl_cmd_disk(CtlConn *c, const char *p)
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
+/* memory [set SIZE]: ctl_memory.h */
+static void ctl_cmd_memory(CtlConn *c, const char *p)
+{
+    size_t an, bn, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn);
+    ctl_word(&p, &xn);
+    char msg[900], size[24];
+    if (!an) { ctl_memory_line(msg, sizeof msg); ctl_reply(c, "OK memory %s", msg); return; }
+    if (!ctl_is(a, an, "set") || !bn || xn || bn >= sizeof size) { ctl_reply(c, "ERR memory [set SIZE]"); return; }
+    memcpy(size, b, bn); size[bn] = 0;
+    int ok = ctl_memory_set(size, msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* ------------------------------------------------------------ save state */
 int ctl_savestate(char *msg, size_t msgn)
 {
@@ -1959,6 +1978,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
+    else if (ctl_is(w, n, "memory")) ctl_cmd_memory(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);

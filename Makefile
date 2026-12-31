@@ -432,6 +432,7 @@ test: all
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
 	./tests/test_virtio_rng.sh
+	./tests/test_virtio_mem.sh
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
@@ -449,6 +450,7 @@ test: all
 	./tests/test_record.sh
 	./tests/test_record_linux.sh
 	./tests/test_mem_pages_linux.sh
+	./tests/test_live_memory_linux.sh
 
 # Only the tests that cover what changed (tools/test_changed.py says how it
 # chooses); it runs `make` first.
