@@ -239,6 +239,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- Shutting a guest down through the guest agent, then its power button:
+  the button is pressed once. When the agent's answer and the timer came
+  at the same moment it could be pressed twice, and a shutdown asked for
+  again just as the old time ran out could still switch the machine off
+  (SEC-016).
 
 ## [0.6.5] - 2026-12-28
 
