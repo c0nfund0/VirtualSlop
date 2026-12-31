@@ -348,6 +348,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- Linux guests with GNOME on Wayland (Ubuntu): a gear icon no longer blinks
+  in the dock every second while the guest agent runs. The agent looked at
+  the clipboard once a second with `wl-paste`, which has to open a tiny
+  window on GNOME and takes the keyboard focus for a moment. Now XWayland
+  tells the agent when something was copied, and the text goes both ways
+  without a window. A copy also reaches the host at once instead of within
+  a second. The agent on the new guest tools disc is needed: run its
+  `linux/install.sh` again. Other desktops work as before.
 - A disk that a VM's vm.cfg names through a linked folder (a symlink, a
   Windows junction) and that its snapshot froze was not refused when
   given to another VM (`-hda`): only the read-only warning came, and the

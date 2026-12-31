@@ -37,7 +37,7 @@ fi
 D=$B/disc/linux
 mkdir -p "$D/src/ctl"
 cp tools/guest-tools/linux/install.sh "$D/"
-cp tools/guest-agent/vslop-agent.c tools/guest-agent/winlist_x11.h src/ctl/agent_proto.c "$D/src/"
+cp tools/guest-agent/vslop-agent.c tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/ctl/agent_proto.c "$D/src/"
 cp src/ctl/agent_proto.h "$D/src/ctl/"
 cp src/version.h "$D/src/"
 cc -O1 -std=gnu11 -Isrc -o "$D/vslop-agent" tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c || fail "building the agent"

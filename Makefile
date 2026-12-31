@@ -248,9 +248,9 @@ $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.
 # Windows: a GUI program with no visible window.
 AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 # Hardened like vslop; the Linux one as a static PIE (ASLR without a loader).
-$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h src/version.h $(VER_STAMP) | $(B)
+$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
-$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h src/version.h $(VER_STAMP) | $(B)
+$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
 # The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
@@ -444,6 +444,7 @@ test: all
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
 	./tests/test_agent_resize.sh
+	./tests/test_agent_wlclip.sh
 	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
 	./tests/test_guest_gpup.sh

@@ -28,6 +28,7 @@
  *    ui_seamless.h's refusals and clipping.
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
+#define _GNU_SOURCE   /* struct ucred (clip_x11.h) */
 #include <stdint.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@
 #include "control_stub.h"
 #include "ui_seamless.h"
 #include "../tools/guest-agent/winlist_x11.h"   /* the Linux agent's wmctrl parser */
+#include "../tools/guest-agent/clip_x11.h"      /* the Linux agent's X11 clipboard client */
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -1218,6 +1220,123 @@ static void test_drop(void)
     mw(0x14, 1, 0);
 }
 
+/* clip_x11.h against a server that says anything: the setup answer, then
+ * messages of every type with fields that are right, near a limit or
+ * random. Under ASan; the text handed over must be valid and bounded. */
+static unsigned xct_texts;
+static void xct_got(char *t, size_t n)
+{
+    CHECK(n && n <= XC_TEXT_MAX && agp_utf8_ok((const uint8_t *)t, n), "clip_x11: a bad text handed over (%zu)", n);
+    t[0] = t[n - 1] = 'x';
+    xct_texts++;
+}
+static uint32_t xct_seed = 1;
+static uint32_t xct_rnd(void) { xct_seed ^= xct_seed << 13; xct_seed ^= xct_seed >> 17; xct_seed ^= xct_seed << 5; return xct_seed; }
+static size_t xct_setup(uint8_t *b, unsigned vendor, unsigned formats)
+{
+    size_t scr = 40 + ((vendor + 3) & ~3u) + 8 * formats, n = scr + 40;
+    memset(b, 0, n);
+    b[0] = 1; b[28] = 1; b[29] = (uint8_t)formats;
+    xc_p16(b + 6, (uint16_t)((n - 8) / 4));
+    xc_p32(b + 12, 0x400000); xc_p32(b + 16, 0x1FFFFF);
+    xc_p16(b + 24, (uint16_t)vendor);
+    xc_p32(b + scr, 0x111);
+    return n;
+}
+static int xct_start(XClip *c, int *sv)    /* as after xc_open(), with the other end of a socket pair */
+{
+    memset(c, 0, sizeof *c);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) return 0;
+    c->fd = sv[0];
+    c->got = xct_got;
+    c->in = malloc(XC_BUF);
+    c->t = malloc(XC_TEXT_MAX);
+    return c->in && c->t;
+}
+static void xct_drain(int fd) { static uint8_t b[65536]; while (recv(fd, b, sizeof b, MSG_DONTWAIT) > 0) {} }
+static void clip_x11_test(void)
+{
+    static uint8_t b[XC_BUF + 64];
+    XClip c;
+    int sv[2];
+    /* the setup answer: refused, cut short, lengths past its end */
+    for (int i = 0; i < 6; i++) {
+        size_t n = xct_setup(b, 5, 2);
+        if (i == 0) b[0] = 0;
+        if (i == 1) xc_p16(b + 24, 65535);
+        if (i == 2) b[29] = 255;
+        if (i == 3) b[28] = 0;
+        if (i == 4) { xc_p16(b + 6, 2); n = 16; }
+        if (i == 5) xc_p32(b + 16, 0);
+        CHECK(xct_start(&c, sv), "clip_x11: start");
+        xc_feed(&c, b, n);
+        CHECK(c.dead, "clip_x11: setup answer %d taken", i);
+        xc_close(&c);
+        close(sv[1]);
+    }
+    static const uint8_t auth[] = { 1, 0, 0, 1, 'h', 0, 1, '7', 0, 18, 'M', 'I', 'T', '-', 'M', 'A', 'G', 'I', 'C', '-', 'C', 'O', 'O', 'K', 'I', 'E', '-', '1', 0, 3, 1, 2, 3 };
+    uint8_t ck[8];
+    CHECK(xc_cookie(auth, sizeof auth, "7", ck, sizeof ck) == 3 && ck[2] == 3, "clip_x11: cookie");
+    CHECK(!xc_cookie(auth, sizeof auth, "8", ck, sizeof ck) && !xc_cookie(auth, sizeof auth, "7", ck, 2), "clip_x11: another display's, or too long a cookie");
+    for (size_t n = 0; n < sizeof auth; n++) {
+        uint8_t *cut = malloc(n ? n : 1);
+        memcpy(cut, auth, n);
+        CHECK(!xc_cookie(cut, n, "7", ck, sizeof ck), "clip_x11: cut cookie file (%zu)", n);
+        free(cut);
+    }
+    unsigned died = 0;
+    for (int run = 0; run < 400; run++) {
+        CHECK(xct_start(&c, sv), "clip_x11: start");
+        uint64_t now = 1000;
+        size_t n = xct_setup(b, xct_rnd() % 40, xct_rnd() % 9);
+        CHECK(xc_feed(&c, b, n) == n && !c.dead && c.root == 0x111, "clip_x11: setup");
+        for (unsigned i = 0; i <= XC_ATOMS; i++) {
+            memset(b, 0, 32);
+            b[0] = 1;
+            xc_p32(b + 8, 100 + i);
+            if (!i) { b[8] = 1; b[9] = 140; b[10] = 87; }
+            xc_feed(&c, b, 32);
+        }
+        CHECK(c.phase == XC_READY && c.changed, "clip_x11: ready");
+        for (int k = 0; k < 400 && !c.dead; k++) {
+            static const uint8_t types[] = { 0, 1, 1, 1, 1, 87, 28, 28, 29, 30, 31, 31, 31, 35, 12 };
+            size_t len = 32;
+            for (int i = 0; i < 32; i += 4) xc_p32(b + i, xct_rnd() % 3 ? xct_rnd() % 128 : xct_rnd());
+            b[0] = types[xct_rnd() % sizeof types];
+            xc_p16(b + 2, xct_rnd() % 8 ? c.get_seq : (uint16_t)xct_rnd());
+            uint32_t win = c.win, prop = xc_prop(&c);
+            if (b[0] == 1 || b[0] == 35) {
+                uint32_t words = xct_rnd() % 4 ? xct_rnd() % 64 : xct_rnd() % ((XC_BUF - 32) / 4 + 1);
+                if (xct_rnd() % 500 == 0) words = XC_BUF;      /* too long: the end */
+                xc_p32(b + 4, words);
+                if (words <= (XC_BUF - 32) / 4) { len += 4 * words; memset(b + 32, 'a', len - 32); }
+                b[1] = xct_rnd() % 8 ? 8 : 32;
+                if (xct_rnd() % 4 == 0) xc_p32(b + 8, c.atom[XC_INCR]);
+                xc_p32(b + 12, xct_rnd() % 3 ? 0 : xct_rnd());
+                xc_p32(b + 16, xct_rnd() % 8 ? 4 * words : xct_rnd() % 3 ? 0 : xct_rnd());
+            } else if (b[0] == 87) xc_p32(b + 12, c.atom[XC_CLIPBOARD]);
+            else if (b[0] == 28) { xc_p32(b + 4, win); xc_p32(b + 8, prop); b[16] = 0; }
+            else if (b[0] == 29) { xc_p32(b + 8, win); xc_p32(b + 12, c.atom[XC_CLIPBOARD]); }
+            else if (b[0] == 30) { xc_p32(b + 16, c.atom[XC_CLIPBOARD]); xc_p32(b + 20, 100 + xct_rnd() % 12); }
+            else if (b[0] == 31) { xc_p32(b + 8, win); xc_p32(b + 16, c.atom[c.mime ? XC_MIME : XC_UTF8]); xc_p32(b + 20, xct_rnd() % 4 ? prop : 0); }
+            uint8_t *m = malloc(len);                          /* exactly as long as it is, for ASan */
+            memcpy(m, b, len);
+            size_t used = xc_feed(&c, m, len);
+            CHECK(c.dead || used == len, "clip_x11: message not used up");
+            CHECK(c.tn <= XC_TEXT_MAX, "clip_x11: text too long");
+            free(m);
+            now += xct_rnd() % 10 ? xct_rnd() % 150 : 4000;
+            if (xct_rnd() % 40 == 0) xc_set(&c, "served", 6);
+            xc_tick(&c, now, 1);
+            xct_drain(sv[1]);
+        }
+        died += (unsigned)c.dead;
+        xc_close(&c);
+        close(sv[1]);
+    }
+    CHECK(xct_texts > 100 && died > 20, "clip_x11: the hostile run reached texts (%u) and ends (%u)", xct_texts, died);
+}
+
 /* ------------------------------------------------------------ seamless */
 static uint32_t wl_body(uint8_t *b, uint32_t seq, uint16_t sw, uint16_t sh, uint16_t cnt, const int32_t (*r)[4])
 {
@@ -1266,6 +1385,8 @@ static void test_seamless(void)
         CHECK(k == AGP_WINLIST_MAX && agp_parse_winlist(b, k, &back) && back.n == AGP_WIN_MAX && back.r[63].x == 630, "64 windows round trip");
         CHECK(!agp_put_winlist(b, k - 1, &w), "put: too small a buffer");
     }
+
+    clip_x11_test();
 
     /* the Linux agent's parsers (winlist_x11.h), with hostile text */
     {

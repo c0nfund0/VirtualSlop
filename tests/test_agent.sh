@@ -6,7 +6,7 @@
 # host agent (src/ctl/agent.c) end to end with a real folder; its stream
 # transport (src/ctl/agent_stream.c) and the guest agent's vsock path
 # (tests/test_agent_stream.c). ASan + UBSan.
-# covers: src/ctl/agent.c src/ctl/agent_proto.c src/ctl/agent_stream.c tools/guest-agent/vslop-agent.c
+# covers: src/ctl/agent.c src/ctl/agent_proto.c src/ctl/agent_stream.c tools/guest-agent/vslop-agent.c tools/guest-agent/clip_x11.h
 set -e
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY   # the agent under test opens received folders on a desktop: not on the developer's
