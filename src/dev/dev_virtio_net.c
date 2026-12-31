@@ -326,11 +326,7 @@ static void virtio_net_register_one(int card)
     vn_p16(v->devcfg + 8, 1);      /* max_virtqueue_pairs (read only with MQ) */
     v->devcfg_len = 12;            /* mac, status, max_virtqueue_pairs, mtu (read only with MTU) */
     v->queue_notify = vnet_notify;
-    /* no doorbell by default (VSLOP_DEBUG=doorbells makes one): with its
-     * notifies on the doorbell thread, Linux's virtio_net stalled in an
-     * HTTP download through the NAT in most runs of tests/test_net.sh
-     * (NET_MODEL=virtio, KVM, 2026-12-28), and a kick() of CPU 0 after
-     * each transmit batch did not cure it */
+    v->doorbell = 1;               /* notifies without an exit (core/doorbell.h; Linux only: dev_virtio.c) */
     v->dev_reset = vnet_dev_reset;
     v->irq_count = &nst.irqs;
     virtio_register(v);

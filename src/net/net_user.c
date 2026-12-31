@@ -1261,7 +1261,14 @@ static void nu_tcp_timers(NuTcp *c, uint64_t now)
         c->snd_nxt = c->snd_una;
         c->fin_sent = 0;
         c->t_sent = now;
+        /* the resend goes now: net_poll_one()'s output came before the
+         * timers, and with nothing in flight any more and the window
+         * open, nu_wake_at() asked for no pass after this one - the
+         * connection waited for good (lost segments, then a window
+         * smaller than what was in flight: virtio-net with doorbells,
+         * 2026-12-28; tests/test_nat_persist.sh) */
         if (!c->gwnd) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+        else nu_tcp_output(c);
     }
     /* Persist (RFC 1122 4.2.2.17): data waits, the guest's window is 0 and
      * nothing is in flight. Its window update is one segment that nobody

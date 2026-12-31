@@ -305,6 +305,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   vslop-manager's Settings looks at the state file the same way.
   `vslop clone` says that the TPM's state is not copied (the clone gets a
   new UUID and a new, empty TPM).
+- A download through the NAT could stop for good after the guest dropped
+  segments and then opened a window smaller than what was in flight: the
+  retransmission timer went back but sent nothing, and no later timer was
+  due. It resends at once now. This was the stall that kept virtio-net's
+  queue notifies off the doorbells; on Linux they are doorbells by
+  default again, as virtio-blk's (`VSLOP_DEBUG=dboff` turns them off;
+  Windows keeps them off unless `VSLOP_DEBUG=doorbells`).
 
 ## [0.6.5] - 2026-12-28
 
