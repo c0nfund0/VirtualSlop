@@ -477,6 +477,45 @@ size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, 
     return o;
 }
 
+typedef struct { const char *key; int line; } CfgKeyFind;
+static int cfg_key_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    CfgKeyFind *f = (CfgKeyFind *)ctx;
+    (void)val; (void)err; (void)errn;
+    if (!strcmp(key, f->key)) f->line = line;
+    return 1;
+}
+size_t cfg_key_set(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap)
+{
+    char *buf = n <= CFG_MAX_FILE ? (char *)malloc(n + 1) : NULL, err[200];
+    if (!buf) return 0;
+    memcpy(buf, txt, n);
+    CfgKeyFind f = { key, 0 };
+    int ok = cfg_lex(buf, n, cfg_key_item, &f, err, sizeof err);
+    free(buf);
+    if (!ok) return 0;
+    char set[CFG_MAX_KEY + 64];
+    int sl = snprintf(set, sizeof set, "%s = %s", key, val);
+    size_t at = n, end = n;                            /* what the new line replaces */
+    if (f.line) {
+        at = 0;
+        for (int l = 1; l < f.line; l++) at = (size_t)((const char *)memchr(txt + at, '\n', n - at) - txt) + 1;
+        if (at == 0 && n >= 3 && !memcmp(txt, "\xEF\xBB\xBF", 3)) at = 3;
+        const char *e = (const char *)memchr(txt + at, '\n', n - at);
+        end = e ? (size_t)(e - txt) : n;
+        if (end > at && txt[end - 1] == '\r') end--;   /* the line keeps its ending */
+    }
+    int nl = !f.line && n && txt[n - 1] != '\n';
+    if (sl < 0 || (size_t)sl >= sizeof set || n - (end - at) + (size_t)sl + 2 > cap) return 0;
+    size_t o = at;
+    memcpy(out, txt, at);
+    if (nl) out[o++] = '\n';
+    memcpy(out + o, set, (size_t)sl); o += (size_t)sl;
+    if (!f.line) out[o++] = '\n';
+    memcpy(out + o, txt + end, n - end);
+    return o + (n - end);
+}
+
 /* Read a config file whole: malloc'ed, *n bytes plus a NUL. NULL with err. */
 static char *cfg_read_file(const char *path, size_t *n, char *err, size_t errn)
 {

@@ -38,6 +38,7 @@
 #include "net/net_user.h"
 #include "ctl/agent.h"
 #include "dev/dev_virtio_rng.h"
+#include "dev/dev_virtio_mem.h"
 
 VmOpts vm_opts;
 
@@ -54,6 +55,17 @@ static int opt_m(const char *v)
     if (mb > RAM_MB_MAX) return 0;   /* 16 TiB and up: mb << 20 would wrap uint64_t near 2^44 (AUD-14) */
     ram_set_mb(mb); vm_opts.ram_given = 1; return 1;
 }
+static int opt_mb(const char *v, uint64_t *out)   /* a number of MB, 1 to RAM_MB_MAX, and nothing after it */
+{
+    char *e;
+    if (*v < '0' || *v > '9') return 0;
+    uint64_t mb = strtoull(v, &e, 10);
+    if (*e || !mb || mb > RAM_MB_MAX) return 0;
+    *out = mb << 20;
+    return 1;
+}
+static int opt_mem_max(const char *v) { return opt_mb(v, &g_mem_max); }
+static int opt_mem_now(const char *v) { return opt_mb(v, &g_mem_now); }
 static int opt_smp(const char *v) { g_ncpu = atoi(v); return g_ncpu >= 1 && g_ncpu <= 64; }
 static int opt_mem_pages(const char *v) { return mem_pages_option(v); }
 static int opt_uuid(const char *v) { return smbios_uuid_parse(v, g_uuid); }
@@ -220,6 +232,8 @@ static int opt_share(const char *v)
 
 const OptDef opts_machine[] = {
     OPT_V("-m", opt_m, NULL, NULL),
+    OPT_V("-mem-max", opt_mem_max, "-mem-max: a number of MB (up to 16777216)", VMEM_USAGE),
+    OPT_V("-mem-now", opt_mem_now, "-mem-now: a number of MB (up to 16777216)", NULL),
     OPT_S("-hda", &vm_opts.hda, NULL),
     OPT_S("-fda", &vm_opts.fda, NULL),
     OPT_S("-cdrom", &vm_opts.cdrom, NULL),
@@ -563,6 +577,7 @@ static void opts_together(void)
     x2apic_default();
     nested_default();
     noapic_firmware();
+    if (vm_opts.engine == ENGINE_NATIVE) vmem_options();
 }
 
 /* An option nothing took: say why on stderr, one line, so the reason is

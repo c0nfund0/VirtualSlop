@@ -146,7 +146,7 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
-    "-m": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
+    "-m": "uint", "-mem-max": "uint", "-mem-now": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
     "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro", "-guest-tools": "ro",
     "-hda": "rw", "-fda": "rw", "-tpm": "tpm", "-tpm-protect": "tpmprotect", "-bios-vars": "rw", "-bios-vars-from": "ro", "-screenshot": "out",
     "-create": "create",           # -create PATH MB: two values

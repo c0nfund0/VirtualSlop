@@ -99,6 +99,7 @@ static const CfgOpt cfg_opts[] = {
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "audio", CFG_AUDIO },  { "capture-dir", CFG_PATH }, { "mem-pages", CFG_VALUE },
+    { "mem-max", CFG_VALUE }, { "mem-now", CFG_VALUE },   /* since 0.7 */
     { "priority", CFG_VALUE }, { "cpu-limit", CFG_VALUE },   /* since 0.6.4 */
     { "snapdir", CFG_PATH }, { "vnc", CFG_VALUE },  { "usbdev", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
@@ -139,5 +140,9 @@ extern const char *cfg_file;
  * bytes): its length, 0 = does not fit. */
 int cfg_disk_line(const char *path, const char *txt, size_t n, const char *file);
 size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, char *out, size_t cap);
+/* txt with "KEY = VAL" in the place of its last line of that key (the one
+ * that counts), or at its end when it has none; everything else as it was.
+ * The length, 0 = does not fit or the text does not parse. */
+size_t cfg_key_set(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap);
 
 #endif /* VSLOP_CORE_VSLOP_CONFIG_H */

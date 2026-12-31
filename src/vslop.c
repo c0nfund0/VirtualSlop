@@ -85,6 +85,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "ctl/ctl_disk.h"   /* Devices > Grow disk */
+#include "dev/dev_virtio_mem.h" /* -mem-max */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
@@ -1042,6 +1043,67 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
     LeaveCriticalSection(&hv_map_lock);
     return ok;
 }
+/* Memory added while the guest runs (-mem-max, dev/dev_virtio_mem.h): one
+ * mapping for each block that is there, changed while CPUs run as the
+ * framebuffer's is, under hv_map_lock. The host range is reserved whole; a
+ * block's memory is committed before it is mapped (zeroes, and Windows
+ * refuses here when it has none) and decommitted after it was unmapped.
+ * Normal pages, also with -mem-pages large. */
+static uint8_t *whp_hot_reserve(uint64_t bytes, uint64_t end, uint32_t blocks, char *why, size_t whyn)
+{
+    int r[4] = { 0 };
+    (void)blocks;
+    __cpuid(r, (int)0x80000000);
+    unsigned bits = 36;
+    if ((unsigned)r[0] >= 0x80000008u) { __cpuid(r, (int)0x80000008); bits = (unsigned)r[0] & 0xFF; }
+    if (bits < 52 && end > 1ull << bits)
+        return snprintf(why, whyn, "the processor's %u address bits do not reach that far", bits), NULL;
+    const uint64_t pg = 2ull << 20;
+    uint8_t *p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(bytes + pg), MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return snprintf(why, whyn, "no address space for it (error %lu)", (unsigned long)GetLastError()), NULL;
+    return (uint8_t *)(uintptr_t)mp_align_up((uint64_t)(uintptr_t)p, pg);
+}
+static int whp_hot_plug(uint32_t idx, uint8_t *host, uint64_t gpa, uint64_t n)
+{
+    (void)idx;
+    if (!VirtualAlloc(host, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE)) {
+        vlog(LOG_WARN, "Windows has no memory for the guest: error %lu", (unsigned long)GetLastError());
+        return 0;
+    }
+    HRESULT hr = E_FAIL;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) hr = WHvMapGpaRange(g_part, host, gpa, n, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+    LeaveCriticalSection(&hv_map_lock);
+    if (SUCCEEDED(hr)) return 1;
+    vlog(LOG_WARN, "guest memory at 0x%llX not added: 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    VirtualFree(host, (SIZE_T)n, MEM_DECOMMIT);
+    return 0;
+}
+static int whp_hot_unmap(uint32_t idx, uint64_t gpa, uint64_t n)
+{
+    (void)idx;
+    HRESULT hr = S_OK;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) hr = WHvUnmapGpaRange(g_part, gpa, n);
+    LeaveCriticalSection(&hv_map_lock);
+    if (SUCCEEDED(hr)) return 1;
+    vlog(LOG_WARN, "guest memory at 0x%llX not removed: 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    return 0;
+}
+static void whp_hot_release(uint8_t *host, uint64_t n)
+{
+    if (!VirtualFree(host, (SIZE_T)n, MEM_DECOMMIT))
+        log_once(LOG_WARN, "VirtualFree(MEM_DECOMMIT): error %lu: memory taken from the guest is not given back", (unsigned long)GetLastError());
+}
+static uint64_t whp_hot_avail(void)   /* free memory, or what may still be committed when that is less */
+{
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return 0;
+    return m.ullAvailPhys < m.ullAvailPageFile ? m.ullAvailPhys : m.ullAvailPageFile;
+}
+static const VmemPlat whp_vmem = { whp_hot_reserve, whp_hot_plug, whp_hot_unmap, whp_hot_release, whp_hot_avail };
+
 void *host_ram_alloc(uint64_t size)
 {
     void *p = VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -1254,6 +1316,8 @@ void vm_destroy(void)
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
+    for (uint32_t i = 0; i < gpa_hot.nblk; i++)   /* -mem-max's blocks: the device gives their memory back at its reset */
+        if (gpa_hot.st[i] != GPA_HOT_OFF) WHvUnmapGpaRange(g_part, gpa_hot.base + ((uint64_t)i << gpa_hot.shift), 1ull << gpa_hot.shift);
     if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE + fw_flash_len, fw_size - fw_flash_len);
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
@@ -1448,7 +1512,10 @@ static HRESULT CALLBACK emu_io(VOID *ctx, WHV_EMULATOR_IO_ACCESS_INFO *io)
  * device. */
 static void gpa_access(uint64_t g, int n, int write, void *data)
 {
-    uint8_t *h = gpa_ptr(g, (uint64_t)n);
+    if (gpa_is_hot(g)) {   /* a block may be taken back meanwhile (-mem-max): under the lock */
+        if (write ? gpa_write(g, data, (uint64_t)n) : gpa_read(g, data, (uint64_t)n)) return;
+    }
+    uint8_t *h = gpa_is_hot(g) ? NULL : gpa_ptr(g, (uint64_t)n);
     if (h && g < RAM_HIGH_BASE && mmio_find(g)) h = NULL;   /* a device placed over low RAM */
     if (h) {
         if (write) memcpy(h, data, (size_t)n);
@@ -5463,6 +5530,7 @@ static void devices_setup(void)
     agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
     gpu3d_notify = kick_try;   /* queued 3D work has run: CPU 0 hands the fenced answers back */
+    vmem_plat = &whp_vmem;
     wdb_setup();           /* doorbells, if this Windows has them: before the devices take their slots */
     legacy_devices_register();
     wdb_start();

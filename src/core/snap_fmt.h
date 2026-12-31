@@ -307,6 +307,8 @@ void snap_save_refuse(void);
 #define SNAP_T_VBX  SNAP_TAG4('V', 'B', 'X', '0')   /* -drive's extra virtio-blk devices' transports; optional */
 #define SNAP_T_VRNG SNAP_TAG4('R', 'N', 'G', '0')   /* virtio-rng (-rng, on by default since 0.4); optional section */
 #define SNAP_T_NVME SNAP_TAG4('N', 'V', 'M', '0')   /* NVMe (-hd-bus nvme), versioned inside; optional section */
+#define SNAP_T_VMEM SNAP_TAG4('V', 'M', 'M', '0')   /* virtio-mem (-mem-max); optional section */
+#define SNAP_T_HRAM SNAP_TAG4('H', 'R', 'M', '0')   /* the memory virtio-mem had added, right after RAM0; only when there is some */
 #define SNAP_T_DSN  SNAP_TAG4('D', 'S', 'N', '0')   /* a live snapshot's state: its snapshot in snapshots.cfg; optional */
 #define SNAP_T_HYV  SNAP_TAG4('H', 'Y', 'V', '0')   /* -hyperv's features and reference time: format 6 only, before the CPUs */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);

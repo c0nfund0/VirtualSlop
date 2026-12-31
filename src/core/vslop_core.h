@@ -50,6 +50,7 @@
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtio_input.h"
 #include "dev/dev_virtio_rng.h"
+#include "dev/dev_virtio_mem.h"
 #include "core/input.h"
 #include "core/profile.h"
 #include "dev/dev_virtio_blk.h"
