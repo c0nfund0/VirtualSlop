@@ -10,7 +10,7 @@
  * (OVMF's QemuVideoDxe lists 1AF4:1050 as "QEMU VirtIO VGA") work as
  * before - but its IDs become 1AF4:1050 revision 1, subsystem 1AF4:1100,
  * and the virtio registers (dev_virtio.h's layout) and MSI-X sit in BAR4.
- * One device, so a guest has one display: Linux's virtio_gpu driver binds
+ * One device: Linux's virtio_gpu driver binds
  * it as a VGA-class device and takes the firmware framebuffer's place;
  * Windows' virtio-win viogpudo matches PCI\VEN_1AF4&DEV_1050. Until a
  * driver runs (DRIVER_OK), the screen is the VGA's; from then on (until
@@ -26,8 +26,9 @@
  * mouse pointer is a separate image (the cursor queue), drawn on top by
  * vslop, so moving it needs no redraw by the guest.
  *
- * Implemented: GET_DISPLAY_INFO (one scanout, 1280x800 until the window
- * or the control port asks for another size), RESOURCE_CREATE_2D
+ * Implemented: GET_DISPLAY_INFO (-monitors N scanouts, 1 to 4, each
+ * enabled, 1280x800 until its window or the control port asks for another
+ * size, reported side by side left to right), RESOURCE_CREATE_2D
  * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
  * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
  * UPDATE_CURSOR, MOVE_CURSOR, GET_EDID (feature EDID, 2026-12-18).
@@ -63,7 +64,25 @@
  * image is drawn where the host's pointer is now, not where the guest last
  * put it (MOVE_CURSOR comes a frame or more later).
  *
+ * Monitors (-monitors N, 0.7): num_scanouts is N; scanout k is monitor
+ * k + 1, head k of dev_display.h (its own window on Windows, -vnc
+ * ...,monitor=, the control port's monitor=). Each has its own size asked
+ * of the guest (vgpu_request_size_head(), the DISPLAY event), scanout and
+ * held switch and cursor plane: the cursor image is drawn on each scanout
+ * whose plane the guest shows (UPDATE/MOVE_CURSOR's scanout id; hiding
+ * one plane leaves the others), or under the host's pointer on the window
+ * it is over while any plane shows. The tablet spans all monitors: dev_display.h's
+ * layout, the guest's own arrangement when every monitor shows one shared
+ * framebuffer (X11, the console: SET_SCANOUT's rectangles), else side by
+ * side in number order (vgpu_layout()). Monitors 2-4 can be disconnected
+ * and connected again while the guest runs (vgpu_monitor_set()). A snapshot keeps monitors 2-4 in VGPM; num_scanouts is in the
+ * transport's saved configuration, so a snapshot from before (or of one
+ * monitor) loads as one monitor until the driver resets the device.
+ *
  * Security (every field comes from the guest):
+ *  - scanout ids (SET_SCANOUT, GET_EDID, the cursor queue) are checked
+ *    against num_scanouts before they index anything; a cursor on a
+ *    scanout past it is ignored;
  *  - requests are read with vio_read() into a fixed local buffer; a request
  *    shorter than its command is refused (ERR_UNSPEC);
  *  - resource ids are looked up, never used as indexes; at most
@@ -158,17 +177,31 @@ typedef struct {
     uint32_t nback;
     uint64_t back_len;
     uint8_t is3d;                  /* RESOURCE_CREATE_3D: rendered by the host backend, px is the staging buffer */
+    uint8_t pinned;                /* its backing is pinned (gpa_pin()): the renderer holds pointers into it */
     uint8_t from2d;                /* is3d, but made by RESOURCE_CREATE_2D (-gpu3d on): a snapshot keeps its pixels */
     uint32_t target;               /* 3D: gallium's pipe_texture_target */
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
     uint32_t fmt3d, bind, flags, samples;   /* 3D: as created (a snapshot makes it again from them) */
 } VgpuRes;
+/* One scanout (a monitor): the size asked of the guest, what it shows. */
+typedef struct {
+    uint32_t disp_w, disp_h;       /* GET_DISPLAY_INFO / GET_EDID: the window's size, or the control port's */
+    uint32_t res, x, y, w, h;      /* SET_SCANOUT: the resource shown (0: none) and its rectangle in it */
+    /* A SET_SCANOUT to a 3D resource while read-backs are queued: the
+     * window goes on showing the old one until the new one's first
+     * read-back has arrived (else it shows that buffer's pixels from frames
+     * before: the old text, then the new - ghosting). res.. change then. */
+    struct { uint32_t res, x, y, w, h; uint64_t t; } next;
+    uint8_t unplugged;             /* monitors 2-4: disconnected (vgpu_monitor_set()); kept across device resets */
+} VgpuScanout;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
 #endif
 extern int g_vga_virtio;
 extern int g_gpu3d;                  /* -gpu3d on: offer 3D (needs a host backend too) */
+#define VGPU_MAX_SCANOUTS 4          /* -monitors 1-4 */
+extern int g_monitors;               /* -monitors N: scanouts offered (1 by default) */
 struct vgpu_state {
     VirtioDev v;
     VgpuRes res[VGPU_MAX_RES];
@@ -179,13 +212,26 @@ struct vgpu_state {
     uint64_t mem_used;
     uint64_t mem3d_used;             /* the 3D resources' reservations (VGPU_MEM3D_BUDGET) */
     VioChain chain;
-    uint32_t disp_w, disp_h;        
-    uint32_t so_res, so_x, so_y, so_w, so_h;    
+    VgpuScanout so[VGPU_MAX_SCANOUTS];   /* scanout k = monitor k + 1 */
+    uint32_t nscan;                 /* scanouts the guest sees (num_scanouts): -monitors, or a snapshot's */
     int cur_on;
     uint32_t cur_px[VGPU_CURSOR * VGPU_CURSOR];    
     int32_t cur_x, cur_y, cur_hx, cur_hy;
+    uint32_t cur_so;                /* the scanout the guest put the cursor on */
+    /* Each scanout has its own cursor plane (Linux: one per CRTC), and the
+     * guest shows and hides each on its own: X11 shows the pointer on
+     * every monitor it is within 64 pixels of and hides it on the rest
+     * (UPDATE_CURSOR with resource 0 on that scanout). Bit k of cur_vis:
+     * scanout k's plane shows the image; cur_sx/cur_sy[k]: its position.
+     * The image and hot spot are shared (X11 gives every plane the same
+     * one). cur_on is cur_vis != 0, and cur_so, cur_x, cur_y name a plane
+     * that shows (the last one the guest changed, if it shows): what
+     * snapshots keep. */
+    uint8_t cur_vis;
+    int32_t cur_sx[VGPU_MAX_SCANOUTS], cur_sy[VGPU_MAX_SCANOUTS];
     int hp_on;                      
     int32_t hp_x, hp_y;
+    uint32_t hp_so;                 /* the scanout whose window the host's pointer is over */
     uint64_t size_events;           
     uint64_t cmds, flushes, transfers;
     uint64_t submits;                /* SUBMIT_3D commands */
@@ -207,11 +253,6 @@ struct vgpu_state {
      * when the job has run (vgpu_poll()). res_id 0: the resource is gone. */
     struct { uint32_t job, res_id, x, y, w, h; uint8_t *buf; uint64_t t; } pf[8];
     uint32_t pf_n;
-    /* A SET_SCANOUT to a 3D resource while read-backs are queued: the
-     * window goes on showing the old one until the new one's first
-     * read-back has arrived (else it shows that buffer's pixels from frames
-     * before: the old text, then the new - ghosting). so_* change then. */
-    struct { uint32_t res, x, y, w, h; uint64_t t; } so_next;
     /* VSLOP_DEBUG=gpuflush: queued read-backs, their delay to the window
      * (ns), switches held, switches by the fallback */
     uint64_t fl_n, fl_ns, fl_max, so_held, so_late;
@@ -234,12 +275,27 @@ void vgpu_poll(void);
  * snapshot is checked (its RAM must have them). Takes LOCK(). */
 void vgpu_settle(void);
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
+int vgpu_request_size_head(int head, int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
+void vgpu_host_pointer_head(int head, int on, int x, int y);
+/* Monitor head + 1 connected (on 1) or disconnected (on 0), as plugging or
+ * pulling its cable: GET_DISPLAY_INFO reports it enabled or not, and a
+ * running driver gets the DISPLAY event. Monitor 1 (head 0) stays. Returns
+ * VGPU_REQ_NONE (no such monitor, or head 0), VGPU_REQ_SAME, VGPU_REQ_SENT
+ * or VGPU_REQ_KEPT (no driver now). Any thread; takes LOCK(). */
+int vgpu_monitor_set(int head, int on);
+/* 1 = monitor head + 1 is connected, 0 = disconnected, -1 = there is none
+ * (past the scanouts the guest has). Any thread; takes LOCK(). */
+int vgpu_monitor_on(int head);
 void vgpu_stat(char *s, size_t n);
 void virtio_gpu_register(void);
 void snap_save_vgpu(SnapBuf *out);
 int snap_load_vgpu(SnapRd *r, int apply);
 int snap_load_vgpu1(SnapRd *r, int apply);   /* SNAP_T_VGP1: with 3D state (docs/GPU3D_SNAPSHOTS.md) */
+/* SNAP_T_VGPM (0.7): scanouts 2-4 (-monitors 2-4); written only with more
+ * than one, so a one-monitor snapshot is what it was before */
+void snap_save_vgpm(SnapBuf *out);
+int snap_load_vgpm(SnapRd *r, int apply);
 void snap_save_none(SnapBuf *out);           /* VGP1's table entry: snap_save_vgpu() writes whichever applies */
 #define VGPU_SNAP3D_MAX   (768ull << 20)  /* most 3D resource contents one snapshot holds (SNAP_DEV_BYTES_MAX is 1 GB) */
 

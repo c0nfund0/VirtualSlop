@@ -84,7 +84,11 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
+#include "ctl/ctl_disk.h"   /* Devices > Grow disk */
+#include "ctl/ctl_memory.h" /* Machine > Memory */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
+#include "altgr_win.h"      /* AltGr's made-up left Ctrl kept from the guest */
+#include "ui_seamless.h"    /* seamless mode's decisions (the window's part is seam_* below) */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
  * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
@@ -1041,6 +1045,67 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
     LeaveCriticalSection(&hv_map_lock);
     return ok;
 }
+/* Memory added while the guest runs (-mem-max, dev/dev_virtio_mem.h): one
+ * mapping for each block that is there, changed while CPUs run as the
+ * framebuffer's is, under hv_map_lock. The host range is reserved whole; a
+ * block's memory is committed before it is mapped (zeroes, and Windows
+ * refuses here when it has none) and decommitted after it was unmapped.
+ * Normal pages, also with -mem-pages large. */
+static uint8_t *whp_hot_reserve(uint64_t bytes, uint64_t end, uint32_t blocks, char *why, size_t whyn)
+{
+    int r[4] = { 0 };
+    (void)blocks;
+    __cpuid(r, (int)0x80000000);
+    unsigned bits = 36;
+    if ((unsigned)r[0] >= 0x80000008u) { __cpuid(r, (int)0x80000008); bits = (unsigned)r[0] & 0xFF; }
+    if (bits < 52 && end > 1ull << bits)
+        return snprintf(why, whyn, "the processor's %u address bits do not reach that far", bits), NULL;
+    const uint64_t pg = 2ull << 20;
+    uint8_t *p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(bytes + pg), MEM_RESERVE, PAGE_READWRITE);
+    if (!p) return snprintf(why, whyn, "no address space for it (error %lu)", (unsigned long)GetLastError()), NULL;
+    return (uint8_t *)(uintptr_t)mp_align_up((uint64_t)(uintptr_t)p, pg);
+}
+static int whp_hot_plug(uint32_t idx, uint8_t *host, uint64_t gpa, uint64_t n)
+{
+    (void)idx;
+    if (!VirtualAlloc(host, (SIZE_T)n, MEM_COMMIT, PAGE_READWRITE)) {
+        vlog(LOG_WARN, "Windows has no memory for the guest: error %lu", (unsigned long)GetLastError());
+        return 0;
+    }
+    HRESULT hr = E_FAIL;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) hr = WHvMapGpaRange(g_part, host, gpa, n, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+    LeaveCriticalSection(&hv_map_lock);
+    if (SUCCEEDED(hr)) return 1;
+    vlog(LOG_WARN, "guest memory at 0x%llX not added: 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    VirtualFree(host, (SIZE_T)n, MEM_DECOMMIT);
+    return 0;
+}
+static int whp_hot_unmap(uint32_t idx, uint64_t gpa, uint64_t n)
+{
+    (void)idx;
+    HRESULT hr = S_OK;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part) hr = WHvUnmapGpaRange(g_part, gpa, n);
+    LeaveCriticalSection(&hv_map_lock);
+    if (SUCCEEDED(hr)) return 1;
+    vlog(LOG_WARN, "guest memory at 0x%llX not removed: 0x%08lX", (unsigned long long)gpa, (unsigned long)hr);
+    return 0;
+}
+static void whp_hot_release(uint8_t *host, uint64_t n)
+{
+    if (!VirtualFree(host, (SIZE_T)n, MEM_DECOMMIT))
+        log_once(LOG_WARN, "VirtualFree(MEM_DECOMMIT): error %lu: memory taken from the guest is not given back", (unsigned long)GetLastError());
+}
+static uint64_t whp_hot_avail(void)   /* free memory, or what may still be committed when that is less */
+{
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return 0;
+    return m.ullAvailPhys < m.ullAvailPageFile ? m.ullAvailPhys : m.ullAvailPageFile;
+}
+static const VmemPlat whp_vmem = { whp_hot_reserve, whp_hot_plug, whp_hot_unmap, whp_hot_release, whp_hot_avail };
+
 void *host_ram_alloc(uint64_t size)
 {
     void *p = VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -1253,6 +1318,8 @@ void vm_destroy(void)
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
+    for (uint32_t i = 0; i < gpa_hot.nblk; i++)   /* -mem-max's blocks: the device gives their memory back at its reset */
+        if (gpa_hot.st[i] != GPA_HOT_OFF) WHvUnmapGpaRange(g_part, gpa_hot.base + ((uint64_t)i << gpa_hot.shift), 1ull << gpa_hot.shift);
     if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE + fw_flash_len, fw_size - fw_flash_len);
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
@@ -1447,7 +1514,10 @@ static HRESULT CALLBACK emu_io(VOID *ctx, WHV_EMULATOR_IO_ACCESS_INFO *io)
  * device. */
 static void gpa_access(uint64_t g, int n, int write, void *data)
 {
-    uint8_t *h = gpa_ptr(g, (uint64_t)n);
+    if (gpa_is_hot(g)) {   /* a block may be taken back meanwhile (-mem-max): under the lock */
+        if (write ? gpa_write(g, data, (uint64_t)n) : gpa_read(g, data, (uint64_t)n)) return;
+    }
+    uint8_t *h = gpa_is_hot(g) ? NULL : gpa_ptr(g, (uint64_t)n);
     if (h && g < RAM_HIGH_BASE && mmio_find(g)) h = NULL;   /* a device placed over low RAM */
     if (h) {
         if (write) memcpy(h, data, (size_t)n);
@@ -3609,6 +3679,7 @@ static volatile LONG64 frame_seen_at;   /* when paint_step() last saw a change (
 /* parked: every CPU stopped (paused, held, crashed): the picture stands
  * still, so it is repainted when that starts or ends and 4 times a second,
  * also without tracking (a snapshot's progress bar comes from WM_TIMER). */
+static void mon_paint_step(void);   /* monitors 2-4 (monwin_win.h) */
 static void paint_step(int parked)
 {
     static uint64_t next_ok, next_full;
@@ -3646,6 +3717,7 @@ static void paint_step(int parked)
     }
     last_sig = sig;
     LONG hz = g_refresh_hz;
+    if (vmw_mv.active) hz = 30;   /* the window is being moved or resized: its thread runs Windows' loop (vmwin_win.h) */
     next_ok = t + 1000000000ull / (uint64_t)(hz > 0 ? hz : 60) - 500000ull;   /* half a ms early: the 1 ms loop */
 }
 
@@ -3784,6 +3856,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step(parked);
+        mon_paint_step();
         vpstat_step();
     }
     return 0;
@@ -3825,6 +3898,7 @@ static void cp_init(void)
  * as before. win_fitting: WM_SIZE caused by vslop itself, not the user. */
 #define WIN_STYLE (WS_OVERLAPPEDWINDOW)     /* resizable, with maximize */
 #define WIN_TIMER_ASK 2                     /* SetTimer id: ask the guest for the window's size */
+#define WIN_TIMER_ALTGR 4                   /* ... a lone left Ctrl waited long enough for its right Alt (altgr_win.h) */
 static int fb_w, fb_h;              /* mode the window is sized for; 0 = text/13h */
 static int win_user_sized, win_fitting;
 static void win_fit(HWND h)
@@ -3997,7 +4071,8 @@ static int render_fb(HDC dc)
     int v[4];
     display_view(rc.right, rc.bottom, w, h, v);
     win_bars(dc, &rc, v);
-    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) ? COLORONCOLOR : HALFTONE);   /* smooth only when shrinking */
+    /* smooth only when shrinking, and not while the window is moved or resized (HALFTONE costs the most) */
+    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) || vmw_mv.active ? COLORONCOLOR : HALFTONE);
     SetBrushOrgEx(dc, 0, 0, NULL);
     StretchDIBits(dc, v[0], v[1], v[2], v[3], 0, 0, w, h, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
     return 1;
@@ -4085,6 +4160,15 @@ static void win_note(const char *fmt, ...)
     va_end(a);
     win_flash_until = GetTickCount() + 5000;
     fprintf(stderr, "vslop: %s\n", win_flash);
+}
+/* The same in the title only, not logged: progress, renewed by the timer. */
+static void win_progress(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(win_flash, sizeof win_flash, fmt, a);
+    va_end(a);
+    win_flash_until = GetTickCount() + 2000;
 }
 static void win_title(HWND h)
 {
@@ -4175,6 +4259,10 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
     display_size(&w, &ht);
     display_view(rc.right, rc.bottom, w, ht, v);
     display_view_tablet(v, x, y, &tx, &ty);
+    if (display_heads() > 1) {   /* -monitors: the tablet spans every monitor (display_head_tablet()) */
+        (void)display_view_pixel(v, w, ht, x, y, &px, &py);
+        display_head_tablet(0, px, py, w, ht, &tx, &ty);
+    }
     input_tablet_event(tx, ty, tab_btn, wheel);
     int sw, sh;
     if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == ht) {
@@ -4186,25 +4274,19 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
         }
     }
 }
+/* With a button held, a move over another monitor window goes there
+ * (monwin_win.h); else as tablet_send(). */
+static int mon_drag_move(HWND h, LPARAM l, int wheel);
+static void tablet_move(HWND h, LPARAM l, int wheel) { if (!mon_drag_move(h, l, wheel)) tablet_send(h, l, wheel); }
 
-/* AltGr on a Windows host arrives as two keys: a made-up left Ctrl, then
- * right Alt, both with the same message time. Passed on, the guest saw
- * Ctrl+AltGr: on a Finnish layout AltGr+2 (@), AltGr+7 ({) and the like
- * typed nothing (2026-12-17, owner). The made-up Ctrl is dropped, going
- * down and coming up; a real left Ctrl never has right Alt queued behind it
- * at the same time. The same test SDL and QEMU use. */
-static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
-{
-    if (w != VK_CONTROL || ((l >> 24) & 1)) return 0;   /* left Ctrl only (right Ctrl is E0) */
-    int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
-    MSG nx;
-    if (!PeekMessageA(&nx, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) return 0;
-    int nx_down = nx.message == WM_KEYDOWN || nx.message == WM_SYSKEYDOWN;
-    int nx_up = nx.message == WM_KEYUP || nx.message == WM_SYSKEYUP;
-    return nx.wParam == VK_MENU && ((nx.lParam >> 24) & 1) && (down ? nx_down : nx_up) &&
-           nx.time == (DWORD)GetMessageTime();
-}
-
+/* AltGr on a Windows host arrives as two keys, a made-up left Ctrl and
+ * right Alt with the same message time; the guest gets only right Alt
+ * (ui_altgr.h: the Ctrl is held back while its right Alt may still be on
+ * the way, behind a low-level keyboard hook). altgr_replay: a held-back
+ * left Ctrl being handled now, past the filter. */
+static UiAltGr altgr;
+static int altgr_replay;
+static void altgr_send(HWND h, const UiAltGrKey *k, int n);
 /* ---------------------------------------------- the guest agent (-agent)
  * Clipboard both ways and files dropped on the window (src/ctl/agent.c,
  * docs/GUEST_AGENT.md). Our clipboard goes to the guest only while the
@@ -4227,6 +4309,7 @@ static void agent_clip_in(HWND h)
     if (!win_focused(h) && GetTickCount() - agent_unfocus_tick > 2000) return;   /* waits for the focus */
     agw_clip_in(h, &agent_clip_seen);
 }
+static void agent_drop_tick(void);
 /* From WM_TIMER: the guest's clipboard, and ours once the agent comes up. */
 static void agent_tick(HWND h)
 {
@@ -4235,8 +4318,34 @@ static void agent_tick(HWND h)
     if (c && !agent_was_connected && win_focused(h)) agent_clip_out(h);
     agent_was_connected = c;
     agent_clip_in(h);
+    agent_drop_tick();
 }
-static void agent_drop(HWND h, HDROP d) { agw_drop(h, d); }
+/* Files for the guest went out as one batch (agent_win.h): said, and what
+ * was refused; the title shows the progress (agent_drop_tick()). */
+static void win_files_said(HWND h, int sent, const char *err)
+{
+    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", (unsigned)sent);
+    if (err[0]) {
+        wchar_t m[300];
+        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
+        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    }
+    win_title(h);
+}
+static void agent_drop(HWND h, HDROP d)
+{
+    char err[256];
+    int sent = agw_drop(d, err, sizeof err);
+    win_files_said(h, sent, err);
+}
+/* From WM_TIMER: the batch going to the guest, and how it ended. */
+static void agent_drop_tick(void)
+{
+    char m[320];
+    int k = agw_drop_tick(m, sizeof m);
+    if (k == 1) win_progress("%s", m);
+    else if (k == 2) win_note("%s", m);
+}
 static void agent_open_folder(HWND h) { agw_open_folder(h); }
 
 /* ------------------------------------------- the menu bar's commands
@@ -4358,7 +4467,10 @@ static void win_snap_done(HWND h, WinSnapJob *j)
 static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
-    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) {   /* 0.6: the disks being saved */
+    if (cmd == VMC_MEMORY || cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||
+        (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) ||                 /* 0.6: the disks being saved */
+        cmd == VMC_CD_INSERT || cmd == VMC_CD_TOOLS || cmd == VMC_CD_EJECT ||   /* a load may take the CD drive away */
+        (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST)) {                                  /* 0.7: the cables too */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
         return 1;
     }
@@ -4511,6 +4623,35 @@ static void win_disk_attach(HWND h)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
     vmw.msgbox(h, wm, L"vslop: attach disk", MB_OK | MB_ICONWARNING);
 }
+/* Devices > Insert disc... (0.7): any disc image the user picks, from any
+ * folder (a path the user names is trusted; the control port, whose
+ * client may not be, takes only a bare name in the VM's folder) */
+static void win_cd_insert(HWND h)
+{
+    wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2] = L"";
+    char d8[MAX_PATH * 2], f8[MAX_PATH * 2];
+    if (cfg_file) {   /* the VM's folder to start in */
+        sandbox_parent(cfg_file, f8, sizeof f8);
+        if (!GetFullPathNameA(f8, sizeof d8, d8, NULL) || !MultiByteToWideChar(CP_UTF8, 0, d8, -1, dir, MAX_PATH * 2)) dir[0] = 0;
+    }
+    OPENFILENAMEW of;
+    memset(&of, 0, sizeof of);
+    of.lStructSize = sizeof of;
+    of.hwndOwner = h;
+    of.lpstrFilter = L"Disc images (*.iso)\0*.iso\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH * 2;
+    of.lpstrInitialDir = dir[0] ? dir : NULL;
+    of.lpstrTitle = L"Insert a disc into the CD drive";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
+    char path[MAX_PATH * 6], msg[1600];
+    if (!WideCharToMultiByte(CP_UTF8, 0, file, -1, path, sizeof path, NULL, NULL)) return;
+    if (ctl_cdrom_insert(0, path, msg, sizeof msg)) { win_note("%s", msg); return; }
+    wchar_t wm[1600];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
+    vmw.msgbox(h, wm, L"vslop: insert disc", MB_OK | MB_ICONWARNING);
+}
 /* Devices > Detach disk > one: asked first, then ctl_disk_detach() */
 static void win_disk_detach(HWND h, int port)
 {
@@ -4535,6 +4676,53 @@ static void win_disk_detach(HWND h, int port)
     wchar_t wm[1600];
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
     vmw.msgbox(h, wm, L"vslop: detach disk", MB_OK | MB_ICONWARNING);
+}
+/* Devices > Grow disk > one: the new size asked, then ctl_disk_grow() with
+ * the name the menu had (win_state() filled win_grow as it opened): never
+ * by position, as a disk detached meanwhile would shift them. */
+typedef char win_grow_fits[CTL_DISKS_MAX == VMC_DISK_GROWS ? 1 : -1];   /* the menu has room for every disk */
+static CtlDiskInfo win_grow[CTL_DISKS_MAX];
+static int win_ngrow;
+static const char *win_bus_name(const char *bus)
+{
+    return !strcmp(bus, "nvme") ? "NVMe" : !strcmp(bus, "virtio") ? "virtio-blk" : !strcmp(bus, "ahci") ? "SATA" : "IDE";
+}
+static void win_disk_grow(HWND h, int i)
+{
+    if (i < 0 || i >= win_ngrow) return;
+    CtlDiskInfo d = win_grow[i];
+    char t[400], a[32], msg[1600];
+    wchar_t wt[300], wa[24] = L"", wm[1600];
+    snprintf(t, sizeof t, "%.60s is %.1f GB. New size in GB (larger only, it cannot be undone):", d.name, (double)d.bytes / (1024.0 * 1024 * 1024));
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, L"Grow disk", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, 30, NULL, NULL)) return;
+    size_t n = strlen(a);
+    while (n && a[n - 1] == ' ') a[--n] = 0;
+    if (n && a[n - 1] >= '0' && a[n - 1] <= '9') { a[n] = 'G'; a[n + 1] = 0; }   /* a bare number is GB here */
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = ctl_disk_grow(d.id, a, msg, sizeof msg);
+    SetCursor(c);
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
+    vmw.msgbox(h, wm, L"vslop: grow disk", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+}
+/* Machine > Memory...: the size asked, then ctl_memory_set() */
+static void win_memory(HWND h)
+{
+    VmemInfo m;
+    const char *why = ctl_memory(&m);
+    char t[400], a[64], msg[1600];
+    wchar_t wt[300], wa[24] = L"", wm[1600];
+    if (why) { win_note("memory: %s", why); return; }
+    snprintf(t, sizeof t, "The guest has %llu MB now (asked for: %llu MB). New size in MB, %llu to %llu; the guest changes it in its own time:",
+             (unsigned long long)(m.now >> 20), (unsigned long long)(m.asked >> 20), (unsigned long long)(m.start >> 20), (unsigned long long)(m.max >> 20));
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, L"Memory", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, sizeof a, NULL, NULL)) return;
+    for (size_t n = strlen(a); n && a[n - 1] == ' '; ) a[--n] = 0;
+    int ok = ctl_memory_set(a, msg, sizeof msg);
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
+    vmw.msgbox(h, wm, L"vslop: memory", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
 }
 static void win_snap_load(HWND h)
 {
@@ -4586,12 +4774,7 @@ static void win_send_files(HWND h)
     char err[256];
     int sent = agw_send_dialog(h, err, sizeof err);
     if (sent < 0) { win_filedlg_failed(h); return; }
-    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", (unsigned)sent);
-    if (err[0]) {
-        wchar_t m[300];
-        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
-        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
-    }
+    if (sent || err[0]) win_files_said(h, sent, err);
 }
 /* View > Save a screenshot / Start recording: into the capture folder
  * (host_record.h: -capture-dir, else the VM's folder\screenshots with
@@ -4626,20 +4809,129 @@ static void win_open_url(HWND h)
     vmw.msgbox(h, L"vslop could not start the web browser (the sandbox refuses new processes). The address is on "
                   L"the clipboard:\n\n" UI_PROJECT_URL, L"vslop", MB_OK | MB_ICONINFORMATION);
 }
+/* Seamless mode (docs/SEAMLESS_DESIGN.md): the window without its frame
+ * at the corner of its monitor, the guest's screen 1:1 (client = guest
+ * pixels, so the tablet maps straight), and shaped (SetWindowRgn) to the
+ * guest's windows as its agent reports them. UI thread only. */
+static struct {
+    int on, gw, gh, aw, ah;          /* the guest screen it started at; the area it may cover */
+    LONG_PTR style;
+    WINDOWPLACEMENT wp;
+    uint32_t gen;                    /* agent_win_list()'s */
+    UiSeam last;
+} seam;
+static int seam_able(void)
+{
+    int gw = 0, gh = 0;
+    if (display_size(&gw, &gh) != DISPLAY_FB) gw = gh = 0;
+    return !ui_seam_refuse(g_vser, g_vser && agent_connected(), g_vser && agent_win_able(), input_tablet_active(), gw, gh);
+}
+static void seam_set(HWND h, int on, const char *why)
+{
+    if (!on == !seam.on) return;
+    if (on) {
+        int gw = 0, gh = 0;
+        if (display_size(&gw, &gh) != DISPLAY_FB) gw = gh = 0;
+        const char *no = ui_seam_refuse(g_vser, g_vser && agent_connected(), g_vser && agent_win_able(), input_tablet_active(), gw, gh);
+        if (no) { win_note("seamless mode: %s", no); return; }
+        if (vmw.fullscreen) vmwin_fullscreen(h, 0);
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof mi);
+        mi.cbSize = sizeof mi;
+        seam.wp.length = sizeof seam.wp;
+        if (!GetWindowPlacement(h, &seam.wp) || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
+        int r = agent_win_watch(1);
+        if (r != AGENT_R_OK) { win_note("seamless mode: %s", agent_result_text(r)); return; }
+        mouse_grab(h, 0);
+        vmwin_untap(h);
+        seam.style = GetWindowLongPtrW(h, GWL_STYLE);
+        seam.on = 1; seam.gw = gw; seam.gh = gh;
+        seam.aw = mi.rcMonitor.right - mi.rcMonitor.left; seam.ah = mi.rcMonitor.bottom - mi.rcMonitor.top;
+        if (seam.aw > gw) seam.aw = gw;
+        if (seam.ah > gh) seam.ah = gh;
+        seam.last.n = -1;
+        vmw.no_fullscreen = 1;
+        SetMenu(h, NULL);
+        win_fitting++;
+        if (IsZoomed(h)) ShowWindow(h, SW_RESTORE);
+        SetWindowLongPtrW(h, GWL_STYLE, (seam.style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, seam.aw, seam.ah, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        win_fitting--;
+        win_note("seamless mode: %s+S leaves", UI_HOSTKEY_NAME);
+    } else {
+        seam.on = 0;
+        vmw.no_fullscreen = 0;
+        agent_win_watch(0);
+        SetWindowRgn(h, NULL, TRUE);
+        win_fitting++;
+        SetWindowLongPtrW(h, GWL_STYLE, seam.style);
+        SetMenu(h, vmw.always ? vmw.bar : NULL);
+        SetWindowPlacement(h, &seam.wp);
+        SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        win_fitting--;
+        if (why) win_note("seamless mode off: %s", why);
+    }
+    InvalidateRect(h, NULL, FALSE);
+}
+/* From WM_TIMER: a new window list becomes the window's region; seamless
+ * mode ends by itself when it cannot go on. */
+static void seam_tick(HWND h)
+{
+    if (!seam.on) return;
+    int gw = 0, gh = 0;
+    if (!agent_connected() || !agent_win_able()) { seam_set(h, 0, "the guest agent went away"); return; }
+    if (display_size(&gw, &gh) != DISPLAY_FB || gw != seam.gw || gh != seam.gh) { seam_set(h, 0, "the guest screen changed size"); return; }
+    if (!input_tablet_active()) { seam_set(h, 0, "the guest stopped reading its tablet"); return; }
+    AgpWinList l;
+    int r = agent_win_list(&l, &seam.gen);
+    if (!r) return;
+    UiSeam s;
+    ui_seam_fit(r > 0 ? &l : NULL, seam.aw, seam.ah, &s);
+    if (s.n == seam.last.n && s.hash == seam.last.hash) return;
+    seam.last = s;
+    if (r < 0) { SetWindowRgn(h, NULL, TRUE); return; }   /* no list (yet): the whole screen */
+    HRGN rg = CreateRectRgn(0, 0, 0, 0);
+    for (int i = 0; rg && i < s.n; i++) {
+        HRGN one = CreateRectRgn(s.r[i].x, s.r[i].y, s.r[i].x + s.r[i].w, s.r[i].y + s.r[i].h);
+        if (one) { CombineRgn(rg, rg, one, RGN_OR); DeleteObject(one); }
+    }
+    if (rg && !SetWindowRgn(h, rg, TRUE)) DeleteObject(rg);   /* on success Windows owns it */
+}
 static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again */
 {
     if (vmw.fullscreen) vmwin_fullscreen(h, 0);
+    seam_set(h, 0, NULL);
     win_user_sized = 0;
     KillTimer(h, WIN_TIMER_ASK);
     if (IsZoomed(h)) { win_fitting++; ShowWindow(h, SW_RESTORE); win_fitting--; }
     fb_w = fb_h = -1;
     win_fit(h);
 }
+static void mon_connect(int k, int on);   /* monitors 2-4 (monwin_win.h) */
 static void win_cmd(HWND h, int cmd)
 {
     if (win_snap_refuse(cmd)) { win_title(h); return; }
+    if (cmd > VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) {   /* Devices > Monitors: connect / disconnect */
+        int k = cmd - VMC_MONITOR0;
+        mon_connect(k, vgpu_monitor_on(k) == 0);
+        win_title(h);
+        return;
+    }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
+    if (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST) {   /* Devices > Network cable: toggle (net/net_link.h) */
+        char msg[300];
+        int card = cmd - VMC_NET_CABLE0;
+        LOCK();
+        int up = nlink_up(card);
+        UNLOCK();
+        ctl_nic_link(card, !up, msg, sizeof msg);
+        win_note("%s", msg);
+        win_title(h);
+        return;
+    }
+    if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) { win_disk_grow(h, cmd - VMC_DISK_GROW0); win_title(h); return; }
     switch (cmd) {
+    case VMC_MEMORY: win_memory(h); break;
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
         if (ctl_paused) ctl_pause_set(0, NULL);   /* a reset runs: the machine starts again */
@@ -4666,10 +4958,18 @@ static void win_cmd(HWND h, int cmd)
         else ctl_cdrom_eject(msg, sizeof msg);
         win_note("%s", msg);
         break; }
+    case VMC_CD_INSERT: win_cd_insert(h); break;
     case VMC_DISK_ATTACH: win_disk_attach(h); break;
+    case VMC_MIC:   /* the microphone's switch (dev_hda.h); not saved: the next start has vm.cfg's */
+        if (!g_audio) break;
+        hda_mic_set(!hda_mic_on());
+        win_note("%s", hda_mic_on() ? "microphone on: the guest hears this computer's microphone while it records"
+                                    : "microphone off: the guest records silence");
+        break;
     case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
+    case VMC_SEAMLESS: seam_set(h, !seam.on, NULL); break;
     case VMC_SCREENSHOT: win_screenshot(h); break;
     case VMC_RECORD: win_record(h); break;
     case VMC_WEBSITE: win_open_url(h); break;
@@ -4681,6 +4981,9 @@ static void win_state(VmwState *s)
     s->paused = ctl_paused != 0;
     s->crashed = vm_crashed != 0;
     s->agent = g_vser != 0;
+    s->agent_files = g_vser && agent_files_to_guest();
+    s->seamless = seam.on;
+    s->seamless_ok = seam_able();
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = !win_snap_busy;
@@ -4688,8 +4991,12 @@ static void win_state(VmwState *s)
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
+    s->monitors = g_vga_virtio ? g_monitors : 1;
+    for (int k = 0; k < s->monitors && k < 4; k++) s->monitor_on[k] = vgpu_monitor_on(k) > 0;
     LOCK();
     s->disk_attach = ahci.pci != NULL;
+    s->audio = g_audio != 0;
+    s->mic = hda_mic_on();
     for (int p = 0; p < AHCI_PORTS && s->ndisk < 6; p++) {   /* the extra disks Detach disk offers */
         const char *f = drive_file_at(HD_BUS_AHCI, p);
         Disk *d = ahci_port_disk(p);
@@ -4699,7 +5006,27 @@ static void win_state(VmwState *s)
         s->disk_port[s->ndisk] = p;
         snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
     }
+    for (int i = 0; i < net_ncards() && i < 4; i++) {   /* Devices > Network cable */
+        s->card_up[i] = nlink_up(i);
+        nlink_describe(i, s->card_what[i], sizeof s->card_what[0]);
+        s->ncard = i + 1;
+    }
     UNLOCK();
+    {
+        VmemInfo m;
+        const char *why = ctl_memory(&m);
+        s->mem_ok = !why;
+        if (m.max == m.start) snprintf(s->mem_text, sizeof s->mem_text, "%llu MB (fixed: no maximum in Settings)", (unsigned long long)(m.start >> 20));
+        else snprintf(s->mem_text, sizeof s->mem_text, "%llu of at most %llu MB%s", (unsigned long long)(m.now >> 20), (unsigned long long)(m.max >> 20),
+                      !why ? "" : m.driver ? " - reset the machine first" : " - no driver in the guest");
+    }
+    win_ngrow = s->ngrow = ctl_disks(win_grow, CTL_DISKS_MAX);
+    for (int i = 0; i < win_ngrow; i++) {
+        const CtlDiskInfo *d = &win_grow[i];
+        s->grow_ok[i] = !d->why;
+        snprintf(s->grow_text[i], sizeof s->grow_text[0], "%.100s (%s, %.1f GB)%s%s", d->name, win_bus_name(d->bus),
+                 (double)d->bytes / (1024.0 * 1024 * 1024), d->brief ? " - " : "", d->brief ? d->brief : "");
+    }
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
 static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }
@@ -4731,6 +5058,15 @@ static void win_about_init(void)
     win_about_text[899] = 0;
 }
 
+static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l);
+/* Key messages past the AltGr filter, in order, as the window's own */
+static void altgr_send(HWND h, const UiAltGrKey *k, int n)
+{
+    altgr_replay++;
+    for (int i = 0; i < n; i++) wndproc(h, k[i].msg, (WPARAM)k[i].wp, (LPARAM)k[i].lp);
+    altgr_replay--;
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     LRESULT cr;
@@ -4741,11 +5077,26 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if (closewin_msg(h, m, w, l, &cr)) return cr;   /* the X (SC_CLOSE), the notification-area icon */
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && altgr_fake_ctrl(h, m, w, l)) {
-        if (keys_dbg()) fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n",
-                                m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ");
+    if (altgr_win_is_key(m) && !altgr_replay) {   /* AltGr's made-up left Ctrl: not the guest's */
+        UiAltGrKey out[2];
+        unsigned d0 = altgr.dropped;
+        int n = altgr_win_key(&altgr, h, m, w, l, (DWORD)GetMessageTime(), WIN_TIMER_ALTGR, out);
+        if (keys_dbg() && altgr.dropped != d0)
+            fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n", altgr_win_ev(m, w, l, 0).down ? "down" : "up  ");
+        if (keys_dbg() && altgr.pending) fprintf(stderr, "keys: down left Ctrl held back: right Alt may follow\n");
+        altgr_send(h, out, n);
         return 0;
     }
+    if (m == WM_TIMER && !altgr_replay) {
+        UiAltGrKey k;
+        int n = 0;
+        if (altgr_win_timer(&altgr, h, w, WIN_TIMER_ALTGR, &k, &n)) { altgr_send(h, &k, n); return 0; }
+    }
+    if ((m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN) && altgr.pending) {
+        UiAltGrKey k;   /* Ctrl+click: the Ctrl first */
+        altgr_send(h, &k, altgr_win_flush(&altgr, h, WIN_TIMER_ALTGR, &k));
+    }
+    if (m == WM_KILLFOCUS) ui_altgr_unfocus(&altgr);
     /* the host key (Right Ctrl) and its chords, the menu bar's commands (vmwin_win.h) */
     if (vmwin_msg(h, m, w, l, &cr)) return cr;
     if (m == WM_CLIPBOARDUPDATE) { if (win_focused(h)) agent_clip_out(h); return 0; }
@@ -4777,10 +5128,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case WM_LBUTTONDOWN: tab_btn |= 1; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_RBUTTONDOWN: tab_btn |= 2; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_MBUTTONDOWN: tab_btn |= 4; SetCapture(h); tablet_send(h, l, 0); return 0;
-        case WM_LBUTTONUP: tab_btn &= ~1; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_RBUTTONUP: tab_btn &= ~2; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_MBUTTONUP: tab_btn &= ~4; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
-        case WM_MOUSEMOVE: tablet_send(h, l, 0); return 0;
+        /* a button-up goes where the drag ended (tablet_move()), then the capture ends */
+        case WM_LBUTTONUP: tab_btn &= ~1; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_RBUTTONUP: tab_btn &= ~2; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MBUTTONUP: tab_btn &= ~4; tablet_move(h, l, 0); if (!tab_btn) ReleaseCapture(); return 0;
+        case WM_MOUSEMOVE: tablet_move(h, l, 0); return 0;
         case WM_MOUSELEAVE: tab_tracking = 0; vgpu_host_pointer(0, 0, 0); return 0;
         case WM_MOUSEWHEEL: {
             POINT p = { (short)LOWORD(l), (short)HIWORD(l) };   /* screen coordinates here */
@@ -4800,6 +5152,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         EndPaint(h, &ps);
         return 0; }
     case WM_ERASEBKGND: return 1;
+    case WM_EXITSIZEMOVE:   /* the move or resize is over (vmw_move_msg()): the picture at full quality */
+        InvalidateRect(h, NULL, FALSE);
+        if (debug_on("frame", &frame_seen, &frame_on)) {
+            BOOL full = FALSE;
+            SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, &full, 0);
+            fprintf(stderr, "frame: window moved or resized for %lu ms: %u WM_MOVING, %u moved by vslop; "
+                    "show window contents while dragging: %s\n", (unsigned long)(GetTickCount() - vmw_mv.since),
+                    vmw_mv.moving, vmw_mv.applied, full ? "on" : "off");
+        }
+        break;
     case WM_SETCURSOR:
         /* While the guest reads the USB tablet it draws its own pointer
          * where the host's is (absolute positions, no grab): hide the
@@ -4825,6 +5187,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         win_fit(h);
         win_title(h);
         agent_tick(h);
+        seam_tick(h);
         static int n;
         if (!(n++ % 30)) {   /* about once a second: the refresh rate of the monitor the window is on */
             MONITORINFOEXW mi;
@@ -5190,7 +5553,9 @@ static void whp_check(void)
 
 /* -mem-pages (core/mem_pages.h): SeLockMemoryPrivilege ("Lock pages in
  * memory") enabled for the one large-page allocation, then removed from the
- * token for good: nothing later needs it (the sandbox would remove it too). */
+ * token for good: nothing later needs it. The sandbox, applied before this,
+ * leaves it in the token when -mem-pages asks for large pages
+ * (src/host/sandbox_win.c); ram_alloc_large() removes it on every path. */
 static int lock_memory_right(int on)
 {
     HANDLE t;
@@ -5206,8 +5571,16 @@ static int lock_memory_right(int on)
 static uint8_t *ram_alloc_large(uint64_t want, const char **explain)
 {
     SIZE_T pg = GetLargePageMinimum();
-    if (!pg) { *explain = mem_pages_explain(MP_WHY_UNSUPPORTED, want, "GetLargePageMinimum() is 0"); return NULL; }
-    if (!lock_memory_right(1)) { *explain = mem_pages_explain(MP_WHY_PRIVILEGE, want, NULL); return NULL; }
+    if (!pg) {
+        lock_memory_right(0);
+        *explain = mem_pages_explain(MP_WHY_UNSUPPORTED, want, "GetLargePageMinimum() is 0");
+        return NULL;
+    }
+    if (!lock_memory_right(1)) {
+        lock_memory_right(0);
+        *explain = mem_pages_explain(MP_WHY_PRIVILEGE, want, NULL);
+        return NULL;
+    }
     uint64_t len = mp_align_up(want, pg);
     void *p = VirtualAlloc(NULL, (SIZE_T)len, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
     DWORD e = GetLastError();
@@ -5424,6 +5797,7 @@ static void devices_setup(void)
     agent_set_awake_clock(host_awake_ns);
     gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
     gpu3d_notify = kick_try;   /* queued 3D work has run: CPU 0 hands the fenced answers back */
+    vmem_plat = &whp_vmem;
     wdb_setup();           /* doorbells, if this Windows has them: before the devices take their slots */
     legacy_devices_register();
     wdb_start();
@@ -5433,6 +5807,7 @@ static void devices_setup(void)
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
     vnc_start();    /* -vnc: listening before the sandbox applies */
     net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
+    ndc_confined_read = host_confined_read;
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
@@ -5454,6 +5829,7 @@ static void devices_setup(void)
      * manual steps. Sharing and installing are done from vslop-manager,
      * which is not sandboxed. */
     cpu_prio_prepare();     /* -priority: avrt.dll from System32, the process's class (before the sandbox) */
+    g_sandbox_keep_lockmem = g_mem_pages != MP_SMALL;   /* ram_alloc_large() needs it, then removes it */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
     host_record_begin();    /* -record FILE */
 }
@@ -5466,8 +5842,18 @@ static void cpus_start(void)
     CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
 }
 
+/* A monitor window lost the focus (the main one does this itself, in
+ * vmwin_msg()): the keys the guest holds go up, the host key is forgotten. */
+static void win_keys_let_go(void)
+{
+    ui_altgr_unfocus(&altgr);
+    ui_hostkey_reset(&vmw.hk);
+    vmw_guest_release();
+}
+#include "monwin_win.h"      /* -monitors: the windows of monitors 2-4 */
+
 /* The window: its class, title-bar menu, the agent's clipboard and drops,
- * the close dialog, the frame timer. */
+ * the close dialog, the frame timer; then monitors 2-4's windows. */
 static void window_create(void)
 {
     WNDCLASSA wc;
@@ -5495,11 +5881,14 @@ static void window_create(void)
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
-        if (agw_drop_ok()) DragAcceptFiles(g_hwnd, TRUE);   /* not elevated: agent_win.h */
+        /* off for the VM, or vslop elevated (agent_win.h): no drop cursor at all */
+        DragAcceptFiles(g_hwnd, agent_files_to_guest() && agw_drop_ok());
     }
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);
+    mon_create(wc.hInstance, wc.hIcon);
+    if (mon_hwnd[1]) SetForegroundWindow(g_hwnd);   /* the keyboard starts on monitor 1's window */
 }
 
 /* vm.cfg's "os" (the manager's windows11, linux, linux-secure, other) as
@@ -5643,8 +6032,14 @@ static int win_random(void *p, size_t n) { return host_random(p, n); }
 static int console_log_open(const WCHAR *w, DWORD *e)
 {
     HANDLE h = CreateFileW(w, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) { *e = GetLastError(); return -1; }
+    BY_HANDLE_FILE_INFORMATION bi;   /* elevated, in a folder that may come from anywhere: never through a link */
+    if (!GetFileInformationByHandle(h, &bi) || (bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || bi.nNumberOfLinks > 1) {
+        *e = ERROR_CANT_ACCESS_FILE;
+        CloseHandle(h);
+        return -1;
+    }
     /* the first line, by the handle itself: a file that takes no writes is found here */
     char line[160];
     int n = snprintf(line, sizeof line, "vslop: vslop.exe %s (process %lu) writes its messages here\r\n", VSLOP_VERSION_NUM,
@@ -5849,6 +6244,7 @@ int main(int argc, char **argv)
         core.linked_image = dcopy_linked_image;
         core.ova_read = ova_read;
         core.ova_import = ova_import;
+        core.ova_export = ova_export;
         return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */

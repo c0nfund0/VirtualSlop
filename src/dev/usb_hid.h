@@ -28,8 +28,9 @@
  * USB/IP connection). The xHCI fills the request and hands it to the
  * device's submit(); from then until `done` is set the device owns it,
  * buffer included. The device sets status and actual, then done (with
- * ATOM_XCHG) and calls xhci_async_done(); the xHCI collects it on the vCPU
- * thread. */
+ * ATOM_XCHG) and calls xhci_async_done() (any thread; the xHCI collects it
+ * on the vCPU thread) or, from its own thread with no lock held,
+ * xhci_async_run() (collected there and then). */
 enum { USB_XS_OK, USB_XS_STALL, USB_XS_ERROR, USB_XS_CANCELLED, USB_XS_GONE };
 enum { USB_XT_CONTROL, USB_XT_BULK, USB_XT_INT };
 typedef struct UsbXfer {
@@ -40,6 +41,7 @@ typedef struct UsbXfer {
     uint32_t interval;             /* the endpoint context's interval field */
     int status;                    /* USB_XS_*: set by the device */
     uint32_t actual;               /* bytes transferred */
+    uint64_t t_ans;                /* host_ns() when the device's answer came (statistics), 0 = unknown */
     volatile atom_t done;
 } UsbXfer;
 

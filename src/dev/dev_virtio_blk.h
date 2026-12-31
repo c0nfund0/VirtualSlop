@@ -117,6 +117,7 @@ struct vb_state {
     atom_t wk_kick;                    /* the queue has news for it */
     atom_t gen;                        /* +1 at each reset and snapshot load */
     atom_t dma;                        /* the worker is in a read or write without the lock: guest memory in use */
+    int npin;                          /* rng[]'s ranges pinned meanwhile (vblk_pin()) */
     int wk_run;                        /* the worker is in a pass (it may have let go of the lock) */
     uint64_t wk_passes, wk_unlocked;   /* passes, requests whose I/O ran without the lock */
 };
@@ -139,6 +140,12 @@ int vblk_option(int argc, char **argv, int *i);
     "            driver). Default: ahci with -bios, else ide (-ahci/-ide)\n" \
     "  -virtio-blk-empty  an empty read-only virtio-blk disk beside an AHCI/IDE hard\n" \
     "            disk, so Windows sets up viostor before -hd-bus virtio (README)\n"
+/* d (a disk on virtio-blk) was made larger (lock held; a worker may be
+ * in a request, but not in its host I/O: disk_grow_live() waited; none is
+ * held, disk_hold): the capacity, the configuration generation and the
+ * configuration-change interrupt. 1 = a running driver was told; 0 = none
+ * runs yet (it reads the capacity when it starts). */
+int vblk_disk_grown(const Disk *d);
 int vblk_busy(const char **why);       /* a snapshot must wait */
 void vblk_exit_wait(void);             /* machine_save_state(): the workers' host calls run to their end */
 int vblk_quiesce(void);                /* no lock, vCPUs parked: wait until the workers are idle; 0 = not in time */

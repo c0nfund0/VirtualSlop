@@ -14,7 +14,9 @@ B=build/agent-test
 rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_agent tests/test_agent.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX
+# AGENT_RUN_FILES: the per-run cap on files from the guest, small enough
+# to reach in a test (agent.c's knob; the cap is the same code at 10000)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -DAGENT_RUN_FILES=400u -Isrc -o $B/test_agent tests/test_agent.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: guest agent unit test"; exit 1; }

@@ -296,6 +296,14 @@ static void test_docs(void)
     if (jw_text(&w)) save("doc-gpu.json", jw_text(&w), strlen(jw_text(&w)));
     jw_free(&w);
     jw_init(&w);
+    CHECK(hcs_doc_memory(&w, 6144) && !strcmp(jw_text(&w),
+          "{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Memory/SizeInMB\",\"RequestType\":\"Update\",\"Settings\":6144}"),
+          "memory: %s", jw_text(&w));
+    jw_free(&w);
+    jw_init(&w);
+    CHECK(!hcs_doc_memory(&w, 0) && !hcs_doc_memory(&w, 4097) && !hcs_doc_memory(&w, HCS_MEM_MB_MAX + 2) && !hcs_doc_memory(&w, UINT64_MAX), "memory: bounds");
+    jw_free(&w);
+    jw_init(&w);
     CHECK(hcs_doc_shutdown(&w) && !strcmp(jw_text(&w), "{\"Mechanism\":\"IntegrationService\",\"Type\":\"Shutdown\"}"),
           "shutdown: %s", jw_text(&w));
     if (jw_text(&w)) save("doc-shutdown.json", jw_text(&w), strlen(jw_text(&w)));
@@ -367,7 +375,7 @@ static void test_args(void)
           strstr(err, "-gpu3d"), "-gpu3d on accepted: %s", err);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off", err, sizeof err, notes, sizeof notes), "-gpu3d off refused: %s", err);
     static const char *const refused[] = {
-        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-audio", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
+        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-audio", "-mic on", "-monitors 2", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
         "-serial tcp:5555", "-vnc 5900", "-record x.avi", "-virtio-input", "-vbox-snapshot s", "-service x",
         "-bogus-option", "-snapshot", "-create",
     };
@@ -707,7 +715,7 @@ static void test_net(void)
     /* fail closed: a card that keeps the guest in gets no adapter */
     static const char *const contained[] = {
         "-net user,restrict=internet", "-net user,restrict=hostonly", "-net user,restrict=isolated", "-net user,nohost",
-        "-net internal=lab", "-net bridge,ifname=Ethernet", "-net user,dns=sinkhole:10.0.0.1", "-net user,mac=52:54:00:00:00:01,dns-hosts=/x/h.txt",
+        "-net internal=lab", "-net user,link=off", "-net bridge,ifname=Ethernet", "-net user,dns=sinkhole:10.0.0.1", "-net user,mac=52:54:00:00:00:01,dns-hosts=/x/h.txt",
         "-profile secure -net user", "--net user,restrict=internet -nic user",
     };
     for (size_t i = 0; i < sizeof contained / sizeof contained[0]; i++)

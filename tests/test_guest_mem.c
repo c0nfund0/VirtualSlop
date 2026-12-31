@@ -9,11 +9,13 @@
  * any access outside the buffer fails the test too.
  */
 #include <setjmp.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "core/guest_mem.h"   /* -Isrc; linked with src/core/guest_mem.c */
 
@@ -21,6 +23,12 @@
 uint8_t *ram;
 uint32_t ram_size;
 uint64_t ram_high;
+
+static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+static int locked;                 /* how often the lock was taken */
+PLAT_TLS int plat_lock_depth;
+void plat_lock(void) { pthread_mutex_lock(&mtx); locked++; }
+void plat_unlock(void) { pthread_mutex_unlock(&mtx); }
 
 static jmp_buf die_jmp;
 static int die_expected;
@@ -142,11 +150,57 @@ static void run(uint32_t low, uint64_t high)
     free(ram);
 }
 
+/* Memory that comes and goes (-mem-max): one thread gives blocks back, their
+ * memory inaccessible as VirtualFree() leaves it on Windows, while this one
+ * reads and writes there without the lock, as a vCPU's instruction emulation
+ * does. An access to a block that is gone ends the test. */
+#define HBLK 4u
+static int hot_stop;
+static void *hot_owner(void *arg)
+{
+    (void)arg;
+    for (uint32_t k = 0; k < 20000; k++) {
+        uint32_t i = k % HBLK;
+        uint8_t *h = gpa_hot.host + ((uint64_t)i << gpa_hot.shift);
+        LOCK();
+        if (gpa_hot.st[i] == GPA_HOT_ON) { gpa_hot.st[i] = GPA_HOT_OFF; mprotect(h, 1u << gpa_hot.shift, PROT_NONE); }
+        else { mprotect(h, 1u << gpa_hot.shift, PROT_READ | PROT_WRITE); gpa_hot.st[i] = GPA_HOT_ON; }
+        UNLOCK();
+    }
+    __atomic_store_n(&hot_stop, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+static void hot(void)
+{
+    uint8_t low[16], b[16];
+    ram_size = 2u << 20; ram_high = 0;
+    ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
+    gpa_hot.base = 5ull << 30; gpa_hot.shift = 16; gpa_hot.nblk = HBLK; gpa_hot.size = HBLK << 16;
+    gpa_hot.host = (uint8_t *)mmap(NULL, gpa_hot.size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    locked = 0;
+    CHECK(gpa_read(16, low, 16) && gpa_write(16, low, 16) && !locked);          /* ordinary RAM: no lock taken */
+    CHECK(!gpa_read(gpa_hot.base, b, 16) && locked == 1 && !gpa_is_hot(gpa_hot.base - 1));
+    pthread_t t;
+    if (pthread_create(&t, NULL, hot_owner, NULL)) { fails++; return; }
+    uint32_t done = 0, s = 1;
+    while (!__atomic_load_n(&hot_stop, __ATOMIC_SEQ_CST)) {
+        s = s * 1103515245u + 12345u;
+        uint64_t a = gpa_hot.base + (s >> 8) % (gpa_hot.size - 16);
+        done += (uint32_t)((s & 0x40000000u) ? gpa_write(a, low, 16) : gpa_read(a, b, 16));
+    }
+    pthread_join(t, NULL);
+    CHECK(done > 0 && !plat_lock_depth);
+    munmap(gpa_hot.host, gpa_hot.size);
+    memset(&gpa_hot, 0, sizeof gpa_hot);
+    free(ram); ram = NULL;
+}
+
 int main(void)
 {
+    hot();
     run(2u << 20, 0);                  /* the -m floor, no high RAM */
     run(8u << 20, 1u << 20);           /* small low + high (layout as with a large -m) */
     if (fails) { printf("FAIL: guest_mem.h: %d check(s) failed\n", fails); return 1; }
-    printf("PASS: guest_mem.h: RAM edges, the 4 GB hole, addresses near 2^64, checked loads/stores, 2 million random ranges\n");
+    printf("PASS: guest_mem.h: RAM edges, the 4 GB hole, addresses near 2^64, checked loads/stores, 2 million random ranges, blocks taken back under a reader\n");
     return 0;
 }

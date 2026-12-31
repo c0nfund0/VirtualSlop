@@ -443,6 +443,7 @@ static VmlibHost vlw_host(const VmlibHost *core)
         h.linked_image = core->linked_image;
         h.ova_read = core->ova_read;
         h.ova_import = core->ova_import;
+        h.ova_export = core->ova_export;
     }
     return h;
 }

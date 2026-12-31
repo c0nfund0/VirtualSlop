@@ -24,11 +24,22 @@
  * usbipd bind / winget steps in a box; while a click's work runs the menu
  * shows one greyed "Working" line; without a USB controller, one greyed
  * line. A picture of the menu as it opens is saved too.
+ *
+ * AltGr (src/altgr_win.h): a window that passes keys on as vslop.c's
+ * does - a left Ctrl with right Alt queued behind it at its time dropped,
+ * one with nothing queued held back until its right Alt (dropped), the
+ * timer (sent) or a click (sent first); another key queued behind it:
+ * sent at once.
+ * Moving the window by its title bar (vmw_move_msg()): each WM_MOVING
+ * moves it at once; the move loop (SC_MOVE) runs, is flagged while it
+ * runs and keeps its place; WM_WINDOWPOSCHANGING is not overridden (a
+ * SetWindowPos lands where asked, size too).
  */
 #include <windows.h>
 #include <stdio.h>
 #include "close_win.h"
 #include "vmwin_win.h"
+#include "altgr_win.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
@@ -38,15 +49,35 @@ static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
+static int st_audio = 1, st_mic;   /* a sound card; its microphone on (Devices > Microphone) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static int st_monitors = 1, st_mon_on[4] = { 1, 1, 1, 1 };   /* Devices > Monitors */
+static int st_ncard, st_card_up[4];   /* Devices > Network cable: the cards and their cables (0.7.0) */
+static int st_mem;     /* Machine > Memory: 1 it can be set */
+static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
-    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
+    s->mem_ok = st_mem;
+    snprintf(s->mem_text, sizeof s->mem_text, st_mem ? "1536 of at most 4096 MB" : "1024 MB (fixed: no maximum in Settings)");
+    s->ngrow = st_ngrow;
+    for (int i = 0; i < st_ngrow; i++) {
+        s->grow_ok[i] = i != 1;
+        snprintf(s->grow_text[i], sizeof s->grow_text[i], i == 1 ? "b.img (SATA, 4.0 GB) - SATA or IDE: only while the VM is off" : "R&D \xc3\xa4\t.img (NVMe, 64.0 GB)");
+    }
+    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->seamless_ok = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
+    s->audio = st_audio; s->mic = st_mic;
     s->ndisk = st_ndisk;
+    s->monitors = st_monitors;
+    for (int k = 0; k < 4; k++) s->monitor_on[k] = st_mon_on[k];
     for (int i = 0; i < st_ndisk; i++) {
         s->disk_port[i] = i ? 5 : 3;
         snprintf(s->disk_name[i], sizeof s->disk_name[i], i ? "data \xc3\xa4.img" : "scratch.raw");
+    }
+    s->ncard = st_ncard;
+    for (int i = 0; i < st_ncard; i++) {
+        s->card_up[i] = st_card_up[i];
+        snprintf(s->card_what[i], sizeof s->card_what[i], i ? "virtio-net, bridged to tap0" : "e1000e, NAT");
     }
 }
 /* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
@@ -264,6 +295,17 @@ static void engine_tests(void)
     CHECK(GetMenuState(bar, VMW_ID(VMC_SNAP_SAVE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save snapshot greyed");
     CHECK(GetMenuState(bar, VMW_ID(VMC_SAVESTATE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save state greyed");
     CHECK(GetMenuState(bar, VMW_ID(VMC_KBD_FI), MF_BYCOMMAND) & MF_GRAYED, "HCS: typing layout greyed");
+    {
+        wchar_t gw[200];
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_grow_menus[0], 0);
+        CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
+              wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
+    }
+    {
+        wchar_t gw[300];
+        CHECK(GetMenuStringW(bar, VMW_ID(VMC_MEMORY), gw, 300, MF_BYCOMMAND) && wcsstr(gw, L"not with -engine hcs yet") &&
+              (GetMenuState(bar, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "HCS: Memory greyed, with why");
+    }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_GRAYED), "HCS: Pause enabled");
@@ -381,6 +423,179 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    /* Devices > Grow disk */
+    HMENU g = vmw_grow_menus[0];
+    CHECK(g != NULL, "Devices has a Grow disk submenu");
+    st_ngrow = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuItemCount(g) == 1 && (GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED), "no disk: one greyed line");
+    st_ngrow = 3;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuItemCount(g) == 3 && GetMenuStringW(g, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"R&&D \x00e4?.img (NVMe, 64.0 GB)..."),
+          "a disk by name, & and control characters made harmless");
+    CHECK(!(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED) && !(GetMenuState(g, 2, MF_BYPOSITION) & MF_GRAYED), "NVMe: can grow");
+    CHECK(GetMenuStringW(g, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"only while the VM is off") && (GetMenuState(g, 1, MF_BYPOSITION) & MF_GRAYED),
+          "SATA: greyed, with why");
+    before = ran[VMC_DISK_GROW0 + 2];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(g, 2), 0);
+    CHECK(ran[VMC_DISK_GROW0 + 2] == before + 1 && ran[VMC_DISK_GROW0] == 0, "a click grows that disk");
+    st_crashed = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED, "a crashed machine: greyed");
+    st_crashed = st_ngrow = 0;
+    /* Machine > Memory */
+    HMENU mm = GetSubMenu(vmw.bar, 0);
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
+    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1024 MB (fixed: no maximum in Settings)") &&
+          (GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "Memory without a maximum: greyed, with why: %ls", w);
+    st_mem = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
+    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1536 of at most 4096 MB...") &&
+          !(GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "with one: on, the size shown: %ls", w);
+    before = ran[VMC_MEMORY];
+    SendMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(VMC_MEMORY), 0);
+    CHECK(ran[VMC_MEMORY] == before + 1, "a click runs it");
+    st_mem = 0;
+    DestroyWindow(h);
+}
+/* Devices > Monitors: monitors 2..N ticked while connected, a click
+ * toggles through VmwOps.cmd (VMC_MONITOR0 + K); one monitor: a greyed line */
+static void monitor_menu_tests(void)
+{
+    HWND h = make_window(0);
+    HMENU d = vmw_mon_menus[0];
+    CHECK(d != NULL, "Devices has a Monitors submenu");
+    wchar_t w[200];
+    st_monitors = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    CHECK(GetMenuItemCount(d) == 2 && GetMenuStringW(d, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"-monitors") &&
+          (GetMenuState(d, 1, MF_BYPOSITION) & MF_GRAYED), "one monitor: monitor 1 and a greyed line");
+    st_monitors = 3; st_mon_on[1] = 0; st_mon_on[2] = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)d, 0);
+    CHECK(GetMenuItemCount(d) == 3, "three monitors: three items (%d)", GetMenuItemCount(d));
+    CHECK((GetMenuState(d, 0, MF_BYPOSITION) & (MF_GRAYED | MF_CHECKED)) == (MF_GRAYED | MF_CHECKED), "monitor 1: ticked, greyed");
+    CHECK(GetMenuItemID(d, 1) == (UINT)VMW_ID(VMC_MONITOR0 + 1) && !(GetMenuState(d, 1, MF_BYPOSITION) & MF_CHECKED) &&
+          GetMenuStringW(d, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"Monitor &2"), "monitor 2: disconnected, not ticked");
+    CHECK(GetMenuItemID(d, 2) == (UINT)VMW_ID(VMC_MONITOR0 + 2) && (GetMenuState(d, 2, MF_BYPOSITION) & MF_CHECKED),
+          "monitor 3: connected, ticked");
+    int before = ran[VMC_MONITOR0 + 1];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(d, 1), 0);
+    CHECK(ran[VMC_MONITOR0 + 1] == before + 1, "a click on monitor 2 runs its command");
+    /* the pop-up (host key + Home) has the same submenu */
+    HMENU pm = CreatePopupMenu();
+    vmwin_build(pm, 0);
+    CHECK(vmw_mon_menus[1] != NULL && vmw_mon_menus[1] != d, "the host key's pop-up menu has Devices > Monitors too");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_mon_menus[1], 0);
+    CHECK(GetMenuItemCount(vmw_mon_menus[1]) == 3, "... filled the same way");
+    DestroyMenu(pm);
+    st_monitors = 1; st_mon_on[1] = 1;
+    DestroyWindow(h);
+}
+
+/* ---- moving the window (vmw_move_msg()) */
+static int mv_seen, mv_active;
+static RECT mv_in_loop;
+static LRESULT CALLBACK mv_wp(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_TIMER && w == 81) {   /* inside the keyboard move loop: where is the window now? */
+        KillTimer(h, 81);
+        mv_seen++;
+        mv_active = (int)vmw_mv.active;
+        GetWindowRect(h, &mv_in_loop);
+        PostMessageW(h, WM_KEYDOWN, VK_RETURN, 1 | (0x1C << 16));   /* ends the loop */
+        return 0;
+    }
+    return wp(h, m, w, l);
+}
+static void move_tests(void)
+{
+    HWND h = make_window(0);
+    SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)mv_wp);
+    RECT r0, r;
+    GetWindowRect(h, &r0);
+    /* the messages one by one, as Windows' loop sends them */
+    SendMessageW(h, WM_ENTERSIZEMOVE, 0, 0);
+    CHECK(vmw_mv.active == 1, "WM_ENTERSIZEMOVE: in the loop (%ld)", (long)vmw_mv.active);
+    RECT want = { r0.left + 40, r0.top + 30, r0.right + 40, r0.bottom + 30 };
+    SendMessageW(h, WM_MOVING, WMSZ_LEFT, (LPARAM)&want);
+    GetWindowRect(h, &r);
+    CHECK(r.left == want.left && r.top == want.top && r.right - r.left == r0.right - r0.left &&
+          r.bottom - r.top == r0.bottom - r0.top, "WM_MOVING moves the window at once, same size (%ld,%ld)",
+          (long)r.left, (long)r.top);
+    unsigned applied = vmw_mv.applied;
+    SendMessageW(h, WM_MOVING, WMSZ_LEFT, (LPARAM)&want);
+    CHECK(vmw_mv.applied == applied && vmw_mv.moving == 2, "a WM_MOVING to where it is already moves nothing");
+    SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+    CHECK(vmw_mv.active == 0, "WM_EXITSIZEMOVE: out of the loop");
+    SendMessageW(h, WM_EXITSIZEMOVE, 0, 0);
+    CHECK(vmw_mv.active == 0, "a second WM_EXITSIZEMOVE does not go below zero");
+    /* WM_WINDOWPOSCHANGING is not overridden: a move and a resize land where asked */
+    SetWindowPos(h, NULL, 60, 50, 700, 420, SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(h, &r);
+    CHECK(r.left == 60 && r.top == 50 && r.right - r.left == 700 && r.bottom - r.top == 420,
+          "SetWindowPos lands where asked (%ld,%ld %ldx%ld)", (long)r.left, (long)r.top,
+          (long)(r.right - r.left), (long)(r.bottom - r.top));
+    /* Windows' own loop (SC_MOVE from the keyboard: arrows, then Enter from
+     * a timer inside it): it runs and returns (nothing here blocks it), is
+     * flagged while it runs, and the place inside it is the place after it.
+     * (Wine's loop moves the window live either way, so this cannot show
+     * the owner's Windows 11 case; the WM_MOVING checks above do.) */
+    GetWindowRect(h, &r0);
+    mv_seen = 0;
+    for (int i = 0; i < 4; i++) PostMessageW(h, WM_KEYDOWN, VK_RIGHT, 1 | (0x4D << 16) | (1 << 24));
+    SetTimer(h, 81, 400, NULL);
+    SendMessageW(h, WM_SYSCOMMAND, SC_MOVE, 0);   /* returns when the loop ends */
+    pump();
+    KillTimer(h, 81);
+    GetWindowRect(h, &r);
+    if (!mv_seen) {   /* Wine without its virtual desktop: the X window manager moves windows, no loop here */
+        printf("note: SC_MOVE ran no move loop here (a window manager's move); its checks skipped\n");
+    } else {
+        CHECK(mv_seen == 1 && mv_active == 1, "SC_MOVE: the loop was flagged (seen %d, active %d)", mv_seen, mv_active);
+        CHECK(r.left == mv_in_loop.left && r.top == mv_in_loop.top && vmw_mv.active == 0,
+              "SC_MOVE: the place inside the loop is kept at its end (%ld,%ld / %ld,%ld), out of the loop",
+              (long)mv_in_loop.left, (long)mv_in_loop.top, (long)r.left, (long)r.top);
+    }
+    DestroyWindow(h);
+    pump();
+}
+
+/* Devices > Network cable (0.7.0): one item per card, ticked while its
+ * cable is in; a click is VMC_NET_CABLE0 + card; the pop-up has it too */
+static void net_tests(void)
+{
+    HWND h = make_window(0);
+    HMENU c = vmw_net_menus[0];
+    CHECK(c != NULL, "Devices has a Network cable submenu");
+    st_ncard = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)c, 0);
+    wchar_t w[200];
+    CHECK(GetMenuItemCount(c) == 1 && GetMenuStringW(c, 0, w, 200, MF_BYPOSITION) && wcsstr(w, L"no network card") &&
+          (GetMenuState(c, 0, MF_BYPOSITION) & MF_GRAYED), "no card: one greyed line");
+    st_ncard = 2; st_card_up[0] = 1; st_card_up[1] = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)c, 0);
+    CHECK(GetMenuItemCount(c) == 2, "two cards, two items (%d)", GetMenuItemCount(c));
+    CHECK(GetMenuStringW(c, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"Card &1 (e1000e, NAT)"), "card 1 named: %ls", w);
+    CHECK(GetMenuStringW(c, 1, w, 200, MF_BYPOSITION) && !wcscmp(w, L"Card &2 (virtio-net, bridged to tap0)"), "card 2 named: %ls", w);
+    CHECK((GetMenuState(c, 0, MF_BYPOSITION) & MF_CHECKED) && !(GetMenuState(c, 1, MF_BYPOSITION) & MF_CHECKED),
+          "ticked while the cable is in");
+    CHECK(GetMenuItemID(c, 1) == (UINT)VMW_ID(VMC_NET_CABLE0 + 1), "card 2's item is VMC_NET_CABLE0 + 1");
+    int before = ran[VMC_NET_CABLE0 + 1];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(c, 1), 0);
+    CHECK(ran[VMC_NET_CABLE0 + 1] == before + 1, "a click toggles that card's cable");
+    st_crashed = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)c, 0);
+    CHECK(GetMenuState(c, 0, MF_BYPOSITION) & MF_GRAYED, "greyed while crashed");
+    st_crashed = 0;
+    /* the host key's pop-up menu (Right Ctrl+Home) is built the same way: its Devices has the submenu too */
+    HMENU pop = CreatePopupMenu();
+    vmwin_build(pop, 0);
+    CHECK(vmw_net_menus[1] != NULL && vmw_net_menus[1] != c, "the pop-up has its own Network cable submenu");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_net_menus[1], 0);
+    CHECK(GetMenuItemCount(vmw_net_menus[1]) == 2 && GetMenuItemID(vmw_net_menus[1], 0) == (UINT)VMW_ID(VMC_NET_CABLE0),
+          "the pop-up's submenu fills the same way");
+    DestroyMenu(pop);
+    st_ncard = 0;
     DestroyWindow(h);
 }
 static void usb_tests(void)
@@ -461,6 +676,114 @@ static void usb_tests(void)
     vmu.ask = NULL;
 }
 
+/* ---- AltGr: a window that filters its keys as vslop.c's does; "the guest" is ag_seen */
+#define AG_TIMER 4
+static UiAltGr ag_g;
+static int ag_replay;
+static char ag_seen[200];
+static void ag_note(const char *t)
+{
+    size_t l = strlen(ag_seen);
+    snprintf(ag_seen + l, sizeof ag_seen - l, "%s%s", l ? " " : "", t);
+}
+static LRESULT CALLBACK ag_wp(HWND h, UINT m, WPARAM w, LPARAM l);
+static void ag_send(HWND h, const UiAltGrKey *k, int n)
+{
+    ag_replay++;
+    for (int i = 0; i < n; i++) ag_wp(h, k[i].msg, (WPARAM)k[i].wp, (LPARAM)k[i].lp);
+    ag_replay--;
+}
+static DWORD ag_time;   /* the message time the next key is handled with (posted ones: their own) */
+static LRESULT CALLBACK ag_wp(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (altgr_win_is_key(m) && !ag_replay) {
+        UiAltGrKey out[2];
+        ag_send(h, out, altgr_win_key(&ag_g, h, m, w, l, ag_time ? ag_time : (DWORD)GetMessageTime(), AG_TIMER, out));
+        return 0;
+    }
+    if (m == WM_TIMER && !ag_replay) {
+        UiAltGrKey k;
+        int n = 0;
+        if (altgr_win_timer(&ag_g, h, w, AG_TIMER, &k, &n)) { ag_send(h, &k, n); return 0; }
+    }
+    if (m == WM_LBUTTONDOWN) {
+        UiAltGrKey k;
+        ag_send(h, &k, altgr_win_flush(&ag_g, h, AG_TIMER, &k));
+        ag_note("click");
+        return 0;
+    }
+    if (altgr_win_is_key(m)) {
+        char t[16];
+        int sc = (int)((l >> 16) & 0xFF), ext = (int)((l >> 24) & 1);
+        int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        snprintf(t, sizeof t, "%s%s%c", ext ? "E0" : "", sc == 0x1D ? "1D" : sc == 0x38 ? "38" : "k", down ? '+' : '-');
+        ag_note(t);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+/* KEY sent to the window as at message time T (0: now) */
+static void ag_key(HWND h, int vk, int sc, int ext, int down, DWORD t)
+{
+    ag_time = t;
+    SendMessageW(h, down ? WM_KEYDOWN : WM_KEYUP, (WPARAM)vk, kl(sc, ext, !down));
+    ag_time = 0;
+}
+#define AG_CHECK(want, what) do { CHECK(!strcmp(ag_seen, want), "altgr %s: guest saw \"%s\", want \"%s\"", what, ag_seen, want); \
+                                   ag_seen[0] = 0; } while (0)
+static void altgr_tests(void)
+{
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = ag_wp;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"vmwinaltgr";
+    RegisterClassW(&wc);
+    HWND h = CreateWindowW(L"vmwinaltgr", L"altgr", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, wc.hInstance, NULL);
+    pump();
+    ag_seen[0] = 0;
+    /* right Alt already queued behind the left Ctrl, with its time: the Ctrl dropped */
+    PostMessageW(h, WM_KEYDOWN, VK_MENU, kl(0x38, 1, 0));
+    MSG q;
+    CHECK(PeekMessageW(&q, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE), "altgr: right Alt queued");
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, q.time);
+    CHECK(!ag_g.pending, "altgr: queued right Alt - not held back");
+    pump();   /* the right Alt itself */
+    ag_key(h, 'Q', 0x10, 0, 1, 0); ag_key(h, 'Q', 0x10, 0, 0, 0);
+    PostMessageW(h, WM_KEYUP, VK_MENU, kl(0x38, 1, 1));
+    CHECK(PeekMessageW(&q, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE), "altgr: right Alt's key-up queued");
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, q.time);
+    pump();
+    AG_CHECK("E038+ k+ k- E038-", "right Alt queued");
+    /* nothing queued yet (a low-level hook in between): held back, then dropped by its right Alt */
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 5000);
+    CHECK(ag_g.pending, "altgr: held back");
+    ag_key(h, VK_MENU, 0x38, 1, 1, 5000);
+    ag_key(h, '7', 0x08, 0, 1, 5050); ag_key(h, '7', 0x08, 0, 0, 5080);
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, 5100); ag_key(h, VK_MENU, 0x38, 1, 0, 5100);
+    pump_wait(120);   /* no timer left to send anything */
+    AG_CHECK("E038+ k+ k- E038-", "hook in between");
+    /* a lone left Ctrl: the timer sends it, and its key-up then goes too */
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 6000);
+    AG_CHECK("", "not yet");
+    PUMP_UNTIL(!ag_g.pending, 2000);
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, 6900);
+    AG_CHECK("1D+ 1D-", "timer");
+    /* Ctrl+click: the Ctrl first */
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 7000);
+    SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, 0);
+    ag_key(h, VK_CONTROL, 0x1D, 0, 0, 7200);
+    AG_CHECK("1D+ click 1D-", "Ctrl+click");
+    /* another key queued behind the left Ctrl: sent at once */
+    PostMessageW(h, WM_KEYDOWN, 'C', kl(0x2E, 0, 0));
+    ag_key(h, VK_CONTROL, 0x1D, 0, 1, 8000);
+    CHECK(!ag_g.pending, "altgr: C queued - not held back");
+    pump();
+    ag_key(h, 'C', 0x2E, 0, 0, 8100); ag_key(h, VK_CONTROL, 0x1D, 0, 0, 8200);
+    AG_CHECK("1D+ k+ k- 1D-", "Ctrl+C");
+    DestroyWindow(h);
+}
+
 int main(int argc, char **argv)
 {
     shots = argc > 1 ? argv[1] : NULL;
@@ -502,38 +825,77 @@ int main(int argc, char **argv)
     CHECK(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_CHECKED, "Pause checked while paused");
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
     CHECK(GetMenuState(bar, VMW_ID(VMC_SEND_FILES), MF_BYCOMMAND) & MF_GRAYED, "no agent: Send files greyed");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 3), 3);
+    CHECK(GetMenuState(bar, VMW_ID(VMC_SEAMLESS), MF_BYCOMMAND) & MF_GRAYED, "no agent: View > Seamless mode greyed");
     st_paused = 0; st_agent = 1;
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 0), 0);
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_CHECKED), "Pause unchecked when running");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_SEND_FILES), MF_BYCOMMAND) & MF_GRAYED), "agent: Send files there");
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 3), 3);
+    CHECK(!(GetMenuState(bar, VMW_ID(VMC_SEAMLESS), MF_BYCOMMAND) & MF_GRAYED), "an agent that reports windows: Seamless mode there");
+    {
+        wchar_t st[160];
+        GetMenuStringW(bar, VMW_ID(VMC_SEAMLESS), st, 160, MF_BYCOMMAND);
+        CHECK(wcsstr(st, L"Sea&mless mode") && wcsstr(st, L"+S"), "Seamless mode shows its host key: %ls", st);
+    }
     /* Devices > Insert Guest Tools CD / Eject CD (0.5): greyed, saying why, without a CD drive */
     {
         wchar_t ct[160];
         GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
         CHECK(!wcscmp(ct, L"Insert &Guest Tools CD\tRight Ctrl+D"), "tools CD item: %ls", ct);
         CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
-              !(GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED), "CD drive: Insert/Eject there");
+              !(GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) &&
+              !(GetMenuState(bar, VMW_ID(VMC_CD_INSERT), MF_BYCOMMAND) & MF_GRAYED), "CD drive: Insert disc/tools, Eject there");
+        GetMenuStringW(bar, VMW_ID(VMC_CD_INSERT), ct, 160, MF_BYCOMMAND);
+        CHECK(!wcscmp(ct, L"&Insert disc..."), "Insert disc item (0.7): %ls", ct);
         st_cdrom = 0;
         SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
         GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
         CHECK((GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
-              (GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) && wcsstr(ct, L"no CD drive"),
+              (GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) &&
+              (GetMenuState(bar, VMW_ID(VMC_CD_INSERT), MF_BYCOMMAND) & MF_GRAYED) && wcsstr(ct, L"no CD drive"),
               "no CD drive: greyed, says why (%ls)", ct);
         st_cdrom = 1;
         SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
         CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED), "CD drive again: enabled");
-        int b0 = ran[VMC_CD_TOOLS], b1 = ran[VMC_CD_EJECT];
+        int b0 = ran[VMC_CD_TOOLS], b1 = ran[VMC_CD_EJECT], b2 = ran[VMC_CD_INSERT];
         cmd(h, VMC_CD_TOOLS);
         cmd(h, VMC_CD_EJECT);
-        CHECK(ran[VMC_CD_TOOLS] == b0 + 1 && ran[VMC_CD_EJECT] == b1 + 1, "Insert/Eject CD routed");
-        ran[VMC_CD_TOOLS] = b0; ran[VMC_CD_EJECT] = b1;   /* the "unknown ids" count below is the plain list's */
+        cmd(h, VMC_CD_INSERT);
+        CHECK(ran[VMC_CD_TOOLS] == b0 + 1 && ran[VMC_CD_EJECT] == b1 + 1 && ran[VMC_CD_INSERT] == b2 + 1, "Insert disc/tools, Eject CD routed");
+        ran[VMC_CD_TOOLS] = b0; ran[VMC_CD_EJECT] = b1; ran[VMC_CD_INSERT] = b2;   /* the "unknown ids" count below is the plain list's */
+    }
+    /* Devices > Microphone (0.7): ticked when on, greyed saying why without a sound card */
+    {
+        wchar_t mt[160];
+        st_audio = 1; st_mic = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        UINT ms = GetMenuState(bar, VMW_ID(VMC_MIC), MF_BYCOMMAND);
+        GetMenuStringW(bar, VMW_ID(VMC_MIC), mt, 160, MF_BYCOMMAND);
+        CHECK(ms != (UINT)-1 && !(ms & MF_GRAYED) && !(ms & MF_CHECKED) && !wcscmp(mt, L"&Microphone"), "microphone off: unticked (%ls)", mt);
+        st_mic = 1;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        ms = GetMenuState(bar, VMW_ID(VMC_MIC), MF_BYCOMMAND);
+        GetMenuStringW(bar, VMW_ID(VMC_MIC), mt, 160, MF_BYCOMMAND);
+        CHECK((ms & MF_CHECKED) && !(ms & MF_GRAYED) && wcsstr(mt, L"on: the guest hears"), "microphone on: ticked, says so (%ls)", mt);
+        st_audio = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        ms = GetMenuState(bar, VMW_ID(VMC_MIC), MF_BYCOMMAND);
+        GetMenuStringW(bar, VMW_ID(VMC_MIC), mt, 160, MF_BYCOMMAND);
+        CHECK((ms & MF_GRAYED) && !(ms & MF_CHECKED) && wcsstr(mt, L"no sound card"), "no sound card: greyed, unticked, says why (%ls)", mt);
+        st_audio = 1; st_mic = 0;
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        int m0 = ran[VMC_MIC];
+        cmd(h, VMC_MIC);
+        CHECK(ran[VMC_MIC] == m0 + 1, "Microphone routed");
+        ran[VMC_MIC] = m0;
     }
 
     /* WM_COMMAND -> the command, for every command vslop.c carries out */
     static const int plain[] = { VMC_PAUSE, VMC_POWER_BUTTON, VMC_SNAP_SAVE, VMC_SNAP_LOAD, VMC_CAD, VMC_PASTE,
                                  VMC_KBD_US, VMC_KBD_FI, VMC_KBD_TOGGLE, VMC_RELEASE_MOUSE, VMC_RECEIVED,
-                                 VMC_SEND_FILES, VMC_FIT, VMC_SCREENSHOT, VMC_WEBSITE };
+                                 VMC_SEND_FILES, VMC_FIT, VMC_SCREENSHOT, VMC_WEBSITE, VMC_SEAMLESS };
     for (unsigned i = 0; i < sizeof plain / sizeof plain[0]; i++) {
         int before = ran[plain[i]];
         cmd(h, plain[i]);
@@ -895,8 +1257,12 @@ int main(int argc, char **argv)
     }
     DestroyWindow(h);
     engine_tests();
+    move_tests();
     usb_tests();
     disk_tests();
-    printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
+    altgr_tests();
+    monitor_menu_tests();
+    net_tests();
+    printf("%s: VM window menus and host key, USB devices menu, AltGr, monitors, network cables, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

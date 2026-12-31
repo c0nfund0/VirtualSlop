@@ -107,6 +107,14 @@ Guarantees kept:
   `disk_io_*()` call runs on that image (`io_busy`, from `disk_io_out()`
   to `disk_io_back()`). Once `io_busy` is 0 and the caller holds the lock,
   no such call can start before it lets go.
+- **Growing** (`disk grow`): `disk_grow_live()` waits in `disk_io_wait()`,
+  the lock held, for the host call under way; it does not refuse a busy
+  disk. The worker's next request is checked against the new size. AHCI's
+  flush counts in `io_busy` too.
+- **Memory that goes away** (`-mem-max`): the ranges of a transfer without
+  the lock are pinned (`gpa_pin()`), so their unplug is answered BUSY. The
+  worker unpins them when it has the lock back, or the reset that waited for
+  the transfer does; never both.
 - **The end**: before vslop exits (`machine_save_state()`) a host write or
   flush under way runs to its end, at most 5 s.
 - **NVMe's shutdown notification** (CC.SHN): CSTS.SHST says "occurring"

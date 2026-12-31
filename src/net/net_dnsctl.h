@@ -94,6 +94,13 @@ int  ndc_cfg_check(const NdcCfg *c, char *err, size_t errn);
 void ndc_set(int card, const NdcCfg *c);
 /* sandbox_collect(): the hosts files, read again by `dns reload`. */
 void ndc_sandbox(void);
+/* The platform's opener for a hosts file named in vm.cfg (cfg_confined(),
+ * core/vslop_config.h), for reading: set before ndc_start(). 1 = ok, else
+ * err says why. NULL: such a file is refused. */
+extern int (*ndc_confined_read)(const char *path, HostFile *f, char *err, size_t errn);
+/* ... which is this, in src/host/host_posix.c and host_win.c */
+int host_confined_read(const char *path, HostFile *f, char *err, size_t errn);
+
 /* Platform, at start (before the sandbox, after net_cap_create is set):
  * every card's hosts file and query log (net_dnslog.h). 1 = ok; 0 = one
  * could not be read, parsed or made (err; vslop stops). */

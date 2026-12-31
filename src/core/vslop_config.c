@@ -111,7 +111,19 @@ typedef struct {
     char **v; int n, cap;
     const char *dir; size_t dirlen;   /* the config file's folder, with its separator */
     int nnet;                         /* "net" lines so far: the first is -net, the rest -nic */
+    int run;                          /* cfg_expand_argv(): these options run a VM here (cfg_confined()) */
 } CfgArgs;
+
+/* cfg_confined()'s list; made at start-up by the one thread there is */
+static char *cfg_conf[CFG_MAX_ITEMS];
+static size_t cfg_conf_dir[CFG_MAX_ITEMS];
+static int cfg_nconf;
+int cfg_confined(const char *path, size_t *dirlen)
+{
+    for (int i = 0; i < cfg_nconf; i++)
+        if (!strcmp(cfg_conf[i], path)) { if (dirlen) *dirlen = cfg_conf_dir[i]; return 1; }
+    return 0;
+}
 
 static int cfg_push(CfgArgs *a, char *s)
 {
@@ -135,6 +147,15 @@ static char *cfg_strdup(const char *s, size_t n)
     if (n > CFG_MAX_LINE) return NULL;
     char *d = (char *)malloc(n + 1);
     if (d) { memcpy(d, s, n); d[n] = 0; }
+    return d;
+}
+
+/* one of our own strings, any length (the folder's part is the user's) */
+static char *cfg_strdup_any(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *d = (char *)malloc(n);
+    if (d) memcpy(d, s, n);
     return d;
 }
 
@@ -186,6 +207,23 @@ static char *cfg_resolve(const CfgArgs *a, const char *path, size_t n)
     memcpy(d, a->dir, a->dirlen);
     memcpy(d + a->dirlen, tmp, n + 1);
     return d;
+}
+
+/* cfg_resolve() for a file that has to stay inside the folder: kept for
+ * cfg_confined(). NULL with err set: out of memory, or too many. */
+static char *cfg_resolve_inside(const CfgArgs *a, int line, const char *path, size_t n, char *err, size_t errn)
+{
+    char *f = cfg_resolve(a, path, n), *k;
+    if (f && (!a->run || cfg_confined(f, NULL))) return f;
+    if (f && cfg_nconf == CFG_MAX_ITEMS) {
+        snprintf(err, errn, "line %d: too many files named in the VM's folder", line);
+    } else if (f && (k = cfg_strdup_any(f)) != NULL) {
+        cfg_conf[cfg_nconf] = k;
+        cfg_conf_dir[cfg_nconf++] = a->dirlen;
+        return f;
+    } else snprintf(err, errn, "out of memory");
+    free(f);
+    return NULL;
 }
 
 /* A net line's part that names a file (capture=, dns-hosts=, dns-log=):
@@ -242,8 +280,13 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
                     snprintf(err, errn, "line %d: net = ...,%.*sFILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line, (int)kl, q);
                     return 0;
                 }
-                char *f = cfg_resolve(a, q + kl, pl - kl);
-                if (!f) { free(out); goto oom; }
+                if (memchr(a->dir, ',', a->dirlen)) {   /* it would end the FILE there: another file, or an option */
+                    free(out);
+                    snprintf(err, errn, "line %d: net = ...,%.*sFILE: the path of the VM's folder has a comma; rename the folder", line, (int)kl, q);
+                    return 0;
+                }
+                char *f = cfg_resolve_inside(a, line, q + kl, pl - kl, err, errn);
+                if (!f) { free(out); return 0; }
                 size_t fl = strlen(f);
                 if (o + kl + fl + 1 > cap) { free(f); free(out); goto oom; }   /* cannot happen: cap counts it */
                 memcpy(out + o, q, kl); memcpy(out + o + kl, f, fl); o += kl + fl;
@@ -323,8 +366,8 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
                 snprintf(err, errn, "line %d: audio = wav:FILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line);
                 return 0;
             }
-            char *f = cfg_resolve(a, val + 4, strlen(val + 4));
-            if (!f) goto oom;
+            char *f = cfg_resolve_inside(a, line, val + 4, strlen(val + 4), err, errn);
+            if (!f) return 0;
             size_t n2 = strlen(f) + 5;
             out = (char *)malloc(n2);
             if (out) snprintf(out, n2, "wav:%s", f);
@@ -399,10 +442,11 @@ oom:
 /* The options in buf (a config file's n bytes; buf[n] writable) as a NULL-
  * terminated array of malloc'ed strings, *count of them; path is the file's
  * name, for its folder. NULL with err set on failure. */
-char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn)
+static char **cfg_parse_for(int run, const char *path, char *buf, size_t n, int *count, char *err, size_t errn)
 {
     CfgArgs a;
     memset(&a, 0, sizeof a);
+    a.run = run;
     a.dir = path;
     for (const char *s = path; *s; s++)
         if (*s == '/' || (cfg_win_paths && (*s == '\\' || (s == path + 1 && *s == ':')))) a.dirlen = (size_t)(s - path) + 1;
@@ -416,6 +460,10 @@ char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, s
     memmove(a.v, a.v + 1, (size_t)a.n * sizeof *a.v);   /* the NULL moves too */
     *count = a.n - 1;
     return a.v;
+}
+char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn)
+{
+    return cfg_parse_for(0, path, buf, n, count, err, errn);
 }
 
 /* ------------------------------------------------ disk lines (0.6 hot-plug) */
@@ -477,6 +525,45 @@ size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, 
     return o;
 }
 
+typedef struct { const char *key; int line; } CfgKeyFind;
+static int cfg_key_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    CfgKeyFind *f = (CfgKeyFind *)ctx;
+    (void)val; (void)err; (void)errn;
+    if (!strcmp(key, f->key)) f->line = line;
+    return 1;
+}
+size_t cfg_key_set(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap)
+{
+    char *buf = n <= CFG_MAX_FILE ? (char *)malloc(n + 1) : NULL, err[200];
+    if (!buf) return 0;
+    memcpy(buf, txt, n);
+    CfgKeyFind f = { key, 0 };
+    int ok = cfg_lex(buf, n, cfg_key_item, &f, err, sizeof err);
+    free(buf);
+    if (!ok) return 0;
+    char set[CFG_MAX_KEY + 64];
+    int sl = snprintf(set, sizeof set, "%s = %s", key, val);
+    size_t at = n, end = n;                            /* what the new line replaces */
+    if (f.line) {
+        at = 0;
+        for (int l = 1; l < f.line; l++) at = (size_t)((const char *)memchr(txt + at, '\n', n - at) - txt) + 1;
+        if (at == 0 && n >= 3 && !memcmp(txt, "\xEF\xBB\xBF", 3)) at = 3;
+        const char *e = (const char *)memchr(txt + at, '\n', n - at);
+        end = e ? (size_t)(e - txt) : n;
+        if (end > at && txt[end - 1] == '\r') end--;   /* the line keeps its ending */
+    }
+    int nl = !f.line && n && txt[n - 1] != '\n';
+    if (sl < 0 || (size_t)sl >= sizeof set || n - (end - at) + (size_t)sl + 2 > cap) return 0;
+    size_t o = at;
+    memcpy(out, txt, at);
+    if (nl) out[o++] = '\n';
+    memcpy(out + o, set, (size_t)sl); o += (size_t)sl;
+    if (!f.line) out[o++] = '\n';
+    memcpy(out + o, txt + end, n - end);
+    return o + (n - end);
+}
+
 /* Read a config file whole: malloc'ed, *n bytes plus a NUL. NULL with err. */
 static char *cfg_read_file(const char *path, size_t *n, char *err, size_t errn)
 {
@@ -515,7 +602,7 @@ int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn)
     size_t n = 0;
     char *buf = cfg_read_file(path, &n, why, sizeof why);
     int cnt = 0;
-    char **opts = buf ? cfg_parse(path, buf, n, &cnt, why, sizeof why) : NULL;
+    char **opts = buf ? cfg_parse_for(1, path, buf, n, &cnt, why, sizeof why) : NULL;
     free(buf);
     if (!opts) { snprintf(err, errn, "-config %s: %s", path, why); return 0; }
     int nn = *argc - 2 + cnt;

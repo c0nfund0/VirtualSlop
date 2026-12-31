@@ -36,6 +36,7 @@
  */
 #define _GNU_SOURCE
 #include <linux/kvm.h>
+#include <cpuid.h>
 #include <errno.h>
 #include <pthread.h>
 #include <fcntl.h>
@@ -1077,6 +1078,57 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
     hv_maps[id].size = 0;
     return 0;
 }
+/* Memory added while the guest runs (-mem-max, dev/dev_virtio_mem.h): one
+ * RAM slot for each block that is there, KVM_HOT_SLOT + its number. KVM
+ * takes slots in and out while vCPUs run (it waits until none uses the old
+ * set). The host range is reserved whole without memory; pages appear as
+ * the guest touches them and go back with MADV_DONTNEED, which also makes
+ * them read as zeroes next time. */
+#define KVM_HOT_SLOT 64u
+static int meminfo_fd = -1;
+static uint8_t *kvm_hot_reserve(uint64_t bytes, uint64_t end, uint32_t blocks, char *why, size_t whyn)
+{
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    unsigned bits = __get_cpuid(0x80000008u, &a, &b, &c, &d) ? a & 0xFF : 36;
+    if (bits < 52 && end > 1ull << bits)
+        return snprintf(why, whyn, "the processor's %u address bits do not reach that far", bits), NULL;
+    int slots = kioctl(kvm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_NR_MEMSLOTS);
+    if (slots < (int)(KVM_HOT_SLOT + blocks)) return snprintf(why, whyn, "this KVM has too few memory slots (%d)", slots), NULL;
+    const uint64_t pg = 2ull << 20;
+    uint8_t *p = mmap(NULL, bytes + pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return snprintf(why, whyn, "no address space for it: %s", strerror(errno)), NULL;
+    p = (uint8_t *)(uintptr_t)mp_align_up((uintptr_t)p, pg);
+    if (mem_pages.large) madvise(p, bytes, MADV_HUGEPAGE);
+    meminfo_fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);   /* before the sandbox */
+    return p;
+}
+static int kvm_hot_set(uint32_t idx, uint8_t *host, uint64_t gpa, uint64_t size)
+{
+    struct kvm_userspace_memory_region m = {
+        .slot = KVM_HOT_SLOT + idx, .guest_phys_addr = gpa, .memory_size = size, .userspace_addr = (uint64_t)(uintptr_t)host };
+    if (kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &m) == 0) return 1;
+    vlog(LOG_WARN, "KVM: guest memory at 0x%llX %s: %s", (unsigned long long)gpa, size ? "not added" : "not removed", strerror(errno));
+    return 0;
+}
+static int kvm_hot_plug(uint32_t idx, uint8_t *host, uint64_t gpa, uint64_t n) { return kvm_hot_set(idx, host, gpa, n); }
+static int kvm_hot_unmap(uint32_t idx, uint64_t gpa, uint64_t n) { (void)n; return vm_fd < 0 || kvm_hot_set(idx, NULL, gpa, 0); }
+static void kvm_hot_release(uint8_t *host, uint64_t n)
+{
+    if (madvise(host, n, MADV_DONTNEED) == 0) return;
+    log_once(LOG_WARN, "madvise(MADV_DONTNEED): %s: memory taken from the guest is cleared, not given back", strerror(errno));
+    memset(host, 0, n);   /* the next plug must not show it */
+}
+static uint64_t kvm_hot_avail(void)
+{
+    char b[512];
+    ssize_t n = meminfo_fd < 0 ? -1 : pread(meminfo_fd, b, sizeof b - 1, 0);
+    if (n <= 0) return 0;
+    b[n] = 0;
+    const char *p = strstr(b, "MemAvailable:");
+    return p ? (uint64_t)strtoull(p + 13, NULL, 10) << 10 : 0;
+}
+static const VmemPlat kvm_vmem = { kvm_hot_reserve, kvm_hot_plug, kvm_hot_unmap, kvm_hot_release, kvm_hot_avail };
+
 void *host_ram_alloc(uint64_t size)
 {
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -2697,6 +2749,7 @@ static void devices_setup(void)
     host_sandbox_prepare();
     gpu3d_host_init();     /* -gpu3d: the host 3D backend, before the device registers */
     gpu3d_notify = gpu3d_kick;
+    vmem_plat = &kvm_vmem;
     legacy_devices_register();
 }
 
@@ -2731,6 +2784,7 @@ static void threads_setup(void)
     stcp_start();   /* -serial tcp: */
     vnc_start();    /* -vnc: listening before the sandbox applies */
     net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
+    ndc_confined_read = host_confined_read;
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
@@ -2942,6 +2996,7 @@ int main(int argc, char **argv)
         vh.linked_image = dcopy_linked_image;
         vh.ova_read = ova_read;
         vh.ova_import = ova_import;
+        vh.ova_export = ova_export;
         return vmlib_main(argc, argv, &vh);
     }
 #ifdef HAVE_SDL2

@@ -37,6 +37,8 @@ enum {
     ECAP_LOCK,           /* lock the guest's session (Win+L cannot be taken from the host) */
     ECAP_FW_VARS,        /* the firmware's variables kept between runs (UEFI store) */
     ECAP_DISK_HOTPLUG,   /* attach and detach disks while running */
+    ECAP_DISK_GROW,      /* make a disk larger while running */
+    ECAP_MEMORY,         /* change the guest's memory while running */
     ECAP_CDROM,          /* a CD drive (guest tools disc) */
     ECAP_USB,            /* host USB devices */
     ECAP_GUEST_CHANNEL,  /* the guest agent's channel: clipboard, files, power, clock */
@@ -47,8 +49,13 @@ enum {
     ECAP_GPU_PARTITION,  /* a partition of the host's GPU */
     ECAP_TPM,            /* a TPM 2.0 (native: dev_tpm, -tpm FILE; HCS: Hyper-V's vTPM in the guest state file) */
     ECAP_NETWORK,        /* a network card (native: vslop's NAT, internal networks, bridge; HCS: Hyper-V's Default Switch) */
+    ECAP_SEAMLESS,       /* seamless mode: the guest's windows on the host's desktop (docs/SEAMLESS_DESIGN.md) */
+    ECAP_MIC,            /* the microphone switch (the sound card's input) */
+    ECAP_MONITORS,       /* several monitors (-monitors 2-4) */
+    ECAP_NET_CABLE,      /* pull and plug a network card's cable while the VM runs */
     ECAP_COUNT
 };
+_Static_assert(ECAP_COUNT <= 32, "EngineCaps.on is a 32-bit mask");
 
 /* The engines' guest operating systems (vm.cfg "guest-os"): the HCS
  * engine's Secure Boot template and guest tools follow it. */

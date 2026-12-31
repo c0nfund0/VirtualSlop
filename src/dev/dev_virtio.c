@@ -469,7 +469,7 @@ static void vio_doorbell(void *ctx, int qi)
     if (qi >= 0 && qi < v->nq && qi < VIRTIO_MAX_QUEUES && v->q[qi].enabled && v->queue_notify) v->queue_notify(v, qi);
 }
 /* Which devices' notifies become doorbells: those that set `doorbell`
- * (virtio-blk; not virtio-net: dev_virtio_net.c), every one with VSLOP_DEBUG=doorbells, none
+ * (virtio-blk, virtio-net), every one with VSLOP_DEBUG=doorbells, none
  * with VSLOP_DEBUG=dboff (to compare). A notify handled on the
  * doorbell thread waits for that thread to notice it: asleep, it lost to
  * the exit it saved (KVM, nested, 2026-12-24: 4 KB virtio-blk reads at

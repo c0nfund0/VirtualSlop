@@ -28,6 +28,8 @@ folder, Run as administrator. It installs, after checking each signature:
   - vioinput: the virtio keyboard and tablet (vslop -virtio-input and
     -profile secure)
   - viorng: the virtio entropy device (vslop -rng, on by default)
+  - viomem: the virtio memory device (vslop -mem-max), for changing the
+    VM's memory while Windows runs
   - viostor: the virtio-blk disk driver (vslop -hd-bus virtio), made a boot
     driver so the system disk can move to virtio-blk: run install.cmd
     while Windows still starts from SATA, shut down, start vslop with
@@ -49,7 +51,8 @@ folder, Run as administrator. It installs, after checking each signature:
     engine: it checks BitLocker is off, makes Windows boot from Hyper-V's
     SCSI, turns hibernation off (windows\hcs-prep.ps1) and installs the
     fast view. install.cmd -UninstallScreen removes it.
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock, -NoScreen, -Screen, -HcsPrep. Running it again updates in place.
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock, -NoScreen, -Screen, -HcsPrep,
+-NoService (the agent without its vslop-agent-svc service). Running it again updates in place.
 install.cmd -UninstallAgent removes the guest agent (program, logon entry)
 and takes back the clock right from the accounts install granted it to;
 drivers and the shared-folder service stay.

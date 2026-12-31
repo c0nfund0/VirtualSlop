@@ -60,7 +60,19 @@
  * first (data flushed before the BAT entry, as above): vslop's writes
  * leave only fully present blocks. A relink rewrites the locator and the
  * metadata table's entry for it in one log entry. Not here: TRIM (a
- * discard is a hint: ignored), resizing, shrinking or compacting the file.
+ * discard is a hint: ignored), shrinking or compacting the file.
+ *
+ * Growing the disk (vhdx_grow()): what the bigger disk needs is written
+ * first where nothing refers to it - the BAT's new entries in the room
+ * behind the old ones, or a whole bigger BAT in a new region at the end of
+ * the file (the old region stays unused); a fixed disk's new blocks at the
+ * end - and flushed. Then one log entry, flushed, holds every page that
+ * makes it count: the disk size item and, with a new region, both region
+ * tables. A stop at any point leaves the old disk, or a log whose replay
+ * gives the whole new one.
+ *
+ * A log entry the host then refused to let vslop apply is taken back (the
+ * pages as they were, the entry invalid) before anything else is written.
  *
  * Untrusted input (the file is one the user opens; AGENTS.md security
  * rule 1): every field is bounded - the log at most VHDX_LOG_MAX, the BAT
@@ -120,6 +132,7 @@ typedef struct {
     uint32_t block;         /* payload block size, bytes */
     uint32_t lss, pss;      /* logical and physical sector sizes */
     int has_parent;         /* a differencing VHDX */
+    int fixed;              /* every block is kept in the file */
     int replayed;           /* the open replayed a log */
     uint8_t page83[16];     /* the disk's SCSI page 83 identifier */
     uint8_t data_guid[16];  /* the header's DataWriteGuid: a child's parent_linkage */
@@ -166,6 +179,12 @@ int vhdx_relink(Vhdx *v, const uint8_t linkage[16], const char *rel, const char 
  * (vhdx_error() says why). */
 int vhdx_read(Vhdx *v, uint64_t off, void *buf, uint32_t n);
 int vhdx_write(Vhdx *v, uint64_t off, const void *buf, uint32_t n);
+/* The disk made size bytes large (whole sectors, not smaller; "Growing"
+ * above). 1 = done and flushed (or that size already); 0 = refused or
+ * failed (vhdx_error()), the disk as it was and v usable. A differencing
+ * VHDX is refused; that nothing is built on this one is the caller's to
+ * know (a child records this file's DataWriteGuid, which changes). */
+int vhdx_grow(Vhdx *v, uint64_t size);
 /* 1 = [off, off + n) is known to read as zeros without reading data. */
 int vhdx_hole(const Vhdx *v, uint64_t off, uint64_t n);
 int vhdx_flush(Vhdx *v);

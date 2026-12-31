@@ -248,9 +248,9 @@ $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.
 # Windows: a GUI program with no visible window.
 AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 # Hardened like vslop; the Linux one as a static PIE (ASLR without a loader).
-$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
+$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
-$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
+$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
 # The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
@@ -354,6 +354,7 @@ test: all
 	./tests/test_vhdx_linux.sh
 	./tests/test_disk_snap.sh
 	./tests/test_disk_chain.sh
+	./tests/test_disk_grow.sh
 	./tests/test_disk_guard.sh
 	./tests/test_disk_safety_linux.sh
 	./tests/test_disk_snap_linux.sh
@@ -369,7 +370,9 @@ test: all
 	./tests/test_ahci_worker.sh
 	./tests/test_disk_worker.sh
 	./tests/test_disk_hotplug.sh
+	./tests/test_cd_drive.sh
 	./tests/test_disk_hotplug_linux.sh
+	./tests/test_disk_grow_linux.sh
 	./tests/test_usb.sh
 	./tests/test_usb_pass.sh
 	./tests/test_usb_pass_linux.sh
@@ -417,6 +420,8 @@ test: all
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
 	./tests/test_net_ip6.sh
+	./tests/test_pm_button.sh
+	./tests/test_vmfolder_links.sh
 	./tests/test_net_capture.sh
 	./tests/test_net_dns.sh
 	./tests/test_net_inet.sh
@@ -432,6 +437,7 @@ test: all
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
 	./tests/test_virtio_rng.sh
+	./tests/test_virtio_mem.sh
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
@@ -443,13 +449,16 @@ test: all
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
+	./tests/test_virtio_gpu_monitors_linux.sh
 	./tests/test_gpu3d_snap_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh
+	./tests/test_mic_linux.sh
 	./tests/test_record.sh
 	./tests/test_record_linux.sh
 	./tests/test_mem_pages_linux.sh
+	./tests/test_live_memory_linux.sh
 
 # Only the tests that cover what changed (tools/test_changed.py says how it
 # chooses); it runs `make` first.

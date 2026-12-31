@@ -89,4 +89,21 @@ typedef int (*DcRead)(void *ctx, uint64_t off, uint8_t *buf, uint32_t n, char *e
 int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn);
 int dcopy_rm_tmp(const char *tmp);
 
+/* vslop export (disk/ova_export.h): a VM's disk read as the VM sees it now.
+ * dcopy_src_open(): the disk vm.cfg names as disk (absolute) of the VM in
+ * src_dir - through its snapshots.cfg, the current image and the chain
+ * under it (as a clone reads it); a raw image, a VDI, a .vbox; a ".vmdk"
+ * name through disk/img_read.h (monolithicSparse or streamOptimized: one
+ * file; a descriptor with extent files is refused). Opened read-only, so a
+ * running VM's disk is refused ("in use"). One open at a time (the VDI
+ * layer's handles are released at close). NULL = err says why.
+ * dcopy_src_read() is a DcRead (2: a hole the VMDK knows of). */
+typedef struct DcSrc DcSrc;
+DcSrc *dcopy_src_open(const char *src_dir, const char *disk, char *err, size_t errn);
+uint64_t dcopy_src_size(const DcSrc *s);       /* bytes, a multiple of 512 */
+const char *dcopy_src_image(const DcSrc *s);   /* the file read first (the current image) */
+int dcopy_src_vdi(const DcSrc *s);             /* 1 = a VDI (or .vbox), 2 = a VDI with a snapshot chain */
+int dcopy_src_read(void *ctx, uint64_t off, uint8_t *buf, uint32_t n, char *err, size_t errn);
+void dcopy_src_close(DcSrc *s);
+
 #endif /* VSLOP_DISK_DISK_COPY_H */

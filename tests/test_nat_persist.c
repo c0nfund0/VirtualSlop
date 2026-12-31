@@ -116,6 +116,7 @@ static uint32_t g_iss = 5000, g_rcv;   /* the guest's sequence numbers */
 static uint32_t g_wnd;                 /* what the guest will take now */
 static uint64_t g_bytes;               /* data accepted, in order */
 static int g_segs, g_syn_ack, g_probes, g_bad;
+static int g_drop;                     /* the guest drops every data segment (its receive buffer full) */
 
 static int tp_out(const uint8_t *f, uint32_t n)
 {
@@ -126,6 +127,7 @@ static int tp_out(const uint8_t *f, uint32_t n)
     if (fl & TH_SYN) { g_syn_ack = 1; g_rcv = seq + 1; return 1; }
     if (!len) return 1;
     g_segs++;
+    if (g_drop) return 1;
     if (seq != g_rcv) return 1;                 /* out of order: dropped (the NAT goes back) */
     uint32_t take = len < g_wnd ? len : g_wnd;  /* past the window: dropped */
     if (len == 1 && !g_wnd) g_probes++;
@@ -350,6 +352,30 @@ int main(void)
     for (int i = 0; i < 20; i++) { seg(TH_ACK, g_wnd, 0); run_due(2); g_wnd = 65535; }
     CHECK(g_bytes > due_zero + 500000, "watched: the download resumed: %llu bytes",
           (unsigned long long)(g_bytes - due_zero));
+
+    /* Lost segments, then a small window (virtio-net with doorbells,
+     * NET_MODEL=virtio tests/test_net.sh, 2026-12-28): the guest dropped
+     * what was in flight (its receive buffer full) and acknowledged the old
+     * sequence with a window of 2944, less than what was in flight. The
+     * retransmission timer went back to snd_una, but sent nothing (the
+     * window was not 0, and output came before the timers in the pass),
+     * and with nothing in flight no timer was due again: the download
+     * stopped for good with 256 KB waiting in the NAT. */
+    for (int i = 0; i < 5; i++) { g_wnd = 65535; seg(TH_ACK, g_wnd, 0); run_due(2); }
+    g_drop = 1;
+    g_wnd = 65535;
+    seg(TH_ACK, g_wnd, 0);     /* the NAT fills the window; all of it is lost */
+    run_due(2);
+    g_drop = 0;
+    g_wnd = 2944;
+    seg(TH_ACK, g_wnd, 0);     /* the old sequence, a window smaller than what was in flight */
+    uint64_t lost_at = g_bytes;
+    run_due(2000);             /* no more frames from the guest: only the NAT's timers */
+    CHECK(g_bytes == lost_at + 2944, "after lost segments and a small window: %llu bytes resent in 2 s (want 2944)",
+          (unsigned long long)(g_bytes - lost_at));
+    for (int i = 0; i < 20; i++) { g_wnd = 65535; seg(TH_ACK, g_wnd, 0); run_due(2); }
+    CHECK(g_bytes > lost_at + 500000, "after lost segments: the download resumed: %llu bytes",
+          (unsigned long long)(g_bytes - lost_at));
     tp_passes();
     net_watch_lost();
     CHECK(net_active(), "a socket not watched: polled every millisecond again");

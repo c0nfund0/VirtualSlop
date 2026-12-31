@@ -72,9 +72,12 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
             return 0;
         }
         char why[300];
+        int ro = d->ro;
+        if (!rw) d->ro = 1;   /* a handle that cannot write: a VHDX's log left by a crash is replayed in memory, not into the file */
         int k = vhdx_attach(d, path, why, sizeof why);
         if (!k) k = vhd_attach(d, path, why, sizeof why);
         if (k < 0) die("%s: %s", path, why);
+        if (!k) d->ro = ro;
         if (!k) d->nsec = host_size(d->h) / ssz;
     }
     {   /* the file written: a VDI chain's top image */
@@ -178,6 +181,15 @@ void cd_media_close(Disk *old)
     host_close(old->h);
     free(old->path);
     memset(old, 0, sizeof *old);
+}
+int cd_auto_unit = -1;
+void cd_auto_remove(void)
+{
+    if (cd_auto_unit < 0) return;
+    Disk old;
+    if (cd_media_swap(&cd, NULL, &old)) cd_media_close(&old);
+    cd.drive = 0;
+    cd_auto_unit = -1;
 }
 void hd_geom(Disk *d)
 {
@@ -484,6 +496,13 @@ int snap_load_disks(SnapRd *r, int apply)
         uint8_t p; uint64_t ns; uint32_t ssz;
         if (!snap_gu8(r, &p) || !snap_gu64(r, &ns) || !snap_gu32(r, &ssz)) return 0;
         const Disk *d = snap_disks[i];
+        if (d == &cd && cd_auto_unit >= 0) {
+            /* the empty drive -cd-drive adds: its disc is not the machine's (none is named at start), so
+             * one in it or not when the snapshot was taken changes nothing; with one either way the guest
+             * is told the disc changed, and reads what is in the drive now */
+            if (apply && (p || d->present)) cd.media_gen++;
+            continue;
+        }
         if (p != (d->present != 0))
             return snap_fail("the snapshot was taken %s %s; this machine has %s", p ? "with" : "without", nm[i], d->present ? "one" : "none");
         if (p && (ns != d->nsec || ssz != d->ssz))

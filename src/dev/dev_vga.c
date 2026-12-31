@@ -203,7 +203,8 @@ static void vga_place_fb(uint64_t at)
     if (at > UINT64_MAX - VGA_FB_SIZE) at = 0;  /* end must not wrap (second review NEW-4) */
     uint64_t end = at + VGA_FB_SIZE;
     if (at && ((at < ram_size) || (at < 0x100000000ull && end > 0xFEC00000ull) ||
-               (ram_high && end > RAM_HIGH_BASE && at < RAM_HIGH_BASE + ram_high)))
+               (ram_high && end > RAM_HIGH_BASE && at < RAM_HIGH_BASE + ram_high) ||
+               (gpa_hot.size && end > gpa_hot.base && at < gpa_hot.base + gpa_hot.size)))   /* -mem-max's, there or not */
         at = 0;
     if (at == vga.fb_at) return;
     vga.fb_at = hv_map_ram(VGA_MAP_ID, vga.fb, at, at ? VGA_FB_SIZE : 0) && at ? at : 0;

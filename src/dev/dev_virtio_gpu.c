@@ -43,6 +43,7 @@ enum {
 #endif
 int g_vga_virtio = VGPU_DEFAULT;   /* -vga virtio */
 int g_gpu3d = 0;                  /* -gpu3d on */
+int g_monitors = 1;               /* -monitors N */
 Gpu3dBackend *gpu3d_backend = NULL;  /* the platform's host 3D backend (host/host_gpu3d.h) */
 void (*gpu3d_notify)(void);
 volatile uint64_t gpu3d_ran_at;           /* the platform's: queued 3D work has run (host/host_gpu3d.h) */
@@ -177,10 +178,20 @@ static VgpuRes *vgpu_find(uint32_t id)
     return NULL;
 }
 
+/* While the renderer holds pointers into r's backing, memory taken back
+ * from the running guest (dev_virtio_mem.h) must not be under them. */
+static void vgpu_pin(VgpuRes *r, int on)
+{
+    if (r->pinned == on) return;
+    for (uint32_t i = 0; i < r->nback; i++) gpa_pin(r->back[i].addr, r->back[i].len, on ? 1 : -1);
+    r->pinned = (uint8_t)on;
+}
+
 static void vgpu_detach(VgpuRes *r)
 {
     /* 3D: the renderer holds pointers into this guest RAM; drop them first */
     if (r->is3d && r->back && gpu3d_backend && gpu3d_backend->res_detach) gpu3d_backend->res_detach(r->id);
+    vgpu_pin(r, 0);
     if (r->back) vgpu.mem_used -= (uint64_t)r->nback * sizeof *r->back;
     free(r->back);
     r->back = NULL; r->nback = 0; r->back_len = 0;
@@ -188,7 +199,8 @@ static void vgpu_detach(VgpuRes *r)
 void vgpu_free(VgpuRes *r)
 {
     for (uint32_t k = 0; k < vgpu.pf_n; k++) if (vgpu.pf[k].res_id == r->id) vgpu.pf[k].res_id = 0;   /* a read-back of it: not shown */
-    if (vgpu.so_next.res == r->id) vgpu.so_next.res = 0;   /* a held switch to it: gone with it */
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++)
+        if (vgpu.so[s].next.res == r->id) vgpu.so[s].next.res = 0;   /* a held switch to it: gone with it */
     if (r->is3d) {   /* every context's record forgets it (vgpu_replay.h), and its attachments */
         uint32_t slot = (uint32_t)(r - vgpu.res);
         for (uint32_t s = 0; s < VGPU_MAX_CTX; s++) {
@@ -202,10 +214,11 @@ void vgpu_free(VgpuRes *r)
     if (r->is3d) vgpu.mem3d_used -= r->est;       /* the create-time reservation */
     if (r->px) vgpu.mem_used -= (uint64_t)r->w * r->h * 4;
     free(r->px);
-    if (vgpu.so_res == r->id) {   /* its scanout goes black (vgpu_shown()) */
-        vgpu.so_res = 0;
-        display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
-    }
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++)
+        if (vgpu.so[s].res == r->id) {   /* its scanout goes black (vgpu_shown()) */
+            vgpu.so[s].res = 0;
+            display_mark_dirty_head((int)s, 0, 0, (int)vgpu.so[s].w, (int)vgpu.so[s].h);
+        }
     memset(r, 0, sizeof *r);
 }
 
@@ -326,6 +339,7 @@ static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
         if (rc) { free(b); return VGPU_RESP_ERR_UNSPEC; }
     }
     r->back = b; r->nback = k; r->back_len = total;
+    if (r->is3d) vgpu_pin(r, 1);
     vgpu.mem_used += (uint64_t)k * sizeof(VgpuSeg);
     return VGPU_RESP_OK_NODATA;
 }
@@ -363,11 +377,12 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
 {
     const uint8_t *rc = q + 24;
     uint32_t sid = vg_u32(q + 40), id = vg_u32(q + 44);
-    if (sid != 0) return VGPU_RESP_ERR_INVALID_SCANOUT_ID;
+    if (sid >= vgpu.nscan) return VGPU_RESP_ERR_INVALID_SCANOUT_ID;   /* the guest's number: checked before any use */
+    VgpuScanout *so = &vgpu.so[sid];
     if (!id) {   /* scanout off: black, the size kept (vgpu_shown()) */
-        vgpu.so_next.res = 0;
-        vgpu.so_res = 0;
-        display_mark_dirty(0, 0, (int)(vgpu.so_w ? vgpu.so_w : vgpu.disp_w), (int)(vgpu.so_h ? vgpu.so_h : vgpu.disp_h));
+        so->next.res = 0;
+        so->res = 0;
+        display_mark_dirty_head((int)sid, 0, 0, (int)(so->w ? so->w : so->disp_w), (int)(so->h ? so->h : so->disp_h));
         return VGPU_RESP_OK_NODATA;
     }
     VgpuRes *r = vgpu_find(id);
@@ -383,27 +398,29 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
         if (!r->px) return VGPU_RESP_ERR_OUT_OF_MEMORY;
         vgpu.mem_used += bytes;
     }
-    if (r->is3d && gpu3d_backend && gpu3d_backend->read_rect_async && id != vgpu.so_res) {
+    if (r->is3d && gpu3d_backend && gpu3d_backend->read_rect_async && id != so->res) {
         /* shown once its pixels are here: its first read-back (vgpu_pf_done()) */
-        vgpu.so_next.res = id; vgpu.so_next.x = vg_u32(rc); vgpu.so_next.y = vg_u32(rc + 4);
-        vgpu.so_next.w = w; vgpu.so_next.h = h; vgpu.so_next.t = host_ns();
+        so->next.res = id; so->next.x = vg_u32(rc); so->next.y = vg_u32(rc + 4);
+        so->next.w = w; so->next.h = h; so->next.t = host_ns();
         vgpu.so_held++;
         return VGPU_RESP_OK_NODATA;
     }
-    vgpu.so_next.res = 0;
-    vgpu.so_res = id; vgpu.so_x = vg_u32(rc); vgpu.so_y = vg_u32(rc + 4); vgpu.so_w = w; vgpu.so_h = h;
-    display_mark_dirty(0, 0, (int)w, (int)h);
+    so->next.res = 0;
+    so->res = id; so->x = vg_u32(rc); so->y = vg_u32(rc + 4); so->w = w; so->h = h;
+    display_mark_dirty_head((int)sid, 0, 0, (int)w, (int)h);
     return VGPU_RESP_OK_NODATA;
 }
-/* The held SET_SCANOUT takes effect: the window shows that resource. */
-static void vgpu_so_apply(void)
+/* Scanout s's held SET_SCANOUT takes effect: its window shows that resource. */
+static void vgpu_so_apply(uint32_t s)
 {
-    if (!vgpu.so_next.res) return;
-    vgpu.so_res = vgpu.so_next.res; vgpu.so_x = vgpu.so_next.x; vgpu.so_y = vgpu.so_next.y;
-    vgpu.so_w = vgpu.so_next.w; vgpu.so_h = vgpu.so_next.h;
-    vgpu.so_next.res = 0;
-    display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
+    VgpuScanout *so = &vgpu.so[s];
+    if (!so->next.res) return;
+    so->res = so->next.res; so->x = so->next.x; so->y = so->next.y;
+    so->w = so->next.w; so->h = so->next.h;
+    so->next.res = 0;
+    display_mark_dirty_head((int)s, 0, 0, (int)so->w, (int)so->h);
 }
+static void vgpu_so_apply_all(void) { for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++) vgpu_so_apply(s); }
 
 /* Pixels read back from a 3D resource into its staging buffer, and the
  * on-screen part of the rectangle marked for the window. */
@@ -412,14 +429,16 @@ static void vgpu_flush_show(VgpuRes *r, uint64_t x, uint64_t y, uint64_t w, uint
     if (tmp)
         for (uint64_t j = 0; j < h; j++)
             memcpy(r->px + ((y + j) * r->w + x) * 4, tmp + (size_t)j * w * 4, (size_t)w * 4);
-    if (r->id == vgpu.so_res) {   /* the part of it on screen, in screen coordinates */
+    for (uint32_t s = 0; s < vgpu.nscan; s++) {   /* the part of it on each screen showing it, in that screen's coordinates */
+        const VgpuScanout *so = &vgpu.so[s];
+        if (r->id != so->res) continue;
         int64_t x0 = (int64_t)x, y0 = (int64_t)y, x1 = x0 + (int64_t)w, y1 = y0 + (int64_t)h;
-        int64_t sx0 = vgpu.so_x, sy0 = vgpu.so_y, sx1 = sx0 + vgpu.so_w, sy1 = sy0 + vgpu.so_h;
+        int64_t sx0 = so->x, sy0 = so->y, sx1 = sx0 + so->w, sy1 = sy0 + so->h;
         if (x0 < sx0) x0 = sx0;
         if (y0 < sy0) y0 = sy0;
         if (x1 > sx1) x1 = sx1;
         if (y1 > sy1) y1 = sy1;
-        if (x1 > x0 && y1 > y0) display_mark_dirty((int)(x0 - sx0), (int)(y0 - sy0), (int)(x1 - x0), (int)(y1 - y0));
+        if (x1 > x0 && y1 > y0) display_mark_dirty_head((int)s, (int)(x0 - sx0), (int)(y0 - sy0), (int)(x1 - x0), (int)(y1 - y0));
     }
 }
 /* The queued read-backs that have run (all: wait for them), in order. */
@@ -430,12 +449,9 @@ static void vgpu_pf_done(uint32_t ran, int all)
         if (!all && (int32_t)(ran - vgpu.pf[k].job) < 0) break;
         VgpuRes *r = vgpu.pf[k].res_id ? vgpu_find(vgpu.pf[k].res_id) : NULL;
         if (r && r->px && vgpu.pf[k].x + vgpu.pf[k].w <= r->w && vgpu.pf[k].y + vgpu.pf[k].h <= r->h) {
-            if (vgpu.so_next.res == r->id) {   /* its pixels first, then the window switches to it */
-                vgpu_flush_show(r, vgpu.pf[k].x, vgpu.pf[k].y, vgpu.pf[k].w, vgpu.pf[k].h, vgpu.pf[k].buf);
-                vgpu_so_apply();
-            } else {
-                vgpu_flush_show(r, vgpu.pf[k].x, vgpu.pf[k].y, vgpu.pf[k].w, vgpu.pf[k].h, vgpu.pf[k].buf);
-            }
+            vgpu_flush_show(r, vgpu.pf[k].x, vgpu.pf[k].y, vgpu.pf[k].w, vgpu.pf[k].h, vgpu.pf[k].buf);
+            for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++)   /* its pixels first, then the windows switch to it */
+                if (vgpu.so[s].next.res == r->id) vgpu_so_apply(s);
         }
         uint64_t d = host_ns() - vgpu.pf[k].t;
         vgpu.fl_n++; vgpu.fl_ns += d;
@@ -687,32 +703,58 @@ static uint32_t vgpu_cmd_submit3d(VirtioDev *v, const uint8_t *q, uint64_t qlen)
     return rc ? VGPU_RESP_ERR_UNSPEC : VGPU_RESP_OK_NODATA;
 }
 
-/* Where the cursor is drawn: the host's pointer while vgpu_host_pointer()
- * says so, else where the guest put it. */
-static void vgpu_cursor_at(int32_t *x, int32_t *y)
+/* Whether the cursor is drawn on scanout s, and where (its hot spot):
+ * while vgpu_host_pointer() says so, under the host's pointer on the
+ * window it is over, as long as any plane shows the image (the guest
+ * moves its planes a frame or more later: crossing from one monitor to
+ * the next, the old plane may still be the one showing); else on each
+ * scanout whose plane shows it, where the guest put that plane. */
+static int vgpu_cursor_on(uint32_t s, int32_t *x, int32_t *y)
 {
-    *x = vgpu.hp_on ? vgpu.hp_x : vgpu.cur_x;
-    *y = vgpu.hp_on ? vgpu.hp_y : vgpu.cur_y;
+    if (!vgpu.cur_vis || s >= VGPU_MAX_SCANOUTS) return 0;
+    if (vgpu.hp_on) {
+        if (s != vgpu.hp_so) return 0;
+        *x = vgpu.hp_x; *y = vgpu.hp_y;
+        return 1;
+    }
+    if (!(vgpu.cur_vis >> s & 1)) return 0;
+    *x = vgpu.cur_sx[s]; *y = vgpu.cur_sy[s];
+    return 1;
 }
 static void vgpu_cursor_dirty(void)
 {
-    int32_t x, y;
-    vgpu_cursor_at(&x, &y);
-    if (vgpu.cur_on) display_mark_dirty(x - vgpu.cur_hx, y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++) {
+        int32_t x, y;
+        if (vgpu_cursor_on(s, &x, &y)) display_mark_dirty_head((int)s, x - vgpu.cur_hx, y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
+    }
+}
+/* cur_on, cur_so, cur_x, cur_y from the planes (dev_virtio_gpu.h): sid,
+ * the plane the guest just changed, if it shows; else the first that
+ * does; else sid, hidden. */
+static void vgpu_cursor_sum(uint32_t sid)
+{
+    uint32_t s = sid;
+    if (!(vgpu.cur_vis >> sid & 1))
+        for (uint32_t k = 0; k < VGPU_MAX_SCANOUTS; k++) if (vgpu.cur_vis >> k & 1) { s = k; break; }
+    vgpu.cur_on = vgpu.cur_vis != 0;
+    vgpu.cur_so = s;
+    vgpu.cur_x = vgpu.cur_sx[s]; vgpu.cur_y = vgpu.cur_sy[s];
 }
 
 /* struct virtio_gpu_update_cursor: hdr, pos {scanout, x, y, pad}, resource, hot_x, hot_y, pad */
 static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
 {
-    if (vg_u32(q + 24) != 0) return;               /* scanout 0 only */
+    uint32_t sid = vg_u32(q + 24);
+    if (sid >= vgpu.nscan) return;                 /* a scanout the guest does not have: ignored */
     vgpu_cursor_dirty();                           /* where it was */
-    vgpu.cur_x = (int32_t)vg_u32(q + 28);
-    vgpu.cur_y = (int32_t)vg_u32(q + 32);
-    if (vgpu.cur_x < -VGPU_CURSOR || vgpu.cur_x > (int32_t)VGPU_MAX_DIM) vgpu.cur_x = -VGPU_CURSOR;
-    if (vgpu.cur_y < -VGPU_CURSOR || vgpu.cur_y > (int32_t)VGPU_MAX_DIM) vgpu.cur_y = -VGPU_CURSOR;
+    int32_t x = (int32_t)vg_u32(q + 28), y = (int32_t)vg_u32(q + 32);
+    vgpu.cur_sx[sid] = x < -VGPU_CURSOR || x > (int32_t)VGPU_MAX_DIM ? -VGPU_CURSOR : x;
+    vgpu.cur_sy[sid] = y < -VGPU_CURSOR || y > (int32_t)VGPU_MAX_DIM ? -VGPU_CURSOR : y;
     if (type == VGPU_CMD_UPDATE_CURSOR) {
+        /* this scanout's plane only: hiding it (resource 0, or one with
+         * no image) leaves the others showing */
         VgpuRes *r = vgpu_find(vg_u32(q + 40));
-        vgpu.cur_on = 0;
+        vgpu.cur_vis &= (uint8_t)~(1u << sid);
         /* A 3D resource's image is the renderer's: read back now (the
          * login screen's cursor is one - GDM draws it with GL; it was
          * invisible there). One without a known format, or no renderer:
@@ -741,10 +783,11 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
             uint32_t hx = vg_u32(q + 44), hy = vg_u32(q + 48);
             vgpu.cur_hx = (int32_t)(hx < VGPU_CURSOR ? hx : 0);
             vgpu.cur_hy = (int32_t)(hy < VGPU_CURSOR ? hy : 0);
-            vgpu.cur_on = 1;
+            vgpu.cur_vis |= (uint8_t)(1u << sid);
         }
         free(tmp);
     }
+    vgpu_cursor_sum(sid);
     vgpu_cursor_dirty();                           /* where it is now */
 }
 
@@ -812,13 +855,13 @@ static void vgpu_async_drop(void)
     vgpu.held_at = vgpu.held_n = 0;
     for (uint32_t k = 0; k < vgpu.pf_n; k++) free(vgpu.pf[k].buf);   /* run (waited for above): not shown */
     vgpu.pf_n = 0;
-    vgpu.so_next.res = 0;
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++) vgpu.so[s].next.res = 0;
 }
 void vgpu_settle(void)
 {
     LOCK();
     if (gpu3d_backend) vgpu_held_flush(1);
-    vgpu_so_apply();   /* the guest's scanout, as it asked, goes into the snapshot */
+    vgpu_so_apply_all();   /* the guest's scanouts, as it asked, go into the snapshot */
     UNLOCK();
 }
 
@@ -848,18 +891,25 @@ static void vgpu_ctrl(VirtioDev *v)
     vgpu.cmds++;
     if (!minlen || got < minlen) st = VGPU_RESP_ERR_UNSPEC;
     else switch (type) {
-    case VGPU_CMD_GET_DISPLAY_INFO:
+    case VGPU_CMD_GET_DISPLAY_INFO: {              /* pmodes[16]: r {x, y, width, height}, enabled, flags */
         st = VGPU_RESP_OK_DISPLAY_INFO;
-        vg_p32(rsp + 24 + 8, vgpu.disp_w); vg_p32(rsp + 24 + 12, vgpu.disp_h);
-        vg_p32(rsp + 24 + 16, 1);                  /* enabled */
+        uint32_t x = 0;                            /* side by side, left to right: the guest's first arrangement */
+        for (uint32_t s = 0; s < vgpu.nscan; s++) {
+            uint8_t *pm = rsp + 24 + 24 * s;
+            if (vgpu.so[s].unplugged) continue;    /* disconnected: all zero, not enabled */
+            vg_p32(pm, x); vg_p32(pm + 4, 0);
+            vg_p32(pm + 8, vgpu.so[s].disp_w); vg_p32(pm + 12, vgpu.so[s].disp_h);
+            vg_p32(pm + 16, 1);                    /* enabled: every monitor -monitors gives is plugged in */
+            x += vgpu.so[s].disp_w;                /* at most 4 x 3840 */
+        }
         rlen = VGPU_HDR + 16 * 24;
-        break;
+        break; }
     case VGPU_CMD_GET_EDID:                        /* hdr, scanout, padding -> hdr, size, padding, edid[1024] */
         if (!(v->drv_features & VGPU_F_EDID)) { st = VGPU_RESP_ERR_UNSPEC; break; }
-        if (vg_u32(q + 24) != 0) { st = VGPU_RESP_ERR_INVALID_SCANOUT_ID; break; }
+        if (vg_u32(q + 24) >= vgpu.nscan) { st = VGPU_RESP_ERR_INVALID_SCANOUT_ID; break; }
         st = VGPU_RESP_OK_EDID;
         vg_p32(rsp + 24, 128);
-        vgpu_edid(rsp + 32, vgpu.disp_w, vgpu.disp_h);
+        vgpu_edid(rsp + 32, vgpu.so[vg_u32(q + 24)].disp_w, vgpu.so[vg_u32(q + 24)].disp_h);
         rlen = VGPU_HDR + 8 + 1024;                /* struct virtio_gpu_resp_edid */
         break;
     case VGPU_CMD_RESOURCE_CREATE_2D: st = vgpu_cmd_create(q); break;
@@ -952,10 +1002,11 @@ static void vgpu_notify(VirtioDev *v, int qi) { if (qi == 0 || qi == 1) vgpu_run
 void vgpu_poll(void)
 {
     if ((vgpu.held_n || vgpu.async_last || vgpu.pf_n) && gpu3d_backend) vgpu_held_flush(0);   /* fenced answers, read-backs */
-    if (vgpu.so_next.res && host_ns() - vgpu.so_next.t > 100000000ULL) {   /* no flush of it came: shown anyway */
-        vgpu.so_late++;
-        vgpu_so_apply();
-    }
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++)
+        if (vgpu.so[s].next.res && host_ns() - vgpu.so[s].next.t > 100000000ULL) {   /* no flush of it came: shown anyway */
+            vgpu.so_late++;
+            vgpu_so_apply(s);
+        }
     static int dseen, don;
     static uint64_t dnext;
     if ((vgpu.fl_n || vgpu.bk_n) && debug_on("gpuflush", &dseen, &don) && host_ns() >= dnext) {
@@ -993,10 +1044,16 @@ static void vgpu_reset(VirtioDev *v)
     memset(vgpu.ctx, 0, sizeof vgpu.ctx);
     vgpu.submits = 0;
     vgpu.mem3d_used = 0;
-    if (vgpu.so_res) display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++) {   /* the VGA's screen again on monitor 1; the others: none */
+        VgpuScanout *so = &vgpu.so[s];
+        if (so->res) display_mark_dirty_head((int)s, 0, 0, (int)so->w, (int)so->h);
+        so->res = 0; so->w = so->h = 0; so->next.res = 0;
+    }
     vgpu.more = 0;
-    vgpu.so_res = 0; vgpu.so_w = vgpu.so_h = 0; vgpu.cur_on = 0;   /* the VGA's screen again */ vgpu.hp_on = 0; vgpu.mem_used = 0;
+    vgpu.cur_on = 0; vgpu.cur_vis = 0; vgpu.cur_so = 0; vgpu.hp_on = 0; vgpu.hp_so = 0; vgpu.mem_used = 0;
     vg_p32(vgpu.v.devcfg, 0);                      /* events_read */
+    vgpu.nscan = (uint32_t)g_monitors;             /* a snapshot's count lasts until the driver resets the device */
+    vg_p32(vgpu.v.devcfg + 8, vgpu.nscan);
 }
 
 /* events_clear (offset 4) clears bits of events_read; the rest is read-only */
@@ -1073,28 +1130,71 @@ static void vgpu_req_clamp(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
  * (VIRTIO_GPU_EVENT_DISPLAY + configuration interrupt); VGPU_REQ_KEPT: no
  * driver now, a driver that starts later reads it. Any thread; takes
  * LOCK() itself. */
+/* The displays changed (a size, a monitor connected or not): a running
+ * driver gets VIRTIO_GPU_EVENT_DISPLAY and the configuration interrupt,
+ * and reads GET_DISPLAY_INFO again. VGPU_REQ_SENT, or VGPU_REQ_KEPT with
+ * no driver (one that starts reads it anyway). Caller holds LOCK(). */
+static int vgpu_display_event(void)
+{
+    VirtioDev *v = &vgpu.v;
+    if (!(v->status & VIRTIO_S_DRIVER_OK) || (v->status & (VIRTIO_S_NEEDS_RST | VIRTIO_S_FAILED))) return VGPU_REQ_KEPT;
+    vg_p32(v->devcfg, vg_u32(v->devcfg) | VGPU_EVENT_DISPLAY);
+    v->cfg_gen++;                  /* the configuration changed under the driver */
+    vgpu.size_events++;
+    vio_irq_config(v);
+    return VGPU_REQ_SENT;
+}
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
+{
+    return vgpu_request_size_head(0, w, h, ow, oh);
+}
+/* The same for monitor head + 1 (scanout head); VGPU_REQ_NONE also for a
+ * head past -monitors. */
+int vgpu_request_size_head(int head, int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
 {
     uint32_t cw, ch;
     vgpu_req_clamp(w, h, &cw, &ch);
     if (ow) *ow = cw;
     if (oh) *oh = ch;
-    if (!g_vga_virtio) return VGPU_REQ_NONE;
+    if (!g_vga_virtio || head < 0 || head >= g_monitors) return VGPU_REQ_NONE;
     LOCK();
     int r;
-    if (cw == vgpu.disp_w && ch == vgpu.disp_h) r = VGPU_REQ_SAME;
+    VgpuScanout *so = &vgpu.so[head];
+    if (cw == so->disp_w && ch == so->disp_h) r = VGPU_REQ_SAME;
     else {
-        vgpu.disp_w = cw; vgpu.disp_h = ch;
-        VirtioDev *v = &vgpu.v;
-        if ((v->status & VIRTIO_S_DRIVER_OK) && !(v->status & (VIRTIO_S_NEEDS_RST | VIRTIO_S_FAILED))) {
-            vg_p32(v->devcfg, vg_u32(v->devcfg) | VGPU_EVENT_DISPLAY);
-            v->cfg_gen++;                  /* the configuration changed under the driver */
-            vgpu.size_events++;
-            if (vgpu_trace_on()) fprintf(stderr, "vgpu: display %ux%u: event DISPLAY to the driver\n", cw, ch);
-            vio_irq_config(v);
-            r = VGPU_REQ_SENT;
-        } else r = VGPU_REQ_KEPT;
+        so->disp_w = cw; so->disp_h = ch;
+        r = vgpu_display_event();
+        if (r == VGPU_REQ_SENT && vgpu_trace_on()) fprintf(stderr, "vgpu: display %d %ux%u: event DISPLAY to the driver\n", head + 1, cw, ch);
     }
+    UNLOCK();
+    return r;
+}
+
+int vgpu_monitor_set(int head, int on)
+{
+    if (!g_vga_virtio || head < 1 || head >= VGPU_MAX_SCANOUTS) return VGPU_REQ_NONE;
+    LOCK();
+    int r = VGPU_REQ_NONE;
+    if ((uint32_t)head < vgpu.nscan) {
+        VgpuScanout *so = &vgpu.so[head];
+        uint8_t off = on ? 0 : 1;
+        if (so->unplugged == off) r = VGPU_REQ_SAME;
+        else {
+            so->unplugged = off;
+            if (off && vgpu.hp_on && vgpu.hp_so == (uint32_t)head) { vgpu_cursor_dirty(); vgpu.hp_on = 0; }
+            display_mark_dirty_head(head, 0, 0, (int)so->disp_w, (int)so->disp_h);
+            r = vgpu_display_event();
+            if (vgpu_trace_on()) fprintf(stderr, "vgpu: monitor %d %s\n", head + 1, off ? "disconnected" : "connected");
+        }
+    }
+    UNLOCK();
+    return r;
+}
+int vgpu_monitor_on(int head)
+{
+    if (!g_vga_virtio || head < 0 || head >= VGPU_MAX_SCANOUTS) return -1;
+    LOCK();
+    int r = (uint32_t)head < vgpu.nscan ? !vgpu.so[head].unplugged : -1;
     UNLOCK();
     return r;
 }
@@ -1102,18 +1202,23 @@ int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
 /* The window's pointer, in scanout pixels: on = 1 while the host's pointer
  * is over the picture and feeds the USB tablet, 0 when it leaves (the
  * cursor goes back to where the guest put it). Any thread; takes LOCK(). */
-void vgpu_host_pointer(int on, int x, int y)
+void vgpu_host_pointer(int on, int x, int y) { vgpu_host_pointer_head(0, on, x, y); }
+/* The same over monitor head + 1's window. Leaving one window (on 0) puts
+ * the cursor back only if the pointer was last over that one. */
+void vgpu_host_pointer_head(int head, int on, int x, int y)
 {
-    if (!g_vga_virtio) return;
+    if (!g_vga_virtio || head < 0 || head >= VGPU_MAX_SCANOUTS) return;
     if (x < -VGPU_CURSOR) x = -VGPU_CURSOR;
     if (y < -VGPU_CURSOR) y = -VGPU_CURSOR;
     if (x > (int)VGPU_MAX_DIM) x = (int)VGPU_MAX_DIM;
     if (y > (int)VGPU_MAX_DIM) y = (int)VGPU_MAX_DIM;
     LOCK();
     on = on != 0;
-    if (on != vgpu.hp_on || (on && (x != vgpu.hp_x || y != vgpu.hp_y))) {
+    if (!on && vgpu.hp_on && vgpu.hp_so != (uint32_t)head) { UNLOCK(); return; }   /* it is over another window now */
+    if (on != vgpu.hp_on || (on && (x != vgpu.hp_x || y != vgpu.hp_y || vgpu.hp_so != (uint32_t)head))) {
         vgpu_cursor_dirty();               /* where it was drawn */
         vgpu.hp_on = on; vgpu.hp_x = x; vgpu.hp_y = y;
+        if (on) vgpu.hp_so = (uint32_t)head;
         vgpu_cursor_dirty();               /* where it is drawn now */
     }
     UNLOCK();
@@ -1129,16 +1234,24 @@ void vgpu_stat(char *s, size_t n)
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
     int k = snprintf(s, n, "virtio-gpu: status %02X, ", (unsigned)vgpu.v.status);
     if (k < 0 || (size_t)k >= n) k = 0;
-    if (vgpu.so_res) k += snprintf(s + k, n - (size_t)k, "scanout resource %u %ux%u at %u,%u", vgpu.so_res, vgpu.so_w, vgpu.so_h, vgpu.so_x, vgpu.so_y);
+    if (vgpu.so[0].res) k += snprintf(s + k, n - (size_t)k, "scanout resource %u %ux%u at %u,%u", vgpu.so[0].res, vgpu.so[0].w, vgpu.so[0].h, vgpu.so[0].x, vgpu.so[0].y);
     else if (vgpu.v.status & VIRTIO_S_DRIVER_OK) k += snprintf(s + k, n - (size_t)k, "no scanout (the screen is black)");
     else k += snprintf(s + k, n - (size_t)k, "no scanout (the VGA is on screen)");
     if (k > 0 && (size_t)k < n)
         snprintf(s + k, n - (size_t)k, "; display %ux%u, %u resources, %llu commands, %llu transfers, %llu flushes, %llu errors",
-                 vgpu.disp_w, vgpu.disp_h, nres, (unsigned long long)vgpu.cmds, (unsigned long long)vgpu.transfers,
+                 vgpu.so[0].disp_w, vgpu.so[0].disp_h, nres, (unsigned long long)vgpu.cmds, (unsigned long long)vgpu.transfers,
                  (unsigned long long)vgpu.flushes, (unsigned long long)vgpu.errors);
     if (vgpu.errors) {
         size_t l = strlen(s);
         if (l < n) snprintf(s + l, n - l, " (last: command %04X -> %04X)", vgpu.last_err_cmd, vgpu.last_err);
+    }
+    for (uint32_t m = 1; m < vgpu.nscan; m++) {   /* monitors 2-4 */
+        const VgpuScanout *so = &vgpu.so[m];
+        size_t l = strlen(s);
+        if (l >= n) break;
+        if (so->res) snprintf(s + l, n - l, "; monitor %u: display %ux%u, resource %u %ux%u at %u,%u", m + 1, so->disp_w,
+                              so->disp_h, so->res, so->w, so->h, so->x, so->y);
+        else snprintf(s + l, n - l, "; monitor %u: display %ux%u, no scanout", m + 1, so->disp_w, so->disp_h);
     }
     for (int qi = 0; qi < 2; qi++) {   /* what waits: in the ring, for the poll, for an interrupt */
         const VirtQ *vq = &vgpu.v.q[qi];
@@ -1179,43 +1292,118 @@ static uint32_t vgpu_cap(uint32_t n, uint32_t max) { return n < max ? n : max; }
  * the last scanout's size. Before, it fell back to the VGA, whose memory
  * still held whatever was drawn there before the driver came: the GRUB
  * picture, or the text screen, which then looked like a frozen guest. */
-static int vgpu_shown(uint32_t *w, uint32_t *h)
+static int vgpu_shown(uint32_t sn, uint32_t *w, uint32_t *h)
 {
-    if (!vgpu.so_res && !(vgpu.v.status & VIRTIO_S_DRIVER_OK)) return 0;
-    *w = vgpu_cap(vgpu.so_w ? vgpu.so_w : vgpu.disp_w, DISPLAY_MAX_W);
-    *h = vgpu_cap(vgpu.so_h ? vgpu.so_h : vgpu.disp_h, DISPLAY_MAX_H);
+    if (sn >= vgpu.nscan || sn >= VGPU_MAX_SCANOUTS) return 0;
+    const VgpuScanout *so = &vgpu.so[sn];
+    if (!so->res && !(vgpu.v.status & VIRTIO_S_DRIVER_OK)) return 0;
+    if (sn && !so->res && !so->w) return 0;   /* monitors 2-4: nothing until the guest has used them */
+    if (so->unplugged) return 0;              /* disconnected: no picture, not in the desktop */
+    *w = vgpu_cap(so->w ? so->w : so->disp_w, DISPLAY_MAX_W);
+    *h = vgpu_cap(so->h ? so->h : so->disp_h, DISPLAY_MAX_H);
     return *w && *h;
 }
-static int vgpu_size(int *w, int *h)   /* a window's thread: under the lock (recursive) */
+static int vgpu_head_size(int head, int *w, int *h)   /* a window's thread: under the lock (recursive) */
 {
     uint32_t sw, sh;
+    if (head < 0 || head >= VGPU_MAX_SCANOUTS) return 0;
     LOCK();
-    int on = vgpu_shown(&sw, &sh);
+    int on = vgpu_shown((uint32_t)head, &sw, &sh);
     if (on) { *w = (int)sw; *h = (int)sh; }
     UNLOCK();
     return on;
 }
-/* The scanout's pixels into out (0x00RRGGBB), cursor on top. Called from a
- * window's or the control port's thread. Under the device lock only the
- * copying is done - the rows as they are, into out itself, and the cursor
- * image - and the conversion runs after it (review D8: a 16384x16384
- * scanout is 1 GB of conversion; the vCPUs waited for all of it). */
-static void vgpu_render(uint32_t *out, int w, int h)
+static int vgpu_size(int *w, int *h) { return vgpu_head_size(0, w, h); }
+static int vgpu_heads(void) { LOCK(); int n = (int)vgpu.nscan; UNLOCK(); return n; }
+/* The desktop the tablet spans, and where monitor head's picture sits in
+ * it (dev_display.h's layout). Caller holds LOCK().
+ * With X11 (and the Linux console) the guest scans every monitor out of
+ * one framebuffer: each SET_SCANOUT names the same resource, and its
+ * rectangle is where that monitor is in the guest's desktop - the
+ * arrangement the user made in the guest. So when every monitor with a
+ * picture shows the same resource, the desktop is that framebuffer from
+ * 0,0 to the farthest right and bottom edge of a monitor (what an X screen
+ * and its absolute pointer cover), and monitor k is at its rectangle's x, y.
+ * Otherwise (each monitor its own buffer at 0,0, as Wayland compositors
+ * do; monitor 1 still black) the arrangement is not known: side by side,
+ * left to right in number order, tops aligned, as GET_DISPLAY_INFO reports.
+ * The rectangles were checked against their resource at SET_SCANOUT (or
+ * the snapshot load) and are checked again here against the resource as
+ * it is now; anything that does not fit falls back to side by side. */
+static int vgpu_layout_shared(int head, int *x, int *y, int *tw, int *th)
+{
+    uint32_t id = 0, n = 0;
+    for (uint32_t s = 0; s < vgpu.nscan && s < VGPU_MAX_SCANOUTS; s++) {
+        uint32_t w, h;
+        if (!vgpu_shown(s, &w, &h)) continue;
+        if (!vgpu.so[s].res || (id && vgpu.so[s].res != id)) return 0;   /* black, or a buffer of its own */
+        id = vgpu.so[s].res;
+        n++;
+    }
+    const VgpuRes *r = id ? vgpu_find(id) : NULL;
+    if (!r || !n) return 0;
+    uint64_t ex = 0, ey = 0;
+    int ok = 0;
+    for (uint32_t s = 0; s < vgpu.nscan && s < VGPU_MAX_SCANOUTS; s++) {
+        uint32_t w, h;
+        if (!vgpu_shown(s, &w, &h)) continue;
+        const VgpuScanout *so = &vgpu.so[s];
+        uint64_t x1 = (uint64_t)so->x + so->w, y1 = (uint64_t)so->y + so->h;
+        if (!so->w || !so->h || x1 > r->w || y1 > r->h) return 0;   /* r->w, r->h <= VGPU_MAX_DIM */
+        if (x1 > ex) ex = x1;
+        if (y1 > ey) ey = y1;
+        if ((int)s == head) { *x = (int)so->x; *y = (int)so->y; ok = 1; }
+    }
+    *tw = (int)ex; *th = (int)ey;
+    return ok ? 1 : -1;   /* -1: the desktop is known, head is not in it */
+}
+static int vgpu_layout(int head, int *x, int *y, int *tw, int *th)
+{
+    int ok = 0;
+    uint32_t sx = 0, mh = 0;
+    *x = *y = *tw = *th = 0;
+    LOCK();
+    int sh = vgpu_layout_shared(head, x, y, tw, th);
+    if (sh) { UNLOCK(); return sh > 0; }
+    *x = *y = 0;
+    for (uint32_t s = 0; s < vgpu.nscan; s++) {
+        uint32_t w, h;
+        if (!vgpu_shown(s, &w, &h)) continue;
+        if ((int)s == head) { *x = (int)sx; ok = 1; }
+        sx += w;                                /* at most 4 x DISPLAY_MAX_W */
+        if (h > mh) mh = h;
+    }
+    UNLOCK();
+    *tw = (int)sx; *th = (int)mh;
+    return ok;
+}
+/* Scanout head's pixels into out (0x00RRGGBB), cursor on top if it is on
+ * that scanout. Called from a window's or the control port's thread. Under
+ * the device lock only the copying is done - the rows as they are, into
+ * out itself, and the cursor image - and the conversion runs after it
+ * (review D8: a 16384x16384 scanout is 1 GB of conversion; the vCPUs
+ * waited for all of it). */
+static void vgpu_head_render(int head, uint32_t *out, int w, int h)
 {
     uint32_t cpx[VGPU_CURSOR * VGPU_CURSOR];
+    if (head < 0 || head >= VGPU_MAX_SCANOUTS) { memset(out, 0, (size_t)w * (size_t)h * 4); return; }
     LOCK();
-    VgpuRes *r = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
-    if (!r || (uint32_t)w != vgpu_cap(vgpu.so_w, DISPLAY_MAX_W) || (uint32_t)h != vgpu_cap(vgpu.so_h, DISPLAY_MAX_H)) {   /* no scanout: black */
+    const VgpuScanout *so = &vgpu.so[head];
+    VgpuRes *r = so->res ? vgpu_find(so->res) : NULL;
+    /* the rectangle inside the resource: SET_SCANOUT checked it; checked
+     * again here, as a snapshot's scanouts come from another section */
+    if (!r || !r->px || (uint32_t)w != vgpu_cap(so->w, DISPLAY_MAX_W) || (uint32_t)h != vgpu_cap(so->h, DISPLAY_MAX_H) ||
+        (uint64_t)so->x + so->w > r->w || (uint64_t)so->y + so->h > r->h) {   /* no scanout: black */
         UNLOCK();
         memset(out, 0, (size_t)w * (size_t)h * 4);
         return;
     }
-    for (int y = 0; y < h; y++)    /* SET_SCANOUT checked that the rectangle is inside r; w, h are within it */
-        memcpy(out + (size_t)y * (size_t)w, r->px + (((uint64_t)vgpu.so_y + (uint64_t)y) * r->w + vgpu.so_x) * 4, (size_t)w * 4);
-    int ri = r->ri, gi = r->gi, bi = r->bi, cur_on = vgpu.cur_on, x0 = 0, y0 = 0;
+    for (int y = 0; y < h; y++)    /* w, h are within the rectangle */
+        memcpy(out + (size_t)y * (size_t)w, r->px + (((uint64_t)so->y + (uint64_t)y) * r->w + so->x) * 4, (size_t)w * 4);
+    int ri = r->ri, gi = r->gi, bi = r->bi, x0 = 0, y0 = 0;
+    int32_t cx, cy;
+    int cur_on = vgpu_cursor_on((uint32_t)head, &cx, &cy);
     if (cur_on) {
-        int32_t cx, cy;
-        vgpu_cursor_at(&cx, &cy);
         x0 = cx - vgpu.cur_hx; y0 = cy - vgpu.cur_hy;
         memcpy(cpx, vgpu.cur_px, sizeof cpx);
     }
@@ -1252,6 +1440,8 @@ static void vgpu_render(uint32_t *out, int w, int h)
     }
 }
 
+static void vgpu_render(uint32_t *out, int w, int h) { vgpu_head_render(0, out, w, h); }
+
 /* ---- set-up */
 static void vgpu_pci_hook(PciFn *f)
 {
@@ -1275,18 +1465,24 @@ void virtio_gpu_register(void)
     v->qmax[0] = VGPU_QSIZE; v->qmax[1] = VGPU_CQSIZE;
     v->devcfg_len = 16;            /* events_read, events_clear, num_scanouts, num_capsets */
     v->dev_features = VGPU_F_EDID;
-    vg_p32(v->devcfg + 8, 1);
+    if (g_monitors < 1 || g_monitors > VGPU_MAX_SCANOUTS) g_monitors = 1;   /* opts_parse() allows 1-4 only */
+    vgpu.nscan = (uint32_t)g_monitors;
+    vg_p32(v->devcfg + 8, vgpu.nscan);             /* num_scanouts */
     vgpu_refresh_3d();              /* -gpu3d on + a host backend: feature VIRGL, num_capsets */
     v->queue_notify = vgpu_notify;
     v->dev_reset = vgpu_reset;
     v->devcfg_write = vgpu_cfg_write;
     v->ctx = &vgpu;
-    vgpu.disp_w = VGPU_DEF_W; vgpu.disp_h = VGPU_DEF_H;
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++) { vgpu.so[s].disp_w = VGPU_DEF_W; vgpu.so[s].disp_h = VGPU_DEF_H; }
     virtio_register(v);
     vga_pci_hook = vgpu_pci_hook;
     vga_cfg_hook = vio_cfg_written;
     display_ext.size = vgpu_size;
     display_ext.render = vgpu_render;
+    display_ext.heads = vgpu_heads;
+    display_ext.head_size = vgpu_head_size;
+    display_ext.head_render = vgpu_head_render;
+    display_ext.layout = vgpu_layout;
 }
 
 /* ---------------------------------------------------------- snapshot
@@ -1425,8 +1621,9 @@ int vgpu_snap_ok(char *why, size_t n)
 static void vgpu_save_body(SnapBuf *b, int only2d)
 {
     snap_put_vio(b, &vgpu.v);
-    snap_pu32(b, vgpu.disp_w); snap_pu32(b, vgpu.disp_h);
-    snap_pu32(b, vgpu.so_res); snap_pu32(b, vgpu.so_x); snap_pu32(b, vgpu.so_y); snap_pu32(b, vgpu.so_w); snap_pu32(b, vgpu.so_h);
+    const VgpuScanout *so = &vgpu.so[0];   /* monitor 1; the others in VGPM (snap_save_vgpm()) */
+    snap_pu32(b, so->disp_w); snap_pu32(b, so->disp_h);
+    snap_pu32(b, so->res); snap_pu32(b, so->x); snap_pu32(b, so->y); snap_pu32(b, so->w); snap_pu32(b, so->h);
     snap_pu8(b, (uint8_t)vgpu.cur_on);
     snap_pu32(b, VGPU_CURSOR * VGPU_CURSOR);
     for (int i = 0; i < VGPU_CURSOR * VGPU_CURSOR; i++) snap_pu32(b, vgpu.cur_px[i]);
@@ -1550,6 +1747,7 @@ static void vgpu_snap_to_renderer(void)
         if (iov) {
             for (uint32_t k = 0; k < rs->nback; k++) { iov[k].base = gpa_ptr(rs->back[k].addr, rs->back[k].len); iov[k].len = rs->back[k].len; }
             rc = gpu3d_backend->res_attach(rs->id, iov, rs->nback);
+            if (!rc) vgpu_pin(rs, 1);
             free(iov);
         }
         if (!rc) rc = gpu3d_backend->transfer(0, rs->id, 1, 0, 0, 0, rs->w, rs->h, 1, 0, 0, 0, 0);
@@ -1595,7 +1793,7 @@ static int vgpu_load_back(SnapRd *r, int apply, VgpuRes *rs, VgpuLoad *L)
     for (uint32_t s = 0; s < nb; s++) {
         VgpuSeg sg;
         if (!snap_gu64(r, &sg.addr) || !snap_gu64(r, &sg.start) || !snap_gu32(r, &sg.len) ||
-            sg.start != total || gpa_ptr(sg.addr, sg.len) == NULL) return 0;
+            sg.start != total || !gpa_snap_ok(sg.addr, sg.len)) return 0;
         total += sg.len;
         if (rs->back) rs->back[s] = sg;
     }
@@ -1712,9 +1910,18 @@ static int vgpu_load_3d(SnapRd *r, int apply, VgpuLoad *L)
     (void)apply;
     return 1;
 }
+/* The snapshot's num_scanouts (its device configuration), as the last
+ * VGP0/VGP1 checked it: VGPM's count must match it. */
+static uint32_t vgpu_snap_nscan = 1;
 /* The scanout and cursor within what the commands allow. */
 static int vgpu_load_final(const VgpuLoad *L)
 {
+    uint32_t ns = vg_u32(L->t.devcfg + 8);   /* the file's, as the guest's driver read it */
+    if (ns < 1 || ns > VGPU_MAX_SCANOUTS) return 0;
+    if (ns > (uint32_t)g_monitors)
+        return snap_fail("the snapshot was taken with -monitors %u; start this VM with -monitors %u (vslop-manager: "
+                         "Settings > Display > Monitors)", ns, ns);
+    vgpu_snap_nscan = ns;
     if (L->so[0]) {   /* inside its resource, as vgpu_cmd_scanout() requires */
         const VgpuRes *sr = NULL;
         for (uint32_t j = 0; j < VGPU_MAX_RES; j++) if (L->res[j].id == L->so[0]) sr = &L->res[j];
@@ -1733,6 +1940,18 @@ static int vgpu_piece_write(void *arg, const VgpuRes *r, uint32_t level, uint32_
     int rc = gpu3d_backend->res_io(r->id, 1, level, 0, 0, z, w, h, 1, stride, lstride, (void *)(uintptr_t)*at, (size_t)bytes);
     *at += bytes;
     return !rc;
+}
+/* A 3D resource on a scanout after a load: its staging pixels made and
+ * read back from the renderer, as RESOURCE_FLUSH does. */
+static void vgpu_staging(uint32_t id)
+{
+    VgpuRes *so = id ? vgpu_find(id) : NULL;
+    if (!so || !so->is3d || so->px || !vgpu_3d_on()) return;
+    uint64_t bytes = (uint64_t)so->w * so->h * 4;
+    if (bytes <= VGPU_MEM_BUDGET - vgpu.mem_used && (so->px = (uint8_t *)calloc(1, (size_t)bytes)) != NULL) {
+        vgpu.mem_used += bytes;
+        if (gpu3d_backend->read_rect(so->id, 0, 0, so->w, so->h, so->px)) memset(so->px, 0, (size_t)bytes);
+    }
 }
 /* VGP1 applied (under the lock, after vgpu_load_apply()): the 3D resources
  * made again with their backing and contents, then the contexts with their
@@ -1766,19 +1985,13 @@ static void vgpu_load_apply_3d(VgpuLoad *L)
             if (iov) {
                 for (uint32_t k = 0; k < rs->nback; k++) { iov[k].base = gpa_ptr(rs->back[k].addr, rs->back[k].len); iov[k].len = rs->back[k].len; }
                 rc = gpu3d_backend->res_attach(rs->id, iov, rs->nback);
+                if (!rc) vgpu_pin(rs, 1);
                 free(iov);
             }
             if (rc) vlog(LOG_WARN, "virtio-gpu: snapshot load: 3D resource %u: its backing was not handed over\n", rs->id);
         }
     }
-    VgpuRes *so = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
-    if (so && so->is3d) {   /* the scanout's staging pixels, read back as RESOURCE_FLUSH does */
-        uint64_t bytes = (uint64_t)so->w * so->h * 4;
-        if (bytes <= VGPU_MEM_BUDGET - vgpu.mem_used && (so->px = (uint8_t *)calloc(1, (size_t)bytes)) != NULL) {
-            vgpu.mem_used += bytes;
-            if (gpu3d_backend->read_rect(so->id, 0, 0, so->w, so->h, so->px)) memset(so->px, 0, (size_t)bytes);
-        }
-    }
+    vgpu_staging(vgpu.so[0].res);   /* the scanout's staging pixels, read back as RESOURCE_FLUSH does */
     for (uint32_t c = 0; c < L->nctx; c++) {
         const VgpuLoadCtx *x = &L->ctx[c];
         vgpu.ctx[c] = x->id;
@@ -1824,14 +2037,30 @@ static void vgpu_load_apply(VgpuLoad *L)
     memset(L->res, 0, VGPU_MAX_RES * sizeof *L->res);   /* now vgpu's */
     vgpu.mem_used = L->mem;
     if (vgpu_3d_on()) vgpu_snap_to_renderer();   /* -gpu3d on: the 2D resources the renderer's again */
-    vgpu.disp_w = L->dw; vgpu.disp_h = L->dh;
-    vgpu.so_res = L->so[0]; vgpu.so_x = L->so[1]; vgpu.so_y = L->so[2]; vgpu.so_w = L->so[3]; vgpu.so_h = L->so[4];
+    VgpuScanout *so = &vgpu.so[0];
+    so->disp_w = L->dw; so->disp_h = L->dh;
+    so->res = L->so[0]; so->x = L->so[1]; so->y = L->so[2]; so->w = L->so[3]; so->h = L->so[4];
+    /* how many monitors the guest's driver was given (vgpu_load_final()
+     * checked it); monitors 2-4 come from VGPM, else stay empty (a
+     * snapshot from before 0.7, or of one monitor) */
+    vgpu.nscan = vgpu_snap_nscan;
+    for (uint32_t s = 1; s < VGPU_MAX_SCANOUTS; s++) {
+        vgpu.so[s].res = vgpu.so[s].x = vgpu.so[s].y = vgpu.so[s].w = vgpu.so[s].h = 0;
+        vgpu.so[s].next.res = 0;
+        vgpu.so[s].unplugged = 0;   /* connected, unless VGPM (layout 2) says otherwise */
+    }
+    vgpu.cur_so = vgpu.hp_so = 0; vgpu.hp_on = 0;
     vgpu.cur_on = L->con; memcpy(vgpu.cur_px, L->cur, sizeof vgpu.cur_px);
     vgpu.cur_x = (int32_t)L->cx; vgpu.cur_y = (int32_t)L->cy; vgpu.cur_hx = (int32_t)L->hx; vgpu.cur_hy = (int32_t)L->hy;
+    /* one plane, the one saved (VGPM may move it to another scanout): the
+     * guest's next UPDATE_CURSOR sets the others again */
+    vgpu.cur_vis = vgpu.cur_on ? 1 : 0;
+    vgpu.cur_sx[0] = vgpu.cur_x; vgpu.cur_sy[0] = vgpu.cur_y;
 }
 static void vgpu_load_done(void)
 {
-    display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h);
+    for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++)
+        display_mark_dirty_head((int)s, 0, 0, (int)vgpu.so[s].disp_w, (int)vgpu.so[s].disp_h);
     vgpu.more = 3;   /* commands the saved machine may have left waiting: vgpu_poll() looks */
 }
 int snap_load_vgpu(SnapRd *r, int apply)
@@ -1873,4 +2102,85 @@ int snap_load_vgpu1(SnapRd *r, int apply)
     }
     vgpu_load_free(L);
     return ok;
+}
+
+/* ---- VGPM (0.7): monitors 2-4 (-monitors). Written after VGP0/VGP1 and
+ * only while the guest has more than one scanout, so a one-monitor
+ * snapshot is byte for byte what it was before (an older vslop loads it);
+ * a snapshot without VGPM loads as one monitor. Body: layout version, the
+ * scanout count (= the device configuration's num_scanouts, which VGP0
+ * holds), then for scanouts 1..count-1 the size asked of the guest and the
+ * scanout (resource, x, y, w, h), then the cursor's scanout. Checked
+ * before anything is applied: sizes as vgpu_req_clamp() makes them at
+ * most, a count equal to VGP0's; the resources only at apply, against what
+ * VGP0/VGP1 made (a scanout naming none, or outside it, is shown black, as
+ * after the guest's own SET_SCANOUT 0).
+ * Layout 2 (written only while a monitor is disconnected, so a snapshot
+ * with every monitor connected stays layout 1): one more word after the
+ * cursor's scanout, bit k = scanout k disconnected (bit 0 and bits past
+ * the count refused). Layout 1 loads with every monitor connected. */
+#define VGPU_SNAPM_LAYOUT 1u
+#define VGPU_SNAPM_LAYOUT_PLUG 2u
+void snap_save_vgpm(SnapBuf *out)
+{
+    LOCK();
+    uint32_t n = g_vga_virtio ? vgpu.nscan : 1;
+    if (n <= 1) { UNLOCK(); return; }
+    uint32_t unplugged = 0;
+    for (uint32_t s = 1; s < n; s++) if (vgpu.so[s].unplugged) unplugged |= 1u << s;
+    SnapBuf b = { 0 };
+    snap_pu32(&b, unplugged ? VGPU_SNAPM_LAYOUT_PLUG : VGPU_SNAPM_LAYOUT);
+    snap_pu32(&b, n);
+    for (uint32_t s = 1; s < n; s++) {
+        const VgpuScanout *so = &vgpu.so[s];
+        snap_pu32(&b, so->disp_w); snap_pu32(&b, so->disp_h);
+        snap_pu32(&b, so->res); snap_pu32(&b, so->x); snap_pu32(&b, so->y); snap_pu32(&b, so->w); snap_pu32(&b, so->h);
+    }
+    snap_pu32(&b, vgpu.cur_so);
+    if (unplugged) snap_pu32(&b, unplugged);
+    UNLOCK();
+    snap_section(out, SNAP_T_VGPM, &b);
+}
+int snap_load_vgpm(SnapRd *r, int apply)
+{
+    uint32_t layout, n, v[VGPU_MAX_SCANOUTS][7], cso, unplugged = 0;
+    if (!snap_gu32(r, &layout) || !snap_gu32(r, &n)) return 0;
+    if (layout != VGPU_SNAPM_LAYOUT && layout != VGPU_SNAPM_LAYOUT_PLUG)
+        return snap_fail("the snapshot's monitors are in layout %u; this vslop reads %u and %u", layout, VGPU_SNAPM_LAYOUT,
+                         VGPU_SNAPM_LAYOUT_PLUG);
+    if (!g_vga_virtio || n < 2 || n > VGPU_MAX_SCANOUTS || n != vgpu_snap_nscan) return 0;   /* VGP0 came first, with the same count */
+    for (uint32_t s = 1; s < n; s++) {
+        for (int i = 0; i < 7; i++) if (!snap_gu32(r, &v[s][i])) return 0;
+        if (!v[s][0] || v[s][0] > VGPU_REQ_MAX_W || !v[s][1] || v[s][1] > VGPU_REQ_MAX_H) return 0;
+        if (v[s][2] && (!v[s][5] || !v[s][6] || v[s][5] > VGPU_MAX_DIM || v[s][6] > VGPU_MAX_DIM)) return 0;
+        if (v[s][3] > VGPU_MAX_DIM || v[s][4] > VGPU_MAX_DIM || v[s][5] > VGPU_MAX_DIM || v[s][6] > VGPU_MAX_DIM) return 0;
+    }
+    if (!snap_gu32(r, &cso) || cso >= n) return 0;
+    if (layout == VGPU_SNAPM_LAYOUT_PLUG && (!snap_gu32(r, &unplugged) || !unplugged || (unplugged & 1u) || unplugged >> n))
+        return 0;   /* monitor 1 is never disconnected; n <= 4, so the shift is in range */
+    if (!apply) return 1;
+    LOCK();
+    vgpu.nscan = n;
+    for (uint32_t s = 1; s < n; s++) {
+        VgpuScanout *so = &vgpu.so[s];
+        so->disp_w = v[s][0]; so->disp_h = v[s][1];
+        so->res = v[s][2]; so->x = v[s][3]; so->y = v[s][4]; so->w = v[s][5]; so->h = v[s][6];
+        so->next.res = 0;
+        const VgpuRes *rs = so->res ? vgpu_find(so->res) : NULL;
+        if (so->res && (!rs || (uint64_t)so->x + so->w > rs->w || (uint64_t)so->y + so->h > rs->h ||
+                        (rs->is3d && (!rs->fmt || rs->target != VGPU_TARGET_2D || rs->array_size != 1 || rs->depth != 1)))) {
+            vlog(LOG_WARN, "virtio-gpu: snapshot load: monitor %u's scanout names no resource it fits; black\n", s + 1);
+            so->res = 0;
+        }
+        so->unplugged = (uint8_t)(unplugged >> s & 1u);
+        vgpu_staging(so->res);
+        display_mark_dirty_head((int)s, 0, 0, (int)so->disp_w, (int)so->disp_h);
+    }
+    vgpu.cur_so = cso;
+    if (vgpu.cur_vis) {   /* VGP0 put the saved plane on scanout 0 */
+        vgpu.cur_vis = (uint8_t)(1u << cso);
+        vgpu.cur_sx[cso] = vgpu.cur_x; vgpu.cur_sy[cso] = vgpu.cur_y;
+    }
+    UNLOCK();
+    return 1;
 }

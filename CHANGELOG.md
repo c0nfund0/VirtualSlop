@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `vslop -resize` also makes VHD and VHDX disks larger, dynamic and fixed
+  (a VHD to 2040 GB, the format's limit), whole at every step if vslop or
+  the host stops midway (docs/USAGE.md "Disk space"). Refused as for a
+  VDI: snapshots, linked clones, a snapshot's own image, a disk in use;
+  now also a disk whose `snapshots.cfg` or `linked-clones.cfg` cannot be
+  read. A dynamic VHD whose file ends in a sector of zeros (a power
+  failure while it grew) opens with the footer's copy at its start.
+  Checked with qemu-img on Linux; not yet with Hyper-V.
 - The HCS engine has a network: a VM with a network card gets one
   adapter on Hyper-V's Default Switch (NAT), through an HCN endpoint
   vslop makes for the run and deletes after it (a crashed run's at the
@@ -133,6 +141,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   descriptor, XML entities, and sizes past their bounds are refused, and
   a failed or cancelled import leaves nothing behind (docs/USAGE.md
   "Importing an appliance").
+- Export of a VM as an OVA appliance for VirtualBox, VMware and other
+  OVF importers: `vslop export NAME FILE.ova [--force] [--dry-run]`, and
+  in vslop-manager a powered-off VM's Export as appliance (OVA)..., with
+  a summary first, a progress bar and Cancel. The disks go as
+  streamOptimized VMDK (compressed, empty areas left out) in their current
+  state, also under snapshots; the descriptor (OVF 1.0) holds the name,
+  operating system, CPUs, memory, UEFI and Secure Boot, the disk
+  controllers (IDE, SATA, NVMe), CD drives, NAT cards, USB and sound; a
+  SHA-256 manifest is added. The summary says what does not travel (the
+  TPM's state: suspend BitLocker first; snapshots and a saved state) and
+  gives, for the VM's own disks, the commands that convert them by hand
+  for QEMU, VirtualBox and VMware. A running VM is refused, an existing
+  file is replaced only with `--force`, and a failed or cancelled export
+  leaves no partial file (docs/USAGE.md "Exporting an appliance").
 - vslbench64 disk tests: the benchmark OS drives an AHCI, NVMe or
   virtio-blk disk with its own drivers, so every VM is measured through
   the same guest driver. Rows: a 4 KB random read at queue depth 1 (time
@@ -143,7 +165,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   other disk is left alone. `vslbench-host -disk-bench FILE` times the
   host's own disk the same way, with or without the host's file cache.
   The comparison page has a Disk group (bench/b64/HOWTO.txt "Disk tests").
-
 - VHD disks on vslop's own engine: a `.vhd` (fixed or dynamic, as
   Hyper-V, Virtual PC, qemu-img or the HCS engine's conversion writes it)
   is read and written in place, as `-hda`, a `-drive`, a vm.cfg disk line
@@ -151,17 +172,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   file's bytes. The HCS engine uses the same file as it is, so a VM on a
   VHD switches engines with no conversion; the two never open it at once.
   `vslop clone` copies a VHD into a new VHD. Refused with the reason: a
-  differencing VHD, VHDX, and snapshots, linked clones and `-resize` of a
+  differencing VHD, VHDX, and snapshots and linked clones of a
   VHD (VHDX, differencing disks, snapshots and linked clones: below). The manager's disk pickers and Attach disk list `.vhd`.
-
 - VHDX disks on vslop's own engine: a `.vhdx` (fixed or dynamic, with
   512-byte logical sectors, as Hyper-V makes them) is read and written in
   place, its log replayed after a crash; the HCS engine runs the same
   file, so a Hyper-V VM's disk opens without converting. `vslop -create
   disk.vhdx MB` makes one, `vslop clone` copies into one, Attach disk and
   `disk attach` take one. Refused with the reason: 4096-byte logical
-  sectors and `-resize` of a VHDX (docs/DISK_FORMATS.md).
-
+  sectors (docs/DISK_FORMATS.md).
 - Disk snapshots and linked clones of VHD and VHDX disks: `vslop
   -snapshot` and the manager's snapshot actions make differencing VHDs or
   VHDXs (`Snapshots/{UUID}.vhd`, `.vhdx`) instead of refusing, with the
@@ -175,11 +194,144 @@ moves those lines under a new version heading (docs/RELEASING.md).
   size and depth checked; SECURITY.md "VHD and VHDX chains"). A VHDX left
   with a log to replay now opens read-only with the replay held in
   memory, the file unchanged.
+- An empty CD drive in every VM started without `-cdrom` or
+  `-guest-tools` (`-cd-drive on`, the default; `-cd-drive off` or vm.cfg
+  `cd-drive = off` leaves it out), so a disc can go in while the VM
+  runs. The VM window's Devices > Insert disc... opens a file picker for
+  any disc image, and Insert Guest Tools CD and the control port's
+  `cdrom insert` work without a CD given at start. The drive goes on the
+  highest free AHCI port or the IDE secondary master, so disks keep
+  their places and the boot order is unchanged. Machine snapshots and
+  saved states taken without the drive (by older vslops too) still load,
+  and the disc in the drive no longer refuses a load (docs/USAGE.md
+  "Changing the disc while the VM runs").
+- Removing a disk that has snapshots: `vslop -snapshot VM detach-disk
+  DISK merge|keep`, and in vslop-manager Settings > Storage > Remove,
+  which asks. `merge` deletes that disk's snapshots, merging its layers
+  into the disk's own file, which then holds the disk as it was last;
+  `keep` sets them aside in snapshots.cfg, untouched, to merge later. In
+  both cases the other disks keep their snapshots, and the next snapshot
+  is no longer refused with "put the disks back in vm.cfg". A
+  snapshots.cfg with a disk set aside has new keys (`aside`,
+  `aside-top`, `aside-images`), which a vslop older than 0.7 refuses
+  (docs/VM_FORMAT.md, docs/USAGE.md "Disk snapshots").
+- Combine a VM's snapshots: `vslop -snapshot VM combine -yes` and
+  vslop-manager's Snapshots > Combine... delete every snapshot and leave
+  each disk one image holding its current state, at the path vm.cfg
+  names (a raw base stays raw, a VDI base becomes a dynamic VDI with the
+  same UUID). Without `-yes` the command lists the snapshots and saved
+  running states it would delete and changes nothing; the manager asks
+  with the same list. The new image is written next to the old one and
+  renamed over it before any snapshot file is deleted, so a crash or a
+  full drive leaves a VM that starts with its current state; `repair`
+  undoes or finishes it. Refused while the VM runs and for linked clones
+  and their sources. A disk set aside by `detach-disk ... keep` is
+  combined too (its file then holds the disk as it was last and leaves
+  the snapshots); the list and the manager's question name it. One that
+  lies outside the VM's folder is refused with the command to merge it
+  first (`detach-disk PATH merge`). Raw and VDI disks only: with a VHD or
+  VHDX disk, combine and `detach-disk` are refused before anything
+  changes (delete the snapshots one by one).
+- Progress for deleting a snapshot, for combining and for `detach-disk
+  merge`: vslop prints
+  `Merging: 1.2 GB of 3.4 GB (35%)` on one updating line, counting the
+  snapshot images' data blocks it has read (so it ends at 100%), and the
+  manager's Snapshots window shows that line with a bar that fills,
+  instead of only a busy marquee.
+- Drag and drop of files between the host and the guest, through the
+  guest agent, off by default and turned on per VM (vslop-manager
+  Settings > Shared folders > "Drag and drop", or `-agent-files both`).
+  Files dropped together on the VM window, or chosen in Devices > Send
+  files to the guest..., go as one batch; the window's title shows the
+  progress and how many arrived, and the 0.7 guest agent (protocol 3)
+  opens its Downloads\vslop folder once they are all in (Linux:
+  `xdg-open` on a desktop, `--no-open` to stop it). The manager also sets
+  the host folder files from the guest go to ("Files from the guest go
+  to", `-agent-dir`). Files from the guest whose names Explorer would
+  read just by showing the folder (`.lnk`, `.url`, `.scf`,
+  `desktop.ini`, ...) get a `_` at the end of the name, and a run takes
+  at most 10000 files from the guest. Older guest agents keep working
+  without the folder being opened once per drop.
+- Seamless mode on Windows hosts: View > Seamless mode (Host+S) shows
+  only the guest's windows, and its taskbar, on the host's desktop -
+  the VM window drops its frame, lies at the corner of its monitor at the
+  guest screen's size and is shaped to the windows the 0.7 guest agent
+  reports (protocol 3, WIN_WATCH/WIN_LIST); clicks beside them reach the
+  host's own programs. For Windows guests and Linux guests on X11 (the
+  guest tools install `wmctrl` and `xwininfo`; Wayland cannot report
+  windows), with a USB or virtio tablet, on the native engine. It ends by itself when the agent
+  goes away or the guest screen changes size. Design and limits:
+  docs/SEAMLESS_DESIGN.md.
+- A microphone for the guest: the HD Audio card now has a microphone jack
+  that Linux's and Windows' built-in drivers show as a microphone. It is
+  off by default, and the guest then records silence. `-mic on` (vm.cfg
+  `mic = on`, vslop-manager Settings > Sound "Microphone") gives the guest
+  this computer's default microphone (Windows: WASAPI; Linux: ALSA).
+  vslop opens it only while the guest records and closes it when the
+  recording stops. The VM window's Devices > Microphone and the control
+  port's `mic on|off` switch it while the VM runs. The guest's rate and
+  format (44.1/48 kHz, 16-bit, mono or stereo) are converted. Snapshots
+  of a VM with sound from older versions still load (docs/USAGE.md
+  "Microphone").
+- Several monitors: `-monitors N` (1-4, default 1; vm.cfg `monitors`,
+  vslop-manager Settings > Display > Monitors) gives `-vga virtio` N
+  displays. The guest sees N connected outputs, each with its own size;
+  on a Windows host each of monitors 2-4 has its own window ("NAME -
+  Monitor 2"), which shows that monitor, asks the guest for its size when
+  resized, takes keys, and with the USB or virtio tablet sends the pointer
+  in coordinates of the whole desktop (the monitors side by side, left to
+  right, or as the guest arranged them when it shows them from one
+  framebuffer: X11 desktops, the console; Wayland keeps the number
+  order). Its X disconnects the monitor (the guest sees it unplugged);
+  the VM window's Devices > Monitors and the control port's `monitor N
+  on|off` connect and disconnect monitors 2-4 while the VM runs, and a
+  snapshot keeps which are connected. Linux guests (virtio_gpu) use every monitor.
+  **Windows guests with viogpudo show monitor 1 only**: that driver
+  draws on its first output alone. Monitors work with and without
+  `-gpu3d`. The control port's `screen`, `screenshot`, `resize` and
+  `mouse` take `monitor=N` as their last word, and `-vnc` takes
+  `,monitor=N`. Snapshots keep monitors 2-4 in a new optional section; a
+  snapshot of one monitor is written as before, and an older snapshot
+  loads as one monitor.
+- Network cable: each card's cable can be pulled out and plugged in while
+  the VM runs, from the VM window's Devices > Network cable (one item per
+  card, ticked while connected; also in the host key's pop-up menu) or
+  the control port's `nic N link on|off` (`nic` lists the cards). The
+  guest sees the link go down and up as from real hardware (e1000e:
+  STATUS.LU, the PHY's link bits and the link-change interrupt;
+  virtio-net: the LINK_UP status and a configuration interrupt), and no
+  frames move while it is out. `link=off` on a `-net`/`-nic` card or a
+  vm.cfg `net` line starts it unplugged. Snapshots keep a pulled cable;
+  older ones load connected (docs/USAGE.md "Network cable").
+- A disk can be made larger while the guest runs: the control port's
+  `disk grow DISK SIZE` (`disk list` names the disks), the VM window's
+  Devices > Grow disk, and vslop-manager's Settings > Storage > Size...,
+  which now works on a running VM. For the boot
+  disk on NVMe (the guest gets the Namespace Attribute Changed event,
+  which vslop's controller now offers) and disks on virtio-blk (a
+  configuration change). A SATA or IDE disk cannot tell the guest and is
+  refused with the reason. Only larger, never smaller; the partition is
+  extended in the guest afterwards. Raw images and dynamic VDI, VHD and
+  VHDX; with a fixed one, shut the VM down first. Tested with Linux
+  guests.
+- A VM's memory can be changed while it runs, up to a maximum set before
+  the start (`-mem-max`, vm.cfg `mem-max`, vslop-manager's Settings >
+  System): the control port's `memory set SIZE` and `memory`, the VM
+  window's Machine > Memory..., and Settings > System > Memory now...
+  Memory the guest gives back returns to the host. The guest needs a
+  virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem`, now on
+  the guest tools disc). Without a maximum nothing changes. Not on the HCS
+  engine (greyed there).
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc
   (`vslop-tools.iso`, in every package), no longer a separate file beside
   vslop.
+- The guest agent's file transfer (`-agent-files`, vm.cfg `agent-files`)
+  is off by default: drops on the window, the control port's `drop` and
+  the guest's Send to > VirtualSlop host need `agent-files = both` (or the
+  manager's new "Drag and drop" tick box) for the VM. A VM that used file
+  transfer before needs that line. The clipboard stays on.
 
 ### Fixed
 - The mouse, the keyboard and the guest's clock no longer stutter while a
@@ -195,6 +347,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   unchanged. Tested with Linux guests on KVM; not run on Windows yet.
   `VSLOP_DEBUG=diskinline` turns the workers off
   (docs/DISK_LOCKING.md).
+- vslop-manager: the "Show:" row above the VM list sometimes took half the
+  window until the window was resized.
 - Linux guest tools: on an X11 desktop that does not follow the VM
   window's size itself (Xfce, as in Kali), the agent now switches the
   screen to it (`--no-resize`: off).
@@ -250,6 +404,122 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- AltGr characters (`| { } [ ] @ \ $ €` on a Finnish or other Nordic
+  layout) could type nothing in the VM window and the `-attach` viewer on
+  a Windows host: the left Ctrl Windows makes up for AltGr could reach the
+  window before its right Alt (a low-level keyboard hook, vslop's own with
+  `-host-key win` or another program's, is called between the two) and
+  went to the guest, which then saw Ctrl+AltGr; its key-up could then be
+  dropped, leaving Ctrl held. A lone left Ctrl now waits up to 40 ms for its right
+  Alt; the guest gets right Alt (E0 38) alone, and a real left Ctrl is
+  passed on in order (at once when another key follows it).
+- `vslop -snapshot VM repair` matches an interrupted operation's
+  `pending` value whole: a damaged value such as `delete 1x` was read as
+  `delete 1` and deleted snapshot 1; now anything but the exact forms
+  only finishes the cleanup. The refusal that lists vm.cfg's disks and
+  the snapshots' disks, and the combine list, print the disk names from
+  snapshots.cfg through the terminal filter.
+- `vslop set NAME uuid=...` changed the UUID of a VM whose TPM state is
+  encrypted for the Windows user (`tpm-protect = user`). The encrypted
+  state is bound to the VM's UUID, so the TPM's keys were lost at the next
+  start (BitLocker then asks for its recovery key). It is refused now while
+  the state file is encrypted, also when vm.cfg already says
+  `tpm-protect = none` but the VM has not started since, saying to keep
+  the UUID or to turn tpm-protect off and start the VM once first.
+  vslop-manager's Settings looks at the state file the same way.
+  `vslop clone` says that the TPM's state is not copied (the clone gets a
+  new UUID and a new, empty TPM).
+- A download through the NAT could stop for good after the guest dropped
+  segments and then opened a window smaller than what was in flight: the
+  retransmission timer went back but sent nothing, and no later timer was
+  due. It resends at once now. This was the stall that kept virtio-net's
+  queue notifies off the doorbells; on Linux they are doorbells by
+  default again, as virtio-blk's (`VSLOP_DEBUG=dboff` turns them off;
+  Windows keeps them off unless `VSLOP_DEBUG=doorbells`).
+- Windows: the VM window did not move while dragged by its title bar; it
+  jumped to the new place when the mouse button was released. It now
+  follows the mouse, and the picture is repainted at most 30 times a
+  second (without smoothing) while the window is moved or resized.
+  `VSLOP_DEBUG=frame` prints each move: how long, how many steps, the
+  "show window contents while dragging" setting.
+- Webcams that stream over bulk endpoints (UVC bulk) through host USB
+  passthrough (`-usbdev`, usbipd-win) lost frames: 28% of the larger
+  camera's frames with an idle guest, 81% with its CPUs busy, and
+  sometimes a cut-off picture. The xHCI sent one bulk transfer at a time
+  and waited for its whole round trip, so the camera often had no read
+  pending and dropped data. Bulk IN endpoints now have up to 8 of the
+  guest's queued transfers at the device at once, completed in order;
+  an error or Stop Endpoint cancels those behind it (owner's Windows
+  host: 28.5% -> 4.6% idle, 81% -> 7.7% busy). The USB/IP receiver thread
+  now also completes each transfer into the guest itself instead of
+  waiting for guest CPU 0 to be interrupted and to poll, and the control
+  port's `stat` shows per endpoint the transfers in flight, the delay
+  from the device's answer to the guest's event and how often the guest
+  had no transfer queued. Since that showed the guest's own short
+  stalls (the uvcvideo driver keeps only 5 transfers queued, about one
+  burst's 5 ms), a webcam's bulk stream is now read ahead: after the
+  guest commits a UVC streaming format, up to 24 reads of the stream's
+  transfer size wait at the camera whatever the guest has queued, and
+  the guest's transfers take their data in order.
+- Sound and the microphone no longer break up when the guest keeps its
+  first CPU busy or idle: the HD Audio card's streams were moved only
+  when that CPU left the guest, which can take tens of milliseconds, so
+  the speakers got gaps of silence and the microphone lost up to 45 % of
+  what it heard (an Ubuntu guest on Windows: 263 underruns in 18 s of
+  playback; 102399 frames skipped and 110292 dropped for 270189
+  recorded). A sound clock thread now runs both streams every 2 ms,
+  whatever the guest's CPUs do, and the guest's sound interrupts come on
+  time. The host's speakers and microphone run on their own clocks: a
+  small rate correction (at most 0.5 %, inaudible) that learns each
+  device's clock difference keeps the buffers
+  between them and the guest at a steady level, so long streams neither
+  run dry nor overflow and the microphone is no longer cut back in
+  bursts. Windows: three 20 ms buffers ahead (was two), the sound threads
+  at high priority; after an underrun playback waits until its buffer has
+  refilled instead of stuttering. A pause no longer counts as lost sound.
+  The control port's `stat` has three new lines, `audio out:`,
+  `audio in:` and `audio clock:` - buffer level (min/avg/max), the rate
+  correction and the learnt clock difference, the longest gap, and the
+  sound clock thread's period and waits - and the `audio:` line
+  says how much silence the underruns cost and why microphone frames were
+  lost (docs/USAGE.md "Sound statistics").
+- Shutting a guest down through the guest agent, then its power button:
+  the button is pressed once. When the agent's answer and the timer came
+  at the same moment it could be pressed twice, and a shutdown asked for
+  again just as the old time ran out could still switch the machine off
+  (SEC-016).
+- The files a vm.cfg names for vslop to write or read (`capture=`,
+  `dns-log=`, `dns-hosts=`, `audio = wav:`) stay in the VM's folder also
+  when a folder in it is a link (a symbolic link, a junction): a link that
+  leads out of it is refused, and the message says so. A VM folder that is
+  itself reached through a link works as before. The WAV file named in a
+  vm.cfg is now private to the user, like a capture, and these keys are
+  refused when the path of the VM's folder has a comma in it (SEC-015).
+- Snapshots and saved states are refused when the VM folder's `Snapshots`
+  is a link that leads out of the folder.
+- Windows guest tools: the guest agent could not open its port, after any
+  number of restarts ("cannot open the port (error 5: access denied)",
+  control port: "guest agent not connected"). `install.ps1` read a fresh
+  port, which has no access setting of its own yet, as "cannot be read"
+  and skipped it without a word, while it said "agent port opened to
+  the desktop user". It now opens such a port to interactive users as
+  intended (SYSTEM and Administrators keep it; services and other
+  non-interactive accounts stay out), asks for a restart of Windows, and
+  records what the port had, so `-UninstallAgent` gives it back to
+  SYSTEM and Administrators only.
+- Windows guest tools: the `vslop-agent-svc` service was never made
+  (`sc.exe` printed its usage and "could not create the service
+  (1639)"): under Windows PowerShell 5.1 the program path with its
+  `--service` argument reached `sc.exe create` split in two. The service
+  is now made with `New-Service`, then given its own virtual account and
+  delayed start, and started only once it verifiably runs the agent as
+  `NT SERVICE\vslop-agent-svc`; one that does not verify or does not
+  start is removed, leaving the Run-entry agent working alone. Its rights
+  are granted only once the service exists (its account could not be
+  looked up before). An agent from an earlier disc is stopped, its
+  service first, and replaced; an earlier service that does not match is
+  made again. New `install.ps1 -NoService`: the agent without the
+  service.
 
 ## [0.6.5] - 2026-12-28
 

@@ -7,8 +7,8 @@
  * transfers are asynchronous: the xHCI hands a UsbXfer to usb_pass_submit
  * (through UsbDev.submit), a sender thread puts it on the USB/IP
  * connection (USBIP_CMD_SUBMIT), a receiver thread matches the server's
- * reply (USBIP_RET_SUBMIT) to it, fills in the result and wakes the vCPU
- * (xhci_async_done()). Cancelling sends USBIP_CMD_UNLINK. A port reset by
+ * reply (USBIP_RET_SUBMIT) to it, fills in the result and completes it into the
+ * guest itself (xhci_async_run(), under the device lock). Cancelling sends USBIP_CMD_UNLINK. A port reset by
  * the guest becomes a hub-class SET_FEATURE(PORT_RESET) request, which
  * the servers (Linux stub, usbipd-win) turn into a reset of the real
  * device.
@@ -16,9 +16,10 @@
  * Implemented: control, bulk and interrupt transfers; isochronous IN
  * streams (webcams: docs/USB_PASSTHROUGH.md "Isochronous IN"); up to
  * USB_PASS_MAX devices; attach at start-up and at run time, detach at run time, a
- * lost connection as an unplug. Not implemented: isochronous OUT
- * (the xHCI fails those TDs), more than one TD in flight per endpoint
- * (dev_xhci.c), snapshots (refused while a device is attached), names
+ * lost connection as an unplug; several TDs in flight on a bulk IN
+ * endpoint (dev_xhci.c XHCI_PIPE; the URBs go out in seqnum order). Not
+ * implemented: isochronous OUT (the xHCI fails those TDs), more than one
+ * TD in flight on other endpoints (dev_xhci.c), snapshots (refused while a device is attached), names
  * for host addresses (IPv4 numbers and "localhost" only).
  *
  * Locking: every field of a UsbPass is under the device lock (LOCK()),
@@ -32,7 +33,7 @@
 #include "net/usbip.h"
 
 #define USB_PASS_MAX   4               /* devices at once */
-#define USB_PASS_URBS  32              /* URBs in flight per device (the xHCI has at most 16) */
+#define USB_PASS_URBS  32              /* URBs in flight per device (the xHCI has at most 32 in all) */
 /* Isochronous IN streams. Budget per device: PASS_ISO_EPS streams, each
  * at most PASS_ISO_URBS URBs in flight (USB_PASS_URBS - PASS_ISO_RESERVE
  * table slots in all, the rest kept for control and bulk), each URB at

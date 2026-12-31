@@ -10,7 +10,8 @@
  *   -agent-dir DIR         files from the guest land here; `drop NAME` sends
  *                          DIR/NAME. Default: vslop-transfer in the working folder
  *   -agent-clip MODE       both | to-guest | from-guest | off (default both)
- *   -agent-files MODE      the same for files
+ *   -agent-files MODE      the same for files (default off since 0.7.0:
+ *                          drops on the window, `drop`, the guest's sends)
  *
  * Threads: all state is under the device lock. The device's callbacks (or
  * the stream transport's, on its own thread) come with it held (vCPU
@@ -41,11 +42,15 @@
 #define VSLOP_CTL_AGENT_H
 #include <stddef.h>
 #include <stdint.h>
+#include "ctl/agent_proto.h"   /* AgpWinList */
 
 #define AGENT_FILE_MAX  (16ull << 30)
 #define AGENT_RUN_MAX   (64ull << 30)
 #define AGENT_FREE_MIN  (2ull << 30)
 #define AGENT_QUEUE     64              /* files waiting to go to the guest */
+#ifndef AGENT_RUN_FILES                 /* tests/test_agent.sh sets a small one */
+#define AGENT_RUN_FILES 10000u          /* files from the guest per run */
+#endif
 #define AGENT_PATH_MAX  1024
 
 enum { AGENT_OFF = 0, AGENT_TO_GUEST = 1, AGENT_FROM_GUEST = 2, AGENT_BOTH = 3 };
@@ -68,7 +73,8 @@ int agent_profile_secure(void);   /* -profile secure: see agent.c */
     "            (not with -profile secure); -agent off (or -noagent): no port. Files\n" \
     "            from the guest land in -agent-dir DIR (default:\n" \
     "            vslop-transfer in the working folder); -agent-clip and -agent-files\n" \
-    "            both|to-guest|from-guest|off (default both). docs/GUEST_AGENT.md\n"
+    "            both|to-guest|from-guest|off (clipboard default both, files off:\n" \
+    "            -agent-files both for drag and drop). docs/GUEST_AGENT.md\n"
 /* "both", "to-guest", "from-guest", "off": 1 = parsed. */
 int agent_mode_parse(const char *s, int *mode);
 /* Set up the host side and attach it to the device; call after g_vser is
@@ -116,6 +122,33 @@ uint32_t agent_clip_gen(void);
  * 1 = queued; 0 = refused, with the reason in err. */
 int agent_send_path(const char *path, char *err, size_t errn);
 int agent_send_name(const char *name, char *err, size_t errn);
+/* Files dropped together (the window): one batch, so a protocol 3 guest
+ * shows its folder once they are all in. How many were queued (the rest
+ * refused: why in err). */
+int agent_send_paths(const char *const *paths, int n, char *err, size_t errn);
+/* Is sending files to the guest allowed (-agent on, -agent-files both or
+ * to-guest)? The window accepts drops only then. */
+int agent_files_to_guest(void);
+/* The batch being sent, for the window's progress: 1 = one is going on.
+ * gen counts finished batches (the window says how one ended when it
+ * changes). */
+typedef struct {
+    int active;
+    uint32_t files, ok, failed, waiting, gen;
+    char name[201];                     /* the file being sent, "" between files */
+    uint64_t sent, size;
+} AgentDropState;
+int agent_drop_state(AgentDropState *s);
+/* Seamless mode (docs/SEAMLESS_DESIGN.md). agent_win_watch(1): ask the
+ * guest agent for its windows (AGENT_R_OK, or AGENT_R_OFF/NOAGENT/OLD/
+ * BUSY); (0): stop. A new session is asked again while watching.
+ * agent_win_able(): a connected agent names AGP_CAP_WINDOWS.
+ * agent_win_list(): 1 = a newer list in *out (*gen updated), -1 = the
+ * list is gone (the agent went away, or watching stopped), 0 = nothing
+ * new. */
+int agent_win_watch(int on);
+int agent_win_able(void);
+int agent_win_list(AgpWinList *out, uint32_t *gen);
 /* The folder files from the guest land in, as given (or the default). */
 const char *agent_dir(void);
 /* The sandbox (core/sandbox.c): the folder file transfer reads from (and,

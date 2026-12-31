@@ -294,6 +294,7 @@ void snap_save_refuse(void);
 #define SNAP_T_E1K  SNAP_TAG4('E', '1', 'K', '0')
 #define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
 #define SNAP_T_VGP1 SNAP_TAG4('V', 'G', 'P', '1')   /* virtio-gpu with the guest's 3D state (0.6), in VGP0's place */
+#define SNAP_T_VGPM SNAP_TAG4('V', 'G', 'M', '0')   /* virtio-gpu's monitors 2-4 (-monitors, 0.7); only with more than one */
 #define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
 #define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')   /* no TPM; or, until 2026-12-27, a hash of its permanent state */
 #define SNAP_T_TPM1 SNAP_TAG4('T', 'P', 'M', '1')   /* a TPM with its permanent state (2026-12-27), in TPM0's place */
@@ -307,7 +308,10 @@ void snap_save_refuse(void);
 #define SNAP_T_VBX  SNAP_TAG4('V', 'B', 'X', '0')   /* -drive's extra virtio-blk devices' transports; optional */
 #define SNAP_T_VRNG SNAP_TAG4('R', 'N', 'G', '0')   /* virtio-rng (-rng, on by default since 0.4); optional section */
 #define SNAP_T_NVME SNAP_TAG4('N', 'V', 'M', '0')   /* NVMe (-hd-bus nvme), versioned inside; optional section */
+#define SNAP_T_VMEM SNAP_TAG4('V', 'M', 'M', '0')   /* virtio-mem (-mem-max); optional section */
+#define SNAP_T_HRAM SNAP_TAG4('H', 'R', 'M', '0')   /* the memory virtio-mem had added, right after RAM0; only when there is some */
 #define SNAP_T_DSN  SNAP_TAG4('D', 'S', 'N', '0')   /* a live snapshot's state: its snapshot in snapshots.cfg; optional */
+#define SNAP_T_NLNK SNAP_TAG4('L', 'N', 'K', '0')  /* the network cables (net_link.h), only while one is out; optional */
 #define SNAP_T_HYV  SNAP_TAG4('H', 'Y', 'V', '0')   /* -hyperv's features and reference time: format 6 only, before the CPUs */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);

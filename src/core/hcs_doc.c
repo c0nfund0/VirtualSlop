@@ -35,10 +35,11 @@ static const HcsOpt hcs_opts[] = {
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
     { "-x2apic", HO_IGNORE, NULL }, { "-nested", HO_IGNORE, NULL }, { "-hyperv", HO_IGNORE, NULL },
     { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
+    { "-mem-max", HO_IGNORE, NULL }, { "-mem-now", HO_IGNORE, NULL },   /* hcs_doc_memory(): not yet */
     { "-ahci", HO_IGNORE, NULL }, { "-ide", HO_IGNORE, NULL }, { "-hd-bus", HO_IGNORE, NULL },
     { "-usb", HO_IGNORE, NULL }, { "-kbd", HO_IGNORE, NULL }, { "-rtc", HO_IGNORE, NULL },
     { "-vga", HO_IGNORE, NULL }, { "-uuid", HO_IGNORE, NULL }, { "-rng", HO_IGNORE, NULL },
-    { "-snapdir", HO_IGNORE, NULL },
+    { "-snapdir", HO_IGNORE, NULL }, { "-cd-drive", HO_IGNORE, NULL },   /* no discs go in while it runs (ECAP_CDROM) */
     { "-capture-dir", HO_IGNORE, NULL }, { "-on-crash", HO_IGNORE, NULL }, { "-werror", HO_IGNORE, NULL },
     { "-disk-reserve", HO_IGNORE, NULL }, { "-profile", HO_IGNORE, NULL }, { "-accel", HO_IGNORE, NULL },
     { "-close", HO_IGNORE, NULL }, { "-menu", HO_IGNORE, NULL }, { "-host-key", HO_IGNORE, NULL },
@@ -47,6 +48,8 @@ static const HcsOpt hcs_opts[] = {
     { "-share", HO_REFUSE, "shared folders are vslop's own device" },
     { "-usbdev", HO_REFUSE, "host USB devices are vslop's own USB controller" },
     { "-audio", HO_REFUSE, "sound is vslop's own device" },
+    { "-mic", HO_REFUSE, "the microphone is part of vslop's own sound card" },
+    { "-monitors", HO_REFUSE, "the guest has one monitor in this mode" },
     { "-gpu3d", HO_REFUSE, "-gpu3d is vslop's virtio-gpu; the GPU partition is -gpu partition" },
     { "-virtio-input", HO_REFUSE, "virtio input is vslop's own device" },
     { "-virtio-blk-empty", HO_REFUSE, "virtio-blk is vslop's own device" },
@@ -408,6 +411,16 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     return 1;
 }
 
+int hcs_doc_memory(JsonW *w, uint64_t mb)
+{
+    if (!mb || mb % 2 || mb > HCS_MEM_MB_MAX) return 0;
+    jw_obj(w);
+    jw_key(w, "ResourcePath"); jw_str(w, "VirtualMachine/ComputeTopology/Memory/SizeInMB");
+    jw_key(w, "RequestType"); jw_str(w, "Update");
+    jw_key(w, "Settings"); jw_int(w, (int64_t)mb);
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
 int hcs_doc_gpu(JsonW *w)
 {
     jw_obj(w);
@@ -571,6 +584,7 @@ static const char *hcs_net_contained(const char *v, size_t pl)
         if (ql == 6 && !strncmp(q, "nohost", 6)) return "it may not reach this computer (nohost)";
         if (ql > 4 && !strncmp(q, "dns=", 4)) return "its DNS is controlled (dns=sinkhole)";
         if (ql > 10 && !strncmp(q, "dns-hosts=", 10)) return "its DNS is controlled (dns-hosts=)";
+        if (ql == 8 && !strncmp(q, "link=off", 8)) return "its cable is out (link=off)";
     }
     return NULL;
 }
@@ -611,6 +625,7 @@ int hcs_net_plan(int argc, char **argv, const char *hcs_mac, const char *seed, i
             if (ql > 4 && !strncmp(q, "mac=", 4)) { mac = q + 4; macl = ql - 4; }
             else if (ql > 6 && !strncmp(q, "model=", 6)) {}   /* Hyper-V's NIC is its own synthetic one */
             else if (ql > 9 && !strncmp(q, "redirect=", 9)) hcs_part_note(notes, notesn, "port forwards (redirect=)");
+            else if (ql == 7 && !strncmp(q, "link=on", 7)) {}   /* the cable in: as it is */
             else if (ql == 4 && !strncmp(q, "host", 4)) {}   /* the Default Switch reaches this computer anyway */
             else hcs_part_note(notes, notesn, "DNS logging, capture, rate and IPv6 settings");
         }

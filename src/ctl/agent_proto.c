@@ -15,6 +15,7 @@ const char *agp_err_text(uint32_t e)
     case AGP_E_PROTO: return "protocol error";
     case AGP_E_BUSY: return "busy";
     case AGP_E_CANCELLED: return "cancelled";
+    case AGP_E_LIMIT: return "too many files";
     default: return "unknown error";
     }
 }
@@ -119,6 +120,52 @@ int agp_parse_done(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status)
     *id = agp_g32(b);
     *status = agp_g32(b + 4);
     return 1;
+}
+
+int agp_parse_drop(uint16_t type, const uint8_t *b, uint32_t n, uint32_t *batch, uint32_t *files)
+{
+    if (n != 8 || (type != AGP_DROP_BEGIN && type != AGP_DROP_END)) return 0;
+    *batch = agp_g32(b);
+    *files = agp_g32(b + 4);
+    if (!*batch || *files > AGP_DROP_FILES_MAX || (type == AGP_DROP_BEGIN && !*files)) return 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------ the guest's windows */
+int agp_parse_winlist(const uint8_t *b, uint32_t n, AgpWinList *out)
+{
+    if (n < 12 || n > AGP_WINLIST_MAX) return 0;
+    uint32_t cnt = agp_g16(b + 8);
+    out->seq = agp_g32(b);
+    out->sw = agp_g16(b + 4); out->sh = agp_g16(b + 6);
+    if (cnt > AGP_WIN_MAX || n != 12 + 16 * cnt || agp_g16(b + 10) != 0) return 0;
+    if (!out->sw || !out->sh || out->sw > AGP_WIN_SCREEN_MAX || out->sh > AGP_WIN_SCREEN_MAX) return 0;
+    out->n = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        const uint8_t *p = b + 12 + 16 * i;
+        /* 64-bit edges: x + w cannot wrap */
+        int64_t x0 = (int32_t)agp_g32(p), y0 = (int32_t)agp_g32(p + 4);
+        int64_t x1 = x0 + (int64_t)agp_g32(p + 8), y1 = y0 + (int64_t)agp_g32(p + 12);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > out->sw) x1 = out->sw;
+        if (y1 > out->sh) y1 = out->sh;
+        if (x1 <= x0 || y1 <= y0) continue;                 /* empty or off the screen */
+        AgpRect *r = &out->r[out->n++];
+        r->x = (int32_t)x0; r->y = (int32_t)y0; r->w = (uint32_t)(x1 - x0); r->h = (uint32_t)(y1 - y0);
+    }
+    return 1;
+}
+uint32_t agp_put_winlist(uint8_t *out, uint32_t cap, const AgpWinList *l)
+{
+    uint32_t cnt = l->n > AGP_WIN_MAX ? AGP_WIN_MAX : l->n, len = 12 + 16 * cnt;
+    if (cap < len) return 0;
+    agp_p32(out, l->seq); agp_p16(out + 4, l->sw); agp_p16(out + 6, l->sh); agp_p16(out + 8, cnt); agp_p16(out + 10, 0);
+    for (uint32_t i = 0; i < cnt; i++) {
+        uint8_t *p = out + 12 + 16 * i;
+        agp_p32(p, (uint32_t)l->r[i].x); agp_p32(p + 4, (uint32_t)l->r[i].y); agp_p32(p + 8, l->r[i].w); agp_p32(p + 12, l->r[i].h);
+    }
+    return len;
 }
 
 /* ------------------------------------------------------------ text */
@@ -230,6 +277,29 @@ size_t agp_name_clean(const uint8_t *in, size_t n, char out[AGP_NAME_OUT + 1])
     w += len;
     out[w] = 0;
     return w;
+}
+
+static int agp_ieq(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) if (agp_upper((uint8_t)*a) != agp_upper((uint8_t)*b)) return 0;
+    return !*a && !*b;
+}
+size_t agp_name_defuse(char *name, size_t cap)
+{
+    /* the types Explorer parses for an icon or a target while listing a
+     * folder, or runs from a folder's own settings */
+    static const char *const ext[] = { "lnk", "url", "scf", "library-ms", "searchConnector-ms", "website",
+                                       "appref-ms", "theme", "themepack", "pif", "desklink", "mapimail", NULL };
+    static const char *const whole[] = { "desktop.ini", "autorun.inf", "folder.htt", NULL };
+    size_t n = strlen(name);
+    const char *dot = strrchr(name, '.');
+    int bad = 0;
+    for (int i = 0; whole[i] && !bad; i++) bad = agp_ieq(name, whole[i]);
+    for (int i = 0; ext[i] && dot && !bad; i++) bad = agp_ieq(dot + 1, ext[i]);
+    if (!bad) return n;
+    if (n + 2 > cap) return 0;
+    name[n] = '_'; name[n + 1] = 0;
+    return n + 1;
 }
 
 size_t agp_name_variant(const char *name, int k, char *out, size_t cap)

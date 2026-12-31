@@ -41,6 +41,7 @@
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtio_input.h"
 #include "dev/dev_virtio_rng.h"
+#include "dev/dev_virtio_mem.h"
 #include "dev/dev_virtio_blk.h"
 #include "dev/dev_nvme.h"
 #include "bios/bios_boot.h"
@@ -57,6 +58,7 @@ void machine_open_disks(void)
         die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", o->tools_iso);
     drives_open();        /* -drive (disk/drives.h): after -hda and -cdrom, which it does not replace */
     cd.drive = cd.present; tools_cd.drive = tools_cd.present;   /* the CD drives; their discs may change (cd_media_swap()) */
+    drives_cd_auto();     /* -cd-drive on: an empty one when there is none */
     disk_guard_start();   /* -disk-reserve: a note if a drive is already below it */
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
     /* the default TPM: UEFI firmware and a hard disk, no -tpm (-profile
@@ -121,6 +123,7 @@ static const MachDev machine_devs[] = {
     { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     vblk_exit_wait },   /* -hd-bus virtio: -hda on virtio-blk */
     { "nvme",         nvme_register,         NULL,          nvme_poll,     nvme_exit_wait },   /* -hd-bus nvme: -hda on NVMe at 00:10.0 */
     { "virtio-rng",   virtio_rng_register,   NULL,          vrng_poll,     NULL },   /* -rng (on by default): entropy at 00:18.0 */
+    { "virtio-mem",   virtio_mem_register,   NULL,          vmem_poll,     NULL },   /* -mem-max: memory added while running, at 00:1C.0 */
     { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
     { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
     { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */

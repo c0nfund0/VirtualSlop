@@ -115,6 +115,20 @@ static void vblk_io_back(void)
     ATOM_XCHG(&vb.dma, 0);
     disk_io_back(vb.disk);
 }
+/* The ranges of a transfer without the lock: memory that can be given back
+ * (guest_mem.h) stays while host pointers into it are out. Unpinned under
+ * the lock once the transfer is over (vb.dma 0), by the worker or by the
+ * reset that waited for it, whichever is first. */
+static void vblk_pin(int n)
+{
+    for (int i = 0; i < n; i++) gpa_pin(vb.rng[i].addr, vb.rng[i].len, 1);
+    vb.npin = n;
+}
+static void vblk_unpin(void)
+{
+    for (int i = 0; i < vb.npin; i++) gpa_pin(vb.rng[i].addr, vb.rng[i].len, -1);
+    vb.npin = 0;
+}
 static int vblk_gen_moved(int g) { return ATOM_LOAD(&vb.gen) != g; }
 
 /* IN or OUT of n bytes at sector lba; data at chain offset `doff` of the
@@ -128,9 +142,10 @@ static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
     int nr = vblk_ranges(c, out ? 0 : 1, doff, n), direct = nr > 0;
     for (int i = 0; i < nr && direct; i++) if (vb.rng[i].len % 512) direct = 0;
     if (direct) {   /* whole sectors in every buffer: straight between the image and guest memory */
-        for (int i = 0; i < nr; i++)   /* every range resolved under the lock (RAM does not move) */
+        for (int i = 0; i < nr; i++)   /* every range resolved under the lock */
             if (!(vb.rp[i] = gpa_ptr(vb.rng[i].addr, vb.rng[i].len))) return VBLK_S_IOERR;
         if (!disk_io_may(d, out, n)) return VBLK_HELD;   /* the machine is held, or below -disk-reserve */
+        if (vb_on_worker) vblk_pin(nr);
         int g, un = vblk_io_out(&g, 1), ok = 1, err = HOST_IO_OK;
         uint64_t s = lba;
         for (int i = 0; i < nr && ok; i++) {
@@ -139,7 +154,7 @@ static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
             ok = disk_io_rw(d, s, cnt, vb.rp[i], out, &err);   /* a read is held when the drive went away (0.5) */
             s += cnt;
         }
-        if (un) vblk_io_back();
+        if (un) { vblk_io_back(); vblk_unpin(); }
         if (un && vblk_gen_moved(g)) return VBLK_GONE;
         int r = disk_io_done(d, out ? DIO_WRITE : DIO_READ, ok ? n : 0, ok, err);
         return r == DISK_HOLD ? VBLK_HELD : r ? VBLK_S_OK : VBLK_S_IOERR;
@@ -394,6 +409,7 @@ static void vblk_dev_reset(VirtioDev *v)
     vb_pick(v);
     ATOM_ADD(&vb.gen, 1);
     for (int i = 0; ATOM_LOAD(&vb.dma); i++) host_sleep_ms(i < 200 ? 0 : 1);
+    vblk_unpin();
     vb.held = 0;   /* the guest gave up on a held request */
     vb.more = 0;
 }
@@ -402,6 +418,25 @@ static void vblk_pci_add1(void) { virtio_pci_add(&vb_all[1]->v); }
 static void vblk_pci_add2(void) { virtio_pci_add(&vb_all[2]->v); }
 static void vblk_pci_add3(void) { virtio_pci_add(&vb_all[3]->v); }
 static void (*const vblk_pci_adders[1 + DRIVE_VIRTIO_MAX])(void) = { vblk_pci_add0, vblk_pci_add1, vblk_pci_add2, vblk_pci_add3 };
+
+/* capacity in the configuration space, 512-byte sectors */
+static void vblk_capacity(VirtioDev *v, uint64_t nsec)
+{
+    vb_p32(v->devcfg + 0, (uint32_t)nsec); vb_p32(v->devcfg + 4, (uint32_t)(nsec >> 32));
+}
+
+int vblk_disk_grown(const Disk *d)
+{
+    VB_EACH(p) {
+        if (p->disk != d || !p->v.pci) continue;
+        vblk_capacity(&p->v, d->nsec);
+        p->v.cfg_gen++;   /* a driver between the capacity's two halves reads them again */
+        if (!(p->v.status & VIRTIO_S_DRIVER_OK) || (p->v.status & VIRTIO_S_NEEDS_RST)) return 0;
+        vio_irq_config(&p->v);
+        return 1;
+    }
+    return 0;
+}
 
 /* One device: k = 0 is -hda's (VBLK_SLOT), 1.. -drive's extras. */
 static void vblk_register_one(int k, Disk *d)
@@ -421,7 +456,7 @@ static void vblk_register_one(int k, Disk *d)
     else v->dev_features |= VBLK_F_DISCARD | VBLK_F_WRITE_ZEROES;
     uint8_t *cfg = v->devcfg;
     memset(cfg, 0, 60);
-    vb_p32(cfg + 0, (uint32_t)d->nsec); vb_p32(cfg + 4, (uint32_t)(d->nsec >> 32));   /* capacity, 512-byte sectors */
+    vblk_capacity(v, d->nsec);
     vb_p32(cfg + 8, VBLK_SEG_SIZE);            /* size_max */
     vb_p32(cfg + 12, VBLK_SEG_MAX);            /* seg_max */
     vb_p32(cfg + 20, 512);                     /* blk_size */

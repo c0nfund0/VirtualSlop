@@ -276,8 +276,10 @@ int ndl_start(char *err, size_t errn)
         host_time(&t);
         char path[1024];
         int reuse = 1;
-        if (k->opt_path) snprintf(path, sizeof path, "%s", k->opt_path);
-        else {
+        if (k->opt_path) {
+            if (strlen(k->opt_path) >= sizeof path) { snprintf(err, errn, "dns-log=: the file's path is too long"); return 0; }   /* a cut one is another file */
+            snprintf(path, sizeof path, "%s", k->opt_path);
+        } else {
             char ext[32];
             snprintf(ext, sizeof ext, c ? "-card%d-dns.log" : "-dns.log", c);
             if (!capture_new_path(&t, ext, path, sizeof path)) { snprintf(err, errn, "dns-log: no free name in %s", capture_dir()); return 0; }

@@ -10,7 +10,9 @@
  * kick and interrupt suppression. Then hostile packets: checksum offsets
  * past the end, tiny and zero gso_size, unknown GSO types, oversize
  * packets, buffers too small to hold a frame, read-only receive buffers, a
- * looping chain. tests/test_virtio_net.sh runs it under ASan and UBSan.
+ * looping chain. The network cable (src/net/net_link.c): LINK_UP, the
+ * configuration interrupt, nothing either way while it is out, LNK0.
+ * tests/test_virtio_net.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
 static void tv_catch(const uint8_t *p, uint32_t n);
@@ -528,6 +530,62 @@ static void test_budget(void)
     CHECK(!(status() & 0x40), "device fine");
 }
 
+/* The cable (src/net/net_link.c, 0.7.0): VIRTIO_NET_S_LINK_UP, the
+ * configuration generation and interrupt; no frame either way while out. */
+static void test_link(void)
+{
+    char msg[300];
+    CHECK(drv_setup(FEAT_ALL), "set up");
+    mw(0x10, 2, 2);   /* msix_config: vector 2 */
+    rx_post(8, 2048, VIRTQ_DESC_F_WRITE);
+    g16(qavail[0] + 4 + 2 * QN, useen[0]);
+    CHECK(mr(0x1006, 2) == 1, "cable in: LINK_UP");
+    uint8_t gen0 = (uint8_t)mr(0x15, 1);
+    unsigned long msi0 = stub_msi_n;
+    CHECK(nlink_set(0, 0, msg, sizeof msg) && strstr(msg, "virtio-net, NAT"), "pulled out: %s", msg);
+    CHECK(mr(0x1006, 2) == 0, "cable out: LINK_UP clear");
+    CHECK((uint8_t)mr(0x15, 1) != gen0, "configuration generation moved");
+    CHECK(stub_msi_n == msi0 + 1 && stub_msi_data == 0x52, "configuration interrupt on its vector (%lu, %x)", stub_msi_n - msi0, stub_msi_data);
+    uint16_t u0 = used_idx(0), t0 = used_idx(1);
+    uint64_t d0 = nlink_dropped[1], o0 = nlink_dropped[0];
+    uint8_t fr[60];
+    memset(fr, 0, sizeof fr); memcpy(fr, ME, 6); memcpy(fr + 6, GW, 6); pbe16(fr + 12, 0x0800);
+    CHECK(vnet_receive(fr, 60) == 1 && used_idx(0) == u0 && nlink_dropped[1] == d0 + 1, "cable out: nothing arrives (dropped, counted)");
+    uint8_t h[12]; vhdr(h, 0, 0, 0, 0, 0, 0);
+    ncaught = 0;
+    tx(h, fr, 60);
+    CHECK(ncaught == 0 && used_idx(1) == (uint16_t)(t0 + 1) && nlink_dropped[0] == o0 + 1,
+          "cable out: the packet is handed back, nothing reaches the backend (%d)", ncaught);
+    msi0 = stub_msi_n;
+    CHECK(nlink_set(0, 1, msg, sizeof msg) && mr(0x1006, 2) == 1, "plugged in: LINK_UP (%s)", msg);
+    CHECK(stub_msi_n >= msi0 + 1, "configuration interrupt again");
+    ncaught = 0;
+    tx(h, fr, 60);
+    CHECK(ncaught == 1, "cable in: the packet goes (%d)", ncaught);
+    CHECK(vnet_receive(fr, 60) == 1 && used_idx(0) == (uint16_t)(u0 + 1), "cable in: a frame arrives");
+    useen[0] = used_idx(0);
+    /* a snapshot of a pulled cable: LNK0 written only then, read back */
+    CHECK(nlink_set(0, 0, msg, sizeof msg), "out for the snapshot");
+    SnapBuf b = { 0 };
+    snap_save_nlink(&b);
+    CHECK(b.n > 0, "LNK0 written while a cable is out");
+    nlink_set(0, 1, msg, sizeof msg);
+    SnapBuf none = { 0 };
+    snap_save_nlink(&none);
+    CHECK(none.n == 0, "nothing written with every cable in (older vslops read the snapshot)");
+    SnapRd r = { b.p + 12, b.n - 12, 0, 0 };   /* past the section's tag (4) and length (8) */
+    CHECK(snap_load_nlink(&r, 1) && !nlink_up(0) && mr(0x1006, 2) == 0, "loaded: out again, the status field too");
+    nlink_absent();
+    CHECK(nlink_up(0) && mr(0x1006, 2) == 1, "a snapshot without LNK0: every cable in");
+    uint8_t bad[2] = { 2, 1 };
+    SnapRd rb = { bad, 2, 0, 0 };
+    CHECK(!snap_load_nlink(&rb, 0), "a snapshot for two cards refused on one");
+    uint8_t bad2[2] = { 1, 7 };
+    SnapRd rb2 = { bad2, 2, 0, 0 };
+    CHECK(!snap_load_nlink(&rb2, 0) && nlink_up(0), "a damaged state refused");
+    free(b.p); free(none.p);
+}
+
 static void test_options(void)
 {
     CHECK(net_option("user") && g_net && g_net_nohost && !g_net_restrict && g_net_virtio, "user: virtio-net, no host access, the defaults");
@@ -561,6 +619,7 @@ int main(void)
     fprintf(stderr, "-- reentry\n"); test_reentry();
     fprintf(stderr, "-- hostile\n"); test_hostile();
     fprintf(stderr, "-- budget\n");  test_budget();
+    fprintf(stderr, "-- link\n");    test_link();
     fprintf(stderr, "-- options\n"); test_options();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

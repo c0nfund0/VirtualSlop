@@ -13,6 +13,7 @@
 #include "manager_cmdline.h"   /* Show command line (0.6) */
 #include "manager_disk.h"
 #include "manager_engine.h"   /* the engines (0.7.0): -engine hcs from the manager */
+#include "manager_mem.h"
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
@@ -832,12 +833,30 @@ static void service_tests(void)
               mgr_other_get(&back, "virtio-input") && !*mgr_other_get(&back, "virtio-input"), "read back: %s", e);
         CHECK(mgr_other_flag(&back, "virtio-input", 0) && !mgr_other_get(&back, "virtio-input"), "virtio-input off");
         /* hyperv: the tick box's value; a hand-written list is kept, off is no line */
+        CHECK(!mgr_agent_files_on(NULL) && !mgr_agent_files_on("off") && !mgr_agent_files_on("") && mgr_agent_files_on("both") &&
+              mgr_agent_files_on("to-guest"), "agent-files: ticked unless absent or off (the default since 0.7.0)");
+        CHECK(!mgr_agent_files_value(NULL, 0) && !mgr_agent_files_value("both", 0) && !strcmp(mgr_agent_files_value(NULL, 1), "both") &&
+              !strcmp(mgr_agent_files_value("off", 1), "both") && !strcmp(mgr_agent_files_value("from-guest", 1), "from-guest") &&
+              !strcmp(mgr_agent_files_value("junk", 1), "both"), "agent-files: unticked no line, ticked both or the file's direction");
         CHECK(!mgr_hyperv_value(NULL, 0) && !mgr_hyperv_value("on", 0) && !mgr_hyperv_value("relaxed,time", 0), "hyperv unticked: no line");
         CHECK(!strcmp(mgr_hyperv_value(NULL, 1), "on") && !strcmp(mgr_hyperv_value("off", 1), "on") && !strcmp(mgr_hyperv_value("", 1), "on"),
               "hyperv ticked: on");
         CHECK(!strcmp(mgr_hyperv_value("relaxed,vpindex,time", 1), "relaxed,vpindex,time"), "hyperv ticked: the file's list kept");
+        CHECK(mgr_monitors_sel(NULL) == 0 && mgr_monitors_sel("1") == 0 && mgr_monitors_sel("2") == 1 && mgr_monitors_sel("4") == 3,
+              "monitors: 1-4 selected as they are");
+        CHECK(mgr_monitors_sel("0") == 0 && mgr_monitors_sel("5") == 0 && mgr_monitors_sel("22") == 0 && mgr_monitors_sel("") == 0 &&
+              mgr_monitors_sel("-1") == 0 && mgr_monitors_sel("3\xff") == 0, "monitors: a hostile value is one monitor");
+        CHECK(!mgr_monitors_value(0) && !strcmp(mgr_monitors_value(1), "2") && !strcmp(mgr_monitors_value(3), "4") &&
+              !mgr_monitors_value(-1) && !mgr_monitors_value(4), "monitors: one writes no line, 2-4 their number");
         CHECK(mgr_other_set(&back, "hyperv", mgr_hyperv_value("relaxed,vpindex,time", 1)) &&
               mgr_vm_write(&back, out, sizeof out, e, sizeof e) && strstr(out, "\nhyperv = relaxed,vpindex,time\n"), "hyperv written: %s", out);
+        /* mic: only with the sound card; ticked writes on (a file's tone is kept), unticked no line */
+        CHECK(mgr_mic_set(&back, 1, 1) && mgr_other_get(&back, "mic") && !strcmp(mgr_other_get(&back, "mic"), "on"), "mic ticked: on");
+        CHECK(mgr_other_set(&back, "mic", "tone") && mgr_mic_set(&back, 1, 1) && !strcmp(mgr_other_get(&back, "mic"), "tone"), "mic ticked: tone kept");
+        CHECK(mgr_mic_set(&back, 0, 1) && !mgr_other_get(&back, "mic"), "no sound card: no mic line");
+        CHECK(mgr_other_set(&back, "mic", "off") && mgr_mic_set(&back, 1, 1) && !strcmp(mgr_other_get(&back, "mic"), "on"), "mic off ticked: on");
+        CHECK(mgr_mic_set(&back, 1, 0) && !mgr_other_get(&back, "mic") && mgr_vm_write(&back, out, sizeof out, e, sizeof e) &&
+              !strstr(out, "mic"), "mic unticked: no line: %s", out);
     }
     /* review D24: the TPM state inside the VM's folder is granted on its
      * own (vslop cuts its access list from the folder's) */
@@ -1050,6 +1069,11 @@ static void net_tests(void)
         CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
         CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
         CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        {   /* the cable (link=, 0.7.0) goes with the card to every backend */
+            char lk[MGR_NET] = "user,host,link=off,model=e1000e";
+            CHECK(mgr_net_to_internal(lk, sizeof lk, "lab") && !strcmp(lk, "internal=lab,link=off,model=e1000e"), "link= kept to internal: %s", lk);
+            CHECK(mgr_net_to_bridge(lk, sizeof lk, "tap0") && !strcmp(lk, "bridge,ifname=tap0,link=off,model=e1000e"), "link= kept to a bridge: %s", lk);
+        }
         /* bridged cards and speed limits (0.6): the rules as net_bridge.c's and net_rate.c's (tests/test_net_bridge.c and
          * test_net_rate.c hold vslop's side of the same lists) */
         static const struct { const char *n; int ok; } bn[] = { { "vslop0", 1 }, { "Ethernet 3", 1 }, { "{4D36E972-E325-11CE-BFC1-08002BE10318}", 1 },
@@ -1687,6 +1711,40 @@ static void cmdline_tests(void)
 }
 
 /* Detach disk... (src/manager_disk.h, 0.6): the control port's `disk` answer, from the VM's process */
+/* manager_mem.h: mem-max in Settings, and the running VM's `memory` answer */
+static void mem_tests(void)
+{
+    MgrMem m;
+    CHECK(mgr_mem_parse("memory start=1024 now=1536 asked=2048 max=4096 step=2 driver=running", &m) && m.start == 1024 && m.now == 1536 &&
+          m.asked == 2048 && m.max == 4096 && m.step == 2 && m.driver && !m.why[0], "memory: read");
+    CHECK(mgr_mem_parse("memory start=64 now=64 asked=64 max=64 step=0 driver=none fixed: no\x1b max", &m) && !m.driver && !strcmp(m.why, "no? max"), "memory: fixed, with why");
+    CHECK(mgr_mem_parse("memory start=64 now=64 asked=64 max=128 step=2 driver=running note: the host", &m) && !m.why[0], "a note is no refusal");
+    static const char *const junk[] = { "", "memory", "memory start=", "memory start=1", "memory start=x now=1 asked=1 max=1 step=1 driver=none",
+        "memory start=1 now=1 asked=1 max=1 step=1 driver=maybe", "memory start=1 now=1 asked=1 max=1 step=1", "memory start=2 now=1 asked=2 max=4 step=1 driver=none",
+        "memory start=1 now=5 asked=1 max=4 step=1 driver=none", "memory start=1 now=1 asked=5 max=4 step=1 driver=none", "memory start=0 now=0 asked=0 max=0 step=0 driver=none",
+        "memory start=1234567890 now=1 asked=1 max=1 step=1 driver=none", "memory start=1 now=1 asked=1 max=1 step=1 driver=none fixed: ", "memory: 3 MB" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(!mgr_mem_parse(junk[i], &m), "memory: junk %d refused", (int)i);
+    char lng[700] = "memory start=1 now=1 asked=1 max=1 step=1 driver=none fixed: ";
+    size_t l = strlen(lng);
+    memset(lng + l, 'w', 600); lng[l + 600] = 0;
+    CHECK(mgr_mem_parse(lng, &m) && strlen(m.why) == sizeof m.why - 1, "a long reason is cut");
+    static MgrVm v;
+    char why[300];
+    memset(&v, 0, sizeof v);
+    v.ram_mb = 1024;
+    CHECK(mgr_mem_max_set(&v, "", why, sizeof why) && !v.nother, "no maximum: no line");
+    static const char *const bad[] = { "1024", "1151", "x", "4096x", " 4096", "-1", "16777217", "99999999999" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!mgr_mem_max_set(&v, bad[i], why, sizeof why) && strstr(why, "1152 MB") && !v.nother, "maximum %s refused", bad[i]);
+    CHECK(mgr_mem_max_set(&v, "4096", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-max"), "4096") && !mgr_other_get(&v, "mem-now"), "a maximum");
+    mgr_other_set(&v, "mem-now", "2048");
+    CHECK(mgr_mem_max_set(&v, "3072", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-now"), "2048"), "the size now is kept");
+    CHECK(mgr_mem_max_set(&v, "1536", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-now"), "1536"), "and brought under a smaller maximum");
+    v.ram_mb = 2048;
+    CHECK(mgr_mem_max_set(&v, "4096", why, sizeof why) && !mgr_other_get(&v, "mem-now"), "below the memory it starts with: dropped");
+    mgr_other_set(&v, "mem-now", "3000");
+    CHECK(mgr_mem_max_set(&v, "", why, sizeof why) && !v.nother, "no maximum again: both lines go");
+}
+
 static void disk_tests(void)
 {
     MgdDisk d[MGD_MAX];
@@ -1699,6 +1757,25 @@ static void disk_tests(void)
     memset(big + 7, 'a', 500); big[507] = 0;
     CHECK(mgd_parse(big, d, MGD_MAX) == 1 && strlen(d[0].name) == MGD_NAME - 1, "a long name is cut");
     CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
+    /* Size... on a running VM: `disk list`'s answer */
+    MgdGrow g[MGD_GROW_MAX];
+    n = mgd_grow_parse("hd nvme 131072 grow my disk.img\nwhy hd not for one that grows\nvirtio1 virtio 64 grow D\x1b.raw\n"
+                       "ahci2 ahci 100 fixed sata.img\nwhy ahci2 a SATA\x07 disk\nwhy nobody x\nlater new line\n", g, MGD_GROW_MAX);
+    CHECK(n == 3 && !strcmp(g[0].id, "hd") && g[0].mb == 131072 && g[0].grow && !strcmp(g[0].name, "my disk.img") && !g[0].why[0] &&
+          !strcmp(g[1].name, "D?.raw") && !g[2].grow && !strcmp(g[2].why, "a SATA? disk"), "disk list: three disks, one fixed: %d", n);
+    CHECK(mgd_grow_find(g, n, "C:\\VMs\\W\\My Disk.IMG") == 0 && mgd_grow_find(g, n, "sata.img") == 2 && mgd_grow_find(g, n, "x/sata.im") == -1 &&
+          mgd_grow_find(g, n, "") == -1, "found by the image's file name");
+    CHECK(mgd_grow_parse("hd nvme 1 grow a.img\nahci1 ahci 1 fixed A.img\n", g, MGD_GROW_MAX) == 2 && mgd_grow_find(g, 2, "a.img") == -2, "two of one name: neither");
+    static const char *const junk[] = { "", "\n\n", "hd", "hd ", "hd nvme", "hd nvme ", "hd nvme 12", "hd nvme 12 grow", "hd nvme 12 grow ", "hd nvme x grow a", "hd nvme 1234567890 grow a",
+        "HD nvme 1 grow a", "hd;poweroff nvme 1 grow a", "abcdefghijklmno nvme 1 grow a", "hd nvme 1 maybe a", "why ", "why hd", "why hd ", "ahci (no AHCI controller)",
+        "hd nvme 1\n grow a", "hd nvme 1 grow \nx" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(mgd_grow_parse(junk[i], g, MGD_GROW_MAX) == 0, "junk %d: no disk", (int)i);
+    char many[4000] = "";
+    for (int i = 0; i < 40; i++) strcat(many, "ahci1 ahci 1 grow a\n");
+    CHECK(mgd_grow_parse(many, g, MGD_GROW_MAX) == MGD_GROW_MAX, "at most %d", MGD_GROW_MAX);
+    char lng[1200] = "hd nvme 5 fixed ";
+    memset(lng + 16, 'n', 500); strcpy(lng + 516, "\nwhy hd "); memset(lng + 524, 'w', 600); lng[1124] = 0;
+    CHECK(mgd_grow_parse(lng, g, MGD_GROW_MAX) == 1 && strlen(g[0].name) == sizeof g[0].name - 1 && strlen(g[0].why) == sizeof g[0].why - 1, "long texts cut");
 }
 
 /* manager_engine.h: the engine settings' vm.cfg round trip, the greying
@@ -1862,11 +1939,12 @@ static void engine_tests(void)
           strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
           "HCS: the network is the Default Switch, said");
     CHECK(u.on[MUI_VIEW] && !u.why[MUI_VIEW] && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&
-          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG],
+          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG] &&
+          !u.on[MUI_DISK_GROW] && u.why[MUI_DISK_GROW] == ec.why[ECAP_DISK_GROW] && !u.on[MUI_MEMORY] && u.why[MUI_MEMORY] == ec.why[ECAP_MEMORY],
           "HCS: View on (its own window to the front), Screenshot and Attach disk greyed with why");
     c.engine = ENGINE_NATIVE;
     mgr_engine_ui(&c, &u);
-    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG], "native: View, Screenshot, Attach disk on");
+    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG] && u.on[MUI_DISK_GROW] && u.on[MUI_MEMORY], "native: View, Screenshot, Attach disk on");
     c.engine = ENGINE_HCS;
     {
         MgrVm hv;
@@ -2070,6 +2148,7 @@ int main(void)
 {
     fve_tests();
     disk_tests();
+    mem_tests();
     usbipd_tests();
     usb_tests();
     capt_tests();

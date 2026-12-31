@@ -17,7 +17,15 @@
  *    families, prefixes, truncation, trailing bytes), requests and their
  *    answers by id (unasked answers, floods, an old agent, UNKNOWN,
  *    DENIED), the time sent, the automatic sync after a snapshot load and
- *    its rate limit, a clean shutdown falling back to the power button.
+ *    its rate limit, a clean shutdown falling back to the power button;
+ *  - protocol 3 (test_proto3, test_drop): DROP_BEGIN/END's codec with
+ *    hostile bodies, names Explorer would parse made harmless, a dropped
+ *    batch announced to a protocol 3 guest only, its progress and its
+ *    end (files missing, the guest refusing one, a reconnect in the
+ *    middle), the cap on files from the guest per run;
+ *  - seamless mode (test_seamless): WIN_LIST's codec with hostile bodies,
+ *    lists taken only while watching, WIN_WATCH again after a reconnect,
+ *    ui_seamless.h's refusals and clipping.
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
@@ -25,6 +33,8 @@
 #include <unistd.h>
 #include <dirent.h>
 #include "control_stub.h"
+#include "ui_seamless.h"
+#include "../tools/guest-agent/winlist_x11.h"   /* the Linux agent's wmctrl parser */
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -993,6 +1003,385 @@ static void test_requests(void)
     CHECK(!agent_connected() && agent_request(AGENT_REQ_INFO, 0, &id) == AGENT_R_NOAGENT, "reset: no agent to ask");
 }
 
+/* ------------------------------------------------------------ protocol 3 */
+static void test_proto3(void)
+{
+    uint8_t b[16];
+    uint32_t bt, nf;
+    agp_p32(b, 7); agp_p32(b + 4, 3);
+    CHECK(agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf) && bt == 7 && nf == 3, "DROP_BEGIN 7, 3 files");
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 7, &bt, &nf) && !agp_parse_drop(AGP_DROP_BEGIN, b, 9, &bt, &nf), "DROP_BEGIN of 7 or 9 bytes refused");
+    CHECK(!agp_parse_drop(AGP_FILE_END, b, 8, &bt, &nf), "another type refused");
+    agp_p32(b + 4, 0);
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf), "a batch of no files refused");
+    CHECK(agp_parse_drop(AGP_DROP_END, b, 8, &bt, &nf) && nf == 0, "DROP_END: none received is fine");
+    agp_p32(b + 4, AGP_DROP_FILES_MAX + 1);
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf) && !agp_parse_drop(AGP_DROP_END, b, 8, &bt, &nf), "over AGP_DROP_FILES_MAX refused");
+    agp_p32(b + 4, 0xFFFFFFFFu);
+    CHECK(!agp_parse_drop(AGP_DROP_END, b, 8, &bt, &nf), "u32 max refused");
+    agp_p32(b, 0); agp_p32(b + 4, 1);
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf), "batch 0 refused");
+    static const struct { const char *in, *out; } dn[] = {
+        { "a.url", "a.url_" }, { "A.LNK", "A.LNK_" }, { "x.scf", "x.scf_" }, { "lib.Library-MS", "lib.Library-MS_" },
+        { "s.searchConnector-ms", "s.searchConnector-ms_" }, { "desktop.ini", "desktop.ini_" }, { "DESKTOP.INI", "DESKTOP.INI_" },
+        { "autorun.inf", "autorun.inf_" }, { "a.lnk.txt", "a.lnk.txt" }, { "lnk", "lnk" }, { "url.txt", "url.txt" },
+        { "my desktop.ini.bak", "my desktop.ini.bak" }, { "x.urls", "x.urls" }, { ".lnk", ".lnk_" },
+    };
+    for (size_t i = 0; i < sizeof dn / sizeof dn[0]; i++) {
+        char o[AGP_NAME_OUT + 2];
+        snprintf(o, sizeof o, "%s", dn[i].in);
+        size_t k = agp_name_defuse(o, sizeof o);
+        CHECK(k == strlen(dn[i].out) && !strcmp(o, dn[i].out), "defuse \"%s\" -> \"%s\" (got \"%s\")", dn[i].in, dn[i].out, o);
+    }
+    /* a cleaned name of the longest length still fits with its '_' */
+    char big[300], o[AGP_NAME_OUT + 2];
+    memset(big, 'a', 250); memcpy(big + 250, ".url", 5);
+    size_t k = agp_name_clean((const uint8_t *)big, 254, o);
+    CHECK(k == AGP_NAME_OUT && agp_name_defuse(o, sizeof o) == AGP_NAME_OUT + 1 && !strcmp(o + AGP_NAME_OUT - 4, ".url_"), "longest .url name defused");
+    snprintf(o, 7, "%s", "ab.url");
+    CHECK(agp_name_defuse(o, 7) == 0, "no room for the '_': refused");
+    CHECK(!strcmp(agp_err_text(AGP_E_LIMIT), "too many files"), "AGP_E_LIMIT's text");
+}
+
+static GMsg *gm_nth(uint16_t type, int k)
+{
+    for (int i = 0; i < ngm; i++) if (gm[i].type == type && k-- == 0) return &gm[i];
+    return NULL;
+}
+static int gm_index(uint16_t type)
+{
+    for (int i = 0; i < ngm; i++) if (gm[i].type == type) return i;
+    return -1;
+}
+/* The guest takes every file the host sends: FILE_DONE with st after each END. */
+static int gfile_answered;            /* FILE_ENDs guest_take() answered */
+static void guest_take(uint32_t st, int rounds)
+{
+    for (int r = 0; r < rounds; r++) {
+        pump(20);
+        if (gfile_end > gfile_answered) {
+            uint8_t dn[8];
+            gfile_answered = gfile_end;
+            agp_p32(dn, gfile_id); agp_p32(dn + 4, st);
+            msg_write(AGP_FILE_DONE, dn, 8);
+            pump(1);
+        }
+    }
+}
+static void mkfile(const char *name, size_t n, char *path, size_t cap)
+{
+    snprintf(path, cap, "%s/%s", DIRP, name);
+    FILE *f = fopen(path, "wb");
+    for (size_t i = 0; f && i < n; i++) fputc((int)(i & 0xFF), f);
+    if (f) fclose(f);
+}
+static void test_drop(void)
+{
+    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    handshake();
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    CHECK(agent_connected() && agent_files_to_guest(), "a protocol 3 guest connected, files allowed");
+    char p1[512], p2[512], p3[512], miss[512], err[256];
+    mkfile("d1.bin", 70000, p1, sizeof p1);
+    mkfile("d2.txt", 10, p2, sizeof p2);
+    mkfile("d3", 0, p3, sizeof p3);
+    snprintf(miss, sizeof miss, "%s/not-there", DIRP);
+    AgentDropState ds;
+    agent_drop_state(&ds);
+    uint32_t gen0 = ds.gen;
+
+    /* three files dropped together: one batch, announced first, ended last */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    const char *three[] = { p1, p2, p3 };
+    CHECK(agent_send_paths(three, 3, err, sizeof err) == 3, "three files queued (%s)", err);
+    pump(4);
+    CHECK(agent_drop_state(&ds) && ds.files == 3 && ds.ok == 0, "a batch of 3 going on (%d %u)", ds.active, ds.files);
+    GMsg *b = gm_find(AGP_DROP_BEGIN);
+    int ib = gm_index(AGP_DROP_BEGIN), is = gm_index(AGP_FILE_START);
+    CHECK(b && b->len == 8 && agp_g32(b->b + 4) == 3 && ib >= 0 && ib < is, "DROP_BEGIN (3 files) before the first FILE_START");
+    uint32_t batch = b ? agp_g32(b->b) : 0;
+    CHECK(batch != 0, "the batch has an id");
+    CHECK(!gm_find(AGP_DROP_END), "no DROP_END while files are going");
+    guest_take(AGP_E_OK, 30);
+    GMsg *e = gm_find(AGP_DROP_END);
+    CHECK(gfile_end == 3 && e && e->len == 8 && agp_g32(e->b) == batch && agp_g32(e->b + 4) == 3, "DROP_END after the third file, 3 well (%d)", gfile_end);
+    CHECK(gm_index(AGP_DROP_END) > gm_index(AGP_FILE_END), "the end after the files");
+    CHECK(!agent_drop_state(&ds) && ds.gen == gen0 + 1 && ds.ok == 3 && ds.failed == 0, "the batch over: 3 of 3 (gen %u)", ds.gen);
+    const char *why;
+    CHECK(!agent_busy(&why), "not busy after the batch");
+
+    /* a missing file and one the guest refuses: counted, and the end says 1 */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    const char *mixed[] = { miss, p2 };
+    CHECK(agent_send_paths(mixed, 2, err, sizeof err) == 2, "two queued, one missing");
+    guest_take(AGP_E_NOSPACE, 10);
+    e = gm_find(AGP_DROP_END);
+    CHECK(e && agp_g32(e->b + 4) == 0, "DROP_END: none received well");
+    CHECK(!agent_drop_state(&ds) && ds.ok == 0 && ds.failed == 2 && ds.gen == gen0 + 2, "both counted as failed (%u %u)", ds.ok, ds.failed);
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    CHECK(agent_send_paths(mixed, 2, err, sizeof err) == 2, "again");
+    guest_take(AGP_E_OK, 10);
+    e = gm_find(AGP_DROP_END);
+    CHECK(e && agp_g32(e->b + 4) == 1 && !agent_drop_state(&ds) && ds.ok == 1 && ds.failed == 1, "1 of 2: the missing one failed");
+
+    /* a single `drop` is a batch of one */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    CHECK(agent_send_name("d2.txt", err, sizeof err), "drop d2.txt (%s)", err);
+    guest_take(AGP_E_OK, 10);
+    b = gm_find(AGP_DROP_BEGIN); e = gm_find(AGP_DROP_END);
+    CHECK(b && agp_g32(b->b + 4) == 1 && e && agp_g32(e->b + 4) == 1, "one file: DROP_BEGIN 1 and DROP_END 1");
+
+    /* more than fit in the queue: the first AGENT_QUEUE taken, one batch */
+    {
+        static const char *many[AGENT_QUEUE + 5];
+        for (int i = 0; i < AGENT_QUEUE + 5; i++) many[i] = p3;
+        gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+        CHECK(agent_send_paths(many, AGENT_QUEUE + 5, err, sizeof err) == AGENT_QUEUE && strstr(err, "at most"), "%d of %d queued: %s", AGENT_QUEUE, AGENT_QUEUE + 5, err);
+        guest_take(AGP_E_OK, 200);
+        e = gm_find(AGP_DROP_END);
+        CHECK(gfile_end == AGENT_QUEUE && e && agp_g32(e->b + 4) == AGENT_QUEUE && count_type(AGP_DROP_BEGIN) == 1, "all %d in one batch (%d ends)", AGENT_QUEUE, gfile_end);
+    }
+
+    /* the guest goes away mid-batch: the rest goes to its next session, announced again */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    rx_size = 1024;
+    for (uint16_t i = 0; i < 128; i++) desc(Q_RX1, i, RXB + (uint64_t)rx_size * i, rx_size, VIRTQ_DESC_F_WRITE, 0);
+    const char *two[] = { p1, p2 };
+    CHECK(agent_send_paths(two, 2, err, sizeof err) == 2, "two queued");
+    pump(2);
+    ctl_send(1, 6, 0, 8);              /* the guest closes the port during d1.bin */
+    rx_size = 4096;
+    for (uint16_t i = 0; i < 128; i++) desc(Q_RX1, i, RXB + (uint64_t)rx_size * i, rx_size, VIRTQ_DESC_F_WRITE, 0);
+    ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    guest_take(AGP_E_OK, 10);
+    b = gm_find(AGP_DROP_BEGIN); e = gm_find(AGP_DROP_END);
+    CHECK(b && e && agp_g32(b->b) == batch + 5 && agp_g32(e->b + 4) == 1 && gfile_end == 1, "after the reconnect: announced again, d2 received, 1 well");
+    CHECK(!agent_drop_state(&ds) && ds.failed == 1, "d1.bin counted as failed");
+
+    /* a protocol 2 guest: no DROP messages, the files still go */
+    hello_v(2, AGP_CAP_ALL | AGP_CAP_V2);
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    CHECK(agent_send_paths(three, 3, err, sizeof err) == 3, "three to an old guest");
+    guest_take(AGP_E_OK, 30);
+    CHECK(gfile_end == 3 && !gm_find(AGP_DROP_BEGIN) && !gm_find(AGP_DROP_END), "an old guest gets the files and no DROP_* (%d)", gfile_end);
+
+    /* the guest sending the host's messages: ignored, the session goes on */
+    uint8_t m[8];
+    agp_p32(m, 1); agp_p32(m + 4, 1);
+    msg_write(AGP_DROP_BEGIN, m, 8); msg_write(AGP_DROP_END, m, 8); msg_write(AGP_DROP_END, m, 3);
+    pump(2);
+    CHECK(agent_connected(), "DROP_* from the guest ignored");
+
+    /* names Explorer would parse land harmless */
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    static const uint8_t data[16] = "0123456789abcdef";
+    gm_clear();
+    send_file(300, "evil.url", data, 16, 16, 1);
+    send_file(301, "desktop.ini", data, 16, 16, 1);
+    send_file(302, "x.LNK.", data, 16, 16, 1);
+    send_file(303, "evil.url", data, 16, 16, 1);
+    CHECK(done_status(300) == AGP_E_OK && file_is("evil.url_", data, 16), "evil.url -> evil.url_");
+    CHECK(done_status(301) == AGP_E_OK && file_is("desktop.ini_", data, 16), "desktop.ini -> desktop.ini_");
+    CHECK(done_status(302) == AGP_E_OK && file_is("x.LNK_", data, 16), "x.LNK. -> x.LNK_");
+    CHECK(done_status(303) == AGP_E_OK && file_is("evil (1).url_", data, 16), "a second evil.url -> evil (1).url_");
+    struct stat st;
+    char q[512];
+    snprintf(q, sizeof q, "%s/evil.url", DIRP);
+    CHECK(stat(q, &st) != 0, "no evil.url on the host");
+
+    /* the cap on files from the guest per run: the next ones refused */
+    int refused_at = -1;
+    for (int i = 0; i < (int)AGENT_RUN_FILES + 2 && refused_at < 0; i++) {
+        char nm[32];
+        snprintf(nm, sizeof nm, "n%d", i);
+        uint8_t h[48];
+        size_t nl = strlen(nm);
+        agp_p32(h, 1000 + (uint32_t)i); agp_p32(h + 4, 0); agp_p64(h + 8, 0); memcpy(h + 16, nm, nl);
+        msg_write(AGP_FILE_START, h, (uint32_t)(16 + nl));
+        agp_p32(h, 1000 + (uint32_t)i);
+        msg_write(AGP_FILE_END, h, 4);
+        if (i % 64 == 0 || i > (int)AGENT_RUN_FILES - 40) {
+            gm_clear();
+            pump(1);
+            for (int k = 0; k < ngm; k++)
+                if (gm[k].type == AGP_FILE_DONE && agp_g32(gm[k].b + 4) == AGP_E_LIMIT) { refused_at = (int)agp_g32(gm[k].b) - 1000; break; }
+        }
+    }
+    CHECK(refused_at > 0 && refused_at < (int)AGENT_RUN_FILES, "files past AGENT_RUN_FILES refused with AGP_E_LIMIT (at %d)", refused_at);
+    snprintf(q, sizeof q, "%s/n%d", DIRP, refused_at);
+    CHECK(stat(q, &st) != 0, "the refused file is not on the host");
+    CHECK(agent_connected(), "the session goes on after the limit");
+    (void)gm_nth;
+    mw(0x14, 1, 0);
+}
+
+/* ------------------------------------------------------------ seamless */
+static uint32_t wl_body(uint8_t *b, uint32_t seq, uint16_t sw, uint16_t sh, uint16_t cnt, const int32_t (*r)[4])
+{
+    agp_p32(b, seq); agp_p16(b + 4, sw); agp_p16(b + 6, sh); agp_p16(b + 8, cnt); agp_p16(b + 10, 0);
+    for (uint32_t i = 0; i < cnt; i++)
+        for (int k = 0; k < 4; k++) agp_p32(b + 12 + 16 * i + 4 * (uint32_t)k, (uint32_t)r[i][k]);
+    return 12 + 16u * cnt;
+}
+static void test_seamless(void)
+{
+    static uint8_t b[AGP_WINLIST_MAX + 64];
+    static AgpWinList l;
+    static const int32_t r3[3][4] = { { 10, 20, 300, 200 }, { -50, -50, 100, 100 }, { 1000, 700, 500, 500 } };
+    uint32_t n = wl_body(b, 7, 1280, 800, 3, r3);
+    CHECK(agp_parse_winlist(b, n, &l) && l.seq == 7 && l.sw == 1280 && l.sh == 800 && l.n == 3, "three windows");
+    CHECK(l.r[0].x == 10 && l.r[0].y == 20 && l.r[0].w == 300 && l.r[0].h == 200, "the first as sent");
+    CHECK(l.r[1].x == 0 && l.r[1].y == 0 && l.r[1].w == 50 && l.r[1].h == 50, "one partly off the top left: clipped");
+    CHECK(l.r[2].x == 1000 && l.r[2].y == 700 && l.r[2].w == 280 && l.r[2].h == 100, "one past the bottom right: clipped");
+    CHECK(!agp_parse_winlist(b, n - 1, &l) && !agp_parse_winlist(b, n + 1, &l), "a length that does not match the count refused");
+    b[10] = 1;
+    CHECK(!agp_parse_winlist(b, n, &l), "the reserved field not 0 refused");
+    b[10] = 0;
+    static const int32_t off[4][4] = { { 5000, 5000, 10, 10 }, { 0, 0, 0, 10 }, { -100, 5, 50, 5 },
+                                       { 0x7FFFFFFF, 0x7FFFFFFF, (int32_t)0xFFFFFFFFu, (int32_t)0xFFFFFFFFu } };
+    n = wl_body(b, 1, 1280, 800, 4, off);
+    CHECK(agp_parse_winlist(b, n, &l) && l.n == 0, "off the screen, no area, left of it, overflowing sums: all dropped (%u)", l.n);
+    static const int32_t big[1][4] = { { (int32_t)0x80000000u, (int32_t)0x80000000u, 0xFFFFFFFF, 0xFFFFFFFF } };
+    n = wl_body(b, 1, 1280, 800, 1, big);
+    CHECK(agp_parse_winlist(b, n, &l) && l.n == 1 && l.r[0].x == 0 && l.r[0].y == 0 && l.r[0].w == 1280 && l.r[0].h == 800,
+          "from INT32_MIN, 4 GB wide and high: no wrap, clipped to the whole screen");
+    n = wl_body(b, 1, 0, 800, 0, NULL);
+    CHECK(!agp_parse_winlist(b, n, &l), "screen width 0 refused");
+    n = wl_body(b, 1, 16385, 800, 0, NULL);
+    CHECK(!agp_parse_winlist(b, n, &l), "screen wider than 16384 refused");
+    n = wl_body(b, 1, 640, 480, 0, NULL);
+    CHECK(agp_parse_winlist(b, n, &l) && l.n == 0, "no windows is a list");
+    agp_p16(b + 8, AGP_WIN_MAX + 1);
+    CHECK(!agp_parse_winlist(b, 12 + 16 * (AGP_WIN_MAX + 1), &l), "65 windows refused");
+    CHECK(!agp_parse_winlist(b, 11, &l), "short body refused");
+    {   /* put and parse back, 64 windows */
+        static AgpWinList w, back;
+        memset(&w, 0, sizeof w);
+        w.seq = 9; w.sw = 1920; w.sh = 1080; w.n = AGP_WIN_MAX;
+        for (uint32_t i = 0; i < w.n; i++) { w.r[i].x = (int32_t)i * 10; w.r[i].y = (int32_t)i; w.r[i].w = 100; w.r[i].h = 50; }
+        uint32_t k = agp_put_winlist(b, sizeof b, &w);
+        CHECK(k == AGP_WINLIST_MAX && agp_parse_winlist(b, k, &back) && back.n == AGP_WIN_MAX && back.r[63].x == 630, "64 windows round trip");
+        CHECK(!agp_put_winlist(b, k - 1, &w), "put: too small a buffer");
+    }
+
+    /* the Linux agent's parsers (winlist_x11.h), with hostile text */
+    {
+        static AgpWinList w;
+        int sw = 0, sh = 0;
+        CHECK(wl_root_size("  Absolute upper-left X:  0\n  Width: 1920\n  Height: 1080\n", &sw, &sh) && sw == 1920 && sh == 1080, "xwininfo -root");
+        CHECK(!wl_root_size("  Width: 0\n  Height: 1080\n", &sw, &sh) && !wl_root_size("  Width: 99999999999999999999\n  Height: 5\n", &sw, &sh) &&
+              !wl_root_size("Height: 5", &sw, &sh) && !wl_root_size("  Width: 20000\n  Height: 10\n", &sw, &sh), "xwininfo: no, huge, missing sizes refused");
+        CHECK(wl_cur_desktop("0  - DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1056  Workspace 1\n1  * DG: 1920x1080  VP: 0,0  WA: 0,0 1920x1056  Workspace 2\n") == 1,
+              "wmctrl -d: the current desktop");
+        CHECK(wl_cur_desktop("garbage\n\n-1 * x\n") == -2 && wl_cur_desktop("") == -2, "wmctrl -d: none marked");
+        const char *lg =
+            "0x01e00003 -1 0    0    1920 1080 host Desktop\n"           /* the desktop window: out */
+            "0x02200007 -1 0    1056 1920 24   host xfce4-panel\n"       /* a panel: in */
+            "0x03a00003  1 100  50   800  600  host Terminal 0x0 1 2 3 4\n"
+            "0x03a00004  0 10   10   300  300  host other workspace\n"   /* another desktop: out */
+            "0x03a00005  1 -40  -40  100  100  host partly off\n"
+            "0x03a00006  1 10 10 0 100 host no width\n"
+            "0x03a00007  1 99999999999999999999 10 10 10 host overflow\n"
+            "0x  1 1 1 1 1\n"
+            "junk line\n"
+            "0x03a00008  1 5 5 7 7";                                       /* no newline at the end */
+        uint32_t k = wl_parse_wmctrl(lg, 1, 1920, 1080, &w);
+        CHECK(k == 4 && w.n == 4 && w.sw == 1920 && w.r[0].y == 1056 && w.r[1].x == 100 && w.r[1].w == 800 &&
+              w.r[2].x == -40 && w.r[3].w == 7, "wmctrl -lG: panel, window, partly off, last line (%u)", k);
+        static char many[64 * 80 + 1];
+        size_t at = 0;
+        for (int i = 0; i < 70 && at + 80 < sizeof many; i++)
+            at += (size_t)snprintf(many + at, sizeof many - at, "0x%08x 0 %d 0 10 10 h t\n", i, i);
+        CHECK(wl_parse_wmctrl(many, 0, 1920, 1080, &w) <= AGP_WIN_MAX, "wmctrl -lG: at most 64 windows");
+        CHECK(wl_parse_wmctrl("", 0, 1920, 1080, &w) == 0 && wl_parse_wmctrl(NULL, 0, 1920, 1080, &w) == 0, "wmctrl -lG: nothing");
+        uint8_t out[AGP_WINLIST_MAX];
+        k = wl_parse_wmctrl(lg, 1, 1920, 1080, &w);
+        uint32_t len = agp_put_winlist(out, sizeof out, &w);
+        CHECK(len && agp_parse_winlist(out, len, &l) && l.n == 4 && l.r[2].x == 0 && l.r[2].w == 60, "agent's list through the host's parser: clipped");
+    }
+
+    /* ui_seamless.h */
+    CHECK(ui_seam_refuse(0, 0, 0, 0, 0, 0) && ui_seam_refuse(1, 0, 1, 1, 800, 600) && ui_seam_refuse(1, 1, 0, 1, 800, 600) &&
+          ui_seam_refuse(1, 1, 1, 0, 800, 600) && ui_seam_refuse(1, 1, 1, 1, 0, 0) && !ui_seam_refuse(1, 1, 1, 1, 800, 600),
+          "seamless refused without the agent, a connected one, one that can, a tablet or a picture");
+    {
+        static AgpWinList w;
+        static UiSeam a, c;
+        memset(&w, 0, sizeof w);
+        w.n = 2; w.sw = 2560; w.sh = 1440;
+        w.r[0] = (AgpRect){ 100, 100, 400, 300 }; w.r[1] = (AgpRect){ 1800, 1000, 700, 400 };
+        ui_seam_fit(&w, 1920, 1080, &a);
+        CHECK(a.n == 2 && a.r[1].x == 1800 && a.r[1].w == 120 && a.r[1].h == 80, "clipped to the monitor (%d %d %d)", a.n, a.r[1].w, a.r[1].h);
+        ui_seam_fit(&w, 1920, 1080, &c);
+        CHECK(a.hash == c.hash, "the same list: the same hash");
+        w.r[0].x = 101;
+        ui_seam_fit(&w, 1920, 1080, &c);
+        CHECK(a.hash != c.hash, "a window moved: another hash");
+        w.r[1].x = 1920;
+        ui_seam_fit(&w, 1920, 1080, &c);
+        CHECK(c.n == 1, "a window wholly past the monitor: left out");
+        ui_seam_fit(NULL, 1920, 1080, &c);
+        CHECK(c.n == 0, "no list: no rectangles");
+    }
+
+    /* the host agent: lists only while watching */
+    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    handshake();
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    uint32_t gen = 0;
+    CHECK(!agent_win_able() && agent_win_watch(1) == AGENT_R_OLD, "an agent without caps 256: too old");
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP | AGP_CAP_WINDOWS);
+    CHECK(agent_win_able(), "caps 256: able");
+    n = wl_body(b, 1, 800, 600, 1, r3);
+    msg_write(AGP_WIN_LIST, b, n);
+    pump(1);
+    CHECK(agent_win_list(&l, &gen) == 0 && agent_connected(), "a list before watching: dropped, the session goes on");
+    gm_clear();
+    CHECK(agent_win_watch(1) == AGENT_R_OK, "watch");
+    pump(1);
+    GMsg *m = gm_find(AGP_WIN_WATCH);
+    CHECK(m && m->len == 4 && agp_g32(m->b) == 1, "WIN_WATCH 1 to the guest");
+    msg_write(AGP_WIN_LIST, b, n);
+    pump(1);
+    CHECK(agent_win_list(&l, &gen) == 1 && l.n == 1 && l.r[0].w == 300, "the list taken");
+    CHECK(agent_win_list(&l, &gen) == 0, "nothing new after that");
+    for (int i = 0; i < 200; i++) { agp_p32(b, (uint32_t)i); msg_write(AGP_WIN_LIST, b, n); }
+    pump(2);
+    CHECK(agent_win_list(&l, &gen) == 1 && l.seq == 199, "a flood: only the latest kept");
+    /* reconnect: watched again */
+    ctl_send(1, 6, 0, 8);
+    CHECK(agent_win_list(&l, &gen) == -1, "the agent went away: the list is gone");
+    ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    gm_clear();
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_WINDOWS);
+    m = gm_find(AGP_WIN_WATCH);
+    CHECK(m && agp_g32(m->b) == 1, "a new session is asked again while watching");
+    /* a malformed list breaks the session */
+    msg_write(AGP_WIN_LIST, b, n - 3);
+    pump(1);
+    CHECK(!agent_connected(), "a malformed WIN_LIST ends the session");
+    ctl_send(1, 6, 0, 8); ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_WINDOWS);
+    gm_clear();
+    CHECK(agent_win_watch(0) == AGENT_R_OK, "stop watching");
+    pump(1);
+    m = gm_find(AGP_WIN_WATCH);
+    CHECK(m && agp_g32(m->b) == 0, "WIN_WATCH 0 to the guest");
+    msg_write(AGP_WIN_LIST, b, n);
+    pump(1);
+    agent_win_list(&l, &gen);
+    CHECK(agent_win_list(&l, &gen) == 0, "lists after stopping: dropped");
+    msg_write(AGP_WIN_WATCH, "\1\0\0\0", 4);
+    pump(1);
+    CHECK(agent_connected(), "WIN_WATCH from the guest ignored");
+    mw(0x14, 1, 0);
+}
+
 int main(void)
 {
     ram_size = 64u << 20; ram_high = 0;
@@ -1013,6 +1402,9 @@ int main(void)
     fprintf(stderr, "-- agent\n");  test_agent();
     fprintf(stderr, "-- proto 2\n"); test_proto2();
     fprintf(stderr, "-- requests\n"); test_requests();
+    fprintf(stderr, "-- proto 3\n"); test_proto3();
+    fprintf(stderr, "-- drop\n"); test_drop();
+    fprintf(stderr, "-- seamless\n"); test_seamless();
     gm_clear();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

@@ -180,8 +180,8 @@ static int ahci_yield(int pi)
  * it does, flushing[pi] is set and the command stays in PxCI with
  * wk_port[pi] set: disk detach (ahci_hotplug()), snapshot save
  * (snap_dev_check()) and load (ahci_quiesce()) refuse or wait, and
- * disk_reopen() leaves k alone (k->unlocked_io), so k and its handles stay
- * as they are; another CPU's I/O on other disks goes on meanwhile. A
+ * disk_io_out() keeps disk_reopen() off k and makes INT 13h and a grow wait,
+ * so k and its handles stay as they are; another CPU's I/O on other disks goes on meanwhile. A
  * host flush and a write on the same handle from two threads are safe on
  * both hosts (FlushFileBuffers, fdatasync). Inline (no worker thread) it
  * runs under the lock as before. 1 = done, 0 = failed (reported as
@@ -191,16 +191,14 @@ static int ahci_flush(int pi, Disk *k)
     if (!ahci.on_worker) return ata_flush(k);
     unsigned g = ahci.gen[pi];
     ahci.flushing[pi] = 1;
-    k->unlocked_io++;
     ahci.on_worker = 0;
     ahci.wk_flushes++;
-    UNLOCK();
+    disk_io_out(k);
     host_io_error();                          /* (per thread) */
     int ok = disk_flush(k);
     int e = ok ? HOST_IO_OK : host_io_error();
-    LOCK();
+    disk_io_back(k);
     ahci.on_worker = 1;
-    k->unlocked_io--;
     ahci.flushing[pi] = 0;
     if (ahci.gen[pi] != g) return -1;
     if (!ok && e != HOST_IO_OK) disk_guard_failed(k, e, 0);
@@ -739,7 +737,7 @@ static void ahci_pci_add(void)
     }
     ahci.p[0].ch.d[0].disk = hd.present && hd_bus() == HD_BUS_AHCI ? &hd : NULL;
     if (ahci.p[0].ch.d[0].disk) hd.wt = 0;   /* the write cache on again */
-    if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[1].ch.d[0], &cd);
+    if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[cd_unit(1)].ch.d[0], &cd);   /* port 1, or -cd-drive's port */
     if (tools_cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[2].ch.d[0], &tools_cd);   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) {   /* -drive's extras (disk/drives.h) */
         int atapi = 0;
@@ -895,6 +893,8 @@ int snap_load_ahci(SnapRd *r, int apply)
         ahci.ghc = ghc;
         memcpy(ahci.p, p, AHCI_PORTS * sizeof *p);
         for (int i = 0; i < AHCI_PORTS; i++) ahci.gen[i]++;   /* a command the worker held is gone */
+        if (cd_auto_unit >= 0 && ahci_has_disks() && cd_auto_unit < AHCI_PORTS && ahci.p[cd_auto_unit].ch.d[0].disk != &cd)
+            cd_auto_remove();   /* the snapshot had no CD drive there */
     }
     free(p);
     return ok;

@@ -654,7 +654,7 @@ void ata_reset(void)
         c->irq = i ? 15 : 14;
     }
     if (hd.present && hd_bus() == HD_BUS_IDE) { ata_ch[0].d[0].disk = &hd; hd.wt = 0; }   /* else on AHCI or virtio (-hd-bus) */
-    if (cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[1].d[0], &cd);
+    if (cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[cd_unit(0) >> 1].d[cd_unit(0) & 1], &cd);   /* the secondary master, or -cd-drive's place */
     if (tools_cd.drive && !ahci_has_disks()) atapi_attach(&ata_ch[1].d[1], &tools_cd);   /* -guest-tools: secondary slave */
     for (int u = 0; u < 4; u++) {   /* -drive's extras on IDE (disk/drives.h) */
         int atapi = 0;
@@ -758,7 +758,12 @@ int snap_get_atachan(SnapRd *r, AtaChan *c, const AtaChan *cur)
             !snap_gu8(r, &d->hfeat) || !snap_gu8(r, &d->hnsect) || !snap_gu8(r, &d->hlbal) || !snap_gu8(r, &d->hlbam) || !snap_gu8(r, &d->hlbah) ||
             !snap_gu8(r, &d->dev) || !snap_gu8(r, &d->status) || !snap_gu8(r, &d->err) || !snap_gu32(r, &mult) ||
             !snap_gu8(r, &d->sense) || !snap_gu8(r, &d->asc) || !snap_gu8(r, &d->ascq)) return 0;
-        if (has != (d->disk != NULL) || (has && atapi != (uint8_t)d->atapi))
+        if (!has && d->disk == &cd && cd_auto_unit >= 0) {
+            /* the empty drive -cd-drive adds, which the snapshot's machine did not have (taken without it,
+             * or by a vslop before 0.7): the machine takes the snapshot's shape (cd_auto_remove() once it
+             * is loaded) */
+            d->disk = NULL; d->atapi = 0;
+        } else if (has != (d->disk != NULL) || (has && atapi != (uint8_t)d->atapi))
             return snap_fail("the snapshot's IDE/SATA drives differ from this machine's");
         if (mult > 16 || (mult & (mult - 1))) return 0;   /* what SET MULTIPLE accepts */
         d->mult = (int)mult;
@@ -782,7 +787,11 @@ int snap_load_ata(SnapRd *r, int apply)
     AtaChan *c = (AtaChan *)malloc(2 * sizeof *c);
     if (!c) return snap_fail("out of memory");
     int ok = snap_get_atachan(r, &c[0], &ata_ch[0]) && snap_get_atachan(r, &c[1], &ata_ch[1]);
-    if (ok && apply) { ata_ch[0] = c[0]; ata_ch[1] = c[1]; }
+    if (ok && apply) {
+        ata_ch[0] = c[0]; ata_ch[1] = c[1];
+        if (cd_auto_unit >= 0 && !ahci_has_disks() && ata_ch[cd_auto_unit >> 1].d[cd_auto_unit & 1].disk != &cd)
+            cd_auto_remove();   /* the snapshot had no CD drive there */
+    }
     free(c);
     return ok;
 }

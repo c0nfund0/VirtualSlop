@@ -38,6 +38,7 @@
 #include "net/net_user.h"
 #include "ctl/agent.h"
 #include "dev/dev_virtio_rng.h"
+#include "dev/dev_virtio_mem.h"
 
 VmOpts vm_opts;
 
@@ -54,6 +55,17 @@ static int opt_m(const char *v)
     if (mb > RAM_MB_MAX) return 0;   /* 16 TiB and up: mb << 20 would wrap uint64_t near 2^44 (AUD-14) */
     ram_set_mb(mb); vm_opts.ram_given = 1; return 1;
 }
+static int opt_mb(const char *v, uint64_t *out)   /* a number of MB, 1 to RAM_MB_MAX, and nothing after it */
+{
+    char *e;
+    if (*v < '0' || *v > '9') return 0;
+    uint64_t mb = strtoull(v, &e, 10);
+    if (*e || !mb || mb > RAM_MB_MAX) return 0;
+    *out = mb << 20;
+    return 1;
+}
+static int opt_mem_max(const char *v) { return opt_mb(v, &g_mem_max); }
+static int opt_mem_now(const char *v) { return opt_mb(v, &g_mem_now); }
 static int opt_smp(const char *v) { g_ncpu = atoi(v); return g_ncpu >= 1 && g_ncpu <= 64; }
 static int opt_mem_pages(const char *v) { return mem_pages_option(v); }
 static int opt_uuid(const char *v) { return smbios_uuid_parse(v, g_uuid); }
@@ -71,6 +83,13 @@ static int opt_vga(const char *v)
     if (!strcmp(v, "virtio")) g_vga_virtio = 1;
     else if (!strcmp(v, "std")) g_vga_virtio = 0;
     else return 0;
+    return 1;
+}
+/* -monitors N: the virtio GPU's scanouts, 1-4 */
+static int opt_monitors(const char *v)
+{
+    if (v[0] < '1' || v[0] > '0' + VGPU_MAX_SCANOUTS || v[1]) return 0;
+    g_monitors = v[0] - '0';
     return 1;
 }
 /* -gpu3d, -gpu3d on, -gpu3d off (the value optional, as -nested's: a
@@ -220,9 +239,18 @@ static int opt_share(const char *v)
 
 const OptDef opts_machine[] = {
     OPT_V("-m", opt_m, NULL, NULL),
+    OPT_V("-mem-max", opt_mem_max, "-mem-max: a number of MB (up to 16777216)", VMEM_USAGE),
+    OPT_V("-mem-now", opt_mem_now, "-mem-now: a number of MB (up to 16777216)", NULL),
     OPT_S("-hda", &vm_opts.hda, NULL),
     OPT_S("-fda", &vm_opts.fda, NULL),
     OPT_S("-cdrom", &vm_opts.cdrom, NULL),
+    OPT_H("-cd-drive", cd_drive_option,
+          WL("  -cd-drive [on|off]  without -cdrom, an empty CD drive all the same (default on),\n"
+             "            for a disc put in while the machine runs (Devices > Insert disc...,\n"
+             "            the control port's cdrom insert); off: none\n",
+             "  -cd-drive [on|off]  without -cdrom, an empty CD drive all the same (default on),\n"
+             "            for a disc put in while the machine runs (the control port's\n"
+             "            cdrom insert); off: none\n")),
     OPT_S("-initrd", &vm_opts.initrd, NULL),
     OPT_S("-append", &vm_opts.append, NULL),
     OPT_S("-kernel", &vm_opts.kernel,
@@ -322,7 +350,7 @@ const OptDef opts_machine[] = {
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
-    OPT_V("-net", opt_net, "-net: none, internal=NAME (with ,model=, ,mac= and ,capture=), bridge,ifname=NAME (the same), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off; every card also ,rate=, ,rate-in=, ,rate-out=",
+    OPT_V("-net", opt_net, "-net: none, internal=NAME (with ,model=, ,mac= and ,capture=), bridge,ifname=NAME (the same), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off; every card also ,rate=, ,rate-in=, ,rate-out= and ,link=on|off",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
           "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
@@ -350,6 +378,9 @@ const OptDef opts_machine[] = {
           "  -net user,rate=10M  at most 10 megabits a second each way (k, M, G; 64k to\n"
           "            100G); rate-in= to the guest only, rate-out= from it only. Frames\n"
           "            over the rate wait (a fifth of a second's worth), on every card kind\n"
+          "  -net user,link=off  start with the card's cable pulled out (every card kind):\n"
+          "            the guest sees no link until Devices > Network cable or the control\n"
+          "            port's nic N link on plugs it in\n"
           "  -net internal=NAME  a card on internal network NAME, shared by every VM of\n"
           "            this user on this computer with a card on NAME: the guests reach\n"
           "            each other, nothing else (no DHCP: static addresses); takes\n"
@@ -361,7 +392,7 @@ const OptDef opts_machine[] = {
              "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")
           "  -net user,mac=52:54:00:AB:CD:EF  the card's MAC address (a unicast one); default\n"
           "            52:54:00:12:34:56, the next cards ...57, ...58 (vslop clone sets new ones)\n"),
-    OPT_V("-nic", opt_nic, "-nic: internal=NAME (with ,model=, ,mac= and ,capture=), bridge,ifname=NAME (the same), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off; every card also ,rate=, ,rate-in=, ,rate-out=", NIC_USAGE),
+    OPT_V("-nic", opt_nic, "-nic: internal=NAME (with ,model=, ,mac= and ,capture=), bridge,ifname=NAME (the same), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off; every card also ,rate=, ,rate-in=, ,rate-out= and ,link=on|off", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",
@@ -370,6 +401,7 @@ const OptDef opts_machine[] = {
              "            to X,Y (0-32767) with buttons B\n")),
     OPT_H("-usbdev", usb_pass_option, USB_PASS_USAGE),
     OPT_H("-audio", hda_option, HDA_USAGE),
+    OPT_H("-mic", hda_mic_option, HDA_MIC_USAGE),
     OPT_H("-virtio-input", profile_option,
           WL("  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
              "            the guest's driver runs (Linux built in; Windows: vioinput from\n"
@@ -393,6 +425,12 @@ const OptDef opts_machine[] = {
           "  -vga V    display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
           "            GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
           "            pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"),
+    OPT_V("-monitors", opt_monitors, "-monitors: 1 to 4",
+          "  -monitors N  monitors for -vga virtio, 1 (the default) to 4: the guest sees N\n"
+          WL("            displays, each in its own window (titled \"NAME - Monitor 2\" ...);\n"
+             "            Linux's virtio_gpu uses them all, Windows' viogpudo only monitor 1\n",
+             "            displays (Linux's virtio_gpu uses them all; Windows' viogpudo only the\n"
+             "            first); see them with -vnc ...,monitor=N or the control port's screen\n")),
     OPT_H("-gpu3d", gpu3d_option,
           WL("  -gpu3d [on|off]  3D acceleration for -vga virtio (off by default): the guest's\n"
              "            Vulkan (the virtio-gpu Venus capset) runs on the host GPU through\n"
@@ -563,6 +601,7 @@ static void opts_together(void)
     x2apic_default();
     nested_default();
     noapic_firmware();
+    if (vm_opts.engine == ENGINE_NATIVE) vmem_options();
 }
 
 /* An option nothing took: say why on stderr, one line, so the reason is

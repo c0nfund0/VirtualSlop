@@ -11,36 +11,42 @@
  * w * h as size() gave them; it does its own locking. */
 struct display_ext_state display_ext;
 
-/* What changed since a window last asked: a counter and a rectangle.
- * Written by devices under LOCK(); display_frame() may be read anywhere. */
-static volatile atom_t display_frames;
-static int display_dirty[4], display_dirty_on;   /* x0, y0, x1, y1 (exclusive); under LOCK() */
-void display_mark_dirty(int x, int y, int w, int h)
+/* What changed since a window last asked, per head: a counter and a
+ * rectangle. Written by devices under LOCK(); display_frame_head() may be
+ * read anywhere. */
+static volatile atom_t display_frames[DISPLAY_HEADS];
+static int display_dirty[DISPLAY_HEADS][4], display_dirty_on[DISPLAY_HEADS];   /* x0, y0, x1, y1 (exclusive); under LOCK() */
+void display_mark_dirty_head(int head, int x, int y, int w, int h)
 {
-    if (w <= 0 || h <= 0) return;
-    if (!display_dirty_on) {
-        display_dirty[0] = x; display_dirty[1] = y; display_dirty[2] = x + w; display_dirty[3] = y + h;
-        display_dirty_on = 1;
+    if (head < 0 || head >= DISPLAY_HEADS || w <= 0 || h <= 0) return;
+    int *d = display_dirty[head];
+    if (!display_dirty_on[head]) {
+        d[0] = x; d[1] = y; d[2] = x + w; d[3] = y + h;
+        display_dirty_on[head] = 1;
     } else {
-        if (x < display_dirty[0]) display_dirty[0] = x;
-        if (y < display_dirty[1]) display_dirty[1] = y;
-        if (x + w > display_dirty[2]) display_dirty[2] = x + w;
-        if (y + h > display_dirty[3]) display_dirty[3] = y + h;
+        if (x < d[0]) d[0] = x;
+        if (y < d[1]) d[1] = y;
+        if (x + w > d[2]) d[2] = x + w;
+        if (y + h > d[3]) d[3] = y + h;
     }
-    display_frames++;
+    display_frames[head]++;
 }
-unsigned display_frame(void) { return (unsigned)display_frames; }
+void display_mark_dirty(int x, int y, int w, int h) { display_mark_dirty_head(0, x, y, w, h); }
+unsigned display_frame_head(int head) { return head >= 0 && head < DISPLAY_HEADS ? (unsigned)display_frames[head] : 0; }
+unsigned display_frame(void) { return display_frame_head(0); }
 /* The area changed since the last call: 1 and r = x0, y0, x1, y1, or 0 if
  * nothing. Takes LOCK() itself. */
-int display_take_dirty(int r[4])
+int display_take_dirty_head(int head, int r[4])
 {
+    if (head < 0 || head >= DISPLAY_HEADS) return 0;
     LOCK();
-    int on = display_dirty_on;
-    if (on) memcpy(r, display_dirty, sizeof display_dirty);
-    display_dirty_on = 0;
+    int on = display_dirty_on[head];
+    if (on) memcpy(r, display_dirty[head], sizeof display_dirty[head]);
+    display_dirty_on[head] = 0;
     UNLOCK();
     return on;
 }
+int display_take_dirty(int r[4]) { return display_take_dirty_head(0, r); }
 
 /* 6-bit DAC entry as 0x00RRGGBB (callers hold the lock, review D25) */
 static uint32_t dac_rgb(uint8_t i)
@@ -151,6 +157,61 @@ void display_render(uint32_t *out, int w, int h, uint32_t ms)
     }
 }
 
+/* ---- monitors (heads): head 0 is the screen above; the others only a
+ * display device's scanouts (no VGA behind them) */
+int display_heads(void)
+{
+    int n = display_ext.heads ? display_ext.heads() : 1;
+    return n < 1 ? 1 : n > DISPLAY_HEADS ? DISPLAY_HEADS : n;
+}
+/* 1 and the size while head shows a picture (head 0: always, as
+ * display_size()); 0 for a head without one now. */
+int display_head_size(int head, int *w, int *h)
+{
+    if (head == 0) { display_size(w, h); return 1; }
+    *w = *h = 0;
+    if (head < 0 || head >= display_heads() || !display_ext.head_size) return 0;
+    return display_ext.head_size(head, w, h);
+}
+/* Draw head into out (w * h, as display_head_size() gave them; black if
+ * that changed since). */
+void display_head_render(int head, uint32_t *out, int w, int h, uint32_t ms)
+{
+    if (head == 0) { display_render(out, w, h, ms); return; }
+    int cw, ch;
+    if (!display_head_size(head, &cw, &ch) || cw != w || ch != h) { memset(out, 0, (size_t)w * (size_t)h * 4); return; }
+    display_ext.head_render(head, out, w, h);
+}
+/* head's picture, malloc'd (w * h); NULL when it has none, or out of memory. */
+uint32_t *display_head_capture(int head, int *w, int *h)
+{
+    if (head == 0) return vga_capture(w, h);
+    if (!display_head_size(head, w, h) || *w < 1 || *h < 1) return NULL;
+    uint32_t *px = (uint32_t *)malloc((size_t)*w * (size_t)*h * 4 + 4);
+    if (px) display_head_render(head, px, *w, *h, 0);
+    return px;
+}
+/* Pixel (px, py) of head's w x h picture as the absolute pointer's
+ * 0..32767: with one head the picture's edges are 0 and 32767; with
+ * several, the tablet spans the whole desktop as display_ext.layout() lays
+ * it out (the guest maps an absolute pointer onto all its monitors). */
+void display_head_tablet(int head, int px, int py, int w, int h, int *tx, int *ty)
+{
+    int64_t x = px, y = py, sw = w, sh = h;
+    int ox, oy, tw, th;
+    if (display_heads() > 1 && display_ext.layout && display_ext.layout(head, &ox, &oy, &tw, &th) && tw > 0 && th > 0) {
+        x += ox; y += oy; sw = tw; sh = th;
+    }
+    sw = sw > 1 ? sw - 1 : 1;
+    sh = sh > 1 ? sh - 1 : 1;
+    if (x < 0) x = 0;
+    if (x > sw) x = sw;
+    if (y < 0) y = 0;
+    if (y > sh) y = sh;
+    *tx = (int)(x * 32767 / sw);
+    *ty = (int)(y * 32767 / sh);
+}
+
 /* ---- the picture in a window of another size (the windows on both hosts)
  *
  * A window the user resized shows the picture as large as fits with the
@@ -200,6 +261,39 @@ int display_view_pixel(const int r[4], int w, int h, int x, int y, int *px, int 
     if (vy > h - 1) vy = h - 1;
     *px = (int)vx; *py = (int)vy;
     return in;
+}
+
+/* Dragging across monitor windows: a mouse button went down in window
+ * win[cur] and is still held, so the host sends every move to that window
+ * (mouse capture), wherever the pointer is. Screen point (sx, sy) is over
+ * which of the n windows, and which picture pixel of it (*px, *py,
+ * clamped into the picture; *in: on the picture, not a bar or outside)?
+ * win[hit], the window the host says is on top there (-1: none of these),
+ * if the point is in its client area; else win[cur] if it is in that;
+ * else the first window it is in; else win[cur], the point clamped to its
+ * nearest edge. A window without a client area or picture is never
+ * picked, other than as cur. Returns the window's index (-1: cur is not
+ * one of them). Pure: the caller maps the pixel into the desktop
+ * (display_head_tablet()). */
+static int drag_in(const DisplayWin *d, int sx, int sy)
+{
+    return d->cw > 0 && d->ch > 0 && d->w > 0 && d->h > 0 && (int64_t)sx >= d->x && (int64_t)sy >= d->y &&
+           (int64_t)sx < (int64_t)d->x + d->cw && (int64_t)sy < (int64_t)d->y + d->ch;
+}
+static int drag_rel(int64_t v) { return v < -(1 << 30) ? -(1 << 30) : v > (1 << 30) ? (1 << 30) : (int)v; }
+int display_drag_pick(const DisplayWin *win, int n, int cur, int hit, int sx, int sy, int *px, int *py, int *in)
+{
+    *px = *py = *in = 0;
+    if (n < 1 || cur < 0 || cur >= n) return -1;
+    int i = cur;
+    if (hit >= 0 && hit < n && drag_in(&win[hit], sx, sy)) i = hit;
+    else if (!drag_in(&win[cur], sx, sy))
+        for (int k = 0; k < n; k++) if (drag_in(&win[k], sx, sy)) { i = k; break; }
+    const DisplayWin *d = &win[i];
+    int v[4];
+    display_view(d->cw, d->ch, d->w, d->h, v);
+    *in = display_view_pixel(v, d->w, d->h, drag_rel((int64_t)sx - d->x), drag_rel((int64_t)sy - d->y), px, py);
+    return i;
 }
 
 /* ---- screenshots (-screenshot FILE, the control port's "screen"), PNG or PPM */

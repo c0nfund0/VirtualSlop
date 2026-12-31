@@ -147,7 +147,9 @@ static void test_memory(void)
     CHECK(gm_count(AGP_HELLO) == 1 && gm_count(AGP_INFO_REQ) == 1, "the host answered hello and asked for the addresses");
     static char st[8192];
     agent_status(st, sizeof st);
-    CHECK(strstr(st, "guest agent connected: \"test guest\" protocol 2"), "status: %s", st);
+    char want[80];
+    snprintf(want, sizeof want, "guest agent connected: \"test guest\" protocol %u", (unsigned)AGP_VERSION);
+    CHECK(strstr(st, want) != NULL, "status: %s", st);
 
     /* clipboard both ways */
     gm_clear();
@@ -514,7 +516,9 @@ static int test_vsock(const char *agent)
     CHECK(wait_until(is_connected, 5000), "the guest agent said hello over vsock");
     static char st[8192];
     agent_status(st, sizeof st);
-    CHECK(strstr(st, "\"vslop-agent 2\"") != NULL, "it is vslop-agent: %s", st);
+    char ver[32];
+    snprintf(ver, sizeof ver, "\"vslop-agent %u\"", (unsigned)AGP_VERSION);
+    CHECK(strstr(st, ver) != NULL, "it is vslop-agent: %s", st);
     /* a file to it */
     FILE *f = wopen(path_in("tohost.txt"));
     if (f) { fputs("to guest\n", f); fclose(f); }

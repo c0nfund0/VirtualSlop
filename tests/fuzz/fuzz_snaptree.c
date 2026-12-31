@@ -9,7 +9,8 @@
  * same text (the snapshot operations commit only what reads back), and
  * every reference in it must resolve (dsnap_image()/dsnap_snap()); and
  * (SECURITY.md AUD-02) every snapshot image is vslop's own
- * Snapshots/{UUID}.vdi, every raw image one of the disk lines.
+ * Snapshots/{UUID}.vdi, every raw image one of the disk lines (or of the
+ * disks set aside, 0.7), every image a disk set aside names on its chain.
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -41,12 +42,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
         if (im->parent && (!dsnap_own_name(im) || !dsnap_path_inside("vm", im->path))) abort();
         int on = !im->raw;
         for (int d2 = 0; d2 < t.ndisk && !on; d2++) on = dsnap_same_path(im->path, t.disk[d2]);
+        for (int a = 0; a < t.naside && !on; a++) on = dsnap_same_path(im->path, t.aside[a]);   /* 0.7: a disk set aside */
         if (!on) abort();
     }
     for (int d2 = 0; d2 < t.ndisk; d2++) if (!dsnap_image(&t, t.top[d2])) abort();
+    for (int a = 0; a < t.naside; a++) if (!dsnap_image(&t, t.aside_top[a]) || dsnap_aside_of(&t, t.aside_top[a]) != a) abort();
     for (int i = 0; i < t.nsnap; i++) {
         if (t.snap[i].parent && !dsnap_snap(&t, t.snap[i].parent)) abort();
         for (int d2 = 0; d2 < t.ndisk; d2++) if (!dsnap_image(&t, t.snap[i].img[d2])) abort();
+        for (int a = 0; a < t.naside; a++)
+            if (t.snap[i].aimg[a] && (!dsnap_image(&t, t.snap[i].aimg[a]) || dsnap_aside_of(&t, t.snap[i].aimg[a]) != a)) abort();
     }
     size_t m = 0, m2 = 0;
     char *txt = dsnap_format(&t, &m);

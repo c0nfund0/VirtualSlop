@@ -74,6 +74,9 @@
 #define IDC_TPM         1211
 #define IDC_TPMFILE     1212
 #define IDC_TPMPROTECT  1293   /* Security: tpm-protect = user (the TPM's state encrypted for this Windows user) */
+#define IDC_AGENTFILES  1297   /* Shared folders: agent-files = both (drag and drop, files both ways; off by default) */
+#define IDC_AGENTDIR    1298   /* Shared folders: agent-dir, where files from the guest land (empty: the VM's vslop-transfer) */
+#define IDC_AGENTDIR_BROWSE 1299
 #define IDC_KBD         1213
 #define IDC_NESTED      1214
 #define IDC_CONTROL     1215
@@ -94,6 +97,7 @@
 #define IDC_EXTRA       1226
 #define IDC_VGA         1227
 #define IDC_GPU3D       1246   /* "3D acceleration": gpu3d = on */
+#define IDC_MONITORS    1294   /* Display: Monitors 1-4: monitors = N (0.7; absent: 1) */
 #define IDC_HOSTKEY     1247   /* "Host key": host-key = ralt, ... (absent: Right Ctrl) */
 #define IDC_HEADLESS    1228
 #define IDC_UUID        1229
@@ -108,6 +112,7 @@
 #define IDC_ONCRASH     1238
 #define IDC_VINPUT      1239
 #define IDC_AUDIO       1240
+#define IDC_MIC         1295   /* Sound: mic = on (off by default: no line) */
 #define IDC_MEMPAGES    1241
 #define IDC_MEMPAGES_HELP 1242
 #define IDC_MENU_ALWAYS 1243
@@ -237,6 +242,7 @@
 #define IDC_SN_REASON   1955
 #define IDC_SN_NAME     1956
 #define IDC_SN_NOTE     1957
+#define IDC_SN_COMBINE  1958
 
 /* captures (manager_capt_win.h) */
 #define IDC_CA_LIST     1960
@@ -306,4 +312,17 @@
 #define IDC_ENGINE_LIMITS 2016
 #define IDC_HCS_CERT_CHECK 2017
 #define IDC_HCS_CERT_CREATE 2018
+/* Settings > System: the memory of a running VM (manager_mem_win.h) */
+#define IDD_MEMSIZE     130
+#define IDC_MEM_MAX     2030
+#define IDC_MEM_NOW     2031
+#define IDC_MS_NOW      2032
+#define IDC_MS_MB       2033
+#define IDC_MEM_WHY     3121   /* a label of the page: why Memory now... is greyed */
 #define IDC_TPM_WHY     2019   /* Settings > Security: why the TPM's file is greyed */
+/* 0.7.0: a VM's Export... (manager_ovx_win.h) */
+#define IDD_OVX         121
+#define IDM_VM_EXPORT   1580
+#define IDC_OVX_SUMMARY 2004
+#define IDC_OVX_PROGRESS 2005
+#define IDC_OVX_STATUS  2006

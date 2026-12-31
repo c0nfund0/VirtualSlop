@@ -34,7 +34,14 @@
  *     another disk of the format as its worker would; every byte checked,
  *     at the end through a new open of the file
  *
- *   test_disk_worker DIR virtio|nvme [inline | raw|vdi|vhd|vhdx|vhdxdiff]
+ *   - `disk grow` while a slow host write or flush runs: it waits for it,
+ *     the request is answered, the new end can be written; and again and
+ *     again beside the random requests above (raw, VDI, VHDX)
+ *   - mem: transfers in memory that comes and goes (-mem-max): a block in
+ *     use is not unplugged (BUSY), the one beside it is, and after the
+ *     answer or a reset it is free
+ *
+ *   test_disk_worker DIR virtio|nvme [inline | mem | raw|vdi|vhd|vhdx|vhdxdiff]
  *   (tests/test_disk_worker.sh: ASan+UBSan, TSan; `inline` runs with
  *   VSLOP_DEBUG=diskinline, no worker, and expects the vCPU to wait - the
  *   check that the test sees the problem it is for)
@@ -52,6 +59,9 @@
 #include "disk/disk_vhdx_host.h"
 #include "disk/vdi_diff.h"
 #include "disk/vhd_write.h"
+#include "ctl/ctl_disk.h"
+#include "dev/dev_virtio_mem.h"
+#include <sys/mman.h>
 #undef host_thread
 #undef host_event_new
 #undef host_event_set
@@ -115,7 +125,7 @@ static uint64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 /* files: real, with a slow or "full" drive on demand (atomics: the worker
  * writes without the lock) */
 #define SLOW_MS 400
-static int pw_slow, pw_fail, pw_in, pw_done;   /* atomic */
+static int pw_slow, pw_fail, pw_in, pw_done, pr_slow, pr_in;   /* atomic */
 #define A_LD(p) __atomic_load_n((p), __ATOMIC_SEQ_CST)
 #define A_ST(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
 int host_open(HostFile *f, const char *path, int rw, int *ro)
@@ -127,7 +137,15 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
     return 1;
 }
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
-int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    if (!A_LD(&pr_slow)) return pread(f, buf, n, (off_t)off) == (ssize_t)n;
+    A_ST(&pr_in, 1);
+    usleep(SLOW_MS * 1000);
+    int ok = pread(f, buf, n, (off_t)off) == (ssize_t)n;
+    A_ST(&pr_in, 0);
+    return ok;
+}
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     if (A_LD(&pw_fail)) { stub_ioerr = HOST_IO_FULL; return 0; }
@@ -153,7 +171,7 @@ int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) {
 /* -------------------------------------------------------- the machine */
 #define DSZ (64u << 20)
 static char g_img[512];
-static int g_nvme, g_inline;
+static int g_nvme, g_inline, g_mem;
 static uint8_t pat(int seed, uint64_t off) { return (uint8_t)(seed * 37 + off * 13 + (off >> 9) * 7 + 1); }
 static int file_has(uint64_t lba, uint32_t bytes, int seed)
 {
@@ -191,7 +209,7 @@ static void fill(uint64_t a, uint64_t lba, uint32_t bytes, int seed)
     g_put(a, b, bytes);
     free(b);
 }
-#define BUF 0x400000u               /* data, 4 MB */
+static uint64_t BUF = 0x400000u;    /* data, 4 MB */
 
 /* disk_open(), the images' parents found (host_path_exists()) */
 static int image_open(Disk *d, const char *path, int rw)
@@ -239,6 +257,19 @@ static void image_make(const char *fmt, const char *base, char *out, size_t n)
     if (!ok) die("%s: %s", out, err);
 }
 
+/* -mem-max's platform: a block given back cannot be touched */
+static uint8_t *h_reserve(uint64_t bytes, uint64_t end, uint32_t blocks, char *why, size_t n)
+{
+    (void)end; (void)blocks; (void)why; (void)n;
+    void *p = mmap(NULL, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static int h_plug(uint32_t i, uint8_t *host, uint64_t gpa, uint64_t n) { (void)i; (void)gpa; return !mprotect(host, n, PROT_READ | PROT_WRITE); }
+static int h_unmap(uint32_t i, uint64_t gpa, uint64_t n) { (void)i; (void)gpa; (void)n; return 1; }
+static void h_release(uint8_t *host, uint64_t n) { if (madvise(host, n, MADV_DONTNEED) || mprotect(host, n, PROT_NONE)) abort(); }
+static uint64_t h_avail(void) { return 64ull << 30; }
+static const VmemPlat h_plat = { h_reserve, h_plug, h_unmap, h_release, h_avail };
+
 static void bar_get(void) { BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32; }
 static void machine_up(const char *dir, const char *fmt)
 {
@@ -257,6 +288,7 @@ static void machine_up(const char *dir, const char *fmt)
     image_make(fmt, base, g_img, sizeof g_img);
     if (!image_open(&hd, g_img, 1)) die("open disk");
     hd_geom(&hd);
+    if (g_mem) { vmem_plat = &h_plat; g_mem_max = ram_size + (128u << 20); vmem_options(); }
     LOCK();
     legacy_devices_register();
     machine_reset();
@@ -669,6 +701,145 @@ static void test_refused_flush(void)
     g_werror_stop = 1;
 }
 
+/* ------------------------------------------------------ the disk grows */
+static void test_grow(void)
+{
+    char msg[1200];
+    uint16_t k, kw;
+    int st = -1;
+    uint64_t was = hd.nsec;
+    A_ST(&pw_slow, 1);
+    start_write(1000, 41, &k);
+    CHECK(wait_flag(&pw_in, 2000), "the write runs");
+    int ok = ctl_disk_grow("hd", "72", msg, sizeof msg);
+    CHECK(ok && !A_LD(&pw_in) && hd.nsec == 72u * 2048 && hd.nsec > was, "in a write: waits for it, then grows: %s", msg);
+    A_ST(&pw_slow, 0);
+    CHECK(answer(k, &st, 3000) && st == 0 && file_has(1000, 1u << 20, 41), "the write is answered, its data in the image (%d)", st);
+    A_ST(&stub_flush_gate, 1);
+    start_flush(&k);
+    CHECK(wait_flag(&stub_flush_in, 2000), "the host flushes");
+    gate_open_in(200);
+    uint64_t t = now_ms();
+    ok = ctl_disk_grow("hd", "80", msg, sizeof msg);
+    CHECK(ok && now_ms() - t >= 100 && hd.nsec == 80u * 2048, "in a flush: waits for it, then grows: %s", msg);
+    CHECK(answer(k, &st, 3000) && st == 0, "the flush is answered (%d)", st);
+    start_write(79u * 2048, 42, &kw);
+    CHECK(answer(kw, &st, 3000) && st == 0 && file_has(79u * 2048, 1u << 20, 42), "the new end is written (%d)", st);
+    CHECK(!in_use() && !A_LD(&hd.io_busy), "the disk is free");
+}
+
+/* ------------------------------------------ memory that comes and goes */
+static uint64_t MB_;                /* virtio-mem's registers */
+#define MQ 0x300000u                /* its rings: descriptors, available, used, request, answer */
+static uint16_t m_idx;
+static uint64_t m_rd(uint32_t off, int sz) { LOCK(); uint64_t v = mmio_read(MB_ + off, sz); UNLOCK(); return v; }
+static void m_wr(uint32_t off, int sz, uint64_t v) { LOCK(); mmio_write(MB_ + off, sz, v); UNLOCK(); }
+static int m_setup(void)
+{
+    static uint8_t z[0x5000];
+    LOCK();
+    uint32_t at = 0x80000000u | (uint32_t)VMEM_SLOT << 11;
+    bus_out(0xCF8, 4, at | 4); bus_out(0xCFC, 2, 6);
+    bus_out(0xCF8, 4, at | 0x10); MB_ = bus_in(0xCFC, 4) & ~0xFu;
+    bus_out(0xCF8, 4, at | 0x14); MB_ |= (uint64_t)bus_in(0xCFC, 4) << 32;
+    UNLOCK();
+    g_put(MQ, z, sizeof z);
+    m_wr(0x14, 1, 0); m_wr(0x14, 1, 3);
+    m_wr(0x08, 4, 0); m_wr(0x0C, 4, 2);
+    m_wr(0x08, 4, 1); m_wr(0x0C, 4, 1);
+    m_wr(0x14, 1, 0x0B);
+    m_wr(0x16, 2, 0); m_wr(0x18, 2, 64);
+    m_wr(0x20, 8, MQ); m_wr(0x28, 8, MQ + 0x1000); m_wr(0x30, 8, MQ + 0x2000);
+    m_wr(0x1C, 2, 1);
+    m_idx = 0;
+    m_wr(0x14, 1, 0x0F);
+    return m_rd(0x14, 1) == 0x0F;
+}
+enum { M_PLUG, M_UNPLUG, M_UNPLUG_ALL };
+enum { M_ACK, M_NACK, M_BUSY };
+static int m_req(uint16_t type, uint32_t block, uint16_t n)
+{
+    struct { uint64_t a; uint32_t n; uint16_t fl, nx; } d[2] = { { MQ + 0x3000, 24, 1, 1 }, { MQ + 0x4000, 10, 2, 0 } };
+    uint8_t q[24] = { 0 };
+    uint64_t a = gpa_hot.base + ((uint64_t)block << gpa_hot.shift);
+    uint16_t v;
+    memcpy(q, &type, 2); memcpy(q + 8, &a, 8); memcpy(q + 16, &n, 2);
+    g_put(MQ + 0x3000, q, 24);
+    g_put(MQ, d, 32);
+    w16(MQ + 0x1000 + 4 + 2u * (m_idx % 64), 0);
+    w16(MQ + 0x1000 + 2, ++m_idx);
+    m_wr(0x1800, 2, 0);
+    for (int i = 0; i < 1000 && r16(MQ + 0x2000 + 2) != m_idx; i++) { LOCK(); vmem_poll(); UNLOCK(); }
+    v = r16(MQ + 0x4000);
+    return r16(MQ + 0x2000 + 2) == m_idx ? v : -1;
+}
+static uint32_t m_pins(void) { uint32_t n = 0; LOCK(); for (uint32_t i = 0; i < gpa_hot.nblk; i++) n += gpa_hot.pin[i]; UNLOCK(); return n; }
+static int m_on(void) { int n = 0; LOCK(); for (uint32_t i = 0; i < gpa_hot.nblk; i++) n += gpa_hot.st[i] != GPA_HOT_OFF; UNLOCK(); return n; }
+static void test_mem(void)
+{
+    char why[300];
+    uint16_t k;
+    int st = -1;
+    CHECK(m_setup(), "virtio-mem's driver");
+    LOCK(); int ok = vmem_ask(ram_size + (32u << 20), why, sizeof why); UNLOCK();
+    CHECK(ok && m_req(M_PLUG, 0, 4) == M_ACK && m_on() == 4, "four blocks");
+    BUF = gpa_hot.base + (3u << 19);   /* 1 MB in the blocks 0 and 1 */
+    /* the image reads guest memory */
+    A_ST(&pw_slow, 1);
+    start_write(1000, 51, &k);
+    CHECK(wait_flag(&pw_in, 2000), "the write runs");
+    CHECK(m_req(M_UNPLUG, 0, 1) == M_BUSY && m_req(M_UNPLUG, 1, 1) == M_BUSY && m_req(M_UNPLUG_ALL, 0, 0) == M_BUSY && m_req(M_UNPLUG, 2, 1) == M_ACK
+          && A_LD(&pw_in), "its blocks stay (BUSY), another goes");
+    A_ST(&pw_slow, 0);
+    CHECK(answer(k, &st, 3000) && st == 0 && file_has(1000, 1u << 20, 51), "the write is whole (%d)", st);
+    CHECK(!m_pins(), "nothing pinned after it");
+    /* the image writes it */
+    A_ST(&pr_slow, 1);
+    fill(BUF, 0, 1u << 20, 9);
+    if (g_nvme) { k = n_rw(0, 1000, 1u << 20); n_ring(1); } else { k = (uint16_t)k_next; v_post(k_next++, VBLK_T_IN, 1000, 1u << 20); v_kick(); }
+    CHECK(wait_flag(&pr_in, 2000), "the read runs");
+    CHECK(m_req(M_UNPLUG, 0, 2) == M_BUSY && A_LD(&pr_in), "BUSY in a read");
+    A_ST(&pr_slow, 0);
+    CHECK(answer(k, &st, 3000) && st == 0, "the read is answered (%d)", st);
+    uint8_t *b = malloc(1u << 20);
+    g_get(BUF, b, 1u << 20);
+    for (uint32_t i = 0; i < 1u << 20 && ok; i++) ok = b[i] == pat(51, 1000 * 512 + i);
+    CHECK(ok, "and whole");
+    free(b);
+    CHECK(m_req(M_UNPLUG, 0, 2) == M_ACK && m_on() == 1, "then they go");
+    /* gone memory in a request: an error, nothing touched */
+    if (g_nvme) { k = n_rw(1, 1000, 1u << 20); n_ring(1); } else { k = (uint16_t)k_next; v_post(k_next++, VBLK_T_OUT, 1000, 1u << 20); v_kick(); }
+    if (g_nvme) CHECK(answer(k, &st, 3000) && st, "a write from blocks that are gone fails (%d)", st);
+    else CHECK(!answer(k, &st, 100) || st, "a write from blocks that are gone fails (%d)", st);
+    CHECK(dev_setup() && !m_pins(), "set up again");
+    /* resets under a transfer: the device's, then the machine's */
+    for (int m = 0; m < 2; m++) {
+        CHECK(m_req(M_PLUG, 0, 2) == M_ACK, "back");
+        A_ST(&pw_slow, 1);
+        start_write(3000, 52 + m, &k);
+        CHECK(wait_flag(&pw_in, 2000) && m_pins() >= 2, "the write runs");
+        if (!m) {
+            LOCK();
+            mmio_write(BAR + 0x14, g_nvme ? 4 : 1, 0);
+            CHECK(!m_pins(), "a device reset waited for the transfer and drops its pins");
+            UNLOCK();
+            A_ST(&pw_slow, 0);
+            CHECK(dev_setup(), "set up again");
+            A_ST(&pw_slow, 1);
+            start_write(3000, 60, &k);
+            CHECK(wait_flag(&pw_in, 2000) && m_req(M_UNPLUG, 0, 2) == M_BUSY, "the next transfer's are its own");
+            A_ST(&pw_slow, 0);
+            CHECK(answer(k, &st, 3000) && st == 0 && !m_pins() && m_req(M_UNPLUG, 0, 2) == M_ACK, "and end with it (%d)", st);
+        } else {
+            LOCK(); machine_reset(); pci_bios_place(); cfg_wr(4, 2, 6); bar_get(); UNLOCK();
+            A_ST(&pw_slow, 0);
+            CHECK(!m_on() && !m_pins(), "a machine reset: no block stays (%d)", m_on());
+            usleep(50000);
+            CHECK(!m_pins() && !in_use(), "the worker is out of it");
+        }
+    }
+}
+
 static int shst(void) { return (int)(mr(0x1C, 4) >> 2 & 3); }
 static void test_nvme_only(void)
 {
@@ -808,11 +979,26 @@ static uint16_t guest_send(int op, uint32_t pg, uint32_t n)
     v_kick();
     return (uint16_t)(k % 1024);
 }
+/* `disk grow`, as a control client asks for it */
+static int grow_bad, grow_ops;
+static void *grow_main(void *a)
+{
+    char size[16], msg[1200];
+    (void)a;
+    for (unsigned mb = (DSZ >> 20) + 3; !A_LD(&quit); mb += 3) {
+        snprintf(size, sizeof size, "%u", mb);
+        if (!ctl_disk_grow("hd", size, msg, sizeof msg)) { fprintf(stderr, "%s\n", msg); grow_bad++; }
+        grow_ops++;
+        usleep(100000);
+    }
+    return NULL;
+}
 static void test_format(const char *dir, const char *fmt)
 {
+    int grows = strcmp(fmt, "vhd") && strcmp(fmt, "vhdxdiff");   /* (differencing images have their parent's size) */
     static uint8_t b[CHUNK * PG];
     char base[400], p2[512];
-    pthread_t t1, t2;
+    pthread_t t1, t2, t3;
     Model *m = &g_model;
     int ops = 0, resets = 0, st;
     snprintf(base, sizeof base, "%s/other", dir);
@@ -822,7 +1008,8 @@ static void test_format(const char *dir, const char *fmt)
     UNLOCK();
     m->rnd = 1; bios_model.rnd = 2; other_model.rnd = 3;
     m->who = "guest"; bios_model.who = "INT 13h"; other_model.who = "the other disk";
-    if (pthread_create(&t1, NULL, bios_main, NULL) || pthread_create(&t2, NULL, other_main, NULL)) die("no thread");
+    if (pthread_create(&t1, NULL, bios_main, NULL) || pthread_create(&t2, NULL, other_main, NULL) ||
+        (grows && pthread_create(&t3, NULL, grow_main, NULL))) die("no thread");
     for (uint64_t end = now_ms() + 2500; now_ms() < end && !fails; ops++) {
         uint32_t pg, n = pick(m, 0, &pg), o = rnd(m) % 16;
         int op = o < 7 ? 0 : o < 12 ? 1 : o < 13 ? 2 : o < 15 ? 3 : 4, sd = op ? 0 : 1 + (int)(rnd(m) % 250);
@@ -841,14 +1028,17 @@ static void test_format(const char *dir, const char *fmt)
     }
     A_ST(&quit, 1);
     pthread_join(t1, NULL); pthread_join(t2, NULL);
+    if (grows) pthread_join(t3, NULL);
     char why[200];
     CHECK(snap_dev_quiesce(why, sizeof why) && !in_use(), "idle at the end");
     CHECK(!bios_bad && !other_bad && ops > 50 && bios_ops > 50 && other_ops > 50, "%d bad of %d INT 13h calls, %d of %d on the other disk, %d guest requests",
           bios_bad, bios_ops, other_bad, other_ops, ops);
+    CHECK(!grow_bad && (!grows || grow_ops > 5), "%d of %d grows refused", grow_bad, grow_ops);
     /* what a new open of the files reads */
     Disk now[2];
     LOCK();
     if (!image_open(&now[0], g_img, 0) || !image_open(&now[1], p2, 0)) die("open again");
+    CHECK(now[0].nsec == hd.nsec && hd.nsec == ((DSZ >> 20) + 3u * (uint64_t)grow_ops) * 2048, "the image has the new size");
     int bad = 0;
     for (uint32_t c = 0; c < NPG / CHUNK; c++) {
         if (!disk_rw(&now[0], (uint64_t)c * CHUNK * 8, CHUNK * 8, b, 0) || !pages_ok(c & 1 ? &bios_model : m, b, c * CHUNK, CHUNK)) bad++;
@@ -856,7 +1046,7 @@ static void test_format(const char *dir, const char *fmt)
     }
     UNLOCK();
     CHECK(!bad, "%d chunks differ in the files", bad);
-    fprintf(stderr, "%s: %d guest requests, %d resets, %d INT 13h calls, %d on the other disk\n", fmt, ops, resets, bios_ops, other_ops);
+    fprintf(stderr, "%s: %d guest requests, %d resets, %d INT 13h calls, %d on the other disk, %d grows\n", fmt, ops, resets, bios_ops, other_ops, grow_ops);
 }
 
 int main(int argc, char **argv)
@@ -864,9 +1054,15 @@ int main(int argc, char **argv)
     if (argc < 3) { fprintf(stderr, "usage: test_disk_worker DIR virtio|nvme [inline|FORMAT]\n"); return 2; }
     g_nvme = !strcmp(argv[2], "nvme");
     g_inline = argc > 3 && !strcmp(argv[3], "inline");
-    const char *fmt = argc > 3 && !g_inline ? argv[3] : NULL;
+    g_mem = argc > 3 && !strcmp(argv[3], "mem");
+    const char *fmt = argc > 3 && !g_inline && !g_mem ? argv[3] : NULL;
     machine_up(argv[1], fmt ? fmt : "raw");
     CHECK(dev_setup(), "the driver set the device up");
+    if (g_mem) {
+        test_mem();
+        printf("%d checks, %d failed\n", checks, fails);
+        return fails ? 1 : 0;
+    }
     if (fmt) {
         fprintf(stderr, "-- format %s\n", fmt); test_format(argv[1], fmt);
         printf("%d checks, %d failed\n", checks, fails);
@@ -882,6 +1078,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "-- reset\n");   test_reset_in_flight();
         fprintf(stderr, "-- quiesce\n"); test_quiesce();
         fprintf(stderr, "-- held\n");    test_held();
+        fprintf(stderr, "-- grow\n");    test_grow();
     }
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

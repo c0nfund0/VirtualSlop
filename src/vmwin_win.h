@@ -55,15 +55,29 @@
 
 typedef struct {
     int paused, crashed, agent, kbd_fi, mouse_cap;
+    int agent_files;         /* files may go to the guest (-agent-files both or to-guest): Send files */
+    int seamless, seamless_ok;   /* seamless mode on; it can start (an agent that reports its windows) */
     int snapshot;            /* snapshots can be made (control port module, not crashed for load) */
     int recording;           /* a screen recording runs (host_record.h) */
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
-    int cdrom;               /* the machine has a CD drive: Insert Guest Tools CD / Eject CD work (0.5) */
+    int cdrom;               /* the machine has a CD drive: Insert disc, Insert Guest Tools CD, Eject CD work (0.5;
+                              * every machine but one with -cd-drive off since 0.7) */
     int disk_attach;         /* the machine has an AHCI controller: Attach disk works (0.6) */
+    int audio, mic;          /* the machine has a sound card; its microphone is on (Devices > Microphone, 0.7) */
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
     char disk_name[6][80];
+    int monitors;            /* Devices > Monitors: how many (-monitors; 1 = the submenu says so) */
+    int monitor_on[4];       /* ... each one connected (monitor 1 always) */
+    int ncard;               /* Network cable's entries: the network cards (0.7.0) */
+    int card_up[4];          /* ... the cable in */
+    char card_what[4][80];   /* ... "virtio-net, NAT" (net_link.h nlink_describe()) */
+    int mem_ok;              /* Machine > Memory...: 0 greyed, the text says why */
+    char mem_text[120];      /* "1024 MB, at most 4096 MB" */
+    int ngrow;               /* Grow disk's entries: the hard disks, in the order VMC_DISK_GROW0 + i names them */
+    int grow_ok[VMC_DISK_GROWS];          /* 0: greyed, the text says why */
+    char grow_text[VMC_DISK_GROWS][200];  /* "disk.img (NVMe, 128 GB)" */
 } VmwState;
 
 typedef struct {
@@ -86,6 +100,7 @@ static struct {
     const VmwOps *ops;
     HMENU bar;
     int fullscreen;
+    int no_fullscreen;           /* seamless mode is on: full screen waits until it ends */
     LONG_PTR style;
     WINDOWPLACEMENT wp;
     DWORD fs_since;
@@ -122,6 +137,10 @@ static struct {
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
 static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
 static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
+static HMENU vmw_mon_menus[2];   /* Devices > Monitors: filled when it opens (vmw_mon_fill()) */
+static HMENU vmw_net_menus[2];   /* Devices > Network cable: filled when it opens (vmw_net_fill()) */
+
+static HMENU vmw_grow_menus[2];  /* Devices > Grow disk: the same (vmw_grow_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -144,6 +163,8 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_POWER_BUTTON, L"Press the power &button (shut down)");
     vmw_item(m, VMC_POWEROFF, L"Power &off...");
     vmw_item(m, VMC_SAVESTATE, L"Sa&ve state and power off");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_MEMORY, L"&Memory...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SNAP_SAVE, L"&Save snapshot");
     vmw_item(m, VMC_SNAP_LOAD, L"&Load snapshot...");
@@ -174,6 +195,7 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_SEND_FILES, L"&Send files to the guest...");
     vmw_item(m, VMC_RECEIVED, L"Open &received files");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_CD_INSERT, L"&Insert disc...");
     vmw_item(m, VMC_CD_TOOLS, L"Insert &Guest Tools CD");
     vmw_item(m, VMC_CD_EJECT, L"&Eject CD");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -183,12 +205,32 @@ static void vmwin_build(HMENU parent, int bar)
         AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"...");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
         vmw_disk_menus[bar ? 0 : 1] = d;
+        HMENU c = CreatePopupMenu();
+        AppendMenuW(c, MF_STRING | MF_GRAYED, VMW_ID(VMC_NET_CABLE0), L"...");
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)c, L"&Network cable");
+        vmw_net_menus[bar ? 0 : 1] = c;
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_MIC, L"&Microphone");
+    {
+        HMENU d = CreatePopupMenu();
+        AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_MONITOR0), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"&Monitors");
+        vmw_mon_menus[bar ? 0 : 1] = d;
+    }
+    {
+        HMENU g = CreatePopupMenu();
+        AppendMenuW(g, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)g, L"Gro&w disk");
+        vmw_grow_menus[bar ? 0 : 1] = g;
     }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
     m = CreatePopupMenu();
     vmw_item(m, VMC_FULLSCREEN, L"&Full screen");
     vmw_item(m, VMC_FIT, L"Fit the &window to the guest screen");
+    vmw_item(m, VMC_SEAMLESS, L"Sea&mless mode");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_VIEW_FAST, L"Fast &view");
     vmw_item(m, VMC_VIEW_RDP, L"&Boot view (RDP)");
@@ -213,6 +255,7 @@ static void vmwin_build(HMENU parent, int bar)
 }
 
 /* Checks and greyed items, from the machine's state (WM_INITMENUPOPUP) */
+static void vmw_menu_text(const char *utf8, wchar_t *out, int n);
 static void vmwin_update(HMENU m)
 {
     VmwState s;
@@ -226,7 +269,7 @@ static void vmwin_update(HMENU m)
     VMW_EN(VMC_SNAP_SAVE, s.snapshot);
     VMW_EN(VMC_SAVESTATE, s.savestate && !s.crashed);
     VMW_EN(VMC_SNAP_LOAD, s.snapshot && !s.crashed);
-    VMW_EN(VMC_SEND_FILES, s.agent);
+    VMW_EN(VMC_SEND_FILES, s.agent && s.agent_files);
     VMW_EN(VMC_RECEIVED, s.agent);
     VMW_EN(VMC_RELEASE_MOUSE, s.mouse_cap);
     {
@@ -244,16 +287,35 @@ static void vmwin_update(HMENU m)
         VMW_CK(VMC_VIEW_FAST, fast);
         VMW_CK(VMC_VIEW_RDP, !fast && vmw.ops && vmw.ops->caps && engine_can(vmw.ops->caps, ECAP_DISPLAY_SWITCH));
     }
+    VMW_EN(VMC_FULLSCREEN, !s.seamless);
+    VMW_CK(VMC_SEAMLESS, s.seamless);
+    VMW_EN(VMC_SEAMLESS, s.seamless || s.seamless_ok);
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
+    {
+        wchar_t t[300], w[250];
+        const char *why = NULL;
+        int can = ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, VMC_MEMORY, &why);
+        vmw_menu_text(can ? s.mem_text : why ? why : "not with this engine", w, 250);
+        _snwprintf(t, 299, L"&Memory: %ls%ls", w, can && s.mem_ok ? L"..." : L"");
+        t[299] = 0;
+        ModifyMenuW(m, VMW_ID(VMC_MEMORY), MF_BYCOMMAND | MF_STRING | (can && s.mem_ok ? 0 : MF_GRAYED), VMW_ID(VMC_MEMORY), t);
+    }
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
-    {   /* without a CD drive the item says why it is greyed (none is added while the VM runs) */
+    VMW_EN(VMC_CD_INSERT, s.cdrom);
+    {   /* without a CD drive (-cd-drive off) the item says why it is greyed (none is added while the VM runs) */
         wchar_t t[160];
         const char *k = ui_hostkey_of(VMC_CD_TOOLS);
         _snwprintf(t, 159, L"%ls%ls%hs", s.cdrom ? L"Insert &Guest Tools CD" : L"Insert &Guest Tools CD (this VM has no CD drive)",
                    *k ? L"\t" : L"", k);
         t[159] = 0;
         ModifyMenuW(m, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND | MF_STRING | (s.cdrom ? 0 : MF_GRAYED), VMW_ID(VMC_CD_TOOLS), t);
+    }
+    {   /* ticked while the guest may hear this computer's microphone; without a sound card greyed, saying why */
+        const wchar_t *t = !s.audio ? L"&Microphone (this VM has no sound card)"
+                         : s.mic ? L"&Microphone (on: the guest hears this computer's while it records)" : L"&Microphone";
+        ModifyMenuW(m, VMW_ID(VMC_MIC), MF_BYCOMMAND | MF_STRING | (s.audio ? 0 : MF_GRAYED), VMW_ID(VMC_MIC), t);
+        VMW_CK(VMC_MIC, s.audio && s.mic);
     }
     /* last: what the engine cannot do is greyed whatever the state says */
     if (vmw.ops && vmw.ops->caps)
@@ -288,6 +350,82 @@ static void vmw_disk_fill(HMENU m)
         AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_DISK_DETACH0 + s.disk_port[i]), t);
     }
     if (!s.ndisk) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"(no disk that can be detached)");
+}
+
+/* Devices > Network cable, as it opens: one item per card, ticked while its
+ * cable is in; a click plugs or pulls it (VMC_NET_CABLE0 + card) */
+static void vmw_net_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ncard && i < 4; i++) {
+        wchar_t w[80], t[120];
+        if (!MultiByteToWideChar(CP_UTF8, 0, s.card_what[i], -1, w, 80)) w[0] = 0;
+        _snwprintf(t, 119, L"Card &%d (%ls)", i + 1, w);
+        t[119] = 0;
+        AppendMenuW(m, MF_STRING | (s.card_up[i] ? MF_CHECKED : 0) | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_NET_CABLE0 + i), t);
+    }
+    int can = !(vmw.ops && vmw.ops->caps) || engine_can(vmw.ops->caps, ECAP_NET_CABLE);
+    if (!s.ncard) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_NET_CABLE0),
+                              can ? L"(this VM has no network card)" : L"(not with this VM's engine yet)");
+}
+/* Devices > Monitors, as it opens: monitors 2..N, each ticked while it is
+ * connected; clicking one connects or disconnects it (its window's X
+ * disconnects it too). Monitor 1 is the main window and always connected. */
+static void vmw_mon_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    memset(&s, 0, sizeof s);
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    AppendMenuW(m, MF_STRING | MF_GRAYED | MF_CHECKED, VMW_ID(VMC_MONITOR0), L"Monitor 1 (this window)");
+    for (int k = 1; k < s.monitors && k < 4; k++) {
+        wchar_t t[64];
+        _snwprintf(t, 63, L"Monitor &%d", k + 1);
+        t[63] = 0;
+        AppendMenuW(m, MF_STRING | (s.monitor_on[k] ? MF_CHECKED : 0) | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_MONITOR0 + k), t);
+    }
+    int can = !(vmw.ops && vmw.ops->caps) || engine_can(vmw.ops->caps, ECAP_MONITORS);
+    if (s.monitors < 2)
+        AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_MONITOR0 + 1),
+                    can ? L"(one monitor: more with -monitors, or Settings > Display)" : L"(this VM's engine shows one monitor)");
+}
+/* A menu item's text from outside (a file name): no accelerator, no tab */
+static void vmw_menu_text(const char *utf8, wchar_t *out, int n)
+{
+    wchar_t w[260];
+    int o = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 260)) w[0] = 0;
+    for (int i = 0; w[i] && o < n - 2; i++) {
+        if (w[i] == L'&') out[o++] = L'&';
+        out[o++] = w[i] < 0x20 ? L'?' : w[i];
+    }
+    out[o] = 0;
+}
+
+/* Devices > Grow disk, as it opens: every hard disk, those that cannot
+ * grow while the VM runs greyed, saying why */
+static void vmw_grow_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    const char *why = NULL;
+    wchar_t t[300];
+    memset(&s, 0, sizeof s);
+    if (!ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, VMC_DISK_GROW0, &why)) {
+        vmw_menu_text(why ? why : "not with this engine", t, 300);
+        AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), t);
+        return;
+    }
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ngrow && i < VMC_DISK_GROWS; i++) {
+        vmw_menu_text(s.grow_text[i], t, 296);
+        if (s.grow_ok[i]) wcscat(t, L"...");
+        AppendMenuW(m, MF_STRING | (s.crashed || !s.grow_ok[i] ? MF_GRAYED : 0), VMW_ID(VMC_DISK_GROW0 + i), t);
+    }
+    if (!s.ngrow) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"(this VM has no hard disk)");
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -543,7 +681,7 @@ static void vmwin_about(HWND h)
 /* ---- full screen */
 static void vmwin_fullscreen(HWND h, int on)
 {
-    if (!on == !vmw.fullscreen) return;
+    if (!on == !vmw.fullscreen || (on && vmw.no_fullscreen)) return;
     if (on) {
         MONITORINFO mi;
         memset(&mi, 0, sizeof mi);
@@ -651,6 +789,49 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
     if (r == VMC_RELEASE_MOUSE) vmwin_tap(h);
     else if (r > 0) PostMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(r), 0);
     return 1;
+}
+
+/* ---- moving a window by its title bar
+ * Windows moves a window in a modal loop inside DefWindowProc
+ * (WM_ENTERSIZEMOVE ... WM_EXITSIZEMOVE), sending WM_MOVING with the
+ * rectangle for each step of the mouse. On the owner's Windows 11 the VM
+ * window stayed put and jumped to the new place on release, while other
+ * windows moved live (2026-12-28). So the window moves itself to each
+ * WM_MOVING's rectangle at once (SetWindowPos), whether Windows would
+ * have moved it live, later, or only at the end: the step that is already
+ * there is a no-op, and WM_MOVING goes on to DefWindowProc unchanged.
+ * vmw_mv.active (any window of this thread in the loop; the frame thread
+ * reads it) makes the picture's repaints rarer and cheaper meanwhile
+ * (vslop.c's paint_step(), render_fb()), so the window thread stays free
+ * for the loop. A resize (WM_SIZING) is left to Windows. Used by the VM
+ * window and the monitor windows; tested in tests/test_vmwin_win.c. */
+static struct {
+    volatile LONG active;        /* nonzero: in a move/size loop */
+    DWORD since;                 /* GetTickCount() at WM_ENTERSIZEMOVE */
+    unsigned moving, applied;    /* WM_MOVING seen, and moved by us, in this loop (VSLOP_DEBUG=frame) */
+} vmw_mv;
+/* From a window procedure: never handles the message (the caller goes on
+ * to DefWindowProc). */
+static void vmw_move_msg(HWND h, UINT m, LPARAM l)
+{
+    switch (m) {
+    case WM_ENTERSIZEMOVE:
+        InterlockedIncrement(&vmw_mv.active);
+        vmw_mv.since = GetTickCount();
+        vmw_mv.moving = vmw_mv.applied = 0;
+        break;
+    case WM_EXITSIZEMOVE:
+        if (vmw_mv.active > 0) InterlockedDecrement(&vmw_mv.active);
+        break;
+    case WM_MOVING: {
+        const RECT *r = (const RECT *)l;
+        RECT now;
+        vmw_mv.moving++;
+        if (r && GetWindowRect(h, &now) && (now.left != r->left || now.top != r->top) &&
+            SetWindowPos(h, NULL, r->left, r->top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER))
+            vmw_mv.applied++;
+        break; }
+    }
 }
 
 /* ---- the Windows key as the host key (-host-key win)
@@ -767,6 +948,7 @@ static void vmw_guest_release(void)
 static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
 {
     *res = 0;
+    vmw_move_msg(h, m, l);   /* never handled: on to DefWindowProc */
     if (vmwin_key(h, m, w, l)) return 1;
     if (m == WM_KEYUP && w == VK_ESCAPE && vmw.eat_esc_up) { vmw.eat_esc_up = 0; return 1; }
     if (vmw.tapped && !vmw.in_loop) {   /* the bar shows outside the menu's loop: Esc or a click hides it */
@@ -793,6 +975,9 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_INITMENUPOPUP:
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
+        else if ((HMENU)w == vmw_mon_menus[0] || (HMENU)w == vmw_mon_menus[1]) vmw_mon_fill((HMENU)w);
+        else if ((HMENU)w == vmw_net_menus[0] || (HMENU)w == vmw_net_menus[1]) vmw_net_fill((HMENU)w);
+        else if ((HMENU)w == vmw_grow_menus[0] || (HMENU)w == vmw_grow_menus[1]) vmw_grow_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case WM_MENUSELECT:   /* a greyed item the engine cannot do: its reason in the title */

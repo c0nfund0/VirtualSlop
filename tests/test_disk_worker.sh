@@ -6,7 +6,9 @@
 # (tests/test_disk_worker.c): a vCPU's register access is not held up by a
 # slow host write or flush, flushes wait for the writes before them, a reset
 # in the middle of either, snapshot quiesce, a held write or flush retried;
-# random requests on every image format beside INT 13h and another disk. Then
+# random requests on every image format beside INT 13h, another disk and
+# `disk grow`; a grow in a write and in a flush; memory unplugged in a
+# transfer (-mem-max). Then
 # with VSLOP_DEBUG=diskinline (no worker), where the vCPU must wait: the
 # test sees the 0.6 behaviour. Built with ASan+UBSan, then with TSan.
 set -e
@@ -29,7 +31,7 @@ for SAN in "-fsanitize=address,undefined -fno-sanitize-recover=undefined" "-fsan
             echo "FAIL: disk worker test ($DEV, $SAN; log $B/log)"; exit 1
         fi
         SUM="$SUM $DEV $S: $(tail -n 1 $B/log) ($(grep -a 'the slowest key' $B/log));"
-        for FMT in raw vdi vhd vhdx vhdxdiff; do
+        for FMT in raw vdi vhd vhdx vhdxdiff mem; do
             if ! ASAN_OPTIONS=detect_leaks=0 TSAN_OPTIONS="halt_on_error=1" $RUN $B/test_disk_worker $B $DEV $FMT >$B/log 2>&1; then
                 grep -a 'FAIL\|ERROR\|WARNING\|die\|runtime error\|: byte' $B/log | head -30; tail -n 5 $B/log
                 echo "FAIL: disk worker test ($DEV on $FMT, $SAN; log $B/log)"; exit 1

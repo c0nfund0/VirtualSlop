@@ -3,7 +3,8 @@
  * agent_proto.h - the guest agent protocol (clipboard, file transfer;
  * from protocol 2 also the guest's addresses, shutdown and its clock)
  * spoken over the virtio-serial port "org.virtualslop.agent.0" or a Hyper-V
- * socket (AGP_HVSOCK_PORT). Pure code:
+ * socket (AGP_HVSOCK_PORT); from protocol 3 the host also marks a batch of
+ * dropped files. Pure code:
  * no host, guest or device calls, only <stdint.h>/<string.h>, so the host
  * (src/ctl/agent.c) and both guest agents (tools/guest-agent/) link the
  * same file. docs/GUEST_AGENT.md describes the protocol.
@@ -27,7 +28,7 @@
  * as AF_VSOCK, CID 2 (the host), this port. */
 #define AGP_HVSOCK_PORT 50126u
 #define AGP_MAGIC       0x5356u          /* "VS" */
-#define AGP_VERSION     2u               /* 1: 0.3's agents (clipboard, files) */
+#define AGP_VERSION     3u               /* 1: 0.3's agents (clipboard, files); 2: 0.4's (requests) */
 #define AGP_HDR         8u
 #define AGP_CLIP_MAX    (1u << 20)       /* clipboard text, bytes of UTF-8 */
 #define AGP_CHUNK       65536u           /* file data per FILE_DATA */
@@ -49,8 +50,18 @@ enum {
     AGP_INFO = 9,         /* guest: u32 id, u8 count, interfaces (agp_parse_info()) */
     AGP_POWER = 10,       /* host: u32 id, u32 AGP_POWER_OFF or AGP_POWER_REBOOT */
     AGP_TIME_SET = 11,    /* host: u32 id, u32 nanoseconds, u64 seconds since 1970 (UTC) */
-    AGP_REPLY = 12        /* guest: u32 id, u16 the request's type, u16 AGP_R_* */
+    AGP_REPLY = 12,       /* guest: u32 id, u16 the request's type, u16 AGP_R_* */
+    /* protocol 3: a batch of files dropped on the host's window (or sent by
+     * `drop`), sent only to a guest whose HELLO names AGP_CAP_DROP. The
+     * files themselves are FILE_START..FILE_END as before; no answer. */
+    AGP_DROP_BEGIN = 13,  /* host: u32 batch, u32 files (1..AGP_DROP_FILES_MAX) */
+    AGP_DROP_END = 14,    /* host: u32 batch, u32 files received well (<= the batch's files) */
+    /* protocol 3, seamless mode (docs/SEAMLESS_DESIGN.md): the guest's
+     * top-level windows as rectangles, only while the host watches */
+    AGP_WIN_WATCH = 15,   /* host: u32 on (0 or 1); only to a guest naming AGP_CAP_WINDOWS */
+    AGP_WIN_LIST = 16     /* guest: u32 seq, u16 screen w, u16 screen h, u16 count, u16 0, count x AgpRect */
 };
+#define AGP_DROP_FILES_MAX       4096u
 /* HELLO flags: the host asks the guest to send its HELLO (again), as at
  * the start of a session on the host side (after a snapshot load) */
 #define AGP_HELLO_REQUEST        1u
@@ -65,6 +76,11 @@ enum {
 #define AGP_CAP_POWER            32u
 #define AGP_CAP_TIME             64u
 #define AGP_CAP_V2               (AGP_CAP_INFO | AGP_CAP_POWER | AGP_CAP_TIME)
+/* protocol 3 (guest): takes DROP_BEGIN/DROP_END (shows the folder once a
+ * batch is in) */
+#define AGP_CAP_DROP             128u
+/* protocol 3 (guest): reports its windows for seamless mode */
+#define AGP_CAP_WINDOWS          256u
 /* AGP_POWER actions */
 #define AGP_POWER_OFF            1u
 #define AGP_POWER_REBOOT         2u
@@ -79,7 +95,8 @@ const char *agp_reply_text(uint32_t r);
 /* FILE_DONE status */
 enum {
     AGP_E_OK = 0, AGP_E_REFUSED = 1, AGP_E_NAME = 2, AGP_E_TOO_BIG = 3, AGP_E_NOSPACE = 4,
-    AGP_E_IO = 5, AGP_E_PROTO = 6, AGP_E_BUSY = 7, AGP_E_CANCELLED = 8
+    AGP_E_IO = 5, AGP_E_PROTO = 6, AGP_E_BUSY = 7, AGP_E_CANCELLED = 8,
+    AGP_E_LIMIT = 9       /* protocol 3: too many files this run */
 };
 const char *agp_err_text(uint32_t e);
 
@@ -119,6 +136,9 @@ int agp_parse_file_start(const uint8_t *b, uint32_t n, uint32_t *id, uint64_t *s
                          const uint8_t **name, uint32_t *name_len);
 int agp_parse_id(const uint8_t *b, uint32_t n, uint32_t *id);                  /* FILE_END, FILE_CANCEL */
 int agp_parse_done(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status);
+/* DROP_BEGIN (files 1..AGP_DROP_FILES_MAX) and DROP_END (files 0..
+ * AGP_DROP_FILES_MAX): u32 batch (not 0), u32 files. */
+int agp_parse_drop(uint16_t type, const uint8_t *b, uint32_t n, uint32_t *batch, uint32_t *files);
 
 /* Valid UTF-8 (no overlong forms, surrogates or code points past
  * U+10FFFF) without NUL bytes. */
@@ -127,9 +147,33 @@ int agp_utf8_ok(const uint8_t *p, size_t n);
  * docs/GUEST_AGENT.md): out gets a NUL-terminated name of at most
  * AGP_NAME_OUT bytes. Returns its length, 0 = refused. */
 size_t agp_name_clean(const uint8_t *in, size_t n, char out[AGP_NAME_OUT + 1]);
+/* A cleaned name from the guest made harmless to open its host folder
+ * with: Explorer reads shortcuts and shell files (.lnk, .url, .scf,
+ * .library-ms, .searchConnector-ms, desktop.ini, ...) when it only shows
+ * the folder, and one pointing at \\server\icon makes Windows send the
+ * user's NTLM hash there. Such a name gets a '_' at its end ("x.url" ->
+ * "x.url_"). name has cap bytes; returns the new length (unchanged when
+ * harmless), 0 = no room. */
+size_t agp_name_defuse(char *name, size_t cap);
 /* "stem (k).ext" for name "stem.ext" (k 1-99), into out (cap bytes).
  * 0 = does not fit. */
 size_t agp_name_variant(const char *name, int k, char *out, size_t cap);
+
+/* ------------------------------------------------------------ the guest's windows (seamless)
+ * WIN_LIST's body: u32 seq, u16 screen width, u16 screen height (1..
+ * AGP_WIN_SCREEN_MAX), u16 count (<= AGP_WIN_MAX), u16 0, then count
+ * rectangles of 16 bytes: i32 x, i32 y, u32 width, u32 height, guest
+ * screen pixels. The parser clips each to the screen and drops empty
+ * ones, so out holds only rectangles inside 0..w x 0..h. */
+#define AGP_WIN_MAX          64u
+#define AGP_WIN_SCREEN_MAX   16384u
+#define AGP_WINLIST_MAX      (12u + 16u * AGP_WIN_MAX)
+typedef struct { int32_t x, y; uint32_t w, h; } AgpRect;
+typedef struct { uint32_t seq; uint16_t sw, sh; uint32_t n; AgpRect r[AGP_WIN_MAX]; } AgpWinList;
+/* 1 = well formed (out filled, clipped); 0 = refused as a whole. */
+int agp_parse_winlist(const uint8_t *b, uint32_t n, AgpWinList *out);
+/* The body for l (counts to AGP_WIN_MAX): its length, 0 = cap too small. */
+uint32_t agp_put_winlist(uint8_t *out, uint32_t cap, const AgpWinList *l);
 
 /* ------------------------------------------------------------ the guest's interfaces
  * AGP_INFO's body: u32 id, u8 count (<= AGP_IFS), then per interface

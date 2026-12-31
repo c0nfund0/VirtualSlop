@@ -7,7 +7,13 @@
  * parser asks), playback through a descriptor list with IOC interrupts
  * and the position buffer, the samples that reach the ring (16-bit,
  * 44.1 kHz resampled, mute and gain, 8- and 32-bit containers), the
- * capture stream, stream and controller resets, and a snapshot round trip.
+ * capture stream, the microphone (a fake host source: a sine put into the
+ * ring as the capture thread would; what reaches the guest's buffers at
+ * 48 and 44.1 kHz, mono and stereo, 8/16/32-bit, gain and mute, and
+ * silence whenever the microphone is off, the pin's input is off or the
+ * ADC is on another stream; never opened (hda_mic_wanted()) unless on and
+ * recording), stream and controller resets, a snapshot round trip and a
+ * version 1 snapshot (before the microphone) loaded.
  * Then hostile use: descriptor lists and buffers outside RAM or wrapping
  * past 2^64, all-empty lists, huge entries, the largest format for a long
  * time (bounded per poll), a CORB outside RAM, and random writes of every
@@ -130,7 +136,7 @@ static void test_codec(void)
     drv_cmd_setup();
     CHECK(v(0, 0xF0000) == 0x1AF40021u, "vendor id");
     CHECK(v(0, 0xF0004) == 0x00010001u, "root: one node at 01");
-    CHECK(v(1, 0xF0004) == 0x00020002u, "AFG: nodes 02-03");
+    CHECK(v(1, 0xF0004) == 0x00020004u, "AFG: nodes 02-05");
     CHECK((v(1, 0xF0005) & 0xFF) == 1, "audio function group");
     CHECK((v(2, 0xF0009) >> 20) == 0, "02 is an output converter");
     CHECK((v(3, 0xF0009) >> 20) == 4, "03 is a pin");
@@ -155,6 +161,32 @@ static void test_codec(void)
     CHECK(v(3, 0xF0700) == 0x40, "pin control");
     v(1, 0x72012); v(1, 0x72134);
     CHECK((v(1, 0xF2000) & 0xFFFF) == 0x3412, "subsystem id written");
+    /* the input side: 04 ADC <- 05 microphone pin */
+    CHECK((v(4, 0xF0009) >> 20) == 1 && (v(4, 0xF0009) & 0x102) == 0x102, "04 is an input converter with an in amp and a connection list");
+    CHECK(v(4, 0xF000E) == 1 && v(4, 0xF0200) == 5, "ADC: one connection, to 05");
+    CHECK((v(5, 0xF0009) >> 20) == 4 && !(v(5, 0xF0009) & 0x100), "05 is a pin, no connection list");
+    CHECK((v(5, 0xF000C) & 0x30) == 0x20, "05 is input capable, not output");
+    CHECK(v(5, 0xF1C00) == 0x01A19120u && ((v(5, 0xF1C00) >> 20) & 0xF) == 0xA, "mic in config (device 0xA, pink, rear)");
+    CHECK(v(4, 0xF000D) >> 31 && (v(4, 0xF000D) & 0x7F) == 74, "ADC in amp: mute, 0 dB at 74");
+    CHECK(v(4, 0xF000A) & (1u << 17), "ADC: 16-bit");
+    v(4, 0x36000 | 60);                               /* in, left */
+    v(4, 0x35000 | 0x80 | 74);                        /* in, right, mute */
+    CHECK(v(4, 0xB2000) == 60 && v(4, 0xB0000) == (0x80 | 74), "ADC amp read back");
+    CHECK(v(4, 0xBA000) == 0, "ADC has no output amp");
+    v(4, 0x3B000 | 10);                               /* an output-amp write to the ADC: ignored */
+    CHECK(v(4, 0xB2000) == 60, "output-amp write leaves the ADC's in amp");
+    v(4, 0x37000 | 74);
+    CHECK(v(4, 0xB2000) == 74 && v(4, 0xB0000) == 74, "ADC both 0 dB");
+    v(4, 0x20011);
+    CHECK(v(4, 0xA0000) == 0x11, "ADC format");
+    v(4, 0x70620);
+    CHECK(v(4, 0xF0600) == 0x20 && v(2, 0xF0600) == 0x10, "ADC stream 2, the DAC's untouched");
+    v(5, 0x70720);
+    CHECK(v(5, 0xF0700) == 0x20 && v(3, 0xF0700) == 0x40, "mic pin: in enable, the line out's untouched");
+    CHECK(v(5, 0xF0900) >> 31, "mic presence");
+    v(5, 0x71DF0);                                    /* config byte 1 */
+    CHECK(v(5, 0xF1C00) == 0x01A1F020u && v(3, 0xF1C00) == 0x01014110u, "mic config written, line out's untouched");
+    v(5, 0x71D91);
     CHECK(v(7, 0xF0000) == 0, "a node that does not exist answers 0");
     uint32_t r;
     CHECK(!verb(0, 0x1F0000 | 0x10000000u, &r) || 1, "codec 1: no answer");   /* (CAd in nid's bits: nid 0x100) */
@@ -339,6 +371,457 @@ static void test_capture(void)
     wr(SD(0, 3), 1, 0x1C);
 }
 
+/* ---- the microphone, with a fake host source */
+static const int16_t sine48[48] = {
+    0, 1044, 2071, 3061, 4000, 4870, 5657, 6347, 6928, 7391, 7727, 7932, 8000, 7932, 7727, 7391, 6928, 6347, 5657, 4870,
+    4000, 3061, 2071, 1044, 0, -1044, -2071, -3061, -4000, -4870, -5657, -6347, -6928, -7391, -7727, -7932, -8000, -7932,
+    -7727, -7391, -6928, -6347, -5657, -4870, -4000, -3061, -2071, -1044,
+};   /* 1 kHz at 48 kHz */
+static uint32_t src_pos;
+/* What the capture thread does: n frames of the source (sine, or a constant l/r) into the ring. */
+static uint32_t mic_feed(uint32_t n, int constant, int16_t l, int16_t r)
+{
+    static int16_t f[2 * 8192];
+    if (n > 8192) n = 8192;
+    for (uint32_t k = 0; k < n; k++, src_pos++) {
+        f[2 * k] = constant ? l : sine48[src_pos % 48];
+        f[2 * k + 1] = constant ? r : (int16_t)-sine48[src_pos % 48];
+    }
+    return hda_mic_put(f, n);
+}
+#define MBUF_LEN 0x10000u
+static void mic_stream(uint16_t fmt, int tag)
+{
+    static uint8_t poison[MBUF_LEN];
+    memset(poison, 0x5A, sizeof poison);
+    g_put(IBUF, poison, sizeof poison);
+    bdl_entry(IBDL, IBUF, MBUF_LEN / 2, 0);
+    bdl_entry(IBDL + 16, IBUF + MBUF_LEN / 2, MBUF_LEN / 2, 0);
+    stream_setup(0, IBDL, MBUF_LEN, 1, fmt, tag);
+    sd_run(0, 1);
+}
+static int mic_all(uint32_t from, uint32_t len, uint8_t b)
+{
+    static uint8_t got[MBUF_LEN];
+    g_get(IBUF + from, got, len);
+    for (uint32_t k = 0; k < len; k++) if (got[k] != b) return 0;
+    return 1;
+}
+static int16_t mic_s16(uint32_t frame, uint32_t ch, uint32_t c)
+{
+    int16_t x;
+    g_get(IBUF + 2u * (frame * ch + c), &x, 2);
+    return x;
+}
+
+static void test_mic(void)
+{
+    uint32_t r;
+    verb(4, 0x70620, &r);                             /* ADC on stream 2, channel 0 */
+    verb(4, 0x37000 | 74, &r);                        /* 0 dB */
+    verb(5, 0x70720, &r);                             /* the pin's input on */
+    verb(4, 0x70500, &r);                             /* D0 */
+
+    /* off (the default): nothing is taken, the guest records silence, nothing is to be opened */
+    CHECK(!hda_mic_on(), "off by default");
+    CHECK(mic_feed(1000, 0, 0, 0) == 0, "off: the ring takes nothing");
+    mic_stream(0x0011, 2);
+    CHECK(!hda_mic_wanted(), "off while recording: no capture wanted");
+    advance_ms(50); hda_poll();
+    uint32_t lp = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(lp >= 2300 * 4 && mic_all(0, lp, 0), "off: %u bytes of silence", lp);
+    sd_run(0, 0);
+    CHECK(!hda_mic_wanted(), "off, stopped: not wanted");
+
+    /* on, not recording: nothing wanted yet */
+    hda_mic_set(1);
+    CHECK(hda_mic_on() && !hda_mic_wanted(), "on, not recording: not wanted");
+
+    /* on, recording at 48 kHz stereo 16-bit: the frames as they came (two frames' lag) */
+    mic_stream(0x0011, 2);
+    CHECK(hda_mic_wanted(), "on and recording: wanted");
+    src_pos = 0;
+    CHECK(mic_feed(4800, 0, 0, 0) == 4800, "on: the ring takes 100 ms");
+    advance_ms(50); hda_poll();
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    int ok = lp >= 2300 * 4;
+    for (uint32_t j = 2; ok && j < lp / 4; j++)
+        ok = mic_s16(j, 2, 0) == sine48[(j - 2) % 48] && mic_s16(j, 2, 1) == -sine48[(j - 2) % 48];
+    CHECK(ok, "48 kHz stereo: the sine unchanged (%u bytes)", lp);
+    CHECK(mic_all(lp, MBUF_LEN / 2 - lp, 0x5A), "not written past LPIB");
+    sd_run(0, 0);
+    CHECK(!hda_mic_wanted(), "stopped: not wanted");
+
+    /* 44.1 kHz mono: left and right mixed, resampled */
+    mic_stream(0x4010, 2);
+    mic_feed(4800, 1, 12000, 8000);
+    advance_ms(80); hda_poll();
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(lp >= 3500 * 2 && lp <= 3540 * 2, "44.1 kHz mono: %u bytes in 80 ms", lp);
+    ok = 1;
+    for (uint32_t j = 4; ok && j < lp / 2; j++) ok = mic_s16(j, 1, 0) == 10000;
+    CHECK(ok, "mono = (L + R) / 2 throughout");
+    sd_run(0, 0);
+
+    /* 44.1 kHz stereo sine: the frequency stays 1 kHz (zero crossings) */
+    mic_stream(0x4011, 2);
+    src_pos = 0;
+    mic_feed(4800, 0, 0, 0);
+    advance_ms(90); hda_poll();
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    int zc = 0;
+    for (uint32_t j = 5; j < 3969; j++) zc += (mic_s16(j - 1, 2, 0) < 0) != (mic_s16(j, 2, 0) < 0);
+    CHECK(lp >= 3969 * 4 && zc >= 176 && zc <= 184, "44.1 kHz: %d zero crossings in 90 ms (1 kHz: 180)", zc);
+    sd_run(0, 0);
+
+    /* 8-bit unsigned mono and 32-bit stereo */
+    mic_stream(0x0000, 2);
+    mic_feed(4800, 1, 16384, 16384);
+    advance_ms(20); hda_poll();
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(lp >= 900 && mic_all(4, lp - 4, 0xC0), "8-bit: 16384 -> C0h (%u bytes)", lp);
+    sd_run(0, 0);
+    mic_stream(0x0041, 2);
+    mic_feed(4800, 1, 0x1234, -2);
+    advance_ms(10); hda_poll();
+    uint32_t w32[2];
+    g_get(IBUF + 8 * 100, w32, 8);
+    CHECK(w32[0] == 0x12340000u && w32[1] == 0xFFFE0000u, "32-bit: MSB-justified %08X %08X", w32[0], w32[1]);
+    sd_run(0, 0);
+    /* 4 channels from channel 1: L in 1, R in 2, 0 and 3 silent */
+    verb(4, 0x70621, &r);
+    mic_stream(0x0013, 2);
+    mic_feed(4800, 1, 300, -300);
+    advance_ms(10); hda_poll();
+    CHECK(mic_s16(100, 4, 0) == 0 && mic_s16(100, 4, 1) == 300 && mic_s16(100, 4, 2) == -300 && mic_s16(100, 4, 3) == 0,
+          "4 channels from 1: %d %d %d %d", mic_s16(100, 4, 0), mic_s16(100, 4, 1), mic_s16(100, 4, 2), mic_s16(100, 4, 3));
+    sd_run(0, 0);
+    verb(4, 0x70620, &r);
+
+    /* gain and mute; each way to silence */
+    mic_stream(0x0011, 2);
+    mic_feed(4800, 1, 16000, 16000);
+    verb(4, 0x37000 | 68, &r);
+    advance_ms(10); hda_poll();
+    CHECK(mic_s16(200, 2, 0) > 7900 && mic_s16(200, 2, 0) < 8100, "-6 dB: %d", mic_s16(200, 2, 0));
+    verb(4, 0x37000 | 0x80 | 74, &r);
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    advance_ms(10); hda_poll();
+    CHECK(mic_all(lp + 8, (uint32_t)rd(SD(0, 4), 4) - lp - 8, 0), "ADC muted: silence");
+    verb(4, 0x37000 | 74, &r);
+    sd_run(0, 0);
+    struct { const char *what; uint32_t nid, on, off; } quiet[] = {
+        { "the pin's input off", 5, 0x70720, 0x70700 },
+        { "the ADC on another stream", 4, 0x70620, 0x70630 },
+        { "the ADC in D3", 4, 0x70500, 0x70503 },
+    };
+    for (size_t q = 0; q < sizeof quiet / sizeof quiet[0]; q++) {
+        mic_stream(0x0011, 2);
+        mic_feed(4800, 1, 5000, 5000);
+        verb(quiet[q].nid, quiet[q].off, &r);
+        advance_ms(10); hda_poll();
+        lp = (uint32_t)rd(SD(0, 4), 4);
+        CHECK(lp > 1800 && mic_all(0, lp, 0), "%s: silence", quiet[q].what);
+        verb(quiet[q].nid, quiet[q].on, &r);
+        advance_ms(10); hda_poll();
+        uint32_t lp2 = (uint32_t)rd(SD(0, 4), 4);
+        CHECK(mic_all(lp, lp2 - lp, 0), "%s: what the ring held then is gone, not late", quiet[q].what);
+        sd_run(0, 0);
+    }
+
+    /* switched off while recording: silence at once, the ring emptied, nothing old after it is on again */
+    mic_stream(0x0011, 2);
+    mic_feed(4800, 1, 7777, 7777);
+    advance_ms(10); hda_poll();
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(mic_s16(lp / 4 - 1, 2, 0) == 7777, "recording 7777");
+    hda_mic_set(0);
+    CHECK(!hda_mic_wanted(), "switched off: not wanted (the host closes its device)");
+    CHECK(mic_feed(100, 1, 1, 1) == 0, "switched off: the ring takes nothing");
+    advance_ms(10); hda_poll();
+    uint32_t lp2 = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(mic_all(lp, lp2 - lp, 0), "switched off: silence from the next frame");
+    hda_mic_set(1);
+    mic_feed(4800, 1, 1111, 1111);
+    advance_ms(10); hda_poll();
+    uint32_t lp3 = (uint32_t)rd(SD(0, 4), 4);
+    ok = 1;
+    for (uint32_t j = lp2 / 4; ok && j < lp3 / 4; j++) ok = mic_s16(j, 2, 0) == 0 || mic_s16(j, 2, 0) == 1111;
+    CHECK(ok && mic_s16(lp3 / 4 - 1, 2, 0) == 1111, "on again: only what came after");
+    sd_run(0, 0);
+
+    /* the ring runs dry: silence, then the prefill again */
+    mic_stream(0x0011, 2);
+    mic_feed(2000, 1, 2222, 2222);
+    advance_ms(100); hda_poll();
+    lp = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(mic_s16(1000, 2, 0) == 2222 && mic_s16(lp / 4 - 10, 2, 0) == 0, "underrun: then silence");
+    mic_feed(1000, 1, 3333, 3333);                    /* below the prefill: still silence */
+    advance_ms(10); hda_poll();
+    lp2 = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(mic_all(lp, lp2 - lp, 0), "below the prefill: silence");
+    mic_feed(1000, 1, 3333, 3333);
+    advance_ms(10); hda_poll();
+    CHECK(mic_s16((uint32_t)rd(SD(0, 4), 4) / 4 - 1, 2, 0) == 3333, "primed again");
+    /* the host runs ahead: the delay is bounded (the oldest skipped) */
+    for (int k = 0; k < 3; k++) mic_feed(3000, 1, 4444, 4444);
+    advance_ms(1); hda_poll();
+    char st[700];
+    hda_stat(st, sizeof st);
+    CHECK(strstr(st, "microphone on (host") && strstr(st, "input running") && !strstr(st, " 0 skipped") &&
+          !strstr(st, " 0 underruns, 0 skipped"), "stat: %s", st);
+    sd_run(0, 0);
+
+    /* hostile: the input stream's list outside RAM, the largest format for 10 s, a 2^64 wrap */
+    stream_setup(0, 0xF0000000u, 4096, 1, 0x0011, 2);
+    sd_run(0, 1);
+    advance_ms(20); hda_poll();
+    CHECK(rd(SD(0, 3), 1) & 0x10, "input BDL outside RAM: DESE");
+    sd_run(0, 0); wr(SD(0, 3), 1, 0x1C);
+    bdl_entry(IBDL, 0xFFFFFFFFFFFFF000ull, 0x10000, 1);
+    stream_setup(0, IBDL, 0x10000, 0, 0x0011, 2);
+    sd_run(0, 1);
+    mic_feed(4800, 0, 0, 0);
+    advance_ms(20); hda_poll();
+    CHECK(rd(SD(0, 3), 1) & 0x10, "input buffer past 2^64: DESE");
+    sd_run(0, 0); wr(SD(0, 3), 1, 0x1C);
+    bdl_entry(IBDL, IBUF, 0xFFFFFFFFu, 1);
+    stream_setup(0, IBDL, 0x8000, 0, 0x1C4F, 2);        /* 192 kHz, 32-bit, 16 channels */
+    sd_run(0, 1);
+    for (int k = 0; k < 4; k++) { mic_feed(4000, 0, 0, 0); advance_ms(2500); hda_poll(); }
+    CHECK((uint32_t)rd(SD(0, 4), 4) < 0x8000 && !(rd(SD(0, 3), 1) & 0x10), "huge input entry: bounded, LPIB below CBL");
+    sd_run(0, 0); wr(SD(0, 3), 1, 0x1C);
+    /* random verbs to every node through the immediate interface, then the input side still answers */
+    wr(0x4C, 1, 0);
+    uint32_t x = 777;
+    for (int k = 0; k < 20000; k++) {
+        x = x * 1103515245u + 12345u;
+        wr(0x60, 4, (x & 0x0FFFFFFFu) % (8u << 20));   /* codec 0, nodes 0-7 */
+        wr(0x68, 2, 1);
+    }
+    wr(0x60, 4, 0x004F000Du);                         /* 04: in amp caps */
+    wr(0x68, 2, 1);
+    CHECK(rd(0x64, 4) == (0x80000000u | (3u << 16) | (74u << 8) | 74u), "after random verbs: the ADC's caps %08X", (unsigned)rd(0x64, 4));
+    wr(0x4C, 1, 2);
+    corb_wp = (uint16_t)rd(0x48, 2);
+    hda_mic_set(0);
+}
+
+/* ---- timing: the sound clock thread's entry, drift correction, the stat lines */
+/* The ppm the stat's line `which` ("audio out: " / "audio in: ") shows. */
+static int stat_ppm(const char *which)
+{
+    static char st[2048];
+    hda_stat(st, sizeof st);
+    const char *p = strstr(st, which);
+    p = p ? strstr(p, "rate correction ") : NULL;
+    return p ? atoi(p + 16) : 99999;
+}
+static int stat_has(const char *what)
+{
+    static char st[2048];
+    hda_stat(st, sizeof st);
+    return strstr(st, what) != NULL;
+}
+/* A fake real-time sink whose clock is `ppm` off host_ns(): every 10 ms it
+ * takes 480 * (1 + ppm/1e6) frames, for `secs` seconds. Out: the ring's
+ * lowest and highest level after the first 20 s, and how often it found
+ * fewer frames than it wanted. */
+static void fake_sink(double ppm, int secs, uint32_t *lo, uint32_t *hi, int *short_takes)
+{
+    static int16_t tmp[2 * 4096];
+    double acc = 0;
+    *lo = UINT32_MAX; *hi = 0; *short_takes = 0;
+    for (int t = 0; t < secs * 100; t++) {
+        advance_ms(10);
+        hda_poll();
+        acc += 480.0 * (1.0 + ppm / 1e6);
+        uint32_t want = (uint32_t)acc;
+        acc -= want;
+        uint32_t got = hda_audio_take(tmp, want);
+        if (got < want) (*short_takes)++;
+        uint32_t q = hda_audio_queued();
+        if (t >= 2000) { if (q < *lo) *lo = q; if (q > *hi) *hi = q; }
+    }
+}
+/* A microphone `ppm` fast into an input stream of format fmt for secs
+ * seconds (fed every 10 ms). Out: skipped and underruns added, the ring's
+ * average level (stat, ms -> frames); returns the learnt clock difference. */
+static unsigned long long stat_num_after(const char *st, const char *key, const char *then)
+{
+    const char *p = strstr(st, key);
+    if (p && then) p = strstr(p, then);
+    return p ? strtoull(p + strlen(then ? then : key), NULL, 10) : 0;
+}
+static double mic_run(uint16_t fmt, double ppm, int secs, unsigned long long *dskip, unsigned long long *dund, uint32_t *avg)
+{
+    static char st[2048];
+    hda_stat(st, sizeof st);
+    unsigned long long u0 = stat_num_after(st, "frames recorded, ", NULL), s0 = stat_num_after(st, "frames recorded, ", "), ");
+    mic_stream(fmt, 2);
+    mic_feed(1920, 0, 0, 0);
+    double acc = 0;
+    for (int t = 0; t < secs * 100; t++) {
+        acc += 480.0 * (1.0 + ppm / 1e6);
+        uint32_t n = (uint32_t)acc;
+        acc -= n;
+        mic_feed(n, 0, 0, 0);
+        advance_ms(10);
+        hda_poll();
+    }
+    hda_stat(st, sizeof st);
+    *dund = stat_num_after(st, "frames recorded, ", NULL) - u0;
+    *dskip = stat_num_after(st, "frames recorded, ", "), ") - s0;
+    const char *a = strstr(st, "audio in: ring ");
+    a = a ? strchr(a + 15, '/') : NULL;
+    *avg = a ? (uint32_t)(atof(a + 1) * 48.0) : 0;
+    const char *l = strstr(st, "audio in: ");
+    l = l ? strstr(l, "clock difference learnt ") : NULL;
+    sd_run(0, 0);
+    return l ? atof(l + 24) : 99999;
+}
+static void out_start(void)
+{
+    stream_setup(1, BDL, 2 * 4800 * 4, 1, 0x0011, 1);
+    drain();
+    sd_run(1, 1);
+    advance_ms(30); hda_poll();                       /* the sink's prefill: 30 ms queued */
+}
+static void test_timing(void)
+{
+    uint32_t lo, hi, avg;
+    int shorts;
+    unsigned long long d_skip, d_und;
+    CHECK(hda_service(ctl_machine_held) == 0, "no stream: the clock thread has nothing to do");
+
+    /* a sink 500 ppm fast, the correction off (wav, none): the ring runs dry */
+    ATOM_XCHG(&hda_sink_paced, 0);
+    out_start();
+    fake_sink(500, 90, &lo, &hi, &shorts);
+    CHECK(shorts > 0 && stat_ppm("audio out: ") == 0, "no correction: the ring ran dry %d times, %d ppm", shorts,
+          stat_ppm("audio out: "));
+    sd_run(1, 0);
+    /* real-time sinks 500 ppm fast and slow: the level stays near the target, the correction matches the clock */
+    ATOM_XCHG(&hda_sink_paced, 1);
+    double drift[2] = { 500, -500 };
+    for (int d = 0; d < 2; d++) {
+        out_start();
+        fake_sink(drift[d], 90, &lo, &hi, &shorts);
+        int ppm = stat_ppm("audio out: ");
+        CHECK(shorts == 0 && lo > 500 && hi < 3000, "sink %+.0f ppm: level %u-%u frames, %d short takes", drift[d], lo, hi, shorts);
+        /* (+ ppm: fewer frames. The stub's clock gains 1 us a call, ~100 ppm here: hence the margin) */
+        CHECK(ppm + drift[d] > -170 && ppm + drift[d] < 170, "sink %+.0f ppm: corrected by %d ppm", drift[d], ppm);
+        sd_run(1, 0);
+    }
+    ATOM_XCHG(&hda_sink_paced, 0);
+
+    /* a microphone 1000 ppm fast for 200 s: without the correction 9600 frames
+     * would pile up and be skipped in a burst; with it none are, no underrun */
+    uint32_t r;
+    verb(4, 0x70620, &r);
+    verb(5, 0x70720, &r);
+    verb(4, 0x37000 | 74, &r);
+    hda_mic_set(1);
+    mic_stream(0x0011, 2);
+    src_pos = 0;
+    double acc = 0;
+    static char before[2048];
+    hda_stat(before, sizeof before);
+    const char *u = strstr(before, "frames recorded, ");
+    unsigned long long und0 = u ? strtoull(u + 17, NULL, 10) : 0;
+    const char *sk = strstr(before, "underruns (");
+    sk = sk ? strstr(sk, "), ") : NULL;
+    unsigned long long skip0 = sk ? strtoull(sk + 3, NULL, 10) : 0;
+    mic_feed(1920, 0, 0, 0);
+    for (int t = 0; t < 20000; t++) {
+        acc += 480.0 * 1.001;
+        uint32_t n = (uint32_t)acc;
+        acc -= n;
+        mic_feed(n, 0, 0, 0);
+        advance_ms(10);
+        hda_poll();
+    }
+    static char after[2048];
+    hda_stat(after, sizeof after);
+    u = strstr(after, "frames recorded, ");
+    unsigned long long und1 = u ? strtoull(u + 17, NULL, 10) : 0;
+    sk = strstr(after, "underruns (");
+    sk = sk ? strstr(sk, "), ") : NULL;
+    unsigned long long skip1 = sk ? strtoull(sk + 3, NULL, 10) : 0;
+    int ppm = stat_ppm("audio in: ");
+    CHECK(skip1 == skip0 && und1 == und0 && ppm > 800 && ppm < 1200,
+          "microphone 1000 ppm fast: %llu skipped, %llu underruns, corrected by %d ppm: %s", skip1 - skip0, und1 - und0, ppm, after);
+    sd_run(0, 0);
+
+    /* the learnt clock difference: an exact microphone gives the same at
+     * 48 and at 44.1 kHz (no bias from the stream's rate); one 3000 ppm
+     * fast is within reach, the level on target; 8000 ppm is past the limit,
+     * counted */
+    /* (the slow loop's integral time is 60 s: 300 s from the 1000 ppm above;
+     * the stub's clock gains 1 us a poll, so "exact" reads about -100 ppm) */
+    double l48 = mic_run(0x0011, 0, 300, &d_skip, &d_und, &avg);
+    double l44 = mic_run(0x4011, 0, 300, &d_skip, &d_und, &avg);
+    CHECK(l48 - l44 < 30 && l44 - l48 < 30 && l48 > -200 && l48 < 50, "exact microphone: learnt %+.0f ppm at 48 kHz, %+.0f at 44.1",
+          l48, l44);
+    double l3 = mic_run(0x4011, 3000, 200, &d_skip, &d_und, &avg);
+    CHECK(d_skip == 0 && d_und == 0 && l3 > 2800 && l3 < 3300 && avg > 1700 && avg < 2140,
+          "microphone 3000 ppm fast: learnt %+.0f ppm, level %u (target 1920), %llu skipped, %llu underruns", l3, avg, d_skip, d_und);
+    (void)mic_run(0x0011, 8000, 60, &d_skip, &d_und, &avg);
+    { static char st[2048]; hda_stat(st, sizeof st); const char *a = strstr(st, "audio in: "); a = a ? strstr(a, "ppm, ") : NULL;
+      CHECK(a && atof(a + 5) > 10.0, "8000 ppm: time at the limit counted: %s", a ? a : st); }
+    (void)mic_run(0x0011, 0, 200, &d_skip, &d_und, &avg);   /* back to an exact clock */
+    /* a host stall that cuts input time: the microphone's frames of it go too, the level stays */
+    mic_stream(0x0011, 2);
+    mic_feed(1920, 0, 0, 0);
+    for (int t = 0; t < 200; t++) { mic_feed(480, 0, 0, 0); advance_ms(10); hda_poll(); }
+    mic_feed(4800 * 3, 0, 0, 0);                      /* 300 ms the microphone delivered while nothing ran */
+    advance_ms(300); hda_poll();
+    for (int t = 0; t < 10; t++) { mic_feed(480, 0, 0, 0); advance_ms(10); hda_poll(); }
+    CHECK(stat_has("(the microphone's 200.0 ms of it dropped)") && stat_ppm("audio in: ") < 400,
+          "stall: the cut time's frames dropped, no correction swing (%d ppm)", stat_ppm("audio in: "));
+    sd_run(0, 0);
+
+    /* the clock thread's entry runs the streams without CPU 0 */
+    out_start();
+    uint32_t lp0 = (uint32_t)rd(SD(1, 4), 4);
+    advance_ms(20);
+    CHECK(hda_service(ctl_machine_held) == 1, "a stream runs: call again soon");
+    uint32_t lp1 = (uint32_t)rd(SD(1, 4), 4);
+    CHECK(lp1 != lp0, "hda_service() moved the output stream: LPIB %u -> %u", lp0, lp1);
+    /* held (paused): no time passes for the streams, the microphone's ring is emptied */
+    mic_stream(0x0011, 2);
+    mic_feed(3000, 1, 5, 5);
+    advance_ms(5); hda_poll();
+    drain();
+    ctl_paused = 1;
+    uint32_t lpo = (uint32_t)rd(SD(1, 4), 4), lpi = (uint32_t)rd(SD(0, 4), 4);
+    advance_ms(500);
+    CHECK(hda_service(ctl_machine_held) == 1, "held: still a stream");
+    CHECK(hda_audio_queued() == 0 && (uint32_t)rd(SD(1, 4), 4) == lpo && (uint32_t)rd(SD(0, 4), 4) == lpi,
+          "held: nothing moved");
+    CHECK(stat_has("thrown away (not recording or paused)"), "held: the microphone's ring thrown away, counted");
+    ctl_paused = 0;
+    advance_ms(10);
+    hda_service(ctl_machine_held);
+    uint32_t n = drain(), lpo2 = (uint32_t)rd(SD(1, 4), 4), lpi2 = (uint32_t)rd(SD(0, 4), 4);
+    CHECK(n >= 470 && n <= 500, "resumed: 10 ms of frames, not the paused 500 ms (%u)", n);
+    CHECK(lpo2 - lpo >= 470 * 4 && lpo2 - lpo <= 500 * 4 && lpi2 - lpi <= 500 * 4, "resumed: LPIB moved 10 ms (%u, %u)",
+          lpo2 - lpo, lpi2 - lpi);
+    /* late stretches and time not caught up, in stat */
+    advance_ms(50); hda_service(ctl_machine_held);
+    advance_ms(300); hda_service(ctl_machine_held);
+    CHECK(stat_has("audio out: ") && stat_has("late stretches over 20 ms") && stat_has("longest without a run 300.0 ms") &&
+          stat_has("200 ms not caught up"), "stat: the gaps");
+    sd_run(1, 0); sd_run(0, 0);
+    CHECK(hda_service(ctl_machine_held) == 0, "stopped: nothing to do");
+    /* the sound clock's own period: runs 2 ms apart */
+    out_start();
+    for (int k = 0; k < 100; k++) { advance_ms(2); hda_service(ctl_machine_held); }
+    CHECK(stat_has("audio clock: ") && stat_has("p50 <= 2048 us"), "stat: the sound clock's period");
+    sd_run(1, 0);
+    hda_mic_set(0);
+}
+
 static void test_hostile(void)
 {
     /* descriptor list outside RAM */
@@ -427,6 +910,10 @@ static void test_snapshot(void)
     uint32_t r;
     verb(2, 0x3A000 | 50, &r);
     verb(2, 0x70630, &r);
+    verb(4, 0x36000 | 40, &r);
+    verb(4, 0x70650, &r);
+    verb(4, 0x70503, &r);
+    verb(5, 0x70720, &r);
     bdl_entry(BDL, BUF, 4096, 1);
     stream_setup(1, BDL, 4096, 0, 0x0011, 3);
     sd_run(1, 1);
@@ -445,6 +932,24 @@ static void test_snapshot(void)
     CHECK(rd(SD(1, 8), 4) == 4096 && (rd(SD(1, 0), 1) & 2), "stream back: CBL and RUN");
     CHECK((uint32_t)rd(SD(1, 4), 4) == lpib, "LPIB back");
     CHECK(v(2, 0xBA000) == 50 && v(2, 0xF0600) == 0x30, "codec back");
+    CHECK(v(4, 0xB2000) == 40 && v(4, 0xF0600) == 0x50 && v(5, 0xF0700) == 0x20 && v(4, 0xF0500) == 0x33, "the input side back");
+    CHECK(!hda_mic_on(), "a load leaves the microphone off");
+    /* version 1 (vslop before 0.7): the same fields without the input side's 13 bytes */
+    uint8_t *v1 = (uint8_t *)malloc(b.n);
+    memcpy(v1, b.p, b.n);
+    v1[12 + 1] = 1;
+    SnapRd r5 = { v1 + 12, b.n - 12 - 13, 0, 0 };
+    CHECK(snap_load_hda(&r5, 1), "version 1 loads");
+    corb_wp = (uint16_t)rd(0x48, 2); rirb_seen = (uint16_t)rd(0x58, 2);
+    CHECK(v(2, 0xBA000) == 50 && v(2, 0xF0600) == 0x30, "version 1: the output side");
+    CHECK(v(4, 0xB2000) == 74 && v(4, 0xF0600) == 0 && v(5, 0xF0700) == 0 && v(5, 0xF1C00) == 0x01A19120u && v(4, 0xF0500) == 0,
+          "version 1: the input side as at power-on");
+    SnapRd r6 = { v1 + 12, b.n - 12 - 14, 0, 0 };
+    CHECK(!snap_load_hda(&r6, 0), "version 1 cut short refused");
+    v1[12 + 1] = 3;
+    SnapRd r7 = { v1 + 12, b.n - 12, 0, 0 };
+    CHECK(!snap_load_hda(&r7, 0), "version 3 refused");
+    free(v1);
     for (size_t cut = 0; cut + 12 < b.n; cut += 7) {
         SnapRd t = { b.p + 12, cut, 0, 0 };
         CHECK(!snap_load_hda(&t, 0), "cut at %zu refused", cut);
@@ -469,7 +974,7 @@ static void test_snapshot(void)
     drv_cmd_setup();
     corb_wp = 0;
     CHECK(v(2, 0xBA000) == 74 && v(2, 0xF0600) == 0, "codec reset with the controller");
-    char st[400];
+    char st[700];
     hda_stat(st, sizeof st);
     CHECK(!strncmp(st, "audio: HD Audio, sink ", 22), "stat: %s", st);
 }
@@ -489,6 +994,17 @@ static void test_options(void)
     i = 1;
     CHECK(hda_option(3, argv3, &i) && !g_audio, "-audio off");
     g_audio = 1;
+    char m1[] = "-mic", m2[] = "on", m3[] = "tone", m4[] = "off";
+    char *mv[] = { a0, m1, m2, NULL };
+    i = 1;
+    CHECK(hda_mic_option(3, mv, &i) && i == 2 && hda_mic_on() && g_mic_src == MIC_SRC_HOST, "-mic on");
+    mv[2] = m4; i = 1;
+    CHECK(hda_mic_option(3, mv, &i) && !hda_mic_on() && g_mic_src == MIC_SRC_HOST, "-mic off");
+    mv[2] = m3; i = 1;
+    CHECK(hda_mic_option(3, mv, &i) && hda_mic_on() && g_mic_src == MIC_SRC_TONE, "-mic tone");
+    i = 1;
+    CHECK(!hda_mic_option(3, argv, &i), "-audio is not -mic");
+    hda_mic_set(0); g_mic_src = MIC_SRC_HOST;
     char err[300];
     char p0[] = "vslop", p1[] = "-profile", p2[] = "secure", p3[] = "-bios", p4[] = "x.fd", p5[] = "-audio";
     char *pv[] = { p0, p1, p2, p3, p4, p5, NULL };
@@ -511,6 +1027,8 @@ int main(void)
     fprintf(stderr, "-- codec\n");    test_codec();
     fprintf(stderr, "-- playback\n"); test_playback();
     fprintf(stderr, "-- capture\n");  test_capture();
+    fprintf(stderr, "-- mic\n");      test_mic();
+    fprintf(stderr, "-- timing\n");   test_timing();
     fprintf(stderr, "-- hostile\n");  test_hostile();
     fprintf(stderr, "-- snapshot\n"); test_snapshot();
     fprintf(stderr, "-- options\n");  test_options();

@@ -200,6 +200,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         pci_bios_place();
         inited = 1;
     }
+    g_monitors = 1 + (int)(size % 4);   /* -monitors 1-4: num_scanouts read at the reset setup() makes */
     setup();
     p = data; end = data + size;
     uint8_t b[600];
@@ -236,7 +237,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                     w64(b + 40, (uint64_t)g32() << (g8() & 31)); w32(b + 48, id); len = 56; break;
             case 3: w32(b, 0x104); w32(b + 24, pick(a)); w32(b + 28, pick(c)); w32(b + 32, pick(d)); w32(b + 36, pick(e)); w32(b + 40, id); len = 48; break;
             case 4: w32(b, 0x103); w32(b + 24, pick(a)); w32(b + 28, pick(c)); w32(b + 32, pick(d)); w32(b + 36, pick(e));
-                    w32(b + 40, g8() & 1); w32(b + 44, id); len = 48; break;
+                    w32(b + 40, g8() & 7); w32(b + 44, id); len = 48; break;   /* scanouts 0-7: past -monitors too */
             case 5: w32(b, 0x102); w32(b + 24, id); len = 32; break;
             case 6: w32(b, 0x107); w32(b + 24, id); len = 32; break;
             case 7: w32(b, 0x100); break;
@@ -318,6 +319,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void)vrp_stream_check((const uint8_t *)raw, n & ~3u);
             SnapRd t = { (const uint8_t *)raw, n, 0, 0 };
             (void)snap_load_vgpu1(&t, 0);
+            SnapRd tm = { (const uint8_t *)raw, n, 0, 0 };
+            (void)snap_load_vgpm(&tm, 0);   /* a VGPM body (monitors 2-4) */
             break; }
         case 11:   /* the host backend appears or disappears: vgpu_refresh_3d() */
             gpu3d_backend = gpu3d_backend ? NULL : (Gpu3dBackend *)&fuzz_gpu3d;
@@ -326,6 +329,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 2: {
             memset(b, 0, 56);
             w32(b, (g8() & 1) ? 0x300 : 0x301);
+            w32(b + 24, g8() & 7);   /* the cursor's scanout */
             w32(b + 28, g32()); w32(b + 32, g32()); w32(b + 40, g8() & 7); w32(b + 44, g8()); w32(b + 48, g8());
             request(1, b, 56, 0);
             break; }
@@ -342,14 +346,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 8: {
             uint8_t what = g8();
             uint32_t a = g32(), c = g32();
-            if (what & 1) vgpu_host_pointer(what & 2, (int)a, (int)c);
-            else (void)vgpu_request_size((int32_t)a, (int32_t)c, NULL, NULL);
+            int head = (what >> 4) % 6 - 1;   /* -1 to 4: past the ends too */
+            if ((what & 9) == 9) (void)vgpu_monitor_set(head, what & 2);   /* a monitor connected or disconnected */
+            else if (what & 1) vgpu_host_pointer_head(head, what & 2, (int)a, (int)c);
+            else (void)vgpu_request_size_head(head, (int32_t)a, (int32_t)c, NULL, NULL);
             break; }
         default: {
-            int w, h, r[4];
-            display_size(&w, &h);
-            if ((size_t)w * (size_t)h <= sizeof px / 4) display_render(px, w, h, 0);
-            (void)display_take_dirty(r);
+            int w, h, r[4], head = g8() % (DISPLAY_HEADS + 1);   /* every monitor, and one past */
+            if (display_head_size(head, &w, &h) && (size_t)w * (size_t)h <= sizeof px / 4) display_head_render(head, px, w, h, 0);
+            (void)display_take_dirty_head(head, r);
+            int x0, y0, tw, th;
+            if (display_ext.layout && display_ext.layout(head, &x0, &y0, &tw, &th)) {
+                /* the desktop is never empty, and the monitor lies in it */
+                if (tw < 1 || th < 1 || x0 < 0 || y0 < 0 || x0 >= tw || y0 >= th) abort();
+            }
             break; }
         }
         vgpu_poll();   /* as machine_poll() does: what a long batch left (AUD-05) */

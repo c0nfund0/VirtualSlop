@@ -13,8 +13,7 @@
  * virtio-blk, NVMe - show 512-byte sectors, and the guest's partitions are
  * laid out in 4 KB ones: such a disk runs with the HCS engine), one used as
  * a CD. A file with a log to replay that can only be read is read with
- * the replay held in memory (disk_vhdx.h). -resize of a VHDX is refused
- * where a VHD's is (vhd_file_is() knows both).
+ * the replay held in memory (disk_vhdx.h).
  *
  * vslop does not close its disks at exit (the process ends): disk_vhdx.c
  * leaves no valid log entry between writes, so that is safe; a hot-plug
