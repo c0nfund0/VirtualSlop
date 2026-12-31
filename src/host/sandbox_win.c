@@ -20,6 +20,11 @@
  *    virtual account) loses SeDebug, SeImpersonate, SeBackup... for good.
  * -cpu-limit (core/cpu_prio.h) is a CPU rate hard cap on the job of step 1;
  * without the job there is no cap (a note).
+ *    With -mem-pages large or auto, SeLockMemoryPrivilege stays until guest
+ *    RAM is allocated, before the guest runs: the large-page allocation
+ *    needs it, and vslop.c's ram_alloc_large() then removes it whatever
+ *    happened (taken away here, the right could never be used: -mem-pages
+ *    failed for every account that had it).
  * Each step fails soft: a note in the status line, never an exit.
  *
  * Not done, and why (SECURITY.md "The process sandbox"):
@@ -146,12 +151,15 @@ static void sbx_privileges(void)
         free(tp); CloseHandle(t);
         return;
     }
-    LUID keep;
+    LUID keep, lock;
     int have_keep = LookupPrivilegeValueA(NULL, "SeChangeNotifyPrivilege", &keep) != 0;
-    DWORD removed = 0, failed = 0;
+    /* -mem-pages: ram_alloc_large() (vslop.c) removes it once guest RAM is allocated */
+    int keep_lock = g_sandbox_keep_lockmem && LookupPrivilegeValueA(NULL, "SeLockMemoryPrivilege", &lock) != 0;
+    DWORD removed = 0, failed = 0, kept_lock = 0;
     for (DWORD i = 0; i < tp->PrivilegeCount; i++) {
         LUID l = tp->Privileges[i].Luid;
         if (have_keep && l.LowPart == keep.LowPart && l.HighPart == keep.HighPart) continue;
+        if (keep_lock && l.LowPart == lock.LowPart && l.HighPart == lock.HighPart) { kept_lock = 1; continue; }
         TOKEN_PRIVILEGES one;
         one.PrivilegeCount = 1;
         one.Privileges[0].Luid = l;
@@ -162,7 +170,8 @@ static void sbx_privileges(void)
     free(tp);
     CloseHandle(t);
     if (failed) sandbox_note("privileges: %lu removed, %lu could not be", removed, failed);
-    else sandbox_note("privileges: %lu removed (SeChangeNotify kept)", removed);
+    else sandbox_note("privileges: %lu removed (SeChangeNotify kept%s)", removed,
+                      kept_lock ? "; SeLockMemory until guest RAM is allocated" : "");
 }
 
 void host_sandbox_prepare(void) { }
