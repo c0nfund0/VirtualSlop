@@ -6,9 +6,11 @@
 # MinGW-w64 and Wine are here (VMWIN_WINE=0 skips it), src/vmwin_win.h on a
 # stand-in window under Wine (tests/test_vmwin_win.c): the menu bar,
 # WM_COMMAND routing, Reset/Power off asking with Cancel the default, the
-# host key's chords, F11/F12/Alt to the guest, full screen. Pictures of
+# host key's chords, F11/F12/Alt to the guest, full screen; AltGr's made-up
+# left Ctrl kept from the guest (src/ui_altgr.h natively, src/altgr_win.h
+# under Wine). Pictures of
 # the window with its menus: build/vmwin-shots/*.png.
-# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h
+# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h src/ui_altgr.h src/altgr_win.h src/attach_view_win.h
 set -e
 cd "$(dirname "$0")/.."
 B=build/vmwin-test

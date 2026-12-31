@@ -239,6 +239,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-tpm-protect`, the TPM's state in snapshots, snapshot formats 6
   (`-hyperv`) and 7 (`-nested`) and the doorbells; 0.6.5 has them. They
   also named 0.7 for x2APIC on by default, which came with 0.6.1.
+- AltGr characters (`| { } [ ] @ \ $ €` on a Finnish or other Nordic
+  layout) could type nothing in the VM window and the `-attach` viewer on
+  a Windows host: the left Ctrl Windows makes up for AltGr could reach the
+  window before its right Alt (a low-level keyboard hook, vslop's own with
+  `-host-key win` or another program's, is called between the two) and
+  went to the guest, which then saw Ctrl+AltGr; its key-up could then be
+  dropped, leaving Ctrl held. A lone left Ctrl now waits up to 40 ms for its right
+  Alt; the guest gets right Alt (E0 38) alone, and a real left Ctrl is
+  passed on in order (at once when another key follows it).
 
 ## [0.6.5] - 2026-12-28
 

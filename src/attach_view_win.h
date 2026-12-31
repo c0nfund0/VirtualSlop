@@ -23,6 +23,7 @@
  * system menu has "Press the power button" and "Send Ctrl+Alt+Del".
  */
 #include "attach.h"
+#include "altgr_win.h"   /* AltGr's made-up left Ctrl kept from the guest */
 
 typedef struct {
     HANDLE pipe, sect;
@@ -117,12 +118,15 @@ static int attc_send(AttClient *c, const AttMsg *m)
 /* ---------------------------------------------------------- the window */
 #define ATTV_IDM_POWER 0x0110
 #define ATTV_IDM_CAD   0x0120
+#define ATTV_TIMER_ALTGR 2   /* SetTimer id: a lone left Ctrl waited long enough (altgr_win.h); 1 is the picture's */
 
 typedef struct {
     AttClient c;
     int btn;
     int sized;
     char name[ATT_NAME_MAX + 1];
+    UiAltGr altgr;
+    int replay;              /* key messages past the AltGr filter being handled */
 } AttViewWin;
 
 static void attv_key(AttViewWin *v, uint8_t sc, int ext, int down)
@@ -146,18 +150,6 @@ static void attv_pointer(HWND h, AttViewWin *v, LPARAM l, int wheel)
     AttMsg m = { ATT_POINTER, (uint8_t)v->btn, (uint8_t)(int8_t)wheel, 0, (int32_t)((int64_t)x * 32767 / cw), (int32_t)((int64_t)y * 32767 / ch) };
     attc_send(&v->c, &m);
 }
-/* the left Ctrl Windows makes up for AltGr (see vslop.c altgr_fake_ctrl()) */
-static int attv_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
-{
-    if (w != VK_CONTROL || ((l >> 24) & 1)) return 0;
-    int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
-    MSG nx;
-    if (!PeekMessageW(&nx, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) return 0;
-    int nx_down = nx.message == WM_KEYDOWN || nx.message == WM_SYSKEYDOWN;
-    int nx_up = nx.message == WM_KEYUP || nx.message == WM_SYSKEYUP;
-    return nx.wParam == VK_MENU && ((nx.lParam >> 24) & 1) && (down ? nx_down : nx_up) && nx.time == (DWORD)GetMessageTime();
-}
-
 static void attv_fit(HWND h, int w, int hh)
 {
     RECT wa, rc = { 0, 0, w, hh };
@@ -177,7 +169,23 @@ static LRESULT CALLBACK attv_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     AttViewWin *v = (AttViewWin *)GetWindowLongPtrW(h, GWLP_USERDATA);
     if (!v) return DefWindowProcW(h, m, w, l);
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && attv_fake_ctrl(h, m, w, l)) return 0;
+    if (!v->replay) {   /* the left Ctrl Windows makes up for AltGr: not the guest's (altgr_win.h) */
+        UiAltGrKey k[2];
+        int n = -1;
+        if (altgr_win_is_key(m)) n = altgr_win_key(&v->altgr, h, m, w, l, (DWORD)GetMessageTime(), ATTV_TIMER_ALTGR, k);
+        else if (m == WM_TIMER && w == ATTV_TIMER_ALTGR) altgr_win_timer(&v->altgr, h, w, ATTV_TIMER_ALTGR, k, &n);
+        else if (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN) {
+            v->replay++;
+            if (altgr_win_flush(&v->altgr, h, ATTV_TIMER_ALTGR, k)) attv_proc(h, k[0].msg, (WPARAM)k[0].wp, (LPARAM)k[0].lp);
+            v->replay--;
+        } else if (m == WM_KILLFOCUS) ui_altgr_unfocus(&v->altgr);
+        if (n >= 0) {
+            v->replay++;
+            for (int i = 0; i < n; i++) attv_proc(h, k[i].msg, (WPARAM)k[i].wp, (LPARAM)k[i].lp);
+            v->replay--;
+            return 0;
+        }
+    }
     switch (m) {
     case WM_TIMER: {
         int y0, y1, ow = v->c.v.w, oh = v->c.v.h;
