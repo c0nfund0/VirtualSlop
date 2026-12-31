@@ -421,6 +421,22 @@ int hcs_doc_gpu(JsonW *w)
     return jw_text(w) != NULL;
 }
 
+int hcs_doc_cpu_limit(JsonW *w, int milli, int cpus)
+{
+    if (milli < 0 || cpus < 1 || cpus > HCS_CPUS_MAX) return 0;
+    int64_t lim = milli ? (int64_t)milli * 100 / cpus : HCS_LIMIT_FULL;
+    if (lim < 1) lim = 1;
+    if (lim > HCS_LIMIT_FULL) lim = HCS_LIMIT_FULL;
+    jw_obj(w);
+    jw_key(w, "ResourcePath"); jw_str(w, "VirtualMachine/ComputeTopology/Processor/Limits");
+    jw_key(w, "RequestType"); jw_str(w, "Update");
+    jw_key(w, "Settings"); jw_obj(w);
+    jw_key(w, "Limit"); jw_int(w, (int)lim);
+    jw_end(w);
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
+
 int hcs_doc_shutdown(JsonW *w)
 {
     jw_obj(w);
