@@ -1049,6 +1049,17 @@ void *host_ram_alloc(uint64_t size)
     return p;
 }
 
+static int ap_run_thread(int i);
+static void whp_tsc_follow(int cpu);
+/* Another CPU waits for the guest's INIT/startup IPIs, as on hardware. */
+static HRESULT ap_startup_wait(WHV_PARTITION_HANDLE p, int i)
+{
+    WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
+    WHV_REGISTER_VALUE av;
+    memset(&av, 0, sizeof av);
+    av.InternalActivity.StartupSuspend = 1;
+    return WHvSetVirtualProcessorRegisters(p, (UINT32)i, &an, 1, &av);
+}
 void vm_create(void)
 {
     WHV_PARTITION_HANDLE p;
@@ -1107,6 +1118,7 @@ void vm_create(void)
         if (!g_apic && g_ncpu > 1) {
             fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
             g_ncpu = 1;
+            g_cpu_max = 0;
         }
     }
     hyperv_enable(p);
@@ -1208,7 +1220,7 @@ void vm_create(void)
         CHECK_SETUP(WHvMapGpaRange(p, fw_mem + fw_flash_len, FW_BASE + fw_flash_len, fw_size - fw_flash_len,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
-    for (int i = 0; i < g_ncpu; i++) CHECK_SETUP(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
+    for (int i = 0; i < g_ncpu; i++) if (cpu_on(i)) CHECK_SETUP(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     EnterCriticalSection(&hv_map_lock);
     g_part = p;
     LeaveCriticalSection(&hv_map_lock);
@@ -1236,22 +1248,49 @@ void vm_create(void)
     }
     doorbell_vm_ready();   /* the queue notify registers placed so far */
     for (int i = 1; i < g_ncpu; i++) {
-        /* other CPUs wait for the guest's INIT/startup IPIs, as on hardware */
-        WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
-        WHV_REGISTER_VALUE av;
-        memset(&av, 0, sizeof av);
-        av.InternalActivity.StartupSuspend = 1;
-        CHECK_SETUP(WHvSetVirtualProcessorRegisters(p, (UINT32)i, &an, 1, &av));
+        if (!cpu_on(i)) continue;
+        CHECK_SETUP(ap_startup_wait(p, i));
         ap_start(i);
     }
 }
+/* dev_cpuhp.h: a CPU added or taken off while the guest runs (CPU 0's
+ * thread, or the control port's with every CPU parked: CPU 0 is not in the
+ * guest). The partition was set up for g_ncpu of them; whether WHP makes
+ * and deletes one while others run has not been tried on a real host. Its
+ * TSC should be CPU 0's: a guest that finds them apart stops using the TSC. */
+static int hp_plat_add(int cpu, char *why, size_t n)
+{
+    if (!g_part) return snprintf(why, n, "no machine"), 0;
+    EnterCriticalSection(&hv_map_lock);
+    HRESULT hr = WHvCreateVirtualProcessor(g_part, (UINT32)cpu, 0);
+    LeaveCriticalSection(&hv_map_lock);
+    if (FAILED(hr)) return snprintf(why, n, "WHvCreateVirtualProcessor: 0x%08lX", (unsigned long)hr), 0;
+    hr = ap_startup_wait(g_part, cpu);
+    if (SUCCEEDED(hr)) {
+        whp_tsc_follow(cpu);
+        if (cpu < 64) { memset(&whp_dbg[cpu], 0, sizeof whp_dbg[cpu]); whp_dbg[cpu].inj = -1; }
+        if (ap_run_thread(cpu)) return 1;
+        snprintf(why, n, "no thread for it (error %lu)", GetLastError());
+    } else snprintf(why, n, "WHvSetVirtualProcessorRegisters: 0x%08lX", (unsigned long)hr);
+    WHvDeleteVirtualProcessor(g_part, (UINT32)cpu);
+    return 0;
+}
+static void hp_plat_remove(int cpu)
+{
+    ap_stop(cpu);
+    EnterCriticalSection(&hv_map_lock);   /* as vm_destroy(): vcpu_used_ns() and the counters */
+    HRESULT hr = WHvDeleteVirtualProcessor(g_part, (UINT32)cpu);
+    LeaveCriticalSection(&hv_map_lock);
+    if (FAILED(hr)) vlog(LOG_WARN, "CPU %d: WHvDeleteVirtualProcessor: 0x%08lX", cpu, (unsigned long)hr);
+}
+static const CpuhpOps whp_cpuhp = { hp_plat_add, hp_plat_remove, gdb_session_on };
 void vm_destroy(void)
 {
     if (!g_part) return;
-    for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    for (int i = 1; i < g_ncpu; i++) if (cpu_on(i)) ap_stop(i);
     doorbell_vm_gone();
     EnterCriticalSection(&hv_map_lock);   /* after ap_stop(): a CPU thread may still map */
-    for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
+    for (int i = g_ncpu - 1; i >= 0; i--) if (cpu_on(i)) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
     if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE + fw_flash_len, fw_size - fw_flash_len);
@@ -1656,7 +1695,7 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         cpuid_nested_filter(leaf, r, vm_opts.nested);
         cpuid_pmu_filter(leaf, r);            /* no performance counters here */
         cpuid_timer_filter(leaf, r);          /* ARAT: Windows 11 on Intel needs it for a clock */
-        cpuid_topology(leaf, (uint32_t)c->Rcx, vp, g_ncpu, r);   /* one package, -smp cores (APIC id = vp) */
+        cpuid_topology(leaf, (uint32_t)c->Rcx, vp, cpu_topo_cores(), r);   /* one package, -smp cores (-max-cpus: a package each); APIC id = vp */
         if (vm_opts.nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
             fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",
                     leaf == 1 ? "VMX" : "SVM", cpuid_has_virt(leaf, r) ? "on" : "off");
@@ -1720,6 +1759,47 @@ typedef struct {
 } ApCpu;
 static ApCpu aps[64];
 static HANDLE vcpu0_th;   /* CPU 0's thread (vpcount: its CPU time) */
+
+/* core/cpu_throttle.h: what a CPU used, as the time it spent in
+ * WHvRunVirtualProcessor(). A halted CPU leaves it at once (the halt exit),
+ * so this is the guest's running time, and the time Windows gave its core
+ * to something else: the limit is kept, at worst a little strictly. Counted
+ * only while somebody asks. Written by the CPU's thread, read by any: seq
+ * is odd while the pair changes. */
+static struct { volatile LONG seq; volatile LONG64 since, sum; } vp_time[64];
+static volatile LONG vp_time_on;
+static void vp_time_put(UINT32 vp, LONG64 since, LONG64 more)
+{
+    InterlockedIncrement(&vp_time[vp].seq);
+    InterlockedExchange64(&vp_time[vp].since, since);
+    if (more) InterlockedExchangeAdd64(&vp_time[vp].sum, more);
+    InterlockedIncrement(&vp_time[vp].seq);
+}
+static void vp_time_enter(UINT32 vp) { if (vp_time_on && vp < 64) vp_time_put(vp, (LONG64)host_ns(), 0); }
+static void vp_time_exit(UINT32 vp)
+{
+    if (vp >= 64 || !vp_time[vp].since) return;
+    vp_time_put(vp, 0, (LONG64)host_ns() - vp_time[vp].since);
+}
+static uint64_t vcpu_used_ns(int cpu)
+{
+    if (cpu < 0 || cpu >= 64) return 0;
+    LONG64 since = 0, sum = 0, now = 0;
+    for (int k = 0; k < 1000; k++) {
+        LONG s = InterlockedOr(&vp_time[cpu].seq, 0);
+        now = (LONG64)host_ns();
+        since = InterlockedOr64(&vp_time[cpu].since, 0);
+        sum = InterlockedOr64(&vp_time[cpu].sum, 0);
+        if (!(s & 1) && s == InterlockedOr(&vp_time[cpu].seq, 0)) break;
+    }
+    return (uint64_t)(sum + (since && now > since ? now - since : 0));
+}
+static void vcpu_account(int on)
+{
+    /* the budget's thread must get a core while the guest CPUs fill theirs */
+    if (on && GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    InterlockedExchange(&vp_time_on, on);
+}
 
 /* A single IN/OUT that machine_quick_io() answers without the device lock
  * (port 80h writes, the ACPI PM timer): one register write (RIP, and RAX
@@ -1871,13 +1951,16 @@ static DWORD ap_run(UINT32 vp)
         AP_AT(AP_CONTROL);
         ctl_ap_point((int)vp, &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
+        if (cpu_throttle_held()) { cpu_throttle_wait((int)vp, 10); continue; }   /* the CPU limit */
         HRESULT hr;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (whp_quick_io()) */
             xs_run_enter(&a->xc);
             AP_AT(AP_GUEST);
             whp_tsc_first_run(vp);   /* after a load */
             whp_hv_first_run(vp);   /* after a -hyperv load */
+            vp_time_enter(vp);
             hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
+            vp_time_exit(vp);
             a->reason = (LONG)ex.ExitReason; a->exits++; a->rip = (LONG64)ex.VpContext.Rip;
             if (ex.ExitReason == WHvRunVpExitReasonMemoryAccess) a->gpa = (LONG64)ex.MemoryAccess.Gpa;
             xs_run_exit(&a->xc);
@@ -1928,12 +2011,16 @@ static DWORD WINAPI ap_thread(LPVOID arg)
     prio_leave(av);
     return r;
 }
-static void ap_start(int i)
+static int ap_run_thread(int i)
 {
     aps[i].stop = 0;
     xs_cpu_init(&aps[i].xc);
     aps[i].th = CreateThread(NULL, 0, ap_thread, (LPVOID)(uintptr_t)i, 0, NULL);
-    if (!aps[i].th) die("cannot start the thread for CPU %d", i);
+    return aps[i].th != NULL;
+}
+static void ap_start(int i)
+{
+    if (!ap_run_thread(i)) die("cannot start the thread for CPU %d", i);
 }
 static void ap_stop(int i)
 {
@@ -1942,6 +2029,7 @@ static void ap_stop(int i)
     ctl_park_wake();   /* or out of its parked wait */
     WaitForSingleObject(aps[i].th, INFINITE);
     CloseHandle(aps[i].th);
+    aps[i].th = NULL;
 }
 
 /* VSLOP_DEBUG=stat: every 2 s, where CPU 0 is and what it has been doing
@@ -2149,6 +2237,7 @@ void ctl_plat_stat(CtlOut *o)
                                       "at the control point (paused?)", "halted (sleeping 1 ms)" };
     uint64_t now = host_ns();
     for (int i = 1; i < g_ncpu && i < 64 && g_part; i++) {
+        if (!cpu_on(i)) continue;
         ApCpu *a = &aps[i];
         LONG w = a->where, n = InterlockedExchange(&a->exits, 0);
         uint64_t since = (uint64_t)a->since;
@@ -2172,7 +2261,7 @@ void ctl_plat_kick(int all)
     kick();
     if (!all) return;
     LOCK();   /* the partition exists as long as this is held */
-    for (int i = 1; i < g_ncpu && g_part; i++) WHvCancelRunVirtualProcessor(g_part, (UINT32)i, 0);
+    for (int i = 1; i < g_ncpu && g_part; i++) if (cpu_on(i)) WHvCancelRunVirtualProcessor(g_part, (UINT32)i, 0);
     UNLOCK();
 }
 
@@ -2208,7 +2297,7 @@ void ctl_plat_kick(int all)
  * guest, continue) after this. */
 static int whp_clear_halt(int cpu)
 {
-    if (!g_part || cpu < 0 || cpu >= g_ncpu) return 0;
+    if (!g_part || !cpu_on(cpu)) return 0;
     WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
     WHV_REGISTER_VALUE av;
     memset(&av, 0, sizeof av);
@@ -2230,7 +2319,7 @@ int gdb_plat_get(int cpu, GdbRegs *r)
         WHvX64RegisterFs, WHvX64RegisterGs, WHvX64RegisterCr8, WHvX64RegisterKernelGsBase };
     WHV_REGISTER_VALUE v[31];
     memset(v, 0, sizeof v);
-    if (!g_part || cpu < 0 || cpu >= g_ncpu || FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 31, v))) return 0;
+    if (!g_part || !cpu_on(cpu) || FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 31, v))) return 0;
     for (int i = 0; i < 16; i++) r->gpr[i] = v[i].Reg64;
     r->rip = v[16].Reg64; r->rflags = v[17].Reg64; r->cr0 = v[18].Reg64; r->cr2 = v[19].Reg64;
     r->cr3 = v[20].Reg64; r->cr4 = v[21].Reg64; r->efer = v[22].Reg64;
@@ -2252,7 +2341,7 @@ int gdb_plat_set(int cpu, const GdbRegs *r)
     memset(v, 0, sizeof v);
     for (int i = 0; i < 16; i++) v[i].Reg64 = r->gpr[i];
     v[16].Reg64 = r->rip; v[17].Reg64 = r->rflags | 2;
-    return g_part && cpu >= 0 && cpu < g_ncpu && SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 18, v));
+    return g_part && cpu_on(cpu) && SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 18, v));
 }
 /* Fixes bench report 2026-12-17 19:29 (crash, re-opened - whp_clear_halt()
  * above was a real fix for a real problem, just not THE problem here):
@@ -2282,7 +2371,7 @@ void gdb_plat_intercepts(int bp, int db)
 }
 void gdb_plat_debug(int cpu, const GdbDebug *d)
 {
-    if (!g_part || !whp_exc_ok || cpu < 0 || cpu >= g_ncpu) return;
+    if (!g_part || !whp_exc_ok || !cpu_on(cpu)) return;
     whp_clear_halt(cpu);   /* see whp_clear_halt()'s comment above gdb_plat_get() */
     UINT32 vp = (UINT32)cpu;
     WhpDbg *w = &whp_dbg[cpu];
@@ -2562,6 +2651,7 @@ static void whp_hv_time_log(const char *when)
     HRESULT hr;
     int got = whp_ref_read(&r, &hr);
     for (int i = 0; i < g_ncpu && i < 64; i++) {
+        if (!cpu_on(i)) continue;
         WHV_REGISTER_NAME n[3] = { WHvX64RegisterTsc, WHP_REG_REF_TSC, WHP_REG_REF_TSC_SEQ };
         WHV_REGISTER_VALUE v[3];
         HRESULT h[3];
@@ -2597,6 +2687,7 @@ static void whp_hv_first_run(UINT32 vp)
     whp_ref.run_ref = r;
     whp_ref.run_ns = host_ns();
     for (int i = 0; i < g_ncpu && i < 64; i++) {
+        if (!cpu_on(i)) continue;
         WHV_REGISTER_NAME n = WHvX64RegisterTsc;
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
@@ -3063,6 +3154,22 @@ static int whp_tsc_set(UINT32 vp, uint64_t tsc)
     if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: CPU %u: MSR 00000010 refused (0x%08lX)\n", (unsigned)vp, (unsigned long)hr);
     return SUCCEEDED(hr);
 }
+/* A CPU added while the guest runs (hp_plat_add()): its TSC to CPU 0's,
+ * unless WHP gave it that already. */
+static void whp_tsc_follow(int cpu)
+{
+    WHV_REGISTER_NAME nt = WHvX64RegisterTsc;
+    WHV_REGISTER_VALUE v0, v;
+    memset(&v0, 0, sizeof v0);
+    memset(&v, 0, sizeof v);
+    if (FAILED(WHvGetVirtualProcessorRegisters(g_part, 0, &nt, 1, &v0)) ||
+        FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, &nt, 1, &v))) return;
+    uint64_t h = __rdtsc();
+    int64_t apart = (int64_t)(v.Reg64 - v0.Reg64);
+    int near0 = apart > -(int64_t)(1 << 22) && apart < (int64_t)(1 << 22);   /* about a millisecond: the reads themselves */
+    if (!near0) whp_tsc_set((UINT32)cpu, v0.Reg64 + (__rdtsc() - h));
+    log_debug("cpuhp", "cpuhp: CPU %d's TSC %+lld from CPU 0's%s", cpu, (long long)apart, near0 ? "" : ": set to it");
+}
 /* A load's TSC, set again just before the CPU first runs after it. The
  * owner's 4-CPU Linux guest on WHP (0.6.5, no settable TSC offset there,
  * so the TSC is written) found after a load "CPUs 1-3 ahead of CPU 0" and
@@ -3203,7 +3310,7 @@ int cpu_state_get(int cpu, struct CpuState *s)
         WHvRegisterInternalActivityState };
     WHV_REGISTER_VALUE v[41];
     memset(v, 0, sizeof v);
-    if (!g_part || cpu < 0 || cpu >= g_ncpu || FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 41, v))) return 0;
+    if (!g_part || !cpu_on(cpu) || FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 41, v))) return 0;
     for (int i = 0; i < 16; i++) s->gpr[i] = v[i].Reg64;
     s->rip = v[16].Reg64; s->rflags = v[17].Reg64;
     s->cr0 = v[18].Reg64; s->cr2 = v[19].Reg64; s->cr3 = v[20].Reg64; s->cr4 = v[21].Reg64;
@@ -3225,7 +3332,7 @@ int cpu_state_get(int cpu, struct CpuState *s)
 }
 int cpu_state_set(int cpu, const struct CpuState *s)
 {
-    if (!g_part || cpu < 0 || cpu >= g_ncpu) return 0;
+    if (!g_part || !cpu_on(cpu)) return 0;
     if (s->plat != SNAP_PLAT_NONE && s->plat != SNAP_PLAT_WHP) return 0;   /* another platform's encoding */
     static const WHV_REGISTER_NAME nm[40] = {
         WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
@@ -3410,6 +3517,12 @@ static DWORD vcpu_run(void)
         xp = xs_start();
         machine_poll();
         xs_add(XS_LOOP_POLL, xp);
+        if (cpu_throttle_held()) {   /* the CPU limit: not into the guest now; the devices and timers go on */
+            UNLOCK();
+            cpu_throttle_wait(0, 1);
+            LOCK();
+            continue;
+        }
         xp = xs_start();
         inject();
         xs_add(XS_LOOP_INJECT, xp);
@@ -3422,7 +3535,9 @@ static DWORD vcpu_run(void)
             xs_run_enter(&xc0);
             whp_tsc_first_run(0);   /* after a load */
             whp_hv_first_run(0);   /* after a -hyperv load */
+            vp_time_enter(0);
             hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
+            vp_time_exit(0);
             xs_run_exit(&xc0);
             whp_hv_run_log(0);
             if (FAILED(hr) || q >= QUICK_RUNS || g_quit || intr_dbg > 0 || !whp_quick_io(0, &ex, &xc0)) break;
@@ -3723,6 +3838,7 @@ static void vpstat_step(void)
     static const char *const kind[] = { "invlpg", "cr", "io", "hlt", "cpuid", "msr", "other", "pend-irq",
                                         "emulated", "dr", "pf", "npf", "hypercall", "rdpmc", "?14", "?15" };
     for (int vp = 0; vp < g_ncpu && vp < 64; vp++) {
+        if (!cpu_on(vp)) continue;
         struct VpLast c, *l = &vp_last[vp];
         UINT32 got = 0;
         memset(&c, 0, sizeof c);
@@ -5494,6 +5610,9 @@ static void devices_setup(void)
      * which is not sandboxed. */
     cpu_prio_prepare();     /* -priority: avrt.dll from System32, the process's class (before the sandbox) */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
+    cpuhp_ops = &whp_cpuhp;
+    static const CpuThrottleOps whp_throttle = { vcpu_used_ns, vcpu_account, ctl_plat_kick };
+    cpu_throttle_init(prio_lps, &whp_throttle);   /* -cpu-limit */
     host_record_begin();    /* -record FILE */
 }
 
@@ -5595,7 +5714,7 @@ static int hcs_main(int argc, char **argv)
     r.memory_mb = vm_opts.ram_given ? (uint32_t)(((uint64_t)ram_size + ram_high) >> 20) : 4096;
     int smp = 0;   /* -smp given: its count (g_ncpu); else 2 */
     for (int i = 1; i < argc; i++) smp |= !strcmp(argv[i], "-smp") || !strcmp(argv[i], "--smp");
-    r.cpus = smp ? g_ncpu : 2;
+    r.cpus = smp ? cpu_wanted() : 2;   /* (g_ncpu is -max-cpus with it) */
     r.gpu = vm_opts.gpu;
     r.headless = g_headless;
     r.guest_os = vm_opts.guest_os >= 0 ? vm_opts.guest_os : hcs_cfg_guest_os(win_cfg_path);

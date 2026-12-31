@@ -34,7 +34,7 @@ static const HcsOpt hcs_opts[] = {
     { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_USE, NULL }, { "-guest-tools", HO_USE, NULL },   /* read-only ISOs on SCSI */
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
     { "-x2apic", HO_IGNORE, NULL }, { "-nested", HO_IGNORE, NULL }, { "-hyperv", HO_IGNORE, NULL },
-    { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
+    { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-max-cpus", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
     { "-ahci", HO_IGNORE, NULL }, { "-ide", HO_IGNORE, NULL }, { "-hd-bus", HO_IGNORE, NULL },
     { "-usb", HO_IGNORE, NULL }, { "-kbd", HO_IGNORE, NULL }, { "-rtc", HO_IGNORE, NULL },
     { "-vga", HO_IGNORE, NULL }, { "-uuid", HO_IGNORE, NULL }, { "-rng", HO_IGNORE, NULL },

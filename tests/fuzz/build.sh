@@ -31,7 +31,7 @@ MC="$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX" # ... and the control port (tests/co
 CF="$CF -Isrc"
 # the appliance readers fuzz_ova.c links (its own stub platform: one in-memory file)
 OVA_SRCS="src/disk/ova.c src/disk/ovf.c src/disk/xml_lite.c src/disk/img_read.c src/disk/inflate.c src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c"
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx cpuhp"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
@@ -61,6 +61,7 @@ for t in $TARGETS; do
     virtio_net) $CLANG $CF -o "$OUT/fuzz_virtio_net" tests/fuzz/fuzz_virtio_net.c $MC ;;
     agent) $CLANG $CF -o "$OUT/fuzz_agent" tests/fuzz/fuzz_agent.c $MC ;;
     virtio_input) $CLANG $CF -o "$OUT/fuzz_virtio_input" tests/fuzz/fuzz_virtio_input.c $MC ;;
+    cpuhp) $CLANG $CF -o "$OUT/fuzz_cpuhp" tests/fuzz/fuzz_cpuhp.c $MC ;;
     virtio_rng) $CLANG $CF -o "$OUT/fuzz_virtio_rng" tests/fuzz/fuzz_virtio_rng.c $MC ;;
     virtio_blk) $CLANG $CF -o "$OUT/fuzz_virtio_blk" tests/fuzz/fuzz_virtio_blk.c $MC ;;
     nvme) $CLANG $CF -o "$OUT/fuzz_nvme" tests/fuzz/fuzz_nvme.c $MC ;;

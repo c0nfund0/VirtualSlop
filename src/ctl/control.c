@@ -46,6 +46,8 @@
 #include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
 #include "dev/dev_ahci.h"      /* disk attach|detach */
 #include "ctl/ctl_disk.h"      /* disk list|grow */
+#include "ctl/ctl_cpu.h"       /* cpu */
+#include "dev/dev_cpuhp.h"
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -297,8 +299,8 @@ static void ctl_park_wait(int cpu, uint32_t ms)
 int ctl_all_parked(void)
 {
     int n = 0;
-    for (int i = 0; i < g_ncpu && i < 64; i++) n += ATOM_LOAD(&ctl_parked[i]) != 0;
-    return n == g_ncpu;
+    for (int i = 0; i < g_ncpu && i < 64; i++) n += cpu_on(i) && !ATOM_LOAD(&ctl_parked[i]);   /* those still running */
+    return n == 0;
 }
 /* ctl_snap_busy set or cleared; cleared, the parked CPUs look again. */
 static void ctl_snap_busy_set(int on)
@@ -565,6 +567,10 @@ static const char CTL_HELP[] =
     "  disk grow DISK SIZE    make the disk with that name larger while the guest runs, to SIZE MB (or\n"
     "                         40G, 1T; never smaller): NVMe and virtio-blk; the guest then extends its\n"
     "                         partition\n"
+    "  cpu                    the CPUs: count, most, limit, what they use of the host now\n"
+    "  cpu count N            N CPUs from now on, the guest running (-max-cpus M: up to M; Linux guests)\n"
+    "  cpu limit PERCENT|off  the most of this computer's CPU time the guest CPUs may use, 100 = all its\n"
+    "                         logical processors; any guest. Both go into vm.cfg with -config\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -790,7 +796,7 @@ static void ctl_cmd_stat(CtlConn *c)
     int w, h;
     LOCK();
     if (vm_crashed) co_printf(&o, "crashed: %s\n", vm_crash_reason());
-    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold || vm_crashed, g_ncpu, g_ncpu > 1 ? "s" : "", g_apic);
+    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold || vm_crashed, cpu_on_count(), cpu_on_count() > 1 ? "s" : "", g_apic);
     if (vga_fb_mode(&w, &h)) co_printf(&o, "display: framebuffer %dx%d\n", w, h);
     else co_printf(&o, "display: %s\n", vga_mode == 0x13 ? "mode 13h" : "text 80x25");
     co_printf(&o, "pic master irr %02X isr %02X imr %02X, slave irr %02X isr %02X imr %02X\n",
@@ -932,8 +938,9 @@ static void ctl_snap_moment(int load)
 static int ctl_snap_apply(const SnapFile *sf)
 {
     ctl_snap_moment(1);
+    char why[200];
     LOCK();
-    int ok = snap_apply_file(sf, 1, ctl_snap_cpus);
+    int ok = cpuhp_load_match(why, sizeof why) ? snap_apply_file(sf, 1, ctl_snap_cpus) : snap_fail("a CPU could not be added: %s", why);
     UNLOCK();
     return ok;
 }
@@ -943,6 +950,10 @@ static int ctl_snap_apply(const SnapFile *sf)
  * its own read or write (0.6.5: a 4-CPU Linux guest on WHP found its CPUs'
  * TSCs apart after a load and dropped the TSC): a read's moment is taken
  * here, a write's by ctl_snap_apply() before the devices were set. */
+/* -max-cpus: a save reads the CPUs there are, a load sets those of the
+ * snapshot (ctl_snap_apply() made them), a try before that asks those of
+ * them that are there already. */
+static int ctl_snap_has(int op, int cpu) { return cpu_on(cpu) && (op == 1 || cpuhp_load_has(cpu)); }
 static int ctl_snap_cpu_all(int op)
 {
     if (!ctl_snap_cpus) {
@@ -951,17 +962,17 @@ static int ctl_snap_cpu_all(int op)
     }
     int n = g_ncpu < 64 ? g_ncpu : 64;
     if (op == 1 || !snap_now_ns) ctl_snap_moment(op == 2);   /* a save's moment: the devices are built as of it */
-    for (int i = 0; i < n; i++) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
+    for (int i = 0; i < n; i++) if (ctl_snap_has(op, i)) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
     ctl_park_wake();   /* parked CPUs answer at their next look */
     int done = 0;
     for (int ms = 0; ms < CTL_WAIT_MS && !done; ms += 10) {
         ctl_plat_kick(1);
         done = 1;
-        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] == 3 || ctl_snap_req[i] == 4;
+        for (int i = 0; i < n; i++) if (ctl_snap_has(op, i)) done &= ctl_snap_req[i] == 3 || ctl_snap_req[i] == 4;
         if (!done) host_sleep_ms(10);
     }
     int ok = 1;
-    for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
+    for (int i = 0; i < n; i++) if (ctl_snap_has(op, i)) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
     return ok;
 }
 /* After a load's check pass put each CPU's state in ctl_snap_cpus and
@@ -1461,6 +1472,27 @@ static void ctl_disk_list(CtlConn *c)
     ctl_data(c, &o, "text");
     free(o.p);
 }
+/* "cpu", "cpu count N", "cpu limit PERCENT|off" (ctl_cpu.h) */
+static void ctl_cmd_cpu(CtlConn *c, const char *p)
+{
+    size_t an, bn, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn);
+    ctl_word(&p, &xn);
+    char msg[700];
+    uint64_t v = 0;
+    if (!an) {
+        CtlOut o = { 0 };
+        ctl_cpu_text(&o);
+        ctl_data(c, &o, "text");
+        free(o.p);
+        return;
+    }
+    int count = ctl_is(a, an, "count"), off = bn && ctl_is(b, bn, "off");
+    if ((!count && !ctl_is(a, an, "limit")) || !bn || xn || (count && off)) { ctl_reply(c, "ERR cpu [count N | limit PERCENT|off]"); return; }
+    if (!off && (!ctl_num(b, bn, 0, &v) || v < 1 || v > 100)) v = 1000;   /* refused with the range */
+    int ok = count ? ctl_cpu_count((int)v, msg, sizeof msg) : ctl_cpu_limit(off ? 0 : (int)v, msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
 static void ctl_cmd_disk(CtlConn *c, const char *p)
 {
     size_t an, bn, en, xn;
@@ -1959,6 +1991,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
+    else if (ctl_is(w, n, "cpu")) ctl_cmd_cpu(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);

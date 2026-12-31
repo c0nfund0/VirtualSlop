@@ -26,6 +26,7 @@
 #include "dev/dev_ata.h"
 #include "dev/dev_ahci.h"
 #include "dev/dev_pm.h"
+#include "dev/dev_cpuhp.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_acpi.h"
@@ -124,6 +125,7 @@ static const MachDev machine_devs[] = {
     { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
     { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
     { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */
+    { "cpu hot-plug", cpuhp_register,       cpuhp_reset,   cpuhp_poll,    NULL },   /* -max-cpus */
     { "doorbells",    NULL,                  NULL,          doorbell_poll, NULL },   /* after a snapshot load (doorbell.h) */
 };
 #define FOR_DEVS(d) for (const MachDev *d = machine_devs; d < machine_devs + sizeof machine_devs / sizeof machine_devs[0]; d++)

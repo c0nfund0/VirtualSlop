@@ -186,6 +186,8 @@ static void aml_isa_dev(const char *n, const char *hid, int uid, const uint16_t 
     aml_close();
 }
 
+#include "dev/acpi_cpuhp_aml.h"   /* -max-cpus: CPU hot-plug's part of the DSDT */
+
 static uint32_t acpi_dsdt(void)
 {
     uint32_t a = acpi_begin("DSDT", 2);       /* revision 2: 64-bit integers */
@@ -193,12 +195,14 @@ static uint32_t acpi_dsdt(void)
 
     aml_open(&scope, 1); aml_name("\\_SB_");
 
+    if (cpuhp_on()) acpi_cpuhp_region();
     for (int c = 0; c < g_ncpu; c++) {          /* processors, matched to the MADT by _UID */
         char n[5];
         snprintf(n, sizeof n, "C%03X", c & 0xFFF);
         aml_device(n);
         acpi_put8(0x08); aml_name("_HID"); aml_string("ACPI0007");
         aml_name_int("_UID", (uint64_t)c);
+        if (cpuhp_on()) acpi_cpuhp_cpu(c);
         aml_close();
     }
 
@@ -259,6 +263,7 @@ static uint32_t acpi_dsdt(void)
         aml_close();
     }
     aml_close();   /* \_SB_ */
+    if (cpuhp_on()) acpi_cpuhp_gpe();
 
     /* Sleep type for S5 (soft off): PIIX4 SLP_TYP 0 */
     acpi_put8(0x08); aml_name("\\_S5_");
@@ -280,7 +285,11 @@ static void acpi_gas_io(uint8_t bits, uint8_t access, uint32_t port)
 static uint32_t acpi_fadt(uint32_t facs, uint32_t dsdt)
 {
     uint32_t pm = PM_IO_DEFAULT;   /* the firmware or BIOS programs PMBA to match */
-    uint32_t a = acpi_begin("FACP", 3);
+    /* -max-cpus: ACPI 6.3, the first with the MADT's "online capable" flag:
+     * current Linux (7.0, and the 6.12 stable branch) takes a CPU that is not
+     * enabled for one to be added later only by it, unless it knows the
+     * hypervisor. Without -max-cpus: ACPI 2.0's, as before. */
+    uint32_t a = acpi_begin("FACP", cpuhp_on() ? 6 : 3);
     acpi_ptr(facs, 4);                    /* FIRMWARE_CTRL */
     acpi_ptr(dsdt, 4);                    /* DSDT */
     acpi_put8(0);                         /* reserved */
@@ -311,7 +320,8 @@ static uint32_t acpi_fadt(uint32_t facs, uint32_t dsdt)
     acpi_put32((1u << 0) | (1u << 2) | (1u << 5) | (1u << 10));
     acpi_gas_io(8, 1, 0xCF9);             /* reset register ... */
     acpi_put8(0x06);                      /* ... and value: full reset */
-    acpi_zero(3);
+    acpi_zero(2);                         /* (ARM boot flags) */
+    acpi_put8(cpuhp_on() ? 3 : 0);        /* the revision's minor number */
     acpi_put64(0);                        /* X_FIRMWARE_CTRL: FIRMWARE_CTRL is used */
     acpi_ptr(dsdt, 8);                    /* X_DSDT */
     acpi_gas_io(32, 2, pm);               /* X_PM1a event */
@@ -322,6 +332,7 @@ static uint32_t acpi_fadt(uint32_t facs, uint32_t dsdt)
     acpi_gas_io(32, 3, pm + 8);           /* X_PM timer */
     acpi_gas_io(32, 1, pm + 0x0C);        /* X_GPE0 */
     acpi_zero(12);
+    if (cpuhp_on()) acpi_zero(12 + 12 + 8);   /* sleep control and status registers, hypervisor vendor: none */
     acpi_end(a);
     return a;
 }
@@ -395,11 +406,11 @@ static uint32_t acpi_spcr(void)
 
 static uint32_t acpi_madt(void)
 {
-    uint32_t a = acpi_begin("APIC", 3);
+    uint32_t a = acpi_begin("APIC", cpuhp_on() ? 5 : 3);
     acpi_put32(0xFEE00000u);              /* local APIC address */
     acpi_put32(1);                        /* PCAT_COMPAT: there are 8259s too */
-    for (int c = 0; c < g_ncpu; c++) {                                       /* processor c, APIC id c, enabled */
-        const uint8_t cpu[] = { 0, 8, (uint8_t)c, (uint8_t)c, 1, 0, 0, 0 };
+    for (int c = 0; c < g_ncpu; c++) {                                       /* processor c, APIC id c, enabled (-max-cpus: or online capable) */
+        const uint8_t cpu[] = { 0, 8, (uint8_t)c, (uint8_t)c, (uint8_t)(cpu_on(c) ? 1 : 2), 0, 0, 0 };
         acpi_put(cpu, sizeof cpu);
     }
     const uint8_t ioapic[] = { 1, 12, ioapic_id(g_ncpu), 0, 0x00, 0x00, 0xC0, 0xFE, 0, 0, 0, 0 };  /* I/O APIC at FEC00000, GSI 0 */

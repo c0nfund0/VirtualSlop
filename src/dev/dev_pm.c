@@ -116,6 +116,14 @@ static void pm_cfg_written(PciFn *f)
     bus_quick_set((int)ATOM_LOAD(&pm_quick), b ? (uint16_t)(b + 8) : 0);
 }
 
+/* A general-purpose event (GPE0 status bit): the DSDT's \_GPE._Exx. CPU 0's
+ * thread, LOCK() held. */
+void pm_gpe_raise(int bit)
+{
+    gpe_sts |= (uint16_t)(1u << (bit & 15));
+    pm_sci_update();
+}
+
 /* Called from pci_reset(): the function, with its I/O block at the default place. */
 void pm_pci_add(void)
 {

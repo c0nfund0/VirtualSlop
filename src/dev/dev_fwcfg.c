@@ -7,6 +7,7 @@
 #include "dev/dev_tpm.h"
 #include "dev/dev_acpi.h"
 #include "dev/dev_smbios.h"
+#include "dev/dev_cpuhp.h"
 #define FWCFG_MAX_ITEMS 32
 
 typedef struct {
@@ -140,9 +141,9 @@ void fwcfg_reset(void)
     fwcfg_add(0x01, NULL, &id, 4);
     uint64_t ramsz = (uint64_t)ram_size + ram_high;
     fwcfg_add(0x03, NULL, &ramsz, 8);
-    uint16_t ncpu = (uint16_t)g_ncpu;
+    uint16_t ncpu = (uint16_t)cpu_on_count(), nmax = (uint16_t)g_ncpu;
     fwcfg_add(0x05, NULL, &ncpu, 2);                      /* CPUs at boot */
-    fwcfg_add(0x0F, NULL, &ncpu, 2);                      /* most CPUs ever */
+    fwcfg_add(0x0F, NULL, &nmax, 2);                      /* most CPUs ever */
     /* memory map: RAM only; the firmware reserves its own areas */
     uint8_t e820[2][20];
     int ne = 0;

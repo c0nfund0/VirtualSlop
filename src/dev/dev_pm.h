@@ -10,7 +10,8 @@
  *   +00h PM1 status     +02h PM1 enable     +04h PM1 control
  *   +08h PM timer: 24-bit counter at 3.579545 MHz, the clock UEFI firmware
  *        (OVMF) and Windows use for delays and to calibrate other timers
- *   +0Ch GPE0 status    +0Eh GPE0 enable    (general-purpose events: none yet)
+ *   +0Ch GPE0 status    +0Eh GPE0 enable    (general-purpose events: bit 2
+ *        CPU hot-plug, dev_cpuhp.h)
  *
  * Writing PM1 control with SLP_EN and sleep type 0 (S5, soft off) powers the
  * machine off. SCI_EN reads as 1: the machine is always in ACPI mode (the
@@ -43,6 +44,7 @@ uint64_t pm_vns(void);
 int pm_timer_quick(uint16_t port, int sz, uint32_t *v);   /* any thread: 1 = *v is the timer read at `port` */
 void pm_pci_add(void);
 void pm_enable_default(void);
+void pm_gpe_raise(int bit);        /* CPU 0's thread, the lock held */
 void pm_power_button(void);
 void pm_poll(void);
 int pm_shutdown(unsigned seconds);

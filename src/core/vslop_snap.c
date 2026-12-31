@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vslop_snap.c - see vslop_snap.h. */
+#include "dev/dev_cpuhp.h"
 #include "core/vslop_snap.h"
 #include "disk/disk_guard.h"
 #include "core/guest_mem.h"
@@ -330,7 +331,7 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     CpuState *tmp = (CpuState *)calloc((size_t)n, sizeof *tmp);
     if (!tmp) return snap_fail("out of memory");
     for (int i = 0; i < n; i++)
-        if (!cpu_state_get(i, &tmp[i])) { free(tmp); return snap_fail("cannot read CPU %d's state", i); }
+        if (cpu_on(i) && !cpu_state_get(i, &tmp[i])) { free(tmp); return snap_fail("cannot read CPU %d's state", i); }
     int ok = snap_build_cpus(out, tmp, ram_inline);
     free(tmp);
     return ok;
@@ -339,6 +340,7 @@ static int snap_build_cpus(SnapBuf *out, const CpuState *cpus, int ram_inline)
 {
     int nest = 0;
     for (int i = 0; i < g_ncpu && i < 64; i++) {
+        if (!cpu_on(i)) continue;
         if (snap_virt_refused(i, &cpus[i])) return 0;
         nest |= cpus[i].nest_n != 0;
     }
@@ -376,7 +378,7 @@ static int snap_build_cpus(SnapBuf *out, const CpuState *cpus, int ram_inline)
         snap_pu8(&h, hvp.plat); snap_pu8(&h, hvp.has_time); snap_pu64(&h, hvp.time);
         snap_section(&b, SNAP_T_HYV, &h);
     }
-    for (int i = 0; i < g_ncpu && i < 64; i++) snap_save_cpu(&b, i, &cpus[i], hv, nest);
+    for (int i = 0; i < g_ncpu && i < 64; i++) if (cpu_on(i)) snap_save_cpu(&b, i, &cpus[i], hv, nest);
     if (!b.p) return snap_fail("out of memory");
     *out = b;
     return 1;
@@ -577,6 +579,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     uint64_t cpu_seen = 0;   /* bit i: vCPU i's section was seen */
     uint32_t dev_seen = 0;   /* bit k: snap_sects[k] was seen */
     snap_unknown = 0;
+    cpuhp_load_begin();
     CpuState *cs = (CpuState *)malloc(sizeof *cs);
     if (!cs) return snap_fail("out of memory");
     int ok = 1, hyv_seen = 0;
@@ -655,10 +658,12 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     }
     free(cs);
     if (!ok) { if (!snap_err[0]) snap_fail("the snapshot is damaged"); return 0; }
-    uint64_t cpu_required = g_ncpu >= 64 ? ~0ull : (1ull << g_ncpu) - 1;
+    uint64_t cpu_required = 0;
+    for (int i = 0; i < g_ncpu && i < 64; i++) if (cpuhp_load_has(i)) cpu_required |= 1ull << i;
     if (seen != (1u << SNAP_NREQ) - 1) return snap_fail_missing();
     if (version == SNAP_VERSION_HV && !hyv_seen) return snap_fail("the snapshot is incomplete (a section is missing)");
     if (!snap_dev_complete(dev_seen, 0)) return 0;
+    if (cpuhp_on() && !(dev_seen >> snap_sect_find(SNAP_T_CPUHP) & 1)) return snap_fail("%s", snap_cpuhp_needed());
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
     if (!snap_dev_complete(dev_seen, 1)) return 0;
     if (apply) { snap_dev_finish(); doorbell_after_load(); bt_stop("a snapshot was loaded"); }

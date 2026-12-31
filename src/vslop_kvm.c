@@ -709,7 +709,7 @@ static void cpuid_set(int fd, int id)
             break;
         }
         uint32_t r[4] = { e.eax, e.ebx, e.ecx, e.edx };
-        cpuid_topology(e.function, e.index, (uint32_t)id, g_ncpu, r);   /* one package, -smp cores */
+        cpuid_topology(e.function, e.index, (uint32_t)id, cpu_topo_cores(), r);   /* one package, -smp cores (-max-cpus: a package each) */
         cpuid_nested_filter(e.function, r, vm_opts.nested);
         e.eax = r[0]; e.ebx = r[1]; e.ecx = r[2]; e.edx = r[3];
         if (e.function == 1) vmx |= cpuid_has_virt(1, r);
@@ -873,10 +873,30 @@ static void hyperv_exit(struct kvm_run *k)
  * has a thread that only runs the guest and hands port and memory accesses
  * to the devices under the lock. KVM's local APIC keeps it waiting for the
  * guest's INIT/startup IPIs, as on real hardware. */
-typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile atom_t stop; XsCpu xc; } ApCpu;
+typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile atom_t stop; XsCpu xc; int made; CpuState *fresh; } ApCpu;
 static ApCpu aps[64];
 static void kvm_debug_exit(int fd, int cpu, const struct kvm_run *k);   /* GDB stub, below */
 static __thread struct kvm_run *volatile my_run;   /* this thread's vCPU, for the signal handler */
+
+/* core/cpu_throttle.h: what a CPU used is its thread's CPU time (KVM runs
+ * the guest on it, a halted CPU sleeps in it). The thread names its own
+ * clock, so a reader needs no lock and a thread that ended reads as 0. */
+static volatile clockid_t vcpu_clock[64];
+static volatile atom_t vcpu_clock_set[64];
+static void vcpu_clock_on(int cpu)
+{
+    clockid_t c;
+    if (pthread_getcpuclockid(pthread_self(), &c)) return;
+    vcpu_clock[cpu] = c;
+    ATOM_XCHG(&vcpu_clock_set[cpu], 1);
+}
+static void vcpu_clock_off(int cpu) { ATOM_XCHG(&vcpu_clock_set[cpu], 0); }
+static uint64_t vcpu_used_ns(int cpu)
+{
+    struct timespec t;
+    if (cpu < 0 || cpu >= 64 || !ATOM_LOAD(&vcpu_clock_set[cpu]) || clock_gettime(vcpu_clock[cpu], &t)) return 0;
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
 
 /* Take the lock, unless told to stop while waiting (vm_destroy holds it). */
 static int ap_lock(ApCpu *a)
@@ -898,9 +918,16 @@ static void *ap_main(void *arg)
     sigaddset(&ss, SIGALRM);
     pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* the PIT timer is CPU 0's business */
     my_run = a->run;
+    /* the stop signal: a snapshot load adds CPUs on the control server's
+     * thread, which blocks it, and a new thread has its maker's mask */
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGUSR1);
+    pthread_sigmask(SIG_UNBLOCK, &ss, NULL);
+    vcpu_clock_on((int)(a - aps));
     while (!a->stop && !g_quit) {
         ctl_ap_point((int)(a - aps), &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
+        if (cpu_throttle_held()) { cpu_throttle_wait((int)(a - aps), 10); continue; }   /* the CPU limit */
         struct kvm_run *k = a->run;
         int rc;
         for (int q = 0; ; q++) {   /* quick port answers go straight back in (kvm_quick_io()) */
@@ -963,20 +990,33 @@ static void *ap_main(void *arg)
         xs_exit_done(&a->xc, kvm_xs_kind(k), xe);
         UNLOCK();
     }
+    vcpu_clock_off((int)(a - aps));
     return NULL;
 }
-static void ap_start(int i)
+static void ap_keep_fresh(int i);
+static void ap_make(int i)
 {
     ApCpu *a = &aps[i];
     a->fd = kioctl(vm_fd, KVM_CREATE_VCPU, (void *)(uintptr_t)i);
     KCHECK(a->fd, "KVM_CREATE_VCPU");
     a->run = mmap(NULL, run_size, PROT_READ | PROT_WRITE, MAP_SHARED, a->fd, 0);
     if (a->run == MAP_FAILED) die("mmap kvm_run: %s", strerror(errno));
+    a->made = 1;
     cpuid_set(a->fd, i);
     hyperv_vcpu(a->fd);
+}
+static int ap_run_thread(int i)
+{
+    ApCpu *a = &aps[i];
     a->stop = 0;
     xs_cpu_init(&a->xc);
-    if (pthread_create(&a->th, NULL, ap_main, a)) die("cannot start the thread for CPU %d", i);
+    return pthread_create(&a->th, NULL, ap_main, a) == 0;
+}
+static void ap_start(int i)
+{
+    ap_make(i);
+    ap_keep_fresh(i);
+    if (!ap_run_thread(i)) die("cannot start the thread for CPU %d", i);
 }
 static void ap_stop(int i)
 {
@@ -985,8 +1025,70 @@ static void ap_stop(int i)
     pthread_kill(a->th, SIGUSR1);   /* out of KVM_RUN */
     ctl_park_wake();                /* or out of its parked wait */
     pthread_join(a->th, NULL);
+}
+static void ap_free(int i)
+{
+    ApCpu *a = &aps[i];
+    if (!a->made) return;
     munmap(a->run, run_size);
     close(a->fd);
+    a->made = 0;
+}
+
+/* dev_cpuhp.h: a CPU added or taken off while the guest runs. KVM makes a
+ * vCPU at any time but never destroys one before its VM. So one taken off
+ * keeps its descriptor, without a thread and with its local APIC switched
+ * off, and comes back in the state it was made with (a->fresh). Its TSC is
+ * not part of that: KVM gives a new vCPU the others' TSC, and it runs on. */
+static int hp_plat_add(int cpu, char *why, size_t n)
+{
+    ApCpu *a = &aps[cpu];
+    if (vcpu_fd < 0) return snprintf(why, n, "no machine"), 0;
+    if (a->made) {
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1;
+        m.e.index = 0x10;
+        if (!a->fresh || kioctl(a->fd, KVM_GET_MSRS, &m) != 1) return snprintf(why, n, "KVM: its state cannot be read"), 0;
+        for (uint32_t i = 0; i < a->fresh->nmsr; i++) if (a->fresh->msr_idx[i] == 0x10) a->fresh->msr_val[i] = m.e.data;
+        if (!cpu_state_set(cpu, a->fresh)) return snprintf(why, n, "KVM refused a new CPU's state"), 0;
+    } else {
+        /* what ap_make() dies on at the start is an answer here */
+        int fd = kioctl(vm_fd, KVM_CREATE_VCPU, (void *)(uintptr_t)cpu);
+        if (fd < 0) return snprintf(why, n, "KVM_CREATE_VCPU: %s", strerror(errno)), 0;
+        struct kvm_run *r = mmap(NULL, run_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (r == MAP_FAILED) { close(fd); return snprintf(why, n, "mmap: %s", strerror(errno)), 0; }
+        a->fd = fd; a->run = r; a->made = 1;
+        cpuid_set(fd, cpu);
+        hyperv_vcpu(fd);
+        ap_keep_fresh(cpu);
+    }
+    if (!ap_run_thread(cpu)) return snprintf(why, n, "no thread for it"), 0;
+    return 1;
+}
+static void hp_plat_remove(int cpu)
+{
+    struct kvm_sregs s;
+    ap_stop(cpu);
+    if (kioctl(aps[cpu].fd, KVM_GET_SREGS, &s) == 0) { s.apic_base &= ~(1ULL << 11); kioctl(aps[cpu].fd, KVM_SET_SREGS, &s); }
+}
+static const CpuhpOps kvm_cpuhp = { hp_plat_add, hp_plat_remove, gdb_session_on };
+/* With -max-cpus, before the CPU first runs: its state as made. */
+static void ap_keep_fresh(int i)
+{
+    ApCpu *a = &aps[i];
+    if (!cpuhp_on()) return;
+    if (!a->fresh) a->fresh = (CpuState *)calloc(1, sizeof *a->fresh);
+    if (a->fresh && !cpu_state_get(i, a->fresh)) { free(a->fresh); a->fresh = NULL; }
+    /* SPEC_CTRL 0: some hosts refuse to write it back, and it is what the
+     * guest sets for itself when it starts the CPU */
+    uint32_t n = 0;
+    for (uint32_t k = 0; a->fresh && k < a->fresh->nmsr; k++) {
+        if (a->fresh->msr_idx[k] == 0x48 && !a->fresh->msr_val[k]) continue;
+        a->fresh->msr_idx[n] = a->fresh->msr_idx[k];
+        a->fresh->msr_val[n++] = a->fresh->msr_val[k];
+    }
+    if (a->fresh) a->fresh->nmsr = n;
 }
 
 /* A device's MSI (PCI message-signalled interrupt), edge-triggered. */
@@ -1098,6 +1200,7 @@ void vm_create(void)
     if (!g_apic && g_ncpu > 1) {
         fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
         g_ncpu = 1;
+        g_cpu_max = 0;
     }
     memset(msi_route, 0, sizeof msi_route);
     /* Intel needs three pages for a real-mode TSS and one for an identity map,
@@ -1151,12 +1254,13 @@ void vm_create(void)
     flags_stale = 1;
     gdb_vm_created();   /* new CPUs: no debug set-up yet */
     doorbell_vm_ready();   /* ioeventfds for the queue notify registers placed so far */
-    for (int i = 1; i < g_ncpu; i++) ap_start(i);
+    for (int i = 1; i < g_ncpu; i++) if (cpu_on(i)) ap_start(i);
 }
 void vm_destroy(void)
 {
     if (vcpu_fd < 0) return;
-    for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    for (int i = 1; i < g_ncpu; i++) if (cpu_on(i)) ap_stop(i);
+    for (int i = 1; i < 64; i++) ap_free(i);
     doorbell_vm_gone();
     struct kvm_run *r = run;
     run = NULL;
@@ -1271,14 +1375,14 @@ void ctl_plat_kick(int all)
     LOCK();   /* the CPU threads exist as long as the VM, and machine_reset() holds the lock while it replaces them */
     if (vcpu_fd >= 0) {
         pthread_kill(main_th, SIGALRM);   /* on_alarm(): out of KVM_RUN, or straight out of the next one */
-        if (all) for (int i = 1; i < g_ncpu; i++) pthread_kill(aps[i].th, SIGUSR1);
+        if (all) for (int i = 1; i < g_ncpu; i++) if (cpu_on(i)) pthread_kill(aps[i].th, SIGUSR1);
     }
     UNLOCK();
 }
 
 /* ------------------------------------------------- GDB stub (gdbstub.h)
  * Called on the CPU's own thread (vCPU ioctls belong there). */
-static int gdb_fd(int cpu) { return cpu == 0 ? vcpu_fd : cpu > 0 && cpu < g_ncpu ? aps[cpu].fd : -1; }
+static int gdb_fd(int cpu) { return cpu == 0 ? vcpu_fd : cpu > 0 && cpu < g_ncpu && aps[cpu].made ? aps[cpu].fd : -1; }
 int gdb_plat_get(int cpu, GdbRegs *r)
 {
     int fd = gdb_fd(cpu);
@@ -2740,6 +2844,9 @@ static void threads_setup(void)
     if (!bridge_start(cerr, sizeof cerr)) die("-net %s", cerr);
     audio_start();  /* -audio: the host sink's thread */
     kdb_start();    /* doorbells: their thread */
+    vcpu_clock_on(0);
+    static const CpuThrottleOps kvm_throttle = { vcpu_used_ns, NULL, ctl_plat_kick };
+    cpu_throttle_init((int)sysconf(_SC_NPROCESSORS_ONLN), &kvm_throttle);   /* -cpu-limit */
     if (!g_interactive && !g_hold && !host_thread(timeout_watchdog, NULL))   /* -timeout applies */
         vlog(LOG_WARN, "cannot start the -timeout watchdog's thread");
 }
@@ -2829,6 +2936,12 @@ static void cpu0_loop(void)
         static int hang_seen, hang_on;   /* VSLOP_DEBUG=hangtest: CPU 0 stuck for good, lock held (the watchdog's test) */
         while (debug_on("hangtest", &hang_seen, &hang_on)) host_sleep_ms(1000);
         lp_phase = LP_INJECT;
+        if (cpu_throttle_held()) {   /* the CPU limit: not into the guest now; the devices and timers go on */
+            UNLOCK();
+            cpu_throttle_wait(0, 1);
+            LOCK();
+            continue;
+        }
         xp = xs_start();
         inject();
         xs_add(XS_LOOP_INJECT, xp);
@@ -2953,8 +3066,7 @@ int main(int argc, char **argv)
     if (rc >= 0) return rc;
     if (g_cpu_prio_given && g_cpu_prio != PRIO_NORMAL)   /* no new system calls for it (the seccomp list stays) */
         vlog(LOG_NOTE, "-priority %s is Windows only: the guest CPUs' threads stay at normal priority", cpu_prio_name(g_cpu_prio));
-    if (g_cpu_limit)
-        vlog(LOG_NOTE, "-cpu-limit %d is Windows only: no limit is set", g_cpu_limit);
+    cpuhp_ops = &kvm_cpuhp;
     boot_setup();
     kvm_open();
     display_setup();

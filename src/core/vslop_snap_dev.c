@@ -30,6 +30,7 @@
 #include "dev/dev_virtio_rng.h"
 #include "ctl/agent.h"
 #include "dev/dev_fw.h"
+#include "dev/dev_cpuhp.h"
 static void snap_save_bios(SnapBuf *out)
 {
     SnapBuf b = { 0 };
@@ -157,6 +158,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_DSN,  snap_save_link,   snap_load_link,   snap_link_needed },   /* since 0.3: live snapshots */
     { SNAP_T_VRNG, snap_save_vrng,   snap_load_vrng,   snap_vrng_needed },   /* since 0.4 */
     { SNAP_T_NVME, snap_save_nvme,   snap_load_nvme,   snap_nvme_needed },   /* since 0.6 */
+    { SNAP_T_CPUHP, snap_save_cpuhp, snap_load_cpuhp,  snap_cpuhp_needed },  /* since 0.7: only with -max-cpus */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);

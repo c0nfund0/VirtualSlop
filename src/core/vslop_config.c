@@ -477,6 +477,49 @@ size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, 
     return o;
 }
 
+typedef struct { const char *key; int line[CFG_MAX_ITEMS], n; } CfgKeyLines;
+static int cfg_key_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    CfgKeyLines *k = (CfgKeyLines *)ctx;
+    (void)val; (void)err; (void)errn;
+    if (!strcmp(key, k->key) && k->n < CFG_MAX_ITEMS) k->line[k->n++] = line;
+    return 1;
+}
+int cfg_key_edit(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap, size_t *outn)
+{
+    char err[200], add[CFG_MAX_KEY + 64];
+    CfgKeyLines k = { key, { 0 }, 0 };
+    if (n > CFG_MAX_FILE) return 0;
+    char *copy = (char *)malloc(n + 1);   /* the lexer writes into it */
+    if (!copy) return 0;
+    memcpy(copy, txt, n);
+    int ok = cfg_lex(copy, n, cfg_key_item, &k, err, sizeof err), line = 0, seen = 0;
+    free(copy);
+    int al = val ? snprintf(add, sizeof add, "%s = %s\n", key, val) : 0;
+    if (!ok || al < 0 || (size_t)al >= sizeof add) return 0;
+    size_t o = 0;
+    for (size_t i = 0, end; i < n; i = end) {
+        const char *e = (const char *)memchr(txt + i, '\n', n - i);
+        end = e ? (size_t)(e - txt) + 1 : n;
+        line++;
+        const char *from = txt + i;
+        size_t len = end - i;
+        if (seen < k.n && k.line[seen] == line) { from = add; len = seen++ ? 0 : (size_t)al; }
+        if (len > cap - o) return 0;
+        memcpy(out + o, from, len);
+        o += len;
+    }
+    if (val && !k.n) {
+        int nl = o && out[o - 1] != '\n';
+        if ((size_t)al + (size_t)nl > cap - o) return 0;
+        if (nl) out[o++] = '\n';
+        memcpy(out + o, add, (size_t)al);
+        o += (size_t)al;
+    }
+    *outn = o;
+    return 1;
+}
+
 /* Read a config file whole: malloc'ed, *n bytes plus a NUL. NULL with err. */
 static char *cfg_read_file(const char *path, size_t *n, char *err, size_t errn)
 {
