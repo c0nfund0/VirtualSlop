@@ -37,10 +37,12 @@ stop() { kill $A; wait $A 2>/dev/null || :; A=; }
 echo 1024x768 >$B/screen
 mode 1280x800
 OPT=
-start WAYLAND_DISPLAY=
+start WAYLAND_DISPLAY= XDG_CURRENT_DESKTOP=GNOME
 sleep 2
 [ "$(sets)" = 0 ] || fail "a size the user had at the start was changed"
-mode 1600x904; sleep 3
+mode 1600x904; sleep 0.9
+[ "$(sets)" = 0 ] || fail "the desktop got no time to do it itself"
+sleep 2
 [ "$(cat $B/screen)" = 1600x904 ] && [ "$(sets)" = 1 ] || fail "the new size was not set"
 mode 1440x900; echo 1440x900 >$B/screen; sleep 3
 [ "$(sets)" = 1 ] || fail "set again though the desktop had done it"
@@ -58,5 +60,10 @@ for w in "WAYLAND_DISPLAY=wayland-0:" "WAYLAND_DISPLAY=:--no-resize"; do
     [ "$(sets)" = 1 ] || fail "acted with $w"
     stop
 done
+OPT=
+start WAYLAND_DISPLAY= XDG_CURRENT_DESKTOP=XFCE
+mode 1504x900; sleep 1
+[ "$(cat $B/screen)" = 1504x900 ] && [ "$(sets)" = 2 ] || fail "Xfce: not set at once"
+stop
 [ ! -f $B/odd ] || fail "unexpected xrandr command: $(cat $B/odd)"
 echo "PASS: vslop-agent sets the VM window's size on an X11 desktop that does not (and leaves the user's own mode, Wayland and two screens alone)"

@@ -2291,7 +2291,7 @@ whether it is connected.
   sent; zip them first. Existing files are never replaced.
 - Linux on an X11 desktop that does not follow the VM window's size by
   itself (Xfce, as in Kali): the agent switches the screen to that size
-  with `xrandr`, 1.5 to 2 seconds after the window was resized. Desktops
+  with `xrandr`: on Xfce at once, elsewhere after 1.5 seconds. Desktops
   that do it themselves (GNOME) are left alone, and so is a resolution you
   choose in the guest, until the window is resized again.
   `vslop-agent --no-resize` turns it off. It needs the virtio-gpu display.

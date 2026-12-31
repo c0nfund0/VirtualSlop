@@ -2463,12 +2463,14 @@ static int send_mode(int argc, char **argv)
 
 /* ---- the screen's size (X11). The VM window's new size reaches the guest
  * as the virtual connector's preferred mode, which GNOME switches to and
- * Xfce does not. When that mode changed and RESIZE_WAIT_MS later the screen
+ * Xfce does not. When that mode changed and RESIZE_WAIT_MS later (on Xfce:
+ * at once) the screen
  * still has another one, "xrandr --output NAME --auto" sets it. Only a
  * change counts: a mode the user picked stays until the window is resized. */
 #define RESIZE_WAIT_MS 1500
 static const char *g_drm = "/sys/class/drm";
 static int g_resize;
+static uint32_t g_resize_wait = RESIZE_WAIT_MS;
 static struct { char name[64]; unsigned w, h; uint64_t due; } g_rs;   /* the last size seen; due: look at the screen then (0: no) */
 
 /* The one connected virtual connector and its preferred (first) mode. 1 = found */
@@ -2522,8 +2524,7 @@ static void resize_poll(uint64_t now)
         int first = !g_rs.w;
         snprintf(g_rs.name, sizeof g_rs.name, "%s", name);
         g_rs.w = w; g_rs.h = h;
-        g_rs.due = first ? 0 : now + RESIZE_WAIT_MS;   /* the desktop's own turn first */
-        return;
+        g_rs.due = first ? 0 : now + g_resize_wait;   /* the desktop's own turn first */
     }
     if (!g_rs.due || now < g_rs.due) return;
     g_rs.due = 0;
@@ -2621,6 +2622,8 @@ int main(int argc, char **argv)
     say("files from the host go to %s", g_dir);
     const char *xd = getenv("DISPLAY"), *wd = getenv("WAYLAND_DISPLAY");
     g_resize = !no_resize && xd && *xd && !(wd && *wd) && have_prog("xrandr");
+    const char *de = getenv("XDG_CURRENT_DESKTOP");
+    if (de && strstr(de, "XFCE")) g_resize_wait = 0;   /* it never switches itself */
     uint64_t last_clip = 0, last_rs = 0;
     static uint8_t buf[65536];
     while (!g_stop) {
@@ -2649,7 +2652,7 @@ int main(int argc, char **argv)
             last_clip = now;
             clip_poll();
         }
-        if (g_resize && now - last_rs >= 500) { last_rs = now; resize_poll(now); }
+        if (g_resize && now - last_rs >= 200) { last_rs = now; resize_poll(now); }
         if (busy) out_step();
     }
     if (g_lsock >= 0) unlink(g_sock_path);
