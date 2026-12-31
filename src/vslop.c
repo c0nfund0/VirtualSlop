@@ -5725,8 +5725,8 @@ static void engine_switch_note(const char *disk, int hcs)
     if (t_enc > t_hcs) t_hcs = t_enc;
     ULONGLONG mine = hcs ? t_hcs : t_native, other = hcs ? t_native : t_hcs;
     if (other && other > mine)
-        vlog(LOG_NOTE, "this VM last ran on the %s engine (its TPM state is newer than this engine's): each engine has its own TPM, so "
-             "if Windows in it uses BitLocker it will probably ask for the recovery key now (docs/HCS_ENGINE.md, \"engine switch\")",
+        vlog(LOG_NOTE, "this VM last ran on the %s engine (its TPM state is newer than this engine's): the engines never share a "
+             "TPM, so if Windows in it uses BitLocker it will probably ask for the recovery key now (docs/HCS_ENGINE.md, \"engine switch\")",
              hcs ? "native" : "HCS");
 }
 

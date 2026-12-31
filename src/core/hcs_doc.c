@@ -712,6 +712,45 @@ int hcs_json_ids(const char *j, char ids[][40], int max)
  * first string or number; kept only when every byte is one an address,
  * a prefix or a number has (digits, hex letters, '.', ':', '/'), so a
  * name, a path or a SID never comes out of it */
+void hcs_json_keys(const char *j, char *out, size_t outn)
+{
+    size_t o = 0;
+    if (!outn) return;
+    out[0] = 0;
+#define HJK_PUT(str, len)                                                   \
+    do {                                                                    \
+        size_t l_ = (len);                                                  \
+        if (o + l_ + 4 >= outn) { if (o + 4 <= outn) memcpy(out + o, "...", 4); return; } \
+        memcpy(out + o, (str), l_);                                         \
+        o += l_;                                                            \
+        out[o] = 0;                                                         \
+    } while (0)
+    int need_sp = 0;
+    for (const char *p = j; p && *p; ) {
+        char c = *p;
+        if (c == '{' || c == '[') { HJK_PUT(p, 1); need_sp = 0; p++; continue; }
+        if (c == '}' || c == ']') { HJK_PUT(p, 1); need_sp = 1; p++; continue; }
+        if (c != '"') { p++; continue; }
+        const char *e = hcs_js_skip(p, NULL);
+        if (!e) { HJK_PUT("?", 1); return; }
+        const char *k = hcs_js_ws(e);
+        if (*k == ':') {   /* a key */
+            size_t kl = (size_t)(e - p - 2);
+            int plain = kl > 0 && kl <= 40;
+            for (size_t q = 0; plain && q < kl; q++) {
+                char ch = p[1 + q];
+                plain = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+            }
+            if (need_sp) HJK_PUT(" ", 1);
+            if (plain) HJK_PUT(p + 1, kl);
+            else HJK_PUT("?", 1);
+            need_sp = 1;
+        }
+        p = e;   /* a string value: skipped */
+    }
+#undef HJK_PUT
+}
+
 int hcs_json_addr(const char *j, const char *key, char *out, size_t outn)
 {
     size_t kl = strlen(key);
@@ -746,4 +785,24 @@ int hcs_json_addr(const char *j, const char *key, char *out, size_t outn)
         return 1;
     }
     return 0;
+}
+
+int hcs_tools_disc(HcsRd rd, void *a, uint64_t asize, HcsRd rdb, void *b, uint64_t bsize)
+{
+    uint8_t pvd[2048];
+    /* the primary volume descriptor at sector 16: type 1, "CD001", version 1; the volume id at 40, 32 bytes, space-padded */
+    if (asize < 17 * 2048 || !rd(a, 16 * 2048, pvd, sizeof pvd) || pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) || pvd[6] != 1)
+        return HCS_TOOLS_NOT;
+    static const char id[] = "VSLOP_TOOLS";
+    if (memcmp(pvd + 40, id, sizeof id - 1)) return HCS_TOOLS_NOT;
+    for (size_t i = 40 + sizeof id - 1; i < 72; i++)
+        if (pvd[i] != ' ' && pvd[i] != 0) return HCS_TOOLS_NOT;
+    if (!bsize || !rdb || bsize != asize) return HCS_TOOLS_OTHER;
+    static uint8_t x[65536], y[65536];
+    for (uint64_t off = 0; off < asize; off += sizeof x) {
+        size_t n = asize - off < sizeof x ? (size_t)(asize - off) : sizeof x;
+        if (!rd(a, off, x, n) || !rdb(b, off, y, n)) return HCS_TOOLS_OTHER;   /* not readable to the end: not shown to be the same */
+        if (memcmp(x, y, n)) return HCS_TOOLS_OTHER;
+    }
+    return HCS_TOOLS_SAME;
 }

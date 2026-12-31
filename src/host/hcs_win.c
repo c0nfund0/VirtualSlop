@@ -489,15 +489,15 @@ static DWORD WINAPI hcs_asker(void *arg)
         if (hcs_set_paused(0, &was, why, sizeof why)) vlog(LOG_NOTE, "-engine hcs: the VM was paused: resumed, so the guest can shut down");
         else vlog(LOG_WARN, "-engine hcs: the VM is paused and %s: the shutdown request waits; poweroff switches it off", why);
     }
-    HRESULT hr = hcs_call("asking the guest to shut down", hs.sys, hcs.ShutDown, NULL);
-    if (FAILED(hr)) {
-        JsonW w;
-        jw_init(&w);
-        wchar_t *opts = hcs_doc_shutdown(&w) ? hcs_wide(jw_text(&w)) : NULL;
-        jw_free(&w);
-        if (opts) hr = hcs_call("asking the guest to shut down (integration service)", hs.sys, hcs.ShutDown, opts);
-        free(opts);
-    }
+    /* the integration service's form first: the call without options
+     * fails on Windows 11 (0x80070032, "not supported") and is the fallback */
+    JsonW w;
+    jw_init(&w);
+    wchar_t *opts = hcs_doc_shutdown(&w) ? hcs_wide(jw_text(&w)) : NULL;
+    jw_free(&w);
+    HRESULT hr = opts ? hcs_call("asking the guest to shut down (integration service)", hs.sys, hcs.ShutDown, opts) : E_OUTOFMEMORY;
+    free(opts);
+    if (FAILED(hr)) hr = hcs_call("asking the guest to shut down", hs.sys, hcs.ShutDown, NULL);
     if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: the guest did not take the shutdown request; poweroff switches it off");
     return 0;
 }
@@ -885,6 +885,47 @@ static int hcs_read_access(const wchar_t *wid, const wchar_t *path, int grant, D
     FreeSid(vm);
     return ok;
 }
+/* A guest tools disc of another build than vslop's own (vslop-tools.iso
+ * next to vslop.exe): said, as its agent may lack the Hyper-V socket this
+ * engine's guest channel needs (core/hcs_doc.h hcs_tools_disc()). */
+static int hcs_file_rd(void *ctx, uint64_t off, void *buf, size_t n)
+{
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.Offset = (DWORD)off;
+    o.OffsetHigh = (DWORD)(off >> 32);
+    DWORD got = 0;
+    return n <= 0x7FFFFFFF && ReadFile((HANDLE)ctx, buf, (DWORD)n, &got, &o) && got == n;
+}
+static HANDLE hcs_file_ro(const wchar_t *p, uint64_t *size)
+{
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    LARGE_INTEGER s;
+    if (h != INVALID_HANDLE_VALUE && !GetFileSizeEx(h, &s)) { CloseHandle(h); h = INVALID_HANDLE_VALUE; }
+    *size = h != INVALID_HANDLE_VALUE ? (uint64_t)s.QuadPart : 0;
+    return h;
+}
+static void hcs_tools_check(const wchar_t *iso, const char *iso8)
+{
+    wchar_t own[MAX_PATH + 32];
+    DWORD n = GetModuleFileNameW(NULL, own, MAX_PATH);
+    if (!n || n >= MAX_PATH) return;
+    wchar_t *slash = wcsrchr(own, L'\\');
+    if (!slash) return;
+    wcscpy(slash + 1, L"vslop-tools.iso");
+    uint64_t as = 0, bs = 0;
+    HANDLE a = hcs_file_ro(iso, &as);
+    if (a == INVALID_HANDLE_VALUE) return;
+    HANDLE b = _wcsicmp(own, iso) ? hcs_file_ro(own, &bs) : INVALID_HANDLE_VALUE;
+    int r = _wcsicmp(own, iso) ? hcs_tools_disc(hcs_file_rd, a, as, b != INVALID_HANDLE_VALUE ? hcs_file_rd : NULL, b, bs) : HCS_TOOLS_SAME;
+    CloseHandle(a);
+    if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
+    if (r == HCS_TOOLS_OTHER)
+        vlog(LOG_WARN, "-engine hcs: %s is a VirtualSlop guest tools disc of another build than this vslop's%s: an older agent may not "
+             "connect on this engine (Hyper-V socket). Use the disc that came with this vslop (vslop-manager offers to switch).",
+             iso8, bs ? "" : " (no vslop-tools.iso next to vslop.exe to compare with)");
+}
+
 /* The discs asked for, before the document: each one that exists and the
  * VM may read goes into it; one that does not is left out with a note (a
  * missing tools disc does not stop the VM). */
@@ -917,6 +958,7 @@ static void hcs_iso_prepare(const HcsRun *r, const wchar_t *wid, HcsVmDoc *d)
         }
         iso->granted = 1;
         if (k) d->cdrom = iso->path8; else d->tools_iso = iso->path8;
+        hcs_tools_check(iso->path, iso->path8);
         vlog(LOG_NOTE, "-engine hcs: %s: %s, read-only (SCSI LUN %d)", what[k], iso->path8, k + 1);
     }
 }
@@ -1028,6 +1070,106 @@ static void hcs_tell(int view, const char *utf8)
     wchar_t *w = hcs_wide(utf8);
     HANDLE th = w ? CreateThread(NULL, 0, hcs_tell_box, w, 0, NULL) : NULL;
     if (th) CloseHandle(th); else free(w);
+}
+
+/* ---- the end: the VM's cleanup, independent of the window's thread.
+ * The main thread runs it when the window returns; if the window's
+ * thread has not returned HCS_VIEW_GRACE_MS after the VM ended (a
+ * teardown hanging in RDP, Direct3D or OLE), the watchdog hides the
+ * window and runs it. Whoever runs it ends the process: sealing is never
+ * cut short, but the process's own exit (DLL detach) is bounded. */
+#define HCS_VIEW_GRACE_MS 5000
+#define HCS_EXIT_GRACE_MS 5000
+static struct {
+    HCS_SYSTEM sys;
+    wchar_t *wid, *vhd, *wvmgs, *wvmrs;
+    SignKey *mok;
+    HANDLE waiter;
+    HANDLE view_done;        /* the main thread is past the window */
+    volatile LONG claimed;   /* 1 = someone runs the cleanup */
+} hcs_cl;
+static int hcs_test_env(const char *name)
+{
+    const char *e = getenv(name);
+    return e && *e && strcmp(e, "0");
+}
+static void hcs_cleanup(void)
+{
+    /* each step said before it starts, so a hang shows where it is; the
+     * network's are bounded, the sealing never is (cut short, the plain
+     * copy would be lost) */
+    InterlockedExchange(&hs.cleaning, 1);
+    vlog(LOG_NOTE, "-engine hcs: the VM has ended; cleaning up: the guest agent and signing listeners");
+    agent_hvsock_stop();
+    sign_hvsock_stop();
+    if (!sign_hvsock_running()) sign_key_close(hcs_cl.mok);
+    if (WaitForSingleObject(hcs_cl.waiter, 10000) != WAIT_OBJECT_0) vlog(LOG_WARN, "-engine hcs: cleaning up: the VM's waiter did not end in 10 s");
+    CloseHandle(hcs_cl.waiter);
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: closing the compute system");
+    hcs.Close(hcs_cl.sys);
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: taking back the VM's access to its files");
+    HRESULT hr = hcs.Revoke(hcs_cl.wid, hcs_cl.vhd);
+    if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
+    hcs_chain_access(hcs_cl.wid, NULL, NULL, 0);
+    hcs.Revoke(hcs_cl.wid, hcs_cl.wvmgs);
+    if (hcs_cl.wvmrs) hcs.Revoke(hcs_cl.wid, hcs_cl.wvmrs);
+    hcs_iso_release(hcs_cl.wid);
+    /* the strings are not freed: the process ends next, and the window's thread may still run */
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: the network endpoint");
+    const char *nm = getenv("VSLOP_HCS_TEST_NET_MS");   /* tests: a shorter limit */
+    hcn_exit_bounded(nm && atoi(nm) > 0 ? (DWORD)atoi(nm) : 30000);
+    vlog(LOG_NOTE, "-engine hcs: cleaning up: the guest state");
+    hcs_seal_finish();
+    vlog(LOG_NOTE, "-engine hcs: the VM is off");
+}
+static DWORD WINAPI hcs_exit_guard(void *arg)
+{
+    (void)arg;
+    Sleep(HCS_EXIT_GRACE_MS);
+    vlog(LOG_WARN, "-engine hcs: the process did not end %d s after the cleanup (a library's unloading hangs): ended now",
+         HCS_EXIT_GRACE_MS / 1000);
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), 0);
+    return 0;
+}
+/* The cleanup once, then the process's end, bounded: exit runs the C
+ * runtime's and the DLLs' detach code, which can hang (RDP, D3D, COM). */
+static void hcs_end(int from_watchdog)
+{
+    if (InterlockedCompareExchange(&hcs_cl.claimed, 1, 0) != 0)
+        for (;;) Sleep(INFINITE);   /* the other thread runs it and ends the process */
+    hcs_cleanup();
+    fflush(NULL);
+    if (from_watchdog || hcs_test_env("VSLOP_HCS_TEST_EXIT_HANG")) {
+        /* the main thread is stuck in the window: no orderly exit (tests:
+         * the bound below, as if a library's detach hung) */
+        if (!from_watchdog) {
+            HANDLE g = CreateThread(NULL, 0, hcs_exit_guard, NULL, 0, NULL);
+            if (g) { vlog(LOG_NOTE, "-engine hcs: test: the process's exit hangs"); for (;;) Sleep(INFINITE); }
+        }
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    HANDLE g = CreateThread(NULL, 0, hcs_exit_guard, NULL, 0, NULL);
+    if (!g) TerminateProcess(GetCurrentProcess(), 0);
+    exit(0);   /* the C runtime's own exit (atexit, streams), then the DLLs' detach: bounded by the guard */
+}
+static DWORD WINAPI hcs_watchdog(void *arg)
+{
+    (void)arg;
+    WaitForSingleObject(hs.ended, INFINITE);
+    if (WaitForSingleObject(hcs_cl.view_done, HCS_VIEW_GRACE_MS) == WAIT_OBJECT_0 || hcs_cl.claimed) return 0;
+    vlog(LOG_WARN, "-engine hcs: the VM's window has not closed %d s after the VM ended (its last step is above): cleaning up without it",
+         HCS_VIEW_GRACE_MS / 1000);
+    HWND w = hcs_view_hwnd();
+    if (w) ShowWindowAsync(w, SW_HIDE);   /* asynchronous: the window's thread is stuck */
+    hcs_end(1);
+    return 0;
+}
+static void hcs_end_and_exit(void)
+{
+    SetEvent(hcs_cl.view_done);
+    WaitForSingleObject(hs.ended, INFINITE);
+    hcs_end(0);
 }
 
 int hcs_run(const HcsRun *r)
@@ -1146,16 +1288,18 @@ int hcs_run(const HcsRun *r)
     char nnotes[300], ep[40];
     if (!hcs_net_plan(r->argc, r->argv, r->hcs_mac, vhd8, r->profile_secure, &net, nnotes, sizeof nnotes, err, sizeof err))
         die("-engine hcs: %s", err);
-    if (nnotes[0]) vlog(LOG_NOTE, "-engine hcs: the network is Hyper-V's Default Switch (NAT); vslop's own network's settings ignored: %s",
-                        nnotes);
+    if (nnotes[0]) vlog(LOG_NOTE, "-engine hcs: the network is Hyper-V's NAT (its Default Switch, or vslop's own network without one); "
+                        "the native engine's network settings are ignored: %s", nnotes);
     char netwarn[700] = "";   /* why the VM has no network, for the user too (hcs_tell()) */
     if (net.on) {
         char why[400];
         if (hcn_endpoint_make(vhd8, net.mac, ep, why, sizeof why)) {
             d.nic_endpoint = ep;
             d.nic_mac = net.mac;
-            vlog(LOG_NOTE, "-engine hcs: network: Hyper-V's Default Switch (NAT), MAC %s%s", net.mac,
-                 net.mac_from == HCS_MAC_DERIVED ? " (made from the disk's path)" : "");
+            vlog(LOG_NOTE, "-engine hcs: network: %s, MAC %s%s",
+                 hcn_endpoint_own() ? "vslop's own network \"" HCS_OWN_NET_NAME "\" (Hyper-V's NAT with its DHCP server; this PC has no Default Switch)"
+                                    : "Hyper-V's Default Switch (NAT)",
+                 net.mac, net.mac_from == HCS_MAC_DERIVED ? " (made from the disk's path)" : "");
         } else {
             vlog(LOG_WARN, "-engine hcs: no network for this run: %s. The VM starts without one.", why);
             snprintf(netwarn, sizeof netwarn, "The VM starts without a network: %s.", why);
@@ -1208,6 +1352,7 @@ int hcs_run(const HcsRun *r)
         hcs_fail(sys, wid, vhd, err);
     }
     hs.ended = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hcs_cl.view_done = CreateEventW(NULL, TRUE, FALSE, NULL);
     hs.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!hs.ended || !hs.wake) hcs_fail(sys, wid, vhd, "-engine hcs: cannot create an event");
     hr = hcs_call("starting the VM", sys, hcs.Start, NULL);
@@ -1247,6 +1392,13 @@ int hcs_run(const HcsRun *r)
     vlog(LOG_NOTE, "-engine hcs: the VM runs (Hyper-V, %u MB, %d CPUs%s)%s", r->memory_mb, r->cpus,
          hs.gpu ? ", GPU partition" : "", view ? "" : "; Ctrl-C asks the guest to shut down");
 
+    hcs_cl.sys = sys, hcs_cl.wid = wid, hcs_cl.vhd = vhd, hcs_cl.wvmgs = wvmgs, hcs_cl.wvmrs = wvmrs, hcs_cl.mok = mok;
+    hcs_cl.waiter = waiter;
+    {
+        HANDLE wd = CreateThread(NULL, 0, hcs_watchdog, NULL, 0, NULL);   /* the cleanup even if the window's thread hangs */
+        if (wd) CloseHandle(wd);
+        else vlog(LOG_WARN, "-engine hcs: no watchdog thread (error %lu): the cleanup waits for the window", GetLastError());
+    }
     if (netwarn[0]) hcs_tell(view, netwarn);
     int shown = 0;
     if (view) {
@@ -1279,39 +1431,17 @@ int hcs_run(const HcsRun *r)
         v.machine = hcs_machine;
         v.paused = hcs_paused;
         v.agent = agent;
+        if (hcs_test_env("VSLOP_HCS_TEST_VIEW_HANG")) {   /* tests: a window whose thread never returns */
+            vlog(LOG_NOTE, "-engine hcs: test: the window's thread hangs");
+            for (;;) Sleep(INFINITE);
+        }
         shown = wpipe && hcs_view_run(&v) == 0;
         free(wpipe);
         if (!shown) vlog(LOG_WARN, "-engine hcs: no window: the VM runs on; Ctrl-C (or the control port's shutdown) ends it");
+    } else if (hcs_test_env("VSLOP_HCS_TEST_VIEW_HANG")) {   /* tests (-display none): the main thread hangs as a window's would */
+        vlog(LOG_NOTE, "-engine hcs: test: the window's thread hangs");
+        for (;;) Sleep(INFINITE);
     }
-    WaitForSingleObject(hs.ended, INFINITE);
-    /* each step said before it starts, so a hang shows where it is; the
-     * network's are bounded, the sealing never is (cut short, the plain
-     * copy would be lost) */
-    InterlockedExchange(&hs.cleaning, 1);
-    vlog(LOG_NOTE, "-engine hcs: the VM has ended; cleaning up: the guest agent and signing listeners");
-    agent_hvsock_stop();
-    sign_hvsock_stop();
-    if (!sign_hvsock_running()) sign_key_close(mok);
-    if (WaitForSingleObject(waiter, 10000) != WAIT_OBJECT_0) vlog(LOG_WARN, "-engine hcs: cleaning up: the VM's waiter did not end in 10 s");
-    CloseHandle(waiter);
-    vlog(LOG_NOTE, "-engine hcs: cleaning up: closing the compute system");
-    hcs.Close(sys);
-    vlog(LOG_NOTE, "-engine hcs: cleaning up: taking back the VM's access to its files");
-    hr = hcs.Revoke(wid, vhd);
-    if (FAILED(hr)) vlog(LOG_WARN, "-engine hcs: removing the VM's access to %s: 0x%08lX", hs.vhd_name, (unsigned long)hr);
-    hcs_chain_access(wid, NULL, NULL, 0);
-    hcs.Revoke(wid, wvmgs);
-    if (wvmrs) hcs.Revoke(wid, wvmrs);
-    hcs_iso_release(wid);
-    free(wvmgs);
-    free(wvmrs);
-    free(wid);
-    free(vhd);
-    vlog(LOG_NOTE, "-engine hcs: cleaning up: the network endpoint");
-    const char *nm = getenv("VSLOP_HCS_TEST_NET_MS");   /* tests: a shorter limit */
-    hcn_exit_bounded(nm && atoi(nm) > 0 ? (DWORD)atoi(nm) : 30000);
-    vlog(LOG_NOTE, "-engine hcs: cleaning up: the guest state");
-    hcs_seal_finish();
-    vlog(LOG_NOTE, "-engine hcs: the VM is off");
+    hcs_end_and_exit();   /* the cleanup (unless the watchdog took it), then the bounded exit */
     return 0;
 }

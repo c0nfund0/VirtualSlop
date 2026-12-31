@@ -393,15 +393,18 @@ static void mgr_fve_text(int found, const char *disk, const char *why, const cha
 {
     if (found)
         snprintf(out, n, "This VM's disk %s has a Windows volume that uses BitLocker.\n\n"
-                 "Each engine has its own virtual TPM, so after switching from %s to %s Windows will probably ask for the BitLocker "
-                 "recovery key at the next start, and Windows Hello PINs may need setting up again.\n\n"
+                 "The engines never share a TPM: each has its own virtual TPM, and an engine may have none at all (the HCS engine on a PC "
+                 "without the full Hyper-V feature, or with the TPM off in Security). "
+                 "So after switching from %s to %s Windows will probably ask for the BitLocker recovery key at the next start (with no "
+                 "TPM: at every start), and Windows Hello PINs may need setting up again.\n\n"
                  "Have the recovery key before you switch: it is in the Microsoft account the PC was set up with "
                  "(account.microsoft.com/devices/recoverykey), or run in the VM, as administrator:  manage-bde -protectors -get C:\n\n"
                  "Switch anyway?  Yes: switch to %s.  No: stay on %s.", disk, from, to, to, from);
     else
         snprintf(out, n, "Whether this VM's disk %s uses BitLocker could not be checked (%s).\n\n"
-                 "If Windows in it uses BitLocker, each engine has its own virtual TPM: after switching from %s to %s Windows will "
-                 "probably ask for the BitLocker recovery key, and Windows Hello PINs may need setting up again. Have the key first "
+                 "If Windows in it uses BitLocker: the engines never share a TPM (and an engine may have none), so after switching from "
+                 "%s to %s Windows will probably ask for the BitLocker recovery key (with no TPM: at every start), and Windows Hello "
+                 "PINs may need setting up again. Have the key first "
                  "(the Microsoft account, or in the VM as administrator:  manage-bde -protectors -get C:).\n\n"
                  "Switch anyway?  Yes: switch to %s.  No: stay on %s.", disk, why, from, to, to, from);
 }

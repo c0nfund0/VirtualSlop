@@ -287,7 +287,15 @@ the compute system, the files' access, the network endpoint, the guest
 state); the network's step gives up after 30 s (the next start or a
 restart removes what is left), the guest state's sealing is never cut
 short. Meanwhile `stat` says "off, cleaning up" and the manager shows
-that instead of "running". Without the GPU, an HCS
+that instead of "running". The cleanup does not depend on the window:
+its own teardown is logged step by step too ("the VM's window: taking
+down: ..."), and if the window's thread has not returned 5 s after the VM
+ended (on the owner's PC a clean guest shutdown left vslop.exe running,
+stuck in that teardown), a watchdog hides the window, runs the cleanup
+(the sealing included, never cut short) and ends the process. The
+process's own exit is bounded the same way (5 s, as a library's unloading
+can hang). The fast view's teardown no longer waits for a lock its
+receiving thread may hold when that thread did not end in 3 s. Without the GPU, an HCS
 VM starts without a prompt for a member of "Hyper-V Administrators". If
 vslop says the user is not one, the manager shows once the command to run
 in an elevated prompt (`net localgroup "Hyper-V Administrators"
@@ -339,7 +347,13 @@ than one hard disk, and running as a service. vslop's own devices
 ## Preparing the guest
 
 The guest tools disc (`-guest-tools`, `tools/make_guest_tools.py`) holds
-everything the guest needs for this mode. Prepare the guest once under
+everything the guest needs for this mode. A tools disc of another build
+than the one next to vslop.exe (an ISO labelled VSLOP_TOOLS whose bytes
+differ from vslop-tools.iso there; an older disc's agent may lack the
+Hyper-V socket this engine's guest channel uses) is said in console.log,
+and vslop-manager asks before a start whether to put the bundled disc in
+its place (Yes saves the VM's settings; No starts as it is and is not
+asked again until the manager restarts; Cancel does not start). Prepare the guest once under
 vslop's native engine (or under HCS, which has a network since 0.7.0:
 below), then switch the engine.
 
@@ -586,13 +600,18 @@ guest.
 
 ### Switching the engine of a Windows VM that uses BitLocker
 
-Each engine has its own virtual TPM: vslop's native engine keeps its TPM
-in the disk's `.tpm` file (or the Security page's file), Hyper-V in the
-guest state file (`.vmgs`, sealed as `.vmgs.vsenc` on FAT/exFAT). A
-Windows whose BitLocker is sealed to one of them does not find its key in
-the other, so after an engine switch it will probably ask for the
-BitLocker recovery key at the next start, and Windows Hello PINs may need
-setting up again.
+The engines never share a TPM. vslop's native engine keeps its TPM in the
+disk's `.tpm` file (or the Security page's file), Hyper-V in the guest
+state file (`.vmgs`, sealed as `.vmgs.vsenc` on FAT/exFAT). And an engine
+may have no TPM at all: the HCS engine's vTPM needs the full Hyper-V
+Windows feature (with only the Virtual Machine Platform, console.log says
+"no vTPM: ..." and the VM runs without one), and either engine has none
+with the TPM off in Security (`tpm = none`; a vslop built without libtpms
+has none either). A Windows whose BitLocker is sealed to one TPM does not
+find its key in the other, so after an engine switch it will probably ask
+for the BitLocker recovery key at the next start; with no TPM at all, at
+every start, until BitLocker is given another protector or suspended in
+the guest. Windows Hello PINs may need setting up again.
 
 When the engine is changed in vslop-manager (Settings > Engine, either
 way), the manager looks at the VM's disks before saving, read-only: the
@@ -745,10 +764,16 @@ endpoint on it:
   guest got only a 169.254 address; the DHCP flag asks HNS to answer the
   guest's DHCP with the endpoint's address. Non-persistent: Windows drops
   it at a restart.
-- **A network an older vslop made** (flags without EnableDhcpServer) is
-  not joined: with no VM on it, it is deleted and made again ("had no
-  DHCP server ... made again"); with VMs on it, this VM starts without a
-  network and says so (shut the other HCS VMs down first).
+- **The network's flags are not read back.** On a real Windows HNS
+  answers flags 0 for a network made with 11, and DHCP works, so vslop
+  joins its network whatever the answer says (2797c4e remade an empty
+  one at each start, and would have refused a second VM). The answers'
+  key names (never values) are in the debug log (`VSLOP_DEBUG=hcs`), and
+  in the normal log when the endpoint's address is not found where vslop
+  looks ("its keys: ..."). A network made by 90e6384 without the DHCP
+  flag is not told apart: Windows drops it at a restart (non-persistent),
+  or `hnsdiag delete networks 5d0c3b7e-6a41-4f2c-9e8b-3c1a7f5e2d90`
+  removes it.
 - **What HNS gave the VM** is in console.log after the endpoint is made:
   "the network (type ICS, flags 11) gave the VM's endpoint address
   A/P, gateway G, DNS D" (addresses and numbers only). If the guest
@@ -859,7 +884,7 @@ system (schema 2.7, owner "VirtualSlop", ended when vslop's last handle
 closes), start, add the GPU partition (a modify request on
 `VirtualMachine/ComputeTopology/Gpu` after the start; a refusal ends the
 run: asked for, never silently dropped), wait for the exit, close, revoke.
-Shutdown asks HCS, then the integration service; power off terminates.
+Shutdown asks through the guest's shutdown integration service first (HcsShutDownComputeSystem with its options), then without options (that form fails on Windows 11 with 0x80070032); power off terminates.
 
 A faster display without RDP was tried on the research branch: a guest
 program (no driver) sending the screen over a VM socket to a host viewer,

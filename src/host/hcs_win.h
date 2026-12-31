@@ -62,6 +62,8 @@ int hcs_run(const HcsRun *r);
  * once; vslop_exit() calls it on every way out). */
 int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], char *why, size_t n);
 void hcn_exit(void);
+/* 1: this run's endpoint is on vslop's own network (no Default Switch) */
+int hcn_endpoint_own(void);
 
 /* ---- hcs_cert_win.c: the VM worker serves the basic session as RDP
  * over TLS with a certificate in LocalMachine\My that carries the
@@ -101,6 +103,9 @@ int hcs_view_run(const HcsView *v);
  * foreground needs the caller's AllowSetForegroundWindow, as the
  * manager's View gives). 1 = asked; 0 = no window is open. */
 int hcs_view_front(void);
+/* Any thread: the open window, or NULL (hcs_win.c's watchdog hides it
+ * when its thread hangs after the VM ended) */
+HWND hcs_view_hwnd(void);
 
 /* ---- hcs_fast_win.c: the fast view, a child window of the VM's window.
  * Posts msg to parent with wParam HCS_FAST_EV_* when its state changes.

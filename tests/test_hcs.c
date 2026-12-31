@@ -557,6 +557,44 @@ static int op_window(void *c, char *msg, size_t n)
     return 1;
 }
 
+typedef struct { const uint8_t *p; uint64_t n; } MemIso;
+static int mem_rd(void *c, uint64_t off, void *buf, size_t n)
+{
+    MemIso *m = (MemIso *)c;
+    if (off > m->n || n > m->n - off) return 0;
+    memcpy(buf, m->p + off, n);
+    return 1;
+}
+static void test_tools_disc(void)
+{
+    static uint8_t a[40 * 2048], b[40 * 2048];
+    memset(a, 0, sizeof a);
+    a[16 * 2048] = 1;
+    memcpy(a + 16 * 2048 + 1, "CD001", 5);
+    a[16 * 2048 + 6] = 1;
+    memset(a + 16 * 2048 + 40, ' ', 32);
+    memcpy(a + 16 * 2048 + 40, "VSLOP_TOOLS", 11);
+    for (size_t i = 18 * 2048; i < sizeof a; i++) a[i] = (uint8_t)(i * 7);
+    memcpy(b, a, sizeof b);
+    MemIso ma = { a, sizeof a }, mb = { b, sizeof b };
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b) == HCS_TOOLS_SAME, "tools disc: the same");
+    b[sizeof b - 1] ^= 1;
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b) == HCS_TOOLS_OTHER, "tools disc: another build");
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b - 2048) == HCS_TOOLS_OTHER, "tools disc: another size");
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, NULL, NULL, 0) == HCS_TOOLS_OTHER, "tools disc: no bundled one");
+    ma.n = sizeof a - 100;   /* a short read near the end: not shown to be the same */
+    memcpy(b, a, sizeof b);
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b) == HCS_TOOLS_OTHER, "tools disc: unreadable end");
+    ma.n = sizeof a;
+    memcpy(a + 16 * 2048 + 40, "VSLOP_TOOLSX", 12);
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b) == HCS_TOOLS_NOT, "tools disc: another label");
+    memcpy(a + 16 * 2048 + 40, "CCCOMA_X64FRE   ", 16);
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b) == HCS_TOOLS_NOT, "tools disc: a Windows ISO");
+    CHECK(hcs_tools_disc(mem_rd, &ma, 2048, mem_rd, &mb, sizeof b) == HCS_TOOLS_NOT, "tools disc: too small");
+    a[16 * 2048 + 1] = 'X';
+    CHECK(hcs_tools_disc(mem_rd, &ma, sizeof a, mem_rd, &mb, sizeof b) == HCS_TOOLS_NOT, "tools disc: not ISO 9660");
+}
+
 static void cmd_is(const char *line, int kind, const char *want)
 {
     char out[CTL_ENG_OUT];
@@ -748,6 +786,18 @@ static void test_net(void)
           a == 0x0A010000u && len == 16, "prefix in v1, a bad one skipped");
     CHECK(!hcs_json_prefix4("{\"IpAddressPrefix\":\"172.20.0.0/20", &a, &len) && !hcs_json_prefix4("{}", &a, &len) &&
           !hcs_json_prefix4("{\"IpAddressPrefix\":\"fd00::/64\"}", &a, &len), "prefix: none");
+    {   /* the shape of an HCN answer, for the debug log: key names only */
+        char k[200];
+        hcs_json_keys("{\"Name\":\"VirtualSlop-user S-1-5-21-1\",\"Flags\":11,\"Ipams\":[{\"Type\":\"Static\",\"Subnets\":"
+                      "[{\"IpAddressPrefix\":\"172.29.16.0/20\"}]}],\"S-1-5-21-9\":{\"C:\\\\Users\\\\x\":1}}", k, sizeof k);
+        CHECK(!strcmp(k, "{Name Flags Ipams[{Type Subnets[{IpAddressPrefix}]}] ?{?}}"), "keys: [%s]", k);
+        CHECK(!strstr(k, "S-1") && !strstr(k, "Users") && !strstr(k, "172"), "keys: a value leaked: [%s]", k);
+        char small[12];
+        hcs_json_keys("{\"Alpha\":1,\"Beta\":2,\"Gamma\":3}", small, sizeof small);
+        CHECK(strlen(small) < sizeof small && strstr(small, "..."), "keys: truncated [%s]", small);
+        hcs_json_keys("{\"a\":\"unterminated", k, sizeof k);
+        CHECK(strlen(k) < sizeof k, "keys: a broken answer");
+    }
     CHECK(hcs_prefix4_overlap(0xAC140000u, 20, 0xAC140F01u, 24) && !hcs_prefix4_overlap(0xAC140000u, 20, 0xAC141000u, 20) &&
           hcs_prefix4_overlap(0x0A000000u, 8, 0x0A0A0A0Au, 32) && hcs_prefix4_overlap(1, 0, 0xFFFFFFFFu, 32), "overlap");
 }
@@ -761,6 +811,7 @@ int main(int argc, char **argv)
     test_net();
     test_disk();
     test_vhd();
+    test_tools_disc();
     test_ctl();
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
     return fails ? 1 : 0;

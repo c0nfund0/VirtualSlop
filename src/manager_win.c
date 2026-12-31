@@ -916,6 +916,88 @@ static void hcs_runas_why(DWORD e, const char *what, char *err, size_t errn);
 static int mgr_is_admin(void);
 static void mgr_hcs_rights(int *admin, int *hvadmin);
 static int hcs_rights_explain(HWND owner);
+/* Before a start: a guest tools disc of another build than the one next
+ * to the manager (core/hcs_doc.h hcs_tools_disc(); an older disc's agent
+ * may lack the HCS engine's Hyper-V socket). Asked, never changed
+ * silently: Yes puts the bundled disc in its place (vm.cfg saved), No
+ * starts as it is and is not asked again for this VM until the manager
+ * restarts, Cancel does not start. 0 = do not start. */
+static int mgr_iso_rd(void *ctx, uint64_t off, void *buf, size_t n)
+{
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.Offset = (DWORD)off;
+    o.OffsetHigh = (DWORD)(off >> 32);
+    DWORD got = 0;
+    return n <= 0x7FFFFFFF && ReadFile((HANDLE)ctx, buf, (DWORD)n, &got, &o) && got == n;
+}
+static HANDLE mgr_iso_open(const char *path8, uint64_t *size)
+{
+    wchar_t w[WPATH];
+    *size = 0;
+    if (!u2w(path8, w, WPATH)) return INVALID_HANDLE_VALUE;
+    HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    LARGE_INTEGER s;
+    if (h != INVALID_HANDLE_VALUE && !GetFileSizeEx(h, &s)) { CloseHandle(h); return INVALID_HANDLE_VALUE; }
+    if (h != INVALID_HANDLE_VALUE) *size = (uint64_t)s.QuadPart;
+    return h;
+}
+static int tools_disc_other(const char *dir8, const char *file, const char *bundled)
+{
+    char full[MGR_PATH];
+    if (!file || !*file || !full_path8(dir8, file, full, sizeof full) || !_stricmp(full, bundled)) return 0;
+    uint64_t as, bs;
+    HANDLE a = mgr_iso_open(full, &as);
+    if (a == INVALID_HANDLE_VALUE) return 0;
+    HANDLE b = mgr_iso_open(bundled, &bs);
+    int r = hcs_tools_disc(mgr_iso_rd, a, as, b != INVALID_HANDLE_VALUE ? mgr_iso_rd : NULL, b, bs);
+    CloseHandle(a);
+    if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
+    return r == HCS_TOOLS_OTHER && bs;   /* without a bundled disc there is nothing to offer */
+}
+static wchar_t g_tools_declined[16][WPATH];
+static void tools_default(char *out, size_t n);
+static int tools_disc_offer(VmItem *it)
+{
+    for (int i = 0; i < 16; i++) if (!_wcsicmp(g_tools_declined[i], it->dir)) return 1;
+    MgrVm *vm = &it->vm;
+    char bundled[MGR_PATH];
+    tools_default(bundled, sizeof bundled);
+    const char *gt = mgr_other_get(vm, "guest-tools");
+    int slot = -2;   /* -1 the CD line, -3 guest-tools, else a disk line */
+    const char *file = NULL;
+    if (tools_disc_other(it->dir8, vm->cdrom, bundled)) slot = -1, file = vm->cdrom;
+    else if (gt && *gt && tools_disc_other(it->dir8, gt, bundled)) slot = -3, file = gt;
+    else
+        for (int i = 0; i < vm->ndisk; i++)
+            if (vm->disk[i].cdrom && tools_disc_other(it->dir8, vm->disk[i].file, bundled)) { slot = i, file = vm->disk[i].file; break; }
+    if (slot == -2) return 1;
+    char shown[MGR_PATH];
+    snprintf(shown, sizeof shown, "%s", file);
+    int a = ask(g_main, MB_YESNOCANCEL | MB_ICONQUESTION,
+                "This VM's CD %s is a VirtualSlop guest tools disc of another version than this vslop's. Guest tools installed from it "
+                "may be old: their agent may not connect on the Hyper-V (HCS) engine, and features of this version are missing.\n\n"
+                "Use the guest tools disc that came with this vslop instead?\n%s\n\n"
+                "Yes: put this vslop's disc in its place (the VM's settings are saved).  No: start with the disc as it is.  Cancel: do not start.",
+                shown, bundled);
+    if (a == IDCANCEL) return 0;
+    if (a == IDNO) {
+        for (int i = 0; i < 16; i++) if (!g_tools_declined[i][0]) { wcscpy(g_tools_declined[i], it->dir); break; }
+        return 1;
+    }
+    if (slot == -1) vm->cdrom[0] = 0;
+    else if (slot >= 0) {
+        memmove(&vm->disk[slot], &vm->disk[slot + 1], (size_t)(vm->ndisk - slot - 1) * sizeof vm->disk[0]);
+        vm->ndisk--;
+    }
+    char err[300] = "too many settings";
+    if (!mgr_other_set(vm, "guest-tools", bundled) || !vm_save(it->dir, vm, err, sizeof err)) {
+        ask(g_main, MB_OK | MB_ICONWARNING, "The VM's settings could not be saved (%s): it starts with the disc as it was.", err);
+        vm_load(it);
+    }
+    return 1;
+}
+
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -933,6 +1015,7 @@ static int vm_start(int idx, char *err, size_t errn)
         return 0;
     }
 has_boot:;
+    if (!tools_disc_offer(it)) { err[0] = 0; return 0; }
     char disk[MGR_PATH] = "";
     if (vm->hda[0] && !full_path8(it->dir8, vm->hda, disk, sizeof disk)) { snprintf(err, errn, "The disk path is too long."); return 0; }
     const char *used[MAX_RUN];
@@ -5014,6 +5097,43 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     GetDlgItemTextA(g_main, IDC_STATUS, t, sizeof t);
     ST(strstr(t, "no snapshots or save state") && strstr(t, "Hyper-V cannot save a VM that has a GPU partition"),
        "the main window says why snapshots are greyed: %s", t);
+    {   /* a guest tools disc of another build than the one next to the manager: asked, Yes puts the bundled one in */
+        static char iso[40 * 2048];
+        memset(iso, 0, sizeof iso);
+        memcpy(iso + 16 * 2048, "\x01" "CD001" "\x01", 7);
+        memset(iso + 16 * 2048 + 40, ' ', 32);
+        memcpy(iso + 16 * 2048 + 40, "VSLOP_TOOLS", 11);
+        char b8[MGR_PATH];
+        wchar_t bw[WPATH], tw[WPATH], tp[WPATH];
+        tools_default(b8, sizeof b8);
+        u2w(b8, bw, WPATH);
+        int made = !file_exists_w(bw) && write_file_w(bw, iso, sizeof iso);
+        iso[39 * 2048] = 1;   /* the VM's: another build */
+        join_w(tw, d, L"toolsvm");
+        CreateDirectoryW(tw, NULL);
+        join_w(tp, tw, L"old.iso");
+        write_file_w(tp, iso, sizeof iso);
+        join_w(tp, tw, L"vm.cfg");
+        write_file_w(tp, "format = 2\nname = Tools VM\ncdrom = old.iso\n", 43);
+        static VmItem tv;
+        memset(&tv, 0, sizeof tv);
+        wcscpy(tv.dir, tw);
+        w2u(tw, tv.dir8, sizeof tv.dir8);
+        g_st_last_ask[0] = 0;
+        ST(vm_load(&tv) && tools_disc_offer(&tv) && strstr(g_st_last_ask, "guest tools disc of another version") &&
+           strstr(g_st_last_ask, "Use the guest tools disc that came with this vslop"), "an old tools disc: asked: %s", g_st_last_ask);
+        size_t tn = 0;
+        char *tb = read_file_w(tp, 4096, &tn);
+        ST(tb && !strstr(tb, "cdrom") && strstr(tb, "guest-tools = ") && strstr(tb, "vslop-tools.iso"),
+           "Yes: the bundled disc in its place: %s", tb ? tb : "(none)");
+        free(tb);
+        g_st_last_ask[0] = 0;
+        ST(vm_load(&tv) && tools_disc_offer(&tv) && !g_st_last_ask[0], "the bundled disc: no question: %s", g_st_last_ask);
+        join_w(tp, tw, L"old.iso"); DeleteFileW(tp);
+        join_w(tp, tw, L"vm.cfg"); DeleteFileW(tp);
+        RemoveDirectoryW(tw);
+        if (made) DeleteFileW(bw);
+    }
     /* the start: the disk converted (asked first), then the elevation prompt, declined */
     g_st_admin = 0;
     g_st_runas[0] = 0;

@@ -689,12 +689,18 @@ void hcs_fast_destroy(void)
     EnterCriticalSection(&fv.send_lock);
     if (fv.conn != INVALID_SOCKET) shutdown(fv.conn, SD_BOTH);
     LeaveCriticalSection(&fv.send_lock);
+    int stuck = 0;
     if (fv.thread) {
-        WaitForSingleObject(fv.thread, 3000);
+        stuck = WaitForSingleObject(fv.thread, 3000) != WAIT_OBJECT_0;
+        if (stuck) vlog(LOG_WARN, "the fast view: its receiving thread did not end in 3 s: its picture's resources are left to the process's end");
         CloseHandle(fv.thread);
         fv.thread = NULL;
     }
     ClipCursor(NULL);
+    if (stuck) {   /* it may still hold dx_lock or use the picture: not waited for, nothing freed under it */
+        fv.wnd = NULL;
+        return;
+    }
     EnterCriticalSection(&fv.dx_lock);
     fv_d3d_close();
     LeaveCriticalSection(&fv.dx_lock);

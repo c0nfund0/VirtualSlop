@@ -298,8 +298,8 @@ static int hcn_own_network(char *why, size_t n)
     GUID id;
     hcn_guid(HCS_OWN_NET_ID, &id);
     int made = 0;
-    /* each pass opens it; at most one remake for missing DHCP and three for a clashing subnet */
-    for (int attempt = 0, clashes = 0, redone = 0; attempt < 10; attempt++) {
+    /* each pass opens it; at most three remakes for a clashing subnet */
+    for (int attempt = 0, clashes = 0; attempt < 10; attempt++) {
         HCN_NETWORK h = NULL;
         PWSTR rec = NULL;
         HRESULT hr = hcn.OpenNetwork(&id, &h, &rec);
@@ -311,27 +311,17 @@ static int hcn_own_network(char *why, size_t n)
             uint32_t a = 0;
             int len = 0, have = j && hcs_json_prefix4(j, &a, &len);
             int ours = j && hcs_json_str(j, "Name", name, sizeof name) && !strcmp(name, HCS_OWN_NET_NAME);
-            char fl[24];
+            char fl[24], shape[600] = "";
             int flags = j && hcs_json_addr(j, "Flags", fl, sizeof fl) ? atoi(fl) : -1;
+            if (j) hcs_json_keys(j, shape, sizeof shape);
             free(j);
             if (!ours) {   /* our fixed id with another name: not ours to use or delete */
                 snprintf(why, n, "a network with vslop's id but the name \"%.60s\" is there: left alone", name);
                 return 0;
             }
-            if (!made && !redone++ && flags >= 0 && !(flags & HCS_NET_FLAG_DHCP)) {   /* an older vslop's (90e6384): no DHCP server */
-                int users = hcn_endpoints_on(HCS_OWN_NET_ID);
-                if (users != 0) {
-                    snprintf(why, n, "vslop's network \"" HCS_OWN_NET_NAME "\" was made by an older vslop without a DHCP server "
-                             "(flags %d) and %s on it: shut the other HCS VMs down and start this one again", flags,
-                             users > 0 ? "other VMs are" : "VMs may be");
-                    return 0;
-                }
-                PWSTR r2 = NULL;
-                hcn.DeleteNetwork(&id, &r2);
-                hcn_free(&r2);
-                vlog(LOG_NOTE, "-engine hcs: vslop's network had no DHCP server (flags %d, an older vslop's): made again", flags);
-                continue;
-            }
+            /* Its flags are not read back reliably (HNS answers 0 on a network made with 11, and DHCP works):
+             * joined whatever they say; the shape of the answer in the debug log (VSLOP_DEBUG=hcs) */
+            log_debug("hcs", "hcs network: vslop's network as HNS has it: flags %d; keys %s", flags, shape);
             if (have && hcn_clash(a, len, clash, sizeof clash)) {
                 int users = hcn_endpoints_on(HCS_OWN_NET_ID);
                 if (users != 0 || ++clashes > 3) {
@@ -405,6 +395,12 @@ static void hcn_say_endpoint(HCN_ENDPOINT e, const char *flags, const char *type
         hcs_json_addr(j, "PrefixLength", pl, sizeof pl);
         if (!hcs_json_addr(j, "NextHop", gw, sizeof gw)) hcs_json_addr(j, "GatewayAddress", gw, sizeof gw);
         if (!hcs_json_addr(j, "ServerList", dns, sizeof dns)) hcs_json_addr(j, "DNSServerList", dns, sizeof dns);
+        /* the answer's shape: key names only (no values: no names or SIDs); in the normal log when
+         * the address was not found, so the next log shows where HNS keeps it */
+        char shape[900];
+        hcs_json_keys(j, shape, sizeof shape);
+        if (!strcmp(ip, "?")) vlog(LOG_NOTE, "-engine hcs: the endpoint's address was not found in HNS's answer; its keys: %s", shape);
+        else log_debug("hcs", "hcs network: the endpoint as HNS has it: keys %s", shape);
     }
     vlog(LOG_NOTE, "-engine hcs: the network (type %s, flags %s) gave the VM's endpoint address %s/%s, gateway %s, DNS %s%s", type, flags,
          ip, pl, gw, dns, j ? "" : " (its properties could not be read)");
@@ -479,6 +475,11 @@ int hcn_endpoint_make(const char *seed, const char *mac, char endpoint_id[40], c
         char *nj = hcn_props((HRESULT (WINAPI *)(void *, PCWSTR, PWSTR *, PWSTR *))hcn.QueryNetwork, h);
         char t[24];
         if (nj && !hcs_json_addr(nj, "Flags", h_props_flags, sizeof h_props_flags)) snprintf(h_props_flags, sizeof h_props_flags, "?");
+        if (nj) {
+            char shape[600];
+            hcs_json_keys(nj, shape, sizeof shape);
+            log_debug("hcs", "hcs network: the network as HNS has it: keys %s", shape);
+        }
         if (nj && hcs_json_str(nj, "Type", t, sizeof t) && strspn(t, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == strlen(t))
             snprintf(h_props_type, sizeof h_props_type, "%s", t);
         free(nj);
@@ -543,3 +544,5 @@ void hcn_exit(void)
               "next restart of Windows");
     hcn_unlock(held);
 }
+
+int hcn_endpoint_own(void) { return hcn_own_used != 0; }

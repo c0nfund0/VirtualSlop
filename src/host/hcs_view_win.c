@@ -668,6 +668,7 @@ static int hv_connected_prop(void)
 static void hv_timer(HWND h)
 {
     if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0) {
+        vlog(LOG_NOTE, "the VM's window: the VM has ended: closing the window");
         DestroyWindow(h);
         return;
     }
@@ -1524,21 +1525,29 @@ int hcs_view_run(const HcsView *v)
         DispatchMessageW(&msg);
     }
     rc = 0;
+    vlog(LOG_NOTE, "the VM's window: closed; taking it down");
 out:
+    /* each step said before it starts: a hang shows where it is (and
+     * hcs_win.c's cleanup does not wait for this thread: hcs_view_done) */
     if (hv.ll_thread) {
+        vlog(LOG_NOTE, "the VM's window: taking down: the keyboard hook's thread");
         PostThreadMessageW(hv.ll_tid, WM_QUIT, 0, 0);
         WaitForSingleObject(hv.ll_thread, 2000);
         CloseHandle(hv.ll_thread);
     }
+    vlog(LOG_NOTE, "the VM's window: taking down: the fast view");
     hcs_fast_destroy();
+    vlog(LOG_NOTE, "the VM's window: taking down: the RDP connector and its events");
     hv_drop_connector();
     hv_unadvise();
     if (hv.ctl) {
+        vlog(LOG_NOTE, "the VM's window: taking down: the RDP control (Disconnect, Release)");
         hv_disp_call0(hv.ctl_disp, L"Disconnect");
         if (hv.ctl_disp) IDispatch_Release(hv.ctl_disp);
         IUnknown_Release(hv.ctl);
     }
     if (hv.ctx) {
+        vlog(LOG_NOTE, "the VM's window: taking down: the RDP context");
         ((fn_v)VT_FN(hv.ctx, SLOT_CTX_TERM))(hv.ctx);
         IUnknown_Release(hv.ctx);
     }
@@ -1548,7 +1557,9 @@ out:
     hv.pz_pic = hv.pz_px = NULL;
     hv.pz = NULL;   /* an owned window: gone with the main one */
     memset(&hv, 0, sizeof hv);
+    vlog(LOG_NOTE, "the VM's window: taking down: OLE");
     OleUninitialize();
+    vlog(LOG_NOTE, "the VM's window: taken down");
     return rc;
 }
 
@@ -1557,3 +1568,4 @@ int hcs_view_front(void)
     HWND h = hv_front_wnd;
     return h && IsWindow(h) && PostMessageW(h, WM_APP_FRONT, 0, 0);
 }
+HWND hcs_view_hwnd(void) { return hv_front_wnd; }

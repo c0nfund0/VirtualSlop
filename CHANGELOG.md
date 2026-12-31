@@ -177,6 +177,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- HCS: vslop.exe no longer stays running after a clean guest shutdown when
+  the window's teardown hangs: the cleanup (listeners, compute system,
+  access, network, sealing) no longer waits for the window's thread (5 s,
+  then without it), the process's exit is bounded, the fast view's
+  teardown no longer waits on a lock a stuck thread holds, and each
+  teardown step is logged.
+- HCS network: vslop's own network is joined whatever flags HNS reports
+  (it answers 0 for a network made with DHCP, so 2797c4e remade it at each
+  start and would have refused a second VM); the log line names which
+  network the VM is on; the answers' key names go to the debug log.
+- HCS: the guest shutdown request uses the integration service's form
+  first (the other form always fails on Windows 11).
+- A guest tools disc of another build than the bundled one is said
+  (console.log) and vslop-manager offers to put the bundled disc in its
+  place before a start.
+- The BitLocker engine-switch dialog and docs no longer say both engines
+  always have a TPM: the HCS engine has none without the full Hyper-V
+  feature.
 - Files dropped on an HCS VM's window go to the guest through the guest
   agent, as on the native engine (not while vslop runs as administrator:
   Devices > Send files then).

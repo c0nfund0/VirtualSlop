@@ -291,6 +291,10 @@ __declspec(dllexport) HRESULT WINAPI HcnQueryEndpointProperties(void *e, PCWSTR 
     (void)e; (void)q;
     if (err) *err = NULL;
     /* the stand-in's listed endpoints are all on it; what HNS gives an endpoint (schema 2) */
+    if (mode("noswitch-epshape")) {   /* another shape (as a real HNS's may be): no address where vslop looks */
+        *props = dup(L"{\"ID\":\"" OWN_ID L"\",\"Name\":\"VirtualSlop-user S-1-5-21-1\",\"Health\":{\"Data\":0},\"S-1-5-21-7\":1}");
+        return S_OK;
+    }
     *props = dup(L"{\"HostComputeNetwork\":\"" OWN_ID L"\",\"IpConfigurations\":[{\"IpAddress\":\"172.29.16.5\",\"PrefixLength\":20}],"
                  L"\"Dns\":{\"ServerList\":[\"172.29.16.1\"]},\"Routes\":[{\"NextHop\":\"172.29.16.1\",\"DestinationPrefix\":\"0.0.0.0/0\"}],"
                  L"\"Name\":\"VirtualSlop-user S-1-5-21-1\"}");

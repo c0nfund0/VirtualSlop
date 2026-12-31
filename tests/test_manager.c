@@ -2059,9 +2059,11 @@ static void fve_tests(void)
     char t[2000];
     mgr_fve_text(1, "disk.vdi", NULL, "vslop (WHP)", "Hyper-V (HCS)", t, sizeof t);
     CHECK(strstr(t, "uses BitLocker") && strstr(t, "recovery key") && strstr(t, "manage-bde -protectors -get C:") &&
-          strstr(t, "Windows Hello") && strstr(t, "No: stay on vslop (WHP)"), "the dialog: %s", t);
+          strstr(t, "Windows Hello") && strstr(t, "No: stay on vslop (WHP)") && strstr(t, "never share a TPM") &&
+          strstr(t, "may have none at all") && strstr(t, "at every start") && !strstr(t, "Each engine has"), "the dialog: %s", t);
     mgr_fve_text(0, "disk.vdi", "a differencing VDI", "Hyper-V (HCS)", "vslop (WHP)", t, sizeof t);
-    CHECK(strstr(t, "could not be checked (a differencing VDI)") && !strstr(t, "has a Windows volume"), "not checked: %s", t);
+    CHECK(strstr(t, "could not be checked (a differencing VDI)") && !strstr(t, "has a Windows volume") && strstr(t, "may have none"),
+          "not checked: %s", t);
 }
 
 int main(void)

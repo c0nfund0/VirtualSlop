@@ -190,6 +190,25 @@ int hcs_json_prefix4(const char *j, uint32_t *addr, int *len);
  * a prefix, a number); 1 = out holds it. Nothing else (a name, a path, a
  * SID) comes out, so it may be logged. */
 int hcs_json_addr(const char *j, const char *key, char *out, size_t outn);
+/* The shape of an HCN answer (untrusted) for a debug log: its key names
+ * in order with the nesting, e.g. "{Name Flags Ipams[{Type Subnets[{...}]}]}";
+ * no values. A key that is not a plain identifier (letters, digits, '_',
+ * at most 40: a name, a GUID or a path used as a key) shows as "?". Each
+ * key at most once per object level is not checked: an array of 50
+ * objects repeats; out ends in "..." when it is full. */
+void hcs_json_keys(const char *j, char *out, size_t outn);
+
+/* A CD image that is a VirtualSlop guest tools disc (ISO 9660, volume id
+ * "VSLOP_TOOLS", tools/make_guest_tools.py) of another build than the
+ * bundled one (vslop-tools.iso next to the program): an older disc's
+ * agent may lack the HCS engine's Hyper-V socket. rd reads n bytes at off
+ * (1 = all read); the images are untrusted, compared in bounded chunks.
+ * HCS_TOOLS_NOT: not a tools disc (or unreadable); HCS_TOOLS_SAME: the
+ * same bytes as the bundled one; HCS_TOOLS_OTHER: a tools disc that
+ * differs (or no bundled one to compare with: bsize 0). */
+enum { HCS_TOOLS_NOT, HCS_TOOLS_SAME, HCS_TOOLS_OTHER };
+typedef int (*HcsRd)(void *ctx, uint64_t off, void *buf, size_t n);
+int hcs_tools_disc(HcsRd rd, void *a, uint64_t asize, HcsRd rdb, void *b, uint64_t bsize);
 /* "a.b.c.d/n" -> host order; 1 = valid */
 int hcs_prefix4_parse(const char *s, size_t n, uint32_t *addr, int *len);
 /* 1 = the two IPv4 prefixes share an address */
