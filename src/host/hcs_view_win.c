@@ -159,6 +159,7 @@ typedef HRESULT(WINAPI *pAtlAxAttachControl)(IUnknown *, HWND, IUnknown **);
 #define TIMER_MODE 2                    /* every 250 ms: which view shows, the pointer's focus */
 #define WM_APP_FAST (WM_APP + 4)        /* hcs_fast_win.c's state changed */
 #define WM_APP_FRONT (WM_APP + 5)       /* hcs_view_front(): to the front */
+#define WM_APP_REHOOK (WM_APP + 6)      /* to the hook's thread: its hook on top again */
 static HWND volatile hv_front_wnd; /* the open window, for hcs_view_front() (another thread) */
 #define HV_FALLBACK_MS  6000u           /* the fast view's capture down this long: the boot view again */
 #define HV_RETRY_MS     2000u           /* between connection attempts */
@@ -1146,6 +1147,15 @@ static LRESULT CALLBACK hv_llkey(int code, WPARAM w, LPARAM l)
     if (code == HC_ACTION && hv.main && hv_ll_event((const KBDLLHOOKSTRUCT *)l, GetForegroundWindow() == hv.main)) return 1;
     return CallNextHookEx(NULL, code, w, l);
 }
+/* Windows calls the newest hook first, and the RDP control sets its own
+ * (KeyboardHookMode 1) when it gets the focus: it would send the Windows
+ * key to the guest before -host-key win is seen. So while the boot view is
+ * in front, this window's hook is set anew on each TIMER_MODE tick; what
+ * it does not take still goes on to the control's. */
+static void hv_rehook_tick(void)
+{
+    if (hv.ll_thread && !hv.mode && GetForegroundWindow() == hv.main) PostThreadMessageW(hv.ll_tid, WM_APP_REHOOK, 0, 0);
+}
 /* on a thread of its own: Windows drops a low-level hook whose thread is
  * slow to answer, and the window's thread may be busy */
 static DWORD WINAPI hv_llkey_thread(LPVOID arg)
@@ -1159,7 +1169,14 @@ static DWORD WINAPI hv_llkey_thread(LPVOID arg)
                   (unsigned long)GetLastError());
         return 1;
     }
-    while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (!m.hwnd && m.message == WM_APP_REHOOK) {   /* the new one first, so no key falls between */
+            HHOOK top = SetWindowsHookExW(WH_KEYBOARD_LL, hv_llkey, GetModuleHandleW(NULL), 0);
+            if (top) { UnhookWindowsHookEx(hk); hk = top; }
+            continue;
+        }
+        DispatchMessageW(&m);
+    }
     UnhookWindowsHookEx(hk);
     return 0;
 }
@@ -1410,7 +1427,7 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_TIMER:
         if (wp == TIMER_POLL) { hv_timer(h); hv_agent_tick(h); hv_title(); }
-        else if (wp == TIMER_MODE) { hv_pause_tick(); hv_mode_tick(); hv_focus_tick(); }
+        else if (wp == TIMER_MODE) { hv_pause_tick(); hv_mode_tick(); hv_focus_tick(); hv_rehook_tick(); }
         return 0;
     case WM_CLOSE:
         if (WaitForSingleObject(hv.v->ended, 0) == WAIT_OBJECT_0 || hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);

@@ -177,6 +177,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- HCS engine: the Windows key as the host key (`-host-key win`) also works
+  in the boot view; the RDP control took it first and the guest's Start
+  menu opened.
 - vslop-manager: the dot in the State column changes together with its
   text; a VM that had ended kept the green dot until the list was redrawn.
 - HCS: vslop.exe no longer stays running after a clean guest shutdown when
