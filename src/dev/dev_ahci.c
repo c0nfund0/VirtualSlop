@@ -739,7 +739,7 @@ static void ahci_pci_add(void)
     }
     ahci.p[0].ch.d[0].disk = hd.present && hd_bus() == HD_BUS_AHCI ? &hd : NULL;
     if (ahci.p[0].ch.d[0].disk) hd.wt = 0;   /* the write cache on again */
-    if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[1].ch.d[0], &cd);
+    if (cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[cd_unit(1)].ch.d[0], &cd);   /* port 1, or -cd-drive's port */
     if (tools_cd.drive && ahci_has_disks()) atapi_attach(&ahci.p[2].ch.d[0], &tools_cd);   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) {   /* -drive's extras (disk/drives.h) */
         int atapi = 0;
@@ -895,6 +895,8 @@ int snap_load_ahci(SnapRd *r, int apply)
         ahci.ghc = ghc;
         memcpy(ahci.p, p, AHCI_PORTS * sizeof *p);
         for (int i = 0; i < AHCI_PORTS; i++) ahci.gen[i]++;   /* a command the worker held is gone */
+        if (cd_auto_unit >= 0 && ahci_has_disks() && cd_auto_unit < AHCI_PORTS && ahci.p[cd_auto_unit].ch.d[0].disk != &cd)
+            cd_auto_remove();   /* the snapshot had no CD drive there */
     }
     free(p);
     return ok;

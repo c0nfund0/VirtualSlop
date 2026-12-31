@@ -257,7 +257,8 @@ int ctl_savestate(char *msg, size_t msgn);
  * Insert Guest Tools CD / Eject CD). Any thread, the lock NOT held.
  * ctl_cdrom_drive(): the drive changed - the -cdrom drive, else the
  * -guest-tools one; with tools the -guest-tools drive first - or NULL
- * (the machine has no CD drive: none is added while it runs).
+ * (the machine has no CD drive: -cd-drive off; none is added while it
+ * runs). Without -cdrom the -cdrom drive is -cd-drive's empty one.
  * ctl_cdrom_insert(): path (a file the user picked, trusted; NULL with
  * tools: the bundled vslop-tools.iso) into that drive, read-only;
  * ctl_cdrom_eject(): the drive empty. 1 = done; msg says what or why. */

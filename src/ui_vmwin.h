@@ -62,6 +62,7 @@ enum {
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
     VMC_LOCK,                /* Input > Lock the guest (0.7; the engine's ECAP_LOCK) */
     VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
+    VMC_CD_INSERT,           /* Devices > Insert disc... (0.7): any ISO the user picks into the CD drive */
     VMC_COUNT
 };
 
@@ -230,7 +231,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_RECEIVED: case VMC_SEND_FILES: return ECAP_FILES;
     case VMC_SCREENSHOT: return ECAP_SCREENSHOT;
     case VMC_RECORD: return ECAP_RECORD;
-    case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
+    case VMC_CD_INSERT: case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;

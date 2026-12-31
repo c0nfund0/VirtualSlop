@@ -266,7 +266,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-usb", { "-usb" } }, { "-audio", { "-audio", "wav:/d/out.wav" } }, { "-virtio-input", { "-virtio-input" } },
         { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } }, { "-tpm-protect", { "-tpm-protect", "none" } },
         { "-vga", { "-vga", "std" } }, { "-gpu3d", { "-gpu3d", "on" } }, { "-engine", { "-engine", "native" } }, { "-gpu", { "-gpu", "none" } }, { "-guest-os", { "-guest-os", "linux" } }, { "-secure-boot", { "-secure-boot", "off" } }, { "-guest-state", { "-guest-state", "/d/g.vmgs" } }, { "-hcs-mac", { "-hcs-mac", "00:15:5d:01:02:03" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
-        { "-agent", { "-agent", "off" } }, { "-rng", { "-rng", "off" } }, { "-noagent", { "-noagent" } }, { "-agent-dir", { "-agent-dir", "/d/recv" } },
+        { "-agent", { "-agent", "off" } }, { "-rng", { "-rng", "off" } }, { "-cd-drive", { "-cd-drive", "off" } }, { "-noagent", { "-noagent" } }, { "-agent-dir", { "-agent-dir", "/d/recv" } },
         { "-agent-clip", { "-agent-clip", "to-guest" } }, { "-agent-files", { "-agent-files", "from-guest" } },
         { "-share", { "-share", "docs=/home/me/My Docs,ro,uid=1000", "-share", "b=/srv/b,reserve=512" } },
         { "-snapdir", { "-snapdir", "/d/snaps" } }, { "-record", { "-record", "/d/run.mp4" } }, { "-capture-dir", { "-capture-dir", "/d/shots" } },

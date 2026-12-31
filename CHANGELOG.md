@@ -176,6 +176,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
   with a log to replay now opens read-only with the replay held in
   memory, the file unchanged.
 
+- An empty CD drive in every VM started without `-cdrom` or
+  `-guest-tools` (`-cd-drive on`, the default; `-cd-drive off` or vm.cfg
+  `cd-drive = off` leaves it out), so a disc can go in while the VM
+  runs. The VM window's Devices > Insert disc... opens a file picker for
+  any disc image, and Insert Guest Tools CD and the control port's
+  `cdrom insert` work without a CD given at start. The drive goes on the
+  highest free AHCI port or the IDE secondary master, so disks keep
+  their places and the boot order is unchanged. Machine snapshots and
+  saved states taken without the drive (by older vslops too) still load,
+  and the disc in the drive no longer refuses a load (docs/USAGE.md
+  "Changing the disc while the VM runs").
+
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc
   (`vslop-tools.iso`, in every package), no longer a separate file beside

@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/dev/dev_ata.* src/dev/dev_ahci.* src/bios/bios_disk.* src/ctl/control.c
+# covers: src/dev/dev_ata.* src/dev/dev_ahci.* src/bios/bios_disk.* src/ctl/control.c src/disk/drives.*
 # The control port's `cdrom insert|eject` (0.5) seen by a real Linux guest
 # (Alpine's kernel, sr_mod) on KVM, on IDE and on AHCI: the guest reads
 # disc A's first bytes from /dev/sr0; `cdrom insert` (a bare .iso name in
 # -snapdir on IDE, the bundled vslop-tools.iso beside vslop on AHCI) puts
 # disc B in and the guest's next read gives B's bytes (the unit attention
 # made it drop its cache); after `cdrom eject` reading fails (no medium).
+# Without -cdrom (0.7) the empty drive -cd-drive adds is there and takes
+# a disc while the guest runs.
 # Needs /dev/kvm, a static busybox, bsdtar, unsquashfs, python3 and
 # build/test-alpine.iso (tests/test_iso_boot.sh downloads it). Skips without.
 set -e
@@ -71,4 +73,21 @@ for bus in ide ahci; do
     tr -d '\r' <$L | grep -aq 'cd-gone-[0-9]' || fail "$bus: reading did not fail after eject" $L
     tr -d '\r' <$L | grep -aq 'cd-gone-60' && fail "$bus: the empty drive still read" $L
 done
-echo "PASS: cdrom insert/eject on KVM: IDE (a .iso by name) and AHCI (the bundled tools disc): a Linux guest reads the new disc, then none"
+# no -cdrom (0.7): the empty drive -cd-drive adds, on AHCI's highest free port; a disc put in later is read
+AKEYS="for m in $MODS; do insmod /lib/\$m.ko; done; sleep 2; echo cd-empty-\$(head -c 12 /dev/sr0 >/dev/null 2>&1 && echo read || echo none); \
+i=0; while [ \$i -lt 60 ]; do m=\$(head -c 12 /dev/sr0 2>/dev/null); [ \"\$m\" = vslop-cdA-ok ] && break; sleep 1; i=\$((i+1)); done; echo cd-later-\$m; \
+echo cd-done-\$((6*7)); poweroff -f\r"
+L=$W/auto.log
+P=cdt$$auto
+$W/bin/vslop -m 256 -ahci -kernel $W/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 150 -settle 2500 \
+    -failon 'Kernel panic|end trace' -expect cd-done-42 -snapdir $W -control pipe:$P \
+    -keys "$AKEYS" </dev/null >$L 2>&1 &
+VS=$!
+waitfor 'cd-empty-none' $L 90 || fail "no -cdrom: the guest found no empty drive, or read a disc" $L
+$CTL pipe:$P none cdrom | grep -q '^OK cdrom empty' || fail "no -cdrom: cdrom does not say empty" $L
+$CTL pipe:$P none disk | grep -q '5 (empty) (CD)' || fail "no -cdrom: the drive is not on AHCI port 5" $L
+$CTL pipe:$P none cdrom insert A.iso >$W/r 2>&1 || { cat $W/r; fail "no -cdrom: cdrom insert A.iso" $L; }
+waitfor 'cd-later-vslop-cdA-ok' $L 70 || fail "no -cdrom: the guest did not read the disc put in" $L
+wait $VS || fail "no -cdrom: the guest run" $L
+VS=
+echo "PASS: cdrom insert/eject on KVM: IDE (a .iso by name) and AHCI (the bundled tools disc): a Linux guest reads the new disc, then none; without -cdrom an empty drive (AHCI port 5) takes a disc later"

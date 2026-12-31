@@ -418,7 +418,12 @@ fixtures.
   them). x2APIC (on by default since 0.6.1) is the one option that may
   differ: a snapshot from before 0.6.1 (CPUs in xAPIC mode) loads with it on
   or off, but one taken with a CPU in x2APIC mode needs it on (refused
-  with x2APIC off, naming the setting).
+  with x2APIC off, naming the setting). The empty CD drive 0.7 adds to a
+  machine without one (`-cd-drive on`, the default) may differ too: a
+  file taken without it (any vslop before 0.7, or `-cd-drive off`) loads,
+  and the machine goes on without the drive until its next start; the
+  disc in that drive is not compared (the guest is told of a disc
+  change instead). A `-cdrom` drive is compared as before.
 - **TPM and UEFI files** have no vslop header, so vslop cannot say which
   vslop wrote them. A UEFI store fits only a firmware build with the
   same store size (OVMF's 2 MB and 4 MB builds differ).
