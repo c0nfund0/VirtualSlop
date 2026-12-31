@@ -13,7 +13,9 @@
  *   in run       inside the hypervisor's run call: the hypervisor's own
  *                exit and entry, and the guest's time since the last exit
  * Plus CPU 0's loop between two runs (control point, machine_poll() and
- * each device's poll in it, interrupt injection). Every 5 seconds, and
+ * each device's poll in it, interrupt injection) and the wait for the
+ * device lock after an exit; these lines give the longest one too (max,
+ * microseconds: docs/DISK_LOCKING.md). Every 5 seconds, and
  * when the run ends, a block of lines on stderr. Off: one test of a flag
  * per exit, nothing timed.
  *

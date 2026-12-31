@@ -182,6 +182,18 @@ moves those lines under a new version heading (docs/RELEASING.md).
   vslop.
 
 ### Fixed
+- The mouse, the keyboard and the guest's clock no longer stutter while a
+  guest writes heavily to a virtio-blk or NVMe disk. These disks ran each
+  request's host read, write and flush (and a VDI's block allocation)
+  while holding the lock every guest CPU, the window's input and the timer
+  need, so one slow host write held them all up, up to more than a second
+  on a busy host disk. Each virtio-blk disk and the NVMe controller now
+  have a worker thread that does the host I/O without that lock; the guest
+  CPU that asked goes straight back to the guest. Requests are still run
+  one at a time in order, a flush still waits for the writes before it,
+  snapshots wait for the workers to finish, and the image formats are
+  unchanged. `VSLOP_DEBUG=diskinline` turns the workers off
+  (docs/DISK_LOCKING.md).
 - Linux guest tools: on an X11 desktop that does not follow the VM
   window's size itself (Xfce, as in Kali), the agent now switches the
   screen to it (`--no-resize`: off).

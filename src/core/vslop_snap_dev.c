@@ -99,8 +99,10 @@ int snap_dev_lasting(void)
     return 1;
 }
 
-/* Load time, BEFORE the machine lock is taken for the apply pass: a device
- * with a host thread (the AHCI worker) must be idle, or applying the
+/* Load and save time, BEFORE the machine lock is taken for the apply pass
+ * or the save: a device with a host thread (the AHCI, virtio-blk and NVMe
+ * workers) must be idle (a save writes the RAM after letting go of the
+ * lock: nothing may change it meanwhile), or applying the
  * snapshot would drop its in-flight command (gen++) and the guest's command
  * would never complete - it errors only after the SCSI timeout (seen in CI:
  * "I/O error ... cmd_age=30s" right after a snapshot load). The vCPUs are
@@ -112,6 +114,14 @@ int snap_dev_quiesce(char *why, size_t whyn)
     g_snap_quiesce_calls++;
     if (ahci.pci && !ahci_quiesce()) {
         snprintf(why, whyn, "a SATA command is still running on the AHCI worker thread; try again in a moment");
+        return 0;
+    }
+    if (!vblk_quiesce()) {
+        snprintf(why, whyn, "virtio-blk requests are still running on the disk's worker thread; try again in a moment");
+        return 0;
+    }
+    if (!nvme_quiesce()) {
+        snprintf(why, whyn, "NVMe commands are still running on the disk's worker thread; try again in a moment");
         return 0;
     }
     return 1;
