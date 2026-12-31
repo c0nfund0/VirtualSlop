@@ -15,11 +15,13 @@
  *   3  bytes to port 1: u16 length, raw
  *   4  an agent message to port 1: u8 type, then a template (hello, clipboard,
  *      file start with a fuzzed name and size, data, end, cancel, done; the
- *      interface list and the reply of protocol 2) with fuzzed fields,
+ *      interface list and the reply of protocol 2; protocol 3's DROP_BEGIN,
+ *      which only the host may send) with fuzzed fields,
  *      split over 1-3 writes
  *   5  BAR0 write: u16 offset, u8 size, u64 value;  6  BAR0 read
  *   7  the host's side: clipboard to the guest, a drop, a status, a busy
- *      check; protocol 2 requests, their results, agent ip, a time sync
+ *      check; protocol 2 requests, their results, agent ip, a time sync;
+ *      a batch of dropped files (protocol 3) and its progress
  *   8  poll;  9  device reset and set-up again (u32 features)
  *   10 the guest's port: take what the host sent (used receive buffers)
  *   11 snapshot section saved and loaded back
@@ -144,6 +146,7 @@ static void agent_msg(void)
         }
         break; }
     case AGP_REPLY: agp_p32(b, g8() % 8); agp_p16(b + 4, (uint16_t)(g8() % 14)); agp_p16(b + 6, (uint16_t)(g8() % 6)); n = 8; break;
+    case AGP_DROP_BEGIN: agp_p32(b, g8() % 4); agp_p32(b + 4, g16()); n = 8; break;   /* the host's message, from the guest */
     default: n = g8(); memset(b, 0, n); break;
     }
     if (g8() & 1) n = (uint32_t)(n + (g8() % 5)) - 2u;   /* lengths a little off */
@@ -209,7 +212,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 6: { uint16_t off = g16(); (void)mr(off % 0x4000, (int)(1u << (g8() % 4))); break; }
         case 7: {
             char err[128];
-            switch (g8() % 9) {
+            switch (g8() % 10) {
             case 0: { char t[64]; uint32_t n = g8() % 64; for (uint32_t i = 0; i < n; i++) t[i] = (char)(g8() | 0x20); agent_clip_to_guest(t, n); break; }
             case 1: agent_send_name("seed.bin", err, sizeof err); break;
             case 2: agent_send_path(XFER "/seed.bin", err, sizeof err); break;
@@ -218,6 +221,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             case 5: agent_result(g8() % AGENT_REQ_N, g8() % 8); break;
             case 6: { char s[4096]; agent_ip(s, 1 + g16() % sizeof s, 0); break; }
             case 7: agent_time_sync_soon(); host_sleep_ms(g16()); break;
+            case 8: {   /* a drop of several files (protocol 3 batches), some missing */
+                const char *ps[3] = { XFER "/seed.bin", XFER "/missing", XFER "/seed.bin" };
+                AgentDropState ds;
+                agent_send_paths(ps, 1 + g8() % 3, err, sizeof err);
+                agent_drop_state(&ds);
+                break; }
             default: { const char *why; uint32_t gen = 0; size_t n; agent_busy(&why); free(agent_clip_from_guest(&gen, &n)); break; }
             }
             break; }

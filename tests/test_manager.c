@@ -832,6 +832,11 @@ static void service_tests(void)
               mgr_other_get(&back, "virtio-input") && !*mgr_other_get(&back, "virtio-input"), "read back: %s", e);
         CHECK(mgr_other_flag(&back, "virtio-input", 0) && !mgr_other_get(&back, "virtio-input"), "virtio-input off");
         /* hyperv: the tick box's value; a hand-written list is kept, off is no line */
+        CHECK(!mgr_agent_files_on(NULL) && !mgr_agent_files_on("off") && !mgr_agent_files_on("") && mgr_agent_files_on("both") &&
+              mgr_agent_files_on("to-guest"), "agent-files: ticked unless absent or off (the default since 0.7.0)");
+        CHECK(!mgr_agent_files_value(NULL, 0) && !mgr_agent_files_value("both", 0) && !strcmp(mgr_agent_files_value(NULL, 1), "both") &&
+              !strcmp(mgr_agent_files_value("off", 1), "both") && !strcmp(mgr_agent_files_value("from-guest", 1), "from-guest") &&
+              !strcmp(mgr_agent_files_value("junk", 1), "both"), "agent-files: unticked no line, ticked both or the file's direction");
         CHECK(!mgr_hyperv_value(NULL, 0) && !mgr_hyperv_value("on", 0) && !mgr_hyperv_value("relaxed,time", 0), "hyperv unticked: no line");
         CHECK(!strcmp(mgr_hyperv_value(NULL, 1), "on") && !strcmp(mgr_hyperv_value("off", 1), "on") && !strcmp(mgr_hyperv_value("", 1), "on"),
               "hyperv ticked: on");

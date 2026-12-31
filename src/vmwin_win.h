@@ -55,6 +55,7 @@
 
 typedef struct {
     int paused, crashed, agent, kbd_fi, mouse_cap;
+    int agent_files;         /* files may go to the guest (-agent-files both or to-guest): Send files */
     int snapshot;            /* snapshots can be made (control port module, not crashed for load) */
     int recording;           /* a screen recording runs (host_record.h) */
     int savestate;           /* Save state can run (a -config VM with a disk it writes) */
@@ -228,7 +229,7 @@ static void vmwin_update(HMENU m)
     VMW_EN(VMC_SNAP_SAVE, s.snapshot);
     VMW_EN(VMC_SAVESTATE, s.savestate && !s.crashed);
     VMW_EN(VMC_SNAP_LOAD, s.snapshot && !s.crashed);
-    VMW_EN(VMC_SEND_FILES, s.agent);
+    VMW_EN(VMC_SEND_FILES, s.agent && s.agent_files);
     VMW_EN(VMC_RECEIVED, s.agent);
     VMW_EN(VMC_RELEASE_MOUSE, s.mouse_cap);
     {

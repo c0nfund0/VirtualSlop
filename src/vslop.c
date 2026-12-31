@@ -4088,6 +4088,15 @@ static void win_note(const char *fmt, ...)
     win_flash_until = GetTickCount() + 5000;
     fprintf(stderr, "vslop: %s\n", win_flash);
 }
+/* The same in the title only, not logged: progress, renewed by the timer. */
+static void win_progress(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(win_flash, sizeof win_flash, fmt, a);
+    va_end(a);
+    win_flash_until = GetTickCount() + 2000;
+}
 static void win_title(HWND h)
 {
     static char last[1400], m[768];
@@ -4219,6 +4228,7 @@ static void agent_clip_in(HWND h)
     if (!win_focused(h) && GetTickCount() - agent_unfocus_tick > 2000) return;   /* waits for the focus */
     agw_clip_in(h, &agent_clip_seen);
 }
+static void agent_drop_tick(void);
 /* From WM_TIMER: the guest's clipboard, and ours once the agent comes up. */
 static void agent_tick(HWND h)
 {
@@ -4227,8 +4237,34 @@ static void agent_tick(HWND h)
     if (c && !agent_was_connected && win_focused(h)) agent_clip_out(h);
     agent_was_connected = c;
     agent_clip_in(h);
+    agent_drop_tick();
 }
-static void agent_drop(HWND h, HDROP d) { agw_drop(h, d); }
+/* Files for the guest went out as one batch (agent_win.h): said, and what
+ * was refused; the title shows the progress (agent_drop_tick()). */
+static void win_files_said(HWND h, int sent, const char *err)
+{
+    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", (unsigned)sent);
+    if (err[0]) {
+        wchar_t m[300];
+        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
+        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    }
+    win_title(h);
+}
+static void agent_drop(HWND h, HDROP d)
+{
+    char err[256];
+    int sent = agw_drop(d, err, sizeof err);
+    win_files_said(h, sent, err);
+}
+/* From WM_TIMER: the batch going to the guest, and how it ended. */
+static void agent_drop_tick(void)
+{
+    char m[320];
+    int k = agw_drop_tick(m, sizeof m);
+    if (k == 1) win_progress("%s", m);
+    else if (k == 2) win_note("%s", m);
+}
 static void agent_open_folder(HWND h) { agw_open_folder(h); }
 
 /* ------------------------------------------- the menu bar's commands
@@ -4608,12 +4644,7 @@ static void win_send_files(HWND h)
     char err[256];
     int sent = agw_send_dialog(h, err, sizeof err);
     if (sent < 0) { win_filedlg_failed(h); return; }
-    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", (unsigned)sent);
-    if (err[0]) {
-        wchar_t m[300];
-        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
-        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
-    }
+    if (sent || err[0]) win_files_said(h, sent, err);
 }
 /* View > Save a screenshot / Start recording: into the capture folder
  * (host_record.h: -capture-dir, else the VM's folder\screenshots with
@@ -4704,6 +4735,7 @@ static void win_state(VmwState *s)
     s->paused = ctl_paused != 0;
     s->crashed = vm_crashed != 0;
     s->agent = g_vser != 0;
+    s->agent_files = g_vser && agent_files_to_guest();
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = !win_snap_busy;
@@ -5542,7 +5574,8 @@ static void window_create(void)
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
-        if (agw_drop_ok()) DragAcceptFiles(g_hwnd, TRUE);   /* not elevated: agent_win.h */
+        /* off for the VM, or vslop elevated (agent_win.h): no drop cursor at all */
+        DragAcceptFiles(g_hwnd, agent_files_to_guest() && agw_drop_ok());
     }
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);

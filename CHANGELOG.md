@@ -230,11 +230,30 @@ moves those lines under a new version heading (docs/RELEASING.md).
   snapshot images' data blocks it has read (so it ends at 100%), and the
   manager's Snapshots window shows that line with a bar that fills,
   instead of only a busy marquee.
+- Drag and drop of files between the host and the guest, through the
+  guest agent, off by default and turned on per VM (vslop-manager
+  Settings > Shared folders > "Drag and drop", or `-agent-files both`).
+  Files dropped together on the VM window, or chosen in Devices > Send
+  files to the guest..., go as one batch; the window's title shows the
+  progress and how many arrived, and the 0.7 guest agent (protocol 3)
+  opens its Downloads\vslop folder once they are all in (Linux:
+  `xdg-open` on a desktop, `--no-open` to stop it). The manager also sets
+  the host folder files from the guest go to ("Files from the guest go
+  to", `-agent-dir`). Files from the guest whose names Explorer would
+  read just by showing the folder (`.lnk`, `.url`, `.scf`,
+  `desktop.ini`, ...) get a `_` at the end of the name, and a run takes
+  at most 10000 files from the guest. Older guest agents keep working
+  without the folder being opened once per drop.
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc
   (`vslop-tools.iso`, in every package), no longer a separate file beside
   vslop.
+- The guest agent's file transfer (`-agent-files`, vm.cfg `agent-files`)
+  is off by default: drops on the window, the control port's `drop` and
+  the guest's Send to > VirtualSlop host need `agent-files = both` (or the
+  manager's new "Drag and drop" tick box) for the VM. A VM that used file
+  transfer before needs that line. The clipboard stays on.
 
 ### Fixed
 - vslop-manager: the "Show:" row above the VM list sometimes took half the

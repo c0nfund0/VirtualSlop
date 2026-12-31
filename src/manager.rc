@@ -168,7 +168,12 @@ BEGIN
     PUSHBUTTON      "&Add folder...", IDC_SHARE_ADD, 108, 150, 60, 14
     PUSHBUTTON      "C&hange...", IDC_SHARE_EDIT, 172, 150, 60, 14
     PUSHBUTTON      "&Remove", IDC_SHARE_REMOVE, 236, 150, 60, 14
-    LTEXT           "A Linux guest mounts a folder by its name: mount -t virtiofs NAME /mnt. A Windows guest needs viofs and WinFsp from the guest tools disc; the folder then appears as a drive.", 3500, 108, 172, 315, 34
+    LTEXT           "A Linux guest mounts a folder by its name: mount -t virtiofs NAME /mnt. A Windows guest needs viofs and WinFsp from the guest tools disc; the folder then appears as a drive.", 3500, 108, 168, 315, 26
+    AUTOCHECKBOX    "&Drag and drop: files to and from the guest (needs the guest agent)", IDC_AGENTFILES, 108, 198, 315, 10
+    LTEXT           "Files from the &guest go to:", 3501, 118, 214, 90, 8
+    EDITTEXT        IDC_AGENTDIR, 210, 212, 155, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Browse...", IDC_AGENTDIR_BROWSE, 369, 211, 54, 14
+    LTEXT           "Files dropped on the VM window land in the guest's Downloads\\vslop folder. In the guest, Send to > VirtualSlop host (Windows) or vslop-agent send FILE (Linux) puts files in the folder above (empty: vslop-transfer in the VM's folder). Off, the guest can put no file on this computer.", 3502, 118, 230, 305, 34
 
     /* 6 Sound */
     AUTOCHECKBOX    "Sou&nd card (Intel HD Audio), played on this computer's speakers", IDC_AUDIO, 108, 30, 315, 10

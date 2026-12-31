@@ -159,8 +159,8 @@ The menu bar:
 - **Devices**: USB devices (attach or detach a device that is already
   shared, by its bus ID, and the steps to share one; "USB devices from
   the host" below), Send
-  files to the guest..., Open received files (both need `-agent`, the
-  guest agent), Insert disc..., Insert Guest Tools CD, Eject CD, Attach disk..., Detach
+  files to the guest... (needs the guest agent and file transfer on for
+  the VM: `-agent-files both`), Open received files, Insert disc..., Insert Guest Tools CD, Eject CD, Attach disk..., Detach
   disk ("Adding a disk to a running VM").
 - **View**: Full screen, Fit the window to the guest screen, Save a
   screenshot, Start recording / Stop recording ("Screenshots and
@@ -1459,9 +1459,9 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
   `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-audio`, `-control` or
   `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
   with a warning)
-- the guest agent only with `-agent` (not because of `-guest-tools`), and
-  its file transfer only with `-agent-files both` (or `to-guest`,
-  `from-guest`)
+- the guest agent only with `-agent` (not because of `-guest-tools`); its
+  file transfer is off as everywhere since 0.7.0 (`-agent-files both`, or
+  `to-guest`, `from-guest`, turns it on)
 - kept: the platform devices (PIC, PIT, I/O APIC, CMOS, PCI bridges, ACPI,
   fw_cfg, the firmware's flash, the PS/2 keyboard controller for the
   firmware and the reset line, COM1), `-tpm`, `-bios-vars`
@@ -2429,13 +2429,31 @@ whether it is connected.
 - Copy on the host, click into the vslop window, paste in the guest; copy
   in the guest, paste on the host. Text copied while the vslop window is
   not focused is sent when you click into it.
-- Drop files on the vslop window: they land in the guest's
-  `Downloads\vslop` (Windows) or `~/Downloads/vslop` (Linux).
+**Drag and drop and file transfer are off by default** (since 0.7.0),
+per VM: tick Settings > Shared folders > "Drag and drop" in
+vslop-manager, or give `-agent-files both` (vm.cfg `agent-files = both`;
+`to-guest` or `from-guest` for one direction only). Off, the window
+takes no drops and the guest can put no file on the host.
+
+- Drop files on the vslop window (or Devices > Send files to the
+  guest...): they land in the guest's `Downloads\vslop` (Windows) or
+  `~/Downloads/vslop` (Linux). Files dropped together are one batch: the
+  title shows "to the guest: file 2 of 5, NAME 40%", then how many
+  arrived, and the guest agent of the 0.7 guest tools opens the folder
+  once when they are all in (Linux: with `xdg-open` on a desktop;
+  `vslop-agent --no-open` turns that off). At most 64 files at once.
 - From the guest: right-click > Send to > VirtualSlop host (Windows) or
   `vslop-agent send FILE...` (Linux). Files land in the host's
-  `-agent-dir` folder (default `vslop-transfer` next to where vslop runs;
-  the window's title-bar menu has "Open received files"). Folders are not
-  sent; zip them first. Existing files are never replaced.
+  `-agent-dir` folder (the manager's "Files from the guest go to"; default
+  `vslop-transfer` next to where vslop runs, the VM's folder for the
+  manager; the window's title-bar menu has "Open received files"). The
+  host never takes a path from the guest: only the name, cleaned
+  (separators, `:`, `..`, device names such as `CON` and control
+  characters cannot get through), never replacing a file; shortcut and
+  shell files that Explorer would read just by showing the folder
+  (`.lnk`, `.url`, `.scf`, `desktop.ini`, ...) get a `_` at the end of
+  their name (`x.url_`); at most 16 GiB a file, 64 GiB and 10000 files a
+  run. Folders are not sent; zip them first.
 - Linux on an X11 desktop that does not follow the VM window's size by
   itself (Xfce, as in Kali): the agent switches the screen to that size
   with `xrandr`: on Xfce at once, elsewhere after 1.5 seconds. Desktops
@@ -2472,9 +2490,9 @@ the port directly. See docs/GUEST_AGENT.md "Service mode" for the pipe
 ACL, the port-ACL transaction and rollback.
 
 Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
-`-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port
+`-agent-files both|to-guest|from-guest|off` (default off since 0.7.0), `-agent off` (or `-noagent`). The control port
 has `agent` (status), `clipboard` / `clipboard set TEXT`, `drop NAME`
-(a file in `-agent-dir`), `agent ip` (the guest's interfaces, one line:
+(a file in `-agent-dir`; needs `-agent-files both` or `to-guest`), `agent ip` (the guest's interfaces, one line:
 `OK ip NAME MAC ADDR/PREFIX ...; ...`), `agent shutdown`, `agent reboot`
 and `agent time-sync`. These replies are a stable format from 0.4 on. Design and protocol: docs/GUEST_AGENT.md;
 what a hostile guest can and cannot do: SECURITY.md "Guest agent".

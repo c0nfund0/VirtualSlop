@@ -115,6 +115,10 @@ int main(void)
     CHECK(parse("-agent", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 1);
     CHECK(parse("-noagent", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 0);
     CHECK(parse("-noagent", "-agent", "on", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 1);
+    /* its file transfer (drag and drop) off unless the owner turns it on (0.7.0) */
+    CHECK(!agent_files_to_guest());
+    CHECK(parse("-agent-files", "both", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(agent_files_to_guest());
+    CHECK(parse("-agent-files", "off", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(!agent_files_to_guest());
     /* -nested [on]: explicit; the last word wins (a -config line, then the command line) */
     CHECK(parse("-nested", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1 && vm_opts.nested_opt == 1);
     CHECK(parse("-nested", "on", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1 && vm_opts.nested_opt == 1);

@@ -17,7 +17,12 @@
  *    families, prefixes, truncation, trailing bytes), requests and their
  *    answers by id (unasked answers, floods, an old agent, UNKNOWN,
  *    DENIED), the time sent, the automatic sync after a snapshot load and
- *    its rate limit, a clean shutdown falling back to the power button.
+ *    its rate limit, a clean shutdown falling back to the power button;
+ *  - protocol 3 (test_proto3, test_drop): DROP_BEGIN/END's codec with
+ *    hostile bodies, names Explorer would parse made harmless, a dropped
+ *    batch announced to a protocol 3 guest only, its progress and its
+ *    end (files missing, the guest refusing one, a reconnect in the
+ *    middle), the cap on files from the guest per run.
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
@@ -993,6 +998,221 @@ static void test_requests(void)
     CHECK(!agent_connected() && agent_request(AGENT_REQ_INFO, 0, &id) == AGENT_R_NOAGENT, "reset: no agent to ask");
 }
 
+/* ------------------------------------------------------------ protocol 3 */
+static void test_proto3(void)
+{
+    uint8_t b[16];
+    uint32_t bt, nf;
+    agp_p32(b, 7); agp_p32(b + 4, 3);
+    CHECK(agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf) && bt == 7 && nf == 3, "DROP_BEGIN 7, 3 files");
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 7, &bt, &nf) && !agp_parse_drop(AGP_DROP_BEGIN, b, 9, &bt, &nf), "DROP_BEGIN of 7 or 9 bytes refused");
+    CHECK(!agp_parse_drop(AGP_FILE_END, b, 8, &bt, &nf), "another type refused");
+    agp_p32(b + 4, 0);
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf), "a batch of no files refused");
+    CHECK(agp_parse_drop(AGP_DROP_END, b, 8, &bt, &nf) && nf == 0, "DROP_END: none received is fine");
+    agp_p32(b + 4, AGP_DROP_FILES_MAX + 1);
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf) && !agp_parse_drop(AGP_DROP_END, b, 8, &bt, &nf), "over AGP_DROP_FILES_MAX refused");
+    agp_p32(b + 4, 0xFFFFFFFFu);
+    CHECK(!agp_parse_drop(AGP_DROP_END, b, 8, &bt, &nf), "u32 max refused");
+    agp_p32(b, 0); agp_p32(b + 4, 1);
+    CHECK(!agp_parse_drop(AGP_DROP_BEGIN, b, 8, &bt, &nf), "batch 0 refused");
+    static const struct { const char *in, *out; } dn[] = {
+        { "a.url", "a.url_" }, { "A.LNK", "A.LNK_" }, { "x.scf", "x.scf_" }, { "lib.Library-MS", "lib.Library-MS_" },
+        { "s.searchConnector-ms", "s.searchConnector-ms_" }, { "desktop.ini", "desktop.ini_" }, { "DESKTOP.INI", "DESKTOP.INI_" },
+        { "autorun.inf", "autorun.inf_" }, { "a.lnk.txt", "a.lnk.txt" }, { "lnk", "lnk" }, { "url.txt", "url.txt" },
+        { "my desktop.ini.bak", "my desktop.ini.bak" }, { "x.urls", "x.urls" }, { ".lnk", ".lnk_" },
+    };
+    for (size_t i = 0; i < sizeof dn / sizeof dn[0]; i++) {
+        char o[AGP_NAME_OUT + 2];
+        snprintf(o, sizeof o, "%s", dn[i].in);
+        size_t k = agp_name_defuse(o, sizeof o);
+        CHECK(k == strlen(dn[i].out) && !strcmp(o, dn[i].out), "defuse \"%s\" -> \"%s\" (got \"%s\")", dn[i].in, dn[i].out, o);
+    }
+    /* a cleaned name of the longest length still fits with its '_' */
+    char big[300], o[AGP_NAME_OUT + 2];
+    memset(big, 'a', 250); memcpy(big + 250, ".url", 5);
+    size_t k = agp_name_clean((const uint8_t *)big, 254, o);
+    CHECK(k == AGP_NAME_OUT && agp_name_defuse(o, sizeof o) == AGP_NAME_OUT + 1 && !strcmp(o + AGP_NAME_OUT - 4, ".url_"), "longest .url name defused");
+    snprintf(o, 7, "%s", "ab.url");
+    CHECK(agp_name_defuse(o, 7) == 0, "no room for the '_': refused");
+    CHECK(!strcmp(agp_err_text(AGP_E_LIMIT), "too many files"), "AGP_E_LIMIT's text");
+}
+
+static GMsg *gm_nth(uint16_t type, int k)
+{
+    for (int i = 0; i < ngm; i++) if (gm[i].type == type && k-- == 0) return &gm[i];
+    return NULL;
+}
+static int gm_index(uint16_t type)
+{
+    for (int i = 0; i < ngm; i++) if (gm[i].type == type) return i;
+    return -1;
+}
+/* The guest takes every file the host sends: FILE_DONE with st after each END. */
+static int gfile_answered;            /* FILE_ENDs guest_take() answered */
+static void guest_take(uint32_t st, int rounds)
+{
+    for (int r = 0; r < rounds; r++) {
+        pump(20);
+        if (gfile_end > gfile_answered) {
+            uint8_t dn[8];
+            gfile_answered = gfile_end;
+            agp_p32(dn, gfile_id); agp_p32(dn + 4, st);
+            msg_write(AGP_FILE_DONE, dn, 8);
+            pump(1);
+        }
+    }
+}
+static void mkfile(const char *name, size_t n, char *path, size_t cap)
+{
+    snprintf(path, cap, "%s/%s", DIRP, name);
+    FILE *f = fopen(path, "wb");
+    for (size_t i = 0; f && i < n; i++) fputc((int)(i & 0xFF), f);
+    if (f) fclose(f);
+}
+static void test_drop(void)
+{
+    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    handshake();
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    CHECK(agent_connected() && agent_files_to_guest(), "a protocol 3 guest connected, files allowed");
+    char p1[512], p2[512], p3[512], miss[512], err[256];
+    mkfile("d1.bin", 70000, p1, sizeof p1);
+    mkfile("d2.txt", 10, p2, sizeof p2);
+    mkfile("d3", 0, p3, sizeof p3);
+    snprintf(miss, sizeof miss, "%s/not-there", DIRP);
+    AgentDropState ds;
+    agent_drop_state(&ds);
+    uint32_t gen0 = ds.gen;
+
+    /* three files dropped together: one batch, announced first, ended last */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    const char *three[] = { p1, p2, p3 };
+    CHECK(agent_send_paths(three, 3, err, sizeof err) == 3, "three files queued (%s)", err);
+    pump(4);
+    CHECK(agent_drop_state(&ds) && ds.files == 3 && ds.ok == 0, "a batch of 3 going on (%d %u)", ds.active, ds.files);
+    GMsg *b = gm_find(AGP_DROP_BEGIN);
+    int ib = gm_index(AGP_DROP_BEGIN), is = gm_index(AGP_FILE_START);
+    CHECK(b && b->len == 8 && agp_g32(b->b + 4) == 3 && ib >= 0 && ib < is, "DROP_BEGIN (3 files) before the first FILE_START");
+    uint32_t batch = b ? agp_g32(b->b) : 0;
+    CHECK(batch != 0, "the batch has an id");
+    CHECK(!gm_find(AGP_DROP_END), "no DROP_END while files are going");
+    guest_take(AGP_E_OK, 30);
+    GMsg *e = gm_find(AGP_DROP_END);
+    CHECK(gfile_end == 3 && e && e->len == 8 && agp_g32(e->b) == batch && agp_g32(e->b + 4) == 3, "DROP_END after the third file, 3 well (%d)", gfile_end);
+    CHECK(gm_index(AGP_DROP_END) > gm_index(AGP_FILE_END), "the end after the files");
+    CHECK(!agent_drop_state(&ds) && ds.gen == gen0 + 1 && ds.ok == 3 && ds.failed == 0, "the batch over: 3 of 3 (gen %u)", ds.gen);
+    const char *why;
+    CHECK(!agent_busy(&why), "not busy after the batch");
+
+    /* a missing file and one the guest refuses: counted, and the end says 1 */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    const char *mixed[] = { miss, p2 };
+    CHECK(agent_send_paths(mixed, 2, err, sizeof err) == 2, "two queued, one missing");
+    guest_take(AGP_E_NOSPACE, 10);
+    e = gm_find(AGP_DROP_END);
+    CHECK(e && agp_g32(e->b + 4) == 0, "DROP_END: none received well");
+    CHECK(!agent_drop_state(&ds) && ds.ok == 0 && ds.failed == 2 && ds.gen == gen0 + 2, "both counted as failed (%u %u)", ds.ok, ds.failed);
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    CHECK(agent_send_paths(mixed, 2, err, sizeof err) == 2, "again");
+    guest_take(AGP_E_OK, 10);
+    e = gm_find(AGP_DROP_END);
+    CHECK(e && agp_g32(e->b + 4) == 1 && !agent_drop_state(&ds) && ds.ok == 1 && ds.failed == 1, "1 of 2: the missing one failed");
+
+    /* a single `drop` is a batch of one */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    CHECK(agent_send_name("d2.txt", err, sizeof err), "drop d2.txt (%s)", err);
+    guest_take(AGP_E_OK, 10);
+    b = gm_find(AGP_DROP_BEGIN); e = gm_find(AGP_DROP_END);
+    CHECK(b && agp_g32(b->b + 4) == 1 && e && agp_g32(e->b + 4) == 1, "one file: DROP_BEGIN 1 and DROP_END 1");
+
+    /* more than fit in the queue: the first AGENT_QUEUE taken, one batch */
+    {
+        static const char *many[AGENT_QUEUE + 5];
+        for (int i = 0; i < AGENT_QUEUE + 5; i++) many[i] = p3;
+        gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+        CHECK(agent_send_paths(many, AGENT_QUEUE + 5, err, sizeof err) == AGENT_QUEUE && strstr(err, "at most"), "%d of %d queued: %s", AGENT_QUEUE, AGENT_QUEUE + 5, err);
+        guest_take(AGP_E_OK, 200);
+        e = gm_find(AGP_DROP_END);
+        CHECK(gfile_end == AGENT_QUEUE && e && agp_g32(e->b + 4) == AGENT_QUEUE && count_type(AGP_DROP_BEGIN) == 1, "all %d in one batch (%d ends)", AGENT_QUEUE, gfile_end);
+    }
+
+    /* the guest goes away mid-batch: the rest goes to its next session, announced again */
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    rx_size = 1024;
+    for (uint16_t i = 0; i < 128; i++) desc(Q_RX1, i, RXB + (uint64_t)rx_size * i, rx_size, VIRTQ_DESC_F_WRITE, 0);
+    const char *two[] = { p1, p2 };
+    CHECK(agent_send_paths(two, 2, err, sizeof err) == 2, "two queued");
+    pump(2);
+    ctl_send(1, 6, 0, 8);              /* the guest closes the port during d1.bin */
+    rx_size = 4096;
+    for (uint16_t i = 0; i < 128; i++) desc(Q_RX1, i, RXB + (uint64_t)rx_size * i, rx_size, VIRTQ_DESC_F_WRITE, 0);
+    ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    guest_take(AGP_E_OK, 10);
+    b = gm_find(AGP_DROP_BEGIN); e = gm_find(AGP_DROP_END);
+    CHECK(b && e && agp_g32(b->b) == batch + 5 && agp_g32(e->b + 4) == 1 && gfile_end == 1, "after the reconnect: announced again, d2 received, 1 well");
+    CHECK(!agent_drop_state(&ds) && ds.failed == 1, "d1.bin counted as failed");
+
+    /* a protocol 2 guest: no DROP messages, the files still go */
+    hello_v(2, AGP_CAP_ALL | AGP_CAP_V2);
+    gm_clear(); gfile_start = gfile_end = gfile_answered = 0;
+    CHECK(agent_send_paths(three, 3, err, sizeof err) == 3, "three to an old guest");
+    guest_take(AGP_E_OK, 30);
+    CHECK(gfile_end == 3 && !gm_find(AGP_DROP_BEGIN) && !gm_find(AGP_DROP_END), "an old guest gets the files and no DROP_* (%d)", gfile_end);
+
+    /* the guest sending the host's messages: ignored, the session goes on */
+    uint8_t m[8];
+    agp_p32(m, 1); agp_p32(m + 4, 1);
+    msg_write(AGP_DROP_BEGIN, m, 8); msg_write(AGP_DROP_END, m, 8); msg_write(AGP_DROP_END, m, 3);
+    pump(2);
+    CHECK(agent_connected(), "DROP_* from the guest ignored");
+
+    /* names Explorer would parse land harmless */
+    hello_v(3, AGP_CAP_ALL | AGP_CAP_DROP);
+    static const uint8_t data[16] = "0123456789abcdef";
+    gm_clear();
+    send_file(300, "evil.url", data, 16, 16, 1);
+    send_file(301, "desktop.ini", data, 16, 16, 1);
+    send_file(302, "x.LNK.", data, 16, 16, 1);
+    send_file(303, "evil.url", data, 16, 16, 1);
+    CHECK(done_status(300) == AGP_E_OK && file_is("evil.url_", data, 16), "evil.url -> evil.url_");
+    CHECK(done_status(301) == AGP_E_OK && file_is("desktop.ini_", data, 16), "desktop.ini -> desktop.ini_");
+    CHECK(done_status(302) == AGP_E_OK && file_is("x.LNK_", data, 16), "x.LNK. -> x.LNK_");
+    CHECK(done_status(303) == AGP_E_OK && file_is("evil (1).url_", data, 16), "a second evil.url -> evil (1).url_");
+    struct stat st;
+    char q[512];
+    snprintf(q, sizeof q, "%s/evil.url", DIRP);
+    CHECK(stat(q, &st) != 0, "no evil.url on the host");
+
+    /* the cap on files from the guest per run: the next ones refused */
+    int refused_at = -1;
+    for (int i = 0; i < (int)AGENT_RUN_FILES + 2 && refused_at < 0; i++) {
+        char nm[32];
+        snprintf(nm, sizeof nm, "n%d", i);
+        uint8_t h[48];
+        size_t nl = strlen(nm);
+        agp_p32(h, 1000 + (uint32_t)i); agp_p32(h + 4, 0); agp_p64(h + 8, 0); memcpy(h + 16, nm, nl);
+        msg_write(AGP_FILE_START, h, (uint32_t)(16 + nl));
+        agp_p32(h, 1000 + (uint32_t)i);
+        msg_write(AGP_FILE_END, h, 4);
+        if (i % 64 == 0 || i > (int)AGENT_RUN_FILES - 40) {
+            gm_clear();
+            pump(1);
+            for (int k = 0; k < ngm; k++)
+                if (gm[k].type == AGP_FILE_DONE && agp_g32(gm[k].b + 4) == AGP_E_LIMIT) { refused_at = (int)agp_g32(gm[k].b) - 1000; break; }
+        }
+    }
+    CHECK(refused_at > 0 && refused_at < (int)AGENT_RUN_FILES, "files past AGENT_RUN_FILES refused with AGP_E_LIMIT (at %d)", refused_at);
+    snprintf(q, sizeof q, "%s/n%d", DIRP, refused_at);
+    CHECK(stat(q, &st) != 0, "the refused file is not on the host");
+    CHECK(agent_connected(), "the session goes on after the limit");
+    (void)gm_nth;
+    mw(0x14, 1, 0);
+}
+
 int main(void)
 {
     ram_size = 64u << 20; ram_high = 0;
@@ -1013,6 +1233,8 @@ int main(void)
     fprintf(stderr, "-- agent\n");  test_agent();
     fprintf(stderr, "-- proto 2\n"); test_proto2();
     fprintf(stderr, "-- requests\n"); test_requests();
+    fprintf(stderr, "-- proto 3\n"); test_proto3();
+    fprintf(stderr, "-- drop\n"); test_drop();
     gm_clear();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

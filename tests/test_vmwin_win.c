@@ -48,7 +48,7 @@ static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
 static void st_state(VmwState *s)
 {
-    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
+    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
     s->ndisk = st_ndisk;
     for (int i = 0; i < st_ndisk; i++) {

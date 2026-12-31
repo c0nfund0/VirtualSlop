@@ -1319,6 +1319,8 @@ static void hv_agent_tick(HWND h)
     if (c && !hv.agent_was && hv_front()) agw_clip_out(h);   /* ours once the agent comes up */
     hv.agent_was = c;
     if (hv_front() || GetTickCount64() - hv.unfocus_ms <= 2000) agw_clip_in(h, &hv.clip_seen);
+    char m[320];
+    if (agw_drop_tick(m, sizeof m)) hv_note(h, m);   /* files going to the guest, and how they arrived */
 }
 /* the guest tools not connected: what the user most likely needs, said
  * where a file or the clipboard would go (Send files, a drop) */
@@ -1338,11 +1340,12 @@ static int hv_agent_ready(HWND h)
     MessageBoxW(h, HV_AGENT_MISSING, L"VirtualSlop", MB_OK | MB_ICONWARNING);
     return 0;
 }
-static void hv_send_files(HWND h)
+/* files for the guest, from the dialog (drop NULL) or dropped on the window */
+static void hv_send_files(HWND h, HDROP drop)
 {
     char err[256], m[300];
-    if (!hv_agent_ready(h)) return;
-    int sent = agw_send_dialog(h, err, sizeof err);
+    if (!hv_agent_ready(h)) { if (drop) DragFinish(drop); return; }
+    int sent = drop ? agw_drop(drop, err, sizeof err) : agw_send_dialog(h, err, sizeof err);
     if (sent < 0) hv_note(h, "the file dialog did not open");
     else if (err[0]) { snprintf(m, sizeof m, "files to the guest: %s", err); hv_note(h, m); }
     else if (sent) { snprintf(m, sizeof m, "%d file(s) going to the guest (Downloads\\vslop there)", sent); hv_note(h, m); }
@@ -1378,7 +1381,7 @@ static void hv_cmd(HWND h, int cmd)
     case VMC_RELEASE_MOUSE: hcs_fast_release_mouse(); hv_title(); break;
     case VMC_SCREENSHOT: hv_screenshot(h); break;
     case VMC_FIT: hv_fit(h); break;
-    case VMC_SEND_FILES: hv_send_files(h); break;
+    case VMC_SEND_FILES: hv_send_files(h, NULL); break;
     case VMC_RECEIVED: if (hv.v->agent) agw_open_folder(h); break;
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
@@ -1410,6 +1413,7 @@ static void hv_state(VmwState *s)
     if (hv.fast) hcs_fast_state(&st);
     s->mouse_cap = st.mouse_captured;
     s->agent = hv.v->agent;
+    s->agent_files = hv.v->agent && agent_files_to_guest();
     hv.ops.view_fast = hv.mode;
 }
 
@@ -1462,8 +1466,7 @@ static LRESULT CALLBACK hv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         else if (hv.v->on_close(hv.v->ctx, h)) DestroyWindow(h);
         return 0;
     case WM_DROPFILES:
-        if (hv.v->agent) agw_drop(h, (HDROP)wp);
-        else DragFinish((HDROP)wp);
+        hv_send_files(h, (HDROP)wp);
         return 0;
     case WM_APP_FRONT:
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
@@ -1561,7 +1564,8 @@ int hcs_view_run(const HcsView *v)
         agw_clip_listen(hv.main);
         /* files dropped on the window (the RDP view and the fast view are
          * its children: the drop goes to the nearest window taking files) */
-        if (agw_drop_ok()) DragAcceptFiles(hv.main, TRUE);
+        if (!agent_files_to_guest()) ;   /* off for the VM (-agent-files): no drop cursor at all */
+        else if (agw_drop_ok()) DragAcceptFiles(hv.main, TRUE);
         else vlog(LOG_NOTE, "the VM's window takes no dropped files while vslop runs as administrator (Windows blocks drops from "
                             "programs with less rights, and vslop keeps it so): use Devices > Send files to the guest");
     }

@@ -2,7 +2,9 @@
 /*
  * vslop-agent - the guest side of vslop's shared clipboard and file
  * transfer, and (protocol 2) the guest's addresses, a clean shutdown or
- * restart, and setting the clock for the host (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI
+ * restart, and setting the clock for the host; (protocol 3) the folder
+ * shown once a batch of files dropped on the host's window is in
+ * (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI
  * program with no window shown) and Linux (static), linked with
  * src/ctl/agent_proto.c.
  *
@@ -44,6 +46,8 @@
  *   --no-files / --no-clip   do not take part in that
  *   --no-power       do not shut down or restart when the host asks
  *   --no-time        do not set the clock when the host asks
+ *   --no-open        do not open the folder when files arrive (Linux: it
+ *                    is opened with xdg-open on a desktop, after a drop)
  * Linux only:
  *   --port PATH      the port device (default: found by name in sysfs)
  *   --vsock CID:PORT only the Hyper-V socket, as vsock CID:PORT (tests:
@@ -58,8 +62,6 @@
  *                    for (an X11 desktop that does not do so itself, as Xfce)
  *   --drm DIR        instead of /sys/class/drm (tests)
  *   --once-hello     exit 0 as soon as the host answered hello (tests)
- * Windows only:
- *   --no-open        do not open the folder when files arrive
  *
  * What the host sends is untrusted like any input: names are cleaned with
  * agp_name_clean() again here, files are written under the folder only
@@ -160,7 +162,7 @@ struct sockaddr_vm { unsigned short svm_family, svm_reserved1; unsigned int svm_
 #include "ctl/agent_proto.h"
 #include "version.h"
 
-#define AGENT_NAME "vslop-agent 2"
+#define AGENT_NAME "vslop-agent 3"
 #define SEND_QUEUE 256
 #define TEXT_MAX AGP_CLIP_MAX
 
@@ -178,6 +180,7 @@ static int pipe_frame_allowed(uint16_t t)
     case AGP_HELLO: case AGP_CLIP_TEXT:
     case AGP_FILE_START: case AGP_FILE_DATA: case AGP_FILE_END:
     case AGP_FILE_DONE: case AGP_FILE_CANCEL:
+    case AGP_DROP_BEGIN: case AGP_DROP_END:     /* protocol 3: the host's batch, for the desktop agent */
         return 1;
     default:
         return 0;   /* INFO/POWER/TIME_SET/REPLY/INFO and unknowns: never relayed */
@@ -222,6 +225,7 @@ static struct {
     struct { int active, ended; uint32_t id; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
     uint32_t next_id;
     uint32_t received_batch;       /* files received since the folder was last shown */
+    struct { uint32_t batch, files, got; } drop;   /* protocol 3: the host's batch (0: none) */
 #ifdef _WIN32
     uint8_t *body2;                /* service mode: the pipe input decoder's buffer */
 #endif
@@ -261,7 +265,8 @@ static void in_abort(void);
 static int out_open(const char *path, uint64_t *size, const char **base);
 static int out_read(uint64_t off, void *p, uint32_t n);
 static void out_close(void);
-static void files_arrived(void);
+static void files_arrived(void);                         /* a file came outside a batch */
+static void folder_show(void);                           /* the folder the files went to, on the desktop */
 static int ifs_get(AgpIfList *l);                        /* 1 = ok */
 static int power_check(uint32_t action);                 /* AGP_R_OK, or why it cannot */
 static int power_do(uint32_t action);                    /* AGP_R_*: started, or why not */
@@ -282,7 +287,7 @@ static void send_hello(void)
     uint8_t b[8];
     uint32_t caps = 0;
     if (!ag.no_clip) caps |= AGP_CAP_CLIP_TO_GUEST | AGP_CAP_CLIP_FROM_GUEST;
-    if (!ag.no_files) caps |= AGP_CAP_FILES_TO_GUEST | AGP_CAP_FILES_FROM_GUEST;
+    if (!ag.no_files) caps |= AGP_CAP_FILES_TO_GUEST | AGP_CAP_FILES_FROM_GUEST | AGP_CAP_DROP;
     caps |= AGP_CAP_INFO;
     if (!ag.no_power) caps |= AGP_CAP_POWER;
     if (!ag.no_time) caps |= AGP_CAP_TIME;
@@ -395,7 +400,26 @@ static void on_file_end(uint32_t id)
     say("received %s (%llu bytes)", final, (unsigned long long)ag.in.size);
     send_done(id, AGP_E_OK);
     ag.received_batch++;
-    files_arrived();
+    if (ag.drop.batch) say("file %u of %u from the host", (unsigned)++ag.drop.got, (unsigned)ag.drop.files);
+    else files_arrived();
+}
+/* Protocol 3: the host says a batch begins and ends; the folder is shown
+ * once at its end if anything came. Nothing in it is opened or run. */
+static void on_drop(uint16_t type, const uint8_t *b, uint32_t n)
+{
+    uint32_t bt, nf;
+    if (ag.no_files || !agp_parse_drop(type, b, n, &bt, &nf)) return;
+    if (type == AGP_DROP_BEGIN) {
+        ag.drop.batch = bt; ag.drop.files = nf; ag.drop.got = 0;
+        say("receiving %u file(s) from the host", (unsigned)nf);
+        return;
+    }
+    if (bt != ag.drop.batch) return;
+    say("drop done: %u of %u file(s) from the host in the folder", (unsigned)ag.drop.got, (unsigned)ag.drop.files);
+    int show = ag.drop.got && !ag.no_open;
+    ag.drop.batch = 0;
+    ag.received_batch = 0;
+    if (show) folder_show();
 }
 
 static void out_next(void)
@@ -488,6 +512,7 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
     case AGP_INFO_REQ: on_info_req(b, n); break;
     case AGP_POWER: on_power(b, n); break;
     case AGP_TIME_SET: on_time_set(b, n); break;
+    case AGP_DROP_BEGIN: case AGP_DROP_END: on_drop(type, b, n); break;
     case AGP_INFO: case AGP_REPLY: break;           /* ours to send, not to take */
     default:   /* a later protocol's request: say so, so the host can tell the user to update */
         send_reply(n >= 4 ? agp_g32(b) : 0, type, AGP_R_UNKNOWN);
@@ -516,6 +541,7 @@ static void session_start(void)
 static void session_end(void)
 {
     in_drop();
+    ag.drop.batch = 0;
     if (ag.out.active) { out_close(); ag.out.active = 0; }
     ag.hello = 0;
 }
@@ -936,11 +962,11 @@ static void files_arrived(void)
     /* show the folder once per batch (no file for 10 s before this one);
      * never anything that was received */
     DWORD now = GetTickCount();
-    if (!ag.no_open && (ag.received_batch == 1 || now - g_last_open_tick > 10000))
-        ShellExecuteW(NULL, L"open", g_dir, NULL, NULL, SW_SHOWNORMAL);
+    if (!ag.no_open && (ag.received_batch == 1 || now - g_last_open_tick > 10000)) folder_show();
     g_last_open_tick = now;
     ag.received_batch = 0;
 }
+static void folder_show(void) { ShellExecuteW(NULL, L"open", g_dir, NULL, NULL, SW_SHOWNORMAL); }
 
 
 /* ---- protocol 2: interfaces, power, clock */
@@ -1633,7 +1659,8 @@ static int selftest(void)
     CK(pipe_frame_allowed(AGP_HELLO) && pipe_frame_allowed(AGP_CLIP_TEXT) &&
        pipe_frame_allowed(AGP_FILE_START) && pipe_frame_allowed(AGP_FILE_DATA) &&
        pipe_frame_allowed(AGP_FILE_END) && pipe_frame_allowed(AGP_FILE_DONE) &&
-       pipe_frame_allowed(AGP_FILE_CANCEL), "clip/file frames allowed over the pipe");
+       pipe_frame_allowed(AGP_FILE_CANCEL) && pipe_frame_allowed(AGP_DROP_BEGIN) &&
+       pipe_frame_allowed(AGP_DROP_END), "clip/file/drop frames allowed over the pipe");
     CK(!pipe_frame_allowed(AGP_INFO_REQ) && !pipe_frame_allowed(AGP_POWER) &&
        !pipe_frame_allowed(AGP_TIME_SET) && !pipe_frame_allowed(AGP_REPLY) &&
        !pipe_frame_allowed(AGP_INFO) && !pipe_frame_allowed(99), "privileged/unknown frames refused over the pipe");
@@ -2360,6 +2387,25 @@ static void out_close(void)
     g_out_fd = -1;
 }
 static void files_arrived(void) { ag.received_batch = 0; }
+/* xdg-open on the folder, on a desktop only, not waited for (a second fork:
+ * no zombie); the folder is ours, nothing received is opened. */
+static void folder_show(void)
+{
+    const char *d = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY");
+    if (!((d && *d) || (w && *w)) || !have_prog("xdg-open")) return;
+    pid_t p = fork();
+    if (p < 0) return;
+    if (p == 0) {
+        if (fork() == 0) {
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+            char *const av[] = { (char *)"xdg-open", g_dir, NULL };
+            execvp(av[0], av);
+        }
+        _exit(0);
+    }
+    while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
+}
 
 /* ---- "vslop-agent send": a socket only this user can reach */
 static void sock_path(void)
@@ -2586,6 +2632,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--no-time")) ag.no_time = 1;
         else if (!strcmp(argv[i], "--no-resize")) no_resize = 1;
         else if (!strcmp(argv[i], "--drm") && i + 1 < argc) g_drm = argv[++i];
+        else if (!strcmp(argv[i], "--no-open")) ag.no_open = 1;
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) snprintf(g_dir, sizeof g_dir, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--vsock") && i + 1 < argc) {   /* CID:PORT, only the Hyper-V socket (tests: 1 = this machine) */
@@ -2602,7 +2649,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
         else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH | --vsock CID:PORT] [--clip x11|wayland|none|file:PATH]\n"
                                "                   [--no-files] [--no-clip]\n"
-                               "                   [--no-power] [--no-time] [--no-resize]\n"
+                               "                   [--no-power] [--no-time] [--no-resize] [--no-open]\n"
                                "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }
