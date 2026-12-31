@@ -265,6 +265,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
   format (44.1/48 kHz, 16-bit, mono or stereo) are converted. Snapshots
   of a VM with sound from older versions still load (docs/USAGE.md
   "Microphone").
+- Several monitors: `-monitors N` (1-4, default 1; vm.cfg `monitors`,
+  vslop-manager Settings > Display > Monitors) gives `-vga virtio` N
+  displays. The guest sees N connected outputs, each with its own size;
+  on a Windows host each of monitors 2-4 has its own window ("NAME -
+  Monitor 2"), which shows that monitor, asks the guest for its size when
+  resized, takes keys, and with the USB or virtio tablet sends the pointer
+  in coordinates of the whole desktop (the monitors side by side, left to
+  right). Its X minimizes it. Linux guests (virtio_gpu) use every monitor.
+  **Windows guests with viogpudo show monitor 1 only**: that driver
+  draws on its first output alone. Monitors work with and without
+  `-gpu3d`. The control port's `screen`, `screenshot`, `resize` and
+  `mouse` take `monitor=N` as their last word, and `-vnc` takes
+  `,monitor=N`. Snapshots keep monitors 2-4 in a new optional section; a
+  snapshot of one monitor is written as before, and an older snapshot
+  loads as one monitor.
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc

@@ -440,10 +440,10 @@ static void test_sdl(const char *dir)
     SDL_SetWindowSize(sdl.win, 1000, 700);
     sdl_poll(stub_now);
     CHECK(sdl.user_sized && sdl.ask_at, "user's resize noted, the request waits");
-    CHECK(vgpu.disp_w != 1000, "not asked at once");
+    CHECK(vgpu.so[0].disp_w != 1000, "not asked at once");
     stub_now += 400000000ull;
     sdl_poll(stub_now);
-    CHECK(!sdl.ask_at && vgpu.disp_w == 1000 && vgpu.disp_h == 700, "asked after 300 ms: %ux%u", vgpu.disp_w, vgpu.disp_h);
+    CHECK(!sdl.ask_at && vgpu.so[0].disp_w == 1000 && vgpu.so[0].disp_h == 700, "asked after 300 ms: %ux%u", vgpu.so[0].disp_w, vgpu.so[0].disp_h);
     vga_mode = 3;
     sdl.next_frame = 0;
     sdl_poll(host_ns());

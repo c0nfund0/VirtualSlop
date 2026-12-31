@@ -762,7 +762,7 @@ static void test_resize(void)
     int keep = g_vga_virtio;
     g_vga_virtio = 1;
     const char *r = cmd("resize 1601 901");
-    CHECK(starts(r, "OK resize 1600x900") && vgpu.disp_w == 1600 && vgpu.disp_h == 900, "resize: %s", r);
+    CHECK(starts(r, "OK resize 1600x900") && vgpu.so[0].disp_w == 1600 && vgpu.so[0].disp_h == 900, "resize: %s", r);
     r = cmd("resize 1600 900");
     CHECK(starts(r, "OK resize 1600x900 unchanged"), "same again: %s", r);
     r = cmd("resize 10 9999");
@@ -771,8 +771,28 @@ static void test_resize(void)
                                        "resize 800 x", "resize 70000 600", "resize 99999999999999999999999 1" };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         r = cmd(bad[i]);
-        CHECK(starts(r, "ERR resize") && vgpu.disp_w == 640, "%s: %s", bad[i], r);
+        CHECK(starts(r, "ERR resize") && vgpu.so[0].disp_w == 640, "%s: %s", bad[i], r);
     }
+    /* monitor=N (-monitors): the last word, 1 to the monitors this VM has */
+    g_monitors = 2; vgpu.nscan = 2;
+    r = cmd("resize 1024 768 monitor=2");
+    CHECK(starts(r, "OK resize 1024x768") && vgpu.so[1].disp_w == 1024 && vgpu.so[0].disp_w == 640, "monitor 2: %s", r);
+    r = cmd("resize 800 600 monitor=1");
+    CHECK(starts(r, "OK resize 800x600") && vgpu.so[0].disp_w == 800 && vgpu.so[1].disp_w == 1024, "monitor 1: %s", r);
+    static const char *const badm[] = { "resize 800 600 monitor=3", "resize 800 600 monitor=0", "resize 800 600 monitor=",
+                                        "resize 800 600 monitor=x", "resize 800 600 monitor=-1", "resize 800 600 monitor=99999999999",
+                                        "screen monitor=3", "screen png monitor=0", "mouse 1 1 monitor=5", "screen monitor=2 png" };
+    for (size_t i = 0; i < sizeof badm / sizeof badm[0]; i++) {
+        r = cmd(badm[i]);
+        CHECK(starts(r, "ERR") && vgpu.so[0].disp_w == 800 && vgpu.so[1].disp_w == 1024, "%s: %s", badm[i], r);
+    }
+    r = cmd("screen monitor=2");
+    CHECK(starts(r, "ERR screen: monitor 2 shows nothing"), "monitor 2 unused by the guest: %s", r);
+    r = cmd("mouse 5 5 0 0 monitor=2");
+    CHECK(starts(r, "ERR mouse: monitor 2"), "mouse on an unused monitor: %s", r);
+    g_monitors = 1; vgpu.nscan = 1;
+    r = cmd("resize 800 600 monitor=2");
+    CHECK(starts(r, "ERR resize: monitor=N"), "one monitor: monitor=2 refused: %s", r);
     g_vga_virtio = 0;
     r = cmd("resize 800 600");
     CHECK(starts(r, "ERR resize: needs the virtio GPU"), "-vga std: %s", r);

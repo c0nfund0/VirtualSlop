@@ -1146,7 +1146,7 @@ static void test_snap3d(void)
     CHECK(g3.ctx_create == cc + 1 && g3.attach == at + 2 && g3.submit == sub + 1 && g3.submit_bytes == nb0 &&
           !memcmp(g3.last_stream, st0, nb0 < sizeof g3.last_stream ? nb0 : sizeof g3.last_stream),
           "context made again, its resources attached, its replay stream submitted");
-    CHECK(vgpu_snap_ok(why, sizeof why) && vgpu.so_res == 200, "after a load: still saveable, the scanout kept (%s)", why);
+    CHECK(vgpu_snap_ok(why, sizeof why) && vgpu.so[0].res == 200, "after a load: still saveable, the scanout kept (%s)", why);
     {
         SnapBuf sb2 = { 0 };
         snap_save_vgpu(&sb2);
@@ -1280,15 +1280,15 @@ static void test_async(void)
     /* a screen flush of a 3D scanout: the read-back queued, shown when run
      * (the vCPU waited for the host GPU's frame here, 0.7-2 ms a flush) */
     CHECK(create3d_cmd(110, 2, 2, 2, 64, 32, 1, 1, 0, 1) == OK && scanout(0, 110, 0, 0, 64, 32) == OK, "a 3D scanout");
-    CHECK(vgpu.so_res != 110 && vgpu.so_next.res == 110,
+    CHECK(vgpu.so[0].res != 110 && vgpu.so[0].next.res == 110,
           "the switch held: the window keeps the old screen until the new one's pixels are read back");
     int dr[4];
     (void)display_take_dirty(dr);   /* what earlier parts left */
-    CHECK(flush3d(0, 110, 0, 0, 64, 32) == OK && vgpu.so_res != 110, "its flush queued: still the old screen");
+    CHECK(flush3d(0, 110, 0, 0, 64, 32) == OK && vgpu.so[0].res != 110, "its flush queued: still the old screen");
     a_ran = a_posted;
     vgpu_poll();
-    CHECK(vgpu.so_res == 110 && !vgpu.so_next.res && display_take_dirty(dr) && dr[2] == 64 && dr[3] == 32,
-          "its read-back arrived: switched, the whole screen redrawn (so %u next %u dirty %d,%d-%d,%d)", vgpu.so_res, vgpu.so_next.res, dr[0], dr[1], dr[2], dr[3]);
+    CHECK(vgpu.so[0].res == 110 && !vgpu.so[0].next.res && display_take_dirty(dr) && dr[2] == 64 && dr[3] == 32,
+          "its read-back arrived: switched, the whole screen redrawn (so %u next %u dirty %d,%d-%d,%d)", vgpu.so[0].res, vgpu.so[0].next.res, dr[0], dr[1], dr[2], dr[3]);
     uint32_t posted = a_posted;
     CHECK(flush3d(0, 110, 8, 4, 16, 8) == OK && a_posted == posted + 1 && vgpu.pf_n == 1 && !display_take_dirty(dr),
           "flush: answered at once, the read-back queued, nothing shown yet");
@@ -1306,10 +1306,10 @@ static void test_async(void)
     CHECK(vgpu.pf_n == 0 && !display_take_dirty(dr), "dropped");
     for (int i = 0; i < 9; i++) (void)create3d_cmd(111, 2, 2, 2, 64, 32, 1, 1, 0, 1);
     /* a switch with no flush after it: shown after 100 ms anyway */
-    CHECK(scanout(0, 111, 0, 0, 64, 32) == OK && vgpu.so_next.res == 111, "held");
+    CHECK(scanout(0, 111, 0, 0, 64, 32) == OK && vgpu.so[0].next.res == 111, "held");
     for (uint64_t t0 = host_ns(); host_ns() - t0 < 120000000ULL;) {}
     vgpu_poll();
-    CHECK(vgpu.so_res == 111 && !vgpu.so_next.res, "no flush came: shown by the fallback");
+    CHECK(vgpu.so[0].res == 111 && !vgpu.so[0].next.res, "no flush came: shown by the fallback");
     for (int i = 0; i < 9; i++) (void)flush3d(0, 111, 0, 0, 64, 32);
     CHECK(vgpu.pf_n == 8 && a_ran != a_posted, "the host GPU behind: at most 8 read-backs wait, the oldest waited for");
     vgpu_settle();
@@ -1623,6 +1623,182 @@ static void test_race(void)
 }
 #endif
 
+/* -monitors 3: three scanouts, each its own head (dev_display.h); every
+ * scanout id, rectangle and resource id from the guest checked; a
+ * snapshot keeps monitors 2-4 in VGPM and an older one (VGP0 alone) loads
+ * as one monitor. */
+static uint32_t *hpic;
+static int hw, hh;
+static int render_head(int head)
+{
+    if (!display_head_size(head, &hw, &hh)) { hw = hh = 0; return 0; }
+    free(hpic);
+    hpic = (uint32_t *)malloc((size_t)hw * (size_t)hh * 4);
+    display_head_render(head, hpic, hw, hh, 0);
+    return 1;
+}
+static void test_monitors(void)
+{
+    uint8_t b[64];
+    g_monitors = 3;
+    CHECK(drv_setup(), "driver set-up with -monitors 3");
+    CHECK(mr(0x1000 + 8, 4) == 3 && vgpu.nscan == 3, "num_scanouts 3 after the reset (%u)", (unsigned)mr(0x1000 + 8, 4));
+    CHECK(display_heads() == 3, "three heads");
+    hdr(b, DISPLAY_INFO);
+    CHECK(cmd(b, 24) == OK_INFO, "display info");
+    for (int s = 0; s < 3; s++)
+        CHECK(u32(rep + 24 + 24 * s) == 1280u * (uint32_t)s && u32(rep + 28 + 24 * s) == 0 && u32(rep + 32 + 24 * s) == 1280 &&
+              u32(rep + 36 + 24 * s) == 800 && u32(rep + 40 + 24 * s) == 1, "scanout %d: 1280x800 at %u, enabled", s, u32(rep + 24 + 24 * s));
+    CHECK(u32(rep + 24 + 24 * 3 + 16) == 0 && u32(rep + 24 + 24 * 3 + 8) == 0, "scanout 3: none");
+    CHECK(!render_head(1) && !render_head(2), "monitors 2 and 3: no picture before the guest uses them");
+    /* two resources, one on each extra monitor */
+    uint64_t a1 = 0x600000, a2 = 0x640000; uint32_t l1 = 32 * 16 * 4, l2 = 16 * 8 * 4;
+    uint32_t p1[32 * 16], p2[16 * 8];
+    for (uint32_t i = 0; i < 32 * 16; i++) p1[i] = 0x100000 + i;
+    for (uint32_t i = 0; i < 16 * 8; i++) p2[i] = 0x200000 + i;
+    g_put(a1, p1, sizeof p1); g_put(a2, p2, sizeof p2);
+    CHECK(create(50, 2, 32, 16) == OK && attach(50, 1, &a1, &l1) == OK && transfer(50, 0, 0, 32, 16, 0) == OK, "resource 50");
+    CHECK(create(51, 2, 16, 8) == OK && attach(51, 1, &a2, &l2) == OK && transfer(51, 0, 0, 16, 8, 0) == OK, "resource 51");
+    int r[4];
+    for (int k = 0; k < 3; k++) (void)display_take_dirty_head(k, r);
+    unsigned f0 = display_frame(), f1 = display_frame_head(1);
+    CHECK(scanout(1, 50, 0, 0, 32, 16) == OK && display_frame_head(1) != f1 && display_frame() == f0, "scanout 1: its head changed, not head 0");
+    CHECK(scanout(2, 51, 4, 2, 8, 4) == OK, "scanout 2: part of resource 51");
+    CHECK(scanout(3, 50, 0, 0, 32, 16) == E_SCANOUT, "scanout 3 refused (three monitors)");
+    CHECK(scanout(0xFFFFFFFFu, 50, 0, 0, 32, 16) == E_SCANOUT && scanout(4, 0, 0, 0, 0, 0) == E_SCANOUT, "scanout ids past the count refused");
+    CHECK(scanout(1, 50, 1, 0, 32, 16) == E_PARAM && scanout(1, 50, 0xFFFFFFF0u, 0, 32, 16) == E_PARAM, "rectangle outside its resource refused");
+    CHECK(scanout(2, 9999, 0, 0, 8, 8) == E_RES, "unknown resource refused");
+    CHECK(render_head(1) && hw == 32 && hh == 16 && hpic[0] == p1[0] && hpic[32 * 16 - 1] == p1[32 * 16 - 1], "monitor 2 shows resource 50 (%dx%d)", hw, hh);
+    CHECK(render_head(2) && hw == 8 && hh == 4 && hpic[0] == p2[2 * 16 + 4] && hpic[8 * 4 - 1] == p2[5 * 16 + 11], "monitor 3 shows its part of 51");
+    CHECK(render() == DISPLAY_FB && pw == 1280 && ph == 800 && at(0, 0) == 0, "monitor 1 untouched: black, no scanout");
+    /* a flush marks only the heads that show the resource, in their coordinates */
+    for (int k = 0; k < 3; k++) (void)display_take_dirty_head(k, r);
+    CHECK(flush(51, 6, 3, 2, 2) == OK, "flush part of 51");
+    CHECK(!display_take_dirty_head(0, r) && !display_take_dirty_head(1, r), "heads 0 and 1 not marked");
+    CHECK(display_take_dirty_head(2, r) && r[0] == 2 && r[1] == 1 && r[2] == 4 && r[3] == 3, "head 2: %d,%d-%d,%d", r[0], r[1], r[2], r[3]);
+    /* the cursor follows its scanout; one past the count is ignored */
+    uint32_t cimg[4 * 4];
+    for (int i = 0; i < 16; i++) cimg[i] = 0xFFFFFFFFu;
+    uint64_t ca = 0x680000; uint32_t cl = sizeof cimg;
+    g_put(ca, cimg, sizeof cimg);
+    CHECK(create(52, 1, 4, 4) == OK && attach(52, 1, &ca, &cl) == OK && transfer(52, 0, 0, 4, 4, 0) == OK, "cursor image");
+    uint8_t c[56]; hdr(c, UPD_CURSOR);
+    p32(c + 24, 1); p32(c + 28, 2); p32(c + 32, 2); p32(c + 40, 52);
+    g_put(REQ_AT + 0x8000, c, 56);
+    Desc d = { REQ_AT + 0x8000, 56, 0 };
+    CHECK(post(1, &d, 1, NULL), "cursor on scanout 1");
+    CHECK(vgpu.cur_on && vgpu.cur_so == 1, "cursor on monitor 2");
+    CHECK(render_head(1) && hpic[2 * 32 + 2] == 0xFFFFFF, "drawn on monitor 2");
+    CHECK(render_head(2) && hpic[0] == p2[2 * 16 + 4], "not on monitor 3");
+    p32(c + 24, 7); p32(c + 28, 1); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL) && vgpu.cur_so == 1 && vgpu.cur_x == 2, "cursor on scanout 7: ignored");
+    /* the host's pointer over monitor 3's window; leaving monitor 1's window does not take it away */
+    vgpu_host_pointer_head(2, 1, 0, 0);
+    CHECK(vgpu.hp_on && vgpu.hp_so == 2 && render_head(2) && hpic[0] == 0xFFFFFF, "host pointer over monitor 3: drawn there");
+    vgpu_host_pointer_head(0, 0, 0, 0);
+    CHECK(vgpu.hp_on && vgpu.hp_so == 2, "leaving monitor 1's window: still over monitor 3");
+    vgpu_host_pointer_head(2, 0, 0, 0);
+    CHECK(!vgpu.hp_on, "leaving monitor 3's window: back to the guest's position");
+    vgpu_host_pointer_head(9, 1, 5, 5);
+    vgpu_host_pointer_head(-1, 1, 5, 5);
+    CHECK(!vgpu.hp_on, "a head past the end: ignored");
+    /* sizes per monitor */
+    uint32_t ow, oh;
+    (void)mr(0x800, 1);
+    CHECK(vgpu_request_size_head(1, 1600, 900, &ow, &oh) == VGPU_REQ_SENT && (mr(0x800, 1) & 2), "monitor 2: 1600x900 asked, config interrupt");
+    mw(0x1004, 4, 1);
+    CHECK(vgpu_request_size_head(3, 800, 600, NULL, NULL) == VGPU_REQ_NONE && vgpu_request_size_head(-1, 800, 600, NULL, NULL) == VGPU_REQ_NONE,
+          "heads past -monitors: no request");
+    hdr(b, DISPLAY_INFO);
+    CHECK(cmd(b, 24) == OK_INFO && u32(rep + 24 + 24 + 8) == 1600 && u32(rep + 24 + 24 + 12) == 900 && u32(rep + 24 + 48) == 1280 + 1600 &&
+          u32(rep + 32) == 1280, "display info: monitor 2 1600x900, monitor 3 moved right");
+    drv_feat_lo = 2;
+    CHECK(drv_setup(), "driver with EDID");   /* the reset freed the resources: made again */
+    CHECK(create(50, 2, 32, 16) == OK && attach(50, 1, &a1, &l1) == OK && transfer(50, 0, 0, 32, 16, 0) == OK &&
+          create(51, 2, 16, 8) == OK && attach(51, 1, &a2, &l2) == OK && transfer(51, 0, 0, 16, 8, 0) == OK &&
+          create(52, 1, 4, 4) == OK && attach(52, 1, &ca, &cl) == OK && transfer(52, 0, 0, 4, 4, 0) == OK, "resources again");
+    CHECK(scanout(1, 50, 0, 0, 32, 16) == OK && scanout(2, 51, 4, 2, 8, 4) == OK, "scanouts again after the reset");
+    p32(c + 24, 1); p32(c + 28, 2); g_put(REQ_AT + 0x8000, c, 56);
+    CHECK(post(1, &d, 1, NULL) && vgpu.cur_so == 1, "cursor again on monitor 2");
+    uint8_t e[32]; memset(e, 0, sizeof e); p32(e, GET_EDID); p32(e + 24, 1);
+    CHECK(cmd(e, 32) == OK_EDID && ((rep + 32)[56] | ((rep + 32)[58] >> 4) << 8) == 1600, "EDID of monitor 2: 1600 wide");
+    p32(e + 24, 3);
+    CHECK(cmd(e, 32) == E_SCANOUT, "EDID of scanout 3: refused");
+    drv_feat_lo = 0;
+    /* the tablet spans the three pictures side by side */
+    int tx, ty;
+    display_head_tablet(1, 0, 0, 32, 16, &tx, &ty);
+    int tw = 1280 + 32 + 8;
+    CHECK(tx == (int)((int64_t)1280 * 32767 / (tw - 1)) && ty == 0, "monitor 2's corner: tablet %d (desktop %d wide)", tx, tw);
+    display_head_tablet(2, 7, 3, 8, 4, &tx, &ty);
+    CHECK(tx == 32767 && ty == (int)((int64_t)3 * 32767 / 799), "monitor 3's far corner: %d,%d", tx, ty);
+    /* snapshot: VGP0 holds monitor 1, VGPM the others */
+    SnapBuf s0 = { 0 }, sm = { 0 };
+    snap_save_vgpu(&s0);
+    snap_save_vgpm(&sm);
+    CHECK(sm.p && u32(sm.p) == SNAP_T_VGPM, "VGPM written with three monitors");
+    SnapRd r0 = { s0.p, s0.n, 12, 0 }, rm = { sm.p, sm.n, 12, 0 };
+    CHECK(snap_load_vgpu(&r0, 0) && snap_load_vgpm(&rm, 0), "both check");
+    unref(50);   /* changed after the save: the load brings it back */
+    CHECK(!render_head(1) || hpic[0] == 0, "monitor 2 black once its resource is gone");
+    r0.i = 12; rm.i = 12;
+    CHECK(snap_load_vgpu(&r0, 1) && snap_load_vgpm(&rm, 1), "both load");
+    CHECK(vgpu.nscan == 3 && vgpu.so[1].res == 50 && vgpu.so[2].res == 51 && vgpu.cur_so == 1, "monitors 2 and 3 restored");
+    CHECK(render_head(1) && hw == 32 && hpic[5] == p1[5], "monitor 2's picture back");
+    /* hostile VGPM bodies: refused before anything is applied */
+    {
+        uint8_t *c2 = (uint8_t *)malloc(sm.n);
+        static const struct { size_t off; uint32_t v; const char *what; } bad[] = {
+            { 12, 2, "another layout" }, { 16, 2, "a count other than VGP0's" }, { 16, 9, "a count past 4" },
+            { 20, 0, "a zero width" }, { 20, 99999, "a width past 3840" }, { 40, 0, "a scanout of zero width" },
+            { 32, 0x7FFFFFFF, "an x past the largest resource" },
+        };
+        for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+            memcpy(c2, sm.p, sm.n);
+            memcpy(c2 + bad[k].off, &bad[k].v, 4);
+            SnapRd t = { c2, sm.n, 12, 0 };
+            CHECK(!snap_load_vgpm(&t, 0), "VGPM with %s refused", bad[k].what);
+        }
+        memcpy(c2, sm.p, sm.n);
+        uint32_t cs = 3; memcpy(c2 + sm.n - 4, &cs, 4);
+        SnapRd t = { c2, sm.n, 12, 0 };
+        CHECK(!snap_load_vgpm(&t, 0), "a cursor on scanout 3 refused");
+        for (size_t cut = 12; cut < sm.n; cut += 4) {
+            SnapRd u = { sm.p, cut, 12, 0 };
+            CHECK(!snap_load_vgpm(&u, 0), "VGPM cut at %zu refused", cut);
+        }
+        /* a scanout naming a resource that is not there: black, nothing else */
+        memcpy(c2, sm.p, sm.n);
+        uint32_t ghost = 777; memcpy(c2 + 28, &ghost, 4);
+        SnapRd g = { c2, sm.n, 12, 0 };
+        r0.i = 12;
+        CHECK(snap_load_vgpu(&r0, 1) && snap_load_vgpm(&g, 1) && vgpu.so[1].res == 0 && vgpu.so[2].res == 51,
+              "a missing resource: monitor 2 black, monitor 3 kept");
+        free(c2);
+    }
+    /* an older snapshot (VGP0 of one monitor) into -monitors 3: one monitor until the driver resets */
+    g_monitors = 1;
+    CHECK(drv_setup(), "one monitor");
+    SnapBuf s1 = { 0 }, sm1 = { 0 };
+    snap_save_vgpu(&s1);
+    snap_save_vgpm(&sm1);
+    CHECK(!sm1.p || !sm1.n, "one monitor: no VGPM (the file as before 0.7)");
+    g_monitors = 3;
+    SnapRd r1 = { s1.p, s1.n, 12, 0 };
+    CHECK(snap_load_vgpu(&r1, 1), "an older snapshot loads into -monitors 3");
+    CHECK(vgpu.nscan == 1 && mr(0x1000 + 8, 4) == 1 && display_heads() == 1 && vgpu.so[1].res == 0, "as one monitor");
+    CHECK(scanout(1, 51, 0, 0, 8, 8) == E_SCANOUT, "scanout 1 refused until the reset");
+    /* and a three-monitor snapshot into -monitors 2: refused */
+    g_monitors = 2;
+    r0.i = 12;
+    CHECK(!snap_load_vgpu(&r0, 0) && strstr(snap_err, "-monitors 3"), "three monitors into -monitors 2 refused: %s", snap_err);
+    g_monitors = 1;
+    CHECK(drv_setup(), "back to one monitor");
+    free(s0.p); free(sm.p); free(s1.p); free(sm1.p);
+    unref(50); unref(51); unref(52);
+    free(hpic); hpic = NULL;
+}
+
 int main(void)
 {
 #ifdef VGPU_RACE
@@ -1653,6 +1829,7 @@ int main(void)
     fprintf(stderr, "-- reset\n");   test_unref_reset();
     fprintf(stderr, "-- chain\n");   test_bad_chain();
     fprintf(stderr, "-- resize\n");  test_resize();
+    fprintf(stderr, "-- monitors\n"); test_monitors();
     fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
     fprintf(stderr, "-- async\n");   test_async();

@@ -3611,6 +3611,7 @@ static volatile LONG64 frame_seen_at;   /* when paint_step() last saw a change (
 /* parked: every CPU stopped (paused, held, crashed): the picture stands
  * still, so it is repainted when that starts or ends and 4 times a second,
  * also without tracking (a snapshot's progress bar comes from WM_TIMER). */
+static void mon_paint_step(void);   /* monitors 2-4 (monwin_win.h) */
 static void paint_step(int parked)
 {
     static uint64_t next_ok, next_full;
@@ -3786,6 +3787,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step(parked);
+        mon_paint_step();
         vpstat_step();
     }
     return 0;
@@ -4187,6 +4189,10 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
     display_size(&w, &ht);
     display_view(rc.right, rc.bottom, w, ht, v);
     display_view_tablet(v, x, y, &tx, &ty);
+    if (display_heads() > 1) {   /* -monitors: the tablet spans every monitor (display_head_tablet()) */
+        (void)display_view_pixel(v, w, ht, x, y, &px, &py);
+        display_head_tablet(0, px, py, w, ht, &tx, &ty);
+    }
     input_tablet_event(tx, ty, tab_btn, wheel);
     int sw, sh;
     if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == ht) {
@@ -5647,8 +5653,10 @@ static void cpus_start(void)
     CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
 }
 
+#include "monwin_win.h"      /* -monitors: the windows of monitors 2-4 */
+
 /* The window: its class, title-bar menu, the agent's clipboard and drops,
- * the close dialog, the frame timer. */
+ * the close dialog, the frame timer; then monitors 2-4's windows. */
 static void window_create(void)
 {
     WNDCLASSA wc;
@@ -5682,6 +5690,8 @@ static void window_create(void)
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);
+    mon_create(wc.hInstance, wc.hIcon);
+    if (mon_hwnd[1]) SetForegroundWindow(g_hwnd);   /* the keyboard starts on monitor 1's window */
 }
 
 /* vm.cfg's "os" (the manager's windows11, linux, linux-secure, other) as

@@ -157,6 +157,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_DSN,  snap_save_link,   snap_load_link,   snap_link_needed },   /* since 0.3: live snapshots */
     { SNAP_T_VRNG, snap_save_vrng,   snap_load_vrng,   snap_vrng_needed },   /* since 0.4 */
     { SNAP_T_NVME, snap_save_nvme,   snap_load_nvme,   snap_nvme_needed },   /* since 0.6 */
+    { SNAP_T_VGPM, snap_save_vgpm,   snap_load_vgpm,   need_nothing },   /* since 0.7: -monitors 2-4; after VGP0/VGP1 */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);

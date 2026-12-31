@@ -53,6 +53,7 @@ the fast view's picture stream (below).
 | Boot view / fast view switch | `display-switch` | no | yes (Windows guests) | native: vslop draws the screen itself; Linux guests: no fast view yet |
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
 | Sound | `audio` | yes | no | vslop's own device |
+| Several monitors (`-monitors 2-4`; 0.7.0) | `monitors` | yes (virtio-gpu; Linux guests use them all, Windows' viogpudo only the first) | no | not yet: the guest has one monitor |
 | Microphone (Devices > Microphone, `-mic`, off by default; 0.7.0) | `microphone` | yes (with `-audio`) | no | part of vslop's own sound card |
 | Seamless mode (the guest's windows on the host's desktop, host key+S; 0.7.0, Windows hosts) | `seamless` | yes (needs the guest agent and a tablet) | no | not yet: the HCS window always shows the guest's whole screen |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |

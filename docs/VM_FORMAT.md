@@ -159,7 +159,9 @@ a CPU cap, Windows only; the manager writes no line for Automatic and
 for no limit), `tpm-protect` (0.6.5, Windows: `user` encrypts the TPM's
 state for the Windows user with DPAPI, bound to `uuid`; the manager
 writes the line only when its Security box is ticked, so no line means
-`none`; docs/USAGE.md "Encrypting the TPM's state"), ...
+`none`; docs/USAGE.md "Encrypting the TPM's state"), `monitors` (0.7:
+1-4; the manager writes the line only for 2-4, so no line means one
+monitor), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -361,7 +363,17 @@ microphone is on is not saved. The virtio GPU's section is `VGP0`, or `VGP1` (0.
 used 3D (`-gpu3d on`): `VGP0`'s body plus the 3D resources' contents and
 each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
-and refuses it ("incomplete").
+and refuses it ("incomplete"). With `-monitors` 2-4 (0.7) `VGP0`/`VGP1`
+hold monitor 1 as before and the number of monitors in the device's saved
+configuration (`num_scanouts`); an optional section `VGM0` follows with
+`u32` layout 1, `u32` the count (equal to `num_scanouts`), for each of
+monitors 2..count the size asked of the guest (`u32` width, height) and
+its scanout (`u32` resource, x, y, width, height; resource 0 none), then
+`u32` the scanout the cursor is on. `VGM0` is written only with more than
+one monitor, so a one-monitor file is what it was before 0.7 and an older
+vslop loads it; one with `VGM0` an older vslop refuses ("incomplete"). A
+file without it loads as one monitor; one with more monitors than
+`-monitors` gives is refused.
 
 Format 6 (0.6.5) is format 5 with the Hyper-V enlightenments' state, written
 only by a machine with `-hyperv` on (every other file stays format 5, so

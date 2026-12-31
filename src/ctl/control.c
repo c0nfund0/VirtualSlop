@@ -433,6 +433,26 @@ static int ctl_int(const char *w, size_t n, int lo, int hi, int *v)   /* decimal
     return 1;
 }
 
+/* An optional last word monitor=N (-monitors): words w[0..k-1], the last
+ * one given taken off if it is one. 1 = *head set (0 when there is none:
+ * monitor 1); 0 = a monitor= word that is no monitor this VM has (an ERR
+ * reply sent, naming cmd). */
+static int ctl_monitor_arg(CtlConn *c, const char *cmd, const char **w, size_t *n, int k, int *head)
+{
+    *head = 0;
+    int last = -1;
+    for (int i = 0; i < k; i++) if (n[i]) last = i;
+    if (last < 0 || n[last] < 8 || memcmp(w[last], "monitor=", 8)) return 1;
+    int m;
+    if (!ctl_int(w[last] + 8, n[last] - 8, 1, display_heads(), &m)) {
+        ctl_reply(c, "ERR %s: monitor=N, N from 1 to %d (-monitors)", cmd, display_heads());
+        return 0;
+    }
+    *head = m - 1;
+    n[last] = 0;
+    return 1;
+}
+
 /* The -keys escapes: \r \n \t \e \\ \xHH; any other \c is c. Writes at most
  * n bytes (the output is never longer than the input). */
 static size_t ctl_unescape(const char *s, size_t n, uint8_t *out)
@@ -496,6 +516,7 @@ static const char CTL_HELP[] =
     "  help                   this list\n"
     "  version                vslop's version and the control API's: vslop VERSION api N\n"
     "  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)\n"
+    "                         (screen, screenshot, resize, mouse: monitor=N last for -monitors's N)\n"
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
     "  screenshot [NAME]      save the screen as a PNG in the capture folder (-capture-dir; NAME a bare\n"
     "                         file name, default vslop-DATE-TIME.png); replies with its path\n"
@@ -599,12 +620,13 @@ static void ctl_cmd_text(CtlConn *c)
     free(o.p);
 }
 
-static void ctl_cmd_screen(CtlConn *c, int ppm)
+static void ctl_cmd_screen(CtlConn *c, int ppm, int head)
 {
     int w = 0, h = 0;
     LOCK();
-    uint32_t *px = vga_capture(&w, &h);
+    uint32_t *px = display_head_capture(head, &w, &h);
     UNLOCK();
+    if (!px && head) { ctl_reply(c, "ERR screen: monitor %d shows nothing now (the guest does not use it)", head + 1); return; }
     if (!px) { ctl_reply(c, "ERR out of memory"); return; }
     CtlOut o = { 0 };
     o.p = img_encode(px, w, h, ppm, &o.n);
@@ -699,21 +721,29 @@ void ctl_screen_size(int *w, int *h)
 }
 static void ctl_cmd_mouse(CtlConn *c, const char *p)
 {
-    size_t n[5];
-    const char *w[5];
-    for (int i = 0; i < 5; i++) w[i] = ctl_word(&p, &n[i]);
+    size_t n[6];
+    const char *w[6];
+    int head;
+    for (int i = 0; i < 6; i++) w[i] = ctl_word(&p, &n[i]);
+    if (!ctl_monitor_arg(c, "mouse", w, n, 6, &head)) return;
     int x, y, b = 0, wh = 0;
     if (!ctl_int(w[0], n[0], 0, 65535, &x) || !ctl_int(w[1], n[1], 0, 65535, &y) ||
-        (n[2] && !ctl_int(w[2], n[2], 0, 7, &b)) || (n[3] && !ctl_int(w[3], n[3], -127, 127, &wh)) || n[4]) {
-        ctl_reply(c, "ERR mouse: X Y [BUTTONS 0-7 [WHEEL -127..127]], X and Y in screen pixels");
+        (n[2] && !ctl_int(w[2], n[2], 0, 7, &b)) || (n[3] && !ctl_int(w[3], n[3], -127, 127, &wh)) || n[4] || n[5]) {
+        ctl_reply(c, "ERR mouse: X Y [BUTTONS 0-7 [WHEEL -127..127]] [monitor=N], X and Y in screen pixels");
         return;
     }
     int sw, sh;
-    ctl_screen_size(&sw, &sh);
+    if (head) {   /* another monitor: the tablet only (PS/2 is relative, it has no monitors) */
+        if (!input_tablet_present() || !display_head_size(head, &sw, &sh) || sw < 1 || sh < 1) {
+            ctl_reply(c, "ERR mouse: monitor %d needs the tablet and a picture on it", head + 1);
+            return;
+        }
+    } else ctl_screen_size(&sw, &sh);
     if (x >= sw) x = sw - 1;
     if (y >= sh) y = sh - 1;
     if (input_tablet_present()) {
-        int tx = sw > 1 ? (int)((int64_t)x * 32767 / (sw - 1)) : 0, ty = sh > 1 ? (int)((int64_t)y * 32767 / (sh - 1)) : 0;
+        int tx, ty;
+        display_head_tablet(head, x, y, sw, sh, &tx, &ty);   /* one monitor: x * 32767 / (sw - 1), as before */
         input_tablet_event(tx, ty, b, wh);
         ctl_reply(c, "OK tablet %d,%d of %dx%d%s", x, y, sw, sh, input_tablet_active() ? "" : " (the guest is not reading the tablet now)");
         return;
@@ -1638,16 +1668,18 @@ static void ctl_cmd_kbd(CtlConn *c, const char *p)
  * for a W x H display. The guest decides whether to follow. */
 static void ctl_cmd_resize(CtlConn *c, const char *p)
 {
-    size_t wn, hn, xn;
-    const char *ws = ctl_word(&p, &wn), *hs = ctl_word(&p, &hn);
-    ctl_word(&p, &xn);
+    size_t wn[4];
+    const char *ww[4];
+    int head;
+    for (int i = 0; i < 4; i++) ww[i] = ctl_word(&p, &wn[i]);
+    if (!ctl_monitor_arg(c, "resize", ww, wn, 4, &head)) return;
     uint64_t w, h;
-    if (!wn || !hn || xn || !ctl_num(ws, wn, 0, &w) || !ctl_num(hs, hn, 0, &h) || w > 65536 || h > 65536) {
-        ctl_reply(c, "ERR resize W H (pixels)");
+    if (!wn[0] || !wn[1] || wn[2] || wn[3] || !ctl_num(ww[0], wn[0], 0, &w) || !ctl_num(ww[1], wn[1], 0, &h) || w > 65536 || h > 65536) {
+        ctl_reply(c, "ERR resize W H [monitor=N] (pixels)");
         return;
     }
     uint32_t ow, oh;
-    int r = vgpu_request_size((int64_t)w, (int64_t)h, &ow, &oh);
+    int r = vgpu_request_size_head(head, (int64_t)w, (int64_t)h, &ow, &oh);
     if (r == VGPU_REQ_NONE) ctl_reply(c, "ERR resize: needs the virtio GPU (not -vga std)");
     else ctl_reply(c, "OK resize %ux%u %s", (unsigned)ow, (unsigned)oh,
                    r == VGPU_REQ_SENT ? "asked" : r == VGPU_REQ_SAME ? "unchanged" : "kept for the driver");
@@ -1835,14 +1867,16 @@ static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
     int ok;
     if (rec) ok = ctl_media->record(p, msg, sizeof msg);
     else {
-        size_t n, xn;
-        const char *w = ctl_word(&p, &n);
-        ctl_word(&p, &xn);
+        size_t wn[3];
+        const char *ww[3];
+        int head;
+        for (int i = 0; i < 3; i++) ww[i] = ctl_word(&p, &wn[i]);
+        if (!ctl_monitor_arg(c, "screenshot", ww, wn, 3, &head)) return;
         char name[256];
-        if (xn || n >= sizeof name) { ctl_reply(c, "ERR screenshot [NAME]"); return; }
-        memcpy(name, w ? w : "", n);
-        name[n] = 0;
-        ok = ctl_media->screenshot(name, msg, sizeof msg);
+        if (wn[1] || wn[2] || wn[0] >= sizeof name) { ctl_reply(c, "ERR screenshot [NAME] [monitor=N]"); return; }
+        memcpy(name, wn[0] ? ww[0] : "", wn[0]);
+        name[wn[0]] = 0;
+        ok = ctl_media->screenshot(head, name, msg, sizeof msg);
     }
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
@@ -1883,10 +1917,15 @@ static void ctl_command(CtlConn *c, const char *line)
     }
     if (ctl_is(w, n, "help") && noarg) { CtlOut o = { 0 }; co_put(&o, CTL_HELP, sizeof CTL_HELP - 1); ctl_data(c, &o, "text"); free(o.p); }
     else if (ctl_is(w, n, "screen")) {
-        size_t an; const char *a = ctl_word(&p, &an);
-        size_t xn; ctl_word(&p, &xn);
-        if (xn || (an && !ctl_is(a, an, "ppm") && !ctl_is(a, an, "png"))) ctl_reply(c, "ERR screen [png|ppm]");
-        else ctl_cmd_screen(c, an && ctl_is(a, an, "ppm"));
+        size_t sn[3];
+        const char *sw[3];
+        int head;
+        for (int i = 0; i < 3; i++) sw[i] = ctl_word(&p, &sn[i]);
+        if (!ctl_monitor_arg(c, "screen", sw, sn, 3, &head)) return;
+        const char *a = sw[0];
+        size_t an = sn[0];
+        if (sn[1] || sn[2] || (an && !ctl_is(a, an, "ppm") && !ctl_is(a, an, "png"))) ctl_reply(c, "ERR screen [png|ppm] [monitor=N]");
+        else ctl_cmd_screen(c, an && ctl_is(a, an, "ppm"), head);
     }
     else if (ctl_is(w, n, "text") && noarg) ctl_cmd_text(c);
     else if (ctl_is(w, n, "screenshot")) ctl_cmd_media(c, 0, p);

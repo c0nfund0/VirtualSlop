@@ -259,6 +259,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-bios-vars", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd" } },
         { "-bios-vars-from", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd", "-bios-vars-from", "/fw/OVMF_VARS.ms.fd" } },
         { "-mic", { "-mic", "on" } },
+        { "-monitors", { "-vga", "virtio", "-monitors", "2" } },
         { "-ahci", { "-ahci" } }, { "-ide", { "-ide" } }, { "-hd-bus", { "-hd-bus", "virtio" } }, { "-virtio-blk-empty", { "-virtio-blk-empty" } },
         { "-drive", { "-drive", "/d/data,1.img,bus=virtio,ro", "-drive", "media=cdrom,file=/iso/b.iso" } },
         { "-vbox-snapshot", { "-hda", "/v/My VM.vbox", "-vbox-snapshot", "Before update" } },

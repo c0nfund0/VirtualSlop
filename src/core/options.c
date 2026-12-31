@@ -73,6 +73,13 @@ static int opt_vga(const char *v)
     else return 0;
     return 1;
 }
+/* -monitors N: the virtio GPU's scanouts, 1-4 */
+static int opt_monitors(const char *v)
+{
+    if (v[0] < '1' || v[0] > '0' + VGPU_MAX_SCANOUTS || v[1]) return 0;
+    g_monitors = v[0] - '0';
+    return 1;
+}
 /* -gpu3d, -gpu3d on, -gpu3d off (the value optional, as -nested's: a
  * following word is taken as it only when it is on or off, so a disk name
  * after a bare -gpu3d stays a disk) */
@@ -401,6 +408,12 @@ const OptDef opts_machine[] = {
           "  -vga V    display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
           "            GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
           "            pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"),
+    OPT_V("-monitors", opt_monitors, "-monitors: 1 to 4",
+          "  -monitors N  monitors for -vga virtio, 1 (the default) to 4: the guest sees N\n"
+          WL("            displays, each in its own window (titled \"NAME - Monitor 2\" ...);\n"
+             "            Linux's virtio_gpu uses them all, Windows' viogpudo only monitor 1\n",
+             "            displays (Linux's virtio_gpu uses them all; Windows' viogpudo only the\n"
+             "            first); see them with -vnc ...,monitor=N or the control port's screen\n")),
     OPT_H("-gpu3d", gpu3d_option,
           WL("  -gpu3d [on|off]  3D acceleration for -vga virtio (off by default): the guest's\n"
              "            Vulkan (the virtio-gpu Venus capset) runs on the host GPU through\n"

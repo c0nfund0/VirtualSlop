@@ -84,7 +84,7 @@ static const CfgOpt cfg_opts[] = {
     { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "tpm-protect", CFG_VALUE },   /* since 0.6.5 */
     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
-    { "gpu3d", CFG_ONOFF },
+    { "gpu3d", CFG_ONOFF },  { "monitors", CFG_VALUE },   /* since 0.7 */
     { "engine", CFG_VALUE }, { "gpu", CFG_VALUE },   /* since 0.7: -engine hcs, -gpu partition */
     { "guest-os", CFG_VALUE }, { "secure-boot", CFG_VALUE },   /* since 0.7 (-engine hcs) */
     { "guest-state", CFG_PATH }, { "hcs-mac", CFG_VALUE },   /* since 0.7 */

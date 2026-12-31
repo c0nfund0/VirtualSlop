@@ -1501,6 +1501,20 @@ static int mgr_x2apic_on(const MgrVm *vm)
     return !x || !(!strcmp(x, "off") || !strcmp(x, "no") || !strcmp(x, "false") || !strcmp(x, "0"));
 }
 
+/* Monitors (vm.cfg "monitors", -monitors 1-4): the Display page's
+ * selection 0-3 for 1-4 monitors; anything else in the file (absent,
+ * "0", "5", "2x", "") is 0, one monitor. And back: index 0 writes no
+ * line, 1-3 "2".."4". */
+static int mgr_monitors_sel(const char *v)
+{
+    return v && v[0] >= '1' && v[0] <= '4' && !v[1] ? v[0] - '1' : 0;
+}
+static const char *mgr_monitors_value(int sel)
+{
+    static const char *const n[4] = { NULL, "2", "3", "4" };
+    return sel > 0 && sel < 4 ? n[sel] : NULL;
+}
+
 /* the sound card (vm.cfg "audio", alone or with a sink): on keeps a sink
  * the file already names (audio = wav:FILE), off removes the line */
 static int mgr_audio_set(MgrVm *vm, int on)

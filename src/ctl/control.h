@@ -285,7 +285,7 @@ int  ctl_rl_blocked(uint32_t ip);   /* 1 = this source is blocked right now */
  * line. src/host/host_record.c points this at its functions
  * (host_record_register()); NULL - a test without them - answers ERR. */
 typedef struct CtlMedia {
-    int (*screenshot)(const char *name, char *msg, size_t n);   /* 1 = OK msg, 0 = ERR msg */
+    int (*screenshot)(int head, const char *name, char *msg, size_t n);   /* head 0 = monitor 1; 1 = OK msg, 0 = ERR msg */
     int (*record)(const char *args, char *msg, size_t n);
     void (*stat)(char *out, size_t n);
 } CtlMedia;

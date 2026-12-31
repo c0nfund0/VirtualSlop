@@ -97,6 +97,7 @@
 #define IDC_EXTRA       1226
 #define IDC_VGA         1227
 #define IDC_GPU3D       1246   /* "3D acceleration": gpu3d = on */
+#define IDC_MONITORS    1294   /* Display: Monitors 1-4: monitors = N (0.7; absent: 1) */
 #define IDC_HOSTKEY     1247   /* "Host key": host-key = ralt, ... (absent: Right Ctrl) */
 #define IDC_HEADLESS    1228
 #define IDC_UUID        1229

@@ -49,6 +49,7 @@ enum {
     ECAP_NETWORK,        /* a network card (native: vslop's NAT, internal networks, bridge; HCS: Hyper-V's Default Switch) */
     ECAP_SEAMLESS,       /* seamless mode: the guest's windows on the host's desktop (docs/SEAMLESS_DESIGN.md) */
     ECAP_MIC,            /* the microphone switch (the sound card's input) */
+    ECAP_MONITORS,       /* several monitors (-monitors 2-4) */
     ECAP_COUNT
 };
 _Static_assert(ECAP_COUNT <= 32, "EngineCaps.on is a 32-bit mask");

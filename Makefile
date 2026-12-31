@@ -443,6 +443,7 @@ test: all
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
+	./tests/test_virtio_gpu_monitors_linux.sh
 	./tests/test_gpu3d_snap_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_virtio_rng_linux.sh

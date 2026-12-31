@@ -2651,6 +2651,7 @@ static void settings_engine(HWND d, int engine_changed)
     for (size_t i = 0; i < sizeof native_ids / sizeof native_ids[0]; i++)
         EnableWindow(GetDlgItem(d, native_ids[i]), u.on[MUI_NATIVE_DEVICES]);   /* their values stay as they are */
     EnableWindow(GetDlgItem(d, IDC_MIC), u.on[MUI_NATIVE_DEVICES] && IsDlgButtonChecked(d, IDC_AUDIO));   /* the sound card's input */
+    EnableWindow(GetDlgItem(d, IDC_MONITORS), u.on[MUI_NATIVE_DEVICES] && SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) != 1);   /* Standard VGA has one */
     static char lim[2048];
     if (!mgr_engine_limits(&c, lim, sizeof lim)) lim[0] = 0;
     if (u.why[MUI_NATIVE_DEVICES]) {
@@ -2968,6 +2969,11 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
+            {   /* -monitors: 1-4; with Standard VGA there is one (greyed) */
+                static const wchar_t *const ml[4] = { L"1", L"2", L"3", L"4" };
+                for (int k = 0; k < 4; k++) SendDlgItemMessageW(d, IDC_MONITORS, CB_ADDSTRING, 0, (LPARAM)ml[k]);
+                SendDlgItemMessageW(d, IDC_MONITORS, CB_SETCURSEL, mgr_monitors_sel(mgr_other_get(vm, "monitors")), 0);
+            }
             CheckDlgButton(d, IDC_HEADLESS, disp && !strcmp(disp, "none") ? BST_CHECKED : BST_UNCHECKED);
             { const char *mn = mgr_other_get(vm, "menu");   /* -menu always: the VM window's menu bar stays */
               CheckDlgButton(d, IDC_MENU_ALWAYS, mn && !strcmp(mn, "always") ? BST_CHECKED : BST_UNCHECKED); }
@@ -3065,6 +3071,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_HCS_CERT_CHECK: hcs_cert_check(d); return TRUE;
         case IDC_HCS_CERT_CREATE: hcs_cert_create(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
+        case IDC_VGA: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;   /* Standard VGA has one monitor: the Monitors box greys out */
         case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
         case IDC_AGENTDIR_BROWSE: browse_folder(d, IDC_AGENTDIR, L"The folder for files from the guest"); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
@@ -3398,6 +3405,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_other_set(&v, "gpu3d", IsDlgButtonChecked(d, IDC_GPU3D) == BST_CHECKED ? "on" : NULL) ||
+                    !mgr_other_set(&v, "monitors", std ? NULL : mgr_monitors_value((int)SendDlgItemMessageW(d, IDC_MONITORS, CB_GETCURSEL, 0, 0))) ||
                     !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
                     !mgr_mic_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED, IsDlgButtonChecked(d, IDC_MIC) == BST_CHECKED) ||
                     !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
@@ -5962,7 +5970,12 @@ static int selftest(const wchar_t *libarg)
         SendDlgItemMessageW(sd, IDC_HDBUS, CB_SETCURSEL, 3, 0);
         SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_UUID_NEW, BN_CLICKED), 0);
         CheckDlgButton(sd, IDC_TOOLS, BST_UNCHECKED);
+        ST(SendDlgItemMessageW(sd, IDC_MONITORS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_MONITORS, CB_GETCOUNT, 0, 0) == 4 &&
+           !IsWindowEnabled(GetDlgItem(sd, IDC_MONITORS)), "settings dialog: one monitor, greyed with Standard VGA");
         SendDlgItemMessageW(sd, IDC_VGA, CB_SETCURSEL, 0, 0);
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_VGA, CBN_SELCHANGE), (LPARAM)GetDlgItem(sd, IDC_VGA));
+        ST(IsWindowEnabled(GetDlgItem(sd, IDC_MONITORS)), "settings dialog: Monitors offered with virtio-vga");
+        SendDlgItemMessageW(sd, IDC_MONITORS, CB_SETCURSEL, 1, 0);   /* two monitors */
         get_text8(sd, IDC_UUID, u, sizeof u);
         ST(mgr_uuid_ok(u) && strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff"), "Generate made a new UUID: %s", u);
         /* the small dialogs, modeless here, filled as a user would */
@@ -6274,6 +6287,7 @@ static int selftest(const wchar_t *libarg)
                "settings saved: priority = mmcss, cpu-limit = 40");
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
+            ST(sv && strstr(cb, "\nmonitors = 2\n"), "settings saved: two monitors: monitors = 2");
             ST(sv && strstr(cb, "\nx2apic = off\n") && !mgr_x2apic_on(sv), "settings saved: x2APIC unticked: x2apic = off");
             ST(sv && strstr(cb, "\ntpm-protect = user\n"), "settings saved: TPM state encryption ticked: tpm-protect = user");
             ST(sv && strstr(cb, "\nagent-files = both\n") && strstr(cb, "\nagent-dir = C:\\Transfer\\from guest\n"),
@@ -6339,6 +6353,26 @@ static int selftest(const wchar_t *libarg)
         sd = NULL;
     }
     if (sd) DestroyWindow(sd);
+    i1 = find_vm(name1);
+    if (i1 >= 0) {   /* the Monitors box shows the file's monitors = N; another value is one monitor */
+        static const struct { const char *v; int sel; } mv[] = { { "3", 2 }, { "4", 3 }, { "7", 0 }, { "0", 0 }, { "2x", 0 }, { "", 0 } };
+        char keep[16] = "";
+        const char *was = mgr_other_get(&g_vms[i1].vm, "monitors");
+        if (was) snprintf(keep, sizeof keep, "%s", was);
+        char vkeep[16] = "";
+        const char *vw = mgr_other_get(&g_vms[i1].vm, "vga");
+        if (vw) snprintf(vkeep, sizeof vkeep, "%s", vw);
+        mgr_other_set(&g_vms[i1].vm, "vga", NULL);
+        for (size_t k = 0; k < sizeof mv / sizeof mv[0]; k++) {
+            mgr_other_set(&g_vms[i1].vm, "monitors", mv[k].v);
+            HWND md = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i1]);
+            ST(md && SendDlgItemMessageW(md, IDC_MONITORS, CB_GETCURSEL, 0, 0) == mv[k].sel,
+               "settings dialog: monitors = %s shows %d monitor(s)", mv[k].v, mv[k].sel + 1);
+            if (md) DestroyWindow(md);
+        }
+        mgr_other_set(&g_vms[i1].vm, "monitors", keep[0] ? keep : NULL);
+        mgr_other_set(&g_vms[i1].vm, "vga", vkeep[0] ? vkeep : NULL);
+    }
 
     /* 9. Install as service: the elevated step's plan (--dry-run; nothing is installed under Wine) */
     {

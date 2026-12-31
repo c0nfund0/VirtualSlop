@@ -841,6 +841,12 @@ static void service_tests(void)
         CHECK(!strcmp(mgr_hyperv_value(NULL, 1), "on") && !strcmp(mgr_hyperv_value("off", 1), "on") && !strcmp(mgr_hyperv_value("", 1), "on"),
               "hyperv ticked: on");
         CHECK(!strcmp(mgr_hyperv_value("relaxed,vpindex,time", 1), "relaxed,vpindex,time"), "hyperv ticked: the file's list kept");
+        CHECK(mgr_monitors_sel(NULL) == 0 && mgr_monitors_sel("1") == 0 && mgr_monitors_sel("2") == 1 && mgr_monitors_sel("4") == 3,
+              "monitors: 1-4 selected as they are");
+        CHECK(mgr_monitors_sel("0") == 0 && mgr_monitors_sel("5") == 0 && mgr_monitors_sel("22") == 0 && mgr_monitors_sel("") == 0 &&
+              mgr_monitors_sel("-1") == 0 && mgr_monitors_sel("3\xff") == 0, "monitors: a hostile value is one monitor");
+        CHECK(!mgr_monitors_value(0) && !strcmp(mgr_monitors_value(1), "2") && !strcmp(mgr_monitors_value(3), "4") &&
+              !mgr_monitors_value(-1) && !mgr_monitors_value(4), "monitors: one writes no line, 2-4 their number");
         CHECK(mgr_other_set(&back, "hyperv", mgr_hyperv_value("relaxed,vpindex,time", 1)) &&
               mgr_vm_write(&back, out, sizeof out, e, sizeof e) && strstr(out, "\nhyperv = relaxed,vpindex,time\n"), "hyperv written: %s", out);
         /* mic: only with the sound card; ticked writes on (a file's tone is kept), unticked no line */

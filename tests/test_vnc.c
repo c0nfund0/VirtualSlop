@@ -323,6 +323,14 @@ static void test_option(void)
     CHECK(!vnc_pw_required("", err, sizeof err), "nohost default: passwordless allowed (warned at start)");
     g_net_nohost = 1;
     CHECK(!vnc_parse_opt("5900,pass=x", err, sizeof err), "unknown option refused");
+    CHECK(vnc_parse_opt("5900,monitor=2", err, sizeof err), "monitor=2");
+    CHECK(vnc_parse_opt("0.0.0.0:5900,monitor=4,password=/tmp/x,y", err, sizeof err), "monitor=4 then a password file with a comma");
+    CHECK(!vnc_parse_opt("0.0.0.0:5900,monitor=2", err, sizeof err) && strstr(err, "password"), "monitor= does not stand in for a password");
+    CHECK(!vnc_parse_opt("5900,monitor=0", err, sizeof err) && !vnc_parse_opt("5900,monitor=5", err, sizeof err) &&
+          !vnc_parse_opt("5900,monitor=12", err, sizeof err) && !vnc_parse_opt("5900,monitor=", err, sizeof err) &&
+          !vnc_parse_opt("5900,monitor=2,", err, sizeof err), "monitor= out of range refused");
+    CHECK(vnc_parse_opt("5900,password=p,monitor=2", err, sizeof err), "after password= all is the file's name (as before)");
+    CHECK(vnc_parse_opt("5900", err, sizeof err), "back to monitor 1");
     CHECK(!vnc_parse_opt("5900,password=", err, sizeof err), "empty password file refused");
     CHECK(!vnc_parse_opt("host:5900", err, sizeof err), "a name refused");
     CHECK(!vnc_parse_opt("70000", err, sizeof err), "port range");
