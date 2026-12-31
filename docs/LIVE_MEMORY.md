@@ -20,8 +20,8 @@ Checked:
 - virtio-win 0.1.302's ISO has `viomem` for w10, w11, 2k16, 2k19, 2k22 and
   2k25 (amd64). Its catalogs carry Microsoft's "Windows Hardware
   Compatibility Publisher" signature, so Windows takes it without test
-  signing. Its source is under a 3-clause BSD licence. It is not on our
-  guest tools disc: the owner decides about that.
+  signing. Its source is under a 3-clause BSD licence. It is on our
+  guest tools disc, and `install.cmd` installs it.
 - viomem's source: it waits without limit for each answer, may ask for up
   to 65535 blocks in one request and wants a power-of-two block size. vslop
   answers every request, a large one in slices.

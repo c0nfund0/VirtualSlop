@@ -2183,7 +2183,8 @@ display driver, the virtio keyboard/tablet driver (vioinput,
 files, `-agent`), refusing any driver whose signature does not check out
 (Microsoft's hardware signature for drivers, the publisher's for WinFsp).
 It also installs viostor, the virtio-blk disk driver (`-hd-bus virtio`;
-`-NoDisk` skips it). `windows\serial-console.ps1` optionally turns on Windows' serial console.
+`-NoDisk` skips it), and viomem, for changing the VM's memory while it
+runs (`-mem-max`). `windows\serial-console.ps1` optionally turns on Windows' serial console.
 Linux guests need nothing (in-kernel drivers); `linux/README.txt` has the
 mount commands.
 
@@ -2273,8 +2274,8 @@ The guest needs a virtio-mem driver:
 - Linux: `virtio_mem`, in most distributions' kernels (`modprobe
   virtio_mem`). To get memory back well, run this before the module loads:
   `echo online_movable > /sys/devices/system/memory/auto_online_blocks`.
-- Windows 10 and 11: `viomem` from the virtio-win ISO. It is not on vslop's
-  guest tools disc.
+- Windows 10 and 11: `viomem`, on vslop's guest tools disc;
+  `windows\install.cmd` installs it.
 
 The guest makes the change, in its own time, and gives back only memory it
 can empty, so it may keep more than you asked for; memory it gave back

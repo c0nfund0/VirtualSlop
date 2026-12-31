@@ -190,10 +190,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   System): the control port's `memory set SIZE` and `memory`, the VM
   window's Machine > Memory..., and Settings > System > Memory now...
   Memory the guest gives back returns to the host. The guest needs a
-  virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem` from
-  virtio-win, not on the guest tools disc). Without a maximum nothing
-  changes. Tested with a Linux guest on KVM; not yet on Windows hosts,
-  with Windows guests or on the HCS engine (greyed there).
+  virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem`, now on
+  the guest tools disc). Without a maximum nothing changes. Not on the HCS
+  engine (greyed there).
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc
