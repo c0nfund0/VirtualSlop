@@ -88,20 +88,6 @@ delete_all() {   # every snapshot, leaves first: the base must end as the curren
     [ -z "$(ls $1/Snapshots 2>/dev/null)" ] || fail "files left in $1/Snapshots: $(ls $1/Snapshots)"
 }
 
-# a VHD or VHDX disk (src/disk/disk_vhd.c, disk_vhdx.c): -resize refused,
-# nothing written (its snapshots: below, as VHD or VHDX images)
-if command -v qemu-img >/dev/null; then
-    for x in vhd vhdx; do   # (and a VHDX: src/disk/disk_vhdx.c)
-        rm -rf vm-vhd; mkdir vm-vhd
-        if [ $x = vhd ]; then qemu-img create -q -f vpc -o subformat=dynamic,force_size=on vm-vhd/disk.vhd 8M
-        else qemu-img create -q -f vhdx vm-vhd/disk.vhdx 8M; fi
-        printf 'format = 2\nname = t\ndisk = disk.%s,bus=ahci\n' $x >vm-vhd/vm.cfg
-        cp vm-vhd/disk.$x vm-vhd/before
-        : >log; qn $T resize vm-vhd/disk.$x 16M
-        grep -q 'is a VHD or VHDX image' log && cmp -s vm-vhd/disk.$x vm-vhd/before || fail "$x: -resize not refused, or the image changed"
-    done
-fi
-
 # ---------------------------------------------------------------- 1, 2
 for kind in raw vdi created vhd vhdx; do
     [ $kind != raw ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, $kind base skipped"; continue; }
@@ -558,6 +544,25 @@ cmp -s $R/vm/disk.vdi $R/before.vdi || fail "resize: a refused resize changed th
 rm -f $R/vm/snapshots.cfg; chmod u+w $R/vm/disk.vdi   # VirtualBox's way: only the child in Snapshots names it
 qn $T resize $R/vm/disk.vdi 1G
 grep -q "builds on it" log || fail "resize: a VDI with a child in Snapshots"
+for x in vhd vhdx; do                               # the same for a VHD and a VHDX (tests/test_disk_grow.sh grows them)
+    mkvm $R/vm $x
+    q $T snap $R/vm take one
+    cp -f $R/vm/disk.$x $R/before
+    : >log; qn $T resize $R/vm/disk.$x 1G
+    grep -q "has snapshots" log || fail "resize: a $x disk with snapshots"
+    top=$(ls $R/vm/Snapshots/*.$x | head -1)
+    rm -f $R/vm/snapshots.cfg; chmod u+w $R/vm/disk.$x "$top"
+    : >log; qn $T resize "$top" 1G
+    grep -q "differencing image" log || fail "resize: a $x snapshot's own image"
+    : >log; qn $T resize $R/vm/disk.$x 1G
+    grep -q "builds on it" log || fail "resize: a $x with a child in Snapshots"
+    mv "$top" $R/vm/checkpoint.a$x; rmdir $R/vm/Snapshots   # Hyper-V's way: next to it
+    : >log; qn $T resize $R/vm/disk.$x 1G
+    grep -q "builds on it" log || fail "resize: a $x with a child next to it"
+    cmp -s $R/vm/disk.$x $R/before || fail "resize: a refused resize changed the $x"
+    rm $R/vm/checkpoint.a$x
+    q $T resize $R/vm/disk.$x 1G
+done
 qemu-img convert -f raw -O vdi $R/src.raw $R/busy.vdi
 flock -x $R/busy.vdi sleep 3 & FL=$!
 sleep 0.3

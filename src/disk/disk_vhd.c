@@ -135,6 +135,24 @@ static int vh_dynamic(Vhd *v, char *err, size_t errn)
     return ok;
 }
 
+static int vh_flush(const Vhd *v) { return !v->io.flush || v->io.flush(v->io.ctx); }
+static int vh_zero(const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; i++) if (p[i]) return 0;
+    return 1;
+}
+/* The last sector (v->foot) is no footer. All zeros: the host stopped after
+ * the file had grown and before the footer written there reached the drive;
+ * a dynamic VHD's copy at 0 is then the footer (v->foot). 1 = it is used. */
+static int vh_copy(Vhd *v)
+{
+    uint8_t c[SEC];
+    if (!vh_zero(v->foot, SEC) || !v->io.rd(v->io.ctx, 0, c, SEC) || memcmp(c, "conectix", 8) ||
+        vh_sum(c, SEC, 64) != vh_be32(c + 64) || (vh_be32(c + 60) != 3 && vh_be32(c + 60) != 4)) return 0;
+    memcpy(v->foot, c, SEC);
+    return 1;
+}
+
 Vhd *vhd_open_io(const VhdIo *io, int ro, char *err, size_t errn) { return vhd_open_io2(io, ro, 0, err, errn); }
 Vhd *vhd_open_io2(const VhdIo *io, int ro, unsigned flags, char *err, size_t errn)
 {
@@ -146,15 +164,16 @@ Vhd *vhd_open_io2(const VhdIo *io, int ro, unsigned flags, char *err, size_t err
     if (!v) { vh_fail(err, errn, "out of memory"); return NULL; }
     v->io = *io;
     v->ro = ro;
-    int ok = 1;
-    if (io->size < SEC || !io->rd(io->ctx, io->size - SEC, v->foot, SEC) || memcmp(v->foot, "conectix", 8))
+    int ok = 1, copy = 0;
+    if (io->size < SEC || !io->rd(io->ctx, io->size - SEC, v->foot, SEC) ||
+        (memcmp(v->foot, "conectix", 8) && !(copy = vh_copy(v))))
         ok = vh_fail(err, errn, "the VHD's footer at its end is missing (the file is cut short or damaged)");
     else if (vh_sum(v->foot, SEC, 64) != vh_be32(v->foot + 64))
         ok = vh_fail(err, errn, "the VHD's footer checksum does not match (the file is damaged)");
     if (ok) {
         uint32_t type = vh_be32(v->foot + 60);
         v->size = vh_be64(v->foot + 48);
-        v->foot_off = io->size - SEC;
+        v->foot_off = copy ? io->size : io->size - SEC;   /* the copy: the footer's place is after the file's zeros */
         if (vh_be32(v->foot + 12) >> 16 != 1) ok = vh_fail(err, errn, "the VHD is of a format version vslop does not read");
         else if (type == 4 && !(flags & VHD_ALLOW_PARENT))
             ok = vh_fail(err, errn, "it is a differencing VHD (built on a parent disk), opened here only as a disk's image");
@@ -171,6 +190,8 @@ Vhd *vhd_open_io2(const VhdIo *io, int ro, unsigned flags, char *err, size_t err
             if (io->size % SEC) ok = vh_fail(err, errn, "the dynamic VHD is not whole sectors long (the file is damaged)");
             else ok = vh_dynamic(v, err, errn);
         }
+        if (ok && copy && !ro && (!io->wr(io->ctx, v->foot_off, v->foot, SEC) || !vh_flush(v)))
+            ok = vh_fail(err, errn, "cannot write the VHD's lost footer again");
     }
     if (!ok) { vhd_free(v); return NULL; }
     return v;
@@ -412,19 +433,175 @@ int vhd_relink(Vhd *v, const uint8_t puid[16], uint32_t pts, const char *rel, co
     return 1;
 }
 
-/* ------------------------------------------------------------ the disk layer */
-typedef struct { HostFile h; } VhFile;
-static int vh_hrd(void *c, uint64_t off, void *buf, uint32_t n) { return host_pread(((VhFile *)c)->h, off, buf, n); }
-static int vh_hwr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(((VhFile *)c)->h, off, buf, n); }
-/* (host_io_error() is left to the caller: the failed write's reason, a full drive, decides the hold) */
-
-int vhd_file_is(HostFile f)
+/* ------------------------------------------------------------ growing (disk_vhd.h) */
+/* [off, off + n) of the file, outside the disk so far: zeros, written only where it is not */
+static int vh_clear(Vhd *v, uint64_t off, uint64_t n)
 {
-    VhFile vf = { f };
-    VhdIo io = { &vf, vh_hrd, vh_hwr, NULL, host_size(f), NULL };
-    int k = vhd_kind(&io);
-    host_io_error();
-    return k != 0;
+    uint8_t *b = (uint8_t *)malloc(65536);
+    int ok = b != NULL;
+    for (uint32_t k; ok && n; off += k, n -= k) {
+        k = n < 65536 ? (uint32_t)n : 65536;
+        ok = v->io.rd(v->io.ctx, off, b, k);
+        if (!ok || vh_zero(b, k)) continue;
+        memset(b, 0, k);
+        ok = v->io.wr(v->io.ctx, off, b, k);
+    }
+    free(b);
+    return ok;
+}
+/* v's footer for a disk of size bytes */
+static void vh_foot_for(const Vhd *v, uint64_t size, uint8_t f[SEC])
+{
+    uint8_t g[SEC];
+    static const uint8_t none[16];
+    vhd_footer(g, size, none, 0);
+    memcpy(f, v->foot, SEC);
+    vh_put64(f + 48, size);
+    memcpy(f + 56, g + 56, 4);
+    /* these creators' files take their size from the geometry in some
+     * readers (qemu-img), which can only say it roughly */
+    if (!memcmp(f + 28, "vpc ", 4) || !memcmp(f + 28, "vs  ", 4) || !memcmp(f + 28, "qemu", 4)) memcpy(f + 28, "win ", 4);
+    vh_put32(f + 64, 0);
+    vh_put32(f + 64, vh_sum(f, SEC, 64));
+}
+static int vh_wfail(char *err, size_t errn) { return vh_fail(err, errn, "cannot write it; the disk is whole, at its old size"); }
+
+static int vh_grow_fixed(Vhd *v, uint64_t bytes, char *err, size_t errn)
+{
+    uint64_t old = v->foot_off;
+    if (old % SEC || old - v->size > (1u << 20))
+        return vh_fail(err, errn, "the fixed VHD has other data between the disk and its footer, which vslop does not move");
+    uint8_t f[SEC], z[SEC];
+    vh_foot_for(v, bytes, f);
+    uint64_t nf = bytes > old ? bytes : old;
+    if (!vh_clear(v, v->size, old - v->size) || !vh_flush(v)) return vh_wfail(err, errn);
+    if (!v->io.wr(v->io.ctx, nf, f, SEC) || !vh_flush(v)) {
+        if (nf == old) v->io.wr(v->io.ctx, old, v->foot, SEC);
+        else if (v->io.trunc) v->io.trunc(v->io.ctx, old + SEC);
+        return vh_wfail(err, errn);
+    }
+    memcpy(v->foot, f, SEC);
+    v->foot_off = nf;
+    v->size = bytes;
+    /* the old footer is now a sector of the new space: zeros, as the rest (a failure leaves only that) */
+    memset(z, 0, SEC);
+    if (nf != old && v->io.wr(v->io.ctx, old, z, SEC)) vh_flush(v);
+    return 1;
+}
+
+/* The blocks in [lo, hi) - the bigger table's place - moved to the end of
+ * the file. The footer goes behind them first; each block's table entry
+ * changes only when all copies are on the drive. */
+static int vh_clear_way(Vhd *v, uint64_t lo, uint64_t hi, char *err, size_t errn)
+{
+    uint64_t span = (uint64_t)v->bmp + v->bsize, old = v->foot_off, to = old > hi ? old : hi;
+    uint32_t n = 0, k = 0;
+    for (uint32_t i = 0; i < v->nblk; i++)
+        n += v->bat[i] != VHD_FREE && vh_overlap((uint64_t)v->bat[i] * SEC, span, lo, hi - lo);
+    uint64_t nf = to + n * span;
+    if (nf == old) return 1;
+    if (nf / SEC > UINT32_MAX) return vh_fail(err, errn, "the VHD's file would be larger than the format allows (2 TB)");
+    uint8_t *b = (uint8_t *)malloc((size_t)span);
+    if (!b) return vh_fail(err, errn, "out of memory");
+    if (!v->io.wr(v->io.ctx, nf, v->foot, SEC)) {
+        if (v->io.trunc) v->io.trunc(v->io.ctx, old + SEC);
+        free(b);
+        return vh_wfail(err, errn);
+    }
+    v->foot_off = nf;   /* the file ends there now, whatever follows */
+    int ok = vh_flush(v);
+    for (uint32_t i = 0; ok && i < v->nblk && k < n; i++) {
+        uint64_t at = (uint64_t)v->bat[i] * SEC;
+        if (v->bat[i] == VHD_FREE || !vh_overlap(at, span, lo, hi - lo)) continue;
+        ok = v->io.rd(v->io.ctx, at, b, (uint32_t)span) && v->io.wr(v->io.ctx, to + k++ * span, b, (uint32_t)span);
+    }
+    free(b);
+    ok = ok && vh_flush(v);
+    k = 0;
+    for (uint32_t i = 0; ok && i < v->nblk && k < n; i++) {
+        if (v->bat[i] == VHD_FREE || !vh_overlap((uint64_t)v->bat[i] * SEC, span, lo, hi - lo)) continue;
+        uint8_t e[4];
+        uint32_t sec = (uint32_t)((to + k++ * span) / SEC);
+        vh_put32(e, sec);
+        if ((ok = v->io.wr(v->io.ctx, v->bat_off + (uint64_t)i * 4, e, 4))) v->bat[i] = sec;
+    }
+    return (ok && vh_flush(v)) || vh_wfail(err, errn);
+}
+
+void vhd_footer_fixed(uint8_t f[512], uint64_t size, const uint8_t id[16], uint32_t timestamp)
+{
+    vhd_footer(f, size, id, timestamp);
+    vh_put64(f + 16, ~0ull);
+    vh_put32(f + 60, 2);
+    vh_put32(f + 64, 0);
+    vh_put32(f + 64, vh_sum(f, SEC, 64));
+}
+int vhd_grow(Vhd *v, uint64_t bytes, char *err, size_t errn)
+{
+    err[0] = 0;
+    if (v->ro) return vh_fail(err, errn, "it is open read-only");
+    if (v->diff) return vh_fail(err, errn, "it is a differencing VHD (built on a parent disk)");
+    if (bytes < v->size) return vh_fail(err, errn, "a disk is made larger, never smaller");
+    if (bytes % SEC || bytes > VHD_MAX_BYTES) return vh_fail(err, errn, "a VHD holds at most 2040 GB (a VHDX holds more)");
+    if (!v->dyn) return bytes == v->size || vh_grow_fixed(v, bytes, err, errn);
+    uint8_t dh[SEC * 2], f[SEC], c[SEC];
+    if (!v->io.rd(v->io.ctx, v->doff, dh, sizeof dh) || !v->io.rd(v->io.ctx, 0, c, SEC)) return vh_fail(err, errn, "cannot read its header");
+    if (bytes == v->size)   /* a resize stopped between the two footers: finished here */
+        return !memcmp(c, v->foot, SEC) || (v->io.wr(v->io.ctx, 0, v->foot, SEC) && vh_flush(v)) || vh_wfail(err, errn);
+    uint64_t need = (bytes + v->bsize - 1) / v->bsize;
+    uint32_t have = vh_be32(dh + 28);
+    if (memcmp(dh, "cxsparse", 8) || vh_sum(dh, sizeof dh, 36) != vh_be32(dh + 36) || have < v->nblk)
+        return vh_fail(err, errn, "its header has changed since it was opened");
+    if (need > VHD_BAT_MAX) return vh_fail(err, errn, "the VHD's blocks are too small for that size (vslop clone into a VHDX has room)");
+    uint32_t nb = (uint32_t)need, tail = (uint32_t)((need * 4 + SEC - 1) / SEC * SEC - (uint64_t)v->nblk * 4);
+    uint64_t lo = v->bat_off + ((uint64_t)have * 4 + SEC - 1) / SEC * SEC, hi = v->bat_off + (need * 4 + SEC - 1) / SEC * SEC;
+    if (hi > lo && vh_overlap(lo, hi - lo, v->doff, sizeof dh))
+        return vh_fail(err, errn, "the VHD's header follows its block table, which has no room to grow (vslop clone makes a copy that has)");
+    /* all the memory first: from here on only the file can fail */
+    uint32_t *bat = (uint32_t *)malloc((size_t)nb * 4);
+    uint8_t *full = (uint8_t *)calloc((size_t)nb + 1, 1), *ff = (uint8_t *)malloc(tail ? tail : 1);
+    int ok = bat && full && ff;
+    if (!ok) vh_fail(err, errn, "out of memory");
+    else memset(ff, 0xFF, tail);
+    if (ok && hi > lo) ok = vh_clear_way(v, lo, hi, err, errn);
+    /* the last block's part past the old end: zeros */
+    uint32_t in = (uint32_t)(v->size % v->bsize), last = v->nblk - 1;
+    if (ok && in && v->bat[last] != VHD_FREE)
+        ok = vh_clear(v, (uint64_t)v->bat[last] * SEC + v->bmp + in, v->bsize - in) || vh_wfail(err, errn);
+    /* the table's new entries, not counted yet: no block */
+    if (ok) ok = (!tail || v->io.wr(v->io.ctx, v->bat_off + (uint64_t)v->nblk * 4, ff, tail)) && vh_flush(v) ? 1 : vh_wfail(err, errn);
+    if (ok && nb > have) {   /* the header counts them: its first sector, one write */
+        uint8_t was[SEC];
+        memcpy(was, dh, SEC);
+        vh_put32(dh + 28, nb);
+        vh_put32(dh + 36, 0);
+        vh_put32(dh + 36, vh_sum(dh, sizeof dh, 36));
+        if (!v->io.wr(v->io.ctx, v->doff, dh, SEC) || !vh_flush(v)) {
+            v->io.wr(v->io.ctx, v->doff, was, SEC);
+            ok = vh_wfail(err, errn);
+        }
+    }
+    if (ok) {   /* the size: the copy at 0, then the footer at the end, which is what counts */
+        vh_foot_for(v, bytes, f);
+        if (!v->io.wr(v->io.ctx, 0, f, SEC) || !vh_flush(v) || !v->io.wr(v->io.ctx, v->foot_off, f, SEC) || !vh_flush(v)) {
+            v->io.wr(v->io.ctx, v->foot_off, v->foot, SEC);
+            v->io.wr(v->io.ctx, 0, c, SEC);
+            ok = vh_wfail(err, errn);
+        }
+    }
+    if (ok) {
+        memcpy(bat, v->bat, (size_t)v->nblk * 4);
+        for (uint32_t i = v->nblk; i < nb; i++) bat[i] = VHD_FREE;
+        memcpy(full, v->full, v->nblk);
+        free(v->bat); free(v->full);
+        v->bat = bat; v->full = full;
+        bat = NULL; full = NULL;
+        v->nblk = nb;
+        v->size = bytes;
+        memcpy(v->foot, f, SEC);
+    }
+    free(bat); free(full); free(ff);
+    return ok;
 }
 
 /* vhd_attach(), vhd_rw(), vhd_rebind(), vhd_detach(): disk_chain.c (a VHD may be the top of a chain) */

@@ -208,6 +208,11 @@ char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uin
 /* path is an image of those snapshots that is not one of the current
  * state's: writing it would change what the snapshots hold. */
 int dsnap_near_frozen(const char *path);
+/* May the image at path change its size, as far as the snapshots.cfg and
+ * linked-clones.cfg near it say? 0 = no, err says why: an image a snapshot
+ * (and so a linked clone, which is built on one) keeps, or a list that
+ * cannot be read (fail closed). */
+int dsnap_size_free(const char *path, char *err, size_t errn);
 /* The same for the snapshots.cfg of the VM folder `folder` (a full path):
  * path (a full path) is one of its images that no disk's current state
  * uses - a base or snapshot image frozen by a snapshot of that VM.

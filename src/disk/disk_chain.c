@@ -841,6 +841,51 @@ int vxc_switch(Disk *d, const char *path, char *err, size_t errn)
     return 1;
 }
 
+/* ------------------------------------------------------------ growing */
+static int lv_grow(VxLevel *L, uint64_t bytes, char *err, size_t errn)
+{
+    host_io_error();   /* forget older failures */
+    int ok = L->vhd ? vhd_grow(L->vhd, bytes, err, errn) : vhdx_grow(L->vhdx, bytes) || vc_fail(err, errn, "%s", vhdx_error(L->vhdx));
+    if (!ok && host_io_error() == HOST_IO_FULL) return vc_fail(err, errn, "the drive holding it is full; the disk is whole, at its old size");
+    return ok;
+}
+int vxc_grow_file(HostFile f, uint64_t bytes, uint64_t *was, char *err, size_t errn)
+{
+    VxLevel L;
+    if (!vc_single(&L, f, 1, 0, err, errn)) return 0;
+    uint64_t now = lv_size(&L);
+    if (was) *was = now;
+    int ok = bytes < now ? vc_fail(err, errn, "it is %llu MB; vslop makes disks larger, never smaller", (unsigned long long)(now >> 20))
+                         : lv_grow(&L, bytes, err, errn);
+    if (!lv_close_fmt(&L) && ok) ok = vc_fail(err, errn, "cannot finish writing it");
+    return ok;
+}
+int vxc_grow(Disk *d, uint64_t bytes, char *err, size_t errn)
+{
+    VxLevel *L = vc_top(d);
+    if (!L) return vc_fail(err, errn, "the disk is not a VHD or VHDX");
+    if (lv_is_diff(L) || L->parent) return vc_fail(err, errn, "the disk is a snapshot's differencing image; its size is its parent's");
+    VhdxInfo in;
+    memset(&in, 0, sizeof in);
+    if (L->vhdx) vhdx_info(L->vhdx, &in);
+    if (in.fixed || (L->vhd && !L->vhd->dyn))
+        return vc_fail(err, errn, "it is a fixed-size %s: power the VM off and use vslop -resize", L->vhd ? "VHD" : "VHDX");
+    int ok = lv_grow(L, bytes, err, errn);
+    d->fsize = L->vhd ? L->vhd->foot_off + 512 : vhdx_file_size(L->vhdx);   /* disk_reopen() knows the file by its size */
+    return ok;
+}
+int vxc_child_of(HostFile f, const uint8_t link[16])
+{
+    VxLevel L;
+    char err[300];
+    if (!vc_single(&L, f, 0, 0, err, sizeof err)) return 0;
+    VxRef r;
+    lv_ref(&L, &r);
+    int is = lv_is_diff(&L) && (!memcmp(r.linkage, link, 16) || (r.has2 && !memcmp(r.linkage2, link, 16)));
+    lv_close_fmt(&L);
+    return is;
+}
+
 /* ------------------------------------------------------------ the HCS engine */
 int vxc_chain_paths(const char *top, char **paths, int max, char *err, size_t errn)
 {
