@@ -58,6 +58,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test
     src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
+DIR=$(pwd)
 cd $B
 fail() { echo "FAIL: disk snapshots: $*"; exit 1; }
 q() { "$@" >>log 2>&1 || { tail -n 20 log; fail "$*"; }; }
@@ -337,18 +338,29 @@ q $T snap ip delete S2
 # that frozen base given to another VM (-hda): refused at start, naming the
 # VM whose snapshot froze it (the library: VSLOP_LIBRARY), not opened for
 # the guest to get write errors; read-only (-drive FILE,ro) it still works
+DEMO=$DIR/tests/bootdemo.img   # absolute: build may be a link
 if [ -x ../vslop ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     : >log; rc=0
-    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -hda out/base.img -fda ../../tests/bootdemo.img -boot a -m 16 -timeout 10 \
+    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -hda out/base.img -fda "$DEMO" -boot a -m 16 -timeout 10 \
         </dev/null >>log 2>&1 || rc=$?
     [ $rc != 0 ] && grep -q 'out/base.img belongs to a snapshot of VM "t"' log || { cat log; fail "-hda on another VM's frozen base: exit $rc"; }
     : >log
-    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -drive out/base.img,ro -fda ../../tests/bootdemo.img -boot a -m 16 \
+    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -drive out/base.img,ro -fda "$DEMO" -boot a -m 16 \
         -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >>log 2>&1 || { cat log; fail "-drive FILE,ro on a frozen base"; }
     : >log; rc=0   # outside the library: the warning (with its hint), as before
-    VSLOP_LIBRARY=$(pwd)/out timeout 30 ../vslop -hda out/base.img -fda ../../tests/bootdemo.img -boot a -m 16 \
+    VSLOP_LIBRARY=$(pwd)/out timeout 30 ../vslop -hda out/base.img -fda "$DEMO" -boot a -m 16 \
         -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >>log 2>&1 || rc=$?
     grep -q "READ-ONLY" log && grep -q "start the VM it belongs to" log || { cat log; fail "the read-only warning's hint"; }
+    # vm.cfg names the disk through a linked folder: refused by either name
+    mkdir ip2; ln -s out lnk; cp out/base.img out/two.img; chmod u+w out/two.img
+    printf 'format = 2\nname = u\ndisk = %s,bus=ahci\n' "$(pwd)/lnk/two.img" >ip2/vm.cfg
+    q $T snap ip2 take S1
+    for f in out lnk; do
+        : >log; rc=0
+        VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -hda $f/two.img -fda "$DEMO" -boot a -m 16 -timeout 10 </dev/null >>log 2>&1 || rc=$?
+        [ $rc != 0 ] && grep -q "$f/two.img belongs to a snapshot of VM \"u\"" log || { cat log; fail "a frozen base in a linked folder, given as $f/two.img: exit $rc"; }
+    done
+    q $T snap ip2 delete S1; rm -rf ip2 lnk
     frozen_checked=", another VM's frozen base refused at start"
 fi
 q $T snap ip delete S1; q $T read ip ip/m0

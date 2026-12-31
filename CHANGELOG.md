@@ -334,6 +334,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- A disk that a VM's vm.cfg names through a linked folder (a symlink, a
+  Windows junction) and that its snapshot froze was not refused when
+  given to another VM (`-hda`): only the read-only warning came, and the
+  guest got write errors. The snapshot's data was not changed. Tested on
+  Linux; not run on Windows yet.
 - The mouse, the keyboard and the guest's clock no longer stutter while a
   guest writes heavily to a virtio-blk or NVMe disk. These disks ran each
   request's host read, write and flush (and a VDI's or VHDX's block allocation)
