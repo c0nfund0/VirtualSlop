@@ -147,7 +147,9 @@ static void test_memory(void)
     CHECK(gm_count(AGP_HELLO) == 1 && gm_count(AGP_INFO_REQ) == 1, "the host answered hello and asked for the addresses");
     static char st[8192];
     agent_status(st, sizeof st);
-    CHECK(strstr(st, "guest agent connected: \"test guest\" protocol 2"), "status: %s", st);
+    char want[80];
+    snprintf(want, sizeof want, "guest agent connected: \"test guest\" protocol %u", (unsigned)AGP_VERSION);
+    CHECK(strstr(st, want) != NULL, "status: %s", st);
 
     /* clipboard both ways */
     gm_clear();

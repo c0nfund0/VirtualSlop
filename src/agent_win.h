@@ -127,8 +127,63 @@ static void agw_open_folder(HWND h)
     }
 }
 
-/* Devices > Send files to the guest: a file dialog, each file chosen to
- * agent_send_path(). How many were queued; err gets the last refusal
+/* Files for the guest, as one batch (a drop, or the Send files dialog):
+ * the paths the owner chose, as UTF-8; folders refused here. The guest
+ * agent shows its folder once they are all in; agw_drop_tick() has the
+ * progress. begin, add each, send (which frees it). */
+typedef struct { char (*path)[AGENT_PATH_MAX]; const char *ptr[AGENT_QUEUE]; unsigned n; char err[256]; } AgwBatch;
+static void agw_batch_begin(AgwBatch *b)
+{
+    memset(b, 0, sizeof *b);
+    b->path = (char (*)[AGENT_PATH_MAX])malloc((size_t)AGENT_QUEUE * AGENT_PATH_MAX);
+    if (!b->path) snprintf(b->err, sizeof b->err, "out of memory");
+}
+static void agw_batch_add(AgwBatch *b, const wchar_t *p)
+{
+    if (!b->path) return;
+    if (b->n == AGENT_QUEUE) { snprintf(b->err, sizeof b->err, "at most %d files at once", AGENT_QUEUE); return; }
+    DWORD at = GetFileAttributesW(p);
+    if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) { snprintf(b->err, sizeof b->err, "folders cannot be sent (zip the folder first)"); return; }
+    if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, b->path[b->n], AGENT_PATH_MAX, NULL, NULL)) { snprintf(b->err, sizeof b->err, "a path too long"); return; }
+    b->ptr[b->n] = b->path[b->n];
+    b->n++;
+}
+/* How many were queued; err gets the last refusal (empty: none). */
+static int agw_batch_send(AgwBatch *b, char *err, size_t errn)
+{
+    int sent = b->n ? agent_send_paths(b->ptr, (int)b->n, b->err, sizeof b->err) : 0;
+    snprintf(err, errn, "%s", b->err);
+    free(b->path);
+    b->path = NULL;
+    return sent;
+}
+/* From the window's timer: the batch going to the guest. 1 = msg is its
+ * progress (a title, renewed at every tick), 2 = msg says how one ended
+ * (the agent's counts), 0 = nothing. */
+static int agw_drop_tick(char *msg, size_t msgn)
+{
+    static uint32_t seen_gen;
+    static int seen;
+    AgentDropState s;
+    int on = agent_drop_state(&s);
+    if (!seen) { seen = 1; seen_gen = s.gen; }
+    if (on) {
+        unsigned k = s.ok + s.failed + (s.name[0] ? 1 : 0);
+        unsigned pct = s.size ? (unsigned)(s.sent * 100 / s.size) : 100;
+        if (s.files > 1) snprintf(msg, msgn, "to the guest: file %u of %u, %s %u%%", k, (unsigned)s.files, s.name, pct);
+        else if (s.name[0]) snprintf(msg, msgn, "to the guest: %s %u%%", s.name, pct);
+        else return 0;
+        return 1;
+    }
+    if (s.gen == seen_gen) return 0;
+    seen_gen = s.gen;
+    if (s.failed) snprintf(msg, msgn, "%u of %u file(s) reached the guest", (unsigned)s.ok, (unsigned)s.files);
+    else snprintf(msg, msgn, "%u file(s) in the guest's Downloads\\vslop", (unsigned)s.ok);
+    return 2;
+}
+
+/* Devices > Send files to the guest: a file dialog, the files chosen
+ * sent as one batch. How many were queued; err gets the last refusal
  * (empty: none). -1 = the dialog itself failed (CommDlgExtendedError()),
  * 0 also when cancelled. */
 static int agw_send_dialog(HWND h, char *err, size_t errn)
@@ -148,49 +203,38 @@ static int agw_send_dialog(HWND h, char *err, size_t errn)
     if (!GetOpenFileNameW(&of)) return CommDlgExtendedError() ? -1 : 0;
     /* one file: its full path; several: the folder, then each name */
     const wchar_t *dir = files, *f = files + wcslen(files) + 1;
-    int sent = 0;
+    AgwBatch b;
+    agw_batch_begin(&b);
     do {
         wchar_t p[MAX_PATH * 4];
         if (*f) _snwprintf(p, MAX_PATH * 4 - 1, L"%ls\\%ls", dir, f);
         else _snwprintf(p, MAX_PATH * 4 - 1, L"%ls", dir);
         p[MAX_PATH * 4 - 1] = 0;
-        char u[AGENT_PATH_MAX];
-        if (WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL) && agent_send_path(u, err, errn)) sent++;
+        agw_batch_add(&b, p);
         if (*f) f += wcslen(f) + 1;
     } while (*f);
-    return sent;
+    return agw_batch_send(&b, err, errn);
 }
 
-/* Files dropped on a VM window (WM_DROPFILES): each to agent_send_path()
- * (its limits and -agent-files' setting; a folder refused). Says what
- * went and the last refusal ("the guest agent is not running in the
- * guest" when it is not connected). The window takes drops only when
- * vslop runs with the user's normal rights: agw_drop_ok(). */
-static void agw_drop(HWND h, HDROP d)
+/* Files dropped on a VM window (WM_DROPFILES): one batch (its limits and
+ * -agent-files' setting; a folder refused). How many were queued; err gets
+ * the last refusal ("the guest agent is not running in the guest" when it
+ * is not connected). The window takes drops only when agw_drop_ok(). */
+static int agw_drop(HDROP d, char *err, size_t errn)
 {
-    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0), sent = 0;
-    char err[256] = "";
+    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0);
+    AgwBatch b;
+    agw_batch_begin(&b);
     for (UINT i = 0; i < n; i++) {
         wchar_t p[MAX_PATH * 4];
-        if (!DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) continue;
-        DWORD at = GetFileAttributesW(p);
-        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
-            snprintf(err, sizeof err, "folders cannot be sent (zip the folder first)");
-            continue;
-        }
-        char u[AGENT_PATH_MAX];
-        if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL)) continue;
-        if (agent_send_path(u, err, sizeof err)) sent++;
+        if (DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) agw_batch_add(&b, p);
     }
     DragFinish(d);
-    if (sent) fprintf(stderr, "vslop: %u file(s) going to the guest (Downloads\\vslop there)\n", sent);
-    if (err[0]) {
-        wchar_t m[300];
-        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
-        MessageBoxW(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
-    }
+    return agw_batch_send(&b, err, errn);
 }
-/* May the window take dropped files? Not when vslop runs elevated: the
+/* May the window take dropped files? Not while file transfer to the guest
+ * is off for the VM (-agent-files, the default: no drop cursor at all),
+ * which agent_files_to_guest() says; and not when vslop runs elevated: the
  * paths would come from a program with less rights (Windows blocks such
  * drops, and vslop does not open its message filter for them), and an
  * elevated vslop could read files that program cannot. Devices > Send

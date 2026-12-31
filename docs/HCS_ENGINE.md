@@ -115,7 +115,7 @@ The VM runs on one VHD file:
   restore (the vTPM's keys are not changed by it); what a restored
   Windows had sealed with a TPM key made after the snapshot is lost to
   it, and a vTPM cleared since then makes BitLocker ask for the recovery
-  key. Never delete the `.vmgs` to "match" a snapshot. `-resize` of a VHD or VHDX is refused;
+  key. Never delete the `.vmgs` to "match" a snapshot. `-resize` makes a VHD or VHDX larger with the VM off;
 - any other image vslop can read (`.vdi`, raw `.img`) is converted once,
   at the first start, into `<VM folder>\<name>.vhd` (`disk.vdi` becomes
   `disk.vhd`), with a progress line per 5%. Empty areas are not stored.
@@ -686,7 +686,28 @@ Not in this increment: snapshots and machine save states, linked clones,
 shared folders, USB devices, sound, port forwards into the guest and the
 native network's other settings (modes, DNS control, capture, more than
 one card), CD/DVD images, more than one disk, converting the VHD back,
-the manager's Open screen, running as a service.
+the manager's Open screen, running as a service, changing the memory while
+the VM runs.
+
+### Memory of a running VM
+
+Not offered yet: nobody has tried it on Hyper-V. The request, from
+Microsoft's HCS schema reference (`hcs_doc_memory()`, src/core/hcs_doc.c):
+
+    {"ResourcePath":"VirtualMachine/ComputeTopology/Memory/SizeInMB",
+     "RequestType":"Update","Settings":6144}
+
+To try it, in a throw-away Windows 11 VM with 4096 MB:
+1. In `src/host/hcs_win.c`, send this document where `hcs_doc_gpu()` is sent
+   (after the start), with 6144, and log the result document.
+2. Start the VM. In the guest, Task Manager > Performance > Memory shows
+   whether it became 6 GB. Then the same with 3072.
+3. If HCS refuses, note the HRESULT and the result document, and repeat with
+   `"AllowOvercommit": false` in `hcs_doc_create()`, then with a guest that
+   has started completely.
+
+If both directions work, turn `ECAP_MEMORY` on for hcs in
+`src/core/engine.c` and connect `ctl_memory_set()` to it.
 
 ## Network
 

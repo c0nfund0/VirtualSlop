@@ -9,7 +9,8 @@
  *        replaced, deleted or its attribute changed), as a crash would;
  *        -crash 0 prints how many changes it made ("changes: N")
  *   test_disk_snap current VM
- *        the file the VM's first disk runs on now (dsnap_cfg_apply())
+ *        the file the VM's first disk runs on now (dsnap_cfg_apply());
+ *        T_DISK=N in the environment: its Nth disk (current, read, write)
  *   test_disk_snap read VM MODEL
  *        the VM's first disk, opened as vslop opens it, equals MODEL
  *   test_disk_snap write VM MODEL [SEED]
@@ -33,6 +34,11 @@
  *   test_disk_snap vxsetloc CHILD REL [LINKFROM]  write REL (any text) as the
  *        child's relative parent locator, its link LINKFROM's (or kept)
  *   test_disk_snap vxpaths TOP        the chain's files, top first
+ *   test_disk_snap fill VM MODEL BLOCK BYTE
+ *        the 1 MB block BLOCK of the disk and of MODEL written with BYTE
+ *        (0: a block of zeros written as data)
+ *   test_disk_snap trim VM MODEL BLOCK
+ *        the block discarded (TRIM: zeros in the image's map), zeros in MODEL
  *
  * tests/test_disk_snap.sh runs the cases.
  */
@@ -98,7 +104,15 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
 void host_close(HostFile f) { close(f); }
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
-int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { change(); return pwrite(f, buf, n, (off_t)off) == (ssize_t)n; }
+/* T_FAIL_WRITE=N: the Nth write fails (a drive that fills up), as a refusal, not a crash */
+static long writes;
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+{
+    change();
+    const char *fw = getenv("T_FAIL_WRITE");
+    if (fw && ++writes == atol(fw)) return 0;
+    return pwrite(f, buf, n, (off_t)off) == (ssize_t)n;
+}
 int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
@@ -158,7 +172,8 @@ static int t_canon(const char *p, char *out, size_t n)
     free(r);
     return ok;
 }
-static const DsnapHost t_host = { t_mkdir, t_remove, t_ro, t_stamp, t_canon, NULL, NULL };
+static int t_replace(const char *from, const char *to) { change(); return rename(from, to) == 0; }
+static const DsnapHost t_host = { t_mkdir, t_remove, t_ro, t_stamp, t_canon, NULL, NULL, t_replace };
 
 static uint64_t rng = 0x9E3779B97F4A7C15ULL;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
@@ -180,8 +195,10 @@ static char *current(const char *vm)
     char **o = cfg_parse(cfg, buf, n, &cnt, err, sizeof err);
     if (!o) die("%s: %s", cfg, err);
     char *argv[4] = { "vslop", NULL, NULL, NULL };
+    /* T_DISK=N: the Nth disk instead (detach-disk's cases, two disks) */
+    int want = getenv("T_DISK") ? atoi(getenv("T_DISK")) : 1, seen = 0;
     for (int i = 0; i + 1 < cnt; i++)
-        if (!strcmp(o[i], "-hda") || !strcmp(o[i], "-drive")) { argv[1] = o[i]; argv[2] = o[i + 1]; break; }
+        if ((!strcmp(o[i], "-hda") || !strcmp(o[i], "-drive")) && ++seen == want) { argv[1] = o[i]; argv[2] = o[i + 1]; break; }
     if (!argv[1]) die("%s: no disk", cfg);
     dsnap_cfg_apply(cfg, 3, argv);
     const char *v = argv[2], *fe = strstr(v, "file=");
@@ -671,6 +688,25 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc - i < 3) die("%s needs VM and MODEL", cmd);
+    if (!strcmp(cmd, "fill") || !strcmp(cmd, "trim")) {   /* known data in one block */
+        int fill = !strcmp(cmd, "fill");
+        if (argc - i < (fill ? 5 : 4)) die("%s VM MODEL BLOCK%s", cmd, fill ? " BYTE" : "");
+        char *path = current(argv[i + 1]);
+        Disk d;
+        open_disk(&d, path, 1);
+        if (d.vdi && d.vdi->mem) die("%s: the guest's writes would go to memory", path);
+        int model = open(argv[i + 2], O_RDWR);
+        if (model < 0) die("cannot open %s", argv[i + 2]);
+        uint64_t off = strtoull(argv[i + 3], NULL, 0) << 20, bs = 1u << 20;
+        if (off + bs > d.nsec * 512) die("block past the disk");
+        memset(a, fill ? atoi(argv[i + 4]) : 0, bs);
+        if (fill) { if (!disk_io(&d, off, a, (uint32_t)bs, 1)) die("write failed"); }
+        else if (!d.vdi) die("trim: not a VDI");
+        else vdi_discard(&d, off, (uint32_t)bs);
+        if (pwrite(model, a, bs, (off_t)off) != (ssize_t)bs) die("model");
+        compare(&d, model);
+        return 0;
+    }
     int wr = !strcmp(cmd, "write");
     char *path = current(argv[i + 1]);
     Disk d;

@@ -127,6 +127,12 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn);
  * host GPU, "Mirror", with the vendor extension (as WSL; "List" was
  * accepted but gave no vGPU, docs/GPUP_PLAN.md 5.9). */
 int hcs_doc_gpu(JsonW *w);
+/* The Modify that changes a running VM's memory to mb MB (even, at most
+ * HCS_MEM_MB_MAX: 0 otherwise). From Microsoft's HCS schema reference
+ * (docs/LIVE_MEMORY.md); never sent yet: ECAP_MEMORY is off for this
+ * engine until it was tried on Hyper-V (docs/HCS_ENGINE.md). */
+#define HCS_MEM_MB_MAX (1ull << 24)
+int hcs_doc_memory(JsonW *w, uint64_t mb);
 /* HcsShutDownComputeSystem's options: the guest's shutdown integration
  * service. */
 int hcs_doc_shutdown(JsonW *w);

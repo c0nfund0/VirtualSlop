@@ -246,7 +246,7 @@ static int mgr_net_internal(const char *net, char *name, size_t n)
 }
 /* The card moved to internal network NAME (name NULL: back to the NAT,
  * "user"; also from a bridged card): model=, mac=, capture= / capture-max=
- * and rate= / rate-in= / rate-out= kept, the NAT's own parts
+ * rate= / rate-in= / rate-out= and link= kept, the NAT's own parts
  * dropped (vslop refuses them on an internal card; a card going back to
  * the NAT starts with its defaults). 0 = an invalid name or no room. */
 static int mgr_net_to_internal(char *net, size_t n, const char *name)
@@ -257,7 +257,7 @@ static int mgr_net_to_internal(char *net, size_t n, const char *name)
     for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ',')) {
         size_t l = strcspn(p + 1, ",");
         if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "mac=", 4) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12) &&
-            strncmp(p + 1, "rate", 4)) continue;
+            strncmp(p + 1, "rate", 4) && strncmp(p + 1, "link=", 5)) continue;
         if ((size_t)o + 1 + l >= sizeof out) return 0;
         out[o++] = ','; memcpy(out + o, p + 1, l); o += (int)l;
     }
@@ -977,6 +977,17 @@ static const char *mgr_hyperv_value(const char *had, int ticked)
     return had && *had && strcmp(had, "off") ? had : "on";
 }
 
+/* vm.cfg's "agent-files" for the Shared folders tick box (drag and drop):
+ * unticked, no line (vslop's default since 0.7.0, off); ticked, the
+ * direction the file had (to-guest or from-guest, chosen by hand) or else
+ * "both". */
+static int mgr_agent_files_on(const char *had) { return had && *had && strcmp(had, "off") != 0; }
+static const char *mgr_agent_files_value(const char *had, int ticked)
+{
+    if (!ticked) return NULL;
+    return had && (!strcmp(had, "to-guest") || !strcmp(had, "from-guest")) ? had : "both";
+}
+
 /* an option without a value (vm.cfg: a key alone, e.g. virtio-input): on or off */
 static int mgr_other_flag(MgrVm *vm, const char *key, int on)
 {
@@ -1490,6 +1501,20 @@ static int mgr_x2apic_on(const MgrVm *vm)
     return !x || !(!strcmp(x, "off") || !strcmp(x, "no") || !strcmp(x, "false") || !strcmp(x, "0"));
 }
 
+/* Monitors (vm.cfg "monitors", -monitors 1-4): the Display page's
+ * selection 0-3 for 1-4 monitors; anything else in the file (absent,
+ * "0", "5", "2x", "") is 0, one monitor. And back: index 0 writes no
+ * line, 1-3 "2".."4". */
+static int mgr_monitors_sel(const char *v)
+{
+    return v && v[0] >= '1' && v[0] <= '4' && !v[1] ? v[0] - '1' : 0;
+}
+static const char *mgr_monitors_value(int sel)
+{
+    static const char *const n[4] = { NULL, "2", "3", "4" };
+    return sel > 0 && sel < 4 ? n[sel] : NULL;
+}
+
 /* the sound card (vm.cfg "audio", alone or with a sink): on keeps a sink
  * the file already names (audio = wav:FILE), off removes the line */
 static int mgr_audio_set(MgrVm *vm, int on)
@@ -1498,6 +1523,15 @@ static int mgr_audio_set(MgrVm *vm, int on)
     if (!on) return mgr_other_set(vm, "audio", NULL);
     if (au && *au && strcmp(au, "off")) return 1;
     return mgr_other_flag(vm, "audio", 1);
+}
+/* the microphone (vm.cfg "mic"): only with the sound card; on keeps a
+ * value the file already has (mic = tone), off removes the line */
+static int mgr_mic_set(MgrVm *vm, int audio, int on)
+{
+    const char *m = mgr_other_get(vm, "mic");
+    if (!audio || !on) return mgr_other_set(vm, "mic", NULL);
+    if (m && *m && strcmp(m, "off")) return 1;
+    return mgr_other_set(vm, "mic", "on");
 }
 /* A UUID from 16 random bytes (version 4, as SMBIOS shows it) */
 static void mgr_uuid_from(const uint8_t r[16], char *out, size_t outn)
@@ -1609,6 +1643,44 @@ static const char *mgr_tpm_file(const MgrVm *vm, char *buf, size_t n)
     if (!vm->bios[0] || !vm->hda[0] || (prof && !strcmp(prof, "secure"))) return NULL;
     int w = snprintf(buf, n, "%s.tpm", vm->hda);
     return w > 0 && (size_t)w < n ? buf : NULL;
+}
+
+/* -tpm-protect user (src/dev/tpm_file.h): the TPM's state is encrypted
+ * with DPAPI, and the VM's SMBIOS UUID is part of the entropy it is sealed
+ * with, so the state opens only with that UUID - a new one (or none) would
+ * lock the TPM's keys away (BitLocker's recovery key, lost Windows Hello
+ * PINs). `state` is what the caller found in the TPM's state file
+ * (mgr_tpm_file()): MGR_TPMS_NONE no file or an empty one, MGR_TPMS_PLAIN,
+ * MGR_TPMS_SEALED (it starts with TPMF_MAGIC), MGR_TPMS_UNKNOWN it could not
+ * be read. Refused: a sealed state, or one that could not be read while
+ * vm.cfg says tpm-protect = user. A plain state is sealed at the next start
+ * with whatever UUID vm.cfg names then, so it may change.
+ * 1 = old's UUID may become nw's; 0 = why says what to do. */
+enum { MGR_TPMS_NONE, MGR_TPMS_PLAIN, MGR_TPMS_SEALED, MGR_TPMS_UNKNOWN };
+#define MGR_TPMF_MAGIC "vslopTPM"   /* TPMF_MAGIC: the protected form's first 8 bytes */
+MAYBE_UNUSED static int mgr_tpm_state_of(const char *b, size_t n)
+{
+    if (!b) return MGR_TPMS_UNKNOWN;
+    if (!n) return MGR_TPMS_NONE;
+    return n >= 8 && !memcmp(b, MGR_TPMF_MAGIC, 8) ? MGR_TPMS_SEALED : MGR_TPMS_PLAIN;
+}
+MAYBE_UNUSED static int mgr_uuid_change_ok(const MgrVm *old, const MgrVm *nw, int state, char *why, size_t whyn)
+{
+    const char *a = mgr_other_get(old, "uuid"), *b = mgr_other_get(nw, "uuid"), *tp = mgr_other_get(old, "tpm-protect");
+    if (!a) a = "";
+    if (!b) b = "";
+    size_t i = 0;
+    while (a[i] && tolower((unsigned char)a[i]) == tolower((unsigned char)b[i])) i++;
+    if (!a[i] && !b[i]) return 1;   /* the same UUID (case aside) */
+    int user = tp && !strcmp(tp, "user");
+    if (state != MGR_TPMS_SEALED && !(state == MGR_TPMS_UNKNOWN && user)) return 1;
+    snprintf(why, whyn, "%s", state == MGR_TPMS_SEALED ?
+             "the TPM's state is encrypted for this Windows user (tpm-protect = user), sealed with the VM's UUID: a new UUID would "
+             "lock the TPM's keys away (the guest then asks for its BitLocker recovery key). Keep the UUID, or turn tpm-protect off "
+             "first (tpm-protect=none) and start the VM once, which decrypts the state; then change the UUID" :
+             "tpm-protect = user, and the TPM's state file cannot be read to see whether it is encrypted with the VM's UUID. "
+             "Keep the UUID, or turn tpm-protect off first (tpm-protect=none) and start the VM once; then change the UUID");
+    return 0;
 }
 
 /* What the service's account must be able to open, outside the VM's own
@@ -1945,6 +2017,44 @@ MAYBE_UNUSED static int mgr_snap_saved(char *buf, size_t n)
     memset(&sc, 0, sizeof sc);
     if (!cfg_lex_lim(buf, n, 512 * 1024, 8192, mgr_saved_item, &sc, e, sizeof e)) return 0;
     return sc.cur_named && sc.cur_state;
+}
+
+/* The disks a VM's snapshots.cfg holds ("disk =" lines, as vm.cfg named
+ * them), for Settings > Storage's Remove (detach-disk, 0.7): at most max
+ * into out. The file is untrusted: bounded, only looked at; vslop checks
+ * it in full when it runs. -1 = it does not read. */
+typedef struct { char (*out)[MGR_PATH]; int n, max; const char *key; } MgrSnapDisks;
+static int mgr_snap_disk_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    MgrSnapDisks *sc = (MgrSnapDisks *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (val && !strcmp(key, sc->key) && sc->n < sc->max && strlen(val) < MGR_PATH) snprintf(sc->out[sc->n++], MGR_PATH, "%s", val);
+    return 1;
+}
+/* the same for another key: "aside", the disks set aside (detach-disk
+ * keep), which Combine merges into their files too (0.7) */
+MAYBE_UNUSED static int mgr_snap_disks_key(char *buf, size_t n, const char *key, char (*out)[MGR_PATH], int max)
+{
+    MgrSnapDisks sc = { out, 0, max, key };
+    char e[200];
+    if (!cfg_lex_lim(buf, n, 512 * 1024, 8192, mgr_snap_disk_item, &sc, e, sizeof e)) return -1;
+    return sc.n;
+}
+MAYBE_UNUSED static int mgr_snap_disks(char *buf, size_t n, char (*out)[MGR_PATH], int max)
+{
+    return mgr_snap_disks_key(buf, n, "disk", out, max);
+}
+/* The disks vm writes (the boot disk unless it is a .vbox, and the
+ * read-write disk lines): the ones snapshots hold */
+MAYBE_UNUSED static int mgr_rw_disks(const MgrVm *vm, const char **out, int max)
+{
+    int n = 0;
+    size_t hl = strlen(vm->hda);
+    int vbox = hl > 5 && vm->hda[hl - 5] == '.';
+    for (int k = 0; vbox && k < 4; k++) vbox = tolower((unsigned char)vm->hda[hl - 4 + k]) == "vbox"[k];
+    if (vm->hda[0] && !vbox && n < max) out[n++] = vm->hda;
+    for (int i = 0; i < vm->ndisk && n < max; i++) if (!vm->disk[i].ro && !vm->disk[i].cdrom) out[n++] = vm->disk[i].file;
+    return n;
 }
 
 /* ------------------------------------------------------- VirtualBox */

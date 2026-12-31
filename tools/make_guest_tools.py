@@ -41,8 +41,8 @@ OUT = os.path.join(ROOT, "build", "vslop-tools.iso")
 # Driver packages taken from the virtio-win ISO: the ones for devices vslop
 # has (viofs: -share; viogpudo: -vga virtio; NetKVM: -net user,model=virtio;
 # vioserial: -agent; vioinput, with viohidkmdf: -virtio-input; viostor: -hd-bus virtio;
-# viorng: -rng, on by default). For Windows 10 and 11, x64 only.
-DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput", "viostor", "viorng"]
+# viorng: -rng, on by default; viomem: -mem-max). For Windows 10 and 11, x64 only.
+DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput", "viostor", "viorng", "viomem"]
 # vslop's own guest agent (tools/guest-agent), built by make
 AGENT_EXE = os.path.join(ROOT, "build", "vslop-agent.exe")
 AGENT_LINUX = os.path.join(ROOT, "build", "vslop-agent")
@@ -251,7 +251,8 @@ def build(src):
     # its source, for linux/install.sh to build when the static binary does not run
     lsrc = os.path.join(tree, "linux", "src")
     os.makedirs(os.path.join(lsrc, "ctl"))
-    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("src/ctl/agent_proto.c", "agent_proto.c"),
+    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("tools/guest-agent/winlist_x11.h", "winlist_x11.h"),
+                  ("src/ctl/agent_proto.c", "agent_proto.c"),
                   ("src/ctl/agent_proto.h", "ctl/agent_proto.h"), ("src/version.h", "version.h")):
         shutil.copyfile(os.path.join(ROOT, f), os.path.join(lsrc, to))
     # the HCS engine's fast view: the screen service, the VDD helper, the driver

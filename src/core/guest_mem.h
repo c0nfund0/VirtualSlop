@@ -29,6 +29,15 @@
  *    loader's buffers) use gpa_fixed(), which stops vslop with a message if
  *    the range is not in low RAM instead of corrupting memory.
  *
+ * Memory that comes and goes (-mem-max; dev/dev_virtio_mem.h) is a third
+ * range above both, in blocks: gpa_hot below. An address in it is RAM only
+ * while every block it touches is there (GPA_HOT_ON). A pointer from
+ * gpa_ptr() is used under the device lock and not kept: the block may be
+ * given back once the lock is let go, and touching it then ends vslop on
+ * Windows. gpa_read() and gpa_write() take the lock themselves for such an
+ * address; whoever uses gpa_ptr() without holding it asks gpa_is_hot(). Who must keep one (the 3D renderer)
+ * pins the range with gpa_pin(), and the block stays.
+ *
  * No arithmetic here forms a + n: every comparison is of the form
  * `n <= limit - a` after `a <= limit`, which cannot wrap.
  */
@@ -39,7 +48,34 @@
 #define VSLOP_CORE_GUEST_MEM_H
 #include "core/base.h"
 
+/* The part of guest memory that is added and taken back while the guest
+ * runs. Its host range is address space only, apart from `ram`; only
+ * dev_virtio_mem.c changes the blocks, under the device lock, and it maps
+ * a block's memory before the block is GPA_HOT_ON and gives it back only
+ * after it is not. size 0: this machine has none. */
+#define GPA_HOT_BLOCKS 1024u
+enum { GPA_HOT_OFF, GPA_HOT_ON, GPA_HOT_LEAVING };   /* LEAVING: no longer RAM for vslop, not given back yet */
+typedef struct {
+    uint8_t *host;
+    uint64_t base, size;               /* guest-physical; whole blocks */
+    uint32_t shift, nblk;              /* a block is 1 << shift bytes */
+    uint8_t st[GPA_HOT_BLOCKS];
+    uint32_t pin[GPA_HOT_BLOCKS];      /* host pointers kept into it */
+    uint8_t snap[GPA_HOT_BLOCKS];      /* a snapshot being loaded: 1 = there in it (gpa_snap_ok()) */
+    int snap_on;                       /* snap[] counts, not st[] */
+} GpaHot;
+extern GpaHot gpa_hot;
+/* a can only be RAM of the kind that comes and goes. No lock needed: base
+ * and size are set before the first CPU runs. */
+MAYBE_UNUSED static inline int gpa_is_hot(uint64_t a) { return gpa_hot.size && a >= gpa_hot.base; }
+
 uint8_t *gpa_ptr(uint64_t a, uint64_t n);
+/* d = 1: host pointers into [a, a + n) are kept from now on; -1: dropped.
+ * Only for a range gpa_ptr() accepted; low and high RAM need no pins. */
+void gpa_pin(uint64_t a, uint64_t n, int d);
+/* For a device's check of an address in a snapshot: is [a, a + n) RAM once
+ * the snapshot is loaded? The same as gpa_ptr() != NULL outside a load. */
+int gpa_snap_ok(uint64_t a, uint64_t n);
 uint8_t *gpa_low(uint64_t a, uint64_t n);
 int chk(uint64_t a, uint64_t n);
 int gpa_read(uint64_t a, void *dst, uint64_t n);

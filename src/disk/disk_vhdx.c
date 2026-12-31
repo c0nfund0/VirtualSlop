@@ -106,6 +106,8 @@ struct Vhdx {
     uint32_t log_len, bat_len, meta_len;
     uint64_t size;
     uint32_t block, lss, pss, chunk, nbat, nblocks;
+    uint32_t vsize_off;             /* the disk size item, in the metadata region */
+    int fixed;                      /* the file parameters' LeaveBlocksAllocated */
     int has_parent;
     unsigned flags;                 /* vhdx_open()'s */
     uint8_t page83[16];
@@ -119,6 +121,9 @@ struct Vhdx {
     uint8_t log_guid[16];
     uint64_t log_seq;
     uint32_t log_pos;
+    /* a log entry that is on the drive and could not be applied or made
+     * invalid (the host failed): taken back before the next change */
+    struct { uint32_t n; uint64_t ent, at[32]; uint8_t *was; } undo;
     int replayed;
     /* read-only with a log to replay: the replay kept in memory, laid over
      * the file's bytes (rio: the file itself) */
@@ -675,6 +680,7 @@ static int vx_metadata(Vhdx *v)
             continue;
         }
         if (have[k]++) { vx_fail(v, "its metadata lists an item twice"); goto done; }
+        if (k == 1) v->vsize_off = off;
         if (k == 5) { v->par_off = off; v->par_len = len; v->par_ent = i; }
         int r = k == 0 ? vx_meta_item(v, off, len, fp, 8) : k == 1 ? vx_meta_item(v, off, len, vs, 8) :
                 k == 2 ? vx_meta_item(v, off, len, ls, 4) : k == 3 ? vx_meta_item(v, off, len, ps, 4) :
@@ -683,6 +689,7 @@ static int vx_metadata(Vhdx *v)
     }
     if (!have[0] || !have[1] || !have[2] || !have[3] || !have[4]) { vx_fail(v, "its metadata lacks a required item"); goto done; }
     v->block = vx_le32(fp);
+    v->fixed = vx_le32(fp + 4) & 1;
     v->has_parent = (vx_le32(fp + 4) >> 1) & 1;
     v->size = vx_le64(vs);
     v->lss = vx_le32(ls);
@@ -789,6 +796,7 @@ void vhdx_info(const Vhdx *v, VhdxInfo *o)
     o->lss = v->lss;
     o->pss = v->pss;
     o->has_parent = v->has_parent;
+    o->fixed = v->fixed;
     o->replayed = v->replayed;
     memcpy(o->page83, v->page83, 16);
     memcpy(o->data_guid, v->hdr + 32, 16);
@@ -802,14 +810,16 @@ int vhdx_flush(Vhdx *v)
     if (!v->rw) return 1;
     return v->io.flush(v->io.ctx) || vx_fail(v, "cannot flush it");
 }
+static int vx_settle(Vhdx *v);
 int vhdx_close(Vhdx *v)
 {
     if (!v) return 1;
     int ok = 1;
     if (v->session) {
         static const uint8_t none[16];
-        ok = v->io.flush(v->io.ctx) && vx_hdr_put2(v, NULL, NULL, none);
+        ok = vx_settle(v) && v->io.flush(v->io.ctx) && vx_hdr_put2(v, NULL, NULL, none);
     }
+    free(v->undo.was);
     vx_ov_free(v);
     free(v->bat);
     free(v);
@@ -929,16 +939,37 @@ static int vx_session(Vhdx *v)
     v->session = 1;
     return 1;
 }
-#define VX_LOG_PAGES 32   /* 4 KB pages in one entry of ours (the BAT's, a relink's) */
+#define VX_LOG_PAGES 32   /* 4 KB pages in one entry of ours (the BAT's, a relink's, a resize's) */
+/* What a failed vx_log_pages() left: its pages as they were, then its entry
+ * made invalid. Until that worked nothing else is written: a later entry
+ * would leave this one to be replayed over newer pages. (The host stopping
+ * here is fine: the entry replays whole, on the file it was made for.) */
+static int vx_settle(Vhdx *v)
+{
+    if (!v->undo.n) return 1;
+    static const uint8_t z[VX_SECTOR];
+    int ok = 1;
+    for (uint32_t i = 0; ok && i < v->undo.n; i++) ok = v->io.pwrite(v->io.ctx, v->undo.at[i], v->undo.was + (size_t)i * VX_SECTOR, VX_SECTOR);
+    ok = ok && v->io.flush(v->io.ctx) && v->io.pwrite(v->io.ctx, v->undo.ent, z, VX_SECTOR) && v->io.flush(v->io.ctx);
+    if (!ok) return vx_fail(v, "cannot write its metadata or BAT");
+    v->undo.n = 0;
+    free(v->undo.was);
+    v->undo.was = NULL;
+    return 1;
+}
 /* n 4 KB pages of the file (pages[i] for at[i]) through the log, as one
  * entry: the entry written and flushed, then the pages in place and
- * flushed, then the entry made invalid and flushed. */
+ * flushed, then the entry made invalid and flushed. 0 = failed: the pages
+ * are as they were (or will be: vx_settle()). */
 static int vx_log_pages(Vhdx *v, uint32_t n, const uint64_t *at, const uint8_t *pages)
 {
     if (!n || n > VX_LOG_PAGES) return vx_fail(v, "internal: %u pages in one log entry", n);
+    if (!vx_settle(v)) return 0;
     uint32_t len = (n + 1) * VX_SECTOR;
-    uint8_t *e = (uint8_t *)calloc(1, len);
-    if (!e) return vx_fail(v, "out of memory");
+    uint8_t *e = (uint8_t *)calloc(1, len), *was = (uint8_t *)malloc((size_t)n * VX_SECTOR);
+    if (!e || !was) { free(e); free(was); return vx_fail(v, "out of memory"); }
+    for (uint32_t i = 0; i < n; i++)
+        if (!v->io.pread(v->io.ctx, at[i], was + (size_t)i * VX_SECTOR, VX_SECTOR)) { free(e); free(was); return vx_fail(v, "cannot read its metadata or BAT"); }
     uint64_t seq = v->log_seq;
     if ((uint64_t)v->log_pos + len > v->log_len) v->log_pos = 0;
     memcpy(e, "loge", 4);
@@ -964,19 +995,25 @@ static int vx_log_pages(Vhdx *v, uint32_t n, const uint64_t *at, const uint8_t *
     }
     vx_put32(e + 4, vhdx_crc32c(0, e, len));
     int ok = v->io.pwrite(v->io.ctx, v->log_off + v->log_pos, e, len) && v->io.flush(v->io.ctx);
-    if (!ok) { free(e); return vx_fail(v, "cannot write its log"); }
+    if (!ok) { free(e); free(was); return vx_fail(v, "cannot write its log"); }   /* (the next entry goes over it) */
     uint64_t ent = v->log_off + v->log_pos;
     v->log_pos += len;
     v->log_seq++;
     for (uint32_t i = 0; ok && i < n; i++) ok = v->io.pwrite(v->io.ctx, at[i], pages + (size_t)i * VX_SECTOR, VX_SECTOR);
-    if (!ok || !v->io.flush(v->io.ctx)) { free(e); return vx_fail(v, "cannot write its metadata or BAT"); }
+    ok = ok && v->io.flush(v->io.ctx);
     /* applied and flushed: the entry is no longer needed, and is made
      * invalid, so the log is empty again even if vslop never closes the file
      * (it ends with the process): read-only openers need no replay */
     memset(e, 0, VX_SECTOR);
-    ok = v->io.pwrite(v->io.ctx, ent, e, VX_SECTOR) && v->io.flush(v->io.ctx);
+    ok = ok && v->io.pwrite(v->io.ctx, ent, e, VX_SECTOR) && v->io.flush(v->io.ctx);
     free(e);
-    return ok || vx_fail(v, "cannot write its log");
+    if (ok) { free(was); return 1; }
+    v->undo.n = n;
+    v->undo.ent = ent;
+    memcpy(v->undo.at, at, n * sizeof *at);
+    v->undo.was = was;
+    vx_settle(v);
+    return vx_fail(v, "cannot write its metadata or BAT");
 }
 /* BAT entry i becomes val (through the log) */
 static int vx_bat_set(Vhdx *v, uint32_t i, uint64_t val)
@@ -1042,7 +1079,7 @@ static int vx_alloc_write(Vhdx *v, uint32_t b, uint64_t e, const uint8_t *p, uin
 }
 int vhdx_write(Vhdx *v, uint64_t off, const void *buf, uint32_t n)
 {
-    if (!vx_range_ok(v, off, n) || !vx_session(v)) return 0;
+    if (!vx_range_ok(v, off, n) || !vx_session(v) || !vx_settle(v)) return 0;
     const uint8_t *p = (const uint8_t *)buf;
     while (n) {
         uint32_t b = (uint32_t)(off / v->block), in = (uint32_t)(off % v->block);
@@ -1118,6 +1155,155 @@ int vhdx_relink(Vhdx *v, const uint8_t linkage[16], const char *rel, const char 
 done:
     free(t);
     free(item);
+    return ok;
+}
+
+/* ------------------------------------------------------------ growing */
+/* n bytes of the file at off, not in use yet, become p's (NULL: zeros);
+ * written only where they differ */
+static int vx_put_free(Vhdx *v, uint64_t off, const uint8_t *p, uint64_t n)
+{
+    uint8_t *b = (uint8_t *)malloc(2 * 65536);
+    if (!b) return vx_fail(v, "out of memory");
+    int ok = 1;
+    for (uint64_t a = 0; ok && a < n; a += 65536) {
+        uint32_t k = (uint32_t)(n - a < 65536 ? n - a : 65536);
+        if (p) memcpy(b, p + a, k); else memset(b, 0, k);
+        ok = v->io.pread(v->io.ctx, off + a, b + 65536, k) &&
+             (!memcmp(b, b + 65536, k) || v->io.pwrite(v->io.ctx, off + a, b, k));
+    }
+    free(b);
+    return ok || vx_fail(v, "cannot write it");
+}
+static int vx_extend(Vhdx *v, uint64_t size)
+{
+    if (size > VHDX_FILE_MAX) return vx_fail(v, "the file would be larger than it may be");
+    if (!v->io.resize(v->io.ctx, size)) return vx_fail(v, "cannot grow it (is the drive full?)");
+    v->fsize = size;
+    return 1;
+}
+/* The last block when the disk ends inside it and the file holds it: its
+ * room up to the block's end is this block's alone (a file may end with a
+ * block cut short), and what lies past the disk's old end is zeros. */
+static int vx_last_block(Vhdx *v)
+{
+    uint32_t in = (uint32_t)(v->size % v->block), b = v->nblocks - 1;
+    uint64_t e = vx_bat_get(v, vx_bat_index(v, b)), base = e & VX_OFF_MASK, had = vx_block_need(v, b);
+    if (!in || (e & 7) != VX_FULL) return 1;
+    if (had < v->block) {
+        uint64_t from = base + had, len = v->block - had;
+        int taken = vx_in_structs(v, from, len);
+        for (uint32_t i = 0; i < v->nbat && !taken; i++) {
+            uint64_t x = vx_bat_get(v, i);
+            int sb = (i + 1) % (v->chunk + 1) == 0;
+            if (i == vx_bat_index(v, b) || (x & 7) != VX_FULL) continue;   /* (VX_SB_PRESENT is the same number) */
+            taken = vx_overlap(from, len, x & VX_OFF_MASK, sb ? VHDX_MB : v->block);
+        }
+        if (taken) return vx_fail(v, "its last block is cut short with other data behind it (vslop clone makes a copy that can grow)");
+        if (base + v->block > v->fsize && !vx_extend(v, base + v->block)) return 0;
+    }
+    return vx_put_free(v, base + in, NULL, v->block - in);
+}
+/* The pages of the one log entry that makes the new layout count: the disk
+ * size item, and (bat_off not 0) the BAT's place in both region tables. */
+typedef struct { uint32_t n; uint64_t at[VX_LOG_PAGES]; uint8_t *p; } VxPages;
+static int vx_page_put(Vhdx *v, VxPages *g, uint64_t off, const uint8_t *b, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t pg = (off + i) / VX_SECTOR * VX_SECTOR;
+        uint32_t k = 0;
+        while (k < g->n && g->at[k] != pg) k++;
+        if (k == g->n) {
+            if (k == VX_LOG_PAGES || !v->io.pread(v->io.ctx, pg, g->p + (size_t)k * VX_SECTOR, VX_SECTOR)) return vx_fail(v, "cannot read its metadata");
+            g->at[g->n++] = pg;
+        }
+        g->p[(size_t)k * VX_SECTOR + (size_t)(off + i - pg)] = b[i];
+    }
+    return 1;
+}
+static int vx_page_regions(Vhdx *v, VxPages *g, uint64_t bat_off, uint32_t bat_len)
+{
+    uint8_t *t = (uint8_t *)malloc(2 * VX_RT_LEN), *u = t ? t + VX_RT_LEN : NULL;
+    if (!t) return vx_fail(v, "out of memory");
+    int ok = 0, used = -1;
+    for (int i = 0; i < 2 && used < 0; i++)   /* the one the open took: the first valid one */
+        if (v->io.pread(v->io.ctx, i ? VX_RT2 : VX_RT1, t, VX_RT_LEN) && !memcmp(t, "regi", 4) && vx_le32(t + 4) == vx_crc_skip(t, VX_RT_LEN, 4)) used = i;
+    uint32_t cnt = used < 0 ? 0 : vx_le32(t + 8), ent = 0;
+    for (uint32_t i = 0; i < cnt && i < VHDX_TABLE_ENTRIES && !ent; i++) if (!memcmp(t + 16 + 32 * i, vx_g_bat, 16)) ent = 16 + 32 * i;
+    if (!ent) { vx_fail(v, "its region tables have changed since it was opened"); goto done; }
+    /* the other one the same first (a damaged copy is not used; one that is only different comes second) */
+    if (!v->io.pread(v->io.ctx, used ? VX_RT1 : VX_RT2, u, VX_RT_LEN)) { vx_fail(v, "cannot read its region tables"); goto done; }
+    if (memcmp(t, u, VX_RT_LEN) && (!v->io.pwrite(v->io.ctx, used ? VX_RT1 : VX_RT2, t, VX_RT_LEN) || !v->io.flush(v->io.ctx)))
+        { vx_fail(v, "cannot write its region tables"); goto done; }
+    vx_put64(t + ent + 16, bat_off);
+    vx_put32(t + ent + 24, bat_len);
+    vx_put32(t + 4, 0);
+    vx_put32(t + 4, vhdx_crc32c(0, t, VX_RT_LEN));
+    for (int i = 0; i < 2; i++) {
+        uint64_t rt = i ? VX_RT2 : VX_RT1;
+        if (!vx_page_put(v, g, rt + 4, t + 4, 4) || !vx_page_put(v, g, rt + ent + 16, t + ent + 16, 12)) goto done;
+    }
+    ok = 1;
+done:
+    free(t);
+    return ok;
+}
+int vhdx_grow(Vhdx *v, uint64_t size)
+{
+    if (!v->rw) return vx_fail(v, "it is open read-only");
+    if (v->has_parent) return vx_fail(v, "it is a differencing disk (a snapshot or linked clone of another VHDX)");
+    if (size < v->size) return vx_fail(v, "a disk is made larger, never smaller");
+    if (size > VHDX_SIZE_MAX || size % v->lss) return vx_fail(v, "a VHDX holds at most 64 TB, in whole sectors");
+    if (size == v->size) return 1;
+    uint64_t nb = (size + v->block - 1) / v->block, nbat = nb + (nb - 1) / v->chunk;
+    if (nbat > VHDX_BAT_MAX) return vx_fail(v, "its blocks are too small for that size (vslop clone makes a copy with larger ones)");
+    size_t bytes = (size_t)((nbat * 8 + VX_SECTOR - 1) / VX_SECTOR * VX_SECTOR);
+    uint64_t bat_off = v->bat_off, bat_len = v->bat_len, was = v->fsize;
+    int moved = nbat * 8 > v->bat_len, committing = 0, ok = 0;
+    VxPages g;
+    g.n = 0;
+    g.p = (uint8_t *)malloc(VX_LOG_PAGES * VX_SECTOR);
+    uint8_t *bat = (uint8_t *)calloc(1, bytes), sz[8];
+    if (!g.p || !bat) { vx_fail(v, "out of memory"); goto done; }
+    memcpy(bat, v->bat, (size_t)v->nbat * 8);
+    if (!vx_session(v) || !vx_settle(v) || !vx_last_block(v)) goto done;
+    uint64_t end = (v->fsize + VHDX_MB - 1) / VHDX_MB * VHDX_MB;
+    if (moved) {   /* a bigger BAT: a new region at the end of the file */
+        bat_off = end;
+        bat_len = (nbat * 8 + VHDX_MB - 1) / VHDX_MB * VHDX_MB;
+        end += bat_len;
+    }
+    if (v->fixed) {   /* every block of a fixed disk is in the file */
+        for (uint64_t b = v->nblocks; b < nb; b++, end += v->block) {
+            if (end > VHDX_FILE_MAX) { vx_fail(v, "the file would be larger than it may be"); goto done; }
+            vx_put64(bat + (size_t)(b + b / v->chunk) * 8, end | VX_FULL);
+        }
+    }
+    if (end > v->fsize && !vx_extend(v, end)) goto done;
+    /* the BAT's entries the old disk does not count, or all of the new region */
+    size_t from = moved ? 0 : (size_t)v->nbat * 8;
+    if (!vx_put_free(v, bat_off + from, bat + from, bytes - from)) goto done;
+    if (!v->io.flush(v->io.ctx)) { vx_fail(v, "cannot write it"); goto done; }
+    if (moved && !vx_page_regions(v, &g, bat_off, (uint32_t)bat_len)) goto done;
+    vx_put64(sz, size);
+    if (!vx_page_put(v, &g, v->meta_off + v->vsize_off, sz, 8)) goto done;
+    committing = 1;
+    if (!vx_log_pages(v, g.n, g.at, g.p)) goto done;
+    free(v->bat);
+    v->bat = bat;
+    bat = NULL;
+    v->bat_bytes = bytes;
+    v->bat_off = bat_off;
+    v->bat_len = (uint32_t)bat_len;
+    v->nbat = (uint32_t)nbat;
+    v->nblocks = (uint32_t)nb;
+    v->size = size;
+    ok = 1;
+done:
+    /* nothing refers to the room taken - unless a log entry may */
+    if (!ok && !committing && v->fsize > was && v->io.resize(v->io.ctx, was)) v->fsize = was;
+    free(bat);
+    free(g.p);
     return ok;
 }
 

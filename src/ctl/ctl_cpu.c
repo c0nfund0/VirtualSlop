@@ -3,36 +3,12 @@
 #include "ctl/ctl_cpu.h"
 #include "core/cpu_throttle.h"
 #include "core/vm_crash.h"
-#include "core/vslop_config.h"
+#include "ctl/ctl_memory.h"   /* ctl_cfg_set() */
 #include "ctl/gdbstub.h"
 #include "dev/dev_cpuhp.h"
 #include "disk/disk_guard.h"
 
 #define CC_WAIT_MS 3000
-
-/* vm.cfg: key = val (NULL: without the key). note: what came of it. */
-static void cc_cfg(const char *key, const char *val, char *note, size_t noten)
-{
-    note[0] = 0;
-    if (!cfg_file) return;
-    HostFile f;
-    int ro = 0;
-    char *txt = NULL, *out = NULL;
-    size_t n = 0, on = 0;
-    if (host_open(&f, cfg_file, 0, &ro)) {
-        uint64_t sz = host_size(f);
-        if (sz <= CFG_MAX_FILE && (txt = (char *)malloc((size_t)sz + 1)) && (!sz || host_pread(f, 0, txt, (uint32_t)sz))) n = (size_t)sz;
-        else { free(txt); txt = NULL; }
-        host_close(f);
-    }
-    size_t cap = n + 128;
-    int ok = txt && (out = (char *)malloc(cap)) && cfg_key_edit(txt, n, key, val, out, cap, &on);
-    if (ok && on == n && !memcmp(txt, out, n)) snprintf(note, noten, "; vm.cfg says so already");
-    else if (!ok || !host_save_file(cfg_file, out, on)) snprintf(note, noten, "; vm.cfg could not be changed: the next start has the old value");
-    else snprintf(note, noten, "; kept in vm.cfg");
-    free(txt);
-    free(out);
-}
 
 const char *ctl_cpu_fixed(void)
 {
@@ -69,7 +45,7 @@ int ctl_cpu_count(int n, char *msg, size_t msgn)
     }
     if (i.fail[0]) return snprintf(msg, msgn, "cpu count: this computer refused another CPU: %s; the VM has %d", i.fail, i.on), 0;
     snprintf(num, sizeof num, "%d", n);
-    cc_cfg("smp", num, note, sizeof note);
+    ctl_cfg_set("smp", num, note, sizeof note);
     if (i.adding || i.removing) {
         snprintf(msg, msgn, "cpu: %d CPU%s now, %d asked for: %s%s", i.on, i.on == 1 ? "" : "s", n,
                  paused ? "done when the VM runs again"
@@ -90,7 +66,7 @@ int ctl_cpu_limit(int percent, char *msg, size_t msgn)
     if (percent < 0 || percent > 100) return snprintf(msg, msgn, "cpu limit: PERCENT is 1 to 100, or off"), 0;
     if (!cpu_throttle_set(percent)) return snprintf(msg, msgn, "cpu limit: this computer refused the thread that keeps it; the limit is as it was"), 0;
     snprintf(num, sizeof num, "%d", percent);
-    cc_cfg("cpu-limit", percent ? num : NULL, note, sizeof note);
+    ctl_cfg_set("cpu-limit", percent ? num : NULL, note, sizeof note);
     int m = cpu_throttle_milli(), n = cpu_on_count();
     if (!m) snprintf(msg, msgn, "cpu: no limit%s", note);
     else snprintf(msg, msgn, "cpu: at most %d%% of this computer's CPU time, %d.%02d of its %d logical processors%s%s", percent, m / 1000, m % 1000 / 10,

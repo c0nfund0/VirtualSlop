@@ -236,8 +236,21 @@ static void test_tables(void)
         free(a);
     }
     g_cpu_max = g_ncpu = 64;
+    gpa_hot.base = 1ull << 32; gpa_hot.size = 1ull << 30;   /* with -mem-max too: the SRAT */
     acpi_tables_write(); mp_table_write();
-    CHECK(table("DSDT") != 0, "64 CPUs fit");
+    CHECK(table("DSDT") != 0 && table("SRAT") != 0 && table("APIC") != 0, "64 CPUs fit, memory that can grow too");
+    g_cpu_max = max; g_ncpu = n;
+    acpi_tables_write(); mp_table_write();
+    uint32_t sr = table("SRAT");
+    m = table("APIC");
+    int cpus = 0, hot = 0;
+    for (uint32_t i = 48; sr && i + 2 <= rd32(sr + 4) && rd8(sr + i + 1); i += rd8(sr + i + 1)) {
+        if (rd8(sr + i) == 0) { CHECK(rd8(sr + i + 3) == cpus && rd32(sr + i + 4) == 1, "SRAT: CPU %d", cpus); cpus++; }
+        if (rd8(sr + i) == 1) hot += rd32(sr + i + 28) == 3;
+    }
+    CHECK(sr && cpus == g_ncpu && g_ncpu == 4 && hot == 1, "SRAT: the CPUs to come too (%d), one range of memory to come (%d)", cpus, hot);
+    CHECK(m && rd8(m + 44 + 4) == 1 && rd8(m + 68 + 4) == 2, "MADT with both: as without");
+    gpa_hot.base = gpa_hot.size = 0;
     g_cpu_max = max; g_ncpu = n;
     uint32_t r[4] = { 0, 0, 0, 0 };
     cpuid_topology(0xB, 1, 3, cpu_topo_cores(), r);
@@ -386,7 +399,7 @@ static void edit(const char *txt, const char *key, const char *val, const char *
 static void test_cfg(void)
 {
     edit("smp = 2\n", "smp", "4", "smp = 4\n");
-    edit("# smp = 9\nm = 512\n  SMP=2\r\nname = smp = 3\n", "smp", "4", "# smp = 9\nm = 512\nsmp = 4\nname = smp = 3\n");
+    edit("# smp = 9\nm = 512\n  SMP=2\r\nname = smp = 3\n", "smp", "4", "# smp = 9\nm = 512\nsmp = 4\r\nname = smp = 3\n");
     edit("smp = 2\nm = 1\nsmp = 3\n", "smp", "4", "smp = 4\nm = 1\n");
     edit("m = 512", "smp", "4", "m = 512\nsmp = 4\n");
     edit("", "smp", "4", "smp = 4\n");

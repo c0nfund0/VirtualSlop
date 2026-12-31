@@ -16,7 +16,7 @@
  * card or the other), 1AF4:1041, class 0200h, with dev_virtio.h's modern
  * transport (BAR0, MSI-X). Linux's virtio_net, OVMF's VirtioNetDxe and
  * virtio-win's netkvm drive it.
- *   features: MAC, STATUS (link always up), CSUM (the guest leaves
+ *   features: MAC, STATUS (link up, unless the cable is out: net_link.h), CSUM (the guest leaves
  *   checksums to us), GUEST_CSUM (frames from us carry DATA_VALID),
  *   HOST_TSO4/HOST_TSO6 (the guest sends TCP packets up to 64 KB),
  *   GUEST_TSO4 (we send TCP packets up to 64 KB, with MRG_RXBUF only),
@@ -98,6 +98,8 @@ int vnet_rx_room(uint32_t frames);
 uint32_t vnet_tso_max(void);
 int vnet_receive(const uint8_t *f, uint32_t n);
 void vnet_poll(void);
+void vnet_link_changed(void);        /* net_link.c, the card selected: the cable went in or out */
+void vnet_link_loaded(void);         /* ... the status field set to it, no interrupt (a snapshot load) */
 void virtio_net_register(void);
 void vnet_select(int card);          /* net_select()'s part: card's state becomes `vn` here */
 void snap_save_vnet(SnapBuf *out);

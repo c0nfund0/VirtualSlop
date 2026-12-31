@@ -30,6 +30,7 @@
 # fuzz-covers bios: src/bios/* src/disk/disk_vdi.*
 # fuzz-covers snapshot: src/core/snap_fmt.*
 # fuzz-covers usbip: src/net/usbip.* src/dev/usb_pass.*
+# fuzz-covers deflate: src/disk/deflate.* src/disk/vmdk_write.* src/disk/ovf_write.*
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
@@ -42,7 +43,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx deflate inetsw dnsctl links virtio_mem"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -83,7 +84,7 @@ for t in $TARGETS; do
     BIN=$B/fuzz_$t
     case $t in
     vdi) $CC $CF -o $BIN tests/fuzz/fuzz_vdi.c $MAIN ;;
-    control|gdb|virtio_gpu|snapshot|virtio_net|agent|virtio_input|virtio_blk|nvme|virtio_rng|hda|vnc|usbip)
+    control|gdb|virtio_gpu|snapshot|virtio_net|agent|virtio_input|virtio_blk|nvme|virtio_rng|virtio_mem|hda|vnc|usbip)
         $CC $CF -o $BIN tests/fuzz/fuzz_$t.c $MC $MAIN ;;
     virtiofs) $CC $CF -o $BIN tests/fuzz/fuzz_virtiofs.c $(objs_except src/dev/dev_virtiofs.c) $(objs_of $CTL_SRCS $HOST_FS_POSIX) $MAIN ;;
     pflash) $CC $CF -o $BIN tests/fuzz/fuzz_pflash.c "$(obj src/dev/dev_pflash.c)" $MAIN ;;
@@ -93,12 +94,17 @@ for t in $TARGETS; do
     dnshosts) $CC $CF -o $BIN tests/fuzz/fuzz_dnshosts.c src/net/net_dnshosts.c $MAIN ;;
     mmio_insn) $CC $CF -o $BIN tests/fuzz/fuzz_mmio_insn.c "$(obj src/core/mmio_insn.c)" $MAIN ;;
     inet) $CC $CF -o $BIN tests/fuzz/fuzz_inet.c src/net/net_inet_proto.c src/net/net_seal.c $MAIN ;;
+    inetsw) $CC $CF -o $BIN tests/fuzz/fuzz_inetsw.c src/net/net_inet_proto.c src/net/net_seal.c $MAIN ;;
+    dnsctl) $CC $CF -o $BIN tests/fuzz/fuzz_dnsctl.c src/net/net_dns.c src/net/net_dnshosts.c $MAIN ;;
+    links) $CC $CF -o $BIN tests/fuzz/fuzz_links.c $MAIN ;;
     usbipd) $CC $CF -o $BIN tests/fuzz/fuzz_usbipd.c "$(obj src/core/vslop_config.c)" $MAIN ;;
     inflate) $CC $CF -o $BIN tests/fuzz/fuzz_inflate.c "$(obj src/disk/inflate.c)" $MAIN ;;
     fastview) $CC $CF -o $BIN tests/fuzz/fuzz_fastview.c "$(obj src/core/fastview.c)" $MAIN ;;
     ovf) $CC $CF -o $BIN tests/fuzz/fuzz_ovf.c "$(obj src/disk/ovf.c)" "$(obj src/disk/xml_lite.c)" $MAIN ;;
     img) $CC $CF -o $BIN tests/fuzz/fuzz_img.c "$(obj src/disk/img_read.c)" "$(obj src/disk/inflate.c)" $MAIN ;;
     vhd) $CC $CF -o $BIN tests/fuzz/fuzz_vhd.c "$(obj src/disk/disk_vhd.c)" "$(obj src/disk/vhd_write.c)" $MAIN ;;
+    deflate) $CC $CF -o $BIN tests/fuzz/fuzz_deflate.c $(objs_of src/disk/deflate.c src/disk/inflate.c src/disk/vmdk_write.c src/disk/img_read.c \
+                                                           src/disk/ovf_write.c src/disk/ovf.c src/disk/xml_lite.c src/core/vslop_config.c) $MAIN ;;
     ova) $CC $CF -o $BIN tests/fuzz/fuzz_ova.c $(objs_of src/disk/ova.c src/disk/ovf.c src/disk/xml_lite.c src/disk/img_read.c src/disk/inflate.c \
                                                    src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c) $MAIN ;;
     vhdx) $CC $CF -o $BIN tests/fuzz/fuzz_vhdx.c "$(obj src/disk/disk_vhdx.c)" $MAIN ;;

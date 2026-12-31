@@ -4,7 +4,7 @@
  * value (its CPUs, its CPU limit; its memory), what it is now and what was
  * chosen beside each, the reason under one that cannot change, and what
  * came of Apply at the bottom. The VM window and vslop-manager both use
- * it, with live_cpu_win.h's rows.
+ * it, with live_cpu_win.h's and live_mem_win.h's rows.
  *
  * LdOps does the work, on a thread of the dialog's own: read() about every
  * 0.7 s and apply() after Apply or OK may take seconds and never hold up
@@ -35,7 +35,7 @@ typedef struct {
     int can;                       /* 0: greyed, why says it */
     int aux;                       /* the ops' own */
     char why[240];
-    char note[200];                /* while now != asked: why it waits; empty: "waiting for the guest" */
+    char note[200];                /* while now != asked: why it waits (empty: "waiting for the guest"); else said by itself */
 } LdRow;
 typedef struct {
     const wchar_t *title;
@@ -158,7 +158,7 @@ static void ld_show(HWND d, LdState *s)
             s->ops->text(r, i, r->now, 0, t, sizeof t);
             s->ops->text(r, i, want, 0, w, sizeof w);
             snprintf(st, sizeof st, "%.100s now, %.90s asked for: %s", t, w, r->note[0] && !s->busy ? r->note : "waiting for the guest");
-        }
+        } else if (want == r->now && r->note[0] && !st[0]) snprintf(st, sizeof st, "%s", r->note);
     }
     if (s->said[0]) snprintf(st, sizeof st, "%s", s->said);
     else if (!s->busy && s->bad) snprintf(st, sizeof st, "%s", s->err);

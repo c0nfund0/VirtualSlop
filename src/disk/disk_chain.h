@@ -91,6 +91,18 @@ int vxc_switch(Disk *d, const char *path, char *err, size_t errn);
 int vxc_disk_uuid(const Disk *d, uint8_t uuid[16]);
 int vxc_disk_handle(const Disk *d, const uint8_t uuid[16], HostFile *h);
 
+/* A disk made bytes large (disk_vhd.h, disk_vhdx.h "Growing": how, and why
+ * a stop at any point leaves it whole). vxc_grow_file(): the image open for
+ * writing as f, not in use (vslop -resize). vxc_grow(): the VHD or VHDX a
+ * running machine has open as d, no request in flight; a fixed-size one is
+ * refused (disk_grow.h says why). 1 = done and flushed, *was (may be NULL)
+ * its size before; 0 = refused or failed, err says why, the disk as it was. */
+int vxc_grow_file(HostFile f, uint64_t bytes, uint64_t *was, char *err, size_t errn);
+int vxc_grow(Disk *d, uint64_t bytes, char *err, size_t errn);
+/* f is a differencing image made on the VHD or VHDX that link (vxc_ids())
+ * identifies */
+int vxc_child_of(HostFile f, const uint8_t link[16]);
+
 /* The files of the chain whose top is top (top first), found and checked
  * as a start finds them, then closed: for the HCS engine, which gives
  * the VM access to each (src/host/hcs_win.c). paths[i] malloc'ed. n, or -1

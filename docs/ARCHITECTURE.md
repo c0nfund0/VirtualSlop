@@ -189,7 +189,8 @@ In their own files:
   shares (`dev_virtiofs.c`, `-share`, 08h-0Fh), virtio-blk (`dev_virtio_blk.c`,
   00:07.0 for the boot disk, 12h-14h for `-drive` extras), NVMe
   (`dev_nvme.c`, `-hd-bus nvme`, 00:10.0), virtio-input (`-virtio-input`,
-  10h-11h), virtio-rng (`-rng`, 00:18.0), HD Audio (`dev_hda.c`, `-audio`,
+  10h-11h), virtio-rng (`-rng`, 00:18.0), virtio-mem (`dev_virtio_mem.c`,
+  `-mem-max`, 00:1C.0), HD Audio (`dev_hda.c`, `-audio`,
   00:1B.0), further network cards from 00:15.0 up; the virtio ones over
   `dev_virtio.c` (virtio 1.x PCI transport).
 - Platform: power management, PM timer and the ACPI power button

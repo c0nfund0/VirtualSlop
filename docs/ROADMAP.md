@@ -932,6 +932,8 @@ the new value written to vm.cfg so the next start keeps it.
    Windows, not on our disc) or a balloon, which only takes back and
    returns memory the VM started with. Taking memory away depends on the
    guest. Snapshots must record the current size.
+   Native done with virtio-mem, tested with Linux on KVM only
+   (docs/LIVE_MEMORY.md); HCS to be tried (docs/HCS_ENGINE.md).
 3. **CPUs.** Native: the most the VM may get declared at the start (WHP
    and the ACPI tables need it), the rest off until added through ACPI
    CPU hot-add (done, as is the CPU limit: docs/CPU_HOTPLUG.md). Linux guests take that; Windows is believed to accept

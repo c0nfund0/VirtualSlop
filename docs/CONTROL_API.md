@@ -98,8 +98,28 @@ words after it are for people and may change.
 | `keys STRING` | 0.2 | `OK typed N`: STRING (exactly one space after `keys`; the rest of the line, spaces included, with the escapes above) typed in the `kbd` layout as fast as the guest takes keys; `ERR keys: ...; typed K of N` if the guest stopped taking them |
 | `key NAME [down\|up\|press]` | 0.2 | `OK`: one key: `a`-`z` `0`-`9` `f1`-`f12` `esc` `enter` `tab` `space` `backspace` `shift` `rshift` `ctrl` `rctrl` `alt` `ralt` `win` `menu` `up` `down` `left` `right` `home` `end` `pgup` `pgdn` `insert` `delete` `capslock` and the others in `CTL_KEYS[]`; `press` (the default) is down then up |
 | `kbd [us\|fi]` | 0.2 | `OK kbd us\|fi`: shows or sets the layout `keys` and pasting use (as `-kbd`) |
+| `mic [on\|off]` | 0.7 | `OK mic on\|off`: shows or switches the sound card's microphone (as `-mic`) until the VM stops; off, the guest records silence and the host's capture device is closed. `ERR ...` without `-audio` |
 | `mouse X Y [BUTTONS [WHEEL]]` | 0.2 | `OK tablet X,Y of WxH` (virtio or USB tablet) or `OK ps2 moved DX,DY` (PS/2, relative); X, Y in screen pixels; BUTTONS bit 0 left, 1 right, 2 middle; WHEEL -127..127 |
 | `resize W H` | 0.2 | `OK resize WxH ...`: asks the guest for a W x H display (virtio-gpu only; 640x480 to 3840x2160, W rounded down to a multiple of 8) |
+| `monitor` | 0.7 | `OK monitors 1 on 2 off ...`: each monitor (`-monitors`) and whether it is connected |
+| `monitor N on\|off` | 0.7 | `OK monitor N on\|off ...`: connects or disconnects monitor N (2 to the VM's number of monitors), as plugging or pulling its cable; monitor 1 cannot be disconnected (`ERR`) |
+
+With `-monitors` (0.7), `screen`, `screenshot`, `resize` and `mouse` take
+an optional last word `monitor=N`: that monitor, 1 (the default, as
+before) to the VM's number of monitors; another N is `ERR`. `screen` and
+`screenshot` answer `ERR` for a monitor the guest does not use yet; `mouse`
+on monitor 2-4 needs the tablet, and its X, Y are that monitor's pixels
+(the tablet spans every connected monitor as the guest arranged them
+when it shows them from one framebuffer, as X11 does, else side by side
+in number order). A screenshot NAME may therefore not start with
+`monitor=`.
+
+`monitor N off` is what closing monitor N's window does on Windows: the
+guest's virtio-gpu driver gets a display-change event and sees that
+monitor not enabled (Linux: the connector `Virtual-N` disconnected);
+`on` plugs it back, and the guest decides where to put it. The state is
+kept in a snapshot. `screen`/`screenshot`/`mouse` with `monitor=N` of a
+disconnected monitor answer `ERR`, as for one the guest does not use.
 
 ### Power and run state
 
@@ -142,7 +162,7 @@ words after it are for people and may change.
 | `agent time-sync` | 0.4 | `OK guest clock set to the host's` |
 | `clipboard` | 0.2 | `DATA N text`: the guest's clipboard text as its agent last sent it; `ERR clipboard: nothing from the guest yet` |
 | `clipboard set TEXT` | 0.2 | `OK clipboard sent (N bytes)`: TEXT (escapes as `keys`) onto the guest's clipboard |
-| `drop NAME` | 0.2 | `OK queued NAME`: sends file NAME (a bare name in the `-agent-dir` folder) to the guest |
+| `drop NAME` | 0.2 | `OK queued NAME`: sends file NAME (a bare name in the `-agent-dir` folder) to the guest; refused unless file transfer is on (`-agent-files both` or `to-guest`, off by default since 0.7.0) |
 
 ### CD drive
 
@@ -265,6 +285,25 @@ with `M`, `G` or `T`, at most 16T; never smaller than now.
 - A snapshot has the CPUs of its moment; loading it gives the VM those. It
   loads only where `-max-cpus` is the same, or missing in both.
 - With `-engine hcs`: `ERR`, not yet.
+### Memory
+
+| Command | Since | Reply |
+|---|---|---|
+| `memory` | 0.7 | `OK memory start=N now=N asked=N max=N step=N driver=running\|none`, in MB: what the VM started with (`-m`), has now, was last asked to have, can have at most (`-mem-max`), and the step sizes change in. Then ` fixed: WHY` when it cannot be changed now, or ` note: ...` |
+| `memory set SIZE` | 0.7 | `OK memory: N MB asked for (was M MB), K MB now; ...`: the new size, as `-resize` takes it (MB, or with `M`, `G`, `T`), between `start` and `max`, rounded up to a step. Else `ERR memory set: ...`, nothing changed |
+
+- `memory set` answers at once. The guest's driver then makes the change in
+  its own time, and may give back less than asked: `now` in `memory` says
+  how far it is.
+- With `-config`, vslop writes `mem-now = N` to vm.cfg, so the next start
+  asks for the same size.
+- Without a driver in the guest the size is kept and taken up when one
+  starts. Without `-mem-max` there is nothing to change: `ERR`.
+- Refused below `start` or above `max`, when the host has not the memory for
+  it, while a snapshot is taken or loaded, and when the machine crashed. With
+  `-engine hcs`: `ERR`, not yet.
+- If the host runs out of memory while the guest takes it, `asked` goes back
+  to the size before, and `memory` has a note.
 
 ### Host USB devices (USB/IP)
 
@@ -283,6 +322,8 @@ with `M`, `G` or `T`, at most 16T; never smaller than now.
 | `capture stop [CARD]` | 0.4 | `OK ...` |
 | `dns reload [CARD]` | 0.4 | `OK ...`: the `dns-hosts=` files read again (default every card's); a file that does not parse leaves the old entries in use (`ERR ...`) |
 | `dns log [CARD] [N]` | 0.4 | `DATA N text`: the last N (1-32, default 10) DNS queries of card CARD with `dns-log` on, one per line as the log file has them |
+| `nic` | 0.7 | `OK nic 0 virtio-net, NAT, link up; 1 e1000e, internal network, link down`: each card (0-3), its model and backend, whether its cable is in; `OK nic none` |
+| `nic N link on\|off` | 0.7 | `OK card N (...): cable plugged in` / `pulled out` (or `... already`): card N's cable in or out; the guest sees the link come and go, and no frames move while it is out (docs/USAGE.md "Network cable") |
 
 ## Versions
 

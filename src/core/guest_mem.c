@@ -1,14 +1,50 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* guest_mem.c - see guest_mem.h. */
 #include "core/guest_mem.h"
+GpaHot gpa_hot;
+
+/* The blocks [a, a + n) of the hot range touches: 1 = inside it, first and
+ * last set (n == 0: the block a is in). */
+static int hot_span(uint64_t a, uint64_t n, uint32_t *first, uint32_t *last)
+{
+    if (!gpa_hot.size || a < gpa_hot.base) return 0;
+    uint64_t o = a - gpa_hot.base;
+    if (o >= gpa_hot.size || n > gpa_hot.size - o) return 0;
+    *first = (uint32_t)(o >> gpa_hot.shift);
+    *last = (uint32_t)((o + (n ? n - 1 : 0)) >> gpa_hot.shift);
+    return 1;
+}
+
 uint8_t *gpa_ptr(uint64_t a, uint64_t n)
 {
     if (a <= ram_size && n <= ram_size - a) return ram + a;
     if (a >= RAM_HIGH_BASE) {
         uint64_t o = a - RAM_HIGH_BASE;
         if (o <= ram_high && n <= ram_high - o) return ram + (uint64_t)ram_size + o;
+        uint32_t i, last;
+        if (!hot_span(a, n, &i, &last)) return NULL;
+        for (; i <= last; i++) if (gpa_hot.st[i] != GPA_HOT_ON) return NULL;
+        return gpa_hot.host + (a - gpa_hot.base);
     }
     return NULL;
+}
+
+void gpa_pin(uint64_t a, uint64_t n, int d)
+{
+    uint32_t i, last;
+    if (!hot_span(a, n, &i, &last)) return;
+    for (; i <= last; i++) {
+        if (d > 0) gpa_hot.pin[i]++;
+        else if (gpa_hot.pin[i]) gpa_hot.pin[i]--;
+    }
+}
+
+int gpa_snap_ok(uint64_t a, uint64_t n)
+{
+    uint32_t i, last;
+    if (!gpa_hot.snap_on || !hot_span(a, n, &i, &last)) return gpa_ptr(a, n) != NULL;
+    for (; i <= last; i++) if (!gpa_hot.snap[i]) return 0;
+    return 1;
 }
 
 /* The same, low RAM only: real-mode BIOS buffers and 32-bit DMA addresses. */
@@ -24,17 +60,21 @@ int chk(uint64_t a, uint64_t n) { return gpa_low(a, n) != NULL; }
  * all RAM (nothing copied). */
 int gpa_read(uint64_t a, void *dst, uint64_t n)
 {
+    int hot = gpa_is_hot(a);
+    if (hot) LOCK();
     const uint8_t *g = gpa_ptr(a, n);
-    if (!g) return 0;
-    memcpy(dst, g, (size_t)n);
-    return 1;
+    if (g) memcpy(dst, g, (size_t)n);
+    if (hot) UNLOCK();
+    return g != NULL;
 }
 int gpa_write(uint64_t a, const void *src, uint64_t n)
 {
+    int hot = gpa_is_hot(a);
+    if (hot) LOCK();
     uint8_t *g = gpa_ptr(a, n);
-    if (!g) return 0;
-    memcpy(g, src, (size_t)n);
-    return 1;
+    if (g) memcpy(g, src, (size_t)n);
+    if (hot) UNLOCK();
+    return g != NULL;
 }
 
 /* Low RAM at an address vslop chose itself. Never NULL: a range outside RAM

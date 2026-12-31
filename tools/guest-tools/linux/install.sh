@@ -3,7 +3,8 @@
 # Set up vslop-agent (clipboard and files with the host, vslop -agent) for
 # the user running this, in their desktop session:
 #   1. the clipboard tool the session needs (wl-clipboard on Wayland, xclip
-#      on X11), from the distribution's packages        (root, via sudo)
+#      on X11; on X11 also wmctrl and xwininfo, which list the windows for
+#      seamless mode), from the distribution's packages  (root, via sudo)
 #   2. a udev rule giving the user at the desktop the agent's port
 #      (TAG+="uaccess", as for sound cards; other users get nothing), and
 #      one that switches on a CPU added while the guest runs (vslop
@@ -120,6 +121,16 @@ want=""
 case $session in
 wayland) command -v wl-copy >/dev/null 2>&1 && command -v wl-paste >/dev/null 2>&1 || want="wl-clipboard" ;;
 x11) command -v xclip >/dev/null 2>&1 || want="xclip" ;;
+esac
+# seamless mode (docs/SEAMLESS_DESIGN.md): X11 only, the package of xwininfo
+# differs per distribution (set below, once the package manager is known)
+want_win=""
+case $session in
+x11) command -v wmctrl >/dev/null 2>&1 || want_win="wmctrl"
+     command -v xwininfo >/dev/null 2>&1 || want_win="$want_win XWININFO" ;;
+esac
+case $session in
+x11) ;;
 *)   # not run from the desktop (ssh, a console): whatever it turns out to be
     command -v wl-copy >/dev/null 2>&1 || want="wl-clipboard"
     command -v xclip >/dev/null 2>&1 || want="$want xclip" ;;
@@ -133,6 +144,18 @@ pm=""
 for p in apt-get dnf zypper pacman apk; do
     if command -v $p >/dev/null 2>&1; then pm=$p; break; fi
 done
+case $pm in
+apt-get) xwi=x11-utils ;;
+dnf) xwi=xwininfo ;;
+zypper) xwi=xwininfo ;;
+pacman) xwi=xorg-xwininfo ;;
+*) xwi=xwininfo ;;
+esac
+want_win=$(echo "$want_win" | sed "s/XWININFO/$xwi/; s/^ //")
+if [ -n "$want_win" ]; then
+    say "seamless mode needs: $want_win"
+    want="${want:+$want }$want_win"
+fi
 pm_cmd() {
     case $pm in
     apt-get) echo "apt-get install -y $*" ;;

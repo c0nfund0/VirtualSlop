@@ -63,9 +63,18 @@ enum {
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
     VMC_LOCK,                /* Input > Lock the guest (0.7; the engine's ECAP_LOCK) */
     VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
+    VMC_CD_INSERT,           /* Devices > Insert disc... (0.7): any ISO the user picks into the CD drive */
+    VMC_SEAMLESS,            /* View > Seamless mode (0.7; Windows hosts, docs/SEAMLESS_DESIGN.md) */
+    VMC_MIC,                 /* Devices > Microphone: the sound card's microphone on/off (0.7; dev_hda.h hda_mic_set()) */
+    VMC_MONITOR0,            /* Devices > Monitors > Monitor K + 1: VMC_MONITOR0 + K (K 1-3), connect / disconnect (0.7) */
+    VMC_MONITOR_LAST = VMC_MONITOR0 + 3,
+    VMC_NET_CABLE0,          /* Devices > Network cable > card N: VMC_NET_CABLE0 + N toggles its cable (0.7.0;
+                              * control.c ctl_nic_link()) */
+    VMC_NET_CABLE_LAST = VMC_NET_CABLE0 + 3,
     VMC_DISK_GROW0,          /* Devices > Grow disk > the menu's disk N (ctl/ctl_disk.h) */
     VMC_DISK_GROW_LAST = VMC_DISK_GROW0 + VMC_DISK_GROWS - 1,
     VMC_CPUS,                /* Machine > CPUs... (0.7; live_cpu_win.h) */
+    VMC_MEMORY,              /* Machine > Memory... (ctl/ctl_memory.h) */
     VMC_COUNT
 };
 
@@ -178,6 +187,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
     { 'D',      VMC_CD_TOOLS,     "D",      "Insert the guest tools disc into the CD drive" },
     { 'L',      VMC_LOCK,         "L",      "Lock the guest (Win+L locks the host)" },
+    { 'S',      VMC_SEAMLESS,     "S",      "Seamless mode on / off (the guest's windows on the host's desktop)" },
 };
 #define UI_HOSTKEY_N ((int)(sizeof ui_hostkey_keys / sizeof ui_hostkey_keys[0]))
 
@@ -231,14 +241,19 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_PASTE: return ECAP_TYPE_TEXT;
     case VMC_KBD_US: case VMC_KBD_FI: case VMC_KBD_TOGGLE: return ECAP_KBD_LAYOUT;
     case VMC_LOCK: return ECAP_LOCK;
+    case VMC_SEAMLESS: return ECAP_SEAMLESS;
+    case VMC_MIC: return ECAP_MIC;
     case VMC_RECEIVED: case VMC_SEND_FILES: return ECAP_FILES;
     case VMC_SCREENSHOT: return ECAP_SCREENSHOT;
     case VMC_RECORD: return ECAP_RECORD;
-    case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
+    case VMC_CD_INSERT: case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
     case VMC_CPUS: return ECAP_CPU_LIMIT;
+    case VMC_MEMORY: return ECAP_MEMORY;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
+        if (cmd >= VMC_NET_CABLE0 && cmd <= VMC_NET_CABLE_LAST) return ECAP_NET_CABLE;
+        if (cmd >= VMC_MONITOR0 && cmd <= VMC_MONITOR_LAST) return ECAP_MONITORS;
         if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) return ECAP_DISK_GROW;
         return -1;
     }

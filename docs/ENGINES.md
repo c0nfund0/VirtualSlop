@@ -48,18 +48,24 @@ the fast view's picture stream (below).
 | Making a disk larger while the VM runs | `disk-grow` | NVMe and virtio-blk | no | not yet |
 | CPU limit changed while the VM runs | `cpu-limit` | yes, any guest | no | not yet (docs/CPU_HOTPLUG.md "HCS") |
 | CPUs added and taken back while the VM runs | `cpu-count` | Linux guests, with `-max-cpus` | no | HCS: no way found |
-| CD drive, guest tools disc | `cdrom` | yes | yes at start (read-only ISOs on SCSI: `-guest-tools`, `-cdrom`); no changing discs while it runs | HCS: no eject or insert while running yet |
+| Changing the memory while the VM runs | `memory-size` | with a maximum (`-mem-max`) and a virtio-mem driver in the guest | no | not yet (docs/HCS_ENGINE.md) |
+| CD drive, guest tools disc (Insert disc..., Insert Guest Tools CD, Eject; an empty drive without `-cdrom`: `-cd-drive`, 0.7.0) | `cdrom` | yes | yes at start (read-only ISOs on SCSI: `-guest-tools`, `-cdrom`); no changing discs while it runs, `-cd-drive` left out with a note | HCS: no eject or insert while running yet |
 | Host USB devices | `usb` | yes | no | vslop's own USB controller |
 | Guest agent channel | `guest-channel` | yes (virtio-serial) | yes (Hyper-V socket) | |
-| Files dropped on the window | - (the guest agent's files, no command) | yes | yes (both views) | not while vslop runs elevated: Devices > Send files instead |
-| Files to and from the guest | `files` | yes | yes (the agent over its Hyper-V socket) | |
+| Files dropped on the window | - (the guest agent's files, no command) | yes | yes (both views) | off unless file transfer is on for the VM (`agent-files`, 0.7.0); not while vslop runs elevated: Devices > Send files instead |
+| Files to and from the guest | `files` | yes | yes (the agent over its Hyper-V socket) | off by default on both since 0.7.0 (`agent-files = both`) |
 | Boot view / fast view switch | `display-switch` | no | yes (Windows guests) | native: vslop draws the screen itself; Linux guests: no fast view yet |
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
 | Sound | `audio` | yes | no | vslop's own device |
+| Several monitors (`-monitors 2-4`; 0.7.0) | `monitors` | yes (virtio-gpu; Linux guests use them all, Windows' viogpudo only the first) | no | not yet: the guest has one monitor |
+| Microphone (Devices > Microphone, `-mic`, off by default; 0.7.0) | `microphone` | yes (with `-audio`) | no | part of vslop's own sound card |
+| Seamless mode (the guest's windows on the host's desktop, host key+S; 0.7.0, Windows hosts) | `seamless` | yes (needs the guest agent and a tablet) | no | not yet: the HCS window always shows the guest's whole screen |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |
 | Network card | `network` | yes (vslop's NAT, internal networks, bridged; port forwards) | yes (one adapter on Hyper-V's Default Switch, NAT, or without it vslop's own ICS network "VirtualSlop"; the card's MAC kept) | HCS: a restricted card (`restrict=`, `nohost`), an internal network, a bridge, DNS control or `-profile secure` gets no adapter (fail closed); port forwards, capture and rates are ignored |
-| VHD disk, one file for both engines (`.vhd`, fixed or dynamic) | - (a disk format, no command) | yes (read and written in place: disk_vhd.h; snapshots and linked clones as differencing VHDs, 0.7.0; `-resize` refused) | yes (Hyper-V opens it as it is, with its parents) | the two engines never open one VHD at once (the file lock) |
-| VHDX disk, one file for both engines (`.vhdx`, fixed or dynamic) | - (a disk format, no command) | yes, with 512-byte logical sectors (read and written in place, its log replayed: docs/DISK_FORMATS.md; snapshots and linked clones as differencing VHDXs, 0.7.0; `-resize` refused) | yes (Hyper-V opens it as it is, with its parents) | native: 4096-byte logical sectors refused (the controllers show 512-byte ones) |
+| Network cable in or out while the VM runs (Devices > Network cable, `nic N link on\|off`; 0.7.0) | `network-cable` | yes | no; a card with `link=off` gets no adapter (fail closed) | not yet: the network card is Hyper-V's |
+| VHD disk, one file for both engines (`.vhd`, fixed or dynamic) | - (a disk format, no command) | yes (read and written in place: disk_vhd.h; snapshots and linked clones as differencing VHDs, 0.7.0; `-resize`) | yes (Hyper-V opens it as it is, with its parents) | the two engines never open one VHD at once (the file lock) |
+| VHDX disk, one file for both engines (`.vhdx`, fixed or dynamic) | - (a disk format, no command) | yes, with 512-byte logical sectors (read and written in place, its log replayed: docs/DISK_FORMATS.md; snapshots and linked clones as differencing VHDXs, 0.7.0; `-resize`) | yes (Hyper-V opens it as it is, with its parents) | native: 4096-byte logical sectors refused (the controllers show 512-byte ones) |
+| Export as appliance (`vslop export`, VM powered off; 0.7.0) | - (a library command, no engine runs) | yes (raw, VDI, VHD, VHDX: the current state) | yes (the VHD the engine runs on; exported as UEFI, Secure Boot unless off) | |
 | TPM 2.0 | `tpm` | yes (`-tpm FILE`) | yes (Hyper-V's vTPM: on for Windows guests, `-tpm on` for Linux; its state is in the guest state file; Windows 11 24H2+ with full Hyper-V) | a Windows guest may turn on BitLocker: keep the `.vmgs` with the disk |
 
 Options are a separate list: each one is used, left out with a note, or

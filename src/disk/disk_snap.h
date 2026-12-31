@@ -90,6 +90,7 @@ typedef struct {
     char *name, *time, *note, *state;   /* note: lines joined with \n; state: step 2's, kept */
     int img[DSNAP_MAX_DISKS];           /* per disk: the image frozen when it was taken */
     int linked;            /* 0.4: a linked clone's base: its images are another VM's (never deleted, never merged into) */
+    int aimg[DSNAP_MAX_DISKS];          /* 0.7, per disk set aside: its image in this snapshot, 0 = none */
 } DsSnap;
 
 typedef struct {
@@ -99,9 +100,21 @@ typedef struct {
     int ntop, top[DSNAP_MAX_DISKS];     /* per disk: the image the VM writes now */
     DsImage *img; int nimg;
     DsSnap *snap; int nsnap;
-    char *pending;                      /* an operation that did not finish ("take", "restore", "delete N", "cleanup") */
+    char *pending;                      /* an operation that did not finish ("take", "restore", "delete N", "cleanup",
+                                           "merge-disk ID") */
+    /* 0.7: disks set aside (vslop -snapshot VM detach-disk DISK keep): taken
+     * out of vm.cfg, their images kept as they were - never written, never
+     * opened by take, restore or delete - until merge-disk folds them into
+     * their base. Not in disk[]/top[]/images; a snapshot's image of each is
+     * DsSnap.aimg[]. */
+    int naside;
+    char *aside[DSNAP_MAX_DISKS];       /* the disk, as vm.cfg named it */
+    int aside_top[DSNAP_MAX_DISKS];     /* the image it last ran on */
 } DsTree;
 
+/* The disk set aside (0.7) whose chain image id is in: its index in
+ * t->aside, or -1 (an image of a disk in use, or not listed). */
+int dsnap_aside_of(const DsTree *t, int id);
 /* Parse and check snapshots.cfg's n bytes (buf[n] writable). 1 = ok; 0 =
  * err says why ("line N: ..." or what is inconsistent). Format 1 (0.4 and
  * older) is read as it was: image lines of 7 fields, a raw base checked by
@@ -154,6 +167,9 @@ typedef struct {
      * exists; an empty folder removed */
     int (*rename_dir)(const char *from, const char *to);
     int (*rmdir)(const char *path);
+    /* combine (0.7): the file `from` renamed over the file `to`, atomically
+     * (a crash leaves one or the other), the rename on the drive */
+    int (*replace)(const char *from, const char *to);
 } DsnapHost;
 extern const DsnapHost *dsnap_host;
 extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */
@@ -208,6 +224,11 @@ char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uin
 /* path is an image of those snapshots that is not one of the current
  * state's: writing it would change what the snapshots hold. */
 int dsnap_near_frozen(const char *path);
+/* May the image at path change its size, as far as the snapshots.cfg and
+ * linked-clones.cfg near it say? 0 = no, err says why: an image a snapshot
+ * (and so a linked clone, which is built on one) keeps, or a list that
+ * cannot be read (fail closed). */
+int dsnap_size_free(const char *path, char *err, size_t errn);
 /* The same for the snapshots.cfg of the VM folder `folder` (a full path):
  * path (a full path) is one of its images that no disk's current state
  * uses - a base or snapshot image frozen by a snapshot of that VM.
@@ -221,7 +242,7 @@ int dsnap_frozen_in(const char *folder, const char *path);
  * Dies when snapshots.cfg is damaged or an image is missing. */
 void dsnap_cfg_apply(const char *cfg_path, int argc, char **argv);
 
-/* vslop -snapshot VM list|take|restore|delete|repair ... (disk_snap_ops.c).
+/* vslop -snapshot VM list|take|restore|delete|repair|detach-disk ... (disk_snap_ops.c).
  * argv[0] is the VM (folder or vm.cfg). Exit status. */
 int dsnap_main(int argc, char **argv);
 

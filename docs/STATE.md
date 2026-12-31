@@ -129,6 +129,19 @@ Run on Linux/KVM:
   `tests/test_snapshot_copy.sh` passed on Linux with 328cd72. The 0.4
   harness at 62ab312 read and restored a VDI-only tree made by 328cd72.
   **Portable raw snapshots never run on WHP.**
+  Combine (0.7, `vslop -snapshot VM combine -yes`, the manager's
+  Combine...: every snapshot deleted, each disk one image with its
+  current state) and the progress line of delete and combine (the
+  manager's determinate bar): `tests/test_disk_snap.sh` section 10 (chains
+  of 1, 2 and 5 snapshots on raw and VDI bases byte-identical, refusals,
+  a failed write, every crash point), manager `--selftest` under Wine
+  (the question, the bar, the disk kept). detach-disk merge|keep (0.7):
+  section 9. The two together: section 11 (a disk set aside combined into
+  its file, raw and VDI, every crash point; a detach-disk merge cut off at
+  each crash point and finished by combine's repair; one outside the
+  folder refused; pending values matched whole), manager `--selftest`
+  (Storage's question, then Combine of the VM with the disk set aside).
+  **Never run on WHP.**
   Crash-safe ordering (pending /
   drop records, atomic replace of snapshots.cfg, repair). Tests:
   `tests/test_disk_snap.sh` (ASan/UBSan; raw and VDI bases, every state
@@ -1670,6 +1683,24 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+  Microphone (`-mic on|off|tone`, 0.7): the codec gained an ADC (04,
+  input amp as the DAC's) and a mic jack (05, pink, rear, assoc 2), laid
+  out as QEMU's hda-duplex; the vendor ID stays 1AF4:0021. The input
+  stream takes 48 kHz frames from a second ring (`hda_mic_put()`),
+  resampled and converted to its format; silence and an emptied ring
+  while the microphone is off. The host's capture thread
+  (`host_audio.c`: WASAPI, ALSA under the lite sandbox only, or a 1 kHz
+  tone) is started by the sink's thread while `hda_mic_wanted()` (on AND
+  the input stream running) and closes the device when it ends. HDA0
+  version 2. Switches: vm.cfg `mic`, control `mic [on|off]`, the VM
+  window's Devices > Microphone, the manager's Sound page. Tested:
+  `tests/test_hda.sh` (586 checks, fake sine source; `tests/test_mic.c`
+  capture thread with real threads, plain and TSan), fuzz `hda`,
+  `tests/test_mic_linux.sh` (KVM, Alpine snd-hda-intel records the tone at
+  48 and 44.1 kHz, silence after `mic off`, opened twice),
+  `tests/test_vmwin.sh` and the manager self-test under Wine. **Never run
+  on Windows/WHP:** WASAPI capture, the privacy refusal, Windows' HD Audio
+  driver with the microphone, the menu and the manager box on Windows.
 - Several disks and network cards (2026-12-19). `-drive
   FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]` (`src/disk/drives.c`):
   up to 8; the first disk/CD fill `-hda`/`-cdrom`'s places, the rest the
@@ -1987,4 +2018,21 @@ request): with it `NET_MODEL=virtio tests/test_net.sh` failed every
 boot in 3 of 4 runs on KVM (Linux's virtio_net stalled in the 16 MB
 HTTP download; the sanitizers job in CI too), with it off or on
 bootstrap none; a kick() of CPU 0 after each transmit batch did not
-cure it. Open: why the NAT stalls with transmit on the doorbell thread.
+cure it.
+Found and fixed (2026-12-28, for 0.7.0): a NAT bug the doorbells' timing
+brought out. A trace of the stalled connection: the guest dropped the
+2537 bytes in flight (its receive buffer full) and acknowledged the old
+sequence with a window of 2944; the NAT sent the 407 bytes that left and
+stopped. The retransmission timer went back to snd_una but sent nothing
+(only with the window at 0), the pass's output had come before the
+timers, and with nothing in flight and the window open no pass was due
+again. The timer now runs the output (`nu_tcp_timers()`); regression in
+`tests/test_nat_persist.sh`. virtio-net's notifies are doorbells on Linux
+by default again. Checked on KVM (nested): the stall reproduced in 1 of 3
+runs with `VSLOP_DEBUG=doorbells` and in 5 of 9 with
+`doorbells,dbnospin` before the fix; after it, 2 of 2 with `dbnospin` and
+`NET_MODEL=virtio tests/test_net.sh` passed (more repeat runs wait for the
+combined 0.7.0 test run). Why the guest drops data only with doorbells is
+not proven: likely the NAT's sends on the doorbell thread arrive while the
+guest's CPU runs on, where through an exit it was stopped. Windows keeps
+them off (its slow wake, above); the NAT fix is the same code there.

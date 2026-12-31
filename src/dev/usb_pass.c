@@ -62,6 +62,7 @@ typedef struct {
     int xport;                     /* xHCI port index, -1 none */
     PassUrb q[USB_PASS_URBS];
     uint64_t n_urbs, b_in, b_out, n_err;
+    uint64_t n_why[5];             /* n_err by USB_XS_*: stalled, error, cancelled, gone (index 0 unused) */
     char why[320];                 /* why it is not attached (PS_DOWN) */
     PassIso iso[PASS_ISO_EPS];
     uint8_t rxb[PASS_RXB];         /* IN data lands here first (the receiver's own) */
@@ -157,10 +158,11 @@ static void pass_done(UsbPass *p, int i, int status, uint32_t actual)
 {
     PassUrb *q = &p->q[i];
     if (q->x) {
-        if (status != USB_XS_OK) p->n_err++;
+        if (status != USB_XS_OK) { p->n_err++; if (status > 0 && status < 5) p->n_why[status]++; }
         if (q->x->in) p->b_in += actual;
         q->x->status = status;
         q->x->actual = actual <= q->x->len ? actual : q->x->len;
+        if (!q->x->t_ans) q->x->t_ans = host_ns();
         ATOM_XCHG(&q->x->done, 1);
     }
     memset(q, 0, sizeof *q);
@@ -565,7 +567,7 @@ static int pass_iso_reply(UsbPass *p, int i, const UsbipRet *r, UsbipRead rd, vo
     if (pass_log()) vlog(LOG_DEBUG, "usbpass %s: iso seq %u status %d actual %u", p->busid, (unsigned)seq, (int)r->status,
                          (unsigned)r->actual);
     UNLOCK();
-    xhci_async_done();
+    xhci_async_run();                              /* into the guest from here: no wait for a vCPU */
     return 1;
 }
 
@@ -575,6 +577,7 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
     UsbPass *p = &pass[dev];
     UsbipRet r;
     char err[120];
+    const uint64_t t_ans = host_ns();              /* the answer's header is here (statistics) */
     if (!usbip_parse_ret(h, &r, err, sizeof err)) {
         LOCK(); pass_close(p, err); UNLOCK();
         return 0;
@@ -621,16 +624,20 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
      * x->buf in pieces under the lock, only while slot i still holds the
      * same transfer, not yet done (pass_same()). The rest of a reply
      * whose transfer is gone is read and dropped, to stay in step. */
-    for (uint32_t off = 0; data && off < r.actual; ) {
-        uint32_t k = r.actual - off < PASS_RXB ? r.actual - off : PASS_RXB;
+    /* The last piece (all of a reply up to PASS_RXB, as a webcam's bulk
+     * reads are) is copied in the same locked step that completes the
+     * transfer: one lock round per reply. */
+    uint32_t off = 0, k = 0;
+    for (; data && off < r.actual; off += k) {
+        k = r.actual - off < PASS_RXB ? r.actual - off : PASS_RXB;
         if (!rd(ctx, p->rxb, k)) {
             LOCK(); pass_close(p, "the USB/IP server closed the connection in the middle of a transfer"); UNLOCK();
             return 0;
         }
+        if (off + k >= r.actual) break;            /* the last piece: below, with the completion */
         LOCK();
         if (pass_same(p, i, r.seq, x)) memcpy(x->buf + off, p->rxb, k);
         UNLOCK();
-        off += k;
     }
     int st = pass_status(r.status);
     LOCK();
@@ -639,11 +646,15 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
     if (!pass_same(p, i, r.seq, x)) {
         /* AUD-17: finished meanwhile, maybe its slot taken by another
          * transfer: this reply is stale and completes nothing. */
-    } else if (q->sending) { q->ret_early = 1; q->ret_status = st; q->ret_actual = r.actual; }
-    else { pass_done(p, i, st, r.actual); woke = 1; }
+    } else {
+        if (data && k) memcpy(x->buf + off, p->rxb, k);   /* off + k == r.actual <= x->len */
+        if (x) x->t_ans = t_ans;
+        if (q->sending) { q->ret_early = 1; q->ret_status = st; q->ret_actual = r.actual; }
+        else { pass_done(p, i, st, r.actual); woke = 1; }
+    }
     if (pass_log()) vlog(LOG_DEBUG, "usbpass %s: seq %u status %d actual %u", p->busid, (unsigned)r.seq, (int)r.status, (unsigned)r.actual);
     UNLOCK();
-    if (woke) xhci_async_done();
+    if (woke) xhci_async_run();                    /* into the guest from here: no wait for a vCPU */
     return 1;
 }
 
@@ -669,6 +680,7 @@ static int pass_connect(UsbPass *p, char *err, size_t errn)
     p->seq = 0;
     memset(p->q, 0, sizeof p->q);
     p->n_urbs = p->b_in = p->b_out = p->n_err = 0;
+    memset(p->n_why, 0, sizeof p->n_why);
     for (int k = 0; k < PASS_ISO_EPS; k++) { pass_iso_free(&p->iso[k]); memset(&p->iso[k], 0, sizeof p->iso[k]); }
     pass_init_dev(p);
     p->u.speed = xs;
@@ -781,11 +793,14 @@ void usb_pass_stat(char *o, size_t n)
             int inflight = 0;
             for (int j = 0; j < USB_PASS_URBS; j++) inflight += p->q[j].state != PU_FREE;
             w = snprintf(o + k, n - k, "usb device %s: %s, %s, from %u.%u.%u.%u:%u; %llu transfers (%d now), "
-                         "%.1f MB in, %.1f MB out, %llu failed\n",
+                         "%.1f MB in, %.1f MB out, %llu failed (%llu stalled, %llu cancelled by the guest or vslop, "
+                         "%llu device gone, %llu other errors)\n",
                          p->busid, ds, p->closing ? "detaching" : "attached",
                          (unsigned)(p->ip >> 24), (unsigned)(p->ip >> 16 & 255), (unsigned)(p->ip >> 8 & 255), (unsigned)(p->ip & 255),
                          (unsigned)p->port, (unsigned long long)p->n_urbs, inflight, (double)p->b_in / 1048576.0,
-                         (double)p->b_out / 1048576.0, (unsigned long long)p->n_err);
+                         (double)p->b_out / 1048576.0, (unsigned long long)p->n_err, (unsigned long long)p->n_why[USB_XS_STALL],
+                         (unsigned long long)p->n_why[USB_XS_CANCELLED], (unsigned long long)p->n_why[USB_XS_GONE],
+                         (unsigned long long)p->n_why[USB_XS_ERROR]);
         } else if (p->state == PS_ATTACHING)
             w = snprintf(o + k, n - k, "usb device %s: attaching (importing from %u.%u.%u.%u:%u)\n", p->busid,
                          (unsigned)(p->ip >> 24), (unsigned)(p->ip >> 16 & 255), (unsigned)(p->ip >> 8 & 255), (unsigned)(p->ip & 255),
@@ -808,6 +823,10 @@ void usb_pass_stat(char *o, size_t n)
                          (unsigned)s->qpeak);
             if (w < 0) break;
             k += (size_t)w;
+        }
+        if (p->state == PS_UP && k < n) {          /* the xHCI's view: per IN endpoint, where the time goes */
+            xhci_async_stat(&p->u, p->busid, o + k, n - k);
+            k += strlen(o + k);
         }
     }
     UNLOCK();

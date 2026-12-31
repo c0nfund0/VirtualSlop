@@ -10,11 +10,13 @@ static const char *const cap_names[ECAP_COUNT] = {
     [ECAP_SCREENSHOT] = "screenshot", [ECAP_RECORD] = "record", [ECAP_SEND_KEYS] = "send-keys",
     [ECAP_TYPE_TEXT] = "type-text", [ECAP_KBD_LAYOUT] = "typing-layout", [ECAP_LOCK] = "lock",
     [ECAP_FW_VARS] = "firmware-variables", [ECAP_DISK_HOTPLUG] = "disk-hotplug", [ECAP_DISK_GROW] = "disk-grow",
-    [ECAP_CPU_LIMIT] = "cpu-limit", [ECAP_CPU_COUNT] = "cpu-count", [ECAP_CDROM] = "cdrom",
+    [ECAP_CPU_LIMIT] = "cpu-limit", [ECAP_CPU_COUNT] = "cpu-count", [ECAP_MEMORY] = "memory-size", [ECAP_CDROM] = "cdrom",
     [ECAP_USB] = "usb", [ECAP_GUEST_CHANNEL] = "guest-channel", [ECAP_FILES] = "files",
     [ECAP_DISPLAY_SWITCH] = "display-switch", [ECAP_SHARE] = "shared-folders", [ECAP_AUDIO] = "audio",
     [ECAP_GPU_PARTITION] = "gpu-partition",
-    [ECAP_TPM] = "tpm", [ECAP_NETWORK] = "network",
+    [ECAP_TPM] = "tpm", [ECAP_NETWORK] = "network", [ECAP_SEAMLESS] = "seamless",
+    [ECAP_MIC] = "microphone", [ECAP_MONITORS] = "monitors",
+    [ECAP_NET_CABLE] = "network-cable",
 };
 
 static void cap_off(EngineCaps *c, int cap, const char *why)
@@ -43,10 +45,15 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_DISK_GROW, "not with -engine hcs yet: shut the VM down to change a disk's size");
     cap_off(c, ECAP_CPU_LIMIT, "not with -engine hcs yet");
     cap_off(c, ECAP_CPU_COUNT, "not with -engine hcs: shut the VM down to change its CPUs");
+    cap_off(c, ECAP_MEMORY, "not with -engine hcs yet: shut the VM down to change its memory");
     cap_off(c, ECAP_CDROM, "changing the disc while the VM runs is not with -engine hcs yet (the guest tools disc and -cdrom go in at the start)");
     cap_off(c, ECAP_USB, "host USB devices are vslop's own USB controller");
     cap_off(c, ECAP_SHARE, "shared folders are vslop's own device");
     cap_off(c, ECAP_AUDIO, "sound is vslop's own device");
+    cap_off(c, ECAP_MIC, "the microphone is part of vslop's own sound card");
+    cap_off(c, ECAP_MONITORS, "not with -engine hcs yet: the guest has one monitor");
+    cap_off(c, ECAP_NET_CABLE, "not with -engine hcs yet: the network card is Hyper-V's");
+    cap_off(c, ECAP_SEAMLESS, "not with -engine hcs yet: its window always shows the guest's whole screen");
     if (cfg->guest_os != GUEST_OS_WINDOWS) {
         cap_off(c, ECAP_DISPLAY_SWITCH, "the fast view needs the Windows guest tools (Linux: not yet)");
         cap_off(c, ECAP_LOCK, "not for Linux guests yet");

@@ -106,8 +106,10 @@ BEGIN
     /* 1 System */
     LTEXT           "&Memory (MB):", 3100, 108, 30, 70, 8
     EDITTEXT        IDC_RAM, 182, 28, 50, 13, ES_NUMBER
-    LTEXT           "&CPUs:", 3101, 250, 30, 30, 8
-    EDITTEXT        IDC_CPUS, 282, 28, 30, 13, ES_NUMBER
+    LTEXT           "can &grow to:", 3120, 238, 30, 46, 8
+    EDITTEXT        IDC_MEM_MAX, 286, 28, 50, 13, ES_NUMBER
+    LTEXT           "&CPUs:", 3101, 352, 30, 26, 8
+    EDITTEXT        IDC_CPUS, 380, 28, 30, 13, ES_NUMBER
     AUTOCHECKBOX    "", IDC_CPUMAX, 182, 45, 241, 10
     LTEXT           "&Firmware:", 3102, 108, 60, 70, 8
     COMBOBOX        IDC_FIRMWARE, 182, 58, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -121,7 +123,7 @@ BEGIN
     COMBOBOX        IDC_KBD, 182, 109, 140, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "SMBIOS UU&ID:", 3107, 108, 128, 70, 8
     EDITTEXT        IDC_UUID, 182, 126, 183, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "&Generate", IDC_UUID_NEW, 369, 125, 54, 14
+    PUSHBUTTON      "Generate", IDC_UUID_NEW, 369, 125, 54, 14
     AUTOCHECKBOX    "Ne&sted virtualization (Hyper-V, WSL2, KVM in the guest)", IDC_NESTED, 182, 143, 241, 10
     AUTOCHECKBOX    "&Large RAM pages", IDC_MEMPAGES, 182, 157, 120, 10
     PUSHBUTTON      "Why?", IDC_MEMPAGES_HELP, 369, 155, 54, 14
@@ -141,7 +143,10 @@ BEGIN
     AUTOCHECKBOX    "&USB tablet and keyboard (the mouse needs no capture)", IDC_USB, 182, 48, 241, 10
     AUTOCHECKBOX    "&virtio keyboard and tablet", IDC_VINPUT, 182, 64, 241, 10
     AUTOCHECKBOX    "&3D acceleration (virtio-gpu, Linux guests: OpenGL on the host GPU)", IDC_GPU3D, 182, 80, 241, 10
-    LTEXT           "virtio-gpu (the default) follows the window's size in Linux, and in Windows with viogpudo from the guest tools disc. Standard VGA works with every guest. The USB or virtio tablet lets the pointer move in and out of the window freely. 3D runs the host's GPU driver inside vslop, so its sandbox is lighter, and the VM cannot take live snapshots while 3D is on.", 3201, 108, 98, 315, 42
+    LTEXT           "&Monitors:", 3202, 108, 98, 70, 8
+    COMBOBOX        IDC_MONITORS, 182, 96, 60, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Each monitor gets its own window. Linux guests use them all; Windows guests (viogpudo) show monitor 1 only. virtio-gpu only.", 3203, 248, 94, 175, 18
+    LTEXT           "virtio-gpu (the default) follows the window's size in Linux, and in Windows with viogpudo from the guest tools disc. Standard VGA works with every guest. The USB or virtio tablet lets the pointer move in and out of the window freely. 3D runs the host's GPU driver inside vslop, so its sandbox is lighter, and the VM cannot take live snapshots while 3D is on.", 3201, 108, 118, 315, 42
 
     /* 3 Storage */
     CONTROL         "", IDC_DISKS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 28, 315, 118
@@ -170,11 +175,18 @@ BEGIN
     PUSHBUTTON      "&Add folder...", IDC_SHARE_ADD, 108, 150, 60, 14
     PUSHBUTTON      "C&hange...", IDC_SHARE_EDIT, 172, 150, 60, 14
     PUSHBUTTON      "&Remove", IDC_SHARE_REMOVE, 236, 150, 60, 14
-    LTEXT           "A Linux guest mounts a folder by its name: mount -t virtiofs NAME /mnt. A Windows guest needs viofs and WinFsp from the guest tools disc; the folder then appears as a drive.", 3500, 108, 172, 315, 34
+    LTEXT           "A Linux guest mounts a folder by its name: mount -t virtiofs NAME /mnt. A Windows guest needs viofs and WinFsp from the guest tools disc; the folder then appears as a drive.", 3500, 108, 168, 315, 26
+    AUTOCHECKBOX    "&Drag and drop: files to and from the guest (needs the guest agent)", IDC_AGENTFILES, 108, 198, 315, 10
+    LTEXT           "Files from the &guest go to:", 3501, 118, 214, 90, 8
+    EDITTEXT        IDC_AGENTDIR, 210, 212, 155, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Browse...", IDC_AGENTDIR_BROWSE, 369, 211, 54, 14
+    LTEXT           "Files dropped on the VM window land in the guest's Downloads\\vslop folder. In the guest, Send to > VirtualSlop host (Windows) or vslop-agent send FILE (Linux) puts files in the folder above (empty: vslop-transfer in the VM's folder). Off, the guest can put no file on this computer.", 3502, 118, 230, 305, 34
 
     /* 6 Sound */
     AUTOCHECKBOX    "Sou&nd card (Intel HD Audio), played on this computer's speakers", IDC_AUDIO, 108, 30, 315, 10
-    LTEXT           "Linux and Windows have the driver built in. The secure profile has no sound card.", 3600, 108, 48, 315, 20
+    AUTOCHECKBOX    "&Microphone: the guest hears this computer's microphone while it records", IDC_MIC, 118, 46, 305, 10
+    LTEXT           "Off by default: the guest then records silence. On, vslop opens the microphone only while the guest records and closes it when it stops; the VM window's Devices menu switches it while the VM runs.", 3601, 118, 60, 305, 26
+    LTEXT           "Linux and Windows have the driver built in. The secure profile has no sound card.", 3600, 108, 92, 315, 20
 
     /* 7 Security */
     AUTOCHECKBOX    "&TPM 2.0, state file:", IDC_TPM, 108, 30, 80, 10
@@ -416,6 +428,7 @@ BEGIN
     PUSHBUTTON      "&Take...", IDC_SN_TAKE, 7, 219, 55, 14
     PUSHBUTTON      "&Restore...", IDC_SN_RESTORE, 66, 219, 55, 14
     PUSHBUTTON      "&Delete...", IDC_SN_DELETE, 125, 219, 55, 14
+    PUSHBUTTON      "C&ombine...", IDC_SN_COMBINE, 184, 219, 55, 14
     PUSHBUTTON      "Close", IDCANCEL, 338, 219, 55, 14
 END
 
@@ -495,6 +508,20 @@ BEGIN
     LTEXT           "", IDC_OVA_STATUS, 7, 221, 366, 18, SS_NOPREFIX
     DEFPUSHBUTTON   "&Import", IDOK, 267, 249, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 323, 249, 50, 14
+END
+
+/* a VM's Export... (manager_ovx_win.h, 0.7.0) */
+IDD_OVX DIALOGEX 0, 0, 420, 290
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Export as an appliance"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "What the appliance (OVA: OVF 1.0, streamOptimized VMDK disks) will hold, what does not travel, and the commands that convert the VM's own disks by hand:", -1, 7, 7, 406, 16, SS_NOPREFIX
+    EDITTEXT        IDC_OVX_SUMMARY, 7, 26, 406, 198, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL
+    CONTROL         "", IDC_OVX_PROGRESS, "msctls_progress32", WS_BORDER, 7, 230, 406, 10
+    LTEXT           "", IDC_OVX_STATUS, 7, 244, 406, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "&Export", IDOK, 307, 269, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 363, 269, 50, 14
 END
 
 /* a vslop.exe command at work (manager_job_win.h, 0.6.1) */

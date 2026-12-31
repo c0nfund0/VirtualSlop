@@ -88,6 +88,7 @@ static struct {
     int guest_rel, rel, rel_released;
     uint32_t buttons;
     int last_x, last_y;
+    volatile LONG keys[16];         /* the keys the guest holds down: scan code, + 256 with E0 (any thread) */
     struct {
         HMODULE dll;
         ID3D11Device *dev;
@@ -631,9 +632,7 @@ static LRESULT CALLBACK fv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP: {
-        struct fv_key k = { (uint32_t)((lp >> 16) & 0xff),
-                            ((msg == WM_KEYUP || msg == WM_SYSKEYUP) ? 1u : 0) | (((lp >> 24) & 1) ? 2u : 0) };
-        fv_send(FV_KEY, &k, sizeof k);
+        hcs_fast_key((int)((lp >> 16) & 0xff), (int)((lp >> 24) & 1), msg == WM_KEYUP || msg == WM_SYSKEYUP);
         return 0;   /* Alt and F10 too: no host menu */
     }
     case WM_SYSCHAR: return 0;
@@ -642,6 +641,9 @@ static LRESULT CALLBACK fv_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             fv.buttons = 0;
             fv_send_mouse(fv.last_x, fv.last_y, 0);
         }
+        /* and the keys: with Alt+Tab, Alt's key-up goes to the other window */
+        for (int i = 0; i < 512; i++)
+            if (fv.keys[i >> 5] & (LONG)(1u << (i & 31))) hcs_fast_key(i & 0xff, i >> 8, 1);
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -749,6 +751,9 @@ int hcs_fast_action(unsigned what)
 int hcs_fast_key(int sc, int ext, int up)
 {
     struct fv_key k = { (uint32_t)(sc & 0xff), (up ? 1u : 0) | (ext ? 2u : 0) };
+    int i = (sc & 0xff) | (ext ? 256 : 0);
+    if (up) InterlockedAnd(&fv.keys[i >> 5], ~(LONG)(1u << (i & 31)));
+    else InterlockedOr(&fv.keys[i >> 5], (LONG)(1u << (i & 31)));
     return fv_send(FV_KEY, &k, sizeof k);
 }
 

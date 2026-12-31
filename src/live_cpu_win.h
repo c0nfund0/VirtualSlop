@@ -69,13 +69,14 @@ static void live_cpu_done(void *ctx)
 }
 static const LdOps live_cpu_ops = { L"CPUs of the running VM", 2, { L"&CPUs:", L"CPU &limit:" }, live_cpu_read, live_cpu_apply, live_cpu_text, live_cpu_done };
 
-/* Shows the dialog over owner. ctx goes to cmd() and in the end to done(). */
-static HWND live_cpu_dialog(HWND owner, LiveCmd cmd, void *ctx, void (*done)(void *), int modeless)
+/* Shows ops' dialog (live_cpu_ops, live_mem_ops) over owner. ctx goes to
+ * cmd() and in the end to done(). */
+static HWND live_dialog(HWND owner, const LdOps *ops, LiveCmd cmd, void *ctx, void (*done)(void *), int modeless)
 {
     LiveCpu *l = (LiveCpu *)malloc(sizeof *l);
     if (!l) { if (done) done(ctx); return NULL; }
     l->cmd = cmd; l->ctx = ctx; l->done = done;
-    return ld_run(owner, &live_cpu_ops, l, modeless);
+    return ld_run(owner, ops, l, modeless);
 }
 
 #endif /* VSLOP_LIVE_CPU_WIN_H */

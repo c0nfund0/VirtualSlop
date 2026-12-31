@@ -66,11 +66,11 @@ static int vo_spawn(VoJob *j, const char *const *args, int n, char *err, size_t 
 /* "copying NAME: N%" (and an import's "checking NAME: N%") -> N, else -1 */
 static int vo_percent(const char *ln)
 {
-    if (strncmp(ln, "copying ", 8) && strncmp(ln, "checking ", 9)) return -1;
+    if (strncmp(ln, "copying ", 8) && strncmp(ln, "checking ", 9) && strncmp(ln, "exporting ", 10)) return -1;
     const char *e = strrchr(ln, '%'), *p = e;
     if (!e) return -1;
     while (p > ln && p[-1] >= '0' && p[-1] <= '9' && e - p < 3) p--;
-    if (p == e || p[-1] != ' ') return -1;
+    if (p == e || (p[-1] != ' ' && p[-1] != '(')) return -1;   /* "copying x: 40%", "exporting x: 1 MB of 2 MB (50%)" */
     int v = atoi(p);
     return v >= 0 && v <= 100 ? v : -1;
 }
@@ -111,13 +111,14 @@ static DWORD WINAPI vo_reader(LPVOID p, UINT done)
 static DWORD WINAPI vo_save_reader(LPVOID p) { return vo_reader(p, WM_APP_VMOPDONE); }
 static DWORD WINAPI vo_clone_reader(LPVOID p) { return vo_reader(p, WM_APP_CLDONE); }
 
-/* vslop's messages for a box: the "vslop: ", "vslop clone: " and "vslop import: " prefixes dropped */
+/* vslop's messages for a box: the "vslop: ", "vslop clone: ", "vslop import: " and "vslop export: " prefixes dropped */
 static void vo_tidy(const char *in, char *out, size_t n)
 {
     size_t k = 0;
     for (const char *p = in; *p && k + 1 < n; ) {
         if (!strncmp(p, "vslop clone: ", 13)) { p += 13; continue; }
         if (!strncmp(p, "vslop import: ", 14)) { p += 14; continue; }
+        if (!strncmp(p, "vslop export: ", 14)) { p += 14; continue; }
         if (!strncmp(p, "vslop: ", 7)) { p += 7; continue; }
         out[k++] = *p++;
     }
@@ -315,6 +316,8 @@ static void do_clone(void)
         join_w(dst, lib, nw);
         list_refresh(dst);
         SetDlgItemTextW(g_main, IDC_STATUS, L"Cloned.");
+        const char *tn = strstr(g_vc.msg, "the TPM's state is not copied");   /* vslop clone's note (src/ctl/vmlib.c) */
+        if (tn) ask(g_main, MB_OK | MB_ICONINFORMATION, "Cloned. Note: %s", tn);
     } else if (g_vc.code != -2) {
         ask(g_main, MB_OK | MB_ICONWARNING, "The VM was not cloned.\n\n%s", g_vc.msg[0] ? g_vc.msg : "vslop clone failed.");
     }
@@ -428,7 +431,9 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
 /* ------------------------------------------------------------ the menu */
 #include "manager_disk_win.h"   /* Attach disk... / Detach disk... (0.6) */
 #include "manager_cpu_win.h"    /* a running VM's CPUs and CPU limit (0.7) */
+#include "manager_mem_win.h"    /* a running VM's memory (0.7) */
 static int vo_saved_dir(const wchar_t *dir);
+static void do_export(void);   /* manager_ovx_win.h */
 static void do_vm_menu(void)
 {
     int i = selected();
@@ -457,7 +462,10 @@ static void do_vm_menu(void)
     wchar_t cpt[200];
     if (eu.on[MUI_CPU_LIMIT]) wcscpy(cpt, L"CP&Us..."); else { _snwprintf(cpt, 199, L"CP&Us... (%hs)", eu.why[MUI_CPU_LIMIT]); cpt[199] = 0; }
     AppendMenuW(m, MF_STRING | (up && eu.on[MUI_CPU_LIMIT] ? 0 : MF_GRAYED), IDM_VM_CPUS, cpt);
+    if (eu.on[MUI_MEMORY]) wcscpy(cpt, L"&Memory..."); else { _snwprintf(cpt, 199, L"&Memory... (%hs)", eu.why[MUI_MEMORY]); cpt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (up && eu.on[MUI_MEMORY] ? 0 : MF_GRAYED), IDM_VM_MEMORY, cpt);
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
+    AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_EXPORT, L"E&xport as appliance (OVA)...");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CMDLINE, L"Show command &line...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (up ? MF_GRAYED : 0), IDM_VM_DELETE, L"&Delete...");
@@ -475,7 +483,9 @@ static void do_vm_menu(void)
     case IDM_VM_DISK_ATTACH: do_disk_attach(); break;
     case IDM_VM_DISK_DETACH: do_disk_detach(); break;
     case IDM_VM_CPUS: do_cpus(); break;
+    case IDM_VM_MEMORY: do_memory(); break;
     case IDM_VM_CLONE: do_clone(); break;
+    case IDM_VM_EXPORT: do_export(); break;
     case IDM_VM_CMDLINE: do_cmdline(); break;
     case IDM_VM_DELETE: do_delete(); break;
     default: break;

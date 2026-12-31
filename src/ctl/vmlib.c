@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.c - the "vslop list|show|start|stop|open|snapshot|set|clone|import" commands on
+ * vmlib.c - the "vslop list|show|start|stop|open|snapshot|set|clone|import|export" commands on
  * vslop-manager's VM library (ctl/vmlib.h says what is shared with the
  * manager, and why).
  *
@@ -28,6 +28,7 @@
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+#include "core/hcs_doc.h"         /* hcs_disk_plan(): the file an "engine = hcs" VM runs on */
 #include "core/term_filter.h"
 
 #define VL_SHUTDOWN_S   120    /* the guest's time before vslop switches off: the manager's Shut down (SVC_TIMEOUT) */
@@ -64,7 +65,7 @@ typedef struct {
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
 } VlCtx;
 
-static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "import", "usb", "help" };
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "import", "export", "usb", "help" };
 
 int vmlib_is_command(const char *word)
 {
@@ -637,7 +638,7 @@ static int vl_snap_live(VlCtx *c, VlVm *v)
     char **a = c->pass;
     int n = c->npass, take = !strcmp(a[0], "take"), restore = !strcmp(a[0], "restore");
     if (!take && !restore) {
-        fprintf(stderr, "vslop: \"%s\" is running: snapshots are deleted and repaired with the VM powered off (vslop stop \"%s\"); "
+        fprintf(stderr, "vslop: \"%s\" is running: snapshots are combined, deleted and repaired with the VM powered off (vslop stop \"%s\"); "
                         "take and restore work while it runs\n", vl_name(v), vl_name(v));
         return 1;
     }
@@ -919,6 +920,28 @@ static int vl_set_list(const VlVm *v)
     return 0;
 }
 
+/* -tpm-protect user binds the TPM's encrypted state to the VM's UUID
+ * (mgr_uuid_change_ok()): what the state file holds now decides */
+static int vl_tpm_state(const VmlibHost *h, const VlVm *v)
+{
+    char tb[MGR_PATH], p[MGR_PATH];
+    const char *tf = mgr_tpm_file(&v->vm, tb, sizeof tb);
+    if (!tf) return MGR_TPMS_NONE;
+    if (!mgr_join(v->dir, tf, p, sizeof p) || !h->read_file) return MGR_TPMS_UNKNOWN;
+    if (!h->is_file(p)) return MGR_TPMS_NONE;   /* not made yet: the next start makes it with the new UUID */
+    size_t n = 0;
+    char *b = h->read_file(p, 32u << 20, &n);   /* tpm_file.h: TPMF_STATE_MAX, 16 MB */
+    int st = mgr_tpm_state_of(b, n);
+    free(b);
+    return st;
+}
+static int vl_uuid_change_ok(const VmlibHost *h, const VlVm *v, const MgrVm *nw, char *why, size_t whyn)
+{
+    const char *a = mgr_other_get(&v->vm, "uuid"), *b = mgr_other_get(nw, "uuid");
+    if ((!a && !b) || (a && b && !strcmp(a, b))) return 1;   /* unchanged: the file need not be read */
+    return mgr_uuid_change_ok(&v->vm, nw, vl_tpm_state(h, v), why, whyn);
+}
+
 static int vl_set(VlCtx *c, VlVm *v)
 {
     const VmlibHost *h = c->h;
@@ -972,6 +995,7 @@ static int vl_set(VlCtx *c, VlVm *v)
         }
     }
     if (!mgr_set_finish(&vm, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
+    if (!vl_uuid_change_ok(h, v, &vm, why, sizeof why)) { fprintf(stderr, "vslop set: uuid: %s\n", why); return 1; }
     MgrVnc x;
     if (vm.vnc[0] && mgr_vnc_parse(vm.vnc, &x) && x.password[0]) {   /* the Settings dialog's check */
         char pw[MGR_PATH];
@@ -1224,6 +1248,14 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
         printf("\")");
     }
     printf("\n");
+    /* a new SMBIOS UUID and a TPM of its own: the source's TPM state - and
+     * with tpm-protect = user, sealed with the source's UUID, it could not
+     * open in the clone anyway - is not copied */
+    int ts = vl_tpm_state(h, v);
+    if (ts != MGR_TPMS_NONE)
+        printf("Note: the TPM's state is not copied%s: the clone starts with a new, empty TPM. A Windows guest that\n"
+               "  uses BitLocker asks for its recovery key at the clone's first start; Windows Hello PINs are set up again.\n",
+               ts == MGR_TPMS_SEALED ? " (it is encrypted for this Windows user and bound to the source's UUID)" : "");
     return 0;
 }
 
@@ -1552,6 +1584,212 @@ static int vl_import(VlCtx *c, const char *file)
     return 0;
 }
 
+/* ------------------------------------------------------------ export */
+/* vslop export NAME FILE.ova: plan here (vm.cfg's settings as an OvfVm,
+ * which files are the disks), files in h->ova_export (disk/ova_export.h).
+ * The summary also gives the commands that convert the VM's own disk
+ * files by hand, and says what does not travel. vm.cfg's text (the name,
+ * paths) is printed through vl_say(). */
+static const char *vl_exp_bus(const MgrVm *vm, const char *bus)
+{
+    if (bus && bus[0]) return bus;
+    const char *hb = mgr_other_get(vm, "hd-bus");
+    return hb && hb[0] ? hb : vm->bios[0] ? "ahci" : "ide";
+}
+static int vl_exp_add(OvaExport *x, char src[][MGR_PATH], const char *dir, const char *file, const char *bus, int cdrom)
+{
+    OvfVm *o = &x->vm;
+    if (o->ndisk >= OVF_DISKS) return 0;
+    OvfDisk *d = &o->disk[o->ndisk];
+    memset(d, 0, sizeof *d);
+    snprintf(d->bus, sizeof d->bus, "%s", bus);
+    d->cdrom = cdrom;
+    if (!cdrom) {
+        if (!mgr_join(dir, file, src[o->ndisk], MGR_PATH)) return 0;
+        x->src[o->ndisk] = src[o->ndisk];
+    }
+    o->ndisk++;
+    return 1;
+}
+/* the card's model from a net line ("user,model=e1000e"): "" none */
+static void vl_exp_nic(OvfVm *o, const char *net)
+{
+    if (!net[0] || !strcmp(net, "none") || o->nnic >= OVF_NICS) return;
+    snprintf(o->nic_model[o->nnic++], 8, "%s", strstr(net, "model=e1000e") ? "e1000e" : "virtio");
+}
+/* a VM of the HCS engine: always UEFI, Secure Boot unless switched off,
+ * and its disk is the VHD made from vm.cfg's image once there is one
+ * (hcs_disk_plan()): the image itself is what it was before that */
+static int vl_exp_hcs(const VmlibHost *h, const VlVm *v, OvaExport *x, char src[][MGR_PATH], char *note, size_t noten)
+{
+    const char *eng = mgr_other_get(&v->vm, "engine"), *sb = mgr_other_get(&v->vm, "secure-boot");
+    note[0] = 0;
+    if (!eng || strcmp(eng, "hcs")) return 0;
+    x->vm.efi = 1;
+    x->vm.secure_boot = !(sb && !strcmp(sb, "off"));
+    for (int i = 0; i < x->vm.ndisk; i++) {
+        char vhd[MGR_PATH], e[300];
+        if (!strcmp(x->vm.disk[i].bus, "ide")) snprintf(x->vm.disk[i].bus, sizeof x->vm.disk[i].bus, "ahci");   /* no bios line: vl_exp_bus() */
+        if (x->vm.disk[i].cdrom || hcs_disk_plan(src[i], v->dir, vhd, sizeof vhd, e, sizeof e) != HCS_DISK_CONVERT || !h->is_file(vhd)) continue;
+        snprintf(src[i], MGR_PATH, "%s", vhd);
+        snprintf(note, noten, "The VM runs on the HCS engine: its disk is %s, made from vm.cfg's, and that is what is exported.\n", vhd);
+    }
+    return 1;
+}
+static int vl_exp_plan(const VmlibHost *h, const VlVm *v, OvaExport *x, char src[][MGR_PATH], char *notes, size_t notesn)
+{
+    const MgrVm *vm = &v->vm;
+    OvfVm *o = &x->vm;
+    size_t at = 0;
+#define VL_NOTE(...) do { if (at < notesn) { int w_ = snprintf(notes + at, notesn - at, __VA_ARGS__); if (w_ > 0) at += (size_t)w_; } } while (0)
+    memset(x, 0, sizeof *x);
+    notes[0] = 0;
+    snprintf(o->name, sizeof o->name, "%.*s", (int)sizeof o->name - 1, vl_name(v));
+    int os = mgr_os_index(vm->os);
+    o->os = os == MGR_OS_WIN11 ? OVF_OS_WINDOWS : os == MGR_OS_OTHER ? OVF_OS_OTHER : OVF_OS_LINUX;
+    o->win11 = os == MGR_OS_WIN11;
+    snprintf(o->os_text, sizeof o->os_text, "%s", os == MGR_OS_WIN11 ? "Windows11_64" : os == MGR_OS_OTHER ? "Other" : "Linux_64");
+    o->cpus = vm->cpus > 0 ? vm->cpus : 1;
+    o->ram_mb = vm->ram_mb ? vm->ram_mb : 512;
+    o->efi = vm->bios[0] != 0;
+    const char *vf = mgr_other_get(vm, "bios-vars-from");
+    o->secure_boot = o->efi && vf && strstr(vf, ".ms.");   /* a template with Microsoft's keys */
+    o->usb = vm->usb;
+    const char *au = mgr_other_get(vm, "audio");
+    o->audio = au && strcmp(au, "off") && strcmp(au, "none");
+    vl_exp_nic(o, vm->net);
+    for (int i = 0; i < vm->nnic; i++) vl_exp_nic(o, vm->nic[i]);
+    const char *hb = vl_exp_bus(vm, NULL), *cdb = vm->bios[0] ? "ahci" : "ide";
+    int ok = 1;
+    if (vm->hda[0]) ok = vl_exp_add(x, src, v->dir, vm->hda, hb, 0);
+    for (int i = 0; ok && i < vm->ndisk; i++) if (!vm->disk[i].cdrom) ok = vl_exp_add(x, src, v->dir, vm->disk[i].file, vl_exp_bus(vm, vm->disk[i].bus), 0);
+    if (ok && vm->cdrom[0]) {
+        ok = vl_exp_add(x, src, v->dir, "", cdb, 1);
+        VL_NOTE("The CD image %s is not exported: the appliance has an empty CD drive.\n", vm->cdrom);
+    }
+    for (int i = 0; ok && i < vm->ndisk; i++)
+        if (vm->disk[i].cdrom) {
+            ok = vl_exp_add(x, src, v->dir, "", vm->disk[i].bus[0] ? vm->disk[i].bus : cdb, 1);
+            VL_NOTE("The CD image %s is not exported: the appliance has an empty CD drive.\n", vm->disk[i].file);
+        }
+    if (!ok) return 0;
+    char hn[MGR_PATH + 200];
+    if (vl_exp_hcs(h, v, x, src, hn, sizeof hn) && hn[0]) VL_NOTE("%s", hn);
+    for (int i = 0; i < o->ndisk; i++) {
+        if (!strcmp(o->disk[i].bus, "virtio")) { VL_NOTE("Disk %d is on virtio-blk here; the appliance puts it on SATA (VirtualBox and VMware have no virtio-blk): the guest needs its AHCI driver.\n", i + 1); }
+        if (!strcmp(o->disk[i].bus, "nvme") && !o->disk[i].cdrom) { VL_NOTE("Disk %d is on NVMe (VMware's NVMe controller in the appliance; VirtualBox may put it on SATA).\n", i + 1); }
+    }
+    if (o->nnic) VL_NOTE("The network cards are NAT cards with Intel E1000 in the appliance (the card VirtualBox and VMware both have).\n");
+    if (o->efi) VL_NOTE("UEFI firmware is in VMware's terms (vmw:Config firmware = efi): VirtualBox may import it with a BIOS: check EFI in its System settings.\n");
+    int tpm = vm->tpm[0] ? strcmp(vm->tpm, "none") != 0 : (o->efi && vm->hda[0]);
+    if (tpm) VL_NOTE("The TPM's state does not travel: the VM gets a new, empty TPM there. Suspend BitLocker in the guest first (manage-bde -protectors -disable C:), or have its recovery key at hand.\n");
+    VL_NOTE("Snapshots and a saved state (memory) do not travel: each disk goes as it is now; the VM there starts afresh.\n");
+    if (vm->nshare) VL_NOTE("Shared folders are not exported.\n");
+    if (vm->nusb) VL_NOTE("USB devices are not exported.\n");
+    if (mgr_other_get(vm, "fda")) VL_NOTE("The floppy image is not exported.\n");
+#undef VL_NOTE
+    return 1;
+}
+/* the commands that convert disk i's file (vm.cfg's) by hand */
+static void vl_exp_cmds(const OvaExport *x, const char *stem, int snaps)
+{
+    for (int i = 0, n = 0; i < x->vm.ndisk; i++) {
+        const char *p = x->src[i];
+        if (!p) continue;
+        n++;
+        if (vl_ends(p, ".vbox")) { printf("  %-10sdisk %d is a VirtualBox VM's (.vbox): open that VM in VirtualBox, or use the appliance\n", "Convert:", n); continue; }
+        const char *f = vl_ends(p, ".vdi") ? "vdi" : vl_ends(p, ".vmdk") ? "vmdk" : vl_ends(p, ".vhd") ? "vpc" : vl_ends(p, ".vhdx") ? "vhdx" : "raw";
+        char line[3 * MGR_PATH];
+        snprintf(line, sizeof line, "QEMU:       qemu-img convert -p -f %s -O qcow2 \"%s\" \"%s-disk%d.qcow2\"", f, p, stem, n);
+        vl_imp_print(stdout, "Convert:", line);
+        if (!strcmp(f, "raw")) snprintf(line, sizeof line, "VirtualBox: VBoxManage convertfromraw \"%s\" \"%s-disk%d.vdi\" --format VDI", p, stem, n);
+        else snprintf(line, sizeof line, "VirtualBox: VBoxManage clonemedium disk \"%s\" \"%s-disk%d.vdi\" --format VDI", p, stem, n);
+        vl_imp_print(stdout, "", line);
+        snprintf(line, sizeof line, "VMware:     qemu-img convert -p -f %s -O vmdk -o subformat=monolithicSparse \"%s\" \"%s-disk%d.vmdk\"", f, p, stem, n);
+        vl_imp_print(stdout, "", line);
+    }
+    if (snaps) vl_imp_print(stdout, "Convert:", "The VM has disk snapshots: these files hold its disks as they were before the first one; the appliance holds them as they are now.");
+}
+static int vl_export(VlCtx *c, VlVm *v, const char *file)
+{
+    const VmlibHost *h = c->h;
+    char path[MGR_PATH], why[1200], notes[4096];
+    if (!v->ok) { fprintf(stderr, "vslop export: \""); vl_say(stderr, vl_name(v)); fprintf(stderr, "\": "); vl_say(stderr, v->err); fprintf(stderr, "\n"); return 1; }
+    if (!h->ova_export) { fprintf(stderr, "vslop export: not built in\n"); return 1; }
+    long pid;
+    int st = vl_state(h, v, &pid);
+    if (vl_up(st)) {
+        fprintf(stderr, "vslop export: \"");
+        vl_say(stderr, vl_name(v));
+        fprintf(stderr, "\" is %s: shut it down first (its disks change while it runs)\n", vl_state_names[st]);
+        return 1;
+    }
+    if (!h->full_path(file, path, sizeof path)) { fprintf(stderr, "vslop export: a path too long: "); vl_say(stderr, file); fprintf(stderr, "\n"); return 1; }
+    if (!vl_ends(path, ".ova")) { fprintf(stderr, "vslop export: the appliance's name must end in .ova: "); vl_say(stderr, file); fprintf(stderr, "\n"); return 1; }
+    if (h->is_dir(path)) { fprintf(stderr, "vslop export: "); vl_say(stderr, path); fprintf(stderr, " is a folder\n"); return 1; }
+    if (h->is_file(path) && !c->force && !c->dry_run) {
+        fprintf(stderr, "vslop export: ");
+        vl_say(stderr, path);
+        fprintf(stderr, " exists already (--force replaces it)\n");
+        return 1;
+    }
+    static OvaExport x;
+    static char src[OVF_DISKS][MGR_PATH];
+    if (!vl_exp_plan(h, v, &x, src, notes, sizeof notes)) { fprintf(stderr, "vslop export: \""); vl_say(stderr, vl_name(v)); fprintf(stderr, "\": more than %d drives, or a path too long\n", OVF_DISKS); return 1; }
+    int nhd = 0;
+    for (int i = 0; i < x.vm.ndisk; i++) nhd += !x.vm.disk[i].cdrom;
+    if (!nhd) { fprintf(stderr, "vslop export: \""); vl_say(stderr, vl_name(v)); fprintf(stderr, "\" has no disk to export\n"); return 1; }
+    char stem[OVX_STEM + 1], line[MGR_PATH + 200], snapcfg[MGR_PATH];
+    ovx_stem(path, stem, sizeof stem);
+    int snaps = mgr_join(v->dir, "snapshots.cfg", snapcfg, sizeof snapcfg) && h->is_file(snapcfg);
+    printf("%s \"", c->dry_run ? "Would export" : "Exporting");
+    vl_say(stdout, vl_name(v));
+    printf("\" to ");
+    vl_say(stdout, path);
+    printf(":\n");
+    const OvfVm *o = &x.vm;
+    snprintf(line, sizeof line, "%s%s%s", o->os_text, o->efi ? ", UEFI" : ", BIOS", o->secure_boot ? ", Secure Boot" : "");
+    vl_imp_print(stdout, "System:", line);
+    snprintf(line, sizeof line, "%d CPU%s, %llu MB of memory%s%s", o->cpus, o->cpus == 1 ? "" : "s", (unsigned long long)o->ram_mb,
+             o->usb ? ", USB" : "", o->audio ? ", sound" : "");
+    vl_imp_print(stdout, "Hardware:", line);
+    for (int i = 0, n = 0; i < o->ndisk; i++) {
+        if (o->disk[i].cdrom) { snprintf(line, sizeof line, "an empty CD drive (%s)", o->disk[i].bus); vl_imp_print(stdout, "CD:", line); continue; }
+        snprintf(line, sizeof line, "%s (%s) -> %s-disk%d.vmdk (streamOptimized)", x.src[i], o->disk[i].bus, stem, ++n);
+        vl_imp_print(stdout, "Disk:", line);
+    }
+    snprintf(line, sizeof line, "%d card%s, NAT", o->nnic, o->nnic == 1 ? "" : "s");
+    vl_imp_print(stdout, "Network:", line);
+    for (const char *nl, *l = notes; *l; l = nl + 1) {
+        nl = strchr(l, '\n');
+        if (!nl) break;
+        char t[MGR_PATH + 200];
+        snprintf(t, sizeof t, "%.*s", (int)(nl - l < (long)sizeof t - 1 ? nl - l : (long)sizeof t - 1), l);
+        vl_imp_print(stdout, "Note:", t);
+    }
+    vl_exp_cmds(&x, stem, snaps);
+    fflush(stdout);
+    if (c->dry_run) return 0;
+    x.src_dir = v->dir;
+    x.out = path;
+    x.force = c->force;
+    uint8_t r[4];
+    if (!h->random || !h->random(r, sizeof r)) { fprintf(stderr, "vslop export: no random numbers from the host\n"); return 1; }
+    x.cid_seed = (uint32_t)r[0] | (uint32_t)r[1] << 8 | (uint32_t)r[2] << 16 | (uint32_t)r[3] << 24;
+    if (!h->ova_export(&x, why, sizeof why)) {
+        fprintf(stderr, "vslop export: ");
+        vl_say(stderr, why);
+        fprintf(stderr, "; nothing was written\n");
+        return 1;
+    }
+    printf("Exported \"");
+    vl_say(stdout, vl_name(v));
+    printf("\" to ");
+    vl_say(stdout, path);
+    printf("\n");
+    return 0;
+}
+
 static void vl_help(FILE *f, const VmlibHost *h)
 {
     fprintf(f,
@@ -1565,9 +1803,9 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               (at most %d s; vslop switches off after %d); --force: switch it off\n"
         "                               now; --save: save its running state (the next start resumes it)\n"
         "  vslop open NAME              show the screen of a VM that runs without a window%s\n"
-        "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots (vslop snapshot\n"
-        "                               NAME alone explains); take and restore also while the VM\n"
-        "                               runs (with its running state), delete and repair powered off\n"
+        "  vslop snapshot NAME list|take|restore|delete|combine|repair ...   disk snapshots (vslop\n"
+        "                               snapshot NAME alone explains); take and restore also while the\n"
+        "                               VM runs (with its running state), the others powered off\n"
         "  vslop set NAME KEY=VALUE ...  change a powered-off VM's vm.cfg, checked as vslop-manager's\n"
         "                               Settings check it; an empty VALUE removes the key; --list shows\n"
         "                               every key with its value\n"
@@ -1580,6 +1818,10 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               the VM's folder; --dry-run shows what it would make. UEFI\n"
         "                               appliances: --firmware CODE.fd [--vars-template VARS.fd]\n"
         "                               (default: OVMF_CODE.fd next to vslop); --no-secure-boot\n"
+        "  vslop export NAME FILE.ova [--force] [--dry-run]   a powered-off VM as an OVA appliance for\n"
+        "                               VirtualBox, VMware...: its disks as they are now (streamOptimized\n"
+        "                               VMDK), its settings as OVF; --dry-run shows what goes and how to\n"
+        "                               convert the disks by hand; --force replaces FILE.ova\n"
         "  vslop usb NAME [list]        this computer's USB devices (usbipd-win's list on Windows)\n"
         "  vslop usb NAME attach|detach BUSID|VID:PID   plug one into the running VM / take it out\n"
         "                               (share it first in vslop-manager or by hand: usbipd bind -b BUSID)\n"
@@ -1602,7 +1844,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
 {
     const char *cmd = argv[1];
     if (!vmlib_is_command(cmd)) {
-        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone, import, usb (vslop help).\n"
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone, import, export, usb (vslop help).\n"
                         "VM options start with a dash (run vslop alone for them).\n", cmd);
         if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
         return 1;
@@ -1615,7 +1857,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     c.timeout = -1;
     static char *pass[256];
     c.pass = pass;
-    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set"), usb = !strcmp(cmd, "usb"), imp = !strcmp(cmd, "import");
+    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set"), usb = !strcmp(cmd, "usb"), imp = !strcmp(cmd, "import"), exp = !strcmp(cmd, "export");
     for (int i = 2; i < argc; i++) {
         char *a = argv[i];
         if (snap && c.npos >= 1) { if (c.npass < 255) c.pass[c.npass++] = a; continue; }   /* snapshot NAME ...: dsnap_main()'s */
@@ -1630,7 +1872,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-vslop") && i + 1 < argc) c.exe = argv[++i];   /* the program start runs (tests) */
         else if (vl_opt(a, "-json") && !strcmp(cmd, "list")) c.json = 1;
         else if (vl_opt(a, "-headless") && start) c.headless = 1;
-        else if (vl_opt(a, "-force") && !strcmp(cmd, "stop")) c.force = 1;
+        else if (vl_opt(a, "-force") && (!strcmp(cmd, "stop") || exp)) c.force = 1;
         else if (vl_opt(a, "-save") && !strcmp(cmd, "stop")) c.save = 1;
         else if (vl_opt(a, "-list") && set) c.list = 1;
         else if (vl_opt(a, "-keep-mac") && !strcmp(cmd, "clone")) c.keep_mac = 1;
@@ -1638,7 +1880,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-name") && imp && i + 1 < argc) c.imp_name = argv[++i];
         else if (vl_opt(a, "-firmware") && imp && i + 1 < argc) c.firmware = argv[++i];
         else if (vl_opt(a, "-vars-template") && imp && i + 1 < argc) c.vars_tpl = argv[++i];
-        else if (vl_opt(a, "-dry-run") && imp) c.dry_run = 1;
+        else if (vl_opt(a, "-dry-run") && (imp || exp)) c.dry_run = 1;
         else if (vl_opt(a, "-no-secure-boot") && imp) c.no_sb = 1;
         else if (vl_opt(a, "-share") && usb) { fprintf(stderr, "vslop usb: --share is gone: share the device in vslop-manager (Settings > USB devices) or as administrator: usbipd bind -b BUSID\n"); return 1; }
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
@@ -1671,14 +1913,15 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         return vl_import(&c, c.pos[0]);
     }
     int clone = !strcmp(cmd, "clone");
+    if (exp && c.npos != 2) { fprintf(stderr, "usage: vslop export NAME FILE.ova [--force] [--dry-run] (vslop help)\n"); return 1; }
     if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT] (vslop help)\n"); return 1; }
     if (usb && c.npos >= 1) {
         static VlVm uv;
         if (!vl_find(&c, c.pos[0], &uv, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
         return vl_usb(&c, &uv);
     }
-    if (c.npos != 1 && !clone) {
-        if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
+    if (c.npos != 1 && !clone && !exp) {
+        if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|combine|repair ...\n"); return 1; }
         fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);
         return 1;
     }
@@ -1688,6 +1931,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     if (start) return vl_start(&c, &v);
     if (set) return vl_set(&c, &v);
     if (clone) return vl_clone(&c, &v, c.pos[1]);
+    if (exp) return vl_export(&c, &v, c.pos[1]);
     if (!strcmp(cmd, "stop")) return vl_stop(&c, &v);
     long pid;
     int st = vl_state(h, &v, &pid);

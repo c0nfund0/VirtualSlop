@@ -22,6 +22,13 @@
  * Restore asks first what to do with the current state's changes: keep
  * them as a snapshot of their own ("save current state first", as
  * VirtualBox asks), discard them, or cancel.
+ *
+ * Combine (0.7) deletes every snapshot and leaves each disk one image with
+ * its current state (`vslop -snapshot DIR combine -yes`), after a question
+ * that lists the snapshots it deletes. Delete and Combine read the
+ * snapshot images: vslop says how far on its progress line ("Merging: 1.2
+ * GB of 3.4 GB (35%)", disk_snap_ops.c), which the window shows on its
+ * reason line and as a determinate bar (the marquee until the first one).
  */
 
 #define SN_MAX 200
@@ -110,16 +117,45 @@ static int sn_old_vslop(const VmItem *it) { return sn_running(it) && !sn_has_pip
 
 static wchar_t g_sn_vslop[WPATH];   /* the vslop.exe the window runs (--selftest: --snap-vslop) */
 typedef struct {
-    HWND dlg;
+    HWND dlg;          /* the window told when it ends (NULL: run on its thread) */
+    HWND pdlg;         /* the window its progress goes to */
+    int sync;          /* on the window's own thread (--selftest): progress shown at once */
     wchar_t cmd[8192];
     char out[8192];
     long code;
 } SnJob;
 #define WM_APP_SNDONE (WM_APP + 7)
+#define WM_APP_SNPROG (WM_APP + 15)  /* wParam percent, lParam the line (malloc'ed: the window frees it) */
+static void sn_progress(HWND d, int pct, const char *text);
+/* rc_run()'s line hook: vslop's "Merging: A of B (P%)" lines */
+static void sn_line(void *ctx, const char *s, size_t n)
+{
+    SnJob *j = (SnJob *)ctx;
+    char t[120];
+    if (n < 9 || strncmp(s, "Merging: ", 9)) return;
+    size_t k = n < sizeof t - 1 ? n : sizeof t - 1;
+    memcpy(t, s, k);
+    while (k && (t[k - 1] == '\n' || t[k - 1] == ' ')) k--;
+    t[k] = 0;
+    const char *pc = strrchr(t, '(');
+    int pct = pc ? atoi(pc + 1) : -1;
+    if (pct < 0 || pct > 100) return;
+    if (j->sync) { sn_progress(j->pdlg, pct, t); return; }
+    char *c = (char *)malloc(k + 1);
+    if (!c) return;
+    memcpy(c, t, k + 1);
+    if (!PostMessageW(j->pdlg, WM_APP_SNPROG, (WPARAM)pct, (LPARAM)c)) free(c);
+}
 static DWORD WINAPI sn_worker(LPVOID p)
 {
     SnJob *j = (SnJob *)p;
-    j->code = run_capture(j->cmd, j->out, sizeof j->out);   /* starts g_vslop */
+    RcCancel rc;
+    memset(&rc, 0, sizeof rc);
+    InitializeCriticalSection(&rc.cs);
+    rc.line = sn_line;
+    rc.line_ctx = j;
+    j->code = rc_run(g_vslop, j->cmd, j->out, sizeof j->out, &rc);
+    DeleteCriticalSection(&rc.cs);
     if (j->dlg) PostMessageW(j->dlg, WM_APP_SNDONE, 0, (LPARAM)j);
     return 0;
 }
@@ -129,10 +165,45 @@ static DWORD WINAPI sn_worker(LPVOID p)
  * activated again), which may happen while this window is open */
 typedef struct {
     VmItem *it, item; SnList l; int busy; char last[8192]; char check[1400];
-    HWND bar;          /* a marquee while vslop works (0.5): a running VM cannot say how far it is */
+    HWND bar;          /* a marquee while vslop works (0.5): a running VM cannot say how far it is; */
+                       /* a delete's or combine's progress makes it determinate (0.7) */
     char what[200];    /* ... and what it does */
 } SnWin;
 static SnWin g_sn;
+/* --selftest: the progress lines shown since it was reset - count, the
+ * highest percent, whether one went back, whether the bar was determinate */
+static int g_st_sn_pn, g_st_sn_pmax = -1, g_st_sn_pback, g_st_sn_pdet;
+static wchar_t g_st_sn_shot[WPATH];   /* --selftest: a picture of the window at the first line past 30% */
+/* the bar back to a marquee (before each action, and after it) */
+static void sn_bar_marquee(void)
+{
+    if (!g_sn.bar) return;
+    LONG_PTR st = GetWindowLongPtrW(g_sn.bar, GWL_STYLE);
+    if (!(st & PBS_MARQUEE)) { SetWindowLongPtrW(g_sn.bar, GWL_STYLE, st | PBS_MARQUEE); SendMessageW(g_sn.bar, PBM_SETPOS, 0, 0); }
+}
+static void sn_progress(HWND d, int pct, const char *text)
+{
+    if (!g_sn.busy) return;
+    if (g_sn.bar) {
+        LONG_PTR st = GetWindowLongPtrW(g_sn.bar, GWL_STYLE);
+        if (st & PBS_MARQUEE) {
+            SendMessageW(g_sn.bar, PBM_SETMARQUEE, FALSE, 0);
+            SetWindowLongPtrW(g_sn.bar, GWL_STYLE, st & ~(LONG_PTR)PBS_MARQUEE);
+            SendMessageW(g_sn.bar, PBM_SETRANGE32, 0, 100);
+        }
+        SendMessageW(g_sn.bar, PBM_SETPOS, (WPARAM)pct, 0);
+    }
+    snprintf(g_sn.what, sizeof g_sn.what, "%s", text);
+    set_text8(d, IDC_SN_REASON, text);
+    if (g_selftest) {
+        g_st_sn_pn++;
+        if (pct < g_st_sn_pmax) g_st_sn_pback = 1;
+        if (pct > g_st_sn_pmax) g_st_sn_pmax = pct;
+        if (g_sn.bar && !(GetWindowLongPtrW(g_sn.bar, GWL_STYLE) & PBS_MARQUEE) && SendMessageW(g_sn.bar, PBM_GETPOS, 0, 0) == pct)
+            g_st_sn_pdet = 1;
+        if (g_st_sn_shot[0] && pct >= 30) { save_bmp(d, g_st_sn_shot); g_st_sn_shot[0] = 0; }
+    }
+}
 
 /* What stands in the way of a live snapshot, from the running VM itself
  * (control "snapshot check", 0.5): asked when the window opens or comes to
@@ -257,22 +328,23 @@ static void sn_info(HWND d)
     int old = run && !hcs_run && !sn_has_pipe(g_sn.it);
     static char why[400];
     if (g_sn.busy) snprintf(why, sizeof why, "%s", g_sn.what[0] ? g_sn.what : "Working...");
-    else if (hcs_run) snprintf(why, sizeof why, "The VM runs on the HCS engine (Hyper-V): shut it down to take, restore or delete snapshots.");
+    else if (hcs_run) snprintf(why, sizeof why, "The VM runs on the HCS engine (Hyper-V): shut it down to take, restore, delete or combine snapshots.");
     else if (old) snprintf(why, sizeof why, "%s.", SN_OLD_VSLOP);
     else if (run && g_sn.check[0]) snprintf(why, sizeof why, "Take is off: the running VM cannot be snapshotted now (why, and what to do: on the right).");
     else if (run && s && !s->state)
         snprintf(why, sizeof why, "The VM is running. \"%.100s\" was taken powered off (disks only): power the VM off to restore it. "
-                 "Delete needs the VM powered off.", s->name);
-    else if (run) snprintf(why, sizeof why, "The VM is running: Take and Restore include its running state. Delete needs the VM powered off.");
+                 "Delete and Combine need the VM powered off.", s->name);
+    else if (run) snprintf(why, sizeof why, "The VM is running: Take and Restore include its running state. Delete and Combine need the VM powered off.");
     else why[0] = 0;
     set_text8(d, IDC_SN_REASON, why);
     EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy && !old && !hcs_run && !(run && g_sn.check[0]));
     EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && !old && !hcs_run && s && (!run || s->state));
     EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !g_sn.busy && s && !run);
+    EnableWindow(GetDlgItem(d, IDC_SN_COMBINE), !g_sn.busy && g_sn.l.n > 0 && !run);
     EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
-    if (g_sn.bar) {   /* the marquee runs only while it shows */
+    if (g_sn.bar) {   /* the marquee runs only while it shows (a determinate bar ignores it) */
         ShowWindow(g_sn.bar, g_sn.busy ? SW_SHOWNA : SW_HIDE);
-        SendMessageW(g_sn.bar, PBM_SETMARQUEE, g_sn.busy ? TRUE : FALSE, 30);
+        SendMessageW(g_sn.bar, PBM_SETMARQUEE, g_sn.busy && (GetWindowLongPtrW(g_sn.bar, GWL_STYLE) & PBS_MARQUEE) ? TRUE : FALSE, 30);
     }
 }
 
@@ -294,14 +366,19 @@ static void sn_run(HWND d, const char *const *args, int n)
     if (!build_cmdline(a, k, j->cmd, 8192)) { free(j); ask(d, MB_ICONERROR, "The command line is too long."); return; }
     wcscpy(g_sn_cmd, j->cmd);
     int run = sn_running(g_sn.it), take = n > 0 && !strcmp(args[0], "take"), del = n > 0 && !strcmp(args[0], "delete");
+    int comb = n > 0 && !strcmp(args[0], "combine");
     snprintf(g_sn.what, sizeof g_sn.what, "%s%s", take ? "Taking the snapshot..." : del ? "Deleting the snapshot (its disks are merged)..." :
-             "Restoring the snapshot...", run && !del ? " The running VM writes or reads all its memory: this can take a minute." : "");
+             comb ? "Combining the disks (every snapshot is deleted)..." : "Restoring the snapshot...",
+             run && !del && !comb ? " The running VM writes or reads all its memory: this can take a minute." : "");
     g_sn.busy = 1;
+    sn_bar_marquee();
+    j->pdlg = d;
     sn_info(d);
     if (g_selftest) {
         wchar_t old[WPATH];
         wcscpy(old, g_vslop);
         if (g_sn_vslop[0]) wcscpy(g_vslop, g_sn_vslop);
+        j->sync = 1;
         sn_worker(j);
         wcscpy(g_vslop, old);
         SendMessageW(d, WM_APP_SNDONE, 0, (LPARAM)j);
@@ -310,11 +387,12 @@ static void sn_run(HWND d, const char *const *args, int n)
     j->dlg = d;
     HANDLE th = CreateThread(NULL, 0, sn_worker, j, 0, NULL);
     if (th) CloseHandle(th);
-    else { j->dlg = NULL; sn_worker(j); SendMessageW(d, WM_APP_SNDONE, 0, (LPARAM)j); }
+    else { j->dlg = NULL; j->sync = 1; sn_worker(j); SendMessageW(d, WM_APP_SNDONE, 0, (LPARAM)j); }
 }
 static void sn_done(HWND d, SnJob *j)
 {
     g_sn.busy = 0;
+    sn_bar_marquee();
     /* drop vslop's "vslop: snapshot: " prefixes for reading */
     size_t k = 0;
     for (const char *p = j->out; *p && k + 1 < sizeof g_sn.last; ) {
@@ -428,6 +506,49 @@ static void sn_delete(HWND d)
     const char *a[2] = { "delete", s->name };
     sn_run(d, a, 2);
 }
+/* Combine: every snapshot goes, each disk one image with its current state */
+static void sn_combine(HWND d)
+{
+    if (!g_sn.l.n) return;
+    char list[1200];
+    size_t k = 0;
+    list[0] = 0;
+    for (int i = 0; i < g_sn.l.n; i++) {
+        int r = i == 12 ? snprintf(list + k, sizeof list - k, "  ... and %d more\n", g_sn.l.n - i)
+                        : snprintf(list + k, sizeof list - k, "  - %.60s%s\n", g_sn.l.s[i].name, g_sn.l.s[i].state ? " (and its saved running state)" : "");
+        if (r < 0 || (size_t)r >= sizeof list - k) break;
+        k += (size_t)r;
+        if (i == 12) break;
+    }
+    /* disks set aside (detach-disk keep, 0.7): merged into their own files
+     * too, and no longer part of the snapshots */
+    char aside[700];
+    aside[0] = 0;
+    {
+        wchar_t sp[WPATH];
+        static char ad[MGR_SNAP_DISKS][MGR_PATH];
+        size_t n = 0;
+        join_w(sp, g_sn.it->dir, L"snapshots.cfg");
+        char *b = read_file_w(sp, 512 * 1024, &n);
+        int na = b ? mgr_snap_disks_key(b, n, "aside", ad, MGR_SNAP_DISKS) : 0;
+        free(b);
+        size_t k2 = 0;
+        for (int i = 0; i < na; i++) {
+            int r = snprintf(aside + k2, sizeof aside - k2, "%s  - %.80s\n", i ? "" :
+                             "\nThese disks were set aside (taken out of the VM with their snapshots kept): each is merged into its own file, "
+                             "which then holds the disk as it was last, and leaves the snapshots:\n\n", imp_base(ad[i]));
+            if (r < 0 || (size_t)r >= sizeof aside - k2) break;
+            k2 += (size_t)r;
+        }
+    }
+    if (ask(d, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            "Combine the disks into one image each?\n\nEvery disk keeps its current state, and every snapshot is deleted - this cannot "
+            "be undone. %s %d snapshot%s go%s:\n\n%s%s\nvslop writes a new copy of each disk next to it first and removes the old files "
+            "only after switching over, so it needs free space for the disk's data (it checks first) and can take a while.",
+            g_sn.l.n == 1 ? "This" : "These", g_sn.l.n, g_sn.l.n == 1 ? "" : "s", g_sn.l.n == 1 ? "es" : "", list, aside) != IDYES && !g_selftest) return;
+    const char *a[2] = { "combine", "-yes" };
+    sn_run(d, a, 2);
+}
 
 static void sn_layout(HWND d)
 {
@@ -443,7 +564,8 @@ static void sn_layout(HWND d)
     int x = m;
     MoveWindow(GetDlgItem(d, IDC_SN_TAKE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
     MoveWindow(GetDlgItem(d, IDC_SN_RESTORE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
-    MoveWindow(GetDlgItem(d, IDC_SN_DELETE), x, h - m - bh, bw, bh, TRUE);
+    MoveWindow(GetDlgItem(d, IDC_SN_DELETE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
+    MoveWindow(GetDlgItem(d, IDC_SN_COMBINE), x, h - m - bh, bw, bh, TRUE);
     MoveWindow(GetDlgItem(d, IDCANCEL), w - m - bw, h - m - bh, bw, bh, TRUE);
 }
 static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
@@ -483,12 +605,14 @@ static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         if (((NMHDR *)l)->idFrom == IDC_SN_TREE && ((NMHDR *)l)->code == TVN_SELCHANGEDW) sn_info(d);
         break;
     case WM_APP_SNDONE: sn_done(d, (SnJob *)l); return TRUE;
+    case WM_APP_SNPROG: sn_progress(d, (int)w, (const char *)l); free((void *)l); return TRUE;
     case WM_COMMAND:
         if (g_sn.busy && LOWORD(w) != IDCANCEL) return TRUE;
         switch (LOWORD(w)) {
         case IDC_SN_TAKE: sn_take(d, NULL); return TRUE;
         case IDC_SN_RESTORE: sn_restore(d); return TRUE;
         case IDC_SN_DELETE: sn_delete(d); return TRUE;
+        case IDC_SN_COMBINE: sn_combine(d); return TRUE;
         case IDCANCEL:
             if (g_sn.busy) { ask(d, MB_ICONINFORMATION, "vslop is still working on the snapshots; wait for it to finish."); return TRUE; }
             EndDialog(d, IDCANCEL);

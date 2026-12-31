@@ -44,7 +44,7 @@ static void mgd_cpu_note(HWND d, const VmItem *it)
         else if (!mgd_cpu_ask(it, &c, msg, sizeof msg, 800)) snprintf(t, sizeof t, "Running: %.300s", msg);
         else if (cw) snprintf(t, sizeof t, "Running: the limit changes at once. CPUs at the next start: %.90s", cw);
         else if (c.change) snprintf(t, sizeof t, "Running: the limit changes at once; CPUs too (1 to %d, now %d) with a Linux guest, not with Windows. "
-                                                 "Sliders for both: right-click the VM, CPUs.", c.max, c.count);
+                                                 "Sliders: right-click the VM, CPUs or Memory.", c.max, c.count);
         else snprintf(t, sizeof t, "Running: the limit changes at once (slider: right-click the VM, CPUs). CPUs at the next start: %.90s", strstr(c.why, "is fixed")
                       ? "their number is fixed while it runs." : c.why);
     }
@@ -83,10 +83,10 @@ static void mgd_cpu_box(HWND d, int note)
     int os = (int)SendDlgItemMessageW(d, IDC_GEN_OS, CB_GETCURSEL, 0, 0);
     int known = hcs_guest_os_parse(g_set_vm ? mgr_other_get(g_set_vm, "guest-os") : NULL) >= 0 ||
                 hcs_guest_os_parse(os >= 0 && os < MGR_OS_N ? mgr_os_ids[os] : NULL) >= 0;
-    const char *why = c.engine == ENGINE_HCS ? "not with the Hyper-V engine" : known && c.guest_os == GUEST_OS_WINDOWS ? "not with Windows guests" : NULL;
+    const char *why = c.engine == ENGINE_HCS ? "not with Hyper-V" : known && c.guest_os == GUEST_OS_WINDOWS ? "not with Windows guests" : NULL;
     int n = mgd_cpu_box_value(d);
     snprintf(t, sizeof t, "CPUs can be changed while r&unning%s%s", why ? ": " : known ? " (Linux guests)" : " (only if the guest is Linux)", why ? why : "");
-    if (n) { size_t l = strlen(t); snprintf(t + l, sizeof t - l, why ? " (set: up to %d)" : ", up to %d", n); }
+    if (n) { size_t l = strlen(t); snprintf(t + l, sizeof t - l, ", up to %d", n); }
     set_text8(d, IDC_CPUMAX, t);
     EnableWindow(GetDlgItem(d, IDC_CPUMAX), !why || n);   /* a ticked one can always be taken out */
     if (!note || !g_set_it || !sn_running(g_set_it)) return;
@@ -111,33 +111,33 @@ static int mgd_cpu_snaps_ok(HWND d, const VmItem *it, int max)
                      "to go back to one, set the box back first.\n\nChange it anyway?", k, k == 1 ? "" : "s", k == 1 ? "It" : "They", k == 1 ? "s" : "") == IDYES;
 }
 
-/* ---- right-click > CPUs...: ctx is a copy of the item, the dialog's thread asks */
-static int mgd_cpu_live_cmd(void *ctx, const char *cmd, char *out, size_t n)
+/* ---- right-click > CPUs..., Memory...: ctx is a copy of the item, the dialog's thread asks */
+static int mgd_live_cmd(void *ctx, const char *cmd, char *out, size_t n)
 {
     char msg[1400] = "";
     g_pipe_wait = 10000;   /* this thread's own; a guest gets 3 s to give a CPU back */
     int ok = mgd_ctl_vm((const VmItem *)ctx, cmd, out, n, msg, sizeof msg, !strcmp(cmd, "cpu"));
     if (!ok) {
-        snprintf(out, n, "%s", strstr(msg, "unknown command") ? "This VM was started by an older vslop: start it again to change its CPUs." : msg);
+        snprintf(out, n, "%s", strstr(msg, "unknown command") ? "This VM was started by an older vslop: start it again to change this." : msg);
         mgr_usb_clean(out);   /* text from another process */
     }
     return ok;
 }
-static HWND mgd_cpu_dialog(HWND owner, const VmItem *it, int modeless)
+static HWND mgd_live_dialog(HWND owner, const VmItem *it, const LdOps *ops, int modeless)
 {
     VmItem *c = (VmItem *)malloc(sizeof *c);
     if (!c) return NULL;
     *c = *it;
-    g_cpu_dlg = 1;
-    HWND d = live_cpu_dialog(owner, mgd_cpu_live_cmd, c, free, modeless);
-    g_cpu_dlg = 0;
+    g_live_dlg = 1;
+    HWND d = live_dialog(owner, ops, mgd_live_cmd, c, free, modeless);
+    g_live_dlg = 0;
     return d;
 }
 static void do_cpus(void)
 {
     int i = selected();
     if (i < 0 || !sn_running(&g_vms[i])) return;
-    mgd_cpu_dialog(g_main, &g_vms[i], 0);
+    mgd_live_dialog(g_main, &g_vms[i], &live_cpu_ops, 0);
     list_refresh(NULL);   /* vslop wrote the new values to vm.cfg */
 }
 

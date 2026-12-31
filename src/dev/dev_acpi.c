@@ -426,6 +426,35 @@ static uint32_t acpi_madt(void)
 }
 
 /* Build everything into acpi_buf / acpi_rsdp, with offsets for pointers. */
+/* SRAT, only with -mem-max: every CPU (the ones -max-cpus
+ * can add too: g_ncpu is all of them) and all memory in one node, and the
+ * addresses memory may be added at later. An OS sizes its tables for them
+ * (Linux: max_possible_pfn, which its DMA code asks for; Windows: how far
+ * memory can be added), and learns that nothing is there yet. */
+static void srat_mem(uint64_t base, uint64_t n, uint32_t flags)
+{
+    acpi_put8(1); acpi_put8(40);          /* memory affinity */
+    acpi_put32(0); acpi_put16(0);         /* node 0 */
+    acpi_put64(base); acpi_put64(n);
+    acpi_put32(0);
+    acpi_put32(flags);                    /* 1 enabled, 2 hot-pluggable */
+    acpi_put64(0);
+}
+static uint32_t acpi_srat(void)
+{
+    uint32_t a = acpi_begin("SRAT", 3);
+    acpi_put32(1); acpi_put64(0);
+    for (int c = 0; c < g_ncpu; c++) {    /* APIC id c, as in the MADT */
+        const uint8_t cpu[16] = { 0, 16, 0, (uint8_t)c, 1 };
+        acpi_put(cpu, sizeof cpu);
+    }
+    srat_mem(0, ram_size, 1);
+    if (ram_high) srat_mem(RAM_HIGH_BASE, ram_high, 1);
+    srat_mem(gpa_hot.base, gpa_hot.size, 3);
+    acpi_end(a);
+    return a;
+}
+
 void acpi_build(void)
 {
     memset(acpi_buf, 0, sizeof acpi_buf);
@@ -440,6 +469,7 @@ void acpi_build(void)
     if (g_tpm) tables[n++] = acpi_tpm2();
     if (g_tpm) tables[n++] = acpi_ssdt_tpm_ppi();
     tables[n++] = acpi_spcr();
+    if (gpa_hot.size) tables[n++] = acpi_srat();
 
     uint32_t rsdt = acpi_begin("RSDT", 1);
     for (int i = 0; i < n; i++) acpi_ptr(tables[i], 4);

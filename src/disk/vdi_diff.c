@@ -14,9 +14,10 @@ int vdi_uuid_new(uint8_t u[16])
     return 1;
 }
 
-/* type 4 (differencing: parent_uuid set) or 1 (dynamic: parent_uuid NULL) */
+/* type 4 (differencing: parent_uuid set) or 1 (dynamic: parent_uuid NULL);
+ * modify NULL: a new random modification UUID */
 static int vd_create(const char *path, uint64_t size, const uint8_t *parent_uuid, const uint8_t *parent_modify,
-                     const uint8_t uuid[16], char *err, size_t errn)
+                     const uint8_t uuid[16], const uint8_t *modify_given, char *err, size_t errn)
 {
     size &= ~511ull;
     uint64_t nb = (size + VDI_DIFF_BLOCK - 1) / VDI_DIFF_BLOCK;
@@ -39,7 +40,8 @@ static int vd_create(const char *path, uint64_t size, const uint8_t *parent_uuid
     vd_wr32(b + 0x178, VDI_DIFF_BLOCK);
     vd_wr32(b + 0x180, (uint32_t)nb);
     uint8_t modify[16];
-    if (!vdi_uuid_new(modify)) { free(b); snprintf(err, errn, "no random numbers from the host"); return 0; }
+    if (modify_given) memcpy(modify, modify_given, 16);
+    else if (!vdi_uuid_new(modify)) { free(b); snprintf(err, errn, "no random numbers from the host"); return 0; }
     memcpy(b + 0x188, uuid, 16);
     memcpy(b + 0x198, modify, 16);
     if (parent_uuid) {
@@ -57,11 +59,15 @@ static int vd_create(const char *path, uint64_t size, const uint8_t *parent_uuid
 int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[16], const uint8_t parent_modify[16],
                     const uint8_t uuid[16], char *err, size_t errn)
 {
-    return vd_create(path, size, parent_uuid, parent_modify, uuid, err, errn);
+    return vd_create(path, size, parent_uuid, parent_modify, uuid, NULL, err, errn);
 }
 int vdi_create_dynamic(const char *path, uint64_t size, const uint8_t uuid[16], char *err, size_t errn)
 {
-    return vd_create(path, size, NULL, NULL, uuid, err, errn);
+    return vd_create(path, size, NULL, NULL, uuid, NULL, err, errn);
+}
+int vdi_create_dynamic_ids(const char *path, uint64_t size, const uint8_t uuid[16], const uint8_t modify[16], char *err, size_t errn)
+{
+    return vd_create(path, size, NULL, NULL, uuid, modify, err, errn);
 }
 
 int vdi_is_name(const char *name)
@@ -188,7 +194,33 @@ int vdi_merge_need(HostFile child, HostFile parent, int parent_raw, uint64_t *by
 
 static uint64_t vd_at(const VdiHdr *h, uint32_t slot) { return h->off_data + (uint64_t)slot * ((uint64_t)h->bsize + h->extra) + h->extra; }
 
-int vdi_merge(HostFile child, HostFile parent, int parent_raw, char *err, size_t errn)
+/* the bytes of block b of a disk of size bytes in blocks of bs (the last one may be short) */
+static uint32_t vd_len(uint64_t size, uint32_t bs, uint32_t b)
+{
+    uint64_t off = (uint64_t)b * bs;
+    if (off >= size) return 0;
+    return size - off < bs ? (uint32_t)(size - off) : bs;
+}
+static void vd_prog(VdiProg *pg, uint32_t n)
+{
+    if (!pg) return;
+    pg->done += n;
+    if (pg->show) pg->show(pg);
+}
+
+int vdi_data_bytes(HostFile f, uint64_t *bytes, char *err, size_t errn)
+{
+    VdiHdr h;
+    uint32_t *map = NULL;
+    *bytes = 0;
+    if (!vd_load(f, &h, &map, "the image", err, errn)) return 0;
+    for (uint32_t b = 0; b < h.nblocks; b++)
+        if (map[b] < VDI_ZERO) *bytes += vd_len(h.size, h.bsize, b);
+    free(map);
+    return 1;
+}
+
+int vdi_merge(HostFile child, HostFile parent, int parent_raw, VdiProg *pg, char *err, size_t errn)
 {
     VdMerge m;
     if (!vd_plan(&m, child, parent, parent_raw, err, errn)) { vd_free(&m); return 0; }
@@ -205,6 +237,7 @@ int vdi_merge(HostFile child, HostFile parent, int parent_raw, char *err, size_t
         if (off >= m.c.size) continue;
         if (m.c.size - off < n) n = (uint32_t)(m.c.size - off);
         if (e < VDI_ZERO && !host_pread(child, vd_at(&m.c, e), blk, n)) { snprintf(err, errn, "cannot read the snapshot image (block %u)", b); ok = 0; break; }
+        if (e < VDI_ZERO) vd_prog(pg, n);
         const uint8_t *src = e < VDI_ZERO ? blk : zero;
         if (m.raw) {
             if (e == VDI_ZERO && host_punch(parent, off, n)) continue;
@@ -243,5 +276,124 @@ int vdi_merge(HostFile child, HostFile parent, int parent_raw, char *err, size_t
     }
     free(blk); free(zero);
     vd_free(&m);
+    return ok;
+}
+
+/* ------------------------------------------------------------ combine */
+typedef struct {
+    int n;
+    uint64_t size, rawsize;   /* the disk's (the current image's); a raw base's file */
+    uint32_t bs, nb;          /* the block size, the current image's block count */
+    VdiHdr h[VDI_CHAIN_MAX];
+    uint32_t *map[VDI_CHAIN_MAX];
+} VdChain;
+static void vd_chain_free(VdChain *c) { for (int k = 0; k < c->n; k++) free(c->map[k]); }
+static int vd_chain_load(VdChain *c, const VdiLayer *l, int n, char *err, size_t errn)
+{
+    memset(c, 0, sizeof *c);
+    if (n < 1 || n > VDI_CHAIN_MAX) { snprintf(err, errn, "a chain of %d images", n); return 0; }
+    if (l[0].raw) { snprintf(err, errn, "the current image is not a VDI image"); return 0; }
+    for (int k = 0; k < n; k++) {
+        if (l[k].raw) {
+            if (k != n - 1) { snprintf(err, errn, "a raw image above the base"); return 0; }
+            c->rawsize = host_size(l[k].h);
+            if (c->rawsize < c->size) { snprintf(err, errn, "the base image is smaller than the disk"); return 0; }
+            break;
+        }
+        char what[40];
+        snprintf(what, sizeof what, "image %d of the chain", k + 1);
+        if (!vd_load(l[k].h, &c->h[k], &c->map[k], what, err, errn)) return 0;
+        c->n = k + 1;
+        const VdiHdr *h = &c->h[k];
+        if (k == 0) { c->size = h->size; c->bs = h->bsize; c->nb = h->nblocks; }
+        else if (h->bsize != c->bs) { snprintf(err, errn, "the images' block sizes differ; vslop cannot combine them"); return 0; }
+        if (k < n - 1 && h->type != 4) { snprintf(err, errn, "%s is not a differencing image, but has a parent", what); return 0; }
+        if (k == n - 1 && h->type == 4) { snprintf(err, errn, "the base image is a differencing image"); return 0; }
+        if ((uint64_t)c->nb * c->bs < c->size) { snprintf(err, errn, "the current image's block map is short"); return 0; }
+    }
+    c->n = n;
+    return 1;
+}
+/* where block b comes from: 1 = data at *off of layer *k, 0 = zeros */
+static int vd_chain_src(const VdChain *c, const VdiLayer *l, uint32_t b, int *k, uint64_t *off)
+{
+    for (int i = 0; i < c->n; i++) {
+        if (l[i].raw) {   /* the bottom: the file is the disk */
+            *k = i; *off = (uint64_t)b * c->bs;
+            return *off < c->rawsize;
+        }
+        uint32_t e = b < c->h[i].nblocks ? c->map[i][b] : VDI_FREE;
+        if (e == VDI_FREE) continue;   /* the parent's */
+        if (e == VDI_ZERO) return 0;
+        *k = i; *off = vd_at(&c->h[i], e);
+        return 1;
+    }
+    return 0;   /* free in a dynamic base: zeros */
+}
+int vdi_chain_need(const VdiLayer *l, int n, uint64_t *bytes, uint64_t *size, char *err, size_t errn)
+{
+    VdChain c;
+    *bytes = *size = 0;
+    int ok = vd_chain_load(&c, l, n, err, errn);
+    for (uint32_t b = 0; ok && b < c.nb; b++) {
+        int k = 0;
+        uint64_t off = 0;
+        if (vd_chain_src(&c, l, b, &k, &off)) *bytes += vd_len(c.size, c.bs, b);
+    }
+    if (ok) *size = c.size;
+    vd_chain_free(&c);
+    return ok;
+}
+static int vd_zero(const uint8_t *p, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) if (p[i]) return 0;
+    return 1;
+}
+int vdi_combine(const VdiLayer *l, int n, HostFile out, int out_vdi, VdiProg *pg, char *err, size_t errn)
+{
+    VdChain c;
+    VdiHdr oh;
+    memset(&oh, 0, sizeof oh);
+    uint32_t *omap = NULL, nalloc = 0;
+    uint8_t *blk = NULL;
+    int ok = vd_chain_load(&c, l, n, err, errn);
+    if (ok && out_vdi) {
+        const char *why = NULL;
+        if (!vdi_header(out, &oh, &why) || why || oh.type != 1 || oh.nalloc || oh.extra)
+            ok = 0, snprintf(err, errn, "the new image is not an empty dynamic VDI image");
+        else if (oh.bsize != c.bs || oh.size != c.size || oh.nblocks != c.nb)
+            ok = 0, snprintf(err, errn, "the new image's size or block size differs from the disk's");
+        else if (!(omap = (uint32_t *)malloc((size_t)c.nb * 4 + 4))) ok = 0, snprintf(err, errn, "out of memory");
+        else memset(omap, 0xFF, (size_t)c.nb * 4);
+    } else if (ok && !host_truncate(out, c.size)) {
+        ok = 0, snprintf(err, errn, "cannot make the new image %llu bytes%s", (unsigned long long)c.size,
+                         host_io_error() == HOST_IO_FULL ? ": the drive is full" : "");
+    }
+    if (ok && !(blk = (uint8_t *)malloc(c.bs))) ok = 0, snprintf(err, errn, "out of memory");
+    for (uint32_t b = 0; ok && b < c.nb; b++) {
+        int k = 0;
+        uint64_t off = 0;
+        uint32_t len = vd_len(c.size, c.bs, b);
+        if (!len || !vd_chain_src(&c, l, b, &k, &off)) continue;
+        if (!host_pread(l[k].h, off, blk, len)) { ok = 0; snprintf(err, errn, "cannot read image %d of the chain (block %u)", k + 1, b); break; }
+        vd_prog(pg, len);
+        if (vd_zero(blk, len)) continue;   /* zeros: a hole, or a free block */
+        if (out_vdi) {
+            if (len < c.bs) memset(blk + len, 0, c.bs - len);   /* a VDI block is whole in the file */
+            ok = host_pwrite(out, vd_at(&oh, nalloc), blk, c.bs);
+            omap[b] = nalloc++;
+        } else {
+            ok = host_pwrite(out, (uint64_t)b * c.bs, blk, len);
+        }
+        if (!ok) snprintf(err, errn, "cannot write the new image (block %u)%s", b, host_io_error() == HOST_IO_FULL ? ": the drive is full" : "");
+    }
+    if (ok && out_vdi) {   /* the data first, then the block map and the count: the image is whole only at the end */
+        vdi_map_swap(omap, c.nb);
+        ok = host_flush(out) && host_pwrite(out, oh.off_map, omap, c.nb * 4) && vdi_pwrite32(out, 0x184, nalloc);
+        if (!ok) snprintf(err, errn, "cannot write the new image's block map%s", host_io_error() == HOST_IO_FULL ? ": the drive is full" : "");
+    }
+    if (ok && !host_flush(out)) { ok = 0; snprintf(err, errn, "cannot flush the new image"); }
+    free(blk); free(omap);
+    vd_chain_free(&c);
     return ok;
 }

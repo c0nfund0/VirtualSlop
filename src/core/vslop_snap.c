@@ -26,6 +26,7 @@
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtio_input.h"
 #include "dev/dev_virtio_blk.h"
+#include "dev/dev_virtio_mem.h"
 #include "core/vslop_snap_dev.h"
 #include "dev/dev_fw.h"
 #include "core/options.h"
@@ -185,6 +186,7 @@ static int snap_load_cpu_hv(SnapRd *r, uint32_t cpu, CpuState *s)
  * be 0. */
 #define WHPN_SIZE 8192u
 static uint32_t snap_le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void snap_wr64(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static uint64_t snap_le64(const uint8_t *p) { return (uint64_t)snap_le32(p) | (uint64_t)snap_le32(p + 4) << 32; }
 int snap_nest_check(uint32_t cpu, const CpuState *s)
 {
@@ -318,8 +320,12 @@ static int snap_hyperv_refused(void)
     return 1;
 }
 
+/* Where block i of the memory added while running is in the guest */
+static uint64_t snap_hot_gpa(uint32_t i) { return gpa_hot.base + ((uint64_t)i << gpa_hot.shift); }
+
 /* ram_inline 0: the RAM section's header only (its length, no bytes):
- * snap_save_ex() writes the bytes from guest memory itself. */
+ * snap_save_ex() writes the bytes from guest memory itself; HRM0's (the
+ * memory added while running, dev/dev_virtio_mem.h) the same way. */
 static int snap_build_cpus(SnapBuf *out, const CpuState *cpus, int ram_inline);
 static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
 {
@@ -363,6 +369,20 @@ static int snap_build_cpus(SnapBuf *out, const CpuState *cpus, int ram_inline)
         uint8_t *at = snap_reserve(&b, (size_t)total);
         if (!at) { free(b.p); return snap_fail("out of memory for %llu MB of RAM", (unsigned long long)(total >> 20)); }
         gpa_save_all(at);
+    }
+    uint32_t hf = 0, hn = 0;
+    if (vmem_plugged(&hf, &hn)) {   /* HRM0: the memory added while running, right after RAM0 */
+        uint64_t hot = 0;
+        for (; vmem_plugged(&hf, &hn); hf += hn) hot += (uint64_t)hn << gpa_hot.shift;
+        snap_pu32(&b, SNAP_T_HRAM);
+        snap_pu64(&b, vmem_hram_head_len() + hot);
+        vmem_hram_head(&b);
+        for (hf = 0; ram_inline && vmem_plugged(&hf, &hn); hf += hn) {
+            uint64_t n = (uint64_t)hn << gpa_hot.shift;
+            uint8_t *at = snap_reserve(&b, (size_t)n);
+            if (!at) { free(b.p); return snap_fail("out of memory for %llu MB of RAM", (unsigned long long)(n >> 20)); }
+            gpa_read(snap_hot_gpa(hf), at, n);
+        }
     }
     snap_save_pic(&b);
     snap_save_pit(&b, now);
@@ -425,8 +445,9 @@ int snap_progress(int *pct)
 }
 
 /* The device sections are built in memory under the device lock; the
- * file is then written as three pieces - the header up to the RAM bytes,
- * the RAM straight from guest memory (gpa_ram_span()), the rest - with
+ * file is then written as pieces - the header up to the RAM bytes, the
+ * RAM straight from guest memory (gpa_ram_span()), the memory added while
+ * running if there is any (HRM0: its head, its blocks), the rest - with
  * the lock released. Guest RAM does not change meanwhile: every vCPU is
  * parked and the control port holds them there for the whole save
  * (ctl_snap_busy, src/ctl/control.c); machine_poll() runs only on CPU 0's
@@ -451,7 +472,12 @@ static int snap_save_body(const char *path, const CpuState *cpus)
     int built = snap_build_ex(&out, cpus, 0);
     UNLOCK();
     if (!built) return 0;
-    uint64_t total = gpa_total(), size = out.n + total;
+    /* HRM0's runs of blocks, and its head in `out`, right after RAM0's */
+    uint32_t hf = 0, hn = 0, runs = 0;
+    uint64_t total = gpa_total(), hot = 0;
+    for (; vmem_plugged(&hf, &hn); hf += hn) { runs++; hot += (uint64_t)hn << gpa_hot.shift; }
+    size_t hh = runs ? 12 + (size_t)vmem_hram_head_len() : 0;
+    uint64_t size = out.n + total + hot;
     /* Disk safety (src/disk/disk_guard.h): a snapshot must not be what
      * fills the host drive under the guest's disk - refused unless it fits
      * with the -disk-reserve to spare. A write that fails anyway leaves no
@@ -465,14 +491,23 @@ static int snap_save_body(const char *path, const CpuState *cpus)
                          (unsigned long long)(g_disk_reserve >> 20), (unsigned long long)(fr >> 20));
     }
     const uint8_t *ramp = gpa_ram_span(0, total);
-    if (out.n < SNAP_RAM_AT || (total && !ramp) || total > SIZE_MAX) { free(out.p); return snap_fail("internal error (RAM layout)"); }
-    HostPiece v[3];
-    v[0].p = out.p; v[0].n = SNAP_RAM_AT;
-    v[1].p = ramp; v[1].n = (size_t)total;
-    v[2].p = out.p + SNAP_RAM_AT; v[2].n = out.n - SNAP_RAM_AT;
+    if (out.n < SNAP_RAM_AT + hh || (total && !ramp) || total > SIZE_MAX) { free(out.p); return snap_fail("internal error (RAM layout)"); }
+    HostPiece *v = (HostPiece *)malloc((4 + (size_t)runs) * sizeof *v);
+    if (!v) { free(out.p); return snap_fail("out of memory"); }
+    int nv = 0;
+    v[nv].p = out.p; v[nv++].n = SNAP_RAM_AT;
+    v[nv].p = ramp; v[nv++].n = (size_t)total;
+    if (hh) { v[nv].p = out.p + SNAP_RAM_AT; v[nv++].n = hh; }
+    for (hf = 0; vmem_plugged(&hf, &hn); hf += hn) {
+        v[nv].n = (size_t)hn << gpa_hot.shift;
+        v[nv].p = gpa_ptr(snap_hot_gpa(hf), v[nv].n);
+        nv++;
+    }
+    v[nv].p = out.p + SNAP_RAM_AT + hh; v[nv++].n = out.n - SNAP_RAM_AT - hh;
     host_io_error();
     snap_prog_total = size;
-    int ok = host_save_pieces_ex(path, v, 3, snap_prog_add, NULL);
+    int ok = host_save_pieces_ex(path, v, nv, snap_prog_add, NULL);
+    free(v);
     free(out.p);
     if (ok) tpm_snap_saved(path);   /* with a TPM: this user only, as the -tpm FILE */
     if (ok) return 1;
@@ -563,7 +598,7 @@ static int snap_slow(void)
     static int seen, on;
     return debug_on("snapslow", &seen, &on);
 }
-static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *cpus, int ram_ext)
+static int snap_apply_all(const uint8_t *buf, size_t sz, int apply, CpuState *cpus, int ram_ext)
 {
     SnapRd r = { buf, sz, 0, 0 };
     uint32_t magic, version, rsz; uint64_t rhigh;
@@ -582,7 +617,7 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     cpuhp_load_begin();
     CpuState *cs = (CpuState *)malloc(sizeof *cs);
     if (!cs) return snap_fail("out of memory");
-    int ok = 1, hyv_seen = 0;
+    int ok = 1, hyv_seen = 0, hram = 0;
     uint8_t cpu_plat = 0;
     while (ok && r.i < r.n) {
         uint32_t tag;
@@ -599,6 +634,16 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
             ok = ram_ext ? len == 0 : len == gpa_total();
             if (ok && apply && !ram_ext) gpa_load_all(body.p);
             bit = 0; break;
+        case SNAP_T_HRAM: {   /* right after RAM0, once: the devices' addresses are checked against its blocks */
+            uint64_t bytes;
+            ok = seen == 1 && !hram && vmem_hram_check(&body, &bytes) && body.n - body.i == (ram_ext ? 0 : bytes);
+            hram = 1;
+            if (!ok || !apply || ram_ext) break;
+            if (!vmem_hram_plug()) { ok = 0; break; }
+            const uint8_t *from = body.p + body.i;
+            for (uint32_t i = 0; i < gpa_hot.nblk; i++)
+                if (gpa_hot.snap[i]) { gpa_write(snap_hot_gpa(i), from, 1ull << gpa_hot.shift); from += (size_t)1 << gpa_hot.shift; }
+            break; }
         case SNAP_T_PIC:  ok = snap_load_pic(&body, apply); bit = 1; break;
         case SNAP_T_PIT:  ok = snap_load_pit(&body, now, apply); bit = 2; break;
         case SNAP_T_P61:  ok = snap_load_port61(&body, now, apply); bit = 3; break;
@@ -670,6 +715,14 @@ static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *c
     if (apply && hyv_seen && !cpus) snap_hv_after_cpus();   /* the CPUs were set above; else the control port's (ctl_snap_set_all()) */
     return 1;
 }
+static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *cpus, int ram_ext)
+{
+    if (apply && !ram_ext && !vmem_hram_plug()) return 0;   /* a memory request half done ends before RAM changes */
+    vmem_snap_begin();
+    int ok = snap_apply_all(buf, sz, apply, cpus, ram_ext);
+    vmem_snap_end();
+    return ok;
+}
 void snap_hv_after_cpus(void)
 {
     if (vm_opts.hyperv && snap_hv_ops && snap_hv_ops->after_cpus) snap_hv_ops->after_cpus();
@@ -697,7 +750,7 @@ int snap_read(const char *path, uint8_t **buf, size_t *n)
     HostFile f; int ro;
     snap_err[0] = 0;
     if (!host_open(&f, path, 0, &ro)) return snap_fail("cannot open the file");
-    uint64_t sz = host_size(f), max = gpa_total() + SNAP_DEV_BYTES_MAX;
+    uint64_t sz = host_size(f), max = gpa_total() + gpa_hot.size + SNAP_DEV_BYTES_MAX;
     if (sz < 8 || sz > max || sz > SIZE_MAX) {
         host_close(f);
         return snap_fail(sz < 8 ? "not a vslop snapshot"
@@ -773,19 +826,45 @@ int snap_open(const char *path, SnapFile *sf)
         snap_fail("the snapshot has %llu MB of RAM, this machine %llu MB (-m)",
                   (unsigned long long)(((uint64_t)rsz + rhigh) >> 20), (unsigned long long)(total >> 20));
     else if (tag != SNAP_T_RAM || len != total || sz - SNAP_RAM_AT < total) snap_fail("the snapshot is damaged (RAM)");
-    else if (sz - SNAP_RAM_AT - total > SNAP_DEV_BYTES_MAX) snap_fail("the file is larger than a snapshot of this machine can be");
     else ok = 1;
-    size_t rest = ok ? (size_t)(sz - SNAP_RAM_AT - total) : 0;
+    /* HRM0 next, when the guest had been given memory: its head is kept in
+     * front of the rest, with a length that says no contents */
+    uint8_t hr[12 + 24 + GPA_HOT_BLOCKS / 8];
+    size_t hh = 0;
+    uint64_t hot = 0, at0 = SNAP_RAM_AT + total;
+    if (ok && sz - at0 >= 12) ok = host_pread(sf->f, at0, hr, 12) ? 1 : snap_fail("cannot read the file");
+    if (ok && sz - at0 >= 12 && snap_le32(hr) == SNAP_T_HRAM) {
+        uint64_t len = snap_le64(hr + 4), hn = vmem_hram_head_len();
+        if (!gpa_hot.size)
+            ok = snap_fail("the snapshot was taken while the VM had more memory than it started with, and this VM has no maximum "
+                           "(-mem-max): start it with the snapshot's");
+        else if (len < hn || len > sz - at0 - 12) ok = snap_fail("the snapshot is damaged (HRM0)");
+        else if (!host_pread(sf->f, at0 + 12, hr + 12, (uint32_t)hn)) ok = snap_fail("cannot read the file");
+        else {
+            SnapRd h2 = { hr + 12, (size_t)hn, 0, 0 };
+            vmem_snap_begin();
+            ok = vmem_hram_check(&h2, &hot);
+            vmem_snap_end();
+            if (!ok || hot != len - hn) { if (!snap_err[0]) snap_fail("the snapshot is damaged (HRM0)"); ok = 0; }
+            hh = 12 + (size_t)hn;
+            snap_wr64(hr + 4, hn);
+            sf->hot_at = at0 + hh;
+        }
+    }
+    if (ok && sz - at0 - hh - hot > SNAP_DEV_BYTES_MAX) ok = snap_fail("the file is larger than a snapshot of this machine can be");
+    size_t rest = ok ? (size_t)(sz - at0 - hh - hot) : 0;
     if (ok) { snap_prog_begin(SNAP_PROG_LOAD, sz); snap_prog_add(NULL, SNAP_RAM_AT); }   /* the head, read above */
-    if (ok && !(sf->buf = (uint8_t *)malloc(SNAP_RAM_AT + rest))) ok = snap_fail("out of memory");
+    if (ok && !(sf->buf = (uint8_t *)malloc(SNAP_RAM_AT + hh + rest))) ok = snap_fail("out of memory");
     if (ok) {
         memcpy(sf->buf, h, SNAP_RAM_AT);
         memset(sf->buf + SNAP_RAM_AT - 8, 0, 8);   /* the RAM section's length: its bytes stay in the file */
-        sf->n = SNAP_RAM_AT + rest;
+        memcpy(sf->buf + SNAP_RAM_AT, hr, hh);
+        snap_prog_add(NULL, hh);
+        sf->n = SNAP_RAM_AT + hh + rest;
         sf->ram_at = SNAP_RAM_AT;
         for (size_t at = 0; ok && at < rest; ) {
             uint32_t k = rest - at < SNAP_READ_CHUNK ? (uint32_t)(rest - at) : SNAP_READ_CHUNK;
-            ok = host_pread(sf->f, SNAP_RAM_AT + total + at, sf->buf + SNAP_RAM_AT + at, k);
+            ok = host_pread(sf->f, at0 + hh + hot + at, sf->buf + SNAP_RAM_AT + hh + at, k);
             if (!ok) snap_fail("cannot read the file");
             at += k;
             if (ok) snap_prog_add(NULL, k);
@@ -799,9 +878,25 @@ int snap_open(const char *path, SnapFile *sf)
  * SNAP_READ_CHUNK, every vCPU parked. Call only after snap_apply_file(sf,
  * 0) accepted the file. 0 = a read failed part-way: RAM is now partly the
  * snapshot's and partly not (the caller marks the machine crashed). */
+static int snap_load_hot(const SnapFile *sf);
 int snap_load_ram(const SnapFile *sf)
 {
     uint64_t total = gpa_total();
+    LOCK();
+    vmem_snap_begin();
+    uint64_t bytes = 0;
+    int ok = 1;
+    if (sf->hot_at) {
+        SnapRd r = { sf->buf + SNAP_RAM_AT + 12, vmem_hram_head_len(), 0, 0 };
+        ok = vmem_hram_check(&r, &bytes);
+    }
+    ok = ok && vmem_hram_plug();   /* the blocks the snapshot has are there; nothing half done writes to RAM */
+    UNLOCK();
+    if (ok) ok = snap_load_hot(sf);
+    LOCK();
+    vmem_snap_end();
+    UNLOCK();
+    if (!ok) return snap_err[0] ? 0 : snap_fail("the snapshot is damaged (HRM0)");
     /* in steps of at most 32 MB: the progress bar moves (snap_progress()) */
     const uint32_t step = SNAP_READ_CHUNK < (32u << 20) ? SNAP_READ_CHUNK : (32u << 20);
     for (uint64_t at = 0; at < total; ) {
@@ -811,6 +906,24 @@ int snap_load_ram(const SnapFile *sf)
             return snap_fail("reading the snapshot's RAM failed at %llu MB", (unsigned long long)(at >> 20));
         at += k;
         snap_prog_add(NULL, k);
+    }
+    return 1;
+}
+/* The same for HRM0's blocks (gpa_hot.snap[]), one after the other */
+static int snap_load_hot(const SnapFile *sf)
+{
+    const uint32_t step = SNAP_READ_CHUNK < (32u << 20) ? SNAP_READ_CHUNK : (32u << 20);
+    const uint64_t bs = 1ull << gpa_hot.shift;
+    uint64_t from = sf->hot_at;
+    for (uint32_t i = 0; from && i < gpa_hot.nblk; i++) {
+        if (!gpa_hot.snap[i]) continue;
+        for (uint64_t at = 0; at < bs; ) {
+            uint32_t k = bs - at < step ? (uint32_t)(bs - at) : step;
+            uint8_t *p = gpa_ptr(snap_hot_gpa(i) + at, k);
+            if (!p || !host_pread(sf->f, from, p, k)) return snap_fail("reading the snapshot's added memory failed");
+            at += k; from += k;
+            snap_prog_add(NULL, k);
+        }
     }
     return 1;
 }

@@ -150,7 +150,7 @@ optionally a serial) into a `usb-device` line.
 
 Every other key is the command-line option of the same name: `m`, `smp`,
 `bios`, `bios-vars`, `bios-vars-from`, `tpm`, `usb`, `nested`, `hyperv`, `kbd`,
-`rtc`, `vga`, `boot`, `audio`, `agent`, `rng`, `virtio-input`, `profile`,
+`rtc`, `vga`, `boot`, `audio`, `mic` (0.7: `on`; no line means off), `agent`, `rng`, `virtio-input`, `profile`,
 `control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3),
 `x2apic` (0.7: on by default; the manager writes `x2apic = off` only when
 its x2APIC box is unticked, so a vm.cfg without the line means on),
@@ -160,7 +160,9 @@ line for Automatic and for no limit), `max-cpus` (0.7: the CPU count can
 change while a Linux guest runs, up to this; no line: it is fixed), `tpm-protect` (0.6.5, Windows: `user` encrypts the TPM's
 state for the Windows user with DPAPI, bound to `uuid`; the manager
 writes the line only when its Security box is ticked, so no line means
-`none`; docs/USAGE.md "Encrypting the TPM's state"), ...
+`none`; docs/USAGE.md "Encrypting the TPM's state"), `monitors` (0.7:
+1-4; the manager writes the line only for 2-4, so no line means one
+monitor), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
@@ -249,8 +251,58 @@ in full and refuses a damaged one).
   also restores the recorded time is not detected (format 1 had the same
   property); the hash catches every change whose time differs, which
   includes copies of the folder that do not keep file times.
-- `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
-  cut off; the next one (or `repair`) finishes it.
+- `drop = ID`, `pending = take|cleanup|delete N|combine 1|combine 2|merge-disk ID`: an
+  operation that was cut off; the next one (or `repair`) finishes it.
+  Each form is matched whole (`delete N` and `merge-disk ID`: digits
+  only, no leading zero, nothing after them); any other value is only a
+  cleanup (the `drop` files go, nothing else changes), so no state is
+  read as another.
+  `combine 1` and `combine 2` (0.7, `vslop -snapshot VM combine`): new
+  images `BASE.vslop-combine` next to each disk's base - the disks in use
+  and the disks set aside (below) - were being written
+  (repair deletes them; nothing else had changed), or were being renamed
+  over the bases (repair renames the ones left and finishes the combine;
+  a raw base's size, time and hash are `0,0,-` meanwhile: it is about to
+  change). A combined VDI base keeps its UUID and modification UUID, so
+  the images above it still open while `combine 2` is pending. vslop 0.6
+  and older read these lines; their repair clears them without finishing
+  (a `BASE.vslop-combine` may be left; the current state is kept).
+- Disks set aside (0.7, `vslop -snapshot VM detach-disk DISK keep`; a
+  disk taken out of vm.cfg whose snapshots are kept):
+
+      aside = data.vdi                       # one per disk set aside, as vm.cfg named it
+      aside-top = 7                          # per disk set aside: the image it last ran on
+      ...
+      images = 3                             # per snapshot, the disks in use
+      aside-images = 5                       # per snapshot, the disks set aside: its image, 0 = none
+
+  The disk leaves the `disk` lines (and `top`, `images`); its images stay
+  listed and are never written, deleted or opened by take, restore or
+  delete. `aside`/`aside-top` come before the first snapshot, `aside-top`
+  and `aside-images` name one image per `aside` line, a nonzero image is
+  on that disk's chain below its `aside-top`. `detach-disk DISK merge`
+  sets a disk aside without snapshot images while it merges its chain
+  into its base (`pending = merge-disk ID`, ID the base's image), then
+  removes the `aside` line; with no disk left in use (`disk` lines none,
+  no snapshots) the file holds only that until the merge ends. A raw base
+  of a disk set aside outside the VM folder is opened only when the user
+  names its path (`detach-disk PATH merge`): vm.cfg no longer names it.
+  `combine` (every snapshot goes) writes each disk set aside into one
+  image at its base's path too, in the same `combine 1`/`combine 2`
+  steps; its commit removes the `aside` lines and the base's image line
+  (the file is the disk's own again, writable). A combine is refused,
+  before anything changes, while a disk set aside lies outside the VM
+  folder: `detach-disk PATH merge` first.
+  **Why new keys, not comments:** a disk set aside in comment lines would
+  be read by an older vslop, which would then write the list back
+  without them and lose the disk's snapshots (its images left
+  unreferenced). With keys, the lines appear only while a disk is set
+  aside (every other file stays as before), and a vslop older than 0.7
+  stops at `aside` with its line number - the refusal this format
+  intends for keys it does not know - and changes nothing; the snapshots
+  are there again for a vslop that reads them. The file stays `format =
+  1` or `2` as before (the keys 0.3 and 0.4 added were handled the same
+  way).
 - `state = Snapshots/{UUID}.state` per snapshot: a snapshot of the running
   VM (0.3, the control port's `snapshot save NAME` on a `-config` VM): the
   machine state file taken with the disks (src/core/vslop_snap.h; its
@@ -299,16 +351,43 @@ one per vCPU), every device (`PIC0`, `PIT0`, ... `RNG0`). The last
 character of a tag is the section's own version. A section this vslop does
 not know is skipped; a device's section added after format 5 was set
 (virtio-serial, virtio-input, virtio-blk, HD Audio, the network cards,
-`-drive`, a live snapshot's link, virtio-rng) is optional, so an older
+`-drive`, a live snapshot's link, virtio-rng, virtio-mem) is optional, so an older
 file without it loads when the machine can do without (the device starts
-as at power-on, or the load is refused with the reason). The CPU sections
+as at power-on, or the load is refused with the reason). `VMM0`
+(virtio-mem) is there with `-mem-max` only, and `HRM0`, right after the
+RAM, only when the guest had been given memory above `-m`: which blocks,
+then their contents. Such a file needs the same `-m` and `-mem-max`. The CPU sections
 hold each platform's own encoding of the local APIC and pending events:
 a file from Linux/KVM loads only on Linux/KVM, one from Windows/WHP only
-on WHP. The virtio GPU's section is `VGP0`, or `VGP1` (0.6) when the guest
+on WHP. HD Audio's section `HDA0` is versioned inside (the byte after
+"present"): version 1 until 0.6, version 2 (0.7) adds the codec's input
+side (the ADC's and the microphone pin's state) after version 1's fields;
+a version 1 body still loads, its input side as at power-on. Whether the
+microphone is on is not saved. The virtio GPU's section is `VGP0`, or `VGP1` (0.6) when the guest
 used 3D (`-gpu3d on`): `VGP0`'s body plus the 3D resources' contents and
 each GL context's replay stream (docs/GPU3D_SNAPSHOTS.md). A file with
 `VGP1` loads only where 3D can be rendered; an older vslop finds no `VGP0`
-and refuses it ("incomplete").
+and refuses it ("incomplete"). With `-monitors` 2-4 (0.7) `VGP0`/`VGP1`
+hold monitor 1 as before and the number of monitors in the device's saved
+configuration (`num_scanouts`); an optional section `VGM0` follows with
+`u32` layout 1, `u32` the count (equal to `num_scanouts`), for each of
+monitors 2..count the size asked of the guest (`u32` width, height) and
+its scanout (`u32` resource, x, y, width, height; resource 0 none), then
+`u32` the scanout the cursor is on. Layout 2 (written only while a
+monitor is disconnected; with every monitor connected the section stays
+layout 1) adds one `u32` after it: bit k set = monitor k + 1
+disconnected (bit 0 never). Layout 1 loads with every monitor connected.
+`VGM0` is written only with more than
+one monitor, so a one-monitor file is what it was before 0.7 and an older
+vslop loads it; one with `VGM0` an older vslop refuses ("incomplete"). A
+file without it loads as one monitor; one with more monitors than
+`-monitors` gives is refused.
+
+Section `LNK0` (0.7.0, optional) holds the network cables
+(`src/net/net_link.h`): `u8` cards, then per card `u8` 1 = the cable in, 0
+= pulled out. It is written only while a cable is out; a file without it
+(every older one) loads with every cable in, and an older vslop skips it.
+A load refuses another number of cards or a value other than 0 or 1.
 
 Format 6 (0.6.5) is format 5 with the Hyper-V enlightenments' state, written
 only by a machine with `-hyperv` on (every other file stays format 5, so
@@ -366,7 +445,7 @@ vslop-manager:
   knows is refused ("written by a newer vslop"). Exempt: the keys of the
   experimental options (docs/USAGE.md "Which options are stable":
   `hyperv`, `mem-pages`, `x2apic`, `virtio-blk-empty`, `nofast`, `gditext`,
-  `accel`, from 0.6.4 `priority`, `cpu-limit`, and from 0.7 `tpm-protect`, `max-cpus`), whose values may still change;
+  `accel`, from 0.6.4 `priority`, `cpu-limit`, and from 0.7 `tpm-protect`, `max-cpus`, `mem-max`, `mem-now`), whose values may still change;
 - **reads every snapshots.cfg** (format 1) and its images and state
   files, and every `linked-clones.cfg`, as 0.2, 0.3, 0.4 and 0.5 wrote them;
 - **loads every machine state file** of format 5 that a vslop from 0.2 on
@@ -408,9 +487,9 @@ fixtures.
   between a Linux and a Windows host makes its raw-based snapshots refuse
   to open ("has been written since the snapshot was taken"). VDI-based
   snapshots do not have this.
-- **snapshots.cfg** keeps `format = 1` for the keys 0.3 and 0.4 added
-  (`state`, `linked`): a vslop older than the key refuses the file at
-  that key.
+- **snapshots.cfg** keeps `format = 1` for the keys 0.3, 0.4 and 0.7
+  added (`state`, `linked`; `aside`, `aside-top`, `aside-images`): a vslop
+  older than the key refuses the file at that key.
 - **Machine state files** need the same options at load (RAM, CPUs,
   devices, disk sizes, TPM file), do not hold disk contents (except a
   live snapshot's, through snapshots.cfg), and do not move between KVM
@@ -419,7 +498,12 @@ fixtures.
   them). x2APIC (on by default since 0.6.1) is the one option that may
   differ: a snapshot from before 0.6.1 (CPUs in xAPIC mode) loads with it on
   or off, but one taken with a CPU in x2APIC mode needs it on (refused
-  with x2APIC off, naming the setting).
+  with x2APIC off, naming the setting). The empty CD drive 0.7 adds to a
+  machine without one (`-cd-drive on`, the default) may differ too: a
+  file taken without it (any vslop before 0.7, or `-cd-drive off`) loads,
+  and the machine goes on without the drive until its next start; the
+  disc in that drive is not compared (the guest is told of a disc
+  change instead). A `-cdrom` drive is compared as before.
 - **TPM and UEFI files** have no vslop header, so vslop cannot say which
   vslop wrote them. A UEFI store fits only a firmware build with the
   same store size (OVMF's 2 MB and 4 MB builds differ).
