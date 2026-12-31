@@ -886,7 +886,7 @@ static void update_buttons(void)
 }
 
 /* ------------------------------------------------------------ context menu */
-enum { MN_START = 100, MN_HEADLESS, MN_SAVE, MN_CLONE, MN_EXPORT, MN_CMD };
+enum { MN_START = 100, MN_HEADLESS, MN_SAVE, MN_CPUS, MN_MEM, MN_CLONE, MN_EXPORT, MN_CMD };
 static void menu_pick(GtkWidget *w, gpointer u)
 {
     int id = GPOINTER_TO_INT(u);
@@ -898,6 +898,8 @@ static void menu_pick(GtkWidget *w, gpointer u)
     case MN_START: do_start(0); break;
     case MN_HEADLESS: do_start(1); break;
     case MN_SAVE: if (v->running) act(v, ACT_SAVE); break;
+    case MN_CPUS: if (v->running) gm_do_live(v, 0); break;
+    case MN_MEM: if (v->running) gm_do_live(v, 1); break;
     case MN_CLONE: gm_do_clone(v); break;
     case MN_EXPORT: gm_do_export(v); break;
     case MN_CMD: gm_do_cmdline(v); break;
@@ -922,6 +924,8 @@ static void vm_menu(const GdkEvent *ev)
     menu_add(m, "Start without a window", MN_HEADLESS, idle);
     menu_add(m, "Settings...", TB_SETTINGS, ok);
     menu_add(m, "Snapshots...", TB_SNAPS, ok && !busy);
+    menu_add(m, "CPUs...", MN_CPUS, run && !busy);
+    menu_add(m, "Memory...", MN_MEM, run && !busy);
     menu_add(m, NULL, 0, 0);
     menu_add(m, run && v->paused > 0 ? "Resume" : "Pause", TB_PAUSE, run && !busy);
     menu_add(m, "Shut down", TB_SHUTDOWN, run && !busy);

@@ -160,6 +160,119 @@ static void t_views(void)
     gm_do_cmdline(gm_selected());
     ck(g_try == 3, "Log, Preferences, Command line: %d windows", g_try);
 }
+/* Settings: every page, a disk made, a card and a folder added, wrong values refused */
+static void click(GtkWidget *d, const char *n) { gtk_button_clicked(GTK_BUTTON(D(d, n))); pump(100); }
+static void set_pg(GtkWidget *d, int i)
+{
+    GtkListBox *l = GTK_LIST_BOX(D(d, "list"));
+    gtk_list_box_select_row(l, gtk_list_box_get_row_at_index(l, i));
+    pump(100);
+}
+static int fill_set(GtkWidget *d, const char *name)
+{
+    char t[40];
+    if (!strcmp(name, "set-disk")) { spin(d, "gb", 1); return GTK_RESPONSE_OK; }
+    if (!strcmp(name, "set-nic")) {
+        if (g_try == 0) { g_try++; pick(d, "mode", 1); set(d, "sink", "nonsense"); expect("sinkhole address", 0); return GTK_RESPONSE_OK; }
+        asked("Settings, a bad sinkhole");
+        set(d, "sink", "192.0.2.1");
+        pick(d, "model", 1);
+        return GTK_RESPONSE_OK;
+    }
+    if (!strcmp(name, "set-share")) { set(d, "dir", gm_env.library); return GTK_RESPONSE_OK; }
+    if (!strcmp(name, "disk-size")) { spin(d, "gb", 3); return GTK_RESPONSE_OK; }
+    if (strcmp(name, "settings")) return GTK_RESPONSE_CANCEL;
+    if (g_try == 0) {
+        for (int i = 0; i < 9; i++) {
+            set_pg(d, i);
+            snprintf(t, sizeof t, "settings-%d", i);
+            shot(d, t);
+        }
+        click(d, "dnew");
+        click(d, "nadd");
+        click(d, "sadd");
+        set_pg(d, 3);
+        shot(d, "settings-storage-new");
+        expect("disk", 1);   /* what vslop -resize says */
+        GtkTreePath *p = gtk_tree_path_new_from_string("1");
+        gtk_tree_view_set_cursor(GTK_TREE_VIEW(D(d, "disks")), p, NULL, FALSE);
+        gtk_tree_path_free(p);
+        click(d, "dsize");
+        asked("Settings, Size");
+        g_try = 10;
+        set(d, "boot", "xyz");
+        expect("Boot order", 0);
+        return GTK_RESPONSE_OK;
+    }
+    if (g_try == 10) {
+        asked("Settings, a bad boot order");
+        g_try++;
+        set(d, "boot", "c"); set(d, "limit", "101");
+        expect("CPU limit", 0);
+        return GTK_RESPONSE_OK;
+    }
+    if (g_try == 11) {
+        asked("Settings, a bad CPU limit");
+        g_try++;
+        set(d, "limit", "050"); tick(d, "vnc", 1); tick(d, "vncall", 1);
+        expect("only with a password", 0);
+        return GTK_RESPONSE_OK;
+    }
+    if (g_try == 12) {
+        asked("Settings, VNC for all without a password");
+        g_try++;
+        tick(d, "vncall", 0); tick(d, "ctl", 1); tick(d, "audio", 1);
+        set(d, "note", "a <i>note</i> & more"); set(d, "group", "Lab"); set(d, "tags", "old, test");
+        spin(d, "ram", 384); set(d, "memmax", "1024");
+        return GTK_RESPONSE_OK;
+    }
+    ck(0, "Settings: the window came again");
+    return GTK_RESPONSE_CANCEL;
+}
+static int fill_ok(GtkWidget *d, const char *name) { (void)d; (void)name; return GTK_RESPONSE_OK; }
+static void t_settings(void)
+{
+    const char *o;
+    sel("Test VM", 0, 5);
+    g_fill = fill_set; g_try = 0;
+    gm_act("Settings");
+    const GmVm *v = sel("Test VM", 0, 5);
+    if (!v) return;
+    const MgrVm *m = &v->vm;
+    ck(v->ok && m->ram_mb == 384 && !strcmp(m->boot, "c") && !strcmp(m->desc, "a <i>note</i> & more") && !strcmp(m->lbl.group, "Lab") && m->lbl.ntag == 2,
+       "Settings: General and System not saved (%s)", v->err);
+    ck((o = mgr_other_get(m, "cpu-limit")) && !strcmp(o, "50") && (o = mgr_other_get(m, "mem-max")) && !strcmp(o, "1024"), "Settings: CPU limit or memory maximum not saved");
+    ck(m->ndisk == 1 && !strcmp(m->disk[0].file, "disk2.img") && there(libp("Test VM", "disk2.img")), "Settings: the new disk is missing");
+    struct stat st;
+    ck(stat(libp("Test VM", "disk2.img"), &st) == 0 && st.st_size == 3ll << 30, "Settings: Size... did not make disk2.img 3 GB");
+    ck(strstr(m->net, "model=e1000e") && strstr(m->net, "restrict=internet") && strstr(m->net, "dns=sinkhole:192.0.2.1"), "Settings: the card is \"%s\"", m->net);
+    ck(m->nshare == 1 && !strncmp(m->share[0], "lib", 3), "Settings: the shared folder is \"%s\"", m->nshare ? m->share[0] : "");
+    ck(m->control_port == 5555 && strlen(m->control_token) == 32 && m->vnc[0], "Settings: Remote display not saved");
+    if (sel("Boot Demo", 0, 5)) {   /* OK without a change loses no line */
+        char *b = NULL;
+        g_fill = fill_ok;
+        gm_act("Settings");
+        g_file_get_contents(libp("Boot Demo", "vm.cfg"), &b, NULL, NULL);
+        ck(b && strstr(b, "rtc = local") && strstr(b, "fda = bootdemo.img") && strstr(b, "hda = disk.img") && strstr(b, "boot = a"), "Settings: OK lost a line:\n%s", b ? b : "");
+        g_free(b);
+    }
+    shot(gm_main, "main-groups");
+}
+static int fill_live(GtkWidget *d, const char *name)
+{
+    pump(1500);
+    if (strcmp(name, "live-cpus")) { shot(d, "live-memory-read"); return GTK_RESPONSE_CANCEL; }
+    gtk_range_set_value(GTK_RANGE(D(d, "scale1")), 39);
+    pump(200);
+    shot(d, "live-cpus-new");
+    ck(gtk_widget_get_sensitive(D(d, "apply")), "CPUs: Apply is off");
+    gtk_button_clicked(GTK_BUTTON(D(d, "apply")));
+    pump(2500);
+    const char *st = gtk_label_get_text(GTK_LABEL(D(d, "status")));
+    ck(!strcmp(st, "Done."), "CPUs: the status is \"%s\"", st);
+    shot(d, "live-cpus-done");
+    return GTK_RESPONSE_CANCEL;
+}
 static int fill_del_list(GtkWidget *d, const char *name) { (void)d; return strcmp(name, "delete") ? GTK_RESPONSE_CANCEL : GTK_RESPONSE_OK; }
 static int fill_del_all(GtkWidget *d, const char *name) { tick(d, "all", 1); shot(d, "delete-files"); return fill_del_list(d, name); }
 static void t_delete(void)
@@ -246,6 +359,12 @@ static void t_run(void)
     ck(!strcmp(g_opened, libp(n, "screenshots")), "Captures opens \"%s\"", g_opened);
     g_fill = fill_open;
     gm_act("Log");
+    g_fill = fill_live;
+    if (sel(n, 1, 5)) gm_do_live(gm_selected(), 0);
+    if (sel(n, 1, 5)) gm_do_live(gm_selected(), 1);
+    v = sel(n, 1, 5);
+    const char *o = v ? mgr_other_get(&v->vm, "cpu-limit") : NULL;
+    ck(o && !strcmp(o, "40"), "CPUs: cpu-limit in vm.cfg is %s", o ? o : "missing");
     t_snap(n, 2);
     sel(n, 1, 5);
     ctl_step("Save state", n, 0, 40);
@@ -269,6 +388,7 @@ int gm_test_main(const char *dir, const char *iso)
     shot(gm_main, "main-first");
     t_new();
     t_views();
+    t_settings();
     if (gm_env.vslop_ok) t_snap("Test VM", 1);
     t_run();
     t_delete();

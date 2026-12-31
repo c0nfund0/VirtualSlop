@@ -10,6 +10,7 @@
  *   manager_gtk_dlg.c    New VM, Log, Preferences, Clone, Import, Export
  *   manager_gtk_set.c    Settings, and its disk, card and folder dialogs
  *   manager_gtk_snap.c   Snapshots
+ *   manager_gtk_live.c   CPUs and memory of a running VM; a disk's size
  *   manager_gtk_test.c   --selftest
  *
  * The rules all of them keep:
@@ -177,6 +178,8 @@ void gm_do_new(void);
 void gm_do_delete(const GmVm *v);
 void gm_do_settings(const GmVm *v);
 void gm_do_snapshots(const GmVm *v);
+void gm_do_live(const GmVm *v, int mem);          /* a running VM's CPUs and CPU limit; mem: its memory */
+void gm_do_disk_size(GtkWindow *parent, const GmVm *v, const char *file);   /* file as vm.cfg names it */
 void gm_do_clone(const GmVm *v);
 void gm_do_export(const GmVm *v);
 void gm_do_import(void);

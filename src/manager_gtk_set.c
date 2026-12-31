@@ -22,7 +22,11 @@
 #pragma GCC diagnostic pop
 #endif
 #include <ctype.h>
+#include <glib/gstdio.h>
 #include <sys/random.h>
+#include <sys/stat.h>
+
+#define SNAP_DISKS 9   /* disk/disk_snap.h DSNAP_MAX_DISKS */
 
 enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_N };
 static const struct { const char *name; int icon; } pages[PG_N] = {
@@ -1000,13 +1004,13 @@ static void build_rest(Set *s, const MgrVm *vm)
  * aside first. 1 = go on */
 static int detach_disks(Set *s, const MgrVm *nv)
 {
-    static char sd[MGR_SNAP_DISKS][MGR_PATH];
+    static char sd[SNAP_DISKS][MGR_PATH];
     char sp[MGR_PATH], *b = NULL;
     GStatBuf st;
     gsize n = 0;
     const char *was[MGR_DISKS + 1], *now[MGR_DISKS + 1], *dir = s->it->dir;
     if (!mgr_join(dir, "snapshots.cfg", sp, sizeof sp) || g_stat(sp, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 512 * 1024 || !g_file_get_contents(sp, &b, &n, NULL)) return 1;
-    int ns = mgr_snap_disks(b, n, sd, MGR_SNAP_DISKS), nw = mgr_rw_disks(&s->it->vm, was, MGR_DISKS + 1), nn = mgr_rw_disks(nv, now, MGR_DISKS + 1);
+    int ns = mgr_snap_disks(b, n, sd, SNAP_DISKS), nw = mgr_rw_disks(&s->it->vm, was, MGR_DISKS + 1), nn = mgr_rw_disks(nv, now, MGR_DISKS + 1);
     g_free(b);
     for (int i = 0; i < nw; i++) {
         char f[MGR_PATH], f2[MGR_PATH];
