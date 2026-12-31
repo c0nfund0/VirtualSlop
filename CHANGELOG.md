@@ -348,6 +348,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- The fast view keeps its picture while a full-screen game makes Windows
+  end the guest's desktop duplication again and again: the slower capture
+  (GDI) goes on without a pause, a thread of its own tries duplications,
+  with longer pauses between the tries, and the picture comes from one
+  only after it has delivered frames and lasted a moment. Before, each
+  try stopped the picture for 0.3 to 2 seconds. The picture also starts
+  at once after a logon, a lock or a change of display. Needs the new
+  guest tools; old and new guest tools work with old and new vslop.
 - A disk that a VM's vm.cfg names through a linked folder (a symlink, a
   Windows junction) and that its snapshot froze was not refused when
   given to another VM (`-hda`): only the read-only warning came, and the

@@ -431,14 +431,40 @@ guests: the VSlopScreen service (`tools/guest-agent/win/vslop-screen.c`,
 LocalSystem) turns the Virtual Display Driver's monitor on as the only
 display, in the GPU partition's adapter, and runs a capture process in
 the console session (and on the secure desktop: logon, UAC, Ctrl+Alt+Del).
-It captures with DXGI desktop duplication (GDI while duplication is lost),
-sends frames and cursor shapes to vslop over a VM socket (hvsocket service
+It captures with DXGI desktop duplication (GDI while there is none, see
+below), sends frames and cursor shapes to vslop over a VM socket (hvsocket service
 port 50125; the messages are in `src/core/fastview_proto.h`) and replays
 the keyboard and mouse vslop sends back (Ctrl+Alt+Del through SendSAS).
 `vslop-vdd.exe rdp` gives the display back to Hyper-V Video for the RDP
 window, `vslop-vdd.exe on` takes it again. Logs, for support, in
 `C:\Program Files\vslop-tools\screen`: `vslop-service.log`,
 `vslop-screen.log`, `vslop-display-calls.log` (each kept under 2 MB).
+
+**Which capture gives the picture.** GDI (BitBlt) starts at once and goes
+on until a desktop duplication is proven; it reaches every desktop, but
+costs about 15 ms a frame. A thread of its own makes the duplications
+(0.3 to 2 s each, on its own Direct3D device), watches each one and hands
+the picture over when it has delivered a frame and lasted 0.3 s (1 s after
+a loss). When one is lost, GDI goes on with the next frame and the thread
+tries again after 0.3, 1, 2, 3, then 5 s; a display change or another
+foreground program brings the next try forward. A HELLO is sent only for
+a new size, another display or a new desktop: vslop keeps its picture on
+one of the same size, but lets a fast view chosen by hand wait for the
+frames after it. Every try, loss and switch is in `vslop-screen.log`.
+
+**Full-screen games and lost duplications.** Microsoft documents that a
+duplication ends (`DXGI_ERROR_ACCESS_LOST`) at a desktop switch, a mode
+change, and a change to or from another full-screen program, and must be
+made again. It does not say why a new one can end at once while a game
+runs. `DuplicateOutput1` is documented to give a full-screen program's own
+buffer without a conversion, so the thread tries it first and
+`DuplicateOutput` after a loss, in turn; the log names the one that held,
+and at each loss whether the foreground window covered the screen and
+whether Windows reported an exclusive full-screen Direct3D program. OBS
+Studio's issue 14021 (a user's report, not Microsoft's word) describes the
+same loss on Windows 11 24H2 and later with games in exclusive full
+screen, where retrying does not help: if a game stays on GDI, set it to
+borderless or windowed full screen.
 
 ### Linux guests
 
@@ -894,7 +920,10 @@ computer instead (the agent shows it).
 | `src/host/vmgs_seal_win.c` | Windows: a vTPM VM's guest state sealed at rest (TPM-wrapped AES-256-GCM) where it cannot be made private |
 | `tests/test_vmgs.sh` | synthetic v1/v3 files, hostile files, the research reader as a cross-check, the key provider under Wine checked by OpenSSL; fuzz target `vmgs` |
 | `src/core/fastview_proto.h` | the fast view's stream between the guest's VSlopScreen service and vslop (hvsocket service port 50125) |
-| `tools/guest-agent/win/vslop-screen.c` | the guest's VSlopScreen service: capture (DXGI duplication, GDI fallback), cursor, input replay, the staged folder |
+| `tools/guest-agent/win/vslop-screen.c` | the guest's VSlopScreen service: GDI capture, cursor, input replay, sending, the staged folder |
+| `tools/guest-agent/win/screen_dup.c`, `screen_dxgi.c` | its desktop duplication: the thread that makes and watches them; the DXGI and Direct3D calls |
+| `tools/guest-agent/win/screen_core.c` | portable: its decisions (when to try and when to trust a duplication); `tests/test_screen_core.sh` |
+| `tests/test_screen_wine.sh` | the capture's threads, GDI and socket under Wine with a stand-in duplication that is lost again and again |
 | `tools/guest-agent/win/vslop-vdd.c` | the guest's helper for the Virtual Display Driver (install, layout, on/off) |
 | `tools/guest-tools/windows/hcs-prep.ps1`, `install.ps1` (`-Screen`, `-HcsPrep`) | the Windows guest's preparation and the fast view's install |
 | `tools/guest-tools/linux/gpup/` | the Linux guest's dxgkrnl (fetch, DKMS), its boot service and staged folder |

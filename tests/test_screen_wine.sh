@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# covers: tools/guest-agent/win/vslop-screen.c tools/guest-agent/win/screen_*
+# The guest's screen capture under Wine, with its real threads, GDI and
+# socket, and a stand-in for desktop duplication (tests/
+# stub_screen_dxgi.c) that is slow to make and lost again and again, as
+# with a full-screen game. tests/screen_host.py is the host's end. The
+# picture must go on through every loss, come from the duplication once
+# one holds, and need no second HELLO. Needs wine, mingw and Xvfb, or an X
+# server for tests named in VSLOP_TEST_DISPLAY (never the user's own).
+set -e
+cd "$(dirname "$0")/.."
+MINGW=x86_64-w64-mingw32-gcc
+if [ "$SCREEN_WINE" = 0 ] || ! command -v wine >/dev/null || ! command -v $MINGW >/dev/null; then
+    echo "SKIP: screen capture under Wine (needs wine and mingw)"; exit 0
+fi
+B=${SCREEN_WINE_DIR:-$PWD/build/screen-wine}
+mkdir -p "$B"
+XPID=
+if [ -n "$VSLOP_TEST_DISPLAY" ]; then
+    DISPLAY=$VSLOP_TEST_DISPLAY
+elif command -v Xvfb >/dev/null; then
+    Xvfb -displayfd 3 -screen 0 1280x720x24 -nolisten tcp 3>"$B/display" >/dev/null 2>&1 &
+    XPID=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$B/display" ] && break; sleep 0.25; done
+    [ -s "$B/display" ] || { echo "SKIP: screen capture under Wine (Xvfb does not start)"; exit 0; }
+    DISPLAY=:$(cat "$B/display")
+else
+    echo "SKIP: screen capture under Wine (no Xvfb, no VSLOP_TEST_DISPLAY)"; exit 0
+fi
+export DISPLAY
+W=tools/guest-agent/win
+$MINGW -O2 -std=gnu11 -Wall -Wextra -Werror -s -Isrc -I$W -municode -mwindows -o "$B/screen-stub.exe" \
+    $W/vslop-screen.c $W/screen_dup.c $W/screen_core.c tests/stub_screen_dxgi.c \
+    -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32 -luuid
+export WINEPREFIX="$B/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="   # no Mono, no Gecko
+trap 'wineserver -k 2>/dev/null; [ -z "$XPID" ] || kill $XPID 2>/dev/null' EXIT
+[ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
+
+# run NAME SECONDS STUB_DUP [STALL_AT STALL_MS]
+run() {
+    name=$1 secs=$2 stub=$3; shift 3
+    : >"$B/port"
+    python3 tests/screen_host.py "$B/port" "$secs" "$@" >"$B/$name.json" &
+    hp=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$B/port" ] && break; sleep 0.1; done
+    STUB_DUP="$stub" VSLOP_FV_TCP=$(cat "$B/port") timeout 120 wine "$B/screen-stub.exe" -seconds $((secs + 3)) \
+        -log "$(winepath -w "$B/$name.log")" >/dev/null 2>&1 &
+    wp=$!
+    wait $hp || { echo "FAIL: $name: the host's end"; exit 1; }
+    wait $wp || true
+    if grep STUB: "$B/$name.log"; then echo "FAIL: $name: the duplication was used wrongly"; exit 1; fi
+}
+# check NAME CONDITION...: python expressions over the host's result r
+check() {
+    n=$1; shift
+    python3 - "$B/$n" "$@" <<'P' || { tail -30 "$B/$n.log"; exit 1; }
+import json, sys
+r = json.load(open(sys.argv[1] + ".json"))
+name = sys.argv[1].rsplit("/", 1)[1]
+for c in ["not r['bad']", "r['order'] == 0"] + sys.argv[2:]:
+    if not eval(c):
+        r["stats"] = r["stats"][-3:]
+        sys.exit("FAIL: %s: %s\n%s" % (name, c, r))
+print("screen: %s: %d frames (%d by GDI), longest gap %d ms, %d HELLO, switches %s"
+      % (name, r["frames"], r["gdi"], r["gap_ms"], r["hellos"], r["switches"]))
+P
+}
+
+# four duplications lost at once, 350 ms to make each: GDI all the while
+run storm 13 "350 4 0 10 4"
+check storm "r['gap_ms'] < 250" "r['hellos'] == 1" "r['caps'][-2:] == [0, 1] and r['caps'].count(1) == 1" "[x[1] for x in r['switches']] == ['gdi', 'dup']" \
+    "r['switches'][1][0] > 5" "r['dup'] > 100"
+# lost after 3 s of use: GDI goes on at once, then the next one
+run lost 10 "350 0 3000 10 4"
+check lost "r['gap_ms'] < 250" "r['hellos'] == 1" "r['caps'][-2:] == [0, 1] and r['caps'].count(1) == 1" \
+    "[x[1] for x in r['switches']] == ['gdi', 'dup', 'gdi', 'dup']"
+echo "PASS: screen capture under Wine"
