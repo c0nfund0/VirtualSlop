@@ -185,6 +185,20 @@ static void test_ring(void)
     CHECK(sent == 4 && !drops, "an idle screen: %d sent, %d dropped", sent, drops);
 }
 
+static void test_gap(void)
+{
+    ScrGap g = { 0, 0 };
+    CHECK(scr_gap_take(&g, 5000) == 0, "a gap before the first picture");
+    scr_gap_sent(&g, 5000);
+    scr_gap_sent(&g, 5010);
+    scr_gap_sent(&g, 5110);
+    scr_gap_sent(&g, 5120);
+    CHECK(scr_gap_take(&g, 5130) == 100, "the longest");
+    CHECK(scr_gap_take(&g, 6130) == 1010, "one still open");
+    scr_gap_sent(&g, 6620);
+    CHECK(scr_gap_take(&g, 6630) == 1500, "one over two seconds");
+}
+
 static void test_pack(void)
 {
     enum { N = 200 };
@@ -212,6 +226,7 @@ int main(void)
 {
     test_dirty();
     test_ring();
+    test_gap();
     test_pack();
     test_storm();
     test_hold();

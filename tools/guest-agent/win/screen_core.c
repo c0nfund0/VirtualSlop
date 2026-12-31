@@ -141,6 +141,20 @@ void scr_ring_given(ScrRing *r)
     r->ready = 0;
 }
 
+/* ---- gaps */
+void scr_gap_sent(ScrGap *g, uint64_t now)
+{
+    if (g->last && now - g->last > g->longest) g->longest = now - g->last;
+    g->last = now;
+}
+
+uint64_t scr_gap_take(ScrGap *g, uint64_t now)
+{
+    uint64_t m = g->longest, open = g->last && now > g->last ? now - g->last : 0;
+    g->longest = 0;
+    return open > m ? open : m;
+}
+
 /* ---- packing */
 size_t scr_pack_row_plain(uint8_t *dst, const uint8_t *src, size_t n, int bpp, int rgba)
 {

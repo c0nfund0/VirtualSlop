@@ -74,6 +74,12 @@ int scr_ring_copy(ScrRing *r, uint64_t now_us, int *drop);
 void scr_ring_kept(ScrRing *r, uint64_t now_us);   /* SCR_POLL found nothing newer */
 void scr_ring_given(ScrRing *r);
 
+/* ---- the longest time without a new picture, for the log */
+typedef struct { uint64_t last, longest; } ScrGap;
+void scr_gap_sent(ScrGap *g, uint64_t now);
+/* the longest since the last call, the one still open included */
+uint64_t scr_gap_take(ScrGap *g, uint64_t now);
+
 /* ---- packing: n pixels of 4 bytes at src into dst as B,G,R (bpp 3) or
  * B,G,R,x (bpp 4); rgba: src is R,G,B,x. Returns the bytes written. The
  * source may be a staging texture, which can be write-combined memory

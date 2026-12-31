@@ -82,6 +82,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <psapi.h>
+#include <x86intrin.h>
 
 #include <sddl.h>
 #include <aclapi.h>
@@ -494,12 +496,31 @@ static DWORD WINAPI input_thread(void *arg)
 
 /* ---- sending a frame: the rectangles out of a top-down BGRA image ---- */
 static unsigned char *g_pay; /* the slot being packed */
+/* one second of the log; the sender's part under g_st_lock, the rest the
+ * capture thread's */
 static struct screen_stats {
     unsigned frames, rects;
-    unsigned long long bytes;
-    double cap_ms;                          /* QPC ticks: acquire to mapped */
-    uint64_t pack_t, wait_t, send_t, sends; /* QPC ticks */
+    unsigned long long bytes, presents;       /* presents: AccumulatedFrames */
+    uint64_t copy_us, copy_max;               /* the copy until it can be read; GDI: the BitBlt */
+    uint64_t pack_us, pack_max, wait_us;
+    uint64_t pack_tsc, pack_cycles;           /* the clock and the thread's own cycles while packing */
+    uint64_t age_us, age_max;                 /* from the present to the hand-over to the sender */
 } st;
+static CRITICAL_SECTION g_st_lock;
+static uint64_t g_send_us, g_sends;
+static ScrGap g_gap;
+
+static uint64_t ticks_us(uint64_t ticks)
+{
+    return ticks * 1000000u / qpc_freq();
+}
+
+static void add_max(uint64_t *sum, uint64_t *max, uint64_t v)
+{
+    *sum += v;
+    if (v > *max)
+        *max = v;
+}
 
 /* two payload buffers; the sender thread sends one while the next
  * frame is packed into the other */
@@ -525,8 +546,12 @@ static DWORD WINAPI sender_thread(void *arg)
         int k = (int)g_go_slot;
         uint64_t t = qpc();
         int ok = send_msg(g_bpp == 3 ? FV_FRAME24 : FV_FRAME, g_slot[k].p, g_slot[k].n, NULL, 0);
-        st.send_t += qpc() - t;
-        st.sends++;
+        uint64_t t1 = qpc();
+        EnterCriticalSection(&g_st_lock);
+        g_send_us += ticks_us(t1 - t);
+        g_sends++;
+        scr_gap_sent(&g_gap, GetTickCount64());
+        LeaveCriticalSection(&g_st_lock);
         SetEvent(g_done);
         if (!ok)
             break;
@@ -572,7 +597,8 @@ static int send_frame(const unsigned char *img, size_t pitch, int rgba, const RE
         r = &full;
         nr = 1;
     }
-    uint64_t t0 = qpc();
+    uint64_t t0 = qpc(), tsc = __rdtsc(), cyc0 = 0, cyc1 = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cyc0);
     size_t need = sizeof(struct fv_frame) + (size_t)nr * sizeof(struct fv_rect);
     for (int i = 0; i < nr; i++)
         need += (size_t)(r[i].right - r[i].left) * (size_t)(r[i].bottom - r[i].top) * (size_t)g_bpp;
@@ -604,6 +630,9 @@ static int send_frame(const unsigned char *img, size_t pitch, int rgba, const RE
         }
         kept++;
     }
+    QueryThreadCycleTime(GetCurrentThread(), &cyc1);
+    st.pack_tsc += __rdtsc() - tsc;
+    st.pack_cycles += cyc1 - cyc0;
     if (done)
         done();
     /* the first frame presented after the marked input was replayed */
@@ -621,12 +650,16 @@ static int send_frame(const unsigned char *img, size_t pitch, int rgba, const RE
     st.rects += (unsigned)kept;
     st.bytes += n;
     uint64_t t1 = qpc();
-    st.pack_t += t1 - t0;
+    st.presents += acc;
+    add_max(&st.pack_us, &st.pack_max, ticks_us(t1 - t0));
     /* wait until the sender has the last one out, then hand this one over */
     while (WaitForSingleObject(g_done, 200) != WAIT_OBJECT_0)
         if (g_dead || !g_sender)
             return 0;
-    st.wait_t += qpc() - t1;
+    uint64_t t2 = qpc();
+    st.wait_us += ticks_us(t2 - t1);
+    if (t2 > present_t)
+        add_max(&st.age_us, &st.age_max, ticks_us(t2 - present_t));
     if (g_dead)
         return 0;
     g_slot[g_cur].n = n;
@@ -859,7 +892,7 @@ static int gdi_round(uint32_t *seq)
     int ok = 1;
     if (nr) {
         memcpy(gd.prev, gd.bits, (size_t)w * h * 4);
-        st.cap_ms += (double)(qpc() - t0);
+        add_max(&st.copy_us, &st.copy_max, ticks_us(qpc() - t0));
         ok = send_frame(gd.bits, (size_t)w * 4, 0, r, nr, t0, (*seq)++, 1, NULL);
     }
     g_gdi_whole = 0;
@@ -936,29 +969,58 @@ static void send_capture(int up)
     }
 }
 
-static void stats_tick(uint64_t *last, int capture)
+/* The line for a second. "game": how often anything on the screen was
+ * presented (Windows' AccumulatedFrames; not known with GDI). "replaced":
+ * pictures a newer one took the place of before they were sent. "cpu": how
+ * much of the packing's time the thread was running - low means that it
+ * waited for a processor. "faults": the process's page faults. */
+static int g_how; /* the duplication's call: 1 DuplicateOutput1 */
+static void stats_tick(uint64_t *last, int dup)
 {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    uint64_t now = qpc();
-    if (now - *last < (uint64_t)f.QuadPart)
+    static DWORD faults;
+    static int still;
+    uint64_t now = qpc(), us = ticks_us(now - *last);
+    if (us < 1000000)
         return;
-    double secs = (double)(now - *last) / (double)f.QuadPart;
-    char line[256];
-    double ms = 1000.0 / (double)f.QuadPart, nf = st.frames ? st.frames : 1;
-    snprintf(line, sizeof line,
-             "%s: %.1f frames/s, %.1f MB/s, %.1f rects/frame, per frame ms: %.2f capture+copy, %.2f pack "
-             "(%d bit), %.2f waiting for the socket, %.2f send",
-             capture == 1 ? "duplication" : "gdi", st.frames / secs, (double)st.bytes / 1048576.0 / secs,
-             (double)st.rects / nf, st.cap_ms * ms / nf, (double)st.pack_t * ms / nf, g_bpp * 8,
-             (double)st.wait_t * ms / nf, st.sends ? (double)st.send_t * ms / (double)st.sends : 0.0);
-    logf_("%s\n", line);
-    send_msg(FV_STATS, line, strlen(line), NULL, 0);
+    *last = now;
     if (g_state && !g_dead)
         g_state->last_stream_ms = (LONGLONG)GetTickCount64();
+    EnterCriticalSection(&g_st_lock);
+    uint64_t send_us = g_send_us, sends = g_sends, gap = scr_gap_take(&g_gap, GetTickCount64());
+    g_send_us = g_sends = 0;
+    LeaveCriticalSection(&g_st_lock);
+    unsigned dropped = dup_dropped();
+    PROCESS_MEMORY_COUNTERS mc;
+    memset(&mc, 0, sizeof mc);
+    mc.cb = sizeof mc;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &mc, sizeof mc);
+    DWORD nf = mc.PageFaultCount - faults;
+    faults = mc.PageFaultCount;
+    char line[256];
+    if (!st.frames) {
+        if (still++)
+            return;
+        snprintf(line, sizeof line, "%s: no change on the screen", dup ? "duplication" : "gdi");
+    } else {
+        still = 0;
+        double s = (double)us / 1e6, n = 1000.0 * st.frames;
+        char game[32] = "?";
+        if (dup)
+            snprintf(game, sizeof game, "%.0f", (double)st.presents / s);
+        snprintf(line, sizeof line,
+                 "%s: %.1f/s, longest gap %llu ms, game %s/s, %u replaced, %.0f MB/s, %.1f rects; ms (max): copy %.1f (%.0f), "
+                 "pack %.2f (%.1f; cpu %.0f%%), socket %.2f, send %.2f, age %.1f (%.0f); %lu faults",
+                 !dup ? "gdi" : g_how ? "duplication1" : "duplication", st.frames / s, (unsigned long long)gap, game,
+                 dropped, (double)st.bytes / 1048576.0 / s, (double)st.rects / st.frames, (double)st.copy_us / n,
+                 (double)st.copy_max / 1000.0, (double)st.pack_us / n, (double)st.pack_max / 1000.0,
+                 st.pack_tsc ? 100.0 * (double)st.pack_cycles / (double)st.pack_tsc : 0.0, (double)st.wait_us / n,
+                 sends ? (double)send_us / 1000.0 / (double)sends : 0.0, (double)st.age_us / n,
+                 (double)st.age_max / 1000.0, (unsigned long)nf);
+    }
+    logf_("%s\n", line);
+    send_msg(FV_STATS, line, strlen(line), NULL, 0);
     static const struct screen_stats zero;
     st = zero;
-    *last = now;
 }
 
 /* ---- the service ---- */
@@ -1929,7 +1991,8 @@ static int dup_round(uint32_t *seq)
     static struct dup_frame f;
     if (!dup_take(&f, 20))
         return 1;
-    st.cap_ms += (double)f.copy_us / 1e6 * (double)qpc_freq();
+    add_max(&st.copy_us, &st.copy_max, f.copy_us);
+    g_how = f.out.how;
     tell_output(f.out.name, f.out.x, f.out.y, f.out.w, f.out.h, 1);
     RECT full = {0, 0, g_w, g_h};
     int ok = send_frame(f.px, f.pitch, f.rgba, f.nr ? f.rects : &full, f.nr ? f.nr : 1, f.present_t, (*seq)++, f.acc,
@@ -1960,6 +2023,7 @@ static DWORD WINAPI capture_thread(void *arg)
     g_had_dup = 0;
     g_cap_sent = -1;
     DWORD ret = 0;
+    logf_("capture: GDI (%s)\n", g_cap_force_gdi ? "-gdi" : "until a duplication holds");
     if (!g_cap_force_gdi)
         dup_start(wl == 1);
     while (!g_dead && (!g_cap_end || GetTickCount64() < g_cap_end)) {
@@ -1978,7 +2042,7 @@ static DWORD WINAPI capture_thread(void *arg)
              * duplication's frames */
             r = gdi_round(&seq);
             if (r > 0 && live) {
-                logf_("capture: desktop duplication\n");
+                logf_("capture: desktop duplication (it holds)\n");
                 dup = live;
                 g_had_dup = 1;
             }
@@ -1994,7 +2058,7 @@ static DWORD WINAPI capture_thread(void *arg)
                       GetTickCount64() - g_switch_t0);
             g_switch_t0 = 0;
         }
-        stats_tick(&last, dup ? 1 : 2);
+        stats_tick(&last, dup != 0);
         ptrmode_tick();
         ULONGLONG now = GetTickCount64();
         if (!g_gdi_lit && scr_give_up(wl == 1, dup_losses(), dup_ever_live(), now - t_start)) {
@@ -2106,6 +2170,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     InitializeCriticalSection(&g_send_lock);
     InitializeCriticalSection(&g_mark_lock);
+    InitializeCriticalSection(&g_st_lock);
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
     {

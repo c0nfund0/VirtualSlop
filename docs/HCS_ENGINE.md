@@ -466,6 +466,24 @@ frame took 0.37 ms to 24 bits and 0.32 ms to 32 (Ryzen 7800X3D, not in the
 processor's cache; the byte loop before it 1.1 ms), and 2 MB more to send
 cost more than that.
 
+**The log's line for a second** (`vslop-screen.log`; also in vslop's own
+log with `VSLOP_DEBUG=hcs`), only while the picture changes:
+`duplication1: 60.0/s, longest gap 21 ms, game 88/s, 2 replaced, 356 MB/s,
+1.0 rects; ms (max): copy 5.0 (9), pack 0.40 (1.2; cpu 99%), socket 0.05,
+send 2.20, age 8.1 (15); 12 faults`
+
+| Field | |
+| --- | --- |
+| `duplication1`, `duplication`, `gdi` | the capture: `DuplicateOutput1`, `DuplicateOutput`, BitBlt |
+| `N/s`, `longest gap` | pictures packed; the longest time between two of them sent |
+| `game N/s` | how often the screen was presented (Windows' `AccumulatedFrames`), for a full-screen game its frame rate; unknown with GDI |
+| `replaced` | pictures a newer one took the place of before they were sent |
+| `copy` | from the copy's start until the processor can read it (GDI: the BitBlt); high: the graphics card is busy with the game |
+| `pack`, `cpu` | the packing, and how much of it the thread was running; a low `cpu`: it waited for a processor. A high `pack` with a high `cpu`: the memory is slow to read |
+| `socket`, `send` | the wait for the picture before to be sent; sending one |
+| `age` | from the present to the hand-over to the sender |
+| `faults` | the process's page faults in that second |
+
 **Full-screen games and lost duplications.** Microsoft documents that a
 duplication ends (`DXGI_ERROR_ACCESS_LOST`) at a desktop switch, a mode
 change, and a change to or from another full-screen program, and must be
