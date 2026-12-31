@@ -98,8 +98,8 @@ availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#featur
 **2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
 [latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
 and unpack it into a folder of its own. It holds `vslop.exe`,
-`vslop-manager.exe`, `vslop-agent.exe`, the UEFI firmware (OVMF),
-`vslop-tools.iso` (the guest tools disc), `bootdemo.img` (a test
+`vslop-manager.exe`, the UEFI firmware (OVMF),
+`vslop-tools.iso` (the guest tools disc, with the guest agent), `bootdemo.img` (a test
 floppy) and `vslbench.img` (a benchmark floppy, [bench/README.md](bench/README.md)). The programs are not code-signed yet, so Windows SmartScreen may
 warn on the first start ("More info", "Run anyway").
 

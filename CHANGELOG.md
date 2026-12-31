@@ -176,6 +176,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   with a log to replay now opens read-only with the replay held in
   memory, the file unchanged.
 
+### Changed
+- Release packages: the guest agent is only on the guest tools disc
+  (`vslop-tools.iso`, in every package), no longer a separate file beside
+  vslop.
+
 ### Fixed
 - Guest tools: the fast view's service (VSlopScreen) stayed idle when it
   started before Windows showed it Hyper-V's display; it now looks for the

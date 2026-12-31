@@ -129,7 +129,6 @@ jobs:
           name: rel-linux
           path: |
             build/vslop
-            build/vslop-agent
             build/vslop-tools.iso
             build/vslbench.img
             build/licences/
@@ -141,7 +140,6 @@ jobs:
           path: |
             build/vslop.exe
             build/vslop-manager.exe
-            build/vslop-agent.exe
           if-no-files-found: error
 
   firmware:
@@ -300,7 +298,7 @@ jobs:
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"
-          cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe dl/rel-windows-mingw/vslop-agent.exe "$W/"
+          cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe "$W/"   # the guest agent is on vslop-tools.iso only
           cp src-ref/tools/release/NOTICE-tpm.txt "$W/NOTICE.txt"
           mkdir -p "$W/licences" && cp dl/rel-linux/licences/* "$W/licences/"
           cp "${firmware[@]/#/dl/rel-ovmf/}" "$W/"          # beside the manager, which looks for them there
@@ -311,7 +309,7 @@ jobs:
           cp "${firmware[@]/#/dl/rel-ovmf/}" "$M/"
           X=stage/vslop-$L-linux-x86_64
           stage "$X"
-          install -m 755 dl/rel-linux/vslop dl/rel-linux/vslop-agent "$X/"
+          install -m 755 dl/rel-linux/vslop "$X/"
           cp src-ref/tools/release/NOTICE-tpm.txt "$X/NOTICE.txt"
           mkdir -p "$X/licences" && cp dl/rel-linux/licences/libtpms-* "$X/licences/"
           mkdir -p "$X/firmware" && cp "${firmware[@]/#/dl/rel-ovmf/}" "$X/firmware/"
