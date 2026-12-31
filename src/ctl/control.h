@@ -273,6 +273,10 @@ int ctl_cdrom_eject(char *msg, size_t msgn);
  * out of vm.cfg. 1 = done; msg says what or why. */
 int ctl_disk_attach(const char *name, char *msg, size_t msgn);
 int ctl_disk_detach(int port, char *msg, size_t msgn);
+/* A snapshot is being taken or loaded (ctl_snapshot()). After setting it
+ * the snapshot waits for the device lock once: 0 read with the lock held
+ * means none looks at the devices or disks before the lock is let go. */
+int ctl_snapshot_busy(void);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */

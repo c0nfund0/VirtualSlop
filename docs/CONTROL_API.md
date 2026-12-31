@@ -165,13 +165,15 @@ present). A refused insert leaves the old disc in. Snapshots record which
 disc size the drive held: one taken after a change loads only with the
 same disc in (`ERR` says which).
 
-### Disks (hot-plug)
+### Disks (hot-plug, size)
 
 | Command | Since | Reply |
 |---|---|---|
 | `disk` | 0.6 | `OK ahci N NAME; N NAME ...`: each AHCI port with a disk or CD drive, its file name, `(hd)` for the boot disk, `(CD)` for a CD drive (`(empty)` without a disc); `OK ahci none`; `OK ahci (no AHCI controller)` |
 | `disk attach FILE [bus=ahci]` | 0.6 | `OK disk: FILE on AHCI port N (SIZE MB); kept in vm.cfg`: FILE, a bare file name ending in `.img`, `.raw` or (0.7) `.vhd` or `.vhdx` in the VM's folder (`-config`) or else the `-snapdir` folder, onto the first free AHCI port. Never a path |
 | `disk detach N` | 0.6 | `OK disk: FILE off AHCI port N; removed from vm.cfg`: the extra disk on AHCI port N taken off |
+| `disk list` | 0.7 | `DATA N text`: every hard disk (no CDs), one line each: `DISK BUS SIZE_MB grow\|fixed NAME` (NAME, the image's file name, is the rest of the line; control characters in it are `?`). After a `fixed` one, `why DISK REASON`. Ignore lines that begin with another word than these |
+| `disk grow DISK SIZE` | 0.7 | `OK disk: DISK NAME is N MB (was M MB); ...`: the disk made larger while the guest runs; the text after `;` says whether the guest was told and what is left to do in it. The size it has already: `OK disk: DISK NAME is N MB already`. Else `ERR disk grow: ...`, the disk as it was |
 
 What the guest sees is a SATA hot-plug, as a real controller reports
 one: on the port the link comes up (or goes down), PxSERR.DIAG.X and .N
@@ -197,6 +199,34 @@ take|restore`, `snapshot save|load` of a VM folder) and `savestate`
 answer `ERR` until the VM is started again (vm.cfg and snapshots.cfg
 name the disks it started with); a machine snapshot from another set of
 drives refuses to load, as before.
+
+`disk grow` names the disk as `disk list` does: `hd` is the first hard
+disk (`-hda`), whatever its controller; the others are named by their
+place: `virtio1`-`virtio3` (`-drive ...,bus=virtio`, in order), `ahciN`
+(the port), `ideN` (channel * 2 + drive). `hd` may be named by its place
+too (`nvme0`, `virtio0`, `ahci0`, `ide0`). A name holds while the machine
+runs. SIZE is the whole new size as `-resize` takes it: a number of MB, or
+with `M`, `G` or `T`, at most 16T; never smaller than now.
+
+- The guest is told on NVMe (`hd` with `-hd-bus nvme`: the Namespace
+  Attribute Changed event, log page 04h) and virtio-blk (a configuration
+  change interrupt with the new capacity). If its driver does not listen,
+  or none runs yet, the reply says so: the guest sees the size after a
+  rescan or its next start.
+- Refused for a SATA (AHCI) or IDE disk: ATA has no way to tell a disk in
+  use changed its size, and Linux drops one whose size it finds changed.
+  Power off and use `vslop -resize`. An extra AHCI disk can also be
+  detached, resized and attached again.
+- Refused for a read-only disk, while a snapshot is taken or loaded, while
+  the machine is held for a disk (`stat` says why) or crashed, and when
+  the image cannot grow or its flush fails (the disk stays as it was).
+- The partition and file system in the guest stay as they are: extend them
+  there (Windows: Disk Management; Linux: `growpart`, then `resize2fs` or
+  the file system's own tool).
+- A machine snapshot (`snapshot save`) from before does not load any more:
+  the disk has another size (`ERR` says so).
+- The reply comes when the image is flushed; other commands and the
+  guest's devices wait meanwhile. With `-engine hcs`: `ERR`, not yet.
 
 ### Host USB devices (USB/IP)
 

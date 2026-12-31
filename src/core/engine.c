@@ -9,7 +9,7 @@ static const char *const cap_names[ECAP_COUNT] = {
     [ECAP_POWEROFF] = "poweroff", [ECAP_SAVESTATE] = "save-state", [ECAP_SNAPSHOT] = "snapshots",
     [ECAP_SCREENSHOT] = "screenshot", [ECAP_RECORD] = "record", [ECAP_SEND_KEYS] = "send-keys",
     [ECAP_TYPE_TEXT] = "type-text", [ECAP_KBD_LAYOUT] = "typing-layout", [ECAP_LOCK] = "lock",
-    [ECAP_FW_VARS] = "firmware-variables", [ECAP_DISK_HOTPLUG] = "disk-hotplug", [ECAP_CDROM] = "cdrom",
+    [ECAP_FW_VARS] = "firmware-variables", [ECAP_DISK_HOTPLUG] = "disk-hotplug", [ECAP_DISK_GROW] = "disk-grow", [ECAP_CDROM] = "cdrom",
     [ECAP_USB] = "usb", [ECAP_GUEST_CHANNEL] = "guest-channel", [ECAP_FILES] = "files",
     [ECAP_DISPLAY_SWITCH] = "display-switch", [ECAP_SHARE] = "shared-folders", [ECAP_AUDIO] = "audio",
     [ECAP_GPU_PARTITION] = "gpu-partition",
@@ -39,6 +39,7 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_RECORD, "not with -engine hcs yet");
     cap_off(c, ECAP_KBD_LAYOUT, "keys go to Hyper-V as scan codes: the guest's own layout applies");
     cap_off(c, ECAP_DISK_HOTPLUG, "not with -engine hcs yet");
+    cap_off(c, ECAP_DISK_GROW, "not with -engine hcs yet: shut the VM down to change a disk's size");
     cap_off(c, ECAP_CDROM, "changing the disc while the VM runs is not with -engine hcs yet (the guest tools disc and -cdrom go in at the start)");
     cap_off(c, ECAP_USB, "host USB devices are vslop's own USB controller");
     cap_off(c, ECAP_SHARE, "shared folders are vslop's own device");

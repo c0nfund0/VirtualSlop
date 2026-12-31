@@ -321,6 +321,25 @@ static void vblk_pci_add2(void) { virtio_pci_add(&vb_all[2]->v); }
 static void vblk_pci_add3(void) { virtio_pci_add(&vb_all[3]->v); }
 static void (*const vblk_pci_adders[1 + DRIVE_VIRTIO_MAX])(void) = { vblk_pci_add0, vblk_pci_add1, vblk_pci_add2, vblk_pci_add3 };
 
+/* capacity in the configuration space, 512-byte sectors */
+static void vblk_capacity(VirtioDev *v, uint64_t nsec)
+{
+    vb_p32(v->devcfg + 0, (uint32_t)nsec); vb_p32(v->devcfg + 4, (uint32_t)(nsec >> 32));
+}
+
+int vblk_disk_grown(const Disk *d)
+{
+    VB_EACH(p) {
+        if (p->disk != d || !p->v.pci) continue;
+        vblk_capacity(&p->v, d->nsec);
+        p->v.cfg_gen++;   /* a driver between the capacity's two halves reads them again */
+        if (!(p->v.status & VIRTIO_S_DRIVER_OK) || (p->v.status & VIRTIO_S_NEEDS_RST)) return 0;
+        vio_irq_config(&p->v);
+        return 1;
+    }
+    return 0;
+}
+
 /* One device: k = 0 is -hda's (VBLK_SLOT), 1.. -drive's extras. */
 static void vblk_register_one(int k, Disk *d)
 {
@@ -339,7 +358,7 @@ static void vblk_register_one(int k, Disk *d)
     else v->dev_features |= VBLK_F_DISCARD | VBLK_F_WRITE_ZEROES;
     uint8_t *cfg = v->devcfg;
     memset(cfg, 0, 60);
-    vb_p32(cfg + 0, (uint32_t)d->nsec); vb_p32(cfg + 4, (uint32_t)(d->nsec >> 32));   /* capacity, 512-byte sectors */
+    vblk_capacity(v, d->nsec);
     vb_p32(cfg + 8, VBLK_SEG_SIZE);            /* size_max */
     vb_p32(cfg + 12, VBLK_SEG_MAX);            /* seg_max */
     vb_p32(cfg + 20, 512);                     /* blk_size */

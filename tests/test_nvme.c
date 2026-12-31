@@ -30,6 +30,13 @@
  *   - snapshots: refused while held; the section round-trips; truncated,
  *     newer-layout and inconsistent sections are refused and change
  *     nothing;
+ *   - the disk made larger while the driver runs (`disk grow hd SIZE`):
+ *     the Namespace Attribute Changed event once per read of the Changed
+ *     Namespace List, kept until a request is outstanding, the notice
+ *     enabled and the queue has room; Identify's new size, the new blocks
+ *     written and read, what was there intact, a write queued behind the
+ *     grow; refusals (smaller, held, crashed, snapshot, a failed flush);
+ *     snapshots with the event pending; gone with a controller reset;
  *   - shutdown (CC.SHN) and controller reset.
  * tests/test_nvme.sh runs it under ASan and UBSan.
  */
@@ -404,6 +411,7 @@ static void test_admin(void)
           "VID, SN, MN");
     CHECK(b[77] == NVME_MDTS && b[512] == 0x66 && b[513] == 0x44 && b[516] == 1 && b[520] == 0x0C && b[525] == 1,
           "MDTS, SQES, CQES, NN, ONCS (DSM, Write Zeroes), VWC");
+    CHECK(b[92] == 0 && b[93] == 1 && !b[94] && !b[95], "OAES: namespace attribute notices only");
     CHECK(b[80] == 0 && b[81] == 4 && b[82] == 1 && b[259] == NVME_AER_MAX - 1 && !memcmp(b + 768, "nqn.", 4), "VER, AERL, SUBNQN");
     /* Identify namespace */
     cmd_init(c, 0x06, 1); cprp(c, IDB, 0); cdw(c, 10, 0);
@@ -836,7 +844,7 @@ static void test_snapshot(void)
     b.p[12] = NVME_SNAP_VERSION + 1;
     r = (SnapRd){ b.p + 12, b.n - 12, 0, 0 };
     CHECK(!snap_load_nvme(&r, 1) && strstr(snap_err, "layout"), "a newer layout refused: %s", snap_err);
-    b.p[12] = NVME_SNAP_VERSION;
+    b.p[12] = 1;
     /* inconsistent values: one byte at a time pushed to a hostile value
      * must be either refused or describe a state that still checks out */
     int applied_bad = 0;
@@ -871,13 +879,170 @@ static void test_snapshot(void)
     CHECK(!snap_load_nvme(&r, 0) && strstr(snap_err, "size"), "another disk size refused");
     hd.nsec--;
     /* a machine without the controller */
-    uint8_t none[2] = { NVME_SNAP_VERSION, 0 };
+    uint8_t none[2] = { 1, 0 };
     SnapRd r0 = { none, 2, 0, 0 };
     CHECK(!snap_load_nvme(&r0, 0) && strstr(snap_err, "-hd-bus nvme"), "taken without -hd-bus nvme: refused here");
     CHECK(snap_nvme_needed() != NULL, "an old snapshot (no section) is refused on this machine");
     free(b.p);
     nvme_poll();
     CHECK(rw(0, 70100, 8, BUF) == 0 && ram_has(BUF, 70100, 4096, 13), "still works");
+}
+
+/* ---- the disk made larger while the driver runs */
+static uint64_t id_blocks(void)
+{
+    uint8_t c[64];
+    uint64_t n;
+    cmd_init(c, 0x06, 1); cprp(c, IDB, 0);
+    if (admin(c, NULL)) return 0;
+    g_get(IDB, &n, 8);
+    return n;
+}
+static uint16_t aer_post(void)
+{
+    uint8_t c[64];
+    cmd_init(c, 0x0C, 0); post_only(0, c); ring(0);
+    uint16_t cid; memcpy(&cid, c + 2, 2);
+    return cid;
+}
+static int log_changed(int rae, uint32_t *first)   /* log page 04h, whole; its status */
+{
+    uint8_t c[64];
+    memset(gpa_ptr(IDB, 4096), 0xEE, 4096);
+    cmd_init(c, 0x02, 0xFFFFFFFFu); cprp(c, IDB, 0); cdw(c, 10, 4u | (rae ? 1u << 15 : 0) | 1023u << 16);
+    int st = admin(c, NULL);
+    g_get(IDB, first, 4);
+    if (!st) for (uint32_t i = 4; i < 4096; i++) if (gpa_ptr(IDB, 4096)[i]) return -9;
+    return st;
+}
+static int set_aec(uint32_t v)
+{
+    uint8_t c[64];
+    cmd_init(c, 0x09, 0); cdw(c, 10, 0x0B); cdw(c, 11, v);
+    return admin(c, NULL);
+}
+#define EV_NS 0x00040002u   /* notice, namespace attribute changed, log page 04h */
+static void test_grow(void)
+{
+    const uint64_t MBs = 2048;   /* sectors in 1 MB */
+    uint8_t c[64];
+    uint32_t first;
+    Cqe e;
+    CHECK(drv_up(), "up");
+    CHECK(create_cq(1, IOCQ, IOQN, 1, 1, 0) == 0 && create_sq(1, IOSQ, IOQN, 1) == 0, "queue pair 1");
+    CHECK(id_blocks() == 128 * MBs, "128 MB before");
+    fill_ram(BUF, 100, 65536, 21);
+    CHECK(rw(1, 100, 128, BUF) == 0 && rw(1, 128 * MBs - 128, 128, BUF) == 0, "data at the start and the old end");
+    CHECK(rw(1, 128 * MBs, 8, BUF) == 0x80, "past the old end: LBA out of range");
+    const char *r = ctl("disk list");
+    CHECK(!strncmp(r, "DATA ", 5) && strstr(r, "\nhd nvme 128 grow disk.raw\n"), "disk list: %s", r);
+
+    /* refused, nothing changed */
+    static const char *const bad[] = { "disk grow hd 127", "disk grow hd 0", "disk grow hd -5", "disk grow hd 17T", "disk grow hd 1x",
+        "disk grow hd 99999999999999999999999", "disk grow hd", "disk grow", "disk grow hd 200 300", "disk grow nvme1 200", "disk grow virtio0 200",
+        "disk grow ahci0 200", "disk grow disk.raw 200", "disk grow ../disk.raw 200", "disk grow hdhdhdhdhdhdhd 200", "disk list x" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!strncmp(r = ctl(bad[i]), "ERR ", 4), "refused: %s -> %s", bad[i], r);
+    LOCK(); disk_hold = DG_FULL; UNLOCK();
+    CHECK(strstr(r = ctl("disk grow hd 129"), "ERR disk grow: the machine is held"), "a held machine: %s", r);
+    LOCK(); disk_hold = DG_RUN; UNLOCK();
+    ATOM_XCHG(&vm_crashed, 1);
+    CHECK(strstr(r = ctl("disk grow hd 129"), "crashed"), "a crashed machine: %s", r);
+    ATOM_XCHG(&vm_crashed, 0);
+    hd.ro = 1;
+    CHECK(strstr(r = ctl("disk grow hd 129"), "read-only") && strstr(ctl("disk list"), "fixed disk.raw\nwhy hd it is read-only\n"), "a read-only disk: %s", r);
+    hd.ro = 0;
+    stub_flush_fail = 1;
+    CHECK(!strncmp(r = ctl("disk grow hd 129"), "ERR disk grow: disk.raw: ", 25), "the image cannot be flushed: %s", r);
+    stub_flush_fail = 0;
+    CHECK(hd.nsec == 128 * MBs && host_size(hd.h) == DSZ && !nv.ns_changed && id_blocks() == 128 * MBs, "refusals changed nothing");
+    CHECK(!strncmp(r = ctl("disk grow nvme0 128"), "OK disk: nvme0 disk.raw is 128 MB already", 41) && !nv.ns_changed, "the same size: %s", r);
+
+    /* the guest did not ask for the notice: no event, an identify has the size */
+    uint16_t cid = aer_post();
+    r = ctl("disk grow hd 129");
+    CHECK(!strncmp(r, "OK disk: hd disk.raw is 129 MB (was 128 MB); the guest runs no driver that listens", 80), "grown, not told: %s", r);
+    CHECK(!reap(0, &e) && id_blocks() == 129 * MBs && hd.fsize == 129ull << 20, "no event; Identify has 129 MB");
+    /* enabling the notice later sends what is due */
+    post_only(0, (cmd_init(c, 0x09, 0), cdw(c, 10, 0x0B), cdw(c, 11, 0x100), c)); ring(0);
+    CHECK(reap(0, &e) && e.st == 0 && reap(0, &e) && e.cid == cid && e.st == 0 && e.dw0 == EV_NS, "enabled: the event (%08X)", e.dw0);
+    CHECK(log_changed(1, &first) == 0 && first == 1 && nv.ns_changed, "the list names namespace 1; Retain keeps it");
+    CHECK(log_changed(0, &first) == 0 && first == 1 && !nv.ns_changed && !nv.ns_sent, "read: cleared");
+    CHECK(log_changed(0, &first) == 0 && first == 0, "then empty");
+
+    /* the usual way: a request outstanding, the event at once, with its interrupt */
+    cid = aer_post();
+    CHECK(!reap(0, &e), "outstanding");
+    unsigned irq0 = stub_msi_n;
+    r = ctl("disk grow hd 160M");
+    CHECK(!strncmp(r, "OK disk: hd disk.raw is 160 MB (was 129 MB); the guest is told: ", 64), "grown: %s", r);
+    CHECK(reap(0, &e) && e.cid == cid && e.dw0 == EV_NS && e.sqid == 0 && nv.naer == 0 && stub_msi_n == irq0 + 1, "the event, one interrupt");
+    /* masked until the log is read: a second grow sends nothing yet */
+    cid = aer_post();
+    CHECK(!strncmp(ctl("disk grow hd 192"), "OK", 2) && !reap(0, &e), "a second grow before the log is read: masked");
+    CHECK(id_blocks() == 192 * MBs, "Identify: 192 MB");
+    CHECK(log_changed(0, &first) == 0 && first == 1 && !reap(0, &e), "one read covers both");
+    CHECK(!strncmp(ctl("disk grow hd 200"), "OK", 2) && reap(0, &e) && e.cid == cid, "and the next grow is told again");
+    CHECK(log_changed(0, &first) == 0, "read");
+    /* no request outstanding: due until one comes */
+    CHECK(!strncmp(ctl("disk grow hd 208"), "OK", 2) && !reap(0, &e) && nv.ns_changed && !nv.ns_sent, "no request outstanding: due");
+
+    /* a snapshot meanwhile keeps the event; the older layout otherwise */
+    SnapBuf b = save_body();
+    CHECK(b.p[12] == 2, "pending: layout 2");
+    SnapRd rd = { b.p + 12, b.n - 12, 0, 0 };
+    nv.ns_changed = 0; nv.ns_sent = 1;
+    CHECK(snap_load_nvme(&rd, 1) && nv.ns_changed && !nv.ns_sent, "and back");
+    static const uint8_t evs[] = { 0, 2, 4, 5, 0xFF };
+    for (size_t i = 0; i < sizeof evs; i++) {
+        b.p[b.n - 1] = evs[i];
+        rd = (SnapRd){ b.p + 12, b.n - 12, 0, 0 };
+        CHECK(!snap_load_nvme(&rd, 1), "event state %u refused", evs[i]);
+    }
+    rd = (SnapRd){ b.p + 12, b.n - 13, 0, 0 };
+    CHECK(!snap_load_nvme(&rd, 1), "layout 2 cut short refused");
+    free(b.p);
+    cid = aer_post();
+    CHECK(reap(0, &e) && e.cid == cid && e.dw0 == EV_NS, "a request comes: completed at once");
+    CHECK(log_changed(0, &first) == 0 && first == 1, "read");
+    b = save_body();
+    CHECK(b.p[12] == 1, "nothing pending: layout 1, as older vslops read");
+    hd.nsec -= MBs;
+    rd = (SnapRd){ b.p + 12, b.n - 12, 0, 0 };
+    CHECK(!snap_load_nvme(&rd, 0) && strstr(snap_err, "size"), "a snapshot of another size refused");
+    hd.nsec += MBs;
+    free(b.p);
+
+    /* the admin completion queue full: the event waits for room */
+    cid = aer_post();
+    uint32_t head = nv.cq[0].head;
+    nv.cq[0].head = (nv.cq[0].tail + 1) % nv.cq[0].size;
+    CHECK(!strncmp(ctl("disk grow hd 210"), "OK", 2) && nv.naer == 1 && !nv.ns_sent, "queue full: due");
+    nv.cq[0].head = head;
+    mw(0x1004, 4, head);
+    CHECK(reap(0, &e) && e.cid == cid && e.dw0 == EV_NS, "room: sent");
+    CHECK(log_changed(0, &first) == 0, "read");
+
+    /* the new blocks, what was there, the new end; a write queued before the
+     * grow (its doorbell not rung) for a block that only then exists */
+    CHECK(ram_has(BUF, 100, 65536, 21) && file_has(100, 65536, 21), "the old data");
+    CHECK(rw(0, 128 * MBs, 128, BUF + 0x100000) == 0 && ram_has(BUF + 0x100000, 0, 65536, 0), "new blocks read zeros");
+    uint64_t end = 256 * MBs, p1, p2;
+    fill_ram(BUF, end - 8, 4096, 22);
+    make_prps(BUF, 4096, &p1, &p2);
+    cmd_init(c, 0x01, 1); cprp(c, p1, p2); cdw(c, 10, (uint32_t)(end - 8)); cdw(c, 12, 7);
+    post_only(1, c);
+    CHECK(!strncmp(ctl("disk grow hd 256M"), "OK", 2), "256 MB");
+    ring(1);
+    CHECK(reap(1, &e) && e.st == 0 && file_has(end - 8, 4096, 22), "the last new block written");
+    CHECK(rw(1, end, 8, BUF) == 0x80 && rw(1, end - 4, 8, BUF) == 0x80, "past the new end: LBA out of range");
+    CHECK(file_has(100, 65536, 21), "the first data still there");
+
+    /* a controller reset: nothing due any more, the driver identifies anew */
+    CHECK(nv.ns_changed, "due");
+    CHECK(drv_up() && !nv.ns_changed && id_blocks() == end, "after a reset: no event, the size");
+    mw(0x14, 4, 0);
+    CHECK(strstr(r = ctl("disk grow hd 257"), "the guest runs no driver") && !nv.ns_changed, "no driver: %s", r);
+    CHECK(drv_up() && id_blocks() == 257 * MBs, "it sees it when it starts");
 }
 
 static void test_shutdown(void)
@@ -910,6 +1075,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "-- budget\n");   test_budget();
     fprintf(stderr, "-- full\n");     test_full();
     fprintf(stderr, "-- snapshot\n"); test_snapshot();
+    fprintf(stderr, "-- grow\n");     test_grow();
     fprintf(stderr, "-- shutdown\n"); test_shutdown();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

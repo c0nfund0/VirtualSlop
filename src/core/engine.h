@@ -37,6 +37,7 @@ enum {
     ECAP_LOCK,           /* lock the guest's session (Win+L cannot be taken from the host) */
     ECAP_FW_VARS,        /* the firmware's variables kept between runs (UEFI store) */
     ECAP_DISK_HOTPLUG,   /* attach and detach disks while running */
+    ECAP_DISK_GROW,      /* make a disk larger while running */
     ECAP_CDROM,          /* a CD drive (guest tools disc) */
     ECAP_USB,            /* host USB devices */
     ECAP_GUEST_CHANNEL,  /* the guest agent's channel: clipboard, files, power, clock */

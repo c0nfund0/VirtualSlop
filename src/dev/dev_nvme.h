@@ -24,12 +24,13 @@
  *   Admin commands: Create/Delete I/O SQ and CQ, Identify (controller,
  *   namespace, active namespace list, namespace identification
  *   descriptors), Get Log Page (error information, SMART / health,
- *   firmware slot), Set/Get Features (arbitration, power management,
+ *   firmware slot, changed namespace list), Set/Get Features (arbitration, power management,
  *   temperature threshold, error recovery, volatile write cache, number of
  *   queues, interrupt coalescing and vector configuration, write
  *   atomicity, asynchronous event configuration), Abort (never aborts),
- *   Asynchronous Event Request (held, never completed: no events are
- *   raised).
+ *   Asynchronous Event Request (one event: Namespace Attribute Changed,
+ *   when the owner made the disk larger, nvme_disk_grown(), and the guest
+ *   enabled the notice in feature 0Bh).
  *   NVM commands: Read, Write (FUA honoured), Flush, Write Zeroes and
  *   Dataset Management's deallocate (writable disks only: disk_discard(),
  *   the path ATA TRIM and virtio-blk DISCARD take).
@@ -94,7 +95,7 @@
 #define NVME_KICK_CMDS   1024u                  /* commands per doorbell or poll */
 #define NVME_AER_MAX     4                      /* outstanding Asynchronous Event Requests (AERL + 1) */
 #define NVME_WZ_MAX      65536u                 /* blocks in one Write Zeroes (its NLB field's limit) */
-#define NVME_SNAP_VERSION 1                     /* section NVM0's layout */
+#define NVME_SNAP_VERSION 2                     /* section NVM0's newest layout (1 is still written: dev_nvme.c) */
 
 typedef struct { uint64_t base; uint32_t size, head, tail; uint16_t cqid; uint8_t on; } NvmeSq;
 typedef struct { uint64_t base; uint32_t size, head, tail; uint16_t iv; uint8_t on, ien, phase, irq_due; } NvmeCq;
@@ -116,6 +117,8 @@ struct nvme_state {
     uint32_t f_ivc[NVME_NVEC];
     uint16_t aer_cid[NVME_AER_MAX];    /* outstanding Asynchronous Event Requests */
     uint8_t naer;
+    uint8_t ns_changed;                /* the disk grew: log page 04h names the namespace until it is read */
+    uint8_t ns_sent;                   /* its event was sent: no other until the log is read */
     uint8_t held;                      /* held_cmd waits for the retry (disk_guard.h) */
     uint16_t held_sq;
     uint8_t held_cmd[64];
@@ -128,6 +131,13 @@ extern struct nvme_state nv;
 void nvme_register(void);
 int nvme_present(void);               /* this machine has the controller (-hd-bus nvme with a disk) */
 void nvme_poll(void);
+/* The disk (-hda's, nv.disk->nsec) was made larger, no command being run
+ * (lock held: commands run whole under it; the caller checked that none is
+ * held, disk_hold). 1 = the guest enabled the notice: its driver is told
+ * now, or as soon as it has an event request outstanding. 0 = it did not,
+ * or runs no driver yet: it sees the size when it next identifies the
+ * namespace (a rescan, a restart). */
+int nvme_disk_grown(void);
 int nvme_busy(const char **why);       /* a snapshot must wait */
 void snap_save_nvme(SnapBuf *out);
 int snap_load_nvme(SnapRd *r, int apply);
