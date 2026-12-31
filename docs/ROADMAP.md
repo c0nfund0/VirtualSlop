@@ -915,7 +915,7 @@ live guest), and save/load for every device module after Stage 2.
 
 ## Stage H - change a running VM: memory, CPUs, disks (owner, 2026-12-31)
 
-Not started; proposed for after 0.7.0. The owner wants all three from both
+For 0.7.0 (owner, 2026-12-31). The owner wants all three from both
 vslop-manager and the VM's window: one control-port command each, which
 both call, checked in vslop (engine capabilities, docs/ENGINES.md), and
 the new value written to vm.cfg so the next start keeps it.
