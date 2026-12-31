@@ -27,7 +27,7 @@ if [ "${LINKS_WINE:-}" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null &&
     ln -s ../out $W/vm/lead; ln -s ../vm-other $W/vm/side; ln -s in $W/vm/leadin; ln -s ../out/hosts $W/vm/flink; ln -s vm $W/vmlink
     x86_64-w64-mingw32-windres src/vslop.rc -O coff -o $B/res.o   # the manifest: paths are UTF-8
     x86_64-w64-mingw32-gcc $CF -static -o $B/test_vmfolder_links.exe tests/test_vmfolder_links.c $MACHINE_SRCS $CTL_SRCS $HOST_WIN \
-        src/host/host_audio.c $B/res.o -lws2_32 -liphlpapi -lbcrypt -ladvapi32 -lwinmm -lm
+        src/host/host_audio.c $B/res.o -lws2_32 -liphlpapi -lbcrypt -ladvapi32 -lwinmm -lole32 -lm
     WINEDEBUG=-all timeout 120 wine $B/test_vmfolder_links.exe "$(WINEDEBUG=-all winepath -w "$PWD/$W" 2>/dev/null)" >$B/wlog 2>&1 ||
         { grep -v '^vslop:' $B/wlog; echo "FAIL: links in a VM's folder, Windows side (Wine)"; exit 1; }
     msg="$msg; under Wine: $(tr -d '\r' <$B/wlog | tail -n 1)"
