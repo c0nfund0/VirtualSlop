@@ -296,6 +296,14 @@ static void test_docs(void)
     if (jw_text(&w)) save("doc-gpu.json", jw_text(&w), strlen(jw_text(&w)));
     jw_free(&w);
     jw_init(&w);
+    CHECK(hcs_doc_memory(&w, 6144) && !strcmp(jw_text(&w),
+          "{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Memory/SizeInMB\",\"RequestType\":\"Update\",\"Settings\":6144}"),
+          "memory: %s", jw_text(&w));
+    jw_free(&w);
+    jw_init(&w);
+    CHECK(!hcs_doc_memory(&w, 0) && !hcs_doc_memory(&w, 4097) && !hcs_doc_memory(&w, HCS_MEM_MB_MAX + 2) && !hcs_doc_memory(&w, UINT64_MAX), "memory: bounds");
+    jw_free(&w);
+    jw_init(&w);
     CHECK(hcs_doc_shutdown(&w) && !strcmp(jw_text(&w), "{\"Mechanism\":\"IntegrationService\",\"Type\":\"Shutdown\"}"),
           "shutdown: %s", jw_text(&w));
     if (jw_text(&w)) save("doc-shutdown.json", jw_text(&w), strlen(jw_text(&w)));
