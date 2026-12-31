@@ -19,6 +19,10 @@
 #include <string.h>
 #include "net/net_inet.h"   /* -Isrc; linked with src/host/host_win.c */
 
+/* host_win.c's openers of the files a vm.cfg names, not used here */
+int cfg_confined(const char *path, size_t *dirlen) { (void)path; (void)dirlen; return 0; }
+int hfs_name_ok_host(const char *s, size_t n) { (void)s; (void)n; return 0; }
+
 int ctl_pipe_name_ok(const char *s) { (void)s; return 1; }   /* host_win.c's pipe code needs it; not used here */
 
 static int fails, checks;

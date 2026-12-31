@@ -218,6 +218,8 @@ static int ds_vm_confine(const DsVm *vm)
         if (!dsnap_image_allowed(vm->folder, &vm->t.img[i]))
             return ds_fail("snapshot: %s names %s, outside the VM's folder and not one of vm.cfg's disks;\n"
                            "  vslop does not open or change it (SECURITY.md AUD-03)", DSNAP_FILE, vm->t.img[i].path);
+    if (!dsnap_path_inside(vm->folder, DSNAP_DIR))   /* new images and states go there (SEC-015) */
+        return ds_fail("snapshot: the VM's folder %s is a link that leads out of the VM's folder; vslop does not write there", DSNAP_DIR);
     return 1;
 }
 static void ds_unlock(DsVm *vm);
@@ -1251,6 +1253,10 @@ int dsnap_resume_prepare(const char *cfg, char **path, uint32_t *snap, char file
         ds_resume_name(sc.name, snap, file);
         snprintf(rel, sizeof rel, "%s/%s", DSNAP_DIR, sc.name);
         r = 1;
+        if (!dsnap_path_inside(vm.folder, rel)) {   /* resumed, then deleted: never through a link that leads out */
+            snprintf(msg, msgn, "%s is a link that leads out of the VM's folder; its saved state is not used", rel);
+            r = -1;
+        }
     } else if (vm.have) {
         DsSnap *s = dsnap_find(&vm.t, DSNAP_SAVED);
         const char *why = NULL;
