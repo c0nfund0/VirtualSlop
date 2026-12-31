@@ -481,6 +481,7 @@ for kind in raw vdi vhd vhdx; do
         done
         rm -rf $L.0; cp -a $L $L.0
     done
+    rm -rf $L $L.0                                       # (150 MB a kind)
 done
 
 # 8. vslop -resize (0.4): raw and dynamic VDI grown, compared with qemu-img;
