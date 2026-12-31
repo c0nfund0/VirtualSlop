@@ -386,6 +386,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   queue notifies off the doorbells; on Linux they are doorbells by
   default again, as virtio-blk's (`VSLOP_DEBUG=dboff` turns them off;
   Windows keeps them off unless `VSLOP_DEBUG=doorbells`).
+- Windows: the VM window did not move while dragged by its title bar; it
+  jumped to the new place when the mouse button was released. It now
+  follows the mouse, and the picture is repainted at most 30 times a
+  second (without smoothing) while the window is moved or resized.
+  `VSLOP_DEBUG=frame` prints each move: how long, how many steps, the
+  "show window contents while dragging" setting.
 
 ## [0.6.5] - 2026-12-28
 

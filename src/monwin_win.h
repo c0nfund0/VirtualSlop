@@ -28,6 +28,8 @@
  *    window (main or monitor), moving over another of the VM's windows
  *    moves the tablet to that monitor's place in the desktop, and the
  *    button-up lands there (mon_drag_move(), display_drag_pick());
+ *  - dragged by its title bar it follows the mouse, as the main window
+ *    (vmw_move_msg(), vmwin_win.h);
  *  - its X disconnects the monitor, as pulling its cable
  *    (vgpu_monitor_set(): the guest sees it go) and hides the window;
  *    Devices > Monitors (also in the host key's menu) and the control
@@ -128,7 +130,8 @@ static void mon_paint(HWND hw, int k, HDC dc)
     int v[4];
     display_view(rc.right, rc.bottom, w, h, v);
     win_bars(dc, &rc, v);
-    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) ? COLORONCOLOR : HALFTONE);
+    /* smooth only when shrinking, and not while a window is moved or resized (vmw_mv: HALFTONE costs the most) */
+    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) || vmw_mv.active ? COLORONCOLOR : HALFTONE);
     SetBrushOrgEx(dc, 0, 0, NULL);
     StretchDIBits(dc, v[0], v[1], v[2], v[3], 0, 0, w, h, pix[k], &bi, DIB_RGB_COLORS, SRCCOPY);
 }
@@ -225,6 +228,7 @@ static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     int k = mon_head(h);
     if (!k) return DefWindowProcA(h, m, w, l);
+    vmw_move_msg(h, m, l);   /* dragged by its title bar: follows the mouse (vmwin_win.h); never handled */
     switch (m) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR:
         return wndproc(g_hwnd, m, w, l);   /* one keyboard: as typed into the main window */
@@ -236,6 +240,7 @@ static LRESULT CALLBACK mon_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         EndPaint(h, &ps);
         return 0; }
     case WM_ERASEBKGND: return 1;
+    case WM_EXITSIZEMOVE: InvalidateRect(h, NULL, FALSE); break;   /* the picture at full quality again */
     case WM_SETCURSOR:
         if (LOWORD(l) == HTCLIENT && input_tablet_active()) { SetCursor(NULL); return TRUE; }   /* the guest draws its own */
         break;
@@ -341,7 +346,7 @@ static void mon_paint_step(void)
         (void)display_take_dirty_head(k, r);   /* the whole window: the area is not needed */
         InvalidateRect(mon_hwnd[k], NULL, FALSE);
         next_full[k] = t + 250000000ull;
-        LONG hz = g_refresh_hz;
+        LONG hz = vmw_mv.active ? 30 : g_refresh_hz;   /* a window is being moved or resized: rarer */
         next_ok[k] = t + 1000000000ull / (uint64_t)(hz > 0 ? hz : 60) - 500000ull;
     }
 }

@@ -3649,6 +3649,7 @@ static void paint_step(int parked)
     }
     last_sig = sig;
     LONG hz = g_refresh_hz;
+    if (vmw_mv.active) hz = 30;   /* the window is being moved or resized: its thread runs Windows' loop (vmwin_win.h) */
     next_ok = t + 1000000000ull / (uint64_t)(hz > 0 ? hz : 60) - 500000ull;   /* half a ms early: the 1 ms loop */
 }
 
@@ -4002,7 +4003,8 @@ static int render_fb(HDC dc)
     int v[4];
     display_view(rc.right, rc.bottom, w, h, v);
     win_bars(dc, &rc, v);
-    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) ? COLORONCOLOR : HALFTONE);   /* smooth only when shrinking */
+    /* smooth only when shrinking, and not while the window is moved or resized (HALFTONE costs the most) */
+    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) || vmw_mv.active ? COLORONCOLOR : HALFTONE);
     SetBrushOrgEx(dc, 0, 0, NULL);
     StretchDIBits(dc, v[0], v[1], v[2], v[3], 0, 0, w, h, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
     return 1;
@@ -5000,6 +5002,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         EndPaint(h, &ps);
         return 0; }
     case WM_ERASEBKGND: return 1;
+    case WM_EXITSIZEMOVE:   /* the move or resize is over (vmw_move_msg()): the picture at full quality */
+        InvalidateRect(h, NULL, FALSE);
+        if (debug_on("frame", &frame_seen, &frame_on)) {
+            BOOL full = FALSE;
+            SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, &full, 0);
+            fprintf(stderr, "frame: window moved or resized for %lu ms: %u WM_MOVING, %u moved by vslop; "
+                    "show window contents while dragging: %s\n", (unsigned long)(GetTickCount() - vmw_mv.since),
+                    vmw_mv.moving, vmw_mv.applied, full ? "on" : "off");
+        }
+        break;
     case WM_SETCURSOR:
         /* While the guest reads the USB tablet it draws its own pointer
          * where the host's is (absolute positions, no grab): hide the
