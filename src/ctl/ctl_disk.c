@@ -60,6 +60,7 @@ int ctl_disks(CtlDiskInfo *out, int max)
         snprintf(o->bus, sizeof o->bus, "%s", cd_bus_names[c.bus]);
         o->bytes = c.d->nsec * 512;
         o->why = cd_fixed(&c);
+        o->brief = !o->why ? NULL : c.d->ro ? "read-only" : "SATA or IDE: only while the VM is off";
         cd_name(&c, o->name, sizeof o->name);
     }
     UNLOCK();

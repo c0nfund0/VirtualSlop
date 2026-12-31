@@ -2525,6 +2525,7 @@ static void tools_default(char *out, size_t n)
  * (manager_engine.h: engine_caps() and which engine reads an option).
  * g_set_vm: the dialog's VM as it was read (its "guest-os" and "tpm"). */
 static const MgrVm *g_set_vm;
+static const VmItem *g_set_it;   /* and its item: ui_disk_size_state() (manager_disk_win.h) */
 /* An engine switch of a VM whose Windows uses BitLocker (manager_engine.h
  * "BitLocker and engines"): its disks read, read-only and never while the
  * VM runs; a dialog when one has a BitLocker volume or one could not be
@@ -2775,6 +2776,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_BOOT, vm->boot);
         CheckDlgButton(d, IDC_USB, vm->usb ? BST_CHECKED : BST_UNCHECKED);
         g_set_vm = vm;
+        g_set_it = it;
         {   /* Engine (0.7.0): engine_desc() names them; the GPU's shield (an elevation prompt at start) */
             MgrEngineSel es;
             mgr_engine_sel(vm, &es);
@@ -2953,7 +2955,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 int s = ui_lv_sel(d, IDC_DISKS);
                 EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
                 EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
-                EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
+                ui_disk_size_state(d, s);
             }
             if (h->idFrom == IDC_NICS) { int s = ui_lv_sel(d, IDC_NICS); EnableWindow(GetDlgItem(d, IDC_NIC_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_NIC_REMOVE), s >= 0); }
             if (h->idFrom == IDC_SHARELIST) { int s = ui_lv_sel(d, IDC_SHARELIST); EnableWindow(GetDlgItem(d, IDC_SHARE_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_SHARE_REMOVE), s >= 0); }
@@ -5590,6 +5592,41 @@ static int selftest(const wchar_t *libarg)
             ST(g_run[sl].paused && !wcscmp(st, L"paused"), "a pause seen through stat (%ls)", st);
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
             ST(!g_run[sl].paused, "Resume after it");
+        }
+        if (sl >= 0) {   /* Size... of the running VM's disks (0.7): `disk list`, `disk grow` (the stand-in's answers) */
+            const VmItem *vi = &g_vms[i1];
+            MgdGrow g;
+            char why[1400];
+            ST(mgd_grow_ask(vi, "D:\\VMs\\DISK.img", &g, why, sizeof why, 5000) && g.grow && !strcmp(g.id, "hd") && g.mb == 2048, "disk list: the boot disk: %s", why);
+            mgd_grow_run(GetDesktopWindow(), vi, &g, 4);
+            ST(strstr(g_st_last_ask, "disk.img is 4096 MB (was 2048 MB)") && strstr(g_st_last_ask, "extend the partition"), "disk grow: done: %s", g_st_last_ask);
+            mgd_grow_run(GetDesktopWindow(), vi, &g, 5);
+            ST(strstr(g_st_last_ask, "disk grow: disk.img: no room") != NULL, "disk grow: a refusal shown: %s", g_st_last_ask);
+            mgd_grow_why(vi, "disk.img", why, sizeof why);
+            ST(!why[0], "an NVMe disk: Size... stays on: %s", why);
+            mgd_grow_why(vi, "sata.img", why, sizeof why);
+            ST(strstr(why, "Size while the VM runs: a SATA") != NULL, "a SATA disk: off, with why: %s", why);
+            ST(!mgd_grow_ask(vi, "gone.img", &g, why, sizeof why, 5000) && strstr(why, "does not use this file"), "a disk the VM does not have: %s", why);
+            disk_size_dialog(GetDesktopWindow(), vi, "sata.img");
+            ST(strstr(g_st_last_ask, "sata.img: a SATA") != NULL, "Size... of a SATA disk while it runs: refused: %s", g_st_last_ask);
+            HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
+            ST(sd != NULL, "settings of the running VM");
+            if (sd) {
+                wchar_t n0[400] = L"", n1[400] = L"", n2[400] = L"";
+                GetDlgItemTextW(sd, 3301, n0, 400);
+                memset(&g_drv[1], 0, sizeof g_drv[1]);
+                g_drv[1].role = DR_EXTRA;
+                snprintf(g_drv[1].d.file, sizeof g_drv[1].d.file, "sata.img");
+                g_ndrv = 2;
+                ui_drives_show(sd);
+                ui_disk_size_state(sd, 1);
+                GetDlgItemTextW(sd, 3301, n1, 400);
+                ST(!IsWindowEnabled(GetDlgItem(sd, IDC_DISK_SIZE)) && wcsstr(n1, L"a SATA"), "Storage: Size... greyed with why: %ls", n1);
+                ui_disk_size_state(sd, 0);
+                GetDlgItemTextW(sd, 3301, n2, 400);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_DISK_SIZE)) && n0[0] && !wcscmp(n0, n2), "the boot disk: on, the page's text back: %ls", n2);
+                DestroyWindow(sd);
+            }
         }
     }
     if (slot >= 0) {

@@ -39,6 +39,7 @@
 #include "version.h"
 #include "core/engine.h"
 
+#define VMC_DISK_GROWS 9     /* hard disks a machine can have (CTL_DISKS_MAX) */
 /* The window's commands. The Windows menu's ids are VMW_ID(cmd). */
 enum {
     VMC_NONE = 0,
@@ -62,6 +63,8 @@ enum {
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
     VMC_LOCK,                /* Input > Lock the guest (0.7; the engine's ECAP_LOCK) */
     VMC_VIEW_FAST, VMC_VIEW_RDP,  /* View > Fast view / Boot view (RDP) (0.7; ECAP_DISPLAY_SWITCH) */
+    VMC_DISK_GROW0,          /* Devices > Grow disk > the menu's disk N (ctl/ctl_disk.h) */
+    VMC_DISK_GROW_LAST = VMC_DISK_GROW0 + VMC_DISK_GROWS - 1,
     VMC_COUNT
 };
 
@@ -234,6 +237,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;
+        if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) return ECAP_DISK_GROW;
         return -1;
     }
 }

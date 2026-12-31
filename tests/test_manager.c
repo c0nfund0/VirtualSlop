@@ -1699,6 +1699,25 @@ static void disk_tests(void)
     memset(big + 7, 'a', 500); big[507] = 0;
     CHECK(mgd_parse(big, d, MGD_MAX) == 1 && strlen(d[0].name) == MGD_NAME - 1, "a long name is cut");
     CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
+    /* Size... on a running VM: `disk list`'s answer */
+    MgdGrow g[MGD_GROW_MAX];
+    n = mgd_grow_parse("hd nvme 131072 grow my disk.img\nwhy hd not for one that grows\nvirtio1 virtio 64 grow D\x1b.raw\n"
+                       "ahci2 ahci 100 fixed sata.img\nwhy ahci2 a SATA\x07 disk\nwhy nobody x\nlater new line\n", g, MGD_GROW_MAX);
+    CHECK(n == 3 && !strcmp(g[0].id, "hd") && g[0].mb == 131072 && g[0].grow && !strcmp(g[0].name, "my disk.img") && !g[0].why[0] &&
+          !strcmp(g[1].name, "D?.raw") && !g[2].grow && !strcmp(g[2].why, "a SATA? disk"), "disk list: three disks, one fixed: %d", n);
+    CHECK(mgd_grow_find(g, n, "C:\\VMs\\W\\My Disk.IMG") == 0 && mgd_grow_find(g, n, "sata.img") == 2 && mgd_grow_find(g, n, "x/sata.im") == -1 &&
+          mgd_grow_find(g, n, "") == -1, "found by the image's file name");
+    CHECK(mgd_grow_parse("hd nvme 1 grow a.img\nahci1 ahci 1 fixed A.img\n", g, MGD_GROW_MAX) == 2 && mgd_grow_find(g, 2, "a.img") == -2, "two of one name: neither");
+    static const char *const junk[] = { "", "\n\n", "hd", "hd ", "hd nvme", "hd nvme ", "hd nvme 12", "hd nvme 12 grow", "hd nvme 12 grow ", "hd nvme x grow a", "hd nvme 1234567890 grow a",
+        "HD nvme 1 grow a", "hd;poweroff nvme 1 grow a", "abcdefghijklmno nvme 1 grow a", "hd nvme 1 maybe a", "why ", "why hd", "why hd ", "ahci (no AHCI controller)",
+        "hd nvme 1\n grow a", "hd nvme 1 grow \nx" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(mgd_grow_parse(junk[i], g, MGD_GROW_MAX) == 0, "junk %d: no disk", (int)i);
+    char many[4000] = "";
+    for (int i = 0; i < 40; i++) strcat(many, "ahci1 ahci 1 grow a\n");
+    CHECK(mgd_grow_parse(many, g, MGD_GROW_MAX) == MGD_GROW_MAX, "at most %d", MGD_GROW_MAX);
+    char lng[1200] = "hd nvme 5 fixed ";
+    memset(lng + 16, 'n', 500); strcpy(lng + 516, "\nwhy hd "); memset(lng + 524, 'w', 600); lng[1124] = 0;
+    CHECK(mgd_grow_parse(lng, g, MGD_GROW_MAX) == 1 && strlen(g[0].name) == sizeof g[0].name - 1 && strlen(g[0].why) == sizeof g[0].why - 1, "long texts cut");
 }
 
 /* manager_engine.h: the engine settings' vm.cfg round trip, the greying
@@ -1862,11 +1881,12 @@ static void engine_tests(void)
           strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
           "HCS: the network is the Default Switch, said");
     CHECK(u.on[MUI_VIEW] && !u.why[MUI_VIEW] && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&
-          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG],
+          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG] &&
+          !u.on[MUI_DISK_GROW] && u.why[MUI_DISK_GROW] == ec.why[ECAP_DISK_GROW],
           "HCS: View on (its own window to the front), Screenshot and Attach disk greyed with why");
     c.engine = ENGINE_NATIVE;
     mgr_engine_ui(&c, &u);
-    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG], "native: View, Screenshot, Attach disk on");
+    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG] && u.on[MUI_DISK_GROW], "native: View, Screenshot, Attach disk on");
     c.engine = ENGINE_HCS;
     {
         MgrVm hv;

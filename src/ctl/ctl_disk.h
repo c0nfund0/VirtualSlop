@@ -47,6 +47,7 @@ typedef struct {
     char bus[8];         /* "nvme", "virtio", "ahci", "ide" */
     uint64_t bytes;      /* its size now */
     const char *why;     /* NULL: `disk grow` works on it; else why its controller cannot */
+    const char *brief;   /* why in a few words (a menu), or NULL */
     char name[256];      /* the image's file name, no folder, control characters as '?' */
 } CtlDiskInfo;
 

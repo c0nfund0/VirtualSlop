@@ -161,7 +161,8 @@ The menu bar:
   the host" below), Send
   files to the guest..., Open received files (both need `-agent`, the
   guest agent), Insert Guest Tools CD, Eject CD, Attach disk..., Detach
-  disk ("Adding a disk to a running VM").
+  disk ("Adding a disk to a running VM"), Grow disk ("Making a disk larger
+  while the VM runs").
 - **View**: Full screen, Fit the window to the guest screen, Save a
   screenshot, Start recording / Stop recording ("Screenshots and
   recording").
@@ -330,7 +331,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush, boot), extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
-| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`, not under a snapshot; while the VM runs through the VM itself, NVMe and virtio-blk disks only, else greyed with the reason below the list), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
 | Sound | the HD Audio card |
@@ -2053,8 +2054,8 @@ blocks, holes on the host drive) and counts them as allocated until it is
 compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
 image until then (harmless, and gone after `-compact`).
 
-**`vslop -resize IMAGE SIZE`** (VM stopped; vslop-manager: Settings >
-Storage > Size...): makes a disk larger - as `VBoxManage modifymedium
+**`vslop -resize IMAGE SIZE`** (VM stopped - a running one: "Making a disk
+larger while the VM runs"; vslop-manager: Settings > Storage > Size...): makes a disk larger - as `VBoxManage modifymedium
 --resize` and `qemu-img resize` do. SIZE is the new size in MB, or with
 `M`, `G` or `T` (`40G`), at most 16 TB. Never smaller: a smaller size is
 refused (the guest's partitions would be cut; shrink the partition in the
@@ -2226,6 +2227,34 @@ it (unmount it, or Safely Remove it in Windows): the guest loses it at
 once, as an unplugged disk. The VM needs an AHCI controller (`-ahci`, or
 `-bios`, which has one); disk snapshots and Save state wait until the VM
 was restarted after a change of its disks.
+
+### Making a disk larger while the VM runs
+
+A disk on NVMe or virtio-blk can be made larger without restarting the
+guest: the VM window's Devices > Grow disk, vslop-manager's Settings >
+Storage > Size..., or the control port's `disk list` and `disk grow DISK
+SIZE` (docs/CONTROL_API.md). Only larger: it cannot be undone.
+
+1. Choose the disk and its new size. In the window a bare number is GB
+   (`64`, or `64G`, `65536M`, `1T`); on the control port it is MB, as with
+   `-resize`.
+2. The guest is told and sees a larger disk. If the answer says that it
+   runs no driver that listens, it sees the size after a rescan or its
+   next start.
+3. The new room is unused at the end of the disk. Extend the partition in
+   the guest: Windows: Disk Management > Extend Volume; Linux: `growpart
+   /dev/nvme0n1 1`, then `resize2fs /dev/nvme0n1p1` (ext4) or the file
+   system's own tool.
+
+A SATA (AHCI) or IDE disk is greyed, or refused with the reason: those
+controllers have no way to tell the guest that a disk in use changed its
+size, and Linux drops a disk whose size it finds changed. Power the VM off
+and change the size then. Not yet with `-engine hcs`. A machine snapshot
+(`snapshot save`) taken before does not load afterwards, as the disk had
+another size.
+
+Tested with Linux guests on KVM (both controllers, while the guest wrote
+to the disks). Not tested yet with a Windows guest.
 
 ### Moving Windows to virtio-blk
 

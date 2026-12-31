@@ -39,8 +39,14 @@ static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]+
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
+    s->ngrow = st_ngrow;
+    for (int i = 0; i < st_ngrow; i++) {
+        s->grow_ok[i] = i != 1;
+        snprintf(s->grow_text[i], sizeof s->grow_text[i], i == 1 ? "b.img (SATA, 4.0 GB) - SATA or IDE: only while the VM is off" : "R&D \xc3\xa4\t.img (NVMe, 64.0 GB)");
+    }
     s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
     s->disk_attach = 1;
     s->ndisk = st_ndisk;
@@ -264,6 +270,12 @@ static void engine_tests(void)
     CHECK(GetMenuState(bar, VMW_ID(VMC_SNAP_SAVE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save snapshot greyed");
     CHECK(GetMenuState(bar, VMW_ID(VMC_SAVESTATE), MF_BYCOMMAND) & MF_GRAYED, "HCS: Save state greyed");
     CHECK(GetMenuState(bar, VMW_ID(VMC_KBD_FI), MF_BYCOMMAND) & MF_GRAYED, "HCS: typing layout greyed");
+    {
+        wchar_t gw[200];
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_grow_menus[0], 0);
+        CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
+              wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
+    }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_GRAYED), "HCS: Pause enabled");
@@ -381,6 +393,26 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    /* Devices > Grow disk */
+    HMENU g = vmw_grow_menus[0];
+    CHECK(g != NULL, "Devices has a Grow disk submenu");
+    st_ngrow = 0;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuItemCount(g) == 1 && (GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED), "no disk: one greyed line");
+    st_ngrow = 3;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuItemCount(g) == 3 && GetMenuStringW(g, 0, w, 200, MF_BYPOSITION) && !wcscmp(w, L"R&&D \x00e4?.img (NVMe, 64.0 GB)..."),
+          "a disk by name, & and control characters made harmless");
+    CHECK(!(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED) && !(GetMenuState(g, 2, MF_BYPOSITION) & MF_GRAYED), "NVMe: can grow");
+    CHECK(GetMenuStringW(g, 1, w, 200, MF_BYPOSITION) && wcsstr(w, L"only while the VM is off") && (GetMenuState(g, 1, MF_BYPOSITION) & MF_GRAYED),
+          "SATA: greyed, with why");
+    before = ran[VMC_DISK_GROW0 + 2];
+    SendMessageW(h, WM_COMMAND, (WPARAM)GetMenuItemID(g, 2), 0);
+    CHECK(ran[VMC_DISK_GROW0 + 2] == before + 1 && ran[VMC_DISK_GROW0] == 0, "a click grows that disk");
+    st_crashed = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
+    CHECK(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED, "a crashed machine: greyed");
+    st_crashed = st_ngrow = 0;
     DestroyWindow(h);
 }
 static void usb_tests(void)

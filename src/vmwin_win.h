@@ -64,6 +64,9 @@ typedef struct {
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
     char disk_name[6][80];
+    int ngrow;               /* Grow disk's entries: the hard disks, in the order VMC_DISK_GROW0 + i names them */
+    int grow_ok[VMC_DISK_GROWS];          /* 0: greyed, the text says why */
+    char grow_text[VMC_DISK_GROWS][200];  /* "disk.img (NVMe, 128 GB)" */
 } VmwState;
 
 typedef struct {
@@ -121,6 +124,8 @@ static struct {
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
 static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
 static HMENU vmw_disk_menus[2];  /* Devices > Detach disk: filled when it opens (vmw_disk_fill()) */
+
+static HMENU vmw_grow_menus[2];  /* Devices > Grow disk: the same (vmw_grow_fill()) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -182,6 +187,10 @@ static void vmwin_build(HMENU parent, int bar)
         AppendMenuW(d, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"...");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)d, L"De&tach disk");
         vmw_disk_menus[bar ? 0 : 1] = d;
+        HMENU g = CreatePopupMenu();
+        AppendMenuW(g, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)g, L"Gro&w disk");
+        vmw_grow_menus[bar ? 0 : 1] = g;
     }
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
 
@@ -287,6 +296,42 @@ static void vmw_disk_fill(HMENU m)
         AppendMenuW(m, MF_STRING | (s.crashed ? MF_GRAYED : 0), VMW_ID(VMC_DISK_DETACH0 + s.disk_port[i]), t);
     }
     if (!s.ndisk) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_DETACH0), L"(no disk that can be detached)");
+}
+
+/* A menu item's text from outside (a file name): no accelerator, no tab */
+static void vmw_menu_text(const char *utf8, wchar_t *out, int n)
+{
+    wchar_t w[260];
+    int o = 0;
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, 260)) w[0] = 0;
+    for (int i = 0; w[i] && o < n - 2; i++) {
+        if (w[i] == L'&') out[o++] = L'&';
+        out[o++] = w[i] < 0x20 ? L'?' : w[i];
+    }
+    out[o] = 0;
+}
+
+/* Devices > Grow disk, as it opens: every hard disk, those that cannot
+ * grow while the VM runs greyed, saying why */
+static void vmw_grow_fill(HMENU m)
+{
+    while (GetMenuItemCount(m) > 0) DeleteMenu(m, 0, MF_BYPOSITION);
+    VmwState s;
+    const char *why = NULL;
+    wchar_t t[300];
+    memset(&s, 0, sizeof s);
+    if (!ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, VMC_DISK_GROW0, &why)) {
+        vmw_menu_text(why ? why : "not with this engine", t, 300);
+        AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), t);
+        return;
+    }
+    if (vmw.ops && vmw.ops->state) vmw.ops->state(&s);
+    for (int i = 0; i < s.ngrow && i < VMC_DISK_GROWS; i++) {
+        vmw_menu_text(s.grow_text[i], t, 296);
+        if (s.grow_ok[i]) wcscat(t, L"...");
+        AppendMenuW(m, MF_STRING | (s.crashed || !s.grow_ok[i] ? MF_GRAYED : 0), VMW_ID(VMC_DISK_GROW0 + i), t);
+    }
+    if (!s.ngrow) AppendMenuW(m, MF_STRING | MF_GRAYED, VMW_ID(VMC_DISK_GROW0), L"(this VM has no hard disk)");
 }
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
@@ -769,6 +814,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_INITMENUPOPUP:
         if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
         else if ((HMENU)w == vmw_disk_menus[0] || (HMENU)w == vmw_disk_menus[1]) vmw_disk_fill((HMENU)w);
+        else if ((HMENU)w == vmw_grow_menus[0] || (HMENU)w == vmw_grow_menus[1]) vmw_grow_fill((HMENU)w);
         else vmwin_update((HMENU)w);
         return 1;
     case WM_MENUSELECT:   /* a greyed item the engine cannot do: its reason in the title */

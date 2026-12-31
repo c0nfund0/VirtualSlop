@@ -84,6 +84,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
+#include "ctl/ctl_disk.h"   /* Devices > Grow disk */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
@@ -4358,7 +4359,8 @@ static void win_snap_done(HWND h, WinSnapJob *j)
 static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
-    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) {   /* 0.6: the disks being saved */
+    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||
+        (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST)) {   /* 0.6: the disks being saved */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
         return 1;
     }
@@ -4536,6 +4538,35 @@ static void win_disk_detach(HWND h, int port)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600);
     vmw.msgbox(h, wm, L"vslop: detach disk", MB_OK | MB_ICONWARNING);
 }
+/* Devices > Grow disk > one: the new size asked, then ctl_disk_grow() with
+ * the name the menu had (win_state() filled win_grow as it opened): never
+ * by position, as a disk detached meanwhile would shift them. */
+typedef char win_grow_fits[CTL_DISKS_MAX == VMC_DISK_GROWS ? 1 : -1];   /* the menu has room for every disk */
+static CtlDiskInfo win_grow[CTL_DISKS_MAX];
+static int win_ngrow;
+static const char *win_bus_name(const char *bus)
+{
+    return !strcmp(bus, "nvme") ? "NVMe" : !strcmp(bus, "virtio") ? "virtio-blk" : !strcmp(bus, "ahci") ? "SATA" : "IDE";
+}
+static void win_disk_grow(HWND h, int i)
+{
+    if (i < 0 || i >= win_ngrow) return;
+    CtlDiskInfo d = win_grow[i];
+    char t[400], a[32], msg[1600];
+    wchar_t wt[300], wa[24] = L"", wm[1600];
+    snprintf(t, sizeof t, "%.60s is %.1f GB. New size in GB (larger only, it cannot be undone):", d.name, (double)d.bytes / (1024.0 * 1024 * 1024));
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, L"Grow disk", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, 30, NULL, NULL)) return;
+    size_t n = strlen(a);
+    while (n && a[n - 1] == ' ') a[--n] = 0;
+    if (n && a[n - 1] >= '0' && a[n - 1] <= '9') { a[n] = 'G'; a[n + 1] = 0; }   /* a bare number is GB here */
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = ctl_disk_grow(d.id, a, msg, sizeof msg);
+    SetCursor(c);
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
+    vmw.msgbox(h, wm, L"vslop: grow disk", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+}
 static void win_snap_load(HWND h)
 {
     if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
@@ -4639,6 +4670,7 @@ static void win_cmd(HWND h, int cmd)
 {
     if (win_snap_refuse(cmd)) { win_title(h); return; }
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
+    if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) { win_disk_grow(h, cmd - VMC_DISK_GROW0); win_title(h); return; }
     switch (cmd) {
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
@@ -4700,6 +4732,13 @@ static void win_state(VmwState *s)
         snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
     }
     UNLOCK();
+    win_ngrow = s->ngrow = ctl_disks(win_grow, CTL_DISKS_MAX);
+    for (int i = 0; i < win_ngrow; i++) {
+        const CtlDiskInfo *d = &win_grow[i];
+        s->grow_ok[i] = !d->why;
+        snprintf(s->grow_text[i], sizeof s->grow_text[0], "%.100s (%s, %.1f GB)%s%s", d->name, win_bus_name(d->bus),
+                 (double)d->bytes / (1024.0 * 1024 * 1024), d->brief ? " - " : "", d->brief ? d->brief : "");
+    }
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
 static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }

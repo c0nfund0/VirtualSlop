@@ -176,7 +176,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   with a log to replay now opens read-only with the replay held in
   memory, the file unchanged.
 - A disk can be made larger while the guest runs: the control port's
-  `disk grow DISK SIZE`, with `disk list` naming the disks. For the boot
+  `disk grow DISK SIZE` (`disk list` names the disks), the VM window's
+  Devices > Grow disk, and vslop-manager's Settings > Storage > Size...,
+  which now works on a running VM. For the boot
   disk on NVMe (the guest gets the Namespace Attribute Changed event,
   which vslop's controller now offers) and disks on virtio-blk (a
   configuration change). A SATA or IDE disk cannot tell the guest and is

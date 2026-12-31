@@ -924,6 +924,7 @@ static const char *ui_bus_name(const char *bus, int role, HWND d)
     if (role == DR_CD) return "default";
     return !strcmp(bus, "ide") ? "IDE" : !strcmp(bus, "ahci") ? "SATA (AHCI)" : !strcmp(bus, "virtio") ? "virtio-blk" : "as the boot disk";
 }
+static void ui_disk_size_state(HWND d, int s);   /* manager_disk_win.h */
 static void ui_drives_show(HWND d)
 {
     HWND lv = GetDlgItem(d, IDC_DISKS);
@@ -944,7 +945,7 @@ static void ui_drives_show(HWND d)
     int s = ui_lv_sel(d, IDC_DISKS);
     EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
-    EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
+    ui_disk_size_state(d, s);
     int extra = 0;
     for (int i = 0; i < g_ndrv; i++) extra += g_drv[i].role == DR_EXTRA;
     int full = extra >= MGR_DISKS;
