@@ -126,7 +126,7 @@ static int fill_new_linux(GtkWidget *d, const char *name)
     pick(d, "os", MGR_OS_LINUX);
     shot(d, "new-linux");
     tick(d, "dnone", 1);
-    if (g_iso) set(d, "iso", g_iso);
+    if (g_iso) { set(d, "iso", g_iso); spin(d, "ram", 512); spin(d, "cpus", 1); }
     return GTK_RESPONSE_OK;
 }
 static void t_new(void)
@@ -273,6 +273,70 @@ static int fill_live(GtkWidget *d, const char *name)
     shot(d, "live-cpus-done");
     return GTK_RESPONSE_CANCEL;
 }
+static int fill_del_list(GtkWidget *d, const char *name);
+static int fill_del_all(GtkWidget *d, const char *name);
+static void ctl_step(const char *what, const char *name, int running, int secs);
+/* Clone (whole and linked), Export, Import of what was exported */
+static int fill_copy(GtkWidget *d, const char *name)
+{
+    if (!strcmp(name, "clone")) {
+        if (g_try++ > 1) return GTK_RESPONSE_CANCEL;
+        set(d, "name", g_try == 1 ? "Whole copy" : "Linked copy");
+        tick(d, "linked", g_try == 2);
+        return GTK_RESPONSE_OK;
+    }
+    if (!strcmp(name, "import")) set(d, "name", "Imported VM");
+    return GTK_RESPONSE_OK;
+}
+static void t_copy(void)
+{
+    static char uuid[2][64];
+    const char *o;
+    g_fill = fill_copy; g_try = 0;
+    for (int i = 0; i < 2; i++) {
+        if (!sel("Test VM", 0, 5)) return;
+        gm_do_clone(gm_selected());
+        const char *n = i ? "Linked copy" : "Whole copy";
+        const GmVm *v = sel(n, 0, 5);
+        if (v) { o = mgr_other_get(&v->vm, "uuid"); snprintf(uuid[i], sizeof uuid[i], "%s", o ? o : ""); }
+        ck(v && v->ok && v->vm.ram_mb == 384 && there(libp(n, "vm.cfg")), "Clone: %s is not as Test VM", n);
+    }
+    ck(strcmp(uuid[0], uuid[1]) || !uuid[0][0], "Clone: two copies have the UUID %s", uuid[0]);
+    sel("Test VM", 0, 5);
+    g_fill = fill_del_list;
+    expect("linked clone", 0);
+    gm_act("Delete");
+    pump(500);
+    asked("Delete of a VM with a linked clone");
+    ck(there(libp("Test VM", "vm.cfg")), "Delete: a VM with a linked clone is gone");
+    if (!sel("Whole copy", 0, 5)) return;
+    snprintf(g_file[1], MGR_PATH, "%s/out.ova", g_dir);
+    snprintf(g_file[0], MGR_PATH, "%s", g_file[1]);
+    g_fill = fill_copy;
+    if (there(g_file[1])) expect("exists already", 1);
+    gm_do_export(gm_selected());
+    g_want_ask = NULL;
+    ck(there(g_file[1]), "Export: no out.ova");
+    gm_act("Import");
+    const GmVm *v = sel("Imported VM", 0, 5);
+    ck(v && v->ok && v->vm.ram_mb == 384 && v->vm.hda[0], "Import: the VM differs");
+    g_fill = fill_del_all;
+    expect("outside the VM's folder", 1);   /* the disks it builds on stay, and are named */
+    if (sel("Linked copy", 0, 5)) { gm_act("Delete"); pump(600); }
+    asked("Delete of a linked clone");
+    ck(!there(libp("Linked copy", NULL)), "Delete: the linked clone is still there");
+}
+/* --iso FILE (by hand): a Linux live CD starts, is seen, and shuts down on the power button */
+static void t_iso(void)
+{
+    const char *n = "\xC3\x84lpine &amp; co";
+    if (!g_iso || !sel(n, 0, 5)) return;
+    ctl_step("Start", n, 1, 30);
+    pump(75000);
+    gm_act("Screenshot"); pump(3000);
+    if (sel(n, 1, 5)) shot(gm_main, "main-linux");
+    ctl_step("Shut down", n, 0, 90);
+}
 static int fill_del_list(GtkWidget *d, const char *name) { (void)d; return strcmp(name, "delete") ? GTK_RESPONSE_CANCEL : GTK_RESPONSE_OK; }
 static int fill_del_all(GtkWidget *d, const char *name) { tick(d, "all", 1); shot(d, "delete-files"); return fill_del_list(d, name); }
 static void t_delete(void)
@@ -390,7 +454,9 @@ int gm_test_main(const char *dir, const char *iso)
     t_views();
     t_settings();
     if (gm_env.vslop_ok) t_snap("Test VM", 1);
+    t_copy();
     t_run();
+    t_iso();
     t_delete();
     printf("%s: vslop-manager --selftest: %d checks, %d failed, %d pictures\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails, g_shots);
     return g_fails ? 1 : 0;

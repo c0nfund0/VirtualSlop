@@ -99,7 +99,8 @@ static void row_text(const Live *l, int i, int v, int below, char *out, size_t n
 {
     const Row *r = &l->r[i];
     if (l->mem) {
-        if (!below) snprintf(out, n, "%d MB (%.1f GB)", v, v / 1024.0);
+        if (!below && v < 1024) snprintf(out, n, "%d MB", v);
+        else if (!below) snprintf(out, n, "%d MB (%.1f GB)", v, v / 1024.0);
         else snprintf(out, n, "From what the VM started with to its maximum. The guest's driver gives memory back only when it can do without it.");
     } else if (!i) {
         if (!below) snprintf(out, n, "%d CPU%s", v, v == 1 ? "" : "s");

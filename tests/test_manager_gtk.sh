@@ -8,6 +8,7 @@
 # WAYLAND_DISPLAY and the D-Bus session are dropped, HOME is the test's own,
 # and "open the folder" is only noted.
 #   XVFB=PATH   an Xvfb outside PATH      B=DIR   the build folder
+#   ISO=FILE    also boots this Linux live CD and shuts it down (by hand)
 #   SHOTS=DIR   where the pictures go     GTK_THEME, GDK_SCALE as for GTK
 # Each run works in a new folder B/manager-gtk-test.*, which stays for a look
 # at its pictures until "make clean".
@@ -58,7 +59,7 @@ printf 'format = 2\nname = Boot Demo\nos = other\nm = 16\nfda = bootdemo.img\nhd
 if "$B/vslop-manager" --library "$W/lib" >"$W/nodisplay" 2>&1; then fail "it ran without a display"; fi
 grep -q "no display" "$W/nodisplay" || fail "no display: $(cat "$W/nodisplay")"
 
-if DISPLAY=":$N" timeout 240 "$B/vslop-manager" --library "$W/lib" --selftest "$SHOTS" >"$W/log" 2>&1; then
+if DISPLAY=":$N" timeout 400 "$B/vslop-manager" --library "$W/lib" --selftest "$SHOTS" ${ISO:+--iso "$ISO"} >"$W/log" 2>&1; then
     # GTK's own complaints are bugs of ours
     if grep -E "(Gtk|Gdk|GLib|GObject|Pango)[A-Za-z-]*-(WARNING|CRITICAL)" "$W/log"; then fail "GTK warnings"; fi
     tail -n 1 "$W/log"

@@ -897,7 +897,7 @@ static void build_storage(Set *s, const MgrVm *vm)
 static void build_net_share(Set *s, const MgrVm *vm)
 {
     static const char *const nc[] = { "Card", "Model", "Guest address", "This computer", "Network" }, *const sc[] = { "Name", "Folder", "Access", "Owner (Linux)" };
-    static const int nw[] = { 50, 110, 110, 120, 170 }, sw[] = { 110, 250, 90, 110 };
+    static const int nw[] = { 50, 110, 125, 125, 170 }, sw[] = { 110, 250, 90, 110 };
     GtkWidget *g = page(s, PG_NETWORK, grid()), *b = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     wide(g, 0, table(nc, nw, 5, &s->nics));
     s->nadd = button(b, "_Add card...", G_CALLBACK(on_nadd), s);
@@ -1300,7 +1300,7 @@ void gm_do_settings(const GmVm *sel)
         { "ctl", s->ctl }, { "ctlport", s->ctlport }, { "vncport", s->vncport }, { "dnew", s->dnew }, { "nadd", s->nadd }, { "sadd", s->sadd }, { "audio", s->audio },
         { "dsize", s->dsize }, { "disks", s->disks }, { "ddel", s->ddel }, { "extra", s->extra } };
     for (size_t i = 0; i < G_N_ELEMENTS(keep); i++) g_object_set_data(G_OBJECT(s->d), keep[i].n, keep[i].w);
-    gtk_window_set_default_size(GTK_WINDOW(s->d), 840, 640);
+    gtk_window_set_default_size(GTK_WINDOW(s->d), 840, 700);
     gtk_widget_show_all(s->d);
     set_page(s, PG_GENERAL);
     int ok = 0;

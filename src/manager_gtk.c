@@ -100,7 +100,7 @@ GtkWidget *gm_entry(const char *text, int chars)
 GtkWidget *gm_check(const char *text, int on)
 {
     GtkWidget *w = gtk_check_button_new_with_mnemonic(text), *l = gtk_bin_get_child(GTK_BIN(w));
-    if (GTK_IS_LABEL(l)) { gtk_label_set_line_wrap(GTK_LABEL(l), TRUE); gtk_label_set_max_width_chars(GTK_LABEL(l), 64); gtk_label_set_xalign(GTK_LABEL(l), 0); }
+    if (GTK_IS_LABEL(l) && strlen(text) > 40) { gtk_label_set_line_wrap(GTK_LABEL(l), TRUE); gtk_label_set_max_width_chars(GTK_LABEL(l), 64); gtk_label_set_xalign(GTK_LABEL(l), 0); }
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(w), on);
     return w;
 }
