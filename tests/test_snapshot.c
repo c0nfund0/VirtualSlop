@@ -1412,9 +1412,10 @@ static void test_nvme_roundtrip(void)
     CHECK(at != 0, "the snapshot holds NVM0");
     if (!at) { free(b.p); return; }
     nv.f_arb = 0;
+    uint8_t ver = b.p[at + 12];   /* 1 or NVME_SNAP_VERSION, by what the controller holds */
     b.p[at + 12] = NVME_SNAP_VERSION + 1;
     CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "layout"), "a newer NVMe layout is refused: %s", snap_err);
-    b.p[at + 12] = NVME_SNAP_VERSION;
+    b.p[at + 12] = ver;
     b.p[at + 13] = 2;
     CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "damaged"), "a damaged NVMe section is refused: %s", snap_err);
     b.p[at + 13] = 1;
@@ -1426,7 +1427,7 @@ static void test_nvme_roundtrip(void)
     nv.pci = NULL;
     CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-hd-bus nvme"), "an NVMe snapshot is refused on a machine without it: %s", snap_err);
     nv.pci = keep;
-    CHECK(snap_apply(b.p, b.n) && nv.f_arb == 3, "the repaired file loads");
+    CHECK(snap_apply(b.p, b.n) && nv.f_arb == 3, "the repaired file loads: %s", snap_err);
     free(b.p);
 }
 
