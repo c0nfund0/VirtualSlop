@@ -907,6 +907,37 @@ int dsnap_near_frozen(const char *path)
     free(folder);
     return frozen;
 }
+int dsnap_size_free(const char *path, char *err, size_t errn)
+{
+    char *dir = ds_dirname(path), *up = dir ? ds_updir(dir) : NULL, why[400];
+    int ok = dir != NULL, have = 0;
+    if (!ok) snprintf(err, errn, "out of memory");
+    for (int i = 0; ok && i < 2 && !have; i++) {   /* as ds_near_tree(): its folder, else the one above */
+        const char *folder = i ? up : dir;
+        DsTree t;
+        int got = folder ? dsnap_load(folder, &t, why, sizeof why) : 0;
+        if (got < 0) { ok = 0; snprintf(err, errn, "%s near it cannot be read (%s), so whether a snapshot needs the disk is not known", DSNAP_FILE, why); }
+        if (got <= 0) continue;
+        have = 1;
+        if (ds_tree_frozen(&t, folder, path)) {
+            ok = 0;
+            snprintf(err, errn, "it has snapshots (%s next to it lists it); delete them first, or the snapshots (and linked clones built on them) no longer match it", DSNAP_FILE);
+        }
+        dsnap_free(&t);
+    }
+    if (ok && !have) {   /* clones recorded, but no list that says on what */
+        DsLink l[1];
+        int n = dsnap_links(dir, l, 1, 0, why, sizeof why);
+        if (n) {
+            ok = 0;
+            snprintf(err, errn, n < 0 ? "%s next to it cannot be read, so whether a linked clone needs the disk is not known"
+                                      : "%s next to it lists a linked clone that may be built on it", DSNAP_LINKS);
+        }
+    }
+    free(dir);
+    free(up);
+    return ok;
+}
 int dsnap_frozen_in(const char *folder, const char *path)
 {
     return ds_tree_frozen(ds_near_in(folder), folder, path);

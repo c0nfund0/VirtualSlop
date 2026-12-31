@@ -17,6 +17,8 @@
 # build/test-alpine.iso (tests/test_iso_boot.sh downloads it). Skips
 # without. Module loading crashes guests now and then on the nested-KVM
 # development machine (docs/QUESTIONS.md 11): each boot is tried 3 times.
+# Run once for each image format in DISK_GROW_FMT (raw vdi vhd vhdx, the
+# last three dynamic; vhd and vhdx need qemu-img), all four by default.
 # DISK_GROW_DIR: where its files go (about 350 MB; build/ by default).
 set -e
 cd "$(dirname "$0")/.."
@@ -26,6 +28,11 @@ BB=$(command -v busybox || true)
 [ -n "$BB" ] && file -L "$BB" | grep -q 'statically linked' || { echo "SKIP: disk grow on KVM (needs a static busybox)"; exit 0; }
 for c in bsdtar unsquashfs python3; do command -v $c >/dev/null || { echo "SKIP: disk grow on KVM (needs $c)"; exit 0; }; done
 [ -s "$ISO" ] || { echo "SKIP: disk grow on KVM (no $ISO)"; exit 0; }
+case "${DISK_GROW_FMT=raw vdi vhd vhdx}" in
+*" "*) for X in $DISK_GROW_FMT; do DISK_GROW_FMT=$X "$0" || exit 1; done; exit 0 ;;
+esac
+X=$DISK_GROW_FMT
+case $X in vhd|vhdx) command -v qemu-img >/dev/null || { echo "SKIP: disk grow on KVM, $X (needs qemu-img)"; exit 0; } ;; esac
 make -s build/vslop
 W=${DISK_GROW_DIR:-build}/disk-grow-linux
 rm -rf "$W"; mkdir -p "$W/snap"
@@ -50,6 +57,17 @@ until_log() {   # PATTERN SECONDS: 0 = seen
     for i in $(seq 1 $2); do log | grep -aq "$1" && return 0; kill -0 $VM 2>/dev/null || return 1; sleep 1; done
     return 1
 }
+new_image() {   # FILE: 64 MB, empty
+    case $X in
+    raw) truncate -s 64M "$1" ;;
+    vdi) build/vslop -create "$1" 64 >/dev/null ;;
+    vhd) qemu-img create -q -f vpc -o subformat=dynamic,force_size=on "$1" 64M ;;
+    vhdx) qemu-img create -q -f vhdx -o subformat=dynamic "$1" 64M ;;
+    esac
+}
+as_raw() {   # FILE: its contents as FILE.flat
+    case $X in raw) ln -f "$1" "$1.flat" ;; vhd) qemu-img convert -f vpc -O raw "$1" "$1.flat" ;; *) qemu-img convert -f $X -O raw "$1" "$1.flat" ;; esac
+}
 FAILS=0
 bad() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 want() {   # REPLY PREFIX WHAT
@@ -65,27 +83,27 @@ sync; for d in /n /v; do umount \$d; done; echo 3 >/proc/sys/vm/drop_caches; mou
 for d in \$N \$V; do dd if=/tmp/src of=/dev/\$d bs=1M seek=124 conv=fsync 2>/dev/null && echo gr-new-\$d; done; echo gr-ioerr=\$(dmesg | grep -ci 'I/O error\\|blk_update_request\\|critical\\|EXT4-fs error\\|nvme.*timeout\\|nvme.*reset'); echo gr-snap-\$((6*7)); i=0; while [ \$(sz \$N) != 264192 ] && [ \$i -lt 60 ]; do sleep 1; i=\$((i+1)); done; echo gr-last \$(sz \$N); echo gr-done-\$((6*7)); poweroff -f\r"
 ok=0
 for try in 1 2 3; do
-    rm -f "$W"/*.raw "$W"/snap/*; truncate -s 64M "$W/n.raw" "$W/v.raw"
-    build/vslop -m 192 -smp 2 -kernel "$W/boot/vmlinuz-virt" -initrd "$W/initrd.gz" -hd-bus nvme -hda "$W/n.raw" \
-        -drive "$W/v.raw,bus=virtio" -disk-reserve 0 -snapdir "$W/snap" -control 127.0.0.1:$PORT,token=$TOK -timeout 240 -settle 2500 \
+    rm -f "$W"/*.$X "$W"/snap/*; new_image "$W/n.$X"; new_image "$W/v.$X"
+    build/vslop -m 192 -smp 2 -kernel "$W/boot/vmlinuz-virt" -initrd "$W/initrd.gz" -hd-bus nvme -hda "$W/n.$X" \
+        -drive "$W/v.$X,bus=virtio" -disk-reserve 0 -snapdir "$W/snap" -control 127.0.0.1:$PORT,token=$TOK -timeout 240 -settle 2500 \
         -failon 'Kernel panic|end trace' -expect gr-done-42 -keys "$KEYS" </dev/null >"$W/run.log" 2>&1 &
     VM=$!
     if ! until_log 'gr-ready-42' 120; then
         kill $VM 2>/dev/null || true; wait $VM 2>/dev/null || true; VM=""
         echo "  boot $try failed$(log | grep -aq 'end trace' && echo ' (guest kernel crash)')"; continue
     fi
-    want "$(ctl disk grow hd 32)" "ERR disk grow: n.raw is 64 MB" "smaller"
+    want "$(ctl disk grow hd 32)" "ERR disk grow: n.$X is 64 MB" "smaller"
     want "$(ctl disk grow virtio2 80)" "ERR disk grow: no such disk" "an unknown disk"
     LIST=$(ctl disk list)
     for s in 80 96 112 128; do
-        want "$(ctl disk grow hd $s)" "OK disk: hd n.raw is $s MB (was $((s - 16)) MB); the guest is told: " "NVMe to $s MB"
-        want "$(ctl disk grow virtio1 $s)" "OK disk: virtio1 v.raw is $s MB (was $((s - 16)) MB); the guest is told: " "virtio-blk to $s MB"
+        want "$(ctl disk grow hd $s)" "OK disk: hd n.$X is $s MB (was $((s - 16)) MB); the guest is told: " "NVMe to $s MB"
+        want "$(ctl disk grow virtio1 $s)" "OK disk: virtio1 v.$X is $s MB (was $((s - 16)) MB); the guest is told: " "virtio-blk to $s MB"
         sleep 2
     done
     if until_log 'gr-snap-42' 90; then
         ctl pause >/dev/null
         want "$(ctl snapshot save old.snap)" "OK" "a snapshot after the grows"
-        want "$(ctl disk grow hd 129)" "OK disk: hd n.raw is 129 MB (was 128 MB)" "a grow while paused"
+        want "$(ctl disk grow hd 129)" "OK disk: hd n.$X is 129 MB (was 128 MB)" "a grow while paused"
         want "$(ctl snapshot load old.snap)" "ERR" "a snapshot from before a grow"
         rm -f "$W/snap/old.snap"
         # the event is in the guest's memory or due (snapshot layout 2): it must come through a save and a load
@@ -100,7 +118,7 @@ done
 if [ $ok = 1 ]; then
     L=$(log)
     has() { echo "$L" | grep -aq "$1" || bad "$2: $(echo "$L" | grep -a "$3" | head -3)"; }
-    echo "$LIST" | grep -qx 'hd nvme 64 grow n.raw' && echo "$LIST" | grep -qx 'virtio1 virtio 64 grow v.raw' || bad "disk list: $LIST"
+    echo "$LIST" | grep -qx "hd nvme 64 grow n.$X" && echo "$LIST" | grep -qx "virtio1 virtio 64 grow v.$X" || bad "disk list: $LIST"
     has '^gr-before 131072 131072$' "the sizes before" '^gr-before'
     has '^gr-after 262144 262144 changes 4 4$' "the sizes after, four changes each" '^gr-after'
     has '^gr-loops /n [1-9]' "the NVMe loop ran" '^gr-loops'
@@ -113,10 +131,11 @@ if [ $ok = 1 ]; then
     has '^gr-last 264192$' "the grow while paused, after the snapshot was loaded" '^gr-last'
     H=$(echo "$L" | sed -n 's/^gr-same 5 //p')
     for f in n v; do
-        [ "$(dd if="$W/$f.raw" bs=1M skip=124 count=4 2>/dev/null | md5sum | cut -c1-32)" = "$H" ] || bad "$f.raw on the host has not the guest's data behind the old end"
+        as_raw "$W/$f.$X"
+        [ "$(dd if="$W/$f.$X.flat" bs=1M skip=124 count=4 2>/dev/null | md5sum | cut -c1-32)" = "$H" ] || bad "$f.$X on the host has not the guest's data behind the old end"
     done
 else
     bad "guest run"
 fi
 if [ $FAILS != 0 ]; then log | tail -n 60; cp "$W/run.log" build/disk-grow-linux.log 2>/dev/null || true; exit 1; fi
-echo "PASS: disk grow on KVM: NVMe and virtio-blk 64 -> 128 MB in four steps under I/O, seen each time without a restart ($(echo "$L" | sed -n 's/^gr-loops //p' | tr '\n' ' ')write+compare loops), files equal after a remount, new space written through, no I/O errors; a snapshot of the old size refused, one right after a grow loaded and the size seen"
+echo "PASS: disk grow on KVM, $X: NVMe and virtio-blk 64 -> 128 MB in four steps under I/O, seen each time without a restart ($(echo "$L" | sed -n 's/^gr-loops //p' | tr '\n' ' ')write+compare loops), files equal after a remount, new space written through, no I/O errors; a snapshot of the old size refused, one right after a grow loaded and the size seen"

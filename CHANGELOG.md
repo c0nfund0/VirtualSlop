@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `vslop -resize` also makes VHD and VHDX disks larger, dynamic and fixed
+  (a VHD to 2040 GB, the format's limit), whole at every step if vslop or
+  the host stops midway (docs/USAGE.md "Disk space"). Refused as for a
+  VDI: snapshots, linked clones, a snapshot's own image, a disk in use;
+  now also a disk whose `snapshots.cfg` or `linked-clones.cfg` cannot be
+  read. A dynamic VHD whose file ends in a sector of zeros (a power
+  failure while it grew) opens with the footer's copy at its start.
+  Checked with qemu-img on Linux; not yet with Hyper-V.
 - The HCS engine has a network: a VM with a network card gets one
   adapter on Hyper-V's Default Switch (NAT), through an HCN endpoint
   vslop makes for the run and deletes after it (a crashed run's at the
@@ -164,7 +172,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   file's bytes. The HCS engine uses the same file as it is, so a VM on a
   VHD switches engines with no conversion; the two never open it at once.
   `vslop clone` copies a VHD into a new VHD. Refused with the reason: a
-  differencing VHD, VHDX, and snapshots, linked clones and `-resize` of a
+  differencing VHD, VHDX, and snapshots and linked clones of a
   VHD (VHDX, differencing disks, snapshots and linked clones: below). The manager's disk pickers and Attach disk list `.vhd`.
 - VHDX disks on vslop's own engine: a `.vhdx` (fixed or dynamic, with
   512-byte logical sectors, as Hyper-V makes them) is read and written in
@@ -172,7 +180,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   file, so a Hyper-V VM's disk opens without converting. `vslop -create
   disk.vhdx MB` makes one, `vslop clone` copies into one, Attach disk and
   `disk attach` take one. Refused with the reason: 4096-byte logical
-  sectors and `-resize` of a VHDX (docs/DISK_FORMATS.md).
+  sectors (docs/DISK_FORMATS.md).
 - Disk snapshots and linked clones of VHD and VHDX disks: `vslop
   -snapshot` and the manager's snapshot actions make differencing VHDs or
   VHDXs (`Snapshots/{UUID}.vhd`, `.vhdx`) instead of refusing, with the
@@ -303,8 +311,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   which vslop's controller now offers) and disks on virtio-blk (a
   configuration change). A SATA or IDE disk cannot tell the guest and is
   refused with the reason. Only larger, never smaller; the partition is
-  extended in the guest afterwards. Tested with Linux guests; not yet
-  with Windows.
+  extended in the guest afterwards. Raw images and dynamic VDI, VHD and
+  VHDX; with a fixed one, shut the VM down first. Tested with Linux
+  guests.
 - A VM's memory can be changed while it runs, up to a maximum set before
   the start (`-mem-max`, vm.cfg `mem-max`, vslop-manager's Settings >
   System): the control port's `memory set SIZE` and `memory`, the VM

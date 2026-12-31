@@ -115,7 +115,7 @@ The VM runs on one VHD file:
   restore (the vTPM's keys are not changed by it); what a restored
   Windows had sealed with a TPM key made after the snapshot is lost to
   it, and a vTPM cleared since then makes BitLocker ask for the recovery
-  key. Never delete the `.vmgs` to "match" a snapshot. `-resize` of a VHD or VHDX is refused;
+  key. Never delete the `.vmgs` to "match" a snapshot. `-resize` makes a VHD or VHDX larger with the VM off;
 - any other image vslop can read (`.vdi`, raw `.img`) is converted once,
   at the first start, into `<VM folder>\<name>.vhd` (`disk.vdi` becomes
   `disk.vhd`), with a progress line per 5%. Empty areas are not stored.
