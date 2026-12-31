@@ -430,7 +430,8 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
 
 /* ------------------------------------------------------------ the menu */
 #include "manager_disk_win.h"   /* Attach disk... / Detach disk... (0.6) */
-#include "manager_mem_win.h"    /* Settings > System > Memory now... */
+#include "manager_cpu_win.h"    /* a running VM's CPUs and CPU limit (0.7) */
+#include "manager_mem_win.h"    /* a running VM's memory (0.7) */
 static int vo_saved_dir(const wchar_t *dir);
 static void do_export(void);   /* manager_ovx_win.h */
 static void do_vm_menu(void)
@@ -458,6 +459,11 @@ static void do_vm_menu(void)
     }
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, dat);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, ddt);
+    wchar_t cpt[200];
+    if (eu.on[MUI_CPU_LIMIT]) wcscpy(cpt, L"CP&Us..."); else { _snwprintf(cpt, 199, L"CP&Us... (%hs)", eu.why[MUI_CPU_LIMIT]); cpt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (up && eu.on[MUI_CPU_LIMIT] ? 0 : MF_GRAYED), IDM_VM_CPUS, cpt);
+    if (eu.on[MUI_MEMORY]) wcscpy(cpt, L"&Memory..."); else { _snwprintf(cpt, 199, L"&Memory... (%hs)", eu.why[MUI_MEMORY]); cpt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (up && eu.on[MUI_MEMORY] ? 0 : MF_GRAYED), IDM_VM_MEMORY, cpt);
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_EXPORT, L"E&xport as appliance (OVA)...");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CMDLINE, L"Show command &line...");
@@ -476,6 +482,8 @@ static void do_vm_menu(void)
     case IDM_VM_PAUSE: do_pause(); break;
     case IDM_VM_DISK_ATTACH: do_disk_attach(); break;
     case IDM_VM_DISK_DETACH: do_disk_detach(); break;
+    case IDM_VM_CPUS: do_cpus(); break;
+    case IDM_VM_MEMORY: do_memory(); break;
     case IDM_VM_CLONE: do_clone(); break;
     case IDM_VM_EXPORT: do_export(); break;
     case IDM_VM_CMDLINE: do_cmdline(); break;

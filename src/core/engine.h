@@ -38,6 +38,8 @@ enum {
     ECAP_FW_VARS,        /* the firmware's variables kept between runs (UEFI store) */
     ECAP_DISK_HOTPLUG,   /* attach and detach disks while running */
     ECAP_DISK_GROW,      /* make a disk larger while running */
+    ECAP_CPU_LIMIT,      /* change how much host CPU time the VM may use while it runs */
+    ECAP_CPU_COUNT,      /* add CPUs and take them back while running (-max-cpus) */
     ECAP_MEMORY,         /* change the guest's memory while running */
     ECAP_CDROM,          /* a CD drive (guest tools disc) */
     ECAP_USB,            /* host USB devices */

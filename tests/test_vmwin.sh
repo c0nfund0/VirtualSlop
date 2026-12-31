@@ -12,7 +12,7 @@
 # the window with its menus: build/vmwin-shots/*.png. Then src/monwin_win.h
 # (the windows of monitors 2-4) on stand-in machine functions
 # (tests/test_monwin_win.c): minimized stays minimized, the X disconnects.
-# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h src/ui_altgr.h src/altgr_win.h src/attach_view_win.h src/monwin_win.h
+# covers: src/core/engine.c src/ui_vmwin.h src/ui_pause.h src/vmwin_win.h src/vmwin_usb_win.h src/manager_usb.h src/ui_altgr.h src/altgr_win.h src/attach_view_win.h src/monwin_win.h src/live_dlg_win.h src/live_cpu_win.h src/live_mem_win.h src/manager_cpu.h src/manager_mem.h
 set -e
 cd "$(dirname "$0")/.."
 B=build/vmwin-test

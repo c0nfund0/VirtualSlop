@@ -32,6 +32,7 @@
 #include "dev/dev_virtio_mem.h"
 #include "ctl/agent.h"
 #include "dev/dev_fw.h"
+#include "dev/dev_cpuhp.h"
 static void snap_save_bios(SnapBuf *out)
 {
     SnapBuf b = { 0 };
@@ -160,6 +161,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_DSN,  snap_save_link,   snap_load_link,   snap_link_needed },   /* since 0.3: live snapshots */
     { SNAP_T_VRNG, snap_save_vrng,   snap_load_vrng,   snap_vrng_needed },   /* since 0.4 */
     { SNAP_T_NVME, snap_save_nvme,   snap_load_nvme,   snap_nvme_needed },   /* since 0.6 */
+    { SNAP_T_CPUHP, snap_save_cpuhp, snap_load_cpuhp,  snap_cpuhp_needed },  /* since 0.7: only with -max-cpus */
     { SNAP_T_VGPM, snap_save_vgpm,   snap_load_vgpm,   need_nothing },   /* since 0.7: -monitors 2-4; after VGP0/VGP1 */
     { SNAP_T_NLNK, snap_save_nlink,  snap_load_nlink,  need_nothing },       /* since 0.7: a cable out (after VNT0) */
     { SNAP_T_VMEM, snap_save_vmem,   snap_load_vmem,   snap_vmem_needed },   /* since 0.7: after VGPU, whose old pointers hold blocks */

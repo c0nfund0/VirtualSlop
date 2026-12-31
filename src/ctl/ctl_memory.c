@@ -50,11 +50,12 @@ void ctl_cfg_set(const char *key, const char *val, char *note, size_t noten)
     }
     size_t cap = n + CFG_MAX_LINE;
     if (txt && (out = (char *)malloc(cap))) {
-        size_t on = cfg_key_set(txt, n, key, val, out, cap);
-        ok = on && ((on == n && !memcmp(out, txt, n)) || host_save_file(cfg_file, out, on));
+        size_t on = 0;
+        ok = cfg_key_edit(txt, n, key, val, out, cap, &on) && ((on == n && !memcmp(out, txt, n)) || host_save_file(cfg_file, out, on));
     }
     if (ok) snprintf(note, noten, "; kept in vm.cfg");
-    else snprintf(note, noten, "; vm.cfg could not be changed: set %s = %s there to keep it", key, val);
+    else if (val) snprintf(note, noten, "; vm.cfg could not be changed: set %s = %s there to keep it", key, val);
+    else snprintf(note, noten, "; vm.cfg could not be changed: take %s out there to keep it", key);
     free(txt);
     free(out);
 }

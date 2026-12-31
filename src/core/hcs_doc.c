@@ -34,7 +34,7 @@ static const HcsOpt hcs_opts[] = {
     { "-bios-vars-from", HO_IGNORE, NULL }, { "-cdrom", HO_USE, NULL }, { "-guest-tools", HO_USE, NULL },   /* read-only ISOs on SCSI */
     { "-boot", HO_IGNORE, NULL }, { "-nofast", HO_IGNORE, NULL }, { "-noapic", HO_IGNORE, NULL },
     { "-x2apic", HO_IGNORE, NULL }, { "-nested", HO_IGNORE, NULL }, { "-hyperv", HO_IGNORE, NULL },
-    { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
+    { "-priority", HO_IGNORE, NULL }, { "-cpu-limit", HO_IGNORE, NULL }, { "-max-cpus", HO_IGNORE, NULL }, { "-mem-pages", HO_IGNORE, NULL },
     { "-mem-max", HO_IGNORE, NULL }, { "-mem-now", HO_IGNORE, NULL },   /* hcs_doc_memory(): not yet */
     { "-ahci", HO_IGNORE, NULL }, { "-ide", HO_IGNORE, NULL }, { "-hd-bus", HO_IGNORE, NULL },
     { "-usb", HO_IGNORE, NULL }, { "-kbd", HO_IGNORE, NULL }, { "-rtc", HO_IGNORE, NULL },
@@ -429,6 +429,22 @@ int hcs_doc_gpu(JsonW *w)
     jw_key(w, "Settings"); jw_obj(w);
     jw_key(w, "AssignmentMode"); jw_str(w, "Mirror");
     jw_key(w, "AllowVendorExtension"); jw_bool(w, 1);
+    jw_end(w);
+    jw_end(w);
+    return jw_text(w) != NULL;
+}
+
+int hcs_doc_cpu_limit(JsonW *w, int milli, int cpus)
+{
+    if (milli < 0 || cpus < 1 || cpus > HCS_CPUS_MAX) return 0;
+    int64_t lim = milli ? (int64_t)milli * 100 / cpus : HCS_LIMIT_FULL;
+    if (lim < 1) lim = 1;
+    if (lim > HCS_LIMIT_FULL) lim = HCS_LIMIT_FULL;
+    jw_obj(w);
+    jw_key(w, "ResourcePath"); jw_str(w, "VirtualMachine/ComputeTopology/Processor/Limits");
+    jw_key(w, "RequestType"); jw_str(w, "Update");
+    jw_key(w, "Settings"); jw_obj(w);
+    jw_key(w, "Limit"); jw_int(w, (int)lim);
     jw_end(w);
     jw_end(w);
     return jw_text(w) != NULL;

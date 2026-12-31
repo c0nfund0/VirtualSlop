@@ -218,7 +218,8 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Disk hot-plug (0.6: `disk attach\|detach`, VM window Devices > Attach/Detach disk, manager right-click; AHCI SATA hot-plug, vm.cfg kept) | `test_disk_hotplug.sh` (MMIO: PCS/PRCS, IDENTIFY, write, refusals, vm.cfg), `test_disk_hotplug_linux.sh` (Alpine: sdb appears, write, sdb goes), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser) | - | all of it: storahci in a Windows guest, the window's and manager's dialogs |
 | Network cable (0.7.0: `nic N link on\|off`, VM window Devices > Network cable, `link=off`; e1000e STATUS.LU/PHY/LSC, virtio-net LINK_UP + config interrupt; snapshot section LNK0) | `test_e1000e.sh`, `test_virtio_net.sh` (bits, interrupts, no frames while out, LNK0), `test_control.sh` (`nic`), `test_vmwin.sh` (Wine: the menu and the pop-up), `test_manager.sh` (link= kept), `test_net_link_linux.sh` (Alpine: e1000e and virtio_net carrier follows `nic N link`) | - | **all of it, never run on WHP**: Windows' "cable unplugged" (e1000e, NetKVM), the window's menu |
 | Disks made larger while the VM runs (0.7: `disk list`, `disk grow DISK SIZE`, src/ctl/ctl_disk.*; NVMe: Namespace Attribute Changed, virtio-blk: configuration change; SATA/IDE refused; Devices > Grow disk, the manager's Size...) | `test_nvme.sh`, `test_virtio_blk.sh`, `test_disk_hotplug.sh` (refusals), `test_disk_grow_linux.sh` (Alpine on KVM: grows under write+compare loops, snapshots), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser, `--selftest` against a stand-in VM) | - | a Windows guest on either (stornvme, viostor), the window's and manager's dialogs with a real VM |
-| Memory changed while the VM runs (0.7: `-mem-max`, `memory set SIZE`; virtio-mem; Machine > Memory..., the manager's Memory now...) | `test_virtio_mem.sh`, `test_live_memory_linux.sh` (Alpine on KVM: up and down under write+compare loops, host memory, snapshot, reset), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser, `--selftest`) | - | all of it on WHP, a Windows guest (viomem), the dialogs with a real VM, HCS |
+| CPUs of a running VM (0.7: `cpu limit`, `cpu count`, `-max-cpus`; Machine > CPUs, the manager's Settings > System) | `test_cpuhp.sh` (hostile guest at the ports, tables, snapshots, `cpu` and its vm.cfg edits), `test_cpu_hotplug_linux.sh` (Alpine on KVM: 1 to 4 CPUs under load, limits of 25 and 12 % measured, pause, snapshot, reset), `test_vmwin.sh`, `test_manager.sh` (Wine: menu, Settings), fuzz `cpuhp` | - | the limit on WHP and with a Windows guest; the count on WHP under load (idle Ubuntu: done 2026-12-31); the sliders of both programs (`live_dlg_win.h`) with a real VM |
+| Memory changed while the VM runs (0.7: `-mem-max`, `memory set SIZE`; virtio-mem; Machine > Memory..., the manager's right-click > Memory...) | `test_virtio_mem.sh`, `test_live_memory_linux.sh` (Alpine on KVM: up and down under write+compare loops, host memory, snapshot, reset), `test_vmwin.sh` (Wine: menu), `test_manager.sh` (parser, `--selftest`) | - | all of it on WHP, a Windows guest (viomem), the dialogs with a real VM, HCS |
 | VNC (`-vnc`) | `test_vnc.sh`, `test_vnc_linux.sh` (picture = `screen`, keys, password), fuzz `vnc` | bench 2026-12-19 (owner, 0.2 test build): a viewer on 127.0.0.1:5900 | a password from a Windows viewer |
 | HD Audio (`-audio`); microphone (`-mic`, 0.7, off by default) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio; records `-mic tone` at 48/44.1 kHz, silence after `mic off` (`test_mic_linux.sh`) | bench 2026-12-19 (owner, 0.2 test build): sound heard in a recording with `-audio` | Windows' HD Audio driver in detail, MSVC build; the microphone: **never run on WHP** (WASAPI capture, Devices > Microphone, the manager box) |
 | Screenshots, recording (`screenshot`, `record`, `-record`) | `test_record.sh` (stub encoder, TSan, AVI read by avi_check.py + ffmpeg, Wine falls back to AVI), `test_record_linux.sh` | bench 2026-12-19 (owner, 0.2 test build): MP4 with sound plays in Photos and VLC, manager Screenshot/Record | under the sandbox with `-record` from start; the manager's Captures window (Wine only: listing, thumbnails, rename, delete to the Recycle Bin) |
@@ -351,6 +352,10 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `src/dev/tpm_file.c` - the state file's plain and encrypted forms
   (`-tpm-protect`), `src/host/tpm_dpapi_win.c` its DPAPI layer;
   `tests/test_tpm_file.sh` (+ `.c`, `tests/stub_tpm_crypt.h`)
+- `src/core/cpu_throttle.*` - the CPU limit, changed while the VM runs;
+  `src/dev/dev_cpuhp.*` + `acpi_cpuhp_aml.h` - ACPI CPU hot-plug
+  (`-max-cpus`); `src/ctl/ctl_cpu.*` - `cpu`, `cpu count`, `cpu limit`;
+  docs/CPU_HOTPLUG.md; `tests/test_cpuhp.sh` (+ `.c`)
 - `src/ctl/ctl_disk.*` - the hard disks by name and one made larger while
   the guest runs (`disk list`, `disk grow`)
 - `src/ctl/control.c` - the control port (`-control`): protocol, session, CPU 0
@@ -536,6 +541,10 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `tests/test_vmwin.sh`;
   `tests/test_usbipd_stub.c` (a stand-in usbipd.exe), fuzz target
   `usbipd`
+- `src/live_dlg_win.h` (sliders that change a running VM, for the VM window
+  and the manager), `src/live_cpu_win.h`, `src/live_mem_win.h`
+  (its rows for the CPUs and the memory);
+  `tests/test_vmwin.sh`, `tests/test_manager.sh`
 - `src/dev/usb_pass.c`, `src/net/usbip.c` - host USB devices over USB/IP
   (`-usbdev`, control port `usb`; docs/USB_PASSTHROUGH.md);
   `tests/test_usb_pass.sh` (+ `.c`, `tests/usbip_fake.py`: a fake USB/IP

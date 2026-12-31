@@ -121,6 +121,7 @@
 #define IDC_X2APIC      1248   /* System: x2APIC, on by default; unticked: x2apic = off */
 #define IDC_PRIORITY    1290   /* System: priority = normal|above|highest|mmcss|high (Automatic: no line) */
 #define IDC_CPULIMIT    1291   /* System: cpu-limit = 1..100 (empty: no line) */
+#define IDC_CPUMAX      2031   /* System: max-cpus (off: no line, the count is fixed while the VM runs) */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251
@@ -263,6 +264,8 @@
 #define IDM_VM_SAVE     1573
 #define IDM_VM_CLONE    1574
 #define IDM_VM_DELETE   1575
+#define IDM_VM_MEMORY   1591   /* Memory...: live_mem_win.h */
+#define IDM_VM_CPUS     1590   /* CPUs... of a running VM: live_cpu_win.h (0.7) */
 #define IDM_VM_PAUSE    1576   /* Pause / Resume (0.5) */
 #define IDM_VM_DISK_ATTACH 1577   /* Attach disk... / Detach disk... (0.6, manager_disk_win.h) */
 #define IDM_VM_DISK_DETACH 1578
@@ -312,13 +315,7 @@
 #define IDC_ENGINE_LIMITS 2016
 #define IDC_HCS_CERT_CHECK 2017
 #define IDC_HCS_CERT_CREATE 2018
-/* Settings > System: the memory of a running VM (manager_mem_win.h) */
-#define IDD_MEMSIZE     130
-#define IDC_MEM_MAX     2030
-#define IDC_MEM_NOW     2031
-#define IDC_MS_NOW      2032
-#define IDC_MS_MB       2033
-#define IDC_MEM_WHY     3121   /* a label of the page: why Memory now... is greyed */
+#define IDC_MEM_MAX     2030   /* System: mem-max (empty: no line, the memory is fixed while the VM runs) */
 #define IDC_TPM_WHY     2019   /* Settings > Security: why the TPM's file is greyed */
 /* 0.7.0: a VM's Export... (manager_ovx_win.h) */
 #define IDD_OVX         121

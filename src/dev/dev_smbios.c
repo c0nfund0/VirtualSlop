@@ -3,6 +3,7 @@
 #include "dev/dev_smbios.h"
 #include "core/guest_mem.h"
 #include "dev/dev_ioapic.h"
+#include "dev/dev_cpuhp.h"
 
 #include "dev/fseg_layout.h"
 
@@ -301,7 +302,7 @@ static uint32_t smbios_machine(uint8_t *buf, uint32_t cap, int bios_info, uint16
     SmbiosConfig c;
     memset(&c, 0, sizeof c);
     c.ram_low = ram_size; c.ram_high = ram_high; c.ram_high_base = RAM_HIGH_BASE;
-    c.ncpu = g_ncpu; c.bios_info = bios_info;
+    c.ncpu = cpu_on_count(); c.bios_info = bios_info;
     memcpy(c.uuid, g_uuid, 16);
     uint32_t n = smbios_build(&c, buf, cap, count, maxsize);
     if (!n) die("SMBIOS tables do not fit");        /* configuration only; never guest input */

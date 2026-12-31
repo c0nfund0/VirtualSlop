@@ -84,6 +84,7 @@ int main(void)
     CHECK(!ui_cmd_allowed(&c, VMC_DISK_GROW_LAST, &why) && strstr(why, "not with -engine hcs yet"), "hcs: Grow disk refused with its reason");
     CHECK(!ui_cmd_allowed(&c, VMC_MEMORY, &why) && strstr(why, "not with -engine hcs yet"), "hcs: Memory refused with its reason");
     CHECK(ui_cmd_cap(VMC_DISK_GROW0) == ECAP_DISK_GROW && ui_cmd_cap(VMC_DISK_DETACH_LAST) == ECAP_DISK_HOTPLUG, "the two ranges do not overlap");
+    CHECK(!ui_cmd_allowed(&c, VMC_CPUS, &why) && strstr(why, "not with -engine hcs yet"), "hcs: CPUs... refused with its reason");
     CHECK(ui_cmd_allowed(&c, VMC_PAUSE, NULL) && ui_cmd_allowed(&c, VMC_ABOUT, NULL), "hcs: Pause and About allowed");
     CHECK(ui_cmd_allowed(NULL, VMC_RESET, NULL), "no table: everything allowed");
     CHECK(ui_hostkey_cmd('L') == VMC_LOCK, "host key + L locks the guest");

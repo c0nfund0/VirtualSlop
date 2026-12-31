@@ -406,14 +406,15 @@ static void t_options(void)
     static const struct { const char *in, *out; } c[] = {
         { "m = 64\nmem-now = 5\n# mem-now = 7\nusb\n", "m = 64\nmem-now = 96\n# mem-now = 7\nusb\n" },
         { "m = 64\r\n-MEM-NOW 5\r\nusb\r\n", "m = 64\r\nmem-now = 96\r\nusb\r\n" },
-        { "mem-now = 5\nmem-now = 6", "mem-now = 5\nmem-now = 96" },
+        { "mem-now = 5\nmem-now = 6", "mem-now = 96\n" },
         { "\xEF\xBB\xBFmem-now = 5\n", "\xEF\xBB\xBFmem-now = 96\n" },
         { "m = 64", "m = 64\nmem-now = 96\n" }, { "", "mem-now = 96\n" } };
     for (unsigned k = 0; k < sizeof c / sizeof c[0]; k++) {
-        size_t l = cfg_key_set(c[k].in, strlen(c[k].in), "mem-now", "96", o, sizeof o);
-        CHECK(l == strlen(c[k].out) && !memcmp(o, c[k].out, l), "vm.cfg %u: %.*s", k, (int)l, o);
+        size_t l = 0;
+        CHECK(cfg_key_edit(c[k].in, strlen(c[k].in), "mem-now", "96", o, sizeof o, &l) && l == strlen(c[k].out) && !memcmp(o, c[k].out, l), "vm.cfg %u: %.*s", k, (int)l, o);
     }
-    CHECK(!cfg_key_set("m = 64\n", 7, "mem-now", "96", o, 20) && !cfg_key_set("m \x01\n", 4, "mem-now", "96", o, sizeof o), "no room, damaged: 0");
+    size_t l;
+    CHECK(!cfg_key_edit("m = 64\n", 7, "mem-now", "96", o, 19, &l) && !cfg_key_edit("m \x01\n", 4, "mem-now", "96", o, sizeof o, &l), "no room, damaged: 0");
 }
 
 static const char *ctl(const char *cmd)

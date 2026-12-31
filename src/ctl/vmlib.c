@@ -872,7 +872,7 @@ static void vl_say(FILE *f, const char *s)
 static const struct { const char *key, *what; } vl_set_help[] = {
     { "name", "the name shown" }, { "note", "one line of description" },
     { "os", "windows11, linux, linux-secure, other" }, { "icon", "windows, linux, dos, other" },
-    { "m", "memory in MB, 16 to 1048576" }, { "smp", "CPUs, 1 to 64" }, { "boot", "a, c, d in order (e.g. dc)" },
+    { "m", "memory in MB, 16 to 1048576" }, { "smp", "CPUs, 1 to 64" }, { "max-cpus", "the most CPUs while it runs (Linux guests), 1 to 64" }, { "cpu-limit", "percent of this computer's CPU time, 1 to 100" }, { "boot", "a, c, d in order (e.g. dc)" },
     { "bios", "firmware file (OVMF); empty: the built-in BIOS" }, { "tpm", "TPM state file, or none" },
     { "hda", "boot disk (format 1)" }, { "cdrom", "boot CD (format 1)" },
     { "disk", "FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]; repeat for more" },

@@ -372,6 +372,8 @@ test: all
 	./tests/test_cd_drive.sh
 	./tests/test_disk_hotplug_linux.sh
 	./tests/test_disk_grow_linux.sh
+	./tests/test_cpuhp.sh
+	./tests/test_cpu_hotplug_linux.sh
 	./tests/test_usb.sh
 	./tests/test_usb_pass.sh
 	./tests/test_usb_pass_linux.sh

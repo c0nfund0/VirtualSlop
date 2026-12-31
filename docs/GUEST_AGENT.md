@@ -365,7 +365,8 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   (wl-clipboard or xclip; apt-get, dnf, zypper, pacman or apk) and writes
   `/etc/udev/rules.d/70-vslop-agent.rules`
   (`KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"`:
-  the user at the seat gets the port, as for sound cards), then
+  the user at the seat gets the port, as for sound cards; a second rule
+  switches on a CPU added while the guest runs, `-max-cpus`), then
   `udevadm control --reload` and `udevadm trigger --action=change
   --subsystem-match=virtio-ports` (that form applied the ACL at once);
   copies the agent to `~/.local/bin` (built from the disc's `linux/src`

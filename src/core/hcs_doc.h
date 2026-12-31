@@ -136,6 +136,13 @@ int hcs_doc_memory(JsonW *w, uint64_t mb);
 /* HcsShutDownComputeSystem's options: the guest's shutdown integration
  * service. */
 int hcs_doc_shutdown(JsonW *w);
+/* NOT SENT YET (engine.c: ECAP_CPU_LIMIT off; docs/CPU_HOTPLUG.md "HCS" has
+ * the owner's steps to try it): HcsModifyComputeSystem()'s document that
+ * holds a running VM of `cpus` CPUs to milli thousandths of a processor
+ * (0 = no limit). HCS_LIMIT_FULL = every CPU of the VM in full: Hyper-V's
+ * unit in its WMI interface, assumed to be HCS's too. */
+#define HCS_LIMIT_FULL 100000
+int hcs_doc_cpu_limit(JsonW *w, int milli, int cpus);
 /* The guest state file for VHD: the same path with ".vmgs" in place of
  * its extension (disk.vhd -> disk.vmgs), next to it. 1 = it fit. */
 int hcs_guest_state_path(const char *vhd, char *out, size_t outn);

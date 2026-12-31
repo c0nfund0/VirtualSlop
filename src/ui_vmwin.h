@@ -73,6 +73,7 @@ enum {
     VMC_NET_CABLE_LAST = VMC_NET_CABLE0 + 3,
     VMC_DISK_GROW0,          /* Devices > Grow disk > the menu's disk N (ctl/ctl_disk.h) */
     VMC_DISK_GROW_LAST = VMC_DISK_GROW0 + VMC_DISK_GROWS - 1,
+    VMC_CPUS,                /* Machine > CPUs... (0.7; live_cpu_win.h) */
     VMC_MEMORY,              /* Machine > Memory... (ctl/ctl_memory.h) */
     VMC_COUNT
 };
@@ -247,6 +248,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_RECORD: return ECAP_RECORD;
     case VMC_CD_INSERT: case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
+    case VMC_CPUS: return ECAP_CPU_LIMIT;
     case VMC_MEMORY: return ECAP_MEMORY;
     default:
         if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST)) return ECAP_DISK_HOTPLUG;

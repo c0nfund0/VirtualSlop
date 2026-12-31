@@ -296,6 +296,15 @@ static void test_docs(void)
     if (jw_text(&w)) save("doc-gpu.json", jw_text(&w), strlen(jw_text(&w)));
     jw_free(&w);
     jw_init(&w);
+    static const struct { int milli, cpus, limit; } lim[] = { { 1000, 2, 50000 }, { 0, 4, 100000 }, { 9000, 4, 100000 }, { 100, 64, 156 }, { 1, 64, 1 } };
+    for (size_t i = 0; i < sizeof lim / sizeof lim[0]; i++) {
+        char want[200];
+        snprintf(want, sizeof want, "{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Processor/Limits\",\"RequestType\":\"Update\","
+                 "\"Settings\":{\"Limit\":%d}}", lim[i].limit);
+        CHECK(hcs_doc_cpu_limit(&w, lim[i].milli, lim[i].cpus) && !strcmp(jw_text(&w), want), "CPU limit document %d", (int)i);
+        jw_free(&w); jw_init(&w);
+    }
+    CHECK(!hcs_doc_cpu_limit(&w, -1, 2) && !hcs_doc_cpu_limit(&w, 100, 0) && !hcs_doc_cpu_limit(&w, 100, 65), "CPU limit: bad numbers");
     CHECK(hcs_doc_memory(&w, 6144) && !strcmp(jw_text(&w),
           "{\"ResourcePath\":\"VirtualMachine/ComputeTopology/Memory/SizeInMB\",\"RequestType\":\"Update\",\"Settings\":6144}"),
           "memory: %s", jw_text(&w));

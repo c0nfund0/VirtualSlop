@@ -1234,7 +1234,7 @@ static int run_ctl_id(int slot, char *id, size_t idn)
 }
 static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn);
 static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn);
-static DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
+static __thread DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
 static void vm_stop(int slot)
 {
     Run *r = &g_run[slot];
@@ -1466,10 +1466,11 @@ static void guest_clock_poll(const char *id, int r)
     if (!strncmp(ag, "not connected", 13) && GetTickCount() - g_run[r].started < 90000) ag[0] = 0;   /* the guest still booting */
     if (strcmp(ag, g_run[r].agent)) { memcpy(g_run[r].agent, ag, sizeof ag); ui_details_update(); }
 }
+static int g_live_dlg;   /* a running VM's CPUs or Memory dialog is open (manager_cpu_win.h) */
 static void guest_ip_poll(int force)
 {
     int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
-    if (r < 0 || g_run[r].stopping) return;
+    if (r < 0 || g_run[r].stopping || g_live_dlg) return;   /* the pipe is that dialog's: do not wait for it here */
     DWORD now = GetTickCount();
     if (!force && g_run[r].ip_tick && now - g_run[r].ip_tick < GUEST_IP_MS) return;
     g_run[r].ip_tick = now ? now : 1;
@@ -2547,6 +2548,12 @@ static void tools_default(char *out, size_t n)
  * g_set_vm: the dialog's VM as it was read (its "guest-os" and "tpm"). */
 static const MgrVm *g_set_vm;
 static const VmItem *g_set_it;   /* and its item: ui_disk_size_state() (manager_disk_win.h) */
+#include "manager_cpu.h"
+static void mgd_cpu_note(HWND d, const VmItem *it);   /* manager_cpu_win.h */
+static int mgd_cpu_apply(const VmItem *it, const MgrVm *was, char *out, size_t n);
+static void mgd_cpu_box(HWND d, int note);
+static int mgd_cpu_box_value(HWND d);
+static int mgd_cpu_snaps_ok(HWND d, const VmItem *it, int max);
 /* An engine switch of a VM whose Windows uses BitLocker (manager_engine.h
  * "BitLocker and engines"): its disks read, read-only and never while the
  * VM runs; a dialog when one has a BitLocker volume or one could not be
@@ -2672,6 +2679,7 @@ static void settings_engine(HWND d, int engine_changed)
     static char net_native[700];
     if (!net_native[0]) GetDlgItemTextA(d, 3400, net_native, sizeof net_native);
     set_text8(d, 3400, u.why[MUI_NET] ? u.why[MUI_NET] : net_native);
+    mgd_cpu_box(d, 0);
 }
 static void settings_enable(HWND d)
 {
@@ -2828,8 +2836,6 @@ static int settings_detach_disks(HWND d, const VmItem *it, const MgrVm *nv)
     }
     return 1;
 }
-static void mem_button_state(HWND d, const VmItem *it);                      /* manager_mem_win.h */
-static void mem_dialog(HWND d, const VmItem *it);
 static void mem_now_fresh(const VmItem *it, MgrVm *v);
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -2855,7 +2861,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         /* System */
         if (vm->ram_mb) SetDlgItemInt(d, IDC_RAM, vm->ram_mb, FALSE);
         { const char *mx = mgr_other_get(vm, "mem-max"); set_text8(d, IDC_MEM_MAX, mx ? mx : ""); }
-        mem_button_state(d, it);
         SetDlgItemInt(d, IDC_CPUS, vm->cpus ? (UINT)vm->cpus : 1, FALSE);
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"Built-in BIOS");
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"UEFI (OVMF firmware)");
@@ -2976,6 +2981,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 SendDlgItemMessageW(d, IDC_PRIORITY, CB_SETCURSEL, pk, 0);
                 const char *cl = mgr_other_get(vm, "cpu-limit");
                 set_text8(d, IDC_CPULIMIT, cl ? cl : "");
+                CheckDlgButton(d, IDC_CPUMAX, mgr_other_get(vm, "max-cpus") ? BST_CHECKED : BST_UNCHECKED);
+                mgd_cpu_note(d, it);
             }
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
@@ -3077,6 +3084,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             ui_usb_command(d, LOWORD(w));
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
+        case IDC_CPUMAX: mgd_cpu_box(d, 1); return TRUE;
+        case IDC_CPUS: if (HIWORD(w) == EN_CHANGE) mgd_cpu_box(d, 0); return TRUE;
         case IDC_ENGINE: if (HIWORD(w) == CBN_SELCHANGE) settings_engine(d, 1); return TRUE;
         case IDC_GPU: case IDC_GEN_OS: if (HIWORD(w) == CBN_SELCHANGE) settings_engine(d, 0); return TRUE;
         case IDC_HCS_CERT_CHECK: hcs_cert_check(d); return TRUE;
@@ -3086,7 +3095,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
         case IDC_AGENTDIR_BROWSE: browse_folder(d, IDC_AGENTDIR, L"The folder for files from the guest"); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
-        case IDC_MEM_NOW: mem_dialog(d, it); mem_button_state(d, it); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
@@ -3268,6 +3276,12 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 }
                 if (cpulim[0]) snprintf(cpulim, sizeof cpulim, "%d", n);   /* "050" saved as 50 */
             }
+            char cpumax[16] = "";
+            {
+                int n = mgd_cpu_box_value(d);
+                if (!mgd_cpu_snaps_ok(d, it, n)) { PAGE_FOCUS(PG_SYSTEM, IDC_CPUMAX); return TRUE; }
+                if (n) snprintf(cpumax, sizeof cpumax, "%d", n);
+            }
             char agdir[MGR_PATH];   /* -agent-dir: a folder the owner names (trusted), one line */
             get_text8(d, IDC_AGENTDIR, agdir, sizeof agdir);
             if (agdir[0] && !mgr_value_ok(agdir)) {
@@ -3438,6 +3452,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "agent-dir", agdir[0] ? agdir : NULL) ||
                     !mgr_other_set(&v, "priority", pr_val) ||
                     !mgr_other_set(&v, "cpu-limit", cpulim[0] ? cpulim : NULL) ||
+                    !mgr_other_set(&v, "max-cpus", cpumax[0] ? cpumax : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "tpm-protect", tprot ? "user" : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
@@ -3473,8 +3488,13 @@ static void do_settings(void)
         ask(g_main, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             "This VM has a saved state, taken with its settings as they are. A changed setting can keep it from "
             "resuming (the VM then stops as crashed, and Reset starts it fresh).\n\nChange the settings anyway?") != IDYES) return;
+    static MgrVm was;   /* large */
+    was = g_vms[i].vm;
     if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)&g_vms[i]) == IDOK) {
-        if (run_find(g_vms[i].dir) >= 0) ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved. The VM is running: the changes take effect at its next start.");
+        char now[3000];
+        if (run_find(g_vms[i].dir) >= 0 && mgd_cpu_apply(&g_vms[i], &was, now, sizeof now))
+            ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved.\n\n%s\nEvery other change takes effect at the VM's next start.", now);
+        else if (run_find(g_vms[i].dir) >= 0) ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved. The VM is running: the changes take effect at its next start.");
         list_refresh(NULL);
     }
 }
@@ -5417,6 +5437,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     vo_rm_plain(d, 0);
     list_refresh(NULL);
 }
+static char g_st_maxcpus[40];      /* the line the CPUs box saves here */
 static int selftest(const wchar_t *libarg)
 {
     char err[2000];
@@ -5735,6 +5756,87 @@ static int selftest(const wchar_t *libarg)
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
             ST(!g_run[sl].paused, "Resume after it");
         }
+        if (sl >= 0) {   /* a running VM's CPUs and limit (0.7): `cpu` (the stand-in's answers) */
+            const VmItem *vi = &g_vms[i1];
+            static MgrVm was;
+            static VmItem now;
+            char out[3000];
+            wchar_t nt[400] = L"";
+            was = vi->vm;
+            now = *vi;
+            ST(!mgd_cpu_apply(vi, &was, out, sizeof out), "nothing changed: nothing sent");
+            was.cpus = 2; now.vm.cpus = 3;
+            mgr_other_set(&was, "cpu-limit", NULL); mgr_other_set(&now.vm, "cpu-limit", "30");
+            ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && strstr(out, "CPUs: cpu: 3 CPUs (was 2)") && !strchr(out, '\x1b'),
+               "limit and count sent to the VM: %s", out);
+            now.vm.cpus = 9;
+            mgr_other_set(&was, "cpu-limit", "30"); mgr_other_set(&now.vm, "cpu-limit", NULL);
+            ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "no limit") && strstr(out, "CPUs (from the next start): cpu count: N is 1 to 4"), "a refusal said: %s", out);
+            HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
+            if (sd) { GetDlgItemTextW(sd, 3112, nt, 400); }
+            ST(wcsstr(nt, L"CPUs too (1 to 4, now 2) with a Linux guest, not with Windows"), "System: what changes while the VM runs: %ls", nt);
+            if (sd) {   /* the box: greyed for Windows, this PC's processors for Linux, from the next start */
+                wchar_t bt[200] = L"", want[40];
+                int os0 = (int)SendDlgItemMessageW(sd, IDC_GEN_OS, CB_GETCURSEL, 0, 0), lp = mgd_pc_cpus();
+                CheckDlgButton(sd, IDC_CPUMAX, BST_UNCHECKED);
+                SendDlgItemMessageW(sd, IDC_GEN_OS, CB_SETCURSEL, MGR_OS_WIN11, 0);
+                settings_engine(sd, 0);
+                GetDlgItemTextW(sd, IDC_CPUMAX, bt, 200);
+                ST(!IsWindowEnabled(GetDlgItem(sd, IDC_CPUMAX)) && wcsstr(bt, L"not with Windows guests"), "System: the CPUs box: %ls", bt);
+                SendDlgItemMessageW(sd, IDC_GEN_OS, CB_SETCURSEL, MGR_OS_OTHER, 0);
+                settings_engine(sd, 0);
+                GetDlgItemTextW(sd, IDC_CPUMAX, bt, 200);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_CPUMAX)) && wcsstr(bt, L"only if the guest is Linux"), "System: guest type not known: %ls", bt);
+                SendDlgItemMessageW(sd, IDC_GEN_OS, CB_SETCURSEL, MGR_OS_LINUX, 0);
+                SetDlgItemInt(sd, IDC_CPUS, 1, FALSE);
+                SendMessageW(GetDlgItem(sd, IDC_CPUMAX), BM_CLICK, 0, 0);
+                GetDlgItemTextW(sd, IDC_CPUMAX, bt, 200);
+                _snwprintf(want, 40, L"(Linux guests), up to %d", lp > MGR_CPUS_MAX ? MGR_CPUS_MAX : lp);
+                GetDlgItemTextW(sd, 3112, nt, 400);
+                ST(wcsstr(bt, want) && wcsstr(nt, L"at the VM's next start"), "System: ticked: %ls; %ls", bt, nt);
+                SetDlgItemInt(sd, IDC_CPUS, 64, FALSE);
+                ST(mgd_cpu_box_value(sd) == 64, "at least the VM's CPUs");
+                SendDlgItemMessageW(sd, IDC_GEN_OS, CB_SETCURSEL, (WPARAM)os0, 0);
+                DestroyWindow(sd);
+            }
+            {   /* a snapshot taken running: asked before max-cpus changes (No here) */
+                wchar_t sp[WPATH];
+                FILE *sf;
+                join_w(sp, vi->dir, L"snapshots.cfg");
+                if (GetFileAttributesW(sp) == INVALID_FILE_ATTRIBUTES && (sf = _wfopen(sp, L"wb"))) {
+                    fputs("current = 1\nsnapshot = 1\nname = s\nstate = x\n", sf);
+                    fclose(sf);
+                    ST(mgd_cpu_snaps_ok(g_main, vi, 0) && !mgd_cpu_snaps_ok(g_main, vi, 8) && strstr(g_st_last_ask, "1 snapshot taken while it ran"),
+                       "a changed max-cpus and snapshots: %s", g_st_last_ask);
+                    DeleteFileW(sp);
+                }
+            }
+            for (int big = 0; big < 2; big++) {   /* right-click > CPUs..., on the stand-in; the second as at 150 % */
+                ld_font_pt = big ? 14 : 9;
+                HWND ld = mgd_live_dialog(g_main, vi, &live_cpu_ops, 1);
+                wchar_t a[200] = L"", b[200] = L"";
+                #define LD_PUMP(cond) for (int k = 0; k < 200 && !(cond); k++) { MSG lm; while (PeekMessageW(&lm, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&lm); DispatchMessageW(&lm); } Sleep(20); }
+                LD_PUMP(ld && IsWindowEnabled(GetDlgItem(ld, LD_ID(1, 1))));
+                GetDlgItemTextW(ld, LD_ID(0, 2), a, 200); GetDlgItemTextW(ld, LD_ID(1, 2), b, 200);
+                ST(ld && !wcscmp(a, L"Now: 2 CPUs") && !wcscmp(b, L"Now: No limit") && !IsWindowEnabled(GetDlgItem(ld, LD_APPLY)) &&
+                   SendDlgItemMessageW(ld, LD_ID(0, 1), TBM_GETRANGEMAX, 0, 0) == 3, "CPUs dialog: %ls, %ls", a, b);
+                SendDlgItemMessageW(ld, LD_ID(0, 1), TBM_SETPOS, TRUE, 2);
+                SendMessageW(ld, WM_HSCROLL, TB_ENDTRACK, (LPARAM)GetDlgItem(ld, LD_ID(0, 1)));
+                SendDlgItemMessageW(ld, LD_ID(1, 1), TBM_SETPOS, TRUE, 29);
+                SendMessageW(ld, WM_HSCROLL, TB_ENDTRACK, (LPARAM)GetDlgItem(ld, LD_ID(1, 1)));
+                GetDlgItemTextW(ld, LD_ID(0, 3), a, 200); GetDlgItemTextW(ld, LD_ID(1, 4), b, 200);
+                ST(!wcscmp(a, L"New: 3 CPUs") && wcsstr(b, L"30% = 2.4 of this PC's 8 processors") && IsWindowEnabled(GetDlgItem(ld, LD_APPLY)), "chosen: %ls, %ls", a, b);
+                SendMessageW(ld, WM_COMMAND, LD_APPLY, 0);
+                GetDlgItemTextW(ld, LD_STATUS, b, 200);
+                ST(!wcscmp(b, L"2 CPUs now, 3 CPUs asked for: waiting for the guest"), "applying: %ls", b);
+                ShowWindow(ld, SW_SHOWNA);
+                join_w(p, lib, big ? L"dialog-cpus-150.bmp" : L"dialog-cpus.bmp"); ST(save_bmp(ld, p), "CPUs dialog picture");
+                LD_PUMP((GetDlgItemTextW(ld, LD_STATUS, b, 200), !wcscmp(b, L"Done.")));
+                ST(!wcscmp(b, L"Done."), "applied: %ls", b);
+                DestroyWindow(ld);
+                ld_font_pt = 9;
+            }
+        }
         if (sl >= 0) {   /* Size... of the running VM's disks (0.7): `disk list`, `disk grow` (the stand-in's answers) */
             const VmItem *vi = &g_vms[i1];
             MgdGrow g;
@@ -5769,28 +5871,25 @@ static int selftest(const wchar_t *libarg)
                 ST(IsWindowEnabled(GetDlgItem(sd, IDC_DISK_SIZE)) && n0[0] && !wcscmp(n0, n2), "the boot disk: on, the page's text back: %ls", n2);
                 DestroyWindow(sd);
             }
-            /* the running VM's memory (`memory`, `memory set N`) */
-            MgrMem mm;
-            ST(mem_ask(vi, &mm, why, sizeof why, 5000) && mm.now == 1536 && mm.max == 4096 && !mm.why[0], "memory: the VM's answer: %s", why);
-            mem_run(GetDesktopWindow(), vi, 3072);
-            ST(strstr(g_st_last_ask, "3072 MB asked for") != NULL, "memory set: done: %s", g_st_last_ask);
-            mem_run(GetDesktopWindow(), vi, 4096);
-            ST(strstr(g_st_last_ask, "the host has 900 MB") != NULL, "memory set: a refusal shown: %s", g_st_last_ask);
-            sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
-            if (sd) {
-                wchar_t t[400] = L"";
-                GetDlgItemTextW(sd, IDC_MEM_WHY, t, 400);
-                ST(IsWindowEnabled(GetDlgItem(sd, IDC_MEM_NOW)) && !t[0], "System: Memory now... on for a running VM: %ls", t);
-                VmItem *hc = (VmItem *)malloc(sizeof *hc);
-                if (hc) {
-                    *hc = *vi;
-                    mgr_other_set(&hc->vm, "engine", "hcs");
-                    mem_button_state(sd, hc);
-                    GetDlgItemTextW(sd, IDC_MEM_WHY, t, 400);
-                    ST(!IsWindowEnabled(GetDlgItem(sd, IDC_MEM_NOW)) && wcsstr(t, L"not with -engine hcs yet"), "greyed with why on HCS: %ls", t);
-                    free(hc);
-                }
-                DestroyWindow(sd);
+            {   /* the running VM's memory: right-click > Memory... (`memory`, `memory set N`) */
+                HWND ld = mgd_live_dialog(g_main, vi, &live_mem_ops, 1);
+                wchar_t a[200] = L"";
+                #define LD_PUMP2(cond) for (int k = 0; k < 200 && !(cond); k++) { MSG lm; while (PeekMessageW(&lm, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&lm); DispatchMessageW(&lm); } Sleep(20); }
+                LD_PUMP2(ld && IsWindowEnabled(GetDlgItem(ld, LD_ID(0, 1))));
+                GetDlgItemTextW(ld, LD_ID(0, 2), a, 200);
+                ST(ld && !wcscmp(a, L"Now: 1536 MB") && SendDlgItemMessageW(ld, LD_ID(0, 1), TBM_GETRANGEMAX, 0, 0) == 1536, "Memory dialog: %ls", a);
+                SendDlgItemMessageW(ld, LD_ID(0, 1), TBM_SETPOS, TRUE, 1024);
+                SendMessageW(ld, WM_HSCROLL, TB_ENDTRACK, (LPARAM)GetDlgItem(ld, LD_ID(0, 1)));
+                SendMessageW(ld, WM_COMMAND, LD_APPLY, 0);
+                ShowWindow(ld, SW_SHOWNA);
+                join_w(p, lib, L"dialog-memory.bmp"); ST(save_bmp(ld, p), "Memory dialog picture");
+                SendDlgItemMessageW(ld, LD_ID(0, 1), TBM_SETPOS, TRUE, 1536);
+                SendMessageW(ld, WM_HSCROLL, TB_ENDTRACK, (LPARAM)GetDlgItem(ld, LD_ID(0, 1)));
+                LD_PUMP2(IsWindowEnabled(GetDlgItem(ld, LD_APPLY)));
+                SendMessageW(ld, WM_COMMAND, LD_APPLY, 0);
+                LD_PUMP2((GetDlgItemTextW(ld, LD_STATUS, a, 200), wcsstr(a, L"900 MB")));
+                ST(wcsstr(a, L"the host has 900 MB"), "memory set: a refusal shown: %ls", a);
+                DestroyWindow(ld);
             }
         }
     }
@@ -6016,7 +6115,7 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
         CheckDlgButton(sd, IDC_X2APIC, BST_UNCHECKED);
-        ST(!GetWindowTextLengthW(GetDlgItem(sd, IDC_MEM_MAX)) && !IsWindowEnabled(GetDlgItem(sd, IDC_MEM_NOW)), "settings dialog: no maximum memory; Memory now... off for a stopped VM");
+        ST(!GetWindowTextLengthW(GetDlgItem(sd, IDC_MEM_MAX)), "settings dialog: no maximum memory");
         CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         ST(SendDlgItemMessageW(sd, IDC_PRIORITY, CB_GETCURSEL, 0, 0) == 0 &&
            SendDlgItemMessageW(sd, IDC_PRIORITY, CB_GETCOUNT, 0, 0) == PRIO_N, "settings dialog: guest CPU priority = Automatic");
@@ -6026,6 +6125,8 @@ static int selftest(const wchar_t *libarg)
             SendDlgItemMessageW(sd, IDC_PRIORITY, CB_SETCURSEL, mm, 0);
         }
         SetDlgItemTextW(sd, IDC_CPULIMIT, L"040");
+        CheckDlgButton(sd, IDC_CPUMAX, BST_CHECKED);
+        snprintf(g_st_maxcpus, sizeof g_st_maxcpus, "\nmax-cpus = %d\n", mgd_cpu_box_value(sd));
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
@@ -6360,8 +6461,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\nmic = on\n"), "settings saved: mic = on (the tick box)");
             ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
-            ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n"),
-               "settings saved: priority = mmcss, cpu-limit = 40");
+            ST(sv && strstr(cb, "\npriority = mmcss\n") && strstr(cb, "\ncpu-limit = 40\n") && strstr(cb, g_st_maxcpus),
+               "settings saved: priority = mmcss, cpu-limit = 40,%s", g_st_maxcpus);
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nmonitors = 2\n"), "settings saved: two monitors: monitors = 2");

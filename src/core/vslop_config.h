@@ -103,6 +103,7 @@ static const CfgOpt cfg_opts[] = {
     { "mic", CFG_VALUE },    /* since 0.7: "mic = on" (off by default) */
     { "mem-max", CFG_VALUE }, { "mem-now", CFG_VALUE },   /* since 0.7 */
     { "priority", CFG_VALUE }, { "cpu-limit", CFG_VALUE },   /* since 0.6.4 */
+    { "max-cpus", CFG_VALUE },   /* since 0.7: the CPU count changes while the VM runs */
     { "snapdir", CFG_PATH }, { "vnc", CFG_VALUE },  { "usbdev", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
     /* format 2 */
@@ -148,10 +149,11 @@ extern const char *cfg_file;
  * add is not NULL, with a "disk = ADD" line at its end, into out (cap
  * bytes): its length, 0 = does not fit. */
 int cfg_disk_line(const char *path, const char *txt, size_t n, const char *file);
+/* cfg_key_edit(): txt with "key = val" in the place of the key's first line
+ * (at the end without one), its other lines gone, the rest as it was;
+ * val NULL: without the key. 1 = done, *outn bytes in out; 0 = txt is not a readable vm.cfg, or
+ * out is too small. */
+int cfg_key_edit(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap, size_t *outn);
 size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, char *out, size_t cap);
-/* txt with "KEY = VAL" in the place of its last line of that key (the one
- * that counts), or at its end when it has none; everything else as it was.
- * The length, 0 = does not fit or the text does not parse. */
-size_t cfg_key_set(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap);
 
 #endif /* VSLOP_CORE_VSLOP_CONFIG_H */

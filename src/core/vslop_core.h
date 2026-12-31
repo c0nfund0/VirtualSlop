@@ -76,6 +76,8 @@
 #include "core/cpu_pmu.h"
 #include "core/cpu_timer.h"
 #include "core/cpu_topo.h"
+#include "core/cpu_throttle.h"
+#include "dev/dev_cpuhp.h"
 #include "core/vslop_config.h"
 #include "core/sandbox.h"
 #include "core/mem_pages.h"

@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include "close_win.h"
 #include "vmwin_win.h"
+#include "live_mem_win.h"
 #include "altgr_win.h"
 
 static int fails, checks;
@@ -53,12 +54,9 @@ static int st_audio = 1, st_mic;   /* a sound card; its microphone on (Devices >
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
 static int st_monitors = 1, st_mon_on[4] = { 1, 1, 1, 1 };   /* Devices > Monitors */
 static int st_ncard, st_card_up[4];   /* Devices > Network cable: the cards and their cables (0.7.0) */
-static int st_mem;     /* Machine > Memory: 1 it can be set */
 static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
-    s->mem_ok = st_mem;
-    snprintf(s->mem_text, sizeof s->mem_text, st_mem ? "1536 of at most 4096 MB" : "1024 MB (fixed: no maximum in Settings)");
     s->ngrow = st_ngrow;
     for (int i = 0; i < st_ngrow; i++) {
         s->grow_ok[i] = i != 1;
@@ -148,6 +146,133 @@ static void save_bmp(const char *name, HWND h, int below)
     }
     free(px);
     DeleteObject(b); DeleteDC(m); ReleaseDC(NULL, s);
+}
+
+/* A stand-in VM for the CPUs dialog: 2 of 4 CPUs; it gives one up only
+ * after a while, refuses a limit of 13 %, and can have a fixed count. */
+static volatile LONG lv_now = 2, lv_asked = 2, lv_limit, lv_slow, lv_fixed, lv_gone, lv_done;
+static int lv_cmd(void *ctx, const char *c, char *out, size_t n)
+{
+    int v = 0;
+    (void)ctx;
+    if (lv_gone) return snprintf(out, n, "The VM is gone."), 0;
+    if (sscanf(c, "cpu count %d", &v) == 1) {
+        lv_asked = v;
+        Sleep(200);
+        if (!lv_slow) lv_now = v;
+        return snprintf(out, n, "cpu: fine"), 1;
+    }
+    if (sscanf(c, "cpu limit %d", &v) == 1 && v == 13) return snprintf(out, n, "cpu limit: this computer refused"), 0;
+    if (!strncmp(c, "cpu limit", 9)) { lv_limit = v; return snprintf(out, n, "cpu: fine"), 1; }
+    snprintf(out, n, "count %ld\nasked %ld\nmax %d\nchange %s\nlimit ", lv_now, lv_asked, lv_fixed ? 2 : 4,
+             lv_fixed ? "no this VM's CPU count is fixed while it runs" : "yes");
+    size_t o = strlen(out);
+    if (lv_limit) snprintf(out + o, n - o, "%ld\nhost-cpus 8\n", lv_limit); else snprintf(out + o, n - o, "off\nhost-cpus 8\n");
+    return 1;
+}
+static void pump_wait(int ms);
+static void lv_end(void *ctx) { (void)ctx; InterlockedIncrement(&lv_done); }
+static int lv_text(HWND d, int id, const wchar_t *want)   /* waits up to 5 s for it, as the dialog's own keyboard loop would */
+{
+    wchar_t w[700] = L"";
+    for (int k = 0; k < 250; k++) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) if (!IsDialogMessageW(d, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        GetDlgItemTextW(d, id, w, 700);
+        if (wcsstr(w, want)) return 1;
+        Sleep(20);
+    }
+    printf("  %d says: %ls\n", id, w);
+    return 0;
+}
+static void lv_slide(HWND d, int row, int pos)
+{
+    SendDlgItemMessageW(d, LD_ID(row, 1), TBM_SETPOS, TRUE, pos);
+    SendMessageW(d, WM_HSCROLL, TB_ENDTRACK, (LPARAM)GetDlgItem(d, LD_ID(row, 1)));
+}
+static void cpu_dialog_test(HWND h)
+{
+    HWND d = live_dialog(h, &live_cpu_ops, lv_cmd, NULL, lv_end, 1);
+    CHECK(d && lv_text(d, LD_ID(0, 2), L"Now: 2 CPUs") && lv_text(d, LD_ID(1, 3), L"New: No limit"), "CPUs dialog: what there is");
+    if (!d) return;
+    ShowWindow(d, SW_SHOW);
+    HWND s0 = GetDlgItem(d, LD_ID(0, 1)), s1 = GetDlgItem(d, LD_ID(1, 1));
+    CHECK(IsWindowEnabled(s0) && SendMessageW(s0, TBM_GETNUMTICS, 0, 0) == 4 && !IsWindowEnabled(GetDlgItem(d, LD_APPLY)), "a tick a CPU; nothing to apply");
+    CHECK(GetNextDlgTabItem(d, s0, FALSE) == s1 && GetNextDlgTabItem(d, s1, FALSE) == GetDlgItem(d, IDOK), "tab order");
+    SendMessageW(s0, WM_KEYDOWN, VK_LEFT, 0);
+    CHECK(lv_text(d, LD_ID(0, 3), L"New: 1 CPU") && IsWindowEnabled(GetDlgItem(d, LD_APPLY)), "the arrow key moves the slider");
+    lv_slow = 1;
+    SendMessageW(d, WM_COMMAND, LD_APPLY, 0);
+    CHECK(lv_text(d, LD_STATUS, L"2 CPUs now, 1 CPU asked for: waiting for the guest"), "Apply: the progress");
+    pump_wait(900);
+    CHECK(lv_text(d, LD_STATUS, L"waiting for the guest") && !IsWindowEnabled(GetDlgItem(d, LD_APPLY)), "still waiting, seen by asking the VM");
+    if (shots) save_bmp("vmwin_cpus", d, 0);
+    lv_now = 1;
+    CHECK(lv_text(d, LD_STATUS, L"Done.") && lv_text(d, LD_ID(0, 2), L"Now: 1 CPU"), "the guest did it");
+    lv_slide(d, 1, 12);
+    CHECK(lv_text(d, LD_ID(1, 4), L"13% = 1.0 of this PC's 8 processors"), "the limit in processors");
+    SendMessageW(d, WM_COMMAND, IDOK, 0);
+    CHECK(lv_text(d, LD_STATUS, L"this computer refused") && IsWindow(d) && lv_text(d, LD_ID(1, 3), L"New: 13%"), "OK, refused: the dialog stays and says why");
+    lv_gone = 1;
+    lv_slide(d, 1, 24);
+    CHECK(lv_text(d, LD_STATUS, L"The VM is gone."), "a VM that ended");
+    lv_gone = 0;
+    SendMessageW(d, WM_COMMAND, IDCANCEL, 0);
+    DestroyWindow(d);
+    for (int k = 0; k < 100 && !lv_done; k++) Sleep(20);
+    CHECK(lv_done == 1, "closed: the thread ended");
+    lv_fixed = 1; lv_now = lv_asked = 2; lv_slow = 0;
+    d = live_dialog(h, &live_cpu_ops, lv_cmd, NULL, lv_end, 1);
+    CHECK(d && lv_text(d, LD_ID(0, 4), L"CPUs can be changed while running") && !IsWindowEnabled(GetDlgItem(d, LD_ID(0, 1))) &&
+          IsWindowEnabled(GetDlgItem(d, LD_ID(1, 1))), "a fixed count: greyed, which box changes it; the limit stays");
+    if (d) DestroyWindow(d);
+    lv_fixed = 0;
+}
+
+/* 1024 MB started with, 1536 there, 2048 asked for, 4096 at most */
+static volatile LONG lm_asked = 2048, lm_max = 4096, lm_nodriver;
+static int lm_cmd(void *ctx, const char *c, char *out, size_t n)
+{
+    int v = 0;
+    (void)ctx;
+    if (sscanf(c, "memory set %d", &v) == 1) {
+        if (v > 3000) return snprintf(out, n, "memory set: the host has 900 MB of memory free"), 0;
+        lm_asked = v;
+        return snprintf(out, n, "memory: asked"), 1;
+    }
+    snprintf(out, n, "memory start=1024 now=%d asked=%ld max=%ld step=2 driver=%s", lm_max > 1024 ? 1536 : 1024, lm_asked, lm_max,
+             lm_max <= 1024 ? "none fixed: the VM was started without a maximum (-mem-max; Settings, System)" :
+             lm_nodriver ? "none fixed: no driver for it runs in the guest" : "running");
+    return 1;
+}
+static void mem_dialog_test(HWND h)
+{
+    lv_done = 0;
+    HWND d = live_dialog(h, &live_mem_ops, lm_cmd, NULL, lv_end, 1);
+    CHECK(d && lv_text(d, LD_ID(0, 2), L"Now: 1536 MB") && lv_text(d, LD_ID(0, 3), L"New: 2048 MB") &&
+          lv_text(d, LD_STATUS, L"1536 MB now, 2048 MB asked for: waiting for the guest"), "Memory dialog: now and asked for");
+    if (!d) return;
+    ShowWindow(d, SW_SHOW);
+    HWND s = GetDlgItem(d, LD_ID(0, 1));
+    CHECK(IsWindowEnabled(s) && SendMessageW(s, TBM_GETRANGEMAX, 0, 0) == 1536, "from -m to the maximum in steps of 2 MB");
+    SendMessageW(s, WM_KEYDOWN, VK_LEFT, 0);
+    CHECK(lv_text(d, LD_ID(0, 3), L"New: 2046 MB"), "the arrow key: one step");
+    lv_slide(d, 0, 1536);
+    SendMessageW(d, WM_COMMAND, IDOK, 0);
+    CHECK(lv_text(d, LD_STATUS, L"900 MB of memory free") && IsWindow(d) && lm_asked == 2048, "refused: said, the dialog stays");
+    lv_slide(d, 0, 128);
+    SendMessageW(d, WM_COMMAND, LD_APPLY, 0);
+    CHECK(lv_text(d, LD_STATUS, L"1536 MB now, 1280 MB asked for: the guest gives back what it can empty") && lm_asked == 1280, "less: waits for the guest");
+    if (shots) save_bmp("vmwin_memory", d, 0);
+    lm_nodriver = 1;
+    CHECK(lv_text(d, LD_ID(0, 4), L"no driver for it runs in the guest") && !IsWindowEnabled(s), "the driver gone: greyed, why");
+    DestroyWindow(d);
+    lm_asked = lm_max = 1024;
+    d = live_dialog(h, &live_mem_ops, lm_cmd, NULL, lv_end, 1);
+    CHECK(d && lv_text(d, LD_ID(0, 4), L"\"can grow to\"") && !IsWindowEnabled(GetDlgItem(d, LD_ID(0, 1))), "no maximum: greyed, which field sets it");
+    if (d) DestroyWindow(d);
+    for (int k = 0; k < 100 && lv_done < 2; k++) Sleep(20);
+    CHECK(lv_done == 2, "both closed: their threads ended");
 }
 
 static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -300,11 +425,10 @@ static void engine_tests(void)
         SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)vmw_grow_menus[0], 0);
         CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
               wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
+        CHECK(GetMenuState(bar, VMW_ID(VMC_CPUS), MF_BYCOMMAND) & MF_GRAYED, "HCS: CPUs greyed");
     }
     {
-        wchar_t gw[300];
-        CHECK(GetMenuStringW(bar, VMW_ID(VMC_MEMORY), gw, 300, MF_BYCOMMAND) && wcsstr(gw, L"not with -engine hcs yet") &&
-              (GetMenuState(bar, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "HCS: Memory greyed, with why");
+        CHECK(GetMenuState(bar, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED, "HCS: Memory greyed");
     }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
@@ -423,6 +547,11 @@ static void disk_tests(void)
     CHECK(ran[VMC_DISK_DETACH0 + 5] == before + 1, "a click detaches the disk on that port");
     CHECK(vmw.bar && GetMenuState(vmw.bar, VMW_ID(VMC_DISK_ATTACH), MF_BYCOMMAND) != (UINT)-1, "Devices > Attach disk... is there");
     st_ndisk = 0;
+    /* Machine > CPUs...: the item, then its dialog on a stand-in VM */
+    before = ran[VMC_CPUS];
+    SendMessageW(h, WM_COMMAND, VMW_ID(VMC_CPUS), 0);
+    CHECK(ran[VMC_CPUS] == before + 1, "Machine > CPUs... runs its command");
+    cpu_dialog_test(h);
     /* Devices > Grow disk */
     HMENU g = vmw_grow_menus[0];
     CHECK(g != NULL, "Devices has a Grow disk submenu");
@@ -443,19 +572,11 @@ static void disk_tests(void)
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
     CHECK(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED, "a crashed machine: greyed");
     st_crashed = st_ngrow = 0;
-    /* Machine > Memory */
-    HMENU mm = GetSubMenu(vmw.bar, 0);
-    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
-    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1024 MB (fixed: no maximum in Settings)") &&
-          (GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "Memory without a maximum: greyed, with why: %ls", w);
-    st_mem = 1;
-    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
-    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1536 of at most 4096 MB...") &&
-          !(GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "with one: on, the size shown: %ls", w);
+    /* Machine > Memory...: the item, then its dialog */
     before = ran[VMC_MEMORY];
     SendMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(VMC_MEMORY), 0);
     CHECK(ran[VMC_MEMORY] == before + 1, "a click runs it");
-    st_mem = 0;
+    mem_dialog_test(h);
     DestroyWindow(h);
 }
 /* Devices > Monitors: monitors 2..N ticked while connected, a click

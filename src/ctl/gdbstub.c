@@ -3,6 +3,7 @@
 #include "ctl/gdbstub.h"
 #include "core/guest_mem.h"
 #include "dev/dev_ioapic.h"
+#include "dev/dev_cpuhp.h"
    /* type: 0 exec, 1 write, 3 access; z0: gdb set it with Z0 */
 enum { GDB_EV_NONE, GDB_EV_INT, GDB_EV_SW, GDB_EV_HW, GDB_EV_WATCH, GDB_EV_STEP, GDB_EV_ATTACH, GDB_EV_GUEST };
 
@@ -11,7 +12,7 @@ struct gdb_state gdb;
 /* One debugger connection (one client at a time). */
 struct gdbc_state gdbc;
 
-static int gdb_ncpu(void) { return g_ncpu < GDB_CPUS ? g_ncpu : GDB_CPUS; }
+static int gdb_ncpu(void) { int n = cpu_on_count(); return n < GDB_CPUS ? n : GDB_CPUS; }   /* 0..n-1: gdb_cmd() refuses gaps */
 
 /* -------------------------------------------- linear -> guest physical
  * Through r's page tables. 1 = mapped: *pa, and *left bytes from there on
@@ -636,6 +637,11 @@ void gdb_attach(CtlConn *c)
     memset(gdb.sw, 0, sizeof gdb.sw);
     gdb.nsw = 0;
     memset(gdb.hw, 0, sizeof gdb.hw);
+    if (!cpu_on_gapless()) {
+        UNLOCK();
+        ctl_reply(c, "ERR gdb: a CPU in the middle was taken off (cpu count): reset the VM first");
+        return;
+    }
     for (int i = 0; i < GDB_CPUS; i++) gdb.cpu[i].valid = gdb.cpu[i].dirty = gdb.cpu[i].rewind = gdb.cpu[i].step = 0;
     gdb.on = 1;
     gdb.ev = GDB_EV_ATTACH; gdb.ev_cpu = 0;

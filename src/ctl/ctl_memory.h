@@ -35,7 +35,7 @@ int ctl_memory_set(const char *size, char *msg, size_t msgn);
 /* "start=1024 now=1536 asked=2048 max=4096 step=2 driver=running" or
  * "... driver=none", MB; then " fixed: WHY" when it cannot be set now */
 void ctl_memory_line(char *out, size_t n);
-/* vm.cfg's KEY = VAL (its last line of that key, or a new one at the end);
+/* vm.cfg's KEY = VAL (NULL: without the key; cfg_key_edit());
  * note: what became of it, for a reply ("" without -config). */
 void ctl_cfg_set(const char *key, const char *val, char *note, size_t noten);
 

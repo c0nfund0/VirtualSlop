@@ -93,7 +93,8 @@ run() {   # run [ARGS]: install.sh with the stubs; output in $B/out, status in $
     rc=$?
     set -e
 }
-rule='KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"'
+rule='KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"
+SUBSYSTEM=="cpu", ACTION=="add", DEVPATH=="/devices/system/cpu/cpu[0-9]*", TEST=="online", ATTR{online}!="1", ATTR{online}="1"'
 
 # 1. first run: packages, rule, agent, connected
 run
@@ -102,6 +103,7 @@ run
 grep -q '^apt-get install -y wl-clipboard$' "$B/stub.log" || fail "wl-clipboard not installed"
 grep -q '^udevadm control --reload$' "$B/stub.log" || fail "udev not reloaded"
 grep -q '^udevadm trigger --action=change --subsystem-match=virtio-ports$' "$B/stub.log" || fail "udev trigger"
+grep -q '^udevadm trigger --action=add --subsystem-match=cpu$' "$B/stub.log" || fail "udev trigger for added CPUs"
 [ "$(cat "$R/etc/udev/rules.d/70-vslop-agent.rules")" = "$rule" ] || fail "the udev rule"
 [ -x "$B/home/.local/bin/vslop-agent" ] || fail "agent not in ~/.local/bin"
 grep -q "^Exec=$B/home/.local/bin/vslop-agent" "$B/home/.config/autostart/vslop-agent.desktop" || fail "autostart entry"
@@ -119,7 +121,7 @@ sleep 0.3
 run
 [ $rc = 0 ] || fail "second run: exit $rc"
 grep -q '^sudo ' "$B/stub.log" && fail "second run asked sudo again"
-grep -q "udev rule already in place" "$B/out" || fail "second run: rule"
+grep -q "udev rules already in place" "$B/out" || fail "second run: rule"
 grep -q "clock service already in place" "$B/out" && ! grep -q '^systemctl' "$B/stub.log" || fail "second run: clock service"
 grep -q "agent started: connected" "$B/out" || fail "second run: not connected"
 pkill -f "$B/home/.local/bin/vslop-agent" || true
@@ -147,7 +149,7 @@ mv "$B/vport1p1.off" "$R/sys/class/virtio-ports/vport1p1"
 rm "$R/etc/udev/rules.d/70-vslop-agent.rules"; rm -rf "$R/etc/systemd" "$R/usr/local/libexec"
 run --no-root --no-start
 grep -q '^sudo ' "$B/stub.log" && fail "--no-root used sudo"
-grep -qF "echo '$rule' > /etc/udev/rules.d/70-vslop-agent.rules" "$B/out" || fail "--no-root: rule command"
+case $(cat "$B/out") in *"echo '$rule' > /etc/udev/rules.d/70-vslop-agent.rules"*) ;; *) fail "--no-root: rule command" ;; esac
 grep -q "udevadm trigger --action=change --subsystem-match=virtio-ports" "$B/out" || fail "--no-root: trigger command"
 grep -q "install -D -m 755 .*/vslop-agent /usr/local/libexec/vslop-agent/vslop-agent" "$B/out" &&
     grep -q "^    ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service --clock-user $(id -u)" "$B/out" || fail "--no-root: clock service commands"

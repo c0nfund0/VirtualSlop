@@ -314,10 +314,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
   extended in the guest afterwards. Raw images and dynamic VDI, VHD and
   VHDX; with a fixed one, shut the VM down first. Tested with Linux
   guests.
+- The CPU limit changes while the VM runs, whatever the guest: the control
+  port's `cpu limit PERCENT`, the VM window's Machine > CPUs...,
+  vslop-manager's Settings > System. `-cpu-limit` now works on Linux too,
+  and holds back the guest CPUs only, no longer the whole vslop process
+  (its window, disk and network helpers), so vslop may use a little more
+  than the percentage; the percentage means the same as before.
+- A Linux guest's CPU count changes while it runs, in a VM started with the
+  new `-max-cpus` (`max-cpus`; vslop-manager's Settings > System, "CPUs
+  can be changed while running"): `cpu count N`, or a slider in the VM
+  window's Machine > CPUs... and the manager's right-click > CPUs.... VMs
+  without it are as before. The guest tools for Linux switch an added CPU
+  on. Windows guests take an added CPU only at their next start
+  (docs/CPU_HOTPLUG.md).
+- Neither of these two works with `-engine hcs` yet.
 - A VM's memory can be changed while it runs, up to a maximum set before
   the start (`-mem-max`, vm.cfg `mem-max`, vslop-manager's Settings >
   System): the control port's `memory set SIZE` and `memory`, the VM
-  window's Machine > Memory..., and Settings > System > Memory now...
+  window's Machine > Memory... and vslop-manager's right-click > Memory...
   Memory the guest gives back returns to the host. The guest needs a
   virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem`, now on
   the guest tools disc). Without a maximum nothing changes. Not on the HCS

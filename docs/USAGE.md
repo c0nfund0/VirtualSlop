@@ -155,7 +155,8 @@ The menu bar:
   writes: live snapshots in that folder, its disks included, listed by
   name; otherwise files in the `-snapdir` folder, default the working
   folder, which hold no disk contents - loading one asks, and reminds of
-  that), Close... (the close dialog).
+  that), CPUs (the CPU limit and count, "Changing the CPUs while the VM
+  runs"), Close... (the close dialog).
 - **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, Send the
   Windows key, the typing layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
 - **Devices**: USB devices (attach or detach a device that is already
@@ -331,7 +332,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | Page | What it sets |
 |---|---|
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces (tick boxes: stat, net, keys, intr, ahci, xhci, and exits, vpcount, gpuflush, boot), extra command-line options |
-| System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
+| System | memory, CPUs, whether their number can change while a Linux guest runs (`max-cpus`; off by default), CPU limit, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, 3D acceleration (`gpu3d = on`, Linux guests; 0.4.3), USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`; a growing `.vdi` when that drive has no sparse files), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`, not under a snapshot; while the VM runs through the VM itself, NVMe and virtio-blk disks only, else greyed with the reason below the list), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller (also NVMe, 0.6); the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, the network (internet and LAN, internet only, this computer only, isolated, an internal network by name, or bridged to a TAP adapter), the DNS box (log, hosts file, sinkhole) and speed limits in and out. Each NAT card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
@@ -945,7 +946,8 @@ to turn each off.
 | `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-priority auto\|normal\|above\|highest\|critical\|mmcss\|high` | Windows: how the threads that run the guest CPUs compete with the host's other programs. Only those threads are raised; the window, the 3D renderer and the disk and file helpers stay at normal priority (and the timer thread, which delivers the guest's timer interrupts, goes to above normal whenever the guest CPUs are raised). Why: on the owner's 8-core host (SMT off), a browser speed test took 10-27% of every guest CPU's time at normal priority, stalls up to 19 ms. Measured with 4 guest CPUs and vslbench64-monitor.iso (lost time, longest stall): `normal` 4.4%, 18.8 ms; `highest` (THREAD_PRIORITY_HIGHEST) 6.6%, 10.4 ms, no help, because Windows' temporary boosts of other normal-class threads reach 15 and pass base 10; `mmcss` (the Multimedia Class Scheduler's Games task, from avrt.dll; `highest` when the service refuses, with a note) 3.2%, but every stall about 2 ms: MMCSS runs a thread that never sleeps 80% of the time and holds it back the rest; `high` (the whole process in the high priority class, as `start /high`) 1.0%, 1.3 ms. `above` is THREAD_PRIORITY_ABOVE_NORMAL, `critical` THREAD_PRIORITY_TIME_CRITICAL (base 15, the most a normal-class thread gets, above every boost). `auto` (the default): `critical` while the guest has at least two fewer CPUs than the host has logical processors, otherwise `above`, so a 4-thread laptop with `-smp 3` or `-smp 4` keeps time for its own desktop. vslop prints what the threads got: `vslop: guest CPU threads: priority critical (time critical) (auto: 4 guest CPUs, 8 logical processors here)`. Linux: accepted; the threads stay at normal priority (a note for any other value). Config `priority`, manager Settings > System "Guest CPU priority" |
-| `-cpu-limit PERCENT` | Windows: at most PERCENT (1-100) of the host's CPU time for the whole vslop process, a hard cap; none by default. Windows counts the percentage over all logical processors together: on an 8-thread host, 50 is 4 threads' worth (a `-smp 4` guest is not slowed by it), 25 about half of that. Once the share of a scheduling interval is used up every vslop thread waits for the next one, so a busy guest stalls by design: for background VMs, not for a desktop guest. vslop puts the cap on the job object its sandbox already makes (`vslop: CPU limit: 25% of this computer's CPU time ...`); without that job, or when Windows refuses the cap, it says why and runs without a limit. Linux: accepted, no limit (a note). Config `cpu-limit`, manager Settings > System "CPU limit (%)" |
+| `-cpu-limit PERCENT` | The guest CPUs together get at most PERCENT (1-100) of this computer's CPU time; none by default, 100 is none. Counted over all logical processors: on an 8-thread host, 50 is 4 threads' worth (a `-smp 4` guest is not slowed by it), 25 is half of that; never less than 0.1 processor. Once the share of a moment is used up the guest CPUs wait, so a busy guest stutters by design: for background VMs, not for a desktop guest. The window and the disk and network helpers are not held back. Changes while the VM runs: "Changing the CPUs while the VM runs". Until 0.7 it was Windows only and capped the whole vslop process. Config `cpu-limit`, manager Settings > System "CPU limit (%)" |
+| `-max-cpus M` | The CPU count can change while a **Linux** guest runs, up to M (1-64, at least `-smp`); it starts with `-smp`. Each CPU is then a socket of its own, and the firmware tables say ACPI 6.3 with hot-plug. Not for Windows guests. Default: the count is fixed and the machine as before. Config `max-cpus` |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
 | `-mem-max MB` | The most memory the VM can be given while it runs, at least 128 MB above `-m`; off by default (the memory is fixed). Needs a virtio-mem driver in the guest (see "Changing the memory while the VM runs" below). Config `mem-max`, manager Settings > System |
 | `-mem-now MB` | With `-mem-max`: the size asked for from the start, between `-m` and the maximum. `memory set` keeps it current in vm.cfg (`mem-now`) |
@@ -1146,7 +1148,7 @@ starts again once the line is changed (vslop-manager's Settings).
 | | Options |
 |---|---|
 | Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
-| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-max` and `-mem-now` (0.7, until they have run on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-max` and `-mem-now` (0.7, until they have run on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-max-cpus` (0.7), `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
 vm.cfg's `sandbox` line is read and ignored.
@@ -2557,12 +2559,54 @@ another size.
 Tested with Linux guests on KVM (both controllers, while the guest wrote
 to the disks). Not tested yet with a Windows guest.
 
+### Changing the CPUs while the VM runs
+
+Two things can change: how much of this computer's CPU time the VM may use
+(every guest), and how many CPUs it has (Linux guests).
+
+In the VM window Machine > CPUs..., in vslop-manager a right-click on the
+running VM > CPUs...: a slider for each, with what there is now and what you
+chose. What cannot change is greyed and says why. Apply shows whether the
+guest has done it.
+
+**The limit.** That slider, vslop-manager's Settings > System "CPU limit (%)"
+(on a running VM it applies on OK), or the control port's `cpu limit 25`,
+`cpu limit off`. It is a percentage of all of this computer's processors together: on 16 logical processors, 25 gives the
+VM 4 processors' worth, whatever its number of CPUs. The answer says it in
+processors too, and whether it slows this VM at all. For a **Windows 11**
+guest this is the one that can change while it runs.
+
+**The count.** Windows takes no CPU away while it runs, and an added one only
+at its next start: change its CPUs with the VM off. For a Linux
+guest, on Windows and Linux hosts:
+
+1. With the VM off, set the most it may ever get: vslop-manager's Settings >
+   System, "CPUs can be changed while running", which saves this PC's number
+   of logical processors, or `max-cpus = 8` in vm.cfg (`vslop set NAME
+   max-cpus=8`). The saved number stays when the VM moves to another PC. A VM
+   without it has a fixed count, as always. A snapshot taken while the VM ran
+   loads only with the setting it was taken with.
+2. While it runs: the slider, or `cpu count 6` on the control port.
+3. Most guests leave an added CPU switched off. The guest tools'
+   `linux/install.sh` sets up a rule that switches it on; without it:
+   `echo 1 | sudo tee /sys/devices/system/cpu/cpu[1-9]*/online`.
+   A CPU is given back by the guest itself; if it does not, the answer says
+   so, nothing is forced, and the next reset or start has the new count.
+
+Both are written to vm.cfg, so the next start keeps them. Not yet with
+`-engine hcs`. More: docs/CONTROL_API.md "CPUs", docs/CPU_HOTPLUG.md.
+
+Tested on KVM with small Linux guests (`tests/test_cpu_hotplug_linux.sh`):
+1 to 4 CPUs under load, the limit measured, pause, snapshot, reset. On a
+Windows host: 1 to 4 CPUs with an Ubuntu guest. The limit has not run on a
+Windows host yet.
+
 ### Changing the memory while the VM runs
 
-Set a maximum before the start: vslop-manager's Settings > System > "Memory,
-most", or `-mem-max MB` (vm.cfg `mem-max`), at least 128 MB above `-m`. Then,
-while the VM runs, use vslop-manager's Settings > System > Memory now..., the
-VM window's Machine > Memory..., or the control port's `memory set SIZE`
+Set a maximum before the start: vslop-manager's Settings > System > "can
+grow to", or `-mem-max MB` (vm.cfg `mem-max`), at least 128 MB above `-m`. Then,
+while the VM runs, use the slider in the VM window's Machine > Memory... or
+vslop-manager's right-click > Memory..., or the control port's `memory set SIZE`
 (docs/CONTROL_API.md). The size goes from `-m` to the maximum and back, and
 is kept for the next start (vm.cfg `mem-now`). Below `-m`: change Memory in
 Settings, for the next start.
@@ -2576,7 +2620,7 @@ The guest needs a virtio-mem driver:
 
 The guest makes the change, in its own time, and gives back only memory it
 can empty, so it may keep more than you asked for; memory it gave back
-returns to the host. The menu item and the button are grey, with the reason,
+returns to the host. The slider is grey, with the reason,
 without a maximum, without a driver, and with `-engine hcs`. A machine
 snapshot taken with added memory needs the same `-m` and `-mem-max` to load.
 
@@ -2631,9 +2675,9 @@ in Windows run the disc's `windows\install.cmd` as administrator (it
 installs the vioserial driver and starts the agent at every logon); in
 Linux run `sh linux/install.sh` from the disc as your desktop user, in a
 terminal of the desktop: it installs the clipboard tool your session needs
-(`wl-clipboard` on Wayland, `xclip` on X11) and a udev rule for the
-agent's port with one `sudo` call, then starts the agent and tells you
-whether it is connected.
+(`wl-clipboard` on Wayland, `xclip` on X11) and udev rules for the
+agent's port and for CPUs added while it runs with one `sudo` call, then
+starts the agent and tells you whether it is connected.
 
 - Copy on the host, click into the vslop window, paste in the guest; copy
   in the guest, paste on the host. Text copied while the vslop window is

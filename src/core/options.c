@@ -38,6 +38,7 @@
 #include "net/net_user.h"
 #include "ctl/agent.h"
 #include "dev/dev_virtio_rng.h"
+#include "dev/dev_cpuhp.h"
 #include "dev/dev_virtio_mem.h"
 
 VmOpts vm_opts;
@@ -273,6 +274,10 @@ const OptDef opts_machine[] = {
              "            guest. On by default (off with -noapic)\n")),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
+    OPT_V("-max-cpus", cpu_max_option, "-max-cpus must be between 1 and 64",
+          "  -max-cpus M  the CPU count can be changed while a Linux guest runs, up to M (the\n"
+          "            control port's \"cpu count N\"); it starts with -smp. Every CPU is then a\n"
+          "            socket of its own. Not for Windows, which takes no CPU while it runs\n"),
     OPT_V("-priority", opt_priority, "-priority: auto, normal, above, highest, critical, mmcss or high",
           WL("  -priority P  how the threads that run the guest CPUs compete with this\n"
              "            computer's other programs (the window and helpers stay normal):\n"
@@ -285,11 +290,11 @@ const OptDef opts_machine[] = {
              "  -priority P  Windows only (auto, normal, above, highest, critical, mmcss,\n"
              "            high): here the guest CPUs' threads stay at normal priority (a note)\n")),
     OPT_V("-cpu-limit", opt_cpu_limit, "-cpu-limit: a whole percent, 1 to 100",
-          WL("  -cpu-limit PERCENT  at most PERCENT of this computer's CPU time, counted over\n"
-             "            all its logical processors together (on 16 of them, 25 = 4 processors'\n"
-             "            worth); none by default. A busy guest pauses once its share of a\n"
-             "            moment is used up (stalls by design): for background VMs\n",
-             "  -cpu-limit PERCENT  Windows only (1-100): here no limit is set (a note)\n")),
+          "  -cpu-limit PERCENT  the guest CPUs get at most PERCENT of this computer's CPU\n"
+          "            time, counted over all its logical processors together (on 16 of them,\n"
+          "            25 = 4 processors' worth); none by default. A busy guest pauses once its\n"
+          "            share of a moment is used up (stalls by design): for background VMs.\n"
+          "            The control port's \"cpu limit\" changes it while the VM runs\n"),
     OPT_V("-mem-pages", opt_mem_pages, "-mem-pages: small, large or auto",
           WL("  -mem-pages small|large|auto  guest RAM in large (2 MB) pages, for big working\n"
              "            sets (fewer TLB misses). Needs the Windows right \"Lock pages in memory\"\n"
@@ -598,6 +603,8 @@ static void x2apic_default(void)
 }
 static void opts_together(void)
 {
+    if (cpuhp_on() && vm_opts.noapic) die("-max-cpus needs the local APICs: not with -noapic");
+    cpuhp_options_done();
     x2apic_default();
     nested_default();
     noapic_firmware();

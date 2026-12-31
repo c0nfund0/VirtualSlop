@@ -18,9 +18,12 @@ grep -q '"-priority"' src/core/options.c || { echo "FAIL: src/core/options.c has
 grep -q '"priority", CFG_VALUE' src/core/vslop_config.h || { echo "FAIL: vm.cfg has no priority key"; exit 1; }
 grep -q '"-cpu-limit"' src/core/options.c || { echo "FAIL: src/core/options.c has no -cpu-limit option"; exit 1; }
 grep -q '"cpu-limit", CFG_VALUE' src/core/vslop_config.h || { echo "FAIL: vm.cfg has no cpu-limit key"; exit 1; }
-grep -q 'JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP' src/host/sandbox_win.c &&
-    grep -q 'sbx_cpu_limit(sbx_job())' src/host/sandbox_win.c ||
-    { echo "FAIL: src/host/sandbox_win.c does not cap the sandbox's job"; exit 1; }
+# -cpu-limit (0.7: it changes while the VM runs, so it is kept in the guest
+# CPUs' loops, src/core/cpu_throttle.c, not by the sandbox's job object):
+# looked at before every entry into the guest, by CPU 0 and the others
+for f in src/vslop.c src/vslop_kvm.c; do
+    [ "$(grep -c 'cpu_throttle_held()' $f)" -ge 2 ] || { echo "FAIL: $f: a guest CPU loop does not look at -cpu-limit"; exit 1; }
+done
 # Windows: set in the guest CPUs' own threads (CPU 0 and the APs), nowhere else
 [ "$(grep -c 'HANDLE av = prio_enter();' src/vslop.c)" = 2 ] ||
     { echo "FAIL: src/vslop.c: prio_enter() is not called by exactly the two guest CPU thread functions"; exit 1; }
