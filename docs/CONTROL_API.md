@@ -228,6 +228,45 @@ with `M`, `G` or `T`, at most 16T; never smaller than now.
 - The reply comes when the image is flushed; other commands and the
   guest's devices wait meanwhile. With `-engine hcs`: `ERR`, not yet.
 
+### CPUs
+
+| Command | Since | Reply |
+|---|---|---|
+| `cpu` | 0.7 | `DATA N text`, one `KEY VALUE` a line, below; it measures for 0.2 s. Lines may be added |
+| `cpu count N` | 0.7 | `OK cpu: N CPUs (was M)...; kept in vm.cfg`: N CPUs, 1 to `max`. `OK cpu: K CPUs now, N asked for: ...` when the guest has not done its part within 3 s, or is paused: the request stands, and a reset or the next start has N. Else `ERR cpu count: ...`, nothing changed |
+| `cpu limit PERCENT` | 0.7 | `OK cpu: at most PERCENT% of this computer's CPU time, X.XX of its N logical processors; kept in vm.cfg`; 1 to 100, 100 is no limit |
+| `cpu limit off` | 0.7 | `OK cpu: no limit; kept in vm.cfg` |
+
+`cpu`'s lines:
+
+| Line | Meaning |
+|---|---|
+| `count N` | CPUs the guest has now |
+| `asked N` | CPUs asked for: `count` differs while the guest has not acted |
+| `max N` | the most there can be (`-max-cpus`; without it `count`) |
+| `adding N`, `removing N` | CPUs still to come and to go |
+| `refused N` | of those to go, how many the guest said no to |
+| `change yes`, `change no REASON` | whether `cpu count` can work now |
+| `limit PERCENT` or `limit off` | the limit; `limit-cpus X.XX` then says it in processors |
+| `slows 0\|1` | 1: the limit is less than this VM's CPUs could use |
+| `host-cpus N` | this computer's logical processors |
+| `used-cpus X.XX` | what the guest CPUs use now, in processors |
+
+- **The limit** is a percentage of all of this computer's logical
+  processors together, as `-cpu-limit` always was: 25 on 16 of them is 4
+  processors' worth. The guest takes no part and is not told. At least 0.1
+  processor is given.
+- **The count** changes only on Linux hosts (on Windows not yet: it has not
+  been tested there), in a VM started with `-max-cpus` (`max-cpus` in
+  vm.cfg), with a Linux guest. The guest is told (ACPI) and switches a CPU
+  off before it gives it back; one that does not listen keeps it, and
+  vslop takes nothing by force. Windows: docs/CPU_HOTPLUG.md.
+- `cpu count` is refused while a snapshot is taken or loaded, while gdb is
+  attached and when the machine crashed.
+- A snapshot has the CPUs of its moment; loading it gives the VM those. It
+  loads only where `-max-cpus` is the same, or missing in both.
+- With `-engine hcs`: `ERR`, not yet.
+
 ### Host USB devices (USB/IP)
 
 | Command | Since | Reply |

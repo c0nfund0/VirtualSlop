@@ -915,7 +915,7 @@ live guest), and save/load for every device module after Stage 2.
 
 ## Stage H - change a running VM: memory, CPUs, disks (owner, 2026-12-31)
 
-Not started; proposed for after 0.7.0. The owner wants all three from both
+In 0.7.0 (owner, 2026-12-31). The owner wants all three from both
 vslop-manager and the VM's window: one control-port command each, which
 both call, checked in vslop (engine capabilities, docs/ENGINES.md), and
 the new value written to vm.cfg so the next start keeps it.
@@ -934,7 +934,7 @@ the new value written to vm.cfg so the next start keeps it.
    guest. Snapshots must record the current size.
 3. **CPUs.** Native: the most the VM may get declared at the start (WHP
    and the ACPI tables need it), the rest off until added through ACPI
-   CPU hot-add. Linux guests take that; Windows is believed to accept
+   CPU hot-add (done for Linux hosts, off on Windows ones until tried; the CPU limit on both: docs/CPU_HOTPLUG.md). Linux guests take that; Windows is believed to accept
    added CPUs only in its Server editions (to be checked first), so for
    Windows 11 a CPU limit (percent) may be all that can change live. HCS:
    no count change known; its processor limit is to be tried.
