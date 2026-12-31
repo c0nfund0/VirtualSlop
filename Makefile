@@ -417,6 +417,8 @@ test: all
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
 	./tests/test_net_ip6.sh
+	./tests/test_pm_button.sh
+	./tests/test_vmfolder_links.sh
 	./tests/test_net_capture.sh
 	./tests/test_net_dns.sh
 	./tests/test_net_inet.sh

@@ -2731,6 +2731,7 @@ static void threads_setup(void)
     stcp_start();   /* -serial tcp: */
     vnc_start();    /* -vnc: listening before the sandbox applies */
     net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
+    ndc_confined_read = host_confined_read;
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */

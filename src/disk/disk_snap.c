@@ -202,6 +202,18 @@ static int ds_prefix_ci(const char *s, const char *pre, size_t n)
     }
     return 1;
 }
+/* The real path of full (cut up here), or of the nearest folder above it
+ * that is there: a file not made yet is where its folder is. */
+static int ds_canon_near(char *full, char *out, size_t n)
+{
+    for (size_t k = strlen(full); ; ) {
+        if (dsnap_host->canon(full, out, n)) return 1;
+        while (k && !ds_sep(full[k - 1])) k--;
+        while (k > 1 && ds_sep(full[k - 1])) k--;
+        if (!k || (k == 1 && !full[1])) return 0;
+        full[k] = 0;
+    }
+}
 int dsnap_path_inside(const char *folder, const char *path)
 {
     if (!path[0]) return 0;
@@ -211,13 +223,15 @@ int dsnap_path_inside(const char *folder, const char *path)
         char *full = dsnap_resolve(folder, path);
         if (!full) return 0;
         static char rf[4096], rp[4096];
-        int got = dsnap_host->canon(folder && folder[0] ? folder : ".", rf, sizeof rf) && dsnap_host->canon(full, rp, sizeof rp);
+        int have = dsnap_host->canon(folder && folder[0] ? folder : ".", rf, sizeof rf);
+        int there = have && dsnap_host->canon(full, rp, sizeof rp), near = have && !there && ds_canon_near(full, rp, sizeof rp);
         free(full);
-        if (got) {
+        if (there || near) {
             size_t n = strlen(rf);
             while (n > 1 && (rf[n - 1] == '/' || rf[n - 1] == '\\')) n--;   /* "/a/" -> "/a"; "/" stays */
             int root = rf[n - 1] == '/' || rf[n - 1] == '\\';
-            return ds_prefix_ci(rp, rf, n) && (root || rp[n] == '/' || rp[n] == '\\');
+            int in = ds_prefix_ci(rp, rf, n) && (root || rp[n] == '/' || rp[n] == '\\' || (near && !rp[n]));
+            if (there || !in) return in;   /* not there yet, its folder inside: the text decides as well */
         }
     }
     /* else (no such file yet, or no way to tell) the text: relative, no

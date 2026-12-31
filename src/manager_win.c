@@ -238,8 +238,11 @@ static int write_file_w(const wchar_t *path, const char *data, size_t n)
     wchar_t tmp[WPATH + 8];
     _snwprintf(tmp, WPATH + 8, L"%ls.new", path);
     tmp[WPATH + 7] = 0;
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE | WRITE_DAC, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* a new file, as host_save_file() makes its own (AUD-13): an old one,
+     * or a link a VM's folder came with, goes and is never written through */
+    DeleteFileW(tmp);
+    HANDLE h = CreateFileW(tmp, GENERIC_WRITE | WRITE_DAC, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     wacl_copy_protected(path, h);   /* a file with an access list of its own keeps it */
     DWORD put = 0;

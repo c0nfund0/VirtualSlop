@@ -5663,6 +5663,7 @@ static void devices_setup(void)
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
     vnc_start();    /* -vnc: listening before the sandbox applies */
     net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
+    ndc_confined_read = host_confined_read;
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
@@ -5886,8 +5887,14 @@ static int win_random(void *p, size_t n) { return host_random(p, n); }
 static int console_log_open(const WCHAR *w, DWORD *e)
 {
     HANDLE h = CreateFileW(w, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) { *e = GetLastError(); return -1; }
+    BY_HANDLE_FILE_INFORMATION bi;   /* elevated, in a folder that may come from anywhere: never through a link */
+    if (!GetFileInformationByHandle(h, &bi) || (bi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || bi.nNumberOfLinks > 1) {
+        *e = ERROR_CANT_ACCESS_FILE;
+        CloseHandle(h);
+        return -1;
+    }
     /* the first line, by the handle itself: a file that takes no writes is found here */
     char line[160];
     int n = snprintf(line, sizeof line, "vslop: vslop.exe %s (process %lu) writes its messages here\r\n", VSLOP_VERSION_NUM,

@@ -64,6 +64,8 @@
  * A source that cannot be opened is tried again every 2 s while wanted.
  */
 #include "dev/dev_hda.h"
+#include "core/vslop_config.h"   /* cfg_confined() */
+#include "net/net_pcap.h"        /* host_capture_create() */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +81,8 @@
 #ifdef _MSC_VER
 #pragma comment(lib, "ole32.lib")   /* CoCreateInstance: WASAPI's capture */
 #endif
+#include <io.h>
+#include <fcntl.h>
 #endif
 #ifdef HAVE_ALSA
 #include <alsa/asoundlib.h>
@@ -522,13 +526,33 @@ static int au_open_host(char *err, size_t errn)
 #endif
 }
 
+/* host_capture_create()'s file as a stream; NULL with err */
+static FILE *wav_confined(const char *path, char *err, size_t errn)
+{
+    HostFile h = 0;
+    uint64_t t;
+    if (!host_capture_create(path, 1, &h, &t, err, errn)) return NULL;
+#ifdef _WIN32
+    int fd = _open_osfhandle((intptr_t)h, _O_BINARY);
+    FILE *f = fd >= 0 ? _fdopen(fd, "wb") : NULL;
+    if (!f) { if (fd >= 0) _close(fd); else host_close(h); }
+#else
+    FILE *f = fdopen(h, "wb");
+    if (!f) host_close(h);
+#endif
+    if (!f) snprintf(err, errn, "cannot write %s", path);
+    return f;
+}
+
 int host_audio_start(const char *sink, char *err, size_t errn)
 {
     if (ATOM_LOAD(&au_started)) return 1;
     if (!strcmp(sink, "none")) au_kind = SINK_NONE;
     else if (!strncmp(sink, "wav:", 4)) {
         au_kind = SINK_WAV;
-        au_wav = fopen(sink + 4, "wb");
+        if (cfg_confined(sink + 4, NULL)) {   /* named in vm.cfg: made in the VM's folder, as a capture is (SEC-015) */
+            if (!(au_wav = wav_confined(sink + 4, err, errn))) return 0;
+        } else au_wav = fopen(sink + 4, "wb");
         if (!au_wav || !wav_header(au_wav, 0)) {
             snprintf(err, errn, "cannot write %s", sink + 4);
             if (au_wav) { fclose(au_wav); au_wav = NULL; }

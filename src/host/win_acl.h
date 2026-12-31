@@ -126,6 +126,21 @@ WACL_MAYBE_UNUSED static DWORD wacl_make_private(const wchar_t *path, const char
     return e;
 }
 
+/* The same for a file open with READ_CONTROL | WRITE_DAC: this file,
+ * whatever its path leads to by now. */
+WACL_MAYBE_UNUSED static DWORD wacl_make_private_h(HANDLE h, const char *extra_sid)
+{
+    PACL old = NULL, acl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD e = GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd);
+    if (e) return e;
+    e = wacl_build(old, extra_sid, 0, &acl);
+    if (!e) e = SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
+    if (acl) LocalFree(acl);
+    LocalFree(sd);
+    return e;
+}
+
 /* Is the folder or file's access list cut from its parent's? 1 = yes */
 WACL_MAYBE_UNUSED static int wacl_is_protected(const wchar_t *path)
 {

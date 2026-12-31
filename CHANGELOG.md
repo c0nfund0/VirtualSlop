@@ -444,6 +444,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   sound clock thread's period and waits - and the `audio:` line
   says how much silence the underruns cost and why microphone frames were
   lost (docs/USAGE.md "Sound statistics").
+- Shutting a guest down through the guest agent, then its power button:
+  the button is pressed once. When the agent's answer and the timer came
+  at the same moment it could be pressed twice, and a shutdown asked for
+  again just as the old time ran out could still switch the machine off
+  (SEC-016).
+- The files a vm.cfg names for vslop to write or read (`capture=`,
+  `dns-log=`, `dns-hosts=`, `audio = wav:`) stay in the VM's folder also
+  when a folder in it is a link (a symbolic link, a junction): a link that
+  leads out of it is refused, and the message says so. A VM folder that is
+  itself reached through a link works as before. The WAV file named in a
+  vm.cfg is now private to the user, like a capture, and these keys are
+  refused when the path of the VM's folder has a comma in it (SEC-015).
+- Snapshots and saved states are refused when the VM folder's `Snapshots`
+  is a link that leads out of the folder.
 
 ## [0.6.5] - 2026-12-28
 

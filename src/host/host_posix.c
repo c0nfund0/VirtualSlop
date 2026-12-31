@@ -24,6 +24,8 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "core/vslop_core.h"
+#include "core/vslop_config.h"   /* cfg_confined() */
+#include "net/net_dnsctl.h"
 
 intptr_t host_listen(uint32_t ip, uint16_t port)
 {
@@ -264,14 +266,89 @@ int host_random(void *p, size_t n)
     close(f);
     return ok;
 }
+/* Files named in vm.cfg (cfg_confined(), core/vslop_config.h), SEC-015:
+ * the VM's folder is opened once (it may be reached through links, the
+ * user named it), the file's folder from its handle, and the file itself
+ * from that one's, so what was checked is what is used. */
+
+/* Is folder d the folder base, or in it? Upwards by ".." from the handle
+ * itself: the kernel's own idea of where d is, no names compared. */
+static int hcf_inside(int base, int d)
+{
+    struct stat b, s, last = { 0 };
+    int cur = d, in = 0;
+    if (fstat(base, &b)) return 0;
+    for (int i = 0; i < 4096 && !fstat(cur, &s); i++) {
+        if (s.st_dev == b.st_dev && s.st_ino == b.st_ino) { in = 1; break; }
+        if (i && s.st_dev == last.st_dev && s.st_ino == last.st_ino) break;   /* "/" is its own parent */
+        last = s;
+        int up = openat(cur, "..", O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (cur != d) close(cur);
+        cur = up;
+        if (cur < 0) return 0;
+    }
+    if (cur != d) close(cur);
+    return in;
+}
+/* The folder of such a file (dl: cfg_confined()'s), *leaf its bare name.
+ * -1 with err: there is none, or a link leads out of the VM's folder. */
+static int hcf_folder(const char *path, size_t dl, const char **leaf, char *err, size_t errn)
+{
+    const char *rel = path + dl, *sl = strrchr(rel, '/');
+    *leaf = sl ? sl + 1 : rel;
+    if (!**leaf || !strcmp(*leaf, ".") || !strcmp(*leaf, "..")) { snprintf(err, errn, "%s: not a file's name", path); return -1; }
+    char *vm = dl ? strndup(path, dl) : strdup("."), *in = sl ? strndup(rel, (size_t)(sl - rel) + 1) : NULL;
+    int base = vm && (in || !sl) ? open(vm, O_PATH | O_DIRECTORY | O_CLOEXEC) : -1, d = base;
+    if (base >= 0 && sl) d = openat(base, in, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (d < 0) snprintf(err, errn, "%s: its folder: %s", path, strerror(errno));
+    else if (d != base && !hcf_inside(base, d)) {
+        snprintf(err, errn, "%s: a link in the VM's folder leads out of it; a VM file names only files in its own folder", path);
+        close(d);
+        d = -1;
+    }
+    if (base >= 0 && d != base) close(base);
+    free(vm); free(in);
+    return d;
+}
+int host_confined_read(const char *path, HostFile *f, char *err, size_t errn)
+{
+    size_t dl = 0;
+    const char *leaf;
+    if (!cfg_confined(path, &dl)) { snprintf(err, errn, "%s: not a file of the VM's folder", path); return 0; }
+    int d = hcf_folder(path, dl, &leaf, err, errn);
+    if (d < 0) return 0;
+    int fd = openat(d, leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC), e = errno;   /* a FIFO must not block this */
+    close(d);
+    struct stat st;
+    if (fd < 0) snprintf(err, errn, "%s: %s", path, e == ELOOP ? "is a link; not followed" : strerror(e));
+    else if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+        close(fd);
+        fd = -1;
+        snprintf(err, errn, "%s: not a plain file", path);
+    }
+    if (fd < 0) return 0;
+    *f = fd;
+    return 1;
+}
+
 /* capture= (net/net_pcap.h net_cap_create): a new file, mode 0600, a link
  * never followed; with reuse, an existing one only if it is a regular
- * file of this user's with one link, then emptied. 1 = ok. */
+ * file of this user's with one link, then emptied. One named in vm.cfg is
+ * made in the VM's folder (above). 1 = ok. */
 int host_capture_create(const char *path, int reuse, HostFile *f, uint64_t *epoch_us, char *err, size_t errn)
 {
-    int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0 && errno == EEXIST && reuse) {
-        fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);   /* a FIFO must not block this */
+    size_t dl = 0;
+    const char *name = path;
+    int dir = AT_FDCWD;
+    if (cfg_confined(path, &dl) && (dir = hcf_folder(path, dl, &name, err, errn)) < 0) return 0;
+    int fd = openat(dir, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0 && errno == EEXIST && reuse)
+        fd = openat(dir, name, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);   /* a FIFO must not block this */
+    else reuse = 0;
+    int e = errno;
+    if (dir != AT_FDCWD) close(dir);
+    errno = e;
+    if (reuse) {
         struct stat st;
         if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid())) {
             close(fd);

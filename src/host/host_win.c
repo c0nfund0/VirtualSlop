@@ -10,7 +10,11 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <sddl.h>
+#include <winternl.h>
 #include "core/vslop_core.h"
+#include "core/vslop_config.h"   /* cfg_confined() */
+#include "dev/dev_virtiofs.h"    /* hfs_name_ok_host() */
+#include "net/net_dnsctl.h"
 #include "host/win_acl.h"
 /*
  * host_win.c - control.h's host contract on Windows: blocking listening
@@ -311,41 +315,226 @@ int host_file_private(const char *path)
     return e == 0;
 }
 
+#ifndef FILE_OPEN
+#define FILE_OPEN 1
+#endif
+#ifndef FILE_CREATE
+#define FILE_CREATE 2
+#endif
+#ifndef FILE_SYNCHRONOUS_IO_NONALERT
+#define FILE_SYNCHRONOUS_IO_NONALERT 0x00000020
+#endif
+#ifndef FILE_NON_DIRECTORY_FILE
+#define FILE_NON_DIRECTORY_FILE 0x00000040
+#endif
+#ifndef FILE_DELETE_ON_CLOSE
+#define FILE_DELETE_ON_CLOSE 0x00001000
+#endif
+#ifndef FILE_OPEN_REPARSE_POINT
+#define FILE_OPEN_REPARSE_POINT 0x00200000
+#endif
+#ifndef OBJ_CASE_INSENSITIVE
+#define OBJ_CASE_INSENSITIVE 0x00000040
+#endif
+
+/* Files named in vm.cfg (cfg_confined(), core/vslop_config.h), SEC-015:
+ * the file's folder is opened once, links and junctions followed; where
+ * that handle really is has to be inside where the VM's folder really is
+ * (which may itself be reached through links: the user named it); and the
+ * file is opened relative to the same handle (NtCreateFile()), so what was
+ * checked is what is used. */
+typedef LONG (NTAPI *HcfNtCreateFile)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG,
+                                      ULONG, PVOID, ULONG);
+typedef ULONG (NTAPI *HcfNtError)(LONG);
+/* the bare name in folder d; *e: the Win32 error (INVALID_HANDLE_VALUE) */
+static HANDLE hcf_open(HANDLE d, const wchar_t *name, ACCESS_MASK acc, ULONG share, ULONG disp, ULONG opts, DWORD *e)
+{
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    HcfNtCreateFile create = nt ? (HcfNtCreateFile)(void (*)(void))GetProcAddress(nt, "NtCreateFile") : NULL;
+    HcfNtError why = nt ? (HcfNtError)(void (*)(void))GetProcAddress(nt, "RtlNtStatusToDosError") : NULL;
+    if (!create || !why) { *e = ERROR_PROC_NOT_FOUND; return INVALID_HANDLE_VALUE; }
+    UNICODE_STRING us;
+    us.Length = us.MaximumLength = (USHORT)(wcslen(name) * sizeof(wchar_t));
+    us.Buffer = (PWSTR)name;
+    OBJECT_ATTRIBUTES oa;
+    InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE, d, NULL);
+    IO_STATUS_BLOCK io;
+    HANDLE h = NULL;
+    LONG st = create(&h, acc | SYNCHRONIZE, &oa, &io, NULL, FILE_ATTRIBUTE_NORMAL, share, disp,
+                     opts | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
+    *e = st < 0 ? why(st) : 0;
+    return st < 0 ? INVALID_HANDLE_VALUE : h;
+}
+static wchar_t *hcf_final(HANDLE h, DWORD how)   /* where h really is; NULL = cannot tell */
+{
+    wchar_t *w = (wchar_t *)malloc(32768 * sizeof *w);
+    DWORD n = w ? GetFinalPathNameByHandleW(h, w, 32768, how) : 0;
+    if (n > 0 && n < 32768) return w;
+    free(w);
+    return NULL;
+}
+/* Is what h has open inside folder base? Both names from the same query,
+ * so they are compared as they are. The later queries are for a drive with
+ * no DOS name, and a share whose upper folders cannot be read. 1 yes,
+ * 0 no, -1 Windows gives no name to tell by. */
+static int hcf_inside(HANDLE base, HANDLE h)
+{
+    static const DWORD how[] = { FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, FILE_NAME_NORMALIZED | VOLUME_NAME_NT, FILE_NAME_OPENED | VOLUME_NAME_NT };
+    int in = -1;
+    for (int i = 0; i < 3 && in < 0; i++) {
+        wchar_t *b = hcf_final(base, how[i]), *p = b ? hcf_final(h, how[i]) : NULL;
+        if (p) {
+            size_t n = wcslen(b);
+            while (n && b[n - 1] == L'\\') n--;   /* a drive's root ends in one */
+            in = n && !wcsncmp(p, b, n) && (!p[n] || p[n] == L'\\');
+        }
+        free(b); free(p);
+    }
+    return in;
+}
+static HANDLE hcf_open_dir(const wchar_t *p)
+{
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    wchar_t *full = NULL;
+    if (wcslen(p) >= MAX_PATH - 12 && wcsncmp(p, L"\\\\?\\", 4)) {   /* longer than Win32 takes as it is: the \\?\ form */
+        DWORD n = GetFullPathNameW(p, 0, NULL, NULL);
+        full = n ? (wchar_t *)malloc((n + 8) * sizeof *full) : NULL;
+        if (full) {
+            int unc = p[0] == L'\\' && p[1] == L'\\';
+            wcscpy(full, unc ? L"\\\\?\\UNC" : L"\\\\?\\");   /* \\srv\share: its second '\' stays */
+            size_t at = wcslen(full);
+            DWORD k = GetFullPathNameW(p, n, full + at, NULL);
+            if (!k || k >= n) { free(full); full = NULL; }
+            else if (unc) memmove(full + at, full + at + 1, k * sizeof *full);
+        }
+    }
+    HANDLE h = CreateFileW(full ? full : p, FILE_READ_ATTRIBUTES, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(full);
+    return h;
+}
+/* The folder of such a file, its bare name into leaf (256). *vm (may be
+ * NULL): the VM's folder, open too. INVALID_HANDLE_VALUE with err. */
+static HANDLE hcf_folder(const char *path, wchar_t *leaf, HANDLE *vm, char *err, size_t errn)
+{
+    size_t dl = 0, len = strlen(path);
+    HANDLE base = INVALID_HANDLE_VALUE, d = INVALID_HANDLE_VALUE;
+    wchar_t *w = len < 32000 ? (wchar_t *)malloc((len + 8) * sizeof *w) : NULL;
+    if (!w || !cfg_confined(path, &dl)) { free(w); snprintf(err, errn, "%s: path too long", path); return d; }
+    int n = dl ? MultiByteToWideChar(CP_ACP, 0, path, (int)dl, w, (int)len) : 0, bad = dl && !n, nleaf = 0, sub = 0;
+    if (!n || w[n - 1] == L':') w[n++] = L'.';   /* the working folder ("C:": of that drive) */
+    w[n] = 0;
+    if (!bad) base = hcf_open_dir(w);
+    DWORD e = base == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    /* the parts after it, each a name Windows keeps as it is */
+    for (const char *p = path + dl; !bad && *p; ) {
+        size_t k = strcspn(p, "/\\");
+        const char *next = p + k + (p[k] != 0);
+        if (k && !(k == 1 && p[0] == '.')) {
+            if (nleaf) {   /* the one before was a folder */
+                if (w[n - 1] != L'\\') w[n++] = L'\\';
+                wcscpy(w + n, leaf);
+                n += nleaf;
+                sub = 1;
+            }
+            nleaf = k < 256 && hfs_name_ok_host(p, k) ? MultiByteToWideChar(CP_ACP, 0, p, (int)k, leaf, 255) : 0;
+            if (nleaf <= 0) bad = 1; else leaf[nleaf] = 0;
+        }
+        if (!*next && p[k]) bad = 1;   /* ends in a separator: a folder */
+        p = next;
+    }
+    if (bad || !nleaf) snprintf(err, errn, "%s: not a file name Windows can keep", path);
+    else if (base != INVALID_HANDLE_VALUE) {
+        d = sub ? hcf_open_dir(w) : base;
+        if (d == INVALID_HANDLE_VALUE) e = GetLastError();
+        else {
+            int in = sub ? hcf_inside(base, d) : 1;
+            if (in != 1) {
+                CloseHandle(d);
+                d = INVALID_HANDLE_VALUE;
+                snprintf(err, errn, in ? "%s: cannot tell where its folder really is; not used" :
+                         "%s: a link in the VM's folder leads out of it; a VM file names only files in its own folder", path);
+                e = 0;
+            }
+        }
+    }
+    if (e) snprintf(err, errn, "%s: its folder cannot be opened (error %lu)", path, (unsigned long)e);
+    free(w);
+    if (d != INVALID_HANDLE_VALUE && vm) *vm = base;
+    else if (base != INVALID_HANDLE_VALUE && base != d) CloseHandle(base);
+    return d;
+}
+/* Links are followed here (OneDrive's files are reparse points too), and
+ * the file opened has to be in the VM's folder. */
+int host_confined_read(const char *path, HostFile *f, char *err, size_t errn)
+{
+    wchar_t leaf[256];
+    HANDLE vm = NULL, d = hcf_folder(path, leaf, &vm, err, errn);
+    if (d == INVALID_HANDLE_VALUE) return 0;
+    DWORD e;
+    HANDLE h = hcf_open(d, leaf, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, 0, &e);
+    if (h == INVALID_HANDLE_VALUE) snprintf(err, errn, "%s: cannot open it (error %lu)", path, (unsigned long)e);
+    else if (GetFileType(h) != FILE_TYPE_DISK || hcf_inside(vm, h) != 1) {
+        CloseHandle(h);
+        h = INVALID_HANDLE_VALUE;
+        snprintf(err, errn, "%s: is a link that leads out of the VM's folder; not followed", path);
+    }
+    if (vm != d) CloseHandle(vm);
+    CloseHandle(d);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    *f = h;
+    return 1;
+}
+
 /* capture= (net/net_pcap.h net_cap_create): a new file (CREATE_NEW: an
  * existing name, link or not, is never opened that way), this user only;
  * with reuse, an existing one only if it is a plain file with one link
- * (no reparse point: opened as itself, not followed), then emptied. */
+ * (no reparse point: opened as itself, not followed), then emptied. One
+ * named in vm.cfg is made in the VM's folder (above). */
 int host_capture_create(const char *path, int reuse, HostFile *f, uint64_t *epoch_us, char *err, size_t errn)
 {
-    wchar_t w[MAX_PATH + 8];
-    if (!MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH + 8)) { snprintf(err, errn, "%s: path too long", path); return 0; }
-    HANDLE h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    DWORD e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    const DWORD rw = GENERIC_READ | GENERIC_WRITE;
+    wchar_t w[MAX_PATH + 8];   /* the path, or the name in folder d */
+    HANDLE d = NULL, h;
+    DWORD e = 0;
+    if (cfg_confined(path, NULL)) {
+        if ((d = hcf_folder(path, w, NULL, err, errn)) == INVALID_HANDLE_VALUE) return 0;
+    } else if (!MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH + 8)) { snprintf(err, errn, "%s: path too long", path); return 0; }
+    if (d) h = hcf_open(d, w, rw | READ_CONTROL | WRITE_DAC, FILE_SHARE_READ, FILE_CREATE, FILE_OPEN_REPARSE_POINT, &e);
+    else {
+        h = CreateFileW(w, rw, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    }
     int made = h != INVALID_HANDLE_VALUE;
     if (!made && reuse && (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS)) {
-        h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (d) h = hcf_open(d, w, rw, FILE_SHARE_READ, FILE_OPEN, FILE_OPEN_REPARSE_POINT, &e);
+        else h = CreateFileW(w, rw, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         BY_HANDLE_FILE_INFORMATION bi;
         if (h != INVALID_HANDLE_VALUE && (!GetFileInformationByHandle(h, &bi) || bi.nNumberOfLinks != 1 ||
             (bi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) ||
-            GetFileType(h) != FILE_TYPE_DISK)) {
+            GetFileType(h) != FILE_TYPE_DISK || (d && !hcf_inside(d, h)))) {   /* (Wine follows a Linux link) */
             CloseHandle(h);
+            if (d) CloseHandle(d);
             snprintf(err, errn, "%s: exists and is not a plain file; not overwritten", path);
             return 0;
         }
         if (h != INVALID_HANDLE_VALUE && !SetEndOfFile(h)) { CloseHandle(h); h = INVALID_HANDLE_VALUE; }   /* at offset 0: empty */
-        e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (!d || h != INVALID_HANDLE_VALUE) e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
     }
     if (h == INVALID_HANDLE_VALUE) {
+        if (d) CloseHandle(d);
         snprintf(err, errn, "%s: %s", path, e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS ? "exists already" :
                  e == ERROR_PATH_NOT_FOUND ? "no such folder" : e == ERROR_ACCESS_DENIED ? "access denied" : "cannot create it");
         return 0;
     }
-    if (made && !host_file_private(path)) {   /* fail closed: no capture readable by others */
+    if (made && (d ? wacl_make_private_h(h, host_pipe_owner) != 0 : !host_file_private(path))) {   /* fail closed: no capture readable by others */
         CloseHandle(h);
-        DeleteFileW(w);
+        if (!d) DeleteFileW(w);
+        else if ((h = hcf_open(d, w, DELETE, 0, FILE_OPEN, FILE_OPEN_REPARSE_POINT | FILE_DELETE_ON_CLOSE, &e)) != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (d) CloseHandle(d);
         snprintf(err, errn, "%s: cannot make it private to this user", path);
         return 0;
     }
+    if (d) CloseHandle(d);
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     uint64_t t = (uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime;   /* 100 ns since 1601 */

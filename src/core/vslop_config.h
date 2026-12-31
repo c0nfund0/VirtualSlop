@@ -127,6 +127,13 @@ int cfg_is_abs(const char *p);
 /* 1 = path (n bytes) names a file inside the config's folder: relative,
  * no ':' and no ".." part (vm.cfg's files vslop writes: audio = wav:) */
 int cfg_path_inside(const char *path, size_t n);
+/* 1 = path is one of those files as -config FILE made it (its folder and
+ * the name): capture=, dns-log=, dns-hosts=, audio = wav:. *dirlen (may be
+ * NULL): the bytes of path that are the VM's folder, 0 = the working
+ * folder. cfg_path_inside() read the text only; whoever opens such a file
+ * opens it from the VM folder's handle and refuses a folder link that
+ * leads out (SEC-015: host_capture_create(), host_confined_read()). */
+int cfg_confined(const char *path, size_t *dirlen);
 char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn);
 int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);
 /* The file -config named (as given), NULL without one: screenshots go

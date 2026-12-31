@@ -321,6 +321,20 @@ cur=$($T current a 2>/dev/null)
 chmod u+w a/disk.img; rm a/disk.img; ln -s "$SEC" a/disk.img
 : >log; qn $T open "$cur"
 grep -q "outside the VM's folder" log || fail "a link out of the folder was followed"
+# the Snapshots folder itself a link that leads out (with SEC-015): nothing
+# is written, resumed or deleted through it
+mkvm a raw; rm -rf elsewhere; mkdir elsewhere; ln -s ../elsewhere a/Snapshots
+: >log; qn $T snap a take S1
+grep -q "leads out of the VM's folder" log && [ -z "$(ls elsewhere)" ] && [ ! -e a/snapshots.cfg ] ||
+    fail "a snapshot was taken through a link out of the folder"
+R='elsewhere/resume-1-{11111111-2222-3333-4444-555555555555}.state'
+touch "$R"
+: >log; qn $T cold a/vm.cfg
+grep -q "leads out of the VM's folder" log && [ -f "$R" ] || fail "a saved state was used through a link out of the folder"
+rm -rf elsewhere
+# ... and a link that stays inside is fine
+mkvm a raw; mkdir a/snapdir; ln -s snapdir a/Snapshots
+q $T snap a take S1; q $T snap a list
 # a snapshot image named by any other path than Snapshots/{UUID}.vdi
 mkvm a raw; q $T snap a take S1
 sed -i "s|,Snapshots/{|,../a/Snapshots/{|" a/snapshots.cfg
