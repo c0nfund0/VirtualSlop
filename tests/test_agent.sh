@@ -9,6 +9,7 @@
 # covers: src/ctl/agent.c src/ctl/agent_proto.c src/ctl/agent_stream.c tools/guest-agent/vslop-agent.c
 set -e
 cd "$(dirname "$0")/.."
+unset DISPLAY WAYLAND_DISPLAY   # the agent under test opens received folders on a desktop: not on the developer's
 . tests/srcs.sh
 B=build/agent-test
 rm -rf $B; mkdir -p $B
