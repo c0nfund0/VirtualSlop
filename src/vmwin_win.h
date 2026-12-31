@@ -90,6 +90,7 @@ static struct {
     WINDOWPLACEMENT wp;
     DWORD fs_since;
     UiHostKeyState hk;
+    uint8_t guest_held[2][256 / 8];   /* keys (E0, scan code) that went down to the guest and are not up yet */
     int always;                  /* -menu always: the bar stays */
     int tapped;                  /* the bar shows because of a tap: it hides when the menu is left */
     int shift;                   /* the window moved up by this to show the bar (on screen) */
@@ -644,6 +645,7 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
         int sc, e, u;
         ui_hostkey_other(host, &sc, &e, &u);
         if (vmw.ops && vmw.ops->guest_key) vmw.ops->guest_key(sc, e, 0);
+        vmw.guest_held[e & 1][(sc & 0xFF) >> 3] &= (uint8_t)~(1u << (sc & 7));
         return 1;
     }
     if (r == VMC_RELEASE_MOUSE) vmwin_tap(h);
@@ -740,6 +742,26 @@ static void vmw_llkey_set(HWND h, int on)
     }
 }
 
+/* ---- the keys the guest holds down. Their key-up goes elsewhere when the
+ * focus leaves (Alt+Tab) or a menu takes the keyboard: the guest would
+ * keep Alt, Ctrl or the Windows key down, and every letter be a shortcut. */
+static void vmw_guest_note(UINT m, LPARAM l)
+{
+    unsigned sc = (unsigned)((l >> 16) & 0xFF), e = (unsigned)((l >> 24) & 1);
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) vmw.guest_held[e][sc >> 3] |= (uint8_t)(1u << (sc & 7));
+    else if (m == WM_KEYUP || m == WM_SYSKEYUP) vmw.guest_held[e][sc >> 3] &= (uint8_t)~(1u << (sc & 7));
+}
+static void vmw_guest_release(void)
+{
+    for (int e = 0; e < 2; e++)
+        for (int sc = 0; sc < 256; sc++) {
+            if (!(vmw.guest_held[e][sc >> 3] & (1u << (sc & 7)))) continue;
+            if (vmw.ops && vmw.ops->guest_key) vmw.ops->guest_key(sc, e, 0);
+            if (vmw.trace && vmw.trace()) fprintf(stderr, "keys: scan %02X%s let go for the guest\n", (unsigned)sc, e ? " E0" : "");
+        }
+    memset(vmw.guest_held, 0, sizeof vmw.guest_held);
+}
+
 /* From the window procedure, first (after close_win.h's): 1 = handled
  * (*res is the result) */
 static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
@@ -751,8 +773,10 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         if (m == WM_KEYDOWN && w == VK_ESCAPE) { vmwin_untap(h); vmw.eat_esc_up = 1; return 1; }
         if (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN) { vmwin_untap(h); return 1; }
     }
+    vmw_guest_note(m, l);
     switch (m) {
     case WM_ENTERMENULOOP:
+        vmw_guest_release();
         vmw.in_loop++;
         vmw.loop_host = 0;
         if (!vmw.filter) vmw.filter = SetWindowsHookExW(WH_MSGFILTER, vmw_filter, NULL, GetCurrentThreadId());
@@ -780,7 +804,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         KillTimer(h, VMW_TIMER_HINT);
         InvalidateRect(h, NULL, FALSE);
         return 1;
-    case WM_KILLFOCUS: ui_hostkey_reset(&vmw.hk); return 0;   /* and on to the window's own */
+    case WM_KILLFOCUS: ui_hostkey_reset(&vmw.hk); vmw_guest_release(); return 0;   /* and on to the window's own */
     case WM_DESTROY: vmw_llkey_set(h, 0); return 0;
     }
     return 0;

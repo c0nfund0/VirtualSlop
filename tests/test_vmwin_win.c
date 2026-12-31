@@ -623,6 +623,22 @@ int main(int argc, char **argv)
     key(h, 'R', 0x13, 0, 1);
     CHECK(last_guest_vk == 'R' && guest_keys == 6, "after a focus loss R is the guest's");
     key(h, 'R', 0x13, 0, 0);
+    /* ... and lets go of the guest's keys (Alt+Tab: Alt's key-up goes to the other window) */
+    int gn = gk_n;
+    SendMessageW(h, WM_KILLFOCUS, 0, 0);
+    CHECK(gk_n == gn, "focus loss with no key held: nothing sent (%d)", gk_n - gn);
+    PostMessageW(h, WM_SYSKEYDOWN, VK_MENU, kl(0x38, 0, 0) | (1 << 29));
+    pump();
+    SendMessageW(h, WM_KILLFOCUS, 0, 0);
+    CHECK(gk_n == gn + 1 && gk_sc == 0x38 && !gk_ext && gk_down == 0, "focus loss with Alt held: Alt let go (%d, %02X)", gk_n - gn, (unsigned)gk_sc);
+    SendMessageW(h, WM_KILLFOCUS, 0, 0);
+    CHECK(gk_n == gn + 1, "... once");
+    key(h, VK_LWIN, 0x5B, 1, 1);
+    LRESULT lr;
+    vmwin_msg(h, WM_ENTERMENULOOP, 0, 0, &lr);
+    vmwin_msg(h, WM_EXITMENULOOP, 0, 0, &lr);
+    CHECK(gk_n == gn + 2 && gk_sc == 0x5B && gk_ext == 1 && gk_down == 0, "a menu opened with the Windows key held: let go");
+    gk_n = 0;
     /* -host-key menu (0.4.3): the Menu key (E0 5D) is the host key, Right Ctrl the guest's */
     ui_hostkey_set("menu");
     int pz0 = ran[VMC_PAUSE], gk0 = guest_keys;
