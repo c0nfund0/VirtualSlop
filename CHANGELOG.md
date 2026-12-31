@@ -185,6 +185,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   refused with the reason. Only larger, never smaller; the partition is
   extended in the guest afterwards. Tested with Linux guests; not yet
   with Windows.
+- A VM's memory can be changed while it runs, up to a maximum set before
+  the start (`-mem-max`, vm.cfg `mem-max`, vslop-manager's Settings >
+  System): the control port's `memory set SIZE` and `memory`, the VM
+  window's Machine > Memory..., and Settings > System > Memory now...
+  Memory the guest gives back returns to the host. The guest needs a
+  virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem` from
+  virtio-win, not on the guest tools disc). Without a maximum nothing
+  changes. Tested with a Linux guest on KVM; not yet on Windows hosts,
+  with Windows guests or on the HCS engine (greyed there).
 
 ### Changed
 - Release packages: the guest agent is only on the guest tools disc

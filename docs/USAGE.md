@@ -32,6 +32,7 @@ Contents:
   - [Shared folders](#shared-folders)
   - [Guest tools disc](#guest-tools-disc)
   - [Adding a disk to a running VM](#adding-a-disk-to-a-running-vm)
+  - [Changing the memory while the VM runs](#changing-the-memory-while-the-vm-runs)
   - [Moving Windows to virtio-blk](#moving-windows-to-virtio-blk)
   - [Clipboard and files with the guest (guest agent)](#clipboard-and-files-with-the-guest-guest-agent)
   - [Background VMs: headless, and as Windows services](#background-vms-headless-and-as-windows-services)
@@ -874,6 +875,8 @@ to turn each off.
 | `-priority auto\|normal\|above\|highest\|critical\|mmcss\|high` | Windows: how the threads that run the guest CPUs compete with the host's other programs. Only those threads are raised; the window, the 3D renderer and the disk and file helpers stay at normal priority (and the timer thread, which delivers the guest's timer interrupts, goes to above normal whenever the guest CPUs are raised). Why: on the owner's 8-core host (SMT off), a browser speed test took 10-27% of every guest CPU's time at normal priority, stalls up to 19 ms. Measured with 4 guest CPUs and vslbench64-monitor.iso (lost time, longest stall): `normal` 4.4%, 18.8 ms; `highest` (THREAD_PRIORITY_HIGHEST) 6.6%, 10.4 ms, no help, because Windows' temporary boosts of other normal-class threads reach 15 and pass base 10; `mmcss` (the Multimedia Class Scheduler's Games task, from avrt.dll; `highest` when the service refuses, with a note) 3.2%, but every stall about 2 ms: MMCSS runs a thread that never sleeps 80% of the time and holds it back the rest; `high` (the whole process in the high priority class, as `start /high`) 1.0%, 1.3 ms. `above` is THREAD_PRIORITY_ABOVE_NORMAL, `critical` THREAD_PRIORITY_TIME_CRITICAL (base 15, the most a normal-class thread gets, above every boost). `auto` (the default): `critical` while the guest has at least two fewer CPUs than the host has logical processors, otherwise `above`, so a 4-thread laptop with `-smp 3` or `-smp 4` keeps time for its own desktop. vslop prints what the threads got: `vslop: guest CPU threads: priority critical (time critical) (auto: 4 guest CPUs, 8 logical processors here)`. Linux: accepted; the threads stay at normal priority (a note for any other value). Config `priority`, manager Settings > System "Guest CPU priority" |
 | `-cpu-limit PERCENT` | Windows: at most PERCENT (1-100) of the host's CPU time for the whole vslop process, a hard cap; none by default. Windows counts the percentage over all logical processors together: on an 8-thread host, 50 is 4 threads' worth (a `-smp 4` guest is not slowed by it), 25 about half of that. Once the share of a scheduling interval is used up every vslop thread waits for the next one, so a busy guest stalls by design: for background VMs, not for a desktop guest. vslop puts the cap on the job object its sandbox already makes (`vslop: CPU limit: 25% of this computer's CPU time ...`); without that job, or when Windows refuses the cap, it says why and runs without a limit. Linux: accepted, no limit (a note). Config `cpu-limit`, manager Settings > System "CPU limit (%)" |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
+| `-mem-max MB` | The most memory the VM can be given while it runs, at least 128 MB above `-m`; off by default (the memory is fixed). Needs a virtio-mem driver in the guest (see "Changing the memory while the VM runs" below). Config `mem-max`, manager Settings > System |
+| `-mem-now MB` | With `-mem-max`: the size asked for from the start, between `-m` and the maximum. `memory set` keeps it current in vm.cfg (`mem-now`) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS, and `-kernel`, route them and leave a `$PIR` table). Refused with `-bios`: a UEFI firmware gets no ACPI tables without the APIC, so its guest would have no PCI interrupt routing it can use |
 | `-x2apic [on\|off]` | The CPUs' local APICs offer x2APIC mode (CPUID): **on by default**; `-x2apic off` (vm.cfg `x2apic = off`, vslop-manager: Settings, System, "x2APIC") gives the xAPIC-only machine of 0.6 and before. A guest that turns it on reaches the APIC through MSRs instead of memory-mapped registers, which the hypervisor answers more cheaply: interrupts' end-of-interrupt and IPIs between CPUs (benchmark OS on Windows: IPI round trip 13.8 -> 3.7 µs). Windows: the hypervisor's x2APIC emulation; a Windows that refuses it gets xAPIC with a note (vslop stops only for an explicit `-x2apic on`). Linux: KVM's. Many guests stay in xAPIC mode anyway (Linux turns x2APIC on only with interrupt remapping or a hypervisor that recommends it). Off with `-noapic` (x2APIC is a mode of the local APIC; a note if `-x2apic on` was given). Snapshots taken in xAPIC mode (every one before 0.7) load with it on or off; one taken with a CPU in x2APIC mode loads only with it on. Config `x2apic` |
 | `-rng [on\|off]` | virtio-rng, **on by default** (since 0.4; also under `-profile secure`): an entropy device at PCI 00:18.0 (1AF4:1044) that hands the guest's kernel random bytes from the host's random source (BCryptGenRandom, getrandom), so a fresh guest's SSH host keys and TLS secrets never come from a weak pool. Linux: `virtio_rng` (built in or a module; `/dev/hwrng`, `cat /sys/class/misc/hw_random/rng_current` shows `virtio_rng.0`); Windows: viorng from the guest tools disc (without it Device Manager shows an unknown PCI device, nothing else). At most 64 KB per request round and 1 MB/s on average; `stat` on the control port counts the bytes. `-rng off` (config `rng = off`): no device. A machine snapshot taken by vslop 0.3 or older (no virtio-rng), or with `-rng off`, loads with it on: the device starts as at power-on, as that guest never saw it. One taken with virtio-rng does not load with `-rng off` |
@@ -1072,7 +1075,7 @@ starts again once the line is changed (vslop-manager's Settings).
 | | Options |
 |---|---|
 | Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
-| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-max` and `-mem-now` (0.7, until they have run on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
 vm.cfg's `sandbox` line is read and ignored.
@@ -2255,6 +2258,32 @@ another size.
 
 Tested with Linux guests on KVM (both controllers, while the guest wrote
 to the disks). Not tested yet with a Windows guest.
+
+### Changing the memory while the VM runs
+
+Set a maximum before the start: vslop-manager's Settings > System > "Memory,
+most", or `-mem-max MB` (vm.cfg `mem-max`), at least 128 MB above `-m`. Then,
+while the VM runs, use vslop-manager's Settings > System > Memory now..., the
+VM window's Machine > Memory..., or the control port's `memory set SIZE`
+(docs/CONTROL_API.md). The size goes from `-m` to the maximum and back, and
+is kept for the next start (vm.cfg `mem-now`). Below `-m`: change Memory in
+Settings, for the next start.
+
+The guest needs a virtio-mem driver:
+- Linux: `virtio_mem`, in most distributions' kernels (`modprobe
+  virtio_mem`). To get memory back well, run this before the module loads:
+  `echo online_movable > /sys/devices/system/memory/auto_online_blocks`.
+- Windows 10 and 11: `viomem` from the virtio-win ISO. It is not on vslop's
+  guest tools disc.
+
+The guest makes the change, in its own time, and gives back only memory it
+can empty, so it may keep more than you asked for; memory it gave back
+returns to the host. The menu item and the button are grey, with the reason,
+without a maximum, without a driver, and with `-engine hcs`. A machine
+snapshot taken with added memory needs the same `-m` and `-mem-max` to load.
+
+Tested with a Linux guest on KVM. Not tested yet on Windows hosts or with
+Windows guests. How it works: docs/LIVE_MEMORY.md.
 
 ### Moving Windows to virtio-blk
 
