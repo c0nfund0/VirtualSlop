@@ -56,9 +56,10 @@
  *   --clip x11|wayland|none|file:PATH   clipboard backend (default: wayland
  *                    when WAYLAND_DISPLAY is set and wl-copy/wl-paste exist,
  *                    else x11 when DISPLAY is set and xclip exists, else
- *                    none: on a Wayland desktop xclip only sees XWayland's
- *                    clipboard, which GNOME does not keep in step); file: a
- *                    plain file, for tests
+ *                    none); wayland on a desktop without the data-control
+ *                    protocol (GNOME): through XWayland, told when something
+ *                    was copied (clip_x11.h), as wl-paste would open a
+ *                    window each time; file: a plain file, for tests
  *   --no-resize      do not switch the screen to the size the VM's window asks
  *                    for (an X11 desktop that does not do so itself, as Xfce)
  *   --drm DIR        instead of /sys/class/drm (tests)
@@ -1891,6 +1892,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 #else
 /* ================================================================ Linux */
 #include "winlist_x11.h"
+#include "clip_x11.h"
 static int g_port = -1, g_lsock = -1;   /* the port, or the vsock connection (g_vsock) */
 static int g_vsock;                       /* g_port is the Hyper-V socket, as AF_VSOCK */
 static unsigned g_vs_cid = 2, g_vs_port = AGP_HVSOCK_PORT;   /* the host (VMADDR_CID_HOST); --vsock CID:PORT */
@@ -2105,6 +2107,49 @@ static int have_prog(const char *p)
     }
     return 0;
 }
+/* The clipboard on Wayland. With data-control wl-paste is run once a second;
+ * without it (GNOME) that would open a window and take the focus each time,
+ * so there the text goes through XWayland (clip_x11.h), which says when it
+ * changed, and wl-paste is never run. */
+static int g_wl_dc = -1;                  /* the compositor has data-control: 1/0; -1: not known */
+static XClip g_xc = { .fd = -1 };
+static uint32_t g_xc_wait = RETRY_MIN_MS; /* the next attempt: 1, 2, 4 ... 16 s after one that failed */
+static uint64_t g_xc_at;
+static char g_xc_why[160];
+static void xc_text(char *t, size_t n) { n = crlf_to_lf(t, n); clip_changed(t, n); }
+static void xc_failed(uint64_t now, const char *why)
+{
+    g_xc_at = now + g_xc_wait;
+    if (g_xc_wait < RETRY_MAX_MS) g_xc_wait *= 2;
+    if (strcmp(why, g_xc_why)) say("clipboard: not shared until XWayland, which this desktop needs for it, is there: %s", why);
+    snprintf(g_xc_why, sizeof g_xc_why, "%s", why);   /* once per reason */
+}
+static void clip_xwayland(uint64_t now)
+{
+    static int had_hello, ready;
+    int want = g_port >= 0 && ag.hello && !ag.no_clip;
+    if (want && !had_hello) g_xc.changed = 1;   /* a new session: the host gets what is on the clipboard */
+    had_hello = want;
+    if (g_xc.fd < 0) {
+        char why[sizeof g_xc_why];
+        if (!want || now < g_xc_at) return;
+        if (g_wl_dc < 0) g_wl_dc = wl_data_control(getenv("WAYLAND_DISPLAY"), getenv("XDG_RUNTIME_DIR"));
+        if (g_wl_dc > 0) return;
+        ready = 0;
+        if (!xc_open(&g_xc, getenv("DISPLAY"), getenv("XAUTHORITY"), now, xc_text, why, sizeof why)) { xc_failed(now, why); return; }
+    }
+    xc_tick(&g_xc, now, want);
+    if (g_xc.phase == XC_READY && !ready && !g_xc.dead) {
+        ready = 1;
+        g_xc_why[0] = 0;
+        say("clipboard: through XWayland");
+    }
+    if (ready && now - g_xc.t0 > RETRY_MAX_MS) g_xc_wait = RETRY_MIN_MS;   /* it stayed: reconnect quickly next time */
+    if (g_xc.dead) {
+        xc_close(&g_xc);
+        xc_failed(now, ready ? "XWayland ended" : "XWayland refused the connection");
+    }
+}
 static void clip_set(const char *t, size_t n)
 {
     if (g_clip == CLIP_FILE) {
@@ -2124,6 +2169,7 @@ static void clip_set(const char *t, size_t n)
         char *a[] = { "xclip", "-selection", "clipboard", "-i", NULL };
         run_io(a, t, n, NULL, NULL);
     } else if (g_clip == CLIP_WAYLAND) {
+        if (xc_set(&g_xc, t, n)) return;   /* no window; else wl-copy, on GNOME one short one */
         char *a[] = { "wl-copy", NULL };
         run_io(a, t, n, NULL, NULL);
     }
@@ -2141,7 +2187,7 @@ static void clip_poll(void)
     } else if (g_clip == CLIP_X11) {
         char *a[] = { "xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING", NULL };
         if (run_io(a, NULL, 0, &t, &n) != 0) { free(t); t = NULL; }
-    } else if (g_clip == CLIP_WAYLAND) {
+    } else if (g_clip == CLIP_WAYLAND && g_wl_dc > 0) {
         char *a[] = { "wl-paste", "-n", "-t", "text/plain;charset=utf-8", NULL };
         if (run_io(a, NULL, 0, &t, &n) != 0) { free(t); t = NULL; }
     }
@@ -2820,15 +2866,18 @@ int main(int argc, char **argv)
             port_open();
         }
         int busy = g_port >= 0 && ag.hello && (ag.qn || (ag.out.active && !ag.out.ended));
-        struct pollfd pf[2];
+        struct pollfd pf[3];
         int np = 0;
+        if (g_clip == CLIP_WAYLAND && g_wl_dc <= 0) clip_xwayland(now);
         if (g_port >= 0) { pf[np].fd = g_port; pf[np].events = POLLIN; np++; }
         if (g_lsock >= 0) { pf[np].fd = g_lsock; pf[np].events = POLLIN; np++; }
+        if (g_xc.fd >= 0) { pf[np].fd = g_xc.fd; pf[np].events = POLLIN; np++; }
         int r = poll(pf, (nfds_t)np, busy ? 0 : 250);
         if (r < 0 && errno != EINTR) break;
         for (int i = 0; r > 0 && i < np; i++) {
             if (!pf[i].revents) continue;
             if (pf[i].fd == g_lsock) { listen_take(); continue; }
+            if (pf[i].fd == g_xc.fd) { xc_read(&g_xc, now_ms()); continue; }
             ssize_t k = read(g_port, buf, sizeof buf);
             if (k < 0 && (errno == EINTR || errno == EAGAIN)) continue;
             if (k <= 0) { port_close(); continue; }   /* the host went away */
@@ -2846,6 +2895,7 @@ int main(int argc, char **argv)
     }
     if (g_stop) say("stopping (signal)");
     if (g_lsock >= 0) unlink(g_sock_path);
+    xc_close(&g_xc);
     port_close();
     return 0;
 }

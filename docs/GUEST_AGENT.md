@@ -354,10 +354,8 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   retries every 5 s.
 - **Linux**: `vslop-agent` (daemon) and `vslop-agent send FILE...`; the
   daemon listens on `$XDG_RUNTIME_DIR/vslop-agent.sock` (owner only, peer
-  uid checked). Clipboard through `wl-paste`/`wl-copy` when
-  `WAYLAND_DISPLAY` is set (on Ubuntu 24.04's GNOME on Wayland, `xclip`
-  through XWayland did not work: 2026-12-19, WHP), else `xclip` (X11),
-  polled once a second; `--clip file:PATH` uses a plain file instead
+  uid checked). Clipboard on Wayland (`WAYLAND_DISPLAY` set): next
+  paragraph; else `xclip` (X11), polled once a second; `--clip file:PATH` uses a plain file instead
   (tests, consoles). `vslop-agent status` asks the running agent whether
   it is connected (exit 0), or why not (exit 3; 1 = not running).
   The disc's `linux/install.sh` (run as the desktop user) does the whole
@@ -376,6 +374,35 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   without `-agent`). `--no-packages`, `--no-root` (print the root
   commands), `--no-start`. Test: `tests/test_guest_install.sh` (fake
   root and HOME, stubbed sudo/apt-get/udevadm, a pty as the port).
+
+**The clipboard on Wayland** (0.7.0). The agent reads the compositor's list
+of globals once:
+
+- With data-control (`zwlr_data_control_manager_v1`: KDE, wlroots)
+  `wl-paste` runs once a second and `wl-copy` sets the host's text; neither
+  opens a window.
+- Without it (GNOME) both would open a tiny window that takes the keyboard
+  focus: until 0.7.0 an icon blinked in Ubuntu's dock every second. The
+  agent is an X11 client of XWayland instead (`clip_x11.h`: no libX11, no
+  extra package). GNOME mirrors its clipboard to X11, focused or not. XFIXES
+  tells the agent that something was copied; it then asks for the text once,
+  and it owns the clipboard for the host's text. No window, no focus change,
+  nothing runs while nothing is copied. A text over 4 KB is held for 100 ms
+  and dropped when something else is copied meanwhile: GNOME hands over half
+  a text then.
+
+The connection goes to the Unix socket of the display in `DISPLAY`, with the
+cookie from `XAUTHORITY`, only to a server run by the same user or root. It
+is opened when the host has said hello and stays open, so XWayland, which
+GNOME starts when the first program needs it, keeps running. When XWayland ends, or is not there,
+the agent tries again after 1, 2, 4 ... 16 s and says why once; until then
+guest copies do not reach the host (`wl-paste` is not polled), and the
+host's text is set with `wl-copy`: one short window per copy. Measured
+2027-01-01 in hidden sessions of GNOME Shell 42.9 and 46.0 (Ubuntu 22.04 and
+24.04), the focus changes counted by an editor window: before, 10 in 10 s
+with nothing copied; now none in 20 s, and none per copy in either
+direction. A short text reaches the host 2-5 ms after the copy, 1 MB in
+0.3 s.
 
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
@@ -572,6 +599,12 @@ does not send it one, so this only matters to a peer that ignores caps).
   1 MB back, close and stop), and the Linux guest agent over vsock on the
   machine itself (hello, a file, the clipboard both ways, reconnect;
   skipped without vsock loopback). Nothing here runs on real Hyper-V.
+- `tests/test_agent_wlclip.sh`: the Linux agent's clipboard on Wayland, with
+  a made-up compositor, X server, host and wl-clipboard: `wl-paste` is never
+  started without data-control (the agent before 0.7.0: 5 times in 5 s),
+  copies both ways through X11, also in parts and after XWayland's restart;
+  no XWayland or a wrong cookie; `wl-paste` polled with data-control.
+  `tests/test_agent.sh` feeds `clip_x11.h` hostile X11 messages under ASan.
 - `tests/fuzz/fuzz_agent.c`: the device (control messages, raw rings,
   BAR0) and the host agent behind it (templated messages with fuzzed
   fields, drops, snapshot section round trip).
