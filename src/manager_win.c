@@ -773,13 +773,19 @@ static void reattach_all(void)
 }
 
 /* the environment block of this process with VSLOP_DEBUG set to dbg (or
- * removed); malloc'ed */
+ * removed); malloc'ed. A manager started with VSLOP_DEBUG=cpuhp passes that
+ * one on: it unlocks the CPU count in both programs (core/engine.h) */
 static wchar_t *child_env(const char *dbg)
 {
     wchar_t *cur = GetEnvironmentStringsW();
     size_t n = 0;
     while (cur[n]) n += wcslen(cur + n) + 1;
     wchar_t wdbg[200];
+    char all[200];
+    if (!engine_cpu_count_why() && !strstr(dbg, "cpuhp")) {
+        snprintf(all, sizeof all, "%s%scpuhp", dbg, dbg[0] ? "," : "");
+        dbg = all;
+    }
     u2w(dbg, wdbg, 200);
     size_t add = wdbg[0] ? wcslen(wdbg) + 16 : 0;
     wchar_t *env = (wchar_t *)malloc((n + add + 2) * sizeof *env);
@@ -5636,6 +5642,13 @@ static int selftest(const wchar_t *libarg)
                 ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && !strstr(out, "CPUs"), "only the limit is sent: %s", out);
             }
             _putenv("VSLOP_DEBUG=cpuhp");
+            for (int k = 0; k < 2; k++) {   /* and a VM started now gets it, beside its own switches */
+                wchar_t *env = child_env(k ? "stat" : "");
+                const wchar_t *w = env;
+                while (w && *w && wcsncmp(w, L"VSLOP_DEBUG=", 12)) w += wcslen(w) + 1;
+                ST(w && !wcscmp(w, k ? L"VSLOP_DEBUG=stat,cpuhp" : L"VSLOP_DEBUG=cpuhp"), "the VM's environment: %ls", w ? w : L"");
+                free(env);
+            }
             ST(mgd_cpu_apply(&now, &was, out, sizeof out) && strstr(out, "CPU limit: cpu: at most 30%") && strstr(out, "CPUs: cpu: 3 CPUs (was 2)") && !strchr(out, '\x1b'),
                "limit and count sent to the VM: %s", out);
             now.vm.cpus = 9;
