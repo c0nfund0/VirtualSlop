@@ -10,10 +10,19 @@
 #     else read back through qemu-img convert), vm.cfg's lines; hostile
 #     packages (tar traversal, links, digests, XXE, bombs, grain tables)
 #     refused with the library left empty; name clashes; UEFI + TPM;
-#  3. KVM: tests/bootdemo.img in a streamOptimized VMDK, imported and
-#     booted to its marker.
-# VSLOP_OVA_KVM=0 skips part 3.
-# covers: src/disk/ova.c src/disk/ova.h src/disk/ovf.c src/disk/ovf.h src/disk/img_read.c src/disk/img_read.h src/disk/inflate.c src/disk/inflate.h src/disk/xml_lite.c src/disk/xml_lite.h src/disk/disk_copy.c src/ctl/vmlib.c tests/make_ova.py
+#  3. vslop export (src/disk/ova_export.c): tests/test_ova_export.c (the
+#     deflate, VMDK and OVF writers); a VM with a VDI under a snapshot
+#     (written to after it: the appliance holds the current state) and a raw
+#     disk exported, the package's order, manifest and VMDKs checked
+#     (qemu-img check and compare when installed), imported again by
+#     vslop import with the same disks and settings; refusals: a running
+#     VM, an existing file without --force (replaced with it), not .ova, a
+#     source gone (nothing left behind); --dry-run writes nothing;
+#     terminal escapes in names filtered;
+#  4. KVM: tests/bootdemo.img in a streamOptimized VMDK, imported and
+#     booted to its marker; exported again, imported, booted.
+# VSLOP_OVA_KVM=0 skips part 4.
+# covers: src/disk/ova.c src/disk/ova.h src/disk/ovf.c src/disk/ovf.h src/disk/img_read.c src/disk/img_read.h src/disk/inflate.c src/disk/inflate.h src/disk/xml_lite.c src/disk/xml_lite.h src/disk/disk_copy.c src/ctl/vmlib.c tests/make_ova.py src/disk/ova_export.c src/disk/ova_export.h src/disk/ovf_write.c src/disk/ovf_write.h src/disk/vmdk_write.c src/disk/vmdk_write.h src/disk/deflate.c src/disk/deflate.h tests/test_ova_export.c
 set -e
 cd "$(dirname "$0")/.."
 B=build/ova-test
@@ -69,6 +78,12 @@ RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_ova $FX >$B/unit.log 2>&1 || { cat $B/unit.log; fail "unit test"; }
 msg="$(tail -n 1 $B/unit.log)"
 [ -n "$QEMU" ] || msg="$msg (no qemu-img: its images not read)"
+mkdir -p $B/wr
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -Itests -o $B/test_ova_export \
+    tests/test_ova_export.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX -lm -lpthread
+ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_ova_export $B/wr >$B/unit2.log 2>&1 || { cat $B/unit2.log; fail "export's unit test"; }
+[ -n "$QEMU" ] && { qemu-img check -q $B/wr/w-70m.vmdk || fail "qemu-img check of the VMDK writer's file"; }
+msg="$msg; $(tail -n 1 $B/unit2.log)"
 
 # ---- 2. build/vslop import
 [ -x build/vslop ] || { echo "$msg; build/vslop import skipped (no build/vslop)"; exit 0; }
@@ -200,7 +215,131 @@ done
 msg="$msg; build/vslop import: 6 formats x styles/digests, gzip, chunks, .ovf folder + ISO, GNU and pax tars, a 4 TB sparse disk, names, --dry-run, bundled firmware, 18 hostile packages refused (library left empty)"
 [ -n "$QEMU" ] && msg="$msg, VDIs checked with qemu-img compare"
 
-# ---- 3. KVM: the imported appliance boots
+# ---- 3. vslop export
+X=$B/exp
+XL=$X/lib
+mkdir -p "$XL/Exp VM" $X/out
+# the snapshot tool of tests/test_disk_snap.sh: writes into a VM's current image
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $X/snapt tests/test_disk_snap.c \
+    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c \
+    src/disk/disk_vhd.c src/disk/vhd_write.c src/disk/disk_vhdx.c src/disk/disk_chain.c \
+    src/core/vslop_config.c src/core/log.c src/core/term_filter.c
+D="$XL/Exp VM"
+cp "$L/Fmt raw/f6-disk1.vdi" "$D/v.vdi"   # a VDI vslop wrote (with its UUIDs): raw.img
+cp $FX/raw3m.img "$D/r.img"
+cp $FX/raw3m.img $X/m1   # what v.vdi holds
+printf 'format = 2\nname = Exp \302\2332J VM <&>\nos = linux\nm = 640\nsmp = 2\nhda = v.vdi\nhd-bus = nvme\ndisk = r.img,bus=ahci\ndisk = none.iso,media=cdrom\nnic = user,model=virtio\nusb = 1\nuuid = 11111111-2222-4333-8444-555555555555\n' >"$D/vm.cfg"
+$V snapshot --library $XL "Exp VM" take one >$X/x.txt 2>&1 && grep -q "^name" "$D/snapshots.cfg" || { cat $X/x.txt; fail "the snapshot before the export"; }
+(cd $X && ASAN_OPTIONS=detect_leaks=0 ./snapt write "lib/Exp VM" m1 5 >x.txt 2>&1) || { cat $X/x.txt; fail "writes after the snapshot"; }
+cmp -s $X/m1 $FX/raw3m.img && fail "the writes changed nothing"
+# --dry-run: the summary, no file; a TPM's state does not travel
+printf 'tpm = tpm.bin\n' >>"$D/vm.cfg"
+$V export "exp vm" $X/out/e.ova --dry-run --library $XL >$X/x.txt 2>&1 || { cat $X/x.txt; fail "export --dry-run"; }
+[ ! -e $X/out/e.ova ] && grep -q "^Would export" $X/x.txt && grep -q "qemu-img convert" $X/x.txt && grep -q "VBoxManage clonemedium" $X/x.txt &&
+    grep -q "TPM" $X/x.txt && grep -q "BitLocker" $X/x.txt || { cat $X/x.txt; fail "export --dry-run's summary"; }
+if grep -q "$(printf '\302\233')" $X/x.txt; then fail "a terminal escape of the VM's name reached the terminal"; fi
+# the export
+$V export "exp vm" $X/out/e.ova --library $XL >$X/x.txt 2>&1 || { cat $X/x.txt; fail "export"; }
+grep -q "exporting e-disk1.vmdk: .* of .* ([0-9]*%)" $X/x.txt && grep -q "^Exported" $X/x.txt || { cat $X/x.txt; fail "export's output"; }
+[ -z "$(ls -A $X/out | grep -v '^e.ova$')" ] || { ls -la $X/out; fail "export left a file beside the appliance"; }
+python3 -I - $X/out/e.ova $X/pkg <<'EOF' || fail "the package's layout"
+import hashlib, os, sys, tarfile
+t = tarfile.open(sys.argv[1])
+names = t.getnames()
+assert names == ["e.ovf", "e.mf", "e-disk1.vmdk", "e-disk2.vmdk"], names
+os.makedirs(sys.argv[2])
+mf = {}
+for m in t.getmembers():
+    assert m.isfile() and m.mode == 0o644, m
+    data = t.extractfile(m).read()
+    open(os.path.join(sys.argv[2], m.name), "wb").write(data)
+    mf[m.name] = hashlib.sha256(data).hexdigest()
+lines = t.extractfile("e.mf").read().decode().splitlines()
+assert lines == ["SHA256(%s)= %s" % (n, mf[n]) for n in names if n != "e.mf"], lines
+ovf = t.extractfile("e.ovf").read().decode()
+assert "\x9b" not in ovf and "Exp ?2J VM &lt;&amp;&gt;" in ovf, ovf
+EOF
+if [ -n "$QEMU" ]; then
+    for k in 1 2; do qemu-img check -q $X/pkg/e-disk$k.vmdk || fail "qemu-img check e-disk$k.vmdk"; done
+    qemu-img compare -q -f vmdk -F raw $X/pkg/e-disk1.vmdk $X/m1 || fail "e-disk1.vmdk is not the VDI's current state"
+    qemu-img compare -q -f vmdk -F raw $X/pkg/e-disk2.vmdk $FX/raw3m.img || fail "e-disk2.vmdk is not the raw disk"
+fi
+# imported again: the same disks and settings
+$V import $X/out/e.ova --library $X/lib2 >$X/x.txt 2>&1 || { cat $X/x.txt; fail "import of the exported appliance"; }
+E=$(ls -d $X/lib2/*/ | head -n 1)
+python3 -I - "$E" $X/m1 $FX/raw3m.img <<'EOF' || fail "the imported disks differ from the exported VM's"
+import struct, sys
+def vdi(p):
+    d = open(p, "rb").read()
+    off_map, off_data = struct.unpack_from("<II", d, 0x154)
+    size, bs, extra, nb = struct.unpack_from("<QIII", d, 0x170)
+    out = bytearray(size)
+    for i in range(nb):
+        e = struct.unpack_from("<I", d, off_map + 4 * i)[0]
+        if e < 0xFFFFFFFE:
+            at = off_data + e * (bs + extra) + extra
+            n = min(bs, size - i * bs)
+            out[i * bs:i * bs + n] = d[at:at + n]
+    return bytes(out)
+for k, want in ((1, sys.argv[2]), (2, sys.argv[3])):
+    got, w = vdi("%s/e-disk%d.vdi" % (sys.argv[1], k)), open(want, "rb").read()
+    assert got == w, (k, len(got), len(w))
+EOF
+for want in "^m = 640$" "^smp = 2$" "^icon = linux$" "^hda = e-disk1.vdi$" "^hd-bus = nvme$" "^disk = bus=ahci,file=e-disk2.vdi$" "^net = user" "^usb$"; do
+    grep -q "$want" "$E/vm.cfg" || { cat "$E/vm.cfg"; fail "the imported vm.cfg has no line $want"; }
+done
+# refusals
+$V export "exp vm" $X/out/e.ova --library $XL >$X/x.txt 2>&1 && fail "an existing appliance was replaced without --force"
+grep -q "exists already (--force replaces it)" $X/x.txt || { cat $X/x.txt; fail "the existing file's message"; }
+: >$X/out/old.ova
+$V export "exp vm" $X/out/old.ova --force --library $XL >$X/x.txt 2>&1 && [ "$(tar tf $X/out/old.ova | head -n 1)" = old.ovf ] || { cat $X/x.txt; fail "--force"; }
+$V export "exp vm" $X/out/e.tar --library $XL >$X/x.txt 2>&1 && fail "a name without .ova was taken"
+grep -q "must end in .ova" $X/x.txt || { cat $X/x.txt; fail "the .ova message"; }
+sleep 60 & SP=$!
+python3 -I -c 'import sys; s=open("/proc/%s/stat" % sys.argv[1]).read(); print(sys.argv[1], s[s.rindex(")") + 2:].split()[19])' $SP >"$D/running.pid"
+$V export "exp vm" $X/out/r.ova --library $XL >$X/x.txt 2>&1 && { kill $SP; fail "a running VM was exported"; }
+kill $SP; wait $SP 2>/dev/null || true; rm -f "$D/running.pid"
+grep -q "shut it down first" $X/x.txt && [ ! -e $X/out/r.ova ] || { cat $X/x.txt; fail "the running VM's refusal"; }
+mv "$D/r.img" $X/r.img   # the base of a snapshot image gone: refused when the plan opens the disks
+$V export "exp vm" $X/out/g.ova --library $XL >$X/x.txt 2>&1 && fail "a VM with a disk gone was exported"
+mv $X/r.img "$D/r.img"
+grep -q "r.img cannot be opened" $X/x.txt && [ -z "$(ls -A $X/out | grep -v -e '^e.ova$' -e '^old.ova$')" ] || { cat $X/x.txt; ls -la $X/out; fail "a failed export left files"; }
+mkdir -p "$XL/Miss"
+printf 'format = 2\nname = Miss\nhda = gone.img\n' >"$XL/Miss/vm.cfg"
+$V export miss $X/out/m.ova --library $XL >$X/x.txt 2>&1 && fail "a VM whose disk is missing was exported"
+grep -q "the disk .*gone.img is missing; nothing was written" $X/x.txt && [ ! -e $X/out/m.ova ] && [ ! -e $X/out/.m.ova.part ] || { cat $X/x.txt; fail "the missing disk's refusal"; }
+# a VHD and a VHDX under a snapshot (differencing files): their current state
+if command -v qemu-img >/dev/null; then
+    for fm in vhd:vpc:vpc vhdx:vhdx:vhdx; do
+        x=${fm%%:*}; q=${fm##*:}; VD="$XL/Img $x"
+        rm -rf "$VD" $X/pkg2; mkdir -p "$VD" $X/pkg2
+        opt=""; [ $x = vhd ] && opt="-o subformat=dynamic,force_size=on"
+        qemu-img convert -f raw -O $q $opt $FX/raw3m.img "$VD/d.$x"
+        cp $FX/raw3m.img $X/m2
+        printf 'format = 2\nname = Img %s\nm = 64\nhda = d.%s\n' $x $x >"$VD/vm.cfg"
+        $V snapshot --library $XL "Img $x" take one >$X/x.txt 2>&1 || { cat $X/x.txt; fail "the $x snapshot before the export"; }
+        (cd $X && ASAN_OPTIONS=detect_leaks=0 ./snapt write "lib/Img $x" m2 9 >x.txt 2>&1) || { cat $X/x.txt; fail "writes after the $x snapshot"; }
+        $V export "Img $x" $X/out/i.ova --force --library $XL >$X/x.txt 2>&1 || { cat $X/x.txt; fail "export of a $x"; }
+        grep -q "qemu-img convert -p -f $q " $X/x.txt || { cat $X/x.txt; fail "the $x conversion command"; }
+        tar xf $X/out/i.ova -C $X/pkg2
+        qemu-img compare -q -f vmdk -F raw $X/pkg2/i-disk1.vmdk $X/m2 || fail "the exported $x is not its current state"
+        rm -f $X/out/i.ova
+    done
+    vx="VHD and VHDX under a snapshot (their current state), "
+fi
+# the HCS engine: the VHD made from vm.cfg's image is the VM's disk
+VD="$XL/Hcs VM"; mkdir -p "$VD"
+cp $FX/raw3m.img "$VD/h.img"; printf 'format = 2\nname = Hcs VM\nengine = hcs\nm = 64\nhda = h.img\n' >"$VD/vm.cfg"
+$V export "Hcs VM" $X/out/h.ova --dry-run --library $XL >$X/x.txt 2>&1 && grep -q "h.img (ahci)" $X/x.txt && grep -q "UEFI, Secure Boot" $X/x.txt ||
+    { cat $X/x.txt; fail "an HCS VM not converted yet"; }
+cp $FX/raw3m.img "$VD/h.vhd"
+$V export "Hcs VM" $X/out/h.ova --dry-run --library $XL >$X/x.txt 2>&1 && grep -q "h.vhd (ahci)" $X/x.txt && grep -q "made from vm.cfg's" $X/x.txt ||
+    { cat $X/x.txt; fail "an HCS VM's VHD"; }
+rm -rf "$VD"
+msg="$msg; build/vslop export: a VDI under a snapshot (its current state) on NVMe + raw on SATA, ${vx:-}an HCS VM's own VHD, package order/manifest/escaping, imported back identical, --dry-run, --force, refusals (running, exists, not .ova, a disk or a snapshot base gone: nothing left)"
+[ -n "$QEMU" ] && msg="$msg, VMDKs checked with qemu-img check/compare"
+
+# ---- 4. KVM: the imported appliance boots
 if [ "${VSLOP_OVA_KVM:-1}" != 0 ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     head -c 2097152 /dev/zero >$P/boot.img
     dd if=tests/bootdemo.img of=$P/boot.img conv=notrunc status=none
@@ -208,6 +347,11 @@ if [ "${VSLOP_OVA_KVM:-1}" != 0 ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     $V import $P/boot.ova --library $L >$B/imp.txt 2>&1 || { cat $B/imp.txt; fail "import of the boot demo"; }
     (cd "$L/Boot Demo" && timeout 60 ../../../../$V -config vm.cfg -display none -keys 'ABC\e' -timeout 40 -expect 'vslop test OK' </dev/null) >$B/boot.txt 2>&1 ||
         { cat $B/boot.txt; fail "the imported VM did not boot"; }
-    msg="$msg; KVM: an imported streamOptimized VMDK boots"
+    rm -f $P/boot2.ova
+    $V export "Boot Demo" $P/boot2.ova --library $L >$B/imp.txt 2>&1 || { cat $B/imp.txt; fail "export of the boot demo"; }
+    $V import $P/boot2.ova --library $B/lib3 >$B/imp.txt 2>&1 || { cat $B/imp.txt; fail "import of the exported boot demo"; }
+    (cd "$B/lib3/Boot Demo" && timeout 60 ../../../../$V -config vm.cfg -display none -keys 'ABC\e' -timeout 40 -expect 'vslop test OK' </dev/null) >$B/boot.txt 2>&1 ||
+        { cat $B/boot.txt; fail "the exported and imported VM did not boot"; }
+    msg="$msg; KVM: an imported streamOptimized VMDK boots, and again after export + import"
 fi
 echo "$msg"

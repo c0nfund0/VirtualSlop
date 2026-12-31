@@ -462,6 +462,16 @@ that asks for Secure Boot when no variables template with Microsoft's
 keys is next to vslop is offered without Secure Boot. Details:
 "Importing an appliance" below.
 
+**Export as appliance (OVA)...** (0.7.0, in a powered-off VM's right-click
+menu) asks where to save the `.ova` (replacing a file there only after
+Save As asked), then shows through `vslop export --dry-run` what the
+appliance will hold, what does not travel (a TPM's state - suspend
+BitLocker first -, snapshots and a saved state), and for each of the VM's
+own disks the commands that convert it by hand for QEMU, VirtualBox and
+VMware (`qemu-img convert`, `VBoxManage clonemedium`/`convertfromraw`).
+**Export** writes the appliance with a progress bar; **Cancel** stops it
+and deletes the unfinished file. Details: "Exporting an appliance" below.
+
 The manager refuses to start a VM whose writable disk (the boot disk or a
 `disk =` line) another running VM uses; VMs keep running when the manager
 is closed and are found again when it starts.
@@ -499,6 +509,7 @@ command; options for a VM still start with a dash.
     vslop set debian --list          every key with its value now
     vslop clone debian "debian 2"    a copy of the VM (powered off)
     vslop import web.ova             an OVA/OVF appliance as a new VM ("Importing an appliance")
+    vslop export debian debian.ova   the VM as an OVA appliance (powered off; "Exporting an appliance")
     vslop stop debian --save         save its running state; start resumes it
     vslop usb debian                 this computer's USB devices ("USB devices from the host")
     vslop usb debian attach 0781:5581      plug one into the running VM (shared already)
@@ -608,7 +619,7 @@ as to any run. Exit status: 0 done, 1 refused or failed (the message says
 why).
 
 Linux: `list`, `show`, `start`, `stop`, `snapshot`, `set`, `clone`,
-`import` and `usb` work the same (`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
+`import`, `export` and `usb` work the same (`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
 `start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the
@@ -688,6 +699,63 @@ The work goes into a temporary folder (`.NAME.import` in the library)
 renamed to `NAME` at the end; a failure or Ctrl-C leaves no half VM.
 Progress: `checking FILE: N%` while the digests are computed, then
 `copying FILE: N%`. Exit status: 0 done, 1 refused or failed.
+
+#### Exporting an appliance
+
+**`vslop export NAME FILE.ova [--force] [--dry-run]`** (0.7.0; in
+vslop-manager: a VM's right-click menu, Export as appliance (OVA)...)
+writes a powered-off VM as an OVA appliance that VirtualBox (File >
+Import Appliance), VMware Workstation (File > Open) and vslop import
+read: a tar holding the OVF 1.0 descriptor (`NAME.ovf`), a manifest
+(`NAME.mf`, a SHA-256 digest of every other file) and each hard disk as a
+streamOptimized VMDK (`NAME-disk1.vmdk`, ...: 64 KB grains,
+deflate-compressed, grains of zeros left out, so an empty area costs
+nothing). The file names inside come from FILE's name (letters, digits,
+`-`, `_`, `.`). `--dry-run` prints the summary below and writes nothing.
+
+Each disk goes as the VM sees it now: under disk snapshots
+(snapshots.cfg) or VirtualBox snapshots (a `.vbox`), the current state of
+the chain, not the base file. Raw images, VDI files, `.vbox` chains and
+one-file VMDKs (monolithicSparse, streamOptimized) are read, and so are
+VHD and VHDX disks with their differencing files. A VM of the HCS engine
+(`engine = hcs`) goes with the VHD made from its image, once there is one,
+as UEFI with Secure Boot (unless `secure-boot = off`).
+
+What goes into the descriptor:
+
+| In the VM | In the appliance |
+|---|---|
+| name | VirtualSystem's id and Name (XML-escaped; control characters become `?`) |
+| `os` / icon | the CIM operating system id, VMware's `vmw:osType` and VirtualBox's `vbox:OSType` (Windows 11, Windows, Linux, other) |
+| `smp`, `m` | CPUs, memory in MB |
+| UEFI (`bios =` an OVMF file) | VMware's `firmware = "efi"`; Secure Boot (a variables template with Microsoft's keys) as `uefi.secureBoot.enabled`; older VirtualBox versions do not read these keys: check EFI in the VM's settings after the import |
+| boot disk and `disk =` lines | hard disks on IDE, SATA (AHCI; virtio-blk disks go here too) or NVMe controllers, as in the VM |
+| CD drives | empty CD drives (the image is not exported) |
+| network cards | NAT cards, Intel E1000 (the card both VirtualBox and VMware have) |
+| `usb`, `audio` | a USB controller, a sound card |
+
+What does not travel, and the summary says so: **the TPM's state** (the
+VM gets a new, empty TPM: suspend BitLocker in a Windows guest first,
+`manage-bde -protectors -disable C:`, or have its recovery key at hand),
+**snapshots and a saved state** (the memory: each disk goes as it is
+now), shared folders, USB devices from the host, floppies.
+
+The summary also gives, for each of the VM's own disk files, the commands
+that convert it by hand instead: `qemu-img convert -f FMT -O qcow2` for
+QEMU, `VBoxManage clonemedium disk` (a VDI, VMDK, VHD or VHDX) or `VBoxManage
+convertfromraw` (a raw image) for VirtualBox, and `qemu-img convert -O
+vmdk -o subformat=monolithicSparse` for VMware. These read the file
+vm.cfg names: under disk snapshots that is the state before the first
+snapshot (the summary says so); the appliance has the current state.
+
+Refused: a running VM (its disks change while it runs: shut it down
+first), a FILE not ending in `.ova`, an existing FILE without `--force`, a
+disk missing or in use, a disk larger than 16 TB. The appliance is
+written to a temporary file beside FILE (`.FILE.part`) and renamed at the
+end: a failure, a full drive or Ctrl-C leaves FILE as it was (with
+`--force`, the old file is removed just before the rename). Progress:
+`exporting NAME-disk1.vmdk: 1.2 GB of 3.4 GB (35%)`. Exit status: 0 done,
+1 refused or failed.
 
 #### Updates
 

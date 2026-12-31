@@ -308,3 +308,9 @@
 #define IDC_HCS_CERT_CHECK 2017
 #define IDC_HCS_CERT_CREATE 2018
 #define IDC_TPM_WHY     2019   /* Settings > Security: why the TPM's file is greyed */
+/* 0.7.0: a VM's Export... (manager_ovx_win.h) */
+#define IDD_OVX         121
+#define IDM_VM_EXPORT   1580
+#define IDC_OVX_SUMMARY 2004
+#define IDC_OVX_PROGRESS 2005
+#define IDC_OVX_STATUS  2006

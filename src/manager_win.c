@@ -4474,6 +4474,7 @@ static void do_import(void)
 #include "manager_cmdline_win.h"   /* Show command line... */
 #include "manager_vmops_win.h"     /* right-click menu, Save state, Clone..., Size... */
 #include "manager_ova_win.h"       /* Import > Appliance (OVA/OVF)... */
+#include "manager_ovx_win.h"       /* a VM's Export as appliance (OVA)... */
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -7009,6 +7010,88 @@ static int selftest(const wchar_t *libarg)
         }
         free(disk);
         free(tar);
+    }
+    /* 12a-3. Export as appliance (0.7.0): a VM with a 2 MB raw disk; vslop.exe
+     * export --dry-run's summary (conversion commands, what does not
+     * travel) in the dialog, the export with its progress, the .ova's first
+     * member; an existing file replaced only with --force */
+    ST(vo_percent("exporting e-disk1.vmdk: 1 MB of 2 MB (50%)") == 50 && vo_percent("exporting e.ova") < 0, "an export's progress lines read");
+    if (g_sn_vslop[0]) {
+        wchar_t xd[WPATH], f[WPATH], xo[WPATH];
+        char xd8[WPATH], xo8[WPATH], out[8192];
+        join_w(xd, lib, L"Exp VM");
+        CreateDirectoryW(xd, NULL);
+        static const char xcfg[] = "format = 2\nname = Exp VM\nm = 64\nhda = e.img\nhd-bus = ahci\ntpm = tpm.bin\n";
+        join_w(f, xd, L"vm.cfg");
+        write_file_w(f, xcfg, sizeof xcfg - 1);
+        char *disk = (char *)calloc(1, 2u << 20);
+        if (disk) {
+            memcpy(disk + 4096, "vslop export", 12);
+            join_w(f, xd, L"e.img");
+            write_file_w(f, disk, 2u << 20);
+            free(disk);
+        }
+        join_w(xo, lib, L"exp.ova");
+        w2u(xd, xd8, sizeof xd8);
+        w2u(xo, xo8, sizeof xo8);
+        memset(&g_ox, 0, sizeof g_ox);
+        snprintf(g_ox.dir8, sizeof g_ox.dir8, "%s", xd8);
+        snprintf(g_ox.file8, sizeof g_ox.file8, "%s", xo8);
+        long code = ovx_dry_run(mw, out, sizeof out);
+        ST(code == 0 && strstr(out, "Would export \"Exp VM\"") && strstr(out, "qemu-img convert") && strstr(out, "VBoxManage convertfromraw") &&
+           strstr(out, "BitLocker") && strstr(out, "do not travel") && GetFileAttributesW(xo) == INVALID_FILE_ATTRIBUTES,
+           "vslop export --dry-run through vslop.exe: %ls -> %ld:\n%s", g_vo_cmd, code, out);
+        snprintf(g_ox.summary, sizeof g_ox.summary, "%s", out);
+        HWND xw = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_OVX), mw, ovx_proc, 0);
+        ST(xw != NULL, "export dialog");
+        if (xw) {
+            static char sm[16384];
+            get_text8(xw, IDC_OVX_SUMMARY, sm, sizeof sm);
+            ST(strstr(sm, "Would export") && strstr(sm, "\r\n"), "the export dialog's summary: %s", sm);
+            join_w(p, lib, L"dialog-export.bmp"); ST(save_bmp(xw, p), "export dialog picture");
+            SendMessageW(xw, WM_COMMAND, IDOK, 0);
+            DWORD t0 = GetTickCount();
+            while (!g_ox.done && GetTickCount() - t0 < 60000) pump(100, NULL);
+            ST(g_ox.done && g_ox.code == 0 && wcsstr(g_vo_cmd, L" export ") && !wcsstr(g_vo_cmd, L"--force"),
+               "the export through vslop.exe: %ls -> %ld %s", g_vo_cmd, g_ox.code, g_ox.msg);
+            if (IsWindow(xw)) DestroyWindow(xw);
+        }
+        size_t on;
+        char *ova = read_file_w(xo, 4u << 20, &on);
+        ST(ova && on > 1536 && on % 512 == 0 && !strcmp(ova, "exp.ovf") && !memcmp(ova + 257, "ustar", 5), "the .ova written (%zu bytes)", on);
+        free(ova);
+        /* the file there: refused without --force, replaced with it */
+        memset(&g_ox, 0, sizeof g_ox);
+        snprintf(g_ox.dir8, sizeof g_ox.dir8, "%s", xd8);
+        snprintf(g_ox.file8, sizeof g_ox.file8, "%s", xo8);
+        char lib8[WPATH], err2[600];
+        const char *xa[8];
+        int xn = ovx_args(xa, 0, lib8, sizeof lib8);
+        VoJob *j = (VoJob *)calloc(1, sizeof *j);
+        if (j) {
+            j->to = mw;
+            if (vo_spawn(j, xa, xn, err2, sizeof err2)) {
+                char b[4096];
+                DWORD got, k = 0;
+                while (k + 1 < sizeof b && ReadFile(j->rd, b + k, (DWORD)(sizeof b - 1 - k), &got, NULL) && got) k += got;
+                b[k] = 0;
+                CloseHandle(j->rd);
+                WaitForSingleObject(j->proc, 30000);
+                DWORD ec = 0;
+                GetExitCodeProcess(j->proc, &ec);
+                CloseHandle(j->proc);
+                ST(ec != 0 && strstr(b, "--force replaces it"), "an existing appliance kept without --force: %lu %s", ec, b);
+            } else ST(0, "vslop export: %s", err2);
+            free(j);
+        }
+        g_ox.force = 1;
+        xn = ovx_args(xa, 0, lib8, sizeof lib8);
+        ST(xn >= 5 && !strcmp(xa[4], "--force"), "--force passed when Save As replaced the file");
+        DeleteFileW(xo);
+        join_w(f, xd, L"e.img"); DeleteFileW(f);
+        join_w(f, xd, L"vm.cfg"); DeleteFileW(f);
+        RemoveDirectoryW(xd);
+        list_refresh(NULL);
     }
     /* 12b. the Captures window: a VM's capture folder with two pictures,
      * a recording, hostile and unlisted entries; thumbnails, sorting,

@@ -133,6 +133,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   descriptor, XML entities, and sizes past their bounds are refused, and
   a failed or cancelled import leaves nothing behind (docs/USAGE.md
   "Importing an appliance").
+- Export of a VM as an OVA appliance for VirtualBox, VMware and other
+  OVF importers: `vslop export NAME FILE.ova [--force] [--dry-run]`, and
+  in vslop-manager a powered-off VM's Export as appliance (OVA)..., with
+  a summary first, a progress bar and Cancel. The disks go as
+  streamOptimized VMDK (compressed, empty areas left out) in their current
+  state, also under snapshots; the descriptor (OVF 1.0) holds the name,
+  operating system, CPUs, memory, UEFI and Secure Boot, the disk
+  controllers (IDE, SATA, NVMe), CD drives, NAT cards, USB and sound; a
+  SHA-256 manifest is added. The summary says what does not travel (the
+  TPM's state: suspend BitLocker first; snapshots and a saved state) and
+  gives, for the VM's own disks, the commands that convert them by hand
+  for QEMU, VirtualBox and VMware. A running VM is refused, an existing
+  file is replaced only with `--force`, and a failed or cancelled export
+  leaves no partial file (docs/USAGE.md "Exporting an appliance").
 - vslbench64 disk tests: the benchmark OS drives an AHCI, NVMe or
   virtio-blk disk with its own drivers, so every VM is measured through
   the same guest driver. Rows: a 4 KB random read at queue depth 1 (time

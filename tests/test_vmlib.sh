@@ -25,7 +25,7 @@ rm -rf $B; mkdir -p $B
 fail() { echo "FAIL: vslop commands: $*"; exit 1; }
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_vmlib tests/test_vmlib.c src/core/vslop_config.c src/core/term_filter.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_vmlib tests/test_vmlib.c src/core/vslop_config.c src/core/term_filter.c src/disk/ovf_write.c src/core/hcs_doc.c src/core/engine.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 $RUN $B/test_vmlib >$B/log 2>&1 || { cat $B/log; fail "unit test"; }
 msg="$(tail -n 1 $B/log | sed 's/^PASS: //')"

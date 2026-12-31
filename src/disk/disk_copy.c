@@ -14,6 +14,7 @@
 #include <time.h>
 #include "core/vslop_config.h"
 #include "core/term_filter.h"
+#include "disk/img_read.h"
 
 #define DC_CHUNK VDI_DIFF_BLOCK   /* 1 MB: one VDI block per read */
 
@@ -287,6 +288,91 @@ static int dc_copy_file(const char *src, const char *dst, DcProg *pg, char *err,
     if (!ok) return dc_fail(err, errn, "cannot write %s", dst);
     dc_progress(pg, n);
     return 1;
+}
+
+/* ------------------------------------------------------------ export's source */
+struct DcSrc {
+    Disk d;                  /* raw, VDI, .vbox: the disk layer */
+    int have_d;
+    HostFile h;              /* a .vmdk: its file, read through img_read */
+    int have_h;
+    uint64_t hsize;
+    Img *im;
+    char *top;               /* the current image */
+    uint64_t size;
+    int vdi;
+};
+static int dc_src_pread(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    DcSrc *s = (DcSrc *)ctx;
+    return off <= s->hsize && n <= s->hsize - off && host_pread(s->h, off, buf, n);
+}
+static int dc_src_extent(void *ctx, const char *name, ImgSrc *out, char *err, size_t errn)
+{
+    (void)ctx; (void)out;
+    return dc_fail(err, errn, "the VMDK is a descriptor naming the extent file %.80s: vslop exports one-file VMDKs "
+                              "(monolithicSparse, streamOptimized); convert it first (qemu-img convert -O vmdk)", name);
+}
+DcSrc *dcopy_src_open(const char *src_dir, const char *disk, char *err, size_t errn)
+{
+    DcSrc *s = (DcSrc *)calloc(1, sizeof *s);
+    if (!s) { dc_fail(err, errn, "out of memory"); return NULL; }
+    DsTree t;
+    char why[400];
+    int got = dsnap_load(src_dir, &t, why, sizeof why);
+    if (got < 0) { dc_fail(err, errn, "%s", why); free(s); return NULL; }
+    if (got && t.pending) {
+        dc_fail(err, errn, "a snapshot operation of the VM was interrupted (%s); run vslop -snapshot \"%s\" repair first", t.pending, src_dir);
+        dsnap_free(&t);
+        free(s);
+        return NULL;
+    }
+    s->top = dc_current(src_dir, got ? &t : NULL, disk, err, errn);
+    if (got) dsnap_free(&t);
+    if (!s->top) { free(s); return NULL; }
+    size_t l = strlen(s->top);
+    int vmdk = l > 5 && (!strcmp(s->top + l - 5, ".vmdk") || !strcmp(s->top + l - 5, ".VMDK"));
+    if (vmdk) {
+        int ro = 0;
+        if (!host_open(&s->h, s->top, 0, &ro)) { dc_fail(err, errn, "cannot open %s%s", s->top, host_open_why(ro)); dcopy_src_close(s); return NULL; }
+        s->have_h = 1;
+        s->hsize = host_size(s->h);
+        ImgSrc src = { dc_src_pread, s, s->hsize };
+        char ie[400];
+        ie[0] = 0;
+        s->im = img_open(&src, VDI_MAX_BLOCKS * (uint64_t)VDI_DIFF_BLOCK, 0, dc_src_extent, s, ie, sizeof ie);
+        if (!s->im) { dc_fail(err, errn, "%s: %s", s->top, ie); dcopy_src_close(s); return NULL; }
+        s->size = img_size(s->im);
+    } else {
+        if (!dc_open(&s->d, s->top, err, errn)) { dcopy_src_close(s); return NULL; }
+        s->have_d = 1;
+        s->size = s->d.nsec * 512;
+        s->vdi = s->d.vdi ? (s->d.vdi->parent ? 2 : 1) : 0;
+    }
+    return s;
+}
+uint64_t dcopy_src_size(const DcSrc *s) { return s->size; }
+const char *dcopy_src_image(const DcSrc *s) { return s->top; }
+int dcopy_src_vdi(const DcSrc *s) { return s->vdi; }
+int dcopy_src_read(void *ctx, uint64_t off, uint8_t *buf, uint32_t n, char *err, size_t errn)
+{
+    DcSrc *s = (DcSrc *)ctx;
+    if (off > s->size || n > s->size - off || n % 512) return dc_fail(err, errn, "a read past the disk's end");
+    if (s->im) {
+        if (img_hole(s->im, off, n)) return 2;
+        return img_read(s->im, off, buf, n, err, errn);
+    }
+    if (!disk_rw(&s->d, off / 512, n / 512, buf, 0)) return dc_fail(err, errn, "cannot read %s at %llu", s->top, (unsigned long long)off);
+    return 1;
+}
+void dcopy_src_close(DcSrc *s)
+{
+    if (!s) return;
+    img_close(s->im);
+    if (s->have_h) host_close(s->h);
+    if (s->have_d) dc_close(&s->d);
+    free(s->top);
+    free(s);
 }
 
 /* ------------------------------------------------------------ the folder */

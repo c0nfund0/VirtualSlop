@@ -30,6 +30,7 @@
 # fuzz-covers bios: src/bios/* src/disk/disk_vdi.*
 # fuzz-covers snapshot: src/core/snap_fmt.*
 # fuzz-covers usbip: src/net/usbip.* src/dev/usb_pass.*
+# fuzz-covers deflate: src/disk/deflate.* src/disk/vmdk_write.* src/disk/ovf_write.*
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
@@ -42,7 +43,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx deflate"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -99,6 +100,8 @@ for t in $TARGETS; do
     ovf) $CC $CF -o $BIN tests/fuzz/fuzz_ovf.c "$(obj src/disk/ovf.c)" "$(obj src/disk/xml_lite.c)" $MAIN ;;
     img) $CC $CF -o $BIN tests/fuzz/fuzz_img.c "$(obj src/disk/img_read.c)" "$(obj src/disk/inflate.c)" $MAIN ;;
     vhd) $CC $CF -o $BIN tests/fuzz/fuzz_vhd.c "$(obj src/disk/disk_vhd.c)" "$(obj src/disk/vhd_write.c)" $MAIN ;;
+    deflate) $CC $CF -o $BIN tests/fuzz/fuzz_deflate.c $(objs_of src/disk/deflate.c src/disk/inflate.c src/disk/vmdk_write.c src/disk/img_read.c \
+                                                           src/disk/ovf_write.c src/disk/ovf.c src/disk/xml_lite.c src/core/vslop_config.c) $MAIN ;;
     ova) $CC $CF -o $BIN tests/fuzz/fuzz_ova.c $(objs_of src/disk/ova.c src/disk/ovf.c src/disk/xml_lite.c src/disk/img_read.c src/disk/inflate.c \
                                                    src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c) $MAIN ;;
     vhdx) $CC $CF -o $BIN tests/fuzz/fuzz_vhdx.c "$(obj src/disk/disk_vhdx.c)" $MAIN ;;
