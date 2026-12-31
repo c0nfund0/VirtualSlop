@@ -177,6 +177,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory, the file unchanged.
 
 ### Fixed
+- vslop-manager: the dot in the State column changes together with its
+  text; a VM that had ended kept the green dot until the list was redrawn.
 - HCS: vslop.exe no longer stays running after a clean guest shutdown when
   the window's teardown hangs: the cleanup (listeners, compute system,
   access, network, sealing) no longer waits for the window's thread (5 s,

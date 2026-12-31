@@ -614,8 +614,27 @@ static int vo_saved_dir(const wchar_t *dir)
     free(b);
     return s;
 }
-/* Row i's state column: the text with a dot - green running, grey
- * stopped, amber in between (and paused), red error */
+/* The state column's dot, from its text: green running, grey stopped,
+ * amber in between (and paused, saved), red error */
+static int state_dot(const wchar_t *state)
+{
+    if (!wcsncmp(state, L"running", 7)) return IC_DOT_RUN;   /* also "running, recording" */
+    if (!wcsncmp(state, L"stopped", 7)) return IC_DOT_STOP;  /* also "stopped (exit code N)" */
+    return !wcsncmp(state, L"error", 5) ? IC_DOT_ERR : IC_DOT_BUSY;
+}
+/* The row's state: text and dot always together */
+static void row_state(int row, const wchar_t *state)
+{
+    LVITEMW lv;
+    memset(&lv, 0, sizeof lv);
+    lv.mask = LVIF_TEXT | LVIF_IMAGE;
+    lv.iItem = row;
+    lv.iSubItem = LCOL_STATE;
+    lv.pszText = (wchar_t *)state;
+    lv.iImage = UI_LIST_IMG(state_dot(state));
+    SendMessageW(g_list, LVM_SETITEMW, 0, (LPARAM)&lv);
+}
+/* Row i's state column, from what is known of the VM */
 static void list_state(int i)
 {
     const VmItem *it = &g_vms[i];
@@ -626,16 +645,7 @@ static void list_state(int i)
                                    g_run[r].recording ? L"running, recording" : L"running");
     else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : vo_saved_dir(it->dir) ? L"saved" : L"stopped"); }
     int row = lbl_row_of(i);
-    if (row < 0) return;   /* not shown (the filter) */
-    LVITEMW lv;
-    memset(&lv, 0, sizeof lv);
-    lv.mask = LVIF_TEXT | LVIF_IMAGE;
-    lv.iItem = row;
-    lv.iSubItem = LCOL_STATE;
-    lv.pszText = state;
-    lv.iImage = UI_LIST_IMG(!it->ok ? IC_DOT_ERR : r >= 0 ? (g_run[r].stopping || g_run[r].paused ? IC_DOT_BUSY : IC_DOT_RUN) :
-                            !wcscmp(state, L"stopped") ? IC_DOT_STOP : !wcscmp(state, L"running") ? IC_DOT_RUN : IC_DOT_BUSY);
-    SendMessageW(g_list, LVM_SETITEMW, 0, (LPARAM)&lv);
+    if (row >= 0) row_state(row, state);   /* else not shown (the filter) */
 }
 static void list_refresh(const wchar_t *keep)
 {
@@ -687,7 +697,7 @@ static void list_refresh(const wchar_t *keep)
 static void set_state_text(const wchar_t *dir, const wchar_t *text)
 {
     for (int i = 0; i < g_nvms; i++)
-        if (!_wcsicmp(g_vms[i].dir, dir) && lbl_row_of(i) >= 0) ListView_SetItemText(g_list, lbl_row_of(i), LCOL_STATE, (wchar_t *)text);
+        if (!_wcsicmp(g_vms[i].dir, dir) && lbl_row_of(i) >= 0) row_state(lbl_row_of(i), text);
     update_buttons();
 }
 
@@ -5590,6 +5600,18 @@ static int selftest(const wchar_t *libarg)
     }
     pump(20000, none_running);
     ST(none_running(), "stopped after WM_CLOSE");
+    {   /* the dot follows the text at once, without a refresh of the list */
+        LVITEMW lv;
+        wchar_t st[64] = L"";
+        memset(&lv, 0, sizeof lv);
+        lv.mask = LVIF_TEXT | LVIF_IMAGE;
+        lv.iItem = lbl_row_of(i1);
+        lv.iSubItem = LCOL_STATE;
+        lv.pszText = st;
+        lv.cchTextMax = 64;
+        SendMessageW(g_list, LVM_GETITEMW, 0, (LPARAM)&lv);
+        ST(!wcsncmp(st, L"stopped", 7) && lv.iImage == UI_LIST_IMG(IC_DOT_STOP), "the ended VM's row: \"%ls\" with the grey dot (image %d)", st, lv.iImage);
+    }
     char *log = read_log8(dir1);
     ST(log != NULL, "console.log exists");
     if (log) {
