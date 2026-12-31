@@ -12,9 +12,117 @@ and the host-side tools, and worked down the open findings: SEC-010 is
 fixed, SEC-006 and SEC-009 further narrowed. The 0.2.0 audit (2026-12-19, section
 "The 0.2.0 audit", report in docs/audit/0.2.0/) found 25 more; all are fixed
 for 0.2.1 except AUD-06 (release signing), listed under "Open items". Whether to fix them in C or to move to Rust is a later decision;
-the section "Patterns" collects what bears on it.
+the section "Patterns" collects what bears on it. The threat model for vslop
+as it is now is the next section; SEC-015 and SEC-016 are fixed for 0.7.0,
+SEC-017 is a known limit.
 
-## Scope, threat model, method
+## Threat model (0.7.0, 2026-12-31)
+
+What is protected, who attacks it, where each trust boundary runs in the
+code, and what is out of scope. It replaces the short model of the first
+review (next section, kept as that review's record); that section's
+severity scheme still applies. The sections further down give the detail;
+this one is the map.
+
+### What is protected
+
+1. **The host user's account**: every file the user can read or write,
+   their programs and credentials. vslop runs as that user (with
+   `-service`, as a virtual service account; with the GPU partition of
+   `-engine hcs`, or while the user is not in "Hyper-V Administrators",
+   elevated). Whoever controls the vslop process has what it can reach
+   after the sandbox ("The process sandbox"; the HCS engine has none,
+   SEC-017).
+2. **The host itself**: memory outside guest RAM (a write there is a VM
+   escape), its disks (filling one), CPU and handles (budgets), its
+   loopback services and LAN (SEC-011).
+3. **Other VMs**: their disks, snapshots, internal networks, control
+   ports.
+4. **The guest's own data against other local users**: its disks, memory
+   (snapshot and state files), its traffic on an internal network, its
+   clipboard and transfers.
+5. **Secrets vslop holds**: control-port tokens, VNC passwords,
+   internal-network keys, the TPM state (what a guest sealed: BitLocker,
+   LUKS), UEFI variables, the module signing key of an HCS VM.
+
+### Attackers
+
+| Attacker | Controls | Typical goal |
+|---|---|---|
+| **The guest** (primary) | every register, port and MMIO write, every byte of guest RAM a device reads, from several vCPUs at once; the timing; everything it sends on a network card, the agent's port, the TPM, the serial line; with `-engine hcs`, everything it sends on its Hyper-V sockets | take over the vslop process, crash or hang it, reach host services or files, starve the host |
+| **Files the user opens** | disk images (raw, VDI, VHD, VHDX and their parent locators, ISO), appliances (OVA/OVF, VMDK), `.vbox` files, a guest state file (`.vmgs`), snapshots.cfg, `linked-clones.cfg`, machine snapshot and state files, a hosts file for `dns-hosts=`, firmware images; the links in a VM folder | memory corruption in a parser, a path out of the VM folder, huge allocations |
+| **Network peers** | control-port clients without the token, serial (`-serial tcp:`), VNC and gdb clients, USB/IP servers, whatever answers the NAT, the LAN behind a bridged card, local processes sending datagrams to an internal network's 127.0.0.1 ports | log in without the token, crash vslop, inject frames |
+| **Other local users** | files in shared places, squatted ports and pipe names | read keys or captures, take a listener's place, plant a file vslop then trusts |
+| **Local programs with less rights than an elevated vslop** (`-engine hcs`) | drops on its window, the VM folder's files | use the elevated process to reach what they cannot |
+| **Downloads** | the guest tools disc's packages, the sources of libtpms, OpenSSL and EDK2, the CI's actions | a substituted package |
+| **The update server** or anything in its place | the JSON answer | text shown to the user, a link opened |
+
+Trusted: the owner - the command line, the paths the owner types,
+vslop-manager's dialogs, and a vm.cfg the owner starts: its disk lines,
+shares, and the TPM, UEFI variable, guest state, agent, snapshot and
+capture folder paths may name any place, so starting someone else's
+vm.cfg is trusting it (AUD-03's residual). The single files it names for
+vslop to write or read (`capture=`, `dns-log=`, `dns-hosts=`,
+`audio = wav:`) are confined to the VM's folder all the same (SEC-014,
+SEC-015). Also trusted: programs running as the same user (they can read
+the VM's disks and keys already), administrators, the hypervisor
+(WHP, KVM, Hyper-V and its VM worker) and the OS kernel.
+
+### Trust boundaries, component by component
+
+"Fuzz" names the targets in `tests/fuzz/`.
+
+| Component | Code | Who attacks it | What limits it |
+|---|---|---|---|
+| Guest memory | `src/core/guest_mem.*` | guest | the only code that turns a guest address into a pointer; ranges checked; `tests/test_guest_mem.sh` refuses others |
+| Legacy devices (PIC, PIT, CMOS, i8042, UART, VGA, PCI configuration, PM, I/O APIC) | `src/dev/` | guest | register-level state machines; fuzz `legacy` |
+| Built-in BIOS | `src/bios/` | guest, disk images | checked addresses (SEC-001), the trap only in the BIOS's own mode (AUD-22); fuzz `bios` |
+| IDE, AHCI, NVMe | `dev_ata.c`, `dev_ahci.c`, `dev_nvme.c` | guest | descriptors read once (SEC-005), transfer sizes bounded, work per pass bounded; fuzz `ide`, `ide2`, `ahci`, `race_ahci`, `nvme` |
+| fw_cfg, ACPI, SMBIOS, UEFI flash | `dev_fwcfg.c`, `dev_acpi.c`, `dev_smbios.c`, `dev_pflash.c` | guest | SEC-002; fuzz `fwcfg`, `pflash` |
+| e1000e | `dev_e1000e.c` | guest | segmentation checks (NEW-3), work per doorbell (`E1K_TX_WORK_MAX`); fuzz `e1000e` |
+| virtio (net, blk, gpu, fs, serial, input, rng) | `dev_virtio*.c` | guest | one ring walker (`virtq_pop()`), budgets per doorbell; fuzz `virtio_net`, `virtio_blk`, `virtio_gpu`, `virtiofs`, `agent`, `virtio_input`, `virtio_rng` |
+| 3D (`-gpu3d`, off by default) | `src/host/host_gpu3d.c`, virglrenderer | guest | "3D GPU": the widest surface toward third-party code and the host's GPU driver; `-profile secure` refuses it |
+| Shared folders | `dev_virtiofs.c`, `src/host/host_fs_*.c` | guest | one checked name at a time under the share's root, no links followed |
+| xHCI, USB HID, USB/IP | `dev_xhci.c`, `usb_hid.c`, `usb_pass.c`, `src/net/usbip.c` | guest; the USB/IP server | ring bounds (SEC-004), replies copied under the lock (AUD-01, AUD-17); fuzz `xhci`, `usbip` |
+| TPM 2.0 (native engine) | `dev_tpm.c`, `tpm_file.c` | guest; the state file | command sizes, libtpms off the device lock; fuzz `tpm` |
+| HD Audio | `dev_hda.c` | guest | buffer positions and lists bounded; fuzz `hda` |
+| VM exits | `src/vslop.c`, `src/vslop_kvm.c`, `src/core/mmio_insn.c` | guest | access sizes checked (NEW-1, NEW-2), a crashed state instead of an exit (SEC-009); the instruction decoder has fuzz `mmio_insn`, the handlers were read only |
+| NAT, DNS control, query log | `net_user.c`, `net_nohost.c`, `net_ip6.c`, `net_dns*.c` | guest; the internet, the LAN, the resolver; a hosts file | host closed by default (SEC-011), `restrict=`, budgets; log lines escaped; fuzz `net`, `dns`, `dnshosts`, `dnsctl` |
+| Bridged card | `net_bridge.c` | guest; the LAN | frame sizes bounded both ways; by design the guest is a machine on the LAN, with no NAT and none of `restrict=`'s rules |
+| Packet capture | `net_pcap.c` | guest (contents, pace) | file cap, bounded queue, a file private to the user |
+| Internal networks | `net_inet.c`, `net_inet_proto.c`, `net_seal.c` | guests on the network; local processes | every datagram authenticated and checked for replay, 16 members; fuzz `inet`, `inetsw` |
+| Control port, pipes | `src/ctl/control.c` | peers without the token | loopback by default, a token off loopback, rate limit (AUD-11); pipes: local only, for the user, SYSTEM and Administrators; fuzz `control` |
+| Serial over TCP, VNC, gdb | `serial_tcp.c`, `vnc.c`, `gdbstub.c` | network peers | the same listener rules (AUD-09, AUD-10); fuzz `vnc`, `gdb` |
+| Guest agent (virtio-serial, or Hyper-V socket 50126) | `src/ctl/agent*.c`, `src/host/agent_hvsock_win.c` | guest | strict parsers, transfers confined to the agent folder, names cleaned; the same code behind both channels; the socket is bound to the one VM; fuzz `agent` |
+| Fast view (Hyper-V socket 50125) | `src/core/fastview.c`, `src/host/hcs_fast_win.c` | HCS guest | every message checked before use, rectangles inside the frame; a refusal ends the connection; fuzz `fastview` |
+| Module signing service (Hyper-V socket 50127) | `src/ctl/sign_svc.c`, `src/host/sign_hvsock_win.c` | HCS guest (Linux with Secure Boot) | two request forms of at most 64 bytes; signs any digest that guest sends, with a key only that VM trusts; `tests/test_sign_svc.sh` |
+| HCS engine | `src/host/hcs_win.c`, `hcn_win.c`, `hcs_view_win.c`, `src/core/hcs_doc.c` | guest, through the services above and the console (Windows' own RDP control, fed by Hyper-V's VM worker); vm.cfg | the devices are Hyper-V's, not vslop's; an elevated vslop removes its privileges before those services take data, but stays an administrator at High integrity; a network restriction HCS cannot keep means no network ("The HCS engine") |
+| GPU partition (`-gpu partition`) | `src/host/hcs_win.c` (asks for it) | HCS guest | nothing in vslop: the guest's GPU calls go to the host's GPU driver and kernel through Hyper-V. It needs elevation and widens what a guest can attack; do not use it for untrusted guests |
+| Guest state file (UEFI variables, vTPM) | `src/disk/vmgs.c`, `src/host/vmgs_seal_win.c` | the file; the guest that wrote it; other local users | bounds, CRCs, strict JSON, written only while the VM is off; private to the user or sealed; fuzz `vmgs` |
+| Disk images and chains | `disk_vdi.c`, `disk_vbox.c`, `disk_vhd.c`, `disk_vhdx.c`, `disk_chain.c` | files the user opens | tables checked before the guest's first request (SEC-012); a parent only inside the VM folder or named by vm.cfg; fuzz `vdi`, `vhd`, `vhdx` |
+| Appliance import | `ova.c`, `ovf.c`, `xml_lite.c`, `img_read.c`, `inflate.c` | files the user opens | plain member names, digests checked when there is a manifest, sizes bounded, built in a temporary folder; fuzz `ova`, `ovf`, `img`, `inflate` |
+| Disk snapshots, linked clones, save state | `disk_snap.c`, `disk_snap_ops.c`, `linked_clones.h` | files the user opens | `dsnap_path_inside()` (links resolved, also for a file not made yet), strict names; fuzz `snaptree`, `links` |
+| Machine snapshots | `src/core/snap_fmt.c`, `vslop_snap*.c` | files the user opens | the whole file checked before anything applies; fuzz `snapshot` |
+| VM file, library | `src/core/vslop_config.c`, `src/ctl/vmlib.c`, `src/manager_core.h` | files the user opens | 64 KB, limits on lines and values, single files confined to the folder (SEC-014, SEC-015); fuzz `config` |
+| vslop-manager | `src/manager_*.h`, `manager_win.c` | files, usbipd's output, the listener it talks to | the same parsers, the listener's process checked before the token is sent (AUD-16); a normal process, it asks for elevation per start; fuzz `usbipd` |
+| Update check | `src/manager_update*.h` | the update server | off until asked, one host, 2 MB, strict JSON, nothing downloaded or run; fuzz `update` |
+| Guest tools disc | `tools/make_guest_tools.py`, `tools/guest-tools.lock` | downloads | SHA-256 pinned per file; signatures checked before a driver is installed |
+| Process sandbox | `sandbox_posix.c`, `sandbox_win.c` | an escaped guest | Linux: Landlock and seccomp; Windows: job object, mitigations, privileges, no integrity change (SEC-017); not applied with `-engine hcs` |
+
+### Out of scope
+
+- Bugs in the hypervisor, the host kernel, the GPU driver and the CPU
+  (side channels between the guest and other processes included).
+- Third-party code's own bugs (libtpms, OpenSSL, OVMF, SDL, virglrenderer,
+  Windows' RDP control, the guest's drivers); vslop pins and updates what
+  it ships.
+- A program running as the same user, an administrator, physical access.
+- Denial of service by the owner's own settings.
+- What a guest does to itself; guests on one internal network, or a
+  bridged guest and the LAN, attack each other as machines on a LAN do.
+- Hiding the guest's memory or its vTPM from the host's owner.
+
+## Scope, threat model and method of the first review (2026-12-16)
 
 **Code:** commit `0840c70` (branch `bootstrap`), everything under `src/`:
 `vslop_core.h` (bus, legacy devices, built-in BIOS, Linux loader), the
@@ -83,6 +191,9 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | fixed (emu_memory, malloc; for 0.3 the TPM state file, written at most once a second); the GUI reads stay a note: a data race with no memory hazard |
 | SEC-014 | Medium | VM file (`vslop_config.c`) | `audio = wav:FILE` in a vm.cfg could name any file the user can write, outside the VM folder; vslop empties and overwrites it at start | review (2026-12-20, with the 0.4 capture= work) | fixed (2026-12-20): FILE must be inside the VM's folder (`cfg_path_inside()`), else the file is refused; the same rule for `net = ...,capture=FILE` |
+| SEC-015 | Low | VM file (`vslop_config.c`, `src/host/`) | The single files a vm.cfg names were confined to its folder by their text only; a link in the folder led out of it | review (2026-12-20) | fixed for 0.7.0 (2026-12-31): the folder is resolved and the file opened from that folder's handle |
+| SEC-016 | Info | power button (`dev_pm.c`) | A delayed power-button press could happen twice | review (2026-12-20) | fixed for 0.7.0 (2026-12-31): the press is claimed with one atomic exchange |
+| SEC-017 | Info | Windows process (`sandbox_win.c`, `hcs_win.c`) | vslop.exe keeps the user's integrity level (High when elevated), and the HCS engine applies no sandbox | review (2026-12-20, 2026-12-31) | known limit |
 
 Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (13 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
@@ -102,6 +213,38 @@ user's own path and unchanged. vslop-manager's command-line import
 writes the file's name only (into the VM's folder) and says so. Test:
 `tests/test_config.c` (absolute, `..`, backslash `..`, drive and UNC
 paths refused; failed before the fix).
+
+**SEC-015** (fixed 2026-12-31). SEC-014's rule read the text of `capture=`,
+`dns-log=`, `dns-hosts=` and `audio = wav:`; the file's opener refused a
+link as the last part but followed one in a folder before it. Low, because
+the same vm.cfg may name any disk. Now `host_capture_create()` and
+`host_confined_read()` open the VM's folder, then the file's folder, check
+by handle that the second is inside the first, and open the file relative
+to the handle just checked, so the check and the open are one resolution
+(Linux: `openat()`; Windows: `NtCreateFile()` with a root
+handle, the folders compared by their final names). A VM folder itself
+reached through a link works as before. The same fault in what vslop finds
+by itself: a `Snapshots` folder that is a link out of the VM's folder is
+refused before a snapshot is written or a saved state resumed through it,
+and vslop-manager's temporary files and an elevated vslop's console.log
+are not written through a link. Tests: `tests/test_vmfolder_links.sh`,
+`tests/test_disk_snap.sh`; the Windows side ran under Wine only, not yet
+with real junctions, network drives or paths over MAX_PATH.
+
+**SEC-016** (fixed 2026-12-31). The watcher thread and the guest agent's
+"the shutdown failed" reply both tested and then cleared the deadline of a
+delayed press, so both could press. The deadline is now taken with an
+atomic exchange, and the forced switch-off's likewise. Test:
+`tests/test_pm_button.sh` (with ThreadSanitizer).
+
+**SEC-017** (known limit). On Windows the sandbox limits what an escaped
+guest can start, load and inject, not which of the user's files it can
+open: vslop.exe keeps the integrity level it was started with. Whether WHP
+works at low integrity or in an AppContainer is not documented and has not
+been tried. The HCS engine applies neither the job object nor the
+mitigations; it removes its privileges when elevated, and nothing when
+not. An unelevated process for everything guest-facing is planned after
+0.7.0 (docs/HCS_ENGINE.md).
 
 ## Second review (2026-12-16)
 
@@ -3185,6 +3328,14 @@ not host socket behaviour); libtpms internals and the TPM state file parser
 (third party, not instrumented); OVMF/firmware images; raw and ISO images
 (they are not parsed by vslop beyond El Torito).
 
+### Internal network switch, DNS control, linked clones (2026-12-31)
+
+`inetsw` (`net_inet.c`: peers, hellos, sequence numbers, the MAC table),
+`dnsctl` (`net_dnsctl.c`, `net_dnslog.c`: queries, the resolver's replies,
+the log) and `links` (`linked-clones.cfg`), written in the review of
+2026-12-20. On today's code only their 17 seeds have run (gcc, ASan and
+UBSan, `tests/test_fuzz_repro.sh`), clean; no longer run yet.
+
 ### VirtualBox snapshot chains (2026-12-17)
 
 `-hda` now also takes chains of differencing `.vdi` images and a VM's
@@ -3264,6 +3415,7 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | USB helper process for the VM window's USB menu (ran outside the VM's sandbox) | Low | owner | 0.4 | **resolved 2026-12-20: option B - no helper.** The VM window attaches/detaches already-shared devices only and prints the manual steps; sharing and installing usbipd-win happen in vslop-manager (not sandboxed) or by hand. See "Host USB devices in vslop-manager" |
 
 | IPv6 `restrict=internet`: a LAN that is routed (a site prefix beyond this host's own /64s, not a ULA) is reached as "internet" | Low | feature agent | 0.5 | open; ULAs, this host's /64s and every special range are refused; a list of extra LAN prefixes (`lan6=`) would close it |
+| SEC-017: vslop.exe on Windows keeps its integrity level; no sandbox with `-engine hcs` | Info | owner | after 0.7.0 | known limit |
 
 Keep this table current: every open item names its owner and target release.
 
