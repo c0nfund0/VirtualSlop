@@ -49,6 +49,7 @@
 #include <math.h>
 #include "manager_import.h"   /* manager_core.h, and Import command line */
 #include "manager_engine.h"   /* the engines: -engine hcs from the manager (0.7.0) */
+#include "manager_mem.h"      /* mem-max, and the running VM's memory */
 #include "usbipd_win.h"        /* usbipd state: host USB devices (manager_usb.h) */
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "host/win_resident.h"   /* the program stays in memory; crash.log */
@@ -2745,6 +2746,9 @@ static void mempages_help(HWND d)
 }
 
 static void disk_size_dialog(HWND d, const VmItem *it, const char *file);   /* manager_vmops_win.h */
+static void mem_button_state(HWND d, const VmItem *it);                      /* manager_mem_win.h */
+static void mem_dialog(HWND d, const VmItem *it);
+static void mem_now_fresh(const VmItem *it, MgrVm *v);
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     /* it = &item, the window's own copy: g_vms is freed by every list_refresh(),
@@ -2768,6 +2772,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         lbl_settings_init(d, vm);
         /* System */
         if (vm->ram_mb) SetDlgItemInt(d, IDC_RAM, vm->ram_mb, FALSE);
+        { const char *mx = mgr_other_get(vm, "mem-max"); set_text8(d, IDC_MEM_MAX, mx ? mx : ""); }
+        mem_button_state(d, it);
         SetDlgItemInt(d, IDC_CPUS, vm->cpus ? (UINT)vm->cpus : 1, FALSE);
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"Built-in BIOS");
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"UEFI (OVMF firmware)");
@@ -2987,6 +2993,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
         case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: settings_enable(d); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
+        case IDC_MEM_NOW: mem_dialog(d, it); mem_button_state(d, it); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
@@ -3127,6 +3134,12 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (!ok2 || cpus < 1 || cpus > MGR_CPUS_MAX) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to %d.", MGR_CPUS_MAX); PAGE_FOCUS(PG_SYSTEM, IDC_CPUS); return TRUE; }
             v.ram_mb = mb;
             v.cpus = (int)cpus;
+            {
+                char mx[32];
+                get_text8(d, IDC_MEM_MAX, mx, sizeof mx);
+                mem_now_fresh(it, &v);
+                if (!mgr_mem_max_set(&v, mx, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_SYSTEM, IDC_MEM_MAX); return TRUE; }
+            }
             {
                 int os = (int)SendDlgItemMessageW(d, IDC_GEN_OS, CB_GETCURSEL, 0, 0);
                 if (os >= 0 && os < MGR_OS_N && (v.os[0] || os != mgr_os_index(""))) snprintf(v.os, sizeof v.os, "%s", mgr_os_ids[os]);
@@ -5627,6 +5640,29 @@ static int selftest(const wchar_t *libarg)
                 ST(IsWindowEnabled(GetDlgItem(sd, IDC_DISK_SIZE)) && n0[0] && !wcscmp(n0, n2), "the boot disk: on, the page's text back: %ls", n2);
                 DestroyWindow(sd);
             }
+            /* the running VM's memory (`memory`, `memory set N`) */
+            MgrMem mm;
+            ST(mem_ask(vi, &mm, why, sizeof why, 5000) && mm.now == 1536 && mm.max == 4096 && !mm.why[0], "memory: the VM's answer: %s", why);
+            mem_run(GetDesktopWindow(), vi, 3072);
+            ST(strstr(g_st_last_ask, "3072 MB asked for") != NULL, "memory set: done: %s", g_st_last_ask);
+            mem_run(GetDesktopWindow(), vi, 4096);
+            ST(strstr(g_st_last_ask, "the host has 900 MB") != NULL, "memory set: a refusal shown: %s", g_st_last_ask);
+            sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)vi);
+            if (sd) {
+                wchar_t t[400] = L"";
+                GetDlgItemTextW(sd, IDC_MEM_WHY, t, 400);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_MEM_NOW)) && !t[0], "System: Memory now... on for a running VM: %ls", t);
+                VmItem *hc = (VmItem *)malloc(sizeof *hc);
+                if (hc) {
+                    *hc = *vi;
+                    mgr_other_set(&hc->vm, "engine", "hcs");
+                    mem_button_state(sd, hc);
+                    GetDlgItemTextW(sd, IDC_MEM_WHY, t, 400);
+                    ST(!IsWindowEnabled(GetDlgItem(sd, IDC_MEM_NOW)) && wcsstr(t, L"not with -engine hcs yet"), "greyed with why on HCS: %ls", t);
+                    free(hc);
+                }
+                DestroyWindow(sd);
+            }
         }
     }
     if (slot >= 0) {
@@ -5850,6 +5886,7 @@ static int selftest(const wchar_t *libarg)
         CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
         CheckDlgButton(sd, IDC_X2APIC, BST_UNCHECKED);
+        ST(!GetWindowTextLengthW(GetDlgItem(sd, IDC_MEM_MAX)) && !IsWindowEnabled(GetDlgItem(sd, IDC_MEM_NOW)), "settings dialog: no maximum memory; Memory now... off for a stopped VM");
         CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         ST(SendDlgItemMessageW(sd, IDC_PRIORITY, CB_GETCURSEL, 0, 0) == 0 &&
            SendDlgItemMessageW(sd, IDC_PRIORITY, CB_GETCOUNT, 0, 0) == PRIO_N, "settings dialog: guest CPU priority = Automatic");

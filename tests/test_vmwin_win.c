@@ -39,9 +39,12 @@ static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]+
 static int st_usb = 1;
 static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
+static int st_mem;     /* Machine > Memory: 1 it can be set */
 static int st_ngrow;   /* Devices > Grow disk: three disks when 3, the second one fixed */
 static void st_state(VmwState *s)
 {
+    s->mem_ok = st_mem;
+    snprintf(s->mem_text, sizeof s->mem_text, st_mem ? "1536 of at most 4096 MB" : "1024 MB (fixed: no maximum in Settings)");
     s->ngrow = st_ngrow;
     for (int i = 0; i < st_ngrow; i++) {
         s->grow_ok[i] = i != 1;
@@ -276,6 +279,11 @@ static void engine_tests(void)
         CHECK(GetMenuItemCount(vmw_grow_menus[0]) == 1 && GetMenuStringW(vmw_grow_menus[0], 0, gw, 200, MF_BYPOSITION) &&
               wcsstr(gw, L"not with -engine hcs yet") && (GetMenuState(vmw_grow_menus[0], 0, MF_BYPOSITION) & MF_GRAYED), "HCS: Grow disk greyed, with why");
     }
+    {
+        wchar_t gw[300];
+        CHECK(GetMenuStringW(bar, VMW_ID(VMC_MEMORY), gw, 300, MF_BYCOMMAND) && wcsstr(gw, L"not with -engine hcs yet") &&
+              (GetMenuState(bar, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "HCS: Memory greyed, with why");
+    }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_PAUSE), MF_BYCOMMAND) & MF_GRAYED), "HCS: Pause enabled");
@@ -413,6 +421,19 @@ static void disk_tests(void)
     SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)g, 0);
     CHECK(GetMenuState(g, 0, MF_BYPOSITION) & MF_GRAYED, "a crashed machine: greyed");
     st_crashed = st_ngrow = 0;
+    /* Machine > Memory */
+    HMENU mm = GetSubMenu(vmw.bar, 0);
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
+    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1024 MB (fixed: no maximum in Settings)") &&
+          (GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "Memory without a maximum: greyed, with why: %ls", w);
+    st_mem = 1;
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)mm, 0);
+    CHECK(GetMenuStringW(mm, VMW_ID(VMC_MEMORY), w, 200, MF_BYCOMMAND) && !wcscmp(w, L"&Memory: 1536 of at most 4096 MB...") &&
+          !(GetMenuState(mm, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED), "with one: on, the size shown: %ls", w);
+    before = ran[VMC_MEMORY];
+    SendMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(VMC_MEMORY), 0);
+    CHECK(ran[VMC_MEMORY] == before + 1, "a click runs it");
+    st_mem = 0;
     DestroyWindow(h);
 }
 static void usb_tests(void)

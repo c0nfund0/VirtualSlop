@@ -85,7 +85,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
 #include "ui_pause.h"       /* a paused VM's picture: shaded, a pause mark, how to resume */
 #include "ctl/ctl_disk.h"   /* Devices > Grow disk */
-#include "dev/dev_virtio_mem.h" /* -mem-max */
+#include "ctl/ctl_memory.h" /* Machine > Memory */
 #include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
 #include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
@@ -4426,7 +4426,7 @@ static void win_snap_done(HWND h, WinSnapJob *j)
 static int win_snap_refuse(int cmd)
 {
     if (!win_snap_busy) return 0;
-    if (cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||
+    if (cmd == VMC_MEMORY || cmd == VMC_DISK_ATTACH || (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) ||
         (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST)) {   /* 0.6: the disks being saved */
         win_note("a snapshot is being saved or loaded: wait for it to finish");
         return 1;
@@ -4634,6 +4634,24 @@ static void win_disk_grow(HWND h, int i)
     if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
     vmw.msgbox(h, wm, L"vslop: grow disk", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
 }
+/* Machine > Memory...: the size asked, then ctl_memory_set() */
+static void win_memory(HWND h)
+{
+    VmemInfo m;
+    const char *why = ctl_memory(&m);
+    char t[400], a[64], msg[1600];
+    wchar_t wt[300], wa[24] = L"", wm[1600];
+    if (why) { win_note("memory: %s", why); return; }
+    snprintf(t, sizeof t, "The guest has %llu MB now (asked for: %llu MB). New size in MB, %llu to %llu; the guest changes it in its own time:",
+             (unsigned long long)(m.now >> 20), (unsigned long long)(m.asked >> 20), (unsigned long long)(m.start >> 20), (unsigned long long)(m.max >> 20));
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 300)) return;
+    if (!vmwu_ask_text(h, L"Memory", wt, wa, 24)) return;
+    if (!WideCharToMultiByte(CP_UTF8, 0, wa, -1, a, sizeof a, NULL, NULL)) return;
+    for (size_t n = strlen(a); n && a[n - 1] == ' '; ) a[--n] = 0;
+    int ok = ctl_memory_set(a, msg, sizeof msg);
+    if (!MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1600)) return;
+    vmw.msgbox(h, wm, L"vslop: memory", MB_OK | (ok ? MB_ICONINFORMATION : MB_ICONWARNING));
+}
 static void win_snap_load(HWND h)
 {
     if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
@@ -4739,6 +4757,7 @@ static void win_cmd(HWND h, int cmd)
     if (cmd >= VMC_DISK_DETACH0 && cmd <= VMC_DISK_DETACH_LAST) { win_disk_detach(h, cmd - VMC_DISK_DETACH0); win_title(h); return; }
     if (cmd >= VMC_DISK_GROW0 && cmd <= VMC_DISK_GROW_LAST) { win_disk_grow(h, cmd - VMC_DISK_GROW0); win_title(h); return; }
     switch (cmd) {
+    case VMC_MEMORY: win_memory(h); break;
     case VMC_PAUSE: win_pause(h, !ctl_paused); break;
     case VMC_RESET:
         if (ctl_paused) ctl_pause_set(0, NULL);   /* a reset runs: the machine starts again */
@@ -4799,6 +4818,14 @@ static void win_state(VmwState *s)
         snprintf(s->disk_name[s->ndisk++], sizeof s->disk_name[0], "%s", b);
     }
     UNLOCK();
+    {
+        VmemInfo m;
+        const char *why = ctl_memory(&m);
+        s->mem_ok = !why;
+        if (m.max == m.start) snprintf(s->mem_text, sizeof s->mem_text, "%llu MB (fixed: no maximum in Settings)", (unsigned long long)(m.start >> 20));
+        else snprintf(s->mem_text, sizeof s->mem_text, "%llu of at most %llu MB%s", (unsigned long long)(m.now >> 20), (unsigned long long)(m.max >> 20),
+                      !why ? "" : m.driver ? " - reset the machine first" : " - no driver in the guest");
+    }
     win_ngrow = s->ngrow = ctl_disks(win_grow, CTL_DISKS_MAX);
     for (int i = 0; i < win_ngrow; i++) {
         const CtlDiskInfo *d = &win_grow[i];

@@ -427,6 +427,7 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
 
 /* ------------------------------------------------------------ the menu */
 #include "manager_disk_win.h"   /* Attach disk... / Detach disk... (0.6) */
+#include "manager_mem_win.h"    /* Settings > System > Memory now... */
 static int vo_saved_dir(const wchar_t *dir);
 static void do_vm_menu(void)
 {

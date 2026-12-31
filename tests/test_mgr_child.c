@@ -10,7 +10,7 @@
  *                     control port does with no token: a greeting, then
  *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/
  *                     pause/resume ("DATA" to stat: its paused line)/
- *                     snapshot take|restore .../disk list|grow/quit (logged as
+ *                     snapshot take|restore .../disk list|grow/memory [set N]/quit (logged as
  *                     "control: LINE"); "poweroff" ends it (exit 0), as vslop's does
  *   --off-on-shutdown (with --window) "shutdown N" ends it too, as a guest that
  *                     shuts down when its power button is pressed (vslop stop;
@@ -66,6 +66,9 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                                                          "why ahci1 a SATA or IDE disk cannot tell the guest a new size while in use\n" :
                             !strcmp(line, "disk grow hd 4G") ? "OK disk: hd disk.img is 4096 MB (was 2048 MB); the guest is told: then extend the partition in the guest\n" :
                             !strcmp(line, "disk grow hd 5G") ? "ERR disk grow: disk.img: no room\n" :
+                            !strcmp(line, "memory") ? "OK memory start=1024 now=1536 asked=2048 max=4096 step=2 driver=running\n" :
+                            !strcmp(line, "memory set 3072") ? "OK memory: 3072 MB asked for (was 2048 MB), 1536 MB now; the guest changes it as it can; kept in vm.cfg\n" :
+                            !strncmp(line, "memory set ", 11) ? "ERR memory set: the host has 900 MB of memory free\n" :
                             !strcmp(line, "pause") ? (paused = 1, "OK paused\n") :
                             !strcmp(line, "resume") ? (paused = 0, "OK resumed\n") :
                             !strcmp(line, "stat") ? (paused ? "DATA 23 text\npaused 1, 1 CPU, apic 1\n" : "DATA 23 text\npaused 0, 1 CPU, apic 1\n") :

@@ -64,6 +64,8 @@ typedef struct {
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
     int disk_port[6];
     char disk_name[6][80];
+    int mem_ok;              /* Machine > Memory...: 0 greyed, the text says why */
+    char mem_text[120];      /* "1024 MB, at most 4096 MB" */
     int ngrow;               /* Grow disk's entries: the hard disks, in the order VMC_DISK_GROW0 + i names them */
     int grow_ok[VMC_DISK_GROWS];          /* 0: greyed, the text says why */
     char grow_text[VMC_DISK_GROWS][200];  /* "disk.img (NVMe, 128 GB)" */
@@ -149,6 +151,8 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_POWEROFF, L"Power &off...");
     vmw_item(m, VMC_SAVESTATE, L"Sa&ve state and power off");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    vmw_item(m, VMC_MEMORY, L"&Memory...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SNAP_SAVE, L"&Save snapshot");
     vmw_item(m, VMC_SNAP_LOAD, L"&Load snapshot...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -221,6 +225,7 @@ static void vmwin_build(HMENU parent, int bar)
 }
 
 /* Checks and greyed items, from the machine's state (WM_INITMENUPOPUP) */
+static void vmw_menu_text(const char *utf8, wchar_t *out, int n);
 static void vmwin_update(HMENU m)
 {
     VmwState s;
@@ -253,6 +258,15 @@ static void vmwin_update(HMENU m)
         VMW_CK(VMC_VIEW_RDP, !fast && vmw.ops && vmw.ops->caps && engine_can(vmw.ops->caps, ECAP_DISPLAY_SWITCH));
     }
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
+    {
+        wchar_t t[300], w[250];
+        const char *why = NULL;
+        int can = ui_cmd_allowed(vmw.ops ? vmw.ops->caps : NULL, VMC_MEMORY, &why);
+        vmw_menu_text(can ? s.mem_text : why ? why : "not with this engine", w, 250);
+        _snwprintf(t, 299, L"&Memory: %ls%ls", w, can && s.mem_ok ? L"..." : L"");
+        t[299] = 0;
+        ModifyMenuW(m, VMW_ID(VMC_MEMORY), MF_BYCOMMAND | MF_STRING | (can && s.mem_ok ? 0 : MF_GRAYED), VMW_ID(VMC_MEMORY), t);
+    }
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
     {   /* without a CD drive the item says why it is greyed (none is added while the VM runs) */
