@@ -117,7 +117,15 @@ static void ag_note(const char *fmt, ...)
     vsnprintf(l, sizeof ag.log[0], fmt, a);
     va_end(a);
     ag.logn++;
-    fprintf(stderr, "vslop: agent: %s\n", l);
+    time_t now = time(NULL);   /* when: console.log has no times of its own */
+    struct tm t;
+    memset(&t, 0, sizeof t);
+#ifdef _WIN32
+    (void)localtime_s(&t, &now);
+#else
+    (void)localtime_r(&now, &t);
+#endif
+    fprintf(stderr, "vslop: agent: %s (%02d:%02d:%02d)\n", l, t.tm_hour, t.tm_min, t.tm_sec);
 }
 
 int agent_mode_parse(const char *s, int *mode)

@@ -370,6 +370,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   added up instead of replayed event by event, and the guest's input runs
   before a game's own threads. A mouse with 1000 events a second could
   otherwise queue up in a busy guest, with every key press behind it.
+- vslop's messages about the guest agent (connected, disconnected, files)
+  end with the time of day.
 - The VM window's menus say why an item is greyed when the engine cannot do
   it (Memory..., CPUs..., Seamless mode and others with `-engine hcs`), as
   vslop-manager's already did.
