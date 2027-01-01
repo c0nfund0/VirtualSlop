@@ -429,6 +429,16 @@ static void engine_tests(void)
     }
     {
         CHECK(GetMenuState(bar, VMW_ID(VMC_MEMORY), MF_BYCOMMAND) & MF_GRAYED, "HCS: Memory greyed");
+        wchar_t m1[360] = L"", m2[360] = L"";
+        GetMenuStringW(bar, VMW_ID(VMC_MEMORY), m1, 360, MF_BYCOMMAND);
+        CHECK(wcsstr(m1, L"Memory... (not with -engine hcs yet"), "HCS: Memory's item says why: %ls", m1);
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 0), 0);
+        GetMenuStringW(bar, VMW_ID(VMC_MEMORY), m2, 360, MF_BYCOMMAND);
+        CHECK(!wcscmp(m1, m2), "said once, however often the menu opens");
+        GetMenuStringW(bar, VMW_ID(VMC_CD_INSERT), m1, 360, MF_BYCOMMAND);
+        CHECK(wcsstr(m1, L"not with -engine hcs yet)") && !wcsstr(m1, L"guest tools disc"), "a long reason is cut: %ls", m1);
+        GetMenuStringW(bar, VMW_ID(VMC_PAUSE), m1, 360, MF_BYCOMMAND);
+        CHECK(!wcschr(m1, L'('), "an enabled item says nothing");
     }
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_LOCK), MF_BYCOMMAND) & MF_GRAYED), "HCS: Lock the guest enabled");
     CHECK(!(GetMenuState(bar, VMW_ID(VMC_VIEW_FAST), MF_BYCOMMAND) & MF_GRAYED), "HCS: Fast view enabled");

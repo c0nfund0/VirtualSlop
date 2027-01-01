@@ -253,6 +253,24 @@ static void vmwin_build(HMENU parent, int bar)
     }
 }
 
+/* "Memory... (not with -engine hcs yet)": why an item is greyed, once, and
+ * only if its text gives no reason already */
+static void vmw_item_why(HMENU m, int cmd, const char *why)
+{
+    wchar_t o[360] = L"", t[360], w[160];
+    if (!why || GetMenuStringW(m, VMW_ID(cmd), o, 360, MF_BYCOMMAND) <= 0) return;
+    _snwprintf(w, 159, L"%hs", why);
+    w[159] = 0;
+    wchar_t *more = wcsstr(w, L" (");   /* the long version is vmw_engine_note()'s */
+    if (more) *more = 0;
+    if (wcsstr(o, w) || wcsstr(o, L"(this VM has no")) return;
+    wchar_t *k = wcschr(o, L'\t');   /* its key is no use while it is greyed */
+    if (k) *k = 0;
+    _snwprintf(t, 359, L"%ls (%ls)", o, w);
+    t[359] = 0;
+    ModifyMenuW(m, VMW_ID(cmd), MF_BYCOMMAND | MF_STRING | MF_GRAYED, VMW_ID(cmd), t);
+}
+
 /* Checks and greyed items, from the machine's state (WM_INITMENUPOPUP) */
 static void vmw_menu_text(const char *utf8, wchar_t *out, int n);
 static void vmwin_update(HMENU m)
@@ -309,8 +327,12 @@ static void vmwin_update(HMENU m)
     }
     /* last: what the engine cannot do is greyed whatever the state says */
     if (vmw.ops && vmw.ops->caps)
-        for (int c = 1; c < VMC_COUNT; c++)
-            if (!ui_cmd_allowed(vmw.ops->caps, c, NULL)) VMW_EN(c, 0);
+        for (int c = 1; c < VMC_COUNT; c++) {
+            const char *why = NULL;
+            if (ui_cmd_allowed(vmw.ops->caps, c, &why)) continue;
+            vmw_item_why(m, c, why);
+            VMW_EN(c, 0);
+        }
 #undef VMW_EN
 #undef VMW_CK
 }

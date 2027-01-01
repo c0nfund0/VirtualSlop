@@ -366,6 +366,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - A VM whose memory can grow (`-mem-max`) and that is to start with more
   than `-m` (`-mem-now`) got none of the rest when the PC had too little
   free for all of it. It now gets what fits, in steps of 128 MB.
+- The VM window's menus say why an item is greyed when the engine cannot do
+  it (Memory..., CPUs..., Seamless mode and others with `-engine hcs`), as
+  vslop-manager's already did.
 - vslop-manager: OK in Settings no longer removes words from a VM's debug
   line that have no tick box there (written by hand, for example `vgpu`).
 - Ubuntu 24.04 (GNOME 46) could stay on a black screen after the login, or
