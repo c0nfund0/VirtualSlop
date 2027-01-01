@@ -87,38 +87,6 @@
 #include <iphlpapi.h>
 #include <windows.h>
 #include <winsvc.h>
-#include <wtsapi32.h>
-#ifndef WTSLogonId
-#define WTSLogonId ((WTS_INFO_CLASS)26)   /* not in older MinGW headers; the SDK value */
-#endif
-/* wtsapi32.dll's two functions, looked up at run time from System32 only:
- * every build line (Makefile, build.bat, CI) links the agent the same way
- * without naming the library. Not found: the query fails, and its callers
- * fail closed (no console session). */
-typedef BOOL (WINAPI *va_wtsq_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, DWORD *);
-typedef void (WINAPI *va_wtsf_fn)(PVOID);
-static HMODULE va_wts_dll(void)
-{
-    static HMODULE m;
-    static int tried;
-    if (!tried) { tried = 1; m = LoadLibraryExW(L"wtsapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); }
-    return m;
-}
-static BOOL va_wts_query(HANDLE srv, DWORD s, WTS_INFO_CLASS c, LPWSTR *buf, DWORD *n)
-{
-    HMODULE m = va_wts_dll();
-    va_wtsq_fn f = m ? (va_wtsq_fn)(void (*)(void))GetProcAddress(m, "WTSQuerySessionInformationW") : NULL;
-    if (buf) *buf = NULL;
-    return f ? f(srv, s, c, buf, n) : FALSE;
-}
-static void va_wts_free(PVOID p)
-{
-    HMODULE m = va_wts_dll();
-    va_wtsf_fn f = m ? (va_wtsf_fn)(void (*)(void))GetProcAddress(m, "WTSFreeMemory") : NULL;
-    if (f && p) f(p);
-}
-#define WTSQuerySessionInformationW va_wts_query
-#define WTSFreeMemory va_wts_free
 #include <sddl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -618,6 +586,9 @@ static size_t crlf_to_lf(char *t, size_t n)
 #ifdef _WIN32
 /* ================================================================ Windows */
 static void send_over(int tag, const char *why) { (void)tag; (void)why; }   /* "send" only queues here */
+#ifndef AGENT_PORT_PATH   /* tests/test_agent_svc.sh builds one whose port is a pipe */
+#define AGENT_PORT_PATH L"\\\\.\\Global\\" TEXT(AGP_PORT_NAME)
+#endif
 static HWND g_wnd;
 static HANDLE g_port = INVALID_HANDLE_VALUE, g_rd_ev, g_wr_ev;   /* the port, or the Hyper-V socket (g_hv) */
 static OVERLAPPED g_rd_ov;
@@ -825,7 +796,7 @@ static DWORD g_open_err, g_hv_err;   /* the last reasons opening the port / the 
 static int port_open(void)
 {
     if (g_port != INVALID_HANDLE_VALUE) return 1;
-    g_port = CreateFileW(L"\\\\.\\Global\\" TEXT(AGP_PORT_NAME), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+    g_port = CreateFileW(AGENT_PORT_PATH, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
                          FILE_FLAG_OVERLAPPED, NULL);
     DWORD e = g_port == INVALID_HANDLE_VALUE ? GetLastError() : 0, he = 0;
     /* no port (2, 3): vslop's HCS engine, or vslop without -agent */
@@ -1295,15 +1266,14 @@ static int send_mode(int argc, WCHAR **argv)
  * owns the virtio-serial port; it answers the host's INFO/POWER/TIME_SET
  * itself and relays only clipboard/file frames to the interactive agent
  * over the local named pipe \\.\pipe\vslop-agent. The pipe's DACL grants
- * only the service SID and the active console session's user SID, and no
- * client may create pipe instances. See docs/GUEST_AGENT.md "Service mode". */
+ * read and write to interactive users but no right to create pipe
+ * instances, and client_ok() lets only the console's session stay. See docs/GUEST_AGENT.md "Service mode". */
 static HANDLE g_pipe_srv = INVALID_HANDLE_VALUE;   /* the listening instance (service) */
 static HANDLE g_pipe_ev, g_svc_ev, g_sess_timer;
 static OVERLAPPED g_pipe_ov;
 static int g_pipe_pending, g_pipe_connect_pending, g_pipe_hello;
 static AgpDec g_pdec;
 static DWORD g_sess_cur = 0xFFFFFFFF;
-static WCHAR g_logon_cur[64] = L"";   /* the logon SID the pipe DACL was built for */
 static uint32_t g_relay[2];       /* bytes in flight per direction (port->pipe, pipe->port) */
 static uint32_t g_relay_drops;
 static uint32_t g_in_id, g_out_id;   /* the FILE_START last forwarded per direction, for cancellation */
@@ -1389,116 +1359,43 @@ static int sid_str_of(const WCHAR *account, WCHAR *out, size_t cap)
     free(sid);
     return ok;
 }
-/* A logon LUID to its SID string (S-1-5-5-<LUID>). Pure; 0 = invalid: a NULL
- * LUID (WTSLogonId failed) or an all-zero LUID never names a logon session. */
-static int logon_sid_of(const LUID *luid, WCHAR *out, size_t cap)
-{
-    if (!luid || (luid->LowPart == 0 && luid->HighPart == 0)) return 0;
-    swprintf(out, cap, L"S-1-5-5-%lu-%lu", (unsigned long)luid->HighPart, (unsigned long)luid->LowPart);
-    return 1;
-}
-/* The active console session's user account SID and its logon SID
- * (S-1-5-5-<LUID>, which binds the pipe to THIS logon session, not just the
- * account - the same account in a second session gets a different logon
- * SID and is refused). Remote sessions (protocol type != console) are
- * refused. 1 = ok (sidout filled when given; logon_out filled when given).
- * FAIL CLOSED: when logon_out is requested, a WTSLogonId lookup failure or
- * an invalid LUID fails the whole call - there is never an empty logon SID. */
-static int session_user(WCHAR *sidout, size_t cap, DWORD *sess_out, WCHAR *logon_out, size_t lcap)
-{
-    DWORD s = WTSGetActiveConsoleSessionId();
-    if (s == 0xFFFFFFFF) return 0;   /* no console session: fail closed */
-    DWORD *proto = NULL, n = 0;
-    if (!WTSQuerySessionInformationW(NULL, s, WTSClientProtocolType, (LPWSTR *)&proto, &n) || !proto) return 0;
-    int ok = (*proto == 0);   /* 0 = console; ICA/RDP refused */
-    WTSFreeMemory(proto);
-    LPWSTR user = NULL;
-    n = 0;
-    if (ok && (!WTSQuerySessionInformationW(NULL, s, WTSUserName, &user, &n) || !user || !*user)) ok = 0;
-    if (ok && sidout) ok = sid_str_of(user, sidout, cap);
-    if (user) WTSFreeMemory(user);
-    if (ok && logon_out) {
-        LUID *luid = NULL;
-        n = 0;
-        if (WTSQuerySessionInformationW(NULL, s, WTSLogonId, (LPWSTR *)&luid, &n) && n >= sizeof(LUID) &&
-            logon_sid_of(luid, logon_out, lcap))
-            ok = 1;
-        else
-            ok = 0;   /* WTSLogonId failed or returned an invalid LUID: fail closed */
-        if (luid) WTSFreeMemory(luid);
-    }
-    if (ok && sess_out) *sess_out = s;
-    return ok;
-}
-/* Pure: the pipe's DACL as SDDL from the service SID and the logon SID.
- * The desktop client is bound to the logon SID ONLY - the account SID is
- * never an ACE (the same account in another logon session is refused), and
- * without a valid logon SID the pipe is service-only (fail closed). Never
- * the interactive-users group; clients get no FILE_CREATE_PIPE_INSTANCE
- * (the DACL grants GA only). */
-static int pipe_sddl_from(WCHAR *out, size_t cap, const WCHAR *svc, const WCHAR *logon)
+/* Pure: the pipe's DACL as SDDL. The service: everything. Interactive
+ * users: read and write, but not FILE_CREATE_PIPE_INSTANCE (0x4, which
+ * GENERIC_WRITE would bring: clients ask for PIPE_CLIENT_ACCESS). Network
+ * logons: nothing. Who of the interactive users may stay is client_ok()'s
+ * to say. */
+#define PIPE_CLIENT_ACCESS 0x0012019Bu   /* FILE_GENERIC_READ | FILE_GENERIC_WRITE without 0x4 */
+static int pipe_sddl_from(WCHAR *out, size_t cap, const WCHAR *svc)
 {
     if (!svc || !svc[0]) return 0;
-    if (logon && logon[0])
-        swprintf(out, cap, L"D:P(A;;GA;;;%ls)(A;;GA;;;%ls)", svc, logon);
-    else
-        swprintf(out, cap, L"D:P(A;;GA;;;%ls)", svc);
+    swprintf(out, cap, L"D:P(D;;GA;;;NU)(A;;GA;;;%ls)(A;;0x%x;;;IU)", svc, PIPE_CLIENT_ACCESS);
     return 1;
 }
 static int build_pipe_sddl(WCHAR *out, size_t cap)
 {
-    WCHAR svc[300] = L"", logon[64] = L"";
+    WCHAR svc[300] = L"";
     if (!sid_str_of(L"NT SERVICE\\" SVC_NAME, svc, 300) && !sid_str_of(NULL, svc, 300)) return 0;
-    if (!session_user(NULL, 0, NULL, logon, 64)) logon[0] = 0;   /* fail closed: no valid logon SID */
-    return pipe_sddl_from(out, cap, svc, logon);
+    return pipe_sddl_from(out, cap, svc);
 }
-/* Pure: did the active session identity change? The numeric session ID alone
- * is not enough: WTS can reuse it across logoff/logon, so the logon SID is
- * compared too (empty string = no usable session, fail closed). */
-static int identity_differs(DWORD sess_a, const WCHAR *logon_a, DWORD sess_b, const WCHAR *logon_b)
-{
-    if (sess_a != sess_b) return 1;
-    const WCHAR *x = logon_a ? logon_a : L"", *y = logon_b ? logon_b : L"";
-    return wcscmp(x, y) != 0;
-}
-/* Is the pipe client the interactive agent in the active console session?
- * Image under Program Files (Administrators-only writes) or the guest
- * tools disc's agent folder, and its session id = the active console
- * session. The pipe DACL already limits who can connect at all. */
-static int path_eq_ci(const WCHAR *a, const WCHAR *b) { return !_wcsicmp(a, b); }
-static int client_image_ok(const WCHAR *img)
-{
-    WCHAR pf[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES, NULL, 0, pf))) {
-        WCHAR want[MAX_PATH + 40];
-        swprintf(want, sizeof want / sizeof want[0], L"%ls\\vslop-tools\\agent\\vslop-agent.exe", pf);
-        if (path_eq_ci(img, want)) return 1;
-    }
-    static const WCHAR disc_suf[] = L"\\agent\\vslop-agent.exe";   /* the tools disc: <drive>:\agent\vslop-agent.exe */
-    size_t l = wcslen(img), sl = wcslen(disc_suf);
-    if (l >= sl && img[1] == L':' && img[2] == L'\\' && !_wcsicmp(img + l - sl, disc_suf)) return 1;
-    return 0;
-}
+/* Pure: may a client of session SESS use the pipe while CONSOLE is the
+ * console's session? Never session 0 (services), never without a console
+ * session, never another one (Remote Desktop, a switched-away user). */
+static int session_may(DWORD sess, DWORD console) { return sess != 0 && console != 0xFFFFFFFF && sess == console; }
 static int g_selftest;   /* --selftest: its own pipe name, any client */
 static const WCHAR *g_pipe_name = PIPE_NAME;
+/* The client's session, from the pipe itself: the kernel's word. Opening
+ * the client's process to look at its image is not possible from the
+ * service's account, and would say little: every program in the session
+ * can run the agent with "send", and read the clipboard, as well. */
 static int client_ok(void)
 {
+    ULONG sess = 0;
     if (g_selftest) return 1;
-    DWORD pid = 0;
-    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeClientProcessId(g_pipe, &pid)) return 0;
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return 0;
-    WCHAR img[1024];
-    DWORD sz = 1024;
-    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
-    if (ok) {
-        DWORD sess = 0xFFFFFFFF;
-        if (!ProcessIdToSessionId(pid, &sess)) ok = 0;
-        else if (sess != WTSGetActiveConsoleSessionId()) ok = 0;
-    }
-    CloseHandle(p);
-    if (!ok) say("pipe client pid %lu refused (image or session)", pid);
-    return ok;
+    if (!GetNamedPipeClientSessionId(g_pipe, &sess)) { say("pipe client refused: no session (error %lu)", GetLastError()); return 0; }
+    DWORD con = WTSGetActiveConsoleSessionId();
+    if (session_may(sess, con)) return 1;
+    say("pipe client of session %lu refused (the console's is %ld)", sess, (long)con);
+    return 0;
 }
 
 /* ---- the pipe server (service) */
@@ -1531,7 +1428,7 @@ static void pipe_server_restart(void)
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof sa; sa.lpSecurityDescriptor = sd; sa.bInheritHandle = FALSE;
     HANDLE h = CreateNamedPipeW(g_pipe_name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                 1, 65536, 65536, 0, &sa);
     LocalFree(sd);
     if (h == INVALID_HANDLE_VALUE) { say("cannot make the pipe (%lu)", GetLastError()); return; }
@@ -1587,41 +1484,24 @@ static void pipe_read_done(void)
     if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_pipe_buf, got) : on_bytes(g_pipe_buf, got))) { pipe_drop(); return; }
     pipe_read_start();
 }
-/* The pipe server must be the exact SCM service: the SCM's own record
- * (vslop-agent-svc RUNNING with THIS pid, from QueryServiceStatusEx) must
- * match the pipe's server pid, and the image must be the installed agent in
- * session 0. The pipe name or an image path alone prove nothing - any local
- * process could squat them; no shared secret is used. */
+/* The pipe server must be the service itself: the SCM's own record
+ * (vslop-agent-svc RUNNING with THIS pid) must match the pipe's server pid.
+ * A pipe name alone proves nothing - any local process could squat it. (The
+ * service's process cannot be opened from here: another account's.) */
 static int server_ok(void)
 {
-    DWORD pid = 0;
-    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeServerProcessId(g_pipe, &pid)) return 0;
-    int scm_ok = 0;
-    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-    if (scm) {
-        SC_HANDLE sv = OpenServiceW(scm, SVC_NAME, SERVICE_QUERY_STATUS);
-        if (sv) {
-            SERVICE_STATUS_PROCESS st;
-            DWORD need = 0;
-            if (QueryServiceStatusEx(sv, SC_STATUS_PROCESS_INFO, (LPBYTE)&st, sizeof st, &need))
-                scm_ok = (st.dwCurrentState == SERVICE_RUNNING && st.dwProcessId != 0 && st.dwProcessId == pid);
-            if (!scm_ok) say("SCM does not confirm %ls running as pid %lu", SVC_NAME, (unsigned long)pid);
-            CloseServiceHandle(sv);
-        }
-        CloseServiceHandle(scm);
-    }
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return 0;
-    WCHAR img[1024];
-    DWORD sz = 1024;
-    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
-    if (ok) {
-        DWORD sess = 0xFFFFFFFF;
-        if (!ProcessIdToSessionId(pid, &sess) || sess != 0) ok = 0;   /* session 0: the service */
-    }
-    CloseHandle(p);
-    if (!ok) say("pipe server pid %lu refused (image or session)", pid);
-    return scm_ok && ok;
+    ULONG pid = 0;
+    SERVICE_STATUS_PROCESS st;
+    DWORD need = 0;
+    int ok = 0;
+    if (!GetNamedPipeServerProcessId(g_pipe, &pid)) { say("the pipe's server is not known (error %lu)", GetLastError()); return 0; }
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), sv = scm ? OpenServiceW(scm, SVC_NAME, SERVICE_QUERY_STATUS) : NULL;
+    if (sv && QueryServiceStatusEx(sv, SC_STATUS_PROCESS_INFO, (LPBYTE)&st, sizeof st, &need))
+        ok = st.dwCurrentState == SERVICE_RUNNING && st.dwProcessId != 0 && st.dwProcessId == pid;
+    if (!ok) say("the service manager does not confirm %ls running as pid %lu", SVC_NAME, pid);
+    if (sv) CloseServiceHandle(sv);
+    if (scm) CloseServiceHandle(scm);
+    return ok;
 }
 /* The interactive client connecting to the service's pipe */
 static int svc_running(void)
@@ -1641,8 +1521,18 @@ static int svc_running(void)
 static int pipe_connect(void)
 {
     if (g_pipe != INVALID_HANDLE_VALUE) return 1;
-    HANDLE h = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    /* the server learns who we are, it cannot act as us */
+    HANDLE h = CreateFileW(PIPE_NAME, PIPE_CLIENT_ACCESS, 0, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    static DWORD said;
+    if (h == INVALID_HANDLE_VALUE) {   /* tried every second: each new reason once */
+        DWORD e = GetLastError();
+        if (e != said) say("cannot open the agent service's pipe (error %lu%s): no clipboard and no files until it opens", e,
+                           e == ERROR_ACCESS_DENIED ? ", access denied" : e == ERROR_PIPE_BUSY ? ", in use" : e == ERROR_FILE_NOT_FOUND ? ", not there yet" : "");
+        said = e;
+        return 0;
+    }
+    said = 0;
     g_pipe = h;
     if (!server_ok()) {   /* not our service: refuse, never fall back silently */
         say("the pipe's server is not the vslop agent service; not connecting");
@@ -1772,6 +1662,7 @@ static VOID WINAPI svc_ctrl(DWORD c)
 static int svc_loop(void)
 {
     WCHAR *pd = NULL;
+    g_mode = MODE_SERVICE;   /* before anything else: every shared part asks it */
     if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, NULL, &pd))) {
         swprintf(g_logpath, MAX_PATH, L"%ls\\vslop-agent-svc.log", pd);
         CoTaskMemFree(pd);
@@ -1787,6 +1678,7 @@ static int svc_loop(void)
     due.QuadPart = -5000000ll;   /* 5 s */
     SetWaitableTimer(g_sess_timer, &due, 5000, NULL, NULL, FALSE);
     say("service loop starting");
+    g_sess_cur = WTSGetActiveConsoleSessionId();
     pipe_server_restart();
     port_try();
     for (;;) {
@@ -1799,25 +1691,11 @@ static int svc_loop(void)
         if (r == WAIT_OBJECT_0 + 1) { svc_pipe_event(); continue; }
         if (r == WAIT_OBJECT_0 + 3) {
             port_try();
-            WCHAR usr[300] = L"", logon[64] = L"";
-            DWORD sess = 0xFFFFFFFF;
-            if (session_user(usr, 300, &sess, logon, 64)) {
-                /* rebuild the pipe when the session id OR the logon SID
-                 * changed - WTS can reuse the numeric id across
-                 * logoff/logon, and the old logon SID must not keep access */
-                if (identity_differs(sess, logon, g_sess_cur, g_logon_cur)) {
-                    g_sess_cur = sess;
-                    wcscpy_s(g_logon_cur, 64, logon);
-                    say("active console session %lu (%ls, logon %ls)", sess, usr, logon);
-                    pipe_server_restart();   /* new logon SID in the DACL; the stale client is disconnected and fails client_ok */
-                }
-            } else if (g_sess_cur != 0xFFFFFFFF || g_logon_cur[0]) {
-                /* WTS lookup failed / no console session (locked-away or
-                 * disconnected console): fail closed - service-only DACL,
-                 * any connected client is dropped; clock/power keep working */
-                g_sess_cur = 0xFFFFFFFF;
-                g_logon_cur[0] = 0;
-                say("no usable console session (WTS failed): pipe restricted to the service, client dropped");
+            DWORD sess = WTSGetActiveConsoleSessionId();
+            if (sess != g_sess_cur) {   /* another user's turn: the old one's client is dropped */
+                g_sess_cur = sess;
+                if (sess == 0xFFFFFFFF) say("no console session");
+                else say("console session %lu", sess);
                 pipe_server_restart();
             }
             if (g_pipe_srv == INVALID_HANDLE_VALUE) g_pipe_bad = 1;   /* making it failed: again */
@@ -1853,7 +1731,7 @@ static void st_pump(DWORD ms)
 }
 static HANDLE st_client(int hello)
 {
-    HANDLE c = CreateFileW(g_pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE c = CreateFileW(g_pipe_name, PIPE_CLIENT_ACCESS, 0, NULL, OPEN_EXISTING, 0, NULL);
     uint8_t b[AGP_HDR + 9];
     DWORD w;
     if (c == INVALID_HANDLE_VALUE || !hello) return c;
@@ -1930,56 +1808,29 @@ static int selftest(void)
        !pipe_frame_allowed(AGP_INFO) && !pipe_frame_allowed(99), "privileged/unknown frames refused over the pipe");
     WCHAR sddl[700] = L"";
     CK(build_pipe_sddl(sddl, 700), "pipe SDDL builds");
-    CK(wcsstr(sddl, L"(A;;GA;;;") != NULL && !wcsstr(sddl, L"IU"), "pipe SDDL: service(+user) ACEs only, no interactive users");
-    /* task #11 follow-up: fail closed on logon-SID lookup, logon-SID-only DACL */
-    CK(!wcsstr(sddl, L"S-1-5-5-"), "no console session here (Wine): no logon SID in the DACL (fail closed)");
-    {
-        /* count ACEs: exactly one (service only) without a session */
-        int aces = 0; const WCHAR *p = sddl;
-        while ((p = wcsstr(p, L"(A;;GA;;;"))) { aces++; p += 9; }
-        CK(aces == 1, "fail-closed DACL has exactly the service ACE");
-    }
     {
         WCHAR o[700] = L"";
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") &&
-           wcsstr(o, L"S-1-5-80-123") && wcsstr(o, L"S-1-5-5-0-999"), "DACL with a logon SID: service + logon ACEs");
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"") && !wcsstr(o, L"S-1-5-5-"),
-           "empty logon SID: service-only DACL (no account-SID fallback)");
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", NULL) && !wcsstr(o, L"S-1-5-5-"),
-           "NULL logon SID: service-only DACL");
-        CK(!pipe_sddl_from(o, 700, L"", L"S-1-5-5-0-999"), "empty service SID refused");
-        /* the account SID must never appear as an ACE: S-1-5-21-... style */
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") && !wcsstr(o, L"S-1-5-21-"),
-           "account SID never in the pipe DACL");
+        PSECURITY_DESCRIPTOR sd = NULL;
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-1-2-3-4-5") && !wcscmp(o, L"D:P(D;;GA;;;NU)(A;;GA;;;S-1-5-80-1-2-3-4-5)(A;;0x12019b;;;IU)"),
+           "the DACL: the service everything, interactive users read and write, the network nothing");
+        CK(ConvertStringSecurityDescriptorToSecurityDescriptorW(o, SDDL_REVISION_1, &sd, NULL), "Windows takes the DACL");
+        if (sd) LocalFree(sd);
+        CK(!(PIPE_CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE) && (PIPE_CLIENT_ACCESS & FILE_READ_DATA) && (PIPE_CLIENT_ACCESS & FILE_WRITE_DATA) &&
+           (PIPE_CLIENT_ACCESS & SYNCHRONIZE) && (PIPE_CLIENT_ACCESS & FILE_WRITE_ATTRIBUTES), "a client cannot make a pipe instance");
+        CK(!pipe_sddl_from(o, 700, L""), "empty service SID refused");
     }
-    {
-        LUID z = { 0, 0 }, v = { 999, 0 };
-        WCHAR ls[64] = L"";
-        CK(!logon_sid_of(NULL, ls, 64), "WTSLogonId failure (NULL LUID) refused");
-        CK(!logon_sid_of(&z, ls, 64), "all-zero LUID refused");
-        CK(logon_sid_of(&v, ls, 64) && !wcscmp(ls, L"S-1-5-5-0-999"), "valid LUID formats S-1-5-5-<luid>");
-    }
-    {
-        /* same numeric session id, new logon SID (WTS reuse) must rebuild */
-        CK(identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-222"), "same session id, changed logon SID: rebuild");
-        CK(!identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-111"), "same session id and logon SID: no rebuild");
-        CK(identity_differs(2, L"S-1-5-5-0-111", 3, L"S-1-5-5-0-111"), "changed session id: rebuild");
-        CK(identity_differs(0xFFFFFFFF, L"", 2, L"S-1-5-5-0-111"), "session gone (fail closed): rebuild");
-        CK(!identity_differs(0xFFFFFFFF, L"", 0xFFFFFFFF, L""), "still no session: no rebuild");
-    }
+    CK(session_may(1, 1) && session_may(3, 3), "a client in the console's session");
+    CK(!session_may(2, 1) && !session_may(0, 0) && !session_may(0, 1) && !session_may(0xFFFFFFFF, 0xFFFFFFFF) && !session_may(1, 0xFFFFFFFF),
+       "another session, session 0, or no console session: refused");
     g_relay[0] = 0; g_relay_drops = 0;
     CK(relay_note(0, RELAY_BYTES), "relay at the cap allowed");
     CK(!relay_note(0, 1) && g_relay_drops == 1, "relay over the cap refused and counted");
     relay_done(0, RELAY_BYTES);
     CK(relay_note(0, 1024), "relay after release allowed");
-    CK(client_image_ok(L"C:\\Program Files\\vslop-tools\\agent\\vslop-agent.exe"), "Program Files image accepted");
-    CK(client_image_ok(L"D:\\agent\\vslop-agent.exe"), "tools-disc image accepted");
-    CK(!client_image_ok(L"C:\\Users\\x\\Downloads\\vslop-agent.exe"), "Downloads image refused");
-    CK(!client_image_ok(L"C:\\Windows\\System32\\evil.exe"), "System32 image refused");
 #undef CK
     fails += relay_selftest();
     if (fails) { printf("FAIL: agent service selftest: %d\n", fails); return 1; }
-    printf("PASS: agent service selftest (pipe allow-list, SDDL, fail-closed logon SID, relay caps, client image paths)\n");
+    printf("PASS: agent service selftest (pipe allow-list, SDDL, sessions, relay caps, the relay with real pipes)\n");
     return 0;
 }
 

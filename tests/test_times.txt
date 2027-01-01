@@ -105,7 +105,7 @@
 5 ./tests/test_vnc_linux.sh
 5 ./tests/test_virtiofs_snap_linux.sh
 4 ./tests/test_ahci.sh
-4 ./tests/test_agent_svc.sh
+57 ./tests/test_agent_svc.sh
 4 ./tests/test_guest_install.sh
 3 ./tests/test_config.sh
 3 ./tests/test_vdi.sh

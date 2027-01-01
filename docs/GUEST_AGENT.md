@@ -520,30 +520,28 @@ the port) and the connection made again.
   SIDs only. The service verifies both rights in its token at start and
   reports a missing one by name in its log and in the AGP reply. The
   desktop user's clock grant (above) stays for standalone mode.
-- **Local pipe access**: the service creates the pipe with a DACL
-  granting `GA` only to the service SID and the active console session's
-  **logon SID** (`S-1-5-5-<LUID>` from `WTSLogonId` - bound to this logon
-  session, so the same account in a second session is refused), never the
-  interactive-users group, and never the account SID (no fallback), and
-  clients get no `FILE_CREATE_PIPE_INSTANCE`. A failed `WTSLogonId` lookup
-  or an invalid (all-zero) LUID fails the session lookup entirely - the
-  pipe is then service-only, never bound to the account SID.
-  The client's identity is checked on connect: its image must be
-  `Program Files\vslop-tools\agent\...` or the tools disc's
-  `<drive>:\agent\vslop-agent.exe`, and `ProcessIdToSessionId` of the
-  client must equal the active console session (remote sessions refused
-  via `WTSClientProtocolType`). The client also verifies the **server**:
-  the SCM's own record (`QueryServiceStatusEx`: `vslop-agent-svc` RUNNING
-  with the pipe server's exact PID) plus that PID's image in session 0 -
-  an image path alone does not identify the running service, and no shared
-  secret is used. On a logon-session change the pipe is recreated with the
-  new logon SID; the old client is disconnected and then fails the check.
-  The service tracks the logon SID as well as the numeric session ID, so
-  a logoff/logon that WTS reports under the same session ID still rebuilds
-  the DACL. If the WTS lookup fails or there is no console session, the
-  pipe is restricted to the service only (fail closed) and any connected
-  client is dropped; clock and shutdown keep working. A locked console
-  still has an active console session, so nothing changes there.
+- **Local pipe access**: the pipe's DACL gives everything to the service
+  SID, read and write to interactive users, and nothing to network logons;
+  remote clients are refused (`PIPE_REJECT_REMOTE_CLIENTS`). Clients get no
+  `FILE_CREATE_PIPE_INSTANCE`. On connect the service asks the pipe itself
+  for the client's session (`GetNamedPipeClientSessionId`) and keeps the
+  client only if it is the active console session: never session 0, never
+  a Remote Desktop or switched-away session, never anything while there is
+  no console session. When the console goes to another session, the client
+  is dropped and the pipe made again. A locked console is still the
+  console's session, so nothing changes there. Refusals are logged.
+  The client's program is not checked: the service's account may not open
+  another account's process, and the check would say little, as any program
+  in that session can run `vslop-agent send` and read the clipboard.
+  The client verifies the **server**: the SCM's own record
+  (`QueryServiceStatusEx`) must show `vslop-agent-svc` RUNNING with exactly
+  the pipe server's PID, so another program cannot pose as the service by
+  taking the pipe's name. It connects with `SECURITY_IDENTIFICATION`: the
+  service learns who it is and cannot act as it. A pipe that cannot be
+  opened is logged once for each reason.
+  (Until 0.7.0 the DACL was to hold the logon SID, looked up with a
+  `WTSLogonId` query that Windows does not have: the lookup always failed
+  and no agent was ever let in.)
 - **No privileged dispatch over the pipe**: only the allow-listed frame
   types (HELLO, CLIP_TEXT, FILE_*, DROP_BEGIN/DROP_END, WIN_WATCH/WIN_LIST) cross it; anything else - including a
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
@@ -581,9 +579,13 @@ the port) and the connection made again.
   service rights and port ACLs, the Run entry and the program.
 
 Tests: `vslop-agent.exe --selftest` (runs under Wine) checks the pipe
-allow-list, the SDDL shape, the relay caps and the client image paths;
-`tests/test_agent_svc.sh`. Service rights, LSA grants and session
-checks need native Windows: pending the WHP bench.
+allow-list, the SDDL shape, the sessions let in, the relay caps and the
+relay over real pipes. `tests/test_agent_svc.sh` runs that and then the
+real service and the user's agent end to end with a stand-in for the host
+(`tests/test_agent_svc_e2e.c`): files and clipboard both ways, the host
+gone and back, the service stopped. Wine has one user and one session:
+service rights, LSA grants and the sessions of other users need native
+Windows.
 
 ## Snapshots
 
