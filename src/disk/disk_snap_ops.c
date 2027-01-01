@@ -1378,7 +1378,7 @@ static int ds_merge_aside(DsVm *vm, int a, int resume)
     ds_prog_start(&pg, total);
     for (; n > 1; n = ds_aside_chain(t, a, ids), steps++) {
         DsImage *B = dsnap_image(t, bid), *C = dsnap_image(t, ids[n - 2]);
-        HostFile hc, hb = 0;   /* set before every use; MSVC C4703 cannot see it */
+        HostFile hc = 0, hb = 0;   /* set before every use; MSVC C4703 cannot see it */
         int ro = 0, ok = 1, openc = 0, openb = 0;
         char *pc = ds_path(vm, C->path), err[400];
         uint64_t need = 0;

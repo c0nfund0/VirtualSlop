@@ -701,7 +701,8 @@ static void job_free(OvaJob *j)
 typedef struct { OvaCat base; OvaJob *job; } OvaExtCtx;
 static int ova_extent_job(void *ctx, const char *name, ImgSrc *out, char *err, size_t errn)
 {
-    OvaExtCtx *x = (OvaExtCtx *)ctx;
+    OvaExtCtx *x;
+    memcpy(&x, ctx, sizeof x);   /* ctx: the address of job_open()'s pointer to it */
     if (!ova_extent(&x->base, name, out, err, errn)) return 0;
     for (int i = 0; i < IMG_EXTENTS; i++) if (!x->job->ext_keep[i]) { x->job->ext_keep[i] = (OvaCat *)out->ctx; return 1; }
     free(out->ctx);
@@ -736,7 +737,7 @@ static int job_open(OvaPkg *p, const OvaPlan *pl, const OvfVm *vm, OvaJob *j, ch
         src.pread = cat_pread; src.ctx = j->cat; src.size = cat_size(j->cat);
     }
     if (d->cdrom) { j->size = (src.size + 511) / 512 * 512; }
-    OvaExtCtx x;
+    OvaExtCtx x, *px = &x;
     x.base = *j->cat;
     x.job = j;
     char ie[400];
@@ -747,7 +748,7 @@ static int job_open(OvaPkg *p, const OvaPlan *pl, const OvfVm *vm, OvaJob *j, ch
         if (j->im && img_kind(j->im) != IMG_RAW) { img_close(j->im); j->im = NULL; snprintf(ie, sizeof ie, "the CD image is a disk image, not an ISO"); }
     } else {
         int raw_ok = d->fmt == OVF_FMT_RAW || d->fmt == OVF_FMT_NONE;
-        j->im = img_open(&src, max, raw_ok, ova_extent_job, &x, ie, sizeof ie);
+        j->im = img_open(&src, max, raw_ok, ova_extent_job, &px, ie, sizeof ie);
     }
     if (!j->im) return ova_fail(err, errn, "%s: %s", d->href, ie);
     for (int i = 0; p->have_mf && i < IMG_EXTENTS && j->ext_keep[i]; i++) {   /* a descriptor's extent files: checked before they are copied */

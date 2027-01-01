@@ -57,7 +57,8 @@ enum {
     ECAP_NET_CABLE,      /* pull and plug a network card's cable while the VM runs */
     ECAP_COUNT
 };
-_Static_assert(ECAP_COUNT <= 32, "EngineCaps.on is a 32-bit mask");
+/* EngineCaps.on is a 32-bit mask (a negative array size stops the build: MSVC has no _Static_assert) */
+typedef char ecap_fits_the_mask[ECAP_COUNT <= 32 ? 1 : -1];
 
 /* The engines' guest operating systems (vm.cfg "guest-os"): the HCS
  * engine's Secure Boot template and guest tools follow it. */

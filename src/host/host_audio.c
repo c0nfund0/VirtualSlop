@@ -83,6 +83,9 @@
 #endif
 #include <io.h>
 #include <fcntl.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 #ifdef HAVE_ALSA
 #include <alsa/asoundlib.h>
@@ -544,6 +547,25 @@ static FILE *wav_confined(const char *path, char *err, size_t errn)
     return f;
 }
 
+/* -audio wav:FILE as named on the command line: made or replaced, for this user */
+static FILE *wav_create(const char *path)
+{
+#ifdef _WIN32
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    int fd = _open_osfhandle((intptr_t)h, _O_BINARY);
+    if (fd < 0) { CloseHandle(h); return NULL; }
+    FILE *f = _fdopen(fd, "wb");
+    if (!f) _close(fd);
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) close(fd);
+#endif
+    return f;
+}
+
 int host_audio_start(const char *sink, char *err, size_t errn)
 {
     if (ATOM_LOAD(&au_started)) return 1;
@@ -552,7 +574,7 @@ int host_audio_start(const char *sink, char *err, size_t errn)
         au_kind = SINK_WAV;
         if (cfg_confined(sink + 4, NULL)) {   /* named in vm.cfg: made in the VM's folder, as a capture is (SEC-015) */
             if (!(au_wav = wav_confined(sink + 4, err, errn))) return 0;
-        } else au_wav = fopen(sink + 4, "wb");
+        } else au_wav = wav_create(sink + 4);
         if (!au_wav || !wav_header(au_wav, 0)) {
             snprintf(err, errn, "cannot write %s", sink + 4);
             if (au_wav) { fclose(au_wav); au_wav = NULL; }

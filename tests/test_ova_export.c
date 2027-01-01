@@ -157,11 +157,17 @@ static int vmdk_reads_back(const Buf *b, const uint8_t *disk, uint64_t size)
     img_close(im);
     return ok && !m.past;
 }
+/* a test file, 0600 as vslop's own */
+static FILE *wopen(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
 static void vmdk_save(const Buf *b, const char *name)
 {
     char p[1024];
     snprintf(p, sizeof p, "%s/%s", outdir, name);
-    FILE *f = fopen(p, "wb");
+    FILE *f = wopen(p);
     if (f) { fwrite(b->p, 1, b->n, f); fclose(f); }
 }
 static void test_vmdk(void)

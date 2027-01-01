@@ -7,6 +7,7 @@
  * hostile files (plus random corruptions of a good one). Built with ASan and
  * UBSan by tests/test_manager.sh.
  */
+#include <fcntl.h>
 #include <unistd.h>   /* rmdir: the engine-switch test's folder */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
@@ -1880,7 +1881,8 @@ static void engine_tests(void)
             char pth[4][400];
             for (int i = 0; i < 4; i++) {
                 snprintf(pth[i], sizeof pth[i], "%s/%s", tdir, st[i]);
-                FILE *f = fopen(pth[i], "wb");
+                int fd = open(pth[i], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
                 if (f) { fprintf(f, "state %d", i); fclose(f); }
             }
             MgrVm t;

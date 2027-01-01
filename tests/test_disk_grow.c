@@ -15,8 +15,8 @@
  *       combination (a lost write that made the file longer: length only,
  *       or neither): the image opens at its old or new size and reads as
  *       SRC, zeros behind it, and vslop -resize to BYTES finishes. IMAGE
- *       is left as the finished one. DG_LOG=FILE (live, a VHDX): FILE is
- *       the image stopped when only the log has the change.
+ *       is left as the finished one. DG_LOG=1 (live, a VHDX): logged.vhdx
+ *       is the image stopped when only the log has the change.
  *   test_disk_grow fail live|off IMAGE SRC BYTES
  *       one operation, or all from it on, fails (each in turn): refused,
  *       or done; the disk in use (live) reads as before, takes writes,
@@ -297,7 +297,7 @@ static int t_crash(int live, const char *path)
             close(f);
             images++;
             /* a VHDX whose log entry is written and none of its pages: for another program to replay */
-            if (live && getenv("DG_LOG") && k == nops - 3 && !v) copy_sparse(cut, getenv("DG_LOG"));
+            if (live && getenv("DG_LOG") && k == nops - 3 && !v) copy_sparse(cut, "logged.vhdx");
             uint64_t size;
             if (!gap) path_check(cut, 0, &size);
             if (gap || v % 3 == 0) {

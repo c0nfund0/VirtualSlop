@@ -597,6 +597,12 @@ static uint8_t *slurp(const char *path, uint64_t *n)
     return b;
 }
 
+/* a test file, 0600 as vslop's own */
+static FILE *wopen(const char *path, int flags)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | flags, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "unit")) return unit();
@@ -607,7 +613,7 @@ int main(int argc, char **argv)
         uint64_t mb = strtoull(argv[3], NULL, 0);
         uint32_t blk = argc > 4 ? (uint32_t)strtoul(argv[4], NULL, 0) << 20 : 0;
         if (!vhdx_build(mb << 20, blk, t_random, &b, &n, err, sizeof err)) { printf("refused: %s\n", err); return 1; }
-        FILE *f = fopen(argv[2], "wbx");
+        FILE *f = wopen(argv[2], O_EXCL);
         if (!f || fwrite(b, 1, n, f) != n || fclose(f)) { perror(argv[2]); return 1; }
         free(b);
         return 0;
@@ -657,7 +663,7 @@ int main(int argc, char **argv)
         }
         if (getenv("VHDX_TEST_NOCLOSE")) vhdx_flush(v);   /* left open, as when the process ends */
         else if (!vhdx_close(v)) { printf("FAIL: close\n"); return 1; }
-        FILE *f = fopen(argv[3], "wb");
+        FILE *f = wopen(argv[3], 0);
         if (!f || fwrite(model, 1, n, f) != n || fclose(f)) { perror(argv[3]); return 1; }
         free(b);
         free(model);

@@ -244,9 +244,10 @@ qn $T read s s/m0
 grep -q "is missing" log || fail "no message for a missing image"
 mkvm s raw; q $T snap s take S1
 cur=$($T current s 2>/dev/null)
-( flock -x 9; sleep 3 ) 9<"$cur" &
-sleep 0.5
+( flock -x 9; : >s.locked; i=0; while [ ! -e s.unlock ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ) 9<"$cur" &   # held until told, however slow the host
+i=0; while [ ! -e s.locked ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 qn $T snap s take S2
+: >s.unlock
 grep -q "the VM is running" log || fail "no message for a VM that runs"
 wait
 # no VM, or a folder that is not there: refused with a message and exit

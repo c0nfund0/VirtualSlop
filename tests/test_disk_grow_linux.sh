@@ -77,9 +77,9 @@ want() {   # REPLY PREFIX WHAT
 KEYS="for m in $MODS; do insmod /lib/\$m.ko; done; sleep 2; N=nvme0n1; V=vda; S=/sys/block; sz() { cat \$S/\$1/size; }; echo gr-before \$(sz \$N) \$(sz \$V)\r\
 mkdir -p /n /v; for d in \$N \$V; do mke2fs -q /dev/\$d; done; mount -t ext4 /dev/\$N /n; mount -t ext4 /dev/\$V /v; dd if=/dev/urandom of=/tmp/src bs=1M count=4 2>/dev/null\r\
 io() { n=0; while [ ! -e /tmp/stop ]; do f=\$1/f\$((n%4)); dd if=/tmp/src of=\$f bs=64k conv=fsync 2>/dev/null || echo gr-wrong; echo 5 >/proc/sys/vm/drop_caches; cmp /tmp/src \$f || echo gr-wrong; n=\$((n+1)); done; echo gr-loops \$1 \$n; }\r\
-(io /n >/tmp/ln 2>&1 &); (io /v >/tmp/lv 2>&1 &); sleep 2; echo gr-ready-\$((6*7)); i=0; while [ \$(sz \$N) != 262144 -o \$(sz \$V) != 262144 ] && [ \$i -lt 60 ]; do sleep 1; i=\$((i+1)); done; sleep 1; touch /tmp/stop; sleep 3; echo; cat /tmp/ln /tmp/lv\r\
+(io /n >/tmp/ln 2>&1 &); (io /v >/tmp/lv 2>&1 &); sleep 2; echo gr-ready-\$((6*7)); i=0; while [ \$(sz \$N) != 262144 -o \$(sz \$V) != 262144 ] && [ \$i -lt 60 ]; do sleep 1; i=\$((i+1)); done; sleep 1; touch /tmp/stop; i=0; while [ \$(cat /tmp/ln /tmp/lv | grep -c gr-loops) != 2 ] && [ \$i -lt 60 ]; do sleep 1; i=\$((i+1)); done; echo; cat /tmp/ln /tmp/lv\r\
 echo gr-after \$(sz \$N) \$(sz \$V) changes \$(dmesg | grep -c 'nvme0n1: detected capacity change') \$(dmesg | grep -c 'vda.*capacity change')\r\
-sync; for d in /n /v; do umount \$d; done; echo 3 >/proc/sys/vm/drop_caches; mount -t ext4 /dev/\$N /n; mount -t ext4 /dev/\$V /v; md5sum /tmp/src /n/f0 /n/f1 /v/f0 /v/f1 | cut -c1-32 | sort | uniq -c | while read k h; do echo gr-same \$k \$h; done\r\
+sync; for d in /n /v; do umount \$d; done; echo 3 >/proc/sys/vm/drop_caches; mount -t ext4 /dev/\$N /n; mount -t ext4 /dev/\$V /v; md5sum /tmp/src /n/f0 /n/f1 /v/f0 /v/f1 | cut -c1-32 | sort | uniq -c | while read k h; do echo; echo gr-same \$k \$h; done\r\
 for d in \$N \$V; do dd if=/tmp/src of=/dev/\$d bs=1M seek=124 conv=fsync 2>/dev/null && echo gr-new-\$d; done; echo gr-ioerr=\$(dmesg | grep -ci 'I/O error\\|blk_update_request\\|critical\\|EXT4-fs error\\|nvme.*timeout\\|nvme.*reset'); echo gr-snap-\$((6*7)); i=0; while [ \$(sz \$N) != 264192 ] && [ \$i -lt 60 ]; do sleep 1; i=\$((i+1)); done; echo gr-last \$(sz \$N); echo gr-done-\$((6*7)); poweroff -f\r"
 ok=0
 for try in 1 2 3; do
@@ -115,21 +115,21 @@ for try in 1 2 3; do
     VM=""
     break
 done
-if [ $ok = 1 ]; then
+if [ $ok = 1 ]; then   # no ^ below: a kernel line or a typed one may be cut off right before an answer
     L=$(log)
     has() { echo "$L" | grep -aq "$1" || bad "$2: $(echo "$L" | grep -a "$3" | head -3)"; }
     echo "$LIST" | grep -qx "hd nvme 64 grow n.$X" && echo "$LIST" | grep -qx "virtio1 virtio 64 grow v.$X" || bad "disk list: $LIST"
-    has '^gr-before 131072 131072$' "the sizes before" '^gr-before'
-    has '^gr-after 262144 262144 changes 4 4$' "the sizes after, four changes each" '^gr-after'
-    has '^gr-loops /n [1-9]' "the NVMe loop ran" '^gr-loops'
-    has '^gr-loops /v [1-9]' "the virtio loop ran" '^gr-loops'
+    has 'gr-before 131072 131072$' "the sizes before" '^gr-before'
+    has 'gr-after 262144 262144 changes 4 4$' "the sizes after, four changes each" '^gr-after'
+    has 'gr-loops /n [1-9]' "the NVMe loop ran" '^gr-loops'
+    has 'gr-loops /v [1-9]' "the virtio loop ran" '^gr-loops'
     echo "$L" | grep -aq '^gr-wrong\|differ' && bad "the loops found wrong data"
-    has '^gr-same 5 [0-9a-f]\{32\}$' "the files after a remount" '^gr-same'
-    has '^gr-ioerr=0$' "I/O errors in the guest" '^gr-ioerr'
-    has '^gr-new-nvme0n1$' "the write behind the old end, NVMe" '^gr-new'
-    has '^gr-new-vda$' "the write behind the old end, virtio" '^gr-new'
-    has '^gr-last 264192$' "the grow while paused, after the snapshot was loaded" '^gr-last'
-    H=$(echo "$L" | sed -n 's/^gr-same 5 //p')
+    has 'gr-same 5 [0-9a-f]\{32\}$' "the files after a remount" '^gr-same'
+    has 'gr-ioerr=0$' "I/O errors in the guest" '^gr-ioerr'
+    has 'gr-new-nvme0n1$' "the write behind the old end, NVMe" '^gr-new'
+    has 'gr-new-vda$' "the write behind the old end, virtio" '^gr-new'
+    has 'gr-last 264192$' "the grow while paused, after the snapshot was loaded" '^gr-last'
+    H=$(echo "$L" | sed -n 's/.*gr-same 5 \([0-9a-f]*\).*/\1/p')
     for f in n v; do
         as_raw "$W/$f.$X"
         [ "$(dd if="$W/$f.$X.flat" bs=1M skip=124 count=4 2>/dev/null | md5sum | cut -c1-32)" = "$H" ] || bad "$f.$X on the host has not the guest's data behind the old end"

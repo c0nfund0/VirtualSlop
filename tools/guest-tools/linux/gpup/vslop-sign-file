@@ -97,9 +97,10 @@ def unsigned_part(data):
 def write_new(dest, data, mode):
     d = os.path.dirname(os.path.abspath(dest))
     tmp = os.path.join(d, ".%s.vslop-sign.%d" % (os.path.basename(dest), os.getpid()))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
             f.write(data)
         os.replace(tmp, dest)
     except BaseException:

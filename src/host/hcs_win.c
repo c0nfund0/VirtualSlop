@@ -106,7 +106,9 @@ static struct {
 } hcs;
 
 #define HCS_OP_TIMEOUT_MS   120000u     /* one HCS call's operation */
+#ifndef HCS_E_ACCESS_DENIED
 #define HCS_E_ACCESS_DENIED 0x8037011Bul
+#endif
 
 static void hcs_load(void)
 {

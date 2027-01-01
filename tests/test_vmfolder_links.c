@@ -50,11 +50,13 @@ static void lock_init(void)
 #include "net/net_dnsctl.h"
 #include "net/net_dnslog.h"
 #include <sys/stat.h>
-#ifndef _WIN32
 #include <fcntl.h>
+#ifndef _WIN32
 #include <unistd.h>
+#define O_BINARY 0
 #define SEP "/"
 #else
+#include <io.h>
 #define SEP "\\"
 #define mkdir(p, m) _mkdir(p)
 #define chdir _chdir
@@ -110,7 +112,8 @@ static int wine_long;
 
 static void put(const char *path, const char *text)
 {
-    FILE *f = fopen(path, "wb");
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);   /* as vslop's own files */
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
     if (!f || fputs(text, f) < 0 || fclose(f)) { printf("FAIL: cannot write %s\n", path); exit(1); }
 }
 static long size_of(const char *path)   /* -1: not there */

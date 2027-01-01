@@ -29,6 +29,7 @@
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
 #define _GNU_SOURCE   /* struct ucred (clip_x11.h) */
+#include <fcntl.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1070,10 +1071,16 @@ static void guest_take(uint32_t st, int rounds)
         }
     }
 }
+/* a test file, 0600 as vslop's own */
+static FILE *wopen(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
 static void mkfile(const char *name, size_t n, char *path, size_t cap)
 {
     snprintf(path, cap, "%s/%s", DIRP, name);
-    FILE *f = fopen(path, "wb");
+    FILE *f = wopen(path);
     for (size_t i = 0; f && i < n; i++) fputc((int)(i & 0xFF), f);
     if (f) fclose(f);
 }

@@ -1234,7 +1234,11 @@ static int run_ctl_id(int slot, char *id, size_t idn)
 }
 static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn);
 static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn);
-static __thread DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
+#ifdef _MSC_VER
+static __declspec(thread) DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
+#else
+static __thread DWORD g_pipe_wait = 5000;
+#endif
 static void vm_stop(int slot)
 {
     Run *r = &g_run[slot];

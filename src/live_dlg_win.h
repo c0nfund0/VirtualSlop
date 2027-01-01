@@ -269,7 +269,7 @@ static INT_PTR CALLBACK ld_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 
 /* ---- the template, built in memory: both programs have it without a
  * resource of their own. Dialog units, so the font's size scales it. */
-typedef struct { _Alignas(8) BYTE b[4096]; size_t n; WORD items; } LdTpl;
+typedef struct { union { ULONGLONG align; BYTE b[4096]; }; size_t n; WORD items; } LdTpl;   /* the union: aligned (MSVC has no _Alignas in C) */
 static void ld_put(LdTpl *t, const void *p, size_t n) { if (t->n + n <= sizeof t->b) { memcpy(t->b + t->n, p, n); t->n += n; } }
 static void ld_word(LdTpl *t, WORD v) { ld_put(t, &v, 2); }
 static void ld_str(LdTpl *t, const wchar_t *s) { ld_put(t, s, (wcslen(s) + 1) * 2); }

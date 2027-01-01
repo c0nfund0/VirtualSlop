@@ -63,7 +63,7 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
 void engine_caps(const EngineCfg *cfg, EngineCaps *out)
 {
     memset(out, 0, sizeof *out);
-    out->on = (ECAP_COUNT >= 32 ? ~0u : (1u << ECAP_COUNT) - 1u);
+    out->on = ~0u >> (32 - ECAP_COUNT);
     if (cfg->engine == ENGINE_HCS) caps_hcs(cfg, out);
     else caps_native(out);
 }

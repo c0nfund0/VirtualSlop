@@ -46,6 +46,8 @@
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <newdev.h>
@@ -70,9 +72,19 @@ static void calllog(const wchar_t *fmt, ...)
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (GetFileAttributesExW(path, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > (2u << 20)))
         DeleteFileW(path);
-    FILE *f = _wfopen(path, L"a");
-    if (!f)
+    HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
         return;
+    int fd = _open_osfhandle((intptr_t)h, _O_APPEND | _O_TEXT);
+    if (fd < 0) {
+        CloseHandle(h);
+        return;
+    }
+    FILE *f = _fdopen(fd, "a");
+    if (!f) {
+        _close(fd);
+        return;
+    }
     SYSTEMTIME t;
     GetLocalTime(&t);
     fwprintf(f, L"%02u:%02u:%02u.%03u vslop-vdd %lu: ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,

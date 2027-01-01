@@ -55,7 +55,7 @@ grown() {   # grown FILE SRC BYTES: what qemu-img says of the result
 run() {   # run IMAGE SRC BYTES [live|off]: 1 and 2 above
     for m in ${4:-live off}; do
         w=work.$1; cp --sparse=always $1 $w
-        q env DG_LOG=logged.vhdx $T crash $m $w $2 $3
+        q env DG_LOG=1 $T crash $m $w $2 $3
         stops=$((stops + $(n_of stops)))
         grown $w $2 $3
         rm -f $w

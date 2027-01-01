@@ -58,7 +58,7 @@ static inline int mgr_mem_max_set(MgrVm *vm, const char *text, char *why, size_t
     char num[16];
     why[0] = 0;
     if (!text[0]) return mgr_other_set(vm, "mem-max", NULL) && mgr_other_set(vm, "mem-now", NULL);
-    for (; text[nd] >= '0' && text[nd] <= '9' && nd < 9; nd++) v = v * 10 + (unsigned long)(text[nd] - '0');
+    for (; nd < 9 && text[nd] >= '0' && text[nd] <= '9'; nd++) v = v * 10 + (unsigned long)(text[nd] - '0');
     if (!nd || text[nd] || v > MGR_MEM_MAX || v < (unsigned long)vm->ram_mb + MGR_MEM_STEP) {
         snprintf(why, n, "Maximum memory: at least %u MB more than the memory it starts with (%lu MB), or empty for a fixed size.", MGR_MEM_STEP,
                  (unsigned long)vm->ram_mb + MGR_MEM_STEP);
@@ -67,7 +67,7 @@ static inline int mgr_mem_max_set(MgrVm *vm, const char *text, char *why, size_t
     snprintf(num, sizeof num, "%lu", v);
     const char *o = mgr_other_get(vm, "mem-now");
     if (o) {
-        for (nd = 0; o[nd] >= '0' && o[nd] <= '9' && nd < 9; nd++) now = now * 10 + (unsigned long)(o[nd] - '0');
+        for (nd = 0; nd < 9 && o[nd] >= '0' && o[nd] <= '9'; nd++) now = now * 10 + (unsigned long)(o[nd] - '0');
         if (now <= vm->ram_mb) mgr_other_set(vm, "mem-now", NULL);
         else if (now > v) mgr_other_set(vm, "mem-now", num);
     }
