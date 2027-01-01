@@ -289,6 +289,21 @@ typedef struct {
 } UiHostKeyState;
 
 static inline void ui_hostkey_reset(UiHostKeyState *k) { memset(k, 0, sizeof *k); }
+/* The key ID (as ui_hostkey()'s) is the window's until it is let go */
+static inline void ui_hostkey_eat(UiHostKeyState *k, int id) { if (id >= 0 && id < 512) k->eaten[id >> 3] |= (uint8_t)(1u << (id & 7)); }
+/* The host key used with a mouse button: letting it go is no tap. HELD: it
+ * is held although its key-down went elsewhere (another window had the
+ * focus): taken over, so its repeats and key-up are eaten. 1: it is held. */
+static inline int ui_hostkey_click(UiHostKeyState *k, int held)
+{
+    if (!k->down) {
+        if (!held) return 0;
+        k->down = 1;
+        if (ui_hostkey_def()->sdl2) k->held = k->swallow = 3;
+    }
+    k->used = 1;
+    return 1;
+}
 
 static inline int ui_hostkey(UiHostKeyState *k, int is_host, int key, int id, int down, int repeat)
 {

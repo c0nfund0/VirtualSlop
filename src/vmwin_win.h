@@ -628,10 +628,11 @@ static void vmwin_shortcuts(HWND h)
     if (o > 0 && o < 2300)
         _snwprintf(t + o, (size_t)(2399 - o),
                    L"\n%hs alone (pressed and let go): the menu bar, open for the arrow keys; Esc or %hs "
-                   L"again hides it. It also releases a captured mouse.\n\nEvery other key goes to the guest: F11, "
+                   L"again hides it. It also releases a captured mouse.\n\nIn seamless mode, %hs + dragging "
+                   L"with the left button moves the guest's windows together.\n\nEvery other key goes to the guest: F11, "
                    L"F12, Alt, Alt+F4, Ctrl+Shift+V and the like. Alt and F10 do not open this window's menu.\n"
                    L"Click the picture to capture the mouse (not needed once the guest has a USB or virtio tablet).",
-                   UI_HOSTKEY_NAME, UI_HOSTKEY_NAME);
+                   UI_HOSTKEY_NAME, UI_HOSTKEY_NAME, UI_HOSTKEY_NAME);
     t[2399] = 0;
     vmw.msgbox(h, t, L"vslop: keyboard shortcuts", MB_OK | MB_ICONINFORMATION);
 }
@@ -751,17 +752,34 @@ static int vmwin_command(HWND h, int id)
     return 1;
 }
 
+/* A dialog or menu took the host key's key-up: it is not held any more */
+static void vmw_host_stale(void)
+{
+    if (!vmw.hk.down || vmw.no_keystate || vmw_host_held()) return;
+    if (vmw.trace && vmw.trace()) fprintf(stderr, "keys: the host key is not held any more: the chord is forgotten\n");
+    vmw.hk.down = vmw.hk.held = vmw.hk.swallow = 0;
+}
+/* A mouse button pressed with the host key: 1, and letting the key go is no
+ * tap (ui_hostkey_click()). A host key pressed while another window had the
+ * focus counts too, but for the Windows key: Windows saw that one go down
+ * and opens its Start menu when it comes up. */
+static int vmw_host_click(void)
+{
+    int held = 0;
+    vmw_host_stale();
+    if (!vmw.no_keystate && vmw_host_vk() != VK_LWIN)
+        held = (GetAsyncKeyState(vmw_host_vk()) & 0x8000) &&
+               (!ui_hostkey_def()->sdl2 || (GetAsyncKeyState(VK_RSHIFT) & 0x8000));   /* the one combination: + Right Shift */
+    return ui_hostkey_click(&vmw.hk, held);
+}
+
 /* ---- the host key: 1 = the key is ours (not the guest's) */
 static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m != WM_KEYDOWN && m != WM_SYSKEYDOWN && m != WM_KEYUP && m != WM_SYSKEYUP) return 0;
     int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN, ext = (int)((l >> 24) & 1);
     int host = vmw_is_host(l);
-    /* a dialog or menu took the host key's key-up: it is not held any more */
-    if (vmw.hk.down && !host && !vmw.no_keystate && !vmw_host_held()) {
-        if (vmw.trace && vmw.trace()) fprintf(stderr, "keys: the host key is not held any more: the chord is forgotten\n");
-        vmw.hk.down = vmw.hk.held = vmw.hk.swallow = 0;
-    }
+    if (!host) vmw_host_stale();
     int key = UIK_OTHER;
     if ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9')) key = (int)w;
     else if (w == VK_DELETE) key = UIK_DEL;

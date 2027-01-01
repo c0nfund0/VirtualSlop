@@ -246,6 +246,14 @@ int main(void)
     CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == VMC_RELEASE_MOUSE, "Windows tapped: the menu");
     CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 0, 'W', 0x11, 1) == VMC_SEND_WIN && hk(&k, 0, 'W', 0x11, 0) == UI_HK_EAT &&
           hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "Host+W: the Windows key to the guest");
+    /* a mouse button pressed with it (seamless mode's drag): no tap when it is let go */
+    hk(&k, 1, 0, 0x15B, 1);
+    CHECK(ui_hostkey_click(&k, 0) && hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "host key + button: not a tap");
+    CHECK(!ui_hostkey_click(&k, 0) && !k.down, "not held: not the host key's click");
+    CHECK(ui_hostkey_click(&k, 1) && hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "held since before the focus came: taken over");
+    ui_hostkey_eat(&k, 1);
+    CHECK(hk(&k, 0, 0, 1, 1) == UI_HK_EAT && hk(&k, 0, 0, 1, 0) == UI_HK_EAT && hk(&k, 0, 0, 1, 1) == UI_HK_PASS && hk(&k, 0, 0, 1, 0) == UI_HK_PASS,
+          "an eaten key: up to its key-up");
     /* a combination: AltGr + Right Shift */
     CHECK(ui_hostkey_set("ralt+rshift") == 0 && ui_hostkey_is_sc(0x38, 1) == 1 && ui_hostkey_is_sc(0x36, 0) == 2 &&
           !ui_hostkey_is_sc(0x2A, 0) && !ui_hostkey_is_sc(0x38, 0) && ui_hostkey_is_sdl(230) == 1 && ui_hostkey_is_sdl(229) == 2 &&
@@ -278,6 +286,9 @@ int main(void)
     hk(&k, 1, 0, 0x138, 1); hk(&k, 2, 0, 0x36, 1);
     ui_hostkey_reset(&k);
     CHECK(hk(&k, 0, 'P', 0x19, 1) == UI_HK_PASS && hk(&k, 0, 'P', 0x19, 0) == UI_HK_PASS, "reset: P the guest's");
+    ui_hostkey_reset(&k);
+    CHECK(ui_hostkey_click(&k, 1) && hk(&k, 2, 0, 0x36, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x138, 0) == UI_HK_EAT && hk(&k, 2, 0, 0x36, 0) == UI_HK_EAT &&
+          hk(&k, 1, 0, 0x138, 1) == UI_HK_PASS && hk(&k, 1, 0, 0x138, 0) == UI_HK_PASS, "both held at a click, taken over: eaten until let go");
     /* Host+W in the chord list */
     CHECK(ui_hostkey_cmd('W') == VMC_SEND_WIN, "W: send the Windows key");
     ui_hostkey_set("rctrl");
