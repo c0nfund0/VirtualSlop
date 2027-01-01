@@ -2779,7 +2779,7 @@ It needs the 0.7 guest tools' agent running in the guest, a USB or
 virtio tablet (`-usb` or `-virtio-input`: the mouse is never captured in
 seamless mode) and a graphical screen; the menu item is greyed otherwise
 and Host+S says why in the title. Windows guests and Linux guests on X11
-work (the Linux agent uses `wmctrl` and `xwininfo`, which the guest
+work (the Linux agent uses `wmctrl`, `xwininfo` and `xprop`, which the guest
 tools' `install.sh` installs); a Wayland desktop cannot tell any program
 where the other windows are, so it cannot. Seamless mode ends by itself
 when the agent goes away or the guest screen changes size. Windows are

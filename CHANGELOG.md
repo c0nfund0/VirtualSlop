@@ -350,6 +350,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- Seamless mode with a Linux guest: the guest's windows were cut out at
+  the wrong place (a window at 70,27 as if at 140,54), and with two
+  monitors the whole desktop stayed visible. The guest agent now takes
+  the places from `xwininfo`, adds title bars, cuts off shadows and leaves
+  out minimized windows. Needs the new guest tools.
 - vslop-manager could crash, or act on the wrong VM's name, when you came
   back to it from another program just as one of its windows closed: it
   read the library again at once and freed the VM it was working on. Now it

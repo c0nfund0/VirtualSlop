@@ -171,7 +171,7 @@ agent sends WIN_LIST at once and then whenever its list of top-level
 windows changed: the Windows agent polls every 200 ms (EnumWindows;
 visible, not minimized, not cloaked, the desktop left out, DWM's visible
 frame bounds), the Linux agent every 500 ms on X11 (`wmctrl -d`,
-`wmctrl -lG`, `xwininfo -root`; current desktop and sticky windows, the
+`wmctrl -lG`, `xwininfo -root -tree`, `xprop`; current desktop and sticky windows, the
 desktop window left out; no cap on Wayland or without those programs).
 Rectangles only, no titles. The host checks the length against the
 count, the screen size and the reserved field (a malformed list ends the

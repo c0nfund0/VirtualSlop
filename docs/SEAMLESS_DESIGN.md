@@ -74,17 +74,20 @@ per-monitor DPI aware so the numbers are physical pixels, the same ones
 as the framebuffer. The taskbar (`Shell_TrayWnd`) is a top-level window
 and is included, so the guest's Start button and tray stay reachable.
 
-**Linux on X11** (every 500 ms: three short programs a poll): `wmctrl -lG` lists `_NET_CLIENT_LIST` with each
-window's desktop and geometry; `wmctrl -d` says which desktop is
-current. A window counts when it is on the current desktop or sticky
-(desktop -1, such as panels and docks), and is not a desktop window
-covering the whole screen at 0,0. The screen size comes from
-`xwininfo -root`, asked every tenth poll. The agent runs these as
-programs (it is a static binary without Xlib) and parses their text in
-`tools/guest-agent/winlist_x11.h`; install.sh installs wmctrl and
-xwininfo with the clipboard tool.
-wmctrl shows minimized windows with their last geometry, so a minimized
-window leaves a stale rectangle: a known limit of this first version.
+**Linux on X11** (every 500 ms): `wmctrl -lG` lists `_NET_CLIENT_LIST`
+with each window's desktop; `wmctrl -d` says which desktop is current. A
+window counts when it is on the current desktop or sticky (desktop -1,
+such as panels and docks). Where it is comes from `xwininfo -root -tree`,
+not from wmctrl, which adds a window's offset in its parent twice (a
+GNOME window at 70,27 is listed at 140,54). `xprop -id` is asked for a new
+window, for one whose size changed, and for one more window each poll in
+turn: the frame around it (`_NET_FRAME_EXTENTS`) is added, its shadow
+(`_GTK_FRAME_EXTENTS`) is cut off, and minimized windows and the file
+manager's desktop windows (one per monitor) are left out. The screen size
+comes from `xwininfo -root`, asked every tenth poll. The agent runs these
+as programs (it is a static binary without Xlib) and parses their text in
+`tools/guest-agent/winlist_x11.h`; install.sh installs wmctrl, xwininfo
+and xprop with the clipboard tool.
 
 **Linux on Wayland**: not possible. A Wayland compositor gives no client
 the other clients' windows or their positions (by design; there is no
@@ -192,9 +195,9 @@ no scaling of its own.
   irregular windows show their bounding box.
 - 64 windows at most (more: the 64 the guest lists first; the list
   stays valid).
-- A minimized window on X11 guests keeps a rectangle (wmctrl gives no
-  state); a window of an X11 guest opened on another workspace is left
-  out.
+- A window minimized in an X11 guest keeps its rectangle until its turn
+  to be asked comes (half a second per open window at most); a window on
+  another workspace is left out.
 - Menus and tooltips of X11 guests are override-redirect windows, not in
   `_NET_CLIENT_LIST`: they show only where they overlap a listed window.
   (Windows guests list their menus as top-level windows and show them.)

@@ -1485,17 +1485,59 @@ static void test_seamless(void)
             "0x  1 1 1 1 1\n"
             "junk line\n"
             "0x03a00008  1 5 5 7 7";                                       /* no newline at the end */
-        uint32_t k = wl_parse_wmctrl(lg, 1, 1920, 1080, &w);
-        CHECK(k == 4 && w.n == 4 && w.sw == 1920 && w.r[0].y == 1056 && w.r[1].x == 100 && w.r[1].w == 800 &&
-              w.r[2].x == -40 && w.r[3].w == 7, "wmctrl -lG: panel, window, partly off, last line (%u)", k);
+        static WlWin v[AGP_WIN_MAX];
+        static WlProp pr[AGP_WIN_MAX];
+        uint32_t k = wl_parse_wmctrl(lg, 1, v);
+        CHECK(k == 5 && v[0].sticky && v[0].id == 0x1e00003 && v[1].h == 24 && v[2].w == 800 && !v[2].sticky && v[4].w == 7,
+              "wmctrl -lG: desktop, panel, window, partly off, last line (%u)", k);
+        /* the same windows in the tree: placed where they are, not where wmctrl says */
+        const char *tree =
+            "\n  Root window id: 0x9b6 (the root window) (has no name)\n     5 children:\n"
+            "     0x1e00003 \"Desktop\": (\"d\" \"D\")  1920x1080+0+0  +0+0\n"
+            "     0x2200007 (has no name): ()  1920x24+0+1056  +0+1056\n"
+            "     0x9 (has no name): ()  800x637+50+25  +50+25\n        1 child:\n"
+            "        0x3a00003 \"T 9x9+9+9  +9+9\": (\"t\" \"T\")  800x600+0+37  +50+62\n"
+            "     0x3a00003 \"again\": ()  1x1+0+0  +0+0\n"
+            "     0x3a00005 \"x\": ()  100x100+-40+-40  +-40+-40\n"
+            "     0x3a00008 \"bad\": ()  7x7+5+5  +5+99999999999999999999\n"
+            "     0x3a00008\n     0x3a00008 \n     0x3a00008 \"bad\": ()  7x+5+5  +5+5\n     0x3a00008 +\n"
+            "     0x3a00008 \"last\": ()  7x7+5+5  +5+5";
+        wl_parse_tree(tree, v, k);
+        CHECK(v[0].placed && v[1].y == 1056 && v[2].x == 50 && v[2].y == 62 && v[2].w == 800 && v[2].h == 600 && v[3].x == -40 &&
+              v[4].placed && v[4].x == 5 && v[4].h == 7, "xwininfo -tree: the places (%ld,%ld)", v[2].x, v[2].y);
+        for (uint32_t i = 0; i < k; i++) wl_parse_xprop(i == 2 ? "_NET_WM_STATE(ATOM) = \n_NET_FRAME_EXTENTS(CARDINAL) = 0, 0, 37, 0\n" : NULL, &pr[i]);
+        CHECK(wl_list(v, pr, k, 1920, 1080, &w) == 4 && w.sw == 1920 && w.r[0].y == 1056 && w.r[1].x == 50 && w.r[1].y == 25 &&
+              w.r[1].h == 637 && w.r[2].x == -40, "the list: the title bar is in, a whole-screen desktop out (%u)", w.n);
+        {   /* the owner's desktop (2027-01-01): GNOME, two monitors, a maximized window */
+            static AgpWinList g;
+            WlWin gv[AGP_WIN_MAX];
+            WlProp gp[4];
+            uint32_t n = wl_parse_wmctrl("0x02000003 -1 0    0    1280 800  h D\n0x02000007 -1 2560 0    1280 800  h D\n"
+                                         "0x0260000a  0 140  54   1210 773  h T\n0x0260000b  0 140  54   500 400  h M\n", 0, gv);
+            wl_parse_tree("     0x2000003 \"D\": ()  1280x800+0+0  +0+0\n     0x2000007 \"D\": ()  1280x800+1280+0  +1280+0\n"
+                          "     0x260000a \"T\": ()  1210x773+70+27  +70+27\n     0x260000b \"M\": ()  500x400+70+27  +70+27\n", gv, n);
+            const char *desk = "_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_DESKTOP\n_NET_FRAME_EXTENTS:  not found.\n";
+            wl_parse_xprop(desk, &gp[0]); wl_parse_xprop(desk, &gp[1]);
+            wl_parse_xprop("_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL\n_NET_WM_STATE(ATOM) = _NET_WM_STATE_FOCUSED\n"
+                           "_GTK_FRAME_EXTENTS(CARDINAL) = 10, 10, 8, 12\n", &gp[2]);
+            wl_parse_xprop("_NET_WM_STATE(ATOM) = _NET_WM_STATE_HIDDEN", &gp[3]);
+            CHECK(n == 4 && wl_list(gv, gp, n, 2560, 800, &g) == 1 && g.r[0].x == 80 && g.r[0].y == 35 && g.r[0].w == 1190 && g.r[0].h == 753,
+                  "GNOME, two monitors: one window in its place, its shadow cut, no desktops, none minimized (%u)", g.n);
+        }
+        {   /* hostile xprop text */
+            WlProp q;
+            wl_parse_xprop("_NET_FRAME_EXTENTS(CARDINAL) = 1, 2, 3\n_GTK_FRAME_EXTENTS(CARDINAL) = -1, 0, 0, 999999999999999999999\n"
+                           "_NET_WM_STATE(STRING) = \"_NET_WM_STATE_HIDDEN\"\n_NET_WM_WINDOW_TYPE(ATOM)\n = _NET_WM_WINDOW_TYPE_DESKTOP\n", &q);
+            CHECK(!q.ext[0] && !q.shadow[3] && !q.hidden && !q.desktop, "xprop: short, negative, huge, wrong types: nothing");
+        }
         static char many[64 * 80 + 1];
         size_t at = 0;
         for (int i = 0; i < 70 && at + 80 < sizeof many; i++)
             at += (size_t)snprintf(many + at, sizeof many - at, "0x%08x 0 %d 0 10 10 h t\n", i, i);
-        CHECK(wl_parse_wmctrl(many, 0, 1920, 1080, &w) <= AGP_WIN_MAX, "wmctrl -lG: at most 64 windows");
-        CHECK(wl_parse_wmctrl("", 0, 1920, 1080, &w) == 0 && wl_parse_wmctrl(NULL, 0, 1920, 1080, &w) == 0, "wmctrl -lG: nothing");
+        CHECK(wl_parse_wmctrl(many, 0, v) <= AGP_WIN_MAX, "wmctrl -lG: at most 64 windows");
+        CHECK(wl_parse_wmctrl("", 0, v) == 0 && wl_parse_wmctrl(NULL, 0, v) == 0, "wmctrl -lG: nothing");
+        wl_parse_tree(NULL, v, 0); wl_parse_tree("0x", v, 0);
         uint8_t out[AGP_WINLIST_MAX];
-        k = wl_parse_wmctrl(lg, 1, 1920, 1080, &w);
         uint32_t len = agp_put_winlist(out, sizeof out, &w);
         CHECK(len && agp_parse_winlist(out, len, &l) && l.n == 4 && l.r[2].x == 0 && l.r[2].w == 60, "agent's list through the host's parser: clipped");
     }

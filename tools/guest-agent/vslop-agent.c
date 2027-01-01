@@ -2562,8 +2562,8 @@ static void folder_show(void)
     while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
 }
 
-/* ---- seamless: the windows of an X11 desktop through wmctrl and
- * xwininfo (winlist_x11.h parses their text). A Wayland session cannot
+/* ---- seamless: the windows of an X11 desktop through wmctrl, xwininfo
+ * and xprop (winlist_x11.h parses their text). A Wayland session cannot
  * list other programs' windows: no cap there (docs/SEAMLESS_DESIGN.md). */
 static int win_can(void)
 {
@@ -2574,9 +2574,22 @@ static int win_can(void)
     }
     return can;
 }
+static void win_props(const WlWin *v, WlProp *p)
+{
+    char id[16], *o = NULL;
+    size_t n = 0;
+    snprintf(id, sizeof id, "0x%x", (unsigned)v->id);
+    char *const a[] = { (char *)"xprop", (char *)"-id", id, (char *)"_NET_WM_WINDOW_TYPE", (char *)"_NET_WM_STATE",
+                        (char *)"_NET_FRAME_EXTENTS", (char *)"_GTK_FRAME_EXTENTS", NULL };
+    int r = run_io(a, NULL, 0, &o, &n);
+    p->id = v->id; p->w = v->w; p->h = v->h;
+    wl_parse_xprop(r == 0 ? o : NULL, p);   /* no xprop: a window without a frame */
+    free(o);
+}
 static int win_get(AgpWinList *l)
 {
-    static int sw, sh, polls;
+    static int sw, sh;
+    static unsigned polls;
     char *o = NULL, *d = NULL;
     size_t on = 0, dn = 0;
     if (!sw || !(++polls % 10)) {   /* the screen's size: every 10th poll */
@@ -2587,13 +2600,31 @@ static int win_get(AgpWinList *l)
     if (!sw) return 0;
     char *const ad[] = { (char *)"wmctrl", (char *)"-d", NULL };
     char *const al[] = { (char *)"wmctrl", (char *)"-lG", NULL };
+    char *const at[] = { (char *)"xwininfo", (char *)"-root", (char *)"-tree", NULL };
+    static WlWin v[AGP_WIN_MAX];
+    static WlProp prop[AGP_WIN_MAX], old[AGP_WIN_MAX];
+    static uint32_t nold;
     long cur = -2;
     if (run_io(ad, NULL, 0, &d, &dn) == 0 && d) cur = wl_cur_desktop(d);
-    free(d);
+    free(d); d = NULL;
     int ok = run_io(al, NULL, 0, &o, &on) == 0 && o;
-    if (ok) wl_parse_wmctrl(o, cur, sw, sh, l);
+    uint32_t n = ok ? wl_parse_wmctrl(o, cur, v) : 0;
     free(o);
-    return ok;
+    if (!ok || run_io(at, NULL, 0, &d, &dn) != 0 || !d) { free(d); return 0; }
+    wl_parse_tree(d, v, n);
+    free(d);
+    /* xprop: a new window, one with a new size (maximized: another frame),
+     * and one more each poll in turn (minimized: its size stays) */
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = 0;
+        while (k < nold && old[k].id != v[i].id) k++;
+        if (k < nold && old[k].w == v[i].w && old[k].h == v[i].h && i != (uint32_t)polls % n) { prop[i] = old[k]; continue; }
+        win_props(&v[i], &prop[i]);
+    }
+    memcpy(old, prop, n * sizeof *old);
+    nold = n;
+    wl_list(v, prop, n, sw, sh, l);
+    return 1;
 }
 static void win_watch_changed(void) {}   /* main()'s loop polls while watching */
 
