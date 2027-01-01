@@ -523,7 +523,10 @@ pretended sound devices, see "How it is built").
   programs see as any other. It is a kernel driver of the guest; nothing
   is installed on the host. Its catalog is signed by Microsoft's hardware
   program (attestation), so it needs no test signing and is meant to load
-  with Secure Boot on; `install.ps1` checks that signature first.
+  with Secure Boot on; `install.ps1` checks that signature first. Its
+  source derives from Microsoft's audio driver sample (MS-PL), which its
+  makers do not say: the disc carries Microsoft's notice and licence
+  (`NOTICE-Microsoft-samples.txt`) beside it and beside the display driver.
 - The VSlopScreen service runs a second process, `vslop-screen.exe
   -sound` (log: `vslop-sound.log` beside the others). It reads what the
   guest's default output plays (WASAPI loopback) and sends it as 48 kHz

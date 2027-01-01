@@ -55,6 +55,7 @@ VDD_FILE_MAX = 16 << 20
 # the virtual sound card: these files out of App Sandbox's release zip
 VAD_FILES = ("AppSandboxVAD.cat", "AppSandboxVAD.inf", "AppSandboxVAD.sys")
 VAD_FILE_MAX = 1 << 20
+MS_NOTICE = "NOTICE-Microsoft-samples.txt"
 OSES = ["w10", "w11"]
 UA = "vslop-guest-tools-builder"
 
@@ -292,6 +293,9 @@ def build(src):
     shutil.copyfile(vl, os.path.join(win, "vdd", "LICENSE-VirtualDisplayDriver.txt"))
     extract_vad(az, os.path.join(win, "vad"))
     shutil.copyfile(al, os.path.join(win, "vad", "LICENSE-AppSandbox.txt"))
+    # both drivers grew out of Microsoft's samples (MS-PL): its notice goes along
+    for d in ("vdd", "vad"):
+        shutil.copyfile(os.path.join(TPL, "windows", MS_NOTICE), os.path.join(win, d, MS_NOTICE))
     os.makedirs(os.path.join(win, "winfsp"))
     shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
 

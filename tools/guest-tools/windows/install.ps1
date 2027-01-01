@@ -774,7 +774,7 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
     $ssrc = Join-Path $here 'screen'
     $vdst = Join-Path $safe 'vdd'
     $sdst = Join-Path $safe 'screen'
-    $files = @('MttVDD.inf', 'MttVDD.cat', 'MttVDD.dll', 'vdd_settings.xml', 'LICENSE-VirtualDisplayDriver.txt')
+    $files = @('MttVDD.inf', 'MttVDD.cat', 'MttVDD.dll', 'vdd_settings.xml', 'LICENSE-VirtualDisplayDriver.txt', 'NOTICE-Microsoft-samples.txt')
     $missing = @($files | Where-Object { -not (Test-Path (Join-Path $vsrc $_)) }) +
                @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object { -not (Test-Path (Join-Path $ssrc $_)) })
     if ($missing) { Say "fast view: missing on the disc: $($missing -join ', ')"; $failed++ }
@@ -867,7 +867,7 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
             if (-not $NoSound) {
                 $asrc = Join-Path $here 'vad'
                 $adst = Join-Path $safe 'vad'
-                $afiles = @('AppSandboxVAD.inf', 'AppSandboxVAD.cat', 'AppSandboxVAD.sys', 'LICENSE-AppSandbox.txt')
+                $afiles = @('AppSandboxVAD.inf', 'AppSandboxVAD.cat', 'AppSandboxVAD.sys', 'LICENSE-AppSandbox.txt', 'NOTICE-Microsoft-samples.txt')
                 $amissing = @($afiles | Where-Object { -not (Test-Path (Join-Path $asrc $_)) })
                 if ($amissing) { Say "sound: missing on the disc: $($amissing -join ', ')"; $failed++ }
                 else {
