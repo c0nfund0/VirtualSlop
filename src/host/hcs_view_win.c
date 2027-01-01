@@ -1156,8 +1156,8 @@ static int hv_ll_event(const KBDLLHOOKSTRUCT *k, int fg)
         if (!st.conn_up) return 0;
         int ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, alt = (k->flags & LLKHF_ALTDOWN) != 0;
         int win = (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
-        int sys = vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || (alt && (vk == VK_TAB || vk == VK_ESCAPE)) ||
-                  (ctrl && vk == VK_ESCAPE) || (win && vk != 'L');
+        int sys = vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS ||
+                  (!vmw.tab_host && ((alt && (vk == VK_TAB || vk == VK_ESCAPE)) || (ctrl && vk == VK_ESCAPE))) || (win && vk != 'L');
         if (sys) { hcs_fast_key(sc, ext, up); return 1; }
     }
     return 0;

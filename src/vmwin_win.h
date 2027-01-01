@@ -113,7 +113,7 @@ static struct {
     int loop_host;               /* the host key went down inside it (a tap there leaves the menu) */
     int eat_esc_up;              /* Esc hid the bar: its key-up is not the guest's either */
     HHOOK filter;                /* WH_MSGFILTER while in the menu's loop */
-    HANDLE ll_thread;            /* -host-key win: the thread holding the WH_KEYBOARD_LL hook */
+    HANDLE ll_thread;            /* the thread holding the WH_KEYBOARD_LL hook (Alt+Tab; -host-key win) */
     DWORD ll_tid;
     HWND volatile ll_win;        /* ... the window it hands the Windows key to (NULL: none) */
     volatile LONG ll_ok;         /* ... the hook is in place: the Windows key's state is ll_down, not GetKeyState() */
@@ -121,6 +121,7 @@ static struct {
     uint8_t ll_taken[256 / 8];   /* ... keys whose key-down went to us while it was held: their key-up does too
                                   * (the hook's thread only) */
     int (*trace)(void);          /* nonzero: -debug keys (vslop.c's keys_dbg); NULL: none */
+    int tab_host;                /* Input > Alt+Tab goes to the guest is off: Windows keeps it */
     DWORD hint_until;            /* GetTickCount(): the title's hint until then */
     /* tests (tests/test_vmwin_win.c) */
     int test_click;              /* the confirm dialog's button to click as it opens; 0: the user picks */
@@ -176,6 +177,7 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_PASTE, L"&Type the clipboard's text");
     vmw_item(m, VMC_SEND_WIN, L"Send the &Windows key");
     vmw_item(m, VMC_LOCK, L"&Lock the guest");
+    vmw_item(m, VMC_TAB_GUEST, L"&Alt+Tab goes to the guest");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_KBD_US, L"Typing layout: &US");
     vmw_item(m, VMC_KBD_FI, L"Typing layout: &Finnish/Swedish");
@@ -306,6 +308,7 @@ static void vmwin_update(HMENU m)
     }
     VMW_EN(VMC_FULLSCREEN, !s.seamless);
     VMW_CK(VMC_SEAMLESS, s.seamless);
+    VMW_CK(VMC_TAB_GUEST, !vmw.tab_host);
     VMW_EN(VMC_SEAMLESS, s.seamless || s.seamless_ok);
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
     VMW_EN(VMC_CD_TOOLS, s.cdrom);
@@ -446,7 +449,7 @@ static void vmw_llkey_set(HWND h, int on);
 static void vmwin_init(HWND h, const VmwOps *ops, int menu)
 {
     vmw.ops = ops;
-    vmw_llkey_set(h, 1);   /* -host-key win: the Windows key's hook */
+    vmw_llkey_set(h, 1);   /* Alt+Tab; -host-key win: the Windows key */
     if (!vmw.msgbox) vmw.msgbox = vmw_msgbox_real;
     ui_hostkey_reset(&vmw.hk);
     vmw.always = menu == UI_MENU_ALWAYS;
@@ -764,6 +767,7 @@ static int vmwin_command(HWND h, int id)
     case VMC_FULLSCREEN: vmwin_fullscreen(h, !vmw.fullscreen); break;
     case VMC_SHORTCUTS: vmwin_shortcuts(h); break;
     case VMC_ABOUT: vmwin_about(h); break;
+    case VMC_TAB_GUEST: vmw.tab_host = !vmw.tab_host; break;   /* until the VM ends */
     case VMC_MENU:
         if (vmw.ops && vmw.ops->cmd) vmw.ops->cmd(h, VMC_RELEASE_MOUSE);
         vmwin_popup(h);
@@ -878,7 +882,19 @@ static void vmw_move_msg(HWND h, UINT m, LPARAM l)
  * Nothing is stored or passed elsewhere; while another window is in front
  * the hook passes everything on (the key-ups of keys it took excepted).
  * Injected events (SendInput) are left alone.
- * Win+L and Ctrl+Alt+Del cannot be taken (Windows keeps them). */
+ * Win+L and Ctrl+Alt+Del cannot be taken (Windows keeps them).
+ *
+ * With any host key the hook also takes what would switch the host's
+ * windows while this one is in front: the Tab and Esc of Alt+Tab, Alt+Esc
+ * and Ctrl+Esc, posted the same way; Alt and Ctrl themselves come as
+ * ordinary keys. Not in a menu, in seamless mode (the guest's windows are
+ * among the host's) or with Input > Alt+Tab goes to the guest off. */
+static int vmw_ll_switch(const KBDLLHOOKSTRUCT *k)
+{
+    if (vmw.tab_host || vmw.in_loop || vmw.no_fullscreen) return 0;
+    if (k->flags & LLKHF_ALTDOWN) return k->vkCode == VK_TAB || k->vkCode == VK_ESCAPE;
+    return k->vkCode == VK_ESCAPE && (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+}
 
 /* One keyboard event as the hook sees it, FG: our window is in front.
  * 1 = taken (posted to the window), 0 = pass it on. The hook's thread
@@ -887,11 +903,11 @@ static int vmw_ll_event(const KBDLLHOOKSTRUCT *k, int fg)
 {
     HWND h = vmw.ll_win;
     if (!h || (k->flags & LLKHF_INJECTED)) return 0;
-    int up = (k->flags & LLKHF_UP) != 0, win = k->vkCode == VK_LWIN || k->vkCode == VK_RWIN;
+    int up = (k->flags & LLKHF_UP) != 0, win = vmw_host_vk() == VK_LWIN && (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN);
     unsigned vk = k->vkCode & 0xFF;
     uint8_t bit = (uint8_t)(1u << (vk & 7));
     int taken = (vmw.ll_taken[vk >> 3] & bit) != 0;
-    if (win ? !fg && !taken : !taken && !(fg && vmw.ll_down && !up)) {
+    if (win ? !fg && !taken : !taken && !(fg && !up && (vmw.ll_down || vmw_ll_switch(k)))) {
         if (vmw.trace && vmw.trace() && win) fprintf(stderr, "keys: hook: vk %02X %s passed on (not in front)\n", vk, up ? "up" : "down");
         return 0;
     }
@@ -939,7 +955,8 @@ static DWORD WINAPI vmw_llkey_thread(LPVOID arg)
 }
 static void vmw_llkey_set(HWND h, int on)
 {
-    on = on && h && !strcmp(ui_hostkey_def()->opt, "win");
+    /* no_keystate: the Hyper-V engine's window, which has a hook of its own (and tests) */
+    on = on && h && (!vmw.no_keystate || !strcmp(ui_hostkey_def()->opt, "win"));
     if (on && !vmw.ll_thread) {
         vmw.ll_win = h;
         vmw.ll_thread = CreateThread(NULL, 0, vmw_llkey_thread, NULL, 0, &vmw.ll_tid);

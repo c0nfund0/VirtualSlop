@@ -75,6 +75,7 @@ enum {
     VMC_DISK_GROW_LAST = VMC_DISK_GROW0 + VMC_DISK_GROWS - 1,
     VMC_CPUS,                /* Machine > CPUs... (0.7; live_cpu_win.h) */
     VMC_MEMORY,              /* Machine > Memory... (ctl/ctl_memory.h) */
+    VMC_TAB_GUEST,           /* Input > Alt+Tab goes to the guest (0.7; Windows hosts) */
     VMC_COUNT
 };
 
