@@ -14,7 +14,7 @@ lock and types) and the prototypes under "platform contract" in
 `src/ctl/control.h`, `hfs_*()` in `src/dev/dev_virtiofs.h` and
 `gdb_plat_*()` in `src/ctl/gdbstub.h`.
 
-Where each module lives: the module map in AGENTS.md ("Where things are").
+Where each module lives: the module map, docs/MODULES.md.
 Adding a device: docs/CODING.md 1.3b.
 
 ## Overview (threads)
