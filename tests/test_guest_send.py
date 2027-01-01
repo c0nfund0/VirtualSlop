@@ -27,7 +27,7 @@ except (ImportError, ValueError):
 
 B, ENTRIES = sys.argv[1], sys.argv[2]
 HOME, STUB, FILES = (os.path.join(B, d) for d in ("home", "stub", "files"))
-RUN = tempfile.mkdtemp(prefix="vslop-send-")     # short: a socket's path has 107 bytes at most; mode 0700
+RUN = tempfile.mkdtemp(prefix="vslop-send-", dir="/tmp" if len(tempfile.gettempdir()) > 60 else None)     # short: a socket's path has 107 bytes at most; mode 0700
 LOG = os.path.join(B, "notify.log")
 SYS_AGENT = "/usr/local/libexec/vslop-agent/vslop-agent"
 AGENT = os.path.join(HOME, ".local/bin/vslop-agent")
