@@ -2825,7 +2825,7 @@ static int send_group(SendFile **f, int n, int wait)
         all = "the guest agent stopped";
     }
     r[got] = 0;
-    if (!strncmp(r, "refused ", 8)) { r[strcspn(r, "\n")] = 0; all = r + 8; l = r + got; }
+    if (got && !strncmp(r, "refused ", 8)) { r[strcspn(r, "\n")] = 0; all = r + 8; l = r + got; }
     else if (got && (!wait || strstr(r, "queued\n"))) { fputs(r, stdout); return 1; }
     while (*l) {
         char *e = l + strcspn(l, "\n"), *t;
