@@ -48,7 +48,7 @@ run() {
     build/vslop -audio "wav:$WAV" -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 120 -settle 1000 \
         -control 127.0.0.1:$PORT,token=$VSLOP_TOKEN \
         -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode|TONE-FAIL' -keys "$KEYS" -expect 'end-42' \
-        </dev/null >"$LOG" 2>&1 &
+        </dev/null >"$LOG" 2>"$LOG.err" &   # apart: as tests/test_mic_linux.sh
     PID=$!
     n=0
     while ! grep -q 'TONE-OK' "$LOG" 2>/dev/null; do   # the stat line while the card is in use
@@ -58,7 +58,7 @@ run() {
     done
     printf 'stat\n' | python3 tools/vslop_ctl.py 127.0.0.1:$PORT env - >"$LOG.ctl" 2>&1 || true
     rc=0; wait $PID || rc=$?
-    cat "$LOG.ctl" >>"$LOG"; rm -f "$LOG.ctl"
+    cat "$LOG.err" "$LOG.ctl" >>"$LOG" 2>/dev/null || true; rm -f "$LOG.err" "$LOG.ctl"
     return $rc
 }
 

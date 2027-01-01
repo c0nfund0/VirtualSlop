@@ -59,12 +59,12 @@ run() {
     build/vslop -audio none -mic tone -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 120 -settle 1000 \
         -control 127.0.0.1:$PORT,token=$VSLOP_TOKEN \
         -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode|REC-FAIL' -keys "$KEYS" -expect 'end-42' \
-        </dev/null >"$LOG" 2>&1 &
+        </dev/null >"$LOG" 2>"$LOG.err" &   # apart: a line of vslop's own may come in the middle of a guest's
     PID=$!
     wait_for '^REC-WAIT' && ctl "mic off"
     wait_for '^REC-DONE' && ctl stat
     rc=0; wait $PID || rc=$?
-    cat "$LOG.ctl" >>"$LOG" 2>/dev/null; rm -f "$LOG.ctl"
+    cat "$LOG.err" "$LOG.ctl" >>"$LOG" 2>/dev/null || true; rm -f "$LOG.err" "$LOG.ctl"
     return $rc
 }
 
