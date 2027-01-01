@@ -244,7 +244,8 @@ followed; names are checked against the host's rules too).
   an OLE drag of a file that does not exist yet; VirtualBox needs a
   kernel-mode helper for it and it is still unreliable there. Done
   instead: in the guest, Explorer's "Send to > VirtualSlop host" (Windows)
-  or `vslop-agent send FILE...` / the file manager's script entry (Linux)
+  or the file manager's "Send to VirtualSlop host" / `vslop-agent send
+  FILE...` (Linux; "Sending from a Linux guest" below)
   send files to the host's `-agent-dir` folder; the Windows window's title
   menu has "Open received files", which opens that folder in Explorer
   (from where they can be dragged anywhere).
@@ -372,8 +373,44 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   `~/.config/autostart/vslop-agent.desktop`, starts it and waits for
   `status`. It says clearly when the VM has no agent port (vslop started
   without `-agent`). `--no-packages`, `--no-root` (print the root
-  commands), `--no-start`. Test: `tests/test_guest_install.sh` (fake
+  commands), `--no-start`, `--no-send`. Test: `tests/test_guest_install.sh` (fake
   root and HOME, stubbed sudo/apt-get/udevadm, a pty as the port).
+
+**Sending from a Linux guest** (0.7.0). `vslop-agent send [--wait]
+[--notify] [--uri] [--] FILE...` hands the files to the running agent.
+Plain, it returns once they are queued. `--wait` stays until the host has
+answered for every file (FILE_DONE) and prints each outcome; nothing stays
+queued when vslop cannot be reached. `--notify` is `--wait` with the
+outcome as a desktop notification (`notify-send`, else `kdialog`, run
+without a shell). `--uri` takes `file://` URIs. Exit status: 0 all sent
+(plain: queued), 1 not, also when file transfer is off for the VM (the
+host's HELLO lacks cap 8). On the agent's socket a leading `wait` item asks
+for the outcomes; an agent from before it only queues, and the notification
+then says "Queued". The protocol with the host is unchanged.
+
+`install.sh` adds the right-click entries for the file managers it finds
+(run it again after installing another one; `--no-send` skips them,
+`--remove-send` takes them away). Their files are on the disc in
+`linux/file-manager`:
+
+| File manager | Entry | Installed to | For |
+|---|---|---|---|
+| GNOME Files (Nautilus) | Scripts > Send to VirtualSlop host | `~/.local/share/nautilus/scripts` | the user who ran install.sh: it reads scripts only from the home folder |
+| Caja | the same | `~/.config/caja/scripts` | the same |
+| Nemo | Send to VirtualSlop host | `/usr/local/share/nemo/actions` | every user |
+| Dolphin (KDE Frameworks 5.85 or later) | Send to VirtualSlop host | `/usr/local/share/kio/servicemenus` | every user |
+| Thunar | Send To > VirtualSlop host | `/usr/local/share/Thunar/sendto` (its Send To menu; the user's own custom actions, `uca.xml`, are not touched) | every user |
+
+The entries for every user run the root copy of the agent
+(`/usr/local/libexec/vslop-agent/vslop-agent`, the clock service's), which
+hands the files to the user's own running agent; a user who has not run
+install.sh has none, and is told so. Names reach the agent as arguments,
+never through a shell: paths, or URIs where the file manager would damage
+a path (Nautilus and Caja drop `%` from arguments, Nemo did not always
+quote). Tests: `tests/test_guest_send.sh` (each entry started the way its
+file manager does, hostile names, every failure),
+`tests/test_guest_install.sh` (placing, updating, removing). Not yet tried
+in a real file manager.
 
 **The clipboard on Wayland** (0.7.0). The agent reads the compositor's list
 of globals once:

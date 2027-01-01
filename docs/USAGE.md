@@ -2744,8 +2744,12 @@ takes no drops and the guest can put no file on the host.
   arrived, and the guest agent of the 0.7 guest tools opens the folder
   once when they are all in (Linux: with `xdg-open` on a desktop;
   `vslop-agent --no-open` turns that off). At most 64 files at once.
-- From the guest: right-click > Send to > VirtualSlop host (Windows) or
-  `vslop-agent send FILE...` (Linux). Files land in the host's
+- From the guest: right-click > Send to > VirtualSlop host (Windows); in
+  Linux right-click > Scripts > Send to VirtualSlop host (GNOME Files,
+  Caja), Send To > VirtualSlop host (Thunar) or Send to VirtualSlop host
+  (Nemo, Dolphin), which `install.sh` adds for the file managers it
+  finds, or `vslop-agent send FILE...`. In Linux a notification says
+  whether the files arrived, and if not why. Files land in the host's
   `-agent-dir` folder (the manager's "Files from the guest go to"; default
   `vslop-transfer` next to where vslop runs, the VM's folder for the
   manager; the window's title-bar menu has "Open received files"). The

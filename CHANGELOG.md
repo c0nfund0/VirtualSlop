@@ -346,6 +346,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   virtio-mem driver (Linux: `virtio_mem`; Windows: `viomem`, now on
   the guest tools disc). Without a maximum nothing changes. Not on the HCS
   engine (greyed there).
+- Linux guests: right-click > "Send to VirtualSlop host" in GNOME Files,
+  Caja, Nemo, Dolphin and Thunar, added by the guest tools' `install.sh`
+  (run it again; `--no-send`, `--remove-send`), with a notification saying
+  whether the files arrived or why not. `vslop-agent send` has `--wait`,
+  and its exit status is 1 when a file was not sent.
 
 ### Changed
 - The VM window's Devices > USB devices > "Attach a shared device..." and
