@@ -186,8 +186,7 @@ run time are not there yet. In the window's crashed state
 #### Closing the window
 
 The window's close button (X; also the title bar's menu and the taskbar's
-"Close window") asks what to do (**compiled and tested under Wine only,
-2026-12-18; not yet run on Windows**):
+"Close window") asks what to do:
 
 - **Keep running in the background**: the window goes away, the VM keeps
   running. vslop puts an icon in the notification area (next to the clock;
@@ -1197,7 +1196,7 @@ starts again once the line is changed (vslop-manager's Settings).
 | | Options |
 |---|---|
 | Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
-| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-max` and `-mem-now` (0.7, until they have run on WHP), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-max-cpus` (0.7), `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-max` and `-mem-now` (0.7), `-mem-pages` (until it has run on WHP), `-x2apic` (on by default; experimental until Windows guests have run with it), `-virtio-blk-empty`, `-max-cpus` (0.7), `-priority` and `-cpu-limit` (0.6.4; the default and the values follow the measurements on Windows), `-tpm-protect` (0.7, until it has run on Windows); for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
 vm.cfg's `sandbox` line is read and ignored.

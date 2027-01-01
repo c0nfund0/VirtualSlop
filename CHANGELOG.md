@@ -23,9 +23,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   goes to the host over a Hyper-V socket of its own, about 60 ms late by
   design, without growing. The microphone is off by default and open only
   while the switch is on and a guest program records. Needs the guest
-  tools disc of this version; older ones just have no sound. Tested under
-  Wine with pretended sound devices; not yet on Windows
-  (docs/HCS_ENGINE.md "Sound and microphone").
+  tools disc of this version; older ones just have no sound.
+  See docs/HCS_ENGINE.md "Sound and microphone".
 - A VM manager for Linux desktops: `vslop-manager`, a native GTK 3 program
   with the Windows manager's window, toolbar, details pane, dialogs and
   words, on the same VM folders and `vm.cfg` (`make build/vslop-manager`,
@@ -41,7 +40,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   now also a disk whose `snapshots.cfg` or `linked-clones.cfg` cannot be
   read. A dynamic VHD whose file ends in a sector of zeros (a power
   failure while it grew) opens with the footer's copy at its start.
-  Checked with qemu-img on Linux; not yet with Hyper-V.
 - The HCS engine has a network: a VM with a network card gets one
   adapter on Hyper-V's Default Switch (NAT), through an HCN endpoint
   vslop makes for the run and deletes after it (a crashed run's at the
@@ -456,8 +454,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - A disk that a VM's vm.cfg names through a linked folder (a symlink, a
   Windows junction) and that its snapshot froze was not refused when
   given to another VM (`-hda`): only the read-only warning came, and the
-  guest got write errors. The snapshot's data was not changed. Tested on
-  Linux; not run on Windows yet.
+  guest got write errors. The snapshot's data was not changed.
 - The mouse, the keyboard and the guest's clock no longer stutter while a
   guest writes heavily to a virtio-blk or NVMe disk. These disks ran each
   request's host read, write and flush (and a VDI's or VHDX's block allocation)
@@ -468,7 +465,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   CPU that asked goes straight back to the guest. Requests are still run
   one at a time in order, a flush still waits for the writes before it,
   snapshots wait for the workers to finish, and the image formats are
-  unchanged. Tested with Linux guests on KVM; not run on Windows yet.
+  unchanged.
   `VSLOP_DEBUG=diskinline` turns the workers off
   (docs/DISK_LOCKING.md).
 - vslop-manager: the "Show:" row above the VM list sometimes took half the

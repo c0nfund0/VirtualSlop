@@ -95,6 +95,7 @@ the VM's disks and keys already), administrators, the hypervisor
 | Serial over TCP, VNC, gdb | `serial_tcp.c`, `vnc.c`, `gdbstub.c` | network peers | the same listener rules (AUD-09, AUD-10); fuzz `vnc`, `gdb` |
 | Guest agent (virtio-serial, or Hyper-V socket 50126) | `src/ctl/agent*.c`, `src/host/agent_hvsock_win.c` | guest | strict parsers, transfers confined to the agent folder, names cleaned; the same code behind both channels; the socket is bound to the one VM; fuzz `agent` |
 | Fast view (Hyper-V socket 50125) | `src/core/fastview.c`, `src/host/hcs_fast_win.c` | HCS guest | every message checked before use, rectangles inside the frame; a refusal ends the connection; fuzz `fastview` |
+| Sound and microphone (Hyper-V socket 50128) | `src/core/fastaudio.c`, `src/host/hcs_audio_win.c` | HCS guest (Windows) | every message checked before its body is read, a fixed buffer; the microphone only with the owner's switch on; fuzz `fastaudio` |
 | Module signing service (Hyper-V socket 50127) | `src/ctl/sign_svc.c`, `src/host/sign_hvsock_win.c` | HCS guest (Linux with Secure Boot) | two request forms of at most 64 bytes; signs any digest that guest sends, with a key only that VM trusts; `tests/test_sign_svc.sh` |
 | HCS engine | `src/host/hcs_win.c`, `hcn_win.c`, `hcs_view_win.c`, `src/core/hcs_doc.c` | guest, through the services above and the console (Windows' own RDP control, fed by Hyper-V's VM worker); vm.cfg | the devices are Hyper-V's, not vslop's; an elevated vslop removes its privileges before those services take data, but stays an administrator at High integrity; a network restriction HCS cannot keep means no network ("The HCS engine") |
 | GPU partition (`-gpu partition`) | `src/host/hcs_win.c` (asks for it) | HCS guest | nothing in vslop: the guest's GPU calls go to the host's GPU driver and kernel through Hyper-V. It needs elevation and widens what a guest can attack; do not use it for untrusted guests |
@@ -1981,6 +1982,15 @@ signing key").
   `src/ctl/sign_svc.c` knows (a SHA-256 digest to sign, the certificate),
   16 per connection, a 10 s receive timeout; anything else closes the
   connection (`tests/test_sign_svc.sh` sends hostile ones).
+  Port 50128, a Windows guest's sound and microphone: every length and
+  format is checked by `src/core/fastaudio.c` before a body is read, the
+  buffer has a fixed size (a guest that sends too much loses its oldest
+  sound); a refusal ends the connection; fuzz target `fastaudio`. The
+  host's microphone is off by default and open only while the owner's
+  switch is on and the guest says that a program records: the switch is
+  the protection, not the guest's word. The guest tools install a
+  third-party kernel driver in the guest (App Sandbox Virtual Audio,
+  pinned by hash, its catalog's signature checked); none on the host.
 - **Files dropped on the VM's window, and the window brought forward
   (0.7.0).** A drop's paths are given by another program (Explorer or
   whatever drags), so they are untrusted input: each goes through

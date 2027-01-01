@@ -26,6 +26,8 @@ use = re.compile(r'(?<![\w.>])ram\b(?!_)')
 for path in sorted(glob.glob('src/**/*.c', recursive=True) + glob.glob('src/**/*.h', recursive=True)):
     if path.endswith('guest_mem.h') or path.endswith('guest_mem.c'):
         continue
+    if path.startswith('src/manager_gtk'):   # the Linux manager has no guest memory: its `ram` is a dialog's field
+        continue
     text = open(path).read()
     # drop comments, keep line numbers
     text = re.sub(r'/\*.*?\*/', lambda m: re.sub(r'[^\n]', ' ', m.group(0)), text, flags=re.S)

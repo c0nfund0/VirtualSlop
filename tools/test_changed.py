@@ -75,8 +75,10 @@ import argparse
 import fnmatch
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -482,19 +484,48 @@ def ci_plan(files):
                 fuzz=[t for t in every if t in fuzz])
 
 
+TEST_LIMIT = int(os.environ.get("TEST_LIMIT", "1200"))   # seconds for one test; the slowest take under 500
+
+
+def end_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def run_one(cmd):
     """Run one test command; returns (ok, skip line or None)."""
     print("\n=== %s" % cmd, flush=True)
     p = subprocess.Popen(cmd, shell=True, cwd=ROOT, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True, errors="replace")
-    skip, passed = None, False
-    for line in p.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        if line.startswith("SKIP") and not skip:
-            skip = line.strip()
-        passed |= line.startswith("PASS")
-    return p.wait() == 0, None if passed else skip
+                         stderr=subprocess.STDOUT, text=True, errors="replace",
+                         start_new_session=True)
+    late = []
+
+    def stop():
+        late.append(1)
+        end_group(p.pid)
+    timer = threading.Timer(TEST_LIMIT, stop)   # a test that hangs fails, and the next ones run
+    timer.daemon = True
+    timer.start()
+    skip, passed, ended = None, False, False
+    try:
+        for line in p.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if line.startswith("SKIP") and not skip:
+                skip = line.strip()
+            passed |= line.startswith("PASS")
+        ok = p.wait() == 0
+        ended = True
+    finally:
+        timer.cancel()
+        if not ended:               # Ctrl-C: the test is in a session of its own
+            end_group(p.pid)
+    if late:
+        print("FAIL: %s: stopped after %d s (TEST_LIMIT)" % (cmd, TEST_LIMIT), flush=True)
+        return False, None
+    return ok, None if passed else skip
 
 
 def main():
