@@ -62,7 +62,16 @@ grep -q "no display" "$W/nodisplay" || fail "no display: $(cat "$W/nodisplay")"
 
 if DISPLAY=":$N" timeout 400 "$B/vslop-manager" --library "$W/lib" --selftest "$SHOTS" ${ISO:+--iso "$ISO"} >"$W/log" 2>&1; then
     # GTK's own complaints are bugs of ours
-    if grep -E "(Gtk|Gdk|GLib|GObject|Pango)[A-Za-z-]*-(WARNING|CRITICAL)" "$W/log"; then fail "GTK warnings"; fi
+    # ... but not that a system without an SVG loader (GitHub's runners have
+    # no librsvg2-common) cannot draw the theme's own icons
+    grep -E "(Gtk|Gdk|GLib|GObject|Pango)[A-Za-z-]*-(WARNING|CRITICAL)" "$W/log" >"$W/warn" || true
+    if [ -n "$GDK_PIXBUF_MODULE_FILE" ]; then set -- "$GDK_PIXBUF_MODULE_FILE"; else set -- /usr/lib*/gdk-pixbuf-2.0/*/loaders.cache /usr/lib/*/gdk-pixbuf-2.0/*/loaders.cache; fi
+    if ! cat "$@" 2>/dev/null | grep -qi svg; then
+        grep -Ev "Could not load a pixbuf from /(org/gtk/libgtk/theme|com/ubuntu/themes)/.*\.svg" "$W/warn" >"$W/warn2" || true
+        mv "$W/warn2" "$W/warn"
+        echo "  (no SVG loader here: the GTK theme's own SVG icons not checked)"
+    fi
+    if [ -s "$W/warn" ]; then cat "$W/warn"; fail "GTK warnings"; fi
     tail -n 1 "$W/log"
 else
     cat "$W/log"
