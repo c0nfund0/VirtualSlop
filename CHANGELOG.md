@@ -387,7 +387,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   stopped at `virtiofs.exe` ("Access to the path is denied") and left out
   everything after it: the other drivers, the agent and the fast view.
 - Alt+Tab, Alt+Esc and Ctrl+Esc go to the guest while the VM's window is
-  active, with vslop's own engine too (Windows hosts). Input > Alt+Tab goes
+  active, with vslop's own engine too (Windows hosts); Alt+Tab and Alt+Esc
+  also while the pointer is over the guest's picture. Input > Alt+Tab goes
   to the guest switches it off.
 - vslop's messages about the guest agent (connected, disconnected, files)
   end with the time of day.

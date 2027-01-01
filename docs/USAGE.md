@@ -146,9 +146,10 @@ still act on the Super key while the mouse is not captured. Host+W (any
 host key) and Input > Send the Windows key give the guest a Windows key.
 
 On a Windows host, Alt+Tab, Alt+Esc and Ctrl+Esc go to the guest while the
-VM's window is the active one (0.7). To get to another program of the
-host, click it, or switch this off: Input > Alt+Tab goes to the guest (on
-again at the VM's next start). In seamless mode they stay the host's.
+VM's window is the active one (0.7), and Alt+Tab and Alt+Esc also while
+the mouse pointer is over the guest's picture, without a click. To get to
+another program of the host, click it, or switch this off: Input >
+Alt+Tab goes to the guest (on again at the VM's next start). In seamless mode they stay the host's.
 
 While the machine is paused the picture is shaded dark with a large
 pause mark and "Press HOST+P to resume" below it (0.5).

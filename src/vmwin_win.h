@@ -50,6 +50,7 @@
 #define VMW_ID_HOSTKEY (VMW_ID0 + 0xFF)   /* the right-aligned "Host key: Right Ctrl" note */
 #define VMW_TIMER_HINT 3                    /* SetTimer id: the full-screen note goes away */
 #define VMW_OK 201                          /* the confirm dialog's action button */
+#define VMW_MSG_HOVER (WM_APP + 45)         /* one key for the guest from the hook: vmw_hover_event() */
 #define VMW_MSG_HIDE (WM_APP + 41)          /* hide the tapped-open bar (after the menu's loop) */
 #define VMW_HINT_MS 8000                    /* "Right Ctrl: menu" in the title after start */
 
@@ -129,6 +130,9 @@ static struct {
     uint8_t ll_taken[256 / 8];   /* ... keys whose key-down went to us while it was held: their key-up does too
                                   * (the hook's thread only) */
     int (*trace)(void);          /* nonzero: -debug keys (vslop.c's keys_dbg); NULL: none */
+    int hov, hov_shift;          /* Alt+Tab over the picture of a window that is not in front: Alt (and Shift)
+                                  * are down for the guest (the hook's thread only) */
+    uint8_t hov_taken[256 / 8];  /* ... and these keys went to it */
     int tab_host;                /* Input > Alt+Tab goes to the guest is off: Windows keeps it */
     DWORD hint_until;            /* GetTickCount(): the title's hint until then */
     /* tests (tests/test_vmwin_win.c) */
@@ -936,10 +940,95 @@ static int vmw_ll_event(const KBDLLHOOKSTRUCT *k, int fg)
     PostMessageW(h, m, (WPARAM)vk, lp);
     return 1;
 }
+/* ---- Alt+Tab with the pointer over the guest's picture while another
+ * program is in front: it is the guest's as well, without a click (and the
+ * other program stays in front). Alt went to that program, so the guest
+ * first gets an Alt of its own, and its key-up when Alt is let go; until
+ * then the other keys are the guest's (Tab again, the arrows). Alt and
+ * Shift themselves still reach the host, which saw them go down. */
+static int vmw_hover_wants(const KBDLLHOOKSTRUCT *k)   /* would this key start it */
+{
+    return !(k->flags & (LLKHF_INJECTED | LLKHF_UP)) && (k->flags & LLKHF_ALTDOWN) &&
+           (k->vkCode == VK_TAB || k->vkCode == VK_ESCAPE) && vmw_ll_switch(k);
+}
+static int vmw_pointer_over(HWND h)   /* the picture of h or of one of the VM's monitor windows, not covered by another window */
+{
+    POINT p;
+    RECT r;
+    wchar_t c[32];
+    HWND w, top;
+    if (!GetCursorPos(&p) || !(w = WindowFromPoint(p)) || !(top = GetAncestor(w, GA_ROOT))) return 0;
+    if (top != h) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(top, &pid);
+        if (pid != GetCurrentProcessId() || !GetClassNameW(top, c, 32) || wcscmp(c, L"vslop-monitor")) return 0;
+    }
+    if (!GetClientRect(top, &r)) return 0;
+    MapWindowPoints(top, NULL, (POINT *)&r, 2);
+    return PtInRect(&r, p);
+}
+static void vmw_hover_post(HWND h, unsigned sc, int ext, int down, int mask)
+{
+    PostMessageW(h, VMW_MSG_HOVER, (WPARAM)(sc & 0xFF) | (WPARAM)(ext ? 0x100 : 0) | (WPARAM)(down ? 0x200 : 0) | (WPARAM)(mask ? 0x400 : 0), 0);
+}
+/* One event as the hook sees it; start: it may begin here (Alt+Tab, another
+ * window in front, the pointer over the picture). 1 = taken. The hook's
+ * thread only (tests call it directly). */
+static int vmw_hover_event(HWND h, const KBDLLHOOKSTRUCT *k, int start)
+{
+    unsigned vk = k->vkCode & 0xFF;
+    uint8_t bit = (uint8_t)(1u << (vk & 7)), *t = &vmw.hov_taken[vk >> 3];
+    int up = (k->flags & LLKHF_UP) != 0, ext = (k->flags & LLKHF_EXTENDED) != 0;
+    if (k->flags & LLKHF_INJECTED) return 0;
+    if (up && (*t & bit)) {   /* also after Alt: a Tab let go last */
+        *t &= (uint8_t)~bit;
+        vmw_hover_post(h, k->scanCode, ext, 0, 0);
+        return 1;
+    }
+    int alt = vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU, shift = vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT;
+    if (vmw.hov && (alt ? up : !up && !(k->flags & LLKHF_ALTDOWN))) {   /* Alt let go (or its key-up was never seen) */
+        if (vmw.hov_shift) vmw_hover_post(h, 0x2A, 0, 0, 0);
+        vmw_hover_post(h, 0x38, 0, 0, 0);
+        vmw.hov = vmw.hov_shift = 0;
+        return 0;
+    }
+    if (!vmw.hov) {
+        if (!start) return 0;
+        vmw.hov = 1;
+        vmw.hov_shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        vmw_hover_post(h, 0x38, 0, 1, 1);
+        if (vmw.hov_shift) vmw_hover_post(h, 0x2A, 0, 1, 0);
+    } else if (shift) {
+        if (vmw.hov_shift == up) vmw_hover_post(h, 0x2A, 0, !up, 0);
+        vmw.hov_shift = !up;
+        return 0;
+    }
+    if (up || alt) return 0;   /* went down before this began: the host's */
+    *t |= bit;
+    vmw_hover_post(h, k->scanCode, ext, 1, 0);
+    return 1;
+}
+/* VMW_MSG_HOVER, the window's thread */
+static void vmw_hover_key(WPARAM w)
+{
+    if (vmw.ops && vmw.ops->guest_key) vmw.ops->guest_key((int)(w & 0xFF), (w & 0x100) != 0, (w & 0x200) != 0);
+    if (!(w & 0x400)) return;
+    /* the program in front saw Alt go down and will see it go up with
+     * nothing between, which opens its menu: a key that means nothing
+     * (an unassigned virtual key) goes between */
+    INPUT in[2];
+    memset(in, 0, sizeof in);
+    in[0].type = in[1].type = INPUT_KEYBOARD;
+    in[0].ki.wVk = in[1].ki.wVk = 0xE8;
+    in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(2, in, sizeof *in);
+}
 static LRESULT CALLBACK vmw_llkey(int code, WPARAM w, LPARAM l)
 {
     if (code == HC_ACTION && vmw.ll_win) {
         const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)l;
+        HWND h = vmw.ll_win;
+        if (h && vmw_hover_event(h, k, vmw_hover_wants(k) && GetForegroundWindow() != h && vmw_pointer_over(h))) return 1;
         if (vmw_ll_event(k, GetForegroundWindow() == vmw.ll_win)) return 1;
     }
     return CallNextHookEx(NULL, code, w, l);
@@ -1038,6 +1127,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_MENUSELECT:   /* a greyed item the engine cannot do: its reason in the title */
         if (!(HIWORD(w) & MF_POPUP) && HIWORD(w) != 0xFFFF) vmw_engine_note(h, (int)LOWORD(w) - VMW_ID0);
         return 0;
+    case VMW_MSG_HOVER: vmw_hover_key(w); return 1;
     case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;
     case WM_TIMER:
         if (w != VMW_TIMER_HINT) return 0;

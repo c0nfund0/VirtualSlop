@@ -1162,8 +1162,21 @@ static int hv_ll_event(const KBDLLHOOKSTRUCT *k, int fg)
     }
     return 0;
 }
+/* may Alt+Tab over the picture go to the guest: the fast view is live */
+static int hv_hover_ok(void)
+{
+    HcsFastState st;
+    if (!hv.mode) return 0;
+    hcs_fast_state(&st);
+    return st.conn_up;
+}
 static LRESULT CALLBACK hv_llkey(int code, WPARAM w, LPARAM l)
 {
+    if (code == HC_ACTION && hv.main) {
+        const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)l;
+        if (vmw_hover_event(hv.main, k, vmw_hover_wants(k) && GetForegroundWindow() != hv.main && hv_hover_ok() &&
+                                            vmw_pointer_over(hv.main))) return 1;
+    }
     if (code == HC_ACTION && hv.main && hv_ll_event((const KBDLLHOOKSTRUCT *)l, GetForegroundWindow() == hv.main)) return 1;
     return CallNextHookEx(NULL, code, w, l);
 }

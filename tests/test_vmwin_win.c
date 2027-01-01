@@ -728,10 +728,26 @@ static void net_tests(void)
     st_ncard = 0;
     DestroyWindow(h);
 }
+/* one key to vmw_hover_event(), and what it posted for the guest ("38+ " a key-down, "38- " a key-up) */
+static char hov_log[200];
+static int hov_n;
+static int hov(HWND h, DWORD vk, DWORD sc, DWORD fl, int start)
+{
+    KBDLLHOOKSTRUCT k = { vk, sc, fl, 0, 0 };
+    int r = vmw_hover_event(h, &k, start);
+    MSG m;
+    while (PeekMessageW(&m, h, VMW_MSG_HOVER, VMW_MSG_HOVER, PM_REMOVE)) {
+        size_t o = strlen(hov_log);
+        snprintf(hov_log + o, sizeof hov_log - o, "%02X%c ", (unsigned)(m.wParam & 0xFF), m.wParam & 0x200 ? '+' : '-');
+        hov_n++;
+    }
+    return r;
+}
 static void usb_shot(HWND d)
 {
     vmu_test_shot = NULL;   /* the first list only */
     RedrawWindow(d, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME);
+    pump_wait(300);
     save_bmp("vmwin_usb_list", d, 0);
 }
 static void usb_tests(void)
@@ -1255,6 +1271,23 @@ int main(int argc, char **argv)
     llk(h, VK_TAB, 0x0F, LLKHF_ALTDOWN | LLKHF_UP, 1, &lltaken);
     vmw.no_fullscreen = 0;
     CHECK(!vmw.tab_host && lltaken == 0, "seamless mode: the host keeps it (%d)", lltaken);
+    /* over the picture of a window that is not in front: the guest gets Alt, Tab and their key-ups */
+    hov_n = 0;
+    CHECK(!hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 0) && !hov_n, "hover: nothing starts away from the picture");
+    CHECK(hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 1) && hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN | LLKHF_UP, 0) &&
+          hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 0) && !hov(h, VK_LSHIFT, 0x2A, LLKHF_ALTDOWN, 0), "hover: Tab taken, Shift also the host's");
+    CHECK(!hov(h, VK_LMENU, 0x38, LLKHF_UP, 0) && hov(h, VK_TAB, 0x0F, LLKHF_UP, 0) && !hov(h, VK_TAB, 0x0F, 0, 0) && !hov(h, VK_LSHIFT, 0x2A, LLKHF_UP, 0),
+          "hover: Alt's key-up reaches the host, the last Tab's the guest, then all is the host's");
+    CHECK(!strcmp(hov_log, "38+ 0F+ 0F- 0F+ 2A+ 2A- 38- 0F- "), "hover: what the guest saw: %s", hov_log);
+    hov_log[0] = 0;
+    hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 1);
+    CHECK(!hov(h, 'X', 0x2D, 0, 0) && !strcmp(hov_log, "38+ 0F+ 38- "), "hover: an Alt key-up that never came: %s", hov_log);
+    hov(h, VK_TAB, 0x0F, LLKHF_UP, 0);
+    KBDLLHOOKSTRUCT hk = { VK_TAB, 0x0F, LLKHF_ALTDOWN, 0, 0 };
+    vmw.tab_host = 1; CHECK(!vmw_hover_wants(&hk), "hover: not when switched off in the menu");
+    vmw.tab_host = 0; vmw.no_fullscreen = 1; CHECK(!vmw_hover_wants(&hk), "hover: not in seamless mode");
+    vmw.no_fullscreen = 0; CHECK(vmw_hover_wants(&hk), "hover: Alt+Tab");
+    hk.vkCode = 'P'; CHECK(!vmw_hover_wants(&hk), "hover: not Alt+P");
     vmw.ll_win = NULL;
     vmw.ll_ok = 0;
     {   /* Input > Send the Windows key */
