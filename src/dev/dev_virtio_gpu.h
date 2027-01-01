@@ -165,6 +165,19 @@
 #define VGPU_TARGET_MAX    8u            /* PIPE_TEXTURE_CUBE_ARRAY */
 #define VGPU_FLUSH3D_MAX  VGPU_KICK_BYTES /* most pixels flushed to the screen in one RESOURCE_FLUSH */
 #define VGPU_CAPSET_MAX   4096u           /* most capset blob bytes answered/reported (VIRGL2: 1408) */
+/* A desktop's first picture. GNOME (mutter 46 on Ubuntu 24.04, seen on Xorg
+ * and at the login screen) stays black for good if a pointer event arrives
+ * before its first frame: the frame its event queue asked for is skipped
+ * while the stage is not mapped yet, and with the event still queued no
+ * other is ever asked for (clutter-stage.c, update_scheduled). So from the
+ * moment the guest makes a screen-sized picture until it shows something
+ * on it, pointer movement is held back (input_pointer_hold()): at most
+ * VGPU_FIRST_MAKE ms until it is shown, VGPU_FIRST_DRAW ms while it is
+ * shown and black. "Something": 1/VGPU_FIRST_PART of it not black, more
+ * than a pointer drawn in software. */
+#define VGPU_FIRST_MAKE   3000u
+#define VGPU_FIRST_DRAW   20000u
+#define VGPU_FIRST_PART   50u
 #define VGPU_F_VIRGL      1u              /* VIRTIO_GPU_F_VIRGL: 3D offered */
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
@@ -183,6 +196,7 @@ typedef struct {
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
     uint32_t fmt3d, bind, flags, samples;   /* 3D: as created (a snapshot makes it again from them) */
+    uint8_t unseen;                /* has shown nothing but black yet: 1 made, 2 put on a screen (vgpu_first_wait()) */
 } VgpuRes;
 /* One scanout (a monitor): the size asked of the guest, what it shows. */
 typedef struct {
@@ -238,6 +252,7 @@ struct vgpu_state {
     uint64_t errors;                /* answers other than OK_* */
     uint32_t last_err_cmd, last_err;
     uint64_t work;                  /* bytes of work in this vgpu_run() */
+    int first_wait;                 /* pointer movement is held for a first picture */
     uint32_t more;                  /* bit q: queue q has commands left for vgpu_poll() */
     uint64_t pauses;                /* batches cut short by the budget */
     /* Queued 3D streams (Gpu3dBackend.submit_async): the last one's job

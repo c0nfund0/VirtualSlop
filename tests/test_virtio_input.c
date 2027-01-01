@@ -271,6 +271,36 @@ static void test_events(void)
     CHECK(n >= 15 && e[9].value == 0 && e[10].value == 32767 && e[11].code == 0x111 && e[12].code == 0x112 && e[13].type == 2 &&
           e[13].value == 127 && e[14].type == 0, "clamped to 0/32767, right + middle, wheel clamped to 127");
 
+    /* movement held back (a desktop is starting): buttons, the wheel and keys are not */
+    input_tablet_event(100, 100, 0, 0);
+    (void)drain(&tb, e, 256);
+    input_pointer_hold(60000);
+    input_tablet_event(1000, 1000, 0, 0);
+    input_tablet_event(2000, 2100, 0, 0);
+    input_pointer_poll();
+    CHECK(input_pointer_held() && drain(&tb, e, 256) == 0, "held: movement does not reach the guest");
+    input_tablet_event(3000, 3100, 1, 0);
+    n = drain(&tb, e, 256);
+    CHECK(n == 4 && e[0].value == 3000 && e[1].value == 3100 && e[2].code == 0x110, "held: a button goes through, with its place (%d)", n);
+    input_tablet_event(4000, 4100, 1, 0);
+    CHECK(drain(&tb, e, 256) == 0, "held: dragging is movement");
+    input_tablet_event(4000, 4100, 1, 1);
+    CHECK(drain(&tb, e, 256) == 4, "held: the wheel goes through");
+    input_tablet_event(5000, 5100, 1, 0);
+    input_tablet_event(6000, 6100, 1, 0);
+    input_pointer_hold(0);
+    n = drain(&tb, e, 256);
+    CHECK(n == 3 && e[0].value == 6000 && e[1].value == 6100, "released: the last position, once (%d)", n);
+    input_tablet_event(7000, 7100, 0, 0);
+    CHECK(!input_pointer_held() && drain(&tb, e, 256) == 4, "released: as before");
+    input_pointer_hold(1);
+    input_tablet_event(8000, 8100, 0, 0);
+    uint64_t t0 = host_ns();
+    while (host_ns() - t0 < 3000000) { }
+    input_pointer_poll();
+    (void)drain(&tb, e, 256);
+    CHECK(!input_pointer_held() && e[0].value == 8000, "the hold ends by itself, its position sent");
+
     /* status queue: an LED event from the driver, taken back unread */
     uint8_t led[8] = { 0x11, 0, 1, 0, 1, 0, 0, 0 };
     g_put(kb.buf + 0x1000, led, 8);

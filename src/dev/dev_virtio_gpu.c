@@ -6,6 +6,7 @@
 #include "dev/dev_vga.h"
 #include "dev/dev_display.h"
 #include "dev/vgpu_replay.h"
+#include "core/input.h"
 
 #define VGPU_MAX_ENTRIES  16384u
 
@@ -268,6 +269,32 @@ static uint32_t vgpu_refuse3d(const char *why, uint32_t id, uint32_t w, uint32_t
     }
     return VGPU_RESP_ERR_OUT_OF_MEMORY;
 }
+/* A first picture is on its way (dev_virtio_gpu.h): r was made or put on a
+ * screen. Small ones (cursors, icons) do not count. */
+static void vgpu_first_wait(VgpuRes *r, uint32_t ms)
+{
+    if (r->w < VGPU_REQ_MIN_W || r->h < VGPU_REQ_MIN_H) return;
+    r->unseen = 1;
+    vgpu.first_wait = 1;
+    input_pointer_hold(ms);
+}
+static void vgpu_first_end(void)
+{
+    if (!vgpu.first_wait) return;
+    vgpu.first_wait = 0;
+    input_pointer_hold(0);
+}
+/* r's pixels changed on a screen: is it still black? */
+static void vgpu_first_look(VgpuRes *r)
+{
+    if (!r->unseen || !r->px) return;
+    uint64_t n = (uint64_t)r->w * r->h, lit = 0;
+    for (uint64_t i = 0; i < n && lit * VGPU_FIRST_PART < n; i++)
+        lit += (r->px[i * 4 + r->ri] | r->px[i * 4 + r->gi] | r->px[i * 4 + r->bi]) != 0;
+    if (lit * VGPU_FIRST_PART < n) return;
+    r->unseen = 0;
+    vgpu_first_end();
+}
 static uint32_t vgpu_cmd_create(const uint8_t *q)
 {
     uint32_t id = vg_u32(q + 24), fmt = vg_u32(q + 28), w = vg_u32(q + 32), h = vg_u32(q + 36);
@@ -282,7 +309,7 @@ static uint32_t vgpu_cmd_create(const uint8_t *q)
     if (vgpu_3d_on()) {
         uint32_t rc = vgpu_create3d(id, VGPU_TARGET_2D, fmt, VGPU_BIND_RENDER_TARGET, w, h, 1, 1, 0, 0, VGPU_FLAG_Y_0_TOP);
         VgpuRes *r3 = rc == VGPU_RESP_OK_NODATA ? vgpu_find(id) : NULL;
-        if (r3) r3->from2d = 1;
+        if (r3) { r3->from2d = 1; vgpu_first_wait(r3, VGPU_FIRST_MAKE); }
         return rc;
     }
     uint64_t bytes = (uint64_t)w * h * 4;
@@ -295,6 +322,7 @@ static uint32_t vgpu_cmd_create(const uint8_t *q)
     t.id = id; t.fmt = fmt; t.w = w; t.h = h;
     *r = t;
     vgpu.mem_used += bytes;
+    vgpu_first_wait(r, VGPU_FIRST_MAKE);
     return VGPU_RESP_OK_NODATA;
 }
 
@@ -397,6 +425,11 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
         r->px = (uint8_t *)calloc(1, (size_t)bytes);
         if (!r->px) return VGPU_RESP_ERR_OUT_OF_MEMORY;
         vgpu.mem_used += bytes;
+        r->unseen = 1;
+    }
+    if (r->unseen == 1) {   /* once: two black pictures shown in turn do not hold it for ever */
+        vgpu_first_wait(r, VGPU_FIRST_DRAW);
+        r->unseen = 2;
     }
     if (r->is3d && gpu3d_backend && gpu3d_backend->read_rect_async && id != so->res) {
         /* shown once its pixels are here: its first read-back (vgpu_pf_done()) */
@@ -431,6 +464,8 @@ static void vgpu_flush_show(VgpuRes *r, uint64_t x, uint64_t y, uint64_t w, uint
             memcpy(r->px + ((y + j) * r->w + x) * 4, tmp + (size_t)j * w * 4, (size_t)w * 4);
     for (uint32_t s = 0; s < vgpu.nscan; s++) {   /* the part of it on each screen showing it, in that screen's coordinates */
         const VgpuScanout *so = &vgpu.so[s];
+        if (r->id != so->res && r->id != so->next.res) continue;
+        vgpu_first_look(r);
         if (r->id != so->res) continue;
         int64_t x0 = (int64_t)x, y0 = (int64_t)y, x1 = x0 + (int64_t)w, y1 = y0 + (int64_t)h;
         int64_t sx0 = so->x, sy0 = so->y, sx1 = sx0 + so->w, sy1 = sy0 + so->h;
@@ -1001,6 +1036,7 @@ static void vgpu_notify(VirtioDev *v, int qi) { if (qi == 0 || qi == 1) vgpu_run
 /* From machine_poll(): the commands a long batch left. */
 void vgpu_poll(void)
 {
+    if (vgpu.first_wait) input_pointer_poll();
     if ((vgpu.held_n || vgpu.async_last || vgpu.pf_n) && gpu3d_backend) vgpu_held_flush(0);   /* fenced answers, read-backs */
     for (uint32_t s = 0; s < VGPU_MAX_SCANOUTS; s++)
         if (vgpu.so[s].next.res && host_ns() - vgpu.so[s].next.t > 100000000ULL) {   /* no flush of it came: shown anyway */
@@ -1035,6 +1071,7 @@ static void vgpu_reset(VirtioDev *v)
 {
     (void)v;
     if (vgpu_trace_on()) fprintf(stderr, "vgpu: device reset\n");
+    vgpu_first_end();
     vgpu_async_drop();
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     if (vgpu_3d_on())

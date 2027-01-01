@@ -29,6 +29,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #endif
 #include "control_stub.h"
 #include "dev/vgpu_replay.h"
+#include "core/input.h"
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -2058,6 +2059,40 @@ static void test_monitor_plug(void)
     CHECK(drv_setup(), "back to one monitor");
 }
 
+/* A desktop's first picture (dev_virtio_gpu.h): pointer movement is held
+ * from a screen-sized resource's making until it shows something. */
+static void test_first_picture(void)
+{
+    enum { W = 640, H = 480, N = W * H };
+    CHECK(drv_setup(), "reset");
+    CHECK(!input_pointer_held(), "nothing held after a reset");
+    CHECK(create(70, 2, 64, 64) == OK && !input_pointer_held(), "a cursor-sized resource holds nothing");
+    CHECK(create(71, 2, W, H) == OK && input_pointer_held(), "a screen-sized one holds movement");
+    uint64_t ad = 8u << 20; uint32_t ln = N * 4;
+    static uint32_t px[N];
+    for (int i = 0; i < N; i++) px[i] = 0xFF000000u;   /* black, the unused byte set */
+    g_put(ad, px, sizeof px);
+    CHECK(attach(71, 1, &ad, &ln) == OK && transfer(71, 0, 0, W, H, 0) == OK, "black pixels");
+    CHECK(scanout(0, 71, 0, 0, W, H) == OK && flush(71, 0, 0, W, H) == OK && input_pointer_held(), "shown black: still held");
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) px[y * W + x] = 0xFFFFFFFFu;
+    g_put(ad, px, sizeof px);
+    CHECK(transfer(71, 0, 0, W, H, 0) == OK && flush(71, 0, 0, W, H) == OK && input_pointer_held(), "a pointer drawn on it: still held");
+    for (int i = 0; i < N / 10; i++) px[i] = 0xFF2C001Eu;
+    g_put(ad, px, sizeof px);
+    CHECK(transfer(71, 0, 0, W, H, 0) == OK && flush(71, 0, 0, W, H) == OK && !input_pointer_held(), "a picture: no longer held");
+    memset(px, 0, sizeof px);
+    g_put(ad, px, sizeof px);
+    CHECK(transfer(71, 0, 0, W, H, 0) == OK && flush(71, 0, 0, W, H) == OK && !input_pointer_held(), "black again later (a fade): not held");
+    CHECK(scanout(0, 0, 0, 0, 0, 0) == OK && scanout(0, 71, 0, 0, W, H) == OK && !input_pointer_held(), "the screen off and on: not held");
+    /* two that stay black, shown in turn (a video player's): held once each, by time */
+    CHECK(create(72, 2, W, H) == OK && create(73, 2, W, H) == OK, "two more");
+    CHECK(scanout(0, 72, 0, 0, W, H) == OK && scanout(0, 73, 0, 0, W, H) == OK && input_pointer_held(), "held");
+    input_pointer_hold(0);   /* as its time's end */
+    CHECK(scanout(0, 72, 0, 0, W, H) == OK && scanout(0, 73, 0, 0, W, H) == OK && !input_pointer_held(), "not again");
+    CHECK(create(74, 2, W, H) == OK && input_pointer_held(), "a new one: held");
+    CHECK(drv_setup() && !input_pointer_held(), "a device reset ends it");
+}
+
 int main(void)
 {
 #ifdef VGPU_RACE
@@ -2092,6 +2127,7 @@ int main(void)
     fprintf(stderr, "-- layout\n");  test_monitor_layout();
     fprintf(stderr, "-- plug\n");    test_monitor_plug();
     fprintf(stderr, "-- drag\n");    test_drag();
+    fprintf(stderr, "-- first picture\n"); test_first_picture();
     fprintf(stderr, "-- replay\n");  test_replay();
     fprintf(stderr, "-- 3d\n");      test_3d();
     fprintf(stderr, "-- async\n");   test_async();

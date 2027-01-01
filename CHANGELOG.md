@@ -363,6 +363,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   back to it from another program just as one of its windows closed: it
   read the library again at once and freed the VM it was working on. Now it
   reads it when it is idle.
+- Ubuntu 24.04 (GNOME 46) could stay on a black screen after the login, or
+  instead of the login screen, until you switched to a text console and
+  back. It is a fault in GNOME: when the mouse moves just before its first
+  picture, it never draws one. vslop now holds mouse movement back while
+  the guest's new screen is still black (20 seconds at most; buttons, the
+  wheel and the keyboard are not held).
 - Linux guests with GNOME on Wayland (Ubuntu): a gear icon no longer blinks
   in the dock every second while the guest agent runs. The agent looked at
   the clipboard once a second with `wl-paste`, which has to open a tiny
