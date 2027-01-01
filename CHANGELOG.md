@@ -350,6 +350,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- vslop-manager could crash, or act on the wrong VM's name, when you came
+  back to it from another program just as one of its windows closed: it
+  read the library again at once and freed the VM it was working on. Now it
+  reads it when it is idle.
 - Linux guests with GNOME on Wayland (Ubuntu): a gear icon no longer blinks
   in the dock every second while the guest agent runs. The agent looked at
   the clipboard once a second with `wl-paste`, which has to open a tiny

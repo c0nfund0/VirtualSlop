@@ -75,6 +75,7 @@
 #endif
 #define WPATH 2048
 #define WM_APP_EXITED (WM_APP + 1)
+#define WM_APP_REREAD (WM_APP + 42)  /* the library is read again, from the message loop */
 #define MAX_RUN 64
 #define STOP_WAIT_MS 10000
 #define LOG_TAIL (256 * 1024)
@@ -651,8 +652,10 @@ static void list_state(int i)
     int row = lbl_row_of(i);
     if (row >= 0) row_state(row, state);   /* else not shown (the filter) */
 }
+static unsigned g_list_reads;   /* --selftest: how often */
 static void list_refresh(const wchar_t *keep)
 {
+    g_list_reads++;
     wchar_t sel[WPATH] = L"";
     int s = selected();
     if (keep) wcscpy(sel, keep);
@@ -4586,8 +4589,13 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         return TRUE;
     }
     case WM_ACTIVATEAPP:   /* back from a terminal: vslop start/stop may have changed states (not under a modal dialog, which holds a VM) */
-        if (w && g_list && IsWindowEnabled(d)) list_refresh(NULL);
+        /* posted: this one is also sent while a dialog closes, in the middle
+         * of a function that still holds a VM of the list read before */
+        if (w && g_list && IsWindowEnabled(d)) PostMessageW(d, WM_APP_REREAD, 0, 0);
         return FALSE;
+    case WM_APP_REREAD:
+        if (g_list && IsWindowEnabled(d)) list_refresh(NULL);
+        return TRUE;
     case WM_APP_EXITED: on_exited((int)w); return TRUE;
     case WM_APP_VMOPDONE: vo_save_done((VoJob *)l); return TRUE;
     case WM_APP_CLPROG: free((void *)l); return TRUE;   /* Save state's lines: only the end is shown */
@@ -5785,8 +5793,17 @@ static int selftest(const wchar_t *libarg)
             SendMessageW(g_main, WM_COMMAND, IDC_PAUSE, 0);
             ST(!g_run[sl].paused, "Resume after it");
         }
+        {   /* back from another program: the list is read again, but not inside the message that says so */
+            unsigned n0 = g_list_reads;
+            SendMessageW(g_main, WM_ACTIVATEAPP, 1, 0);
+            ST(g_list_reads == n0, "activated: the VMs stay until the message loop runs");
+            pump(300, NULL);
+            ST(g_list_reads > n0, "activated: then the library is read again");
+        }
         if (sl >= 0) {   /* a running VM's CPUs and limit (0.7): `cpu` (the stand-in's answers) */
-            const VmItem *vi = &g_vms[i1];
+            static VmItem vcopy;   /* the list may be read again below, as windows close */
+            vcopy = g_vms[i1];
+            const VmItem *vi = &vcopy;
             static MgrVm was;
             static VmItem now;
             char out[3000];
@@ -5867,7 +5884,9 @@ static int selftest(const wchar_t *libarg)
             }
         }
         if (sl >= 0) {   /* Size... of the running VM's disks (0.7): `disk list`, `disk grow` (the stand-in's answers) */
-            const VmItem *vi = &g_vms[i1];
+            static VmItem vcopy;   /* the list may be read again below, as windows close */
+            vcopy = g_vms[i1];
+            const VmItem *vi = &vcopy;
             MgdGrow g;
             char why[1400];
             ST(mgd_grow_ask(vi, "D:\\VMs\\DISK.img", &g, why, sizeof why, 5000) && g.grow && !strcmp(g.id, "hd") && g.mb == 2048, "disk list: the boot disk: %s", why);
