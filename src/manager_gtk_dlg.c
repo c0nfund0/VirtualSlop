@@ -546,9 +546,8 @@ void gm_do_export(const GmVm *v)
             out = NULL;
             code = gm_job_run_dialog(GTK_WINDOW(d), "Export as an appliance", "Exporting...", run, "Stop the export? The appliance is not written.", &out);
             if (code == GM_JOB_CANCELLED) {   /* ".NAME.ova.part" beside the appliance (disk/ova_export.c) */
-                struct stat st;
                 const char *b = strrchr(file, '/') + 1;
-                if (snprintf(part, sizeof part, "%.*s.%s.part", (int)(b - file), file, b) < (int)sizeof part && lstat(part, &st) == 0 && S_ISREG(st.st_mode)) unlink(part);
+                if (snprintf(part, sizeof part, "%.*s.%s.part", (int)(b - file), file, b) < (int)sizeof part) unlink(part);
             } else if (code == 0) gm_status("Exported to %s", file);
             else gm_say(GTK_WINDOW(d), GTK_MESSAGE_WARNING, "The VM was not exported.\n\n%s", out && out[0] ? out : "vslop export failed.");
             g_free(out);

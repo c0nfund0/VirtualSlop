@@ -15,6 +15,7 @@
 #include "manager_cpu.h"
 #include "manager_disk.h"
 #include "manager_mem.h"
+#include <fcntl.h>
 #include <sys/stat.h>
 
 #define ROWS 2
@@ -288,8 +289,10 @@ static unsigned long long disk_bytes(const char *path)
     unsigned long long v = 0;
     struct stat st;
     const char *dot = strrchr(path, '.');
-    FILE *f = stat(path, &st) == 0 && S_ISREG(st.st_mode) ? fopen(path, "rbe") : NULL;
-    if (!f) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);   /* O_NONBLOCK: a FIFO does not hold us up */
+    if (fd < 0) return 0;
+    FILE *f = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : NULL;
+    if (!f) { close(fd); return 0; }
     size_t n = fread(b, 1, sizeof b, f);
     fclose(f);
     if (n == sizeof b && b[0x40] == 0x7F && b[0x41] == 0x10 && b[0x42] == 0xDA && b[0x43] == 0xBE) {

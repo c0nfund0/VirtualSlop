@@ -350,8 +350,7 @@ static int fill_del_list(GtkWidget *d, const char *name) { (void)d; return strcm
 static int fill_del_all(GtkWidget *d, const char *name) { tick(d, "all", 1); shot(d, "delete-files"); return fill_del_list(d, name); }
 static void t_delete(void)
 {
-    FILE *f = fopen(libp("Test VM", "mine.txt"), "w");   /* the owner's own file stays */
-    if (f) fclose(f);
+    g_file_set_contents_full(libp("Test VM", "mine.txt"), "", 0, G_FILE_SET_CONTENTS_NONE, 0600, NULL);   /* the owner's own file stays */
     sel("Test VM", 0, 5);
     g_fill = fill_del_all;
     expect("not made by the manager", 1);

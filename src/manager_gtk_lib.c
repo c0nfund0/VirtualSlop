@@ -28,6 +28,7 @@
 #endif
 #include "disk/linked_clones.h"
 #include "version.h"
+#include <fcntl.h>
 #include <glib/gstdio.h>
 
 GmEnv gm_env;
@@ -443,22 +444,21 @@ static int gm_links_ok(const char *dir, char *msg, size_t msgn)
 }
 /* the plain files of dir (links themselves, not their targets), one
  * Snapshots folder too, then dir */
-void gm_rm_plain(const char *dir, int snapshots)
+static void rm_plain_at(int at, const char *name, int snapshots)
 {
-    struct stat st;
-    if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return;
-    DIR *d = opendir(dir);
-    if (!d) return;
+    /* by descriptors: a folder swapped for a link meanwhile is not followed */
+    int fd = openat(at, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    DIR *d = fd >= 0 ? fdopendir(fd) : NULL;
+    if (!d) { if (fd >= 0) close(fd); return; }
     struct dirent *e;
     while ((e = readdir(d))) {
-        char p[MGR_PATH];
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !mgr_join(dir, e->d_name, p, sizeof p) || lstat(p, &st) != 0) continue;
-        if (!S_ISDIR(st.st_mode)) unlink(p);
-        else if (snapshots && !strcmp(e->d_name, "Snapshots")) gm_rm_plain(p, 0);
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (unlinkat(fd, e->d_name, 0) != 0 && snapshots && !strcmp(e->d_name, "Snapshots")) rm_plain_at(fd, e->d_name, 0);   /* unlinkat() leaves folders */
     }
     closedir(d);
-    rmdir(dir);
+    unlinkat(at, name, AT_REMOVEDIR);
 }
+void gm_rm_plain(const char *dir, int snapshots) { rm_plain_at(AT_FDCWD, dir, snapshots); }
 int gm_vm_delete(const GmVm *v, int disks, char *msg, size_t msgn)
 {
     static const char *const mine[] = { "vm.cfg", "vm.cfg.bak", "manager.cfg", "console.log", "console.old.log", "running.pid", MGR_LABELS_FILE };
