@@ -16,16 +16,24 @@
 #      (vslop-agent --clock-service): it sets the guest's clock after the
 #      VM stood still (a pause, the host asleep, a snapshot load), also with
 #      no one logged in, and for the desktop agent, which may not  (root)
-#   5. starts the agent and checks that it talks to vslop
+#   5. "Send to VirtualSlop host" in the right-click menu of the file
+#      managers that are here: Nemo, Dolphin and Thunar for every user
+#      (files in /usr/local/share, which run the root copy of the agent;
+#      root), GNOME Files and Caja, which read scripts only from the home
+#      folder, for this user
+#   6. starts the agent and checks that it talks to vslop
 # All root steps are one sudo call (one password prompt). Run it again at
 # any time: what is already in place is left alone.
 #
-#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock] [--gpup]
+#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock] [--no-send] [--gpup]
+#   sh install.sh --remove-send
 #     --no-packages  install no packages (say which are missing)
 #     --no-root      no sudo at all: print the commands to run as root
 #     --no-start     do not start the agent now (it starts at the next login)
 #     --no-clock     no clock service (the guest's clock is then set only by
 #                    NTP, or by the agent if it has CAP_SYS_TIME)
+#     --no-send      no right-click entries
+#     --remove-send  take the right-click entries away again, nothing else
 #     --gpup         also prepare the guest for the host's GPU under vslop's
 #                    HCS engine (-engine hcs -gpu partition): gpup/
 #                    vslop-gpup.sh setup (dkms, Microsoft's dxgkrnl driver,
@@ -85,20 +93,61 @@ WantedBy=multi-user.target"
 say() { echo "vslop-tools: $*"; }
 die() { say "$*"; exit 1; }
 
-no_pkg=0 no_root=0 no_start=0 no_clock=0 gpup=0
+no_pkg=0 no_root=0 no_start=0 no_clock=0 gpup=0 no_send=0 remove_send=0
 for a in "$@"; do
     case $a in
     --no-packages) no_pkg=1 ;;
     --no-root) no_root=1 ;;
     --no-start) no_start=1 ;;
     --no-clock) no_clock=1 ;;
+    --no-send) no_send=1 ;;
+    --remove-send) remove_send=1 ;;
     --gpup) gpup=1 ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
-    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock, --gpup)" ;;
+    -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
+    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock, --no-send, --remove-send, --gpup)" ;;
     esac
 done
 [ "$(id -u)" != 0 ] || die "run this as your own desktop user, not as root (it uses sudo for the system steps): sh $0"
 [ -n "${HOME:-}" ] || die "HOME is not set"
+
+# ---- the right-click entries (file-manager/ on this disc)
+SEND_NAME="Send to VirtualSlop host"   # the script's name is the menu's text
+send_dst() {   # send_dst PROGRAM: the entry's path on the system
+    case $1 in
+    nemo) echo /usr/local/share/nemo/actions/vslop-send.nemo_action ;;
+    dolphin) echo /usr/local/share/kio/servicemenus/vslop-send-dolphin.desktop ;;
+    thunar) echo /usr/local/share/Thunar/sendto/vslop-send-thunar.desktop ;;
+    esac
+}
+send_script_dir() {   # where GNOME Files and Caja look for this user's scripts
+    case $1 in
+    nautilus) echo "${XDG_DATA_HOME:-$HOME/.local/share}/nautilus/scripts" ;;
+    caja) echo "${XDG_CONFIG_HOME:-$HOME/.config}/caja/scripts" ;;
+    esac
+}
+if [ $remove_send = 1 ]; then
+    for p in nautilus caja; do
+        f="$(send_script_dir $p)/$SEND_NAME"
+        [ -f "$f" ] || [ -L "$f" ] || continue
+        rm -f "$f" || die "cannot remove $f"
+        say "removed $f"
+    done
+    set --
+    for p in nemo dolphin thunar; do
+        [ -f "$R$(send_dst $p)" ] && set -- "$@" "$R$(send_dst $p)"
+    done
+    # the root copy of the agent stays while the clock service runs it
+    [ -f "$R$SVC_BIN" ] && [ ! -f "$R$UNIT_FILE" ] && set -- "$@" "$R$SVC_BIN"
+    if [ $# = 0 ]; then say "no right-click entries left"; exit 0; fi
+    if [ $no_root = 1 ] || ! command -v sudo >/dev/null 2>&1; then
+        say "as root, run:"
+        echo "  rm -f $*"
+        exit 0
+    fi
+    say "removing $* needs root; asking sudo"
+    sudo rm -f "$@" || die "not removed"
+    exit 0
+fi
 
 # ---- what is there
 port_dev=""
@@ -217,11 +266,33 @@ NoDisplay=true
 DESK
 say "installed $bin/vslop-agent; it starts at every desktop login"
 
+# ---- the right-click entries of GNOME Files and Caja: this user's scripts
+if [ $no_send = 0 ]; then
+    for p in nautilus caja; do
+        command -v $p >/dev/null 2>&1 || continue
+        d=$(send_script_dir $p)
+        # a new file renamed over the old one: a link there is not followed
+        if mkdir -p "$d" && rm -f "$d/.vslop-send.new" && cp "$here/file-manager/vslop-send-script.sh" "$d/.vslop-send.new" &&
+           chmod 755 "$d/.vslop-send.new" && mv -f "$d/.vslop-send.new" "$d/$SEND_NAME"; then
+            say "$p: right-click > Scripts > $SEND_NAME (for this user)"
+        else
+            say "$p: cannot write \"$d/$SEND_NAME\": no right-click entry"
+        fi
+    done
+fi
+
 # ---- the root steps, in one sudo call
 # shellcheck disable=SC2016  # expanded by the root shell, not here
 ROOT_SCRIPT='
-R=$1 pm=$2 rule=$3 rule_file=$4 svc_from=$5 svc_bin=$6 unit=$7 unit_file=$8; shift 8
+R=$1 pm=$2 rule=$3 rule_file=$4 bin_from=$5 svc_bin=$6 unit=$7 unit_file=$8; shift 8
 rc=0
+# right-click entries: pairs of file and place, up to "--"
+while [ "$1" != -- ]; do
+    echo "vslop-tools: writing $2"
+    mkdir -p "$R${2%/*}" && cp "$1" "$R$2.new" && chmod 644 "$R$2.new" && mv -f "$R$2.new" "$R$2" || rc=1
+    shift 2
+done
+shift
 if [ $# -gt 0 ]; then
     echo "vslop-tools: installing $* with $pm"
     case $pm in
@@ -241,10 +312,13 @@ if [ -n "$rule" ]; then
     udevadm trigger --action=change --subsystem-match=virtio-ports || rc=1
     udevadm trigger --action=add --subsystem-match=cpu || rc=1
 fi
-if [ -n "$svc_from" ]; then
-    echo "vslop-tools: installing the clock service ($unit_file, $svc_bin)"
-    if mkdir -p "$R${svc_bin%/*}" "$R${unit_file%/*}" && cp "$svc_from" "$R$svc_bin.new" && chmod 755 "$R$svc_bin.new" &&
-       mv -f "$R$svc_bin.new" "$R$svc_bin" && printf "%s\n" "$unit" > "$R$unit_file"; then
+if [ -n "$bin_from" ]; then
+    echo "vslop-tools: installing $svc_bin"
+    mkdir -p "$R${svc_bin%/*}" && cp "$bin_from" "$R$svc_bin.new" && chmod 755 "$R$svc_bin.new" && mv -f "$R$svc_bin.new" "$R$svc_bin" || exit 1
+fi
+if [ -n "$unit" ]; then
+    echo "vslop-tools: installing the clock service ($unit_file)"
+    if mkdir -p "$R${unit_file%/*}" && printf "%s\n" "$unit" > "$R$unit_file"; then
         systemctl daemon-reload && systemctl enable vslop-clock.service && systemctl restart vslop-clock.service || rc=1
     else
         rc=1
@@ -256,7 +330,7 @@ root_rule=""
 [ $need_rule = 1 ] && root_rule=$RULE
 # the clock service: where systemd runs; again only when the program or the
 # unit changed
-svc_from=""
+svc_from="" bin_from="" new_unit=""
 if [ $no_clock = 1 ]; then
     say "no clock service (--no-clock)"
 elif [ ! -d "$R/run/systemd/system" ]; then
@@ -264,14 +338,34 @@ elif [ ! -d "$R/run/systemd/system" ]; then
 elif cmp -s "$bin/vslop-agent" "$R$SVC_BIN" && [ "$(cat "$R$UNIT_FILE" 2>/dev/null)" = "$UNIT" ]; then
     say "clock service already in place"
 else
-    svc_from=$bin/vslop-agent
+    svc_from=$bin/vslop-agent bin_from=$svc_from new_unit=$UNIT
 fi
-steps="${pkgs:+packages ($pkgs), }${root_rule:+the udev rules for the agent port and added CPUs, }${svc_from:+the clock service, }"
+# the right-click entries every user gets; they run the same root copy
+sends=""
+if [ $no_send = 0 ]; then
+    for p in nemo dolphin thunar; do
+        command -v $p >/dev/null 2>&1 || continue
+        d=$(send_dst $p)
+        cmp -s "$bin/vslop-agent" "$R$SVC_BIN" || bin_from=$bin/vslop-agent
+        cmp -s "$here/file-manager/${d##*/}" "$R$d" || sends="$sends $p"
+        case $p in
+        nemo) say "nemo: right-click > $SEND_NAME" ;;
+        dolphin) say "dolphin: right-click > $SEND_NAME (KDE Frameworks 5.85 or later)" ;;
+        thunar) say "thunar: right-click > Send To > VirtualSlop host" ;;
+        esac
+    done
+    command -v notify-send >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 ||
+        say "no notify-send here: the right-click entry sends, but cannot say how it went (package libnotify-bin or libnotify)"
+fi
+steps="${pkgs:+packages ($pkgs), }${root_rule:+the udev rules for the agent port and added CPUs, }${svc_from:+the clock service, }${sends:+right-click entries ($SEND_NAME), }"
+[ -n "$bin_from" ] && [ -z "$svc_from$sends" ] && steps="${steps}the agent's root copy, "
 if [ -n "$steps" ]; then
     if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
         say "system steps need root: ${steps%, }; asking sudo"
+        set -- --
+        for p in $sends; do d=$(send_dst "$p"); set -- "$here/file-manager/${d##*/}" "$d" "$@"; done
         # shellcheck disable=SC2086  # $pkgs: one word per package
-        if ! sudo sh -c "$ROOT_SCRIPT" vslop-install "$R" "$pm" "$root_rule" "$RULE_FILE" "$svc_from" "$SVC_BIN" "$UNIT" "$UNIT_FILE" $pkgs; then
+        if ! sudo sh -c "$ROOT_SCRIPT" vslop-install "$R" "$pm" "$root_rule" "$RULE_FILE" "$bin_from" "$SVC_BIN" "$new_unit" "$UNIT_FILE" "$@" $pkgs; then
             say "a system step failed (see above); the rest goes on"
         fi
     else
@@ -283,8 +377,9 @@ if [ -n "$steps" ]; then
             echo "  udevadm trigger --action=change --subsystem-match=virtio-ports"
             echo "  udevadm trigger --action=add --subsystem-match=cpu"
         fi
+        [ -n "$bin_from" ] && echo "  install -D -m 755 $bin_from $SVC_BIN"
+        for p in $sends; do d=$(send_dst "$p"); echo "  install -D -m 644 '$here/file-manager/${d##*/}' $d"; done
         if [ -n "$svc_from" ]; then
-            echo "  install -D -m 755 $svc_from $SVC_BIN"
             echo "  systemctl daemon-reload; systemctl enable --now vslop-clock.service"
             echo "  with $UNIT_FILE (written before the systemctl lines) holding:"
             printf '%s\n' "$UNIT" | sed 's/^/    /'
@@ -354,5 +449,6 @@ case $st in
 *) say "copy and paste works both ways now" ;;
 esac
 say "files from the host land in ~/Downloads/vslop;"
-say "  send files to the host with: vslop-agent send FILE..."
+say "  send files to the host with a right-click (above) or: vslop-agent send FILE...;"
+say "  both need file transfer on for this VM (off by default; Settings, Shared folders, Drag and drop)"
 exit 0

@@ -23,9 +23,20 @@ says whether it is connected. Where systemd runs it also installs the
 clock service (vslop-clock.service: the guest's clock set again after the
 VM was paused, the host slept or a snapshot was loaded). Safe to run
 again. Options: --no-packages, --no-root (prints the root commands
-instead), --no-start, --no-clock, --gpup (below).
-Files from the host land in ~/Downloads/vslop; send one to the host with
+instead), --no-start, --no-clock, --no-send, --gpup (below).
+Files from the host land in ~/Downloads/vslop. Send files to the host by
+right-click on them (install.sh adds the entry for the file managers it
+finds; run it again after installing another):
+    GNOME Files, Caja:  Scripts > Send to VirtualSlop host (for you only)
+    Thunar:             Send To > VirtualSlop host
+    Nemo, Dolphin:      Send to VirtualSlop host
+or with
     vslop-agent send FILE...
+A notification says whether they arrived (notify-send: libnotify-bin on
+Debian and Ubuntu). Both ways need file transfer on for the VM, which is
+off by default: in vslop-manager Settings, Shared folders, Drag and drop,
+or vslop -agent-files both. Folders: zip them first. To take the entries
+away: sh install.sh --remove-send
 Is it connected?   vslop-agent status
 "no agent port": vslop was started with -agent off (or -noagent, or
 -profile secure).

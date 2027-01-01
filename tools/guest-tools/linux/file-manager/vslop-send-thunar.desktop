@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Thunar: right-click > Send To > VirtualSlop host.
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=VirtualSlop host
+Icon=document-send
+Exec=/usr/local/libexec/vslop-agent/vslop-agent send --notify -- %F
+NoDisplay=true

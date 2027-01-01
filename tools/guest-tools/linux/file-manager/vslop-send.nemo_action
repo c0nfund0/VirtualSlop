@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Nemo: right-click > Send to VirtualSlop host. URIs, not paths: percent-
+# encoded, they reach the program whole whatever the name holds (the older
+# Nemo versions do not quote every character of a path).
+[Nemo Action]
+Name=Send to VirtualSlop host
+Comment=Copy the selected files to the host's folder for this VM
+Exec=/usr/local/libexec/vslop-agent/vslop-agent send --notify --uri -- %U
+Icon-Name=document-send
+Selection=notnone
+Extensions=nodirs;
+Quote=double

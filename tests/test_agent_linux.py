@@ -189,6 +189,10 @@ def main():
     if got != gm[-1]:
         raise SystemExit("FAIL: g.bin's MD5 on the host %s, in the guest %s" % (got, gm[-1]))
     log("guest -> host file ok, md5", got)
+    # --wait: back only once the host has it, with a usable exit status
+    sh("cp /tmp/g.bin '/tmp/w %f.bin'; vslop-agent send --wait --uri 'file:///tmp/w%20%25f.bin' && vslop-agent send --wait /nosuch || echo waited=$?", "sentw", 60)
+    if not os.path.exists(os.path.join(xfer, "w %f.bin")) or not re.search(r"\nwaited=1\r?\n", ser.buf):
+        raise SystemExit("FAIL: send --wait returned before the file was on the host, or its exit status")
     # the same name again: never replaced
     sh("vslop-agent send /tmp/g.bin", "sent2")
     until("g (1).bin on the host", lambda: os.path.exists(os.path.join(xfer, "g (1).bin")), 30)

@@ -461,6 +461,7 @@ test: all
 	./tests/test_agent_wlclip.sh
 	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
+	./tests/test_guest_send.sh
 	./tests/test_guest_gpup.sh
 	./tests/test_sign_svc.sh
 	./tests/test_agent_linux.sh
