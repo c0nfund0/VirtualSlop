@@ -200,6 +200,12 @@ static void t_errors(void)
     ask(64); h_avail = 64ull << 30; ask(96); req(PLUG, B(0), 16);
     ask(160); h_avail = 100 * MB;
     CHECK(req(PLUG, B(16), 1) == BUSY && ASKED == 32 * MB && PLUGGED == 32 * MB, "no memory when the guest takes it: BUSY, 96 MB again");
+    /* less than all of it: what fits, in steps of 128 MB */
+    none(); h_avail = 64ull << 30; ask(320); h_avail = (256 + 200) * MB;
+    CHECK(req(PLUG, B(0), 1) == BUSY && ASKED == 128 * MB && !PLUGGED, "200 MB for 256: BUSY, 128 MB offered (%llu)", (unsigned long long)(ASKED / MB));
+    { VmemInfo p; vmem_info(&p); CHECK(p.refused, "the smaller offer is said"); }
+    CHECK(req(PLUG, B(0), 64) == ACK && PLUGGED == 128 * MB, "and taken");
+    none(); h_avail = 64ull << 30; ask(96); req(PLUG, B(0), 16);
     h_avail = 0; CHECK(!vmem_ask(160 * MB, why, sizeof why) && strstr(why, "does not say"), "a host that does not say: %s", why);
     h_avail = 64ull << 30; ask(160); h_plug_fail = 3;
     CHECK(req(PLUG, B(16), 8) == BUSY && PLUGGED == 32 * MB && h_mapped == 16 && ASKED == 32 * MB && !gpa_ptr(B(16), 1), "the fourth block refused: the first three go again");

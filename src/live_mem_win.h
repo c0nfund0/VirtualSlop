@@ -26,7 +26,7 @@ static int live_mem_read(void *ctx, LdRow *r, char *err, size_t n)
         snprintf(r->why, sizeof r->why, "Fixed while this VM runs. To change that: shut it down and set how far its memory \"can grow to\" in "
                                         "vslop-manager, Settings > System.");
     else snprintf(r->why, sizeof r->why, "Not now: %.220s.", m.why);
-    if (strstr(t, " note: the host had no memory")) snprintf(r->note, sizeof r->note, "This PC had no memory free for the last growth: the size before is asked for again.");
+    if (strstr(t, " note: the host had no memory")) snprintf(r->note, sizeof r->note, "This PC had too little memory free for all of the last growth. Free some on the PC, then set the size again.");
     else if (m.now > m.asked) snprintf(r->note, sizeof r->note, "the guest gives back what it can empty");
     return 1;
 }

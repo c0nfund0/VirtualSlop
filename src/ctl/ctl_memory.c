@@ -30,7 +30,7 @@ void ctl_memory_line(char *out, size_t n)
     VmemInfo i;
     const char *why = ctl_memory(&i);
     snprintf(out, n, "start=%llu now=%llu asked=%llu max=%llu step=%llu driver=%s%s%s", MBU(i.start), MBU(i.now), MBU(i.asked), MBU(i.max),
-             MBU(i.block), i.driver ? "running" : "none", why ? " fixed: " : i.refused ? " note: the host had no memory for the last growth" : "",
+             MBU(i.block), i.driver ? "running" : "none", why ? " fixed: " : i.refused ? " note: the host had no memory for all of the last growth" : "",
              why ? why : "");
 }
 

@@ -157,6 +157,23 @@ static void growth_failed(const char *why)
     ask(to);
 }
 
+/* The host has less free than the driver was offered: the offer shrinks to
+ * what fits, in whole VMEM_ALIGN (Linux adds no less). At the start
+ * (-mem-now) the offer is made before anyone asked the host, and 2 GB of
+ * 6 are better than none. 0 = nothing fits, or no more than before. */
+static int growth_fits(void)
+{
+    uint64_t a = vmem_plat->avail(), had = vm.before < vm.asked ? vm.before : plugged();
+    uint64_t to = plugged() + (a > VMEM_HOST_KEEP ? a - VMEM_HOST_KEEP : 0);
+    to -= to % VMEM_ALIGN;
+    if (to <= had || to <= plugged() || to >= vm.asked) return 0;
+    vlog(LOG_WARN, "virtio-mem: the host has %llu MB of memory free: the guest gets %llu MB, not %llu MB", MBU(a),
+         MBU(gpa_total() + to), MBU(gpa_total() + vm.asked));
+    vm.refused = 1;
+    ask(to);
+    return 1;
+}
+
 /* One step of the running request; 1 = it is over (and answered). */
 static int op_step(void)
 {
@@ -230,8 +247,8 @@ static int request(void)
     else {
         char why[200];
         if (host_has(vm.asked - plugged(), why, sizeof why)) { op_start(0, a, end); return 1; }
-        answer(RESP_BUSY, 0);
-        growth_failed(why);
+        answer(RESP_BUSY, 0);   /* the driver looks at the new size and asks again */
+        if (!growth_fits()) growth_failed(why);
     }
     return 1;
 }
@@ -338,7 +355,7 @@ void vmem_stat(char *out, size_t n)
     if (vmem_info(&i))
         snprintf(out, n, "virtio-mem: %llu MB now, %llu MB asked for (%llu to %llu MB, blocks of %llu MB), %s%s", MBU(i.now), MBU(i.asked),
                  MBU(i.start), MBU(i.max), MBU(i.block), i.driver ? "driver running" : "no driver in the guest",
-                 i.refused ? ", the host had no memory for more" : "");
+                 i.refused ? ", the host had too little memory for the last growth" : "");
     else snprintf(out, n, "virtio-mem: none");
     UNLOCK();
 }
