@@ -4877,6 +4877,31 @@ static int st_reap(void)
     return left;
 }
 
+/* --selftest crashed: what, where (offsets in vslop-manager.exe, for
+ * addr2line with its image base added) and the last check that was reached;
+ * else a runner's log has only the exit code */
+static LONG WINAPI st_crashed(EXCEPTION_POINTERS *x)
+{
+    char *base = (char *)GetModuleHandleW(NULL);
+    const EXCEPTION_RECORD *r = x->ExceptionRecord;
+    void *f[40];
+    int n = CaptureStackBackTrace(0, 40, f, NULL);
+    printf("selftest: FAIL crashed: %08lX at %p (vslop-manager.exe+0x%llx), access %llu of %p, thread %lu; after the check at line %d, the last note: %s\n",
+           (unsigned long)r->ExceptionCode, r->ExceptionAddress, (unsigned long long)((char *)r->ExceptionAddress - base),
+           r->NumberParameters > 1 ? (unsigned long long)r->ExceptionInformation[0] : 0ull,
+           r->NumberParameters > 1 ? (void *)r->ExceptionInformation[1] : NULL, (unsigned long)GetCurrentThreadId(), g_st_line, g_st_said);
+    for (int i = 0; i < n; i++) {
+        HMODULE m = NULL;
+        wchar_t w[MAX_PATH] = L"?";
+        char name[MAX_PATH * 3];
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)f[i], &m)) GetModuleFileNameW(m, w, MAX_PATH);
+        const wchar_t *t = wcsrchr(w, L'\\');
+        w2u(t ? t + 1 : w, name, sizeof name);
+        printf("selftest: crash frame %d: %s+0x%llx\n", i, name, (unsigned long long)((char *)f[i] - (char *)m));
+    }
+    fflush(stdout);
+    return EXCEPTION_EXECUTE_HANDLER;   /* ends the process with the exception's code */
+}
 static DWORD WINAPI st_watchdog(LPVOID arg)
 {
     (void)arg;
@@ -8548,6 +8573,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             setvbuf(stdout, NULL, _IONBF, 0);
         } else if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
         g_selftest = 1;
+        SetUnhandledExceptionFilter(st_crashed);
         HANDLE wd = CreateThread(NULL, 0, st_watchdog, NULL, 0, NULL);
         if (wd) CloseHandle(wd);
         int r = selftest(st_lib);
