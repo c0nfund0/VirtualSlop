@@ -36,7 +36,7 @@ checks = 0
 agents = []
 # what the launched entries print goes to a file, the verdict to our output
 real_out = os.fdopen(os.dup(1), "w")
-os.dup2(os.open(os.path.join(B, "entries.log"), os.O_WRONLY | os.O_CREAT, 0o644), 1)
+os.dup2(os.open(os.path.join(B, "entries.log"), os.O_WRONLY | os.O_CREAT, 0o600), 1)
 
 
 def check(ok, what):
