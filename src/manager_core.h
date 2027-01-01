@@ -2602,8 +2602,8 @@ static int mgr_agent_clock(const char *status, char *out, size_t outn)
  * agent_status()), for the details pane: 1 with a short text in out, 0 =
  * no status (an older vslop, no answer). Only fixed phrases are looked
  * for; nothing from the line is copied. */
-#define MGR_AGENT_MISSING "not connected - update the guest tools: in the guest, run install.cmd on the guest tools disc " \
-    "(an agent older than 0.7.0 cannot reach an HCS VM's host)"
+#define MGR_AGENT_MISSING "not connected - update the guest tools: in the guest, run install.cmd (Windows) or " \
+    "install.sh (Linux) from the guest tools disc"
 static int mgr_agent_state(const char *status, char *out, size_t outn)
 {
     if (!outn) return 0;

@@ -243,6 +243,8 @@ def build(src):
     win = os.path.join(tree, "windows")
     shutil.copytree(os.path.join(TPL, "windows"), win)
     shutil.copytree(os.path.join(TPL, "linux"), os.path.join(tree, "linux"))
+    for f in ("install.cmd", "install.sh"):   # in the root: they start the two above
+        shutil.copy(os.path.join(TPL, f), tree)
     extract_drivers(vw, os.path.join(win, "drivers"))
     os.makedirs(os.path.join(win, "agent"))
     shutil.copyfile(AGENT_EXE, os.path.join(win, "agent", "vslop-agent.exe"))

@@ -13,7 +13,7 @@ between minor versions.
 Each change adds a line under **Unreleased** (docs/CODING.md 9). A release
 moves those lines under a new version heading (docs/RELEASING.md).
 
-## Unreleased (after 0.7.0)
+## [Unreleased]
 
 ### Added
 - A VM manager for Linux desktops: `vslop-manager`, a native GTK 3 program
@@ -24,10 +24,6 @@ moves those lines under a new version heading (docs/RELEASING.md).
   deletes VMs, with the snapshot tree and the CPU and memory sliders of a
   running VM. Not yet: the USB page, the update check, importing a
   VirtualBox VM or a command line, packages.
-
-## [Unreleased]
-
-### Added
 - `vslop -resize` also makes VHD and VHDX disks larger, dynamic and fixed
   (a VHD to 2040 GB, the format's limit), whole at every step if vslop or
   the host stops midway (docs/USAGE.md "Disk space"). Refused as for a
@@ -352,6 +348,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   engine (greyed there).
 
 ### Changed
+- The guest tools disc has `install.cmd` (Windows) and `install.sh` (Linux)
+  in its root; the ones in `windows` and `linux` still work.
 - Release packages: the guest agent is only on the guest tools disc
   (`vslop-tools.iso`, in every package), no longer a separate file beside
   vslop.

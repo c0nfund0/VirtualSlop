@@ -5,8 +5,8 @@ Drivers and scripts for guests running in vslop. Attach this disc with
     vslop ... -guest-tools [vslop-tools.iso]
 (a second CD drive; your -cdrom stays where it is).
 
-Windows 10/11 (x64): open the disc, right-click install.cmd in the windows
-folder, Run as administrator. It installs, after checking each signature:
+Windows 10/11 (x64): open the disc, right-click install.cmd, Run as
+administrator. It installs, after checking each signature:
   - viofs: the shared-folder driver, plus WinFsp and the VirtioFsSvc
     service, so -share folders appear as drive letters
   - viogpudo: the virtio-gpu display driver
@@ -59,7 +59,8 @@ drivers and the shared-folder service stay.
 windows\serial-console.ps1 (optional) turns on Windows' serial console for
 -serial tcp: (test automation).
 
-Linux: see linux/README.txt (the kernel already has the drivers).
+Linux: in a terminal, as your desktop user, sh /path/to/disc/install.sh (not
+as root; see linux/README.txt). The kernel already has the drivers.
 
 Contents (pinned versions; tools/guest-tools.lock in vslop's sources):
 @CONTENTS@

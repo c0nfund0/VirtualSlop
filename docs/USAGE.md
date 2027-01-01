@@ -831,7 +831,7 @@ as it is.
 
 ### The VM manager (Linux)
 
-Not in a release yet; it comes after 0.7.0. `vslop-manager` is the Windows
+`vslop-manager` (0.7; in the Linux release archive) is the Windows
 manager's counterpart for a Linux desktop: the same window, toolbar,
 details pane, dialogs and words, on the same VM folders and `vm.cfg` (see
 "The VM manager (Windows)" above for what each button does). It is a
@@ -2507,7 +2507,7 @@ The Windows ZIPs and Linux tarball carry `vslop-tools.iso` next to the
 programs, so `-guest-tools` works offline from an unpacked release; the
 standalone `vslop-tools-VERSION.iso` is published for a source build.
 
-In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
+In a Windows 10/11 guest, run `install.cmd` from the disc as
 administrator: it installs the virtio-fs driver, WinFsp and the
 VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
 display driver, the virtio keyboard/tablet driver (vioinput,
@@ -2664,7 +2664,7 @@ The guest needs a virtio-mem driver:
   virtio_mem`). To get memory back well, run this before the module loads:
   `echo online_movable > /sys/devices/system/memory/auto_online_blocks`.
 - Windows 10 and 11: `viomem`, on vslop's guest tools disc;
-  `windows\install.cmd` installs it.
+  `install.cmd` installs it.
 
 The guest makes the change, in its own time, and gives back only memory it
 can empty, so it may keep more than you asked for; memory it gave back
@@ -2685,7 +2685,7 @@ Nothing is lost then: start it with the old controller again.
 An existing Windows installation (run on WHP with Windows 11 23H2,
 2026-12-19):
 1. Start it as before (AHCI) with `-guest-tools`, and run
-   `windows\install.cmd` from the tools disc as administrator. Besides
+   `install.cmd` from the tools disc as administrator. Besides
    the other drivers it adds viostor to the driver store and registers
    it as a boot driver.
 2. That is not enough on its own: Windows has never seen a virtio-blk
@@ -2719,9 +2719,9 @@ Every VM has a virtio-serial port (since 2026-12-19; `-agent off` takes it
 away) for a small program in the guest, `vslop-agent`, which shares the
 clipboard (text, both ways) and moves files. `-guest-tools` carries the
 agent:
-in Windows run the disc's `windows\install.cmd` as administrator (it
+in Windows run the disc's `install.cmd` as administrator (it
 installs the vioserial driver and starts the agent at every logon); in
-Linux run `sh linux/install.sh` from the disc as your desktop user, in a
+Linux run `sh install.sh` from the disc as your desktop user, in a
 terminal of the desktop: it installs the clipboard tool your session needs
 (`wl-clipboard` on Wayland, `xclip` on X11) and udev rules for the
 agent's port and for CPUs added while it runs with one `sudo` call, then

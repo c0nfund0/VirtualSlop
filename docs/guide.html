@@ -658,7 +658,7 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
       Settings, Storage. With <code>-bios</code> (AHCI) the disc is
       on SATA port 2; on IDE it is the secondary slave.</p>
     <h3 id="tools-windows">Windows 10 or 11</h3>
-    <p>Open the disc in Explorer, go to <code>windows</code>, right-click <code>install.cmd</code>,
+    <p>Open the disc in Explorer, right-click <code>install.cmd</code>,
       <em>Run as administrator</em>. It installs:</p>
     <ul>
       <li><strong>Shared folders:</strong> the <code>viofs</code> driver, WinFsp and the
@@ -677,7 +677,7 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
       commands.</p>
     <h3 id="tools-agent">The guest agent: clipboard, files, guest IP, clean shutdown, clock</h3>
     <p>The disc also carries <code>vslop-agent</code>, a small program that runs in the guest at logon
-      (<code>windows\install.cmd</code>, or <code>sh linux/install.sh</code> in a Linux desktop terminal). With it:</p>
+      (<code>install.cmd</code>, or <code>sh install.sh</code> in a Linux desktop terminal). With it:</p>
     <ul>
       <li>the clipboard works both ways and files can be dropped on the vslop window;</li>
       <li>vslop-manager's details pane and <code>vslop show NAME</code> show the guest's addresses
