@@ -18,6 +18,8 @@
  *                                  backoff of 1 to 16 s
  *   vslop-agent send FILE...       hand files to the running agent, which
  *                                  sends them to the host's -agent-dir folder
+ *                                  (Linux: --wait, --notify, --uri first,
+ *                                  see send_mode())
  *   vslop-agent status             (Linux) ask the running agent whether it
  *                                  talks to the host: exit 0 connected,
  *                                  3 running but not connected (the reason
@@ -224,8 +226,9 @@ static struct {
     struct { int active; uint32_t id; uint64_t size, got; char name[AGP_NAME_OUT + 1]; } in;
     /* files to the host */
     char *q[SEND_QUEUE];
+    int qtag[SEND_QUEUE];          /* who waits for it: send_over() (0: no one) */
     int qn;
-    struct { int active, ended; uint32_t id; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
+    struct { int active, ended, tag; uint32_t id; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
     uint32_t next_id;
     uint32_t received_batch;       /* files received since the folder was last shown */
     struct { uint32_t batch, files, got; } drop;   /* protocol 3: the host's batch (0: none) */
@@ -269,6 +272,7 @@ static void in_abort(void);
 static int out_open(const char *path, uint64_t *size, const char **base);
 static int out_read(uint64_t off, void *p, uint32_t n);
 static void out_close(void);
+static void send_over(int tag, const char *why);         /* a file to the host is over; why NULL: it arrived */
 static void files_arrived(void);                         /* a file came outside a batch */
 static void folder_show(void);                           /* the folder the files went to, on the desktop */
 static int win_can(void);                                /* this desktop can list its windows (seamless) */
@@ -456,18 +460,30 @@ static void on_drop(uint16_t type, const uint8_t *b, uint32_t n)
     if (show) folder_show();
 }
 
+#define FILES_OFF "file transfer to the host is off for this VM (in vslop-manager: Settings, Shared folders, Drag and drop; or vslop -agent-files both)"
+/* The file being sent is over (NULL: the host has it). */
+static void out_over(const char *why)
+{
+    int tag = ag.out.tag;
+    ag.out.tag = 0; ag.out.active = 0;
+    out_close();
+    send_over(tag, why);
+}
 static void out_next(void)
 {
     while (!ag.out.active && ag.qn && ag.hello) {
         char *path = ag.q[0];
-        memmove(ag.q, ag.q + 1, (size_t)(ag.qn - 1) * sizeof ag.q[0]);
+        int tag = ag.qtag[0];
         ag.qn--;
+        memmove(ag.q, ag.q + 1, (size_t)ag.qn * sizeof ag.q[0]);
+        memmove(ag.qtag, ag.qtag + 1, (size_t)ag.qn * sizeof ag.qtag[0]);
         uint64_t size;
         const char *base;
-        if (!(ag.hcaps & AGP_CAP_FILES_FROM_GUEST)) { say("the host takes no files (vslop -agent-files)"); free(path); continue; }
-        if (!out_open(path, &size, &base)) { say("cannot send %s", path); free(path); continue; }
-        if (!agp_name_clean((const uint8_t *)base, strlen(base), ag.out.name)) { say("cannot send %s: its name", path); out_close(); free(path); continue; }
+        if (!(ag.hcaps & AGP_CAP_FILES_FROM_GUEST)) { say("the host takes no files (vslop -agent-files)"); free(path); send_over(tag, FILES_OFF); continue; }
+        if (!out_open(path, &size, &base)) { say("cannot send %s", path); free(path); send_over(tag, "it cannot be read"); continue; }
+        if (!agp_name_clean((const uint8_t *)base, strlen(base), ag.out.name)) { say("cannot send %s: its name", path); out_close(); free(path); send_over(tag, "bad file name"); continue; }
         free(path);
+        ag.out.tag = tag;
         ag.out.active = 1; ag.out.ended = 0; ag.out.id = ++ag.next_id; ag.out.size = size; ag.out.sent = 0;
         uint8_t h[16];
         agp_p32(h, ag.out.id); agp_p32(h + 4, 0); agp_p64(h + 8, size);
@@ -486,7 +502,7 @@ static int out_step(void)
     if (k && !out_read(ag.out.sent, chunk + 4, k)) {
         send_msg(AGP_FILE_CANCEL, chunk, 4, NULL, 0);
         say("sending %s stopped: read error", ag.out.name);
-        out_close(); ag.out.active = 0;
+        out_over("read error");
         return ag.qn != 0;
     }
     if (k) send_msg(AGP_FILE_DATA, chunk, 4 + k, NULL, 0);
@@ -494,11 +510,12 @@ static int out_step(void)
     if (ag.out.sent == ag.out.size) { send_msg(AGP_FILE_END, chunk, 4, NULL, 0); ag.out.ended = 1; }
     return !ag.out.ended;
 }
-static void queue_send(const char *path)
+static void queue_send(const char *path, int tag)
 {
-    if (ag.qn == SEND_QUEUE) { say("too many files waiting; %s not sent", path); return; }
-    char *c = strdup(path);
-    if (c) ag.q[ag.qn++] = c;
+    char *c = ag.qn < SEND_QUEUE ? strdup(path) : NULL;
+    if (!c) { say("too many files waiting; %s not sent", path); send_over(tag, "too many files waiting"); return; }
+    ag.q[ag.qn] = c;
+    ag.qtag[ag.qn++] = tag;
 }
 
 static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
@@ -541,7 +558,7 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!agp_parse_done(b, n, &id, &st) || !ag.out.active || id != ag.out.id) return;
         if (st == AGP_E_OK) say("sent %s to the host", ag.out.name);
         else say("the host refused %s: %s", ag.out.name, agp_err_text(st));
-        out_close(); ag.out.active = 0;
+        out_over(st == AGP_E_OK ? NULL : agp_err_text(st));
         break;
     case AGP_INFO_REQ: on_info_req(b, n); break;
     case AGP_POWER: on_power(b, n); break;
@@ -579,8 +596,14 @@ static void session_end(void)
     in_drop();
     ag.drop.batch = 0;
     if (ag.win.watching) { ag.win.watching = 0; win_watch_changed(); }   /* the host asks again in its next session */
-    if (ag.out.active) { out_close(); ag.out.active = 0; }
     ag.hello = 0;
+    if (ag.out.active) out_over("the connection to the host ended");
+    int k = 0;   /* files someone waits for end here, the others wait for the next session */
+    for (int i = 0; i < ag.qn; i++) {
+        if (ag.qtag[i]) { free(ag.q[i]); send_over(ag.qtag[i], "the connection to the host ended"); }
+        else { ag.q[k] = ag.q[i]; ag.qtag[k++] = 0; }
+    }
+    ag.qn = k;
 }
 
 /* Text with CR LF line ends to LF (in place); returns the new length. */
@@ -593,6 +616,7 @@ static size_t crlf_to_lf(char *t, size_t n)
 
 #ifdef _WIN32
 /* ================================================================ Windows */
+static void send_over(int tag, const char *why) { (void)tag; (void)why; }   /* "send" only queues here */
 static HWND g_wnd;
 static HANDLE g_port = INVALID_HANDLE_VALUE, g_rd_ev, g_wr_ev;   /* the port, or the Hyper-V socket (g_hv) */
 static OVERLAPPED g_rd_ov;
@@ -1207,7 +1231,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         while (i < nw) {
             size_t k = 0;
             while (i + k < nw && p[i + k]) k++;
-            if (k) { char *u = w2u(p + i, (int)k, NULL); if (u) { queue_send(u); free(u); } }
+            if (k) { char *u = w2u(p + i, (int)k, NULL); if (u) { queue_send(u, 0); free(u); } }
             i += k + 1;
         }
         PostMessageW(h, WM_SENDQ, 0, 0);
@@ -2641,7 +2665,24 @@ static int win_get(AgpWinList *l)
 }
 static void win_watch_changed(void) {}   /* main()'s loop polls while watching */
 
-/* ---- "vslop-agent send": a socket only this user can reach */
+/* ---- "vslop-agent send": a socket only this user can reach. The client
+ * writes NUL-ended absolute paths, at most SEND_GROUP of them, and ends its
+ * side; "wait" before them asks for the outcome. The agent answers
+ * "refused WHY" (nothing queued), "queued..." or, to "wait", one line per
+ * file when it is over: "INDEX ok" or "INDEX no WHY". */
+#define SEND_GROUP 15                     /* paths of PATH_MAX: they fit listen_take()'s buffer */
+#define SEND_WAITERS 16
+static struct { int fd, left; } g_waiter[SEND_WAITERS];   /* left: files not over yet; 0: free */
+static void send_over(int tag, const char *why)
+{
+    if (!tag) return;
+    int w = (tag - 1) / SEND_GROUP;
+    char b[256];
+    int n = why ? snprintf(b, sizeof b, "%d no %s\n", (tag - 1) % SEND_GROUP, why) : snprintf(b, sizeof b, "%d ok\n", (tag - 1) % SEND_GROUP);
+    /* never waits for the client; one that is gone changes nothing */
+    if (send(g_waiter[w].fd, b, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {}
+    if (--g_waiter[w].left == 0) close(g_waiter[w].fd);
+}
 static void sock_path(void)
 {
     const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -2691,14 +2732,24 @@ static void listen_take(void)
         if (n == sizeof buf - 1) break;
     }
     buf[n] = 0;
-    int queued = 0;
-    for (size_t i = 0; i < n;) {
-        size_t k = strlen(buf + i);
-        if (k && buf[i] == '/') { queue_send(buf + i); queued++; }
-        i += k + 1;
-    }
     char r[800];
-    if (queued) snprintf(r, sizeof r, "%s", !ag.hello ? "not connected to the host now; queued\n" : "queued\n");
+    const char *path[SEND_QUEUE];
+    int queued = 0, wait = !strcmp(buf, "wait"), w = 0, most = wait ? SEND_GROUP : SEND_QUEUE;   /* an older "send" writes all at once */
+    for (size_t i = 0; i < n && queued < most; i += strlen(buf + i) + 1)
+        if (buf[i] == '/') path[queued++] = buf + i;
+    while (wait && w < SEND_WAITERS && g_waiter[w].left) w++;
+    r[0] = 0;
+    if (queued && ag.hello && !(ag.hcaps & AGP_CAP_FILES_FROM_GUEST)) snprintf(r, sizeof r, "refused %s\n", FILES_OFF);
+    else if (queued && wait && !ag.hello)
+        snprintf(r, sizeof r, "refused no connection to vslop on the host (%s)\n", g_port >= 0 ? "it has not answered" : g_port_why[0] ? g_port_why : "no port yet");
+    else if (queued && (w == SEND_WAITERS || ag.qn + queued > SEND_QUEUE)) snprintf(r, sizeof r, "refused too many files waiting\n");
+    else if (queued) {
+        if (wait) { g_waiter[w].fd = c; g_waiter[w].left = queued; }
+        for (int i = 0; i < queued; i++) queue_send(path[i], wait ? 1 + w * SEND_GROUP + i : 0);
+        if (wait) return;   /* send_over() answers and closes */
+    }
+    if (r[0]) {}
+    else if (queued) snprintf(r, sizeof r, "%s", !ag.hello ? "not connected to the host now; queued\n" : "queued\n");
     else if (ag.hello) snprintf(r, sizeof r, "connected to the host (clipboard: %s)\n",
                                 ag.no_clip ? "off" : g_clip == CLIP_WAYLAND ? "wayland" : g_clip == CLIP_X11 ? "x11" :
                                 g_clip == CLIP_FILE ? "file" : "none: no xclip or wl-clipboard");
@@ -2707,7 +2758,8 @@ static void listen_take(void)
     if (write(c, r, strlen(r)) < 0) {}
     close(c);
 }
-static int send_mode(int argc, char **argv)
+/* Connected to the running agent, or -1. */
+static int send_connect(void)
 {
     sock_path();
     struct sockaddr_un a;
@@ -2715,30 +2767,153 @@ static int send_mode(int argc, char **argv)
     a.sun_family = AF_UNIX;
     snprintf(a.sun_path, sizeof a.sun_path, "%s", g_sock_path);
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) {
-        fprintf(stderr, "vslop-agent send: the agent is not running (no %s)\n", g_sock_path);
-        return 1;
-    }
-    int status = argc >= 2 && !strcmp(argv[1], "status");
-    for (int i = 2; i < argc && !status; i++) {
-        char *rp = realpath(argv[i], NULL);
-        struct stat st;
-        if (!rp || stat(rp, &st) || !S_ISREG(st.st_mode)) { fprintf(stderr, "vslop-agent send: %s: not a file\n", argv[i]); free(rp); continue; }
-        if (write(s, rp, strlen(rp) + 1) < 0) { free(rp); break; }
-        free(rp);
-    }
+    if (s >= 0 && g_sock_path[0] && !connect(s, (struct sockaddr *)&a, sizeof a)) return s;
+    if (s >= 0) close(s);
+    return -1;
+}
+static int status_mode(void)
+{
+    int s = send_connect();
+    if (s < 0) { fprintf(stderr, "vslop-agent status: the agent is not running (no %s)\n", g_sock_path); return 1; }
     shutdown(s, SHUT_WR);
     char r[1024];
     size_t got = 0;
-    for (;;) {
-        ssize_t k = read(s, r + got, sizeof r - 1 - got);
-        if (k <= 0 || (got += (size_t)k) == sizeof r - 1) break;
-    }
+    for (ssize_t k; got < sizeof r - 1 && (k = read(s, r + got, sizeof r - 1 - got)) > 0;) got += (size_t)k;
     r[got] = 0;
     fputs(r, stdout);
     close(s);
-    if (status) return !strncmp(r, "connected", 9) ? 0 : 3;
+    return !strncmp(r, "connected", 9) ? 0 : 3;
+}
+/* file:///a%20b -> /a b, in a new string; NULL: not a file here */
+static char *uri_path(const char *u)
+{
+    if (strncmp(u, "file://", 7)) return NULL;
+    u += 7;
+    if (!strncmp(u, "localhost/", 10)) u += 9;
+    if (*u != '/') return NULL;
+    char *p = strdup(u), *o = p;
+    for (const char *q = u; p && *q; q++) {
+        unsigned v = (unsigned char)*q;
+        if (*q == '%') {
+            char h[3] = { q[1], q[1] ? q[2] : 0, 0 };
+            if (strspn(h, "0123456789abcdefABCDEF") != 2 || !(v = (unsigned)strtoul(h, NULL, 16))) { free(p); return NULL; }
+            q += 2;
+        }
+        *o++ = (char)v;
+    }
+    if (p) *o = 0;
+    return p;
+}
+typedef struct { const char *arg; char *path, *why; } SendFile;   /* why: not sent; NULL: sent (or queued) */
+/* At most SEND_GROUP files to the agent; fills in why. 1 = queued only: the
+ * outcome is not known (not asked for, or an agent from before "wait"). */
+static int send_group(SendFile **f, int n, int wait)
+{
+    char r[8192], *l = r;
+    size_t got = 0;
+    int s = send_connect(), ok = s >= 0, over[SEND_GROUP] = { 0 };
+    const char *all = "the guest agent is not running for this user (log in again, or run install.sh from the guest tools disc)";
+    if (ok && wait) ok = send(s, "wait", 5, MSG_NOSIGNAL) == 5;
+    for (int i = 0; i < n && ok; i++) {
+        size_t k = strlen(f[i]->path) + 1;
+        ok = send(s, f[i]->path, k, MSG_NOSIGNAL) == (ssize_t)k;
+    }
+    if (s >= 0) {
+        shutdown(s, SHUT_WR);
+        for (ssize_t k; got < sizeof r - 1 && ((k = read(s, r + got, sizeof r - 1 - got)) > 0 || (k < 0 && errno == EINTR));) if (k > 0) got += (size_t)k;
+        close(s);
+        all = "the guest agent stopped";
+    }
+    r[got] = 0;
+    if (!strncmp(r, "refused ", 8)) { r[strcspn(r, "\n")] = 0; all = r + 8; l = r + got; }
+    else if (got && (!wait || strstr(r, "queued\n"))) { fputs(r, stdout); return 1; }
+    while (*l) {
+        char *e = l + strcspn(l, "\n"), *t;
+        int more = *e != 0;
+        *e = 0;
+        long i = strtol(l, &t, 10);
+        if (t != l && i >= 0 && i < n && !over[i]) {
+            if (!strcmp(t, " ok")) over[i] = 1;
+            else if (!strncmp(t, " no ", 4)) { over[i] = 1; f[i]->why = strdup(t + 4); }
+        }
+        l = e + more;
+    }
+    for (int i = 0; i < n; i++) if (!over[i]) f[i]->why = strdup(all);
     return 0;
+}
+/* A file's name fit to show: agp_name_clean()'s (no control characters,
+ * none of a notification's markup). */
+static void send_shown(const SendFile *f, char out[AGP_NAME_OUT + 1])
+{
+    const char *p = f->path ? f->path : f->arg, *b = strrchr(p, '/');
+    if (b && b[1]) p = b + 1;
+    if (!agp_name_clean((const uint8_t *)p, strlen(p), out)) snprintf(out, AGP_NAME_OUT + 1, "(a file)");
+    for (char *c = out; *c; c++) if (*c == '&') *c = '+';
+}
+/* The outcome as a desktop notification, by a program that is there; none
+ * of them is given to a shell. */
+static void send_notify(const SendFile *f, int n, int bad, int queued)
+{
+    char sum[AGP_NAME_OUT + 80], body[AGP_NAME_OUT + 400] = "", nm[AGP_NAME_OUT + 1], one[sizeof sum + sizeof body + 2];
+    const char *did = queued ? "Queued for" : "Sent to";
+    int i = 0;
+    while (bad && i < n && !f[i].why) i++;
+    if (n) send_shown(&f[i], nm);
+    if (!n) { snprintf(sum, sizeof sum, "Nothing sent to the VirtualSlop host"); snprintf(body, sizeof body, "No file was chosen."); }
+    else if (n == 1) snprintf(sum, sizeof sum, "%s the VirtualSlop host: %s", bad ? "Not sent to" : did, nm);
+    else if (!bad) snprintf(sum, sizeof sum, "%s the VirtualSlop host: %d files", did, n);
+    else snprintf(sum, sizeof sum, "%s the VirtualSlop host: %d of %d files", did, n - bad, n);
+    if (bad && n == 1) snprintf(body, sizeof body, "%s", f[i].why);
+    else if (bad == 1) snprintf(body, sizeof body, "Not sent: %s: %s", nm, f[i].why);
+    else if (bad) snprintf(body, sizeof body, "Not sent: %s and %d more: %s", nm, bad - 1, f[i].why);
+    char *ns[] = { "notify-send", "-a", "VirtualSlop", "-i", bad || !n ? "dialog-warning" : "dialog-information", sum, body, NULL };
+    if (!run_io(ns, NULL, 0, NULL, NULL)) return;
+    snprintf(one, sizeof one, "%s%s%s", sum, body[0] ? "\n" : "", body);
+    char *kd[] = { "kdialog", "--title", "VirtualSlop", "--passivepopup", one, "10", NULL };
+    run_io(kd, NULL, 0, NULL, NULL);
+}
+/* vslop-agent send [--wait] [--notify] [--uri] [--] FILE...
+ *   --wait    until the host has every file, each outcome printed; not
+ *             connected: nothing is queued
+ *   --notify  --wait, and the outcome as a desktop notification (the file
+ *             managers' entries, tools/guest-tools/linux/file-manager)
+ *   --uri     each FILE is a file:// URI
+ * Exit status: 0 all sent (without --wait: queued), 1 not. */
+static int send_mode(int argc, char **argv)
+{
+    int wait = 0, notify = 0, uri = 0, queued = 0, n = 0, bad = 0, i = 2;
+    for (; i < argc; i++) {
+        if (!strcmp(argv[i], "--wait")) wait = 1;
+        else if (!strcmp(argv[i], "--notify")) wait = notify = 1;
+        else if (!strcmp(argv[i], "--uri")) uri = 1;
+        else { if (!strcmp(argv[i], "--")) i++; break; }
+    }
+    SendFile *f = (SendFile *)calloc((size_t)(argc - i) + 1, sizeof *f), *g[SEND_GROUP];
+    if (!f) return 1;
+    for (; i < argc; i++, n++) {
+        struct stat st;
+        char *p = uri ? uri_path(argv[i]) : NULL;
+        f[n].arg = argv[i];
+        if (!uri || p) f[n].path = realpath(p ? p : argv[i], NULL);
+        if (uri && !p) f[n].why = strdup("not a file on this computer");
+        else if (!f[n].path || stat(f[n].path, &st)) f[n].why = strdup(strerror(errno));
+        else if (S_ISDIR(st.st_mode)) f[n].why = strdup("a folder; zip it first");
+        else if (!S_ISREG(st.st_mode)) f[n].why = strdup("not a file");
+        free(p);
+    }
+    for (int k = 0, m = 0; k <= n; k++) {
+        if (k < n && !f[k].why) g[m++] = &f[k];
+        if (m && (k == n || m == SEND_GROUP)) { queued |= send_group(g, m, wait); m = 0; }
+    }
+    for (int k = 0; k < n; k++) {
+        if (f[k].why) { bad++; fprintf(stderr, "vslop-agent send: %s: %s\n", f[k].arg, f[k].why); }
+        else if (wait && !queued) printf("sent %s\n", f[k].arg);
+    }
+    if (!n) fprintf(stderr, "vslop-agent send: no file given\n");
+    if (notify) send_notify(f, n, bad, queued);
+    for (int k = 0; k < n; k++) { free(f[k].path); free(f[k].why); }
+    free(f);
+    return bad || !n;
 }
 
 /* ---- the screen's size (X11). The VM window's new size reaches the guest
@@ -2823,7 +2998,8 @@ static uint64_t now_ms(void)
 
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && (!strcmp(argv[1], "send") || !strcmp(argv[1], "status"))) return send_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "send")) return send_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "status")) return status_mode();
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("vslop-agent %s\n", VSLOP_VERSION); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "--clock-service")) {
         for (int i = 2; i < argc; i++) {
@@ -2881,7 +3057,7 @@ int main(int argc, char **argv)
         else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH | --vsock CID:PORT] [--clip x11|wayland|none|file:PATH]\n"
                                "                   [--no-files] [--no-clip]\n"
                                "                   [--no-power] [--no-time] [--no-resize] [--no-open]\n"
-                               "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
+                               "       vslop-agent send [--wait] [--notify] [--uri] [--] FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }
     else if (clip && !strcmp(clip, "x11")) g_clip = CLIP_X11;
