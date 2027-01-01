@@ -799,6 +799,34 @@ static void mgr_take_note(const char *buf, size_t n, char *note, size_t noten)
     }
 }
 
+/* The debug line from the Settings window: the ticked ones of its N names
+ * (bit k of ON: names[k]), then the words of WAS that have no box there
+ * (written by hand, "vgpu"), kept as they are. A word that no longer fits
+ * is left out whole. */
+static void mgr_debug_set(char *out, size_t outn, const char *was, const char *const *names, int n, unsigned on)
+{
+    char b[256];
+    size_t o = 0;
+    for (int i = 0; i < n; i++)
+        if (on >> i & 1) {
+            size_t k = strlen(names[i]);
+            if (o + k + 2 > sizeof b || o + k + 2 > outn) continue;
+            if (o) b[o++] = ',';
+            memcpy(b + o, names[i], k); o += k;
+        }
+    for (const char *p = was; *p; ) {
+        size_t k = strcspn(p, ",");
+        int known = !k;
+        for (int i = 0; i < n; i++) if (strlen(names[i]) == k && !strncmp(p, names[i], k)) known = 1;
+        if (!known && o + k + 2 <= sizeof b && o + k + 2 <= outn) {
+            if (o) b[o++] = ',';
+            memcpy(b + o, p, k); o += k;
+        }
+        p += k + (p[k] == ',');
+    }
+    b[o] = 0;
+    snprintf(out, outn, "%s", b);
+}
 /* vm.cfg's n bytes (buf[n] writable) into vm. 1 = ok, else err. */
 static int mgr_vm_parse(char *buf, size_t n, MgrVm *vm, char *err, size_t errn)
 {

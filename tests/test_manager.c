@@ -185,6 +185,18 @@ static void vm_cfg_tests(void)
 
     /* side files */
     memset(&a, 0, sizeof a);
+    {   /* Settings' debug boxes: words without a box are kept */
+        static const char *const nm[] = { "stat", "net", "keys" };
+        char o[128], s[12];
+        mgr_debug_set(o, sizeof o, "net,vgpu,stat,snap", nm, 3, 5);
+        CHECK(!strcmp(o, "stat,keys,vgpu,snap"), "debug: boxes, then the others kept: %s", o);
+        mgr_debug_set(o, sizeof o, "stat,net", nm, 3, 0);
+        CHECK(!o[0], "debug: all unticked: %s", o);
+        mgr_debug_set(o, sizeof o, ",,networks,", nm, 3, 2);
+        CHECK(!strcmp(o, "net,networks"), "debug: a longer word is another: %s", o);
+        mgr_debug_set(s, sizeof s, "gpuflushes,a", nm, 3, 1);
+        CHECK(!strcmp(s, "stat,a"), "debug: what does not fit is left out whole: %s", s);
+    }
     snprintf(a.debug, sizeof a.debug, "stat,net");
     snprintf(a.extra, sizeof a.extra, "-gditext -serial tcp:5556");
     CHECK(mgr_vmside_write(&a, out, sizeof out), "side write");

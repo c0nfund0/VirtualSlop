@@ -3346,9 +3346,11 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 }
                 if (!mgr_vnc_format(&x, v.vnc, sizeof v.vnc) || !mgr_value_ok(v.vnc)) { ask(d, MB_OK | MB_ICONWARNING, "VNC: the password file's path is too long."); return TRUE; }
             }
-            v.debug[0] = 0;
-            for (int i = 0; i < DBG_N; i++)
-                if (IsDlgButtonChecked(d, dbg_ids[i])) { if (v.debug[0]) strcat(v.debug, ","); strcat(v.debug, dbg_names[i]); }
+            {
+                unsigned on = 0;
+                for (int i = 0; i < DBG_N; i++) if (IsDlgButtonChecked(d, dbg_ids[i])) on |= 1u << i;
+                mgr_debug_set(v.debug, sizeof v.debug, it->vm.debug, dbg_names, DBG_N, on);
+            }
             get_text8(d, IDC_EXTRA, v.extra, sizeof v.extra);
             if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_GENERAL, IDC_EXTRA); return TRUE; }
             if (!lbl_settings_store(d, &v)) return TRUE;

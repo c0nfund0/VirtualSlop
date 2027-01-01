@@ -363,6 +363,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   back to it from another program just as one of its windows closed: it
   read the library again at once and freed the VM it was working on. Now it
   reads it when it is idle.
+- vslop-manager: OK in Settings no longer removes words from a VM's debug
+  line that have no tick box there (written by hand, for example `vgpu`).
 - Ubuntu 24.04 (GNOME 46) could stay on a black screen after the login, or
   instead of the login screen, until you switched to a text console and
   back. It is a fault in GNOME: when the mouse moves just before its first
