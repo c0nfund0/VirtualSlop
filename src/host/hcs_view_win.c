@@ -1395,6 +1395,12 @@ static void hv_cmd(HWND h, int cmd)
     case VMC_SCREENSHOT: hv_screenshot(h); break;
     case VMC_FIT: hv_fit(h); break;
     case VMC_SEND_FILES: hv_send_files(h, NULL); break;
+    case VMC_MIC:   /* the switch; not saved: the next start has vm.cfg's (as the native engine) */
+        if (!hcs_audio_on()) break;
+        hcs_audio_mic_set(!hcs_audio_mic());
+        hv_note(h, hcs_audio_mic() ? "microphone on: the guest hears this computer's microphone while it records"
+                                   : "microphone off: the guest records silence");
+        break;
     case VMC_RECEIVED: if (hv.v->agent) agw_open_folder(h); break;
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
@@ -1425,6 +1431,8 @@ static void hv_state(VmwState *s)
     memset(&st, 0, sizeof st);
     if (hv.fast) hcs_fast_state(&st);
     s->mouse_cap = st.mouse_captured;
+    s->audio = hcs_audio_on();
+    s->mic = hcs_audio_mic();
     s->agent = hv.v->agent;
     s->agent_files = hv.v->agent && agent_files_to_guest();
     hv.ops.view_fast = hv.mode;

@@ -15,6 +15,8 @@
  *   hcs_fast_win.c  the fast view: the guest tools' capture over a Hyper-V
  *                   socket, presented with D3D11
  *   hcs_cert_win.c  the basic session's TLS certificate (-hcs-cert)
+ *   hcs_audio_win.c  the guest's sound and microphone: another socket
+ *                   (wasapi_out_win.c plays it)
  *   agent_hvsock_win.c  the guest agent's channel: a Hyper-V socket
  *
  * Moved from research/gpup-hcs (51d33ef, f6333d2): tools/gpup-hcs/
@@ -49,6 +51,8 @@ typedef struct {
     int profile_secure;             /* -profile secure (the build's default; argv's -profile wins) */
     const char *tools_iso;          /* -guest-tools FILE, NULL = none: a read-only disc on SCSI */
     const char *cdrom;              /* -cdrom FILE, NULL = none: likewise */
+    const char *audio;              /* -audio's sink, NULL = no sound; "host" plays it, others: no sound here either (said) */
+    int mic;                        /* 1: the microphone's switch is on at the start (-mic on) */
 } HcsRun;
 /* The whole run; returns vslop's exit code (0: the VM went off). Problems
  * before the VM starts end in die() with what to do. */
@@ -133,6 +137,17 @@ int hcs_fast_key(int sc, int ext, int up);      /* any thread */
 int hcs_fast_text(const wchar_t *t, size_t n);  /* to type in the guest */
 void hcs_fast_release_mouse(void);
 uint32_t *hcs_fast_picture(int *w, int *h);     /* a copy of the guest's screen (free()), NULL = none yet */
+
+/* ---- hcs_audio_win.c: the guest's sound on the host's default output and
+ * the host's microphone to the guest, over the Hyper-V socket service port
+ * HCS_PORT_SOUND bound to the VM. 1 = listening. mic_on: the microphone's
+ * switch at the start. All but start and stop: any thread. */
+int hcs_audio_start(const wchar_t *vm_id, int mic_on);
+void hcs_audio_stop(void);                      /* the devices closed */
+int hcs_audio_on(void);
+int hcs_audio_mic(void);                        /* the switch */
+void hcs_audio_mic_set(int on);                 /* returns at once; the device closes within a few ms */
+void hcs_audio_stat(char *out, size_t n);       /* two lines for the control port's stat */
 
 /* ---- agent_hvsock_win.c: the guest agent (ctl/agent.h) on the Hyper-V
  * socket service port HCS_PORT_AGENT, bound to the VM vm_id names (the

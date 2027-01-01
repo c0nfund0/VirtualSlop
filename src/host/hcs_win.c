@@ -479,6 +479,16 @@ static void hcs_stat(void *ctx, char *out, size_t n)
              left >= 0 && hs.running ? (left > 0 ? ", switching off soon" : ", switching off") : "",
              hs.running && hs.off_failed ? (hs.poweroff_asked ? ", switching off failed: trying again" : ", switching off failed") : "",
              hs.vhd_name, hs.memory_mb, hs.cpus, hs.gpu ? "partition (every host GPU, Mirror)" : "none");
+    size_t l = strlen(out);
+    hcs_audio_stat(out + l, n - l);
+}
+/* the control port's mic: on 1/0 sets the switch, -1 only asks; the switch, or -1 = no sound */
+static int hcs_ctl_mic(void *ctx, int on)
+{
+    (void)ctx;
+    if (!hcs_audio_on()) return -1;
+    if (on >= 0) hcs_audio_mic_set(on);
+    return hcs_audio_mic();
 }
 
 /* One shutdown request through the guest's integration service. */
@@ -1101,8 +1111,9 @@ static void hcs_cleanup(void)
      * network's are bounded, the sealing never is (cut short, the plain
      * copy would be lost) */
     InterlockedExchange(&hs.cleaning, 1);
-    vlog(LOG_NOTE, "-engine hcs: the VM has ended; cleaning up: the guest agent and signing listeners");
+    vlog(LOG_NOTE, "-engine hcs: the VM has ended; cleaning up: the guest agent, sound and signing listeners");
     agent_hvsock_stop();
+    hcs_audio_stop();
     sign_hvsock_stop();
     if (!sign_hvsock_running()) sign_key_close(hcs_cl.mok);
     if (WaitForSingleObject(hcs_cl.waiter, 10000) != WAIT_OBJECT_0) vlog(LOG_WARN, "-engine hcs: cleaning up: the VM's waiter did not end in 10 s");
@@ -1384,9 +1395,15 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.stat = hcs_stat;
     hcs_ctl_ops.pause = hcs_ctl_pause;
     hcs_ctl_ops.window = hcs_ctl_window;
+    hcs_ctl_ops.mic = hcs_ctl_mic;
     ctl_engine_cmd = hcs_ctl_command;
     hcs_drop_rights();   /* elevated: before anything the guest can reach takes data */
     int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */
+    if (r->audio && r->guest_os != GUEST_OS_WINDOWS)
+        vlog(LOG_NOTE, "-engine hcs: sound and the microphone need the Windows guest tools: none for a Linux guest yet");
+    else if (r->audio && strcmp(r->audio, "host"))
+        vlog(LOG_NOTE, "-engine hcs: -audio %s: only \"host\" with the HCS engine: no sound", r->audio);
+    else if (r->audio) hcs_audio_start(wid, r->mic);   /* the guest's sound (docs/HCS_ENGINE.md "Sound and microphone") */
     if (mok) sign_hvsock_start(wid, mok);   /* the guest's DKMS signs through the host (ctl/sign_svc.h) */
     ctl_start();   /* -control: listens now (dies on failure: the system ends with this process) */
     HANDLE waiter = CreateThread(NULL, 0, hcs_waiter, NULL, 0, NULL);

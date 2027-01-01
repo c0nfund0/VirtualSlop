@@ -18,6 +18,8 @@ static const char HCS_CTL_HELP[] =
     "  poweroff             switch the VM off at once\n"
     "  pause, resume        stop the VM's CPUs, and go on (Hyper-V's pause)\n"
     "  window               bring the VM's window to the front\n"
+    "  mic [on|off]         the microphone: whether the guest hears this computer's\n"
+    "                       microphone while it records\n"
     "  agent [ip | shutdown | reboot | time-sync], clipboard [set TEXT], drop NAME\n"
     "                       the guest agent, as with the native engine (over its\n"
     "                       Hyper-V socket; not with -agent off)\n"
@@ -82,6 +84,13 @@ int hcs_ctl_command(const char *line, char *out, size_t outn)
             return CTL_ENG_ERR;
         }
         snprintf(out, outn, "window shown");
+        return CTL_ENG_OK;
+    }
+    if (hcs_is(w, n, "mic")) {
+        if (xn || (an && !hcs_is(a, an, "on") && !hcs_is(a, an, "off"))) { snprintf(out, outn, "mic [on|off]"); return CTL_ENG_ERR; }
+        int on = hcs_ctl_ops.mic ? hcs_ctl_ops.mic(hcs_ctl_ops.ctx, !an ? -1 : hcs_is(a, an, "on")) : -1;
+        if (on < 0) { snprintf(out, outn, "mic: this VM has no sound (a Windows guest started with -audio has)"); return CTL_ENG_ERR; }
+        snprintf(out, outn, "mic %s", on ? "on" : "off");
         return CTL_ENG_OK;
     }
     static const char *const noarg[] = { "help", "version", "stat", "poweroff", "quit", "pause", "resume", NULL };

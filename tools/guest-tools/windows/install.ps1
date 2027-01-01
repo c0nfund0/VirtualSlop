@@ -49,8 +49,14 @@
 # implies -Screen. -UninstallScreen removes the service, the virtual
 # monitor's device and their programs (the driver package stays in the
 # driver store; pnputil /delete-driver removes it).
+# With it, in an HCS VM, the guest's sound and microphone: App Sandbox
+# Virtual Audio, a virtual sound card whose catalog Microsoft signed
+# (checked like the virtio drivers'). VSlopScreen's sound process carries
+# the sound to the host, which plays it when vslop was started with -audio.
+# The card stays off under vslop's own engine. -NoSound skips it;
+# -UninstallScreen removes the device too.
 param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoInput, [switch]$NoDisk,
-      [switch]$NoClock, [switch]$NoService, [switch]$UninstallAgent, [switch]$NoScreen, [switch]$Screen, [switch]$HcsPrep, [switch]$UninstallScreen)
+      [switch]$NoClock, [switch]$NoService, [switch]$UninstallAgent, [switch]$NoScreen, [switch]$Screen, [switch]$HcsPrep, [switch]$UninstallScreen, [switch]$NoSound)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -268,10 +274,10 @@ if ($UninstallScreen) {
     if (Test-Path $sexe) { & $sexe -uninstall | Out-Host }
     elseif (Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue) { & sc.exe delete VSlopScreen | Out-Null }
     $vdd = Join-Path $sdir 'vslop-vdd.exe'
-    if (Test-Path $vdd) { & $vdd off | Out-Null; & $vdd remove | Out-Host }
+    if (Test-Path $vdd) { & $vdd off | Out-Null; & $vdd remove | Out-Host; & $vdd sound-remove | Out-Host }
     if (Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue) { Say 'the VSlopScreen service is still there'; $failed++ }
-    else { Remove-Item -Recurse -Force (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'screen'), (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'vdd') -ErrorAction SilentlyContinue }
-    Say 'fast view removed (the SignPath certificate stays in TrustedPublisher; the driver package in the driver store)'
+    else { Remove-Item -Recurse -Force (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'screen'), (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'vdd'), (Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'vad') -ErrorAction SilentlyContinue }
+    Say 'fast view and virtual sound card removed (the SignPath certificate stays in TrustedPublisher; the driver packages in the driver store)'
     if ($failed) { exit 1 }
     exit 0
 }
@@ -857,6 +863,33 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
             }
             # off until the service turns it on in an HCS VM
             if (-not $inHcs) { & $vdd disable | Out-Null }
+            # the virtual sound card; its failure leaves the fast view alone
+            if (-not $NoSound) {
+                $asrc = Join-Path $here 'vad'
+                $adst = Join-Path $safe 'vad'
+                $afiles = @('AppSandboxVAD.inf', 'AppSandboxVAD.cat', 'AppSandboxVAD.sys', 'LICENSE-AppSandbox.txt')
+                $amissing = @($afiles | Where-Object { -not (Test-Path (Join-Path $asrc $_)) })
+                if ($amissing) { Say "sound: missing on the disc: $($amissing -join ', ')"; $failed++ }
+                else {
+                    New-Item -ItemType Directory -Force -Path $adst | Out-Null
+                    foreach ($f in $afiles) { Copy-Item -Force (Join-Path $asrc $f) $adst; (Get-Item (Join-Path $adst $f)).Attributes = 'Normal' }
+                    if (-not (Test-Signed (Join-Path $adst 'AppSandboxVAD.cat') $msHw)) { $failed++ }
+                    else {
+                        $ainf = Join-Path $adst 'AppSandboxVAD.inf'
+                        $ver = ([regex]::Match([IO.File]::ReadAllText($ainf), '(?m)^\s*DriverVer\s*=\s*[^,]*,\s*([0-9.]+)')).Groups[1].Value
+                        $ast = (& $vdd sound-status 2>&1) -join "`n"
+                        $have = (Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\AppSandboxVAD' } | Select-Object -First 1 |
+                                 Get-PnpDeviceProperty -KeyName 'DEVPKEY_Device_DriverVersion' -ErrorAction SilentlyContinue).Data
+                        if ($ast -match 'status: [1-9]' -and $have -eq $ver) { Say "virtual sound card: $ver installed already" }
+                        else {
+                            Say "installing the virtual sound card (App Sandbox Virtual Audio $ver, root device Root\AppSandboxVAD)"
+                            & $vdd sound-install $ainf | Out-Host
+                            if ($LASTEXITCODE -ne 0) { Say "virtual sound card: install failed ($LASTEXITCODE): no sound from this guest; the rest is not affected"; $failed++ }
+                        }
+                        if (-not $inHcs) { & $vdd sound-disable | Out-Null }
+                    }
+                }
+            }
             $p = Start-Process $sexe -ArgumentList '-install' -Wait -PassThru -WindowStyle Hidden
             if ($p.ExitCode -ne 0) { Say "the VSlopScreen service could not be installed ($($p.ExitCode))"; $failed++ }
             elseif ($inHcs) { Say 'VSlopScreen service installed and started: the host window switches to the fast view once it has a picture' }

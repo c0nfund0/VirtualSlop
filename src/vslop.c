@@ -6065,6 +6065,9 @@ static int hcs_main(int argc, char **argv)
     r.profile_secure = g_profile_secure;
     r.tools_iso = vm_opts.tools_iso;
     r.cdrom = vm_opts.cdrom;
+    if (g_audio && g_profile_secure) vlog(LOG_NOTE, "-engine hcs: no sound with -profile secure");
+    r.audio = g_audio && !g_profile_secure ? g_audio_sink : NULL;
+    r.mic = r.audio && hda_mic_on();
     return hcs_run(&r);
 }
 

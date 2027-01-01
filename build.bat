@@ -9,7 +9,7 @@ if exist build\vslop.exe del build\vslop.exe
 if exist build\vslop-manager.exe del build\vslop-manager.exe
 rem Every module of the machine (src\core, bios, dev, net, disk, ctl: one .c
 rem each, docs\CODING.md), the Windows platform layer and its host contract.
-set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\tpm_dpapi_win.c src\host\host_fs_win.c src\host\host_audio.c src\host\host_gpu3d.c src\host\hcs_win.c src\host\hcn_win.c src\host\hcs_view_win.c src\host\hcs_fast_win.c src\host\hcs_cert_win.c src\host\agent_hvsock_win.c src\host\sign_key_file_win.c src\host\sign_key_tpm_win.c src\host\sign_hvsock_win.c src\host\vmgs_seal_win.c src\host\uefi_vmgs_file.c
+set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\tpm_dpapi_win.c src\host\host_fs_win.c src\host\host_audio.c src\host\host_gpu3d.c src\host\hcs_win.c src\host\hcn_win.c src\host\hcs_view_win.c src\host\hcs_fast_win.c src\host\hcs_audio_win.c src\host\wasapi_out_win.c src\host\hcs_cert_win.c src\host\agent_hvsock_win.c src\host\sign_key_file_win.c src\host\sign_key_tpm_win.c src\host\sign_hvsock_win.c src\host\vmgs_seal_win.c src\host\uefi_vmgs_file.c
 rem host_gpu3d.c compiles to the empty backend unless GPU3D_VIRGL is defined with
 rem virglrenderer's include/lib (the MinGW build gets that from the Makefile when
 rem build\third_party\mingw-virgl exists; an MSVC build of virglrenderer can be wired

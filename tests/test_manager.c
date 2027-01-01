@@ -1966,7 +1966,13 @@ static void engine_tests(void)
     CHECK(!u.on[MUI_SNAPSHOTS] && u.why[MUI_SNAPSHOTS] == ec.why[ECAP_SNAPSHOT] && !u.on[MUI_SAVESTATE] && u.why[MUI_SAVESTATE] == ec.why[ECAP_SAVESTATE] &&
           !u.on[MUI_RESET] && u.why[MUI_RESET] == ec.why[ECAP_RESET] && !u.on[MUI_RECORD], "HCS: snapshots, save state and reset greyed with engine_caps()'s reasons");
     CHECK(!u.on[MUI_NATIVE_DEVICES] && strstr(u.why[MUI_NATIVE_DEVICES], "GPU partition") && strstr(u.why[MUI_NATIVE_DEVICES], "kept in vm.cfg"),
-          "HCS: vslop's own devices (3D, sound, shares, USB) greyed, kept in vm.cfg");
+          "HCS: vslop's own devices (3D, shares, USB) greyed, kept in vm.cfg");
+    CHECK(u.on[MUI_AUDIO] && !u.why[MUI_AUDIO], "HCS, a Windows guest: sound offered");
+    c.guest_os = GUEST_OS_LINUX;
+    mgr_engine_ui(&c, &u);
+    CHECK(!u.on[MUI_AUDIO] && u.why[MUI_AUDIO] && strstr(u.why[MUI_AUDIO], "Linux"), "HCS, a Linux guest: sound greyed, why");
+    c.guest_os = GUEST_OS_WINDOWS;
+    mgr_engine_ui(&c, &u);
     CHECK(u.on[MUI_NET] && u.why[MUI_NET] && strstr(u.why[MUI_NET], "Default Switch (NAT; without it, vslop's own") && strstr(u.why[MUI_NET], "Port forwarding") &&
           strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
           "HCS: the network is the Default Switch, said");

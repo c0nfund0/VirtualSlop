@@ -11,7 +11,7 @@
 What goes on it comes from tools/guest-tools.lock: pinned versions, each
 download checked against its SHA-256 before anything reads it. The disc
 holds third-party binaries (virtio-win drivers, the WinFsp installer, the
-Virtual Display Driver) that
+Virtual Display Driver, App Sandbox Virtual Audio) that
 are never committed to this repository; they live in build/ only.
 
 Downloads are untrusted until their hash matches: they go into their own
@@ -52,6 +52,9 @@ SCREEN_EXES = [os.path.join(ROOT, "build", n) for n in ("vslop-screen.exe", "vsl
 # what the Virtual Display Driver's zip holds: exactly these plain files
 VDD_FILES = {"MttVDD.cat", "MttVDD.dll", "MttVDD.inf", "vdd_settings.xml"}
 VDD_FILE_MAX = 16 << 20
+# the virtual sound card: these files out of App Sandbox's release zip
+VAD_FILES = ("AppSandboxVAD.cat", "AppSandboxVAD.inf", "AppSandboxVAD.sys")
+VAD_FILE_MAX = 1 << 20
 OSES = ["w10", "w11"]
 UA = "vslop-guest-tools-builder"
 
@@ -74,8 +77,10 @@ def read_lock():
             # the file name becomes a path under build/: a plain name only
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}", name) or ".." in name:
                 die("%s line %d: the URL must end in a plain file name" % (LOCK, n))
+            if any(i["file"] == name for i in items.values()):
+                name = w[0] + "-" + name   # two projects' LICENSE
             items[w[0]] = {"version": w[1], "sha256": w[2], "url": w[3], "file": name}
-    for need in ("virtio-win", "winfsp", "vdd", "vdd-license"):
+    for need in ("virtio-win", "winfsp", "vdd", "vdd-license", "vad", "vad-license"):
         if need not in items:
             die("%s has no %s line" % (LOCK, need))
     return items
@@ -209,6 +214,25 @@ def extract_vdd(zpath, dest):
     check_tree(dest)
 
 
+def extract_vad(zpath, dest):
+    """The virtual sound card's three files out of App Sandbox's release zip
+    (already hash-checked) into dest; the zip's other files are not read.
+    Its member names have backslashes."""
+    with zipfile.ZipFile(zpath) as z:
+        os.makedirs(dest)
+        for name in VAD_FILES:
+            got = [i for i in z.infolist() if i.filename.replace("\\", "/") == "drivers/" + name]
+            if len(got) != 1 or not 0 < got[0].file_size <= VAD_FILE_MAX:
+                die("%s: no drivers/%s, or too large" % (zpath, name))
+            with z.open(got[0]) as src:
+                b = src.read(VAD_FILE_MAX + 1)
+            if len(b) != got[0].file_size:
+                die("%s: %s is not as large as it says" % (zpath, name))
+            with open(os.path.join(dest, name), "wb") as out:
+                out.write(b)
+    check_tree(dest)
+
+
 def mkiso(tree, out):
     if shutil.which("xorriso"):
         cmd = ["xorriso", "-as", "mkisofs"]
@@ -236,6 +260,8 @@ def build(src):
     wf = fetch(lock["winfsp"], dl, src)
     vz = fetch(lock["vdd"], dl, src)
     vl = fetch(lock["vdd-license"], dl, src)
+    az = fetch(lock["vad"], dl, src)
+    al = fetch(lock["vad-license"], dl, src)
 
     tree = os.path.join(WORK, "tree")
     if os.path.exists(tree):
@@ -264,6 +290,8 @@ def build(src):
         shutil.copyfile(f, os.path.join(win, "screen", os.path.basename(f)))
     extract_vdd(vz, os.path.join(win, "vdd"))
     shutil.copyfile(vl, os.path.join(win, "vdd", "LICENSE-VirtualDisplayDriver.txt"))
+    extract_vad(az, os.path.join(win, "vad"))
+    shutil.copyfile(al, os.path.join(win, "vad", "LICENSE-AppSandbox.txt"))
     os.makedirs(os.path.join(win, "winfsp"))
     shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
 
@@ -318,6 +346,15 @@ def check_updates():
         latest = "? (%s)" % e
     print("vdd:        pinned %s, upstream latest %s" % (lock["vdd"]["version"], latest))
     found += not latest.startswith("?") and latest != lock["vdd"]["version"]
+    req = urllib.request.Request("https://api.github.com/repos/jamesstringer90/appsandbox/releases/latest",
+                                 headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            latest = str(json.load(r).get("tag_name", "?")).lstrip("v")
+    except (OSError, ValueError) as e:
+        latest = "? (%s)" % e
+    print("vad:        pinned %s, upstream latest %s" % (lock["vad"]["version"], latest))
+    found += not latest.startswith("?") and latest != lock["vad"]["version"]
     if found:
         print("A newer version exists. To take it: edit tools/guest-tools.lock in its own commit "
               "(version, URL, SHA-256 and where the hash came from), rebuild, test in a guest.")

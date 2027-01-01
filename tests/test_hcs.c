@@ -361,9 +361,9 @@ static void test_args(void)
     /* one VM for both engines: vm.cfg's native-engine settings are ignored with a note, by hand still refused */
     CHECK(args_src("-attach w11 -control pipe:w11", "-engine hcs -hda d.vdi -gpu3d on -audio host -share C:\\s -serial tcp:1 "
                    "-virtio-input on -some-new-option x", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
-              !strcmp(ign, "-gpu3d -audio -share -serial -virtio-input -some-new-option"), "vm.cfg's native settings: %s / %s", err, ign);
-    CHECK(!args_src("-audio host", "-engine hcs -hda d.vdi", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
-              strstr(err, "-audio cannot be used"), "-audio by hand accepted: %s", err);
+              !strcmp(ign, "-gpu3d -share -serial -virtio-input -some-new-option"), "vm.cfg's native settings: %s / %s", err, ign);
+    CHECK(args_src("-audio host -mic on", "-engine hcs -hda d.vdi", err, sizeof err, notes, sizeof notes, ign, sizeof ign) && !ign[0],
+          "-audio and -mic by hand (a Windows guest's sound): %s / %s", err, ign);
     CHECK(!args_src("--share x", "-engine hcs -hda d.vdi -share y", err, sizeof err, notes, sizeof notes, ign, sizeof ign) &&
               strstr(err, "share cannot be used"), "--share by hand accepted: %s", err);
     CHECK(!args_src("-usbdev 1-2", "-engine hcs -hda d.vdi", err, sizeof err, notes, sizeof notes, ign, sizeof ign),
@@ -384,7 +384,7 @@ static void test_args(void)
           strstr(err, "-gpu3d"), "-gpu3d on accepted: %s", err);
     CHECK(args("-engine hcs -hda d.vdi -gpu3d off", err, sizeof err, notes, sizeof notes), "-gpu3d off refused: %s", err);
     static const char *const refused[] = {
-        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-audio", "-mic on", "-monitors 2", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
+        "-share sh=C:\\x", "--share sh=C:\\x", "-usbdev 1-2", "-monitors 2", "-kernel bz", "-initrd i", "-append x", "-fda f.img",
         "-serial tcp:5555", "-vnc 5900", "-record x.avi", "-virtio-input", "-vbox-snapshot s", "-service x",
         "-bogus-option", "-snapshot", "-create",
     };
@@ -619,8 +619,25 @@ static void cmd_is(const char *line, int kind, const char *want)
     CHECK(k == kind && strstr(out, want), "%s: %d [%s], want %d [%s]", line, k, out, kind, want);
 }
 
+static int mic_now = -1;
+static int op_mic(void *ctx, int on)
+{
+    (void)ctx;
+    if (on >= 0 && mic_now >= 0) mic_now = on;
+    return mic_now;
+}
 static void test_ctl(void)
 {
+    cmd_is("mic", CTL_ENG_ERR, "has no sound");
+    hcs_ctl_ops.mic = op_mic;
+    cmd_is("mic on", CTL_ENG_ERR, "has no sound");
+    mic_now = 0;
+    cmd_is("mic", CTL_ENG_OK, "mic off");
+    cmd_is("mic on", CTL_ENG_OK, "mic on");
+    cmd_is("mic", CTL_ENG_OK, "mic on");
+    cmd_is("mic off", CTL_ENG_OK, "mic off");
+    cmd_is("mic tone", CTL_ENG_ERR, "mic [on|off]");
+    cmd_is("mic on off", CTL_ENG_ERR, "mic [on|off]");
     hcs_ctl_ops.shutdown = op_shutdown;
     hcs_ctl_ops.poweroff = op_poweroff;
     hcs_ctl_ops.stat = op_stat;

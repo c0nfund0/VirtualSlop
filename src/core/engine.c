@@ -49,14 +49,14 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
     cap_off(c, ECAP_CDROM, "changing the disc while the VM runs is not with -engine hcs yet (the guest tools disc and -cdrom go in at the start)");
     cap_off(c, ECAP_USB, "host USB devices are vslop's own USB controller");
     cap_off(c, ECAP_SHARE, "shared folders are vslop's own device");
-    cap_off(c, ECAP_AUDIO, "sound is vslop's own device");
-    cap_off(c, ECAP_MIC, "the microphone is part of vslop's own sound card");
     cap_off(c, ECAP_MONITORS, "not with -engine hcs yet: the guest has one monitor");
     cap_off(c, ECAP_NET_CABLE, "not with -engine hcs yet: the network card is Hyper-V's");
     cap_off(c, ECAP_SEAMLESS, "not with -engine hcs yet: its window always shows the guest's whole screen");
     if (cfg->guest_os != GUEST_OS_WINDOWS) {
         cap_off(c, ECAP_DISPLAY_SWITCH, "the fast view needs the Windows guest tools (Linux: not yet)");
         cap_off(c, ECAP_LOCK, "not for Linux guests yet");
+        cap_off(c, ECAP_AUDIO, "Hyper-V has no sound card: sound needs the Windows guest tools (Linux: not yet)");
+        cap_off(c, ECAP_MIC, "the microphone needs the Windows guest tools (Linux: not yet)");
     }
 }
 

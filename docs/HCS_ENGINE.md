@@ -80,7 +80,7 @@ Secure Boot (the guest OS's template) and its variables kept in the guest
 state file `<disk>.vmgs` next to the disk, a vTPM for Windows guests, the
 shutdown and heartbeat integration services, the guest tools' Hyper-V
 socket services (the guest agent on port 50126, below; the fast view on 50125;
-the module signing service on 50127), and
+the module signing service on 50127; sound and the microphone on 50128), and
 with `-gpu partition` every host GPU (assignment mode "Mirror"). No boot
 entry is fixed: the firmware boots what the guest state file names, else
 the disk's default loader, and the guest may restart.
@@ -213,6 +213,7 @@ certificates with that friendly name, and their keys.
 | `pause`, `resume` | Hyper-V's pause and resume, the same call as the window's Machine > Pause; idempotent (`OK paused`, `OK resumed`, `OK was not paused`) |
 | `shutdown [SEC]` | asks the guest to shut down (a paused VM is resumed first, so the guest can); with SEC (1-3600) switches it off after SEC seconds if it has not |
 | `poweroff` | switches the VM off now |
+| `mic [on\|off]` | the microphone's switch, as with the native engine ("Sound and microphone" below); `ERR mic: ...` when the VM has no sound |
 | `window` | brings the VM's window to the front (restored if minimised): the manager's Screen button. `ERR window: ...` says why there is none (started with `-display none`, the window could not be opened, the VM is cleaning up); the window closes only with the VM, so it cannot be reopened while the VM runs |
 | `agent [ip \| shutdown \| reboot \| time-sync]`, `clipboard [set TEXT]`, `drop NAME` | the guest agent, as with the native engine (not with `-agent off`) |
 | `quit` | closes the connection |
@@ -243,10 +244,11 @@ Snapshots window still opens: for a VHD or VHDX VM its powered-off
 snapshots, which HCS runs; for a VDI VM to delete snapshots it has from
 the native engine, since HCS refuses to start with those). The page lists every capability
 the engine turns off. One VM runs on both engines: vslop's own devices
-(3D graphics, sound, shared folders, host USB devices) stay in vm.cfg
+(3D graphics, shared folders, host USB devices) stay in vm.cfg
 for the native engine; with HCS their controls are greyed with the
 reason, the start does not pass them (no `-usbdev`), and back on the
-native engine they are as they were.
+native engine they are as they were. Sound and the microphone are offered
+with both engines (HCS: Windows guests).
 
 The manager stays a normal process. Starting a VM with
 `gpu = partition`, or any HCS VM while the user's token is not in
@@ -328,12 +330,14 @@ it is decided for this mode (fail closed):
   out with a note), `-engine`, `-gpu`, `-control`, `-display`, the guest
   agent's (`-agent`, `-noagent`, `-agent-dir`, `-agent-clip`,
   `-agent-files`), `-tpm`, `-net`/`-nic` and `-hcs-mac` (the network
-  below: the card's MAC used, its other settings noted as ignored);
+  below: the card's MAC used, its other settings noted as ignored),
+  `-audio` and `-mic` (a Windows guest's sound, below; a Linux guest has
+  none yet, said in a note);
 - **left out, with one note line**: what has no meaning for a Hyper-V VM
   (`-bios`, `-boot`, `-usb`, `-vga`,
   `-uuid`, the window options, `-attach` ...);
 - **refused when given by hand** on the command line: what the user would
-  expect to work but does not here: `-share`, `-usbdev`, `-audio`,
+  expect to work but does not here: `-share`, `-usbdev`,
   `-gpu3d on`, `-virtio-input`, `-kernel`/`-initrd`/`-append`, `-fda`,
   `-serial`, `-vnc`, `-record`, `-service`, `-vbox-snapshot`. The same
   settings coming from `-config`'s vm.cfg (a VM that also runs on vslop's
@@ -408,6 +412,9 @@ runs `windows\hcs-prep.ps1` and then installs the fast view:
    `C:\Program Files\vslop-tools\screen`). Under the native engine the
    service stays idle (no Hyper-V Video) and the virtual monitor's device
    stays off. `install.cmd -UninstallScreen` removes them.
+5. **The virtual sound card**, with the fast view (`-NoSound` skips it):
+   App Sandbox Virtual Audio ("Sound and microphone" below), off as long
+   as the guest runs under the native engine.
 
 Then shut the guest down and start it with `-engine hcs`.
 
@@ -502,6 +509,63 @@ Studio's issue 14021 (a user's report, not Microsoft's word) describes the
 same loss on Windows 11 24H2 and later with games in exclusive full
 screen, where retrying does not help: if a game stays on GDI, set it to
 borderless or windowed full screen.
+
+### Sound and microphone
+
+Hyper-V gives a VM no sound card. A Windows guest started with `-audio`
+(vm.cfg `audio`; vslop-manager: Settings > Sound) has sound through the
+guest tools; **not run on Windows yet** (0.7.0: tested under Wine with
+pretended sound devices, see "How it is built").
+
+- The guest tools install a virtual sound card, **App Sandbox Virtual
+  Audio** (github.com/jamesstringer90/appsandbox, MIT, pinned in
+  `tools/guest-tools.lock`, unchanged): a speaker and a microphone that
+  programs see as any other. It is a kernel driver of the guest; nothing
+  is installed on the host. Its catalog is signed by Microsoft's hardware
+  program (attestation), so it needs no test signing and is meant to load
+  with Secure Boot on; `install.ps1` checks that signature first.
+- The VSlopScreen service runs a second process, `vslop-screen.exe
+  -sound` (log: `vslop-sound.log` beside the others). It reads what the
+  guest's default output plays (WASAPI loopback) and sends it as 48 kHz
+  16-bit stereo over a Hyper-V socket of its own, port 50128
+  (`src/core/fastaudio_proto.h`). Silence is not sent. It shares nothing
+  with the fast view's connection, so neither holds up the other, and
+  sound does not depend on which view is shown.
+- vslop plays it on the host's default output (WASAPI, shared mode) and
+  follows when another becomes the default. A buffer of 25 ms evens out
+  the pace; it grows to at most 50 ms when sound arrives unevenly and
+  comes down again. With the packet (10 ms) and the host's own buffer
+  (about 22 ms) the sound is about 60 ms late by design. The two clocks
+  differ a little: vslop resamples by that much (at most 0.5 %), so the
+  delay does not grow over hours. Sound that piled up while one side stood
+  still is dropped, not played late.
+- vslop opens the output with the first sound and closes it 3 s after the
+  last.
+
+**The microphone** is off by default, the same switch as the native
+engine's: `-mic on` (vm.cfg `mic = on`, Settings > Sound), the window's
+Devices > Microphone, or the control port's `mic on|off`; not saved when
+switched while the VM runs. vslop opens the host's default microphone only
+while the switch is on **and** a program in the guest records from the
+virtual microphone (the guest's process asks Windows five times a second,
+only while the switch is on), and closes it when either ends.
+`console.log` has "microphone: open (the guest records)" and "microphone:
+closed". What the guest says about its programs is its own word: the
+switch is what keeps a guest from listening. Windows' privacy setting for
+desktop apps applies as usual (docs/USAGE.md "Microphone").
+
+With an older guest tools disc, or an older vslop, there is no sound and
+everything else is as before. `-audio none` and `-audio wav:FILE` mean no
+sound here (a note says so); so does `-profile secure`. The control port's
+`stat` has a `sound:` and a `microphone:` line: connected or not, the
+buffer, the clocks' difference, gaps, what was dropped.
+
+No sound? In the guest, Settings > System > Sound must show "App Sandbox
+Virtual Audio" as the output (Windows makes it the default when it is the
+only one); `vslop-vdd.exe sound-status` in
+`C:\Program Files\vslop-tools\screen` says whether the device runs
+("running"; code 52 = the signature is not accepted), `vslop-sound.log`
+whether it reached vslop.
 
 ### Linux guests
 
@@ -743,10 +807,11 @@ Works: start, the window (keyboard, mouse, scaling, reconnect after a
 guest restart), the GPU partition, shutdown and power off from the window,
 Ctrl-C and the control port, the disk conversion, the guest agent over its
 Hyper-V socket (clipboard, files, guest IP, clock, shutdown through it),
-the network (one adapter on Hyper-V's Default Switch, below).
+the network (one adapter on Hyper-V's Default Switch, below), a Windows
+guest's sound and microphone (built, not run on Windows yet).
 
 Not in this increment: snapshots and machine save states, linked clones,
-shared folders, USB devices, sound, port forwards into the guest and the
+shared folders, USB devices, a Linux guest's sound, port forwards into the guest and the
 native network's other settings (modes, DNS control, capture, more than
 one card), CD/DVD images, more than one disk, converting the VHD back,
 the manager's Open screen, running as a service, changing the memory while
@@ -940,6 +1005,9 @@ computer instead (the agent shows it).
 | `src/host/hcs_view_win.c` | Windows: the window, its RDP control on the basic-session pipe, vslop's menus and host key, the switch between the views |
 | `src/host/hcs_fast_win.c` | Windows: the fast view's receiver (Hyper-V socket, port 50125) and its D3D11 presenter, a thread each |
 | `src/core/fastview.c` | portable: the host's checks on every fast-view message (fuzz target `fastview`) |
+| `src/host/hcs_audio_win.c` | Windows: a guest's sound and the microphone (Hyper-V socket, port 50128): receiver, player, capture, a thread each |
+| `src/host/wasapi_out_win.c` | Windows: the host's default output with little delay (WASAPI, shared, event driven) |
+| `src/core/fastaudio.c`, `fastaudio_proto.h` | portable: the stream's messages, the host's checks on them (fuzz target `fastaudio`), the buffer between two sound clocks; `tests/test_fastaudio.sh` |
 | `src/host/hcs_cert_win.c` | Windows: `-hcs-cert` |
 | `src/host/agent_hvsock_win.c` | Windows: the guest agent's Hyper-V socket (port 50126), one connection at a time |
 | `src/ctl/agent_stream.c` | portable: the guest agent (`src/ctl/agent.c`) over a connected stream; tests in `tests/test_agent_stream.c` |
@@ -961,7 +1029,9 @@ computer instead (the agent shows it).
 | `tools/guest-agent/win/screen_dup.c`, `screen_dxgi.c` | its desktop duplication: the thread that makes and watches them; the DXGI and Direct3D calls |
 | `tools/guest-agent/win/screen_core.c` | portable: its decisions (when to try and when to trust a duplication); `tests/test_screen_core.sh` |
 | `tests/test_screen_wine.sh` | the capture's threads, GDI and socket under Wine with a stand-in duplication that is lost again and again; then the same program against the host's receiver and presenter (`hcs_fast_win.c`) |
-| `tools/guest-agent/win/vslop-vdd.c` | the guest's helper for the Virtual Display Driver (install, layout, on/off) |
+| `tools/guest-agent/win/screen_sound.c`, `sound_wasapi.c` | `vslop-screen.exe -sound`: the guest's sound out, the microphone in; its WASAPI loopback and the virtual microphone's feed |
+| `tests/test_sound_wine.sh` | both ends of the sound, their threads and sockets, under Wine with pretended sound devices: delay, gaps, a stall, lost devices, hostile messages, when the microphone opens. The two WASAPI files are only compiled there |
+| `tools/guest-agent/win/vslop-vdd.c` | the guest's helper for the Virtual Display Driver (install, layout, on/off) and the virtual sound card (`sound-...`) |
 | `tools/guest-tools/windows/hcs-prep.ps1`, `install.ps1` (`-Screen`, `-HcsPrep`) | the Windows guest's preparation and the fast view's install |
 | `tools/guest-tools/linux/gpup/` | the Linux guest's dxgkrnl (fetch, DKMS), its boot service and staged folder |
 | `tests/test_guest_gpup.sh` | the guest side without a VM: the Linux staged folder in a fake root, the disc's VDD extraction, the Windows programs under Wine |

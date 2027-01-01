@@ -62,6 +62,8 @@
  *   tone   a 1 kHz sine at -12 dBFS made here, paced by the host clock
  *          (tests: no device is opened, hda_mic_opens still counts).
  * A source that cannot be opened is tried again every 2 s while wanted.
+ * The HCS engine's guests have no card here; their sound (src/host/
+ * hcs_audio_win.c) uses the same sources through host_mic_open().
  */
 #include "dev/dev_hda.h"
 #include "core/vslop_config.h"   /* cfg_confined() */
@@ -183,6 +185,9 @@ static uint32_t au_fill(int16_t *buf, int *was_playing)
 #define MIC_RETRY   200              /* a source that did not open: tried again after 200 x 10 ms */
 static volatile atom_t mic_running;  /* the capture thread runs (started by au_thread, cleared by it as it ends) */
 
+/* where captured frames go: the card, or host_mic_open()'s caller (-engine hcs: no card, and au_thread does not run) */
+static uint32_t (*mic_put)(const int16_t *s, uint32_t frames) = hda_mic_put;
+
 static int64_t tone_t0;
 static uint64_t tone_n;
 static const int16_t tone48[48] = {  /* 1 kHz at 48 kHz, amplitude 8000 */
@@ -263,8 +268,8 @@ static int64_t mic_wasapi_pump(void)
         if (hr == AUDCLNT_S_BUFFER_EMPTY) break;
         if (FAILED(hr)) return -1;
         if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !d) {
-            for (UINT32 k = 0; k < n; k += MIC_CHUNK) hda_mic_put(zero, n - k < MIC_CHUNK ? n - k : MIC_CHUNK);
-        } else hda_mic_put((const int16_t *)(const void *)d, n);   /* the format asked for: 16-bit stereo */
+            for (UINT32 k = 0; k < n; k += MIC_CHUNK) mic_put(zero, n - k < MIC_CHUNK ? n - k : MIC_CHUNK);
+        } else mic_put((const int16_t *)(const void *)d, n);   /* the format asked for: 16-bit stereo */
         moved += n;
         if (FAILED(IAudioCaptureClient_ReleaseBuffer(mic_cc, n))) return -1;
     }
@@ -326,7 +331,7 @@ static int64_t mic_pump(int16_t *buf)
         while (n) {
             uint32_t k = n < MIC_CHUNK ? (uint32_t)n : MIC_CHUNK;
             for (uint32_t i = 0; i < k; i++) buf[2 * i] = buf[2 * i + 1] = tone48[(tone_n + i) % 48];
-            hda_mic_put(buf, k);
+            mic_put(buf, k);
             tone_n += k; n -= k; moved += k;
         }
         return moved;
@@ -340,7 +345,7 @@ static int64_t mic_pump(int16_t *buf)
         return 0;
     }
     if (r > (snd_pcm_sframes_t)MIC_CHUNK) r = MIC_CHUNK;
-    hda_mic_put(buf, (uint32_t)r);
+    mic_put(buf, (uint32_t)r);
     return r;
 #elif defined(_WIN32)
     (void)buf;
@@ -350,6 +355,18 @@ static int64_t mic_pump(int16_t *buf)
     return -1;
 #endif
 }
+
+int host_mic_open(uint32_t (*put)(const int16_t *s, uint32_t frames), char *err, size_t errn)
+{
+    mic_put = put;
+    return mic_open(err, errn);
+}
+int64_t host_mic_pump(void)
+{
+    static int16_t buf[MIC_CHUNK * 2];   /* one caller: its capture thread */
+    return mic_pump(buf);
+}
+void host_mic_close(void) { mic_close(); }
 
 static void mic_thread(void *arg)
 {

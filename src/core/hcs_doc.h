@@ -50,6 +50,7 @@ enum { GPU_NONE, GPU_PARTITION };
 #define HCS_PORT_AGENT   50126u
 #define HCS_PORT_FAST    50125u         /* core/fastview_proto.h FV_PORT */
 #define HCS_PORT_SIGN    50127u         /* ctl/sign_svc.h SGN_PORT: modules signed for a Linux guest */
+#define HCS_PORT_SOUND   50128u         /* core/fastaudio_proto.h FA_PORT: a Windows guest's sound and microphone */
 /* Secure Boot templates of Hyper-V's UEFI: Microsoft's Windows keys (a
  * Windows guest), Microsoft's UEFI CA (third-party loaders: Ubuntu's shim) */
 #define HCS_SB_WINDOWS   "1734c6e8-3154-4dda-ba5f-a874cc483422"
@@ -103,7 +104,7 @@ typedef struct {
     const char *guest_state;        /* the guest state file (<disk>.vmgs: UEFI variables, the vTPM), or
                                      * NULL: fresh variables in memory each run */
     int guest_ports;                /* 1: the Hyper-V socket service table for HCS_PORT_AGENT,
-                                     * HCS_PORT_FAST and HCS_PORT_SIGN (the guest tools' channels) */
+                                     * HCS_PORT_FAST, HCS_PORT_SIGN and HCS_PORT_SOUND (the guest tools' channels) */
     int tpm;                        /* 1: a virtual TPM (SecuritySettings EnableTpm, isolation
                                      * GuestStateOnly); needs guest_state and runtime_state */
     const char *runtime_state;      /* the runtime state file (<disk>.vmrs), or NULL */
