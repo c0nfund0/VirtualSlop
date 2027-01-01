@@ -9,7 +9,8 @@
  *        replaced, deleted or its attribute changed), as a crash would;
  *        -crash 0 prints how many changes it made ("changes: N")
  *   test_disk_snap current VM
- *        the file the VM's first disk runs on now (dsnap_cfg_apply())
+ *        the file the VM's first disk runs on now (dsnap_cfg_apply());
+ *        T_DISK=N in the environment: its Nth disk (current, read, write)
  *   test_disk_snap read VM MODEL
  *        the VM's first disk, opened as vslop opens it, equals MODEL
  *   test_disk_snap write VM MODEL [SEED]
@@ -23,6 +24,21 @@
  *        lists them (dsnap_list_cfg()): "ID state|disks NAME", newest first
  *   test_disk_snap tree FILE
  *        parse a snapshots.cfg: "ok" or the error (exit status 1)
+ *   VHD and VHDX chains (disk_chain.h), on files as given:
+ *   test_disk_snap [-crash N] vxdiff PARENT CHILD   a new differencing image
+ *   test_disk_snap vxopen PATH [rw]   open as -hda does: "ok" or "refused: ..."
+ *   test_disk_snap vxread PATH MODEL  the disk (through its parents) equals MODEL
+ *   test_disk_snap [-crash N] vxwrite PATH MODEL [SEED]   random writes, mirrored
+ *   test_disk_snap [-crash N] vxmerge CHILD PARENT        merge child into parent
+ *   test_disk_snap [-crash N] vxrelink CHILD PARENT       point child at parent
+ *   test_disk_snap vxsetloc CHILD REL [LINKFROM]  write REL (any text) as the
+ *        child's relative parent locator, its link LINKFROM's (or kept)
+ *   test_disk_snap vxpaths TOP        the chain's files, top first
+ *   test_disk_snap fill VM MODEL BLOCK BYTE
+ *        the 1 MB block BLOCK of the disk and of MODEL written with BYTE
+ *        (0: a block of zeros written as data)
+ *   test_disk_snap trim VM MODEL BLOCK
+ *        the block discarded (TRIM: zeros in the image's map), zeros in MODEL
  *
  * tests/test_disk_snap.sh runs the cases.
  */
@@ -45,6 +61,10 @@
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
 #include "disk/disk_resize.h"
+#include "disk/disk_chain.h"
+#include "disk/disk_vhd.h"
+#include "disk/disk_vhdx.h"
+#include "disk/disk_vhdx_host.h"
 #include "core/vslop_config.h"
 
 void die(const char *fmt, ...)
@@ -84,7 +104,15 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
 void host_close(HostFile f) { close(f); }
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
-int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { change(); return pwrite(f, buf, n, (off_t)off) == (ssize_t)n; }
+/* T_FAIL_WRITE=N: the Nth write fails (a drive that fills up), as a refusal, not a crash */
+static long writes;
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+{
+    change();
+    const char *fw = getenv("T_FAIL_WRITE");
+    if (fw && ++writes == atol(fw)) return 0;
+    return pwrite(f, buf, n, (off_t)off) == (ssize_t)n;
+}
 int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
@@ -144,7 +172,8 @@ static int t_canon(const char *p, char *out, size_t n)
     free(r);
     return ok;
 }
-static const DsnapHost t_host = { t_mkdir, t_remove, t_ro, t_stamp, t_canon, NULL, NULL };
+static int t_replace(const char *from, const char *to) { change(); return rename(from, to) == 0; }
+static const DsnapHost t_host = { t_mkdir, t_remove, t_ro, t_stamp, t_canon, NULL, NULL, t_replace };
 
 static uint64_t rng = 0x9E3779B97F4A7C15ULL;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
@@ -166,26 +195,42 @@ static char *current(const char *vm)
     char **o = cfg_parse(cfg, buf, n, &cnt, err, sizeof err);
     if (!o) die("%s: %s", cfg, err);
     char *argv[4] = { "vslop", NULL, NULL, NULL };
+    /* T_DISK=N: the Nth disk instead (detach-disk's cases, two disks) */
+    int want = getenv("T_DISK") ? atoi(getenv("T_DISK")) : 1, seen = 0;
     for (int i = 0; i + 1 < cnt; i++)
-        if (!strcmp(o[i], "-hda") || !strcmp(o[i], "-drive")) { argv[1] = o[i]; argv[2] = o[i + 1]; break; }
+        if ((!strcmp(o[i], "-hda") || !strcmp(o[i], "-drive")) && ++seen == want) { argv[1] = o[i]; argv[2] = o[i + 1]; break; }
     if (!argv[1]) die("%s: no disk", cfg);
     dsnap_cfg_apply(cfg, 3, argv);
     const char *v = argv[2], *fe = strstr(v, "file=");
     return (char *)(strcmp(argv[1], "-hda") && fe ? fe + 5 : v);
 }
 
-static void open_disk(Disk *d, const char *path, int rw)
+void disk_note_ids(Disk *d) { (void)d; }
+/* as disk_open(): VDI, VHDX, VHD (with their parents), else raw. 1 = open; 0 = refused (err) */
+static int open_disk2(Disk *d, const char *path, int rw, char *err, size_t errn)
 {
     memset(d, 0, sizeof *d);
     d->ssz = 512;
-    if (vdi_open(d, path, rw)) return;
+    if (vdi_open(d, path, rw)) return 1;
     int ro = 0;
-    if (!host_open(&d->h, path, rw, &ro) || (rw && ro)) die("cannot open %s", path);
-    d->nsec = host_size(d->h) / 512;
+    if (!host_open(&d->h, path, rw, &ro) || (rw && ro)) return snprintf(err, errn, "cannot open %s", path), 0;
+    d->ro = !rw;
+    int k = vhdx_attach(d, path, err, errn);
+    if (!k) k = vhd_attach(d, path, err, errn);
+    if (k < 0) { host_close(d->h); return 0; }
+    if (!k) d->nsec = host_size(d->h) / 512;
+    return 1;
+}
+static void open_disk(Disk *d, const char *path, int rw)
+{
+    char err[600];
+    if (!open_disk2(d, path, rw, err, sizeof err)) die("%s: %s", path, err);
 }
 static int disk_io(Disk *d, uint64_t off, uint8_t *p, uint32_t n, int wr)
 {
     if (d->vdi) return vdi_rw(d, off, p, n, wr);
+    if (d->vhdx) return vhdx_rw(d, off, p, n, wr);
+    if (d->vhd) return vhd_rw(d, off, p, n, wr);
     return wr ? host_pwrite(d->h, off, p, n) : host_pread(d->h, off, p, n);
 }
 static void compare(Disk *d, int model)
@@ -449,6 +494,115 @@ static int livesnap(int argc, char **argv)
     return 0;
 }
 
+/* the VHD and VHDX chain commands (see the top) */
+static int vxcmd(const char *cmd, int argc, char **argv)
+{
+    char err[600];
+    HostFile h, p;
+    int ro = 0;
+    if (!strcmp(cmd, "vxdiff") && argc >= 2) {
+        if (!host_open(&p, argv[0], 0, &ro)) die("cannot open %s", argv[0]);
+        uint8_t u[16];
+        if (!vdi_uuid_new(u)) die("random");
+        if (!vxc_create_diff(argv[1], p, argv[0], u, err, sizeof err)) { printf("refused: %s\n", err); return 1; }
+        host_close(p);
+        if (crash_at == 0) printf("changes: %ld\n", changes);
+        return 0;
+    }
+    if (!strcmp(cmd, "vxopen") && argc >= 1) {
+        Disk d;
+        int rw = argc > 1 && !strcmp(argv[1], "rw");   /* rw: a VHDX's log is replayed */
+        if (!open_disk2(&d, argv[0], rw, err, sizeof err)) { printf("refused: %s\n", err); return 1; }
+        printf("ok\n");
+        if (d.vhdx) vhdx_detach(&d);
+        return 0;
+    }
+    if ((!strcmp(cmd, "vxread") || !strcmp(cmd, "vxwrite")) && argc >= 2) {
+        int wr = cmd[2] == 'w';
+        Disk d;
+        open_disk(&d, argv[0], wr);
+        int model = open(argv[1], wr ? O_RDWR : O_RDONLY);
+        if (model < 0) die("cannot open %s", argv[1]);
+        if (wr) {
+            if (argc > 2) rng ^= strtoull(argv[2], NULL, 0) * 0x2545F4914F6CDD1DULL;
+            rand_writes(&d, model, 60);
+            if (crash_at == 0) printf("changes: %ld\n", changes);
+        }
+        compare(&d, model);
+        printf("read: identical\n");
+        if (d.vhdx) vhdx_detach(&d);
+        return 0;
+    }
+    if ((!strcmp(cmd, "vxmerge") || !strcmp(cmd, "vxrelink")) && argc >= 2) {
+        if (!host_open(&h, argv[0], !strcmp(cmd, "vxrelink"), &ro) || ro) die("cannot open %s", argv[0]);
+        if (!host_open(&p, argv[1], !strcmp(cmd, "vxmerge"), &ro) || ro) die("cannot open %s", argv[1]);
+        int ok, ch = 0;
+        if (!strcmp(cmd, "vxmerge")) ok = vxc_merge(h, p, argv[1], err, sizeof err);
+        else ok = vxc_relink(h, argv[0], p, argv[1], 0, &ch, err, sizeof err);
+        if (crash_at == 0) printf("changes: %ld\n", changes);
+        if (!ok) { printf("refused: %s\n", err); return 1; }
+        printf("%s\n", ch ? "relinked" : "done");
+        return 0;
+    }
+    if (!strcmp(cmd, "vxsetloc") && argc >= 2) {   /* any text as the relative locator: hostile files */
+        if (!host_open(&h, argv[0], 1, &ro) || ro) die("cannot open %s", argv[0]);
+        uint8_t link[16];
+        int have = 0;
+        if (argc > 2) {
+            uint8_t u[16];
+            if (!host_open(&p, argv[2], 0, &ro) || !vxc_ids(p, u, link, NULL, err, sizeof err)) die("%s: %s", argv[2], err);
+            host_close(p);
+            have = 1;
+        }
+        int x = vxc_kind_file(h) == VXC_VHDX;
+        if (x) {   /* the format alone (no parents) */
+            extern int vxt_setloc_vhdx(HostFile f, const char *rel, const uint8_t *link, char *err, size_t errn);
+            if (!vxt_setloc_vhdx(h, argv[1], have ? link : NULL, err, sizeof err)) { printf("refused: %s\n", err); return 1; }
+        } else {
+            extern int vxt_setloc_vhd(HostFile f, const char *rel, const uint8_t *link, char *err, size_t errn);
+            if (!vxt_setloc_vhd(h, argv[1], have ? link : NULL, err, sizeof err)) { printf("refused: %s\n", err); return 1; }
+        }
+        printf("set\n");
+        return 0;
+    }
+    if (!strcmp(cmd, "vxpaths") && argc >= 1) {
+        char *paths[VXC_MAX_DEPTH + 1];
+        int n = vxc_chain_paths(argv[0], paths, VXC_MAX_DEPTH + 1, err, sizeof err);
+        if (n < 0) { printf("refused: %s\n", err); return 1; }
+        for (int k = 0; k < n; k++) printf("%s\n", paths[k]);
+        return 0;
+    }
+    die("unknown %s", cmd);
+}
+static int fx_rd(void *c, uint64_t off, void *buf, uint32_t n) { return host_pread(*(HostFile *)c, off, buf, n); }
+static int fx_wr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(*(HostFile *)c, off, buf, n); }
+static int fx_fl(void *c) { return host_flush(*(HostFile *)c); }
+static int fx_rs(void *c, uint64_t size) { return host_truncate(*(HostFile *)c, size); }
+static int fx_rnd(void *p, size_t n) { return host_random(p, n); }
+int vxt_setloc_vhdx(HostFile f, const char *rel, const uint8_t *link, char *err, size_t errn)
+{
+    HostFile hh = f;
+    VhdxIo io = { fx_rd, fx_wr, fx_fl, fx_rs, fx_rnd, host_size(f), &hh };
+    Vhdx *v = vhdx_open(&io, 1, VHDX_ALLOW_PARENT | VHDX_KEEP_DATA_GUID, err, errn);
+    if (!v) return 0;
+    VhdxParent par;
+    vhdx_parent(v, &par);
+    int ok = vhdx_relink(v, link ? link : par.linkage, rel, "");
+    if (!ok) snprintf(err, errn, "%s", vhdx_error(v));
+    vhdx_close(v);
+    return ok;
+}
+int vxt_setloc_vhd(HostFile f, const char *rel, const uint8_t *link, char *err, size_t errn)
+{
+    HostFile hh = f;
+    VhdIo io = { &hh, fx_rd, fx_wr, fx_rs, host_size(f), fx_fl };
+    Vhd *v = vhd_open_io2(&io, 0, VHD_ALLOW_PARENT, err, errn);
+    if (!v) return 0;
+    int ok = vhd_relink(v, link ? link : v->puid, v->pts, rel, "", err, errn);
+    vhd_free(v);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     dsnap_host = &t_host;
@@ -519,6 +673,7 @@ int main(int argc, char **argv)
         printf("%s\n", d.vdi && d.vdi->mem ? "memory" : "file");
         return 0;
     }
+    if (!strncmp(cmd, "vx", 2)) return vxcmd(cmd, argc - i - 1, argv + i + 1);
     if (!strcmp(cmd, "hash")) {   /* SHA-256 of FILE (dsnap_hash_file), for known-answer tests */
         HostFile h;
         int ro = 0;
@@ -533,6 +688,25 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc - i < 3) die("%s needs VM and MODEL", cmd);
+    if (!strcmp(cmd, "fill") || !strcmp(cmd, "trim")) {   /* known data in one block */
+        int fill = !strcmp(cmd, "fill");
+        if (argc - i < (fill ? 5 : 4)) die("%s VM MODEL BLOCK%s", cmd, fill ? " BYTE" : "");
+        char *path = current(argv[i + 1]);
+        Disk d;
+        open_disk(&d, path, 1);
+        if (d.vdi && d.vdi->mem) die("%s: the guest's writes would go to memory", path);
+        int model = open(argv[i + 2], O_RDWR);
+        if (model < 0) die("cannot open %s", argv[i + 2]);
+        uint64_t off = strtoull(argv[i + 3], NULL, 0) << 20, bs = 1u << 20;
+        if (off + bs > d.nsec * 512) die("block past the disk");
+        memset(a, fill ? atoi(argv[i + 4]) : 0, bs);
+        if (fill) { if (!disk_io(&d, off, a, (uint32_t)bs, 1)) die("write failed"); }
+        else if (!d.vdi) die("trim: not a VDI");
+        else vdi_discard(&d, off, (uint32_t)bs);
+        if (pwrite(model, a, bs, (off_t)off) != (ssize_t)bs) die("model");
+        compare(&d, model);
+        return 0;
+    }
     int wr = !strcmp(cmd, "write");
     char *path = current(argv[i + 1]);
     Disk d;

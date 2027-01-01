@@ -143,7 +143,7 @@ MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
 # the screen recorder (src/host/host_record.h): both builds; Windows adds Media Foundation's
 REC_SRCS := src/host/host_record.c src/host/rec_avi.c src/host/jpeg_enc.c
 LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c src/host/hcs_win.c src/host/hcn_win.c src/host/hcs_view_win.c src/host/hcs_fast_win.c src/host/hcs_audio_win.c src/host/wasapi_out_win.c src/host/hcs_cert_win.c src/host/agent_hvsock_win.c src/host/sign_key_file_win.c src/host/sign_key_tpm_win.c src/host/sign_hvsock_win.c src/host/vmgs_seal_win.c src/host/uefi_vmgs_file.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
 # The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
 # with rustc alone (no cargo, no crates, so no network) into one static
 # library per target, linked in place of the C modules it replaces (same C
@@ -212,7 +212,7 @@ $(B)/test_tpm.exe: $(TPM_TEST_SRCS) src/host/tpm_dpapi_win.c $(wildcard src/*/*.
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) src/host/tpm_dpapi_win.c $(MTPM_LIBS)
 
 windows: | $(B)
-	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe $(B)/vslop-agent.exe; \
+	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe $(B)/vslop-agent.exe $(B)/vslop-screen.exe $(B)/vslop-vdd.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
 # vslop.exe's manifest: UTF-8 process code page (paths from -config files)
@@ -227,17 +227,20 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid -loleaut32 -lcrypt32 -lncrypt -ladvapi32 -luuid
 	python3 tools/pe_swaprun.py $@   # run from swap: survives its drive being pulled (tools/pe_swaprun.py)
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 	@$(if $(MVIRGL),echo "$@: with 3D GPU (virglrenderer OpenGL from $(MINGW_VIRGL_DIR))",echo "$@: without 3D GPU (no virglrenderer in $(MINGW_VIRGL_DIR); see tools/fetch_virglrenderer.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
-# manifest in src/manager.rc
+# manifest in src/manager.rc. MGR_ENGINE_SRCS: the engines' capability
+# table and the HCS disk's plan and conversion (src/manager_engine.h)
+MGR_ENGINE_SRCS := src/core/engine.c src/core/hcs_doc.c src/core/json_w.c src/disk/img_read.c src/disk/inflate.c src/disk/vhd_write.c src/disk/disk_vhdx.c src/disk/fve_probe.c
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/vslop.ico src/versioninfo.rc src/version.h $(VER_H) | $(B)
 	$(WINDRES) -Isrc $(VERSION_CF) src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_labels.h src/manager_labels_win.h src/manager_cmdline.h src/manager_cmdline_win.h src/manager_vmops_win.h src/manager_usb.h src/manager_usb_win.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_labels.h src/manager_labels_win.h src/manager_cmdline.h src/manager_cmdline_win.h src/manager_vmops_win.h src/manager_usb.h src/manager_usb_win.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o \
+                      src/manager_engine.h src/manager_hcs_win.h $(MGR_ENGINE_SRCS) src/core/engine.h src/core/hcs_doc.h src/core/json_w.h src/disk/img_read.h src/disk/inflate.h src/disk/vhd_write.h src/disk/disk_vhdx.h src/disk/fve_probe.h | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(MGR_ENGINE_SRCS) $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32 -lnetapi32 -lsecur32
 	python3 tools/pe_swaprun.py $@
 
 # The guest agent (docs/GUEST_AGENT.md): runs inside the guest. Linux:
@@ -245,11 +248,27 @@ $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.
 # Windows: a GUI program with no visible window.
 AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 # Hardened like vslop; the Linux one as a static PIE (ASLR without a loader).
-$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
+$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
-$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
+# The Linux VM manager (GTK 3: Ubuntu/Debian libgtk-3-dev, Fedora gtk3-devel).
+# A program of its own, not in "all": nothing else here needs GTK.
+GTKMGR_SRCS := $(wildcard src/manager_gtk*.c) src/core/vslop_config.c
+$(B)/vslop-manager: $(GTKMGR_SRCS) $(wildcard src/manager_*.h) src/core/vslop_config.h src/vslop.ico src/version.h $(VER_STAMP) | $(B)
+	@pkg-config --exists gtk+-3.0 || { echo "$@: GTK 3's headers are missing (Ubuntu/Debian: libgtk-3-dev, Fedora: gtk3-devel, Arch: gtk3)"; exit 1; }
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) $(VERSION_CF) -Isrc $$(pkg-config --cflags gtk+-3.0) -o $@ $(GTKMGR_SRCS) $$(pkg-config --libs gtk+-3.0) -lm
+$(B)/agent_res.o: tools/guest-agent/vslop-agent.rc src/vslop.ico src/versioninfo.rc src/version.h $(VER_H) | $(B)
+	$(WINDRES) -Isrc $(VERSION_CF) tools/guest-agent/vslop-agent.rc -O coff -o $@
+$(B)/vslop-agent.exe: $(AGENT_SRCS) $(B)/agent_res.o src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(B)/agent_res.o $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
+# The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
+# fast view"): the VSlopScreen service and the Virtual Display Driver's
+# helper, on the guest tools disc in windows\screen. Hardened like the agent.
+SCREEN_SRCS := $(addprefix tools/guest-agent/win/,vslop-screen.c screen_dup.c screen_dxgi.c screen_core.c screen_sound.c sound_wasapi.c)
+$(B)/vslop-screen.exe: $(SCREEN_SRCS) $(wildcard tools/guest-agent/win/screen_*.h) tools/guest-agent/win/sound_wasapi.h src/core/fastview_proto.h src/core/fastaudio_proto.h | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -Isrc -municode -mwindows -o $@ $(SCREEN_SRCS) $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32 -lole32 -lsetupapi
+$(B)/vslop-vdd.exe: tools/guest-agent/win/vslop-vdd.c | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -municode -o $@ $< $(MHARDEN_LD) -lsetupapi -lnewdev -luser32 -lcfgmgr32
 
 # tools/memlat: memory latency by pointer chasing (tools/memlat/README.md),
 # for the host and for guests (static: runs from a test initramfs). Not in
@@ -301,6 +320,15 @@ $(B)/bootdemo.img: tests/bootdemo.img | $(B)
 	cp tests/bootdemo.img $@
 
 test: all
+	./tests/test_hcs.sh
+	./tests/test_hcs_wine.sh
+	./tests/test_engine.sh
+	./tests/test_fastview.sh
+	./tests/test_fastaudio.sh
+	./tests/test_screen_core.sh
+	./tests/test_screen_wine.sh
+	./tests/test_sound_wine.sh
+	./tests/test_vmgs.sh
 	python3 tools/vslop_emu.py tests/bootdemo.img
 	python3 tests/test_pic_pit.py
 	python3 tests/test_cmos.py
@@ -322,6 +350,7 @@ test: all
 	./tests/test_doorbell.sh
 	./tests/test_manager.sh
 	./tests/test_vmlib.sh
+	./tests/test_manager_gtk.sh
 	./tests/test_import.sh
 	./tests/test_ova.sh
 	./tests/test_update.sh
@@ -332,8 +361,14 @@ test: all
 	./tests/test_timeout_watchdog.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
+	./tests/test_vhdx.sh
 	./tests/test_vdi_chain.sh
+	./tests/test_vhd.sh
+	./tests/test_vhd_linux.sh
+	./tests/test_vhdx_linux.sh
 	./tests/test_disk_snap.sh
+	./tests/test_disk_chain.sh
+	./tests/test_disk_grow.sh
 	./tests/test_disk_guard.sh
 	./tests/test_disk_safety_linux.sh
 	./tests/test_disk_snap_linux.sh
@@ -347,8 +382,13 @@ test: all
 	./tests/test_rtc_linux.sh
 	./tests/test_ahci.sh
 	./tests/test_ahci_worker.sh
+	./tests/test_disk_worker.sh
 	./tests/test_disk_hotplug.sh
+	./tests/test_cd_drive.sh
 	./tests/test_disk_hotplug_linux.sh
+	./tests/test_disk_grow_linux.sh
+	./tests/test_cpuhp.sh
+	./tests/test_cpu_hotplug_linux.sh
 	./tests/test_usb.sh
 	./tests/test_usb_pass.sh
 	./tests/test_usb_pass_linux.sh
@@ -396,6 +436,8 @@ test: all
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
 	./tests/test_net_ip6.sh
+	./tests/test_pm_button.sh
+	./tests/test_vmfolder_links.sh
 	./tests/test_net_capture.sh
 	./tests/test_net_dns.sh
 	./tests/test_net_inet.sh
@@ -411,21 +453,30 @@ test: all
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
 	./tests/test_virtio_rng.sh
+	./tests/test_virtio_mem.sh
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
+	./tests/test_agent_resize.sh
+	./tests/test_agent_wlclip.sh
 	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
+	./tests/test_guest_send.sh
+	./tests/test_guest_gpup.sh
+	./tests/test_sign_svc.sh
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
+	./tests/test_virtio_gpu_monitors_linux.sh
 	./tests/test_gpu3d_snap_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh
+	./tests/test_mic_linux.sh
 	./tests/test_record.sh
 	./tests/test_record_linux.sh
 	./tests/test_mem_pages_linux.sh
+	./tests/test_live_memory_linux.sh
 
 # Only the tests that cover what changed (tools/test_changed.py says how it
 # chooses); it runs `make` first.

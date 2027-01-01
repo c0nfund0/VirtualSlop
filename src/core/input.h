@@ -30,5 +30,13 @@ const char *input_kbd_where(void); /* "virtio keyboard", "USB keyboard" or "PS/2
 int input_tablet_present(void);    /* a virtio or USB tablet exists (-virtio-input, -usb) */
 int input_tablet_active(void);     /* the guest reads one now */
 void input_tablet_event(int x, int y, int buttons, int wheel);
+/* Movement alone (no button change, no wheel) held back for ms from now
+ * (0: no longer); the last position goes to the guest at the end, or with
+ * the next button or wheel event, which with soft set also ends the hold.
+ * Keys are never held. The virtio GPU does it while a desktop starts (dev_virtio_gpu.h "A desktop's first picture").
+ * input_pointer_poll(): the end by time (vgpu_poll()). */
+void input_pointer_hold(uint32_t ms, int soft);
+void input_pointer_poll(void);
+int input_pointer_held(void);      /* movement is held now */
 
 #endif /* VSLOP_CORE_INPUT_H */

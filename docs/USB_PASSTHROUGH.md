@@ -32,8 +32,8 @@ this GPL-3.0-or-later project) or anywhere else.
 
 Costs: one TCP round trip per transfer (on 127.0.0.1, tens of
 microseconds), so bulk throughput is below native (one transfer in flight
-per endpoint, see below); isochronous IN (webcams; below), no
-isochronous OUT.
+per endpoint, up to 8 on bulk IN endpoints; see below); isochronous IN
+(webcams; below), no isochronous OUT.
 
 ## Modules
 
@@ -91,31 +91,63 @@ ending at detach or when the connection fails:
 - **receiver**: reads 48-byte reply headers (`host_recv_wait()` with a
   200 ms limit, to notice a detach), looks the seqnum up in the table
   under the lock, checks the reply against the record (see Security), reads
-  IN data straight into the transfer's buffer with the lock released (the
-  device owns the buffer until it marks the transfer done), then marks the
-  transfer done and wakes the vCPU (`xhci_async_done()` -> `kick()`).
+  IN data into its own bounce buffer with the lock released, and copies it
+  into the transfer's buffer under the lock (AUD-01; a reply of up to
+  16 KB, as a webcam's bulk reads are, in the same locked step that marks
+  the transfer done: one lock round per reply). Then it completes the
+  transfer into the guest itself (`xhci_async_run()`, below).
 
-The xHCI's side runs on the vCPU thread, under the device lock, as every
-device does: `xhci_poll()` collects finished transfers, writes IN data
-into the guest's buffers, posts transfer events, and starts the next TD.
-Port changes (attach, detach, a lost connection) are requests to the
-xHCI (`xhci_plug()`), carried out in `xhci_poll()` too, so every event and
-interrupt still comes from a vCPU thread.
+The xHCI's side runs under the device lock, as every device's work does:
+`xa_collect()` writes IN data into the guest's buffers, posts transfer
+events, raises the interrupt, and starts the next TDs. Since 2026-12-29 the
+receiver thread runs it as soon as an answer is in (`xhci_async_run()`);
+before, it marked the transfer done and kicked vCPU 0 out of the guest
+(`xhci_async_done()` -> `kick()`), and the completion waited for that
+vCPU's `xhci_poll()` - an exit and a thread switch on every transfer,
+longer whenever vCPU 0 was busy. Other completions (a cancel, the sender
+finishing a transfer answered early, the threads ending) still go through
+`xhci_async_done()` and the poll. Writing guest memory and raising an
+MSI from a non-vCPU thread under the lock is what the AHCI worker does
+too: the guest's RAM stays mapped while the lock is held (a machine
+reset unmaps it under the lock), and `WHvRequestInterrupt` /
+`KVM_SIGNAL_MSI` may be called from any thread. Port changes (attach,
+detach, a lost connection) are requests to the xHCI (`xhci_plug()`),
+carried out in `xhci_poll()` on a vCPU thread.
+
+**Statistics** (control port `stat`, one line per IN endpoint of a host
+device that completed TDs, `xhci_async_stat()`): TDs completed; how many
+reads were still pending at the device right after each completion
+(average) and the most entries at once, with the endpoint's limit (8 for
+bulk IN, 24 while reading ahead, else 1); the time from the server's
+answer arriving to the guest's transfer event (p50 and p99 as powers of
+two in microseconds, and the longest; for a read made ahead, from the
+guest's TD taking it); how often no read was left pending after a
+completion - the real device had nowhere to put data - with the total and
+the longest such stretch until the guest queued a TD; how often the limit
+was reached; and the read-ahead line above. The device line splits the
+failed transfers: stalled (a control request the device refuses, as UVC
+probes of unsupported controls are), cancelled (by the guest's driver or
+vslop: a stream stop unlinks its URBs), device gone, other errors. A webcam that still loses
+frames with "no TD left in flight" near zero loses them before vslop
+(usbipd-win or the host); with many such stretches, the guest's driver
+is slow to give TDs back; a large p99 is vslop's own delay.
 
 The last of the two threads to end completes every transfer still in the
 table with "device gone", closes the socket and frees the slot.
 
 Budget (docs/CODING.md 2.5): at most 4 devices, 8 threads, 4 sockets; per
 device at most `USB_PASS_URBS` (32) URBs in its table; per xHCI at most
-`XHCI_ASYNC` (16) TDs in flight, each at most `XHCI_ASYNC_BYTES` (4 MB);
-so at most 64 MB of transfer buffers, allocated per TD and freed at
-completion.
+`XHCI_ASYNC` (64) TDs in flight, at most `XHCI_PIPE` (8) of them on one
+endpoint (`XRA_DEPTH` (24) reads while reading ahead, each at most 64 KB), each at most `XHCI_ASYNC_BYTES` (4 MB), and at most
+`XHCI_ASYNC_TOTAL` (64 MB) of transfer buffers in all (a TD that would
+pass it waits on the ring until others complete), allocated per TD and
+freed at completion.
 
 ## xHCI transfer rings to URBs
 
-One TD in flight per endpoint. When the guest rings an endpoint's
-doorbell and nothing is in flight there, the xHCI gathers the TD at the
-dequeue pointer (up to `XHCI_ATD_MAX` = 512 TRBs: a 1 MB bulk TD in 4 KB
+One TD in flight per endpoint, except bulk IN (below, "Bulk IN
+pipelining"). When the guest rings an endpoint's doorbell and nothing is
+in flight there, the xHCI gathers the TD at the dequeue pointer (up to `XHCI_ATD_MAX` = 512 TRBs: a 1 MB bulk TD in 4 KB
 pages is 256), without moving the dequeue pointer:
 
 - **control (DCI 1)**: Setup TRB -> the setup packet; Data TRBs ->
@@ -141,8 +173,88 @@ oldest TD not finished, Stop Endpoint must be able to put it back, and a
 halted endpoint must not run TDs queued behind the failed one. With one TD
 in flight all three are simple. Throughput is then bounded by one round
 trip per TD; a 120 KB mass-storage read per round trip on 127.0.0.1 is
-still tens of MB/s. Pipelining (several TDs per bulk endpoint) can come
-later without changing the protocol side.
+still tens of MB/s.
+
+**Bulk IN pipelining** (endpoint type Bulk IN): up to `XHCI_PIPE` (8)
+TDs in flight. The xHCI gathers the TD after the newest one in flight
+(from that one's end, the dequeue pointer unchanged) whenever the guest
+rings the doorbell or one completes, and submits it at once, so all the
+TDs the guest queued wait at the server together. Why: a webcam that
+streams over bulk (UVC bulk, like the owner's two scanner cameras,
+2026-12-29) keeps only a small buffer; while no read is pending at the
+real device it drops picture data. With one TD in flight every ~4 KB
+read waited for a whole round trip (server, TCP, the receiver, a vCPU
+exit, the guest's memory, the next send), and camera A of the scanner
+lost 28% of its frames idle and 81% with the guest's CPUs busy. Linux's
+uvcvideo queues 5 URBs; usbipd-win sends every URB to the device
+without waiting for the one before, and answers in order per endpoint
+(`AttachedEndpoint.cs`, read 2026-12-29). The three rules above still
+hold:
+- TDs complete into the guest strictly in ring order: a finished TD
+  waits until every older one on its endpoint has finished; the
+  dequeue pointer moves past each as it completes.
+- An error on the oldest (a stall, a transaction error, the device
+  gone) halts the endpoint as before; every later TD in flight is
+  cancelled (unlinked) and its result thrown away, even if it had
+  data. The guest's driver resets the endpoint and moves the dequeue
+  pointer; the TDs still on the ring then run again. Data the device
+  had sent for them is lost, which for a stalled endpoint is nothing
+  (a halted device endpoint sends nothing until its halt is cleared).
+- Stop Endpoint (and the other cancels below) cancels every TD in
+  flight on the endpoint; the Stopped event goes to the oldest, and the
+  dequeue pointer stays at its first TRB. usbipd-win aborts the pipe
+  once all its pending URBs are unlinked, which this does.
+A TD after others that cannot start now (no free entry, over the byte
+budget, the device's table full, malformed) is not failed out of order:
+it stays on the ring and is taken again when it is the oldest. Bulk OUT,
+interrupt and control endpoints keep one TD in flight (nothing here
+streams through them, and a mass-storage write must not run ahead of a
+stalled command). `tests/test_usb_pass.c` `pipeline_test()`: three TDs
+at the server at once, completed in order; a stall on the oldest with
+the two behind it answered (no events for them, halted, both sent again
+after Reset Endpoint and Set TR Dequeue Pointer); Stop Endpoint with
+three in flight (one Stopped event, three unlinks).
+
+**Bulk IN read-ahead** (webcams over bulk; 2026-12-29). Pipelining left
+the owner's camera A losing 3-5% of its frames: the host's `stat` showed
+vslop's own delay small (answer to guest event p50 16 us, p99 0.5-1 ms)
+but stretches with no TD in flight at all, up to 209 ms, because the
+guest's uvcvideo keeps only 5 TDs queued (~27 KB at the camera's ~5.4 KB
+per TD) while the camera reads a frame out in a burst (about 100 KB in
+~18 ms, measured in the guest from the xHCI interrupt pattern: an 82 ms
+silence every 100 ms). A guest delay of a few milliseconds inside a burst
+leaves the device with no read pending and the frame is lost; in the
+guest a 1 ms sleep overshoots by 10-20 ms several times in 20 s, idle or
+loaded. So, as the isochronous path decouples guest timing from the
+device, vslop now reads ahead on such a stream:
+- **When:** after a UVC streaming format is committed on the slot (a
+  class SET_CUR of `VS_COMMIT_CONTROL` - `21 01 00 02 ..`, 26 bytes or
+  more - completes successfully) the next TD that completes on a bulk IN
+  endpoint of the slot sets the endpoint's read size L, its length (at
+  most 64 KB).
+- **What:** up to `XRA_DEPTH` (24) reads of L bytes are kept at the
+  device whatever the guest has queued ("phantom" entries at the end of
+  the endpoint's list: submitted, no TD yet). Each TD the guest queues
+  takes the oldest phantom when its length is L - exactly the read the
+  device would have answered for it - and completes as soon as that read
+  is answered, in ring order as before. 24 x 5.4 KB is more than one of
+  camera A's frames, so a guest delay of a whole burst is covered.
+- **Ends:** a TD of another length (its data read ahead is dropped and
+  counted, the TD then runs as usual), Stop Endpoint, Set TR Dequeue
+  Pointer, Configure Endpoint, a reset, an error on the oldest TD,
+  SET_INTERFACE or CLEAR_FEATURE(ENDPOINT_HALT) on the slot. Only the next
+  commit starts it again. Phantoms still at the server are unlinked.
+- **Why it is safe:** only the guest's own device is affected - a guest
+  that commits on another kind of device can at worst mangle that
+  device's data, as it could anyway. Memory: 24 x 64 KB per endpoint at
+  most, within the 64 MB budget; table slots: 24 + the guest's control and
+  interrupt URBs, under `USB_PASS_URBS` (32).
+- `stat` shows it per endpoint ("read ahead on, L-byte reads: N TDs took
+  one, most M answered and waiting, D dropped"). `tests/test_usb_pass.c`
+  `readahead_test()`: after a commit and a first TD, 24 reads wait at the
+  fake server with no TD queued; five answered reads go to five TDs at
+  once, in order, and five new reads replace them; a 500-byte TD unlinks
+  all 24 and runs as usual; read-ahead stays off until the next commit.
 
 **Stop Endpoint, Reset Device, Disable Slot, Configure Endpoint (drop),
 port reset, controller reset:** the TD in flight is cancelled: the
@@ -403,12 +515,15 @@ sandbox once the guest starts (a job object with one active process and
 the "no child processes" mitigation, SECURITY.md "The process sandbox"), so
 the window cannot run usbipd.exe, winget or a browser - and never tries.
 The menu has fixed items: "Attach a shared device..." and "Detach a
-device..." ask for the bus ID (e.g. 1-4; `vslop usb NAME list` in a
-terminal shows this computer's devices and their bus IDs), check it
-(`mgr_usb_busid_ok()`), and run the machine's own attach/detach
-(`usb_pass_attach()`/`usb_pass_detach()` on 127.0.0.1:3240, the same code
-as the control port's `usb attach/detach`) on one worker thread; the result
-is a note in the title and, when it failed, a message box with the reason
+device..." open a list: the devices the server on 127.0.0.1:3240 shares
+(`usb_pass_devs()`, its OP_REQ_DEVLIST: a connection, no process) or
+those this VM has. Their names come from the registry, read only
+(usbipd-win's `Devices` keys, else Windows' `Enum\USB`; neither: what
+kind of device it is), cleaned (`mgr_usb_clean()`). The list is filled by
+a thread. The chosen bus ID is checked (`mgr_usb_busid_ok()`) and goes to
+the machine's own attach/detach (`usb_pass_attach()`/`usb_pass_detach()`
+on 127.0.0.1:3240, the same code as the control port's `usb
+attach/detach`) on one worker thread; the result is a note in the title and, when it failed, a message box with the reason
 cleaned (`mgr_usb_clean()`) plus the share steps if the device was not
 shared. "Share a device / install usbipd-win..." shows the manual steps:
 vslop-manager's Settings > USB devices (the manager is not sandboxed and

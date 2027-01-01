@@ -500,6 +500,17 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    VMs only). Plan: once item 4 renders on WHP, try vgpu3d from the
    guest tools disc in a Windows 11 guest. Until then Windows guests stay
    at 2D with their built-in software 3D.
+6. **GPU partition through Hyper-V: the HCS engine (2026-12-29, branch
+   feature/hcs-engine; docs/HCS_ENGINE.md).** `engine = hcs` hands a
+   Windows guest to Hyper-V's Host Compute Service, `gpu = partition`
+   gives it a partition of the host GPUs (the vendor's own driver in the
+   guest), and vslop.exe shows the basic session in its window. First
+   increment: one VHD (converted once from the VM's image), the window,
+   shutdown/poweroff, the control port's `stat`/`shutdown`/`poweroff`,
+   `-hcs-cert`. Next: converting the VHD back, copying the guest's driver
+   files from vslop-manager, a service so a normal user can run it,
+   snapshots, shared folders, network; the "direct display" path that
+   needs no RDP (research/gpup-hcs).
 
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
 **Status (2026-12-17): works on Windows + WHP with an AMD processor and a
@@ -902,7 +913,48 @@ and RAM + Stage 2 device save/load, `src/core/vslop_snap.c`. Still not attempted
 vCPU register capture (needed before `snapshot load` is safe to run on a
 live guest), and save/load for every device module after Stage 2.
 
+## Stage H - change a running VM: memory, CPUs, disks (owner, 2026-12-31)
+
+In 0.7.0 (owner, 2026-12-31). The owner wants all three from both
+vslop-manager and the VM's window: one control-port command each, which
+both call, checked in vslop (engine capabilities, docs/ENGINES.md), and
+the new value written to vm.cfg so the next start keeps it.
+
+1. **Disks, grow only.** Native: NVMe (the namespace-changed event) and
+   virtio-blk (capacity and a config interrupt); SATA has no such signal.
+   First, with the VM off, `-resize` for VHD and VHDX. HCS: Hyper-V grows
+   a `.vhdx` on its SCSI controller live, not a `.vhd`; whether HCS lets
+   vslop do it is to be tried. Snapshots and linked clones: refused, as
+   now. The guest extends its partition itself.
+2. **Memory.** A maximum set before the start, the size changed below it.
+   HCS: a memory modify request on the compute system (to be tried).
+   Native: virtio-mem (Linux has the driver; virtio-win has one for
+   Windows, not on our disc) or a balloon, which only takes back and
+   returns memory the VM started with. Taking memory away depends on the
+   guest. Snapshots must record the current size.
+   Native done with virtio-mem, tested with Linux on KVM only
+   (docs/LIVE_MEMORY.md); HCS to be tried (docs/HCS_ENGINE.md).
+3. **CPUs.** Native: the most the VM may get declared at the start (WHP
+   and the ACPI tables need it), the rest off until added through ACPI
+   CPU hot-add (done, as is the CPU limit: docs/CPU_HOTPLUG.md). Linux guests take that; Windows is believed to accept
+   added CPUs only in its Server editions (to be checked first), so for
+   Windows 11 a CPU limit (percent) may be all that can change live. HCS:
+   no count change known; its processor limit is to be tried.
+
 ## Later
+**Engine switch: "Prepare Windows first" (after 0.7.0).** Today the
+manager warns before an engine switch of a VM whose disk uses BitLocker
+(docs/HCS_ENGINE.md "Switching the engine of a Windows VM that uses
+BitLocker"). The next step offers, with the VM running on the old engine,
+to suspend BitLocker for one restart through the guest agent
+(`manage-bde -protectors -disable C: -RebootCount 1`), shut down, switch,
+and let Windows reseal to the new engine's TPM at the next start. The test
+it needs: a Windows 11 VM with device encryption on each engine, switched
+both ways with "Prepare" (no recovery key asked; `manage-bde -status`
+shows protection on again after the start) and without it (the key
+asked), the agent missing (the choice greyed with the reason), and a
+suspend that fails (the switch not made).
+
 Network modes (owner, 2026-12-18), per network card, chosen on the
 command line and in vslop-manager's Settings:
 - **NAT** (`-net user`, today): from the review plan, P0: no host access
@@ -963,7 +1015,8 @@ and WinFsp downloads; updates manual and reviewed, `--check-updates` only
 reports). The drive is tested on KVM; the Windows install script has not
 run in a guest yet. Later: more drivers as vslop gets devices for them
 (vioserial with virtio-serial, a clipboard/guest agent).
-Still to do: disk formats (qcow2, vhdx - see Stage V's
+VHD (fixed, dynamic) is read and written in place since 0.7.0
+(src/disk/disk_vhd.h), VHDX since 0.7.0 too (src/disk/disk_vhdx.h). Still to do: disk formats (qcow2, differencing VHD and VHDX - docs/DISK_FORMATS.md; see Stage V's
 "Disks" above for why qcow2 in particular matters beyond just being another
 format). Multi-vCPU was listed here before `-smp` landed (Stage 3 step 3);
 removed as done.

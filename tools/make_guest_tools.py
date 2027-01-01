@@ -10,7 +10,8 @@
 
 What goes on it comes from tools/guest-tools.lock: pinned versions, each
 download checked against its SHA-256 before anything reads it. The disc
-holds third-party binaries (virtio-win drivers, the WinFsp installer) that
+holds third-party binaries (virtio-win drivers, the WinFsp installer, the
+Virtual Display Driver, App Sandbox Virtual Audio) that
 are never committed to this repository; they live in build/ only.
 
 Downloads are untrusted until their hash matches: they go into their own
@@ -29,6 +30,7 @@ import stat
 import subprocess
 import sys
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(ROOT, "tools", "guest-tools.lock")
@@ -39,11 +41,20 @@ OUT = os.path.join(ROOT, "build", "vslop-tools.iso")
 # Driver packages taken from the virtio-win ISO: the ones for devices vslop
 # has (viofs: -share; viogpudo: -vga virtio; NetKVM: -net user,model=virtio;
 # vioserial: -agent; vioinput, with viohidkmdf: -virtio-input; viostor: -hd-bus virtio;
-# viorng: -rng, on by default). For Windows 10 and 11, x64 only.
-DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput", "viostor", "viorng"]
+# viorng: -rng, on by default; viomem: -mem-max). For Windows 10 and 11, x64 only.
+DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput", "viostor", "viorng", "viomem"]
 # vslop's own guest agent (tools/guest-agent), built by make
 AGENT_EXE = os.path.join(ROOT, "build", "vslop-agent.exe")
 AGENT_LINUX = os.path.join(ROOT, "build", "vslop-agent")
+# the HCS engine's screen service and the Virtual Display Driver's helper
+# (tools/guest-agent/win), built by make
+SCREEN_EXES = [os.path.join(ROOT, "build", n) for n in ("vslop-screen.exe", "vslop-vdd.exe")]
+# what the Virtual Display Driver's zip holds: exactly these plain files
+VDD_FILES = {"MttVDD.cat", "MttVDD.dll", "MttVDD.inf", "vdd_settings.xml"}
+VDD_FILE_MAX = 16 << 20
+# the virtual sound card: these files out of App Sandbox's release zip
+VAD_FILES = ("AppSandboxVAD.cat", "AppSandboxVAD.inf", "AppSandboxVAD.sys")
+VAD_FILE_MAX = 1 << 20
 OSES = ["w10", "w11"]
 UA = "vslop-guest-tools-builder"
 
@@ -66,8 +77,10 @@ def read_lock():
             # the file name becomes a path under build/: a plain name only
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}", name) or ".." in name:
                 die("%s line %d: the URL must end in a plain file name" % (LOCK, n))
+            if any(i["file"] == name for i in items.values()):
+                name = w[0] + "-" + name   # two projects' LICENSE
             items[w[0]] = {"version": w[1], "sha256": w[2], "url": w[3], "file": name}
-    for need in ("virtio-win", "winfsp"):
+    for need in ("virtio-win", "winfsp", "vdd", "vdd-license", "vad", "vad-license"):
         if need not in items:
             die("%s has no %s line" % (LOCK, need))
     return items
@@ -175,6 +188,51 @@ def extract_drivers(iso, dest):
                 die("%s has no .inf or .cat" % p)
 
 
+def extract_vdd(zpath, dest):
+    """The Virtual Display Driver's files (already hash-checked) into dest:
+    exactly VDD_FILES, plain names, each at most VDD_FILE_MAX bytes, or
+    the build stops."""
+    with zipfile.ZipFile(zpath) as z:
+        infos = z.infolist()
+        names = [i.filename for i in infos]
+        if sorted(names) != sorted(VDD_FILES):
+            die("%s holds %s, expected exactly %s" % (zpath, sorted(names), sorted(VDD_FILES)))
+        os.makedirs(dest)
+        for i in infos:
+            if i.is_dir() or i.file_size > VDD_FILE_MAX:
+                die("%s: %s is a folder or too large" % (zpath, i.filename))
+            with z.open(i) as src, open(os.path.join(dest, i.filename), "wb") as out:
+                left = VDD_FILE_MAX + 1
+                while True:
+                    b = src.read(1 << 20)
+                    if not b:
+                        break
+                    left -= len(b)
+                    if left <= 0:
+                        die("%s: %s is larger than it says" % (zpath, i.filename))
+                    out.write(b)
+    check_tree(dest)
+
+
+def extract_vad(zpath, dest):
+    """The virtual sound card's three files out of App Sandbox's release zip
+    (already hash-checked) into dest; the zip's other files are not read.
+    Its member names have backslashes."""
+    with zipfile.ZipFile(zpath) as z:
+        os.makedirs(dest)
+        for name in VAD_FILES:
+            got = [i for i in z.infolist() if i.filename.replace("\\", "/") == "drivers/" + name]
+            if len(got) != 1 or not 0 < got[0].file_size <= VAD_FILE_MAX:
+                die("%s: no drivers/%s, or too large" % (zpath, name))
+            with z.open(got[0]) as src:
+                b = src.read(VAD_FILE_MAX + 1)
+            if len(b) != got[0].file_size:
+                die("%s: %s is not as large as it says" % (zpath, name))
+            with open(os.path.join(dest, name), "wb") as out:
+                out.write(b)
+    check_tree(dest)
+
+
 def mkiso(tree, out):
     if shutil.which("xorriso"):
         cmd = ["xorriso", "-as", "mkisofs"]
@@ -191,14 +249,19 @@ def mkiso(tree, out):
 def build(src):
     if not shutil.which("bsdtar"):
         die("needs bsdtar (package libarchive-tools)")
-    for f in (AGENT_EXE, AGENT_LINUX):
+    for f in [AGENT_EXE, AGENT_LINUX] + SCREEN_EXES:
         if not os.path.isfile(f):
-            die("%s missing: run make first (it builds the guest agent; vslop-agent.exe needs MinGW-w64)" % f)
+            die("%s missing: run make first (it builds the guest agent and the screen service; "
+                "the .exe files need MinGW-w64)" % f)
     lock = read_lock()
     dl = os.path.join(WORK, "dl")
     os.makedirs(dl, exist_ok=True)
     vw = fetch(lock["virtio-win"], dl, src)
     wf = fetch(lock["winfsp"], dl, src)
+    vz = fetch(lock["vdd"], dl, src)
+    vl = fetch(lock["vdd-license"], dl, src)
+    az = fetch(lock["vad"], dl, src)
+    al = fetch(lock["vad-license"], dl, src)
 
     tree = os.path.join(WORK, "tree")
     if os.path.exists(tree):
@@ -206,6 +269,8 @@ def build(src):
     win = os.path.join(tree, "windows")
     shutil.copytree(os.path.join(TPL, "windows"), win)
     shutil.copytree(os.path.join(TPL, "linux"), os.path.join(tree, "linux"))
+    for f in ("install.cmd", "install.sh"):   # in the root: they start the two above
+        shutil.copy(os.path.join(TPL, f), tree)
     extract_drivers(vw, os.path.join(win, "drivers"))
     os.makedirs(os.path.join(win, "agent"))
     shutil.copyfile(AGENT_EXE, os.path.join(win, "agent", "vslop-agent.exe"))
@@ -214,9 +279,19 @@ def build(src):
     # its source, for linux/install.sh to build when the static binary does not run
     lsrc = os.path.join(tree, "linux", "src")
     os.makedirs(os.path.join(lsrc, "ctl"))
-    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("src/ctl/agent_proto.c", "agent_proto.c"),
+    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("tools/guest-agent/winlist_x11.h", "winlist_x11.h"),
+                  ("tools/guest-agent/clip_x11.h", "clip_x11.h"),
+                  ("src/ctl/agent_proto.c", "agent_proto.c"),
                   ("src/ctl/agent_proto.h", "ctl/agent_proto.h"), ("src/version.h", "version.h")):
         shutil.copyfile(os.path.join(ROOT, f), os.path.join(lsrc, to))
+    # the HCS engine's fast view: the screen service, the VDD helper, the driver
+    os.makedirs(os.path.join(win, "screen"))
+    for f in SCREEN_EXES:
+        shutil.copyfile(f, os.path.join(win, "screen", os.path.basename(f)))
+    extract_vdd(vz, os.path.join(win, "vdd"))
+    shutil.copyfile(vl, os.path.join(win, "vdd", "LICENSE-VirtualDisplayDriver.txt"))
+    extract_vad(az, os.path.join(win, "vad"))
+    shutil.copyfile(al, os.path.join(win, "vad", "LICENSE-AppSandbox.txt"))
     os.makedirs(os.path.join(win, "winfsp"))
     shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
 
@@ -228,7 +303,8 @@ def build(src):
     with open(os.path.join(tree, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(readme)
     v = {n: {"version": i["version"], "sha256": i["sha256"]} for n, i in lock.items()}
-    for n, f in (("vslop-agent.exe", AGENT_EXE), ("vslop-agent", AGENT_LINUX)):
+    for n, f in [("vslop-agent.exe", AGENT_EXE), ("vslop-agent", AGENT_LINUX)] + \
+            [(os.path.basename(f), f) for f in SCREEN_EXES]:
         v[n] = {"version": "built", "sha256": sha256(f)}
     with open(os.path.join(tree, "versions.json"), "w", encoding="utf-8") as f:
         json.dump(v, f, indent=1)
@@ -261,6 +337,24 @@ def check_updates():
         latest = "? (%s)" % e
     print("winfsp:     pinned %s, upstream latest %s" % (lock["winfsp"]["version"], latest))
     found += not latest.startswith("?") and latest != lock["winfsp"]["version"]
+    req = urllib.request.Request("https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest",
+                                 headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            latest = str(json.load(r).get("tag_name", "?"))
+    except (OSError, ValueError) as e:
+        latest = "? (%s)" % e
+    print("vdd:        pinned %s, upstream latest %s" % (lock["vdd"]["version"], latest))
+    found += not latest.startswith("?") and latest != lock["vdd"]["version"]
+    req = urllib.request.Request("https://api.github.com/repos/jamesstringer90/appsandbox/releases/latest",
+                                 headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            latest = str(json.load(r).get("tag_name", "?")).lstrip("v")
+    except (OSError, ValueError) as e:
+        latest = "? (%s)" % e
+    print("vad:        pinned %s, upstream latest %s" % (lock["vad"]["version"], latest))
+    found += not latest.startswith("?") and latest != lock["vad"]["version"]
     if found:
         print("A newer version exists. To take it: edit tools/guest-tools.lock in its own commit "
               "(version, URL, SHA-256 and where the hash came from), rebuild, test in a guest.")

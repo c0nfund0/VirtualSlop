@@ -32,6 +32,11 @@ guest, files the user opens, network peers), then answer:
    race test? (CODING 3.1)
 8. **Guest input:** can the guest reach a `die()`, an unbounded allocation
    or a fail-open path? (CODING 2.6, 2.11)
+9. **Both engines:** does the feature work with the native engine and with
+   `-engine hcs`? If not on one of them, does `engine_caps()`
+   (`src/core/engine.c`) say why, and is its docs/ENGINES.md row filled? A
+   guest-side feature goes through the one guest tools package and the
+   agent protocol, on both transports.
 
 Also, where it applies:
 - (a) **Guest memory** only through `src/core/guest_mem.h`, each guest

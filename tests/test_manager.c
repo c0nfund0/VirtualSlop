@@ -7,10 +7,15 @@
  * hostile files (plus random corruptions of a good one). Built with ASan and
  * UBSan by tests/test_manager.sh.
  */
+#include <fcntl.h>
+#include <unistd.h>   /* rmdir: the engine-switch test's folder */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
 #include "manager_cmdline.h"   /* Show command line (0.6) */
 #include "manager_disk.h"
+#include "manager_cpu.h"
+#include "manager_engine.h"   /* the engines (0.7.0): -engine hcs from the manager */
+#include "manager_mem.h"
 #include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
@@ -180,6 +185,18 @@ static void vm_cfg_tests(void)
 
     /* side files */
     memset(&a, 0, sizeof a);
+    {   /* Settings' debug boxes: words without a box are kept */
+        static const char *const nm[] = { "stat", "net", "keys" };
+        char o[128], s[12];
+        mgr_debug_set(o, sizeof o, "net,vgpu,stat,snap", nm, 3, 5);
+        CHECK(!strcmp(o, "stat,keys,vgpu,snap"), "debug: boxes, then the others kept: %s", o);
+        mgr_debug_set(o, sizeof o, "stat,net", nm, 3, 0);
+        CHECK(!o[0], "debug: all unticked: %s", o);
+        mgr_debug_set(o, sizeof o, ",,networks,", nm, 3, 2);
+        CHECK(!strcmp(o, "net,networks"), "debug: a longer word is another: %s", o);
+        mgr_debug_set(s, sizeof s, "gpuflushes,a", nm, 3, 1);
+        CHECK(!strcmp(s, "stat,a"), "debug: what does not fit is left out whole: %s", s);
+    }
     snprintf(a.debug, sizeof a.debug, "stat,net");
     snprintf(a.extra, sizeof a.extra, "-gditext -serial tcp:5556");
     CHECK(mgr_vmside_write(&a, out, sizeof out), "side write");
@@ -190,7 +207,8 @@ static void vm_cfg_tests(void)
     memset(&s1, 0, sizeof s1); memset(&s2, 0, sizeof s2);
     snprintf(s1.library, sizeof s1.library, "C:\\Users\\Jörg\\vslop VMs");
     snprintf(s1.ovmf, sizeof s1.ovmf, "C:\\vslop\\OVMF.fd");
-    CHECK(mgr_settings_write(&s1, out, sizeof out), "settings write");
+    s1.hcs_rights_note_off = 1;   /* "don't show again" for the HCS start's prompt */
+    CHECK(mgr_settings_write(&s1, out, sizeof out) && strstr(out, "\nhcs-rights-note = off\n"), "settings write");
     { size_t n = strlen(out); char *cp = malloc(n + 1); memcpy(cp, out, n);
       CHECK(mgr_settings_parse(cp, n, &s2, err, sizeof err) && !memcmp(&s1, &s2, sizeof s1), "settings round trip: %s", err); free(cp); }
     { char t[] = "library = x\nbogus = 1\n";
@@ -729,6 +747,21 @@ static void service_tests(void)
         CHECK(mgr_agent_clock("guest agent connected: \"x\" protocol 2 caps 63\nguest clock: not set: no answer\x1b[2J from it\nclipboard both\n",
                               ck, sizeof ck) == 1 && !strcmp(ck, "not set: no answer[2J from it"), "agent -> %s", ck);
         CHECK(mgr_agent_clock("guest agent connected\nclipboard both\n", ck, sizeof ck) == 0 && !ck[0], "set: nothing");
+        char as[200];
+        CHECK(mgr_agent_state("guest agent not connected (hvsock: waiting for the guest)\nclipboard both\n", as, sizeof as) &&
+              strstr(as, "not connected") && strstr(as, "install.cmd") && strstr(as, "guest tools disc"), "agent state: not connected, how: %s", as);
+        CHECK(mgr_agent_state("guest agent connected: \"x\" protocol 2 caps 63\n", as, sizeof as) && !strcmp(as, "connected"), "connected: %s", as);
+        CHECK(mgr_hcs_stop_state("paused 0, engine hcs\nengine: hcs\nstate: off, cleaning up\ndisk: x\n") == MGR_STOP_CLEANING &&
+              mgr_hcs_stop_state("paused 0, engine hcs\nstate: running, switching off failed\n") == MGR_STOP_FAILED &&
+              mgr_hcs_stop_state("paused 0, engine hcs\nstate: running, switching off failed: trying again\n") == MGR_STOP_FAILED &&
+              mgr_hcs_stop_state("paused 0, engine hcs\nstate: running\ndisk: switching off failed\n") == MGR_STOP_RUNNING &&
+              mgr_hcs_stop_state("state: off, cleaning up") == MGR_STOP_RUNNING && mgr_hcs_stop_state(NULL) == MGR_STOP_RUNNING &&
+              mgr_hcs_stop_state("x\nstate: off") == MGR_STOP_RUNNING, "an HCS VM asked to stop: its stat read");
+        CHECK(mgr_agent_state("guest agent connected: \"x\" protocol 1 caps 1\nthis guest agent cannot set the clock: update the guest tools in the guest\n",
+                              as, sizeof as) && strstr(as, "older agent"), "an older agent: %s", as);
+        CHECK(mgr_agent_state("agent off\n", as, sizeof as) && strstr(as, "off"), "off: %s", as);
+        CHECK(!mgr_agent_state("\x1b[2Jguest agent connected", as, sizeof as) && !as[0] && !mgr_agent_state(NULL, as, sizeof as),
+              "no status: nothing");
         CHECK(mgr_agent_clock("  guest clock: not set: a guest's file name\n", ck, sizeof ck) == 0, "only at a line's start");
         CHECK(mgr_agent_clock("guest clock: not set: the guest agent is not allowed to do this", ck, 12) == 1 && !strcmp(ck, "not set: th"),
               "cut to the buffer: %s", ck);
@@ -814,12 +847,30 @@ static void service_tests(void)
               mgr_other_get(&back, "virtio-input") && !*mgr_other_get(&back, "virtio-input"), "read back: %s", e);
         CHECK(mgr_other_flag(&back, "virtio-input", 0) && !mgr_other_get(&back, "virtio-input"), "virtio-input off");
         /* hyperv: the tick box's value; a hand-written list is kept, off is no line */
+        CHECK(!mgr_agent_files_on(NULL) && !mgr_agent_files_on("off") && !mgr_agent_files_on("") && mgr_agent_files_on("both") &&
+              mgr_agent_files_on("to-guest"), "agent-files: ticked unless absent or off (the default since 0.7.0)");
+        CHECK(!mgr_agent_files_value(NULL, 0) && !mgr_agent_files_value("both", 0) && !strcmp(mgr_agent_files_value(NULL, 1), "both") &&
+              !strcmp(mgr_agent_files_value("off", 1), "both") && !strcmp(mgr_agent_files_value("from-guest", 1), "from-guest") &&
+              !strcmp(mgr_agent_files_value("junk", 1), "both"), "agent-files: unticked no line, ticked both or the file's direction");
         CHECK(!mgr_hyperv_value(NULL, 0) && !mgr_hyperv_value("on", 0) && !mgr_hyperv_value("relaxed,time", 0), "hyperv unticked: no line");
         CHECK(!strcmp(mgr_hyperv_value(NULL, 1), "on") && !strcmp(mgr_hyperv_value("off", 1), "on") && !strcmp(mgr_hyperv_value("", 1), "on"),
               "hyperv ticked: on");
         CHECK(!strcmp(mgr_hyperv_value("relaxed,vpindex,time", 1), "relaxed,vpindex,time"), "hyperv ticked: the file's list kept");
+        CHECK(mgr_monitors_sel(NULL) == 0 && mgr_monitors_sel("1") == 0 && mgr_monitors_sel("2") == 1 && mgr_monitors_sel("4") == 3,
+              "monitors: 1-4 selected as they are");
+        CHECK(mgr_monitors_sel("0") == 0 && mgr_monitors_sel("5") == 0 && mgr_monitors_sel("22") == 0 && mgr_monitors_sel("") == 0 &&
+              mgr_monitors_sel("-1") == 0 && mgr_monitors_sel("3\xff") == 0, "monitors: a hostile value is one monitor");
+        CHECK(!mgr_monitors_value(0) && !strcmp(mgr_monitors_value(1), "2") && !strcmp(mgr_monitors_value(3), "4") &&
+              !mgr_monitors_value(-1) && !mgr_monitors_value(4), "monitors: one writes no line, 2-4 their number");
         CHECK(mgr_other_set(&back, "hyperv", mgr_hyperv_value("relaxed,vpindex,time", 1)) &&
               mgr_vm_write(&back, out, sizeof out, e, sizeof e) && strstr(out, "\nhyperv = relaxed,vpindex,time\n"), "hyperv written: %s", out);
+        /* mic: only with the sound card; ticked writes on (a file's tone is kept), unticked no line */
+        CHECK(mgr_mic_set(&back, 1, 1) && mgr_other_get(&back, "mic") && !strcmp(mgr_other_get(&back, "mic"), "on"), "mic ticked: on");
+        CHECK(mgr_other_set(&back, "mic", "tone") && mgr_mic_set(&back, 1, 1) && !strcmp(mgr_other_get(&back, "mic"), "tone"), "mic ticked: tone kept");
+        CHECK(mgr_mic_set(&back, 0, 1) && !mgr_other_get(&back, "mic"), "no sound card: no mic line");
+        CHECK(mgr_other_set(&back, "mic", "off") && mgr_mic_set(&back, 1, 1) && !strcmp(mgr_other_get(&back, "mic"), "on"), "mic off ticked: on");
+        CHECK(mgr_mic_set(&back, 1, 0) && !mgr_other_get(&back, "mic") && mgr_vm_write(&back, out, sizeof out, e, sizeof e) &&
+              !strstr(out, "mic"), "mic unticked: no line: %s", out);
     }
     /* review D24: the TPM state inside the VM's folder is granted on its
      * own (vslop cuts its access list from the folder's) */
@@ -1032,6 +1083,11 @@ static void net_tests(void)
         CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
         CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
         CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        {   /* the cable (link=, 0.7.0) goes with the card to every backend */
+            char lk[MGR_NET] = "user,host,link=off,model=e1000e";
+            CHECK(mgr_net_to_internal(lk, sizeof lk, "lab") && !strcmp(lk, "internal=lab,link=off,model=e1000e"), "link= kept to internal: %s", lk);
+            CHECK(mgr_net_to_bridge(lk, sizeof lk, "tap0") && !strcmp(lk, "bridge,ifname=tap0,link=off,model=e1000e"), "link= kept to a bridge: %s", lk);
+        }
         /* bridged cards and speed limits (0.6): the rules as net_bridge.c's and net_rate.c's (tests/test_net_bridge.c and
          * test_net_rate.c hold vslop's side of the same lists) */
         static const struct { const char *n; int ok; } bn[] = { { "vslop0", 1 }, { "Ethernet 3", 1 }, { "{4D36E972-E325-11CE-BFC1-08002BE10318}", 1 },
@@ -1193,6 +1249,11 @@ static void usb_tests(void)
               "-usbdev args (%d): %s %s", na, na > 8 ? args[8] : "", na > 10 ? args[10] : "");
         snprintf(a.usbd[1].at, 32, "1 7");   /* not a bus ID: refused, never passed on */
         CHECK(mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS) < 0, "bad found bus ID");
+        /* the HCS engine: the USB devices stay in vm.cfg, not passed (vslop would refuse -usbdev by hand) */
+        CHECK(mgr_other_set(&a, "engine", "hcs"), "engine line");
+        na = mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS);
+        CHECK(na == 9 && !strcmp(args[7], "-m"), "HCS engine: -usbdev passed (%d)", na);
+        CHECK(mgr_other_set(&a, "engine", NULL), "engine line removed");
         a.usbd[1].at[0] = 0;
         CHECK(mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, 9) < 0, "no room for -usbdev");
         static char sstore[MGR_SVC_ARGS][MGR_PATH];
@@ -1664,6 +1725,40 @@ static void cmdline_tests(void)
 }
 
 /* Detach disk... (src/manager_disk.h, 0.6): the control port's `disk` answer, from the VM's process */
+/* manager_mem.h: mem-max in Settings, and the running VM's `memory` answer */
+static void mem_tests(void)
+{
+    MgrMem m;
+    CHECK(mgr_mem_parse("memory start=1024 now=1536 asked=2048 max=4096 step=2 driver=running", &m) && m.start == 1024 && m.now == 1536 &&
+          m.asked == 2048 && m.max == 4096 && m.step == 2 && m.driver && !m.why[0], "memory: read");
+    CHECK(mgr_mem_parse("memory start=64 now=64 asked=64 max=64 step=0 driver=none fixed: no\x1b max", &m) && !m.driver && !strcmp(m.why, "no? max"), "memory: fixed, with why");
+    CHECK(mgr_mem_parse("memory start=64 now=64 asked=64 max=128 step=2 driver=running note: the host", &m) && !m.why[0], "a note is no refusal");
+    static const char *const junk[] = { "", "memory", "memory start=", "memory start=1", "memory start=x now=1 asked=1 max=1 step=1 driver=none",
+        "memory start=1 now=1 asked=1 max=1 step=1 driver=maybe", "memory start=1 now=1 asked=1 max=1 step=1", "memory start=2 now=1 asked=2 max=4 step=1 driver=none",
+        "memory start=1 now=5 asked=1 max=4 step=1 driver=none", "memory start=1 now=1 asked=5 max=4 step=1 driver=none", "memory start=0 now=0 asked=0 max=0 step=0 driver=none",
+        "memory start=1234567890 now=1 asked=1 max=1 step=1 driver=none", "memory start=1 now=1 asked=1 max=1 step=1 driver=none fixed: ", "memory: 3 MB" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(!mgr_mem_parse(junk[i], &m), "memory: junk %d refused", (int)i);
+    char lng[700] = "memory start=1 now=1 asked=1 max=1 step=1 driver=none fixed: ";
+    size_t l = strlen(lng);
+    memset(lng + l, 'w', 600); lng[l + 600] = 0;
+    CHECK(mgr_mem_parse(lng, &m) && strlen(m.why) == sizeof m.why - 1, "a long reason is cut");
+    static MgrVm v;
+    char why[300];
+    memset(&v, 0, sizeof v);
+    v.ram_mb = 1024;
+    CHECK(mgr_mem_max_set(&v, "", why, sizeof why) && !v.nother, "no maximum: no line");
+    static const char *const bad[] = { "1024", "1151", "x", "4096x", " 4096", "-1", "16777217", "99999999999" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!mgr_mem_max_set(&v, bad[i], why, sizeof why) && strstr(why, "1152 MB") && !v.nother, "maximum %s refused", bad[i]);
+    CHECK(mgr_mem_max_set(&v, "4096", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-max"), "4096") && !mgr_other_get(&v, "mem-now"), "a maximum");
+    mgr_other_set(&v, "mem-now", "2048");
+    CHECK(mgr_mem_max_set(&v, "3072", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-now"), "2048"), "the size now is kept");
+    CHECK(mgr_mem_max_set(&v, "1536", why, sizeof why) && !strcmp(mgr_other_get(&v, "mem-now"), "1536"), "and brought under a smaller maximum");
+    v.ram_mb = 2048;
+    CHECK(mgr_mem_max_set(&v, "4096", why, sizeof why) && !mgr_other_get(&v, "mem-now"), "below the memory it starts with: dropped");
+    mgr_other_set(&v, "mem-now", "3000");
+    CHECK(mgr_mem_max_set(&v, "", why, sizeof why) && !v.nother, "no maximum again: both lines go");
+}
+
 static void disk_tests(void)
 {
     MgdDisk d[MGD_MAX];
@@ -1676,11 +1771,425 @@ static void disk_tests(void)
     memset(big + 7, 'a', 500); big[507] = 0;
     CHECK(mgd_parse(big, d, MGD_MAX) == 1 && strlen(d[0].name) == MGD_NAME - 1, "a long name is cut");
     CHECK(mgd_parse("ahci 2 a.img; 3 b.img; 4 c.img", d, 2) == 2, "at most max");
+    /* Size... on a running VM: `disk list`'s answer */
+    MgdGrow g[MGD_GROW_MAX];
+    n = mgd_grow_parse("hd nvme 131072 grow my disk.img\nwhy hd not for one that grows\nvirtio1 virtio 64 grow D\x1b.raw\n"
+                       "ahci2 ahci 100 fixed sata.img\nwhy ahci2 a SATA\x07 disk\nwhy nobody x\nlater new line\n", g, MGD_GROW_MAX);
+    CHECK(n == 3 && !strcmp(g[0].id, "hd") && g[0].mb == 131072 && g[0].grow && !strcmp(g[0].name, "my disk.img") && !g[0].why[0] &&
+          !strcmp(g[1].name, "D?.raw") && !g[2].grow && !strcmp(g[2].why, "a SATA? disk"), "disk list: three disks, one fixed: %d", n);
+    CHECK(mgd_grow_find(g, n, "C:\\VMs\\W\\My Disk.IMG") == 0 && mgd_grow_find(g, n, "sata.img") == 2 && mgd_grow_find(g, n, "x/sata.im") == -1 &&
+          mgd_grow_find(g, n, "") == -1, "found by the image's file name");
+    CHECK(mgd_grow_parse("hd nvme 1 grow a.img\nahci1 ahci 1 fixed A.img\n", g, MGD_GROW_MAX) == 2 && mgd_grow_find(g, 2, "a.img") == -2, "two of one name: neither");
+    static const char *const junk[] = { "", "\n\n", "hd", "hd ", "hd nvme", "hd nvme ", "hd nvme 12", "hd nvme 12 grow", "hd nvme 12 grow ", "hd nvme x grow a", "hd nvme 1234567890 grow a",
+        "HD nvme 1 grow a", "hd;poweroff nvme 1 grow a", "abcdefghijklmno nvme 1 grow a", "hd nvme 1 maybe a", "why ", "why hd", "why hd ", "ahci (no AHCI controller)",
+        "hd nvme 1\n grow a", "hd nvme 1 grow \nx" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(mgd_grow_parse(junk[i], g, MGD_GROW_MAX) == 0, "junk %d: no disk", (int)i);
+    char many[4000] = "";
+    for (int i = 0; i < 40; i++) strcat(many, "ahci1 ahci 1 grow a\n");
+    CHECK(mgd_grow_parse(many, g, MGD_GROW_MAX) == MGD_GROW_MAX, "at most %d", MGD_GROW_MAX);
+    char lng[1200] = "hd nvme 5 fixed ";
+    memset(lng + 16, 'n', 500); strcpy(lng + 516, "\nwhy hd "); memset(lng + 524, 'w', 600); lng[1124] = 0;
+    CHECK(mgd_grow_parse(lng, g, MGD_GROW_MAX) == 1 && strlen(g[0].name) == sizeof g[0].name - 1 && strlen(g[0].why) == sizeof g[0].why - 1, "long texts cut");
+}
+
+/* manager_cpu.h: `cpu`'s answer, from a VM that may say anything */
+static void cpu_tests(void)
+{
+    MgdCpu c;
+    CHECK(mgd_cpu_parse("count 2\nasked 3\nmax 4\nadding 0\nchange yes\nlimit 25\nlimit-cpus 1.00\nrefused 1\nhost-cpus 16\nlater x\n", &c) && c.count == 2 && c.asked == 3 &&
+          c.refused && c.host == 16 && c.max == 4 && c.change && c.limit == 25, "cpu: an answer");
+    CHECK(mgd_cpu_parse("count 1\nasked 1\nmax 1\nchange no fixed\x1b[1m\nlimit off", &c) && !c.change && !strcmp(c.why, "fixed?[1m") && !c.limit, "cpu: fixed, why");
+    static const char *const junk[] = { "", "\n", "count 2", "count 0\nasked 1\nmax 1\nchange yes\nlimit off\n", "count 65\nasked 1\nmax 1\nchange yes\nlimit off\n",
+        "count 1x\nasked 1\nmax 1\nchange yes\nlimit off\n", "count 1\nasked 1\nmax 1\nchange yes\nlimit 101\n", "count 1\nasked 1\nmax 1\nchange maybe\nlimit off\n",
+        "count 1\nasked 99999999999999\nmax 1\nchange yes\nlimit off\n" };
+    for (size_t i = 0; i < sizeof junk / sizeof junk[0]; i++) CHECK(!mgd_cpu_parse(junk[i], &c), "cpu junk %d", (int)i);
+    char lng[900] = "count 1\nasked 1\nmax 1\nlimit off\nchange no ";
+    size_t at = strlen(lng);
+    memset(lng + at, 'w', 700); lng[at + 700] = 0;
+    CHECK(mgd_cpu_parse(lng, &c) && strlen(c.why) == sizeof c.why - 1, "cpu: a long reason cut");
+}
+
+/* manager_engine.h: the engine settings' vm.cfg round trip, the greying
+ * from engine_caps(), the elevation decision, the log hints, the disk plan
+ * and the VHD conversion */
+static int conv_wr(void *ctx, uint64_t off, const void *buf, uint32_t n)
+{
+    uint8_t *m = (uint8_t *)ctx;
+    if (off + n > (16u << 20)) return 0;
+    memcpy(m + off, buf, n);
+    return 1;
+}
+static int conv_rd(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    memcpy(buf, (const uint8_t *)ctx + off, n);
+    return 1;
+}
+static void conv_prog(void *ctx, uint64_t done, uint64_t total) { (void)total; *(uint64_t *)ctx = done; }
+static void engine_tests(void)
+{
+    MgrVm a, b;
+    char out[CFG_MAX_FILE], err[300];
+    MgrEngineSel s;
+    EngineCfg c;
+    /* defaults: no line is the native engine, no GPU, Secure Boot on, the vTPM by the guest OS */
+    CHECK(parse_text("os = windows11\nhda = disk.vdi\n", &a, err, sizeof err), "parse: %s", err);
+    mgr_engine_sel(&a, &s);
+    CHECK(s.engine == ENGINE_NATIVE && s.gpu == GPU_NONE && s.secure_boot && s.tpm, "defaults (Windows): native, none, Secure Boot and vTPM on");
+    CHECK(parse_text("os = linux\n", &a, err, sizeof err), "parse: %s", err);
+    mgr_engine_sel(&a, &s);
+    CHECK(!s.tpm && mgr_vm_guest_os(&a) == GUEST_OS_LINUX, "Linux: the vTPM off by default");
+    CHECK(parse_text("os = other\n", &a, err, sizeof err) && mgr_vm_guest_os(&a) == GUEST_OS_WINDOWS, "os other: Windows, as vslop.exe");
+    CHECK(parse_text("os = windows11\nguest-os = linux\n", &a, err, sizeof err) && mgr_vm_guest_os(&a) == GUEST_OS_LINUX, "guest-os wins over os");
+    /* the round trip of every engine key, through vslop's own parser too */
+    CHECK(parse_text("os = windows11\nhda = disk.vdi\nengine = hcs\ngpu = partition\nsecure-boot = off\ntpm = none\nguest-state = other.vmgs\n",
+                     &a, err, sizeof err), "parse engine keys: %s", err);
+    mgr_engine_sel(&a, &s);
+    CHECK(s.engine == ENGINE_HCS && s.gpu == GPU_PARTITION && !s.secure_boot && !s.tpm, "engine keys read");
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nengine = hcs\n") && strstr(out, "\ngpu = partition\n") &&
+          strstr(out, "\nsecure-boot = off\n") && strstr(out, "\ntpm = none\n") && strstr(out, "\nguest-state = other.vmgs\n"), "engine keys written:\n%s", out);
+    CHECK(parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "engine keys round trip");
+    {
+        size_t n = strlen(out);
+        char *buf = (char *)malloc(n + 1);
+        memcpy(buf, out, n + 1);
+        int cnt = 0, seen = 0;
+        char **v = cfg_parse("/vm/vm.cfg", buf, n, &cnt, err, sizeof err);
+        CHECK(v != NULL, "vslop's parser takes the engine keys: %s", err);
+        for (int i = 0; v && i < cnt; i++) {
+            if (i + 1 < cnt && ((!strcmp(v[i], "-engine") && !strcmp(v[i + 1], "hcs")) || (!strcmp(v[i], "-gpu") && !strcmp(v[i + 1], "partition")) ||
+                                (!strcmp(v[i], "-secure-boot") && !strcmp(v[i + 1], "off")) || (!strcmp(v[i], "-tpm") && !strcmp(v[i + 1], "none")) ||
+                                (!strcmp(v[i], "-guest-state") && !strcmp(v[i + 1], "/vm/other.vmgs")))) seen++;
+            free(v[i]);
+        }
+        free(v);
+        CHECK(seen == 5, "vslop reads all five as options: %d", seen);
+        free(buf);
+    }
+    /* apply: HCS, then back to native */
+    CHECK(parse_text("os = windows11\nhda = disk.vdi\n", &a, err, sizeof err), "parse: %s", err);
+    s.engine = ENGINE_HCS; s.gpu = GPU_PARTITION; s.secure_boot = 1; s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err), "apply HCS: %s", err);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nengine = hcs\n") && strstr(out, "\ngpu = partition\n") &&
+          !strstr(out, "secure-boot") && !strstr(out, "tpm"), "HCS on Windows: defaults not written:\n%s", out);
+    CHECK(mgr_run_elevated(&a, 0, 1) && !mgr_run_elevated(&a, 1, 0), "a GPU partition starts elevated, unless the manager is already");
+    s.secure_boot = 0; s.tpm = 0;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_vm_write(&a, out, sizeof out, err, sizeof err) &&
+          strstr(out, "\nsecure-boot = off\n") && strstr(out, "\ntpm = none\n"), "HCS: Secure Boot and vTPM off written:\n%s", out);
+    s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !a.tpm[0], "vTPM on again for Windows: no line");
+    s.engine = ENGINE_NATIVE; s.gpu = GPU_NONE;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_vm_write(&a, out, sizeof out, err, sizeof err) &&
+          !strstr(out, "engine") && !strstr(out, "gpu ="), "native: no engine or gpu line:\n%s", out);
+    CHECK(!mgr_run_elevated(&a, 0, 1) && !mgr_run_elevated(&a, 0, 0), "the native engine never starts elevated");
+    s.gpu = GPU_PARTITION;
+    CHECK(!mgr_engine_apply(&a, &s, err, sizeof err) && strstr(err, "-engine hcs"), "a GPU partition without HCS refused: %s", err);
+    /* an engine switch never deletes, overwrites or converts either engine's TPM state: the files stay as they were */
+    {
+        char tdir[300];
+        const char *tmp = getenv("TMPDIR");
+        snprintf(tdir, sizeof tdir, "%s/vslop-fve-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        if (mkdtemp(tdir)) {
+            static const char *const st[] = { "disk.vdi.tpm", "disk.vmgs", "disk.vmrs", "disk.vmgs.vsenc" };
+            char pth[4][400];
+            for (int i = 0; i < 4; i++) {
+                snprintf(pth[i], sizeof pth[i], "%s/%s", tdir, st[i]);
+                int fd = open(pth[i], O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
+                if (f) { fprintf(f, "state %d", i); fclose(f); }
+            }
+            MgrVm t;
+            CHECK(parse_text("os = windows11\nhda = disk.vdi\n", &t, err, sizeof err), "parse: %s", err);
+            for (int r = 0; r < 4; r++) {
+                MgrEngineSel x = { r & 1 ? ENGINE_NATIVE : ENGINE_HCS, GPU_NONE, 1, 1 };
+                CHECK(mgr_engine_apply(&t, &x, err, sizeof err) && mgr_vm_write(&t, out, sizeof out, err, sizeof err), "switch %d: %s", r, err);
+            }
+            for (int i = 0; i < 4; i++) {
+                char b[32] = "", want[32];
+                FILE *f = fopen(pth[i], "rb");
+                size_t k = f ? fread(b, 1, sizeof b - 1, f) : 0;
+                if (f) fclose(f);
+                b[k] = 0;
+                snprintf(want, sizeof want, "state %d", i);
+                CHECK(!strcmp(b, want), "%s kept as it was over four engine switches: \"%s\"", st[i], b);
+                remove(pth[i]);
+            }
+            rmdir(tdir);
+        }
+    }
+    /* Linux: the vTPM opt-in is "tpm = on", off is no line; a TPM file kept */
+    CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err), "parse: %s", err);
+    s.engine = ENGINE_HCS; s.gpu = GPU_NONE; s.secure_boot = 1; s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "on"), "Linux vTPM on: tpm = on (%s)", a.tpm);
+    CHECK(!mgr_run_elevated(&a, 0, 1), "HCS without a GPU partition, in Hyper-V Administrators: not elevated");
+    CHECK(mgr_run_elevated(&a, 0, 0) && !mgr_run_elevated(&a, 1, 0), "HCS, not in the group: elevated, unless the manager is already");
+    {
+        char t[1024];
+        mgr_hvadmin_text(0, t, sizeof t);
+        CHECK(strstr(t, MGR_HVADMINS_CMD) && strstr(t, "sign out") && strstr(t, "all Hyper-V VMs") && strstr(t, "never changes groups"),
+              "the explanation: %s", t);
+        mgr_hvadmin_text(1, t, sizeof t);
+        CHECK(strstr(t, "already in") && strstr(t, "Sign out") && !strstr(t, "net localgroup"), "pending: %s", t);
+    }
+    s.tpm = 0;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "none"), "Linux vTPM off after on: none (%s)", a.tpm);
+    CHECK(parse_text("os = linux\nhda = disk.img\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) && !a.tpm[0],
+          "Linux vTPM off by default: no line");
+    CHECK(parse_text("os = windows11\ntpm = tpm.state\n", &a, err, sizeof err), "parse: %s", err);
+    s.tpm = 1;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && !strcmp(a.tpm, "tpm.state"), "a TPM file name kept (on for HCS)");
+    /* one VM for both engines: what HCS cannot run is kept in vm.cfg for the native engine, not refused */
+    CHECK(parse_text("os = windows11\nshare = home=C:\\x\n", &a, err, sizeof err), "parse: %s", err);
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && a.nshare == 1, "shares kept: %s", err);
+    CHECK(!mgr_engine_conflicts(&a, &(EngineCfg){ ENGINE_HCS, GPU_NONE, GUEST_OS_WINDOWS }, err, sizeof err) &&
+          strstr(err, "Shared folders: shared folders are vslop's own device"), "shares named: %s", err);
+    CHECK(parse_text("os = windows11\naudio\ngpu3d = on\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) &&
+          mgr_other_get(&a, "audio") && !strcmp(mgr_other_get(&a, "gpu3d"), "on"), "audio and 3D kept: %s", err);
+    s.engine = ENGINE_NATIVE;
+    CHECK(mgr_engine_apply(&a, &s, err, sizeof err) && mgr_other_get(&a, "audio") && !strcmp(mgr_other_get(&a, "gpu3d"), "on") &&
+          !mgr_other_get(&a, "engine"), "back to native: audio and 3D as they were: %s", err);
+    s.engine = ENGINE_HCS;
+    CHECK(parse_text("os = windows11\nusb-device = 0781:5581\n", &a, err, sizeof err) && mgr_engine_apply(&a, &s, err, sizeof err) && a.nusb == 1,
+          "USB devices kept: %s", err);
+    /* greying: from engine_caps() */
+    MgrEngineUi u;
+    c.engine = ENGINE_NATIVE; c.gpu = GPU_NONE; c.guest_os = GUEST_OS_WINDOWS;
+    mgr_engine_ui(&c, &u);
+    CHECK(!u.on[MUI_GPU] && u.why[MUI_GPU] && strstr(u.why[MUI_GPU], "-engine hcs"), "native: GPU greyed, why");
+    CHECK(u.on[MUI_NATIVE_DEVICES] && !u.why[MUI_NATIVE_DEVICES], "native: its own devices on");
+    CHECK(u.on[MUI_SNAPSHOTS] && u.on[MUI_SAVESTATE] && u.on[MUI_RESET] && u.on[MUI_TPM_FILE] && !u.on[MUI_SECURE_BOOT] && u.why[MUI_SECURE_BOOT],
+          "native: snapshots, save state, reset, TPM file on; HCS Secure Boot greyed");
+    c.engine = ENGINE_HCS;
+    mgr_engine_ui(&c, &u);
+    EngineCaps ec;
+    engine_caps(&c, &ec);
+    CHECK(u.on[MUI_GPU] && u.on[MUI_SECURE_BOOT] && !u.on[MUI_TPM_FILE] && u.why[MUI_TPM_FILE], "HCS: GPU and Secure Boot on, TPM file greyed");
+    CHECK(!u.on[MUI_SNAPSHOTS] && u.why[MUI_SNAPSHOTS] == ec.why[ECAP_SNAPSHOT] && !u.on[MUI_SAVESTATE] && u.why[MUI_SAVESTATE] == ec.why[ECAP_SAVESTATE] &&
+          !u.on[MUI_RESET] && u.why[MUI_RESET] == ec.why[ECAP_RESET] && !u.on[MUI_RECORD], "HCS: snapshots, save state and reset greyed with engine_caps()'s reasons");
+    CHECK(!u.on[MUI_NATIVE_DEVICES] && strstr(u.why[MUI_NATIVE_DEVICES], "GPU partition") && strstr(u.why[MUI_NATIVE_DEVICES], "kept in vm.cfg"),
+          "HCS: vslop's own devices (3D, shares, USB) greyed, kept in vm.cfg");
+    CHECK(u.on[MUI_AUDIO] && !u.why[MUI_AUDIO], "HCS, a Windows guest: sound offered");
+    c.guest_os = GUEST_OS_LINUX;
+    mgr_engine_ui(&c, &u);
+    CHECK(!u.on[MUI_AUDIO] && u.why[MUI_AUDIO] && strstr(u.why[MUI_AUDIO], "Linux"), "HCS, a Linux guest: sound greyed, why");
+    c.guest_os = GUEST_OS_WINDOWS;
+    mgr_engine_ui(&c, &u);
+    CHECK(u.on[MUI_NET] && u.why[MUI_NET] && strstr(u.why[MUI_NET], "Default Switch (NAT; without it, vslop's own") && strstr(u.why[MUI_NET], "Port forwarding") &&
+          strstr(u.why[MUI_NET], "restricted") && strstr(u.why[MUI_NET], "gets NO network"),
+          "HCS: the network is the Default Switch, said");
+    CHECK(u.on[MUI_VIEW] && !u.why[MUI_VIEW] && !u.on[MUI_SHOT] && strstr(u.why[MUI_SHOT], "Machine > Screenshot") &&
+          !u.on[MUI_DISK_HOTPLUG] && u.why[MUI_DISK_HOTPLUG] == ec.why[ECAP_DISK_HOTPLUG] &&
+          !u.on[MUI_DISK_GROW] && u.why[MUI_DISK_GROW] == ec.why[ECAP_DISK_GROW] &&
+          !u.on[MUI_CPU_LIMIT] && u.why[MUI_CPU_LIMIT] && !u.on[MUI_CPU_COUNT] && u.why[MUI_CPU_COUNT] &&
+          !u.on[MUI_MEMORY] && u.why[MUI_MEMORY] == ec.why[ECAP_MEMORY],
+          "HCS: View on (its own window to the front), Screenshot and Attach disk greyed with why");
+    c.engine = ENGINE_NATIVE;
+    mgr_engine_ui(&c, &u);
+    CHECK(u.on[MUI_VIEW] && u.on[MUI_SHOT] && u.on[MUI_DISK_HOTPLUG] && u.on[MUI_DISK_GROW] && u.on[MUI_CPU_LIMIT] && u.on[MUI_CPU_COUNT] && u.on[MUI_MEMORY], "native: View, Screenshot, Attach disk on");
+    c.engine = ENGINE_HCS;
+    {
+        MgrVm hv;
+        uint8_t rnd[3] = { 0xab, 0x01, 0xff };
+        CHECK(parse_text("engine = hcs\nhda = disk.vhd\nnet = user\n", &hv, err, sizeof err), "parse: %s", err);
+        CHECK(mgr_hcs_mac_ensure(&hv, rnd) && !strcmp(mgr_other_get(&hv, "hcs-mac"), "00:15:5d:ab:01:ff") && !mgr_hcs_mac_ensure(&hv, rnd),
+              "HCS: a MAC made once");
+        CHECK(mgr_vm_write(&hv, out, sizeof out, err, sizeof err) && strstr(out, "\nhcs-mac = 00:15:5d:ab:01:ff\n"), "and written:\n%s", out);
+        CHECK(parse_text(out, &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd), "and read back: %s", err);
+        CHECK(parse_text("engine = hcs\nhda = disk.vhd\nnet = user,mac=52:54:00:00:00:01\n", &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd),
+              "HCS: the card's own MAC kept");
+        CHECK(parse_text("engine = hcs\nhda = disk.vhd\n", &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd), "HCS, no card: no MAC");
+        CHECK(parse_text("hda = disk.vhd\nnet = user\n", &hv, err, sizeof err) && !mgr_hcs_mac_ensure(&hv, rnd), "native: no MAC");
+    }
+    c.gpu = GPU_PARTITION;
+    mgr_engine_ui(&c, &u);
+    CHECK(!u.on[MUI_SAVESTATE] && strstr(u.why[MUI_SAVESTATE], "GPU partition"), "HCS with a GPU partition: its own reason (%s)", u.why[MUI_SAVESTATE]);
+    CHECK(mgr_engine_limits(&c, out, sizeof out) && strstr(out, "snapshots: ") && strstr(out, "reset: ") && !strstr(out, "gpu-partition"),
+          "the limits listed: %s", out);
+    c.engine = ENGINE_NATIVE; c.gpu = GPU_NONE;
+    CHECK(mgr_engine_limits(&c, out, sizeof out) && strstr(out, "gpu-partition: ") && !strstr(out, "snapshots"), "native limits: %s", out);
+    CHECK(!mgr_engine_limits(&c, out, 8), "limits: too small refused");
+    /* the hints in vslop.exe's log */
+    CHECK(mgr_hcs_hint("vslop: -engine hcs: Windows lets only administrators and members of the \"Hyper-V Administrators\" group use its\n"
+                       "Host Compute Service. Add yourself once, from an elevated prompt, then sign out and in again:\n"
+                       "    net localgroup \"Hyper-V Administrators\" %USERNAME% /add\n") == MGR_HINT_HVADMINS, "hint: the group");
+    CHECK(mgr_hcs_hint("vslop: -engine hcs: the VM's window needs the VM worker's TLS certificate, and this computer has none.\n"
+                       "Add it once (elevated): vslop -hcs-cert create") == MGR_HINT_CERT, "hint: the certificate");
+    CHECK(mgr_hcs_hint("vslop: the guest wrote \"Hyper-V Administrators\" net localgroup") == MGR_HINT_NONE && mgr_hcs_hint(NULL) == MGR_HINT_NONE &&
+          mgr_hcs_hint("") == MGR_HINT_NONE, "hint: nothing else");
+    /* the disk plan */
+    char src[MGR_PATH], vhd[MGR_PATH];
+    CHECK(parse_text("hda = disk.vdi\n", &a, err, sizeof err), "parse: %s", err);
+    CHECK(mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err) == HCS_DISK_CONVERT &&
+          !strcmp(src, "/vms/w/disk.vdi") && !strcmp(vhd, "/vms/w/disk.vhd"), "plan: convert %s -> %s (%s)", src, vhd, err);
+    CHECK(parse_text("hda = /d/w.vhdx\n", &a, err, sizeof err) && mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err) == HCS_DISK_USE &&
+          !strcmp(vhd, "/d/w.vhdx"), "plan: a VHDX as it is");
+    CHECK(parse_text("hda = x.vbox\n", &a, err, sizeof err) && !mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err) &&
+          strstr(err, "VirtualBox"), "plan: .vbox refused: %s", err);
+    CHECK(parse_text("m = 512\n", &a, err, sizeof err) && !mgr_hcs_disk(&a, "/vms/w", src, sizeof src, vhd, sizeof vhd, err, sizeof err), "plan: no disk");
+    /* the conversion: a 5 MB raw image with data in its first and last block */
+    {
+        uint32_t sz = 5u << 20;
+        uint8_t *img = (uint8_t *)calloc(1, sz), *mem = (uint8_t *)calloc(1, 16u << 20);
+        for (uint32_t i = 0; i < 4096; i++) { img[i] = (uint8_t)(i * 7 + 1); img[sz - 4096 + i] = (uint8_t)(i ^ 0x5A); }
+        ImgSrc is = { conv_rd, img, sz };
+        uint8_t id[16] = { 1, 2, 3 };
+        uint64_t stored = 0, done = 0;
+        CHECK(mgr_hcs_convert(&is, conv_wr, mem, conv_prog, &done, NULL, id, 1, &stored, err, sizeof err), "convert: %s", err);
+        CHECK(!memcmp(mem, "conectix", 8) && stored == 2 && done == sz, "converted: a VHD footer, 2 of 3 blocks stored (%llu), progress to the end (%llu)",
+              (unsigned long long)stored, (unsigned long long)done);
+        volatile int cancel = 1;
+        CHECK(!mgr_hcs_convert(&is, conv_wr, mem, NULL, NULL, &cancel, id, 1, NULL, err, sizeof err) && strstr(err, "cancelled"), "cancel: %s", err);
+        ImgSrc tiny = { conv_rd, img, 1000 };
+        CHECK(!mgr_hcs_convert(&tiny, conv_wr, mem, NULL, NULL, NULL, id, 1, NULL, err, sizeof err), "an image too small refused: %s", err);
+        free(img); free(mem);
+    }
+}
+
+/* ------------------------------------------- BitLocker before an engine switch */
+typedef struct { uint8_t *p; size_t n; } MemDisk;
+static int md_read(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    MemDisk *m = (MemDisk *)ctx;
+    if (off > m->n || m->n - off < n) return 0;
+    memcpy(buf, m->p + off, n);
+    return 1;
+}
+static int md_write(void *ctx, uint64_t off, const void *buf, uint32_t n)
+{
+    MemDisk *m = (MemDisk *)ctx;
+    if (off > m->n || m->n - off < n) return 0;
+    memcpy(m->p + off, buf, n);
+    return 1;
+}
+static int md_flush(void *ctx) { (void)ctx; return 1; }
+static int md_resize(void *ctx, uint64_t size)
+{
+    MemDisk *m = (MemDisk *)ctx;
+    uint8_t *q = realloc(m->p, (size_t)size);
+    if (!q) return 0;
+    if (size > m->n) memset(q + m->n, 0, (size_t)size - m->n);
+    m->p = q; m->n = (size_t)size;
+    return 1;
+}
+static int md_random(void *p, size_t n) { for (size_t i = 0; i < n; i++) ((uint8_t *)p)[i] = (uint8_t)(i * 37 + 11); return 1; }
+static int md_fve(MemDisk *m, char *why, size_t n)
+{
+    ImgSrc src = { md_read, m, m->n };
+    return mgr_fve_image(&src, why, n);
+}
+static void md_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static void md_le64(uint8_t *p, uint64_t v) { md_le32(p, (uint32_t)v); md_le32(p + 4, (uint32_t)(v >> 32)); }
+static void md_mbr(uint8_t *d, int slot, uint8_t type, uint32_t lba, uint32_t count)
+{
+    uint8_t *e = d + 446 + 16 * slot;
+    e[0] = 0; e[4] = type;
+    md_le32(e + 8, lba); md_le32(e + 12, count);
+    d[510] = 0x55; d[511] = 0xAA;
+}
+static void md_gpt(uint8_t *d, uint32_t ss, uint32_t num, uint32_t esz, uint64_t first)
+{
+    md_mbr(d, 0, 0xEE, 1, 0xFFFFFFFFu);
+    memcpy(d + ss, "EFI PART", 8);
+    md_le64(d + ss + 72, 2);
+    md_le32(d + ss + 80, num); md_le32(d + ss + 84, esz);
+    uint8_t *e = d + 2 * ss;
+    memset(e, 0xA2, 16);                      /* a type GUID (basic data) */
+    md_le64(e + 32, first); md_le64(e + 40, first + 100);
+}
+static void fve_tests(void)
+{
+    const size_t SZ = 4u << 20;
+    MemDisk m = { calloc(1, SZ), SZ };
+    char why[400];
+    if (!m.p) { CHECK(0, "memory"); return; }
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "an empty disk: nothing");
+    memcpy(m.p + 3, "-FVE-FS-", 8); m.p[510] = 0x55; m.p[511] = 0xAA;
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "a BitLocker volume without a table");
+    memcpy(m.p + 3, "NTFS    ", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "an NTFS volume without a table");
+    memset(m.p, 0, SZ);
+    md_mbr(m.p, 0, 0x07, 2048, 4096);
+    memcpy(m.p + 2048 * 512 + 3, "NTFS    ", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "MBR, NTFS: no BitLocker");
+    md_mbr(m.p, 1, 0x07, 6144, 100);
+    memcpy(m.p + 6144 * 512 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "MBR, the second partition uses BitLocker");
+    md_mbr(m.p, 2, 0x07, 0x7FFFFFF0u, 10);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "past the disk's end"), "MBR: a partition past the end: %s", why);
+    md_mbr(m.p, 2, 0, 0, 0);
+    m.p[446] = 0x33;
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "broken"), "MBR: a bad status byte: %s", why);
+    /* an extended partition: a logical one with BitLocker; a chain going back */
+    memset(m.p, 0, SZ);
+    md_mbr(m.p, 0, 0x0F, 2048, 6000);
+    uint8_t *ebr = m.p + 2048 * 512;
+    md_mbr(ebr, 0, 0x07, 63, 100);
+    md_mbr(ebr, 1, 0x05, 1000, 100);
+    md_mbr(m.p + 3048 * 512, 0, 0x07, 63, 100);
+    memcpy(m.p + (3048 + 63) * 512 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "a logical partition uses BitLocker: %s", why);
+    md_mbr(m.p + 3048 * 512, 1, 0x05, 500, 100);   /* back to 2548 < 3048 */
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "goes back"), "an EBR chain going back: %s", why);
+    /* GPT, 512 and 4096-byte sectors; hostile headers */
+    memset(m.p, 0, SZ);
+    md_gpt(m.p, 512, 128, 128, 4000);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_NONE, "GPT: no BitLocker: %s", why);
+    memcpy(m.p + 4000 * 512 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "GPT: BitLocker");
+    md_le32(m.p + 512 + 80, 100000);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "GPT: too many entries");
+    md_le32(m.p + 512 + 80, 128); md_le32(m.p + 512 + 84, 100);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "GPT: a bad entry size");
+    md_le32(m.p + 512 + 84, 128); md_le64(m.p + 512 + 72, (uint64_t)1 << 60);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "GPT: entries past the end");
+    md_le64(m.p + 512 + 72, 2); md_le64(m.p + 1024 + 40, (uint64_t)-1);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "outside"), "GPT: an entry outside the disk: %s", why);
+    memset(m.p + 512, 0, 512);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN && strstr(why, "there is none"), "a protective MBR without a GPT: %s", why);
+    memset(m.p, 0, SZ);
+    md_gpt(m.p, 4096, 128, 128, 200);
+    memcpy(m.p + 200 * 4096 + 3, "-FVE-FS-", 8);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_FOUND, "GPT with 4 KB sectors: BitLocker: %s", why);
+    /* a disk shorter than its first read, and a differencing VDI: not checked */
+    MemDisk tiny = { m.p, 4 };
+    CHECK(md_fve(&tiny, why, sizeof why) == FVE_UNKNOWN, "a 4-byte file");
+    memset(m.p, 0, 512);
+    md_le32(m.p + 0x40, 0xBEDA107Fu); md_le32(m.p + 0x44, 0x00010001u); md_le32(m.p + 0x4C, 4);
+    CHECK(md_fve(&m, why, sizeof why) == FVE_UNKNOWN, "a differencing VDI: %s", why);
+    free(m.p);
+    /* a VHDX: empty, then a GPT with BitLocker written into it */
+    uint8_t *vx = NULL;
+    size_t vn = 0;
+    char e[200];
+    CHECK(vhdx_build(8u << 20, 0, md_random, &vx, &vn, e, sizeof e), "vhdx_build: %s", e);
+    MemDisk v = { vx, vn };
+    CHECK(md_fve(&v, why, sizeof why) == FVE_NONE, "an empty VHDX: %s", why);
+    VhdxIo io = { md_read, md_write, md_flush, md_resize, md_random, v.n, &v };
+    Vhdx *h = vhdx_open(&io, 1, 0, e, sizeof e);
+    CHECK(h != NULL, "VHDX open: %s", e);
+    if (h) {
+        uint8_t d[3 * 512] = { 0 }, vol[512] = { 0 };
+        md_gpt(d, 512, 4, 128, 4096);
+        memcpy(vol + 3, "-FVE-FS-", 8);
+        CHECK(vhdx_write(h, 0, d, sizeof d) && vhdx_write(h, 4096 * 512, vol, sizeof vol) && vhdx_close(h), "VHDX written");
+        CHECK(md_fve(&v, why, sizeof why) == FVE_FOUND, "a VHDX with BitLocker: %s", why);
+    }
+    free(v.p);
+    char t[2000];
+    mgr_fve_text(1, "disk.vdi", NULL, "vslop (WHP)", "Hyper-V (HCS)", t, sizeof t);
+    CHECK(strstr(t, "uses BitLocker") && strstr(t, "recovery key") && strstr(t, "manage-bde -protectors -get C:") &&
+          strstr(t, "Windows Hello") && strstr(t, "No: stay on vslop (WHP)") && strstr(t, "never share a TPM") &&
+          strstr(t, "may have none at all") && strstr(t, "at every start") && !strstr(t, "Each engine has"), "the dialog: %s", t);
+    mgr_fve_text(0, "disk.vdi", "a differencing VDI", "Hyper-V (HCS)", "vslop (WHP)", t, sizeof t);
+    CHECK(strstr(t, "could not be checked (a differencing VDI)") && !strstr(t, "has a Windows volume") && strstr(t, "may have none"),
+          "not checked: %s", t);
 }
 
 int main(void)
 {
+    fve_tests();
     disk_tests();
+    cpu_tests();
+    mem_tests();
     usbipd_tests();
     usb_tests();
     capt_tests();
@@ -1696,6 +2205,7 @@ int main(void)
     vbox_tests();
     labels_tests();
     cmdline_tests();
+    engine_tests();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

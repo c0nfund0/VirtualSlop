@@ -27,6 +27,7 @@ static pthread_mutex_t g_mtx;
 void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #define STUB_REAL_SOCKETS
+#define STUB_REAL_TIME         /* host_ns() from the receiver threads too (the statistics) */
 #include "control_stub.h"
 #include "dev/usb_pass.h"
 #include "core/vslop_snap_dev.h"
@@ -71,13 +72,17 @@ static uint64_t ring_put(Ring *r, uint64_t param, uint32_t status, uint32_t ctrl
 }
 
 typedef struct { uint64_t param; uint32_t status, ctrl; } Ev;
-/* The next event (polling the xHCI), 0 = none within ms. */
+/* The next event (polling the xHCI, unless ev_nopoll: then only what
+ * the receiver thread completed itself), 0 = none within ms. */
+static int ev_nopoll;
 static int next_ev(Ev *e, int ms)
 {
     for (int t = 0; t <= ms; t++) {
-        poll1();
+        if (!ev_nopoll) poll1();
         uint8_t b[16];
+        LOCK();                                            /* the receiver thread may write events now (TSan) */
         gpa_read(EVRING + 16ull * (unsigned)ev_idx, b, 16);
+        UNLOCK();
         uint32_t ctrl;
         memcpy(&ctrl, b + 12, 4);
         if ((int)(ctrl & 1) == ev_cyc) {
@@ -263,6 +268,241 @@ static int log_has(const char *path, const char *what)
     return hit;
 }
 
+static int log_count(const char *path, const char *what)
+{
+    FILE *f = fopen(path, "r");
+    char line[256];
+    int n = 0;
+    while (f && fgets(line, sizeof line, f)) n += strstr(line, what) != NULL;
+    if (f) fclose(f);
+    return n;
+}
+
+/* ---- bulk IN pipelining (dev_xhci.c XHCI_PIPE): the guest's queued bulk
+ * IN TDs all reach the server before the first completes (a webcam over
+ * bulk loses data while no read is pending), complete in ring order, and
+ * an error on the oldest halts the endpoint with nothing behind it run.
+ * The loopback's bulk IN waits for data (pending at the server). */
+#define PIPE_N 3
+#define PIPE_LEN 1000u
+static int pipe_wait_submits(const char *logf, int want)
+{
+    int n = 0;
+    for (int i = 0; i < 300 && (n = log_count(logf, "submit 1-2 ep 2 in")) < want; i++) { poll1(); sleep_ms(10); }
+    return n;
+}
+static void pipe_queue(int slot, uint64_t buf, uint64_t *td)
+{
+    for (int k = 0; k < PIPE_N; k++)
+        td[k] = ring_put(&trr[slot][5], buf + 0x400ull * (unsigned)k, PIPE_LEN, 1u << 10 | 1u << 5 | 1u << 2);
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+}
+/* Bulk OUT of n bytes, not waited for: its TRB (its event comes among
+ * the IN TDs' events; pipe_ev() sets it aside). */
+static uint64_t pipe_out_td;
+static int pipe_out_cc;
+static void pipe_out(int slot, const uint8_t *d, uint32_t n)
+{
+    gpa_write(BUF + 0x2000, d, n);
+    pipe_out_td = trr[slot][2].base + 16ull * (unsigned)trr[slot][2].idx;
+    if (trr[slot][2].idx == 15) pipe_out_td = trr[slot][2].base;   /* ring_put() links back first */
+    pipe_out_cc = -1;
+    xfer(slot, 2, BUF + 0x2000, n, 0, NULL);
+}
+/* The next transfer event that is not the bulk OUT's. */
+static int pipe_ev(Ev *e, int ms)
+{
+    for (int i = 0; i < 4; i++) {
+        if (!wait_ev(32, e, ms)) return 0;
+        if (e->param != pipe_out_td) return 1;
+        pipe_out_cc = ev_cc(e);
+    }
+    return 0;
+}
+/* The events of the IN TDs td[from..PIPE_N-1], in order, each its own
+ * PIPE_LEN bytes of d. */
+static void pipe_expect(int from, const uint64_t *td, uint64_t buf, const uint8_t *d, const char *what)
+{
+    for (int k = from; k < PIPE_N; k++) {
+        Ev e;
+        int ok = pipe_ev(&e, 3000);
+        CHECK(ok && e.param == td[k] && ev_cc(&e) == 1 && (e.status & 0xFFFFFF) == 0,
+              "pipeline (%s): TD %d completes in ring order (event at %llx cc %d, TD %llx)", what, k,
+              ok ? (unsigned long long)e.param : 0ull, ok ? ev_cc(&e) : -1, (unsigned long long)td[k]);
+        uint8_t back[PIPE_LEN];
+        gpa_read(buf + 0x400ull * (unsigned)k, back, PIPE_LEN);
+        CHECK(!memcmp(back, d + (size_t)(k - from) * PIPE_LEN, PIPE_LEN), "pipeline (%s): TD %d has its own data", what, k);
+    }
+    Ev e;
+    for (int i = 0; i < 200 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    CHECK(pipe_out_cc == 1, "pipeline (%s): the bulk OUT completed (cc %d)", what, pipe_out_cc);
+}
+/* ---- bulk IN read-ahead (dev_xhci.c XRA_DEPTH): after a UVC commit and
+ * the first TD, reads of that TD's length wait at the device whatever
+ * the guest queued; the guest's TDs take their data in order; a TD of
+ * another length ends it (the reads ahead are unlinked) and runs as
+ * usual. */
+#define RA_N 5
+static void readahead_test(int slot, const char *logf)
+{
+    const uint64_t pb = BUF + 0x8000;
+    uint8_t pat[RA_N * PIPE_LEN], com[26] = { 0 };
+    uint64_t td[RA_N];
+    for (size_t i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)(i * 13 + 1);
+    gpa_write(BUF, com, sizeof com);
+    CHECK(ctl(slot, 0x21, 1, 0x0200, 1, 26, NULL) == 1, "read-ahead: the UVC commit (SET_CUR VS_COMMIT_CONTROL)");
+    int c0 = log_count(logf, "submit 1-2 ep 2 in");
+    td[0] = ring_put(&trr[slot][5], pb, PIPE_LEN, 1u << 10 | 1u << 5 | 1u << 2);   /* the stream's first TD */
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    pipe_wait_submits(logf, c0 + 1);
+    pipe_out(slot, pat, PIPE_LEN);
+    Ev e;
+    int ok = pipe_ev(&e, 3000);
+    CHECK(ok && e.param == td[0] && ev_cc(&e) == 1, "read-ahead: the first TD completes (cc %d)", ok ? ev_cc(&e) : -1);
+    for (int i = 0; i < 100 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    int n = pipe_wait_submits(logf, c0 + 1 + 24);
+    CHECK(n == c0 + 1 + 24, "read-ahead: 24 reads of 1000 bytes at the device with no TD queued (%d)", n - c0 - 1);
+    pipe_out(slot, pat, sizeof pat);               /* the device answers the oldest five */
+    for (int i = 0; i < 100 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    CHECK(pipe_out_cc == 1, "read-ahead: bulk OUT done (cc %d)", pipe_out_cc);
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
+    for (int k = 0; k < RA_N; k++)                 /* the guest's TDs now: data at once, in order */
+        td[k] = ring_put(&trr[slot][5], pb + 0x400ull * (unsigned)k, PIPE_LEN, 1u << 10 | 1u << 5 | 1u << 2);
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    for (int k = 0; k < RA_N; k++) {
+        ok = wait_ev(32, &e, 3000);
+        uint8_t back[PIPE_LEN];
+        gpa_read(pb + 0x400ull * (unsigned)k, back, PIPE_LEN);
+        CHECK(ok && e.param == td[k] && ev_cc(&e) == 1 && (e.status & 0xFFFFFF) == 0 &&
+              !memcmp(back, pat + (size_t)k * PIPE_LEN, PIPE_LEN),
+              "read-ahead: TD %d takes read %d's data (event at %llx cc %d)", k, k, ok ? (unsigned long long)e.param : 0ull,
+              ok ? ev_cc(&e) : -1);
+    }
+    int n2 = pipe_wait_submits(logf, n + RA_N);
+    CHECK(n2 == n + RA_N, "read-ahead: five more reads replace the five taken (%d)", n2 - n);
+    char st[4096];
+    usb_pass_stat(st, sizeof st);
+    const char *l = strstr(st, "usb device 1-2 ep 2 in: ");
+    CHECK(l && strstr(l, "read ahead on, 1000-byte reads: 5 TDs took one"), "stat: read ahead on, 5 TDs served:\n%s", st);
+    /* a TD of another length: the reads ahead are unlinked, it runs as usual */
+    int u0 = log_count(logf, "unlink");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    uint64_t t5 = ring_put(&trr[slot][5], pb, 500, 1u << 10 | 1u << 5 | 1u << 2);
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    int u = 0;
+    for (int i = 0; i < 300 && (u = log_count(logf, "unlink") - u0) < 24; i++) { poll1(); sleep_ms(10); }
+    CHECK(u == 24, "read-ahead: another TD length unlinks the 24 reads ahead (%d)", u);
+    n = pipe_wait_submits(logf, c0 + 1);
+    CHECK(n == c0 + 1, "read-ahead: the 500-byte TD went to the device itself");
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
+    pipe_out(slot, pat, 500);
+    ok = pipe_ev(&e, 3000);
+    uint8_t back[500];
+    gpa_read(pb, back, 500);
+    CHECK(ok && e.param == t5 && ev_cc(&e) == 1 && !memcmp(back, pat, 500), "read-ahead: the 500-byte TD completes as usual (cc %d)",
+          ok ? ev_cc(&e) : -1);
+    for (int i = 0; i < 100 && pipe_out_cc < 0 && wait_ev(32, &e, 10); i++) if (e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+    usb_pass_stat(st, sizeof st);
+    l = strstr(st, "usb device 1-2 ep 2 in: ");
+    CHECK(l && strstr(l, "read ahead off, last 1000-byte reads: 5 TDs took one") && strstr(l, "0 dropped"),
+          "stat: read ahead off again:\n%s", st);
+}
+
+static void pipeline_test(int slot, const char *logf)
+{
+    const uint64_t pb = BUF + 0x8000;
+    uint8_t pat[PIPE_N * PIPE_LEN];
+    uint64_t td[PIPE_N];
+    Ev e;
+    for (size_t i = 0; i < sizeof pat; i++) pat[i] = (uint8_t)(i * 7 + 3);
+    /* 1: three TDs in flight at once, completed in order */
+    int c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    int n = pipe_wait_submits(logf, c0 + PIPE_N);
+    CHECK(n == c0 + PIPE_N, "pipeline: all %d queued bulk IN TDs reached the server before any completed (%d)", PIPE_N, n - c0);
+    pipe_out(slot, pat, sizeof pat);
+    pipe_expect(0, td, pb, pat, "in flight together");
+    uint32_t c2 = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 2);
+    uint64_t after = trr[slot][5].base + 16ull * (unsigned)trr[slot][5].idx;
+    CHECK((c2 & ~0xFu) == (uint32_t)after, "pipeline: the dequeue pointer is past the three TDs (%x, %llx)", c2, (unsigned long long)after);
+    /* 2: the oldest stalls while the two after it have their answers: a
+     * Stall event for it, the endpoint halted, nothing from the others */
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    n = pipe_wait_submits(logf, c0 + PIPE_N);
+    CHECK(n == c0 + PIPE_N, "pipeline (stall): %d TDs at the server (%d)", PIPE_N, n - c0);
+    CHECK(ctl(slot, 0x40, 4, 0, 0, 0, NULL) == 1, "pipeline: the loopback's next bulk IN is to stall");
+    pipe_out(slot, pat, 2 * PIPE_LEN);             /* the stall, then two answers with data */
+    int ok = pipe_ev(&e, 3000);
+    CHECK(ok && e.param == td[0] && ev_cc(&e) == 6, "pipeline: Stall event on the oldest TD (cc %d)", ok ? ev_cc(&e) : -1);
+    uint32_t c0d = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 0);
+    c2 = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 2);
+    CHECK((c0d & 7) == 2 && (c2 & ~0xFu) == (uint32_t)td[1], "pipeline: halted, dequeue past the stalled TD only (state %u, %x)",
+          c0d & 7, c2);
+    int extra = 0;
+    for (int i = 0; i < 4 && next_ev(&e, 300); i++) {
+        if (ev_type(&e) == 32 && e.param == pipe_out_td) pipe_out_cc = ev_cc(&e);
+        else extra++;
+    }
+    CHECK(!extra && pipe_out_cc == 1, "pipeline: no event for the TDs behind the stalled one (%d), the OUT done (cc %d)",
+          extra, pipe_out_cc);
+    /* the driver resets the endpoint and points it at the next TD: both run again */
+    CHECK(cmd(14, 0, slot, 5, &e) == 1, "pipeline: Reset Endpoint");
+    uint8_t t1[16];
+    gpa_read(td[1], t1, 16);
+    CHECK(cmd(16, td[1] | (t1[12] & 1u), slot, 5, &e) == 1, "pipeline: Set TR Dequeue Pointer to the next TD");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    wr(XHCI_DB + 4u * (unsigned)slot, 5);
+    n = pipe_wait_submits(logf, c0 + PIPE_N - 1);
+    CHECK(n == c0 + PIPE_N - 1, "pipeline: the two TDs behind it were sent again (%d)", n - c0);
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }   /* the old answers' unlinks settle */
+    pipe_out(slot, pat + PIPE_LEN, 2 * PIPE_LEN);
+    pipe_expect(1, td, pb, pat + PIPE_LEN, "after the stall");
+    /* 3: Stop Endpoint with three in flight: Stopped at the oldest, every one unlinked */
+    int u0 = log_count(logf, "pending");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    n = pipe_wait_submits(logf, c0 + PIPE_N);
+    ring_put(&cmdr, 0, 0, 15u << 10 | (uint32_t)slot << 24 | 5u << 16);
+    wr(XHCI_DB, 0);
+    int stopped = 0, done = 0, others = 0;
+    for (int i = 0; i < 8 && !done; i++) {
+        if (!next_ev(&e, 3000)) break;
+        if (ev_type(&e) == 32 && ev_cc(&e) == 26 && e.param == td[0]) stopped = 1;
+        else if (ev_type(&e) == 32) others++;
+        if (ev_type(&e) == 33) done = ev_cc(&e);
+    }
+    CHECK(stopped && done == 1 && !others, "pipeline: Stop Endpoint: Stopped at the oldest TD (%d), done (%d), no other event (%d)",
+          stopped, done, others);
+    c2 = ctx_get(OUTCTX + 0x400ull * (unsigned)slot, 5, 2);
+    CHECK((c2 & ~0xFu) == (uint32_t)td[0], "pipeline: the dequeue pointer stays at the oldest stopped TD");
+    int u = 0;
+    for (int i = 0; i < 300 && (u = log_count(logf, "pending") - u0) < PIPE_N; i++) { poll1(); sleep_ms(10); }
+    CHECK(u == PIPE_N, "pipeline: all %d pending URBs unlinked at the server (%d)", PIPE_N, u);
+    /* 4: the receiver thread completes TDs into the guest itself (no vCPU
+     * poll): restart the endpoint at a fresh TD, then IN + OUT events
+     * arrive while nobody calls xhci_poll() */
+    uint64_t at = trr[slot][5].base + 16ull * (unsigned)trr[slot][5].idx;
+    if (trr[slot][5].idx == 15) at = trr[slot][5].base;
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }   /* the unlinks above settle */
+    CHECK(cmd(16, at | (uint32_t)trr[slot][5].cyc, slot, 5, &e) == 1, "pipeline: Set TR Dequeue Pointer past the stopped TDs");
+    c0 = log_count(logf, "submit 1-2 ep 2 in");
+    pipe_queue(slot, pb, td);
+    n = pipe_wait_submits(logf, c0 + PIPE_N);
+    ev_nopoll = 1;
+    pipe_out(slot, pat, sizeof pat);
+    pipe_expect(0, td, pb, pat, "completed by the receiver thread");
+    ev_nopoll = 0;
+    char st[4096];
+    usb_pass_stat(st, sizeof st);
+    const char *l = strstr(st, "usb device 1-2 ep 2 in: ");
+    unsigned long tds = 0, most = 0, lim = 0;
+    if (l) sscanf(l, "usb device 1-2 ep 2 in: %lu TDs, in flight after a completion avg %*f, most %lu (limit %lu)", &tds, &most, &lim);
+    CHECK(l && tds >= 3 * PIPE_N - 1 && most == PIPE_N && lim == 8 && strstr(l, "p99 <=") && strstr(l, "no TD left in flight"),
+          "stat: the bulk IN endpoint's line (TDs %lu, most %lu, limit %lu):\n%s", tds, most, lim, st);
+    readahead_test(slot, logf);
+}
+
 static void storage_test(int port, const char *name)
 {
     int slot = bring_up(port, port >= 4 ? 512 : 64);
@@ -331,6 +571,7 @@ static void loopback_test(const char *logf)
     cc = xfer(slot, 5, BUF + 0x4000, 3000, 3000, &got);
     gpa_read(BUF + 0x4000, back, sizeof back);
     CHECK(cc == 1 && got == 3000 && !memcmp(back, pat, sizeof pat), "loopback: bulk IN echoes it (cc %d, %u)", cc, got);
+    pipeline_test(slot, logf);
     /* an interrupt IN that never completes, then Stop Endpoint: Stopped event, unlink */
     uint64_t td = trr[slot][7].base + 16ull * (unsigned)trr[slot][7].idx;
     xfer(slot, 7, BUF + 0x6000, 8, 0, NULL);
@@ -817,8 +1058,14 @@ int main(int argc, char **argv)
     for (int i = 0; i < 100; i++) { poll1(); sleep_ms(5); }
     CHECK(usb_pass_attach("1-2", 0x7F000001u, (uint16_t)atoi(argv[1]), msg, sizeof msg), "usb attach 1-2: %s", msg);
     CHECK(!usb_pass_attach("1-2", 0x7F000001u, (uint16_t)atoi(argv[1]), msg, sizeof msg) && strstr(msg, "already"), "attached twice refused: %s", msg);
-    CHECK(usb_pass_has("1-2", 0x7F000001u, (uint16_t)atoi(argv[1])) && !usb_pass_has("1-2", 0x7F000001u, (uint16_t)(atoi(argv[1]) + 1)) &&
-          !usb_pass_has("9-9", 0x7F000001u, (uint16_t)atoi(argv[1])), "usb_pass_has: the VM window's tick (bus ID, server)");
+    UsbipDev dv[USBIP_MAX_DEVS];
+    int here[USBIP_MAX_DEVS], all = usb_pass_devs(0x7F000001u, (uint16_t)atoi(argv[1]), 0, dv, here, USBIP_MAX_DEVS, msg, sizeof msg), at = -1;
+    for (int i = 0; i < all; i++) if (!strcmp(dv[i].busid, "1-2")) { CHECK(at < 0, "usb_pass_devs: 1-2 once"); at = i; }
+    CHECK(at >= 0 && here[at] && dv[at].vid, "usb_pass_devs: 1-2 is listed as attached here (%d devices)", all);
+    int own = usb_pass_devs(0x7F000001u, (uint16_t)atoi(argv[1]), 1, dv, here, USBIP_MAX_DEVS, msg, sizeof msg);
+    CHECK(own == usb_pass_attached() && own <= all && here[0], "usb_pass_devs: only those attached here (%d)", own);
+    CHECK(!usb_pass_devs(0x7F000001u, 1, 1, dv, here, USBIP_MAX_DEVS, msg, sizeof msg), "usb_pass_devs: none from another server");
+    CHECK(usb_pass_devs(0x7F000001u, 1, 0, dv, here, USBIP_MAX_DEVS, msg, sizeof msg) == -1 && strstr(msg, "no USB/IP server"), "usb_pass_devs: no server: %s", msg);
     int plugged = 0;
     for (int i = 0; i < 200 && !plugged; i++) { poll1(); plugged = xhci.portsc[3] & 1; sleep_ms(5); }
     CHECK(plugged, "port 4 has it again");
@@ -828,7 +1075,7 @@ int main(int argc, char **argv)
           "detach all");
     for (int i = 0; i < 200 && usb_pass_attached(); i++) { poll1(); sleep_ms(5); }
     CHECK(!usb_pass_attached(), "all detached");
-    CHECK(!usb_pass_has("1-2", 0x7F000001u, (uint16_t)atoi(argv[1])), "usb_pass_has: no tick once detached");
+    CHECK(!usb_pass_devs(0x7F000001u, (uint16_t)atoi(argv[1]), 1, dv, here, USBIP_MAX_DEVS, msg, sizeof msg), "usb_pass_devs: none here once detached");
     for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
     CHECK(snap_dev_check(), "snapshots allowed again");
     iso_test((uint16_t)atoi(argv[1]), logf);

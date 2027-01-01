@@ -156,6 +156,20 @@ struct ctl_cfg_state {
     intptr_t pipe_ls;
 };
 extern struct ctl_cfg_state ctl_cfg;
+/* Another engine runs the VM (-engine hcs, src/host/hcs_win.c): set before
+ * ctl_start(), it takes every authenticated command line instead of the
+ * machine's commands (which would touch a machine that does not exist).
+ * The listeners, tokens, access lists, rate limit and session rule stay
+ * this file's. Returns CTL_ENG_OK / CTL_ENG_ERR ("OK " / "ERR " + out),
+ * CTL_ENG_DATA (out is a text block: DATA n text) or CTL_ENG_BYE ("OK " +
+ * out, then the session ends). Runs on the server thread. */
+enum { CTL_ENG_OK, CTL_ENG_ERR, CTL_ENG_DATA, CTL_ENG_BYE };
+#define CTL_ENG_OUT 2048
+extern int (*ctl_engine_cmd)(const char *line, char *out, size_t outn);
+/* ... and with it, set: the guest agent runs on the engine's own channel
+ * (ctl/agent.h on a Hyper-V socket), so `agent`, `clipboard` and `drop`
+ * stay this file's commands (ATOM_XCHG/ATOM_LOAD). */
+extern volatile atom_t ctl_engine_agent;
 int ctl_parse_addr(const char *s, size_t len, uint32_t *ip, uint16_t *port);
 int ctl_parse_token(const char *opt, const char *t, char *out, char *err, size_t errn);
 int ctl_token_eq(const char *want, const char *got, size_t n);
@@ -180,6 +194,7 @@ void ctl_ap_point(int cpu, volatile atom_t *stop);
 #define CTL_PARK_WAIT_MS 100         /* longest sleep of a parked CPU between looks */
 void ctl_park_wake(void);
 int ctl_all_parked(void);            /* 1 = every CPU sits at its stopping point */
+int ctl_machine_held(void);          /* 1 = CPU 0 is held or parked: device threads leave the machine be */
 
 /* ---------------------------------------------------------- key names
  * Scan code set 1 (what the PS/2 path and usb_kbd_scan() take), E0 prefix
@@ -243,7 +258,8 @@ int ctl_savestate(char *msg, size_t msgn);
  * Insert Guest Tools CD / Eject CD). Any thread, the lock NOT held.
  * ctl_cdrom_drive(): the drive changed - the -cdrom drive, else the
  * -guest-tools one; with tools the -guest-tools drive first - or NULL
- * (the machine has no CD drive: none is added while it runs).
+ * (the machine has no CD drive: -cd-drive off; none is added while it
+ * runs). Without -cdrom the -cdrom drive is -cd-drive's empty one.
  * ctl_cdrom_insert(): path (a file the user picked, trusted; NULL with
  * tools: the bundled vslop-tools.iso) into that drive, read-only;
  * ctl_cdrom_eject(): the drive empty. 1 = done; msg says what or why. */
@@ -252,13 +268,22 @@ int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn);
 int ctl_cdrom_eject(char *msg, size_t msgn);
 /* Disk hot-plug (0.6: `disk attach|detach` here, the window's Devices >
  * Attach disk / Detach disk). Any thread, the lock NOT held.
- * ctl_disk_attach(): name, a bare file name ending in .img or .raw in the
+ * ctl_disk_attach(): name, a bare file name ending in .img, .raw or .vhd in the
  * VM's folder (-config) or -snapdir, onto the first free AHCI port; with
  * -config a disk line for it in vm.cfg. ctl_disk_detach(): the extra disk
  * on AHCI port `port` off (flushed; refused while busy or held), its line
  * out of vm.cfg. 1 = done; msg says what or why. */
 int ctl_disk_attach(const char *name, char *msg, size_t msgn);
 int ctl_disk_detach(int port, char *msg, size_t msgn);
+/* Network cables (0.7.0: `nic N link on|off` here, the window's Devices >
+ * Network cable; net/net_link.h). Any thread, the lock NOT held: card's
+ * cable in (up 1) or out, refused while a snapshot is taken or loaded.
+ * 1 = done (or so already); msg says what or why. */
+int ctl_nic_link(int card, int up, char *msg, size_t msgn);
+/* A snapshot is being taken or loaded (ctl_snapshot()). After setting it
+ * the snapshot waits for the device lock once: 0 read with the lock held
+ * means none looks at the devices or disks before the lock is let go. */
+int ctl_snapshot_busy(void);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */
@@ -270,7 +295,7 @@ int  ctl_rl_blocked(uint32_t ip);   /* 1 = this source is blocked right now */
  * line. src/host/host_record.c points this at its functions
  * (host_record_register()); NULL - a test without them - answers ERR. */
 typedef struct CtlMedia {
-    int (*screenshot)(const char *name, char *msg, size_t n);   /* 1 = OK msg, 0 = ERR msg */
+    int (*screenshot)(int head, const char *name, char *msg, size_t n);   /* head 0 = monitor 1; 1 = OK msg, 0 = ERR msg */
     int (*record)(const char *args, char *msg, size_t n);
     void (*stat)(char *out, size_t n);
 } CtlMedia;

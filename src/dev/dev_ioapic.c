@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_ioapic.c - see dev_ioapic.h. */
 #include "dev/dev_ioapic.h"
+#include "dev/dev_cpuhp.h"
 #include "core/guest_mem.h"
 #include "core/bus.h"
 #include "dev/fseg_layout.h"
@@ -116,8 +117,8 @@ void mp_table_write(void)
     #define MP_ENT(...) do { uint8_t e_[] = { __VA_ARGS__ }; \
         if (len + sizeof e_ > size) die("internal: MP table size"); \
         memcpy(t + len, e_, sizeof e_); len += (uint32_t)sizeof e_; n++; } while (0)
-    for (int c = 0; c < g_ncpu; c++)   /* CPU c: enabled (+ boot processor for 0) */
-        MP_ENT(0, (uint8_t)c, 0x14, (uint8_t)(c ? 0x01 : 0x03), 0x00, 0x06, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    for (int c = 0; c < g_ncpu; c++)   /* CPU c: enabled if it is there (+ boot processor for 0) */
+        MP_ENT(0, (uint8_t)c, 0x14, (uint8_t)(c ? cpu_on(c) : 0x03), 0x00, 0x06, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     MP_ENT(1, 0, 'P', 'C', 'I', ' ', ' ', ' ');
     MP_ENT(1, 1, 'I', 'S', 'A', ' ', ' ', ' ');
     MP_ENT(2, id, 0x11, 0x01, 0x00, 0x00, 0xC0, 0xFE);                                   /* I/O APIC at FEC00000 */

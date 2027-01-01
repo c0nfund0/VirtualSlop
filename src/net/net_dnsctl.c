@@ -6,6 +6,9 @@
 #include "net/net_dnslog.h"
 #include "net/net_user.h"
 #include "core/sandbox.h"
+#include "core/vslop_config.h"   /* cfg_confined() */
+
+int (*ndc_confined_read)(const char *path, HostFile *f, char *err, size_t errn);
 
 /* ------------------------------------------------ the cards */
 typedef struct {
@@ -109,7 +112,10 @@ static NdcHosts *ndc_load(const char *path, uint32_t *v6, uint32_t *dups, char *
 {
     HostFile f = 0;   /* (MSVC C4703: set by host_open) */
     int ro = 0;
-    if (!host_open(&f, path, 0, &ro)) { snprintf(err, errn, "%s: cannot open it%s", path, host_open_why(ro)); return NULL; }
+    if (cfg_confined(path, NULL)) {   /* named in vm.cfg: inside the VM's folder (SEC-015) */
+        if (!ndc_confined_read) { snprintf(err, errn, "%s: not in this build", path); return NULL; }
+        if (!ndc_confined_read(path, &f, err, errn)) return NULL;
+    } else if (!host_open(&f, path, 0, &ro)) { snprintf(err, errn, "%s: cannot open it%s", path, host_open_why(ro)); return NULL; }
     uint64_t sz = host_size(f);
     if (sz > NDC_FILE_MAX) { host_close(f); snprintf(err, errn, "%s: more than %u bytes (dns-hosts= takes 1 MB at most)", path, NDC_FILE_MAX); return NULL; }
     uint32_t n = (uint32_t)sz;

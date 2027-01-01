@@ -408,6 +408,7 @@ static uint16_t vnc_port;
 static char vnc_pwfile[1024];
 static char vnc_password[9];
 static intptr_t vnc_ls = -1;
+static int vnc_head;                /* ,monitor=N: which monitor the viewers see (head N - 1; -monitors) */
 static volatile atom_t vnc_clients;
 
 int vnc_parse_opt(const char *v, char *err, size_t errn)
@@ -415,13 +416,25 @@ int vnc_parse_opt(const char *v, char *err, size_t errn)
     const char *comma = strchr(v, ',');
     size_t al = comma ? (size_t)(comma - v) : strlen(v);
     if (!ctl_parse_addr(v, al, &vnc_ip, &vnc_port)) {
-        snprintf(err, errn, "-vnc: [ADDR:]PORT[,password=FILE] (ADDR a dotted IPv4 address)");
+        snprintf(err, errn, "-vnc: [ADDR:]PORT[,monitor=N][,password=FILE] (ADDR a dotted IPv4 address)");
         return 0;
     }
     vnc_pwfile[0] = 0;
+    vnc_head = 0;
+    /* ,monitor=N (1-4) before ,password=FILE, which takes the rest (a file
+     * name may hold commas) */
+    if (comma && !strncmp(comma + 1, "monitor=", 8)) {
+        const char *m = comma + 9;
+        if (m[0] < '1' || m[0] > '0' + DISPLAY_HEADS || (m[1] && m[1] != ',')) {
+            snprintf(err, errn, "-vnc: ,monitor=N takes 1 to %d (a monitor of -monitors)", DISPLAY_HEADS);
+            return 0;
+        }
+        vnc_head = m[0] - '1';
+        comma = m[1] ? m + 1 : NULL;
+    }
     if (comma) {
         if (strncmp(comma + 1, "password=", 9) || !comma[10] || strlen(comma + 10) >= sizeof vnc_pwfile) {
-            snprintf(err, errn, "-vnc: after the port only ,password=FILE");
+            snprintf(err, errn, "-vnc: after the port only ,monitor=N and ,password=FILE");
             return 0;
         }
         strcpy(vnc_pwfile, comma + 10);
@@ -523,7 +536,8 @@ static void vc_pointer(VncConn *c, int mask, int x, int y)
     if (x >= sw) x = sw - 1;
     if (y >= sh) y = sh - 1;
     if (input_tablet_present()) {
-        int tx = sw > 1 ? (int)((int64_t)x * 32767 / (sw - 1)) : 0, ty = sh > 1 ? (int)((int64_t)y * 32767 / (sh - 1)) : 0;
+        int tx, ty;
+        display_head_tablet(vnc_head, x, y, sw, sh, &tx, &ty);   /* one monitor: x * 32767 / (sw - 1) */
         LOCK();
         input_tablet_event(tx, ty, b, wheel);
         UNLOCK();
@@ -540,7 +554,7 @@ static void vc_pointer(VncConn *c, int mask, int x, int y)
 static void vc_init(VncConn *c, int *w, int *h)
 {
     VncClient *v = (VncClient *)c->ctx;
-    display_size(w, h);
+    if (!display_head_size(vnc_head, w, h) || *w < 1 || *h < 1) { *w = 640; *h = 480; }   /* a monitor the guest does not use yet: black */
     v->cw = *w; v->ch = *h;
 }
 
@@ -550,14 +564,14 @@ static const VncOps vc_ops = { vc_send, vc_key, vc_qkey, vc_pointer, vc_init };
 static int vc_capture(VncClient *v)
 {
     int w, h;
-    display_size(&w, &h);
+    if (!display_head_size(vnc_head, &w, &h)) return 0;
     if (w < 1 || h < 1 || w > DISPLAY_MAX_W || h > DISPLAY_MAX_H) return 0;
     if (v->c.desktop_size) { v->cw = w; v->ch = h; }
     uint32_t *full = (uint32_t *)malloc((size_t)w * h * 4);
     uint32_t *cur = (uint32_t *)realloc(v->cur, (size_t)v->cw * v->ch * 4);
     if (!full || !cur) { free(full); if (cur) v->cur = cur; return 0; }
     v->cur = cur;
-    display_render(full, w, h, (uint32_t)(host_ns() / 1000000));
+    display_head_render(vnc_head, full, w, h, (uint32_t)(host_ns() / 1000000));
     if (w == v->cw && h == v->ch) memcpy(cur, full, (size_t)w * h * 4);
     else {   /* a viewer without DesktopSize: cut or padded to its size */
         memset(cur, 0, (size_t)v->cw * v->ch * 4);

@@ -40,11 +40,16 @@
 #include "net/net_rate.h"          /* stat: bandwidth limits */
 #include "net/net_bridge.h"        /* stat: bridged cards */
 #include "net/net_dnslog.h"       /* dns log */
+#include "net/net_link.h"         /* nic: the cables */
 #include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
 #include "version.h"          /* version: VSLOP_VERSION_NUM */
 #include "core/options.h"     /* vm_opts.tools_default: cdrom insert tools */
 #include "dev/dev_ahci.h"      /* disk attach|detach */
+#include "ctl/ctl_disk.h"      /* disk list|grow */
+#include "ctl/ctl_cpu.h"       /* cpu */
+#include "dev/dev_cpuhp.h"
+#include "ctl/ctl_memory.h"    /* memory [set] */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -229,10 +234,19 @@ void ctl_service(void)
  * guest RAM is read or written in place, so every CPU stays parked even if
  * a "resume" comes meanwhile (it takes effect afterwards). */
 static volatile atom_t ctl_snap_busy;
+int ctl_snapshot_busy(void) { return ATOM_LOAD(&ctl_snap_busy) != 0; }
 static int ctl_held(int cpu)
 {
     if (vm_crashed) return !(cpu == 0 && g_reset);
     return (ctl_paused || gdb_hold || disk_hold || ctl_snap_busy) && !gdb_released[cpu];
+}
+/* The machine stands still: CPU 0 is held or sits parked. For device
+ * threads that run guest-visible work on their own (the sound clock,
+ * dev_hda.c's hda_service()): while this says 1 they leave the machine
+ * be, so a pause or a snapshot sees it unchanged. Any thread. */
+int ctl_machine_held(void)
+{
+    return ctl_held(0) || ATOM_LOAD(&ctl_parked[0]) != 0;
 }
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
@@ -295,14 +309,15 @@ static void ctl_park_wait(int cpu, uint32_t ms)
 int ctl_all_parked(void)
 {
     int n = 0;
-    for (int i = 0; i < g_ncpu && i < 64; i++) n += ATOM_LOAD(&ctl_parked[i]) != 0;
-    return n == g_ncpu;
+    for (int i = 0; i < g_ncpu && i < 64; i++) n += cpu_on(i) && !ATOM_LOAD(&ctl_parked[i]);   /* those still running */
+    return n == 0;
 }
 /* ctl_snap_busy set or cleared; cleared, the parked CPUs look again. */
 static void ctl_snap_busy_set(int on)
 {
     if (!on && snap_now_ns) { snap_now_ns = 0; ctl_plat_snap_cpus(0, 0); }   /* the moment ends (ctl_snap_moment()) */
     ATOM_XCHG(&ctl_snap_busy, (atom_t)on);
+    if (on) { LOCK(); UNLOCK(); }   /* a `disk grow` that saw it clear (ctl_snapshot_busy()) has finished */
     if (!on) ctl_park_wake();
 }
 /* One look at the stopping point for CPU `cpu`, on its own thread: park
@@ -433,6 +448,26 @@ static int ctl_int(const char *w, size_t n, int lo, int hi, int *v)   /* decimal
     return 1;
 }
 
+/* An optional last word monitor=N (-monitors): words w[0..k-1], the last
+ * one given taken off if it is one. 1 = *head set (0 when there is none:
+ * monitor 1); 0 = a monitor= word that is no monitor this VM has (an ERR
+ * reply sent, naming cmd). */
+static int ctl_monitor_arg(CtlConn *c, const char *cmd, const char **w, size_t *n, int k, int *head)
+{
+    *head = 0;
+    int last = -1;
+    for (int i = 0; i < k; i++) if (n[i]) last = i;
+    if (last < 0 || n[last] < 8 || memcmp(w[last], "monitor=", 8)) return 1;
+    int m;
+    if (!ctl_int(w[last] + 8, n[last] - 8, 1, display_heads(), &m)) {
+        ctl_reply(c, "ERR %s: monitor=N, N from 1 to %d (-monitors)", cmd, display_heads());
+        return 0;
+    }
+    *head = m - 1;
+    n[last] = 0;
+    return 1;
+}
+
 /* The -keys escapes: \r \n \t \e \\ \xHH; any other \c is c. Writes at most
  * n bytes (the output is never longer than the input). */
 static size_t ctl_unescape(const char *s, size_t n, uint8_t *out)
@@ -496,6 +531,7 @@ static const char CTL_HELP[] =
     "  help                   this list\n"
     "  version                vslop's version and the control API's: vslop VERSION api N\n"
     "  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)\n"
+    "                         (screen, screenshot, resize, mouse: monitor=N last for -monitors's N)\n"
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
     "  screenshot [NAME]      save the screen as a PNG in the capture folder (-capture-dir; NAME a bare\n"
     "                         file name, default vslop-DATE-TIME.png); replies with its path\n"
@@ -506,6 +542,8 @@ static const char CTL_HELP[] =
     "  kbd [us|fi]            show or set the guest keyboard layout for keys and paste (as -kbd)\n"
     "  resize W H             ask the guest for a W x H display, as resizing the window does\n"
     "                         (virtio-gpu only; 640x480..3840x2160, W rounded down to a multiple of 8)\n"
+    "  monitor [N on|off]     connect or disconnect monitor N (2..-monitors), as plugging its cable;\n"
+    "                         alone: each monitor's state\n"
     "  key NAME [down|up|press]  one key by name: a-z 0-9 f1-f12 esc enter tab space backspace\n"
     "                         shift rshift ctrl rctrl alt ralt win menu up down left right home end\n"
     "                         pgup pgdn insert delete capslock ... (press = down then up, the default)\n"
@@ -547,16 +585,30 @@ static const char CTL_HELP[] =
     "  clipboard              the guest's clipboard text, as its agent last sent it\n"
     "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
     "  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)\n"
+    "  mic [on|off]           the sound card's microphone (-mic): show, or switch it; off, the guest\n"
+    "                         records silence and the host's capture device is closed\n"
     "  cdrom                  the CD drive's disc: OK cdrom NAME, or OK cdrom empty\n"
     "  cdrom insert tools|FILE  put the bundled guest tools disc, or FILE (a bare name ending in .iso\n"
     "                         in the VM's folder or -snapdir), into the CD drive; the guest sees a new disc\n"
     "  cdrom eject            take the disc out (the drive stays, empty)\n"
     "  disk                   the AHCI ports' disks: OK ahci N NAME; N NAME ...\n"
-    "  disk attach FILE [bus=ahci]  a raw disk image FILE (a bare name ending in .img or .raw in the\n"
-    "                         VM's folder or -snapdir) onto the first free AHCI port, as a SATA hot-plug;\n"
-    "                         with -config also into vm.cfg, so it is there at the next start\n"
+    "  disk attach FILE [bus=ahci]  a raw, VHD or VHDX disk image FILE (a bare name ending in .img, .raw,\n"
+    "                         .vhd or .vhdx in the VM's folder or -snapdir) onto the first free AHCI port, as a\n"
+    "                         SATA hot-plug; with -config also into vm.cfg, for the next start\n"
     "  disk detach N          take the extra disk on AHCI port N off (flushed first; refused while\n"
     "                         it has commands in flight), and out of vm.cfg\n"
+    "  disk list              every hard disk: its name (hd, virtio1, ahci3...), controller, size in MB,\n"
+    "                         \"grow\" or \"fixed\", file name; after a fixed one, a line with why\n"
+    "  disk grow DISK SIZE    make the disk with that name larger while the guest runs, to SIZE MB (or\n"
+    "                         40G, 1T; never smaller): NVMe and virtio-blk; the guest then extends its\n"
+    "                         partition\n"
+    "  cpu                    the CPUs: count, most, limit, what they use of the host now\n"
+    "  cpu count N            N CPUs from now on, the guest running (-max-cpus M: up to M; Linux guests)\n"
+    "  cpu limit PERCENT|off  the most of this computer's CPU time the guest CPUs may use, 100 = all its\n"
+    "                         logical processors; any guest. Both go into vm.cfg with -config\n"
+    "  memory                 the guest's memory in MB: what it started with, now, asked for, the most\n"
+    "  memory set SIZE        ask for SIZE MB (or 6G) of memory in all while the guest runs, between -m and\n"
+    "                         -mem-max; its driver (virtio-mem) does the change; kept in vm.cfg (mem-now)\n"
     "  usb                    the host USB devices (-usbdev) and their state\n"
     "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
     "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
@@ -564,6 +616,9 @@ static const char CTL_HELP[] =
     "  capture start [CARD] [NAME]  every frame of network card CARD (default 0) into NAME, a bare\n"
     "                         file name in the capture folder (default vslop-DATE-TIME.pcap); pcap\n"
     "  capture stop [CARD]    end it (the rest of its queue is still written); stat shows captures\n"
+    "  nic                    the network cards: model, backend, cable in or out\n"
+    "  nic N link on|off      plug network card N's cable in or pull it out (the guest sees the link\n"
+    "                         come and go; no frames move while it is out)\n"
     "  dns reload [CARD]      read the dns-hosts= file(s) again (default: every card's); a file that\n"
     "                         does not parse leaves the old entries in use\n"
     "  dns log [CARD] [N]     the last N (default 10, at most 32) DNS queries of card CARD (default 0)\n"
@@ -597,12 +652,13 @@ static void ctl_cmd_text(CtlConn *c)
     free(o.p);
 }
 
-static void ctl_cmd_screen(CtlConn *c, int ppm)
+static void ctl_cmd_screen(CtlConn *c, int ppm, int head)
 {
     int w = 0, h = 0;
     LOCK();
-    uint32_t *px = vga_capture(&w, &h);
+    uint32_t *px = display_head_capture(head, &w, &h);
     UNLOCK();
+    if (!px && head) { ctl_reply(c, "ERR screen: monitor %d shows nothing now (the guest does not use it)", head + 1); return; }
     if (!px) { ctl_reply(c, "ERR out of memory"); return; }
     CtlOut o = { 0 };
     o.p = img_encode(px, w, h, ppm, &o.n);
@@ -697,21 +753,29 @@ void ctl_screen_size(int *w, int *h)
 }
 static void ctl_cmd_mouse(CtlConn *c, const char *p)
 {
-    size_t n[5];
-    const char *w[5];
-    for (int i = 0; i < 5; i++) w[i] = ctl_word(&p, &n[i]);
+    size_t n[6];
+    const char *w[6];
+    int head;
+    for (int i = 0; i < 6; i++) w[i] = ctl_word(&p, &n[i]);
+    if (!ctl_monitor_arg(c, "mouse", w, n, 6, &head)) return;
     int x, y, b = 0, wh = 0;
     if (!ctl_int(w[0], n[0], 0, 65535, &x) || !ctl_int(w[1], n[1], 0, 65535, &y) ||
-        (n[2] && !ctl_int(w[2], n[2], 0, 7, &b)) || (n[3] && !ctl_int(w[3], n[3], -127, 127, &wh)) || n[4]) {
-        ctl_reply(c, "ERR mouse: X Y [BUTTONS 0-7 [WHEEL -127..127]], X and Y in screen pixels");
+        (n[2] && !ctl_int(w[2], n[2], 0, 7, &b)) || (n[3] && !ctl_int(w[3], n[3], -127, 127, &wh)) || n[4] || n[5]) {
+        ctl_reply(c, "ERR mouse: X Y [BUTTONS 0-7 [WHEEL -127..127]] [monitor=N], X and Y in screen pixels");
         return;
     }
     int sw, sh;
-    ctl_screen_size(&sw, &sh);
+    if (head) {   /* another monitor: the tablet only (PS/2 is relative, it has no monitors) */
+        if (!input_tablet_present() || !display_head_size(head, &sw, &sh) || sw < 1 || sh < 1) {
+            ctl_reply(c, "ERR mouse: monitor %d needs the tablet and a picture on it", head + 1);
+            return;
+        }
+    } else ctl_screen_size(&sw, &sh);
     if (x >= sw) x = sw - 1;
     if (y >= sh) y = sh - 1;
     if (input_tablet_present()) {
-        int tx = sw > 1 ? (int)((int64_t)x * 32767 / (sw - 1)) : 0, ty = sh > 1 ? (int)((int64_t)y * 32767 / (sh - 1)) : 0;
+        int tx, ty;
+        display_head_tablet(head, x, y, sw, sh, &tx, &ty);   /* one monitor: x * 32767 / (sw - 1), as before */
         input_tablet_event(tx, ty, b, wh);
         ctl_reply(c, "OK tablet %d,%d of %dx%d%s", x, y, sw, sh, input_tablet_active() ? "" : " (the guest is not reading the tablet now)");
         return;
@@ -782,7 +846,7 @@ static void ctl_cmd_stat(CtlConn *c)
     int w, h;
     LOCK();
     if (vm_crashed) co_printf(&o, "crashed: %s\n", vm_crash_reason());
-    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold || vm_crashed, g_ncpu, g_ncpu > 1 ? "s" : "", g_apic);
+    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold || vm_crashed, cpu_on_count(), cpu_on_count() > 1 ? "s" : "", g_apic);
     if (vga_fb_mode(&w, &h)) co_printf(&o, "display: framebuffer %dx%d\n", w, h);
     else co_printf(&o, "display: %s\n", vga_mode == 0x13 ? "mode 13h" : "text 80x25");
     co_printf(&o, "pic master irr %02X isr %02X imr %02X, slave irr %02X isr %02X imr %02X\n",
@@ -804,7 +868,7 @@ static void ctl_cmd_stat(CtlConn *c)
     }
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
-    if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
+    if (g_audio) { char as[2048]; hda_stat(as, sizeof as); co_put(&o, as, strlen(as)); co_put(&o, "\n", 1); }   /* four lines */
     if (g_tpm) { char ts[512]; tpm_stat(ts, sizeof ts); co_printf(&o, "%s\n", ts); }
     { char rs[1024]; nr_stat(rs, sizeof rs); if (*rs) co_put(&o, rs, strlen(rs)); }   /* rate= (net_rate.h) */
     {   /* doorbells against exits (core/doorbell.h); on the heap: up to DOORBELL_MAX lines */
@@ -824,6 +888,7 @@ static void ctl_cmd_stat(CtlConn *c)
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
+    if (g_mem_max) { char vs[300]; vmem_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
     if (g_rng) { char rs[200]; vrng_stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
     { char us[4096]; usb_pass_stat(us, sizeof us); if (*us) co_put(&o, us, strlen(us)); }
     if (ctl_media) { char rs[600]; ctl_media->stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
@@ -924,8 +989,9 @@ static void ctl_snap_moment(int load)
 static int ctl_snap_apply(const SnapFile *sf)
 {
     ctl_snap_moment(1);
+    char why[200];
     LOCK();
-    int ok = snap_apply_file(sf, 1, ctl_snap_cpus);
+    int ok = cpuhp_load_match(why, sizeof why) ? snap_apply_file(sf, 1, ctl_snap_cpus) : snap_fail("a CPU could not be added: %s", why);
     UNLOCK();
     return ok;
 }
@@ -935,6 +1001,10 @@ static int ctl_snap_apply(const SnapFile *sf)
  * its own read or write (0.6.5: a 4-CPU Linux guest on WHP found its CPUs'
  * TSCs apart after a load and dropped the TSC): a read's moment is taken
  * here, a write's by ctl_snap_apply() before the devices were set. */
+/* -max-cpus: a save reads the CPUs there are, a load sets those of the
+ * snapshot (ctl_snap_apply() made them), a try before that asks those of
+ * them that are there already. */
+static int ctl_snap_has(int op, int cpu) { return cpu_on(cpu) && (op == 1 || cpuhp_load_has(cpu)); }
 static int ctl_snap_cpu_all(int op)
 {
     if (!ctl_snap_cpus) {
@@ -943,17 +1013,17 @@ static int ctl_snap_cpu_all(int op)
     }
     int n = g_ncpu < 64 ? g_ncpu : 64;
     if (op == 1 || !snap_now_ns) ctl_snap_moment(op == 2);   /* a save's moment: the devices are built as of it */
-    for (int i = 0; i < n; i++) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
+    for (int i = 0; i < n; i++) if (ctl_snap_has(op, i)) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
     ctl_park_wake();   /* parked CPUs answer at their next look */
     int done = 0;
     for (int ms = 0; ms < CTL_WAIT_MS && !done; ms += 10) {
         ctl_plat_kick(1);
         done = 1;
-        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] == 3 || ctl_snap_req[i] == 4;
+        for (int i = 0; i < n; i++) if (ctl_snap_has(op, i)) done &= ctl_snap_req[i] == 3 || ctl_snap_req[i] == 4;
         if (!done) host_sleep_ms(10);
     }
     int ok = 1;
-    for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
+    for (int i = 0; i < n; i++) if (ctl_snap_has(op, i)) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
     return ok;
 }
 /* After a load's check pass put each CPU's state in ctl_snap_cpus and
@@ -1052,6 +1122,10 @@ static int ctl_snapshot_live(int load, const char *name, const char *extra, char
     if (drives_hot_changed())   /* the running disks are no longer the ones vm.cfg and snapshots.cfg name */
         return snprintf(msg, msgn, "snapshot %s: a disk was attached or detached since the VM started; disk snapshots "
                                    "and save state need the disks it started with: power it off and start it again first", what), 0;
+    {   /* the disks' worker threads idle before the disks are flushed and the state is saved or loaded */
+        char qwhy[200];
+        if (!snap_dev_quiesce(qwhy, sizeof qwhy)) return snprintf(msg, msgn, "snapshot %s: %s", what, qwhy), 0;
+    }
     Disk *run[DSNAP_MAX_DISKS];
     int n = 0;
     for (Disk *d; n < DSNAP_MAX_DISKS && (d = drive_writable(n)); n++) run[n] = d;
@@ -1127,6 +1201,8 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     }
     if (!load) {
         if (snap_exists(path)) CTL_SNAP_ERR("snapshot save: %.*s already exists", (int)an, a);
+        char qwhy[200];   /* the disks' worker threads idle: the RAM is written after the lock is let go */
+        if (!snap_dev_quiesce(qwhy, sizeof qwhy)) CTL_SNAP_ERR("snapshot save: %s", qwhy);
         if (!ctl_snap_cpu_all(1)) CTL_SNAP_ERR("snapshot save: a CPU did not give its state");
         if (!snap_save_ex(path, ctl_snap_cpus)) CTL_SNAP_ERR("snapshot save: %s", snap_err);
         snprintf(msg, msgn, "snapshot saved");
@@ -1243,7 +1319,8 @@ static const char *ctl_base_name(const char *p)
 int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn)
 {
     Disk *d = ctl_cdrom_drive(tools);
-    if (!d) return snprintf(msg, msgn, "cdrom: this machine has no CD drive (start it with -cdrom FILE or -guest-tools)"), 0;
+    if (!d) return snprintf(msg, msgn, "cdrom: this machine has no CD drive (it started with -cd-drive off, or with no place left for one; "
+                                   "start it without -cd-drive off, or with -cdrom FILE)"), 0;
     if (tools) path = vm_opts.tools_default;
     if (!path || !*path) return snprintf(msg, msgn, "cdrom: no guest tools disc (vslop-tools.iso beside vslop) in this build"), 0;
     Disk nd, old;
@@ -1320,11 +1397,13 @@ static void ctl_cmd_cdrom(CtlConn *c, const char *p)
 }
 
 /* ------------------------------------------------------------ disk hot-plug
- * "disk", "disk attach FILE [bus=ahci]", "disk detach N" (0.6). FILE is a
- * bare name ending in .img or .raw in the VM's folder (-config) or else
+ * "disk", "disk attach FILE [bus=ahci]", "disk detach N" (0.6); "disk
+ * list" and "disk grow DISK SIZE" are ctl_disk.c. FILE is a
+ * bare name ending in .img, .raw, .vhd or .vhdx in the VM's folder (-config) or else
  * the -snapdir folder, as cdrom insert's: a control client must not make
- * any host file a disk the guest writes. The image is raw only (a
- * VirtualBox image's reader cannot be closed again). The disk goes onto
+ * any host file a disk the guest writes. The image is raw, a VHD
+ * (disk_vhd.h) or a VHDX (disk_vhdx_host.h), not a VDI (a VirtualBox image's reader cannot be closed
+ * again). The disk goes onto
  * the first free AHCI port as a SATA hot-plug (dev_ahci.h ahci_hotplug());
  * with -config, vm.cfg gets a disk line for it (and loses it at detach),
  * so it is there at the next start. A detach flushes the image first and
@@ -1332,9 +1411,12 @@ static void ctl_cmd_cdrom(CtlConn *c, const char *p)
  * held for a disk (disk_guard.h). */
 static int ctl_disk_name_ok(const char *b, size_t bn)
 {
-    if (bn < 5 || !snap_name_ok(b, bn) || b[0] == ' ' || memchr(b, '"', bn) || b[bn - 4] != '.') return 0;
+    if (bn < 5 || !snap_name_ok(b, bn) || b[0] == ' ' || memchr(b, '"', bn)) return 0;
+    if (bn >= 6 && b[bn - 5] == '.' && (b[bn - 4] | 0x20) == 'v' && (b[bn - 3] | 0x20) == 'h' && (b[bn - 2] | 0x20) == 'd' &&
+        (b[bn - 1] | 0x20) == 'x') return 1;
+    if (b[bn - 4] != '.') return 0;
     char e[4] = { (char)(b[bn - 3] | 0x20), (char)(b[bn - 2] | 0x20), (char)(b[bn - 1] | 0x20), 0 };
-    return !strcmp(e, "img") || !strcmp(e, "raw");
+    return !strcmp(e, "img") || !strcmp(e, "raw") || !strcmp(e, "vhd");
 }
 /* the folder's file NAME: beside vm.cfg with its separator (as -config
  * resolves names), else in -snapdir. 1 = fits */
@@ -1381,7 +1463,7 @@ int ctl_disk_attach(const char *name, char *msg, size_t msgn)
 {
     char path[1400], why[300], note[160];
     if (!ctl_disk_name_ok(name, strlen(name)))
-        return snprintf(msg, msgn, "disk attach: FILE must be a bare file name ending in .img or .raw, in the VM's folder "
+        return snprintf(msg, msgn, "disk attach: FILE must be a bare file name ending in .img, .raw, .vhd or .vhdx, in the VM's folder "
                                    "(-config) or the -snapdir folder"), 0;
     if (!ctl_folder_file(name, path, sizeof path)) return snprintf(msg, msgn, "disk attach: the path is too long"), 0;
     if (ctl_snap_busy) return snprintf(msg, msgn, "disk attach: a snapshot is being taken or loaded; try again"), 0;
@@ -1436,6 +1518,39 @@ int ctl_disk_detach(int port, char *msg, size_t msgn)
     snprintf(msg, msgn, "disk: %s off AHCI port %d%s%s", b, port, fl ? "" : " (its last flush failed)", note);
     return 1;
 }
+static void ctl_disk_list(CtlConn *c)
+{
+    CtlDiskInfo d[CTL_DISKS_MAX];
+    int n = ctl_disks(d, CTL_DISKS_MAX);
+    CtlOut o = { 0 };
+    for (int i = 0; i < n; i++) {
+        co_printf(&o, "%s %s %llu %s %s\n", d[i].id, d[i].bus, (unsigned long long)(d[i].bytes >> 20), d[i].why ? "fixed" : "grow", d[i].name);
+        if (d[i].why) co_printf(&o, "why %s %s\n", d[i].id, d[i].why);
+    }
+    ctl_data(c, &o, "text");
+    free(o.p);
+}
+/* "cpu", "cpu count N", "cpu limit PERCENT|off" (ctl_cpu.h) */
+static void ctl_cmd_cpu(CtlConn *c, const char *p)
+{
+    size_t an, bn, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn);
+    ctl_word(&p, &xn);
+    char msg[700];
+    uint64_t v = 0;
+    if (!an) {
+        CtlOut o = { 0 };
+        ctl_cpu_text(&o);
+        ctl_data(c, &o, "text");
+        free(o.p);
+        return;
+    }
+    int count = ctl_is(a, an, "count"), off = bn && ctl_is(b, bn, "off");
+    if ((!count && !ctl_is(a, an, "limit")) || !bn || xn || (count && off)) { ctl_reply(c, "ERR cpu [count N | limit PERCENT|off]"); return; }
+    if (!off && (!ctl_num(b, bn, 0, &v) || v < 1 || v > 100)) v = 1000;   /* refused with the range */
+    int ok = count ? ctl_cpu_count((int)v, msg, sizeof msg) : ctl_cpu_limit(off ? 0 : (int)v, msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
 static void ctl_cmd_disk(CtlConn *c, const char *p)
 {
     size_t an, bn, en, xn;
@@ -1462,8 +1577,14 @@ static void ctl_cmd_disk(CtlConn *c, const char *p)
         ctl_reply(c, "OK ahci %s", any ? list : have ? "none" : "(no AHCI controller)");
         return;
     }
+    if (ctl_is(a, an, "list") && !bn) { ctl_disk_list(c); return; }
     int ok;
-    if (ctl_is(a, an, "attach") && bn && !xn && (!en || ctl_is(e, en, "bus=ahci")) && bn < 256) {
+    if (ctl_is(a, an, "grow") && en && !xn && bn < 12 && en < 24) {
+        char id[12], size[24];
+        memcpy(id, b, bn); id[bn] = 0;
+        memcpy(size, e, en); size[en] = 0;
+        ok = ctl_disk_grow(id, size, msg, sizeof msg);
+    } else if (ctl_is(a, an, "attach") && bn && !xn && (!en || ctl_is(e, en, "bus=ahci")) && bn < 256) {
         char name[256];
         memcpy(name, b, bn); name[bn] = 0;
         ok = ctl_disk_attach(name, msg, sizeof msg);
@@ -1472,9 +1593,23 @@ static void ctl_cmd_disk(CtlConn *c, const char *p)
         if (!ctl_num(b, bn, 0, &v) || v >= AHCI_PORTS) { ctl_reply(c, "ERR disk detach N: N is an AHCI port, 0-%d", AHCI_PORTS - 1); return; }
         ok = ctl_disk_detach((int)v, msg, sizeof msg);
     } else {
-        ctl_reply(c, "ERR disk [attach FILE [bus=ahci] | detach N]");
+        ctl_reply(c, "ERR disk [list | grow DISK SIZE | attach FILE [bus=ahci] | detach N]");
         return;
     }
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
+/* memory [set SIZE]: ctl_memory.h */
+static void ctl_cmd_memory(CtlConn *c, const char *p)
+{
+    size_t an, bn, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn);
+    ctl_word(&p, &xn);
+    char msg[900], size[24];
+    if (!an) { ctl_memory_line(msg, sizeof msg); ctl_reply(c, "OK memory %s", msg); return; }
+    if (!ctl_is(a, an, "set") || !bn || xn || bn >= sizeof size) { ctl_reply(c, "ERR memory [set SIZE]"); return; }
+    memcpy(size, b, bn); size[bn] = 0;
+    int ok = ctl_memory_set(size, msg, sizeof msg);
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
@@ -1598,6 +1733,18 @@ static void ctl_cmd_debug(CtlConn *c, const char *p)
 
 /* kbd [us|fi]: the guest keyboard layout used to type text (keys, paste),
  * shown or changed while the machine runs, as -kbd does at start. */
+/* "mic [on|off]": the microphone's switch (dev_hda.h); not saved anywhere */
+static void ctl_cmd_mic(CtlConn *c, const char *p)
+{
+    size_t n, xn;
+    const char *w = ctl_word(&p, &n);
+    ctl_word(&p, &xn);
+    if (xn || (n && !ctl_is(w, n, "on") && !ctl_is(w, n, "off"))) { ctl_reply(c, "ERR mic [on|off]"); return; }
+    if (!g_audio) { ctl_reply(c, "ERR mic: this machine has no sound card (start it with -audio)"); return; }
+    if (n) hda_mic_set(ctl_is(w, n, "on"));
+    ctl_reply(c, "OK mic %s", hda_mic_on() ? "on" : "off");
+}
+
 static void ctl_cmd_kbd(CtlConn *c, const char *p)
 {
     size_t n, xn;
@@ -1619,19 +1766,55 @@ static void ctl_cmd_kbd(CtlConn *c, const char *p)
  * for a W x H display. The guest decides whether to follow. */
 static void ctl_cmd_resize(CtlConn *c, const char *p)
 {
-    size_t wn, hn, xn;
-    const char *ws = ctl_word(&p, &wn), *hs = ctl_word(&p, &hn);
-    ctl_word(&p, &xn);
+    size_t wn[4];
+    const char *ww[4];
+    int head;
+    for (int i = 0; i < 4; i++) ww[i] = ctl_word(&p, &wn[i]);
+    if (!ctl_monitor_arg(c, "resize", ww, wn, 4, &head)) return;
     uint64_t w, h;
-    if (!wn || !hn || xn || !ctl_num(ws, wn, 0, &w) || !ctl_num(hs, hn, 0, &h) || w > 65536 || h > 65536) {
-        ctl_reply(c, "ERR resize W H (pixels)");
+    if (!wn[0] || !wn[1] || wn[2] || wn[3] || !ctl_num(ww[0], wn[0], 0, &w) || !ctl_num(ww[1], wn[1], 0, &h) || w > 65536 || h > 65536) {
+        ctl_reply(c, "ERR resize W H [monitor=N] (pixels)");
         return;
     }
     uint32_t ow, oh;
-    int r = vgpu_request_size((int64_t)w, (int64_t)h, &ow, &oh);
+    int r = vgpu_request_size_head(head, (int64_t)w, (int64_t)h, &ow, &oh);
     if (r == VGPU_REQ_NONE) ctl_reply(c, "ERR resize: needs the virtio GPU (not -vga std)");
     else ctl_reply(c, "OK resize %ux%u %s", (unsigned)ow, (unsigned)oh,
                    r == VGPU_REQ_SENT ? "asked" : r == VGPU_REQ_SAME ? "unchanged" : "kept for the driver");
+}
+
+/* monitor [N on|off]: monitor N (2 to -monitors's N) connected or
+ * disconnected, as plugging or pulling its cable (the window's X, Devices >
+ * Monitors); alone, each monitor's state. Monitor 1 always stays. */
+static void ctl_cmd_monitor(CtlConn *c, const char *p)
+{
+    size_t n[3];
+    const char *w[3];
+    for (int i = 0; i < 3; i++) w[i] = ctl_word(&p, &n[i]);
+    if (vgpu_monitor_on(0) < 0) { ctl_reply(c, "ERR monitor: needs the virtio GPU (not -vga std)"); return; }
+    if (!n[0]) {
+        char b[96];
+        int k = snprintf(b, sizeof b, "OK monitors");
+        for (int m = 0; m < VGPU_MAX_SCANOUTS; m++) {
+            int on = vgpu_monitor_on(m);
+            if (on < 0) break;
+            k += snprintf(b + k, sizeof b - (size_t)k, " %d %s", m + 1, on ? "on" : "off");   /* at most 4 x 7 bytes */
+        }
+        ctl_reply(c, "%s", b);
+        return;
+    }
+    int m, heads = 0;
+    while (heads < VGPU_MAX_SCANOUTS && vgpu_monitor_on(heads) >= 0) heads++;
+    int on = n[1] && ctl_is(w[1], n[1], "on"), off = n[1] && ctl_is(w[1], n[1], "off");
+    if (n[2] || (!on && !off) || !ctl_int(w[0], n[0], 1, VGPU_MAX_SCANOUTS, &m)) {
+        ctl_reply(c, "ERR monitor [N on|off], N from 2 to %d (-monitors)", heads);
+        return;
+    }
+    if (m == 1) { ctl_reply(c, "ERR monitor: monitor 1 cannot be disconnected"); return; }
+    int r = vgpu_monitor_set(m - 1, on);
+    if (r == VGPU_REQ_NONE) { ctl_reply(c, "ERR monitor: this VM has %d monitor%s (-monitors)", heads, heads == 1 ? "" : "s"); return; }
+    ctl_reply(c, "OK monitor %d %s %s", m, on ? "on" : "off",
+              r == VGPU_REQ_SENT ? "(the guest was told)" : r == VGPU_REQ_SAME ? "(unchanged)" : "(the guest's driver reads it when it starts)");
 }
 
 /* agent [ip | shutdown | reboot | time-sync] / clipboard [set TEXT] / drop
@@ -1778,6 +1961,45 @@ static void ctl_cmd_capture(CtlConn *c, const char *p)
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
+/* nic | nic N link on|off (net/net_link.h) */
+int ctl_nic_link(int card, int up, char *msg, size_t msgn)
+{
+    if (ctl_snap_busy) return snprintf(msg, msgn, "nic: a snapshot is being taken or loaded; try again"), 0;
+    LOCK();
+    int ok = nlink_set(card, up, msg, msgn);
+    UNLOCK();
+    return ok;
+}
+static void ctl_cmd_nic(CtlConn *c, const char *p)
+{
+    size_t an, bn, en, xn;
+    const char *a = ctl_word(&p, &an), *b = ctl_word(&p, &bn), *e = ctl_word(&p, &en);
+    ctl_word(&p, &xn);
+    char msg[300];
+    if (!an) {
+        char list[NET_CARDS * 120 + 8];
+        size_t ln = 0;
+        LOCK();
+        int n = net_ncards();
+        for (int i = 0; i < n && ln < sizeof list; i++) {
+            char what[100];
+            nlink_describe(i, what, sizeof what);
+            int k = snprintf(list + ln, sizeof list - ln, "%s%d %s, link %s", i ? "; " : "", i, what, nlink_up(i) ? "up" : "down");
+            if (k > 0) ln += (size_t)k;
+        }
+        UNLOCK();
+        ctl_reply(c, "OK nic %s", n ? list : "none");
+        return;
+    }
+    int card;
+    if (!ctl_int(a, an, 0, NET_CARDS - 1, &card) || !ctl_is(b, bn, "link") || xn || !(ctl_is(e, en, "on") || ctl_is(e, en, "off"))) {
+        ctl_reply(c, "ERR nic [N link on|off]");
+        return;
+    }
+    int ok = ctl_nic_link(card, ctl_is(e, en, "on"), msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* dns reload [CARD] | dns log [CARD] [N] (net/net_dnsctl.h, net_dnslog.h) */
 static void ctl_cmd_dns(CtlConn *c, const char *p)
 {
@@ -1816,16 +2038,33 @@ static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
     int ok;
     if (rec) ok = ctl_media->record(p, msg, sizeof msg);
     else {
-        size_t n, xn;
-        const char *w = ctl_word(&p, &n);
-        ctl_word(&p, &xn);
+        size_t wn[3];
+        const char *ww[3];
+        int head;
+        for (int i = 0; i < 3; i++) ww[i] = ctl_word(&p, &wn[i]);
+        if (!ctl_monitor_arg(c, "screenshot", ww, wn, 3, &head)) return;
         char name[256];
-        if (xn || n >= sizeof name) { ctl_reply(c, "ERR screenshot [NAME]"); return; }
-        memcpy(name, w ? w : "", n);
-        name[n] = 0;
-        ok = ctl_media->screenshot(name, msg, sizeof msg);
+        if (wn[1] || wn[2] || wn[0] >= sizeof name) { ctl_reply(c, "ERR screenshot [NAME] [monitor=N]"); return; }
+        memcpy(name, wn[0] ? ww[0] : "", wn[0]);
+        name[wn[0]] = 0;
+        ok = ctl_media->screenshot(head, name, msg, sizeof msg);
     }
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
+int (*ctl_engine_cmd)(const char *line, char *out, size_t outn);
+volatile atom_t ctl_engine_agent;
+
+/* -engine hcs: the other engine's commands (control.h) */
+static void ctl_engine_command(CtlConn *c, const char *line)
+{
+    char out[CTL_ENG_OUT];
+    out[0] = 0;
+    int k = ctl_engine_cmd(line, out, sizeof out);
+    out[sizeof out - 1] = 0;
+    if (k == CTL_ENG_DATA) { CtlOut o = { 0 }; co_put(&o, out, strlen(out)); ctl_data(c, &o, "text"); free(o.p); }
+    else if (k == CTL_ENG_BYE) { ctl_reply(c, "OK %s", out); c->closing = 1; }
+    else ctl_reply(c, "%s %s", k == CTL_ENG_OK ? "OK" : "ERR", out);
 }
 
 /* One command line (NUL-free, no line end). */
@@ -1839,12 +2078,25 @@ static void ctl_command(CtlConn *c, const char *line)
     ctl_word(&rest, &rn);                           /* is there anything after the command? */
     int noarg = rn == 0;
     if (!n) return;                                 /* empty line: no reply, as a shell would */
+    if (ctl_engine_cmd) {
+        int ag = ATOM_LOAD(&ctl_engine_agent);
+        if (ag && ctl_is(w, n, "agent")) ctl_cmd_agent(c, p);
+        else if (ag && ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
+        else if (ag && ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
+        else ctl_engine_command(c, line);
+        return;
+    }
     if (ctl_is(w, n, "help") && noarg) { CtlOut o = { 0 }; co_put(&o, CTL_HELP, sizeof CTL_HELP - 1); ctl_data(c, &o, "text"); free(o.p); }
     else if (ctl_is(w, n, "screen")) {
-        size_t an; const char *a = ctl_word(&p, &an);
-        size_t xn; ctl_word(&p, &xn);
-        if (xn || (an && !ctl_is(a, an, "ppm") && !ctl_is(a, an, "png"))) ctl_reply(c, "ERR screen [png|ppm]");
-        else ctl_cmd_screen(c, an && ctl_is(a, an, "ppm"));
+        size_t sn[3];
+        const char *sw[3];
+        int head;
+        for (int i = 0; i < 3; i++) sw[i] = ctl_word(&p, &sn[i]);
+        if (!ctl_monitor_arg(c, "screen", sw, sn, 3, &head)) return;
+        const char *a = sw[0];
+        size_t an = sn[0];
+        if (sn[1] || sn[2] || (an && !ctl_is(a, an, "ppm") && !ctl_is(a, an, "png"))) ctl_reply(c, "ERR screen [png|ppm] [monitor=N]");
+        else ctl_cmd_screen(c, an && ctl_is(a, an, "ppm"), head);
     }
     else if (ctl_is(w, n, "text") && noarg) ctl_cmd_text(c);
     else if (ctl_is(w, n, "screenshot")) ctl_cmd_media(c, 0, p);
@@ -1898,15 +2150,20 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "stat") && noarg) ctl_cmd_stat(c);
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
     else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
+    else if (ctl_is(w, n, "mic")) ctl_cmd_mic(c, p);
     else if (ctl_is(w, n, "resize")) ctl_cmd_resize(c, p);
+    else if (ctl_is(w, n, "monitor")) ctl_cmd_monitor(c, p);
     else if (ctl_is(w, n, "agent")) ctl_cmd_agent(c, p);
     else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "cdrom")) ctl_cmd_cdrom(c, p);
     else if (ctl_is(w, n, "disk")) ctl_cmd_disk(c, p);
+    else if (ctl_is(w, n, "cpu")) ctl_cmd_cpu(c, p);
+    else if (ctl_is(w, n, "memory")) ctl_cmd_memory(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
+    else if (ctl_is(w, n, "nic")) ctl_cmd_nic(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "version") && noarg) ctl_reply(c, "OK vslop %s api %d", VSLOP_VERSION_NUM, CTL_API);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }

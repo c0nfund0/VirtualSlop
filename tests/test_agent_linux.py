@@ -163,6 +163,20 @@ def main():
     if want not in ser.buf[m.start() - 200:m.start()]:
         raise SystemExit("FAIL: hostfile.bin's MD5 differs in the guest (want %s)" % want)
     log("host -> guest file ok, md5", want)
+    # protocol 3: the drop was a batch of one, announced and ended (the
+    # agent shows its folder then, with xdg-open on a desktop: none here)
+    def agent_log():
+        m = sh("cat /tmp/agent.log", "agentlog")
+        return ser.buf[max(0, m.start() - 6000):m.start()]
+    until("the drop's end in the agent's log", lambda: "drop done: 1 of 1" in agent_log(), 10)
+    if "receiving 1 file(s) from the host" not in agent_log():
+        raise SystemExit("FAIL: no DROP_BEGIN seen by the agent")
+    log("drop batch begin/end ok")
+    # a name Explorer would parse lands defused on the host
+    sh("printf x > /tmp/evil.url; vslop-agent send /tmp/evil.url", "sentu")
+    until("evil.url_ on the host", lambda: os.path.exists(os.path.join(xfer, "evil.url_")), 30)
+    if os.path.exists(os.path.join(xfer, "evil.url")):
+        raise SystemExit("FAIL: evil.url kept its name on the host")
 
     # a file, guest -> host
     sh("dd if=/dev/urandom of=/tmp/g.bin bs=1024 count=2500 2>/dev/null; md5sum /tmp/g.bin", "md5b")
@@ -175,6 +189,10 @@ def main():
     if got != gm[-1]:
         raise SystemExit("FAIL: g.bin's MD5 on the host %s, in the guest %s" % (got, gm[-1]))
     log("guest -> host file ok, md5", got)
+    # --wait: back only once the host has it, with a usable exit status
+    sh("cp /tmp/g.bin '/tmp/w %f.bin'; vslop-agent send --wait --uri 'file:///tmp/w%20%25f.bin' && vslop-agent send --wait /nosuch || echo waited=$?", "sentw", 60)
+    if not os.path.exists(os.path.join(xfer, "w %f.bin")) or not re.search(r"\nwaited=1\r?\n", ser.buf):
+        raise SystemExit("FAIL: send --wait returned before the file was on the host, or its exit status")
     # the same name again: never replaced
     sh("vslop-agent send /tmp/g.bin", "sent2")
     until("g (1).bin on the host", lambda: os.path.exists(os.path.join(xfer, "g (1).bin")), 30)

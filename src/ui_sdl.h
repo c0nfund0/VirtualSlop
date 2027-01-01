@@ -236,15 +236,30 @@ static void sdl_agent_poll(uint64_t now)
     char *t = agent_clip_from_guest(&sdl.clip_seen, &n);
     if (t) { SDL_SetClipboardText(t); free(t); }
 }
+/* Files dropped together come between SDL_DROPBEGIN and SDL_DROPCOMPLETE:
+ * collected here and sent as one batch (the guest agent shows its folder
+ * once they are in); a drop without DROPBEGIN goes at once. */
+static struct { char *path[AGENT_QUEUE]; int n, open; } sdl_drop;
+static void sdl_drop_send(void)
+{
+    char err[256] = "";
+    if (sdl_drop.n) {
+        int k = agent_send_paths((const char *const *)sdl_drop.path, sdl_drop.n, err, sizeof err);
+        if (k) fprintf(stderr, "vslop: %d file(s) going to the guest\r\n", k);
+        if (err[0]) fprintf(stderr, "vslop: files not sent: %s\r\n", err);
+    }
+    for (int i = 0; i < sdl_drop.n; i++) SDL_free(sdl_drop.path[i]);
+    sdl_drop.n = 0; sdl_drop.open = 0;
+}
 static void sdl_agent_drop(char *path)
 {
     struct stat st;
-    char err[256];
-    if (!g_vser) fprintf(stderr, "vslop: a file was dropped on the window; start with -agent to send files to the guest\r\n");
+    if (!g_vser || !agent_files_to_guest()) fprintf(stderr, "vslop: a file was dropped on the window; file transfer is off for this VM (-agent-files both)\r\n");
     else if (!stat(path, &st) && S_ISDIR(st.st_mode)) fprintf(stderr, "vslop: %s: folders cannot be sent (archive it first)\r\n", path);
-    else if (agent_send_path(path, err, sizeof err)) fprintf(stderr, "vslop: %s going to the guest\r\n", path);
-    else fprintf(stderr, "vslop: %s not sent: %s\r\n", path, err);
+    else if (sdl_drop.n == AGENT_QUEUE) fprintf(stderr, "vslop: %s not sent: at most %d files at once\r\n", path, AGENT_QUEUE);
+    else { sdl_drop.path[sdl_drop.n++] = path; path = NULL; }
     SDL_free(path);
+    if (!sdl_drop.open) sdl_drop_send();
 }
 
 static void sdl_close_pressed(void);
@@ -320,6 +335,7 @@ static void sdl_cmd(int cmd)
                 fprintf(stderr, "  %-5s %s\r\n", ui_hostkey_keys[i].name, ui_hostkey_keys[i].what);
         fprintf(stderr, "  %s alone releases the mouse; every other key goes to the guest\r\n", UI_HOSTKEY_NAME);
         break;
+    case VMC_SEAMLESS: fprintf(stderr, "vslop: seamless mode is for Windows hosts only (docs/SEAMLESS_DESIGN.md)\r\n"); break;
     default:   /* snapshots: the control port (this window runs on CPU 0's thread, which a snapshot stops) */
         fprintf(stderr, "vslop: not in this window: use the control port (-control; snapshot save NAME)\r\n");
         break;
@@ -397,7 +413,9 @@ static void sdl_event(const SDL_Event *e)
     switch (e->type) {
     case SDL_QUIT: sdl_close_pressed(); return;
     case SDL_KEYDOWN: case SDL_KEYUP: sdl_key(&e->key); return;
+    case SDL_DROPBEGIN: sdl_drop.open = 1; return;
     case SDL_DROPFILE: sdl_agent_drop(e->drop.file); return;
+    case SDL_DROPCOMPLETE: sdl_drop_send(); return;
     case SDL_CLIPBOARDUPDATE: if (sdl_focused()) sdl_agent_clip_out(); return;
     case SDL_WINDOWEVENT:
         if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { sdl_grab(0); ui_hostkey_reset(&sdl.hk); sdl.unfocus_at = host_ns(); }
@@ -547,6 +565,8 @@ static int sdl_open(void)
                                SDL_WINDOW_RESIZABLE);
     if (sdl.win) sdl.ren = SDL_CreateRenderer(sdl.win, -1, 0);
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);   /* files dropped on the window: to the guest agent */
+    SDL_EventState(SDL_DROPBEGIN, SDL_ENABLE);
+    SDL_EventState(SDL_DROPCOMPLETE, SDL_ENABLE);
     if (!sdl.ren) {
         fprintf(stderr, "vslop: no window: %s\n", SDL_GetError());
         if (sdl.win) SDL_DestroyWindow(sdl.win);

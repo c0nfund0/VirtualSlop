@@ -8,6 +8,59 @@ unchanged). Newer bench results are in docs/BENCH_REPORTS.md, releases in
 CHANGELOG.md. When a feature's state changes, update its row in AGENTS.md
 and its entry here.
 
+**HCS engine (`-engine hcs`, `-gpu partition`, `-hcs-cert`; 2026-12-29,
+docs/HCS_ENGINE.md).** vslop.exe hands a Windows guest to Hyper-V's Host
+Compute Service. Tested on Linux: `tests/test_hcs.sh` (the create, GPU and
+shutdown documents as exact text and parsed by Python's JSON reader,
+escaping of quotes, controls, DEL and invalid UTF-8, every option's
+policy, the disk plan and header check, a VHD written from a pattern image
+and compared with the raw image by qemu-img, the control commands, the
+Linux build's refusals), `tests/test_options.sh` (vslop.exe's help under
+Wine names `-engine`, `-gpu`, `-hcs-cert`); under Wine vslop.exe refuses
+`-share`, `-gpu partition` without `-engine hcs`, and a host without
+computecore.dll with the reason. Moved from research/gpup-hcs, whose probe
+and viewer ran on the owner's Windows 11 host (NVIDIA): window at 45-48
+fps with keyboard and mouse once the certificate was there (run 8), GPU-P
+in the guest. **Never run on Windows in vslop.exe**: the elevation check,
+the VHD conversion and its access entry, create/start/GPU modify, the
+window in-process, shutdown and poweroff, `-hcs-cert create/remove`.
+
+**VHD disks on the native engine (fixed, dynamic; 2026-12-30, 0.7.0,
+src/disk/disk_vhd.h).** A `.vhd` is read and written in place, so a VM on
+a VHD runs on both engines from one file. Tested on Linux:
+`tests/test_vhd.sh` (malformed headers refused, 20000 randomly damaged
+images opened or refused without harm under ASan/UBSan, a new block's
+writes in the crash-safe order, the file stopped at each step of the
+first allocations with the block's write torn, qemu-img's fixed and
+dynamic VHDs and vhd_write_dynamic()'s read and written and read back by
+qemu-img, vslop refusing a VHDX and a damaged VHD), `tests/test_vhd_linux.sh`
+(Alpine on KVM: a dynamic VHD on virtio-blk and a fixed one on AHCI, the
+exact size, the guest's writes read back by qemu-img), snapshots and
+`-resize` refused (`test_disk_snap.sh`), `vslop clone` into a VHD
+(`test_vmlib.sh`), fuzz `vhd`. **Never run on Windows**: the lock against
+a running HCS VM in both directions, a VHD Hyper-V wrote (its blocks'
+bitmaps may have clear bits: handled, tested only with built images), the
+manager's and the window's pickers.
+
+**VHDX disks on the native engine (fixed, dynamic, 512-byte logical
+sectors; 2026-12-30, 0.7.0, src/disk/disk_vhdx.h, docs/DISK_FORMATS.md).**
+A `.vhdx` is read and written in place, its log replayed after a crash.
+Tested on Linux: `tests/test_vhdx.sh` (unit test under ASan/UBSan: 36
+hostile files refused, 12 hand-made logs replayed or ignored as they
+should be, a crash at every step of four writes with every subset of
+unflushed writes and torn writes - each result opens and each sector reads
+as before or after; qemu-img 6.2 both ways: its dynamic, fixed, 1 MB and
+256 MB-block files read and written by vslop, vslop's files checked,
+compared and converted by qemu-img, a never-closed file opened by
+qemu-img, a stopped write's log refused read-only and replayed; a VHDX
+floppy booting bootdemo on KVM), `tests/test_vhdx_linux.sh` (Alpine on
+KVM: `vslop -create`'s VHDX on virtio-blk with a guest write into a new
+block, qemu-img's fixed VHDX on AHCI, both checked and compared by
+qemu-img after), `vslop clone` into a `.vhdx` and snapshot/`-resize`
+refusals by hand, fuzz `vhdx` (its seeds and 3000 random mutations clean).
+**Never run on Windows**: a VHDX Hyper-V wrote, the same file under HCS
+after the native engine and back, the window's Attach disk with `.vhdx`.
+
 Run on Linux/KVM:
 - `tests/bootdemo.img` passes (`make test`).
 - FreeDOS 1.3 boot floppy boots to a working `A:\>` (`ver`, `dir`, `mem`).
@@ -76,6 +129,19 @@ Run on Linux/KVM:
   `tests/test_snapshot_copy.sh` passed on Linux with 328cd72. The 0.4
   harness at 62ab312 read and restored a VDI-only tree made by 328cd72.
   **Portable raw snapshots never run on WHP.**
+  Combine (0.7, `vslop -snapshot VM combine -yes`, the manager's
+  Combine...: every snapshot deleted, each disk one image with its
+  current state) and the progress line of delete and combine (the
+  manager's determinate bar): `tests/test_disk_snap.sh` section 10 (chains
+  of 1, 2 and 5 snapshots on raw and VDI bases byte-identical, refusals,
+  a failed write, every crash point), manager `--selftest` under Wine
+  (the question, the bar, the disk kept). detach-disk merge|keep (0.7):
+  section 9. The two together: section 11 (a disk set aside combined into
+  its file, raw and VDI, every crash point; a detach-disk merge cut off at
+  each crash point and finished by combine's repair; one outside the
+  folder refused; pending values matched whole), manager `--selftest`
+  (Storage's question, then Combine of the VM with the disk set aside).
+  **Never run on WHP.**
   Crash-safe ordering (pending /
   drop records, atomic replace of snapshots.cfg, repair). Tests:
   `tests/test_disk_snap.sh` (ASan/UBSan; raw and VDI bases, every state
@@ -1617,6 +1683,24 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+  Microphone (`-mic on|off|tone`, 0.7): the codec gained an ADC (04,
+  input amp as the DAC's) and a mic jack (05, pink, rear, assoc 2), laid
+  out as QEMU's hda-duplex; the vendor ID stays 1AF4:0021. The input
+  stream takes 48 kHz frames from a second ring (`hda_mic_put()`),
+  resampled and converted to its format; silence and an emptied ring
+  while the microphone is off. The host's capture thread
+  (`host_audio.c`: WASAPI, ALSA under the lite sandbox only, or a 1 kHz
+  tone) is started by the sink's thread while `hda_mic_wanted()` (on AND
+  the input stream running) and closes the device when it ends. HDA0
+  version 2. Switches: vm.cfg `mic`, control `mic [on|off]`, the VM
+  window's Devices > Microphone, the manager's Sound page. Tested:
+  `tests/test_hda.sh` (586 checks, fake sine source; `tests/test_mic.c`
+  capture thread with real threads, plain and TSan), fuzz `hda`,
+  `tests/test_mic_linux.sh` (KVM, Alpine snd-hda-intel records the tone at
+  48 and 44.1 kHz, silence after `mic off`, opened twice),
+  `tests/test_vmwin.sh` and the manager self-test under Wine. **Never run
+  on Windows/WHP:** WASAPI capture, the privacy refusal, Windows' HD Audio
+  driver with the microphone, the menu and the manager box on Windows.
 - Several disks and network cards (2026-12-19). `-drive
   FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]` (`src/disk/drives.c`):
   up to 8; the first disk/CD fill `-hda`/`-cdrom`'s places, the rest the
@@ -1863,7 +1947,7 @@ Device status in one line each (Linux/KVM):
   unit and under Wine with the stand-in usbipd.exe: list, attach, detach,
   the unshared one refused with the steps, `--share` gone),
   tests/test_manager.sh (Install, Share, Manual install, Check again),
-  tests/test_usb_pass.sh (`usb_pass_has()`). **Never run on
+  tests/test_usb_pass.sh (`usb_pass_devs()`). **Never run on
   Windows/WHP:** the elevation prompt, winget, a real usbipd-win and
   device, the window's own menu loop; a policy-allowed device. Linux's SDL
   window has no menu (`vslop usb` and the control port).
@@ -1914,6 +1998,14 @@ detach/snapshot/reopen wait, a port reset drops the command; ASan+UBSan,
 TSan). IDE's FLUSH CACHE still runs inside the register write (no worker
 there). Never run on WHP.
 
+**virtio-blk and NVMe I/O on workers (merged 2026-12-31).** The owner's
+Linux guest on NVMe froze for about a second at each sync: requests ran
+under the device lock. docs/DISK_LOCKING.md has the design and the numbers.
+`tests/test_disk_worker.sh`: slow writes and flushes, resets under them,
+refused flushes, every image format beside INT 13h and a second disk (ASan,
+TSan). Still under the lock: AHCI's 4 MB chunks, IDE, requests that do not
+use whole sectors. Never run on WHP.
+
 **Doorbells (virtio queue notifies without an exit, 0.6.5).**
 src/core/doorbell.c + each platform's thread: KVM ioeventfds, WHP
 doorbell events (WHvRegisterPartitionDoorbellEvent). On by default for
@@ -1934,4 +2026,21 @@ request): with it `NET_MODEL=virtio tests/test_net.sh` failed every
 boot in 3 of 4 runs on KVM (Linux's virtio_net stalled in the 16 MB
 HTTP download; the sanitizers job in CI too), with it off or on
 bootstrap none; a kick() of CPU 0 after each transmit batch did not
-cure it. Open: why the NAT stalls with transmit on the doorbell thread.
+cure it.
+Found and fixed (2026-12-28, for 0.7.0): a NAT bug the doorbells' timing
+brought out. A trace of the stalled connection: the guest dropped the
+2537 bytes in flight (its receive buffer full) and acknowledged the old
+sequence with a window of 2944; the NAT sent the 407 bytes that left and
+stopped. The retransmission timer went back to snd_una but sent nothing
+(only with the window at 0), the pass's output had come before the
+timers, and with nothing in flight and the window open no pass was due
+again. The timer now runs the output (`nu_tcp_timers()`); regression in
+`tests/test_nat_persist.sh`. virtio-net's notifies are doorbells on Linux
+by default again. Checked on KVM (nested): the stall reproduced in 1 of 3
+runs with `VSLOP_DEBUG=doorbells` and in 5 of 9 with
+`doorbells,dbnospin` before the fix; after it, 2 of 2 with `dbnospin` and
+`NET_MODEL=virtio tests/test_net.sh` passed (more repeat runs wait for the
+combined 0.7.0 test run). Why the guest drops data only with doorbells is
+not proven: likely the NAT's sends on the doorbell thread arrive while the
+guest's CPU runs on, where through an exit it was stopped. Windows keeps
+them off (its slow wake, above); the NAT fix is the same code there.

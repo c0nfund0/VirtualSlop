@@ -19,7 +19,7 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-28",
+  lastUpdated: "2026-12-29",
   release: "0.6.5",
 
   /* ---- badge vocabulary for the Windows / Linux columns ---- */
@@ -117,6 +117,7 @@ window.VSLOP_STATUS = {
       "Import and export OVA/OVF appliances; the export dialog also shows the commands that convert the disks by hand for QEMU, VirtualBox and VMware",
       "Combine a disk's snapshots into one image in the manager, with a progress bar (MB and %) for that and for deleting a snapshot",
       "3D for Windows guests",
+      "On Windows, a Windows guest run by Hyper-V (`engine = hcs`) with a partition of the host's GPU (`gpu = partition`), shown in vslop's window",
       "Several monitors, a microphone (off by default), drag and drop of files, a seamless mode; RDP if it turns out simple",
       "An empty CD drive in every VM with Devices > Insert disc..., AltGr characters in guests, no stutter during heavy disk writes",
       "Disk tests in the vslbench64 benchmark: random and sequential reads and writes on AHCI, NVMe and virtio-blk",

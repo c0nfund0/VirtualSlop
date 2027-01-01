@@ -2,14 +2,24 @@
 /*
  * vslop-agent - the guest side of vslop's shared clipboard and file
  * transfer, and (protocol 2) the guest's addresses, a clean shutdown or
- * restart, and setting the clock for the host (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI
+ * restart, and setting the clock for the host; (protocol 3) the folder
+ * shown once a batch of files dropped on the host's window is in, and
+ * the top-level windows' rectangles for seamless mode while the host asks
+ * (docs/GUEST_AGENT.md, docs/SEAMLESS_DESIGN.md). One source for Windows (MinGW, a GUI
  * program with no window shown) and Linux (static), linked with
  * src/ctl/agent_proto.c.
  *
  *   vslop-agent [options]          run: talk to vslop over the virtio-serial
- *                                  port "org.virtualslop.agent.0"
+ *                                  port "org.virtualslop.agent.0", or where
+ *                                  there is none (vslop's HCS engine) over
+ *                                  the Hyper-V socket AGP_HVSOCK_PORT
+ *                                  (Windows AF_HYPERV to the parent, Linux
+ *                                  AF_VSOCK to CID 2); reconnects with a
+ *                                  backoff of 1 to 16 s
  *   vslop-agent send FILE...       hand files to the running agent, which
  *                                  sends them to the host's -agent-dir folder
+ *                                  (Linux: --wait, --notify, --uri first,
+ *                                  see send_mode())
  *   vslop-agent status             (Linux) ask the running agent whether it
  *                                  talks to the host: exit 0 connected,
  *                                  3 running but not connected (the reason
@@ -39,17 +49,23 @@
  *   --no-files / --no-clip   do not take part in that
  *   --no-power       do not shut down or restart when the host asks
  *   --no-time        do not set the clock when the host asks
+ *   --no-open        do not open the folder when files arrive (Linux: it
+ *                    is opened with xdg-open on a desktop, after a drop)
  * Linux only:
  *   --port PATH      the port device (default: found by name in sysfs)
+ *   --vsock CID:PORT only the Hyper-V socket, as vsock CID:PORT (tests:
+ *                    CID 1 is this machine); default without a port 2:50126
  *   --clip x11|wayland|none|file:PATH   clipboard backend (default: wayland
  *                    when WAYLAND_DISPLAY is set and wl-copy/wl-paste exist,
  *                    else x11 when DISPLAY is set and xclip exists, else
- *                    none: on a Wayland desktop xclip only sees XWayland's
- *                    clipboard, which GNOME does not keep in step); file: a
- *                    plain file, for tests
+ *                    none); wayland on a desktop without the data-control
+ *                    protocol (GNOME): through XWayland, told when something
+ *                    was copied (clip_x11.h), as wl-paste would open a
+ *                    window each time; file: a plain file, for tests
+ *   --no-resize      do not switch the screen to the size the VM's window asks
+ *                    for (an X11 desktop that does not do so itself, as Xfce)
+ *   --drm DIR        instead of /sys/class/drm (tests)
  *   --once-hello     exit 0 as soon as the host answered hello (tests)
- * Windows only:
- *   --no-open        do not open the folder when files arrive
  *
  * What the host sends is untrusted like any input: names are cleaned with
  * agp_name_clean() again here, files are written under the folder only
@@ -71,38 +87,6 @@
 #include <iphlpapi.h>
 #include <windows.h>
 #include <winsvc.h>
-#include <wtsapi32.h>
-#ifndef WTSLogonId
-#define WTSLogonId ((WTS_INFO_CLASS)26)   /* not in older MinGW headers; the SDK value */
-#endif
-/* wtsapi32.dll's two functions, looked up at run time from System32 only:
- * every build line (Makefile, build.bat, CI) links the agent the same way
- * without naming the library. Not found: the query fails, and its callers
- * fail closed (no console session). */
-typedef BOOL (WINAPI *va_wtsq_fn)(HANDLE, DWORD, WTS_INFO_CLASS, LPWSTR *, DWORD *);
-typedef void (WINAPI *va_wtsf_fn)(PVOID);
-static HMODULE va_wts_dll(void)
-{
-    static HMODULE m;
-    static int tried;
-    if (!tried) { tried = 1; m = LoadLibraryExW(L"wtsapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); }
-    return m;
-}
-static BOOL va_wts_query(HANDLE srv, DWORD s, WTS_INFO_CLASS c, LPWSTR *buf, DWORD *n)
-{
-    HMODULE m = va_wts_dll();
-    va_wtsq_fn f = m ? (va_wtsq_fn)(void (*)(void))GetProcAddress(m, "WTSQuerySessionInformationW") : NULL;
-    if (buf) *buf = NULL;
-    return f ? f(srv, s, c, buf, n) : FALSE;
-}
-static void va_wts_free(PVOID p)
-{
-    HMODULE m = va_wts_dll();
-    va_wtsf_fn f = m ? (va_wtsf_fn)(void (*)(void))GetProcAddress(m, "WTSFreeMemory") : NULL;
-    if (f && p) f(p);
-}
-#define WTSQuerySessionInformationW va_wts_query
-#define WTSFreeMemory va_wts_free
 #include <sddl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -129,6 +113,18 @@ static void va_wts_free(PVOID p)
 #include <linux/rtc.h>
 #include <sys/ioctl.h>
 #include <sys/timex.h>
+#if defined(__has_include)
+#if __has_include(<linux/vm_sockets.h>)
+#include <linux/vm_sockets.h>
+#define VA_HAVE_VM_SOCKETS 1
+#endif
+#endif
+#ifndef VA_HAVE_VM_SOCKETS   /* the kernel's struct sockaddr_vm, for a system without its header */
+struct sockaddr_vm { unsigned short svm_family, svm_reserved1; unsigned int svm_port, svm_cid; unsigned char svm_zero[4]; };
+#endif
+#ifndef AF_VSOCK
+#define AF_VSOCK 40
+#endif
 #endif
 #include <stdarg.h>
 #include <stdint.h>
@@ -138,7 +134,7 @@ static void va_wts_free(PVOID p)
 #include "ctl/agent_proto.h"
 #include "version.h"
 
-#define AGENT_NAME "vslop-agent 2"
+#define AGENT_NAME "vslop-agent 3"
 #define SEND_QUEUE 256
 #define TEXT_MAX AGP_CLIP_MAX
 
@@ -156,6 +152,8 @@ static int pipe_frame_allowed(uint16_t t)
     case AGP_HELLO: case AGP_CLIP_TEXT:
     case AGP_FILE_START: case AGP_FILE_DATA: case AGP_FILE_END:
     case AGP_FILE_DONE: case AGP_FILE_CANCEL:
+    case AGP_DROP_BEGIN: case AGP_DROP_END:     /* protocol 3: the host's batch, for the desktop agent */
+    case AGP_WIN_WATCH: case AGP_WIN_LIST:      /* seamless: the desktop agent lists the windows */
         return 1;
     default:
         return 0;   /* INFO/POWER/TIME_SET/REPLY/INFO and unknowns: never relayed */
@@ -171,6 +169,7 @@ static int pipe_frame_allowed(uint16_t t)
 #define AGP_HELLO_PIPE 2u     /* HELLO flag: this hello came over the pipe */
 static int g_mode = MODE_INTERACTIVE;
 static HANDLE g_pipe = INVALID_HANDLE_VALUE;   /* interactive: our pipe to the service; service: the connected client */
+static int g_pipe_bad;         /* service: this pipe is finished; the loop makes a new one (never inside a callback) */
 static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n);
 #endif
 
@@ -196,14 +195,32 @@ static struct {
     struct { int active; uint32_t id; uint64_t size, got; char name[AGP_NAME_OUT + 1]; } in;
     /* files to the host */
     char *q[SEND_QUEUE];
+    int qtag[SEND_QUEUE];          /* who waits for it: send_over() (0: no one) */
     int qn;
-    struct { int active, ended; uint32_t id; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
+    struct { int active, ended, tag; uint32_t id; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
     uint32_t next_id;
     uint32_t received_batch;       /* files received since the folder was last shown */
+    struct { uint32_t batch, files, got; } drop;   /* protocol 3: the host's batch (0: none) */
+    struct { int watching; uint32_t seq; uint64_t hash; } win;   /* seamless: the host watches */
 #ifdef _WIN32
     uint8_t *body2;                /* service mode: the pipe input decoder's buffer */
 #endif
 } ag;
+
+/* Reconnecting (both transports): each attempt waits g_retry_ms after the
+ * one before, doubled up to RETRY_MAX_MS while no host answers; back to
+ * RETRY_MIN_MS once the host said hello, so a host that accepts and drops
+ * the connection does not make a tight loop either. */
+#define RETRY_MIN_MS 1000u
+#define RETRY_MAX_MS 16000u
+static uint32_t g_retry_ms = RETRY_MIN_MS;
+static uint64_t g_retry_at;           /* ms on the loop's clock: the next attempt not before */
+static int retry_due(uint64_t now) { return now >= g_retry_at; }
+static void retry_tried(uint64_t now)
+{
+    g_retry_at = now + g_retry_ms;
+    g_retry_ms = g_retry_ms >= RETRY_MAX_MS / 2 ? RETRY_MAX_MS : g_retry_ms * 2;
+}
 
 #if defined(__MINGW32__)
 #define AGENT_PRINTF __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2)))
@@ -224,7 +241,12 @@ static void in_abort(void);
 static int out_open(const char *path, uint64_t *size, const char **base);
 static int out_read(uint64_t off, void *p, uint32_t n);
 static void out_close(void);
-static void files_arrived(void);
+static void send_over(int tag, const char *why);         /* a file to the host is over; why NULL: it arrived */
+static void files_arrived(void);                         /* a file came outside a batch */
+static void folder_show(void);                           /* the folder the files went to, on the desktop */
+static int win_can(void);                                /* this desktop can list its windows (seamless) */
+static int win_get(AgpWinList *l);                       /* the top-level windows now; 1 = ok */
+static void win_watch_changed(void);                     /* start or stop the platform's polling */
 static int ifs_get(AgpIfList *l);                        /* 1 = ok */
 static int power_check(uint32_t action);                 /* AGP_R_OK, or why it cannot */
 static int power_do(uint32_t action);                    /* AGP_R_*: started, or why not */
@@ -245,10 +267,11 @@ static void send_hello(void)
     uint8_t b[8];
     uint32_t caps = 0;
     if (!ag.no_clip) caps |= AGP_CAP_CLIP_TO_GUEST | AGP_CAP_CLIP_FROM_GUEST;
-    if (!ag.no_files) caps |= AGP_CAP_FILES_TO_GUEST | AGP_CAP_FILES_FROM_GUEST;
+    if (!ag.no_files) caps |= AGP_CAP_FILES_TO_GUEST | AGP_CAP_FILES_FROM_GUEST | AGP_CAP_DROP;
     caps |= AGP_CAP_INFO;
     if (!ag.no_power) caps |= AGP_CAP_POWER;
     if (!ag.no_time) caps |= AGP_CAP_TIME;
+    if (win_can()) caps |= AGP_CAP_WINDOWS;
     agp_p16(b, AGP_VERSION);
 #ifdef _WIN32
     agp_p16(b + 2, (g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE) ? AGP_HELLO_PIPE : 0);
@@ -271,6 +294,32 @@ static void send_reply(uint32_t id, uint16_t type, uint16_t st)
     agp_p32(b, id); agp_p16(b + 4, type); agp_p16(b + 6, st);
     send_msg(AGP_REPLY, b, 8, NULL, 0);
 }
+/* ---- seamless mode: the window list when it changed (at once when the
+ * host starts watching); the platform polls win_send() */
+static void win_send(int force)
+{
+    static AgpWinList l;
+    static uint8_t out[AGP_WINLIST_MAX];
+    if (!ag.win.watching || !ag.hello) return;
+    memset(&l, 0, sizeof l);
+    if (!win_get(&l)) return;
+    uint32_t k = agp_put_winlist(out, sizeof out, &l);   /* seq 0 here: the hash covers the rest */
+    uint64_t h = hash64(out, k);
+    if (!k || (!force && h == ag.win.hash)) return;
+    agp_p32(out, ++ag.win.seq);
+    if (send_msg(AGP_WIN_LIST, out, k, NULL, 0)) ag.win.hash = h;
+}
+static void on_win_watch(const uint8_t *b, uint32_t n)
+{
+    if (n != 4 || !win_can()) return;
+    int on = agp_g32(b) != 0;
+    if (on == ag.win.watching) { if (on) win_send(1); return; }
+    ag.win.watching = on;
+    say("seamless mode %s by the host", on ? "started" : "ended");
+    win_watch_changed();
+    if (on) win_send(1);
+}
+
 /* ---- protocol 2: the host's requests */
 static void on_info_req(const uint8_t *b, uint32_t n)
 {
@@ -317,7 +366,10 @@ static void clip_changed(const char *t, size_t n)
     if (!agp_utf8_ok((const uint8_t *)t, n)) return;
     uint64_t h = hash64(t, n);
     if (h == ag.clip_set_hash || h == ag.clip_sent_hash) return;   /* the host's own text, or already sent */
-    if (send_msg(AGP_CLIP_TEXT, t, (uint32_t)n, NULL, 0)) ag.clip_sent_hash = h;
+    if (send_msg(AGP_CLIP_TEXT, t, (uint32_t)n, NULL, 0)) {
+        ag.clip_sent_hash = h;
+        ag.clip_set_hash = 0;   /* the host's text is gone from here: copied again, it is news */
+    }
 }
 
 static void in_drop(void)
@@ -355,21 +407,52 @@ static void on_file_end(uint32_t id)
     say("received %s (%llu bytes)", final, (unsigned long long)ag.in.size);
     send_done(id, AGP_E_OK);
     ag.received_batch++;
-    files_arrived();
+    if (ag.drop.batch) say("file %u of %u from the host", (unsigned)++ag.drop.got, (unsigned)ag.drop.files);
+    else files_arrived();
+}
+/* Protocol 3: the host says a batch begins and ends; the folder is shown
+ * once at its end if anything came. Nothing in it is opened or run. */
+static void on_drop(uint16_t type, const uint8_t *b, uint32_t n)
+{
+    uint32_t bt, nf;
+    if (ag.no_files || !agp_parse_drop(type, b, n, &bt, &nf)) return;
+    if (type == AGP_DROP_BEGIN) {
+        ag.drop.batch = bt; ag.drop.files = nf; ag.drop.got = 0;
+        say("receiving %u file(s) from the host", (unsigned)nf);
+        return;
+    }
+    if (bt != ag.drop.batch) return;
+    say("drop done: %u of %u file(s) from the host in the folder", (unsigned)ag.drop.got, (unsigned)ag.drop.files);
+    int show = ag.drop.got && !ag.no_open;
+    ag.drop.batch = 0;
+    ag.received_batch = 0;
+    if (show) folder_show();
 }
 
+#define FILES_OFF "file transfer to the host is off for this VM (in vslop-manager: Settings, Shared folders, Drag and drop; or vslop -agent-files both)"
+/* The file being sent is over (NULL: the host has it). */
+static void out_over(const char *why)
+{
+    int tag = ag.out.tag;
+    ag.out.tag = 0; ag.out.active = 0;
+    out_close();
+    send_over(tag, why);
+}
 static void out_next(void)
 {
     while (!ag.out.active && ag.qn && ag.hello) {
         char *path = ag.q[0];
-        memmove(ag.q, ag.q + 1, (size_t)(ag.qn - 1) * sizeof ag.q[0]);
+        int tag = ag.qtag[0];
         ag.qn--;
+        memmove(ag.q, ag.q + 1, (size_t)ag.qn * sizeof ag.q[0]);
+        memmove(ag.qtag, ag.qtag + 1, (size_t)ag.qn * sizeof ag.qtag[0]);
         uint64_t size;
         const char *base;
-        if (!(ag.hcaps & AGP_CAP_FILES_FROM_GUEST)) { say("the host takes no files (vslop -agent-files)"); free(path); continue; }
-        if (!out_open(path, &size, &base)) { say("cannot send %s", path); free(path); continue; }
-        if (!agp_name_clean((const uint8_t *)base, strlen(base), ag.out.name)) { say("cannot send %s: its name", path); out_close(); free(path); continue; }
+        if (!(ag.hcaps & AGP_CAP_FILES_FROM_GUEST)) { say("the host takes no files (vslop -agent-files)"); free(path); send_over(tag, FILES_OFF); continue; }
+        if (!out_open(path, &size, &base)) { say("cannot send %s", path); free(path); send_over(tag, "it cannot be read"); continue; }
+        if (!agp_name_clean((const uint8_t *)base, strlen(base), ag.out.name)) { say("cannot send %s: its name", path); out_close(); free(path); send_over(tag, "bad file name"); continue; }
         free(path);
+        ag.out.tag = tag;
         ag.out.active = 1; ag.out.ended = 0; ag.out.id = ++ag.next_id; ag.out.size = size; ag.out.sent = 0;
         uint8_t h[16];
         agp_p32(h, ag.out.id); agp_p32(h + 4, 0); agp_p64(h + 8, size);
@@ -388,7 +471,7 @@ static int out_step(void)
     if (k && !out_read(ag.out.sent, chunk + 4, k)) {
         send_msg(AGP_FILE_CANCEL, chunk, 4, NULL, 0);
         say("sending %s stopped: read error", ag.out.name);
-        out_close(); ag.out.active = 0;
+        out_over("read error");
         return ag.qn != 0;
     }
     if (k) send_msg(AGP_FILE_DATA, chunk, 4 + k, NULL, 0);
@@ -396,11 +479,12 @@ static int out_step(void)
     if (ag.out.sent == ag.out.size) { send_msg(AGP_FILE_END, chunk, 4, NULL, 0); ag.out.ended = 1; }
     return !ag.out.ended;
 }
-static void queue_send(const char *path)
+static void queue_send(const char *path, int tag)
 {
-    if (ag.qn == SEND_QUEUE) { say("too many files waiting; %s not sent", path); return; }
-    char *c = strdup(path);
-    if (c) ag.q[ag.qn++] = c;
+    char *c = ag.qn < SEND_QUEUE ? strdup(path) : NULL;
+    if (!c) { say("too many files waiting; %s not sent", path); send_over(tag, "too many files waiting"); return; }
+    ag.q[ag.qn] = c;
+    ag.qtag[ag.qn++] = tag;
 }
 
 static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
@@ -429,6 +513,10 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
     case AGP_CLIP_TEXT:
         if (ag.no_clip || n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;
         ag.clip_set_hash = hash64(b, n);
+#ifdef _WIN32
+        ag.clip_sent_hash = 0;   /* ours is replaced: copied again, it is news (elsewhere the
+                                  * clipboard is polled, and a late read of the old text would go back) */
+#endif
         clip_set((const char *)b, n);
         break;
     case AGP_FILE_START: on_file_start(b, n); break;
@@ -439,11 +527,14 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!agp_parse_done(b, n, &id, &st) || !ag.out.active || id != ag.out.id) return;
         if (st == AGP_E_OK) say("sent %s to the host", ag.out.name);
         else say("the host refused %s: %s", ag.out.name, agp_err_text(st));
-        out_close(); ag.out.active = 0;
+        out_over(st == AGP_E_OK ? NULL : agp_err_text(st));
         break;
     case AGP_INFO_REQ: on_info_req(b, n); break;
     case AGP_POWER: on_power(b, n); break;
     case AGP_TIME_SET: on_time_set(b, n); break;
+    case AGP_DROP_BEGIN: case AGP_DROP_END: on_drop(type, b, n); break;
+    case AGP_WIN_WATCH: on_win_watch(b, n); break;
+    case AGP_WIN_LIST: break;                       /* ours to send */
     case AGP_INFO: case AGP_REPLY: break;           /* ours to send, not to take */
     default:   /* a later protocol's request: say so, so the host can tell the user to update */
         send_reply(n >= 4 ? agp_g32(b) : 0, type, AGP_R_UNKNOWN);
@@ -459,6 +550,7 @@ static int on_bytes(const uint8_t *p, size_t n)
         if (ag.dec.bad) { say("the host's stream is broken; reconnecting"); return 0; }
         if (ag.dec.ready) { on_msg(ag.dec.type, ag.dec.body, ag.dec.len); agp_dec_next(&ag.dec); }
     }
+    if (ag.hello) g_retry_ms = RETRY_MIN_MS;   /* the host answered: reconnect quickly next time */
     return 1;
 }
 static void session_start(void)
@@ -471,8 +563,16 @@ static void session_start(void)
 static void session_end(void)
 {
     in_drop();
-    if (ag.out.active) { out_close(); ag.out.active = 0; }
+    ag.drop.batch = 0;
+    if (ag.win.watching) { ag.win.watching = 0; win_watch_changed(); }   /* the host asks again in its next session */
     ag.hello = 0;
+    if (ag.out.active) out_over("the connection to the host ended");
+    int k = 0;   /* files someone waits for end here, the others wait for the next session */
+    for (int i = 0; i < ag.qn; i++) {
+        if (ag.qtag[i]) { free(ag.q[i]); send_over(ag.qtag[i], "the connection to the host ended"); }
+        else { ag.q[k] = ag.q[i]; ag.qtag[k++] = 0; }
+    }
+    ag.qn = k;
 }
 
 /* Text with CR LF line ends to LF (in place); returns the new length. */
@@ -485,11 +585,86 @@ static size_t crlf_to_lf(char *t, size_t n)
 
 #ifdef _WIN32
 /* ================================================================ Windows */
+static void send_over(int tag, const char *why) { (void)tag; (void)why; }   /* "send" only queues here */
+#ifndef AGENT_PORT_PATH   /* tests/test_agent_svc.sh builds one whose port is a pipe */
+#define AGENT_PORT_PATH L"\\\\.\\Global\\" TEXT(AGP_PORT_NAME)
+#endif
 static HWND g_wnd;
-static HANDLE g_port = INVALID_HANDLE_VALUE, g_rd_ev, g_wr_ev;
+static HANDLE g_port = INVALID_HANDLE_VALUE, g_rd_ev, g_wr_ev;   /* the port, or the Hyper-V socket (g_hv) */
 static OVERLAPPED g_rd_ov;
 static uint8_t g_rd_buf[65536];
 static int g_rd_pending;
+static int g_hv;                  /* g_port is a SOCKET: the Hyper-V socket */
+
+/* ---- the Hyper-V socket (docs/GUEST_AGENT.md "Transports"): without
+ * the virtio-serial port (vslop's HCS engine) the agent connects to the
+ * parent partition's service AGP_HVSOCK_PORT. ws2_32.dll's functions are
+ * looked up at run time from System32, as wtsapi32's: every build line
+ * links the agent the same way without naming the library. */
+#define VA_AF_HYPERV 34
+#define VA_HV_PROTOCOL_RAW 1
+#define VA_HVSOCKET_CONNECT_TIMEOUT 1
+#define VA_CONNECT_MS 2000u
+typedef struct { ADDRESS_FAMILY Family; USHORT Reserved; GUID VmId; GUID ServiceId; } VaSockaddrHv;
+static const GUID va_hv_parent = { 0xa42e7cda, 0xd03f, 0x480c, { 0x9c, 0xc2, 0xa4, 0xde, 0x20, 0xab, 0xb8, 0x78 } };   /* HV_GUID_PARENT */
+static struct {
+    int tried, ok;
+    int (WSAAPI *startup)(WORD, LPWSADATA);
+    SOCKET (WSAAPI *socket_w)(int, int, int, LPWSAPROTOCOL_INFOW, GROUP, DWORD);
+    int (WSAAPI *setopt)(SOCKET, int, int, const char *, int);
+    int (WSAAPI *conn)(SOCKET, const struct sockaddr *, int);
+    int (WSAAPI *recv_ov)(SOCKET, LPWSABUF, DWORD, LPDWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+    int (WSAAPI *send_ov)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+    BOOL (WSAAPI *ov_result)(SOCKET, LPWSAOVERLAPPED, LPDWORD, BOOL, LPDWORD);
+    int (WSAAPI *close)(SOCKET);
+    int (WSAAPI *lasterr)(void);
+} va_ws;
+static int va_ws_get(HMODULE m, const char *name, void *dst, size_t n)
+{
+    FARPROC f = GetProcAddress(m, name);
+    if (!f || n != sizeof f) return 0;
+    memcpy(dst, &f, n);   /* a function pointer of the field's own type */
+    return 1;
+}
+#define VA_WS_FN(field, name) va_ws_get(m, name, &va_ws.field, sizeof va_ws.field)
+static int va_ws_load(void)
+{
+    if (va_ws.tried) return va_ws.ok;
+    va_ws.tried = 1;
+    HMODULE m = LoadLibraryExW(L"ws2_32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    WSADATA wd;
+    va_ws.ok = m && VA_WS_FN(startup, "WSAStartup") && VA_WS_FN(socket_w, "WSASocketW") && VA_WS_FN(setopt, "setsockopt") &&
+               VA_WS_FN(conn, "connect") && VA_WS_FN(recv_ov, "WSARecv") && VA_WS_FN(send_ov, "WSASend") &&
+               VA_WS_FN(ov_result, "WSAGetOverlappedResult") && VA_WS_FN(close, "closesocket") &&
+               VA_WS_FN(lasterr, "WSAGetLastError") && va_ws.startup(MAKEWORD(2, 2), &wd) == 0;
+    return va_ws.ok;
+}
+/* Connect to the host: 1 = g_port is the socket; 0 = *err says why. */
+static int hv_open(DWORD *err)
+{
+    if (!va_ws_load()) { *err = ERROR_MOD_NOT_FOUND; return 0; }
+    SOCKET s = va_ws.socket_w(VA_AF_HYPERV, SOCK_STREAM, VA_HV_PROTOCOL_RAW, NULL, 0, WSA_FLAG_OVERLAPPED);
+    if (s == INVALID_SOCKET) { *err = (DWORD)va_ws.lasterr(); return 0; }   /* WSAEAFNOSUPPORT: not a Hyper-V guest */
+    DWORD to = VA_CONNECT_MS;
+    va_ws.setopt(s, VA_HV_PROTOCOL_RAW, VA_HVSOCKET_CONNECT_TIMEOUT, (const char *)&to, sizeof to);
+    VaSockaddrHv a;
+    memset(&a, 0, sizeof a);
+    a.Family = VA_AF_HYPERV;
+    a.VmId = va_hv_parent;
+    a.ServiceId.Data1 = AGP_HVSOCK_PORT;
+    a.ServiceId.Data2 = 0xfacb;
+    a.ServiceId.Data3 = 0x11e6;
+    static const BYTE d4[8] = { 0xbd, 0x58, 0x64, 0x00, 0x6a, 0x79, 0x86, 0xd3 };
+    memcpy(a.ServiceId.Data4, d4, 8);
+    if (va_ws.conn(s, (const struct sockaddr *)&a, sizeof a)) {
+        *err = (DWORD)va_ws.lasterr();
+        va_ws.close(s);
+        return 0;
+    }
+    g_port = (HANDLE)s;
+    g_hv = 1;
+    return 1;
+}
 static WCHAR g_dir[MAX_PATH], g_logpath[MAX_PATH];
 static HANDLE g_in_h = INVALID_HANDLE_VALUE, g_out_h = INVALID_HANDLE_VALUE;
 static WCHAR g_in_part[MAX_PATH + 64];
@@ -555,27 +730,48 @@ static WCHAR *u2w(const char *s, size_t n)
 static void port_close(void)
 {
     if (g_port == INVALID_HANDLE_VALUE) return;
-    CancelIo(g_port);
-    if (g_rd_pending) { DWORD got; GetOverlappedResult(g_port, &g_rd_ov, &got, TRUE); }
-    CloseHandle(g_port);
+    if (g_hv) {   /* closing the socket ends a pending read (its event is set) */
+        va_ws.close((SOCKET)g_port);
+        if (g_rd_pending) WaitForSingleObject(g_rd_ev, 2000);
+        g_hv = 0;
+    } else {
+        CancelIo(g_port);
+        if (g_rd_pending) { DWORD got; GetOverlappedResult(g_port, &g_rd_ov, &got, TRUE); }
+        CloseHandle(g_port);
+    }
+    ResetEvent(g_rd_ev);   /* the ended read's: the loops wait on it only for the next one */
     g_port = INVALID_HANDLE_VALUE;
     g_rd_pending = 0;
     if (ag.connected) say("port closed");
     ag.connected = 0;
     session_end();
+    /* the interactive agent cannot see that the host is gone: a file it was
+     * sending would wait for its answer for good. A new pipe tells it */
+    if (g_mode == MODE_SERVICE && g_pipe != INVALID_HANDLE_VALUE) g_pipe_bad = 1;
 }
 static void read_start(void)
 {
     while (g_port != INVALID_HANDLE_VALUE && !g_rd_pending) {
         memset(&g_rd_ov, 0, sizeof g_rd_ov);
         g_rd_ov.hEvent = g_rd_ev;
-        DWORD got = 0;
-        if (ReadFile(g_port, g_rd_buf, sizeof g_rd_buf, &got, &g_rd_ov)) {   /* done at once */
+        DWORD got = 0, e = 0;
+        int done;
+        if (g_hv) {
+            WSABUF wb = { sizeof g_rd_buf, (char *)g_rd_buf };
+            DWORD fl = 0;
+            done = va_ws.recv_ov((SOCKET)g_port, &wb, 1, &got, &fl, &g_rd_ov, NULL) == 0;
+            if (!done) e = (DWORD)va_ws.lasterr();
+            if (done && !got) { say("the host closed the Hyper-V socket"); port_close(); return; }
+        } else {
+            done = ReadFile(g_port, g_rd_buf, sizeof g_rd_buf, &got, &g_rd_ov) != 0;
+            if (!done) e = GetLastError();
+        }
+        if (done) {   /* done at once */
             if (got && !on_bytes(g_rd_buf, got)) { port_close(); return; }
             continue;
         }
-        if (GetLastError() == ERROR_IO_PENDING) { g_rd_pending = 1; return; }
-        say("reading the port failed (%lu)", GetLastError());
+        if (e == (g_hv ? (DWORD)WSA_IO_PENDING : ERROR_IO_PENDING)) { g_rd_pending = 1; return; }
+        say("reading the %s failed (%lu)", g_hv ? "Hyper-V socket" : "port", e);
         port_close();
     }
 }
@@ -583,37 +779,72 @@ static void read_done(void)
 {
     DWORD got = 0;
     g_rd_pending = 0;
-    if (!GetOverlappedResult(g_port, &g_rd_ov, &got, FALSE)) { say("reading the port failed (%lu)", GetLastError()); port_close(); return; }
+    if (g_hv) {
+        DWORD fl = 0;
+        if (!va_ws.ov_result((SOCKET)g_port, &g_rd_ov, &got, FALSE, &fl)) {
+            say("reading the Hyper-V socket failed (%d)", va_ws.lasterr());
+            port_close();
+            return;
+        }
+        if (!got) { say("the host closed the Hyper-V socket"); port_close(); return; }
+    } else if (!GetOverlappedResult(g_port, &g_rd_ov, &got, FALSE)) { say("reading the port failed (%lu)", GetLastError()); port_close(); return; }
     if (got && !on_bytes(g_rd_buf, got)) { port_close(); return; }
     read_start();
 }
-static DWORD g_open_err;   /* the last reason opening the port failed, said once */
+static DWORD g_open_err, g_hv_err;   /* the last reasons opening the port / the Hyper-V socket failed, said once */
+/* The virtio-serial port when it is there, else the Hyper-V socket. */
 static int port_open(void)
 {
     if (g_port != INVALID_HANDLE_VALUE) return 1;
-    g_port = CreateFileW(L"\\\\.\\Global\\" TEXT(AGP_PORT_NAME), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+    g_port = CreateFileW(AGENT_PORT_PATH, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
                          FILE_FLAG_OVERLAPPED, NULL);
+    DWORD e = g_port == INVALID_HANDLE_VALUE ? GetLastError() : 0, he = 0;
+    /* no port (2, 3): vslop's HCS engine, or vslop without -agent */
+    if ((e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) && hv_open(&he)) e = 0;
     if (g_port == INVALID_HANDLE_VALUE) {
-        /* retried every 5 s: say why once per new reason (5: the port's
-         * access list lets only administrators in - install.ps1 opens it
-         * to the desktop user; 2: no port, vslop without -agent) */
-        DWORD e = GetLastError();
-        if (e != g_open_err) {
-            g_open_err = e;
-            say("cannot open the port (error %lu%s)", e,
-                e == ERROR_ACCESS_DENIED ? ": access denied - run the guest tools' install.cmd again" :
-                e == ERROR_FILE_NOT_FOUND ? ": not there - is vslop running with -agent?" : "");
+        /* retried with a backoff: say why once per new reason (5: the
+         * port's access list lets only administrators in - install.ps1
+         * opens it to the desktop user; 2: no port and no host on the
+         * Hyper-V socket) */
+        if (e != g_open_err || he != g_hv_err) {
+            g_open_err = e; g_hv_err = he;
+            if (he) say("cannot reach the host: no agent port (is vslop running with -agent?) and no Hyper-V socket (error %lu%s)",
+                        he, he == WSAEAFNOSUPPORT ? ": not a Hyper-V guest"
+                          : he == WSAEACCES ? " WSAEACCES: access denied - this account may not open the Hyper-V socket"
+                          : he == WSAECONNREFUSED ? " WSAECONNREFUSED: nothing listens on the host (vslop not running, or its "
+                                                    "guest agent listener failed: see console.log)"
+                          : he == WSAETIMEDOUT ? " WSAETIMEDOUT: the host did not answer" : "");
+            else say("cannot open the port (error %lu%s)", e,
+                     e == ERROR_ACCESS_DENIED ? ": access denied - run the guest tools' install.cmd again" :
+                     e == ERROR_FILE_NOT_FOUND ? ": not there - is vslop running with -agent?" : "");
         }
         return 0;
     }
-    g_open_err = 0;
+    g_open_err = 0; g_hv_err = 0;
     ag.connected = 1;
-    say("port open");
+    if (g_hv) say("connected to the host's Hyper-V socket (port %u)", AGP_HVSOCK_PORT);
+    else say("port open");
     session_start();
     read_start();
     return g_port != INVALID_HANDLE_VALUE;
 }
+/* port_open() when the backoff allows (the timers: every second) */
+static void port_try(void)
+{
+    ULONGLONG now = GetTickCount64();
+    if (g_port != INVALID_HANDLE_VALUE || !retry_due(now)) return;
+    retry_tried(now);
+    port_open();
+}
 static int pipe_write_raw(const void *p, size_t n);   /* below */
+/* Wait for a write that is under way, but not for good: the other end may
+ * have stopped reading (or be writing to us just now). */
+#define PORT_WAIT_MS 30000u
+#define PIPE_WAIT_MS (g_mode == MODE_SERVICE ? 10000u : 40000u)   /* ours outlasts the service's wait for the host */
+static void write_wait(HANDLE h, OVERLAPPED *ov, DWORD ms)
+{
+    if (WaitForSingleObject(ov->hEvent, ms) == WAIT_TIMEOUT) { say("a write took over %lu s: given up", (unsigned long)(ms / 1000)); CancelIoEx(h, ov); }
+}
 static int port_write_raw(const void *p, size_t n)
 {
     const uint8_t *b = (const uint8_t *)p;
@@ -622,9 +853,26 @@ static int port_write_raw(const void *p, size_t n)
         OVERLAPPED ov;
         memset(&ov, 0, sizeof ov);
         ov.hEvent = g_wr_ev;
-        if (!WriteFile(g_port, b, k, &put, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_port, &ov, &put, TRUE)) {
-                DWORD e = GetLastError();
+        if (g_hv) {
+            WSABUF wb = { k, (char *)b };
+            DWORD fl = 0;
+            int bad = va_ws.send_ov((SOCKET)g_port, &wb, 1, &put, 0, &ov, NULL) != 0;
+            if (bad && va_ws.lasterr() == WSA_IO_PENDING) {
+                write_wait(g_port, &ov, PORT_WAIT_MS);
+                bad = !va_ws.ov_result((SOCKET)g_port, &ov, &put, TRUE, &fl);
+            }
+            if (bad) {
+                say("writing the Hyper-V socket failed (%d)", va_ws.lasterr());
+                port_close();
+                return 0;
+            }
+        } else if (!WriteFile(g_port, b, k, &put, &ov)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_IO_PENDING) {
+                write_wait(g_port, &ov, PORT_WAIT_MS);
+                e = GetOverlappedResult(g_port, &ov, &put, TRUE) ? 0 : GetLastError();
+            }
+            if (e) {
                 say("writing the port failed (%lu%s)", e, e == 554 /* ERROR_CANT_WAIT */ ? ": the host end is not open" : "");
                 port_close();
                 return 0;
@@ -766,10 +1014,62 @@ static void files_arrived(void)
     /* show the folder once per batch (no file for 10 s before this one);
      * never anything that was received */
     DWORD now = GetTickCount();
-    if (!ag.no_open && (ag.received_batch == 1 || now - g_last_open_tick > 10000))
-        ShellExecuteW(NULL, L"open", g_dir, NULL, NULL, SW_SHOWNORMAL);
+    if (!ag.no_open && (ag.received_batch == 1 || now - g_last_open_tick > 10000)) folder_show();
     g_last_open_tick = now;
     ag.received_batch = 0;
+}
+static void folder_show(void) { ShellExecuteW(NULL, L"open", g_dir, NULL, NULL, SW_SHOWNORMAL); }
+
+/* ---- seamless: the top-level windows (docs/SEAMLESS_DESIGN.md). DWM
+ * through LoadLibrary (no import of dwmapi.dll). The service has no
+ * desktop: it names the cap and relays WIN_WATCH/WIN_LIST to the desktop
+ * agent behind its pipe, which lists. */
+#define TIMER_WIN 3
+#define VA_DWMWA_EXTENDED_FRAME_BOUNDS 9
+#define VA_DWMWA_CLOAKED 14
+typedef HRESULT (WINAPI *va_dwmattr_fn)(HWND, DWORD, PVOID, DWORD);
+static va_dwmattr_fn va_dwm_attr(void)
+{
+    static va_dwmattr_fn f;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        HMODULE m = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (m) f = (va_dwmattr_fn)(void (*)(void))GetProcAddress(m, "DwmGetWindowAttribute");
+    }
+    return f;
+}
+static int win_can(void) { return 1; }
+static BOOL CALLBACK win_enum_one(HWND w, LPARAM p)
+{
+    AgpWinList *l = (AgpWinList *)p;
+    if (l->n >= AGP_WIN_MAX) return FALSE;
+    if (w == g_wnd || !IsWindowVisible(w) || IsIconic(w)) return TRUE;
+    WCHAR cls[32];
+    if (GetClassNameW(w, cls, 32) && (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW"))) return TRUE;   /* the desktop */
+    va_dwmattr_fn da = va_dwm_attr();
+    DWORD cloaked = 0;
+    if (da && SUCCEEDED(da(w, VA_DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked) return TRUE;   /* another virtual desktop, a suspended app */
+    RECT r;
+    if (!(da && SUCCEEDED(da(w, VA_DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) && !GetWindowRect(w, &r)) return TRUE;
+    if (r.right <= r.left || r.bottom <= r.top) return TRUE;
+    AgpRect *o = &l->r[l->n++];
+    o->x = r.left; o->y = r.top; o->w = (uint32_t)(r.right - r.left); o->h = (uint32_t)(r.bottom - r.top);
+    return TRUE;
+}
+static int win_get(AgpWinList *l)
+{
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    if (sw < 1 || sh < 1 || sw > (int)AGP_WIN_SCREEN_MAX || sh > (int)AGP_WIN_SCREEN_MAX) return 0;
+    l->sw = (uint16_t)sw; l->sh = (uint16_t)sh; l->n = 0;
+    EnumWindows(win_enum_one, (LPARAM)l);   /* top to bottom; the host needs only the union */
+    return 1;
+}
+static void win_watch_changed(void)
+{
+    if (g_mode == MODE_SERVICE || !g_wnd) return;
+    if (ag.win.watching) SetTimer(g_wnd, TIMER_WIN, 200, NULL);
+    else KillTimer(g_wnd, TIMER_WIN);
 }
 
 
@@ -863,23 +1163,35 @@ static int clock_set(uint64_t sec, uint32_t nsec)
 }
 
 /* "Send to > VirtualSlop host" for this user: a shortcut to this program
- * with "send" (idempotent). */
+ * with "send", and this program's icon. One that is there already only gets
+ * the icon if it has none (made by an agent before 0.7, whose program had
+ * no icon to show). */
 static void sendto_shortcut(void)
 {
     WCHAR *st = NULL, exe[MAX_PATH], lnk[MAX_PATH + 64];
     if (FAILED(SHGetKnownFolderPath(&FOLDERID_SendTo, 0, NULL, &st))) return;
     swprintf(lnk, sizeof lnk / sizeof lnk[0], L"%ls\\VirtualSlop host.lnk", st);
     CoTaskMemFree(st);
-    if (GetFileAttributesW(lnk) != INVALID_FILE_ATTRIBUTES) return;
+    int there = GetFileAttributesW(lnk) != INVALID_FILE_ATTRIBUTES;
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return;
     IShellLinkW *sl = NULL;
     if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl))) return;
-    sl->lpVtbl->SetPath(sl, exe);
-    sl->lpVtbl->SetArguments(sl, L"send");
-    sl->lpVtbl->SetDescription(sl, L"Send to the vslop host's transfer folder");
     IPersistFile *pf = NULL;
     if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
-        pf->lpVtbl->Save(pf, lnk, TRUE);
+        WCHAR ico[MAX_PATH] = L"";
+        int k = 0, ok = 1;
+        if (there) ok = SUCCEEDED(pf->lpVtbl->Load(pf, lnk, STGM_READWRITE)) &&
+                        SUCCEEDED(sl->lpVtbl->GetIconLocation(sl, ico, MAX_PATH, &k)) && !ico[0];
+        else {
+            sl->lpVtbl->SetPath(sl, exe);
+            sl->lpVtbl->SetArguments(sl, L"send");
+            sl->lpVtbl->SetDescription(sl, L"Send to the vslop host's transfer folder");
+        }
+        if (ok) {
+            sl->lpVtbl->SetIconLocation(sl, exe, 0);
+            if (SUCCEEDED(pf->lpVtbl->Save(pf, lnk, TRUE)))
+                SHChangeNotify(there ? SHCNE_UPDATEITEM : SHCNE_CREATE, SHCNF_PATHW, lnk, NULL);
+        }
         pf->lpVtbl->Release(pf);
     }
     sl->lpVtbl->Release(sl);
@@ -898,8 +1210,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (g_pipe == INVALID_HANDLE_VALUE) pipe_connect();
             } else if (g_pipe != INVALID_HANDLE_VALUE) {
                 pipe_close();
-                if (g_port == INVALID_HANDLE_VALUE) port_open();
-            } else if (g_port == INVALID_HANDLE_VALUE) port_open();
+                port_try();
+            } else port_try();
         }
         return 0;
     case WM_COPYDATA: {   /* "vslop-agent send FILE...": UTF-16 paths, NUL-separated */
@@ -910,7 +1222,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         while (i < nw) {
             size_t k = 0;
             while (i + k < nw && p[i + k]) k++;
-            if (k) { char *u = w2u(p + i, (int)k, NULL); if (u) { queue_send(u); free(u); } }
+            if (k) { char *u = w2u(p + i, (int)k, NULL); if (u) { queue_send(u, 0); free(u); } }
             i += k + 1;
         }
         PostMessageW(h, WM_SENDQ, 0, 0);
@@ -954,15 +1266,14 @@ static int send_mode(int argc, WCHAR **argv)
  * owns the virtio-serial port; it answers the host's INFO/POWER/TIME_SET
  * itself and relays only clipboard/file frames to the interactive agent
  * over the local named pipe \\.\pipe\vslop-agent. The pipe's DACL grants
- * only the service SID and the active console session's user SID, and no
- * client may create pipe instances. See docs/GUEST_AGENT.md "Service mode". */
+ * read and write to interactive users but no right to create pipe
+ * instances, and client_ok() lets only the console's session stay. See docs/GUEST_AGENT.md "Service mode". */
 static HANDLE g_pipe_srv = INVALID_HANDLE_VALUE;   /* the listening instance (service) */
 static HANDLE g_pipe_ev, g_svc_ev, g_sess_timer;
 static OVERLAPPED g_pipe_ov;
 static int g_pipe_pending, g_pipe_connect_pending, g_pipe_hello;
 static AgpDec g_pdec;
 static DWORD g_sess_cur = 0xFFFFFFFF;
-static WCHAR g_logon_cur[64] = L"";   /* the logon SID the pipe DACL was built for */
 static uint32_t g_relay[2];       /* bytes in flight per direction (port->pipe, pipe->port) */
 static uint32_t g_relay_drops;
 static uint32_t g_in_id, g_out_id;   /* the FILE_START last forwarded per direction, for cancellation */
@@ -996,9 +1307,16 @@ static void pipe_close(void)
     ag.connected = 0;
     session_end();
 }
+/* The pipe failed: the interactive agent connects again (its timer), the
+ * service's loop makes a new pipe. */
+static void pipe_drop(void)
+{
+    if (g_mode == MODE_SERVICE) g_pipe_bad = 1;
+    else pipe_close();
+}
 static int pipe_write_raw(const void *p, size_t n)
 {
-    if (g_pipe == INVALID_HANDLE_VALUE) return 0;
+    if (g_pipe == INVALID_HANDLE_VALUE || g_pipe_bad) return 0;
     const uint8_t *b = (const uint8_t *)p;
     while (n) {
         DWORD k = n > 32768 ? 32768 : (DWORD)n, put = 0;
@@ -1006,13 +1324,18 @@ static int pipe_write_raw(const void *p, size_t n)
         memset(&ov, 0, sizeof ov);
         ov.hEvent = g_wr_ev;
         if (!WriteFile(g_pipe, b, k, &put, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_pipe, &ov, &put, TRUE)) {
-                say("writing the pipe failed (%lu)", GetLastError());
-                pipe_close();
+            DWORD e = GetLastError();
+            if (e == ERROR_IO_PENDING) {
+                write_wait(g_pipe, &ov, PIPE_WAIT_MS);
+                e = GetOverlappedResult(g_pipe, &ov, &put, TRUE) ? 0 : GetLastError();
+            }
+            if (e) {
+                say("writing the pipe failed (%lu)", e);
+                pipe_drop();
                 return 0;
             }
         }
-        if (!put) { pipe_close(); return 0; }
+        if (!put) { pipe_drop(); return 0; }
         b += put; n -= put;
     }
     return 1;
@@ -1036,146 +1359,93 @@ static int sid_str_of(const WCHAR *account, WCHAR *out, size_t cap)
     free(sid);
     return ok;
 }
-/* A logon LUID to its SID string (S-1-5-5-<LUID>). Pure; 0 = invalid: a NULL
- * LUID (WTSLogonId failed) or an all-zero LUID never names a logon session. */
-static int logon_sid_of(const LUID *luid, WCHAR *out, size_t cap)
-{
-    if (!luid || (luid->LowPart == 0 && luid->HighPart == 0)) return 0;
-    swprintf(out, cap, L"S-1-5-5-%lu-%lu", (unsigned long)luid->HighPart, (unsigned long)luid->LowPart);
-    return 1;
-}
-/* The active console session's user account SID and its logon SID
- * (S-1-5-5-<LUID>, which binds the pipe to THIS logon session, not just the
- * account - the same account in a second session gets a different logon
- * SID and is refused). Remote sessions (protocol type != console) are
- * refused. 1 = ok (sidout filled when given; logon_out filled when given).
- * FAIL CLOSED: when logon_out is requested, a WTSLogonId lookup failure or
- * an invalid LUID fails the whole call - there is never an empty logon SID. */
-static int session_user(WCHAR *sidout, size_t cap, DWORD *sess_out, WCHAR *logon_out, size_t lcap)
-{
-    DWORD s = WTSGetActiveConsoleSessionId();
-    if (s == 0xFFFFFFFF) return 0;   /* no console session: fail closed */
-    DWORD *proto = NULL, n = 0;
-    if (!WTSQuerySessionInformationW(NULL, s, WTSClientProtocolType, (LPWSTR *)&proto, &n) || !proto) return 0;
-    int ok = (*proto == 0);   /* 0 = console; ICA/RDP refused */
-    WTSFreeMemory(proto);
-    LPWSTR user = NULL;
-    n = 0;
-    if (ok && (!WTSQuerySessionInformationW(NULL, s, WTSUserName, &user, &n) || !user || !*user)) ok = 0;
-    if (ok && sidout) ok = sid_str_of(user, sidout, cap);
-    if (user) WTSFreeMemory(user);
-    if (ok && logon_out) {
-        LUID *luid = NULL;
-        n = 0;
-        if (WTSQuerySessionInformationW(NULL, s, WTSLogonId, (LPWSTR *)&luid, &n) && n >= sizeof(LUID) &&
-            logon_sid_of(luid, logon_out, lcap))
-            ok = 1;
-        else
-            ok = 0;   /* WTSLogonId failed or returned an invalid LUID: fail closed */
-        if (luid) WTSFreeMemory(luid);
-    }
-    if (ok && sess_out) *sess_out = s;
-    return ok;
-}
-/* Pure: the pipe's DACL as SDDL from the service SID and the logon SID.
- * The desktop client is bound to the logon SID ONLY - the account SID is
- * never an ACE (the same account in another logon session is refused), and
- * without a valid logon SID the pipe is service-only (fail closed). Never
- * the interactive-users group; clients get no FILE_CREATE_PIPE_INSTANCE
- * (the DACL grants GA only). */
-static int pipe_sddl_from(WCHAR *out, size_t cap, const WCHAR *svc, const WCHAR *logon)
+/* Pure: the pipe's DACL as SDDL. The service: everything. Interactive
+ * users: read and write, but not FILE_CREATE_PIPE_INSTANCE (0x4, which
+ * GENERIC_WRITE would bring: clients ask for PIPE_CLIENT_ACCESS). Network
+ * logons: nothing. Who of the interactive users may stay is client_ok()'s
+ * to say. */
+#define PIPE_CLIENT_ACCESS 0x0012019Bu   /* FILE_GENERIC_READ | FILE_GENERIC_WRITE without 0x4 */
+static int pipe_sddl_from(WCHAR *out, size_t cap, const WCHAR *svc)
 {
     if (!svc || !svc[0]) return 0;
-    if (logon && logon[0])
-        swprintf(out, cap, L"D:P(A;;GA;;;%ls)(A;;GA;;;%ls)", svc, logon);
-    else
-        swprintf(out, cap, L"D:P(A;;GA;;;%ls)", svc);
+    swprintf(out, cap, L"D:P(D;;GA;;;NU)(A;;GA;;;%ls)(A;;0x%x;;;IU)", svc, PIPE_CLIENT_ACCESS);
     return 1;
 }
 static int build_pipe_sddl(WCHAR *out, size_t cap)
 {
-    WCHAR svc[300] = L"", logon[64] = L"";
+    WCHAR svc[300] = L"";
     if (!sid_str_of(L"NT SERVICE\\" SVC_NAME, svc, 300) && !sid_str_of(NULL, svc, 300)) return 0;
-    if (!session_user(NULL, 0, NULL, logon, 64)) logon[0] = 0;   /* fail closed: no valid logon SID */
-    return pipe_sddl_from(out, cap, svc, logon);
+    return pipe_sddl_from(out, cap, svc);
 }
-/* Pure: did the active session identity change? The numeric session ID alone
- * is not enough: WTS can reuse it across logoff/logon, so the logon SID is
- * compared too (empty string = no usable session, fail closed). */
-static int identity_differs(DWORD sess_a, const WCHAR *logon_a, DWORD sess_b, const WCHAR *logon_b)
-{
-    if (sess_a != sess_b) return 1;
-    const WCHAR *x = logon_a ? logon_a : L"", *y = logon_b ? logon_b : L"";
-    return wcscmp(x, y) != 0;
-}
-/* Is the pipe client the interactive agent in the active console session?
- * Image under Program Files (Administrators-only writes) or the guest
- * tools disc's agent folder, and its session id = the active console
- * session. The pipe DACL already limits who can connect at all. */
-static int path_eq_ci(const WCHAR *a, const WCHAR *b) { return !_wcsicmp(a, b); }
-static int client_image_ok(const WCHAR *img)
-{
-    WCHAR pf[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES, NULL, 0, pf))) {
-        WCHAR want[MAX_PATH + 40];
-        swprintf(want, sizeof want / sizeof want[0], L"%ls\\vslop-tools\\agent\\vslop-agent.exe", pf);
-        if (path_eq_ci(img, want)) return 1;
-    }
-    static const WCHAR disc_suf[] = L"\\agent\\vslop-agent.exe";   /* the tools disc: <drive>:\agent\vslop-agent.exe */
-    size_t l = wcslen(img), sl = wcslen(disc_suf);
-    if (l >= sl && img[1] == L':' && img[2] == L'\\' && !_wcsicmp(img + l - sl, disc_suf)) return 1;
-    return 0;
-}
+/* Pure: may a client of session SESS use the pipe while CONSOLE is the
+ * console's session? Never session 0 (services), never without a console
+ * session, never another one (Remote Desktop, a switched-away user). */
+static int session_may(DWORD sess, DWORD console) { return sess != 0 && console != 0xFFFFFFFF && sess == console; }
+static int g_selftest;   /* --selftest: its own pipe name, any client */
+static const WCHAR *g_pipe_name = PIPE_NAME;
+/* The client's session, from the pipe itself: the kernel's word. Opening
+ * the client's process to look at its image is not possible from the
+ * service's account, and would say little: every program in the session
+ * can run the agent with "send", and read the clipboard, as well. */
 static int client_ok(void)
 {
-    DWORD pid = 0;
-    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeClientProcessId(g_pipe, &pid)) return 0;
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return 0;
-    WCHAR img[1024];
-    DWORD sz = 1024;
-    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
-    if (ok) {
-        DWORD sess = 0xFFFFFFFF;
-        if (!ProcessIdToSessionId(pid, &sess)) ok = 0;
-        else if (sess != WTSGetActiveConsoleSessionId()) ok = 0;
-    }
-    CloseHandle(p);
-    if (!ok) say("pipe client pid %lu refused (image or session)", pid);
-    return ok;
+    ULONG sess = 0;
+    if (g_selftest) return 1;
+    if (!GetNamedPipeClientSessionId(g_pipe, &sess)) { say("pipe client refused: no session (error %lu)", GetLastError()); return 0; }
+    DWORD con = WTSGetActiveConsoleSessionId();
+    if (session_may(sess, con)) return 1;
+    say("pipe client of session %lu refused (the console's is %ld)", sess, (long)con);
+    return 0;
 }
 
 /* ---- the pipe server (service) */
+/* g_pipe is g_pipe_srv once a client is there: one handle, closed once. A
+ * read or connect under way is ended first: both use g_pipe_ov, and a
+ * g_pipe_pending left behind meant the next client was never read. */
+static void pipe_server_close(void)
+{
+    if (g_pipe_srv != INVALID_HANDLE_VALUE) {
+        if (g_pipe_pending || g_pipe_connect_pending == 1) {
+            DWORD got;
+            CancelIoEx(g_pipe_srv, &g_pipe_ov);
+            GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, TRUE);
+        }
+        if (g_pipe != INVALID_HANDLE_VALUE) DisconnectNamedPipe(g_pipe);
+        CloseHandle(g_pipe_srv);
+    }
+    g_pipe = g_pipe_srv = INVALID_HANDLE_VALUE;
+    g_pipe_pending = g_pipe_connect_pending = g_pipe_hello = g_pipe_bad = 0;
+    agp_dec_init(&g_pdec, ag.body2);   /* not the rest of the last client's frame */
+    ResetEvent(g_pipe_ev);
+}
 static void pipe_server_restart(void)
 {
-    if (g_pipe != INVALID_HANDLE_VALUE) { DisconnectNamedPipe(g_pipe); CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
-    if (g_pipe_srv != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe_srv); g_pipe_srv = INVALID_HANDLE_VALUE; }
-    g_pipe_connect_pending = 0;
-    g_pipe_hello = 0;
+    pipe_server_close();
     WCHAR sddl[700];
     if (!build_pipe_sddl(sddl, 700)) { say("no service SID: the pipe is not recreated"); return; }
     PSECURITY_DESCRIPTOR sd = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) { say("pipe SDDL refused (%lu)", GetLastError()); return; }
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof sa; sa.lpSecurityDescriptor = sd; sa.bInheritHandle = FALSE;
-    HANDLE h = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+    HANDLE h = CreateNamedPipeW(g_pipe_name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                                 1, 65536, 65536, 0, &sa);
     LocalFree(sd);
     if (h == INVALID_HANDLE_VALUE) { say("cannot make the pipe (%lu)", GetLastError()); return; }
     g_pipe_srv = h;
     memset(&g_pipe_ov, 0, sizeof g_pipe_ov);
     g_pipe_ov.hEvent = g_pipe_ev;
-    if (ConnectNamedPipe(h, &g_pipe_ov)) { g_pipe = h; }
-    else {
+    if (!ConnectNamedPipe(h, &g_pipe_ov)) {
         DWORD e = GetLastError();
         if (e == ERROR_IO_PENDING) g_pipe_connect_pending = 1;
-        else if (e == ERROR_PIPE_CONNECTED) { g_pipe = h; SetEvent(g_pipe_ev); }
+        else if (e == ERROR_PIPE_CONNECTED) { g_pipe_connect_pending = 2; SetEvent(g_pipe_ev); }   /* came in between: taken by the loop */
         else { say("ConnectNamedPipe failed (%lu)", e); CloseHandle(h); g_pipe_srv = INVALID_HANDLE_VALUE; }
     }
 }
 
-/* ---- pipe reads (both roles; the dispatcher differs by mode) */
+/* ---- pipe reads (both roles; the dispatcher differs by mode). Their own
+ * buffer: the service has a read under way on the port at the same time */
+static uint8_t g_pipe_buf[65536];
 static int pipe_on_bytes(const uint8_t *p, size_t n)
 {
     while (n) {
@@ -1183,22 +1453,23 @@ static int pipe_on_bytes(const uint8_t *p, size_t n)
         p += k; n -= k;
         if (g_pdec.bad) { say("the pipe stream is broken"); return 0; }
         if (g_pdec.ready) { pipe_on_msg(g_pdec.type, g_pdec.body, g_pdec.len); agp_dec_next(&g_pdec); }
+        if (g_pipe_bad) return 0;
     }
     return 1;
 }
 static void pipe_read_start(void)
 {
-    while (g_pipe != INVALID_HANDLE_VALUE && !g_pipe_pending) {
+    while (g_pipe != INVALID_HANDLE_VALUE && !g_pipe_pending && !g_pipe_bad) {
         memset(&g_pipe_ov, 0, sizeof g_pipe_ov);
         g_pipe_ov.hEvent = g_pipe_ev;
         DWORD got = 0;
-        if (ReadFile(g_pipe, g_rd_buf, sizeof g_rd_buf, &got, &g_pipe_ov)) {
-            if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
+        if (ReadFile(g_pipe, g_pipe_buf, sizeof g_pipe_buf, &got, &g_pipe_ov)) {
+            if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_pipe_buf, got) : on_bytes(g_pipe_buf, got))) { pipe_drop(); return; }
             continue;
         }
         if (GetLastError() == ERROR_IO_PENDING) { g_pipe_pending = 1; return; }
         say("reading the pipe failed (%lu)", GetLastError());
-        if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close();
+        pipe_drop();
         return;
     }
 }
@@ -1207,47 +1478,30 @@ static void pipe_read_done(void)
     DWORD got = 0;
     g_pipe_pending = 0;
     if (!GetOverlappedResult(g_pipe, &g_pipe_ov, &got, FALSE)) {
-        if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close();
+        pipe_drop();
         return;
     }
-    if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
+    if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_pipe_buf, got) : on_bytes(g_pipe_buf, got))) { pipe_drop(); return; }
     pipe_read_start();
 }
-/* The pipe server must be the exact SCM service: the SCM's own record
- * (vslop-agent-svc RUNNING with THIS pid, from QueryServiceStatusEx) must
- * match the pipe's server pid, and the image must be the installed agent in
- * session 0. The pipe name or an image path alone prove nothing - any local
- * process could squat them; no shared secret is used. */
+/* The pipe server must be the service itself: the SCM's own record
+ * (vslop-agent-svc RUNNING with THIS pid) must match the pipe's server pid.
+ * A pipe name alone proves nothing - any local process could squat it. (The
+ * service's process cannot be opened from here: another account's.) */
 static int server_ok(void)
 {
-    DWORD pid = 0;
-    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeServerProcessId(g_pipe, &pid)) return 0;
-    int scm_ok = 0;
-    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-    if (scm) {
-        SC_HANDLE sv = OpenServiceW(scm, SVC_NAME, SERVICE_QUERY_STATUS);
-        if (sv) {
-            SERVICE_STATUS_PROCESS st;
-            DWORD need = 0;
-            if (QueryServiceStatusEx(sv, SC_STATUS_PROCESS_INFO, (LPBYTE)&st, sizeof st, &need))
-                scm_ok = (st.dwCurrentState == SERVICE_RUNNING && st.dwProcessId != 0 && st.dwProcessId == pid);
-            if (!scm_ok) say("SCM does not confirm %ls running as pid %lu", SVC_NAME, (unsigned long)pid);
-            CloseServiceHandle(sv);
-        }
-        CloseServiceHandle(scm);
-    }
-    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!p) return 0;
-    WCHAR img[1024];
-    DWORD sz = 1024;
-    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
-    if (ok) {
-        DWORD sess = 0xFFFFFFFF;
-        if (!ProcessIdToSessionId(pid, &sess) || sess != 0) ok = 0;   /* session 0: the service */
-    }
-    CloseHandle(p);
-    if (!ok) say("pipe server pid %lu refused (image or session)", pid);
-    return scm_ok && ok;
+    ULONG pid = 0;
+    SERVICE_STATUS_PROCESS st;
+    DWORD need = 0;
+    int ok = 0;
+    if (!GetNamedPipeServerProcessId(g_pipe, &pid)) { say("the pipe's server is not known (error %lu)", GetLastError()); return 0; }
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT), sv = scm ? OpenServiceW(scm, SVC_NAME, SERVICE_QUERY_STATUS) : NULL;
+    if (sv && QueryServiceStatusEx(sv, SC_STATUS_PROCESS_INFO, (LPBYTE)&st, sizeof st, &need))
+        ok = st.dwCurrentState == SERVICE_RUNNING && st.dwProcessId != 0 && st.dwProcessId == pid;
+    if (!ok) say("the service manager does not confirm %ls running as pid %lu", SVC_NAME, pid);
+    if (sv) CloseServiceHandle(sv);
+    if (scm) CloseServiceHandle(scm);
+    return ok;
 }
 /* The interactive client connecting to the service's pipe */
 static int svc_running(void)
@@ -1267,8 +1521,18 @@ static int svc_running(void)
 static int pipe_connect(void)
 {
     if (g_pipe != INVALID_HANDLE_VALUE) return 1;
-    HANDLE h = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    /* the server learns who we are, it cannot act as us */
+    HANDLE h = CreateFileW(PIPE_NAME, PIPE_CLIENT_ACCESS, 0, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    static DWORD said;
+    if (h == INVALID_HANDLE_VALUE) {   /* tried every second: each new reason once */
+        DWORD e = GetLastError();
+        if (e != said) say("cannot open the agent service's pipe (error %lu%s): no clipboard and no files until it opens", e,
+                           e == ERROR_ACCESS_DENIED ? ", access denied" : e == ERROR_PIPE_BUSY ? ", in use" : e == ERROR_FILE_NOT_FOUND ? ", not there yet" : "");
+        said = e;
+        return 0;
+    }
+    said = 0;
     g_pipe = h;
     if (!server_ok()) {   /* not our service: refuse, never fall back silently */
         say("the pipe's server is not the vslop agent service; not connecting");
@@ -1309,7 +1573,7 @@ static void relay_cancel_to_port(int incoming)
 }
 static void pipe_forward(uint16_t type, const uint8_t *b, uint32_t n)
 {
-    if (g_pipe == INVALID_HANDLE_VALUE || !g_pipe_hello) return;   /* no session: dropped; clock/power are answered directly, never via the pipe */
+    if (g_pipe == INVALID_HANDLE_VALUE || !g_pipe_hello || g_pipe_bad) return;   /* no session: dropped; clock/power are answered directly, never via the pipe */
     if (type == AGP_FILE_START && n >= 4) g_in_id = agp_g32(b);
     if (!relay_note(0, AGP_HDR + n)) return;
     uint8_t h[AGP_HDR];
@@ -1318,6 +1582,8 @@ static void pipe_forward(uint16_t type, const uint8_t *b, uint32_t n)
     relay_done(0, AGP_HDR + n);
     if (!ok) { say("relay to the pipe failed; telling the host the transfer is cancelled"); relay_cancel_to_port(1); }
 }
+static uint8_t g_host_hello[256];   /* the host's last hello, for an interactive agent that starts later */
+static uint32_t g_host_hello_n;
 static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
     switch (type) {
@@ -1325,6 +1591,8 @@ static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
         uint16_t ver; uint32_t caps; char nm[AGP_AGENT_NAME_MAX + 1];
         if (!agp_parse_hello(b, n, &ver, &caps, nm)) return;
         ag.hello = 1; ag.hcaps = caps;
+        g_host_hello_n = n <= sizeof g_host_hello ? n : 0;
+        memcpy(g_host_hello, b, g_host_hello_n);
         if (agp_g16(b + 2) & AGP_HELLO_REQUEST) send_hello();   /* answered here, on the port */
         pipe_forward(type, b, n);
         break; }
@@ -1343,8 +1611,11 @@ static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
     if (type == AGP_HELLO && n >= 4 && (agp_g16(b + 2) & AGP_HELLO_PIPE)) {
-        if (agp_g16(b) == AGP_VERSION) g_pipe_hello = 1;
-        else { say("pipe client protocol %u refused", agp_g16(b)); pipe_server_restart(); }
+        if (agp_g16(b) != AGP_VERSION) { say("pipe client protocol %u refused", agp_g16(b)); g_pipe_bad = 1; return; }
+        g_pipe_hello = 1;
+        /* the host said hello before this client came: without it the client
+         * sends nothing (no files, no clipboard) */
+        if (ag.hello && g_host_hello_n) pipe_forward(AGP_HELLO, g_host_hello, g_host_hello_n);
         return;
     }
     if (!g_pipe_hello || type == AGP_HELLO) return;
@@ -1359,6 +1630,25 @@ static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 }
 
 /* ---- the service loop */
+static int events_make(void)   /* both modes use all three */
+{
+    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_pipe_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    return g_rd_ev && g_wr_ev && g_pipe_ev;
+}
+static void svc_pipe_event(void)   /* g_pipe_ev: a client came, or its bytes */
+{
+    ResetEvent(g_pipe_ev);
+    if (g_pipe_connect_pending) {
+        DWORD got = 0;
+        int ok = g_pipe_connect_pending == 2 || GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED;
+        g_pipe_connect_pending = 0;
+        g_pipe = g_pipe_srv;
+        if (ok && client_ok()) { say("pipe client accepted"); pipe_read_start(); }
+        else g_pipe_bad = 1;
+    } else if (g_pipe_pending) pipe_read_done();
+}
 static void svc_set(DWORD st, DWORD wait)
 {
     g_svc_st.dwCurrentState = st;
@@ -1372,73 +1662,49 @@ static VOID WINAPI svc_ctrl(DWORD c)
 static int svc_loop(void)
 {
     WCHAR *pd = NULL;
+    g_mode = MODE_SERVICE;   /* before anything else: every shared part asks it */
     if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, NULL, &pd))) {
         swprintf(g_logpath, MAX_PATH, L"%ls\\vslop-agent-svc.log", pd);
         CoTaskMemFree(pd);
     } else swprintf(g_logpath, MAX_PATH, L"C:\\vslop-agent-svc.log");
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
     ag.body2 = (uint8_t *)malloc(AGP_BODY_MAX);
-    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_pipe_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    int evs = events_make();
     g_svc_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_sess_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
-    if (!ag.body || !ag.body2 || !g_rd_ev || !g_wr_ev || !g_pipe_ev || !g_svc_ev || !g_sess_timer) return 1;
+    if (!ag.body || !ag.body2 || !evs || !g_svc_ev || !g_sess_timer) return 1;
     agp_dec_init(&g_pdec, ag.body2);
     LARGE_INTEGER due;
     due.QuadPart = -5000000ll;   /* 5 s */
     SetWaitableTimer(g_sess_timer, &due, 5000, NULL, NULL, FALSE);
     say("service loop starting");
+    g_sess_cur = WTSGetActiveConsoleSessionId();
     pipe_server_restart();
-    port_open();
+    port_try();
     for (;;) {
+        if (g_pipe_bad) pipe_server_restart();
         HANDLE hs[4] = { g_rd_ev, g_pipe_ev, g_svc_ev, g_sess_timer };
-        DWORD r = WaitForMultipleObjects(4, hs, FALSE, INFINITE);
+        DWORD r = WaitForMultipleObjects(4, hs, FALSE, 1000);
         if (r == WAIT_OBJECT_0 + 2 || r == WAIT_FAILED) break;
+        if (r == WAIT_TIMEOUT) { port_try(); continue; }
         if (r == WAIT_OBJECT_0 && g_rd_pending) { read_done(); continue; }
-        if (r == WAIT_OBJECT_0 + 1) {
-            ResetEvent(g_pipe_ev);
-            if (g_pipe_connect_pending) {
-                g_pipe_connect_pending = 0;
-                DWORD got = 0;
-                if (GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED) {
-                    g_pipe = g_pipe_srv;
-                    if (client_ok()) { say("pipe client accepted"); g_pipe_hello = 0; pipe_read_start(); }
-                    else pipe_server_restart();
-                } else pipe_server_restart();
-            } else if (g_pipe_pending) pipe_read_done();
-            continue;
-        }
+        if (r == WAIT_OBJECT_0 + 1) { svc_pipe_event(); continue; }
         if (r == WAIT_OBJECT_0 + 3) {
-            if (g_port == INVALID_HANDLE_VALUE) port_open();
-            WCHAR usr[300] = L"", logon[64] = L"";
-            DWORD sess = 0xFFFFFFFF;
-            if (session_user(usr, 300, &sess, logon, 64)) {
-                /* rebuild the pipe when the session id OR the logon SID
-                 * changed - WTS can reuse the numeric id across
-                 * logoff/logon, and the old logon SID must not keep access */
-                if (identity_differs(sess, logon, g_sess_cur, g_logon_cur)) {
-                    g_sess_cur = sess;
-                    wcscpy_s(g_logon_cur, 64, logon);
-                    say("active console session %lu (%ls, logon %ls)", sess, usr, logon);
-                    pipe_server_restart();   /* new logon SID in the DACL; the stale client is disconnected and fails client_ok */
-                }
-            } else if (g_sess_cur != 0xFFFFFFFF || g_logon_cur[0]) {
-                /* WTS lookup failed / no console session (locked-away or
-                 * disconnected console): fail closed - service-only DACL,
-                 * any connected client is dropped; clock/power keep working */
-                g_sess_cur = 0xFFFFFFFF;
-                g_logon_cur[0] = 0;
-                say("no usable console session (WTS failed): pipe restricted to the service, client dropped");
+            port_try();
+            DWORD sess = WTSGetActiveConsoleSessionId();
+            if (sess != g_sess_cur) {   /* another user's turn: the old one's client is dropped */
+                g_sess_cur = sess;
+                if (sess == 0xFFFFFFFF) say("no console session");
+                else say("console session %lu", sess);
                 pipe_server_restart();
             }
+            if (g_pipe_srv == INVALID_HANDLE_VALUE) g_pipe_bad = 1;   /* making it failed: again */
             continue;
         }
     }
     say("service loop ending");
     port_close();
-    if (g_pipe != INVALID_HANDLE_VALUE) { DisconnectNamedPipe(g_pipe); CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
-    if (g_pipe_srv != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe_srv); g_pipe_srv = INVALID_HANDLE_VALUE; }
+    pipe_server_close();
     return 0;
 }
 static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
@@ -1454,6 +1720,78 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     svc_set(SERVICE_STOPPED, 0);
 }
 
+/* ---- the relay's selftest: a service and its clients in this process, on a
+ * pipe of its own; what went wrong in 0.6/0.7's first tests */
+static void st_pump(DWORD ms)
+{
+    for (ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end;) {
+        if (g_pipe_bad) pipe_server_restart();
+        if (WaitForSingleObject(g_pipe_ev, 20) == WAIT_OBJECT_0) svc_pipe_event();
+    }
+}
+static HANDLE st_client(int hello)
+{
+    HANDLE c = CreateFileW(g_pipe_name, PIPE_CLIENT_ACCESS, 0, NULL, OPEN_EXISTING, 0, NULL);
+    uint8_t b[AGP_HDR + 9];
+    DWORD w;
+    if (c == INVALID_HANDLE_VALUE || !hello) return c;
+    agp_put_hdr(b, AGP_HELLO, 9);
+    agp_p16(b + AGP_HDR, AGP_VERSION); agp_p16(b + AGP_HDR + 2, AGP_HELLO_PIPE); agp_p32(b + AGP_HDR + 4, 0);
+    b[AGP_HDR + 8] = 't';
+    WriteFile(c, b, sizeof b, &w, NULL);
+    return c;
+}
+static DWORD st_waiting(HANDLE c)   /* bytes for the client; ~0: the pipe is closed */
+{
+    DWORD n = 0;
+    return PeekNamedPipe(c, NULL, 0, NULL, &n, NULL) ? n : 0xFFFFFFFFu;
+}
+static int relay_selftest(void)
+{
+    int fails = 0;
+#define CK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); fails++; } } while (0)
+    uint8_t hh[9] = { 0 };
+    DWORD w;
+    HANDLE c;
+    agp_p16(hh, AGP_VERSION); hh[8] = 'h';
+    g_mode = MODE_SERVICE; g_selftest = 1; g_pipe_name = L"\\\\.\\pipe\\vslop-agent-selftest";
+    ag.body = (uint8_t *)malloc(AGP_BODY_MAX); ag.body2 = (uint8_t *)malloc(AGP_BODY_MAX);
+    CK(ag.body && ag.body2 && events_make(), "the events of both modes");
+    if (fails) return fails;
+    pipe_server_restart();
+    svc_on_msg(AGP_HELLO, hh, 9);   /* nobody is logged on yet */
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "a client that comes late gets the host's hello");
+    CK(g_pipe_pending, "a read is under way on the pipe");
+    pipe_server_restart();          /* the logon session changed */
+    CK(st_waiting(c) == 0xFFFFFFFFu, "the old client is dropped");
+    CloseHandle(c);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "the next client is read after a restart with a read under way");
+    CloseHandle(c); st_pump(200);
+    c = st_client(0);               /* half a frame, then it is ended */
+    WriteFile(c, "\0\0\0", 3, &w, NULL); st_pump(100); CloseHandle(c); st_pump(200);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "the rest of a dead client's frame is forgotten");
+    CloseHandle(c);
+    svc_on_msg(AGP_CLIP_TEXT, (const uint8_t *)"x", 1);   /* written to a client that is gone */
+    st_pump(200);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "a new pipe after a failed write");
+    g_port = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    port_close(); st_pump(100);     /* the host went away */
+    CK(st_waiting(c) == 0xFFFFFFFFu, "the client hears that the host is gone");
+    CloseHandle(c);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == 0, "no hello while there is no host");
+    svc_on_msg(AGP_HELLO, hh, 9);
+    CK(st_waiting(c) == AGP_HDR + 9, "and the host's hello when it is back");
+    CloseHandle(c);
+    pipe_server_close();
+#undef CK
+    return fails;
+}
+
 /* ---- Windows selftest: the pipe/relay policy (no port, no SCM; Wine ok) */
 static int selftest(void)
 {
@@ -1462,61 +1800,37 @@ static int selftest(void)
     CK(pipe_frame_allowed(AGP_HELLO) && pipe_frame_allowed(AGP_CLIP_TEXT) &&
        pipe_frame_allowed(AGP_FILE_START) && pipe_frame_allowed(AGP_FILE_DATA) &&
        pipe_frame_allowed(AGP_FILE_END) && pipe_frame_allowed(AGP_FILE_DONE) &&
-       pipe_frame_allowed(AGP_FILE_CANCEL), "clip/file frames allowed over the pipe");
+       pipe_frame_allowed(AGP_FILE_CANCEL) && pipe_frame_allowed(AGP_DROP_BEGIN) &&
+       pipe_frame_allowed(AGP_DROP_END) && pipe_frame_allowed(AGP_WIN_WATCH) && pipe_frame_allowed(AGP_WIN_LIST),
+       "clip/file/drop/window frames allowed over the pipe");
     CK(!pipe_frame_allowed(AGP_INFO_REQ) && !pipe_frame_allowed(AGP_POWER) &&
        !pipe_frame_allowed(AGP_TIME_SET) && !pipe_frame_allowed(AGP_REPLY) &&
        !pipe_frame_allowed(AGP_INFO) && !pipe_frame_allowed(99), "privileged/unknown frames refused over the pipe");
     WCHAR sddl[700] = L"";
     CK(build_pipe_sddl(sddl, 700), "pipe SDDL builds");
-    CK(wcsstr(sddl, L"(A;;GA;;;") != NULL && !wcsstr(sddl, L"IU"), "pipe SDDL: service(+user) ACEs only, no interactive users");
-    /* task #11 follow-up: fail closed on logon-SID lookup, logon-SID-only DACL */
-    CK(!wcsstr(sddl, L"S-1-5-5-"), "no console session here (Wine): no logon SID in the DACL (fail closed)");
-    {
-        /* count ACEs: exactly one (service only) without a session */
-        int aces = 0; const WCHAR *p = sddl;
-        while ((p = wcsstr(p, L"(A;;GA;;;"))) { aces++; p += 9; }
-        CK(aces == 1, "fail-closed DACL has exactly the service ACE");
-    }
     {
         WCHAR o[700] = L"";
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") &&
-           wcsstr(o, L"S-1-5-80-123") && wcsstr(o, L"S-1-5-5-0-999"), "DACL with a logon SID: service + logon ACEs");
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"") && !wcsstr(o, L"S-1-5-5-"),
-           "empty logon SID: service-only DACL (no account-SID fallback)");
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", NULL) && !wcsstr(o, L"S-1-5-5-"),
-           "NULL logon SID: service-only DACL");
-        CK(!pipe_sddl_from(o, 700, L"", L"S-1-5-5-0-999"), "empty service SID refused");
-        /* the account SID must never appear as an ACE: S-1-5-21-... style */
-        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") && !wcsstr(o, L"S-1-5-21-"),
-           "account SID never in the pipe DACL");
+        PSECURITY_DESCRIPTOR sd = NULL;
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-1-2-3-4-5") && !wcscmp(o, L"D:P(D;;GA;;;NU)(A;;GA;;;S-1-5-80-1-2-3-4-5)(A;;0x12019b;;;IU)"),
+           "the DACL: the service everything, interactive users read and write, the network nothing");
+        CK(ConvertStringSecurityDescriptorToSecurityDescriptorW(o, SDDL_REVISION_1, &sd, NULL), "Windows takes the DACL");
+        if (sd) LocalFree(sd);
+        CK(!(PIPE_CLIENT_ACCESS & FILE_CREATE_PIPE_INSTANCE) && (PIPE_CLIENT_ACCESS & FILE_READ_DATA) && (PIPE_CLIENT_ACCESS & FILE_WRITE_DATA) &&
+           (PIPE_CLIENT_ACCESS & SYNCHRONIZE) && (PIPE_CLIENT_ACCESS & FILE_WRITE_ATTRIBUTES), "a client cannot make a pipe instance");
+        CK(!pipe_sddl_from(o, 700, L""), "empty service SID refused");
     }
-    {
-        LUID z = { 0, 0 }, v = { 999, 0 };
-        WCHAR ls[64] = L"";
-        CK(!logon_sid_of(NULL, ls, 64), "WTSLogonId failure (NULL LUID) refused");
-        CK(!logon_sid_of(&z, ls, 64), "all-zero LUID refused");
-        CK(logon_sid_of(&v, ls, 64) && !wcscmp(ls, L"S-1-5-5-0-999"), "valid LUID formats S-1-5-5-<luid>");
-    }
-    {
-        /* same numeric session id, new logon SID (WTS reuse) must rebuild */
-        CK(identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-222"), "same session id, changed logon SID: rebuild");
-        CK(!identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-111"), "same session id and logon SID: no rebuild");
-        CK(identity_differs(2, L"S-1-5-5-0-111", 3, L"S-1-5-5-0-111"), "changed session id: rebuild");
-        CK(identity_differs(0xFFFFFFFF, L"", 2, L"S-1-5-5-0-111"), "session gone (fail closed): rebuild");
-        CK(!identity_differs(0xFFFFFFFF, L"", 0xFFFFFFFF, L""), "still no session: no rebuild");
-    }
+    CK(session_may(1, 1) && session_may(3, 3), "a client in the console's session");
+    CK(!session_may(2, 1) && !session_may(0, 0) && !session_may(0, 1) && !session_may(0xFFFFFFFF, 0xFFFFFFFF) && !session_may(1, 0xFFFFFFFF),
+       "another session, session 0, or no console session: refused");
     g_relay[0] = 0; g_relay_drops = 0;
     CK(relay_note(0, RELAY_BYTES), "relay at the cap allowed");
     CK(!relay_note(0, 1) && g_relay_drops == 1, "relay over the cap refused and counted");
     relay_done(0, RELAY_BYTES);
     CK(relay_note(0, 1024), "relay after release allowed");
-    CK(client_image_ok(L"C:\\Program Files\\vslop-tools\\agent\\vslop-agent.exe"), "Program Files image accepted");
-    CK(client_image_ok(L"D:\\agent\\vslop-agent.exe"), "tools-disc image accepted");
-    CK(!client_image_ok(L"C:\\Users\\x\\Downloads\\vslop-agent.exe"), "Downloads image refused");
-    CK(!client_image_ok(L"C:\\Windows\\System32\\evil.exe"), "System32 image refused");
 #undef CK
+    fails += relay_selftest();
     if (fails) { printf("FAIL: agent service selftest: %d\n", fails); return 1; }
-    printf("PASS: agent service selftest (pipe allow-list, SDDL, fail-closed logon SID, relay caps, client image paths)\n");
+    printf("PASS: agent service selftest (pipe allow-list, SDDL, sessions, relay caps, the relay with real pipes)\n");
     return 0;
 }
 
@@ -1560,9 +1874,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     sendto_shortcut();
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
-    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!ag.body || !g_rd_ev || !g_wr_ev) return 1;
+    if (!events_make() || !ag.body) return 1;
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof wc);
@@ -1576,8 +1888,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     AddClipboardFormatListener(g_wnd);
     say("started; files from the host go to %ls", g_dir);
     if (g_mode != MODE_STANDALONE && svc_running()) pipe_connect();
-    else port_open();
-    SetTimer(g_wnd, TIMER_PORT, 5000, NULL);
+    else port_try();
+    SetTimer(g_wnd, TIMER_PORT, 1000, NULL);   /* the port or the Hyper-V socket, with port_try()'s backoff */
 
     for (;;) {
         int busy = ag.connected && ag.hello && (ag.qn || (ag.out.active && !ag.out.ended));
@@ -1591,6 +1903,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             if (h == g_rd_ev && g_rd_pending) { read_done(); continue; }
             if (h == g_pipe_ev && g_pipe_pending) { pipe_read_done(); continue; }
         }
+        if (r == WAIT_FAILED) Sleep(50);   /* never a busy loop */
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { port_close(); if (g_pipe != INVALID_HANDLE_VALUE) pipe_close(); return 0; }
@@ -1603,7 +1916,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 
 #else
 /* ================================================================ Linux */
-static int g_port = -1, g_lsock = -1;
+#include "winlist_x11.h"
+#include "clip_x11.h"
+static int g_port = -1, g_lsock = -1;   /* the port, or the vsock connection (g_vsock) */
+static int g_vsock;                       /* g_port is the Hyper-V socket, as AF_VSOCK */
+static unsigned g_vs_cid = 2, g_vs_port = AGP_HVSOCK_PORT;   /* the host (VMADDR_CID_HOST); --vsock CID:PORT */
+static int g_vs_only;                     /* --vsock given: no port search (tests) */
 static char g_dir[4096], g_port_path[512], g_sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 static enum { CLIP_NONE, CLIP_X11, CLIP_WAYLAND, CLIP_FILE } g_clip;
 static char g_clip_file[4096];
@@ -1611,6 +1929,21 @@ static int g_in_fd = -1, g_out_fd = -1;
 static char g_in_part[64];
 static char g_port_why[640];          /* why there is no port now, for "status" */
 static int g_dirfd = -1;
+/* SIGTERM/SIGINT: leave the loop, close the port, exit 0. Installed
+ * without SA_RESTART (stop_signals()), so a read or wait that blocks
+ * (a clipboard helper that hangs) returns EINTR and sees this. */
+static volatile sig_atomic_t g_stop;
+static void on_sig(int s) { (void)s; g_stop = 1; }
+static void stop_signals(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sig;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+}
 
 static void say(const char *fmt, ...)
 {
@@ -1647,10 +1980,42 @@ static int find_port(char *out, size_t cap)
 }
 static void port_close(void)
 {
-    if (g_port >= 0) { close(g_port); say("port closed"); }
+    if (g_port >= 0) { close(g_port); say("%s closed", g_vsock ? "Hyper-V socket" : "port"); }
     g_port = -1;
+    g_vsock = 0;
     ag.connected = 0;
     session_end();
+}
+/* The Hyper-V socket (docs/GUEST_AGENT.md "Transports"): vslop's HCS
+ * engine listens on AGP_HVSOCK_PORT; in a Hyper-V VM the kernel's hv_sock
+ * reaches it as AF_VSOCK, CID 2. Connects within VA_CONNECT_MS. 1 = g_port
+ * is the socket; 0 = why says why. */
+#define VA_CONNECT_MS 2000
+static int vsock_open(char *why, size_t n)
+{
+    int s = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (s < 0) { snprintf(why, n, "%s", strerror(errno)); return 0; }
+    struct sockaddr_vm a;
+    memset(&a, 0, sizeof a);
+    a.svm_family = AF_VSOCK;
+    a.svm_cid = g_vs_cid;
+    a.svm_port = g_vs_port;
+    int r = connect(s, (struct sockaddr *)&a, sizeof a), e = r ? errno : 0;
+    if (r && e == EINPROGRESS) {
+        struct pollfd pf = { s, POLLOUT, 0 };
+        socklen_t el = sizeof e;
+        r = poll(&pf, 1, VA_CONNECT_MS);
+        if (r == 0) e = ETIMEDOUT;
+        else if (r < 0 || getsockopt(s, SOL_SOCKET, SO_ERROR, &e, &el)) e = errno;
+    }
+    if (e || fcntl(s, F_SETFL, fcntl(s, F_GETFL) & ~O_NONBLOCK)) {
+        snprintf(why, n, "%s", strerror(e ? e : errno));
+        close(s);
+        return 0;
+    }
+    g_port = s;
+    g_vsock = 1;
+    return 1;
 }
 static int port_open(void)
 {
@@ -1658,9 +2023,20 @@ static int port_open(void)
     if (g_port >= 0) return 1;
     char why[sizeof g_port_why];
     if (g_port_path[0]) snprintf(p, sizeof p, "%s", g_port_path);
-    else if (!find_port(p, sizeof p)) {
-        snprintf(g_port_why, sizeof g_port_why, "no agent port in this VM: start vslop with -agent (or -guest-tools)");
-        return 0;
+    else if (g_vs_only || !find_port(p, sizeof p)) {   /* no port: the Hyper-V socket (vslop's HCS engine) */
+        char e[200];
+        if (!vsock_open(e, sizeof e)) {
+            snprintf(why, sizeof why, "no agent port in this VM (start vslop with -agent, or -guest-tools) and no host on "
+                     "the Hyper-V socket (vsock CID %u port %u: %s)", g_vs_cid, g_vs_port, e);
+            if (strcmp(why, g_port_why)) say("%s", why);   /* once per reason */
+            memcpy(g_port_why, why, sizeof why);
+            return 0;
+        }
+        g_port_why[0] = 0;
+        ag.connected = 1;
+        say("connected to the host's Hyper-V socket (vsock CID %u port %u)", g_vs_cid, g_vs_port);
+        session_start();
+        return 1;
     }
     g_port = open(p, O_RDWR | O_CLOEXEC | O_NOCTTY);
     if (g_port < 0) {
@@ -1683,7 +2059,7 @@ static int port_write(const void *p, size_t n)
     const uint8_t *b = (const uint8_t *)p;
     while (n && g_port >= 0) {
         ssize_t k = write(g_port, b, n > 32768 ? 32768 : n);
-        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && errno == EINTR && !g_stop) continue;
         if (k <= 0) { say("writing the port failed: %s", k < 0 ? strerror(errno) : "closed"); port_close(); return 0; }
         b += k; n -= (size_t)k;
     }
@@ -1726,7 +2102,7 @@ static int run_io(char *const argv[], const char *in, size_t in_n, char **out, s
                 b = nb; cap *= 2;
             }
             ssize_t k = read(pout[0], b + n, cap - n);
-            if (k < 0 && errno == EINTR) continue;
+            if (k < 0 && errno == EINTR && !g_stop) continue;
             if (k <= 0) break;
             n += (size_t)k;
         }
@@ -1736,7 +2112,11 @@ static int run_io(char *const argv[], const char *in, size_t in_n, char **out, s
     }
     int st = 0;
     /* xclip -i and wl-copy stay behind to serve the text: they fork first */
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    /* stopping: our own helper; do not wait on one that hangs */
+    if (g_stop) kill(pid, SIGKILL);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        if (g_stop) kill(pid, SIGKILL);
+    }
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 static int have_prog(const char *p)
@@ -1751,6 +2131,49 @@ static int have_prog(const char *p)
         path += k + (path[k] == ':');
     }
     return 0;
+}
+/* The clipboard on Wayland. With data-control wl-paste is run once a second;
+ * without it (GNOME) that would open a window and take the focus each time,
+ * so there the text goes through XWayland (clip_x11.h), which says when it
+ * changed, and wl-paste is never run. */
+static int g_wl_dc = -1;                  /* the compositor has data-control: 1/0; -1: not known */
+static XClip g_xc = { .fd = -1 };
+static uint32_t g_xc_wait = RETRY_MIN_MS; /* the next attempt: 1, 2, 4 ... 16 s after one that failed */
+static uint64_t g_xc_at;
+static char g_xc_why[160];
+static void xc_text(char *t, size_t n) { n = crlf_to_lf(t, n); clip_changed(t, n); }
+static void xc_failed(uint64_t now, const char *why)
+{
+    g_xc_at = now + g_xc_wait;
+    if (g_xc_wait < RETRY_MAX_MS) g_xc_wait *= 2;
+    if (strcmp(why, g_xc_why)) say("clipboard: not shared until XWayland, which this desktop needs for it, is there: %s", why);
+    snprintf(g_xc_why, sizeof g_xc_why, "%s", why);   /* once per reason */
+}
+static void clip_xwayland(uint64_t now)
+{
+    static int had_hello, ready;
+    int want = g_port >= 0 && ag.hello && !ag.no_clip;
+    if (want && !had_hello) g_xc.changed = 1;   /* a new session: the host gets what is on the clipboard */
+    had_hello = want;
+    if (g_xc.fd < 0) {
+        char why[sizeof g_xc_why];
+        if (!want || now < g_xc_at) return;
+        if (g_wl_dc < 0) g_wl_dc = wl_data_control(getenv("WAYLAND_DISPLAY"), getenv("XDG_RUNTIME_DIR"));
+        if (g_wl_dc > 0) return;
+        ready = 0;
+        if (!xc_open(&g_xc, getenv("DISPLAY"), getenv("XAUTHORITY"), now, xc_text, why, sizeof why)) { xc_failed(now, why); return; }
+    }
+    xc_tick(&g_xc, now, want);
+    if (g_xc.phase == XC_READY && !ready && !g_xc.dead) {
+        ready = 1;
+        g_xc_why[0] = 0;
+        say("clipboard: through XWayland");
+    }
+    if (ready && now - g_xc.t0 > RETRY_MAX_MS) g_xc_wait = RETRY_MIN_MS;   /* it stayed: reconnect quickly next time */
+    if (g_xc.dead) {
+        xc_close(&g_xc);
+        xc_failed(now, ready ? "XWayland ended" : "XWayland refused the connection");
+    }
 }
 static void clip_set(const char *t, size_t n)
 {
@@ -1771,6 +2194,7 @@ static void clip_set(const char *t, size_t n)
         char *a[] = { "xclip", "-selection", "clipboard", "-i", NULL };
         run_io(a, t, n, NULL, NULL);
     } else if (g_clip == CLIP_WAYLAND) {
+        if (xc_set(&g_xc, t, n)) return;   /* no window; else wl-copy, on GNOME one short one */
         char *a[] = { "wl-copy", NULL };
         run_io(a, t, n, NULL, NULL);
     }
@@ -1788,7 +2212,7 @@ static void clip_poll(void)
     } else if (g_clip == CLIP_X11) {
         char *a[] = { "xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING", NULL };
         if (run_io(a, NULL, 0, &t, &n) != 0) { free(t); t = NULL; }
-    } else if (g_clip == CLIP_WAYLAND) {
+    } else if (g_clip == CLIP_WAYLAND && g_wl_dc > 0) {
         char *a[] = { "wl-paste", "-n", "-t", "text/plain;charset=utf-8", NULL };
         if (run_io(a, NULL, 0, &t, &n) != 0) { free(t); t = NULL; }
     }
@@ -2143,8 +2567,111 @@ static void out_close(void)
     g_out_fd = -1;
 }
 static void files_arrived(void) { ag.received_batch = 0; }
+/* xdg-open on the folder, on a desktop only, not waited for (a second fork:
+ * no zombie); the folder is ours, nothing received is opened. */
+static void folder_show(void)
+{
+    const char *d = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY");
+    if (!((d && *d) || (w && *w)) || !have_prog("xdg-open")) return;
+    pid_t p = fork();
+    if (p < 0) return;
+    if (p == 0) {
+        if (fork() == 0) {
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+            char *const av[] = { (char *)"xdg-open", g_dir, NULL };
+            execvp(av[0], av);
+        }
+        _exit(0);
+    }
+    while (waitpid(p, NULL, 0) < 0 && errno == EINTR) {}
+}
 
-/* ---- "vslop-agent send": a socket only this user can reach */
+/* ---- seamless: the windows of an X11 desktop through wmctrl, xwininfo
+ * and xprop (winlist_x11.h parses their text). A Wayland session cannot
+ * list other programs' windows: no cap there (docs/SEAMLESS_DESIGN.md). */
+static int win_can(void)
+{
+    static int can = -1;
+    if (can < 0) {
+        const char *d = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY"), *st = getenv("XDG_SESSION_TYPE");
+        can = d && *d && !(w && *w) && !(st && !strcmp(st, "wayland")) && have_prog("wmctrl") && have_prog("xwininfo");
+    }
+    return can;
+}
+static void win_props(const WlWin *v, WlProp *p)
+{
+    char id[16], *o = NULL;
+    size_t n = 0;
+    snprintf(id, sizeof id, "0x%x", (unsigned)v->id);
+    char *const a[] = { (char *)"xprop", (char *)"-id", id, (char *)"_NET_WM_WINDOW_TYPE", (char *)"_NET_WM_STATE",
+                        (char *)"_NET_FRAME_EXTENTS", (char *)"_GTK_FRAME_EXTENTS", NULL };
+    int r = run_io(a, NULL, 0, &o, &n);
+    p->id = v->id; p->w = v->w; p->h = v->h;
+    wl_parse_xprop(r == 0 ? o : NULL, p);   /* no xprop: a window without a frame */
+    free(o);
+}
+static int win_get(AgpWinList *l)
+{
+    static int sw, sh;
+    static unsigned polls;
+    char *o = NULL, *d = NULL;
+    size_t on = 0, dn = 0;
+    if (!sw || !(++polls % 10)) {   /* the screen's size: every 10th poll */
+        char *const av[] = { (char *)"xwininfo", (char *)"-root", NULL };
+        if (run_io(av, NULL, 0, &o, &on) != 0 || !o || !wl_root_size(o, &sw, &sh)) sw = sh = 0;
+        free(o); o = NULL;
+    }
+    if (!sw) return 0;
+    char *const ad[] = { (char *)"wmctrl", (char *)"-d", NULL };
+    char *const al[] = { (char *)"wmctrl", (char *)"-lG", NULL };
+    char *const at[] = { (char *)"xwininfo", (char *)"-root", (char *)"-tree", NULL };
+    static WlWin v[AGP_WIN_MAX];
+    static WlProp prop[AGP_WIN_MAX], old[AGP_WIN_MAX];
+    static uint32_t nold;
+    long cur = -2;
+    if (run_io(ad, NULL, 0, &d, &dn) == 0 && d) cur = wl_cur_desktop(d);
+    free(d); d = NULL;
+    int ok = cur >= 0 && run_io(al, NULL, 0, &o, &on) == 0 && o;   /* no current desktop: the last list stays */
+    uint32_t n = ok ? wl_parse_wmctrl(o, cur, v) : 0;
+    free(o);
+    if (!ok || run_io(at, NULL, 0, &d, &dn) != 0 || !d) { free(d); return 0; }
+    wl_parse_tree(d, v, n);
+    free(d);
+    /* xprop: a new window, one with a new size (maximized: another frame),
+     * one that was minimized (restored: it must show at once), and one
+     * more each poll in turn (minimized: its size stays) */
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = 0;
+        while (k < nold && old[k].id != v[i].id) k++;
+        if (k < nold && !old[k].hidden && old[k].w == v[i].w && old[k].h == v[i].h && i != (uint32_t)polls % n) { prop[i] = old[k]; continue; }
+        win_props(&v[i], &prop[i]);
+    }
+    memcpy(old, prop, n * sizeof *old);
+    nold = n;
+    wl_list(v, prop, n, sw, sh, l);
+    return 1;
+}
+static void win_watch_changed(void) {}   /* main()'s loop polls while watching */
+
+/* ---- "vslop-agent send": a socket only this user can reach. The client
+ * writes NUL-ended absolute paths, at most SEND_GROUP of them, and ends its
+ * side; "wait" before them asks for the outcome. The agent answers
+ * "refused WHY" (nothing queued), "queued..." or, to "wait", one line per
+ * file when it is over: "INDEX ok" or "INDEX no WHY". */
+#define SEND_GROUP 15                     /* paths of PATH_MAX: they fit listen_take()'s buffer */
+#define SEND_WAITERS 16
+static struct { int fd, left; } g_waiter[SEND_WAITERS];   /* left: files not over yet; 0: free */
+static void send_over(int tag, const char *why)
+{
+    if (!tag) return;
+    int w = (tag - 1) / SEND_GROUP;
+    char b[256];
+    int n = why ? snprintf(b, sizeof b, "%d no %s\n", (tag - 1) % SEND_GROUP, why) : snprintf(b, sizeof b, "%d ok\n", (tag - 1) % SEND_GROUP);
+    /* never waits for the client; one that is gone changes nothing */
+    if (send(g_waiter[w].fd, b, (size_t)n, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {}
+    if (--g_waiter[w].left == 0) close(g_waiter[w].fd);
+}
 static void sock_path(void)
 {
     const char *rt = getenv("XDG_RUNTIME_DIR");
@@ -2194,14 +2721,24 @@ static void listen_take(void)
         if (n == sizeof buf - 1) break;
     }
     buf[n] = 0;
-    int queued = 0;
-    for (size_t i = 0; i < n;) {
-        size_t k = strlen(buf + i);
-        if (k && buf[i] == '/') { queue_send(buf + i); queued++; }
-        i += k + 1;
-    }
     char r[800];
-    if (queued) snprintf(r, sizeof r, "%s", !ag.hello ? "not connected to the host now; queued\n" : "queued\n");
+    const char *path[SEND_QUEUE];
+    int queued = 0, wait = !strcmp(buf, "wait"), w = 0, most = wait ? SEND_GROUP : SEND_QUEUE;   /* an older "send" writes all at once */
+    for (size_t i = 0; i < n && queued < most; i += strlen(buf + i) + 1)
+        if (buf[i] == '/') path[queued++] = buf + i;
+    while (wait && w < SEND_WAITERS && g_waiter[w].left) w++;
+    r[0] = 0;
+    if (queued && ag.hello && !(ag.hcaps & AGP_CAP_FILES_FROM_GUEST)) snprintf(r, sizeof r, "refused %s\n", FILES_OFF);
+    else if (queued && wait && !ag.hello)
+        snprintf(r, sizeof r, "refused no connection to vslop on the host (%s)\n", g_port >= 0 ? "it has not answered" : g_port_why[0] ? g_port_why : "no port yet");
+    else if (queued && (w == SEND_WAITERS || ag.qn + queued > SEND_QUEUE)) snprintf(r, sizeof r, "refused too many files waiting\n");
+    else if (queued) {
+        if (wait) { g_waiter[w].fd = c; g_waiter[w].left = queued; }
+        for (int i = 0; i < queued; i++) queue_send(path[i], wait ? 1 + w * SEND_GROUP + i : 0);
+        if (wait) return;   /* send_over() answers and closes */
+    }
+    if (r[0]) {}
+    else if (queued) snprintf(r, sizeof r, "%s", !ag.hello ? "not connected to the host now; queued\n" : "queued\n");
     else if (ag.hello) snprintf(r, sizeof r, "connected to the host (clipboard: %s)\n",
                                 ag.no_clip ? "off" : g_clip == CLIP_WAYLAND ? "wayland" : g_clip == CLIP_X11 ? "x11" :
                                 g_clip == CLIP_FILE ? "file" : "none: no xclip or wl-clipboard");
@@ -2210,7 +2747,8 @@ static void listen_take(void)
     if (write(c, r, strlen(r)) < 0) {}
     close(c);
 }
-static int send_mode(int argc, char **argv)
+/* Connected to the running agent, or -1. */
+static int send_connect(void)
 {
     sock_path();
     struct sockaddr_un a;
@@ -2218,34 +2756,227 @@ static int send_mode(int argc, char **argv)
     a.sun_family = AF_UNIX;
     snprintf(a.sun_path, sizeof a.sun_path, "%s", g_sock_path);
     int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a)) {
-        fprintf(stderr, "vslop-agent send: the agent is not running (no %s)\n", g_sock_path);
-        return 1;
-    }
-    int status = argc >= 2 && !strcmp(argv[1], "status");
-    for (int i = 2; i < argc && !status; i++) {
-        char *rp = realpath(argv[i], NULL);
-        struct stat st;
-        if (!rp || stat(rp, &st) || !S_ISREG(st.st_mode)) { fprintf(stderr, "vslop-agent send: %s: not a file\n", argv[i]); free(rp); continue; }
-        if (write(s, rp, strlen(rp) + 1) < 0) { free(rp); break; }
-        free(rp);
-    }
+    if (s >= 0 && g_sock_path[0] && !connect(s, (struct sockaddr *)&a, sizeof a)) return s;
+    if (s >= 0) close(s);
+    return -1;
+}
+static int status_mode(void)
+{
+    int s = send_connect();
+    if (s < 0) { fprintf(stderr, "vslop-agent status: the agent is not running (no %s)\n", g_sock_path); return 1; }
     shutdown(s, SHUT_WR);
     char r[1024];
     size_t got = 0;
-    for (;;) {
-        ssize_t k = read(s, r + got, sizeof r - 1 - got);
-        if (k <= 0 || (got += (size_t)k) == sizeof r - 1) break;
-    }
+    for (ssize_t k; got < sizeof r - 1 && (k = read(s, r + got, sizeof r - 1 - got)) > 0;) got += (size_t)k;
     r[got] = 0;
     fputs(r, stdout);
     close(s);
-    if (status) return !strncmp(r, "connected", 9) ? 0 : 3;
+    return !strncmp(r, "connected", 9) ? 0 : 3;
+}
+/* file:///a%20b -> /a b, in a new string; NULL: not a file here */
+static char *uri_path(const char *u)
+{
+    if (strncmp(u, "file://", 7)) return NULL;
+    u += 7;
+    if (!strncmp(u, "localhost/", 10)) u += 9;
+    if (*u != '/') return NULL;
+    char *p = strdup(u), *o = p;
+    for (const char *q = u; p && *q; q++) {
+        unsigned v = (unsigned char)*q;
+        if (*q == '%') {
+            char h[3] = { q[1], q[1] ? q[2] : 0, 0 };
+            if (strspn(h, "0123456789abcdefABCDEF") != 2 || !(v = (unsigned)strtoul(h, NULL, 16))) { free(p); return NULL; }
+            q += 2;
+        }
+        *o++ = (char)v;
+    }
+    if (p) *o = 0;
+    return p;
+}
+typedef struct { const char *arg; char *path, *why; } SendFile;   /* why: not sent; NULL: sent (or queued) */
+/* At most SEND_GROUP files to the agent; fills in why. 1 = queued only: the
+ * outcome is not known (not asked for, or an agent from before "wait"). */
+static int send_group(SendFile **f, int n, int wait)
+{
+    char r[8192], *l = r;
+    size_t got = 0;
+    int s = send_connect(), ok = s >= 0, over[SEND_GROUP] = { 0 };
+    const char *all = "the guest agent is not running for this user (log in again, or run install.sh from the guest tools disc)";
+    if (ok && wait) ok = send(s, "wait", 5, MSG_NOSIGNAL) == 5;
+    for (int i = 0; i < n && ok; i++) {
+        size_t k = strlen(f[i]->path) + 1;
+        ok = send(s, f[i]->path, k, MSG_NOSIGNAL) == (ssize_t)k;
+    }
+    if (s >= 0) {
+        shutdown(s, SHUT_WR);
+        for (ssize_t k; got < sizeof r - 1 && ((k = read(s, r + got, sizeof r - 1 - got)) > 0 || (k < 0 && errno == EINTR));) if (k > 0) got += (size_t)k;
+        close(s);
+        all = "the guest agent stopped";
+    }
+    r[got] = 0;
+    if (got && !strncmp(r, "refused ", 8)) { r[strcspn(r, "\n")] = 0; all = r + 8; l = r + got; }
+    else if (got && (!wait || strstr(r, "queued\n"))) { fputs(r, stdout); return 1; }
+    while (*l) {
+        char *e = l + strcspn(l, "\n"), *t;
+        int more = *e != 0;
+        *e = 0;
+        long i = strtol(l, &t, 10);
+        if (t != l && i >= 0 && i < n && !over[i]) {
+            if (!strcmp(t, " ok")) over[i] = 1;
+            else if (!strncmp(t, " no ", 4)) { over[i] = 1; f[i]->why = strdup(t + 4); }
+        }
+        l = e + more;
+    }
+    for (int i = 0; i < n; i++) if (!over[i]) f[i]->why = strdup(all);
     return 0;
 }
+/* A file's name fit to show: agp_name_clean()'s (no control characters,
+ * none of a notification's markup). */
+static void send_shown(const SendFile *f, char out[AGP_NAME_OUT + 1])
+{
+    const char *p = f->path ? f->path : f->arg, *b = strrchr(p, '/');
+    if (b && b[1]) p = b + 1;
+    if (!agp_name_clean((const uint8_t *)p, strlen(p), out)) snprintf(out, AGP_NAME_OUT + 1, "(a file)");
+    for (char *c = out; *c; c++) if (*c == '&') *c = '+';
+}
+/* The outcome as a desktop notification, by a program that is there; none
+ * of them is given to a shell. */
+static void send_notify(const SendFile *f, int n, int bad, int queued)
+{
+    char sum[AGP_NAME_OUT + 80], body[AGP_NAME_OUT + 400] = "", nm[AGP_NAME_OUT + 1], one[sizeof sum + sizeof body + 2];
+    const char *did = queued ? "Queued for" : "Sent to";
+    int i = 0;
+    while (bad && i < n && !f[i].why) i++;
+    if (n) send_shown(&f[i], nm);
+    if (!n) { snprintf(sum, sizeof sum, "Nothing sent to the VirtualSlop host"); snprintf(body, sizeof body, "No file was chosen."); }
+    else if (n == 1) snprintf(sum, sizeof sum, "%s the VirtualSlop host: %s", bad ? "Not sent to" : did, nm);
+    else if (!bad) snprintf(sum, sizeof sum, "%s the VirtualSlop host: %d files", did, n);
+    else snprintf(sum, sizeof sum, "%s the VirtualSlop host: %d of %d files", did, n - bad, n);
+    if (bad && n == 1) snprintf(body, sizeof body, "%s", f[i].why);
+    else if (bad == 1) snprintf(body, sizeof body, "Not sent: %s: %s", nm, f[i].why);
+    else if (bad) snprintf(body, sizeof body, "Not sent: %s and %d more: %s", nm, bad - 1, f[i].why);
+    char *ns[] = { "notify-send", "-a", "VirtualSlop", "-i", bad || !n ? "dialog-warning" : "dialog-information", sum, body, NULL };
+    if (!run_io(ns, NULL, 0, NULL, NULL)) return;
+    snprintf(one, sizeof one, "%s%s%s", sum, body[0] ? "\n" : "", body);
+    char *kd[] = { "kdialog", "--title", "VirtualSlop", "--passivepopup", one, "10", NULL };
+    run_io(kd, NULL, 0, NULL, NULL);
+}
+/* vslop-agent send [--wait] [--notify] [--uri] [--] FILE...
+ *   --wait    until the host has every file, each outcome printed; not
+ *             connected: nothing is queued
+ *   --notify  --wait, and the outcome as a desktop notification (the file
+ *             managers' entries, tools/guest-tools/linux/file-manager)
+ *   --uri     each FILE is a file:// URI
+ * Exit status: 0 all sent (without --wait: queued), 1 not. */
+static int send_mode(int argc, char **argv)
+{
+    int wait = 0, notify = 0, uri = 0, queued = 0, n = 0, bad = 0, i = 2;
+    for (; i < argc; i++) {
+        if (!strcmp(argv[i], "--wait")) wait = 1;
+        else if (!strcmp(argv[i], "--notify")) wait = notify = 1;
+        else if (!strcmp(argv[i], "--uri")) uri = 1;
+        else { if (!strcmp(argv[i], "--")) i++; break; }
+    }
+    SendFile *f = (SendFile *)calloc((size_t)(argc - i) + 1, sizeof *f), *g[SEND_GROUP];
+    if (!f) return 1;
+    for (; i < argc; i++, n++) {
+        struct stat st;
+        char *p = uri ? uri_path(argv[i]) : NULL;
+        f[n].arg = argv[i];
+        if (!uri || p) f[n].path = realpath(p ? p : argv[i], NULL);
+        if (uri && !p) f[n].why = strdup("not a file on this computer");
+        else if (!f[n].path || stat(f[n].path, &st)) f[n].why = strdup(strerror(errno));
+        else if (S_ISDIR(st.st_mode)) f[n].why = strdup("a folder; zip it first");
+        else if (!S_ISREG(st.st_mode)) f[n].why = strdup("not a file");
+        free(p);
+    }
+    for (int k = 0, m = 0; k <= n; k++) {
+        if (k < n && !f[k].why) g[m++] = &f[k];
+        if (m && (k == n || m == SEND_GROUP)) { queued |= send_group(g, m, wait); m = 0; }
+    }
+    for (int k = 0; k < n; k++) {
+        if (f[k].why) { bad++; fprintf(stderr, "vslop-agent send: %s: %s\n", f[k].arg, f[k].why); }
+        else if (wait && !queued) printf("sent %s\n", f[k].arg);
+    }
+    if (!n) fprintf(stderr, "vslop-agent send: no file given\n");
+    if (notify) send_notify(f, n, bad, queued);
+    for (int k = 0; k < n; k++) { free(f[k].path); free(f[k].why); }
+    free(f);
+    return bad || !n;
+}
 
-static volatile sig_atomic_t g_stop;
-static void on_sig(int s) { (void)s; g_stop = 1; }
+/* ---- the screen's size (X11). The VM window's new size reaches the guest
+ * as the virtual connector's preferred mode, which GNOME switches to and
+ * Xfce does not. When that mode changed and RESIZE_WAIT_MS later (on Xfce:
+ * at once) the screen
+ * still has another one, "xrandr --output NAME --auto" sets it. Only a
+ * change counts: a mode the user picked stays until the window is resized. */
+#define RESIZE_WAIT_MS 1500
+static const char *g_drm = "/sys/class/drm";
+static int g_resize;
+static uint32_t g_resize_wait = RESIZE_WAIT_MS;
+static struct { char name[64]; unsigned w, h; uint64_t due; } g_rs;   /* the last size seen; due: look at the screen then (0: no) */
+
+/* The one connected virtual connector and its preferred (first) mode. 1 = found */
+static int drm_preferred(char *name, size_t cap, unsigned *w, unsigned *h)
+{
+    int n = 0;
+    DIR *d = opendir(g_drm);
+    if (!d) return 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        const char *v = strstr(e->d_name, "-Virtual-");
+        char p[4600], b[64] = "";
+        unsigned mw, mh;
+        if (strncmp(e->d_name, "card", 4) || !v || strlen(v + 1) >= cap) continue;
+        if (strspn(v + 9, "0123456789") != strlen(v + 9)) continue;
+        snprintf(p, sizeof p, "%s/%s/modes", g_drm, e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        int ok = fgets(b, sizeof b, f) && sscanf(b, "%5ux%5u", &mw, &mh) == 2 && mw && mh;   /* no line: not connected */
+        fclose(f);
+        if (!ok) continue;
+        snprintf(name, cap, "%s", v + 1);
+        *w = mw; *h = mh;
+        n++;
+    }
+    closedir(d);
+    return n == 1;   /* several screens: their layout is the user's */
+}
+/* The size X shows on that output now ("NAME connected [primary] WxH+X+Y"). 1 = known */
+static int x11_size(const char *name, unsigned *w, unsigned *h)
+{
+    char *a[] = { "xrandr", "--current", NULL }, *t = NULL;
+    size_t n = 0, k = strlen(name);
+    int ok = 0;
+    if (run_io(a, NULL, 0, &t, &n) == 0 && t)
+        for (char *l = t; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            if (strncmp(l, name, k) || strncmp(l + k, " connected ", 11)) continue;
+            l += k + 11;
+            if (!strncmp(l, "primary ", 8)) l += 8;
+            ok = sscanf(l, "%5ux%5u+", w, h) == 2;
+            break;
+        }
+    free(t);
+    return ok;
+}
+static void resize_poll(uint64_t now)
+{
+    char name[64];
+    unsigned w, h, cw, ch;
+    if (!drm_preferred(name, sizeof name, &w, &h)) return;
+    if (w != g_rs.w || h != g_rs.h || strcmp(name, g_rs.name)) {
+        int first = !g_rs.w;
+        snprintf(g_rs.name, sizeof g_rs.name, "%s", name);
+        g_rs.w = w; g_rs.h = h;
+        g_rs.due = first ? 0 : now + g_resize_wait;   /* the desktop's own turn first */
+    }
+    if (!g_rs.due || now < g_rs.due) return;
+    g_rs.due = 0;
+    if (!x11_size(name, &cw, &ch) || (cw == w && ch == h)) return;
+    char *a[] = { "xrandr", "--output", name, "--auto", NULL };
+    int r = run_io(a, NULL, 0, NULL, NULL);
+    say("screen %s: %ux%u -> %ux%u%s", name, cw, ch, w, h, r ? ": xrandr failed" : "");
+}
 
 static uint64_t now_ms(void)
 {
@@ -2256,7 +2987,8 @@ static uint64_t now_ms(void)
 
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && (!strcmp(argv[1], "send") || !strcmp(argv[1], "status"))) return send_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "send")) return send_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "status")) return status_mode();
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("vslop-agent %s\n", VSLOP_VERSION); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "--clock-service")) {
         for (int i = 2; i < argc; i++) {
@@ -2280,6 +3012,7 @@ int main(int argc, char **argv)
         return r == AGP_R_OK ? 0 : 1;
     }
     const char *clip = NULL, *home = getenv("HOME");
+    int no_resize = 0;
     if (home && *home) {
         char dl[4096];
         struct stat st;
@@ -2293,12 +3026,27 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--once-hello")) ag.once_hello = 1;
         else if (!strcmp(argv[i], "--no-power")) ag.no_power = 1;
         else if (!strcmp(argv[i], "--no-time")) ag.no_time = 1;
+        else if (!strcmp(argv[i], "--no-resize")) no_resize = 1;
+        else if (!strcmp(argv[i], "--drm") && i + 1 < argc) g_drm = argv[++i];
+        else if (!strcmp(argv[i], "--no-open")) ag.no_open = 1;
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) snprintf(g_dir, sizeof g_dir, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--vsock") && i + 1 < argc) {   /* CID:PORT, only the Hyper-V socket (tests: 1 = this machine) */
+            char *e = NULL;
+            errno = 0;
+            unsigned long c = strtoul(argv[++i], &e, 10), pt = 0;
+            if (!errno && e && *e == ':' && e[1] >= '0' && e[1] <= '9') pt = strtoul(e + 1, &e, 10);
+            if (errno || !e || *e || c < 1 || c > 0xFFFFFFFEul || pt < 1 || pt > 0xFFFFFFFEul) {
+                fprintf(stderr, "vslop-agent: --vsock CID:PORT\n");
+                return 2;
+            }
+            g_vs_cid = (unsigned)c; g_vs_port = (unsigned)pt; g_vs_only = 1;
+        }
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
-        else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH] [--clip x11|wayland|none|file:PATH] [--no-files] [--no-clip]\n"
-                               "                   [--no-power] [--no-time]\n"
-                               "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
+        else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH | --vsock CID:PORT] [--clip x11|wayland|none|file:PATH]\n"
+                               "                   [--no-files] [--no-clip]\n"
+                               "                   [--no-power] [--no-time] [--no-resize] [--no-open]\n"
+                               "       vslop-agent send [--wait] [--notify] [--uri] [--] FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }
     else if (clip && !strcmp(clip, "x11")) g_clip = CLIP_X11;
@@ -2311,41 +3059,52 @@ int main(int argc, char **argv)
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
     if (!ag.body) return 1;
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGTERM, on_sig);
-    signal(SIGINT, on_sig);
+    stop_signals();
     listen_start();
     say("files from the host go to %s", g_dir);
-    uint64_t last_try = 0, last_clip = 0;
+    const char *xd = getenv("DISPLAY"), *wd = getenv("WAYLAND_DISPLAY");
+    g_resize = !no_resize && xd && *xd && !(wd && *wd) && have_prog("xrandr");
+    const char *de = getenv("XDG_CURRENT_DESKTOP");
+    if (de && strstr(de, "XFCE")) g_resize_wait = 0;   /* it never switches itself */
+    uint64_t last_clip = 0, last_rs = 0;
     static uint8_t buf[65536];
     while (!g_stop) {
         uint64_t now = now_ms();
-        if (g_port < 0 && now - last_try >= 2000) {
-            last_try = now;
+        if (g_port < 0 && !g_stop && retry_due(now)) {   /* with a backoff: 1, 2, 4 ... 16 s */
+            retry_tried(now);
             port_open();
         }
         int busy = g_port >= 0 && ag.hello && (ag.qn || (ag.out.active && !ag.out.ended));
-        struct pollfd pf[2];
+        struct pollfd pf[3];
         int np = 0;
+        if (g_clip == CLIP_WAYLAND && g_wl_dc <= 0) clip_xwayland(now);
         if (g_port >= 0) { pf[np].fd = g_port; pf[np].events = POLLIN; np++; }
         if (g_lsock >= 0) { pf[np].fd = g_lsock; pf[np].events = POLLIN; np++; }
+        if (g_xc.fd >= 0) { pf[np].fd = g_xc.fd; pf[np].events = POLLIN; np++; }
         int r = poll(pf, (nfds_t)np, busy ? 0 : 250);
         if (r < 0 && errno != EINTR) break;
         for (int i = 0; r > 0 && i < np; i++) {
             if (!pf[i].revents) continue;
             if (pf[i].fd == g_lsock) { listen_take(); continue; }
+            if (pf[i].fd == g_xc.fd) { xc_read(&g_xc, now_ms()); continue; }
             ssize_t k = read(g_port, buf, sizeof buf);
             if (k < 0 && (errno == EINTR || errno == EAGAIN)) continue;
             if (k <= 0) { port_close(); continue; }   /* the host went away */
             if (!on_bytes(buf, (size_t)k)) port_close();
             if (ag.once_hello && ag.hello) return 0;
         }
-        if (g_port >= 0 && ag.hello && g_clip != CLIP_NONE && !ag.no_clip && now - last_clip >= 1000) {
+        if (g_port >= 0 && !g_stop && ag.hello && g_clip != CLIP_NONE && !ag.no_clip && now - last_clip >= 1000) {
             last_clip = now;
             clip_poll();
         }
+        if (g_resize && now - last_rs >= 200) { last_rs = now; resize_poll(now); }
+        static uint64_t last_win;
+        if (g_port >= 0 && ag.win.watching && now - last_win >= 500) { last_win = now; win_send(0); }   /* seamless: a few short programs a poll */
         if (busy) out_step();
     }
+    if (g_stop) say("stopping (signal)");
     if (g_lsock >= 0) unlink(g_sock_path);
+    xc_close(&g_xc);
     port_close();
     return 0;
 }

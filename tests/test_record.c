@@ -318,10 +318,10 @@ static void unit(const char *dir)
 
     /* 10. the control port: screenshot and record through ctl_media */
     CHECK(ctl_media != NULL, "ctl_media set");
-    CHECK(ctl_media->screenshot("shot1", msg, sizeof msg) && strstr(msg, "shot1.png"), "screenshot NAME");
-    CHECK(!ctl_media->screenshot("shot1", msg, sizeof msg) && strstr(msg, "already exists"), "screenshot no overwrite");
-    CHECK(!ctl_media->screenshot("x.jpg", msg, sizeof msg), "screenshot only png");
-    CHECK(ctl_media->screenshot("", msg, sizeof msg) && strstr(msg, ".png"), "screenshot timestamped");
+    CHECK(ctl_media->screenshot(0, "shot1", msg, sizeof msg) && strstr(msg, "shot1.png"), "screenshot NAME");
+    CHECK(!ctl_media->screenshot(0, "shot1", msg, sizeof msg) && strstr(msg, "already exists"), "screenshot no overwrite");
+    CHECK(!ctl_media->screenshot(0, "x.jpg", msg, sizeof msg), "screenshot only png");
+    CHECK(ctl_media->screenshot(0, "", msg, sizeof msg) && strstr(msg, ".png"), "screenshot timestamped");
     char ss[600];
     host_record_stat(ss, sizeof ss);
     CHECK(!strncmp(ss, "record: not recording", 21), "stat line: %s", ss);

@@ -1,4 +1,4 @@
-# Guest agent: clipboard, file transfer, addresses, shutdown, clock
+# Guest agent: clipboard, file transfer and drag and drop, addresses, shutdown, clock
 
 Design for shared clipboard (text) and file transfer in both directions
 between the host and a Windows or Linux guest (branch feature/guest-agent,
@@ -46,7 +46,47 @@ off` or `-noagent` turns it off (`agent = off` in `-config`), and under
   working folder (for vslop-manager and vslop_mgr.py: the VM's folder),
   made on first use. Named by the owner only (docs/CODING.md 2.7).
 - `-agent-clip both|to-guest|from-guest|off` (default both).
-- `-agent-files both|to-guest|from-guest|off` (default both).
+- `-agent-files both|to-guest|from-guest|off` (default off since 0.7.0;
+  vm.cfg `agent-files`, the manager's Settings > Shared folders > "Drag
+  and drop"). Off, the window takes no drops, `drop` is refused and the
+  host refuses every file the guest sends, so a guest can put no file on
+  the host unless the owner turned it on for that VM.
+
+## Transports
+
+One protocol, two transports (docs/ENGINES.md: one guest tools package,
+one guest channel):
+
+| Engine | Host | Guest |
+| --- | --- | --- |
+| native | the virtio-serial port above (`agent_init()`) | `\\.\Global\org.virtualslop.agent.0`, `/dev/virtio-ports/org.virtualslop.agent.0` |
+| `-engine hcs` | a Hyper-V socket: service port `AGP_HVSOCK_PORT` = 50126 (`HCS_PORT_AGENT`), service id `0000c3ce-facb-11e6-bd58-64006a7986d3`, listened on bound to the VM's own id (`src/host/agent_hvsock_win.c`) | Windows: `AF_HYPERV` to `HV_GUID_PARENT`, that service id; Linux: `AF_VSOCK` to CID 2 (the host), port 50126 (the kernel's `hv_sock`) |
+
+The guest agent uses the port when it is there and the Hyper-V socket
+otherwise (a port that is there but refuses, such as access denied, is not
+passed over). It retries with a backoff: 1, 2, 4 ... 16 s between
+attempts while nothing answers, back to 1 s once the host said hello (a
+host that accepts and drops the connection makes no tight loop either).
+Windows connects within 2 s (`HVSOCKET_CONNECT_TIMEOUT`); its ws2_32
+functions are looked up at run time from System32, as wtsapi32's, so
+every build line links the agent unchanged. Linux: `--vsock CID:PORT` uses
+only the socket (tests: CID 1 is the machine itself).
+
+On the host, `src/ctl/agent.c` takes its transport through a seam
+(`AgentTransport` in agent.h: one write function that never waits, and
+the events open, bytes, room, poll), so both transports run the same
+session, parsers and limits. `src/ctl/agent_stream.c` runs a connected
+stream: one connection at a time on the listener's thread, at most 64 KB
+read per wake and handed to agent.c under the device lock, writes cut
+short when the socket is full and continued when it takes bytes again
+(room), a poll every 50 ms. A session is one connection: when it ends,
+a half-received file is deleted and waiting requests end, as when the
+port closes. The listener accepts the next connection only after the
+current one ended, at most four a second. With HCS the control port's
+`agent`, `clipboard` and `drop` work as with the native engine, and the
+VM window's Devices > Send files, Open received files and the clipboard
+(`src/agent_win.h`, shared by both windows) do too. Snapshots do not
+apply (HCS has none).
 
 ## Protocol (src/ctl/agent_proto.h)
 
@@ -71,8 +111,14 @@ guest). Types:
 | 10   | POWER       | u32 id, u32 action (1 power off, 2 restart)            | host      |
 | 11   | TIME_SET    | u32 id, u32 nanoseconds, u64 seconds since 1970 (UTC)  | host      |
 | 12   | REPLY       | u32 id, u16 the request's type, u16 status             | guest     |
+| 13   | DROP_BEGIN  | u32 batch (not 0), u32 files (1..4096)                 | host      |
+| 14   | DROP_END    | u32 batch, u32 files received well (0..4096)           | host      |
+| 15   | WIN_WATCH   | u32 on (0 or 1)                                        | host      |
+| 16   | WIN_LIST    | u32 seq, u16 screen w, u16 screen h (1..16384), u16 count (0..64), u16 0, count x (i32 x, i32 y, u32 w, u32 h) | guest |
 
-HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
+HELLO's version: 3 since 0.7.0 (protocol 3 adds DROP_BEGIN/DROP_END,
+the FILE_DONE status 9, "too many files", and seamless mode's
+WIN_WATCH/WIN_LIST). HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
 session starts - the guest opened the port, or a snapshot was loaded - and
 the guest agent answers with its own; the host answers a guest's HELLO
 with flag 0. The session counts as up once the host has the guest's HELLO
@@ -80,7 +126,9 @@ with flag 0. The session counts as up once the host has the guest's HELLO
 
 caps: 1 clipboard to guest, 2 clipboard from guest, 4 files to guest,
 8 files from guest; protocol 2: 16 interfaces (INFO), 32 shutdown
-(POWER), 64 clock (TIME_SET), named only by the guest. The host's HELLO says what the owner allows
+(POWER), 64 clock (TIME_SET), named only by the guest; protocol 3: 128
+drop batches (DROP_BEGIN/DROP_END), 256 window lists (WIN_WATCH/WIN_LIST,
+seamless mode), both named only by the guest. The host's HELLO says what the owner allows
 (`-agent-clip`, `-agent-files`); the guest's what it can do. Unknown
 message types with a well-formed header are skipped (later versions may
 add some); unknown caps bits are ignored.
@@ -101,7 +149,36 @@ nothing may follow, the body is at most 3461 bytes. The agents leave out
 interfaces that are down, loopback interfaces and loopback addresses.
 TIME_SET's seconds must lie in 2000-01-01..2200-01-01.
 
+**Drop batches (protocol 3, since 0.7.0).** Files dropped together on the
+window, chosen together in Send files, or sent by one `drop`, are a
+batch. To a guest whose HELLO names cap 128 the host sends DROP_BEGIN
+before the batch's first FILE_START and DROP_END after its last file is
+over (FILE_DONE, or the host could not open it), with the number the
+guest took well. Neither is answered. The guest agent shows its folder
+once at DROP_END when anything came, and never opens a received file;
+without a batch (an older vslop) it keeps the old rule (Windows: the
+folder at most once per 10 s). An older agent gets no DROP_* and the
+files as before. If the guest agent reconnects in the middle, the
+batch's DROP_BEGIN goes again to the new session. The host ignores
+DROP_* from the guest; a malformed one is ignored by the guest agent.
 The protocol is stable since 0.4: see "Stable since 0.4" below.
+
+**Window lists (protocol 3, since 0.7.0; seamless mode,
+docs/SEAMLESS_DESIGN.md).** The host sends WIN_WATCH 1 to a guest whose
+HELLO names cap 256 when seamless mode starts (and to each new session
+while it is on), WIN_WATCH 0 when it ends. Between the two the guest
+agent sends WIN_LIST at once and then whenever its list of top-level
+windows changed: the Windows agent polls every 200 ms (EnumWindows;
+visible, not minimized, not cloaked, the desktop left out, DWM's visible
+frame bounds), the Linux agent every 500 ms on X11 (`wmctrl -d`,
+`wmctrl -lG`, `xwininfo -root -tree`, `xprop`; current desktop and sticky windows, the
+desktop window left out; no cap on Wayland or without those programs).
+Rectangles only, no titles. The host checks the length against the
+count, the screen size and the reserved field (a malformed list ends the
+session), clips every rectangle to the screen in 64-bit arithmetic,
+keeps only the latest list, and drops lists it did not ask for.
+WIN_WATCH from the guest is ignored. On Windows the service relays both
+to the logon agent over its pipe.
 
 Clipboard is pushed, not offered and fetched: text is small (1 MiB limit),
 and a push needs no request/reply state on either side. Each side
@@ -124,6 +201,17 @@ dots and spaces are removed; Windows' reserved names (CON, PRN, AUX, NUL,
 COM1-9, LPT1-9, with any extension) get a `_` in front; empty, `.` and
 `..` are refused; at most 200 bytes (cut at a character boundary). An
 existing file is never replaced: `name (1).ext` ... `name (99).ext`.
+With the separators and `:` gone a name can carry no path, absolute or
+relative, and no NTFS stream; names are created one at a time under the
+folder with no link or reparse point followed (`hfs_*`).
+
+On the host, a name from the guest is also defused (`agp_name_defuse()`,
+since 0.7.0): Explorer reads shortcut and shell files while it only shows
+a folder, and one pointing at `\\server\icon` makes Windows send the
+user's NTLM hash to that server. Names ending in `.lnk`, `.url`, `.scf`,
+`.library-ms`, `.searchConnector-ms`, `.website`, `.appref-ms`, `.theme`,
+`.themepack`, `.pif`, `.desklink`, `.mapimail`, and `desktop.ini`,
+`autorun.inf`, `folder.htt`, get a `_` at the end (`x.url` -> `x.url_`).
 
 ## Host side (src/ctl/agent.c)
 
@@ -142,20 +230,28 @@ followed; names are checked against the host's rules too).
   losing the focus (the guest agent notices a copy within half a second);
   otherwise it waits until the window is focused again.
 - **Drag and drop in** (Windows `DragAcceptFiles`/`WM_DROPFILES`, SDL
-  `SDL_DROPFILE`): each dropped file is queued (at most 64); folders are
-  refused. In the guest the files land in `Downloads\vslop` (Windows; the
-  agent opens that folder once per batch) or `~/Downloads/vslop` (Linux).
+  `SDL_DROPBEGIN`..`SDL_DROPCOMPLETE`): the files dropped together are
+  queued as one batch (`agent_send_paths()`, at most 64 waiting); folders
+  are refused. The Windows window accepts drops only while file transfer
+  to the guest is on (no drop cursor otherwise), and its title shows the
+  batch ("to the guest: file 2 of 5, NAME 40%", from
+  `agent_drop_state()`) and then how many arrived. In the guest the files
+  land in `Downloads\vslop` (Windows) or `~/Downloads/vslop` (Linux), and
+  a protocol 3 agent opens that folder once the batch is in (Linux:
+  `xdg-open` when `DISPLAY` or `WAYLAND_DISPLAY` is set).
 - **Files from the guest** ("drag out"): real drag-out needs the guest
   agent to catch a drag leaving the guest's screen and the host to start
   an OLE drag of a file that does not exist yet; VirtualBox needs a
   kernel-mode helper for it and it is still unreliable there. Done
   instead: in the guest, Explorer's "Send to > VirtualSlop host" (Windows)
-  or `vslop-agent send FILE...` / the file manager's script entry (Linux)
+  or the file manager's "Send to VirtualSlop host" / `vslop-agent send
+  FILE...` (Linux; "Sending from a Linux guest" below)
   send files to the host's `-agent-dir` folder; the Windows window's title
   menu has "Open received files", which opens that folder in Explorer
   (from where they can be dragged anywhere).
 - **Budgets**: one incoming file at a time, at most 16 GiB per file and
-  64 GiB per run, and never with less than 2 GiB left free on the disk;
+  64 GiB and `AGENT_RUN_FILES` (10000) files per run (the rest refused
+  with status 9), and never with less than 2 GiB left free on the disk;
   the guest's half-written file is deleted on any error, cancel, session
   end or reset. 2 MiB of queued output, 1 MiB clipboard.
 
@@ -164,7 +260,8 @@ Control port (for scripts and agents without a GUI):
   transfers going on and the last files received.
 - `clipboard`: the last text the guest sent (DATA); `clipboard set TEXT`
   sends TEXT (with `keys`' escapes) to the guest as if copied on the host.
-- `drop NAME`: send `-agent-dir`/NAME (a bare name) to the guest.
+- `drop NAME`: send `-agent-dir`/NAME (a bare name) to the guest (a
+  batch of one; needs `-agent-files both` or `to-guest`).
 - `agent ip`: one line `OK ip NAME MAC ADDR/PREFIX ...; NAME - ADDR/PREFIX`
   (`-`: no MAC; `OK ip none`: no interfaces). The list is asked for at the
   agent's hello; `agent ip` answers at once from the last one and asks
@@ -214,7 +311,13 @@ INFO and REPLY messages are dropped; a malformed one ends the session.
 
 ## Guest agents (tools/guest-agent/)
 
-Protocol 2 (vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
+`tools/guest-agent/win/` also holds the HCS engine's guest side for
+Windows: `vslop-screen.c` (the VSlopScreen service, the fast view's
+capture) and `vslop-vdd.c` (the Virtual Display Driver's helper). They do
+not speak this protocol; see docs/HCS_ENGINE.md "The fast view".
+
+Protocol 3 (vslop-agent 3, 0.7.0): drop batches as above. Protocol 2
+(vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
 `GetAdaptersAddresses()` (Windows); shutdown and restart through
 `systemctl --no-ask-password poweroff|reboot` (logind lets the desktop
 user), else `poweroff`/`reboot` (Linux), or `ExitWindowsEx` with
@@ -252,10 +355,8 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   retries every 5 s.
 - **Linux**: `vslop-agent` (daemon) and `vslop-agent send FILE...`; the
   daemon listens on `$XDG_RUNTIME_DIR/vslop-agent.sock` (owner only, peer
-  uid checked). Clipboard through `wl-paste`/`wl-copy` when
-  `WAYLAND_DISPLAY` is set (on Ubuntu 24.04's GNOME on Wayland, `xclip`
-  through XWayland did not work: 2026-12-19, WHP), else `xclip` (X11),
-  polled once a second; `--clip file:PATH` uses a plain file instead
+  uid checked). Clipboard on Wayland (`WAYLAND_DISPLAY` set): next
+  paragraph; else `xclip` (X11), polled once a second; `--clip file:PATH` uses a plain file instead
   (tests, consoles). `vslop-agent status` asks the running agent whether
   it is connected (exit 0), or why not (exit 3; 1 = not running).
   The disc's `linux/install.sh` (run as the desktop user) does the whole
@@ -263,7 +364,8 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   (wl-clipboard or xclip; apt-get, dnf, zypper, pacman or apk) and writes
   `/etc/udev/rules.d/70-vslop-agent.rules`
   (`KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"`:
-  the user at the seat gets the port, as for sound cards), then
+  the user at the seat gets the port, as for sound cards; a second rule
+  switches on a CPU added while the guest runs, `-max-cpus`), then
   `udevadm control --reload` and `udevadm trigger --action=change
   --subsystem-match=virtio-ports` (that form applied the ACL at once);
   copies the agent to `~/.local/bin` (built from the disc's `linux/src`
@@ -271,8 +373,73 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   `~/.config/autostart/vslop-agent.desktop`, starts it and waits for
   `status`. It says clearly when the VM has no agent port (vslop started
   without `-agent`). `--no-packages`, `--no-root` (print the root
-  commands), `--no-start`. Test: `tests/test_guest_install.sh` (fake
+  commands), `--no-start`, `--no-send`. Test: `tests/test_guest_install.sh` (fake
   root and HOME, stubbed sudo/apt-get/udevadm, a pty as the port).
+
+**Sending from a Linux guest** (0.7.0). `vslop-agent send [--wait]
+[--notify] [--uri] [--] FILE...` hands the files to the running agent.
+Plain, it returns once they are queued. `--wait` stays until the host has
+answered for every file (FILE_DONE) and prints each outcome; nothing stays
+queued when vslop cannot be reached. `--notify` is `--wait` with the
+outcome as a desktop notification (`notify-send`, else `kdialog`, run
+without a shell). `--uri` takes `file://` URIs. Exit status: 0 all sent
+(plain: queued), 1 not, also when file transfer is off for the VM (the
+host's HELLO lacks cap 8). On the agent's socket a leading `wait` item asks
+for the outcomes; an agent from before it only queues, and the notification
+then says "Queued". The protocol with the host is unchanged.
+
+`install.sh` adds the right-click entries for the file managers it finds
+(run it again after installing another one; `--no-send` skips them,
+`--remove-send` takes them away). Their files are on the disc in
+`linux/file-manager`:
+
+| File manager | Entry | Installed to | For |
+|---|---|---|---|
+| GNOME Files (Nautilus) | Scripts > Send to VirtualSlop host | `~/.local/share/nautilus/scripts` | the user who ran install.sh: it reads scripts only from the home folder |
+| Caja | the same | `~/.config/caja/scripts` | the same |
+| Nemo | Send to VirtualSlop host | `/usr/local/share/nemo/actions` | every user |
+| Dolphin (KDE Frameworks 5.85 or later) | Send to VirtualSlop host | `/usr/local/share/kio/servicemenus` | every user |
+| Thunar | Send To > VirtualSlop host | `/usr/local/share/Thunar/sendto` (its Send To menu; the user's own custom actions, `uca.xml`, are not touched) | every user |
+
+The entries for every user run the root copy of the agent
+(`/usr/local/libexec/vslop-agent/vslop-agent`, the clock service's), which
+hands the files to the user's own running agent; a user who has not run
+install.sh has none, and is told so. Names reach the agent as arguments,
+never through a shell: paths, or URIs where the file manager would damage
+a path (Nautilus and Caja drop `%` from arguments, Nemo did not always
+quote). Tests: `tests/test_guest_send.sh` (each entry started the way its
+file manager does, hostile names, every failure),
+`tests/test_guest_install.sh` (placing, updating, removing). Not yet tried
+in a real file manager.
+
+**The clipboard on Wayland** (0.7.0). The agent reads the compositor's list
+of globals once:
+
+- With data-control (`zwlr_data_control_manager_v1`: KDE, wlroots)
+  `wl-paste` runs once a second and `wl-copy` sets the host's text; neither
+  opens a window.
+- Without it (GNOME) both would open a tiny window that takes the keyboard
+  focus: until 0.7.0 an icon blinked in Ubuntu's dock every second. The
+  agent is an X11 client of XWayland instead (`clip_x11.h`: no libX11, no
+  extra package). GNOME mirrors its clipboard to X11, focused or not. XFIXES
+  tells the agent that something was copied; it then asks for the text once,
+  and it owns the clipboard for the host's text. No window, no focus change,
+  nothing runs while nothing is copied. A text over 4 KB is held for 100 ms
+  and dropped when something else is copied meanwhile: GNOME hands over half
+  a text then.
+
+The connection goes to the Unix socket of the display in `DISPLAY`, with the
+cookie from `XAUTHORITY`, only to a server run by the same user or root. It
+is opened when the host has said hello and stays open, so XWayland, which
+GNOME starts when the first program needs it, keeps running. When XWayland ends, or is not there,
+the agent tries again after 1, 2, 4 ... 16 s and says why once; until then
+guest copies do not reach the host (`wl-paste` is not polled), and the
+host's text is set with `wl-copy`: one short window per copy. Measured
+2027-01-01 in hidden sessions of GNOME Shell 42.9 and 46.0 (Ubuntu 22.04 and
+24.04), the focus changes counted by an editor window: before, 10 in 10 s
+with nothing copied; now none in 20 s, and none per copy in either
+direction. A short text reaches the host 2-5 ms after the copy, 1 MB in
+0.3 s.
 
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
@@ -338,6 +505,11 @@ bounded by `AGP_TIME_MIN..MAX`) itself, so clock sync after resume and
 shutdown work with no user logged on. Only clipboard/file frames (plus
 the host's HELLO, so the client learns the caps) are relayed to the
 interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
+The service keeps the host's last HELLO and gives it to an interactive
+agent that connects later; when the host goes away it closes the pipe, so
+the interactive agent drops a transfer under way and connects again within
+a second. A write that is not taken is given up (10 s on the pipe, 30 s on
+the port) and the connection made again.
 
 - **Least privilege**: the service runs under its own virtual account
   `NT SERVICE\vslop-agent-svc` (not LocalSystem, not the shared
@@ -348,54 +520,72 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   SIDs only. The service verifies both rights in its token at start and
   reports a missing one by name in its log and in the AGP reply. The
   desktop user's clock grant (above) stays for standalone mode.
-- **Local pipe access**: the service creates the pipe with a DACL
-  granting `GA` only to the service SID and the active console session's
-  **logon SID** (`S-1-5-5-<LUID>` from `WTSLogonId` - bound to this logon
-  session, so the same account in a second session is refused), never the
-  interactive-users group, and never the account SID (no fallback), and
-  clients get no `FILE_CREATE_PIPE_INSTANCE`. A failed `WTSLogonId` lookup
-  or an invalid (all-zero) LUID fails the session lookup entirely - the
-  pipe is then service-only, never bound to the account SID.
-  The client's identity is checked on connect: its image must be
-  `Program Files\vslop-tools\agent\...` or the tools disc's
-  `<drive>:\agent\vslop-agent.exe`, and `ProcessIdToSessionId` of the
-  client must equal the active console session (remote sessions refused
-  via `WTSClientProtocolType`). The client also verifies the **server**:
-  the SCM's own record (`QueryServiceStatusEx`: `vslop-agent-svc` RUNNING
-  with the pipe server's exact PID) plus that PID's image in session 0 -
-  an image path alone does not identify the running service, and no shared
-  secret is used. On a logon-session change the pipe is recreated with the
-  new logon SID; the old client is disconnected and then fails the check.
-  The service tracks the logon SID as well as the numeric session ID, so
-  a logoff/logon that WTS reports under the same session ID still rebuilds
-  the DACL. If the WTS lookup fails or there is no console session, the
-  pipe is restricted to the service only (fail closed) and any connected
-  client is dropped; clock and shutdown keep working. A locked console
-  still has an active console session, so nothing changes there.
+- **Local pipe access**: the pipe's DACL gives everything to the service
+  SID, read and write to interactive users, and nothing to network logons;
+  remote clients are refused (`PIPE_REJECT_REMOTE_CLIENTS`). Clients get no
+  `FILE_CREATE_PIPE_INSTANCE`. On connect the service asks the pipe itself
+  for the client's session (`GetNamedPipeClientSessionId`) and keeps the
+  client only if it is the active console session: never session 0, never
+  a Remote Desktop or switched-away session, never anything while there is
+  no console session. When the console goes to another session, the client
+  is dropped and the pipe made again. A locked console is still the
+  console's session, so nothing changes there. Refusals are logged.
+  The client's program is not checked: the service's account may not open
+  another account's process, and the check would say little, as any program
+  in that session can run `vslop-agent send` and read the clipboard.
+  The client verifies the **server**: the SCM's own record
+  (`QueryServiceStatusEx`) must show `vslop-agent-svc` RUNNING with exactly
+  the pipe server's PID, so another program cannot pose as the service by
+  taking the pipe's name. It connects with `SECURITY_IDENTIFICATION`: the
+  service learns who it is and cannot act as it. A pipe that cannot be
+  opened is logged once for each reason.
+  (Until 0.7.0 the DACL was to hold the logon SID, looked up with a
+  `WTSLogonId` query that Windows does not have: the lookup always failed
+  and no agent was ever let in.)
 - **No privileged dispatch over the pipe**: only the allow-listed frame
-  types (HELLO, CLIP_TEXT, FILE_*) cross it; anything else - including a
+  types (HELLO, CLIP_TEXT, FILE_*, DROP_BEGIN/DROP_END, WIN_WATCH/WIN_LIST) cross it; anything else - including a
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
   Relay is capped at 16 MiB per direction; overflow drops and counts.
 - **Port ACL transaction (fail closed)**: while the service runs, the
-  vioserial port's device SDDL grants the service SID instead of `IU`.
-  `install.ps1` reads the current SDDL via setupapi first - if it cannot
-  be read, the port is left unchanged; records it verbatim per device under
-  `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker `PortAclBy`) before changing
-  it; applies the new SDDL; and verifies the read-back, restoring the
-  recorded SDDL on mismatch. One owner at every intermediate version;
-  `-UninstallAgent` restores exactly the recorded SDDLs. A pipe protocol
-  mismatch alone never reopens the port.
+  vioserial port's device SDDL grants the service SID instead of `IU`
+  (standalone mode: SYSTEM, Administrators and `IU` read/write).
+  `install.ps1` reads the current SDDL via setupapi first - a port with
+  no SDDL of its own (a fresh one, `ERROR_INVALID_DATA`: vioserial's
+  default, SYSTEM and Administrators only) reads as empty; if it cannot
+  be read, the port is left unchanged; records the first one it finds
+  verbatim per device under `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker
+  `PortAclBy`) before changing it, in either mode; applies the new SDDL;
+  and verifies the read-back, restoring the previous SDDL on mismatch.
+  The setting lives in the device's registry key and Windows applies it
+  each time it starts the port, so it holds across reboots; a change takes
+  effect at the next restart of Windows. `-UninstallAgent` restores
+  exactly the recorded SDDLs (an empty record deletes the port's own
+  SDDL). A pipe protocol mismatch alone never reopens the port.
 - **Install/upgrade/rollback**: binaries and the Run entry first, the
   service last (delayed autostart), so a failed service install leaves
   the standalone Run-entry agent fully working; the previous binaries
   stay replaceable in place under Program Files (Administrators only).
+  The service is made with `New-Service` (the program path with its
+  `--service` argument goes to CreateService as it is; one `sc.exe create`
+  line broke under Windows PowerShell 5.1's argument quoting), with
+  manual start, then `sc.exe config` sets `obj= NT SERVICE\vslop-agent-svc`
+  and `start= delayed-auto`; it is started only once `Win32_Service`
+  shows exactly that program path and account, never as LocalSystem. A
+  service from an earlier run that does not match is made again; one
+  that does not verify or does not start is removed, so no service is
+  left to take the port at the next boot. `-NoService` installs (or
+  falls back to) the Run-entry agent alone.
   `-UninstallAgent` stops and deletes the service, removes the recorded
   service rights and port ACLs, the Run entry and the program.
 
 Tests: `vslop-agent.exe --selftest` (runs under Wine) checks the pipe
-allow-list, the SDDL shape, the relay caps and the client image paths;
-`tests/test_agent_svc.sh`. Service rights, LSA grants and session
-checks need native Windows: pending the WHP bench.
+allow-list, the SDDL shape, the sessions let in, the relay caps and the
+relay over real pipes. `tests/test_agent_svc.sh` runs that and then the
+real service and the user's agent end to end with a stand-in for the host
+(`tests/test_agent_svc_e2e.c`): files and clipboard both ways, the host
+gone and back, the service stopped. Wine has one user and one session:
+service rights, LSA grants and the sessions of other users need native
+Windows.
 
 ## Snapshots
 
@@ -423,6 +613,9 @@ and vslop-agent
   shutdown|reboot`, `agent time-sync`, `clipboard`, `clipboard set`,
   `drop`; docs/CONTROL_API.md).
 
+Protocol 3 (0.7.0) added message types 13 and 14, caps bit 128 and
+FILE_DONE status 9 under these rules; nothing before them changed.
+
 What may change: new message types (a peer skips one it does not know,
 and a protocol 2 agent answers an unknown request with REPLY status 1),
 new caps bits (ignored by older peers), new REPLY status values, a higher
@@ -438,11 +631,30 @@ does not send it one, so this only matters to a peer that ignores caps).
   and name cleaning, the device driven like Linux's virtio_console
   (multiport handshake, port open, data both ways, hostile control
   messages and rings), the host agent end to end over the device (files
-  both ways into a temporary folder, clipboard, limits, hostile messages).
+  both ways into a temporary folder, clipboard, limits, hostile messages);
+  protocol 3: DROP bodies, defused names, batches (order, counts, missing
+  and refused files, a reconnect in the middle, an older agent), the
+  per-run file cap.
+- `tests/test_agent_stream.c` (run by `tests/test_agent.sh`): the
+  transport seam on an in-memory transport (session per connection,
+  clipboard, files each way through a transport that fills and takes bytes
+  again, requests, hostile streams, a transport that claims too much), the
+  stream transport on a thread over a socket pair (3 MB to a slow guest,
+  1 MB back, close and stop), and the Linux guest agent over vsock on the
+  machine itself (hello, a file, the clipboard both ways, reconnect;
+  skipped without vsock loopback). Nothing here runs on real Hyper-V.
+- `tests/test_agent_wlclip.sh`: the Linux agent's clipboard on Wayland, with
+  a made-up compositor, X server, host and wl-clipboard: `wl-paste` is never
+  started without data-control (the agent before 0.7.0: 5 times in 5 s),
+  copies both ways through X11, also in parts and after XWayland's restart;
+  no XWayland or a wrong cookie; `wl-paste` polled with data-control.
+  `tests/test_agent.sh` feeds `clip_x11.h` hostile X11 messages under ASan.
 - `tests/fuzz/fuzz_agent.c`: the device (control messages, raw rings,
   BAR0) and the host agent behind it (templated messages with fuzzed
   fields, drops, snapshot section round trip).
 - `tests/test_agent_linux.sh` (needs /dev/kvm): Alpine's kernel (virtio_console
   is built in) and the static Linux agent in the initrd; clipboard both
   ways and files both ways through the control port, MD5s compared;
-  snapshot refused mid-transfer, session going on after a load.
+  snapshot refused mid-transfer, session going on after a load; a
+  `drop` seen by the agent as a batch, a guest's `evil.url` landing as
+  `evil.url_`.

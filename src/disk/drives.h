@@ -13,7 +13,8 @@
  * window title see it as before. Every other drive is an extra drive:
  *
  *   bus=ahci   the first free AHCI port (0-5; `hd`, `cd` and the tools CD
- *              keep ports 0, 1, 2 when they are on AHCI)
+ *              keep ports 0, 1, 2 when they are on AHCI; -cd-drive's empty
+ *              drive takes the highest port left)
  *   bus=ide    the first free IDE position: primary master, primary slave,
  *              secondary master, secondary slave
  *   bus=virtio a virtio-blk device of its own, PCI 00:12.0, 00:13.0, 00:14.0
@@ -68,6 +69,16 @@ int drive_option(int argc, char **argv, int *i);
 /* Open the drives (dies on an error) and place the extras; after -hda,
  * -cdrom and -guest-tools are open (machine_open_disks()). */
 void drives_open(void);
+/* -cd-drive [on|off] (0.7, vm.cfg "cd-drive"): on (the default), a machine
+ * with no CD drive (no -cdrom, no media=cdrom -drive, no -guest-tools)
+ * gets an empty one, so a disc can go in while it runs (control port
+ * `cdrom insert`, the window's Devices menu). It boots from nothing, so
+ * the boot order stays as it was. drives_cd_auto() places it
+ * (bios_disk.h cd_auto_unit), after drives_open(); a machine snapshot
+ * taken without it loads and takes it away again (dev_ata.c). */
+extern int g_cd_drive;
+int cd_drive_option(int argc, char **argv, int *i);
+void drives_cd_auto(void);
 /* The extra drive at AHCI port / IDE unit `unit` (bus HD_BUS_AHCI or
  * HD_BUS_IDE), or NULL; *atapi = 1 for a CD. */
 Disk *drive_at(int bus, int unit, int *atapi);
@@ -84,13 +95,13 @@ Disk *drive_writable(int k);
 
 /* ---- disks attached while the machine runs (0.6: control port `disk
  * attach|detach`, the window's Devices menu; ctl/control.c drives the
- * device side, dev_ahci.h ahci_hotplug()). Only raw images, on AHCI: a
+ * device side, dev_ahci.h ahci_hotplug()). Only raw, VHD and VHDX images, on AHCI: a
  * hot-added disk is an extra drive like -drive's, at the first free AHCI
  * port, and stays one across a machine reset; at the next start vm.cfg's
  * disk line brings it back.
  *
  * drive_hot_open(): no lock needed; the file at path opened for writing
- * as a raw image into *nd (a VirtualBox image, an empty file, one opened
+ * as a raw image, a VHD or a VHDX into *nd (a VirtualBox image, an empty file, one opened
  * only read-only or a file already in use by this machine is refused).
  * drive_hot_add(): lock held; *nd becomes the extra drive at the first
  * free AHCI port, returned (-1: none left, or DRIVE_MAX drives; why).

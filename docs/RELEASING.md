@@ -170,7 +170,8 @@ A release candidate needs CI only; the WHP checks are what it is for.
      GPLv3 and the sources, `licences/`), `vslop-X.Y.Z-windows-x64-msvc.zip`,
      and `vslop-X.Y.Z-linux-x86_64.tar.gz`. All three include
      `vslop-tools.iso` beside vslop, identical to the standalone
-     `vslop-tools-X.Y.Z.iso`. The Windows ZIPs include OVMF beside the
+     `vslop-tools-X.Y.Z.iso`. The guest's programs (`vslop-agent`, the screen
+     service) are only on that disc, not beside vslop. The Windows ZIPs include OVMF beside the
      programs, and the Linux tarball includes it under `firmware/`.
      The four firmware files, `OVMF-BUILD-INFO.txt` and `NOTICE-ovmf.txt`
      are also standalone release assets. `SHA256SUMS` covers the archives and standalone files.

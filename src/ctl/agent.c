@@ -16,7 +16,10 @@
 #define AG_STILL_NS     (30 * AG_NS)     /* no poll for this long: the VM stood still (host sleep, a pause) */
 #define AG_JUMP_NS      (5 * AG_NS)      /* the host's wall clock moved this far against its monotonic one */
 
-typedef struct { char path[AGENT_PATH_MAX]; int in_dir; } AgentJob;
+/* A file to send. Files dropped together (or one `drop`) are a batch:
+ * batch_n files, the last one marked; a protocol 3 guest is told when a
+ * batch begins and ends (it shows its folder then). */
+typedef struct { char path[AGENT_PATH_MAX]; int in_dir; uint32_t batch, batch_n; int last; } AgentJob;
 
 /* All of it under the device lock. */
 static struct {
@@ -38,17 +41,27 @@ static struct {
     char *clip_in;                      /* the guest's latest text */
     size_t clip_in_n;
     uint32_t clip_in_gen;
-    uint64_t clip_in_hash, clip_out_hash;   /* not echoed back: what each side last got */
+    uint64_t clip_has;                      /* the text the guest's clipboard holds, as far as known (0: not known):
+                                             * its own last one or ours, whichever came later; never sent back */
+    int clip_ask;                           /* the agent is new (a guest restart): clip_has may be gone there */
     /* a file coming from the guest */
-    struct { int active; uint32_t id; uint64_t size, got; HfsH f; char name[AGP_NAME_OUT + 1]; char part[48]; } in;
+    struct { int active; uint32_t id; uint64_t size, got; HfsH f; char name[AGP_NAME_OUT + 2]; char part[48]; } in;
     uint32_t refused_id; int refused;   /* FILE_DATA of a refused file: dropped quietly */
     uint64_t run_bytes;
+    uint32_t run_files;                 /* files from the guest this run, at most AGENT_RUN_FILES */
     uint32_t received;
     /* files going to the guest */
     AgentJob q[AGENT_QUEUE];
     int qn;
-    struct { int active, ended; uint32_t id; HfsH f; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
+    struct { int active, ended; uint32_t id; HfsH f; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; uint32_t batch; int last; } out;
     uint32_t next_id;
+    /* the batch being sent (agent_drop_state()): files done well or not;
+     * begun: its DROP_BEGIN went to this session's guest */
+    struct { uint32_t id, files, ok, failed, gen; int active, begun; } bt;
+    uint32_t next_batch;
+    /* seamless mode: watching = the window wants the guest's windows; the
+     * latest list only (no queue), win_gen counts the lists taken */
+    struct { int watching, have; uint32_t gen; AgpWinList l; } win;
     char log[AGENT_LOG][320];
     int logn;
     /* protocol 2 requests: at most one of each kind waiting (id 0: none) */
@@ -66,6 +79,10 @@ static struct {
     uint32_t dropped;                   /* answers nobody asked for */
     uint64_t hello_ans;                 /* host_ns() of the last answer to a repeated hello */
 } ag = { .root = HFS_NONE };
+
+/* The transport (agent.h): the virtio-serial port unless agent_init_on() named another. */
+static const AgentTransport ag_vser_tr = { "port", vser_to_guest };
+static const AgentTransport *ag_tr = &ag_vser_tr;
 
 static uint64_t ag_clock_default(void) { return (uint64_t)time(NULL) * AG_NS; }
 static uint64_t (*ag_clock)(void) = ag_clock_default;
@@ -100,7 +117,15 @@ static void ag_note(const char *fmt, ...)
     vsnprintf(l, sizeof ag.log[0], fmt, a);
     va_end(a);
     ag.logn++;
-    fprintf(stderr, "vslop: agent: %s\n", l);
+    time_t now = time(NULL);   /* when: console.log has no times of its own */
+    struct tm t;
+    memset(&t, 0, sizeof t);
+#ifdef _WIN32
+    (void)localtime_s(&t, &now);
+#else
+    (void)localtime_r(&now, &t);
+#endif
+    fprintf(stderr, "vslop: agent: %s (%02d:%02d:%02d)\n", l, t.tm_hour, t.tm_min, t.tm_sec);
 }
 
 int agent_mode_parse(const char *s, int *mode)
@@ -134,8 +159,8 @@ static int ag_send(uint16_t type, const void *a, uint32_t an, const void *b, uin
 static void ag_flush(void)
 {
     while (ag.oq_len) {
-        uint32_t k = vser_to_guest(ag.oq + ag.oq_head, ag.oq_len);
-        if (!k) break;
+        uint32_t k = ag_tr->write(ag.oq + ag.oq_head, ag.oq_len);
+        if (!k || k > ag.oq_len) break;   /* a transport taking more than it was given: nothing taken */
         ag.oq_head += k; ag.oq_len -= k;
     }
     if (!ag.oq_len) ag.oq_head = 0;
@@ -145,6 +170,12 @@ static void ag_send_done(uint32_t id, uint32_t status)
     uint8_t b[8];
     agp_p32(b, id); agp_p32(b + 4, status);
     ag_send(AGP_FILE_DONE, b, 8, NULL, 0);
+}
+static void ag_send_win_watch(int on)
+{
+    uint8_t b[4];
+    agp_p32(b, on ? 1u : 0u);
+    ag_send(AGP_WIN_WATCH, b, 4, NULL, 0);
 }
 static void ag_send_hello(uint32_t flags)
 {
@@ -198,7 +229,7 @@ static void ag_in_start(const uint8_t *b, uint32_t n)
     uint32_t id, nl;
     uint64_t size;
     const uint8_t *nm;
-    char name[AGP_NAME_OUT + 1];
+    char name[AGP_NAME_OUT + 2];
     if (!agp_parse_file_start(b, n, &id, &size, &nm, &nl)) { ag.broken = 1; return; }
     if (ag.in.active) {   /* a new file before the old one ended: the old one is dropped */
         ag_send_done(ag.in.id, AGP_E_PROTO);
@@ -206,7 +237,8 @@ static void ag_in_start(const uint8_t *b, uint32_t n)
     }
     ag.refused = 0;
     if (!(ag.files & AGENT_FROM_GUEST)) { ag_in_fail(id, AGP_E_REFUSED, NULL); return; }
-    if (!agp_name_clean(nm, nl, name)) { ag_in_fail(id, AGP_E_NAME, NULL); return; }
+    if (!agp_name_clean(nm, nl, name) || !agp_name_defuse(name, sizeof name)) { ag_in_fail(id, AGP_E_NAME, NULL); return; }
+    if (ag.run_files >= AGENT_RUN_FILES) { ag_in_fail(id, AGP_E_LIMIT, name); return; }
     if (size > AGENT_FILE_MAX || size > AGENT_RUN_MAX - ag.run_bytes) { ag_in_fail(id, AGP_E_TOO_BIG, name); return; }
     if (!ag_root()) {
         ag_note("cannot open the folder %s for files from the guest", ag.dir);
@@ -227,6 +259,7 @@ static void ag_in_start(const uint8_t *b, uint32_t n)
     }
     if (e) { ag_in_fail(id, AGP_E_IO, name); return; }
     ag.in.active = 1; ag.in.id = id; ag.in.size = size; ag.in.got = 0; ag.in.f = f;
+    ag.run_files++;                     /* counted when started: refused ones too would let a guest spin */
     memcpy(ag.in.name, name, sizeof name);
 }
 static void ag_in_data(const uint8_t *b, uint32_t n)
@@ -277,12 +310,31 @@ static void ag_in_end(uint32_t id)
 }
 
 /* ------------------------------------------------------------ files to the guest */
-static void ag_out_close(void)
+/* A job of the batch being sent is over (sent well, or not); after its
+ * last one the guest hears the batch's end. */
+static void ag_job_done(uint32_t batch, int last, int ok)
+{
+    if (!ag.bt.active || batch != ag.bt.id) return;
+    if (ok) ag.bt.ok++; else ag.bt.failed++;
+    if (!last) return;
+    if (ag.bt.begun) {
+        uint8_t b[8];
+        agp_p32(b, ag.bt.id); agp_p32(b + 4, ag.bt.ok);
+        ag_send(AGP_DROP_END, b, 8, NULL, 0);
+    }
+    if (ag.bt.files > 1 || !ag.bt.ok) ag_note("%u of %u file(s) sent to the guest", (unsigned)ag.bt.ok, (unsigned)ag.bt.files);
+    ag.bt.active = 0; ag.bt.begun = 0;
+    ag.bt.gen++;
+}
+/* The file being sent is over: ok = the guest took it. */
+static void ag_out_close_ok(int ok)
 {
     if (!ag.out.active) return;
     hfs_close(ag.out.f);
     ag.out.active = 0;
+    ag_job_done(ag.out.batch, ag.out.last, ok);
 }
+static void ag_out_close(void) { ag_out_close_ok(0); }
 /* The last path component (either separator: a Windows path may use both). */
 static const char *ag_base(const char *p)
 {
@@ -315,12 +367,28 @@ static const char *ag_open_job(const AgentJob *j, HfsH *f, const char **base)
     if (e) return "cannot be opened";
     return NULL;
 }
+/* The first job of a batch: it becomes the batch being sent, and a
+ * protocol 3 guest is told (again after a reconnect). */
+static void ag_batch_start(const AgentJob *j)
+{
+    if (!ag.bt.active || ag.bt.id != j->batch) {
+        if (ag.bt.active) ag.bt.gen++;     /* an unfinished one (its last file lost): over */
+        ag.bt.id = j->batch; ag.bt.files = j->batch_n; ag.bt.ok = ag.bt.failed = 0;
+        ag.bt.active = 1; ag.bt.begun = 0;
+    }
+    if (!ag.bt.begun && (ag.gcaps & AGP_CAP_DROP)) {
+        uint8_t b[8];
+        agp_p32(b, ag.bt.id); agp_p32(b + 4, ag.bt.files);
+        if (ag_send(AGP_DROP_BEGIN, b, 8, NULL, 0)) ag.bt.begun = 1;
+    }
+}
 static void ag_out_next(void)
 {
     while (!ag.out.active && ag.qn) {
         AgentJob j = ag.q[0];
         memmove(ag.q, ag.q + 1, (size_t)(ag.qn - 1) * sizeof ag.q[0]);
         ag.qn--;
+        ag_batch_start(&j);
         HfsH f;
         const char *base;
         const char *why = ag_open_job(&j, &f, &base);
@@ -328,8 +396,9 @@ static void ag_out_next(void)
         char name[AGP_NAME_OUT + 1];
         if (!why && (hfs_fstat(f, &a) || (a.mode & 0170000u) != VFS_S_IFREG)) { hfs_close(f); why = "not a regular file"; }
         if (!why && !agp_name_clean((const uint8_t *)base, strlen(base), name)) { hfs_close(f); why = "its name cannot be used"; }
-        if (why) { ag_note("cannot send %s: %s", j.path, why); continue; }
+        if (why) { ag_note("cannot send %s: %s", j.path, why); ag_job_done(j.batch, j.last, 0); continue; }
         ag.out.active = 1; ag.out.ended = 0;
+        ag.out.batch = j.batch; ag.out.last = j.last;
         ag.out.id = ++ag.next_id;
         ag.out.f = f; ag.out.size = a.size; ag.out.sent = 0;
         memcpy(ag.out.name, name, sizeof name);
@@ -490,6 +559,7 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
         if (!agp_parse_hello(b, n, &ver, &caps, nm)) { ag.broken = 1; return; }
         int again = ag.hello;
         ag.hello = 1; ag.gver = ver; ag.gcaps = caps;
+        ag.clip_ask = 1;
         memcpy(ag.gname, nm, sizeof nm);
         if (!again) ag_note("guest agent connected: \"%s\", protocol %u, can%s%s%s%s%s%s%s", nm, ver,
                             caps & AGP_CAP_CLIP_TO_GUEST ? " clipboard-in" : "", caps & AGP_CAP_CLIP_FROM_GUEST ? " clipboard-out" : "",
@@ -504,18 +574,20 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
          * agent restarted, or given the right to set it only now); sent by
          * the next poll, still at most every AGENT_TSYNC_MIN_S */
         if (!again && (caps & AGP_CAP_TIME)) ag.tsync_want = 1;
+        if (!again && ag.win.watching && (caps & AGP_CAP_WINDOWS)) ag_send_win_watch(1);   /* seamless on: a new session watches too */
         break; }
     case AGP_CLIP_TEXT: {
         if (!(ag.clip & AGENT_FROM_GUEST)) return;
         if (n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;   /* not text: ignored */
         uint64_t h = ag_hash(b, n);
-        if (h == ag.clip_out_hash) return;                      /* our own text coming back */
+        if (h == ag.clip_has) return;                           /* our own text coming back */
         char *t = (char *)malloc((size_t)n + 1);
         if (!t) return;
         memcpy(t, b, n); t[n] = 0;
         free(ag.clip_in);
         ag.clip_in = t; ag.clip_in_n = n;
-        ag.clip_in_hash = h;
+        ag.clip_has = h;
+        ag.clip_ask = 0;
         ag.clip_in_gen++;
         if (ag_dbg()) fprintf(stderr, "vslop: agent: guest clipboard, %u bytes\n", (unsigned)n);
         break; }
@@ -529,9 +601,10 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
     case AGP_FILE_DONE:
         if (!agp_parse_done(b, n, &id, &st)) { ag.broken = 1; return; }
         if (ag.out.active && id == ag.out.id) {
-            if (st == AGP_E_OK && ag.out.ended) ag_note("sent \"%s\" (%llu bytes) to the guest", ag.out.name, (unsigned long long)ag.out.size);
+            int ok = st == AGP_E_OK && ag.out.ended;
+            if (ok) ag_note("sent \"%s\" (%llu bytes) to the guest", ag.out.name, (unsigned long long)ag.out.size);
             else ag_note("sending \"%s\" to the guest failed: %s", ag.out.name, agp_err_text(st));
-            ag_out_close();
+            ag_out_close_ok(ok);
         }
         break;
     case AGP_INFO: ag_on_info(b, n); break;
@@ -539,6 +612,13 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
         uint16_t rt, rs;
         if (!agp_parse_reply(b, n, &id, &rt, &rs)) { ag.broken = 1; return; }
         ag_on_reply(id, rt, rs);
+        break; }
+    case AGP_DROP_BEGIN: case AGP_DROP_END: case AGP_WIN_WATCH: break;   /* the host's to send: a guest's is ignored */
+    case AGP_WIN_LIST: {
+        static AgpWinList l;            /* under the lock, like the rest */
+        if (!agp_parse_winlist(b, n, &l)) { ag.broken = 1; return; }
+        if (!ag.win.watching) { ag.dropped++; return; }   /* not asked for */
+        ag.win.l = l; ag.win.have = 1; ag.win.gen++;
         break; }
     default: break;   /* a later protocol's message: skipped */
     }
@@ -554,8 +634,10 @@ static void ag_session_end(void)
     if (ag.hello) ag_note("guest agent disconnected");
     ag.hello = 0; ag.broken = 0; ag.gcaps = 0; ag.gname[0] = 0;
     ag.refused = 0;
+    ag.bt.begun = 0;                    /* a batch going on is announced again to the next session */
     memset(ag.rq, 0, sizeof ag.rq);     /* waiting requests: AGENT_R_NOAGENT */
     ag.ifs_ok = 0; ag.tsync_auto = 0; ag.tsync_told = 0;
+    if (ag.win.have) { ag.win.have = 0; ag.win.gen++; }   /* the window sees the list gone */
 }
 static void ag_from_guest(const uint8_t *p, uint32_t n)
 {
@@ -590,9 +672,15 @@ static void ag_poll(void) { ag_clock_watch(); ag_pump(); }
 /* A snapshot was loaded: the guest's clock is what it was when it was saved. */
 static void ag_restored(void) { ag.tsync_want = 1; ag.tsync_last = 0; ag.last_poll = 0; }
 static const VserBackend ag_backend = { ag_from_guest, ag_open, ag_room, ag_poll, ag_restored };
+/* the same events for another transport (agent.h) */
+void agent_tr_open(int open) { if (ag.on) ag_open(open); }
+void agent_tr_bytes(const uint8_t *p, uint32_t n) { if (ag.on && ag.open) ag_from_guest(p, n); }
+void agent_tr_room(void) { if (ag.on) ag_room(); }
+void agent_tr_poll(void) { if (ag.on) ag_poll(); }
 
-void agent_init(const AgentCfg *cfg)
+void agent_init_on(const AgentCfg *cfg, const AgentTransport *t)
 {
+    ag_tr = t;
     ag.on = 1;
     ag.clip = cfg->clip;
     ag.files = cfg->files;
@@ -602,13 +690,20 @@ void agent_init(const AgentCfg *cfg)
     ag.oq = (uint8_t *)malloc(AGENT_OQ);
     if (!ag.body || !ag.oq) die("out of memory (guest agent buffers)");
     agp_dec_init(&ag.dec, ag.body);
+}
+void agent_init(const AgentCfg *cfg)
+{
+    agent_init_on(cfg, &ag_vser_tr);
     vser_set_backend(&ag_backend);
 }
 
 /* on: -agent [on] was given (explicitly), off: -agent off / -noagent; the
  * last one on the command line wins (a -config file's, then the command
  * line's). Neither: on, except under -profile secure. */
-static struct { int on, off, clip, files, files_given; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_BOTH, 0, NULL };
+/* File transfer (drops on the window, `drop`, the guest's "send to host")
+ * is off until the owner turns it on for the VM (since 0.7.0): a guest then
+ * cannot put files on the host unasked. */
+static struct { int on, off, clip, files, files_given; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_OFF, 0, NULL };
 int agent_opt(int argc, char **argv, int *i)
 {
     const char *a = argv[*i];
@@ -651,6 +746,16 @@ void agent_setup(int guest_tools)
     AgentCfg c = { ag_opts.dir, ag_opts.clip, ag_opts.files };
     agent_init(&c);
 }
+int agent_setup_on(const AgentTransport *t)
+{
+    if (ag_opts.off) {
+        if (ag_opts.dir) fprintf(stderr, "vslop: -agent-dir has no effect with -agent off\n");
+        return 0;
+    }
+    AgentCfg c = { ag_opts.dir, ag_opts.clip, ag_opts.files };
+    agent_init_on(&c, t);
+    return 1;
+}
 
 /* ------------------------------------------------------------ for the window and the control port */
 int agent_connected(void)
@@ -668,9 +773,9 @@ int agent_clip_to_guest(const char *utf8, size_t n)
     if (n > AGP_CLIP_MAX || !agp_utf8_ok((const uint8_t *)utf8, n)) r = -1;
     else if (ag.on && ag.open && ag.hello && !ag.broken && (ag.clip & AGENT_TO_GUEST) && (ag.gcaps & AGP_CAP_CLIP_TO_GUEST)) {
         uint64_t h = ag_hash(utf8, n);
-        if (h == ag.clip_in_hash) r = 0;                        /* the guest's own text, put on the host clipboard */
-        else if (h == ag.clip_out_hash) r = 1;                  /* already there */
-        else if (ag_send(AGP_CLIP_TEXT, utf8, (uint32_t)n, NULL, 0)) { ag.clip_out_hash = h; ag_pump(); ag_flush(); r = 1; }
+        if (h == ag.clip_has && !ag.clip_ask) r = ag.clip_in && ag.clip_in_n == n && !memcmp(ag.clip_in, utf8, n) ? 0 : 1;   /* there already:
+                                                                 * the guest's own text (0) or ours */
+        else if (ag_send(AGP_CLIP_TEXT, utf8, (uint32_t)n, NULL, 0)) { ag.clip_has = h; ag.clip_ask = 0; ag_pump(); ag_flush(); r = 1; }
         else r = -2;
     }
     UNLOCK();
@@ -690,27 +795,92 @@ char *agent_clip_from_guest(uint32_t *gen, size_t *n)
 }
 uint32_t agent_clip_gen(void) { LOCK(); uint32_t g = ag.clip_in_gen; UNLOCK(); return g; }
 
+/* Queue n files as one batch (lock held): how many were queued; a path
+ * refused says why in err. */
+static int ag_queue_locked(const char *const *paths, int n, int in_dir, char *err, size_t errn)
+{
+    const char *why = NULL;
+    if (!ag.on) why = "the guest agent is off (start with -agent)";
+    else if (!(ag.files & AGENT_TO_GUEST)) why = "file transfer to the guest is off for this VM (-agent-files both, or the manager's Shared folders page)";
+    else if (!ag.open || !ag.hello) why = "the guest agent is not running in the guest";
+    else if (!(ag.gcaps & AGP_CAP_FILES_TO_GUEST)) why = "the guest agent does not take files";
+    if (why) { snprintf(err, errn, "%s", why); return 0; }
+    int ok = 0;
+    for (int i = 0; i < n; i++) if (strlen(paths[i]) < AGENT_PATH_MAX) ok++;
+    if (ok < n) snprintf(err, errn, "path too long");
+    if (ok > AGENT_QUEUE - ag.qn) { ok = AGENT_QUEUE - ag.qn; snprintf(err, errn, "at most %d files can wait to be sent", AGENT_QUEUE); }
+    if (!ok) return 0;
+    uint32_t batch = ++ag.next_batch ? ag.next_batch : ++ag.next_batch;
+    int put = 0;
+    for (int i = 0; i < n && put < ok; i++) {
+        if (strlen(paths[i]) >= AGENT_PATH_MAX) continue;
+        AgentJob *j = &ag.q[ag.qn++];
+        snprintf(j->path, AGENT_PATH_MAX, "%s", paths[i]);
+        j->in_dir = in_dir; j->batch = batch; j->batch_n = (uint32_t)ok; j->last = ++put == ok;
+    }
+    ag_pump();
+    return put;
+}
 static int ag_queue(const char *path, int in_dir, char *err, size_t errn)
 {
-    int r = 0;
     LOCK();
-    if (!ag.on) snprintf(err, errn, "the guest agent is off (start with -agent)");
-    else if (!(ag.files & AGENT_TO_GUEST)) snprintf(err, errn, "files to the guest are off (-agent-files)");
-    else if (!ag.open || !ag.hello) snprintf(err, errn, "the guest agent is not running in the guest");
-    else if (!(ag.gcaps & AGP_CAP_FILES_TO_GUEST)) snprintf(err, errn, "the guest agent does not take files");
-    else if (ag.qn == AGENT_QUEUE) snprintf(err, errn, "%d files are already waiting", AGENT_QUEUE);
-    else if (strlen(path) >= AGENT_PATH_MAX) snprintf(err, errn, "path too long");
-    else {
-        snprintf(ag.q[ag.qn].path, AGENT_PATH_MAX, "%s", path);
-        ag.q[ag.qn].in_dir = in_dir;
-        ag.qn++;
-        ag_pump();
-        r = 1;
-    }
+    int r = ag_queue_locked(&path, 1, in_dir, err, errn);
     UNLOCK();
     return r;
 }
 int agent_send_path(const char *path, char *err, size_t errn) { return ag_queue(path, 0, err, errn); }
+int agent_send_paths(const char *const *paths, int n, char *err, size_t errn)
+{
+    if (n <= 0) return 0;
+    LOCK();
+    int r = ag_queue_locked(paths, n, 0, err, errn);
+    UNLOCK();
+    return r;
+}
+int agent_win_watch(int on)
+{
+    int r = AGENT_R_OK;
+    LOCK();
+    if (!on) {
+        if (ag.win.watching && ag_up() && (ag.gcaps & AGP_CAP_WINDOWS)) { ag_send_win_watch(0); ag_flush(); }
+        ag.win.watching = 0;
+        if (ag.win.have) { ag.win.have = 0; ag.win.gen++; }
+    } else if (!ag.on) r = AGENT_R_OFF;
+    else if (!ag_up()) r = AGENT_R_NOAGENT;
+    else if (!(ag.gcaps & AGP_CAP_WINDOWS)) r = AGENT_R_OLD;
+    else if (!ag_send(AGP_WIN_WATCH, "\1\0\0\0", 4, NULL, 0)) r = AGENT_R_BUSY;
+    else { ag.win.watching = 1; ag_flush(); }
+    UNLOCK();
+    return r;
+}
+int agent_win_able(void) { LOCK(); int r = ag_up() && (ag.gcaps & AGP_CAP_WINDOWS); UNLOCK(); return r; }
+int agent_win_list(AgpWinList *out, uint32_t *gen)
+{
+    int r = 0;
+    LOCK();
+    if (*gen != ag.win.gen) {
+        *gen = ag.win.gen;
+        r = ag.win.have ? 1 : -1;
+        if (ag.win.have) *out = ag.win.l;
+    }
+    UNLOCK();
+    return r;
+}
+int agent_files_to_guest(void) { return ag.on && (ag.files & AGENT_TO_GUEST); }
+int agent_drop_state(AgentDropState *s)
+{
+    memset(s, 0, sizeof *s);
+    LOCK();
+    s->active = ag.bt.active;
+    s->files = ag.bt.files; s->ok = ag.bt.ok; s->failed = ag.bt.failed; s->gen = ag.bt.gen;
+    s->waiting = (uint32_t)ag.qn;
+    if (ag.out.active) {
+        snprintf(s->name, sizeof s->name, "%s", ag.out.name);
+        s->sent = ag.out.sent; s->size = ag.out.size;
+    }
+    UNLOCK();
+    return s->active;
+}
 int agent_send_name(const char *name, char *err, size_t errn)
 {
     size_t n = strlen(name);
@@ -764,12 +934,15 @@ void agent_status(char *out, size_t cap)
                 AP("guest interfaces: %s\n", t);
             }
         }
-        else AP("guest agent not connected (port %s%s)\n", ag.open ? "open" : "closed", ag.broken ? ", stream broken" : "");
+        else if (ag_tr == &ag_vser_tr) AP("guest agent not connected (port %s%s)\n", ag.open ? "open" : "closed", ag.broken ? ", stream broken" : "");
+        else AP("guest agent not connected (%s: %s%s)\n", ag_tr->name, ag.open ? "connected" : "waiting for the guest",
+                ag.broken ? ", stream broken" : "");
         AP("clipboard %s, files %s, folder %s\n",
            ag.clip == AGENT_BOTH ? "both" : ag.clip == AGENT_TO_GUEST ? "to-guest" : ag.clip == AGENT_FROM_GUEST ? "from-guest" : "off",
            ag.files == AGENT_BOTH ? "both" : ag.files == AGENT_TO_GUEST ? "to-guest" : ag.files == AGENT_FROM_GUEST ? "from-guest" : "off",
            ag.dir);
         if (ag.out.active) AP("sending \"%s\": %llu of %llu bytes\n", ag.out.name, (unsigned long long)ag.out.sent, (unsigned long long)ag.out.size);
+        if (ag.bt.active) AP("batch: file %u of %u (%u failed)\n", (unsigned)(ag.bt.ok + ag.bt.failed + 1), (unsigned)ag.bt.files, (unsigned)ag.bt.failed);
         if (ag.qn) AP("%d file(s) waiting to be sent\n", ag.qn);
         if (ag.in.active) AP("receiving \"%s\": %llu of %llu bytes\n", ag.in.name, (unsigned long long)ag.in.got, (unsigned long long)ag.in.size);
         AP("guest clipboard: %s%llu bytes (change %u); files received: %u\n", ag.clip_in ? "" : "none, ",

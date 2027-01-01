@@ -34,15 +34,13 @@
  *            for comparison: the window and helpers rise too)
  *   auto     the default: cpu_prio_auto() below
  *
- * -cpu-limit PERCENT (vm.cfg "cpu-limit"; 1-100, none by default): a hard
- * cap on the whole vslop process's CPU time, in Windows' own measure: a
- * percentage of all of this computer's logical processors together (on 16
- * of them, 25 is 4 processors' worth, so a -smp 4 guest is not slowed by
- * it; 12 would hold it to about half). Windows applies it to the job
- * object the sandbox puts vslop in (src/host/sandbox_win.c,
- * JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP): once the share of a scheduling
- * interval is used up, every thread of vslop waits for the next one, so a
- * busy guest stalls by design. For background VMs, not for a desktop.
+ * -cpu-limit PERCENT (vm.cfg "cpu-limit"; 1-100, none by default): the
+ * most CPU time the guest CPUs get together, as a percentage of all of
+ * this computer's logical processors together (on 16 of them, 25 is 4
+ * processors' worth, so a -smp 4 guest is not slowed by it; 12 would hold
+ * it to about half). Only the option is here; what keeps it, on Windows
+ * and Linux, and its change while the VM runs: core/cpu_throttle.h. A busy
+ * guest stalls by design. For background VMs, not for a desktop.
  *
  * tests/test_cpu_prio.c.
  */
@@ -59,7 +57,7 @@ enum { PRIO_AUTO, PRIO_NORMAL, PRIO_ABOVE, PRIO_HIGHEST, PRIO_MMCSS, PRIO_HIGH, 
 extern int g_cpu_prio;         /* PRIO_*: what the options asked for (PRIO_DEFAULT without) */
 extern int g_cpu_prio_given;   /* 1: -priority or vm.cfg named it */
 
-extern int g_cpu_limit;        /* -cpu-limit: 1-100, 0 = none */
+extern int g_cpu_limit;        /* -cpu-limit at the start: 1-100, 0 = none */
 
 /* "1".."100" (decimal digits only, no sign or spaces): the percent, else -1. */
 int cpu_limit_parse(const char *v);

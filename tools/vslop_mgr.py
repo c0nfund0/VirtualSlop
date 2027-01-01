@@ -146,18 +146,18 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
-    "-m": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
-    "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro", "-guest-tools": "ro",
+    "-m": "uint", "-mem-max": "uint", "-mem-now": "uint", "-smp": "smp", "-max-cpus": "smp", "-cpu-limit": "uint", "-boot": "boot", "-append": "text",
+    "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro", "-cd-drive": "opt-onoff", "-guest-tools": "ro",
     "-hda": "rw", "-fda": "rw", "-tpm": "tpm", "-tpm-protect": "tpmprotect", "-bios-vars": "rw", "-bios-vars-from": "ro", "-screenshot": "out",
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
-    "-nested": "opt-onoff", "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-gpu3d": "opt-onoff", "-share": "share", "-uuid": "uuid",
+    "-nested": "opt-onoff", "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-monitors": "monitors", "-gpu3d": "opt-onoff", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-rng": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
-    "-virtio-input": None, "-profile": "profile", "-audio": "audio",
+    "-virtio-input": None, "-profile": "profile", "-audio": "audio", "-mic": "mic",
     "-mem-pages": "mempages", "-hyperv": "opt-hyperv",
     "-usbdev": "usbdev",           # a host USB device from the USB/IP server on this host only
     # Linux build only (scripted runs)
@@ -479,12 +479,18 @@ class Manager:
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
+        elif kind == "monitors":
+            if v not in ("1", "2", "3", "4"):
+                raise Refused("-monitors: 1 to 4")
         elif kind == "audio":      # here always with a value: host, none or wav:FILE (a file vslop writes)
             if v in ("host", "none", "off"):
                 return v
             if not v.startswith("wav:") or len(v) < 5:
                 raise Refused("-audio: host, none or wav:FILE")
             return "wav:" + self.resolve(v[4:], inst, "out")
+        elif kind == "mic":
+            if v not in ("on", "off", "tone"):
+                raise Refused("-mic: on, off or tone")
         elif kind == "profile":
             if v != "secure":
                 raise Refused("-profile: secure")

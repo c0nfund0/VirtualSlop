@@ -661,6 +661,7 @@ static void ui_details_paint(HDC dc, RECT rc)
     }
     { char tb[MGR_PATH]; const char *tf = mgr_tpm_file(vm, tb, sizeof tb); ui_row(dc, &r, &y, lw, "TPM 2.0", tf ? ui_base(tf) : "none"); }
     if (run >= 0 && g_run[run].clock[0]) ui_row(dc, &r, &y, lw, "Guest clock", g_run[run].clock);   /* mgr_agent_clock() */
+    if (run >= 0 && g_run[run].agent[0]) ui_row(dc, &r, &y, lw, "Guest tools", g_run[run].agent);   /* mgr_agent_state() */
     if (y < r.bottom) {
         ui_head(dc, &r, &y, L"Storage");
         const char *hb = mgr_other_get(vm, "hd-bus");
@@ -777,26 +778,27 @@ static void ui_details_create(void)
 static void ui_details_update(void) { if (g_details) InvalidateRect(g_details, NULL, FALSE); }
 
 /* ------------------------------------------------------------ settings pages */
-enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_USB, PG_N };
+enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_USB, PG_ENGINE, PG_N };
 static const wchar_t *const ui_page_names[PG_N] = { L"General", L"System", L"Display", L"Storage", L"Network", L"Shared folders",
-                                                    L"Sound", L"Security", L"Remote display", L"USB devices" };
+                                                    L"Sound", L"Security", L"Remote display", L"USB devices", L"Engine" };
 static const int ui_page_icons[PG_N] = { IC_CAT_GENERAL, IC_CAT_SYSTEM, IC_CAT_DISPLAY, IC_CAT_STORAGE, IC_CAT_NETWORK, IC_CAT_SHARE,
-                                         IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB };
+                                         IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB, IC_CAT_SYSTEM };
 static const struct { int id, page; } ui_page_of[] = {
     { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_GEN_GROUP, PG_GENERAL }, { IDC_GEN_TAGS, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
     { IDC_ONCRASH, PG_GENERAL }, { IDC_HEADLESS, PG_GENERAL }, { IDC_MENU_ALWAYS, PG_GENERAL }, { IDC_HOSTKEY, PG_GENERAL }, { IDC_DBG_STAT, PG_GENERAL }, { IDC_DBG_NET, PG_GENERAL },
     { IDC_DBG_KEYS, PG_GENERAL }, { IDC_DBG_INTR, PG_GENERAL }, { IDC_DBG_AHCI, PG_GENERAL }, { IDC_DBG_XHCI, PG_GENERAL },
     { IDC_DBG_EXITS, PG_GENERAL }, { IDC_DBG_VPCOUNT, PG_GENERAL }, { IDC_DBG_GPUFLUSH, PG_GENERAL }, { IDC_DBG_BOOT, PG_GENERAL },
     { IDC_EXTRA, PG_GENERAL },
-    { IDC_RAM, PG_SYSTEM }, { IDC_CPUS, PG_SYSTEM }, { IDC_FIRMWARE, PG_SYSTEM }, { IDC_OVMF, PG_SYSTEM }, { IDC_OVMF_BROWSE, PG_SYSTEM },
+    { IDC_RAM, PG_SYSTEM }, { IDC_MEM_MAX, PG_SYSTEM }, { IDC_CPUS, PG_SYSTEM }, { IDC_CPUMAX, PG_SYSTEM }, { IDC_FIRMWARE, PG_SYSTEM }, { IDC_OVMF, PG_SYSTEM }, { IDC_OVMF_BROWSE, PG_SYSTEM },
     { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM }, { IDC_HYPERV, PG_SYSTEM }, { IDC_X2APIC, PG_SYSTEM }, { IDC_PRIORITY, PG_SYSTEM }, { IDC_CPULIMIT, PG_SYSTEM },
-    { IDC_VGA, PG_DISPLAY }, { IDC_GPU3D, PG_DISPLAY }, { IDC_USB, PG_DISPLAY }, { IDC_VINPUT, PG_DISPLAY },
+    { IDC_VGA, PG_DISPLAY }, { IDC_GPU3D, PG_DISPLAY }, { IDC_MONITORS, PG_DISPLAY }, { IDC_USB, PG_DISPLAY }, { IDC_VINPUT, PG_DISPLAY },
     { IDC_DISKS, PG_STORAGE }, { IDC_DISK_ADD, PG_STORAGE }, { IDC_DISK_CREATE, PG_STORAGE }, { IDC_CD_ADD, PG_STORAGE },
     { IDC_DISK_EDIT, PG_STORAGE }, { IDC_DISK_SIZE, PG_STORAGE }, { IDC_DISK_REMOVE, PG_STORAGE }, { IDC_HDBUS, PG_STORAGE }, { IDC_TOOLS, PG_STORAGE },
     { IDC_TOOLSFILE, PG_STORAGE }, { IDC_TOOLS_BROWSE, PG_STORAGE },
     { IDC_NICS, PG_NETWORK }, { IDC_NIC_ADD, PG_NETWORK }, { IDC_NIC_EDIT, PG_NETWORK }, { IDC_NIC_REMOVE, PG_NETWORK },
     { IDC_SHARELIST, PG_SHARE }, { IDC_SHARE_ADD, PG_SHARE }, { IDC_SHARE_EDIT, PG_SHARE }, { IDC_SHARE_REMOVE, PG_SHARE },
-    { IDC_AUDIO, PG_SOUND },
+    { IDC_AGENTFILES, PG_SHARE }, { IDC_AGENTDIR, PG_SHARE }, { IDC_AGENTDIR_BROWSE, PG_SHARE },
+    { IDC_AUDIO, PG_SOUND }, { IDC_MIC, PG_SOUND }, { 3601, PG_SOUND },
     { IDC_TPM, PG_SECURITY }, { IDC_TPMFILE, PG_SECURITY }, { IDC_TPMPROTECT, PG_SECURITY }, { IDC_KEEPVARS, PG_SECURITY }, { IDC_BIOSVARS, PG_SECURITY }, { IDC_BIOSVARS_BROWSE, PG_SECURITY },
     { IDC_VNC, PG_REMOTE }, { IDC_VNC_PORT, PG_REMOTE }, { IDC_VNC_ALL, PG_REMOTE }, { IDC_VNC_PW, PG_REMOTE },
     { IDC_VNC_PW_BROWSE, PG_REMOTE }, { IDC_CONTROL, PG_REMOTE }, { IDC_CTL_PORT, PG_REMOTE }, { IDC_CTL_TOKEN, PG_REMOTE },
@@ -804,6 +806,9 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_USBLIST, PG_USB }, { IDC_USB_REMOVE, PG_USB }, { IDC_USB_ATTACH, PG_USB }, { IDC_USB_DETACH, PG_USB }, { IDC_USBHOST, PG_USB },
     { IDC_USB_ADD, PG_USB }, { IDC_USB_BIND, PG_USB }, { IDC_USB_REFRESH, PG_USB }, { IDC_USB_INFO, PG_USB },
     { IDC_USB_INSTALL, PG_USB }, { IDC_USB_MANUAL, PG_USB },
+    { IDC_TPM_WHY, PG_SECURITY },
+    { IDC_ENGINE, PG_ENGINE }, { IDC_GPU, PG_ENGINE }, { IDC_GPU_SHIELD, PG_ENGINE }, { IDC_GPU_NOTE, PG_ENGINE }, { IDC_HCS_SB, PG_ENGINE },
+    { IDC_HCS_SB_WHY, PG_ENGINE }, { IDC_ENGINE_LIMITS, PG_ENGINE }, { IDC_HCS_CERT_CHECK, PG_ENGINE }, { IDC_HCS_CERT_CREATE, PG_ENGINE },
 };
 /* the page a control is on; -1: on every page */
 static int ui_page_for(int id)
@@ -920,6 +925,7 @@ static const char *ui_bus_name(const char *bus, int role, HWND d)
     if (role == DR_CD) return "default";
     return !strcmp(bus, "ide") ? "IDE" : !strcmp(bus, "ahci") ? "SATA (AHCI)" : !strcmp(bus, "virtio") ? "virtio-blk" : "as the boot disk";
 }
+static void ui_disk_size_state(HWND d, int s);   /* manager_disk_win.h */
 static void ui_drives_show(HWND d)
 {
     HWND lv = GetDlgItem(d, IDC_DISKS);
@@ -940,7 +946,7 @@ static void ui_drives_show(HWND d)
     int s = ui_lv_sel(d, IDC_DISKS);
     EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
-    EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
+    ui_disk_size_state(d, s);
     int extra = 0;
     for (int i = 0; i < g_ndrv; i++) extra += g_drv[i].role == DR_EXTRA;
     int full = extra >= MGR_DISKS;
@@ -1008,7 +1014,7 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         switch (LOWORD(w)) {
         case IDC_DSK_BROWSE:
             if (e->mode == 1) browse_file(d, IDC_DSK_FILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0);
-            else browse_file(d, IDC_DSK_FILE, L"Disk images (*.img;*.vdi;*.raw)\0*.img;*.vdi;*.raw\0All files\0*.*\0", e->mode == 2);
+            else browse_file(d, IDC_DSK_FILE, L"Disk images (*.img;*.vdi;*.vhd;*.vhdx;*.raw)\0*.img;*.vdi;*.vhd;*.vhdx;*.raw\0All files\0*.*\0", e->mode == 2);
             return TRUE;
         case IDOK: {
             MgrDisk n = e->d;

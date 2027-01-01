@@ -71,7 +71,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            build-essential python3 file curl libssl-dev libsdl2-dev \
+            build-essential python3 file curl libssl-dev libsdl2-dev libgtk-3-dev \
             mingw-w64 perl autoconf automake libtool pkg-config \
             meson ninja-build libarchive-tools xorriso
 
@@ -91,6 +91,7 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           make -j"$(nproc)"
+          make build/vslop-manager   # Linux, GTK 3: not in "all"
           git status --porcelain
           test -z "$(git status --porcelain)"   # nothing the build wrote outside build/
           strings build/vslop.exe | grep -q virglrenderer ||
@@ -106,7 +107,7 @@ jobs:
           [ -n "$V" ] || { echo "::error::no version in build/gen/vslop_build.h"; exit 1; }
           if [ -n "$EXPECT" ] && [ "$V" != "$EXPECT" ]; then echo "::error::built '$V', expected '$EXPECT'"; exit 1; fi
           # (vslop-agent.exe prints no version: it has no console)
-          python3 tools/release_tool.py check-version "$V" build/vslop build/vslop-agent \
+          python3 tools/release_tool.py check-version "$V" build/vslop build/vslop-manager build/vslop-agent \
             build/vslop.exe build/vslop-manager.exe
           build/vslop -version | tee build/version.txt
           head -n 1 build/version.txt | grep -qF "vslop $V " || { echo "::error::vslop -version does not say '$V'"; exit 1; }
@@ -115,7 +116,7 @@ jobs:
 
       - name: Hardening check
         run: |
-          python3 tools/check_hardening.py --require default build/vslop build/vslop-agent \
+          python3 tools/check_hardening.py --require default build/vslop build/vslop-manager build/vslop-agent \
             build/vslop.exe build/vslop-manager.exe build/vslop-agent.exe
 
       - name: Guest tools disc (pinned, hash-checked downloads)
@@ -129,7 +130,7 @@ jobs:
           name: rel-linux
           path: |
             build/vslop
-            build/vslop-agent
+            build/vslop-manager
             build/vslop-tools.iso
             build/vslbench.img
             build/licences/
@@ -141,7 +142,6 @@ jobs:
           path: |
             build/vslop.exe
             build/vslop-manager.exe
-            build/vslop-agent.exe
           if-no-files-found: error
 
   firmware:
@@ -300,7 +300,7 @@ jobs:
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"
-          cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe dl/rel-windows-mingw/vslop-agent.exe "$W/"
+          cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe "$W/"   # the guest agent is on vslop-tools.iso only
           cp src-ref/tools/release/NOTICE-tpm.txt "$W/NOTICE.txt"
           mkdir -p "$W/licences" && cp dl/rel-linux/licences/* "$W/licences/"
           cp "${firmware[@]/#/dl/rel-ovmf/}" "$W/"          # beside the manager, which looks for them there
@@ -311,7 +311,7 @@ jobs:
           cp "${firmware[@]/#/dl/rel-ovmf/}" "$M/"
           X=stage/vslop-$L-linux-x86_64
           stage "$X"
-          install -m 755 dl/rel-linux/vslop dl/rel-linux/vslop-agent "$X/"
+          install -m 755 dl/rel-linux/vslop dl/rel-linux/vslop-manager "$X/"
           cp src-ref/tools/release/NOTICE-tpm.txt "$X/NOTICE.txt"
           mkdir -p "$X/licences" && cp dl/rel-linux/licences/libtpms-* "$X/licences/"
           mkdir -p "$X/firmware" && cp "${firmware[@]/#/dl/rel-ovmf/}" "$X/firmware/"

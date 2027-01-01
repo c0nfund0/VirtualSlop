@@ -15,6 +15,8 @@
  *   - refused: paths, other extensions, a missing, empty, VDI or already
  *     open file, a port with commands in flight, a held machine, detaching
  *     -hda or an empty port
+ *   - `disk list` names every hard disk; `disk grow` refuses SATA's, saying
+ *     why, and leaves the image as it was
  *   - a machine reset keeps the hot-added disk; a machine snapshot taken
  *     with other drives refuses to load
  *
@@ -237,6 +239,17 @@ int main(int argc, char **argv)
     r = cmd("disk");
     CHECK(strstr(r, "; 2 data.img"), "listed: %s", r);
     CHECK(starts(cmd("disk attach data.img"), "ERR") && strstr((const char *)stub_out, "open already"), "the same file twice: %s", stub_out);
+
+    /* disk list, disk grow: a SATA disk cannot be told */
+    r = cmd("disk list");
+    CHECK(starts(r, "DATA ") && strstr(r, " text\nhd ahci 8 fixed disk.raw\nwhy hd a SATA or IDE disk") && strstr(r, "\nahci2 ahci 4 fixed data.img\nwhy ahci2 ") &&
+          !strstr(r, "ahci1"), "disk list: %s", r);
+    static const char *const nogrow[] = { "disk grow hd 64", "disk grow ahci0 64", "disk grow ahci2 64" };
+    for (size_t i = 0; i < 3; i++)
+        CHECK(starts(r = cmd(nogrow[i]), "ERR disk grow: ") && strstr(r, "cannot tell the guest a new size"), "%s: %s", nogrow[i], r);
+    CHECK(starts(r = cmd("disk grow ahci1 64"), "ERR disk grow: no such disk"), "the CD drive is no disk: %s", r);
+    CHECK(starts(r = cmd("disk grow ahci3 64"), "ERR disk grow: no such disk"), "an empty port: %s", r);
+    CHECK(hd.nsec == DSZ / 512 && host_size(hd.h) == DSZ, "nothing changed");
 
     /* vm.cfg: the line, found again as -config resolves it */
     size_t n;

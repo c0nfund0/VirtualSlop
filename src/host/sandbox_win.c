@@ -18,8 +18,11 @@
  * 3. Every privilege of the token removed except SeChangeNotifyPrivilege
  *    (traversal; Windows expects it). An elevated vslop (or the service's
  *    virtual account) loses SeDebug, SeImpersonate, SeBackup... for good.
- * -cpu-limit (core/cpu_prio.h) is a CPU rate hard cap on the job of step 1;
- * without the job there is no cap (a note).
+ *    With -mem-pages large or auto, SeLockMemoryPrivilege stays until guest
+ *    RAM is allocated, before the guest runs: the large-page allocation
+ *    needs it, and vslop.c's ram_alloc_large() then removes it whatever
+ *    happened (taken away here, the right could never be used: -mem-pages
+ *    failed for every account that had it).
  * Each step fails soft: a note in the status line, never an exit.
  *
  * Not done, and why (SECURITY.md "The process sandbox"):
@@ -36,7 +39,6 @@
  *   antivirus DLL would be refused.
  */
 #include "core/sandbox.h"
-#include "core/cpu_prio.h"   /* -cpu-limit: a cap on this job */
 #include <windows.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")   /* the token calls */
@@ -51,32 +53,10 @@ enum {
 };
 typedef BOOL (WINAPI *SetPMP)(int policy, PVOID buf, SIZE_T len);
 
-/* -cpu-limit: CpuRate counts hundredths of a percent of all the logical
- * processors together (JOBOBJECT_CPU_RATE_CONTROL_INFORMATION). */
-static void sbx_cpu_limit(HANDLE j)
-{
-    if (!g_cpu_limit) return;
-    if (!j) {
-        fprintf(stderr, "vslop: -cpu-limit %d: not set (the sandbox's job object could not be made or joined); "
-                "running without a limit\n", g_cpu_limit);
-        return;
-    }
-    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cr;
-    memset(&cr, 0, sizeof cr);
-    cr.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
-    cr.CpuRate = (DWORD)g_cpu_limit * 100u;
-    if (!SetInformationJobObject(j, JobObjectCpuRateControlInformation, &cr, sizeof cr))
-        fprintf(stderr, "vslop: -cpu-limit %d: Windows refused the job's CPU rate cap (error %lu); running without a limit\n",
-                g_cpu_limit, GetLastError());
-    else
-        fprintf(stderr, "vslop: CPU limit: %d%% of this computer's CPU time (all logical processors together; a hard cap)\n",
-                g_cpu_limit);
-}
-
-static HANDLE sbx_job(void)
+static void sbx_job(void)
 {
     HANDLE j = CreateJobObjectW(NULL, NULL);
-    if (!j) { sandbox_note("job object: cannot make one (error %lu)", GetLastError()); return NULL; }
+    if (!j) { sandbox_note("job object: cannot make one (error %lu)", GetLastError()); return; }
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
     memset(&li, 0, sizeof li);
     li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -87,17 +67,16 @@ static HANDLE sbx_job(void)
     if (!SetInformationJobObject(j, JobObjectExtendedLimitInformation, &li, sizeof li)) {
         sandbox_note("job object: limits refused (error %lu)", GetLastError());
         CloseHandle(j);
-        return NULL;
+        return;
     }
     int uiok = SetInformationJobObject(j, JobObjectBasicUIRestrictions, &ui, sizeof ui) != 0;
     if (!AssignProcessToJobObject(j, GetCurrentProcess())) {
         sandbox_note("job object: vslop could not join it (error %lu; already in a job that forbids it?)", GetLastError());
         CloseHandle(j);
-        return NULL;
+        return;
     }
     /* the handle stays open for the process's life: closing it would end vslop */
     sandbox_note("job object (one process, no children%s)", uiok ? ", UI limits" : "; UI limits refused");
-    return j;
 }
 
 static void sbx_mitigations(void)
@@ -146,12 +125,15 @@ static void sbx_privileges(void)
         free(tp); CloseHandle(t);
         return;
     }
-    LUID keep;
+    LUID keep, lock;
     int have_keep = LookupPrivilegeValueA(NULL, "SeChangeNotifyPrivilege", &keep) != 0;
-    DWORD removed = 0, failed = 0;
+    /* -mem-pages: ram_alloc_large() (vslop.c) removes it once guest RAM is allocated */
+    int keep_lock = g_sandbox_keep_lockmem && LookupPrivilegeValueA(NULL, "SeLockMemoryPrivilege", &lock) != 0;
+    DWORD removed = 0, failed = 0, kept_lock = 0;
     for (DWORD i = 0; i < tp->PrivilegeCount; i++) {
         LUID l = tp->Privileges[i].Luid;
         if (have_keep && l.LowPart == keep.LowPart && l.HighPart == keep.HighPart) continue;
+        if (keep_lock && l.LowPart == lock.LowPart && l.HighPart == lock.HighPart) { kept_lock = 1; continue; }
         TOKEN_PRIVILEGES one;
         one.PrivilegeCount = 1;
         one.Privileges[0].Luid = l;
@@ -162,14 +144,15 @@ static void sbx_privileges(void)
     free(tp);
     CloseHandle(t);
     if (failed) sandbox_note("privileges: %lu removed, %lu could not be", removed, failed);
-    else sandbox_note("privileges: %lu removed (SeChangeNotify kept)", removed);
+    else sandbox_note("privileges: %lu removed (SeChangeNotify kept%s)", removed,
+                      kept_lock ? "; SeLockMemory until guest RAM is allocated" : "");
 }
 
 void host_sandbox_prepare(void) { }
 
 void host_sandbox_apply(void)
 {
-    sbx_cpu_limit(sbx_job());
+    sbx_job();
     sbx_mitigations();
     sbx_privileges();
     sandbox_report();

@@ -9,6 +9,8 @@
  * below tucss + 20) is not cut up but sent as it came.
  * Also the per-write budget (SEC-006): a long ring is walked in parts,
  * the rest from e1k_poll(), every frame once and in order.
+ * And the cable (src/net/net_link.c, 0.7.0): STATUS.LU, the PHY's link
+ * bits and LSC follow it, no frame either way while it is out, link=.
  * tests/test_e1000e.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
@@ -179,6 +181,65 @@ int main(void)
         /* a reset forgets it */
         wr(E1K_CTRL, 0x04000000u);
         CHECK(e1k.tx_more == 0, "device reset clears the rest");
+    }
+
+    /* the cable (net_link.h, 0.7.0): STATUS.LU, the PHY's link bits and
+     * LSC follow it; while it is out no frame goes either way */
+    {
+        char msg[300];
+        NDESC = 64; tx_tail = 0; te_whole = 0;
+        wr(E1K_TDBAL, TXR); wr(E1K_TDBAH, 0); wr(E1K_TDLEN, NDESC * 16); wr(E1K_TDH, 0); wr(E1K_TDT, 0);
+        wr(E1K_TCTL, 0x0103F0FAu);
+        const uint64_t RXR = 0x300000u, RXB = 0x310000u;
+        for (uint32_t i = 0; i < 8; i++) { uint64_t a = RXB + i * 2048ull; uint8_t *d = gpa_ptr(RXR + i * 16ull, 16); memset(d, 0, 16); memcpy(d, &a, 8); }
+        wr(E1K_RDBAL, (uint32_t)RXR); wr(E1K_RDBAH, 0); wr(E1K_RDLEN, 8 * 16); wr(E1K_RDH, 0); wr(E1K_RDT, 7);
+        wr(E1K_RCTL, 0x00008002u);   /* EN, broadcast accept, 2048-byte buffers */
+        wr(E1K_IMS, E1K_ICR_LSC);
+        (void)mmio_read(bar0 + E1K_ICR, 4);   /* causes read away */
+        uint8_t fr[60];
+        memset(fr, 0xFF, 6); memset(fr + 6, 0x52, 6); fr[12] = 0x08; fr[13] = 0x06; memset(fr + 14, 0, 46);
+        uint64_t rx0 = e1k.rx_frames;
+        CHECK(e1k_receive(fr, 60) == 1 && e1k.rx_frames == rx0 + 1, "cable in: a frame arrives");
+        CHECK(mmio_read(bar0 + E1K_STATUS, 4) & 2, "cable in: STATUS.LU set");
+        wr(E1K_MDIC, 0x08000000u | 1u << 21 | 1u << 16);   /* read PHY register 1 */
+        CHECK((mmio_read(bar0 + E1K_MDIC, 4) & 0x24) == 0x24, "cable in: PHY link up, autonegotiation complete");
+        (void)mmio_read(bar0 + E1K_ICR, 4);
+        CHECK(!nlink_set(1, 0, msg, sizeof msg), "card 1 does not exist: %s", msg);
+        CHECK(nlink_set(0, 0, msg, sizeof msg) && !nlink_up(0), "pulled out: %s", msg);
+        CHECK(strstr(msg, "e1000e, NAT") != NULL, "the card described: %s", msg);
+        CHECK(mmio_read(bar0 + E1K_ICR, 4) & E1K_ICR_LSC, "ICR says LSC");
+        CHECK(!(mmio_read(bar0 + E1K_STATUS, 4) & 2), "cable out: STATUS.LU clear");
+        wr(E1K_MDIC, 0x08000000u | 1u << 21 | 1u << 16);
+        CHECK(!(mmio_read(bar0 + E1K_MDIC, 4) & 0x24), "cable out: PHY basic status link down");
+        wr(E1K_MDIC, 0x08000000u | 1u << 21 | 17u << 16);
+        CHECK(!(mmio_read(bar0 + E1K_MDIC, 4) & 0x0C00), "cable out: PHY specific status not resolved, no link");
+        rx0 = e1k.rx_frames;
+        uint64_t d0 = nlink_dropped[1];
+        CHECK(e1k_receive(fr, 60) == 1 && e1k.rx_frames == rx0 && nlink_dropped[1] == d0 + 1, "cable out: nothing arrives (dropped, counted)");
+        ncaught = 0;
+        uint32_t n = mk_tcp4(100);
+        put_data(PKT, n, 0x01 | 0x02 | 0x08, 0);
+        wr(E1K_TDT, tx_tail % NDESC);
+        CHECK(ncaught == 0 && E1KR(E1K_TDH) == E1KR(E1K_TDT), "cable out: the descriptor completes, nothing reaches the backend (%d)", ncaught);
+        CHECK(nlink_set(0, 0, msg, sizeof msg) && strstr(msg, "already"), "out again: says so (%s)", msg);
+        CHECK(!(mmio_read(bar0 + E1K_ICR, 4) & E1K_ICR_LSC), "no LSC when nothing changed");
+        CHECK(nlink_set(0, 1, msg, sizeof msg) && nlink_up(0), "plugged in: %s", msg);
+        CHECK(mmio_read(bar0 + E1K_ICR, 4) & E1K_ICR_LSC, "LSC again");
+        CHECK(mmio_read(bar0 + E1K_STATUS, 4) & 2, "STATUS.LU set again");
+        put_data(PKT, n, 0x01 | 0x02 | 0x08, 0);
+        wr(E1K_TDT, tx_tail % NDESC);
+        CHECK(ncaught == 1 && caught_n[0] == n, "cable in: the frame goes (%d)", ncaught);
+        /* -net user,link=off: the card starts with it out */
+        CHECK(net_option("user,model=e1000e,link=off") && !nlink_up(0), "link=off: starts out");
+        CHECK(net_option("user,model=e1000e,link=on") && nlink_up(0), "link=on: in");
+        NetCard nc;
+        char err[300];
+        CHECK(!net_parse_card("user,link=maybe", 0, &nc, err, sizeof err) && strstr(err, "link=on or link=off") &&
+              !net_parse_card("user,link=", 0, &nc, err, sizeof err) && !net_parse_card("user,link=offf", 0, &nc, err, sizeof err),
+              "link= takes on or off only (%s)", err);
+        CHECK(net_parse_card("internal=lab,link=off", 1, &nc, err, sizeof err) && !nlink_up(1) &&
+              net_parse_card("bridge,ifname=tap0,link=on", 1, &nc, err, sizeof err) && nlink_up(1), "link= on internal and bridged cards (%s)", err);
+        g_net_virtio = 0;
     }
 
     printf("%d checks, %d failed\n", checks, fails);

@@ -66,11 +66,11 @@ static int vo_spawn(VoJob *j, const char *const *args, int n, char *err, size_t 
 /* "copying NAME: N%" (and an import's "checking NAME: N%") -> N, else -1 */
 static int vo_percent(const char *ln)
 {
-    if (strncmp(ln, "copying ", 8) && strncmp(ln, "checking ", 9)) return -1;
+    if (strncmp(ln, "copying ", 8) && strncmp(ln, "checking ", 9) && strncmp(ln, "exporting ", 10)) return -1;
     const char *e = strrchr(ln, '%'), *p = e;
     if (!e) return -1;
     while (p > ln && p[-1] >= '0' && p[-1] <= '9' && e - p < 3) p--;
-    if (p == e || p[-1] != ' ') return -1;
+    if (p == e || (p[-1] != ' ' && p[-1] != '(')) return -1;   /* "copying x: 40%", "exporting x: 1 MB of 2 MB (50%)" */
     int v = atoi(p);
     return v >= 0 && v <= 100 ? v : -1;
 }
@@ -111,13 +111,14 @@ static DWORD WINAPI vo_reader(LPVOID p, UINT done)
 static DWORD WINAPI vo_save_reader(LPVOID p) { return vo_reader(p, WM_APP_VMOPDONE); }
 static DWORD WINAPI vo_clone_reader(LPVOID p) { return vo_reader(p, WM_APP_CLDONE); }
 
-/* vslop's messages for a box: the "vslop: ", "vslop clone: " and "vslop import: " prefixes dropped */
+/* vslop's messages for a box: the "vslop: ", "vslop clone: ", "vslop import: " and "vslop export: " prefixes dropped */
 static void vo_tidy(const char *in, char *out, size_t n)
 {
     size_t k = 0;
     for (const char *p = in; *p && k + 1 < n; ) {
         if (!strncmp(p, "vslop clone: ", 13)) { p += 13; continue; }
         if (!strncmp(p, "vslop import: ", 14)) { p += 14; continue; }
+        if (!strncmp(p, "vslop export: ", 14)) { p += 14; continue; }
         if (!strncmp(p, "vslop: ", 7)) { p += 7; continue; }
         out[k++] = *p++;
     }
@@ -130,6 +131,9 @@ static void do_savestate(void)
 {
     int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
     if (r < 0 || g_run[r].stopping || g_vo_saving) return;
+    MgrEngineUi eu;
+    vm_engine_ui(i, &eu);
+    if (!eu.on[MUI_SAVESTATE]) { ask(g_main, MB_OK | MB_ICONINFORMATION, "Save state: %s.", eu.why[MUI_SAVESTATE]); return; }
     char dir8[WPATH], lib8[WPATH], err[600];
     w2u(g_vms[i].dir, dir8, sizeof dir8);
     snprintf(lib8, sizeof lib8, "%s", g_set.library);
@@ -312,11 +316,14 @@ static void do_clone(void)
         join_w(dst, lib, nw);
         list_refresh(dst);
         SetDlgItemTextW(g_main, IDC_STATUS, L"Cloned.");
+        const char *tn = strstr(g_vc.msg, "the TPM's state is not copied");   /* vslop clone's note (src/ctl/vmlib.c) */
+        if (tn) ask(g_main, MB_OK | MB_ICONINFORMATION, "Cloned. Note: %s", tn);
     } else if (g_vc.code != -2) {
         ask(g_main, MB_OK | MB_ICONWARNING, "The VM was not cloned.\n\n%s", g_vc.msg[0] ? g_vc.msg : "vslop clone failed.");
     }
 }
 
+#include "manager_disk.h"
 /* ------------------------------------------------------------ Size... */
 /* a disk image's size for the dialog: a VDI's virtual size, else the file's */
 static unsigned long long vo_disk_size(const wchar_t *path)
@@ -369,14 +376,26 @@ static INT_PTR CALLBACK vo_size_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 /* Settings > Storage > Size...: FILE (as vm.cfg names it) of the VM at
  * vmdir8, made larger by vslop -resize at once (not on the dialog's OK:
- * an image cannot be made smaller again) */
+ * an image cannot be made smaller again); while the VM runs, by the VM
+ * itself (`disk grow` on its control pipe) */
 static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb);
+static int mgd_grow_ask(const VmItem *it, const char *file, MgdGrow *g, char *why, size_t n, DWORD wait);   /* manager_disk_win.h */
+static void mgd_grow_run(HWND d, const VmItem *it, const MgdGrow *g, unsigned gb);
 static void disk_size_dialog(HWND d, const VmItem *it, const char *file)
 {
     char full[MGR_PATH];
     VoSize s;
     memset(&s, 0, sizeof s);
-    if (sn_running(it)) { ask(d, MB_OK | MB_ICONINFORMATION, "The VM is running: shut it down to change a disk's size."); return; }
+    if (sn_running(it)) {
+        MgdGrow g;
+        char why[1400];
+        if (!mgd_grow_ask(it, file, &g, why, sizeof why, 5000)) { ask(d, MB_OK | MB_ICONINFORMATION, "%s", why[0] ? why : "The VM did not answer: try again."); return; }
+        if (!g.grow) { ask(d, MB_OK | MB_ICONINFORMATION, "%s: %s.", g.name, g.why[0] ? g.why : "its size cannot change while the VM runs"); return; }
+        u2w(g.name, s.path, WPATH);
+        s.now = g.mb << 20;
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_DISKSIZE), d, vo_size_proc, (LPARAM)&s) == IDOK) mgd_grow_run(d, it, &g, s.gb);
+        return;
+    }
     if (!full_path8(it->dir8, file, full, sizeof full) || !u2w(full, s.path, WPATH)) { ask(d, MB_OK | MB_ICONERROR, "The path is too long."); return; }
     if (!file_exists_w(s.path)) { ask(d, MB_OK | MB_ICONWARNING, "%s does not exist.", full); return; }
     s.now = vo_disk_size(s.path);
@@ -411,7 +430,10 @@ static void disk_size_dialog_run(HWND d, const wchar_t *path, unsigned gb)
 
 /* ------------------------------------------------------------ the menu */
 #include "manager_disk_win.h"   /* Attach disk... / Detach disk... (0.6) */
+#include "manager_cpu_win.h"    /* a running VM's CPUs and CPU limit (0.7) */
+#include "manager_mem_win.h"    /* a running VM's memory (0.7) */
 static int vo_saved_dir(const wchar_t *dir);
+static void do_export(void);   /* manager_ovx_win.h */
 static void do_vm_menu(void)
 {
     int i = selected();
@@ -420,13 +442,30 @@ static void do_vm_menu(void)
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | (up || !g_vms[i].ok ? MF_GRAYED : 0), IDM_VM_START, vo_saved_dir(g_vms[i].dir) ? L"&Start (resume the saved state)" : L"&Start");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_SETTINGS, L"S&ettings...");
-    AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_SNAPS, L"Snaps&hots...");
+    MgrEngineUi eu;   /* the engine's limits, with its reason in the item (manager_engine.h) */
+    vm_engine_ui(i, &eu);
+    wchar_t snt[200], svt[200];
+    if (eu.on[MUI_SNAPSHOTS]) wcscpy(snt, L"Snaps&hots..."); else { _snwprintf(snt, 199, L"Snaps&hots... (%hs)", eu.why[MUI_SNAPSHOTS]); snt[199] = 0; }
+    if (eu.on[MUI_SAVESTATE]) wcscpy(svt, L"Sa&ve state and power off"); else { _snwprintf(svt, 199, L"Sa&ve state (%hs)", eu.why[MUI_SAVESTATE]); svt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (g_vms[i].ok && (eu.on[MUI_SNAPSHOTS] || vm_has_snaps(g_vms[i].dir)) ? 0 : MF_GRAYED), IDM_VM_SNAPS, snt);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_PAUSE, r >= 0 && g_run[r].paused ? L"&Resume" : L"&Pause");
-    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && !g_vo_saving ? 0 : MF_GRAYED), IDM_VM_SAVE, L"Sa&ve state and power off");
-    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, L"Attach &disk...");
-    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, L"De&tach disk...");
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && !g_vo_saving && eu.on[MUI_SAVESTATE] ? 0 : MF_GRAYED), IDM_VM_SAVE, svt);
+    wchar_t dat[200], ddt[200];   /* attaching while it runs: not every engine */
+    if (eu.on[MUI_DISK_HOTPLUG]) { wcscpy(dat, L"Attach &disk..."); wcscpy(ddt, L"De&tach disk..."); }
+    else {
+        _snwprintf(dat, 199, L"Attach &disk... (%hs)", eu.why[MUI_DISK_HOTPLUG]); dat[199] = 0;
+        _snwprintf(ddt, 199, L"De&tach disk... (%hs)", eu.why[MUI_DISK_HOTPLUG]); ddt[199] = 0;
+    }
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_ATTACH, dat);
+    AppendMenuW(m, MF_STRING | (r >= 0 && !g_run[r].stopping && eu.on[MUI_DISK_HOTPLUG] ? 0 : MF_GRAYED), IDM_VM_DISK_DETACH, ddt);
+    wchar_t cpt[200];
+    if (eu.on[MUI_CPU_LIMIT]) wcscpy(cpt, L"CP&Us..."); else { _snwprintf(cpt, 199, L"CP&Us... (%hs)", eu.why[MUI_CPU_LIMIT]); cpt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (up && eu.on[MUI_CPU_LIMIT] ? 0 : MF_GRAYED), IDM_VM_CPUS, cpt);
+    if (eu.on[MUI_MEMORY]) wcscpy(cpt, L"&Memory..."); else { _snwprintf(cpt, 199, L"&Memory... (%hs)", eu.why[MUI_MEMORY]); cpt[199] = 0; }
+    AppendMenuW(m, MF_STRING | (up && eu.on[MUI_MEMORY] ? 0 : MF_GRAYED), IDM_VM_MEMORY, cpt);
     AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CLONE, L"&Clone...");
+    AppendMenuW(m, MF_STRING | (!up && g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_EXPORT, L"E&xport as appliance (OVA)...");
     AppendMenuW(m, MF_STRING | (g_vms[i].ok ? 0 : MF_GRAYED), IDM_VM_CMDLINE, L"Show command &line...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (up ? MF_GRAYED : 0), IDM_VM_DELETE, L"&Delete...");
@@ -443,7 +482,10 @@ static void do_vm_menu(void)
     case IDM_VM_PAUSE: do_pause(); break;
     case IDM_VM_DISK_ATTACH: do_disk_attach(); break;
     case IDM_VM_DISK_DETACH: do_disk_detach(); break;
+    case IDM_VM_CPUS: do_cpus(); break;
+    case IDM_VM_MEMORY: do_memory(); break;
     case IDM_VM_CLONE: do_clone(); break;
+    case IDM_VM_EXPORT: do_export(); break;
     case IDM_VM_CMDLINE: do_cmdline(); break;
     case IDM_VM_DELETE: do_delete(); break;
     default: break;

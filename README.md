@@ -53,8 +53,9 @@ included.
 - **Guests:** Windows 11 (UEFI, Secure Boot, TPM 2.0, no workarounds),
   Linux, DOS and old boot loaders; several CPUs; nested virtualization
   (KVM inside a Linux guest) on Intel and AMD.
-- **Storage:** IDE, SATA (AHCI), virtio-blk and NVMe; raw images and
-  VirtualBox `.vdi`/`.vbox` with their snapshots; disks added and detached
+- **Storage:** IDE, SATA (AHCI), virtio-blk and NVMe; raw images,
+  VirtualBox `.vdi`/`.vbox` with their snapshots, and `.vhd` and `.vhdx`
+  (fixed or dynamic, the same file the HCS engine runs); disks added and detached
   while the VM runs; clone and resize.
 - **Network:** a built-in NAT (no admin rights, IPv4 and IPv6), restricted
   and isolated modes, internal networks between VMs, DNS control, packet
@@ -68,7 +69,8 @@ included.
   files, guest IP, clean shutdown, clock), a drivers disc bundled with the
   release.
 - **VM manager** (Windows): create, configure, start, pause and stop VMs,
-  groups and tags, the command line of a VM, VirtualBox import, background
+  groups and tags, the command line of a VM, VirtualBox import, OVA/OVF
+  appliance import and export, background
   VMs and Windows services, an update check; `vslop list/start/stop/set`
   from a command line.
 - **Security:** a process sandbox, always on; a secure device profile;
@@ -86,7 +88,10 @@ availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#featur
   AMD-V) turned on in the firmware settings. Nested virtualization needs
   Windows 10 or later on Intel, Windows 11 on AMD.
 - **Linux** (optional, mainly for development): gcc, make and access to
-  `/dev/kvm`; SDL2 for a window.
+  `/dev/kvm`; SDL2 for a window. On Ubuntu and Debian:
+  `sudo apt install gcc make pkg-config libsdl2-dev`. The VM manager for
+  Linux also needs `libgtk-3-dev`: `make build/vslop-manager`
+  ([docs/USAGE.md](docs/USAGE.md) "The VM manager (Linux)").
 
 ## Quick start
 
@@ -97,8 +102,8 @@ availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#featur
 **2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
 [latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
 and unpack it into a folder of its own. It holds `vslop.exe`,
-`vslop-manager.exe`, `vslop-agent.exe`, the UEFI firmware (OVMF),
-`vslop-tools.iso` (the guest tools disc), `bootdemo.img` (a test
+`vslop-manager.exe`, the UEFI firmware (OVMF),
+`vslop-tools.iso` (the guest tools disc, with the guest agent), `bootdemo.img` (a test
 floppy) and `vslbench.img` (a benchmark floppy, [bench/README.md](bench/README.md)). The programs are not code-signed yet, so Windows SmartScreen may
 warn on the first start ("More info", "Run anyway").
 
@@ -224,7 +229,9 @@ Appliance import (`vslop import`, 0.7.0) decodes deflate data with
 construction and bit-by-bit decoding are adapted from Mark Adler's
 `puff.c` (zlib's contrib/puff, version 2.3), under the zlib licence, which
 is compatible with the GPL; the altered parts are marked and the notice is
-kept in the source file. No zlib library is linked.
+kept in the source file. No zlib library is linked. Appliance export
+(`vslop export`) compresses with `src/disk/deflate.c`, vslop's own
+encoder (fixed Huffman codes, RFC 1951), written from the RFCs.
 
 ### The text-mode font
 

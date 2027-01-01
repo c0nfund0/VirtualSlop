@@ -141,16 +141,25 @@ static void lbl_filter_create(void)
     SendMessageW(g_lbl_combo, CB_ADDSTRING, 0, (LPARAM)L"All VMs");
     SendMessageW(g_lbl_combo, CB_SETCURSEL, 0, 0);
 }
+/* The filter row's height: the closed combo box's window height, unless that
+ * is still the height it was made with, its list included (200 or 300: the
+ * box shrinks to its field a moment later). field: CB_GETITEMHEIGHT -1. */
+static int lbl_row_h(int win, int field)
+{
+    int most = field + field / 2 + 8;
+    return field > 0 && (win > most || win < field) ? field + 6 : win;
+}
 /* the filter row from top; the list's new top */
 static int lbl_layout(int top, int m, int width)
 {
     if (!g_lbl_combo) return top;
     RECT r;
-    GetWindowRect(g_lbl_combo, &r);
-    int h = r.bottom - r.top, lw = ui_px(g_main, 40), cw = ui_px(g_main, 240);
+    int lw = ui_px(g_main, 40), cw = ui_px(g_main, 240);
     if (cw > width - lw - 2 * m) cw = width - lw - 2 * m;
-    MoveWindow(g_lbl_label, m, top, lw, h, TRUE);
     MoveWindow(g_lbl_combo, m + lw, top, cw, ui_px(g_main, 300), TRUE);
+    GetWindowRect(g_lbl_combo, &r);
+    int h = lbl_row_h(r.bottom - r.top, (int)SendMessageW(g_lbl_combo, CB_GETITEMHEIGHT, (WPARAM)-1, 0));
+    MoveWindow(g_lbl_label, m, top, lw, h, TRUE);
     return top + h + m / 2;
 }
 /* the combo's entries: name lists of the library, each once, sorted;

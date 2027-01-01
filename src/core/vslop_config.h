@@ -80,10 +80,14 @@ static const CfgOpt cfg_opts[] = {
     { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
     { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
+    { "cd-drive", CFG_ONOFF },   /* since 0.7: on by default, "cd-drive = off" */
     { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "tpm-protect", CFG_VALUE },   /* since 0.6.5 */
     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
-    { "gpu3d", CFG_ONOFF },
+    { "gpu3d", CFG_ONOFF },  { "monitors", CFG_VALUE },   /* since 0.7 */
+    { "engine", CFG_VALUE }, { "gpu", CFG_VALUE },   /* since 0.7: -engine hcs, -gpu partition */
+    { "guest-os", CFG_VALUE }, { "secure-boot", CFG_VALUE },   /* since 0.7 (-engine hcs) */
+    { "guest-state", CFG_PATH }, { "hcs-mac", CFG_VALUE },   /* since 0.7 */
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "menu", CFG_VALUE },   { "share", CFG_SHARE },
     { "host-key", CFG_VALUE },   /* since 0.4.3 */
@@ -96,7 +100,10 @@ static const CfgOpt cfg_opts[] = {
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "audio", CFG_AUDIO },  { "capture-dir", CFG_PATH }, { "mem-pages", CFG_VALUE },
+    { "mic", CFG_VALUE },    /* since 0.7: "mic = on" (off by default) */
+    { "mem-max", CFG_VALUE }, { "mem-now", CFG_VALUE },   /* since 0.7 */
     { "priority", CFG_VALUE }, { "cpu-limit", CFG_VALUE },   /* since 0.6.4 */
+    { "max-cpus", CFG_VALUE },   /* since 0.7: the CPU count changes while the VM runs */
     { "snapdir", CFG_PATH }, { "vnc", CFG_VALUE },  { "usbdev", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
     /* format 2 */
@@ -122,6 +129,13 @@ int cfg_is_abs(const char *p);
 /* 1 = path (n bytes) names a file inside the config's folder: relative,
  * no ':' and no ".." part (vm.cfg's files vslop writes: audio = wav:) */
 int cfg_path_inside(const char *path, size_t n);
+/* 1 = path is one of those files as -config FILE made it (its folder and
+ * the name): capture=, dns-log=, dns-hosts=, audio = wav:. *dirlen (may be
+ * NULL): the bytes of path that are the VM's folder, 0 = the working
+ * folder. cfg_path_inside() read the text only; whoever opens such a file
+ * opens it from the VM folder's handle and refuses a folder link that
+ * leads out (SEC-015: host_capture_create(), host_confined_read()). */
+int cfg_confined(const char *path, size_t *dirlen);
 char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn);
 int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);
 /* The file -config named (as given), NULL without one: screenshots go
@@ -135,6 +149,11 @@ extern const char *cfg_file;
  * add is not NULL, with a "disk = ADD" line at its end, into out (cap
  * bytes): its length, 0 = does not fit. */
 int cfg_disk_line(const char *path, const char *txt, size_t n, const char *file);
+/* cfg_key_edit(): txt with "key = val" in the place of the key's first line
+ * (at the end without one), its other lines gone, the rest as it was;
+ * val NULL: without the key. 1 = done, *outn bytes in out; 0 = txt is not a readable vm.cfg, or
+ * out is too small. */
+int cfg_key_edit(const char *txt, size_t n, const char *key, const char *val, char *out, size_t cap, size_t *outn);
 size_t cfg_disk_edit(const char *txt, size_t n, int drop_line, const char *add, char *out, size_t cap);
 
 #endif /* VSLOP_CORE_VSLOP_CONFIG_H */

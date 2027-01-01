@@ -5,12 +5,12 @@
  * working directory, VSLOP_DEBUG - in UTF-8 on stdout (console.log), and acts:
  *   -create FILE MB   make FILE (a few bytes), like vslop -create; with
  *                     VSLOP_TEST_SLOW_CREATE set, then wait 30 s (Cancel)
- *   --window          open a window and wait (20 s at most) for WM_CLOSE
+ *   --window          open a window and wait (120 s at most) for WM_CLOSE
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
  *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/
  *                     pause/resume ("DATA" to stat: its paused line)/
- *                     snapshot take|restore .../quit (logged as
+ *                     snapshot take|restore .../disk list|grow/cpu .../memory [set N]/quit (logged as
  *                     "control: LINE"); "poweroff" ends it (exit 0), as vslop's does
  *   --off-on-shutdown (with --window) "shutdown N" ends it too, as a guest that
  *                     shuts down when its power button is pressed (vslop stop;
@@ -29,7 +29,7 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_CLOSE) { printf("closed by WM_CLOSE\n"); fflush(stdout); DestroyWindow(h); return 0; }
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-    if (m == WM_TIMER) { printf("no WM_CLOSE within 20 s\n"); PostQuitMessage(3); return 0; }
+    if (m == WM_TIMER) { printf("no WM_CLOSE within 120 s\n"); PostQuitMessage(3); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 static int off_on_shutdown;
@@ -62,6 +62,18 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                             !strncmp(line, "usb attach ", 11) ? "OK attached 1-4 as USB port 5 \x1b[31m\n" :
                             !strncmp(line, "usb detach ", 11) ? "OK detached 1-4\n" :
                             !strcmp(line, "agent ip") ? "OK ip Ethernet 52:54:00:12:34:56 10.0.2.15/24 fe80::1/64\n" :
+                            !strcmp(line, "disk list") ? "DATA 131 text\nhd nvme 2048 grow disk.img\nahci1 ahci 64 fixed sata.img\n"
+                                                         "why ahci1 a SATA or IDE disk cannot tell the guest a new size while in use\n" :
+                            !strcmp(line, "disk grow hd 4G") ? "OK disk: hd disk.img is 4096 MB (was 2048 MB); the guest is told: then extend the partition in the guest\n" :
+                            !strcmp(line, "disk grow hd 5G") ? "ERR disk grow: disk.img: no room\n" :
+                            !strcmp(line, "cpu") ? "DATA 104 text\ncount 2\nasked 2\nmax 4\nadding 0\nremoving 0\nrefused 0\nchange yes\nlimit off\nslows 0\nhost-cpus 8\nused-cpus 0.10\n" :
+                            !strcmp(line, "cpu limit 30") ? "OK cpu: at most 30% of this computer's CPU time \x1b; kept in vm.cfg\n" :
+                            !strcmp(line, "cpu limit off") ? "OK cpu: no limit; kept in vm.cfg\n" :
+                            !strcmp(line, "cpu count 3") ? "OK cpu: 3 CPUs (was 2); kept in vm.cfg\n" :
+                            !strcmp(line, "cpu count 9") ? "ERR cpu count: N is 1 to 4 (max-cpus)\n" :
+                            !strcmp(line, "memory") ? "OK memory start=1024 now=1536 asked=2048 max=4096 step=2 driver=running\n" :
+                            !strcmp(line, "memory set 3072") ? "OK memory: 3072 MB asked for (was 2048 MB), 1536 MB now; the guest changes it as it can; kept in vm.cfg\n" :
+                            !strncmp(line, "memory set ", 11) ? "ERR memory set: the host has 900 MB of memory free\n" :
                             !strcmp(line, "pause") ? (paused = 1, "OK paused\n") :
                             !strcmp(line, "resume") ? (paused = 0, "OK resumed\n") :
                             !strcmp(line, "stat") ? (paused ? "DATA 23 text\npaused 1, 1 CPU, apic 1\n" : "DATA 23 text\npaused 0, 1 CPU, apic 1\n") :
@@ -124,7 +136,7 @@ int wmain(int argc, wchar_t **argv)
         RegisterClassW(&wc);
         /* not shown: the test must not put windows on a desktop */
         HWND h = CreateWindowW(L"vslop", L"vslop", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, wc.hInstance, NULL);
-        SetTimer(h, 1, 20000, NULL);
+        SetTimer(h, 1, 120000, NULL);   /* left behind: ends by itself; the self-test needs it for 20 s and more on a slow PC */
         MSG m;
         int r = 0;
         while ((r = GetMessageW(&m, NULL, 0, 0)) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }

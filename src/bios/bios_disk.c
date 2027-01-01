@@ -3,6 +3,8 @@
 #include "bios/bios_disk.h"
 #include "core/guest_mem.h"
 #include "disk/disk_vdi.h"
+#include "disk/disk_vhd.h"
+#include "disk/disk_vhdx_host.h"
 #include "disk/disk_guard.h"
 #include "core/term_filter.h"
 #include "core/boot_trace.h"
@@ -59,12 +61,24 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
 {
     memset(d, 0, sizeof *d);
     d->ssz = ssz;
-    if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), else a raw image */
+    if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), a VHD (disk_vhd.h), else a raw image */
         if (!host_open(&d->h, path, rw, &d->ro)) {
-            if (d->ro == HOST_OPEN_BUSY) fprintf(stderr, "vslop: %s%s\n", path, host_open_why(d->ro));
+            if (d->ro == HOST_OPEN_BUSY) {
+                size_t l = strlen(path);
+                fprintf(stderr, "vslop: %s%s\n", path, host_open_why(d->ro));
+                if (l > 4 && (!strcmp(path + l - 4, ".vhd") || !strcmp(path + l - 4, ".VHD")))   /* a hint only: the lock decided */
+                    fprintf(stderr, "vslop: (a VM running on this VHD with the HCS engine, Hyper-V, holds it too: shut that VM down first)\n");
+            }
             return 0;
         }
-        d->nsec = host_size(d->h) / ssz;
+        char why[300];
+        int ro = d->ro;
+        if (!rw) d->ro = 1;   /* a handle that cannot write: a VHDX's log left by a crash is replayed in memory, not into the file */
+        int k = vhdx_attach(d, path, why, sizeof why);
+        if (!k) k = vhd_attach(d, path, why, sizeof why);
+        if (k < 0) die("%s: %s", path, why);
+        if (!k) d->ro = ro;
+        if (!k) d->nsec = host_size(d->h) / ssz;
     }
     {   /* the file written: a VDI chain's top image */
         const char *p = d->vdi && !d->vdi->mem && d->vdi->path ? d->vdi->path : path;
@@ -126,6 +140,8 @@ int disk_reopen(Disk *d, char *why, size_t n)
     }
     host_close(d->h);
     d->h = h;
+    vhd_rebind(d);
+    vhdx_rebind(d);
     fprintf(stderr, "vslop: %s opened again (its drive is back)\n", d->path);
     return 1;
 }
@@ -166,6 +182,15 @@ void cd_media_close(Disk *old)
     free(old->path);
     memset(old, 0, sizeof *old);
 }
+int cd_auto_unit = -1;
+void cd_auto_remove(void)
+{
+    if (cd_auto_unit < 0) return;
+    Disk old;
+    if (cd_media_swap(&cd, NULL, &old)) cd_media_close(&old);
+    cd.drive = 0;
+    cd_auto_unit = -1;
+}
 void hd_geom(Disk *d)
 {
     d->heads = 16; d->spt = 63;
@@ -187,6 +212,7 @@ uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
 static int disk_rw_count(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
+    disk_io_wait(d);   /* a device thread's unlocked request on the same image first (INT 13h on hd) */
     uint64_t t0 = BT_ON() ? host_ns() : 0;   /* VSLOP_DEBUG=boot */
     int ok = disk_rw_do(d, lba, cnt, buf, wr);
     if (t0) bt_disk(wr, ok ? (uint64_t)cnt * d->ssz : 0, host_ns() - t0);
@@ -235,16 +261,99 @@ int disk_discard(Disk *d, uint64_t lba, uint64_t cnt)
     if (!cnt) return 1;
     uint64_t off = d->off + lba * d->ssz, n = cnt * d->ssz;
     if (d->vdi) return vdi_discard(d, off, n);
+    if (!disk_flat(d)) return 1;   /* a dynamic VHD, a VHDX: blocks are not given back (disk_vhd.h, disk_vhdx.h) */
     host_punch(d->h, off, n);
     host_io_error();
     return 1;
 }
+int disk_flat(const Disk *d) { return !d->vdi && !d->vhdx && (!d->vhd || !d->vhd->dyn); }
 int disk_flush(Disk *d)
 {
     if (!d->present || d->ro) return 1;
     if (d->vdi) return d->vdi->mem || !d->vdi->has_h ? 1 : host_flush(d->vdi->h);
     return host_flush(d->h);
 }
+/* ------------------------------------------- device threads (bios_disk.h) */
+void disk_io_wait(Disk *d)
+{
+    for (int i = 0; ATOM_LOAD(&d->io_busy); i++) host_sleep_ms(i < 200 ? 0 : 1);
+}
+int disk_io_may(Disk *d, int wr, uint64_t bytes)
+{
+    if (!g_werror_stop || !d->present) return 1;
+    return wr ? !d->ro && disk_guard_may_write(d, bytes) : disk_guard_may_read();
+}
+void disk_io_out(Disk *d)
+{
+    d->unlocked_io++;
+    ATOM_ADD(&d->io_busy, 1);
+    UNLOCK();
+}
+void disk_io_back(Disk *d)
+{
+    ATOM_ADD(&d->io_busy, -1);   /* before the lock: a waiter in disk_io_wait() holds it */
+    LOCK();
+    d->unlocked_io--;
+}
+void disk_io_finish(Disk *d)
+{
+    for (int i = 0; i < 500 && ATOM_LOAD(&d->io_busy); i++) host_sleep_ms(10);
+}
+int disk_io_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr, int *err)
+{
+    if (wr && (!d->present || d->ro)) { *err = HOST_IO_OK; return 0; }
+    host_io_error();   /* (per thread) */
+    uint64_t t0 = BT_ON() ? host_ns() : 0;   /* VSLOP_DEBUG=boot (bt_disk(): any thread) */
+    int ok = disk_rw_do(d, lba, cnt, buf, wr);
+    if (ok && wr && d->wt) ok = disk_flush(d);   /* ATA's write cache off; never set for these devices */
+    if (t0) bt_disk(wr, ok ? (uint64_t)cnt * d->ssz : 0, host_ns() - t0);
+    *err = ok ? HOST_IO_OK : host_io_error();
+    return ok;
+}
+int disk_io_flush(Disk *d, int *err)
+{
+    host_io_error();
+    int ok = disk_flush(d);
+    *err = ok ? HOST_IO_OK : host_io_error();
+    return ok;
+}
+int disk_io_discard(Disk *d, uint64_t lba, uint64_t cnt)
+{
+    int ok = disk_discard(d, lba, cnt);
+    return ok;
+}
+int disk_io_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap, const uint8_t *zeros, uint32_t zn, int *err)
+{
+    *err = HOST_IO_OK;
+    uint32_t per = d->ssz ? zn / d->ssz : 0;
+    if (!d->present || d->ro || !per || lba > d->nsec || cnt > d->nsec - lba) return 0;
+    host_io_error();
+    int ok = 1, done = 0;
+    if (unmap && disk_flat(d)) {   /* a raw image or a fixed VHD: holes read as zeros */
+        done = host_punch(d->h, d->off + lba * d->ssz, cnt * d->ssz);
+        host_io_error();      /* not supported here: write them */
+    }
+    for (uint64_t s = 0; !done && ok && s < cnt; s += per) {
+        uint32_t k = cnt - s < per ? (uint32_t)(cnt - s) : per;
+        ok = disk_rw_do(d, lba + s, k, (uint8_t *)(uintptr_t)zeros, 1);
+    }
+    if (!ok) *err = host_io_error();
+    return ok;
+}
+int disk_io_done(Disk *d, int kind, uint64_t bytes, int ok, int err)
+{
+    if (kind != DIO_FLUSH) {
+        if (!ok) disk_st_fail++;
+        else if (kind == DIO_WRITE) { disk_st_wr++; disk_st_wr_b += bytes; }
+        else { disk_st_rd++; disk_st_rd_b += bytes; }
+    }
+    if (ok) return 1;
+    if (err == HOST_IO_OK) return 0;   /* not the host's doing: a bad range, a full in-memory overlay */
+    if (kind == DIO_READ) return g_werror_stop && err == HOST_IO_GONE && disk_guard_failed(d, err, 1) ? DISK_HOLD : 0;
+    if (kind == DIO_WRITE && !g_werror_stop) { disk_guard_failed(d, err, 0); return 0; }
+    return disk_guard_failed(d, err, 1) ? DISK_HOLD : 0;   /* a write, or a flush (held with -werror report too, as before) */
+}
+
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
     /* SECURITY.md SEC-008: lba is guest-controlled (INT 13h AH=42h/43h's
@@ -259,6 +368,8 @@ static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
     uint64_t off = d->off + lba * d->ssz;
     uint32_t n = (uint32_t)((uint64_t)cnt * d->ssz);
     if (d->vdi) return vdi_rw(d, off, buf, n, wr);
+    if (d->vhdx) return vhdx_rw(d, off, buf, n, wr);
+    if (!disk_flat(d)) return vhd_rw(d, off, buf, n, wr);
     return wr ? host_pwrite(d->h, off, buf, n) : host_pread(d->h, off, buf, n);
 }
 
@@ -385,6 +496,13 @@ int snap_load_disks(SnapRd *r, int apply)
         uint8_t p; uint64_t ns; uint32_t ssz;
         if (!snap_gu8(r, &p) || !snap_gu64(r, &ns) || !snap_gu32(r, &ssz)) return 0;
         const Disk *d = snap_disks[i];
+        if (d == &cd && cd_auto_unit >= 0) {
+            /* the empty drive -cd-drive adds: its disc is not the machine's (none is named at start), so
+             * one in it or not when the snapshot was taken changes nothing; with one either way the guest
+             * is told the disc changed, and reads what is in the drive now */
+            if (apply && (p || d->present)) cd.media_gen++;
+            continue;
+        }
         if (p != (d->present != 0))
             return snap_fail("the snapshot was taken %s %s; this machine has %s", p ? "with" : "without", nm[i], d->present ? "one" : "none");
         if (p && (ns != d->nsec || ssz != d->ssz))

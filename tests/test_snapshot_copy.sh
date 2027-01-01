@@ -9,7 +9,8 @@ B=$(mktemp -d "$PWD/build/snapshot-copy.XXXXXX")
 trap 'rm -rf "$B"' EXIT
 T=$B/t
 cc -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc -Itests -o "$T" tests/test_disk_snap.c \
-    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c \
+    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c src/disk/disk_vhd.c \
+    src/disk/vhd_write.c src/disk/disk_vhdx.c src/disk/disk_chain.c \
     src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 cd "$B"
 mkdir original

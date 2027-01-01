@@ -16,7 +16,7 @@ B=build/guest-mem-test
 mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function $SAN -Isrc -o $B/test_guest_mem tests/test_guest_mem.c src/core/guest_mem.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function $SAN -Isrc -pthread -o $B/test_guest_mem tests/test_guest_mem.c src/core/guest_mem.c
 ASAN_OPTIONS=detect_leaks=0 $B/test_guest_mem
 
 python3 - <<'PY'
@@ -25,6 +25,8 @@ bad = []
 use = re.compile(r'(?<![\w.>])ram\b(?!_)')
 for path in sorted(glob.glob('src/**/*.c', recursive=True) + glob.glob('src/**/*.h', recursive=True)):
     if path.endswith('guest_mem.h') or path.endswith('guest_mem.c'):
+        continue
+    if path.startswith('src/manager_gtk'):   # the Linux manager has no guest memory: its `ram` is a dialog's field
         continue
     text = open(path).read()
     # drop comments, keep line numbers

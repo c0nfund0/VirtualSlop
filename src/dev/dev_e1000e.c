@@ -5,6 +5,7 @@
 #include "core/bus.h"
 #include "core/vslop_snap_dev.h"
 #include "net/net_user.h"
+#include "net/net_link.h"
 #define E1K_SLOT 4                /* card 0's; card i of -nic: NET_SLOT0 + i */
 static int e1k_card;              /* which card (net_user.h) the e1000e is: its NAT is selected on entry */
 static uint8_t e1k_slot = E1K_SLOT;
@@ -99,6 +100,10 @@ static void e1k_mdic_write(uint32_t v)
         E1KR(E1K_MDIC) = (v & 0x0FFFFFFFu) | 0x10000000u;
     } else if (op == 2) {   /* read */
         uint16_t d = reg == 22 ? e1k.phy_page : p[reg];
+        if (e1k.phy_page == 0 && !nlink_up(e1k_card)) {   /* the cable is out (net_link.h) */
+            if (reg == 1) d &= (uint16_t)~0x0024u;     /* basic status: link down, autonegotiation not complete */
+            if (reg == 17) d &= (uint16_t)~0x0C00u;    /* PHY specific status: not resolved, real-time link down */
+        }
         E1KR(E1K_MDIC) = (v & 0x0FFF0000u) | d | 0x10000000u;
     } else E1KR(E1K_MDIC) = v | 0x50000000u;
     if (v & 0x20000000u) e1k_cause(E1K_ICR_MDAC);   /* interrupt on completion */
@@ -163,6 +168,7 @@ static uint32_t crc32_eth(const uint8_t *p, uint32_t n)
 int e1k_receive(const uint8_t *frame, uint32_t len)
 {
     if (!e1k.fn) return 1;
+    if (!nlink_up(e1k_card)) { nlink_dropped[1]++; return 1; }   /* the cable is out: nothing arrives */
     if (!(E1KR(E1K_RCTL) & 2) || !e1k_dma_ok()) return 1;
     if (len > 16384) return 1;
     if (E1KR(E1K_RCTL) & 0x00000400u) {   /* packet split: not implemented */
@@ -281,6 +287,7 @@ static void e1k_tx_packet(void)
     uint8_t *p = e1k.tq->txp;
     uint32_t len = e1k.tq->txp_n;
     int ixsm = e1k.tq->tx_popts & 1, txsm = (e1k.tq->tx_popts & 2) != 0;
+    if (!nlink_up(e1k_card)) { nlink_dropped[0]++; return; }   /* the cable is out (net_link.h): the descriptors complete, nothing goes */
     nst.pk++; nst.pk_b += len;
     if (e1k.tq->tx_tse) nst.tso++;
     if (e1k.tq->tx_legacy_ic) {
@@ -442,6 +449,15 @@ void e1k_poll(void)
         }
 }
 
+/* The cable went in or out (net_link.c, the card selected): STATUS.LU and
+ * the PHY's bits follow nlink_up() on their next read; the guest hears of
+ * it through the LSC cause, as from the hardware. */
+void e1k_link_changed(void)
+{
+    if (!e1k.fn) return;
+    e1k_cause(E1K_ICR_LSC);
+}
+
 /* ---- register access */
 static uint32_t e1k_reg_read(uint32_t off)
 {
@@ -449,6 +465,7 @@ static uint32_t e1k_reg_read(uint32_t off)
     switch (off) {
     case E1K_STATUS: {
         uint32_t s = 0x00000083u;                                   /* full duplex, link up, 1000 Mb/s */
+        if (!nlink_up(e1k_card)) s &= ~0x00000002u;                 /* LU: the cable is out (net_link.h) */
         if (!(E1KR(E1K_CTRL) & 4)) s |= 0x00080000u;                /* GIO master enabled */
         return s | (E1KR(E1K_STATUS) & 0x00000300u); }
     case E1K_ICR: return e1k_icr_read();

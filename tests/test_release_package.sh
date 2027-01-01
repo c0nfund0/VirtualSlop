@@ -35,12 +35,11 @@ awk '
 # fake artifacts (the linux job's, as the artifacts would hold them)
 head -c 300000 /dev/urandom >"$B/dl/rel-linux/vslop-tools.iso"
 printf 'linux vslop\n' >"$B/dl/rel-linux/vslop"
-printf 'agent\n' >"$B/dl/rel-linux/vslop-agent"
+printf 'linux manager\n' >"$B/dl/rel-linux/vslop-manager"
 printf 'bench\n' >"$B/dl/rel-linux/vslbench.img"
 printf 'libtpms licence\n' >"$B/dl/rel-linux/licences/libtpms-0.10.3.txt"
 printf 'MZ mingw vslop\n' >"$B/dl/rel-windows-mingw/vslop.exe"
 printf 'MZ mingw manager\n' >"$B/dl/rel-windows-mingw/vslop-manager.exe"
-printf 'MZ mingw agent\n' >"$B/dl/rel-windows-mingw/vslop-agent.exe"
 printf 'MZ msvc vslop\n' >"$B/dl/rel-windows-msvc/vslop.exe"
 printf 'MZ msvc manager\n' >"$B/dl/rel-windows-msvc/vslop-manager.exe"
 ISO_H=$(sha256sum "$B/dl/rel-linux/vslop-tools.iso" | cut -d' ' -f1)
@@ -109,10 +108,14 @@ for z in run1/dist/vslop-0.4.1-windows-x64.zip run1/dist/vslop-0.4.1-windows-x64
     cmp -s "x/$d/NOTICE-ovmf.txt" "run1/dist/NOTICE-ovmf.txt" || fail "$z: incorrect notice"
     [ -f "x/$d/vslop-tools.iso" ] && [ -f "x/$d/vslop.exe" ] || fail "$z: the ISO is not beside vslop.exe"
     [ "$(sha256sum "x/$d/vslop-tools.iso" | cut -d' ' -f1)" = "$ISO_H" ] || fail "$z: the bundled ISO differs from the standalone one"
+    # the guest's programs are on the disc only
+    [ -z "$(find x -name 'vslop-agent*' -o -name 'vslop-screen*' -o -name 'vslop-vdd*')" ] || fail "$z: a guest program beside vslop.exe"
 done
 rm -rf x; mkdir x; (cd x && tar -xzf "../run1/dist/vslop-0.4.1-linux-x86_64.tar.gz")
 [ -x "x/vslop-0.4.1-linux-x86_64/vslop" ] || fail "the tarball lacks an executable vslop"
+[ -x "x/vslop-0.4.1-linux-x86_64/vslop-manager" ] || fail "the tarball lacks an executable vslop-manager"
 [ "$(sha256sum "x/vslop-0.4.1-linux-x86_64/vslop-tools.iso" | cut -d' ' -f1)" = "$ISO_H" ] || fail "the tarball's ISO differs"
+[ -z "$(find x -name 'vslop-agent*')" ] || fail "the tarball has the guest agent beside vslop"
 
 for f in $OVMF_FILES; do
     cmp -s "x/vslop-0.4.1-linux-x86_64/firmware/$f" "run1/dist/$f" || fail "the tarball's firmware differs: $f"

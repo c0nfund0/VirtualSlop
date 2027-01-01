@@ -42,6 +42,7 @@
       <li><a href="#window">The window and its keys</a></li>
       <li><a href="#linux">Linux from an ISO</a></li>
       <li><a href="#gpu3d">3D for Linux guests</a></li>
+      <li><a href="#hcs">A Windows guest with the host's GPU</a></li>
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#hotdisk">NVMe and more disks</a></li>
@@ -381,6 +382,17 @@ net    = user</code></pre>
         <code>gfx.webrender.software</code> to <code>true</code>), then restart Firefox.</p>
     </div>
 
+    <h2 id="hcs">A Windows guest with the host's GPU (HCS engine)</h2>
+    <p>On Windows, <code>-engine hcs</code> (in a VM file <code>engine = hcs</code>) hands a Windows guest to
+      Hyper-V's Host Compute Service, and <code>-gpu partition</code> gives it a partition of the host's GPUs,
+      used by the graphics vendor's own driver in the guest. The VM's screen is shown in vslop's window. It needs
+      Windows 11 with Hyper-V or the Virtual Machine Platform, vslop run as administrator, a certificate added once
+      with <code>vslop -hcs-cert create</code>, and the host's driver files copied into the guest once.
+      Snapshots, shared folders and USB devices are not available in this mode.
+      <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/HCS_ENGINE.md">docs/HCS_ENGINE.md</a>
+      has the steps.</p>
+    <pre><code>.\vslop.exe -config D:\vm\win11\vm.cfg -engine hcs -gpu partition</code></pre>
+
     <h2 id="win11">Windows 11</h2>
     <ol>
       <li>Make a disk image on a drive with enough free space:
@@ -605,8 +617,8 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     <pre><code>winget install --exact --id dorssel.usbipd-win</code></pre>
     <p><b>In the VM's window</b>: Right Ctrl, then <b>Devices &gt; USB devices</b>. The VM window runs in
       a sandbox and cannot start programs, so the menu only attaches and detaches devices that are
-      <i>already shared</i>: <b>Attach a shared device...</b> / <b>Detach a device...</b> ask for the bus ID
-      (e.g. <code>1-4</code>), and <b>Share a device / install usbipd-win...</b> shows the manual steps.
+      <i>already shared</i>: <b>Attach a shared device...</b> lists the devices shared on this computer,
+      <b>Detach a device...</b> those the VM has, and <b>Share a device / install usbipd-win...</b> shows the manual steps.
       From a terminal: <code>vslop usb NAME</code>, <code>vslop usb NAME attach 0781:5581</code> (the device
       must be shared already - the refusal says how), <code>vslop usb NAME detach 0781:5581</code>.</p>
     <p>In vslop-manager: <b>Settings &gt; USB devices</b>. The lower list shows this computer's devices,
@@ -646,7 +658,7 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
       Settings, Storage. With <code>-bios</code> (AHCI) the disc is
       on SATA port 2; on IDE it is the secondary slave.</p>
     <h3 id="tools-windows">Windows 10 or 11</h3>
-    <p>Open the disc in Explorer, go to <code>windows</code>, right-click <code>install.cmd</code>,
+    <p>Open the disc in Explorer, right-click <code>install.cmd</code>,
       <em>Run as administrator</em>. It installs:</p>
     <ul>
       <li><strong>Shared folders:</strong> the <code>viofs</code> driver, WinFsp and the
@@ -665,7 +677,7 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
       commands.</p>
     <h3 id="tools-agent">The guest agent: clipboard, files, guest IP, clean shutdown, clock</h3>
     <p>The disc also carries <code>vslop-agent</code>, a small program that runs in the guest at logon
-      (<code>windows\install.cmd</code>, or <code>sh linux/install.sh</code> in a Linux desktop terminal). With it:</p>
+      (<code>install.cmd</code>, or <code>sh install.sh</code> in a Linux desktop terminal). With it:</p>
     <ul>
       <li>the clipboard works both ways and files can be dropped on the vslop window;</li>
       <li>vslop-manager's details pane and <code>vslop show NAME</code> show the guest's addresses

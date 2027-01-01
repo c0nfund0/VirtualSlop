@@ -7,6 +7,20 @@
 
 #define PM_TMR_HZ 3579545ULL
 
+/* 64-bit atomics for the deadlines below (atom_t is 32 bits) */
+#if defined(_MSC_VER)
+#include <intrin.h>
+typedef volatile __int64 pm_u64;
+#define PM_LOAD64(p)      ((uint64_t)_InterlockedOr64((p), 0))
+#define PM_XCHG64(p, v)   ((uint64_t)_InterlockedExchange64((p), (__int64)(v)))
+#define PM_CAS64(p, o, n) (_InterlockedCompareExchange64((p), (__int64)(n), (__int64)(o)) == (__int64)(o))
+#else
+typedef volatile uint64_t pm_u64;
+#define PM_LOAD64(p)      __atomic_load_n((p), __ATOMIC_SEQ_CST)
+#define PM_XCHG64(p, v)   __atomic_exchange_n((p), (uint64_t)(v), __ATOMIC_SEQ_CST)
+#define PM_CAS64(p, o, n) __sync_bool_compare_and_swap((p), (uint64_t)(o), (uint64_t)(n))
+#endif
+
 static PciFn *pci_pm;
 static int pm_port = -1;      /* bus handle of the I/O block */
 static volatile atom_t pm_quick = -1;   /* the bus's quick-port slot for the timer (bus.h), -1 none */
@@ -116,6 +130,14 @@ static void pm_cfg_written(PciFn *f)
     bus_quick_set((int)ATOM_LOAD(&pm_quick), b ? (uint16_t)(b + 8) : 0);
 }
 
+/* A general-purpose event (GPE0 status bit): the DSDT's \_GPE._Exx. CPU 0's
+ * thread, LOCK() held. */
+void pm_gpe_raise(int bit)
+{
+    gpe_sts |= (uint16_t)(1u << (bit & 15));
+    pm_sci_update();
+}
+
 /* Called from pci_reset(): the function, with its I/O block at the default place. */
 void pm_pci_add(void)
 {
@@ -171,22 +193,24 @@ void pm_poll(void)
  * (the press still happened). pm_shutdown_later(): the same with the press
  * press_in seconds from now (the guest agent was asked first: the button
  * only if the guest still runs then); pm_press_now() brings such a press
- * forward (the agent reported its shutdown failed). */
-static volatile uint64_t pm_off_deadline;   /* host_ns(); 0 = none */
-static volatile uint64_t pm_press_deadline; /* host_ns(); 0 = none */
+ * forward (the agent reported its shutdown failed).
+ * Any thread sets a deadline; whoever acts on one takes it out first in one
+ * atomic step (SEC-016), so each press and each switch-off happens once and
+ * a deadline moved meanwhile counts, not the old one. */
+static pm_u64 pm_off_deadline;     /* host_ns(); 0 = none */
+static pm_u64 pm_press_deadline;   /* host_ns(); 0 = none */
 static volatile atom_t pm_watcher_on;
 static void pm_watch_main(void *arg)
 {
     (void)arg;
     for (;;) {
-        uint64_t d = pm_off_deadline, pd = pm_press_deadline, now = host_ns();
-        if (g_poweroff || g_quit) break;
-        if (pd && now >= pd) {
-            pm_press_deadline = 0;
+        uint64_t d = PM_LOAD64(&pm_off_deadline), pd = PM_LOAD64(&pm_press_deadline), now = host_ns();
+        if (ATOM_LOAD(&g_poweroff) || ATOM_LOAD(&g_quit)) break;
+        if (pd && now >= pd && PM_CAS64(&pm_press_deadline, pd, 0)) {
             fprintf(stderr, "vslop: the guest is still running: pressing its power button\n");
             pm_power_button();
         }
-        if (d && now >= d) {
+        if (d && now >= d && PM_CAS64(&pm_off_deadline, d, 0)) {
             fprintf(stderr, "vslop: the guest did not shut down in time: switching the machine off\n");
             ATOM_XCHG(&g_poweroff, 1);
             ATOM_XCHG(&g_quit, 1);
@@ -207,18 +231,16 @@ static int pm_watch(void)
 int pm_shutdown_later(unsigned seconds, unsigned press_in)
 {
     uint64_t now = host_ns();
-    if (press_in) pm_press_deadline = now + (uint64_t)press_in * 1000000000ull;
-    else pm_power_button();
-    if (seconds) pm_off_deadline = now + (uint64_t)seconds * 1000000000ull;
+    PM_XCHG64(&pm_press_deadline, press_in ? now + (uint64_t)press_in * 1000000000ull : 0);   /* now: one still armed is dropped */
+    if (!press_in) pm_power_button();
+    if (seconds) PM_XCHG64(&pm_off_deadline, now + (uint64_t)seconds * 1000000000ull);
     if (!seconds && !press_in) return 1;
     return pm_watch();
 }
 int pm_shutdown(unsigned seconds) { return pm_shutdown_later(seconds, 0); }
 void pm_press_now(void)
 {
-    if (!pm_press_deadline) return;
-    pm_press_deadline = 0;
-    pm_power_button();
+    if (PM_XCHG64(&pm_press_deadline, 0)) pm_power_button();
 }
 
 /* ---------------------------------------------------------- snapshot

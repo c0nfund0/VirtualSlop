@@ -2,11 +2,13 @@
 /*
  * test_vmwin.c - src/ui_vmwin.h, the VM window's platform-free part: the
  * host key (Right Ctrl) and what it eats, the commands its chords give,
- * asking by pressing twice (SDL), the VM's name and the title, -menu.
+ * asking by pressing twice (SDL), the VM's name and the title, -menu;
+ * src/ui_altgr.h, AltGr's made-up left Ctrl kept from the guest.
  * Run by tests/test_vmwin.sh.
  */
 #include <stdio.h>
 #include "ui_vmwin.h"
+#include "ui_altgr.h"
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wunused-function"   /* manager_core.h: a header of static functions */
 #endif
@@ -17,6 +19,98 @@ static int fails, checks;
 #define HOST 1
 #define R_ID 0x13
 static int hk(UiHostKeyState *k, int host, int key, int id, int down) { return ui_hostkey(k, host, key, id, down, 0); }
+
+/* ---- AltGr (ui_altgr.h): what the guest is sent, as text: "C+" left Ctrl
+ * down, "A-" right Alt up, "7+" any other key (its scan code's name here) */
+static char ag_log[256];
+static void ag_put(const UiAltGrKey *o, int n)
+{
+    for (int i = 0; i < n; i++) {
+        size_t l = strlen(ag_log);
+        snprintf(ag_log + l, sizeof ag_log - l, "%s%c%c", l ? " " : "",
+                 o[i].kind == UI_AG_LCTRL ? 'C' : o[i].kind == UI_AG_RALT ? 'A' : (char)o[i].wp, o[i].down ? '+' : '-');
+    }
+}
+/* one key: K 'C' left Ctrl, 'A' right Alt, 'R' right Ctrl, else a key named by its character */
+static void ag(UiAltGr *g, char k, int down, uint32_t t, int queued)
+{
+    int sc = k == 'C' || k == 'R' ? 0x1D : k == 'A' ? 0x38 : 0x08, ext = k == 'A' || k == 'R';
+    UiAltGrKey e = { ui_altgr_kind(sc, ext), down, t, 0, (uintptr_t)(unsigned char)k, 0 }, o[2];
+    int n = ui_altgr_feed(g, &e, queued, o);
+    if (n < 0 || n > 2) { printf("FAIL: %d events\n", n); fails++; return; }
+    ag_put(o, n);
+}
+static void ag_timer(UiAltGr *g) { UiAltGrKey o; ag_put(&o, ui_altgr_flush(g, &o)); }
+#define AG_CHECK(want, what) do { CHECK(!strcmp(ag_log, want), "altgr %s: guest saw \"%s\", want \"%s\"", what, ag_log, want); \
+                                   ag_log[0] = 0; } while (0)
+
+static void test_altgr(void)
+{
+    UiAltGr g;
+    memset(&g, 0, sizeof g);
+    ag_log[0] = 0;
+    CHECK(ui_altgr_kind(0x1D, 0) == UI_AG_LCTRL && ui_altgr_kind(0x1D, 1) == UI_AG_OTHER &&
+          ui_altgr_kind(0x38, 1) == UI_AG_RALT && ui_altgr_kind(0x38, 0) == UI_AG_OTHER, "altgr: which key is which");
+    /* AltGr+7 ({ on a Finnish layout), right Alt already queued behind the made-up Ctrl both ways */
+    ag(&g, 'C', 1, 100, UI_AG_Q_RALT); ag(&g, 'A', 1, 100, UI_AG_Q_NONE);
+    ag(&g, '7', 1, 150, UI_AG_Q_NONE); ag(&g, '7', 0, 200, UI_AG_Q_NONE);
+    ag(&g, 'C', 0, 250, UI_AG_Q_RALT); ag(&g, 'A', 0, 250, UI_AG_Q_NONE);
+    AG_CHECK("A+ 7+ 7- A-", "queued");
+    CHECK(!g.pending && !g.guest_ctrl && g.dropped == 2, "altgr: both Ctrls dropped");
+    /* a low-level hook in between: the Ctrl read before its right Alt is queued, both ways
+     * (before: the Ctrl went down to the guest, Ctrl+AltGr+7 typed nothing) */
+    ag(&g, 'C', 1, 300, UI_AG_Q_NONE);
+    CHECK(g.pending, "altgr: a lone left Ctrl is held back");
+    AG_CHECK("", "held back");
+    ag(&g, 'A', 1, 300, UI_AG_Q_NONE); ag(&g, '<', 1, 350, UI_AG_Q_NONE); ag(&g, '<', 0, 400, UI_AG_Q_NONE);
+    ag(&g, 'C', 0, 450, UI_AG_Q_NONE); ag(&g, 'A', 0, 450, UI_AG_Q_NONE);
+    AG_CHECK("A+ <+ <- A-", "hook in between");
+    CHECK(!g.pending && !g.guest_ctrl, "altgr: nothing held after");
+    /* held back at the press, queued at the release (before: the key-up dropped, the guest's Ctrl stuck) */
+    ag(&g, 'C', 1, 500, UI_AG_Q_NONE); ag(&g, 'A', 1, 500, UI_AG_Q_NONE);
+    ag(&g, 'C', 0, 600, UI_AG_Q_RALT); ag(&g, 'A', 0, 600, UI_AG_Q_NONE);
+    AG_CHECK("A+ A-", "mixed");
+    /* right Alt later than the timer: the Ctrl went on, so its key-up does too (never stuck) */
+    ag(&g, 'C', 1, 700, UI_AG_Q_NONE); ag_timer(&g); ag(&g, 'A', 1, 700, UI_AG_Q_NONE);
+    ag(&g, 'C', 0, 800, UI_AG_Q_RALT); ag(&g, 'A', 0, 800, UI_AG_Q_NONE);
+    AG_CHECK("C+ A+ C- A-", "right Alt too late");
+    /* AltGr held: the repeats come as pairs too */
+    ag(&g, 'C', 1, 900, UI_AG_Q_RALT); ag(&g, 'A', 1, 900, UI_AG_Q_NONE);
+    ag(&g, 'C', 1, 1400, UI_AG_Q_NONE); ag(&g, 'A', 1, 1400, UI_AG_Q_NONE);
+    ag(&g, 'C', 1, 1430, UI_AG_Q_RALT); ag(&g, 'A', 1, 1430, UI_AG_Q_NONE);
+    ag(&g, 'C', 0, 1500, UI_AG_Q_RALT); ag(&g, 'A', 0, 1500, UI_AG_Q_NONE);
+    AG_CHECK("A+ A+ A+ A-", "repeats");
+    /* a real left Ctrl: Ctrl+C typed - held back, then sent before the C, in order */
+    ag(&g, 'C', 1, 2000, UI_AG_Q_NONE); ag(&g, 'c', 1, 2080, UI_AG_Q_NONE); ag(&g, 'c', 0, 2120, UI_AG_Q_NONE);
+    ag(&g, 'C', 0, 2200, UI_AG_Q_NONE);
+    AG_CHECK("C+ c+ c- C-", "Ctrl+C");
+    /* ... with the C already queued behind it: at once */
+    ag(&g, 'C', 1, 2300, UI_AG_Q_OTHER);
+    AG_CHECK("C+", "Ctrl, C queued");
+    ag(&g, 'c', 1, 2301, UI_AG_Q_NONE); ag(&g, 'c', 0, 2350, UI_AG_Q_NONE); ag(&g, 'C', 0, 2400, UI_AG_Q_NONE);
+    AG_CHECK("c+ c- C-", "Ctrl, C queued: the rest");
+    /* left Ctrl alone, held: the timer sends it; its repeats go at once */
+    ag(&g, 'C', 1, 3000, UI_AG_Q_NONE); ag_timer(&g); ag_timer(&g);
+    ag(&g, 'C', 1, 3500, UI_AG_Q_NONE); ag(&g, 'C', 1, 3530, UI_AG_Q_NONE);
+    CHECK(!g.pending, "altgr: a held left Ctrl's repeats are not held back");
+    ag(&g, 'C', 0, 3600, UI_AG_Q_NONE);
+    AG_CHECK("C+ C+ C+ C-", "Ctrl alone");
+    /* a real left Ctrl, then AltGr (Ctrl+AltGr pressed on purpose): a right Alt with another time is no made-up one */
+    ag(&g, 'C', 1, 4000, UI_AG_Q_NONE); ag(&g, 'A', 1, 4100, UI_AG_Q_NONE);
+    ag(&g, 'A', 0, 4200, UI_AG_Q_NONE); ag(&g, 'C', 0, 4300, UI_AG_Q_NONE);
+    AG_CHECK("C+ A+ A- C-", "Ctrl then AltGr");
+    /* a quick tap of the left Ctrl: down held back, the up sends both */
+    ag(&g, 'C', 1, 4400, UI_AG_Q_NONE); ag(&g, 'C', 0, 4410, UI_AG_Q_NONE);
+    AG_CHECK("C+ C-", "Ctrl tapped");
+    /* the focus lost while one is held back: forgotten, and its key-up (if it comes) dropped */
+    ag(&g, 'C', 1, 4500, UI_AG_Q_NONE); ui_altgr_unfocus(&g); ag_timer(&g); ag(&g, 'C', 0, 4600, UI_AG_Q_NONE);
+    AG_CHECK("", "focus lost");
+    /* right Ctrl (the host key), right Alt alone and other keys: untouched */
+    ag(&g, 'R', 1, 5000, UI_AG_Q_NONE); ag(&g, 'R', 0, 5050, UI_AG_Q_NONE);
+    ag(&g, 'A', 1, 5100, UI_AG_Q_NONE); ag(&g, 'A', 0, 5150, UI_AG_Q_NONE);
+    AG_CHECK("R+ R- A+ A-", "others");
+    CHECK(!g.pending && !g.guest_ctrl, "altgr: nothing held at the end");
+}
 
 int main(void)
 {
@@ -29,6 +123,7 @@ int main(void)
     CHECK(hk(&k, HOST, 0, 0x11D, 1) == UI_HK_EAT, "host down eaten");
     CHECK(ui_hostkey(&k, HOST, 0, 0x11D, 1, 1) == UI_HK_EAT, "host repeat eaten");
     CHECK(hk(&k, 0, 'R', R_ID, 1) == VMC_RESET, "host+R: reset");
+    CHECK(ui_hostkey_cmd('S') == VMC_SEAMLESS && ui_hostkey_cmd('L') == VMC_LOCK, "host+S: seamless mode, host+L: lock");
     CHECK(ui_hostkey(&k, 0, 'R', R_ID, 1, 1) == UI_HK_EAT, "host+R repeat: eaten, no second command");
     CHECK(hk(&k, HOST, 0, 0x11D, 0) == UI_HK_EAT, "host up after a chord: no release");
     CHECK(hk(&k, 0, 'R', R_ID, 0) == UI_HK_EAT, "R's key-up after the host key went up: eaten too");
@@ -151,6 +246,14 @@ int main(void)
     CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == VMC_RELEASE_MOUSE, "Windows tapped: the menu");
     CHECK(hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 0, 'W', 0x11, 1) == VMC_SEND_WIN && hk(&k, 0, 'W', 0x11, 0) == UI_HK_EAT &&
           hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "Host+W: the Windows key to the guest");
+    /* a mouse button pressed with it (seamless mode's drag): no tap when it is let go */
+    hk(&k, 1, 0, 0x15B, 1);
+    CHECK(ui_hostkey_click(&k, 0) && hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "host key + button: not a tap");
+    CHECK(!ui_hostkey_click(&k, 0) && !k.down, "not held: not the host key's click");
+    CHECK(ui_hostkey_click(&k, 1) && hk(&k, 1, 0, 0x15B, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x15B, 0) == UI_HK_EAT, "held since before the focus came: taken over");
+    ui_hostkey_eat(&k, 1);
+    CHECK(hk(&k, 0, 0, 1, 1) == UI_HK_EAT && hk(&k, 0, 0, 1, 0) == UI_HK_EAT && hk(&k, 0, 0, 1, 1) == UI_HK_PASS && hk(&k, 0, 0, 1, 0) == UI_HK_PASS,
+          "an eaten key: up to its key-up");
     /* a combination: AltGr + Right Shift */
     CHECK(ui_hostkey_set("ralt+rshift") == 0 && ui_hostkey_is_sc(0x38, 1) == 1 && ui_hostkey_is_sc(0x36, 0) == 2 &&
           !ui_hostkey_is_sc(0x2A, 0) && !ui_hostkey_is_sc(0x38, 0) && ui_hostkey_is_sdl(230) == 1 && ui_hostkey_is_sdl(229) == 2 &&
@@ -183,9 +286,13 @@ int main(void)
     hk(&k, 1, 0, 0x138, 1); hk(&k, 2, 0, 0x36, 1);
     ui_hostkey_reset(&k);
     CHECK(hk(&k, 0, 'P', 0x19, 1) == UI_HK_PASS && hk(&k, 0, 'P', 0x19, 0) == UI_HK_PASS, "reset: P the guest's");
+    ui_hostkey_reset(&k);
+    CHECK(ui_hostkey_click(&k, 1) && hk(&k, 2, 0, 0x36, 1) == UI_HK_EAT && hk(&k, 1, 0, 0x138, 0) == UI_HK_EAT && hk(&k, 2, 0, 0x36, 0) == UI_HK_EAT &&
+          hk(&k, 1, 0, 0x138, 1) == UI_HK_PASS && hk(&k, 1, 0, 0x138, 0) == UI_HK_PASS, "both held at a click, taken over: eaten until let go");
     /* Host+W in the chord list */
     CHECK(ui_hostkey_cmd('W') == VMC_SEND_WIN, "W: send the Windows key");
     ui_hostkey_set("rctrl");
-    printf("%s: vmwin (host key, chords, asking twice, name, title): %d checks\n", fails ? "FAIL" : "PASS", checks);
+    test_altgr();
+    printf("%s: vmwin (host key, chords, asking twice, name, title, AltGr): %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

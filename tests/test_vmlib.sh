@@ -25,7 +25,7 @@ rm -rf $B; mkdir -p $B
 fail() { echo "FAIL: vslop commands: $*"; exit 1; }
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_vmlib tests/test_vmlib.c src/core/vslop_config.c src/core/term_filter.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_vmlib tests/test_vmlib.c src/core/vslop_config.c src/core/term_filter.c src/disk/ovf_write.c src/core/hcs_doc.c src/core/json_w.c src/core/engine.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 $RUN $B/test_vmlib >$B/log 2>&1 || { cat $B/log; fail "unit test"; }
 msg="$(tail -n 1 $B/log | sed 's/^PASS: //')"
@@ -181,6 +181,16 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         rm -rf "$E"                                    # the clone gone: its record is stale
         $V snapshot "cl src" delete two >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "a stale record still kept the snapshot"; }
         CLMSG=", clone (raw + VDI under a snapshot: cmp, qemu-img check/compare; the clone boots; refused while running), clone --linked (no copies, the source's snapshot kept from delete/restore, the clone's base kept, boots, takes a live snapshot; stale record ignored)"
+        # a VM on a VHD (src/disk/disk_vhd.c): its clone's disk is a new dynamic VHD with the same contents
+        H="$L/Vh Src"
+        mkdir -p "$H"
+        cp tests/bootdemo.img "$H/"
+        qemu-img convert -q -f raw -O vpc -o subformat=dynamic,force_size=on "$C/r.img" "$H/d.vhd"
+        printf 'format = 2\nname = Vh Src\nm = 16\nfda = bootdemo.img\nhda = d.vhd\nboot = a\n' >"$H/vm.cfg"
+        $V clone "vh src" "Vh Copy" >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "clone of a VM on a VHD"; }
+        [ "$(qemu-img info --output=json "$L/Vh Copy/d.vhd" | grep -c '"format": "vpc"')" = 1 ] && qemu-img compare -q -f vpc -F raw "$L/Vh Copy/d.vhd" "$C/r.img" ||
+            { cat $B/clone.txt; fail "the VHD's copy is not a VHD with the same contents"; }
+        CLMSG="$CLMSG, a VM on a VHD cloned into a new VHD"
     fi
     # a VM folder moved to another place: set writes the paths inside it
     # relative to it, and vslop finds them from vm.cfg's new folder

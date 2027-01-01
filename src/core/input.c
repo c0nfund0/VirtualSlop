@@ -34,8 +34,39 @@ const char *input_kbd_where(void)
 }
 int input_tablet_present(void) { return g_vinput || g_usb; }
 int input_tablet_active(void) { return vin_tablet_active() || (g_usb && usb_tablet_active()); }
-void input_tablet_event(int x, int y, int buttons, int wheel)
+static void tablet_send(int x, int y, int buttons, int wheel)
 {
     if (vin_tablet_active()) vin_tablet(x, y, buttons, wheel);
     else if (g_usb) usb_tablet_event(x, y, buttons, wheel);
+}
+
+/* Pointer movement held back (input.h). Under LOCK(). */
+static struct { uint64_t until; int x, y, buttons, have, soft; } hold;
+void input_tablet_event(int x, int y, int buttons, int wheel)
+{
+    LOCK();
+    int keep = hold.until && !wheel && buttons == hold.buttons && host_ns() < hold.until;
+    if (!keep && hold.soft) hold.until = 0;   /* someone is at work there */
+    hold.have = keep;
+    hold.buttons = buttons;
+    if (keep) { hold.x = x; hold.y = y; }
+    UNLOCK();
+    if (!keep) tablet_send(x, y, buttons, wheel);
+}
+void input_pointer_hold(uint32_t ms, int soft)
+{
+    LOCK();
+    hold.soft = soft;
+    hold.until = ms ? host_ns() + ms * 1000000ULL : 0;
+    UNLOCK();
+    if (!ms) input_pointer_poll();
+}
+int input_pointer_held(void) { LOCK(); int h = hold.until && host_ns() < hold.until; UNLOCK(); return h; }
+void input_pointer_poll(void)
+{
+    LOCK();
+    int go = hold.have && (!hold.until || host_ns() >= hold.until), x = hold.x, y = hold.y, b = hold.buttons;
+    if (go) hold.have = 0;
+    UNLOCK();
+    if (go) tablet_send(x, y, b, 0);
 }

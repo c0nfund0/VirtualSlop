@@ -6,8 +6,15 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
+#include "disk/disk_chain.h"
+#include "disk/vhd_write.h"
+#include "disk/disk_vhd.h"
+#include "disk/disk_vhdx.h"
+#include "disk/disk_vhdx_host.h"
+#include <time.h>
 #include "core/vslop_config.h"
 #include "core/term_filter.h"
+#include "disk/img_read.h"
 
 #define DC_CHUNK VDI_DIFF_BLOCK   /* 1 MB: one VDI block per read */
 
@@ -56,6 +63,8 @@ static int dc_open(Disk *d, const char *path, char *err, size_t errn)
 }
 static void dc_close(Disk *d)
 {
+    vhd_detach(d);
+    vhdx_detach(d);
     if (!d->vdi && d->present) host_close(d->h);
     vdi_release_all();
     free(d->path);
@@ -125,8 +134,95 @@ static int dc_copy_disk(const char *top, const char *dst, DcProg *pg, char *err,
     dc_close(&d);
     return ok;
 }
+/* A ".vhd" name: a new dynamic VHD (vhd_write_dynamic(), as -engine hcs
+ * converts), so a VM on a VHD stays one both engines run. */
+static int dc_ends(const char *name, const char *ext)
+{
+    size_t n = strlen(name), m = strlen(ext);
+    if (n <= m) return 0;
+    for (size_t i = 0; i < m; i++)
+        if ((name[n - m + i] | 0x20) != ext[i]) return 0;
+    return 1;
+}
+typedef struct { DcRead rd; void *ctx; DcProg *pg; uint64_t done; char why[300]; HostFile o; } DcVhd;
+static int dc_vhd_rd(void *c, uint64_t off, void *buf, uint32_t n)
+{
+    DcVhd *s = (DcVhd *)c;
+    for (uint32_t k = 0; k < n; k += DC_CHUNK) {   /* whole 1 MB pieces, as rd takes them */
+        uint32_t m = n - k < DC_CHUNK ? n - k : DC_CHUNK;
+        int got = s->rd(s->ctx, off + k, (uint8_t *)buf + k, m, s->why, sizeof s->why);
+        if (!got) return 0;
+        if (got == 2) memset((uint8_t *)buf + k, 0, m);
+    }
+    return 1;
+}
+static int dc_vhd_wr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(((DcVhd *)c)->o, off, buf, n); }
+static void dc_vhd_prog(void *c, uint64_t done, uint64_t total)
+{
+    DcVhd *s = (DcVhd *)c;
+    (void)total;
+    dc_progress(s->pg, done - s->done);
+    s->done = done;
+}
+static int dc_write_vhd(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
+{
+    DcVhd s;
+    memset(&s, 0, sizeof s);
+    s.rd = rd; s.ctx = ctx; s.pg = pg;
+    VhdWriteJob j;
+    memset(&j, 0, sizeof j);
+    j.size = size;
+    j.timestamp = (uint32_t)((uint64_t)time(NULL) - 946684800ull);   /* since 2000-01-01 */
+    j.rd = dc_vhd_rd; j.rd_ctx = &s; j.wr = dc_vhd_wr; j.wr_ctx = &s; j.progress = dc_vhd_prog; j.progress_ctx = &s;
+    int ro = 0;
+    if (!host_random(j.id, sizeof j.id)) return dc_fail(err, errn, "no random numbers from the host");
+    if (!host_save_file(dst, "", 0) || !host_open(&s.o, dst, 1, &ro)) return dc_fail(err, errn, "cannot create %s", dst);
+    char why[300];
+    int ok = !ro && vhd_write_dynamic(&j, NULL, why, sizeof why);
+    if (ok && !host_flush(s.o)) ok = dc_fail(err, errn, "cannot write %s to the drive", dst);
+    else if (!ok) dc_fail(err, errn, "%s: %s", dst, ro ? "cannot be written" : s.why[0] ? s.why : why);
+    host_close(s.o);
+    return ok;
+}
+/* A ".vhdx" name: a new dynamic VHDX (disk_vhdx.h), the pieces with data
+ * written into it, then closed cleanly (its log empty). */
+typedef struct { HostFile o; } DcVhdx;
+static int dc_vx_rd(void *c, uint64_t off, void *buf, uint32_t n) { return host_pread(((DcVhdx *)c)->o, off, buf, n); }
+static int dc_vx_wr(void *c, uint64_t off, const void *buf, uint32_t n) { return host_pwrite(((DcVhdx *)c)->o, off, buf, n); }
+static int dc_vx_fl(void *c) { return host_flush(((DcVhdx *)c)->o); }
+static int dc_vx_rs(void *c, uint64_t size) { return host_truncate(((DcVhdx *)c)->o, size); }
+static int dc_vx_rnd(void *p, size_t n) { return host_random(p, n); }
+static int dc_write_vhdx(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
+{
+    size = (size + 511) & ~511ull;   /* whole sectors (a raw source may end in a part one) */
+    if (!vhdx_create_file(dst, size, err, errn)) return 0;
+    DcVhdx s;
+    int ro = 0;
+    if (!host_open(&s.o, dst, 1, &ro)) return dc_fail(err, errn, "cannot open %s", dst);
+    VhdxIo io = { dc_vx_rd, dc_vx_wr, dc_vx_fl, dc_vx_rs, dc_vx_rnd, host_size(s.o), &s };
+    char why[200];
+    Vhdx *v = ro ? NULL : vhdx_open(&io, 1, 0, why, sizeof why);
+    uint8_t *buf = (uint8_t *)malloc(DC_CHUNK);
+    int ok = v && buf;
+    if (!ok) dc_fail(err, errn, "%s: %s", dst, ro ? "cannot be written" : !v ? why : "out of memory");
+    for (uint64_t off = 0; ok && off < size; off += DC_CHUNK) {
+        uint32_t n = (uint32_t)(size - off < DC_CHUNK ? size - off : DC_CHUNK);
+        int got = rd(ctx, off, buf, n, err, errn);
+        if (!got) ok = 0;
+        else if (got != 2 && !dc_zero(buf, n) && !vhdx_write(v, off, buf, n))
+            ok = dc_fail(err, errn, "cannot write %s%s", dst, host_io_error() == HOST_IO_FULL ? ": the drive is full" : "");
+        dc_progress(pg, n);
+    }
+    if (v && !vhdx_close(v) && ok) ok = dc_fail(err, errn, "cannot write %s to the drive", dst);
+    if (ok && !host_flush(s.o)) ok = dc_fail(err, errn, "cannot write %s to the drive", dst);
+    host_close(s.o);
+    free(buf);
+    return ok;
+}
 int dcopy_write_image(DcRead rd, void *ctx, uint64_t size, const char *dst, DcProg *pg, char *err, size_t errn)
 {
+    if (vhdx_is_name(dst)) return dc_write_vhdx(rd, ctx, size, dst, pg, err, errn);
+    if (dc_ends(dst, ".vhd")) return dc_write_vhd(rd, ctx, size, dst, pg, err, errn);
     uint64_t nb = (size + DC_CHUNK - 1) / DC_CHUNK;
     int vdi = dc_is_vdi(dst), ro = 0, ok = 1, have_o = 0;
     uint32_t *map = NULL, nalloc = 0;
@@ -192,6 +288,91 @@ static int dc_copy_file(const char *src, const char *dst, DcProg *pg, char *err,
     if (!ok) return dc_fail(err, errn, "cannot write %s", dst);
     dc_progress(pg, n);
     return 1;
+}
+
+/* ------------------------------------------------------------ export's source */
+struct DcSrc {
+    Disk d;                  /* raw, VDI, .vbox: the disk layer */
+    int have_d;
+    HostFile h;              /* a .vmdk: its file, read through img_read */
+    int have_h;
+    uint64_t hsize;
+    Img *im;
+    char *top;               /* the current image */
+    uint64_t size;
+    int vdi;
+};
+static int dc_src_pread(void *ctx, uint64_t off, void *buf, uint32_t n)
+{
+    DcSrc *s = (DcSrc *)ctx;
+    return off <= s->hsize && n <= s->hsize - off && host_pread(s->h, off, buf, n);
+}
+static int dc_src_extent(void *ctx, const char *name, ImgSrc *out, char *err, size_t errn)
+{
+    (void)ctx; (void)out;
+    return dc_fail(err, errn, "the VMDK is a descriptor naming the extent file %.80s: vslop exports one-file VMDKs "
+                              "(monolithicSparse, streamOptimized); convert it first (qemu-img convert -O vmdk)", name);
+}
+DcSrc *dcopy_src_open(const char *src_dir, const char *disk, char *err, size_t errn)
+{
+    DcSrc *s = (DcSrc *)calloc(1, sizeof *s);
+    if (!s) { dc_fail(err, errn, "out of memory"); return NULL; }
+    DsTree t;
+    char why[400];
+    int got = dsnap_load(src_dir, &t, why, sizeof why);
+    if (got < 0) { dc_fail(err, errn, "%s", why); free(s); return NULL; }
+    if (got && t.pending) {
+        dc_fail(err, errn, "a snapshot operation of the VM was interrupted (%s); run vslop -snapshot \"%s\" repair first", t.pending, src_dir);
+        dsnap_free(&t);
+        free(s);
+        return NULL;
+    }
+    s->top = dc_current(src_dir, got ? &t : NULL, disk, err, errn);
+    if (got) dsnap_free(&t);
+    if (!s->top) { free(s); return NULL; }
+    size_t l = strlen(s->top);
+    int vmdk = l > 5 && (!strcmp(s->top + l - 5, ".vmdk") || !strcmp(s->top + l - 5, ".VMDK"));
+    if (vmdk) {
+        int ro = 0;
+        if (!host_open(&s->h, s->top, 0, &ro)) { dc_fail(err, errn, "cannot open %s%s", s->top, host_open_why(ro)); dcopy_src_close(s); return NULL; }
+        s->have_h = 1;
+        s->hsize = host_size(s->h);
+        ImgSrc src = { dc_src_pread, s, s->hsize };
+        char ie[400];
+        ie[0] = 0;
+        s->im = img_open(&src, VDI_MAX_BLOCKS * (uint64_t)VDI_DIFF_BLOCK, 0, dc_src_extent, s, ie, sizeof ie);
+        if (!s->im) { dc_fail(err, errn, "%s: %s", s->top, ie); dcopy_src_close(s); return NULL; }
+        s->size = img_size(s->im);
+    } else {
+        if (!dc_open(&s->d, s->top, err, errn)) { dcopy_src_close(s); return NULL; }
+        s->have_d = 1;
+        s->size = s->d.nsec * 512;
+        s->vdi = s->d.vdi ? (s->d.vdi->parent ? 2 : 1) : 0;
+    }
+    return s;
+}
+uint64_t dcopy_src_size(const DcSrc *s) { return s->size; }
+const char *dcopy_src_image(const DcSrc *s) { return s->top; }
+int dcopy_src_vdi(const DcSrc *s) { return s->vdi; }
+int dcopy_src_read(void *ctx, uint64_t off, uint8_t *buf, uint32_t n, char *err, size_t errn)
+{
+    DcSrc *s = (DcSrc *)ctx;
+    if (off > s->size || n > s->size - off || n % 512) return dc_fail(err, errn, "a read past the disk's end");
+    if (s->im) {
+        if (img_hole(s->im, off, n)) return 2;
+        return img_read(s->im, off, buf, n, err, errn);
+    }
+    if (!disk_rw(&s->d, off / 512, n / 512, buf, 0)) return dc_fail(err, errn, "cannot read %s at %llu", s->top, (unsigned long long)off);
+    return 1;
+}
+void dcopy_src_close(DcSrc *s)
+{
+    if (!s) return;
+    img_close(s->im);
+    if (s->have_h) host_close(s->h);
+    if (s->have_d) dc_close(&s->d);
+    free(s->top);
+    free(s);
 }
 
 /* ------------------------------------------------------------ the folder */
@@ -294,15 +475,21 @@ static int dc_link_build(const DcPlan *p, char *err, size_t errn)
         uint8_t pu[16], pm[16];
         uint64_t size = I->size;
         memcpy(pu, I->uuid, 16); memcpy(pm, I->uuid, 16);
+        HostFile h = 0;
+        int vx = 0;   /* a VHD or VHDX: the clone's image of its format, on h (disk_chain.h) */
         if (!I->raw) {
-            HostFile h;
             int ro = 0;
-            char why[300];
+            char why[600];
             if (!host_open(&h, abs, 0, &ro)) { ok = dc_fail(err, errn, "cannot open %s%s", abs, host_open_why(ro)); break; }
-            int got = vdi_ids(h, pu, pm, &size, why, sizeof why);
-            host_close(h);
+            vx = vxc_kind_file(h);
+            int got = vx ? vxc_ids(h, pu, pm, &size, why, sizeof why) : vdi_ids(h, pu, pm, &size, why, sizeof why);
+            if (!vx || !got) host_close(h);
             if (!got) { ok = dc_fail(err, errn, "%s: %s", abs, why); break; }
-            if (memcmp(pu, I->uuid, 16)) { ok = dc_fail(err, errn, "%s is not the image %s lists (its UUID differs)", abs, DSNAP_FILE); break; }
+            if (memcmp(pu, I->uuid, 16)) {
+                if (vx) host_close(h);
+                ok = dc_fail(err, errn, "%s is not the image %s lists (its UUID differs)", abs, DSNAP_FILE);
+                break;
+            }
         }
         DsImage *b = &img[2 * nd], *o = &img[2 * nd + 1];
         b->id = 2 * nd + 1; b->parent = 0; b->raw = I->raw; memcpy(b->uuid, I->uuid, 16); b->size = I->size; b->mtime = I->mtime;
@@ -310,14 +497,20 @@ static int dc_link_build(const DcPlan *p, char *err, size_t errn)
         b->path = abs;
         o->id = 2 * nd + 2; o->parent = b->id;
         char u[40], rel[64];
-        if (!vdi_uuid_new(o->uuid)) { ok = dc_fail(err, errn, "no random numbers from the host"); break; }
+        if (!vdi_uuid_new(o->uuid)) { if (vx) host_close(h); ok = dc_fail(err, errn, "no random numbers from the host"); break; }
         dsnap_uuid_text(o->uuid, u);
-        snprintf(rel, sizeof rel, "%s/%s.vdi", DSNAP_DIR, u);
-        char *rp = dsnap_resolve("", rel), *ap = dc_join(p->tmp_dir, rel), why[400];
+        snprintf(rel, sizeof rel, "%s/%s.%s", DSNAP_DIR, u, vx == VXC_VHD ? "vhd" : vx == VXC_VHDX ? "vhdx" : "vdi");
+        char *rp = dsnap_resolve("", rel), *ap = dc_join(p->tmp_dir, rel), why[600];
         own[nown++] = rp; own[nown++] = ap;
-        if (!rp || !ap) { ok = dc_fail(err, errn, "out of memory"); break; }
+        if (!rp || !ap) { if (vx) host_close(h); ok = dc_fail(err, errn, "out of memory"); break; }
         o->path = rp;
-        if (!vdi_create_diff(ap, size, pu, pm, o->uuid, why, sizeof why)) { ok = dc_fail(err, errn, "%s", why); break; }
+        /* a VHD's or VHDX's locator holds the path from the new folder's
+         * Snapshots to the source's image: the new folder is renamed into
+         * place beside the source's (dc_link_build()'s first check), at
+         * the same depth, so the relative path stays true */
+        int made = vx ? vxc_create_diff(ap, h, abs, o->uuid, why, sizeof why) : vdi_create_diff(ap, size, pu, pm, o->uuid, why, sizeof why);
+        if (vx) host_close(h);
+        if (!made) { ok = dc_fail(err, errn, "%s", why); break; }
         c.disk[nd] = abs;
         c.top[nd] = o->id;
         snap.img[nd] = b->id;

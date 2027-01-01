@@ -407,12 +407,29 @@ static void do_service(void)
     list_refresh(NULL);
 }
 
+/* View of an HCS VM: its own window to the front through the control
+ * pipe's "window" (the manager is in front, so it may hand that on to the
+ * VM's vslop: AllowSetForegroundWindow); without a window, vslop says why */
+static void hcs_view(const VmItem *it, const char *id)
+{
+    char err[300] = "";
+    DWORD pid = vm_run_pid(it);
+    if (pid) AllowSetForegroundWindow(pid);
+    int r = ctl_pipe_cmd(id, "window", err, sizeof err);
+    if (r > 0) return;
+    if (r < 0) snprintf(err, sizeof err, "the VM has no control pipe (a vslop older than this manager, or it is ending)");
+    else if (strstr(err, "unknown command")) snprintf(err, sizeof err, "this VM's vslop is older than this manager: use its own window");
+    else if (!strncmp(err, "window: ", 8)) memmove(err, err + 8, strlen(err + 8) + 1);
+    ask(g_main, MB_OK | MB_ICONINFORMATION, "The VM's window: %s.", err);
+}
+
 static void do_view(void)
 {
     int i = selected();
     if (i < 0) return;
     char id[64], err[300];
     vm_ids(&g_vms[i], id, sizeof id, NULL, 0);
+    if (mgr_vm_engine(&g_vms[i].vm) == ENGINE_HCS) { hcs_view(&g_vms[i], id); return; }
     wchar_t title[MGR_NAME + 40], name[MGR_NAME];
     u2w(g_vms[i].vm.name[0] ? g_vms[i].vm.name : g_vms[i].dir8, name, MGR_NAME);
     _snwprintf(title, MGR_NAME + 40, L"%ls - vslop %hs", name, VSLOP_VERSION); title[MGR_NAME + 39] = 0;

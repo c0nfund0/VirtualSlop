@@ -17,5 +17,27 @@
 # winfsp: WinFsp's release MSI (GPLv3 with a FLOSS exception; source
 #   github.com/winfsp/winfsp at the same tag); hash as GitHub's release
 #   page gives it, and checked again here.
+# vdd: the Virtual Display Driver (VirtualDrivers/Virtual-Display-Driver,
+#   MIT; a UMDF IddCx driver, its .cat and .dll Authenticode-signed by
+#   SignPath Foundation), the virtual monitor of the HCS engine's fast view
+#   (docs/HCS_ENGINE.md). The release publishes no hash: this one was
+#   computed from the download of 2026-12-28 (docs/GPUP_PLAN.md 5.18) and
+#   again on 2026-12-29; install.ps1 checks the SignPath signature in the
+#   guest. vdd-license: the project's LICENSE at the same tag (put on the
+#   disc as windows\vdd\LICENSE-VirtualDisplayDriver.txt).
+# vad: App Sandbox Virtual Audio, the HCS engine's guest sound card (docs/
+#   HCS_ENGINE.md "Sound and microphone"): three files of App Sandbox's
+#   release zip (github.com/jamesstringer90/appsandbox, MIT; the rest of it
+#   is not used). Its .cat is signed by Microsoft Windows Hardware
+#   Compatibility Publisher (attestation), so it loads with Secure Boot and
+#   without test signing. The release publishes no hash: this one was
+#   computed from the download of 2026-12-31; the catalog's signature and
+#   its hashes of the .sys and .inf were checked then, and install.ps1
+#   checks the signature in the guest. vad-license: LICENSE at the tag
+#   (windows\vad\LICENSE-AppSandbox.txt).
 virtio-win 0.1.302-1 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso
 winfsp 2.2.26323 36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19 https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
+vdd 26.12.3 9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066 https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip
+vdd-license 26.12.3 c2285c867ddc9b88f43b4f8fa2c77a9eec66207166c1217b37353a2ccd62ac03 https://raw.githubusercontent.com/VirtualDrivers/Virtual-Display-Driver/26.12.3/LICENSE
+vad 0.1.21 6d1389349f4f79c3c3daaf94ef3ab1de5999acdc21ad34639aed954c95338157 https://github.com/jamesstringer90/appsandbox/releases/download/v0.1.21/AppSandbox-0.1.21-win-x64.zip
+vad-license 0.1.21 6425656c174919729999265e7db9bc23af8e52bfb2b81b1a8e2492ea39fab5a3 https://raw.githubusercontent.com/jamesstringer90/appsandbox/v0.1.21/LICENSE
