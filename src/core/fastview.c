@@ -74,17 +74,13 @@ static void fv_row(uint8_t *d, const uint8_t *q, uint32_t w, int bpp)
         return;
     }
 #ifdef FV_SSSE3
-    if (__builtin_cpu_supports("ssse3")) {
-        c = fv_row24_ssse3(d, q, w);
-        d += (size_t)c * 4u;
-        q += (size_t)c * 3u;
-    }
+    if (__builtin_cpu_supports("ssse3")) c = fv_row24_ssse3(d, q, w);
 #endif
-    for (; c < w; c++, d += 4, q += 3) {
-        d[0] = q[0];
-        d[1] = q[1];
-        d[2] = q[2];
-        d[3] = 0xff;
+    for (; c < w; c++) {
+        d[c * 4u] = q[c * 3u];
+        d[c * 4u + 1] = q[c * 3u + 1];
+        d[c * 4u + 2] = q[c * 3u + 2];
+        d[c * 4u + 3] = 0xff;
     }
 }
 

@@ -292,7 +292,7 @@ os.mkdir(T + "/bin")
 for tool, does in (("wl-paste", "cat %s/wl-text" % T), ("wl-copy", "cat > %s/copied" % T)):
     with open(T + "/bin/" + tool, "w") as f:
         f.write("#!/bin/sh\necho start >> %s/%s.log\n%s\n" % (T, tool, does))
-    os.chmod(T + "/bin/" + tool, 0o755)
+    os.chmod(T + "/bin/" + tool, 0o700)
 with open(T + "/wl-text", "wb") as f:
     f.write(b"from wl-paste")
 be = lambda *l: b"".join(struct.pack(">H", len(x)) + x for x in l)

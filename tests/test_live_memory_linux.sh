@@ -59,7 +59,8 @@ io() {
     done
     echo; echo lm-loops $n
 }
-io a & io b &
+io a & A=$!
+io b & B=$!
 echo; echo lm-ready-42
 while [ $(mem) -lt 470000 ]; do sleep 1; done
 dd if=/dev/urandom of=/t/big bs=1M count=120 2>/dev/null; md5sum /t/big >/t/sum
@@ -69,7 +70,7 @@ sleep 5; echo; md5sum -c /t/sum
 while [ ! -e /t/go ]; do sleep 1; [ $(mem) -lt 430000 ] && n=$((n + 1)) || n=0; [ $n -ge 15 ] && touch /t/go; done
 echo; md5sum -c /t/sum; rm /t/big; echo lm-free-42
 while [ $(mem) -gt 262144 ]; do sleep 1; done
-touch /t/stop; sleep 3
+touch /t/stop; wait $A $B
 echo; echo lm-err=$(dmesg | grep -ci 'page allocation failure\|bad page\|out of memory\|virtio_mem.*\(error\|broken\)')
 echo lm-end-42
 G

@@ -1125,7 +1125,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         uint64_t total = 0;
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
-            HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
+            HostFile hc = 0, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
             char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[600];
             uint64_t need = 0, data = 0;
@@ -1157,7 +1157,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         ds_prog_start(&pg, total);
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
-            HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
+            HostFile hc = 0, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
             char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[600];
             if (!pi) ok = 0, ownc = 1;
@@ -1362,7 +1362,7 @@ static int ds_merge_aside(DsVm *vm, int a, int resume)
     uint64_t total = 0;
     for (int k = 0; k + 1 < n; k++) {
         char *pc = ds_path(vm, dsnap_image(t, ids[k])->path), err[300];
-        HostFile hc;
+        HostFile hc = 0;   /* as below: MSVC C4703 */
         int ro = 0, ok = 0;
         uint64_t data = 0;
         if (pc && !host_open(&hc, pc, 0, &ro)) ds_fail("snapshot: cannot open %s%s", pc, host_open_why(ro));
