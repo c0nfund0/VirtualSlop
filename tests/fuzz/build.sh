@@ -31,7 +31,7 @@ MC="$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX" # ... and the control port (tests/co
 CF="$CF -Isrc"
 # the appliance readers fuzz_ova.c links (its own stub platform: one in-memory file)
 OVA_SRCS="src/disk/ova.c src/disk/ovf.c src/disk/xml_lite.c src/disk/img_read.c src/disk/inflate.c src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c"
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview vmgs vhdx cpuhp deflate inetsw dnsctl links virtio_mem"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview fastaudio vmgs vhdx cpuhp deflate inetsw dnsctl links virtio_mem"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
@@ -53,6 +53,7 @@ for t in $TARGETS; do
     usbipd) $CLANG $CF -o "$OUT/fuzz_usbipd" tests/fuzz/fuzz_usbipd.c src/core/vslop_config.c ;;
     inflate) $CLANG $CF -o "$OUT/fuzz_inflate" tests/fuzz/fuzz_inflate.c src/disk/inflate.c ;;
     fastview) $CLANG $CF -o "$OUT/fuzz_fastview" tests/fuzz/fuzz_fastview.c src/core/fastview.c ;;
+    fastaudio) $CLANG $CF -o "$OUT/fuzz_fastaudio" tests/fuzz/fuzz_fastaudio.c src/core/fastaudio.c ;;
     ovf) $CLANG $CF -o "$OUT/fuzz_ovf" tests/fuzz/fuzz_ovf.c src/disk/ovf.c src/disk/xml_lite.c ;;
     img) $CLANG $CF -o "$OUT/fuzz_img" tests/fuzz/fuzz_img.c src/disk/img_read.c src/disk/inflate.c ;;
     vhd) $CLANG $CF -o "$OUT/fuzz_vhd" tests/fuzz/fuzz_vhd.c src/disk/disk_vhd.c src/disk/vhd_write.c ;;
