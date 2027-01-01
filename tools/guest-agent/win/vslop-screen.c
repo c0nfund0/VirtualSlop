@@ -430,37 +430,88 @@ static uint64_t ticks_us(uint64_t ticks)
     return ticks * 1000000u / qpc_freq();
 }
 
-/* What came from the host and is not replayed yet (the input thread's) */
+/* What came from the host and is not replayed yet. A thread of its own
+ * reads the socket, so that the input thread always knows whether more is
+ * there: asking the socket (FIONREAD) is no good on a Hyper-V socket, and a
+ * read that waits would hold a click back until the next message. */
 static struct {
-    unsigned char b[16384];
-    int at, n;
+    unsigned char b[32768];
+    int n, ended;
+    CRITICAL_SECTION lock;
+    HANDLE more, room;   /* something came, or the end; all of it was taken */
 } g_ib;
+static struct {          /* taken from there in one go: the input thread's own */
+    unsigned char b[sizeof g_ib.b + 512];
+    int at, n;
+} g_it;
+
+static DWORD WINAPI reader_thread(void *arg)
+{
+    (void)arg;
+    boost_thread("reading");
+    for (;;) {
+        unsigned char b[4096];
+        int k = recv(g_s, (char *)b, (int)sizeof b, 0);
+        int put = 0;
+        while (k > 0 && !put) {
+            EnterCriticalSection(&g_ib.lock);
+            if (k <= (int)sizeof g_ib.b - g_ib.n) {
+                memcpy(g_ib.b + g_ib.n, b, (size_t)k);
+                g_ib.n += k;
+                put = 1;
+            }
+            LeaveCriticalSection(&g_ib.lock);
+            if (!put && g_dead)
+                break;
+            if (!put)
+                WaitForSingleObject(g_ib.room, 100);
+        }
+        if (!put) {
+            EnterCriticalSection(&g_ib.lock);
+            g_ib.ended = 1;
+            LeaveCriticalSection(&g_ib.lock);
+        }
+        SetEvent(g_ib.more);
+        if (!put)
+            return 0;
+    }
+}
+
 /* The next message: 1 = in h and buf (256 bytes). 0: none is here yet
  * (wait 0). -1: the connection ended or the host's stream is wrong. */
 static int in_next(struct fv_hdr *h, unsigned char *buf, int wait)
 {
     for (;;) {
-        int have = g_ib.n - g_ib.at;
+        int have = g_it.n - g_it.at;
         if (have >= (int)sizeof *h) {
-            memcpy(h, g_ib.b + g_ib.at, sizeof *h);
+            memcpy(h, g_it.b + g_it.at, sizeof *h);
             if (h->magic != FV_MAGIC || h->len > 256)
                 return -1;
             if (have >= (int)(sizeof *h + h->len)) {
-                memcpy(buf, g_ib.b + g_ib.at + sizeof *h, h->len);
-                g_ib.at += (int)(sizeof *h + h->len);
+                memcpy(buf, g_it.b + g_it.at + sizeof *h, h->len);
+                g_it.at += (int)(sizeof *h + h->len);
                 return 1;
             }
         }
-        u_long more = 0;
-        if (!wait && (ioctlsocket(g_s, FIONREAD, &more) || !more))
-            return 0;
-        memmove(g_ib.b, g_ib.b + g_ib.at, (size_t)have);
-        g_ib.at = 0;
-        g_ib.n = have;
-        int k = recv(g_s, (char *)g_ib.b + have, (int)sizeof g_ib.b - have, 0);
-        if (k <= 0)
+        /* less than one message (at most 267 bytes) is left: the rest */
+        memmove(g_it.b, g_it.b + g_it.at, (size_t)have);
+        g_it.at = 0;
+        g_it.n = have;
+        EnterCriticalSection(&g_ib.lock);
+        int k = g_ib.n, ended = g_ib.ended;
+        memcpy(g_it.b + have, g_ib.b, (size_t)k);
+        g_ib.n = 0;
+        LeaveCriticalSection(&g_ib.lock);
+        g_it.n += k;
+        if (k) {
+            SetEvent(g_ib.room);
+            continue;
+        }
+        if (ended)
             return -1;
-        g_ib.n += k;
+        if (!wait)
+            return 0;
+        WaitForSingleObject(g_ib.more, INFINITE);
     }
 }
 
@@ -491,7 +542,18 @@ static DWORD WINAPI input_thread(void *arg)
 {
     (void)arg;
     boost_thread("input");
-    g_ib.at = g_ib.n = 0;
+    if (!g_ib.more) {
+        InitializeCriticalSection(&g_ib.lock);
+        g_ib.more = CreateEventW(NULL, FALSE, FALSE, NULL);
+        g_ib.room = CreateEventW(NULL, FALSE, FALSE, NULL);
+    }
+    g_ib.n = g_ib.ended = 0;
+    g_it.at = g_it.n = 0;
+    HANDLE rd = CreateThread(NULL, 0, reader_thread, NULL, 0, NULL);
+    if (!rd) {
+        InterlockedExchange(&g_dead, 1);
+        return 0;
+    }
     int64_t best = INT64_MAX;
     uint32_t held = 0;   /* the buttons the guest has from here */
     struct fv_hdr h;
@@ -562,6 +624,9 @@ static DWORD WINAPI input_thread(void *arg)
         got = in_next(&h, buf, 1);
     }
     InterlockedExchange(&g_dead, 1);
+    shutdown(g_s, SD_BOTH);   /* the reader's recv() ends */
+    WaitForSingleObject(rd, INFINITE);
+    CloseHandle(rd);
     return 0;
 }
 
