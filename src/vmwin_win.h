@@ -79,11 +79,19 @@ typedef struct {
 } VmwState;
 
 typedef struct {
+    char busid[32];
+    char what[160];   /* its name and VID:PID, as the list shows it (UTF-8, not cleaned yet) */
+    int here;         /* attached to this VM */
+} VmwUsbDev;
+
+typedef struct {
     void (*cmd)(HWND, int cmd);    /* carry out a command (after any question) */
     void (*state)(VmwState *);     /* for the menus' checks and greyed items */
     const wchar_t *about;          /* About's text: version, build, features */
     /* Devices > USB devices (vmwin_usb_win.h); NULL: none */
-    int (*usb_here)(const char *busid);   /* attached to this VM now */
+    /* a worker thread; the devices shared on this computer and this VM's own, or (here_only) just
+     * those: how many, -1 = the sharing service cannot be asked (why in err) */
+    int (*usb_list)(int here_only, VmwUsbDev *out, int max, char *err, size_t n);
     int (*usb_plug)(int attach, const char *busid, char *msg, size_t n);   /* attach/detach (a worker thread): 1 = done */
     void (*note)(HWND, const char *utf8);  /* a short note in the title */
     void (*guest_key)(int sc, int ext, int down);   /* one key event to the guest (a host-key combination's

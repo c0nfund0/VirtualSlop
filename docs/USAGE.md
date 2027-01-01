@@ -1424,10 +1424,10 @@ policies; docs/USB_PASSTHROUGH.md "Policies" has the details.
 **In the VM window** (Windows): Right Ctrl, then Devices > USB devices.
 The window runs in the process sandbox, which cannot start programs, so
 (option B) the menu only attaches and detaches devices that are **already
-shared**: "Attach a shared device..." / "Detach a device..." ask for the
-bus ID (e.g. 1-4; `vslop usb NAME list` in a terminal lists this
-computer's devices with their bus IDs), and the click runs the attach or
-detach. The title says what happened ("attached 1-4 ..."), a message box
+shared**: "Attach a shared device..." lists the devices shared on this
+computer by name, "Detach a device..." those the VM has; choose one. A
+device that is not in the list is shared first in vslop-manager
+(Settings > USB devices). The title says what happened ("attached 1-4 ..."), a message box
 why it did not - with the share steps if the device was not shared.
 "Share a device / install usbipd-win..." shows the manual steps: share and
 install in **vslop-manager** (Settings > USB devices, which is not

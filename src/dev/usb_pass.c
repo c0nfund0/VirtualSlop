@@ -762,16 +762,6 @@ int usb_pass_attached(void)
     UNLOCK();
     return n;
 }
-int usb_pass_has(const char *busid, uint32_t ip, uint16_t port)
-{
-    int r = 0;
-    LOCK();
-    for (int k = 0; k < USB_PASS_MAX; k++)
-        r |= (pass[k].state == PS_UP || pass[k].state == PS_ATTACHING) && pass[k].ip == ip && pass[k].port == port &&
-             !strcmp(pass[k].busid, busid);
-    UNLOCK();
-    return r;
-}
 int usb_pass_active(void)
 {
     for (int k = 0; k < USB_PASS_MAX; k++) if (pass[k].state == PS_UP) return 1;   /* a racy read is fine: a hint */
@@ -859,6 +849,25 @@ int usb_pass_list(uint32_t ip, uint16_t port, char *out, size_t outn)
     }
     free(d);
     return 1;
+}
+
+int usb_pass_devs(uint32_t ip, uint16_t port, int here_only, UsbipDev *out, int *here, int max, char *err, size_t errn)
+{
+    int n = here_only ? 0 : usbip_devlist(ip, port, out, max, err, errn);
+    if (n < 0) return -1;
+    for (int i = 0; i < n; i++) here[i] = 0;
+    LOCK();
+    for (int k = 0; k < USB_PASS_MAX; k++) {
+        const UsbPass *p = &pass[k];
+        if (p->state != PS_UP || p->ip != ip || p->port != port) continue;
+        int i = 0;
+        while (i < n && strcmp(out[i].busid, p->busid)) i++;
+        if (i == max) continue;
+        if (i == n) out[n++] = p->info;
+        here[i] = 1;
+    }
+    UNLOCK();
+    return n;
 }
 
 int usb_pass_attach(const char *busid, uint32_t ip, uint16_t port, char *msg, size_t n)

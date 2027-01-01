@@ -348,6 +348,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   engine (greyed there).
 
 ### Changed
+- The VM window's Devices > USB devices > "Attach a shared device..." and
+  "Detach a device..." show a list of the devices by name instead of
+  asking for a bus ID (Windows).
 - The guest tools disc has `install.cmd` (Windows) and `install.sh` (Linux)
   in its root; the ones in `windows` and `linux` still work.
 - Release packages: the guest agent is only on the guest tools disc

@@ -5061,7 +5061,72 @@ static void win_state(VmwState *s)
     }
 }
 /* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
-static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }
+/* The device's name from the registry (no process, no device opened): what
+ * usbipd-win noted when it was shared, else Windows' own description. */
+static int win_usb_reg(HKEY k, const wchar_t *v, char *o, size_t n)
+{
+    wchar_t w[200];
+    DWORD cb = sizeof w - sizeof *w, type = 0;
+    if (RegQueryValueExW(k, v, NULL, &type, (BYTE *)w, &cb) || type != REG_SZ) return 0;
+    w[cb / sizeof *w] = 0;
+    const wchar_t *s = wcsrchr(w, L';');   /* "@usbstor.inf,%...%;USB Mass Storage Device" */
+    s = w[0] == L'@' && s ? s + 1 : w;
+    return *s && WideCharToMultiByte(CP_UTF8, 0, s, -1, o, (int)n, NULL, NULL) > 0;
+}
+static int win_usb_name(const UsbipDev *d, char *o, size_t n)
+{
+    wchar_t id[64], sub[260], inst[260];
+    HKEY top, k;
+    int ok = 0;
+    _snwprintf(id, 63, L"USB\\VID_%04X&PID_%04X\\", d->vid, d->pid); id[63] = 0;
+    for (int pass = 0; pass < 2 && !ok; pass++) {
+        wchar_t path[160];
+        if (pass) { _snwprintf(path, 159, L"SYSTEM\\CurrentControlSet\\Enum\\%ls", id); path[159] = 0; path[wcslen(path) - 1] = 0; }
+        else wcscpy(path, L"SOFTWARE\\usbipd-win\\Devices");
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_64KEY, &top)) continue;
+        for (DWORD i = 0; i < 256 && !ok; i++) {
+            DWORD sn = 260, cb = sizeof inst - sizeof *inst, type = 0;
+            if (RegEnumKeyExW(top, i, sub, &sn, NULL, NULL, NULL, NULL)) break;
+            if (RegOpenKeyExW(top, sub, 0, KEY_READ | KEY_WOW64_64KEY, &k)) continue;
+            if (pass) ok = win_usb_reg(k, L"FriendlyName", o, n) || win_usb_reg(k, L"DeviceDesc", o, n);
+            else if (!RegQueryValueExW(k, L"InstanceId", NULL, &type, (BYTE *)inst, &cb) && type == REG_SZ) {
+                inst[cb / sizeof *inst] = 0;
+                if (!_wcsnicmp(inst, id, wcslen(id))) ok = win_usb_reg(k, L"Description", o, n);
+            }
+            RegCloseKey(k);
+        }
+        RegCloseKey(top);
+    }
+    return ok;
+}
+static const char *win_usb_kind(const UsbipDev *d)
+{
+    switch (d->nifs && (!d->cls || d->cls == 0xEF || d->cls == 0xFF) ? d->if_cls[0] : d->cls) {
+    case 0x01: return "Sound device";
+    case 0x02: case 0x0A: return "Serial or network adapter";
+    case 0x03: return "Input device";
+    case 0x07: return "Printer";
+    case 0x08: return "Storage device";
+    case 0x0B: return "Smart card reader";
+    case 0x0E: return "Camera";
+    case 0xE0: return "Wireless adapter";
+    default:   return "USB device";
+    }
+}
+static int win_usb_list(int here_only, VmwUsbDev *out, int max, char *err, size_t n)
+{
+    UsbipDev d[USBIP_MAX_DEVS];
+    int here[USBIP_MAX_DEVS];
+    int c = usb_pass_devs(0x7F000001u, USBIP_PORT, here_only, d, here, max < USBIP_MAX_DEVS ? max : USBIP_MAX_DEVS, err, n);
+    for (int i = 0; i < c; i++) {
+        char name[120];
+        if (!win_usb_name(&d[i], name, sizeof name)) snprintf(name, sizeof name, "%s", win_usb_kind(&d[i]));
+        snprintf(out[i].busid, sizeof out[i].busid, "%s", d[i].busid);
+        snprintf(out[i].what, sizeof out[i].what, "%s (%04x:%04x)", name, d[i].vid, d[i].pid);
+        out[i].here = here[i];
+    }
+    return c;
+}
 static int win_usb_plug(int attach, const char *busid, char *msg, size_t n)
 {
     return attach ? usb_pass_attach(busid, 0x7F000001u, USBIP_PORT, msg, n) : usb_pass_detach(busid, msg, n);
@@ -5070,7 +5135,7 @@ static void win_usb_note(HWND h, const char *m) { win_note("%s", m); win_title(h
 static wchar_t win_about_text[900];
 static void win_guest_key(int sc, int ext, int down) { win_key_event((uint8_t)sc, ext, down); }
 static EngineCaps win_caps;   /* the native engine's (core/engine.h), filled before the window opens */
-static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note,
+static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_list, win_usb_plug, win_usb_note,
                                 win_guest_key, &win_caps, 0 };
 static void win_about_init(void)
 {

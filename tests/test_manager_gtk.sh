@@ -26,21 +26,22 @@ XVFB="${XVFB:-$(command -v Xvfb || true)}"
 make -s B="$B" "$B/vslop-manager" || fail "vslop-manager does not build"
 
 W="$(mktemp -d "$(realpath "$B")/manager-gtk-test.XXXXXX")"
-XP=""
+XP="" RUN=""
 cleanup() {
     for f in "$W"/lib/*/running.pid; do   # a VM a failed test left
         [ -f "$f" ] && "$B/vslop" stop "$(dirname "$f")" --force --library "$W/lib" >/dev/null 2>&1
     done
     [ -n "$XP" ] && kill "$XP" 2>/dev/null
+    [ -n "$RUN" ] && rm -rf "$RUN"
     true
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-mkdir -p "$W/home" "$W/config" "$W/run" "$W/lib/Boot Demo" "$W/shots"
-chmod 700 "$W/run"
+mkdir -p "$W/home" "$W/config" "$W/lib/Boot Demo" "$W/shots"
+RUN="$(mktemp -d /tmp/vslop-gtk.XXXXXX)"   # short: a control socket's path has at most 107 characters
 SHOTS="${SHOTS:-$W/shots}"
 mkdir -p "$SHOTS"
-export HOME="$W/home" XDG_CONFIG_HOME="$W/config" XDG_RUNTIME_DIR="$W/run" XDG_CACHE_HOME="$W/home/.cache" XDG_DATA_HOME="$W/home/.local"
+export HOME="$W/home" XDG_CONFIG_HOME="$W/config" XDG_RUNTIME_DIR="$RUN" XDG_CACHE_HOME="$W/home/.cache" XDG_DATA_HOME="$W/home/.local"
 export GDK_BACKEND=x11 NO_AT_BRIDGE=1 GIO_USE_VFS=local GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0
 
 # Xvfb picks a free display number itself
