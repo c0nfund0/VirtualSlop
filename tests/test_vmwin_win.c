@@ -18,7 +18,7 @@
  * Devices > USB devices (src/vmwin_usb_win.h; option B, no helper
  * process): the fixed items - attach a shared device, detach a device,
  * the share/install instructions. Attach/detach ask the bus ID through
- * vmu.ask (this test answers it, no dialog) and run through VmwOps.usb_plug
+ * the dialog with the list of devices (it answers itself: vmu_test_dialog) and run through VmwOps.usb_plug
  * (stubbed: no machine here); a failed attach shows its reason cleaned,
  * with the manual share steps; the instructions item shows the manager /
  * usbipd bind / winget steps in a box; while a click's work runs the menu
@@ -82,10 +82,21 @@ static void st_state(VmwState *s)
 static char usb_here_ids[4][32];
 static int plugs, plug_attach, plug_fail;
 static char plug_busid[32], note_text[800];
-static int st_usb_here(const char *b)
+static int list_fail;
+static int st_usb_list(int here_only, VmwUsbDev *o, int max, char *err, size_t n)
 {
-    for (int i = 0; i < 4; i++) if (!strcmp(usb_here_ids[i], b)) return 1;
-    return 0;
+    static const char *const id[4] = { "1-4", "1-7", "1;rm", "2-1" };
+    int c = 0;
+    if (list_fail && !here_only) { snprintf(err, n, "no USB/IP server answers \x1b[2J"); return -1; }
+    for (int i = 0; i < 4 && c < max; i++) {
+        int here = 0;
+        for (int j = 0; j < 4; j++) here |= !strcmp(usb_here_ids[j], id[i]);
+        if (here_only && !here) continue;
+        snprintf(o[c].busid, sizeof o[c].busid, "%s", id[i]);
+        snprintf(o[c].what, sizeof o[c].what, "%s (0781:5581)", i == 1 ? "Evil\x1b[2J stick" : "SanDisk & Co");
+        o[c++].here = here;
+    }
+    return c;
 }
 static int st_usb_plug(int attach, const char *busid, char *msg, size_t n)
 {
@@ -98,7 +109,7 @@ static int st_usb_plug(int attach, const char *busid, char *msg, size_t n)
 static void st_note(HWND h, const char *m) { (void)h; snprintf(note_text, sizeof note_text, "%s", m); }
 static int gk_sc, gk_ext, gk_down = -1, gk_n;   /* ops->guest_key: the last key vmwin_win.h sent to the guest */
 static void st_guest_key(int sc, int ext, int down) { gk_sc = sc; gk_ext = ext; gk_down = down; gk_n++; }
-static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note,
+static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_list, st_usb_plug, st_note,
                             st_guest_key, NULL, 0 };
 static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 {
@@ -495,18 +506,6 @@ static LRESULT CALLBACK cbt(int code, WPARAM w, LPARAM l)
 
 /* ---- Devices > USB devices (option B: no helper, no usbipd run from the
  * sandboxed VM process) */
-/* vmu.ask: this test's answer to the bus ID dialog instead of the dialog */
-static wchar_t ask_answer[64];
-static int ask_calls, ask_ok = 1;
-static int test_ask(HWND h, const wchar_t *head, const wchar_t *text, wchar_t *out, int n)
-{
-    (void)h; (void)head; (void)text;
-    ask_calls++;
-    if (!ask_ok || n < 1) return 0;
-    wcsncpy(out, ask_answer, (size_t)n - 1);
-    out[n - 1] = 0;
-    return 1;
-}
 /* the submenu as it opens: its items' texts (UTF-8, one per line) and states */
 static int usb_open(HWND h, char *txt, size_t n, UINT *st, int max)
 {
@@ -534,7 +533,7 @@ static void usb_click(HWND h, int i)
 {
     int before = vmu.done;
     SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + i), 0);
-    PUMP_UNTIL(vmu.done != before || !vmu.busy, 20000);
+    if (!vmu.busy) return;   /* cancelled, or refused */
     PUMP_UNTIL(vmu.done != before, 20000);
 }
 /* Devices > Detach disk (0.6): filled from the state as it opens; a click is VMC_DISK_DETACH0 + port */
@@ -729,9 +728,32 @@ static void net_tests(void)
     st_ncard = 0;
     DestroyWindow(h);
 }
+/* one key to vmw_hover_event(), and what it posted for the guest ("38+ " a key-down, "38- " a key-up) */
+static char hov_log[200];
+static int hov_n;
+static int hov(HWND h, DWORD vk, DWORD sc, DWORD fl, int start)
+{
+    KBDLLHOOKSTRUCT k = { vk, sc, fl, 0, 0 };
+    int r = vmw_hover_event(h, &k, start);
+    MSG m;
+    while (PeekMessageW(&m, h, VMW_MSG_HOVER, VMW_MSG_HOVER, PM_REMOVE)) {
+        size_t o = strlen(hov_log);
+        snprintf(hov_log + o, sizeof hov_log - o, "%02X%c ", (unsigned)(m.wParam & 0xFF), m.wParam & 0x200 ? '+' : '-');
+        hov_n++;
+    }
+    return r;
+}
+static void usb_shot(HWND d)
+{
+    vmu_test_shot = NULL;   /* the first list only */
+    RedrawWindow(d, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_FRAME);
+    pump_wait(300);
+    save_bmp("vmwin_usb_list", d, 0);
+}
 static void usb_tests(void)
 {
-    vmu.ask = test_ask;
+    vmu_test_dialog = 1;
+    if (shots) vmu_test_shot = usb_shot;
     HWND h = make_window(0);
     char txt[4000];
     UINT st[VMW_USB_N + 1];
@@ -749,35 +771,40 @@ static void usb_tests(void)
         pump();
         CHECK(shot_menu_open == 2, "the USB devices menu opened (picture taken)");
     }
-    /* attach: the dialog's bus ID goes to usb_plug */
-    wcscpy(ask_answer, L"1-4");
+    /* attach: the list of shared devices; the chosen one's bus ID goes to usb_plug */
+    vmu_test_pick = 0;
     usb_click(h, 0);
+    CHECK(wcsstr(vmu_test_list, L"Settings > USB devices") && wcsstr(vmu_test_list, L"\nSanDisk & Co (0781:5581)  -  1-4\n") &&
+          wcsstr(vmu_test_list, L"1-7") && !wcschr(vmu_test_list, 0x1b), "USB list: names and bus IDs, cleaned: %ls", vmu_test_list);
     CHECK(plugs == 1 && plug_attach && !strcmp(plug_busid, "1-4") && strstr(note_text, "attached 1-4") &&
-          !strchr(note_text, 0x1b) && !strchr(note_text, 0x07), "USB menu: Attach asks the bus ID, attaches 1-4, the note cleaned: %s", note_text);
-    usb_click(h, 1);
-    CHECK(plugs == 2 && !plug_attach && !strcmp(plug_busid, "1-4") && strstr(note_text, "detached 1-4"),
-          "USB menu: Detach 1-4: %s", note_text);
-    /* a bad bus ID: refused before any work */
-    wcscpy(ask_answer, L"1;rm");
+          !strchr(note_text, 0x1b) && !strchr(note_text, 0x07), "USB menu: Attach 1-4 from the list, the note cleaned: %s", note_text);
+    /* it is here now: the attach list says so and does not take it again; the detach list has only it */
+    strcpy(usb_here_ids[0], "1-4");
     n = plugs;
     usb_click(h, 0);
-    CHECK(plugs == n && strstr(note_text, "not a bus ID"), "USB menu: a bad bus ID is refused: %s", note_text);
-    /* a cancelled dialog: nothing runs */
-    ask_ok = 0;
+    CHECK(plugs == n && wcsstr(vmu_test_list, L"1-4  -  attached to this VM"), "USB list: one that is here: %ls", vmu_test_list);
+    usb_click(h, 1);
+    CHECK(plugs == 2 && !plug_attach && !strcmp(plug_busid, "1-4") && strstr(note_text, "detached 1-4") &&
+          !wcsstr(vmu_test_list, L"1-7"), "USB menu: Detach 1-4: %s / %ls", note_text, vmu_test_list);
+    usb_here_ids[0][0] = 0;
+    n = plugs;
+    usb_click(h, 1);
+    CHECK(plugs == n && wcsstr(vmu_test_list, L"has no USB device"), "USB list: nothing to detach: %ls", vmu_test_list);
+    /* a bad bus ID from the service: refused before any work */
+    vmu_test_pick = 2;
     usb_click(h, 0);
-    CHECK(plugs == n, "USB menu: Cancel on the bus ID dialog: nothing runs");
-    ask_ok = 1;
-    /* the real dialog path (vmu.ask unset): the test's dialog answers 1-4 itself */
-    vmu.ask = NULL;
-    vmu_test_dialog = 1;
-    int p0 = plugs;
+    CHECK(plugs == n && strstr(note_text, "malformed"), "USB menu: a bad bus ID is refused: %s", note_text);
+    vmu_test_pick = -2;
     usb_click(h, 0);
-    CHECK(plugs == p0 + 1 && plug_attach && !strcmp(plug_busid, "1-4"),
-          "USB menu: the bus ID dialog itself works (test answer 1-4 attached)");
-    vmu_test_dialog = 0;
-    vmu.ask = test_ask;
+    CHECK(plugs == n, "USB menu: Cancel on the list: nothing runs");
+    /* no service: the reason, cleaned, in the dialog */
+    list_fail = 1; vmu_test_pick = 0;
+    usb_click(h, 0);
+    CHECK(plugs == n && wcsstr(vmu_test_list, L"Cannot list the shared devices: no USB/IP server answers") && !wcschr(vmu_test_list, 0x1b),
+          "USB list: no service: %ls", vmu_test_list);
+    list_fail = 0;
     /* a failing attach: the reason cleaned, in a box, with the manual share steps appended */
-    wcscpy(ask_answer, L"1-7");
+    vmu_test_pick = 1;
     plug_fail = 1;
     int b0 = boxes;
     usb_click(h, 0);
@@ -804,7 +831,7 @@ static void usb_tests(void)
     st_usb = 1;
     DestroyWindow(h);
     pump();
-    vmu.ask = NULL;
+    vmu_test_dialog = 0;
 }
 
 /* ---- AltGr: a window that filters its keys as vslop.c's does; "the guest" is ag_seen */
@@ -1244,6 +1271,23 @@ int main(int argc, char **argv)
     llk(h, VK_TAB, 0x0F, LLKHF_ALTDOWN | LLKHF_UP, 1, &lltaken);
     vmw.no_fullscreen = 0;
     CHECK(!vmw.tab_host && lltaken == 0, "seamless mode: the host keeps it (%d)", lltaken);
+    /* over the picture of a window that is not in front: the guest gets Alt, Tab and their key-ups */
+    hov_n = 0;
+    CHECK(!hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 0) && !hov_n, "hover: nothing starts away from the picture");
+    CHECK(hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 1) && hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN | LLKHF_UP, 0) &&
+          hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 0) && !hov(h, VK_LSHIFT, 0x2A, LLKHF_ALTDOWN, 0), "hover: Tab taken, Shift also the host's");
+    CHECK(!hov(h, VK_LMENU, 0x38, LLKHF_UP, 0) && hov(h, VK_TAB, 0x0F, LLKHF_UP, 0) && !hov(h, VK_TAB, 0x0F, 0, 0) && !hov(h, VK_LSHIFT, 0x2A, LLKHF_UP, 0),
+          "hover: Alt's key-up reaches the host, the last Tab's the guest, then all is the host's");
+    CHECK(!strcmp(hov_log, "38+ 0F+ 0F- 0F+ 2A+ 2A- 38- 0F- "), "hover: what the guest saw: %s", hov_log);
+    hov_log[0] = 0;
+    hov(h, VK_TAB, 0x0F, LLKHF_ALTDOWN, 1);
+    CHECK(!hov(h, 'X', 0x2D, 0, 0) && !strcmp(hov_log, "38+ 0F+ 38- "), "hover: an Alt key-up that never came: %s", hov_log);
+    hov(h, VK_TAB, 0x0F, LLKHF_UP, 0);
+    KBDLLHOOKSTRUCT hk = { VK_TAB, 0x0F, LLKHF_ALTDOWN, 0, 0 };
+    vmw.tab_host = 1; CHECK(!vmw_hover_wants(&hk), "hover: not when switched off in the menu");
+    vmw.tab_host = 0; vmw.no_fullscreen = 1; CHECK(!vmw_hover_wants(&hk), "hover: not in seamless mode");
+    vmw.no_fullscreen = 0; CHECK(vmw_hover_wants(&hk), "hover: Alt+Tab");
+    hk.vkCode = 'P'; CHECK(!vmw_hover_wants(&hk), "hover: not Alt+P");
     vmw.ll_win = NULL;
     vmw.ll_ok = 0;
     {   /* Input > Send the Windows key */

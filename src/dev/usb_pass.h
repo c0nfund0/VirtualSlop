@@ -67,9 +67,6 @@ int usb_pass_parse_server(const char *s, size_t n, uint32_t *ip, uint16_t *port)
 void usb_pass_register(void);
 /* Devices attached now (snapshots refuse while > 0). */
 int usb_pass_attached(void);
-/* 1 = the device with this bus ID from ip:port is attached (or being
- * attached) here: the VM window's USB menu ticks it */
-int usb_pass_has(const char *busid, uint32_t ip, uint16_t port);
 /* The platform's housekeeping should come often (1 ms) while > 0. */
 int usb_pass_active(void);
 /* stat lines (each ending in '\n'), "" with no -usbdev and nothing attached */
@@ -78,6 +75,10 @@ void usb_pass_stat(char *o, size_t n);
 /* Control port (its thread; no lock held; these block on the network).
  * Each returns 1 (ok) or 0, with a message in msg either way. */
 int usb_pass_list(uint32_t ip, uint16_t port, char *out, size_t outn);
+/* The same as records: the server's devices, then those attached here that
+ * it does not list (here[i] = 1); with here_only just those attached here,
+ * without asking the server. How many, -1 = no answer (why in err). */
+int usb_pass_devs(uint32_t ip, uint16_t port, int here_only, UsbipDev *out, int *here, int max, char *err, size_t errn);
 int usb_pass_attach(const char *busid, uint32_t ip, uint16_t port, char *msg, size_t n);
 int usb_pass_detach(const char *busid, char *msg, size_t n);
 

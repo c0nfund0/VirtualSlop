@@ -1947,7 +1947,7 @@ Device status in one line each (Linux/KVM):
   unit and under Wine with the stand-in usbipd.exe: list, attach, detach,
   the unshared one refused with the steps, `--share` gone),
   tests/test_manager.sh (Install, Share, Manual install, Check again),
-  tests/test_usb_pass.sh (`usb_pass_has()`). **Never run on
+  tests/test_usb_pass.sh (`usb_pass_devs()`). **Never run on
   Windows/WHP:** the elevation prompt, winget, a real usbipd-win and
   device, the window's own menu loop; a policy-allowed device. Linux's SDL
   window has no menu (`vslop usb` and the control port).

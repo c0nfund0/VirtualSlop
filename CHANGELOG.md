@@ -26,6 +26,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   tools disc of this version; older ones just have no sound. Tested under
   Wine with pretended sound devices; not yet on Windows
   (docs/HCS_ENGINE.md "Sound and microphone").
+- A VM manager for Linux desktops: `vslop-manager`, a native GTK 3 program
+  with the Windows manager's window, toolbar, details pane, dialogs and
+  words, on the same VM folders and `vm.cfg` (`make build/vslop-manager`,
+  needs `libgtk-3-dev`; docs/USAGE.md "The VM manager (Linux)"). It makes,
+  starts, stops, configures, clones, imports (OVA, OVF), exports and
+  deletes VMs, with the snapshot tree and the CPU and memory sliders of a
+  running VM. Not yet: the USB page, the update check, importing a
+  VirtualBox VM or a command line, packages.
 - `vslop -resize` also makes VHD and VHDX disks larger, dynamic and fixed
   (a VHD to 2040 GB, the format's limit), whole at every step if vslop or
   the host stops midway (docs/USAGE.md "Disk space"). Refused as for a
@@ -350,6 +358,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   engine (greyed there).
 
 ### Changed
+- The VM window's Devices > USB devices > "Attach a shared device..." and
+  "Detach a device..." show a list of the devices by name instead of
+  asking for a bus ID (Windows).
+- The guest tools disc has `install.cmd` (Windows) and `install.sh` (Linux)
+  in its root; the ones in `windows` and `linux` still work.
 - Release packages: the guest agent is only on the guest tools disc
   (`vslop-tools.iso`, in every package), no longer a separate file beside
   vslop.
@@ -384,7 +397,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   stopped at `virtiofs.exe` ("Access to the path is denied") and left out
   everything after it: the other drivers, the agent and the fast view.
 - Alt+Tab, Alt+Esc and Ctrl+Esc go to the guest while the VM's window is
-  active, with vslop's own engine too (Windows hosts). Input > Alt+Tab goes
+  active, with vslop's own engine too (Windows hosts); Alt+Tab and Alt+Esc
+  also while the pointer is over the guest's picture. Input > Alt+Tab goes
   to the guest switches it off.
 - vslop's messages about the guest agent (connected, disconnected, files)
   end with the time of day.

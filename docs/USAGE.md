@@ -146,9 +146,10 @@ still act on the Super key while the mouse is not captured. Host+W (any
 host key) and Input > Send the Windows key give the guest a Windows key.
 
 On a Windows host, Alt+Tab, Alt+Esc and Ctrl+Esc go to the guest while the
-VM's window is the active one (0.7). To get to another program of the
-host, click it, or switch this off: Input > Alt+Tab goes to the guest (on
-again at the VM's next start). In seamless mode they stay the host's.
+VM's window is the active one (0.7), and Alt+Tab and Alt+Esc also while
+the mouse pointer is over the guest's picture, without a click. To get to
+another program of the host, click it, or switch this off: Input >
+Alt+Tab goes to the guest (on again at the VM's next start). In seamless mode they stay the host's.
 
 While the machine is paused the picture is shaded dark with a large
 pause mark and "Press HOST+P to resume" below it (0.5).
@@ -829,6 +830,48 @@ checked). `make NOSDL=1` builds without.
 when MinGW-w64 is installed, so `build/` can be copied to a Windows machine
 as it is.
 
+### The VM manager (Linux)
+
+`vslop-manager` (0.7; in the Linux release archive) is the Windows
+manager's counterpart for a Linux desktop: the same window, toolbar,
+details pane, dialogs and words, on the same VM folders and `vm.cfg` (see
+"The VM manager (Windows)" above for what each button does). It is a
+native GTK 3 program and needs no Wine. Build it with GTK's headers
+(Ubuntu and Debian: `libgtk-3-dev`) and, for VMs with a window, SDL2's:
+
+    sudo apt install gcc make pkg-config libgtk-3-dev libsdl2-dev
+    make build/vslop build/vslop-manager
+    build/vslop-manager
+
+`make` alone does not build it, and nothing else needs GTK.
+
+- It runs the `vslop` next to it, else the one in `PATH`. A bar above the
+  list says when there is none, when it is too old or was built without
+  SDL2 (its VMs then have no window: use VNC), and when `/dev/kvm` cannot
+  be used, with the group to join (`sudo usermod -aG kvm $USER`, then log
+  out and in).
+- The library is the one `vslop list` shows: `--library DIR`, or the
+  folder in Preferences (`~/.config/vslop/manager.cfg`). VMs are started,
+  stopped, copied and snapshotted by running `vslop start`, `vslop stop`,
+  `vslop snapshot` and so on, so both can be used on the same VMs at the
+  same time. A VM keeps running when the manager is closed.
+- **Start** (or a double click) opens the VM's window; the menu under the
+  right mouse button also has **Start without a window**, **Save state
+  and power off**, **CPUs...**, **Memory...**, **Clone...**, **Export as
+  appliance (OVA)...** and **Show command line...**.
+- **Settings** has the pages General, System, Display, Storage, Network,
+  Shared folders, Sound, Security and Remote display. Options of `vm.cfg`
+  that no page shows (USB devices of the host, the Windows engines) are
+  kept as they are.
+- **Delete** asks first, names what it would delete, and offers to take
+  the VM off the list only. Disks outside the VM's folder are never
+  deleted.
+
+Not there yet, compared with Windows: the USB page, the check for new
+versions, and importing a VirtualBox VM or a vslop command line (appliances
+in OVA and OVF files can be imported). There are no `.deb` or `.rpm`
+packages.
+
 ### Build hardening and versions
 
 Every program is built hardened: on Linux with stack canaries,
@@ -1382,10 +1425,10 @@ policies; docs/USB_PASSTHROUGH.md "Policies" has the details.
 **In the VM window** (Windows): Right Ctrl, then Devices > USB devices.
 The window runs in the process sandbox, which cannot start programs, so
 (option B) the menu only attaches and detaches devices that are **already
-shared**: "Attach a shared device..." / "Detach a device..." ask for the
-bus ID (e.g. 1-4; `vslop usb NAME list` in a terminal lists this
-computer's devices with their bus IDs), and the click runs the attach or
-detach. The title says what happened ("attached 1-4 ..."), a message box
+shared**: "Attach a shared device..." lists the devices shared on this
+computer by name, "Detach a device..." those the VM has; choose one. A
+device that is not in the list is shared first in vslop-manager
+(Settings > USB devices). The title says what happened ("attached 1-4 ..."), a message box
 why it did not - with the share steps if the device was not shared.
 "Share a device / install usbipd-win..." shows the manual steps: share and
 install in **vslop-manager** (Settings > USB devices, which is not
@@ -2468,7 +2511,7 @@ The Windows ZIPs and Linux tarball carry `vslop-tools.iso` next to the
 programs, so `-guest-tools` works offline from an unpacked release; the
 standalone `vslop-tools-VERSION.iso` is published for a source build.
 
-In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
+In a Windows 10/11 guest, run `install.cmd` from the disc as
 administrator: it installs the virtio-fs driver, WinFsp and the
 VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
 display driver, the virtio keyboard/tablet driver (vioinput,
@@ -2625,7 +2668,7 @@ The guest needs a virtio-mem driver:
   virtio_mem`). To get memory back well, run this before the module loads:
   `echo online_movable > /sys/devices/system/memory/auto_online_blocks`.
 - Windows 10 and 11: `viomem`, on vslop's guest tools disc;
-  `windows\install.cmd` installs it.
+  `install.cmd` installs it.
 
 The guest makes the change, in its own time, and gives back only memory it
 can empty, so it may keep more than you asked for; memory it gave back
@@ -2646,7 +2689,7 @@ Nothing is lost then: start it with the old controller again.
 An existing Windows installation (run on WHP with Windows 11 23H2,
 2026-12-19):
 1. Start it as before (AHCI) with `-guest-tools`, and run
-   `windows\install.cmd` from the tools disc as administrator. Besides
+   `install.cmd` from the tools disc as administrator. Besides
    the other drivers it adds viostor to the driver store and registers
    it as a boot driver.
 2. That is not enough on its own: Windows has never seen a virtio-blk
@@ -2680,9 +2723,9 @@ Every VM has a virtio-serial port (since 2026-12-19; `-agent off` takes it
 away) for a small program in the guest, `vslop-agent`, which shares the
 clipboard (text, both ways) and moves files. `-guest-tools` carries the
 agent:
-in Windows run the disc's `windows\install.cmd` as administrator (it
+in Windows run the disc's `install.cmd` as administrator (it
 installs the vioserial driver and starts the agent at every logon); in
-Linux run `sh linux/install.sh` from the disc as your desktop user, in a
+Linux run `sh install.sh` from the disc as your desktop user, in a
 terminal of the desktop: it installs the clipboard tool your session needs
 (`wl-clipboard` on Wayland, `xclip` on X11) and udev rules for the
 agent's port and for CPUs added while it runs with one `sudo` call, then

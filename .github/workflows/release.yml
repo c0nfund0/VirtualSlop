@@ -203,7 +203,7 @@ jobs:
             echo
             echo "- \`vslop-*-windows-x64.zip\`: vslop.exe with the TPM (MinGW build), vslop-manager.exe. With the TPM, vslop.exe is distributed under GPL version 3 (NOTICE.txt in the zip)."
             echo "- \`vslop-*-windows-x64-msvc.zip\`: vslop.exe and vslop-manager.exe built with MSVC, without the TPM."
-            echo "- \`vslop-*-linux-x86_64.tar.gz\`: vslop (built on Ubuntu 24.04; needs glibc 2.39, libssl3, libSDL2)."
+            echo "- \`vslop-*-linux-x86_64.tar.gz\`: vslop and vslop-manager (built on Ubuntu 24.04; need glibc 2.39, libssl3, libSDL2; the manager GTK 3)."
             echo "- \`vslop-tools-*.iso\`: the guest tools disc (\`-guest-tools\`), also included in all three archives: the guest agent for Windows and Linux (only here), virtio-win drivers, WinFsp, under their own licences."
             echo "- OVMF UEFI firmware built from pinned EDK2 (\`OVMF.fd\`, \`OVMF_CODE.fd\`, \`OVMF_VARS.fd\`, \`OVMF_VARS_4M.ms.fd\`; flat beside the programs in the Windows zips, under \`firmware/\` in the Linux tarball, also available as standalone assets): source and VARS pins in \`tools/ovmf.lock\`, build hashes in \`SHA256SUMS\`, licences in \`NOTICE-ovmf.txt\` in each archive and as a standalone asset."
             echo "- \`SHA256SUMS\`."

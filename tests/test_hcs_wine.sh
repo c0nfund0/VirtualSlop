@@ -387,11 +387,11 @@ if VSLOP_STUB_HCS_LOG="$(winepath -w $B/tpm.log)" timeout 120 wine $B/win/vslop.
    ! grep -q "tpm" $B/tpm.out; then
     cat $B/tpm.out; echo "FAIL: -tpm on on a host without a vTPM must refuse"; exit 1
 fi
-# one VM for both engines: vm.cfg's native-engine settings (3D, sound, a shared folder) ignored with a note
+# one VM for both engines: vm.cfg's native-engine settings (3D, a shared folder) ignored with a note
 printf 'name = both\nengine = hcs\nhda = %s\ngpu3d = on\naudio = host\nshare = s=%s\n' "$(winepath -w $B/vm/disk.vhd | sed 's/\\/\//g')" \
     "$(winepath -w $B/vm | sed 's/\\/\//g')" >$B/vm/vm.cfg
 run cfg -config "$(winepath -w $B/vm/vm.cfg)" -tpm none
-grep -q "ignored with the HCS engine.*-gpu3d.*-audio.*-share" $B/cfg.out || { cat $B/cfg.out; echo "FAIL: vm.cfg's native settings not ignored with a note"; exit 1; }
+grep -q "ignored with the HCS engine.*-gpu3d.*-share" $B/cfg.out || { cat $B/cfg.out; echo "FAIL: vm.cfg's native settings not ignored with a note"; exit 1; }
 # a VHD VM with a snapshot (a differencing VHD over its base): the top granted by Hyper-V's call, the base only
 # read access for this VM's SID (not HcsGrantVmAccess's full control); both taken back
 if command -v qemu-img >/dev/null && [ -x build/vslop ]; then
@@ -406,8 +406,8 @@ if command -v qemu-img >/dev/null && [ -x build/vslop ]; then
         { cat $B/chain.out; grep -a "grant\|revoke" $B/chain.log; echo "FAIL: a differencing VHD's parent"; exit 1; }
     rm -rf $B/snapvm
 else echo "note: no qemu-img or build/vslop: the differencing VHD case skipped"; fi
-if timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -audio host >$B/hand.out 2>&1 ||
-   ! grep -q "\-audio cannot be used" $B/hand.out; then cat $B/hand.out; echo "FAIL: -audio by hand not refused"; exit 1; fi
+if timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -usbdev 1-2 >$B/hand.out 2>&1 ||
+   ! grep -q "\-usbdev cannot be used" $B/hand.out; then cat $B/hand.out; echo "FAIL: -usbdev by hand not refused"; exit 1; fi
 # an elevated vslop drops its privileges before the guest-facing services start; a failed drop is said, the VM runs on
 VSLOP_HCS_TEST_DROP=1 run drop -hda "$VHD" -guest-os linux -tpm none
 grep -q "privileges removed for good\|privileges could not be removed" $B/drop.out || { cat $B/drop.out; echo "FAIL: no privilege drop"; exit 1; }

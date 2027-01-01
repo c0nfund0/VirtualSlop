@@ -1058,8 +1058,14 @@ int main(int argc, char **argv)
     for (int i = 0; i < 100; i++) { poll1(); sleep_ms(5); }
     CHECK(usb_pass_attach("1-2", 0x7F000001u, (uint16_t)atoi(argv[1]), msg, sizeof msg), "usb attach 1-2: %s", msg);
     CHECK(!usb_pass_attach("1-2", 0x7F000001u, (uint16_t)atoi(argv[1]), msg, sizeof msg) && strstr(msg, "already"), "attached twice refused: %s", msg);
-    CHECK(usb_pass_has("1-2", 0x7F000001u, (uint16_t)atoi(argv[1])) && !usb_pass_has("1-2", 0x7F000001u, (uint16_t)(atoi(argv[1]) + 1)) &&
-          !usb_pass_has("9-9", 0x7F000001u, (uint16_t)atoi(argv[1])), "usb_pass_has: the VM window's tick (bus ID, server)");
+    UsbipDev dv[USBIP_MAX_DEVS];
+    int here[USBIP_MAX_DEVS], all = usb_pass_devs(0x7F000001u, (uint16_t)atoi(argv[1]), 0, dv, here, USBIP_MAX_DEVS, msg, sizeof msg), at = -1;
+    for (int i = 0; i < all; i++) if (!strcmp(dv[i].busid, "1-2")) { CHECK(at < 0, "usb_pass_devs: 1-2 once"); at = i; }
+    CHECK(at >= 0 && here[at] && dv[at].vid, "usb_pass_devs: 1-2 is listed as attached here (%d devices)", all);
+    int own = usb_pass_devs(0x7F000001u, (uint16_t)atoi(argv[1]), 1, dv, here, USBIP_MAX_DEVS, msg, sizeof msg);
+    CHECK(own == usb_pass_attached() && own <= all && here[0], "usb_pass_devs: only those attached here (%d)", own);
+    CHECK(!usb_pass_devs(0x7F000001u, 1, 1, dv, here, USBIP_MAX_DEVS, msg, sizeof msg), "usb_pass_devs: none from another server");
+    CHECK(usb_pass_devs(0x7F000001u, 1, 0, dv, here, USBIP_MAX_DEVS, msg, sizeof msg) == -1 && strstr(msg, "no USB/IP server"), "usb_pass_devs: no server: %s", msg);
     int plugged = 0;
     for (int i = 0; i < 200 && !plugged; i++) { poll1(); plugged = xhci.portsc[3] & 1; sleep_ms(5); }
     CHECK(plugged, "port 4 has it again");
@@ -1069,7 +1075,7 @@ int main(int argc, char **argv)
           "detach all");
     for (int i = 0; i < 200 && usb_pass_attached(); i++) { poll1(); sleep_ms(5); }
     CHECK(!usb_pass_attached(), "all detached");
-    CHECK(!usb_pass_has("1-2", 0x7F000001u, (uint16_t)atoi(argv[1])), "usb_pass_has: no tick once detached");
+    CHECK(!usb_pass_devs(0x7F000001u, (uint16_t)atoi(argv[1]), 1, dv, here, USBIP_MAX_DEVS, msg, sizeof msg), "usb_pass_devs: none here once detached");
     for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
     CHECK(snap_dev_check(), "snapshots allowed again");
     iso_test((uint16_t)atoi(argv[1]), logf);

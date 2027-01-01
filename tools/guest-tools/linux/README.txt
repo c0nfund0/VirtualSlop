@@ -13,7 +13,7 @@ Shared folders (vslop -share TAG=DIR):
 Clipboard and files with the host (vslop -agent, on by default except with -profile secure): the kernel's virtio_console driver plus vslop-agent, a
 static program on this disc (its source is in linux/src). Set it up from
 a terminal in your desktop session, as yourself (not root):
-    sh /path/to/disc/linux/install.sh
+    sh /path/to/disc/install.sh
 It asks sudo once to install the clipboard tool your session needs
 (wl-clipboard on Wayland, xclip on X11) and a udev rule that gives the user
 at the desktop the agent's port (/etc/udev/rules.d/70-vslop-agent.rules;
@@ -44,7 +44,7 @@ serial-getty@ttyS0.
 The host's GPU under vslop's HCS engine (vslop -engine hcs -gpu partition,
 the VM run by Hyper-V; Ubuntu 24.04 and later tried):
   Once, under vslop's own engine (it needs the network):
-    sh /path/to/disc/linux/install.sh --gpup
+    sh /path/to/disc/install.sh --gpup
   (or sudo sh /path/to/disc/linux/gpup/vslop-gpup.sh setup). It installs
   dkms, a compiler, this kernel's headers, mesa-utils and vulkan-tools,
   downloads Microsoft's dxgkrnl driver (the WSL2 kernel's

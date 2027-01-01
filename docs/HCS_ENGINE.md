@@ -571,7 +571,7 @@ whether it reached vslop.
 
 From the guest tools disc, in a terminal under the native engine:
 
-    sh /path/to/disc/linux/install.sh --gpup
+    sh /path/to/disc/install.sh --gpup
 
 (`linux/gpup/vslop-gpup.sh setup`): dkms, a compiler and the kernel's
 headers from the distribution, Microsoft's dxgkrnl driver (the WSL2

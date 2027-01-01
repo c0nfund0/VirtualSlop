@@ -515,12 +515,15 @@ sandbox once the guest starts (a job object with one active process and
 the "no child processes" mitigation, SECURITY.md "The process sandbox"), so
 the window cannot run usbipd.exe, winget or a browser - and never tries.
 The menu has fixed items: "Attach a shared device..." and "Detach a
-device..." ask for the bus ID (e.g. 1-4; `vslop usb NAME list` in a
-terminal shows this computer's devices and their bus IDs), check it
-(`mgr_usb_busid_ok()`), and run the machine's own attach/detach
-(`usb_pass_attach()`/`usb_pass_detach()` on 127.0.0.1:3240, the same code
-as the control port's `usb attach/detach`) on one worker thread; the result
-is a note in the title and, when it failed, a message box with the reason
+device..." open a list: the devices the server on 127.0.0.1:3240 shares
+(`usb_pass_devs()`, its OP_REQ_DEVLIST: a connection, no process) or
+those this VM has. Their names come from the registry, read only
+(usbipd-win's `Devices` keys, else Windows' `Enum\USB`; neither: what
+kind of device it is), cleaned (`mgr_usb_clean()`). The list is filled by
+a thread. The chosen bus ID is checked (`mgr_usb_busid_ok()`) and goes to
+the machine's own attach/detach (`usb_pass_attach()`/`usb_pass_detach()`
+on 127.0.0.1:3240, the same code as the control port's `usb
+attach/detach`) on one worker thread; the result is a note in the title and, when it failed, a message box with the reason
 cleaned (`mgr_usb_clean()`) plus the share steps if the device was not
 shared. "Share a device / install usbipd-win..." shows the manual steps:
 vslop-manager's Settings > USB devices (the manager is not sandboxed and

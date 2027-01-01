@@ -37,6 +37,9 @@ fi
 D=$B/disc/linux
 mkdir -p "$D/src/ctl"
 cp tools/guest-tools/linux/install.sh "$D/"
+# the starter in the disc's root hands over, options and all, from any folder
+mkdir -p "$B/a disc" && cp tools/guest-tools/install.sh "$B/a disc/" && cp -r "$D" "$B/a disc/"
+[ "$(cd / && sh "$B/a disc/install.sh" --help)" = "$(sh "$D/install.sh" --help)" ] || fail "install.sh in the disc's root"
 cp tools/guest-agent/vslop-agent.c tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/ctl/agent_proto.c "$D/src/"
 cp src/ctl/agent_proto.h "$D/src/ctl/"
 cp src/version.h "$D/src/"
