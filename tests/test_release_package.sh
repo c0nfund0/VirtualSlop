@@ -35,6 +35,7 @@ awk '
 # fake artifacts (the linux job's, as the artifacts would hold them)
 head -c 300000 /dev/urandom >"$B/dl/rel-linux/vslop-tools.iso"
 printf 'linux vslop\n' >"$B/dl/rel-linux/vslop"
+printf 'linux manager\n' >"$B/dl/rel-linux/vslop-manager"
 printf 'bench\n' >"$B/dl/rel-linux/vslbench.img"
 printf 'libtpms licence\n' >"$B/dl/rel-linux/licences/libtpms-0.10.3.txt"
 printf 'MZ mingw vslop\n' >"$B/dl/rel-windows-mingw/vslop.exe"
@@ -112,6 +113,7 @@ for z in run1/dist/vslop-0.4.1-windows-x64.zip run1/dist/vslop-0.4.1-windows-x64
 done
 rm -rf x; mkdir x; (cd x && tar -xzf "../run1/dist/vslop-0.4.1-linux-x86_64.tar.gz")
 [ -x "x/vslop-0.4.1-linux-x86_64/vslop" ] || fail "the tarball lacks an executable vslop"
+[ -x "x/vslop-0.4.1-linux-x86_64/vslop-manager" ] || fail "the tarball lacks an executable vslop-manager"
 [ "$(sha256sum "x/vslop-0.4.1-linux-x86_64/vslop-tools.iso" | cut -d' ' -f1)" = "$ISO_H" ] || fail "the tarball's ISO differs"
 [ -z "$(find x -name 'vslop-agent*')" ] || fail "the tarball has the guest agent beside vslop"
 

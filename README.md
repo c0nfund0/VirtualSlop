@@ -90,7 +90,7 @@ availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#featur
 - **Linux** (optional, mainly for development): gcc, make and access to
   `/dev/kvm`; SDL2 for a window. On Ubuntu and Debian:
   `sudo apt install gcc make pkg-config libsdl2-dev`. The VM manager for
-  Linux (after 0.7.0) also needs `libgtk-3-dev`: `make build/vslop-manager`
+  Linux also needs `libgtk-3-dev`: `make build/vslop-manager`
   ([docs/USAGE.md](docs/USAGE.md) "The VM manager (Linux)").
 
 ## Quick start

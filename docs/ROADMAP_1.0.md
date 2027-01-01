@@ -586,7 +586,7 @@ Until then a release carries only the plain `linux-x86_64` tarball.
 - A Linux manager with the same look and feel as vslop-manager.exe: the
   same window, toolbar, details pane, Settings pages and dialogs, on the
   same VM folders and `vm.cfg`. **First version built** (GTK 3,
-  `src/manager_gtk*.c`, after 0.7.0); left: the USB page, the update
+  `src/manager_gtk*.c`, in 0.7.0); left: the USB page, the update
   check, import of a VirtualBox VM and of a command line.
 - Packages built on GitHub with the release: `.deb` (Ubuntu 24.04+,
   Debian 13), then `.rpm` (Fedora), each installed and started in CI.
