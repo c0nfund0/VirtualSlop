@@ -199,6 +199,7 @@ static int pipe_frame_allowed(uint16_t t)
 #define AGP_HELLO_PIPE 2u     /* HELLO flag: this hello came over the pipe */
 static int g_mode = MODE_INTERACTIVE;
 static HANDLE g_pipe = INVALID_HANDLE_VALUE;   /* interactive: our pipe to the service; service: the connected client */
+static int g_pipe_bad;         /* service: this pipe is finished; the loop makes a new one (never inside a callback) */
 static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n);
 #endif
 
@@ -749,6 +750,9 @@ static void port_close(void)
     if (ag.connected) say("port closed");
     ag.connected = 0;
     session_end();
+    /* the interactive agent cannot see that the host is gone: a file it was
+     * sending would wait for its answer for good. A new pipe tells it */
+    if (g_mode == MODE_SERVICE && g_pipe != INVALID_HANDLE_VALUE) g_pipe_bad = 1;
 }
 static void read_start(void)
 {
@@ -838,6 +842,14 @@ static void port_try(void)
     port_open();
 }
 static int pipe_write_raw(const void *p, size_t n);   /* below */
+/* Wait for a write that is under way, but not for good: the other end may
+ * have stopped reading (or be writing to us just now). */
+#define PORT_WAIT_MS 30000u
+#define PIPE_WAIT_MS (g_mode == MODE_SERVICE ? 10000u : 40000u)   /* ours outlasts the service's wait for the host */
+static void write_wait(HANDLE h, OVERLAPPED *ov, DWORD ms)
+{
+    if (WaitForSingleObject(ov->hEvent, ms) == WAIT_TIMEOUT) { say("a write took over %lu s: given up", (unsigned long)(ms / 1000)); CancelIoEx(h, ov); }
+}
 static int port_write_raw(const void *p, size_t n)
 {
     const uint8_t *b = (const uint8_t *)p;
@@ -849,15 +861,23 @@ static int port_write_raw(const void *p, size_t n)
         if (g_hv) {
             WSABUF wb = { k, (char *)b };
             DWORD fl = 0;
-            if (va_ws.send_ov((SOCKET)g_port, &wb, 1, &put, 0, &ov, NULL) &&
-                (va_ws.lasterr() != WSA_IO_PENDING || !va_ws.ov_result((SOCKET)g_port, &ov, &put, TRUE, &fl))) {
+            int bad = va_ws.send_ov((SOCKET)g_port, &wb, 1, &put, 0, &ov, NULL) != 0;
+            if (bad && va_ws.lasterr() == WSA_IO_PENDING) {
+                write_wait(g_port, &ov, PORT_WAIT_MS);
+                bad = !va_ws.ov_result((SOCKET)g_port, &ov, &put, TRUE, &fl);
+            }
+            if (bad) {
                 say("writing the Hyper-V socket failed (%d)", va_ws.lasterr());
                 port_close();
                 return 0;
             }
         } else if (!WriteFile(g_port, b, k, &put, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_port, &ov, &put, TRUE)) {
-                DWORD e = GetLastError();
+            DWORD e = GetLastError();
+            if (e == ERROR_IO_PENDING) {
+                write_wait(g_port, &ov, PORT_WAIT_MS);
+                e = GetOverlappedResult(g_port, &ov, &put, TRUE) ? 0 : GetLastError();
+            }
+            if (e) {
                 say("writing the port failed (%lu%s)", e, e == 554 /* ERROR_CANT_WAIT */ ? ": the host end is not open" : "");
                 port_close();
                 return 0;
@@ -1293,9 +1313,16 @@ static void pipe_close(void)
     ag.connected = 0;
     session_end();
 }
+/* The pipe failed: the interactive agent connects again (its timer), the
+ * service's loop makes a new pipe. */
+static void pipe_drop(void)
+{
+    if (g_mode == MODE_SERVICE) g_pipe_bad = 1;
+    else pipe_close();
+}
 static int pipe_write_raw(const void *p, size_t n)
 {
-    if (g_pipe == INVALID_HANDLE_VALUE) return 0;
+    if (g_pipe == INVALID_HANDLE_VALUE || g_pipe_bad) return 0;
     const uint8_t *b = (const uint8_t *)p;
     while (n) {
         DWORD k = n > 32768 ? 32768 : (DWORD)n, put = 0;
@@ -1303,13 +1330,18 @@ static int pipe_write_raw(const void *p, size_t n)
         memset(&ov, 0, sizeof ov);
         ov.hEvent = g_wr_ev;
         if (!WriteFile(g_pipe, b, k, &put, &ov)) {
-            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_pipe, &ov, &put, TRUE)) {
-                say("writing the pipe failed (%lu)", GetLastError());
-                pipe_close();
+            DWORD e = GetLastError();
+            if (e == ERROR_IO_PENDING) {
+                write_wait(g_pipe, &ov, PIPE_WAIT_MS);
+                e = GetOverlappedResult(g_pipe, &ov, &put, TRUE) ? 0 : GetLastError();
+            }
+            if (e) {
+                say("writing the pipe failed (%lu)", e);
+                pipe_drop();
                 return 0;
             }
         }
-        if (!put) { pipe_close(); return 0; }
+        if (!put) { pipe_drop(); return 0; }
         b += put; n -= put;
     }
     return 1;
@@ -1423,8 +1455,11 @@ static int client_image_ok(const WCHAR *img)
     if (l >= sl && img[1] == L':' && img[2] == L'\\' && !_wcsicmp(img + l - sl, disc_suf)) return 1;
     return 0;
 }
+static int g_selftest;   /* --selftest: its own pipe name, any client */
+static const WCHAR *g_pipe_name = PIPE_NAME;
 static int client_ok(void)
 {
+    if (g_selftest) return 1;
     DWORD pid = 0;
     if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeClientProcessId(g_pipe, &pid)) return 0;
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -1443,19 +1478,35 @@ static int client_ok(void)
 }
 
 /* ---- the pipe server (service) */
+/* g_pipe is g_pipe_srv once a client is there: one handle, closed once. A
+ * read or connect under way is ended first: both use g_pipe_ov, and a
+ * g_pipe_pending left behind meant the next client was never read. */
+static void pipe_server_close(void)
+{
+    if (g_pipe_srv != INVALID_HANDLE_VALUE) {
+        if (g_pipe_pending || g_pipe_connect_pending == 1) {
+            DWORD got;
+            CancelIoEx(g_pipe_srv, &g_pipe_ov);
+            GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, TRUE);
+        }
+        if (g_pipe != INVALID_HANDLE_VALUE) DisconnectNamedPipe(g_pipe);
+        CloseHandle(g_pipe_srv);
+    }
+    g_pipe = g_pipe_srv = INVALID_HANDLE_VALUE;
+    g_pipe_pending = g_pipe_connect_pending = g_pipe_hello = g_pipe_bad = 0;
+    agp_dec_init(&g_pdec, ag.body2);   /* not the rest of the last client's frame */
+    ResetEvent(g_pipe_ev);
+}
 static void pipe_server_restart(void)
 {
-    if (g_pipe != INVALID_HANDLE_VALUE) { DisconnectNamedPipe(g_pipe); CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
-    if (g_pipe_srv != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe_srv); g_pipe_srv = INVALID_HANDLE_VALUE; }
-    g_pipe_connect_pending = 0;
-    g_pipe_hello = 0;
+    pipe_server_close();
     WCHAR sddl[700];
     if (!build_pipe_sddl(sddl, 700)) { say("no service SID: the pipe is not recreated"); return; }
     PSECURITY_DESCRIPTOR sd = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) { say("pipe SDDL refused (%lu)", GetLastError()); return; }
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof sa; sa.lpSecurityDescriptor = sd; sa.bInheritHandle = FALSE;
-    HANDLE h = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+    HANDLE h = CreateNamedPipeW(g_pipe_name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
                                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                                 1, 65536, 65536, 0, &sa);
     LocalFree(sd);
@@ -1463,16 +1514,17 @@ static void pipe_server_restart(void)
     g_pipe_srv = h;
     memset(&g_pipe_ov, 0, sizeof g_pipe_ov);
     g_pipe_ov.hEvent = g_pipe_ev;
-    if (ConnectNamedPipe(h, &g_pipe_ov)) { g_pipe = h; }
-    else {
+    if (!ConnectNamedPipe(h, &g_pipe_ov)) {
         DWORD e = GetLastError();
         if (e == ERROR_IO_PENDING) g_pipe_connect_pending = 1;
-        else if (e == ERROR_PIPE_CONNECTED) { g_pipe = h; SetEvent(g_pipe_ev); }
+        else if (e == ERROR_PIPE_CONNECTED) { g_pipe_connect_pending = 2; SetEvent(g_pipe_ev); }   /* came in between: taken by the loop */
         else { say("ConnectNamedPipe failed (%lu)", e); CloseHandle(h); g_pipe_srv = INVALID_HANDLE_VALUE; }
     }
 }
 
-/* ---- pipe reads (both roles; the dispatcher differs by mode) */
+/* ---- pipe reads (both roles; the dispatcher differs by mode). Their own
+ * buffer: the service has a read under way on the port at the same time */
+static uint8_t g_pipe_buf[65536];
 static int pipe_on_bytes(const uint8_t *p, size_t n)
 {
     while (n) {
@@ -1480,22 +1532,23 @@ static int pipe_on_bytes(const uint8_t *p, size_t n)
         p += k; n -= k;
         if (g_pdec.bad) { say("the pipe stream is broken"); return 0; }
         if (g_pdec.ready) { pipe_on_msg(g_pdec.type, g_pdec.body, g_pdec.len); agp_dec_next(&g_pdec); }
+        if (g_pipe_bad) return 0;
     }
     return 1;
 }
 static void pipe_read_start(void)
 {
-    while (g_pipe != INVALID_HANDLE_VALUE && !g_pipe_pending) {
+    while (g_pipe != INVALID_HANDLE_VALUE && !g_pipe_pending && !g_pipe_bad) {
         memset(&g_pipe_ov, 0, sizeof g_pipe_ov);
         g_pipe_ov.hEvent = g_pipe_ev;
         DWORD got = 0;
-        if (ReadFile(g_pipe, g_rd_buf, sizeof g_rd_buf, &got, &g_pipe_ov)) {
-            if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
+        if (ReadFile(g_pipe, g_pipe_buf, sizeof g_pipe_buf, &got, &g_pipe_ov)) {
+            if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_pipe_buf, got) : on_bytes(g_pipe_buf, got))) { pipe_drop(); return; }
             continue;
         }
         if (GetLastError() == ERROR_IO_PENDING) { g_pipe_pending = 1; return; }
         say("reading the pipe failed (%lu)", GetLastError());
-        if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close();
+        pipe_drop();
         return;
     }
 }
@@ -1504,10 +1557,10 @@ static void pipe_read_done(void)
     DWORD got = 0;
     g_pipe_pending = 0;
     if (!GetOverlappedResult(g_pipe, &g_pipe_ov, &got, FALSE)) {
-        if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close();
+        pipe_drop();
         return;
     }
-    if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
+    if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_pipe_buf, got) : on_bytes(g_pipe_buf, got))) { pipe_drop(); return; }
     pipe_read_start();
 }
 /* The pipe server must be the exact SCM service: the SCM's own record
@@ -1606,7 +1659,7 @@ static void relay_cancel_to_port(int incoming)
 }
 static void pipe_forward(uint16_t type, const uint8_t *b, uint32_t n)
 {
-    if (g_pipe == INVALID_HANDLE_VALUE || !g_pipe_hello) return;   /* no session: dropped; clock/power are answered directly, never via the pipe */
+    if (g_pipe == INVALID_HANDLE_VALUE || !g_pipe_hello || g_pipe_bad) return;   /* no session: dropped; clock/power are answered directly, never via the pipe */
     if (type == AGP_FILE_START && n >= 4) g_in_id = agp_g32(b);
     if (!relay_note(0, AGP_HDR + n)) return;
     uint8_t h[AGP_HDR];
@@ -1615,6 +1668,8 @@ static void pipe_forward(uint16_t type, const uint8_t *b, uint32_t n)
     relay_done(0, AGP_HDR + n);
     if (!ok) { say("relay to the pipe failed; telling the host the transfer is cancelled"); relay_cancel_to_port(1); }
 }
+static uint8_t g_host_hello[256];   /* the host's last hello, for an interactive agent that starts later */
+static uint32_t g_host_hello_n;
 static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
     switch (type) {
@@ -1622,6 +1677,8 @@ static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
         uint16_t ver; uint32_t caps; char nm[AGP_AGENT_NAME_MAX + 1];
         if (!agp_parse_hello(b, n, &ver, &caps, nm)) return;
         ag.hello = 1; ag.hcaps = caps;
+        g_host_hello_n = n <= sizeof g_host_hello ? n : 0;
+        memcpy(g_host_hello, b, g_host_hello_n);
         if (agp_g16(b + 2) & AGP_HELLO_REQUEST) send_hello();   /* answered here, on the port */
         pipe_forward(type, b, n);
         break; }
@@ -1640,8 +1697,11 @@ static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
     if (type == AGP_HELLO && n >= 4 && (agp_g16(b + 2) & AGP_HELLO_PIPE)) {
-        if (agp_g16(b) == AGP_VERSION) g_pipe_hello = 1;
-        else { say("pipe client protocol %u refused", agp_g16(b)); pipe_server_restart(); }
+        if (agp_g16(b) != AGP_VERSION) { say("pipe client protocol %u refused", agp_g16(b)); g_pipe_bad = 1; return; }
+        g_pipe_hello = 1;
+        /* the host said hello before this client came: without it the client
+         * sends nothing (no files, no clipboard) */
+        if (ag.hello && g_host_hello_n) pipe_forward(AGP_HELLO, g_host_hello, g_host_hello_n);
         return;
     }
     if (!g_pipe_hello || type == AGP_HELLO) return;
@@ -1656,6 +1716,25 @@ static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 }
 
 /* ---- the service loop */
+static int events_make(void)   /* both modes use all three */
+{
+    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_pipe_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    return g_rd_ev && g_wr_ev && g_pipe_ev;
+}
+static void svc_pipe_event(void)   /* g_pipe_ev: a client came, or its bytes */
+{
+    ResetEvent(g_pipe_ev);
+    if (g_pipe_connect_pending) {
+        DWORD got = 0;
+        int ok = g_pipe_connect_pending == 2 || GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED;
+        g_pipe_connect_pending = 0;
+        g_pipe = g_pipe_srv;
+        if (ok && client_ok()) { say("pipe client accepted"); pipe_read_start(); }
+        else g_pipe_bad = 1;
+    } else if (g_pipe_pending) pipe_read_done();
+}
 static void svc_set(DWORD st, DWORD wait)
 {
     g_svc_st.dwCurrentState = st;
@@ -1675,12 +1754,10 @@ static int svc_loop(void)
     } else swprintf(g_logpath, MAX_PATH, L"C:\\vslop-agent-svc.log");
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
     ag.body2 = (uint8_t *)malloc(AGP_BODY_MAX);
-    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_pipe_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    int evs = events_make();
     g_svc_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
     g_sess_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
-    if (!ag.body || !ag.body2 || !g_rd_ev || !g_wr_ev || !g_pipe_ev || !g_svc_ev || !g_sess_timer) return 1;
+    if (!ag.body || !ag.body2 || !evs || !g_svc_ev || !g_sess_timer) return 1;
     agp_dec_init(&g_pdec, ag.body2);
     LARGE_INTEGER due;
     due.QuadPart = -5000000ll;   /* 5 s */
@@ -1689,24 +1766,13 @@ static int svc_loop(void)
     pipe_server_restart();
     port_try();
     for (;;) {
+        if (g_pipe_bad) pipe_server_restart();
         HANDLE hs[4] = { g_rd_ev, g_pipe_ev, g_svc_ev, g_sess_timer };
         DWORD r = WaitForMultipleObjects(4, hs, FALSE, 1000);
         if (r == WAIT_OBJECT_0 + 2 || r == WAIT_FAILED) break;
         if (r == WAIT_TIMEOUT) { port_try(); continue; }
         if (r == WAIT_OBJECT_0 && g_rd_pending) { read_done(); continue; }
-        if (r == WAIT_OBJECT_0 + 1) {
-            ResetEvent(g_pipe_ev);
-            if (g_pipe_connect_pending) {
-                g_pipe_connect_pending = 0;
-                DWORD got = 0;
-                if (GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED) {
-                    g_pipe = g_pipe_srv;
-                    if (client_ok()) { say("pipe client accepted"); g_pipe_hello = 0; pipe_read_start(); }
-                    else pipe_server_restart();
-                } else pipe_server_restart();
-            } else if (g_pipe_pending) pipe_read_done();
-            continue;
-        }
+        if (r == WAIT_OBJECT_0 + 1) { svc_pipe_event(); continue; }
         if (r == WAIT_OBJECT_0 + 3) {
             port_try();
             WCHAR usr[300] = L"", logon[64] = L"";
@@ -1730,13 +1796,13 @@ static int svc_loop(void)
                 say("no usable console session (WTS failed): pipe restricted to the service, client dropped");
                 pipe_server_restart();
             }
+            if (g_pipe_srv == INVALID_HANDLE_VALUE) g_pipe_bad = 1;   /* making it failed: again */
             continue;
         }
     }
     say("service loop ending");
     port_close();
-    if (g_pipe != INVALID_HANDLE_VALUE) { DisconnectNamedPipe(g_pipe); CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
-    if (g_pipe_srv != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe_srv); g_pipe_srv = INVALID_HANDLE_VALUE; }
+    pipe_server_close();
     return 0;
 }
 static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
@@ -1750,6 +1816,78 @@ static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
     svc_set(SERVICE_RUNNING, 0);
     svc_loop();
     svc_set(SERVICE_STOPPED, 0);
+}
+
+/* ---- the relay's selftest: a service and its clients in this process, on a
+ * pipe of its own; what went wrong in 0.6/0.7's first tests */
+static void st_pump(DWORD ms)
+{
+    for (ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end;) {
+        if (g_pipe_bad) pipe_server_restart();
+        if (WaitForSingleObject(g_pipe_ev, 20) == WAIT_OBJECT_0) svc_pipe_event();
+    }
+}
+static HANDLE st_client(int hello)
+{
+    HANDLE c = CreateFileW(g_pipe_name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    uint8_t b[AGP_HDR + 9];
+    DWORD w;
+    if (c == INVALID_HANDLE_VALUE || !hello) return c;
+    agp_put_hdr(b, AGP_HELLO, 9);
+    agp_p16(b + AGP_HDR, AGP_VERSION); agp_p16(b + AGP_HDR + 2, AGP_HELLO_PIPE); agp_p32(b + AGP_HDR + 4, 0);
+    b[AGP_HDR + 8] = 't';
+    WriteFile(c, b, sizeof b, &w, NULL);
+    return c;
+}
+static DWORD st_waiting(HANDLE c)   /* bytes for the client; ~0: the pipe is closed */
+{
+    DWORD n = 0;
+    return PeekNamedPipe(c, NULL, 0, NULL, &n, NULL) ? n : 0xFFFFFFFFu;
+}
+static int relay_selftest(void)
+{
+    int fails = 0;
+#define CK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); fails++; } } while (0)
+    uint8_t hh[9] = { 0 };
+    DWORD w;
+    HANDLE c;
+    agp_p16(hh, AGP_VERSION); hh[8] = 'h';
+    g_mode = MODE_SERVICE; g_selftest = 1; g_pipe_name = L"\\\\.\\pipe\\vslop-agent-selftest";
+    ag.body = (uint8_t *)malloc(AGP_BODY_MAX); ag.body2 = (uint8_t *)malloc(AGP_BODY_MAX);
+    CK(ag.body && ag.body2 && events_make(), "the events of both modes");
+    if (fails) return fails;
+    pipe_server_restart();
+    svc_on_msg(AGP_HELLO, hh, 9);   /* nobody is logged on yet */
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "a client that comes late gets the host's hello");
+    CK(g_pipe_pending, "a read is under way on the pipe");
+    pipe_server_restart();          /* the logon session changed */
+    CK(st_waiting(c) == 0xFFFFFFFFu, "the old client is dropped");
+    CloseHandle(c);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "the next client is read after a restart with a read under way");
+    CloseHandle(c); st_pump(200);
+    c = st_client(0);               /* half a frame, then it is ended */
+    WriteFile(c, "\0\0\0", 3, &w, NULL); st_pump(100); CloseHandle(c); st_pump(200);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "the rest of a dead client's frame is forgotten");
+    CloseHandle(c);
+    svc_on_msg(AGP_CLIP_TEXT, (const uint8_t *)"x", 1);   /* written to a client that is gone */
+    st_pump(200);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == AGP_HDR + 9, "a new pipe after a failed write");
+    g_port = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    port_close(); st_pump(100);     /* the host went away */
+    CK(st_waiting(c) == 0xFFFFFFFFu, "the client hears that the host is gone");
+    CloseHandle(c);
+    c = st_client(1); st_pump(200);
+    CK(st_waiting(c) == 0, "no hello while there is no host");
+    svc_on_msg(AGP_HELLO, hh, 9);
+    CK(st_waiting(c) == AGP_HDR + 9, "and the host's hello when it is back");
+    CloseHandle(c);
+    pipe_server_close();
+#undef CK
+    return fails;
 }
 
 /* ---- Windows selftest: the pipe/relay policy (no port, no SCM; Wine ok) */
@@ -1815,6 +1953,7 @@ static int selftest(void)
     CK(!client_image_ok(L"C:\\Users\\x\\Downloads\\vslop-agent.exe"), "Downloads image refused");
     CK(!client_image_ok(L"C:\\Windows\\System32\\evil.exe"), "System32 image refused");
 #undef CK
+    fails += relay_selftest();
     if (fails) { printf("FAIL: agent service selftest: %d\n", fails); return 1; }
     printf("PASS: agent service selftest (pipe allow-list, SDDL, fail-closed logon SID, relay caps, client image paths)\n");
     return 0;
@@ -1860,9 +1999,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     sendto_shortcut();
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
-    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!ag.body || !g_rd_ev || !g_wr_ev) return 1;
+    if (!events_make() || !ag.body) return 1;
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof wc);
@@ -1891,6 +2028,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             if (h == g_rd_ev && g_rd_pending) { read_done(); continue; }
             if (h == g_pipe_ev && g_pipe_pending) { pipe_read_done(); continue; }
         }
+        if (r == WAIT_FAILED) Sleep(50);   /* never a busy loop */
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { port_close(); if (g_pipe != INVALID_HANDLE_VALUE) pipe_close(); return 0; }

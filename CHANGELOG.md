@@ -363,6 +363,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+
+- Windows guests: copy and paste and files between the guest and the host
+  no longer stop for good while the agent's service runs. The part in the
+  user's session could not receive what came later (and kept a processor
+  core busy), did not learn that the host was there when it started after
+  the service, waited for ever for a file's answer when the host went away,
+  and was not read again after a change of the logon session; the service
+  used one buffer for two connections. Install the new guest tools.
 - Seamless mode: the window no longer vanishes when the guest has no
   window open (all closed or minimized): the guest's whole screen shows.
   A window restored in a Linux guest shows at once.

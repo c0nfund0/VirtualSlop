@@ -468,6 +468,11 @@ bounded by `AGP_TIME_MIN..MAX`) itself, so clock sync after resume and
 shutdown work with no user logged on. Only clipboard/file frames (plus
 the host's HELLO, so the client learns the caps) are relayed to the
 interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
+The service keeps the host's last HELLO and gives it to an interactive
+agent that connects later; when the host goes away it closes the pipe, so
+the interactive agent drops a transfer under way and connects again within
+a second. A write that is not taken is given up (10 s on the pipe, 30 s on
+the port) and the connection made again.
 
 - **Least privilege**: the service runs under its own virtual account
   `NT SERVICE\vslop-agent-svc` (not LocalSystem, not the shared
