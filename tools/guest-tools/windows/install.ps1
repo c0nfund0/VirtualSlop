@@ -316,6 +316,25 @@ function Install-Driver($name) {
     if ($LASTEXITCODE -notin 0, 259, 3010) { Say "pnputil failed for $name ($LASTEXITCODE)"; $script:failed++ }
 }
 
+# $new takes the place of $exe, whose program may still run although its
+# service says it has stopped: Windows deletes no running program's file,
+# but renames it. The renamed one goes with the next install.
+function Set-RunningFile($new, $exe) {
+    Get-ChildItem -Path "$exe.old-*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 10; $i++) {
+        try { Remove-Item -Force $exe -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+    }
+    try {
+        if (Test-Path $exe) { Move-Item $exe ("$exe.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)) -ErrorAction Stop }
+        Move-Item $new $exe -ErrorAction Stop
+        return $true
+    } catch {
+        Say "$(Split-Path -Leaf $exe): $($_.Exception.Message)"
+        Remove-Item -Force $new -ErrorAction SilentlyContinue
+        return $false
+    }
+}
+
 if (-not $NoFs) {
     # Shared folders (vslop -share): viofs driver, WinFsp, the VirtioFsSvc service
     Install-Driver 'viofs'
@@ -347,11 +366,14 @@ if (-not $NoFs) {
         }
         else {
             $svc = Get-Service -Name VirtioFsSvc -ErrorAction SilentlyContinue
-            if ($svc -and $svc.Status -eq 'Running') { Stop-Service VirtioFsSvc -Force }
             $exe = Join-Path $dst 'virtiofs.exe'
             (Get-Item $new).Attributes = 'Normal'      # files copied off a CD are read-only
-            if (Test-Path $exe) { Remove-Item -Force $exe }
-            Move-Item $new $exe
+            if (-not (Test-Path $exe)) { Move-Item $new $exe }
+            elseif ((Get-FileHash $exe).Hash -eq (Get-FileHash $new).Hash) { Remove-Item -Force $new }   # the same one: left running
+            else {
+                if ($svc) { Stop-Service VirtioFsSvc -Force -ErrorAction SilentlyContinue }
+                if (-not (Set-RunningFile $new $exe)) { Say 'shared folders: the old virtiofs.exe could not be replaced; it stays in use'; $failed++ }
+            }
             if (-not $svc) {
                 Say 'creating the VirtioFsSvc service'
                 & sc.exe create VirtioFsSvc binPath= "`"$exe`"" start= auto depend= 'WinFsp.Launcher/VirtioFsDrv' DisplayName= 'Virtio FS Service' | Out-Host

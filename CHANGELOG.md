@@ -370,6 +370,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   added up instead of replayed event by event, and the guest's input runs
   before a game's own threads. A mouse with 1000 events a second could
   otherwise queue up in a busy guest, with every key press behind it.
+- Windows guest tools: installing again while shared folders were in use
+  stopped at `virtiofs.exe` ("Access to the path is denied") and left out
+  everything after it: the other drivers, the agent and the fast view.
 - vslop's messages about the guest agent (connected, disconnected, files)
   end with the time of day.
 - The VM window's menus say why an item is greyed when the engine cannot do
