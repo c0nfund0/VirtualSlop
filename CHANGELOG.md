@@ -377,13 +377,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ### Fixed
 
-- Windows guests: copy and paste and files between the guest and the host
-  no longer stop for good while the agent's service runs. The part in the
-  user's session could not receive what came later (and kept a processor
-  core busy), did not learn that the host was there when it started after
-  the service, waited for ever for a file's answer when the host went away,
-  and was not read again after a change of the logon session; the service
-  used one buffer for two connections. Install the new guest tools.
+- Windows guests: several faults in the way clipboard and files pass
+  through the agent's service (data that came later was not received, a
+  busy processor core, waiting for ever when the host went away). Known
+  problem: with the service running, the agent of the user's session is
+  still not let in, so copy and paste and files stop about a minute after
+  the logon. Until the next version, stop the service in the guest:
+  `net stop vslop-agent-svc` and `sc.exe config vslop-agent-svc start=
+  demand` in a terminal run as administrator.
 - Seamless mode: the window no longer vanishes when the guest has no
   window open (all closed or minimized): the guest's whole screen shows.
   A window restored in a Linux guest shows at once.
