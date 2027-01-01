@@ -121,7 +121,7 @@ def stub(name):
     p = os.path.join(STUB, name)
     with open(p, "w") as f:
         f.write("#!/bin/sh\n{ printf '%%s\\0' %s \"$@\"; printf '\\001'; } > '%s.tmp' && mv '%s.tmp' '%s'\n" % (name, LOG, LOG, LOG))
-    os.chmod(p, 0o755)
+    os.chmod(p, 0o700)
 
 
 def agent(port):
@@ -188,7 +188,7 @@ def by_script(paths, env):
     script = os.path.join(B, "Send to VirtualSlop host")
     with open(os.path.join(ENTRIES, "vslop-send-script.sh"), "rb") as f, open(script, "wb") as o:
         o.write(f.read())
-    os.chmod(script, 0o755)
+    os.chmod(script, 0o700)
     os.environ[env] = "".join(uri(p) + "\n" for p in paths)
     rel = [os.path.basename(p) for p in paths]
     old = os.getcwd()
