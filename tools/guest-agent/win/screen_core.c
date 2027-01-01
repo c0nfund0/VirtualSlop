@@ -36,7 +36,21 @@ void scr_dup_kick(ScrDup *s, uint64_t now)
 void scr_dup_opened(ScrDup *s, uint64_t now)
 {
     s->opened = s->last_try = now;
-    s->got = s->live = 0;
+    s->got = s->live = s->again = 0;
+}
+
+int scr_dup_again(const ScrDup *s)
+{
+    static const uint8_t wait[] = { 0, 0, 50, 100, 200 };
+    int most = s->losses < 6 ? 5 : 3;   /* making one can hold the desktop up */
+    return s->live || s->again >= most ? -1 : wait[s->again];
+}
+
+void scr_dup_reopened(ScrDup *s, uint64_t now)
+{
+    int n = s->again + 1;
+    scr_dup_opened(s, now);
+    s->again = n;
 }
 
 static void pause_after(ScrDup *s, uint64_t now)
@@ -59,7 +73,7 @@ void scr_dup_failed(ScrDup *s, uint64_t now)
 int scr_dup_tick(ScrDup *s, int frame, uint64_t now)
 {
     if (frame) s->got = 1;
-    if (s->live || !s->got || now - s->opened < (s->losses ? HOLD_MS : HOLD_FIRST_MS)) return 0;
+    if (s->live || !s->got || now - s->opened < (s->losses || s->again ? HOLD_MS : HOLD_FIRST_MS)) return 0;
     s->live = 1;
     s->live_since = now;
     return 1;

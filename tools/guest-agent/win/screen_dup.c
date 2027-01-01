@@ -165,6 +165,29 @@ static void flow_give(struct flow *w, struct dupt *t, const struct dxs_info *inf
     SetEvent(t->ev_frame);
 }
 
+/* Lost before it gave the picture. Windows can end one duplication after
+ * another while a game has the screen; the sooner the next is there, the
+ * shorter GDI, which is slower, has to do. 1: a new one is open */
+static int dup_again(struct dupt *t, struct dxs *d, struct dxs_info *info, long *err, int frames)
+{
+    int ms = scr_dup_again(&t->pol);
+    if (ms < 0 || (HRESULT)*err != DXGI_ERROR_ACCESS_LOST)
+        return 0;
+    ULONGLONG lived = GetTickCount64() - t->pol.opened;
+    if (WaitForSingleObject(t->ev_quit, (DWORD)ms) == WAIT_OBJECT_0 || primary_moved(info))
+        return 0;
+    uint64_t a = now_us();
+    int ok = dxs_again(d, t->pol.how ^ 1, info, err);
+    logf_("duplication lost after %llu ms, %d frames; made again at once: %s in %llu ms (0x%08lX)\n", lived, frames,
+          info->how ? "DuplicateOutput1" : "DuplicateOutput", (unsigned long long)(now_us() - a) / 1000,
+          (unsigned long)*err);
+    if (ok) {
+        t->pol.how = info->how;
+        scr_dup_reopened(&t->pol, GetTickCount64());
+    }
+    return ok;
+}
+
 /* one duplication, from the opening to its loss */
 static void run_one(struct dupt *t)
 {
@@ -196,8 +219,13 @@ static void run_one(struct dupt *t)
         int act = scr_ring_next(&w.ring, now_us(), t->box == BOX_WANTED);
         if (act == SCR_ACQUIRE || act == SCR_POLL) {
             int r = dxs_acquire(d, act == SCR_POLL ? 0 : 50, &f, &err);
-            if (r < 0)
-                break;
+            if (r < 0) {
+                t0 = GetTickCount64();
+                if (!dup_again(t, d, &info, &err, frames))
+                    break;
+                frames = 0;
+                continue;
+            }
             if (r) {
                 frames++;
                 keep_pointer(t, &f);

@@ -412,7 +412,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   (GDI) goes on without a pause, a thread of its own tries duplications,
   with longer pauses between the tries, and the picture comes from one
   only after it has delivered frames and lasted a moment. Before, each
-  try stopped the picture for 0.3 to 2 seconds. The picture also starts
+  try stopped the picture for 0.3 to 2 seconds. A duplication that ends
+  early is first made again at once, up to five times. The picture also starts
   at once after a logon, a lock or a change of display. Needs the new
   guest tools; old and new guest tools work with old and new vslop.
 - A disk that a VM's vm.cfg names through a linked folder (a symlink, a

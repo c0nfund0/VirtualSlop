@@ -19,6 +19,7 @@ typedef struct {
     int got;             /* the open one delivered a frame */
     int live;            /* it held: the picture comes from it */
     int how;             /* 1 DuplicateOutput1, 0 DuplicateOutput: the next try's */
+    int again;           /* times the open one was made anew at once */
     uint64_t next_try, last_try, opened, live_since;
 } ScrDup;
 
@@ -34,6 +35,10 @@ void scr_dup_failed(ScrDup *s, uint64_t now);
  * (once per opening): the picture may come from it */
 int scr_dup_tick(ScrDup *s, int frame, uint64_t now);
 void scr_dup_lost(ScrDup *s, uint64_t now);
+/* lost before it held: ms to wait before making it anew with the same
+ * device, -1 = enough of that, scr_dup_lost() */
+int scr_dup_again(const ScrDup *s);
+void scr_dup_reopened(ScrDup *s, uint64_t now);
 /* 1: neither way gives a picture, a fresh process may (black_ms: how long
  * GDI has shown only black) */
 int scr_give_up(int winlogon, int losses, int ever_live, uint64_t black_ms);

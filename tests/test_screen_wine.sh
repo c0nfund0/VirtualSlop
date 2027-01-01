@@ -80,8 +80,11 @@ scenario() {
 }
 CAPS="r['caps'][-2:] == [0, 1] and r['caps'].count(1) == 1"
 
-# four duplications lost at once, 350 ms to make each: GDI all the while
-scenario storm 13 "350 4 0 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \
+# three lost at once: made again with the same device, without the long pauses
+scenario again 7 "350 3 0 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \
+    "[x[1] for x in r['switches']] == ['gdi', 'dup']" "r['switches'][1][0] < 4" "r['dup'] > 100"
+# twenty lost at once, 350 ms to open each anew: GDI all the while
+scenario storm 13 "350 20 0 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \
     "[x[1] for x in r['switches']] == ['gdi', 'dup']" "r['switches'][1][0] > 5" "r['dup'] > 100"
 # lost after 3 s of use: GDI goes on at once, then the next one
 scenario lost 10 "350 0 3000 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \

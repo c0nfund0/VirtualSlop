@@ -27,6 +27,7 @@
 struct dxs {
     ID3D11Device *dev;
     ID3D11DeviceContext *ctx;
+    IDXGIOutput *out;
     IDXGIOutputDuplication *dup;
     ID3D11Texture2D *tex;                  /* the acquired frame's picture */
     ID3D11Texture2D *staging[DXS_STAGING];
@@ -51,6 +52,8 @@ void dxs_close(struct dxs *d)
             ID3D11Texture2D_Release(d->staging[k]);
     if (d->dup)
         IDXGIOutputDuplication_Release(d->dup);
+    if (d->out)
+        IDXGIOutput_Release(d->out);
     if (d->ctx)
         ID3D11DeviceContext_Release(d->ctx);
     if (d->dev)
@@ -138,7 +141,10 @@ struct dxs *dxs_open(int how, struct dxs_info *info, long *err)
     IDXGIAdapter1_Release(ad);
     if (SUCCEEDED(hr))
         hr = duplicate(d, out, info, how);
-    IDXGIOutput_Release(out);
+    if (d)
+        d->out = out;
+    else
+        IDXGIOutput_Release(out);
     *err = hr;
     if (FAILED(hr)) {
         dxs_close(d);
@@ -162,6 +168,22 @@ struct dxs *dxs_open(int how, struct dxs_info *info, long *err)
           dd.ModeDesc.Width, dd.ModeDesc.Height, (int)dd.ModeDesc.Format, (int)dd.Rotation,
           dd.DesktopImageInSystemMemory ? ", picture in system memory" : "");
     return d;
+}
+
+int dxs_again(struct dxs *d, int how, struct dxs_info *info, long *err)
+{
+    if (d->tex)
+        ID3D11Texture2D_Release(d->tex);
+    d->tex = NULL;
+    if (d->held)
+        IDXGIOutputDuplication_ReleaseFrame(d->dup);
+    d->held = 0;
+    if (d->dup)
+        IDXGIOutputDuplication_Release(d->dup);
+    d->dup = NULL;
+    HRESULT hr = duplicate(d, d->out, info, how);
+    *err = hr;
+    return SUCCEEDED(hr);
 }
 
 static void frame_rects(struct dxs *d, UINT bytes, struct dxs_frame *f)

@@ -39,6 +39,9 @@ struct dxs_frame {
 
 /* NULL: failed, *err says how (an HRESULT). how: which call to try first. */
 struct dxs *dxs_open(int how, struct dxs_info *info, long *err);
+/* after a loss: a new duplication with the same device and output, which
+ * takes far less time than dxs_open(). Nothing may be mapped. 0: failed */
+int dxs_again(struct dxs *d, int how, struct dxs_info *info, long *err);
 void dxs_close(struct dxs *d);
 /* 1 a frame, 0 none in ms, -1 lost (*err). Lets go of the frame before. */
 int dxs_acquire(struct dxs *d, unsigned ms, struct dxs_frame *f, long *err);

@@ -78,6 +78,18 @@ struct dxs *dxs_open(int how, struct dxs_info *info, long *err)
     return d;
 }
 
+int dxs_again(struct dxs *d, int how, struct dxs_info *info, long *err)
+{
+    for (int k = 0; k < DXS_STAGING; k++)
+        if (d->mapped[k]) logf_("STUB: made again while mapped\n");
+    info->how = how;
+    d->acquired = 0;
+    d->lose_at_once = n_open++ < c_losses;
+    d->made = d->next = GetTickCount64();
+    *err = 0;
+    return 1;
+}
+
 void dxs_close(struct dxs *d)
 {
     for (int k = 0; k < DXS_STAGING; k++) {

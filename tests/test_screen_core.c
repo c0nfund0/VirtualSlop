@@ -84,6 +84,27 @@ static void test_ways(void)
     CHECK(s.how == 1 && scr_dup_wait(&s, 9500) >= 2000, "a failed call: %d", (int)scr_dup_wait(&s, 9500));
 }
 
+static void test_again(void)
+{
+    ScrDup s;
+    scr_dup_init(&s, 0, 0);
+    scr_dup_opened(&s, 1000);
+    uint64_t now = 1000;
+    int n = 0, waited = 0;
+    for (int ms; (ms = scr_dup_again(&s)) >= 0 && n < 99; n++) {
+        now += 50 + (unsigned)ms;
+        waited += ms;
+        scr_dup_reopened(&s, now);
+    }
+    CHECK(n == 5 && waited == 350, "made again %d times, %d ms of waiting", n, waited);
+    CHECK(s.losses == 0 && !scr_dup_tick(&s, 1, now + 500), "trusted after 0.5 s, right after a loss");
+    CHECK(scr_dup_tick(&s, 1, now + 1000) && scr_dup_again(&s) < 0, "live: %d", scr_dup_again(&s));
+    for (int i = 0; i < 6; i++) { scr_dup_opened(&s, 10000); scr_dup_lost(&s, 10000); }
+    scr_dup_opened(&s, 20000);
+    for (n = 0; scr_dup_again(&s) >= 0 && n < 99; n++) scr_dup_reopened(&s, 20000);
+    CHECK(n == 3, "after many losses made again %d times", n);
+}
+
 static void test_kick(void)
 {
     ScrDup s;
@@ -252,6 +273,7 @@ int main(void)
     test_storm();
     test_hold();
     test_ways();
+    test_again();
     test_kick();
     test_winlogon();
     if (fails) { printf("FAIL: screen core: %d of %d checks\n", fails, checks); return 1; }

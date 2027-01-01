@@ -641,6 +641,7 @@ static struct screen_stats {
     uint64_t pack_us, pack_max, wait_us;
     uint64_t pack_tsc, pack_cycles;           /* the clock and the thread's own cycles while packing */
     uint64_t age_us, age_max;                 /* from the present to the hand-over to the sender */
+    uint64_t game_gap;                        /* longest time between two presents, us; duplication only */
 } st;
 static CRITICAL_SECTION g_st_lock;
 static uint64_t g_send_us, g_sends;
@@ -1127,7 +1128,7 @@ static void stats_tick(uint64_t *last, int dup)
     K32GetProcessMemoryInfo(GetCurrentProcess(), &mc, sizeof mc);
     DWORD nf = mc.PageFaultCount - faults;
     faults = mc.PageFaultCount;
-    char line[256];
+    char line[320];
     if (!st.frames) {
         if (still++)
             return;
@@ -1135,11 +1136,12 @@ static void stats_tick(uint64_t *last, int dup)
     } else {
         still = 0;
         double s = (double)us / 1e6, n = 1000.0 * st.frames;
-        char game[32] = "?";
+        char game[64] = "?/s";
         if (dup)
-            snprintf(game, sizeof game, "%.0f", (double)st.presents / s);
+            snprintf(game, sizeof game, "%.0f/s (longest gap %.0f ms)", (double)st.presents / s,
+                     (double)st.game_gap / 1000.0);
         snprintf(line, sizeof line,
-                 "%s: %.1f/s, longest gap %llu ms, game %s/s, %u replaced, %.0f MB/s, %.1f rects; ms (max): copy %.1f (%.0f), "
+                 "%s: %.1f/s, longest gap %llu ms, game %s, %u replaced, %.0f MB/s, %.1f rects; ms (max): copy %.1f (%.0f), "
                  "pack %.2f (%.1f; cpu %.0f%%), socket %.2f, send %.2f, age %.1f (%.0f); %lu faults",
                  !dup ? "gdi" : g_how ? "duplication1" : "duplication", st.frames / s, (unsigned long long)gap, game,
                  dropped, (double)st.bytes / 1048576.0 / s, (double)st.rects / st.frames, (double)st.copy_us / n,
@@ -2124,6 +2126,14 @@ static int dup_round(uint32_t *seq)
         return 1;
     add_max(&st.copy_us, &st.copy_max, f.copy_us);
     g_how = f.out.how;
+    /* uneven presents are the game's own stutter: no capture can mend them */
+    static uint64_t last_present;
+    if (last_present && f.present_t > last_present) {
+        uint64_t g = ticks_us(f.present_t - last_present) / (f.acc ? f.acc : 1);
+        if (g > st.game_gap)
+            st.game_gap = g;
+    }
+    last_present = f.present_t;
     tell_output(f.out.name, f.out.x, f.out.y, f.out.w, f.out.h, 1);
     RECT full = {0, 0, g_w, g_h};
     int ok = send_frame(f.px, f.pitch, f.rgba, f.nr ? f.rects : &full, f.nr ? f.nr : 1, f.present_t, (*seq)++, f.acc,
