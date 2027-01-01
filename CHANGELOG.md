@@ -16,6 +16,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- HCS: sound and the microphone for Windows guests (`-audio`, `-mic`,
+  Settings > Sound, Devices > Microphone, the control port's `mic`). The
+  guest tools install a virtual sound card (App Sandbox Virtual Audio,
+  MIT, signed through Microsoft's hardware program); the guest's sound
+  goes to the host over a Hyper-V socket of its own, about 60 ms late by
+  design, without growing. The microphone is off by default and open only
+  while the switch is on and a guest program records. Needs the guest
+  tools disc of this version; older ones just have no sound. Tested under
+  Wine with pretended sound devices; not yet on Windows
+  (docs/HCS_ENGINE.md "Sound and microphone").
 - `vslop -resize` also makes VHD and VHDX disks larger, dynamic and fixed
   (a VHD to 2040 GB, the format's limit), whole at every step if vslop or
   the host stops midway (docs/USAGE.md "Disk space"). Refused as for a

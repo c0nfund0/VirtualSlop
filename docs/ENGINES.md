@@ -56,9 +56,9 @@ the fast view's picture stream (below).
 | Files to and from the guest | `files` | yes | yes (the agent over its Hyper-V socket) | off by default on both since 0.7.0 (`agent-files = both`) |
 | Boot view / fast view switch | `display-switch` | no | yes (Windows guests) | native: vslop draws the screen itself; Linux guests: no fast view yet |
 | Shared folders | `shared-folders` | yes | no | vslop's own device |
-| Sound | `audio` | yes | no | vslop's own device |
+| Sound (`-audio`) | `audio` | yes (vslop's HD Audio card) | yes for Windows guests (`-audio`, 0.7.0: a virtual sound card of the guest tools) | HCS: Hyper-V has no sound card; Linux guests: not yet |
 | Several monitors (`-monitors 2-4`; 0.7.0) | `monitors` | yes (virtio-gpu; Linux guests use them all, Windows' viogpudo only the first) | no | not yet: the guest has one monitor |
-| Microphone (Devices > Microphone, `-mic`, off by default; 0.7.0) | `microphone` | yes (with `-audio`) | no | part of vslop's own sound card |
+| Microphone (Devices > Microphone, `-mic`, off by default; 0.7.0) | `microphone` | yes (with `-audio`) | yes for Windows guests (with `-audio`) | HCS: needs the guest tools; Linux guests: not yet |
 | Seamless mode (the guest's windows on the host's desktop, host key+S; 0.7.0, Windows hosts) | `seamless` | yes (needs the guest agent and a tablet) | no | not yet: the HCS window always shows the guest's whole screen |
 | GPU partition | `gpu-partition` | no | yes | needs `-engine hcs` |
 | Network card | `network` | yes (vslop's NAT, internal networks, bridged; port forwards) | yes (one adapter on Hyper-V's Default Switch, NAT, or without it vslop's own ICS network "VirtualSlop"; the card's MAC kept) | HCS: a restricted card (`restrict=`, `nohost`), an internal network, a bridge, DNS control or `-profile secure` gets no adapter (fail closed); port forwards, capture and rates are ignored |

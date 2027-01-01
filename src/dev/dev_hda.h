@@ -183,6 +183,15 @@ extern volatile atom_t hda_mic_open, hda_mic_opens;
  * and finishes a WAV file; also registered with atexit(). */
 int host_audio_start(const char *sink, char *err, size_t errn);
 void host_audio_stop(void);
+/* The microphone's source (g_mic_src: the host's default microphone or the
+ * test tone) without a card, for the HCS engine's guests (src/host/
+ * hcs_audio_win.c): 48 kHz interleaved L/R to put(), called from
+ * host_mic_pump(). One thread for all three (Windows: in a COM apartment);
+ * never together with host_audio_start(). open: 1 = ok, else err; pump:
+ * frames moved, -1 = the device failed. */
+int host_mic_open(uint32_t (*put)(const int16_t *s, uint32_t frames), char *err, size_t errn);
+int64_t host_mic_pump(void);
+void host_mic_close(void);
 /* Not NULL: this sink needs the process sandbox's lite mode (the
  * platform sets g_sandbox_lite to it before the sandbox is prepared). */
 const char *host_audio_lite(const char *sink);

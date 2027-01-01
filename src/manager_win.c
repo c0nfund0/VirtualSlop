@@ -2666,10 +2666,11 @@ static void settings_engine(HWND d, int engine_changed)
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), tpm && u.on[MUI_TPM_FILE]);
     EnableWindow(GetDlgItem(d, IDC_TPMPROTECT), tpm && u.on[MUI_TPM_FILE]);
     set_text8(d, IDC_TPM_WHY, u.why[MUI_TPM_FILE] ? u.why[MUI_TPM_FILE] : "");
-    static const int native_ids[] = { IDC_GPU3D, IDC_AUDIO, IDC_SHARELIST, IDC_SHARE_ADD, IDC_USBLIST, IDC_USB_ADD };
+    static const int native_ids[] = { IDC_GPU3D, IDC_SHARELIST, IDC_SHARE_ADD, IDC_USBLIST, IDC_USB_ADD };
     for (size_t i = 0; i < sizeof native_ids / sizeof native_ids[0]; i++)
         EnableWindow(GetDlgItem(d, native_ids[i]), u.on[MUI_NATIVE_DEVICES]);   /* their values stay as they are */
-    EnableWindow(GetDlgItem(d, IDC_MIC), u.on[MUI_NATIVE_DEVICES] && IsDlgButtonChecked(d, IDC_AUDIO));   /* the sound card's input */
+    EnableWindow(GetDlgItem(d, IDC_AUDIO), u.on[MUI_AUDIO]);
+    EnableWindow(GetDlgItem(d, IDC_MIC), u.on[MUI_AUDIO] && IsDlgButtonChecked(d, IDC_AUDIO));   /* the sound card's input */
     EnableWindow(GetDlgItem(d, IDC_MONITORS), u.on[MUI_NATIVE_DEVICES] && SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) != 1);   /* Standard VGA has one */
     static char lim[2048];
     if (!mgr_engine_limits(&c, lim, sizeof lim)) lim[0] = 0;
@@ -5257,9 +5258,9 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     get_text8(sd, IDC_ENGINE_LIMITS, t, sizeof t);
     ST(IsWindowEnabled(GetDlgItem(sd, IDC_GPU)) && IsWindowEnabled(GetDlgItem(sd, IDC_HCS_SB)) && IsDlgButtonChecked(sd, IDC_HCS_SB) &&
        IsDlgButtonChecked(sd, IDC_TPM) && !IsWindowEnabled(GetDlgItem(sd, IDC_TPMFILE)) && strstr(t, "snapshots: ") && strstr(t, "reset: ") &&
-       strstr(t, "kept in vm.cfg") && !IsWindowEnabled(GetDlgItem(sd, IDC_GPU3D)) && !IsWindowEnabled(GetDlgItem(sd, IDC_AUDIO)) &&
+       strstr(t, "kept in vm.cfg") && !IsWindowEnabled(GetDlgItem(sd, IDC_GPU3D)) && IsWindowEnabled(GetDlgItem(sd, IDC_AUDIO)) &&
        strstr(t, "Default Switch (NAT; without it, vslop's own"),
-       "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, 3D and sound greyed, the limits listed: %s", t);
+       "Engine HCS: GPU and Secure Boot offered, the vTPM on for Windows, its file greyed, 3D greyed, sound offered, the limits listed: %s", t);
     get_text8(sd, 3400, t, sizeof t);
     ST(strstr(t, "Hyper-V's Default Switch") != NULL, "Network page with HCS: the Default Switch said: %s", t);
     SendDlgItemMessageW(sd, IDC_GPU, CB_SETCURSEL, 1, 0);

@@ -98,7 +98,7 @@ words after it are for people and may change.
 | `keys STRING` | 0.2 | `OK typed N`: STRING (exactly one space after `keys`; the rest of the line, spaces included, with the escapes above) typed in the `kbd` layout as fast as the guest takes keys; `ERR keys: ...; typed K of N` if the guest stopped taking them |
 | `key NAME [down\|up\|press]` | 0.2 | `OK`: one key: `a`-`z` `0`-`9` `f1`-`f12` `esc` `enter` `tab` `space` `backspace` `shift` `rshift` `ctrl` `rctrl` `alt` `ralt` `win` `menu` `up` `down` `left` `right` `home` `end` `pgup` `pgdn` `insert` `delete` `capslock` and the others in `CTL_KEYS[]`; `press` (the default) is down then up |
 | `kbd [us\|fi]` | 0.2 | `OK kbd us\|fi`: shows or sets the layout `keys` and pasting use (as `-kbd`) |
-| `mic [on\|off]` | 0.7 | `OK mic on\|off`: shows or switches the sound card's microphone (as `-mic`) until the VM stops; off, the guest records silence and the host's capture device is closed. `ERR ...` without `-audio` |
+| `mic [on\|off]` | 0.7 | `OK mic on\|off`: shows or switches the sound card's microphone (as `-mic`) until the VM stops; off, the guest records silence and the host's capture device is closed. `ERR ...` without `-audio`. Also with `-engine hcs` (Windows guests) |
 | `mouse X Y [BUTTONS [WHEEL]]` | 0.2 | `OK tablet X,Y of WxH` (virtio or USB tablet) or `OK ps2 moved DX,DY` (PS/2, relative); X, Y in screen pixels; BUTTONS bit 0 left, 1 right, 2 middle; WHEEL -127..127 |
 | `resize W H` | 0.2 | `OK resize WxH ...`: asks the guest for a W x H display (virtio-gpu only; 640x480 to 3840x2160, W rounded down to a multiple of 8) |
 | `monitor` | 0.7 | `OK monitors 1 on 2 off ...`: each monitor (`-monitors`) and whether it is connected |

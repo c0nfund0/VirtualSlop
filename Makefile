@@ -143,7 +143,7 @@ MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
 # the screen recorder (src/host/host_record.h): both builds; Windows adds Media Foundation's
 REC_SRCS := src/host/host_record.c src/host/rec_avi.c src/host/jpeg_enc.c
 LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c src/host/hcs_win.c src/host/hcn_win.c src/host/hcs_view_win.c src/host/hcs_fast_win.c src/host/hcs_cert_win.c src/host/agent_hvsock_win.c src/host/sign_key_file_win.c src/host/sign_key_tpm_win.c src/host/sign_hvsock_win.c src/host/vmgs_seal_win.c src/host/uefi_vmgs_file.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/tpm_dpapi_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c src/host/hcs_win.c src/host/hcn_win.c src/host/hcs_view_win.c src/host/hcs_fast_win.c src/host/hcs_audio_win.c src/host/wasapi_out_win.c src/host/hcs_cert_win.c src/host/agent_hvsock_win.c src/host/sign_key_file_win.c src/host/sign_key_tpm_win.c src/host/sign_hvsock_win.c src/host/vmgs_seal_win.c src/host/uefi_vmgs_file.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
 # The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
 # with rustc alone (no cargo, no crates, so no network) into one static
 # library per target, linked in place of the C modules it replaces (same C
@@ -258,9 +258,9 @@ $(B)/vslop-agent.exe: $(AGENT_SRCS) $(B)/agent_res.o src/ctl/agent_proto.h tools
 # The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
 # fast view"): the VSlopScreen service and the Virtual Display Driver's
 # helper, on the guest tools disc in windows\screen. Hardened like the agent.
-SCREEN_SRCS := $(addprefix tools/guest-agent/win/,vslop-screen.c screen_dup.c screen_dxgi.c screen_core.c)
-$(B)/vslop-screen.exe: $(SCREEN_SRCS) $(wildcard tools/guest-agent/win/screen_*.h) src/core/fastview_proto.h | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -Isrc -municode -mwindows -o $@ $(SCREEN_SRCS) $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32
+SCREEN_SRCS := $(addprefix tools/guest-agent/win/,vslop-screen.c screen_dup.c screen_dxgi.c screen_core.c screen_sound.c sound_wasapi.c)
+$(B)/vslop-screen.exe: $(SCREEN_SRCS) $(wildcard tools/guest-agent/win/screen_*.h) tools/guest-agent/win/sound_wasapi.h src/core/fastview_proto.h src/core/fastaudio_proto.h | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -Isrc -municode -mwindows -o $@ $(SCREEN_SRCS) $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32 -lole32 -lsetupapi
 $(B)/vslop-vdd.exe: tools/guest-agent/win/vslop-vdd.c | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -municode -o $@ $< $(MHARDEN_LD) -lsetupapi -lnewdev -luser32 -lcfgmgr32
 
@@ -318,8 +318,10 @@ test: all
 	./tests/test_hcs_wine.sh
 	./tests/test_engine.sh
 	./tests/test_fastview.sh
+	./tests/test_fastaudio.sh
 	./tests/test_screen_core.sh
 	./tests/test_screen_wine.sh
+	./tests/test_sound_wine.sh
 	./tests/test_vmgs.sh
 	python3 tools/vslop_emu.py tests/bootdemo.img
 	python3 tests/test_pic_pit.py

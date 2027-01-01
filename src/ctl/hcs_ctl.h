@@ -19,6 +19,8 @@
  *                           "resumed" / "was not paused"
  *   window                  bring the VM's window to the front (the
  *                           manager's View); ERR with why when it has none
+ *   mic [on|off]            the microphone's switch (a Windows guest's
+ *                           sound, src/host/hcs_audio_win.c); as natively
  *   agent, clipboard, drop  control.c's own, when the guest agent runs on
  *                           its Hyper-V socket (ctl_engine_agent); else as below
  * Every other command of the protocol answers "ERR <command> is not
@@ -45,6 +47,8 @@ typedef struct {
     int (*pause)(void *ctx, int on, int *was, char *msg, size_t n);
     /* the VM's window to the front: 1 = done, 0 = msg says why not (no window) */
     int (*window)(void *ctx, char *msg, size_t n);
+    /* the microphone: on 1 or 0 sets it, -1 asks; returns the switch, -1 = the VM has no sound */
+    int (*mic)(void *ctx, int on);
 } HcsCtlOps;
 extern HcsCtlOps hcs_ctl_ops;
 

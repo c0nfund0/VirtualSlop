@@ -19,7 +19,7 @@ typedef struct {
  * increment does not offer yet (network, TPM, CD drives: a note, so a
  * vm.cfg written for vslop's engine still starts). Refused: what the
  * owner asked for by hand and would silently lose (shared folders, USB
- * devices, sound, another boot path, the serial and VNC ports). */
+ * devices, another boot path, the serial and VNC ports). */
 static const HcsOpt hcs_opts[] = {
     { "-m", HO_USE, NULL }, { "-smp", HO_USE, NULL }, { "-hda", HO_USE, NULL }, { "-drive", HO_USE, NULL },
     { "-engine", HO_USE, NULL }, { "-gpu", HO_USE, NULL }, { "-control", HO_USE, NULL },
@@ -47,8 +47,7 @@ static const HcsOpt hcs_opts[] = {
     /* asked for by hand, and lost without a word if left out */
     { "-share", HO_REFUSE, "shared folders are vslop's own device" },
     { "-usbdev", HO_REFUSE, "host USB devices are vslop's own USB controller" },
-    { "-audio", HO_REFUSE, "sound is vslop's own device" },
-    { "-mic", HO_REFUSE, "the microphone is part of vslop's own sound card" },
+    { "-audio", HO_USE, NULL }, { "-mic", HO_USE, NULL },   /* a Windows guest's, through the guest tools (host/hcs_audio_win.c) */
     { "-monitors", HO_REFUSE, "the guest has one monitor in this mode" },
     { "-gpu3d", HO_REFUSE, "-gpu3d is vslop's virtio-gpu; the GPU partition is -gpu partition" },
     { "-virtio-input", HO_REFUSE, "virtio input is vslop's own device" },
@@ -367,7 +366,7 @@ int hcs_doc_create(const HcsVmDoc *d, JsonW *w, char *err, size_t errn)
     jw_key(w, "DefaultBindSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
     jw_key(w, "DefaultConnectSecurityDescriptor"); jw_str(w, HCS_SD_ADMINS);
     if (d->guest_ports) {   /* the guest tools' services; vslop (an administrator) binds them for this VM */
-        static const unsigned ports[] = { HCS_PORT_AGENT, HCS_PORT_FAST, HCS_PORT_SIGN };
+        static const unsigned ports[] = { HCS_PORT_AGENT, HCS_PORT_FAST, HCS_PORT_SIGN, HCS_PORT_SOUND };
         jw_key(w, "ServiceTable"); jw_obj(w);
         for (unsigned i = 0; i < sizeof ports / sizeof ports[0]; i++) {
             char id[40];
