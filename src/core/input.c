@@ -41,20 +41,22 @@ static void tablet_send(int x, int y, int buttons, int wheel)
 }
 
 /* Pointer movement held back (input.h). Under LOCK(). */
-static struct { uint64_t until; int x, y, buttons, have; } hold;
+static struct { uint64_t until; int x, y, buttons, have, soft; } hold;
 void input_tablet_event(int x, int y, int buttons, int wheel)
 {
     LOCK();
     int keep = hold.until && !wheel && buttons == hold.buttons && host_ns() < hold.until;
+    if (!keep && hold.soft) hold.until = 0;   /* someone is at work there */
     hold.have = keep;
     hold.buttons = buttons;
     if (keep) { hold.x = x; hold.y = y; }
     UNLOCK();
     if (!keep) tablet_send(x, y, buttons, wheel);
 }
-void input_pointer_hold(uint32_t ms)
+void input_pointer_hold(uint32_t ms, int soft)
 {
     LOCK();
+    hold.soft = soft;
     hold.until = ms ? host_ns() + ms * 1000000ULL : 0;
     UNLOCK();
     if (!ms) input_pointer_poll();

@@ -174,7 +174,18 @@
  * on it, pointer movement is held back (input_pointer_hold()): at most
  * VGPU_FIRST_MAKE ms until it is shown, VGPU_FIRST_DRAW ms while it is
  * shown and black. "Something": 1/VGPU_FIRST_PART of it not black, more
- * than a pointer drawn in software. */
+ * than a pointer drawn in software.
+ * A login screen reads the pointer before it has made its first picture
+ * (4 of 10 starts black with the above alone). So movement is held from the
+ * driver's first picture on, and again whenever the text console comes
+ * back (between a login screen and a session), until the guest shows a
+ * pointer of its own on a picture: at most VGPU_FIRST_BOOT ms, and a
+ * button or the wheel ends it (a guest that draws its pointer in software
+ * has none of its own). VgpuRes.console: 2 the driver's first picture, the
+ * text console's, unless the pointer was shown on it; 1 another one made
+ * before the pointer was shown (the boot logo, a login screen's buffers),
+ * 0 from then on. Only 2 counts as the console coming back. */
+#define VGPU_FIRST_BOOT   120000u
 #define VGPU_FIRST_MAKE   3000u
 #define VGPU_FIRST_DRAW   20000u
 #define VGPU_FIRST_PART   50u
@@ -197,6 +208,7 @@ typedef struct {
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
     uint32_t fmt3d, bind, flags, samples;   /* 3D: as created (a snapshot makes it again from them) */
     uint8_t unseen;                /* has shown nothing but black yet: 1 made, 2 put on a screen (vgpu_first_wait()) */
+    uint8_t console;               /* 2 the text console's, 1 made before a desktop's pointer (VGPU_FIRST_BOOT) */
 } VgpuRes;
 /* One scanout (a monitor): the size asked of the guest, what it shows. */
 typedef struct {
@@ -253,6 +265,8 @@ struct vgpu_state {
     uint32_t last_err_cmd, last_err;
     uint64_t work;                  /* bytes of work in this vgpu_run() */
     int first_wait;                 /* pointer movement is held for a first picture */
+    int con_made;                   /* the first picture since the reset has been made */
+    int desktop;                    /* the guest has shown a pointer of its own, and no console since */
     uint32_t more;                  /* bit q: queue q has commands left for vgpu_poll() */
     uint64_t pauses;                /* batches cut short by the budget */
     /* Queued 3D streams (Gpu3dBackend.submit_async): the last one's job

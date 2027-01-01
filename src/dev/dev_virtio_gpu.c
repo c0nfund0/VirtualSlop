@@ -275,14 +275,47 @@ static void vgpu_first_wait(VgpuRes *r, uint32_t ms)
 {
     if (r->w < VGPU_REQ_MIN_W || r->h < VGPU_REQ_MIN_H) return;
     r->unseen = 1;
+    if (!vgpu.desktop && !r->console) r->console = vgpu.con_made ? 1 : 2;
+    vgpu.con_made = 1;
     vgpu.first_wait = 1;
-    input_pointer_hold(ms);
+    input_pointer_hold(vgpu.desktop ? ms : VGPU_FIRST_BOOT, !vgpu.desktop);
 }
 static void vgpu_first_end(void)
 {
     if (!vgpu.first_wait) return;
     vgpu.first_wait = 0;
-    input_pointer_hold(0);
+    input_pointer_hold(0, 0);
+}
+/* Scanout k shows r from now on: the console again, or a desktop that has
+ * been seen before. */
+static void vgpu_first_shown(const VgpuRes *r)
+{
+    if (r->console == 2 && vgpu.desktop) {
+        vgpu.desktop = 0;
+        vgpu.first_wait = 1;
+        input_pointer_hold(VGPU_FIRST_BOOT, 1);
+    } else if (!r->console && !r->unseen && !vgpu.desktop) {
+        vgpu.desktop = 1;
+        vgpu_first_end();
+    }
+}
+/* The guest shows a pointer of its own: what is on the screens is a desktop
+ * (or a login screen). Black still: its first picture is to come. */
+static void vgpu_first_pointer(void)
+{
+    int black = 0;
+    if (vgpu.desktop) return;
+    vgpu.desktop = 1;
+    /* a desktop draws into two or more in turn: one not on a screen yet is its too */
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].console == 1) vgpu.res[i].console = 0;
+    for (uint32_t s = 0; s < vgpu.nscan; s++) {
+        VgpuRes *r = vgpu.so[s].res ? vgpu_find(vgpu.so[s].res) : NULL;
+        if (!r) continue;
+        r->console = 0;
+        black |= r->unseen;
+    }
+    if (black) input_pointer_hold(VGPU_FIRST_DRAW, 0);
+    else vgpu_first_end();
 }
 /* r's pixels changed on a screen: is it still black? */
 static void vgpu_first_look(VgpuRes *r)
@@ -293,7 +326,7 @@ static void vgpu_first_look(VgpuRes *r)
         lit += (r->px[i * 4 + r->ri] | r->px[i * 4 + r->gi] | r->px[i * 4 + r->bi]) != 0;
     if (lit * VGPU_FIRST_PART < n) return;
     r->unseen = 0;
-    vgpu_first_end();
+    if (vgpu.desktop) vgpu_first_end();
 }
 static uint32_t vgpu_cmd_create(const uint8_t *q)
 {
@@ -431,6 +464,7 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
         vgpu_first_wait(r, VGPU_FIRST_DRAW);
         r->unseen = 2;
     }
+    vgpu_first_shown(r);
     if (r->is3d && gpu3d_backend && gpu3d_backend->read_rect_async && id != so->res) {
         /* shown once its pixels are here: its first read-back (vgpu_pf_done()) */
         so->next.res = id; so->next.x = vg_u32(rc); so->next.y = vg_u32(rc + 4);
@@ -819,6 +853,7 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
             vgpu.cur_hx = (int32_t)(hx < VGPU_CURSOR ? hx : 0);
             vgpu.cur_hy = (int32_t)(hy < VGPU_CURSOR ? hy : 0);
             vgpu.cur_vis |= (uint8_t)(1u << sid);
+            vgpu_first_pointer();
         }
         free(tmp);
     }
@@ -1072,6 +1107,7 @@ static void vgpu_reset(VirtioDev *v)
     (void)v;
     if (vgpu_trace_on()) fprintf(stderr, "vgpu: device reset\n");
     vgpu_first_end();
+    vgpu.desktop = 0; vgpu.con_made = 0;
     vgpu_async_drop();
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     if (vgpu_3d_on())
@@ -2059,6 +2095,8 @@ static void vgpu_load_apply_3d(VgpuLoad *L)
  * when it runs). */
 static void vgpu_load_apply(VgpuLoad *L)
 {
+    vgpu_first_end();
+    vgpu.desktop = 1;   /* as saved: nothing is held, and no resource counts as the console's */
     vgpu_async_drop();
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) {

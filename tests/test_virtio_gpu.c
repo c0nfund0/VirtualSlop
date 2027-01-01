@@ -2067,6 +2067,29 @@ static void test_first_picture(void)
     CHECK(drv_setup(), "reset");
     CHECK(!input_pointer_held(), "nothing held after a reset");
     CHECK(create(70, 2, 64, 64) == OK && !input_pointer_held(), "a cursor-sized resource holds nothing");
+    /* the boot: the console, a login screen, its pointer */
+    uint64_t ca = 8u << 20; uint32_t cl = 64 * 64 * 4;
+    static uint32_t cp[64 * 64]; memset(cp, 0xFF, sizeof cp); g_put(ca, cp, sizeof cp);
+    CHECK(attach(70, 1, &ca, &cl) == OK && transfer(70, 0, 0, 64, 64, 0) == OK, "a pointer's image");
+    uint64_t la = 12u << 20; uint32_t ll = W * H * 4;
+    static uint32_t lp[W * H]; memset(lp, 0x55, sizeof lp); g_put(la, lp, sizeof lp);
+    CHECK(create(80, 2, W, H) == OK && attach(80, 1, &la, &ll) == OK && transfer(80, 0, 0, W, H, 0) == OK &&
+          scanout(0, 80, 0, 0, W, H) == OK && flush(80, 0, 0, W, H) == OK && input_pointer_held(), "the boot logo, lit: held");
+    CHECK(create(81, 2, W, H) == OK && attach(81, 1, &la, &ll) == OK && transfer(81, 0, 0, W, H, 0) == OK &&
+          scanout(0, 81, 0, 0, W, H) == OK && flush(81, 0, 0, W, H) == OK && input_pointer_held(), "a login screen, no pointer yet: held");
+    CHECK(create(83, 2, W, H) == OK && attach(83, 1, &la, &ll) == OK && transfer(83, 0, 0, W, H, 0) == OK, "its second buffer");
+    cursor(UPD_CURSOR, 10, 10, 70, 0, 0);
+    CHECK(!input_pointer_held(), "its pointer: not held");
+    CHECK(scanout(0, 83, 0, 0, W, H) == OK && flush(83, 0, 0, W, H) == OK && !input_pointer_held(), "the second buffer, made before the pointer: not held");
+    CHECK(scanout(0, 81, 0, 0, W, H) == OK && !input_pointer_held(), "and the first again");
+    cursor(UPD_CURSOR, 10, 10, 0, 0, 0);
+    CHECK(scanout(0, 80, 0, 0, W, H) == OK && input_pointer_held(), "the console again: held");
+    CHECK(scanout(0, 81, 0, 0, W, H) == OK && !input_pointer_held(), "back to the login screen: not held");
+    CHECK(scanout(0, 80, 0, 0, W, H) == OK && input_pointer_held() && create(82, 2, W, H) == OK && scanout(0, 82, 0, 0, W, H) == OK &&
+          flush(82, 0, 0, W, H) == OK, "the console, then a session's black screen");
+    cursor(UPD_CURSOR, 10, 10, 70, 0, 0);
+    CHECK(input_pointer_held() && attach(82, 1, &la, &ll) == OK && transfer(82, 0, 0, W, H, 0) == OK && flush(82, 0, 0, W, H) == OK &&
+          !input_pointer_held(), "held with its pointer on black, until it draws");
     CHECK(create(71, 2, W, H) == OK && input_pointer_held(), "a screen-sized one holds movement");
     uint64_t ad = 8u << 20; uint32_t ln = N * 4;
     static uint32_t px[N];
@@ -2087,7 +2110,7 @@ static void test_first_picture(void)
     /* two that stay black, shown in turn (a video player's): held once each, by time */
     CHECK(create(72, 2, W, H) == OK && create(73, 2, W, H) == OK, "two more");
     CHECK(scanout(0, 72, 0, 0, W, H) == OK && scanout(0, 73, 0, 0, W, H) == OK && input_pointer_held(), "held");
-    input_pointer_hold(0);   /* as its time's end */
+    input_pointer_hold(0, 0);   /* as its time's end */
     CHECK(scanout(0, 72, 0, 0, W, H) == OK && scanout(0, 73, 0, 0, W, H) == OK && !input_pointer_held(), "not again");
     CHECK(create(74, 2, W, H) == OK && input_pointer_held(), "a new one: held");
     CHECK(drv_setup() && !input_pointer_held(), "a device reset ends it");
