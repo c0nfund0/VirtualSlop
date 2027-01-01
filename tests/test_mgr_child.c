@@ -5,7 +5,7 @@
  * working directory, VSLOP_DEBUG - in UTF-8 on stdout (console.log), and acts:
  *   -create FILE MB   make FILE (a few bytes), like vslop -create; with
  *                     VSLOP_TEST_SLOW_CREATE set, then wait 30 s (Cancel)
- *   --window          open a window and wait (20 s at most) for WM_CLOSE
+ *   --window          open a window and wait (120 s at most) for WM_CLOSE
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
  *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/
@@ -29,7 +29,7 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_CLOSE) { printf("closed by WM_CLOSE\n"); fflush(stdout); DestroyWindow(h); return 0; }
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
-    if (m == WM_TIMER) { printf("no WM_CLOSE within 20 s\n"); PostQuitMessage(3); return 0; }
+    if (m == WM_TIMER) { printf("no WM_CLOSE within 120 s\n"); PostQuitMessage(3); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
 static int off_on_shutdown;
@@ -136,7 +136,7 @@ int wmain(int argc, wchar_t **argv)
         RegisterClassW(&wc);
         /* not shown: the test must not put windows on a desktop */
         HWND h = CreateWindowW(L"vslop", L"vslop", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, wc.hInstance, NULL);
-        SetTimer(h, 1, 20000, NULL);
+        SetTimer(h, 1, 120000, NULL);   /* left behind: ends by itself; the self-test needs it for 20 s and more on a slow PC */
         MSG m;
         int r = 0;
         while ((r = GetMessageW(&m, NULL, 0, 0)) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
