@@ -256,8 +256,9 @@ $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winl
 # The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
 # fast view"): the VSlopScreen service and the Virtual Display Driver's
 # helper, on the guest tools disc in windows\screen. Hardened like the agent.
-$(B)/vslop-screen.exe: tools/guest-agent/win/vslop-screen.c src/core/fastview_proto.h | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -Isrc -municode -mwindows -o $@ $< $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32
+SCREEN_SRCS := $(addprefix tools/guest-agent/win/,vslop-screen.c screen_dup.c screen_dxgi.c screen_core.c)
+$(B)/vslop-screen.exe: $(SCREEN_SRCS) $(wildcard tools/guest-agent/win/screen_*.h) src/core/fastview_proto.h | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -Isrc -municode -mwindows -o $@ $(SCREEN_SRCS) $(MHARDEN_LD) -ld3d11 -ldxgi -luuid -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32
 $(B)/vslop-vdd.exe: tools/guest-agent/win/vslop-vdd.c | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -s -municode -o $@ $< $(MHARDEN_LD) -lsetupapi -lnewdev -luser32 -lcfgmgr32
 
@@ -315,6 +316,8 @@ test: all
 	./tests/test_hcs_wine.sh
 	./tests/test_engine.sh
 	./tests/test_fastview.sh
+	./tests/test_screen_core.sh
+	./tests/test_screen_wine.sh
 	./tests/test_vmgs.sh
 	python3 tools/vslop_emu.py tests/bootdemo.img
 	python3 tests/test_pic_pit.py

@@ -37,10 +37,13 @@
  * replayed with SendInput on one thread, in order. When the foreground
  * program clips the pointer, or hides it while covering the screen (a
  * game), it tells the host (FV_PTRMODE), which then sends relative moves.
- * Duplication that is lost again and again right after it was made (seen
- * for tens of seconds after a display change) and the Winlogon desktop,
- * where the virtual monitor's duplication gives no frame, are covered by
- * GDI capture (BitBlt, changed 64x64 tiles, the cursor sent as a shape).
+ * GDI capture (BitBlt, changed 64x64 tiles, the cursor sent as a shape)
+ * gives the picture whenever no duplication does: at the start, while
+ * duplications are lost again and again right after they were made (seen
+ * for tens of seconds after a display change and with a full-screen game)
+ * and on the Winlogon desktop, where the virtual monitor's duplication
+ * gives no frame. Duplications are made and watched by a thread of their
+ * own (screen_dup.c, screen_dxgi.c; when to try: screen_core.c).
  *
  * The host is trusted here (it runs the VM); still every message from it
  * is length-checked before use. Logs: vslop-service.log, vslop-screen.log
@@ -61,8 +64,6 @@
  */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
-#define COBJMACROS
-#define INITGUID
 #include <winsock2.h>
 #include <windows.h>
 #include <shellapi.h>
@@ -75,19 +76,21 @@
 #ifndef SERVICE_CONTROL_PRESHUTDOWN
 #define SERVICE_CONTROL_PRESHUTDOWN 0x0F
 #endif
-#include <d3d11.h>
-#include <dxgi1_2.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <psapi.h>
+#include <x86intrin.h>
 
 #include <sddl.h>
 #include <aclapi.h>
 
 #include "core/fastview_proto.h"
+#include "screen_core.h"
+#include "screen_dup.h"
 
 #define AF_HYPERV_ 34
 #define HV_PROTOCOL_RAW_ 1
@@ -104,8 +107,6 @@ static SOCKET g_s = INVALID_SOCKET;
 static CRITICAL_SECTION g_send_lock;
 static volatile LONG g_dead; /* the connection broke */
 static int g_out_x, g_out_y, g_w, g_h; /* the captured output, desktop coords */
-static wchar_t g_out_name[32]; /* its GDI name (\\.\DISPLAYn) */
-static unsigned g_out_hz; /* its refresh rate */
 /* shared between the service and its capture process */
 struct vs_state {
     volatile LONG want_rdp;            /* the host chose RDP by hand (FV_VIEW) */
@@ -128,25 +129,34 @@ static CRITICAL_SECTION g_mark_lock;
 static uint32_t g_mark_id, g_mark_sent;
 static uint64_t g_mark_t;
 
-static void logf_(const char *fmt, ...)
+void logf_(const char *fmt, ...)
 {
     if (!g_log)
         return;
+    char line[1024]; /* one write: several threads log */
     SYSTEMTIME t;
     GetLocalTime(&t);
-    fprintf(g_log, "%02u:%02u:%02u.%03u ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(g_log, fmt, ap);
+    vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
+    line[sizeof line - 1] = 0;
+    fprintf(g_log, "%02u:%02u:%02u.%03u %s", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
     fflush(g_log);
 }
 
-static uint64_t qpc(void)
+uint64_t qpc(void)
 {
     LARGE_INTEGER c;
     QueryPerformanceCounter(&c);
     return (uint64_t)c.QuadPart;
+}
+
+static uint64_t qpc_freq(void)
+{
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)f.QuadPart;
 }
 
 /* ---- socket ---- */
@@ -208,7 +218,7 @@ static int send_all(const void *p, size_t n)
 }
 
 /* header and payload in one locked send (the input thread sends PONGs) */
-static int send_msg(uint32_t type, const void *a, size_t an, const void *b, size_t bn)
+int send_msg(uint32_t type, const void *a, size_t an, const void *b, size_t bn)
 {
     struct fv_hdr h = {FV_MAGIC, type, (uint32_t)(an + bn)};
     EnterCriticalSection(&g_send_lock);
@@ -228,6 +238,24 @@ static int recv_all(void *p, int n)
         n -= k;
     }
     return 1;
+}
+
+/* The capture's threads before a game's: Windows' multimedia scheduler
+ * (its "Capture" task) runs them first and keeps a share of the processor
+ * for everybody else; without it, a little above normal. */
+void boost_thread(const char *who)
+{
+    static HANDLE(WINAPI * set)(LPCWSTR, LPDWORD);
+    if (!set) {
+        HMODULE m = LoadLibraryExW(L"avrt.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        set = m ? (HANDLE(WINAPI *)(LPCWSTR, LPDWORD))(void (*)(void))GetProcAddress(m, "AvSetMmThreadCharacteristicsW")
+                : NULL;
+    }
+    DWORD task = 0;
+    if (set && set(L"Capture", &task))
+        return; /* until the thread ends */
+    logf_("%s: no multimedia scheduling (%lu): priority above normal\n", who, (unsigned long)GetLastError());
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
 /* ---- the input desktop (Winlogon for logon, lock, UAC) ---- */
@@ -263,7 +291,7 @@ static int input_is_winlogon(void)
 /* moves the calling thread to the desktop that gets input now; 1 if it
  * moved. Works for SYSTEM (the service's agent); for a user process the
  * Winlogon desktop does not open and nothing changes. */
-static int sync_desktop(void)
+int sync_desktop(void)
 {
     HDESK in = OpenInputDesktop(0, FALSE, GENERIC_ALL);
     if (!in)
@@ -290,14 +318,19 @@ static int sync_desktop(void)
     return 1;
 }
 
+/* this thread's desktop handle, for whoever closes it after the thread's end */
+HDESK desk_take(void)
+{
+    HDESK h = t_desk;
+    t_desk = NULL;
+    return h;
+}
+
 /* ---- input from the host ---- */
 /* absolute (FV_MOUSE, guest desktop pixels) or relative (FV_MOUSEREL,
  * mickeys); buttons and wheel in the same SendInput, after the move */
-/* input from the host, counted for the duplication-loss log */
-static volatile LONG g_n_mouse, g_n_key;
 static void do_mouse(const struct fv_mouse *m, int rel)
 {
-    InterlockedIncrement(&g_n_mouse);
     static uint32_t old_buttons;
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -346,7 +379,6 @@ static void do_mouse(const struct fv_mouse *m, int rel)
 
 static void do_key(const struct fv_key *k)
 {
-    InterlockedIncrement(&g_n_key);
     INPUT in;
     memset(&in, 0, sizeof in);
     in.type = INPUT_KEYBOARD;
@@ -464,12 +496,31 @@ static DWORD WINAPI input_thread(void *arg)
 
 /* ---- sending a frame: the rectangles out of a top-down BGRA image ---- */
 static unsigned char *g_pay; /* the slot being packed */
+/* one second of the log; the sender's part under g_st_lock, the rest the
+ * capture thread's */
 static struct screen_stats {
     unsigned frames, rects;
-    unsigned long long bytes;
-    double cap_ms;                          /* QPC ticks: acquire to mapped */
-    uint64_t pack_t, wait_t, send_t, sends; /* QPC ticks */
+    unsigned long long bytes, presents;       /* presents: AccumulatedFrames */
+    uint64_t copy_us, copy_max;               /* the copy until it can be read; GDI: the BitBlt */
+    uint64_t pack_us, pack_max, wait_us;
+    uint64_t pack_tsc, pack_cycles;           /* the clock and the thread's own cycles while packing */
+    uint64_t age_us, age_max;                 /* from the present to the hand-over to the sender */
 } st;
+static CRITICAL_SECTION g_st_lock;
+static uint64_t g_send_us, g_sends;
+static ScrGap g_gap;
+
+static uint64_t ticks_us(uint64_t ticks)
+{
+    return ticks * 1000000u / qpc_freq();
+}
+
+static void add_max(uint64_t *sum, uint64_t *max, uint64_t v)
+{
+    *sum += v;
+    if (v > *max)
+        *max = v;
+}
 
 /* two payload buffers; the sender thread sends one while the next
  * frame is packed into the other */
@@ -485,6 +536,7 @@ static volatile LONG g_go_slot, g_sender_quit;
 static DWORD WINAPI sender_thread(void *arg)
 {
     (void)arg;
+    boost_thread("sending");
     for (;;) {
         DWORD w = WaitForSingleObject(g_go, 200);
         if (g_sender_quit || g_dead)
@@ -494,8 +546,12 @@ static DWORD WINAPI sender_thread(void *arg)
         int k = (int)g_go_slot;
         uint64_t t = qpc();
         int ok = send_msg(g_bpp == 3 ? FV_FRAME24 : FV_FRAME, g_slot[k].p, g_slot[k].n, NULL, 0);
-        st.send_t += qpc() - t;
-        st.sends++;
+        uint64_t t1 = qpc();
+        EnterCriticalSection(&g_st_lock);
+        g_send_us += ticks_us(t1 - t);
+        g_sends++;
+        scr_gap_sent(&g_gap, GetTickCount64());
+        LeaveCriticalSection(&g_st_lock);
         SetEvent(g_done);
         if (!ok)
             break;
@@ -527,8 +583,10 @@ static void sender_stop(void)
     }
 }
 
-static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, uint64_t present_t,
-                      uint32_t seq, uint32_t acc)
+/* rgba: the image is R,G,B,x. done: called when the image is no longer
+ * read, before any wait for the socket (may be NULL). */
+static int send_frame(const unsigned char *img, size_t pitch, int rgba, const RECT *r, int nr, uint64_t present_t,
+                      uint32_t seq, uint32_t acc, void (*done)(void))
 {
     /* many small or one big: send the whole frame */
     long long area = 0;
@@ -539,7 +597,8 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         r = &full;
         nr = 1;
     }
-    uint64_t t0 = qpc();
+    uint64_t t0 = qpc(), tsc = __rdtsc(), cyc0 = 0, cyc1 = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cyc0);
     size_t need = sizeof(struct fv_frame) + (size_t)nr * sizeof(struct fv_rect);
     for (int i = 0; i < nr; i++)
         need += (size_t)(r[i].right - r[i].left) * (size_t)(r[i].bottom - r[i].top) * (size_t)g_bpp;
@@ -549,8 +608,11 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         free(g_slot[g_cur].p);
         g_slot[g_cur].p = malloc(need);
         g_slot[g_cur].cap = g_slot[g_cur].p ? need : 0;
-        if (!g_slot[g_cur].p)
+        if (!g_slot[g_cur].p) {
+            if (done)
+                done();
             return 0;
+        }
     }
     g_pay = g_slot[g_cur].p;
     unsigned char *o = g_pay + sizeof(struct fv_frame);
@@ -564,19 +626,15 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
         o += sizeof fr;
         for (int row = 0; row < h; row++) {
             const unsigned char *src = img + (size_t)(y + row) * pitch + (size_t)x * 4;
-            if (g_bpp == 4) {
-                memcpy(o, src, (size_t)w * 4);
-                o += (size_t)w * 4;
-            } else {
-                for (int c = 0; c < w; c++, src += 4, o += 3) {
-                    o[0] = src[0];
-                    o[1] = src[1];
-                    o[2] = src[2];
-                }
-            }
+            o += scr_pack_row(o, src, (size_t)w, g_bpp, rgba);
         }
         kept++;
     }
+    QueryThreadCycleTime(GetCurrentThread(), &cyc1);
+    st.pack_tsc += __rdtsc() - tsc;
+    st.pack_cycles += cyc1 - cyc0;
+    if (done)
+        done();
     /* the first frame presented after the marked input was replayed */
     uint32_t mark = 0;
     EnterCriticalSection(&g_mark_lock);
@@ -592,12 +650,16 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
     st.rects += (unsigned)kept;
     st.bytes += n;
     uint64_t t1 = qpc();
-    st.pack_t += t1 - t0;
+    st.presents += acc;
+    add_max(&st.pack_us, &st.pack_max, ticks_us(t1 - t0));
     /* wait until the sender has the last one out, then hand this one over */
     while (WaitForSingleObject(g_done, 200) != WAIT_OBJECT_0)
         if (g_dead || !g_sender)
             return 0;
-    st.wait_t += qpc() - t1;
+    uint64_t t2 = qpc();
+    st.wait_us += ticks_us(t2 - t1);
+    if (t2 > present_t)
+        add_max(&st.age_us, &st.age_max, ticks_us(t2 - present_t));
     if (g_dead)
         return 0;
     g_slot[g_cur].n = n;
@@ -607,211 +669,40 @@ static int send_frame(const unsigned char *img, size_t pitch, RECT *r, int nr, u
     return 1;
 }
 
-static void send_hello(int capture)
+/* What the host was last told. A HELLO is sent only for something new (the
+ * first of a capture thread, another size, another display): the host
+ * counts frames from it and lets a view chosen by hand wait for them. Which
+ * way the picture is captured is not worth one. */
+static struct {
+    int valid, w, h;
+    wchar_t name[32];
+} g_hello;
+
+static void tell_output(const wchar_t *name, int x, int y, int w, int h, int capture)
 {
+    g_out_x = x;
+    g_out_y = y;
+    g_w = w;
+    g_h = h;
+    if (g_hello.valid && g_hello.w == w && g_hello.h == h && !wcscmp(g_hello.name, name))
+        return;
+    g_hello.valid = 1;
+    g_hello.w = w;
+    g_hello.h = h;
+    wcsncpy(g_hello.name, name, 31);
+    g_hello.name[31] = 0;
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
-    struct fv_hello h = {(uint32_t)g_w, (uint32_t)g_h, (uint32_t)capture, capture == 1 ? g_out_hz : 0,
-                         (uint64_t)f.QuadPart};
-    send_msg(FV_HELLO, &h, sizeof h, NULL, 0);
-    logf_("hello: %dx%d at (%d,%d), %u Hz, capture %s\n", g_w, g_h, g_out_x, g_out_y, g_out_hz,
+    DEVMODEW dm;
+    memset(&dm, 0, sizeof dm);
+    dm.dmSize = sizeof dm;
+    unsigned hz = name[0] && EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &dm) ? (unsigned)dm.dmDisplayFrequency : 0;
+    if (hz > 1000)
+        hz = 0; /* the host refuses more */
+    struct fv_hello m = {(uint32_t)w, (uint32_t)h, (uint32_t)capture, hz, (uint64_t)f.QuadPart};
+    send_msg(FV_HELLO, &m, sizeof m, NULL, 0);
+    logf_("hello: %dx%d at (%d,%d), %u Hz, %ls, capture %s\n", w, h, x, y, hz, name,
           capture == 1 ? "desktop duplication" : "GDI");
-}
-
-/* ---- desktop duplication ---- */
-static struct {
-    ID3D11Device *dev;
-    ID3D11DeviceContext *ctx;
-    IDXGIOutputDuplication *dup;
-    ID3D11Texture2D *staging;
-    RECT *rects;
-    UINT rects_cap; /* bytes */
-    unsigned char *shape;
-    UINT shape_cap;
-} d;
-
-static void dda_close(void)
-{
-    if (d.staging)
-        ID3D11Texture2D_Release(d.staging);
-    if (d.dup)
-        IDXGIOutputDuplication_Release(d.dup);
-    if (d.ctx)
-        ID3D11DeviceContext_Release(d.ctx);
-    if (d.dev)
-        ID3D11Device_Release(d.dev);
-    d.staging = NULL;
-    d.dup = NULL;
-    d.ctx = NULL;
-    d.dev = NULL;
-}
-
-/* a frame came since the last dda_open (only then "capture up") */
-static int g_dda_got;
-static ULONGLONG g_dda_open_ms; /* when the duplication was made */
-static LONG g_dda_open_mouse, g_dda_open_key; /* input counts then */
-
-/* The output holding the desktop's origin (the primary), on its own adapter. */
-static int dda_open(void)
-{
-    g_dda_got = 0;
-    g_dda_open_ms = GetTickCount64();
-    g_dda_open_mouse = g_n_mouse;
-    g_dda_open_key = g_n_key;
-    IDXGIFactory1 *fac = NULL;
-    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&fac)))
-        return 0;
-    IDXGIAdapter1 *ad = NULL;
-    IDXGIOutput *out = NULL;
-    for (UINT i = 0; !out && IDXGIFactory1_EnumAdapters1(fac, i, &ad) == S_OK; i++) {
-        IDXGIOutput *o = NULL;
-        for (UINT j = 0; IDXGIAdapter1_EnumOutputs(ad, j, &o) == S_OK; j++) {
-            DXGI_OUTPUT_DESC od;
-            IDXGIOutput_GetDesc(o, &od);
-            if (od.AttachedToDesktop && od.DesktopCoordinates.left <= 0 &&
-                od.DesktopCoordinates.top <= 0 && od.DesktopCoordinates.right > 0 &&
-                od.DesktopCoordinates.bottom > 0) {
-                out = o;
-                g_out_x = od.DesktopCoordinates.left;
-                g_out_y = od.DesktopCoordinates.top;
-                g_w = od.DesktopCoordinates.right - od.DesktopCoordinates.left;
-                g_h = od.DesktopCoordinates.bottom - od.DesktopCoordinates.top;
-                DXGI_ADAPTER_DESC1 ds;
-                IDXGIAdapter1_GetDesc1(ad, &ds);
-                wcsncpy(g_out_name, od.DeviceName, 31);
-                g_out_name[31] = 0;
-                DEVMODEW dm;
-                memset(&dm, 0, sizeof dm);
-                dm.dmSize = sizeof dm;
-                g_out_hz = EnumDisplaySettingsW(od.DeviceName, ENUM_CURRENT_SETTINGS, &dm)
-                               ? (unsigned)dm.dmDisplayFrequency : 0;
-                logf_("output %ls on adapter %ls, %dx%d at %u Hz\n", od.DeviceName, ds.Description,
-                      g_w, g_h, g_out_hz);
-                break;
-            }
-            IDXGIOutput_Release(o);
-        }
-        if (!out)
-            IDXGIAdapter1_Release(ad);
-    }
-    IDXGIFactory1_Release(fac);
-    if (!out)
-        return 0;
-    HRESULT hr = D3D11CreateDevice((IDXGIAdapter *)ad, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, NULL, 0,
-                                   D3D11_SDK_VERSION, &d.dev, NULL, &d.ctx);
-    IDXGIAdapter1_Release(ad);
-    IDXGIOutput1 *o1 = NULL;
-    if (SUCCEEDED(hr))
-        hr = IDXGIOutput_QueryInterface(out, &IID_IDXGIOutput1, (void **)&o1);
-    IDXGIOutput_Release(out);
-    if (SUCCEEDED(hr)) {
-        hr = IDXGIOutput1_DuplicateOutput(o1, (IUnknown *)d.dev, &d.dup);
-        IDXGIOutput1_Release(o1);
-    }
-    if (SUCCEEDED(hr)) {
-        D3D11_TEXTURE2D_DESC td;
-        memset(&td, 0, sizeof td);
-        td.Width = (UINT)g_w;
-        td.Height = (UINT)g_h;
-        td.MipLevels = 1;
-        td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_STAGING;
-        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        hr = ID3D11Device_CreateTexture2D(d.dev, &td, NULL, &d.staging);
-    }
-    if (FAILED(hr)) {
-        logf_("desktop duplication: 0x%08lX\n", (unsigned long)hr);
-        dda_close();
-        return 0;
-    }
-    return 1;
-}
-
-static void send_shape(DXGI_OUTDUPL_FRAME_INFO *fi)
-{
-    if (fi->PointerShapeBufferSize > FV_MAX_SHAPE)
-        return;
-    if (fi->PointerShapeBufferSize > d.shape_cap) {
-        free(d.shape);
-        d.shape = malloc(fi->PointerShapeBufferSize);
-        d.shape_cap = d.shape ? fi->PointerShapeBufferSize : 0;
-        if (!d.shape)
-            return;
-    }
-    UINT got = 0;
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO si;
-    if (FAILED(IDXGIOutputDuplication_GetFramePointerShape(d.dup, d.shape_cap, d.shape, &got, &si)))
-        return;
-    struct fv_shape s = {si.Type, si.Width, si.Height, si.Pitch, si.HotSpot.x, si.HotSpot.y};
-    if ((uint64_t)si.Pitch * si.Height > got)
-        return;
-    send_msg(FV_SHAPE, &s, sizeof s, d.shape, (size_t)si.Pitch * si.Height);
-}
-
-/* one round: 1 sent or nothing new, 0 the duplication is lost */
-static int dda_round(uint32_t *seq)
-{
-    DXGI_OUTDUPL_FRAME_INFO fi;
-    IDXGIResource *res = NULL;
-    HRESULT hr = IDXGIOutputDuplication_AcquireNextFrame(d.dup, 100, &fi, &res);
-    if (hr == DXGI_ERROR_WAIT_TIMEOUT)
-        return 1;
-    if (FAILED(hr)) {
-        logf_("AcquireNextFrame: 0x%08lX (desktop switch or mode change)\n", (unsigned long)hr);
-        return 0;
-    }
-    g_dda_got = 1;
-    uint64_t t0 = qpc();
-    int ok = 1;
-    if (fi.LastMouseUpdateTime.QuadPart) {
-        struct fv_pointer p = {fi.PointerPosition.Position.x, fi.PointerPosition.Position.y,
-                               (uint32_t)fi.PointerPosition.Visible};
-        send_msg(FV_POINTER, &p, sizeof p, NULL, 0);
-        if (fi.PointerShapeBufferSize)
-            send_shape(&fi);
-    }
-    if (fi.LastPresentTime.QuadPart && fi.TotalMetadataBufferSize) {
-        if (fi.TotalMetadataBufferSize > d.rects_cap) {
-            free(d.rects);
-            d.rects = malloc(fi.TotalMetadataBufferSize);
-            d.rects_cap = d.rects ? fi.TotalMetadataBufferSize : 0;
-        }
-        int nr = 0;
-        UINT got = 0;
-        if (d.rects) {
-            /* move rectangles: their destinations changed too */
-            DXGI_OUTDUPL_MOVE_RECT *mv = (DXGI_OUTDUPL_MOVE_RECT *)d.rects;
-            if (SUCCEEDED(IDXGIOutputDuplication_GetFrameMoveRects(d.dup, d.rects_cap, mv, &got))) {
-                int nm = (int)(got / sizeof *mv);
-                for (int i = 0; i < nm; i++) { /* in place: RECT is smaller */
-                    RECT dst = mv[i].DestinationRect;
-                    d.rects[nr++] = dst;
-                }
-            }
-            UINT left = d.rects_cap - (UINT)nr * sizeof(RECT);
-            if (SUCCEEDED(IDXGIOutputDuplication_GetFrameDirtyRects(d.dup, left, d.rects + nr, &got)))
-                nr += (int)(got / sizeof(RECT));
-        }
-        ID3D11Texture2D *tex = NULL;
-        if (SUCCEEDED(IDXGIResource_QueryInterface(res, &IID_ID3D11Texture2D, (void **)&tex))) {
-            ID3D11DeviceContext_CopyResource(d.ctx, (ID3D11Resource *)d.staging, (ID3D11Resource *)tex);
-            ID3D11Texture2D_Release(tex);
-            D3D11_MAPPED_SUBRESOURCE ms;
-            if (SUCCEEDED(ID3D11DeviceContext_Map(d.ctx, (ID3D11Resource *)d.staging, 0, D3D11_MAP_READ,
-                                                  0, &ms))) {
-                RECT full = {0, 0, g_w, g_h};
-                st.cap_ms += (double)(qpc() - t0);
-                ok = send_frame(ms.pData, ms.RowPitch, nr ? d.rects : &full, nr ? nr : 1,
-                                (uint64_t)fi.LastPresentTime.QuadPart, (*seq)++, fi.AccumulatedFrames);
-                ID3D11DeviceContext_Unmap(d.ctx, (ID3D11Resource *)d.staging, 0);
-            }
-        }
-    }
-    IDXGIResource_Release(res);
-    IDXGIOutputDuplication_ReleaseFrame(d.dup);
-    return ok ? 1 : -1;
 }
 
 /* ---- GDI fallback ---- */
@@ -820,9 +711,12 @@ static struct {
     HBITMAP bmp;
     unsigned char *bits, *prev;
     int w, h;
+    HANDLE timer;
 } gd;
 
-static int g_gdi_lit; /* a GDI picture was not all black */
+static int g_gdi_lit;   /* a GDI picture was not all black */
+static int g_gdi_whole; /* send the whole next picture and the pointer: another capture sent the last ones */
+static int g_had_dup;   /* this thread sent a duplication's pictures */
 
 /* the current cursor drawn on black and on white into 32-bit
  * pictures; alpha from the difference (monochrome and XOR cursors too);
@@ -831,6 +725,10 @@ static void gdi_cursor(void)
 {
     static HCURSOR last;
     static int last_vis = -1;
+    if (g_gdi_whole) {
+        last = NULL;
+        last_vis = -1;
+    }
     CURSORINFO ci;
     memset(&ci, 0, sizeof ci);
     ci.cbSize = sizeof ci;
@@ -909,6 +807,15 @@ static void gdi_cursor(void)
 static int gdi_round(uint32_t *seq)
 {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    POINT origin = {0, 0};
+    GetMonitorInfoW(MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&mi);
+    if (w <= 0 || h <= 0) { /* between two displays */
+        Sleep(15);
+        return 1;
+    }
     if (w != gd.w || h != gd.h || !gd.mem) {
         if (gd.bmp)
             DeleteObject(gd.bmp);
@@ -927,27 +834,42 @@ static int gdi_round(uint32_t *seq)
         if (!gd.bmp || !gd.prev)
             return -1;
         SelectObject(gd.mem, gd.bmp);
-        gd.w = g_w = w;
-        gd.h = g_h = h;
-        g_out_x = g_out_y = 0;
-        send_hello(2);
+        gd.w = w;
+        gd.h = h;
+        g_gdi_whole = 1;
     }
+    tell_output(mi.szDevice, 0, 0, w, h, 2);
     uint64_t t0 = qpc();
     HDC sc = GetDC(NULL);
     BitBlt(gd.mem, 0, 0, w, h, sc, 0, 0, SRCCOPY | CAPTUREBLT);
     ReleaseDC(NULL, sc);
-    if (!g_gdi_lit) /* not all black? (every 997th pixel) */
-        for (size_t k = 0; k < (size_t)w * (size_t)h; k += 997)
-            if (((const uint32_t *)gd.bits)[k] & 0xffffffu) {
-                g_gdi_lit = 1;
-                break;
-            }
+    int lit = 0; /* not all black? (every 997th pixel) */
+    for (size_t k = 0; k < (size_t)w * (size_t)h && !lit; k += 997)
+        lit = (((const uint32_t *)gd.bits)[k] & 0xffffffu) != 0;
+    static ULONGLONG black_t;
+    if (lit) {
+        g_gdi_lit = 1;
+        black_t = 0;
+    } else if (g_had_dup) {
+        /* just off a duplication and black: GDI cannot see every
+         * full-screen program. The last picture stays for up to 3 s. */
+        if (!black_t)
+            black_t = GetTickCount64();
+        if (GetTickCount64() - black_t < 3000) {
+            Sleep(15);
+            return 1;
+        }
+    }
     gdi_cursor(); /* the pointer as a shape for the host's cursor, not in the picture */
     GdiFlush();
     /* changed 64x64 tiles, merged along each tile row */
     static RECT r[4096];
     int nr = 0;
-    for (int ty = 0; ty < h && nr < 4096; ty += 64) {
+    if (g_gdi_whole) {
+        RECT q = {0, 0, w, h};
+        r[nr++] = q;
+    }
+    for (int ty = 0; ty < h && !g_gdi_whole && nr < 4096; ty += 64) {
         int th = h - ty < 64 ? h - ty : 64, run = -1;
         for (int tx = 0; tx < w + 64; tx += 64) { /* the last round closes a run */
             int changed = 0;
@@ -970,10 +892,14 @@ static int gdi_round(uint32_t *seq)
     int ok = 1;
     if (nr) {
         memcpy(gd.prev, gd.bits, (size_t)w * h * 4);
-        st.cap_ms += (double)(qpc() - t0);
-        ok = send_frame(gd.bits, (size_t)w * 4, r, nr, t0, (*seq)++, 1);
+        add_max(&st.copy_us, &st.copy_max, ticks_us(qpc() - t0));
+        ok = send_frame(gd.bits, (size_t)w * 4, 0, r, nr, t0, (*seq)++, 1, NULL);
     }
-    Sleep(15);
+    g_gdi_whole = 0;
+    /* a moving picture: a round every 20 ms, with a rest of 4 ms at least
+     * (reading the screen back takes the GPU's time too) */
+    uint64_t took = (qpc() - t0) * 1000000u / qpc_freq();
+    scr_nap(&gd.timer, !nr ? 15000 : took < 16000 ? (unsigned)(20000 - took) : 4000);
     return ok ? 1 : -1;
 }
 
@@ -1043,29 +969,58 @@ static void send_capture(int up)
     }
 }
 
-static void stats_tick(uint64_t *last, int capture)
+/* The line for a second. "game": how often anything on the screen was
+ * presented (Windows' AccumulatedFrames; not known with GDI). "replaced":
+ * pictures a newer one took the place of before they were sent. "cpu": how
+ * much of the packing's time the thread was running - low means that it
+ * waited for a processor. "faults": the process's page faults. */
+static int g_how; /* the duplication's call: 1 DuplicateOutput1 */
+static void stats_tick(uint64_t *last, int dup)
 {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    uint64_t now = qpc();
-    if (now - *last < (uint64_t)f.QuadPart)
+    static DWORD faults;
+    static int still;
+    uint64_t now = qpc(), us = ticks_us(now - *last);
+    if (us < 1000000)
         return;
-    double secs = (double)(now - *last) / (double)f.QuadPart;
-    char line[256];
-    double ms = 1000.0 / (double)f.QuadPart, nf = st.frames ? st.frames : 1;
-    snprintf(line, sizeof line,
-             "%s: %.1f frames/s, %.1f MB/s, %.1f rects/frame, per frame ms: %.2f capture+copy, %.2f pack "
-             "(%d bit), %.2f waiting for the socket, %.2f send",
-             capture == 1 ? "duplication" : "gdi", st.frames / secs, (double)st.bytes / 1048576.0 / secs,
-             (double)st.rects / nf, st.cap_ms * ms / nf, (double)st.pack_t * ms / nf, g_bpp * 8,
-             (double)st.wait_t * ms / nf, st.sends ? (double)st.send_t * ms / (double)st.sends : 0.0);
-    logf_("%s\n", line);
-    send_msg(FV_STATS, line, strlen(line), NULL, 0);
+    *last = now;
     if (g_state && !g_dead)
         g_state->last_stream_ms = (LONGLONG)GetTickCount64();
+    EnterCriticalSection(&g_st_lock);
+    uint64_t send_us = g_send_us, sends = g_sends, gap = scr_gap_take(&g_gap, GetTickCount64());
+    g_send_us = g_sends = 0;
+    LeaveCriticalSection(&g_st_lock);
+    unsigned dropped = dup_dropped();
+    PROCESS_MEMORY_COUNTERS mc;
+    memset(&mc, 0, sizeof mc);
+    mc.cb = sizeof mc;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &mc, sizeof mc);
+    DWORD nf = mc.PageFaultCount - faults;
+    faults = mc.PageFaultCount;
+    char line[256];
+    if (!st.frames) {
+        if (still++)
+            return;
+        snprintf(line, sizeof line, "%s: no change on the screen", dup ? "duplication" : "gdi");
+    } else {
+        still = 0;
+        double s = (double)us / 1e6, n = 1000.0 * st.frames;
+        char game[32] = "?";
+        if (dup)
+            snprintf(game, sizeof game, "%.0f", (double)st.presents / s);
+        snprintf(line, sizeof line,
+                 "%s: %.1f/s, longest gap %llu ms, game %s/s, %u replaced, %.0f MB/s, %.1f rects; ms (max): copy %.1f (%.0f), "
+                 "pack %.2f (%.1f; cpu %.0f%%), socket %.2f, send %.2f, age %.1f (%.0f); %lu faults",
+                 !dup ? "gdi" : g_how ? "duplication1" : "duplication", st.frames / s, (unsigned long long)gap, game,
+                 dropped, (double)st.bytes / 1048576.0 / s, (double)st.rects / st.frames, (double)st.copy_us / n,
+                 (double)st.copy_max / 1000.0, (double)st.pack_us / n, (double)st.pack_max / 1000.0,
+                 st.pack_tsc ? 100.0 * (double)st.pack_cycles / (double)st.pack_tsc : 0.0, (double)st.wait_us / n,
+                 sends ? (double)send_us / 1000.0 / (double)sends : 0.0, (double)st.age_us / n,
+                 (double)st.age_max / 1000.0, (unsigned long)nf);
+    }
+    logf_("%s\n", line);
+    send_msg(FV_STATS, line, strlen(line), NULL, 0);
     static const struct screen_stats zero;
     st = zero;
-    *last = now;
 }
 
 /* ---- the service ---- */
@@ -1942,45 +1897,46 @@ static int svc_install(int install)
     return ok ? 0 : 1;
 }
 
-/* the attached displays and their modes, as a number (and text
- * for the log): a change means "not settled yet" */
-static char g_sig_text[256];
-static unsigned long display_sig(void)
+/* the attached displays and their modes, for the log */
+static void displays_text(char *out, size_t n)
 {
-    unsigned long h = 5381;
     size_t o = 0;
+    out[0] = 0;
     DISPLAY_DEVICEW dv;
     for (DWORD i = 0; i < 16; i++) {
         memset(&dv, 0, sizeof dv);
         dv.cb = sizeof dv;
         if (!EnumDisplayDevicesW(NULL, i, &dv, 0))
             break;
-        if (!(dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+        if (!(dv.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || o + 80 > n)
             continue;
         DEVMODEW dm;
         memset(&dm, 0, sizeof dm);
         dm.dmSize = sizeof dm;
         EnumDisplaySettingsW(dv.DeviceName, ENUM_CURRENT_SETTINGS, &dm);
-        unsigned long v[5] = {i, dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency,
-                              (dv.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ? 1ul : 0ul};
-        for (int k = 0; k < 5; k++)
-            h = h * 33 + v[k];
-        if (o < sizeof g_sig_text - 48)
-            o += (size_t)snprintf(g_sig_text + o, sizeof g_sig_text - o, "%ls %lux%lu %luHz%s; ", dv.DeviceName,
-                                  dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, v[4] ? " primary" : "");
+        int k = snprintf(out + o, n - o, "%ls %lux%lu %luHz%s; ", dv.DeviceName, dm.dmPelsWidth, dm.dmPelsHeight,
+                         dm.dmDisplayFrequency, (dv.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) ? " primary" : "");
+        if (k > 0)
+            o += (size_t)k;
     }
-    if (!o)
-        g_sig_text[0] = 0;
-    wchar_t dn[32] = L"";
-    HDESK in = OpenInputDesktop(0, FALSE, GENERIC_READ);
-    if (in) {
-        DWORD n;
-        GetUserObjectInformationW(in, UOI_NAME, dn, sizeof dn - 2, &n);
-        CloseDesktop(in);
-    }
-    for (int k = 0; dn[k]; k++)
-        h = h * 33 + dn[k];
-    return h;
+}
+
+/* What was on the screen when a duplication was lost: the displays, whether
+ * the foreground window covers them (no name, no title) and whether Windows
+ * says that a Direct3D program has the screen to itself. */
+void loss_context(char *out, size_t n)
+{
+    char disp[128];
+    displays_text(disp, sizeof disp);
+    RECT wr;
+    HWND fg = GetForegroundWindow();
+    int full = fg && GetWindowRect(fg, &wr) && wr.left <= g_out_x && wr.top <= g_out_y && wr.right >= g_out_x + g_w &&
+               wr.bottom >= g_out_y + g_h;
+    QUERY_USER_NOTIFICATION_STATE q = (QUERY_USER_NOTIFICATION_STATE)0;
+    HRESULT hr = SHQueryUserNotificationState(&q);
+    snprintf(out, n, "foreground window %s, exclusive full screen %s; %s",
+             !fg ? "none" : full ? "covers the screen" : "smaller",
+             FAILED(hr) ? "unknown" : q == QUNS_RUNNING_D3D_FULL_SCREEN ? "yes" : "no", disp);
 }
 
 /* ---- the capture thread (one per input desktop) ---- */
@@ -1994,9 +1950,12 @@ static HDESK g_last_desk;                   /* the ended thread's desktop handle
  * (with vslop-display-calls.log: who changed the layout, and when) */
 static LRESULT CALLBACK watch_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    if (m == WM_DISPLAYCHANGE)
-        logf_("event: WM_DISPLAYCHANGE %ux%u %u bpp (%s)\n", (unsigned)LOWORD(l), (unsigned)HIWORD(l), (unsigned)w,
-              g_sig_text);
+    if (m == WM_DISPLAYCHANGE) {
+        char t[256];
+        displays_text(t, sizeof t);
+        logf_("event: WM_DISPLAYCHANGE %ux%u %u bpp (%s)\n", (unsigned)LOWORD(l), (unsigned)HIWORD(l), (unsigned)w, t);
+        dup_kick();
+    }
     else if (m == WM_DEVICECHANGE && w == 0x0007)
         logf_("event: devices changed (DBT_DEVNODES_CHANGED)\n");
     else if (m == WM_SETTINGCHANGE)
@@ -2025,156 +1984,95 @@ static DWORD WINAPI watch_thread(void *arg)
     return 0;
 }
 
+/* one picture out of the duplication: 1 sent or nothing new, -1 the
+ * connection broke */
+static int dup_round(uint32_t *seq)
+{
+    static struct dup_frame f;
+    if (!dup_take(&f, 20))
+        return 1;
+    add_max(&st.copy_us, &st.copy_max, f.copy_us);
+    g_how = f.out.how;
+    tell_output(f.out.name, f.out.x, f.out.y, f.out.w, f.out.h, 1);
+    RECT full = {0, 0, g_w, g_h};
+    int ok = send_frame(f.px, f.pitch, f.rgba, f.nr ? f.rects : &full, f.nr ? f.nr : 1, f.present_t, (*seq)++, f.acc,
+                        dup_done);
+    return ok ? 1 : -1;
+}
+
+/* GDI from the first moment, so there is always a picture; a thread of its
+ * own tries desktop duplications meanwhile (screen_dup.h), and the picture
+ * comes from one once it has delivered a frame and held. When it is lost,
+ * GDI goes on at once. */
 static DWORD WINAPI capture_thread(void *arg)
 {
     (void)arg;
     sync_desktop(); /* first: this thread has touched nothing yet */
+    boost_thread("capture");
     int wl = input_is_winlogon();
     if (g_state)
         g_state->in_desk = wl;
     uint32_t seq = 0;
-    int capture = 0, lost_run = 0, gdi_from_lost = 0, quick_run = 0;
-    ULONGLONG gdi_retry = 0; /* the next duplication try while on GDI */
+    unsigned dup = 0; /* the duplication the picture comes from, 0 GDI */
     uint64_t last = qpc();
-    ULONGLONG retry_dda = 0, next_cd = 0, next_desk = 0, next_check = 0, gdi_since = 0;
+    ULONGLONG next_cd = 0, next_desk = 0, t_start = GetTickCount64();
     int on_input = 1;
-    gd.w = 0; /* GDI: a HELLO and a whole picture again */
+    gd.w = 0; /* a whole picture again */
+    g_hello.valid = 0;
     g_gdi_lit = 0;
+    g_had_dup = 0;
     g_cap_sent = -1;
     DWORD ret = 0;
+    logf_("capture: GDI (%s)\n", g_cap_force_gdi ? "-gdi" : "until a duplication holds");
+    if (!g_cap_force_gdi)
+        dup_start(wl == 1);
     while (!g_dead && (!g_cap_end || GetTickCount64() < g_cap_end)) {
-        /* on GDI after quick losses: a duplication again every
-         * 1.5 s (5 s on Winlogon); back to it once one lasts 1 s */
-        if (capture == 2 && gdi_from_lost && GetTickCount64() >= gdi_retry) {
-            gdi_retry = GetTickCount64() + (wl == 1 ? 5000 : 1500);
-            if (dda_open()) {
-                capture = 1;
-                send_hello(1);
+        unsigned live = dup_live();
+        if (dup && live != dup) {
+            logf_("capture: GDI (the duplication was lost)\n");
+            dup = 0;
+            g_gdi_whole = 1;
+            /* a lost duplication is often a desktop switch: see at once */
+            next_desk = 0;
+        }
+        int r;
+        if (!dup) {
+            /* also the round after the duplication went live: what changed
+             * before that is in this picture, what changes after it in the
+             * duplication's frames */
+            r = gdi_round(&seq);
+            if (r > 0 && live) {
+                logf_("capture: desktop duplication (it holds)\n");
+                dup = live;
+                g_had_dup = 1;
             }
+        } else {
+            r = dup_round(&seq);
         }
-        if (capture == 1 && gdi_from_lost && g_dda_got && GetTickCount64() - g_dda_open_ms >= 1000) {
-            logf_("duplication lasted 1 s: off GDI again\n");
-            gdi_from_lost = 0;
-            quick_run = 0;
-            lost_run = 0;
-        }
-        if (capture != 1 && !g_cap_force_gdi && !gdi_from_lost && GetTickCount64() >= retry_dda) {
-            if (dda_open()) {
-                capture = 1;
-                send_hello(1);
-            } else {
-                retry_dda = GetTickCount64() + 5000;
-            }
-        }
-        if (capture != 1 && capture != 2) {
-            capture = 2;
-            gd.w = 0; /* sends its HELLO */
-            gdi_since = GetTickCount64();
-        }
-        int r = capture == 1 ? dda_round(&seq) : gdi_round(&seq);
         if (r < 0)
             break;
-        if (((capture == 1 && g_dda_got) || (capture == 2 && g_gdi_lit)) && !g_first_frame_ms) {
+        if ((dup || g_gdi_lit) && !g_first_frame_ms) {
             g_first_frame_ms = (LONGLONG)GetTickCount64();
             if (g_switch_t0)
-                logf_("desktop change: first %s frame %llu ms after it\n", capture == 1 ? "duplication" : "GDI",
+                logf_("desktop change: first %s frame %llu ms after it\n", dup ? "duplication" : "GDI",
                       GetTickCount64() - g_switch_t0);
             g_switch_t0 = 0;
         }
-        if (r == 0) { /* lost: reopen (mode change, a full-screen program) */
-            /* duplication can be lost 0.1-0.5 s after it was made, again
-             * and again, for 10-45 s after a display change: "quick" losses
-             * (less than 1 s after opening) count as a run even with a
-             * frame */
-            ULONGLONG alive = GetTickCount64() - g_dda_open_ms;
-            if (alive < 1000)
-                quick_run++;
-            else
-                quick_run = 0;
-            lost_run = g_dda_got && alive >= 1000 ? 1 : lost_run + 1;
-            /* with the host's input since it was made (for support: does
-             * the pointer moving over the virtual monitor matter?) */
-            logf_("duplication lost %llu ms after it was made (%d in a row; %ld mouse, %ld key events since)\n", alive,
-                  quick_run, g_n_mouse - g_dda_open_mouse, g_n_key - g_dda_open_key);
-            dda_close();
-            capture = 0;
-            if (gdi_from_lost) { /* a retry from GDI that did not last */
-                capture = 0;
-                continue;
-            }
-            if (quick_run >= 3 && wl != 1) {
-                /* GDI keeps the picture going through such a storm of
-                 * losses (after a monitor change, at logon, on the lock
-                 * screen) */
-                logf_("duplication lost %d times in a row soon after it was made: GDI capture, "
-                      "duplication again every 1.5 s\n",
-                      quick_run);
-                gdi_from_lost = 1;
-                gdi_retry = GetTickCount64() + 1500;
-                continue;
-            }
-            if (wl == 1 && lost_run >= 3) {
-                /* on the Winlogon desktop the virtual monitor's
-                 * duplication gives no frame: GDI there */
-                logf_("Winlogon desktop: duplication lost %d times without a frame: GDI capture\n", lost_run);
-                gdi_from_lost = 1;
-                gdi_retry = GetTickCount64() + 5000;
-                continue;
-            }
-            if (lost_run >= 40) { /* about 20 s: the service then starts a fresh process */
-                ret = 5;
-                break;
-            }
-            /* wait until the desktop and the display modes have settled
-             * (the same for 300 ms, 3 s at most) before opening again:
-             * reopening into a change only loses it again */
-            {
-                ULONGLONG t0 = GetTickCount64(), stable = t0;
-                unsigned long sig = display_sig(), s2;
-                /* after 3 quick losses in a row wait longer (0.6, then
-                 * 1 s): if making the duplication is what changes the mode,
-                 * this shows it in the log and calms the loop */
-                ULONGLONG need = quick_run >= 6 ? 1000 : quick_run >= 3 ? 600 : 300;
-                while (GetTickCount64() - t0 < 3000 && GetTickCount64() - stable < need && !g_dead) {
-                    Sleep(50);
-                    if ((s2 = display_sig()) != sig) {
-                        sig = s2;
-                        stable = GetTickCount64();
-                    }
-                }
-                if (lost_run > 1)
-                    logf_("lost again: settled for %llu ms (displays %s)\n", GetTickCount64() - t0, g_sig_text);
-            }
-            if (desktop_differs()) {
-                ret = 3;
-                break;
-            }
-            retry_dda = 0;
-            if (!dda_open()) {
-                retry_dda = GetTickCount64() + 2000;
-            } else {
-                capture = 1;
-                send_hello(1);
-            }
-        }
-        if (capture == 2 && gdi_from_lost && wl == 1 && !g_gdi_lit && GetTickCount64() - gdi_since > 3000) {
-            logf_("GDI capture: only black for 3 s\n");
-            ret = 5;
-            break;
-        }
-        stats_tick(&last, capture);
+        stats_tick(&last, dup != 0);
         ptrmode_tick();
         ULONGLONG now = GetTickCount64();
+        if (!g_gdi_lit && scr_give_up(wl == 1, dup_losses(), dup_ever_live(), now - t_start)) {
+            logf_("only black from GDI for %llu ms and no duplication lasts\n", now - t_start);
+            ret = 5; /* the service then starts a fresh process */
+            break;
+        }
         if (now >= next_cd) { /* capture state: working and on the input desktop */
             next_cd = now + 250;
             on_input = !desktop_differs();
             if (g_state)
                 g_state->in_desk = input_is_winlogon();
         }
-        /* up only once the duplication has lasted 0.7 s (a reopen that is
-         * lost at once must not count, or the service's fallback never
-         * sees a loss loop) */
-        int up = ((capture == 1 && g_dda_got && now - g_dda_open_ms >= 700) || (capture == 2 && g_gdi_lit)) && on_input;
+        int up = (dup || g_gdi_lit) && on_input;
         send_capture(up);
         if (up && g_state)
             g_state->cap_ms = (LONGLONG)now;
@@ -2185,24 +2083,9 @@ static DWORD WINAPI capture_thread(void *arg)
                 break;
             }
         }
-        /* the primary display changed: capture the new one */
-        if (capture == 1 && now >= next_check) {
-            next_check = now + 250;
-            MONITORINFOEXW mi;
-            mi.cbSize = sizeof mi;
-            POINT z = {0, 0};
-            if (GetMonitorInfoW(MonitorFromPoint(z, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO *)&mi) &&
-                wcscmp(mi.szDevice, g_out_name)) {
-                logf_("primary display is now %ls (was %ls): switching\n", mi.szDevice, g_out_name);
-                dda_close();
-                capture = 0;
-                retry_dda = 0;
-            }
-        }
     }
-    dda_close();
-    g_last_desk = t_desk;
-    t_desk = NULL;
+    dup_stop();
+    g_last_desk = desk_take();
     return ret;
 }
 
@@ -2287,6 +2170,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     InitializeCriticalSection(&g_send_lock);
     InitializeCriticalSection(&g_mark_lock);
+    InitializeCriticalSection(&g_st_lock);
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
     {
@@ -2366,7 +2250,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         logf_("connection ended\n");
         InterlockedExchange(&g_dead, 1);
         sender_stop();
-        dda_close();
         closesocket(g_s);
         g_s = INVALID_SOCKET;
         if (it) {

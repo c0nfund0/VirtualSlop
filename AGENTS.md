@@ -565,7 +565,10 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   checks the second CD drive on AHCI and IDE
 - the HCS engine's guest side (docs/HCS_ENGINE.md "Preparing the guest"):
   `tools/guest-agent/win/vslop-screen.c` (the VSlopScreen service: the
-  fast view's capture, input replay, the staged folder) and `vslop-vdd.c`
+  fast view's capture, input replay, the staged folder; its desktop
+  duplication in `screen_dup.c` and `screen_dxgi.c`, its decisions in
+  `screen_core.c`, tests `test_screen_core.sh` and
+  `test_screen_wine.sh`) and `vslop-vdd.c`
   (the Virtual Display Driver's helper), built by `make windows`; the
   stream's messages in `src/core/fastview_proto.h`; on the disc
   `windows\screen`, `windows\vdd` (the pinned VDD),

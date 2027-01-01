@@ -23,9 +23,12 @@
  * the owner's host); the measuring parts (marks, latency, statistics)
  * stayed behind.
  *
- * Threads: the receiver (accept, read, apply, present while shown); the
- * window's (input, cursor shapes, relative mouse). fb is under fv.lock, the
- * swap chain under fv.dx_lock, the socket's sends under fv.send_lock.
+ * Threads: the receiver (accept, read, apply); the presenter (the newest
+ * picture while shown: a present may wait for the display or for a graphics
+ * card a game keeps busy, and must not hold up the receiver and through it
+ * the guest); the window's (input, cursor shapes, relative mouse). fb is
+ * under fv.lock, the swap chain under fv.dx_lock, the socket's sends under
+ * fv.send_lock.
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -75,7 +78,7 @@ static struct {
     UINT msg;                       /* posted to parent: wParam HCS_FAST_EV_* */
     int (*key_filter)(UINT m, WPARAM w, LPARAM l);
     GUID vm;
-    HANDLE thread;
+    HANDLE thread, presenter, ev_present;
     SOCKET listener;
     volatile LONG stop;
     CRITICAL_SECTION lock, dx_lock, send_lock;
@@ -201,7 +204,7 @@ static int fv_d3d_open(int w, int h)
 }
 
 /* The whole copy into the back buffer (flip discard keeps none), then
- * present; on the receiver's thread. 0: no swap chain (GDI paints). */
+ * present; on the presenter's thread. 0: no swap chain (GDI paints). */
 static int fv_present(void)
 {
     EnterCriticalSection(&fv.dx_lock);
@@ -222,10 +225,26 @@ static int fv_present(void)
     return ok;
 }
 
-static void fv_show_frame(void)
+static void fv_present_now(void)
 {
     if (!fv.showing) return;   /* the boot view (RDP) shows: the copy is kept up to date, nothing presented */
     if (!fv_present()) InvalidateRect(fv.wnd, NULL, FALSE);
+}
+
+/* pictures that come while one is presented are merged: the next present
+ * shows the newest */
+static DWORD WINAPI fv_presenter(void *arg)
+{
+    (void)arg;
+    while (!fv.stop)
+        if (WaitForSingleObject(fv.ev_present, 1000) == WAIT_OBJECT_0 && !fv.stop) fv_present_now();
+    return 0;
+}
+
+static void fv_show_frame(void)
+{
+    if (fv.presenter) SetEvent(fv.ev_present);
+    else fv_present_now();
 }
 
 /* ---- messages from the guest (the receiver's thread) */
@@ -679,6 +698,8 @@ HWND hcs_fast_create(HWND parent, const GUID *vm, UINT msg, int (*key_filter)(UI
     WSADATA wd;
     if (WSAStartup(MAKEWORD(2, 2), &wd)) return fv.wnd;
     fv.listener = fv_listen();
+    fv.ev_present = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (fv.ev_present) fv.presenter = CreateThread(NULL, 0, fv_presenter, NULL, 0, NULL);
     if (fv.listener != INVALID_SOCKET) fv.thread = CreateThread(NULL, 0, fv_thread, NULL, 0, NULL);
     return fv.wnd;
 }
@@ -687,6 +708,7 @@ void hcs_fast_destroy(void)
 {
     if (!fv.wnd && !fv.thread) return;
     InterlockedExchange(&fv.stop, 1);
+    if (fv.ev_present) SetEvent(fv.ev_present);
     if (fv.listener != INVALID_SOCKET) closesocket(fv.listener);
     EnterCriticalSection(&fv.send_lock);
     if (fv.conn != INVALID_SOCKET) shutdown(fv.conn, SD_BOTH);
@@ -697,6 +719,18 @@ void hcs_fast_destroy(void)
         if (stuck) vlog(LOG_WARN, "the fast view: its receiving thread did not end in 3 s: its picture's resources are left to the process's end");
         CloseHandle(fv.thread);
         fv.thread = NULL;
+    }
+    if (fv.presenter) {   /* the receiver first: it sets the presenter's event */
+        if (WaitForSingleObject(fv.presenter, stuck ? 0 : 3000) != WAIT_OBJECT_0) {
+            if (!stuck) vlog(LOG_WARN, "the fast view: its presenting thread did not end in 3 s: its picture's resources are left to the process's end");
+            stuck = 1;
+        }
+        CloseHandle(fv.presenter);
+        if (!stuck) fv.presenter = NULL;
+    }
+    if (!stuck && fv.ev_present) {
+        CloseHandle(fv.ev_present);
+        fv.ev_present = NULL;
     }
     ClipCursor(NULL);
     if (stuck) {   /* it may still hold dx_lock or use the picture: not waited for, nothing freed under it */
