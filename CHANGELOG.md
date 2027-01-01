@@ -366,6 +366,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - A VM whose memory can grow (`-mem-max`) and that is to start with more
   than `-m` (`-mem-now`) got none of the rest when the PC had too little
   free for all of it. It now gets what fits, in steps of 128 MB.
+- Fast view (`-engine hcs`): mouse movement that waits in the guest is
+  added up instead of replayed event by event, and the guest's input runs
+  before a game's own threads. A mouse with 1000 events a second could
+  otherwise queue up in a busy guest, with every key press behind it.
 - The VM window's menus say why an item is greyed when the engine cannot do
   it (Memory..., CPUs..., Seamless mode and others with `-engine hcs`), as
   vslop-manager's already did.

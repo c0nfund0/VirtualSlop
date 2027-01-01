@@ -227,19 +227,6 @@ int send_msg(uint32_t type, const void *a, size_t an, const void *b, size_t bn)
     return ok;
 }
 
-static int recv_all(void *p, int n)
-{
-    char *c = p;
-    while (n > 0) {
-        int k = recv(g_s, c, n, 0);
-        if (k <= 0)
-            return 0;
-        c += k;
-        n -= k;
-    }
-    return 1;
-}
-
 /* The capture's threads before a game's: Windows' multimedia scheduler
  * (its "Capture" task) runs them first and keeps a share of the processor
  * for everybody else; without it, a little above normal. */
@@ -342,8 +329,8 @@ static void do_mouse(const struct fv_mouse *m, int rel)
     if (rel) {
         if (m->x || m->y) {
             in[n].type = INPUT_MOUSE;
-            in[n].mi.dx = m->x < -4096 ? -4096 : m->x > 4096 ? 4096 : m->x;
-            in[n].mi.dy = m->y < -4096 ? -4096 : m->y > 4096 ? 4096 : m->y;
+            in[n].mi.dx = m->x < -SCR_MOUSE_MAX ? -SCR_MOUSE_MAX : m->x > SCR_MOUSE_MAX ? SCR_MOUSE_MAX : m->x;
+            in[n].mi.dy = m->y < -SCR_MOUSE_MAX ? -SCR_MOUSE_MAX : m->y > SCR_MOUSE_MAX ? SCR_MOUSE_MAX : m->y;
             in[n].mi.dwFlags = MOUSEEVENTF_MOVE;
             n++;
         }
@@ -438,25 +425,108 @@ static void do_action(uint32_t what)
     }
 }
 
+static uint64_t ticks_us(uint64_t ticks)
+{
+    return ticks * 1000000u / qpc_freq();
+}
+
+/* What came from the host and is not replayed yet (the input thread's) */
+static struct {
+    unsigned char b[16384];
+    int at, n;
+} g_ib;
+/* The next message: 1 = in h and buf (256 bytes). 0: none is here yet
+ * (wait 0). -1: the connection ended or the host's stream is wrong. */
+static int in_next(struct fv_hdr *h, unsigned char *buf, int wait)
+{
+    for (;;) {
+        int have = g_ib.n - g_ib.at;
+        if (have >= (int)sizeof *h) {
+            memcpy(h, g_ib.b + g_ib.at, sizeof *h);
+            if (h->magic != FV_MAGIC || h->len > 256)
+                return -1;
+            if (have >= (int)(sizeof *h + h->len)) {
+                memcpy(buf, g_ib.b + g_ib.at + sizeof *h, h->len);
+                g_ib.at += (int)(sizeof *h + h->len);
+                return 1;
+            }
+        }
+        u_long more = 0;
+        if (!wait && (ioctlsocket(g_s, FIONREAD, &more) || !more))
+            return 0;
+        memmove(g_ib.b, g_ib.b + g_ib.at, (size_t)have);
+        g_ib.at = 0;
+        g_ib.n = have;
+        int k = recv(g_s, (char *)g_ib.b + have, (int)sizeof g_ib.b - have, 0);
+        if (k <= 0)
+            return -1;
+        g_ib.n += k;
+    }
+}
+
+/* for the log, once a second at most, and only when something was slow */
+static void input_note(int64_t late_us, int events, uint64_t call_us)
+{
+    static uint64_t last;
+    static int64_t late;
+    static uint64_t call;
+    static int ev, calls;
+    if (late_us > late) late = late_us;
+    if (call_us > call) call = call_us;
+    ev += events;
+    calls += events > 0;
+    uint64_t now = GetTickCount64();
+    if (now - last < 1000)
+        return;
+    if (late >= 50000 || call >= 50000)
+        logf_("input: up to %lld ms late, slowest SendInput %llu ms; %d mouse events in %d calls\n", (long long)(late / 1000),
+              (unsigned long long)(call / 1000), ev, calls);
+    last = now;
+    late = 0;
+    call = 0;
+    ev = calls = 0;
+}
+
 static DWORD WINAPI input_thread(void *arg)
 {
     (void)arg;
-    for (;;) {
-        struct fv_hdr h;
-        if (!recv_all(&h, sizeof h) || h.magic != FV_MAGIC || h.len > 256)
-            break;
-        unsigned char buf[256];
-        if (h.len && !recv_all(buf, (int)h.len))
-            break;
+    boost_thread("input");
+    g_ib.at = g_ib.n = 0;
+    int64_t best = INT64_MAX;
+    uint32_t held = 0;   /* the buttons the guest has from here */
+    struct fv_hdr h;
+    unsigned char buf[256];
+    int got = in_next(&h, buf, 1);
+    while (got > 0) {
         if (h.type != FV_PING)
             sync_desktop(); /* input goes to the desktop shown now */
+        if ((h.type == FV_MOUSE || h.type == FV_MOUSEREL) && h.len == sizeof(struct fv_mouse)) {
+            uint32_t type = h.type;
+            ScrMouse m, b;
+            int events = 1;
+            memcpy(&m, buf, sizeof m);
+            while ((got = in_next(&h, buf, 0)) > 0 && h.type == type && h.len == sizeof b) {
+                memcpy(&b, buf, sizeof b);
+                if (!scr_mouse_merge(&m, &b, type == FV_MOUSEREL, held))
+                    break;
+                events++;
+            }
+            struct fv_mouse f = {m.x, m.y, m.buttons, m.wheel};
+            uint64_t t = qpc();
+            do_mouse(&f, type == FV_MOUSEREL);
+            input_note(0, events, ticks_us(qpc() - t));
+            held = m.buttons;
+            if (!got)
+                got = in_next(&h, buf, 1);
+            continue;   /* h and buf hold the next message */
+        }
         if (h.type == FV_PING && h.len == sizeof(struct fv_ping)) {
             struct fv_ping p;
             memcpy(&p, buf, sizeof p);
             p.guest_t = qpc();
+            /* the same clock rate on both sides: 10 MHz under Hyper-V */
+            input_note(scr_lateness(&best, (int64_t)ticks_us(p.guest_t), (int64_t)ticks_us(p.host_t)), 0, 0);
             send_msg(FV_PONG, &p, sizeof p, NULL, 0);
-        } else if (h.type == FV_MOUSE && h.len == sizeof(struct fv_mouse)) {
-            do_mouse((const struct fv_mouse *)buf, 0);
         } else if (h.type == FV_VIEW && h.len == sizeof(struct fv_view)) {
             struct fv_view v;
             memcpy(&v, buf, sizeof v);
@@ -468,10 +538,10 @@ static DWORD WINAPI input_thread(void *arg)
                 else if (was)
                     InterlockedExchange(&g_state->hand_fast, 1);
             }
-        } else if (h.type == FV_MOUSEREL && h.len == sizeof(struct fv_mouse)) {
-            do_mouse((const struct fv_mouse *)buf, 1);
         } else if (h.type == FV_KEY && h.len == sizeof(struct fv_key)) {
+            uint64_t t = qpc();
             do_key((const struct fv_key *)buf);
+            input_note(0, 0, ticks_us(qpc() - t));
         } else if (h.type == FV_ACTION && h.len == sizeof(struct fv_action)) {
             struct fv_action a;
             memcpy(&a, buf, sizeof a);
@@ -489,6 +559,7 @@ static DWORD WINAPI input_thread(void *arg)
             LeaveCriticalSection(&g_mark_lock);
             send_msg(FV_MARKACK, &a, sizeof a, NULL, 0);
         }
+        got = in_next(&h, buf, 1);
     }
     InterlockedExchange(&g_dead, 1);
     return 0;
@@ -509,11 +580,6 @@ static struct screen_stats {
 static CRITICAL_SECTION g_st_lock;
 static uint64_t g_send_us, g_sends;
 static ScrGap g_gap;
-
-static uint64_t ticks_us(uint64_t ticks)
-{
-    return ticks * 1000000u / qpc_freq();
-}
 
 static void add_max(uint64_t *sum, uint64_t *max, uint64_t v)
 {

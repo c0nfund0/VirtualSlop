@@ -240,3 +240,24 @@ size_t scr_pack_row(uint8_t *dst, const uint8_t *src, size_t n, int bpp, int rgb
     return scr_pack_row_plain(dst, src, n, bpp, rgba);
 }
 #endif
+
+/* ---- mouse movement that waits */
+static int32_t mouse_add(int32_t a, int32_t b)
+{
+    int64_t v = (int64_t)a + b;
+    return v > SCR_MOUSE_MAX ? SCR_MOUSE_MAX : v < -SCR_MOUSE_MAX ? -SCR_MOUSE_MAX : (int32_t)v;
+}
+int scr_mouse_merge(ScrMouse *a, const ScrMouse *b, int rel, uint32_t held)
+{
+    if (a->buttons != held || b->buttons != held || a->wheel || b->wheel) return 0;
+    a->x = rel ? mouse_add(a->x, b->x) : b->x;
+    a->y = rel ? mouse_add(a->y, b->y) : b->y;
+    return 1;
+}
+int64_t scr_lateness(int64_t *best, int64_t now_us, int64_t sent_us)
+{
+    int64_t d = (int64_t)((uint64_t)now_us - (uint64_t)sent_us);
+    if (*best != INT64_MAX) *best += 100;
+    if (d < *best) *best = d;
+    return (int64_t)((uint64_t)d - (uint64_t)*best);
+}

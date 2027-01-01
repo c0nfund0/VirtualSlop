@@ -222,8 +222,29 @@ static void test_pack(void)
     CHECK(a[0] == 3 && a[1] == 2 && a[2] == 1, "RGBA is not turned into BGR");
 }
 
+static void test_mouse(void)
+{
+    ScrMouse a = { 3, -2, 0, 0 }, b = { 4, 5, 0, 0 };
+    CHECK(scr_mouse_merge(&a, &b, 1, 0) && a.x == 7 && a.y == 3, "relative moves add up");
+    a = (ScrMouse){ 100, 200, 1, 0 }; b = (ScrMouse){ 110, 190, 1, 0 };
+    CHECK(scr_mouse_merge(&a, &b, 0, 1) && a.x == 110 && a.y == 190 && a.buttons == 1, "absolute, dragging: the last position");
+    a = (ScrMouse){ 1, 1, 1, 0 }; b = (ScrMouse){ 2, 2, 1, 0 };
+    CHECK(!scr_mouse_merge(&a, &b, 1, 0) && a.x == 1, "a press keeps its place");
+    a = (ScrMouse){ 1, 1, 0, 0 };
+    CHECK(!scr_mouse_merge(&a, &b, 1, 0) && a.x == 1, "nothing is merged into the move before a press");
+    b = (ScrMouse){ 0, 0, 0, 120 };
+    CHECK(!scr_mouse_merge(&a, &b, 1, 0), "the wheel is not merged");
+    a = (ScrMouse){ INT32_MAX, INT32_MIN, 0, 0 }; b = a;
+    CHECK(scr_mouse_merge(&a, &b, 1, 0) && a.x == SCR_MOUSE_MAX && a.y == -SCR_MOUSE_MAX, "a wild host: limited");
+    int64_t best = INT64_MAX;
+    CHECK(scr_lateness(&best, 5000, 1000) == 0 && scr_lateness(&best, 1006000, 1001000) == 900, "the quickest counts as 0");
+    CHECK(scr_lateness(&best, 4001000, 2001000) > 1990000, "two seconds late");
+    (void)scr_lateness(&best, INT64_MIN, INT64_MAX);
+}
+
 int main(void)
 {
+    test_mouse();
     test_dirty();
     test_ring();
     test_gap();

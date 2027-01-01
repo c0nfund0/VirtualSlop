@@ -7,12 +7,15 @@ between two frames, HELLOs, capture changes, and where the pictures came
 from (the stand-in duplication's have red 0xD0).
 
 usage: screen_host.py PORTFILE SECONDS [STALL_AT STALL_MS]
+FV_INPUT=N: after 3 s, N relative mouse moves at once with a click in the
+middle, then a mark; "ack_ms" is when the guest had replayed them all.
 """
 import json
 import os
 import socket
 import struct
 import sys
+import threading
 import time
 
 portfile, seconds = sys.argv[1], float(sys.argv[2])
@@ -41,6 +44,20 @@ def get(n):
 
 r = dict(frames=0, gdi=0, dup=0, hellos=0, caps=[], gap_ms=0, gap_at=0, switches=[], first_ms=None, bad=[], stats=[],
          bits={}, order=0)
+r["ack_ms"] = None
+moves, marked = int(os.environ.get("FV_INPUT", "0")), [None]
+
+
+def burst():
+    time.sleep(3)
+    msg = lambda typ, b: struct.pack("<III", 0x31465356, typ, len(b)) + b
+    move = lambda buttons: msg(14, struct.pack("<iiIi", 1, 0, buttons, 0))
+    marked[0] = time.monotonic()
+    s.sendall(move(0) * (moves // 2) + move(1) * 50 + move(0) * (moves // 2) + msg(13, struct.pack("<IIQ", 77, 0, 0)))
+
+
+if moves:
+    threading.Thread(target=burst, daemon=True).start()
 size = None
 t0 = last = time.monotonic()
 src, colour = None, None
@@ -94,6 +111,8 @@ try:
                 time.sleep(stall_ms / 1000)
                 stall_at = None
                 last = time.monotonic()
+        elif typ == 7 and struct.unpack("<I", b[:4])[0] == 77:
+            r["ack_ms"] = round((now - marked[0]) * 1000)
         elif typ == 16:
             r["caps"].append(struct.unpack("<I", b[:4])[0])
         elif typ == 6:

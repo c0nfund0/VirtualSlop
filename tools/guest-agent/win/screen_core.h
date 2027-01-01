@@ -89,4 +89,18 @@ size_t scr_pack_row(uint8_t *dst, const uint8_t *src, size_t n, int bpp, int rgb
 size_t scr_pack_row_plain(uint8_t *dst, const uint8_t *src, size_t n, int bpp, int rgba);
 int scr_pack_simd(void); /* 1: this CPU has SSE4.1 */
 
+/* ---- mouse movement that waits. A gaming mouse makes 1000 events a second
+ * and more; replayed one by one into a busy guest they queue up, and every
+ * key and click waits behind them. Movement alone is added up instead. */
+typedef struct { int32_t x, y; uint32_t buttons; int32_t wheel; } ScrMouse;   /* as struct fv_mouse */
+#define SCR_MOUSE_MAX 32767
+/* b (rel: a relative move) right after a, of the same kind: 1 = a holds both
+ * now. held: the buttons the guest has; an event that changes one, or
+ * turns the wheel, is never merged, so clicks stay where they were made. */
+int scr_mouse_merge(ScrMouse *a, const ScrMouse *b, int rel, uint32_t held);
+/* How late the host's messages are, in us: now and sent are clocks with an
+ * unknown offset, so the quickest message seen counts as 0 (*best, INT64_MAX
+ * at first; it may rise 100 us a message, for clocks that drift). */
+int64_t scr_lateness(int64_t *best, int64_t now_us, int64_t sent_us);
+
 #endif

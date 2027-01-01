@@ -86,6 +86,10 @@ scenario storm 13 "350 4 0 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAP
 # lost after 3 s of use: GDI goes on at once, then the next one
 scenario lost 10 "350 0 3000 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$CAPS" \
     "[x[1] for x in r['switches']] == ['gdi', 'dup', 'gdi', 'dup']"
+# 20000 mouse moves at once: added up, so that the next key does not wait behind them
+FV_INPUT=20000; export FV_INPUT
+scenario input 6 "50 0 0 7 9" "" "r['ack_ms'] is not None" "r['ack_ms'] < 400"
+unset FV_INPUT
 # the host stands still for 400 ms: no old picture after it, and the stream goes on
 scenario stall 8 "50 0 0 7 9" "4 400" "r['hellos'] == 1" "r['gap_ms'] < 250" "r['dup'] > 300"
 
