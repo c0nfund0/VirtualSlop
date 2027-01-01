@@ -188,6 +188,7 @@ static void run_one(struct dupt *t)
     int frames = 0;
     const char *why = "lost";
     while (!t->quit) {
+        uint64_t step = now_us();
         if (w.ring.pack >= 0 && t->box != BOX_FULL && t->box != BOX_READING) { /* packed */
             dxs_unmap(d, w.ring.pack);
             w.ring.pack = -1;
@@ -237,6 +238,12 @@ static void run_one(struct dupt *t)
         } else {
             WaitForSingleObject(t->ev_free, 4);
         }
+        static const char *const acts[] = {"waiting for a frame", "asking for a newer frame", "asking for the copy",
+                                           "handing a picture over", "waiting for the packing"};
+        uint64_t took = now_us() - step;
+        if (took > 150000) /* 50 ms is the longest wait in it: a freeze has its place in the log */
+            logf_("duplication: stood still for %llu ms while %s%s\n", took / 1000, acts[act],
+                  act <= SCR_POLL ? " or starting its copy" : "");
         now = GetTickCount64();
         if (now >= next_check) { /* the primary display changed: the new one */
             next_check = now + 250;
