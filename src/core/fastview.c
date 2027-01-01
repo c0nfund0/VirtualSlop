@@ -5,6 +5,10 @@
  * and rectangles say. */
 #include "core/fastview.h"
 #include <string.h>
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+#include <tmmintrin.h>
+#define FV_SSSE3 1
+#endif
 
 uint64_t fv_msg_limit(uint32_t type, uint32_t w, uint32_t h)
 {
@@ -45,13 +49,38 @@ int fv_hello_parse(const uint8_t *p, uint32_t n, struct fv_hello *out)
     return 1;
 }
 
+#ifdef FV_SSSE3
+/* w pixels of 3 bytes to 4, four at a time; returns how many it did. Each
+ * step reads 16 bytes of which it uses 12, so it stops while 16 are left:
+ * nothing past the row is read. */
+__attribute__((target("ssse3"))) static uint32_t fv_row24_ssse3(uint8_t *d, const uint8_t *q, uint32_t w)
+{
+    const __m128i spread = _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+    const __m128i alpha = _mm_set1_epi32((int)0xff000000u);
+    uint32_t c = 0;
+    for (; w - c >= 6; c += 4, d += 16, q += 12) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)q);
+        _mm_storeu_si128((__m128i *)(void *)d, _mm_or_si128(_mm_shuffle_epi8(v, spread), alpha));
+    }
+    return c;
+}
+#endif
+
 static void fv_row(uint8_t *d, const uint8_t *q, uint32_t w, int bpp)
 {
+    uint32_t c = 0;
     if (bpp == 4) {
         memcpy(d, q, (size_t)w * 4u);
         return;
     }
-    for (uint32_t c = 0; c < w; c++, d += 4, q += 3) {
+#ifdef FV_SSSE3
+    if (__builtin_cpu_supports("ssse3")) {
+        c = fv_row24_ssse3(d, q, w);
+        d += (size_t)c * 4u;
+        q += (size_t)c * 3u;
+    }
+#endif
+    for (; c < w; c++, d += 4, q += 3) {
         d[0] = q[0];
         d[1] = q[1];
         d[2] = q[2];

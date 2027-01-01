@@ -348,6 +348,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- The fast view's window receives and draws in two threads: a graphics card
+  that a game keeps busy, or a slow display, no longer holds up the guest's
+  next frames; the newest is drawn.
 - The fast view is faster with 3D games: the next frame is copied from the
   graphics card while the last one is packed (before, one after the
   other), packing uses SSE4.1 (a fifth to a third of the time on our test

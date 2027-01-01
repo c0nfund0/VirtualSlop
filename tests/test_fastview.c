@@ -86,6 +86,40 @@ static void test_frames(void)
     CHECK(!fv_frame_apply(&none, msg, mlen, 4, NULL, NULL), "a frame before any HELLO");
 }
 
+/* every width of a 24-bit row, in a body of exactly its size (ASan sees a
+ * read past it) */
+static void test_row24(void)
+{
+    for (int32_t w = 1; w <= 40; w++) {
+        uint32_t n = (uint32_t)(sizeof(struct fv_frame) + sizeof(struct fv_rect)) + (uint32_t)w * 3u * 2u;
+        uint8_t *m = malloc(n), px[44 * 3 * 4];
+        FvFb fb = { px, 44, 3 };
+        if (!m) return;
+        struct fv_frame f;
+        memset(&f, 0, sizeof f);
+        f.nrects = 1;
+        struct fv_rect r = { 1, 1, w, 2 };
+        memcpy(m, &f, sizeof f);
+        memcpy(m + sizeof f, &r, sizeof r);
+        uint8_t *q = m + sizeof f + sizeof r;
+        for (uint32_t i = 0; i < (uint32_t)w * 6u; i++) q[i] = (uint8_t)(i * 5 + 1);
+        memset(px, 0x77, sizeof px);
+        int ok = fv_frame_apply(&fb, m, n, 3, NULL, NULL), good = 1;
+        for (int32_t y = 0; y < 3; y++)
+            for (int32_t x = 0; x < 44; x++) {
+                const uint8_t *p = px + (y * 44 + x) * 4;
+                if (y >= 1 && x >= 1 && x <= w) {
+                    const uint8_t *e = q + ((y - 1) * w + x - 1) * 3;
+                    good &= p[0] == e[0] && p[1] == e[1] && p[2] == e[2] && p[3] == 0xff;
+                } else {
+                    good &= p[0] == 0x77 && p[3] == 0x77;
+                }
+            }
+        CHECK(ok && good, "a 24-bit row of %d", (int)w);
+        free(m);
+    }
+}
+
 static void test_limits(void)
 {
     CHECK(fv_msg_limit(FV_HELLO, 0, 0) == sizeof(struct fv_hello), "hello limit");
@@ -155,6 +189,7 @@ int main(void)
     test_limits();
     test_hello();
     test_frames();
+    test_row24();
     test_shape();
     test_text();
     printf("%s: fast view stream checks, %d checks\n", fails ? "FAIL" : "PASS", checks);

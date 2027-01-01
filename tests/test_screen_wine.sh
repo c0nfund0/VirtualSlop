@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: tools/guest-agent/win/vslop-screen.c tools/guest-agent/win/screen_*
+# covers: tools/guest-agent/win/vslop-screen.c tools/guest-agent/win/screen_* src/host/hcs_fast_win.c
 # The guest's screen capture under Wine, with its real threads, GDI and
 # socket, and a stand-in for desktop duplication (tests/
 # stub_screen_dxgi.c) that is slow to make and lost again and again, as
@@ -88,4 +88,18 @@ scenario lost 10 "350 0 3000 10 4" "" "r['gap_ms'] < 250" "r['hellos'] == 1" "$C
     "[x[1] for x in r['switches']] == ['gdi', 'dup', 'gdi', 'dup']"
 # the host stands still for 400 ms: no old picture after it, and the stream goes on
 scenario stall 8 "50 0 0 7 9" "4 400" "r['hellos'] == 1" "r['gap_ms'] < 250" "r['dup'] > 300"
+
+# the real host side (receiver, presenter, window) with the same guest program
+$MINGW -O2 -std=gnu11 -Wall -Wextra -Werror -s -Isrc -municode -o "$B/fast-host.exe" tests/test_fast_host_win.c src/core/fastview.c \
+    src/core/log.c -lws2_32 -lgdi32 -luser32 -luuid
+: >"$B/port"
+VSLOP_DEBUG=hcs timeout 60 wine "$B/fast-host.exe" "$(winepath -w "$B/port")" 10 >"$B/host.out" 2>"$B/host.err" &
+hp=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do [ -s "$B/port" ] && break; sleep 0.2; done
+STUB_DUP="50 0 0 10 4" VSLOP_FV_TCP=$(cat "$B/port") timeout 60 wine "$B/screen-stub.exe" -seconds 8 \
+    -log "$(winepath -w "$B/guest.log")" >/dev/null 2>&1 &
+wp=$!
+wait $hp || { cat "$B/host.out" "$B/host.err"; tail -20 "$B/guest.log"; echo "FAIL: the host side"; exit 1; }
+cat "$B/host.out"
+wait $wp || true
 echo "PASS: screen capture under Wine"

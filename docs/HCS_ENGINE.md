@@ -466,6 +466,11 @@ frame took 0.37 ms to 24 bits and 0.32 ms to 32 (Ryzen 7800X3D, not in the
 processor's cache; the byte loop before it 1.1 ms), and 2 MB more to send
 cost more than that.
 
+On the host one thread receives the frames into vslop's copy of the screen
+and another draws the newest: a present can wait for the display or for a
+graphics card the game keeps busy (it is the same card), and would hold up
+the receiver and, through the full socket, the guest.
+
 **The log's line for a second** (`vslop-screen.log`; also in vslop's own
 log with `VSLOP_DEBUG=hcs`), only while the picture changes:
 `duplication1: 60.0/s, longest gap 21 ms, game 88/s, 2 replaced, 356 MB/s,
@@ -933,7 +938,7 @@ computer instead (the agent shows it).
 | `src/ctl/hcs_ctl.c` | portable: the control port's commands in this mode (`ctl_engine_cmd` in control.c) |
 | `src/host/hcs_win.c` | Windows: elevation, computecore.dll (loaded at run time), the VHD, the compute system's life |
 | `src/host/hcs_view_win.c` | Windows: the window, its RDP control on the basic-session pipe, vslop's menus and host key, the switch between the views |
-| `src/host/hcs_fast_win.c` | Windows: the fast view's receiver (Hyper-V socket, port 50125) and its D3D11 presenter |
+| `src/host/hcs_fast_win.c` | Windows: the fast view's receiver (Hyper-V socket, port 50125) and its D3D11 presenter, a thread each |
 | `src/core/fastview.c` | portable: the host's checks on every fast-view message (fuzz target `fastview`) |
 | `src/host/hcs_cert_win.c` | Windows: `-hcs-cert` |
 | `src/host/agent_hvsock_win.c` | Windows: the guest agent's Hyper-V socket (port 50126), one connection at a time |
@@ -955,7 +960,7 @@ computer instead (the agent shows it).
 | `tools/guest-agent/win/vslop-screen.c` | the guest's VSlopScreen service: GDI capture, cursor, input replay, sending, the staged folder |
 | `tools/guest-agent/win/screen_dup.c`, `screen_dxgi.c` | its desktop duplication: the thread that makes and watches them; the DXGI and Direct3D calls |
 | `tools/guest-agent/win/screen_core.c` | portable: its decisions (when to try and when to trust a duplication); `tests/test_screen_core.sh` |
-| `tests/test_screen_wine.sh` | the capture's threads, GDI and socket under Wine with a stand-in duplication that is lost again and again |
+| `tests/test_screen_wine.sh` | the capture's threads, GDI and socket under Wine with a stand-in duplication that is lost again and again; then the same program against the host's receiver and presenter (`hcs_fast_win.c`) |
 | `tools/guest-agent/win/vslop-vdd.c` | the guest's helper for the Virtual Display Driver (install, layout, on/off) |
 | `tools/guest-tools/windows/hcs-prep.ps1`, `install.ps1` (`-Screen`, `-HcsPrep`) | the Windows guest's preparation and the fast view's install |
 | `tools/guest-tools/linux/gpup/` | the Linux guest's dxgkrnl (fetch, DKMS), its boot service and staged folder |
