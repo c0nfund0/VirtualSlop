@@ -16,6 +16,14 @@ const char *agp_err_text(uint32_t e)
     case AGP_E_BUSY: return "busy";
     case AGP_E_CANCELLED: return "cancelled";
     case AGP_E_LIMIT: return "too many files";
+    case AGP_E_SAVING: return "stopped: the receiving VM is being saved";
+    case AGP_E_GONE: return "that VM is not available";
+    case AGP_E_OFF: return "sending to other VMs is off for this VM";
+    case AGP_E_STALLED: return "no progress, given up";
+    case AGP_E_NOAGENT: return "the guest tools are not running in that VM";
+    case AGP_E_OLD: return "the guest tools in that VM are too old";
+    case AGP_E_PAUSED: return "that VM is paused";
+    case AGP_E_RATE: return "too many transfers in a short time";
     default: return "unknown error";
     }
 }
@@ -319,6 +327,201 @@ size_t agp_name_variant(const char *name, int k, char *out, size_t cap)
     memcpy(out + stem + nn, name + stem, n - stem);
     out[n + nn] = 0;
     return n + nn;
+}
+
+/* ------------------------------------------------------------ trees */
+size_t agp_path_clean(const uint8_t *in, size_t n, char out[AGP_PATH_MAX + 1])
+{
+    size_t o = 0, i = 0;
+    if (n == 0 || n > AGP_PATH_MAX) return 0;
+    for (uint32_t depth = 0; ; depth++) {
+        size_t e = i;
+        while (e < n && in[e] != '/') e++;
+        char part[AGP_NAME_OUT + 2], again[AGP_NAME_OUT + 1];
+        if (depth == AGP_PATH_DEPTH || !agp_name_clean(in + i, e - i, part)) return 0;   /* also an empty part, "." and ".." */
+        size_t k = agp_name_defuse(part, sizeof part);
+        if (k > AGP_NAME_OUT) {                                  /* the '_' made it one too long: cut, the ending kept */
+            k = agp_name_clean((const uint8_t *)part, k, again);
+            memcpy(part, again, k + 1);
+        }
+        if (!k || o + (o ? 1 : 0) + k > AGP_PATH_MAX) return 0;
+        if (o) out[o++] = '/';
+        memcpy(out + o, part, k);
+        o += k;
+        if (e == n) break;
+        i = e + 1;
+    }
+    out[o] = 0;
+    return o;
+}
+
+size_t agp_label_clean(const uint8_t *in, size_t n, char out[AGP_LABEL_MAX + 1])
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = 0;
+        size_t k = agp_utf8_one(in + i, n - i, &cp);
+        /* of ASCII only the control characters: ':' or '*' may be in a name to show */
+        int bad = !k || cp < 0x20 || (cp < 0x80 ? cp == 0x7F : agp_name_bad_cp(cp)) || cp == 0x2028 || cp == 0x2029;
+        size_t w = bad ? 1 : k;
+        if (!o && cp == ' ') { i++; continue; }
+        if (o + w > AGP_LABEL_MAX) break;
+        if (bad) out[o] = '_';
+        else memcpy(out + o, in + i, k);
+        o += w;
+        i += k ? k : 1;
+    }
+    while (o && out[o - 1] == ' ') o--;
+    out[o] = 0;
+    return o;
+}
+
+int agp_parse_xfer_begin(const uint8_t *b, uint32_t n, AgpXferBegin *out)
+{
+    if (n < 24 || n - 24 > AGP_LABEL_MAX || agp_g32(b + 12) != 0) return 0;
+    out->id = agp_g32(b);
+    out->target = agp_g32(b + 4);
+    out->entries = agp_g32(b + 8);
+    out->bytes = agp_g64(b + 16);
+    agp_label_clean(b + 24, n - 24, out->name);
+    return out->id && out->entries && out->entries <= AGP_XFER_ENTRIES_MAX && out->bytes <= AGP_XFER_BYTES_MAX;
+}
+uint32_t agp_put_xfer_begin(uint8_t *out, uint32_t cap, const AgpXferBegin *b)
+{
+    uint32_t k = (uint32_t)strlen(b->name);
+    if (k > AGP_LABEL_MAX || cap < 24 + k) return 0;
+    agp_p32(out, b->id); agp_p32(out + 4, b->target); agp_p32(out + 8, b->entries); agp_p32(out + 12, 0);
+    agp_p64(out + 16, b->bytes);
+    memcpy(out + 24, b->name, k);
+    return 24 + k;
+}
+
+int agp_parse_xfer_entry(const uint8_t *b, uint32_t n, AgpXferEntry *out)
+{
+    if (n < 16 + 1 || n - 16 > AGP_PATH_MAX || b[5] || b[6] || b[7]) return 0;
+    out->id = agp_g32(b);
+    out->kind = b[4];
+    out->size = agp_g64(b + 8);
+    out->path = b + 16;
+    out->path_len = n - 16;
+    if (out->kind != AGP_KIND_FILE && !(out->kind == AGP_KIND_DIR && out->size == 0)) return 0;
+    return out->size <= AGP_XFER_BYTES_MAX;
+}
+uint32_t agp_put_xfer_entry(uint8_t *out, uint32_t cap, uint32_t id, uint32_t kind, uint64_t size, const char *path)
+{
+    size_t k = strlen(path);
+    if (!k || k > AGP_PATH_MAX || cap < 16 + k) return 0;
+    agp_p32(out, id); agp_p32(out + 4, kind); agp_p64(out + 8, size);
+    memcpy(out + 16, path, k);
+    return 16 + (uint32_t)k;
+}
+
+int agp_parse_xfer_data(const uint8_t *b, uint32_t n, uint32_t *id, const uint8_t **data, uint32_t *len)
+{
+    if (n < 4 + 1 || n - 4 > AGP_CHUNK) return 0;
+    *id = agp_g32(b);
+    *data = b + 4;
+    *len = n - 4;
+    return 1;
+}
+int agp_parse_xfer_end(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *cancelled)
+{
+    return agp_parse_done(b, n, id, cancelled) && *cancelled <= 1;
+}
+int agp_parse_xfer_credit(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *bytes)
+{
+    return agp_parse_done(b, n, id, bytes) && *bytes && *bytes <= AGP_XFER_WINDOW;
+}
+int agp_parse_xfer_status(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status, uint32_t *files)
+{
+    if (n != 12) return 0;
+    *id = agp_g32(b);
+    *status = agp_g32(b + 4);
+    *files = agp_g32(b + 8);
+    return *files <= AGP_XFER_ENTRIES_MAX;
+}
+
+uint32_t agp_xfer_cost(uint16_t type, uint32_t body_len)
+{
+    return type == AGP_XFER_ENTRY ? AGP_XFER_ENTRY_COST : type == AGP_XFER_DATA ? AGP_HDR + body_len : 0;
+}
+void agp_xfer_start(AgpXferIn *x, const AgpXferBegin *b)
+{
+    memset(x, 0, sizeof *x);
+    x->id = b->id;
+    x->entries = b->entries;
+    x->bytes = b->bytes;
+}
+uint32_t agp_xfer_grant(AgpXferIn *x, uint32_t more)
+{
+    if (more > AGP_XFER_WINDOW - x->credit) more = AGP_XFER_WINDOW - x->credit;
+    x->credit += more;
+    return more;
+}
+static int agp_xfer_pay(AgpXferIn *x, uint32_t cost)
+{
+    if (cost > x->credit) return 0;
+    x->credit -= cost;
+    return 1;
+}
+uint32_t agp_xfer_take_entry(AgpXferIn *x, uint32_t body_len, const AgpXferEntry *e)
+{
+    if (!agp_xfer_pay(x, agp_xfer_cost(AGP_XFER_ENTRY, body_len))) return AGP_E_PROTO;
+    if (x->left || x->entries_got == x->entries || e->size > x->bytes - x->bytes_got) return AGP_E_PROTO;
+    x->entries_got++;
+    x->left = e->size;
+    if (e->kind == AGP_KIND_FILE && !e->size) x->files++;
+    return AGP_E_OK;
+}
+uint32_t agp_xfer_take_data(AgpXferIn *x, uint32_t body_len, uint32_t len)
+{
+    if (!agp_xfer_pay(x, agp_xfer_cost(AGP_XFER_DATA, body_len))) return AGP_E_PROTO;
+    if (!len || len > x->left) return AGP_E_PROTO;
+    x->left -= len;
+    x->bytes_got += len;
+    if (!x->left) x->files++;
+    return AGP_E_OK;
+}
+uint32_t agp_xfer_take_end(const AgpXferIn *x)
+{
+    return !x->left && x->entries_got == x->entries && x->bytes_got == x->bytes ? AGP_E_OK : AGP_E_PROTO;
+}
+
+int agp_parse_targets(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status, AgpTargets *out)
+{
+    if (n < 8 || n > AGP_TARGETS_BODY_MAX) return 0;
+    *id = agp_g32(b);
+    *status = agp_g16(b + 4);
+    uint32_t cnt = agp_g16(b + 6), i = 8;
+    if (cnt > AGP_TARGETS_MAX) return 0;
+    for (uint32_t k = 0; k < cnt; k++) {
+        if (n - i < 6) return 0;
+        uint32_t len = b[i + 5];
+        AgpTarget *t = &out->t[k];
+        t->target = agp_g32(b + i);
+        t->state = b[i + 4];
+        i += 6;
+        if (!t->target || !len || len > AGP_LABEL_MAX || len > n - i) return 0;
+        if (!agp_label_clean(b + i, len, t->name)) memcpy(t->name, "?", 2);
+        i += len;
+    }
+    out->n = cnt;
+    return i == n;
+}
+uint32_t agp_put_targets(uint8_t *out, uint32_t cap, uint32_t id, uint32_t status, const AgpTargets *l)
+{
+    uint32_t cnt = l->n > AGP_TARGETS_MAX ? AGP_TARGETS_MAX : l->n, i = 8;
+    if (cap < 8) return 0;
+    agp_p32(out, id); agp_p16(out + 4, status); agp_p16(out + 6, cnt);
+    for (uint32_t k = 0; k < cnt; k++) {
+        const AgpTarget *t = &l->t[k];
+        uint32_t len = (uint32_t)strlen(t->name);
+        if (!len || len > AGP_LABEL_MAX || cap - i < 6 + len) return 0;
+        agp_p32(out + i, t->target); out[i + 4] = (uint8_t)t->state; out[i + 5] = (uint8_t)len;
+        memcpy(out + i + 6, t->name, len);
+        i += 6 + len;
+    }
+    return i;
 }
 
 /* ------------------------------------------------------------ interfaces */
