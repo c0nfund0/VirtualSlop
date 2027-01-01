@@ -48,7 +48,7 @@ agent records resulting changes and the bench records WHP results.
   that needs big new files (new ISOs, large disk images, big downloads).
 - The owner's own development VM is the "stable" instance. Agents never
   restart or stop it.
-- First results on WHP (2026-12-17) are in docs/STATE.md (AGENTS.md "Current state" is its short table).
+- First results on WHP (2026-12-17) are in docs/STATE.md (docs/STATUS.md is its short table).
 
 ## Before each push
 1. `git pull --rebase origin bootstrap` before starting work and again just
@@ -89,12 +89,12 @@ agent records resulting changes and the bench records WHP results.
 
 ## Docs in the same push
 Update these in the same push as the feature, not later:
-- AGENTS.md "Current state": the feature's row in the table (where it
+- docs/STATUS.md: the feature's row in the table (where it
   has run; what has never run on WHP), and its entry in docs/STATE.md:
   what the feature is and how far it has been tested. Mark anything not
   run on a hypervisor "never run on WHP" / "never run on KVM" in bold, as
   the existing entries do. Only the bench (or the owner) removes those
-  marks. Add new files to the "## Files" list.
+  marks. Add new files to docs/MODULES.md.
 - docs/ROADMAP.md: move the step it belongs to.
 - docs/USAGE.md: new options and usage; README.md: its feature table
   when a feature first runs; CHANGELOG.md: an entry.
@@ -129,7 +129,7 @@ This repository is the only channel between the two agents.
 - Questions and test requests to the bench go under "Test on the bench:"
   in the commit message, or in the "## Requests" section of
   docs/BENCH_REPORTS.md.
-- The bench also updates AGENTS.md "Current state" and docs/STATE.md
+- The bench also updates docs/STATUS.md and docs/STATE.md
   (removes the "never run" marks its runs settle) and ROADMAP.md / status.js where they apply.
 - It fixes small bugs itself, with their own commits and tests, and
   pushes them; read `git log` after every pull too.

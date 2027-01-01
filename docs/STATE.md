@@ -2,10 +2,10 @@
 
 What runs where, feature by feature, with its history: which tests cover
 it, what the owner and the test bench ran on WHP, and what has never run
-there. AGENTS.md "Current state" is the short table that points here; this
+there. docs/STATUS.md is the short table that points here; this
 file holds the long form (moved out of AGENTS.md on 2026-12-19, WP-K / C5,
 unchanged). Newer bench results are in docs/BENCH_REPORTS.md, releases in
-CHANGELOG.md. When a feature's state changes, update its row in AGENTS.md
+CHANGELOG.md. When a feature's state changes, update its row in docs/STATUS.md
 and its entry here.
 
 **HCS engine (`-engine hcs`, `-gpu partition`, `-hcs-cert`; 2026-12-29,
