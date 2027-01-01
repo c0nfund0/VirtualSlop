@@ -103,6 +103,14 @@ Numbered as before 2026-12-19; other files cite them by number.
 11. **Before you commit**, audit your own diff against the review checklist
     (docs/REVIEW_PLAN.md section 0): name the attacker for each new input,
     and answer each question that applies.
+12. **Code that deletes** (owner, 2027-01-02). A function that deletes files or
+    folders itself refuses `.`, `..`, empty names and names with a separator,
+    does not follow links, and checks that each folder it enters is inside the
+    one it was given; it never relies on its caller for that. Its tests use the
+    real name checks, never a looser stand-in, and try exactly these names.
+    Run such code only in a container or VM that holds nothing but throwaway
+    files, until its tests have passed there. (A test's cleanup once followed
+    `..` and deleted files across the checkout and its worktrees.)
 
 ## Goal
 VirtualSlop is a small PC virtual machine for modern Windows and Linux guests; the
