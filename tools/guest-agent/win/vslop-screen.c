@@ -45,9 +45,12 @@
  * gives no frame. Duplications are made and watched by a thread of their
  * own (screen_dup.c, screen_dxgi.c; when to try: screen_core.c).
  *
+ * A second process (-sound, screen_sound.c) carries the guest's sound and
+ * the host's microphone over a Hyper-V socket of its own.
+ *
  * The host is trusted here (it runs the VM); still every message from it
- * is length-checked before use. Logs: vslop-service.log, vslop-screen.log
- * and vslop-display-calls.log (vslop-vdd's layout calls) next to the exe,
+ * is length-checked before use. Logs: vslop-service.log, vslop-screen.log,
+ * vslop-sound.log and vslop-display-calls.log (vslop-vdd's layout calls) next to the exe,
  * each kept under 2 MB.
  *
  * usage: vslop-screen -install | -uninstall    (elevated; the service)
@@ -91,6 +94,7 @@
 #include "core/fastview_proto.h"
 #include "screen_core.h"
 #include "screen_dup.h"
+#include "screen_sound.h"
 
 #define AF_HYPERV_ 34
 #define HV_PROTOCOL_RAW_ 1
@@ -1330,8 +1334,8 @@ static void send_logs(void)
     hv[MAX_PATH + 31] = 0;
     if (GetFileAttributesW(hv) == INVALID_FILE_ATTRIBUTES)
         return;
-    const wchar_t *files[3] = {L"vslop-service.log", L"vslop-screen.log", L"vslop-display-calls.log"};
-    for (int i = 0; i < 3; i++) {
+    const wchar_t *files[4] = {L"vslop-service.log", L"vslop-screen.log", L"vslop-display-calls.log", L"vslop-sound.log"};
+    for (int i = 0; i < 4; i++) {
         wchar_t cmd[MAX_PATH * 3];
         _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" text \"%ls%ls\"", hv, g_dir, files[i]);
         cmd[MAX_PATH * 3 - 1] = 0;
@@ -1722,6 +1726,38 @@ static void send_sas(void)
     logf_("service: Ctrl+Alt+Del: %s\n", fn ? "SendSAS called" : "sas.dll SendSAS not found");
 }
 
+/* The sound process (-sound, screen_sound.c): one in the console session,
+ * started again when it ended, later each time if it does not last. */
+static HANDLE g_sound;
+static void sound_keep(DWORD sid)
+{
+    static DWORD in_sid;
+    static ULONGLONG started, next;
+    static int quick;
+    ULONGLONG now = GetTickCount64();
+    if (g_sound && (sid != in_sid || WaitForSingleObject(g_sound, 0) == WAIT_OBJECT_0)) {
+        DWORD code = 0;
+        GetExitCodeProcess(g_sound, &code);
+        if (code == STILL_ACTIVE)
+            TerminateProcess(g_sound, 0);
+        CloseHandle(g_sound);
+        g_sound = NULL;
+        quick = sid == in_sid && now - started < 30000 ? quick + 1 : 0;
+        next = now + (quick > 5 ? 60000u : 1000u * (unsigned)quick);
+        logf_("service: sound process in session %lu ended after %llu ms (0x%08lx)\n", (unsigned long)in_sid, now - started,
+              (unsigned long)code);
+    }
+    if (g_sound || now < next)
+        return;
+    wchar_t cmd[MAX_PATH * 3];
+    _snwprintf(cmd, MAX_PATH * 3 - 1, L"\"%ls\" -sound -log \"%lsvslop-sound.log\"", g_self, g_dir);
+    cmd[MAX_PATH * 3 - 1] = 0;
+    g_sound = launch_in_session(sid, cmd, 0);
+    in_sid = sid;
+    started = now;
+    next = now + 5000;
+}
+
 static void WINAPI svc_main(DWORD argc, wchar_t **argv)
 {
     (void)argc;
@@ -1748,6 +1784,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
          * fast view; the virtual monitor's device stays off */
         logf_("service: not an HCS VM (no Hyper-V Video): idle\n");
         run_vdd(L"disable", 20000);
+        run_vdd(L"sound-disable", 20000); /* a speaker nobody hears must not be the default output there */
         svc_status(SERVICE_RUNNING, 0);
         /* looked at again: the service can start before the device does
          * (every second for 2 minutes, then every 30 s) */
@@ -1806,6 +1843,7 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
         DWORD sid = WTSGetActiveConsoleSessionId();
         if (sid == 0xffffffffu)
             continue;
+        sound_keep(sid);
         /* the capture process: one, in the console session */
         if (agent && (sid != agent_sid || WaitForSingleObject(agent, 0) == WAIT_OBJECT_0)) {
             DWORD code = 0;
@@ -1946,6 +1984,10 @@ static void WINAPI svc_main(DWORD argc, wchar_t **argv)
     if (agent) {
         TerminateProcess(agent, 0);
         CloseHandle(agent);
+    }
+    if (g_sound) {
+        TerminateProcess(g_sound, 0);
+        CloseHandle(g_sound);
     }
     /* stop or shutdown: Hyper-V Video for the next boot */
     vdd_in_session(WTSGetActiveConsoleSessionId(), L"off", 12000);
@@ -2256,6 +2298,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             mode = 3;
         else if (!wcscmp(argv[i], L"-restart-service"))
             mode = 4;
+        else if (!wcscmp(argv[i], L"-sound"))
+            mode = 5; /* started by the service too */
         else if (!wcscmp(argv[i], L"-log") && i + 1 < argc)
             wcsncpy(logpath, argv[++i], MAX_PATH);
     }
@@ -2278,13 +2322,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         return svc_install(mode == 2);
     }
     if (!logpath[0])
-        _snwprintf(logpath, MAX_PATH, L"%ls%ls", g_dir, mode == 1 ? L"vslop-service.log" : L"vslop-screen.log");
-    if (g_agent || mode == 1) { /* appended (a process per desktop, the service's runs); kept under 2 MB */
+        _snwprintf(logpath, MAX_PATH, L"%ls%ls", g_dir, mode == 1 ? L"vslop-service.log" : mode == 5 ? L"vslop-sound.log" : L"vslop-screen.log");
+    if (g_agent || mode == 1 || mode == 5) { /* appended (a process per desktop, the service's runs); kept under 2 MB */
         WIN32_FILE_ATTRIBUTE_DATA fa;
         if (GetFileAttributesExW(logpath, GetFileExInfoStandard, &fa) && (fa.nFileSizeHigh || fa.nFileSizeLow > (2u << 20)))
             DeleteFileW(logpath);
     }
-    g_log = _wfopen(logpath, mode == 1 || g_agent ? L"a" : L"w");
+    g_log = _wfopen(logpath, mode == 1 || mode == 5 || g_agent ? L"a" : L"w");
     if (g_agent) {
         DWORD sid = 0;
         ProcessIdToSessionId(GetCurrentProcessId(), &sid);
@@ -2307,6 +2351,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         if (g_log)
             fclose(g_log);
         return 0;
+    }
+    if (mode == 5) {
+        run_vdd(L"sound-enable", 20000); /* off under vslop's own engine; here so the screen does not wait for it */
+        return sound_main(seconds);
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     InitializeCriticalSection(&g_send_lock);

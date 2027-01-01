@@ -205,6 +205,23 @@ for i, extra in enumerate(("../evil.dll", "sub/MttVDD.dll", "other.exe")):
         continue
     raise AssertionError("%s accepted" % extra)
 print("vdd ok")
+assert lock["vad"]["url"].startswith("https://github.com/jamesstringer90/appsandbox/releases/download/v" + lock["vad"]["version"] + "/"), lock["vad"]
+assert len({i["file"] for i in lock.values()}) == len(lock), "two downloads with one file name"
+def vad_zip(path, names, size=3):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in names:
+            z.writestr(n, b"x" * size)
+    return path
+full = ["drivers\\" + n for n in m.VAD_FILES] + ["AppSandbox.exe", "..\\evil.sys"]
+m.extract_vad(vad_zip(os.path.join(b, "vad.zip"), full), os.path.join(b, "vad"))
+assert sorted(os.listdir(os.path.join(b, "vad"))) == sorted(m.VAD_FILES) and not os.path.exists(os.path.join(b, "evil.sys"))
+for i, (names, size) in enumerate(((full[1:], 3), (full, m.VAD_FILE_MAX + 1), (full, 0), (full + ["drivers/AppSandboxVAD.sys"], 3))):
+    try:
+        m.extract_vad(vad_zip(os.path.join(b, "vbad%d.zip" % i), names, size), os.path.join(b, "vbad%d" % i))
+    except SystemExit:
+        continue
+    raise AssertionError("vad zip %d accepted" % i)
+print("vad ok")
 EOF
 echo "guest gpup: disc VDD checks ok"
 
@@ -229,6 +246,9 @@ if command -v wine >/dev/null && [ -e build/vslop-vdd.exe ] && [ -e build/vslop-
     grep -q 'usage: vslop-vdd install' "$B/out" || fail "vslop-vdd usage"
     timeout 120 wine "$W/vslop-vdd.exe" on 100 100 > "$B/out" 2>&1 && fail "vslop-vdd took 100x100"
     grep -q 'W 640..7680' "$B/out" || fail "vslop-vdd range message"
+    timeout 120 wine "$W/vslop-vdd.exe" sound-status > "$B/out" 2>&1 && fail "vslop-vdd sound-status found a sound card"
+    grep -q 'status: 0 device(s) Root.AppSandboxVAD' "$B/out" || { cat "$B/out"; fail "vslop-vdd sound-status"; }
+    timeout 120 wine "$W/vslop-vdd.exe" sound-nonsense > "$B/out" 2>&1 && fail "vslop-vdd sound-nonsense exited 0"
     # port 1 on loopback: nobody listens
     VSLOP_FV_TCP=1 timeout 120 wine "$W/vslop-screen.exe" -seconds 2 -log "Z:$W/s.log" > "$B/out" 2>&1 ||
         fail "vslop-screen -seconds 2 exit $?"

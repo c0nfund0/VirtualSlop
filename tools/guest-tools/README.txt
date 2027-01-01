@@ -76,6 +76,10 @@ Licences
     https://github.com/VirtualDrivers/Virtual-Display-Driver (its driver
     derives from Microsoft's IddSampleDriver, MS-PL; only the signed
     binaries are on this disc, unchanged)
+  App Sandbox Virtual Audio (windows\vad): MIT, windows\vad\
+    LICENSE-AppSandbox.txt; sources at
+    https://github.com/jamesstringer90/appsandbox, tools/vad (only the
+    signed driver is on this disc, unchanged)
   The scripts, vslop-agent, vslop-screen and vslop-vdd on this disc:
     GPL-3.0-or-later, part of vslop (sources: tools/guest-agent in vslop's
     repository). linux/gpup's dxgkrnl build files: GPL-2.0-or-later (see

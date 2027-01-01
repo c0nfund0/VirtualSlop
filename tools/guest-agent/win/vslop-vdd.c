@@ -33,6 +33,11 @@
  *   vslop-vdd enable | disable         turn the virtual monitor's device on
  *                                      or off (persistent)
  *   vslop-vdd remove                   remove the Root\MttVDD devices
+ *   vslop-vdd sound-install DIR\AppSandboxVAD.inf | sound-status |
+ *             sound-enable | sound-disable | sound-remove
+ *                                      the same for the virtual sound card
+ *                                      (Root\AppSandboxVAD, App Sandbox
+ *                                      Virtual Audio, MIT; windows\vad)
  *   W 640..7680, H 480..4320, HZ 0..1000.
  *
  * Exit code 0 on success. Output is plain text for the service's log.
@@ -56,7 +61,19 @@
 #include <wchar.h>
 #include <stdarg.h>
 
-#define HWID L"Root\\MttVDD"
+/* The root devices this program installs: the virtual monitor (every
+ * command without a prefix) and the virtual sound card (sound-...) */
+struct vdev {
+    GUID class;
+    const wchar_t *hwid;  /* ends in two NULs: also the device's hardware ID list */
+    DWORD hwid_size;      /* bytes, both NULs included */
+    const wchar_t *name;
+};
+static const struct vdev dev_display = {
+    {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}}, L"Root\\MttVDD\0", sizeof L"Root\\MttVDD\0", L"Display"};
+static const struct vdev dev_sound = {
+    {0x4d36e96c, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}}, L"Root\\AppSandboxVAD\0", sizeof L"Root\\AppSandboxVAD\0", L"Media"};
+static const struct vdev *vdev = &dev_display;
 
 /* the display-calls log */
 static void calllog(const wchar_t *fmt, ...)
@@ -114,12 +131,10 @@ static LONG sdc_extend(void)
     return r;
 }
 
-static const GUID display_class = {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
-
-/* calls fn for each present-or-not device whose hardware IDs include HWID */
+/* calls fn for each present-or-not device whose hardware IDs include vdev's */
 static int for_vdd(int (*fn)(HDEVINFO, SP_DEVINFO_DATA *))
 {
-    HDEVINFO set = SetupDiGetClassDevsW(&display_class, NULL, NULL, 0);
+    HDEVINFO set = SetupDiGetClassDevsW(&vdev->class, NULL, NULL, 0);
     if (set == INVALID_HANDLE_VALUE)
         return 0;
     int n = 0;
@@ -132,7 +147,7 @@ static int for_vdd(int (*fn)(HDEVINFO, SP_DEVINFO_DATA *))
             continue;
         ids[1022] = ids[1023] = 0;
         for (wchar_t *p = ids; *p; p += wcslen(p) + 1) {
-            if (!_wcsicmp(p, HWID)) {
+            if (!_wcsicmp(p, vdev->hwid)) {
                 n++;
                 if (fn)
                     fn(set, &dd);
@@ -214,24 +229,23 @@ static int do_install(const wchar_t *inf)
     }
     int have = for_vdd(NULL);
     if (!have) {
-        HDEVINFO set = SetupDiCreateDeviceInfoList(&display_class, NULL);
+        HDEVINFO set = SetupDiCreateDeviceInfoList(&vdev->class, NULL);
         SP_DEVINFO_DATA dd = {.cbSize = sizeof dd};
-        static const wchar_t ids[] = HWID L"\0";
         BOOL ok = set != INVALID_HANDLE_VALUE &&
-                  SetupDiCreateDeviceInfoW(set, L"Display", &display_class, NULL, NULL, DICD_GENERATE_ID, &dd) &&
-                  SetupDiSetDeviceRegistryPropertyW(set, &dd, SPDRP_HARDWAREID, (const BYTE *)ids, sizeof ids) &&
+                  SetupDiCreateDeviceInfoW(set, vdev->name, &vdev->class, NULL, NULL, DICD_GENERATE_ID, &dd) &&
+                  SetupDiSetDeviceRegistryPropertyW(set, &dd, SPDRP_HARDWAREID, (const BYTE *)vdev->hwid, vdev->hwid_size) &&
                   SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set, &dd);
         DWORD e = ok ? 0 : GetLastError();
-        wprintf(L"install: root device %ls: %ls (0x%08lx)\n", HWID, ok ? L"made" : L"FAILED", (unsigned long)e);
+        wprintf(L"install: root device %ls: %ls (0x%08lx)\n", vdev->hwid, ok ? L"made" : L"FAILED", (unsigned long)e);
         if (set != INVALID_HANDLE_VALUE)
             SetupDiDestroyDeviceInfoList(set);
         if (!ok)
             return 1;
     } else {
-        wprintf(L"install: root device %ls exists (%d)\n", HWID, have);
+        wprintf(L"install: root device %ls exists (%d)\n", vdev->hwid, have);
     }
     BOOL reboot = FALSE;
-    BOOL ok = UpdateDriverForPlugAndPlayDevicesW(NULL, HWID, full, INSTALLFLAG_FORCE, &reboot);
+    BOOL ok = UpdateDriverForPlugAndPlayDevicesW(NULL, vdev->hwid, full, INSTALLFLAG_FORCE, &reboot);
     DWORD e = ok ? 0 : GetLastError();
     wprintf(L"install: driver %ls: %ls (0x%08lx%ls%ls)%ls\n", full, ok ? L"installed" : L"FAILED",
             (unsigned long)e, *explain(e) ? L", " : L"", explain(e), reboot ? L", restart needed" : L"");
@@ -554,14 +568,51 @@ static int mode_args(int argc, wchar_t **argv, DWORD *w, DWORD *h, DWORD *hz)
     return 1;
 }
 
+/* sound-install INF, sound-status, sound-enable, sound-disable,
+ * sound-remove: 2 = no such command. enable does nothing to a running
+ * device: programs playing would lose it. */
+static int do_sound(int argc, wchar_t **argv)
+{
+    const wchar_t *what = argv[1] + 6;
+    vdev = &dev_sound;
+    if (!wcscmp(what, L"install") && argc >= 3)
+        return do_install(argv[2]);
+    if (!wcscmp(what, L"status")) {
+        int n = for_vdd(show);
+        wprintf(L"status: %d device(s) %ls\n", n, vdev->hwid);
+        return n ? 0 : 1;
+    }
+    if (!wcscmp(what, L"enable") || !wcscmp(what, L"disable")) {
+        int on = !wcscmp(what, L"enable");
+        for_vdd(is_started);
+        int n = g_started == on ? for_vdd(NULL) : 0;
+        if (!n) {
+            g_state_change = on ? DICS_ENABLE : DICS_DISABLE;
+            n = for_vdd(set_state);
+        }
+        wprintf(L"sound-%ls: %d device(s)\n", what, n);
+        return n && !g_state_fail ? 0 : 1;
+    }
+    if (!wcscmp(what, L"remove")) {
+        wprintf(L"remove: %d device(s)\n", for_vdd(del));
+        return 0;
+    }
+    return 2;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc >= 2 && !wcsncmp(argv[1], L"sound-", 6)) {
+        int r = do_sound(argc, argv);
+        if (r != 2)
+            return r;
+    }
     if (argc >= 3 && !wcscmp(argv[1], L"install"))
         return do_install(argv[2]);
     if (argc >= 2 && !wcscmp(argv[1], L"status")) {
         int n = for_vdd(show);
-        wprintf(L"status: %d device(s) %ls\n", n, HWID);
+        wprintf(L"status: %d device(s) %ls\n", n, vdev->hwid);
         list_displays();
         return n ? 0 : 1;
     }
@@ -611,6 +662,7 @@ int wmain(int argc, wchar_t **argv)
         wprintf(L"remove: %d device(s)\n", n);
         return 0;
     }
-    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | off | rdp | enable | disable | remove\n");
+    fwprintf(stderr, L"usage: vslop-vdd install DIR\\MttVDD.inf | status | modes | primary [W H [HZ]] | on [W H [HZ]] | off | rdp | enable | disable | remove\n"
+                     L"       vslop-vdd sound-install DIR\\AppSandboxVAD.inf | sound-status | sound-enable | sound-disable | sound-remove\n");
     return 2;
 }
