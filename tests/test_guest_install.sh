@@ -70,6 +70,7 @@ cat > "$S/pkill" <<'EOF'
 echo "pkill $*" >> "$STUBLOG"
 exit 1
 EOF
+printf '#!/bin/sh\nexit 0\n' > "$S/xclip"   # there on some hosts only: only wl-clipboard is to be missing
 chmod 755 "$S"/*
 for p in dnf zypper pacman apk; do command -v $p >/dev/null && fail "the test assumes apt-get, but $p is here"; done
 
