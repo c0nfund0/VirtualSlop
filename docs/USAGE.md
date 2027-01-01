@@ -119,6 +119,7 @@ reaches the guest:
 | W | Send the guest a Windows key (its Start menu; 0.5) |
 | D | Insert the guest tools disc into the CD drive (0.5) |
 | S | Seamless mode on / off: the guest's windows on the host's desktop (0.7, Windows hosts, native engine) |
+| drag (left mouse button) | In seamless mode: move the guest's windows together |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
 them); Right Ctrl alone or Right Ctrl+Home do.
@@ -2754,12 +2755,25 @@ what a hostile guest can and cannot do: SECURITY.md "Guest agent".
 
 View > Seamless mode (Host+S) shows the guest's windows on the host's
 desktop without the rest of the guest's screen: the VM window loses its
-frame and menu bar, moves to the top-left corner of the monitor it is on
-at the guest screen's size (one guest pixel to one host pixel, cut at the
-monitor's edge), and only the parts where the guest has windows -
+frame and menu bar, takes the guest screen's size (one guest pixel to one
+host pixel) and only the parts where the guest has windows -
 including its own taskbar - show. Clicks beside them reach the host's
 desktop and programs; click a guest window to type into it. Host+S again
 brings the normal window back.
+
+The picture stays where it was when you switch seamless mode on, so put
+the window in its place first; if the guest's screen would reach past the
+monitor's edge, it moves just far enough to fit (a guest screen larger
+than the monitor hangs over the edge). To move it later, hold the host key
+and drag any of the guest's windows with the left mouse button: all of
+them move together, to another monitor too, and the guest sees nothing of
+it. Esc during the drag puts them back (with a Ctrl key as the host key,
+let that go first: Ctrl+Esc is Windows' Start menu); with the Windows key
+as the host key, click a guest window first. A part of a guest window
+always stays on a screen. The normal window then comes back where you
+moved the picture to, and seamless mode starts there again. To move one
+guest window alone, drag its title bar as usual; it stays within the
+guest's screen.
 
 It needs the 0.7 guest tools' agent running in the guest, a USB or
 virtio tablet (`-usb` or `-virtio-input`: the mouse is never captured in

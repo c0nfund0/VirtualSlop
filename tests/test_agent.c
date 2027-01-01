@@ -25,7 +25,7 @@
  *    middle), the cap on files from the guest per run;
  *  - seamless mode (test_seamless): WIN_LIST's codec with hostile bodies,
  *    lists taken only while watching, WIN_WATCH again after a reconnect,
- *    ui_seamless.h's refusals and clipping.
+ *    ui_seamless.h's refusals, clipping, placing and drag.
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
 #define _GNU_SOURCE   /* struct ucred (clip_x11.h) */
@@ -1352,6 +1352,75 @@ static uint32_t wl_body(uint8_t *b, uint32_t seq, uint16_t sw, uint16_t sh, uint
         for (int k = 0; k < 4; k++) agp_p32(b + 12 + 16 * i + 4 * (uint32_t)k, (uint32_t)r[i][k]);
     return 12 + 16u * cnt;
 }
+/* where the picture lies (ui_seam_place(), ui_seam_keep()) */
+static int sp_at(int x, int y, int w, int h, int ex, int ey)
+{
+    static const UiSeamRect mon = { 1920, 0, 1920, 1080 }, work = { 1920, 0, 1920, 1040 };   /* the right one of two, a taskbar below */
+    ui_seam_place(&x, &y, w, h, &mon, &work);
+    if (x != ex || y != ey) fprintf(stderr, "placed at %d,%d\n", x, y);
+    return x == ex && y == ey;
+}
+static void test_seam_place(void)
+{
+    CHECK(sp_at(2100, 130, 1280, 800, 2100, 130), "it fits where it is: not moved");
+    CHECK(sp_at(2100, 400, 1280, 800, 2100, 240), "its bottom below the work area: up, no further than needed");
+    CHECK(sp_at(3000, -20, 1280, 800, 2560, 0), "past the right edge and the top: back on the monitor");
+    CHECK(sp_at(1800, 100, 1280, 800, 1920, 100), "its left edge on the next monitor: onto its own");
+    CHECK(sp_at(2000, 31, 1280, 1080, 2000, 0), "as high as the monitor: under the host's taskbar, x kept");
+    CHECK(sp_at(2000, 50, 2560, 1440, 1920, 0), "larger than the monitor: from its corner");
+    CHECK(sp_at(1700, -100, 2560, 1440, 1700, -100), "larger, already covering the monitor: not moved");
+}
+static void test_seam_keep(void)
+{
+    static UiSeam s;
+    static const UiSeamRect scr[2] = { { 0, 0, 1920, 1080 }, { 1920, 200, 1280, 1024 } };
+    int x = 300, y = 200;
+    memset(&s, 0, sizeof s);
+    s.n = -1;
+    CHECK(!ui_seam_keep(&s, 800, 600, scr, 2, &x, &y) && x == 300 && y == 200, "on a screen: left alone");
+    x = -5000; y = 100;
+    CHECK(ui_seam_keep(&s, 800, 600, scr, 2, &x, &y) && x == UI_SEAM_GRIP - 800 && y == 100, "off the left: a grip stays (%d,%d)", x, y);
+    x = 9000; y = 9000;
+    CHECK(ui_seam_keep(&s, 800, 600, scr, 2, &x, &y) && x == 3200 - UI_SEAM_GRIP && y == 1224 - UI_SEAM_GRIP, "off the far corner: the nearer screen (%d,%d)", x, y);
+    /* only the guest's windows count, not the empty guest screen around them */
+    s.n = 2;
+    s.r[0] = (UiSeamRect){ 600, 400, 200, 100 }; s.r[1] = (UiSeamRect){ 0, 580, 800, 20 };
+    x = 1500; y = 1060;
+    CHECK(ui_seam_keep(&s, 800, 600, scr, 2, &x, &y) && x == 1500 && y == 1224 - UI_SEAM_GRIP - 400, "the window up onto the second screen (%d,%d)", x, y);
+    x = 1500; y = 700;
+    CHECK(!ui_seam_keep(&s, 800, 600, scr, 2, &x, &y), "one window on a screen is enough");
+    s.n = 1; s.r[0] = (UiSeamRect){ 10, 10, 20, 5 };
+    x = -500; y = -500;
+    CHECK(ui_seam_keep(&s, 800, 600, scr, 2, &x, &y) && x == -10 && y == -10, "a window smaller than the grip: all of it (%d,%d)", x, y);
+    s.n = 0; x = -5000;
+    CHECK(!ui_seam_keep(&s, 800, 600, scr, 2, &x, &y) && x == -5000, "no guest windows: nothing to keep");
+    s.n = -1;
+    CHECK(!ui_seam_keep(&s, 800, 600, scr, 0, &x, &y) && x == -5000, "no screens: left alone");
+}
+static void test_seam_drag(void)
+{
+    UiSeamDrag d;
+    memset(&d, 0, sizeof d);
+#define SD(ev, host, held, px, py) ui_seam_drag(&d, ev, host, held, px, py, 100, 50)
+    CHECK(SD(UI_SD_DOWN, 0, 1, 500, 500) == UI_SD_PASS && SD(UI_SD_MOVE, 0, 1, 510, 500) == UI_SD_PASS && SD(UI_SD_UP, 0, 0, 510, 500) == UI_SD_PASS &&
+          SD(UI_SD_OTHER, 0, 0, 0, 0) == UI_SD_PASS && SD(UI_SD_ESC, 0, 0, 0, 0) == UI_SD_PASS, "no host key: the guest's click and drag");
+    CHECK(SD(UI_SD_DOWN, 1, 1, 500, 500) == UI_SD_EAT && SD(UI_SD_MOVE, 0, 1, 530, 480) == UI_SD_TO && d.x == 130 && d.y == 30, "dragged by 30,-20");
+    CHECK(SD(UI_SD_OTHER, 0, 1, 0, 0) == UI_SD_EAT && d.state == UI_SEAM_DRAG, "another button or the wheel meanwhile: eaten");
+    CHECK(SD(UI_SD_UP, 0, 0, 540, 500) == UI_SD_TO && d.x == 140 && d.y == 50 && !d.state, "the button-up: the last step");
+    CHECK(SD(UI_SD_UP, 0, 0, 0, 0) == UI_SD_PASS, "over: the guest's again");
+    SD(UI_SD_DOWN, 1, 1, 500, 500); SD(UI_SD_MOVE, 0, 1, 900, 900);
+    CHECK(SD(UI_SD_ESC, 0, 1, 0, 0) == UI_SD_TO && d.x == 100 && d.y == 50, "Esc: back where it began");
+    CHECK(SD(UI_SD_ESC, 0, 1, 0, 0) == UI_SD_PASS && SD(UI_SD_MOVE, 0, 1, 1, 1) == UI_SD_EAT && SD(UI_SD_UP, 0, 0, 1, 1) == UI_SD_EAT && !d.state,
+          "then the rest up to the button-up eaten, the picture still");
+    SD(UI_SD_DOWN, 1, 1, 500, 500);
+    CHECK(SD(UI_SD_LOST, 0, 0, 0, 0) == UI_SD_PASS && d.state == UI_SEAM_WAIT && SD(UI_SD_MOVE, 0, 0, 1, 1) == UI_SD_PASS && !d.state,
+          "capture lost, the button let go elsewhere: over at the next move");
+    SD(UI_SD_DOWN, 1, 1, 500, 500); SD(UI_SD_LOST, 0, 0, 0, 0);
+    CHECK(SD(UI_SD_DOWN, 0, 1, 5, 5) == UI_SD_PASS && !d.state, "... or at the next press, which is the guest's");
+    SD(UI_SD_DOWN, 1, 1, 500, 500);
+    CHECK(SD(UI_SD_MOVE, 0, 0, 900, 900) == UI_SD_PASS && !d.state, "a move without the button: the button-up was missed, no jump");
+#undef SD
+}
 static void test_seamless(void)
 {
     static uint8_t b[AGP_WINLIST_MAX + 64];
@@ -1454,6 +1523,9 @@ static void test_seamless(void)
         ui_seam_fit(NULL, 1920, 1080, &c);
         CHECK(c.n == 0, "no list: no rectangles");
     }
+    test_seam_place();
+    test_seam_keep();
+    test_seam_drag();
 
     /* the host agent: lists only while watching */
     BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
