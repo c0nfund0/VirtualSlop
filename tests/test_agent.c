@@ -1524,6 +1524,13 @@ static void test_seamless(void)
             CHECK(n == 4 && wl_list(gv, gp, n, 2560, 800, &g) == 1 && g.r[0].x == 80 && g.r[0].y == 35 && g.r[0].w == 1190 && g.r[0].h == 753,
                   "GNOME, two monitors: one window in its place, its shadow cut, no desktops, none minimized (%u)", g.n);
         }
+        {   /* every window closed or minimized: the whole screen, never an empty list */
+            static AgpWinList g;
+            WlWin gv = { .id = 1, .placed = 1, .x = 5, .y = 5, .w = 50, .h = 50 };
+            WlProp gp = { .id = 1, .hidden = 1 };
+            CHECK(wl_list(&gv, &gp, 1, 1280, 800, &g) == 1 && g.r[0].w == 1280 && g.r[0].h == 800 && !g.r[0].x &&
+                  wl_list(&gv, &gp, 0, 1280, 800, &g) == 1 && g.r[0].h == 800, "no window to show: the whole screen");
+        }
         {   /* hostile xprop text */
             WlProp q;
             wl_parse_xprop("_NET_FRAME_EXTENTS(CARDINAL) = 1, 2, 3\n_GTK_FRAME_EXTENTS(CARDINAL) = -1, 0, 0, 999999999999999999999\n"

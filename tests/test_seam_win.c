@@ -260,6 +260,15 @@ static void test_drag(void)
     list(1, 0, 0, 100, 100);
     seam_tick(W);
     CHECK(rect().left + 100 == UI_SEAM_GRIP, "only a window off the screen is left: shifted into reach (%ld)", (long)rect().left);
+    /* every window closed or minimized (an older agent's empty list): the whole screen, not an invisible window */
+    st_l.n = 0; st_gen++;
+    seam_tick(W);
+    HRGN rg = CreateRectRgn(0, 0, 0, 0);
+    RECT box = { 0, 0, 0, 0 };
+    int kind = GetWindowRgn(W, rg);
+    GetRgnBox(rg, &box);
+    DeleteObject(rg);
+    CHECK(kind == SIMPLEREGION && box.right == st_gw && box.bottom == st_gh, "no guest window: the whole screen shows (%d: %ldx%ld)", kind, (long)box.right, (long)box.bottom);
     seam_set(W, 0, NULL);
 }
 

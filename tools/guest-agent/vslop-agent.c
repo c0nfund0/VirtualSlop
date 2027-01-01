@@ -1148,23 +1148,35 @@ static int clock_set(uint64_t sec, uint32_t nsec)
 }
 
 /* "Send to > VirtualSlop host" for this user: a shortcut to this program
- * with "send" (idempotent). */
+ * with "send", and this program's icon. One that is there already only gets
+ * the icon if it has none (made by an agent before 0.7, whose program had
+ * no icon to show). */
 static void sendto_shortcut(void)
 {
     WCHAR *st = NULL, exe[MAX_PATH], lnk[MAX_PATH + 64];
     if (FAILED(SHGetKnownFolderPath(&FOLDERID_SendTo, 0, NULL, &st))) return;
     swprintf(lnk, sizeof lnk / sizeof lnk[0], L"%ls\\VirtualSlop host.lnk", st);
     CoTaskMemFree(st);
-    if (GetFileAttributesW(lnk) != INVALID_FILE_ATTRIBUTES) return;
+    int there = GetFileAttributesW(lnk) != INVALID_FILE_ATTRIBUTES;
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return;
     IShellLinkW *sl = NULL;
     if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl))) return;
-    sl->lpVtbl->SetPath(sl, exe);
-    sl->lpVtbl->SetArguments(sl, L"send");
-    sl->lpVtbl->SetDescription(sl, L"Send to the vslop host's transfer folder");
     IPersistFile *pf = NULL;
     if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
-        pf->lpVtbl->Save(pf, lnk, TRUE);
+        WCHAR ico[MAX_PATH] = L"";
+        int k = 0, ok = 1;
+        if (there) ok = SUCCEEDED(pf->lpVtbl->Load(pf, lnk, STGM_READWRITE)) &&
+                        SUCCEEDED(sl->lpVtbl->GetIconLocation(sl, ico, MAX_PATH, &k)) && !ico[0];
+        else {
+            sl->lpVtbl->SetPath(sl, exe);
+            sl->lpVtbl->SetArguments(sl, L"send");
+            sl->lpVtbl->SetDescription(sl, L"Send to the vslop host's transfer folder");
+        }
+        if (ok) {
+            sl->lpVtbl->SetIconLocation(sl, exe, 0);
+            if (SUCCEEDED(pf->lpVtbl->Save(pf, lnk, TRUE)))
+                SHChangeNotify(there ? SHCNE_UPDATEITEM : SHCNE_CREATE, SHCNF_PATHW, lnk, NULL);
+        }
         pf->lpVtbl->Release(pf);
     }
     sl->lpVtbl->Release(sl);
@@ -2607,18 +2619,19 @@ static int win_get(AgpWinList *l)
     long cur = -2;
     if (run_io(ad, NULL, 0, &d, &dn) == 0 && d) cur = wl_cur_desktop(d);
     free(d); d = NULL;
-    int ok = run_io(al, NULL, 0, &o, &on) == 0 && o;
+    int ok = cur >= 0 && run_io(al, NULL, 0, &o, &on) == 0 && o;   /* no current desktop: the last list stays */
     uint32_t n = ok ? wl_parse_wmctrl(o, cur, v) : 0;
     free(o);
     if (!ok || run_io(at, NULL, 0, &d, &dn) != 0 || !d) { free(d); return 0; }
     wl_parse_tree(d, v, n);
     free(d);
     /* xprop: a new window, one with a new size (maximized: another frame),
-     * and one more each poll in turn (minimized: its size stays) */
+     * one that was minimized (restored: it must show at once), and one
+     * more each poll in turn (minimized: its size stays) */
     for (uint32_t i = 0; i < n; i++) {
         uint32_t k = 0;
         while (k < nold && old[k].id != v[i].id) k++;
-        if (k < nold && old[k].w == v[i].w && old[k].h == v[i].h && i != (uint32_t)polls % n) { prop[i] = old[k]; continue; }
+        if (k < nold && !old[k].hidden && old[k].w == v[i].w && old[k].h == v[i].h && i != (uint32_t)polls % n) { prop[i] = old[k]; continue; }
         win_props(&v[i], &prop[i]);
     }
     memcpy(old, prop, n * sizeof *old);

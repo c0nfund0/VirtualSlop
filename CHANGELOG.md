@@ -350,6 +350,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   transfer before needs that line. The clipboard stays on.
 
 ### Fixed
+- Seamless mode: the window no longer vanishes when the guest has no
+  window open (all closed or minimized): the guest's whole screen shows.
+  A window restored in a Linux guest shows at once.
+- Windows guests: "Send to > VirtualSlop host" shows the vslop icon.
 - Seamless mode with a Linux guest: the guest's windows were cut out at
   the wrong place (a window at 70,27 as if at 140,54), and with two
   monitors the whole desktop stayed visible. The guest agent now takes

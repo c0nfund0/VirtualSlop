@@ -200,7 +200,8 @@ static void wl_parse_xprop(const char *t, WlProp *p)
  * shadow (p[i], the same order), on a screen of sw x sh. Left out: one the
  * tree does not have (just closed), a minimized one, and the desktop's own
  * (the file manager's, one per monitor; without xprop: a sticky one that
- * covers the whole screen). Returns the number. */
+ * covers the whole screen). None left: the whole screen, for an empty list
+ * would make the host's window invisible. Returns the number. */
 static uint32_t wl_list(const WlWin *v, const WlProp *p, uint32_t n, int sw, int sh, AgpWinList *l)
 {
     l->n = 0;
@@ -215,6 +216,11 @@ static uint32_t wl_list(const WlWin *v, const WlProp *p, uint32_t n, int sw, int
         AgpRect *r = &l->r[l->n++];
         r->x = (int32_t)(v[i].x - k[0]); r->y = (int32_t)(v[i].y - k[2]);
         r->w = (uint32_t)w; r->h = (uint32_t)h;
+    }
+    if (!l->n) {
+        l->r[0].x = l->r[0].y = 0;
+        l->r[0].w = (uint32_t)sw; l->r[0].h = (uint32_t)sh;
+        l->n = 1;
     }
     return l->n;
 }

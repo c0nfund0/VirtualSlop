@@ -250,8 +250,10 @@ AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 # Hardened like vslop; the Linux one as a static PIE (ASLR without a loader).
 $(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
-$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
+$(B)/agent_res.o: tools/guest-agent/vslop-agent.rc src/vslop.ico src/versioninfo.rc src/version.h $(VER_H) | $(B)
+	$(WINDRES) -Isrc $(VERSION_CF) tools/guest-agent/vslop-agent.rc -O coff -o $@
+$(B)/vslop-agent.exe: $(AGENT_SRCS) $(B)/agent_res.o src/ctl/agent_proto.h tools/guest-agent/winlist_x11.h tools/guest-agent/clip_x11.h src/version.h $(VER_STAMP) | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(B)/agent_res.o $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi -lwtsapi32 -ladvapi32
 	python3 tools/pe_swaprun.py $@
 # The HCS engine's guest side for Windows guests (docs/HCS_ENGINE.md "The
 # fast view"): the VSlopScreen service and the Virtual Display Driver's

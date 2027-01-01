@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// vslop-agent.exe's resources: the program icon (the one "Send to >
+// VirtualSlop host" shows) and VERSIONINFO
+#include <winuser.h>
+1 ICON "vslop.ico"
+
+#define VI_DESCRIPTION "vslop guest agent"
+#define VI_FILENAME "vslop-agent.exe"
+#include "versioninfo.rc"

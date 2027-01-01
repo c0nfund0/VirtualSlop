@@ -208,6 +208,10 @@ static void seam_shape(HWND h)
     }
     UiSeam s;
     ui_seam_fit(&l, seam.gw, seam.gh, &s);
+    if (!s.n) {   /* no window open: the guest's whole screen, or nothing would be left to see or click */
+        const UiSeamRect all = { 0, 0, seam.gw, seam.gh };
+        s.r[s.n++] = all;
+    }
     if (s.n == seam.last.n && s.hash == seam.last.hash) return;
     seam.last = s;
     seam.check = 1;
