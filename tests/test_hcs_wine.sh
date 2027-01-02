@@ -16,6 +16,7 @@
 # covers: src/host/hcs_win.c src/host/hcn_win.c src/core/hcs_doc.c src/vslop.c
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/hcs-wine"; . tests/tidy.sh
 MINGW=x86_64-w64-mingw32-gcc
 if [ "$HCS_WINE" = 0 ] || ! command -v wine >/dev/null || ! command -v $MINGW >/dev/null || ! command -v qemu-img >/dev/null ||
    [ ! -f build/vslop.exe ]; then
@@ -24,6 +25,7 @@ fi
 B=build/hcs-wine
 mkdir -p $B/win $B/vm
 export WINEPREFIX="$PWD/$B/prefix" WINEDEBUG=-all
+trap 'wineserver -k 2>/dev/null || true' EXIT   # (a prefix of its own)
 [ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computecore.dll" tests/stub_computecore.c
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computenetwork.dll" tests/stub_computenetwork.c -lole32

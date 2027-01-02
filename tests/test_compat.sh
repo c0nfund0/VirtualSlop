@@ -22,6 +22,7 @@
 # 3-6 need /dev/kvm (else skipped, as 2 without libtpms).
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/compat-test"; . tests/tidy.sh
 T=build/compat-test
 rm -rf $T; mkdir -p $T
 RUN="python3 $PWD/tests/compat/compat_run.py"

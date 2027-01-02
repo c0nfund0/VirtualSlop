@@ -34,7 +34,7 @@ done
 make -s build/vslop
 W=build/nvme-linux
 rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
+trap 'RC=$?; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 # insmod order: nvme and what it needs, then ext4 and what it needs; VB: virtio_blk (part 5)
 MODS="crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi nvme-core nvme crc16 crc32c_generic mbcache jbd2 ext4"

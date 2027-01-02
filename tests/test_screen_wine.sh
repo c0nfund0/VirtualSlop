@@ -33,9 +33,11 @@ W=tools/guest-agent/win
 $MINGW -O2 -std=gnu11 -Wall -Wextra -Werror -s -Isrc -I$W -municode -mwindows -o "$B/screen-stub.exe" \
     $W/vslop-screen.c $W/screen_dup.c $W/screen_core.c $W/screen_sound.c tests/stub_screen_dxgi.c tests/stub_sound_wasapi.c \
     -lws2_32 -lgdi32 -luser32 -lshell32 -ladvapi32 -lwtsapi32 -luserenv -lcfgmgr32 -lole32 -luuid
-export WINEPREFIX="$B/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="   # no Mono, no Gecko
-trap 'wineserver -k 2>/dev/null; [ -z "$XPID" ] || kill $XPID 2>/dev/null' EXIT
-[ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
+export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="   # no Mono, no Gecko
+trap '[ -z "$XPID" ] || kill $XPID 2>/dev/null' EXIT
+# the Wine prefix all tests share ($WINEPREFIX, ~/.wine): never wineserver -k here
+timeout 60 wineserver -w || true   # a test before this one may have left Wine on another display
+[ -d "${WINEPREFIX:-$HOME/.wine}/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
 
 # run NAME SECONDS STUB_DUP [STALL_AT STALL_MS]
 run() {

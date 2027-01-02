@@ -32,7 +32,7 @@ make -s build/vslop
 W=${LIVE_MEMORY_DIR:-build}/live-memory-linux
 rm -rf "$W"; mkdir -p "$W/snap"
 VM=""
-trap '[ -z "$VM" ] || kill $VM 2>/dev/null || true; rm -rf "$W"' EXIT
+trap 'RC=$?; [ -z "$VM" ] || kill $VM 2>/dev/null || true; [ $RC != 0 ] || rm -rf "$W"' EXIT
 bsdtar -xf $ISO -C "$W" boot/vmlinuz-virt boot/modloop-virt
 unsquashfs -q -d "$W/m" "$W/boot/modloop-virt" "modules/*/kernel/drivers/virtio/virtio_mem.ko" >/dev/null 2>&1 || true
 KO=$(find "$W/m" -name virtio_mem.ko | head -1)

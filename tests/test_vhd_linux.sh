@@ -27,9 +27,10 @@ make -s build/vslop
 B=build/vhd-test
 mkdir -p $B
 cc -std=gnu11 -O1 -Wall -Wextra -Werror -Isrc -Itests -o $B/test_vhd tests/test_vhd.c src/disk/disk_vhd.c src/disk/vhd_write.c
-W=${TMPDIR:-build}/vhd-linux.$$
-rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
+# one fixed folder in build/ (a killed test's is used again)
+W=build/vhd-linux; [ -z "$TMPDIR" ] || W=$TMPDIR/vhd-linux.$$
+rm -rf "$W"; mkdir -p "$W"
+trap 'RC=$?; [ $RC != 0 ] || rm -rf "$W"' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 MODS="virtio_blk crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi sd_mod"
 KO=""

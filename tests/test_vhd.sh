@@ -18,9 +18,10 @@
 set -e
 cd "$(dirname "$0")/.."
 B=build/vhd-test
-W=${TMPDIR:-build}/vhd-test.$$
-rm -rf $B; mkdir -p $B $W
-trap 'rm -rf $W' EXIT
+# one fixed folder in build/ (a killed test's is used again), its full path: the trap runs from any folder
+W=$(pwd)/build/vhd-work; [ -z "$TMPDIR" ] || W=$(cd "$TMPDIR" && pwd)/vhd-test.$$
+rm -rf $B "$W"; mkdir -p $B "$W"
+trap 'RC=$?; [ $RC != 0 ] || rm -rf "$W"' EXIT
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/test_vhd tests/test_vhd.c src/disk/disk_vhd.c src/disk/vhd_write.c

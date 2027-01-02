@@ -26,6 +26,7 @@
 # Add OVMF_NO_SHELL=1 for a build without the UEFI shell (EDK2 leaves it out
 # of Secure Boot builds since 2024): part 2 and part 4's shell check skip.
 cd "$(dirname "$0")/.."
+TIDY="build/uefi-flash-test"; . tests/tidy.sh
 [ -w /dev/kvm ] || { echo "SKIP: UEFI flash test (no /dev/kvm)"; exit 0; }
 [ -x build/vslop ] || { echo "FAIL: build/vslop missing (make)"; exit 1; }
 T=build/uefi-flash-test

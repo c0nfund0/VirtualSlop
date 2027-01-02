@@ -7,6 +7,7 @@
 set -e
 # (leak checks off: the argv cfg_expand_argv() makes lives as long as the process)
 cd "$(dirname "$0")/.."
+TIDY="build/config-test"; . tests/tidy.sh
 B=build/config-test
 rm -rf $B; mkdir -p $B/scratch
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"

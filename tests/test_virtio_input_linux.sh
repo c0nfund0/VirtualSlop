@@ -14,6 +14,7 @@
 # busybox-static, bsdtar or unsquashfs; the second run without OVMF.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/vintest"; . tests/tidy.sh
 ISO=${VSLOP_TEST_ISO:-build/test-alpine.iso}
 BB=$(command -v busybox || true)
 OVMF=${OVMF:-/usr/share/ovmf/OVMF.fd}

@@ -8,6 +8,7 @@
 # covers: src/core/options.c src/ctl/ctl_options.c src/core/vslop_config.h
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/options-test"; . tests/tidy.sh
 B=build/options-test
 rm -rf $B; mkdir -p $B
 . tests/srcs.sh

@@ -23,7 +23,7 @@ make -s build/vslop
 W=build/cdrom-linux
 rm -rf $W; mkdir -p $W/bin
 VS=
-trap '[ -n "$VS" ] && kill $VS 2>/dev/null; rm -rf $W' EXIT
+trap 'RC=$?; [ -n "$VS" ] && kill $VS 2>/dev/null; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 MODS="cdrom sr_mod"
 KO=""

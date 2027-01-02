@@ -92,7 +92,9 @@ Numbered as before 2026-12-19; other files cite them by number.
    agent reads docs/AGENT_HANDOFF.md before its first commit and
    docs/BENCH_REPORTS.md after every pull.
 9. **Tests** (owner, 2026-12-19): `make test-changed` while developing and
-   before handing work back. CI runs the same selection on a pull request,
+   before handing work back; an agent runs only the tests its task needs, never
+   the whole suite. A test that makes disk images or a Wine prefix of its own
+   uses `tests/tidy.sh`, which deletes them when it passes. CI runs the same selection on a pull request,
    the whole suite (all of `make test` and more) nightly, before a release
    and on a pull request that touches the files everything is built on
    (docs/CI_RUNNER.md); locally before a merge only when CI cannot cover
