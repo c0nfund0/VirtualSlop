@@ -384,6 +384,16 @@ WACL_MAYBE_UNUSED static int wacl_same_owner(const wchar_t *a, const wchar_t *b)
     return r;
 }
 
+/* Can the owner of `path` be read? 0 or a Win32 error. */
+WACL_MAYBE_UNUSED static DWORD wacl_owner_hidden(const wchar_t *path)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID own = NULL;
+    DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd);
+    if (sd) LocalFree(sd);
+    return e;
+}
+
 /* Is the owner of `path` the account with the SID string sid? */
 WACL_MAYBE_UNUSED static int wacl_owner_is(const wchar_t *path, const char *sid)
 {
@@ -457,7 +467,9 @@ WACL_MAYBE_UNUSED static DWORD wacl_dir_files_private(const wchar_t *dir, int de
     do {
         int sub = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         size_t k = wcslen(fd.cFileName);
-        int link = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        /* a link leads to another name; other reparse points (a OneDrive
+         * or deduplicated file) are the file itself, looked at like any */
+        int link = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(fd.dwReserved0);
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
         if (sub && !link && (depth <= 0 || !_wcsicmp(fd.cFileName, L"vslop-transfer"))) continue;
         if (l + 1 + k >= 1100) e = ERROR_FILENAME_EXCED_RANGE;

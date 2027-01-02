@@ -852,6 +852,7 @@ static BOOL spawn_with(const wchar_t *exe, wchar_t *cmd, DWORD flags, void *env,
     return CreateProcessW(exe, cmd, NULL, NULL, TRUE, flags, env, dir, si, pi);
 }
 
+static int user_sid(char *out, size_t n);   /* manager_service_win.h */
 /* the full paths of the disks a VM writes: the boot disk and its
  * read-write "disk" lines (CDs and ro disks may be shared) */
 static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
@@ -1124,7 +1125,7 @@ has_boot:;
     if (elevated) {   /* one elevation prompt; its handles cannot be passed on, so vslop writes console.log itself */
         static wchar_t params[32768];
         static char logp8[MGR_PATH];
-        const char *eargs[MGR_RUN_ARGS + 4];
+        const char *eargs[MGR_RUN_ARGS + 6];
         HANDLE ph = NULL;
         DWORD e = 0;
         wchar_t logp[WPATH], oldp[WPATH];
@@ -1136,6 +1137,13 @@ has_boot:;
             eargs[ne++] = "-console-debug";
             eargs[ne++] = vm->debug;
         }
+        /* whose VM it is: the prompt may be answered with another
+         * administrator's account, and what that run makes private (state
+         * files, the signing key) must stay open to this user */
+        static char osid[200];
+        if (!user_sid(osid, sizeof osid)) { snprintf(err, errn, "Cannot read this user's SID for the start as administrator."); return 0; }
+        eargs[ne++] = "-attach-owner";
+        eargs[ne++] = osid;
         for (int i = 1; i < na; i++) eargs[ne++] = args[i];
         if (!build_cmdline(eargs, ne, params, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
         join_w(logp, it->dir, L"console.log");
@@ -5371,6 +5379,14 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     g_st_admin = 0;
     g_st_runas[0] = 0;
     ST(!vm_start(i, err, sizeof err) && strstr(err, "declined") && run_find(d) < 0, "a declined prompt: not started, said once: %s", err);
+    {
+        char os[200], want[240];
+        wchar_t ww[240];
+        ST(user_sid(os, sizeof os), "this user's SID");
+        snprintf(want, sizeof want, "-attach-owner %s ", os);
+        u2w(want, ww, 240);
+        ST(wcsstr(g_st_runas, ww) != NULL, "the elevated command says whose VM it is: %ls", g_st_runas);
+    }
     ST(!wcsncmp(g_st_runas, L"-console-log ", 13) && wcsstr(g_st_runas, L"console.log") && wcsstr(g_st_runas, L"-config") &&
        wcsstr(g_st_runas, L"-control pipe:"), "the elevated command, its messages to console.log: %ls", g_st_runas);
     join_w(p, d, L"disk.vhd");
@@ -7629,12 +7645,17 @@ static int selftest(const wchar_t *libarg)
                     oe = SetNamedSecurityInfoW(hid, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
                     if (!oe) oe = st_set_list(hid, L"D:P(D;;FA;;;WD)");
                     ST(!oe, "hide a file of Guest's (%lu)", oe);
+                    write_file_w(hst, "x", 1);
+                    oe = SetNamedSecurityInfoW(hst, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    if (!oe) oe = st_set_list(hst, L"D:P(D;;FA;;;WD)");
+                    ST(!oe, "hide a .vmgs of Guest's (%lu)", oe);
                     tp.Privileges[0].Attributes = 0;   /* the privilege would open it */
                     AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
                     why[0] = 0;
                     ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "hidden.img"), "a hidden file: %s", why);
-                    ST(MoveFileW(hid, hst) && wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a hidden .vmgs is the HCS engine's to look at: %s", why);
-                    DeleteFileW(hst); DeleteFileW(hid);
+                    ST(DeleteFileW(hid), "delete the hidden file (%lu)", GetLastError());
+                    ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a hidden .vmgs is the HCS engine's to look at: %s", why);
+                    DeleteFileW(hst);
                 } else printf("selftest: a file of another user's: skipped (no administrator, or no Guest account)\n");
                 if (tok) {
                     tp.Privileges[0].Attributes = 0;
