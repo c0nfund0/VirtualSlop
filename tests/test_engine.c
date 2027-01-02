@@ -28,6 +28,9 @@ static void table_filled(const char *what, const EngineCaps *c)
 int main(void)
 {
     EngineCaps c;
+    CHECK(sizeof c.on * 8 >= 64, "the mask has room past 32 capabilities: %d bits", (int)sizeof c.on * 8);
+    c.on = 1ull << (ECAP_COUNT - 1);
+    CHECK(engine_can(&c, ECAP_COUNT - 1) && !engine_can(&c, 0), "the last capability has its own bit");
     for (int i = 0; i < ECAP_COUNT; i++) {
         CHECK(strcmp(engine_cap_name(i), "?") != 0, "capability %d has a name", i);
         for (int j = 0; j < i; j++) CHECK(strcmp(engine_cap_name(i), engine_cap_name(j)), "names %d and %d differ", i, j);
