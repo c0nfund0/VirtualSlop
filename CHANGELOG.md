@@ -377,6 +377,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ### Fixed
 
+- Security, from an outside review of 0.7.0-rc1 (SECURITY.md "Review of
+  0.7.0-rc1"): a VM's folder and the files in it are made private before a
+  start also when another Windows user was given access to them, and the
+  start is refused when one of them belongs to another user; an
+  elevated vslop with `-engine hcs` stops the VM when it cannot give up its
+  privileges; a very long `%LOCALAPPDATA%` is refused; on Linux every
+  thread enters the sandbox's file rules by itself, and vslop stops when
+  the kernel refuses one; the size of a device or
+  pipe in a shared folder cannot be set, not even by opening it; and a
+  file from the guest never replaces one on file systems such as NFS.
 - Windows guests: copy and paste and files between the guest and the host
   stopped about a minute after the logon, when the agent's service started:
   the service never let the agent of the user's session in, and would have

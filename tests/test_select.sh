@@ -75,7 +75,7 @@ S=$(sel src/vslop_kvm.c); has "$S" ./tests/test_usb.sh vslop_kvm.c; has "$S" ./t
 hasnt "$S" ./tests/test_e1000e.sh vslop_kvm.c; check
 # a workflow file: the test that lints them, nothing else
 [ "$(sel .github/workflows/fuzz.yml)" = ./tests/test_release_tool.sh ] || fail "a workflow file: $(sel .github/workflows/fuzz.yml)"
-[ -z "$(sel .github/CODEOWNERS)" ] || fail ".github/CODEOWNERS selected tests"; check
+[ "$(sel .github/CODEOWNERS)" = ./tests/test_ci_policy.sh ] || fail ".github/CODEOWNERS: $(sel .github/CODEOWNERS)"; check
 # the selector and its test select this test
 has "$(sel tools/test_changed.py)" ./tests/test_select.sh test_changed.py; check
 # every command of make test is known (a script that exists)

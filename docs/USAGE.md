@@ -1831,8 +1831,10 @@ more than vslop itself needs (SECURITY.md, "The process sandbox"):
   What reduces it, for technical reasons only: with the SDL window, and
   with `-audio host` (ALSA), only "no new privileges" applies (their
   libraries load code and open files at run time); the start-up line and
-  `stat` say so. A step the kernel does not have or refuses (old kernels
-  without Landlock) is noted, never fatal.
+  `stat` say so. A step the kernel does not have (old kernels without
+  Landlock) is noted, never fatal. A kernel that has Landlock and then
+  refuses a thread stops vslop (since 0.7.0): it would run on with that
+  thread outside the file rules.
 - **Windows:** vslop joins a job object of its own (no child processes,
   no desktop switching or system settings changes), turns on process
   mitigation policies (no dynamic code, strict handle checks, no extension

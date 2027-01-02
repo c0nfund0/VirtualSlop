@@ -32,7 +32,10 @@ concurrency:
 
 jobs:
   whp:
-    if: github.repository == 'c0nfund0/VirtualSlop' && vars.WHP_RUNNER == 'on'
+    # bootstrap only, also when started by hand. A guard against mistakes, not a wall: a run started by hand
+    # takes this file from the chosen branch, so whoever may push a branch could leave the line out. What
+    # holds lies outside this file: who may push, and the runner offline when it is not needed.
+    if: github.repository == 'c0nfund0/VirtualSlop' && github.ref == 'refs/heads/bootstrap' && vars.WHP_RUNNER == 'on'
     runs-on: [self-hosted, windows, whp]
     timeout-minutes: 30
     steps:

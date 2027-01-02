@@ -59,6 +59,19 @@ API = {R + "/compare/a...b": {"status": "ahead", "total_commits": 1,
                               "files": [{"filename": "docs/x.md", "previous_filename": "src/x.c"}]}}
 check(not c.docs_only("a", "b")[0], "a code file renamed into docs/: not docs only")
 check(c.docs_only("a", "a")[0], "the same commit")
+# security review C4: an answer with something missing is no proof
+ok = cmp("ahead", ["docs/x.md"])
+for k in ("files", "total_commits"):
+    API = {R + "/compare/a...b": {x: v for x, v in ok.items() if x != k}}
+    check(not c.docs_only("a", "b")[0], "no %s in the answer: not docs only" % k)
+for bad in ({"files": None}, {"files": [{}]}, {"files": ["docs/x.md"]},
+            {"files": [{"filename": "docs/x.md", "status": "renamed"}]}, {"total_commits": "1"}, {"total_commits": None}, {"total_commits": 0}):
+    API = {R + "/compare/a...b": dict(ok, **bad)}
+    check(not c.docs_only("a", "b")[0], "%r: not docs only" % bad)
+API = {R + "/compare/a...b": cmp("identical", [], 0)}
+check(c.docs_only("a", "b")[0], "a complete 'identical' answer")
+API = {R + "/compare/a...b": cmp("identical", ["src/vslop.c"], 0)}
+check(not c.docs_only("a", "b")[0], "'identical' with a file: not docs only")
 
 # merge_tested
 M = R + "/commits/m"
@@ -84,7 +97,7 @@ check(c.full_tested("h")[0] == "NIGHT", "nightly on the same code: reused")
 API[R + "/compare/n1...h"] = cmp("ahead", ["src/dev/dev_fw.c"])
 check(c.full_tested("h")[0] is None, "code changed since the nightly: not reused")
 API[R + "/actions/workflows/release.yml/runs"] = {"workflow_runs": [run("r1", url="REL")]}
-API[R + "/compare/r1...h"] = cmp("identical", [])
+API[R + "/compare/r1...h"] = cmp("identical", [], 0)
 check(c.full_tested("h")[0] == "REL", "a release on the same code: reused")
 
 # the command line: an API error means "run the tests"

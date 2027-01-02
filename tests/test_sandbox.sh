@@ -36,6 +36,15 @@ bad() { echo "  FAIL: $1"; fails=$((fails + 1)); }
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc \
     -o $B/test_sandbox tests/test_sandbox.c src/core/sandbox.c
 $B/test_sandbox | grep -q '^PASS' && ok "unit checks" || { $B/test_sandbox; bad "unit checks"; }
+# which threads are inside the Landlock rules (review R3)
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Isrc -o $B/test_sandbox_thread \
+    tests/test_sandbox_thread.c -lpthread
+# and vslop starts every thread that way: a plain pthread_create() made before the sandbox stays outside
+# the file rules (the doorbell thread was; the CPUs' threads start after it and inherit them)
+raw=$(grep -n 'pthread_create(' src/vslop_kvm.c src/core/*.c src/dev/*.c src/net/*.c src/disk/*.c src/ctl/*.c src/host/*.c |
+      grep -v '^src/host/host_posix.c:.*host_thread_main\|ap_main, a)' || true)
+[ -z "$raw" ] && ok "every thread is started by host_thread()" || bad "a thread started without host_thread(): $raw"
+$B/test_sandbox_thread >$B/thread.log 2>&1 && ok "$(tail -n 1 $B/thread.log)" || { cat $B/thread.log; bad "threads and Landlock"; }
 if [ "$SANDBOX_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Isrc -o $B/test_sandbox.exe \
         tests/test_sandbox.c src/core/sandbox.c src/core/cpu_prio.c src/host/sandbox_win.c src/dev/tpm_file.c src/host/tpm_dpapi_win.c

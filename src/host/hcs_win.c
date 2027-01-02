@@ -72,6 +72,7 @@
 #include "ui_vmwin.h"   /* VMC_*: the window's Machine menu */
 #include "host/win_acl.h"
 #include "host/vmgs_seal_win.h"
+extern const char *host_pipe_owner;   /* -attach-owner's SID, NULL without (host_win.c) */
 
 #ifdef _MSC_VER
 #pragma comment(lib, "advapi32.lib")
@@ -687,9 +688,21 @@ typedef struct {
 } HcsSeal;
 static HcsSeal hseal;
 
+/* a\\b into out[cap]; 0 when it does not fit (nothing usable in out) */
+static int hcs_join(wchar_t *out, size_t cap, const wchar_t *a, const wchar_t *b)
+{
+    size_t la = wcslen(a), lb = wcslen(b);
+    out[0] = 0;
+    if (la >= cap || lb >= cap || la + 1 + lb >= cap) return 0;
+    wmemcpy(out, a, la);
+    out[la] = L'\\';
+    wmemcpy(out + la + 1, b, lb + 1);
+    return 1;
+}
+
 static int hcs_seal_prepare(char *vmgs, size_t vmgsn)
 {
-    wchar_t *h = hcs_wide(vmgs), dir[1100];
+    wchar_t *h = hcs_wide(vmgs), dir[1100], top[1100], state[1100];
     if (!h) return 0;
     const char *t = getenv("VSLOP_HCS_TEST_SEAL");   /* tests (Wine's volumes keep access lists): as on FAT */
     if (wcslen(h) >= 1090 || (wacl_volume_keeps_acls(h) && !(t && !strcmp(t, "1")))) { free(h); return 0; }
@@ -708,20 +721,19 @@ static int hcs_seal_prepare(char *vmgs, size_t vmgsn)
     for (int i = 0; i < 8; i++) _snwprintf(z->name + 2 * i, 3, L"%02x", sum[i]);
     const wchar_t *la = _wgetenv(L"LOCALAPPDATA");
     if (!la || !*la) die("-engine hcs: the vTPM's state on a volume without access lists needs %%LOCALAPPDATA%%");
-    _snwprintf(dir, 1099, L"%ls\\VirtualSlop", la);
-    CreateDirectoryW(dir, NULL);
-    wcscat(dir, L"\\state");
-    CreateDirectoryW(dir, NULL);
-    wcscat(dir, L"\\");
-    wcscat(dir, z->name);
+    const wchar_t *b = z->home + L;
+    while (b > z->home && b[-1] != L'\\' && b[-1] != L'/') b--;
+    /* every path first: too long a %LOCALAPPDATA% makes no folder at all */
+    if (!hcs_join(top, 1100, la, L"VirtualSlop") || !hcs_join(state, 1100, top, L"state") || !hcs_join(dir, 1100, state, z->name) ||
+        !hcs_join(z->plain, 1100, dir, b))
+        die("-engine hcs: %%LOCALAPPDATA%% is too long a path for the vTPM's private folder");
+    CreateDirectoryW(top, NULL);
+    CreateDirectoryW(state, NULL);
     CreateDirectoryW(dir, NULL);
     DWORD e = wacl_make_private(dir, NULL, 1);
     int test = t && !strcmp(t, "1");   /* Wine keeps no "protected" bit */
-    if (e || !wacl_volume_keeps_acls(dir) || (!wacl_is_protected(dir) && !test))
+    if (e || !wacl_volume_keeps_acls(dir) || (!wacl_is_private(dir, NULL) && !test))
         die("-engine hcs: the private folder for the vTPM's state, %ls, cannot be made owner-only (error %lu)", dir, (unsigned long)e);
-    const wchar_t *b = z->home + L;
-    while (b > z->home && b[-1] != L'\\' && b[-1] != L'/') b--;
-    _snwprintf(z->plain, 1099, L"%ls\\%ls", dir, b);
     char err[400];
     if (GetFileAttributesW(z->plain) != INVALID_FILE_ATTRIBUTES) {
         vlog(LOG_WARN, "-engine hcs: the guest state from a run that did not end is in %ls: used (newer than the sealed file)", z->plain);
@@ -781,16 +793,13 @@ static void hcs_seal_finish(void)
  * level stays High (Medium is untried with HCS and the VM worker's pipe:
  * VSLOP_HCS_IL=medium tries it). The full answer, a small elevated HCS
  * broker and an unelevated vslop for everything guest-facing, is planned
- * after 0.7.0 (docs/HCS_ENGINE.md "Rights"). A failure is said once and
- * the VM runs on. VSLOP_HCS_TEST_DROP (tests): "1" drops when not
- * elevated too, "fail" acts as if the drop failed. */
-static int hcs_token_elevated(HANDLE t)
-{
-    TOKEN_ELEVATION e;
-    DWORD n = 0;
-    return GetTokenInformation(t, TokenElevation, &e, sizeof e, &n) && e.TokenIsElevated;
-}
-static void hcs_drop_rights(void)
+ * after 0.7.0 (docs/HCS_ENGINE.md "Rights"). Returns 0 when nothing had to
+ * go or all of it went (looked at again afterwards), else the error: also
+ * when Windows does not say whether the token is elevated. The caller then
+ * ends the VM: nothing guest-facing runs with the rights (owner,
+ * 2027-01-02). VSLOP_HCS_TEST_DROP (tests): "1" drops when not elevated
+ * too, "fail" acts as if the drop failed, "query" as if the question did. */
+static DWORD hcs_drop_rights(void)
 {
     const char *tst = getenv("VSLOP_HCS_TEST_DROP");
     HANDLE t = NULL;
@@ -801,7 +810,11 @@ static void hcs_drop_rights(void)
         e = GetLastError();
         goto out;
     }
-    if (!hcs_token_elevated(t) && !tst) goto out;   /* not elevated: nothing to drop */
+    TOKEN_ELEVATION el = { 0 };
+    DWORD en = 0;
+    if (!GetTokenInformation(t, TokenElevation, &el, sizeof el, &en)) { e = GetLastError(); if (!e) e = ERROR_ACCESS_DENIED; goto out; }
+    if (tst && !strcmp(tst, "query")) { e = ERROR_INVALID_FUNCTION; goto out; }
+    if (!el.TokenIsElevated && !tst) goto out;   /* not elevated: nothing to drop */
     if (tst && !strcmp(tst, "fail")) { e = ERROR_ACCESS_DENIED; goto out; }
     if (!LookupPrivilegeValueA(NULL, "SeChangeNotifyPrivilege", &notify)) { e = GetLastError(); goto out; }
     GetTokenInformation(t, TokenPrivileges, NULL, 0, &n);
@@ -819,6 +832,15 @@ static void hcs_drop_rights(void)
         SetLastError(ERROR_SUCCESS);
         if (!AdjustTokenPrivileges(t, FALSE, drop, 0, NULL, NULL) || GetLastError() != ERROR_SUCCESS) { e = GetLastError(); goto out; }
         removed = drop->PrivilegeCount;
+        /* what is left, asked again: only SeChangeNotify */
+        if (!GetTokenInformation(t, TokenPrivileges, have, n, &n)) { e = GetLastError(); goto out; }
+        for (DWORD i = 0; i < have->PrivilegeCount; i++) {
+            LUID l = have->Privileges[i].Luid;
+            if (l.LowPart == notify.LowPart && l.HighPart == notify.HighPart) continue;
+            if (have->Privileges[i].Attributes & SE_PRIVILEGE_REMOVED) continue;
+            e = ERROR_NOT_ALL_ASSIGNED;
+            goto out;
+        }
     }
     const char *il = getenv("VSLOP_HCS_IL");
     if (il && !strcmp(il, "medium")) {   /* untried: see above */
@@ -834,11 +856,10 @@ static void hcs_drop_rights(void)
     vlog(LOG_NOTE, "-engine hcs: running as administrator: %lu privileges removed for good (%lu kept: SeChangeNotify)",
          (unsigned long)removed, (unsigned long)kept);
 out:
-    if (e) vlog(LOG_WARN, "-engine hcs: running as administrator, and its privileges could not be removed (error %lu): the VM runs "
-                          "on with them", (unsigned long)e);
     free(have);
     free(drop);
     if (t) CloseHandle(t);
+    return e;
 }
 
 /* ---- read-only discs (-guest-tools, -cdrom) on SCSI
@@ -1186,6 +1207,34 @@ static void hcs_end_and_exit(void)
     hcs_end(0);
 }
 
+/* A state file of another user's making: its owner could read or change it
+ * whatever its list says. The VM folder's owner is no stranger: vslop may
+ * run with an administrator's account on that user's VM; nor is the user
+ * -attach-owner names. */
+static void hcs_state_owner(const wchar_t *path)
+{
+    char who[256];
+    wchar_t dir[1100];
+    const wchar_t *e = NULL;
+    for (const wchar_t *p = path; *p; p++) if (*p == L'\\' || *p == L'/') e = p + 1;   /* with the separator: C:\ stays a root */
+    size_t n = e ? (size_t)(e - path) : 0;
+    if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
+    if (n) { memcpy(dir, path, n * sizeof *dir); dir[n] = 0; } else wcscpy(dir, L".");
+    DWORD he = wacl_state_owner(path, dir, host_pipe_owner, who, sizeof who);
+    if (!he) return;
+    if (he == ERROR_ACCESS_DENIED)   /* hidden for this look, perhaps: wacl_child_private() leaves it to us */
+        die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) does not let this user see whose it is. If an\n"
+            "administrator's account started the VM before, start it as administrator again, or let that account give you the\n"
+            "file. Do not delete it: the vTPM's keys are in it, and a guest with BitLocker would then open only with its\n"
+            "recovery key.");
+    if (he != ERROR_INVALID_OWNER)
+        die("-engine hcs: cannot read whose a state file of this VM (.vmgs or .vmrs, next to the disk) is (error %lu)", (unsigned long)he);
+    die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) belongs to another user (%s), who could read or\n"
+        "change it. If the VM is that user's: give them the VM's folder too, or add -attach-owner SID (theirs: whoami /user).\n"
+        "Else take ownership of the file (its Properties > Security > Advanced). Do not delete it: the vTPM's keys are in it,\n"
+        "and a guest with BitLocker would then open only with its recovery key.", who);
+}
+
 int hcs_run(const HcsRun *r)
 {
     /* elevation only for what needs it (owner, 2026-12-29): a GPU
@@ -1263,9 +1312,14 @@ int hcs_run(const HcsRun *r)
     }
     /* the guest state holds UEFI variables and the vTPM's state: this user
      * only (the VM's own grant below is kept) */
-    DWORD ae = wacl_make_private(wvmgs, NULL, 0);
-    if (!ae && wvmrs) ae = wacl_make_private(wvmrs, NULL, 0);
-    if (tpm && (ae || !wacl_volume_keeps_acls(wvmgs) || !wacl_is_protected(wvmgs) || (wvmrs && !wacl_is_protected(wvmrs))))
+    hcs_state_owner(wvmgs);
+    if (wvmrs) hcs_state_owner(wvmrs);
+    DWORD ae = wacl_make_private(wvmgs, host_pipe_owner, 0);
+    if (!ae && wvmrs) ae = wacl_make_private(wvmrs, host_pipe_owner, 0);
+    hcs_state_owner(wvmgs);   /* looked at again: no other user's now (it does not prove they are the same files) */
+    if (wvmrs) hcs_state_owner(wvmrs);
+    if (tpm && (ae || !wacl_volume_keeps_acls(wvmgs) || !wacl_is_private(wvmgs, host_pipe_owner) ||
+                (wvmrs && !wacl_is_private(wvmrs, host_pipe_owner))))
         /* the vTPM's state lies unencrypted in the guest state file: whoever
          * reads it has what the guest sealed (BitLocker's key) */
         die("-engine hcs: the vTPM's state cannot be kept private to this user in %s (error %lu, or a volume without access\n"
@@ -1388,6 +1442,12 @@ int hcs_run(const HcsRun *r)
         }
         hs.gpu = 1;
     }
+    DWORD de = hcs_drop_rights();   /* elevated: before anything the guest can reach takes data */
+    if (de) {
+        snprintf(err, sizeof err, "-engine hcs: vslop's administrator rights could not be given up, or Windows did not say whether it "
+                                  "has them (error %lu): the VM was stopped", (unsigned long)de);
+        hcs_fail(sys, wid, vhd, err);
+    }
     hs.sys = sys;
     InterlockedExchange(&hs.running, 1);
     hcs_ctl_ops.shutdown = hcs_ask_shutdown;
@@ -1397,7 +1457,6 @@ int hcs_run(const HcsRun *r)
     hcs_ctl_ops.window = hcs_ctl_window;
     hcs_ctl_ops.mic = hcs_ctl_mic;
     ctl_engine_cmd = hcs_ctl_command;
-    hcs_drop_rights();   /* elevated: before anything the guest can reach takes data */
     int agent = agent_hvsock_start(wid);   /* the guest agent's channel (docs/GUEST_AGENT.md "Transports") */
     if (r->audio && r->guest_os != GUEST_OS_WINDOWS)
         vlog(LOG_NOTE, "-engine hcs: sound and the microphone need the Windows guest tools: none for a Linux guest yet");
