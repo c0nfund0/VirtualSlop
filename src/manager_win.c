@@ -7622,6 +7622,14 @@ static int selftest(const wchar_t *libarg)
                         ST(wacl_state_owner(moved, moved, NULL, w2, sizeof w2) == 0, "... in Guest's own folder is fine");
                         ST(ConvertSidToStringSidA(gs, &gsid) && wacl_state_owner(moved, sdir, gsid, w2, sizeof w2) == 0, "... and with -attach-owner Guest");
                         if (gsid) LocalFree(gsid);
+                        PSID gone = NULL;   /* an account nobody knows: not for a state file, unless the folder is theirs too */
+                        ST(ConvertStringSidToSidA("S-1-5-21-11-22-33-1001", &gone) && wacl_sid_other_user(gone, w2, sizeof w2) == 2 &&
+                           strstr(w2, "S-1-5-21-11"), "an unknown account: %s", w2);
+                        ST(wacl_sid_other_user(NULL, w2, sizeof w2) == 1, "no owner at all is not fine");
+                        oe = SetNamedSecurityInfoW(moved, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gone, NULL, NULL, NULL);
+                        ST(!oe && wacl_state_owner(moved, sdir, NULL, w2, sizeof w2) == ERROR_INVALID_OWNER, "an unknown account's state file (%lu): %s", oe, w2);
+                        ST(wacl_state_owner(moved, moved, NULL, w2, sizeof w2) == 0, "... in its own folder");
+                        if (gone) LocalFree(gone);
                         ST(wacl_state_owner(f, sdir, "S-1-1-0", w2, sizeof w2) == 0, "this user's own is fine");
                     }
                     DeleteFileW(moved);
@@ -7671,6 +7679,16 @@ static int selftest(const wchar_t *libarg)
         ST(k >= 0 && run_find(g_vms[k].dir) < 0, "nothing started");
         char who[256];
         ST(!wacl_owner_other_user(sdir, who, sizeof who), "the folder is this user's: %s", who);
+        {   /* both on every machine: no account, and a folder that cannot be looked at */
+            PSID gone = NULL;
+            char why[600];
+            wchar_t no[WPATH];
+            ST(ConvertStringSidToSidA("S-1-5-21-11-22-33-1001", &gone) && wacl_sid_other_user(gone, who, sizeof who) != 0 &&
+               wacl_sid_other_user(NULL, who, sizeof who) == 1, "an unknown or missing owner is not this user");
+            if (gone) LocalFree(gone);
+            join_w(no, sdir, L"not there");
+            ST(!wacl_vm_dir_secure(no, 0, why, sizeof why), "a folder that cannot be looked at is refused");
+        }
     }
     /* 14. AUD-16: the TCP control port (VMs an older manager started)
      * gets the token only when the VM's own process listens there, and

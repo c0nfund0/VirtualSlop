@@ -6083,6 +6083,11 @@ static int vslop_main(int argc, char **argv)
     else g_hand_argc = 0;
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
     if (done >= 0) return done;
+    if (att.owner) {   /* refused here: later it would only leave files less private than asked */
+        PSID sid = NULL;
+        if (strncmp(att.owner, "S-1-", 4) || !ConvertStringSidToSidA(att.owner, &sid)) die("-attach-owner: not a SID (S-1-...)");
+        LocalFree(sid);
+    }
     host_pipe_owner = att.owner;   /* -attach-owner: whose VM this is (pipes, private files): every engine, before the first use */
     if (vm_opts.engine == ENGINE_HCS) return hcs_main(argc, argv);
     if (vm_opts.gpu == GPU_PARTITION) die("-gpu partition needs -engine hcs (docs/HCS_ENGINE.md)");

@@ -1221,7 +1221,7 @@ static void hcs_state_owner(const wchar_t *path)
     if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
     if (n) { memcpy(dir, path, n * sizeof *dir); dir[n] = 0; } else wcscpy(dir, L".");
     DWORD he = wacl_state_owner(path, dir, host_pipe_owner, who, sizeof who);
-    if (!he || he == ERROR_FILE_NOT_FOUND) return;
+    if (!he) return;
     if (he == ERROR_ACCESS_DENIED)   /* hidden for this look, perhaps: wacl_child_private() leaves it to us */
         die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) does not let this user see whose it is. If an\n"
             "administrator's account started the VM before, start it as administrator again, or let that account give you the\n"
@@ -1316,6 +1316,8 @@ int hcs_run(const HcsRun *r)
     if (wvmrs) hcs_state_owner(wvmrs);
     DWORD ae = wacl_make_private(wvmgs, host_pipe_owner, 0);
     if (!ae && wvmrs) ae = wacl_make_private(wvmrs, host_pipe_owner, 0);
+    hcs_state_owner(wvmgs);   /* and still the same files */
+    if (wvmrs) hcs_state_owner(wvmrs);
     if (tpm && (ae || !wacl_volume_keeps_acls(wvmgs) || !wacl_is_private(wvmgs, host_pipe_owner) ||
                 (wvmrs && !wacl_is_private(wvmrs, host_pipe_owner))))
         /* the vTPM's state lies unencrypted in the guest state file: whoever
