@@ -32,9 +32,9 @@ export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
 # one fixed folder in build/ (a killed test's is used again), its full path: the trap runs from any folder
 W=$(pwd)/build/disk-chain-work; [ -z "$TMPDIR" ] || W=$(cd "$TMPDIR" && pwd)/disk-chain.$$
-rm -rf $W; mkdir -p $W
+rm -rf "$W"; mkdir -p "$W"
 trap 'RC=$?; [ $RC != 0 ] || rm -rf "$W"' EXIT
-cd $W
+cd "$W"
 fail() { echo "FAIL: disk chains: $*"; exit 1; }
 q() { "$@" >>log 2>&1 || { tail -n 20 log; fail "$*"; }; }
 qn() { if "$@" >>log 2>&1; then tail -n 20 log; fail "should have been refused: $*"; fi; }

@@ -27,9 +27,9 @@ for c in bsdtar unsquashfs python3 qemu-img; do command -v $c >/dev/null || { ec
 make -s build/vslop
 B=build/vhdx-test
 mkdir -p $B
-# one fixed folder in build/ (a killed test's is used again), its full path: the trap runs from any folder
-W=$(pwd)/build/vhdx-linux; [ -z "$TMPDIR" ] || W=$(cd "$TMPDIR" && pwd)/vhdx-linux.$$
-rm -rf $W; mkdir -p $W
+# one fixed folder in build/ (a killed test's is used again)
+W=build/vhdx-linux; [ -z "$TMPDIR" ] || W=$TMPDIR/vhdx-linux.$$
+rm -rf "$W"; mkdir -p "$W"
 trap 'RC=$?; [ $RC != 0 ] || rm -rf "$W"' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 MODS="virtio_blk crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi sd_mod"
