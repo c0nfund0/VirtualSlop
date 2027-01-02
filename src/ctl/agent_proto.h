@@ -59,8 +59,19 @@ enum {
     /* protocol 3, seamless mode (docs/SEAMLESS_DESIGN.md): the guest's
      * top-level windows as rectangles, only while the host watches */
     AGP_WIN_WATCH = 15,   /* host: u32 on (0 or 1); only to a guest naming AGP_CAP_WINDOWS */
-    AGP_WIN_LIST = 16     /* guest: u32 seq, u16 screen w, u16 screen h, u16 count, u16 0, count x AgpRect */
+    AGP_WIN_LIST = 16,    /* guest: u32 seq, u16 screen w, u16 screen h, u16 count, u16 0, count x AgpRect */
+    /* trees of files, in either direction, to the host or to another VM
+     * ("trees" below); only between sides whose caps name them */
+    AGP_XFER_BEGIN = 17,  /* sender: u32 id, u32 target, u32 entries, u32 0, u64 bytes, sender's name */
+    AGP_XFER_ENTRY = 18,  /* sender: u32 id, u8 AGP_KIND_*, 3 zero bytes, u64 size, path */
+    AGP_XFER_DATA = 19,   /* sender: u32 id, data of the entry before, in order */
+    AGP_XFER_END = 20,    /* sender: u32 id, u32 0 all sent / 1 cancelled */
+    AGP_XFER_CREDIT = 21, /* receiver: u32 id, u32 more bytes allowed */
+    AGP_XFER_STATUS = 22, /* receiver: u32 id, u32 AGP_E_*, u32 files taken: it is over */
+    AGP_TARGETS_REQ = 23, /* guest: u32 id - the VMs that take files now */
+    AGP_TARGETS = 24      /* host: u32 id, u16 AGP_E_*, u16 count, targets (agp_parse_targets()) */
 };
+#define AGP_TYPE_LAST            AGP_TARGETS
 #define AGP_DROP_FILES_MAX       4096u
 /* HELLO flags: the host asks the guest to send its HELLO (again), as at
  * the start of a session on the host side (after a snapshot load) */
@@ -81,6 +92,12 @@ enum {
 #define AGP_CAP_DROP             128u
 /* protocol 3 (guest): reports its windows for seamless mode */
 #define AGP_CAP_WINDOWS          256u
+/* this side takes trees (XFER_*) sent to it: a guest from its host, the
+ * host with target 0 */
+#define AGP_CAP_TREES            512u
+/* other VMs: the host lets this guest list them and send to them (host's
+ * HELLO), the guest agent can show the list (guest's) */
+#define AGP_CAP_VMS              1024u
 /* AGP_POWER actions */
 #define AGP_POWER_OFF            1u
 #define AGP_POWER_REBOOT         2u
@@ -96,7 +113,16 @@ const char *agp_reply_text(uint32_t r);
 enum {
     AGP_E_OK = 0, AGP_E_REFUSED = 1, AGP_E_NAME = 2, AGP_E_TOO_BIG = 3, AGP_E_NOSPACE = 4,
     AGP_E_IO = 5, AGP_E_PROTO = 6, AGP_E_BUSY = 7, AGP_E_CANCELLED = 8,
-    AGP_E_LIMIT = 9       /* protocol 3: too many files this run */
+    AGP_E_LIMIT = 9,      /* protocol 3: too many files this run */
+    /* XFER_STATUS and TARGETS only */
+    AGP_E_SAVING = 10,    /* the receiving VM is being saved */
+    AGP_E_GONE = 11,      /* that VM is not available: off, not receiving, or no such target */
+    AGP_E_OFF = 12,       /* this VM may not send to other VMs */
+    AGP_E_STALLED = 13,   /* no progress for too long */
+    AGP_E_NOAGENT = 14,   /* the guest tools are not running in that VM */
+    AGP_E_OLD = 15,       /* the guest tools in that VM are too old */
+    AGP_E_PAUSED = 16,    /* that VM is paused */
+    AGP_E_RATE = 17       /* too many transfers in a short time */
 };
 const char *agp_err_text(uint32_t e);
 
@@ -158,6 +184,82 @@ size_t agp_name_defuse(char *name, size_t cap);
 /* "stem (k).ext" for name "stem.ext" (k 1-99), into out (cap bytes).
  * 0 = does not fit. */
 size_t agp_name_variant(const char *name, int k, char *out, size_t cap);
+
+/* ------------------------------------------------------------ trees
+ * One transfer: XFER_BEGIN, then for each entry XFER_ENTRY and (a file)
+ * its bytes in XFER_DATA, then XFER_END; the receiver answers with
+ * XFER_CREDIT while it takes data and with one XFER_STATUS at the end, or
+ * at any time to stop it. A file or folder comes after the folder it is in.
+ *
+ * target: 0 = the other side itself (towards a guest always 0), else a
+ * number from TARGETS, good for this session only. The name in BEGIN is
+ * filled in by vslop (the sending VM's; "" = the host); a guest's own is
+ * ignored.
+ *
+ * Credit: the sender may send ENTRY and DATA only for credit it was given.
+ * The first credit says the transfer is accepted. A message's price is
+ * agp_xfer_cost(): fixed for an ENTRY, whose path may change length when a
+ * relay cleans it. At most AGP_XFER_WINDOW may be open at a time, so a
+ * receiver (or relay) buffers no more than that. */
+#define AGP_KIND_FILE        1u
+#define AGP_KIND_DIR         2u
+#define AGP_XFER_ENTRIES_MAX 10000u
+#define AGP_XFER_BYTES_MAX   (64ull << 30)
+#define AGP_XFER_WINDOW      (1u << 20)
+#define AGP_XFER_ENTRY_COST  1088u       /* above AGP_HDR + 16 + AGP_PATH_MAX */
+#define AGP_PATH_MAX         1024u       /* "folder/folder/file", bytes */
+#define AGP_PATH_DEPTH       32u         /* parts of a path */
+#define AGP_LABEL_MAX        64u         /* a VM's name, bytes */
+#define AGP_TARGETS_MAX      32u
+typedef struct { uint32_t id, target, entries; uint64_t bytes; char name[AGP_LABEL_MAX + 1]; } AgpXferBegin;
+typedef struct { uint32_t id, kind; uint64_t size; const uint8_t *path; uint32_t path_len; } AgpXferEntry;
+/* 1 = well formed and within the limits above. BEGIN's name comes out
+ * cleaned (agp_label_clean()); ENTRY's path as sent (agp_path_clean()). */
+int agp_parse_xfer_begin(const uint8_t *b, uint32_t n, AgpXferBegin *out);
+int agp_parse_xfer_entry(const uint8_t *b, uint32_t n, AgpXferEntry *out);
+int agp_parse_xfer_data(const uint8_t *b, uint32_t n, uint32_t *id, const uint8_t **data, uint32_t *len);
+int agp_parse_xfer_end(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *cancelled);
+int agp_parse_xfer_credit(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *bytes);
+int agp_parse_xfer_status(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status, uint32_t *files);
+/* Bodies: their length, 0 = out (cap bytes) too small or the path too long. */
+uint32_t agp_put_xfer_begin(uint8_t *out, uint32_t cap, const AgpXferBegin *b);
+uint32_t agp_put_xfer_entry(uint8_t *out, uint32_t cap, uint32_t id, uint32_t kind, uint64_t size, const char *path);
+/* A received path made safe: every part through agp_name_clean() and
+ * agp_name_defuse(), '/' between them. out holds AGP_PATH_MAX + 1 bytes.
+ * Its length; 0 = refused (empty part, "." or "..", over AGP_PATH_DEPTH
+ * parts, not UTF-8, too long). Cleaning a cleaned path changes nothing. */
+size_t agp_path_clean(const uint8_t *in, size_t n, char out[AGP_PATH_MAX + 1]);
+/* A VM's name as one line to show: control and bidirectional characters
+ * and bytes that are not UTF-8 become '_', cut to AGP_LABEL_MAX bytes at a
+ * character, spaces at the ends dropped. Its length, may be 0. */
+size_t agp_label_clean(const uint8_t *in, size_t n, char out[AGP_LABEL_MAX + 1]);
+/* What an ENTRY or DATA message with this body length costs, 0 = free. */
+uint32_t agp_xfer_cost(uint16_t type, uint32_t body_len);
+
+/* A receiver's (or relay's) account of one transfer: does what arrives add
+ * up to what BEGIN said, within the credit given? Each returns AGP_E_OK,
+ * or why the transfer must end. */
+typedef struct {
+    uint32_t id, entries, entries_got, files;   /* files: whole ones */
+    uint64_t bytes, bytes_got, left;            /* left: of the file now coming */
+    uint32_t credit;                            /* given and not yet used */
+} AgpXferIn;
+void agp_xfer_start(AgpXferIn *x, const AgpXferBegin *b);
+/* Give more credit: how much of it fits in the window (0: none). */
+uint32_t agp_xfer_grant(AgpXferIn *x, uint32_t more);
+uint32_t agp_xfer_take_entry(AgpXferIn *x, uint32_t body_len, const AgpXferEntry *e);
+uint32_t agp_xfer_take_data(AgpXferIn *x, uint32_t body_len, uint32_t len);
+uint32_t agp_xfer_take_end(const AgpXferIn *x);
+
+/* state: AGP_E_OK = takes files, else why not */
+typedef struct { uint32_t target, state; char name[AGP_LABEL_MAX + 1]; } AgpTarget;
+typedef struct { uint32_t n; AgpTarget t[AGP_TARGETS_MAX]; } AgpTargets;
+#define AGP_TARGETS_BODY_MAX (8u + AGP_TARGETS_MAX * (6u + AGP_LABEL_MAX))
+/* TARGETS' body: u32 id, u16 status, u16 count, then per target u32
+ * number (not 0), u8 state, u8 name length (1..AGP_LABEL_MAX), name.
+ * Nothing else may follow; names come out cleaned. */
+int agp_parse_targets(const uint8_t *b, uint32_t n, uint32_t *id, uint32_t *status, AgpTargets *out);
+uint32_t agp_put_targets(uint8_t *out, uint32_t cap, uint32_t id, uint32_t status, const AgpTargets *l);
 
 /* ------------------------------------------------------------ the guest's windows (seamless)
  * WIN_LIST's body: u32 seq, u16 screen width, u16 screen height (1..

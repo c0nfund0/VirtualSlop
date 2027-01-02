@@ -22,6 +22,12 @@ RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: guest agent unit test"; exit 1; }
 echo "PASS: guest agent: $(tail -n 1 $B/log)"
+# Trees of files and the list of VMs (XFER_*, TARGETS): the codec, path and
+# name cleaning, the receiver's account. Pure code.
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -o $B/test_agent_xfer tests/test_agent_xfer.c src/ctl/agent_proto.c
+ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent_xfer >$B/log-xfer 2>&1 ||
+    { cat $B/log-xfer; echo "FAIL: trees of files: the protocol"; exit 1; }
+echo "PASS: trees of files: $(tail -n 1 $B/log-xfer)"
 # The second transport (src/ctl/agent_stream.c, -engine hcs's Hyper-V
 # socket): in memory and over a socket pair (threads, the real lock); then
 # the Linux guest agent over vsock on this machine (skipped without it).
