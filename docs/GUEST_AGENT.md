@@ -188,7 +188,8 @@ keeps only the latest list, and drops lists it did not ask for.
 WIN_WATCH from the guest is ignored. On Windows the service relays both
 to the logon agent over its pipe.
 
-**Trees of files (caps 512 and 1024, since 0.7.1).** Files and folders
+**Trees of files (caps 512 and 1024, planned for 0.8.0; design:
+[GUEST_TO_GUEST.md](GUEST_TO_GUEST.md)).** Files and folders
 in one transfer, in either direction: XFER_BEGIN, then for each entry
 XFER_ENTRY and, for a file, its bytes in XFER_DATA, then XFER_END. A
 folder comes before what is in it. Sent only to a side whose HELLO names
