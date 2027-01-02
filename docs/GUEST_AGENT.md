@@ -350,7 +350,9 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   thread (an event in its message loop). The agent is not signed (vslop's
   own build); install.ps1 copies it to Program Files, where only
   Administrators can replace it, and `explorer.exe` starts it at once in
-  the user's session without elevation.
+  the user's session without elevation. An agent that cannot be stopped
+  does not stop an upgrade: its file is renamed (`vslop-agent.exe.old-*`,
+  removed by the next install) and the new one takes its name.
   Without the port (no driver, or vslop started without the device) it
   retries every 5 s.
 - **Linux**: `vslop-agent` (daemon) and `vslop-agent send FILE...`; the
