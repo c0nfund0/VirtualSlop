@@ -98,6 +98,7 @@ typedef struct {
     int (*machine)(void *ctx, int cmd, char *msg, size_t n);
     int (*paused)(void *ctx);
     int agent;                      /* the guest agent listens (agent_hvsock_start()): Devices' files, the clipboard */
+    int tools;                      /* the VM started with the guest tools disc (-guest-tools) */
 } HcsView;
 /* Runs the window's message loop on this thread until it closes. 0 =
  * closed; else the window or the RDP control could not be made (the

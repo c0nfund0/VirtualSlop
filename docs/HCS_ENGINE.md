@@ -364,7 +364,7 @@ asked again until the manager restarts; Cancel does not start). Prepare the gues
 vslop's native engine (or under HCS, which has a network since 0.7.0:
 below), then switch the engine.
 
-**Under HCS too (0.7.0)**, `-guest-tools [FILE]` (vm.cfg `guest-tools`,
+**Under HCS too (0.7.0)**, `-guest-tools` (vm.cfg `guest-tools = on`,
 the manager's "Guest tools disc") and `-cdrom FILE` are attached as
 read-only ISOs on the synthetic SCSI controller (LUN 1 and 2; Microsoft's
 HCS schema: an Attachment of Type `Iso`, `ReadOnly`). The VM gets read

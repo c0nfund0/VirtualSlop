@@ -1498,6 +1498,7 @@ int hcs_run(const HcsRun *r)
         v.machine = hcs_machine;
         v.paused = hcs_paused;
         v.agent = agent;
+        v.tools = r->tools_iso != NULL;
         if (hcs_test_env("VSLOP_HCS_TEST_VIEW_HANG")) {   /* tests: a window whose thread never returns */
             vlog(LOG_NOTE, "-engine hcs: test: the window's thread hangs");
             for (;;) Sleep(INFINITE);

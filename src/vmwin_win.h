@@ -64,6 +64,8 @@ typedef struct {
     int usb;                 /* the machine has a USB controller: Devices > USB devices works */
     int cdrom;               /* the machine has a CD drive: Insert disc, Insert Guest Tools CD, Eject CD work (0.5;
                               * every machine but one with -cd-drive off since 0.7) */
+    int tools;               /* the guest tools disc is in the drive (Guest Tools CD's tick) */
+    int tools_next;          /* the tick is for the next start: this engine changes no disc while the VM runs */
     int disk_attach;         /* the machine has an AHCI controller: Attach disk works (0.6) */
     int audio, mic;          /* the machine has a sound card; its microphone is on (Devices > Microphone, 0.7) */
     int ndisk;               /* Detach disk's entries: the extra disks, each its AHCI port and file name */
@@ -209,7 +211,7 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_RECEIVED, L"Open &received files");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_CD_INSERT, L"&Insert disc...");
-    vmw_item(m, VMC_CD_TOOLS, L"Insert &Guest Tools CD");
+    vmw_item(m, VMC_CD_TOOLS, L"&Guest Tools CD");
     vmw_item(m, VMC_CD_EJECT, L"&Eject CD");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_DISK_ATTACH, L"Attach &disk...");
@@ -323,16 +325,17 @@ static void vmwin_update(HMENU m)
     VMW_CK(VMC_TAB_GUEST, !vmw.tab_host);
     VMW_EN(VMC_SEAMLESS, s.seamless || s.seamless_ok);
     VMW_EN(VMC_DISK_ATTACH, s.disk_attach && !s.crashed);
-    VMW_EN(VMC_CD_TOOLS, s.cdrom);
     VMW_EN(VMC_CD_EJECT, s.cdrom);
     VMW_EN(VMC_CD_INSERT, s.cdrom);
     {   /* without a CD drive (-cd-drive off) the item says why it is greyed (none is added while the VM runs) */
         wchar_t t[160];
         const char *k = ui_hostkey_of(VMC_CD_TOOLS);
-        _snwprintf(t, 159, L"%ls%ls%hs", s.cdrom ? L"Insert &Guest Tools CD" : L"Insert &Guest Tools CD (this VM has no CD drive)",
+        _snwprintf(t, 159, L"%ls%ls%hs", s.tools_next ? L"&Guest Tools CD (from the VM's next start)" :
+                   s.cdrom ? L"&Guest Tools CD" : L"&Guest Tools CD (this VM has no CD drive)",
                    *k ? L"\t" : L"", k);
         t[159] = 0;
-        ModifyMenuW(m, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND | MF_STRING | (s.cdrom ? 0 : MF_GRAYED), VMW_ID(VMC_CD_TOOLS), t);
+        ModifyMenuW(m, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND | MF_STRING | (s.cdrom || s.tools_next ? 0 : MF_GRAYED), VMW_ID(VMC_CD_TOOLS), t);
+        VMW_CK(VMC_CD_TOOLS, s.tools);
     }
     {   /* ticked while the guest may hear this computer's microphone; without a sound card greyed, saying why */
         const wchar_t *t = !s.audio ? L"&Microphone (this VM has no sound card)"

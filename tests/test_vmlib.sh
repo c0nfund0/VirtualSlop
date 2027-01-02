@@ -43,9 +43,10 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     $V set "boot demo" m=32 rtc=bogus >$B/set.txt 2>&1 && fail "set rtc=bogus was taken"
     grep -q "rtc: -rtc: utc or local" $B/set.txt || { cat $B/set.txt; fail "set's refusal from vslop's -rtc"; }
     grep -q "^m = 16$" "$L/Boot Demo/vm.cfg" || fail "a refused set changed vm.cfg"
-    $V set "boot demo" m=24 rtc=local guest-tools=tools.iso >$B/set.txt 2>&1 || { cat $B/set.txt; fail "set m=24 rtc=local"; }
+    $V set "boot demo" guest-tools=tools.iso >$B/set.txt 2>&1 && fail "set guest-tools=FILE was taken (a switch)"
+    $V set "boot demo" m=24 rtc=local guest-tools=on >$B/set.txt 2>&1 || { cat $B/set.txt; fail "set m=24 rtc=local"; }
     grep -q "^m = 24$" "$L/Boot Demo/vm.cfg" && grep -q "^rtc = local$" "$L/Boot Demo/vm.cfg" && grep -q "^fda = bootdemo.img$" "$L/Boot Demo/vm.cfg" &&
-        grep -q "^guest-tools = tools.iso$" "$L/Boot Demo/vm.cfg" ||
+        grep -q "^guest-tools = on$" "$L/Boot Demo/vm.cfg" ||
         { cat "$L/Boot Demo/vm.cfg"; fail "set's vm.cfg"; }
     $V set "boot demo" m=16 rtc= guest-tools= >$B/set.txt 2>&1 || { cat $B/set.txt; fail "set back"; }
     $V start "boot demo" --headless >$B/start.txt 2>&1 || { cat $B/start.txt; fail "start"; }

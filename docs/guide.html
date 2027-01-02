@@ -328,7 +328,7 @@ net    = user</code></pre>
         <tr><th>Right Ctrl+Del</th><td>Send Ctrl+Alt+Del</td></tr>
             <tr><th>Right Ctrl+Q</th><td>Close the window, as its X</td></tr>
             <tr><th>Right Ctrl+A</th><td>Fit the window to the guest's screen</td></tr>
-            <tr><th>Right Ctrl+D</th><td>Insert the guest tools disc into the CD drive</td></tr>
+            <tr><th>Right Ctrl+D</th><td>Put the guest tools disc into the CD drive, or take it out</td></tr>
         <tr><th>Right Ctrl+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a Finnish/Swedish keyboard layout (the default, <code>-kbd fi</code>); for a guest set to the US layout, start vslop with <code>-kbd us</code> so that characters like <code>| \ @ { }</code> come out right</td></tr>
         <tr><th>Right Ctrl+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the Input menu)</td></tr>
         <tr><th>Right Ctrl+F</th><td>Full screen on / off</td></tr>
@@ -653,8 +653,8 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     <pre><code>vslop ... -guest-tools                       (vslop-tools.iso next to vslop / vslop.exe)
 vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
     <p>The release carries <code>vslop-tools.iso</code> next to <code>vslop.exe</code>; for a build from source,
-      <code>python3 tools/make_guest_tools.py</code> writes it. In a running VM, Devices &gt; Insert Guest Tools CD
-      puts it in the CD drive. In a config file: <code>guest-tools = vslop-tools.iso</code>; in the manager:
+      <code>python3 tools/make_guest_tools.py</code> writes it. In a running VM, Devices &gt; Guest Tools CD
+      puts it in the CD drive or takes it out. In a config file: <code>guest-tools = on</code>; in the manager:
       Settings, Storage. With <code>-bios</code> (AHCI) the disc is
       on SATA port 2; on IDE it is the secondary slave.</p>
     <h3 id="tools-windows">Windows 10 or 11</h3>

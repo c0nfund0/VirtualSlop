@@ -87,6 +87,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"   /* vslop.c uses every helper of these headers; this window some */
 #endif
+#include "ctl/ctl_memory.h"   /* ctl_cfg_set() */
 #include "vmwin_win.h"
 #include "agent_win.h"      /* the guest agent: clipboard, Send files, received files (as vslop.c's window) */
 #if defined(__GNUC__)
@@ -220,6 +221,7 @@ static struct {
     /* the guest agent (v->agent): the clipboard moves only while this window is in front (or left it < 2 s ago) */
     uint32_t clip_seen;
     int agent_was;
+    int tools;                          /* vm.cfg's guest-tools now: what the next start does */
     ULONGLONG unfocus_ms;
     /* the host key's hook (its own thread; vmw_llkey_thread's pattern) */
     HANDLE ll_thread;
@@ -1411,6 +1413,16 @@ static void hv_cmd(HWND h, int cmd)
                                    : "microphone off: the guest records silence");
         break;
     case VMC_RECEIVED: if (hv.v->agent) agw_open_folder(h); break;
+    case VMC_CD_TOOLS: {   /* this engine changes no disc while the VM runs: vm.cfg's switch, for the next start */
+        char note[160], m2[400];
+        int on = !hv.tools;
+        ctl_cfg_set("guest-tools", on ? "on" : NULL, note, sizeof note);
+        if (!note[0]) { hv_note(h, "guest tools disc: this VM has no settings file to keep it in (start it with -config)"); break; }
+        hv.tools = on;
+        snprintf(m2, sizeof m2, "guest tools disc: %s from the VM's next start%s", on ? "in the VM" : "not in the VM", note);
+        vlog(LOG_NOTE, "%s", m2);
+        hv_note(h, m2);
+        break; }
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
         if (!hv.fast) break;
@@ -1441,6 +1453,8 @@ static void hv_state(VmwState *s)
     if (hv.fast) hcs_fast_state(&st);
     s->mouse_cap = st.mouse_captured;
     s->audio = hcs_audio_on();
+    s->tools = hv.tools;
+    s->tools_next = 1;
     s->mic = hcs_audio_mic();
     s->agent = hv.v->agent;
     s->agent_files = hv.v->agent && agent_files_to_guest();
@@ -1571,6 +1585,7 @@ int hcs_view_run(const HcsView *v)
     hv.about[399] = 0;
     hv.ops.cmd = hv_cmd;
     hv.ops.state = hv_state;
+    hv.tools = v->tools;
     hv.ops.about = hv.about;
     hv.ops.note = hv_note;
     hv.ops.guest_key = hv_guest_key;

@@ -57,7 +57,7 @@ enum {
     /* the menu as a pop-up (full screen has no menu bar) */
     VMC_MENU,
     VMC_SEND_WIN,            /* the Windows key, pressed and let go, to the guest (0.5) */
-    VMC_CD_TOOLS, VMC_CD_EJECT,   /* Devices > Insert Guest Tools CD / Eject CD (0.5; control.c ctl_cdrom_*) */
+    VMC_CD_TOOLS, VMC_CD_EJECT,   /* Devices > Guest Tools CD (a tick: in or out, kept in vm.cfg; control.c ctl_tools_toggle()) / Eject CD */
     VMC_DISK_ATTACH,         /* Devices > Attach disk... (0.6; control.c ctl_disk_attach()) */
     VMC_DISK_DETACH0,        /* Devices > Detach disk > the disk on AHCI port N: VMC_DISK_DETACH0 + N */
     VMC_DISK_DETACH_LAST = VMC_DISK_DETACH0 + 5,
@@ -186,7 +186,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { 'T',      VMC_SNAP_SAVE,    "T",      "Save a snapshot (pauses first)" },
     { UIK_HOME, VMC_MENU,         "Home",   "Show the menu (also in full screen)" },
     { 'W',      VMC_SEND_WIN,     "W",      "Send the Windows key to the guest (its Start menu)" },
-    { 'D',      VMC_CD_TOOLS,     "D",      "Insert the guest tools disc into the CD drive" },
+    { 'D',      VMC_CD_TOOLS,     "D",      "Guest tools disc in the CD drive: in or out" },
     { 'L',      VMC_LOCK,         "L",      "Lock the guest (Win+L locks the host)" },
     { 'S',      VMC_SEAMLESS,     "S",      "Seamless mode on / off (the guest's windows on the host's desktop)" },
 };
@@ -247,7 +247,7 @@ static inline int ui_cmd_cap(int cmd)
     case VMC_RECEIVED: case VMC_SEND_FILES: return ECAP_FILES;
     case VMC_SCREENSHOT: return ECAP_SCREENSHOT;
     case VMC_RECORD: return ECAP_RECORD;
-    case VMC_CD_INSERT: case VMC_CD_TOOLS: case VMC_CD_EJECT: return ECAP_CDROM;
+    case VMC_CD_INSERT: case VMC_CD_EJECT: return ECAP_CDROM;   /* VMC_CD_TOOLS: every engine, VmwState.tools_next */
     case VMC_VIEW_FAST: case VMC_VIEW_RDP: return ECAP_DISPLAY_SWITCH;
     case VMC_CPUS: return ECAP_CPU_LIMIT;
     case VMC_MEMORY: return ECAP_MEMORY;

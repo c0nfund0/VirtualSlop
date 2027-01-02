@@ -143,7 +143,7 @@ void profile_finish(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;
-        if (!strcmp(a, "-cdrom") || !strcmp(a, "-guest-tools")) cd = 1;
+        if (!strcmp(a, "-cdrom") || (!strcmp(a, "-guest-tools") && !(i + 1 < argc && !strcmp(argv[i + 1], "off")))) cd = 1;
         if (!strcmp(a, "-drive") && i + 1 < argc && strstr(argv[i + 1], "media=cdrom")) cd = 1;
         if (!strcmp(a, "-control")) ctl = 1;
         if (!strcmp(a, "-serial")) ser = 1;

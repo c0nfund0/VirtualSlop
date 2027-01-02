@@ -366,6 +366,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and its exit status is 1 when a file was not sent.
 
 ### Changed
+- The guest tools disc is one tick box: always the `vslop-tools.iso` that
+  came with vslop, so a VM gets the new guest tools after an update. The
+  file to choose is gone (one named in an older vm.cfg is read as "on").
+  The VM window has the same tick, Devices > Guest Tools CD, in place of
+  "Insert Guest Tools CD"; with the HCS engine it is for the next start.
 - The UEFI firmware that comes with vslop shows the VirtualSlop logo
   instead of TianoCore's. Ubuntu's boot screen takes it from there and
   shows its own logo below. The firmware's measurements (TPM) change with

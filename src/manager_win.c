@@ -980,11 +980,9 @@ static int tools_disc_offer(VmItem *it)
     MgrVm *vm = &it->vm;
     char bundled[MGR_PATH];
     tools_default(bundled, sizeof bundled);
-    const char *gt = mgr_other_get(vm, "guest-tools");
-    int slot = -2;   /* -1 the CD line, -3 guest-tools, else a disk line */
+    int slot = -2;   /* -1 the CD line, else a disk line */
     const char *file = NULL;
     if (tools_disc_other(it->dir8, vm->cdrom, bundled)) slot = -1, file = vm->cdrom;
-    else if (gt && *gt && tools_disc_other(it->dir8, gt, bundled)) slot = -3, file = gt;
     else
         for (int i = 0; i < vm->ndisk; i++)
             if (vm->disk[i].cdrom && tools_disc_other(it->dir8, vm->disk[i].file, bundled)) { slot = i, file = vm->disk[i].file; break; }
@@ -1008,7 +1006,7 @@ static int tools_disc_offer(VmItem *it)
         vm->ndisk--;
     }
     char err[300] = "too many settings";
-    if (!mgr_other_set(vm, "guest-tools", bundled) || !vm_save(it->dir, vm, err, sizeof err)) {
+    if (!mgr_other_set(vm, "guest-tools", "on") || !vm_save(it->dir, vm, err, sizeof err)) {
         ask(g_main, MB_OK | MB_ICONWARNING, "The VM's settings could not be saved (%s): it starts with the disc as it was.", err);
         vm_load(it);
     }
@@ -2699,8 +2697,6 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS), keep);
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), keep);
     settings_engine(d, 0);   /* the TPM's file and encryption: the native engine's */
-    EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
-    EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_AGENTDIR), IsDlgButtonChecked(d, IDC_AGENTFILES));
     EnableWindow(GetDlgItem(d, IDC_AGENTDIR_BROWSE), IsDlgButtonChecked(d, IDC_AGENTFILES));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
@@ -3029,9 +3025,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             }
             set_text8(d, IDC_UUID, uu ? uu : "");
             CheckDlgButton(d, IDC_TOOLS, gt ? BST_CHECKED : BST_UNCHECKED);
-            char td[MGR_PATH];
-            tools_default(td, sizeof td);
-            set_text8(d, IDC_TOOLSFILE, gt && *gt ? gt : td);
             const char *bv = mgr_other_get(vm, "bios-vars");   /* 0.6.5: off = none, the file name offered */
             CheckDlgButton(d, IDC_KEEPVARS, bv && *bv ? BST_CHECKED : BST_UNCHECKED);
             set_text8(d, IDC_BIOSVARS, bv && *bv ? bv : MGR_VARS_FILE);
@@ -3100,11 +3093,10 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_HCS_CERT_CREATE: hcs_cert_create(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
         case IDC_VGA: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;   /* Standard VGA has one monitor: the Monitors box greys out */
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
         case IDC_AGENTDIR_BROWSE: browse_folder(d, IDC_AGENTDIR, L"The folder for files from the guest"); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
-        case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
         case IDC_BIOSVARS_BROWSE: browse_file(d, IDC_BIOSVARS, L"UEFI variables (*.fd;*.vars)\0*.fd;*.vars\0All files\0*.*\0", 1); return TRUE;
         case IDC_VNC_PW_BROWSE: browse_file(d, IDC_VNC_PW, L"Text files (*.txt)\0*.txt\0All files\0*.*\0", 0); return TRUE;
@@ -3356,7 +3348,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_GENERAL, IDC_EXTRA); return TRUE; }
             if (!lbl_settings_store(d, &v)) return TRUE;
             {
-                char uu[MGR_PATH], gt[MGR_PATH], bv[MGR_PATH];
+                char uu[MGR_PATH], bv[MGR_PATH];
                 get_text8(d, IDC_UUID, uu, sizeof uu);
                 if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); PAGE_FOCUS(PG_SYSTEM, IDC_UUID); return TRUE; }
                 /* -tpm-protect user: the encrypted state is bound to the VM's UUID (src/dev/tpm_file.h) */
@@ -3404,8 +3396,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     PAGE_FOCUS(PG_SECURITY, IDC_TPMPROTECT);
                     return TRUE;
                 }
-                get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
-                if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 get_text8(d, IDC_BIOSVARS, bv, sizeof bv);
                 if (!v.bios[0] || IsDlgButtonChecked(d, IDC_KEEPVARS) != BST_CHECKED) bv[0] = 0;   /* only with UEFI firmware, and kept */
                 else if (!bv[0]) snprintf(bv, sizeof bv, "%s", MGR_VARS_FILE);
@@ -3467,7 +3457,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "tpm-protect", tprot ? "user" : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     (bvf_new[0] && !mgr_other_set(&v, "bios-vars-from", bvf_new)) ||
-                    !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
+                    !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? "on" : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
                     return TRUE;
                 }
@@ -5338,7 +5328,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
            strstr(g_st_last_ask, "Use the guest tools disc that came with this vslop"), "an old tools disc: asked: %s", g_st_last_ask);
         size_t tn = 0;
         char *tb = read_file_w(tp, 4096, &tn);
-        ST(tb && !strstr(tb, "cdrom") && strstr(tb, "guest-tools = ") && strstr(tb, "vslop-tools.iso"),
+        ST(tb && !strstr(tb, "cdrom") && strstr(tb, "guest-tools = on\n"),
            "Yes: the bundled disc in its place: %s", tb ? tb : "(none)");
         free(tb);
         g_st_last_ask[0] = 0;
@@ -5610,7 +5600,7 @@ static int selftest(const wchar_t *libarg)
     want.nested = 1;
     mgr_other_set(&want, "vga", "std");
     mgr_other_set(&want, "uuid", "0123abcd-4567-89ab-cdef-0011223344ff");
-    mgr_other_set(&want, "guest-tools", "C:\\tools\\vslop-tools.iso");
+    mgr_other_set(&want, "guest-tools", "on");
     ST(vm_save(g_vms[i1].dir, &want, err, sizeof err), "vm_save: %s", err);
     {   /* review S9/D24: the VM's folder is owner-only, vm.cfg inherits it.
          * Wine 6 answers the calls but keeps no access lists: there the
@@ -6159,12 +6149,11 @@ static int selftest(const wchar_t *libarg)
                g_ndrv == 2 && g_drv[0].role == DR_HDA && g_drv[1].role == DR_CD && ListView_GetItemCount(GetDlgItem(sd, IDC_DISKS)) == 2,
                "settings dialog shows the settings (disk, CD, one card, one shared folder)");
     if (sd) {
-        char u[64], t[MGR_PATH];
+        char u[64];
         get_text8(sd, IDC_UUID, u, sizeof u);
-        get_text8(sd, IDC_TOOLSFILE, t, sizeof t);
         ST(SendDlgItemMessageW(sd, IDC_VGA, CB_GETCURSEL, 0, 0) == 1 && !IsDlgButtonChecked(sd, IDC_HEADLESS) &&
-           !strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff") && IsDlgButtonChecked(sd, IDC_TOOLS) && !strcmp(t, "C:\\tools\\vslop-tools.iso"),
-           "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
+           !strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff") && IsDlgButtonChecked(sd, IDC_TOOLS),
+           "settings dialog shows display, UUID, guest tools (%s)", u);
         ST(SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: closing the window = ask");
         ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == HDBUS_N,
