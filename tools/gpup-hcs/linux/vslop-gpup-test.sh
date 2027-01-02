@@ -153,7 +153,7 @@ EOS
     if [ -e "$IN/vslop-logo-off" ] && [ -e "$TH/vslop/vslop.plymouth" ] && [ -s "$IN/vslop-logo.sh" ]; then
         sh "$IN/vslop-logo.sh" off 2>&1
     elif [ -s "$IN/vslop-logo-on" ] && [ -s "$IN/vslop-logo.sh" ] && [ -s "$IN/vslop-logo.png" ] &&
-         ! cmp -s "$IN/vslop-logo.png" "$TH/vslop/watermark.png"; then
+         ! cmp -s "$IN/vslop-logo.png" "$TH/vslop/header-image.png"; then
         sh "$IN/vslop-logo.sh" on "$IN/vslop-logo.png" --force 2>&1
     fi
 fi

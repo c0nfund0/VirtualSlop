@@ -6,7 +6,8 @@
 # (tools/gpup-hcs/linux/vslop-gpup-test.sh); this is the only copy.
 # on:    a Plymouth theme "vslop" made from Ubuntu's spinner theme (same
 #        two-step module and spinner images, its own dark background, LOGO
-#        as the centred watermark, no firmware background), made the default
+#        as the header image above the spinner, Ubuntu's own logo at the
+#        bottom as before, no firmware background), made the default
 #        with update-alternatives (a manual choice before it is kept in
 #        /var/lib/vslop-gpup/plymouth-prev), and the initramfs rebuilt. If the
 #        rebuild fails, the previous theme is put back. Nothing changed since
@@ -51,18 +52,17 @@ theme_file() {
         -e "s|^ImageDir=.*|ImageDir=$DST|" \
         -e 's/^UseFirmwareBackground=.*/UseFirmwareBackground=false/' \
         -e '/^BackgroundStartColor=/d' -e '/^BackgroundEndColor=/d' \
-        -e '/^WatermarkHorizontalAlignment=/d' -e '/^WatermarkVerticalAlignment=/d' \
         -e '/^HorizontalAlignment=/d' -e '/^VerticalAlignment=/d' \
-        -e 's/^\[two-step\]$/[two-step]\nBackgroundStartColor=0x0b1020\nBackgroundEndColor=0x0b1020\nWatermarkHorizontalAlignment=.5\nWatermarkVerticalAlignment=.42\nHorizontalAlignment=.5\nVerticalAlignment=.75/' \
+        -e 's/^\[two-step\]$/[two-step]\nBackgroundStartColor=0x0b1020\nBackgroundEndColor=0x0b1020\nHorizontalAlignment=.5\nVerticalAlignment=.6/' \
         "$R$TH/spinner/spinner.plymouth"
 }
 
 # 0 when the theme in place is the one "on" would make, and the initramfs has it
 up_to_date() {
-    [ "$(query Value)" = "$OURS" ] && [ -e "$BUILT" ] && cmp -s "$logo" "$R$DST/watermark.png" || return 1
+    [ "$(query Value)" = "$OURS" ] && [ -e "$BUILT" ] && cmp -s "$logo" "$R$DST/header-image.png" || return 1
     theme_file | cmp -s - "$R$OURS" || return 1
     for f in "$R$TH"/spinner/*.png; do
-        [ "${f##*/}" = watermark.png ] || [ ! -e "$f" ] || cmp -s "$f" "$R$DST/${f##*/}" || return 1
+        [ "${f##*/}" = header-image.png ] || [ ! -e "$f" ] || cmp -s "$f" "$R$DST/${f##*/}" || return 1
     done
 }
 
@@ -113,8 +113,8 @@ there() { [ -e "$1" ] || [ -L "$1" ]; }   # also a link that leads nowhere
 make_theme() {
     remove_theme vslop.new && mkdir "$R$DST.new" &&
         cp "$R$TH"/spinner/*.png "$R$DST.new/" &&
-        rm -f "$R$DST.new/watermark.png" &&
-        cp "$logo" "$R$DST.new/watermark.png" &&
+        rm -f "$R$DST.new/header-image.png" &&
+        cp "$logo" "$R$DST.new/header-image.png" &&
         theme_file > "$R$DST.new/vslop.plymouth" &&
         chmod 755 "$R$DST.new" && chmod 644 "$R$DST.new"/*
 }

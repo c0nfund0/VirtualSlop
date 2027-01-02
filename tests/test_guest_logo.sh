@@ -95,7 +95,8 @@ inst() {
 is() { [ "$(cat "$S/value")" = "$1" ]; }
 rebuilds() { grep -c '^initramfs -u$' "$S/log" || true; }
 on_ok() {
-    is "$OURS" && cmp -s "$D/vslop-logo.png" "$R$TH/vslop/watermark.png" &&
+    is "$OURS" && cmp -s "$D/vslop-logo.png" "$R$TH/vslop/header-image.png" &&
+        cmp -s "$R$TH/spinner/watermark.png" "$R$TH/vslop/watermark.png" && grep -qx 'WatermarkVerticalAlignment=.96' "$R$OURS" &&
         grep -qx "ImageDir=$TH/vslop" "$R$OURS" && grep -qx 'UseFirmwareBackground=false' "$R$OURS" &&
         [ -f "$R$TH/vslop/animation-0001.png" ] && [ ! -e "$R$TH/vslop.new" ] && [ ! -e "$R$TH/vslop.old" ]
 }

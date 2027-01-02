@@ -2527,7 +2527,8 @@ mount commands.
 
 **Ubuntu's boot splash.** `sh install.sh` (as your desktop user, see
 `linux/README.txt`) also makes the boot splash show the VirtualSlop logo
-instead of the firmware's, from the next boot. It adds a Plymouth theme
+instead of the firmware's, with Ubuntu's own logo below it, from the next
+boot. It adds a Plymouth theme
 "vslop" and rebuilds the initramfs. A splash theme you chose yourself, and
 any distribution but Ubuntu, is left as it is; Ubuntu flavours with a theme
 of their own (Kubuntu, Xubuntu) need `--logo`. `--no-logo` skips it;

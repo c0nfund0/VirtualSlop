@@ -3952,7 +3952,7 @@ Boot splash: vslop-logo.sh (since 2027-01-02 in tools/guest-tools/linux,
 and set up by the guest tools' install.sh; before, only the probe ran it)
 makes a Plymouth theme "vslop" from Ubuntu's
 spinner theme (the two-step module and its images, a dark background,
-docs/assets/vslop-icon.png from tools/make_icon.py as the watermark, no
+docs/assets/vslop-icon.png from tools/make_icon.py above the spinner, no
 firmware background), sets it with update-alternatives (the previous
 choice kept) and rebuilds the initramfs; vslop-logo-on / vslop-logo-off
 in --in. The firmware's own logo before GRUB stays: Hyper-V's UEFI draws
