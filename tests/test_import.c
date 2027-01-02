@@ -462,9 +462,12 @@ static void owner_tests(void)
     CHECK(import_text("vslop -hda /d/x.img", &env0) && !strcmp(res.vm.name, "Ty\xC3\xB6kone"), "given name");
     env0.name[0] = 0;
     CHECK(import_text("vslop -cdrom /iso/ubuntu-24.04.iso -m 4096", &env0) && !strcmp(res.name, "ubuntu-24.04") && !res.windows, "name from the CD: %s", res.name);
-    /* an extra option: -guest-tools without a file, -vbox-snapshot */
+    /* an extra option: -vbox-snapshot, and -guest-tools with a file; without one it is vm.cfg's tick */
     CHECK(import_text("vslop -hda /v/a.vbox -vbox-snapshot \"Before x\" -guest-tools", &env0) &&
-          !strcmp(res.vm.extra, "-vbox-snapshot \"Before x\" -guest-tools"), "extra: %s", res.vm.extra);
+          !strcmp(res.vm.extra, "-vbox-snapshot \"Before x\"") && mgr_other_get(&res.vm, "guest-tools") &&
+          !strcmp(mgr_other_get(&res.vm, "guest-tools"), "on"), "extra: %s, guest-tools %s", res.vm.extra, mgr_other_get(&res.vm, "guest-tools"));
+    CHECK(import_text("vslop -hda /d/x.img -guest-tools off", &env0) && !res.vm.extra[0] && !mgr_other_get(&res.vm, "guest-tools"), "-guest-tools off: no tick");
+    CHECK(import_text("vslop -hda /d/x.img -guest-tools /t/other.iso", &env0) && !strcmp(res.vm.extra, "-guest-tools /t/other.iso"), "another disc: %s", res.vm.extra);
     /* set VSLOP_DEBUG in a .bat */
     CHECK(import_text("set VSLOP_DEBUG=stat\nvslop -hda /d/x.img", &env0) && !strcmp(res.vm.debug, "stat"), "debug");
     /* an answer that is not vslop's */
