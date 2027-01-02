@@ -78,6 +78,8 @@ def docs_only(base, head):
     if not isinstance(lst, list) or type(n) is not int or n < 0 or \
             not all(isinstance(f, dict) and isinstance(f.get("filename"), str) and f["filename"] for f in lst):
         return False, "GitHub's answer is not complete"
+    if any(f.get("status") == "renamed" and not f.get("previous_filename") for f in lst):
+        return False, "GitHub's answer does not say what a file was called before"
     if (c["status"] == "identical") != (n == 0) or (n == 0 and lst):
         return False, "GitHub's answer contradicts itself"
     files = [f["filename"] for f in lst]

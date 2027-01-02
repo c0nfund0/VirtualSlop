@@ -64,7 +64,8 @@ ok = cmp("ahead", ["docs/x.md"])
 for k in ("files", "total_commits"):
     API = {R + "/compare/a...b": {x: v for x, v in ok.items() if x != k}}
     check(not c.docs_only("a", "b")[0], "no %s in the answer: not docs only" % k)
-for bad in ({"files": None}, {"files": [{}]}, {"files": ["docs/x.md"]}, {"total_commits": "1"}, {"total_commits": None}, {"total_commits": 0}):
+for bad in ({"files": None}, {"files": [{}]}, {"files": ["docs/x.md"]},
+            {"files": [{"filename": "docs/x.md", "status": "renamed"}]}, {"total_commits": "1"}, {"total_commits": None}, {"total_commits": 0}):
     API = {R + "/compare/a...b": dict(ok, **bad)}
     check(not c.docs_only("a", "b")[0], "%r: not docs only" % bad)
 API = {R + "/compare/a...b": cmp("identical", [], 0)}

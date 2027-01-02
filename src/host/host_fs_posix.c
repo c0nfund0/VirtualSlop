@@ -203,22 +203,28 @@ int hfs_rename(HfsH d1, const char *n1, HfsH d2, const char *n2, int flags)
 #endif
         /* A kernel before 3.15 or a file system without RENAME_NOREPLACE
          * (NFS, some FUSE ones): n2 is taken first, by an empty file or
-         * folder of ours - that fails when a host process has made one,
-         * at any moment - and the rename replaces that one. Both ends stay
+         * folder of ours - that fails when there is one - and the rename
+         * replaces that. What is left: a host program that writes to our
+         * empty file, or renames over it, in the moment between the two
+         * (never the guest: its requests run one at a time). Both ends stay
          * inside the share (d1/d2 are share handles, n1/n2 single checked
          * names). */
         struct stat st;
         if (fstatat((int)d1, n1, &st, AT_SYMLINK_NOFOLLOW)) return hfs_err(errno);
         int dir = S_ISDIR(st.st_mode);
+        struct stat mine, now;
         if (dir) { if (mkdirat((int)d2, n2, 0700)) return hfs_err(errno); }
         else {
             int fd = openat((int)d2, n2, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
             if (fd < 0) return hfs_err(errno);
             close(fd);
         }
+        int known = !fstatat((int)d2, n2, &mine, AT_SYMLINK_NOFOLLOW);
         if (!renameat((int)d1, n1, (int)d2, n2)) return 0;
         int e = errno;
-        unlinkat((int)d2, n2, dir ? AT_REMOVEDIR : 0);
+        if (known && !fstatat((int)d2, n2, &now, AT_SYMLINK_NOFOLLOW) && now.st_dev == mine.st_dev && now.st_ino == mine.st_ino &&
+            (dir || now.st_size == 0))
+            unlinkat((int)d2, n2, dir ? AT_REMOVEDIR : 0);   /* still ours, still empty */
         return hfs_err(e);
     }
     return renameat((int)d1, n1, (int)d2, n2) ? hfs_err(errno) : 0;   /* links themselves are moved */

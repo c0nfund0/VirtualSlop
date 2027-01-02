@@ -3415,7 +3415,7 @@ in the code first.
 
 | Finding | Severity (the review's) | State |
 |---|---|---|
-| R1: a VM folder or state file with an explicit grant to another Windows user counted as private | High | fixed: `wacl_is_private()` looks at every grant; only a service's or the VM's own account and the owner keep theirs; the files in the folder are looked at before each start (`win_acl.h`; vslop-manager --selftest, on real Windows in CI) |
+| R1: a VM folder or state file with an explicit grant to another Windows user counted as private | High | fixed: `wacl_is_private()` looks at every grant; only a service's or the VM's own account and the owner keep theirs; before each start the same is done for what the folder holds (snapshot folders too, left-over inherited grants too), and a file another user owns stops the start (`win_acl.h`; vslop-manager --selftest, on real Windows in CI) |
 | R2: `-engine hcs` ran on when its administrator privileges could not be removed | Medium | fixed: the VM is stopped; also when Windows does not say whether the token is elevated (test_hcs_wine.sh) |
 | R3: a Linux thread could count as inside the Landlock rules without being so | Medium | fixed (test_sandbox_thread.c). A thread that Landlock itself refuses still runs, and that is said: best effort, as documented |
 | R4: unchecked path joins with a long `%LOCALAPPDATA%` (vTPM's private folder) | Medium | fixed: checked before a folder is made (test_hcs_wine.sh) |
@@ -3423,7 +3423,8 @@ in the code first.
 | R6: pointer arithmetic past the buffer in the OVF reader | Low | fixed (test_ova.c) |
 | R7: a no-replace rename could replace on file systems without that operation | Low | fixed: the name is taken first (test_virtiofs.sh, a second build) |
 | R8: a size change could open a device in a shared folder before refusing it | Low | fixed for size changes (test_virtiofs.c). Opening a file still looks first and checks again after the open: only a program on the host can swap the entry between the two |
-| C1, C2, C3, C4, C7: release checks, the WHP runner, review paths, test reuse | High to Low | fixed (test_ci_policy.sh, test_ci_reuse.sh) |
+| C1, C3, C4, C7: release checks, review paths, test reuse | High to Low | fixed (test_ci_policy.sh, test_ci_reuse.sh) |
+| C2: the WHP runner took jobs from other branches | Medium | partly: `whp-bench.yml` runs for bootstrap only, which stops mistakes; who may push a branch could still change that line there. The rest is the owner's: the runner off when it is not needed |
 | C5: no Authenticode signature | Medium | open: AUD-06 |
 | C6: no watch for known holes in the bundled native parts | Medium | open: docs/AUTOMATION_PLAN.md (OSV-Scanner) |
 

@@ -1207,6 +1207,24 @@ static void hcs_end_and_exit(void)
     hcs_end(0);
 }
 
+/* A state file of another user's making: its owner could read or change it
+ * whatever its list says. The VM folder's owner is no stranger: vslop may
+ * run with an administrator's account on that user's VM. */
+static void hcs_state_owner(const wchar_t *path)
+{
+    char who[256];
+    wchar_t dir[1100];
+    const wchar_t *e = NULL;
+    for (const wchar_t *p = path; *p; p++) if (*p == L'\\' || *p == L'/') e = p + 1;   /* with the separator: C:\ stays a root */
+    size_t n = e ? (size_t)(e - path) : 0;
+    if (!wacl_owner_other_user(path, who, sizeof who)) return;
+    if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
+    if (n) { memcpy(dir, path, n * sizeof *dir); dir[n] = 0; } else wcscpy(dir, L".");
+    if (!wacl_same_owner(path, dir))
+        die("-engine hcs: a state file of this VM belongs to another user (%s), who could read or change it: take ownership of it, or\n"
+            "delete the .vmgs and .vmrs files next to the disk (the UEFI settings and the vTPM's keys are lost then)", who);
+}
+
 int hcs_run(const HcsRun *r)
 {
     /* elevation only for what needs it (owner, 2026-12-29): a GPU
@@ -1284,6 +1302,8 @@ int hcs_run(const HcsRun *r)
     }
     /* the guest state holds UEFI variables and the vTPM's state: this user
      * only (the VM's own grant below is kept) */
+    hcs_state_owner(wvmgs);
+    if (wvmrs) hcs_state_owner(wvmrs);
     DWORD ae = wacl_make_private(wvmgs, host_pipe_owner, 0);
     if (!ae && wvmrs) ae = wacl_make_private(wvmrs, host_pipe_owner, 0);
     if (tpm && (ae || !wacl_volume_keeps_acls(wvmgs) || !wacl_is_private(wvmgs, host_pipe_owner) ||

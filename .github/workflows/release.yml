@@ -77,7 +77,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         # of the commit this run releases, not only of bootstrap as it is now
-        run: sh tools/codeql_gate.sh --sha "$(git rev-parse 'HEAD^{commit}')" --wait 5 --ref refs/heads/bootstrap
+        run: |
+          SHA=$(git rev-parse 'HEAD^{commit}')
+          sh tools/codeql_gate.sh --sha "$SHA" --wait 5 --ref refs/heads/bootstrap
 
       - name: Check the version, the commit and an existing tag
         id: check
@@ -95,6 +97,10 @@ jobs:
             { echo "::error::checked out $SHA, but this run is for $GITHUB_SHA"; exit 1; }
           git merge-base --is-ancestor "$SHA" origin/bootstrap ||
             { echo "::error::$SHA is not on bootstrap: release only what was merged there"; exit 1; }
+          # bootstrap's own line: a commit from inside a pull request was never bootstrap, nor scanned as it
+          git rev-list --first-parent origin/bootstrap >"$RUNNER_TEMP/line"
+          grep -qx "$SHA" "$RUNNER_TEMP/line" ||
+            { echo "::error::$SHA is only a commit inside a merged pull request: release a merge into bootstrap"; exit 1; }
           R=$GITHUB_REPOSITORY
           if OBJ=$(gh api "repos/$R/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
             read -r TYPE T <<<"$OBJ"

@@ -20,9 +20,11 @@ guest that boots.
 | `src/core/` | the bus, guest memory, snapshots, config, the sandbox's and the secure profile's rules, the HCS document |
 | `src/host/` | everything towards the host: the sandbox, access lists, the HCS engine, shared folders |
 | `src/manager_service_win.h` | the service and its grants, made with administrator rights |
+| `src/manager_win.c`, `src/attach_win.h`, `src/vmlib_win.h` | access lists, starting VMs (elevated too), the window's pipe |
+| `src/vslop.c`, `src/vslop_kvm.c` | the two engines' platform layer: guest memory, exits, the sandbox's start |
 | `tools/guest-agent/` | the agent and the screen service: privileged programs in the guest |
 | `tools/guest-tools/` | installers that run as administrator or root in the guest |
-| `tools/release_tool.py`, `tools/ci_reuse.py`, `tools/codeql_gate.sh` | what decides whether a release may be made |
+| `tools/release_tool.py`, `tools/ci_reuse.py`, `tools/codeql_gate.sh`, `tools/fetch_codeql.sh`, `tools/test_changed.py` | what decides whether a release may be made |
 | `tools/build_ovmf.sh`, `tools/make_ovmf_release.sh`, `tools/*.lock` | the firmware and the pins of what releases contain |
 | `.github/` | CI, workflows and this file's enforcement |
 

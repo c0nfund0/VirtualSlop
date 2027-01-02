@@ -379,7 +379,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 - Security, from an outside review of 0.7.0-rc1 (SECURITY.md "Review of
   0.7.0-rc1"): a VM's folder and the files in it are made private before a
-  start also when another Windows user was given access to them; an
+  start also when another Windows user was given access to them, and the
+  start is refused when one of them belongs to another user; an
   elevated vslop with `-engine hcs` stops the VM when it cannot give up its
   privileges; a very long `%LOCALAPPDATA%` is refused; on Linux every
   thread enters the sandbox's file rules by itself; the size of a device or

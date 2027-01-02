@@ -43,13 +43,13 @@ EOF
     run_() { printf '{"name":"Analyze (%s)","status":"%s","conclusion":%s,"completed_at":"2027-01-02T10:0%s:00Z"}' "$1" "$2" "$3" "$4"; }
     OKS='"success"'
     full="$(run_ c-cpp completed "$OKS" 5),$(run_ python completed "$OKS" 1)"
-    alert() { printf '{"number":7,"html_url":"u","fixed_at":%s,"rule":{"id":"cpp/x","security_severity_level":"%s"},"most_recent_instance":{"location":{"path":"src/a.c","start_line":3}}}' "$1" "$2"; }
+    alert() { printf '{"number":7,"html_url":"u","fixed_at":%s,"rule":{"id":"cpp/x","security_severity_level":"%s"},"most_recent_instance":{"category":"/language:%s","location":{"path":"src/a.c","start_line":3}}}' "$1" "$2" "${3-c-cpp}"; }
     # $1 what, $2 pass|stop, $3 check runs, $4 open alerts, $5 fixed alerts
     gate() {
         printf '{"check_runs":[%s]}' "$3" >$B/checks.json; printf '[%s]' "$4" >$B/open.json; printf '[%s]' "$5" >$B/fixed.json
         r=pass
         FAKE=$B PATH="$(pwd)/$B/bin:$PATH" GITHUB_REPOSITORY=me/repo CODEQL_LANGS="c-cpp python" \
-            sh tools/codeql_gate.sh --sha abc --wait 0 >$B/gate.log 2>&1 || r=stop
+            sh tools/codeql_gate.sh --sha ${SHA_-abc} --wait 0 >$B/gate.log 2>&1 || r=stop
         [ $r = "$2" ] || { cat $B/gate.log; fail "scan gate: $1: $r, not $2"; }
     }
     gate "analysed, no alert" pass "$full" "" ""
@@ -57,12 +57,17 @@ EOF
     gate "a Medium one" pass "$full" "$(alert null medium)" ""
     gate "fixed before this commit" pass "$full" "" "$(alert '"2027-01-02T09:00:00Z"' high)"
     gate "fixed only after this commit" stop "$full" "" "$(alert '"2027-01-02T11:00:00Z"' high)"
+    gate "fixed in Python before C++ was done, after Python was" stop "$full" "" "$(alert '"2027-01-02T10:03:00Z"' high python)"
+    gate "fixed by this very commit in C++" pass "$full" "" "$(alert '"2027-01-02T10:04:30Z"' high c-cpp)"
+    gate "a repeated analysis does not move the time" stop "$full,$(run_ c-cpp completed "$OKS" 9)" "" "$(alert '"2027-01-02T10:07:00Z"' high)"
+    gate "a fix whose language is not said" stop "$full" "" "$(alert '"2027-01-02T10:03:00Z"' high '')"
+    FAKE=$B PATH="$(pwd)/$B/bin:$PATH" GITHUB_REPOSITORY=me/repo sh tools/codeql_gate.sh --sha "" >/dev/null 2>&1 && fail "scan gate: an empty --sha"
     gate "a language missing" stop "$(run_ c-cpp completed "$OKS" 5)" "" ""
     gate "an analysis not finished" stop "$(run_ c-cpp in_progress null 5),$(run_ python completed "$OKS" 1)" "" ""
     gate "an analysis that failed" stop "$(run_ c-cpp completed '"failure"' 5),$(run_ python completed "$OKS" 1)" "" ""
     G="the scan gate"
 else G="the scan gate skipped (no jq)"; fi
-grep -q 'codeql_gate.sh --sha "$(git rev-parse' .github/workflows/release.yml || fail "release.yml does not ask for the released commit's scan"
+grep -q 'codeql_gate.sh --sha "$SHA"' .github/workflows/release.yml || fail "release.yml does not ask for the released commit's scan"
 
 # 3. the owner's machine
 grep -q "^    if: .*github.ref == 'refs/heads/bootstrap' && vars.WHP_RUNNER == 'on'$" .github/workflows/whp-bench.yml ||

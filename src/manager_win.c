@@ -5633,11 +5633,22 @@ static int selftest(const wchar_t *libarg)
                                                                   SDDL_REVISION_1, &osd, NULL), "old SD");
         BOOL pr = FALSE, df = FALSE;
         GetSecurityDescriptorDacl(osd, &pr, &old, &df);
-        ST(!wacl_list_private(old, NULL, NULL, 0) && !wacl_list_private(old, NULL, NULL, 1), "strangers' grants are not private");
+        ST(!wacl_list_private(old, NULL, NULL), "strangers' grants are not private");
         DWORD e = wacl_build(old, NULL, "S-1-5-21-11-22-33-1001", 1, &acl);
-        ST(!e && wacl_list_private(acl, NULL, "S-1-5-21-11-22-33-1001", 0), "the list built is private");
-        ST(!e && !wacl_list_private(acl, NULL, NULL, 0), "but not without the extra account");
-        ST(!wacl_list_private(NULL, NULL, NULL, 0), "no list at all is not private");
+        ST(!e && wacl_list_private(acl, NULL, "S-1-5-21-11-22-33-1001"), "the list built is private");
+        ST(!e && !wacl_list_private(acl, NULL, NULL), "but not without the extra account");
+        ST(!wacl_list_private(NULL, NULL, NULL), "no list at all is not private");
+        {   /* what a file keeps besides what its folder gives it: the deny, the service, the VM */
+            PACL k = NULL;
+            SECURITY_DESCRIPTOR ksd;
+            wchar_t *ks = NULL;
+            ST(!wacl_keep(old, NULL, &k) && InitializeSecurityDescriptor(&ksd, SECURITY_DESCRIPTOR_REVISION) &&
+               SetSecurityDescriptorDacl(&ksd, TRUE, k, FALSE) &&
+               ConvertSecurityDescriptorToStringSecurityDescriptorW(&ksd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &ks, NULL) &&
+               k->AceCount == 4 && !wcsncmp(ks, L"D:(D;;FA;;;", 11) && wcsstr(ks, ACL_SVC) && wcsstr(ks, ACL_VM), "a file's own grants: %ls", ks ? ks : L"-");
+            if (ks) LocalFree(ks);
+            if (k) LocalFree(k);
+        }
         ST(!e && InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
            SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
            ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, NULL),
@@ -7523,10 +7534,70 @@ static int selftest(const wchar_t *libarg)
                 if (x) LocalFree(x);
                 ST(!wacl_is_private(f, NULL), "%ls is not private then", f);
             }
+            /* the folder is a service's too: its files go on inheriting that */
+            wchar_t sub[WPATH], sf[WPATH], moved[WPATH];
+            PSECURITY_DESCRIPTOR x = NULL;
+            ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)"
+                                                                    L"(A;OICI;0x1301bf;;;" ACL_SVC L")", SDDL_REVISION_1, &x, NULL) &&
+               SetFileSecurityW(sdir, DACL_SECURITY_INFORMATION, x), "a service's grant on the folder (%lu)", GetLastError());
+            if (x) LocalFree(x);
+            /* a snapshot folder with a grant of its own, and a file moved in with its old folder's list */
+            join_w(sub, sdir, L"Snapshots"); CreateDirectoryW(sub, NULL);
+            join_w(sf, sub, L"1.sav"); write_file_w(sf, "x", 1);
+            x = NULL;
+            ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FR;;;BU)", SDDL_REVISION_1, &x, NULL) &&
+               SetFileSecurityW(sf, DACL_SECURITY_INFORMATION, x), "let Users read a snapshot (%lu)", GetLastError());
+            if (x) LocalFree(x);
+            join_w(moved, sdir, L"moved.img"); write_file_w(moved, "x", 1);
+            x = NULL;
+            ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FR;;;BU)", SDDL_REVISION_1, &x, NULL) &&
+               SetFileSecurityW(moved, DACL_SECURITY_INFORMATION, x), "a file with another folder's list (%lu)", GetLastError());
+            if (x) LocalFree(x);
             char why[600], w2[260];
             ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "made private before the start: %s", why);
-            ST(wacl_is_private(sdir, NULL) && wacl_is_private(f, NULL), "the folder and its vm.cfg are private again");
-            ST(!wacl_dir_files_private(sdir, w2, sizeof w2), "looked at again: nothing to do (%s)", w2);
+            ST(wacl_is_private(sdir, NULL), "the folder is private again");
+            const wchar_t *all[] = { f, sf, moved };
+            for (int i = 0; i < 3; i++) {
+                PACL d = NULL;
+                PSID o = NULL;
+                PSECURITY_DESCRIPTOR y = NULL;
+                wchar_t *t = NULL;
+                ST(!GetNamedSecurityInfoW(all[i], SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &o, NULL, &d, NULL, &y) &&
+                   wacl_list_private(d, o, NULL), "%ls is private", all[i]);
+                ST(y && ConvertSecurityDescriptorToStringSecurityDescriptorW(y, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &t, NULL) &&
+                   wcsstr(t, ACL_SVC) && !wcsstr(t, L";;;BU)"), "%ls: the service still has it, Users do not: %ls", all[i], t ? t : L"-");
+                if (t) LocalFree(t);
+                if (y) LocalFree(y);
+            }
+            ST(!wacl_dir_files_private(sdir, 3, w2, sizeof w2), "looked at again: nothing to do (%s)", w2);
+            /* a file another user owns stops the start (only an administrator can make one: CI) */
+            {
+                HANDLE tok = NULL;
+                TOKEN_PRIVILEGES tp = { 1, { { { 0, 0 }, SE_PRIVILEGE_ENABLED } } };
+                BYTE gs[SECURITY_MAX_SID_SIZE];
+                wchar_t dom[256];
+                DWORD gl = sizeof gs, dl = 256;
+                SID_NAME_USE use;
+                int can = OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) &&
+                          LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tp.Privileges[0].Luid) &&
+                          AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS &&
+                          LookupAccountNameW(NULL, L"Guest", gs, &gl, dom, &dl, &use) && use == SidTypeUser;
+                if (can) {
+                    DWORD oe = SetNamedSecurityInfoW(moved, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    ST(!oe, "give moved.img to Guest (%lu)", oe);
+                    why[0] = 0;
+                    ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "moved.img") && strstr(why, "belongs to another user"),
+                       "a file of another user's: %s", why);
+                    ST(!wacl_same_owner(moved, sdir) && wacl_same_owner(f, f), "its owner is not the folder's");
+                    DeleteFileW(moved);
+                    ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "without it: %s", why);
+                } else printf("selftest: a file of another user's: skipped (no administrator, or no Guest account)\n");
+                if (tok) {
+                    tp.Privileges[0].Attributes = 0;
+                    AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+                    CloseHandle(tok);
+                }
+            }
         }
         g_st_acl_err = ERROR_ACCESS_DENIED;
         ST(k >= 0 && !vm_start(k, err, sizeof err) && strstr(err, "cannot be made private"), "no start when the folder cannot be made private: %s", err);
