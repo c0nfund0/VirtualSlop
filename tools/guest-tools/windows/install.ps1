@@ -322,23 +322,102 @@ function Install-Driver($name) {
     if ($LASTEXITCODE -notin 0, 259, 3010) { Say "pnputil failed for $name ($LASTEXITCODE)"; $script:failed++ }
 }
 
-# $new takes the place of $exe, whose program may still run although its
-# service says it has stopped: Windows deletes no running program's file,
-# but renames it. The renamed one goes with the next install.
-function Set-RunningFile($new, $exe) {
-    Get-ChildItem -Path "$exe.old-*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    for ($i = 0; $i -lt 10; $i++) {
-        try { Remove-Item -Force $exe -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }
+function Move-Retry($from, $to) {      # a virus scanner may hold either for a moment
+    for ($i = 0; ; $i++) {
+        try { Move-Item $from $to -ErrorAction Stop; return }
+        catch { if ($i -ge 9) { throw }; Start-Sleep -Milliseconds 500 }
     }
+}
+function Remove-OldProgram($exe) {     # only while $exe is there: else a renamed one may be all there is
+    if (Test-Path $exe) { Get-ChildItem -Path "$exe.old-*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
+}
+# $new takes the place of $exe, whose program may still run although its
+# service says it has stopped: Windows deletes or overwrites no running
+# program's file, but renames it. The renamed one goes now, or with the next
+# install. If $new cannot take its place, the old one is put back.
+function Set-RunningFile($new, $exe) {
+    Remove-OldProgram $exe
+    $old = "$exe.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     try {
-        if (Test-Path $exe) { Move-Item $exe ("$exe.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)) -ErrorAction Stop }
-        Move-Item $new $exe -ErrorAction Stop
-        return $true
+        if (Test-Path $exe) { Move-Retry $exe $old }
+        Move-Retry $new $exe
+    } catch {
+        Say "$(Split-Path -Leaf $exe): $($_.Exception.Message)"
+        if (-not (Test-Path $exe) -and (Test-Path $old)) {
+            try { Move-Retry $old $exe } catch { Say "the old program could not be put back: it is $old" }
+        }
+        Remove-Item -Force $new -ErrorAction SilentlyContinue
+        return $false
+    }
+    Remove-Item -Force $old -ErrorAction SilentlyContinue
+    return $true
+}
+
+# The program $src from the disc to $exe, which may be running. Never ends
+# the install: $false when $exe is not the new one afterwards.
+function Install-Program($src, $exe) {
+    $new = "$exe.new"
+    try {
+        Copy-Item -Force $src $new -ErrorAction Stop
+        (Get-Item $new -ErrorAction Stop).Attributes = 'Normal'      # files copied off a CD are read-only
+        if ((Test-Path $exe) -and (Get-FileHash $exe -ErrorAction Stop).Hash -eq (Get-FileHash $new -ErrorAction Stop).Hash) {
+            Remove-Item -Force $new -ErrorAction SilentlyContinue      # the same one
+            Remove-OldProgram $exe
+            return $true
+        }
     } catch {
         Say "$(Split-Path -Leaf $exe): $($_.Exception.Message)"
         Remove-Item -Force $new -ErrorAction SilentlyContinue
         return $false
     }
+    return (Set-RunningFile $new $exe)
+}
+
+# Two files with the same contents; $false when one cannot be read
+function Test-SameFile($a, $b) {
+    $x = Get-FileHash $a -ErrorAction SilentlyContinue; $y = Get-FileHash $b -ErrorAction SilentlyContinue
+    return [bool]($x -and $y -and $x.Hash -eq $y.Hash)
+}
+
+# Stops a service and waits at most $seconds (Stop-Service alone waits
+# without end for one that hangs). $false when it still has not stopped.
+function Stop-ServiceFor($name, $seconds) {
+    $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if (-not $s -or $s.Status -eq 'Stopped') { return $true }
+    try {
+        if ($s.Status -ne 'StopPending') { Stop-Service -InputObject $s -Force -NoWait -ErrorAction Stop }
+        $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds($seconds))
+        return $true
+    } catch { Say "the $name service did not stop ($($_.Exception.Message))"; return $false }
+}
+
+# Stops a running agent (an older disc's, or this one's): the service first
+# (the SCM would see its process die), then every user's Run-entry agent.
+# $false when one still runs afterwards.
+function Stop-Agent {
+    if (-not (Stop-ServiceFor $svcName 20)) { Say 'ending its process' }
+    $procs = @(Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue)
+    if ($procs) {
+        $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+        $procs | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+    }
+    $left = @(Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue)
+    if ($left) { Say "the old guest agent could not be stopped (process $($left.Id -join ', '))"; return $false }
+    return $true
+}
+
+# The agent's program from the disc into place, over a running one too.
+# $false when there is no agent afterwards, neither the new nor the old one.
+function Install-AgentProgram($src, $exe) {
+    $stopped = Stop-Agent
+    if (Install-Program $src $exe) {
+        if (-not $stopped) { Say 'the new guest agent is in place; the old one runs until Windows restarts'; $script:needRestart = $true }
+        return $true
+    }
+    $script:failed++
+    if (Test-Path $exe) { Say 'the old vslop-agent.exe could not be replaced; it stays in use'; return $true }
+    Say 'vslop-agent.exe could not be copied: no guest agent installed'
+    return $false
 }
 
 if (-not $NoFs) {
@@ -465,23 +544,12 @@ if (-not $NoAgent) {
     Install-Driver 'vioserial'
     $src = Join-Path $here 'agent\vslop-agent.exe'
     $dst = Join-Path $safe 'agent'
+    $exe = Join-Path $dst 'vslop-agent.exe'
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
     if (-not (Test-Path $src)) { Say 'no vslop-agent.exe on the disc'; $failed++ }
-    else {
-        New-Item -ItemType Directory -Force -Path $dst | Out-Null
-        $exe = Join-Path $dst 'vslop-agent.exe'
-        # Replace a running agent (an older disc's, or this one's): the
-        # service first (the SCM would see its process die), then every
-        # user's Run-entry agent; wait for them to exit before copying
-        if (Get-Service -Name $svcName -ErrorAction SilentlyContinue) { Stop-Service $svcName -Force -ErrorAction SilentlyContinue }
-        $procs = @(Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue)
-        if ($procs) {
-            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
-            $procs | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
-        }
-        Copy-Item -Force $src $exe
-        (Get-Item $exe).Attributes = 'Normal'
+    elseif (Install-AgentProgram $src $exe) {
         Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -Value "`"$exe`" --interactive"
-        Say 'guest agent installed (starts at every logon)'
+        Say 'guest agent: starts at every logon'
 
         # The service (0.5, one binary with --service): created LAST, so a
         # failed service install leaves the Run-entry agent working
@@ -507,7 +575,7 @@ if (-not $NoAgent) {
             return [bool]($c -and $c.PathName -eq $svcPath -and $c.StartName -eq $svcAccount)
         }
         function Remove-AgentService($why) {
-            Stop-Service $svcName -Force -ErrorAction SilentlyContinue
+            Stop-ServiceFor $svcName 20 | Out-Null
             $o = & sc.exe delete $svcName
             if ($LASTEXITCODE -ne 0) { $o | Out-Host }
             Start-Sleep -Milliseconds 500
@@ -516,6 +584,22 @@ if (-not $NoAgent) {
                 $script:failed++
                 return $false
             }
+            return $true
+        }
+        # $true when the service runs, or will after a restart: the old one
+        # that hangs while stopping must not be waited for or deleted (it
+        # would be gone after the restart)
+        function Start-AgentService {
+            $s = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if ($s -and $s.Status -eq 'StopPending') {
+                Say "the old $svcName service is still stopping: the new one starts when Windows restarts"
+                $script:needRestart = $true
+                return $true
+            }
+            Start-Service $svcName -ErrorAction SilentlyContinue
+            $s = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if (-not $s -or $s.Status -ne 'Running') { return $false }
+            Say "$svcName running: after the restart of Windows it owns the agent port; clock sync and shutdown then work with no user logged on"
             return $true
         }
         $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
@@ -578,11 +662,8 @@ if (-not $NoAgent) {
                     }
                 }
             }
-            Start-Service $svcName -ErrorAction SilentlyContinue
-            $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-            if ($svc -and $svc.Status -eq 'Running') {
-                Say "$svcName running: after the restart of Windows it owns the agent port; clock sync and shutdown then work with no user logged on"
-            } else {
+            if (Start-AgentService) { $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue }
+            else {
                 # Left installed it would start at the next boot and take the
                 # interactive agent onto its pipe while the port stays open
                 # to interactive users only: neither could reach vslop
@@ -820,9 +901,7 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
             # Video: the host window shows the boot view meanwhile), then
             # they are replaced and the service started again below
             $sexe = Join-Path $sdst 'vslop-screen.exe'
-            $newer = @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object {
-                $b = Get-FileHash (Join-Path $sdst $_) -ErrorAction SilentlyContinue
-                -not $b -or $b.Hash -ne (Get-FileHash (Join-Path $ssrc $_)).Hash })
+            $newer = @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object { -not (Test-SameFile (Join-Path $ssrc $_) (Join-Path $sdst $_)) })
             $svcScreen = Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue
             if ($newer -and $svcScreen -and $svcScreen.Status -ne 'Stopped') {
                 Say 'fast view: stopping the old VSlopScreen service (the screen may flicker or go black for a few seconds)'
@@ -843,61 +922,72 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
                 New-Item -ItemType Directory -Force $stage | Out-Null
                 & icacls.exe $vsd /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
                 foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
-                    $a = Get-FileHash (Join-Path $ssrc $f); $b = Get-FileHash (Join-Path $sdst $f) -ErrorAction SilentlyContinue
-                    if (-not $b -or $a.Hash -ne $b.Hash) {
-                        Copy-Item -Force (Join-Path $ssrc $f) $stage
-                        & icacls.exe (Join-Path $stage $f) /setowner '*S-1-5-32-544' | Out-Null
-                        Say "fast view: $f staged for the service's next start"
+                    if (-not (Test-SameFile (Join-Path $ssrc $f) (Join-Path $sdst $f))) {
+                        # a half-copied or still used one must not end the install
+                        try {
+                            Copy-Item -Force (Join-Path $ssrc $f) $stage -ErrorAction Stop
+                            & icacls.exe (Join-Path $stage $f) /setowner '*S-1-5-32-544' | Out-Null
+                            Say "fast view: $f staged for the service's next start"
+                        } catch {
+                            Say "fast view: $f could not be staged ($($_.Exception.Message)); the old one stays in use"; $failed++
+                            Remove-Item -Force (Join-Path $stage $f) -ErrorAction SilentlyContinue
+                        }
                     }
                 }
             } elseif ($newer) {
-                foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') { Copy-Item -Force (Join-Path $ssrc $f) $sdst; (Get-Item (Join-Path $sdst $f)).Attributes = 'Normal' }
-            }
-            $vdd = Join-Path $sdst 'vslop-vdd.exe'
-            $st = (& $vdd status 2>&1) -join "`n"
-            if ($st -match 'status: [1-9]') { Say 'Virtual Display Driver: installed already' }
-            else {
-                Say 'installing the Virtual Display Driver (root device Root\MttVDD)'
-                & $vdd install (Join-Path $vdst 'MttVDD.inf') | Out-Host
-                if ($LASTEXITCODE -ne 0) { Say "Virtual Display Driver install failed ($LASTEXITCODE)"; $failed++ }
-            }
-            # off until the service turns it on in an HCS VM
-            if (-not $inHcs) { & $vdd disable | Out-Null }
-            # the virtual sound card; its failure leaves the fast view alone
-            if (-not $NoSound) {
-                $asrc = Join-Path $here 'vad'
-                $adst = Join-Path $safe 'vad'
-                $afiles = @('AppSandboxVAD.inf', 'AppSandboxVAD.cat', 'AppSandboxVAD.sys', 'LICENSE-AppSandbox.txt', 'NOTICE-Microsoft-samples.txt')
-                $amissing = @($afiles | Where-Object { -not (Test-Path (Join-Path $asrc $_)) })
-                if ($amissing) { Say "sound: missing on the disc: $($amissing -join ', ')"; $failed++ }
-                else {
-                    New-Item -ItemType Directory -Force -Path $adst | Out-Null
-                    foreach ($f in $afiles) { Copy-Item -Force (Join-Path $asrc $f) $adst; (Get-Item (Join-Path $adst $f)).Attributes = 'Normal' }
-                    if (-not (Test-Signed (Join-Path $adst 'AppSandboxVAD.cat') $msHw)) { $failed++ }
-                    else {
-                        $ainf = Join-Path $adst 'AppSandboxVAD.inf'
-                        $ver = ([regex]::Match([IO.File]::ReadAllText($ainf), '(?m)^\s*DriverVer\s*=\s*[^,]*,\s*([0-9.]+)')).Groups[1].Value
-                        $ast = (& $vdd sound-status 2>&1) -join "`n"
-                        $have = (Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\AppSandboxVAD' } | Select-Object -First 1 |
-                                 Get-PnpDeviceProperty -KeyName 'DEVPKEY_Device_DriverVersion' -ErrorAction SilentlyContinue).Data
-                        if ($ast -match 'status: [1-9]' -and $have -eq $ver) { Say "virtual sound card: $ver installed already" }
-                        else {
-                            Say "installing the virtual sound card (App Sandbox Virtual Audio $ver, root device Root\AppSandboxVAD)"
-                            & $vdd sound-install $ainf | Out-Host
-                            if ($LASTEXITCODE -ne 0) { Say "virtual sound card: install failed ($LASTEXITCODE): no sound from this guest; the rest is not affected"; $failed++ }
-                        }
-                        if (-not $inHcs) { & $vdd sound-disable | Out-Null }
-                    }
+                foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
+                    if (-not (Install-Program (Join-Path $ssrc $f) (Join-Path $sdst $f))) { Say "fast view: $f could not be replaced"; $failed++ }
+                    elseif (Test-Path "$(Join-Path $sdst $f).old-*") { $needRestart = $true }   # the old one still runs
                 }
             }
-            $p = Start-Process $sexe -ArgumentList '-install' -Wait -PassThru -WindowStyle Hidden
-            if ($p.ExitCode -ne 0) { Say "the VSlopScreen service could not be installed ($($p.ExitCode))"; $failed++ }
-            elseif ($inHcs) { Say 'VSlopScreen service installed and started: the host window switches to the fast view once it has a picture' }
-            else { Say 'VSlopScreen service installed: idle here, it starts the fast view when the VM runs with -engine hcs' }
+            $vdd = Join-Path $sdst 'vslop-vdd.exe'
+            if (-not (Test-Path $vdd) -or -not (Test-Path $sexe)) { Say 'fast view: its programs are missing: not installed'; $failed++ }
+            else {
+                $st = (& $vdd status 2>&1) -join "`n"
+                if ($st -match 'status: [1-9]') { Say 'Virtual Display Driver: installed already' }
+                else {
+                    Say 'installing the Virtual Display Driver (root device Root\MttVDD)'
+                    & $vdd install (Join-Path $vdst 'MttVDD.inf') | Out-Host
+                    if ($LASTEXITCODE -ne 0) { Say "Virtual Display Driver install failed ($LASTEXITCODE)"; $failed++ }
+                }
+                # off until the service turns it on in an HCS VM
+                if (-not $inHcs) { & $vdd disable | Out-Null }
+                # the virtual sound card; its failure leaves the fast view alone
+                if (-not $NoSound) {
+                    $asrc = Join-Path $here 'vad'
+                    $adst = Join-Path $safe 'vad'
+                    $afiles = @('AppSandboxVAD.inf', 'AppSandboxVAD.cat', 'AppSandboxVAD.sys', 'LICENSE-AppSandbox.txt', 'NOTICE-Microsoft-samples.txt')
+                    $amissing = @($afiles | Where-Object { -not (Test-Path (Join-Path $asrc $_)) })
+                    if ($amissing) { Say "sound: missing on the disc: $($amissing -join ', ')"; $failed++ }
+                    else {
+                        New-Item -ItemType Directory -Force -Path $adst | Out-Null
+                        foreach ($f in $afiles) { Copy-Item -Force (Join-Path $asrc $f) $adst; (Get-Item (Join-Path $adst $f)).Attributes = 'Normal' }
+                        if (-not (Test-Signed (Join-Path $adst 'AppSandboxVAD.cat') $msHw)) { $failed++ }
+                        else {
+                            $ainf = Join-Path $adst 'AppSandboxVAD.inf'
+                            $ver = ([regex]::Match([IO.File]::ReadAllText($ainf), '(?m)^\s*DriverVer\s*=\s*[^,]*,\s*([0-9.]+)')).Groups[1].Value
+                            $ast = (& $vdd sound-status 2>&1) -join "`n"
+                            $have = (Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\AppSandboxVAD' } | Select-Object -First 1 |
+                                     Get-PnpDeviceProperty -KeyName 'DEVPKEY_Device_DriverVersion' -ErrorAction SilentlyContinue).Data
+                            if ($ast -match 'status: [1-9]' -and $have -eq $ver) { Say "virtual sound card: $ver installed already" }
+                            else {
+                                Say "installing the virtual sound card (App Sandbox Virtual Audio $ver, root device Root\AppSandboxVAD)"
+                                & $vdd sound-install $ainf | Out-Host
+                                if ($LASTEXITCODE -ne 0) { Say "virtual sound card: install failed ($LASTEXITCODE): no sound from this guest; the rest is not affected"; $failed++ }
+                            }
+                            if (-not $inHcs) { & $vdd sound-disable | Out-Null }
+                        }
+                    }
+                }
+                $p = Start-Process $sexe -ArgumentList '-install' -Wait -PassThru -WindowStyle Hidden
+                if ($p.ExitCode -ne 0) { Say "the VSlopScreen service could not be installed ($($p.ExitCode))"; $failed++ }
+                elseif ($inHcs) { Say 'VSlopScreen service installed and started: the host window switches to the fast view once it has a picture' }
+                else { Say 'VSlopScreen service installed: idle here, it starts the fast view when the VM runs with -engine hcs' }
+            }
         }
     }
 }
 
-if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }
+if ($failed) { Say "finished with $failed problem(s); see above$(if ($needRestart) { '. Restart Windows too' })"; exit 1 }
 if ($needRestart) { Say 'done. Restart Windows now.' }
 else { Say 'done. A restart may be needed for new drivers.' }

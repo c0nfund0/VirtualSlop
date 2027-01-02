@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: tools/guest-agent/vslop-agent.c tests/test_agent_svc_e2e.c src/ctl/agent_proto.c tools/guest-tools/windows/install.ps1
+# covers: tools/guest-agent/vslop-agent.c tests/test_agent_svc_e2e.c src/ctl/agent_proto.c tools/guest-tools/windows/install.ps1 tests/test_install_upgrade.ps1
 # The Windows guest agent's service-mode policy without a hypervisor:
 # build/vslop-agent.exe --selftest under Wine checks the pipe allow-list
 # (clipboard/file frames only; INFO/POWER/TIME_SET never relayed), the
@@ -118,6 +118,9 @@ if command -v pwsh >/dev/null; then
     pwsh -NoProfile -NonInteractive -Command '$t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "tools/guest-tools/windows/install.ps1"), [ref]$t, [ref]$e); $e | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }; exit $e.Count' \
         || { echo "FAIL: install.ps1 does not parse (pwsh)"; exit 1; }
     echo "PASS: install.ps1 parses (pwsh)"
+    # the old agent still runs, or its file is locked, while the tools are installed
+    pwsh -NoProfile -NonInteractive -File tests/test_install_upgrade.ps1 tools/guest-tools/windows/install.ps1 \
+        || { echo "FAIL: install.ps1 upgrading a running agent"; exit 1; }
 else
-    echo "SKIP: install.ps1 PowerShell parse (no pwsh)"
+    echo "SKIP: install.ps1 PowerShell parse and upgrade test (no pwsh)"
 fi

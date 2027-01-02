@@ -416,6 +416,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - Windows guest tools: installing again while shared folders were in use
   stopped at `virtiofs.exe` ("Access to the path is denied") and left out
   everything after it: the other drivers, the agent and the fast view.
+- Windows guest tools: installing again while the old guest agent could not
+  be stopped ended the whole install at `vslop-agent.exe`. The new program
+  now takes its place even while the old one runs (the installer then asks
+  for a restart); if that fails, the old one stays, the other tools are
+  installed and the problem is counted at the end. The same for the fast
+  view's programs.
 - Alt+Tab, Alt+Esc and Ctrl+Esc go to the guest while the VM's window is
   active, with vslop's own engine too (Windows hosts); Alt+Tab and Alt+Esc
   also while the pointer is over the guest's picture. Input > Alt+Tab goes
