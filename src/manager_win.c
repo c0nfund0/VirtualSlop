@@ -7610,6 +7610,31 @@ static int selftest(const wchar_t *libarg)
                     ST(!wacl_same_owner(moved, sdir) && wacl_same_owner(f, f), "its owner is not the folder's");
                     DeleteFileW(moved);
                     ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "without it: %s", why);
+                    /* a link: this user's own is fine, one another user made is refused (rc1 review) */
+                    wchar_t ln[WPATH], hid[WPATH], hst[WPATH];
+                    join_w(ln, sdir, L"link.cfg"); join_w(hid, sdir, L"hidden.img"); join_w(hst, sdir, L"hidden.vmgs");
+                    if (CreateSymbolicLinkW(ln, f, 0)) {
+                        ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a link of this user's: %s", why);
+                        HANDLE lh = CreateFileW(ln, WRITE_OWNER, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                        oe = lh == INVALID_HANDLE_VALUE ? GetLastError() : SetSecurityInfo(lh, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                        if (lh != INVALID_HANDLE_VALUE) CloseHandle(lh);
+                        ST(!oe, "give the link to Guest (%lu)", oe);
+                        why[0] = 0;
+                        ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "link.cfg") && strstr(why, "belongs to another user"),
+                           "another user's link: %s", why);
+                        ST(DeleteFileW(ln) && file_exists_w(f), "the link goes, its target stays");
+                    } else printf("selftest: another user's link: skipped (no link could be made: %lu)\n", GetLastError());
+                    /* another user's file whose list and contents are hidden: refused; only HCS's state files may be so */
+                    write_file_w(hid, "x", 1);
+                    oe = SetNamedSecurityInfoW(hid, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    if (!oe) oe = st_set_list(hid, L"D:P(D;;FA;;;WD)");
+                    ST(!oe, "hide a file of Guest's (%lu)", oe);
+                    tp.Privileges[0].Attributes = 0;   /* the privilege would open it */
+                    AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+                    why[0] = 0;
+                    ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "hidden.img"), "a hidden file: %s", why);
+                    ST(MoveFileW(hid, hst) && wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a hidden .vmgs is the HCS engine's to look at: %s", why);
+                    DeleteFileW(hst); DeleteFileW(hid);
                 } else printf("selftest: a file of another user's: skipped (no administrator, or no Guest account)\n");
                 if (tok) {
                     tp.Privileges[0].Attributes = 0;

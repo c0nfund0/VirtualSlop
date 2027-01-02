@@ -1209,7 +1209,8 @@ static void hcs_end_and_exit(void)
 
 /* A state file of another user's making: its owner could read or change it
  * whatever its list says. The VM folder's owner is no stranger: vslop may
- * run with an administrator's account on that user's VM. */
+ * run with an administrator's account on that user's VM; nor is the user
+ * -attach-owner names. */
 static void hcs_state_owner(const wchar_t *path)
 {
     char who[256];
@@ -1218,11 +1219,14 @@ static void hcs_state_owner(const wchar_t *path)
     for (const wchar_t *p = path; *p; p++) if (*p == L'\\' || *p == L'/') e = p + 1;   /* with the separator: C:\ stays a root */
     size_t n = e ? (size_t)(e - path) : 0;
     if (!wacl_owner_other_user(path, who, sizeof who)) return;
+    if (host_pipe_owner && wacl_owner_is(path, host_pipe_owner)) return;   /* -attach-owner: whose VM this is */
     if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
     if (n) { memcpy(dir, path, n * sizeof *dir); dir[n] = 0; } else wcscpy(dir, L".");
     if (!wacl_same_owner(path, dir))
-        die("-engine hcs: a state file of this VM belongs to another user (%s), who could read or change it: take ownership of it, or\n"
-            "delete the .vmgs and .vmrs files next to the disk (the UEFI settings and the vTPM's keys are lost then)", who);
+        die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) belongs to another user (%s), who could read or\n"
+            "change it. If the VM is that user's: give them the VM's folder too, or add -attach-owner SID (theirs: whoami /user).\n"
+            "Else take ownership of the file (its Properties > Security > Advanced). Do not delete it: the vTPM's keys are in it,\n"
+            "and a guest with BitLocker would then open only with its recovery key.", who);
 }
 
 int hcs_run(const HcsRun *r)
