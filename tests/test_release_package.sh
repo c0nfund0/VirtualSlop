@@ -36,7 +36,7 @@ awk '
 head -c 300000 /dev/urandom >"$B/dl/rel-linux/vslop-tools.iso"
 printf 'linux vslop\n' >"$B/dl/rel-linux/vslop"
 printf 'linux manager\n' >"$B/dl/rel-linux/vslop-manager"
-printf 'bench\n' >"$B/dl/rel-linux/vslbench.img"
+printf 'bench\n' >"$B/dl/rel-linux/vslbench64.iso"
 printf 'libtpms licence\n' >"$B/dl/rel-linux/licences/libtpms-0.10.3.txt"
 printf 'MZ mingw vslop\n' >"$B/dl/rel-windows-mingw/vslop.exe"
 printf 'MZ mingw manager\n' >"$B/dl/rel-windows-mingw/vslop-manager.exe"
@@ -106,6 +106,7 @@ for z in run1/dist/vslop-0.4.1-windows-x64.zip run1/dist/vslop-0.4.1-windows-x64
         cmp -s "x/$d/$f" "run1/dist/$f" || fail "$z: firmware differs: $f"
     done
     cmp -s "x/$d/NOTICE-ovmf.txt" "run1/dist/NOTICE-ovmf.txt" || fail "$z: incorrect notice"
+    [ -f "x/$d/vslbench64.iso" ] && [ ! -e "x/$d/vslbench.img" ] || fail "$z: not the 64-bit benchmark disc"
     [ -f "x/$d/vslop-tools.iso" ] && [ -f "x/$d/vslop.exe" ] || fail "$z: the ISO is not beside vslop.exe"
     [ "$(sha256sum "x/$d/vslop-tools.iso" | cut -d' ' -f1)" = "$ISO_H" ] || fail "$z: the bundled ISO differs from the standalone one"
     # the guest's programs are on the disc only

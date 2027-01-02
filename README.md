@@ -104,7 +104,7 @@ availability, is on the [website](https://c0nfund0.github.io/VirtualSlop/#featur
 and unpack it into a folder of its own. It holds `vslop.exe`,
 `vslop-manager.exe`, the UEFI firmware (OVMF),
 `vslop-tools.iso` (the guest tools disc, with the guest agent), `bootdemo.img` (a test
-floppy) and `vslbench.img` (a benchmark floppy, [bench/README.md](bench/README.md)). The programs are not code-signed yet, so Windows SmartScreen may
+floppy) and `vslbench64.iso` (a benchmark disc, [bench/README.md](bench/README.md)). The programs are not code-signed yet, so Windows SmartScreen may
 warn on the first start ("More info", "Run anyway").
 
 **3. Create a VM.** Start `vslop-manager.exe` (double-clicking `vslop.exe`

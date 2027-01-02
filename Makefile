@@ -293,8 +293,8 @@ $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 # vslbench64 (bench/README.md "vslbench64"): the 64-bit benchmark OS as a
 # hybrid ISO (BIOS CD/disk; UEFI too when MinGW-w64 is installed), the host
 # tool vslbench-host for Linux and Windows, and build/vslbench64-out/ with
-# them, bench/compare64.py and the HOWTO. Not in `all` and not released
-# (owner, 2026-12-24): `make bench64`. vslbench64-quick.iso is the test
+# them, bench/compare64.py and the HOWTO. Not in `all`: `make bench64`;
+# vslbench64.iso is in the releases (owner, 2027-01-02). vslbench64-quick.iso is the test
 # build (tests/test_vslbench64.sh): short tests, then ACPI power off.
 # vslbench64-monitor.iso (B64_MONITOR): the lost-time test once a second,
 # until the VM is switched off (HOWTO.txt "Monitor").
