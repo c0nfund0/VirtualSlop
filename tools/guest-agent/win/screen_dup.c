@@ -177,6 +177,7 @@ static int dup_again(struct dupt *t, struct dxs *d, struct dxs_info *info, long 
     if (WaitForSingleObject(t->ev_quit, (DWORD)ms) == WAIT_OBJECT_0 || primary_moved(info))
         return 0;
     uint64_t a = now_us();
+    scr_dup_making(&t->pol, GetTickCount64());
     int ok = dxs_again(d, t->pol.how ^ 1, info, err);
     logf_("duplication lost after %llu ms, %d frames; made again at once: %s in %llu ms (0x%08lX)\n", lived, frames,
           info->how ? "DuplicateOutput1" : "DuplicateOutput", (unsigned long long)(now_us() - a) / 1000,
@@ -195,7 +196,8 @@ static void run_one(struct dupt *t)
     struct dxs_frame f;
     struct flow w;
     long err = 0;
-    ULONGLONG t0 = GetTickCount64(), next_check = 0;
+    ULONGLONG next_check = 0;
+    scr_dup_making(&t->pol, GetTickCount64());
     struct dxs *d = dxs_open(t->pol.how, &info, &err);
     ULONGLONG now = GetTickCount64();
     if (!d) {
@@ -220,7 +222,6 @@ static void run_one(struct dupt *t)
         if (act == SCR_ACQUIRE || act == SCR_POLL) {
             int r = dxs_acquire(d, act == SCR_POLL ? 0 : 50, &f, &err);
             if (r < 0) {
-                t0 = GetTickCount64();
                 if (!dup_again(t, d, &info, &err, frames))
                     break;
                 frames = 0;
@@ -234,7 +235,7 @@ static void run_one(struct dupt *t)
             if (scr_dup_tick(&t->pol, r, now)) {
                 logf_("duplication: held for %llu ms with %d frames (%s, made in %llu ms): the picture comes from it "
                       "now\n", now - t->pol.opened, frames, info.how ? "DuplicateOutput1" : "DuplicateOutput",
-                      t->pol.opened - t0);
+                      (unsigned long long)t->pol.made_ms);
                 t->ever_live = 1;
                 LONG g = InterlockedIncrement(&g_gen);
                 InterlockedExchange(&t->live, g ? g : InterlockedIncrement(&g_gen));
@@ -298,7 +299,7 @@ static void run_one(struct dupt *t)
     loss_context(ctx, sizeof ctx);
     logf_("duplication ended (%s, 0x%08lX) %llu ms after it was made (%s, in %llu ms), %d frames, %d in a row; again in "
           "%llu ms; %s\n", why, (unsigned long)err, now - opened, info.how ? "DuplicateOutput1" : "DuplicateOutput",
-          opened - t0, frames, t->pol.losses, scr_dup_wait(&t->pol, now), ctx);
+          (unsigned long long)t->pol.made_ms, frames, t->pol.losses, scr_dup_wait(&t->pol, now), ctx);
 }
 
 static DWORD WINAPI dup_thread(void *arg)

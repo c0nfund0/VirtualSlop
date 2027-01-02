@@ -377,6 +377,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ### Fixed
 
+- The fast view's log in a Windows guest (`-engine hcs`) no longer gives a
+  huge or negative "made in" time when a lost desktop duplication could
+  not be made again at once.
 - Windows guests: copy and paste and files between the guest and the host
   stopped about a minute after the logon, when the agent's service started:
   the service never let the agent of the user's session in, and would have

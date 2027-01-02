@@ -21,6 +21,8 @@ typedef struct {
     int how;             /* 1 DuplicateOutput1, 0 DuplicateOutput: the next try's */
     int again;           /* times the open one was made anew at once */
     uint64_t next_try, last_try, opened, live_since;
+    uint64_t begun;      /* when the last making of one began */
+    uint64_t made_ms;    /* how long making the last opened one took */
 } ScrDup;
 
 void scr_dup_init(ScrDup *s, int winlogon, uint64_t now);
@@ -28,6 +30,8 @@ void scr_dup_init(ScrDup *s, int winlogon, uint64_t now);
 uint64_t scr_dup_wait(const ScrDup *s, uint64_t now);
 /* the displays or the foreground program changed: worth an early try */
 void scr_dup_kick(ScrDup *s, uint64_t now);
+/* one is about to be made: scr_dup_opened(), scr_dup_reopened() or a failure follows */
+void scr_dup_making(ScrDup *s, uint64_t now);
 void scr_dup_opened(ScrDup *s, uint64_t now);
 /* it could not be made */
 void scr_dup_failed(ScrDup *s, uint64_t now);
