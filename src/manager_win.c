@@ -4692,6 +4692,25 @@ static BOOL CALLBACK has_win_enum(HWND h, LPARAM l)
 static int child_has_window(void) { int f = 0; EnumWindows(has_win_enum, (LPARAM)&f); return f; }
 static int none_running(void) { for (int i = 0; i < MAX_RUN; i++) if (g_run[i].used) return 0; return 1; }
 
+/* Set the access list of a file or folder as Explorer and icacls do:
+ * "D:P" is cut from the folder above, "D:" goes on inheriting from it
+ * beside the entries given. 0 or a Win32 error. */
+static DWORD st_set_list(const wchar_t *path, const wchar_t *sddl)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL d = NULL;
+    BOOL has = FALSE, def = FALSE;
+    DWORD e = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) return GetLastError();
+    if (!GetSecurityDescriptorDacl(sd, &has, &d, &def)) e = GetLastError();
+    else if (!has || !d) e = ERROR_INVALID_ACL;
+    else e = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+                                   (wcsncmp(sddl, L"D:P", 3) ? UNPROTECTED_DACL_SECURITY_INFORMATION : PROTECTED_DACL_SECURITY_INFORMATION),
+                                   NULL, NULL, d, NULL);
+    LocalFree(sd);
+    return e;
+}
+
 /* h and its children drawn into dc, each at its place relative to top
  * (WM_PRINT window by window: PrintWindow leaves out the children of a
  * hidden window under Wine) */
@@ -7516,26 +7535,26 @@ static int selftest(const wchar_t *libarg)
             static const struct { const wchar_t *name, *sddl; } g[] = {
                 { NULL, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)" }, { L"vm.cfg", L"D:(A;;FR;;;BU)" } };
             for (int i = 0; i < 2; i++) {
-                PSECURITY_DESCRIPTOR x = NULL;
                 if (g[i].name) join_w(f, sdir, g[i].name); else wcscpy(f, sdir);
-                ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(g[i].sddl, SDDL_REVISION_1, &x, NULL) &&
-                   SetFileSecurityW(f, DACL_SECURITY_INFORMATION, x), "let Users read %ls (%lu)", f, GetLastError());
-                if (x) LocalFree(x);
+                DWORD ge = st_set_list(f, g[i].sddl);
+                ST(!ge, "let Users read %ls (%lu)", f, ge);
                 ST(!wacl_is_private(f, NULL), "%ls is not private then", f);
             }
             /* the folder is a service's too: its files go on inheriting that */
-            wchar_t sub[WPATH], sf[WPATH], moved[WPATH];
+            wchar_t sub[WPATH], sf[WPATH], moved[WPATH], old[WPATH];
             PSECURITY_DESCRIPTOR x = NULL;
-            ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)"
-                                                                    L"(A;OICI;0x1301bf;;;" ACL_SVC L")", SDDL_REVISION_1, &x, NULL) &&
-               SetFileSecurityW(sdir, DACL_SECURITY_INFORMATION, x), "a service's grant on the folder (%lu)", GetLastError());
-            if (x) LocalFree(x);
+            DWORD se = st_set_list(sdir, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)(A;OICI;0x1301bf;;;" ACL_SVC L")");
+            ST(!se, "a service's grant on the folder (%lu)", se);
             /* a snapshot folder with a grant of its own, and a file moved in with its old folder's list */
             join_w(sub, sdir, L"Snapshots"); CreateDirectoryW(sub, NULL);
             join_w(sf, sub, L"1.sav"); write_file_w(sf, "x", 1);
-            x = NULL;
+            se = st_set_list(sf, L"D:(A;;FR;;;BU)");
+            ST(!se, "let Users read a snapshot (%lu)", se);
+            /* the same by a program of the old kind (the list only, no word about inheriting): Windows takes
+             * such a file for cut from its folder when the folder's list changes; it has to be private too */
+            join_w(old, sub, L"old.sav"); write_file_w(old, "x", 1);
             ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FR;;;BU)", SDDL_REVISION_1, &x, NULL) &&
-               SetFileSecurityW(sf, DACL_SECURITY_INFORMATION, x), "let Users read a snapshot (%lu)", GetLastError());
+               SetFileSecurityW(old, DACL_SECURITY_INFORMATION, x), "let Users read a snapshot, the old way (%lu)", GetLastError());
             if (x) LocalFree(x);
             join_w(moved, sdir, L"moved.img"); write_file_w(moved, "x", 1);
             x = NULL;
@@ -7545,8 +7564,8 @@ static int selftest(const wchar_t *libarg)
             char why[600], w2[260];
             ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "made private before the start: %s", why);
             ST(wacl_is_private(sdir, NULL), "the folder is private again");
-            const wchar_t *all[] = { f, sf, moved };
-            for (int i = 0; i < 3; i++) {
+            const wchar_t *all[] = { f, sf, moved, old };
+            for (int i = 0; i < 4; i++) {
                 PACL d = NULL;
                 PSID o = NULL;
                 PSECURITY_DESCRIPTOR y = NULL;
@@ -7554,7 +7573,7 @@ static int selftest(const wchar_t *libarg)
                 ST(!GetNamedSecurityInfoW(all[i], SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &o, NULL, &d, NULL, &y) &&
                    wacl_list_private(d, o, NULL), "%ls is private", all[i]);
                 ST(y && ConvertSecurityDescriptorToStringSecurityDescriptorW(y, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &t, NULL) &&
-                   wcsstr(t, ACL_SVC) && !wcsstr(t, L";;;BU)"), "%ls: the service still has it, Users do not: %ls", all[i], t ? t : L"-");
+                   (all[i] == old || wcsstr(t, ACL_SVC)) && !wcsstr(t, L";;;BU)"), "%ls: the service still has it, Users do not: %ls", all[i], t ? t : L"-");
                 if (t) LocalFree(t);
                 if (y) LocalFree(y);
             }
@@ -7580,6 +7599,31 @@ static int selftest(const wchar_t *libarg)
                     ST(!wacl_same_owner(moved, sdir) && wacl_same_owner(f, f), "its owner is not the folder's");
                     DeleteFileW(moved);
                     ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "without it: %s", why);
+                    /* a link: this user's own is fine, one another user made is refused (rc1 review) */
+                    wchar_t ln[WPATH], hid[WPATH], hst[WPATH];
+                    join_w(ln, sdir, L"link.cfg"); join_w(hid, sdir, L"hidden.img"); join_w(hst, sdir, L"hidden.vmgs");
+                    if (CreateSymbolicLinkW(ln, f, 0)) {
+                        ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a link of this user's: %s", why);
+                        HANDLE lh = CreateFileW(ln, WRITE_OWNER, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                        oe = lh == INVALID_HANDLE_VALUE ? GetLastError() : SetSecurityInfo(lh, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                        if (lh != INVALID_HANDLE_VALUE) CloseHandle(lh);
+                        ST(!oe, "give the link to Guest (%lu)", oe);
+                        why[0] = 0;
+                        ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "link.cfg") && strstr(why, "belongs to another user"),
+                           "another user's link: %s", why);
+                        ST(DeleteFileW(ln) && file_exists_w(f), "the link goes, its target stays");
+                    } else printf("selftest: another user's link: skipped (no link could be made: %lu)\n", GetLastError());
+                    /* another user's file whose list and contents are hidden: refused; only HCS's state files may be so */
+                    write_file_w(hid, "x", 1);
+                    oe = SetNamedSecurityInfoW(hid, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    if (!oe) oe = st_set_list(hid, L"D:P(D;;FA;;;WD)");
+                    ST(!oe, "hide a file of Guest's (%lu)", oe);
+                    tp.Privileges[0].Attributes = 0;   /* the privilege would open it */
+                    AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+                    why[0] = 0;
+                    ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "hidden.img"), "a hidden file: %s", why);
+                    ST(MoveFileW(hid, hst) && wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a hidden .vmgs is the HCS engine's to look at: %s", why);
+                    DeleteFileW(hst); DeleteFileW(hid);
                 } else printf("selftest: a file of another user's: skipped (no administrator, or no Guest account)\n");
                 if (tok) {
                     tp.Privileges[0].Attributes = 0;

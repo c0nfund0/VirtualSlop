@@ -275,18 +275,18 @@ WACL_MAYBE_UNUSED static int wacl_volume_keeps_acls(const wchar_t *path)
     return (fl & FILE_PERSISTENT_ACLS) != 0;
 }
 
-/* Is `path` owned by another user's account (not this user, and not a
+/* Is own, the owner of a file or folder (wacl_owner_other_user(): of
+ * `path`), another user's account (not this user, and not a
  * group such as Administrators or SYSTEM)? An owner may always change the
  * access list again, so a folder another user owns cannot be kept
  * private. 1 = yes, its name in who; 0 = no, or the SID names no account
  * (a user of an older Windows installation). */
-WACL_MAYBE_UNUSED static int wacl_owner_other_user(const wchar_t *path, char *who, size_t whon)
+WACL_MAYBE_UNUSED static int wacl_sid_other_user(PSID own, char *who, size_t whon)
 {
-    PSECURITY_DESCRIPTOR sd = NULL;
-    PSID own = NULL, self = NULL;
+    PSID self = NULL;
     int r = 0;
     who[0] = 0;
-    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd) || !own) goto out;
+    if (!own) return 0;
     if (wacl_self_sid(&self) || EqualSid(own, self) || wacl_known_sid(own)) goto out;   /* a service's or a VM's account is no user */
     {
         wchar_t name[256], dom[256];
@@ -300,8 +300,48 @@ WACL_MAYBE_UNUSED static int wacl_owner_other_user(const wchar_t *path, char *wh
     }
 out:
     if (self) LocalFree(self);
+    return r;
+}
+WACL_MAYBE_UNUSED static int wacl_owner_other_user(const wchar_t *path, char *who, size_t whon)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID own = NULL;
+    who[0] = 0;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd)) return 0;
+    int r = wacl_sid_other_user(own, who, whon);
     if (sd) LocalFree(sd);
     return r;
+}
+
+/* A link (symbolic link, junction) in a private folder: what it leads to is
+ * the user's choice if this user made it; one another user made would have
+ * them choose the VM's settings or disk. Looked at is the link itself. */
+WACL_MAYBE_UNUSED static DWORD wacl_link_owner(const wchar_t *path)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID own = NULL;
+    char who[256];
+    HANDLE h = CreateFileW(path, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 0 : e;
+    }
+    DWORD e = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd);
+    CloseHandle(h);
+    if (e) return e;
+    if (wacl_sid_other_user(own, who, sizeof who)) e = ERROR_INVALID_OWNER;
+    if (sd) LocalFree(sd);
+    return e;
+}
+
+/* The files the HCS engine makes and looks at itself before each use
+ * (hcs_win.c: hcs_state_owner(), wacl_make_private()): only these may
+ * have a list this user cannot read. */
+WACL_MAYBE_UNUSED static int wacl_hcs_state_name(const wchar_t *path)
+{
+    size_t n = wcslen(path);
+    return n > 5 && (!_wcsicmp(path + n - 5, L".vmgs") || !_wcsicmp(path + n - 5, L".vmrs"));
 }
 
 /* Does the list of `path`, inherited or its own, grant nobody else
@@ -344,16 +384,28 @@ WACL_MAYBE_UNUSED static int wacl_same_owner(const wchar_t *a, const wchar_t *b)
     return r;
 }
 
+/* Is the owner of `path` the account with the SID string sid? */
+WACL_MAYBE_UNUSED static int wacl_owner_is(const wchar_t *path, const char *sid)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID own = NULL, want = NULL;
+    if (!ConvertStringSidToSidA(sid, &want)) return 0;
+    int r = !GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd) && own && EqualSid(own, want);
+    if (sd) LocalFree(sd);
+    LocalFree(want);
+    return r;
+}
+
 /* One file or folder in a private folder: nobody else may be granted
  * anything, by its own list or by entries left from a folder it was moved
  * out of. What is wrong goes: the grants that may stay (wacl_ace_stays())
  * are kept, and the rest comes from the folder again - so a service
  * granted the folder keeps its access to the file. A list cut from the
  * folder's (protected) stays cut. ERROR_INVALID_OWNER: another user owns
- * it, who could change the list at any time. A file whose list this user
- * may not read is left alone when its contents are out of reach too (the
- * state files of an HCS run with an administrator's account, which looks
- * at them itself); a list that hides while the contents open is refused. */
+ * it, who could change the list at any time. A list this user may not
+ * read is refused: its owner could hide it only for this look. The one
+ * exception: the state files of an HCS run with an administrator's account,
+ * which looks at them itself, while their contents are out of reach too. */
 WACL_MAYBE_UNUSED static DWORD wacl_child_private(const wchar_t *path, int dir)
 {
     PSECURITY_DESCRIPTOR sd = NULL;
@@ -363,7 +415,7 @@ WACL_MAYBE_UNUSED static DWORD wacl_child_private(const wchar_t *path, int dir)
     DWORD rev = 0;
     char who[256];
     DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd);
-    if (e == ERROR_ACCESS_DENIED) return wacl_opens(path) ? e : 0;
+    if (e == ERROR_ACCESS_DENIED) return dir || !wacl_hcs_state_name(path) || wacl_opens(path) ? e : 0;
     if (e) return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 0 : e;
     if (wacl_owner_other_user(path, who, sizeof who)) { LocalFree(sd); return ERROR_INVALID_OWNER; }
     if (wacl_list_private(d, own, NULL)) { LocalFree(sd); return 0; }
@@ -385,7 +437,8 @@ WACL_MAYBE_UNUSED static DWORD wacl_child_private(const wchar_t *path, int dir)
 }
 
 /* What the private folder `dir` holds, and its folders (snapshots) down to
- * `depth` more levels: wacl_child_private() each. Links are not followed.
+ * `depth` more levels: wacl_child_private() each. Links are not followed;
+ * one another user made is refused (wacl_link_owner()).
  * The folder for files from and to the guest is the user's to share: left
  * alone. 0 = all fine; else the error, and the name in who. */
 WACL_MAYBE_UNUSED static DWORD wacl_dir_files_private(const wchar_t *dir, int depth, char *who, size_t whon)
@@ -404,16 +457,14 @@ WACL_MAYBE_UNUSED static DWORD wacl_dir_files_private(const wchar_t *dir, int de
     do {
         int sub = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         size_t k = wcslen(fd.cFileName);
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-        if (sub && (depth <= 0 || !_wcsicmp(fd.cFileName, L"vslop-transfer"))) continue;
+        int link = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (sub && !link && (depth <= 0 || !_wcsicmp(fd.cFileName, L"vslop-transfer"))) continue;
         if (l + 1 + k >= 1100) e = ERROR_FILENAME_EXCED_RANGE;
         else {
             wmemcpy(p + l + 1, fd.cFileName, k + 1);
-            e = wacl_child_private(p, sub);
-            if (!e && sub) {
-                e = wacl_dir_files_private(p, depth - 1, who, whon);
-                if (e == ERROR_ACCESS_DENIED && !who[0]) e = 0;   /* a folder this user may not list: as an unreadable file */
-            }
+            e = link ? wacl_link_owner(p) : wacl_child_private(p, sub);
+            if (!e && sub && !link) e = wacl_dir_files_private(p, depth - 1, who, whon);
         }
         if (e && !who[0]) {
             WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, who, (int)whon, NULL, NULL);
