@@ -384,26 +384,36 @@ WACL_MAYBE_UNUSED static int wacl_same_owner(const wchar_t *a, const wchar_t *b)
     return r;
 }
 
-/* Can the owner of `path` be read? 0 or a Win32 error. */
-WACL_MAYBE_UNUSED static DWORD wacl_owner_hidden(const wchar_t *path)
+/* Is own the account with the SID string sid? */
+WACL_MAYBE_UNUSED static int wacl_sid_is(PSID own, const char *sid)
 {
-    PSECURITY_DESCRIPTOR sd = NULL;
-    PSID own = NULL;
-    DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd);
-    if (sd) LocalFree(sd);
-    return e;
-}
-
-/* Is the owner of `path` the account with the SID string sid? */
-WACL_MAYBE_UNUSED static int wacl_owner_is(const wchar_t *path, const char *sid)
-{
-    PSECURITY_DESCRIPTOR sd = NULL;
-    PSID own = NULL, want = NULL;
-    if (!ConvertStringSidToSidA(sid, &want)) return 0;
-    int r = !GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd) && own && EqualSid(own, want);
-    if (sd) LocalFree(sd);
+    PSID want = NULL;
+    if (!own || !ConvertStringSidToSidA(sid, &want)) return 0;
+    int r = EqualSid(own, want) != 0;
     LocalFree(want);
     return r;
+}
+
+/* Whose state file is `path` (hcs_state_owner())? Its owner is read once:
+ * a second look could be answered with an error, or differently, by the
+ * very user it is about. 0 = this user's, a system account's, the account
+ * `sid`'s (or NULL) or the folder's owner's; ERROR_INVALID_OWNER: another
+ * user's, the name in who; else why it cannot be read. */
+WACL_MAYBE_UNUSED static DWORD wacl_state_owner(const wchar_t *path, const wchar_t *dir, const char *sid, char *who, size_t whon)
+{
+    PSECURITY_DESCRIPTOR sd = NULL, ds = NULL;
+    PSID own = NULL, down = NULL;
+    who[0] = 0;
+    DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd);
+    if (e) return e;
+    if (!own) e = ERROR_INVALID_OWNER;
+    else if (wacl_sid_other_user(own, who, whon) && !(sid && wacl_sid_is(own, sid)) &&
+             (GetNamedSecurityInfoW(dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &down, NULL, NULL, NULL, &ds) ||
+              !down || !EqualSid(own, down)))
+        e = ERROR_INVALID_OWNER;
+    if (sd) LocalFree(sd);
+    if (ds) LocalFree(ds);
+    return e;
 }
 
 /* One file or folder in a private folder: nobody else may be granted
@@ -427,7 +437,7 @@ WACL_MAYBE_UNUSED static DWORD wacl_child_private(const wchar_t *path, int dir)
     DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd);
     if (e == ERROR_ACCESS_DENIED) return dir || !wacl_hcs_state_name(path) || wacl_opens(path) ? e : 0;
     if (e) return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 0 : e;
-    if (wacl_owner_other_user(path, who, sizeof who)) { LocalFree(sd); return ERROR_INVALID_OWNER; }
+    if (wacl_sid_other_user(own, who, sizeof who)) { LocalFree(sd); return ERROR_INVALID_OWNER; }   /* the owner just read, not a second look */
     if (wacl_list_private(d, own, NULL)) { LocalFree(sd); return 0; }
     if (!GetSecurityDescriptorControl(sd, &c, &rev)) { e = GetLastError(); LocalFree(sd); return e; }
     if (c & SE_DACL_PROTECTED) { LocalFree(sd); e = wacl_make_private(path, NULL, dir); }

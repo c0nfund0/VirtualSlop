@@ -1137,7 +1137,10 @@ has_boot:;
         }
         /* whose VM it is: the prompt may be answered with another
          * administrator's account, and what that run makes private (state
-         * files, the signing key) must stay open to this user */
+         * files, the signing key) must stay open to this user. Open only:
+         * Windows ties the signing key itself to the account that made it,
+         * so with another one's key the VM starts with a warning and signs
+         * no modules */
         static char osid[200];
         if (!user_sid(osid, sizeof osid)) { snprintf(err, errn, "Cannot read this user's SID for the start as administrator."); return 0; }
         eargs[ne++] = "-attach-owner";
@@ -7613,6 +7616,14 @@ static int selftest(const wchar_t *libarg)
                     ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "moved.img") && strstr(why, "belongs to another user"),
                        "a file of another user's: %s", why);
                     ST(!wacl_same_owner(moved, sdir) && wacl_same_owner(f, f), "its owner is not the folder's");
+                    {   /* the HCS engine's look at a state file (wacl_state_owner()) */
+                        char *gsid = NULL;
+                        ST(wacl_state_owner(moved, sdir, NULL, w2, sizeof w2) == ERROR_INVALID_OWNER && w2[0], "a state file of Guest's: %s", w2);
+                        ST(wacl_state_owner(moved, moved, NULL, w2, sizeof w2) == 0, "... in Guest's own folder is fine");
+                        ST(ConvertSidToStringSidA(gs, &gsid) && wacl_state_owner(moved, sdir, gsid, w2, sizeof w2) == 0, "... and with -attach-owner Guest");
+                        if (gsid) LocalFree(gsid);
+                        ST(wacl_state_owner(f, sdir, "S-1-1-0", w2, sizeof w2) == 0, "this user's own is fine");
+                    }
                     DeleteFileW(moved);
                     ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "without it: %s", why);
                     /* a link: this user's own is fine, one another user made is refused (rc1 review) */
@@ -7642,6 +7653,7 @@ static int selftest(const wchar_t *libarg)
                     AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
                     why[0] = 0;
                     ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "hidden.img"), "a hidden file: %s", why);
+                    ST(wacl_state_owner(hst, sdir, NULL, w2, sizeof w2) == ERROR_ACCESS_DENIED, "whose a hidden .vmgs is cannot be read: an error, not fine");
                     ST(DeleteFileW(hid), "delete the hidden file (%lu)", GetLastError());
                     ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a hidden .vmgs is the HCS engine's to look at: %s", why);
                     DeleteFileW(hst);
