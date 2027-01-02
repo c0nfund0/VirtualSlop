@@ -10,9 +10,9 @@
 #        with update-alternatives (a manual choice before it is kept in
 #        /var/lib/vslop-gpup/plymouth-prev), and the initramfs rebuilt. If the
 #        rebuild fails, the previous theme is put back. Nothing changed since
-#        the last time: no rebuild. Without --force, a theme other than
-#        Ubuntu's bgrt or spinner is left alone, and so is a guest where "off"
-#        was run.
+#        the last time: no rebuild. Without --force, a theme chosen by hand
+#        or other than Ubuntu's bgrt or spinner is left alone, and so is a
+#        guest where "off" was run.
 # check: changes nothing, needs no root; exit 0 when "on" would change
 #        something, 1 when not (the reason is printed).
 # off:   the previous default back (bgrt and spinner are never removed), the
@@ -30,6 +30,7 @@ OURS=$DST/vslop.plymouth
 STATE=$R/var/lib/vslop-gpup
 PREV=$STATE/plymouth-prev
 BUILT=$STATE/logo-built         # the initramfs has this theme
+PENDING=$STATE/logo-rebuild     # "off" has removed the theme, the initramfs still has it
 OFF=$STATE/logo-off             # "off" was run: only --force sets it again
 
 say() { echo "vslop-logo: $*"; }
@@ -84,7 +85,10 @@ preflight() {
         [ ! -e "$OFF" ] || { say "the boot splash logo was removed here: left as it is (install.sh --logo sets it again)"; return 2; }
         c=$(query Value)
         case $c in
-        "$TH/bgrt/bgrt.plymouth"|"$TH/spinner/spinner.plymouth"|"$OURS") ;;
+        "$OURS") ;;
+        "$TH/bgrt/bgrt.plymouth"|"$TH/spinner/spinner.plymouth")
+            [ "$(query Status)" != manual ] ||
+                { say "the boot splash theme here ($c) was chosen by hand: left as it is (install.sh --logo replaces it)"; return 2; } ;;
         *) say "the boot splash theme here (${c:-none}) is not Ubuntu's default: left as it is (install.sh --logo replaces it)"; return 2 ;;
         esac
     fi
@@ -103,46 +107,70 @@ restore() {   # restore MODE THEME: the default as it was
     update-alternatives --auto default.plymouth >/dev/null 2>&1 || true
 }
 
+# The theme's files, then the swap. Each step is checked here: "set -e" does
+# not work in a function whose result is tested.
+there() { [ -e "$1" ] || [ -L "$1" ]; }   # also a link that leads nowhere
+make_theme() {
+    remove_theme vslop.new && mkdir "$R$DST.new" &&
+        cp "$R$TH"/spinner/*.png "$R$DST.new/" &&
+        rm -f "$R$DST.new/watermark.png" &&
+        cp "$logo" "$R$DST.new/watermark.png" &&
+        theme_file > "$R$DST.new/vslop.plymouth" &&
+        chmod 755 "$R$DST.new" && chmod 644 "$R$DST.new"/*
+}
+swap_theme() {
+    remove_theme vslop.old || return 1
+    if there "$R$DST"; then mv "$R$DST" "$R$DST.old" || return 1; fi
+    mv "$R$DST.new" "$R$DST"
+}
+
 do_on() {
     before=$(query Value)
     mode=$(query Status)
     mkdir -p "$STATE" && chmod 755 "$STATE"
-    remove_theme vslop.new
-    remove_theme vslop.old
-    mkdir "$R$DST.new"
-    cp "$R$TH"/spinner/*.png "$R$DST.new/"
-    rm -f "$R$DST.new/watermark.png"
-    cp "$logo" "$R$DST.new/watermark.png"
-    theme_file > "$R$DST.new/vslop.plymouth"
-    chmod 755 "$R$DST.new"
-    chmod 644 "$R$DST.new"/*
-    rm -f "$BUILT"
-    if [ -e "$R$DST" ]; then mv "$R$DST" "$R$DST.old"; fi
-    mv "$R$DST.new" "$R$DST"
+    # a run that was stopped between the two renames of swap_theme()
+    if ! there "$R$DST" && [ -d "$R$DST.old" ]; then mv "$R$DST.old" "$R$DST"; fi
+    if ! make_theme; then
+        remove_theme vslop.new
+        say "boot splash not changed: the theme's files could not be written"
+        return 3
+    fi
     if [ "$before" != "$OURS" ]; then
         rm -f "$PREV"
         if [ "$mode" = manual ] && [ -n "$before" ]; then echo "$before" > "$PREV"; fi
     fi
-    why="update-alternatives failed"
+    was_built=0
+    if [ "$before" = "$OURS" ] && [ -e "$BUILT" ] && [ -e "$R$OURS" ]; then was_built=1; fi
+    rm -f "$BUILT"
     say "setting the boot splash and rebuilding the initramfs (this takes a while) ..."
-    if update-alternatives --install "$TH/default.plymouth" default.plymouth "$OURS" 150 >/dev/null &&
+    why="the theme could not be set"
+    if swap_theme &&
+       update-alternatives --install "$TH/default.plymouth" default.plymouth "$OURS" 150 >/dev/null &&
        update-alternatives --set default.plymouth "$OURS" >/dev/null && rebuild; then
-        remove_theme vslop.old
         : > "$BUILT"
-        rm -f "$OFF"
+        rm -f "$OFF" "$PENDING"
+        remove_theme vslop.old
         say "the VirtualSlop logo shows from the next boot"
         return 0
     fi
-    if [ "$before" = "$OURS" ] && [ -e "$R$DST.old" ]; then   # ours before too: the old files
-        remove_theme vslop
-        mv "$R$DST.old" "$R$DST"
-    else
+    if [ $was_built = 1 ]; then   # a whole one of ours before: its files again
+        if there "$R$DST.old"; then
+            remove_theme vslop
+            mv "$R$DST.old" "$R$DST"
+        fi
+        : > "$BUILT"
+    else   # also when ours was only half set up: back to what was before it
+        if [ "$before" = "$OURS" ]; then
+            before=$(cat "$PREV" 2>/dev/null || true)
+            if [ -n "$before" ]; then mode=manual; else mode=auto; fi
+        fi
         update-alternatives --remove default.plymouth "$OURS" >/dev/null 2>&1 || true
         restore "$mode" "$before"
         remove_theme vslop
         remove_theme vslop.old
         rm -f "$PREV"
     fi
+    remove_theme vslop.new
     say "boot splash not changed, the previous one is back: $why"
     return 3
 }
@@ -150,7 +178,9 @@ do_on() {
 do_off() {
     if is_ubuntu; then mkdir -p "$STATE" && chmod 755 "$STATE" && : > "$OFF"; fi
     before=$(query Value)
-    if [ ! -e "$R$DST" ] && [ "$before" != "$OURS" ]; then say "the VirtualSlop boot splash is not installed"; return 0; fi
+    if ! there "$R$DST" && [ "$before" != "$OURS" ] && [ ! -e "$PENDING" ]; then say "the VirtualSlop boot splash is not installed"; return 0; fi
+    mkdir -p "$STATE"
+    : > "$PENDING"   # until the rebuild has worked: then "off" can be run again
     p=$(cat "$PREV" 2>/dev/null || true)
     update-alternatives --remove default.plymouth "$OURS" >/dev/null 2>&1 || true
     if [ "$before" = "$OURS" ]; then   # a theme chosen since then stays
@@ -161,7 +191,8 @@ do_off() {
     remove_theme vslop.new
     rm -f "$PREV" "$BUILT"
     say "rebuilding the initramfs ..."
-    rebuild || { say "the theme is removed, but rebuilding the initramfs failed ($why): run sudo update-initramfs -u"; return 3; }
+    rebuild || { say "the theme is removed, but rebuilding the initramfs failed ($why): run install.sh --remove-logo again, or sudo update-initramfs -u"; return 3; }
+    rm -f "$PENDING"
     say "boot splash logo removed (from the next boot: $(query Value))"
 }
 

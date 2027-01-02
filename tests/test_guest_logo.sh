@@ -58,10 +58,15 @@ EOF
 # install.sh's other steps: nothing real
 for p in apt-get udevadm systemctl pkill wl-copy wl-paste xclip; do printf '#!/bin/sh\nexit 0\n' > "$S/$p"; done
 printf '#!/bin/sh\nexit 1\n' > "$S/pkill"
+cat > "$S/cp" <<'EOF'
+#!/bin/sh
+[ ! -e "$STUB/fail-cp" ] || { echo "cp: No space left on device" >&2; exit 1; }
+exec /usr/bin/cp "$@"
+EOF
 chmod 755 "$S"/*
 
 reset() {   # a fresh Ubuntu guest with Ubuntu's own default theme
-    rm -rf "$R"; rm -f "$S/fail-initramfs"
+    rm -rf "$R"; rm -f "$S/fail-initramfs" "$S/fail-cp"
     mkdir -p "$R/etc" "$R$TH/spinner" "$R$TH/bgrt" "$R$TH/mine" "$R/usr/lib/x86_64-linux-gnu/plymouth"
     printf 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n' > "$R/etc/os-release"
     printf '%s\n' '[Plymouth Theme]' 'Name=Spinner' 'Description=x' 'ModuleName=two-step' '' '[two-step]' \
@@ -153,6 +158,66 @@ is "$BGRT" && grep -q "previous one is back" "$B/out" && ! grep -q "a system ste
     fail "failed rebuild stops install.sh"
 [ $rc = 2 ] || fail "install.sh: exit $rc, expected 2 (no agent port here)"
 
+# a newer logo whose rebuild fails: the older one of ours again, and it counts as in place
+reset
+logo on "$D/vslop-logo.png"
+cp "$D/vslop-logo.png" "$B/newer.png"; echo y >> "$B/newer.png"
+: > "$S/fail-initramfs"
+logo on "$B/newer.png"
+[ $rc = 3 ] && on_ok || fail "a failed newer logo: the older one is not back"
+logo on "$D/vslop-logo.png"
+[ $rc = 0 ] && [ "$(rebuilds)" = 0 ] || fail "the older one does not count as in place"
+# the first rebuild was stopped (no marker), the next fails: back to Ubuntu's
+reset
+logo on "$D/vslop-logo.png"
+rm "$R/var/lib/vslop-gpup/logo-built"
+logo on "$D/vslop-logo.png"
+on_ok && [ "$(rebuilds)" = 1 ] || fail "a stopped rebuild is not made up for"
+rm "$R/var/lib/vslop-gpup/logo-built"; : > "$S/fail-initramfs"
+logo on "$D/vslop-logo.png"
+[ $rc = 3 ] && is "$BGRT" && [ ! -e "$R$TH/vslop" ] || fail "stopped, then failed: Ubuntu's theme is not back"
+# stopped between the two renames: the old files are used, not deleted
+reset
+logo on "$D/vslop-logo.png"
+mv "$R$TH/vslop" "$R$TH/vslop.old"; : > "$S/fail-cp"
+logo on "$D/vslop-logo.png" --force
+[ $rc = 3 ] && on_ok || fail "stopped between the renames: our theme is lost"
+# the disk is full: nothing changed, nothing left behind
+reset; : > "$S/fail-cp"
+logo on "$D/vslop-logo.png"
+[ $rc = 3 ] && is "$BGRT" && [ ! -e "$R$TH/vslop" ] && [ ! -e "$R$TH/vslop.new" ] && [ "$(rebuilds)" = 0 ] || fail "full disk"
+# links in our places: replaced, what they lead to stays
+reset; mkdir "$R/keep"; echo k > "$R/keep/file"
+ln -s "$R/keep" "$R$TH/vslop"; ln -s /nowhere "$R$TH/vslop.old"
+logo on "$D/vslop-logo.png"
+on_ok && [ ! -L "$R$TH/vslop" ] && [ -s "$R/keep/file" ] || fail "a link in our place"
+reset; ln -s /nowhere "$R$TH/vslop"
+logo on "$D/vslop-logo.png"
+on_ok || fail "a link that leads nowhere"
+# off whose rebuild fails can be run again
+reset
+logo on "$D/vslop-logo.png"
+: > "$S/fail-initramfs"; logo off
+[ $rc = 3 ] && is "$BGRT" || fail "off: a failed rebuild not reported"
+rm "$S/fail-initramfs"; logo off
+[ $rc = 0 ] && [ "$(rebuilds)" = 1 ] || fail "off again does not rebuild"
+logo off
+[ $rc = 0 ] && [ "$(rebuilds)" = 0 ] || fail "off a third time"
+# Ubuntu's own theme chosen by hand is a choice too
+for t in "$BGRT" "$TH/spinner/spinner.plymouth"; do
+    reset; echo "$t" > "$S/value"; echo manual > "$S/mode"
+    logo on "$D/vslop-logo.png"
+    [ $rc = 0 ] && is "$t" && [ ! -e "$R$TH/vslop" ] && grep -q "chosen by hand" "$B/out" || fail "$t chosen by hand: replaced"
+done
+# remove_theme() itself refuses every other name (AGENTS.md working rule 12)
+reset; mkdir "$R$TH/vslop"
+{ echo 'say() { :; }'; sed -n '/^remove_theme() {/,/^}/p' tools/guest-tools/linux/vslop-logo.sh; echo 'remove_theme "$1"'; } > "$B/remove.sh"
+for n in "" . .. / vslop/ vslop/.. ../themes mine spinner '*'; do
+    if R="$R" TH="$TH" sh "$B/remove.sh" "$n"; then fail "remove_theme takes '$n'"; fi
+done
+[ -d "$R$TH/vslop" ] && [ -e "$R$MINE" ] && [ -s "$R$TH/spinner/spinner.plymouth" ] || fail "remove_theme removed something"
+R="$R" TH="$TH" sh "$B/remove.sh" vslop && [ ! -e "$R$TH/vslop" ] || fail "remove_theme vslop"
+
 # missing parts: one line, nothing changed
 missing() {   # missing WHAT MESSAGE
     logo on "$D/vslop-logo.png"
@@ -172,4 +237,4 @@ printf 'ID=linuxmint\nID_LIKE=ubuntu\n' > "$R/etc/os-release"
 logo on "$D/vslop-logo.png" --force
 [ $rc = 0 ] && is "$BGRT" && [ ! -e "$R$TH/vslop" ] && [ "$(rebuilds)" = 0 ] || fail "another distribution changed"
 
-echo "PASS: guest boot splash logo (install.sh, twice, --remove-logo, --no-logo, own theme, failed rebuild, missing parts, not Ubuntu)"
+echo "PASS: guest boot splash logo (install.sh, twice, --remove-logo, --no-logo, own theme, failed and stopped runs, full disk, links, missing parts, not Ubuntu)"
