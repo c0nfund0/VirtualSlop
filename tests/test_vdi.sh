@@ -5,6 +5,7 @@
 # into one and having qemu-img read it back, and a VDI as a boot floppy.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/vdi-test"; . tests/tidy.sh
 command -v qemu-img >/dev/null || { echo "SKIP: VDI test (needs qemu-img)"; exit 0; }
 B=build/vdi-test
 mkdir -p $B

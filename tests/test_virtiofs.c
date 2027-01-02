@@ -30,6 +30,8 @@
 #include "control_stub.h"
 #include "dev/dev_virtiofs.c"   /* built here, with the small tables above */
 #ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -529,6 +531,13 @@ static void test_fuse_basic(void)
     CHECK(fuse(&D, GETATTR, inner, NULL, 0) == 0 && u64(rep + 16 + 8) == 5, "the node follows the rename");
     CHECK(open_(&D, inner, 0) == 0 && read_(&D, inner, o_fh, 0, 10) == 0 && rn == 5 && release(&D, o_fh, 0) == 0, "open after rename");
     CHECK(rename_(&D, 1, "moved.txt", 1, "hello.txt", 1) == E(EEXIST), "RENAME_NOREPLACE onto an existing name");
+    CHECK(hread(SHARE, "hello.txt", buf, sizeof buf) != 5 && hexists(SHARE, "moved.txt"), "both files as they were");
+    CHECK(rename_(&D, 1, "moved.txt", 1, "nr.txt", 1) == 0 && hread(SHARE, "nr.txt", buf, sizeof buf) == 5 && !hexists(SHARE, "moved.txt"),
+          "RENAME_NOREPLACE to a new name");
+    CHECK(rename_(&D, 1, "nr.txt", 1, "moved.txt", 1) == 0 && !hexists(SHARE, "nr.txt"), "and back");
+    CHECK(rename_(&D, 1, "sub", 1, "nrdir", 1) == 0 && !hexists(SHARE, "sub") && rename_(&D, 1, "nrdir", 1, "sub", 1) == 0 &&
+          !hexists(SHARE, "nrdir"), "a folder, too");
+    CHECK(rename_(&D, 1, "gone.txt", 1, "nr.txt", 1) == E(ENOENT) && !hexists(SHARE, "nr.txt"), "no source: nothing made");
     CHECK(rename_(&D, 1, "moved.txt", 1, "hello.txt", 2) == E(EINVAL), "RENAME_EXCHANGE refused");
     CHECK(rename_(&D, 1, "moved.txt", 1, "hello.txt", 0) == 0, "rename over an existing file");
     CHECK(fuse(&D, GETATTR, hello, NULL, 0) == E(ENOENT), "the replaced node is gone");
@@ -763,6 +772,20 @@ static void test_links(void)
     CHECK(!symlink("../outside/secret.txt", p), "make rel_link");
     hpath(p, sizeof p, SHARE, "fifo");
     CHECK(!mkfifo(p, 0644), "make fifo");
+    {   /* review R8: a size change by name must not even open it. A reader sees a writer that came and went as a hang-up. */
+        HfsH root;
+        int rd = open(p, O_RDONLY | O_NONBLOCK);
+        struct pollfd pf = { rd, POLLIN, 0 };
+        HfsSet hs;
+        memset(&hs, 0, sizeof hs);
+        hs.size_set = 1;
+        CHECK(rd >= 0 && !hfs_root_open(SHARE, &root), "open the FIFO's reader and the folder");
+        CHECK(hfs_setattr(root, "fifo", HFS_NONE, &hs) == -VFS_EACCES, "size change of a FIFO refused");
+        CHECK(poll(&pf, 1, 0) == 0, "and the FIFO was never opened for writing (%x)", pf.revents);
+        CHECK(hfs_setattr(root, "link_out", HFS_NONE, &hs) == -VFS_EACCES && hread(OUTSIDE, "secret.txt", buf, sizeof buf) > 0, "nor a link followed");
+        close(rd);
+        hfs_close(root);
+    }
 
     static const char *const links[] = { "link_out", "rel_link", "dirlink", "fifo" };
     for (int i = 0; i < 4; i++) {

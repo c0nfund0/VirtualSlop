@@ -414,11 +414,11 @@ static int vm_load(VmItem *it)
  * when the folder is made, at the first scan of each folder in a manager
  * run (a folder from an older manager, or one copied into the library:
  * audit AUD-07) and before each start (vm_start(): wacl_vm_dir_secure()).
- * What it holds inherits that; grants set on the folder itself (a
- * service's) stay. 0 = done or already so; else a Win32 error. */
+ * What it holds inherits that; a service's or the VM's own grants set on
+ * the folder itself stay, anyone else's go. 0 = done or already so; else a Win32 error. */
 static DWORD vm_dir_private(const wchar_t *dir)
 {
-    return wacl_is_protected(dir) ? 0 : wacl_make_private(dir, NULL, 1);
+    return wacl_is_private(dir, NULL) ? 0 : wacl_make_private(dir, NULL, 1);
 }
 /* The folders the library scan has made private in this run (hashes of
  * their lower-case paths): once each, so a big library scans no slower
@@ -852,6 +852,7 @@ static BOOL spawn_with(const wchar_t *exe, wchar_t *cmd, DWORD flags, void *env,
     return CreateProcessW(exe, cmd, NULL, NULL, TRUE, flags, env, dir, si, pi);
 }
 
+static int user_sid(char *out, size_t n);   /* manager_service_win.h */
 /* the full paths of the disks a VM writes: the boot disk and its
  * read-write "disk" lines (CDs and ro disks may be shared) */
 static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
@@ -980,11 +981,9 @@ static int tools_disc_offer(VmItem *it)
     MgrVm *vm = &it->vm;
     char bundled[MGR_PATH];
     tools_default(bundled, sizeof bundled);
-    const char *gt = mgr_other_get(vm, "guest-tools");
-    int slot = -2;   /* -1 the CD line, -3 guest-tools, else a disk line */
+    int slot = -2;   /* -1 the CD line, else a disk line */
     const char *file = NULL;
     if (tools_disc_other(it->dir8, vm->cdrom, bundled)) slot = -1, file = vm->cdrom;
-    else if (gt && *gt && tools_disc_other(it->dir8, gt, bundled)) slot = -3, file = gt;
     else
         for (int i = 0; i < vm->ndisk; i++)
             if (vm->disk[i].cdrom && tools_disc_other(it->dir8, vm->disk[i].file, bundled)) { slot = i, file = vm->disk[i].file; break; }
@@ -1008,7 +1007,7 @@ static int tools_disc_offer(VmItem *it)
         vm->ndisk--;
     }
     char err[300] = "too many settings";
-    if (!mgr_other_set(vm, "guest-tools", bundled) || !vm_save(it->dir, vm, err, sizeof err)) {
+    if (!mgr_other_set(vm, "guest-tools", "on") || !vm_save(it->dir, vm, err, sizeof err)) {
         ask(g_main, MB_OK | MB_ICONWARNING, "The VM's settings could not be saved (%s): it starts with the disc as it was.", err);
         vm_load(it);
     }
@@ -1124,7 +1123,7 @@ has_boot:;
     if (elevated) {   /* one elevation prompt; its handles cannot be passed on, so vslop writes console.log itself */
         static wchar_t params[32768];
         static char logp8[MGR_PATH];
-        const char *eargs[MGR_RUN_ARGS + 4];
+        const char *eargs[MGR_RUN_ARGS + 6];
         HANDLE ph = NULL;
         DWORD e = 0;
         wchar_t logp[WPATH], oldp[WPATH];
@@ -1136,6 +1135,16 @@ has_boot:;
             eargs[ne++] = "-console-debug";
             eargs[ne++] = vm->debug;
         }
+        /* whose VM it is: the prompt may be answered with another
+         * administrator's account, and what that run makes private (state
+         * files, the signing key) must stay open to this user. Open only:
+         * Windows ties the signing key itself to the account that made it,
+         * so with another one's key the VM starts with a warning and signs
+         * no modules */
+        static char osid[200];
+        if (!user_sid(osid, sizeof osid)) { snprintf(err, errn, "Cannot read this user's SID for the start as administrator."); return 0; }
+        eargs[ne++] = "-attach-owner";
+        eargs[ne++] = osid;
         for (int i = 1; i < na; i++) eargs[ne++] = args[i];
         if (!build_cmdline(eargs, ne, params, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
         join_w(logp, it->dir, L"console.log");
@@ -2699,8 +2708,6 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS), keep);
     EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), keep);
     settings_engine(d, 0);   /* the TPM's file and encryption: the native engine's */
-    EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
-    EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_AGENTDIR), IsDlgButtonChecked(d, IDC_AGENTFILES));
     EnableWindow(GetDlgItem(d, IDC_AGENTDIR_BROWSE), IsDlgButtonChecked(d, IDC_AGENTFILES));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
@@ -3029,9 +3036,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             }
             set_text8(d, IDC_UUID, uu ? uu : "");
             CheckDlgButton(d, IDC_TOOLS, gt ? BST_CHECKED : BST_UNCHECKED);
-            char td[MGR_PATH];
-            tools_default(td, sizeof td);
-            set_text8(d, IDC_TOOLSFILE, gt && *gt ? gt : td);
             const char *bv = mgr_other_get(vm, "bios-vars");   /* 0.6.5: off = none, the file name offered */
             CheckDlgButton(d, IDC_KEEPVARS, bv && *bv ? BST_CHECKED : BST_UNCHECKED);
             set_text8(d, IDC_BIOSVARS, bv && *bv ? bv : MGR_VARS_FILE);
@@ -3100,11 +3104,10 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_HCS_CERT_CREATE: hcs_cert_create(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
         case IDC_VGA: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;   /* Standard VGA has one monitor: the Monitors box greys out */
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_VNC: case IDC_KEEPVARS: case IDC_AGENTFILES: case IDC_AUDIO: settings_enable(d); return TRUE;
         case IDC_AGENTDIR_BROWSE: browse_folder(d, IDC_AGENTDIR, L"The folder for files from the guest"); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
-        case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
         case IDC_BIOSVARS_BROWSE: browse_file(d, IDC_BIOSVARS, L"UEFI variables (*.fd;*.vars)\0*.fd;*.vars\0All files\0*.*\0", 1); return TRUE;
         case IDC_VNC_PW_BROWSE: browse_file(d, IDC_VNC_PW, L"Text files (*.txt)\0*.txt\0All files\0*.*\0", 0); return TRUE;
@@ -3356,7 +3359,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_GENERAL, IDC_EXTRA); return TRUE; }
             if (!lbl_settings_store(d, &v)) return TRUE;
             {
-                char uu[MGR_PATH], gt[MGR_PATH], bv[MGR_PATH];
+                char uu[MGR_PATH], bv[MGR_PATH];
                 get_text8(d, IDC_UUID, uu, sizeof uu);
                 if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); PAGE_FOCUS(PG_SYSTEM, IDC_UUID); return TRUE; }
                 /* -tpm-protect user: the encrypted state is bound to the VM's UUID (src/dev/tpm_file.h) */
@@ -3404,8 +3407,6 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     PAGE_FOCUS(PG_SECURITY, IDC_TPMPROTECT);
                     return TRUE;
                 }
-                get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
-                if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 get_text8(d, IDC_BIOSVARS, bv, sizeof bv);
                 if (!v.bios[0] || IsDlgButtonChecked(d, IDC_KEEPVARS) != BST_CHECKED) bv[0] = 0;   /* only with UEFI firmware, and kept */
                 else if (!bv[0]) snprintf(bv, sizeof bv, "%s", MGR_VARS_FILE);
@@ -3467,7 +3468,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "tpm-protect", tprot ? "user" : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     (bvf_new[0] && !mgr_other_set(&v, "bios-vars-from", bvf_new)) ||
-                    !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
+                    !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? "on" : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
                     return TRUE;
                 }
@@ -4702,6 +4703,25 @@ static BOOL CALLBACK has_win_enum(HWND h, LPARAM l)
 static int child_has_window(void) { int f = 0; EnumWindows(has_win_enum, (LPARAM)&f); return f; }
 static int none_running(void) { for (int i = 0; i < MAX_RUN; i++) if (g_run[i].used) return 0; return 1; }
 
+/* Set the access list of a file or folder as Explorer and icacls do:
+ * "D:P" is cut from the folder above, "D:" goes on inheriting from it
+ * beside the entries given. 0 or a Win32 error. */
+static DWORD st_set_list(const wchar_t *path, const wchar_t *sddl)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL d = NULL;
+    BOOL has = FALSE, def = FALSE;
+    DWORD e = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) return GetLastError();
+    if (!GetSecurityDescriptorDacl(sd, &has, &d, &def)) e = GetLastError();
+    else if (!has || !d) e = ERROR_INVALID_ACL;
+    else e = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+                                   (wcsncmp(sddl, L"D:P", 3) ? UNPROTECTED_DACL_SECURITY_INFORMATION : PROTECTED_DACL_SECURITY_INFORMATION),
+                                   NULL, NULL, d, NULL);
+    LocalFree(sd);
+    return e;
+}
+
 /* h and its children drawn into dc, each at its place relative to top
  * (WM_PRINT window by window: PrintWindow leaves out the children of a
  * hidden window under Wine) */
@@ -5338,7 +5358,7 @@ static void st_hcs(HWND mw, const wchar_t *lib)
            strstr(g_st_last_ask, "Use the guest tools disc that came with this vslop"), "an old tools disc: asked: %s", g_st_last_ask);
         size_t tn = 0;
         char *tb = read_file_w(tp, 4096, &tn);
-        ST(tb && !strstr(tb, "cdrom") && strstr(tb, "guest-tools = ") && strstr(tb, "vslop-tools.iso"),
+        ST(tb && !strstr(tb, "cdrom") && strstr(tb, "guest-tools = on\n"),
            "Yes: the bundled disc in its place: %s", tb ? tb : "(none)");
         free(tb);
         g_st_last_ask[0] = 0;
@@ -5352,6 +5372,14 @@ static void st_hcs(HWND mw, const wchar_t *lib)
     g_st_admin = 0;
     g_st_runas[0] = 0;
     ST(!vm_start(i, err, sizeof err) && strstr(err, "declined") && run_find(d) < 0, "a declined prompt: not started, said once: %s", err);
+    {
+        char os[200], want[240];
+        wchar_t ww[240];
+        ST(user_sid(os, sizeof os), "this user's SID");
+        snprintf(want, sizeof want, "-attach-owner %s ", os);
+        u2w(want, ww, 240);
+        ST(wcsstr(g_st_runas, ww) != NULL, "the elevated command says whose VM it is: %ls", g_st_runas);
+    }
     ST(!wcsncmp(g_st_runas, L"-console-log ", 13) && wcsstr(g_st_runas, L"console.log") && wcsstr(g_st_runas, L"-config") &&
        wcsstr(g_st_runas, L"-control pipe:"), "the elevated command, its messages to console.log: %ls", g_st_runas);
     join_w(p, d, L"disk.vhd");
@@ -5610,7 +5638,7 @@ static int selftest(const wchar_t *libarg)
     want.nested = 1;
     mgr_other_set(&want, "vga", "std");
     mgr_other_set(&want, "uuid", "0123abcd-4567-89ab-cdef-0011223344ff");
-    mgr_other_set(&want, "guest-tools", "C:\\tools\\vslop-tools.iso");
+    mgr_other_set(&want, "guest-tools", "on");
     ST(vm_save(g_vms[i1].dir, &want, err, sizeof err), "vm_save: %s", err);
     {   /* review S9/D24: the VM's folder is owner-only, vm.cfg inherits it.
          * Wine 6 answers the calls but keeps no access lists: there the
@@ -5622,25 +5650,48 @@ static int selftest(const wchar_t *libarg)
         PSECURITY_DESCRIPTOR osd = NULL;
         SECURITY_DESCRIPTOR sd;
         wchar_t *sddl = NULL;
-        /* an existing list with a grant of its own and an inherited entry */
-        ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;S-1-5-32-547)(A;OICIID;FA;;;WD)(D;;FA;;;S-1-5-32-546)",
+        /* an existing list with the grants of a service, of a VM, of
+         * strangers (Power Users, another account, every VM) and an
+         * inherited entry (security review R1) */
+        #define ACL_SVC L"S-1-5-80-1-2-3-4-5"
+        #define ACL_VM  L"S-1-5-83-1-11-12-13-14"
+        ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;S-1-5-32-547)(A;OICI;FR;;;S-1-5-21-9-9-9-1002)"
+                                                                  L"(A;OICI;FA;;;" ACL_SVC L")(A;;FA;;;" ACL_VM L")(A;;FR;;;S-1-5-83-0)"
+                                                                  L"(A;OICIID;FA;;;WD)(D;;FA;;;S-1-5-32-546)",
                                                                   SDDL_REVISION_1, &osd, NULL), "old SD");
         BOOL pr = FALSE, df = FALSE;
         GetSecurityDescriptorDacl(osd, &pr, &old, &df);
-        DWORD e = wacl_build(old, "S-1-5-21-11-22-33-1001", 1, &acl);
+        ST(!wacl_list_private(old, NULL, NULL), "strangers' grants are not private");
+        DWORD e = wacl_build(old, NULL, "S-1-5-21-11-22-33-1001", 1, &acl);
+        ST(!e && wacl_list_private(acl, NULL, "S-1-5-21-11-22-33-1001"), "the list built is private");
+        ST(!e && !wacl_list_private(acl, NULL, NULL), "but not without the extra account");
+        ST(!wacl_list_private(NULL, NULL, NULL), "no list at all is not private");
+        {   /* what a file keeps besides what its folder gives it: the deny, the service, the VM */
+            PACL k = NULL;
+            SECURITY_DESCRIPTOR ksd;
+            wchar_t *ks = NULL;
+            ST(!wacl_keep(old, NULL, &k) && InitializeSecurityDescriptor(&ksd, SECURITY_DESCRIPTOR_REVISION) &&
+               SetSecurityDescriptorDacl(&ksd, TRUE, k, FALSE) &&
+               ConvertSecurityDescriptorToStringSecurityDescriptorW(&ksd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &ks, NULL) &&
+               k->AceCount == 4 && !wcsncmp(ks, L"D:(D;;FA;;;", 11) && wcsstr(ks, ACL_SVC) && wcsstr(ks, ACL_VM), "a file's own grants: %ls", ks ? ks : L"-");
+            if (ks) LocalFree(ks);
+            if (k) LocalFree(k);
+        }
         ST(!e && InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
            SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
            ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, NULL),
            "build the owner-only list (%lu)", e);
         ST(sddl && !wcsncmp(sddl, L"D:P(D;;FA;;;", 12) && (wcsstr(sddl, L"(D;;FA;;;BG)") || wcsstr(sddl, L"(D;;FA;;;S-1-5-32-546)")) && wcschr(sddl + 12, L'(') && !wcsncmp(wcschr(sddl + 12, L'('), L"(A;OICI;GA;;;SY)", 16) && wcsstr(sddl, L";;;SY)") && wcsstr(sddl, L";;;BA)") &&
-           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && (wcsstr(sddl, L";;;S-1-5-32-547") || wcsstr(sddl, L";;;PU)")) && !wcsstr(sddl, L";;;WD)"),
-           "owner-only list: deny kept first, SYSTEM, Administrators, owner, the folder's own grant; the inherited Everyone gone: %ls",
+           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && wcsstr(sddl, L";;;" ACL_SVC L")") && wcsstr(sddl, L";;;" ACL_VM L")") &&
+           !wcsstr(sddl, L";;;S-1-5-32-547") && !wcsstr(sddl, L";;;PU)") && !wcsstr(sddl, L"S-1-5-21-9-9-9-1002") && !wcsstr(sddl, L"S-1-5-83-0") &&
+           !wcsstr(sddl, L";;;WD)"),
+           "owner-only list: deny kept first, SYSTEM, Administrators, owner, the service and the VM; strangers and the inherited Everyone gone: %ls",
            sddl ? sddl : L"-");
         /* built again from itself: nothing added twice */
         PACL acl2 = NULL;
         wchar_t *sddl2 = NULL;
         SECURITY_DESCRIPTOR sd2;
-        ST(!wacl_build(acl, "S-1-5-21-11-22-33-1001", 1, &acl2) && InitializeSecurityDescriptor(&sd2, SECURITY_DESCRIPTOR_REVISION) &&
+        ST(!wacl_build(acl, NULL, "S-1-5-21-11-22-33-1001", 1, &acl2) && InitializeSecurityDescriptor(&sd2, SECURITY_DESCRIPTOR_REVISION) &&
            SetSecurityDescriptorDacl(&sd2, TRUE, acl2, FALSE) && SetSecurityDescriptorControl(&sd2, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
            ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd2, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl2, NULL) &&
            sddl && !wcscmp(sddl, sddl2), "making it private twice changes nothing: %ls", sddl2 ? sddl2 : L"-");
@@ -6136,12 +6187,11 @@ static int selftest(const wchar_t *libarg)
                g_ndrv == 2 && g_drv[0].role == DR_HDA && g_drv[1].role == DR_CD && ListView_GetItemCount(GetDlgItem(sd, IDC_DISKS)) == 2,
                "settings dialog shows the settings (disk, CD, one card, one shared folder)");
     if (sd) {
-        char u[64], t[MGR_PATH];
+        char u[64];
         get_text8(sd, IDC_UUID, u, sizeof u);
-        get_text8(sd, IDC_TOOLSFILE, t, sizeof t);
         ST(SendDlgItemMessageW(sd, IDC_VGA, CB_GETCURSEL, 0, 0) == 1 && !IsDlgButtonChecked(sd, IDC_HEADLESS) &&
-           !strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff") && IsDlgButtonChecked(sd, IDC_TOOLS) && !strcmp(t, "C:\\tools\\vslop-tools.iso"),
-           "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
+           !strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff") && IsDlgButtonChecked(sd, IDC_TOOLS),
+           "settings dialog shows display, UUID, guest tools (%s)", u);
         ST(SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: closing the window = ask");
         ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == HDBUS_N,
@@ -7500,6 +7550,121 @@ static int selftest(const wchar_t *libarg)
         if (!wine) ST(wacl_is_protected(sdir), "the scan cut the folder's list from the library's");
         int k = find_vm("Shared VM");
         ST(k >= 0, "the shared VM is listed");
+        if (!wine) {   /* review R1: already "protected", but Users may read the folder and a file in it */
+            static const struct { const wchar_t *name, *sddl; } g[] = {
+                { NULL, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)" }, { L"vm.cfg", L"D:(A;;FR;;;BU)" } };
+            for (int i = 0; i < 2; i++) {
+                if (g[i].name) join_w(f, sdir, g[i].name); else wcscpy(f, sdir);
+                DWORD ge = st_set_list(f, g[i].sddl);
+                ST(!ge, "let Users read %ls (%lu)", f, ge);
+                ST(!wacl_is_private(f, NULL), "%ls is not private then", f);
+            }
+            /* the folder is a service's too: its files go on inheriting that */
+            wchar_t sub[WPATH], sf[WPATH], moved[WPATH], old[WPATH];
+            PSECURITY_DESCRIPTOR x = NULL;
+            DWORD se = st_set_list(sdir, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)(A;OICI;0x1301bf;;;" ACL_SVC L")");
+            ST(!se, "a service's grant on the folder (%lu)", se);
+            /* a snapshot folder with a grant of its own, and a file moved in with its old folder's list */
+            join_w(sub, sdir, L"Snapshots"); CreateDirectoryW(sub, NULL);
+            join_w(sf, sub, L"1.sav"); write_file_w(sf, "x", 1);
+            se = st_set_list(sf, L"D:(A;;FR;;;BU)");
+            ST(!se, "let Users read a snapshot (%lu)", se);
+            /* the same by a program of the old kind (the list only, no word about inheriting): Windows takes
+             * such a file for cut from its folder when the folder's list changes; it has to be private too */
+            join_w(old, sub, L"old.sav"); write_file_w(old, "x", 1);
+            ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;FR;;;BU)", SDDL_REVISION_1, &x, NULL) &&
+               SetFileSecurityW(old, DACL_SECURITY_INFORMATION, x), "let Users read a snapshot, the old way (%lu)", GetLastError());
+            if (x) LocalFree(x);
+            join_w(moved, sdir, L"moved.img"); write_file_w(moved, "x", 1);
+            x = NULL;
+            ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FR;;;BU)", SDDL_REVISION_1, &x, NULL) &&
+               SetFileSecurityW(moved, DACL_SECURITY_INFORMATION, x), "a file with another folder's list (%lu)", GetLastError());
+            if (x) LocalFree(x);
+            char why[600], w2[260];
+            ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "made private before the start: %s", why);
+            ST(wacl_is_private(sdir, NULL), "the folder is private again");
+            const wchar_t *all[] = { f, sf, moved, old };
+            for (int i = 0; i < 4; i++) {
+                PACL d = NULL;
+                PSID o = NULL;
+                PSECURITY_DESCRIPTOR y = NULL;
+                wchar_t *t = NULL;
+                ST(!GetNamedSecurityInfoW(all[i], SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &o, NULL, &d, NULL, &y) &&
+                   wacl_list_private(d, o, NULL), "%ls is private", all[i]);
+                ST(y && ConvertSecurityDescriptorToStringSecurityDescriptorW(y, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &t, NULL) &&
+                   (all[i] == old || wcsstr(t, ACL_SVC)) && !wcsstr(t, L";;;BU)"), "%ls: the service still has it, Users do not: %ls", all[i], t ? t : L"-");
+                if (t) LocalFree(t);
+                if (y) LocalFree(y);
+            }
+            ST(!wacl_dir_files_private(sdir, 3, w2, sizeof w2), "looked at again: nothing to do (%s)", w2);
+            /* a file another user owns stops the start (only an administrator can make one: CI) */
+            {
+                HANDLE tok = NULL;
+                TOKEN_PRIVILEGES tp = { 1, { { { 0, 0 }, SE_PRIVILEGE_ENABLED } } };
+                BYTE gs[SECURITY_MAX_SID_SIZE];
+                wchar_t dom[256];
+                DWORD gl = sizeof gs, dl = 256;
+                SID_NAME_USE use;
+                int can = OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok) &&
+                          LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tp.Privileges[0].Luid) &&
+                          AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS &&
+                          LookupAccountNameW(NULL, L"Guest", gs, &gl, dom, &dl, &use) && use == SidTypeUser;
+                if (can) {
+                    DWORD oe = SetNamedSecurityInfoW(moved, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    ST(!oe, "give moved.img to Guest (%lu)", oe);
+                    why[0] = 0;
+                    ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "moved.img") && strstr(why, "belongs to another user"),
+                       "a file of another user's: %s", why);
+                    ST(!wacl_same_owner(moved, sdir) && wacl_same_owner(f, f), "its owner is not the folder's");
+                    {   /* the HCS engine's look at a state file (wacl_state_owner()) */
+                        char *gsid = NULL;
+                        ST(wacl_state_owner(moved, sdir, NULL, w2, sizeof w2) == ERROR_INVALID_OWNER && w2[0], "a state file of Guest's: %s", w2);
+                        ST(wacl_state_owner(moved, moved, NULL, w2, sizeof w2) == 0, "... in Guest's own folder is fine");
+                        ST(ConvertSidToStringSidA(gs, &gsid) && wacl_state_owner(moved, sdir, gsid, w2, sizeof w2) == 0, "... and with -attach-owner Guest");
+                        if (gsid) LocalFree(gsid);
+                        ST(wacl_state_owner(f, sdir, "S-1-1-0", w2, sizeof w2) == 0, "this user's own is fine");
+                    }
+                    DeleteFileW(moved);
+                    ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "without it: %s", why);
+                    /* a link: this user's own is fine, one another user made is refused (rc1 review) */
+                    wchar_t ln[WPATH], hid[WPATH], hst[WPATH];
+                    join_w(ln, sdir, L"link.cfg"); join_w(hid, sdir, L"hidden.img"); join_w(hst, sdir, L"hidden.vmgs");
+                    if (CreateSymbolicLinkW(ln, f, 0)) {
+                        ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a link of this user's: %s", why);
+                        HANDLE lh = CreateFileW(ln, WRITE_OWNER, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                        oe = lh == INVALID_HANDLE_VALUE ? GetLastError() : SetSecurityInfo(lh, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                        if (lh != INVALID_HANDLE_VALUE) CloseHandle(lh);
+                        ST(!oe, "give the link to Guest (%lu)", oe);
+                        why[0] = 0;
+                        ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "link.cfg") && strstr(why, "belongs to another user"),
+                           "another user's link: %s", why);
+                        ST(DeleteFileW(ln) && file_exists_w(f), "the link goes, its target stays");
+                    } else printf("selftest: another user's link: skipped (no link could be made: %lu)\n", GetLastError());
+                    /* another user's file whose list and contents are hidden: refused; only HCS's state files may be so */
+                    write_file_w(hid, "x", 1);
+                    oe = SetNamedSecurityInfoW(hid, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    if (!oe) oe = st_set_list(hid, L"D:P(D;;FA;;;WD)");
+                    ST(!oe, "hide a file of Guest's (%lu)", oe);
+                    write_file_w(hst, "x", 1);
+                    oe = SetNamedSecurityInfoW(hst, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, gs, NULL, NULL, NULL);
+                    if (!oe) oe = st_set_list(hst, L"D:P(D;;FA;;;WD)");
+                    ST(!oe, "hide a .vmgs of Guest's (%lu)", oe);
+                    tp.Privileges[0].Attributes = 0;   /* the privilege would open it */
+                    AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+                    why[0] = 0;
+                    ST(!wacl_vm_dir_secure(sdir, 0, why, sizeof why) && strstr(why, "hidden.img"), "a hidden file: %s", why);
+                    ST(wacl_state_owner(hst, sdir, NULL, w2, sizeof w2) == ERROR_ACCESS_DENIED, "whose a hidden .vmgs is cannot be read: an error, not fine");
+                    ST(DeleteFileW(hid), "delete the hidden file (%lu)", GetLastError());
+                    ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "a hidden .vmgs is the HCS engine's to look at: %s", why);
+                    DeleteFileW(hst);
+                } else printf("selftest: a file of another user's: skipped (no administrator, or no Guest account)\n");
+                if (tok) {
+                    tp.Privileges[0].Attributes = 0;
+                    AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+                    CloseHandle(tok);
+                }
+            }
+        }
         g_st_acl_err = ERROR_ACCESS_DENIED;
         ST(k >= 0 && !vm_start(k, err, sizeof err) && strstr(err, "cannot be made private"), "no start when the folder cannot be made private: %s", err);
         g_st_acl_err = 0;

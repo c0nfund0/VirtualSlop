@@ -24,6 +24,7 @@ LOG=build/test-ahci.log
 if build/vslop -m 512 -bios "$OVMF" -ahci -hda "$D" -cdrom "$ISO" -waitfor 'Press enter' \
        -keys 'cls\rcat (hd0,msdos1)/HELLO.TXT\r' -expect 'ahci-42-ok' -timeout 30 -settle 150 \
        </dev/null >"$LOG" 2>&1 && grep -a -q 'Sata(0x1' "$LOG"; then
+    rm -f "$D"
     echo "PASS: AHCI: OVMF boots GRUB from the SATA CD, GRUB reads the SATA disk"
 else
     tail -c 1500 "$LOG"; echo; echo "FAIL: AHCI test (full log: $LOG)"; exit 1

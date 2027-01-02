@@ -79,6 +79,10 @@ fi
     exit 1
 }
 
+# our logo instead of TianoCore's: the firmware shows it, and the guest's
+# boot splash takes it from the BGRT table (Ubuntu, Windows)
+python3 -I tools/make_icon.py --boot-logo "$SRC/MdeModulePkg/Logo/Logo.bmp"
+
 # EDK2's own build environment; edksetup.sh needs to be sourced from its folder
 (
     cd $SRC
@@ -96,6 +100,7 @@ for f in OVMF.fd OVMF_CODE.fd OVMF_VARS.fd; do cp "$FV/$f" $OUT/$f; done
 {
     echo "EDK2 $EDK2_TAG ($(git -C $SRC rev-parse HEAD)), $TARGET, GCC5"
     echo "SECURE_BOOT_ENABLE=TRUE SMM_REQUIRE=FALSE TPM2_ENABLE=TRUE FD_SIZE_4MB"
+    echo "Changed from EDK2: the logo (tools/make_icon.py --boot-logo)"
     (cd $OUT && sha256sum OVMF.fd OVMF_CODE.fd OVMF_VARS.fd)
 } >$OUT/BUILD-INFO.txt
 [ "$KEEP" = 0 ] && rm -rf $SRC

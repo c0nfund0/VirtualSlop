@@ -4994,7 +4994,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_SEND_WIN: win_key_event(0x5B, 1, 1); win_key_event(0x5B, 1, 0); break;   /* Host+W */
     case VMC_CD_TOOLS: case VMC_CD_EJECT: {   /* the CD drive's disc (control.c) */
         char msg[1500];
-        if (cmd == VMC_CD_TOOLS) ctl_cdrom_insert(1, NULL, msg, sizeof msg);
+        if (cmd == VMC_CD_TOOLS) ctl_tools_toggle(msg, sizeof msg);
         else ctl_cdrom_eject(msg, sizeof msg);
         win_note("%s", msg);
         break; }
@@ -5031,6 +5031,7 @@ static void win_state(VmwState *s)
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
+    s->tools = ctl_tools_in();
     s->monitors = g_vga_virtio ? g_monitors : 1;
     for (int k = 0; k < s->monitors && k < 4; k++) s->monitor_on[k] = vgpu_monitor_on(k) > 0;
     LOCK();
@@ -5901,7 +5902,6 @@ static void devices_setup(void)
     legacy_devices_register();
     wdb_start();
     cp_init();
-    host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
     vnc_start();    /* -vnc: listening before the sandbox applies */
@@ -6083,6 +6083,7 @@ static int vslop_main(int argc, char **argv)
     else g_hand_argc = 0;
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
     if (done >= 0) return done;
+    host_pipe_owner = att.owner;   /* -attach-owner: whose VM this is (pipes, private files): every engine, before the first use */
     if (vm_opts.engine == ENGINE_HCS) return hcs_main(argc, argv);
     if (vm_opts.gpu == GPU_PARTITION) die("-gpu partition needs -engine hcs (docs/HCS_ENGINE.md)");
     engine_switch_note(vm_opts.hda, 0);

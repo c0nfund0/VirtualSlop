@@ -22,6 +22,7 @@
 # from KVM's own format; no VMX test guest is written.)
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/nested-snap"; . tests/tidy.sh
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: nested snapshots (no usable /dev/kvm)"; exit 0; }
 grep -q -w svm /proc/cpuinfo || { echo "SKIP: nested snapshots (not an AMD-V host; the test guest is AMD's)"; exit 0; }
 case "$(cat /sys/module/kvm_amd/parameters/nested 2>/dev/null)" in 1|Y) ;; *) echo "SKIP: nested snapshots (kvm_amd nested=0)"; exit 0;; esac

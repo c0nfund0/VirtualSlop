@@ -11,13 +11,28 @@ cd "$(dirname "$0")/.."
 B=build/version-test
 mkdir -p $B
 fail() { echo "FAIL: version: $*"; exit 1; }
+# vX.Y.Z or a release candidate's vX.Y.Z-rcN (docs/RELEASING.md), then
+# perhaps -N-gHASH and -dirty; nothing else
+version_ok() { printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[1-9][0-9]*)?(-[0-9]+-g[0-9a-f]{10})?(-dirty)?$'; }
+for v in v0.7.0 v0.7.0-dirty v0.7.0-rc1 v0.7.0-rc12-dirty v0.7.0-4-gc2a961ca19 v0.7.0-rc1-4-gc2a961ca19 v0.7.0-rc1-4-gc2a961ca19-dirty; do
+    version_ok "$v" || fail "the pattern refuses $v"
+done
+for v in "" 0.7.0 v0.7 v0.7.0.1 v0.7.0-rc v0.7.0-rc0 v0.7.0-rc1.2 v0.7.0-RC1 v0.7.0rc1 v0.7.0-rc1-rc2 v0.7.0-beta1 v0.7.0-rc1-4 \
+         v0.7.0-4-rc1-gc2a961ca19 v0.7.0-rc1-gc2a961ca19 v0.7.0-rc1-4-gc2a961c v0.7.0-rc1-4-gc2a961cz19 v0.7.0-rc1-4-gc2a961ca19-dirty-x "v0.7.0-rc1 "; do
+    if version_ok "$v"; then fail "the pattern takes '$v'"; fi
+done
 rm -f $B/v.h
 sh tools/version_info.sh $B/v.h >/dev/null
 num=$(sed -n 's/^#define VSLOP_VERSION_NUM "\(.*\)"/\1/p' src/version.h)
 git=$(sed -n 's/^#define VSLOP_GIT "\(.*\)"/\1/p' $B/v.h)
 if git rev-parse HEAD >/dev/null 2>&1; then
-    echo "$git" | grep -Eq "^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-g[0-9a-f]{10})?(-dirty)?$" || fail "VSLOP_GIT $git"
-    echo "$git" | grep -q "g$(git rev-parse --short=10 HEAD)" || echo "$git" | grep -Eq "^v[0-9.]+(-dirty)?$" || fail "not HEAD: $git"
+    version_ok "$git" || fail "VSLOP_GIT $git"
+    # N commits after a tag: HEAD's hash; the tag alone: a tag on HEAD
+    tag=${git%-dirty}
+    case $tag in
+    *-g*) [ "${tag##*-g}" = "$(git rev-parse --short=10 HEAD)" ] || fail "not HEAD: $git" ;;
+    *) [ "$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)" ] || fail "not HEAD's tag: $git" ;;
+    esac
     n=$(echo "$git" | sed -n 's/^v[0-9.]*-\([0-9]*\)-g.*/\1/p')
     grep -q "^#define VSLOP_RC_FILEVERSION $(echo "$num" | tr . ,),${n:-0}\$" $B/v.h || fail "FILEVERSION: $(cat $B/v.h)"
     grep -q "^#define VSLOP_RC_VERSION \"$num ($git)\"\$" $B/v.h || fail "RC_VERSION"

@@ -15,9 +15,17 @@ guest that boots.
 | `src/dev/` | every device model parses guest-controlled registers, rings and DMA descriptors |
 | `src/net/` | the NAT parses guest packets and talks to the host network |
 | `src/disk/` | image formats and the disk path: guest writes become host file writes |
-| `src/host/host_fs_*` | `-share`: guest file names become host paths |
 | `src/ctl/` | control port, GDB stub, serial over TCP, guest agent: host-side listeners and guest messages |
-| `src/core/guest_mem.*` | the only guest-physical to host pointer code |
+| `src/bios/` | the built-in BIOS: guest-controlled registers and memory |
+| `src/core/` | the bus, guest memory, snapshots, config, the sandbox's and the secure profile's rules, the HCS document |
+| `src/host/` | everything towards the host: the sandbox, access lists, the HCS engine, shared folders |
+| `src/manager_service_win.h` | the service and its grants, made with administrator rights |
+| `src/manager_win.c`, `src/attach_win.h`, `src/vmlib_win.h` | access lists, starting VMs (elevated too), the window's pipe |
+| `src/vslop.c`, `src/vslop_kvm.c` | the two engines' platform layer: guest memory, exits, the sandbox's start |
+| `tools/guest-agent/` | the agent and the screen service: privileged programs in the guest |
+| `tools/guest-tools/` | installers that run as administrator or root in the guest |
+| `tools/release_tool.py`, `tools/ci_reuse.py`, `tools/codeql_gate.sh`, `tools/fetch_codeql.sh`, `tools/test_changed.py` | what decides whether a release may be made |
+| `tools/build_ovmf.sh`, `tools/make_ovmf_release.sh`, `tools/*.lock` | the firmware and the pins of what releases contain |
 | `.github/` | CI, workflows and this file's enforcement |
 
 `.github/CODEOWNERS` lists the same paths with the owner (`c0nfund0`) as

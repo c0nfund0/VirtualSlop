@@ -700,12 +700,20 @@ static int mgr_switch(const char *val, int *out)
     return 0;
 }
 
+static int mgr_other_set(MgrVm *vm, const char *key, const char *val);
 static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
 {
     MgrVm *vm = (MgrVm *)ctx;
     const CfgOpt *o = cfg_find_opt(key);
     if (!o) { snprintf(err, errn, "line %d: unknown option '%s'", line, key); return 0; }
     if (o->kind == CFG_GONE) return 1;   /* an option that no longer exists (sandbox): dropped at the next save */
+    if (!strcmp(key, "guest-tools")) {   /* a switch; a path (before 0.7.0) is on, and written so at the next save */
+        int on = 1;
+        if (!mgr_switch(val, &on)) on = 1;
+        if (!on || mgr_other_set(vm, key, "on")) return 1;
+        snprintf(err, errn, "line %d: too many options", line);
+        return 0;
+    }
     if (o->kind != CFG_FLAG && o->kind != CFG_ONOFF && o->kind != CFG_AUDIO && !val) { snprintf(err, errn, "line %d: '%s' needs a value", line, key); return 0; }
     int ok = 1;
     if (!strcmp(key, "name")) ok = mgr_copy(vm->name, sizeof vm->name, val);
@@ -1767,7 +1775,7 @@ static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *ex
         int w = !strcmp(vm->other[i].key, "fda");
         n = mgr_grant_add(g, n, max, vmdir, vm->other[i].val, w, 0);
     }
-    if (tools_iso && mgr_other_get(vm, "guest-tools") && !*mgr_other_get(vm, "guest-tools")) n = mgr_grant_add(g, n, max, vmdir, tools_iso, 0, 0);
+    if (tools_iso && mgr_other_get(vm, "guest-tools")) n = mgr_grant_add(g, n, max, vmdir, tools_iso, 0, 0);
     return n;
 }
 

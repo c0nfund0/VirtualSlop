@@ -24,6 +24,20 @@
 
 #define FV_TEXT_MAX 4096u   /* FV_STATS and any message type not known here */
 
+/* The band over the boot view until the fast view has shown once. Each text
+ * has its time and then goes, whatever the guest does: the picture under it
+ * is the guest's screen, and its service can be connected for good without
+ * a capture (the logon screen given back to Hyper-V Video). Times in ms:
+ * now, the window's start, the service's first connection (0: none yet). */
+enum { FV_BAND_NONE, FV_BAND_BOOTING, FV_BAND_STARTING };
+#define FV_BAND_BOOTING_MS  2000u
+#define FV_BAND_STARTING_MS 5000u
+static inline int fv_boot_band(uint64_t now, uint64_t opened, uint64_t connected)
+{
+    if (connected) return now - connected < FV_BAND_STARTING_MS ? FV_BAND_STARTING : FV_BAND_NONE;
+    return now - opened < FV_BAND_BOOTING_MS ? FV_BAND_BOOTING : FV_BAND_NONE;
+}
+
 /* The host's copy of the guest's screen: BGRA, w x h, rows top-down. */
 typedef struct {
     uint8_t *px;

@@ -12,6 +12,7 @@ Standard library only (zlib + struct); each pixel is the coverage of a
 
     python3 -I tools/make_icon.py            # writes src/vslop.ico, docs/assets/favicon.png,
                                              # docs/assets/vslop-icon.png (256 px)
+    python3 -I tools/make_icon.py --boot-logo FILE.bmp   # the UEFI firmware's logo (tools/build_ovmf.sh)
 
 The .ico holds 16, 20, 24, 32, 40, 48 and 64 px as 32-bit BMPs (alpha) and
 256 px as a PNG, as Windows expects. vslop.rc and manager.rc use it as
@@ -114,6 +115,14 @@ def bmp(px):
         mask += bytes(bits)
     return hdr + xor + mask
 
+def boot_logo(px):
+    """a BMP file, 24 bits without alpha, on the black the firmware draws it on"""
+    n = len(px)
+    pad = bytes(-3 * n % 4)
+    rows = b''.join(bytes(round(p[k] * p[3] / 255) for p in row for k in (2, 1, 0)) + pad for row in reversed(px))
+    return (struct.pack('<2sIHHI', b'BM', 54 + len(rows), 0, 0, 54) +
+            struct.pack('<IiiHHIIiiII', 40, n, n, 1, 24, 0, len(rows), 2835, 2835, 0, 0) + rows)
+
 def ico(images):
     out = struct.pack('<HHH', 0, 1, len(images))
     off = 6 + 16 * len(images)
@@ -124,6 +133,10 @@ def ico(images):
     return out + body
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--boot-logo':
+        with open(sys.argv[2], 'wb') as f: f.write(boot_logo(render(256)))
+        return
+    if len(sys.argv) != 1: sys.exit(__doc__)
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
     imgs, big = [], None
     for n in SIZES:

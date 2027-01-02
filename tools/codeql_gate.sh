@@ -11,6 +11,8 @@
 # --sha: wait first until CodeQL has analysed that commit in every language
 # it analyses (GitHub's default setup runs on its own after a push), at most
 # --wait minutes (default 40); not analysed in time = failure (fail closed).
+# An alert that was fixed on the branch only after that commit counts as
+# open: the commit still has it.
 # --ref: the branch whose alerts count (default refs/heads/bootstrap).
 # --local: run the CodeQL CLI on this checkout instead of waiting for GitHub:
 # the pinned bundle (tools/fetch_codeql.sh, hashes in tools/third_party.lock)
@@ -28,7 +30,9 @@ set -eu
 SHA= WAIT=40 REF=refs/heads/bootstrap LOCAL=0 KEEPDB=0
 while [ $# -gt 0 ]; do
     case $1 in
-    --sha) SHA=$2; shift 2 ;;
+    --sha) SHA=${2:-}
+        case $SHA in ''|*[!0-9a-f]*) echo "::error::codeql_gate: --sha needs a commit, not '$SHA'"; exit 2 ;; esac
+        shift 2 ;;
     --wait) WAIT=$2; shift 2 ;;
     --ref) REF=$2; shift 2 ;;
     --local) LOCAL=1; shift ;;
@@ -207,12 +211,32 @@ if [ -n "$SHA" ]; then
         sleep 60
     done
     echo "CodeQL has analysed $SHA ($LANGS)"
+    # When each language's first good analysis of it ended, as one JSON
+    # object: what was fixed later in that language is still in this commit
+    # (a repeated analysis must not move the time: filter=all, the first)
+    DONE=$(gh api "repos/$R/commits/$SHA/check-runs?per_page=100&filter=all" \
+        --jq 'if (.total_count // 0) > 100 then empty else . end | [.check_runs[] | select(.status == "completed" and .conclusion == "success")
+               | {l: (.name | capture("^Analyze \\((?<l>[^)]+)\\)$").l), t: .completed_at}]
+              | group_by(.l) | map({key: .[0].l, value: (map(.t) | min)}) | from_entries | tojson' 2>/dev/null) || DONE=
+    case $DONE in
+    '{"'*'":"20'*'Z"}') ;;
+    *) echo "::error::cannot read when CodeQL analysed $SHA; the gate fails closed"; exit 1 ;;
+    esac
 fi
 
 ALERTS=$(gh api --paginate "repos/$R/code-scanning/alerts?state=open&ref=$REF&per_page=100" \
     --jq '.[] | [(.rule.security_severity_level // .rule.severity // "none"), (.number|tostring), .rule.id,
           ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring)), .html_url] | @tsv') ||
     { echo "::error::cannot read the code-scanning alerts (the token needs security-events: read); the gate fails closed"; exit 1; }
+if [ -n "$SHA" ]; then
+    LATER=$(gh api --paginate "repos/$R/code-scanning/alerts?state=fixed&ref=$REF&per_page=100" \
+        --jq "$DONE"' as $done | .[]
+              | (((.most_recent_instance.category // "") | ltrimstr("/language:")) as $l | $done[$l] // ([$done[]] | min)) as $t
+              | select((.fixed_at // "9") > $t) | [(.rule.security_severity_level // .rule.severity // "none"), (.number|tostring), .rule.id,
+              ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring) + " (fixed after this commit)"), .html_url] | @tsv') ||
+        { echo "::error::cannot read the fixed code-scanning alerts; the gate fails closed"; exit 1; }
+    ALERTS=$(printf '%s\n%s\n' "$ALERTS" "$LATER" | awk 'NF')
+fi
 bad=$(printf '%s\n' "$ALERTS" | awk -F'\t' '$1 == "critical" || $1 == "high"')
 warn=$(printf '%s\n' "$ALERTS" | awk -F'\t' 'NF && $1 != "critical" && $1 != "high"')
 {

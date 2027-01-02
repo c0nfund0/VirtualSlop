@@ -71,6 +71,7 @@
  * torn down or reconnected inside one of its own calls.
  */
 #define COBJMACROS
+#include "core/fastview.h"
 #include "host/hcs_win.h"
 #include <ole2.h>
 #include <oleauto.h>
@@ -86,6 +87,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"   /* vslop.c uses every helper of these headers; this window some */
 #endif
+#include "ctl/ctl_memory.h"   /* ctl_cfg_set() */
 #include "vmwin_win.h"
 #include "agent_win.h"      /* the guest agent: clipboard, Send files, received files (as vslop.c's window) */
 #if defined(__GNUC__)
@@ -203,7 +205,9 @@ static struct {
     HFONT ov_font;
     /* the pause picture (ui_pause.h) over both views while the VM is paused:
      * the view's last picture, shaded, the mark; a click on the mark resumes */
-    ULONGLONG t0;                       /* the window's start: "guest tools not connected" after a while */
+    ULONGLONG t0;                       /* the window's start (fv_boot_band()) */
+    ULONGLONG conn_ms;                  /* the guest's capture service connected for the first time, 0 = not yet */
+    int late_said;                      /* the log has the line that the fast view did not start */
     HWND pz;
     uint32_t *pz_pic;                   /* the picture when the pause came, pz_w x pz_h */
     int pz_w, pz_h;
@@ -217,6 +221,7 @@ static struct {
     /* the guest agent (v->agent): the clipboard moves only while this window is in front (or left it < 2 s ago) */
     uint32_t clip_seen;
     int agent_was;
+    int tools;                          /* vm.cfg's guest-tools now: what the next start does */
     ULONGLONG unfocus_ms;
     /* the host key's hook (its own thread; vmw_llkey_thread's pattern) */
     HANDLE ll_thread;
@@ -1072,6 +1077,7 @@ static void hv_mode_tick(void)
     int live = st.conn_up && st.cap_up && st.frames_seen;
     int m = hv.manual == 1 ? 1 : hv.manual == 2 ? 0 : live;
     ULONGLONG now = GetTickCount64();
+    if (st.conn_up && !hv.conn_ms) hv.conn_ms = now;
     if (!hv.manual && !live && hv.mode && now - st.down_since_ms < HV_FALLBACK_MS) m = 1;
     if (m != hv.mode && (hv.ever_fast || m)) {
         if (!hv.pend_ms) hv.pend_ms = now;
@@ -1099,12 +1105,17 @@ static void hv_mode_tick(void)
     hv.pend_ms = 0;
     if (hv.mode) hv.ever_fast = 1;
     if (now < hv.msg_until) hv_ov_set(hv.msg, 1);
-    else if (!hv.mode && !hv.manual && !hv.ever_fast)
-        /* "Booting" only while it may be: after 2 minutes the band goes
-         * (View > Fast view says what is missing) */
-        hv_ov_set(st.conn_up ? L"Starting the fast view\x2026" :
-                  now - hv.t0 > 120000 ? NULL : L"Booting \x2014 the fast view starts with the guest tools", 1);
-    else hv_ov_set(NULL, 0);
+    else if (!hv.mode && !hv.manual && !hv.ever_fast) {
+        /* each text for a moment only (View > Fast view says what is missing) */
+        int band = fv_boot_band(now, hv.t0, hv.conn_ms);
+        hv_ov_set(band == FV_BAND_STARTING ? L"Starting the fast view\x2026" :
+                  band == FV_BAND_BOOTING ? L"Booting \x2014 the fast view starts with the guest tools" : NULL, 1);
+        if (hv.conn_ms && now - hv.conn_ms > 20000 && !hv.late_said) {
+            hv.late_said = 1;
+            vlog(LOG_WARN, "-engine hcs: no fast view 20 s after the guest's capture service connected: connected now %d, captures %d, "
+                 "a picture %d (the guest's vslop-service.log and vslop-screen.log say why)", st.conn_up, st.cap_up, st.frames_seen);
+        }
+    } else hv_ov_set(NULL, 0);
 }
 
 /* The pointer over the window while it is in front: the shown view gets
@@ -1402,6 +1413,16 @@ static void hv_cmd(HWND h, int cmd)
                                    : "microphone off: the guest records silence");
         break;
     case VMC_RECEIVED: if (hv.v->agent) agw_open_folder(h); break;
+    case VMC_CD_TOOLS: {   /* this engine changes no disc while the VM runs: vm.cfg's switch, for the next start */
+        char note[160], m2[400];
+        int on = !hv.tools;
+        ctl_cfg_set("guest-tools", on ? "on" : NULL, note, sizeof note);
+        if (!note[0]) { hv_note(h, "guest tools disc: this VM has no settings file to keep it in (start it with -config)"); break; }
+        hv.tools = on;
+        snprintf(m2, sizeof m2, "guest tools disc: %s from the VM's next start%s", on ? "in the VM" : "not in the VM", note);
+        vlog(LOG_NOTE, "%s", m2);
+        hv_note(h, m2);
+        break; }
     case VMC_VIEW_FAST:
     case VMC_VIEW_RDP:
         if (!hv.fast) break;
@@ -1432,6 +1453,8 @@ static void hv_state(VmwState *s)
     if (hv.fast) hcs_fast_state(&st);
     s->mouse_cap = st.mouse_captured;
     s->audio = hcs_audio_on();
+    s->tools = hv.tools;
+    s->tools_next = 1;
     s->mic = hcs_audio_mic();
     s->agent = hv.v->agent;
     s->agent_files = hv.v->agent && agent_files_to_guest();
@@ -1562,6 +1585,7 @@ int hcs_view_run(const HcsView *v)
     hv.about[399] = 0;
     hv.ops.cmd = hv_cmd;
     hv.ops.state = hv_state;
+    hv.tools = v->tools;
     hv.ops.about = hv.about;
     hv.ops.note = hv_note;
     hv.ops.guest_key = hv_guest_key;

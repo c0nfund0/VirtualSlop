@@ -238,7 +238,8 @@ $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(
 MGR_ENGINE_SRCS := src/core/engine.c src/core/hcs_doc.c src/core/json_w.c src/disk/img_read.c src/disk/inflate.c src/disk/vhd_write.c src/disk/disk_vhdx.c src/disk/fve_probe.c
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/vslop.ico src/versioninfo.rc src/version.h $(VER_H) | $(B)
 	$(WINDRES) -Isrc $(VERSION_CF) src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_labels.h src/manager_labels_win.h src/manager_cmdline.h src/manager_cmdline_win.h src/manager_vmops_win.h src/manager_usb.h src/manager_usb_win.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o \
+# every header: a hand-kept list missed some, and an old program was tested
+$(B)/vslop-manager.exe: $(wildcard src/*.h src/*/*.h) src/manager_win.c src/manager_core.h src/manager_import.h src/manager_ui_win.h src/manager_service_win.h src/manager_snap_win.h src/manager_capt.h src/manager_capt_win.h src/manager_update.h src/manager_update_core.h src/manager_labels.h src/manager_labels_win.h src/manager_cmdline.h src/manager_cmdline_win.h src/manager_vmops_win.h src/manager_usb.h src/manager_usb_win.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o \
                       src/manager_engine.h src/manager_hcs_win.h $(MGR_ENGINE_SRCS) src/core/engine.h src/core/hcs_doc.h src/core/json_w.h src/disk/img_read.h src/disk/inflate.h src/disk/vhd_write.h src/disk/disk_vhdx.h src/disk/fve_probe.h | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(MGR_ENGINE_SRCS) $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32 -lnetapi32 -lsecur32
 	python3 tools/pe_swaprun.py $@
@@ -292,8 +293,8 @@ $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 # vslbench64 (bench/README.md "vslbench64"): the 64-bit benchmark OS as a
 # hybrid ISO (BIOS CD/disk; UEFI too when MinGW-w64 is installed), the host
 # tool vslbench-host for Linux and Windows, and build/vslbench64-out/ with
-# them, bench/compare64.py and the HOWTO. Not in `all` and not released
-# (owner, 2026-12-24): `make bench64`. vslbench64-quick.iso is the test
+# them, bench/compare64.py and the HOWTO. Not in `all`: `make bench64`;
+# vslbench64.iso is in the releases (owner, 2027-01-02). vslbench64-quick.iso is the test
 # build (tests/test_vslbench64.sh): short tests, then ACPI power off.
 # vslbench64-monitor.iso (B64_MONITOR): the lost-time test once a second,
 # until the VM is switched off (HOWTO.txt "Monitor").
@@ -336,6 +337,7 @@ test: all
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
 	./tests/test_select.sh
+	./tests/test_tidy.sh
 	./tests/test_guest_mem.sh
 	./tests/test_hardening.sh
 	./tests/test_fuzz_repro.sh
@@ -356,6 +358,7 @@ test: all
 	./tests/test_update.sh
 	./tests/test_release_tool.sh
 	./tests/test_ci_reuse.sh
+	./tests/test_ci_policy.sh
 	./tests/test_release_package.sh
 	./tests/test_bootdemo.sh
 	./tests/test_timeout_watchdog.sh
@@ -461,6 +464,7 @@ test: all
 	./tests/test_agent_wlclip.sh
 	./tests/test_agent_svc.sh
 	./tests/test_guest_install.sh
+	./tests/test_guest_logo.sh
 	./tests/test_guest_send.sh
 	./tests/test_guest_gpup.sh
 	./tests/test_sign_svc.sh

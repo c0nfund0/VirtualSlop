@@ -130,6 +130,7 @@
 1 ./tests/test_update.sh
 1 ./tests/test_release_tool.sh
 1 ./tests/test_ci_reuse.sh
+2 ./tests/test_ci_policy.sh
 1 ./tests/test_bootdemo.sh
 1 ./tests/test_win_resident.sh
 1 ./tests/test_version.sh

@@ -21,6 +21,7 @@
 # Parts skip without what they need.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/defaults-test"; . tests/tidy.sh
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: defaults on KVM (no usable /dev/kvm)"; exit 0; }
 [ -s build/test-vmlinuz ] && [ -s build/test-initrd.gz ] ||
     { echo "SKIP: defaults on KVM (needs build/test-vmlinuz and build/test-initrd.gz: run tests/test_linux_boot.sh)"; exit 0; }

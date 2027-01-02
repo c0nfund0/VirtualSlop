@@ -9,6 +9,7 @@
 # covers: src/core/json_w.c src/core/hcs_doc.c src/disk/vhd_write.c src/ctl/hcs_ctl.c src/ctl/control.c
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/hcs-test"; . tests/tidy.sh
 B=build/hcs-test
 rm -rf $B; mkdir -p $B/out
 SRCS="tests/test_hcs.c src/core/json_w.c src/core/hcs_doc.c src/core/engine.c src/core/vslop_config.c src/disk/vhd_write.c src/ctl/hcs_ctl.c"

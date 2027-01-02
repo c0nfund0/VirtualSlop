@@ -92,6 +92,7 @@ jobs:
           export SOURCE_DATE_EPOCH
           make -j"$(nproc)"
           make build/vslop-manager   # Linux, GTK 3: not in "all"
+          make build/vslbench64.iso  # bench/README.md "vslbench64": not in "all" either
           git status --porcelain
           test -z "$(git status --porcelain)"   # nothing the build wrote outside build/
           strings build/vslop.exe | grep -q virglrenderer ||
@@ -132,7 +133,7 @@ jobs:
             build/vslop
             build/vslop-manager
             build/vslop-tools.iso
-            build/vslbench.img
+            build/vslbench64.iso
             build/licences/
           if-no-files-found: error
       # unsigned until the sign job (if any) replaces it
@@ -294,7 +295,7 @@ jobs:
           (cd dl/rel-ovmf && sha256sum -- "${firmware[@]}" NOTICE-ovmf.txt BUILD-INFO.txt | cmp - OVMF-SHA256SUMS)
           stage() {  # DIR: the common files
             mkdir -p "$1"
-            cp src-ref/README.md src-ref/LICENSE CHANGES.md src-ref/tests/bootdemo.img dl/rel-linux/vslbench.img "$1/"
+            cp src-ref/README.md src-ref/LICENSE CHANGES.md src-ref/tests/bootdemo.img dl/rel-linux/vslbench64.iso "$1/"
             cp dl/rel-ovmf/NOTICE-ovmf.txt "$1/"
             cp dl/rel-linux/vslop-tools.iso "$1/vslop-tools.iso"
           }

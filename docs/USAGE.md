@@ -170,7 +170,7 @@ The menu bar:
   shared, by its bus ID, and the steps to share one; "USB devices from
   the host" below), Send
   files to the guest... (needs the guest agent and file transfer on for
-  the VM: `-agent-files both`), Open received files, Insert disc..., Insert Guest Tools CD, Eject CD, Attach disk..., Detach
+  the VM: `-agent-files both`), Open received files, Insert disc..., Guest Tools CD (a tick), Eject CD, Attach disk..., Detach
   disk ("Adding a disk to a running VM"), Grow disk ("Making a disk larger
   while the VM runs").
 - **View**: Full screen, Fit the window to the guest screen, Seamless
@@ -1831,8 +1831,10 @@ more than vslop itself needs (SECURITY.md, "The process sandbox"):
   What reduces it, for technical reasons only: with the SDL window, and
   with `-audio host` (ALSA), only "no new privileges" applies (their
   libraries load code and open files at run time); the start-up line and
-  `stat` say so. A step the kernel does not have or refuses (old kernels
-  without Landlock) is noted, never fatal.
+  `stat` say so. A step the kernel does not have (old kernels without
+  Landlock) is noted, never fatal. A kernel that has Landlock and then
+  refuses a thread stops vslop (since 0.7.0): it would run on with that
+  thread outside the file rules.
 - **Windows:** vslop joins a job object of its own (no child processes,
   no desktop switching or system settings changes), turns on process
   mitigation policies (no dynamic code, strict handle checks, no extension
@@ -2504,7 +2506,16 @@ Drivers and an install script for guests, as a second CD drive beside
 
     python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 10 MB)
     vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
-    vslop ... -guest-tools path/to/vslop-tools.iso
+
+In vslop-manager: Settings > Storage, tick "Guest tools disc in the VM"
+(vm.cfg `guest-tools = on`). It is always the `vslop-tools.iso` next to
+vslop, so after an update of vslop the VM gets the new disc at its next
+start; there is no file to choose (since 0.7.0; a file named in an older
+vm.cfg is read as `on`). In the VM window: Devices > Guest Tools CD, ticked
+while the disc is in; a click puts it in or takes it out, and the next
+start does the same. With `-engine hcs` the tick is for the next start: that
+engine changes no disc while the VM runs. Only on the command line, for
+tests, `-guest-tools FILE` takes another disc.
 
 The Windows ZIPs and Linux tarball carry `vslop-tools.iso` next to the
 programs, so `-guest-tools` works offline from an unpacked release; the
@@ -2523,6 +2534,17 @@ runs (`-mem-max`). `windows\serial-console.ps1` optionally turns on Windows' ser
 Linux guests need nothing (in-kernel drivers); `linux/README.txt` has the
 mount commands.
 
+**Ubuntu's boot splash.** `sh install.sh` (as your desktop user, see
+`linux/README.txt`) also makes the boot splash show the VirtualSlop logo
+instead of the firmware's, with Ubuntu's own logo below it, from the next
+boot. It adds a Plymouth theme
+"vslop" and rebuilds the initramfs. A splash theme you chose yourself, and
+any distribution but Ubuntu, is left as it is; Ubuntu flavours with a theme
+of their own (Kubuntu, Xubuntu) need `--logo`. `--no-logo` skips it;
+`sh install.sh --remove-logo` brings the previous splash back, and later runs
+then leave it. Under the HCS engine the picture Hyper-V's firmware draws
+before GRUB stays.
+
 The disc is built from pinned versions in `tools/guest-tools.lock`
 (virtio-win 0.1.302, BSD-3-Clause; WinFsp 2.2, GPLv3 with a FLOSS
 exception), each download checked against its SHA-256; no third-party
@@ -2538,8 +2560,8 @@ at the next start).
 **Changing the disc while the VM runs** (0.5). The VM window's Devices >
 Insert disc... (0.7) opens a file picker for any disc image (an ISO in
 any folder: the virtio-win drivers, an installer) and puts it into the
-CD drive; Devices > Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
-drive of a running VM (also Host+D, in the Linux SDL window too), and
+CD drive; Devices > Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
+drive of a running VM or takes it out (also Host+D, in the Linux SDL window too), and
 Devices > Eject CD takes the disc out; the
 control port does the same with `cdrom insert tools`, `cdrom insert
 FILE.iso` (a bare name in the VM's folder or `-snapdir`) and `cdrom

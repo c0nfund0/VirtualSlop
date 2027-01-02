@@ -272,6 +272,9 @@ def build(src):
     shutil.copytree(os.path.join(TPL, "linux"), os.path.join(tree, "linux"))
     for f in ("install.cmd", "install.sh"):   # in the root: they start the two above
         shutil.copy(os.path.join(TPL, f), tree)
+    # the boot splash logo beside linux/vslop-logo.sh (tools/make_icon.py draws it)
+    shutil.copyfile(os.path.join(ROOT, "docs", "assets", "vslop-icon.png"),
+                    os.path.join(tree, "linux", "vslop-logo.png"))
     extract_drivers(vw, os.path.join(win, "drivers"))
     os.makedirs(os.path.join(win, "agent"))
     shutil.copyfile(AGENT_EXE, os.path.join(win, "agent", "vslop-agent.exe"))

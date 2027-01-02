@@ -30,10 +30,11 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test
     src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
-W=${TMPDIR:-build}/disk-chain.$$
-rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
-cd $W
+# one fixed folder in build/ (a killed test's is used again), its full path: the trap runs from any folder
+W=$(pwd)/build/disk-chain-work; [ -z "$TMPDIR" ] || W=$(cd "$TMPDIR" && pwd)/disk-chain.$$
+rm -rf "$W"; mkdir -p "$W"
+trap 'RC=$?; [ $RC != 0 ] || rm -rf "$W"' EXIT
+cd "$W"
 fail() { echo "FAIL: disk chains: $*"; exit 1; }
 q() { "$@" >>log 2>&1 || { tail -n 20 log; fail "$*"; }; }
 qn() { if "$@" >>log 2>&1; then tail -n 20 log; fail "should have been refused: $*"; fi; }

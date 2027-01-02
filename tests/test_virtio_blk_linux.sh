@@ -37,7 +37,7 @@ done
 make -s build/vslop
 W=build/vblk-linux
 rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
+trap 'RC=$?; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 # insmod order: virtio_blk, then ext4 and what it needs; SD: sd_mod for AHCI (part 5)
 MODS="virtio_blk crc16 crc32c_generic mbcache jbd2 ext4"

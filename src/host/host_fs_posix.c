@@ -197,22 +197,55 @@ int hfs_unlink(HfsH dir, const char *name, int isdir)
 int hfs_rename(HfsH d1, const char *n1, HfsH d2, const char *n2, int flags)
 {
     if (flags & HFS_RENAME_NOREPLACE) {
-#if defined(__linux__) && defined(SYS_renameat2)
+#if defined(__linux__) && defined(SYS_renameat2) && !defined(HFS_TEST_NO_NOREPLACE)
         if (syscall(SYS_renameat2, (int)d1, n1, (int)d2, n2, 1u /* RENAME_NOREPLACE */) == 0) return 0;
         if (errno != ENOSYS && errno != EINVAL) return hfs_err(errno);
 #endif
-        /* No atomic way here: check, then rename. Between the two, a host
-         * process (never the guest: its requests run one at a time under
-         * the device lock) can create n2, and the rename then replaces it.
-         * Reached only on a kernel before 3.15 or a file system without
-         * RENAME_NOREPLACE (ENOSYS/EINVAL above); vslop's POSIX host is
-         * Linux, so other systems never get here in practice. Both ends
-         * stay inside the share either way (d1/d2 are share handles, n1/n2
-         * single checked names). */
+        /* A kernel before 3.15 or a file system without RENAME_NOREPLACE
+         * (NFS, some FUSE ones): n2 is taken first, by an empty file or
+         * folder of ours - that fails when there is one - and the rename
+         * replaces that. What is left: a host program that writes to our
+         * empty file, or renames over it, in the moment between the two
+         * (never the guest: its requests run one at a time). Both ends stay
+         * inside the share (d1/d2 are share handles, n1/n2 single checked
+         * names). */
         struct stat st;
-        if (!fstatat((int)d2, n2, &st, AT_SYMLINK_NOFOLLOW)) return -VFS_EEXIST;
+        if (fstatat((int)d1, n1, &st, AT_SYMLINK_NOFOLLOW)) return hfs_err(errno);
+        int dir = S_ISDIR(st.st_mode);
+        struct stat mine, now;
+        if (dir) { if (mkdirat((int)d2, n2, 0700)) return hfs_err(errno); }
+        else {
+            int fd = openat((int)d2, n2, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            if (fd < 0) return hfs_err(errno);
+            close(fd);
+        }
+        int known = !fstatat((int)d2, n2, &mine, AT_SYMLINK_NOFOLLOW);
+        if (!renameat((int)d1, n1, (int)d2, n2)) return 0;
+        int e = errno;
+        if (known && !fstatat((int)d2, n2, &now, AT_SYMLINK_NOFOLLOW) && now.st_dev == mine.st_dev && now.st_ino == mine.st_ino &&
+            (dir || now.st_size == 0))
+            unlinkat((int)d2, n2, dir ? AT_REMOVEDIR : 0);   /* still ours, still empty */
+        return hfs_err(e);
     }
     return renameat((int)d1, n1, (int)d2, n2) ? hfs_err(errno) : 0;   /* links themselves are moved */
+}
+/* the regular file `fd` (O_PATH, st: its fstat) open for writing: through
+ * /proc the same file; without /proc by name, and then checked to be it */
+static int hfs_reopen_write(int dir, const char *name, int fd, const struct stat *st)
+{
+    int w = -1;
+#if defined(__linux__) && !defined(HFS_NO_OPATH)
+    char p[64];
+    snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
+    w = openat(AT_FDCWD, p, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    if (w >= 0 || errno != ENOENT) return w >= 0 ? w : hfs_err(errno);
+#endif
+    (void)fd;
+    w = openat(dir, name, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY);
+    if (w < 0) return errno == ELOOP ? -VFS_EACCES : hfs_err(errno);
+    struct stat now;
+    if (fstat(w, &now) || now.st_dev != st->st_dev || now.st_ino != st->st_ino) { close(w); return -VFS_EACCES; }
+    return w;
 }
 int hfs_setattr(HfsH dir, const char *name, HfsH f, const HfsSet *s)
 {
@@ -221,10 +254,19 @@ int hfs_setattr(HfsH dir, const char *name, HfsH f, const HfsSet *s)
     if (f == HFS_NONE && (s->size_set || s->mode_set)) {
         if (!name) fd = (int)dir;   /* the share root */
         else {
-            /* a descriptor of the entry itself: O_PATH opens a link as the link */
-            fd = openat((int)dir, name, (s->size_set ? O_WRONLY | O_NONBLOCK : O_PATH | O_RDONLY) | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY);
+            /* a descriptor of the entry itself: O_PATH opens a link as the
+             * link, and no device: opening one can do something by itself */
+            fd = openat((int)dir, name, O_PATH | O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY);
             if (fd < 0) return errno == ELOOP ? -VFS_EACCES : hfs_err(errno);
             own = 1;
+            if (s->size_set) {   /* a regular file: opened for writing, the very one looked at */
+                if (fstat(fd, &st)) { int e = errno; close(fd); return hfs_err(e); }
+                if (!S_ISREG(st.st_mode)) { close(fd); return S_ISDIR(st.st_mode) ? -VFS_EISDIR : -VFS_EACCES; }
+                int wr = hfs_reopen_write((int)dir, name, fd, &st);
+                close(fd);
+                if (wr < 0) return wr;
+                fd = wr;
+            }
         }
     }
     if (fd >= 0 && (s->size_set || s->mode_set)) {

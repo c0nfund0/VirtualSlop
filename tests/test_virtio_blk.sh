@@ -7,6 +7,7 @@
 # budget, a full host drive (held, paused, retried), snapshots. ASan + UBSan.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/virtio-blk-test"; . tests/tidy.sh
 . tests/srcs.sh
 B=build/virtio-blk-test
 rm -rf $B; mkdir -p $B

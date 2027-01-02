@@ -57,8 +57,8 @@ enum {
     ECAP_NET_CABLE,      /* pull and plug a network card's cable while the VM runs */
     ECAP_COUNT
 };
-/* EngineCaps.on is a 32-bit mask (a negative array size stops the build: MSVC has no _Static_assert) */
-typedef char ecap_fits_the_mask[ECAP_COUNT <= 32 ? 1 : -1];
+/* EngineCaps.on is a 64-bit mask (a negative array size stops the build: MSVC has no _Static_assert) */
+typedef char ecap_fits_the_mask[ECAP_COUNT <= 64 ? 1 : -1];
 
 /* The engines' guest operating systems (vm.cfg "guest-os"): the HCS
  * engine's Secure Boot template and guest tools follow it. */
@@ -71,7 +71,7 @@ typedef struct {
 } EngineCfg;
 
 typedef struct {
-    uint32_t on;                    /* bit (1u << ECAP_x) */
+    uint64_t on;                    /* bit (1ull << ECAP_x) */
     const char *why[ECAP_COUNT];    /* off: why, a phrase ("Hyper-V has no reset call"); on: NULL */
 } EngineCaps;
 
@@ -79,7 +79,7 @@ typedef struct {
 void engine_caps(const EngineCfg *cfg, EngineCaps *out);
 static inline int engine_can(const EngineCaps *c, int cap)
 {
-    return cap >= 0 && cap < ECAP_COUNT && (c->on >> cap & 1u);
+    return cap >= 0 && cap < ECAP_COUNT && (c->on >> cap & 1u) != 0;
 }
 /* "native" / "hcs": the vm.cfg and command-line value */
 const char *engine_name(int engine);

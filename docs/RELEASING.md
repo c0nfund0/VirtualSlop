@@ -130,7 +130,8 @@ A release candidate needs CI only; the WHP checks are what it is for.
 `.github/workflows/release.yml` (tag push or Run workflow):
 
 1. **check** (read-only, makes nothing): no open Critical or High CodeQL
-   alert on `bootstrap` (`tools/codeql_gate.sh`); the name must be
+   alert on `bootstrap`, nor one fixed there only after the released
+   commit, which CodeQL must have analysed (`tools/codeql_gate.sh`); the name must be
    `vX.Y.Z` or `vX.Y.Z-rcN` and match `src/version.h`; the commit must be
    on `bootstrap` and be the run's own commit (`github.sha`: the pushed
    tag's commit, or the head of the branch Run workflow started from;
@@ -166,7 +167,7 @@ A release candidate needs CI only; the WHP checks are what it is for.
      the build.
    - **sign**: the hook for Authenticode signing (below); skipped today.
    - **package**: `vslop-X.Y.Z-windows-x64.zip` (MinGW + TPM programs,
-     README, LICENSE, CHANGES.md = the CHANGELOG section, bootdemo.img, vslbench.img, NOTICE.txt on
+     README, LICENSE, CHANGES.md = the CHANGELOG section, bootdemo.img, vslbench64.iso, NOTICE.txt on
      GPLv3 and the sources, `licences/`), `vslop-X.Y.Z-windows-x64-msvc.zip`,
      and `vslop-X.Y.Z-linux-x86_64.tar.gz`. All three include
      `vslop-tools.iso` beside vslop, identical to the standalone

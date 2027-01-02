@@ -9,6 +9,7 @@
 # hostile sections). ASan + UBSan.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/nvme-test"; . tests/tidy.sh
 . tests/srcs.sh
 B=build/nvme-test
 rm -rf $B; mkdir -p $B

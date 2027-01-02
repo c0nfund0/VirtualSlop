@@ -10,9 +10,10 @@
 # Scratch goes to $TMPDIR (small, sparse images).
 set -e
 cd "$(dirname "$0")/.."
-B=${TMPDIR:-build}/vhdx-test.$$
-mkdir -p "$B"
-trap 'rm -rf "$B"' EXIT
+# one fixed folder in build/ (a killed test's is used again), its full path: the trap runs from any folder
+B=$(pwd)/build/vhdx-unit; [ -z "$TMPDIR" ] || B=$(cd "$TMPDIR" && pwd)/vhdx-test.$$
+rm -rf "$B"; mkdir -p "$B"
+trap 'RC=$?; [ $RC != 0 ] || rm -rf "$B"' EXIT
 cc -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wconversion -Wshadow -Werror -Isrc \
     -o "$B/test_vhdx" tests/test_vhdx.c src/disk/disk_vhdx.c
 "$B/test_vhdx" unit

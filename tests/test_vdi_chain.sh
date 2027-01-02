@@ -9,6 +9,7 @@
 # with a VDI reader of its own.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/vdi-chain"; . tests/tidy.sh
 B=build/vdi-chain
 mkdir -p $B
 cc -std=gnu11 -O2 -Wall -Wextra -Isrc -o $B/test_vdi tests/test_vdi.c src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/core/vslop_config.c src/core/log.c

@@ -158,9 +158,7 @@ BEGIN
     PUSHBUTTON      "&Remove", IDC_DISK_REMOVE, 377, 150, 46, 14
     LTEXT           "Boot disk c&ontroller:", 3300, 108, 174, 78, 8
     COMBOBOX        IDC_HDBUS, 190, 172, 233, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX    "Guest &tools disc:", IDC_TOOLS, 108, 194, 78, 10
-    EDITTEXT        IDC_TOOLSFILE, 190, 192, 175, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "Browse...", IDC_TOOLS_BROWSE, 369, 191, 54, 14
+    AUTOCHECKBOX    "Guest &tools disc in the VM (drivers and the guest agent; it comes with vslop)", IDC_TOOLS, 108, 194, 315, 10
     LTEXT           "The first hard disk starts the VM; a CD starts it when the boot order has d first. Disks stay where they are: Remove takes a disk out of this VM and does not delete its file. Up to 8 more disks and CDs.", 3301, 108, 214, 315, 34
 
     /* 4 Network */

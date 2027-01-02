@@ -1309,6 +1309,12 @@ Device status in one line each (Linux/KVM):
   **never run in a Windows guest**; on WHP it needs the owner to copy
   vslop-tools.iso into the bench's images folder and the new
   `vslop_mgr.py` (it knows `-guest-tools`).
+  Ubuntu's boot splash (2027-01-02): `linux/install.sh` runs
+  `linux/vslop-logo.sh` (a Plymouth theme "vslop" with
+  docs/assets/vslop-icon.png), the same under every engine. Tested:
+  `tests/test_guest_logo.sh` (made-up root, stand-ins); **the product path
+  never run in a real Ubuntu guest** (the theme itself showed in the HCS
+  probe's run hcs-u3, docs/GPUP_PLAN.md 6.7).
 - virtio GPU, 2D (`-vga virtio`, `src/dev/dev_virtio_gpu.c`, 2026-12-17,
   merged into bootstrap): the std-VGA at 00:02.0 becomes QEMU's
   virtio-vga (1AF4:1050; BAR0/BAR2 and the VGA ports kept, virtio

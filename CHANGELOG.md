@@ -16,6 +16,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Ubuntu guests show the VirtualSlop logo in the boot splash: the guest
+  tools' `install.sh` sets it up (from the next boot). A splash theme you
+  chose yourself stays; `--no-logo` skips it, `--remove-logo` undoes it. The
+  picture the firmware draws before GRUB under the HCS engine stays. Needs
+  the guest tools disc of this version.
 - HCS: sound and the microphone for Windows guests (`-audio`, `-mic`,
   Settings > Sound, Devices > Microphone, the control port's `mic`). The
   guest tools install a virtual sound card (App Sandbox Virtual Audio,
@@ -361,6 +366,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and its exit status is 1 when a file was not sent.
 
 ### Changed
+- The guest tools disc is one tick box: always the `vslop-tools.iso` that
+  came with vslop, so a VM gets the new guest tools after an update. The
+  file to choose is gone (one named in an older vm.cfg is read as "on").
+  The VM window has the same tick, Devices > Guest Tools CD, in place of
+  "Insert Guest Tools CD"; with the HCS engine it is for the next start.
+- The UEFI firmware that comes with vslop shows the VirtualSlop logo
+  instead of TianoCore's. Ubuntu's boot screen takes it from there and
+  shows its own logo below. The firmware's measurements (TPM) change with
+  it: a Windows guest with BitLocker may ask for its recovery key once.
 - The VM window's Devices > USB devices > "Attach a shared device..." and
   "Detach a device..." show a list of the devices by name instead of
   asking for a bus ID (Windows).
@@ -377,6 +391,26 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ### Fixed
 
+- Security, from an outside review of 0.7.0-rc1 (SECURITY.md "Review of
+  0.7.0-rc1"): a VM's folder and the files in it are made private before a
+  start also when another Windows user was given access to them, and the
+  start is refused when one of them belongs to another user; an
+  elevated vslop with `-engine hcs` stops the VM when it cannot give up its
+  privileges; a very long `%LOCALAPPDATA%` is refused; on Linux every
+  thread enters the sandbox's file rules by itself, and vslop stops when
+  the kernel refuses one; the size of a device or
+  pipe in a shared folder cannot be set, not even by opening it; and a
+  file from the guest never replaces one on file systems such as NFS.
+- The fast view's log in a Windows guest (`-engine hcs`) no longer gives a
+  huge or negative "made in" time when a lost desktop duplication could
+  not be made again at once.
+- HCS: "Starting the fast view" no longer stays over the guest's picture
+  when the fast view does not start; it goes after 5 seconds, and
+  "Booting" after 2 (it was 2 minutes). The log says what is missing.
+- Files sent from the host to a guest: a file that does not fit on the
+  guest's disk is refused at once instead of filling it, and shortcuts and
+  folder settings (`.url`, `.lnk`, `desktop.ini`, ...) get a `_` at the end,
+  as files from a guest already do. Needs the guest tools of this version.
 - Windows guests: copy and paste and files between the guest and the host
   stopped about a minute after the logon, when the agent's service started:
   the service never let the agent of the user's session in, and would have

@@ -19,6 +19,11 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtiofs $B/share $B/outside $B/roshare >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: virtio-fs unit test"; exit 1; }
+# the same where the file system has no RENAME_NOREPLACE (NFS; review R7)
+rm -rf $B/share $B/outside $B/roshare; mkdir -p $B/share $B/outside $B/roshare
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -DHFS_TEST_NO_NOREPLACE -Isrc -o $B/test_virtiofs_nr tests/test_virtiofs.c $(srcs_except src/dev/dev_virtiofs.c) $CTL_SRCS $HOST_FS_POSIX
+ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtiofs_nr $B/share $B/outside $B/roshare >$B/log-nr 2>&1 ||
+    { cat $B/log-nr; echo "FAIL: virtio-fs unit test without RENAME_NOREPLACE"; exit 1; }
 W=""
 if [ "$VIRTIOFS_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: VIRTIOFS_WINE=1 but no wine"; exit 1; }

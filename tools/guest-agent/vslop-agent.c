@@ -69,7 +69,8 @@
  *
  * What the host sends is untrusted like any input: names are cleaned with
  * agp_name_clean() again here, files are written under the folder only
- * (created new, never replacing one: "name (1).ext"), nothing received is
+ * (created new, never replacing one: "name (1).ext"; shortcuts and the
+ * like defused, agp_name_defuse(); only what fits on the disk), nothing received is
  * run or opened, sizes are checked against what was announced. A
  * shutdown is only ever off or restart (no command from the host is run);
  * a time outside AGP_TIME_MIN..AGP_TIME_MAX is refused. Setting the clock
@@ -102,6 +103,7 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -192,7 +194,7 @@ static struct {
     uint64_t clip_set_hash;        /* text we put on the clipboard (from the host) */
     uint64_t clip_sent_hash;       /* text we last sent */
     /* a file from the host */
-    struct { int active; uint32_t id; uint64_t size, got; char name[AGP_NAME_OUT + 1]; } in;
+    struct { int active; uint32_t id; uint64_t size, got; char name[AGP_NAME_OUT + 2]; } in;   /* + 2: defused */
     /* files to the host */
     char *q[SEND_QUEUE];
     int qtag[SEND_QUEUE];          /* who waits for it: send_over() (0: no one) */
@@ -234,7 +236,7 @@ static void say(const char *fmt, ...) AGENT_PRINTF;
 /* platform: the port, the clipboard, files */
 static int port_write(const void *p, size_t n);        /* all of it, 1 = ok */
 static void clip_set(const char *t, size_t n);
-static int in_create(uint32_t id);                       /* the partial file; 1 = ok */
+static uint32_t in_create(uint32_t id, uint64_t size);   /* the partial file, if size bytes fit: AGP_E_* */
 static int in_write(const void *p, uint32_t n);
 static int in_finish(const char *name, char *final, size_t cap);  /* 1 = renamed */
 static void in_abort(void);
@@ -377,6 +379,9 @@ static void in_drop(void)
     if (ag.in.active) in_abort();
     ag.in.active = 0;
 }
+/* A file of size bytes fits on a disk with freeb free and leaves some for the guest. */
+#define IN_FREE_MIN (64ull << 20)
+static int in_fits(uint64_t freeb, uint64_t size) { return freeb >= IN_FREE_MIN && freeb - IN_FREE_MIN >= size; }
 static void on_file_start(const uint8_t *b, uint32_t n)
 {
     uint32_t id, nl;
@@ -385,8 +390,9 @@ static void on_file_start(const uint8_t *b, uint32_t n)
     if (!agp_parse_file_start(b, n, &id, &size, &nm, &nl)) return;
     if (ag.in.active) { send_done(ag.in.id, AGP_E_PROTO); in_drop(); }
     if (ag.no_files) { send_done(id, AGP_E_REFUSED); return; }
-    if (!agp_name_clean(nm, nl, ag.in.name)) { send_done(id, AGP_E_NAME); return; }
-    if (!in_create(id)) { send_done(id, AGP_E_IO); return; }
+    if (!agp_name_clean(nm, nl, ag.in.name) || !agp_name_defuse(ag.in.name, sizeof ag.in.name)) { send_done(id, AGP_E_NAME); return; }
+    uint32_t e = in_create(id, size);
+    if (e != AGP_E_OK) { send_done(id, e); return; }
     ag.in.active = 1; ag.in.id = id; ag.in.size = size; ag.in.got = 0;
 }
 static void on_file_data(const uint8_t *b, uint32_t n)
@@ -941,13 +947,15 @@ static void clip_read(void)
 }
 
 /* ---- files */
-static int in_create(uint32_t id)
+static uint32_t in_create(uint32_t id, uint64_t size)
 {
     CreateDirectoryW(g_dir, NULL);
+    ULARGE_INTEGER freeb;   /* for this user (quotas); not known: a write that fails ends the transfer */
+    if (GetDiskFreeSpaceExW(g_dir, &freeb, NULL, NULL) && !in_fits(freeb.QuadPart, size)) return AGP_E_NOSPACE;
     swprintf(g_in_part, sizeof g_in_part / sizeof g_in_part[0], L"%ls\\.vslop-partial-%u", g_dir, (unsigned)id);
     DeleteFileW(g_in_part);
     g_in_h = CreateFileW(g_in_part, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_HIDDEN, NULL);
-    return g_in_h != INVALID_HANDLE_VALUE;
+    return g_in_h != INVALID_HANDLE_VALUE ? AGP_E_OK : AGP_E_IO;
 }
 static int in_write(const void *p, uint32_t n)
 {
@@ -2497,17 +2505,19 @@ static int clock_ask(uint64_t sec, uint32_t nsec)
 }
 
 /* ---- files */
-static int in_create(uint32_t id)
+static uint32_t in_create(uint32_t id, uint64_t size)
 {
     if (g_dirfd < 0) {
         mkdir(g_dir, 0700);
         g_dirfd = open(g_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-        if (g_dirfd < 0) { say("cannot open %s: %s", g_dir, strerror(errno)); return 0; }
+        if (g_dirfd < 0) { say("cannot open %s: %s", g_dir, strerror(errno)); return AGP_E_IO; }
     }
+    struct statvfs v;   /* not known: a write that fails ends the transfer */
+    if (!fstatvfs(g_dirfd, &v) && v.f_blocks && !in_fits((uint64_t)v.f_bavail * v.f_frsize, size)) return AGP_E_NOSPACE;
     snprintf(g_in_part, sizeof g_in_part, ".vslop-partial-%u", (unsigned)id);
     unlinkat(g_dirfd, g_in_part, 0);
     g_in_fd = openat(g_dirfd, g_in_part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    return g_in_fd >= 0;
+    return g_in_fd >= 0 ? AGP_E_OK : AGP_E_IO;
 }
 static int in_write(const void *p, uint32_t n)
 {

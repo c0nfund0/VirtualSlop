@@ -128,7 +128,7 @@ static void file_out(const WCHAR *agent, const WCHAR *paths, const char *what)
     agp_p32(b, id); agp_p32(b + 4, AGP_E_OK);
     host_send(AGP_FILE_DONE, b, 8);
 }
-static void file_in(const WCHAR *dir, uint32_t id, const char *name)
+static void file_in(const WCHAR *dir, uint32_t id, const char *name, const char *saved)
 {
     static uint8_t m[AGP_CHUNK + 4];
     WCHAR p[MAX_PATH];
@@ -143,9 +143,19 @@ static void file_in(const WCHAR *dir, uint32_t id, const char *name)
     host_send(AGP_FILE_END, m, 4);
     host_want(AGP_FILE_DONE, "a file to the guest");
     OK(agp_g32(dec.body) == id && agp_g32(dec.body + 4) == AGP_E_OK, "a file to the guest: status %u", (unsigned)agp_g32(dec.body + 4));
-    _snwprintf(p, MAX_PATH - 1, L"%ls\\in\\%hs", dir, name);
+    _snwprintf(p, MAX_PATH - 1, L"%ls\\in\\%hs", dir, saved);
     p[MAX_PATH - 1] = 0;
-    OK(GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES, "the file is in the guest's folder");
+    OK(GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES, "the file is in the guest's folder as %s", saved);
+}
+/* more than the guest's disk holds: refused before anything is written */
+static void file_in_huge(uint32_t id)
+{
+    uint8_t m[16 + 4];
+    agp_p32(m, id); agp_p32(m + 4, 0); agp_p64(m + 8, 1ull << 60);
+    memcpy(m + 16, "huge", 4);
+    host_send(AGP_FILE_START, m, sizeof m);
+    host_want(AGP_FILE_DONE, "a file larger than the guest's disk");
+    OK(agp_g32(dec.body) == id && agp_g32(dec.body + 4) == AGP_E_NOSPACE, "no room: status %u", (unsigned)agp_g32(dec.body + 4));
 }
 static void clipboard_both(const WCHAR *to, const char *to8, const WCHAR *from, const char *from8)
 {
@@ -204,7 +214,9 @@ int wmain(int argc, WCHAR **argv)
     Sleep(3000);   /* the user's agent finds the pipe within a second or two */
     file_out(argv[1], paths, "a file, through the service, after a refused folder");
     file_out(argv[1], paths, "and again");
-    file_in(argv[2], 5, "from host.bin");
+    file_in(argv[2], 5, "from host.bin", "from host.bin");
+    file_in(argv[2], 6, "link.URL", "link.URL_");
+    file_in_huge(7);
     clipboard_both(L"to the guest", "to the guest", L"from the guest", "from the guest");
 
     /* 3. the host goes away (vslop's restart, a snapshot) and comes back */

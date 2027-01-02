@@ -237,6 +237,12 @@ static size_t cfg_net_file_key(const char *q, size_t pl)
     }
     return 0;
 }
+/* A switch's word: 1 on, 0 off, -1 neither. */
+static int cfg_switch(const char *v)
+{
+    if (!strcmp(v, "on") || !strcmp(v, "yes") || !strcmp(v, "true") || !strcmp(v, "1")) return 1;
+    return !strcmp(v, "off") || !strcmp(v, "no") || !strcmp(v, "false") || !strcmp(v, "0") ? 0 : -1;
+}
 
 static int cfg_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
 {
@@ -377,6 +383,12 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         return 1;
     }
     if (!strcmp(key, "hyperv") && (!val || !*val)) val = "on";   /* "hyperv" alone, as "-hyperv" alone */
+    if (!strcmp(key, "guest-tools") && val) {   /* always the disc next to vslop: an older file's path is read as "on" */
+        int sw = cfg_switch(val);
+        if (sw == 0) return 1;
+        if (sw < 0) fprintf(stderr, "vslop: guest-tools in the VM's file names a disc; vslop uses the one that came with it (guest-tools = on)\n");
+        val = NULL;
+    }
     int onoff_off = 0;   /* CFG_ONOFF = off: "-key off" */
     if (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) {
         if (val) {
