@@ -100,6 +100,21 @@ static void test_paths(void)
     CHECK(k == AGP_NAME_OUT && !strcmp(o + k - 5, ".lnk_"), "a longest name defused keeps its harmless ending: %s", o + k - 5);
     char o2[AGP_PATH_MAX + 1];
     CHECK(agp_path_clean((const uint8_t *)o, k, o2) == k && !strcmp(o, o2), "and again the same");
+    /* every ending that is defused, at and around the longest name: the '_'
+     * is never what gets cut off (a long ending once lost it at 200 bytes) */
+    static const char *const ext[] = { ".lnk", ".url", ".scf", ".library-ms", ".searchConnector-ms", ".website",
+                                       ".appref-ms", ".theme", ".themepack", ".pif", ".desklink", ".mapimail" };
+    for (size_t i = 0; i < sizeof ext / sizeof ext[0]; i++)
+        for (size_t len = AGP_NAME_OUT - 3; len <= AGP_NAME_OUT; len++)
+            for (int wide = 0; wide < 2; wide++) {
+                size_t el = strlen(ext[i]);
+                memset(p, 'x', len);
+                memcpy(p + len - el, ext[i], el);
+                if (wide) memcpy(p + len - el - 2, "\xc3\xa4", 2);   /* a character of two bytes before the ending */
+                k = agp_path_clean((const uint8_t *)p, len, o);
+                CHECK(k && k <= AGP_NAME_OUT && k > el && o[k - 1] == '_' && !memcmp(o + k - 1 - el, ext[i], el) && agp_utf8_ok((const uint8_t *)o, k),
+                      "%s, %zu bytes: still defused", ext[i], len);
+            }
 }
 
 static void test_labels(void)

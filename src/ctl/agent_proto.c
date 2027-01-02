@@ -337,12 +337,16 @@ size_t agp_path_clean(const uint8_t *in, size_t n, char out[AGP_PATH_MAX + 1])
     for (uint32_t depth = 0; ; depth++) {
         size_t e = i;
         while (e < n && in[e] != '/') e++;
-        char part[AGP_NAME_OUT + 2], again[AGP_NAME_OUT + 1];
+        char part[AGP_NAME_OUT + 2];
         if (depth == AGP_PATH_DEPTH || !agp_name_clean(in + i, e - i, part)) return 0;   /* also an empty part, "." and ".." */
         size_t k = agp_name_defuse(part, sizeof part);
-        if (k > AGP_NAME_OUT) {                                  /* the '_' made it one too long: cut, the ending kept */
-            k = agp_name_clean((const uint8_t *)part, k, again);
-            memcpy(part, again, k + 1);
+        if (k > AGP_NAME_OUT) {                                  /* the '_' made it one too long: drop the character before */
+            char *dot = strrchr(part, '.');                      /* the ending, so that the '_' always stays */
+            size_t at = dot ? (size_t)(dot - part) : 0, c = at;
+            if (!at) return 0;
+            do c--; while (c && ((uint8_t)part[c] & 0xC0) == 0x80);
+            memmove(part + c, dot, k - at + 1);
+            k -= at - c;
         }
         if (!k || o + (o ? 1 : 0) + k > AGP_PATH_MAX) return 0;
         if (o) out[o++] = '/';

@@ -28,6 +28,9 @@ static void path(const uint8_t *in, size_t n)
     for (const char *p = a; p; p = strchr(p, '/') ? strchr(p, '/') + 1 : NULL) {
         size_t l = strcspn(p, "/");
         MUST(l && l <= AGP_NAME_OUT && p[l - 1] != '.' && p[l - 1] != ' ');   /* so neither "." nor ".." */
+        char part[AGP_NAME_OUT + 2];
+        memcpy(part, p, l); part[l] = 0;
+        MUST(agp_name_defuse(part, sizeof part) == l);                        /* nothing left that Explorer acts on */
     }
     MUST(agp_path_clean((const uint8_t *)a, k, b) == k && !memcmp(a, b, k));
 }
