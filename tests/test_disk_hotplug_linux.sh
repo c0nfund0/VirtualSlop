@@ -29,7 +29,7 @@ for c in bsdtar unsquashfs python3; do command -v $c >/dev/null || { echo "SKIP:
 make -s build/vslop
 W=build/hotplug-linux
 rm -rf $W; mkdir -p $W/vm
-trap 'rm -rf $W' EXIT
+trap 'RC=$?; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 MODS="crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi sd_mod"
 KO=""

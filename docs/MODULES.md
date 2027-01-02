@@ -256,6 +256,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `Makefile` - Linux-side build, `make test` and `make test-changed`
 - `tools/test_changed.py` - `make test-changed`: picks the tests covering
   the changed files (docs/CODING.md 7.4a); `tests/test_select.sh` tests it
+- `tests/tidy.sh` + `tests/tidy.py` - a test that passed deletes its disk
+  images, saved states and Wine prefix, one that failed keeps them;
+  `tests/test_tidy.sh` tests it on made-up files
 - `tools/test_shard.py` - runs one of N shares of `make test` (CI's four
   make-test jobs), balanced by `tests/test_times.txt` once that file is
   committed (it is not yet; until then by a guess from each test's name),

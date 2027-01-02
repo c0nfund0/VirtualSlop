@@ -12,6 +12,7 @@
 # Windows bench).
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/agent-svc-test"; . tests/tidy.sh
 B=build/agent-svc-test
 rm -rf $B; mkdir -p $B
 if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then echo "SKIP: agent service selftest (no MinGW-w64)"; exit 0; fi

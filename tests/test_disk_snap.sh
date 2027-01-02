@@ -48,6 +48,7 @@
 #     progress line of detach-disk merge.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/disk-snap-test"; . tests/tidy.sh
 B=build/disk-snap-test
 rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"

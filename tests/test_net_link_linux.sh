@@ -24,7 +24,7 @@ for c in bsdtar unsquashfs python3; do command -v $c >/dev/null || { echo "SKIP:
 make -s build/vslop
 W=build/netlink-linux
 rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
+trap 'RC=$?; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 unsquashfs -q -d $W/mods $W/boot/modloop-virt >/dev/null
 KO=""

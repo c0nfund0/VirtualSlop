@@ -9,6 +9,7 @@
 # ISO stands in. Needs /dev/kvm, OVMF and genisoimage or xorriso.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/test-guest-tools"; . tests/tidy.sh
 OVMF=/usr/share/ovmf/OVMF.fd
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: guest tools disc test (no usable /dev/kvm)"; exit 0; }
 [ -f "$OVMF" ] || { echo "SKIP: guest tools disc test (no $OVMF)"; exit 0; }

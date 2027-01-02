@@ -20,6 +20,7 @@
 #     (start vslop-manager.exe, or the message box) cannot run here.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/vmlib-test"; . tests/tidy.sh
 B=build/vmlib-test
 rm -rf $B; mkdir -p $B
 fail() { echo "FAIL: vslop commands: $*"; exit 1; }

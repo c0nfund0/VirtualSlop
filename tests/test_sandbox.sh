@@ -26,6 +26,7 @@
 # Needs /dev/kvm, a static busybox, python3 for part 2-3 (skipped without).
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/sandbox-test build/sandbox-debug"; . tests/tidy.sh
 B=build/sandbox-test
 rm -rf $B; mkdir -p $B
 fails=0
