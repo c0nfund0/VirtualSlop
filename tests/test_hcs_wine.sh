@@ -228,12 +228,14 @@ grep -q "no Default Switch on this computer: made vslop's own network \"VirtualS
     grep -q "(message box) The VM starts without a network: its network card it is restricted" $B/contained.out &&
     ! grep -q "(message box)" $B/win.out $B/net.out ||
     { cat $B/noswitch.out $B/owndhcp.out $B/owndhcpbusy.out $B/nsfail.out $B/nsclash.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
-# -attach-owner counts for this engine too (the pipes' access list, private files): one that is no SID is refused, not
-# left out (rc2 review)
-if timeout 60 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none -control pipe:hcs-owner-test \
+# -attach-owner counts for this engine too (the pipes' access list, private files): one that is no SID is refused at
+# the start, before any file is made with it (rc2 review)
+if timeout 60 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none \
     -attach-owner nobody >$B/owner.out 2>&1 || ! grep -q -- "-attach-owner: not a SID" $B/owner.out; then
     cat $B/owner.out; echo "FAIL: -attach-owner with the Hyper-V engine"; exit 1
 fi
+run owner -hda "$VHD" -guest-os linux -tpm none -attach-owner S-1-5-21-11-22-33-1001
+! grep -q "left out:.*-attach-owner" $B/owner.out || { cat $B/owner.out; echo "FAIL: -attach-owner said to be left out"; exit 1; }
 # the control port's pause and resume (as the manager's Pause button): Hyper-V's calls, idempotent, stat says so;
 # shutdown while paused resumes first
 CP=$((20000 + RANDOM % 20000))

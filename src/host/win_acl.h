@@ -279,24 +279,30 @@ WACL_MAYBE_UNUSED static int wacl_volume_keeps_acls(const wchar_t *path)
  * `path`), another user's account (not this user, and not a
  * group such as Administrators or SYSTEM)? An owner may always change the
  * access list again, so a folder another user owns cannot be kept
- * private. 1 = yes, its name in who; 0 = no, or the SID names no account
- * (a user of an older Windows installation). */
+ * private. 1 = yes, or it cannot be told (no owner, a failed look-up), its
+ * name or SID in who; 2 = the SID names no account: a user of an older
+ * Windows installation, or one of a domain that cannot be asked now;
+ * 0 = no. */
 WACL_MAYBE_UNUSED static int wacl_sid_other_user(PSID own, char *who, size_t whon)
 {
     PSID self = NULL;
     int r = 0;
-    who[0] = 0;
-    if (!own) return 0;
-    if (wacl_self_sid(&self) || EqualSid(own, self) || wacl_known_sid(own)) goto out;   /* a service's or a VM's account is no user */
+    snprintf(who, whon, "an unknown account");
+    if (!own || wacl_self_sid(&self)) return 1;
+    if (EqualSid(own, self) || wacl_known_sid(own)) { who[0] = 0; goto out; }   /* a service's or a VM's account is no user */
     {
         wchar_t name[256], dom[256];
         DWORD nl = 256, dl = 256;
         SID_NAME_USE use;
-        if (LookupAccountSidW(NULL, own, name, &nl, dom, &dl, &use) && use == SidTypeUser) {
+        if (!LookupAccountSidW(NULL, own, name, &nl, dom, &dl, &use)) {
+            char *sid = NULL;
+            r = GetLastError() == ERROR_NONE_MAPPED ? 2 : 1;
+            if (ConvertSidToStringSidA(own, &sid)) { snprintf(who, whon, "%s", sid); LocalFree(sid); }
+        } else if (use == SidTypeUser) {
             r = 1;
             WideCharToMultiByte(CP_UTF8, 0, name, -1, who, (int)whon, NULL, NULL);
             who[whon - 1] = 0;
-        }
+        } else who[0] = 0;
     }
 out:
     if (self) LocalFree(self);
@@ -308,7 +314,7 @@ WACL_MAYBE_UNUSED static int wacl_owner_other_user(const wchar_t *path, char *wh
     PSID own = NULL;
     who[0] = 0;
     if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd)) return 0;
-    int r = wacl_sid_other_user(own, who, whon);
+    int r = wacl_sid_other_user(own, who, whon) == 1;
     if (sd) LocalFree(sd);
     return r;
 }
@@ -330,7 +336,7 @@ WACL_MAYBE_UNUSED static DWORD wacl_link_owner(const wchar_t *path)
     DWORD e = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd);
     CloseHandle(h);
     if (e) return e;
-    if (wacl_sid_other_user(own, who, sizeof who)) e = ERROR_INVALID_OWNER;
+    if (wacl_sid_other_user(own, who, sizeof who) == 1) e = ERROR_INVALID_OWNER;
     if (sd) LocalFree(sd);
     return e;
 }
@@ -398,7 +404,8 @@ WACL_MAYBE_UNUSED static int wacl_sid_is(PSID own, const char *sid)
  * a second look could be answered with an error, or differently, by the
  * very user it is about. 0 = this user's, a system account's, the account
  * `sid`'s (or NULL) or the folder's owner's; ERROR_INVALID_OWNER: another
- * user's, the name in who; else why it cannot be read. */
+ * user's, or an account Windows does not know now, the name in who; else
+ * why it cannot be read. */
 WACL_MAYBE_UNUSED static DWORD wacl_state_owner(const wchar_t *path, const wchar_t *dir, const char *sid, char *who, size_t whon)
 {
     PSECURITY_DESCRIPTOR sd = NULL, ds = NULL;
@@ -437,7 +444,7 @@ WACL_MAYBE_UNUSED static DWORD wacl_child_private(const wchar_t *path, int dir)
     DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd);
     if (e == ERROR_ACCESS_DENIED) return dir || !wacl_hcs_state_name(path) || wacl_opens(path) ? e : 0;
     if (e) return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 0 : e;
-    if (wacl_sid_other_user(own, who, sizeof who)) { LocalFree(sd); return ERROR_INVALID_OWNER; }   /* the owner just read, not a second look */
+    if (wacl_sid_other_user(own, who, sizeof who) == 1) { LocalFree(sd); return ERROR_INVALID_OWNER; }   /* the owner just read, not a second look */
     if (wacl_list_private(d, own, NULL)) { LocalFree(sd); return 0; }
     if (!GetSecurityDescriptorControl(sd, &c, &rev)) { e = GetLastError(); LocalFree(sd); return e; }
     if (c & SE_DACL_PROTECTED) { LocalFree(sd); e = wacl_make_private(path, NULL, dir); }
@@ -498,6 +505,27 @@ WACL_MAYBE_UNUSED static DWORD wacl_dir_files_private(const wchar_t *dir, int de
     return e;
 }
 
+/* One look at a VM's folder: its owner and its list from the same read, so
+ * nobody can change one between two looks. 0, and in *priv whether it is
+ * private; ERROR_INVALID_OWNER: another user's, the name in who; else why
+ * it cannot be read. */
+WACL_MAYBE_UNUSED static DWORD wacl_dir_look(const wchar_t *dir, int *priv, char *who, size_t whon)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL d = NULL;
+    PSID own = NULL;
+    SECURITY_DESCRIPTOR_CONTROL c = 0;
+    DWORD rev = 0;
+    *priv = 0;
+    who[0] = 0;
+    DWORD e = GetNamedSecurityInfoW(dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd);
+    if (e) return e;
+    if (wacl_sid_other_user(own, who, whon) == 1) e = ERROR_INVALID_OWNER;
+    else *priv = GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED) && wacl_list_private(d, own, NULL);
+    LocalFree(sd);
+    return e;
+}
+
 /* A VM's folder before vslop runs what it holds (vm.cfg, manager.cfg),
  * audit AUD-07: made owner-only if it is not yet (it inherits the
  * library's list: a folder from an older manager, or one copied in; or it
@@ -510,13 +538,19 @@ WACL_MAYBE_UNUSED static int wacl_vm_dir_secure(const wchar_t *dir, DWORD sim_er
 {
     char who[256];
     if (!wacl_volume_keeps_acls(dir)) return 1;
-    if (wacl_owner_other_user(dir, who, sizeof who)) {
+    int priv = 0;
+    DWORD e = wacl_dir_look(dir, &priv, who, sizeof who);
+    if (!e && (sim_err || !priv)) {   /* made private, and looked at again */
+        DWORD me = sim_err ? sim_err : wacl_make_private(dir, NULL, 1);
+        e = wacl_dir_look(dir, &priv, who, sizeof who);
+        if (!e && (sim_err || !priv)) e = me;
+    }
+    if (e == ERROR_INVALID_OWNER) {
         snprintf(err, errn, "the VM's folder belongs to another user (%s), who could read its control token or change its settings; "
                  "take ownership of the folder first", who);
         return 0;
     }
-    DWORD e = sim_err ? sim_err : wacl_is_private(dir, NULL) ? 0 : wacl_make_private(dir, NULL, 1);
-    if (e && (sim_err || !wacl_is_private(dir, NULL))) {
+    if (e) {
         snprintf(err, errn, "the VM's folder cannot be made private (error %lu): other users might read its control token or "
                  "change its settings", (unsigned long)e);
         return 0;

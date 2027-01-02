@@ -43,7 +43,7 @@ static const HcsOpt hcs_opts[] = {
     { "-capture-dir", HO_IGNORE, NULL }, { "-on-crash", HO_IGNORE, NULL }, { "-werror", HO_IGNORE, NULL },
     { "-disk-reserve", HO_IGNORE, NULL }, { "-profile", HO_IGNORE, NULL }, { "-accel", HO_IGNORE, NULL },
     { "-close", HO_IGNORE, NULL }, { "-menu", HO_IGNORE, NULL }, { "-host-key", HO_IGNORE, NULL },
-    { "-gditext", HO_IGNORE, NULL }, { "-attach", HO_IGNORE, NULL }, { "-attach-owner", HO_IGNORE, NULL },
+    { "-gditext", HO_IGNORE, NULL }, { "-attach", HO_IGNORE, NULL }, { "-attach-owner", HO_USE, NULL },
     /* asked for by hand, and lost without a word if left out */
     { "-share", HO_REFUSE, "shared folders are vslop's own device" },
     { "-usbdev", HO_REFUSE, "host USB devices are vslop's own USB controller" },
