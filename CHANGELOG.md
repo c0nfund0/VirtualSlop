@@ -387,6 +387,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the kernel refuses one; the size of a device or
   pipe in a shared folder cannot be set, not even by opening it; and a
   file from the guest never replaces one on file systems such as NFS.
+- The fast view's log in a Windows guest (`-engine hcs`) no longer gives a
+  huge or negative "made in" time when a lost desktop duplication could
+  not be made again at once.
 - Windows guests: copy and paste and files between the guest and the host
   stopped about a minute after the logon, when the agent's service started:
   the service never let the agent of the user's session in, and would have
