@@ -20,6 +20,7 @@ XPID=
 if [ -n "$VSLOP_TEST_DISPLAY" ]; then
     DISPLAY=$VSLOP_TEST_DISPLAY
 elif command -v Xvfb >/dev/null; then
+    rm -f "$B/display"   # not the last run's number
     Xvfb -displayfd 3 -screen 0 1280x720x24 -nolisten tcp 3>"$B/display" >/dev/null 2>&1 &
     XPID=$!
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$B/display" ] && break; sleep 0.25; done
