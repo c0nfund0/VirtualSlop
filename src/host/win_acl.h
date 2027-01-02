@@ -12,9 +12,12 @@
  * memory: SYSTEM, Administrators and this process's user, each full
  * access, inheritance from the parent folder cut (protected), plus one
  * more SID if given (-attach-owner: the VM's owner when vslop runs as a
- * service account). ACEs set on the object itself (not inherited) are
- * kept - the manager's service grants (manager_service_win.h) are such
- * ACEs - so making something private again is harmless.
+ * service account). Of the grants set on the object itself (not
+ * inherited) only those of a service's or a VM's own account are kept
+ * (wacl_known_sid(): the manager's service grants, Hyper-V's access for
+ * the VM) and the object's owner's; a grant to anyone else goes (security
+ * review R1, 2027-01-02: it used to stay, and the object counted as
+ * private). Denies stay. Making something private again changes nothing.
  *
  * Needs <windows.h> first; links advapi32. Every function returns 0 or a
  * Win32 error code.
@@ -25,6 +28,7 @@
 #include <aclapi.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 #if defined(__GNUC__)
 #define WACL_MAYBE_UNUSED __attribute__((unused))
 #else
@@ -50,11 +54,37 @@ WACL_MAYBE_UNUSED static DWORD wacl_self_sid(PSID *out)
     return 0;
 }
 
+/* An account that stands for one program, not for a person: a service's
+ * virtual account (NT SERVICE\\NAME, S-1-5-80-...: manager_service_win.h
+ * grants it the VM's folder) or one Hyper-V VM's (S-1-5-83-1-...:
+ * HcsGrantVmAccess(), hcs_read_access()); not the group of all VMs
+ * (S-1-5-83-0) or of all services (S-1-5-80-0). */
+WACL_MAYBE_UNUSED static int wacl_known_sid(PSID s)
+{
+    static const SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
+    if (!IsValidSid(s) || memcmp(GetSidIdentifierAuthority(s), &nt, sizeof nt)) return 0;
+    DWORD n = *GetSidSubAuthorityCount(s), a = n ? *GetSidSubAuthority(s, 0) : 0;
+    if (a == 80) return n == 6;
+    return a == 83 && n == 6 && *GetSidSubAuthority(s, 1) == 1;
+}
+
+/* May the explicit ACE h stay on something private? A deny; an allow for
+ * a known account (above) or for own, the object's owner (may be NULL:
+ * an owner can change the list anyway). Other kinds of allow: no. */
+WACL_MAYBE_UNUSED static int wacl_ace_stays(ACE_HEADER *h, PSID own)
+{
+    if (h->AceType == ACCESS_DENIED_ACE_TYPE) return 1;
+    if (h->AceType != ACCESS_ALLOWED_ACE_TYPE) return 0;
+    PSID s = (PSID)&((ACCESS_ALLOWED_ACE *)h)->SidStart;
+    return wacl_known_sid(s) || (own && EqualSid(s, own));
+}
+
 /* The owner-only DACL, followed by the explicit (not inherited) ACEs of
- * `old` (may be NULL) whose SID is not one of ours. Deny ACEs from `old`
- * go first, as Windows' canonical order wants. dir: our ACEs are
+ * `old` (may be NULL) that may stay (wacl_ace_stays()) and whose SID is
+ * not one of ours. Deny ACEs from `old` go first, as Windows' canonical
+ * order wants. own: the object's owner or NULL. dir: our ACEs are
  * inherited by what the folder holds. *acl: LocalFree() it. */
-WACL_MAYBE_UNUSED static DWORD wacl_build(PACL old, const char *extra_sid, int dir, PACL *acl)
+WACL_MAYBE_UNUSED static DWORD wacl_build(PACL old, PSID own, const char *extra_sid, int dir, PACL *acl)
 {
     PSID sid[4] = { NULL, NULL, NULL, NULL };
     int ns = 0;
@@ -91,7 +121,7 @@ WACL_MAYBE_UNUSED static DWORD wacl_build(PACL old, const char *extra_sid, int d
         }
         for (DWORD i = 0; i < si.AceCount; i++) {
             ACE_HEADER *h;
-            if (!GetAce(old, i, (void **)&h) || (h->AceFlags & INHERITED_ACE)) continue;
+            if (!GetAce(old, i, (void **)&h) || (h->AceFlags & INHERITED_ACE) || !wacl_ace_stays(h, own)) continue;
             int deny = h->AceType == ACCESS_DENIED_ACE_TYPE;
             if ((pass == 0) != deny) continue;
             if (h->AceType == ACCESS_ALLOWED_ACE_TYPE) {
@@ -116,9 +146,10 @@ WACL_MAYBE_UNUSED static DWORD wacl_make_private(const wchar_t *path, const char
 {
     PACL old = NULL, acl = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
-    DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd);
+    PSID own = NULL;
+    DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &old, NULL, &sd);
     if (e) return e;
-    e = wacl_build(old, extra_sid, dir, &acl);
+    e = wacl_build(old, own, extra_sid, dir, &acl);
     if (!e) e = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                                       NULL, NULL, acl, NULL);
     if (acl) LocalFree(acl);
@@ -132,9 +163,10 @@ WACL_MAYBE_UNUSED static DWORD wacl_make_private_h(HANDLE h, const char *extra_s
 {
     PACL old = NULL, acl = NULL;
     PSECURITY_DESCRIPTOR sd = NULL;
-    DWORD e = GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd);
+    PSID own = NULL;
+    DWORD e = GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &old, NULL, &sd);
     if (e) return e;
-    e = wacl_build(old, extra_sid, 0, &acl);
+    e = wacl_build(old, own, extra_sid, 0, &acl);
     if (!e) e = SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL);
     if (acl) LocalFree(acl);
     LocalFree(sd);
@@ -152,6 +184,90 @@ WACL_MAYBE_UNUSED static int wacl_is_protected(const wchar_t *path)
     int p = GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED);
     LocalFree(sd);
     return p;
+}
+
+/* Does the list d grant access to nobody but SYSTEM, Administrators, this
+ * user, extra_sid (or NULL), own (the object's owner) and the known
+ * accounts? expl: only what is set on the object itself is looked at, not
+ * what it inherits. No list at all (NULL) grants everyone everything. */
+WACL_MAYBE_UNUSED static int wacl_list_private(PACL d, PSID own, const char *extra_sid, int expl)
+{
+    BYTE sy[SECURITY_MAX_SID_SIZE], ba[SECURITY_MAX_SID_SIZE];
+    DWORD l1 = sizeof sy, l2 = sizeof ba;
+    PSID self = NULL, extra = NULL;
+    ACL_SIZE_INFORMATION si = { 0 };
+    int r = 0;
+    if (!d || !GetAclInformation(d, &si, sizeof si, AclSizeInformation)) return 0;
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, sy, &l1) || !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, ba, &l2)) return 0;
+    if (wacl_self_sid(&self)) return 0;
+    if (extra_sid && *extra_sid && !ConvertStringSidToSidA(extra_sid, &extra)) goto out;
+    for (DWORD i = 0; i < si.AceCount; i++) {
+        ACE_HEADER *h;
+        if (!GetAce(d, i, (void **)&h)) goto out;
+        if ((expl && (h->AceFlags & INHERITED_ACE)) || wacl_ace_stays(h, own)) continue;
+        if (h->AceType != ACCESS_ALLOWED_ACE_TYPE) goto out;
+        PSID s = (PSID)&((ACCESS_ALLOWED_ACE *)h)->SidStart;
+        if (!EqualSid(s, sy) && !EqualSid(s, ba) && !EqualSid(s, self) && !(extra && EqualSid(s, extra))) goto out;
+    }
+    r = 1;
+out:
+    LocalFree(self);
+    if (extra) LocalFree(extra);
+    return r;
+}
+
+/* Is the folder or file at `path` private: its list cut from its parent's
+ * and granting nobody else anything? 0 also when it cannot be read. */
+WACL_MAYBE_UNUSED static int wacl_is_private(const wchar_t *path, const char *extra_sid)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL d = NULL;
+    PSID own = NULL;
+    SECURITY_DESCRIPTOR_CONTROL c = 0;
+    DWORD rev = 0;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd)) return 0;
+    int p = GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED) && wacl_list_private(d, own, extra_sid, 0);
+    LocalFree(sd);
+    return p;
+}
+
+/* The files directly in the private folder `dir`: one that grants someone
+ * else access by itself (the folder's list does not take that away) is
+ * made private. Folders in it and links are left alone. 0 = all fine;
+ * else the error, and the file's name in who. */
+WACL_MAYBE_UNUSED static DWORD wacl_dir_files_private(const wchar_t *dir, char *who, size_t whon)
+{
+    wchar_t p[1100];
+    WIN32_FIND_DATAW fd;
+    DWORD e = 0;
+    size_t l = wcslen(dir);
+    who[0] = 0;
+    if (l + 3 >= 1100) return ERROR_FILENAME_EXCED_RANGE;
+    wmemcpy(p, dir, l);
+    wcscpy(p + l, L"\\*");
+    HANDLE f = FindFirstFileW(p, &fd);
+    if (f == INVALID_HANDLE_VALUE) return GetLastError();
+    do {
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        PSECURITY_DESCRIPTOR sd = NULL;
+        PACL d = NULL;
+        PSID own = NULL;
+        size_t k = wcslen(fd.cFileName);
+        if (l + 1 + k >= 1100) e = ERROR_FILENAME_EXCED_RANGE;
+        else {
+            wmemcpy(p + l + 1, fd.cFileName, k + 1);
+            e = GetNamedSecurityInfoW(p, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd);
+            if (e == ERROR_FILE_NOT_FOUND) { e = 0; continue; }   /* gone meanwhile */
+            if (!e && !wacl_list_private(d, own, NULL, 1)) e = wacl_make_private(p, NULL, 0);
+            if (sd) LocalFree(sd);
+        }
+        if (e) {
+            WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, who, (int)whon, NULL, NULL);
+            who[whon - 1] = 0;
+        }
+    } while (!e && FindNextFileW(f, &fd));
+    FindClose(f);
+    return e;
 }
 
 /* Does the volume holding `path` keep access lists (NTFS, ReFS; not FAT,
@@ -195,9 +311,10 @@ out:
 
 /* A VM's folder before vslop runs what it holds (vm.cfg, manager.cfg),
  * audit AUD-07: made owner-only if it is not yet (it inherits the
- * library's list: a folder from an older manager, or one copied in); on a
+ * library's list: a folder from an older manager, or one copied in; or it
+ * grants someone else access), and so the files directly in it; on a
  * volume without access lists there is nothing to do. 1 = fine to use;
- * 0 = refused, why in err: another user owns the folder, or its list
+ * 0 = refused, why in err: another user owns the folder, or a list
  * could not be made private. sim_err: a Win32 error to act as if making
  * it private had failed with (the manager's self-test), else 0. */
 WACL_MAYBE_UNUSED static int wacl_vm_dir_secure(const wchar_t *dir, DWORD sim_err, char *err, size_t errn)
@@ -209,10 +326,15 @@ WACL_MAYBE_UNUSED static int wacl_vm_dir_secure(const wchar_t *dir, DWORD sim_er
                  "take ownership of the folder first", who);
         return 0;
     }
-    DWORD e = sim_err ? sim_err : wacl_is_protected(dir) ? 0 : wacl_make_private(dir, NULL, 1);
-    if (e && (sim_err || !wacl_is_protected(dir))) {
+    DWORD e = sim_err ? sim_err : wacl_is_private(dir, NULL) ? 0 : wacl_make_private(dir, NULL, 1);
+    if (e && (sim_err || !wacl_is_private(dir, NULL))) {
         snprintf(err, errn, "the VM's folder cannot be made private (error %lu): other users might read its control token or "
                  "change its settings", (unsigned long)e);
+        return 0;
+    }
+    if ((e = wacl_dir_files_private(dir, who, sizeof who)) != 0) {
+        snprintf(err, errn, "the file %s in the VM's folder grants another user access, or its access list cannot be read, and it cannot "
+                 "be made private (error %lu)", who[0] ? who : "list", (unsigned long)e);
         return 0;
     }
     return 1;

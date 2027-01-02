@@ -11,6 +11,8 @@
 # --sha: wait first until CodeQL has analysed that commit in every language
 # it analyses (GitHub's default setup runs on its own after a push), at most
 # --wait minutes (default 40); not analysed in time = failure (fail closed).
+# An alert that was fixed on the branch only after that commit counts as
+# open: the commit still has it.
 # --ref: the branch whose alerts count (default refs/heads/bootstrap).
 # --local: run the CodeQL CLI on this checkout instead of waiting for GitHub:
 # the pinned bundle (tools/fetch_codeql.sh, hashes in tools/third_party.lock)
@@ -207,12 +209,27 @@ if [ -n "$SHA" ]; then
         sleep 60
     done
     echo "CodeQL has analysed $SHA ($LANGS)"
+    # When its analysis ended: what was fixed later is still in this commit
+    DONE=$(gh api "repos/$R/commits/$SHA/check-runs?per_page=100" \
+        --jq '[.check_runs[] | select(.status == "completed" and .conclusion == "success" and (.name | test("^Analyze \\(")))
+               | .completed_at] | max // empty' 2>/dev/null) || DONE=
+    case $DONE in
+    20[0-9][0-9]-*T*Z) ;;
+    *) echo "::error::cannot read when CodeQL analysed $SHA; the gate fails closed"; exit 1 ;;
+    esac
 fi
 
 ALERTS=$(gh api --paginate "repos/$R/code-scanning/alerts?state=open&ref=$REF&per_page=100" \
     --jq '.[] | [(.rule.security_severity_level // .rule.severity // "none"), (.number|tostring), .rule.id,
           ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring)), .html_url] | @tsv') ||
     { echo "::error::cannot read the code-scanning alerts (the token needs security-events: read); the gate fails closed"; exit 1; }
+if [ -n "$SHA" ]; then
+    LATER=$(gh api --paginate "repos/$R/code-scanning/alerts?state=fixed&ref=$REF&per_page=100" \
+        --jq '.[] | select((.fixed_at // "9") > "'"$DONE"'") | [(.rule.security_severity_level // .rule.severity // "none"), (.number|tostring), .rule.id,
+              ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring) + " (fixed after this commit)"), .html_url] | @tsv') ||
+        { echo "::error::cannot read the fixed code-scanning alerts; the gate fails closed"; exit 1; }
+    ALERTS=$(printf '%s\n%s\n' "$ALERTS" "$LATER" | awk 'NF')
+fi
 bad=$(printf '%s\n' "$ALERTS" | awk -F'\t' '$1 == "critical" || $1 == "high"')
 warn=$(printf '%s\n' "$ALERTS" | awk -F'\t' 'NF && $1 != "critical" && $1 != "high"')
 {

@@ -469,8 +469,8 @@ driven on WHP.
   `src/host/win_acl.h`); vslop creates it empty and restricts it before
   libtpms stores anything, and `host_save_file()` gives each new copy the
   old one's own access list before writing a byte. vslop-manager makes
-  each VM's folder owner-only the same way (inheritable; ACEs set on the
-  folder itself, such as a service's grant, are kept), so vm.cfg's control
+  each VM's folder owner-only the same way (inheritable; a service's or the
+  VM's own grant on the folder is kept, anyone else's goes: R1), so vm.cfg's control
   token, the disk and console.log inherit it. Linux: 0600 as before (now
   also for a TPM file found world-readable). Compiled; under Wine 6 the
   calls succeed but Wine keeps no access lists, so the list is checked in
@@ -3407,6 +3407,26 @@ part 5 runs damaged files.
   a `die()` or after a successful `recvfrom()`).
 - cppcheck and scan-build were not available.
 
+## Review of 0.7.0-rc1 (2027-01-02)
+
+An outside source review of the release candidate (commit `f4087dd0`): no
+way out of the VM and no live compromise found. Each finding was checked
+in the code first.
+
+| Finding | Severity (the review's) | State |
+|---|---|---|
+| R1: a VM folder or state file with an explicit grant to another Windows user counted as private | High | fixed: `wacl_is_private()` looks at every grant; only a service's or the VM's own account and the owner keep theirs; the files in the folder are looked at before each start (`win_acl.h`; vslop-manager --selftest, on real Windows in CI) |
+| R2: `-engine hcs` ran on when its administrator privileges could not be removed | Medium | fixed: the VM is stopped; also when Windows does not say whether the token is elevated (test_hcs_wine.sh) |
+| R3: a Linux thread could count as inside the Landlock rules without being so | Medium | fixed (test_sandbox_thread.c). A thread that Landlock itself refuses still runs, and that is said: best effort, as documented |
+| R4: unchecked path joins with a long `%LOCALAPPDATA%` (vTPM's private folder) | Medium | fixed: checked before a folder is made (test_hcs_wine.sh) |
+| R5: "no LAN" says more than `restrict=internet` does | Medium | the message says what is refused; a list of own LAN prefixes is open (below) |
+| R6: pointer arithmetic past the buffer in the OVF reader | Low | fixed (test_ova.c) |
+| R7: a no-replace rename could replace on file systems without that operation | Low | fixed: the name is taken first (test_virtiofs.sh, a second build) |
+| R8: a size change could open a device in a shared folder before refusing it | Low | fixed for size changes (test_virtiofs.c). Opening a file still looks first and checks again after the open: only a program on the host can swap the entry between the two |
+| C1, C2, C3, C4, C7: release checks, the WHP runner, review paths, test reuse | High to Low | fixed (test_ci_policy.sh, test_ci_reuse.sh) |
+| C5: no Authenticode signature | Medium | open: AUD-06 |
+| C6: no watch for known holes in the bundled native parts | Medium | open: docs/AUTOMATION_PLAN.md (OSV-Scanner) |
+
 ## The 0.2.0 audit (2026-12-19)
 
 An independent, AI-assisted review of the 0.2.0 code (commit `dafe81f`) by a
@@ -3424,6 +3444,8 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
 | USB helper process for the VM window's USB menu (ran outside the VM's sandbox) | Low | owner | 0.4 | **resolved 2026-12-20: option B - no helper.** The VM window attaches/detaches already-shared devices only and prints the manual steps; sharing and installing usbipd-win happen in vslop-manager (not sandboxed) or by hand. See "Host USB devices in vslop-manager" |
 
+| C6 (review of 0.7.0-rc1): nobody is told when a bundled native part (OpenSSL, libtpms, EDK2, WinFsp, drivers) gets a known hole | Medium | owner | 0.8.0 | open; OSV-Scanner over an inventory made from the lock files |
+| R5 (review of 0.7.0-rc1): an IPv4 LAN with public addresses is reached with `restrict=internet` | Medium on such networks | feature agent | 0.8.0 | open; with the IPv6 item below: a list of own LAN prefixes |
 | IPv6 `restrict=internet`: a LAN that is routed (a site prefix beyond this host's own /64s, not a ULA) is reached as "internet" | Low | feature agent | 0.5 | open; ULAs, this host's /64s and every special range are refused; a list of extra LAN prefixes (`lan6=`) would close it |
 | SEC-017: vslop.exe on Windows keeps its integrity level; no sandbox with `-engine hcs` | Info | owner | after 0.7.0 | known limit |
 

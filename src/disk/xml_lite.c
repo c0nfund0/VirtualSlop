@@ -134,8 +134,8 @@ static int xl_skip_special(XmlCtx *x)
     else if (end - p >= 2 && p[1] == '!') { xl_fail(x, "DOCTYPE and other declarations are not accepted (no entities can be defined)"); return -1; }
     else return 0;
     const char *q = p + skip;
-    while (q + cl <= end && memcmp(q, close, cl)) q++;
-    if (q + cl > end) { xl_fail(x, "a '%s' that is not closed", close); return -1; }
+    while ((size_t)(end - q) >= cl && memcmp(q, close, cl)) q++;   /* lengths, not q + cl: that may lie past the buffer */
+    if ((size_t)(end - q) < cl) { xl_fail(x, "a '%s' that is not closed", close); return -1; }
     if (cl == 3 && close[0] == ']') {   /* CDATA: text of the element */
         if (!x->depth) { xl_fail(x, "text outside the root element"); return -1; }
         int d = x->depth - 1;

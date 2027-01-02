@@ -32,7 +32,8 @@ concurrency:
 
 jobs:
   whp:
-    if: github.repository == 'c0nfund0/VirtualSlop' && vars.WHP_RUNNER == 'on'
+    # bootstrap only, also when started by hand: no other branch or tag runs on the owner's machine
+    if: github.repository == 'c0nfund0/VirtualSlop' && github.ref == 'refs/heads/bootstrap' && vars.WHP_RUNNER == 'on'
     runs-on: [self-hosted, windows, whp]
     timeout-minutes: 30
     steps:

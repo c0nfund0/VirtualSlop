@@ -1,11 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Guest-facing code and CI: changes here need the owner's review
+# Guest-facing code, code at the border to the host, what releases are made
+# with, and CI: changes here need the owner's review
 # (docs/REVIEW_POLICY.md). Takes effect with branch protection on
 # bootstrap ("Require review from Code Owners").
-/src/dev/               @c0nfund0
-/src/net/               @c0nfund0
-/src/disk/              @c0nfund0
-/src/ctl/               @c0nfund0
-/src/host/host_fs_*     @c0nfund0
-/src/core/guest_mem.*   @c0nfund0
-/.github/               @c0nfund0
+/src/dev/                   @c0nfund0
+/src/net/                   @c0nfund0
+/src/disk/                  @c0nfund0
+/src/ctl/                   @c0nfund0
+/src/bios/                  @c0nfund0
+/src/core/                  @c0nfund0
+/src/host/                  @c0nfund0
+/src/manager_service_win.h  @c0nfund0
+/tools/guest-agent/         @c0nfund0
+/tools/guest-tools/         @c0nfund0
+/tools/release_tool.py      @c0nfund0
+/tools/ci_reuse.py          @c0nfund0
+/tools/codeql_gate.sh       @c0nfund0
+/tools/build_ovmf.sh        @c0nfund0
+/tools/make_ovmf_release.sh @c0nfund0
+/tools/*.lock               @c0nfund0
+/.github/                   @c0nfund0

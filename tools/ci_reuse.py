@@ -74,9 +74,15 @@ def docs_only(base, head):
     c = api("/repos/%s/compare/%s...%s?per_page=100" % (repo(), base, head))
     if c.get("status") not in ("ahead", "identical"):
         return False, "%s is not an ancestor of %s (%s)" % (base[:12], head[:12], c.get("status"))
-    files = [f["filename"] for f in c.get("files", [])]
-    files += [f.get("previous_filename") for f in c.get("files", []) if f.get("previous_filename")]
-    if len(c.get("files", [])) >= 300 or c.get("total_commits", 0) > 250:
+    lst, n = c.get("files"), c.get("total_commits")
+    if not isinstance(lst, list) or type(n) is not int or n < 0 or \
+            not all(isinstance(f, dict) and isinstance(f.get("filename"), str) and f["filename"] for f in lst):
+        return False, "GitHub's answer is not complete"
+    if (c["status"] == "identical") != (n == 0) or (n == 0 and lst):
+        return False, "GitHub's answer contradicts itself"
+    files = [f["filename"] for f in lst]
+    files += [f.get("previous_filename") for f in lst if f.get("previous_filename")]
+    if len(lst) >= 300 or n > 250:
         return False, "too large a change to list"
     code = [f for f in files if not is_doc(f)]
     if code:

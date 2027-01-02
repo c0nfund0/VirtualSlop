@@ -88,7 +88,6 @@ struct ll_path { uint64_t allowed; int32_t fd; } __attribute__((packed));
 #endif
 
 static int ll_fd = -1, ll_abi, ll_rules, ll_done;
-static volatile int ll_applied;   /* the main thread has entered the rules: every thread made from now on inherits them */
 static uint64_t ll_handled;
 static __thread int sbx_locked;   /* this thread is in the Landlock domain */
 
@@ -144,8 +143,10 @@ void host_sandbox_prepare(void)
 }
 
 /* host_thread(): 1 = the new thread must enforce the rule set itself (its
- * creator has not), 2 = it inherits it, 0 = nothing to do. */
-int host_sandbox_thread_parent(void) { return ll_fd < 0 ? 0 : sbx_locked || ll_applied ? 2 : 1; }
+ * creator has not), 2 = it inherits it, 0 = nothing to do. Only what this
+ * very thread has done counts: a creator that is outside the rules makes
+ * threads outside them, whatever the main thread has entered since. */
+int host_sandbox_thread_parent(void) { return ll_fd < 0 ? 0 : sbx_locked ? 2 : 1; }
 void host_sandbox_thread_child(int token)
 {
     if (token == 2) { sbx_locked = 1; return; }
@@ -406,7 +407,6 @@ void host_sandbox_apply(void)
         ll_add_pending();
         if (syscall(SYS_landlock_restrict_self, ll_fd, 0) == 0) {
             sbx_locked = 1;
-            ll_applied = 1;
             sandbox_note("Landlock ABI %d (%d paths%s)", ll_abi, ll_rules, ll_abi >= 4 ? ", no TCP listening" : "");
         } else sandbox_note("Landlock refused (%s): files are not restricted", strerror(errno));
     }

@@ -170,7 +170,7 @@ void profile_finish(int argc, char **argv)
     int files_off = agent_profile_secure();
     fprintf(stderr, "vslop: -profile secure: virtio-gpu, virtio-input%s%s%s; not on the bus: IDE, e1000e, xHCI/USB, std-VGA alone%s\n",
             g_rng ? ", virtio-rng" : "",
-            g_net ? ", virtio-net (internet only: no host, no LAN)" : " (no network: -net user to add one)",
+            g_net ? ", virtio-net (internet only: no host, no private or link-local addresses; a LAN with public addresses is not told apart)" : " (no network: -net user to add one)",
             cd ? ", AHCI for the CD-ROMs" : "", cd ? "" : ", AHCI");
     if (files_off) fprintf(stderr, "vslop: -profile secure: guest agent without file transfer (-agent-files both to allow it)\n");
     if (ctl || ser) fprintf(stderr, "vslop: -profile secure: warning: %s%s%s listen%s on 127.0.0.1 (any local program can connect)\n",

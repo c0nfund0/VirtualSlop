@@ -34,8 +34,9 @@ partition, shutdown and power off.
   fast view and window). So once the VM has started, and before any of
   those takes data, an elevated vslop removes every privilege but
   SeChangeNotify from its token for good (SeDebug, SeBackup, SeRestore,
-  SeTakeOwnership, SeLoadDriver, SeImpersonate, ...); a failure is said
-  in console.log and the VM runs on. The Administrators group cannot be
+  SeTakeOwnership, SeLoadDriver, SeImpersonate, ...). When that fails, or
+  Windows does not say whether vslop is elevated, the VM is stopped
+  (0.7.0; before, it ran on with the privileges). The Administrators group cannot be
   taken out of a running process, and the integrity level stays High
   (Medium is untried with HCS and the VM worker's pipe;
   `VSLOP_HCS_IL=medium` tries it). The full fix, a small elevated HCS

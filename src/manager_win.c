@@ -414,11 +414,11 @@ static int vm_load(VmItem *it)
  * when the folder is made, at the first scan of each folder in a manager
  * run (a folder from an older manager, or one copied into the library:
  * audit AUD-07) and before each start (vm_start(): wacl_vm_dir_secure()).
- * What it holds inherits that; grants set on the folder itself (a
- * service's) stay. 0 = done or already so; else a Win32 error. */
+ * What it holds inherits that; a service's or the VM's own grants set on
+ * the folder itself stay, anyone else's go. 0 = done or already so; else a Win32 error. */
 static DWORD vm_dir_private(const wchar_t *dir)
 {
-    return wacl_is_protected(dir) ? 0 : wacl_make_private(dir, NULL, 1);
+    return wacl_is_private(dir, NULL) ? 0 : wacl_make_private(dir, NULL, 1);
 }
 /* The folders the library scan has made private in this run (hashes of
  * their lower-case paths): once each, so a big library scans no slower
@@ -5622,25 +5622,37 @@ static int selftest(const wchar_t *libarg)
         PSECURITY_DESCRIPTOR osd = NULL;
         SECURITY_DESCRIPTOR sd;
         wchar_t *sddl = NULL;
-        /* an existing list with a grant of its own and an inherited entry */
-        ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;S-1-5-32-547)(A;OICIID;FA;;;WD)(D;;FA;;;S-1-5-32-546)",
+        /* an existing list with the grants of a service, of a VM, of
+         * strangers (Power Users, another account, every VM) and an
+         * inherited entry (security review R1) */
+        #define ACL_SVC L"S-1-5-80-1-2-3-4-5"
+        #define ACL_VM  L"S-1-5-83-1-11-12-13-14"
+        ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;S-1-5-32-547)(A;OICI;FR;;;S-1-5-21-9-9-9-1002)"
+                                                                  L"(A;OICI;FA;;;" ACL_SVC L")(A;;FA;;;" ACL_VM L")(A;;FR;;;S-1-5-83-0)"
+                                                                  L"(A;OICIID;FA;;;WD)(D;;FA;;;S-1-5-32-546)",
                                                                   SDDL_REVISION_1, &osd, NULL), "old SD");
         BOOL pr = FALSE, df = FALSE;
         GetSecurityDescriptorDacl(osd, &pr, &old, &df);
-        DWORD e = wacl_build(old, "S-1-5-21-11-22-33-1001", 1, &acl);
+        ST(!wacl_list_private(old, NULL, NULL, 0) && !wacl_list_private(old, NULL, NULL, 1), "strangers' grants are not private");
+        DWORD e = wacl_build(old, NULL, "S-1-5-21-11-22-33-1001", 1, &acl);
+        ST(!e && wacl_list_private(acl, NULL, "S-1-5-21-11-22-33-1001", 0), "the list built is private");
+        ST(!e && !wacl_list_private(acl, NULL, NULL, 0), "but not without the extra account");
+        ST(!wacl_list_private(NULL, NULL, NULL, 0), "no list at all is not private");
         ST(!e && InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
            SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
            ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, NULL),
            "build the owner-only list (%lu)", e);
         ST(sddl && !wcsncmp(sddl, L"D:P(D;;FA;;;", 12) && (wcsstr(sddl, L"(D;;FA;;;BG)") || wcsstr(sddl, L"(D;;FA;;;S-1-5-32-546)")) && wcschr(sddl + 12, L'(') && !wcsncmp(wcschr(sddl + 12, L'('), L"(A;OICI;GA;;;SY)", 16) && wcsstr(sddl, L";;;SY)") && wcsstr(sddl, L";;;BA)") &&
-           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && (wcsstr(sddl, L";;;S-1-5-32-547") || wcsstr(sddl, L";;;PU)")) && !wcsstr(sddl, L";;;WD)"),
-           "owner-only list: deny kept first, SYSTEM, Administrators, owner, the folder's own grant; the inherited Everyone gone: %ls",
+           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && wcsstr(sddl, L";;;" ACL_SVC L")") && wcsstr(sddl, L";;;" ACL_VM L")") &&
+           !wcsstr(sddl, L";;;S-1-5-32-547") && !wcsstr(sddl, L";;;PU)") && !wcsstr(sddl, L"S-1-5-21-9-9-9-1002") && !wcsstr(sddl, L"S-1-5-83-0") &&
+           !wcsstr(sddl, L";;;WD)"),
+           "owner-only list: deny kept first, SYSTEM, Administrators, owner, the service and the VM; strangers and the inherited Everyone gone: %ls",
            sddl ? sddl : L"-");
         /* built again from itself: nothing added twice */
         PACL acl2 = NULL;
         wchar_t *sddl2 = NULL;
         SECURITY_DESCRIPTOR sd2;
-        ST(!wacl_build(acl, "S-1-5-21-11-22-33-1001", 1, &acl2) && InitializeSecurityDescriptor(&sd2, SECURITY_DESCRIPTOR_REVISION) &&
+        ST(!wacl_build(acl, NULL, "S-1-5-21-11-22-33-1001", 1, &acl2) && InitializeSecurityDescriptor(&sd2, SECURITY_DESCRIPTOR_REVISION) &&
            SetSecurityDescriptorDacl(&sd2, TRUE, acl2, FALSE) && SetSecurityDescriptorControl(&sd2, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
            ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd2, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl2, NULL) &&
            sddl && !wcscmp(sddl, sddl2), "making it private twice changes nothing: %ls", sddl2 ? sddl2 : L"-");
@@ -7500,6 +7512,22 @@ static int selftest(const wchar_t *libarg)
         if (!wine) ST(wacl_is_protected(sdir), "the scan cut the folder's list from the library's");
         int k = find_vm("Shared VM");
         ST(k >= 0, "the shared VM is listed");
+        if (!wine) {   /* review R1: already "protected", but Users may read the folder and a file in it */
+            static const struct { const wchar_t *name, *sddl; } g[] = {
+                { NULL, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;FRFX;;;BU)" }, { L"vm.cfg", L"D:(A;;FR;;;BU)" } };
+            for (int i = 0; i < 2; i++) {
+                PSECURITY_DESCRIPTOR x = NULL;
+                if (g[i].name) join_w(f, sdir, g[i].name); else wcscpy(f, sdir);
+                ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(g[i].sddl, SDDL_REVISION_1, &x, NULL) &&
+                   SetFileSecurityW(f, DACL_SECURITY_INFORMATION, x), "let Users read %ls (%lu)", f, GetLastError());
+                if (x) LocalFree(x);
+                ST(!wacl_is_private(f, NULL), "%ls is not private then", f);
+            }
+            char why[600], w2[260];
+            ST(wacl_vm_dir_secure(sdir, 0, why, sizeof why), "made private before the start: %s", why);
+            ST(wacl_is_private(sdir, NULL) && wacl_is_private(f, NULL), "the folder and its vm.cfg are private again");
+            ST(!wacl_dir_files_private(sdir, w2, sizeof w2), "looked at again: nothing to do (%s)", w2);
+        }
         g_st_acl_err = ERROR_ACCESS_DENIED;
         ST(k >= 0 && !vm_start(k, err, sizeof err) && strstr(err, "cannot be made private"), "no start when the folder cannot be made private: %s", err);
         g_st_acl_err = 0;
