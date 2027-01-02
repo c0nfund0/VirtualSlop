@@ -1218,21 +1218,21 @@ static void hcs_state_owner(const wchar_t *path)
     const wchar_t *e = NULL;
     for (const wchar_t *p = path; *p; p++) if (*p == L'\\' || *p == L'/') e = p + 1;   /* with the separator: C:\ stays a root */
     size_t n = e ? (size_t)(e - path) : 0;
-    DWORD he = wacl_owner_hidden(path);
+    if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
+    if (n) { memcpy(dir, path, n * sizeof *dir); dir[n] = 0; } else wcscpy(dir, L".");
+    DWORD he = wacl_state_owner(path, dir, host_pipe_owner, who, sizeof who);
+    if (!he || he == ERROR_FILE_NOT_FOUND) return;
     if (he == ERROR_ACCESS_DENIED)   /* hidden for this look, perhaps: wacl_child_private() leaves it to us */
         die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) does not let this user see whose it is. If an\n"
             "administrator's account started the VM before, start it as administrator again, or let that account give you the\n"
             "file. Do not delete it: the vTPM's keys are in it, and a guest with BitLocker would then open only with its\n"
             "recovery key.");
-    if (!wacl_owner_other_user(path, who, sizeof who)) return;
-    if (host_pipe_owner && wacl_owner_is(path, host_pipe_owner)) return;   /* -attach-owner: whose VM this is */
-    if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
-    if (n) { memcpy(dir, path, n * sizeof *dir); dir[n] = 0; } else wcscpy(dir, L".");
-    if (!wacl_same_owner(path, dir))
-        die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) belongs to another user (%s), who could read or\n"
-            "change it. If the VM is that user's: give them the VM's folder too, or add -attach-owner SID (theirs: whoami /user).\n"
-            "Else take ownership of the file (its Properties > Security > Advanced). Do not delete it: the vTPM's keys are in it,\n"
-            "and a guest with BitLocker would then open only with its recovery key.", who);
+    if (he != ERROR_INVALID_OWNER)
+        die("-engine hcs: cannot read whose a state file of this VM (.vmgs or .vmrs, next to the disk) is (error %lu)", (unsigned long)he);
+    die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) belongs to another user (%s), who could read or\n"
+        "change it. If the VM is that user's: give them the VM's folder too, or add -attach-owner SID (theirs: whoami /user).\n"
+        "Else take ownership of the file (its Properties > Security > Advanced). Do not delete it: the vTPM's keys are in it,\n"
+        "and a guest with BitLocker would then open only with its recovery key.", who);
 }
 
 int hcs_run(const HcsRun *r)
