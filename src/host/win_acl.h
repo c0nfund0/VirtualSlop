@@ -275,6 +275,13 @@ WACL_MAYBE_UNUSED static int wacl_volume_keeps_acls(const wchar_t *path)
     return (fl & FILE_PERSISTENT_ACLS) != 0;
 }
 
+/* What a SID's look-up may say of an owner that is no user's account:
+ * groups only; anything else counts as another user. */
+WACL_MAYBE_UNUSED static int wacl_group_type(SID_NAME_USE use)
+{
+    return use == SidTypeAlias || use == SidTypeGroup || use == SidTypeWellKnownGroup;
+}
+
 /* Is own, the owner of a file or folder (wacl_owner_other_user(): of
  * `path`), another user's account (not this user, and not a
  * group such as Administrators or SYSTEM)? An owner may always change the
@@ -298,7 +305,7 @@ WACL_MAYBE_UNUSED static int wacl_sid_other_user(PSID own, char *who, size_t who
             char *sid = NULL;
             r = GetLastError() == ERROR_NONE_MAPPED ? 2 : 1;
             if (ConvertSidToStringSidA(own, &sid)) { snprintf(who, whon, "%s", sid); LocalFree(sid); }
-        } else if (use == SidTypeUser) {
+        } else if (!wacl_group_type(use)) {   /* a user; or a deleted or unknown account: cannot be told */
             r = 1;
             WideCharToMultiByte(CP_UTF8, 0, name, -1, who, (int)whon, NULL, NULL);
             who[whon - 1] = 0;
@@ -506,8 +513,9 @@ WACL_MAYBE_UNUSED static DWORD wacl_dir_files_private(const wchar_t *dir, int de
 }
 
 /* One look at a VM's folder: its owner and its list from the same read, so
- * nobody can change one between two looks. 0, and in *priv whether it is
- * private; ERROR_INVALID_OWNER: another user's, the name in who; else why
+ * nobody can change one between two looks. 0, and in *priv 2: private;
+ * 1: the list gives nobody else access, but takes over the parent's
+ * grants; 0: someone else has access. ERROR_INVALID_OWNER: another user's, the name in who; else why
  * it cannot be read. */
 WACL_MAYBE_UNUSED static DWORD wacl_dir_look(const wchar_t *dir, int *priv, char *who, size_t whon)
 {
@@ -521,9 +529,20 @@ WACL_MAYBE_UNUSED static DWORD wacl_dir_look(const wchar_t *dir, int *priv, char
     DWORD e = GetNamedSecurityInfoW(dir, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &own, NULL, &d, NULL, &sd);
     if (e) return e;
     if (wacl_sid_other_user(own, who, whon) == 1) e = ERROR_INVALID_OWNER;
-    else *priv = GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED) && wacl_list_private(d, own, NULL);
+    else if (wacl_list_private(d, own, NULL)) *priv = GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED) ? 2 : 1;
     LocalFree(sd);
     return e;
+}
+
+/* The answer once a folder was made private: me, what that said; priv, the
+ * look after it (wacl_dir_look()). "Done", and someone else still has
+ * access: put back by who had the folder open, or a file server that keeps
+ * no lists. Refused. Not a missing "protected" mark alone: some file servers
+ * do not keep it. Wine says "done" and keeps no lists: wine = 1. */
+WACL_MAYBE_UNUSED static DWORD wacl_dir_verdict(DWORD me, int priv, int wine)
+{
+    if (me) return priv == 2 ? 0 : me;
+    return priv || wine ? 0 : ERROR_ACCESS_DENIED;
 }
 
 /* A VM's folder before vslop runs what it holds (vm.cfg, manager.cfg),
@@ -540,10 +559,10 @@ WACL_MAYBE_UNUSED static int wacl_vm_dir_secure(const wchar_t *dir, DWORD sim_er
     if (!wacl_volume_keeps_acls(dir)) return 1;
     int priv = 0;
     DWORD e = wacl_dir_look(dir, &priv, who, sizeof who);
-    if (!e && (sim_err || !priv)) {   /* made private, and looked at again */
+    if (!e && (sim_err || priv < 2)) {   /* made private, and looked at again */
         DWORD me = sim_err ? sim_err : wacl_make_private(dir, NULL, 1);
         e = wacl_dir_look(dir, &priv, who, sizeof who);
-        if (!e && (sim_err || !priv)) e = me;
+        if (!e) e = sim_err ? sim_err : wacl_dir_verdict(me, priv, GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL);
     }
     if (e == ERROR_INVALID_OWNER) {
         snprintf(err, errn, "the VM's folder belongs to another user (%s), who could read its control token or change its settings; "
