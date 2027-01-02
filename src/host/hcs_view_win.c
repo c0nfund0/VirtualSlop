@@ -71,6 +71,7 @@
  * torn down or reconnected inside one of its own calls.
  */
 #define COBJMACROS
+#include "core/fastview.h"
 #include "host/hcs_win.h"
 #include <ole2.h>
 #include <oleauto.h>
@@ -203,7 +204,9 @@ static struct {
     HFONT ov_font;
     /* the pause picture (ui_pause.h) over both views while the VM is paused:
      * the view's last picture, shaded, the mark; a click on the mark resumes */
-    ULONGLONG t0;                       /* the window's start: "guest tools not connected" after a while */
+    ULONGLONG t0;                       /* the window's start (fv_boot_band()) */
+    ULONGLONG conn_ms;                  /* the guest's capture service connected for the first time, 0 = not yet */
+    int late_said;                      /* the log has the line that the fast view did not start */
     HWND pz;
     uint32_t *pz_pic;                   /* the picture when the pause came, pz_w x pz_h */
     int pz_w, pz_h;
@@ -1072,6 +1075,7 @@ static void hv_mode_tick(void)
     int live = st.conn_up && st.cap_up && st.frames_seen;
     int m = hv.manual == 1 ? 1 : hv.manual == 2 ? 0 : live;
     ULONGLONG now = GetTickCount64();
+    if (st.conn_up && !hv.conn_ms) hv.conn_ms = now;
     if (!hv.manual && !live && hv.mode && now - st.down_since_ms < HV_FALLBACK_MS) m = 1;
     if (m != hv.mode && (hv.ever_fast || m)) {
         if (!hv.pend_ms) hv.pend_ms = now;
@@ -1099,12 +1103,17 @@ static void hv_mode_tick(void)
     hv.pend_ms = 0;
     if (hv.mode) hv.ever_fast = 1;
     if (now < hv.msg_until) hv_ov_set(hv.msg, 1);
-    else if (!hv.mode && !hv.manual && !hv.ever_fast)
-        /* "Booting" only while it may be: after 2 minutes the band goes
-         * (View > Fast view says what is missing) */
-        hv_ov_set(st.conn_up ? L"Starting the fast view\x2026" :
-                  now - hv.t0 > 120000 ? NULL : L"Booting \x2014 the fast view starts with the guest tools", 1);
-    else hv_ov_set(NULL, 0);
+    else if (!hv.mode && !hv.manual && !hv.ever_fast) {
+        /* each text for a moment only (View > Fast view says what is missing) */
+        int band = fv_boot_band(now, hv.t0, hv.conn_ms);
+        hv_ov_set(band == FV_BAND_STARTING ? L"Starting the fast view\x2026" :
+                  band == FV_BAND_BOOTING ? L"Booting \x2014 the fast view starts with the guest tools" : NULL, 1);
+        if (hv.conn_ms && now - hv.conn_ms > 20000 && !hv.late_said) {
+            hv.late_said = 1;
+            vlog(LOG_WARN, "-engine hcs: no fast view 20 s after the guest's capture service connected: connected now %d, captures %d, "
+                 "a picture %d (the guest's vslop-service.log and vslop-screen.log say why)", st.conn_up, st.cap_up, st.frames_seen);
+        }
+    } else hv_ov_set(NULL, 0);
 }
 
 /* The pointer over the window while it is in front: the shown view gets
