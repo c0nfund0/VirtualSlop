@@ -21,7 +21,8 @@ Check (-not $errs) 'install.ps1 parses'
 $raw = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Copy-Item' -and
     $n.Extent.Text -match '(\$exe|\$sdst)\s*$' }, $true))
 foreach ($c in $raw) { Check $false "line $($c.Extent.StartLineNumber) copies over a program that may run: $($c.Extent.Text)" }
-$want = 'Set-RunningFile', 'Install-Program', 'Stop-Agent', 'Install-AgentProgram'
+$want = 'Move-Retry', 'Remove-OldProgram', 'Set-RunningFile', 'Install-Program', 'Test-SameFile', 'Stop-ServiceFor', 'Stop-Agent',
+    'Install-AgentProgram', 'Remove-AgentService', 'Start-AgentService'
 foreach ($f in $want) {
     $d = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $f }, $true)
     Check $d "install.ps1 has $f"
@@ -33,7 +34,12 @@ if ($script:bad) { Write-Host "FAIL: install upgrade: $script:bad of $script:che
 $svcName = 'vslop-agent-svc'
 function Say($m) { $script:said += "$m`n" }
 function Get-Service { param($Name) $script:svc }
-function Stop-Service { param($InputObject, [switch]$Force, [switch]$NoWait) if ($script:svcStuck) { throw 'the service does not answer' } $script:svc.Status = 'Stopped' }
+function Stop-Service { param($InputObject, [switch]$Force, [switch]$NoWait)
+    if (-not $NoWait) { $script:endless = $true }      # the real one waits for a service that hangs
+    $script:svc.Status = if ($script:svcStuck) { 'StopPending' } else { 'Stopped' }
+}
+function Start-Service { param($Name) $script:started = $true; if ($script:svc.Status -eq 'Stopped') { $script:svc.Status = 'Running' } }
+function sc.exe { $script:sc += "$args;"; $global:LASTEXITCODE = 0; if ($script:svc.Status -eq 'Stopped') { $script:svc = $null } }
 function Get-Process { param($Name) if ($script:agentRuns) { [pscustomobject]@{ Id = 4711 } } }
 function Stop-Process { param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force) process { if (-not $script:agentStuck) { $script:agentRuns = $false } } }
 function Wait-Process { param([Parameter(ValueFromPipeline = $true)]$InputObject, $Timeout) process { } }
@@ -54,7 +60,7 @@ if (-not $win) {
     }
     function Move-Item {
         [CmdletBinding()] param([Parameter(Position = 0)]$Path, [Parameter(Position = 1)]$Destination)
-        if ((Held $Path '^LOCKED') -or $Path -eq $script:noMove) { Write-Error "$Path is used by another process"; return }
+        if ((Held $Path '^LOCKED') -or ($Path -eq $script:noMove -and $script:noMoves-- -gt 0)) { Write-Error "$Path is used by another process"; return }
         Microsoft.PowerShell.Management\Move-Item -Path $Path -Destination $Destination
     }
 }
@@ -75,7 +81,8 @@ function Setup($old) {
     } elseif ($old -ne 'none') { [IO.File]::WriteAllText($script:exe, "$old, the old one") }
     if ($old -eq 'LOCKED' -and $win) { $script:held = [IO.File]::Open($script:exe, 'Open', 'Read', 'Read') }
     $script:oldHash = if ($old -ne 'none') { (Get-FileHash $script:exe).Hash }
-    $script:said = ''; $script:failed = 0; $script:needRestart = $false; $script:noMove = $null
+    $script:said = ''; $script:failed = 0; $script:needRestart = $false; $script:noMove = $null; $script:noMoves = 1000
+    $script:endless = $false; $script:started = $false; $script:sc = ''
     $script:svc = $null; $script:svcStuck = $false; $script:agentRuns = $false; $script:agentStuck = $false
 }
 function RunningService {
@@ -112,8 +119,19 @@ try {
     Check ((Left '*.old-*') -eq 1) 'agent still running: the old program is renamed'
     Release
     Get-ChildItem (Join-Path $dir '*.old-*') | ForEach-Object { if (-not $win) { [IO.File]::WriteAllText($_.FullName, 'ended') } }
-    [IO.File]::WriteAllText($exe, 'an older one')
-    Check ((Install-Program $src $exe) -and (IsNew) -and (Left '*.old-*') -eq 0) 'the next install removes the renamed one'
+    Check ((Install-Program $src $exe) -and (IsNew) -and (Left '*.old-*') -eq 0) 'installing the same again removes the renamed one'
+
+    # what follows: the hanging service is kept for the restart, never waited for without end
+    Setup 'none'; $script:svc = RunningService; $script:svcStuck = $true
+    Check (-not (Stop-ServiceFor $svcName 1)) 'hanging service: said not to have stopped'
+    Check ((Start-AgentService) -eq $true -and $needRestart -and -not $started -and $sc -eq '') 'hanging service: kept, a restart asked for'
+    Check ((Remove-AgentService 'test') -eq $false -and $failed -eq 1) 'hanging service: removing it ends and is counted'
+    Check (-not $endless) 'hanging service: never an endless wait'
+    Setup 'none'; $script:svc = RunningService
+    Check ((Stop-ServiceFor $svcName 1) -and (Start-AgentService) -eq $true -and $svc.Status -eq 'Running' -and -not $needRestart) 'service that stops: started again'
+    Check ((Remove-AgentService 'test') -eq $true -and -not $svc) 'service that stops: removed'
+    Setup 'idle'
+    Check (-not (Test-SameFile $src $exe) -and (Test-SameFile $src $src) -and -not (Test-SameFile (Join-Path $dir 'gone') $exe)) 'same file, or not, or unreadable'
 
     # cannot even be renamed
     Setup 'LOCKED'
@@ -126,6 +144,10 @@ try {
         Setup 'RUNS'; $script:noMove = "$exe.new"
         Check (-not (Install-Program $src $exe)) 'the new one cannot be moved in: said so'
         Check ((IsOld) -and (Left '*.old-*') -eq 0) 'the new one cannot be moved in: the old one is put back'
+        Setup 'RUNS'; $script:noMove = "$exe.new"; $script:noMoves = 3
+        Check ((Install-Program $src $exe) -and (IsNew)) 'the new one is held for a moment: tried again'
+        Setup 'none'; [IO.File]::WriteAllText("$exe.old-1", 'all there is'); $script:noMove = "$exe.new"
+        Check (-not (Install-Program $src $exe) -and (Left '*.old-*') -eq 1) 'no program but a renamed one: it is kept'
     }
 
     Setup 'none'; $script:src = Join-Path $dir 'gone.exe'

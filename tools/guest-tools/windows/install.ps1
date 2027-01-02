@@ -322,22 +322,30 @@ function Install-Driver($name) {
     if ($LASTEXITCODE -notin 0, 259, 3010) { Say "pnputil failed for $name ($LASTEXITCODE)"; $script:failed++ }
 }
 
+function Move-Retry($from, $to) {      # a virus scanner may hold either for a moment
+    for ($i = 0; ; $i++) {
+        try { Move-Item $from $to -ErrorAction Stop; return }
+        catch { if ($i -ge 9) { throw }; Start-Sleep -Milliseconds 500 }
+    }
+}
+function Remove-OldProgram($exe) {     # only while $exe is there: else a renamed one may be all there is
+    if (Test-Path $exe) { Get-ChildItem -Path "$exe.old-*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
+}
 # $new takes the place of $exe, whose program may still run although its
 # service says it has stopped: Windows deletes or overwrites no running
 # program's file, but renames it. The renamed one goes now, or with the next
 # install. If $new cannot take its place, the old one is put back.
 function Set-RunningFile($new, $exe) {
-    Get-ChildItem -Path "$exe.old-*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    Remove-OldProgram $exe
     $old = "$exe.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     try {
-        for ($i = 0; Test-Path $exe; $i++) {
-            try { Move-Item $exe $old -ErrorAction Stop }
-            catch { if ($i -ge 9) { throw }; Start-Sleep -Milliseconds 500 }
-        }
-        Move-Item $new $exe -ErrorAction Stop
+        if (Test-Path $exe) { Move-Retry $exe $old }
+        Move-Retry $new $exe
     } catch {
         Say "$(Split-Path -Leaf $exe): $($_.Exception.Message)"
-        if (-not (Test-Path $exe) -and (Test-Path $old)) { Move-Item $old $exe -ErrorAction SilentlyContinue }
+        if (-not (Test-Path $exe) -and (Test-Path $old)) {
+            try { Move-Retry $old $exe } catch { Say "the old program could not be put back: it is $old" }
+        }
         Remove-Item -Force $new -ErrorAction SilentlyContinue
         return $false
     }
@@ -354,6 +362,7 @@ function Install-Program($src, $exe) {
         (Get-Item $new -ErrorAction Stop).Attributes = 'Normal'      # files copied off a CD are read-only
         if ((Test-Path $exe) -and (Get-FileHash $exe -ErrorAction Stop).Hash -eq (Get-FileHash $new -ErrorAction Stop).Hash) {
             Remove-Item -Force $new -ErrorAction SilentlyContinue      # the same one
+            Remove-OldProgram $exe
             return $true
         }
     } catch {
@@ -364,17 +373,29 @@ function Install-Program($src, $exe) {
     return (Set-RunningFile $new $exe)
 }
 
+# Two files with the same contents; $false when one cannot be read
+function Test-SameFile($a, $b) {
+    $x = Get-FileHash $a -ErrorAction SilentlyContinue; $y = Get-FileHash $b -ErrorAction SilentlyContinue
+    return [bool]($x -and $y -and $x.Hash -eq $y.Hash)
+}
+
+# Stops a service and waits at most $seconds (Stop-Service alone waits
+# without end for one that hangs). $false when it still has not stopped.
+function Stop-ServiceFor($name, $seconds) {
+    $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if (-not $s -or $s.Status -eq 'Stopped') { return $true }
+    try {
+        if ($s.Status -ne 'StopPending') { Stop-Service -InputObject $s -Force -NoWait -ErrorAction Stop }
+        $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds($seconds))
+        return $true
+    } catch { Say "the $name service did not stop ($($_.Exception.Message))"; return $false }
+}
+
 # Stops a running agent (an older disc's, or this one's): the service first
 # (the SCM would see its process die), then every user's Run-entry agent.
 # $false when one still runs afterwards.
 function Stop-Agent {
-    $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-    if ($svc -and $svc.Status -ne 'Stopped') {
-        try {
-            Stop-Service -InputObject $svc -Force -NoWait -ErrorAction Stop
-            $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
-        } catch { Say "the $svcName service did not stop ($($_.Exception.Message)): ending its process" }
-    }
+    if (-not (Stop-ServiceFor $svcName 20)) { Say 'ending its process' }
     $procs = @(Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue)
     if ($procs) {
         $procs | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -554,7 +575,7 @@ if (-not $NoAgent) {
             return [bool]($c -and $c.PathName -eq $svcPath -and $c.StartName -eq $svcAccount)
         }
         function Remove-AgentService($why) {
-            Stop-Service $svcName -Force -ErrorAction SilentlyContinue
+            Stop-ServiceFor $svcName 20 | Out-Null
             $o = & sc.exe delete $svcName
             if ($LASTEXITCODE -ne 0) { $o | Out-Host }
             Start-Sleep -Milliseconds 500
@@ -563,6 +584,22 @@ if (-not $NoAgent) {
                 $script:failed++
                 return $false
             }
+            return $true
+        }
+        # $true when the service runs, or will after a restart: the old one
+        # that hangs while stopping must not be waited for or deleted (it
+        # would be gone after the restart)
+        function Start-AgentService {
+            $s = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if ($s -and $s.Status -eq 'StopPending') {
+                Say "the old $svcName service is still stopping: the new one starts when Windows restarts"
+                $script:needRestart = $true
+                return $true
+            }
+            Start-Service $svcName -ErrorAction SilentlyContinue
+            $s = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if (-not $s -or $s.Status -ne 'Running') { return $false }
+            Say "$svcName running: after the restart of Windows it owns the agent port; clock sync and shutdown then work with no user logged on"
             return $true
         }
         $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
@@ -625,11 +662,8 @@ if (-not $NoAgent) {
                     }
                 }
             }
-            Start-Service $svcName -ErrorAction SilentlyContinue
-            $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-            if ($svc -and $svc.Status -eq 'Running') {
-                Say "$svcName running: after the restart of Windows it owns the agent port; clock sync and shutdown then work with no user logged on"
-            } else {
+            if (Start-AgentService) { $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue }
+            else {
                 # Left installed it would start at the next boot and take the
                 # interactive agent onto its pipe while the port stays open
                 # to interactive users only: neither could reach vslop
@@ -867,9 +901,7 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
             # Video: the host window shows the boot view meanwhile), then
             # they are replaced and the service started again below
             $sexe = Join-Path $sdst 'vslop-screen.exe'
-            $newer = @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object {
-                $b = Get-FileHash (Join-Path $sdst $_) -ErrorAction SilentlyContinue
-                -not $b -or $b.Hash -ne (Get-FileHash (Join-Path $ssrc $_)).Hash })
+            $newer = @('vslop-screen.exe', 'vslop-vdd.exe' | Where-Object { -not (Test-SameFile (Join-Path $ssrc $_) (Join-Path $sdst $_)) })
             $svcScreen = Get-Service -Name 'VSlopScreen' -ErrorAction SilentlyContinue
             if ($newer -and $svcScreen -and $svcScreen.Status -ne 'Stopped') {
                 Say 'fast view: stopping the old VSlopScreen service (the screen may flicker or go black for a few seconds)'
@@ -890,8 +922,7 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
                 New-Item -ItemType Directory -Force $stage | Out-Null
                 & icacls.exe $vsd /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
                 foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
-                    $a = Get-FileHash (Join-Path $ssrc $f); $b = Get-FileHash (Join-Path $sdst $f) -ErrorAction SilentlyContinue
-                    if (-not $b -or $a.Hash -ne $b.Hash) {
+                    if (-not (Test-SameFile (Join-Path $ssrc $f) (Join-Path $sdst $f))) {
                         # a half-copied or still used one must not end the install
                         try {
                             Copy-Item -Force (Join-Path $ssrc $f) $stage -ErrorAction Stop
@@ -906,10 +937,11 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
             } elseif ($newer) {
                 foreach ($f in 'vslop-screen.exe', 'vslop-vdd.exe') {
                     if (-not (Install-Program (Join-Path $ssrc $f) (Join-Path $sdst $f))) { Say "fast view: $f could not be replaced"; $failed++ }
+                    elseif (Test-Path "$(Join-Path $sdst $f).old-*") { $needRestart = $true }   # the old one still runs
                 }
             }
             $vdd = Join-Path $sdst 'vslop-vdd.exe'
-            if (-not (Test-Path $vdd) -or -not (Test-Path $sexe)) { Say 'fast view: its programs are missing: not installed' }   # counted above
+            if (-not (Test-Path $vdd) -or -not (Test-Path $sexe)) { Say 'fast view: its programs are missing: not installed'; $failed++ }
             else {
                 $st = (& $vdd status 2>&1) -join "`n"
                 if ($st -match 'status: [1-9]') { Say 'Virtual Display Driver: installed already' }
@@ -956,6 +988,6 @@ if (-not $NoScreen -and ($Screen -or $inHcs)) {
     }
 }
 
-if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }
+if ($failed) { Say "finished with $failed problem(s); see above$(if ($needRestart) { '. Restart Windows too' })"; exit 1 }
 if ($needRestart) { Say 'done. Restart Windows now.' }
 else { Say 'done. A restart may be needed for new drivers.' }
