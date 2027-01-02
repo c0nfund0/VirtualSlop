@@ -43,7 +43,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview fastaudio vmgs vhdx deflate inetsw dnsctl links virtio_mem"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi vhd control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk nvme virtio_rng hda config vnc update snaptree usbip usbipd dns dnshosts inet mmio_insn inflate ovf img ova fastview fastaudio vmgs vhdx deflate inetsw dnsctl links virtio_mem xfer"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -96,6 +96,7 @@ for t in $TARGETS; do
     inet) $CC $CF -o $BIN tests/fuzz/fuzz_inet.c src/net/net_inet_proto.c src/net/net_seal.c $MAIN ;;
     inetsw) $CC $CF -o $BIN tests/fuzz/fuzz_inetsw.c src/net/net_inet_proto.c src/net/net_seal.c $MAIN ;;
     dnsctl) $CC $CF -o $BIN tests/fuzz/fuzz_dnsctl.c src/net/net_dns.c src/net/net_dnshosts.c $MAIN ;;
+    xfer) $CC $CF -o $BIN tests/fuzz/fuzz_xfer.c "$(obj src/ctl/agent_proto.c)" $MAIN ;;
     links) $CC $CF -o $BIN tests/fuzz/fuzz_links.c $MAIN ;;
     usbipd) $CC $CF -o $BIN tests/fuzz/fuzz_usbipd.c "$(obj src/core/vslop_config.c)" $MAIN ;;
     inflate) $CC $CF -o $BIN tests/fuzz/fuzz_inflate.c "$(obj src/disk/inflate.c)" $MAIN ;;

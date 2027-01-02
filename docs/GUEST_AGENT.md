@@ -115,6 +115,14 @@ guest). Types:
 | 14   | DROP_END    | u32 batch, u32 files received well (0..4096)           | host      |
 | 15   | WIN_WATCH   | u32 on (0 or 1)                                        | host      |
 | 16   | WIN_LIST    | u32 seq, u16 screen w, u16 screen h (1..16384), u16 count (0..64), u16 0, count x (i32 x, i32 y, u32 w, u32 h) | guest |
+| 17   | XFER_BEGIN  | u32 id, u32 target, u32 entries (1..10000), u32 0, u64 bytes (<= 64 GiB), sender's name (<= 64 bytes) | sender |
+| 18   | XFER_ENTRY  | u32 id, u8 kind (1 file, 2 folder), 3 zero bytes, u64 size, path (<= 1024 bytes, `/` between parts) | sender |
+| 19   | XFER_DATA   | u32 id, data (1..65536 bytes)                          | sender    |
+| 20   | XFER_END    | u32 id, u32 0 all sent / 1 cancelled                   | sender    |
+| 21   | XFER_CREDIT | u32 id, u32 more bytes allowed (<= 1 MiB)              | receiver  |
+| 22   | XFER_STATUS | u32 id, u32 status, u32 files taken                    | receiver  |
+| 23   | TARGETS_REQ | u32 id                                                 | guest     |
+| 24   | TARGETS     | u32 id, u16 status, u16 count (<= 32), each: u32 target (not 0), u8 state, u8 length (1..64), name | host |
 
 HELLO's version: 3 since 0.7.0 (protocol 3 adds DROP_BEGIN/DROP_END,
 the FILE_DONE status 9, "too many files", and seamless mode's
@@ -179,6 +187,31 @@ session), clips every rectangle to the screen in 64-bit arithmetic,
 keeps only the latest list, and drops lists it did not ask for.
 WIN_WATCH from the guest is ignored. On Windows the service relays both
 to the logon agent over its pipe.
+
+**Trees of files (caps 512 and 1024, planned for 0.8.0; design:
+[GUEST_TO_GUEST.md](GUEST_TO_GUEST.md)).** Files and folders
+in one transfer, in either direction: XFER_BEGIN, then for each entry
+XFER_ENTRY and, for a file, its bytes in XFER_DATA, then XFER_END. A
+folder comes before what is in it. Sent only to a side whose HELLO names
+cap 512 (the host's: it takes trees for itself, target 0), so older agents
+and older vslops see none of it; FILE_* stays as it is for them. Cap 1024
+in the host's HELLO: this guest may list the VMs that take files
+(TARGETS_REQ, TARGETS) and send to one (its number as `target`); in the
+guest's: it can show that list. Towards a guest the target is always 0 and
+BEGIN's name says which VM sends ("" = the host); vslop fills it in, a
+name the guest sends is ignored. A target's state is a status number, 0 =
+takes files now; its number is good for this session only.
+
+The sender may send ENTRY and DATA only for credit it was given; the first
+XFER_CREDIT says the transfer is accepted. An ENTRY costs 1088 bytes
+whatever its path, a DATA message its length with the header. At most 1 MiB
+is open at a time. A receiver ends the transfer with XFER_STATUS: 0 at the
+end, or a reason at any time: FILE_DONE's numbers, or 10 the receiving VM
+is being saved, 11 not available, 12 sending to VMs is off, 13 no progress,
+14 no guest tools running there, 15 they are too old, 16 paused, 17 too
+many transfers in a short time. Every path part goes through the file name
+rules below and is defused, on each side it passes; an empty part, `.`,
+`..` or more than 32 parts refuse the path.
 
 Clipboard is pushed, not offered and fetched: text is small (1 MiB limit),
 and a push needs no request/reply state on either side. Each side
