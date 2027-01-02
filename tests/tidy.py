@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 
 IMAGES = (".img", ".raw", ".vdi", ".vhd", ".vhdx", ".avhdx", ".vmdk", ".qcow2", ".vmgs", ".state", ".snap")
 NAME = re.compile(r"build/[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -60,7 +61,16 @@ def tidy(fd, dev):
         finally:
             os.close(sub)
         if prefix:
-            shutil.rmtree(name, dir_fd=fd)     # follows no links
+            for wait in (1, 1, 2, 3, 5, 0):        # Wine writes its registry for a moment after the last program
+                try:
+                    shutil.rmtree(name, dir_fd=fd)     # follows no links
+                    break
+                except OSError:
+                    if name not in os.listdir(fd):
+                        break
+                    if not wait:
+                        raise
+                    time.sleep(wait)
 
 
 def main(args):

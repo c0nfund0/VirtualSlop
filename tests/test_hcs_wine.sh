@@ -25,6 +25,7 @@ fi
 B=build/hcs-wine
 mkdir -p $B/win $B/vm
 export WINEPREFIX="$PWD/$B/prefix" WINEDEBUG=-all
+trap 'wineserver -k 2>/dev/null || true' EXIT   # (a prefix of its own)
 [ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computecore.dll" tests/stub_computecore.c
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computenetwork.dll" tests/stub_computenetwork.c -lole32
