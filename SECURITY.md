@@ -3417,7 +3417,7 @@ in the code first.
 |---|---|---|
 | R1: a VM folder or state file with an explicit grant to another Windows user counted as private | High | fixed: `wacl_is_private()` looks at every grant; only a service's or the VM's own account and the owner keep theirs; before each start the same is done for what the folder holds (snapshot folders too, left-over inherited grants too), and a file another user owns stops the start (`win_acl.h`; vslop-manager --selftest, on real Windows in CI) |
 | R2: `-engine hcs` ran on when its administrator privileges could not be removed | Medium | fixed: the VM is stopped; also when Windows does not say whether the token is elevated (test_hcs_wine.sh) |
-| R3: a Linux thread could count as inside the Landlock rules without being so | Medium | fixed (test_sandbox_thread.c). A thread that Landlock itself refuses still runs, and that is said: best effort, as documented |
+| R3: a Linux thread could count as inside the Landlock rules without being so | Medium | fixed (test_sandbox_thread.c). A kernel with Landlock that refuses a thread stops vslop (owner, 2027-01-02); a kernel without it is noted, as documented |
 | R4: unchecked path joins with a long `%LOCALAPPDATA%` (vTPM's private folder) | Medium | fixed: checked before a folder is made (test_hcs_wine.sh) |
 | R5: "no LAN" says more than `restrict=internet` does | Medium | the message says what is refused; a list of own LAN prefixes is open (below) |
 | R6: pointer arithmetic past the buffer in the OVF reader | Low | fixed (test_ova.c) |

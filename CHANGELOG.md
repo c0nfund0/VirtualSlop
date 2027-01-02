@@ -383,7 +383,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   start is refused when one of them belongs to another user; an
   elevated vslop with `-engine hcs` stops the VM when it cannot give up its
   privileges; a very long `%LOCALAPPDATA%` is refused; on Linux every
-  thread enters the sandbox's file rules by itself; the size of a device or
+  thread enters the sandbox's file rules by itself, and vslop stops when
+  the kernel refuses one; the size of a device or
   pipe in a shared folder cannot be set, not even by opening it; and a
   file from the guest never replaces one on file systems such as NFS.
 - Windows guests: copy and paste and files between the guest and the host

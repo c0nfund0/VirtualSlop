@@ -11,6 +11,7 @@
 #include "core/sandbox.c"
 #include "host/sandbox_posix.c"
 #include <pthread.h>
+#include <sys/wait.h>
 #include <semaphore.h>
 
 char g_debug[128];
@@ -56,12 +57,30 @@ static void *outside(void *p)   /* a worker that failed to enter the rules */
     return NULL;
 }
 
+/* A rule set the kernel refuses (no rule set at all): vslop must end, and
+ * the thread's work must not begin. In a process of its own. */
+static int refused_ends(int whole)
+{
+    fflush(stdout);
+    pid_t p = fork();
+    if (!p) {
+        if (!freopen("/dev/null", "w", stdout)) _exit(0);
+        ll_fd = open("/dev/null", O_RDONLY);
+        if (whole) host_sandbox_apply(); else make_child();
+        _exit(0);   /* went on */
+    }
+    int st = 0;
+    return p > 0 && waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 1;
+}
+
 int main(void)
 {
     pthread_t t;
     sem_init(&applied, 0, 0);
     host_sandbox_prepare();
     if (ll_fd < 0) { printf("threads and Landlock: skipped (no Landlock here)\n"); return 0; }
+    if (!refused_ends(0)) die("FAIL: a thread the kernel refuses runs on outside the rules\n");
+    if (!refused_ends(1)) die("FAIL: vslop runs on when its main thread is refused\n");
     if (pthread_create(&t, NULL, outside, NULL)) die("FAIL: no thread\n");
     Child early = make_child();
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
@@ -77,6 +96,6 @@ int main(void)
     CHECK(!late.opened && late.token == 2, "a thread made afterwards inherits them");
     CHECK(outside_opened, "the worker of this test is outside (else it shows nothing)");
     CHECK(!from_outside.opened, "a thread made by one outside enters by itself");
-    if (!bad) printf("threads and Landlock: each new thread is inside the rules, whoever makes it\n");
+    if (!bad) printf("threads and Landlock: each new thread is inside the rules, whoever makes it; a refused one stops vslop\n");
     return bad;
 }
