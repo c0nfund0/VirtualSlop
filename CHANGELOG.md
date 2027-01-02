@@ -366,6 +366,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and its exit status is 1 when a file was not sent.
 
 ### Changed
+- The UEFI firmware that comes with vslop shows the VirtualSlop logo
+  instead of TianoCore's. Ubuntu's boot screen takes it from there and
+  shows its own logo below. The firmware's measurements (TPM) change with
+  it: a Windows guest with BitLocker may ask for its recovery key once.
 - The VM window's Devices > USB devices > "Attach a shared device..." and
   "Detach a device..." show a list of the devices by name instead of
   asking for a bus ID (Windows).
