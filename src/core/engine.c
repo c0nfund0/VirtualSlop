@@ -21,7 +21,7 @@ static const char *const cap_names[ECAP_COUNT] = {
 
 static void cap_off(EngineCaps *c, int cap, const char *why)
 {
-    c->on &= ~(1u << cap);
+    c->on &= ~(1ull << cap);
     c->why[cap] = why;
 }
 
@@ -63,7 +63,7 @@ static void caps_hcs(const EngineCfg *cfg, EngineCaps *c)
 void engine_caps(const EngineCfg *cfg, EngineCaps *out)
 {
     memset(out, 0, sizeof *out);
-    out->on = ~0u >> (32 - ECAP_COUNT);
+    out->on = ~0ull >> (64 - ECAP_COUNT);
     if (cfg->engine == ENGINE_HCS) caps_hcs(cfg, out);
     else caps_native(out);
 }

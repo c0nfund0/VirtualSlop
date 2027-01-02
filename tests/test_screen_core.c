@@ -88,6 +88,13 @@ static void test_again(void)
 {
     ScrDup s;
     scr_dup_init(&s, 0, 0);
+    scr_dup_making(&s, 960);
+    scr_dup_opened(&s, 1000);
+    scr_dup_making(&s, 1500);      /* lost; making it anew failed: the log is about the one that was open */
+    CHECK(s.made_ms == 40, "made in %lld ms after a failed retry", (long long)s.made_ms);
+    scr_dup_making(&s, 980);
+    scr_dup_reopened(&s, 1000);
+    CHECK(s.made_ms == 20, "made anew in %lld ms", (long long)s.made_ms);
     scr_dup_opened(&s, 1000);
     uint64_t now = 1000;
     int n = 0, waited = 0;

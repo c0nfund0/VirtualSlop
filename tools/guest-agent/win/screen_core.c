@@ -33,8 +33,11 @@ void scr_dup_kick(ScrDup *s, uint64_t now)
     if (t < s->next_try) s->next_try = t;
 }
 
+void scr_dup_making(ScrDup *s, uint64_t now) { s->begun = now; }
+
 void scr_dup_opened(ScrDup *s, uint64_t now)
 {
+    s->made_ms = now - s->begun;
     s->opened = s->last_try = now;
     s->got = s->live = s->again = 0;
 }
